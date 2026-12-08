@@ -50,27 +50,17 @@ export interface FirstRunConnectionsWords {
   openSettings: string
   restart: string
   failed: string
-  /** This Mac's reach-down row (Remote Login under the hood). */
+  /** This Mac's row: let the assistant use this Mac (apps, files and terminal). */
   macReach(name: string): string
   macReachLine: string
   macReachPassword: string
   fullDiskLine: string
-  /** The ask row under the agent's own welcome (UI chrome; the agent writes the question). */
+  /** The minute-one row beside the agent's own welcome (UI chrome; the agent writes the welcome). */
   ask: {
-    sure: string
     notNow: string
-    choose: string
     connectGoogle: string
-    /** Progress while macOS asks for the folders, with their names joined for the locale. */
-    reading(list: string): string
-    fullDisk: string
-    /** The step after this one, after a middle dot. */
-    next(name: string): string
-    thisMac: string
-    /** The one summary line once the ask is answered. */
-    connected(list: string): string
-    /** Under the ask while an AI plan is connected and the account's AI plans are not allowed yet: Sure allows them, once. */
-    aiPlans: string
+    /** What one Google sign-in connects. */
+    googleLine: string
   }
 }
 
@@ -105,16 +95,9 @@ const en: FirstRunConnectionsWords = {
   macReachPassword: 'Enter your Mac password',
   fullDiskLine: 'Allow Full Disk Access',
   ask: {
-    sure: 'Sure',
     notNow: 'Not now',
-    choose: 'Choose what to connect',
     connectGoogle: 'Connect Google',
-    reading: list => `Reading ${list}…`,
-    fullDisk: 'Allow Full Disk Access in System Settings',
-    next: name => `${name} next`,
-    thisMac: 'this Mac',
-    connected: list => `Connected ${list}`,
-    aiPlans: 'Uses your AI plans on your Macs, routines included'
+    googleLine: 'Gmail, Calendar and Drive'
   }
 }
 
@@ -149,16 +132,9 @@ const vi: FirstRunConnectionsWords = {
   macReachPassword: 'Nhập mật khẩu máy Mac',
   fullDiskLine: 'Cho phép Toàn quyền truy cập ổ đĩa',
   ask: {
-    sure: 'Đồng ý',
     notNow: 'Để sau',
-    choose: 'Chọn mục để kết nối',
     connectGoogle: 'Kết nối Google',
-    reading: list => `Đang đọc ${list}…`,
-    fullDisk: 'Cho phép Toàn quyền truy cập ổ đĩa trong Cài đặt',
-    next: name => `Tiếp theo: ${name}`,
-    thisMac: 'máy Mac này',
-    connected: list => `Đã kết nối ${list}`,
-    aiPlans: 'Dùng gói AI trên các máy Mac, kể cả tác vụ định kỳ'
+    googleLine: 'Gmail, Lịch và Drive'
   }
 }
 
@@ -193,16 +169,9 @@ const ja: FirstRunConnectionsWords = {
   macReachPassword: 'Mac のパスワードを入力',
   fullDiskLine: 'フルディスクアクセスを許可',
   ask: {
-    sure: 'はい',
     notNow: 'あとで',
-    choose: '接続するものを選ぶ',
     connectGoogle: 'Google を接続',
-    reading: list => `${list}を読み取り中…`,
-    fullDisk: 'システム設定でフルディスクアクセスを許可',
-    next: name => `次は${name}`,
-    thisMac: 'この Mac',
-    connected: list => `${list}を接続しました`,
-    aiPlans: 'Mac で AI プランを使います（定期ルーティンも含む）'
+    googleLine: 'Gmail、カレンダー、ドライブ'
   }
 }
 
@@ -237,16 +206,9 @@ const zh: FirstRunConnectionsWords = {
   macReachPassword: '输入 Mac 密码',
   fullDiskLine: '允许完全磁盘访问',
   ask: {
-    sure: '好的',
     notNow: '以后再说',
-    choose: '选择要连接的内容',
     connectGoogle: '连接 Google',
-    reading: list => `正在读取${list}…`,
-    fullDisk: '在系统设置中允许完全磁盘访问',
-    next: name => `接下来：${name}`,
-    thisMac: '这台 Mac',
-    connected: list => `已连接${list}`,
-    aiPlans: '在你的 Mac 上使用 AI 方案，包括定时任务'
+    googleLine: 'Gmail、日历和云端硬盘'
   }
 }
 
@@ -281,16 +243,9 @@ const zhHant: FirstRunConnectionsWords = {
   macReachPassword: '輸入 Mac 密碼',
   fullDiskLine: '允許完整磁碟取用權限',
   ask: {
-    sure: '好的',
     notNow: '之後再說',
-    choose: '選擇要連線的內容',
     connectGoogle: '連線 Google',
-    reading: list => `正在讀取${list}…`,
-    fullDisk: '在系統設定中允許完整磁碟取用權限',
-    next: name => `接下來：${name}`,
-    thisMac: '這台 Mac',
-    connected: list => `已連線${list}`,
-    aiPlans: '在你的 Mac 上使用 AI 方案，包括定時任務'
+    googleLine: 'Gmail、日曆和雲端硬碟'
   }
 }
 

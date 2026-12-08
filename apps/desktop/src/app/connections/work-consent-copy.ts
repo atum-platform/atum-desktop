@@ -4,7 +4,8 @@ import type { WorkConsentRequiredScope, WorkConsentRequiredTrigger } from '../..
 
 /**
  * The words of the account's one Work consent (REQ-WORK-CONSENT-UX-01): the in-chat card, the
- * "Allow once" beside a fallback line, the model picker's inline ask and the Settings switch.
+ * Allow beside a fallback line, the model picker's inline ask, the first chat's opt-in and the Settings switch. The consent is
+ * persistent and account-wide (every connected plan, every Mac, routines included, until turned off): no line ever says "once".
  * Plain language for people who never think about providers: "your AI plans", never consent,
  * relay, provider or subscription jargon, never a price, never a model's internal alias. A plan's
  * name is the maker's product name in every language (ChatGPT, Claude, Antigravity, OpenCode Go).
@@ -25,8 +26,8 @@ export interface WorkConsentWords {
   }
   /** Beside "Answered with a fallback" when the plan was not allowed yet. */
   fallback: {
-    /** Account-level allow (nothing allowed yet): every plan, Mac and routine. */
-    allowOnce: string
+    /** Account-level allow (nothing allowed yet): every plan, Mac and routine, until turned off. */
+    allow: string
     /** Said (as the button's tip) before an account-level allow. */
     allowHelp: string
     /** One paused plan only: the account's other settings stay as they are. */
@@ -48,10 +49,18 @@ export interface WorkConsentWords {
     allowed(model: string): string
     failed: string
   }
-  /** The first run's ask, when Sure could not allow the AI plans. */
+  /**
+   * The first chat's one-click opt-in, shown only for an untouched account with an AI plan found (platform 0616 guards the write).
+   * Astra amendment #1: it says the access is persistent and account-wide, across plans and Macs, routines included.
+   */
   firstRun: {
+    title(plans: string, name: string): string
+    body: string
+    allow: string
+    allowed: string
+    /** The platform refused: the account already decided once (on another Mac, or for a plan revoked earlier). */
+    configured: string
     failed: string
-    tryAgain: string
   }
   /** Settings › Connections › AI plans: the one switch for every plan, Mac and routine. */
   settings: {
@@ -79,12 +88,12 @@ const en: WorkConsentWords = {
     },
     body: {
       all: {
-        chat: plan => `Another model answered because ${plan} isn’t allowed yet. Allow once and it just works from now on.`,
-        routine: plan => `A scheduled routine tried to use ${plan}. Allow once and your assistants and routines just work on all your Macs.`
+        chat: plan => `Another model answered because ${plan} isn’t allowed yet. Allow it and your assistants use your AI plans on all your Macs until you turn it off.`,
+        routine: plan => `A scheduled routine tried to use ${plan}. Allow it and your assistants and routines use your AI plans on all your Macs until you turn it off.`
       },
       scheduled: {
-        chat: plan => `Your chats already use ${plan}. Allow once so your scheduled routines can too.`,
-        routine: plan => `A scheduled routine tried to use ${plan}. Allow once so your routines can use your AI plans too.`
+        chat: plan => `Your chats already use ${plan}. Allow it so your scheduled routines can too, until you turn it off.`,
+        routine: plan => `A scheduled routine tried to use ${plan}. Allow it so your routines can use your AI plans too, until you turn it off.`
       },
       plan_paused: {
         chat: plan => `You paused ${plan}, so another model answered. Turn it back on with one click.`,
@@ -104,7 +113,7 @@ const en: WorkConsentWords = {
     tryAgain: 'Try again'
   },
   fallback: {
-    allowOnce: 'Allow once',
+    allow: 'Allow',
     allowHelp: 'Lets your assistants use your AI plans on all your Macs, including scheduled routines.',
     resume: plan => `Turn ${plan} back on`,
     allowing: 'Allowing…',
@@ -126,8 +135,12 @@ const en: WorkConsentWords = {
     failed: 'Couldn’t reach Atum — try again.'
   },
   firstRun: {
-    failed: 'Couldn’t allow your AI plans.',
-    tryAgain: 'Try again'
+    title: (plans, name) => `Let ${name} and your routines use your ${plans} plan?`,
+    body: 'This stays on for your whole account: every AI plan you connect, on all your Macs, scheduled routines included, until you turn it off in Settings › Connections.',
+    allow: 'Allow',
+    allowed: 'Allowed. Your assistants and routines can use your AI plans now.',
+    configured: 'Your account already has an AI plan choice. Change it anytime in Settings › Connections.',
+    failed: 'Couldn’t allow your AI plans.'
   },
   settings: {
     title: 'Let assistants use your connected AI plans',
@@ -154,12 +167,12 @@ const vi: WorkConsentWords = {
     },
     body: {
       all: {
-        chat: plan => `Một mô hình khác đã trả lời vì ${plan} chưa được cho phép. Cho phép một lần là từ nay mọi thứ tự chạy.`,
-        routine: plan => `Một tác vụ định kỳ đã thử dùng ${plan}. Cho phép một lần để trợ lý và tác vụ định kỳ tự chạy trên mọi máy Mac của bạn.`
+        chat: plan => `Một mô hình khác đã trả lời vì ${plan} chưa được cho phép. Cho phép để trợ lý dùng gói AI trên mọi máy Mac cho đến khi bạn tắt.`,
+        routine: plan => `Một tác vụ định kỳ đã thử dùng ${plan}. Cho phép để trợ lý và tác vụ định kỳ dùng gói AI trên mọi máy Mac cho đến khi bạn tắt.`
       },
       scheduled: {
-        chat: plan => `Các cuộc trò chuyện của bạn đã dùng ${plan}. Cho phép một lần để tác vụ định kỳ cũng dùng được.`,
-        routine: plan => `Một tác vụ định kỳ đã thử dùng ${plan}. Cho phép một lần để tác vụ định kỳ cũng dùng được gói AI của bạn.`
+        chat: plan => `Các cuộc trò chuyện của bạn đã dùng ${plan}. Cho phép để tác vụ định kỳ cũng dùng được, cho đến khi bạn tắt.`,
+        routine: plan => `Một tác vụ định kỳ đã thử dùng ${plan}. Cho phép để tác vụ định kỳ cũng dùng được gói AI của bạn, cho đến khi bạn tắt.`
       },
       plan_paused: {
         chat: plan => `Bạn đã tạm dừng ${plan} nên một mô hình khác đã trả lời. Bật lại chỉ với một lần bấm.`,
@@ -179,7 +192,7 @@ const vi: WorkConsentWords = {
     tryAgain: 'Thử lại'
   },
   fallback: {
-    allowOnce: 'Cho phép một lần',
+    allow: 'Cho phép',
     allowHelp: 'Cho trợ lý dùng các gói AI trên mọi máy Mac của bạn, kể cả tác vụ định kỳ.',
     resume: plan => `Bật lại ${plan}`,
     allowing: 'Đang cho phép…',
@@ -201,8 +214,12 @@ const vi: WorkConsentWords = {
     failed: 'Chưa kết nối được với Atum — hãy thử lại.'
   },
   firstRun: {
-    failed: 'Chưa cho phép được các gói AI của bạn.',
-    tryAgain: 'Thử lại'
+    title: (plans, name) => `Cho ${name} và tác vụ định kỳ dùng gói ${plans} của bạn?`,
+    body: 'Lựa chọn này áp dụng cho cả tài khoản: mọi gói AI bạn kết nối, trên tất cả máy Mac, kể cả tác vụ định kỳ, cho đến khi bạn tắt trong Cài đặt › Kết nối.',
+    allow: 'Cho phép',
+    allowed: 'Đã cho phép. Trợ lý và tác vụ định kỳ giờ dùng được gói AI của bạn.',
+    configured: 'Tài khoản của bạn đã có lựa chọn về gói AI. Bạn có thể đổi bất cứ lúc nào trong Cài đặt › Kết nối.',
+    failed: 'Chưa cho phép được các gói AI của bạn.'
   },
   settings: {
     title: 'Cho trợ lý dùng các gói AI đã kết nối',
@@ -229,12 +246,12 @@ const ja: WorkConsentWords = {
     },
     body: {
       all: {
-        chat: plan => `${plan} がまだ許可されていないため、別のモデルが回答しました。一度許可すれば、これからは自動で使えます。`,
-        routine: plan => `定期ルーティンが ${plan} を使おうとしました。一度許可すれば、すべての Mac でアシスタントとルーティンが自動で使えます。`
+        chat: plan => `${plan} がまだ許可されていないため、別のモデルが回答しました。許可すると、オフにするまですべての Mac でアシスタントが AI プランを使います。`,
+        routine: plan => `定期ルーティンが ${plan} を使おうとしました。許可すると、オフにするまですべての Mac でアシスタントとルーティンが AI プランを使います。`
       },
       scheduled: {
-        chat: plan => `チャットではすでに ${plan} を使っています。一度許可すれば、定期ルーティンでも使えます。`,
-        routine: plan => `定期ルーティンが ${plan} を使おうとしました。一度許可すれば、ルーティンでも AI プランを使えます。`
+        chat: plan => `チャットではすでに ${plan} を使っています。許可すると、オフにするまで定期ルーティンでも使えます。`,
+        routine: plan => `定期ルーティンが ${plan} を使おうとしました。許可すると、オフにするまでルーティンでも AI プランを使えます。`
       },
       plan_paused: {
         chat: plan => `${plan} を一時停止しているため、別のモデルが回答しました。ワンクリックで再開できます。`,
@@ -254,7 +271,7 @@ const ja: WorkConsentWords = {
     tryAgain: 'もう一度'
   },
   fallback: {
-    allowOnce: '一度だけ許可',
+    allow: '許可',
     allowHelp: 'すべての Mac で、定期ルーティンも含めてアシスタントが AI プランを使えるようになります。',
     resume: plan => `${plan} を再開`,
     allowing: '許可しています…',
@@ -276,8 +293,12 @@ const ja: WorkConsentWords = {
     failed: 'Atum に接続できませんでした — もう一度お試しください。'
   },
   firstRun: {
-    failed: 'AI プランを許可できませんでした。',
-    tryAgain: 'もう一度'
+    title: (plans, name) => `${name}と定期ルーティンに ${plans} プランを使わせますか？`,
+    body: 'アカウント全体に適用されます。接続したすべての AI プランを、すべての Mac で、定期ルーティンも含めて、設定 › 接続 でオフにするまで使います。',
+    allow: '許可',
+    allowed: '許可しました。アシスタントとルーティンで AI プランを使えます。',
+    configured: 'AI プランの設定はすでにアカウントに保存されています。設定 › 接続 でいつでも変更できます。',
+    failed: 'AI プランを許可できませんでした。'
   },
   settings: {
     title: 'アシスタントが接続済みの AI プランを使う',
@@ -304,12 +325,12 @@ const zh: WorkConsentWords = {
     },
     body: {
       all: {
-        chat: plan => `由于 ${plan} 尚未获得允许，由其他模型回答了。允许一次，之后就会自动使用。`,
-        routine: plan => `一个定时任务尝试使用 ${plan}。允许一次，你所有 Mac 上的助理和定时任务都会自动使用。`
+        chat: plan => `由于 ${plan} 尚未获得允许，由其他模型回答了。允许后，你所有 Mac 上的助理都会使用你的 AI 方案，直到你关闭。`,
+        routine: plan => `一个定时任务尝试使用 ${plan}。允许后，你所有 Mac 上的助理和定时任务都会使用你的 AI 方案，直到你关闭。`
       },
       scheduled: {
-        chat: plan => `你的聊天已经在使用 ${plan}。允许一次，定时任务也能使用。`,
-        routine: plan => `一个定时任务尝试使用 ${plan}。允许一次，定时任务也能使用你的 AI 方案。`
+        chat: plan => `你的聊天已经在使用 ${plan}。允许后，定时任务也能使用，直到你关闭。`,
+        routine: plan => `一个定时任务尝试使用 ${plan}。允许后，定时任务也能使用你的 AI 方案，直到你关闭。`
       },
       plan_paused: {
         chat: plan => `你已暂停 ${plan}，所以由其他模型回答了。点一下即可重新开启。`,
@@ -329,7 +350,7 @@ const zh: WorkConsentWords = {
     tryAgain: '重试'
   },
   fallback: {
-    allowOnce: '允许一次',
+    allow: '允许',
     allowHelp: '让你的助理在你所有的 Mac 上使用 AI 方案，包括定时任务。',
     resume: plan => `重新开启 ${plan}`,
     allowing: '正在允许…',
@@ -351,8 +372,12 @@ const zh: WorkConsentWords = {
     failed: '无法连接 Atum — 请重试。'
   },
   firstRun: {
-    failed: '无法允许使用你的 AI 方案。',
-    tryAgain: '重试'
+    title: (plans, name) => `让${name}和定时任务使用你的 ${plans} 方案？`,
+    body: '此设置适用于整个账户：你连接的所有 AI 方案、所有 Mac，包括定时任务，直到你在 设置 › 连接 中关闭。',
+    allow: '允许',
+    allowed: '已允许。你的助理和定时任务现在可以使用你的 AI 方案。',
+    configured: '你的账户已有 AI 方案设置，可随时在 设置 › 连接 中更改。',
+    failed: '无法允许使用你的 AI 方案。'
   },
   settings: {
     title: '让助理使用你已连接的 AI 方案',
@@ -379,12 +404,12 @@ const zhHant: WorkConsentWords = {
     },
     body: {
       all: {
-        chat: plan => `由於 ${plan} 尚未獲得允許，由其他模型回答了。允許一次，之後就會自動使用。`,
-        routine: plan => `一個定時任務嘗試使用 ${plan}。允許一次，你所有 Mac 上的助理和定時任務都會自動使用。`
+        chat: plan => `由於 ${plan} 尚未獲得允許，由其他模型回答了。允許後，你所有 Mac 上的助理都會使用你的 AI 方案，直到你關閉。`,
+        routine: plan => `一個定時任務嘗試使用 ${plan}。允許後，你所有 Mac 上的助理和定時任務都會使用你的 AI 方案，直到你關閉。`
       },
       scheduled: {
-        chat: plan => `你的聊天已經在使用 ${plan}。允許一次，定時任務也能使用。`,
-        routine: plan => `一個定時任務嘗試使用 ${plan}。允許一次，定時任務也能使用你的 AI 方案。`
+        chat: plan => `你的聊天已經在使用 ${plan}。允許後，定時任務也能使用，直到你關閉。`,
+        routine: plan => `一個定時任務嘗試使用 ${plan}。允許後，定時任務也能使用你的 AI 方案，直到你關閉。`
       },
       plan_paused: {
         chat: plan => `你已暫停 ${plan}，所以由其他模型回答了。點一下即可重新開啟。`,
@@ -404,7 +429,7 @@ const zhHant: WorkConsentWords = {
     tryAgain: '重試'
   },
   fallback: {
-    allowOnce: '允許一次',
+    allow: '允許',
     allowHelp: '讓你的助理在你所有的 Mac 上使用 AI 方案，包括定時任務。',
     resume: plan => `重新開啟 ${plan}`,
     allowing: '正在允許…',
@@ -426,8 +451,12 @@ const zhHant: WorkConsentWords = {
     failed: '無法連線 Atum — 請重試。'
   },
   firstRun: {
-    failed: '無法允許使用你的 AI 方案。',
-    tryAgain: '重試'
+    title: (plans, name) => `讓${name}和定時任務使用你的 ${plans} 方案？`,
+    body: '此設定適用於整個帳戶：你連線的所有 AI 方案、所有 Mac，包括定時任務，直到你在 設定 › 連線 中關閉。',
+    allow: '允許',
+    allowed: '已允許。你的助理和定時任務現在可以使用你的 AI 方案。',
+    configured: '你的帳戶已有 AI 方案設定，可隨時在 設定 › 連線 中變更。',
+    failed: '無法允許使用你的 AI 方案。'
   },
   settings: {
     title: '讓助理使用你已連線的 AI 方案',

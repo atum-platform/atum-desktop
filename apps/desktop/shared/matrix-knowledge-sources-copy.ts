@@ -150,7 +150,7 @@ export const matrixKnowledgeSourcesCopy: Record<DesktopLocale, MatrixKnowledgeSo
       add: 'Add a folder…',
       remove: 'Remove',
       why: 'macOS asks once for each ticked folder. Atum won’t ask macOS for an unticked one. You can change this in Settings.',
-      fullDisk: 'Needs Full Disk Access, which lets Atum read every file on this Mac, unticked folders included. Atum opens System Settings once for you to switch it on.',
+      fullDisk: 'Needs Full Disk Access, which lets Atum read every file on this Mac, unticked folders included. Atum opens System Settings once for you to switch it on, then needs to restart.',
       closed: 'macOS kept this closed.',
       openSettings: 'Open System Settings'
     }
@@ -235,7 +235,7 @@ export const matrixKnowledgeSourcesCopy: Record<DesktopLocale, MatrixKnowledgeSo
       add: 'Thêm thư mục…',
       remove: 'Gỡ',
       why: 'macOS hỏi một lần cho mỗi thư mục được chọn. Atum sẽ không xin macOS quyền vào thư mục bỏ chọn. Bạn có thể đổi lại trong Cài đặt.',
-      fullDisk: 'Cần Quyền truy cập toàn bộ ổ đĩa. Quyền này cho Atum đọc mọi tệp trên máy Mac này, kể cả thư mục bỏ chọn. Atum mở Cài đặt hệ thống một lần để bạn bật.',
+      fullDisk: 'Cần Quyền truy cập toàn bộ ổ đĩa. Quyền này cho Atum đọc mọi tệp trên máy Mac này, kể cả thư mục bỏ chọn. Atum mở Cài đặt hệ thống một lần để bạn bật, sau đó cần khởi động lại.',
       closed: 'macOS chưa mở thư mục này.',
       openSettings: 'Mở Cài đặt hệ thống'
     }
@@ -318,7 +318,7 @@ export const matrixKnowledgeSourcesCopy: Record<DesktopLocale, MatrixKnowledgeSo
       add: 'フォルダを追加…',
       remove: '削除',
       why: 'チェックしたフォルダごとに macOS が一度だけ確認します。チェックを外したフォルダについて、Atum は macOS にアクセスを求めません。あとから設定で変更できます。',
-      fullDisk: 'フルディスクアクセスが必要です。これを許可すると、チェックを外したフォルダも含め、Atum はこの Mac のすべてのファイルを読めます。Atum がシステム設定を一度開くので、そこでオンにしてください。',
+      fullDisk: 'フルディスクアクセスが必要です。これを許可すると、チェックを外したフォルダも含め、Atum はこの Mac のすべてのファイルを読めます。Atum がシステム設定を一度開くので、そこでオンにしてください。その後 Atum の再起動が必要です。',
       closed: 'macOS がこのフォルダを閉じたままにしました。',
       openSettings: 'システム設定を開く'
     }
@@ -400,7 +400,7 @@ export const matrixKnowledgeSourcesCopy: Record<DesktopLocale, MatrixKnowledgeSo
       add: '添加文件夹…',
       remove: '移除',
       why: '每个勾选的文件夹 macOS 只询问一次。对于未勾选的文件夹，Atum 不会向 macOS 请求访问。之后可在设置中更改。',
-      fullDisk: '需要“完全磁盘访问权限”。开启后，Atum 可读取此 Mac 上的所有文件，包括未勾选的文件夹。Atum 会打开一次系统设置，供你开启。',
+      fullDisk: '需要“完全磁盘访问权限”。开启后，Atum 可读取此 Mac 上的所有文件，包括未勾选的文件夹。Atum 会打开一次系统设置，供你开启，之后需要重新启动 Atum。',
       closed: 'macOS 未开放此文件夹。',
       openSettings: '打开系统设置'
     }
@@ -482,7 +482,7 @@ export const matrixKnowledgeSourcesCopy: Record<DesktopLocale, MatrixKnowledgeSo
       add: '加入檔案夾…',
       remove: '移除',
       why: '每個勾選的檔案夾 macOS 只會詢問一次。對於未勾選的檔案夾，Atum 不會向 macOS 要求取用。之後可在設定中更改。',
-      fullDisk: '需要「全磁碟取用權限」。開啟後，Atum 可讀取此 Mac 上的所有檔案，包括未勾選的檔案夾。Atum 會開啟一次系統設定，讓你開啟。',
+      fullDisk: '需要「全磁碟取用權限」。開啟後，Atum 可讀取此 Mac 上的所有檔案，包括未勾選的檔案夾。Atum 會開啟一次系統設定，讓你開啟，之後需要重新啟動 Atum。',
       closed: 'macOS 未開放此檔案夾。',
       openSettings: '開啟系統設定'
     }

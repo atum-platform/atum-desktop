@@ -6646,7 +6646,7 @@ function Conversation({
     firstRunHere ||
     (defaultAssistantChat &&
       snapshot.firstRunGreetingReplyId &&
-      (snapshot.firstRunOpen === true || firstRunAsk.phase !== 'ask' || firstRunAsk.choosing))
+      (snapshot.firstRunOpen === true || firstRunAsk.phase !== 'ask'))
   )
 
   // The one Connections list, wherever it stays in the primary assistant's chat (first-run-connections.tsx).

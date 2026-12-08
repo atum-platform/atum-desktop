@@ -15,8 +15,6 @@ import * as eclipseRenderer from './launch-eclipse/renderer'
 import {
   MATRIX_LAUNCH_HOLD_MS,
   MATRIX_LAUNCH_REVEAL_MS,
-  MATRIX_LAUNCH_START_WAIT_MS,
-  MATRIX_LAUNCH_WORK_WAIT_MS,
   matrixChatReady,
   matrixLaunchAccountStep,
   matrixLaunchAgentReadiness,
@@ -103,56 +101,26 @@ describe('cold-start scope during an enrollment cooldown', () => {
     expect($appViewOverlayCount.get()).toBe(0)
   })
 
-  it('holds the launch for a starting Work until its providers answer, at most briefly (owner 2026-11-29)', () => {
+  it('opens as soon as the chat session is ready: never waits for Work, an assistant or the roster (NF-2)', () => {
     const ready = { ...base, readiness: { phase: 'ready' as const, since: 1 } }
-
-    expect(matrixStartupBlocking(ready, 0, false)).toBe(true)
-    expect(matrixStartupBlocking(ready, MATRIX_LAUNCH_WORK_WAIT_MS - 1, false)).toBe(true)
-    // Work that never answers in time never keeps the window closed.
-    expect(matrixStartupBlocking(ready, MATRIX_LAUNCH_WORK_WAIT_MS, false)).toBe(false)
-    expect(matrixStartupBlocking(ready, 0, true)).toBe(false)
-    expect(matrixStartupBlocking(ready)).toBe(false)
-  })
-
-  it('keeps only a normal assistant start as the brief wait once chats are ready', () => {
     const starting = { phase: 'starting' as const, step: 'assistant' as const, since: 1 }
-    const readiness = { phase: 'starting' as const, step: 'assistant' as const, code: 'rate_limited', since: 1 }
 
-    expect(matrixStartupBlocking({ ...base, readiness: starting })).toBe(true)
-    expect(matrixStartupBlocking({ ...base, readiness })).toBe(false)
-    expect(matrixStartupBlocking({ ...base, readiness: { ...readiness, retryAt: 60_000, step: 'hermes' } })).toBe(
-      false
-    )
+    expect(matrixStartupBlocking(ready)).toBe(false)
+    expect(matrixStartupBlocking({ ...ready, firstRunWorkPending: true })).toBe(false)
+    expect(matrixStartupBlocking({ ...base, readiness: starting })).toBe(false)
+    expect(matrixStartupBlocking({ ...base, readiness: { phase: 'starting', step: 'hermes', since: 1 } })).toBe(false)
+    expect(matrixStartupBlocking({ ...ready, agentRoster: undefined })).toBe(false)
+    expect(matrixStartupBlocking({ ...ready, agentRoster: { state: 'loading', since: 1 } })).toBe(false)
     expect(
-      matrixStartupBlocking({
-        ...base,
-        readiness: { phase: 'blocked', step: 'assistant', code: 'agent_trust_failed', since: 1 }
-      })
+      matrixStartupBlocking({ ...base, readiness: { phase: 'blocked', step: 'assistant', code: 'agent_trust_failed', since: 1 } })
     ).toBe(false)
-    expect(
-      matrixStartupBlocking({
-        ...base,
-        readiness: { phase: 'degraded', step: 'ai', code: 'ai_unavailable', since: 1 }
-      })
-    ).toBe(false)
-    // Still connecting: nothing to open to yet.
-    expect(matrixStartupBlocking({ ...base, state: 'connecting', readiness })).toBe(true)
-  })
-
-  it('bounds the brief wait: a start that never answers opens the app after MATRIX_LAUNCH_START_WAIT_MS', () => {
-    const starting = { phase: 'starting' as const, step: 'hermes' as const, since: 1 }
-
-    expect(matrixStartupBlocking({ ...base, readiness: starting })).toBe(true)
-    expect(matrixStartupBlocking({ ...base, readiness: starting }, MATRIX_LAUNCH_START_WAIT_MS - 1)).toBe(true)
-    expect(matrixStartupBlocking({ ...base, readiness: starting }, MATRIX_LAUNCH_START_WAIT_MS)).toBe(false)
-    // The genuine gates are not time-bounded: chats not ready yet still hold.
-    expect(
-      matrixStartupBlocking({ ...base, state: 'connecting', readiness: starting }, MATRIX_LAUNCH_START_WAIT_MS * 10)
-    ).toBe(true)
+    expect(matrixStartupBlocking({ ...base, readiness: { phase: 'degraded', step: 'ai', code: 'ai_unavailable', since: 1 } })).toBe(false)
+    // The genuine gates stay: chats not ready yet still hold.
+    expect(matrixStartupBlocking({ ...base, state: 'connecting', readiness: starting })).toBe(true)
   })
 })
 
-describe('the launch waits for the complete agent roster', () => {
+describe('the launch and the agent roster (NF-2: assistants hydrate inside the open app)', () => {
   afterEach(() => vi.useRealTimers())
 
   const at = (
@@ -174,7 +142,7 @@ describe('the launch waits for the complete agent roster', () => {
           snapshot={{
             ...base,
             firstRunWelcome: 'open',
-            readiness: { phase: 'starting', step: 'assistant', since: 1 }
+            readiness: { phase: 'starting', step: 'signed_in', since: 1 }
           }}
         />
       </I18nProvider>
@@ -197,17 +165,17 @@ describe('the launch waits for the complete agent roster', () => {
     expect(matrixStartupBlocking(waitingForChats)).toBe(true)
   })
 
-  it('holds cold start until chats and every assistant step are ready', () => {
+  it('holds cold start only until chats are ready; assistant steps finish inside the open app', () => {
     expect(matrixStartupBlocking(at('starting', 'signed_in'))).toBe(true)
     expect(matrixChatReady(at('starting', 'signed_in'))).toBe(false)
 
     for (const step of ['assistant', 'hermes', 'ai', 'authority'] as const) {
-      expect(matrixStartupBlocking(at('starting', step))).toBe(true)
+      expect(matrixStartupBlocking(at('starting', step))).toBe(false)
       expect(matrixChatReady(at('starting', step))).toBe(true)
     }
   })
 
-  it('does not wait for the app catalog or an assistant that stopped, but briefly waits for normal preparation', () => {
+  it('does not wait for the app catalog, an assistant that stopped, or one still preparing', () => {
     const ready = { ...base, readiness: { phase: 'ready' as const, since: 1 } }
     expect(matrixStartupBlocking({ ...ready, apps: { state: 'loading', apps: [], connections: {} } })).toBe(false)
     const agent = {
@@ -230,7 +198,9 @@ describe('the launch waits for the complete agent roster', () => {
       readiness: ready.readiness
     }
 
-    expect(matrixStartupBlocking({ ...ready, agents: [primary, agent] })).toBe(true)
+    expect(matrixStartupBlocking({ ...ready, agents: [primary, agent] })).toBe(false)
+    // The preparing agent is still known (its own row says so); it just never holds the window.
+    expect(matrixLaunchAgents({ ...ready, agentRoster: { state: 'ready', since: 1 }, agents: [primary, agent] })).toHaveLength(1)
     // Another agent that stopped shows it on its own row and retries in the background.
     expect(
       matrixStartupBlocking({
@@ -289,61 +259,16 @@ describe('the launch waits for the complete agent roster', () => {
     expect(matrixStartupBlocking(at('blocked', 'ai', 'sign_in_required'))).toBe(false)
   })
 
-  it('never interprets a roster read in progress or failure as an empty roster', () => {
+  it('never interprets a roster read in progress or failure as an empty roster, and never holds the window for it', () => {
     const ready = { ...base, readiness: { phase: 'ready' as const, since: 1 } }
 
-    expect(matrixStartupBlocking({ ...ready, agentRoster: undefined })).toBe(true)
-    expect(matrixStartupBlocking({ ...ready, agentRoster: { state: 'loading', since: 10 } })).toBe(true)
-    expect(matrixStartupBlocking({ ...ready, agentRoster: { state: 'unavailable', since: 10 } })).toBe(true)
-    expect(matrixStartupBlocking({ ...ready, agentRoster: { state: 'ready', since: 10 }, agents: [] })).toBe(false)
-  })
-
-  it('names every rostered assistant with its live state and elapsed wait', () => {
-    vi.useFakeTimers()
-    vi.setSystemTime(31_000)
-    const onDone = vi.fn()
-    const ready = { phase: 'ready' as const, since: 1_000 }
-    const starting = { phase: 'starting' as const, step: 'hermes' as const, since: 1_000 }
-
-    render(
-      <I18nProvider configClient={null} initialLocale="en">
-        <MatrixStartupScreen
-          onDone={onDone}
-          snapshot={{
-            ...base,
-            readiness: ready,
-            agentRoster: { state: 'ready', since: 1_000 },
-            agents: [
-              {
-                principal: 'atum',
-                userId: '@atum:test',
-                name: 'Atum',
-                isDefault: true,
-                ready: true,
-                atumModel: true,
-                hermes: 'ready',
-                readiness: ready
-              },
-              {
-                principal: 'moon',
-                userId: '@moon:test',
-                name: 'Moon',
-                isDefault: false,
-                ready: false,
-                atumModel: true,
-                hermes: 'unavailable',
-                readiness: starting
-              }
-            ]
-          }}
-        />
-      </I18nProvider>
-    )
-
-    const roster = screen.getByRole('list', { name: 'Loading your assistants…' })
-    expect(roster.textContent).toContain('AtumReady')
-    expect(roster.textContent).toContain('MoonPreparing its workspace…30s')
-    expect(onDone).not.toHaveBeenCalled()
+    expect(matrixLaunchAgents({ ...ready, agentRoster: undefined })).toEqual([expect.objectContaining({ roster: true })])
+    expect(matrixLaunchAgents({ ...ready, agentRoster: { state: 'loading', since: 10 } })).toEqual([expect.objectContaining({ roster: true })])
+    expect(matrixLaunchAgents({ ...ready, agentRoster: { state: 'unavailable', since: 10 } })[0]?.readiness.code).toBe('agent_roster_unavailable')
+    expect(matrixLaunchAgents({ ...ready, agentRoster: { state: 'ready', since: 10 }, agents: [] })).toEqual([])
+    for (const agentRoster of [undefined, { state: 'loading', since: 10 }, { state: 'unavailable', since: 10 }] as const) {
+      expect(matrixStartupBlocking({ ...ready, agentRoster })).toBe(false)
+    }
   })
 
   it('stays in front for chats that cannot load and for the account steps that finish a sign-in', () => {
@@ -977,34 +902,25 @@ describe('the launch’s motion, at the product window’s size', () => {
     expect(stage(view)).toBeNull()
   })
 
-  it.each([
-    { attaches: true, initialReady: true },
-    { attaches: false, initialReady: false }
-  ])('keeps launch up during enrollment (Work attaches: $attaches)', async ({ attaches, initialReady }) => {
+  it.each([true, false])('never keeps the launch up for Work enrollment (Work attached: %s)', async attached => {
     vi.useFakeTimers()
 
     try {
       vi.spyOn(eclipseRenderer, 'launchEclipseSupported').mockReturnValue(true)
-      $work.set(null)
+      $work.set(attached ? { view: 'starting', plansReady: false, protons: 'ok' } : null)
       const onDone = vi.fn()
-      const ready = { ...allReady, firstRunWelcome: 'open', firstRunWorkPending: true } as const
-      const view = render(draw(initialReady ? ready : connecting, onDone))
-      if (!initialReady) {view.rerender(draw(ready, onDone))}
+      const view = render(draw(connecting, onDone))
+      view.rerender(draw({ ...allReady, firstRunWelcome: 'open', firstRunWorkPending: true } as const, onDone))
 
-      await advance(MATRIX_LAUNCH_WORK_WAIT_MS - 1)
-      expect(phase(view)).toBe('checking')
-      expect(onDone).not.toHaveBeenCalled()
-      if (attaches) {act(() => $work.set({ view: 'ready', plansReady: true, protons: 'ok' }))}
-      else {await advance(1)}
-      expect(phase(view)).toBe('lit')
+      await advance(ECLIPSE_TIMING.holdMs + 1_000)
+      expect(phase(view)).not.toBe('checking')
     } finally {vi.useRealTimers()}
   })
 
   it.each([
-    { welcome: 'open', workAnswers: true, brief: true },
-    { welcome: 'done', workAnswers: true, brief: false },
-    { welcome: 'open', workAnswers: false, brief: false }
-  ] as const)('uses the expected eclipse timing with welcome $welcome and Work readiness $workAnswers', async ({ welcome, workAnswers, brief }) => {
+    { welcome: 'open', brief: true },
+    { welcome: 'done', brief: false }
+  ] as const)('uses the expected eclipse timing with welcome $welcome, Work still starting', async ({ welcome, brief }) => {
     vi.useFakeTimers()
     vi.spyOn(eclipseRenderer, 'launchEclipseSupported').mockReturnValue(true)
     $work.set({ view: 'starting', plansReady: false, protons: 'ok' })
@@ -1012,121 +928,19 @@ describe('the launch’s motion, at the product window’s size', () => {
     const view = render(draw(connecting, onDone))
     const ready = { ...allReady, firstRunWelcome: welcome }
 
-    view.rerender(draw(ready, onDone))
-    const waiting = ECLIPSE_TIMING.briefBeforeMs + 2_000
-    await advance(waiting)
+    // Chats take a while (a cold start); Work never adds to it.
+    await advance(ECLIPSE_TIMING.briefBeforeMs + 2_000)
     expect(phase(view)).toBe('checking')
-    expect(onDone).not.toHaveBeenCalled()
-
-    if (workAnswers) {
-      act(() => $work.set({ view: 'ready', plansReady: true, protons: 'ok' }))
-    } else {
-      await advance(MATRIX_LAUNCH_WORK_WAIT_MS - waiting)
-    }
+    view.rerender(draw(ready, onDone))
+    await advance(0)
     expect(phase(view)).toBe('lit')
     const flash = eclipseFinaleMs(LAUNCH_ECLIPSE_DIRECTION, brief)
     await advance(flash - 1)
     expect(phase(view)).toBe('lit')
     await advance(1)
     expect(phase(view)).toBe('leaving')
-
-    view.rerender(draw({ ...ready, firstRunGreetingReplyId: '$welcome-reply' }, onDone))
-    await advance(eclipseFlightMs(brief) - 1)
-    expect(stage(view)?.hasAttribute('data-revealing')).toBe(false)
-    await advance(1)
-    expect(stage(view)?.hasAttribute('data-revealing')).toBe(true)
-    expect(onDone).not.toHaveBeenCalled()
-    await advance(MATRIX_LAUNCH_REVEAL_MS)
+    await advance(eclipseFlightMs(brief) + MATRIX_LAUNCH_REVEAL_MS)
     expect(onDone).toHaveBeenCalledOnce()
-    expect(stage(view)).toBeNull()
-  })
-
-  it('keeps reduced motion still and uses the same post-fade reveal boundary', async () => {
-    vi.useFakeTimers()
-    vi.stubGlobal('matchMedia', (query: string) => ({
-      matches: query.includes('prefers-reduced-motion'),
-      media: query,
-      addEventListener() {},
-      removeEventListener() {}
-    }))
-    const onDone = vi.fn()
-    const view = render(draw(connecting, onDone))
-
-    expect(stage(view)?.hasAttribute('data-reduced')).toBe(true)
-    view.rerender(draw({ ...allReady, firstRunWelcome: 'open' }, onDone))
-    await advance(900)
-    expect(phase(view)).toBe('leaving')
-    expect(stage(view)?.hasAttribute('data-revealing')).toBe(false)
-
-    await advance(300)
-    expect(stage(view)?.hasAttribute('data-revealing')).toBe(true)
-    expect(onDone).not.toHaveBeenCalled()
-    await advance(300)
-    expect(onDone).toHaveBeenCalledOnce()
-    expect(stage(view)).toBeNull()
-  })
-
-  it('opens as soon as every assistant is ready, once the eclipse has had its moment', async () => {
-    vi.useFakeTimers()
-    const onDone = vi.fn()
-    const view = render(draw(connecting, onDone))
-
-    await advance(MATRIX_LAUNCH_HOLD_MS + 4_000)
-    expect(phase(view)).toBe('checking')
-    expect(Number(screen.getByRole('progressbar').getAttribute('aria-valuenow'))).toBeLessThan(100)
-    view.rerender(draw(allReady, onDone))
-    await advance(0)
-    expect(phase(view)).toBe('lit')
-    await advance(550)
-    expect(phase(view)).toBe('leaving')
-  })
-
-  it('draws the eclipse only once the window has grown out of the compact sign-in window', async () => {
-    vi.useFakeTimers()
-    vi.stubGlobal('innerWidth', 460)
-    const onDone = vi.fn()
-    const view = render(draw(connecting, onDone))
-
-    // The night covers the window at once; the eclipse waits for the product size.
-    expect(stage(view)).not.toBeNull()
-    expect(stage(view)?.hasAttribute('data-revealed')).toBe(false)
-    await advance(200)
-    vi.stubGlobal('innerWidth', 1220)
-    act(() => void window.dispatchEvent(new Event('resize')))
-    expect(stage(view)?.hasAttribute('data-revealed')).toBe(true)
-
-    // Its moment counts from there.
-    view.rerender(draw(allReady, onDone))
-    await advance(MATRIX_LAUNCH_HOLD_MS - 100)
-    expect(phase(view)).toBe('checking')
-    await advance(200)
-    expect(phase(view)).toBe('lit')
-    await advance(550)
-    expect(phase(view)).toBe('leaving')
-  })
-
-  it('lets a key or a click skip the rest of its moment once every assistant is ready, and not before', async () => {
-    vi.useFakeTimers()
-    const onDone = vi.fn()
-    const view = render(draw(connecting, onDone))
-
-    await advance(300)
-    // Still waiting on the chats: nothing skips that.
-    fireEvent.keyDown(window, { key: 'Escape' })
-    await advance(0)
-    expect(phase(view)).toBe('checking')
-
-    view.rerender(draw(allReady, onDone))
-    await advance(200)
-    // A modifier alone is not a request to skip.
-    fireEvent.keyDown(window, { key: 'Shift' })
-    await advance(0)
-    expect(phase(view)).toBe('checking')
-    fireEvent.pointerDown(window)
-    await advance(0)
-    expect(phase(view)).toBe('lit')
-    await advance(550)
-    expect(phase(view)).toBe('leaving')
   })
 
   it('still draws its launch in a window that cannot grow', async () => {
@@ -1140,11 +954,11 @@ describe('the launch’s motion, at the product window’s size', () => {
   })
 })
 
-it('opens the shell after the bounded roster wait', () => {
+it('opens the shell without a roster wait', () => {
   const ready = { ...base, readiness: { phase: 'ready' as const, since: 1 } }
-  expect(matrixStartupBlocking({ ...ready, agentRoster: undefined }, 120_000)).toBe(false)
-  expect(matrixStartupBlocking({ ...ready, agentRoster: { state: 'loading', since: 1 } }, 120_000)).toBe(false)
-  expect(matrixStartupBlocking(ready, 120_000)).toBe(false)
+  expect(matrixStartupBlocking({ ...ready, agentRoster: undefined })).toBe(false)
+  expect(matrixStartupBlocking({ ...ready, agentRoster: { state: 'loading', since: 1 } })).toBe(false)
+  expect(matrixStartupBlocking(ready)).toBe(false)
 })
 
 it('paints the saved roster during initial sync and removes it when the SDK is ready', () => {
@@ -1161,12 +975,14 @@ it('paints the saved roster during initial sync and removes it when the SDK is r
   expect(screen.queryByText('Saved chat')).toBeNull()
 })
 
-it('keeps a failed roster on the existing launch with a retry instead of claiming missing setup', () => {
+it('never holds the window for a failed roster read: the app opens and the roster retries inside it', () => {
   const failed: MatrixSnapshot = { ...base, readiness: { phase: 'ready', since: 1 }, agentRoster: { state: 'unavailable', since: 1 } }
-  render(<I18nProvider configClient={null} initialLocale="en"><MatrixStartupScreen onDone={vi.fn()} snapshot={failed} /></I18nProvider>)
-  expect(screen.getByRole('button', { name: 'Try again' })).toBeTruthy()
+  const onDone = vi.fn()
+  const view = render(<I18nProvider configClient={null} initialLocale="en"><MatrixStartupScreen onDone={onDone} snapshot={failed} /></I18nProvider>)
+  expect(view.container.textContent).toBe('')
   expect(screen.queryByText(/isn.t set up/)).toBeNull()
-  expect(matrixStartupBlocking(failed, 120_000)).toBe(false)
+  expect(onDone).toHaveBeenCalledOnce()
+  expect(matrixStartupBlocking(failed)).toBe(false)
 })
 
 describe('startup screen accessibility', () => {

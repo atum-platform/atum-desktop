@@ -1,4 +1,8 @@
-import type { WorkAccountConsentRecord, WorkAccountConsentSetInput } from '../../../shared/matrix-work'
+import {
+  WORK_ACCOUNT_CONSENT_ALREADY_CONFIGURED,
+  type WorkAccountConsentRecord,
+  type WorkAccountConsentSetInput
+} from '../../../shared/matrix-work'
 import type { WorkRelayPlan } from '../../../shared/matrix-work-relay'
 
 import {
@@ -62,7 +66,7 @@ export function deviceServiceCall(options: DeviceServicePlatformOptions) {
       // The status and closed-set structured consent code are the only things a caller may act on: no arbitrary body text.
       let code: string | undefined
 
-      if (response.status === 403) {
+      if (response.status === 403 || response.status === 409) {
         try {
           const payload = (await response.json()) as {
             error?: unknown
@@ -72,15 +76,23 @@ export function deviceServiceCall(options: DeviceServicePlatformOptions) {
           if (
             payload &&
             typeof payload === 'object' &&
+            response.status === 403 &&
             (payload.error === 'work_consent_required' ||
               (payload.details &&
                 typeof payload.details === 'object' &&
                 payload.details.reason === 'work_consent_required'))
           ) {
             code = 'work_consent_required'
+          } else if (
+            response.status === 409 &&
+            payload?.details &&
+            typeof payload.details === 'object' &&
+            payload.details.reason === WORK_ACCOUNT_CONSENT_ALREADY_CONFIGURED
+          ) {
+            code = WORK_ACCOUNT_CONSENT_ALREADY_CONFIGURED
           }
         } catch {
-          // Empty or non-JSON 403 body: keep status only.
+          // Empty or non-JSON 403/409 body: keep status only.
         }
       }
 
@@ -217,13 +229,24 @@ export function createWorkConsentClient(options: DeviceServicePlatformOptions): 
       ),
     revoke: async (provider = 'codex') => record(await call('work_consent_revoke', { provider }), provider),
     readAccountConsent: async () => accountRecord(await call('work_account_consent_read', {})),
-    setAccountConsent: async input =>
-      accountRecord(
-        await call('work_account_consent_set', {
-          alsoWhenScheduled: input.alsoWhenScheduled,
-          ...(input.resumePlan !== undefined ? { resumePlan: input.resumePlan } : {})
-        })
-      ),
+    async setAccountConsent(input) {
+      try {
+        return accountRecord(
+          await call('work_account_consent_set', {
+            alsoWhenScheduled: input.alsoWhenScheduled,
+            ...(input.resumePlan !== undefined ? { resumePlan: input.resumePlan } : {}),
+            ...(input.onlyIfUntouched ? { onlyIfUntouched: true } : {})
+          })
+        )
+      } catch (error) {
+        // The code is the message so it survives the IPC hop to the window (Electron keeps only the message).
+        if (error instanceof Error && 'code' in error && error.code === WORK_ACCOUNT_CONSENT_ALREADY_CONFIGURED) {
+          throw Object.assign(new Error(WORK_ACCOUNT_CONSENT_ALREADY_CONFIGURED), { status: 409, code: WORK_ACCOUNT_CONSENT_ALREADY_CONFIGURED })
+        }
+
+        throw error
+      }
+    },
     revokeAccountConsent: async () => accountRecord(await call('work_account_consent_revoke', {}))
   }
 }

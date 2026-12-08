@@ -8,7 +8,6 @@ import type { MatrixSnapshot, MatrixUiBridge } from '../../shared/matrix'
 import {
   defaultMatrixCheckInSettings,
   emptyMatrixCheckInLedger,
-  matrixCheckInCost,
   type MatrixCheckInNudge,
   type MatrixCheckInsSnapshot
 } from '../../shared/matrix-check-ins'
@@ -167,14 +166,14 @@ describe('a check-in in the chat', () => {
 })
 
 describe("the assistant's chat, above the message box", () => {
-  it('mentions check-ins once, with the brief time and the cost, and closing it is remembered', async () => {
+  it('mentions check-ins once, with the brief time and no day-one price, and closing it is remembered', async () => {
     const command = bridge()
     const fresh = records({ settings: defaultMatrixCheckInSettings() })
     render(wrap(<MatrixCheckInsNotice onOpenSettings={() => {}} snapshot={snapshot(fresh)} />))
 
-    const cost = matrixCheckInCost()
     expect(screen.getByText(copy.intro('8:00 AM'))).toBeTruthy()
-    expect(screen.getByText(copy.cost(String(cost.perDay), cost.atMost.toLocaleString('en')))).toBeTruthy()
+    expect(document.querySelector('[data-matrix-check-ins-cost]')).toBeNull()
+    expect(document.body.textContent).not.toMatch(/Proton/u)
 
     fireEvent.click(screen.getByRole('button', { name: copy.introDismiss }))
     await waitFor(() =>

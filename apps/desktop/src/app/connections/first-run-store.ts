@@ -22,7 +22,7 @@ import {
 } from '../../../shared/matrix-work'
 import { WORK_RELAY_PLANS, type WorkRelayPlan, type WorkRelaySelection } from '../../../shared/matrix-work-relay'
 
-import { captureFirstRunAccount, resetFirstRunAsk, setFirstRunHasConnectedPlans } from './first-run-controller'
+import { captureFirstRunAccount, resetFirstRunAsk } from './first-run-controller'
 import {
   $workAccountConsent,
   beginWorkAccountConsentRead,
@@ -218,12 +218,6 @@ export async function loadFirstRunLabels(bridge: Partial<Pick<MatrixWorkBridge, 
     if (version === labelLookupVersion && workKey === workPlanKey($work.get())) {
       flagJustReady($firstRunLabels.get(), next)
       $firstRunLabels.set(next)
-      const readyPlans = WORK_RELAY_PLANS.filter(plan => {
-        const key = plan === 'opencode-go' ? 'opencode' : plan
-
-        return next[key]?.state === 'ready'
-      })
-      setFirstRunHasConnectedPlans(readyPlans.length > 0, readyPlans)
     }
 
     return next

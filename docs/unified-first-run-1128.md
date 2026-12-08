@@ -1,5 +1,9 @@
 # Unified first run, slice A (2026-11-28)
 
+> **Superseded in part (2026-12-08, NF-2):** the Sure cascade, the runner registry and the welcome gate on the
+> Connections row are gone. Minute one is the AI-plan opt-in (when it applies) plus Connect Google · Not now,
+> from T=0. See `docs/new-user-flow-nf2-deambush-1208.md`.
+
 **Plan of record:** `docs/plans/2026-11-28-unified-first-run-and-48h.md` (branch `docs/unified-first-run`), slice A.
 **Storyboard:** `docs/mockups/new-user-flow/` (branch `docs/new-user-flow-mockups`), frames 05–12.
 **Owner decisions (2026-11-28):** the 48-hour clock starts at the welcome; first learning starts with whatever is

@@ -61,7 +61,7 @@ describe('WorkConsentCard: the words', () => {
     ['all', 'chat', 'Allow your AI plans?', 'Another model answered because Claude isn’t allowed yet.'],
     ['all', 'routine', 'Allow your AI plans?', 'A scheduled routine tried to use Claude.'],
     ['scheduled', 'chat', 'Let routines use your AI plans too?', 'Your chats already use Claude.'],
-    ['scheduled', 'routine', 'Let routines use your AI plans too?', 'so your routines can use your AI plans too.'],
+    ['scheduled', 'routine', 'Let routines use your AI plans too?', 'so your routines can use your AI plans too, until you turn it off.'],
     ['plan_paused', 'chat', 'Use Claude with your assistants again?', 'You paused Claude, so another model answered.'],
     ['plan_paused', 'routine', 'Use Claude with your assistants again?', 'You paused Claude, so a scheduled routine couldn’t use it.']
   ] as const)('%s / %s: a plain title and one sentence, one click, no checkbox', (scope, trigger, title, body) => {

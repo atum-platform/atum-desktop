@@ -151,7 +151,7 @@ import { MODEL_PICKER_VARS, PICKER_NOTE, PICKER_ROW, PICKER_TRIGGER } from './mo
 import { SharedAgentModelEffort, SharedAgentModelPicker } from './shared-agent-model-picker'
 import { MATRIX_FALLBACK_WHY } from './subscription-fallback-line'
 import { SubscriptionConnectFlow } from './subscriptions'
-import { type WorkConsentPickerProblem, WorkConsentPickerPrompt } from './work-consent-picker-prompt'
+import { type WorkConsentPickerProblem, WorkConsentPickerPrompt } from './work-consent-card'
 
 type ConnectedCatalog =
   | { status: 'idle' | 'loading' | 'failed' | 'unavailable' }

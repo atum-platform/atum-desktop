@@ -6,7 +6,7 @@ import { I18nProvider, type Locale } from '@/i18n'
 
 import type { WorkRelayPlan } from '../../shared/matrix-work-relay'
 
-import { type WorkConsentPickerProblem, WorkConsentPickerPrompt, workConsentPickerResumes } from './work-consent-picker-prompt'
+import { type WorkConsentPickerProblem, WorkConsentPickerPrompt, workConsentPickerResumes } from './work-consent-card'
 
 const MODEL = 'Claude Sonnet 5.5'
 

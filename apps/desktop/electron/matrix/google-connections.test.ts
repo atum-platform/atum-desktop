@@ -165,6 +165,29 @@ describe('MatrixGoogleConnections', () => {
     expect(h.publishFence).not.toHaveBeenCalled()
   })
 
+  it('opens no browser when the Google fence cannot be published, or the account switches before it lands (NF-2, Astra #6)', async () => {
+    const failed = harness()
+    authorizeGoogle.mockClear()
+    failed.publishFence.mockRejectedValueOnce(new Error('fence_publication_failed'))
+    await expect(failed.connections.connect('email-calendar')).resolves.toEqual({ status: null, error: 'fence' })
+    expect(authorizeGoogle).not.toHaveBeenCalled()
+    expect(failed.openExternal).not.toHaveBeenCalled()
+    expect(failed.fetchImpl).not.toHaveBeenCalled()
+
+    const switched = harness()
+    authorizeGoogle.mockClear()
+    const pending = deferred<{ v: 1; since: number }>()
+    switched.publishFence.mockImplementationOnce(() => pending.promise)
+    const operation = switched.connections.connect('drive')
+    await vi.waitFor(() => expect(switched.publishFence).toHaveBeenCalledOnce())
+    switched.setOwner(owner(ACCOUNT_B))
+    pending.resolve({ v: 1, since: 1 })
+    await expect(operation).resolves.toEqual({ status: null, error: 'cancelled' })
+    expect(authorizeGoogle).not.toHaveBeenCalled()
+    expect(switched.openExternal).not.toHaveBeenCalled()
+    expect(switched.fetchImpl).not.toHaveBeenCalled()
+  })
+
   it('never overwrites an in-flight authority and refuses a new account until cancellation settles', async () => {
     const h = harness()
     const pending = deferred<{ v: 1; since: number }>()

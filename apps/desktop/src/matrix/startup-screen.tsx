@@ -1,7 +1,6 @@
 import { useStore } from '@nanostores/react'
 import { useEffect, useRef, useState } from 'react'
 
-import { $work, workPlansSettled } from '@/app/work/store'
 import { Button } from '@/components/ui/button'
 import { useReducedMotion } from '@/hooks/use-reduced-motion'
 import { useI18n } from '@/i18n'
@@ -16,7 +15,6 @@ import {
 } from '../../shared/matrix'
 import { matrixAgentAnswersInCloud } from '../../shared/matrix-agent-actions'
 import { matrixFirstRunCopy } from '../../shared/matrix-first-run-copy'
-import { WORK_STARTUP_PLAN_WAIT_MS } from '../../shared/matrix-work'
 
 import { useAccountStepCopy } from './account-step-copy'
 import { useAppCopy } from './app-copy'
@@ -226,26 +224,13 @@ export function matrixLaunchPreparation(snapshot: MatrixSnapshot): MatrixLaunchP
   )
 }
 
-/** Cold start waits only for sign-in/chat sync, an account step, the first roster read, and the
- * brief normal-starting-assistant wait. Assistant, roster-refresh, and app-catalog trouble stays
- * inside the open app and keeps retrying in the background. */
-/** The longest the launch waits on a normally starting assistant after roster convergence. A
- * step that never answers must not keep the window closed: after this the app opens and the
- * assistant's own row keeps showing that it is starting. */
-export const MATRIX_LAUNCH_START_WAIT_MS = 20_000
-
 /**
- * The longest the launch waits, once the chats are ready, for Work's providers (owner 2026-11-29:
- * "keep Work loading behind loading screen in the beginning until it's up"). Work can start late on
- * a busy Mac, so after this the window opens and its model chips stay neutral until Work answers.
+ * Cold start waits only for sign-in/chat sync and an account step (REQ-NEW-USER-FLOW-LEAN-01 NF-2): the window opens into the
+ * live chat as soon as the chat session is ready. The assistant roster, a starting assistant and Work's AI plans hydrate inside
+ * the open app (their rows, chats and model chips say so and keep retrying), never behind this screen. The brand hold
+ * (`MATRIX_LAUNCH_HOLD_MS`) is the only extra moment, and a key or click skips it.
  */
-export const MATRIX_LAUNCH_WORK_WAIT_MS = WORK_STARTUP_PLAN_WAIT_MS
-
-/**
- * `waitedMs`: how long this launch screen has been up (omitted means just shown). `workPlansReady`:
- * Work's providers have answered, or there is nothing to wait for (`workPlansSettled`).
- */
-export function matrixStartupBlocking(snapshot: MatrixSnapshot, waitedMs = 0, workPlansReady = true): boolean {
+export function matrixStartupBlocking(snapshot: MatrixSnapshot): boolean {
   if (!snapshot.identity || snapshot.state === 'signed_out' || snapshot.state === 'signing_in') {
     return false
   }
@@ -254,16 +239,8 @@ export function matrixStartupBlocking(snapshot: MatrixSnapshot, waitedMs = 0, wo
     return matrixLaunchUnreachable(snapshot)
   }
 
-  const readiness = snapshot.readiness
-
-  if (readiness) {
-    return (
-      !matrixChatReady(snapshot) ||
-      matrixLaunchAccountStep(snapshot) !== null ||
-      (snapshot.agentRoster?.state !== 'ready' && waitedMs < MATRIX_LAUNCH_START_WAIT_MS) ||
-      (Boolean(matrixLaunchPreparation(snapshot)) && waitedMs < MATRIX_LAUNCH_START_WAIT_MS) ||
-      (!workPlansReady && waitedMs < MATRIX_LAUNCH_WORK_WAIT_MS)
-    )
+  if (snapshot.readiness) {
+    return !matrixChatReady(snapshot) || matrixLaunchAccountStep(snapshot) !== null
   }
 
   // Builds without the readiness gate: the older setup steps.
@@ -273,8 +250,7 @@ export function matrixStartupBlocking(snapshot: MatrixSnapshot, waitedMs = 0, wo
 
   return (
     snapshot.state === 'ready' &&
-    (matrixLaunchAccountStep(snapshot) !== null || Boolean(snapshot.domainEnabled && snapshot.startup?.state === 'working') ||
-      (snapshot.firstRunWorkPending === true && !workPlansReady && waitedMs < MATRIX_LAUNCH_WORK_WAIT_MS))
+    (matrixLaunchAccountStep(snapshot) !== null || Boolean(snapshot.domainEnabled && snapshot.startup?.state === 'working'))
   )
 }
 
@@ -391,13 +367,7 @@ export function MatrixStartupScreen({ onDone, snapshot }: { onDone: () => void; 
   const [eclipse] = useState(launchEclipseSupported)
   const [brief, setBrief] = useState(false)
   const [planSignInOpen, setPlanSignInOpen] = useState(false)
-  // When this launch screen first showed; the brief assistant wait is measured from here.
-  const [shownAt] = useState(() => Date.now())
-  const [clock, setClock] = useState(() => Date.now())
-  const work = useStore($work)
-  const waitingForEnrollment = snapshot.firstRunWorkPending === true && work == null
-  const workPlansReady = !waitingForEnrollment && workPlansSettled(work)
-  const blocking = matrixStartupBlocking(snapshot, clock - shownAt, workPlansReady)
+  const blocking = matrixStartupBlocking(snapshot)
   const chatReady = matrixChatReady(snapshot)
   const unreachable = matrixLaunchUnreachable(snapshot)
   const preparation = matrixLaunchPreparation(snapshot)
@@ -420,13 +390,12 @@ export function MatrixStartupScreen({ onDone, snapshot }: { onDone: () => void; 
       : !snapshot.readiness || snapshot.readiness.phase === 'ready')
 
   const firstRun = snapshot.firstRunWelcome === 'open'
-  const briefFirstRun = firstRun && workPlansReady && allPassed
+  const briefFirstRun = firstRun && allPassed
   const finaleFacts = useRef({ allPassed, briefFirstRun })
 
   // Nothing to wait for when the window first draws (a reload mid-session): open straight
   // to the chat. Every sign-in and cold start begins connecting, so it is shown.
-  // Work alone never brings the launch back over a window that is already open (a reload).
-  const [shown] = useState(() => matrixStartupBlocking(snapshot, 0, !waitingForEnrollment))
+  const [shown] = useState(() => matrixStartupBlocking(snapshot))
   const blocked = readiness?.phase === 'blocked' || readiness?.phase === 'degraded' ? readiness : undefined
   const recoveryRequired = readiness?.code === 'recovery_required'
   // Without an assistant (no readiness) only the old setup steps apply.
@@ -547,11 +516,7 @@ export function MatrixStartupScreen({ onDone, snapshot }: { onDone: () => void; 
       return
     }
 
-    const id = window.setInterval(() => {
-      const at = Date.now()
-      setNow(at)
-      setClock(at)
-    }, 500)
+    const id = window.setInterval(() => setNow(Date.now()), 500)
 
     return () => window.clearInterval(id)
   }, [finale])

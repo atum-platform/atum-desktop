@@ -1,66 +1,25 @@
 import { act, renderHook } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import * as controller from './first-run-controller'
 import {
   $firstRunAsk,
-  confirmFirstRunGoogle,
   FIRST_RUN_GREETING_RETRY_MS,
   firstRunAskOpen,
-  type FirstRunAskRunner,
-  firstRunChoose,
   firstRunHoldsNotices,
-  firstRunNextStep,
-  firstRunNotNow,
-  firstRunStage,
-  type FirstRunSureStep,
   recordFirstRunConnectedGates,
-  registerFirstRunAskRunner,
   resetFirstRunAsk,
   runFirstRunAutoPass,
-  runFirstRunGoogle,
-  runFirstRunSure,
+  settleFirstRunAsk,
   useFirstRunGreetingPhase
 } from './first-run-controller'
-import { bindFirstRunAccount } from './first-run-store'
 
 afterEach(() => {
   vi.useRealTimers()
   resetFirstRunAsk()
 })
 
-/** A runner whose steps record their order and the progress line's step/next at the time each one ran. */
-function runner(pending: FirstRunSureStep[], fail: FirstRunSureStep[] = []) {
-  const open = new Set(pending)
-  const seen: string[] = []
-
-  const value: FirstRunAskRunner & { seen: string[] } = {
-    seen,
-    pending: () => [...open],
-    run: vi.fn(async (step: FirstRunSureStep) => {
-      const { next, step: now } = $firstRunAsk.get()
-      seen.push(`${now}>${next ?? '-'}`)
-      open.delete(step)
-
-      if (fail.includes(step)) {
-        throw new Error('denied')
-      }
-    }),
-    admitLearning: vi.fn(async () => {}),
-    notNow: vi.fn(async () => {})
-  }
-
-  return value
-}
-
-describe('the first run’s one sequencer', () => {
-  it('shows the Connections list only after the welcome or the quiet state', () => {
-    expect(firstRunStage({ greeting: false, phase: 'pending' })).toEqual({ greeting: 'pending', connections: false })
-    expect(firstRunStage({ greeting: false, phase: 'retrying' })).toEqual({ greeting: 'retrying', connections: false })
-    expect(firstRunStage({ greeting: false, phase: 'quiet' })).toEqual({ greeting: 'quiet', connections: true })
-    // A welcome wins whatever the waiting phase was.
-    expect(firstRunStage({ greeting: true, phase: 'quiet' })).toEqual({ greeting: 'generated', connections: true })
-  })
-
+describe('the first chat’s welcome', () => {
   it('asks once more after the wait, then goes quiet; Try again asks again', () => {
     vi.useFakeTimers()
     const resend = vi.fn(async () => {})
@@ -104,150 +63,36 @@ describe('the first run’s one sequencer', () => {
   })
 })
 
-describe('the conversational ask', () => {
-  it('Sure runs the pending steps one after another in order, with what comes next, then offers Google as one tap', async () => {
-    const steps = runner(['google', 'mac-reach', 'folders'])
-    registerFirstRunAskRunner(steps)
-
-    await runFirstRunSure()
-
-    // Messages had nothing to ask: skipped. Each line names the step after it, Google last.
-    expect(steps.seen).toEqual(['folders>mac-reach', 'mac-reach>google'])
-    expect(steps.admitLearning).toHaveBeenCalledOnce()
-    expect($firstRunAsk.get()).toMatchObject({ phase: 'google', ran: ['folders', 'mac-reach'] })
-    expect($firstRunAsk.get().step).toBeUndefined()
-
-    await runFirstRunGoogle()
-    expect(steps.run).toHaveBeenLastCalledWith('google')
-    expect($firstRunAsk.get().phase).toBe('done')
+describe('the minute-one row (owner decision B2)', () => {
+  it('has no multi-step Sure cascade, runner registry or runner wait any more', () => {
+    for (const gone of ['FIRST_RUN_SURE_ORDER', 'FIRST_RUN_RUNNER_WAIT_MS', 'runFirstRunSure', 'registerFirstRunAskRunner', 'firstRunStage']) {
+      expect(controller).not.toHaveProperty(gone)
+    }
   })
 
-  it('a denied step settles quietly and the next one still runs; with no Google left it ends done', async () => {
-    const steps = runner(['folders', 'messages'], ['folders'])
-    registerFirstRunAskRunner(steps)
-
-    await runFirstRunSure()
-
-    expect(steps.seen).toEqual(['folders>messages', 'messages>-'])
-    expect($firstRunAsk.get().phase).toBe('done')
-  })
-
-  it('offers Google again until it connects, including when consent confirms in the background', async () => {
-    const steps = runner(['google'])
-    vi.mocked(steps.run)
-      .mockResolvedValueOnce(undefined)
-      .mockRejectedValueOnce(new Error('cancelled'))
-    registerFirstRunAskRunner(steps)
-
-    await runFirstRunSure()
-    await runFirstRunGoogle()
-    expect($firstRunAsk.get()).toMatchObject({ phase: 'google', ran: ['google'] })
-    await runFirstRunGoogle()
-    expect($firstRunAsk.get()).toMatchObject({ phase: 'google', ran: ['google'] })
-
-    confirmFirstRunGoogle()
-    expect($firstRunAsk.get().phase).toBe('done')
-  })
-
-  it('keeps running while the list moves (the welcome card closing), and settles if it never comes back', async () => {
-    vi.useFakeTimers()
-    const first = runner(['folders', 'messages'])
-    const unregister = registerFirstRunAskRunner(first)
-    first.run = vi.fn(async () => {
-      // The first connected source closes the welcome: this list unmounts and the chat's list takes over.
-      unregister()
-    })
-
-    const second = runner(['messages'])
-    const done = runFirstRunSure(1_000)
-
-    await vi.advanceTimersByTimeAsync(0)
-    expect(first.run).toHaveBeenCalledWith('folders')
-    registerFirstRunAskRunner(second)
-    await done
-
-    expect(second.run).toHaveBeenCalledExactlyOnceWith('messages')
-    expect($firstRunAsk.get().phase).toBe('done')
-  })
-
-  it('ends the outgoing account’s Sure sequence when a Mac permission returns after sign-out', async () => {
-    bindFirstRunAccount('@first:test')
-    let finish!: () => void
-    const permission = new Promise<void>(resolve => { finish = resolve })
-    const first = runner(['folders', 'messages'])
-    first.run = vi.fn(async () => { await permission })
-    registerFirstRunAskRunner(first)
-    const done = runFirstRunSure()
-    await vi.waitFor(() => expect(first.run).toHaveBeenCalledOnce())
-    bindFirstRunAccount(null)
-    bindFirstRunAccount('@second:test')
-    const second = runner(['messages'])
-    registerFirstRunAskRunner(second)
-    finish()
-    await done
-    expect(second.run).not.toHaveBeenCalled()
-    expect(second.admitLearning).not.toHaveBeenCalled()
-    expect($firstRunAsk.get()).toMatchObject({ phase: 'ask', ran: [], autoPass: 'new' })
-  })
-
-  it('Sure and Not now answer once; Not now hands the rest to the list', async () => {
-    const steps = runner(['folders'])
-    registerFirstRunAskRunner(steps)
-
-    await firstRunNotNow()
-    expect(steps.notNow).toHaveBeenCalledOnce()
-    expect($firstRunAsk.get().phase).toBe('later')
-
-    await runFirstRunSure()
-    expect(steps.run).not.toHaveBeenCalled()
-    await firstRunNotNow()
-    expect(steps.notNow).toHaveBeenCalledOnce()
-  })
-
-  it('Not now at the Google tap just ends the ask', async () => {
-    const steps = runner(['google'])
-    registerFirstRunAskRunner(steps)
-
-    await runFirstRunSure()
-    expect($firstRunAsk.get().phase).toBe('google')
-    await firstRunNotNow()
-
-    expect($firstRunAsk.get().phase).toBe('done')
-    expect(steps.notNow).not.toHaveBeenCalled()
-    expect(steps.run).not.toHaveBeenCalledWith('google')
-  })
-
-  it('holds other notices until the ask is answered, unless the list was opened instead', () => {
+  it('is open until answered: Connect Google settles it done, Not now later, and only once', () => {
     expect(firstRunAskOpen($firstRunAsk.get())).toBe(true)
-
-    for (const phase of ['running', 'google'] as const) {
-      expect(firstRunAskOpen({ ...$firstRunAsk.get(), phase })).toBe(true)
-    }
-
-    for (const phase of ['done', 'later'] as const) {
-      expect(firstRunAskOpen({ ...$firstRunAsk.get(), phase })).toBe(false)
-    }
-
-    firstRunChoose()
+    settleFirstRunAsk('later')
+    expect($firstRunAsk.get().phase).toBe('later')
+    settleFirstRunAsk('done')
+    expect($firstRunAsk.get().phase).toBe('later')
     expect(firstRunAskOpen($firstRunAsk.get())).toBe(false)
+
+    resetFirstRunAsk()
+    settleFirstRunAsk('done')
+    expect($firstRunAsk.get().phase).toBe('done')
   })
 
-  it('names the next pending step, Google last', () => {
-    expect(firstRunNextStep(0, ['folders', 'messages', 'google'])).toBe('messages')
-    expect(firstRunNextStep(1, ['messages', 'google'])).toBe('google')
-    expect(firstRunNextStep(2, ['mac-reach'])).toBeUndefined()
-  })
-
-  it('runs the initial pass once and respects Not now when Google becomes ready later', async () => {
+  it('runs the prompt-free pass once and respects Not now when Google becomes ready later', async () => {
     const connect = vi.fn(async () => {})
     await runFirstRunAutoPass(() => false, connect)
     await runFirstRunAutoPass(() => false, connect)
-    await firstRunNotNow(0)
+    settleFirstRunAsk('later')
     await runFirstRunAutoPass(() => true, connect)
     expect(connect).toHaveBeenCalledExactlyOnceWith(false)
   })
 
-  it('runs late Google once if it becomes ready during the initial pass and Sure is running', async () => {
+  it('runs late Google once if it becomes ready during the initial pass', async () => {
     let ready = false
     let finish!: () => void
     const initial = new Promise<void>(resolve => { finish = resolve })
@@ -256,78 +101,31 @@ describe('the conversational ask', () => {
     })
 
     const pass = runFirstRunAutoPass(() => ready, connect)
-    $firstRunAsk.set({ ...$firstRunAsk.get(), phase: 'running', step: 'messages' })
     ready = true
     finish()
     await pass
 
     expect(connect.mock.calls).toEqual([[false], [true]])
-    expect($firstRunAsk.get()).toMatchObject({ phase: 'running', step: 'messages', autoPass: 'done' })
+    expect($firstRunAsk.get()).toMatchObject({ phase: 'ask', autoPass: 'done' })
   })
 
-  it('records connected gates without duplicates across ask phases and clears them on resetFirstRunAsk', async () => {
-    const steps = runner(['folders', 'google'])
-    registerFirstRunAskRunner(steps)
-
+  it('records connected gates without duplicates across phases and clears them on resetFirstRunAsk', () => {
     recordFirstRunConnectedGates(['team_spaces', 'folders'])
     recordFirstRunConnectedGates(['folders', 'messages'])
-    expect($firstRunAsk.get().connectedGates).toEqual(['team_spaces', 'folders', 'messages'])
-
-    await runFirstRunSure()
-    expect($firstRunAsk.get().phase).toBe('google')
-    expect($firstRunAsk.get().connectedGates).toEqual(['team_spaces', 'folders', 'messages'])
-
-    await runFirstRunGoogle()
-    expect($firstRunAsk.get().phase).toBe('done')
-    expect($firstRunAsk.get().connectedGates).toEqual(['team_spaces', 'folders', 'messages'])
+    settleFirstRunAsk('done')
+    expect($firstRunAsk.get()).toMatchObject({ phase: 'done', connectedGates: ['team_spaces', 'folders', 'messages'] })
 
     resetFirstRunAsk()
     expect($firstRunAsk.get().connectedGates).toEqual([])
   })
 
-  it('runs Not now at once and waits at most once when source discovery is unready', async () => {
-    vi.useFakeTimers()
-    const hung = {
-      ...runner(['mac-reach']),
-      ready: () => false
-    }
-    registerFirstRunAskRunner(hung)
-
-    await firstRunNotNow(5_000)
-    expect(hung.notNow).toHaveBeenCalledOnce()
-
+  it('an auto pass that outlives its account never touches the next account’s row', async () => {
+    let finish!: () => void
+    const pass = runFirstRunAutoPass(() => false, () => new Promise<void>(resolve => { finish = resolve }))
     resetFirstRunAsk()
-    registerFirstRunAskRunner(hung)
-    const done = runFirstRunSure(1_000)
-    await vi.advanceTimersByTimeAsync(999)
-    expect(hung.run).not.toHaveBeenCalled()
-    await vi.advanceTimersByTimeAsync(1)
-    await done
-    expect(hung.run).toHaveBeenCalledExactlyOnceWith('mac-reach')
-    expect(hung.admitLearning).toHaveBeenCalledOnce()
-    expect($firstRunAsk.get().phase).toBe('done')
-  })
+    finish()
+    await pass
 
-  it('resumes Sure as soon as source discovery becomes ready', async () => {
-    vi.useFakeTimers()
-    registerFirstRunAskRunner({
-      ...runner([]),
-      ready: () => false
-    })
-
-    const done = runFirstRunSure(5_000)
-    await vi.advanceTimersByTimeAsync(0)
-    expect($firstRunAsk.get().phase).toBe('running')
-
-    const settled = {
-      ...runner(['folders']),
-      ready: () => true
-    }
-    registerFirstRunAskRunner(settled)
-    await done
-
-    expect(settled.run).toHaveBeenCalledExactlyOnceWith('folders')
-    expect(settled.admitLearning).toHaveBeenCalledOnce()
-    expect($firstRunAsk.get().phase).toBe('done')
+    expect($firstRunAsk.get()).toMatchObject({ phase: 'ask', autoPass: 'new' })
   })
 })

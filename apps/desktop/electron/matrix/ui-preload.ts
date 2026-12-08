@@ -212,7 +212,8 @@ const bridge: MatrixUiBridge = {
       kind: 'setAccountConsent',
       input: {
         alsoWhenScheduled: input.alsoWhenScheduled,
-        ...(input.resumePlan !== undefined ? { resumePlan: input.resumePlan } : {})
+        ...(input.resumePlan !== undefined ? { resumePlan: input.resumePlan } : {}),
+        ...(input.onlyIfUntouched ? { onlyIfUntouched: true } : {})
       }
     }),
     revokeAccountConsent: () => ipcRenderer.invoke(MATRIX_WORK_IPC.request, { kind: 'revokeAccountConsent' }),

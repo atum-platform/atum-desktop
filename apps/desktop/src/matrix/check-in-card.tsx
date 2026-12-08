@@ -1,7 +1,6 @@
 import { useEffect, useState } from 'react'
 
 import { MarkdownContent } from '@/components/assistant-ui/markdown-surface'
-import { ProtonMark } from '@/components/brand/proton-mark'
 import { Button } from '@/components/ui/button'
 import { Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
@@ -10,7 +9,6 @@ import { Brain, Calendar, FileText, type IconComponent, Mail, X } from '@/lib/ic
 import type { MatrixIdentity, MatrixSnapshot } from '../../shared/matrix'
 import {
   type MatrixCheckInChange,
-  matrixCheckInCost,
   type MatrixCheckInFeedbackChange,
   type MatrixCheckInNudge,
   matrixCheckInsAsking,
@@ -18,7 +16,7 @@ import {
   type MatrixCheckInsSnapshot
 } from '../../shared/matrix-check-ins'
 
-import { matrixCheckInClock, matrixCheckInProtons, matrixCheckInsCopy, matrixCheckInTime } from './check-ins-copy'
+import { matrixCheckInClock, matrixCheckInsCopy, matrixCheckInTime } from './check-ins-copy'
 import { MATRIX_MARKDOWN_HOST } from './markdown-host'
 
 const SOURCE_ICONS: Record<MatrixCheckInNudge['source'], IconComponent> = {
@@ -253,9 +251,6 @@ export function MatrixCheckInsNotice({
       .finally(() => setPending(false))
   }
 
-  const cost = matrixCheckInCost()
-  const perDay = matrixCheckInProtons(cost.perDay, locale)
-  const atMost = matrixCheckInProtons(cost.atMost, locale)
   const introduced = () => changeMatrixCheckIns(identity, { field: 'introduced' })
 
   const dismiss = (
@@ -328,14 +323,9 @@ export function MatrixCheckInsNotice({
                 <p className="text-sm text-(--atum-ink-soft)">
                   {copy.intro(checkIns.settings.brief ? matrixCheckInTime(checkIns.settings.brief, locale) : null)}
                 </p>
-                {snapshot.ownModel ? (
+                {snapshot.ownModel && (
                   <p className="text-xs text-(--atum-ink-muted)" data-matrix-check-ins-model>
                     {copy.ownModel}
-                  </p>
-                ) : (
-                  <p className="flex items-center gap-1.5 text-xs text-(--atum-ink-muted)" data-matrix-check-ins-cost>
-                    <ProtonMark aria-hidden className="size-3 shrink-0" />
-                    {copy.cost(perDay, atMost)}
                   </p>
                 )}
               </div>

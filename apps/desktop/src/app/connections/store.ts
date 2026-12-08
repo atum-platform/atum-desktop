@@ -9,7 +9,6 @@ import { parseAccountConnectionsView } from '../../../shared/account-connections
 import { type MatrixWorkBridge, parseWorkAccountConsentRecord } from '../../../shared/matrix-work'
 import type { WorkRelayPlan } from '../../../shared/matrix-work-relay'
 
-import { connectedAccountPlans, setFirstRunAccountHasConnectedPlans } from './first-run-controller'
 import { accountPlanRow } from './view'
 import {
   $workAccountConsent,
@@ -59,11 +58,6 @@ export {
 
 /** The account's connections, one read for every feature. `undefined`: not read yet; `null`: nothing could answer here. */
 export const $accountConnections = atom<AccountConnectionsView | null | undefined>(undefined)
-
-$accountConnections.listen(view => {
-  const plans = connectedAccountPlans(view)
-  setFirstRunAccountHasConnectedPlans(plans.length > 0, plans)
-})
 
 /**
  * The one connect sheet, open for one plan. `allow`: the plan is connected already and only the account's consent is missing (the
