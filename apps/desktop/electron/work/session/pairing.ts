@@ -4,6 +4,7 @@ import type { WebContents } from 'electron'
 
 import { type WorkIncarnation, workPairingOrigin } from '../sidecar/process'
 
+import type { WorkPartitionWipeScope } from './partition'
 import type { PairingGrantLookup, T3AuthCli } from './t3-auth'
 
 /**
@@ -23,8 +24,8 @@ export interface OwnerViewPort {
   signedIn(signal?: AbortSignal): Promise<boolean>
   /** Drop the initial navigation history. */
   clearHistory(): void
-  /** Wipe cookies and storage of the partition. */
-  clearPartition(): Promise<void>
+  /** Wipe cookies and storage of the partition (`credentials` keeps `localStorage`; `all` clears everything). */
+  clearPartition(scope: WorkPartitionWipeScope): Promise<void>
   close(): void
   /** Fires once when the view goes away for any reason (user closed it, crash, `close()`). */
   onClosed(listener: () => void): void
@@ -118,7 +119,7 @@ async function abandon(
 
   // Each step runs even when an earlier one fails: the full reset on the
   // stopped home that follows is the backstop, this is the immediate cut.
-  await view.clearPartition().catch(() => undefined)
+  await view.clearPartition('credentials').catch(() => undefined)
 
   if (grantId) {
     await cli.revokePairing(grantId).catch(() => undefined)

@@ -83,7 +83,8 @@ export function bindWorkDesktopControl(options: {
     }
     if (buffer.length > 4096) {close()}
   })
-  send({ type: 'desktopTelemetryHello', electronPid: process.pid })
+  const sendHello = () => send({ type: 'desktopTelemetryHello', electronPid: process.pid })
+  sendHello()
 
-  return { ready: readyPromise }
+  return { ready: readyPromise, resendHello: sendHello }
 }

@@ -2,7 +2,9 @@ import semver from 'semver'
 
 import type { WorkIncarnation } from '../sidecar/process'
 
+import { removeDurably } from './files'
 import { type OwnerViewPort, pairOwnerView } from './pairing'
+import type { WorkPartitionWipeScope } from './partition'
 import { partitionFor, type WorkSessionAccount, workSessionPaths, type WorkSessionPaths } from './paths'
 import { WorkSessionError } from './redact'
 import { homeRunningFromRuntimeFile, ResetCoordinator, type ResetReport } from './reset'
@@ -21,7 +23,11 @@ export interface WorkSessionOptions {
     grants: PairingGrantLookup
   }
   /** Wipes a partition's cookies and storage even when no view exists. */
-  clearPartition(partition: string): Promise<void>
+  clearPartition(partition: string, scope: WorkPartitionWipeScope): Promise<void>
+  /** Offline copy-read of Chromium `Local Storage/leveldb` BEFORE any view is created or any `clearPartition` runs. */
+  prepareViewStateRecovery?(account: WorkSessionAccount, paths: WorkSessionPaths): Promise<void> | void
+  /** Drops cached recovery state on sign-out / account switch (`retire`). */
+  clearViewStateRecovery?(account: WorkSessionAccount, paths: WorkSessionPaths): void
   /** Whether the start resumes interrupted threads. Defaults to false. */
   continuation?(): boolean
   plannedUpdate?(account: WorkSessionAccount): WorkUpdateSelection | undefined
@@ -39,6 +45,7 @@ interface AccountState {
   driver?: UpdateDriver
   views: Map<OwnerViewPort, () => void>
   pairedIncarnation?: string
+  viewStatePrepared: boolean
 }
 
 export type OpenOwnerView =
@@ -88,6 +95,9 @@ export class WorkSession {
   }
 
   private async startAccount(state: AccountState): Promise<WorkIncarnation> {
+    // Capture a copy of `Local Storage/leveldb` BEFORE any view is created and BEFORE any `clearPartition`
+    // (including a pending runtime update wipe) can touch the partition.
+    await this.ensureViewStatePrepared(state)
     await state.driver?.recover()
     await state.coordinator.reconcile()
 
@@ -231,7 +241,7 @@ export class WorkSession {
       }
 
       this.closeViews(state)
-      await this.options.clearPartition(partitionFor(state.account.key))
+      await this.options.clearPartition(partitionFor(state.account.key), 'credentials')
       signal?.throwIfAborted()
       await this.restart('pairing-failed')
 
@@ -254,7 +264,10 @@ export class WorkSession {
     this.closeViews(state)
     await this.host.stop()
     await starting?.catch(() => undefined)
-    await this.options.clearPartition(partitionFor(account.key))
+    await this.options.clearPartition(partitionFor(account.key), 'all')
+    this.options.clearViewStateRecovery?.(account, state.paths)
+    removeDurably(state.paths.port)
+    removeDurably(state.paths.viewStateImport)
     const report = await state.coordinator.reset(reason)
     this.accounts.delete(account.root)
 
@@ -289,8 +302,9 @@ export class WorkSession {
 
     try {
       if (options.closeViews) {
+        await this.ensureViewStatePrepared(state)
         this.closeViews(state)
-        await this.options.clearPartition(partitionFor(state.account.key))
+        await this.options.clearPartition(partitionFor(state.account.key), 'credentials')
       }
 
       const outcome = await driver.update(target, planned)
@@ -368,6 +382,7 @@ export class WorkSession {
       paths,
       coordinator,
       views: new Map(),
+      viewStatePrepared: false,
       driver: this.options.update
         ? new UpdateDriver({
             ...this.options.update,
@@ -381,6 +396,19 @@ export class WorkSession {
     this.accounts.set(account.root, state)
 
     return state
+  }
+
+  private async ensureViewStatePrepared(state: AccountState): Promise<void> {
+    if (state.viewStatePrepared) {
+      return
+    }
+
+    state.viewStatePrepared = true
+    try {
+      await this.options.prepareViewStateRecovery?.(state.account, state.paths)
+    } catch {
+      // Offline recovery is best-effort; never block session startup.
+    }
   }
 
   private closeViews(state: AccountState): void {

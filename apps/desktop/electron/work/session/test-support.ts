@@ -8,6 +8,7 @@ import type { WebContents } from 'electron'
 import type { WorkIncarnation } from '../sidecar/process'
 
 import type { OwnerViewPort } from './pairing'
+import type { WorkPartitionWipeScope } from './partition'
 import { type WorkSessionAccount, workSessionPaths, type WorkSessionPaths } from './paths'
 import type { PairingGrantLookup, T3AuthCli } from './t3-auth'
 import type { PinHost, TrialContext, UpdateIncarnation } from './update'
@@ -260,6 +261,7 @@ export class FakeView implements OwnerViewPort {
   closed = false
   historyCleared = false
   partitionCleared = false
+  partitionClearScopes: WorkPartitionWipeScope[] = []
   seen: string[] = []
   exchanged: string[] = []
 
@@ -312,8 +314,9 @@ export class FakeView implements OwnerViewPort {
     this.historyCleared = true
   }
 
-  async clearPartition(): Promise<void> {
+  async clearPartition(scope: WorkPartitionWipeScope): Promise<void> {
     this.partitionCleared = true
+    this.partitionClearScopes.push(scope)
   }
 
   private listeners: (() => void)[] = []

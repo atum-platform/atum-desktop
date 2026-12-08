@@ -177,7 +177,7 @@ describe('createMatrixWork', () => {
       ui: () => ({ isDestroyed: () => false }) as never,
       ipcMain: { handle: (channel: string, handler: never) => void handlers.set(channel, handler) },
       requireUi: () => undefined,
-      sessionFromPartition: () => ({ clearStorageData: async () => {}, clearCache: async () => {} }) as never,
+      sessionFromPartition: () => ({ clearStorageData: async () => {}, clearCache: async () => {}, clearAuthCache: async () => {} }) as never,
       model: { baseUrl: () => 'http://127.0.0.1:9/v1', probe: async () => ({ ok: true }) },
       wallet: async () => ({ balances: { available: WORK_MIN_AVAILABLE_MICRO_PROTONS } }),
       scope: () => ({ accountKey: 'a'.repeat(64), generation: 1 }),
