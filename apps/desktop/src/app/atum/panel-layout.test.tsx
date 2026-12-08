@@ -11,6 +11,7 @@ import { TeamSpaceChannelOverview } from '@/matrix/team-space/channel-overview'
 import { PinnedMessagesPanel } from '@/matrix/team-space/pinned-panel'
 import type { CompanyChannelView } from '@/matrix/team-space/views'
 
+import { shellRamps } from './kit-shell.test.helpers'
 import { ATUM_RIGHT_CARD, ATUM_RIGHT_CARD_RESERVE, ATUM_RIGHT_CARD_RESERVE_END, ATUM_RIGHT_HOST } from './panel-layout'
 
 /**
@@ -44,9 +45,12 @@ function sources(dir: string): string[] {
 
 describe('standard panel layout: the stylesheet contract', () => {
   it('keeps one card geometry: 14 px panels, 8 px of frame between them', () => {
-    expect(styles).toContain('--atum-r-panel: 14px;')
-    expect(styles).toContain('--atum-panel-gap: 8px;')
-    expect(styles).toContain('--atum-right-panel-w: clamp(16rem, 30vw, 26rem);')
+    // The values live in the Kit shell, shared with Atum Work (REQ-WORK-CHATS-UNIFIED-SHELL-01 S1).
+    const { light } = shellRamps(styles)
+
+    expect(light).toContain('--atum-r-panel: 14px;')
+    expect(light).toContain('--atum-panel-gap: 8px;')
+    expect(light).toContain('--atum-right-panel-w: clamp(16rem, 30vw, 26rem);')
     expect(styles).toContain('--atum-right-reserve-w: calc(var(--atum-right-panel-w) + var(--atum-panel-gap));')
     expect(ATUM_PANEL_GAP).toBe(8)
   })

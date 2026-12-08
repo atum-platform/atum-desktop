@@ -32,6 +32,12 @@ export const MATRIX_WINDOW_DEFAULT_MIN_HEIGHT = ATUM_PRODUCT_MIN_HEIGHT
 
 /** The product's native material; renderer panels decide where it shows through. */
 export const MATRIX_WINDOW_VIBRANCY = 'sidebar'
+
+/** The window's native material on `platform`: the vibrancy material on macOS, none elsewhere. */
+export function matrixWindowVibrancy(platform: string = process.platform): typeof MATRIX_WINDOW_VIBRANCY | undefined {
+  return platform === 'darwin' ? MATRIX_WINDOW_VIBRANCY : undefined
+}
+
 export const MATRIX_WINDOW_TRANSPARENT_BACKGROUND = '#00000000'
 export const MATRIX_WINDOW_GROUND_LIGHT = '#F4F5F7'
 
@@ -76,7 +82,7 @@ export function matrixWindowOptions(input: MatrixWindowProductOptions): BrowserW
     titleBarOverlay: input.titleBarOverlay,
     trafficLightPosition: isMac ? ATUM_SHELL_WINDOW_BUTTON_POSITION : undefined,
     transparent: false,
-    vibrancy: isMac ? MATRIX_WINDOW_VIBRANCY : undefined,
+    vibrancy: matrixWindowVibrancy(platform),
     opacity: input.opacity ?? 1,
     icon: input.icon,
     backgroundColor: isMac
