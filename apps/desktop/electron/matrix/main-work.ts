@@ -33,6 +33,7 @@ import { createT3AuthCli } from '../work/session/t3-auth'
 import { verifyPinDigest, type WorkUpdateSelection } from '../work/session/update'
 import { createWorkCompileCache } from '../work/sidecar/compile-cache'
 import type { WorkDesktopUpdateHandler } from '../work/sidecar/desktop-control'
+import { ForwardGrantsStore } from '../work/sidecar/forward-grants'
 import { type WorkAccess, WorkHost } from '../work/sidecar/host'
 import { workHasAttachedTerminal, type WorkIncarnation } from '../work/sidecar/process'
 import { createKeychainSecretStore } from '../work/sidecar/secret-store'
@@ -405,6 +406,19 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
   let connector: ConnectorHttp | undefined
   let connectorLifetime: AbortController | undefined
   let connectorEnvironment: Record<string, string> = {}
+  const forwardGrantsStores = new Map<string, ForwardGrantsStore>()
+
+  const forwardGrantsFor = (bound: { key: string; root: string }): ForwardGrantsStore => {
+    const cacheKey = `${bound.key}\0${bound.root}`
+    let store = forwardGrantsStores.get(cacheKey)
+
+    if (!store) {
+      store = new ForwardGrantsStore({ root: bound.root, accountKey: bound.key })
+      forwardGrantsStores.set(cacheKey, store)
+    }
+
+    return store
+  }
 
   const closeConnector = () => {
     connectorLifetime?.abort()
@@ -429,6 +443,20 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
         !connectorSignal.aborted && active?.key === bound.key && active.generation === bound.generation
       const current = () => matches(account())
 
+      let grants: ForwardGrantsStore | undefined
+      let grantsEnv: Record<string, string> = {}
+
+      try {
+        grants = forwardGrantsFor(bound)
+        grants.sync()
+        grantsEnv = {
+          ATUM_WORK_FORWARD_GRANTS_FILE: grants.filePath,
+          ATUM_WORK_MAC_ID: grants.localMacId
+        }
+      } catch {
+        deps.log('[atum-work] forward_grants_unavailable')
+      }
+
       const secret = randomBytes(32).toString('base64url')
 
       const service = new ConnectorService(
@@ -447,7 +475,12 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
         })
       )
 
-      const candidate = new ConnectorHttp(service, secret, { ...deps.shellMcp, current, signal: connectorSignal })
+      const candidate = new ConnectorHttp(
+        service,
+        secret,
+        { ...deps.shellMcp, current, signal: connectorSignal },
+        grants ? () => (matches(runtimeAccount()) ? grants.grants() : []) : undefined
+      )
       let endpoint: string
 
       try {
@@ -462,6 +495,7 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
           throw new Error('work_account_changed')
         }
 
+        connectorEnvironment = grantsEnv
         deps.log('[atum-work] connector_unavailable')
 
         return
@@ -474,7 +508,11 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
       }
 
       connector = candidate
-      connectorEnvironment = { ATUM_WORK_CONNECTOR_URL: endpoint, ATUM_WORK_CONNECTOR_TOKEN: secret }
+      connectorEnvironment = {
+        ATUM_WORK_CONNECTOR_URL: endpoint,
+        ATUM_WORK_CONNECTOR_TOKEN: secret,
+        ...grantsEnv
+      }
     }
   }
 
@@ -682,12 +720,22 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
     for (const code of failures) {deps.log(`[atum-work] ${code}`)}
   }
 
-  const mcpCustody = (bound: { key: string; root: string }) => {
+  const mcpCustody = (bound: { key: string; root: string }, allowMissingGrants = false) => {
     const paths = workSessionPaths(bound)
+    let forwardGrants: ForwardGrantsStore | undefined
+
+    try {
+      forwardGrants = forwardGrantsFor(bound)
+    } catch (error) {
+      if (!allowMissingGrants) {throw error}
+      deps.log('[atum-work] forward_grants_unavailable')
+    }
+
     return {
       accountKey: bound.key,
       store: mcpStore(bound),
-      auth: createT3AuthCli({ ...host.authTools(paths), home: paths.home })
+      auth: createT3AuthCli({ ...host.authTools(paths), home: paths.home }),
+      forwardGrants
     }
   }
 
@@ -703,7 +751,7 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
       ? deviceCall(endpoint, scope, () => !deviceServiceId || !revokedDevices.has(deviceServiceId))
       : undefined
 
-    await t3Mcp.clear(mcpCustody(bound), {
+    await t3Mcp.clear(mcpCustody(bound, true), {
       revokedDeviceServiceId,
       shell: deviceServiceId && call ? { deviceServiceId, call } : undefined
     }).catch(error => {
@@ -750,11 +798,27 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
       }
     )
 
+    const custody = mcpCustody(active)
+    // Refresh enrolled canonical agent UUIDs in parallel so a slow/offline roster read never delays
+    // Connect MCP publication; Work's consentFingerprint ignores allowedAgents so live updates never
+    // invalidate an active session.
+    if (custody.forwardGrants) {
+      const forwardGrants = custody.forwardGrants
+      void deps.eligiblePlanAgents()
+        .then(agents => {
+          if (!current()) {return}
+          forwardGrants.setAllowedAgents(agents)
+        })
+        .catch(() => {
+          // Keep the last persisted agent allowlist on transient roster-read errors.
+        })
+    }
+
     const store = mcpStore(active)
     const wasPublished = t3Mcp.isPublished(store, deviceServiceId)
     const probeEpoch = t3Mcp.currentProbeEpoch()
     void t3Mcp.refresh({
-      ...mcpCustody(active),
+      ...custody,
       deviceServiceId, workOrigin: running.origin, current,
       call: deviceCall(endpoint, scope, current),
       ownerFetch: loopbackFetch,
