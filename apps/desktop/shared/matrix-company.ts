@@ -12,6 +12,7 @@ import type {
   TeamSpaceValue
 } from './matrix-company-team-space'
 import type { MatrixProfilePhotoType } from './matrix-profile'
+import type { MatrixBoardWaveABridge } from './matrix-team-space-board-wave-a'
 import type { MatrixScheduledPostsBridge } from './matrix-team-space-scheduled'
 
 /** C1 authority projection. Navigation never grants knowledge or spending access. */
@@ -330,4 +331,6 @@ export interface MatrixCompanyBridge extends MatrixCompanyMessageSearchBridge {
   native?: MatrixCompanyNativeBridge
   /** Scheduled posts on the Shell (wire 1.13); surfaces show only while `available()` answers true. */
   scheduledPosts?: MatrixScheduledPostsBridge
+  /** Teamspace Wave A board commands (flag-gated on the Shell: a grouped read answering `missing` keeps the old board). */
+  boardWaveA?: MatrixBoardWaveABridge
 }

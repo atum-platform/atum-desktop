@@ -62,6 +62,7 @@ import type {
 import type { MatrixOwnerLocationView } from '../../shared/matrix-owner-location'
 import type { MatrixPeerBotRequest, MatrixPeerBotValue } from '../../shared/matrix-peer-bots'
 import type { MatrixPetCatalog } from '../../shared/matrix-pet'
+import type { WaveACommand } from '../../shared/matrix-team-space-board-wave-a'
 import type { MatrixWalletHistory, MatrixWalletView } from '../../shared/matrix-wallet'
 import type {
   AtumPetChatHistory,
@@ -123,6 +124,7 @@ import {
 import { isMatrixCompanyMutation, MatrixCompanyError, parseMatrixCompanyRequest, requestMatrixCompany } from './company'
 import { requestMatrixCompanyAI } from './company-ai'
 import { requestMatrixCompanyBoard } from './company-board'
+import { requestTeamSpaceBoardWaveA } from './company-board-wave-a'
 import {
   MatrixCompanyFileError,
   type MatrixCompanyFileRequest,
@@ -4362,6 +4364,11 @@ export class MatrixAccount {
   async teamSpaceWave2(companyId: string, route: TeamSpaceWave2Route, signal: AbortSignal): Promise<unknown> {
     return this.companyNative('team-space', companyId, context =>
       requestTeamSpaceWave2(context, route, route.matrix ? this.sdkConfiguration().accessToken : undefined), signal)
+  }
+
+  /** One Teamspace Wave A board command (REQ-TEAMSPACE-ARCH-01) on the domain grant, renewed once on 401. */
+  async teamSpaceBoardWaveA(companyId: string, command: WaveACommand, signal: AbortSignal): Promise<unknown> {
+    return this.companyNative('board', companyId, context => requestTeamSpaceBoardWaveA(context, companyId, command), signal)
   }
 
   async companyAI(input: unknown, signal: AbortSignal) {

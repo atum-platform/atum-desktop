@@ -243,6 +243,9 @@ const bridge: MatrixUiBridge = {
       update: input => ipcRenderer.invoke(channel.ui, { kind: 'company-scheduled', companyScheduled: { op: 'update', ...input } }),
       cancel: input => ipcRenderer.invoke(channel.ui, { kind: 'company-scheduled', companyScheduled: { op: 'cancel', ...input } })
     },
+    boardWaveA: {
+      call: input => ipcRenderer.invoke(channel.ui, { kind: 'company-board-wave-a', companyBoardWaveA: input })
+    },
     native: (family, request) =>
       ipcRenderer.invoke(channel.ui, {
         kind: 'company-native',

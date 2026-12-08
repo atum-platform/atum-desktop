@@ -791,10 +791,11 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
       hasVerifiedBootstrapAuth(running) ? running.desktopBootstrapToken : undefined,
       undefined,
       async () => {
-        // Fresh unlinked Work 0.1.31 home: bootstrap link-state is read-only (`linked: false,
-        // linkableHere: false`), so pair the owner session once to complete initial cloud linking.
+        // Headless Work 0.1.31+ homes skip mounting the hidden owner view on boot. Pair the owner
+        // session once when initial cloud linking (`linked: false`) or a cookie-authenticated
+        // loopback mutation (e.g. `POST /api/auth/pairing-token` during MCP rotation) requires it.
         if (host.current() === running && nativeOwner !== running && !deps.closing() && !workStopping) {
-          await surface.open()
+          await surface.open({ retryUnavailable: true })
         }
       }
     )
