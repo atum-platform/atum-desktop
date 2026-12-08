@@ -6613,8 +6613,8 @@ function Conversation({
     room.assistant &&
     assistantEligible &&
     conversationAgent?.isDefault &&
-    room.dialogue !== 'started' &&
-    messages.length === 0 &&
+    (room.dialogue !== 'started' || greetingStarted || snapshot.messages.some(message => !isFirstRunDialogueMessage(message))) &&
+    dialogueMessages.length === 0 &&
     snapshot.firstRunWelcome === 'dismissed'
   )
 
@@ -6915,10 +6915,8 @@ function Conversation({
                   // The Founder chat opens on the founder's own words, drawn by the app. A new
                   // person's first chat with their assistant opens on its first message (golden
                   // path §3), not the greeting and starters.
-                  firstRunHere ? undefined : isFounderRoom(snapshot, room.id) ? (
+                  firstRunHere || firstRunSkippedHere ? undefined : isFounderRoom(snapshot, room.id) ? (
                     <FounderIntroCard />
-                  ) : firstRunSkippedHere ? (
-                    firstRunCard
                   ) : notesSelfKnownRoom ? (
                     <p className="self-center justify-self-center text-(--atum-ink-muted)">{notesCopy.personalNotes}</p>
                   ) : companyChannel ? (
@@ -6950,7 +6948,7 @@ function Conversation({
                 }
                 // A channel's history opens on its intro once nothing older is left to load.
                 leading={
-                  firstRunHere ? firstRunCard : companyChannel && snapshot.historyStart && snapshot.roomId === room.id ? (
+                  firstRunHere || firstRunSkippedHere ? firstRunCard : companyChannel && snapshot.historyStart && snapshot.roomId === room.id ? (
                     <ChannelIntroFor accountKey={teamSpaceAccountKey(snapshot.identity)} room={room} />
                   ) : defaultAssistantChat && snapshot.historyStart && snapshot.roomId === room.id && !snapshot.firstRunGreetingReplyId ? (
                     // The primary assistant's Connections stay at the start of its chat once it has messages (owner 11-27).
@@ -6961,7 +6959,7 @@ function Conversation({
                 loadingIndicator={withVideoConsent(
                   firstLearningProgress ? (
                     <MatrixFirstLearningTiles progress={firstLearningProgress} />
-                  ) : typingParticipants.length > 0 && !firstRunHere ? (
+                  ) : typingParticipants.length > 0 && !firstRunHere && !welcomePending ? (
                     <MatrixTypingIndicator
                       agentWorking={Boolean(agentTyping || workingLine)}
                       flat={isTeamSpaceRoom(room)}

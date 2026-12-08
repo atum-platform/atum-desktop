@@ -14982,10 +14982,16 @@ describe("Home's chat (launch night, second wave)", () => {
       vi.useFakeTimers({ shouldAdvanceTime: true })
       const seed = 'io.atum.first-run.greeting/1 en Minh'
       let emitSnapshot!: (snapshot: MatrixSnapshot) => void
+      const syncedSeedSnapshot: MatrixSnapshot = {
+        ...cloudFresh,
+        rooms: cloudFresh.rooms.map(room => room.id === cloudFresh.roomId ? { ...room, dialogue: 'started' as const } : room),
+        messages: [message('$seed', { body: seed })],
+        typing: ['@atum:test']
+      }
       const firstRun = {
         allow: vi.fn(async () => {}),
         decline: vi.fn(async () => {
-          emitSnapshot({ ...cloudFresh, firstRunOpen: undefined, firstRunMarker: 'answered', firstRunWelcome: 'dismissed' })
+          emitSnapshot({ ...syncedSeedSnapshot, firstRunOpen: undefined, firstRunMarker: 'answered', firstRunWelcome: 'dismissed' })
         }),
         finish: vi.fn(async () => {})
       }
@@ -15013,6 +15019,7 @@ describe("Home's chat (launch night, second wave)", () => {
       })
       act(() => settleFirstRunPickForTests({ kind: 'atum' }))
       await waitFor(() => expect(seedSends(bridge, seed)).toHaveLength(1))
+      emit(syncedSeedSnapshot)
       expect(await within(card).findByRole('button', { name: 'Connect Google' })).toBeTruthy()
 
       fireEvent.click(within(card).getByRole('button', { name: 'Not now' }))
@@ -15020,6 +15027,7 @@ describe("Home's chat (launch night, second wave)", () => {
       await waitFor(() => expect(skipped()).not.toBeNull())
 
       const settledCard = skipped()!
+      expect(settledCard).toBe(card)
       expect(settledCard.querySelector('[data-atum-first-run-connections="ask"]')).not.toBeNull()
       expect(settledCard.querySelector('[data-atum-ask="folders"], [data-atum-ask="messages"], [data-atum-first-run-row="mac-reach"]')).toBeNull()
       expect(within(settledCard).queryByRole('button', { name: 'Connect Google' })).toBeNull()
