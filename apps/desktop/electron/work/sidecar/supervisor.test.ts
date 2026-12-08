@@ -447,4 +447,92 @@ print("RETRY_CAP_OK")
     expect(jsonEvents[0]?.kind).toBe('spawned')
     expect(jsonEvents[1]).toMatchObject({ kind: 'spawned', retry: true })
   })
+
+  it('retires helper subprocesses spawned by a failed bind-race attempt before spawning the port-0 fallback', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'ws-race-helper-'))
+    dirs.push(dir)
+    const server = join(dir, 'race-with-helper')
+    const helperPidFile = join(dir, 'helper.pid')
+    const helperStatusFile = join(dir, 'helper.status')
+    const script = join(dir, 'drive.py')
+
+    // Attempt 1 (on FAIL_PORT) spawns a long-lived helper subprocess in its process group,
+    // records the helper's PID, then exits non-zero (simulating EADDRINUSE after spawning a helper).
+    // Attempt 2 (port-0 fallback) checks immediately on startup whether that helper PID is already dead.
+    writeFileSync(server, `#!${python!}
+import os, subprocess, sys, time
+port = int(sys.argv[sys.argv.index("--port") + 1])
+if str(port) == os.environ["FAIL_PORT"]:
+    helper = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"])
+    with open(os.environ["HELPER_PID_FILE"], "w") as f:
+        f.write(str(helper.pid))
+    sys.exit(1)
+helper_pid = int(open(os.environ["HELPER_PID_FILE"]).read().strip())
+try:
+    os.kill(helper_pid, 0)
+    status = "ALIVE"
+except ProcessLookupError:
+    status = "DEAD"
+with open(os.environ["HELPER_STATUS_FILE"], "w") as f:
+    f.write(status)
+print(f"pairingUrl: http://127.0.0.1:{port}/pair#token=helper_clean", flush=True)
+time.sleep(30)
+`, { mode: 0o700 })
+
+    writeFileSync(script, `
+import importlib.util, os, socket, sys
+spec = importlib.util.spec_from_file_location("supervisor", sys.argv[1])
+sup = importlib.util.module_from_spec(spec); spec.loader.exec_module(sup)
+
+with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+    probe.bind(("127.0.0.1", 0))
+    preferred = probe.getsockname()[1]
+
+r, w = os.pipe()
+os.dup2(r, 0)
+os.close(r)
+
+def capture(kind, **values):
+    if kind == "pairing":
+        os.close(w)
+sup.publish = capture
+
+class Children(sup.Children):
+    def start(self, argv, *args):
+        if argv[-2:] == ["gateway", "run"]:
+            argv = [sys.executable, "-c", "import time; time.sleep(120)"]
+        return super().start(argv, *args)
+
+children = Children()
+env = {
+    **os.environ,
+    "FAIL_PORT": str(preferred),
+    "HELPER_PID_FILE": sys.argv[3],
+    "HELPER_STATUS_FILE": sys.argv[4],
+}
+try:
+    sup.run(dict(
+        settingsPath=os.path.join(os.getcwd(), "fixture-settings.json"),
+        gateway=dict(os.environ),
+        environment=env,
+        executable=sys.argv[2],
+        cwd=os.getcwd(),
+        preferredPort=preferred,
+    ), children, {})
+finally:
+    children.stop()
+
+status = open(sys.argv[4]).read().strip()
+assert status == "DEAD", f"failed attempt helper survived into fallback: {status}"
+print("HELPER_RETIRED_BEFORE_FALLBACK")
+`)
+
+    const result = spawnSync(python!, ['-I', script, supervisor, server, helperPidFile, helperStatusFile], {
+      encoding: 'utf8',
+      timeout: 30_000
+    })
+    expect(result.stderr).toBe('')
+    expect(result.status).toBe(0)
+    expect(result.stdout.trim()).toBe('HELPER_RETIRED_BEFORE_FALLBACK')
+  })
 })
