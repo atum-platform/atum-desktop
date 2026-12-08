@@ -35,11 +35,11 @@
     ]
   },
   "work": {
-    "version": "0.1.34",
+    "version": "0.1.35",
     "node": "26.13.1",
-    "commit": "99d437cb44580872634f474fd6e761626a976124",
-    "archive": "atum-work-0.1.34-darwin-arm64.tar.gz",
-    "sha256": "ed9631a9d460867f42a63a5559492a113d757766bc68e47a83e39a2db9a46171",
+    "commit": "f3842fdc37af2497e4a872bff343748176e670cd",
+    "archive": "atum-work-0.1.35-darwin-arm64.tar.gz",
+    "sha256": "ca0dd5143d7c1934613be8f5af9b6586c1caf63eb022b8f5a2f34a58cbd0d28e",
     "protectedConnector": true
   }
 }
