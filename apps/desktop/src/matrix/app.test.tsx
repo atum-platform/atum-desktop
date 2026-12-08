@@ -15042,6 +15042,29 @@ describe("Home's chat (launch night, second wave)", () => {
       expect(within(settledCard).getByRole('button', { name: 'Try again' })).toBeTruthy()
     })
 
+    it('never mounts a pending welcome or retries a greeting on a returning dismissed chat with a saved greeting marker', async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true })
+      const seed = 'io.atum.first-run.greeting/1 en Minh'
+      window.localStorage.setItem(`atum.first-run-greeting.v1:${cloudFresh.roomId}`, '1')
+      const returningDismissed: MatrixSnapshot = {
+        ...cloudFresh,
+        firstRunOpen: undefined,
+        firstRunMarker: 'answered',
+        firstRunWelcome: 'dismissed',
+        rooms: cloudFresh.rooms.map(room => room.id === cloudFresh.roomId ? { ...room, dialogue: 'started' as const } : room),
+        messages: []
+      }
+      const { bridge, emit } = fixture(async () => returningDismissed)
+      bridge.googleConnections = google
+      emit(returningDismissed)
+
+      await act(async () => { await vi.advanceTimersByTimeAsync(FIRST_RUN_GREETING_RETRY_MS * 2) })
+      expect(welcome()).toBeNull()
+      expect(skipped()).toBeNull()
+      expect(window.document.querySelector('[data-matrix-first-run-greeting="pending"]')).toBeNull()
+      expect(seedSends(bridge, seed)).toHaveLength(0)
+    })
+
     it('preserves the Atum Free Google warning, the Connected summary and the notice hold across card-to-transcript handoff', async () => {
       const intro = matrixCheckInsCopy.en.intro('8:00 AM')
       const checkIns = {

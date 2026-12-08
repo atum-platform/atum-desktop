@@ -6579,6 +6579,7 @@ function Conversation({
   // The new account's first chat: the assistant's welcome opens it, wherever the assistant answers.
   // The hidden greeting intent and the assistant's answer to it start the room's dialogue, but not the person's: the
   // welcome (now with the generated greeting) stays until they write (first-run-greeting.ts).
+  const greetingStartedHere = greetingSent.has(room.id) || greetingFailed.has(room.id)
   const greetingSeedSent = greetingSent.has(room.id) || firstRunGreetingSent(room.id)
   const greetingStarted = greetingSeedSent || greetingFailed.has(room.id)
 
@@ -6613,12 +6614,14 @@ function Conversation({
     room.assistant &&
     assistantEligible &&
     conversationAgent?.isDefault &&
-    (room.dialogue !== 'started' || greetingStarted || snapshot.messages.some(message => !isFirstRunDialogueMessage(message))) &&
+    (room.dialogue !== 'started' || greetingStartedHere || snapshot.messages.some(message => !isFirstRunDialogueMessage(message))) &&
     dialogueMessages.length === 0 &&
     snapshot.firstRunWelcome === 'dismissed'
   )
 
-  const welcomePending = Boolean((firstRunHere || firstRunSkippedHere) && greetingStarted && !greetingReply)
+  const welcomePending = Boolean(
+    ((firstRunHere && greetingStarted) || (firstRunSkippedHere && greetingStartedHere)) && !greetingReply
+  )
 
   const welcomeSeed =
     firstRunHere || welcomePending
