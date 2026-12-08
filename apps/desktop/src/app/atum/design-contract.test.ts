@@ -3,6 +3,8 @@ import { join, resolve } from 'node:path'
 
 import { describe, expect, it } from 'vitest'
 
+import { shellRamps } from './kit-shell.test.helpers'
+
 // Static-analysis guards for the Atum product shell. These are lint-shaped
 // rules expressed as tests so they run with the suite — each one exists because
 // breaking it would silently undo a product decision, not because it is a
@@ -337,8 +339,7 @@ describe('Atum Shell v2 — one opaque ground, one glass plate, SPEC §1 tokens'
   const shellFrame = readFileSync(join(ATUM_DIR, 'shell-frame.tsx'), 'utf8')
   const chatView = readFileSync(resolve(ATUM_DIR, '../chat/index.tsx'), 'utf8')
   const indexHtml = readFileSync(resolve(ATUM_DIR, '../../../index.html'), 'utf8')
-  const light = styles.match(/\n\.atum-shell,\n[^{]*\{([\s\S]*?)\n\}/u)?.[1] ?? ''
-  const dark = styles.match(/\n\.dark \.atum-shell,\n[^{]*\{([\s\S]*?)\n\}/u)?.[1] ?? ''
+  const { dark, light } = shellRamps(styles)
 
   it('never mounts the legacy Hermes image backdrop in the product transcript', () => {
     expect(chatView).not.toContain('@/components/Backdrop')
@@ -583,8 +584,7 @@ describe('Atum shell — the nav switch owns the destinations', () => {
 
 describe('Atum workspace — the app launcher', () => {
   const styles = readFileSync(resolve(ATUM_DIR, '../../styles.css'), 'utf8')
-  const light = styles.match(/\n\.atum-shell,\n[^{]*\{([\s\S]*?)\n\}/u)?.[1] ?? ''
-  const dark = styles.match(/\n\.dark \.atum-shell,\n[^{]*\{([\s\S]*?)\n\}/u)?.[1] ?? ''
+  const { dark, light } = shellRamps(styles)
 
   it('retains Office accents in both ramps without substituting them for native app artwork', () => {
     for (const token of ['--atum-office-doc', '--atum-office-sheet', '--atum-office-slide', '--atum-office-design']) {
@@ -659,9 +659,7 @@ describe('Atum shell — one icon family, one registry', () => {
 
 describe('Atum material — every colour token exists in both ramps', () => {
   const styles = readFileSync(resolve(ATUM_DIR, '../../styles.css'), 'utf8')
-  const block = (selector: RegExp) => styles.match(selector)?.[1] ?? ''
-  const light = block(/\n\.atum-shell,\n[^{]*\{([\s\S]*?)\n\}/u)
-  const dark = block(/\n\.dark \.atum-shell,\n[^{]*\{([\s\S]*?)\n\}/u)
+  const { dark, light } = shellRamps(styles)
 
   const COLOUR_FAMILY =
     /^--atum-(?:bg|glass|card|sunk|hover|pressed|line|ink|on-accent|danger|warn|focus|composer|user-bubble|shadow|browser-page|folder|page|desk|overlay-canvas|sheen|edge|glass-edge|glass-shadow|sheet-shadow)/u
@@ -721,9 +719,7 @@ it('keeps closed roster disclosure contents out of the shared focus-scope edge s
 
 describe('Atum material — AA contrast on the ground and the glass (SPEC §1)', () => {
   const styles = readFileSync(resolve(ATUM_DIR, '../../styles.css'), 'utf8')
-  const block = (selector: RegExp) => styles.match(selector)?.[1] ?? ''
-  const light = block(/\n\.atum-shell,\n[^{]*\{([\s\S]*?)\n\}/u)
-  const dark = block(/\n\.dark \.atum-shell,\n[^{]*\{([\s\S]*?)\n\}/u)
+  const { dark, light } = shellRamps(styles)
 
   type Rgba = { r: number; g: number; b: number; a: number }
 

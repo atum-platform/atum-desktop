@@ -133,6 +133,71 @@
   /* Shape: the app-icon squircle (Apple's continuous-corner outline, scripts/squircle.mjs; owner 2026-12-01). */
   --ak-appicon-mask: url("data:image/svg+xml,%3Csvg%20xmlns%3D%27http%3A//www.w3.org/2000/svg%27%20viewBox%3D%270%200%20100%20100%27%3E%3Cpath%20d%3D%27M35.792%200%20L64.208%200%20C76.736%200%2083.001%200%2087.786%202.438%20A22.37%2022.37%200%200%201%2097.562%2012.214%20C100%2016.999%20100%2023.264%20100%2035.792%20L100%2064.208%20C100%2076.736%20100%2083.001%2097.562%2087.786%20A22.37%2022.37%200%200%201%2087.786%2097.562%20C83.001%20100%2076.736%20100%2064.208%20100%20L35.792%20100%20C23.264%20100%2016.999%20100%2012.214%2097.562%20A22.37%2022.37%200%200%201%202.438%2087.786%20C0%2083.001%200%2076.736%200%2064.208%20L0%2035.792%20C0%2023.264%200%2016.999%202.438%2012.214%20A22.37%2022.37%200%200%201%2012.214%202.438%20C16.999%200%2023.264%200%2035.792%200%20Z%27/%3E%3C/svg%3E");
 }
+/* ---------- Shell (tokens.json shell; dist/atum-shell.css) ----------
+ * Added 2026-12-08 (REQ-WORK-CHATS-UNIFIED-SHELL-01 S1): the shell chrome Chats and Atum Work share,
+ * moved from the desktop's approved Chats reference (apps/desktop/src/styles.css) with every value
+ * unchanged and written as the desktop wrote it. Not a new approval: the Chats look must not move.
+ * Generated extras (the inset main edge, the opaque tint fallbacks, the search fill from fill-quiet)
+ * derive from these and the theme tokens above.
+ */
+:root {
+  --ak-shell-frame-bg: #eceef1;
+  --ak-shell-roster-bg: #f7f8f9;
+  --ak-shell-main-bg: #ffffff;
+  --ak-shell-panel-line: #e5e6e6;
+  --ak-shell-panel-seam: rgba(0, 0, 0, 0.06);
+  --ak-shell-panel-ring: rgba(0, 0, 0, 0.02);
+  --ak-shell-panel-shadow: -2px 2px 16px rgba(0, 0, 0, 0.038);
+  --ak-shell-roster-rim: inset 0 0 0 0.5px rgba(23, 25, 31, 0.09), inset 0 1px 0 rgba(255, 255, 255, 0.75);
+  --ak-shell-main-edge: 0 0 0 0.5px rgba(15, 16, 20, 0.08), 0 1px 2px rgba(15, 16, 20, 0.05);
+  --ak-shell-row-selected: rgba(0, 0, 0, 0.047);
+  --ak-shell-row-hover: rgba(0, 0, 0, 0.03);
+  --ak-shell-sunk: rgba(23, 25, 31, 0.05);
+  --ak-shell-hover: rgba(23, 25, 31, 0.06);
+  --ak-shell-pressed: rgba(23, 25, 31, 0.1);
+  --ak-shell-ink: #1B1D22;
+  --ak-shell-ink-muted: #5F646D;
+  --ak-shell-ink-ghost: #B3B8BF;
+  --ak-shell-l-rail: 52px;
+  --ak-shell-l-roster: 268px;
+  --ak-shell-l-header: 48px;
+  --ak-shell-panel-gap: 8px;
+  --ak-shell-panel-inset: 8px;
+  --ak-shell-r-panel: 14px;
+  --ak-shell-right-panel-w: clamp(16rem, 30vw, 26rem);
+  --ak-shell-chat-measure: 38.75rem;
+  --ak-shell-r-control: 8px;
+  --ak-shell-r-row: 10px;
+  --ak-shell-dur-fast: 160ms;
+}
+.dark {
+  --ak-shell-frame-bg: #111215;
+  --ak-shell-roster-bg: #1c1d20;
+  --ak-shell-main-bg: #1f2025;
+  --ak-shell-panel-line: #34363d;
+  --ak-shell-panel-seam: rgba(255, 255, 255, 0.1);
+  --ak-shell-panel-ring: rgba(255, 255, 255, 0.035);
+  --ak-shell-panel-shadow: -2px 2px 16px rgba(0, 0, 0, 0.08);
+  --ak-shell-roster-rim: inset 0 0 0 0.5px rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.07);
+  --ak-shell-main-edge: 0 0 0 0.5px rgba(255, 255, 255, 0.07), 0 1px 2px rgba(0, 0, 0, 0.3);
+  --ak-shell-row-selected: rgba(255, 255, 255, 0.088);
+  --ak-shell-row-hover: rgba(255, 255, 255, 0.05);
+  --ak-shell-sunk: rgba(255, 255, 255, 0.06);
+  --ak-shell-hover: rgba(255, 255, 255, 0.07);
+  --ak-shell-pressed: rgba(255, 255, 255, 0.1);
+  --ak-shell-ink: #ECEDF0;
+  --ak-shell-ink-muted: #9DA2AB;
+  --ak-shell-ink-ghost: #4A4F58;
+}
+html[data-atum-vibrancy] {
+  --ak-shell-frame-tint: rgba(232, 234, 238, 0.62);
+  --ak-shell-roster-tint: rgba(255, 255, 255, 0.58);
+}
+html[data-atum-vibrancy].dark, html[data-atum-vibrancy] .dark {
+  --ak-shell-frame-tint: rgba(22, 23, 27, 0.58);
+  --ak-shell-roster-tint: rgba(255, 255, 255, 0.045);
+}
+
 .ak-light, .ak-dark { color: var(--ak-ink); font: var(--ak-t-body); -webkit-font-smoothing: antialiased; }
 
 /* ---------- Base ---------- */
