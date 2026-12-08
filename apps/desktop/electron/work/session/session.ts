@@ -153,6 +153,14 @@ export class WorkSession {
       return undefined
     }
 
+    // Run preflight (disk space, pin verification, in-progress) BEFORE clearing credentials so a refused
+    // shipped-pin update leaves credentials and the home untouched — matching `update()`.
+    const refusal = await driver.preflight(shipped)
+
+    if (refusal) {
+      throw new WorkSessionError(`work_update_${refusal.reason}`)
+    }
+
     const outcome = await this.runUpdate(state, shipped, { closeViews: false, captureRecovery: false }, planned)
 
     if (outcome.outcome === 'committed' && outcome.incarnation) {
