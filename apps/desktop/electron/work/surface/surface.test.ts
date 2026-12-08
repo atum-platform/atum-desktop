@@ -1860,3 +1860,70 @@ describe('Work Settings instances', () => {
     expect([...WORK_SETTINGS_INSTANCES].sort()).toEqual([...Object.keys(PLAN_PROVIDER_BY_INSTANCE), ...Object.keys(WORK_LOCAL_PLANS)].sort())
   })
 })
+
+describe('WorkSurface background pairing retry after transient attach timeout', () => {
+  it('allows open({ retryUnavailable: true }) to attach a fresh guest after an initial unavailable timeout', async () => {
+    let attempts = 0
+    const view: OwnerViewPort = {
+      load: vi.fn(async () => undefined),
+      close: vi.fn(),
+      onClosed: vi.fn()
+    } as unknown as OwnerViewPort
+    const incarnation = {
+      id: 'inc-retry-1',
+      accountKey: 'acct-1',
+      generation: 1,
+      origin: 'http://127.0.0.1:4325',
+      home: '/tmp/work-home',
+      token: () => 'tok',
+      exited: new Promise<void>(() => undefined)
+    } as unknown as WorkIncarnation
+
+    const createView = vi.fn(async (_inc: WorkIncarnation, _signal: AbortSignal, publishGuest: (guest: MatrixWorkGuest) => void) => {
+      attempts += 1
+      publishGuest({ partition: 'persist:work-acct-1', src: `about:blank#attempt-${attempts}` })
+      if (attempts === 1) {
+        throw new Error('work_guest_unavailable')
+      }
+
+      return view
+    })
+
+    const surface = new WorkSurface({
+      canPrewarm: () => false,
+      createView,
+      publish: vi.fn()
+    })
+
+    const parts: WorkSurfaceParts = {
+      enabled: () => true,
+      session: {
+        openOwnerView: async (makeView, signal): Promise<OpenOwnerView> => {
+          const created = await makeView(incarnation)
+          if (signal?.aborted) {
+            return { state: 'failed', reason: 'cancelled' }
+          }
+
+          return { state: 'paired', incarnation, view: created }
+        }
+      }
+    }
+
+    surface.attach(parts)
+
+    // First cold-boot attach misses the renderer's 10 s window -> marks surface unavailable.
+    await surface.open({ retryUnavailable: true })
+    expect(attempts).toBe(1)
+    expect(surface.projection()?.view).toBe('unavailable')
+
+    // Plain open() still preserves manual unavailable state.
+    await surface.open()
+    expect(attempts).toBe(1)
+    expect(surface.projection()?.view).toBe('unavailable')
+
+    // Next background pairing attempt (retryUnavailable: true) resets and attaches a fresh guest.
+    await surface.open({ retryUnavailable: true })
+    expect(attempts).toBe(2)
+    expect(surface.projection()?.view).toBe('ready')
+  })
+})

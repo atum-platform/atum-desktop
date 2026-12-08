@@ -163,7 +163,8 @@ export async function probeWorkLoopbackBootstrap(
  * Work 0.1.31+ allowlisted GET routes (`/api/connect/link-state` and `/api/auth/sessions`),
  * transparently falling back to cookie-authenticated `ownerFetch` on 401/403 (Work 0.1.30),
  * when a fresh unlinked Work 0.1.31 home needs owner pairing to establish its link
- * (`{ linked: false, linkableHere: false }`), or for non-allowlisted mutations.
+ * (`{ linked: false, linkableHere: false }`), or for non-allowlisted mutations (lazily pairing
+ * the owner cookie once on a same-origin loopback 401 such as cold-boot `POST /api/auth/pairing-token`).
  */
 export function createWorkLoopbackFetch(
   origin: string,
@@ -172,18 +173,61 @@ export function createWorkLoopbackFetch(
   directFetch: typeof fetch = fetch,
   onNeedsOwnerPairing?: () => Promise<void> | void
 ): typeof fetch {
+  const retryAfterOwnerPairing = async (
+    input: RequestInfo | URL,
+    init: RequestInit | undefined,
+    retryTimeoutMs: number
+  ): Promise<Response> => {
+    const priorSignal = init?.signal
+    const isTimeoutAbort = Boolean(
+      priorSignal?.aborted &&
+      (priorSignal.reason as { name?: string } | undefined)?.name === 'TimeoutError'
+    )
+    const callerSignal = priorSignal
+      ? (loopbackCallerSignals.get(priorSignal) ?? (isTimeoutAbort ? undefined : priorSignal))
+      : undefined
+
+    if (callerSignal?.aborted) {
+      throw callerSignal.reason
+    }
+
+    await onNeedsOwnerPairing?.()
+
+    if (callerSignal?.aborted) {
+      throw callerSignal.reason
+    }
+
+    // Owner pairing can take up to 20 s, consuming most or all of the pre-pairing deadline.
+    // Compose any explicit caller cancellation signal with a brand-new timeout for the retry.
+    const retryTimeout = AbortSignal.timeout(retryTimeoutMs)
+    const freshSignal = callerSignal
+      ? AbortSignal.any([callerSignal, retryTimeout])
+      : retryTimeout
+
+    return ownerFetch(input, { ...init, signal: freshSignal })
+  }
+
   return async (input, init) => {
     const rawUrl = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
     const method = (init?.method ?? 'GET').toUpperCase()
     const token = bootstrapToken?.()
 
     let needsOwnerPairingRetry = false
+    let sameOriginLoopback = false
 
-    if (token && method === 'GET' && isLoopbackWorkOrigin(origin)) {
+    if (isLoopbackWorkOrigin(origin)) {
+      try {
+        sameOriginLoopback = new URL(rawUrl).origin === origin
+      } catch {
+        sameOriginLoopback = false
+      }
+    }
+
+    if (token && method === 'GET' && sameOriginLoopback) {
       try {
         const parsed = new URL(rawUrl)
 
-        if (parsed.origin === origin && LOOPBACK_BOOTSTRAP_HTTP_PATHS.has(parsed.pathname)) {
+        if (LOOPBACK_BOOTSTRAP_HTTP_PATHS.has(parsed.pathname)) {
           const headers = new Headers(init?.headers)
           headers.delete('origin')
           headers.set('authorization', `Bearer ${token}`)
@@ -223,32 +267,22 @@ export function createWorkLoopbackFetch(
     }
 
     if (needsOwnerPairingRetry) {
-      await onNeedsOwnerPairing?.()
-
-      const priorSignal = init?.signal
-      const isTimeoutAbort = Boolean(
-        priorSignal?.aborted &&
-        (priorSignal.reason as { name?: string } | undefined)?.name === 'TimeoutError'
-      )
-      const callerSignal = priorSignal
-        ? (loopbackCallerSignals.get(priorSignal) ?? (isTimeoutAbort ? undefined : priorSignal))
-        : undefined
-
-      if (callerSignal?.aborted) {
-        throw callerSignal.reason
-      }
-
-      // Owner pairing can take up to 20 s, consuming most or all of the pre-pairing 5 s deadline.
-      // Compose any explicit caller cancellation signal with a brand-new 5 s timeout for the retry.
-      const retryTimeout = AbortSignal.timeout(5_000)
-      const freshSignal = callerSignal
-        ? AbortSignal.any([callerSignal, retryTimeout])
-        : retryTimeout
-
-      return ownerFetch(input, { ...init, signal: freshSignal })
+      return retryAfterOwnerPairing(input, init, 5_000)
     }
 
-    return ownerFetch(input, init)
+    const response = await ownerFetch(input, init)
+
+    // Cold-boot headless Work 0.1.31+ homes skip mounting the hidden owner view when already linked.
+    // Any cookie-authenticated loopback mutation (such as `POST /api/auth/pairing-token` during an
+    // MCP session rotation or renewal) gets 401 until the owner cookie is paired once.
+    const canReplayBody = !(init?.body instanceof ReadableStream) && !(input instanceof Request && input.bodyUsed)
+    if (response.status === 401 && sameOriginLoopback && onNeedsOwnerPairing && canReplayBody) {
+      await response.body?.cancel().catch(() => undefined)
+
+      return retryAfterOwnerPairing(input, init, 15_000)
+    }
+
+    return response
   }
 }
 

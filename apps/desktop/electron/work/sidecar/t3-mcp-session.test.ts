@@ -1,5 +1,7 @@
 import { expect, it, vi } from 'vitest'
 
+import { createWorkLoopbackFetch } from '../surface/provider-config'
+
 import { issueT3McpSession } from './t3-mcp-session'
 
 it('preserves AbortError when aborted while streaming a pre-token JSON body', async () => {
@@ -129,4 +131,81 @@ it('invokes onClientRegistered right after DCR with a unique per-mint redirect_u
   expect(second.clientId).not.toBe(first.clientId)
   expect(first.clientId).not.toBe(outsideClientId)
   expect(second.clientId).not.toBe(outsideClientId)
+})
+
+it('completes cold-boot MCP session rotation when /api/auth/pairing-token returns 401 before lazy owner cookie pairing', async () => {
+  const origin = 'http://127.0.0.1:4322'
+  const sid = '00000000-0000-4000-8000-b00000000099'
+  const token = `${Buffer.from(JSON.stringify({ kind: 'session', sid })).toString('base64url')}.sig`
+  let ownerCookiePaired = false
+  const registeredClients: string[] = []
+
+  const directRequest: typeof fetch = async (input, init) => {
+    const url = new URL(String(input))
+
+    switch (url.pathname) {
+      case '/oauth/mcp/register':
+        return Response.json({ client_id: 'client-cold-boot-rotation' })
+      case '/oauth/mcp/decision': {
+        const { authorization } = JSON.parse(String(init?.body))
+        const callback = new URL(authorization.redirect_uri)
+        callback.searchParams.set('state', authorization.state)
+        callback.searchParams.set('code', 'auth-code-cold-boot')
+
+        return Response.json({ redirectTo: callback.href })
+      }
+      case '/oauth/mcp/token':
+        return Response.json({ access_token: token, expires_in: 3600 })
+      default:
+        throw new Error(`unexpected direct request: ${url.pathname}`)
+    }
+  }
+
+  const ownerCookieFetch: typeof fetch = async input => {
+    const url = new URL(String(input))
+
+    if (url.pathname === '/api/auth/pairing-token') {
+      if (!ownerCookiePaired) {
+        return new Response(null, { status: 401 })
+      }
+
+      return Response.json({ credential: 'paired-owner-code', access: 'full-access' })
+    }
+
+    throw new Error(`unexpected owner request: ${url.pathname}`)
+  }
+
+  const onNeedsOwnerPairing = vi.fn(async () => {
+    ownerCookiePaired = true
+  })
+  const loopbackFetch = createWorkLoopbackFetch(
+    origin,
+    ownerCookieFetch,
+    () => 'desktop-bootstrap-token',
+    directRequest,
+    onNeedsOwnerPairing
+  )
+
+  const issued = await issueT3McpSession({
+    origin,
+    registrationEndpoint: 'https://mac.example.test/oauth/mcp/register',
+    ownerFetch: loopbackFetch,
+    name: 'Atum Work',
+    access: 'full-access',
+    fetch: directRequest,
+    now: () => 1_750_000_000_000,
+    signal: new AbortController().signal,
+    onClientRegistered: clientId => {
+      registeredClients.push(clientId)
+    }
+  })
+
+  expect(onNeedsOwnerPairing).toHaveBeenCalledOnce()
+  expect(registeredClients).toEqual(['client-cold-boot-rotation'])
+  expect(issued).toEqual({
+    token,
+    sessionId: sid,
+    expiresAt: 1_750_000_000_000 + 3_600_000,
+    clientId: 'client-cold-boot-rotation'
+  })
 })
