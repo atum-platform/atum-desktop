@@ -6,14 +6,14 @@ import {
   parseAccountConnections
 } from '../../../shared/account-connections'
 
-import { deviceServiceCall } from './platform'
+import { deviceServiceCall, type DeviceServicePlatformOptions } from './platform'
 
 type LocalPlanCapabilities = Partial<Record<AccountPlan, LocalPlanCapability>>
 
 export interface AccountConnectionsReadDeps {
   /** `https://<host>/api/matrix/v1/device-services`, read on every call (it follows the signed-in account). */
   endpoint(): string | undefined
-  bearer(): Promise<string>
+  bearer: DeviceServicePlatformOptions['bearer']
   thisDevice(): string | undefined
   /** This Mac's own plan facts from T3's native status (C3's projection). Empty when Work is not running. */
   localCapabilities(): Promise<LocalPlanCapabilities>

@@ -1599,4 +1599,53 @@ describe('MatrixModelBootstrapCoordinator', () => {
     expect(destinationsCall).toHaveBeenCalledTimes(1)
     expect(choices.view(AGENT_1)?.current).toBe('nhat-thuc')
   })
+
+  it('omits If-None-Match on forced refresh so liveness recovery fetches a fresh 200 snapshot while normal refresh keeps 304 revalidation', async () => {
+    let clock = NOW
+    const scope = { accountKey: 'acct-force', generation: 1 }
+    const seenEtags: (string | null)[] = []
+    let revision = 1
+
+    const fetcher = vi.fn<typeof fetch>(async (_url, init) => {
+      const etag = new Headers(init?.headers).get('if-none-match')
+      seenEtags.push(etag)
+
+      if (etag === '"mb1-1"') {
+        return new Response(null, { status: 304, headers: { etag: '"mb1-1"' } })
+      }
+
+      revision += 1
+
+      return new Response(JSON.stringify(sampleBootstrap(revision)), {
+        status: 200,
+        headers: { 'content-type': 'application/json', etag: '"mb1-1"' }
+      })
+    })
+
+    const onBootstrap = vi.fn()
+    const coordinator = new MatrixModelBootstrapCoordinator({
+      scope: () => scope,
+      call: (signal, etag) =>
+        requestMatrixAgentModelBootstrap('https://api.example.test/api/matrix/v1', 'tok', signal, { etag, fetch: fetcher }),
+      onBootstrap,
+      now: () => clock
+    })
+    coordinator.activate(scope)
+
+    await coordinator.refresh()
+    expect(seenEtags).toEqual([null])
+    expect(onBootstrap).toHaveBeenCalledTimes(1)
+
+    // Normal TTL expiry sends If-None-Match and honors 304.
+    clock += MODEL_BOOTSTRAP_TTL_MS + 1
+    await coordinator.refresh()
+    expect(seenEtags).toEqual([null, '"mb1-1"'])
+    expect(onBootstrap).toHaveBeenCalledTimes(1)
+
+    // Forced refresh (e.g. heartbeat/tunnel recovery) omits If-None-Match and adopts fresh 200 snapshot.
+    coordinator.invalidate()
+    await coordinator.refresh(true)
+    expect(seenEtags).toEqual([null, '"mb1-1"', null])
+    expect(onBootstrap).toHaveBeenCalledTimes(2)
+  })
 })

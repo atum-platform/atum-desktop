@@ -1,9 +1,14 @@
 import { describe, expect, it, vi } from 'vitest'
 
-const electron = vi.hoisted(() => ({
-  exposeInMainWorld: vi.fn(),
-  invoke: vi.fn()
-}))
+const electron = vi.hoisted(() => {
+  // Main's one launch argument for the guest (electron-view.ts additionalArguments), present before the preload runs.
+  process.argv.push('--atum-work-shell-material=sidebar')
+
+  return {
+    exposeInMainWorld: vi.fn(),
+    invoke: vi.fn()
+  }
+})
 
 vi.mock('electron', () => ({
   contextBridge: { exposeInMainWorld: electron.exposeInMainWorld },
@@ -11,6 +16,8 @@ vi.mock('electron', () => ({
 }))
 
 import './preload'
+
+import shellConstants from '../../../../../packages/atum-kit/dist/atum-shell.json'
 
 import {
   WORK_PET_GET_CHANNEL,
@@ -70,5 +77,20 @@ describe('Work owner preload', () => {
     await (work.reportSettingsClosed as () => Promise<unknown>)()
     expect(electron.invoke.mock.calls).toEqual([[WORK_OPEN_HOST_SETTINGS_CHANNEL, 'work'], [WORK_SETTINGS_CLOSED_CHANNEL]])
     vi.unstubAllGlobals()
+  })
+
+  it('REQ-WORK-CHATS-UNIFIED-SHELL-01 S1: exposes static, frozen shell metadata and nothing callable with it', async () => {
+    const work = bridge()
+    const shell = work.shell as Record<string, unknown>
+
+    expect(shell).toEqual({ version: shellConstants.version, material: 'sidebar' })
+    expect(Object.isFrozen(shell)).toBe(true)
+    expect(Object.values(shell).some(value => typeof value === 'function' || (value !== null && typeof value === 'object'))).toBe(false)
+
+    // Reading it sends nothing to main.
+    electron.invoke.mockClear()
+    void shell.version
+    void shell.material
+    expect(electron.invoke).not.toHaveBeenCalled()
   })
 })

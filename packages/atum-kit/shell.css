@@ -1,0 +1,143 @@
+/* Atum Kit shell components. Hand-maintained; values come from tokens.json `shell` (the --ak-shell-*
+ * blocks scripts/build.mjs prepends to make dist/atum-shell.css). Chats (the desktop) and Atum Work
+ * load the same generated file, so a rule here is the one implementation of that piece of chrome.
+ * The component rules below moved from apps/desktop/src/styles.css unchanged; they read the desktop's
+ * --atum-* names, which the desktop aliases to --ak-shell-* and the T3 bridge (end of this file)
+ * defines for Atum Work. This file must not declare --ak-* tokens.
+ */
+
+/* ---------- Icon button ---------- */
+/* §3 icon button 28–30 r8: muted; hover fill + ink; pressed; disabled
+   ghost. Hit area extended by after:-inset-1 at the call site. */
+.atum-icon-btn {
+  display: grid;
+  place-items: center;
+  border-radius: var(--atum-r-control);
+  color: var(--atum-ink-muted);
+  transition:
+    background-color var(--atum-dur-fast) ease-out,
+    color var(--atum-dur-fast) ease-out;
+}
+
+.atum-icon-btn:hover,
+.atum-icon-btn[data-state='open'] {
+  background: var(--atum-hover);
+  color: var(--atum-ink);
+}
+
+.atum-icon-btn:active {
+  background: var(--atum-pressed);
+  color: var(--atum-ink);
+}
+
+/* A toggle that is on (the right-panel toggle while its panel is open, layout r1 C) reads pressed,
+   the same on every screen. */
+.atum-icon-btn[aria-pressed='true'] {
+  background: var(--atum-hover);
+  color: var(--atum-ink);
+}
+
+.atum-icon-btn:disabled,
+.atum-icon-btn[aria-disabled='true'] {
+  color: var(--atum-ink-ghost);
+  background: transparent;
+}
+
+/* ---------- Row ---------- */
+/* §3 roster/list row 44 r10: hover fill; current pressed 8%. */
+.atum-row {
+  border-radius: var(--atum-r-row);
+  transition: background-color var(--atum-dur-fast) ease-out;
+}
+
+.atum-row:hover {
+  background: var(--atum-hover);
+}
+
+.atum-row[aria-current='page'],
+.atum-row[data-current='true'] {
+  background: var(--atum-hover);
+}
+
+.atum-row:hover:not([aria-current='page']):not([data-current='true']) {
+  background: var(--atum-sunk);
+}
+
+/* A row's open menu is persistent state rather than keyboard focus. */
+.atum-row:not([aria-current='page'], [data-current='true'])[data-state='open'] {
+  background: var(--atum-sunk);
+}
+
+/* ---------- Left panel foot (layout r2 E, owner 2026-11-24) ----------
+   Chat's foot: Add friends left, the gear right. T3's sidebar footer: a quiet row on the panel itself,
+   its action a ghost control on the 8px control radius. */
+.atum-panel-foot {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 4px;
+  padding: 6px 8px 8px;
+}
+.atum-panel-foot-action {
+  display: inline-flex;
+  min-width: 0;
+  flex: 1;
+  align-items: center;
+  gap: 8px;
+  height: 32px;
+  padding: 0 8px;
+  border-radius: var(--control-radius);
+  color: var(--app-theme-muted-foreground);
+  font: 400 14px/20px var(--ak-font);
+  text-align: start;
+  transition: background-color 150ms, color 150ms;
+}
+.atum-panel-foot-action:hover:not(:disabled) {
+  background: var(--app-theme-sidebar-row-hover);
+  color: var(--app-theme-text);
+}
+.atum-panel-foot-action:disabled {
+  opacity: 0.45;
+}
+
+/* ---------- T3 bridge (Atum Work) ----------
+   Atum Work marks its root with data-atum-mode (its Atum build only); standalone T3 and the desktop
+   never do, so nothing below reaches them. It gives Work the desktop's --atum-* names for the rules
+   above and for its `panels` sidebar, and points T3's sidebar variables at the shell's materials:
+   the list card paints the roster tint (a translucent tint under vibrancy, the opaque roster shade
+   without it or under Reduce Transparency), surfaces nested in it paint --ak-shell-roster-inner
+   (transparent under vibrancy, so the 43 nested bg-sidebar uses never double-tint; the opaque shade
+   otherwise), and the search field, row hover and row selection take the same translucent fills as
+   Chats' roster, laid over that ground. The main card's 0.5px ring is drawn inset there because the
+   card's outer edges are the webview's edges. */
+:root[data-atum-mode],
+:root[data-atum-mode] .dark {
+  --atum-r-panel: var(--ak-shell-r-panel);
+  --atum-panel-gap: var(--ak-shell-panel-gap);
+  --atum-roster-rim: var(--ak-shell-roster-rim);
+  --atum-main-edge: var(--ak-shell-main-edge-inset);
+  --atum-row-hover: var(--ak-shell-row-hover);
+  --atum-row-selected: var(--ak-shell-row-selected);
+  --atum-sunk: var(--ak-shell-sunk);
+  --atum-hover: var(--ak-shell-hover);
+  --atum-pressed: var(--ak-shell-pressed);
+  --atum-ink: var(--ak-shell-ink);
+  --atum-ink-muted: var(--ak-shell-ink-muted);
+  --atum-ink-ghost: var(--ak-shell-ink-ghost);
+  --atum-r-control: var(--ak-shell-r-control);
+  --atum-r-row: var(--ak-shell-r-row);
+  --atum-dur-fast: var(--ak-shell-dur-fast);
+}
+
+:root[data-atum-mode] [data-slot='sidebar'][data-variant='panels'] {
+  --sidebar: var(--ak-shell-roster-inner);
+  --sidebar-stage-fade: var(--ak-shell-roster-inner);
+  --sidebar-control-surface: var(--ak-shell-control-surface);
+  --sidebar-row-hover: var(--ak-shell-row-hover);
+  --sidebar-row-active: var(--ak-shell-row-selected);
+  --sidebar-row-selected: var(--ak-shell-row-selected);
+}
+
+:root[data-atum-mode] [data-slot='sidebar'][data-variant='panels'] [data-slot='sidebar-inner'] {
+  background-color: var(--ak-shell-roster-tint);
+}

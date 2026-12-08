@@ -5,6 +5,7 @@ import type { Session, WebContents, WebPreferences } from 'electron'
 import type { MatrixWorkGuest } from '../../../shared/matrix-work'
 import { createElectronOwnerView, installWorkViewPolicy, partitionFor } from '../session'
 import type { WorkIncarnation } from '../sidecar/process'
+import { type WorkShellMaterial, workShellMaterialArgument } from '../sidecar/shell-contract'
 
 // The pinned Work chrome can render its own Update Everything for provider-only offers.
 const EMBEDDED_WORK_UPDATE_STYLE = `
@@ -18,6 +19,8 @@ export function createWorkGuestHost(input: {
   contents(): WebContents | undefined
   sessionFromPartition(partition: string): Session
   preload: string
+  /** The host window's material, handed to the guest as one launch argument (`window.atumWork.shell.material`). */
+  shellMaterial?: WorkShellMaterial
   log?(phase: string, ms: number): void
   onBlocked?: (kind: string, origin: string) => void
 }) {
@@ -50,7 +53,9 @@ export function createWorkGuestHost(input: {
         zoomFactor: host.getZoomFactor(),
         disablePopups: true,
         // Preserve guest transparency so Work's 8 px panel gutters show the Atum frame instead of an opaque canvas.
-        transparent: true
+        transparent: true,
+        // Static launch data, not a channel: the shared shell sheet's material (REQ-WORK-CHATS-UNIFIED-SHELL-01 S1).
+        additionalArguments: [workShellMaterialArgument(input.shellMaterial ?? 'opaque')]
       })
       delete params.httpreferrer
       delete params.useragent

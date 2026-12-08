@@ -14451,9 +14451,10 @@ describe("Home's chat (launch night, second wave)", () => {
     fireEvent.change(box, { target: { value: body } })
     fireEvent.click(screen.getByRole('button', { name: 'Send' }))
 
-    const retry = await screen.findByRole('button', { name: 'Try now' })
+    const retry = await screen.findByRole<HTMLButtonElement>('button', { name: 'Try now' })
     expect(box.value).toBe('')
     expect(screen.getAllByText(body)).toHaveLength(1)
+    await waitFor(() => expect(retry.disabled).toBe(false))
     fireEvent.click(retry)
     await waitFor(() => expect(screen.queryByRole('button', { name: 'Try now' })).toBeNull())
     expect(command).toHaveBeenCalledWith({ kind: 'resend', roomId: group.id, eventId: pendingId })

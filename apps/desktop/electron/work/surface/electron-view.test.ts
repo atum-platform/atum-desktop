@@ -8,7 +8,7 @@ import type { MatrixWorkGuest } from '../../../shared/matrix-work'
 
 import { createWorkGuestHost } from './electron-view'
 
-function setup() {
+function setup(options: { shellMaterial?: 'opaque' | 'sidebar' } = {}) {
   const session = Object.assign(new EventEmitter(), {
     setPermissionRequestHandler: vi.fn(),
     setPermissionCheckHandler: vi.fn(),
@@ -30,6 +30,7 @@ function setup() {
   const guestHost = createWorkGuestHost({
     contents: () => owner,
     preload: 'work-preload.js',
+    ...options,
     sessionFromPartition: () => session as unknown as Session
   })
 
@@ -54,6 +55,15 @@ function setup() {
 }
 
 describe('Work webview', () => {
+  it('hands the guest the host window material as one static launch argument and nothing else (shell S1)', () => {
+    const { guestHost, owner, start } = setup({ shellMaterial: 'sidebar' })
+    const { guest } = start()
+    const prefs: WebPreferences = { additionalArguments: ['--inject'] }
+
+    expect(guestHost.allowAttach(owner, prefs, { ...guest })).toBe(true)
+    expect(prefs.additionalArguments).toEqual(['--atum-work-shell-material=sidebar'])
+  })
+
   it('admits exactly the pending guest on its host with main-owned preferences and fences it before pairing', async () => {
     const { contents, guestHost, host, owner, session, start } = setup()
     const { guest, opening } = start()
@@ -63,7 +73,7 @@ describe('Work webview', () => {
     expect(guestHost.allowAttach(owner, prefs, { ...guest, src: 'https://example.invalid' })).toBe(false)
     expect(guestHost.allowAttach(owner, prefs, { ...guest, partition: 'persist:other' })).toBe(false)
     expect(guestHost.allowAttach(owner, prefs, { ...guest })).toBe(true)
-    expect(prefs).toMatchObject({ preload: 'work-preload.js', partition: guest.partition, sandbox: true, contextIsolation: true, nodeIntegration: false, webSecurity: true, zoomFactor: 1.2, transparent: true })
+    expect(prefs).toMatchObject({ preload: 'work-preload.js', partition: guest.partition, sandbox: true, contextIsolation: true, nodeIntegration: false, webSecurity: true, zoomFactor: 1.2, transparent: true, additionalArguments: ['--atum-work-shell-material=opaque'] })
     expect(guestHost.allowAttach(owner, prefs, { ...guest })).toBe(false)
 
     host.emit('did-attach-webview', {}, contents)

@@ -9,6 +9,7 @@ import {
 } from './pet-contract'
 import { WORK_ANTIGRAVITY_SIGN_IN_COPY_CHANNEL, WORK_PROVIDER_SIGN_IN_CHANNEL } from './provider-sign-in'
 import { WORK_OPEN_HOST_SETTINGS_CHANNEL, WORK_SETTINGS_CLOSED_CHANNEL } from './settings-contract'
+import { workShellInfo } from './shell-contract'
 
 contextBridge.exposeInMainWorld('atumWork', {
   getConnectAssertion: () => ipcRenderer.invoke('atum:work:connect-assertion'),
@@ -36,6 +37,9 @@ contextBridge.exposeInMainWorld('atumWork', {
     : Promise.resolve(false),
   // S2: Atum draws the frame above Work's own pages ("Settings / Work / Work preferences") and owns the way back.
   hostsSettingsFrame: true,
+  // REQ-WORK-CHATS-UNIFIED-SHELL-01 S1: static, read-only. The Kit shell contract version and the window's material
+  // (main's launch argument), so the guest sets the same html[data-atum-vibrancy] the shared shell sheet reads.
+  shell: workShellInfo(process.argv),
   reportSettingsClosed: () => ipcRenderer.invoke(WORK_SETTINGS_CLOSED_CHANNEL),
   getDeliverable: (identity: unknown) => ipcRenderer.invoke(WORK_DELIVERABLE_STATUS_CHANNEL, identity),
   openDeliverable: (identity: unknown) => ipcRenderer.invoke(WORK_DELIVERABLE_OPEN_CHANNEL, identity)

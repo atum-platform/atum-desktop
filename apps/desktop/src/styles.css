@@ -9,6 +9,10 @@
 /* Atum Kit 0.1 (packages/atum-kit, generated). Every class is ak- and every variable --ak-, so this
    changes no existing surface; surfaces opt in by using the kit's classes. */
 @import '../../../packages/atum-kit/dist/atum-kit.css';
+/* Atum Kit shell (packages/atum-kit, generated): the shell chrome Chats shares with Atum Work, one file
+   for both (REQ-WORK-CHATS-UNIFIED-SHELL-01 S1). Its --ak-shell-* tokens are read below through the old
+   --atum-* names, and it carries .atum-icon-btn, .atum-row and .atum-panel-foot. */
+@import '../../../packages/atum-kit/dist/atum-shell.css';
 @custom-variant dark (&:is(.dark *));
 
 :root {
@@ -794,9 +798,14 @@
 *:focus-visible {
   outline: 2px solid var(--ui-focus-ring);
   outline-offset: 2px;
-  border-radius: inherit;
   --tw-ring-shadow: 0 0 #0000 !important;
   --tw-ring-offset-shadow: 0 0 #0000 !important;
+}
+
+/* The Kit shell's controls (atum-shell.css, imported above this rule) keep their own radius under
+   keyboard focus, as they did when they were declared below it. :where() keeps this at (0,1,0). */
+*:focus-visible:not(:where(.atum-icon-btn, .atum-row, .atum-panel-foot-action)) {
+  border-radius: inherit;
 }
 
 /* Text-entry surfaces own focus through their border/glow ladder. */
@@ -1958,16 +1967,16 @@ body:has(.atum-shell) [data-slot='notification-region'] {
   --atum-root-card-shadow: 0 6px 18px -10px rgba(23, 25, 31, 0.18);
   --atum-glass-strong: rgba(255, 255, 255, 0.82);
   --atum-card: rgba(255, 255, 255, 0.7);
-  --atum-sunk: rgba(23, 25, 31, 0.05);
-  --atum-hover: rgba(23, 25, 31, 0.06);
-  --atum-pressed: rgba(23, 25, 31, 0.1);
+  --atum-sunk: var(--ak-shell-sunk);
+  --atum-hover: var(--ak-shell-hover);
+  --atum-pressed: var(--ak-shell-pressed);
   --atum-line: rgba(23, 25, 31, 0.07);
   --atum-line-strong: rgba(23, 25, 31, 0.12);
-  --atum-ink: #1B1D22;
+  --atum-ink: var(--ak-shell-ink);
   --atum-ink-soft: #3B3F47;
-  --atum-ink-muted: #5F646D;
+  --atum-ink-muted: var(--ak-shell-ink-muted);
   --atum-ink-faint: #9096A0;
-  --atum-ink-ghost: #B3B8BF;
+  --atum-ink-ghost: var(--ak-shell-ink-ghost);
   --atum-accent: var(--atum-ink);
   --atum-on-accent: #F4F5F7;
   --atum-danger: #B42318;
@@ -2051,27 +2060,30 @@ body:has(.atum-shell) [data-slot='notification-region'] {
   /* Atum Kit 0.1 (FlowChat board): the frame is the kit's chrome, the roster a
      lighter frosted panel with a rim light, the main area an opaque card with
      the kit's first shadow. Panels sit 8 px apart with the kit's large radius;
-     these opaque values are the board's colours over a neutral backdrop. */
-  --atum-frame-bg: #eceef1;
-  --atum-roster-bg: #f7f8f9;
-  --atum-main-bg: #ffffff;
-  --atum-panel-line: #e5e6e6;
-  --atum-panel-seam: rgba(0, 0, 0, 0.06);
-  --atum-panel-ring: rgba(0, 0, 0, 0.02);
-  --atum-panel-shadow: -2px 2px 16px rgba(0, 0, 0, 0.038);
-  --atum-panel-inset: 8px;
-  --atum-panel-gap: 8px;
-  --atum-r-panel: 14px;
+     these opaque values are the board's colours over a neutral backdrop.
+     The values live in the Kit shell (tokens.json `shell`, dist/atum-shell.css),
+     which Atum Work loads too; each appearance's value comes from there (its
+     `.dark` block), so the dark block below no longer repeats them. */
+  --atum-frame-bg: var(--ak-shell-frame-bg);
+  --atum-roster-bg: var(--ak-shell-roster-bg);
+  --atum-main-bg: var(--ak-shell-main-bg);
+  --atum-panel-line: var(--ak-shell-panel-line);
+  --atum-panel-seam: var(--ak-shell-panel-seam);
+  --atum-panel-ring: var(--ak-shell-panel-ring);
+  --atum-panel-shadow: var(--ak-shell-panel-shadow);
+  --atum-panel-inset: var(--ak-shell-panel-inset);
+  --atum-panel-gap: var(--ak-shell-panel-gap);
+  --atum-r-panel: var(--ak-shell-r-panel);
   /* The standard right card's width (Standard panel layout, below): one width for every screen's right
      panel, so switching between them never moves the main card's edge. */
-  --atum-right-panel-w: clamp(16rem, 30vw, 26rem);
+  --atum-right-panel-w: var(--ak-shell-right-panel-w);
   --atum-right-reserve-w: calc(var(--atum-right-panel-w) + var(--atum-panel-gap));
-  --atum-roster-rim: inset 0 0 0 0.5px rgba(23, 25, 31, 0.09), inset 0 1px 0 rgba(255, 255, 255, 0.75);
-  --atum-main-edge: 0 0 0 0.5px rgba(15, 16, 20, 0.08), 0 1px 2px rgba(15, 16, 20, 0.05);
+  --atum-roster-rim: var(--ak-shell-roster-rim);
+  --atum-main-edge: var(--ak-shell-main-edge);
   /* Selection: a roster row is a faint fill on its card; the rail's current
      destination a slightly firmer square behind a full-ink glyph. */
-  --atum-row-selected: rgba(0, 0, 0, 0.047);
-  --atum-row-hover: rgba(0, 0, 0, 0.03);
+  --atum-row-selected: var(--ak-shell-row-selected);
+  --atum-row-hover: var(--ak-shell-row-hover);
   --atum-rail-selected: rgba(0, 0, 0, 0.065);
   --atum-rail-selected-ink: var(--atum-ink);
   /* The roster's material: the settings nav, the drawer and anything that
@@ -2105,9 +2117,9 @@ body:has(.atum-shell) [data-slot='notification-region'] {
   --atum-r-group: 16px;
   --atum-r-input: 12px;
   --atum-r-button: 10px;
-  --atum-r-row: 10px;
+  --atum-r-row: var(--ak-shell-r-row);
   --atum-r-tab: 9px;
-  --atum-r-control: 8px;
+  --atum-r-control: var(--ak-shell-r-control);
   /* Avatars are circles (Atum Kit 0.1). Skill tiles use --atum-r-card; app icons use the app face. */
   --atum-r-avatar-sm: 9999px;
   --atum-r-avatar: 9999px;
@@ -2123,8 +2135,8 @@ body:has(.atum-shell) [data-slot='notification-region'] {
   --atum-avatar-xl: 64px;
   --atum-presence-dot: 9px;
   --atum-unread-pill: 18px;
-  --atum-l-rail: 52px;
-  --atum-l-roster: 268px;
+  --atum-l-rail: var(--ak-shell-l-rail);
+  --atum-l-roster: var(--ak-shell-l-roster);
   --atum-gutter: 10px;
 
   /* §1 type (rem at 16). display/section/title/chat/ui/row/control/caption/row-sub/label */
@@ -2152,7 +2164,7 @@ body:has(.atum-shell) [data-slot='notification-region'] {
   /* geometry. The rail and every content column align to one continuous
      chrome band. The native traffic lights are centred from the matching
      Electron constant; the workspace tab bar shares this row. */
-  --atum-l-header: 48px;
+  --atum-l-header: var(--ak-shell-l-header);
   --atum-l-tabbar: var(--atum-l-header);
   --atum-l-navrow: 40px;
   --atum-rim-h: 0px;
@@ -2166,7 +2178,7 @@ body:has(.atum-shell) [data-slot='notification-region'] {
   /* motion: 160ms ease-out for hover/press; sidebar 260ms spring; sheets 220ms ease-out + 8px rise. */
   --atum-ease: cubic-bezier(0.32, 0.72, 0.24, 1);
   --atum-ease-exit: cubic-bezier(0.4, 0, 1, 1);
-  --atum-dur-fast: 160ms;
+  --atum-dur-fast: var(--ak-shell-dur-fast);
   --atum-dur: 260ms;
   --atum-dur-slow: 350ms;
   --atum-dur-sheet: 220ms;
@@ -2180,7 +2192,7 @@ body:has(.atum-shell) [data-slot='notification-region'] {
   --dt-input-inset: none;
 
   /* Composer geometry inside the chat column (§2: column max 620, pill min-h 56). */
-  --composer-width: 38.75rem;
+  --composer-width: var(--ak-shell-chat-measure);
   --composer-surface-pad-x: 0.625rem;
   --composer-surface-pad-y: 0.375rem;
   --composer-shell-pad-block-end: 1.25rem;
@@ -2227,16 +2239,10 @@ body:has(.atum-shell) [data-slot='notification-region'] {
   --atum-root-card-shadow: 0 6px 18px -10px rgba(0, 0, 0, 0.5);
   --atum-glass-strong: rgba(45, 45, 45, 0.96);
   --atum-card: rgba(255, 255, 255, 0.06);
-  --atum-sunk: rgba(255, 255, 255, 0.06);
-  --atum-hover: rgba(255, 255, 255, 0.07);
-  --atum-pressed: rgba(255, 255, 255, 0.1);
   --atum-line: rgba(255, 255, 255, 0.08);
   --atum-line-strong: rgba(255, 255, 255, 0.14);
-  --atum-ink: #ECEDF0;
   --atum-ink-soft: #D9DBE0;
-  --atum-ink-muted: #9DA2AB;
   --atum-ink-faint: #666B74;
-  --atum-ink-ghost: #4A4F58;
   --atum-on-accent: #1B1D22;
   --atum-danger: #F0716A;
   --atum-warn: #E0B060;
@@ -2257,17 +2263,8 @@ body:has(.atum-shell) [data-slot='notification-region'] {
   --atum-office-slide: #e0704f;
   --atum-office-design: #9b7fe6;
 
-  --atum-frame-bg: #111215;
-  --atum-roster-bg: #1c1d20;
-  --atum-main-bg: #1f2025;
-  --atum-roster-rim: inset 0 0 0 0.5px rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.07);
-  --atum-main-edge: 0 0 0 0.5px rgba(255, 255, 255, 0.07), 0 1px 2px rgba(0, 0, 0, 0.3);
-  --atum-panel-line: #34363d;
-  --atum-panel-seam: rgba(255, 255, 255, 0.1);
-  --atum-panel-ring: rgba(255, 255, 255, 0.035);
-  --atum-panel-shadow: -2px 2px 16px rgba(0, 0, 0, 0.08);
-  --atum-row-selected: rgba(255, 255, 255, 0.088);
-  --atum-row-hover: rgba(255, 255, 255, 0.05);
+  /* The panel shades, edges, row fills and the ink and control states the Kit
+     shell owns resolve to their dark values through the aliases above. */
   --atum-rail-selected: rgba(255, 255, 255, 0.09);
   --atum-rail-selected-ink: #ffffff;
 
@@ -2332,17 +2329,16 @@ html[data-atum-vibrancy]:has(.atum-shell) #root {
    showing in light and 30% / 15% / 4% in dark. Only the grounds are tints:
    text and controls paint at full contrast on top of them. */
 html[data-atum-vibrancy] .atum-shell {
-  /* The kit's frame and panel materials; content is opaque (STYLE.md §7). */
-  --atum-frame-tint: rgba(232, 234, 238, 0.62);
-  --atum-roster-tint: rgba(255, 255, 255, 0.58);
+  /* The kit's frame and panel materials; content is opaque (STYLE.md §7). The tints
+     are the Kit shell's, in each appearance (dist/atum-shell.css). */
+  --atum-frame-tint: var(--ak-shell-frame-tint);
+  --atum-roster-tint: var(--ak-shell-roster-tint);
   --atum-main-tint: var(--atum-main-bg);
   --atum-launch-tint: rgba(244, 245, 247, 0.55);
 }
 
 html[data-atum-vibrancy] .dark .atum-shell,
 html[data-atum-vibrancy].dark .atum-shell {
-  --atum-frame-tint: rgba(22, 23, 27, 0.58);
-  --atum-roster-tint: rgba(255, 255, 255, 0.045);
   --atum-main-tint: var(--atum-main-bg);
   --atum-launch-tint: rgba(23, 24, 28, 0.55);
 }
@@ -2869,60 +2865,8 @@ article.company-board-card:hover {
   --atum-card-shadow: 0 6px 18px -10px rgba(0, 0, 0, 0.5);
 }
 
-/* §3 icon button 28–30 r8: muted; hover fill + ink; pressed; disabled
-   ghost. Hit area extended by after:-inset-1 at the call site. */
-.atum-icon-btn {
-  display: grid;
-  place-items: center;
-  border-radius: var(--atum-r-control);
-  color: var(--atum-ink-muted);
-  transition:
-    background-color var(--atum-dur-fast) ease-out,
-    color var(--atum-dur-fast) ease-out;
-}
-
-.atum-icon-btn:hover,
-.atum-icon-btn[data-state='open'] {
-  background: var(--atum-hover);
-  color: var(--atum-ink);
-}
-
-.atum-icon-btn:active {
-  background: var(--atum-pressed);
-  color: var(--atum-ink);
-}
-
-/* A toggle that is on (the right-panel toggle while its panel is open, layout r1 C) reads pressed,
-   the same on every screen. */
-.atum-icon-btn[aria-pressed='true'] {
-  background: var(--atum-hover);
-  color: var(--atum-ink);
-}
-
-.atum-icon-btn:disabled,
-.atum-icon-btn[aria-disabled='true'] {
-  color: var(--atum-ink-ghost);
-  background: transparent;
-}
-
-/* §3 roster/list row 44 r10: hover fill; current pressed 8%. */
-.atum-row {
-  border-radius: var(--atum-r-row);
-  transition: background-color var(--atum-dur-fast) ease-out;
-}
-
-.atum-row:hover {
-  background: var(--atum-hover);
-}
-
-.atum-row[aria-current='page'],
-.atum-row[data-current='true'] {
-  background: var(--atum-hover);
-}
-
-.atum-row:hover:not([aria-current='page']):not([data-current='true']) {
-  background: var(--atum-sunk);
-}
+/* §3 icon button (.atum-icon-btn) and roster/list row (.atum-row): the Kit shell
+   (packages/atum-kit/shell.css), shared with Atum Work. */
 
 /* Workspace tab (§3): 30 r9 13px muted; hover sunk; active = glass card 75% + edge + 500. */
 .atum-tab-active {
@@ -3207,11 +3151,6 @@ body:has(.atum-shell) :focus-visible:not([tabindex='-1']) {
   outline-offset: 1px;
   --tw-ring-shadow: 0 0 #0000;
   --tw-ring-offset-shadow: 0 0 #0000;
-}
-
-/* A row's open menu is persistent state rather than keyboard focus. */
-.atum-row:not([aria-current='page'], [data-current='true'])[data-state='open'] {
-  background: var(--atum-sunk);
 }
 
 /* Text-entry controls keep their own field treatment. Choice inputs, selects,
@@ -8267,36 +8206,8 @@ body:has(.atum-shell) [data-slot='notification-region'] [data-slot='alert'][data
 }
 
 /* ---------- Left panel foot (layout r2 E, owner 2026-11-24) ----------
-   Chat's foot: Add friends left, the gear right. T3's sidebar footer: a quiet row on the panel itself,
-   its action a ghost control on the 8px control radius. */
-.atum-panel-foot {
-  display: flex;
-  flex-shrink: 0;
-  align-items: center;
-  gap: 4px;
-  padding: 6px 8px 8px;
-}
-.atum-panel-foot-action {
-  display: inline-flex;
-  min-width: 0;
-  flex: 1;
-  align-items: center;
-  gap: 8px;
-  height: 32px;
-  padding: 0 8px;
-  border-radius: var(--control-radius);
-  color: var(--app-theme-muted-foreground);
-  font: 400 14px/20px var(--ak-font);
-  text-align: start;
-  transition: background-color 150ms, color 150ms;
-}
-.atum-panel-foot-action:hover:not(:disabled) {
-  background: var(--app-theme-sidebar-row-hover);
-  color: var(--app-theme-text);
-}
-.atum-panel-foot-action:disabled {
-  opacity: 0.45;
-}
+   .atum-panel-foot and .atum-panel-foot-action: the Kit shell (packages/atum-kit/shell.css), shared
+   with Atum Work. */
 
 /* ---------- Neutral right panel (layout r2 §2, owner 2026-11-24) ----------
    What a screen's right panel shows while nothing in particular is selected (Team Space's channel

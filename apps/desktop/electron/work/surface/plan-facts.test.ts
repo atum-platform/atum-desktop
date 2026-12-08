@@ -313,4 +313,94 @@ describe('native Work plan facts', () => {
       { operation: 'work_account_consent_set', alsoWhenScheduled: true, onlyIfUntouched: true }
     ])
   })
+
+  it('recovers work_heartbeat from HTTP 401 via single bearer force-refresh and stops after a second 401', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'plan-facts-401-'))
+    roots.push(root)
+    const logs: string[] = []
+    let failSecondAttempt = false
+    const bearer = vi.fn(async (request?: { forceRefresh?: boolean; refused?: string }) =>
+      request?.forceRefresh ? 'fresh-bearer' : 'stale-bearer'
+    )
+    const fetcher = vi.fn<typeof fetch>(async (_url, init) => {
+      const auth = new Headers(init?.headers).get('authorization')
+
+      if (auth === 'Bearer stale-bearer' || failSecondAttempt) {
+        return new Response(null, { status: 401 })
+      }
+
+      const body = JSON.parse(String(init?.body)) as { deviceServiceId: string; routeEpoch: number; tunnelState: string }
+
+      return Response.json({
+        deviceServiceId: body.deviceServiceId,
+        routeEpoch: body.routeEpoch,
+        tunnelState: body.tunnelState,
+        liveness: body.tunnelState,
+        livenessSource: 'heartbeat',
+        lastHeartbeatAt: 1_700_000_000_000,
+        recordedAt: 1_700_000_000_000
+      })
+    })
+    const target: PlanFactTarget = {
+      account: { key: 'fixture', root, accountId },
+      deviceServiceId,
+      home: join('/Users', 'fixture'),
+      platform: { endpoint: 'https://example.test/device-services', bearer, fetch: fetcher }
+    }
+    const reporter = new WorkPlanFacts(root, line => logs.push(line))
+
+    await expect(reporter.heartbeat(target, 'online', 19)).resolves.toBe(true)
+    expect(logs).toEqual([])
+    expect(bearer).toHaveBeenNthCalledWith(2, { forceRefresh: true, refused: 'stale-bearer' })
+    expect(fetcher).toHaveBeenCalledTimes(2)
+
+    failSecondAttempt = true
+    await expect(reporter.heartbeat(target, 'online', 19)).resolves.toBe(false)
+    expect(logs).toEqual(['[atum-work] heartbeat state=online report=registry_401'])
+    expect(fetcher).toHaveBeenCalledTimes(4)
+  })
+
+  it('retries GET device-services once with a force-refreshed bearer during route-epoch enrollment', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'plan-facts-enroll-401-'))
+    roots.push(root)
+    let enrolled = false
+    const bearer = vi.fn(async (request?: { forceRefresh?: boolean; refused?: string }) =>
+      request?.forceRefresh ? 'fresh-enroll-bearer' : 'stale-enroll-bearer'
+    )
+    const fetcher = vi.fn<typeof fetch>(async (_url, init) => {
+      const auth = new Headers(init?.headers).get('authorization')
+
+      if (!init?.body) {
+        if (auth === 'Bearer stale-enroll-bearer') {
+          return new Response(null, { status: 401 })
+        }
+
+        return Response.json({
+          deviceServices: [{ deviceServiceId, work: { gateId: { accountId, deviceServiceId, routeEpoch: 3 } } }]
+        })
+      }
+
+      const body = JSON.parse(String(init.body)) as RequestBody
+
+      if (body.operation === 'work_enroll') {
+        enrolled = true
+
+        return Response.json({ deviceServiceId, work: null })
+      }
+
+      return enrolled ? acknowledges(body) : new Response(null, { status: 409 })
+    })
+    const target: PlanFactTarget = {
+      account: { key: 'fixture', root, accountId },
+      deviceServiceId,
+      home: join('/Users', 'fixture'),
+      platform: { endpoint: 'https://example.test/device-services', bearer, fetch: fetcher }
+    }
+    const reporter = new WorkPlanFacts(root)
+
+    await reporter.refresh(target, async () => ({ antigravity: { state: 'connected' as const } }))
+    expect(enrolled).toBe(true)
+    expect(reporter.routeEpoch()).toBe(3)
+    expect(bearer).toHaveBeenCalledWith({ forceRefresh: true, refused: 'stale-enroll-bearer' })
+  })
 })

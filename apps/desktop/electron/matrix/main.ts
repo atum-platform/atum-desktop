@@ -18818,6 +18818,7 @@ async function start() {
     nativeMacSsh = new NativeMacSsh({
       enrollment: () => deviceIdentity?.enrollment() ?? null,
       setPlanFactsEnabled: async (deviceServiceId, enabled) => work?.setMacPlanFactsEnabled(deviceServiceId, enabled),
+      onTunnelReady: deviceServiceId => work?.tunnelReady(deviceServiceId),
       call: request => s1Call({ kind: 'native-ssh', request }, AbortSignal.timeout(20_000)),
       system: createNativeSshSystem(),
       settings: outcomeStore
@@ -21771,7 +21772,18 @@ async function start() {
       deviceEnrollmentEpoch: () => deviceIdentity?.enrollment()?.enrollmentEpoch,
       localDeviceServiceId: () => deviceIdentity?.enrollment()?.deviceServiceId,
       deviceServicesEndpoint: () => `${domain.resource}/device-services`,
-      bearer: () => account.s1Request(accessToken => Promise.resolve(accessToken), AbortSignal.timeout(15_000)),
+      bearer: options => {
+        let retried = false
+
+        return account.s1Request(async accessToken => {
+          if (options?.forceRefresh && !retried && (!options.refused || accessToken === options.refused)) {
+            retried = true
+            throw new Error('matrix_s1_authentication')
+          }
+
+          return accessToken
+        }, AbortSignal.timeout(15_000))
+      },
       shellMcp: {
         resource: domain.resource,
         matrixToken: () => account.sdkConfiguration().accessToken,
@@ -21931,6 +21943,11 @@ async function start() {
       },
       sharedBootstrap: principal => (modelBootstrap ? modelBootstrap.readForRelay(false, principal) : undefined),
       invalidateBootstrap: () => modelBootstrap?.invalidate(),
+      refreshBootstrap: () => {
+        if (!closing && modelBootstrap) {
+          void modelBootstrap.refresh(true)
+        }
+      },
       closing: () => closing,
       log: line => console.warn(line)
     })
