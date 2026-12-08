@@ -2098,6 +2098,7 @@ export type MatrixSdkCommand =
       replyTo?: string
       formattedBody?: string
       metadata: Record<string, unknown>
+      rich?: Record<string, unknown>
       photo?: { bytes_base64: string; mime_type: BotApiPhotoMimeType; width: number; height: number }
     }
   | { kind: 'appBotTyping'; roomId: string; typing: boolean }

@@ -7306,17 +7306,41 @@ export async function startMatrixSdk(
           throw new Error('matrix_app_bot_message_invalid')
         }
 
+        if (
+          command.rich !== undefined && (
+            !command.rich ||
+            typeof command.rich !== 'object' ||
+            Array.isArray(command.rich) ||
+            command.rich.version !== 'io.atum.bot_api.rich/1' ||
+            String(command.rich.bot_id ?? '').toLowerCase() !== String(command.metadata.bot_id).toLowerCase() ||
+            command.rich.public_message_id !== command.metadata.public_message_id
+          )
+        ) {
+          throw new Error('matrix_app_bot_message_invalid')
+        }
+
         const relation = command.replyTo ? { 'm.relates_to': { 'm.in_reply_to': { event_id: command.replyTo } } } : {}
 
         const formatted = command.formattedBody
           ? { format: 'org.matrix.custom.html', formatted_body: command.formattedBody }
           : {}
 
+        const richField = command.rich ? { 'io.atum.bot_api.rich': command.rich } : {}
+        if (command.rich) {
+          const estimatedBytes = Buffer.byteLength(
+            JSON.stringify({ body: command.body, ...formatted, ...relation, 'io.atum.bot_api': command.metadata, ...richField }),
+            'utf8'
+          )
+          if (estimatedBytes > 48 * 1024) {
+            throw new Error('matrix_app_bot_message_invalid')
+          }
+        }
+
         const send = async () => {
           await assertAppBotDirectAudience(command.roomId, command.directPerson)
 
           if (!command.photo) {
-            return client.sendEvent(command.roomId, EventType.RoomMessage, { msgtype: MsgType.Text, body: command.body, ...formatted, ...relation, 'io.atum.bot_api': command.metadata } as never, command.transactionId)
+            return client.sendEvent(command.roomId, EventType.RoomMessage, { msgtype: MsgType.Text, body: command.body, ...formatted, ...relation, 'io.atum.bot_api': command.metadata, ...richField } as never, command.transactionId)
           }
 
           const bytes = Buffer.from(command.photo.bytes_base64, 'base64')
@@ -7331,7 +7355,7 @@ export async function startMatrixSdk(
             const upload = await uploadMatrixAttachment(client, bytes, { type: command.photo.mime_type, includeFilename: false }, attachmentUploadDeadline)
             await assertAppBotDirectAudience(command.roomId, command.directPerson)
 
-            return client.sendEvent(command.roomId, EventType.RoomMessage, { msgtype: MsgType.Image, body: command.body, url: upload.content_uri, info, ...formatted, ...relation, 'io.atum.bot_api': command.metadata } as never, command.transactionId)
+            return client.sendEvent(command.roomId, EventType.RoomMessage, { msgtype: MsgType.Image, body: command.body, url: upload.content_uri, info, ...formatted, ...relation, 'io.atum.bot_api': command.metadata, ...richField } as never, command.transactionId)
           }
 
           const encrypted = Attachment.encrypt(bytes)
@@ -7340,7 +7364,7 @@ export async function startMatrixSdk(
             const upload = await uploadMatrixAttachment(client, new Uint8Array(encrypted.encryptedData), { type: 'application/octet-stream', includeFilename: false }, attachmentUploadDeadline)
             await assertAppBotDirectAudience(command.roomId, command.directPerson)
 
-            return client.sendEvent(command.roomId, EventType.RoomMessage, { msgtype: MsgType.Image, body: command.body, file: { ...JSON.parse(encrypted.mediaEncryptionInfo!), url: upload.content_uri }, info, ...formatted, ...relation, 'io.atum.bot_api': command.metadata } as never, command.transactionId)
+            return client.sendEvent(command.roomId, EventType.RoomMessage, { msgtype: MsgType.Image, body: command.body, file: { ...JSON.parse(encrypted.mediaEncryptionInfo!), url: upload.content_uri }, info, ...formatted, ...relation, 'io.atum.bot_api': command.metadata, ...richField } as never, command.transactionId)
           } finally { encrypted.free() }
         }
 
