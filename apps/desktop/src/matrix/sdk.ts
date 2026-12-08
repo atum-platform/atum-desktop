@@ -140,6 +140,7 @@ import {
   requireHumanInvitation
 } from './assistant-room'
 import { matrixBackupAvailability } from './backup-availability'
+import { captureRoomAccountDataId, isCaptureRoom } from './capture-room'
 import { matrixCheckIns } from './check-ins'
 import { matrixCompanyActivity } from './company-activity'
 import {
@@ -1852,6 +1853,7 @@ export async function startMatrixSdk(
 
     const ignoredUsers = client.getIgnoredUsers()
     const ignored = new Set(ignoredUsers)
+    const captureRoomId = captureRoomAccountDataId(client)
     let room = roomId ? client.getRoom(roomId) : null
 
     const selectedExplicitMembership = room?.currentState
@@ -1862,9 +1864,12 @@ export async function startMatrixSdk(
         (room.getMyMembership() === 'leave' || room.getMyMembership() === 'ban') &&
         (liveSynced || selectedExplicitMembership === 'leave' || selectedExplicitMembership === 'ban')
     )
+    const selectedCaptureRoom = Boolean(room && isCaptureRoom(client, room, captureRoomId))
 
-    if (room && (ignoredInvitation(client, room, ignored) || selectedLeftOrBanned)) {
-      departedRoomIds.add(room.roomId)
+    if (room && (ignoredInvitation(client, room, ignored) || selectedLeftOrBanned || selectedCaptureRoom)) {
+      if (!selectedCaptureRoom) {
+        departedRoomIds.add(room.roomId)
+      }
       if (retainedSelectedMessages?.roomId === room.roomId) {
         retainedSelectedMessages = undefined
       }
@@ -1953,6 +1958,12 @@ export async function startMatrixSdk(
     const appBots = appBotDmRooms(client)
 
     const replaced = replacedRoomIds(client)
+    const hiddenCaptureRoomIds = new Set<string>(captureRoomId ? [captureRoomId] : [])
+    for (const candidate of client.getRooms()) {
+      if (isCaptureRoom(client, candidate, captureRoomId)) {
+        hiddenCaptureRoomIds.add(candidate.roomId)
+      }
+    }
     const nextPreviewBackfillCandidates: PreviewCandidate[] = []
     let selectedPreviewUnreadable = false
 
@@ -1962,7 +1973,8 @@ export async function startMatrixSdk(
       const membership = knownRoom?.currentState.getStateEvents(EventType.RoomMember, configuration.userId)?.getContent().membership
       if ((knownRoom?.getMyMembership() !== 'join' &&
           (membership === 'leave' || membership === 'ban' || membership === 'invite' || membership === 'knock')) ||
-          replaced.has(id)) {
+          replaced.has(id) ||
+          hiddenCaptureRoomIds.has(id)) {
         if (knownRoom) {
           retireRoomPreview(knownRoom)
         } else {
@@ -1976,7 +1988,7 @@ export async function startMatrixSdk(
     const projectedRooms = client
       .getRooms()
       .filter(r => ['join', 'invite'].includes(r.getMyMembership()) && (r.roomId === roomId || !replaced.has(r.roomId)))
-      .filter(r => !ignoredInvitation(client, r, ignored))
+      .filter(r => !ignoredInvitation(client, r, ignored) && !hiddenCaptureRoomIds.has(r.roomId))
       .map(r => {
         const appBot = appBots.get(r.roomId)
         const joined = r.getMyMembership() === 'join'
@@ -2230,11 +2242,16 @@ export async function startMatrixSdk(
       ? latestIncomingIdInRoom(room, ignored, threadKind === 'group')
       : undefined
 
+    const publishedDepartedRoomIds =
+      hiddenCaptureRoomIds.size > 0
+        ? [...new Set([...departedRoomIds, ...hiddenCaptureRoomIds])]
+        : [...departedRoomIds]
+
     publish({
       state,
       ...(degraded && state === 'ready' ? { degraded: true as const } : {}),
       ...(state === 'ready' && preparedFromCache && !liveSynced ? { cacheOnly: true as const } : {}),
-      ...(departedRoomIds.size > 0 ? { departedRoomIds: [...departedRoomIds] } : {}),
+      ...(publishedDepartedRoomIds.length > 0 ? { departedRoomIds: publishedDepartedRoomIds } : {}),
       displayPreferences: displayPreferences.snapshot(state === 'ready', liveSynced),
       invitePrivacy: invitePrivacy.snapshot(state === 'ready'),
       notificationPolicy: notificationPolicy.snapshot(state === 'ready'),
@@ -2895,7 +2912,11 @@ export async function startMatrixSdk(
 
       // Mentions that arrived while this device was away follow their threads too (a live one does at once).
       if (!appBotMode) {
+        const captureRoomId = captureRoomAccountDataId(client)
         for (const room of client.getRooms()) {
+          if (isCaptureRoom(client, room, captureRoomId)) {
+            continue
+          }
           void followMatrixThreadsOnOfflineMentions(client, room).catch(() => {})
         }
       }
@@ -2947,7 +2968,8 @@ export async function startMatrixSdk(
         if (
           savedRoom &&
           ['join', 'invite'].includes(savedRoom.getMyMembership()) &&
-          !ignoredInvitation(client, savedRoom)
+          !ignoredInvitation(client, savedRoom) &&
+          !isCaptureRoom(client, savedRoom)
         ) {
           roomId = savedId
           restoredSelection = true
@@ -3126,7 +3148,7 @@ export async function startMatrixSdk(
 
     // A live mention in a Team Space thread follows that thread durably (Mattermost's auto-follow).
     if (room && !stopped && !appBotMode && state === 'ready' && !toStart && !removed && data?.liveEvent === true &&
-      event.status == null) {
+      event.status == null && !isCaptureRoom(client, room)) {
       void followMatrixThreadOnMention(client, room, event).catch(() => {})
     }
 
@@ -5013,7 +5035,7 @@ export async function startMatrixSdk(
       case 'select': {
         const selected = client.getRoom(command.roomId)
 
-        if (!selected || ignoredInvitation(client, selected)) {
+        if (!selected || ignoredInvitation(client, selected) || isCaptureRoom(client, selected)) {
           throw new Error('matrix_room_missing')
         }
 
@@ -5669,7 +5691,7 @@ export async function startMatrixSdk(
 
         // An invitation to a chat with or without end-to-end encryption: since 0.20 people
         // Preserve user-visible identity, state and recovery behavior across connection changes.
-        if (!room || room.getMyMembership() !== 'invite' || ignoredInvitation(client, room)) {
+        if (!room || room.getMyMembership() !== 'invite' || ignoredInvitation(client, room) || isCaptureRoom(client, room)) {
           throw new Error('matrix_encrypted_invite_required')
         }
 

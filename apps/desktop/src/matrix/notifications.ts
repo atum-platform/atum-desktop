@@ -25,6 +25,7 @@ import { sanitizeMatrixNotificationText } from '../../shared/matrix-notification
 
 import { isOfficialAppBotUser } from './app-bots/bot-api'
 import { matrixEventAttentionKind, matrixEventThreadRoot } from './attention'
+import { isCaptureRoom } from './capture-room'
 import { MATRIX_TITLE_ACCOUNT_DATA, matrixChatTitle } from './conversations'
 import { parseMatrixBotApiEvent, shownContent } from './message'
 import { isOpaqueMatrixId, matrixPersonName, matrixReadableRoomName } from './person-name'
@@ -293,6 +294,13 @@ export function watchMatrixNotifications(
     }
 
     const room = client.getRoom(roomId)
+
+    if (isCaptureRoom(client, room)) {
+      candidates.delete(event)
+
+      return
+    }
+
     const privateCosEvents = room?.currentState.getStateEvents(MATRIX_COMPANY_PRIVATE_COS_STATE_EVENT)
     const privateCosClaim = Array.isArray(privateCosEvents)
       ? privateCosEvents.length > 0
