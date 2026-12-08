@@ -1,6 +1,6 @@
 import { AtumAssistantAvatar } from '@/app/atum/assistant-avatar'
 import { FirstRunConnections, type FirstRunPresentation } from '@/app/connections/first-run-connections'
-import { type FirstRunStage, firstRunStage, useFirstRunGreetingPhase } from '@/app/connections/first-run-controller'
+import { useFirstRunGreetingPhase } from '@/app/connections/first-run-controller'
 import { firstRunConnectionsCopy } from '@/app/connections/first-run-copy'
 import { MarkdownContent } from '@/components/assistant-ui/markdown-surface'
 import { Button } from '@/components/ui/button'
@@ -35,27 +35,20 @@ function FirstRunTypingBubble({ label }: { label: string }) {
 }
 
 /**
- * Pure: how the welcome card draws the Connections list. Hidden while the welcome is written (Atum already connects what needs
- * no prompt, so the welcome can name it); under the assistant's own ask, the one action row; with no welcome at all, or after a
- * skip, the full list (a bare Sure would answer nothing).
+ * Pure: how the welcome card draws the Connections list. Minute one stays on the `'ask'` row from the first frame, never
+ * waiting on the welcome and never restoring Folders, Messages or Mac control when Google is dismissed (`firstRunEffectivePresentation`
+ * still falls back to the plain list only for a welcome settled in an earlier session).
  */
-export function firstRunPresentation(stage: FirstRunStage, skipped: boolean): FirstRunPresentation {
-  if (!stage.connections) {
-    return 'hidden'
-  }
-
-  return stage.greeting === 'generated' && !skipped ? 'ask' : 'list'
+export function firstRunPresentation(_skipped: boolean): FirstRunPresentation {
+  return 'ask'
 }
 
 /**
- * The assistant's first real chat presentation (storyboard docs/mockups/new-user-flow/, frames 05–08i): its own welcome, which
- * asks in its own words, then one action row (Sure, Not now, Choose what to connect). The first-run controller
- * (first-run-controller.ts) sequences it:
+ * The assistant's first real chat presentation: its own welcome, and beside it from the first frame the minute-one row (the
+ * account's AI-plan opt-in when it applies, Connect Google · Not now). The welcome never holds the row back:
  * - while the welcome is written: a typing bubble;
  * - no welcome after the wait: the request goes once more, with "Taking a little longer…" under the bubble;
- * - still nothing: one quiet line and Try again. No ready-made greeting ever stands in (owner rule: no canned agent text);
- * - the list is mounted hidden from the start, so Atum connects what needs no prompt before the welcome arrives;
- * - the action row follows the welcome; with no welcome (the quiet line) the full list shows, so nobody is stuck.
+ * - still nothing: one quiet line and Try again. No ready-made greeting ever stands in (owner rule: no canned agent text).
  *
  * The welcome invites the person to rename the assistant; they answer in the chat and it renames itself
  * (electron/matrix/first-run-naming.ts). After a skip the welcome stays with the same list under it.
@@ -87,14 +80,15 @@ export function MatrixFirstRunCard({
   const copy = firstRunConnectionsCopy(locale)
   const primary = primaryAgent(snapshot)
   const name = actualAssistantName(snapshot, fallbackName)
-  const { phase, tryAgain } = useFirstRunGreetingPhase({ resend: resendGreeting, waiting: !greeting && (waiting ?? greetingPending) })
-  const stage = firstRunStage({ greeting: Boolean(greeting), phase })
+  const awaitingGreeting = !greeting && (waiting ?? greetingPending)
+  const { phase, tryAgain } = useFirstRunGreetingPhase({ resend: resendGreeting, waiting: awaitingGreeting })
+  const stage = greeting ? 'generated' : skipped && !awaitingGreeting ? 'quiet' : phase
 
   return (
     <div
       className="flex w-full max-w-[40rem] items-start gap-(--ak-s3) [align-self:safe_center] px-4 py-6"
       data-matrix-first-run={skipped ? 'skipped' : snapshot.firstRun ?? 'open'}
-      data-matrix-first-run-stage={stage.greeting}
+      data-matrix-first-run-stage={stage}
     >
       <AtumAssistantAvatar
         brand={Boolean(primary?.isDefault)}
@@ -103,11 +97,11 @@ export function MatrixFirstRunCard({
         name={name}
       />
       <div className="flex min-w-0 flex-1 flex-col items-start gap-(--ak-s3)">
-        {stage.greeting === 'generated' ? (
+        {stage === 'generated' ? (
           <div className={`${BUBBLE} min-w-0`} data-matrix-first-run-greeting="generated">
             <MarkdownContent host={MATRIX_MARKDOWN_HOST} isRunning={false} text={greeting!} />
           </div>
-        ) : stage.greeting === 'quiet' ? (
+        ) : stage === 'quiet' ? (
           <p className="flex items-center gap-(--ak-s2) text-[0.875rem] text-(--atum-ink-muted)" data-matrix-first-run-greeting="quiet" role="status">
             {copy.greetingQuiet(name)}
             {resendGreeting && (
@@ -119,7 +113,7 @@ export function MatrixFirstRunCard({
         ) : (
           <div className="flex flex-col gap-1">
             <FirstRunTypingBubble label={copy.greetingWriting(name)} />
-            {stage.greeting === 'retrying' && (
+            {stage === 'retrying' && (
               <span className="px-1 text-[0.75rem] text-(--atum-ink-muted)" data-matrix-first-run-greeting="retrying">
                 {copy.greetingRetrying}
               </span>
@@ -132,7 +126,7 @@ export function MatrixFirstRunCard({
           googleAssistant={snapshot.googleAssistant}
           // The welcome's own list admits first learning (a skipped welcome already said Not now).
           learningOffered={!skipped}
-          presentation={firstRunPresentation(stage, skipped)}
+          presentation={firstRunPresentation(skipped)}
           roomId={roomId}
           trackOpen
           usesAtumFree={accountUsesAtumFree(snapshot.agents)}

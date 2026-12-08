@@ -291,6 +291,29 @@ describe('native Work plan facts', () => {
     ])
   })
 
+  it('sends the first run’s onlyIfUntouched grant and carries the platform’s 0616 refusal as its code (NF-2)', async () => {
+    const onRecord = { state: 'on', alsoWhenScheduled: true, revision: 1, grantedAt: 100, pausedPlans: [] }
+    const refusal = { error: 'matrix_409', details: { reason: 'work_account_consent_already_configured' } }
+    const replies = [Response.json(onRecord), Response.json(refusal, { status: 409 }), Response.json({ error: 'matrix_409' }, { status: 409 })]
+    let index = 0
+    const { target, bodies } = fixture(() => replies[index++]!)
+    const client = createWorkConsentClient(target.platform)
+
+    await expect(client.setAccountConsent({ alsoWhenScheduled: true, onlyIfUntouched: true })).resolves.toEqual(onRecord)
+    // The code is the message, so it survives the IPC hop to the window.
+    await expect(client.setAccountConsent({ alsoWhenScheduled: true, onlyIfUntouched: true })).rejects.toMatchObject({
+      message: 'work_account_consent_already_configured', status: 409, code: 'work_account_consent_already_configured'
+    })
+    // Any other conflict stays a plain status error.
+    await expect(client.setAccountConsent({ alsoWhenScheduled: true, onlyIfUntouched: true })).rejects.toThrow('device_services_409')
+
+    expect(bodies).toEqual([
+      { operation: 'work_account_consent_set', alsoWhenScheduled: true, onlyIfUntouched: true },
+      { operation: 'work_account_consent_set', alsoWhenScheduled: true, onlyIfUntouched: true },
+      { operation: 'work_account_consent_set', alsoWhenScheduled: true, onlyIfUntouched: true }
+    ])
+  })
+
   it('recovers work_heartbeat from HTTP 401 via single bearer force-refresh and stops after a second 401', async () => {
     const root = mkdtempSync(join(tmpdir(), 'plan-facts-401-'))
     roots.push(root)

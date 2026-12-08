@@ -871,6 +871,8 @@ export function useFirstRunSources({
     /** The rows and this Mac's folder facts are read: the automatic pass can decide. */
     settled: (!bridge?.agentSources || Boolean(view)) && (!bridge?.folderAccess || folderSettled),
     failed,
+    /** The source read failed (it retries on focus): nothing is known to ask about yet. */
+    unreadable: readFailed,
     /** A different Google account recently tried to connect and was refused (shown alongside ready or connect). */
     googleMismatchNotice,
     isGoogleReady: () => live.current && googleReady,

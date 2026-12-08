@@ -121,7 +121,7 @@ export function SubscriptionFallbackLine({
       onClick={() => void allow()}
       type="button"
     >
-      {state === 'saving' ? consentWords.allowing : resumeOnly ? consentWords.resume(plan) : consentWords.allowOnce}
+      {state === 'saving' ? consentWords.allowing : resumeOnly ? consentWords.resume(plan) : consentWords.allow}
     </button>
   )
 

@@ -696,7 +696,7 @@ import {
   matrixFounderView
 } from './founder-chat'
 import { ensureMatrixFullHermes } from './full-hermes'
-import { createMatrixGoogleConnectionIpcHandler, createMatrixGoogleWriteIpcHandler, matrixGoogleWriteProposals, publishMatrixGoogleFence, requestMatrixGoogleAccountConnect, requestMatrixGoogleAccountStatus } from './google-connection-boundary'
+import { connectHostedMatrixGoogleAccount, createMatrixGoogleConnectionIpcHandler, createMatrixGoogleWriteIpcHandler, matrixGoogleWriteProposals, publishMatrixGoogleFence, requestMatrixGoogleAccountConnect, requestMatrixGoogleAccountStatus } from './google-connection-boundary'
 import { type MatrixGoogleConnectionOwner, MatrixGoogleConnections } from './google-connections'
 import {
   MatrixGoogleFenceNotices,
@@ -20165,32 +20165,15 @@ async function start() {
             return { status: null, error: 'network' }
           }
         },
-        connect: async () => {
-          const owner = account.appScope()
-          const signal = AbortSignal.timeout(20_000)
-
-          try {
-            const current = await account.s1Request(
-              (token, resource) => requestMatrixGoogleAccountStatus(resource, token, signal), signal)
-
-            if (current.status?.accountState !== 'disconnected') { return current }
-
-            const url = await account.s1Request(
-              (token, resource) => requestMatrixGoogleAccountConnect(resource, token, signal), signal)
-
-            const next = account.appScope()
-
-            if (!owner || next?.accountKey !== owner.accountKey || next.generation !== owner.generation) {
-              return { status: null, error: 'cancelled' }
-            }
-
-            await shell.openExternal(url)
-
-            return current
-          } catch {
-            return { status: null, error: 'network' }
-          }
-        },
+        connect: () => connectHostedMatrixGoogleAccount({
+          currentOwner: googleConnectionOwner,
+          readStatus: signal => account.s1Request(
+            (token, resource) => requestMatrixGoogleAccountStatus(resource, token, signal), signal),
+          publishFence: publishMatrixGoogleFence,
+          requestConnectUrl: signal => account.s1Request(
+            (token, resource) => requestMatrixGoogleAccountConnect(resource, token, signal), signal),
+          openExternal: url => shell.openExternal(url)
+        }),
         disconnect: group => googleConnections.disconnect(group),
         setSourcePreferences: preferences => googleConnections.setSourcePreferences(preferences)
       },

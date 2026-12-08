@@ -59,7 +59,7 @@ export function matrixNativeMacFailureLine(
     return step ? `${words.failure.atStep(step)} ${detail}` : detail
   }
 
-  return step ? words.failure.atStep(step, code === 'unknown' ? undefined : code) : words.unreachable
+  return step ? words.failure.atStep(step) : words.unreachable
 }
 
 /** The one line and action, or null when nothing needs the owner. */

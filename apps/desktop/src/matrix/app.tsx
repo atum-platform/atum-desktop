@@ -6641,6 +6641,7 @@ function Conversation({
   // The new account's first chat: the assistant's welcome opens it, wherever the assistant answers.
   // The hidden greeting intent and the assistant's answer to it start the room's dialogue, but not the person's: the
   // welcome (now with the generated greeting) stays until they write (first-run-greeting.ts).
+  const greetingStartedHere = greetingSent.has(room.id) || greetingFailed.has(room.id)
   const greetingSeedSent = greetingSent.has(room.id) || firstRunGreetingSent(room.id)
   const greetingStarted = greetingSeedSent || greetingFailed.has(room.id)
 
@@ -6671,16 +6672,23 @@ function Conversation({
   const sendGreeting = (body: string) =>
     greetingLocal ? window.atumMatrix.sendTurn(room.id, body) : runMatrixCommand({ kind: 'send', roomId: room.id, body })
 
-  const welcomeSeed = firstRunHere ? firstRunGreetingSeed(snapshot.ownerLanguage ?? locale, snapshot.ownProfile?.displayName) : undefined
-
   const firstRunSkippedHere = Boolean(
     room.assistant &&
     assistantEligible &&
     conversationAgent?.isDefault &&
-    room.dialogue !== 'started' &&
-    messages.length === 0 &&
+    (room.dialogue !== 'started' || greetingStartedHere || snapshot.messages.some(message => !isFirstRunDialogueMessage(message))) &&
+    dialogueMessages.length === 0 &&
     snapshot.firstRunWelcome === 'dismissed'
   )
+
+  const welcomePending = Boolean(
+    ((firstRunHere && greetingStarted) || (firstRunSkippedHere && greetingStartedHere)) && !greetingReply
+  )
+
+  const welcomeSeed =
+    firstRunHere || welcomePending
+      ? firstRunGreetingSeed(snapshot.ownerLanguage ?? locale, snapshot.ownProfile?.displayName)
+      : undefined
 
   const firstLearningProgress =
     defaultAssistantChat && !latestAnswerId && snapshot.firstRunProgress && Object.keys(snapshot.firstRunProgress).length
@@ -6695,7 +6703,7 @@ function Conversation({
     <MatrixFirstRunCard
       assistantName={assistantName}
       greeting={greetingReply?.body}
-      greetingPending={firstRunHere && greetingStarted && !greetingReply}
+      greetingPending={welcomePending}
       key={`${snapshot.identity?.userId ?? ''}:${snapshot.identity?.deviceId ?? ''}:${room.id}`}
       resendGreeting={welcomeSeed ? () => sendFirstRunGreeting(room.id, welcomeSeed, sendGreeting, true) : undefined}
       roomId={room.id}
@@ -6708,7 +6716,7 @@ function Conversation({
     firstRunHere ||
     (defaultAssistantChat &&
       snapshot.firstRunGreetingReplyId &&
-      (snapshot.firstRunOpen === true || firstRunAsk.phase !== 'ask' || firstRunAsk.choosing))
+      (snapshot.firstRunOpen === true || firstRunAsk.phase !== 'ask'))
   )
 
   // The one Connections list, wherever it stays in the primary assistant's chat (first-run-connections.tsx).
@@ -6974,10 +6982,8 @@ function Conversation({
                   // The Founder chat opens on the founder's own words, drawn by the app. A new
                   // person's first chat with their assistant opens on its first message (golden
                   // path §3), not the greeting and starters.
-                  firstRunHere ? undefined : isFounderRoom(snapshot, room.id) ? (
+                  firstRunHere || firstRunSkippedHere ? undefined : isFounderRoom(snapshot, room.id) ? (
                     <FounderIntroCard />
-                  ) : firstRunSkippedHere ? (
-                    firstRunCard
                   ) : notesSelfKnownRoom ? (
                     <p className="self-center justify-self-center text-(--atum-ink-muted)">{notesCopy.personalNotes}</p>
                   ) : companyChannel ? (
@@ -7009,7 +7015,7 @@ function Conversation({
                 }
                 // A channel's history opens on its intro once nothing older is left to load.
                 leading={
-                  firstRunHere ? firstRunCard : companyChannel && snapshot.historyStart && snapshot.roomId === room.id ? (
+                  firstRunHere || firstRunSkippedHere ? firstRunCard : companyChannel && snapshot.historyStart && snapshot.roomId === room.id ? (
                     <ChannelIntroFor accountKey={teamSpaceAccountKey(snapshot.identity)} room={room} />
                   ) : defaultAssistantChat && snapshot.historyStart && snapshot.roomId === room.id && !snapshot.firstRunGreetingReplyId ? (
                     // The primary assistant's Connections stay at the start of its chat once it has messages (owner 11-27).
@@ -7020,7 +7026,7 @@ function Conversation({
                 loadingIndicator={withVideoConsent(
                   firstLearningProgress ? (
                     <MatrixFirstLearningTiles progress={firstLearningProgress} />
-                  ) : typingParticipants.length > 0 && !firstRunHere ? (
+                  ) : typingParticipants.length > 0 && !firstRunHere && !welcomePending ? (
                     <MatrixTypingIndicator
                       agentWorking={Boolean(agentTyping || workingLine)}
                       flat={isTeamSpaceRoom(room)}

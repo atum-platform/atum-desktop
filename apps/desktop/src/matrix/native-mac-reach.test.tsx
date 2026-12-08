@@ -119,7 +119,7 @@ describe("this Mac's native reach in Your Macs", () => {
   it('names the step for a code it does not know, and offers the reset beside Try again', async () => {
     const { value } = bridge({ status: { ...view('error'), step: 'start_tunnel', code: 'ETIMEDOUT' } })
     renderMacs(value)
-    const line = await within(thisRow()).findByText(words.failure.atStep(words.failure.steps.start_tunnel, 'ETIMEDOUT'))
+    const line = await within(thisRow()).findByText(words.failure.atStep(words.failure.steps.start_tunnel))
     expect(line).toBeTruthy()
     expect(within(thisRow()).getByRole('button', { name: words.tryAgain })).toBeTruthy()
     expect(within(thisRow()).getByRole('button', { name: words.disconnect })).toBeTruthy()

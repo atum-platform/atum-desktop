@@ -94,7 +94,7 @@ describe('the Google switch line (S2)', () => {
   })
 })
 
-describe('Allow once beside a fallback the account’s consent caused (REQ-WORK-CONSENT-UX-01)', () => {
+describe('Allow beside a fallback the account’s consent caused (REQ-WORK-CONSENT-UX-01)', () => {
   const consentOff: MatrixSubscriptionFallback = { plan: 'claude', reason: 'consent_off', servedBy: 'gpt-6-luna' }
   const ON = { state: 'on' as const, alsoWhenScheduled: true, revision: 4, grantedAt: 9, pausedPlans: [] }
 
@@ -132,11 +132,11 @@ describe('Allow once beside a fallback the account’s consent caused (REQ-WORK-
     expect(tip).not.toContain('was unavailable')
   })
 
-  it('offers Allow once in the owner’s own chat; one click allows the account’s AI plans (said in its tip)', async () => {
+  it('offers Allow in the owner’s own chat; one click allows the account’s AI plans (said in its tip)', async () => {
     const { setAccountConsent } = drawAllow(consentOff)
 
     expect(screen.getByText('Answered with a fallback')).toBeTruthy()
-    const button = screen.getByRole('button', { name: 'Allow once' })
+    const button = screen.getByRole('button', { name: 'Allow' })
     expect(button.dataset.matrixFallbackAllowOnce).toBe('account')
     fireEvent.pointerMove(button, { pointerType: 'mouse' })
     expect((await screen.findByRole('tooltip')).textContent).toContain(
@@ -147,26 +147,26 @@ describe('Allow once beside a fallback the account’s consent caused (REQ-WORK-
 
     expect(setAccountConsent).toHaveBeenCalledExactlyOnceWith({ alsoWhenScheduled: true })
     expect(screen.getByRole('status').textContent).toBe('Allowed')
-    expect(screen.queryByRole('button', { name: 'Allow once' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Allow' })).toBeNull()
   })
 
-  it('reads Allowed from the live consent: a later revoke in Settings brings Allow once back', async () => {
+  it('reads Allowed from the live consent: a later revoke in Settings brings Allow back', async () => {
     drawAllow(consentOff)
 
-    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Allow once' })))
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Allow' })))
     expect(screen.getByRole('status').textContent).toBe('Allowed')
 
     act(() => {
       syncWorkAccountConsentRecord({ state: 'off', alsoWhenScheduled: false, revision: 5, grantedAt: 9, revokedAt: 10, pausedPlans: [] })
     })
     expect(screen.queryByRole('status')).toBeNull()
-    expect(screen.getByRole('button', { name: 'Allow once' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Allow' })).toBeTruthy()
   })
 
   it('a receipt that does not cover the plan is a failure, never “Allowed”', async () => {
     drawAllow(consentOff, vi.fn(async () => ({ ...ON, pausedPlans: ['claude'] })))
 
-    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Allow once' })))
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Allow' })))
     expect(screen.getByRole('alert').textContent).toBe('Couldn’t reach Atum — try again.')
     expect(screen.queryByRole('status')).toBeNull()
   })
@@ -175,7 +175,7 @@ describe('Allow once beside a fallback the account’s consent caused (REQ-WORK-
     let resolve: (value: unknown) => void = () => {}
     drawAllow({ ...consentOff, plan: 'opencode_go' }, vi.fn(() => new Promise(done => { resolve = done })) as never)
 
-    fireEvent.click(screen.getByRole('button', { name: 'Allow once' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Allow' }))
     const saving = screen.getByRole('button', { name: 'Allowing…' }) as HTMLButtonElement
     expect(saving.disabled).toBe(true)
     await act(async () => resolve(ON))
@@ -186,10 +186,10 @@ describe('Allow once beside a fallback the account’s consent caused (REQ-WORK-
     const setAccountConsent = vi.fn().mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce(ON)
     drawAllow(consentOff, setAccountConsent)
 
-    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Allow once' })))
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Allow' })))
     expect(screen.getByRole('alert').textContent).toBe('Couldn’t reach Atum — try again.')
 
-    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Allow once' })))
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Allow' })))
     expect(setAccountConsent).toHaveBeenCalledTimes(2)
     expect(screen.queryByRole('alert')).toBeNull()
   })
@@ -197,7 +197,7 @@ describe('Allow once beside a fallback the account’s consent caused (REQ-WORK-
   it('is said in Vietnamese', () => {
     drawAllow(consentOff, undefined, true, 'vi')
 
-    expect(screen.getByRole('button', { name: 'Cho phép một lần' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Cho phép' })).toBeTruthy()
   })
 
   it.each([
@@ -213,7 +213,7 @@ describe('Allow once beside a fallback the account’s consent caused (REQ-WORK-
     syncWorkAccountConsentRecord(ON)
     drawAllow(consentOff)
 
-    expect(screen.queryByRole('button', { name: 'Allow once' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Allow' })).toBeNull()
   })
 
   it('turns just that plan back on when it alone is paused, keeping a chats-only account chats-only', async () => {

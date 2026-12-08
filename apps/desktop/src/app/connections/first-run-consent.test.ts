@@ -1,30 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { ACCOUNT_CONNECTIONS_FIXTURE } from '../../../shared/account-connections'
-import type { MatrixWorkPlanConsent, WorkAccountConsentRecord } from '../../../shared/matrix-work'
-
 import {
-  $firstRunAsk,
-  type FirstRunAskRunner,
-  grantFirstRunWorkAccountConsentIfNeeded,
-  registerFirstRunAskRunner,
-  resetFirstRunAsk,
-  runFirstRunSure,
-  setFirstRunHasConnectedPlans
-} from './first-run-controller'
-import {
-  $accountConnections,
-  $workAccountConsent,
-  resetAccountConnections,
-  revokeWorkAccountConsent
-} from './store'
+  WORK_ACCOUNT_CONSENT_ALREADY_CONFIGURED,
+  type WorkAccountConsentRecord,
+  type WorkAccountConsentSetInput
+} from '../../../shared/matrix-work'
 
-const NEVER_GRANTED: WorkAccountConsentRecord = {
-  state: 'off',
-  alsoWhenScheduled: false,
-  revision: 0,
-  pausedPlans: []
-}
+import { grantFirstRunWorkAccountConsent, resetFirstRunAsk } from './first-run-controller'
+import { $workAccountConsent, resetAccountConnections, syncWorkAccountConsentRecord } from './store'
 
 const GRANTED: WorkAccountConsentRecord = {
   state: 'on',
@@ -34,36 +17,29 @@ const GRANTED: WorkAccountConsentRecord = {
   pausedPlans: []
 }
 
-const REVOKED: WorkAccountConsentRecord = {
-  state: 'off',
-  alsoWhenScheduled: false,
-  revision: 2,
-  grantedAt: 1_700_000_000_000,
-  revokedAt: 1_700_000_100_000,
-  pausedPlans: []
-}
+/** The platform's 409 as it reaches the window: Electron keeps only the message, which carries the code (platform.ts). */
+const ALREADY_CONFIGURED = () => Promise.reject(new Error(`Error invoking remote method: Error: ${WORK_ACCOUNT_CONSENT_ALREADY_CONFIGURED}`))
 
-const LEGACY_NEVER_GRANTED: MatrixWorkPlanConsent = {
-  state: 'off',
-  agents: [],
-  eligible: [],
-  macs: [],
-  alsoWhenScheduled: false
-}
+/**
+ * A tiny model of platform 0616's `work_account_consent_set` under the owner lock: an `onlyIfUntouched` write succeeds only while
+ * the account has no account-level or legacy per-plan history; a deliberate (Settings) write always succeeds.
+ */
+function platform(initial: { history: boolean; record?: WorkAccountConsentRecord }) {
+  let history = initial.history
+  let record: WorkAccountConsentRecord = initial.record ?? { state: 'off', alsoWhenScheduled: false, revision: 0, pausedPlans: [] }
 
-const LEGACY_REVOKED: MatrixWorkPlanConsent = {
-  ...LEGACY_NEVER_GRANTED,
-  grantedAt: 1_700_000_000_000,
-  revokedAt: 1_700_000_050_000
-}
-
-function makeRunner(hasConnectedPlans?: () => boolean): FirstRunAskRunner {
   return {
-    pending: () => [],
-    run: vi.fn(async () => {}),
-    admitLearning: vi.fn(async () => {}),
-    notNow: vi.fn(async () => {}),
-    ...(hasConnectedPlans ? { hasConnectedPlans } : {})
+    readAccountConsent: vi.fn(async () => record),
+    setAccountConsent: vi.fn(async (input: WorkAccountConsentSetInput) => {
+      if (input.onlyIfUntouched && history) {
+        return ALREADY_CONFIGURED()
+      }
+
+      history = true
+      record = { ...GRANTED, revision: record.revision + 1, alsoWhenScheduled: input.alsoWhenScheduled }
+
+      return record
+    })
   }
 }
 
@@ -77,164 +53,88 @@ afterEach(() => {
   resetFirstRunAsk()
 })
 
-describe('first-run Sure onboarding account consent', () => {
-  it('grants once-and-done account consent when an AI plan is connected and neither account nor legacy consent was revoked', async () => {
-    const readAccountConsent = vi.fn(async () => NEVER_GRANTED)
-    const readPlanConsent = vi.fn(async () => LEGACY_NEVER_GRANTED)
-    const setAccountConsent = vi.fn(async () => GRANTED)
-    const runner = makeRunner(() => true)
-    registerFirstRunAskRunner(runner)
+describe('the first chat’s AI-plan opt-in (platform 0616 onlyIfUntouched)', () => {
+  it('grants with the server-side onlyIfUntouched guard and never reads legacy per-plan consent', async () => {
+    const server = platform({ history: false })
+    const readPlanConsent = vi.fn()
 
-    await runFirstRunSure(100, { work: { readAccountConsent, readPlanConsent, setAccountConsent } })
+    await expect(grantFirstRunWorkAccountConsent({ ...server, readPlanConsent } as never)).resolves.toBe('granted')
 
-    expect(readAccountConsent).toHaveBeenCalledOnce()
-    expect(readPlanConsent).toHaveBeenCalled()
-    expect(setAccountConsent).toHaveBeenCalledExactlyOnceWith({ alsoWhenScheduled: true })
-    expect($workAccountConsent.get()).toEqual({ status: 'ready', record: GRANTED, error: null })
-    expect(runner.admitLearning).toHaveBeenCalledOnce()
-    expect($firstRunAsk.get().phase).toBe('done')
+    expect(server.setAccountConsent).toHaveBeenCalledExactlyOnceWith({ alsoWhenScheduled: true, onlyIfUntouched: true })
+    expect(readPlanConsent).not.toHaveBeenCalled()
+    expect($workAccountConsent.get()).toMatchObject({ status: 'ready', record: { state: 'on', revision: 1 } })
   })
 
-  it('detects connected AI plans from first-run labels or account connections when runner omits hasConnectedPlans', async () => {
-    const readAccountConsent = vi.fn(async () => NEVER_GRANTED)
-    const setAccountConsent = vi.fn(async () => GRANTED)
-    setFirstRunHasConnectedPlans(true, ['codex'])
-    registerFirstRunAskRunner(makeRunner())
+  it('two Macs racing: the first wins, the second is refused cleanly and shows the account’s real answer', async () => {
+    const server = platform({ history: false })
 
-    await runFirstRunSure(100, { work: { readAccountConsent, setAccountConsent } })
+    const [first, second] = await Promise.all([
+      grantFirstRunWorkAccountConsent(server),
+      grantFirstRunWorkAccountConsent(server)
+    ])
 
-    expect(setAccountConsent).toHaveBeenCalledExactlyOnceWith({ alsoWhenScheduled: true })
+    expect([first, second].sort()).toEqual(['already_configured', 'granted'])
+    // One write each; the refused Mac never retries and never writes a deliberate (unguarded) grant.
+    expect(server.setAccountConsent).toHaveBeenCalledTimes(2)
+    expect(server.setAccountConsent.mock.calls.every(([input]) => input.onlyIfUntouched === true)).toBe(true)
+    await vi.waitFor(() => expect(server.readAccountConsent).toHaveBeenCalled())
+    await vi.waitFor(() => expect($workAccountConsent.get().record).toMatchObject({ state: 'on', revision: 1 }))
+  })
 
+  it('an earlier revoke on a plan this Mac does not detect (hasHistory) is never silently re-granted', async () => {
+    // Revoked legacy per-plan rows only: the account record still reads untouched (revision 0, no timestamps).
+    const server = platform({ history: true })
+
+    await expect(grantFirstRunWorkAccountConsent(server)).resolves.toBe('already_configured')
+
+    expect(server.setAccountConsent).toHaveBeenCalledOnce()
+    await vi.waitFor(() => expect($workAccountConsent.get().status).toBe('ready'))
+    expect($workAccountConsent.get().record).toMatchObject({ state: 'off', revision: 0 })
+  })
+
+  it('ignores a delayed answer that arrives after an account switch', async () => {
+    let answer!: (record: WorkAccountConsentRecord) => void
+    const setAccountConsent = vi.fn(() => new Promise<WorkAccountConsentRecord>(resolve => { answer = resolve }))
+
+    const running = grantFirstRunWorkAccountConsent({ setAccountConsent })
+    // Sign-out / switch: the consent store and the first run both move to the next account.
+    resetAccountConnections()
     resetFirstRunAsk()
-    resetAccountConnections()
-    $accountConnections.set(ACCOUNT_CONNECTIONS_FIXTURE)
-    registerFirstRunAskRunner(makeRunner())
+    answer(GRANTED)
 
-    await runFirstRunSure(100, { work: { readAccountConsent, setAccountConsent } })
-
-    expect(setAccountConsent).toHaveBeenCalledTimes(2)
+    await expect(running).resolves.toBe('aborted')
+    expect($workAccountConsent.get()).toMatchObject({ status: 'idle', record: null })
   })
 
-  it('does not touch account consent when no AI plans are connected', async () => {
-    const readAccountConsent = vi.fn(async () => NEVER_GRANTED)
-    const setAccountConsent = vi.fn(async () => GRANTED)
-    registerFirstRunAskRunner(makeRunner(() => false))
-
-    await runFirstRunSure(100, { work: { readAccountConsent, setAccountConsent } })
-
-    expect(readAccountConsent).not.toHaveBeenCalled()
-    expect(setAccountConsent).not.toHaveBeenCalled()
-    expect($firstRunAsk.get().phase).toBe('done')
-  })
-
-  it('never re-grants after explicit account revoke', async () => {
-    const readAccountConsent = vi.fn(async () => REVOKED)
-    const setAccountConsent = vi.fn(async () => GRANTED)
-    registerFirstRunAskRunner(makeRunner(() => true))
-
-    await runFirstRunSure(100, { work: { readAccountConsent, setAccountConsent } })
-
-    expect(readAccountConsent).toHaveBeenCalledOnce()
-    expect(setAccountConsent).not.toHaveBeenCalled()
-    expect($workAccountConsent.get()).toEqual({ status: 'ready', record: REVOKED, error: null })
-    expect($firstRunAsk.get().phase).toBe('done')
-  })
-
-  it('never auto-grants over a legacy per-plan revoke on a connected plan (P1-2)', async () => {
-    const readAccountConsent = vi.fn(async () => NEVER_GRANTED)
-    const readPlanConsent = vi.fn(async plan => (plan === 'claude' ? LEGACY_REVOKED : LEGACY_NEVER_GRANTED))
-    const setAccountConsent = vi.fn(async () => GRANTED)
-    setFirstRunHasConnectedPlans(true, ['codex', 'claude'])
-    registerFirstRunAskRunner(makeRunner(() => true))
-
-    await runFirstRunSure(100, { work: { readAccountConsent, readPlanConsent, setAccountConsent } })
-
-    expect(readPlanConsent).toHaveBeenCalledWith('claude')
-    expect(setAccountConsent).not.toHaveBeenCalled()
-    expect($firstRunAsk.get().phase).toBe('done')
-  })
-
-  it('skips redundant write when account consent is already on', async () => {
+  it('ignores a delayed refusal after an account switch too (no refresh for the next account)', async () => {
+    let refuse!: (error: Error) => void
     const readAccountConsent = vi.fn(async () => GRANTED)
-    const setAccountConsent = vi.fn(async () => GRANTED)
+    const setAccountConsent = vi.fn(() => new Promise<WorkAccountConsentRecord>((_, reject) => { refuse = reject }))
 
-    await expect(grantFirstRunWorkAccountConsentIfNeeded({ readAccountConsent, setAccountConsent })).resolves.toBe(
-      'already_on'
-    )
-    expect(setAccountConsent).not.toHaveBeenCalled()
-  })
-
-  it('never blocks onboarding when offline while preserving a visible retryable consent error (P1-6)', async () => {
-    const readAccountConsent = vi.fn(async () => {
-      throw new Error('device_services_503')
-    })
-    const setAccountConsent = vi.fn(async () => GRANTED)
-    const runner = makeRunner(() => true)
-    registerFirstRunAskRunner(runner)
-
-    await expect(runFirstRunSure(100, { work: { readAccountConsent, setAccountConsent } })).resolves.toBeUndefined()
-
-    expect(setAccountConsent).not.toHaveBeenCalled()
-    expect($workAccountConsent.get()).toEqual({
-      status: 'error',
-      record: null,
-      error: 'device_services_503'
-    })
-    expect(runner.admitLearning).toHaveBeenCalledOnce()
-    expect($firstRunAsk.get().phase).toBe('done')
-  })
-
-  it('never undoes a confirmed revoke when a delayed rev-0 read resolves after revoke (P1-1)', async () => {
-    let resolveDelayedRead!: (value: WorkAccountConsentRecord) => void
-    const readAccountConsent = vi.fn(
-      () => new Promise<WorkAccountConsentRecord>(resolve => { resolveDelayedRead = resolve })
-    )
-    const setAccountConsent = vi.fn(async () => GRANTED)
-
-    const running = grantFirstRunWorkAccountConsentIfNeeded({ readAccountConsent, setAccountConsent })
-
-    // While the rev-0 read is still in flight, the owner revokes account consent (rev 2).
-    await revokeWorkAccountConsent({ revokeAccountConsent: async () => REVOKED })
-    expect($workAccountConsent.get()).toEqual({ status: 'ready', record: REVOKED, error: null })
-
-    // Now the stale rev-0 read finally arrives: MUST be rejected and NEVER trigger setAccountConsent!
-    resolveDelayedRead(NEVER_GRANTED)
-    await expect(running).resolves.toBe('revoked')
-    expect(setAccountConsent).not.toHaveBeenCalled()
-    expect($workAccountConsent.get()).toEqual({ status: 'ready', record: REVOKED, error: null })
-  })
-
-  it('aborts writing if a revoke or account switch lands during legacy readPlanConsent checks (P1-1)', async () => {
-    let resolveLegacy!: (value: MatrixWorkPlanConsent) => void
-    const readAccountConsent = vi.fn(async () => NEVER_GRANTED)
-    const readPlanConsent = vi.fn(
-      () => new Promise<MatrixWorkPlanConsent>(resolve => { resolveLegacy = resolve })
-    )
-    const setAccountConsent = vi.fn(async () => GRANTED)
-
-    const running = grantFirstRunWorkAccountConsentIfNeeded(
-      { readAccountConsent, readPlanConsent, setAccountConsent },
-      undefined,
-      ['codex']
-    )
-
-    await vi.waitFor(() => expect(readPlanConsent).toHaveBeenCalledWith('codex'))
-    await revokeWorkAccountConsent({ revokeAccountConsent: async () => REVOKED })
-    resolveLegacy(LEGACY_NEVER_GRANTED)
-
-    await expect(running).resolves.toBe('revoked')
-    expect(setAccountConsent).not.toHaveBeenCalled()
-
-    // Account switch mid-read also aborts even when no custom `current` callback was passed.
-    let resolveSecondRead!: (value: WorkAccountConsentRecord) => void
-    const secondRead = vi.fn(
-      () => new Promise<WorkAccountConsentRecord>(resolve => { resolveSecondRead = resolve })
-    )
-    const switching = grantFirstRunWorkAccountConsentIfNeeded({ readAccountConsent: secondRead, setAccountConsent })
+    const running = grantFirstRunWorkAccountConsent({ readAccountConsent, setAccountConsent })
     resetAccountConnections()
-    resolveSecondRead(NEVER_GRANTED)
+    refuse(new Error(WORK_ACCOUNT_CONSENT_ALREADY_CONFIGURED))
 
-    await expect(switching).resolves.toBe('aborted')
-    expect(setAccountConsent).not.toHaveBeenCalled()
+    await expect(running).resolves.toBe('aborted')
+    expect(readAccountConsent).not.toHaveBeenCalled()
+  })
+
+  it('a failed or unconfirmed write is visible and retryable, and never collapses to "off"', async () => {
+    syncWorkAccountConsentRecord({ state: 'off', alsoWhenScheduled: false, revision: 0, pausedPlans: [] })
+    const before = $workAccountConsent.get().record
+
+    await expect(
+      grantFirstRunWorkAccountConsent({ setAccountConsent: async () => { throw new Error('device_services_503') } })
+    ).resolves.toBe('unavailable')
+    expect($workAccountConsent.get()).toEqual({ status: 'error', record: before, error: 'device_services_503' })
+
+    await expect(
+      grantFirstRunWorkAccountConsent({ setAccountConsent: async () => ({ ...GRANTED, state: 'off' as const }) as never })
+    ).resolves.toBe('unavailable')
+    expect($workAccountConsent.get()).toMatchObject({ status: 'error', error: 'work_consent_not_confirmed' })
+
+    resetAccountConnections()
+    await expect(grantFirstRunWorkAccountConsent({})).resolves.toBe('unavailable')
+    expect($workAccountConsent.get()).toEqual({ status: 'error', record: null, error: 'work_consent_unavailable' })
   })
 })

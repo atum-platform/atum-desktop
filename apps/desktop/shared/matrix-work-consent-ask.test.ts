@@ -128,6 +128,18 @@ describe('parseWorkAccountConsentSetInput & parseMatrixWorkRequest', () => {
     expect(parseWorkAccountConsentSetInput({ alsoWhenScheduled: true, resumePlan: undefined })).toEqual({
       alsoWhenScheduled: true
     })
+    // The first run's conditional grant (platform 0616): only `true`, never with resumePlan.
+    expect(parseWorkAccountConsentSetInput({ alsoWhenScheduled: true, onlyIfUntouched: true })).toEqual({
+      alsoWhenScheduled: true,
+      onlyIfUntouched: true
+    })
+    expect(parseWorkAccountConsentSetInput({ alsoWhenScheduled: true, onlyIfUntouched: false })).toBeNull()
+    expect(parseWorkAccountConsentSetInput({ alsoWhenScheduled: true, onlyIfUntouched: true, resumePlan: 'claude' })).toBeNull()
+    expect(parseWorkAccountConsentSetInput({ alsoWhenScheduled: true, extra: 1 })).toBeNull()
+    expect(parseMatrixWorkRequest({ kind: 'setAccountConsent', input: { alsoWhenScheduled: true, onlyIfUntouched: true } })).toEqual({
+      kind: 'setAccountConsent',
+      input: { alsoWhenScheduled: true, onlyIfUntouched: true }
+    })
 
     expect(parseMatrixWorkRequest({ kind: 'readAccountConsent' })).toEqual({ kind: 'readAccountConsent' })
     expect(parseMatrixWorkRequest({ kind: 'revokeAccountConsent' })).toEqual({ kind: 'revokeAccountConsent' })

@@ -153,7 +153,6 @@ const EXPLICIT_PLANS: Record<string, unknown[][]> = {
   ),
   'src/matrix/check-ins-copy::matrixCheckInClock': eachLocale(locale => [[new Date(2000, 0, 2, 8, 5), locale]]),
   'src/matrix/check-ins-copy::matrixCheckInTime': eachLocale(locale => [['08:05', locale]]),
-  'src/matrix/check-ins-copy::matrixCheckInProtons': eachLocale(locale => [[12, locale]]),
   'src/matrix/execution-policy-editor-copy::executionPolicyStatusAge': eachLocale(locale => [
     [locale, Date.now() - 90_000, Date.now()]
   ]),

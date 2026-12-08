@@ -5,7 +5,7 @@ import type { MatrixCheckInAction, MatrixCheckInSource } from '../../shared/matr
 /**
  * Check-ins' words (plan  §2), in every
  * language Atum speaks. Product copy calls the heartbeat "check-ins" ("Nhắc nhở" in
- * Vietnamese); the cost is always said in Protons.
+ * Vietnamese). The first mention never quotes a price (NF-2: no day-one Protons copy).
  */
 export interface MatrixCheckInsCopy {
   /** The main assistant's card › Check-ins: the row's name and its one line. */
@@ -13,8 +13,6 @@ export interface MatrixCheckInsCopy {
   help: string
   brief: string
   briefOff: string
-  /** "≈ 40 Protons a day, at most 1,060". */
-  cost: (perDay: string, atMost: string) => string
   /** The person brought their own model: check-ins use it and its provider may charge. */
   ownModel: string
   failed: string
@@ -34,8 +32,7 @@ export interface MatrixCheckInsCopy {
   askHelp: string
   askKeep: string
   askOff: string
-  /** The one-line first-run mention, with the brief's time (or none); the cost follows
-   * on its own line (`cost`). */
+  /** The one-line first-run mention, with the brief's time (or none). */
   intro: (time: string | null) => string
   introChange: string
   introOff: string
@@ -51,7 +48,6 @@ export const matrixCheckInsCopy: Record<Locale, MatrixCheckInsCopy> = {
     help: 'A short brief each morning, and a nudge only when something needs you. Your assistant only reads; it never acts for you.',
     brief: 'Morning brief',
     briefOff: 'Off',
-    cost: (perDay, atMost) => `≈ ${perDay} Protons a day, at most ${atMost}`,
     ownModel: 'Uses your connected model. Provider charges may apply.',
     failed: 'Could not save this setting. Try again.',
     readonly: 'This setting needs a newer Atum version.',
@@ -84,7 +80,6 @@ export const matrixCheckInsCopy: Record<Locale, MatrixCheckInsCopy> = {
     help: 'Mỗi sáng một bản tóm tắt ngắn, và chỉ nhắc khi có việc cần bạn. Trợ lý chỉ đọc, không bao giờ tự làm thay bạn.',
     brief: 'Tóm tắt buổi sáng',
     briefOff: 'Tắt',
-    cost: (perDay, atMost) => `≈ ${perDay} Proton/ngày, tối đa ${atMost}`,
     ownModel: 'Dùng mô hình bạn đã kết nối. Nhà cung cấp có thể tính phí.',
     failed: 'Chưa lưu được thiết lập. Hãy thử lại.',
     readonly: 'Thiết lập này cần phiên bản Atum mới hơn.',
@@ -117,7 +112,6 @@ export const matrixCheckInsCopy: Record<Locale, MatrixCheckInsCopy> = {
     help: '毎朝短いまとめを送り、対応が必要なときだけお知らせします。アシスタントは読むだけで、代わりに何かを実行することはありません。',
     brief: '朝のまとめ',
     briefOff: 'オフ',
-    cost: (perDay, atMost) => `1日あたり約 ${perDay} Protons（最大 ${atMost}）`,
     ownModel: '接続したモデルを使用します。プロバイダー料金がかかる場合があります。',
     failed: '設定を保存できませんでした。もう一度お試しください。',
     readonly: 'この設定には新しい Atum が必要です。',
@@ -149,7 +143,6 @@ export const matrixCheckInsCopy: Record<Locale, MatrixCheckInsCopy> = {
     help: '每天早上一份简短摘要，只在有事需要你时才提醒。助理只读取信息，绝不代你操作。',
     brief: '早间摘要',
     briefOff: '关闭',
-    cost: (perDay, atMost) => `每天约 ${perDay} Protons，最多 ${atMost}`,
     ownModel: '使用你连接的模型。提供商可能会收费。',
     failed: '无法保存此设置，请重试。',
     readonly: '此设置需要更新版本的 Atum。',
@@ -181,7 +174,6 @@ export const matrixCheckInsCopy: Record<Locale, MatrixCheckInsCopy> = {
     help: '每天早上一份簡短摘要，只在有事需要你時才提醒。助理只讀取資訊，絕不代你操作。',
     brief: '早間摘要',
     briefOff: '關閉',
-    cost: (perDay, atMost) => `每天約 ${perDay} Protons，最多 ${atMost}`,
     ownModel: '使用你連接的模型。供應商可能會收費。',
     failed: '無法儲存此設定，請重試。',
     readonly: '此設定需要更新版本的 Atum。',
@@ -225,9 +217,4 @@ export function matrixCheckInTime(value: string, locale: string): string {
   const [hours, minutes] = value.split(':').map(Number)
 
   return matrixCheckInClock(new Date(2000, 0, 1, hours, minutes), locale)
-}
-
-/** A whole number of Protons, written the person's way. */
-export function matrixCheckInProtons(value: number, locale: string): string {
-  return new Intl.NumberFormat(locale, { maximumFractionDigits: 0 }).format(value)
 }

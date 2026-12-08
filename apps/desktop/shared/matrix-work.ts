@@ -108,7 +108,16 @@ export interface WorkAccountConsentRecord {
 export interface WorkAccountConsentSetInput {
   alsoWhenScheduled: boolean
   resumePlan?: WorkRelayPlan
+  /**
+   * The first run's one-click opt-in (platform 0616): the platform grants only when the account has no account-level or legacy
+   * per-plan consent history, checked under the owner lock, and refuses otherwise with `WORK_ACCOUNT_CONSENT_ALREADY_CONFIGURED`.
+   * Settings omits it, so a deliberate re-allow after a revoke still works there. Never combined with `resumePlan`.
+   */
+  onlyIfUntouched?: true
 }
+
+/** The platform's refusal of an `onlyIfUntouched` grant: the account already decided once (on any Mac, for any plan). */
+export const WORK_ACCOUNT_CONSENT_ALREADY_CONFIGURED = 'work_account_consent_already_configured'
 
 /** Token-free status and built-in models from this Mac's direct T3 publication. */
 export interface WorkAgentPlans {
@@ -544,22 +553,25 @@ export function parseWorkAccountConsentSetInput(value: unknown): WorkAccountCons
   }
 
   const row = value as Record<string, unknown>
-  const keys = Object.keys(row)
   const hasResume = Object.hasOwn(row, 'resumePlan')
   const resumePlan = WORK_RELAY_PLANS.find(plan => plan === row.resumePlan)
+  const onlyIfUntouched = row.onlyIfUntouched === true
+  const keys = Object.keys(row).filter(key => key !== 'alsoWhenScheduled')
 
   if (
     typeof row.alsoWhenScheduled !== 'boolean' ||
-    keys.length !== (hasResume ? 2 : 1) ||
-    !Object.hasOwn(row, 'alsoWhenScheduled') ||
-    (hasResume && row.resumePlan !== undefined && !resumePlan)
+    keys.some(key => key !== 'resumePlan' && key !== 'onlyIfUntouched') ||
+    (Object.hasOwn(row, 'onlyIfUntouched') && !onlyIfUntouched) ||
+    (hasResume && row.resumePlan !== undefined && !resumePlan) ||
+    (onlyIfUntouched && resumePlan)
   ) {
     return null
   }
 
   return {
     alsoWhenScheduled: row.alsoWhenScheduled,
-    ...(resumePlan ? { resumePlan } : {})
+    ...(resumePlan ? { resumePlan } : {}),
+    ...(onlyIfUntouched ? { onlyIfUntouched: true as const } : {})
   }
 }
 
