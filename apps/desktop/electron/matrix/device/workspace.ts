@@ -472,7 +472,7 @@ export class DriveWorkspaceCopies implements WorkspaceCopies, ProtectedRoots {
     const drive = await this.options.drive.manifestFor([])
     const parsed = parseAgentWorkspaceLabel(label)
 
-    if (!parsed || !drive) {throw new Error('workspace_unavailable')}
+    if (!label || !parsed || !drive) {throw new Error('workspace_unavailable')}
     this.learn(drive.root)
     const { relativeFolder } = parsed
     const { folder } = await resolveWorkspaceFolder(drive.root, parsed.segments)
