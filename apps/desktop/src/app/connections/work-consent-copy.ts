@@ -54,7 +54,7 @@ export interface WorkConsentWords {
    * Astra amendment #1: it says the access is persistent and account-wide, across plans and Macs, routines included.
    */
   firstRun: {
-    title(plans: string, name: string): string
+    title(plans: string | null, name: string): string
     body: string
     allow: string
     allowed: string
@@ -135,7 +135,7 @@ const en: WorkConsentWords = {
     failed: 'Couldn’t reach Atum — try again.'
   },
   firstRun: {
-    title: (plans, name) => `Let ${name} and your routines use your ${plans} plan?`,
+    title: (plans, name) => (plans ? `Let ${name} and your routines use ${plans}?` : `Let ${name} and your routines use your AI plans?`),
     body: 'This stays on for your whole account: every AI plan you connect, on all your Macs, scheduled routines included, until you turn it off in Settings › Connections.',
     allow: 'Allow',
     allowed: 'Allowed. Your assistants and routines can use your AI plans now.',
@@ -214,7 +214,7 @@ const vi: WorkConsentWords = {
     failed: 'Chưa kết nối được với Atum — hãy thử lại.'
   },
   firstRun: {
-    title: (plans, name) => `Cho ${name} và tác vụ định kỳ dùng gói ${plans} của bạn?`,
+    title: (plans, name) => (plans ? `Cho ${name} và tác vụ định kỳ dùng ${plans} của bạn?` : `Cho ${name} và tác vụ định kỳ dùng các gói AI của bạn?`),
     body: 'Lựa chọn này áp dụng cho cả tài khoản: mọi gói AI bạn kết nối, trên tất cả máy Mac, kể cả tác vụ định kỳ, cho đến khi bạn tắt trong Cài đặt › Kết nối.',
     allow: 'Cho phép',
     allowed: 'Đã cho phép. Trợ lý và tác vụ định kỳ giờ dùng được gói AI của bạn.',
@@ -293,7 +293,7 @@ const ja: WorkConsentWords = {
     failed: 'Atum に接続できませんでした — もう一度お試しください。'
   },
   firstRun: {
-    title: (plans, name) => `${name}と定期ルーティンに ${plans} プランを使わせますか？`,
+    title: (plans, name) => (plans ? `${name}と定期ルーティンで ${plans} を使いますか？` : `${name}と定期ルーティンで AI プランを使いますか？`),
     body: 'アカウント全体に適用されます。接続したすべての AI プランを、すべての Mac で、定期ルーティンも含めて、設定 › 接続 でオフにするまで使います。',
     allow: '許可',
     allowed: '許可しました。アシスタントとルーティンで AI プランを使えます。',
@@ -372,7 +372,7 @@ const zh: WorkConsentWords = {
     failed: '无法连接 Atum — 请重试。'
   },
   firstRun: {
-    title: (plans, name) => `让${name}和定时任务使用你的 ${plans} 方案？`,
+    title: (plans, name) => (plans ? `让${name}和定时任务使用你的 ${plans}？` : `让${name}和定时任务使用你的 AI 方案？`),
     body: '此设置适用于整个账户：你连接的所有 AI 方案、所有 Mac，包括定时任务，直到你在 设置 › 连接 中关闭。',
     allow: '允许',
     allowed: '已允许。你的助理和定时任务现在可以使用你的 AI 方案。',
@@ -451,7 +451,7 @@ const zhHant: WorkConsentWords = {
     failed: '無法連線 Atum — 請重試。'
   },
   firstRun: {
-    title: (plans, name) => `讓${name}和定時任務使用你的 ${plans} 方案？`,
+    title: (plans, name) => (plans ? `讓${name}和定時任務使用你的 ${plans}？` : `讓${name}和定時任務使用你的 AI 方案？`),
     body: '此設定適用於整個帳戶：你連線的所有 AI 方案、所有 Mac，包括定時任務，直到你在 設定 › 連線 中關閉。',
     allow: '允許',
     allowed: '已允許。你的助理和定時任務現在可以使用你的 AI 方案。',

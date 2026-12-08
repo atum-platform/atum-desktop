@@ -858,7 +858,7 @@ describe('first run: the account’s AI-plan opt-in (Astra amendment #1, platfor
 
     const prompt = container.querySelector<HTMLElement>('[data-atum-first-run-ai-plans]')!
     expect(prompt.getAttribute('data-atum-first-run-ai-plans')).toBe('asking')
-    expect(within(prompt).getByText('Let Nova and your routines use your Claude plan?')).toBeTruthy()
+    expect(within(prompt).getByText('Let Nova and your routines use Claude?')).toBeTruthy()
     expect(prompt.textContent).toContain('whole account')
     expect(prompt.textContent).toContain('all your Macs')
     expect(prompt.textContent).toContain('routines included')

@@ -564,7 +564,7 @@ function AccountFirstRunConnections({
               onAllow={allowAiPlans}
               onDismiss={() => setOptIn('dismissed')}
               phase={optIn ?? 'asking'}
-              title={consentWords.firstRun.title(firstRunJoin(locale, readyPlans.length ? readyPlans : [copy.groups.plans]), assistantName)}
+              title={consentWords.firstRun.title(readyPlans.length ? firstRunJoin(locale, readyPlans) : null, assistantName)}
               tryAgainLabel={consentWords.card.tryAgain}
             />
           )
