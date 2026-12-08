@@ -572,6 +572,7 @@ export function parseMatrixCommand(value: unknown): MatrixCommand {
       return {
         kind: 'displayPreference',
         identity: { userId: identity.userId, deviceId: identity.deviceId },
+        ...(row.onlyIfUnset === true ? { onlyIfUnset: true } : {}),
         ...matrixDisplayPreferenceChange(row.field, row.value)
       }
     }

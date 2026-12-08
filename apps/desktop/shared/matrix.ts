@@ -104,7 +104,6 @@ import type {
   MatrixNotificationPolicyChange,
   MatrixRoomNotificationMode
 } from './matrix-notification-policy'
-import type { MatrixOrientationBridge } from './matrix-orientation'
 import type { MatrixOwnerLocationBridge } from './matrix-owner-location'
 import type { MatrixPagesBridge } from './matrix-pages'
 import type { MatrixPeerBotBridge } from './matrix-peer-bots'
@@ -1691,7 +1690,7 @@ export type MatrixCommand =
   | { kind: 'starterSeen'; identity: MatrixIdentity; scope: string }
   /** Human-readable Matrix status_msg with a client-side expiry; display/attention only. */
   | { kind: 'setStatus'; status: MatrixStatusInput | null }
-  | ({ kind: 'displayPreference'; identity: MatrixIdentity } & MatrixDisplayPreferenceChange)
+  | ({ kind: 'displayPreference'; identity: MatrixIdentity; onlyIfUnset?: boolean } & MatrixDisplayPreferenceChange)
   | { kind: 'setInvitePrivacy'; identity: MatrixIdentity; mode: MatrixInvitePrivacyMode }
   | ({ kind: 'notificationPolicy'; identity: MatrixIdentity } & MatrixNotificationPolicyChange)
   /** The owner's check-in settings: on or off, the morning brief's time, the first-run line seen. */
@@ -2375,8 +2374,6 @@ export interface MatrixUiBridge {
   messageLinks?: MatrixMessageLinkBridge
   /** Process-local `atum://join` bearer handoff. Tokens are never persisted by this bridge. */
   inviteLinks?: MatrixInviteLinkBridge
-  /** Help › How Atum works asks the window to replay the first-run orientation. */
-  orientation?: MatrixOrientationBridge
   pets?: MatrixPetBridge
   petDisplay?: MatrixPetDisplayBridge
   /** Native-owned bundled management pages; no REST authority in chat. */

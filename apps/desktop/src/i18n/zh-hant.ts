@@ -848,49 +848,6 @@ export const zhHant = defineLocale({
       purchaseTerms: 'Proton 購買條款',
       unavailable: '此版本 Atum 尚無法使用 Protons。'
     },
-    welcome: {
-      promise: '為越南打造的 AI 超級應用程式。',
-      castLabel: 'Atum 應用程式',
-      skipHint: '按任意鍵略過'
-    },
-    orientation: {
-      label: 'Atum 使用方式',
-      next: '下一步',
-      start: '開始聊天',
-      skip: '略過',
-      writing: '你的助理正在寫問候…',
-      ready: '你的助理已向你問好。',
-      cards: {
-        assistants: { title: '你的助理', line: '像和人聊天一樣和他們說話。他們替你把事辦好。' },
-        work: { title: 'Work', line: '文件和任務，在你的 Mac 上和助理一起完成。' },
-        discover: { title: '探索', line: '加入應用程式、技能和新助理。' },
-        mac: { title: '讓 Mac 保持開機', line: '接上電源，打開上蓋。你不在時助理也會繼續工作。' }
-      },
-      vignette: {
-        chatBooked: '已訂：晚上 7 點，4 人',
-        chatThanks: '謝謝，再見！',
-        chatPhotos: '照片已傳送',
-        chatAsk: '今晚訂一張 4 人桌',
-        chatDone: '好了。晚上 7 點在 Bếp Mẹ Ỉn，我已告訴 Linh。',
-        workDoc: '第四季計畫.docx',
-        workWorking: 'Atum 正在工作',
-        workRead: '已讀上季資料',
-        workDrafted: '已草擬第 2 節',
-        workCheck: '核對數字',
-        discoverApps: '應用程式',
-        discoverSkills: '技能',
-        discoverAssistants: '助理',
-        moon: '星盤解讀',
-        andy: '情緒陪伴',
-        taylor: '投資研究',
-        ben: '職涯指引',
-        get: '取得',
-        macClock: '凌晨 3:12',
-        macPlugged: '已接電源',
-        macAwake: '保持喚醒',
-        macTask: '正在整理收件匣'
-      }
-    },
     permissions: {
       later: '稍後',
       allow: '允許',
@@ -4281,9 +4238,6 @@ export const zhHant = defineLocale({
     launchDoneWorkspace: '工作區已就緒',
     launchDoneAi: '已連線 Atum 的 AI',
     launchDoneAccount: '已檢查帳號',
-    welcomeLine: '言出，即成。',
-    welcomeSub: '你的助理，隨時待命。',
-    welcomeSkip: '略過',
     greetMorning: '早安。',
     greetAfternoon: '午安。',
     greetEvening: '晚上好。',

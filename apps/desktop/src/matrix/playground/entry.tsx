@@ -65,20 +65,6 @@ const initialLocale = (LOCALES as readonly string[]).includes(params.get('lang')
   ? (params.get('lang') as PlaygroundLocale)
   : 'en'
 
-/** The first launch's story plays once per install; the playground chooses when. */
-function prepareStory(scenario: PlaygroundScenario) {
-  try {
-    if (scenario === 'first-launch') {
-      localStorage.removeItem('io.atum.welcome.played')
-    } else {
-      localStorage.setItem('io.atum.welcome.played', '1')
-    }
-  } catch {
-    // Storage off: the story counts as seen.
-  }
-}
-
-prepareStory(initial)
 const store = new PlaygroundStore(initial, initialLocale)
 // Optional places (Drive, company, Mac apps, a document, offers) come from the URL.
 const places = playgroundPlaces(params)
@@ -321,8 +307,7 @@ function Playground() {
     const url = new URL(location.href)
     url.searchParams.set('scenario', next)
     history.replaceState(null, '', url)
-    // A new mount so the window starts the scenario fresh (first launch, etc.).
-    prepareStory(next)
+    // A new mount so the window starts the scenario fresh.
     setRun(value => value + 1)
     store.set(next)
   }

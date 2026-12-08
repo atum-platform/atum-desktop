@@ -157,11 +157,7 @@ export function MatrixSignIn({
   const notice =
     error === 'matrix_login_timed_out'
       ? words.timedOut
-      : error === 'matrix_password_unavailable'
-        ? chosen === 'create'
-          ? words.createUnavailable
-          : words.passwordUnavailable
-        : mismatch
+      : mismatch
           ? words.accountMismatch
           : !pending && (failed || state === 'error')
             ? attempted
