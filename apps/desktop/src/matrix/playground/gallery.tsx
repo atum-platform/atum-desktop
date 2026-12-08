@@ -6,7 +6,7 @@ import { ErrorBoundary } from '@/components/error-boundary'
 import { Loader } from '@/components/ui/loader'
 import { Spinner } from '@/lib/icons'
 
-import type { MatrixSignInMethod, MatrixSnapshot } from '../../../shared/matrix'
+import type { MatrixSnapshot } from '../../../shared/matrix'
 import { MatrixCrashFallback } from '../crash-fallback'
 import { BUNDLED_GIGI } from '../pet/bundled-gigi'
 import { PetChatBox } from '../pet/chat-box'
@@ -51,7 +51,6 @@ export const PLAYGROUND_VIEWS = [
   'sign-in-returning',
   'sign-in-failed',
   'sign-in-timed-out',
-  'sign-in-email-off',
   'sign-in-google-only',
   'sign-in-mismatch',
   'legacy-sign-in',
@@ -90,10 +89,9 @@ const LegacySignIn = lazy(async () => {
 /**
  * The sign-in window on its own, as the gate draws it; the ways in and Cancel move between
  * its states. `sign-in-failed` is a Google sign-in that did not finish (trying again is the
- * same button), `sign-in-timed-out` a browser trip left too long, `sign-in-email-off` a
- * server without passwords before main has learned it (email answers with its one sentence
- * instead of opening the browser), and `sign-in-google-only` the same server once main's
- * background check has learned it (production today): Google is the only way in.
+ * same button), `sign-in-timed-out` a browser trip left too long, and `sign-in-google-only`
+ * a server without passwords once main's background check has learned it: Apple and Google
+ * are the only ways in.
  * `sign-in-mismatch` is another person's account over a session the sign-in server ended
  * (the `session-ended` scenario): its one sentence, then a quiet Sign out, confirmed in place.
  * `sign-in-returning` is the moment the browser is back and the window has come to the front:
@@ -115,11 +113,9 @@ function PlaygroundSignIn({ view }: { view: PlaygroundView }) {
       ? 'matrix_connection_failed'
       : view === 'sign-in-timed-out'
         ? 'matrix_login_timed_out'
-        : view === 'sign-in-email-off'
-          ? 'matrix_password_unavailable'
-          : view === 'sign-in-mismatch'
-            ? 'matrix_account_mismatch'
-            : null
+        : view === 'sign-in-mismatch'
+          ? 'matrix_account_mismatch'
+          : null
   )
 
   return (
@@ -137,13 +133,7 @@ function PlaygroundSignIn({ view }: { view: PlaygroundView }) {
       error={state === 'signing_in' ? null : error}
       failed={false}
       onCancel={() => setState('signed_out')}
-      onSignIn={(method: MatrixSignInMethod) => {
-        if (view === 'sign-in-email-off' && method !== 'google') {
-          setError('matrix_password_unavailable')
-
-          return
-        }
-
+      onSignIn={() => {
         setError(null)
         setState('signing_in')
       }}

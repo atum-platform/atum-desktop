@@ -463,9 +463,8 @@ beforeEach(() => {
   resetFirstRunForTests()
   resetFirstRunGreetingForTests()
   Object.keys(window.localStorage).filter(key => key.startsWith('atum.first-run')).forEach(key => window.localStorage.removeItem(key))
-  // The first launch's story and first-run orientation have their own tests; everything else starts past them.
+  // An install that signed in before: sign-in carries no language unless a test starts fresh.
   window.localStorage.setItem('io.atum.welcome.played', '1')
-  window.localStorage.setItem('hermes.desktop.atum.welcomeSeen', 'true')
   window.localStorage.removeItem('io.atum.desktop.language.first')
   // Chat's right panel opens by default (layout r2 §2, its own test below); everything else starts closed.
   setMatrixRightPanel('chat', false)
@@ -1160,10 +1159,14 @@ function fixture(
   // MatrixApp owns its language scope. Fixtures must supply the same authority
   // as production: machine-local presentation while signed out, account-data
   // projection once signed in (never an overriding outer i18n provider).
-  if (locale) {
-    window.localStorage.setItem('io.atum.desktop.language', locale)
-  } else {
-    window.localStorage.removeItem('io.atum.desktop.language')
+  try {
+    if (locale) {
+      window.localStorage.setItem('io.atum.desktop.language', locale)
+    } else {
+      window.localStorage.removeItem('io.atum.desktop.language')
+    }
+  } catch {
+    // Tests exercising a throwing localStorage getter skip fixture seeding.
   }
 
   const projectLocale = (state: MatrixSnapshot): MatrixSnapshot =>
@@ -10580,16 +10583,12 @@ describe('isolated Matrix composition', () => {
     await screen.findByText('Not connected')
     expect(bridge.enrollHermes).not.toHaveBeenCalled()
   })
-  it('starts the chosen way in, and says plainly when email sign-in is not open yet', async () => {
+  it('starts the chosen way in', async () => {
     const { bridge, emit } = fixture()
     fireEvent.click(await screen.findByRole('button', { name: 'Continue with email' }))
     expect(bridge.signIn).toHaveBeenCalledExactlyOnceWith('email')
-    // Main learns the server's answer with the refusal (main.ts emailSignIn.learn).
-    emit({ ...signedOut, error: 'matrix_password_unavailable', signInMethods: { email: 'unavailable' } })
-    expect((await screen.findByRole('status')).textContent).toBe(
-      'Email sign-in isn’t supported yet. Continue with Apple or Google for now.'
-    )
-    expect(screen.queryByRole('button', { name: 'Create an account' })).toBeNull()
+    emit({ ...signedOut, signInMethods: { email: 'unavailable' } })
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Create an account' })).toBeNull())
     fireEvent.click(screen.getByRole('button', { name: 'Continue with Apple' }))
     expect(bridge.signIn).toHaveBeenLastCalledWith('apple')
     fireEvent.click(screen.getByRole('button', { name: 'Continue with Google' }))
@@ -11051,58 +11050,60 @@ describe('cold-start preparation screen', () => {
   })
 })
 
-describe("the first launch's story", () => {
-  const story = () => window.document.querySelector('[data-slot="matrix-welcome"]')
+describe('a new install opens straight on sign-in', () => {
+  const macSpeaks = (languages: string[]) =>
+    Object.defineProperty(window.navigator, 'languages', { configurable: true, get: () => languages })
 
-  it('plays once per install on a clean signed-out start, over a sign-in it keeps out of reach', async () => {
+  afterEach(() => {
+    Reflect.deleteProperty(window.navigator, 'languages')
+  })
+
+  it('opens on the ways in, in the Mac’s language, with no language screen, story or overlay, and the switcher in the footer', async () => {
     window.localStorage.removeItem('io.atum.welcome.played')
-    fixture()
-    await waitFor(() => expect(story()).not.toBeNull())
-    const dialog = screen.getByRole('dialog', { name: 'Speak, and it becomes.' })
-    expect(dialog.getAttribute('aria-modal')).toBe('true')
-    // The first way in, Continue with Apple, takes focus when the story ends.
-    const signIn = window.document.querySelector<HTMLButtonElement>('[data-matrix-sign-in-apple]')!
-    expect(signIn.closest('[inert]')).toBeTruthy()
-    // Skip is offered once the story has begun, never as an invisible control.
-    expect(screen.queryByRole('button', { name: 'Skip' })).toBeNull()
-    fireEvent.click(await screen.findByRole('button', { name: 'Skip' }, { timeout: 3_000 }))
-    await waitFor(() => expect(story()).toBeNull())
-    expect(signIn.closest('[inert]')).toBeNull()
-    expect(window.document.activeElement).toBe(signIn)
-    expect(window.localStorage.getItem('io.atum.welcome.played')).toBe('1')
+    macSpeaks(['vi-VN', 'en-US'])
+    const { bridge } = fixture(undefined, null)
+    const google = await screen.findByRole('button', { name: 'Tiếp tục với Google' })
+    expect(window.document.documentElement.lang).toBe('vi')
+    expect(window.document.querySelector('[data-matrix-first-language]')).toBeNull()
+    expect(window.document.querySelector('[data-slot="matrix-welcome"]')).toBeNull()
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(google.closest('[inert]')).toBeNull()
+    expect(window.document.querySelector('[data-matrix-auth-footer] [data-matrix-language-settings]')).not.toBeNull()
+
+    // The install's first sign-in carries the window's language as the owner's language.
+    fireEvent.click(google)
+    await waitFor(() => expect(bridge.signIn).toHaveBeenCalledExactlyOnceWith('google', 'vi'))
+    expect(window.localStorage.getItem('io.atum.desktop.language.first')).toBe('vi')
+  })
+
+  it('carries the exact supported locale the footer switched the window to', async () => {
+    window.localStorage.removeItem('io.atum.welcome.played')
+    macSpeaks(['en-US'])
+    const { bridge } = fixture(undefined, 'vi')
+    fireEvent.click(await screen.findByRole('button', { name: 'Tiếp tục với Google' }))
+    await waitFor(() => expect(bridge.signIn).toHaveBeenCalledExactlyOnceWith('google', 'vi'))
     cleanup()
-    fixture()
-    await screen.findByRole('button', { name: 'Continue with Google' })
-    expect(story()).toBeNull()
-  })
-
-  it('skips with Escape, ignores composing or already-handled Escape, and hands focus to sign-in', async () => {
     window.localStorage.removeItem('io.atum.welcome.played')
-    fixture()
-    await waitFor(() => expect(story()).not.toBeNull())
-    // The first way in, Continue with Apple, takes focus when the story ends.
-    const signIn = window.document.querySelector<HTMLButtonElement>('[data-matrix-sign-in-apple]')!
-
-    const composing = new KeyboardEvent('keydown', { key: 'Escape', isComposing: true, cancelable: true })
-    window.dispatchEvent(composing)
-    expect(story()?.hasAttribute('data-skipped')).toBe(false)
-
-    const handled = new KeyboardEvent('keydown', { key: 'Escape', cancelable: true })
-    handled.preventDefault()
-    window.dispatchEvent(handled)
-    expect(story()?.hasAttribute('data-skipped')).toBe(false)
-
-    const escape = new KeyboardEvent('keydown', { key: 'Escape', cancelable: true })
-    window.dispatchEvent(escape)
-    expect(escape.defaultPrevented).toBe(true)
-    await waitFor(() => expect(story()).toBeNull())
-    expect(window.document.activeElement).toBe(signIn)
+    window.localStorage.removeItem('io.atum.desktop.language.first')
+    const japanese = fixture(undefined, 'ja')
+    await waitFor(() => expect(window.document.querySelector('[data-matrix-sign-in]')).not.toBeNull())
+    expect(window.document.documentElement.lang).toBe('ja')
+    fireEvent.click(window.document.querySelector<HTMLButtonElement>('[data-matrix-sign-in]')!)
+    await waitFor(() => expect(japanese.bridge.signIn).toHaveBeenCalledExactlyOnceWith('google', 'ja'))
   })
 
-  it('marks the shell layer inert while the orientation modal is open and restores it on dismiss', async () => {
-    let replay: (() => void) | undefined
+  it('signs an existing install in without a language, whatever older first-launch keys it kept', async () => {
+    // welcome.played is set in beforeEach: an install that played the old story.
+    window.localStorage.setItem('hermes.desktop.atum.welcomeSeen', 'true')
+    const { bridge } = fixture(undefined, null)
+    fireEvent.click(await screen.findByRole('button', { name: 'Continue with Google' }))
+    await waitFor(() => expect(bridge.signIn).toHaveBeenCalledExactlyOnceWith('google'))
+    expect(window.localStorage.getItem('io.atum.desktop.language.first')).toBeNull()
+  })
 
-    const harness = fixture(async () => ({
+  it('opens a new account’s first chat without any modal over it', async () => {
+    window.localStorage.removeItem('hermes.desktop.atum.welcomeSeen')
+    fixture(async () => ({
       ...signedOut,
       state: 'ready',
       identity: { userId: '@owner:test', deviceId: 'D' },
@@ -11112,138 +11113,22 @@ describe("the first launch's story", () => {
       assistantPath: 'local',
       readiness: { phase: 'ready', since: 1 },
       agentRoster: { state: 'ready', since: 1 },
-      firstRunWelcome: 'done',
+      firstRunWelcome: 'open',
+      firstRunOpen: true,
       roomId: '!room:test',
-      rooms: [
-        {
-          id: '!room:test',
-          name: 'Atum',
-          membership: 'join',
-          encrypted: true,
-          direct: true,
-          assistant: true
-        }
-      ],
+      rooms: [{ id: '!room:test', name: 'Atum', membership: 'join', encrypted: true, direct: true, assistant: true }],
       messages: []
     }))
 
-    harness.bridge.orientation = {
-      onReplay: listener => {
-        replay = listener
-
-        return () => { replay = undefined }
-      }
-    }
-
-    await waitFor(() => expect(window.document.querySelector('[data-matrix-shell-layer]')?.hasAttribute('inert')).toBe(false), LAUNCH_OPENS)
-    expect(replay).toBeDefined()
-
-    act(() => replay?.())
-    expect(await screen.findByRole('dialog', { name: 'How Atum works' })).toBeTruthy()
-    expect(window.document.querySelector('[data-matrix-shell-layer]')?.hasAttribute('inert')).toBe(true)
-    expect(screen.queryByRole('status')).toBeNull()
-
-    fireEvent.click(screen.getByRole('button', { name: 'Skip' }))
-    await waitFor(() => expect(window.document.querySelector('[data-matrix-shell-layer]')?.hasAttribute('inert')).toBe(false))
-  })
-
-  it('never plays for a signed-in start, a sign-in error, or before the first snapshot', async () => {
-    window.localStorage.removeItem('io.atum.welcome.played')
-    let resolve!: (value: MatrixSnapshot) => void
-    fixture(() => new Promise(done => (resolve = done)))
-    // Before main's first snapshot nothing is claimed, signed out or otherwise.
-    expect(window.document.querySelector('[data-matrix-unsettled]')).not.toBeNull()
-    expect(screen.queryByRole('button', { name: 'Continue with Google' })).toBeNull()
-    expect(story()).toBeNull()
-    await act(async () =>
-      resolve({ ...signedOut, state: 'connecting', identity: { userId: '@owner:test', deviceId: 'D' } })
+    await waitFor(
+      () => expect(window.document.querySelector('[data-matrix-shell-layer]')?.hasAttribute('inert')).toBe(false),
+      LAUNCH_OPENS
     )
-    expect(story()).toBeNull()
-    cleanup()
-    fixture(async () => ({ ...signedOut, error: 'matrix_login_timed_out' }))
-    await screen.findByRole('button', { name: 'Continue with Google' })
-    expect(story()).toBeNull()
-    expect(window.localStorage.getItem('io.atum.welcome.played')).toBeNull()
-  })
-})
-
-describe('a new install opens on the language', () => {
-  const choice = () => window.document.querySelector<HTMLElement>('[data-matrix-first-language]')
-  const story = () => window.document.querySelector('[data-slot="matrix-welcome"]')
-
-  const macSpeaks = (languages: string[]) =>
-    Object.defineProperty(window.navigator, 'languages', { configurable: true, get: () => languages })
-
-  afterEach(() => {
-    Reflect.deleteProperty(window.navigator, 'languages')
+    expect(screen.queryByRole('dialog', { name: 'How Atum works' })).toBeNull()
+    expect(window.document.querySelector('[data-slot="atum-orientation"]')).toBeNull()
   })
 
-  it('asks first on a fresh install, with the Mac language selected, and the choice switches the window at once', async () => {
-    window.localStorage.removeItem('io.atum.welcome.played')
-    macSpeaks(['vi-VN', 'en-US'])
-    fixture(undefined, null)
-    await waitFor(() => expect(choice()).not.toBeNull())
-    // The very first thing: no story and no ways in yet.
-    expect(story()).toBeNull()
-    expect(screen.queryByRole('button', { name: 'Continue with Google' })).toBeNull()
-    expect(screen.getByRole('radio', { name: 'Tiếng Việt' }).getAttribute('aria-checked')).toBe('true')
-    expect(screen.getByRole('radio', { name: 'English' }).getAttribute('aria-checked')).toBe('false')
-    expect(screen.getByRole('heading', { name: 'Chọn ngôn ngữ' })).toBeTruthy()
-
-    fireEvent.click(screen.getByRole('radio', { name: 'English' }))
-    await waitFor(() => expect(window.document.documentElement.lang).toBe('en'))
-    expect(screen.getByRole('heading', { name: 'Choose your language' })).toBeTruthy()
-    // Picking is not yet choosing: quitting here asks again.
-    expect(window.localStorage.getItem('io.atum.desktop.language')).toBeNull()
-  })
-
-  it('remembers the choice, then plays the story and sends the choice as the owner language at sign-in', async () => {
-    window.localStorage.removeItem('io.atum.welcome.played')
-    macSpeaks(['en-US'])
-    const { bridge } = fixture(undefined, null)
-    await waitFor(() => expect(choice()).not.toBeNull())
-    expect(screen.getByRole('radio', { name: 'English' }).getAttribute('aria-checked')).toBe('true')
-    fireEvent.click(screen.getByRole('radio', { name: 'Tiếng Việt' }))
-    fireEvent.click(screen.getByRole('button', { name: 'Tiếp tục' }))
-    await waitFor(() => expect(story()).not.toBeNull())
-    expect(choice()).toBeNull()
-    expect(window.localStorage.getItem('io.atum.desktop.language')).toBe('vi')
-    expect(window.document.documentElement.lang).toBe('vi')
-    fireEvent.keyDown(window, { key: 'Escape' })
-    await waitFor(() => expect(story()).toBeNull())
-    fireEvent.click(screen.getByRole('button', { name: 'Tiếp tục với Google' }))
-    await waitFor(() => expect(bridge.signIn).toHaveBeenCalledWith('google', 'vi'))
-
-    // The next launch goes straight to sign-in.
-    cleanup()
-    fixture(undefined, 'vi')
-    await screen.findByRole('button', { name: 'Tiếp tục với Google' })
-    expect(choice()).toBeNull()
-  })
-
-  it('never asks an existing install, a stored choice, a sign-in error or a signed-in start', async () => {
-    // An install that has seen the story (welcome.played is set in beforeEach), with no window language stored.
-    fixture(undefined, null)
-    await screen.findByRole('button', { name: 'Continue with Google' })
-    expect(choice()).toBeNull()
-    cleanup()
-    // A language already chosen on this Mac.
-    window.localStorage.removeItem('io.atum.welcome.played')
-    fixture(undefined, 'en')
-    await waitFor(() => expect(story()).not.toBeNull())
-    expect(choice()).toBeNull()
-    cleanup()
-    window.localStorage.removeItem('io.atum.welcome.played')
-    fixture(async () => ({ ...signedOut, error: 'matrix_session_ended' }), null)
-    await screen.findByRole('button', { name: 'Continue with Google' })
-    expect(choice()).toBeNull()
-    cleanup()
-    fixture(async () => ({ ...signedOut, state: 'connecting', identity: { userId: '@owner:test', deviceId: 'D' } }), null)
-    await waitFor(() => expect(window.document.querySelector('[data-matrix-unsettled]')).toBeNull())
-    expect(choice()).toBeNull()
-  })
-
-  it('signs in without a language when nobody chose one on the first screen', async () => {
+  it('signs in without a language when this install has signed in before', async () => {
     const { bridge } = fixture()
     fireEvent.click(await screen.findByRole('button', { name: 'Continue with Google' }))
     await waitFor(() => expect(bridge.signIn).toHaveBeenCalledExactlyOnceWith('google'))
@@ -11268,7 +11153,8 @@ describe('a new install opens on the language', () => {
         kind: 'displayPreference',
         identity: { userId: '@owner:test', deviceId: 'D' },
         field: 'language',
-        value: 'vi'
+        value: 'vi',
+        onlyIfUnset: true
       })
     )
     expect(window.document.documentElement.lang).toBe('vi')
@@ -11286,6 +11172,86 @@ describe('a new install opens on the language', () => {
     })
     await waitFor(() => expect(window.document.documentElement.lang).toBe('vi'))
     expect(vi.mocked(bridge.command).mock.calls.filter(call => (call[0] as { kind?: string }).kind === 'displayPreference')).toHaveLength(1)
+  })
+
+  it('never overwrites a saved account language after an upgraded session signs out, or carries a pending seed across accounts', async () => {
+    // 1. Upgraded profile: signed in with no story marker -> must mark install seeded so sign-out never treats it as fresh.
+    window.localStorage.removeItem('io.atum.welcome.played')
+    window.localStorage.removeItem('io.atum.desktop.language.first')
+    macSpeaks(['vi-VN'])
+    const upgraded = fixture(
+      async () => ({
+        ...signedOut,
+        state: 'ready',
+        identity: { userId: '@alice:test', deviceId: 'D1' },
+        displayPreferences: {
+          appearance: { value: 'system', writable: true },
+          textSize: { value: 100, writable: true },
+          language: { value: 'en', writable: true }
+        }
+      }),
+      null
+    )
+    await waitFor(() => expect(window.localStorage.getItem('io.atum.welcome.played')).toBe('1'))
+    upgraded.emit({ ...signedOut, state: 'signed_out', identity: null })
+    fireEvent.click(await screen.findByRole('button', { name: 'Tiếp tục với Google' }))
+    await waitFor(() => expect(upgraded.bridge.signIn).toHaveBeenCalledExactlyOnceWith('google'))
+    expect(window.localStorage.getItem('io.atum.desktop.language.first')).toBeNull()
+
+    // 2. Pending seed from account A signing out before ready must not carry into account B.
+    cleanup()
+    window.localStorage.setItem('io.atum.welcome.played', '1')
+    window.localStorage.setItem('io.atum.desktop.language.first', 'vi')
+    const carry = fixture(undefined, 'vi')
+    await screen.findByRole('button', { name: 'Tiếp tục với Google' })
+    carry.emit({
+      ...signedOut,
+      state: 'connecting',
+      identity: { userId: '@first:test', deviceId: 'D1' },
+      displayPreferences: {
+        appearance: { value: 'system', writable: false },
+        textSize: { value: 100, writable: false },
+        language: { value: 'en', writable: false }
+      }
+    })
+    carry.emit({ ...signedOut, state: 'signed_out', identity: null })
+    await waitFor(() => expect(window.localStorage.getItem('io.atum.desktop.language.first')).toBeNull())
+    carry.emit({
+      ...signedOut,
+      state: 'ready',
+      identity: { userId: '@second:test', deviceId: 'D2' },
+      displayPreferences: {
+        appearance: { value: 'system', writable: true },
+        textSize: { value: 100, writable: true },
+        language: { value: 'en', writable: true }
+      }
+    })
+    await waitFor(() => expect(window.document.documentElement.lang).toBe('en'))
+    expect(
+      vi.mocked(carry.bridge.command).mock.calls.filter(call => (call[0] as { kind?: string }).kind === 'displayPreference')
+    ).toHaveLength(0)
+  })
+
+  it('still renders sign-in and signs in cleanly when the localStorage getter throws SecurityError', async () => {
+    const original = Object.getOwnPropertyDescriptor(window, 'localStorage')
+    Object.defineProperty(window, 'localStorage', {
+      configurable: true,
+      get() {
+        throw new DOMException('blocked', 'SecurityError')
+      }
+    })
+
+    try {
+      macSpeaks(['en-US'])
+      const { bridge } = fixture(undefined, null)
+      const google = await screen.findByRole('button', { name: 'Continue with Google' })
+      fireEvent.click(google)
+      await waitFor(() => expect(bridge.signIn).toHaveBeenCalledExactlyOnceWith('google'))
+    } finally {
+      if (original) {
+        Object.defineProperty(window, 'localStorage', original)
+      }
+    }
   })
 })
 
@@ -14899,7 +14865,7 @@ describe("Home's chat (launch night, second wave)", () => {
       ...vi.mocked(bridge.command).mock.calls.filter(call => (call[0] as { body?: string }).body === seed)
     ]
 
-    it('asks for the welcome in the language chosen on the first screen', async () => {
+    it('asks for the welcome in the language the first sign-in carried', async () => {
       window.localStorage.setItem('io.atum.desktop.language.first', 'vi')
       const { bridge, emit } = fixture(async () => cloudFresh)
       bridge.googleConnections = google

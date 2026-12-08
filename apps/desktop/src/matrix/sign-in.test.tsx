@@ -177,12 +177,7 @@ describe('the approved first-run sign-in board', () => {
 })
 
 describe('sign-in recovery states', () => {
-  it('names an email refusal, a timeout and a connection failure without changing the choices', () => {
-    view({ error: 'matrix_password_unavailable' })
-    expect(screen.getByRole('status').textContent).toBe(
-      'Email sign-in isn’t supported yet. Continue with Apple or Google for now.'
-    )
-    cleanup()
+  it('names a timeout and a connection failure without changing the choices', () => {
     view({ error: 'matrix_login_timed_out' })
     expect(screen.getByRole('status').textContent).toBe('Sign-in timed out. Choose a way in to start again.')
     cleanup()

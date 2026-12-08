@@ -42,7 +42,7 @@ there."
   glyph fades in underneath over the same 300 ms. In dark mode the eclipse's bone (#EFEEEA)
   matches the glyph's ink. In light mode it cross-dissolves into the dark glyph as the night
   lifts.
-- **Unchanged.** The first-launch story (`welcome-story.tsx`) still lands on the sign-in's
+- **Unchanged (story retired 2026-12-08, NF-1).** The first-launch story (`welcome-story.tsx`) still lands on the sign-in's
   round `BrandMark` with the face landing and its 300 ms timing.
 - **Removed dead code.** The `data-matrix-header-mark` wrapper in `matrix/app.tsx` and its CSS
   rules (nothing else used them), and `pointOf` in `eclipse-canvas.tsx`. The CSS fallback hero's

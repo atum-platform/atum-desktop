@@ -182,7 +182,6 @@ describe('main repair IPC', () => {
     'matrix_login_timed_out',
     'matrix_login_failed',
     'matrix_account_mismatch',
-    'matrix_password_unavailable',
     'matrix_owner_repair_busy',
     'matrix_owner_repair_not_damaged',
     'matrix_owner_repair_stale',
@@ -428,6 +427,7 @@ describe('main app chat open, while its room is on its way', () => {
       },
       // The rest of main's sign-out, which this test is not about: each piece present and quiet.
       executionDeviceNames: { invalidate: vi.fn() },
+      s1Reads: { invalidate: vi.fn(), syncScope: vi.fn() },
       scheduleContinuousListening: vi.fn(),
       moveGeneration: 0,
       moveAborts: new Set(),
@@ -458,6 +458,7 @@ describe('main app chat open, while its room is on its way', () => {
       deviceControlReadyFlight: undefined,
       deviceControlFlightScope: undefined,
       cloudEnrollments: undefined,
+      executionPolicies: undefined,
       petOverlays: undefined,
       deviceBootstrap: undefined,
       deviceLedger: undefined,
@@ -820,7 +821,8 @@ function deviceReconcileContext(activate: () => Promise<{ state: string }>, stat
     DEVICE_CONTROL_RETRY_MS: [1_000, 3_000, 15_000],
     DEVICE_CONTROL_VERIFY_MS: 5 * 60_000,
     executionDeviceNames: { invalidate: vi.fn() },
-    executionPolicies: { refreshAll: vi.fn() },
+    s1Reads: { invalidate: vi.fn(), syncScope: vi.fn() },
+    executionPolicies: { refreshAll: vi.fn(), invalidateCapabilities: vi.fn() },
     scheduleExecutionPolicyReconcile: vi.fn(),
     scheduleContinuousListening: vi.fn(),
     publish: vi.fn()

@@ -3223,7 +3223,10 @@ export class MatrixAccount {
    * awaiting trust. `pending` is what keeps the desktop's trust poll fast; an
    * account with no such enrollment (or a shell that refuses the read) backs off.
    */
-  async ownerReaderTrustState(executorId?: string): Promise<{ pending: boolean; enrollment: OwnerReaderTrustEnrollment | null }> {
+  async ownerReaderTrustState(
+    executorId?: string,
+    onEnrollmentMutation?: () => void
+  ): Promise<{ pending: boolean; enrollment: OwnerReaderTrustEnrollment | null }> {
     const identity = await this.readDomain(false)
     const generation = this.generation
     const owner = this.domainOwner()
@@ -3273,7 +3276,14 @@ export class MatrixAccount {
     // Initial handoff is an existing owner-authorized enrollment transition,
     // not enrollment or disclosure acceptance. A reread never renews its window.
     if (executorId === undefined && (row.ownerDevice !== owner.deviceId || !Number.isSafeInteger(row.handoffUntil) || row.handoffUntil <= Date.now())) {
-      const result = await read(`enrollments/${row.enrollmentId}/handoff`,{ownerDevice:owner.deviceId})
+      onEnrollmentMutation?.()
+      let result: any
+
+      try {
+        result = await read(`enrollments/${row.enrollmentId}/handoff`, { ownerDevice: owner.deviceId })
+      } finally {
+        onEnrollmentMutation?.()
+      }
 
       if (!valid(result?.enrollment) || result.enrollment.executorId !== row.executorId ||
         result.enrollment.enrollmentId !== row.enrollmentId) {throw new Error('matrix_owner_reader_stale')}
@@ -3289,7 +3299,11 @@ export class MatrixAccount {
       disclosureVersion:row.disclosureVersion,ownerDevice:row.ownerDevice,handoffUntil:row.handoffUntil}}
   }
 
-  async ownerReaderVerification(enrollmentId: string, body?: {flowId:string;ownerDevice:string;decimal:[number,number,number]}): Promise<OwnerReaderVerification | null> {
+  async ownerReaderVerification(
+    enrollmentId: string,
+    body?: {flowId:string;ownerDevice:string;decimal:[number,number,number]},
+    onEnrollmentMutation?: () => void
+  ): Promise<OwnerReaderVerification | null> {
     await this.readDomain(false)
     const generation=this.generation, owner=this.domainOwner()
 
@@ -3298,11 +3312,23 @@ export class MatrixAccount {
         !Array.isArray(body.decimal) || body.decimal.length!==3 || !body.decimal.every(n=>Number.isSafeInteger(n) && n>=1000 && n<=9191)))
       {throw Error('matrix_owner_reader_invalid')}
 
-    const response=await fetch(`${this.config.domain!.resource}/cloud/enrollments/${enrollmentId}/verification`,{
-      method:body ? 'POST' : 'GET',redirect:'error',cache:'no-store',credentials:'omit',
-      headers:{Authorization:`Bearer ${owner.domain!.accessToken}`,...(body ? {'Content-Type':'application/json'} : {})},
-      ...(body ? {body:JSON.stringify(body)} : {}),signal:AbortSignal.timeout(5000)
-    })
+    if (body) {
+      onEnrollmentMutation?.()
+    }
+
+    let response: Response
+
+    try {
+      response=await fetch(`${this.config.domain!.resource}/cloud/enrollments/${enrollmentId}/verification`,{
+        method:body ? 'POST' : 'GET',redirect:'error',cache:'no-store',credentials:'omit',
+        headers:{Authorization:`Bearer ${owner.domain!.accessToken}`,...(body ? {'Content-Type':'application/json'} : {})},
+        ...(body ? {body:JSON.stringify(body)} : {}),signal:AbortSignal.timeout(5000)
+      })
+    } finally {
+      if (body) {
+        onEnrollmentMutation?.()
+      }
+    }
 
     if (!response.ok || !response.headers.get('content-type')?.startsWith('application/json')) {
       await response.body?.cancel()

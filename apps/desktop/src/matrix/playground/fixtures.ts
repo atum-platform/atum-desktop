@@ -39,7 +39,6 @@ rememberMatrixModelNames([
  * Dev only: nothing in the Matrix build imports this folder.
  */
 export const PLAYGROUND_SCENARIOS = [
-  'first-launch',
   'launch',
   'launch-slow',
   'launch-blocked',
@@ -124,7 +123,6 @@ export const PLAYGROUND_SCENARIOS = [
 export type PlaygroundScenario = (typeof PLAYGROUND_SCENARIOS)[number]
 
 export const PLAYGROUND_SCENARIO_LABELS: Record<PlaygroundScenario, string> = {
-  'first-launch': 'First launch: the story',
   launch: 'Launch: five checks',
   'launch-slow': 'Launch: slow AI',
   'launch-blocked': 'Launch: AI unreachable (in the chat)',
@@ -1455,8 +1453,6 @@ function appDaysSnapshot(base: MatrixSnapshot): MatrixSnapshot {
 
 export function scenarioSnapshot(scenario: PlaygroundScenario): MatrixSnapshot {
   switch (scenario) {
-    case 'first-launch':
-
     case 'sign-in-launch':
 
     case 'signed-out':

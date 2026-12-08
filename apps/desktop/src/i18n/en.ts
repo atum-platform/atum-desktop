@@ -908,49 +908,6 @@ export const en: Translations = {
         today: 'What should I focus on today?'
       }
     },
-    welcome: {
-      promise: 'The AI superapp for Vietnam.',
-      castLabel: 'Atum apps',
-      skipHint: 'Press any key to skip'
-    },
-    orientation: {
-      label: 'How Atum works',
-      next: 'Next',
-      start: 'Start chatting',
-      skip: 'Skip',
-      writing: 'Your assistant is writing its hello…',
-      ready: 'Your assistant said hello.',
-      cards: {
-        assistants: { title: 'Your assistants', line: 'Talk to them like people. They get things done for you.' },
-        work: { title: 'Work', line: 'Documents and tasks, done with your assistant on your Mac.' },
-        discover: { title: 'Discover', line: 'Add apps, skills and new assistants.' },
-        mac: { title: 'Leave your Mac on', line: 'Plugged in, lid open. Your assistants keep working while you’re away.' }
-      },
-      vignette: {
-        chatBooked: 'Booked: 7 pm, 4 people',
-        chatThanks: 'Thanks, see you!',
-        chatPhotos: 'Sent the photos',
-        chatAsk: 'Book a table for 4 tonight',
-        chatDone: 'Done. 7 pm at Bếp Mẹ Ỉn, I texted Linh.',
-        workDoc: 'Q4 plan.docx',
-        workWorking: 'Atum is working',
-        workRead: 'Read last quarter',
-        workDrafted: 'Drafted section 2',
-        workCheck: 'Check the numbers',
-        discoverApps: 'Apps',
-        discoverSkills: 'Skills',
-        discoverAssistants: 'Assistants',
-        moon: 'Astrology readings',
-        andy: 'Emotional wellbeing',
-        taylor: 'Investment research',
-        ben: 'Career guidance',
-        get: 'Get',
-        macClock: '3:12 AM',
-        macPlugged: 'Plugged in',
-        macAwake: 'Awake',
-        macTask: 'Sorting your inbox'
-      }
-    },
     permissions: {
       later: 'Later',
       allow: 'Allow',
@@ -4387,9 +4344,6 @@ export const en: Translations = {
     launchDoneWorkspace: 'Workspace ready',
     launchDoneAi: "Connected to Atum's AI",
     launchDoneAccount: 'Account checked',
-    welcomeLine: 'Speak, and it becomes.',
-    welcomeSub: 'Your assistant, ready when you are.',
-    welcomeSkip: 'Skip',
     greetMorning: 'Good morning.',
     greetAfternoon: 'Good afternoon.',
     greetEvening: 'Good evening.',

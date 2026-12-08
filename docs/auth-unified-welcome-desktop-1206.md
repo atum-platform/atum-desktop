@@ -55,9 +55,8 @@ using MAS's `atum_entry` hint. Slice 1 is live on production MAS
 
 ## Known follow-ups (not in this change)
 
-- Nothing produces `matrix_password_unavailable` any more. Main's handler, the renderer copy
-  and the owner-repair error list still recognise it. They are harmless, but they could be
-  removed in a later clean-up.
+- ~~Nothing produces `matrix_password_unavailable` any more.~~ Removed 2026-12-08 (NF-1): main's
+  handler, the renderer copy, the playground view and the owner-repair error list.
 - Live acceptance on a Mac with an installed build: Apple goes straight to Apple, Google goes
   straight to Google (the fixed regression), email lands on MAS's email page, and create
   lands on `/register/password`. This needs the desktop release train.
