@@ -112,9 +112,11 @@ class Children:
             os.killpg(child.pid, signal.SIGKILL)
         except (ProcessLookupError, PermissionError):
             pass
+        detached_pids = set()
         if attempt_token:
             try:
                 for pid in tagged(attempt_token, ATTEMPT_VARIABLE):
+                    detached_pids.add(pid)
                     try:
                         os.kill(pid, signal.SIGKILL)
                     except (ProcessLookupError, PermissionError):
@@ -122,12 +124,22 @@ class Children:
             except (OSError, subprocess.SubprocessError):
                 pass
         deadline = time.monotonic() + 0.5
+        pgroup_alive = True
         while time.monotonic() < deadline:
-            try:
-                os.killpg(child.pid, 0)
-            except ProcessLookupError:
-                break
-            except PermissionError:
+            if pgroup_alive:
+                try:
+                    os.killpg(child.pid, 0)
+                except (ProcessLookupError, PermissionError):
+                    pgroup_alive = False
+            still_alive = set()
+            for pid in detached_pids:
+                try:
+                    os.kill(pid, 0)
+                    still_alive.add(pid)
+                except (ProcessLookupError, PermissionError):
+                    pass
+            detached_pids = still_alive
+            if not pgroup_alive and not detached_pids:
                 break
             time.sleep(0.02)
         try:
@@ -135,6 +147,8 @@ class Children:
         except ValueError:
             pass
         self.seen.pop(child.pid, None)
+        for pid in detached_pids:
+            self.seen.pop(pid, None)
 
     def stop(self):
         try:

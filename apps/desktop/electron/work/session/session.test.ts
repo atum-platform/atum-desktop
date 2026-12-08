@@ -544,6 +544,41 @@ describe('W1a view-state recovery ordering and scoped wipes', () => {
     expect(order).toEqual(['prepare-recovery', 'clear:credentials', 'v2-start'])
   })
 
+  it('refused shipped-pin update (low disk) does NOT call clearPartition', async () => {
+    const { entry, events } = lab()
+    const { account, home, host } = entry('A')
+    const v2 = new FakeHost(home, events, '0.1.36')
+    let shipped = { version: '0.1.35', resources: '/p1' }
+    let freeBytes = 1e12
+    const cleared: string[] = []
+
+    const session = new WorkSession({
+      account: () => account,
+      host,
+      authTools: () => ({ cli: home.cli(), grants: home.grants() }),
+      clearPartition: async (partition, scope) => { cleared.push(`${partition}:${scope}`) },
+      homeRunning: () => home.running,
+      update: {
+        currentPin: () => shipped,
+        hostFor: pin => (pin.version === '0.1.36' ? v2 : host),
+        freeBytes: () => freeBytes,
+        verifyPin: async () => undefined
+      }
+    })
+
+    // First launch adopts 0.1.35 baseline.
+    await session.start()
+    await host.stop()
+    expect(cleared).toEqual([])
+
+    // Low disk refuses the shipped-pin update BEFORE any credential wipe runs.
+    shipped = { version: '0.1.36', resources: '/p2' }
+    freeBytes = 0
+    await expect(session.start()).rejects.toMatchObject({ code: 'work_update_insufficient_space' })
+    expect(cleared).toEqual([])
+    expect(v2.starts).toBe(0)
+  })
+
   it('refreshes prepareViewStateRecovery on same-process restart instead of latching stale initial capture', async () => {
     const { entry } = lab()
     const { account, home, host } = entry('A')

@@ -535,4 +535,98 @@ print("HELPER_RETIRED_BEFORE_FALLBACK")
     expect(result.status).toBe(0)
     expect(result.stdout.trim()).toBe('HELPER_RETIRED_BEFORE_FALLBACK')
   })
+
+  it('waits until a detached helper (start_new_session=True) spawned by a failed bind-race attempt is completely gone before attempt 2 spawns', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'ws-race-detached-'))
+    dirs.push(dir)
+    const server = join(dir, 'race-with-detached-helper')
+    const helperPidFile = join(dir, 'detached.pid')
+    const helperStatusFile = join(dir, 'detached.status')
+    const script = join(dir, 'drive.py')
+
+    // Attempt 1 (on FAIL_PORT) spawns a DETACHED helper in its own session (start_new_session=True,
+    // outside attempt 1's process group), records its PID, and exits non-zero.
+    // Attempt 2 checks immediately on startup that the detached helper is completely gone (ProcessLookupError).
+    writeFileSync(server, `#!${python!}
+import os, subprocess, sys, time
+port = int(sys.argv[sys.argv.index("--port") + 1])
+if str(port) == os.environ["FAIL_PORT"]:
+    helper = subprocess.Popen(
+        [sys.executable, "-c", "import time; time.sleep(120)"],
+        start_new_session=True,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    with open(os.environ["HELPER_PID_FILE"], "w") as f:
+        f.write(str(helper.pid))
+    sys.exit(1)
+helper_pid = int(open(os.environ["HELPER_PID_FILE"]).read().strip())
+try:
+    os.kill(helper_pid, 0)
+    status = "ALIVE"
+except ProcessLookupError:
+    status = "DEAD"
+with open(os.environ["HELPER_STATUS_FILE"], "w") as f:
+    f.write(status)
+print(f"pairingUrl: http://127.0.0.1:{port}/pair#token=detached_clean", flush=True)
+time.sleep(30)
+`, { mode: 0o700 })
+
+    writeFileSync(script, `
+import importlib.util, os, socket, sys
+spec = importlib.util.spec_from_file_location("supervisor", sys.argv[1])
+sup = importlib.util.module_from_spec(spec); spec.loader.exec_module(sup)
+
+with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+    probe.bind(("127.0.0.1", 0))
+    preferred = probe.getsockname()[1]
+
+r, w = os.pipe()
+os.dup2(r, 0)
+os.close(r)
+
+def capture(kind, **values):
+    if kind == "pairing":
+        os.close(w)
+sup.publish = capture
+
+class Children(sup.Children):
+    def start(self, argv, *args):
+        if argv[-2:] == ["gateway", "run"]:
+            argv = [sys.executable, "-c", "import time; time.sleep(120)"]
+        return super().start(argv, *args)
+
+children = Children()
+env = {
+    **os.environ,
+    "FAIL_PORT": str(preferred),
+    "HELPER_PID_FILE": sys.argv[3],
+    "HELPER_STATUS_FILE": sys.argv[4],
+}
+try:
+    sup.run(dict(
+        settingsPath=os.path.join(os.getcwd(), "fixture-settings.json"),
+        gateway=dict(os.environ),
+        environment=env,
+        executable=sys.argv[2],
+        cwd=os.getcwd(),
+        preferredPort=preferred,
+    ), children, {})
+finally:
+    children.stop()
+
+status = open(sys.argv[4]).read().strip()
+assert status == "DEAD", f"detached helper survived into fallback: {status}"
+print("DETACHED_HELPER_RETIRED_BEFORE_FALLBACK")
+`)
+
+    const result = spawnSync(python!, ['-I', script, supervisor, server, helperPidFile, helperStatusFile], {
+      encoding: 'utf8',
+      timeout: 30_000
+    })
+    expect(result.stderr).toBe('')
+    expect(result.status).toBe(0)
+    expect(result.stdout.trim()).toBe('DETACHED_HELPER_RETIRED_BEFORE_FALLBACK')
+  })
 })
