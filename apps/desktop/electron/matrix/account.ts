@@ -27,6 +27,15 @@ import type {
   MatrixBackgroundSweepSetting,
   MatrixBackgroundSweepSettingWrite
 } from '../../shared/background-sweep'
+import {
+  APP_CHIPS_NEGOTIATION_HEADER,
+  APP_CHIPS_NEGOTIATION_VALUE,
+  type AppBotChatChipsDismissResult,
+  type AppBotChatChipsResponse,
+  isAppBotChipInstanceId,
+  parseAppBotChatChipsDismissResponse,
+  parseAppBotChatChipsResponse
+} from '../../shared/bot-api-chips'
 import type { DesktopLocale } from '../../shared/desktop-locale'
 import { LOOK_PACK_NEGOTIATION_HEADER, LOOK_PACK_NEGOTIATION_VALUE } from '../../shared/look-pack'
 import type {
@@ -2855,7 +2864,9 @@ export class MatrixAccount {
         ...(['manifest', 'launch'].includes(resource.action ?? '')
           ? { [APP_LAUNCH_NEGOTIATION_HEADER]: APP_LAUNCH_NEGOTIATION_VALUE }
           : {}),
-        ...(resource.action === 'manifest' ? { [APP_PANEL_NEGOTIATION_HEADER]: APP_PANEL_PROFILE } : {}),
+        ...(resource.action === 'manifest'
+          ? { [APP_PANEL_NEGOTIATION_HEADER]: APP_PANEL_PROFILE, [APP_CHIPS_NEGOTIATION_HEADER]: APP_CHIPS_NEGOTIATION_VALUE }
+          : {}),
         ...(resource.action === 'manifest' && options?.nativeIntake
           ? { [APP_INTAKE_NEGOTIATION_HEADER]: APP_INTAKE_DIRECT_PROFILE }
           : {}),
@@ -2979,6 +2990,107 @@ export class MatrixAccount {
       throw new Error('matrix_app_bot_unavailable')
     }
     return value
+  }
+
+  /**
+   * `atum.chat-chips/1` composer nudge chips for this owner's canonical DM with an app bot
+   * (`GET /apps/{slug}/bot/chips?room_id=`, `POST /apps/{slug}/bot/chips/dismiss`). Authority is
+   * revisioned Shell state behind the domain bearer: nothing here writes Matrix room state. The
+   * renderer chooses no origin, path or credential, and receives only parsed values. A dismiss is
+   * never replayed here; `expected_revision` makes a caller's retry safe.
+   */
+  async appBotChips(
+    slug: string,
+    request:
+      | { kind: 'read'; roomId: string }
+      | { kind: 'dismiss'; roomId: string; instanceId: string; expectedRevision: number }
+  ): Promise<AppBotChatChipsResponse | AppBotChatChipsDismissResult> {
+    if (
+      !/^[a-z][a-z0-9_-]{0,63}$/.test(slug) ||
+      !isCanonicalMatrixRoomId(request.roomId) ||
+      request.roomId.length > 255 ||
+      (request.kind === 'dismiss' &&
+        (!isAppBotChipInstanceId(request.instanceId) ||
+          !Number.isSafeInteger(request.expectedRevision) ||
+          request.expectedRevision < 1))
+    ) {
+      throw new Error('matrix_app_invalid')
+    }
+
+    await this.readDomain(false)
+    const generation = this.generation
+    const owner = this.domainOwner()
+    const dismiss = request.kind === 'dismiss'
+    const path = dismiss
+      ? `/apps/${slug}/bot/chips/dismiss`
+      : `/apps/${slug}/bot/chips?room_id=${encodeURIComponent(request.roomId)}`
+
+    const response = await fetch(`${this.config.domain!.resource}${path}`, {
+      method: dismiss ? 'POST' : 'GET',
+      headers: {
+        Authorization: `Bearer ${owner.domain!.accessToken}`,
+        Accept: 'application/json',
+        ...(dismiss ? { 'Content-Type': 'application/json' } : {})
+      },
+      ...(dismiss
+        ? {
+            body: JSON.stringify({
+              room_id: request.roomId,
+              instance_id: request.instanceId,
+              expected_revision: request.expectedRevision
+            })
+          }
+        : {}),
+      redirect: 'error',
+      signal: AbortSignal.timeout(10_000)
+    })
+
+    if (!response.headers.get('content-type')?.startsWith('application/json')) {
+      await response.body?.cancel()
+      throw new Error('matrix_app_bot_chips_unavailable')
+    }
+
+    const value = await readDomainJson(response, 16 * 1024)
+    const current = this.domainOwner()
+
+    if (generation !== this.generation || current.domain?.sessionId !== owner.domain?.sessionId) {
+      throw new Error('matrix_app_cancelled')
+    }
+
+    if (dismiss && response.status === 409) {
+      const body = value as { error?: unknown; revision?: unknown } | null
+
+      if (body?.error === 'revision_mismatch') {
+        return {
+          kind: 'revision_mismatch',
+          revision: Number.isSafeInteger(body.revision) && (body.revision as number) >= 0 ? (body.revision as number) : null
+        }
+      }
+    }
+
+    if (!response.ok) {
+      throw new Error('matrix_app_bot_chips_unavailable')
+    }
+
+    if (dismiss) {
+      const parsed = parseAppBotChatChipsDismissResponse(value)
+
+      if (!parsed) {
+        throw new Error('matrix_app_bot_chips_unavailable')
+      }
+
+      return parsed.dismissed
+        ? { kind: 'dismissed', revision: parsed.revision }
+        : { kind: 'not_dismissed', revision: parsed.revision }
+    }
+
+    const parsed = parseAppBotChatChipsResponse(value)
+
+    if (!parsed) {
+      throw new Error('matrix_app_bot_chips_unavailable')
+    }
+
+    return parsed
   }
 
   /**

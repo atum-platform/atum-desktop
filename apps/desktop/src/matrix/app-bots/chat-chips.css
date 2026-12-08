@@ -1,0 +1,137 @@
+/*
+ * An app bot's composer nudge chips (chat-chips.tsx, atum.chat-chips/1): one quiet row of pills
+ * above the message box. One Kit layout for every app: selectors never name an app, a slug or a
+ * pack. Monochrome like the rest of the shell (accent is ink): tone is weight and fill, not hue.
+ */
+.atum-chat-chips {
+  display: flex;
+  min-width: 0;
+  flex-wrap: nowrap;
+  gap: 6px;
+  margin-bottom: var(--ak-s2);
+  padding: 0 var(--ak-s1) 2px;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  scrollbar-width: none;
+  animation: atum-chat-chips-in 140ms ease-out;
+}
+
+.atum-chat-chips::-webkit-scrollbar {
+  display: none;
+}
+
+.atum-chat-chip {
+  display: inline-flex;
+  flex: none;
+  min-width: 0;
+  max-width: 18rem;
+  align-items: center;
+  border: 1px solid var(--ak-line-2);
+  border-radius: var(--ak-r-full);
+  background: var(--ak-surface);
+  color: var(--ak-ink-2);
+  transition:
+    background-color 120ms ease,
+    border-color 120ms ease;
+}
+
+.atum-chat-chip:hover {
+  background: var(--ak-fill-hover);
+}
+
+.atum-chat-chip[data-tone='accent'] {
+  border-color: var(--ak-line-2);
+  background: var(--ak-fill-selected);
+  color: var(--ak-ink);
+}
+
+.atum-chat-chip[data-tone='accent'] .atum-chat-chip__label {
+  font-weight: 600;
+}
+
+.atum-chat-chip[data-tone='subtle'] {
+  border-color: transparent;
+  background: var(--ak-fill-quiet);
+  color: var(--ak-ink-3);
+}
+
+.atum-chat-chip[data-tone='subtle']:hover {
+  background: var(--ak-fill-hover);
+}
+
+.atum-chat-chip__main {
+  display: inline-flex;
+  min-width: 0;
+  height: 28px;
+  align-items: center;
+  gap: 6px;
+  padding: 0 12px;
+  border-radius: var(--ak-r-full);
+  background: transparent;
+  color: inherit;
+  font: 500 12.5px/1 var(--ak-font);
+  cursor: pointer;
+}
+
+.atum-chat-chip[data-dismissible] .atum-chat-chip__main {
+  padding-inline-end: 4px;
+}
+
+.atum-chat-chip__icon {
+  width: 14px;
+  height: 14px;
+  flex: none;
+}
+
+.atum-chat-chip__label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.atum-chat-chip__dismiss {
+  display: inline-flex;
+  width: 20px;
+  height: 20px;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  margin-inline-end: 4px;
+  border-radius: var(--ak-r-full);
+  background: transparent;
+  color: var(--ak-ink-3);
+  cursor: pointer;
+}
+
+.atum-chat-chip__dismiss svg {
+  width: 11px;
+  height: 11px;
+}
+
+.atum-chat-chip__dismiss:hover {
+  background: var(--ak-fill-press);
+  color: var(--ak-ink);
+}
+
+.atum-chat-chip__main:focus-visible,
+.atum-chat-chip__dismiss:focus-visible {
+  outline: 2px solid var(--ak-focus);
+  outline-offset: 1px;
+}
+
+@keyframes atum-chat-chips-in {
+  from {
+    opacity: 0;
+    transform: translateY(2px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .atum-chat-chips {
+    animation: none;
+  }
+
+  .atum-chat-chip {
+    transition: none;
+  }
+}

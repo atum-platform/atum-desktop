@@ -580,6 +580,22 @@ export function MatrixWorkbench({
     }
   }, [deskRequest, hasDesk, updateScopedTabState])
 
+  // Selecting an app route (from a chip, message button, or menu) must bring the app pane
+  // forward even when a browser or document tab is currently selected in the workbench.
+  const appRouteRequestRef = useRef<AppBotRouteRequest | undefined>(undefined)
+
+  useEffect(() => {
+    if (!appRouteRequest || appRouteRequest.scope !== scope || appRouteRequestRef.current === appRouteRequest) {
+      return
+    }
+
+    appRouteRequestRef.current = appRouteRequest
+
+    if (botApp) {
+      updateScopedTabState(current => ({ ...current, selected: 'launcher' }))
+    }
+  }, [appRouteRequest, botApp, scope, updateScopedTabState])
+
   // Watch may be the click that first mounts this panel, so a pending request applies on mount.
   // The shell clears it once consumed, so a later mount never reopens the Screen by itself.
   const screenRequestRef = useRef<number | undefined>(undefined)

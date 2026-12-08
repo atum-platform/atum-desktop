@@ -18503,3 +18503,153 @@ describe('Company AI honesty and Turn into task in a company channel', () => {
     await waitFor(() => expect(companySpacePreferences(`@owner:test:OWNER\u0000${COMPANY}`).tab).toBe('board'))
   })
 })
+
+describe('app bot composer nudge chips (atum.chat-chips/1)', () => {
+  // Deliberately an app this client has never heard of: the strip must not depend on which app.
+  const zephyr: AppDescriptor = {
+    app: 'zephyr-99',
+    app_id: '00000000-0000-4000-8000-00000000c991',
+    app_version_id: '00000000-0000-4000-8000-00000000c992',
+    name: { en: 'Zephyr' },
+    subtitle: null,
+    description: null,
+    icon: null,
+    accent: null,
+    affiliation: 'first_party',
+    verified: true,
+    verification: 'official',
+    availability: 'available',
+    roster_default: true,
+    roster_order: 0,
+    supported_modes: [],
+    matrix_room_context: 'addressed_only',
+    has_surface: false,
+    link: { mode: 'none', state: 'never_linked' },
+    bot: {
+      v: 1,
+      user_id: '@app-zephyr-99:test',
+      handle: 'zephyr_bot',
+      display_name: 'Zephyr',
+      avatar: { url: 'data:image/png;base64,cG9ydHJhaXQ=', sha256: 'a'.repeat(64) },
+      device_generation: 1,
+      device: { device_id: 'ZEPHYR_1', ed25519: 'a'.repeat(43), curve25519: 'b'.repeat(43) },
+      state: 'active',
+      groups: false,
+      consent: 'accepted',
+      disclosure_version: 1,
+      open_route_id: 'chat',
+      open_shared_memory: false,
+      purchase_route_id: 'chat',
+      transport_mode: 'bot_api'
+    }
+  } as AppDescriptor
+
+  const replyChip = {
+    instance_id: 'chip_zephyrzephyrzephyr01',
+    id: 'checkin',
+    kind: 'reply' as const,
+    label: 'Daily check-in',
+    text: 'Run my daily check-in',
+    tone: 'accent' as const,
+    expires_at: Date.now() + 3_600_000,
+    dismissible: true
+  }
+
+  function chipsFixture(encrypted: boolean) {
+    const command = vi.fn(async () => null)
+    const f = fixture(undefined, 'en', undefined, command)
+    const botChips = vi.fn(async () => ({ profile: 'atum.chat-chips/1' as const, revision: 1, cleared: false, chips: [replyChip] }))
+    const botChipsDismiss = vi.fn(async () => ({ kind: 'dismissed' as const, revision: 2 }))
+
+    f.bridge.apps = {
+      menu: vi.fn(async () => ({ app: zephyr, routes: [], actions: [] }) as MatrixAppMenu),
+      send: vi.fn(),
+      botChips,
+      botChipsDismiss,
+      onReturn: () => () => {},
+      view: {
+        open: vi.fn(async () => ({ viewId: 'native-zephyr' })),
+        close: vi.fn(async () => ({ ok: true as const })),
+        setVisibility: vi.fn(async () => ({ ok: true as const })),
+        setBounds: vi.fn(async () => ({ ok: true as const })),
+        focus: vi.fn(async () => ({ ok: true as const })),
+        reload: vi.fn(async () => ({ ok: true as const })),
+        onState: () => () => {}
+      }
+    } as unknown as MatrixUiBridge['apps']
+
+    const room: MatrixRoom = {
+      id: '!zephyr:test',
+      name: 'Zephyr',
+      membership: 'join',
+      encrypted,
+      direct: true,
+      participants: [
+        { userId: '@owner:test', membership: 'join' },
+        { userId: zephyr.bot!.user_id, membership: 'join' }
+      ]
+    }
+
+    return { f, command, botChips, botChipsDismiss, room }
+  }
+
+  function emitDm(f: ReturnType<typeof fixture>, room: MatrixRoom) {
+    return f.emit({
+      ...signedOut,
+      state: 'ready',
+      identity: { userId: '@owner:test', deviceId: 'OWNER' },
+      apps: { state: 'ready', apps: [zephyr], connections: {} },
+      rooms: [room],
+      roomId: room.id,
+      members: [
+        { userId: '@owner:test', name: 'Owner', membership: 'join', canRemove: false },
+        { userId: zephyr.bot!.user_id, name: 'Zephyr', membership: 'join', canRemove: false }
+      ],
+      messages: [],
+      typing: []
+    })
+  }
+
+  it('shows the strip in a plain bot DM; a reply chip fills the box and never sends; typing hides it', async () => {
+    const { f, command, botChips, room } = chipsFixture(false)
+    await screen.findByRole('button', { name: 'Continue with Google' })
+    await emitDm(f, room)
+
+    const strip = await screen.findByRole('group', { name: 'Suggested actions' })
+    expect(botChips).toHaveBeenCalledWith(zephyr.app_id, room.id)
+
+    fireEvent.click(within(strip).getByRole('button', { name: 'Daily check-in' }))
+    const box = screen.getByRole('textbox', { name: COMPOSER }) as HTMLTextAreaElement
+    await waitFor(() => expect(box.value).toBe('Run my daily check-in'))
+    expect(command).not.toHaveBeenCalledWith(expect.objectContaining({ kind: 'send' }))
+    // A non-empty draft: the strip steps aside.
+    await waitFor(() => expect(screen.queryByRole('group', { name: 'Suggested actions' })).toBeNull())
+  })
+
+  it('hides a dismissed chip at once and confirms it against the read revision', async () => {
+    const { f, botChipsDismiss, room } = chipsFixture(false)
+    await screen.findByRole('button', { name: 'Continue with Google' })
+    await emitDm(f, room)
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Dismiss suggestion' }))
+    expect(screen.queryByRole('group', { name: 'Suggested actions' })).toBeNull()
+    expect(botChipsDismiss).toHaveBeenCalledWith(zephyr.app_id, {
+      roomId: room.id,
+      instanceId: replyChip.instance_id,
+      expectedRevision: 1
+    })
+  })
+
+  it('never reads or shows chips in an encrypted bot DM', async () => {
+    const { f, botChips, room } = chipsFixture(true)
+    await screen.findByRole('button', { name: 'Continue with Google' })
+    await emitDm(f, room)
+
+    await screen.findByRole('textbox', { name: COMPOSER })
+    await act(async () => {
+      await new Promise(resolve => setTimeout(resolve, 20))
+    })
+    expect(botChips).not.toHaveBeenCalled()
+    expect(screen.queryByRole('group', { name: 'Suggested actions' })).toBeNull()
+  })
+})

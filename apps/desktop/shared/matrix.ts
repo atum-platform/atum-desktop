@@ -23,6 +23,7 @@ import type {
   AtumDocumentRecoveryWriteResult
 } from './atum-office/document-recovery'
 import type { MatrixBackgroundSweepBridge } from './background-sweep'
+import type { AppBotChatChipsDismissResult, AppBotChatChipsResponse, AppStarterChip } from './bot-api-chips'
 import type {
   ConsumerBrowserNotice,
   ConsumerBrowserPopup,
@@ -171,6 +172,8 @@ export interface MatrixAppMenu {
   routes: Array<{ id: string; label: { vi: string; en: string }; icon: string; session: 'none' | 'required' }>
   /** Declared composer functions, including actions absent from the page menu. */
   actions?: MatrixAppMenu['routes']
+  /** Negotiated `atum.chat-chips/1` starter chips for this app's bot DM (route ids already declared). */
+  starterChips?: AppStarterChip[]
 }
 
 /** No bearer credentials in UI. Recovery keys are explicit, transient user input. */
@@ -810,6 +813,9 @@ export interface MatrixSnapshot {
   /** The open Team Space channel's whole history is loaded, back to its start (its intro goes there).
    * Display only; absent in every other room and while older pages remain. */
   historyStart?: true
+  /** The open room is live-synced, reaches the start of history with no older pages behind it,
+   * and contains zero own messages (including pending sends). Positive evidence for starter chips. */
+  confirmedZeroOwnMessages?: true
   members?: MatrixMember[]
   ignoredUsers?: string[]
   /** Invalidates device-only search when decrypted history changes. */
@@ -2428,6 +2434,12 @@ export interface MatrixUiBridge {
     botConsent(appId: string, disclosureVersion: number, locale: string): Promise<unknown>
     botRevoke(appId: string): Promise<unknown>
     botOutcome(appId: string, roomId: string, eventId: string): Promise<unknown>
+    /** `atum.chat-chips/1` composer nudge chips for this owner's canonical DM with the app's bot. */
+    botChips(appId: string, roomId: string): Promise<AppBotChatChipsResponse>
+    botChipsDismiss(
+      appId: string,
+      input: { roomId: string; instanceId: string; expectedRevision: number }
+    ): Promise<AppBotChatChipsDismissResult>
     /** A bot-api photo's authenticated bytes, as a data URL the window may display. */
     botApiMedia(input: { appId: string; roomId: string; eventId: string }): Promise<MatrixBotApiPhoto | null>
     /** The existing declaration-driven intake form, scoped to this official bot. */

@@ -181,10 +181,18 @@ import { NewAssistantButton } from './agent-roster'
 import { agentScreenNativeRunning } from './agent-screen/native-running'
 import { agentScreenTransport } from './agent-screen/transport'
 import { useAgentScreenStatus } from './agent-screen/use-status'
-import { authorizedBotApi, authorizedBotApiRich, botApiAppForMessage, isBotApiRoom } from './app-bots/bot-api'
+import { authorizedBotApi, authorizedBotApiRich, botApiAppForMessage, isBotApiRoom, safeBotApiButtonUrl } from './app-bots/bot-api'
 import { type BotApiRichContext, MatrixBotApiRich } from './app-bots/bot-api-rich'
-import { MatrixBotApiKeyboard, MatrixBotApiText } from './app-bots/bot-api-text'
+import { MatrixBotApiKeyboard, MatrixBotApiText, openBotApiButtonLink } from './app-bots/bot-api-text'
 import { MatrixBotApiPhotoView } from './app-bots/bot-photo'
+import {
+  chatChipsComposerIdle,
+  chatChipsRoomEligible,
+  retainChatChipDismissals,
+  starterChipsShown,
+  useAppBotChatChips
+} from './app-bots/chat-chips'
+import { type ChatChipTap, launchChatChipRoute, MatrixAppBotChatChips } from './app-bots/chat-chips-strip'
 import { directAppBot } from './app-bots/direct-app'
 import {
   addressedAppBotRecipients,
@@ -2725,7 +2733,30 @@ function MatrixComposer({
     [room, snapshot.apps?.apps, snapshot.identity?.userId, snapshot.messages]
   )
 
-  const { app: composerApp, actions: appActions } = useAppBotComposerActions(snapshot, room, botApiRoom)
+  const { app: composerApp, actions: appActions, starterChips } = useAppBotComposerActions(snapshot, room, botApiRoom)
+
+  // `atum.chat-chips/1` nudge chips: read only in this owner's plain, verified one-to-one bot DM.
+  const chipsEligible = chatChipsRoomEligible({
+    app: composerApp,
+    room,
+    thread: Boolean(threadRootId),
+    accountReady: snapshot.state === 'ready'
+  })
+
+  const chipsBotUserId = composerApp?.bot?.user_id
+
+  const latestBotMessageId = chipsEligible && chipsBotUserId
+    ? snapshot.messages.findLast(message => !message.own && !message.redacted && message.sender === chipsBotUserId)?.id
+    : undefined
+
+  const appChips = useAppBotChatChips({
+    bridge: window.atumMatrix.apps,
+    accountKey: snapshot.identity ? `${snapshot.identity.userId}\u0000${snapshot.identity.deviceId}` : '',
+    app: composerApp,
+    roomId: room.id,
+    eligible: chipsEligible,
+    latestBotMessageId
+  })
   const driveSelection = useStore($matrixDriveTaskSelection)
   const driveCopy = matrixDriveCopy[locale]
 
@@ -4326,6 +4357,57 @@ function MatrixComposer({
   modeRef.current = mode
   const ready = !disabled && !paused && !sending
 
+  // The strip steps aside while the person does anything else in the box.
+  const chipsIdle = chipsEligible && chatChipsComposerIdle({
+    composerReady: ready && room.membership === 'join',
+    mode: Boolean(mode),
+    voice: voiceNote.state.kind !== 'idle',
+    draft: draftText,
+    staged: hasStaged
+  })
+
+  const chipsStarters = appChips.chips.length === 0 &&
+    starterChipsShown(
+      appChips.state,
+      starterChips,
+      Boolean(snapshot.confirmedZeroOwnMessages && !snapshot.historyFocused && !snapshot.messages.some(message => message.own))
+    )
+    ? starterChips
+    : null
+
+  // A tap fills the box (a reply is never sent for the person), opens a declared route in the
+  // chat's app panel, or opens a safe HTTPS link in the browser.
+  const tapChatChip = (tap: ChatChipTap) => {
+    if (!composerApp) {
+      return
+    }
+
+    if (tap.kind === 'reply') {
+      composer.current?.setText(tap.text)
+      updateDraftText(tap.text)
+      focusInput()
+
+      return
+    }
+
+    if (tap.kind === 'url') {
+      const safe = safeBotApiButtonUrl(tap.url)
+
+      if (safe) {
+        openBotApiButtonLink(safe)
+      }
+
+      return
+    }
+
+    void launchChatChipRoute(tap, {
+      app: composerApp,
+      menu: appId => window.atumMatrix.apps?.menu(appId) ?? Promise.reject(new Error('matrix_app_unavailable')),
+      openAppRoute: onAppAction,
+      openUrl: openBotApiButtonLink
+    })
+  }
+
   useEffect(() => {
     bind?.({
       ready,
@@ -4645,6 +4727,15 @@ function MatrixComposer({
               </p>
             )}
           </div>
+        )}
+        {chipsIdle && (appChips.chips.length > 0 || chipsStarters) && (
+          <MatrixAppBotChatChips
+            chips={appChips.chips}
+            locale={locale}
+            onDismiss={appChips.dismiss}
+            onTap={tapChatChip}
+            starters={chipsStarters}
+          />
         )}
         {voiceNote.state.kind !== 'idle' && (
           <ComposerSurface input={<MatrixVoiceLedge disabled={Boolean(disabled || paused || !voiceRoom)} voice={voiceNote} />} recipe="t3" />
@@ -8421,8 +8512,17 @@ function MatrixAccountView({
   const [browserRequest, setBrowserRequest] = useState<{ id: string; url: string; scope: string }>()
   // First run: pick the best plan this Mac already has while the launch screen shows (owner 2026-11-27).
   useFirstRunAutoPick(snapshot)
+  // Pending offline chat-chip dismissals belong to one signed-in account: clear them at the shell
+  // lifecycle so sign-out or account switch purges them even when no composer is mounted.
+  const shellChipsAccountKey = snapshot.identity
+    ? `${snapshot.identity.userId}\u0000${snapshot.identity.deviceId}`
+    : ''
+  useEffect(() => {
+    retainChatChipDismissals(shellChipsAccountKey || null)
+  }, [shellChipsAccountKey])
   const [terminalRequest, setTerminalRequest] = useState<{ id: string; scope: string; serial: number }>()
   const [appRouteRequest, setAppRouteRequest] = useState<AppBotRouteRequest>()
+  const appRouteRequestSerialRef = useRef(0)
   const [workspaceExpanded, setWorkspaceExpanded] = useState(false)
   const [workspacePercent, setWorkspacePercent] = useState(ATUM_WORKSPACE_DEFAULT_PERCENT)
   const [workplaceActive, setWorkplaceActive] = useState(false)
@@ -10129,13 +10229,14 @@ function MatrixAccountView({
         fail={fail}
         key={room.id}
         onAppAction={(appId, routeId, startParam) => {
-          setAppRouteRequest(current => ({
+          const serial = ++appRouteRequestSerialRef.current
+          setAppRouteRequest({
             appId,
             routeId,
             ...(startParam ? { startParam } : {}),
             scope: currentWorkbenchScope,
-            serial: (current?.serial ?? 0) + 1
-          }))
+            serial
+          })
           openWorkspace()
         }}
         onBackToAtum={roomAgent?.isDefault ? switchDefaultToAtum : undefined}

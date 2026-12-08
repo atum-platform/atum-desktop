@@ -80,6 +80,8 @@ function frame(
   props: Pick<
     ComponentProps<typeof MatrixWorkbench>,
     | 'documentRequest'
+    | 'appRouteRequest'
+    | 'onAppRouteRequestConsumed'
     | 'onTabCountChange'
     | 'browserRequest'
     | 'driveRequest'
@@ -726,4 +728,78 @@ it('retires the app pane when native account generation changes without changing
   // The retired page does not survive: the panel is back on the app's pages, none open.
   expect(await screen.findByRole('button', { name: 'Readings' })).toBeTruthy()
   expect(screen.queryByRole('button', { name: 'Back' })).toBeNull()
+})
+
+it('brings the app pane forward on repeated route-chip taps even after switching to another tab', async () => {
+  const app: AppDescriptor = {
+    app: 'zephyr', app_id: 'zephyr-id', app_version_id: 'zephyr-v1', name: { en: 'Zephyr' }, subtitle: null,
+    description: null, icon: null, accent: '#2563EB', affiliation: 'first_party', verified: true,
+    availability: 'available', roster_default: true, roster_order: 1, supported_modes: ['direct'], has_surface: true,
+    link: { mode: 'external_account', state: 'linked' }, bot: {
+      v: 1, user_id: '@zephyr:test', handle: 'zephyr', display_name: 'Zephyr', avatar: { url: '', sha256: 'b'.repeat(64) },
+      device_generation: 1, device: { device_id: 'BOT', ed25519: 'b'.repeat(43), curve25519: 'c'.repeat(43) },
+      state: 'active', groups: false, consent: 'accepted', disclosure_version: 1, open_route_id: 'home',
+      open_shared_memory: false, purchase_route_id: 'shop'
+    }
+  }
+
+  const open = vi.fn(async () => ({ viewId: 'zephyr-view' }))
+  const menu = vi.fn(async () => ({
+    app,
+    routes: [{ id: 'home', label: { en: 'Home', vi: 'Trang chủ' }, icon: 'compass', session: 'required' as const }]
+  }))
+  Object.assign(window.atumMatrix, {
+    apps: {
+      menu,
+      onReturn: () => () => {},
+      view: {
+        open,
+        close: async () => ({ ok: true as const }),
+        setVisibility: async () => ({ ok: true as const }),
+        setBounds: async () => ({ ok: true as const }),
+        focus: async () => ({ ok: true as const }),
+        reload: async () => ({ ok: true as const }),
+        onState: () => () => {}
+      }
+    }
+  })
+
+  const dm: MatrixSnapshot = {
+    ...state,
+    apps: { state: 'ready', apps: [app], connections: {} },
+    rooms: [{
+      id: state.roomId!,
+      name: 'Zephyr',
+      encrypted: false,
+      direct: true,
+      membership: 'join',
+      participants: [
+        { userId: state.identity!.userId, membership: 'join' },
+        { userId: app.bot!.user_id, membership: 'join' }
+      ]
+    }]
+  }
+  const scope = matrixWorkbenchScope(dm)
+  const consumed = vi.fn()
+
+  // Start with the linked document tab open and selected, hiding the app pane.
+  const view = render(frame(dm, false, false, false, () => {}, { documentRequest: 1, onAppRouteRequestConsumed: consumed }))
+  await screen.findByText('saved-not-unsaved')
+
+  // First route-chip tap selects the app pane and consumes request #1.
+  const req1 = { appId: app.app_id, routeId: 'home', scope, serial: 1 }
+  view.rerender(frame(dm, false, false, false, () => {}, { documentRequest: 1, appRouteRequest: req1, onAppRouteRequestConsumed: consumed }))
+  await waitFor(() => expect(open).toHaveBeenCalledTimes(1))
+  expect(consumed).toHaveBeenCalledWith(1)
+  expect(screen.queryByRole('button', { name: 'Back' })?.closest('[hidden]')).toBeNull()
+
+  // Shell clears the consumed request; user switches back to the document tab.
+  view.rerender(frame(dm, false, false, false, () => {}, { documentRequest: 2, appRouteRequest: undefined, onAppRouteRequestConsumed: consumed }))
+  await waitFor(() => expect(screen.getByText('saved-not-unsaved').closest('[hidden]')).toBeNull())
+
+  // Second route-chip tap (even if serial reused `1` or advances to `2`) MUST select the app pane again!
+  const req2 = { appId: app.app_id, routeId: 'home', scope, serial: 1 }
+  view.rerender(frame(dm, false, false, false, () => {}, { documentRequest: 2, appRouteRequest: req2, onAppRouteRequestConsumed: consumed }))
+  await waitFor(() => expect(open).toHaveBeenCalledTimes(2))
+  expect(screen.getByRole('button', { name: 'Back' }).closest('[hidden]')).toBeNull()
 })
