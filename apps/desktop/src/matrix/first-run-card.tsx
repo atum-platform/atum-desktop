@@ -35,11 +35,12 @@ function FirstRunTypingBubble({ label }: { label: string }) {
 }
 
 /**
- * Pure: how the welcome card draws the Connections list. The minute-one row from the first frame, never waiting on the welcome
- * (NF-2: the person can click or type at T=0); after a skip, the full list.
+ * Pure: how the welcome card draws the Connections list. Minute one stays on the `'ask'` row from the first frame, never
+ * waiting on the welcome and never restoring Folders, Messages or Mac control when Google is dismissed (`firstRunEffectivePresentation`
+ * still falls back to the plain list only for a welcome settled in an earlier session).
  */
-export function firstRunPresentation(skipped: boolean): FirstRunPresentation {
-  return skipped ? 'list' : 'ask'
+export function firstRunPresentation(_skipped: boolean): FirstRunPresentation {
+  return 'ask'
 }
 
 /**
@@ -79,8 +80,9 @@ export function MatrixFirstRunCard({
   const copy = firstRunConnectionsCopy(locale)
   const primary = primaryAgent(snapshot)
   const name = actualAssistantName(snapshot, fallbackName)
-  const { phase, tryAgain } = useFirstRunGreetingPhase({ resend: resendGreeting, waiting: !greeting && (waiting ?? greetingPending) })
-  const stage = greeting ? 'generated' : phase
+  const awaitingGreeting = !greeting && (waiting ?? greetingPending)
+  const { phase, tryAgain } = useFirstRunGreetingPhase({ resend: resendGreeting, waiting: awaitingGreeting })
+  const stage = greeting ? 'generated' : skipped && !awaitingGreeting ? 'quiet' : phase
 
   return (
     <div

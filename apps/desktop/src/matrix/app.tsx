@@ -6609,8 +6609,6 @@ function Conversation({
   const sendGreeting = (body: string) =>
     greetingLocal ? window.atumMatrix.sendTurn(room.id, body) : runMatrixCommand({ kind: 'send', roomId: room.id, body })
 
-  const welcomeSeed = firstRunHere ? firstRunGreetingSeed(snapshot.ownerLanguage ?? locale, snapshot.ownProfile?.displayName) : undefined
-
   const firstRunSkippedHere = Boolean(
     room.assistant &&
     assistantEligible &&
@@ -6619,6 +6617,13 @@ function Conversation({
     messages.length === 0 &&
     snapshot.firstRunWelcome === 'dismissed'
   )
+
+  const welcomePending = Boolean((firstRunHere || firstRunSkippedHere) && greetingStarted && !greetingReply)
+
+  const welcomeSeed =
+    firstRunHere || welcomePending
+      ? firstRunGreetingSeed(snapshot.ownerLanguage ?? locale, snapshot.ownProfile?.displayName)
+      : undefined
 
   const firstLearningProgress =
     defaultAssistantChat && !latestAnswerId && snapshot.firstRunProgress && Object.keys(snapshot.firstRunProgress).length
@@ -6633,7 +6638,7 @@ function Conversation({
     <MatrixFirstRunCard
       assistantName={assistantName}
       greeting={greetingReply?.body}
-      greetingPending={firstRunHere && greetingStarted && !greetingReply}
+      greetingPending={welcomePending}
       key={`${snapshot.identity?.userId ?? ''}:${snapshot.identity?.deviceId ?? ''}:${room.id}`}
       resendGreeting={welcomeSeed ? () => sendFirstRunGreeting(room.id, welcomeSeed, sendGreeting, true) : undefined}
       roomId={room.id}

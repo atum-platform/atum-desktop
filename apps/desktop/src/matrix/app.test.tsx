@@ -14978,6 +14978,62 @@ describe("Home's chat (launch night, second wave)", () => {
       expect(await screen.findByText(intro)).toBeTruthy()
     })
 
+    it('keeps minute-one presentation and welcome retry after Google Not now while the welcome is still pending', async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true })
+      const seed = 'io.atum.first-run.greeting/1 en Minh'
+      let emitSnapshot!: (snapshot: MatrixSnapshot) => void
+      const firstRun = {
+        allow: vi.fn(async () => {}),
+        decline: vi.fn(async () => {
+          emitSnapshot({ ...cloudFresh, firstRunOpen: undefined, firstRunMarker: 'answered', firstRunWelcome: 'dismissed' })
+        }),
+        finish: vi.fn(async () => {})
+      }
+      const agentSources = {
+        read: vi.fn(async () => ({
+          gates: { google: false, folders: false, messages: false, browser: false, location: false, team_spaces: false },
+          macs: [],
+          sources: [
+            { kind: 'mac.files' as const, optOutGate: 'folders' as const, grantable: true, status: 'not_connected' as const, availability: 'unavailable' as const },
+            { kind: 'mac.messages' as const, optOutGate: 'messages' as const, grantable: true, status: 'not_connected' as const, availability: 'unavailable' as const },
+            { kind: 'google.mail' as const, optOutGate: 'google' as const, grantable: true, status: 'not_connected' as const, availability: 'not_configured' as const }
+          ]
+        })),
+        set: vi.fn()
+      }
+      const { bridge, emit } = fixture(async () => cloudFresh, 'en', undefined, undefined, undefined, undefined, agentSources)
+      emitSnapshot = emit
+      bridge.firstRun = firstRun
+      bridge.googleConnections = google
+      emit(cloudFresh)
+
+      const card = await waitFor(() => {
+        expect(welcome()).not.toBeNull()
+        return welcome()!
+      })
+      act(() => settleFirstRunPickForTests({ kind: 'atum' }))
+      await waitFor(() => expect(seedSends(bridge, seed)).toHaveLength(1))
+      expect(await within(card).findByRole('button', { name: 'Connect Google' })).toBeTruthy()
+
+      fireEvent.click(within(card).getByRole('button', { name: 'Not now' }))
+      await waitFor(() => expect(firstRun.decline).toHaveBeenCalledOnce())
+      await waitFor(() => expect(skipped()).not.toBeNull())
+
+      const settledCard = skipped()!
+      expect(settledCard.querySelector('[data-atum-first-run-connections="ask"]')).not.toBeNull()
+      expect(settledCard.querySelector('[data-atum-ask="folders"], [data-atum-ask="messages"], [data-atum-first-run-row="mac-reach"]')).toBeNull()
+      expect(within(settledCard).queryByRole('button', { name: 'Connect Google' })).toBeNull()
+      expect(within(settledCard).getByRole('button', { name: /Manage in Settings/u })).toBeTruthy()
+
+      await act(async () => { await vi.advanceTimersByTimeAsync(FIRST_RUN_GREETING_RETRY_MS) })
+      await waitFor(() => expect(seedSends(bridge, seed)).toHaveLength(2))
+      expect(settledCard.querySelector('[data-matrix-first-run-greeting="retrying"]')).not.toBeNull()
+
+      await act(async () => { await vi.advanceTimersByTimeAsync(FIRST_RUN_GREETING_RETRY_MS) })
+      await waitFor(() => expect(settledCard.querySelector('[data-matrix-first-run-greeting="quiet"]')).not.toBeNull())
+      expect(within(settledCard).getByRole('button', { name: 'Try again' })).toBeTruthy()
+    })
+
     it('preserves the Atum Free Google warning, the Connected summary and the notice hold across card-to-transcript handoff', async () => {
       const intro = matrixCheckInsCopy.en.intro('8:00 AM')
       const checkIns = {

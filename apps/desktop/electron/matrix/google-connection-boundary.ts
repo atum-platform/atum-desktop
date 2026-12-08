@@ -314,6 +314,92 @@ export async function requestMatrixGoogleAccountConnect(resource: string, access
   return url.href
 }
 
+export interface HostedMatrixGoogleConnectOptions {
+  currentOwner(): MatrixGoogleConnectionBoundaryOwner | null | undefined
+  readStatus(signal: AbortSignal): Promise<MatrixGoogleConnectionResult>
+  publishFence(
+    owner: MatrixGoogleConnectionBoundaryOwner,
+    currentOwner: () => MatrixGoogleConnectionBoundaryOwner | null | undefined
+  ): Promise<MatrixGoogleFence>
+  requestConnectUrl(signal: AbortSignal): Promise<string>
+  openExternal(url: string): Promise<unknown>
+  signal?: AbortSignal
+}
+
+/**
+ * Hosted Google OAuth boundary (NF-2): publishes `io.atum.google_fence` for the
+ * exact captured owner before requesting the authorization URL or opening a
+ * browser. Any fence failure or owner handoff fails closed with zero browser opens.
+ */
+export async function connectHostedMatrixGoogleAccount(
+  options: HostedMatrixGoogleConnectOptions
+): Promise<MatrixGoogleConnectionResult> {
+  const owner = options.currentOwner()
+
+  if (!owner) {
+    return { status: null, error: 'cancelled' }
+  }
+
+  let current: MatrixGoogleConnectionResult
+
+  try {
+    current = await options.readStatus(options.signal ?? AbortSignal.timeout(20_000))
+  } catch {
+    return sameMatrixGoogleConnectionOwner(owner, options.currentOwner())
+      ? { status: null, error: 'network' }
+      : { status: null, error: 'cancelled' }
+  }
+
+  if (!sameMatrixGoogleConnectionOwner(owner, options.currentOwner())) {
+    return { status: null, error: 'cancelled' }
+  }
+
+  if (current.status?.accountState !== 'disconnected') {
+    return current
+  }
+
+  try {
+    await options.publishFence(owner, options.currentOwner)
+  } catch (error) {
+    if (
+      !sameMatrixGoogleConnectionOwner(owner, options.currentOwner()) ||
+      (error instanceof Error && error.message === 'matrix_google_fence_stale')
+    ) {
+      return { status: null, error: 'cancelled' }
+    }
+
+    return { status: null, error: 'fence' }
+  }
+
+  if (!sameMatrixGoogleConnectionOwner(owner, options.currentOwner())) {
+    return { status: null, error: 'cancelled' }
+  }
+
+  let url: string
+
+  try {
+    url = await options.requestConnectUrl(options.signal ?? AbortSignal.timeout(20_000))
+  } catch {
+    return sameMatrixGoogleConnectionOwner(owner, options.currentOwner())
+      ? { status: null, error: 'network' }
+      : { status: null, error: 'cancelled' }
+  }
+
+  if (!sameMatrixGoogleConnectionOwner(owner, options.currentOwner())) {
+    return { status: null, error: 'cancelled' }
+  }
+
+  try {
+    await options.openExternal(url)
+  } catch {
+    return sameMatrixGoogleConnectionOwner(owner, options.currentOwner())
+      ? { status: null, error: 'network' }
+      : { status: null, error: 'cancelled' }
+  }
+
+  return current
+}
+
 /** A pending list carries whole drafts (bodies, a forward's full quote); this bounds it. */
 const WRITE_LIST_BYTES = 4 * 1024 * 1024
 const WRITE_ANSWER_BYTES = 4 * 1024

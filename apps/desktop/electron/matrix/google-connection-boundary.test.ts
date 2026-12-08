@@ -12,6 +12,7 @@ import {
 } from '../../shared/matrix-google-write-proposal.test-support'
 
 import {
+  connectHostedMatrixGoogleAccount,
   createMatrixGoogleConnectionIpcHandler,
   createMatrixGoogleWriteIpcHandler,
   type MatrixGoogleConnectionBoundaryOwner,
@@ -314,6 +315,133 @@ describe('account Google OAuth handoff', () => {
 
     expect(fetch.mock.calls[0][0]).toBe('https://api.test/google/connect')
     expect(JSON.parse(fetch.mock.calls[0][1]?.body as string)).toMatchObject({ returnTo: 'desktop' })
+  })
+
+  it('publishes io.atum.google_fence before requesting hosted OAuth or opening the browser', async () => {
+    const order: string[] = []
+    const command = vi.fn(async () => {
+      order.push('publishFence')
+
+      return { v: 1, since: 11 }
+    })
+    const captured = owner({ queue: { command } })
+    const disconnected: MatrixGoogleConnectionResult = { status: { available: true, sources: [], accountState: 'disconnected' } }
+    const readStatus = vi.fn(async () => {
+      order.push('readStatus')
+
+      return disconnected
+    })
+    const requestConnectUrl = vi.fn(async () => {
+      order.push('requestConnectUrl')
+
+      return 'https://accounts.google.com/o/oauth2/v2/auth?state=fenced'
+    })
+    const openExternal = vi.fn(async () => {
+      order.push('openExternal')
+    })
+
+    await expect(connectHostedMatrixGoogleAccount({
+      currentOwner: () => captured,
+      readStatus,
+      publishFence: publishMatrixGoogleFence,
+      requestConnectUrl,
+      openExternal
+    })).resolves.toEqual(disconnected)
+
+    expect(order).toEqual(['readStatus', 'publishFence', 'requestConnectUrl', 'openExternal'])
+    expect(command).toHaveBeenCalledExactlyOnceWith({
+      kind: 'publishGoogleFence',
+      identity: { userId: '@person:matrix.test', deviceId: 'DEVICE' }
+    }, 30_000)
+    expect(openExternal).toHaveBeenCalledExactlyOnceWith('https://accounts.google.com/o/oauth2/v2/auth?state=fenced')
+  })
+
+  it('opens no browser and skips OAuth when hosted fence publication fails', async () => {
+    const captured = owner({ queue: { command: vi.fn(async () => { throw new Error('sdk_offline') }) } })
+    const readStatus = vi.fn(async (): Promise<MatrixGoogleConnectionResult> => ({
+      status: { available: true, sources: [], accountState: 'disconnected' }
+    }))
+    const requestConnectUrl = vi.fn(async () => 'https://accounts.google.com/o/oauth2/v2/auth?state=never')
+    const openExternal = vi.fn(async () => {})
+
+    await expect(connectHostedMatrixGoogleAccount({
+      currentOwner: () => captured,
+      readStatus,
+      publishFence: publishMatrixGoogleFence,
+      requestConnectUrl,
+      openExternal
+    })).resolves.toEqual({ status: null, error: 'fence' })
+
+    expect(requestConnectUrl).not.toHaveBeenCalled()
+    expect(openExternal).not.toHaveBeenCalled()
+  })
+
+  it('opens no browser when the account switches during hosted fence publication or OAuth URL fetch', async () => {
+    const pendingFence = deferred<unknown>()
+    const capturedA = owner({ queue: { command: vi.fn(() => pendingFence.promise) } })
+    let active: MatrixGoogleConnectionBoundaryOwner | null = capturedA
+    const requestConnectUrl = vi.fn(async () => 'https://accounts.google.com/o/oauth2/v2/auth?state=never')
+    const openExternal = vi.fn(async () => {})
+
+    const duringFence = connectHostedMatrixGoogleAccount({
+      currentOwner: () => active,
+      readStatus: vi.fn(async (): Promise<MatrixGoogleConnectionResult> => ({
+        status: { available: true, sources: [], accountState: 'disconnected' }
+      })),
+      publishFence: publishMatrixGoogleFence,
+      requestConnectUrl,
+      openExternal
+    })
+
+    await vi.waitFor(() => expect((capturedA.host as MatrixGoogleFenceHost).queue.command).toHaveBeenCalledOnce())
+    active = { ...capturedA, accountKey: ACCOUNT_B }
+    pendingFence.resolve({ v: 1, since: 12 })
+
+    await expect(duringFence).resolves.toEqual({ status: null, error: 'cancelled' })
+    expect(requestConnectUrl).not.toHaveBeenCalled()
+    expect(openExternal).not.toHaveBeenCalled()
+
+    const pendingUrl = deferred<string>()
+    const capturedB = owner({ queue: { command: vi.fn(async () => ({ v: 1, since: 13 })) } })
+    active = capturedB
+    const requestUrlSlow = vi.fn(() => pendingUrl.promise)
+
+    const duringUrl = connectHostedMatrixGoogleAccount({
+      currentOwner: () => active,
+      readStatus: vi.fn(async (): Promise<MatrixGoogleConnectionResult> => ({
+        status: { available: true, sources: [], accountState: 'disconnected' }
+      })),
+      publishFence: publishMatrixGoogleFence,
+      requestConnectUrl: requestUrlSlow,
+      openExternal
+    })
+
+    await vi.waitFor(() => expect(requestUrlSlow).toHaveBeenCalledOnce())
+    active = { ...capturedB, generation: 2 }
+    pendingUrl.resolve('https://accounts.google.com/o/oauth2/v2/auth?state=stale')
+
+    await expect(duringUrl).resolves.toEqual({ status: null, error: 'cancelled' })
+    expect(openExternal).not.toHaveBeenCalled()
+  })
+
+  it('fails closed without touching the network or browser when no owner is active', async () => {
+    const readStatus = vi.fn()
+    const publishFence = vi.fn()
+    const requestConnectUrl = vi.fn()
+    const openExternal = vi.fn()
+
+    await expect(connectHostedMatrixGoogleAccount({
+      currentOwner: () => null,
+      readStatus,
+      publishFence,
+      requestConnectUrl,
+      openExternal
+    })).resolves.toEqual({ status: null, error: 'cancelled' })
+
+    expect(readStatus).not.toHaveBeenCalled()
+    expect(publishFence).not.toHaveBeenCalled()
+    expect(requestConnectUrl).not.toHaveBeenCalled()
+    expect(openExternal).not.toHaveBeenCalled()
   })
 })
 
