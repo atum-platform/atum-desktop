@@ -1,15 +1,13 @@
 import type { Session, WebContents } from 'electron'
 
 import type { OwnerViewPort } from './pairing'
+import { clearWorkPartition, type WorkPartitionSessionLike } from './partition'
 import { partitionFor } from './paths'
 
 /** The slice of an Electron session the owner view needs. `session.fromPartition(...)` satisfies it. */
-export interface OwnerSessionLike {
+export interface OwnerSessionLike extends WorkPartitionSessionLike {
   cookies: { get(filter: { url: string }): Promise<{ name: string }[]> }
   fetch: Session['fetch']
-  clearStorageData(): Promise<void>
-  clearCache(): Promise<void>
-  clearAuthCache(): Promise<void>
 }
 
 export interface OwnerWebContentsLike {
@@ -83,10 +81,8 @@ export function createElectronOwnerView(input: {
         contents.navigationHistory.clear()
       }
     },
-    clearPartition: async () => {
-      await session.clearStorageData()
-      await session.clearCache()
-      await session.clearAuthCache()
+    clearPartition: async scope => {
+      await clearWorkPartition(session, scope)
     },
     close: () => {
       if (!contents.isDestroyed()) {

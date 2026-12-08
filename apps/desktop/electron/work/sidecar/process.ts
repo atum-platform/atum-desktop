@@ -11,6 +11,8 @@ import { promisify } from 'node:util'
 
 import { MATRIX_DEFAULT_MODEL } from '../../../shared/matrix-models'
 import { LOCAL_PLAN_PROVIDER_DEFAULTS, PLAN_PROVIDER_DEFAULTS } from '../plan-providers'
+import { workSessionPaths } from '../session/paths'
+import { portFromLoopbackOrigin, readWorkPort, recordWorkPort } from '../session/port-store'
 import type { TrialContext, TrialHandle } from '../session/update'
 
 import { workCompileCacheEnvironment } from './compile-cache'
@@ -152,6 +154,7 @@ async function startProcess(options: WorkProcessOptions, { continuation, trial }
   await Promise.all([join(home, 'userdata'), cwd, profile].map(directory =>
     mkdir(directory, { recursive: true, mode: 0o700 })
   ))
+  const preferredPort = readWorkPort(workSessionPaths(account).port)?.preferred
 
   const environment = workRuntimeEnvironment(root, resources, shellPath)
   const managedModel = { instanceId: ATUM_WORK_PROVIDER, model: ATUM_WORK_MODEL }
@@ -209,6 +212,7 @@ async function startProcess(options: WorkProcessOptions, { continuation, trial }
     trial,
     continuation,
     desktop,
+    ...(preferredPort ? { preferredPort } : {}),
     profileSource,
     managedModelAlias: ATUM_WORK_DEFAULT_ALIAS,
     managedProvider: ATUM_WORK_PROVIDER,
@@ -273,11 +277,17 @@ function startupEvent<T>() {
   return { promise, resolve, reject }
 }
 
-function readStartup(child: Supervisor, exited: Promise<void>, signal: AbortSignal) {
+function readStartup(
+  child: Supervisor,
+  exited: Promise<void>,
+  signal: AbortSignal,
+  onRespawn?: (pid: number) => void
+) {
   const lines = createInterface({ input: child.stdout })
   const pid = startupEvent<number>()
   const pairing = startupEvent<{ origin: string; url: string }>()
   let spawned = false
+  let latestPid = 0
 
   const cleanup = () => {
     clearTimeout(timer)
@@ -302,8 +312,14 @@ function readStartup(child: Supervisor, exited: Promise<void>, signal: AbortSign
       const event = JSON.parse(line)
 
       if (event.kind === 'spawned' && Number.isSafeInteger(event.pid) && event.pid > 0) {
+        const respawning = spawned && event.retry === true
         spawned = true
+        latestPid = event.pid
         pid.resolve(event.pid)
+
+        if (respawning) {
+          onRespawn?.(event.pid)
+        }
       } else if (event.kind === 'pairing') {
         const origin = typeof event.url === 'string' ? workPairingOrigin(event.url) : undefined
 
@@ -319,7 +335,7 @@ function readStartup(child: Supervisor, exited: Promise<void>, signal: AbortSign
     }
   })
 
-  return { pid: pid.promise, pairing: pairing.promise }
+  return { pid: pid.promise, pairing: pairing.promise, currentPid: () => latestPid, close: cleanup }
 }
 
 function nativeTrial(
@@ -480,7 +496,6 @@ export class WorkSidecar {
       signal.throwIfAborted()
       const { child, exited, home, stop, secret } = await startProcess(this.options, input, shellPath, signal)
       this.teardown = exited
-      const startup = readStartup(child, exited, signal)
       // A committed trial recovers as an ordinary run, never replays a trial.
       const recovery: WorkStartOptions = { continuation: false, resources: input.resources }
       let origin: string | undefined
@@ -494,14 +509,27 @@ export class WorkSidecar {
         handler: this.options.desktopUpdate,
         current: () => this.current() === incarnation
       })
+      const startup = readStartup(child, exited, signal, () => {
+        control?.resendHello()
+      })
 
       const activate = async () => {
         const paired = control ? await control.ready.then(() => undefined) : await startup.pairing
+        startup.close()
         const verifiedOrigin = await verifyListener(home, incarnation.pid, paired?.origin, signal)
 
         if (signal.aborted || !this.options.current()) {
           await stop()
           throw new Error('work_identity_changed')
+        }
+
+        const verifiedPort = portFromLoopbackOrigin(verifiedOrigin)
+        if (verifiedPort) {
+          try {
+            recordWorkPort(workSessionPaths(this.options.account).port, verifiedPort)
+          } catch {
+            // Port persistence is best-effort; never block a verified launch.
+          }
         }
 
         origin = verifiedOrigin
@@ -514,6 +542,7 @@ export class WorkSidecar {
       }
 
       const trial = input.trial ? nativeTrial(child, input.trial.update.id, exited, () => !signal.aborted && this.options.current(), activate) : undefined
+      const initialPid = await startup.pid
 
       const incarnation: WorkIncarnation = {
         id: randomUUID(),
@@ -527,7 +556,9 @@ export class WorkSidecar {
           return origin
         },
         home,
-        pid: await startup.pid,
+        get pid() {
+          return startup.currentPid() || initialPid
+        },
         exited,
         unexpectedExit: exited.then(() => !signal.aborted && this.options.current()),
         delegateRecoveryToSurface: () => {

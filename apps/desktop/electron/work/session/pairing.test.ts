@@ -72,6 +72,7 @@ describe('owner view pairing', () => {
     expect(view.seen).toEqual([])
     expect(view.closed).toBe(true)
     expect(view.partitionCleared).toBe(true)
+    expect(view.partitionClearScopes).toEqual(['credentials'])
     expect(home.sessionCount()).toBe(0)
   })
 

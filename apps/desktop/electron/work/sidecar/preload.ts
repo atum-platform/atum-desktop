@@ -10,6 +10,7 @@ import {
 import { WORK_ANTIGRAVITY_SIGN_IN_COPY_CHANNEL, WORK_PROVIDER_SIGN_IN_CHANNEL } from './provider-sign-in'
 import { WORK_OPEN_HOST_SETTINGS_CHANNEL, WORK_SETTINGS_CLOSED_CHANNEL } from './settings-contract'
 import { workShellInfo } from './shell-contract'
+import { WORK_VIEW_STATE_CONFIRM_CHANNEL, WORK_VIEW_STATE_GET_CHANNEL } from './view-state-contract'
 
 contextBridge.exposeInMainWorld('atumWork', {
   getConnectAssertion: () => ipcRenderer.invoke('atum:work:connect-assertion'),
@@ -42,5 +43,7 @@ contextBridge.exposeInMainWorld('atumWork', {
   shell: workShellInfo(process.argv),
   reportSettingsClosed: () => ipcRenderer.invoke(WORK_SETTINGS_CLOSED_CHANNEL),
   getDeliverable: (identity: unknown) => ipcRenderer.invoke(WORK_DELIVERABLE_STATUS_CHANNEL, identity),
-  openDeliverable: (identity: unknown) => ipcRenderer.invoke(WORK_DELIVERABLE_OPEN_CHANNEL, identity)
+  openDeliverable: (identity: unknown) => ipcRenderer.invoke(WORK_DELIVERABLE_OPEN_CHANNEL, identity),
+  getViewStateImport: () => ipcRenderer.invoke(WORK_VIEW_STATE_GET_CHANNEL),
+  confirmViewStateImport: (origins: unknown) => ipcRenderer.invoke(WORK_VIEW_STATE_CONFIRM_CHANNEL, origins)
 })

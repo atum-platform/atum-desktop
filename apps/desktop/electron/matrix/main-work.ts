@@ -26,7 +26,7 @@ import { ConnectorHttp } from '../work/connector/http'
 import { matrixConnector, type OwnerSdkHost } from '../work/connector/matrix'
 import { ConnectorService } from '../work/connector/service'
 import type { ShellMcpOptions } from '../work/connector/shell-mcp'
-import { partitionFor, type PinRef, WorkSession, workSessionPaths } from '../work/session'
+import { clearWorkPartition, partitionFor, type PinRef, WorkSession, workSessionPaths, WorkViewStateRecovery } from '../work/session'
 import { removeDurably } from '../work/session/files'
 import { workAccountRoot } from '../work/session/paths'
 import { createT3AuthCli } from '../work/session/t3-auth'
@@ -970,6 +970,7 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
   }
 
   const compileCache = createWorkCompileCache(deps.resources, deps.userData)
+  const viewStateRecovery = new WorkViewStateRecovery({ userData: deps.userData })
   const host = new WorkHost({
     canStart: () => !updatePrepared,
     desktopUpdate: deps.desktopUpdate,
@@ -1052,7 +1053,10 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
     deliverableMessage: (owner, message, current, signal) =>
       account() ? deliverables.message(owner, message, current, signal) : Promise.resolve(undefined),
     deliverableStatus: (owner, identity) => deliverables.status(owner, identity),
-    openDeliverable: (owner, identity, current) => deliverables.open(owner, identity, current)
+    openDeliverable: (owner, identity, current) => deliverables.open(owner, identity, current),
+    getViewStateImport: (owner, origin) => viewStateRecovery.readPending(owner, workSessionPaths(owner), origin),
+    confirmViewStateImport: (owner, origin, origins) =>
+      viewStateRecovery.confirmImported(owner, workSessionPaths(owner), origin, origins)
   })
 
   const currentNativePlans = (bound: WorkAccount) => {
@@ -1157,11 +1161,14 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
     plannedUpdate: active => !resumed && active.key === deps.plannedUpdate?.work?.accountKey ? deps.plannedUpdate.selection : undefined,
     host: host.forResources(deps.resources),
     authTools: paths => host.authTools(paths),
-    clearPartition: async partition => {
-      const store = deps.sessionFromPartition(partition)
-
-      await store.clearStorageData()
-      await store.clearCache()
+    clearPartition: async (partition, scope) => {
+      await clearWorkPartition(deps.sessionFromPartition(partition), scope)
+    },
+    prepareViewStateRecovery: bound => {
+      viewStateRecovery.capture(bound)
+    },
+    clearViewStateRecovery: (bound, paths) => {
+      viewStateRecovery.clear(bound, paths)
     },
     // The update driver is part of the installed composition: `WorkSession.start` runs its crash recovery (a restore
     // that was interrupted, a reset still owed) before any server opens the home, and `update` is the one door for

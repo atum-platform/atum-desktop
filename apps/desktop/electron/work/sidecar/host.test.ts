@@ -23,6 +23,8 @@ import {
   WORK_PET_WRITE_CHANNEL,
   WORK_SETTINGS_CLOSE_SCRIPT,
   WORK_SETTINGS_CLOSED_CHANNEL,
+  WORK_VIEW_STATE_CONFIRM_CHANNEL,
+  WORK_VIEW_STATE_GET_CHANNEL,
   workEntryReturnScript,
   WorkHost,
   workSettingsRouteScript
@@ -117,6 +119,11 @@ function lab() {
   const deliverableStatus = vi.fn(deliverablePorts.deliverableStatus)
   const openDeliverable = vi.fn(deliverablePorts.openDeliverable)
   const submitLearning = vi.fn(async () => ({ status: 'started', threadId: 'unexpected' }))
+  const getViewStateImport = vi.fn(async () => ({
+    version: 1 as const,
+    candidates: [{ origin: 'http://127.0.0.1:54300', lastModifiedMs: 1_765_300_000_000, rightPanelState: '{"version":2}' }]
+  }))
+  const confirmViewStateImport = vi.fn(async () => true)
 
   const log = vi.fn()
   let active = account
@@ -125,6 +132,8 @@ function lab() {
     ...deliverablePorts,
     deliverableStatus,
     openDeliverable,
+    getViewStateImport,
+    confirmViewStateImport,
     submitLearning,
     connectAssertion,
     log,
@@ -151,7 +160,7 @@ function lab() {
 
   return {
     host, log, openProtons, getPet, writePet, openPetStore, openPetOverlay, attentionChanged,
-    sidebarChanged, surfaceModeChanged, settingsRouteChanged, settingsExitChanged, settingsClosed, openHostSettings, connectAssertion, deliverableStatus, openDeliverable, submitLearning,
+    sidebarChanged, surfaceModeChanged, settingsRouteChanged, settingsExitChanged, settingsClosed, openHostSettings, connectAssertion, deliverableStatus, openDeliverable, getViewStateImport, confirmViewStateImport, submitLearning,
     changeGeneration: () => { active = { ...account, generation: 2 } }
   }
 }
@@ -180,6 +189,44 @@ describe.skipIf(process.platform !== 'darwin' || process.arch !== 'arm64')('Work
     await host.stop()
     finish('old-owner-assertion')
     await expect(pending).rejects.toThrow('work_unavailable')
+  })
+
+  it('W1a Step 4: serves view-state import only to the bound top-level owner origin and validates confirmed origins', async () => {
+    const { host, getViewStateImport, confirmViewStateImport, changeGeneration } = lab()
+    const incarnation = await host.start({ continuation: false })
+    const contents = sender()
+    host.bindOwnerView(incarnation, contents)
+    const event = { sender: contents, senderFrame: { parent: null, detached: false, url: incarnation.origin + '/' } } as unknown as IpcMainInvokeEvent
+    const getImport = handlers.get(WORK_VIEW_STATE_GET_CHANNEL)!
+    const confirmImport = handlers.get(WORK_VIEW_STATE_CONFIRM_CHANNEL)!
+
+    // Foreign frame or wrong origin is denied cleanly.
+    await expect(getImport({ ...event, sender: sender() })).resolves.toEqual({ version: 1, candidates: [] })
+    await expect(getImport({ ...event, senderFrame: { ...event.senderFrame, url: 'http://127.0.0.1:9999/' } } as IpcMainInvokeEvent))
+      .resolves.toEqual({ version: 1, candidates: [] })
+    await expect(confirmImport({ ...event, senderFrame: { ...event.senderFrame, parent: {} } } as IpcMainInvokeEvent, ['http://127.0.0.1:54300']))
+      .resolves.toBe(false)
+    expect(getViewStateImport).not.toHaveBeenCalled()
+    expect(confirmViewStateImport).not.toHaveBeenCalled()
+
+    // Bound top-level owner receives candidates and can confirm valid loopback origins.
+    await expect(getImport(event)).resolves.toEqual({
+      version: 1,
+      candidates: [{ origin: 'http://127.0.0.1:54300', lastModifiedMs: 1_765_300_000_000, rightPanelState: '{"version":2}' }]
+    })
+    expect(getViewStateImport).toHaveBeenCalledExactlyOnceWith(account, incarnation.origin)
+
+    // Invalid confirm payload is rejected before reaching main handler.
+    await expect(confirmImport(event, ['https://evil.example'])).resolves.toBe(false)
+    expect(confirmViewStateImport).not.toHaveBeenCalled()
+
+    await expect(confirmImport(event, ['http://127.0.0.1:54300'])).resolves.toBe(true)
+    expect(confirmViewStateImport).toHaveBeenCalledExactlyOnceWith(account, incarnation.origin, ['http://127.0.0.1:54300'])
+
+    // Account switch immediately blocks further access.
+    changeGeneration()
+    await expect(getImport(event)).resolves.toEqual({ version: 1, candidates: [] })
+    await expect(confirmImport(event, ['http://127.0.0.1:54300'])).resolves.toBe(false)
   })
   beforeEach(() => {
     handlers.clear()

@@ -138,6 +138,30 @@ class Children:
             pass
 
 
+def choose_port(preferred=None):
+    """Try the account's preferred loopback port first; fall back to port 0 on any bind failure."""
+    if isinstance(preferred, int) and not isinstance(preferred, bool) and 1 <= preferred <= 65535:
+        try:
+            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+                probe.bind(("127.0.0.1", preferred))
+                return probe.getsockname()[1], True
+        except OSError:
+            pass
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+        probe.bind(("127.0.0.1", 0))
+        return probe.getsockname()[1], False
+
+
+def _sidecar_registered_pid(t3_home, expected_pid):
+    if not t3_home or not expected_pid:
+        return False
+    try:
+        data = json.loads((Path(t3_home) / "userdata" / "server-runtime.json").read_text(encoding="utf-8"))
+        return isinstance(data, dict) and data.get("pid") == expected_pid
+    except (OSError, ValueError):
+        return False
+
+
 def run(spec, children, channel):
     # A per-child file descriptor / core dump bound. The supervisor applies
     # the process-count and RSS budgets to the entire owned tree separately.
@@ -145,64 +169,134 @@ def run(spec, children, channel):
         _, hard = resource.getrlimit(limit)
         resource.setrlimit(limit, (soft if hard < 0 else min(soft, hard), hard))
     gateway = spec["gateway"]
-    children.start([sys.executable, "-P", "-B", "-X", "utf8", "-m",
-                    "hermes_cli.main", "gateway", "run"], gateway, spec["cwd"])
+    gateway_child = children.start([sys.executable, "-P", "-B", "-X", "utf8", "-m",
+                                    "hermes_cli.main", "gateway", "run"], gateway, spec["cwd"])
     env = spec["environment"]
     if spec.get("trial"):
         env = {**env, "T3_SERVICE_LAUNCHER_CONTEXT": json.dumps(spec["trial"])}
     env = {**env, **channel}
-    passed = [int(channel["NODE_CHANNEL_FD"])] if channel else []
     token = spec.pop("connectorToken", None)
     desktop = spec.pop("desktop", None)
-    args = [spec["executable"], "--mode", "web", "--no-browser", "--host", "127.0.0.1"]
-    try:
-        if desktop:
-            with socket.socket() as port:
-                port.bind(('127.0.0.1', 0))
-                desktop['port'] = port.getsockname()[1]
-            with tempfile.TemporaryFile() as bootstrap:
-                bootstrap.write(json.dumps(desktop).encode('utf-8') + b'\n')
-                bootstrap.seek(0)
-                bootstrap_fd = os.dup(bootstrap.fileno())
-            passed.extend([bootstrap_fd, desktop['desktopTelemetryFd'], desktop['desktopTelemetryControlFd']])
-            args = [spec['executable'], '--bootstrap-fd', str(bootstrap_fd), '--auto-bootstrap-project-from-cwd']
-        if token:
-            read_fd, write_fd = os.pipe()
-            passed.append(read_fd)
+    preferred_port = spec.pop("preferredPort", None)
+    t3_home = (desktop.get("t3Home") if isinstance(desktop, dict) else None) or env.get("T3CODE_HOME")
+    inherited = [int(channel["NODE_CHANNEL_FD"])] if channel else []
+    if desktop:
+        inherited.extend([desktop['desktopTelemetryFd'], desktop['desktopTelemetryControlFd']])
+
+    def close_inherited():
+        while inherited:
+            fd = inherited.pop()
             try:
-                os.write(write_fd, token.encode("ascii"))
-            finally:
-                os.close(write_fd)
-            env = {**env, "ATUM_WORK_CONNECTOR_FD": str(read_fd)}
-        sidecar = children.start(
-            args, env, spec["cwd"], subprocess.PIPE, tuple(passed),
-        )
-    finally:
-        for fd in passed:
-            os.close(fd)
-    publish("spawned", pid=sidecar.pid)
-    assert sidecar.stdout is not None
-    line_buffer = b""
-    while not any(child.poll() is not None for child in children.leaders):
-        readable, _, _ = select.select([0, sidecar.stdout], [], [], 0.2)
-        if 0 in readable:
-            return
-        if sidecar.stdout in readable:
-            chunk = os.read(sidecar.stdout.fileno(), 4096)
-            if not chunk:
+                os.close(fd)
+            except OSError:
+                pass
+
+    def spawn_sidecar(port):
+        attempt_env = env
+        attempt_passed = list(inherited)
+        ephemeral_fds = []
+        try:
+            if desktop:
+                attempt_desktop = {**desktop, "port": port}
+                with tempfile.TemporaryFile() as bootstrap:
+                    bootstrap.write(json.dumps(attempt_desktop).encode('utf-8') + b'\n')
+                    bootstrap.seek(0)
+                    bootstrap_fd = os.dup(bootstrap.fileno())
+                ephemeral_fds.append(bootstrap_fd)
+                attempt_passed.append(bootstrap_fd)
+                args = [spec['executable'], '--bootstrap-fd', str(bootstrap_fd), '--auto-bootstrap-project-from-cwd']
+            else:
+                args = [spec["executable"], "--mode", "web", "--no-browser", "--host", "127.0.0.1"]
+                if port is not None:
+                    args.extend(["--port", str(port)])
+            if token:
+                read_fd, write_fd = os.pipe()
+                ephemeral_fds.append(read_fd)
+                attempt_passed.append(read_fd)
+                try:
+                    os.write(write_fd, token.encode("ascii"))
+                finally:
+                    os.close(write_fd)
+                attempt_env = {**attempt_env, "ATUM_WORK_CONNECTOR_FD": str(read_fd)}
+            return children.start(
+                args, attempt_env, spec["cwd"], subprocess.PIPE, tuple(attempt_passed),
+            )
+        finally:
+            for fd in ephemeral_fds:
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+
+    try:
+        if desktop is not None or preferred_port is not None:
+            chosen_port, used_preferred = choose_port(preferred_port)
+        else:
+            chosen_port, used_preferred = None, False
+
+        sidecar = spawn_sidecar(chosen_port)
+        if not used_preferred:
+            close_inherited()
+        publish("spawned", pid=sidecar.pid)
+        assert sidecar.stdout is not None
+        line_buffer = b""
+        pairing_seen = False
+        retried = False
+        while True:
+            if used_preferred and not retried and inherited and (
+                pairing_seen or _sidecar_registered_pid(t3_home, sidecar.pid)
+            ):
+                close_inherited()
+            if gateway_child.poll() is not None:
                 return
-            line_buffer += chunk
-            while b"\n" in line_buffer:
-                line, line_buffer = line_buffer.split(b"\n", 1)
-                if line.lstrip().startswith(b"pairingUrl:"):
-                    publish("pairing", url=line.strip().removeprefix(b"pairingUrl:").strip().decode("ascii"))
-            if len(line_buffer) > 65536:
-                raise RuntimeError("work_stdout_limit")
-        rss = children.scan()
-        if len(children.seen) > 128:
-            raise RuntimeError("work_process_limit")
-        if rss > 4 * 1024 * 1024:
-            raise RuntimeError("work_memory_limit")
+            if sidecar.poll() is not None:
+                was_ready = pairing_seen or _sidecar_registered_pid(t3_home, sidecar.pid)
+                if used_preferred and not retried and not was_ready and sidecar.returncode != 0:
+                    try:
+                        children.leaders.remove(sidecar)
+                    except ValueError:
+                        pass
+                    try:
+                        sidecar.stdout.close()
+                    except OSError:
+                        pass
+                    retried = True
+                    fallback_port, _ = choose_port(None)
+                    sidecar = spawn_sidecar(fallback_port)
+                    close_inherited()
+                    assert sidecar.stdout is not None
+                    line_buffer = b""
+                    publish("spawned", pid=sidecar.pid, retry=True)
+                    continue
+                return
+            readable, _, _ = select.select([0, sidecar.stdout], [], [], 0.2)
+            if 0 in readable:
+                return
+            if sidecar.stdout in readable:
+                chunk = os.read(sidecar.stdout.fileno(), 4096)
+                if not chunk:
+                    if used_preferred and not retried and not pairing_seen:
+                        try:
+                            sidecar.wait(timeout=1.0)
+                        except subprocess.TimeoutExpired:
+                            return
+                        continue
+                    return
+                line_buffer += chunk
+                while b"\n" in line_buffer:
+                    line, line_buffer = line_buffer.split(b"\n", 1)
+                    if line.lstrip().startswith(b"pairingUrl:"):
+                        pairing_seen = True
+                        publish("pairing", url=line.strip().removeprefix(b"pairingUrl:").strip().decode("ascii"))
+                if len(line_buffer) > 65536:
+                    raise RuntimeError("work_stdout_limit")
+            rss = children.scan()
+            if len(children.seen) > 128:
+                raise RuntimeError("work_process_limit")
+            if rss > 4 * 1024 * 1024:
+                raise RuntimeError("work_memory_limit")
+    finally:
+        close_inherited()
 
 
 def work_provider_instances(saved, defaults, brokers):

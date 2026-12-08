@@ -8,6 +8,8 @@ import { PassThrough, Writable } from 'node:stream'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import type { OwnerViewPort } from '../session/pairing'
+import { workSessionPaths } from '../session/paths'
+import { readWorkPort, recordWorkPort } from '../session/port-store'
 import { WorkSurface, type WorkSurfaceParts } from '../surface/surface'
 
 import type { WorkDeliverableReply } from './deliverable-contract'
@@ -45,7 +47,7 @@ async function lab(
   root = await mkdtemp(join(tmpdir(), 'work-recovery-'))
   vi.useFakeTimers()
   vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true })))
-  const specs: Array<{ environment: Record<string, string>; gateway: Record<string, string> }> = []
+  const specs: Array<{ environment: Record<string, string>; gateway: Record<string, string>; preferredPort?: number }> = []
   spawn.mockImplementation(() => {
     const controls = new PassThrough()
     const child = Object.assign(new EventEmitter(), {
@@ -241,5 +243,59 @@ describe('Work sidecar recovery', () => {
     expect(await first.unexpectedExit).toBe(false)
     await vi.advanceTimersByTimeAsync(60_000)
     expect(spawn).toHaveBeenCalledTimes(1)
+  })
+
+  it('passes preferredPort from work/port.json to the supervisor and persists the verified port after startup', async () => {
+    const { specs } = await lab()
+    const portPath = workSessionPaths({ root }).port
+    recordWorkPort(portPath, 54300)
+
+    const incarnation = await start()
+    expect(specs[0].preferredPort).toBe(54300)
+    expect(incarnation.origin).toBe('http://127.0.0.1:1234')
+
+    const persisted = readWorkPort(portPath)
+    expect(persisted?.preferred).toBe(1234)
+    expect(persisted?.history.map(h => h.port)).toEqual([1234, 54300])
+  })
+
+  it('updates incarnation.pid and resends desktopTelemetryHello when supervisor emits a bind-race retry spawn', async () => {
+    const fsPromises = await import('node:fs/promises')
+    const desktopUpdate = vi.fn()
+    await lab(undefined, desktopUpdate)
+
+    // Override readFile so verifyListener only accepts retry pid 99 on fallback port 4567.
+    vi.mocked(fsPromises.readFile).mockResolvedValueOnce(
+      JSON.stringify({ pid: 99, origin: 'http://127.0.0.1:4567' }) as never
+    )
+
+    const reports: string[] = []
+    spawn.mockImplementationOnce(() => {
+      const reportPipe = new Writable({ write(chunk, _enc, done) { reports.push(String(chunk)); done() } })
+      const controls = new PassThrough()
+      const child = Object.assign(new EventEmitter(), {
+        stdout: new PassThrough(),
+        stdin: new Writable({ write(_chunk, _enc, done) { done() } }),
+        stdio: [null, null, null, null, reportPipe, controls],
+        connected: true,
+        send: vi.fn()
+      })
+      child.stdin.on('finish', () => child.emit('close', 0))
+      children.push(child)
+      setTimeout(() => {
+        child.stdout.write(JSON.stringify({ kind: 'spawned', pid: 42 }) + '\n')
+        child.stdout.write(JSON.stringify({ kind: 'spawned', pid: 99, retry: true }) + '\n')
+        controls.write(JSON.stringify({ version: 1, type: 'serverReady' }) + '\n')
+      }, 10)
+
+      return child
+    })
+
+    const incarnation = await start()
+    expect(incarnation.pid).toBe(99)
+    expect(incarnation.origin).toBe('http://127.0.0.1:4567')
+    // Initial hello + resendHello after retry spawn.
+    expect(reports.filter(line => line.includes('desktopTelemetryHello'))).toHaveLength(2)
+    expect(readWorkPort(workSessionPaths({ root }).port)?.preferred).toBe(4567)
   })
 })
