@@ -2,7 +2,9 @@ import semver from 'semver'
 
 import type { WorkIncarnation } from '../sidecar/process'
 
+import { removeDurably } from './files'
 import { type OwnerViewPort, pairOwnerView } from './pairing'
+import type { WorkPartitionWipeScope } from './partition'
 import { partitionFor, type WorkSessionAccount, workSessionPaths, type WorkSessionPaths } from './paths'
 import { WorkSessionError } from './redact'
 import { homeRunningFromRuntimeFile, ResetCoordinator, type ResetReport } from './reset'
@@ -21,7 +23,11 @@ export interface WorkSessionOptions {
     grants: PairingGrantLookup
   }
   /** Wipes a partition's cookies and storage even when no view exists. */
-  clearPartition(partition: string): Promise<void>
+  clearPartition(partition: string, scope: WorkPartitionWipeScope): Promise<void>
+  /** Offline copy-read of Chromium `Local Storage/leveldb` BEFORE any view is created or any `clearPartition` runs. */
+  prepareViewStateRecovery?(account: WorkSessionAccount, paths: WorkSessionPaths): Promise<void> | void
+  /** Drops cached recovery state on sign-out / account switch (`retire`). */
+  clearViewStateRecovery?(account: WorkSessionAccount, paths: WorkSessionPaths): void
   /** Whether the start resumes interrupted threads. Defaults to false. */
   continuation?(): boolean
   plannedUpdate?(account: WorkSessionAccount): WorkUpdateSelection | undefined
@@ -88,6 +94,9 @@ export class WorkSession {
   }
 
   private async startAccount(state: AccountState): Promise<WorkIncarnation> {
+    // Capture a fresh offline copy of `Local Storage/leveldb` BEFORE any view is created and BEFORE any
+    // `clearPartition` (including a shipped-pin runtime update wipe) can touch the partition.
+    await this.captureViewStateRecovery(state)
     await state.driver?.recover()
     await state.coordinator.reconcile()
 
@@ -144,7 +153,15 @@ export class WorkSession {
       return undefined
     }
 
-    const outcome = await this.runUpdate(state, shipped, { closeViews: false }, planned)
+    // Run preflight (disk space, pin verification, in-progress) BEFORE clearing credentials so a refused
+    // shipped-pin update leaves credentials and the home untouched — matching `update()`.
+    const refusal = await driver.preflight(shipped)
+
+    if (refusal) {
+      throw new WorkSessionError(`work_update_${refusal.reason}`)
+    }
+
+    const outcome = await this.runUpdate(state, shipped, { closeViews: false, captureRecovery: false }, planned)
 
     if (outcome.outcome === 'committed' && outcome.incarnation) {
       return outcome.incarnation
@@ -231,7 +248,7 @@ export class WorkSession {
       }
 
       this.closeViews(state)
-      await this.options.clearPartition(partitionFor(state.account.key))
+      await this.options.clearPartition(partitionFor(state.account.key), 'credentials')
       signal?.throwIfAborted()
       await this.restart('pairing-failed')
 
@@ -254,7 +271,10 @@ export class WorkSession {
     this.closeViews(state)
     await this.host.stop()
     await starting?.catch(() => undefined)
-    await this.options.clearPartition(partitionFor(account.key))
+    await this.options.clearPartition(partitionFor(account.key), 'all')
+    this.options.clearViewStateRecovery?.(account, state.paths)
+    removeDurably(state.paths.port)
+    removeDurably(state.paths.viewStateImport)
     const report = await state.coordinator.reset(reason)
     this.accounts.delete(account.root)
 
@@ -279,19 +299,31 @@ export class WorkSession {
       return refusal
     }
 
-    return this.runUpdate(state, target, { closeViews: true })
+    return this.runUpdate(state, target, { closeViews: true, captureRecovery: true })
   }
 
-  private async runUpdate(state: AccountState, target: PinRef, options: { closeViews: boolean }, planned?: WorkUpdateSelection): Promise<UpdateOutcome> {
+  private async runUpdate(
+    state: AccountState,
+    target: PinRef,
+    options: { closeViews: boolean; captureRecovery: boolean },
+    planned?: WorkUpdateSelection
+  ): Promise<UpdateOutcome> {
     const driver = state.driver as UpdateDriver
 
     this.updating.add(state.account.root)
 
     try {
+      if (options.captureRecovery) {
+        await this.captureViewStateRecovery(state)
+      }
+
       if (options.closeViews) {
         this.closeViews(state)
-        await this.options.clearPartition(partitionFor(state.account.key))
       }
+
+      // Always wipe credentials on both shipped-pin (`closeViews: false`) and live (`closeViews: true`) updates,
+      // strictly AFTER recovery capture so `localStorage` view state is preserved while IndexedDB/cookies/cache are cleared.
+      await this.options.clearPartition(partitionFor(state.account.key), 'credentials')
 
       const outcome = await driver.update(target, planned)
 
@@ -381,6 +413,14 @@ export class WorkSession {
     this.accounts.set(account.root, state)
 
     return state
+  }
+
+  private async captureViewStateRecovery(state: AccountState): Promise<void> {
+    try {
+      await this.options.prepareViewStateRecovery?.(state.account, state.paths)
+    } catch {
+      // Offline recovery is best-effort; never block session startup.
+    }
   }
 
   private closeViews(state: AccountState): void {

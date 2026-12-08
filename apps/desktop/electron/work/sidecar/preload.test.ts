@@ -26,6 +26,7 @@ import {
   WORK_PET_WRITE_CHANNEL
 } from './pet-contract'
 import { WORK_OPEN_HOST_SETTINGS_CHANNEL, WORK_SETTINGS_CLOSED_CHANNEL } from './settings-contract'
+import { WORK_VIEW_STATE_CONFIRM_CHANNEL, WORK_VIEW_STATE_GET_CHANNEL } from './view-state-contract'
 
 function bridge(): Record<string, unknown> {
   return electron.exposeInMainWorld.mock.calls.find(
@@ -92,5 +93,19 @@ describe('Work owner preload', () => {
     void shell.version
     void shell.material
     expect(electron.invoke).not.toHaveBeenCalled()
+  })
+
+  it('W1a Step 4: exposes view-state recovery get/confirm hooks on window.atumWork', async () => {
+    const work = bridge()
+    expect(typeof work.getViewStateImport).toBe('function')
+    expect(typeof work.confirmViewStateImport).toBe('function')
+
+    electron.invoke.mockClear()
+    await (work.getViewStateImport as () => Promise<unknown>)()
+    await (work.confirmViewStateImport as (origins: unknown) => Promise<unknown>)(['http://127.0.0.1:54300'])
+    expect(electron.invoke.mock.calls).toEqual([
+      [WORK_VIEW_STATE_GET_CHANNEL],
+      [WORK_VIEW_STATE_CONFIRM_CHANNEL, ['http://127.0.0.1:54300']]
+    ])
   })
 })

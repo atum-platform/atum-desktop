@@ -1264,6 +1264,13 @@ describe('Matrix boundary', () => {
     ]) {
       expect(() => parseMatrixConfig({ ...base, domain: invalid })).toThrow()
     }
+
+    const combined = parseMatrixConfig({ ...base, domain, combinedClientId: 'combined-client' })
+    expect(combined.combinedClientId).toBe('combined-client')
+    expect(matrixConfigurationKey(combined)).toBe(matrixConfigurationKey(configured))
+    expect(() => parseMatrixConfig({ ...base, combinedClientId: 'combined-client' })).toThrow()
+    expect(() => parseMatrixConfig({ ...base, domain, combinedClientId: 'matrix' })).toThrow()
+    expect(() => parseMatrixConfig({ ...base, domain, combinedClientId: 'domain' })).toThrow()
   })
 })
 

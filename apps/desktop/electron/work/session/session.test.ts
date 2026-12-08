@@ -1,8 +1,11 @@
-import { readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import { writeFileDurably } from './files'
+import type { WorkPartitionWipeScope } from './partition'
 import { partitionFor, type WorkSessionAccount } from './paths'
+import { recordWorkPort } from './port-store'
 import { WorkSession } from './session'
 import type { FakeT3Home} from './test-support';
 import { FakeHost, FakeView, removeAccount, tempAccount, type ViewMode } from './test-support'
@@ -32,6 +35,7 @@ function lab(names = ['A']) {
 
   let active = names[0]
   const cleared: string[] = []
+  const clearedScopes: Array<{ partition: string; scope: WorkPartitionWipeScope }> = []
   const byRoot = (root: string) => [...accounts.values()].find(entry => entry.account.root === root)!
 
   const session = new WorkSession({
@@ -42,14 +46,17 @@ function lab(names = ['A']) {
 
       return { cli: home.cli(), grants: home.grants() }
     },
-    clearPartition: async partition => void cleared.push(partition),
+    clearPartition: async (partition, scope) => {
+      cleared.push(partition)
+      clearedScopes.push({ partition, scope })
+    },
     homeRunning: paths => byRoot(paths.work.replace(/\/work$/u, '')).home.running,
     pairing: { timeoutMs: 120, pollMs: 15 }
   })
 
 
   return {
-    session, events, cleared, accounts,
+    session, events, cleared, clearedScopes, accounts,
     switchTo: (name: string) => void (active = name),
     entry: (name: string) => accounts.get(name)!
   }
@@ -467,4 +474,162 @@ it('awaits background startup before an explicit update preflights and replaces 
   await warm
   expect(await update).toMatchObject({ outcome: 'committed' })
   expect(next.starts).toBe(1)
+})
+
+describe('W1a view-state recovery ordering and scoped wipes', () => {
+  it('runs prepareViewStateRecovery before any view creation and before a pending runtime update wipe on first launch', async () => {
+    const { entry, events } = lab()
+    const { account, home, host } = entry('A')
+    const v2 = new FakeHost(home, events, '0.1.36')
+    const order: string[] = []
+
+    const session = new WorkSession({
+      account: () => account,
+      host,
+      authTools: () => ({ cli: home.cli(), grants: home.grants() }),
+      prepareViewStateRecovery: () => { order.push('prepare-recovery') },
+      clearPartition: async (_partition, scope) => { order.push(`clear:${scope}`) },
+      homeRunning: () => home.running,
+      update: {
+        currentPin: () => ({ version: '0.1.35', resources: '/p1' }),
+        hostFor: pin => (pin.version === '0.1.36' ? v2 : host),
+        freeBytes: () => 1e12,
+        verifyPin: async () => undefined
+      }
+    })
+
+    // First launch triggers start -> prepareViewStateRecovery runs before host.start.
+    await session.start()
+    expect(order).toEqual(['prepare-recovery'])
+
+    // Explicit runtime update refreshes recovery capture and clears partition with 'credentials' scope.
+    const outcome = await session.update({ version: '0.1.36', resources: '/p2' })
+    expect(outcome.outcome).toBe('committed')
+    expect(order).toEqual(['prepare-recovery', 'prepare-recovery', 'clear:credentials'])
+  })
+
+  it('shipped-pin update (closeViews: false) runs recovery capture first and then wipes credentials before starting the new pin', async () => {
+    const { entry, events } = lab()
+    const { account, home, host } = entry('A')
+    const v2 = new FakeHost(home, events, '0.1.36')
+    let shipped = { version: '0.1.35', resources: '/p1' }
+    const order: string[] = []
+
+    v2.onStart = () => { order.push('v2-start') }
+
+    const session = new WorkSession({
+      account: () => account,
+      host,
+      authTools: () => ({ cli: home.cli(), grants: home.grants() }),
+      prepareViewStateRecovery: () => { order.push('prepare-recovery') },
+      clearPartition: async (_partition, scope) => { order.push(`clear:${scope}`) },
+      homeRunning: () => home.running,
+      update: {
+        currentPin: () => shipped,
+        hostFor: pin => (pin.version === '0.1.36' ? v2 : host),
+        freeBytes: () => 1e12,
+        verifyPin: async () => undefined
+      }
+    })
+
+    // First launch adopts 0.1.35 baseline.
+    await session.start()
+    await host.stop()
+    order.length = 0
+
+    // App restarts with newly shipped 0.1.36 pin -> applyShippedPin runs with closeViews: false.
+    shipped = { version: '0.1.36', resources: '/p2' }
+    const incarnation = await session.start()
+    expect(incarnation.home).toBe(home.paths.home)
+    expect(order).toEqual(['prepare-recovery', 'clear:credentials', 'v2-start'])
+  })
+
+  it('refused shipped-pin update (low disk) does NOT call clearPartition', async () => {
+    const { entry, events } = lab()
+    const { account, home, host } = entry('A')
+    const v2 = new FakeHost(home, events, '0.1.36')
+    let shipped = { version: '0.1.35', resources: '/p1' }
+    let freeBytes = 1e12
+    const cleared: string[] = []
+
+    const session = new WorkSession({
+      account: () => account,
+      host,
+      authTools: () => ({ cli: home.cli(), grants: home.grants() }),
+      clearPartition: async (partition, scope) => { cleared.push(`${partition}:${scope}`) },
+      homeRunning: () => home.running,
+      update: {
+        currentPin: () => shipped,
+        hostFor: pin => (pin.version === '0.1.36' ? v2 : host),
+        freeBytes: () => freeBytes,
+        verifyPin: async () => undefined
+      }
+    })
+
+    // First launch adopts 0.1.35 baseline.
+    await session.start()
+    await host.stop()
+    expect(cleared).toEqual([])
+
+    // Low disk refuses the shipped-pin update BEFORE any credential wipe runs.
+    shipped = { version: '0.1.36', resources: '/p2' }
+    freeBytes = 0
+    await expect(session.start()).rejects.toMatchObject({ code: 'work_update_insufficient_space' })
+    expect(cleared).toEqual([])
+    expect(v2.starts).toBe(0)
+  })
+
+  it('refreshes prepareViewStateRecovery on same-process restart instead of latching stale initial capture', async () => {
+    const { entry } = lab()
+    const { account, home, host } = entry('A')
+    let captures = 0
+
+    const session = new WorkSession({
+      account: () => account,
+      host,
+      authTools: () => ({ cli: home.cli(), grants: home.grants() }),
+      prepareViewStateRecovery: () => { captures += 1 },
+      clearPartition: async () => undefined,
+      homeRunning: () => home.running
+    })
+
+    await session.start()
+    expect(captures).toBe(1)
+
+    await session.restart('pairing-failed')
+    expect(captures).toBe(2)
+  })
+
+  it('runs prepareViewStateRecovery before clearPartition even when update() is called before start(), and clears markers on retire()', async () => {
+    const { entry, events } = lab()
+    const { account, home, host } = entry('A')
+    const v2 = new FakeHost(home, events, '0.1.36')
+    const order: string[] = []
+    recordWorkPort(home.paths.port, 54300)
+    writeFileDurably(home.paths.viewStateImport, JSON.stringify({ version: 1, targetOrigin: 'http://127.0.0.1:54300', importedOrigins: [], updatedAt: '2026-12-08T00:00:00.000Z' }))
+
+    const session = new WorkSession({
+      account: () => account,
+      host,
+      authTools: () => ({ cli: home.cli(), grants: home.grants() }),
+      prepareViewStateRecovery: () => { order.push('prepare-recovery') },
+      clearViewStateRecovery: () => { order.push('clear-recovery') },
+      clearPartition: async (_partition, scope) => { order.push(`clear:${scope}`) },
+      homeRunning: () => home.running,
+      update: {
+        currentPin: () => ({ version: '0.1.35', resources: '/p1' }),
+        hostFor: pin => (pin.version === '0.1.36' ? v2 : host),
+        freeBytes: () => 1e12,
+        verifyPin: async () => undefined
+      }
+    })
+
+    await session.update({ version: '0.1.36', resources: '/p2' })
+    expect(order).toEqual(['prepare-recovery', 'clear:credentials'])
+
+    await session.retire(account, 'sign-out')
+    expect(order).toEqual(['prepare-recovery', 'clear:credentials', 'clear:all', 'clear-recovery'])
+    expect(existsSync(home.paths.port)).toBe(false)
+    expect(existsSync(home.paths.viewStateImport)).toBe(false)
+  })
 })

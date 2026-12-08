@@ -134,6 +134,7 @@ describe('the production default carried by the app', () => {
   it('ships the production endpoints: installed Macs keep their profile, and the Store is on', () => {
     const config = parseMatrixConfig(shippedDefault())
     expect(matrixConfigurationKey(config)).toBe(PRODUCTION_CONFIGURATION_KEY)
+    expect(config.combinedClientId).toBe('01M9ASSG4DC6M2K0MTMGDT8JPC')
     expect(config.appWorkspace).toBe(true)
     expect(config.companyWorkspace).toBe(true)
     expect(config.companyDriveFiles).toBeUndefined()
@@ -152,6 +153,7 @@ describe('the production default carried by the app', () => {
       issuer: null,
       server: null,
       nativeClientId: null,
+      combinedClientId: null,
       callbackPort: null,
       domain: ['nativeClientId', 'resource', 'callbackPort'],
       appWorkspace: null,
@@ -175,6 +177,25 @@ describe('the production default carried by the app', () => {
         expect(Object.keys(nested as object).every(name => fields[key]!.includes(name))).toBe(true)
       }
     }
+  })
+
+  it('inherits bundled combinedClientId for an earlier operator file on the exact same account partition only', () => {
+    const legacyOperator = {
+      ...publicConfig,
+      domain: { nativeClientId: 'domain-client', resource: 'https://api.example.test/api/matrix/v1' }
+    }
+    const bundledWithCombined = { ...legacyOperator, combinedClientId: 'combined-client' }
+    writeFileSync(matrixLaunchConfigPath(appData), JSON.stringify(legacyOperator))
+    writeFileSync(bundled, JSON.stringify(bundledWithCombined))
+
+    const loaded = readMatrixLaunchConfig(appData, undefined, bundled)
+    expect(loaded.combinedClientId).toBe('combined-client')
+    expect(matrixConfigurationKey(loaded)).toBe(matrixConfigurationKey(parseMatrixConfig(legacyOperator)))
+
+    // Different authority partition never borrows bundled combinedClientId.
+    const otherBundled = { ...bundledWithCombined, server: 'https://other.example.test' }
+    writeFileSync(bundled, JSON.stringify(otherBundled))
+    expect(readMatrixLaunchConfig(appData, undefined, bundled).combinedClientId).toBeUndefined()
   })
 })
 

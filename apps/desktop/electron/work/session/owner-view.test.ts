@@ -77,16 +77,24 @@ describe('Electron owner view adapter', () => {
     expect(contents.stop).toHaveBeenCalledOnce()
   })
 
-  it('wipes cookies, storage, cache and auth cache; never touches a destroyed view; reports closure once', async () => {
+  it('scopes clearPartition: credentials preserves localStorage while wiping cookies/indexdb/sw/cachestorage/cache/authCache; all wipes everything', async () => {
     const { view, contents, session, destroy } = make()
     const closed = vi.fn()
     view.onClosed(closed)
 
-    await view.clearPartition()
+    await view.clearPartition('credentials')
+    expect(session.clearStorageData).toHaveBeenLastCalledWith({
+      storages: ['cookies', 'indexdb', 'serviceworkers', 'cachestorage']
+    })
+    expect(session.clearCache).toHaveBeenCalledTimes(1)
+    expect(session.clearAuthCache).toHaveBeenCalledTimes(1)
+
+    await view.clearPartition('all')
+    expect(session.clearStorageData).toHaveBeenLastCalledWith()
+    expect(session.clearCache).toHaveBeenCalledTimes(2)
+    expect(session.clearAuthCache).toHaveBeenCalledTimes(2)
+
     view.clearHistory()
-    expect(session.clearStorageData).toHaveBeenCalled()
-    expect(session.clearCache).toHaveBeenCalled()
-    expect(session.clearAuthCache).toHaveBeenCalled()
     expect(contents.navigationHistory.clear).toHaveBeenCalledTimes(1)
 
     view.close()

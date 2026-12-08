@@ -239,3 +239,394 @@ print("ok")
 
   expect(result.trim()).toBe('ok')
 })
+
+describe.skipIf(!python || process.platform !== 'darwin')('supervisor stable loopback port and fallback', () => {
+  it('reuses a free preferredPort and falls back to port 0 with zero connections when a dummy server holds preferredPort', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'ws-port-'))
+    dirs.push(dir)
+    const script = join(dir, 'drive.py')
+
+    writeFileSync(script, `
+import importlib.util, socket, sys, threading
+spec = importlib.util.spec_from_file_location("supervisor", sys.argv[1])
+sup = importlib.util.module_from_spec(spec); spec.loader.exec_module(sup)
+
+# Allocate a free port, release it, then prove choose_port reuses that exact port.
+with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+    probe.bind(("127.0.0.1", 0))
+    free_port = probe.getsockname()[1]
+
+chosen, used = sup.choose_port(free_port)
+assert chosen == free_port and used is True, f"expected reuse of {free_port}, got {(chosen, used)}"
+
+# Now occupy a port with a dummy server that counts any connection attempt.
+connections = []
+dummy = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+dummy.bind(("127.0.0.1", 0))
+dummy.listen(5)
+dummy.settimeout(0.05)
+occupied = dummy.getsockname()[1]
+stop_flag = False
+def accept_loop():
+    while not stop_flag:
+        try:
+            conn, addr = dummy.accept()
+            connections.append(addr)
+            conn.close()
+        except socket.timeout:
+            pass
+        except OSError:
+            break
+
+t = threading.Thread(target=accept_loop, daemon=True)
+t.start()
+try:
+    fallback, used_pref = sup.choose_port(occupied)
+    assert fallback != occupied and 1 <= fallback <= 65535
+    assert used_pref is False
+    # Also verify invalid preferred ports fall back safely.
+    bad, bad_used = sup.choose_port(70000)
+    assert 1 <= bad <= 65535 and bad_used is False
+finally:
+    stop_flag = True
+    dummy.close()
+    t.join(timeout=2)
+
+assert len(connections) == 0, f"dummy server recorded unexpected connections: {connections}"
+print("PORT_FALLBACK_OK")
+`)
+
+    const result = spawnSync(python!, ['-I', script, supervisor], { encoding: 'utf8', timeout: 30_000 })
+    expect(result.stderr).toBe('')
+    expect(result.status).toBe(0)
+    expect(result.stdout.trim()).toBe('PORT_FALLBACK_OK')
+  })
+
+  it('retries once on port 0 when the preferred port is lost to a bind race between probe and child start', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'ws-race-'))
+    dirs.push(dir)
+    const server = join(dir, 'race-server')
+    const logFile = join(dir, 'attempts.log')
+    const script = join(dir, 'drive.py')
+
+    // Fake Work server: exits non-zero when handed the preferred port (simulating EADDRINUSE bind race),
+    // and succeeds with a pairingUrl when retried on a different ephemeral port.
+    writeFileSync(server, `#!${python!}
+import os, sys, time
+port = None
+if "--port" in sys.argv:
+    port = int(sys.argv[sys.argv.index("--port") + 1])
+with open(os.environ["ATTEMPTS_LOG"], "a") as f:
+    f.write(f"{port}\\n")
+if str(port) == os.environ["FAIL_PORT"]:
+    sys.exit(1)
+print(f"pairingUrl: http://127.0.0.1:{port}/pair#token=retry_ok", flush=True)
+time.sleep(30)
+`, { mode: 0o700 })
+
+    writeFileSync(script, `
+import importlib.util, json, os, socket, sys, threading, time
+spec = importlib.util.spec_from_file_location("supervisor", sys.argv[1])
+sup = importlib.util.module_from_spec(spec); spec.loader.exec_module(sup)
+
+with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+    probe.bind(("127.0.0.1", 0))
+    preferred = probe.getsockname()[1]
+
+events = []
+r, w = os.pipe()
+os.dup2(r, 0)
+os.close(r)
+
+orig_publish = sup.publish
+def capture(kind, **values):
+    events.append((kind, values))
+    if kind == "pairing":
+        os.close(w)
+sup.publish = capture
+
+class Children(sup.Children):
+    def start(self, argv, *args):
+        if argv[-2:] == ["gateway", "run"]:
+            argv = [sys.executable, "-c", "import time; time.sleep(120)"]
+        return super().start(argv, *args)
+
+children = Children()
+env = {**os.environ, "FAIL_PORT": str(preferred), "ATTEMPTS_LOG": sys.argv[3]}
+try:
+    sup.run(dict(
+        settingsPath=os.path.join(os.getcwd(), "fixture-settings.json"),
+        gateway=dict(os.environ),
+        environment=env,
+        executable=sys.argv[2],
+        cwd=os.getcwd(),
+        preferredPort=preferred,
+    ), children, {})
+finally:
+    children.stop()
+
+attempts = [int(x) for x in open(sys.argv[3]).read().splitlines() if x.strip()]
+assert len(attempts) == 2, f"expected 2 attempts, got {attempts}"
+assert attempts[0] == preferred
+assert attempts[1] != preferred and 1 <= attempts[1] <= 65535
+spawned = [v for k, v in events if k == "spawned"]
+pairings = [v for k, v in events if k == "pairing"]
+assert len(spawned) == 2 and spawned[1].get("retry") is True and spawned[1]["pid"] != spawned[0]["pid"]
+assert len(pairings) == 1 and f"http://127.0.0.1:{attempts[1]}/pair#token=retry_ok" == pairings[0]["url"]
+print("BIND_RACE_RETRY_OK")
+`)
+
+    const result = spawnSync(python!, ['-I', script, supervisor, server, logFile], { encoding: 'utf8', timeout: 30_000 })
+    expect(result.stderr).toBe('')
+    expect(result.status).toBe(0)
+    expect(result.stdout.trim()).toBe('BIND_RACE_RETRY_OK')
+  })
+
+  it('caps bind-race fallback to strictly one retry and exits if attempt 2 also fails', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'ws-race-cap-'))
+    dirs.push(dir)
+    const server = join(dir, 'always-fail-server')
+    const logFile = join(dir, 'attempts.log')
+    const script = join(dir, 'drive.py')
+
+    writeFileSync(server, `#!${python!}
+import os, sys
+with open(os.environ["ATTEMPTS_LOG"], "a") as f:
+    f.write("attempt\\n")
+sys.exit(1)
+`, { mode: 0o700 })
+
+    writeFileSync(script, `
+import importlib.util, os, socket, sys
+spec = importlib.util.spec_from_file_location("supervisor", sys.argv[1])
+sup = importlib.util.module_from_spec(spec); spec.loader.exec_module(sup)
+
+with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+    probe.bind(("127.0.0.1", 0))
+    preferred = probe.getsockname()[1]
+
+r, w = os.pipe()
+os.dup2(r, 0)
+os.close(r)
+
+class Children(sup.Children):
+    def start(self, argv, *args):
+        if argv[-2:] == ["gateway", "run"]:
+            argv = [sys.executable, "-c", "import time; time.sleep(120)"]
+        return super().start(argv, *args)
+
+children = Children()
+env = {**os.environ, "ATTEMPTS_LOG": sys.argv[3]}
+try:
+    sup.run(dict(
+        settingsPath=os.path.join(os.getcwd(), "fixture-settings.json"),
+        gateway=dict(os.environ),
+        environment=env,
+        executable=sys.argv[2],
+        cwd=os.getcwd(),
+        preferredPort=preferred,
+    ), children, {})
+finally:
+    children.stop()
+    os.close(w)
+
+attempts = [x for x in open(sys.argv[3]).read().splitlines() if x.strip()]
+assert len(attempts) == 2, f"expected strictly 2 attempts (1 initial + 1 retry), got {len(attempts)}"
+print("RETRY_CAP_OK")
+`)
+
+    const result = spawnSync(python!, ['-I', script, supervisor, server, logFile], { encoding: 'utf8', timeout: 30_000 })
+    expect(result.stderr).toBe('')
+    expect(result.status).toBe(0)
+    expect(result.stdout).toContain('RETRY_CAP_OK')
+    const jsonEvents = result.stdout
+      .split('\n')
+      .filter(line => line.startsWith('{'))
+      .map(line => JSON.parse(line) as { kind: string; retry?: boolean })
+    expect(jsonEvents).toHaveLength(2)
+    expect(jsonEvents[0]?.kind).toBe('spawned')
+    expect(jsonEvents[1]).toMatchObject({ kind: 'spawned', retry: true })
+  })
+
+  it('retires helper subprocesses spawned by a failed bind-race attempt before spawning the port-0 fallback', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'ws-race-helper-'))
+    dirs.push(dir)
+    const server = join(dir, 'race-with-helper')
+    const helperPidFile = join(dir, 'helper.pid')
+    const helperStatusFile = join(dir, 'helper.status')
+    const script = join(dir, 'drive.py')
+
+    // Attempt 1 (on FAIL_PORT) spawns a long-lived helper subprocess in its process group,
+    // records the helper's PID, then exits non-zero (simulating EADDRINUSE after spawning a helper).
+    // Attempt 2 (port-0 fallback) checks immediately on startup whether that helper PID is already dead.
+    writeFileSync(server, `#!${python!}
+import os, subprocess, sys, time
+port = int(sys.argv[sys.argv.index("--port") + 1])
+if str(port) == os.environ["FAIL_PORT"]:
+    helper = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"])
+    with open(os.environ["HELPER_PID_FILE"], "w") as f:
+        f.write(str(helper.pid))
+    sys.exit(1)
+helper_pid = int(open(os.environ["HELPER_PID_FILE"]).read().strip())
+try:
+    os.kill(helper_pid, 0)
+    status = "ALIVE"
+except ProcessLookupError:
+    status = "DEAD"
+with open(os.environ["HELPER_STATUS_FILE"], "w") as f:
+    f.write(status)
+print(f"pairingUrl: http://127.0.0.1:{port}/pair#token=helper_clean", flush=True)
+time.sleep(30)
+`, { mode: 0o700 })
+
+    writeFileSync(script, `
+import importlib.util, os, socket, sys
+spec = importlib.util.spec_from_file_location("supervisor", sys.argv[1])
+sup = importlib.util.module_from_spec(spec); spec.loader.exec_module(sup)
+
+with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+    probe.bind(("127.0.0.1", 0))
+    preferred = probe.getsockname()[1]
+
+r, w = os.pipe()
+os.dup2(r, 0)
+os.close(r)
+
+def capture(kind, **values):
+    if kind == "pairing":
+        os.close(w)
+sup.publish = capture
+
+class Children(sup.Children):
+    def start(self, argv, *args):
+        if argv[-2:] == ["gateway", "run"]:
+            argv = [sys.executable, "-c", "import time; time.sleep(120)"]
+        return super().start(argv, *args)
+
+children = Children()
+env = {
+    **os.environ,
+    "FAIL_PORT": str(preferred),
+    "HELPER_PID_FILE": sys.argv[3],
+    "HELPER_STATUS_FILE": sys.argv[4],
+}
+try:
+    sup.run(dict(
+        settingsPath=os.path.join(os.getcwd(), "fixture-settings.json"),
+        gateway=dict(os.environ),
+        environment=env,
+        executable=sys.argv[2],
+        cwd=os.getcwd(),
+        preferredPort=preferred,
+    ), children, {})
+finally:
+    children.stop()
+
+status = open(sys.argv[4]).read().strip()
+assert status == "DEAD", f"failed attempt helper survived into fallback: {status}"
+print("HELPER_RETIRED_BEFORE_FALLBACK")
+`)
+
+    const result = spawnSync(python!, ['-I', script, supervisor, server, helperPidFile, helperStatusFile], {
+      encoding: 'utf8',
+      timeout: 30_000
+    })
+    expect(result.stderr).toBe('')
+    expect(result.status).toBe(0)
+    expect(result.stdout.trim()).toBe('HELPER_RETIRED_BEFORE_FALLBACK')
+  })
+
+  it('waits until a detached helper (start_new_session=True) spawned by a failed bind-race attempt is completely gone before attempt 2 spawns', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'ws-race-detached-'))
+    dirs.push(dir)
+    const server = join(dir, 'race-with-detached-helper')
+    const helperPidFile = join(dir, 'detached.pid')
+    const helperStatusFile = join(dir, 'detached.status')
+    const script = join(dir, 'drive.py')
+
+    // Attempt 1 (on FAIL_PORT) spawns a DETACHED helper in its own session (start_new_session=True,
+    // outside attempt 1's process group), records its PID, and exits non-zero.
+    // Attempt 2 checks immediately on startup that the detached helper is completely gone (ProcessLookupError).
+    writeFileSync(server, `#!${python!}
+import os, subprocess, sys, time
+port = int(sys.argv[sys.argv.index("--port") + 1])
+if str(port) == os.environ["FAIL_PORT"]:
+    helper = subprocess.Popen(
+        [sys.executable, "-c", "import time; time.sleep(120)"],
+        start_new_session=True,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    with open(os.environ["HELPER_PID_FILE"], "w") as f:
+        f.write(str(helper.pid))
+    sys.exit(1)
+helper_pid = int(open(os.environ["HELPER_PID_FILE"]).read().strip())
+try:
+    os.kill(helper_pid, 0)
+    status = "ALIVE"
+except ProcessLookupError:
+    status = "DEAD"
+with open(os.environ["HELPER_STATUS_FILE"], "w") as f:
+    f.write(status)
+print(f"pairingUrl: http://127.0.0.1:{port}/pair#token=detached_clean", flush=True)
+time.sleep(30)
+`, { mode: 0o700 })
+
+    writeFileSync(script, `
+import importlib.util, os, socket, sys
+spec = importlib.util.spec_from_file_location("supervisor", sys.argv[1])
+sup = importlib.util.module_from_spec(spec); spec.loader.exec_module(sup)
+
+with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+    probe.bind(("127.0.0.1", 0))
+    preferred = probe.getsockname()[1]
+
+r, w = os.pipe()
+os.dup2(r, 0)
+os.close(r)
+
+def capture(kind, **values):
+    if kind == "pairing":
+        os.close(w)
+sup.publish = capture
+
+class Children(sup.Children):
+    def start(self, argv, *args):
+        if argv[-2:] == ["gateway", "run"]:
+            argv = [sys.executable, "-c", "import time; time.sleep(120)"]
+        return super().start(argv, *args)
+
+children = Children()
+env = {
+    **os.environ,
+    "FAIL_PORT": str(preferred),
+    "HELPER_PID_FILE": sys.argv[3],
+    "HELPER_STATUS_FILE": sys.argv[4],
+}
+try:
+    sup.run(dict(
+        settingsPath=os.path.join(os.getcwd(), "fixture-settings.json"),
+        gateway=dict(os.environ),
+        environment=env,
+        executable=sys.argv[2],
+        cwd=os.getcwd(),
+        preferredPort=preferred,
+    ), children, {})
+finally:
+    children.stop()
+
+status = open(sys.argv[4]).read().strip()
+assert status == "DEAD", f"detached helper survived into fallback: {status}"
+print("DETACHED_HELPER_RETIRED_BEFORE_FALLBACK")
+`)
+
+    const result = spawnSync(python!, ['-I', script, supervisor, server, helperPidFile, helperStatusFile], {
+      encoding: 'utf8',
+      timeout: 30_000
+    })
+    expect(result.stderr).toBe('')
+    expect(result.status).toBe(0)
+    expect(result.stdout.trim()).toBe('DETACHED_HELPER_RETIRED_BEFORE_FALLBACK')
+  })
+})

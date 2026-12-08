@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs'
 import path from 'node:path'
 
 import { MATRIX_IDENTITY_NAME } from './app-identity'
-import { type MatrixConfig, parseMatrixConfig } from './config'
+import { type MatrixConfig, matrixConfigurationKey, parseMatrixConfig } from './config'
 
 /** The production public configuration a packaged app carries in its Resources
  * (scripts/matrix-after-pack.mjs copies apps/desktop/matrix-public-config.json there).
@@ -61,7 +61,23 @@ export function readMatrixLaunchConfig(appData: string, explicitFile?: string, b
   const file = matrixLaunchConfigPath(appData, explicitFile)
 
   try {
-    return readConfigFile(file)
+    const loaded = readConfigFile(file)
+
+    // Installed Macs with an earlier operator `public-config.json` on the exact same account
+    // partition inherit the bundled `combinedClientId` without switching authorities or keys.
+    if (explicitFile === undefined && !loaded.combinedClientId && bundledFile !== undefined && path.isAbsolute(bundledFile)) {
+      try {
+        const bundled = readConfigFile(bundledFile)
+
+        if (bundled.combinedClientId && matrixConfigurationKey(bundled) === matrixConfigurationKey(loaded)) {
+          return { ...loaded, combinedClientId: bundled.combinedClientId }
+        }
+      } catch {
+        // An absent or unreadable bundled file never blocks a valid operator config.
+      }
+    }
+
+    return loaded
   } catch (error) {
     if (
       explicitFile !== undefined ||

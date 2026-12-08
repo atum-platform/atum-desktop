@@ -47,11 +47,18 @@ import {
 import { type WorkIncarnation, workRuntimeEnvironment, WorkSidecar, type WorkStartOptions } from './process'
 import { WORK_ANTIGRAVITY_SIGN_IN_COPY_CHANNEL, WORK_PROVIDER_SIGN_IN_CHANNEL, workProviderSignInUrl } from './provider-sign-in'
 import { WORK_OPEN_HOST_SETTINGS_CHANNEL, WORK_SETTINGS_CLOSED_CHANNEL } from './settings-contract'
+import {
+  parseConfirmedViewStateOrigins,
+  WORK_VIEW_STATE_CONFIRM_CHANNEL,
+  WORK_VIEW_STATE_GET_CHANNEL,
+  type WorkViewStateImportPayload
+} from './view-state-contract'
 
 export const WORK_ACCESS_CHANNEL = 'atum:work:read-model-access'
 export const WORK_ASSERTION_CHANNEL = 'atum:work:connect-assertion'
 export const WORK_OPEN_PROTONS_CHANNEL = 'atum:work:open-protons'
 export { WORK_OPEN_HOST_SETTINGS_CHANNEL, WORK_SETTINGS_CLOSED_CHANNEL }
+export { WORK_VIEW_STATE_CONFIRM_CHANNEL, WORK_VIEW_STATE_GET_CHANNEL }
 export {
   WORK_PET_GET_CHANNEL,
   WORK_PET_OPEN_OVERLAY_CHANNEL,
@@ -99,6 +106,8 @@ interface WorkHostOptions {
   deliverableMessage(account: Account, message: unknown, current: () => boolean, signal: AbortSignal): Promise<WorkDeliverableReply | undefined>
   deliverableStatus(account: Account, identity: unknown): Promise<WorkDeliverableStatus | null>
   openDeliverable(account: Account, identity: unknown, current: () => boolean): Promise<boolean>
+  getViewStateImport?(account: Account, origin: string): Promise<WorkViewStateImportPayload> | WorkViewStateImportPayload
+  confirmViewStateImport?(account: Account, origin: string, origins: string[]): Promise<boolean> | boolean
 }
 
 interface WorkBinding {
@@ -871,6 +880,43 @@ export class WorkHost {
       if (!view || !account) {return false}
 
       return this.options.openDeliverable(account, value, () => this.ownerCaller(event) === view)
+    })
+    ipcMain.handle(WORK_VIEW_STATE_GET_CHANNEL, async (event): Promise<WorkViewStateImportPayload> => {
+      const view = this.ownerCaller(event)
+      const account = this.options.account()
+
+      if (!view || !account || !this.binding || !sameAccount(this.binding.account, account) || !this.options.getViewStateImport) {
+        return { version: 1, candidates: [] }
+      }
+
+      try {
+        const payload = await this.options.getViewStateImport(account, view.incarnation.origin)
+
+        if (this.ownerCaller(event) !== view || !sameAccount(account, this.options.account())) {
+          return { version: 1, candidates: [] }
+        }
+
+        return payload
+      } catch {
+        return { version: 1, candidates: [] }
+      }
+    })
+    ipcMain.handle(WORK_VIEW_STATE_CONFIRM_CHANNEL, async (event, value: unknown): Promise<boolean> => {
+      const view = this.ownerCaller(event)
+      const account = this.options.account()
+      const origins = parseConfirmedViewStateOrigins(value)
+
+      if (!view || !account || !this.binding || !sameAccount(this.binding.account, account) || !origins || !this.options.confirmViewStateImport) {
+        return false
+      }
+
+      try {
+        const confirmed = await this.options.confirmViewStateImport(account, view.incarnation.origin, origins)
+
+        return confirmed && this.ownerCaller(event) === view && sameAccount(account, this.options.account())
+      } catch {
+        return false
+      }
     })
   }
 
