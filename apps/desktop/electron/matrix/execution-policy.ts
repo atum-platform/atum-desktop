@@ -19,6 +19,7 @@ import {
 } from '../../shared/execution-policy'
 
 import { readDomainJson } from './domain'
+import { InFlightReadCoalescer } from './in-flight-read-coalescer'
 
 const UUID = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/u
 const MAX_RESPONSE_BYTES = 128 * 1024
@@ -243,6 +244,7 @@ export class MatrixExecutionPolicyController {
   private readonly aborts = new Map<string, AbortController>()
   private retained = new Set<string>()
   private offCapability?: { owner: MatrixExecutionPolicyScope; value: boolean; until: number }
+  private readonly offCapabilityCoalescer = new InFlightReadCoalescer()
 
   constructor(private readonly options: MatrixExecutionPolicyControllerOptions) {}
 
@@ -272,6 +274,13 @@ export class MatrixExecutionPolicyController {
     this.pending.clear()
     this.aborts.clear()
     this.retained.clear()
+    this.invalidateCapabilities()
+  }
+
+  /** Drops cached and in-flight off-switch capability probes so the next read queries fresh state. */
+  invalidateCapabilities(): void {
+    this.offCapability = undefined
+    this.offCapabilityCoalescer.invalidate('capabilities')
   }
 
   async retain(agentPrincipals: readonly string[]): Promise<void> {
@@ -346,7 +355,7 @@ export class MatrixExecutionPolicyController {
     const live = () =>
       !abort.signal.aborted && sameScope(this.options.scope(), owner) && this.retained.has(agentPrincipal)
 
-    const pending = this.readFresh(agentPrincipal, AbortSignal.any([abort.signal, AbortSignal.timeout(15_000)]))
+    const pending = this.readFresh(agentPrincipal, owner, AbortSignal.any([abort.signal, AbortSignal.timeout(15_000)]))
       .then(value => {
         if (!live()) {
           return undefined
@@ -419,6 +428,7 @@ export class MatrixExecutionPolicyController {
     this.aborts.get(agentPrincipal)?.abort()
     this.aborts.delete(agentPrincipal)
     this.pending.delete(agentPrincipal)
+    this.invalidateCapabilities()
 
     let response: MatrixExecutionPolicyResponse
 
@@ -428,6 +438,8 @@ export class MatrixExecutionPolicyController {
       this.logSave('request', 'error', 'unavailable')
       this.markStale(agentPrincipal)
       throw error
+    } finally {
+      this.invalidateCapabilities()
     }
 
     if (!sameScope(this.options.scope(), owner) || !this.retained.has(agentPrincipal)) {
@@ -508,6 +520,7 @@ export class MatrixExecutionPolicyController {
     this.aborts.get(agentPrincipal)?.abort()
     this.aborts.delete(agentPrincipal)
     this.pending.delete(agentPrincipal)
+    this.invalidateCapabilities()
 
     let response: MatrixExecutionPolicyResponse
 
@@ -516,6 +529,8 @@ export class MatrixExecutionPolicyController {
     } catch (error) {
       this.markStale(agentPrincipal)
       throw error
+    } finally {
+      this.invalidateCapabilities()
     }
 
     if (!sameScope(this.options.scope(), owner) || !this.retained.has(agentPrincipal)) {
@@ -553,6 +568,7 @@ export class MatrixExecutionPolicyController {
     this.aborts.get(agentPrincipal)?.abort()
     this.aborts.delete(agentPrincipal)
     this.pending.delete(agentPrincipal)
+    this.invalidateCapabilities()
 
     if (this.entries.delete(agentPrincipal)) {
       this.options.changed()
@@ -569,21 +585,39 @@ export class MatrixExecutionPolicyController {
       return known.value
     }
 
-    let value = false
-
     try {
-      const response = await this.options.request(agentPrincipal, 'capabilities', signal)
-      const allow = (response.value as { allow?: unknown } | null)?.allow
-      value = response.status >= 200 && response.status < 300 && typeof allow === 'string' && /(?:^|[\s,])DELETE(?:[\s,]|$)/iu.test(allow)
-      this.offCapability = { owner, value, until: this.now() + 10 * 60_000 }
-    } catch {
-      // Not asked of the platform: not remembered either.
-    }
+      return await this.offCapabilityCoalescer.run(
+        'capabilities',
+        { sessionKey: owner.accountKey, generation: owner.generation },
+        signal,
+        async (sharedSignal, isCurrent) => {
+          const response = await this.options.request(agentPrincipal, 'capabilities', sharedSignal)
+          const allow = (response.value as { allow?: unknown } | null)?.allow
 
-    return value
+          const value =
+            response.status >= 200 &&
+            response.status < 300 &&
+            typeof allow === 'string' &&
+            /(?:^|[\s,])DELETE(?:[\s,]|$)/iu.test(allow)
+
+          if (isCurrent() && sameScope(this.owner, owner) && sameScope(this.options.scope(), owner)) {
+            this.offCapability = { owner, value, until: this.now() + 10 * 60_000 }
+          }
+
+          return value
+        }
+      )
+    } catch {
+      // Not asked of the platform (or caller/scope cancelled): not remembered either.
+      return false
+    }
   }
 
-  private async readFresh(agentPrincipal: string, signal: AbortSignal): Promise<MatrixExecutionPolicyView> {
+  private async readFresh(
+    agentPrincipal: string,
+    owner: MatrixExecutionPolicyScope,
+    signal: AbortSignal
+  ): Promise<MatrixExecutionPolicyView> {
     const policyResponse = await this.options.request(agentPrincipal, 'policy', signal)
     const policy = policyResponse.status === 200 ? acceptedPolicy(policyResponse.value, agentPrincipal) : null
 
@@ -592,11 +626,9 @@ export class MatrixExecutionPolicyController {
     }
 
     // These reads need the accepted policy but have no dependency on each other.
-    const owner = this.owner
-
     const [status, off, deviceNames] = await Promise.all([
       this.readStatus(policy, signal),
-      policy.source === 'saved' && owner ? this.offSupported(agentPrincipal, owner, signal) : false,
+      policy.source === 'saved' && sameScope(this.owner, owner) ? this.offSupported(agentPrincipal, owner, signal) : false,
       policy.order.some(id => id !== 'cloud') ? this.readDeviceNames() : undefined
     ])
 
