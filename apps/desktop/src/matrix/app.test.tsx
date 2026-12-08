@@ -3307,7 +3307,7 @@ describe('isolated Matrix composition', () => {
     expect((screen.getByRole('button', { name: 'Send' }) as HTMLButtonElement).disabled).toBe(false)
     fireEvent.click(screen.getByRole('button', { name: 'Send' }))
 
-    await waitFor(() => expect(bridge.sendAssistant).toHaveBeenCalledWith('!assistant:test', 'Answer in the cloud', 'en'))
+    await waitFor(() => expect(bridge.sendAssistant).toHaveBeenCalledWith('!assistant:test', 'Answer in the cloud', 'en', TXN))
     expect(bridge.sendTurn).not.toHaveBeenCalled()
     expect(await screen.findByText('Answer in the cloud')).toBeTruthy()
     expect(window.document.querySelector('[data-matrix-launch-notice]')).toBeNull()
@@ -6242,7 +6242,7 @@ describe('isolated Matrix composition', () => {
     const retry = await screen.findByRole('menuitem', { name: 'Retry' })
     expect(retry.getAttribute('aria-disabled')).not.toBe('true')
     fireEvent.click(retry)
-    await waitFor(() => expect(bridge.sendAssistant).toHaveBeenCalledWith('!assistant:test', 'Existing request', 'en'))
+    await waitFor(() => expect(bridge.sendAssistant).toHaveBeenCalledWith('!assistant:test', 'Existing request', 'en', TXN))
     expect(bridge.invokeHermes).not.toHaveBeenCalled()
   })
 
@@ -14451,9 +14451,11 @@ describe("Home's chat (launch night, second wave)", () => {
     fireEvent.change(box, { target: { value: body } })
     fireEvent.click(screen.getByRole('button', { name: 'Send' }))
 
-    const retry = await screen.findByRole<HTMLButtonElement>('button', { name: 'Try now' })
+    await screen.findByRole('button', { name: 'Try now' })
+    await waitFor(() => expect(screen.getAllByText(body)).toHaveLength(1))
     expect(box.value).toBe('')
-    expect(screen.getAllByText(body)).toHaveLength(1)
+    // Re-query after the outgoing echo clears so we never click a button detached when the list shrank.
+    const retry = screen.getByRole<HTMLButtonElement>('button', { name: 'Try now' })
     await waitFor(() => expect(retry.disabled).toBe(false))
     fireEvent.click(retry)
     await waitFor(() => expect(screen.queryByRole('button', { name: 'Try now' })).toBeNull())
@@ -16561,6 +16563,72 @@ describe("Home's chat (launch night, second wave)", () => {
 
       emit(groupChat([decision], { threads: thread([reply, mine]) }))
       await waitFor(() => expect(ids('Agreed')).toEqual(['~reply']))
+    })
+
+    it('hands off a cloud-assistant send to the SDK pending row via transactionId with zero double-message blip (REQ-CHAT-DOUBLE-ECHO-BLIP-01)', async () => {
+      let resolveSend!: (value: { eventId: string; result: { state: 'published' } }) => void
+      const cloudRoom: MatrixRoom = {
+        ...assistantFields,
+        id: '!cloud-assistant:test',
+        name: 'Luna',
+        membership: 'join',
+        encrypted: false,
+        plainAgent: true,
+        direct: true,
+        assistant: true,
+        agentPrincipal: 'cloud-t'
+      }
+      const cloudSnapshot = (messages: MatrixSnapshot['messages']): MatrixSnapshot => ({
+        state: 'ready',
+        identity: { userId: '@owner:test', deviceId: 'DEVICE' },
+        assistant: { userId: '@atum:test', deviceId: 'ATUM' },
+        rooms: [cloudRoom],
+        roomId: cloudRoom.id,
+        members: [],
+        messages,
+        error: null,
+        agents: [
+          {
+            principal: 'cloud-t',
+            userId: '@atum:test',
+            ready: false,
+            isDefault: true,
+            atumModel: true,
+            hermes: 'unavailable',
+            answering: 'cloud',
+            macRole: 'standby'
+          }
+        ]
+      })
+
+      const { emit, bridge } = fixture(async () => cloudSnapshot([]))
+      bridge.sendAssistant = vi.fn(
+        () => new Promise<{ eventId: string; result: { state: 'published' } }>(resolve => (resolveSend = resolve))
+      )
+
+      await waitFor(() => expect(window.document.querySelector('[data-slot="matrix-startup"]')).toBeNull(), LAUNCH_OPENS)
+      typeAndSend('Hello Luna')
+
+      await waitFor(() => expect(bridge.sendAssistant).toHaveBeenCalledOnce())
+      await waitFor(() => expect(rows('Hello Luna')).toHaveLength(1))
+      expect(rows('Hello Luna')[0]!.dataset.matrixMessageId).toMatch(/^echo-/)
+
+      const [, , , sentTxnId] = vi.mocked(bridge.sendAssistant).mock.calls[0]! as [string, string, string?, string?]
+      // SDK creates its detached local echo ~40ms after send while HTTP PUT is still in flight (~500ms).
+      // Without a shared transactionId, the SDK mints its own txnId and both bubbles render at once.
+      const sdkTxnId = sentTxnId ?? 'm-sdk-generated-1'
+      const pendingId = `~!cloud-assistant:test:${sdkTxnId}`
+      emit(cloudSnapshot([message(pendingId, { body: 'Hello Luna', timestamp: Date.now(), pending: true, transactionId: sdkTxnId })]))
+
+      await waitFor(() => expect(ids('Hello Luna')).toEqual([pendingId]))
+      expect(sentTxnId).toMatch(/^atum-m-[A-Za-z0-9-]{8,57}$/)
+      expect(rows('Hello Luna')).toHaveLength(1)
+
+      // Once Synapse replies and the confirmed event arrives, it still stays a single bubble.
+      await act(async () => resolveSend({ eventId: '$cloud-sent-1', result: { state: 'published' } }))
+      emit(cloudSnapshot([message('$cloud-sent-1', { body: 'Hello Luna', timestamp: Date.now(), sent: true, transactionId: sdkTxnId })]))
+      await waitFor(() => expect(ids('Hello Luna')).toEqual(['$cloud-sent-1']))
+      expect(rows('Hello Luna')).toHaveLength(1)
     })
 
     it("says who is typing in a chat with people and tells them while you type, never in your assistant's chat", async () => {

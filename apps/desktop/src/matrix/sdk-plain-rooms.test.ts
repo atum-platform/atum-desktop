@@ -1716,6 +1716,128 @@ describe('ordinary send transactionId identity (L2a)', () => {
       )
     })
   })
+
+  it('deduplicates an in-flight detached thread reply once its remote echo lands in the thread timeline', async () => {
+    const roomId = '!txnid-thread-dedup:test'
+    const txnId = 'atum-m-abcdef12-3456-4789-8abc-def012345678'
+    const f = await sdkFor(owner, undefined, undefined, true)
+    const options = vi.mocked(f.client.startClient).mock.calls[0]?.[0]
+    const room = holdRoom(f.client, roomId, {
+      pendingEventOrdering: options?.pendingEventOrdering
+    })
+    f.client.reEmitter.reEmit(room, [RoomEvent.LocalEchoUpdated])
+    const root = new MatrixEvent({
+      type: EventType.RoomMessage,
+      room_id: roomId,
+      event_id: '$thread-root',
+      sender: owner,
+      origin_server_ts: 1,
+      content: { msgtype: 'm.text', body: 'Root' }
+    })
+    const existingReply = new MatrixEvent({
+      type: EventType.RoomMessage,
+      room_id: roomId,
+      event_id: '$thread-first',
+      sender: '@friend:test',
+      origin_server_ts: 2,
+      content: {
+        msgtype: 'm.text',
+        body: 'First reply',
+        'm.relates_to': { rel_type: 'm.thread', event_id: '$thread-root', is_falling_back: true, 'm.in_reply_to': { event_id: '$thread-root' } }
+      }
+    })
+    await room.addLiveEvents([root, existingReply], { addToState: false })
+    await f.sdk.command({ kind: 'select', roomId })
+
+    let resolvePut!: (value: { event_id: string }) => void
+    vi.spyOn(f.client.http, 'authedRequest').mockImplementation(async (_method, path) => {
+      if (!path.includes('/send/')) {
+        return {}
+      }
+
+      return new Promise(resolve => {
+        resolvePut = resolve
+      })
+    })
+
+    const sending = f.sdk.command({
+      kind: 'send',
+      roomId,
+      body: 'No double thread reply',
+      threadRootId: '$thread-root',
+      transactionId: txnId
+    })
+
+    await vi.waitFor(() => {
+      const replies = f.latest().threads?.find(thread => thread.root.id === '$thread-root')?.replies ?? []
+      expect(replies.filter(reply => reply.body === 'No double thread reply')).toHaveLength(1)
+    })
+
+    // Remote echo lands in the thread timeline while the detached local echo is still in room.getPendingEvents()
+    // (simulating a transient window where txnToEvent did not clear the pending entry before the snapshot runs).
+    const thread = room.getThread('$thread-root')!
+    const remoteEcho = new MatrixEvent({
+      type: EventType.RoomMessage,
+      room_id: roomId,
+      event_id: '$thread-delivered',
+      sender: owner,
+      origin_server_ts: Date.now(),
+      content: {
+        msgtype: 'm.text',
+        body: 'No double thread reply',
+        'm.relates_to': { rel_type: 'm.thread', event_id: '$thread-root', is_falling_back: true, 'm.in_reply_to': { event_id: '$thread-first' } }
+      },
+      unsigned: { transaction_id: txnId }
+    })
+    await thread.addEvent(remoteEcho, false, true)
+    room.emit(RoomEvent.Timeline, remoteEcho, room, false, false, { liveEvent: true, timeline: thread.timelineSet.getLiveTimeline() })
+
+    await vi.waitFor(() => {
+      const replies = f.latest().threads?.find(thread => thread.root.id === '$thread-root')?.replies ?? []
+      expect(replies.filter(reply => reply.body === 'No double thread reply')).toEqual([
+        expect.objectContaining({ id: '$thread-delivered', transactionId: txnId })
+      ])
+    })
+
+    resolvePut({ event_id: '$thread-delivered' })
+    await expect(sending).resolves.toBe('$thread-delivered')
+  })
+
+  it('preserves body and transactionId when sending a plain text message starting with $', async () => {
+    const roomId = '!txnid-dollar-body:test'
+    const txnId = 'atum-m-11111111-2222-4333-8444-55555555aaaa'
+    const f = await sdkFor(owner, undefined, undefined, true)
+    const options = vi.mocked(f.client.startClient).mock.calls[0]?.[0]
+    const room = holdRoom(f.client, roomId, {
+      pendingEventOrdering: options?.pendingEventOrdering
+    })
+    f.client.reEmitter.reEmit(room, [RoomEvent.LocalEchoUpdated])
+    await f.sdk.command({ kind: 'select', roomId })
+
+    const writes: Array<{ path: string; body?: unknown }> = []
+    vi.spyOn(f.client.http, 'authedRequest').mockImplementation(async (_method, path, _query, content) => {
+      if (!path.includes('/send/')) {
+        return {}
+      }
+
+      writes.push({ path, body: content })
+
+      return { event_id: '$dollar-sent' }
+    })
+
+    await expect(
+      f.sdk.command({ kind: 'send', roomId, body: '$100', transactionId: txnId })
+    ).resolves.toBe('$dollar-sent')
+
+    expect(writes).toHaveLength(1)
+    expect(writes[0]!.path).toContain(`/send/m.room.message/${encodeURIComponent(txnId)}`)
+    expect(writes[0]!.body).toMatchObject({ msgtype: 'm.text', body: '$100' })
+    await vi.waitFor(() => {
+      expect(f.latest().messages).toContainEqual(
+        expect.objectContaining({ id: '$dollar-sent', body: '$100', transactionId: txnId })
+      )
+    })
+  })
 })
 
 describe('joining', () => {

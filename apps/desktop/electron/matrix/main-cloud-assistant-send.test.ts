@@ -125,8 +125,8 @@ function fixture(options: {
   context.refuseCloudAgent = mainCode('refuseCloudAgent', context)
   const invoke = mainCode('ui', context, true)
 
-  const send = () => invoke({ sender: ui.webContents, senderFrame: ui.webContents.mainFrame }, {
-    kind: 'sendAssistant', roomId: '!luna:test', body: 'Hello Luna', locale: 'en'
+  const send = (extra: Record<string, unknown> = {}) => invoke({ sender: ui.webContents, senderFrame: ui.webContents.mainFrame }, {
+    kind: 'sendAssistant', roomId: '!luna:test', body: 'Hello Luna', locale: 'en', ...extra
   })
 
   return { context, human, send }
@@ -182,6 +182,20 @@ describe('cloud assistant owner send IPC', () => {
     const f = fixture({ cloud: false, hostReady: true, reasons: ['standDown'] })
     await expect(f.send()).rejects.toThrow('matrix_agent_unavailable')
     expect(f.human.queue.command).not.toHaveBeenCalled()
+  })
+
+  it('forwards a validated composer transactionId to the SDK send command and rejects invalid shapes', async () => {
+    const f = fixture()
+    const transactionId = 'atum-m-12345678-90ab-4cde-8f01-23456789abcd'
+    await expect(f.send({ transactionId })).resolves.toEqual({ eventId: '$sent', result: { state: 'published' } })
+    expect(f.human.queue.command).toHaveBeenCalledExactlyOnceWith(
+      { kind: 'send', roomId: '!luna:test', body: 'Hello Luna', transactionId },
+      20_000
+    )
+
+    const bad = fixture()
+    await expect(bad.send({ transactionId: 'atum-q-0123456789' })).rejects.toThrow('matrix_command_invalid')
+    expect(bad.human.queue.command).not.toHaveBeenCalled()
   })
 })
 

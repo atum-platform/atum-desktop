@@ -22504,6 +22504,8 @@ async function start() {
         model?: unknown
         response?: unknown
         body?: unknown
+        /** `sendAssistant`: composer Matrix transaction ID (`atum-m-...`), validated by `parseMatrixCommand`. */
+        transactionId?: unknown
         /** Declaration-driven official-bot intake values; account validates the closed shape. */
         values?: unknown
         intakeTarget?: unknown
@@ -26016,7 +26018,12 @@ async function start() {
       }
 
       if (request?.kind === 'sendAssistant') {
-        const input = parseMatrixCommand({ kind: 'send', roomId: request.roomId, body: request.body })
+        const input = parseMatrixCommand({
+          kind: 'send',
+          roomId: request.roomId,
+          body: request.body,
+          ...(request.transactionId !== undefined ? { transactionId: request.transactionId } : {})
+        })
 
         if (input.kind !== 'send') {
           throw new Error('matrix_command_invalid')

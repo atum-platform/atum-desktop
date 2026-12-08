@@ -1910,11 +1910,14 @@ export async function startMatrixSdk(
     const visibleHistory = history ? historyEvents.slice(Math.max(0, historyEnd - history.limit), historyEnd) : []
 
     const ownUserId = client.getSafeUserId()
+    const liveEvents = room
+      ? [...historyEvents, ...(room.getThreads?.().flatMap(thread => thread.events) ?? [])]
+      : historyEvents
     const liveTxnIds = new Set(
-      historyEvents
+      liveEvents
         .filter(
           event =>
-            event.status === null &&
+            event.status == null &&
             event.getSender() === ownUserId &&
             Boolean(event.getId()?.startsWith('$'))
         )
@@ -1925,7 +1928,7 @@ export async function startMatrixSdk(
     const pending = room && detachedPendingEvents
       ? matrixPendingEvents(room)?.filter(event => {
           const id = event.getId() ?? ''
-          const txnId = event.getTxnId()
+          const txnId = event.getTxnId() ?? txnIdFromLocalEventId(room.roomId, id)
 
           return !room.findEventById(id) && !(txnId && liveTxnIds.has(txnId))
         }) ?? []
@@ -3155,7 +3158,15 @@ export async function startMatrixSdk(
       event.getId()?.startsWith('$')
     ) {
       const txnId = event.getUnsigned()?.transaction_id
-      const pendingByTxn = typeof txnId === 'string' && txnId.length > 0 ? room.getEventForTxnId(txnId) : undefined
+      const pendingByTxn =
+        typeof txnId === 'string' && txnId.length > 0
+          ? room.getEventForTxnId(txnId) ??
+            matrixPendingEvents(room)?.find(
+              entry =>
+                entry !== event &&
+                (entry.getTxnId() === txnId || txnIdFromLocalEventId(room.roomId, entry.getId() ?? '') === txnId)
+            )
+          : undefined
       const pendingById = room.getPendingEvent(event.getId()!)
 
       if (pendingByTxn && pendingByTxn !== event) {
@@ -7741,7 +7752,7 @@ export async function startMatrixSdk(
               )
             : command.replyTo
               ? sendMatrixReply(client, room, command.body, command.replyTo, mentions, roomMention, ...transaction)
-              : mentions.length || roomMention
+              : mentions.length || roomMention || command.body.startsWith('$')
                 ? sendMatrixText(client, room, command.body, mentions, roomMention, ...transaction)
                 : client.sendTextMessage(command.roomId, command.body, ...transaction).then(result => result.event_id)
         }
