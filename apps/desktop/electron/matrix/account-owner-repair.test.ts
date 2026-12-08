@@ -405,4 +405,45 @@ describe('explicit repair replaces only the human session', () => {
     expect(f.read().deviceId).toBe(owner.deviceId)
     expect(f.clearHome).not.toHaveBeenCalled()
   })
+
+  it('repairs with mac_combined when combinedClientId is configured, keeping all agents/homes/recovery and revoking replaced legacy grants', async () => {
+    const f = fixture()
+    const combinedId = '01M9ASSG4DC6M2K0MTMGDT8JPC'
+    const account = new MatrixAccount(
+      { ...config, combinedClientId: combinedId },
+      f.store,
+      f.open,
+      f.clearHome,
+      f.clearApp
+    )
+    browser(f)
+    await expect(account.repairOwnerDevice(owner)).resolves.toEqual({ domain: true, replaced: owner })
+    expect(authorizeNative).toHaveBeenCalledWith(
+      expect.objectContaining({
+        config: { clientId: combinedId },
+        port: 0,
+        callbackPath: '/',
+        scope: expect.stringContaining('urn:atum:account')
+      })
+    )
+    const after = f.read()
+    expect(after).toMatchObject({
+      combinedGrant: true,
+      clientId: combinedId,
+      accessToken: 'synthetic-human-new',
+      enrollment: f.before.enrollment,
+      localHermes: f.before.localHermes,
+      agentEnrollments: f.before.agentEnrollments,
+      agentHermes: f.before.agentHermes,
+      apps: f.before.apps,
+      ownerRecoveryKey: f.before.ownerRecoveryKey,
+      ownerRecoveryCustody: f.before.ownerRecoveryCustody,
+      recoveryIdentity: f.before.recoveryIdentity
+    })
+    expect(after.domain).toBeUndefined()
+    await vi.waitFor(() => {
+      expect(oidc.tokenRevocation).toHaveBeenCalledWith({ clientId: 'matrix' }, 'synthetic-human-old-refresh', expect.anything())
+      expect(oidc.tokenRevocation).toHaveBeenCalledWith({ clientId: 'domain' }, 'synthetic-domain-refresh', expect.anything())
+    })
+  })
 })

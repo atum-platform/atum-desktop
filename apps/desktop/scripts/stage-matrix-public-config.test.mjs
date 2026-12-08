@@ -54,6 +54,9 @@ describe('the public configuration a Matrix bundle carries', () => {
     ['a missing issuer', { ...valid, issuer: undefined }],
     ['the model gateway without the domain API', { ...valid, domain: undefined }],
     ['the same client for chat and the domain API', { ...valid, domain: { ...valid.domain, nativeClientId: 'native-client' } }],
+    ['a combined client without the domain API', { ...valid, domain: undefined, managedModel: undefined, combinedClientId: 'combined-client' }],
+    ['a combined client colliding with the chat client', { ...valid, combinedClientId: 'native-client' }],
+    ['a combined client colliding with the domain client', { ...valid, combinedClientId: 'domain-client' }],
     ['a gate that is not a boolean', { ...valid, appWorkspace: 'true' }],
     ['a Google full power switch that is not a boolean', { ...valid, googleFullPower: 'false' }]
   ])('refuses %s, before anything is written', (_name, value) => {
@@ -76,6 +79,7 @@ describe('the public configuration a Matrix bundle carries', () => {
   it('accepts the committed production configuration', () => {
     const text = readFileSync(MATRIX_PUBLIC_CONFIG_SOURCE, 'utf8')
     const value = parseMatrixPublicConfigForBundle(text)
+    expect(value.combinedClientId).toBe('01M9ASSG4DC6M2K0MTMGDT8JPC')
     expect(value.appWorkspace).toBe(true)
     expect(value.companyWorkspace).toBe(true)
     expect('companyDriveFiles' in value).toBe(false)

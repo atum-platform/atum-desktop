@@ -339,6 +339,13 @@ interface AccountRecord extends NativeGrant, MatrixIdentity {
   version: 1
   configurationKey: string
   storageKey: string
+  /** OAuth client that issued the top-level grant; absent on legacy records (`config.nativeClientId`). */
+  clientId?: string
+  /** True when the top-level grant is a single combined grant (`mac_combined`, `urn:atum:account`)
+   * authorizing BOTH Matrix and Atum domain/Drive/device-services APIs. */
+  combinedGrant?: boolean
+  /** Stable session ID for a combined grant (mirrors legacy `domain.sessionId` for caller fencing). */
+  sessionId?: string
   /** Supported language from the first MAS browser sign-in, for the owner-language report. */
   signupLanguage?: DesktopLocale
   /** Validated explicit recovery, encrypted by native safeStorage with this account. */
@@ -351,6 +358,7 @@ interface AccountRecord extends NativeGrant, MatrixIdentity {
    * same person signing in again resumes it (signIn). Everything else on the record stays. */
   sessionEnded?: MatrixSessionEnd
   localHermes?: { home: string; executorId: string; cleanupPending?: boolean }
+  /** Legacy-only separate `mac_domain` grant retained for users upgrading from <=0.20.68. */
   domain?: DomainGrant
   enrollment?: EnrollmentRecord
   apps?: Record<string, EnrollmentRecord>
@@ -492,11 +500,8 @@ const TOKEN_FRESH_MS = 30_000
 /** After the platform refused even a freshly rotated Atum account token: no rotation on its
  * refusals for this long (readDomain). Seven agents' renewals must not rotate it in a loop. */
 const DOMAIN_REFUSED_MS = 5 * 60_000
-/** A returning person's Atum account sign-in proves itself with one rotation before the browser
- * opens; one that takes longer is asked for again in the same trip instead. */
-const DOMAIN_PROOF_MS = 5_000
-/** A sign-in, or connecting the Atum account, waits this long for grants nobody holds to be
- * revoked before it opens the browser; the rest go on behind it (each can take ten seconds). */
+/** A sign-in waits this long for grants nobody holds to be revoked before it opens the browser;
+ * the rest go on behind it (each can take ten seconds). */
 const REVOCATION_DRAIN_WAIT_MS = 2_000
 
 /** The local key between one Hermes executor and the loopback model proxy: derived from
@@ -504,13 +509,6 @@ const REVOCATION_DRAIN_WAIT_MS = 2_000
 export function matrixManagedModelKey(storageKey: string): string {
   return createHmac('sha256', Buffer.from(storageKey, 'base64')).update('atum-managed-model-v1').digest('hex')
 }
-
-/** How long the chained domain step may take after the Matrix callback (normally seconds). */
-const DOMAIN_SAME_TRIP_MS = 60_000
-/** At the sign-in's callback, how long the chained Atum account step may take to be ready. */
-const DOMAIN_CONTINUE_WAIT_MS = 2_000
-/** Quick retries while preparing the domain authorization. */
-const DOMAIN_PREPARE_RETRY_MS = [250, 1_000] as const
 
 /**
  * The sign-in server refusing the grant itself: the only answer that ends a session. At MAS 1.24
@@ -524,41 +522,14 @@ function sessionEndCause(error: unknown): MatrixSessionEndCause | undefined {
     : undefined
 }
 
-/** The promise's value within `ms`, else undefined; a value that arrives later goes to `late`. */
-async function within<T>(promise: Promise<T>, ms: number, late: (value: T) => void = () => {}): Promise<T | undefined> {
+/** Resolves with `promise` if it settles within `ms`, else undefined. */
+async function within<T>(promise: Promise<T>, ms: number): Promise<T | undefined> {
   let timer: ReturnType<typeof setTimeout> | undefined
-  let settled = false
 
   try {
     return await Promise.race([
-      promise.then(value => {
-        if (settled) {
-          late(value)
-
-          return undefined
-        }
-
-        return value
-      }),
+      promise,
       new Promise<undefined>(resolve => (timer = setTimeout(() => resolve(undefined), ms)))
-    ])
-  } finally {
-    settled = true
-    clearTimeout(timer)
-  }
-}
-
-/** Whether the promise fulfils within `ms`; a rejection or the deadline is false. */
-async function succeedsWithin(promise: Promise<unknown>, ms: number): Promise<boolean> {
-  let timer: ReturnType<typeof setTimeout> | undefined
-
-  try {
-    return await Promise.race([
-      promise.then(
-        () => true,
-        () => false
-      ),
-      new Promise<boolean>(resolve => (timer = setTimeout(() => resolve(false), ms)))
     ])
   } finally {
     clearTimeout(timer)
@@ -681,12 +652,52 @@ export class MatrixAccount {
       !record.deviceId ||
       !record.accessToken ||
       !record.refreshToken ||
-      Buffer.from(record.storageKey ?? '', 'base64').length !== 32
+      Buffer.from(record.storageKey ?? '', 'base64').length !== 32 ||
+      (record.combinedGrant === true && (!record.clientId || !record.sessionId))
     ) {
       throw new Error('matrix_vault_invalid')
     }
 
     return record
+  }
+
+  private isCombinedRecord(record: AccountRecord): boolean {
+    return record.combinedGrant === true
+  }
+
+  private recordClientId(record: AccountRecord): string {
+    return record.clientId ?? this.config.nativeClientId
+  }
+
+  /** Active domain grant for either a combined session (its single top-level grant) or a
+   * legacy `<=0.20.68` dual-grant session (`record.domain`). Never mutates the record. */
+  private domainGrant(record: AccountRecord): DomainGrant | undefined {
+    if (this.isCombinedRecord(record)) {
+      if (this.sessionOver(record)) {
+        return undefined
+      }
+
+      return {
+        accessToken: record.accessToken,
+        refreshToken: record.refreshToken,
+        issuer: record.issuer,
+        subject: record.subject,
+        ...(record.expiresAt !== undefined ? { expiresAt: record.expiresAt } : {}),
+        sessionId: record.sessionId ?? record.storageKey
+      }
+    }
+
+    return record.domain
+  }
+
+  private requireDomainGrant(record: AccountRecord = this.domainOwner()): DomainGrant {
+    const grant = this.domainGrant(record)
+
+    if (!grant) {
+      throw new Error('matrix_domain_connection_required')
+    }
+
+    return grant
   }
 
   /**
@@ -1337,183 +1348,144 @@ export class MatrixAccount {
     if (!repairOwner) {
       await within(this.drainRevocations().catch(() => {}), REVOCATION_DRAIN_WAIT_MS)
     }
-    const config = await this.oidc()
+
+    const useCombined = Boolean(
+      this.config.domain &&
+        (!repairOwner || this.config.combinedClientId || ended?.combinedGrant === true)
+    )
+    const clientId = useCombined
+      ? (this.config.combinedClientId ?? (ended?.combinedGrant ? ended.clientId : undefined) ?? this.config.nativeClientId)
+      : this.config.nativeClientId
+    const config = await this.oidc(clientId)
 
     if (cancelled()) {
       throw new Error('matrix_login_cancelled')
     }
 
     const deviceId = `ATUM_${randomBytes(12).toString('hex')}`
+    const scope = useCombined
+      ? `openid urn:matrix:client:api:* urn:matrix:client:device:${deviceId} urn:atum:account`
+      : `openid urn:matrix:org.matrix.msc2967.client:api:* urn:matrix:org.matrix.msc2967.client:device:${deviceId}`
 
-    // A returning person skips the Atum account step only when their sign-in proves itself now: a
-    // rotation the sign-in server accepts and the vault keeps. A missing, refused, held or slow
-    // one is asked for again in the same trip, as at a first sign-in. Asking is all this decides:
-    // the record drops the old sign-in only once the server refused it (domainRevoked, in
-    // memory: after a restart only asking tells); otherwise it is replaced, and revoked, only by
-    // the new one landing (domainAuthorization's commit). An unreachable server is not a refusal.
-    // Repair keeps the domain grant exactly as it is; proving/rotating that independent
-    // authorization is deliberately left to its normal lifecycle.
-    const keepsDomain = repairOwner
-      ? this.holdsDomain()
-      : Boolean(ended?.domain) &&
-        !this.domainRevoked &&
-        Boolean(
-          await within(
-            this.refreshDomain().then(
-              () => true,
-              () => false
-            ),
-            DOMAIN_PROOF_MS
-          )
-        )
-
-    if (cancelled()) {
-      throw new Error('matrix_login_cancelled')
-    }
-
-    // Prepared while the person is in the browser, not before it opens. Registration, email
-    // verification and upstream MFA all happen before the tab gets back, so the chained step
-    // keeps the Matrix sign-in's own fifteen minutes.
-    // Over an ended session the step may replace an Atum account sign-in the server refuses while
-    // the person is in the browser (a slow proof): it is the person's own sign-in, as Connect is.
-    const domainReady =
-      !repairOwner && this.config.domain && !keepsDomain
-        ? this.prepareDomain(generation, 15 * 60_000, Boolean(ended))
-        : undefined
-
-    let domain: Awaited<ReturnType<MatrixAccount['prepareDomain']>>
     let mismatch = false
     const replacedGrants: NativeGrant[] = []
-    let login: Awaited<ReturnType<typeof authorizeNative<AccountRecord>>>
+    const login = await authorizeNative<AccountRecord>({
+      config,
+      issuer: this.config.issuer,
+      port: useCombined ? 0 : this.config.callbackPort,
+      callbackPath: useCombined ? '/' : '/callback',
+      scope,
+      // Only a fresh sign-in picks the way in. A repair, or signing in again over an ended
+      // session, re-proves whoever owns this Mac, whichever way they first came in: MAS's own
+      // chooser (or its live browser session), never a provider picked for them.
+      ...(repairOwner || ended ? {} : { entry: method }),
+      prepare: async (grant, browserLanguage) => {
+        const signupLanguage = chosenLanguage ?? browserLanguage
+        const response = await fetch(`${this.config.server}/_matrix/client/v3/account/whoami`, {
+          headers: { Authorization: `Bearer ${grant.accessToken}` },
+          redirect: 'error',
+          signal: AbortSignal.timeout(10000)
+        })
 
-    try {
-      login = await authorizeNative<AccountRecord>({
-        config,
-        issuer: this.config.issuer,
-        port: this.config.callbackPort,
-        scope: `openid urn:matrix:org.matrix.msc2967.client:api:* urn:matrix:org.matrix.msc2967.client:device:${deviceId}`,
-        // Only a fresh sign-in picks the way in. A repair, or signing in again over an ended
-        // session, re-proves whoever owns this Mac, whichever way they first came in: MAS's own
-        // chooser (or its live browser session), never a provider picked for them.
-        ...(repairOwner || ended ? {} : { entry: method }),
-        prepare: async (grant, browserLanguage) => {
-          const signupLanguage = chosenLanguage ?? browserLanguage
-          const response = await fetch(`${this.config.server}/_matrix/client/v3/account/whoami`, {
-            headers: { Authorization: `Bearer ${grant.accessToken}` },
-            redirect: 'error',
-            signal: AbortSignal.timeout(10000)
+        if (!response.ok) {
+          throw new Error('matrix_identity_unavailable')
+        }
+
+        const identity = (await response.json()) as { user_id?: string; device_id?: string }
+
+        if (!identity.user_id?.startsWith('@') || identity.device_id !== deviceId) {
+          throw new Error('matrix_identity_invalid')
+        }
+
+        return {
+          ...grant,
+          version: 1,
+          configurationKey: matrixConfigurationKey(this.config),
+          ...(useCombined ? { clientId, combinedGrant: true, sessionId: randomUUID() } : {}),
+          userId: identity.user_id,
+          deviceId,
+          storageKey: randomBytes(32).toString('base64'),
+          ...(signupLanguage ? { signupLanguage } : {})
+        }
+      },
+      commit: record => {
+        if (cancelled()) {
+          throw new Error('matrix_login_cancelled')
+        }
+
+        if (repairOwner) {
+          this.assertOwnerRepairIdle()
+        }
+        const resumed = ended
+          ? this.resumedRecord(ended, record, () => (mismatch = true), Boolean(repairOwner))
+          : { record }
+        const held = this.held?.storageKey === ended?.storageKey ? this.held : undefined
+
+        try {
+          this.write(resumed.record)
+        } catch (error) {
+          // Nothing keeps this grant now: the caller revokes it (discard). Say why first.
+          this.log({
+            event: 'credential_save_failed',
+            client: 'matrix',
+            code: this.store.failureCode() ?? matrixClosedCode(error)
           })
 
-          if (!response.ok) {
-            throw new Error('matrix_identity_unavailable')
-          }
-
-          const identity = (await response.json()) as { user_id?: string; device_id?: string }
-
-          if (!identity.user_id?.startsWith('@') || identity.device_id !== deviceId) {
-            throw new Error('matrix_identity_invalid')
-          }
-
-          return {
-            ...grant,
-            version: 1,
-            configurationKey: matrixConfigurationKey(this.config),
-            userId: identity.user_id,
-            deviceId,
-            storageKey: randomBytes(32).toString('base64'),
-            ...(signupLanguage ? { signupLanguage } : {})
-          }
-        },
-        commit: record => {
-          if (cancelled()) {
-            throw new Error('matrix_login_cancelled')
-          }
-
-          if (repairOwner) {
-            this.assertOwnerRepairIdle()
-          }
-          const resumed = ended
-            ? this.resumedRecord(ended, record, () => (mismatch = true), Boolean(repairOwner))
-            : { record }
-          const held = this.held?.storageKey === ended?.storageKey ? this.held : undefined
-
-          try {
-            this.write(resumed.record)
-          } catch (error) {
-            // Nothing keeps this grant now: the caller revokes it (discard). Say why first.
-            this.log({
-              event: 'credential_save_failed',
-              client: 'matrix',
-              code: this.store.failureCode() ?? matrixClosedCode(error)
-            })
-
-            throw error
-          }
-
-          if (repair) {
-            repair.committed = true
-          }
-          this.ended = undefined
-          this.held = undefined
-
-          // Only an Atum account sign-in the record no longer holds takes its state with it.
-          if (!resumed.record.domain) {
-            this.domainRevoked = false
-            this.domainRefused = undefined
-            this.heldDomain = undefined
-          }
-
-          // A proof rotation the vault could not keep is saved now that it took a write (else
-          // retried as before): never left unsaved and unrevoked at the sign-in server.
-          this.saveHeld()
-          this.handle = randomUUID()
-
-          // The ended grant, and an Atum account sign-in the server refused, belong to nobody now:
-          // revoked behind the new one, best effort (MAS answers 200 to a grant already dead).
-          if (resumed.replaced) {
-            replacedGrants.push(resumed.replaced)
-            this.queueReplaced(resumed.replaced, this.config.nativeClientId)
-            if (held) {
-              replacedGrants.push({ ...resumed.replaced, ...held })
-              this.queueReplaced({ ...resumed.replaced, ...held }, this.config.nativeClientId)
-            }
-          }
-
-          for (const dropped of resumed.droppedDomain ?? []) {
-            this.queueReplaced(dropped, this.config.domain!.nativeClientId)
-          }
-        },
-        discard: grant =>
-          this.discard(
-            grant,
-            mismatch ? 'account_mismatch' : 'sign_in_cancelled',
-            this.config.nativeClientId,
-            Boolean(repairOwner)
-          ),
-        // The person is back: the app comes to the front before the code is even redeemed, and
-        // everything after plays behind it (the second consent page included).
-        onCallback: () => this.hooks.returned?.(),
-        // Then the same tab goes on to the Atum account step if it is ready within two seconds;
-        // otherwise the tab ends on Atum's signed-in page and setup asks in the app.
-        continueTo: async () => {
-          domain ??= domainReady
-            ? await within(domainReady, DOMAIN_CONTINUE_WAIT_MS, late => late?.cancel())
-            : undefined
-
-          return domain?.authorizationUrl
+          throw error
         }
-      })
-    } catch (error) {
-      void domainReady?.then(late => late?.cancel())
-      throw error
-    }
 
-    // Cancels the Atum account step too, prepared or still being prepared.
+        if (repair) {
+          repair.committed = true
+        }
+        this.ended = undefined
+        this.held = undefined
+
+        // Combined sign-ins and records without a legacy domain grant clear legacy domain state.
+        if (useCombined || !resumed.record.domain) {
+          this.domainRevoked = false
+          this.domainRefused = undefined
+          this.heldDomain = undefined
+        }
+
+        this.saveHeld()
+        this.handle = randomUUID()
+
+        // Replaced grants belong to nobody now: revoked behind the new one, best effort.
+        if (resumed.replaced) {
+          const replacedClientId = this.recordClientId(resumed.replaced)
+          replacedGrants.push(resumed.replaced)
+          this.queueReplaced(resumed.replaced, replacedClientId)
+          if (held) {
+            replacedGrants.push({ ...resumed.replaced, ...held })
+            this.queueReplaced({ ...resumed.replaced, ...held }, replacedClientId)
+          }
+        }
+
+        for (const dropped of resumed.droppedDomain ?? []) {
+          replacedGrants.push(dropped)
+          this.queueReplaced(dropped, this.config.domain!.nativeClientId)
+        }
+      },
+      discard: grant =>
+        this.discard(
+          grant,
+          mismatch ? 'account_mismatch' : 'sign_in_cancelled',
+          clientId,
+          Boolean(repairOwner)
+        ),
+      // The person is back: the app comes to the front before the code is even redeemed.
+      onCallback: () => this.hooks.returned?.(),
+      ...(!repairOwner && useCombined && this.hooks.domainContinuation
+        ? { continueTo: () => this.hooks.domainContinuation?.continueTo() }
+        : {})
+    })
+
     const flight = {
       cancel: () => {
         login.cancel()
-        domain?.cancel()
-        void domainReady?.then(late => late?.cancel())
+        if (!repairOwner && useCombined) {
+          this.hooks.domainContinuation?.cancel()
+        }
       }
     }
 
@@ -1544,23 +1516,9 @@ export class MatrixAccount {
         void this.drainRevocations(repairOwner ? replacedGrants : undefined).catch(() => {})
       }
 
-      // A returning person's Atum account sign-in carried over, proved a moment ago, if the record
-      // still holds it: a refusal can land between the proof and the commit.
-      if (keepsDomain) {
-        return { domain: this.holdsDomain(), ...replaced }
-      }
+      const hasDomain = useCombined || (Boolean(repairOwner) && Boolean(saved?.domain) && !this.domainRevoked)
 
-      // Matrix is signed in. The chained step normally lands within seconds.
-      if (domain && (await succeedsWithin(domain.completed, DOMAIN_SAME_TRIP_MS))) {
-        return { domain: true, ...replaced }
-      }
-
-      // Never a second browser trip over the app: setup asks for the Atum account in the window,
-      // with one click (the person's own step, main.ts).
-      domain?.cancel()
-      void domainReady?.then(late => late?.cancel())
-
-      return { domain: false, ...replaced }
+      return { domain: hasDomain, ...replaced }
     } finally {
       if (this.login === flight) {
         this.login = undefined
@@ -1569,21 +1527,18 @@ export class MatrixAccount {
   }
 
   /**
-   * The ended record, resumed by a new sign-in of the same person (signIn's commit): the new
-   * grant's tokens, device and storage key over everything this Mac keeps for them. Another
-   * person's grant, or a record that changed since the sign-in began, is refused (the grant is
-   * then revoked by the caller's discard). Also says which grants the new record no longer
-   * holds: the ended chat grant, and the Atum account sign-in only when the sign-in server
-   * refused it (with a rotation of it still held). Any other Atum account sign-in stays until
-   * a new one is saved in its place: a sign-in that could not prove itself because the server
-   * was unreachable, slow or the disk full is still the person's only one.
+   * The ended or repaired record, resumed by a new sign-in of the same person (signIn's commit):
+   * the new grant's tokens, device and storage key over everything this Mac keeps for them.
+   * Another person's grant, or a record that changed since the sign-in began, is refused (the
+   * grant is then revoked by the caller's discard). A new combined grant replaces any legacy
+   * separate `domain` grant as well, returning it in `droppedDomain` for best-effort revocation.
    */
   private resumedRecord(
     ended: AccountRecord,
     grant: AccountRecord,
     mismatched: () => void,
     repairOwner = false
-  ): { record: AccountRecord; replaced?: NativeGrant; droppedDomain?: DomainGrant[] } {
+  ): { record: AccountRecord; replaced?: AccountRecord; droppedDomain?: DomainGrant[] } {
     const current = this.read()
 
     if (
@@ -1605,14 +1560,15 @@ export class MatrixAccount {
       throw new Error('matrix_account_mismatch')
     }
 
-    const { sessionEnded: _ended, domain: retained, ...kept } = current
-    const dropped = !repairOwner && retained && this.domainRevoked ? retained : undefined
+    const { sessionEnded: _ended, domain: retained, clientId: _oldClient, combinedGrant: _oldCombined, sessionId: _oldSession, ...kept } = current
+    const dropped = retained && (grant.combinedGrant === true || (!repairOwner && this.domainRevoked)) ? retained : undefined
     const heldDropped = dropped && this.heldDomain?.sessionId === dropped.sessionId ? this.heldDomain : undefined
 
     return {
       record: {
         ...kept,
         ...(retained && !dropped ? { domain: retained } : {}),
+        ...(grant.combinedGrant === true ? { clientId: grant.clientId, combinedGrant: true, sessionId: grant.sessionId } : {}),
         accessToken: grant.accessToken,
         refreshToken: grant.refreshToken,
         expiresAt: grant.expiresAt,
@@ -1634,33 +1590,6 @@ export class MatrixAccount {
       // The vault can't queue it now. The grant may still be live (an Atum account sign-in a new
       // one replaced without the server refusing it): revoked now, once, best effort.
       void this.revoke({ ...grant, clientId }).catch(() => {})
-    }
-  }
-
-  /** Whether the record holds an Atum account sign-in the server has not refused; an unreadable
-   * vault says no (a sign-in's result, which nothing after its commit fails). */
-  private holdsDomain(): boolean {
-    try {
-      return Boolean(this.read()?.domain) && !this.domainRevoked
-    } catch {
-      return false
-    }
-  }
-
-  /** The domain authorization; discovery or its loopback port can be briefly unavailable. */
-  private async prepareDomain(generation: number, timeoutMs: number, replacing = false) {
-    for (let attempt = 0; ; attempt++) {
-      try {
-        return await this.domainAuthorization(generation, timeoutMs, undefined, { replacing })
-      } catch {
-        const delay = DOMAIN_PREPARE_RETRY_MS[attempt]
-
-        if (delay === undefined || generation !== this.generation) {
-          return undefined
-        }
-
-        await new Promise(resolve => setTimeout(resolve, delay))
-      }
     }
   }
 
@@ -1756,7 +1685,7 @@ export class MatrixAccount {
     }
   }
 
-  private async refreshOnce(): Promise<MatrixRefreshResult> {
+  private async refreshOnce(allowSigningOut = false): Promise<MatrixRefreshResult> {
     let record: AccountRecord | null
 
     try {
@@ -1765,7 +1694,7 @@ export class MatrixAccount {
       return { ok: false, reauthenticate: false, cause: this.refreshFailed('matrix', error) }
     }
 
-    if (!record || record.signingOut) {
+    if (!record || (!allowSigningOut && record.signingOut)) {
       return { ok: false, reauthenticate: true, cause: 'signed_out' }
     }
 
@@ -1776,8 +1705,13 @@ export class MatrixAccount {
     // A rotation the vault could not keep is the newest grant: it is saved first and never
     // rotated past, so the saved grant keeps working until it lands (HeldRotation). Nobody gets
     // a token meanwhile: the one before the rotation is already revoked at the server.
+    // A sign-out in progress may use it unsaved: it revokes it moments later.
     if (this.held?.storageKey === record.storageKey) {
       if (!this.saveHeld()) {
+        if (allowSigningOut && record.signingOut) {
+          return this.served(this.held)
+        }
+
         return { ok: false, reauthenticate: false, cause: this.heldCause() }
       }
 
@@ -1787,7 +1721,7 @@ export class MatrixAccount {
         return { ok: false, reauthenticate: false, cause: this.refreshFailed('matrix', error) }
       }
 
-      if (!record || record.signingOut || this.sessionOver(record)) {
+      if (!record || (!allowSigningOut && record.signingOut) || this.sessionOver(record)) {
         return { ok: false, reauthenticate: true, cause: record && !record.signingOut ? 'session_ended' : 'signed_out' }
       }
 
@@ -1797,15 +1731,16 @@ export class MatrixAccount {
       }
     }
 
+    const clientId = this.recordClientId(record)
     let tokens: Awaited<ReturnType<typeof oidc.refreshTokenGrant>>
 
     try {
-      tokens = await oidc.refreshTokenGrant(await this.oidc(), record.refreshToken)
+      tokens = await oidc.refreshTokenGrant(await this.oidc(clientId), record.refreshToken)
     } catch (error) {
       const end = sessionEndCause(error)
 
       if (end) {
-        this.endSession(end)
+        this.endSession(end, this.isCombinedRecord(record))
 
         return { ok: false, reauthenticate: true, cause: 'session_ended' }
       }
@@ -1830,10 +1765,14 @@ export class MatrixAccount {
       current = undefined
     }
 
-    if (current === null || current?.signingOut || (current && current.storageKey !== record.storageKey)) {
+    if (
+      current === null ||
+      (!allowSigningOut && current?.signingOut) ||
+      (current && current.storageKey !== record.storageKey)
+    ) {
       // Signed out, signing out or replaced while the sign-in server rotated: nobody will hold
       // these tokens, so they are revoked like any other grant nobody holds.
-      await this.discard({ ...record, ...grant }, 'account_changed').catch(() => {})
+      await this.discard({ ...record, ...grant }, 'account_changed', clientId).catch(() => {})
 
       return { ok: false, reauthenticate: true, cause: 'signed_out' }
     }
@@ -1843,16 +1782,21 @@ export class MatrixAccount {
         throw new Error(this.store.failureCode() ?? 'auth_storage_read_failed')
       }
 
-      // Domain authorization/rotation can finish while Matrix rotates. Merge
-      // into the current account, never overwrite another credential class.
+      // Legacy domain rotation can finish while Matrix rotates. Merge into the current account,
+      // never overwrite another credential class.
       this.write({ ...current, ...grant })
     } catch (error) {
       // Never revoked for a failed save (that ended the Mac mini's session on a full disk,
-      // 2026-10-04), and never served unsaved either: held until the vault takes it.
+      // 2026-10-04), and never served unsaved either (except during sign-out, which revokes it):
+      // held until the vault takes it.
       this.held = { storageKey: record.storageKey, ...grant }
       this.heldFailure = this.store.failureCode() ?? matrixClosedCode(error)
       this.log({ event: 'credential_save_failed', client: 'matrix', code: this.heldFailure })
       this.retryHeld()
+
+      if (allowSigningOut && current?.signingOut) {
+        return this.served(grant)
+      }
 
       return { ok: false, reauthenticate: false, cause: this.heldCause() }
     }
@@ -1882,9 +1826,12 @@ export class MatrixAccount {
    * and nothing is signed out. The account stays saved and marked, so the window asks the
    * same person to sign in again, and that sign-in keeps everything else (signIn).
    */
-  private endSession(cause: MatrixSessionEndCause) {
+  private endSession(cause: MatrixSessionEndCause, combined = false) {
     const end = { cause, at: Date.now() }
     this.ended = end
+    if (combined) {
+      this.domainRevoked = true
+    }
     this.held = undefined
     this.settleHeld()
     this.log({ event: 'session_ended', client: 'matrix', cause })
@@ -2090,27 +2037,35 @@ export class MatrixAccount {
       // alone end nothing at the server).
       this.saveHeld()
       record = this.read()!
+      const combined = this.isCombinedRecord(record)
       const hadEnrollment = allParticipants(record).some(Boolean)
-      // Matrix logout must not depend on availability of the domain resource.
-      // Keep only the domain grant until the scoped agent has been cleaned up.
-      this.queueRevocation(record)
+      const queueMainSignOut = (target: AccountRecord) => {
+        const clientId = this.recordClientId(target)
+        this.queueRevocation(target, clientId)
 
-      if (this.held?.storageKey === record.storageKey) {
-        this.queueRevocation({ ...record, ...this.held })
+        if (this.held?.storageKey === target.storageKey) {
+          this.queueRevocation({ ...target, ...this.held }, clientId)
+        }
+
+        this.log({ event: 'grant_revoked', client: 'matrix', reason: 'user_sign_out' })
       }
 
-      this.log({ event: 'grant_revoked', client: 'matrix', reason: 'user_sign_out' })
-
-      if (!hadEnrollment && record.domain) {
-        this.queueDomainSignOut(record.domain)
-      }
-
-      // The queue remains durable on provider failure. Still clean the local
-      // model key and attempt agent revocation; the final drain must succeed.
+      // For a combined session with active enrollments, keep the single grant alive until
+      // participant revocation finishes, then revoke it; legacy sessions revoke mac_matrix first
+      // and keep mac_domain for participant cleanup.
       let humanRevocationFailure: unknown
-      await this.drainRevocations().catch(error => {
-        humanRevocationFailure = error
-      })
+
+      if (!combined || !hadEnrollment) {
+        queueMainSignOut(record)
+
+        if (!combined && !hadEnrollment && record.domain) {
+          this.queueDomainSignOut(record.domain)
+        }
+
+        await this.drainRevocations().catch(error => {
+          humanRevocationFailure = error
+        })
+      }
 
       let participantFailure: unknown
 
@@ -2162,7 +2117,9 @@ export class MatrixAccount {
 
       record = this.read()!
 
-      if (hadEnrollment && record.domain) {
+      if (combined && hadEnrollment) {
+        queueMainSignOut(record)
+      } else if (!combined && hadEnrollment && record.domain) {
         this.queueDomainSignOut(record.domain)
       }
 
@@ -2258,7 +2215,9 @@ export class MatrixAccount {
       return { attempted: false, cleared: 0, remaining: orphans.length }
     }
 
-    if (!owner.domain || !this.config.domain) {
+    const initialGrant = this.domainGrant(owner)
+
+    if (!initialGrant || !this.config.domain) {
       return { attempted: false, cleared: 0, remaining: orphans.length }
     }
 
@@ -2281,7 +2240,7 @@ export class MatrixAccount {
       .slice(0, 8)
 
     const cleared = new Set<string>()
-    let grant = owner.domain
+    let grant = initialGrant
 
     for (const orphan of eligible) {
       if (generation !== this.generation) {
@@ -2349,7 +2308,8 @@ export class MatrixAccount {
       !this.config.domain ||
       !record ||
       (!allowSigningOut && record.signingOut) ||
-      (this.domainRevoked && !allowRefused)
+      (this.domainRevoked && !allowRefused) ||
+      (this.isCombinedRecord(record) && this.sessionOver(record) && !allowRefused && !allowSigningOut)
     ) {
       throw new Error('matrix_domain_signed_out')
     }
@@ -2368,146 +2328,61 @@ export class MatrixAccount {
     return record
   }
 
-  /**
-   * The person connects their Atum account in the browser (readDomain, interactive): a first
-   * connection, or a new sign-in over one the sign-in server refused this run, which it replaces.
-   */
-  private async connectDomain() {
-    const owner = this.domainOwner(false, true)
-    this.store.assertEncryptionAvailable()
-    this.cancel()
-    const generation = this.generation
-    // As at sign-in: a slow drain goes on behind the browser, never in front of it.
-    await within(this.drainRevocations().catch(() => {}), REVOCATION_DRAIN_WAIT_MS)
-
-    if (generation !== this.generation) {
-      throw new Error('matrix_login_cancelled')
-    }
-
-    // Already-authenticated account consent, not onboarding. The app comes back to the front
-    // the moment the browser does.
-    const login = await this.domainAuthorization(generation, 180_000, owner.storageKey, {
-      replacing: true,
-      onCallback: () => this.hooks.returned?.()
-    })
-
-    if (generation !== this.generation) {
-      login.cancel()
-      throw new Error('matrix_login_cancelled')
-    }
-
-    this.login = login
-
-    try {
-      await this.openBrowser(login.authorizationUrl)
-      await login.completed
-
-      if (generation !== this.generation) {
-        throw new Error('matrix_login_cancelled')
-      }
-
-      return generation
-    } catch (error) {
-      login.cancel()
-      throw error
-    } finally {
-      if (this.login === login) {
-        this.login = undefined
-      }
-    }
-  }
-
-  /**
-   * The domain grant's browser authorization. The owner is read when the callback
-   * arrives: in a one-trip sign-in the account itself is created moments earlier.
-   * `replacing`: the person's own Connect, which may replace a sign-in the server refused.
-   */
-  private async domainAuthorization(
-    generation: number,
-    timeoutMs: number,
-    storageKey?: string,
-    { replacing = false, onCallback }: { replacing?: boolean; onCallback?: () => void } = {}
-  ) {
-    const clientId = this.config.domain!.nativeClientId
-    const config = await this.oidc(clientId)
-
-    let mismatch = false
-
-    const authorization = await authorizeNative<DomainGrant>({
-      config,
-      issuer: this.config.issuer,
-      port: this.config.domain!.callbackPort ?? 21884,
-      scope: 'openid',
-      timeoutMs,
-      prepare: async grant => {
-        // A browser SSO session can belong to another human. Never infer an
-        // account link from the Matrix localpart, email, or current browser.
-        const owner = this.domainOwner(false, replacing)
-
-        if (grant.issuer !== owner.issuer || grant.subject !== owner.subject) {
-          mismatch = true
-
-          throw new Error('matrix_domain_identity_mismatch')
-        }
-
-        return { ...grant, sessionId: randomUUID() }
-      },
-      commit: grant => {
-        const current = this.domainOwner(false, replacing)
-
-        if (generation !== this.generation || (storageKey !== undefined && current.storageKey !== storageKey)) {
-          throw new Error('matrix_login_cancelled')
-        }
-
-        this.write({ ...current, domain: grant })
-        // A rotation of the replaced sign-in the vault could not keep is revoked with it.
-        const held = this.heldDomain?.sessionId === current.domain?.sessionId ? this.heldDomain : undefined
-
-        // A sign-in the server refused is replaced only now that the new one is saved.
-        if (this.domainRevoked || this.domainRefused || this.heldDomain) {
-          this.domainRevoked = false
-          this.domainRefused = undefined
-          this.heldDomain = undefined
-          this.settleHeld()
-        }
-
-        if (current.domain && current.domain.sessionId !== grant.sessionId) {
-          this.queueReplaced(current.domain, clientId)
-
-          if (held) {
-            this.queueReplaced(held, clientId)
-          }
-
-          void this.drainRevocations().catch(() => {})
-        }
-      },
-      discard: grant => this.discard(grant, mismatch ? 'account_mismatch' : 'sign_in_cancelled', clientId),
-      ...(this.hooks.domainContinuation ? { continueTo: () => this.hooks.domainContinuation?.continueTo() } : {}),
-      ...(onCallback ? { onCallback } : {})
-    })
-
-    if (!this.hooks.domainContinuation) {
-      return authorization
-    }
-
-    return {
-      ...authorization,
-      cancel: () => {
-        authorization.cancel()
-        this.hooks.domainContinuation?.cancel()
-      }
-    }
-  }
-
+  /** Refreshes the active domain grant: combined sessions coalesce on the single top-level
+   * refresh queue (`refreshPending`), while upgraded `<=0.20.68` legacy sessions use their
+   * isolated `mac_domain` refresh path. */
   private refreshDomain(): Promise<DomainGrant> {
-    this.domainRefreshPending ??= this.refreshDomainOnce().finally(() => {
+    const owner = this.domainOwner(true)
+
+    if (this.isCombinedRecord(owner)) {
+      return this.refreshCombinedForDomain(Boolean(owner.signingOut))
+    }
+
+    this.domainRefreshPending ??= this.refreshLegacyDomainOnce().finally(() => {
       this.domainRefreshPending = undefined
     })
 
     return this.domainRefreshPending
   }
 
-  private async refreshDomainOnce(): Promise<DomainGrant> {
+  private async refreshCombinedForDomain(allowSigningOut: boolean): Promise<DomainGrant> {
+    const owner = this.domainOwner(allowSigningOut)
+    this.refreshPending ??= this.refreshOnce(allowSigningOut).finally(() => {
+      this.refreshPending = undefined
+    })
+    const result = await this.refreshPending
+
+    if (!result.ok) {
+      const cause = 'cause' in result ? result.cause : undefined
+
+      if (cause === 'session_ended' || cause === 'signed_out' || cause === 'stale') {
+        throw new Error('matrix_domain_signed_out')
+      }
+
+      throw new Error('matrix_domain_unavailable')
+    }
+
+    const latest = this.read()
+
+    if (!latest || (!allowSigningOut && latest.signingOut) || latest.storageKey !== owner.storageKey) {
+      throw new Error('matrix_domain_signed_out')
+    }
+
+    const held = this.held?.storageKey === latest.storageKey ? this.held : undefined
+
+    return {
+      accessToken: result.accessToken,
+      refreshToken: held?.refreshToken ?? latest.refreshToken,
+      issuer: latest.issuer,
+      subject: latest.subject,
+      ...(result.expiresAt !== undefined ? { expiresAt: result.expiresAt } : {}),
+      sessionId: latest.sessionId ?? latest.storageKey
+    }
+  }
+
+  /** Legacy `<=0.20.68` `mac_domain` refresh path for upgrading users with a stored separate
+   * domain grant; never invoked for single-grant `mac_combined` sessions. */
+  private async refreshLegacyDomainOnce(): Promise<DomainGrant> {
     let owner = this.domainOwner(true)
     const clientId = this.config.domain!.nativeClientId
     const held = this.heldDomain
@@ -2650,25 +2525,19 @@ export class MatrixAccount {
     return result
   }
 
-  async readDomain(interactive = true): Promise<MatrixDomainIdentity> {
-    // A sign-in the server refused this run is replaced only by the person connecting again
-    // (connectDomain); in the background that is one click to ask for, like a missing one.
+  async readDomain(_interactive = true): Promise<MatrixDomainIdentity> {
     const owner = this.domainOwner(false, true)
+    const initial = this.domainGrant(owner)
 
-    if (!interactive && (!owner.domain || this.domainRevoked)) {
+    if (!initial || this.domainRevoked) {
       throw new Error('matrix_domain_connection_required')
     }
 
-    const generation = owner.domain && !this.domainRevoked ? this.generation : await this.connectDomain()
-
-    if (generation !== this.generation) {
-      throw new Error('matrix_login_cancelled')
-    }
-
-    let grant = this.domainOwner().domain!
+    const generation = this.generation
+    let grant = initial
     let refreshed = false
 
-    if (grant.expiresAt !== undefined && grant.expiresAt <= Date.now() + 30_000) {
+    if (grant.expiresAt !== undefined && grant.expiresAt <= Date.now() + TOKEN_FRESH_MS) {
       grant = await this.refreshDomain()
       refreshed = true
     }
@@ -2696,14 +2565,14 @@ export class MatrixAccount {
     // repopulate the UI, even if its original access token was still accepted.
     const current = this.domainOwner()
 
-    if (generation !== this.generation || current.domain?.sessionId !== grant.sessionId) {
+    if (generation !== this.generation || this.domainGrant(current)?.sessionId !== grant.sessionId) {
       throw new Error('matrix_login_cancelled')
     }
 
     if (!identity) {
       // The platform refused a freshly rotated token too. That is not the sign-in server
-      // ending the sign-in (only its invalid_grant is, in refreshDomainOnce): unavailable,
-      // with nothing signed out, and not rotated on a refusal again for DOMAIN_REFUSED_MS.
+      // ending the sign-in (only its invalid_grant is): unavailable, with nothing signed out,
+      // and not rotated on a refusal again for DOMAIN_REFUSED_MS.
       this.domainRefused = { sessionId: grant.sessionId, until: Date.now() + DOMAIN_REFUSED_MS }
       this.log({ event: 'domain_refused' })
 
@@ -2727,7 +2596,7 @@ export class MatrixAccount {
     try {
       const owner = this.domainOwner()
 
-      if (!owner.domain) {
+      if (!this.domainGrant(owner)) {
         return null
       }
 
@@ -2840,7 +2709,7 @@ export class MatrixAccount {
 
     await this.readDomain(false)
     const generation = this.generation
-    const owner = this.domainOwner()
+    const ownerGrant = this.requireDomainGrant()
     const action = resource.action === 'confirm' ? 'connect/confirm' : resource.action
     const route = resource.app ? `/apps/${resource.app}/${action}` : '/apps'
     const mutation = (resource.action === 'panel-link' && body !== undefined) || ['launch', 'history', 'connect', 'confirm', 'disconnect'].includes(resource.action ?? '')
@@ -2853,7 +2722,7 @@ export class MatrixAccount {
     const response = await fetch(`${this.config.domain!.resource}${route}`, {
       method: mutation ? 'POST' : 'GET',
       headers: {
-        Authorization: `Bearer ${owner.domain!.accessToken}`,
+        Authorization: `Bearer ${ownerGrant.accessToken}`,
         ...(catalog
           ? {
               Accept: 'application/json',
@@ -2892,7 +2761,7 @@ export class MatrixAccount {
     const value = await readDomainJson(response, 1024 * 1024)
     const current = this.domainOwner()
 
-    if (generation !== this.generation || current.domain?.sessionId !== owner.domain?.sessionId) {
+    if (generation !== this.generation || this.domainGrant(current)?.sessionId !== ownerGrant.sessionId) {
       throw new Error('matrix_app_cancelled')
     }
 
@@ -2921,11 +2790,11 @@ export class MatrixAccount {
   async lookGalleryRequest(): Promise<unknown | null> {
     await this.readDomain(false)
     const generation = this.generation
-    const owner = this.domainOwner()
+    const ownerGrant = this.requireDomainGrant()
     const response = await fetch(`${this.config.domain!.resource}/looks/gallery`, {
       method: 'GET',
       headers: {
-        Authorization: `Bearer ${owner.domain!.accessToken}`,
+        Authorization: `Bearer ${ownerGrant.accessToken}`,
         Accept: 'application/json',
         [LOOK_PACK_NEGOTIATION_HEADER]: LOOK_PACK_NEGOTIATION_VALUE
       },
@@ -2952,7 +2821,7 @@ export class MatrixAccount {
     const value = await readDomainJson(response, 1024 * 1024)
     const current = this.domainOwner()
 
-    if (generation !== this.generation || current.domain?.sessionId !== owner.domain?.sessionId) {
+    if (generation !== this.generation || this.domainGrant(current)?.sessionId !== ownerGrant.sessionId) {
       throw new Error('matrix_app_cancelled')
     }
 
@@ -2971,11 +2840,11 @@ export class MatrixAccount {
 
     await this.readDomain(false)
     const generation = this.generation
-    const owner = this.domainOwner()
+    const ownerGrant = this.requireDomainGrant()
     const suffix = action === 'read' ? 'bot' : action === 'outcome' ? 'bot/outcome' : 'bot/consent'
     const response = await fetch(`${this.config.domain!.resource}/apps/${slug}/${suffix}`, {
       method: action === 'read' ? 'GET' : action === 'revoke' ? 'DELETE' : 'POST',
-      headers: { Authorization: `Bearer ${owner.domain!.accessToken}`, ...(action === 'read' || action === 'revoke' ? {} : { 'Content-Type': 'application/json' }) },
+      headers: { Authorization: `Bearer ${ownerGrant.accessToken}`, ...(action === 'read' || action === 'revoke' ? {} : { 'Content-Type': 'application/json' }) },
       ...(action === 'consent' || action === 'outcome' ? { body: JSON.stringify(body ?? {}) } : {}),
       redirect: 'error', signal: AbortSignal.timeout(15_000)
     })
@@ -2986,7 +2855,7 @@ export class MatrixAccount {
     }
     const value = await readDomainJson(response, 64 * 1024)
     const current = this.domainOwner()
-    if (generation !== this.generation || current.domain?.sessionId !== owner.domain?.sessionId || !response.ok) {
+    if (generation !== this.generation || this.domainGrant(current)?.sessionId !== ownerGrant.sessionId || !response.ok) {
       throw new Error('matrix_app_bot_unavailable')
     }
     return value
@@ -3019,7 +2888,7 @@ export class MatrixAccount {
 
     await this.readDomain(false)
     const generation = this.generation
-    const owner = this.domainOwner()
+    const ownerGrant = this.requireDomainGrant()
     const dismiss = request.kind === 'dismiss'
     const path = dismiss
       ? `/apps/${slug}/bot/chips/dismiss`
@@ -3028,7 +2897,7 @@ export class MatrixAccount {
     const response = await fetch(`${this.config.domain!.resource}${path}`, {
       method: dismiss ? 'POST' : 'GET',
       headers: {
-        Authorization: `Bearer ${owner.domain!.accessToken}`,
+        Authorization: `Bearer ${ownerGrant.accessToken}`,
         Accept: 'application/json',
         ...(dismiss ? { 'Content-Type': 'application/json' } : {})
       },
@@ -3053,7 +2922,7 @@ export class MatrixAccount {
     const value = await readDomainJson(response, 16 * 1024)
     const current = this.domainOwner()
 
-    if (generation !== this.generation || current.domain?.sessionId !== owner.domain?.sessionId) {
+    if (generation !== this.generation || this.domainGrant(current)?.sessionId !== ownerGrant.sessionId) {
       throw new Error('matrix_app_cancelled')
     }
 
@@ -3118,7 +2987,7 @@ export class MatrixAccount {
 
     await this.readDomain(false)
     const generation = this.generation
-    const owner = this.domainOwner()
+    const ownerGrant = this.requireDomainGrant()
 
     if (stillCurrent?.() === false) {
       throw new Error('matrix_not_ready')
@@ -3127,7 +2996,7 @@ export class MatrixAccount {
     const response = await fetch(`${this.config.domain!.resource}/apps/${slug}/bot/start`, {
       method: 'POST',
       headers: {
-        Authorization: `Bearer ${owner.domain!.accessToken}`,
+        Authorization: `Bearer ${ownerGrant.accessToken}`,
         Accept: 'application/json',
         'Content-Type': 'application/json'
       },
@@ -3146,7 +3015,7 @@ export class MatrixAccount {
 
     const current = this.domainOwner()
 
-    if (generation !== this.generation || current.domain?.sessionId !== owner.domain?.sessionId) {
+    if (generation !== this.generation || this.domainGrant(current)?.sessionId !== ownerGrant.sessionId) {
       throw new Error('matrix_not_ready')
     }
 
@@ -3165,7 +3034,7 @@ export class MatrixAccount {
     }
 
     await this.readDomain(false)
-    const owner = this.domainOwner()
+    const ownerGrant = this.requireDomainGrant()
     const generation = this.generation
     if (!current()) {
       throw new AppSurfaceError('app_surface_cancelled')
@@ -3174,7 +3043,7 @@ export class MatrixAccount {
     const response = await fetch(`${this.config.domain!.resource}/apps/${slug}/bot/intake/${action}`, {
       method: action === 'setup' ? 'GET' : 'POST',
       headers: {
-        Authorization: `Bearer ${owner.domain!.accessToken}`,
+        Authorization: `Bearer ${ownerGrant.accessToken}`,
         Accept: 'application/json',
         ...(action === 'setup' ? {} : { 'Content-Type': 'application/json' })
       },
@@ -3190,7 +3059,7 @@ export class MatrixAccount {
 
     const value = await readDomainJson(response, 128 * 1024)
     if (!current() || generation !== this.generation ||
-        this.domainOwner().domain?.sessionId !== owner.domain?.sessionId) {
+        this.domainGrant(this.domainOwner())?.sessionId !== ownerGrant.sessionId) {
       throw new AppSurfaceError('app_surface_cancelled')
     }
 
@@ -3253,7 +3122,7 @@ export class MatrixAccount {
 
     await this.readDomain(false)
     const generation = this.generation
-    const owner = this.domainOwner()
+    const ownerGrant = this.requireDomainGrant()
     if (action === 'submit') {
       // Recheck the authenticated catalog after any domain refresh and before the only
       // answer-bearing dispatch. A stale renderer or local catalog cannot opt out of direct intake.
@@ -3267,7 +3136,7 @@ export class MatrixAccount {
       if (!active || active.availability !== 'available' || active.app_version_id !== draft.appVersionId ||
           active.intake_profile !== undefined ||
           !draft.current() || generation !== this.generation ||
-          this.domainOwner().domain?.sessionId !== owner.domain?.sessionId) {
+          this.domainGrant(this.domainOwner())?.sessionId !== ownerGrant.sessionId) {
         throw new AppSurfaceError('app_surface_cancelled')
       }
     } else if (draft?.current() === false) {
@@ -3279,7 +3148,7 @@ export class MatrixAccount {
       {
         method: action === 'submit' ? 'POST' : 'GET',
         headers: {
-          Authorization: `Bearer ${owner.domain!.accessToken}`,
+          Authorization: `Bearer ${ownerGrant.accessToken}`,
           Accept: 'application/json',
           ...(action === 'submit' ? { 'Content-Type': 'application/json; charset=utf-8' } : {})
         },
@@ -3302,7 +3171,7 @@ export class MatrixAccount {
     const value = await readDomainJson(response, 64 * 1024)
     const current = this.domainOwner()
 
-    if (generation !== this.generation || current.domain?.sessionId !== owner.domain?.sessionId) {
+    if (generation !== this.generation || this.domainGrant(current)?.sessionId !== ownerGrant.sessionId) {
       throw new AppSurfaceError('app_surface_cancelled')
     }
 
@@ -3342,6 +3211,7 @@ export class MatrixAccount {
     const identity = await this.readDomain(false)
     const generation = this.generation
     const owner = this.domainOwner()
+    const ownerGrant = this.requireDomainGrant(owner)
     const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/
 
     if (executorId !== undefined && !uuid.test(executorId)) {throw new Error('matrix_owner_reader_invalid')}
@@ -3349,7 +3219,7 @@ export class MatrixAccount {
     const read = async (route: string, body?: { ownerDevice: string }): Promise<any> => {
       const response = await fetch(`${this.config.domain!.resource}/cloud/${route}`, {
         method: body ? 'POST' : 'GET', redirect: 'error', cache: 'no-store', credentials: 'omit',
-        headers: { Authorization: `Bearer ${owner.domain!.accessToken}`, ...(body ? { 'Content-Type':'application/json' } : {}) },
+        headers: { Authorization: `Bearer ${ownerGrant.accessToken}`, ...(body ? { 'Content-Type':'application/json' } : {}) },
         ...(body ? {body:JSON.stringify(body)} : {}), signal:AbortSignal.timeout(5000)
       })
 
@@ -3361,7 +3231,7 @@ export class MatrixAccount {
       const result = await readDomainJson(response,65536)
       const current = this.domainOwner()
 
-      if (generation !== this.generation || current.domain?.sessionId !== owner.domain?.sessionId ||
+      if (generation !== this.generation || this.domainGrant(current)?.sessionId !== ownerGrant.sessionId ||
         current.userId !== owner.userId || current.deviceId !== owner.deviceId) {throw new Error('matrix_owner_reader_stale')}
 
       return result
@@ -3417,7 +3287,7 @@ export class MatrixAccount {
     onEnrollmentMutation?: () => void
   ): Promise<OwnerReaderVerification | null> {
     await this.readDomain(false)
-    const generation=this.generation, owner=this.domainOwner()
+    const generation=this.generation, owner=this.domainOwner(), ownerGrant=this.requireDomainGrant(owner)
 
     if (!/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(enrollmentId) ||
       body && (body.ownerDevice !== owner.deviceId || !/^[!-~]{1,255}$/.test(body.flowId) ||
@@ -3433,7 +3303,7 @@ export class MatrixAccount {
     try {
       response=await fetch(`${this.config.domain!.resource}/cloud/enrollments/${enrollmentId}/verification`,{
         method:body ? 'POST' : 'GET',redirect:'error',cache:'no-store',credentials:'omit',
-        headers:{Authorization:`Bearer ${owner.domain!.accessToken}`,...(body ? {'Content-Type':'application/json'} : {})},
+        headers:{Authorization:`Bearer ${ownerGrant.accessToken}`,...(body ? {'Content-Type':'application/json'} : {})},
         ...(body ? {body:JSON.stringify(body)} : {}),signal:AbortSignal.timeout(5000)
       })
     } finally {
@@ -3450,7 +3320,7 @@ export class MatrixAccount {
     const result=await readDomainJson(response,8192) as Record<string,any>
     const current=this.domainOwner()
 
-    if (generation !== this.generation || current.domain?.sessionId !== owner.domain?.sessionId ||
+    if (generation !== this.generation || this.domainGrant(current)?.sessionId !== ownerGrant.sessionId ||
       current.userId !== owner.userId || current.deviceId !== owner.deviceId) {throw Error('matrix_owner_reader_stale')}
 
     if (!result || Object.keys(result).join(',') !== 'verification') {throw Error('matrix_owner_reader_invalid')}
@@ -3471,14 +3341,14 @@ export class MatrixAccount {
   private async cloudFileRequest(kind: 'status' | 'grant', input?: NativeCloudFileGrant): Promise<unknown> {
     await this.readDomain(false)
     const generation = this.generation
-    const owner = this.domainOwner()
+    const ownerGrant = this.requireDomainGrant()
 
     const response = await fetch(
       `${this.config.domain!.resource}/cloud/${kind === 'status' ? 'file-status' : 'file-grants'}`,
       {
         method: kind === 'status' ? 'GET' : 'POST',
         headers: {
-          Authorization: `Bearer ${owner.domain!.accessToken}`,
+          Authorization: `Bearer ${ownerGrant.accessToken}`,
           ...(kind === 'grant' ? { 'Content-Type': 'application/json' } : {})
         },
         ...(kind === 'grant' ? { body: JSON.stringify(input) } : {}),
@@ -3495,7 +3365,7 @@ export class MatrixAccount {
     const value = await readDomainJson(response, 32_768)
     const current = this.domainOwner()
 
-    if (generation !== this.generation || current.domain?.sessionId !== owner.domain?.sessionId || !response.ok) {
+    if (generation !== this.generation || this.domainGrant(current)?.sessionId !== ownerGrant.sessionId || !response.ok) {
       throw new Error('matrix_drive_task_unavailable')
     }
 
@@ -3568,11 +3438,11 @@ export class MatrixAccount {
   async invocation(input: Record<string, unknown>, app?: string): Promise<unknown> {
     await this.readDomain(input.operation !== 'recover')
     const generation = this.generation
-    const record = this.domainOwner()
+    const grant = this.requireDomainGrant()
 
     const value = await requestInvocation(
       this.config.domain!.resource,
-      record.domain!,
+      grant,
       !app && input.operation !== 'recover' && input.protocol === undefined
         ? { ...input, protocol: 2, admission: 'interactive' }
         : input,
@@ -3581,7 +3451,7 @@ export class MatrixAccount {
 
     const current = this.domainOwner()
 
-    if (generation !== this.generation || current.domain?.sessionId !== record.domain?.sessionId) {
+    if (generation !== this.generation || this.domainGrant(current)?.sessionId !== grant.sessionId) {
       throw new Error('matrix_invocation_cancelled')
     }
 
@@ -3592,10 +3462,10 @@ export class MatrixAccount {
   async groupNotice(input: MatrixGroupNoticeRequest): Promise<unknown> {
     await this.readDomain(true)
     const generation = this.generation
-    const record = this.domainOwner()
-    const value = await requestGroupNotice(this.config.domain!.resource, record.domain!, input)
+    const grant = this.requireDomainGrant()
+    const value = await requestGroupNotice(this.config.domain!.resource, grant, input)
 
-    if (generation !== this.generation || this.domainOwner().domain?.sessionId !== record.domain?.sessionId) {
+    if (generation !== this.generation || this.domainGrant(this.domainOwner())?.sessionId !== grant.sessionId) {
       throw new Error('matrix_invocation_cancelled')
     }
 
@@ -3636,6 +3506,8 @@ export class MatrixAccount {
 
     const current = this.read()
     const still = current && participant(current, selector)
+    const currentGrant = current ? this.domainGrant(current) : undefined
+    const recordGrant = this.domainGrant(record)
 
     if (
       !current ||
@@ -3644,8 +3516,8 @@ export class MatrixAccount {
       current.userId !== record.userId ||
       current.deviceId !== record.deviceId ||
       current.storageKey !== record.storageKey ||
-      current.domain?.sessionId !== record.domain?.sessionId ||
-      current.domain?.accessToken !== grant.accessToken ||
+      currentGrant?.sessionId !== recordGrant?.sessionId ||
+      currentGrant?.accessToken !== grant.accessToken ||
       still?.state !== expected.state ||
       still.executorId !== expected.executorId ||
       still.storageKey !== expected.storageKey ||
@@ -3672,8 +3544,9 @@ export class MatrixAccount {
     try {
       const generation = this.generation
       const record = this.domainOwner()
+      const initialGrant = this.domainGrant(record)
 
-      if (!record.domain) {
+      if (!initialGrant) {
         throw new Error('matrix_domain_connection_required')
       }
 
@@ -3689,7 +3562,7 @@ export class MatrixAccount {
         throw new Error('matrix_lease_denied')
       }
 
-      let grant = record.domain
+      let grant = initialGrant
 
       if (grant.expiresAt !== undefined && grant.expiresAt <= Date.now() + 30_000) {
         grant = await this.refreshDomain()
@@ -3704,7 +3577,7 @@ export class MatrixAccount {
           current.userId !== record.userId ||
           current.deviceId !== record.deviceId ||
           current.storageKey !== record.storageKey ||
-          current.domain?.sessionId !== record.domain!.sessionId
+          this.domainGrant(current)?.sessionId !== initialGrant.sessionId
         ) {
           throw new Error('matrix_invocation_cancelled')
         }
@@ -3734,7 +3607,7 @@ export class MatrixAccount {
               still.credential?.deviceId === agent.enrollment.credential.deviceId &&
               ['ready', 'pending'].includes(still.state) &&
               !still.app &&
-              (current.domain?.accessToken !== grant.accessToken ||
+              (this.domainGrant(current)?.accessToken !== grant.accessToken ||
                 !still.credential ||
                 still.credential.accessToken !== agent.enrollment.credential.accessToken ||
                 agent.enrollment.credential.expiresAt <= Date.now() ||
@@ -3764,7 +3637,7 @@ export class MatrixAccount {
         // A response can arrive after cancellation or an account replacement. Do
         // not rotate or replay into whichever authority happens to be current now.
         live()
-        const currentGrant = this.domainOwner().domain!
+        const currentGrant = this.requireDomainGrant()
         // Another renewal can finish while this request is still in flight. Its
         // rotated grant is already the authoritative replay credential; refreshing
         // it again would consume a second rotation on a stale 401.
@@ -3805,7 +3678,7 @@ export class MatrixAccount {
       if (
         generation !== this.generation ||
         current.storageKey !== owner.storageKey ||
-        current.domain?.sessionId !== grant.sessionId
+        this.domainGrant(current)?.sessionId !== grant.sessionId
       ) {
         throw new Error('matrix_wallet_cancelled')
       }
@@ -3822,7 +3695,7 @@ export class MatrixAccount {
         throw error
       }
       live()
-      const current = this.domainOwner().domain!
+      const current = this.requireDomainGrant()
       grant = current.accessToken === grant.accessToken ? await this.refreshDomain() : current
       live()
       result = await request()
@@ -3874,7 +3747,7 @@ export class MatrixAccount {
       }
 
       live()
-      const current = this.domainOwner().domain!
+      const current = this.requireDomainGrant()
       grant = current.accessToken === grant.accessToken ? await this.refreshDomain() : current
       live()
       result = await send()
@@ -3933,7 +3806,7 @@ export class MatrixAccount {
       }
 
       live()
-      const current = this.domainOwner().domain!
+      const current = this.requireDomainGrant()
       grant = current.accessToken === grant.accessToken ? await this.refreshDomain() : current
       live()
 
@@ -3983,7 +3856,7 @@ export class MatrixAccount {
       signal.throwIfAborted()
       const current = this.appScope()
       if (!current || current.accountKey !== scope.accountKey || current.generation !== scope.generation ||
-        this.domainOwner().storageKey !== owner.storageKey || this.domainOwner().domain?.sessionId !== grant.sessionId) { throw new MatrixAliasError('cancelled') }
+        this.domainOwner().storageKey !== owner.storageKey || this.domainGrant(this.domainOwner())?.sessionId !== grant.sessionId) { throw new MatrixAliasError('cancelled') }
     }
     const clear = () => {
       if (change && JSON.stringify(this.aliasPending()) === JSON.stringify(input)) { this.store.removeItem(journalKey) }
@@ -3996,7 +3869,7 @@ export class MatrixAccount {
       catch (error) {
         if (!(error instanceof MatrixAliasError) || error.code !== 'authentication') { throw error }
         live()
-        const current = this.domainOwner().domain!
+        const current = this.requireDomainGrant()
         grant = current.accessToken === grant.accessToken ? await this.refreshDomain() : current
         live()
         result = await send()
@@ -4029,7 +3902,7 @@ export class MatrixAccount {
       if (
         generation !== this.generation ||
         current.storageKey !== owner.storageKey ||
-        current.domain?.sessionId !== grant.sessionId
+        this.domainGrant(current)?.sessionId !== grant.sessionId
       ) {
         throw new MatrixOfficialAccountsError('cancelled')
       }
@@ -4047,7 +3920,7 @@ export class MatrixAccount {
       }
 
       live()
-      const current = this.domainOwner().domain!
+      const current = this.requireDomainGrant()
       grant = current.accessToken === grant.accessToken ? await this.refreshDomain() : current
       live()
       result = await send()
@@ -4122,7 +3995,7 @@ export class MatrixAccount {
         currentOwner.userId !== owner.userId ||
         currentOwner.deviceId !== owner.deviceId ||
         currentOwner.storageKey !== owner.storageKey ||
-        currentOwner.domain?.sessionId !== grant.sessionId
+        this.domainGrant(currentOwner)?.sessionId !== grant.sessionId
       ) {
         throw errors.cancelled()
       }
@@ -4139,7 +4012,7 @@ export class MatrixAccount {
       }
 
       live()
-      const current = this.domainOwner().domain!
+      const current = this.requireDomainGrant()
       grant = current.accessToken === grant.accessToken ? await this.refreshDomain() : current
       live()
       result = await send(resource, grant, owner)
@@ -4311,7 +4184,7 @@ export class MatrixAccount {
       if (
         generation !== this.generation ||
         current.storageKey !== owner.storageKey ||
-        current.domain?.sessionId !== grant.sessionId
+        this.domainGrant(current)?.sessionId !== grant.sessionId
       ) {
         throw new MatrixCompanyError('cancelled')
       }
@@ -4335,7 +4208,7 @@ export class MatrixAccount {
           throw error
         }
         live()
-        const current = this.domainOwner().domain!
+        const current = this.requireDomainGrant()
         grant = current.accessToken === grant.accessToken ? await this.refreshDomain() : current
         live()
         result = await request()
@@ -4437,7 +4310,7 @@ export class MatrixAccount {
       if (
         generation !== this.generation ||
         current.storageKey !== owner.storageKey ||
-        current.domain?.sessionId !== grant.sessionId
+        this.domainGrant(current)?.sessionId !== grant.sessionId
       ) {
         throw new MatrixCompanyNativeError('cancelled')
       }
@@ -4460,7 +4333,7 @@ export class MatrixAccount {
         throw error
       }
       live()
-      const current = this.domainOwner().domain!
+      const current = this.requireDomainGrant()
 
       grant = current.accessToken === grant.accessToken ? await this.refreshDomain() : current
       live()
@@ -4581,7 +4454,7 @@ export class MatrixAccount {
       if (
         generation !== this.generation ||
         current.storageKey !== owner.storageKey ||
-        current.domain?.sessionId !== grant.sessionId
+        this.domainGrant(current)?.sessionId !== grant.sessionId
       ) {
         throw new MatrixCompanyFileError('cancelled')
       }
@@ -4598,7 +4471,7 @@ export class MatrixAccount {
         throw error
       }
       live()
-      const current = this.domainOwner().domain!
+      const current = this.requireDomainGrant()
       grant = current.accessToken === grant.accessToken ? await this.refreshDomain() : current
       live()
       result = await request()
@@ -4620,7 +4493,7 @@ export class MatrixAccount {
       signal.throwIfAborted()
       const current = this.domainOwner()
       if (generation !== this.generation || current.storageKey !== owner.storageKey ||
-          current.domain?.sessionId !== grant.sessionId) {
+          this.domainGrant(current)?.sessionId !== grant.sessionId) {
         throw new MatrixCompanyFileError('cancelled')
       }
     }
@@ -4636,7 +4509,7 @@ export class MatrixAccount {
         throw error
       }
       live()
-      const current = this.domainOwner().domain!
+      const current = this.requireDomainGrant()
       grant = current.accessToken === grant.accessToken ? await this.refreshDomain() : current
       live()
       const result = await request()
@@ -5011,11 +4884,7 @@ export class MatrixAccount {
         throw new Error('matrix_pet_cancelled')
       }
 
-      const current = this.domainOwner().domain
-
-      if (!current) {
-        throw new Error('matrix_domain_connection_required')
-      }
+      const current = this.requireDomainGrant()
 
       grant = current.accessToken === grant.accessToken ? await this.refreshDomain() : current
       result = await send()
@@ -5052,11 +4921,7 @@ export class MatrixAccount {
         throw new Error('matrix_pet_cancelled')
       }
 
-      const current = this.domainOwner().domain
-
-      if (!current) {
-        throw new Error('matrix_domain_connection_required')
-      }
+      const current = this.requireDomainGrant()
 
       grant = current.accessToken === grant.accessToken ? await this.refreshDomain() : current
       result = await send()
@@ -5124,14 +4989,15 @@ export class MatrixAccount {
   /** The domain grant for roster calls, renewed only near expiry, as the lease does. */
   private async agentGrant(): Promise<DomainGrant> {
     const record = this.domainOwner()
+    const grant = this.domainGrant(record)
 
-    if (!record.domain || !this.config.domain) {
+    if (!grant || !this.config.domain) {
       throw new Error('matrix_domain_connection_required')
     }
 
-    return record.domain.expiresAt !== undefined && record.domain.expiresAt <= Date.now() + 30_000
+    return grant.expiresAt !== undefined && grant.expiresAt <= Date.now() + 30_000
       ? this.refreshDomain()
-      : record.domain
+      : grant
   }
 
   async appTurn(slug: string, input: MatrixAppTurn): Promise<{ text: string }> {
@@ -5139,7 +5005,7 @@ export class MatrixAccount {
     const generation = this.generation
     const enrolled = JSON.stringify(this.appEnrollment(slug))
     await this.readDomain(false)
-    const record = this.domainOwner()
+    const grant = this.requireDomainGrant()
 
     const live = () => {
       input.signal.throwIfAborted()
@@ -5147,14 +5013,14 @@ export class MatrixAccount {
       if (
         generation !== this.generation ||
         JSON.stringify(this.appEnrollment(slug)) !== enrolled ||
-        this.domainOwner().domain?.sessionId !== record.domain?.sessionId
+        this.domainGrant(this.domainOwner())?.sessionId !== grant.sessionId
       ) {
         throw new Error('matrix_invocation_cancelled')
       }
     }
 
     live()
-    const result = await requestAppTurn(this.config.domain!.resource, record.domain!, slug, input)
+    const result = await requestAppTurn(this.config.domain!.resource, grant, slug, input)
     live()
 
     return result
@@ -5304,12 +5170,14 @@ export class MatrixAccount {
       return this.participantEnrollment(selector)
     }
 
+    const initialGrant = this.domainGrant(record)
+
     if (
       enrolled?.state !== 'ready' ||
       !enrolled.credential ||
       enrolled.app ||
       enrolled.credential.expiresAt <= Date.now() ||
-      !record.domain ||
+      !initialGrant ||
       !this.config.domain
     ) {
       throw new Error('matrix_agent_unavailable')
@@ -5352,7 +5220,7 @@ export class MatrixAccount {
         }
 
         // As the lease does: refresh the domain grant once, never into another account.
-        if (generation !== this.generation || this.domainOwner().domain?.sessionId !== record.domain.sessionId) {
+        if (generation !== this.generation || this.domainGrant(this.domainOwner())?.sessionId !== initialGrant.sessionId) {
           throw new Error('matrix_login_cancelled')
         }
 
@@ -5458,7 +5326,7 @@ export class MatrixAccount {
     let grant: DomainGrant | undefined
 
     try {
-      grant = this.domainOwner().domain
+      grant = this.domainGrant(this.domainOwner())
     } catch {
       return null
     }
@@ -5497,7 +5365,7 @@ export class MatrixAccount {
     let grant: DomainGrant | undefined
 
     try {
-      grant = this.domainOwner().domain
+      grant = this.domainGrant(this.domainOwner())
     } catch {
       return null
     }
@@ -5697,7 +5565,7 @@ export class MatrixAccount {
     if (!app && agent === undefined && !participantAgentPrincipal(this.domainOwner())) {
       const record = this.domainOwner()
       const scope = this.appScope()
-      const ensured = await ensureDomainAssistant(this.config.domain!.resource, record.domain!, record.signupLanguage)
+      const ensured = await ensureDomainAssistant(this.config.domain!.resource, this.requireDomainGrant(record), record.signupLanguage)
 
       if (generation !== this.generation) {
         throw new Error('matrix_login_cancelled')
@@ -5803,10 +5671,11 @@ export class MatrixAccount {
     }
 
     this.write(setParticipant(record, intent, selector))
+    const grant = this.requireDomainGrant(record)
 
     try {
       const response = app
-        ? await requestEnrollment(this.config.domain!.resource, record.domain!, executorId, 'POST', {
+        ? await requestEnrollment(this.config.domain!.resource, grant, executorId, 'POST', {
             slug: app.slug,
             appVersionId: app.appVersionId,
             disclosureAccepted: true
@@ -5815,7 +5684,7 @@ export class MatrixAccount {
           ? hostDevice === undefined
             ? await requestEnrollment(
                 this.config.domain!.resource,
-                record.domain!,
+                grant,
                 executorId,
                 'POST',
                 undefined,
@@ -5823,7 +5692,7 @@ export class MatrixAccount {
               )
             : await requestEnrollment(
                 this.config.domain!.resource,
-                record.domain!,
+                grant,
                 executorId,
                 'POST',
                 undefined,
@@ -5831,10 +5700,10 @@ export class MatrixAccount {
                 hostDevice
               )
           : hostDevice === undefined
-            ? await requestEnrollment(this.config.domain!.resource, record.domain!, executorId, 'POST')
+            ? await requestEnrollment(this.config.domain!.resource, grant, executorId, 'POST')
             : await requestEnrollment(
                 this.config.domain!.resource,
-                record.domain!,
+                grant,
                 executorId,
                 'POST',
                 undefined,
@@ -5894,7 +5763,7 @@ export class MatrixAccount {
           agent === undefined ? undefined : { agent },
           previous,
           generation,
-          record.domain!,
+          grant,
           intent
         )
       }
@@ -5913,7 +5782,7 @@ export class MatrixAccount {
         // Cleanup must not revoke whichever successor now occupies the same slot.
         if (
           current?.storageKey === record.storageKey &&
-          current.domain?.sessionId === record.domain?.sessionId &&
+          this.domainGrant(current)?.sessionId === grant.sessionId &&
           still?.state === 'pending' &&
           still.executorId === intent.executorId &&
           still.storageKey === intent.storageKey &&
@@ -6010,13 +5879,14 @@ export class MatrixAccount {
       throw new Error('matrix_enrollment_invalid')
     }
 
-    const supported = await requestLocalEnrollmentCapabilities(this.config.domain!.resource, record.domain!)
+    const grant = this.requireDomainGrant(record)
+    const supported = await requestLocalEnrollmentCapabilities(this.config.domain!.resource, grant)
     const current = this.domainOwner()
 
     if (
       generation !== this.generation ||
       current.storageKey !== record.storageKey ||
-      current.domain?.sessionId !== record.domain?.sessionId
+      this.domainGrant(current)?.sessionId !== grant.sessionId
     ) {
       throw new Error('matrix_login_cancelled')
     }
@@ -6121,11 +5991,13 @@ export class MatrixAccount {
       }
     }
 
-    if (!record.domain || !this.config.domain) {
+    const activeGrant = this.domainGrant(record)
+
+    if (!activeGrant || !this.config.domain) {
       throw new Error('matrix_enrollment_revoke_pending')
     }
 
-    let grant = record.domain
+    let grant = activeGrant
 
     if (grant.expiresAt !== undefined && grant.expiresAt <= Date.now() + 30_000) {
       grant = await this.refreshDomain()

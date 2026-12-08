@@ -4,6 +4,10 @@ export interface MatrixConfig {
   issuer: string
   server: string
   nativeClientId: string
+  /** First-party combined OAuth client (`mac_combined`, RFC 8252 portless loopback) carrying
+   * Matrix + `urn:atum:account` in a single grant. Does not change `matrixConfigurationKey` so
+   * installed Macs keep their profile and legacy grants across upgrade. */
+  combinedClientId?: string
   callbackPort: number
   domain?: { nativeClientId: string; resource: string; callbackPort?: number }
   /** Default-off candidate gate; never enabled by a catalog response. */
@@ -144,6 +148,22 @@ export function parseMatrixConfig(value: unknown): MatrixConfig {
     }
   }
 
+  let combinedClientId: string | undefined
+
+  if (input.combinedClientId !== undefined) {
+    if (
+      !domain ||
+      typeof input.combinedClientId !== 'string' ||
+      !/^[\w.-]{1,200}$/.test(input.combinedClientId) ||
+      input.combinedClientId === input.nativeClientId ||
+      input.combinedClientId === domain.nativeClientId
+    ) {
+      throw new Error('matrix_configuration_invalid')
+    }
+
+    combinedClientId = input.combinedClientId
+  }
+
   let managedModel: MatrixConfig['managedModel']
 
   if (input.managedModel !== undefined) {
@@ -160,6 +180,7 @@ export function parseMatrixConfig(value: unknown): MatrixConfig {
     issuer: endpoint(input.issuer),
     server: endpoint(input.server).replace(/\/$/, ''),
     nativeClientId: input.nativeClientId,
+    ...(combinedClientId ? { combinedClientId } : {}),
     callbackPort: port,
     ...(input.cloudMigrationTestAgents?.length && domain ? { cloudMigrationTestAgents: [...input.cloudMigrationTestAgents] } : {}),
     // Full power is the default; only an explicit `false` is carried, so the parsed shape of every
