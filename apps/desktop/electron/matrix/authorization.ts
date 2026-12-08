@@ -45,7 +45,9 @@ export async function authorizeNative<T>({
   config,
   issuer,
   scope,
-  port,
+  port = 0,
+  callbackPath = '/',
+  hosts,
   prepare,
   commit,
   discard,
@@ -59,12 +61,17 @@ export async function authorizeNative<T>({
   config: oidc.Configuration
   issuer: string
   scope: string
-  port: number
+  port?: number
+  /** Loopback callback path registered at MAS: `/` for RFC 8252 portless combined clients,
+   * `/callback` only for legacy fixed-port Matrix-only configurations. */
+  callbackPath?: '/' | '/callback'
+  /** Loopback hosts to try in order (defaults to IPv4 then IPv6 loopback for portless `/`). */
+  hosts?: ReadonlyArray<'127.0.0.1' | '::1'>
   prepare: (grant: NativeGrant, browserLanguage?: DesktopLocale) => Promise<T>
   commit: (value: T) => void
   discard: (grant: NativeGrant) => Promise<void>
-  /** Next authorization in the same browser tab (one trip for both grants), if any. It may
-   * take a moment to be ready (the caller bounds it); nothing it does fails the sign-in. */
+  /** Next authorization in the same browser tab, if any. It may take a moment to be ready (the
+   * caller bounds it); nothing it does fails the sign-in. */
   continueTo?: () => string | undefined | Promise<string | undefined>
   /** The browser is back with this authorization's answer: called once, after the state check
    * and before the code is redeemed, so the app can come to the front while the rest plays. */
@@ -124,11 +131,13 @@ export async function authorizeNative<T>({
       return
     }
 
+    const expected = new URL(redirectUri)
+
     if (
       req.method !== 'GET' ||
-      req.headers.host !== new URL(redirectUri).host ||
-      url.origin !== new URL(redirectUri).origin ||
-      url.pathname !== '/callback'
+      req.headers.host !== expected.host ||
+      url.origin !== expected.origin ||
+      url.pathname !== callbackPath
     ) {
       page(res, 404, 'missing')
 
@@ -215,17 +224,45 @@ export async function authorizeNative<T>({
     }
   })
 
-  await new Promise<void>((yes, no) => {
-    listener.once('error', no)
-    listener.listen(port, '127.0.0.1', yes)
-  })
+  const listenOrder = hosts ?? (port === 0 && callbackPath === '/' ? (['127.0.0.1', '::1'] as const) : (['127.0.0.1'] as const))
+  let lastError: unknown
+
+  for (const host of listenOrder) {
+    try {
+      await new Promise<void>((yes, no) => {
+        const onError = (error: Error) => {
+          listener.off('listening', onListening)
+          no(error)
+        }
+        const onListening = () => {
+          listener.off('error', onError)
+          yes()
+        }
+        listener.once('error', onError)
+        listener.once('listening', onListening)
+        listener.listen({ port, host, ...(host === '::1' ? { ipv6Only: true } : {}) })
+      })
+      lastError = undefined
+      break
+    } catch (error) {
+      lastError = error
+    }
+  }
+
+  if (lastError !== undefined) {
+    listener.close()
+    throw lastError
+  }
+
   const address = listener.address()
 
   if (!address || typeof address === 'string') {
+    listener.close()
     throw new Error('matrix_callback_unavailable')
   }
 
-  redirectUri = `http://127.0.0.1:${address.port}/callback`
+  const loopbackHost = address.family === 'IPv6' ? '[::1]' : '127.0.0.1'
+  redirectUri = `http://${loopbackHost}:${address.port}${callbackPath}`
   timer = setTimeout(() => {
     finish()
     reject(new Error('matrix_login_timed_out'))

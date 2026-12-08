@@ -2,6 +2,7 @@
   "issuer": "https://auth.atumplatform.com/",
   "server": "https://chat.atumplatform.com",
   "nativeClientId": "01J00000000000000000000001",
+  "combinedClientId": "01M9ASSG4DC6M2K0MTMGDT8JPC",
   "domain": {
     "nativeClientId": "01J00000000000000000000003",
     "resource": "https://api.atumplatform.com/api/matrix/v1"

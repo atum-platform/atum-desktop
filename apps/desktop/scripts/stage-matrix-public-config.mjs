@@ -13,6 +13,7 @@ const FIELDS = {
   issuer: 'endpoint',
   server: 'endpoint',
   nativeClientId: 'client',
+  combinedClientId: 'client',
   callbackPort: 'port',
   domain: { nativeClientId: 'client', resource: 'endpoint', callbackPort: 'port' },
   appWorkspace: 'boolean',
@@ -89,6 +90,12 @@ export function parseMatrixPublicConfigForBundle(text) {
   if (value.managedModel !== undefined && value.domain === undefined) throw invalid('managedModel_without_domain')
   if (value.domain && (!value.domain.nativeClientId || !value.domain.resource)) throw invalid('domain')
   if (value.domain && value.domain.nativeClientId === value.nativeClientId) throw invalid('domain.nativeClientId')
+  if (
+    value.combinedClientId !== undefined &&
+    (!value.domain || value.combinedClientId === value.nativeClientId || value.combinedClientId === value.domain.nativeClientId)
+  ) {
+    throw invalid('combinedClientId')
+  }
   if (value.managedModel && !value.managedModel.gateway) throw invalid('managedModel')
 
   return value

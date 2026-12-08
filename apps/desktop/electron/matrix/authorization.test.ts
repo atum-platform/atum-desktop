@@ -100,8 +100,9 @@ describe('native callback lifetime', () => {
 
     for (const [path, status, title] of [
       ['/elsewhere', 404, 'Atum'],
-      ['/callback?state=wrong&code=code', 400, 'Chưa đăng nhập được'],
-      ['/callback?state=state&code=code', 200, 'Đã đăng nhập Atum']
+      ['/callback?state=state&code=code', 404, 'Atum'],
+      ['/?state=wrong&code=code', 400, 'Chưa đăng nhập được'],
+      ['/?state=state&code=code', 200, 'Đã đăng nhập Atum']
     ] as const) {
       const response = await fetch(new URL(path, redirect))
       expect(response.status).toBe(status)
@@ -186,10 +187,40 @@ describe('native callback lifetime', () => {
       expect(url.searchParams.get('code_challenge')).toBeTruthy()
       expect(url.searchParams.get('state')).toBe('state')
       expect(url.searchParams.get('response_type')).toBe('code')
-      expect(url.searchParams.get('redirect_uri')).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/callback$/)
+      expect(url.searchParams.get('redirect_uri')).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/$/)
       flow.cancel()
     }
   )
+  it('binds distinct ephemeral ports on port 0 with RFC 8252 root path, avoiding fixed-port collisions', async () => {
+    const first = await authorizeNative({ ...options(), port: undefined })
+    const second = await authorizeNative({ ...options(), port: undefined })
+    flows.push(first, second)
+    const firstRedirect = new URL(new URL(first.authorizationUrl).searchParams.get('redirect_uri')!)
+    const secondRedirect = new URL(new URL(second.authorizationUrl).searchParams.get('redirect_uri')!)
+    expect(firstRedirect.hostname).toBe('127.0.0.1')
+    expect(firstRedirect.pathname).toBe('/')
+    expect(secondRedirect.pathname).toBe('/')
+    expect(Number(firstRedirect.port)).toBeGreaterThan(0)
+    expect(Number(secondRedirect.port)).toBeGreaterThan(0)
+    expect(firstRedirect.port).not.toBe(secondRedirect.port)
+  })
+  it('supports IPv6 [::1] RFC 8252 loopback callback fallback and explicit legacy /callback path', async () => {
+    vi.mocked(oidc.authorizationCodeGrant).mockResolvedValue(token() as never)
+    const ipv6Flow = await authorizeNative({ ...options(), hosts: ['::1'] })
+    flows.push(ipv6Flow)
+    const ipv6Redirect = new URL(ipv6Flow.authorizationUrl).searchParams.get('redirect_uri')!
+    expect(ipv6Redirect).toMatch(/^http:\/\/\[::1\]:\d+\/$/)
+    expect((await fetch(new URL('/favicon.ico', ipv6Redirect))).status).toBe(404)
+    expect((await fetch(`${ipv6Redirect}?state=state&code=code`)).status).toBe(200)
+    expect(await ipv6Flow.completed).toBe('prepared')
+
+    const legacyFlow = await authorizeNative({ ...options(), callbackPath: '/callback' })
+    flows.push(legacyFlow)
+    const legacyRedirect = new URL(legacyFlow.authorizationUrl).searchParams.get('redirect_uri')!
+    expect(legacyRedirect).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/callback$/)
+    expect((await fetch(`${legacyRedirect}?state=state&code=code`)).status).toBe(200)
+    expect(await legacyFlow.completed).toBe('prepared')
+  })
   it('refuses a way-in hint outside the contract from any caller, before listening', async () => {
     for (const entry of ['Apple', 'password', 'google&prompt=none', '']) {
       await expect(authorizeNative({ ...options(), entry: entry as never })).rejects.toThrow(

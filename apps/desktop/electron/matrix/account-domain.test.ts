@@ -17,7 +17,7 @@ import { MatrixAccount, type MatrixAccountHooks } from './account'
 import { MatrixAgentContent } from './agent-content'
 import { MatrixAgentRuntime } from './agent-runtime'
 import { appBotIntake, createIntakeDialogLifetime, projectAppIntakeSetup, readAppIntakeSetup } from './app-bots/intake'
-import { authorizeNative, type NativeGrant } from './authorization'
+import { authorizeNative } from './authorization'
 import { matrixConfigurationKey, parseMatrixConfig } from './config'
 import { MatrixContinuousListening } from './continuous-listening'
 import { ensureDomainAssistant, readDomainIdentity } from './domain'
@@ -1059,29 +1059,6 @@ describe('local executor credential cleanup', () => {
   })
 })
 
-function browserGrant(value: NativeGrant) {
-  const cancel = vi.fn()
-  vi.mocked(authorizeNative).mockImplementation(async options => {
-    const completed = Promise.resolve().then(async () => {
-      try {
-        const prepared = await options.prepare(value)
-        options.commit(prepared)
-
-        return prepared
-      } catch {
-        await options.discard(value)
-        throw new Error('matrix_login_failed')
-      }
-    })
-
-    void completed.catch(() => {})
-
-    return { authorizationUrl: 'https://id.test/authorize', completed, cancel }
-  })
-
-  return cancel
-}
-
 describe('persisted agent executor withdrawal', () => {
   it('retains exact encrypted custody after an acquire refusal and restart, without automatic enrollment', async () => {
     const f = fixture()
@@ -1728,61 +1705,14 @@ describe('domain credentials within the main-owned account', () => {
     response.resolve(new Response('{}', { headers: { 'Content-Type': 'application/json' } }))
     await expect(pending).rejects.toThrow('matrix_invocation_cancelled')
   })
-  it('uses the dedicated openid client and stores no new account identity or SDK token', async () => {
-    const { account, read, open } = fixture(false)
-    browserGrant(grant)
-    expect(await account.readDomain()).toEqual(identity)
-    expect(authorizeNative).toHaveBeenCalledWith(
-      expect.objectContaining({ scope: 'openid', config: { clientId: 'domain' }, timeoutMs: 180_000 })
-    )
-    expect(open).toHaveBeenCalledTimes(1)
-    expect(read().domain.accessToken).toBe('domain-access')
-    expect(account.sdkConfiguration()).not.toHaveProperty('domain')
-    expect(account.sdkConfiguration().accessToken).toBe('matrix-access')
-    expect(account.identity()).toEqual({ userId: '@alice:test', deviceId: 'A' })
-  })
-  it('connects the Atum account after two seconds when a queued revocation is never answered', async () => {
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
-
-    try {
-      const { account, store, read, open } = fixture(false)
-      browserGrant(grant)
-      store.setItem(
-        'matrix-revocations',
-        JSON.stringify([{ issuer: config.issuer, subject: 'alice', accessToken: 'stuck', refreshToken: 'stuck-refresh', clientId: 'domain' }])
-      )
-      vi.mocked(oidc.tokenRevocation).mockImplementation(() => new Promise(() => {}))
-
-      const outcome = Promise.race([
-        account.readDomain(),
-        new Promise(resolve => setTimeout(() => resolve('held up'), 30_000))
-      ])
-
-      await vi.advanceTimersByTimeAsync(30_000)
-      await expect(outcome).resolves.toEqual(identity)
-      expect(open).toHaveBeenCalledTimes(1)
-      expect(read().domain.accessToken).toBe('domain-access')
-      expect(JSON.parse(store.getItem('matrix-revocations')!)).toEqual([expect.objectContaining({ refreshToken: 'stuck-refresh' })])
-    } finally {
-      vi.useRealTimers()
-    }
-  })
-  it('read-only recovery requires an existing grant and never starts a browser login', async () => {
+  it('never launches a legacy mac_domain interactive browser flow when a legacy record has no domain grant', async () => {
     const { account, open } = fixture(false)
     await expect(account.readDomain(false)).rejects.toThrow('matrix_domain_connection_required')
+    await expect(account.readDomain(true)).rejects.toThrow('matrix_domain_connection_required')
     await expect(account.invocation({ operation: 'recover' })).rejects.toThrow('matrix_domain_connection_required')
     expect(open).not.toHaveBeenCalled()
     expect(authorizeNative).not.toHaveBeenCalled()
     expect(readDomainIdentity).not.toHaveBeenCalled()
-  })
-  it('rejects and revokes the browser grant for another subject without linking or signing out Matrix', async () => {
-    const { account, read } = fixture(false)
-    browserGrant({ ...grant, subject: 'bob' })
-    await expect(account.readDomain()).rejects.toThrow('matrix_login_failed')
-    expect(read().domain).toBeUndefined()
-    expect(account.identity()?.userId).toBe('@alice:test')
-    expect(readDomainIdentity).not.toHaveBeenCalled()
-    expect(oidc.tokenRevocation).toHaveBeenCalledWith({ clientId: 'domain' }, 'domain-access', expect.anything())
   })
   it('restores domain access from the vault without reopening the browser', async () => {
     const { store, open } = fixture()
@@ -2022,49 +1952,13 @@ describe('domain credentials within the main-owned account', () => {
       })
     )
     await expect(account.readDomain()).rejects.toThrow('matrix_domain_signed_out')
-    // In the background it is one click to ask for (setup's Connect), never a browser by itself.
+    // Neither background nor interactive readDomain launches a legacy mac_domain OAuth hop.
     await expect(account.readDomain(false)).rejects.toThrow('matrix_domain_connection_required')
+    await expect(account.readDomain(true)).rejects.toThrow('matrix_domain_connection_required')
     expect(oidc.refreshTokenGrant).toHaveBeenCalledTimes(1)
     expect(readDomainIdentity).toHaveBeenCalledTimes(1)
     expect(authorizeNative).not.toHaveBeenCalled()
     expect(account.identity()?.userId).toBe('@alice:test')
-  })
-  it("the person's own Connect replaces an Atum account sign-in the server refused, with no sign-out", async () => {
-    const log = vi.fn()
-    const returned = vi.fn()
-    const f = fixture()
-    const account = new MatrixAccount(config, f.store, f.open, f.clearLocalHermes, f.clearAppDevice, log, { returned })
-    vi.mocked(readDomainIdentity).mockResolvedValueOnce(null)
-    vi.mocked(oidc.refreshTokenGrant).mockRejectedValueOnce(
-      new oidc.ResponseBodyError('invalid_grant', { cause: { error: 'invalid_grant' }, response: new Response('', { status: 400 }) })
-    )
-    await expect(account.readDomain()).rejects.toThrow('matrix_domain_signed_out')
-    expect(account.appScope()).toBeNull()
-
-    vi.mocked(authorizeNative).mockImplementation(async options => {
-      const value = { ...grant, accessToken: 'domain-new', refreshToken: 'domain-new-refresh' }
-      options.onCallback?.()
-
-      const completed = options.prepare(value).then(prepared => {
-        options.commit(prepared)
-
-        return prepared
-      })
-
-      return { authorizationUrl: 'https://id.test/authorize?client=domain', completed, cancel: vi.fn() }
-    })
-
-    expect(await account.readDomain()).toEqual(identity)
-    expect(f.open).toHaveBeenCalledTimes(1)
-    // The app comes back to the front when the browser does.
-    expect(returned).toHaveBeenCalledTimes(1)
-    expect(f.read().domain).toMatchObject({ accessToken: 'domain-new', refreshToken: 'domain-new-refresh' })
-    expect(f.read().domain.sessionId).not.toBe('domain-session')
-    expect(account.appScope()).not.toBeNull()
-    expect(await account.readDomain(false)).toEqual(identity)
-    // The refused one is revoked behind it, best effort.
-    expect(oidc.tokenRevocation).toHaveBeenCalledWith({ clientId: 'domain' }, 'domain-refresh', expect.anything())
-    expect(log).toHaveBeenCalledWith({ event: 'grant_revoked', client: 'domain', reason: 'session_replaced' })
   })
   it('after the platform refused a fresh Atum account token, waits five minutes before rotating on a refusal again', async () => {
     vi.useFakeTimers()
@@ -2859,22 +2753,18 @@ describe('managed model credentials', () => {
   })
 })
 
-describe('one-trip sign-in', () => {
-  /**
-   * `domain` lists how each domain authorization goes, in order: `ok` lands, `other` is
-   * another person's browser session, `unprepared` cannot even start (discovery or port).
-   * `mas` answers any request to the sign-in server itself (the sign-in never asks it first:
-   * the way in rides on the authorization URL as `atum_entry`).
-   */
+const COMBINED_CLIENT_ID = '01M9ASSG4DC6M2K0MTMGDT8JPC'
+const combinedConfig = { ...config, combinedClientId: COMBINED_CLIENT_ID }
+
+describe('single-grant combined OAuth sign-in (M-A4)', () => {
   function signInFixture(
-    domain: Array<'ok' | 'other' | 'unprepared'> = ['ok'],
     mas: (url: string) => Response = () => new Response('not found', { status: 404 }),
     domainContinuation?: {
       continueTo(): string | undefined | Promise<string | undefined>
       cancel(): void
     }
   ) {
-    const directory = mkdtempSync(path.join(tmpdir(), 'atum-one-trip-'))
+    const directory = mkdtempSync(path.join(tmpdir(), 'atum-single-grant-'))
     directories.push(directory)
 
     const store = new EncryptedStore(path.join(directory, 'vault.json'), {
@@ -2888,7 +2778,7 @@ describe('one-trip sign-in', () => {
     const returned = vi.fn()
 
     const account = new MatrixAccount(
-      config,
+      combinedConfig,
       store,
       open,
       vi.fn(async () => {}),
@@ -2898,73 +2788,49 @@ describe('one-trip sign-in', () => {
     )
 
     const flows = {
-      matrixCancel: vi.fn(),
-      domainCancel: vi.fn(),
+      cancel: vi.fn(),
       continued: undefined as string | undefined,
-      domainContinued: undefined as string | undefined,
-      returnedBeforeCommit: 0
+      returnedBeforeCommit: 0,
+      deviceId: ''
     }
 
-    const outcomes = [...domain]
-    let deviceId = ''
-    let domainAttempts = 0
-    let browserReachesDomain!: () => void
-    const redirected = new Promise<void>(resolve => (browserReachesDomain = resolve))
+    vi.mocked(readDomainIdentity).mockResolvedValue(identity)
+    vi.mocked(ensureDomainAssistant).mockResolvedValue({
+      agentPrincipal: '22345678-1234-1234-1234-123456789abc',
+      matrixUser: '@hermes:test'
+    })
+    vi.mocked(requestLocalEnrollmentCapabilities).mockResolvedValue(false)
+    vi.mocked(requestEnrollment).mockImplementation(async (_resource, _grant, executorId, method) =>
+      method === 'DELETE'
+        ? null
+        : {
+            ...identity,
+            executorId,
+            agentPrincipal: '22345678-1234-1234-1234-123456789abc',
+            userId: '@hermes:test',
+            deviceId: 'AGENT',
+            accessToken: 'agent-only',
+            expiresAt: Date.now() + 3600000
+          }
+    )
 
     vi.stubGlobal(
       'fetch',
       vi.fn(async (input: string) =>
-        String(input).startsWith(config.issuer) ? mas(String(input)) : Response.json({ user_id: '@alice:test', device_id: deviceId })
+        String(input).startsWith(config.issuer)
+          ? mas(String(input))
+          : Response.json({ user_id: '@alice:test', device_id: flows.deviceId })
       )
     )
     vi.mocked(authorizeNative).mockImplementation(async options => {
-      if (options.scope === 'openid') {
-        const outcome = outcomes.shift() ?? 'other'
-
-        if (outcome === 'unprepared') {
-          throw new Error('matrix_identity_unavailable')
-        }
-
-        const attempt = ++domainAttempts
-
-        const completed = redirected.then(async () => {
-          const value = { ...grant, subject: outcome === 'ok' ? 'alice' : 'mallory' }
-          let prepared
-
-          try {
-            prepared = await options.prepare(value)
-            options.commit(prepared)
-          } catch (error) {
-            await options.discard(value)
-            throw error
-          }
-
-          try {
-            flows.domainContinued = await options.continueTo?.()
-          } catch {
-            // As authorization.ts: a failed continuation never fails the committed domain grant.
-          }
-
-          return prepared
-        })
-
-        void completed.catch(() => {})
-
-        return {
-          authorizationUrl: `https://id.test/authorize?client=domain&attempt=${attempt}`,
-          completed,
-          cancel: flows.domainCancel
-        }
-      }
-
-      deviceId = /device:(\S+)/.exec(options.scope)![1]!
+      flows.deviceId = /urn:matrix:client:device:(\S+)/.exec(options.scope)![1]!
 
       const completed = Promise.resolve().then(async () => {
         const issued = {
           issuer: config.issuer,
           subject: 'alice',
-          accessToken: 'matrix-access',
-          refreshToken: 'matrix-refresh'
+          accessToken: 'combined-access',
+          refreshToken: 'combined-refresh'
         }
 
         // As authorization.ts: the callback is announced before the code is redeemed.
@@ -2972,7 +2838,6 @@ describe('one-trip sign-in', () => {
         flows.returnedBeforeCommit = returned.mock.calls.length
         const prepared = await options.prepare(issued)
 
-        // As authorization.ts: a grant its commit refused is revoked by the caller's discard.
         try {
           options.commit(prepared)
         } catch (error) {
@@ -2980,8 +2845,11 @@ describe('one-trip sign-in', () => {
           throw error
         }
 
-        flows.continued = await options.continueTo?.()
-        browserReachesDomain() // the browser follows the redirect in the same tab
+        try {
+          flows.continued = await options.continueTo?.()
+        } catch {
+          // A failed continuation never fails a committed sign-in.
+        }
 
         return prepared
       })
@@ -2989,13 +2857,11 @@ describe('one-trip sign-in', () => {
       void completed.catch(() => {})
 
       return {
-        authorizationUrl: `https://id.test/authorize?client=matrix${options.entry ? `&atum_entry=${options.entry}` : ''}`,
+        authorizationUrl: `https://id.test/authorize?client=${COMBINED_CLIENT_ID}${options.entry ? `&atum_entry=${options.entry}` : ''}`,
         completed,
-        cancel: flows.matrixCancel
+        cancel: flows.cancel
       }
     })
-
-    const domainAuthorizations = () => vi.mocked(authorizeNative).mock.calls.filter(([o]) => o.scope === 'openid')
 
     return {
       account,
@@ -3004,117 +2870,208 @@ describe('one-trip sign-in', () => {
       log,
       returned,
       store,
-      domainAuthorizations,
       read: () => JSON.parse(store.getItem('matrix-account')!)
     }
   }
 
-  it('signs in to Matrix and the domain in one browser trip', async () => {
+  it('signs in to Matrix and Atum domain in ONE single mac_combined hop on ephemeral port 0 and root path /', async () => {
     const { account, open, flows, read } = signInFixture()
     await expect(account.signIn()).resolves.toEqual({ domain: true })
     expect(open).toHaveBeenCalledTimes(1)
-    expect(flows.continued).toBe('https://id.test/authorize?client=domain&attempt=1')
-    expect(read().userId).toBe('@alice:test')
-    expect(read().domain.accessToken).toBe('domain-access')
+    expect(authorizeNative).toHaveBeenCalledTimes(1)
+    expect(authorizeNative).toHaveBeenCalledWith(
+      expect.objectContaining({
+        config: { clientId: COMBINED_CLIENT_ID },
+        port: 0,
+        callbackPath: '/',
+        scope: `openid urn:matrix:client:api:* urn:matrix:client:device:${flows.deviceId} urn:atum:account`
+      })
+    )
+    const saved = read()
+    expect(saved.userId).toBe('@alice:test')
+    expect(saved.combinedGrant).toBe(true)
+    expect(saved.clientId).toBe(COMBINED_CLIENT_ID)
+    expect(saved.sessionId).toBeTruthy()
+    expect(saved.accessToken).toBe('combined-access')
+    expect(saved.refreshToken).toBe('combined-refresh')
+    expect(saved.domain).toBeUndefined()
   })
+
+  it('serves Matrix, Domain, S1, managed model, and Drive from the single combined grant with one coalesced refresh queue', async () => {
+    const { account, store, read } = signInFixture()
+    await expect(account.signIn()).resolves.toEqual({ domain: true })
+
+    expect(account.sdkConfiguration().accessToken).toBe('combined-access')
+    expect(await account.readDomain(false)).toEqual(identity)
+    expect(vi.mocked(readDomainIdentity)).toHaveBeenCalledWith(
+      config.domain.resource,
+      expect.objectContaining({ accessToken: 'combined-access', sessionId: read().sessionId })
+    )
+    expect(await account.managedModelBearer()).toBe('combined-access')
+    expect(await account.driveCredential()).toEqual({ accessToken: 'combined-access' })
+    const s1Send = vi.fn(async (token: string) => token)
+    expect(await account.s1Request(s1Send, new AbortController().signal)).toBe('combined-access')
+
+    // Mark grant near expiry and trigger Matrix refresh + Domain read + Drive renewal concurrently:
+    // ALL callers MUST coalesce onto ONE single mac_combined refreshTokenGrant call!
+    store.setItem('matrix-account', JSON.stringify({ ...read(), expiresAt: 1 }))
+    const rotation = deferred<never>()
+    vi.mocked(oidc.refreshTokenGrant).mockReturnValueOnce(rotation.promise)
+
+    const matrixRefresh = account.refresh(account.sdkConfiguration().refreshToken)
+    const domainRead = account.readDomain(false)
+    const driveCred = account.driveCredential('combined-access')
+
+    await vi.waitFor(() => expect(oidc.refreshTokenGrant).toHaveBeenCalledTimes(1))
+    expect(oidc.refreshTokenGrant).toHaveBeenCalledWith({ clientId: COMBINED_CLIENT_ID }, 'combined-refresh')
+
+    rotation.resolve({
+      access_token: 'combined-rotated',
+      refresh_token: 'combined-refresh-rotated',
+      expires_in: 3600
+    } as never)
+
+    await expect(matrixRefresh).resolves.toMatchObject({ ok: true, accessToken: 'combined-rotated' })
+    await expect(domainRead).resolves.toEqual(identity)
+    await expect(driveCred).resolves.toMatchObject({ accessToken: 'combined-rotated' })
+    expect(oidc.refreshTokenGrant).toHaveBeenCalledTimes(1)
+    expect(read()).toMatchObject({
+      accessToken: 'combined-rotated',
+      refreshToken: 'combined-refresh-rotated',
+      combinedGrant: true,
+      clientId: COMBINED_CLIENT_ID
+    })
+    expect(read().domain).toBeUndefined()
+  })
+
+  it('ends both Matrix and Domain cleanly on mac_combined invalid_grant', async () => {
+    const { account, store, read, log } = signInFixture()
+    await expect(account.signIn()).resolves.toEqual({ domain: true })
+    store.setItem('matrix-account', JSON.stringify({ ...read(), expiresAt: 1 }))
+    vi.mocked(oidc.refreshTokenGrant).mockRejectedValueOnce(
+      new oidc.ResponseBodyError('invalid_grant', { cause: { error: 'invalid_grant' }, response: new Response('', { status: 400 }) })
+    )
+
+    await expect(account.readDomain(false)).rejects.toThrow('matrix_domain_signed_out')
+    expect(account.identity()).toBeNull()
+    expect(account.sessionEnded()).toMatchObject({ cause: 'refresh_rejected:invalid_grant' })
+    expect(account.isDomainRevoked()).toBe(true)
+    expect(account.appScope()).toBeNull()
+    expect(await account.driveCredential()).toBeNull()
+    expect(await account.managedModelBearer()).toBeNull()
+    expect(log).toHaveBeenCalledWith({ event: 'session_ended', client: 'matrix', cause: 'refresh_rejected:invalid_grant' })
+  })
+
+  it('revokes only the single mac_combined grant on sign-out, keeping it live until enrolled agents are deleted', async () => {
+    const { account } = signInFixture()
+    await expect(account.signIn()).resolves.toEqual({ domain: true })
+    await account.enrollHermes(false)
+    expect(account.enrollment().state).toBe('ready')
+
+    const order: string[] = []
+    vi.mocked(requestEnrollment).mockImplementationOnce(async (_resource, grantUsed, _executorId, method) => {
+      order.push(`${method}:${grantUsed.accessToken}`)
+      return null
+    })
+    vi.mocked(oidc.tokenRevocation).mockImplementation(async (cfg, token) => {
+      order.push(`revoke:${(cfg as unknown as { clientId: string }).clientId}:${token}`)
+    })
+
+    await account.signOut()
+    expect(order[0]).toBe('DELETE:combined-access')
+    expect(order).toContain(`revoke:${COMBINED_CLIENT_ID}:combined-refresh`)
+    expect(order).toContain(`revoke:${COMBINED_CLIENT_ID}:combined-access`)
+    expect(order.some(entry => entry.includes('revoke:domain:'))).toBe(false)
+  })
+
+  it('holds a combined rotation on disk-full without any heldDomain dance and recovers once room returns', async () => {
+    vi.useFakeTimers()
+
+    try {
+      const { account, store, read, log } = signInFixture()
+      await expect(account.signIn()).resolves.toEqual({ domain: true })
+      store.setItem('matrix-account', JSON.stringify({ ...read(), expiresAt: 1 }))
+      vi.mocked(oidc.refreshTokenGrant).mockResolvedValueOnce({
+        access_token: 'combined-held',
+        refresh_token: 'combined-held-refresh',
+        expires_in: 3600
+      } as never)
+
+      const disk = vi.spyOn(store, 'setItem').mockImplementation(() => {
+        throw new Error('auth_storage_write_failed')
+      })
+
+      await expect(account.readDomain(false)).rejects.toThrow('matrix_domain_unavailable')
+      expect(oidc.refreshTokenGrant).toHaveBeenCalledTimes(1)
+      expect(log).toHaveBeenCalledWith({ event: 'credential_save_failed', client: 'matrix', code: 'auth_storage_write_failed' })
+
+      disk.mockRestore()
+      await vi.advanceTimersByTimeAsync(1_000)
+      expect(read()).toMatchObject({ accessToken: 'combined-held', refreshToken: 'combined-held-refresh' })
+      expect(read().domain).toBeUndefined()
+      expect(await account.readDomain(false)).toEqual(identity)
+      expect(oidc.refreshTokenGrant).toHaveBeenCalledTimes(1)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it.each([
     ['the language chosen in the window over the browser\'s', 'vi', 'vi'],
     ['the browser\'s language when nobody chose one', undefined, 'en']
   ] as const)('records %s as the owner language for provisioning', async (_case, chosen, expected) => {
     const { account, read } = signInFixture()
     const browser = vi.mocked(authorizeNative).getMockImplementation()!
-    // The browser's sign-in page asked in English (authorization.ts reads its Accept-Language).
     vi.mocked(authorizeNative).mockImplementation(options =>
-      browser(options.scope === 'openid' ? options : { ...options, prepare: value => options.prepare(value, 'en') })
+      browser({ ...options, prepare: value => options.prepare(value, 'en') })
     )
     await expect(account.signIn('google', chosen)).resolves.toEqual({ domain: true })
     expect(read().signupLanguage).toBe(expected)
   })
-  it('continues the domain callback to Drive in the same browser tab', async () => {
+
+  it('continues the single combined callback to Drive in the same browser tab when enabled', async () => {
     const domainContinuation = {
       continueTo: vi.fn(async () => 'https://id.test/authorize?client=drive'),
       cancel: vi.fn()
     }
 
-    const { account, open, flows } = signInFixture(['ok'], undefined, domainContinuation)
+    const { account, open, flows } = signInFixture(undefined, domainContinuation)
     await expect(account.signIn()).resolves.toEqual({ domain: true })
     expect(open).toHaveBeenCalledTimes(1)
-    expect(flows.continued).toBe('https://id.test/authorize?client=domain&attempt=1')
-    expect(flows.domainContinued).toBe('https://id.test/authorize?client=drive')
+    expect(flows.continued).toBe('https://id.test/authorize?client=drive')
     expect(domainContinuation.continueTo).toHaveBeenCalledOnce()
   })
+
   it('brings the app to the front the moment the browser is back, before the code is redeemed', async () => {
     const { account, flows, returned } = signInFixture()
     await expect(account.signIn()).resolves.toEqual({ domain: true })
     expect(flows.returnedBeforeCommit).toBe(1)
     expect(returned).toHaveBeenCalledTimes(1)
   })
-  it('never links a domain grant for another person, and the Matrix sign-in stands', async () => {
-    const { account, read } = signInFixture(['other', 'other'])
-    await expect(account.signIn()).resolves.toEqual({ domain: false })
-    expect(read().userId).toBe('@alice:test')
-    expect(read().domain).toBeUndefined()
-  })
-  it('cancelling the sign-in cancels both steps', async () => {
+
+  it('cancelling the sign-in cancels the combined flow and any continuation', async () => {
     const domainContinuation = { continueTo: vi.fn(async () => undefined), cancel: vi.fn() }
-    const { account, open, flows } = signInFixture(['ok'], undefined, domainContinuation)
+    const { account, open, flows } = signInFixture(undefined, domainContinuation)
     open.mockImplementationOnce(async () => account.cancel())
     await expect(account.signIn()).rejects.toThrow()
-    expect(flows.matrixCancel).toHaveBeenCalled()
-    expect(flows.domainCancel).toHaveBeenCalled()
+    expect(flows.cancel).toHaveBeenCalled()
     expect(domainContinuation.continueTo).not.toHaveBeenCalled()
     expect(domainContinuation.cancel).toHaveBeenCalled()
   })
-  it('retries preparing the Atum account step, so the one trip still carries it', async () => {
-    const { account, open, flows, read, domainAuthorizations } = signInFixture(['unprepared', 'ok'])
-    await expect(account.signIn()).resolves.toEqual({ domain: true })
-    expect(domainAuthorizations()).toHaveLength(2)
-    expect(flows.continued).toBe('https://id.test/authorize?client=domain&attempt=1')
-    expect(open).toHaveBeenCalledTimes(1)
-    expect(read().domain.accessToken).toBe('domain-access')
-  })
-  it('never opens the browser a second time over the app: setup asks for the Atum account there', async () => {
-    const { account, open, read, domainAuthorizations } = signInFixture(['other', 'ok'])
-    await expect(account.signIn()).resolves.toEqual({ domain: false })
-    expect(open).toHaveBeenCalledTimes(1)
-    expect(domainAuthorizations()).toHaveLength(1)
-    expect(read().userId).toBe('@alice:test')
-    expect(read().domain).toBeUndefined()
-  })
-  it('waits at most two seconds at the callback for the Atum account step, then ends the tab on Atum', async () => {
-    vi.useFakeTimers()
 
-    try {
-      // Preparing it fails three times (discovery or its port), past the two seconds.
-      const { account, open, flows, read } = signInFixture(['unprepared', 'unprepared', 'unprepared', 'ok'])
-      const signedIn = account.signIn()
-      await vi.advanceTimersByTimeAsync(3_000)
-      await expect(signedIn).resolves.toEqual({ domain: false })
-      expect(flows.continued).toBeUndefined()
-      expect(open).toHaveBeenCalledTimes(1)
-      expect(read().userId).toBe('@alice:test')
-      expect(read().domain).toBeUndefined()
-    } finally {
-      vi.useRealTimers()
-    }
-  })
   it('opens the authorization URL directly with the chosen way in as its atum_entry hint', async () => {
     for (const method of ['apple', 'google', 'email', 'create'] as const) {
       const { account, open } = signInFixture()
       await account.signIn(method)
-      const matrix = vi.mocked(authorizeNative).mock.calls.find(([o]) => o.scope !== 'openid')![0]
-      expect(matrix.entry).toBe(method)
-      // Nothing probes MAS first: the browser opens the library-built URL itself.
-      expect(open.mock.calls[0]![0]).toBe(`https://id.test/authorize?client=matrix&atum_entry=${method}`)
-      // The chained domain authorization carries no hint.
-      expect(vi.mocked(authorizeNative).mock.calls.filter(([o]) => o.scope === 'openid').every(([o]) => !o.entry)).toBe(
-        true
-      )
+      expect(authorizeNative).toHaveBeenCalledTimes(1)
+      expect(vi.mocked(authorizeNative).mock.calls[0]![0].entry).toBe(method)
+      expect(open.mock.calls[0]![0]).toBe(`https://id.test/authorize?client=${COMBINED_CLIENT_ID}&atum_entry=${method}`)
       expect(fetch).not.toHaveBeenCalledWith(expect.stringMatching(/^https:\/\/id\.test\//), expect.anything())
       await account.signOut()
       vi.mocked(authorizeNative).mockClear()
     }
   })
+
   it('says why before revoking a new sign-in the vault could not save', async () => {
     const { account, store, log } = signInFixture()
     const write = store.setItem.bind(store)
@@ -3134,7 +3091,7 @@ describe('one-trip sign-in', () => {
     expect(saveFailed).toBeGreaterThanOrEqual(0)
     expect(events[saveFailed]).toEqual({ event: 'credential_save_failed', client: 'matrix', code: 'auth_storage_write_failed' })
     expect(revoked).toBeGreaterThan(saveFailed)
-    expect(oidc.tokenRevocation).toHaveBeenCalledWith(expect.anything(), 'matrix-refresh', expect.anything())
+    expect(oidc.tokenRevocation).toHaveBeenCalledWith({ clientId: COMBINED_CLIENT_ID }, 'combined-refresh', expect.anything())
   })
 })
 
@@ -3174,27 +3131,12 @@ describe('signing in again over an ended session ', () => {
   const refused = (code = 'invalid_grant') =>
     new oidc.ResponseBodyError(code, { cause: { error: code }, response: new Response('', { status: 400 }) })
 
-  /** The Atum account step in the tab: it commits when the test says (or never). */
-  function tab() {
-    let resolve!: () => void
-    let reject!: (error: Error) => void
-
-    const promise = new Promise<void>((done, fail) => {
-      resolve = done
-      reject = fail
-    })
-
-    void promise.catch(() => {})
-
-    return { promise, resolve, reject }
-  }
-
-  /** Everything this Mac keeps for the person (the Atum account sign-in, an agent with its
-   * home, the remembered recovery key), and then the sign-in server ending the chat session. */
+  /** Everything this Mac keeps for a legacy 0.20.68 user (mac_matrix + mac_domain, an agent with
+   * its home, the remembered recovery key), and then the sign-in server ending the chat session. */
   async function ended() {
     const f = fixture()
     const log = vi.fn()
-    const account = new MatrixAccount(config, f.store, f.open, f.clearLocalHermes, f.clearAppDevice, log)
+    const account = new MatrixAccount(combinedConfig, f.store, f.open, f.clearLocalHermes, f.clearAppDevice, log)
     await account.enrollHermes()
     account.retainHermesProfile('/fixture/original-profile')
     account.recoveryKey(account.identity()!, 'synthetic-remembered-key')
@@ -3206,12 +3148,9 @@ describe('signing in again over an ended session ', () => {
     return { ...f, account, log, before: f.read() }
   }
 
-  /** The browser trip, answered as `subject`: the chat sign-in, then (if asked for) the Atum
-   * account authorization in the same tab. */
-  function browserAs(subject: string, userId = `@${subject}:test`, domainGate: Promise<void> = Promise.resolve()) {
+  /** Single-hop mac_combined browser trip, answered as `subject`. */
+  function browserAs(subject: string, userId = `@${subject}:test`) {
     let deviceId = ''
-    let reachDomain!: () => void
-    const redirected = new Promise<void>(resolve => (reachDomain = resolve)).then(() => domainGate)
 
     vi.stubGlobal(
       'fetch',
@@ -3222,17 +3161,16 @@ describe('signing in again over an ended session ', () => {
       )
     )
     vi.mocked(authorizeNative).mockImplementation(async options => {
-      const domainStep = options.scope === 'openid'
+      deviceId = /device:(\S+)/.exec(options.scope)![1]!
 
-      if (!domainStep) {
-        deviceId = /device:(\S+)/.exec(options.scope)![1]!
+      const value = {
+        issuer: config.issuer,
+        subject,
+        accessToken: 'combined-again',
+        refreshToken: 'combined-again-refresh'
       }
 
-      const value = domainStep
-        ? { ...grant, subject, accessToken: 'domain-again', refreshToken: 'domain-again-refresh' }
-        : { issuer: config.issuer, subject, accessToken: 'matrix-again', refreshToken: 'matrix-again-refresh' }
-
-      const completed = (domainStep ? redirected : Promise.resolve()).then(async () => {
+      const completed = Promise.resolve().then(async () => {
         let prepared: Awaited<ReturnType<typeof options.prepare>>
 
         try {
@@ -3242,13 +3180,8 @@ describe('signing in again over an ended session ', () => {
           await options.discard(value)
 
           throw new Error('matrix_login_failed')
-        } finally {
-          if (!domainStep) {
-            reachDomain()
-          }
         }
 
-        // As authorization.ts: the tab goes on to the next step, if any, after the commit.
         await options.continueTo?.()
 
         return prepared
@@ -3257,7 +3190,7 @@ describe('signing in again over an ended session ', () => {
       void completed.catch(() => {})
 
       return {
-        authorizationUrl: `https://id.test/authorize?client=${domainStep ? 'domain' : 'matrix'}`,
+        authorizationUrl: `https://id.test/authorize?client=${COMBINED_CLIENT_ID}`,
         completed,
         cancel: vi.fn()
       }
@@ -3271,45 +3204,39 @@ describe('signing in again over an ended session ', () => {
     async method => {
       const { account } = await ended()
       browserAs('alice', '@alice:test')
-      vi.mocked(oidc.refreshTokenGrant).mockResolvedValueOnce({
-        access_token: 'domain-proved',
-        refresh_token: 'domain-proved-refresh',
-        expires_in: 300
-      } as never)
 
-      await expect(account.signIn(method)).resolves.toMatchObject({ replaced: { userId: '@alice:test' } })
+      await expect(account.signIn(method)).resolves.toMatchObject({ domain: true, replaced: { userId: '@alice:test' } })
       const calls = vi.mocked(authorizeNative).mock.calls
 
-      expect(calls.length).toBeGreaterThan(0)
-      expect(calls.every(([options]) => !('entry' in options))).toBe(true)
+      expect(calls).toHaveLength(1)
+      expect(calls[0]![0]).not.toHaveProperty('entry')
     }
   )
 
-  it('resumes the same person on the same record: a new device and keys, everything else kept', async () => {
+  it('upgrades an ended legacy 0.20.68 record to mac_combined in one hop, keeping agents/recovery and revoking both legacy grants', async () => {
     const { account, read, before, open, log } = await ended()
     const browser = browserAs('alice', '@alice:test')
-    // The Atum account sign-in proves itself with one rotation before the browser opens.
-    vi.mocked(oidc.refreshTokenGrant).mockResolvedValueOnce({
-      access_token: 'domain-proved',
-      refresh_token: 'domain-proved-refresh',
-      expires_in: 300
-    } as never)
 
     await expect(account.signIn()).resolves.toEqual({ domain: true, replaced: { userId: '@alice:test', deviceId: 'A' } })
 
-    // Signing in again over an ended session picks no way in for the person: MAS's chooser does.
-    for (const [options] of vi.mocked(authorizeNative).mock.calls) {
-      expect(options).not.toHaveProperty('entry')
-    }
+    expect(authorizeNative).toHaveBeenCalledTimes(1)
+    expect(vi.mocked(authorizeNative).mock.calls[0]![0]).toMatchObject({
+      config: { clientId: COMBINED_CLIENT_ID },
+      port: 0,
+      callbackPath: '/'
+    })
+    expect(vi.mocked(authorizeNative).mock.calls[0]![0]).not.toHaveProperty('entry')
 
     const after = read()
     expect(after.sessionEnded).toBeUndefined()
+    expect(after.domain).toBeUndefined()
     expect(after).toMatchObject({
       userId: '@alice:test',
       deviceId: browser.device(),
-      accessToken: 'matrix-again',
-      refreshToken: 'matrix-again-refresh',
-      domain: { ...before.domain, accessToken: 'domain-proved', refreshToken: 'domain-proved-refresh' },
+      clientId: COMBINED_CLIENT_ID,
+      combinedGrant: true,
+      accessToken: 'combined-again',
+      refreshToken: 'combined-again-refresh',
       enrollment: before.enrollment,
       localHermes: before.localHermes,
       ownerRecoveryKey: 'synthetic-remembered-key'
@@ -3318,237 +3245,19 @@ describe('signing in again over an ended session ', () => {
     expect(Buffer.from(after.storageKey, 'base64')).toHaveLength(32)
     expect(account.identity()).toEqual({ userId: '@alice:test', deviceId: browser.device() })
     expect(account.sessionEnded()).toBeNull()
-    // The new device takes its keys back with the remembered one: no recovery step.
     expect(account.recoveryKey(account.identity()!)).toBe('synthetic-remembered-key')
-    // One trip, for the chats only: the Atum account sign-in carried over, and the agent with it.
     expect(open).toHaveBeenCalledTimes(1)
-    expect(vi.mocked(authorizeNative).mock.calls.filter(([options]) => options.scope === 'openid')).toHaveLength(0)
     expect(account.enrollment().state).toBe('ready')
     expect(await account.readDomain()).toEqual(identity)
-    // The ended grant is revoked behind the new one, best effort (dead already: MAS answers 200);
-    // the Atum account sign-in it kept is not.
-    await vi.waitFor(() =>
+
+    // Both replaced legacy grants (mac_matrix and mac_domain) are revoked behind the new combined grant.
+    await vi.waitFor(() => {
       expect(oidc.tokenRevocation).toHaveBeenCalledWith({ clientId: 'matrix' }, 'matrix-refresh', expect.anything())
-    )
-    expect(oidc.tokenRevocation).not.toHaveBeenCalledWith(expect.anything(), 'matrix-again-refresh', expect.anything())
-    expect(oidc.tokenRevocation).not.toHaveBeenCalledWith(expect.anything(), 'domain-proved-refresh', expect.anything())
-    expect(log).toHaveBeenCalledWith({ event: 'grant_revoked', client: 'matrix', reason: 'session_replaced' })
-  })
-
-  it.each([
-    ['the network', () => new TypeError('fetch failed')],
-    [
-      'a 5xx',
-      () =>
-        Object.assign(new Error('unexpected HTTP response status code'), {
-          code: 'OAUTH_RESPONSE_IS_NOT_CONFORM',
-          cause: new Response('', { status: 503 })
-        })
-    ],
-    ['invalid_client', () => refused('invalid_client')]
-  ])(
-    'asks for the Atum account again in the same trip when %s keeps it from proving itself, revoking the old one only once the new one is saved',
-    async (_cause, failure) => {
-      const { account, read, before } = await ended()
-      const gate = tab()
-      browserAs('alice', '@alice:test', gate.promise)
-      vi.mocked(oidc.refreshTokenGrant).mockRejectedValueOnce(failure())
-
-      const signingIn = account.signIn()
-      // The chats are signed in again; the Atum account step is still in the tab.
-      await vi.waitFor(() => expect(read().accessToken).toBe('matrix-again'))
-      expect(read().domain).toEqual(before.domain)
-      // Nothing says the old one ended: it is still the person's only Atum account sign-in.
-      await vi.waitFor(() =>
-        expect(oidc.tokenRevocation).toHaveBeenCalledWith({ clientId: 'matrix' }, 'matrix-refresh', expect.anything())
-      )
-      expect(oidc.tokenRevocation).not.toHaveBeenCalledWith(expect.anything(), 'domain-refresh', expect.anything())
-      expect(oidc.tokenRevocation).not.toHaveBeenCalledWith(expect.anything(), 'domain-access', expect.anything())
-
-      gate.resolve()
-      await expect(signingIn).resolves.toEqual({ domain: true, replaced: { userId: '@alice:test', deviceId: 'A' } })
-      expect(read().domain).toMatchObject({ accessToken: 'domain-again', refreshToken: 'domain-again-refresh' })
-      expect(read().domain.sessionId).not.toBe(before.domain.sessionId)
-      expect(read().enrollment).toEqual(before.enrollment)
-      await vi.waitFor(() =>
-        expect(oidc.tokenRevocation).toHaveBeenCalledWith({ clientId: 'domain' }, 'domain-refresh', expect.anything())
-      )
-      expect(oidc.tokenRevocation).not.toHaveBeenCalledWith(expect.anything(), 'domain-again-refresh', expect.anything())
-    }
-  )
-
-  it('keeps the old Atum account sign-in, unrevoked, when it could not prove itself and the new one never lands', async () => {
-    const { account, read, before } = await ended()
-    const gate = tab()
-    browserAs('alice', '@alice:test', gate.promise)
-    vi.mocked(oidc.refreshTokenGrant).mockRejectedValueOnce(new TypeError('fetch failed'))
-
-    const signingIn = account.signIn()
-    await vi.waitFor(() => expect(read().accessToken).toBe('matrix-again'))
-    // The person closes the tab before the Atum account step: it never commits.
-    gate.reject(new Error('matrix_login_failed'))
-
-    await expect(signingIn).resolves.toEqual({ domain: false, replaced: { userId: '@alice:test', deviceId: 'A' } })
-    expect(read().domain).toEqual(before.domain)
-    expect(read().enrollment).toEqual(before.enrollment)
-    await account.drainRevocations()
-    expect(oidc.tokenRevocation).not.toHaveBeenCalledWith(expect.anything(), 'domain-refresh', expect.anything())
-    expect(oidc.tokenRevocation).not.toHaveBeenCalledWith(expect.anything(), 'domain-access', expect.anything())
-    // Once the sign-in server answers again, the agents carry on with it.
-    vi.mocked(oidc.refreshTokenGrant).mockResolvedValueOnce({
-      access_token: 'domain-later',
-      refresh_token: 'domain-later-refresh',
-      expires_in: 300
-    } as never)
-    vi.mocked(readDomainIdentity).mockResolvedValueOnce(null).mockResolvedValue(identity)
-    expect(await account.readDomain(false)).toEqual(identity)
-    expect(read().domain).toMatchObject({ sessionId: before.domain.sessionId, refreshToken: 'domain-later-refresh' })
-  })
-
-  it('never revokes a slow proof that lands late into the record, and revokes it once the new sign-in replaces it', async () => {
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
-
-    try {
-      const { account, read, before } = await ended()
-      const gate = tab()
-      browserAs('alice', '@alice:test', gate.promise)
-      const proof = deferred<never>()
-      vi.mocked(oidc.refreshTokenGrant).mockReturnValueOnce(proof.promise)
-
-      const signingIn = account.signIn()
-      await vi.advanceTimersByTimeAsync(5_000)
-      await vi.waitFor(() => expect(read().accessToken).toBe('matrix-again'))
-      expect(read().domain).toEqual(before.domain)
-
-      // The proof answers after the chats are signed in again: saved, the record's own.
-      proof.resolve({ access_token: 'domain-late', refresh_token: 'domain-late-refresh', expires_in: 300 } as never)
-      await vi.waitFor(() => expect(read().domain).toMatchObject({ refreshToken: 'domain-late-refresh' }))
-      await account.drainRevocations()
-      expect(oidc.tokenRevocation).not.toHaveBeenCalledWith(expect.anything(), 'domain-late-refresh', expect.anything())
-      expect(oidc.tokenRevocation).not.toHaveBeenCalledWith(expect.anything(), 'domain-refresh', expect.anything())
-
-      gate.resolve()
-      await expect(signingIn).resolves.toMatchObject({ domain: true })
-      expect(read().domain).toMatchObject({ refreshToken: 'domain-again-refresh' })
-      // Replaced by the new one, saved first: the late rotation is revoked behind it.
-      await vi.waitFor(() =>
-        expect(oidc.tokenRevocation).toHaveBeenCalledWith({ clientId: 'domain' }, 'domain-late-refresh', expect.anything())
-      )
-    } finally {
-      vi.useRealTimers()
-    }
-  })
-
-  it('a late proof that lands after the new sign-in is revoked, never written over it', async () => {
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
-
-    try {
-      const { account, read } = await ended()
-      browserAs('alice')
-      const proof = deferred<never>()
-      vi.mocked(oidc.refreshTokenGrant).mockReturnValueOnce(proof.promise)
-
-      const signingIn = account.signIn()
-      await vi.advanceTimersByTimeAsync(5_000)
-      await expect(signingIn).resolves.toMatchObject({ domain: true })
-      expect(read().domain).toMatchObject({ refreshToken: 'domain-again-refresh' })
-
-      proof.resolve({ access_token: 'domain-late', refresh_token: 'domain-late-refresh', expires_in: 300 } as never)
-      await vi.waitFor(() =>
-        expect(oidc.tokenRevocation).toHaveBeenCalledWith({ clientId: 'domain' }, 'domain-late-refresh', expect.anything())
-      )
-      expect(read().domain).toMatchObject({ refreshToken: 'domain-again-refresh' })
-    } finally {
-      vi.useRealTimers()
-    }
-  })
-
-  it('a slow proof the server refuses after the chats are saved is replaced by the Atum account step of the same trip', async () => {
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
-
-    try {
-      const { account, read, before } = await ended()
-      const gate = tab()
-      browserAs('alice', '@alice:test', gate.promise)
-      const proof = tab()
-      vi.mocked(oidc.refreshTokenGrant).mockReturnValueOnce(proof.promise.then(() => Promise.reject(refused())) as never)
-
-      const signingIn = account.signIn()
-      await vi.advanceTimersByTimeAsync(5_000)
-      await vi.waitFor(() => expect(read().accessToken).toBe('matrix-again'))
-      expect(read().domain).toEqual(before.domain)
-
-      // Refused once the chats are signed in again, while the Atum account step is still in the
-      // tab: that step is the person's own sign-in, and it replaces the refused one.
-      proof.resolve()
-      await vi.advanceTimersByTimeAsync(10)
-      gate.resolve()
-
-      await expect(signingIn).resolves.toEqual({ domain: true, replaced: { userId: '@alice:test', deviceId: 'A' } })
-      expect(read().domain).toMatchObject({ refreshToken: 'domain-again-refresh' })
-      expect(read().domain.sessionId).not.toBe(before.domain.sessionId)
-      expect(await account.readDomain(false)).toEqual(identity)
-      await vi.waitFor(() =>
-        expect(oidc.tokenRevocation).toHaveBeenCalledWith({ clientId: 'domain' }, 'domain-refresh', expect.anything())
-      )
-      expect(oidc.tokenRevocation).not.toHaveBeenCalledWith(expect.anything(), 'domain-again-refresh', expect.anything())
-    } finally {
-      vi.useRealTimers()
-    }
-  })
-
-  it('a slow proof the server refuses after the new Atum account sign-in is saved never ends that one', async () => {
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
-
-    try {
-      const { account, read, log } = await ended()
-      browserAs('alice')
-      const proof = tab()
-      vi.mocked(oidc.refreshTokenGrant).mockReturnValueOnce(proof.promise.then(() => Promise.reject(refused())) as never)
-
-      const signingIn = account.signIn()
-      await vi.advanceTimersByTimeAsync(5_000)
-      await expect(signingIn).resolves.toMatchObject({ domain: true })
-
-      // The refusal is of the sign-in the new one replaced: the agents go on with the new one.
-      proof.resolve()
-      await vi.advanceTimersByTimeAsync(10)
-      expect(read().domain).toMatchObject({ refreshToken: 'domain-again-refresh' })
-      expect(() => account.agentSdkConfiguration()).not.toThrow()
-      expect(await account.readDomain(false)).toEqual(identity)
-      expect(log).not.toHaveBeenCalledWith(expect.objectContaining({ event: 'session_ended', client: 'domain' }))
-      await account.drainRevocations()
-      expect(oidc.tokenRevocation).not.toHaveBeenCalledWith(expect.anything(), 'domain-again-refresh', expect.anything())
-    } finally {
-      vi.useRealTimers()
-    }
-  })
-
-  it('says the Atum account is not signed in when the proved sign-in is refused before the chats are saved', async () => {
-    const { account, store, read, before } = await ended()
-    browserAs('alice')
-    vi.mocked(oidc.refreshTokenGrant).mockResolvedValueOnce({
-      access_token: 'domain-proved',
-      refresh_token: 'domain-proved-refresh',
-      expires_in: 300
-    } as never)
-    const whoami = vi.mocked(fetch).getMockImplementation()!
-
-    // While the person is in the browser, an agent's renewal finds the proved sign-in refused.
-    vi.mocked(fetch).mockImplementation(async (input, init) => {
-      if (String(input).includes('/whoami') && read().domain?.expiresAt !== 1) {
-        store.setItem('matrix-account', JSON.stringify({ ...read(), domain: { ...read().domain, expiresAt: 1 } }))
-        vi.mocked(oidc.refreshTokenGrant).mockRejectedValueOnce(refused())
-        await expect(account.readDomain(false)).rejects.toThrow('matrix_domain_signed_out')
-      }
-
-      return whoami(input, init)
+      expect(oidc.tokenRevocation).toHaveBeenCalledWith({ clientId: 'domain' }, 'domain-refresh', expect.anything())
     })
-
-    await expect(account.signIn()).resolves.toEqual({ domain: false, replaced: { userId: '@alice:test', deviceId: 'A' } })
-    expect(read().accessToken).toBe('matrix-again')
-    expect(read().domain).toBeUndefined()
-    expect(read().enrollment).toEqual(before.enrollment)
+    expect(oidc.tokenRevocation).not.toHaveBeenCalledWith(expect.anything(), 'combined-again-refresh', expect.anything())
+    expect(log).toHaveBeenCalledWith({ event: 'grant_revoked', client: 'matrix', reason: 'session_replaced' })
+    expect(log).toHaveBeenCalledWith({ event: 'grant_revoked', client: 'domain', reason: 'session_replaced' })
   })
 
   it('opens the browser after two seconds when a queued revocation is never answered, the drain going on behind it', async () => {
@@ -3566,11 +3275,6 @@ describe('signing in again over an ended session ', () => {
           await new Promise(() => {})
         }
       })
-      vi.mocked(oidc.refreshTokenGrant).mockResolvedValueOnce({
-        access_token: 'domain-proved',
-        refresh_token: 'domain-proved-refresh',
-        expires_in: 300
-      } as never)
 
       const outcome = Promise.race([
         account.signIn().then(result => result),
@@ -3580,7 +3284,6 @@ describe('signing in again over an ended session ', () => {
       await vi.advanceTimersByTimeAsync(30_000)
       await expect(outcome).resolves.toMatchObject({ domain: true })
       expect(open).toHaveBeenCalledTimes(1)
-      // Still queued for the next drain, never dropped by the sign-in.
       expect(JSON.parse(store.getItem('matrix-revocations')!)).toEqual(
         expect.arrayContaining([expect.objectContaining({ refreshToken: 'stuck-refresh' })])
       )
@@ -3589,12 +3292,9 @@ describe('signing in again over an ended session ', () => {
     }
   })
 
-  it('revokes an Atum account sign-in the new one replaced at once when the vault cannot queue it', async () => {
+  it('revokes replaced legacy grants immediately when the vault cannot queue revocations', async () => {
     const { account, store, read } = await ended()
-    const gate = tab()
-    browserAs('alice', '@alice:test', gate.promise)
-    // The old one cannot prove itself (offline for a moment): it is live, not refused.
-    vi.mocked(oidc.refreshTokenGrant).mockRejectedValueOnce(new TypeError('fetch failed'))
+    browserAs('alice', '@alice:test')
     const write = store.setItem.bind(store)
 
     vi.spyOn(store, 'setItem').mockImplementation((key, value) => {
@@ -3605,74 +3305,14 @@ describe('signing in again over an ended session ', () => {
       write(key, value)
     })
 
-    gate.resolve()
     await expect(account.signIn()).resolves.toMatchObject({ domain: true })
-    expect(read().domain).toMatchObject({ refreshToken: 'domain-again-refresh' })
-    await vi.waitFor(() =>
+    expect(read()).toMatchObject({ combinedGrant: true, refreshToken: 'combined-again-refresh' })
+    expect(read().domain).toBeUndefined()
+    await vi.waitFor(() => {
       expect(oidc.tokenRevocation).toHaveBeenCalledWith({ clientId: 'domain' }, 'domain-refresh', expect.anything())
-    )
-    expect(oidc.tokenRevocation).toHaveBeenCalledWith({ clientId: 'domain' }, 'domain-access', expect.anything())
-    expect(oidc.tokenRevocation).not.toHaveBeenCalledWith(expect.anything(), 'domain-again-refresh', expect.anything())
-  })
-
-  it.each([
-    ['saved with the chats’ sign-in, and kept when the new one never lands', 'never'],
-    ['saved, then revoked once the new sign-in replaces it', 'lands'],
-    ['still held when the new sign-in replaces it, and revoked with it', 'lands-held']
-  ] as const)('a proof rotation the vault could not keep is %s', async (_case, mode) => {
-    const { account, read, store, before } = await ended()
-    const gate = tab()
-    browserAs('alice', '@alice:test', gate.promise)
-    vi.mocked(oidc.refreshTokenGrant).mockResolvedValueOnce({
-      access_token: 'domain-held',
-      refresh_token: 'domain-held-refresh',
-      expires_in: 300
-    } as never)
-    const write = store.setItem.bind(store)
-
-    const full = () => {
-      throw new Error('auth_storage_write_failed')
-    }
-
-    // The proof's rotation finds the disk full; the sign-in's own write a moment later has room,
-    // and (lands-held) the save of the held rotation right after it does not.
-    const disk = vi.spyOn(store, 'setItem').mockImplementationOnce(full).mockImplementationOnce(write)
-
-    if (mode === 'lands-held') {
-      disk.mockImplementationOnce(full)
-      // The new sign-in lands right behind the chats' one, before any retry of the save.
-      gate.resolve()
-    }
-
-    const signingIn = account.signIn()
-    await vi.waitFor(() => expect(read().accessToken).toBe('matrix-again'))
-    disk.mockRestore()
-
-    if (mode === 'never') {
-      expect(read().domain).toMatchObject({ sessionId: before.domain.sessionId, refreshToken: 'domain-held-refresh' })
-      gate.reject(new Error('matrix_login_failed'))
-      await expect(signingIn).resolves.toMatchObject({ domain: false })
-      await account.drainRevocations()
-      expect(oidc.tokenRevocation).not.toHaveBeenCalledWith(expect.anything(), 'domain-held-refresh', expect.anything())
-      expect(read().domain).toMatchObject({ refreshToken: 'domain-held-refresh' })
-
-      return
-    }
-
-    if (mode === 'lands') {
-      expect(read().domain).toMatchObject({ refreshToken: 'domain-held-refresh' })
-      gate.resolve()
-    }
-
-    await expect(signingIn).resolves.toMatchObject({ domain: true })
-    expect(read().domain).toMatchObject({ refreshToken: 'domain-again-refresh' })
-    await vi.waitFor(() =>
-      expect(oidc.tokenRevocation).toHaveBeenCalledWith({ clientId: 'domain' }, 'domain-held-refresh', expect.anything())
-    )
-
-    if (mode === 'lands-held') {
-      expect(oidc.tokenRevocation).toHaveBeenCalledWith({ clientId: 'domain' }, 'domain-refresh', expect.anything())
-    }
+      expect(oidc.tokenRevocation).toHaveBeenCalledWith({ clientId: 'domain' }, 'domain-access', expect.anything())
+    })
+    expect(oidc.tokenRevocation).not.toHaveBeenCalledWith(expect.anything(), 'combined-again-refresh', expect.anything())
   })
 
   it('signs in again even when a queued revocation is refused by the server every time', async () => {
@@ -3687,29 +3327,24 @@ describe('signing in again over an ended session ', () => {
         throw refused('invalid_client')
       }
     })
-    vi.mocked(oidc.refreshTokenGrant).mockResolvedValueOnce({
-      access_token: 'domain-proved',
-      refresh_token: 'domain-proved-refresh',
-      expires_in: 300
-    } as never)
 
     await expect(account.signIn()).resolves.toMatchObject({ domain: true })
-    expect(read().accessToken).toBe('matrix-again')
+    expect(read().accessToken).toBe('combined-again')
   })
 
-  it("refuses another person's account: the ended record stays, and only the new grant is revoked", async () => {
+  it("refuses another person's account: the ended record stays, and only the new combined grant is revoked", async () => {
     const { account, read, before, log } = await ended()
     browserAs('mallory')
 
     await expect(account.signIn()).rejects.toThrow('matrix_account_mismatch')
     expect(read()).toEqual(before)
     expect(account.sessionEnded()).toMatchObject({ cause: 'refresh_rejected:invalid_grant' })
-    expect(oidc.tokenRevocation).toHaveBeenCalledWith({ clientId: 'matrix' }, 'matrix-again-refresh', expect.anything())
+    expect(oidc.tokenRevocation).toHaveBeenCalledWith({ clientId: COMBINED_CLIENT_ID }, 'combined-again-refresh', expect.anything())
     expect(oidc.tokenRevocation).not.toHaveBeenCalledWith(expect.anything(), 'domain-refresh', expect.anything())
     expect(log).toHaveBeenCalledWith({ event: 'grant_revoked', client: 'matrix', reason: 'account_mismatch' })
   })
 
-  it('asks for the Atum account again in the same trip when that sign-in ended too, keeping the agents', async () => {
+  it('resumes cleanly into mac_combined when both legacy grants had ended, keeping agents', async () => {
     const { account, store, read, before } = await ended()
     store.setItem('matrix-account', JSON.stringify({ ...read(), domain: { ...read().domain, expiresAt: 1 } }))
     vi.mocked(oidc.refreshTokenGrant).mockRejectedValueOnce(refused())
@@ -3717,8 +3352,8 @@ describe('signing in again over an ended session ', () => {
     browserAs('alice')
 
     await expect(account.signIn()).resolves.toEqual({ domain: true, replaced: { userId: '@alice:test', deviceId: 'A' } })
-    expect(read().domain).toMatchObject({ accessToken: 'domain-again', refreshToken: 'domain-again-refresh' })
-    expect(read().domain.sessionId).not.toBe('domain-session')
+    expect(read()).toMatchObject({ combinedGrant: true, clientId: COMBINED_CLIENT_ID, refreshToken: 'combined-again-refresh' })
+    expect(read().domain).toBeUndefined()
     expect(read().enrollment).toEqual(before.enrollment)
     expect(read().localHermes).toEqual(before.localHermes)
     expect(await account.readDomain()).toEqual(identity)
