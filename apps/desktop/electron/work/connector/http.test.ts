@@ -126,3 +126,85 @@ it('retires the old credential and fails closed across a replacement on the same
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+it('serves GET /native-consent only with valid connector bearer and no Origin header, returning 404 when unconfigured', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'connector-native-consent-'))
+  const service = new ConnectorService(join(dir, 'receipts'), {
+    current: () => true,
+    resolve: async () => undefined,
+    send: async () => '$never',
+    read: async () => undefined,
+    admit: async () => true
+  })
+
+  const grant = {
+    clientId: 'connect-client-1',
+    binding: {
+      owner: 'owner-account-key',
+      agent: 'atum-connect',
+      generation: 'connect-v1',
+      mac: 'mac-id-1',
+      consent_revision: 1
+    },
+    actor: 'owner-account-key',
+    audience: 'owner_schedule' as const,
+    expiresAt: 1_750_000_000_000 + 86_400_000,
+    enabled: true
+  }
+  let liveGrants = [grant]
+
+  const unconfigured = new ConnectorHttp(service, 'fixture-secret')
+  const configured = new ConnectorHttp(service, 'fixture-secret', undefined, () => liveGrants)
+
+  try {
+    const unconfiguredBase = new URL(await unconfigured.start()).origin
+    const configuredBase = new URL(await configured.start()).origin
+
+    // Without a configured reader: missing bearer -> 401; valid bearer -> 404.
+    expect((await fetch(`${unconfiguredBase}/native-consent`)).status).toBe(401)
+    expect(
+      (await fetch(`${unconfiguredBase}/native-consent`, { headers: { authorization: 'Bearer fixture-secret' } })).status
+    ).toBe(404)
+
+    // With a configured reader: missing/wrong bearer -> 401; Origin header or wrong method -> 404.
+    expect((await fetch(`${configuredBase}/native-consent`)).status).toBe(401)
+    expect(
+      (await fetch(`${configuredBase}/native-consent`, { headers: { authorization: 'Bearer wrong-secret' } })).status
+    ).toBe(401)
+    expect(
+      (
+        await fetch(`${configuredBase}/native-consent`, {
+          headers: { authorization: 'Bearer fixture-secret', origin: 'https://example.invalid' }
+        })
+      ).status
+    ).toBe(404)
+    expect(
+      (
+        await fetch(`${configuredBase}/native-consent`, {
+          method: 'POST',
+          headers: { authorization: 'Bearer fixture-secret' }
+        })
+      ).status
+    ).toBe(404)
+
+    // Valid GET returns live grants with no-store cache control.
+    const ok = await fetch(`${configuredBase}/native-consent`, {
+      headers: { authorization: 'Bearer fixture-secret' }
+    })
+    expect(ok.status).toBe(200)
+    expect(ok.headers.get('cache-control')).toBe('no-store')
+    expect(await ok.json()).toEqual({ grants: [grant] })
+
+    // Live revocation reflects immediately on the next GET.
+    liveGrants = []
+    const revoked = await fetch(`${configuredBase}/native-consent`, {
+      headers: { authorization: 'Bearer fixture-secret' }
+    })
+    expect(revoked.status).toBe(200)
+    expect(await revoked.json()).toEqual({ grants: [] })
+  } finally {
+    await unconfigured.close()
+    await configured.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

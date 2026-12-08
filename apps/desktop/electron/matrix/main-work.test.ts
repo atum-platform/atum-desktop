@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -962,6 +962,151 @@ describe('createMatrixWork', () => {
       isPublished.mockRestore()
       lastProbe.mockRestore()
       refreshMcp.mockRestore()
+      await work.quit()
+    }
+  })
+
+  it('provisions mode-0600 native-forward.json, ATUM_WORK_MAC_ID, allowedAgents, and GET /native-consent before spawning WorkSidecar', async () => {
+    const agentUuid = '00000000-0000-4000-8000-a00000000002'
+    const { work, deps } = build({
+      eligiblePlanAgents: async () => [agentUuid.toUpperCase(), 'ignored-non-uuid']
+    }, true)
+    const accountRoot = join(deps.userData, 'work-accounts', 'a'.repeat(32))
+    const paths = workSessionPaths({ root: accountRoot })
+    let capturedEnv: Record<string, string> | undefined
+    let capturedFileExistedBeforeSpawn = false
+
+    let liveIncarnation: WorkIncarnation | undefined
+    const current = vi.spyOn(WorkHost.prototype, 'current').mockImplementation(() => liveIncarnation)
+    const startHost = vi.spyOn(WorkHost.prototype, 'start').mockImplementation(async function (this: unknown) {
+      const options = (this as {
+        options: {
+          prepare?(signal: AbortSignal): Promise<void>
+          gatewayEnvironment(): Record<string, string>
+          ready?(): void
+        }
+      }).options
+      const controller = new AbortController()
+      await options.prepare?.(controller.signal)
+      capturedEnv = options.gatewayEnvironment()
+      capturedFileExistedBeforeSpawn = Boolean(
+        capturedEnv.ATUM_WORK_FORWARD_GRANTS_FILE && existsSync(capturedEnv.ATUM_WORK_FORWARD_GRANTS_FILE)
+      )
+
+      const incarnation: WorkIncarnation = {
+        id: 'forward-grants-incarnation',
+        accountKey: 'a'.repeat(64),
+        generation: 1,
+        origin: 'http://127.0.0.1:34298',
+        home: paths.home,
+        pid: 459,
+        exited: new Promise<void>(() => {}),
+        takePairingUrl: () => undefined,
+        desktopBootstrapToken: () => 'loopback-fg-token'
+      }
+      liveIncarnation = incarnation
+      options.ready?.()
+
+      return incarnation
+    })
+
+    let capturedForwardGrants: {
+      registerClient(clientId: string): unknown
+      revokeAll(): number
+    } | undefined
+    const refreshMcp = vi.spyOn(WorkT3McpPublication.prototype, 'refresh').mockImplementation(async target => {
+      capturedForwardGrants = target.forwardGrants
+      target.forwardGrants?.registerClient('connect-client-live')
+    })
+    const watch = vi.spyOn(modelDefault, 'watchWorkModelDefault').mockReturnValue({
+      ready: Promise.resolve(),
+      refresh: new Promise(() => {})
+    })
+    const realFetch = globalThis.fetch
+    vi.stubGlobal('fetch', vi.fn<typeof fetch>(async (input, init) => {
+      const url = String(input)
+      if (url.startsWith('http://127.0.0.1:34298/api/connect/link-state')) {
+        return Response.json({ linked: true, linkableHere: false, tunnelHostname: 'mac.example.test' })
+      }
+      if (url.startsWith('http://127.0.0.1:')) {
+        return realFetch(input, init)
+      }
+
+      return Response.json({ ok: true })
+    }))
+
+    try {
+      await work.activate()
+      await vi.waitFor(() => expect(capturedEnv).toBeDefined())
+
+      const grantsFile = capturedEnv!.ATUM_WORK_FORWARD_GRANTS_FILE
+      const macId = capturedEnv!.ATUM_WORK_MAC_ID
+      const connectorUrl = capturedEnv!.ATUM_WORK_CONNECTOR_URL
+      const connectorToken = capturedEnv!.ATUM_WORK_CONNECTOR_TOKEN
+
+      expect(capturedFileExistedBeforeSpawn).toBe(true)
+      expect(grantsFile).toBe(join(accountRoot, 'work', 'native-forward.json'))
+      expect(macId).toBeTruthy()
+      expect(connectorUrl).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/ask$/u)
+      expect(connectorToken).toBeTruthy()
+
+      if (process.platform !== 'win32') {
+        expect(lstatSync(grantsFile!).mode & 0o777).toBe(0o600)
+      }
+
+      await vi.waitFor(() => expect(capturedForwardGrants).toBeDefined())
+
+      // Loopback GET /native-consent serves the live grant whose binding.mac === ATUM_WORK_MAC_ID
+      // and includes canonical lowercase allowedAgents once the parallel eligiblePlanAgents() resolves.
+      const consentUrl = `${new URL(connectorUrl!).origin}/native-consent`
+      expect((await realFetch(consentUrl)).status).toBe(401)
+      let payload!: {
+        grants: Array<{
+          clientId: string
+          audience: string
+          actor: string
+          allowedAgents?: string[]
+          enabled: boolean
+          binding: { mac: string; owner: string; consent_revision: number }
+        }>
+      }
+      await vi.waitFor(async () => {
+        const consentRes = await realFetch(consentUrl, {
+          headers: { authorization: `Bearer ${connectorToken}` }
+        })
+        expect(consentRes.status).toBe(200)
+        payload = await consentRes.json()
+        expect(payload.grants).toHaveLength(1)
+        expect(payload.grants[0]?.allowedAgents).toEqual([agentUuid])
+      })
+      expect(payload.grants[0]).toMatchObject({
+        clientId: 'connect-client-live',
+        audience: 'owner_schedule',
+        actor: 'a'.repeat(64),
+        allowedAgents: [agentUuid],
+        enabled: true,
+        binding: {
+          owner: 'a'.repeat(64),
+          agent: 'atum-connect',
+          generation: 'connect-v1',
+          mac: macId,
+          consent_revision: 1
+        }
+      })
+
+      // Revoking immediately empties GET /native-consent and mode-0600 file.
+      capturedForwardGrants!.revokeAll()
+      const afterRevoke = await realFetch(consentUrl, {
+        headers: { authorization: `Bearer ${connectorToken}` }
+      })
+      expect(await afterRevoke.json()).toEqual({ grants: [] })
+      expect(JSON.parse(readFileSync(grantsFile!, 'utf8'))).toEqual([])
+    } finally {
+      vi.unstubAllGlobals()
+      current.mockRestore()
+      startHost.mockRestore()
+      refreshMcp.mockRestore()
+      watch.mockRestore()
       await work.quit()
     }
   })

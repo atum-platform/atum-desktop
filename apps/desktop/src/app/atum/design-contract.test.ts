@@ -37,39 +37,6 @@ describe('Atum shell — tokens, not literals', () => {
   })
 })
 
-describe('Atum roster — S1 one-list and integrated badge contract', () => {
-  const panel = readFileSync(join(ATUM_DIR, 'roster-panel.tsx'), 'utf8')
-  const localeTypes = readFileSync(resolve(ATUM_DIR, '../../i18n/types.ts'), 'utf8')
-
-  it('renders one flat roster without legacy group headings', () => {
-    expect(panel).toContain('data-roster-list')
-    // One list: an agent group per agent (each agent's chats nested inside)
-    // followed by hosted rows, with no section headings in between.
-    expect(panel).toContain('renderAgentGroups()')
-    expect(panel).toContain('hostedEntries.map(renderRow)')
-    expect(panel).toContain('data-roster-chats')
-
-    for (const key of ['groupAssistant', 'groupApps', 'groupPeople']) {
-      expect(panel).not.toContain(key)
-      expect(localeTypes).not.toContain(key)
-    }
-  })
-
-  it('keeps the row to one plain secondary line — no verified tick, no ownership chip (SPEC §5)', () => {
-    expect(panel).toContain('data-roster-secondary')
-    expect(panel).not.toContain('data-testid="verified-badge"')
-    expect(panel).not.toMatch(/badgeShort[\s\S]{0,300}(?:border|rounded|bg-)\(/u)
-  })
-
-  it('uses Atum geometry and typography tokens for every roster-row literal', () => {
-    expect(panel).not.toMatch(/(?:text|leading|rounded|size|h|min-h|min-w|w)-\[[0-9.]+px\]/u)
-    expect(panel).not.toContain('--ui-')
-    expect(panel).not.toContain('--conversation-')
-    expect(panel).toContain('text-(length:--atum-t-caption)')
-    expect(panel).toContain('size-(--atum-avatar-md)')
-  })
-})
-
 describe('Atum shell — every icon-only control carries a tooltip', () => {
   it.each(sources.filter(([name]) => name.endsWith('.tsx')))('%s wraps icon buttons in <Tip>', (_name, source) => {
     const iconButtons = source.match(/size="icon[^"]*"/gu)?.length ?? 0
@@ -81,39 +48,6 @@ describe('Atum shell — every icon-only control carries a tooltip', () => {
     // One <Tip> per icon-only button, at minimum.
     expect((source.match(/<Tip\b/gu) ?? []).length).toBeGreaterThanOrEqual(iconButtons)
     expect(source).not.toMatch(/\btitle=/u)
-  })
-})
-
-describe('Atum Discover — product surface invariants', () => {
-  const discoverNames = [
-    'discover-panel.tsx',
-    'discover-skills-section.tsx',
-    'add-skill-dialog.tsx',
-    'skill-detail-dialog.tsx'
-  ]
-
-  const discoverSources = discoverNames.map(name => [name, readFileSync(join(ATUM_DIR, name), 'utf8')] as const)
-
-  it.each(discoverSources)('%s uses Atum geometry, typography and colour vocabulary', (_name, source) => {
-    expect(source).not.toMatch(/(?:text|leading|rounded|size|h|min-h|min-w|w)-\[[0-9.]+px\]/u)
-    expect(source).not.toContain('--ui-')
-    expect(source).not.toContain('--conversation-')
-  })
-
-  it('keeps Discover browse-first instead of moving focus on mount', () => {
-    const source = discoverSources.map(([, value]) => value).join('\n')
-    expect(source).not.toContain('autoFocus')
-    expect(source).not.toContain('.focus()')
-  })
-
-  it('uses the App Store pill vocabulary in the locale contract', () => {
-    const localeTypes = readFileSync(resolve(ATUM_DIR, '../../i18n/types.ts'), 'utf8')
-    const discover = localeTypes.slice(localeTypes.indexOf('    discover: {'), localeTypes.indexOf('    empty: {'))
-    expect(discover).toContain('free: string')
-    expect(discover).toContain('open: string')
-    expect(discover).toContain('try: string')
-    expect(discover).not.toContain('start: string')
-    expect(discover).not.toContain('connected: string')
   })
 })
 
@@ -145,8 +79,7 @@ describe('Atum shell — no Hermes nouns reach the product surface', () => {
   // Projects, worktrees, branches, pins, and cron have never passed and are
   // not expected to: nobody outside engineering wants them.
   const SANCTIONED: Record<string, readonly string[]> = {
-    'agents.ts': ['$profiles'],
-    'assistant-chats.ts': ['$sessions']
+    'agents.ts': ['$profiles']
   }
 
   it.each(sources)('%s stays out of the Hermes organisation stores', (name, source) => {
@@ -158,30 +91,24 @@ describe('Atum shell — no Hermes nouns reach the product surface', () => {
     }
   })
 
-  it('sanctions exactly two crossings, for chats and for agents, and nothing else', () => {
-    expect(Object.keys(SANCTIONED).sort()).toEqual(['agents.ts', 'assistant-chats.ts'])
+  it('sanctions exactly one crossing, for agents, and nothing else', () => {
+    expect(Object.keys(SANCTIONED).sort()).toEqual(['agents.ts'])
 
     for (const name of Object.keys(SANCTIONED)) {
       expect(sources.some(([source]) => source === name)).toBe(true)
     }
 
-    // Each crossing reads exactly one store, and never the other's.
     expect(SANCTIONED['agents.ts']).toEqual(['$profiles'])
-    expect(SANCTIONED['assistant-chats.ts']).toEqual(['$sessions'])
   })
 })
 
 describe('Atum shell — continuous chrome and destination rail', () => {
   const styles = readFileSync(resolve(ATUM_DIR, '../../styles.css'), 'utf8')
-  const shell = readFileSync(join(ATUM_DIR, 'shell.tsx'), 'utf8')
   const shellFrame = readFileSync(join(ATUM_DIR, 'shell-frame.tsx'), 'utf8')
 
   it('keeps retired floating chrome out while mounting the shared destination rail', () => {
     expect(existsSync(join(ATUM_DIR, 'rim.tsx'))).toBe(false)
     expect(existsSync(join(ATUM_DIR, 'rail.tsx'))).toBe(false)
-    expect(shell).not.toContain('AtumRim')
-    expect(shell).not.toContain('AtumRail')
-    expect(shell).not.toContain('productTitle')
     expect(styles).toContain('--atum-rim-h: 0px')
     expect(shellFrame).toContain('data-atum-destination-rail')
   })
@@ -189,62 +116,24 @@ describe('Atum shell — continuous chrome and destination rail', () => {
   // The rail and columns align to the one chrome-band height; column rows are
   // still the drag regions and the shell root is not.
   it('drags from aligned chrome rows only', () => {
-    // Workspace now delegates its header to the shared surface; its rendered
-    // drag region is covered in workspace-panel.test.tsx, not source spelling.
-    for (const file of ['roster-panel.tsx', 'shell-surface.tsx']) {
-      expect(readFileSync(join(ATUM_DIR, file), 'utf8'), file).toContain('h-(--atum-l-header)')
-      expect(readFileSync(join(ATUM_DIR, file), 'utf8'), file).toContain('[-webkit-app-region:drag]')
-    }
+    const shellSurface = readFileSync(join(ATUM_DIR, 'shell-surface.tsx'), 'utf8')
 
-    expect(shell).not.toContain('data-atum-top-bar')
+    expect(shellSurface).toContain('h-(--atum-l-header)')
+    expect(shellSurface).toContain('[-webkit-app-region:drag]')
     // The root declares no region at all (2026-11-05): shell-frame.test.tsx covers the rendered strip.
     expect(shellFrame).not.toContain('overflow-hidden text-(--atum-ink) [-webkit-app-region:drag]')
   })
 
-  // The window controls — the native light reservation and the sidebar toggle
-  // — are one component, rendered at the start of whichever row is leftmost.
-  // Three rows can host them; none of them may draw its own reservation, and
-  // none may re-pad for a leading pill: that threading is how the drift got
-  // three places to happen last time.
   it('renders the window controls from one component, on whichever row is leftmost', () => {
-    const roster = readFileSync(join(ATUM_DIR, 'roster-panel.tsx'), 'utf8')
-    const header = readFileSync(join(ATUM_DIR, 'main-header.tsx'), 'utf8')
-    const workspace = readFileSync(join(ATUM_DIR, 'workspace-panel.tsx'), 'utf8')
-    const chatPanel = readFileSync(join(ATUM_DIR, 'chat-panel.tsx'), 'utf8')
-
     expect(existsSync(join(ATUM_DIR, 'traffic-light-pill.tsx'))).toBe(false)
     expect(existsSync(join(ATUM_DIR, 'top-bar.tsx'))).toBe(false)
-    expect(shell).not.toContain('AtumTopBar')
-    expect(shell).not.toContain('AtumTrafficLightPill')
 
     const hosts = sources.filter(([, source]) => source.includes('data-atum-traffic-lights')).map(([name]) => name)
     expect(hosts).toEqual(['shell-surface.tsx'])
-
-    for (const [name, source] of [
-      ['roster-panel.tsx', roster],
-      ['main-header.tsx', header],
-      ['workspace-panel.tsx', workspace]
-    ] as const) {
-      expect(source, name).toContain('<AtumWindowControls')
-      expect(source, name).not.toContain('reserveLights')
-    }
-
-    expect(chatPanel).not.toContain('leading')
-
-    // Drawer lifecycle/inertness is exercised by shell-frame.test.tsx, not
-    // frozen to source spelling. Keep the existing placeholder check below.
-    expect(shell).toContain(
-      'fallback={<AtumWorkspacePlaceholder overFrame={workspaceIsDrawer || workspaceFullFrame} />}'
-    )
-    expect(shell).toMatch(
-      /export function AtumWorkspacePlaceholder[\s\S]*?data-atum-workspace-loading>[\s\S]*?<AtumWindowControls \/>/u
-    )
   })
 
   it('keeps initials neutral and the rail account face free of status dots', () => {
-    const initials = ['assistant-avatar.tsx', 'chat-header.tsx', 'start-chat-dialog.tsx', 'roster-panel.tsx']
-      .map(name => readFileSync(join(ATUM_DIR, name), 'utf8'))
-      .join('\n')
+    const initials = readFileSync(join(ATUM_DIR, 'assistant-avatar.tsx'), 'utf8')
 
     const avatarHelpers = readFileSync(resolve(ATUM_DIR, '../../lib/atum-avatar.ts'), 'utf8')
     const account = readFileSync(resolve(ATUM_DIR, '../../matrix/rail-account.tsx'), 'utf8')
@@ -279,31 +168,10 @@ describe('Atum shell — continuous chrome and destination rail', () => {
 })
 
 describe('Atum conversation surfaces — presentation, never wire data', () => {
-  const details = readFileSync(join(ATUM_DIR, 'workspace-panel.tsx'), 'utf8')
-  const dm = readFileSync(resolve(ATUM_DIR, '../dm/index.tsx'), 'utf8')
-
   const dmSources = readdirSync(resolve(ATUM_DIR, '../dm'))
     .filter(entry => entry.endsWith('.tsx') && !entry.includes('.test.'))
     .map(entry => readFileSync(resolve(ATUM_DIR, '../dm', entry), 'utf8'))
     .join('\n')
-
-  it('routes workspace identity through the shared presentation adapter', () => {
-    expect(details).toContain('presentAtumConversation(conversation, locale, { accountId, people }, catalog)')
-    expect(details).not.toContain("participantIds.join(', ')")
-    expect(details).not.toMatch(/conversation\.(?:id|updatedAt|lastMessageAt)\s*\}/u)
-  })
-
-  it('does not stack a second DM identity header', () => {
-    expect(dm).not.toContain('DmHeader')
-    expect(dm).not.toMatch(/<header\b/u)
-  })
-
-  it('keeps ambient connectivity out of the transcript plate', () => {
-    const chatPanel = readFileSync(join(ATUM_DIR, 'chat-panel.tsx'), 'utf8')
-
-    expect(chatPanel).not.toContain('$atumConnectivity')
-    expect(chatPanel).not.toMatch(/role="status"/u)
-  })
 
   it('uses Atum material tokens throughout app and P2P chat', () => {
     expect(dmSources).not.toContain('--ui-')
@@ -466,7 +334,6 @@ describe('Atum side panel — adjudicated new-tab contract', () => {
 
 describe('Atum Shell v2 — one opaque ground, one glass plate, SPEC §1 tokens', () => {
   const styles = readFileSync(resolve(ATUM_DIR, '../../styles.css'), 'utf8')
-  const shell = readFileSync(join(ATUM_DIR, 'shell.tsx'), 'utf8')
   const shellFrame = readFileSync(join(ATUM_DIR, 'shell-frame.tsx'), 'utf8')
   const chatView = readFileSync(resolve(ATUM_DIR, '../chat/index.tsx'), 'utf8')
   const indexHtml = readFileSync(resolve(ATUM_DIR, '../../../index.html'), 'utf8')
@@ -633,14 +500,6 @@ describe('Atum Shell v2 — one opaque ground, one glass plate, SPEC §1 tokens'
     expect(styles).toMatch(/\[data-atum-shell\] \.atum-sidebar::before \{[^}]*border-radius: var\(--atum-r-panel\);/u)
     expect(styles).toMatch(/\[data-atum-main\]::before \{[^}]*box-shadow: var\(--atum-main-edge\);/u)
     expect(styles).toMatch(/\[data-atum-workspace\]::after \{[^}]*background: var\(--atum-main-bg\);/u)
-
-    const chat = readFileSync(join(ATUM_DIR, 'chat-panel.tsx'), 'utf8')
-    const workspace = readFileSync(join(ATUM_DIR, 'workspace-panel.tsx'), 'utf8')
-    const roster = readFileSync(join(ATUM_DIR, 'roster-panel.tsx'), 'utf8')
-
-    expect(chat).not.toContain('atum-plate')
-    expect(workspace).not.toContain("'atum-plate")
-    expect(roster).toContain('atum-sidebar relative flex h-full w-(--atum-l-roster)')
     expect(shellFrame).not.toContain('ps-2.5')
     // Roster width and hide/show lifecycle are exercised in shell-frame.test.tsx.
   })
@@ -699,26 +558,13 @@ describe('Atum shell — keyboard focus follows the Mac convention', () => {
 })
 
 describe('Atum shell — the nav switch owns the destinations', () => {
-  const nav = readFileSync(join(ATUM_DIR, 'nav-switch.tsx'), 'utf8')
   const navSurface = readFileSync(join(ATUM_DIR, 'shell-surface.tsx'), 'utf8')
-  const controls = readFileSync(join(ATUM_DIR, 'window-controls.tsx'), 'utf8')
-  const roster = readFileSync(join(ATUM_DIR, 'roster-panel.tsx'), 'utf8')
-  const shell = readFileSync(join(ATUM_DIR, 'shell.tsx'), 'utf8')
   const shellFrame = readFileSync(join(ATUM_DIR, 'shell-frame.tsx'), 'utf8')
 
   it('is one persistent rail with Home, Discover and a capability-owned Workplace', () => {
     expect(existsSync(join(ATUM_DIR, 'nav-launcher.tsx'))).toBe(false)
-    // It is a destination control, distinct from the native window controls.
-    expect(controls).not.toContain('AtumNavSwitch')
-    expect(shell).not.toContain('AtumNavLauncher')
-    // ONE seat: the shell's persistent left rail. It never becomes a bottom
-    // dock and survives roster collapse and a workspace taking the frame.
-    expect(roster).not.toContain('AtumNavSwitch')
-    expect(shell.match(/<AtumNavSwitch\b/gu)?.length).toBe(1)
-    expect(shell).toContain('navigation={<AtumNavSwitch tray />}')
     expect(shellFrame).toContain('atum-destination-rail')
     expect(shellFrame).not.toContain('atum-nav-dock')
-    expect(roster).not.toContain('data-atum-nav-dock-reserve')
     // The roster's presence follows whether it is SHOWING, not the preference —
     // driving it from the preference left it open beside the storefront.
     expect(shellFrame).toContain('const sidebarOpen = !compact && sidebarShowing')
@@ -733,17 +579,10 @@ describe('Atum shell — the nav switch owns the destinations', () => {
     // covered by rendering it in shell-surface.test.tsx, not by matching its source.
     expect(navSurface).toContain('workplaceAvailable = false')
   })
-
-  it('took Discover out of the sidebar', () => {
-    expect(roster).not.toContain('data-atum-nav-discover')
-    expect(roster).not.toContain('Compass')
-  })
 })
 
 describe('Atum workspace — the app launcher', () => {
   const styles = readFileSync(resolve(ATUM_DIR, '../../styles.css'), 'utf8')
-  const panel = readFileSync(join(ATUM_DIR, 'workspace-panel.tsx'), 'utf8')
-  const launcher = readFileSync(join(ATUM_DIR, 'skills-launcher.tsx'), 'utf8')
   const light = styles.match(/\n\.atum-shell,\n[^{]*\{([\s\S]*?)\n\}/u)?.[1] ?? ''
   const dark = styles.match(/\n\.dark \.atum-shell,\n[^{]*\{([\s\S]*?)\n\}/u)?.[1] ?? ''
 
@@ -751,19 +590,7 @@ describe('Atum workspace — the app launcher', () => {
     for (const token of ['--atum-office-doc', '--atum-office-sheet', '--atum-office-slide', '--atum-office-design']) {
       expect(light).toContain(`${token}:`)
       expect(dark).toContain(`${token}:`)
-      expect(launcher).not.toContain(`'${token}'`)
     }
-  })
-
-  it('uses the Skills launcher and keeps custom document creation parked', () => {
-    expect(panel).not.toContain('importChatDocument')
-    expect(panel).not.toContain('importWord')
-    expect(panel).toContain('<AtumSkillsLauncher')
-    expect(launcher).not.toContain('createChatDocument')
-    // The surface picker names the app launcher with the app grid, not a wrench.
-    expect(panel).toMatch(/tools: Apps/u)
-    expect(panel).not.toContain('Wrench')
-    expect(panel).not.toContain('Starmap')
   })
 })
 

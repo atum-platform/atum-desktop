@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
-import { constants, realpathSync } from 'node:fs'
+import { constants, realpathSync, type Stats } from 'node:fs'
 import { type FileHandle, lstat, mkdir, open, readdir, realpath, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 
@@ -12,8 +12,9 @@ import { readRootIdentity, type RootIdentity, sameRoot, type StatFn } from './dr
  * `WorkspaceCopies` and the Drive half of `ProtectedRoots`).
  *
  * - `prepare(grant)`: on the agent's first device command of a turn, its Drive folder
- *   (`<Drive root>/Agents/<name>`) is cloned with APFS clonefile into
- *   `~/Atum Tasks/<name>/<task8>/`, which becomes the working directory of that agent's commands.
+ *   (`<Drive root>/Agents/<name>` or `<Drive root>/Projects/Agents/<name>`) is cloned with APFS
+ *   clonefile into `~/Atum Tasks/<name>/<task8>/`, which becomes the working directory of that
+ *   agent's commands.
  *   Nothing is followed through a symlink: a symlinked folder, Drive root or copy path refuses the
  *   copy, and a symlink inside the folder is never copied. Excluded names (.hermes/, .atum/,
  *   .env*, keys, databases…) and hard-linked files are never copied. Each file's local state comes
@@ -75,7 +76,7 @@ export interface DeviceWorkspaceManifest {
 
 export interface WorkspaceCopiesOptions {
   drive: DriveForCopies
-  /** The agent's workspace label ("/Agents/T"): the owner's `POST /cloud/workspaces` (create-or-get). */
+  /** The agent's workspace label ("/Agents/T" or "/Projects/Agents/T"): the owner's `POST /cloud/workspaces` (create-or-get). */
   workspaceLabel(agentPrincipal: string): Promise<string | null>
   /** `~/Atum Tasks` (tests pass a temporary directory). */
   tasksRoot: string
@@ -140,6 +141,91 @@ export function validWorkspacePath(value: unknown): value is string {
   const segments = value.split('/')
 
   return segments.length <= COPY_LIMITS.depth && segments.every(segment => segment !== '' && segment !== '.' && segment !== '..')
+}
+
+export interface ParsedAgentWorkspaceLabel {
+  /** Exact canonical workspace label (`/Agents/<name>` or `/Projects/Agents/<name>`). */
+  label: string
+  /** Drive-root-relative workspace folder (`Agents/<name>` or `Projects/Agents/<name>`). */
+  relativeFolder: string
+  /** Canonical path segments under Drive root (`['Agents', name]` or `['Projects', 'Agents', name]`). */
+  segments: readonly string[]
+  /** Single validated agent workspace folder name (`<name>`). */
+  name: string
+  layout: 'legacy' | 'projects'
+}
+
+/**
+ * Parse an agent workspace label from `POST /cloud/workspaces`.
+ * Only the two canonical layouts are accepted: `/Agents/<name>` and `/Projects/Agents/<name>`,
+ * where `<name>` is a single safe non-hidden segment.
+ */
+export function parseAgentWorkspaceLabel(value: unknown): ParsedAgentWorkspaceLabel | null {
+  if (typeof value !== 'string' || !LABEL.test(value)) {return null}
+  const relativeFolder = value.slice(1)
+
+  if (!validWorkspacePath(relativeFolder)) {return null}
+  const segments = relativeFolder.split('/')
+  let name: string
+  let layout: 'legacy' | 'projects'
+
+  if (segments.length === 2 && segments[0] === 'Agents') {
+    name = segments[1]!
+    layout = 'legacy'
+  } else if (segments.length === 3 && segments[0] === 'Projects' && segments[1] === 'Agents') {
+    name = segments[2]!
+    layout = 'projects'
+  } else {
+    return null
+  }
+
+  if (
+    !name ||
+    name.trim() !== name ||
+    name.startsWith('.') ||
+    name.includes(':') ||
+    Buffer.byteLength(name, 'utf8') > 200 ||
+    name !== name.normalize('NFC') ||
+    excludedFromWorkspace(name)
+  ) {
+    return null
+  }
+
+  return { label: value, relativeFolder, segments, name, layout }
+}
+
+/**
+ * Resolve `<driveRoot>/<segments...>` while checking `driveRoot` and every ancestor/target segment
+ * with `lstat` and `realpath` so no symlink at any component is ever followed.
+ */
+async function resolveWorkspaceFolder(driveRoot: string, segments: readonly string[]): Promise<{ folder: string; facts: Stats }> {
+  const rootFacts = await lstat(driveRoot).catch(() => null)
+
+  if (!rootFacts) {throw new Error('workspace_unavailable')}
+
+  if (rootFacts.isSymbolicLink() || !rootFacts.isDirectory() || (await realpath(driveRoot)) !== driveRoot) {
+    throw new Error('workspace_symlink')
+  }
+
+  let current = driveRoot
+  let currentFacts = rootFacts
+
+  for (const segment of segments) {
+    current = path.join(current, segment)
+    const facts = await lstat(current).catch(() => null)
+
+    if (!facts) {throw new Error('workspace_unavailable')}
+
+    if (facts.isSymbolicLink() || !facts.isDirectory() || (await realpath(current)) !== current) {
+      throw new Error('workspace_symlink')
+    }
+
+    currentFacts = facts
+  }
+
+  if (!current.startsWith(driveRoot + path.sep)) {throw new Error('workspace_symlink')}
+
+  return { folder: current, facts: currentFacts }
 }
 
 /** The engine's conflict copies: `name_conflict-yyyyMMdd-hhmmss.ext` or `name (conflicted copy …).ext`. */
@@ -384,22 +470,16 @@ export class DriveWorkspaceCopies implements WorkspaceCopies, ProtectedRoots {
 
     const label = await this.options.workspaceLabel(grant.agentPrincipal)
     const drive = await this.options.drive.manifestFor([])
+    const parsed = parseAgentWorkspaceLabel(label)
 
-    if (!label || !LABEL.test(label) || !drive) {throw new Error('workspace_unavailable')}
+    if (!label || !parsed || !drive) {throw new Error('workspace_unavailable')}
     this.learn(drive.root)
-    const relativeFolder = label.slice(1)
-
-    if (!validWorkspacePath(relativeFolder)) {throw new Error('workspace_unavailable')}
-    const folder = path.join(drive.root, ...relativeFolder.split('/'))
-    const folderFacts = await lstat(folder).catch(() => null)
-
-    if (!folderFacts) {throw new Error('workspace_unavailable')}
-
-    if (folderFacts.isSymbolicLink() || !folderFacts.isDirectory() || (await realpath(folder)) !== folder) {throw new Error('workspace_symlink')}
+    const { relativeFolder } = parsed
+    const { folder } = await resolveWorkspaceFolder(drive.root, parsed.segments)
 
     // ~/Atum Tasks/<name>/<task8>[-n]: each level made here, none a symlink.
     const tasks = await this.tasksDirectory()
-    const name = (path.posix.basename(relativeFolder).replace(/[^A-Za-z0-9 ._-]/g, '-').replace(/^[. ]+/, '').slice(0, 64)) || 'Agent'
+    const name = (parsed.name.replace(/[^A-Za-z0-9 ._-]/g, '-').replace(/^[. ]+/, '').slice(0, 64)) || 'Agent'
     const agentDirectory = await ownDirectory(tasks, name)
     let cwd = ''
 
@@ -882,11 +962,13 @@ export class ConflictCopyRelay {
     const present = new Set<string>()
 
     for (const { agentPrincipal, label } of await this.options.folders()) {
-      if (!LABEL.test(label) || !validWorkspacePath(label.slice(1))) {continue}
-      const folder = path.join(drive.root, ...label.slice(1).split('/'))
-      const facts = await lstat(folder).catch(() => null)
+      const parsed = parseAgentWorkspaceLabel(label)
 
-      if (!facts || facts.isSymbolicLink() || !facts.isDirectory() || (await realpath(folder)) !== folder) {continue}
+      if (!parsed) {continue}
+      const resolved = await resolveWorkspaceFolder(drive.root, parsed.segments).catch(() => null)
+
+      if (!resolved) {continue}
+      const { folder, facts } = resolved
       let entries = 0
 
       const walk = async (relative: string, depth: number): Promise<void> => {

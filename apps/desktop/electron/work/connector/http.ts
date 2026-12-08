@@ -1,6 +1,8 @@
 import { createHmac, timingSafeEqual } from 'node:crypto'
 import { createServer, type Server } from 'node:http'
 
+import type { ForwardGrant } from '../sidecar/forward-grants'
+
 import type { Caller } from './contract'
 import type { ConnectorService } from './service'
 import { forwardShellMcp, type ShellMcpOptions, shellMcpPath } from './shell-mcp'
@@ -10,7 +12,8 @@ export class ConnectorHttp {
   constructor(
     private readonly service: ConnectorService,
     private readonly secret: string,
-    private readonly shellMcp?: ShellMcpOptions
+    private readonly shellMcp?: ShellMcpOptions,
+    private readonly nativeConsent?: () => readonly ForwardGrant[]
   ) {}
   async start(): Promise<string> {
     const mac = (message: string) => createHmac('sha256', this.secret).update(message).digest('base64url')
@@ -47,8 +50,27 @@ export class ConnectorHttp {
         return
       }
 
-      if (req.headers.origin || (!mcpPath && (req.method !== 'POST' || req.url !== '/ask'))) {
+      const isNativeConsent = req.method === 'GET' && req.url === '/native-consent'
+      const isAsk = req.method === 'POST' && req.url === '/ask'
+
+      if (req.headers.origin || (!mcpPath && !isAsk && !isNativeConsent)) {
         reply(404, { error: 'unavailable' })
+
+        return
+      }
+
+      if (isNativeConsent) {
+        if (!this.nativeConsent) {
+          reply(404, { error: 'unavailable' })
+
+          return
+        }
+
+        try {
+          reply(200, { grants: this.nativeConsent() })
+        } catch {
+          reply(503, { error: 'unavailable' })
+        }
 
         return
       }

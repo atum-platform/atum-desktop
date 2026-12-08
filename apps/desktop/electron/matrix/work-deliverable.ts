@@ -5,6 +5,7 @@ import path from 'node:path'
 
 import type { WorkDeliverableStatus } from '../work/sidecar/deliverable-contract'
 
+import { parseAgentWorkspaceLabel } from './device/workspace'
 import { validMacDeliverablePath } from './drive-deliverables-source'
 import { executeNativeDriveImport, type NativeDriveImportInput, type NativeWorkDriveTarget, type NativeWorkPlacement, type WorkDesignRenderer } from './drive-import-native'
 
@@ -29,7 +30,8 @@ export function parseWorkDeliverableResult(value: unknown): WorkDeliverableResul
   const { path: relativePath, format, preview } = value as Partial<WorkDeliverableResult>
 
   if (typeof format === 'string' && workDeliverableFormats.has(format as WorkDeliverableResult['format']) && preview === null &&
-      typeof relativePath === 'string' && validMacDeliverablePath(relativePath) &&
+      typeof relativePath === 'string' && !relativePath.split('/').some(segment => segment.startsWith('.')) &&
+      validMacDeliverablePath(relativePath) &&
       relativePath.toLowerCase().endsWith('.' + format)) {
     return { path: relativePath, format: format as WorkDeliverableResult['format'], preview }
   }
@@ -63,6 +65,42 @@ function directoryIdentity(folder: string): number[] {
   if (!stat.isDirectory() || realpathSync(folder) !== folder) {throw new Error('work_deliverable_directory_invalid')}
 
   return [stat.dev, stat.ino]
+}
+
+function deliverablesFolderFor(enrolledWorkspace: string | null): string[] | null {
+  const workspace = parseAgentWorkspaceLabel(enrolledWorkspace)
+
+  if (!workspace) {return null}
+  const folder = [...workspace.segments, 'deliverables']
+
+  return validMacDeliverablePath(folder.join('/')) ? folder : null
+}
+
+function isValidDeliverablesFolder(folder: readonly string[]): boolean {
+  if (folder.length === 3 && folder[0] === 'Agents' && folder[2] === 'deliverables') {
+    return deliverablesFolderFor(`/Agents/${folder[1]}`) !== null
+  }
+
+  if (folder.length === 4 && folder[0] === 'Projects' && folder[1] === 'Agents' && folder[3] === 'deliverables') {
+    return deliverablesFolderFor(`/Projects/Agents/${folder[2]}`) !== null
+  }
+
+  return false
+}
+
+function deliverablesDirectoryIdentity(root: string, folder: readonly string[]): number[] {
+  directoryIdentity(root)
+  let current = root
+  let identity: number[] = []
+
+  for (const segment of folder) {
+    current = path.join(current, segment)
+    identity = directoryIdentity(current)
+  }
+
+  if (!current.startsWith(root + path.sep)) {throw new Error('work_deliverable_directory_invalid')}
+
+  return identity
 }
 
 function sameBinding(a: NativeWorkDriveTarget, b: NativeWorkDriveTarget): boolean {
@@ -111,13 +149,11 @@ export class WorkDeliverables {
     const enrolledWorkspace = await this.drive.workspace(agentPrincipal)
 
     if (!sameLiveTarget(this.drive.target(), target)) {return undefined}
-    const workspace = enrolledWorkspace && /^\/Agents\/([^/]+)$/u.exec(enrolledWorkspace)
+    const folder = deliverablesFolderFor(enrolledWorkspace)
 
-    if (!workspace || !validMacDeliverablePath(`Agents/${workspace[1]}/deliverables`)) {
+    if (!folder) {
       throw new Error('work_deliverable_workspace_invalid')
     }
-
-    const folder = ['Agents', workspace[1], 'deliverables']
 
     if (!path.isAbsolute(outputRoot) || path.normalize(outputRoot) !== outputRoot ||
         outputRoot === target.root || outputRoot.startsWith(target.root + path.sep)) {
@@ -125,7 +161,7 @@ export class WorkDeliverables {
     }
 
     return {
-      artifactId, mainInstance, target, folder, folderIdentity: directoryIdentity(path.join(target.root, ...folder)),
+      artifactId, mainInstance, target, folder, folderIdentity: deliverablesDirectoryIdentity(target.root, folder),
       outputRoot, outputIdentity: directoryIdentity(outputRoot)
     }
   }
@@ -170,7 +206,7 @@ export class WorkDeliverables {
   }> {
     if (signal?.aborted || admitted?.() === false) {return { status: { state: 'cancelled' } }}
 
-    if (!parseWorkDeliverableResult(result)) {
+    if (!parseWorkDeliverableResult(result) || !Array.isArray(scope.folder) || !isValidDeliverablesFolder(scope.folder)) {
       return { status: { state: 'invalid' } }
     }
 

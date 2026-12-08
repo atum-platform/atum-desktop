@@ -1,7 +1,11 @@
 import { createHash } from 'node:crypto'
+import { lstatSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 
 import { expect, it, vi } from 'vitest'
 
+import { ForwardGrantsStore } from './forward-grants'
 import { WORK_T3_MCP_SET_TIMEOUT_MS, WorkT3McpPublication } from './t3-mcp'
 import { memorySecretStore } from './t3-mcp-session'
 
@@ -906,5 +910,230 @@ it('R5 P1-4: a timed-out remote set that commits then loses its response (reject
     expect(publication.isPublished(target.store, target.deviceServiceId)).toBe(false)
   } finally {
     vi.useRealTimers()
+  }
+})
+
+it('registers owner_schedule grant before /oauth/mcp/decision, syncs expiry, reuses across restart, and rotates legacy 0.20.65 records', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 't3-mcp-grants-'))
+
+  try {
+    const { target, state, sessions, request, advance } = fixture()
+    let now = START
+    const registeredClientIds: string[] = []
+    const decisionObservedGrants: Array<{ clientId: string; active: boolean; audience?: string }> = []
+    const grants = new ForwardGrantsStore({ root: dir, accountKey: target.accountKey, now: () => now })
+
+    // Mirror Work 0.1.32 McpOAuth.ts:289 deterministic client_id derivation from { client_name, redirect_uris }.
+    const customRequest: typeof fetch = async (input, init) => {
+      const url = new URL(String(input))
+
+      if (url.pathname === '/oauth/mcp/register') {
+        const body = JSON.parse(String(init?.body)) as { client_name: string; redirect_uris: string[] }
+        const clientId = `dcr-${Buffer.from(JSON.stringify([body.client_name, body.redirect_uris])).toString('base64url')}`
+        registeredClientIds.push(clientId)
+
+        return Response.json({ client_id: clientId })
+      }
+
+      if (url.pathname === '/oauth/mcp/decision') {
+        const { authorization } = JSON.parse(String(init?.body))
+        const match = grants.grants().find(g => g.clientId === authorization.client_id)
+        decisionObservedGrants.push({
+          clientId: authorization.client_id,
+          active: Boolean(match?.enabled && match.binding.mac === grants.localMacId),
+          audience: match?.audience
+        })
+      }
+
+      return request(input, init)
+    }
+
+    const withGrants = { ...target, forwardGrants: grants }
+    const makePub = () => new WorkT3McpPublication(customRequest, () => now)
+
+    // Pre-seed a legacy 0.20.65 published record (no consentAudience / no clientId).
+    sessions.set(sessionId(88), 'Atum Work')
+    target.store.set('t3-mcp-publication', JSON.stringify({
+      published: {
+        deviceServiceId: target.deviceServiceId,
+        connectUrl: `${CONNECT}/mcp`,
+        sessionId: sessionId(88),
+        expiresAt: START + 30 * DAY,
+        credential: bearer(88)
+      }
+    }))
+
+    // First refresh automatically rotates the legacy unconsented record to an owner_schedule-consented session.
+    await makePub().refresh(withGrants)
+    expect(registeredClientIds).toHaveLength(1)
+    const firstClientId = registeredClientIds[0]!
+    expect(decisionObservedGrants).toEqual([
+      { clientId: firstClientId, active: true, audience: 'owner_schedule' }
+    ])
+    expect(target.auth.revokeSession).toHaveBeenCalledExactlyOnceWith(sessionId(88))
+    expect(grants.grants()).toEqual([
+      {
+        clientId: firstClientId,
+        binding: {
+          owner: target.accountKey,
+          agent: 'atum-connect',
+          generation: 'connect-v1',
+          mac: grants.localMacId,
+          consent_revision: 1
+        },
+        actor: target.accountKey,
+        audience: 'owner_schedule',
+        expiresAt: START + 30 * DAY,
+        enabled: true
+      }
+    ])
+
+    // Reloading the store on a normal restart keeps localMacId, consentRevision=1, and reuses without re-minting.
+    now += 60_000
+    advance(60_000)
+    const reloaded = new ForwardGrantsStore({ root: dir, accountKey: target.accountKey, now: () => now })
+    expect(reloaded.localMacId).toBe(grants.localMacId)
+    expect(reloaded.consentRevision).toBe(1)
+    await makePub().refresh({ ...target, forwardGrants: reloaded })
+    expect(registeredClientIds).toHaveLength(1)
+    expect(target.call).toHaveBeenCalledTimes(1)
+
+    // Zero-downtime rotation: deterministic DCR yields a distinct client_id via the per-mint redirect_uri nonce;
+    // both old and new grants stay active until commit, then ONLY the old grant is pruned.
+    now += 23 * DAY
+    advance(23 * DAY)
+    const grantsDuringSet: string[][] = []
+    target.call.mockImplementationOnce(async () => {
+      grantsDuringSet.push(reloaded.grants().map(g => g.clientId))
+    })
+    await makePub().refresh({ ...target, forwardGrants: reloaded })
+
+    expect(registeredClientIds).toHaveLength(2)
+    const secondClientId = registeredClientIds[1]!
+    expect(secondClientId).not.toBe(firstClientId)
+    expect(grantsDuringSet).toEqual([[firstClientId, secondClientId]])
+    expect(reloaded.grants().map(g => g.clientId)).toEqual([secondClientId])
+    expect(reloaded.grants()[0]?.expiresAt).toBe(now + 30 * DAY)
+    expect(reloaded.consentRevision).toBe(1)
+    expect(state.linked).toBe(true)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+it('cleans up orphan forward grant on failed mint without disturbing the active published grant', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 't3-mcp-orphan-grant-'))
+
+  try {
+    const { target, state, request, advance } = fixture()
+    let now = START
+    let clientSeq = 0
+    const grants = new ForwardGrantsStore({ root: dir, accountKey: target.accountKey, now: () => now })
+
+    const customRequest: typeof fetch = async (input, init) => {
+      const url = new URL(String(input))
+      if (url.pathname === '/oauth/mcp/register') {
+        clientSeq += 1
+
+        return Response.json({ client_id: `connect-client-${clientSeq}` })
+      }
+
+      return request(input, init)
+    }
+
+    const withGrants = { ...target, forwardGrants: grants }
+    const pub = new WorkT3McpPublication(customRequest, () => now)
+    await pub.refresh(withGrants)
+    expect(grants.grants().map(g => g.clientId)).toEqual(['connect-client-1'])
+
+    // Trigger rotation, then fail at /api/auth/pairing-token AFTER onClientRegistered ran for connect-client-2.
+    now += 24 * DAY
+    advance(24 * DAY)
+    state.approvalDenied = true
+    await expect(pub.refresh(withGrants)).rejects.toThrow('t3_pairing_code_unavailable')
+
+    // Uncommitted grant for connect-client-2 is cleaned up; active grant for connect-client-1 remains intact.
+    expect(clientSeq).toBe(2)
+    expect(grants.grants().map(g => g.clientId)).toEqual(['connect-client-1'])
+    expect(grants.consentRevision).toBe(1)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+it('immediately revokes forward grants and bumps consentRevision on withdraw/clear even if native revoke fails', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 't3-mcp-revoke-grant-'))
+
+  try {
+    const { target, auth, request } = fixture()
+    const grants = new ForwardGrantsStore({ root: dir, accountKey: target.accountKey, now: () => START })
+    const withGrants = { ...target, forwardGrants: grants }
+    const pub = new WorkT3McpPublication(request, () => START)
+
+    await pub.refresh(withGrants)
+    expect(grants.grants()).toHaveLength(1)
+    expect(grants.consentRevision).toBe(1)
+
+    // Delayed revoke for an earlier device enrollment must NOT revoke the current grant or bump revision.
+    await pub.clear(withGrants, { revokedDeviceServiceId: 'earlier-device' })
+    expect(grants.grants()).toHaveLength(1)
+    expect(grants.consentRevision).toBe(1)
+
+    // Even when native revoke fails, grants are cleared and mode-0600 file is rewritten immediately with bumped revision.
+    auth.revokeSession.mockRejectedValueOnce(new Error('native revoke failed'))
+    await expect(pub.clear(withGrants)).rejects.toThrow('t3_mcp_native_revoke_failed')
+
+    expect(grants.grants()).toEqual([])
+    expect(grants.consentRevision).toBe(2)
+    expect(JSON.parse(readFileSync(grants.filePath, 'utf8'))).toEqual([])
+    if (process.platform !== 'win32') {
+      expect(lstatSync(grants.filePath).mode & 0o777).toBe(0o600)
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+it('invalidates local forward grants immediately in clear() without waiting for a hanging work_t3_mcp_set', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 't3-mcp-immediate-revoke-'))
+
+  try {
+    const { target, request } = fixture()
+    const grants = new ForwardGrantsStore({ root: dir, accountKey: target.accountKey, now: () => START })
+    const withGrants = { ...target, forwardGrants: grants }
+    const pub = new WorkT3McpPublication(request, () => START)
+
+    let releaseRemoteSet!: () => void
+    let remoteSetStarted!: () => void
+    const setStarted = new Promise<void>(resolve => { remoteSetStarted = resolve })
+
+    target.call.mockImplementationOnce(async operation => {
+      expect(operation).toBe('work_t3_mcp_set')
+      remoteSetStarted()
+      await new Promise<void>(resolve => { releaseRemoteSet = resolve })
+    })
+
+    const refreshing = pub.refresh(withGrants)
+    await setStarted
+    expect(grants.grants()).toHaveLength(1)
+
+    // Start clear() while work_t3_mcp_set is still hanging: local grants MUST be revoked synchronously
+    // before awaiting the in-flight publication, while remote clear remains serialized behind it.
+    const clearing = pub.clear(withGrants, {
+      shell: { deviceServiceId: target.deviceServiceId, call: target.call }
+    })
+
+    expect(grants.grants()).toEqual([])
+    expect(grants.consentRevision).toBe(2)
+    expect(JSON.parse(readFileSync(grants.filePath, 'utf8'))).toEqual([])
+
+    releaseRemoteSet()
+    await Promise.all([refreshing, clearing])
+
+    expect(grants.grants()).toEqual([])
+    expect(grants.consentRevision).toBe(2)
+    expect(target.call.mock.calls.map(([op]) => op)).toEqual(['work_t3_mcp_set', 'work_t3_mcp_clear'])
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
   }
 })
