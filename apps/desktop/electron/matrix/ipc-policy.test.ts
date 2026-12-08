@@ -1552,4 +1552,33 @@ describe('invite privacy command and notification hint boundary', () => {
       )
     }
   })
+
+  it('validates botApiReply strictly on send and rejects combined thread/reply/mention fields', () => {
+    const appId = '11111111-1111-4111-8111-1111111111aa'
+    expect(
+      parseMatrixCommand({
+        kind: 'send',
+        roomId: '!r:test',
+        body: 'Yes',
+        botApiReply: { appId, sourceEventId: '$rich-1' }
+      })
+    ).toEqual({
+      kind: 'send',
+      roomId: '!r:test',
+      body: 'Yes',
+      botApiReply: { appId, sourceEventId: '$rich-1' }
+    })
+
+    for (const bad of [
+      { kind: 'send', roomId: '!r:test', body: 'Yes', botApiReply: { appId: 'not-a-uuid', sourceEventId: '$rich-1' } },
+      { kind: 'send', roomId: '!r:test', body: 'Yes', botApiReply: { appId, sourceEventId: 'no-dollar' } },
+      { kind: 'send', roomId: '!r:test', body: 'Yes', botApiReply: { appId, sourceEventId: '$rich-1', botUserId: '@spoof:test' } },
+      { kind: 'send', roomId: '!r:test', body: 'Yes', replyTo: '$x', botApiReply: { appId, sourceEventId: '$rich-1' } },
+      { kind: 'send', roomId: '!r:test', body: 'Yes', threadRootId: '$x', botApiReply: { appId, sourceEventId: '$rich-1' } },
+      { kind: 'send', roomId: '!r:test', body: 'Yes', mentions: ['@a:test'], botApiReply: { appId, sourceEventId: '$rich-1' } },
+      { kind: 'send', roomId: '!r:test', body: 'Yes', roomMention: true, botApiReply: { appId, sourceEventId: '$rich-1' } }
+    ]) {
+      expect(() => parseMatrixCommand(bad)).toThrow('matrix_command_invalid')
+    }
+  })
 })

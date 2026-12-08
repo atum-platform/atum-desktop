@@ -115,7 +115,7 @@ export function createMatrixNotifications<Host extends { identity: MatrixIdentit
         return
       }
 
-      const { roomId, eventId, sound, title: safeTitle, subtitle: safeSubtitle, body: safeBody } = hint
+      const { roomId, eventId, sound, title: safeTitle, subtitle: safeSubtitle, body: safeBody, botApi } = hint
       const { snapshot, focused } = dependencies.current()
       const target = snapshot.rooms.find(room => room.id === roomId && room.membership === 'join')
 
@@ -149,6 +149,13 @@ export function createMatrixNotifications<Host extends { identity: MatrixIdentit
 
       const locale = snapshot.displayPreferences.language?.value ?? 'vi'
       const previewsEnabled = snapshot.displayPreferences.notificationPreviews?.value === true
+      // A Bot API message's own delivery wishes count only from a catalog app's official bot, in
+      // a room this account knows is plain. Anyone else's are ignored, never partly applied.
+      const bot =
+        botApi && target.encrypted === false && snapshot.apps?.apps.some(app => app.bot?.user_id === botApi.sender)
+          ? botApi
+          : undefined
+      const preview = previewsEnabled ? (bot?.pushPreview ?? safeBody) : undefined
       const issued = generation
       let notification: Notification | undefined
 
@@ -156,8 +163,8 @@ export function createMatrixNotifications<Host extends { identity: MatrixIdentit
         notification = dependencies.create({
           title: safeTitle ?? 'Atum',
           ...(safeSubtitle ? { subtitle: safeSubtitle } : {}),
-          body: previewsEnabled && safeBody ? safeBody : (bodies[locale] ?? bodies.vi),
-          silent: !(sound && snapshot.displayPreferences.sound?.value === true)
+          body: preview ?? (bodies[locale] ?? bodies.vi),
+          silent: Boolean(bot?.silent) || !(sound && snapshot.displayPreferences.sound?.value === true)
         })
 
         if (!notification) {
@@ -189,7 +196,7 @@ export function createMatrixNotifications<Host extends { identity: MatrixIdentit
         shown.set(notification, {
           roomId,
           armed: (unread(snapshot, roomId) ?? 0) > 0,
-          rich: Boolean(previewsEnabled && safeBody)
+          rich: Boolean(preview)
         })
 
         // Bound retained native handles, not Matrix history or push rules.

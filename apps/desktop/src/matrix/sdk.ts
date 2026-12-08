@@ -41,9 +41,9 @@ import {
   type AppBotAudienceMember,
   appBotDirectSafe
 } from '../../../../packages/app-bot-audience'
-import { BOT_API_MATRIX_METADATA } from '../../../../packages/bot-api-v1'
 import { AGENT_ONE_CONVERSATION } from '../../shared/agent-conversation/enabled'
 import { APP_UUID } from '../../shared/app-shortcuts'
+import { BOT_API_MATRIX_METADATA } from '../../shared/bot-api-protocol'
 import { DEFAULT_DESKTOP_LOCALE, desktopLocaleFor } from '../../shared/desktop-locale'
 import { LOOK_ROOM_ACCOUNT_DATA_TYPE } from '../../shared/look-pack'
 import {
@@ -223,7 +223,7 @@ import { matrixLinkPreviews } from './link-preview-media'
 import { boundedMatrixFetch, downloadMatrixAttachment } from './media'
 import { matrixMemberAvatars } from './member-avatar-media'
 import { matrixMembershipLines } from './membership-lines'
-import { matrixMessage, shownContent } from './message'
+import { matrixMessage, parseMatrixBotApiEvent, shownContent } from './message'
 import {
   editMatrixMessage,
   markMatrixRoomUnread,
@@ -2226,6 +2226,10 @@ export async function startMatrixSdk(
       retainedSelectedMessages = undefined
     }
 
+    const latestIncomingMessageId = room
+      ? latestIncomingIdInRoom(room, ignored, threadKind === 'group')
+      : undefined
+
     publish({
       state,
       ...(degraded && state === 'ready' ? { degraded: true as const } : {}),
@@ -2275,6 +2279,7 @@ export async function startMatrixSdk(
       canSend: room?.maySendMessage() ?? false,
       typing: room && room.getMyMembership() === 'join' ? typingIn(room, ignored) : [],
       messages,
+      ...(latestIncomingMessageId ? { latestIncomingMessageId } : {}),
       ...(readMarkerEventId ? { readMarkerEventId } : {}),
       ...(unreadFromEventId ? { unreadFromEventId } : {}),
       ...(room && threadKind
@@ -3413,6 +3418,87 @@ export async function startMatrixSdk(
     return joinedConversation(client, id)
   }
 
+  function latestIncomingIdInRoom(
+    targetRoom: Room,
+    ignoredSet: ReadonlySet<string>,
+    groupThreads: boolean
+  ): string | undefined {
+    const liveEvents = targetRoom.getLiveTimeline().getEvents()
+
+    for (let index = liveEvents.length - 1; index >= 0; index -= 1) {
+      const projected = message(liveEvents[index]!, ignoredSet, targetRoom, groupThreads)
+
+      if (projected && !projected.own && !projected.redacted) {
+        return projected.id
+      }
+    }
+
+    return undefined
+  }
+
+  async function assertBotApiReplyAllowed(
+    targetRoom: Room,
+    constraint: { botUserId: string; sourceEventId: string }
+  ): Promise<void> {
+    if (targetRoom.hasEncryptionStateEvent() || !(await confirmedPlainRoom(client, targetRoom))) {
+      throw new AppBotAudienceError(APP_BOT_AUDIENCE_CHANGED)
+    }
+
+    let members: AppBotAudienceMember[]
+
+    try {
+      members = await appBotCurrentMembers(client, targetRoom.roomId)
+    } catch {
+      throw new AppBotAudienceError(APP_BOT_AUDIENCE_UNKNOWN)
+    }
+
+    const ownUserId = configuration.userId
+    const ownJoined = members.some(member => member.userId === ownUserId && member.membership === 'join')
+    const botJoined = members.some(member => member.userId === constraint.botUserId && member.membership === 'join')
+    const otherMembers = members.filter(
+      member => member.userId !== ownUserId && member.userId !== constraint.botUserId
+    )
+
+    if (!ownJoined || !botJoined || otherMembers.length > 0) {
+      throw new AppBotAudienceError(APP_BOT_AUDIENCE_CHANGED)
+    }
+
+    const source = targetRoom.findEventById(constraint.sourceEventId)
+
+    if (
+      !source ||
+      source.isEncrypted() ||
+      source.isRedacted() ||
+      source.isDecryptionFailure() ||
+      source.getType() !== EventType.RoomMessage ||
+      source.getSender() !== constraint.botUserId
+    ) {
+      throw new AppBotAudienceError(APP_BOT_AUDIENCE_CHANGED)
+    }
+
+    const wireRel = source.getWireContent()?.['m.relates_to'] as Record<string, unknown> | undefined
+    const origRel = source.getOriginalContent()?.['m.relates_to'] as Record<string, unknown> | undefined
+    const rel =
+      (wireRel && typeof wireRel === 'object' ? wireRel : undefined) ??
+      (origRel && typeof origRel === 'object' ? origRel : undefined)
+
+    if (rel?.rel_type === 'm.thread') {
+      throw new AppBotAudienceError(APP_BOT_AUDIENCE_CHANGED)
+    }
+
+    const parsed = parseMatrixBotApiEvent(source, client.getSafeUserId(), targetRoom)
+
+    if (parsed.shown.replacementEncrypted || !parsed.botApi?.rich) {
+      throw new AppBotAudienceError(APP_BOT_AUDIENCE_CHANGED)
+    }
+
+    const latestIncoming = latestIncomingIdInRoom(targetRoom, new Set(client.getIgnoredUsers()), false)
+
+    if (latestIncoming !== constraint.sourceEventId) {
+      throw new AppBotAudienceError(APP_BOT_AUDIENCE_CHANGED)
+    }
+  }
+
   async function assertAppBotDirectAudience(roomId: string, directPerson: string): Promise<void> {
     let members: AppBotAudienceMember[]
 
@@ -4422,7 +4508,7 @@ export async function startMatrixSdk(
           return null
         }
 
-        return linkPreviews.read(command.roomId, command.eventId)
+        return linkPreviews.read(command.roomId, command.eventId, command.catalogBotUserIds)
 
       case 'companyAvatarUpload':
         if (state !== 'ready') {
@@ -7375,7 +7461,106 @@ export async function startMatrixSdk(
         return await sendWithTransaction(client, command.roomId, command.transactionId, send)
       }
 
+      case 'sendBotApiReply': {
+        if (command.transactionId !== undefined && !isMatrixComposerSendTransactionId(command.transactionId)) {
+          throw new Error('matrix_command_invalid')
+        }
+
+        if (stopped || state !== 'ready') {
+          throw new Error(state === 'offline' ? 'matrix_offline' : 'matrix_not_ready')
+        }
+
+        const room = joinedRoom(command.roomId)
+
+        if (room.getType() === MATRIX_NOTES_SELF_ROOM_TYPE) {
+          notesSelfAssertSend(command.roomId)
+        }
+
+        await requireMatrixRoomPeerTrust(
+          client,
+          command.roomId,
+          configuration.deviceIsolation,
+          () => !stopped && state === 'ready'
+        )
+        await founderChat.beforeSend(command.roomId)
+
+        const txnId = command.transactionId ?? client.makeTxnId()
+        const ownUserId = client.getSafeUserId()
+        const sendPath = `/rooms/${encodeURIComponent(command.roomId)}/send/${encodeURIComponent(EventType.RoomMessage)}/${encodeURIComponent(txnId)}`
+        const body = { msgtype: MsgType.Text, body: command.body }
+
+        // Single-attempt write using `client.http.request` (not `authedRequest`) so Matrix SDK's
+        // token-refresh handler can never replay the PUT without re-validating live audience first.
+        const sendSingleAttempt = async (): Promise<string> => {
+          await assertBotApiReplyAllowed(room, {
+            botUserId: command.botUserId,
+            sourceEventId: command.sourceEventId
+          })
+
+          const alreadyDelivered = findDeliveredEventForTxn(room, txnId, ownUserId)
+
+          if (alreadyDelivered?.getId()?.startsWith('$')) {
+            return alreadyDelivered.getId()!
+          }
+
+          const accessToken = client.getAccessToken()
+
+          if (
+            !accessToken ||
+            stopped ||
+            state !== 'ready' ||
+            client.getRoom(command.roomId) !== room ||
+            room.getMyMembership() !== 'join'
+          ) {
+            throw new Error('matrix_not_ready')
+          }
+
+          const response = (await client.http.request(Method.Put, sendPath, undefined, body, {
+            headers: { Authorization: `Bearer ${accessToken}` }
+          })) as { event_id?: unknown }
+
+          if (typeof response?.event_id !== 'string' || !response.event_id.startsWith('$')) {
+            throw new Error('matrix_send_failed')
+          }
+
+          return response.event_id
+        }
+
+        try {
+          return await sendSingleAttempt()
+        } catch (error) {
+          const recovered = findDeliveredEventForTxn(room, txnId, ownUserId)
+
+          if (recovered?.getId()?.startsWith('$')) {
+            return recovered.getId()!
+          }
+
+          if (error instanceof MatrixError && error.errcode === 'M_UNKNOWN_TOKEN') {
+            // Token expired after the initial check: re-run `assertBotApiReplyAllowed` (whose
+            // live `client.members` read refreshes the token and re-validates 1:1 membership)
+            // before allowing one post-refresh single-attempt PUT.
+            try {
+              return await sendSingleAttempt()
+            } catch (retryError) {
+              const recoveredAfterRefresh = findDeliveredEventForTxn(room, txnId, ownUserId)
+
+              if (recoveredAfterRefresh?.getId()?.startsWith('$')) {
+                return recoveredAfterRefresh.getId()!
+              }
+
+              throw retryError
+            }
+          }
+
+          throw error
+        }
+      }
+
       case 'send': {
+        if (command.botApiReply !== undefined) {
+          throw new Error('matrix_command_invalid')
+        }
+
         if (command.transactionId !== undefined && !isMatrixComposerSendTransactionId(command.transactionId)) {
           throw new Error('matrix_command_invalid')
         }
@@ -7499,8 +7684,8 @@ export async function startMatrixSdk(
             canMentionMatrixRoom(room, client.getSafeUserId())
         )
 
-        const privateRecipient=companyPrivateCosRecipient(room,client.getSafeUserId())
-        const mentions=[...new Set([...(command.mentions??[]),...(privateRecipient?[privateRecipient]:[])])]
+        const privateRecipient = companyPrivateCosRecipient(room, client.getSafeUserId())
+        const mentions = [...new Set([...(command.mentions ?? []), ...(privateRecipient ? [privateRecipient] : [])])]
 
         // A reply is a standard rich reply to a message of the same room. Who it names (an
         // assistant in a group) goes as standard intentional mentions.

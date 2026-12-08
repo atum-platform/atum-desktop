@@ -491,3 +491,51 @@ it('quiet hours suppress personal DM, people group, and Team space banners and r
     vi.useRealTimers()
   }
 })
+
+it('applies a verified catalog bot’s Bot API silent and push_preview wishes in a plain room only', () => {
+  const f = fixture()
+  const botUser = '@app-any-catalog-app:test'
+  const room = f.current.snapshot.rooms[0]!
+  room.encrypted = false
+  f.current.snapshot.apps = {
+    state: 'ready',
+    connections: {},
+    apps: [{ app: 'any-catalog-app', app_id: 'id', bot: { user_id: botUser } } as never]
+  }
+
+  const botHint = (eventId: string, botApi: Record<string, unknown>, extra: Record<string, unknown> = {}) => ({
+    ...f.hint,
+    eventId,
+    title: 'Bot',
+    body: 'Full message text',
+    botApi,
+    ...extra
+  })
+
+  f.offer(botHint('$silent', { sender: botUser, silent: true, pushPreview: 'Summary ready' }))
+  expect(f.create).toHaveBeenLastCalledWith({ title: 'Bot', body: 'Summary ready', silent: true })
+
+  // Default notify keeps the person's own sound; no push_preview keeps the ordinary preview.
+  f.offer(botHint('$default', { sender: botUser, silent: false }))
+  expect(f.create).toHaveBeenLastCalledWith({ title: 'Bot', body: 'Full message text', silent: false })
+
+  // Previews off: the push_preview never shows either.
+  f.current.snapshot.displayPreferences!.notificationPreviews = { value: false, writable: true }
+  f.offer(botHint('$hidden', { sender: botUser, silent: true, pushPreview: 'Summary ready' }))
+  expect(f.create).toHaveBeenLastCalledWith({ title: 'Bot', body: 'You have a new message.', silent: true })
+  f.current.snapshot.displayPreferences!.notificationPreviews = { value: true, writable: true }
+
+  // A sender that is not a catalog bot, or an encrypted room: the wishes are ignored entirely.
+  f.offer(botHint('$spoof', { sender: '@app-impostor:test', silent: true, pushPreview: 'Spoofed' }))
+  expect(f.create).toHaveBeenLastCalledWith({ title: 'Bot', body: 'Full message text', silent: false })
+  room.encrypted = true
+  f.offer(botHint('$sealed', { sender: botUser, silent: true, pushPreview: 'Sealed' }))
+  expect(f.create).toHaveBeenLastCalledWith({ title: 'Bot', body: 'Full message text', silent: false })
+  room.encrypted = false
+
+  // A malformed wish is dropped alone, and its preview text is sanitized like any other.
+  f.offer(botHint('$malformed', { sender: botUser, silent: 'yes', pushPreview: 'x' }))
+  expect(f.create).toHaveBeenLastCalledWith({ title: 'Bot', body: 'Full message text', silent: false })
+  f.offer(botHint('$clean', { sender: botUser, silent: false, pushPreview: 'Ready\x07 now' }))
+  expect(f.create).toHaveBeenLastCalledWith({ title: 'Bot', body: 'Ready now', silent: false })
+})
