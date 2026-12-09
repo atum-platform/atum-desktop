@@ -255,6 +255,7 @@ async function fixture(slug = 'river', launchProfile = 'atum.app-launch/1', botA
           guest.loaded.push(url)
           events.emit('did-start-navigation', {}, url, false, true)
           if (!guest.holdNextLoad) {
+            events.emit('did-navigate', {}, url)
             events.emit('did-finish-load')
           }
         },

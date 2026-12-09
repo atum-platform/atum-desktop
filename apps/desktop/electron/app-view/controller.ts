@@ -417,10 +417,16 @@ interface ViewRecord {
   floorPending: boolean
   /** True between calling loadURL/reload and Chromium confirming did-start-navigation for this intent. */
   awaitingLoadStart: boolean
+  /** True on a reused/previously-loaded view until did-navigate commits the active intent's document. */
+  awaitingLoadCommit: boolean
+  /** True once any document has committed or finished on this WebContents instance. */
+  hasCommittedDocument: boolean
   /** Intent guard waiting for its matching main-frame did-start-navigation. */
   pendingLoadGuard: IntentGuard | null
   /** Expected main-frame target URL for pendingLoadGuard (null for in-place reload with unknown URL). */
   pendingLoadUrl: string | null
+  /** Active provisional/committed main-frame URL for activeLoadGuard. */
+  activeLoadUrl: string | null
   /** Intent guard confirmed by did-start-navigation; only matching load events may settle it. */
   activeLoadGuard: IntentGuard | null
   /** Whether this container may be retained and reused across opens (false for legacy v1 plain-page fallback). */
@@ -565,6 +571,8 @@ export function createAppViewController(deps: AppViewControllerDeps): AppViewCon
   const blockedAccounts = new Set<string>()
   const blockedPartitions = new Set<string>()
   const partitionEpochs = new Map<string, number>()
+  /** Serializes partition clears per partition so an earlier reset can never wipe a newer session. */
+  const partitionClears = new Map<string, Promise<void>>()
 
   /**
    * Concurrent opens for the exact same `{account, generation, app}` target share one promise,
@@ -807,6 +815,25 @@ export function createAppViewController(deps: AppViewControllerDeps): AppViewCon
       return
     }
 
+    const partition = record.partition
+
+    if (blockedPartitions.has(partition)) {
+      // Never lift or bypass a pre-existing revocation/cleanup poison barrier.
+      return
+    }
+
+    const previousLanguages = configuredSessions.get(partition)?.languages ?? null
+    blockedPartitions.add(partition)
+    const nextEpoch = (partitionEpochs.get(partition) ?? 0) + 1
+    partitionEpochs.set(partition, nextEpoch)
+    record.partitionEpoch = nextEpoch
+
+    for (const [key, entry] of openings.entries()) {
+      if (entry.accountKey === record.accountKey && entry.generation <= record.generation && entry.app === record.app) {
+        openings.delete(key)
+      }
+    }
+
     record.intentId += 1
     record.documentId += 1
     record.navigationRevision += 1
@@ -833,13 +860,6 @@ export function createAppViewController(deps: AppViewControllerDeps): AppViewCon
         await Promise.race([destroyed, sleep(APP_VIEW_DESTROY_GRACE_MS)])
       }
     }
-
-    const partition = record.partition
-    const previousLanguages = configuredSessions.get(partition)?.languages ?? null
-    blockedPartitions.add(partition)
-    const nextEpoch = (partitionEpochs.get(partition) ?? 0) + 1
-    partitionEpochs.set(partition, nextEpoch)
-    record.partitionEpoch = nextEpoch
 
     const isResetCurrent = (): boolean => {
       const account = deps.account()
@@ -877,7 +897,7 @@ export function createAppViewController(deps: AppViewControllerDeps): AppViewCon
     }
 
     try {
-      await clearPartition(partition)
+      await clearPartition(partition, nextEpoch)
     } catch {
       retireBrokenRecord('account_unavailable')
 
@@ -886,6 +906,8 @@ export function createAppViewController(deps: AppViewControllerDeps): AppViewCon
 
     if (partitionEpochs.get(partition) === nextEpoch) {
       blockedPartitions.delete(partition)
+    } else {
+      return
     }
 
     try {
@@ -979,8 +1001,11 @@ export function createAppViewController(deps: AppViewControllerDeps): AppViewCon
     record.seenLaunchPaths.clear()
     record.seenLaunchParams.clear()
     record.awaitingLoadStart = false
+    record.awaitingLoadCommit = false
+    record.hasCommittedDocument = false
     record.pendingLoadGuard = null
     record.pendingLoadUrl = null
+    record.activeLoadUrl = null
     record.activeLoadGuard = null
 
     attachGuestPolicy(record)
@@ -1222,29 +1247,65 @@ export function createAppViewController(deps: AppViewControllerDeps): AppViewCon
     return entry.session
   }
 
-  const clearPartition = async (partition: string): Promise<void> => {
-    let entry = configuredSessions.get(partition)
+  const isPartitionEpochCurrent = (partition: string, expectedEpoch?: number): boolean =>
+    expectedEpoch === undefined || (partitionEpochs.get(partition) ?? 0) === expectedEpoch
 
-    if (!entry) {
-      entry = {
-        session: deps.sessionFromPartition(partition),
-        origin: null,
-        connectOrigins: new Set<string>(),
-        deny: true
+  const clearPartition = async (partition: string, expectedEpoch?: number): Promise<void> => {
+    const prior = partitionClears.get(partition)
+    let release!: () => void
+    const own = new Promise<void>(resolve => {
+      release = resolve
+    })
+    partitionClears.set(partition, own)
+
+    try {
+      if (prior) {
+        await prior.catch(() => undefined)
       }
-      configuredSessions.set(partition, entry)
-      installRequestFilter(entry)
-    }
 
-    entry.deny = true
-    entry.egress?.close()
-    entry.egress = undefined
-    entry.egressOrigins = undefined
-    entry.origin = null
-    entry.connectOrigins = new Set<string>()
-    await entry.session.closeAllConnections()
-    await entry.session.clearStorageData()
-    await entry.session.clearCache()
+      if (!isPartitionEpochCurrent(partition, expectedEpoch)) {
+        return
+      }
+
+      let entry = configuredSessions.get(partition)
+
+      if (!entry) {
+        entry = {
+          session: deps.sessionFromPartition(partition),
+          origin: null,
+          connectOrigins: new Set<string>(),
+          deny: true
+        }
+        configuredSessions.set(partition, entry)
+        installRequestFilter(entry)
+      }
+
+      entry.deny = true
+      entry.egress?.close()
+      entry.egress = undefined
+      entry.egressOrigins = undefined
+      entry.origin = null
+      entry.connectOrigins = new Set<string>()
+      await entry.session.closeAllConnections()
+
+      if (!isPartitionEpochCurrent(partition, expectedEpoch)) {
+        return
+      }
+
+      await entry.session.clearStorageData()
+
+      if (!isPartitionEpochCurrent(partition, expectedEpoch)) {
+        return
+      }
+
+      await entry.session.clearCache()
+    } finally {
+      if (partitionClears.get(partition) === own) {
+        partitionClears.delete(partition)
+      }
+
+      release()
+    }
   }
 
   // ---- guest policy --------------------------------------------------------
@@ -1492,10 +1553,14 @@ export function createAppViewController(deps: AppViewControllerDeps): AppViewCon
       }
 
       if (!inPage) {
+        record.awaitingLoadCommit = false
+        record.hasCommittedDocument = true
+        record.activeLoadUrl = url
         record.documentId += 1
         closeEditMenu(record.viewId)
-        commitIntentHistoryFloor(record, url)
       }
+
+      commitIntentHistoryFloor(record, url)
 
       const guard = captureDocumentGuard(record)
       record.lastActiveAt = now()
@@ -1542,17 +1607,26 @@ export function createAppViewController(deps: AppViewControllerDeps): AppViewCon
       ) {
         record.awaitingLoadStart = false
         record.activeLoadGuard = record.pendingLoadGuard
+        record.activeLoadUrl = url
         record.pendingLoadGuard = null
         record.pendingLoadUrl = null
+      } else if (hasActiveLoad()) {
+        record.activeLoadUrl = url
       }
     })
     contents.on('did-navigate', reportNavigation(false))
     contents.on('did-navigate-in-page', reportNavigation(true))
     contents.on('did-finish-load', () => {
-      if (!isCurrent(record) || !hasActiveLoad() || guestIds.get(contents.id) !== record.viewId) {
+      if (
+        !isCurrent(record) ||
+        !hasActiveLoad() ||
+        record.awaitingLoadCommit ||
+        guestIds.get(contents.id) !== record.viewId
+      ) {
         return
       }
 
+      record.hasCommittedDocument = true
       commitIntentHistoryFloor(record, contents.getURL?.())
       const guard = captureDocumentGuard(record)
       // A launch is terminal once its main frame painted. Do not let a stale
@@ -1568,13 +1642,22 @@ export function createAppViewController(deps: AppViewControllerDeps): AppViewCon
     })
     contents.on(
       'did-fail-load',
-      (_event: unknown, code: number, _description: string, _url: string, isMainFrame: boolean) => {
+      (_event: unknown, code: number, _description: string, failedUrl: string, isMainFrame: boolean) => {
         if (
           !isMainFrame ||
           code === -3 ||
           !isCurrent(record) ||
           !hasActiveLoad() ||
           guestIds.get(contents.id) !== record.viewId
+        ) {
+          return
+        }
+
+        if (
+          record.awaitingLoadCommit &&
+          failedUrl &&
+          record.activeLoadUrl &&
+          !sameNavigationTarget(failedUrl, record.activeLoadUrl)
         ) {
           return
         }
@@ -1939,7 +2022,9 @@ export function createAppViewController(deps: AppViewControllerDeps): AppViewCon
     record.pendingLoadGuard = guard
     record.pendingLoadUrl = target
     record.activeLoadGuard = null
+    record.activeLoadUrl = null
     record.awaitingLoadStart = true
+    record.awaitingLoadCommit = record.reused || record.hasCommittedDocument
     record.navigationBegun = true
     record.telemetry.loadStartedAt = now()
 
@@ -1965,8 +2050,10 @@ export function createAppViewController(deps: AppViewControllerDeps): AppViewCon
     record.navigationRevision += 1
     record.navigationBegun = false
     record.awaitingLoadStart = false
+    record.awaitingLoadCommit = false
     record.pendingLoadGuard = null
     record.pendingLoadUrl = null
+    record.activeLoadUrl = null
     record.activeLoadGuard = null
     record.floorPending = true
     record.retryUsed = false
@@ -2407,8 +2494,11 @@ export function createAppViewController(deps: AppViewControllerDeps): AppViewCon
       historyFloorIndex: 0,
       floorPending: true,
       awaitingLoadStart: false,
+      awaitingLoadCommit: false,
+      hasCommittedDocument: false,
       pendingLoadGuard: null,
       pendingLoadUrl: null,
+      activeLoadUrl: null,
       activeLoadGuard: null,
       reusable: true,
       reused: false,
@@ -2538,7 +2628,9 @@ export function createAppViewController(deps: AppViewControllerDeps): AppViewCon
         record.pendingLoadGuard = reloadIntentGuard
         record.pendingLoadUrl = record.view.webContents.getURL?.() || null
         record.activeLoadGuard = null
+        record.activeLoadUrl = null
         record.awaitingLoadStart = true
+        record.awaitingLoadCommit = true
         record.navigationBegun = true
         record.lastActiveAt = startedAt
         record.telemetry = {
@@ -2597,10 +2689,23 @@ export function createAppViewController(deps: AppViewControllerDeps): AppViewCon
         partitions.add(record.partition)
       }
 
-      await forEachBounded([...partitions], CLEAR_CONCURRENCY, clearPartition)
+      const partitionList = [...partitions]
+      const accountEpochs = new Map<string, number>()
 
-      for (const partition of partitions) {
-        blockedPartitions.delete(partition)
+      for (const partition of partitionList) {
+        const nextEpoch = (partitionEpochs.get(partition) ?? 0) + 1
+        partitionEpochs.set(partition, nextEpoch)
+        accountEpochs.set(partition, nextEpoch)
+      }
+
+      await forEachBounded(partitionList, CLEAR_CONCURRENCY, partition =>
+        clearPartition(partition, accountEpochs.get(partition))
+      )
+
+      for (const partition of partitionList) {
+        if (partitionEpochs.get(partition) === accountEpochs.get(partition)) {
+          blockedPartitions.delete(partition)
+        }
       }
 
       blockedAccounts.delete(accountKey)
@@ -2640,7 +2745,7 @@ export function createAppViewController(deps: AppViewControllerDeps): AppViewCon
       }
 
       await Promise.all(outgoing.map(record => destroyRecord(record, { telemetryOutcome: 'revoked' })))
-      await clearPartition(partition)
+      await clearPartition(partition, expectedEpoch)
 
       if (partitionEpochs.get(partition) === expectedEpoch) {
         blockedPartitions.delete(partition)
@@ -2654,7 +2759,17 @@ export function createAppViewController(deps: AppViewControllerDeps): AppViewCon
         livePartitions: [...records.values()].map(record => record.partition)
       })
 
-      await forEachBounded(partitions, CLEAR_CONCURRENCY, clearPartition)
+      const sweepEpochs = new Map<string, number>()
+
+      for (const partition of partitions) {
+        const nextEpoch = (partitionEpochs.get(partition) ?? 0) + 1
+        partitionEpochs.set(partition, nextEpoch)
+        sweepEpochs.set(partition, nextEpoch)
+      }
+
+      await forEachBounded(partitions, CLEAR_CONCURRENCY, partition =>
+        clearPartition(partition, sweepEpochs.get(partition))
+      )
       // A complete sweep proves every partition clean: lift any poison.
       blockedAccounts.clear()
       blockedPartitions.clear()

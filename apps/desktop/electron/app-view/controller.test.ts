@@ -992,6 +992,7 @@ describe('A4-S2D one-view container reuse, authority teardown, continuation guar
     expect(f.attached.has(view)).toBe(false)
 
     guest.url = `${ORIGIN}/shop`
+    guest.events.emit('did-navigate', {}, `${ORIGIN}/shop`)
     guest.events.emit('did-finish-load')
     expect(f.attached.has(view)).toBe(true)
 
@@ -1189,6 +1190,7 @@ describe('A4-S2D one-view container reuse, authority teardown, continuation guar
 
     // Route B finishes loading and paints!
     guest.url = `${ORIGIN}/shop`
+    guest.events.emit('did-navigate', {}, `${ORIGIN}/shop`)
     guest.events.emit('did-finish-load')
     expect(f.attached.has(view)).toBe(true)
     expect(f.states.at(-1)).toEqual({ viewId, status: 'ready' })
@@ -1258,6 +1260,7 @@ describe('A4-S2D one-view container reuse, authority teardown, continuation guar
     await f.settle()
     f.advanceClock(30)
     guest.url = `${ORIGIN}/shop`
+    guest.events.emit('did-navigate', {}, `${ORIGIN}/shop`)
     guest.events.emit('did-finish-load')
     expect(f.telemetry.at(-1)).toMatchObject({
       rung: 'reuse_navigate',
@@ -1272,6 +1275,7 @@ describe('A4-S2D one-view container reuse, authority teardown, continuation guar
     // Reload in place
     await f.controller.reload(viewId)
     f.advanceClock(15)
+    guest.events.emit('did-navigate', {}, `${ORIGIN}/shop`)
     guest.events.emit('did-finish-load')
     expect(f.telemetry.at(-1)).toMatchObject({
       rung: 'reload_in_place',
@@ -1424,7 +1428,42 @@ describe('A4-S2D one-view container reuse, authority teardown, continuation guar
     guest.events.emit('did-finish-load')
     expect(f.states).toEqual([{ viewId, status: 'launching' }])
     guest.events.emit('did-start-navigation', {}, routeBLaunchUrl2, false, true)
+
+    // Sol R2 P1 #4: A late did-finish-load from route A arriving AFTER route B's
+    // did-start-navigation but BEFORE route B commits (did-navigate) must NOT attach route A,
+    // mark route B ready, or clear route B's expectedLanding correlation!
+    guest.events.emit('did-finish-load')
+    expect(f.attached.has(view)).toBe(false)
+    expect(f.states).toEqual([{ viewId, status: 'launching' }])
+
+    // Late did-fail-load from route A's URL while route B is provisional is also ignored.
+    guest.events.emit('did-fail-load', {}, -105, 'ERR_NAME_NOT_RESOLVED', `${ORIGIN}/home`, true)
+    expect(f.states).toEqual([{ viewId, status: 'launching' }])
+
+    // Route B's landing header correlation is STILL intact after A's late finish!
+    headerListener(
+      {
+        url: routeBLaunchUrl2,
+        resourceType: 'mainFrame',
+        statusCode: 401,
+        responseHeaders: { 'atum-launch-error': ['launch_invalid'] },
+        webContentsId: guest.id
+      },
+      () => {}
+    )
+    expect(f.states.at(-1)).toEqual({ viewId, status: 'error', error: 'security_failure' })
+
+    // Once route B commits (did-navigate) and finishes, it paints and becomes ready.
+    guest.holdNextStart = true
+    f.states.length = 0
+    await f.controller.open({ app: 'demo', route_id: 'shop', panelNavigation: true })
+    await f.settle()
+    const routeBLaunchUrl3 = `${ORIGIN}${LAUNCH_PATH}?code=4`
+    guest.events.emit('did-start-navigation', {}, routeBLaunchUrl3, false, true)
+    guest.events.emit('did-finish-load')
+    expect(f.attached.has(view)).toBe(false)
     guest.url = `${ORIGIN}/shop`
+    guest.events.emit('did-navigate', {}, `${ORIGIN}/shop`)
     guest.events.emit('did-finish-load')
     expect(f.attached.has(view)).toBe(true)
     expect(f.states.at(-1)).toEqual({ viewId, status: 'ready' })
@@ -1500,5 +1539,111 @@ describe('A4-S2D one-view container reuse, authority teardown, continuation guar
     expect(fNoClear.states.at(-1)).toMatchObject({ canGoBack: true, canGoForward: false })
     fNoClear.controller.forward(id2)
     expect(g2.history.goForward).not.toHaveBeenCalled()
+  })
+
+  it('prevents a stalled binding reset from wiping a replacement session after a concurrent revokeApp (Sol R2 P1 #3)', async () => {
+    let releaseStalledClose!: () => void
+    let closeCalls = 0
+    const fRace = s2dFixture({
+      panelLink: async (_app, begin) =>
+        begin
+          ? { profile: 'atum.bot-panel-status/1', attempt_id: 'attempt-race', state: 'pending', binding_revision: 1 }
+          : { profile: 'atum.bot-panel-status/1', attempt_id: 'attempt-race', state: 'linked', binding_revision: 2 }
+    })
+
+    let failRaceFirst = true
+    fRace.setLaunchOverride(async (_app, routeId) => {
+      if (failRaceFirst) {
+        failRaceFirst = false
+        throw new AppSurfaceError('not_linked', 409)
+      }
+
+      const code = fRace.launches.length + 1
+      fRace.launches.push({ app: 'demo', routeId, code })
+
+      return { launchUrl: `${ORIGIN}${LAUNCH_PATH}?code=${code}`, expiresAt: 100_000 }
+    })
+
+    await fRace.controller.open({ app: 'demo', route_id: 'home', panelNavigation: true })
+    const racePartition = `persist:atum-app-${'a'.repeat(64)}-demo`
+    const raceSession = fRace.sessions.get(racePartition)!
+    raceSession.closeAllConnections = vi.fn(async () => {
+      closeCalls += 1
+
+      if (closeCalls === 1) {
+        await new Promise<void>(resolve => {
+          releaseStalledClose = resolve
+        })
+      }
+    })
+
+    // Wait until observeLink enters recreateForNewBinding and stalls inside closeAllConnections.
+    await vi.waitFor(() => expect(closeCalls).toBe(1))
+
+    // Concurrent catalog-driven revokeApp arrives while the earlier binding reset is stalled.
+    const revoking = fRace.controller.revokeApp({ accountKey: 'a'.repeat(64), generation: 1, app: 'demo' })
+    await fRace.settle()
+
+    // While the stalled clear is still in flight, the partition stays blocked so no replacement can race it.
+    await expect(fRace.controller.open({ app: 'demo', route_id: 'home' })).rejects.toThrow('account_unavailable')
+
+    // Unblock the earlier binding reset's closeAllConnections: because its epoch was superseded,
+    // it MUST abort before clearStorageData/clearCache, letting revokeApp perform the sole clean wipe.
+    releaseStalledClose()
+    await revoking
+
+    expect(raceSession.clearStorageData).toHaveBeenCalledTimes(1)
+    expect(raceSession.clearCache).toHaveBeenCalledTimes(1)
+
+    // A fresh replacement guest now opens cleanly and its storage is never wiped afterwards.
+    const replacement = await fRace.controller.open({ app: 'demo', route_id: 'home', panelNavigation: true })
+    await fRace.settle()
+    expect(replacement.viewId).toBeTruthy()
+    expect(raceSession.clearStorageData).toHaveBeenCalledTimes(1)
+    expect(raceSession.clearCache).toHaveBeenCalledTimes(1)
+  })
+
+  it('establishes the history floor on did-navigate-in-page when an SPA strips #atum_start_param via replaceState (Sol R2 P1 #5)', async () => {
+    const f = s2dFixture({ indexedHistory: { enableClear: true } })
+    const { viewId } = await f.controller.open({
+      app: 'demo',
+      route_id: 'shop',
+      panelNavigation: true,
+      start_param: 'cta_42'
+    })
+    await f.settle()
+    const guest = f.guests[0]!
+
+    // Landing still carries #atum_start_param through did-navigate and did-finish-load.
+    const landingWithParam = `${ORIGIN}/shop#atum_start_param=cta_42`
+    guest.pushHistory(`${ORIGIN}${LAUNCH_PATH}?code=1#atum_start_param=cta_42`)
+    guest.pushHistory(landingWithParam)
+    guest.url = landingWithParam
+    guest.events.emit('did-navigate', {}, landingWithParam)
+    guest.events.emit('did-finish-load')
+    expect(f.states.at(-1)).toMatchObject({ viewId, status: 'ready' })
+
+    // SPA strips #atum_start_param via history.replaceState -> did-navigate-in-page.
+    guest.historyEntries[guest.historyEntries.length - 1] = `${ORIGIN}/shop`
+    guest.url = `${ORIGIN}/shop`
+    guest.events.emit('did-navigate-in-page', {}, `${ORIGIN}/shop`)
+    expect(guest.historyEntries).toEqual([`${ORIGIN}/shop`])
+    expect(f.states.at(-1)).toMatchObject({ canGoBack: false, canGoForward: false })
+
+    // Subsequent SPA subpage navigation now enables Back and Forward normally!
+    guest.pushHistory(`${ORIGIN}/shop/detail-1`)
+    guest.url = `${ORIGIN}/shop/detail-1`
+    guest.events.emit('did-navigate-in-page', {}, `${ORIGIN}/shop/detail-1`)
+    expect(f.states.at(-1)).toMatchObject({ canGoBack: true, canGoForward: false })
+
+    f.controller.back(viewId)
+    expect(guest.history.goBack).toHaveBeenCalledTimes(1)
+    expect(guest.historyEntries[guest.navigationHistory!.getActiveIndex!()]).toBe(`${ORIGIN}/shop`)
+
+    guest.events.emit('did-navigate-in-page', {}, `${ORIGIN}/shop`)
+    expect(f.states.at(-1)).toMatchObject({ canGoBack: false, canGoForward: true })
+
+    f.controller.forward(viewId)
+    expect(guest.history.goForward).toHaveBeenCalledTimes(1)
   })
 })
