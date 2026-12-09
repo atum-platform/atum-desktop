@@ -9,6 +9,8 @@ import { AlertCircle, Download, Refresh, Spinner } from '@/lib/icons'
 import { cn } from '@/lib/utils'
 
 import type { MatrixDesktopServicesBridge } from '../../../shared/matrix-desktop-services'
+import type { ProviderUpdatesPillState } from '../../../shared/matrix-provider-updates'
+import { matrixProviderUpdatesText } from '../../../shared/matrix-provider-updates-copy'
 import { resolveDesktopUpdateButtonAction } from '../../../vendor/t3-updates/apps/web/src/components/desktopUpdate.logic'
 import { UPDATE_RESTART_DELAY_MS } from '../../../vendor/t3-updates/apps/web/src/components/sidebar/useUpdateEverything'
 import type { DesktopUpdateState } from '../../../vendor/t3-updates/packages/contracts/src/desktopUpdates'
@@ -41,7 +43,22 @@ interface Props {
   busy: boolean
   bridge: Required<Pick<MatrixDesktopServicesBridge, 'checkUpdates' | 'downloadUpdate' | 'restart'>>
   openReleaseHistory: () => void
+  /**
+   * Background AI plan updates folded into this one pill (REQ-PROVIDER-AUTO-UPDATE-01). Shown only while no Atum
+   * update is pending; Atum's own update always wins. There is never a second update control in the rail.
+   */
+  plans?: ProviderUpdatesPillState | null
+  /** Plan updates are queued behind an Atum restart: the restart dialog says so. */
+  plansQueued?: boolean
+  /** Settings › Connections › AI plans. */
+  openAiPlans?: () => void
 }
+
+const PLAN_PILL_LABEL = {
+  failed: 'providerUpdates.pill.plansNeedsAttention',
+  available: 'providerUpdates.pill.plansUpdateAvailable',
+  updating: 'providerUpdates.pill.updatingPlans'
+} as const
 
 /**
  * The update control at the rail's foot: the destinations' 36px, r8 frame (shown on hover only)
@@ -49,7 +66,7 @@ interface Props {
  * update fills the circle with ink, and only a failure takes the danger colour. The
  * restart choices, the countdown and what's new live in the dialog it opens, never in the rail.
  */
-export function SidebarUpdatePill({ state, locale, busy, bridge, openReleaseHistory }: Props) {
+export function SidebarUpdatePill({ state, locale, busy, bridge, openReleaseHistory, plans, plansQueued, openAiPlans }: Props) {
   const copy = updateCopy(locale)
   const action = resolveDesktopUpdateButtonAction(state)
   const [confirming, setConfirming] = useState(false)
@@ -104,14 +121,21 @@ export function SidebarUpdatePill({ state, locale, busy, bridge, openReleaseHist
   const activeCountdown = deadline !== null && confirmedVersion === state.downloadedVersion
   const restarting = pending && action === 'install'
 
-  const disabled = !state.enabled || state.status === 'checking' || state.status === 'downloading' ||
+  // Atum's own update first: plans fold in only while it has nothing to say beyond "up to date" or "check".
+  const appQuiet = action === 'none' && !pending && !activeCountdown && failure === null && state.errorContext === null &&
+    state.status !== 'checking' && state.status !== 'downloading'
+  const planFold = appQuiet && openAiPlans ? plans ?? null : null
+
+  const disabled = planFold ? false : !state.enabled || state.status === 'checking' || state.status === 'downloading' ||
     pending || activeCountdown || (busy && action === 'install')
 
   const seconds = activeCountdown ? Math.max(0, Math.ceil((deadline - now) / 1000)) : 0
   const failed = failure !== null || state.errorContext !== null
   const preparing = state.status === 'downloading' && state.downloadPercent !== null && state.downloadPercent >= 100
 
-  const label = restarting
+  const label = planFold
+    ? matrixProviderUpdatesText(locale, PLAN_PILL_LABEL[planFold])
+    : restarting
     ? copy.restarting
     : activeCountdown
       ? restartCountdown[locale](seconds)
@@ -124,7 +148,10 @@ export function SidebarUpdatePill({ state, locale, busy, bridge, openReleaseHist
                   : state.errorContext ? copy.retry
                     : action === 'download' ? copy.available : state.status === 'up-to-date' ? copy.upToDate : copy.check)
 
-  const glyph: RailUpdateGlyph = activeCountdown || restarting
+  // A plan update running in the background changes the tip only; the glyph stays calm.
+  const glyph: RailUpdateGlyph = planFold
+    ? planFold === 'failed' ? 'error' : planFold === 'available' ? 'available' : 'idle'
+    : activeCountdown || restarting
     ? 'restarting'
     : state.status === 'checking' || (pending && action === 'none') ? 'checking'
       : state.status === 'downloading' || (pending && action === 'download') ? 'downloading'
@@ -132,6 +159,12 @@ export function SidebarUpdatePill({ state, locale, busy, bridge, openReleaseHist
           : action === 'install' ? 'ready' : action === 'download' ? 'available' : 'idle'
 
   const handleAction = async () => {
+    if (planFold) {
+      openAiPlans?.()
+
+      return
+    }
+
     if (disabled) {return}
     setFailure(null)
 
@@ -181,7 +214,7 @@ export function SidebarUpdatePill({ state, locale, busy, bridge, openReleaseHist
     (busy && action === 'install')
 
   return (
-    <div className="relative" data-atum-update-pill={state.status}>
+    <div className="relative" data-atum-update-pill={state.status} data-atum-update-plans={planFold ?? undefined}>
       <Tip label={label} side="right" sideOffset={8}>
         <button
           aria-disabled={disabled || undefined}
@@ -201,6 +234,16 @@ export function SidebarUpdatePill({ state, locale, busy, bridge, openReleaseHist
           <BrandMark className="size-9" />
           <DialogTitle>{copy.restartToUpdate}</DialogTitle>
           <DialogDescription>{copy.ready(confirmedVersion)}</DialogDescription>
+          {plansQueued && (
+            <div className="flex items-center justify-between gap-2 text-xs text-(--atum-ink-muted)" data-atum-update-plans-note>
+              <span>{matrixProviderUpdatesText(locale, 'providerUpdates.pill.dialogIncludedNote')}</span>
+              {openAiPlans && (
+                <Button onClick={() => {close(); openAiPlans()}} size="sm" variant="ghost">
+                  {matrixProviderUpdatesText(locale, 'providerUpdates.pill.openAiPlans')}
+                </Button>
+              )}
+            </div>
+          )}
           {state.releaseNotes.length > 0 && (
             <div className="max-h-48 overflow-auto text-xs text-(--atum-ink-muted)" data-update-notes>
               {state.releaseNotes.map(note => (

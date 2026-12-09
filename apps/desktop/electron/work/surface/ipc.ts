@@ -1,8 +1,15 @@
 import type { IpcMain, IpcMainInvokeEvent } from 'electron'
 
+import type { ProviderUpdateAction, ProviderUpdatePlan, ProviderUpdatesSnapshot } from '../../../shared/matrix-provider-updates'
 import { MATRIX_WORK_IPC, parseMatrixWorkRequest } from '../../../shared/matrix-work'
 
 import type { WorkSurface } from './surface'
+
+/** Background AI plan updates (REQ-PROVIDER-AUTO-UPDATE-01): main's coordinator, read and manual fallback. */
+export interface MatrixWorkProviderUpdates {
+  snapshot(): ProviderUpdatesSnapshot | null
+  act(action: ProviderUpdateAction, plan?: ProviderUpdatePlan): Promise<ProviderUpdatesSnapshot | null>
+}
 
 /** The Matrix window's Work requests. `requireUi` is main's own check that the sender is the Matrix UI frame. */
 export function registerMatrixWorkIpc(
@@ -44,7 +51,8 @@ export function registerMatrixWorkIpc(
     | 'openPetOverlay'
     | 'notifyPetChanged'
   >,
-  requireUi: (event: IpcMainInvokeEvent) => void
+  requireUi: (event: IpcMainInvokeEvent) => void,
+  providerUpdates?: MatrixWorkProviderUpdates
 ): void {
   ipc.handle(MATRIX_WORK_IPC.request, async (event, value: unknown) => {
     requireUi(event)
@@ -110,6 +118,12 @@ export function registerMatrixWorkIpc(
 
       case 'readLocalPlans':
         return surface.readLocalPlans()
+
+      case 'readProviderUpdates':
+        return providerUpdates?.snapshot() ?? null
+
+      case 'providerUpdateAction':
+        return providerUpdates ? providerUpdates.act(request.action, request.plan) : null
 
       case 'localPlanAction':
         return request.trip === undefined

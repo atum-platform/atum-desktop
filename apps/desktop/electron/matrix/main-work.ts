@@ -6,6 +6,7 @@ import type { BrowserWindow, IpcMain, IpcMainInvokeEvent, Session } from 'electr
 import semver from 'semver'
 
 import type { AtumPetBinding } from '../../shared/atum-account-preferences'
+import type { ProviderUpdatesSnapshot } from '../../shared/matrix-provider-updates'
 import type {
   WorkAttentionSnapshot,
   WorkBootstrapUpdatedEvent,
@@ -26,6 +27,8 @@ import { ConnectorHttp } from '../work/connector/http'
 import { matrixConnector, type OwnerSdkHost } from '../work/connector/matrix'
 import { ConnectorService } from '../work/connector/service'
 import type { ShellMcpOptions } from '../work/connector/shell-mcp'
+import { ProviderUpdateCoordinator } from '../work/provider-updates/coordinator'
+import { createProviderUpdateWire } from '../work/provider-updates/wire'
 import { clearWorkPartition, partitionFor, type PinRef, WorkSession, workSessionPaths, WorkViewStateRecovery } from '../work/session'
 import { removeDurably } from '../work/session/files'
 import { workAccountRoot } from '../work/session/paths'
@@ -158,8 +161,10 @@ export interface MatrixWorkDeps {
   publish(
     channel: string,
     payload: MatrixWorkProjection | WorkSurfaceModeSnapshot | WorkSidebarSnapshot | WorkAttentionSnapshot | WorkBootstrapUpdatedEvent |
-      WorkSettingsTripEnded | WorkHostSettingsTarget | null
+      WorkSettingsTripEnded | WorkHostSettingsTarget | ProviderUpdatesSnapshot | null
   ): void
+  /** `net.isOnline()`: background AI plan updates wait while the Mac is offline. */
+  online?(): boolean
   desktopUpdate?(): WorkDesktopUpdateHandler | undefined
   plannedUpdate?: { work: StagedWorkUpdate | null; selection?: WorkUpdateSelection }
   /** Override `ATUM_WORK_BOOTSTRAP_V2` check for headless Work startup (`surface.ts`). */
@@ -1101,6 +1106,63 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
     void refreshPlanFacts().catch(() => deps.log('[atum-work] plan_fact_refresh_failed'))
   }
 
+  /**
+   * REQ-PROVIDER-AUTO-UPDATE-01: background AI plan updates through T3 Work's own provider RPCs, bound to one Work
+   * incarnation of the signed-in account. Reconciled on every publication beat (Work ready, the 60 s timer, wake,
+   * network back); stopped on quit, sign-out / account switch (`retire`), Work off and incarnation exit.
+   */
+  let providerUpdatesFor: WorkIncarnation | undefined
+  const providerUpdatesEligible = (running: WorkIncarnation | null | undefined): running is WorkIncarnation => {
+    const scope = deps.scope()
+
+    return Boolean(running && host.enabled() && !workStopping && !deps.closing() && canAuthIncarnation(running) &&
+      scope && running.accountKey === scope.accountKey && running.generation === scope.generation)
+  }
+  const providerUpdates = new ProviderUpdateCoordinator({
+    wire: () => {
+      const running = host.current()
+
+      if (!providerUpdatesEligible(running) || running !== providerUpdatesFor) {return undefined}
+      const ownerPartition = deps.sessionFromPartition(partitionFor(running.accountKey))
+      const partitionFetch: typeof fetch = typeof ownerPartition?.fetch === 'function' ? ownerPartition.fetch.bind(ownerPartition) : fetch
+      // `orchestration.subscribeShell` and `server.updateProvider` need the owner session (the bootstrap token is
+      // refused for both). Cold headless startup has no owner cookie yet: pair once on the loopback 401, exactly as the
+      // Connect MCP refresh does, and never after this coordinator let go of this incarnation.
+      const ownerSessionFetch = createWorkLoopbackFetch(running.origin, partitionFetch, undefined, undefined, async () => {
+        if (providerUpdatesFor === running && host.current() === running && nativeOwner !== running &&
+            !deps.closing() && !workStopping) {
+          await surface.open({ retryUnavailable: true })
+        }
+      })
+
+      return createProviderUpdateWire(running.origin, ownerFetchFor(running.accountKey, running), { fetch: ownerSessionFetch })
+    },
+    online: () => deps.online?.() ?? true,
+    publish: snapshot => deps.publish(MATRIX_WORK_IPC.providerUpdatesChanged, snapshot),
+    log: line => deps.log(line)
+  })
+  const stopProviderUpdates = () => {
+    providerUpdatesFor = undefined
+    providerUpdates.stop()
+  }
+  const syncProviderUpdates = () => {
+    const running = host.current()
+
+    if (!providerUpdatesEligible(running)) {
+      if (providerUpdatesFor) {stopProviderUpdates()}
+
+      return
+    }
+
+    if (providerUpdatesFor === running) {return}
+    stopProviderUpdates()
+    providerUpdatesFor = running
+    providerUpdates.start()
+    void running.exited.then(() => {
+      if (providerUpdatesFor === running) {stopProviderUpdates()}
+    })
+  }
+
   const refreshPlanFacts = async (plan?: WorkRelayPlan) => {
     const running = host.current()
     const active = account()
@@ -1116,6 +1178,7 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
   }
 
   const refreshWorkPublication = (initialRefresh?: Promise<unknown[] | undefined>) => {
+    syncProviderUpdates()
     const running = host.current()
 
     if (running && canAuthIncarnation(running) && host.enabled() && !workStopping &&
@@ -1247,6 +1310,7 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
           bound && deviceServiceId && (host.current() || t3Mcp.isPublished(mcpStore(bound), deviceServiceId))
         )
         workStopping = true
+        stopProviderUpdates()
         stopT3Mcp()
         if (hadLiveTunnel) {void sendWorkHeartbeat('offline', bound, deviceServiceId)}
 
@@ -1265,7 +1329,10 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
     }
   })
 
-  registerMatrixWorkIpc(deps.ipcMain, surface, deps.requireUi)
+  registerMatrixWorkIpc(deps.ipcMain, surface, deps.requireUi, {
+    snapshot: () => providerUpdates.snapshot(),
+    act: (action, plan) => providerUpdates.act(action, plan)
+  })
 
   const parts = (bound: WorkAccount): WorkSurfaceParts => {
     const options = () => {
@@ -1531,6 +1598,7 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
     },
     retire: async (deviceServiceId = deps.deviceServiceId()) => {
       deps.onWorkEnabledChanged?.(false)
+      stopProviderUpdates()
       stopT3Mcp()
       modelKeys.forget()
       closeConnector()
@@ -1572,6 +1640,7 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
       )
       // Snapshot the bearer synchronously before Electron's quit teardown closes the account and advances generation.
       const quitBearer = hadLiveTunnel ? deps.bearer().catch(() => undefined) : undefined
+      stopProviderUpdates()
       stopT3Mcp()
       if (hadLiveTunnel) {
         void sendWorkHeartbeat('offline', bound, deviceServiceId, quitBearer)
@@ -1600,6 +1669,7 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
     },
     networkOnline: () => {
       if (sleeping || deps.closing()) {return}
+      providerUpdates.networkOnline()
       const active = account()
       clearAcknowledgedHeartbeat()
       t3Mcp.resetBackoff(active?.key)

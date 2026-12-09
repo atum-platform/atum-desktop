@@ -15,12 +15,12 @@ import { useMatrixSettingsCopy } from './settings-copy'
  */
 
 /** The (?) beside a title: the explanation that would not fit on one line, a hover or a Tab away. */
-export function SettingsTip({ label }: { label: string }) {
+export function SettingsTip({ label, ariaLabel }: { label: string; /** The trigger's own name, when the generic one is too vague. */ ariaLabel?: string }) {
   const copy = useMatrixSettingsCopy()
 
   return (
     <Tip label={label} side="top">
-      <button aria-label={copy.moreInfo} className="atum-settings-tip" data-matrix-settings-tip type="button">
+      <button aria-label={ariaLabel ?? copy.moreInfo} className="atum-settings-tip" data-matrix-settings-tip type="button">
         <Info aria-hidden className="size-3.5" />
       </button>
     </Tip>
@@ -93,6 +93,8 @@ interface SettingsRowProps extends Omit<ComponentProps<'div'>, 'title'> {
   lead?: ReactNode
   /** The rest of the explanation, behind a (?). */
   tip?: string
+  /** The (?)'s accessible name, when the generic one is too vague. */
+  tipLabel?: string
   title: ReactNode
 }
 
@@ -105,6 +107,7 @@ export function SettingsRow({
   help,
   lead,
   tip,
+  tipLabel,
   title,
   ...props
 }: SettingsRowProps) {
@@ -118,7 +121,7 @@ export function SettingsRow({
       <span className="atum-settings-row-text">
         <span className="atum-settings-row-title">
           {title}
-          {tip && <SettingsTip label={tip} />}
+          {tip && <SettingsTip ariaLabel={tipLabel} label={tip} />}
         </span>
         {help && <span className="atum-settings-row-help">{help}</span>}
       </span>

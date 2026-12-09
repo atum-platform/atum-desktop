@@ -2,6 +2,7 @@ import { useStore } from '@nanostores/react'
 import { atom } from 'nanostores'
 import { useEffect, useMemo, useRef, useState } from 'react'
 
+import { useProviderUpdates } from '@/app/connections/provider-updates-store'
 import { Button } from '@/components/ui/button'
 import { writeClipboardText } from '@/components/ui/copy-button'
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog'
@@ -12,10 +13,13 @@ import { Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
 import { Info } from '@/lib/icons'
 
+import { providerUpdatesPillState } from '../../shared/matrix-provider-updates'
+
 import { ATUM_LINKS } from './atum-links'
 import { $matrixDesktopServices, useMatrixDesktopServicesCopy } from './desktop-services'
 import { useMatrixSettingsCopy } from './settings-copy'
 import { useSettingsIndexCopy } from './settings-index-copy'
+import { requestMatrixSettings } from './settings-requests'
 import { SettingsLinkRow, SettingsRow, SettingsSection } from './settings-row'
 import { SoftwareUpdate } from './updates/presentation'
 import { SidebarUpdatePill, UPDATE_RELEASE_HISTORY } from './updates/sidebar-pill'
@@ -333,6 +337,11 @@ export function MatrixUpdateFooter() {
   const actions = useMemo(() => bridge?.downloadUpdate ? {
     checkUpdates: bridge.checkUpdates, downloadUpdate: bridge.downloadUpdate, restart: bridge.restart
   } : null, [bridge])
+  // Background AI plan updates fold into this same pill; there is no second update control (REQ-PROVIDER-AUTO-UPDATE-01).
+  const providerUpdates = useProviderUpdates(window.atumMatrix?.work)
+  const plans = providerUpdatesPillState(providerUpdates)
+  const plansQueued = Boolean(providerUpdates?.plans.some(each =>
+    each.state === 'available' || each.state === 'failed' || each.state === 'updating' || each.state === 'waiting_for_turn'))
 
   if (!status?.desktopUpdate || !actions) {return null}
 
@@ -341,7 +350,10 @@ export function MatrixUpdateFooter() {
       bridge={actions}
       busy={status.busy}
       locale={locale}
+      openAiPlans={() => requestMatrixSettings('aiPlans')}
       openReleaseHistory={() => void window.atumMatrix.openLink(UPDATE_RELEASE_HISTORY)}
+      plans={plans}
+      plansQueued={plansQueued}
       state={status.desktopUpdate}
     />
   )

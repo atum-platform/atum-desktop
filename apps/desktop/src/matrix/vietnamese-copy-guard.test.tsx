@@ -12,6 +12,7 @@ import { matrixAgentStatusCopy } from '../../shared/matrix-agent-status-copy'
 import { matrixAliasCopy } from '../../shared/matrix-alias-copy'
 import type { MatrixAliasBridge } from '../../shared/matrix-aliases'
 import { MATRIX_GOOGLE_BOUNDARY_COPY, matrixAttestationCopy } from '../../shared/matrix-google-boundary-copy'
+import { MATRIX_PROVIDER_UPDATES_COPY } from '../../shared/matrix-provider-updates-copy'
 
 import { NewAssistantButton, NewAssistantDialog } from './agent-roster'
 import { matrixAppCopy } from './app-copy'
@@ -167,7 +168,8 @@ describe('the Vietnamese words', () => {
       workConsent: WORK_CONSENT_COPY.vi,
       googleBoundary: MATRIX_GOOGLE_BOUNDARY_COPY.vi,
       attestation: matrixAttestationCopy('vi'),
-      attestationClaude: matrixAttestationCopy('vi', 'claude')
+      attestationClaude: matrixAttestationCopy('vi', 'claude'),
+      providerUpdates: MATRIX_PROVIDER_UPDATES_COPY.vi
     }
 
     const found = Object.entries(sources).flatMap(([source, copy]) =>
@@ -193,6 +195,18 @@ describe('the Vietnamese words', () => {
     expect(said.flatMap(([path, text]) => denied(text).map(rule => `${path}: ${rule}`))).toEqual([])
     expect(WORK_CONSENT_COPY.vi.card.allow).toBe('Cho phép và tiếp tục')
     expect(WORK_CONSENT_COPY.vi.settings.title).toBe('Cho trợ lý dùng các gói AI đã kết nối')
+  })
+
+  it('says background AI plan updates in Vietnamese, with no English or jargon left in (REQ-PROVIDER-AUTO-UPDATE-01)', () => {
+    const english = /\b(?:update|updates|updating|updated|check|available|plans?|assistants?|provider|retry|try again|offline|waiting|now|status)\b/i
+    const said = strings(MATRIX_PROVIDER_UPDATES_COPY.vi, 'providerUpdates')
+
+    expect(said).toHaveLength(33)
+    // `{plan}` / `{status}` are placeholders, not words on screen.
+    expect(said.filter(([, text]) => english.test(text.replace(/\{\w+\}/g, ' ')))).toEqual([])
+    expect(said.flatMap(([path, text]) => denied(text).map(rule => `${path}: ${rule}`))).toEqual([])
+    expect(MATRIX_PROVIDER_UPDATES_COPY.vi['providerUpdates.section.rowTitle']).toBe('Cập nhật gói AI')
+    expect(MATRIX_PROVIDER_UPDATES_COPY.vi['providerUpdates.action.tryAgain']).toBe('Thử lại')
   })
 
   it('writes every Work consent line in each locale, never left in English', () => {

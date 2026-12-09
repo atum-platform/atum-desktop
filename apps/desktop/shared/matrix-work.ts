@@ -1,6 +1,13 @@
 import { type AccountConnectionsView } from './account-connections'
 import { type AtumPetBinding, parsePetBinding } from './atum-account-preferences'
 import type { FirstRunLabels } from './first-run-labels'
+import {
+  isProviderUpdateAction,
+  isProviderUpdatePlan,
+  type ProviderUpdateAction,
+  type ProviderUpdatePlan,
+  type ProviderUpdatesSnapshot
+} from './matrix-provider-updates'
 import type {
   WorkPetCatalog,
   WorkPetHostState,
@@ -30,7 +37,9 @@ export const MATRIX_WORK_IPC = {
   /** Main → window: a Settings trip into Work's own pages ended (`WorkSettingsTripEnded`). */
   settingsTripEnded: 'matrix:work:settings-trip-ended',
   /** Main → window: Work's own gear (or another guest control) asked for a section of Atum's Settings (`WorkHostSettingsTarget`). */
-  hostSettingsRequested: 'matrix:work:host-settings-requested'
+  hostSettingsRequested: 'matrix:work:host-settings-requested',
+  /** Main → window: background AI plan updates changed (`ProviderUpdatesSnapshot | null`, REQ-PROVIDER-AUTO-UPDATE-01). */
+  providerUpdatesChanged: 'matrix:work:provider-updates-changed'
 } as const
 
 /** Push invalidation from main whenever model bootstrap, plan status, or consent revisions change. */
@@ -370,6 +379,9 @@ export type MatrixWorkRequest =
   | { kind: 'readPlanLabels' }
   | { kind: 'readLocalPlans' }
   | { kind: 'localPlanAction'; plan: WorkLocalPlan; action: WorkLocalPlanAction; trip?: number }
+  /** Background AI plan updates (REQ-PROVIDER-AUTO-UPDATE-01): the read, and the manual fallback in Settings › Connections › AI plans. */
+  | { kind: 'readProviderUpdates' }
+  | { kind: 'providerUpdateAction'; action: ProviderUpdateAction; plan?: ProviderUpdatePlan }
   /** Settings: Work itself on or off for this account on this Mac (§8.5). */
   | { kind: 'setWork'; on: boolean }
   /** Owner-level Work pet (REQ-PETS-TO-WORK-01 D2). */
@@ -425,6 +437,11 @@ export interface MatrixWorkBridge {
   /** First run: this Mac's four connections (ChatGPT, Claude, Antigravity, OpenCode) and T3's plan names. */
   readPlanLabels?(): Promise<FirstRunLabels>
   readLocalPlans?(): Promise<WorkLocalPlanStates>
+  /** Background AI plan updates; null while Work is not running. Absent on older hosts. */
+  readProviderUpdates?(): Promise<ProviderUpdatesSnapshot | null>
+  /** Manual fallback from Settings › Connections › AI plans: check now, update now, try again. */
+  providerUpdateAction?(action: ProviderUpdateAction, plan?: ProviderUpdatePlan): Promise<ProviderUpdatesSnapshot | null>
+  onProviderUpdatesChanged?(listener: (snapshot: ProviderUpdatesSnapshot | null) => void): () => void
   localPlanAction?(plan: WorkLocalPlan, action: WorkLocalPlanAction, trip?: number): Promise<string | void>
   /** One tap, every Mac: revoke the platform's account-wide consent record. */
   revokePlanConsent(plan?: WorkRelayPlan): Promise<Pick<MatrixWorkPlanConsent, 'state'>>
@@ -635,6 +652,7 @@ export function parseMatrixWorkRequest(value: unknown): MatrixWorkRequest | null
     case 'closeSettings':
 
     case 'readLocalPlans':
+    case 'readProviderUpdates':
     case 'readPlanLabels':
     case 'readAccountConsent':
     case 'revokeAccountConsent':
@@ -684,6 +702,11 @@ export function parseMatrixWorkRequest(value: unknown): MatrixWorkRequest | null
 
       return keys.length === 3 + ('trip' in row ? 1 : 0) && isWorkLocalPlan(row.plan) && isWorkLocalPlanAction(row.plan, row.action)
         ? { kind: 'localPlanAction', plan: row.plan, action: row.action, ...(isWorkSettingsTripSerial(row.trip) ? { trip: row.trip } : {}) } : null
+
+    case 'providerUpdateAction':
+      return keys.length === 2 + ('plan' in row ? 1 : 0) && isProviderUpdateAction(row.action) &&
+        (!('plan' in row) || isProviderUpdatePlan(row.plan))
+        ? { kind: 'providerUpdateAction', action: row.action, ...(isProviderUpdatePlan(row.plan) ? { plan: row.plan } : {}) } : null
 
     case 'setWork':
       return keys.length === 2 && typeof row.on === 'boolean' ? { kind: 'setWork', on: row.on } : null

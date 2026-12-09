@@ -40,6 +40,7 @@ import { MATRIX_NATIVE_APPS } from '../../shared/matrix-native-apps'
 import { MATRIX_NATIVE_MAC_IPC } from '../../shared/matrix-native-mac'
 import { MATRIX_PAGES_IPC, type MatrixPagesState } from '../../shared/matrix-pages'
 import { MATRIX_PERMISSIONS_IPC } from '../../shared/matrix-permissions'
+import type { ProviderUpdatesSnapshot } from '../../shared/matrix-provider-updates'
 import type {
   MatrixChatGptTrainingConfirmResult,
   MatrixChatGptTrainingRevokeResult,
@@ -199,6 +200,16 @@ const bridge: MatrixUiBridge = {
       kind: 'localPlanAction', plan, action, ...(trip === undefined ? {} : { trip })
     }),
     readPlanLabels: () => ipcRenderer.invoke(MATRIX_WORK_IPC.request, { kind: 'readPlanLabels' }),
+    readProviderUpdates: () => ipcRenderer.invoke(MATRIX_WORK_IPC.request, { kind: 'readProviderUpdates' }),
+    providerUpdateAction: (action, plan) => ipcRenderer.invoke(MATRIX_WORK_IPC.request, {
+      kind: 'providerUpdateAction', action, ...(plan ? { plan } : {})
+    }),
+    onProviderUpdatesChanged: listener => {
+      const receive = (_event: Electron.IpcRendererEvent, snapshot: ProviderUpdatesSnapshot | null) => listener(snapshot)
+      ipcRenderer.on(MATRIX_WORK_IPC.providerUpdatesChanged, receive)
+
+      return () => { ipcRenderer.removeListener(MATRIX_WORK_IPC.providerUpdatesChanged, receive) }
+    },
     readAgentPlans: principal => ipcRenderer.invoke(MATRIX_WORK_IPC.request, { kind: 'readAgentPlans', principal }),
     selectRelay: (principal, model, plan, effort, expectedRevision) => ipcRenderer.invoke(MATRIX_WORK_IPC.request, {
       kind: 'selectRelay', principal, model, ...(plan ? { plan } : {}), ...(effort ? { effort } : {}),
