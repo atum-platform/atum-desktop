@@ -21691,6 +21691,16 @@ async function start() {
         )
       },
       onBindingChanged: slug => matrixApps?.invalidateAppSurface(slug),
+      // A person-triggered, same-origin app download asks where to save (A4-S3), starting in
+      // Downloads; nothing is saved silently or opened afterwards.
+      downloads: {
+        directory: () => app.getPath('downloads'),
+        finished: file => {
+          if (process.platform === 'darwin') {
+            app.dock?.downloadFinished(file)
+          }
+        }
+      },
       createView: preferences => new WebContentsView({ webPreferences: preferences }),
       sessionFromPartition: partition => session.fromPartition(partition),
       hostWindow: () => ui ?? null,
