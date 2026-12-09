@@ -222,6 +222,7 @@ async function fixture(slug = 'river', launchProfile = 'atum.app-launch/1', botA
     knownAppIds: () => apps.knownAppIds(),
     surfaces: () => apps.surfaces,
     openRouteWithoutSession: () => botApiRoom,
+    onBindingChanged: slug => apps.invalidateAppSurface(slug),
     userDataPath: '/disposable-app-host-fixture',
     readDirectory: async () => null,
     openExternal: async url => {
@@ -252,6 +253,7 @@ async function fixture(slug = 'river', launchProfile = 'atum.app-launch/1', botA
         isDestroyed: () => destroyed,
         loadURL: async (url: string) => {
           guest.loaded.push(url)
+          events.emit('did-start-navigation', {}, url, false, true)
           if (!guest.holdNextLoad) {
             events.emit('did-finish-load')
           }
@@ -447,6 +449,52 @@ describe('generic native app host seam', () => {
     await f.views.open({ app: 'unknown-orchid', route_id: 'library', start_param: 'rep_9k2m' })
     await vi.waitFor(() => expect(f.guests[0].loaded).toHaveLength(1))
     expect(f.guests[0].loaded[0]).toBe('https://unknown-orchid.provider.test/library')
+  })
+
+  it('never bypasses signed launch for a linked v1 app or reuses a legacy v1 plain-page container (Sol R1 P0)', async () => {
+    // 1. Linked v1 app in a Bot API room MUST use signed launch for session: 'required'.
+    const linked = await fixture('unknown-orchid', 'atum.app-launch/1', true)
+    await linked.apps.refresh()
+    await consent(linked)
+    const firstLinked = await linked.views.open({ app: 'unknown-orchid', route_id: 'library' })
+    await vi.waitFor(() => expect(linked.guests[0].loaded).toHaveLength(1))
+    expect(linked.requests.filter(request => request.action === 'launch')).toHaveLength(1)
+    expect(linked.guests[0].loaded[0]).toContain('/atum/launch?code=')
+
+    // Reopening a v1 session: 'required' route never reuses a container; it cold-creates and signs again.
+    const secondLinked = await linked.views.open({ app: 'unknown-orchid', route_id: 'library' })
+    await vi.waitFor(() => expect(linked.guests).toHaveLength(2))
+    await vi.waitFor(() => expect(linked.guests[1].loaded).toHaveLength(1))
+    expect(secondLinked.viewId).not.toBe(firstLinked.viewId)
+    expect(linked.guests[0].isDestroyed()).toBe(true)
+    expect(linked.requests.filter(request => request.action === 'launch')).toHaveLength(2)
+    expect(linked.guests[1].loaded[0]).toContain('/atum/launch?code=')
+
+    // 2. Unlinked v1 Bot API plain-page fallback is NEVER retained or reused across opens.
+    const unlinked = await fixture('unknown-orchid', 'atum.app-launch/1', true)
+    await unlinked.apps.refresh()
+    const firstPlain = await unlinked.views.open({ app: 'unknown-orchid', route_id: 'library' })
+    await vi.waitFor(() => expect(unlinked.guests[0].loaded).toHaveLength(1))
+    expect(unlinked.guests[0].loaded[0]).toBe('https://unknown-orchid.provider.test/library')
+
+    const secondPlain = await unlinked.views.open({ app: 'unknown-orchid', route_id: 'library' })
+    await vi.waitFor(() => expect(unlinked.guests).toHaveLength(2))
+    await vi.waitFor(() => expect(unlinked.guests[1].loaded).toHaveLength(1))
+    expect(secondPlain.viewId).not.toBe(firstPlain.viewId)
+    expect(unlinked.guests[0].isDestroyed()).toBe(true)
+
+    // 3. A retained v1 container (from session: 'none') never reuses for a session: 'required' route.
+    const mixed = await fixture('unknown-orchid', 'atum.app-launch/1', true)
+    await mixed.apps.refresh()
+    const publicView = await mixed.views.open({ app: 'unknown-orchid', route_id: 'prepare' })
+    await vi.waitFor(() => expect(mixed.guests[0].loaded).toHaveLength(1))
+    expect(mixed.guests[0].loaded[0]).toBe('https://unknown-orchid.provider.test/prepare')
+
+    const protectedView = await mixed.views.open({ app: 'unknown-orchid', route_id: 'library' })
+    await vi.waitFor(() => expect(mixed.guests).toHaveLength(2))
+    await vi.waitFor(() => expect(mixed.guests[1].loaded).toHaveLength(1))
+    expect(protectedView.viewId).not.toBe(publicView.viewId)
+    expect(mixed.guests[0].isDestroyed()).toBe(true)
   })
 
   it('cancels cross-origin redirects during launch and strips atum_start_param from external handoffs', async () => {

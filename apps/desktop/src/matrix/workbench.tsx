@@ -1053,8 +1053,9 @@ export function MatrixWorkbench({
                   }
                 : undefined
             }
-            hidden={hidden || obstructed || selected !== 'launcher' || (compact && motion.phase !== 'open')}
+            hidden={hidden || selected !== 'launcher'}
             key={`${snapshot.petScope ?? ''}:${scope}:${botApp.app_version_id}`}
+            obstructed={obstructed || (compact && motion.phase !== 'open')}
             onBackToChat={closeWorkbench}
             onRequestConsumed={onAppRouteRequestConsumed}
             request={appRouteRequest?.scope === scope ? appRouteRequest : undefined}

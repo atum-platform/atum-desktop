@@ -138,7 +138,15 @@ export interface SessionLike extends EgressSession {
 export interface GuestContentsLike {
   id: number
   getURL?: () => string
-  navigationHistory?: { canGoBack(): boolean; goBack(): void; canGoForward(): boolean; goForward(): void }
+  navigationHistory?: {
+    canGoBack(): boolean
+    goBack(): void
+    canGoForward(): boolean
+    goForward(): void
+    clear?: () => void
+    getActiveIndex?: () => number
+    getEntryAtIndex?: (index: number) => { url?: string } | null | undefined
+  }
   /** Reloads the current document. Never used while that document may be a launch URL. */
   reload?: () => void
   /** Stops any in-flight load when reusing a view for a new navigation intent. */
@@ -224,8 +232,10 @@ export interface AppViewControllerDeps {
   account: () => { accountKey: string; generation: number } | null
   /** Legacy callers may pass a static catalog; Matrix supplies its live authenticated catalog. */
   knownAppIds: readonly string[] | (() => readonly string[])
-  /** Main proves Bot API room/catalog evidence; only v1 may use the plain-page path. */
+  /** Main proves Bot API room/catalog evidence; only unlinked v1 cold views may use the plain-page path. */
   openRouteWithoutSession?: (app: string, routeId: string) => boolean
+  /** Evict cached workspace/manifest state after a Bot API panel link confirms a new binding revision. */
+  onBindingChanged?: (app: string) => Promise<void> | void
   panelPreload?: string
   userDataPath: string
   readDirectory: (path: string) => Promise<DirectoryEntry[] | null>
@@ -317,9 +327,24 @@ const LAUNCH_QUERY_KEYS: ReadonlySet<string> = new Set([
   'access_token'
 ])
 
-/** `/launch` and `/launch/` are the same document for the reload guard. */
+/** `/launch` and `/launch/` are the same document for the reload and history guards. */
 function normalizedPath(path: string): string {
   return path.replace(/\/+$/, '') || '/'
+}
+
+function sameNavigationTarget(actualUrl: string, expectedUrl: string): boolean {
+  if (actualUrl === expectedUrl) {
+    return true
+  }
+
+  try {
+    const actual = new URL(actualUrl)
+    const expected = new URL(expectedUrl)
+
+    return actual.origin === expected.origin && actual.pathname === expected.pathname && actual.search === expected.search
+  } catch {
+    return false
+  }
 }
 
 /** A cosmetic first-paint ground is a plain opaque hex colour or nothing. */
@@ -382,6 +407,28 @@ interface ViewRecord {
   launchPath: string | null
   /** Query names the launch URL carried: a document still carrying any of them is never reloaded. */
   launchParams: string[]
+  /** Normalized launch paths ever navigated on this view: back/forward may never revisit them. */
+  seenLaunchPaths: Set<string>
+  /** Query names ever carried by a launch URL on this view: back/forward may never revisit them. */
+  seenLaunchParams: Set<string>
+  /** Minimum navigationHistory index reachable by Back for the current intent. */
+  historyFloorIndex: number
+  /** True until the current intent commits its first navigable app landing and establishes the floor. */
+  floorPending: boolean
+  /** True between calling loadURL/reload and Chromium confirming did-start-navigation for this intent. */
+  awaitingLoadStart: boolean
+  /** Intent guard waiting for its matching main-frame did-start-navigation. */
+  pendingLoadGuard: IntentGuard | null
+  /** Expected main-frame target URL for pendingLoadGuard (null for in-place reload with unknown URL). */
+  pendingLoadUrl: string | null
+  /** Intent guard confirmed by did-start-navigation; only matching load events may settle it. */
+  activeLoadGuard: IntentGuard | null
+  /** Whether this container may be retained and reused across opens (false for legacy v1 plain-page fallback). */
+  reusable: boolean
+  /** True once this container has been reused by open(); reused containers never enter the legacy v1 fallback. */
+  reused: boolean
+  /** Cosmetic first-paint background hex preserved across binding-reset recreations. */
+  background: string | null
   /** The current navigation's first document is ready: only then may the view attach (no white flash). */
   painted: boolean
   closing: boolean
@@ -389,7 +436,7 @@ interface ViewRecord {
   linkWatch: number | null
   launchV2: boolean
   embedNonce: string | null
-  routes: { id: string; path: string }[]
+  routes: { id: string; path: string; session: 'required' | 'none' }[]
   panelNavigation: boolean
   navigationRevision: number
   /** Monotonic per-renderer attachment/open counter for continuation guards. */
@@ -749,7 +796,199 @@ export function createAppViewController(deps: AppViewControllerDeps): AppViewCon
     }
   }
 
-  // Authenticated completion is a retry signal only. The fresh launch checks binding again.
+  /**
+   * Full teardown and clean recreate after a Bot API panel link confirms a new binding revision.
+   * Destroys the old WebContents, clears the app partition behind a deny-and-clear barrier,
+   * evicts cached workspace metadata, creates a brand-new WebContentsView (clean storage and
+   * history), and executes a fresh signed launch.
+   */
+  const recreateForNewBinding = async (record: ViewRecord, priorGuard: IntentGuard): Promise<void> => {
+    if (!matchesIntent(record, priorGuard) || !deps.surfaces()) {
+      return
+    }
+
+    record.intentId += 1
+    record.documentId += 1
+    record.navigationRevision += 1
+    const resetGuard = captureIntentGuard(record)
+
+    const oldContents = record.view.webContents
+    hideAndDetach(record)
+
+    if (oldContents) {
+      guestIds.delete(oldContents.id)
+      popupTimestamps.delete(oldContents.id)
+
+      if (!oldContents.isDestroyed()) {
+        const destroyed = new Promise<void>(resolve => {
+          oldContents.once('destroyed', () => resolve())
+        })
+
+        try {
+          oldContents.close()
+        } catch {
+          /* teardown race contained by partition barrier below */
+        }
+
+        await Promise.race([destroyed, sleep(APP_VIEW_DESTROY_GRACE_MS)])
+      }
+    }
+
+    const partition = record.partition
+    const previousLanguages = configuredSessions.get(partition)?.languages ?? null
+    blockedPartitions.add(partition)
+    const nextEpoch = (partitionEpochs.get(partition) ?? 0) + 1
+    partitionEpochs.set(partition, nextEpoch)
+    record.partitionEpoch = nextEpoch
+
+    const isResetCurrent = (): boolean => {
+      const account = deps.account()
+
+      return (
+        !record.closing &&
+        !disposed &&
+        !blockedAccounts.has(record.accountKey) &&
+        !blockedPartitions.has(partition) &&
+        (partitionEpochs.get(partition) ?? 0) === nextEpoch &&
+        records.get(record.viewId) === record &&
+        account !== null &&
+        account.accountKey === record.accountKey &&
+        account.generation === record.generation &&
+        record.attachmentId === resetGuard.attachmentId &&
+        record.intentId === resetGuard.intentId
+      )
+    }
+
+    const retireBrokenRecord = (error: AppViewError): void => {
+      if (records.get(record.viewId) === record && !record.closing) {
+        record.status = 'error'
+        const host = deps.hostWindow()
+
+        if (host && !host.isDestroyed()) {
+          host.webContents.send(APP_VIEW_IPC.state, {
+            viewId: record.viewId,
+            status: 'error',
+            error
+          } satisfies AppViewState)
+        }
+
+        void destroyRecord(record, { emitDestroyed: false, telemetryOutcome: 'revoked' })
+      }
+    }
+
+    try {
+      await clearPartition(partition)
+    } catch {
+      retireBrokenRecord('account_unavailable')
+
+      return
+    }
+
+    if (partitionEpochs.get(partition) === nextEpoch) {
+      blockedPartitions.delete(partition)
+    }
+
+    try {
+      await deps.onBindingChanged?.(record.app)
+    } catch {
+      /* cache eviction failure must not preserve stale binding state */
+    }
+
+    if (!isResetCurrent()) {
+      return
+    }
+
+    const activeSurfaces = deps.surfaces()
+
+    if (!activeSurfaces) {
+      retireBrokenRecord('account_unavailable')
+
+      return
+    }
+
+    let manifest: AppManifestResponse
+
+    try {
+      manifest = await activeSurfaces.manifest(record.app)
+    } catch (error) {
+      if (isResetCurrent()) {
+        const refusal = refusalError(error)
+        retireBrokenRecord(refusal.error === 'route_unknown' ? 'app_unavailable' : refusal.error)
+      }
+
+      return
+    }
+
+    if (!isResetCurrent()) {
+      return
+    }
+
+    try {
+      await configureSession(
+        partition,
+        manifest.web_origin,
+        new Set(manifest.network_origins.filter(entry => entry.kinds.includes('connect')).map(entry => entry.origin))
+      )
+    } catch {
+      if (isResetCurrent()) {
+        retireBrokenRecord('account_unavailable')
+      }
+
+      return
+    }
+
+    if (!isResetCurrent()) {
+      return
+    }
+
+    const configured = configuredSessions.get(partition)
+
+    if (previousLanguages && configured) {
+      configured.languages = previousLanguages
+    }
+
+    const embedNonce = manifest.manifest.embed && deps.panelPreload ? randomUUID() : null
+
+    const freshView = deps.createView({
+      ...(embedNonce ? { preload: deps.panelPreload, additionalArguments: [`--atum-panel-nonce=${embedNonce}`] } : {}),
+      partition,
+      contextIsolation: true,
+      sandbox: true,
+      nodeIntegration: false,
+      devTools: false,
+      navigateOnDragDrop: false,
+      webSecurity: true,
+      allowRunningInsecureContent: false,
+      spellcheck: false
+    })
+
+    if (record.background) {
+      freshView.setBackgroundColor?.(record.background)
+    }
+
+    record.view = freshView
+    record.webOrigin = manifest.web_origin
+    record.networkPolicy = networkPolicyFingerprint(manifest)
+    record.launchV2 = manifest.manifest.launch?.profile === 'atum.app-launch/2'
+    record.embedNonce = embedNonce
+    record.routes = manifest.manifest.routes
+    record.reusable = true
+    record.reused = false
+    record.historyFloorIndex = 0
+    record.floorPending = true
+    record.seenLaunchPaths.clear()
+    record.seenLaunchParams.clear()
+    record.awaitingLoadStart = false
+    record.pendingLoadGuard = null
+    record.pendingLoadUrl = null
+    record.activeLoadGuard = null
+
+    attachGuestPolicy(record)
+    await startNavigate(record, 'cold_create', now())
+  }
+
+  // Authenticated completion is a retry signal only. Full binding teardown wipes the prior view,
+  // storage and history before cold-creating a clean view for the fresh signed launch.
   const observeLink = async (record: ViewRecord): Promise<void> => {
     const surfaces = deps.surfaces()
 
@@ -779,7 +1018,7 @@ export function createAppViewController(deps: AppViewControllerDeps): AppViewCon
         await record.operation
 
         if (!current()) {return}
-        await startNavigate(record, 'reuse_navigate', now())
+        await recreateForNewBinding(record, guard)
 
         return
       }
@@ -1235,11 +1474,17 @@ export function createAppViewController(deps: AppViewControllerDeps): AppViewCon
       }
     )
 
+    const hasActiveLoad = (): boolean =>
+      record.navigationBegun &&
+      !record.awaitingLoadStart &&
+      record.activeLoadGuard !== null &&
+      matchesIntent(record, record.activeLoadGuard)
+
     const reportNavigation = (inPage: boolean) => (_event: unknown, url: string, isMainFrame = true) => {
       if (
         !isMainFrame ||
         !isCurrent(record) ||
-        !record.navigationBegun ||
+        !hasActiveLoad() ||
         record.status === 'error' ||
         guestIds.get(contents.id) !== record.viewId
       ) {
@@ -1249,6 +1494,7 @@ export function createAppViewController(deps: AppViewControllerDeps): AppViewCon
       if (!inPage) {
         record.documentId += 1
         closeEditMenu(record.viewId)
+        commitIntentHistoryFloor(record, url)
       }
 
       const guard = captureDocumentGuard(record)
@@ -1258,8 +1504,8 @@ export function createAppViewController(deps: AppViewControllerDeps): AppViewCon
         record,
         {
           status: record.status,
-          canGoBack: contents.navigationHistory?.canGoBack() ?? false,
-          canGoForward: contents.navigationHistory?.canGoForward() ?? false,
+          canGoBack: canNavigateHistory(record, 'back'),
+          canGoForward: canNavigateHistory(record, 'forward'),
           matchedRouteId: match?.id ?? null,
           atRouteRoot: match?.root ?? false
         },
@@ -1280,18 +1526,34 @@ export function createAppViewController(deps: AppViewControllerDeps): AppViewCon
       applyLayout(record)
     }
 
-    contents.on('did-start-navigation', (_event: unknown, _url: string, isInPlace = false, isMainFrame = true) => {
-      if (isMainFrame && !isInPlace && isCurrent(record) && guestIds.get(contents.id) === record.viewId) {
-        closeEditMenu(record.viewId)
+    contents.on('did-start-navigation', (_event: unknown, url: string, isInPlace = false, isMainFrame = true) => {
+      if (!isMainFrame || isInPlace || !isCurrent(record) || guestIds.get(contents.id) !== record.viewId) {
+        return
+      }
+
+      closeEditMenu(record.viewId)
+
+      if (
+        record.navigationBegun &&
+        record.awaitingLoadStart &&
+        record.pendingLoadGuard &&
+        matchesIntent(record, record.pendingLoadGuard) &&
+        (record.pendingLoadUrl === null || sameNavigationTarget(url, record.pendingLoadUrl))
+      ) {
+        record.awaitingLoadStart = false
+        record.activeLoadGuard = record.pendingLoadGuard
+        record.pendingLoadGuard = null
+        record.pendingLoadUrl = null
       }
     })
     contents.on('did-navigate', reportNavigation(false))
     contents.on('did-navigate-in-page', reportNavigation(true))
     contents.on('did-finish-load', () => {
-      if (!isCurrent(record) || !record.navigationBegun || guestIds.get(contents.id) !== record.viewId) {
+      if (!isCurrent(record) || !hasActiveLoad() || guestIds.get(contents.id) !== record.viewId) {
         return
       }
 
+      commitIntentHistoryFloor(record, contents.getURL?.())
       const guard = captureDocumentGuard(record)
       // A launch is terminal once its main frame painted. Do not let a stale
       // header from that navigation be consumed by a later retry/reload.
@@ -1307,7 +1569,13 @@ export function createAppViewController(deps: AppViewControllerDeps): AppViewCon
     contents.on(
       'did-fail-load',
       (_event: unknown, code: number, _description: string, _url: string, isMainFrame: boolean) => {
-        if (!isMainFrame || !isCurrent(record) || !record.navigationBegun || guestIds.get(contents.id) !== record.viewId) {
+        if (
+          !isMainFrame ||
+          code === -3 ||
+          !isCurrent(record) ||
+          !hasActiveLoad() ||
+          guestIds.get(contents.id) !== record.viewId
+        ) {
           return
         }
 
@@ -1315,7 +1583,7 @@ export function createAppViewController(deps: AppViewControllerDeps): AppViewCon
         record.expectedLanding = null
         record.expectedLandingGuard = null
 
-        if (code !== -3 && matchesDocument(record, guard)) {
+        if (matchesDocument(record, guard)) {
           emit(record, { status: 'error', error: 'load_failed' }, guard)
           settleOpenFailed(record, 'load_failed')
         }
@@ -1563,8 +1831,16 @@ export function createAppViewController(deps: AppViewControllerDeps): AppViewCon
 
     let target: string
 
-    if (route.session === 'none' || (manifest.manifest.launch?.profile === 'atum.app-launch/1'
-      && deps.openRouteWithoutSession?.(record.app, record.routeId) === true)) {
+    if (route.session === 'none') {
+      target = `${manifest.web_origin}${route.path}`
+    } else if (
+      !record.reused &&
+      manifest.manifest.launch?.profile === 'atum.app-launch/1' &&
+      manifest.manifest.link?.state !== 'linked' &&
+      deps.openRouteWithoutSession?.(record.app, record.routeId) === true
+    ) {
+      // Legacy v1 unlinked Bot API plain-page fallback is never retained or reused.
+      record.reusable = false
       target = `${manifest.web_origin}${route.path}`
     } else {
       let issued: AppLaunchIssue
@@ -1636,6 +1912,11 @@ export function createAppViewController(deps: AppViewControllerDeps): AppViewCon
         const launch = new URL(issued.launchUrl)
         record.launchPath = launch.pathname
         record.launchParams = [...launch.searchParams.keys()].map(name => name.toLowerCase())
+        record.seenLaunchPaths.add(normalizedPath(launch.pathname))
+
+        for (const key of record.launchParams) {
+          record.seenLaunchParams.add(key)
+        }
       } catch {
         record.launchPath = null
         record.launchParams = []
@@ -1655,6 +1936,10 @@ export function createAppViewController(deps: AppViewControllerDeps): AppViewCon
       record.expectedLandingGuard = loadGuard
     }
 
+    record.pendingLoadGuard = guard
+    record.pendingLoadUrl = target
+    record.activeLoadGuard = null
+    record.awaitingLoadStart = true
     record.navigationBegun = true
     record.telemetry.loadStartedAt = now()
 
@@ -1679,6 +1964,11 @@ export function createAppViewController(deps: AppViewControllerDeps): AppViewCon
     record.documentId += 1
     record.navigationRevision += 1
     record.navigationBegun = false
+    record.awaitingLoadStart = false
+    record.pendingLoadGuard = null
+    record.pendingLoadUrl = null
+    record.activeLoadGuard = null
+    record.floorPending = true
     record.retryUsed = false
     record.expectedLanding = null
     record.expectedLandingGuard = null
@@ -1686,6 +1976,15 @@ export function createAppViewController(deps: AppViewControllerDeps): AppViewCon
     record.launchParams = []
     record.linkWatch = null
     record.lastActiveAt = startedAt
+
+    if (rung === 'reuse_navigate') {
+      try {
+        record.view.webContents.navigationHistory?.clear?.()
+      } catch {
+        /* history may be unavailable during teardown */
+      }
+    }
+
     // A fresh launch is a new first paint: the previous document never shows under it.
     hideAndDetach(record)
     record.telemetry = {
@@ -1709,6 +2008,101 @@ export function createAppViewController(deps: AppViewControllerDeps): AppViewCon
     return operation
   }
 
+  const isNavigableAppEntry = (record: ViewRecord, rawUrl: string | undefined): boolean => {
+    if (!rawUrl) {
+      return false
+    }
+
+    try {
+      const current = new URL(rawUrl)
+
+      // A same-origin redirect can keep a signed code on another spelling of the launch path
+      // (`/launch/`) or on a callback path: any launch or sign-in parameter is never reloadable
+      // in place or navigable through back/forward history.
+      const carriesLaunch = [...current.searchParams.keys()].some(name => {
+        const key = name.toLowerCase()
+
+        return LAUNCH_QUERY_KEYS.has(key) || record.launchParams.includes(key) || record.seenLaunchParams.has(key)
+      })
+
+      const path = normalizedPath(current.pathname)
+
+      return (
+        current.protocol === 'https:' &&
+        matchesOrigin(current, record.webOrigin) &&
+        (record.launchPath === null || path !== normalizedPath(record.launchPath)) &&
+        !record.seenLaunchPaths.has(path) &&
+        !carriesLaunch &&
+        !current.hash.includes('atum_start_param')
+      )
+    } catch {
+      return false
+    }
+  }
+
+  const commitIntentHistoryFloor = (record: ViewRecord, url: string | undefined): void => {
+    if (!record.floorPending || !isNavigableAppEntry(record, url)) {
+      return
+    }
+
+    const history = record.view.webContents.navigationHistory
+
+    try {
+      history?.clear?.()
+    } catch {
+      /* mock or tearing-down guest */
+    }
+
+    record.historyFloorIndex = history?.getActiveIndex?.() ?? 0
+    record.floorPending = false
+  }
+
+  const canNavigateHistory = (record: ViewRecord, direction: 'back' | 'forward'): boolean => {
+    const history = record.view.webContents.navigationHistory
+
+    if (!history || record.floorPending) {
+      return false
+    }
+
+    if (direction === 'back') {
+      if (!history.canGoBack()) {
+        return false
+      }
+
+      if (typeof history.getActiveIndex === 'function') {
+        const activeIndex = history.getActiveIndex()
+
+        if (activeIndex <= record.historyFloorIndex) {
+          return false
+        }
+
+        if (typeof history.getEntryAtIndex === 'function') {
+          const entry = history.getEntryAtIndex(activeIndex - 1)
+
+          if (!isNavigableAppEntry(record, entry?.url)) {
+            return false
+          }
+        }
+      }
+
+      return true
+    }
+
+    if (!history.canGoForward()) {
+      return false
+    }
+
+    if (typeof history.getActiveIndex === 'function' && typeof history.getEntryAtIndex === 'function') {
+      const entry = history.getEntryAtIndex(history.getActiveIndex() + 1)
+
+      if (!isNavigableAppEntry(record, entry?.url)) {
+        return false
+      }
+    }
+
+    return true
+  }
+
   const reloadableInPlace = (record: ViewRecord): boolean => {
     const contents = record.view.webContents
 
@@ -1716,27 +2110,7 @@ export function createAppViewController(deps: AppViewControllerDeps): AppViewCon
       return false
     }
 
-    try {
-      const current = new URL(contents.getURL?.() ?? '')
-
-      // A same-origin redirect can keep a signed code on another spelling of the launch path
-      // (`/launch/`) or on a callback path: any launch or sign-in parameter means a fresh launch.
-      const carriesLaunch = [...current.searchParams.keys()].some(name => {
-        const key = name.toLowerCase()
-
-        return LAUNCH_QUERY_KEYS.has(key) || record.launchParams.includes(key)
-      })
-
-      return (
-        current.protocol === 'https:' &&
-        matchesOrigin(current, record.webOrigin) &&
-        (record.launchPath === null || normalizedPath(current.pathname) !== normalizedPath(record.launchPath)) &&
-        !carriesLaunch &&
-        !current.hash.includes('atum_start_param')
-      )
-    } catch {
-      return false
-    }
+    return isNavigableAppEntry(record, contents.getURL?.())
   }
 
   // ---- public API ----------------------------------------------------------
@@ -1804,6 +2178,8 @@ export function createAppViewController(deps: AppViewControllerDeps): AppViewCon
     if (existing) {
       const record = records.get(existing)
       const contents = record?.view.webContents
+      const nextRoute = record?.routes.find(entry => entry.id === routeId)
+      const canReuse = Boolean(record && record.reusable && (record.launchV2 || nextRoute?.session === 'none'))
 
       if (!record || record.closing || !contents || contents.isDestroyed()) {
         if (record && !record.closing) {
@@ -1811,8 +2187,9 @@ export function createAppViewController(deps: AppViewControllerDeps): AppViewCon
         } else if (liveKeys.get(key) === existing) {
           liveKeys.delete(key)
         }
-      } else if (fresh) {
+      } else if (fresh || !canReuse) {
         // Removed from every map synchronously; the guest closes behind the new opening.
+        // Only `atum.app-launch/2` signed launches and `route.session === 'none'` routes may reuse a container.
         void destroyRecord(record, { telemetryOutcome: 'superseded' })
       } else {
         // One-view container reuse per `{account, generation, app}` (T10):
@@ -1825,12 +2202,14 @@ export function createAppViewController(deps: AppViewControllerDeps): AppViewCon
           /* guest may have no active load */
         }
 
+        record.reused = true
         record.attachmentId += 1
         record.routeId = routeId
         record.startParam = startParam
         record.panelNavigation = panelNavigation
 
         if (presentation.background) {
+          record.background = presentation.background
           record.view.setBackgroundColor?.(presentation.background)
         }
 
@@ -1929,6 +2308,10 @@ export function createAppViewController(deps: AppViewControllerDeps): AppViewCon
       throw new Error('account_unavailable')
     }
 
+    if (!claimed()) {
+      throw new Error('app_view_superseded')
+    }
+
     if (!manifest.manifest.routes.some(route => route.id === routeId)) {
       throw new Error('route_unknown')
     }
@@ -2019,6 +2402,17 @@ export function createAppViewController(deps: AppViewControllerDeps): AppViewCon
       expectedLandingGuard: null,
       launchPath: null,
       launchParams: [],
+      seenLaunchPaths: new Set<string>(),
+      seenLaunchParams: new Set<string>(),
+      historyFloorIndex: 0,
+      floorPending: true,
+      awaitingLoadStart: false,
+      pendingLoadGuard: null,
+      pendingLoadUrl: null,
+      activeLoadGuard: null,
+      reusable: true,
+      reused: false,
+      background: presentation.background,
       painted: false,
       closing: false,
       operation: null,
@@ -2088,17 +2482,17 @@ export function createAppViewController(deps: AppViewControllerDeps): AppViewCon
     back: viewId => {
       const record = records.get(viewId)
 
-      if (record && isCurrent(record) && record.view.webContents.navigationHistory?.canGoBack()) {
+      if (record && isCurrent(record) && canNavigateHistory(record, 'back')) {
         record.lastActiveAt = now()
-        record.view.webContents.navigationHistory.goBack()
+        record.view.webContents.navigationHistory?.goBack()
       }
     },
     forward: viewId => {
       const record = records.get(viewId)
 
-      if (record && isCurrent(record) && record.view.webContents.navigationHistory?.canGoForward()) {
+      if (record && isCurrent(record) && canNavigateHistory(record, 'forward')) {
         record.lastActiveAt = now()
-        record.view.webContents.navigationHistory.goForward()
+        record.view.webContents.navigationHistory?.goForward()
       }
     },
     external: async viewId => {
@@ -2140,6 +2534,11 @@ export function createAppViewController(deps: AppViewControllerDeps): AppViewCon
         record.navigationRevision += 1
         record.expectedLanding = null
         record.expectedLandingGuard = null
+        const reloadIntentGuard = captureIntentGuard(record)
+        record.pendingLoadGuard = reloadIntentGuard
+        record.pendingLoadUrl = record.view.webContents.getURL?.() || null
+        record.activeLoadGuard = null
+        record.awaitingLoadStart = true
         record.navigationBegun = true
         record.lastActiveAt = startedAt
         record.telemetry = {

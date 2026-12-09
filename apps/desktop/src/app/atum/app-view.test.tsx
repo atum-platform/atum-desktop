@@ -84,7 +84,7 @@ describe('AtumAppView', () => {
     const view = mount(bridge)
     // Visibility is a layout effect; geometry is a later passive effect.
     await waitFor(() => expect(calls.some(call => call.name === 'setBounds')).toBe(true))
-    expect(calls[0]).toEqual({ name: 'open', args: [{ app: 'moon', background: '#ffffff', route_id: 'readings', locale: 'en' }] })
+    expect(calls[0]).toEqual({ name: 'open', args: [{ app: 'moon', background: '#ffffff', fresh: true, route_id: 'readings', locale: 'en' }] })
 
     const bounds = calls.find(call => call.name === 'setBounds')!.args[0] as {
       viewId: string
@@ -312,7 +312,7 @@ it('follows geometry by events only: no polling timer while a view is open', asy
       <AtumAppView app="partner" background="#101010" bridge={bridge} routeId="home" />
     </I18nProvider>
   )
-  await waitFor(() => expect(bridge.open).toHaveBeenCalledWith({ app: 'partner', route_id: 'home', background: '#101010', locale: 'en' }))
+  await waitFor(() => expect(bridge.open).toHaveBeenCalledWith({ app: 'partner', route_id: 'home', background: '#101010', fresh: true, locale: 'en' }))
   await waitFor(() => expect(bridge.setVisibility).toHaveBeenCalled())
   // Testing Library's own `waitFor` polls at 50 ms; the view itself starts no timer.
   expect(interval.mock.calls.filter(([, ms]) => ms !== 50)).toEqual([])
@@ -365,9 +365,9 @@ describe('Try again while the first open is still pending (Sol R1 P1 #1)', () =>
     })
     fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
     expect(pending).toHaveLength(2)
-    // The retry asks main for a distinct opening, never a join of the pending one.
+    // Both the initial mount and the retry ask main for a distinct opening, never a join of a departing/pending one.
     expect(calls.filter(call => call.name === 'open').map(call => (call.args[0] as { fresh?: boolean }).fresh)).toEqual([
-      undefined,
+      true,
       true
     ])
     // Both answers arrive, the superseded one first.
@@ -517,6 +517,51 @@ describe('A4-S2D mounted container reuse and error preservation', () => {
     await waitFor(() => expect(calls.filter(c => c.name === 'open')).toHaveLength(3))
     expect((calls.filter(c => c.name === 'open')[2]!.args[0] as { fresh?: boolean }).fresh).toBeUndefined()
     expect(calls.filter(c => c.name === 'close')).toEqual([{ name: 'close', args: ['view-1'] }])
+    view.unmount()
+  })
+
+  it('destroys a panel view when hidden and reopens fresh on show, while obstructed detaches without closing (Sol R1 P1 #2)', async () => {
+    const { bridge, calls } = fakeBridge({ viewId: 'view-2' }, ['view-1', 'view-2'])
+    const panelCopy = { failed: 'Failed', offline: 'Offline' }
+
+    const view = render(
+      <I18nProvider configClient={null} initialLocale="en">
+        <AtumAppView app="demo" bridge={bridge} panelPresentation={panelCopy} routeId="home" />
+      </I18nProvider>
+    )
+
+    await waitFor(() => expect(calls.some(c => c.name === 'setVisibility')).toBe(true))
+
+    // Obstructed (modal/drawer scrim) detaches via overlayActive without closing.
+    view.rerender(
+      <I18nProvider configClient={null} initialLocale="en">
+        <AtumAppView app="demo" bridge={bridge} obstructed panelPresentation={panelCopy} routeId="home" />
+      </I18nProvider>
+    )
+    await waitFor(() =>
+      expect(calls.at(-1)).toEqual({
+        name: 'setVisibility',
+        args: [{ viewId: 'view-1', visible: true, overlayActive: true }]
+      })
+    )
+    expect(calls.some(c => c.name === 'close')).toBe(false)
+
+    // Hidden (panel closed) destroys immediately — zero parked views.
+    view.rerender(
+      <I18nProvider configClient={null} initialLocale="en">
+        <AtumAppView app="demo" bridge={bridge} hidden panelPresentation={panelCopy} routeId="home" />
+      </I18nProvider>
+    )
+    await waitFor(() => expect(calls.filter(c => c.name === 'close')).toEqual([{ name: 'close', args: ['view-1'] }]))
+
+    // Reopening performs a fresh signed open().
+    view.rerender(
+      <I18nProvider configClient={null} initialLocale="en">
+        <AtumAppView app="demo" bridge={bridge} panelPresentation={panelCopy} routeId="home" />
+      </I18nProvider>
+    )
+    await waitFor(() => expect(calls.filter(c => c.name === 'open')).toHaveLength(2))
+    expect((calls.filter(c => c.name === 'open')[1]!.args[0] as { fresh?: boolean }).fresh).toBe(true)
     view.unmount()
   })
 })

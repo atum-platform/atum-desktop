@@ -21674,13 +21674,15 @@ async function start() {
     })
     appViews = createAppViewController({
       panelPreload: path.join(assets, 'matrix-app-panel-preload.js'),
-      // The controller permits this main-proven plain-page path only for v1 manifests.
+      // The controller permits this main-proven plain-page path only for v1 manifests
+      // when the app is not linked.
       openRouteWithoutSession: slug => {
         const app = matrixApps?.snapshot().apps.find(candidate => candidate.app === slug)
         const room = state.rooms.find(candidate => candidate.id === state.roomId)
 
         return Boolean(
           app &&
+            app.link.state !== 'linked' &&
             room &&
             isBotApiRoomForApp(state.messages, app, room.encrypted, {
               room,
@@ -21688,6 +21690,7 @@ async function start() {
             })
         )
       },
+      onBindingChanged: slug => matrixApps?.invalidateAppSurface(slug),
       createView: preferences => new WebContentsView({ webPreferences: preferences }),
       sessionFromPartition: partition => session.fromPartition(partition),
       hostWindow: () => ui ?? null,

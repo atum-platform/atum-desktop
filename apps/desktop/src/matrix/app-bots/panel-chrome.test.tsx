@@ -42,7 +42,7 @@ const baseMenu: MatrixAppMenu = {
 
 const menu = vi.fn(async () => baseMenu)
 let viewSerial = 0
-const open = vi.fn(async () => ({ viewId: `view-${++viewSerial}` }))
+const open = vi.fn<() => Promise<{ viewId: string } | { error: string }>>(async () => ({ viewId: `view-${++viewSerial}` }))
 const close = vi.fn(async () => ({ ok: true as const }))
 const reload = vi.fn(async () => ({ ok: true as const }))
 const forward = vi.fn(async () => ({ ok: true as const }))
@@ -311,7 +311,7 @@ it('passes fresh: true on More -> Reload while the initial open is still pending
   render(frame())
   fireEvent.click(await screen.findByRole('button', { name: 'Garden' }))
   await waitFor(() => expect(open).toHaveBeenCalledTimes(1))
-  expect(open).toHaveBeenNthCalledWith(1, expect.not.objectContaining({ fresh: true }))
+  expect(open).toHaveBeenNthCalledWith(1, expect.objectContaining({ route_id: 'garden', fresh: true }))
 
   // Trigger More -> Reload while the first open() is still pending.
   fireEvent.keyDown(screen.getByRole('button', { name: 'More' }), { key: 'Enter' })
@@ -376,4 +376,67 @@ it('keeps AtumAppView mounted and reuses one view across dropdown switch, shortc
   // Returning to page-list home (goHome) unmounts AtumAppView and destroys the view immediately (0 parked views).
   fireEvent.click(screen.getByRole('button', { name: 'Back' }))
   expect(close).toHaveBeenCalledExactlyOnceWith('view-reused')
+})
+
+it('never lets stale cleanup from an interrupted open destroy a reopened view after goHome -> open same route (Sol R1 P1 #6)', async () => {
+  let resolveFirst!: (value: { viewId: string } | { error: string }) => void
+  let resolveSecond!: (value: { viewId: string } | { error: string }) => void
+  open
+    .mockImplementationOnce(() => new Promise(resolve => { resolveFirst = resolve }))
+    .mockImplementationOnce(() => new Promise(resolve => { resolveSecond = resolve }))
+
+  render(frame())
+  // 1. Mount #1 opens Garden (stays pending in main).
+  fireEvent.click(await screen.findByRole('button', { name: 'Garden' }))
+  await waitFor(() => expect(open).toHaveBeenCalledTimes(1))
+  expect(open).toHaveBeenNthCalledWith(1, expect.objectContaining({ route_id: 'garden', fresh: true }))
+
+  // 2. User returns home (unmounts #1 while open #1 is still pending).
+  fireEvent.click(screen.getByRole('button', { name: 'Back' }))
+  expect(await screen.findByRole('button', { name: 'Garden' })).toBeTruthy()
+
+  // 3. User clicks Garden again: mount #2 passes fresh: true so main supersedes #1 instead of sharing one viewId.
+  fireEvent.click(screen.getByRole('button', { name: 'Garden' }))
+  await waitFor(() => expect(open).toHaveBeenCalledTimes(2))
+  expect(open).toHaveBeenNthCalledWith(2, expect.objectContaining({ route_id: 'garden', fresh: true }))
+
+  // Main supersedes #1 (error: app_view_superseded) and returns v-2 to #2.
+  await act(async () => {
+    resolveFirst({ error: 'app_view_superseded' })
+    resolveSecond({ viewId: 'v-2' })
+    await Promise.resolve()
+  })
+
+  // Stale #1 cleanup must NEVER close #2's adopted view!
+  expect(close).not.toHaveBeenCalledWith('v-2')
+})
+
+it('closes the native view when the panel hides and launches afresh on reopen (Sol R1 P1 #2)', async () => {
+  open.mockResolvedValueOnce({ viewId: 'view-first' }).mockResolvedValueOnce({ viewId: 'view-reopened' })
+
+  const view = render(
+    <I18nProvider configClient={null} initialLocale="en">
+      <AppBotPanel app={app} botApiRoom={false} hidden={false} onBackToChat={() => {}} snapshot={snapshot} />
+    </I18nProvider>
+  )
+
+  fireEvent.click(await screen.findByRole('button', { name: 'Garden' }))
+  await waitFor(() => expect(open).toHaveBeenCalledTimes(1))
+
+  // Panel closes -> native view is destroyed immediately (zero parked views).
+  view.rerender(
+    <I18nProvider configClient={null} initialLocale="en">
+      <AppBotPanel app={app} botApiRoom={false} hidden onBackToChat={() => {}} snapshot={snapshot} />
+    </I18nProvider>
+  )
+  await waitFor(() => expect(close).toHaveBeenCalledWith('view-first'))
+
+  // Panel reopens -> brand-new fresh signed launch.
+  view.rerender(
+    <I18nProvider configClient={null} initialLocale="en">
+      <AppBotPanel app={app} botApiRoom={false} hidden={false} onBackToChat={() => {}} snapshot={snapshot} />
+    </I18nProvider>
+  )
+  await waitFor(() => expect(open).toHaveBeenCalledTimes(2))
+  expect(open).toHaveBeenNthCalledWith(2, expect.objectContaining({ route_id: 'garden', fresh: true }))
 })

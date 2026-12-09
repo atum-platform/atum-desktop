@@ -104,6 +104,7 @@ export function AtumAppView({
   app,
   bridge: injectedBridge,
   hidden = false,
+  obstructed = false,
   fresh = false,
   navigationRevision = 0,
   onConnect,
@@ -119,6 +120,8 @@ export function AtumAppView({
   /** Matrix supplies its own narrow capability; Atum retains the preload fallback. */
   bridge?: AppViewBridge
   hidden?: boolean
+  /** Temporary overlay/drawer occlusion while the host stays open: detaches via overlayActive without destroying. */
+  obstructed?: boolean
   /** Ask main for a distinct opening (panel Reload while pending/error, or explicit fresh reopen). */
   fresh?: boolean
   /** Monotonic panel navigation counter: lets a mounted view re-launch the same route or switch routes in place. */
@@ -142,6 +145,7 @@ export function AtumAppView({
   const presentation = useRef({ background, locale })
   presentation.current = { background, locale }
   const panelPresentation = Boolean(panelCopy)
+  const panelHidden = panelPresentation && hidden
   const navigationCallback = useRef(onNavigation)
   navigationCallback.current = onNavigation
   const [offline, setOffline] = useState(panelPresentation && !navigator.onLine)
@@ -180,6 +184,7 @@ export function AtumAppView({
   const adoptedView = useRef<string | null>(null)
   const adoptedBridge = useRef<AppViewBridge | undefined>(undefined)
   const adoptedApp = useRef<string | null>(null)
+  const initialOpenSent = useRef(false)
   const handledAttempt = useRef(0)
   const mounted = useRef(true)
   const viewId = phase.kind === 'open' ? phase.viewId : null
@@ -205,13 +210,25 @@ export function AtumAppView({
   }, [])
 
   useEffect(() => {
-    const retryFresh = attempt !== handledAttempt.current
-    handledAttempt.current = attempt
-    const requestFresh = retryFresh || fresh
-
     const prevView = adoptedView.current
     const prevBridge = adoptedBridge.current
     const prevApp = adoptedApp.current
+
+    // A hidden panel view is never parked: destroy immediately and reopen with a fresh launch when shown again.
+    if (panelHidden) {
+      initialOpenSent.current = false
+
+      if (prevView && prevBridge) {
+        adoptedView.current = null
+        adoptedBridge.current = undefined
+        adoptedApp.current = null
+        void prevBridge.close(prevView)
+      }
+
+      setPhase({ kind: 'opening' })
+
+      return
+    }
 
     if (!bridge) {
       if (prevView && prevBridge) {
@@ -225,6 +242,15 @@ export function AtumAppView({
 
       return
     }
+
+    const retryFresh = attempt !== handledAttempt.current
+    handledAttempt.current = attempt
+    const ownerChanged = (prevBridge !== undefined && prevBridge !== bridge) || (prevApp !== null && prevApp !== app)
+    // Every initial mount (e.g. reopening after goHome or panel close) passes fresh: true so main
+    // supersedes any still-pending opening from a departing mount instead of sharing one viewId.
+    const mountFresh = !initialOpenSent.current
+    initialOpenSent.current = true
+    const requestFresh = mountFresh || ownerChanged || retryFresh || fresh
 
     const sameOwner = prevView !== null && prevBridge === bridge && prevApp === app
 
@@ -386,7 +412,7 @@ export function AtumAppView({
       active = false
       stopState()
     }
-  }, [app, attempt, bridge, fresh, navigationRevision, panelPresentation, routeId, startParam])
+  }, [app, attempt, bridge, fresh, navigationRevision, panelHidden, panelPresentation, routeId, startParam])
 
   const report = useCallback(() => {
     const node = hostRef.current
@@ -449,7 +475,8 @@ export function AtumAppView({
       return
     }
 
-    const attached = !hidden && !offline && !failed && intersecting && overlayCount === 0
+    const overlayActive = overlayCount > 0 || obstructed
+    const attached = !hidden && !offline && !failed && intersecting && !overlayActive
 
     // The view counts as attached until main has answered the request that
     // detaches it: floating surfaces must not return while the native view
@@ -459,9 +486,9 @@ export function AtumAppView({
     }
 
     void trackAppViewAttachment(viewId, attached, () =>
-      bridge.setVisibility({ viewId, visible: !hidden && !offline && !failed && intersecting, overlayActive: overlayCount > 0 })
+      bridge.setVisibility({ viewId, visible: !hidden && !offline && !failed && intersecting, overlayActive })
     )
-  }, [bridge, failed, hidden, intersecting, offline, overlayCount, viewId])
+  }, [bridge, failed, hidden, intersecting, obstructed, offline, overlayCount, viewId])
 
   // Geometry belongs to the view's lifetime, not each temporary overlay hold.
   useLayoutEffect(

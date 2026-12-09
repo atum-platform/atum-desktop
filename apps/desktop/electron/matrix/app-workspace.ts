@@ -939,6 +939,11 @@ export function createMatrixApps(deps: {
     refresh,
     revalidate,
     reset,
+    invalidateAppSurface(slug: string) {
+      if (active()) {
+        bumpAppSurfaceAuthority(slug)
+      }
+    },
     knownAppIds: () => apps.map(app => app.app),
     participant(appId: string): AppDescriptor {
       const app = apps.find(value => value.app_id === appId)

@@ -3,7 +3,7 @@ import { EventEmitter } from 'node:events'
 import { describe, expect, it, type Mock, vi } from 'vitest'
 
 import type { AppViewState } from '../../shared/app-view/ipc'
-import { type AppLaunchIssue, type AppManifestResponse, AppSurfaceError } from '../../shared/app-view/protocol'
+import { type AppLaunchIssue, type AppManifestResponse, AppSurfaceError, type BotPanelStatus } from '../../shared/app-view/protocol'
 
 import {
   appViewAcceptLanguages,
@@ -147,9 +147,11 @@ function fixture() {
         isDestroyed: () => destroyed,
         loadURL: async url => {
           guest.loaded.push(url)
+          events.emit('did-start-navigation', {}, url, false, true)
         },
         reload: () => {
           guest.reloads += 1
+          events.emit('did-start-navigation', {}, guest.url || `${ORIGIN}/home`, false, true)
         },
         close: () => {
           destroyed = true
@@ -641,6 +643,12 @@ describe('A4-S2D one-view container reuse, authority teardown, continuation guar
     delayClose?: boolean
     failClear?: boolean
     guestRssKb?: number
+    launchProfile?: 'atum.app-launch/1' | 'atum.app-launch/2'
+    linkState?: 'never_linked' | 'linked' | 'unlinked'
+    openRouteWithoutSession?: (app: string, routeId: string) => boolean
+    panelLink?: (app: string, begin: boolean) => Promise<BotPanelStatus | null>
+    onBindingChanged?: (app: string) => Promise<void> | void
+    indexedHistory?: { enableClear?: boolean }
   } = {}) {
     let clock = 1_000
     let account = { accountKey: 'a'.repeat(64), generation: 1 }
@@ -650,13 +658,19 @@ describe('A4-S2D one-view container reuse, authority teardown, continuation guar
     let manifestOverride: (() => Promise<AppManifestResponse>) | null = null
     let launchOverride: ((app: string, routeId: string) => Promise<AppLaunchIssue>) | null = null
     let sleepOverride: ((ms: number) => Promise<void>) | null = null
-    const guests: Array<
-      Guest & {
-        stop: Mock<() => void>
-        pid: number
-        finishClose: () => void
-      }
-    > = []
+
+    type IndexedGuest = Guest & {
+      stop: Mock<() => void>
+      pid: number
+      finishClose: () => void
+      holdNextStart?: boolean
+      historyEntries: string[]
+      historyIndex: number
+      historyClear: Mock<() => void>
+      pushHistory: (url: string) => void
+    }
+
+    const guests: IndexedGuest[] = []
     const views: Array<{ setBackgroundColor: Mock<(color: string) => void>; setVisible: Mock<(v: boolean) => void> }> = []
     const states: AppViewState[] = []
     const attached = new Set<unknown>()
@@ -665,6 +679,13 @@ describe('A4-S2D one-view container reuse, authority teardown, continuation guar
     const editMenus: AppViewEditMenuCommand[][] = []
     const menuHandles: Array<{ close: Mock<() => void>; onClosed: () => void }> = []
     const headersListeners = new Map<string, HeadersListener>()
+    const sessions = new Map<
+      string,
+      SessionLike & {
+        clearStorageData: Mock<() => Promise<void>>
+        clearCache: Mock<() => Promise<void>>
+      }
+    >()
 
     const buildManifest = (): AppManifestResponse =>
       ({
@@ -681,8 +702,8 @@ describe('A4-S2D one-view container reuse, authority teardown, continuation guar
             verified: true,
             availability: 'available'
           },
-          link: { mode: 'external_account', state: 'linked' },
-          launch: { profile: 'atum.app-launch/2', path: LAUNCH_PATH },
+          link: { mode: 'external_account', state: options.linkState ?? 'linked' },
+          launch: { profile: options.launchProfile ?? 'atum.app-launch/2', path: LAUNCH_PATH },
           routes: [
             { id: 'home', label: { vi: 'Home', en: 'Home' }, icon: 'house', path: '/home', placements: ['menu'], session: 'required' },
             { id: 'shop', label: { vi: 'Shop', en: 'Shop' }, icon: 'wallet', path: '/shop', placements: ['menu'], session: 'required' },
@@ -698,6 +719,8 @@ describe('A4-S2D one-view container reuse, authority teardown, continuation guar
       sleep: ms => (sleepOverride ? sleepOverride(ms) : Promise.resolve()),
       onTelemetry: record => telemetry.push(record),
       guestMemoryKb: pid => (pid > 0 ? (options.guestRssKb ?? 65_536) : undefined),
+      openRouteWithoutSession: options.openRouteWithoutSession,
+      onBindingChanged: options.onBindingChanged,
       surfaces: () => ({
         manifest: async () => {
           clock += 10
@@ -715,7 +738,8 @@ describe('A4-S2D one-view container reuse, authority teardown, continuation guar
           launches.push({ app, routeId, code: launchCounter })
 
           return { launchUrl: `${ORIGIN}${LAUNCH_PATH}?code=${launchCounter}`, expiresAt: clock + 60_000 }
-        }
+        },
+        ...(options.panelLink ? { panelLink: options.panelLink } : {})
       }),
       userDataPath: '/disposable',
       readDirectory: async () => null,
@@ -752,7 +776,17 @@ describe('A4-S2D one-view container reuse, authority teardown, continuation guar
           }
         }
 
-        const guest: Guest & { stop: Mock<() => void>; pid: number; finishClose: () => void } = {
+        const historyClear = vi.fn<() => void>(() => {
+          if (guest.historyEntries.length > 0 && guest.historyIndex >= 0) {
+            guest.historyEntries = [guest.historyEntries[guest.historyIndex]!]
+            guest.historyIndex = 0
+          } else {
+            guest.historyEntries = []
+            guest.historyIndex = -1
+          }
+        })
+
+        const guest: IndexedGuest = {
           id: guests.length + 200,
           pid,
           events,
@@ -762,6 +796,15 @@ describe('A4-S2D one-view container reuse, authority teardown, continuation guar
           focused: true,
           stop: vi.fn<() => void>(),
           finishClose,
+          historyEntries: [],
+          historyIndex: -1,
+          historyClear,
+          pushHistory: (url: string) => {
+            guest.historyEntries = guest.historyEntries.slice(0, guest.historyIndex + 1)
+            guest.historyEntries.push(url)
+            guest.historyIndex = guest.historyEntries.length - 1
+            guest.url = url
+          },
           cut: vi.fn<() => void>(),
           copy: vi.fn<() => void>(),
           paste: vi.fn<() => void>(),
@@ -770,18 +813,51 @@ describe('A4-S2D one-view container reuse, authority teardown, continuation guar
           getOSProcessId: () => pid,
           history: { back: false, forward: false, goBack: vi.fn<() => void>(), goForward: vi.fn<() => void>() },
           getURL: () => guest.url,
-          navigationHistory: {
-            canGoBack: () => guest.history.back,
-            goBack: () => guest.history.goBack(),
-            canGoForward: () => guest.history.forward,
-            goForward: () => guest.history.goForward()
-          },
+          navigationHistory: options.indexedHistory
+            ? {
+                canGoBack: () => guest.historyIndex > 0,
+                goBack: () => {
+                  guest.history.goBack()
+
+                  if (guest.historyIndex > 0) {
+                    guest.historyIndex -= 1
+                    guest.url = guest.historyEntries[guest.historyIndex]!
+                  }
+                },
+                canGoForward: () => guest.historyIndex >= 0 && guest.historyIndex < guest.historyEntries.length - 1,
+                goForward: () => {
+                  guest.history.goForward()
+
+                  if (guest.historyIndex < guest.historyEntries.length - 1) {
+                    guest.historyIndex += 1
+                    guest.url = guest.historyEntries[guest.historyIndex]!
+                  }
+                },
+                ...(options.indexedHistory.enableClear === false ? {} : { clear: historyClear }),
+                getActiveIndex: () => guest.historyIndex,
+                getEntryAtIndex: index =>
+                  index >= 0 && index < guest.historyEntries.length ? { url: guest.historyEntries[index]! } : null
+              }
+            : {
+                canGoBack: () => guest.history.back,
+                goBack: () => guest.history.goBack(),
+                canGoForward: () => guest.history.forward,
+                goForward: () => guest.history.goForward()
+              },
           isDestroyed: () => destroyed,
           loadURL: async url => {
             guest.loaded.push(url)
+
+            if (!guest.holdNextStart) {
+              events.emit('did-start-navigation', {}, url, false, true)
+            }
           },
           reload: () => {
             guest.reloads += 1
+
+            if (!guest.holdNextStart) {
+              events.emit('did-start-navigation', {}, guest.url || `${ORIGIN}/home`, false, true)
+            }
           },
           close: () => {
             if (!options.delayClose) {
@@ -808,26 +884,32 @@ describe('A4-S2D one-view container reuse, authority teardown, continuation guar
 
         return view
       },
-      sessionFromPartition: partition => ({
-        setProxy: async () => {},
-        resolveProxy: async () => '',
-        closeAllConnections: async () => {},
-        clearStorageData: async () => {
-          if (options.failClear) {
-            throw new Error('disk_busy')
-          }
-        },
-        clearCache: async () => {},
-        webRequest: {
-          onBeforeRequest: () => {},
-          onHeadersReceived: (_filter, listener) => {
-            headersListeners.set(partition, listener)
-          }
-        },
-        setPermissionCheckHandler: () => {},
-        setPermissionRequestHandler: () => {},
-        on: () => {}
-      })
+      sessionFromPartition: partition => {
+        if (!sessions.has(partition)) {
+          sessions.set(partition, {
+            setProxy: async () => {},
+            resolveProxy: async () => '',
+            closeAllConnections: async () => {},
+            clearStorageData: vi.fn(async () => {
+              if (options.failClear) {
+                throw new Error('disk_busy')
+              }
+            }),
+            clearCache: vi.fn(async () => {}),
+            webRequest: {
+              onBeforeRequest: () => {},
+              onHeadersReceived: (_filter, listener) => {
+                headersListeners.set(partition, listener)
+              }
+            },
+            setPermissionCheckHandler: () => {},
+            setPermissionRequestHandler: () => {},
+            on: () => {}
+          })
+        }
+
+        return sessions.get(partition)!
+      }
     })
 
     const settle = () => new Promise(resolve => setTimeout(resolve, 0))
@@ -856,6 +938,7 @@ describe('A4-S2D one-view container reuse, authority teardown, continuation guar
       editMenus,
       menuHandles,
       headersListeners,
+      sessions,
       buildManifest,
       advanceClock: (ms: number) => {
         clock += ms
@@ -1216,5 +1299,206 @@ describe('A4-S2D one-view container reuse, authority teardown, continuation guar
     for (const forbidden of [ORIGIN, LAUNCH_PATH, 'secret_cta', 'demo', viewId, 'a'.repeat(16), 'code=']) {
       expect(serialized).not.toContain(forbidden)
     }
+  })
+
+  it('destroys the old WebContents, clears partition storage/cache, invalidates workspace cache, and cold-creates a clean view on observeLink binding confirmation (Sol R1 P1 #3)', async () => {
+    let pollCount = 0
+    const onBindingChanged = vi.fn()
+
+    const f = s2dFixture({
+      onBindingChanged,
+      panelLink: async (_app, begin) => {
+        if (begin) {
+          return {
+            profile: 'atum.bot-panel-status/1',
+            attempt_id: 'attempt-1',
+            state: 'pending',
+            binding_revision: 1
+          }
+        }
+
+        pollCount += 1
+
+        return {
+          profile: 'atum.bot-panel-status/1',
+          attempt_id: 'attempt-1',
+          state: 'linked',
+          binding_revision: 2
+        }
+      }
+    })
+
+    // First launch fails with not_linked, triggering observeLink.
+    let failFirst = true
+    f.setLaunchOverride(async (_app, routeId) => {
+      if (failFirst) {
+        failFirst = false
+        throw new AppSurfaceError('not_linked', 409)
+      }
+
+      f.launches.push({ app: 'demo', routeId, code: 99 })
+
+      return { launchUrl: `${ORIGIN}${LAUNCH_PATH}?code=99`, expiresAt: 100_000 }
+    })
+
+    const { viewId } = await f.controller.open({ app: 'demo', route_id: 'home', panelNavigation: true })
+    f.controller.setVisibility({ viewId, visible: true, overlayActive: false })
+    f.controller.setBounds({ viewId, bounds: { x: 600, y: 60, width: 500, height: 600 } })
+
+    // Wait for observeLink to complete full binding teardown, partition wipe, and cold recreate.
+    await vi.waitFor(() => expect(f.guests).toHaveLength(2))
+    await vi.waitFor(() => expect(f.guests[1]!.loaded).toHaveLength(1))
+
+    expect(pollCount).toBe(1)
+    expect(f.guests[0]!.isDestroyed()).toBe(true)
+    expect(f.guests[1]!.isDestroyed()).toBe(false)
+    expect(onBindingChanged).toHaveBeenCalledWith('demo')
+
+    const partition = `persist:atum-app-${'a'.repeat(64)}-demo`
+    const session = f.sessions.get(partition)!
+    expect(session.clearStorageData).toHaveBeenCalledTimes(1)
+    expect(session.clearCache).toHaveBeenCalledTimes(1)
+
+    expect(f.launches).toEqual([{ app: 'demo', routeId: 'home', code: 99 }])
+    expect(f.guests[1]!.loaded[0]).toBe(`${ORIGIN}${LAUNCH_PATH}?code=99`)
+
+    // Painting the clean replacement view attaches it seamlessly under the same viewId.
+    f.guests[1]!.url = `${ORIGIN}/home`
+    f.guests[1]!.events.emit('did-finish-load')
+    expect(f.attached.has(f.views[1]!)).toBe(true)
+    expect(f.states.at(-1)).toEqual({ viewId, status: 'ready' })
+  })
+
+  it('ignores late did-finish-load and did-fail-load from intent A after intent B called loadURL but before intent B emits did-start-navigation (Sol R1 P1 #4)', async () => {
+    const f = s2dFixture()
+    const { viewId, guest, view } = await f.openAndPaint('home')
+
+    // Hold did-start-navigation on the reused view's next loadURL (intent B).
+    guest.holdNextStart = true
+    f.states.length = 0
+    await f.controller.open({ app: 'demo', route_id: 'shop', panelNavigation: true })
+    await f.settle()
+
+    const routeBLaunchUrl = `${ORIGIN}${LAUNCH_PATH}?code=2`
+    expect(guest.loaded.at(-1)).toBe(routeBLaunchUrl)
+    // navigationBegun is now TRUE, awaitingLoadStart is TRUE!
+
+    // Late events from intent A arrive before Chromium starts navigating intent B.
+    guest.events.emit('did-start-navigation', {}, `${ORIGIN}/home/sub`, false, true)
+    guest.events.emit('did-navigate', {}, `${ORIGIN}/home`)
+    guest.events.emit('did-finish-load')
+    guest.events.emit('did-fail-load', {}, -105, 'ERR_NAME_NOT_RESOLVED', `${ORIGIN}/home`, true)
+
+    // Intent B must NOT be completed, failed, attached, or have its expectedLanding cleared!
+    expect(f.attached.has(view)).toBe(false)
+    expect(f.states).toEqual([{ viewId, status: 'launching' }])
+
+    // Now Chromium confirms intent B's navigation start.
+    guest.events.emit('did-start-navigation', {}, routeBLaunchUrl, false, true)
+
+    // A stale ERR_ABORTED (-3) from stopping intent A must not clear intent B's expectedLanding.
+    guest.events.emit('did-fail-load', {}, -3, 'ERR_ABORTED', `${ORIGIN}/home`, true)
+    expect(f.states).toEqual([{ viewId, status: 'launching' }])
+
+    // Intent B's landing header correlation is STILL intact (proving late events did not clear expectedLanding)!
+    const partition = `persist:atum-app-${'a'.repeat(64)}-demo`
+    const headerListener = f.headersListeners.get(partition)!
+    headerListener(
+      {
+        url: routeBLaunchUrl,
+        resourceType: 'mainFrame',
+        statusCode: 401,
+        responseHeaders: { 'atum-launch-error': ['launch_invalid'] },
+        webContentsId: guest.id
+      },
+      () => {}
+    )
+    expect(f.states.at(-1)).toEqual({ viewId, status: 'error', error: 'security_failure' })
+
+    // Verify normal completion after matching did-start-navigation as well.
+    guest.holdNextStart = true
+    f.states.length = 0
+    await f.controller.open({ app: 'demo', route_id: 'shop', panelNavigation: true })
+    await f.settle()
+    const routeBLaunchUrl2 = `${ORIGIN}${LAUNCH_PATH}?code=3`
+    guest.events.emit('did-finish-load')
+    expect(f.states).toEqual([{ viewId, status: 'launching' }])
+    guest.events.emit('did-start-navigation', {}, routeBLaunchUrl2, false, true)
+    guest.url = `${ORIGIN}/shop`
+    guest.events.emit('did-finish-load')
+    expect(f.attached.has(view)).toBe(true)
+    expect(f.states.at(-1)).toEqual({ viewId, status: 'ready' })
+  })
+
+  it('clears and floors navigationHistory across route switches and blocks back/forward to prior intents or launch entries (Sol R1 P1 #5)', async () => {
+    // Part A: With navigationHistory.clear() supported (real Electron)
+    const f = s2dFixture({ indexedHistory: { enableClear: true } })
+    const { viewId } = await f.controller.open({ app: 'demo', route_id: 'home', panelNavigation: true })
+    await f.settle()
+    const guest = f.guests[0]!
+    guest.pushHistory(`${ORIGIN}${LAUNCH_PATH}?code=1`)
+    guest.pushHistory(`${ORIGIN}/home`)
+    guest.events.emit('did-navigate', {}, `${ORIGIN}/home`)
+    guest.events.emit('did-finish-load')
+    // First navigable landing pruned the launch entry.
+    expect(guest.historyEntries).toEqual([`${ORIGIN}/home`])
+
+    // In-route sub-navigation works normally within the same intent.
+    guest.pushHistory(`${ORIGIN}/home/item-1`)
+    guest.events.emit('did-navigate', {}, `${ORIGIN}/home/item-1`)
+    expect(f.states.at(-1)).toMatchObject({ canGoBack: true, canGoForward: false })
+
+    // Switch to route B on the reused container: history is cleared & floored on landing.
+    await f.controller.open({ app: 'demo', route_id: 'shop', panelNavigation: true })
+    await f.settle()
+    guest.pushHistory(`${ORIGIN}${LAUNCH_PATH}?code=2`)
+    guest.events.emit('did-navigate', {}, `${ORIGIN}${LAUNCH_PATH}?code=2`)
+    // Cannot go back while at a launch URL / floor pending.
+    expect(f.states.at(-1)).toMatchObject({ canGoBack: false, canGoForward: false })
+    guest.pushHistory(`${ORIGIN}/shop`)
+    guest.events.emit('did-navigate', {}, `${ORIGIN}/shop`)
+    expect(guest.historyEntries).toEqual([`${ORIGIN}/shop`])
+    expect(f.states.at(-1)).toMatchObject({ canGoBack: false, canGoForward: false })
+    guest.events.emit('did-finish-load')
+    f.controller.back(viewId)
+    expect(guest.history.goBack).not.toHaveBeenCalled()
+
+    // Part B: Even WITHOUT navigationHistory.clear(), historyFloorIndex + entry URL checks block crossing intent or launch entries!
+    const fNoClear = s2dFixture({ indexedHistory: { enableClear: false } })
+    const { viewId: id2 } = await fNoClear.controller.open({ app: 'demo', route_id: 'home', panelNavigation: true })
+    await fNoClear.settle()
+    const g2 = fNoClear.guests[0]!
+    g2.pushHistory(`${ORIGIN}${LAUNCH_PATH}?code=1`)
+    g2.pushHistory(`${ORIGIN}/home`)
+    g2.events.emit('did-navigate', {}, `${ORIGIN}/home`)
+    // Active index is 1, floor is 1, entry 0 is launch URL -> cannot go back!
+    expect(fNoClear.states.at(-1)).toMatchObject({ canGoBack: false, canGoForward: false })
+    g2.events.emit('did-finish-load')
+    fNoClear.controller.back(id2)
+    expect(g2.history.goBack).not.toHaveBeenCalled()
+
+    // Navigate within route A, then switch to route B without clear().
+    g2.pushHistory(`${ORIGIN}/home/detail`)
+    g2.events.emit('did-navigate', {}, `${ORIGIN}/home/detail`)
+    expect(fNoClear.states.at(-1)).toMatchObject({ canGoBack: true, canGoForward: false })
+
+    await fNoClear.controller.open({ app: 'demo', route_id: 'shop', panelNavigation: true })
+    await fNoClear.settle()
+    g2.pushHistory(`${ORIGIN}${LAUNCH_PATH}?code=2`)
+    g2.pushHistory(`${ORIGIN}/shop`)
+    g2.events.emit('did-navigate', {}, `${ORIGIN}/shop`)
+    // Active index is 4 (floor = 4): back cannot cross into route A or launch URL!
+    expect(fNoClear.states.at(-1)).toMatchObject({ canGoBack: false, canGoForward: false })
+    g2.events.emit('did-finish-load')
+    fNoClear.controller.back(id2)
+    expect(g2.history.goBack).not.toHaveBeenCalled()
+
+    // Forward to a committed launch entry (e.g., if active index is before a launch URL entry) is also blocked!
+    g2.pushHistory(`${ORIGIN}/shop/sub`)
+    g2.historyEntries.push(`${ORIGIN}/callback?code=one_time_secret`)
+    g2.events.emit('did-navigate', {}, `${ORIGIN}/shop/sub`)
+    expect(fNoClear.states.at(-1)).toMatchObject({ canGoBack: true, canGoForward: false })
+    fNoClear.controller.forward(id2)
+    expect(g2.history.goForward).not.toHaveBeenCalled()
   })
 })

@@ -68,6 +68,7 @@ export function AppBotPanel({
   botApiRoom,
   chrome,
   hidden,
+  obstructed = false,
   onBackToChat,
   onRequestConsumed,
   request,
@@ -79,6 +80,8 @@ export function AppBotPanel({
   /** Present while the panel is the workbench's sole tab: one merged host row. */
   chrome?: AppPanelHostChrome
   hidden: boolean
+  /** Temporary occlusion (modal/drawer scrim/compact entrance): detaches native view without destroying it. */
+  obstructed?: boolean
   onBackToChat(): void
   onRequestConsumed?(serial: number): void
   request?: AppBotRouteRequest
@@ -181,6 +184,12 @@ export function AppBotPanel({
       window.clearTimeout(timeout)
     }
   }, [app.app_id, app.app_version_id, attempt, bridge, hidden, menuAllowed, ready])
+
+  useEffect(() => {
+    if (hidden || !ready) {
+      setNavigation(null)
+    }
+  }, [hidden, ready])
 
   useEffect(
     () =>
@@ -518,26 +527,29 @@ export function AppBotPanel({
               {copy.unavailable}
             </NoticeBand>
           )}
-          <div className={cn('app-panel-view', look.pageTone && `ak-${look.pageTone}`)} data-app-panel-view>
-            <AtumAppView
-              app={app.app}
-              background={look.pageBase}
-              bridge={bridge.view}
-              fresh={page.fresh}
-              hidden={hidden || !ready}
-              key={`${app.app}:${app.app_version_id}`}
-              linkRecovery={
-                app.link.mode === 'none' ? { label: words.linkLabel, message: words.linkMessage(name) } : undefined
-              }
-              navigationRevision={page.revision}
-              onConnect={onBackToChat}
-              onLoadingChange={setLoading}
-              onNavigation={onNavigation}
-              panelPresentation={{ failed: words.failed, offline: words.offline, slow: words.slow, retry: words.retry }}
-              routeId={currentRoute.id}
-              startParam={startParam}
-            />
-          </div>
+          {!hidden && ready && (
+            <div className={cn('app-panel-view', look.pageTone && `ak-${look.pageTone}`)} data-app-panel-view>
+              <AtumAppView
+                app={app.app}
+                background={look.pageBase}
+                bridge={bridge.view}
+                fresh={page.fresh}
+                hidden={false}
+                key={`${app.app}:${app.app_version_id}`}
+                linkRecovery={
+                  app.link.mode === 'none' ? { label: words.linkLabel, message: words.linkMessage(name) } : undefined
+                }
+                navigationRevision={page.revision}
+                obstructed={obstructed}
+                onConnect={onBackToChat}
+                onLoadingChange={setLoading}
+                onNavigation={onNavigation}
+                panelPresentation={{ failed: words.failed, offline: words.offline, slow: words.slow, retry: words.retry }}
+                routeId={currentRoute.id}
+                startParam={startParam}
+              />
+            </div>
+          )}
         </>
       ) : (
         <div className="app-panel-home">
