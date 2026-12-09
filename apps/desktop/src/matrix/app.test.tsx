@@ -1617,7 +1617,7 @@ describe('isolated Matrix composition', () => {
         .toBe('Moon can only read text messages for now.')
       expect((screen.getByLabelText('Attach file (up to 20 MB)') as HTMLInputElement).disabled).toBe(true)
       fireEvent.click(await screen.findByRole('menuitem', { name: 'Readings' }))
-      await waitFor(() => expect(appView.open).toHaveBeenCalledWith({ app: 'moon', panelNavigation: true, route_id: 'readings', locale: 'en', background: expect.stringMatching(/^#[0-9a-f]{6}$/) }))
+      await waitFor(() => expect(appView.open).toHaveBeenCalledWith({ app: 'moon', panelNavigation: true, route_id: 'readings', locale: 'en', background: expect.stringMatching(/^#[0-9a-f]{6}$/), fresh: true }))
       expect(f.view.container.querySelector('[data-atum-app-view-route="readings"]')).toBeTruthy()
     } else {
       expect(history).not.toHaveBeenCalled()
@@ -2432,7 +2432,7 @@ describe('isolated Matrix composition', () => {
       pointerType: 'mouse'
     })
     fireEvent.click(await screen.findByRole('menuitem', { name: 'Readings' }))
-    await waitFor(() => expect(appOpen).toHaveBeenCalledWith({ app: 'moon', panelNavigation: true, route_id: 'readings', locale: 'en', background: expect.stringMatching(/^#[0-9a-f]{6}$/) }))
+    await waitFor(() => expect(appOpen).toHaveBeenCalledWith({ app: 'moon', panelNavigation: true, route_id: 'readings', locale: 'en', background: expect.stringMatching(/^#[0-9a-f]{6}$/), fresh: true }))
 
     const composer = await screen.findByRole('textbox', { name: COMPOSER })
     fireEvent.change(composer, { target: { value: 'Hello Moon' } })
