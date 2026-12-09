@@ -217,8 +217,18 @@ export function createMatrixApps(deps: {
     }
   }
 
-  function invalidateApp(slug: string) {
+  function bumpAppSurfaceAuthority(slug: string) {
     appRevisions.set(slug, (appRevisions.get(slug) ?? 0) + 1)
+
+    for (const key of workspaceCache.keys()) {
+      if (key.startsWith(`${slug}\u0000`)) {
+        workspaceCache.delete(key)
+      }
+    }
+  }
+
+  function invalidateApp(slug: string) {
+    bumpAppSurfaceAuthority(slug)
     connection?.cancel(slug)
     confirmed.delete(slug)
   }
@@ -709,14 +719,18 @@ export function createMatrixApps(deps: {
             deps.views().revokeApp({ ...scope!, app: previous.app })
           ])
         } else if (
-          previous.bot?.guest_enabled &&
-          (previous.link.state !== next.link.state ||
-            (previous.bot.consent === 'accepted' && next.bot?.consent !== 'accepted'))
+          (previous.has_surface && !next.has_surface) ||
+          (previous.bot?.consent === 'accepted' && next.bot?.consent !== 'accepted')
         ) {
-          // Guest -> linked (and a revoke made on another device) changes which
-          // authority backs the web surface. Drop the old view rather than let a
-          // guest cookie outlive its consent; the chat transcript stays.
+          // Revoked consent or withdrawn web surface drops the old view and partition
+          // while leaving the chat transcript intact.
           invalidateApp(previous.app)
+          await drainWithdrawals([deps.views().revokeApp({ ...scope!, app: previous.app })])
+        } else if (previous.link.state !== next.link.state || previous.link.mode !== next.link.mode) {
+          // Any link state or binding mode transition changes which authority backs the
+          // web surface. Drop the old view/partition without clearing a pending `confirmed`
+          // readiness handoff so no old view or history survives across a binding change.
+          bumpAppSurfaceAuthority(previous.app)
           await drainWithdrawals([deps.views().revokeApp({ ...scope!, app: previous.app })])
         }
       }
@@ -888,10 +902,18 @@ export function createMatrixApps(deps: {
     }
 
     // A signed provider receipt can change readiness after confirmation.
-    // Refresh the authoritative descriptor before offering chat enrollment;
+    // Revoke any view from the previous binding on confirmation/reconnect and
+    // refresh the authoritative descriptor before offering chat enrollment;
     // the connection panel alone must not leave the roster on its old link.
     if (active() && current?.available && (current.state !== app.link.state || nativeConfirmation || reconnected)) {
-      await refresh()
+      if (nativeConfirmation || reconnected) {
+        bumpAppSurfaceAuthority(app.app)
+        await drainWithdrawals([deps.views().revokeApp({ ...scope!, app: app.app })])
+      }
+
+      if (active()) {
+        await refresh()
+      }
     }
   }
 
@@ -917,6 +939,11 @@ export function createMatrixApps(deps: {
     refresh,
     revalidate,
     reset,
+    invalidateAppSurface(slug: string) {
+      if (active()) {
+        bumpAppSurfaceAuthority(slug)
+      }
+    },
     knownAppIds: () => apps.map(app => app.app),
     participant(appId: string): AppDescriptor {
       const app = apps.find(value => value.app_id === appId)

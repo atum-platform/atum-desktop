@@ -104,7 +104,9 @@ export function AtumAppView({
   app,
   bridge: injectedBridge,
   hidden = false,
+  obstructed = false,
   fresh = false,
+  navigationRevision = 0,
   onConnect,
   linkRecovery,
   routeId,
@@ -118,8 +120,12 @@ export function AtumAppView({
   /** Matrix supplies its own narrow capability; Atum retains the preload fallback. */
   bridge?: AppViewBridge
   hidden?: boolean
-  /** Ask main for a distinct opening on first mount (panel Reload / same-route reopen). */
+  /** Temporary overlay/drawer occlusion while the host stays open: detaches via overlayActive without destroying. */
+  obstructed?: boolean
+  /** Ask main for a distinct opening (panel Reload while pending/error, or explicit fresh reopen). */
   fresh?: boolean
+  /** Monotonic panel navigation counter: lets a mounted view re-launch the same route or switch routes in place. */
+  navigationRevision?: number
   /** Opens the connect card for `not_linked` / `unlinked`; the view itself never navigates to a login. */
   onConnect?: () => void
   linkRecovery?: { label: string; message: string }
@@ -139,6 +145,7 @@ export function AtumAppView({
   const presentation = useRef({ background, locale })
   presentation.current = { background, locale }
   const panelPresentation = Boolean(panelCopy)
+  const panelHidden = panelPresentation && hidden
   const navigationCallback = useRef(onNavigation)
   navigationCallback.current = onNavigation
   const [offline, setOffline] = useState(panelPresentation && !navigator.onLine)
@@ -175,25 +182,115 @@ export function AtumAppView({
   /** The latest opening's outcome (its adopted view id, or null), and the view this component holds. */
   const latestOpen = useRef<Promise<string | null> | null>(null)
   const adoptedView = useRef<string | null>(null)
+  const adoptedBridge = useRef<AppViewBridge | undefined>(undefined)
+  const adoptedApp = useRef<string | null>(null)
+  const initialOpenSent = useRef(false)
+  const handledAttempt = useRef(0)
+  const mounted = useRef(true)
   const viewId = phase.kind === 'open' ? phase.viewId : null
   const failed = panelPresentation && (phase.kind === 'failed' || (phase.kind === 'open' && phase.state === 'error'))
   const bridge = injectedBridge ?? window.hermesDesktop?.appView
 
+  // Destroy the held native view immediately on true unmount (goHome, panel close, version/app change).
   useEffect(() => {
+    mounted.current = true
+
+    return () => {
+      mounted.current = false
+      const held = adoptedView.current
+      const heldBridge = adoptedBridge.current
+      adoptedView.current = null
+      adoptedBridge.current = undefined
+      adoptedApp.current = null
+
+      if (held && heldBridge) {
+        void heldBridge.close(held)
+      }
+    }
+  }, [])
+
+  useEffect(() => {
+    const prevView = adoptedView.current
+    const prevBridge = adoptedBridge.current
+    const prevApp = adoptedApp.current
+
+    // A hidden panel view is never parked: destroy immediately and reopen with a fresh launch when shown again.
+    if (panelHidden) {
+      initialOpenSent.current = false
+
+      if (prevView && prevBridge) {
+        adoptedView.current = null
+        adoptedBridge.current = undefined
+        adoptedApp.current = null
+        void prevBridge.close(prevView)
+      }
+
+      setPhase({ kind: 'opening' })
+
+      return
+    }
+
     if (!bridge) {
+      if (prevView && prevBridge) {
+        adoptedView.current = null
+        adoptedBridge.current = undefined
+        adoptedApp.current = null
+        void prevBridge.close(prevView)
+      }
+
       setPhase({ kind: 'failed', error: 'account_unavailable' })
 
       return
     }
 
+    const retryFresh = attempt !== handledAttempt.current
+    handledAttempt.current = attempt
+    const ownerChanged = (prevBridge !== undefined && prevBridge !== bridge) || (prevApp !== null && prevApp !== app)
+    // Every initial mount (e.g. reopening after goHome or panel close) passes fresh: true so main
+    // supersedes any still-pending opening from a departing mount instead of sharing one viewId.
+    const mountFresh = !initialOpenSent.current
+    initialOpenSent.current = true
+    const requestFresh = mountFresh || ownerChanged || retryFresh || fresh
+
+    const sameOwner = prevView !== null && prevBridge === bridge && prevApp === app
+
+    // Close the prior view before opening only when changing app/bridge or on an explicit fresh reopen.
+    // Non-fresh route / startParam / revision updates keep the live container mounted for reuse in main.
+    if (prevView !== null && (!sameOwner || requestFresh)) {
+      adoptedView.current = null
+      adoptedBridge.current = undefined
+      adoptedApp.current = null
+      void prevBridge?.close(prevView)
+    }
+
+    const reusingView = sameOwner && !requestFresh ? prevView : null
     let active = true
-    let opened: string | null = null
+    let opened: string | null = reusingView
+    let stateReceived = false
+
+    if (reusingView) {
+      setPhase({ kind: 'open', viewId: reusingView, state: 'launching' })
+    } else {
+      setPhase({ kind: 'opening' })
+    }
 
     const stopState = bridge.onState(state => {
       if (!active || state.viewId !== opened) {
         return
       }
 
+      // Preserve a typed refusal/error state (e.g. policy_mismatch or crash) if a destroyed event arrives.
+      if (state.status === 'destroyed') {
+        setPhase(current =>
+          current.kind === 'open' && current.viewId === state.viewId && current.state !== 'error'
+            ? { kind: 'open', viewId: state.viewId, state: 'destroyed' }
+            : current
+        )
+
+        return
+      }
+
+      stateReceived = true
       navigationCallback.current?.(state)
       setPhase(current =>
         current.kind === 'open' && current.viewId === state.viewId
@@ -213,7 +310,7 @@ export function AtumAppView({
     // A superseded opening's view is released only once every newer opening has answered, and
     // never when one of them adopted that same view: Try again can fire while this open is still
     // waiting on main, and the retry's view must not be closed by this callback.
-    const release = async (released: string, own: Promise<string | null>) => {
+    const release = async (released: string, own: Promise<string | null>, ownBridge: AppViewBridge) => {
       let latest = latestOpen.current
 
       while (latest && latest !== own) {
@@ -226,8 +323,8 @@ export function AtumAppView({
         latest = latestOpen.current
       }
 
-      if (adoptedView.current !== released) {
-        void bridge.close(released)
+      if (!mounted.current || adoptedView.current !== released || adoptedBridge.current !== ownBridge) {
+        void ownBridge.close(released)
       }
     }
 
@@ -239,20 +336,27 @@ export function AtumAppView({
         ...(startParam ? { start_param: startParam } : {}),
         background: ground,
         locale: presentation.current.locale,
-        // Every reopen (Try again, Retry, back online, or panel Reload / same-route remount)
+        // Every explicit reopen (Try again, Retry, back online, or panel Reload while pending/error)
         // is a distinct opening in main, never a join against a pending view.
-        ...(attempt > 0 || fresh ? { fresh: true } : {})
+        ...(requestFresh ? { fresh: true } : {})
       })
       .then(result => {
         if (!active) {
           if ('viewId' in result) {
-            void release(result.viewId, outcome)
+            void release(result.viewId, outcome, bridge)
           }
 
           return null
         }
 
         if ('error' in result) {
+          if (reusingView && adoptedView.current === reusingView && adoptedBridge.current === bridge) {
+            adoptedView.current = null
+            adoptedBridge.current = undefined
+            adoptedApp.current = null
+            void bridge.close(reusingView)
+          }
+
           const error = result.error
           setPhase({
             kind: 'failed',
@@ -267,15 +371,35 @@ export function AtumAppView({
           return null
         }
 
+        // If main had to cold-create a distinct replacement instead of reusing `reusingView`,
+        // close the old id cleanly. When main reused `reusingView`, never close it.
+        if (reusingView && result.viewId !== reusingView) {
+          void bridge.close(reusingView)
+        }
+
         opened = result.viewId
         adoptedView.current = result.viewId
-        lastBounds.current = null
-        setPhase({ kind: 'open', viewId: result.viewId, state: 'launching' })
+        adoptedBridge.current = bridge
+        adoptedApp.current = app
+
+        if (!reusingView || result.viewId !== reusingView) {
+          lastBounds.current = null
+          setPhase({ kind: 'open', viewId: result.viewId, state: 'launching' })
+        } else if (!stateReceived) {
+          setPhase({ kind: 'open', viewId: result.viewId, state: 'launching' })
+        }
 
         return result.viewId
       })
       .catch(() => {
         if (active) {
+          if (reusingView && adoptedView.current === reusingView && adoptedBridge.current === bridge) {
+            adoptedView.current = null
+            adoptedBridge.current = undefined
+            adoptedApp.current = null
+            void bridge.close(reusingView)
+          }
+
           setPhase({ kind: 'failed', error: 'temporarily_unavailable' })
         }
 
@@ -287,16 +411,8 @@ export function AtumAppView({
     return () => {
       active = false
       stopState()
-
-      if (opened) {
-        if (adoptedView.current === opened) {
-          adoptedView.current = null
-        }
-
-        void bridge.close(opened)
-      }
     }
-  }, [app, attempt, bridge, fresh, panelPresentation, routeId, startParam])
+  }, [app, attempt, bridge, fresh, navigationRevision, panelHidden, panelPresentation, routeId, startParam])
 
   const report = useCallback(() => {
     const node = hostRef.current
@@ -359,7 +475,8 @@ export function AtumAppView({
       return
     }
 
-    const attached = !hidden && !offline && !failed && intersecting && overlayCount === 0
+    const overlayActive = overlayCount > 0 || obstructed
+    const attached = !hidden && !offline && !failed && intersecting && !overlayActive
 
     // The view counts as attached until main has answered the request that
     // detaches it: floating surfaces must not return while the native view
@@ -369,9 +486,9 @@ export function AtumAppView({
     }
 
     void trackAppViewAttachment(viewId, attached, () =>
-      bridge.setVisibility({ viewId, visible: !hidden && !offline && !failed && intersecting, overlayActive: overlayCount > 0 })
+      bridge.setVisibility({ viewId, visible: !hidden && !offline && !failed && intersecting, overlayActive })
     )
-  }, [bridge, failed, hidden, intersecting, offline, overlayCount, viewId])
+  }, [bridge, failed, hidden, intersecting, obstructed, offline, overlayCount, viewId])
 
   // Geometry belongs to the view's lifetime, not each temporary overlay hold.
   useLayoutEffect(
@@ -409,7 +526,7 @@ export function AtumAppView({
     const timer = window.setTimeout(() => setSlow(true), APP_VIEW_SLOW_NOTICE_MS)
 
     return () => window.clearTimeout(timer)
-  }, [attempt, loading, panelCopy?.slow, viewId])
+  }, [attempt, loading, navigationRevision, panelCopy?.slow, routeId, startParam, viewId])
 
   // A fresh view and a fresh launch; the slow one is closed only now, by the person's choice.
   const reopen = () => {
@@ -436,7 +553,11 @@ export function AtumAppView({
     }
 
     setPhase({ kind: 'open', viewId, state: 'launching' })
-    void bridge.reload(viewId)
+    void Promise.resolve(bridge.reload(viewId)).then(result => {
+      if (result && 'error' in result && result.error === 'app_view_unknown') {
+        reopen()
+      }
+    })
   }
 
   const error =
