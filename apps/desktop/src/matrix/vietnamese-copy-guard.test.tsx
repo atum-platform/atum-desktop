@@ -11,6 +11,7 @@ import { matrixAgentAccessBandCopy } from '../../shared/matrix-agent-access-band
 import { matrixAgentStatusCopy } from '../../shared/matrix-agent-status-copy'
 import { matrixAliasCopy } from '../../shared/matrix-alias-copy'
 import type { MatrixAliasBridge } from '../../shared/matrix-aliases'
+import { MATRIX_GOOGLE_BOUNDARY_COPY, matrixAttestationCopy } from '../../shared/matrix-google-boundary-copy'
 
 import { NewAssistantButton, NewAssistantDialog } from './agent-roster'
 import { matrixAppCopy } from './app-copy'
@@ -163,7 +164,10 @@ describe('the Vietnamese words', () => {
       richContent: richContentCopy('vi'),
       botComms: botCommsCopy('vi'),
       invitePrivacy: invitePrivacyCopy.vi,
-      workConsent: WORK_CONSENT_COPY.vi
+      workConsent: WORK_CONSENT_COPY.vi,
+      googleBoundary: MATRIX_GOOGLE_BOUNDARY_COPY.vi,
+      attestation: matrixAttestationCopy('vi'),
+      attestationClaude: matrixAttestationCopy('vi', 'claude')
     }
 
     const found = Object.entries(sources).flatMap(([source, copy]) =>

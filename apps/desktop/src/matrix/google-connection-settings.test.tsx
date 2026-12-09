@@ -149,11 +149,11 @@ describe('MatrixGoogleDisclosure', () => {
   })
 
   it.each([
-    ['en', 'Connect Google', 'If Google warns you, choose Advanced → Continue.'],
-    ['vi', 'Kết nối Google', 'Nếu Google cảnh báo, chọn Nâng cao → Tiếp tục.'],
-    ['zh', '连接 Google', '如果 Google 发出警告，请选择“高级”→“继续”。'],
-    ['zh-hant', '連接 Google', '如果 Google 顯示警告，請選擇「進階」→「繼續」。'],
-    ['ja', 'Google に接続', 'Google の警告が出たら、「詳細」→「続行」を選んでください。']
+    ['en', 'Connect Google', 'If Google shows an unverified app notice, choose Advanced → Continue.'],
+    ['vi', 'Kết nối Google', 'Nếu Google hiện thông báo ứng dụng chưa xác minh, chọn Nâng cao → Tiếp tục.'],
+    ['zh', '连接 Google', '如果 Google 显示未验证应用提示，请选择“高级”→“继续”。'],
+    ['zh-hant', '連接 Google', '如果 Google 顯示未驗證應用程式提示，請選擇「進階」→「繼續」。'],
+    ['ja', 'Google に接続', '未確認アプリの通知が Google に表示されたら、「詳細」→「続行」を選んでください。']
   ] as const)('shows one direct action and one warning line in %s', (locale, action, warning) => {
     render(
       <I18nProvider configClient={null} initialLocale={locale}>
@@ -175,8 +175,8 @@ describe('MatrixGoogleConnectionSettings', () => {
     renderSettings({ bridge: google, assistant: { state: 'connect' } })
 
     await screen.findByRole('button', { name: 'Connect Google' })
-    expect(screen.queryByText('Connect Google for calendar, email and files.')).toBeNull()
-    expect(screen.getByText('If Google warns you, choose Advanced → Continue.')).toBeTruthy()
+    expect(screen.queryByText('Connect Google for Gmail, Calendar and Google Drive.')).toBeNull()
+    expect(screen.getByText('If Google shows an unverified app notice, choose Advanced → Continue.')).toBeTruthy()
     const button = screen.getByRole('button', { name: 'Connect Google' }) as HTMLButtonElement
     expect(button.disabled).toBe(false)
     fireEvent.click(button)
@@ -191,9 +191,9 @@ describe('MatrixGoogleConnectionSettings', () => {
       assistant: { state: 'ready', services: { gmail: true, send: true, calendar: true, drive: true } }
     })
 
-    expect(await screen.findByText('Your assistant uses shared Google data with approval.')).toBeTruthy()
+    expect(await screen.findByText('Your assistants can use shared Google data and ask before sending or changing anything.')).toBeTruthy()
     expect(screen.getAllByTestId('matrix-google-group')).toHaveLength(2)
-    expect(screen.getByText('This connection needs to be connected again.')).toBeTruthy()
+    expect(screen.getByText('Reconnect Google to keep using Gmail, Calendar and Google Drive.')).toBeTruthy()
 
     const [first, second] = screen.getAllByTestId('matrix-google-group')
     expect(first.textContent).toContain('minh@example.com')
@@ -252,10 +252,135 @@ describe('MatrixGoogleConnectionSettings', () => {
     renderSettings({ bridge: google })
     await screen.findAllByTestId('matrix-google-group')
     fireEvent.click(screen.getAllByRole('button', { name: 'Disconnect' })[0])
-    expect(screen.getByText('Disconnect this Google account?')).toBeTruthy()
+    // The dialog names the account and says plainly what stops and what stays.
+    expect(screen.getByText(`Disconnect ${connected().sources[0]!.label}?`)).toBeTruthy()
+    expect(
+      screen.getByText(
+        'Your assistants stop accessing Gmail, Calendar and Google Drive right away, and Atum removes its searchable copy of your Google Drive files. Your files in Google, your Atum Drive, your notes and your past chats stay untouched.'
+      )
+    ).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Cancel' })).toBeTruthy()
     expect(google.disconnect).not.toHaveBeenCalled()
-    fireEvent.click(screen.getAllByRole('button', { name: 'Disconnect' }).at(-1)!)
+    fireEvent.click(screen.getByRole('button', { name: 'Disconnect Google' }))
     await waitFor(() => expect(google.disconnect).toHaveBeenCalledWith('group-one'))
+    // One quiet confirmation once it is done.
+    expect(
+      await screen.findByText('Google disconnected. Your assistants no longer have access to your Google account.')
+    ).toBeTruthy()
+  })
+
+  it('titles the dialog generically when the account has no address', async () => {
+    const google = bridge(
+      connected({
+        sources: [
+          {
+            id: 'cal',
+            groupId: 'calendar-only',
+            provider: 'google',
+            kind: 'calendar',
+            label: 'Team calendar',
+            state: 'connected',
+            enabled: true
+          }
+        ]
+      })
+    )
+    renderSettings({ bridge: google })
+    await screen.findAllByTestId('matrix-google-group')
+    fireEvent.click(screen.getByRole('button', { name: 'Disconnect' }))
+    expect(screen.getByText('Disconnect Google?')).toBeTruthy()
+    expect(screen.queryByText('Disconnect Team calendar?')).toBeNull()
+  })
+
+  it('offers Reconnect Google when Google asks to be connected again', async () => {
+    const google = bridge({ available: true, sources: [], accountState: 'attention' })
+    renderSettings({ bridge: google })
+    expect(await screen.findByText('Reconnect Google to keep using Gmail, Calendar and Google Drive.')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Reconnect Google' }))
+    await waitFor(() => expect(google.connect).toHaveBeenCalledWith('google'))
+  })
+
+  it('offers Reconnect Google for the account whatever the assistant can do now', async () => {
+    renderSettings({
+      bridge: bridge({ available: true, sources: [], accountState: 'attention' }),
+      assistant: { state: 'unavailable', reason: 'not_configured' }
+    })
+    expect(await screen.findByRole('button', { name: 'Reconnect Google' })).toBeTruthy()
+  })
+
+  describe('hosted account Disconnect', () => {
+    const hosted = (after: MatrixGoogleConnectionStatus['accountState']) => {
+      const google = bridge({ available: true, sources: [], accountState: 'ready' })
+
+      return Object.assign(google, {
+        disconnectAccount: vi.fn(async () => result({ available: true, sources: [], accountState: after }))
+      })
+    }
+
+    it('disconnects the account through the platform, never a per-Mac group, and says it is done', async () => {
+      const google = hosted('disconnected')
+      renderSettings({ bridge: google })
+
+      fireEvent.click(await screen.findByRole('button', { name: 'Disconnect Google' }))
+      expect(screen.getByText('Disconnect Google?')).toBeTruthy()
+      fireEvent.click(screen.getAllByRole('button', { name: 'Disconnect Google' }).at(-1)!)
+
+      await waitFor(() => expect(google.disconnectAccount).toHaveBeenCalledOnce())
+      expect(google.disconnect).not.toHaveBeenCalled()
+      expect(google.setSourcePreferences).not.toHaveBeenCalled()
+      expect(
+        await screen.findByText('Google disconnected. Your assistants no longer have access to your Google account.')
+      ).toBeTruthy()
+      // The platform confirms the revocation; the host clears the searchable copy later, so the line doesn't claim it.
+      expect(screen.queryByText(/searchable|cleared/i)).toBeNull()
+      expect(await screen.findByRole('button', { name: 'Connect Google' })).toBeTruthy()
+    })
+
+    it('keeps the dialog open with the failure line when the platform could not confirm the revocation', async () => {
+      const google = hosted('attention')
+      renderSettings({ bridge: google })
+
+      fireEvent.click(await screen.findByRole('button', { name: 'Disconnect Google' }))
+      fireEvent.click(screen.getAllByRole('button', { name: 'Disconnect Google' }).at(-1)!)
+
+      expect(await screen.findByText('Couldn’t disconnect Google right now. Try again.')).toBeTruthy()
+      expect(screen.queryByText(/Google disconnected/)).toBeNull()
+      expect(screen.getByRole('dialog')).toBeTruthy()
+    })
+
+    it('offers no account Disconnect on a build whose bridge has none', async () => {
+      renderSettings({ bridge: bridge({ available: true, sources: [], accountState: 'ready' }) })
+      await screen.findByText('Connected')
+      expect(screen.queryByRole('button', { name: 'Disconnect Google' })).toBeNull()
+    })
+  })
+
+  it('drops the Mac-only wording and keeps Atum Drive separate from Google', async () => {
+    renderSettings({ bridge: bridge({ available: true, sources: [], accountState: 'ready' }) })
+    await screen.findByText('Connected')
+    expect(screen.getByText('Gmail, Calendar and Google Drive for your assistants.')).toBeTruthy()
+    expect(screen.getByText('Your Atum Drive files and notes stay separate from Google.')).toBeTruthy()
+    expect(document.body.textContent).not.toMatch(/this Mac|taint|fence/i)
+  })
+
+  it.each([
+    ['claude', { state: 'unavailable', reason: 'own_model' }, 'Confirm model training is off on Claude to use Google with it.'],
+    ['chatgpt', { state: 'paused', reason: 'own_model' }, 'Confirm model training is off on ChatGPT to use Google with it.'],
+    ['atum_free', { state: 'paused', reason: 'own_model' }, 'Google is paused while this assistant uses Atum Free.']
+  ] as const)('says what a %s assistant needs for Google', async (assistantPlan, assistant, line) => {
+    render(
+      <I18nProvider configClient={null} initialLocale="en">
+        <MatrixGoogleConnectionSettings
+          active
+          assistant={assistant}
+          assistantPlan={assistantPlan}
+          bridge={bridge()}
+          identity={firstIdentity}
+        />
+      </I18nProvider>
+    )
+
+    expect(await screen.findByText(line)).toBeTruthy()
   })
 
   it('invalidates old identity reads and hides safely while inactive', async () => {
@@ -330,7 +455,7 @@ describe('MatrixGoogleConnectionSettings', () => {
     expect(await screen.findByText('Current Drive')).toBeTruthy()
     await act(async () => oldRead.reject(new Error('old private failure')))
     expect(screen.getByText('Current Drive')).toBeTruthy()
-    expect(screen.queryByText(/Couldn’t check Google connections/)).toBeNull()
+    expect(screen.queryByText(/Couldn’t check your Google connection/)).toBeNull()
   })
 
   it('shows loading, unavailable configuration, and safe failures', async () => {
@@ -341,20 +466,24 @@ describe('MatrixGoogleConnectionSettings', () => {
     expect(screen.getByRole('button', { name: 'Refreshing…' })).toBeTruthy()
     await act(async () => pending.resolve({ status: null, error: 'unavailable' }))
     // Not configured in this build: the integration remains findable and says why.
-    expect(await screen.findByText('Google connections are not available in this build.')).toBeTruthy()
+    expect(await screen.findByText('Google connections aren’t available in this build.')).toBeTruthy()
     expect(window.document.querySelector('[data-matrix-google-connections]')).not.toBeNull()
 
     cleanup()
     const failing = bridge()
     failing.status.mockRejectedValueOnce(new Error('private auth detail'))
     renderSettings({ bridge: failing })
-    expect(await screen.findByText(/Couldn’t check Google connections/)).toBeTruthy()
+    expect(await screen.findByText(/Couldn’t check your Google connection/)).toBeTruthy()
     expect(screen.queryByText(/private auth detail/)).toBeNull()
   })
 
-  it.each(['busy', 'fence'] as const)(
+  it.each([
+    // A read that fails for a moment: the saved connection stays (M-T2).
+    ['busy', 'Google is temporarily unavailable. Your connection is still saved — try again in a moment.'],
+    ['fence', 'Couldn’t update your Google connection. Try again.']
+  ] as const)(
     'keeps a current identity’s groups and recovers through Refresh after %s',
-    async error => {
+    async (error, notice) => {
       const google = bridge()
       google.status
         .mockResolvedValueOnce(result(connected()))
@@ -380,7 +509,7 @@ describe('MatrixGoogleConnectionSettings', () => {
       await screen.findAllByTestId('matrix-google-group')
 
       fireEvent.click(screen.getByRole('button', { name: 'Refresh' }))
-      expect(await screen.findByText('Couldn’t update this Google connection. Try again.')).toBeTruthy()
+      expect(await screen.findByText(notice)).toBeTruthy()
       expect(screen.getAllByTestId('matrix-google-group')).toHaveLength(2)
       expect(screen.getByRole('button', { name: 'Refresh' })).toBeTruthy()
 
@@ -396,7 +525,7 @@ describe('MatrixGoogleConnectionSettings', () => {
     await screen.findAllByTestId('matrix-google-group')
 
     fireEvent.click(screen.getByRole('button', { name: 'Add another Google account' }))
-    expect(await screen.findByText('Couldn’t update this Google connection. Try again.')).toBeTruthy()
+    expect(await screen.findByText('Couldn’t update your Google connection. Try again.')).toBeTruthy()
     expect(screen.getAllByTestId('matrix-google-group')).toHaveLength(2)
     expect(screen.getByRole('button', { name: 'Add another Google account' })).toBeTruthy()
   })
@@ -415,7 +544,7 @@ describe('MatrixGoogleConnectionSettings', () => {
     expect(source().getAttribute('aria-checked')).toBe('false')
     await act(async () => pendingPreference.resolve(result(null, 'network')))
 
-    expect(await screen.findByText('Couldn’t update this Google connection. Try again.')).toBeTruthy()
+    expect(await screen.findByText('Couldn’t update your Google connection. Try again.')).toBeTruthy()
     expect(source().getAttribute('aria-checked')).toBe('true')
   })
 
@@ -423,12 +552,12 @@ describe('MatrixGoogleConnectionSettings', () => {
     const google = bridge()
     google.status.mockRejectedValueOnce(new Error('private detail'))
     renderSettings({ bridge: google })
-    expect(await screen.findByText(/Couldn’t check Google connections/)).toBeTruthy()
+    expect(await screen.findByText(/Couldn’t check your Google connection/)).toBeTruthy()
     // One action, in the row that says what went wrong.
     expect(screen.getAllByRole('button', { name: 'Refresh' })).toHaveLength(1)
     fireEvent.click(screen.getByRole('button', { name: 'Refresh' }))
     expect(await screen.findByText('minh@example.com')).toBeTruthy()
-    expect(screen.queryByText(/Couldn’t check Google connections/)).toBeNull()
+    expect(screen.queryByText(/Couldn’t check your Google connection/)).toBeNull()
     expect(google.status).toHaveBeenCalledTimes(2)
   })
 
@@ -474,11 +603,13 @@ describe('MatrixGoogleConnectionSettings', () => {
     await screen.findAllByTestId('matrix-google-group')
 
     fireEvent.click(screen.getAllByRole('button', { name: 'Disconnect' })[0])
-    fireEvent.click(screen.getAllByRole('button', { name: 'Disconnect' }).at(-1)!)
+    fireEvent.click(screen.getByRole('button', { name: 'Disconnect Google' }))
 
-    await waitFor(() =>
-      expect(screen.getAllByText('Couldn’t update this Google connection. Try again.')).toHaveLength(2)
-    )
+    // The dialog says Disconnect didn't happen; the card keeps the accounts it last read.
+    expect(await screen.findByText('Couldn’t disconnect Google right now. Try again.')).toBeTruthy()
+    expect(screen.getByText('Couldn’t update your Google connection. Try again.')).toBeTruthy()
+    expect(screen.getAllByTestId('matrix-google-group')).toHaveLength(2)
+    expect(screen.queryByText(/Google disconnected/)).toBeNull()
     expect(screen.queryByText(/Error invoking remote method/)).toBeNull()
   })
 
@@ -493,14 +624,14 @@ describe('MatrixGoogleConnectionSettings', () => {
 
   it('tells Vietnamese speakers how to pass Google’s warning in their language', async () => {
     renderSettings({ bridge: bridge(connected({ sources: [] })), locale: 'vi', assistant: { state: 'connect' } })
-    expect(await screen.findByText('Nếu Google cảnh báo, chọn Nâng cao → Tiếp tục.')).toBeTruthy()
+    expect(await screen.findByText('Nếu Google hiện thông báo ứng dụng chưa xác minh, chọn Nâng cao → Tiếp tục.')).toBeTruthy()
   })
 })
 
 describe('account-wide Google authority', () => {
   it('shows remote ready with an empty Mac vault even for an unavailable assistant', async () => {
     renderSettings({ bridge: bridge({ available: true, sources: [], accountState: 'ready' }), assistant: { state: 'unavailable', reason: 'not_configured' } })
-    expect(await screen.findByText('Connected to your Atum account')).toBeTruthy()
+    expect(await screen.findByText('Connected')).toBeTruthy()
     expect(screen.queryByRole('button', { name: 'Connect Google' })).toBeNull()
   })
   it('names the connected Google account in one short line, in every language', async () => {
@@ -525,16 +656,16 @@ describe('account-wide Google authority', () => {
   })
   it('keeps the old line for a connection made before the account was pinned', async () => {
     renderSettings({ bridge: bridge({ available: true, sources: [], accountState: 'ready' }) })
-    expect(await screen.findByText('Connected to your Atum account')).toBeTruthy()
-    expect(screen.queryByText(/isn.t the one connected/)).toBeNull()
+    expect(await screen.findByText('Connected')).toBeTruthy()
+    expect(screen.queryByText(/doesn.t match the one connected/)).toBeNull()
   })
   it('says a different Google account was refused in one short line and adds no screen or button', async () => {
     const expected = {
-      en: 'This Google account isn’t the one connected to Atum.',
-      vi: 'Đây không phải tài khoản Google đã kết nối với Atum.',
-      zh: '这不是已连接到 Atum 的 Google 帐号。',
-      'zh-hant': '這不是已連接到 Atum 的 Google 帳號。',
-      ja: 'この Google アカウントは Atum に接続されているものではありません。'
+      en: 'That Google account doesn’t match the one connected to Atum.',
+      vi: 'Tài khoản Google đó không khớp với tài khoản đã kết nối với Atum.',
+      zh: '该 Google 账号与连接到 Atum 的账号不一致。',
+      'zh-hant': '該 Google 帳號與連接到 Atum 的帳號不符。',
+      ja: 'その Google アカウントは Atum に接続されているものと一致しません。'
     } as const
 
     for (const [locale, line] of Object.entries(expected)) {
@@ -559,7 +690,7 @@ describe('account-wide Google authority', () => {
   it('shows no refusal when none is reported', async () => {
     renderSettings({ bridge: bridge({ available: true, sources: [], accountState: 'ready', accountEmail: 'owner@example.com' }) })
     await screen.findByText('Connected as owner@example.com')
-    expect(screen.queryByText(/isn.t the one connected/)).toBeNull()
+    expect(screen.queryByText(/doesn.t match the one connected/)).toBeNull()
   })
   it('offers Connect for a confirmed disconnected account independently of assistant access', async () => {
     renderSettings({ bridge: bridge({ available: true, sources: [], accountState: 'disconnected' }), assistant: { state: 'unavailable', reason: 'not_configured' } })
@@ -599,7 +730,7 @@ describe('account-wide Google authority', () => {
     expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Connect Google' }).disabled).toBe(false)
 
     current.status.mockResolvedValue(result({ ...disconnected, accountState: 'ready' }))
-    expect(await screen.findByText('Connected to your Atum account')).toBeTruthy()
+    expect(await screen.findByText('Connected')).toBeTruthy()
     expect(current.status).toHaveBeenCalledTimes(3)
     expect(current.connect).toHaveBeenCalledOnce()
   })
@@ -610,7 +741,7 @@ describe('account-wide Google authority', () => {
     await screen.findByRole('button', { name: 'Connect Google' })
     current.status.mockResolvedValue({ status: null, error: 'network' })
     fireEvent(window, new Event('focus'))
-    await screen.findByText('Couldn’t check Google connections. Try Refresh.')
+    await screen.findByText('Couldn’t check your Google connection. Try Refresh.')
     expect(screen.queryByRole('button', { name: 'Connect Google' })).toBeNull()
   })
 })

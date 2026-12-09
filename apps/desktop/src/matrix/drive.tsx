@@ -102,11 +102,14 @@ import {
   validMatrixDriveLeafName
 } from './drive-selection'
 import type { MatrixDriveTaskScope } from './drive-selection'
+import { MatrixDriveSyncPill } from './drive-sync-pill'
+import { matrixSyncPillInputFromDrive } from './drive-sync-pill-state'
 import { setMatrixNavLocal } from './navigation-history'
 import { MatrixPanelSearch, MatrixPanelSearchRow } from './panel-search'
 import { MatrixPlusMenu, type MatrixPlusMenuItem, plusMenuCopy } from './plus-menu'
 import { useMatrixDriveRailView } from './rail-badges'
 import { $matrixRightPanel, setMatrixRightPanel } from './right-panel'
+import { requestMatrixSettings } from './settings-requests'
 
 const initial: MatrixDriveView = { state: 'unavailable', revision: 0, rows: [], canGoBack: false, truncated: false }
 
@@ -1280,6 +1283,20 @@ export function MatrixDrive({
         </span>
       </p>
       <MatrixDriveSkippedNote busy={busy} locale={locale} onReveal={() => void run(() => bridge.reveal())} view={view} />
+      <MatrixDriveSyncPill
+        busy={busy}
+        input={matrixSyncPillInputFromDrive(view)}
+        onAction={{
+          refresh: () => void run(() => bridge.read(), 'refresh'),
+          retry: () => perform('connect'),
+          // Same as the header's own Try again for cleanup_failed: finish turning Drive off, never reconnect.
+          retryCleanup: () => perform('disconnect'),
+          openDriveFolder: () => void run(() => bridge.reveal()),
+          manageStorage: () => void run(() => bridge.reveal())
+        }}
+        onOpenSettings={() => requestMatrixSettings('connections')}
+        refreshing={activeAction === 'refresh'}
+      />
       {inlineRecovery.map(({ label, action }, index) => (
         <Button
           className="shrink-0"

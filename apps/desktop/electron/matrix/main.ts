@@ -696,7 +696,7 @@ import {
   matrixFounderView
 } from './founder-chat'
 import { ensureMatrixFullHermes } from './full-hermes'
-import { connectHostedMatrixGoogleAccount, createMatrixGoogleConnectionIpcHandler, createMatrixGoogleWriteIpcHandler, matrixGoogleWriteProposals, publishMatrixGoogleFence, requestMatrixGoogleAccountConnect, requestMatrixGoogleAccountStatus } from './google-connection-boundary'
+import { connectHostedMatrixGoogleAccount, createMatrixGoogleConnectionIpcHandler, createMatrixGoogleWriteIpcHandler, matrixGoogleWriteProposals, publishMatrixGoogleFence, requestMatrixGoogleAccountConnect, requestMatrixGoogleAccountDisconnect, requestMatrixGoogleAccountStatus } from './google-connection-boundary'
 import { type MatrixGoogleConnectionOwner, MatrixGoogleConnections } from './google-connections'
 import {
   MatrixGoogleFenceNotices,
@@ -20174,6 +20174,27 @@ async function start() {
             (token, resource) => requestMatrixGoogleAccountConnect(resource, token, signal), signal),
           openExternal: url => shell.openExternal(url)
         }),
+        // Hosted Google is one account-wide connection: Disconnect goes to the platform, which revokes the
+        // grant. The hosted status carries no per-Mac sources, so the two calls below only ever name a
+        // legacy local source group; a hosted mutation never reaches the legacy adapter. The platform has
+        // no per-service scope update yet (consent is all-or-nothing), so hosted accounts show no switches.
+        disconnectAccount: async () => {
+          const owner = account.appScope()
+
+          try {
+            const signal = AbortSignal.timeout(30_000)
+
+            const result = await account.s1Request(
+              (token, resource) => requestMatrixGoogleAccountDisconnect(resource, token, signal), signal)
+
+            const current = account.appScope()
+
+            return owner && current?.accountKey === owner.accountKey && current.generation === owner.generation
+              ? result : { status: null, error: 'cancelled' }
+          } catch {
+            return { status: null, error: 'network' }
+          }
+        },
         disconnect: group => googleConnections.disconnect(group),
         setSourcePreferences: preferences => googleConnections.setSourcePreferences(preferences)
       },

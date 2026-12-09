@@ -80,6 +80,9 @@ export interface MatrixGoogleConnectionBridge {
   connect(grant: MatrixGoogleConnectionGrant, context?: MatrixGoogleConnectionContext): Promise<MatrixGoogleConnectionResult>
   disconnect(groupId: string): Promise<MatrixGoogleConnectionResult>
   setSourcePreferences(preferences: ReadonlyArray<{ id: string; enabled: boolean }>): Promise<MatrixGoogleConnectionResult>
+  /** Disconnect the account-wide (hosted) Google connection: the platform revokes the grant. Absent on a
+   * build without it. Never routed to a legacy per-Mac source group. */
+  disconnectAccount?(): Promise<MatrixGoogleConnectionResult>
   /** The owner's pending Google write proposals, read by main with the owner's bearer
    * (docs/google-write-confirmation.md, `MATRIX_GOOGLE_WRITE_IPC`). Absent on a build without it. */
   writeProposals?(): Promise<MatrixGoogleWriteListAnswer>

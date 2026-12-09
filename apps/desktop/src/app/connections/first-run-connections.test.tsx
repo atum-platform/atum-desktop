@@ -710,25 +710,25 @@ describe('the automatic pass', () => {
 
     await waitFor(() => expect(set).toHaveBeenCalledExactlyOnceWith('google', true))
     expect(await within(googleRow).findByText('Connected')).toBeTruthy()
-    expect(within(googleRow).getByText('This Google account isn’t the one connected to Atum.')).toBeTruthy()
+    expect(within(googleRow).getByText('That Google account doesn’t match the one connected to Atum.')).toBeTruthy()
 
     // Once a clean status arrives without the refusal notice, the mismatch notice clears.
     await act(async () => { fireEvent.focus(window) })
-    await waitFor(() => expect(within(googleRow).queryByText('This Google account isn’t the one connected to Atum.')).toBeNull())
+    await waitFor(() => expect(within(googleRow).queryByText('That Google account doesn’t match the one connected to Atum.')).toBeNull())
   })
 
   it.each([
     {
       label: 'accountState=attention (reconnect)',
       status: { available: true, accountState: 'attention' as const, sources: [] },
-      enText: 'This connection needs to be connected again.',
-      viText: 'Kết nối này cần được kết nối lại.'
+      enText: 'Reconnect Google to keep using Gmail, Calendar and Google Drive.',
+      viText: 'Kết nối lại Google để tiếp tục dùng Gmail, Lịch và Google Drive.'
     },
     {
       label: 'accountNotice=google_account_mismatch refusal',
       status: { available: true, accountState: 'attention' as const, accountNotice: 'google_account_mismatch' as const, sources: [] },
-      enText: 'This Google account isn’t the one connected to Atum.',
-      viText: 'Đây không phải tài khoản Google đã kết nối với Atum.'
+      enText: 'That Google account doesn’t match the one connected to Atum.',
+      viText: 'Tài khoản Google đó không khớp với tài khoản đã kết nối với Atum.'
     }
   ])('maps Google $label to the shared Settings copy in both the Connections list and default AskRow', async ({ status, enText, viText }) => {
     const initial: MatrixAgentSourcesView = {

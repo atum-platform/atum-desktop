@@ -20,6 +20,7 @@ import {
   matrixGoogleWriteProposals,
   publishMatrixGoogleFence,
   requestMatrixGoogleAccountConnect,
+  requestMatrixGoogleAccountDisconnect,
   requestMatrixGoogleAccountStatus,
   requestMatrixGoogleWriteAction,
   requestMatrixGoogleWriteProposals,
@@ -108,6 +109,24 @@ describe('Matrix Google connection IPC boundary', () => {
     expect(connections.connect).toHaveBeenNthCalledWith(3, 'drive')
     expect(connections.disconnect).toHaveBeenCalledWith('source-a')
     expect(connections.setSourcePreferences).toHaveBeenCalledWith([{ id: 'source-a', enabled: true }])
+  })
+
+  it('sends the account-wide disconnect only to its own call, and is unavailable without one', async () => {
+    const connections = { ...bridge(), disconnectAccount: vi.fn(async (): Promise<MatrixGoogleConnectionResult> => ({
+      status: { sources: [], available: true, accountState: 'disconnected' }
+    })) }
+    const handler = createMatrixGoogleConnectionIpcHandler({ assertSender: vi.fn(), connections: () => connections })
+
+    await expect(handler({}, { kind: 'disconnect-account' })).resolves.toEqual({
+      status: { sources: [], available: true, accountState: 'disconnected' }
+    })
+    expect(connections.disconnectAccount).toHaveBeenCalledOnce()
+    expect(connections.disconnect).not.toHaveBeenCalled()
+    expect(await handler({}, { kind: 'disconnect-account', groupId: 'source-a' })).toEqual({ status: null, error: 'invalid_input' })
+
+    const legacy = createMatrixGoogleConnectionIpcHandler({ assertSender: vi.fn(), connections: () => bridge() })
+
+    expect(await legacy({}, { kind: 'disconnect-account' })).toEqual({ status: null, error: 'unavailable' })
   })
 
   it('reports a first-run connection only after the provider confirms a connected source', async () => {
@@ -288,6 +307,70 @@ describe('Google account status transport', () => {
     await expect(read({ state: 'disconnected', googleEmail: 'hello@example.com', refusal: 'google_account_mismatch' }))
       .resolves.toEqual({ status: { accountState: 'disconnected', available: true, sources: [] } })
   })
+  it('disconnects the hosted account at the revision it read, then returns the fresh projection', async () => {
+    const answers = [
+      { profile: 'atum.google-connection/1', revision: 4, state: 'ready', scopes: ['openid'] },
+      { profile: 'atum.google-connection/1', state: 'revoking', operationId: 'op', revision: 5 },
+      { profile: 'atum.google-connection/1', revision: 6, state: 'disconnected', scopes: [] }
+    ]
+    const fetch = vi.fn<typeof globalThis.fetch>(async () => new Response(JSON.stringify(answers.shift()), {
+      headers: { 'content-type': 'application/json' }
+    }))
+
+    vi.stubGlobal('fetch', fetch)
+    await expect(requestMatrixGoogleAccountDisconnect('https://api.test', 'test-bearer', AbortSignal.timeout(1000)))
+      .resolves.toEqual({ status: { accountState: 'disconnected', available: true, sources: [] } })
+    expect(fetch.mock.calls.map(([url, init]) => [url, init?.method ?? 'GET'])).toEqual([
+      ['https://api.test/google/status', 'GET'],
+      ['https://api.test/google/disconnect', 'POST'],
+      ['https://api.test/google/status', 'GET']
+    ])
+    const body = JSON.parse(fetch.mock.calls[1][1]?.body as string)
+
+    expect(Object.keys(body).sort()).toEqual(['expectedRevision', 'profile', 'requestId'])
+    expect(body).toMatchObject({ profile: 'atum.google-connection/1', expectedRevision: 4 })
+  })
+  it('returns an unconfirmed revocation as it is, and says busy when the connection changed first', async () => {
+    const respond = (...bodies: Array<[number, unknown]>) => {
+      const fetch = vi.fn<typeof globalThis.fetch>(async () => {
+        const [status, body] = bodies.shift()!
+
+        return new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } })
+      })
+
+      vi.stubGlobal('fetch', fetch)
+
+      return fetch
+    }
+
+    respond(
+      [200, { profile: 'atum.google-connection/1', revision: 4, state: 'ready', scopes: [] }],
+      [200, { profile: 'atum.google-connection/1', state: 'revoking', operationId: 'op', revision: 5 }],
+      [200, { profile: 'atum.google-connection/1', revision: 5, state: 'attention', scopes: [] }]
+    )
+    await expect(requestMatrixGoogleAccountDisconnect('https://api.test', 'test-bearer', AbortSignal.timeout(1000)))
+      .resolves.toEqual({ status: { accountState: 'attention', available: true, sources: [] } })
+
+    respond(
+      [200, { profile: 'atum.google-connection/1', revision: 4, state: 'ready', scopes: [] }],
+      [409, { error: 'matrix_conflict' }]
+    )
+    await expect(requestMatrixGoogleAccountDisconnect('https://api.test', 'test-bearer', AbortSignal.timeout(1000)))
+      .resolves.toEqual({ status: null, error: 'busy' })
+
+    const nothing = respond([200, { profile: 'atum.google-connection/1', revision: 2, state: 'disconnected', scopes: [] }])
+
+    await expect(requestMatrixGoogleAccountDisconnect('https://api.test', 'test-bearer', AbortSignal.timeout(1000)))
+      .resolves.toEqual({ status: { accountState: 'disconnected', available: true, sources: [] } })
+    expect(nothing).toHaveBeenCalledOnce()
+
+    respond(
+      [200, { profile: 'atum.google-connection/1', revision: 4, state: 'ready', scopes: [] }],
+      [401, {}]
+    )
+    await expect(requestMatrixGoogleAccountDisconnect('https://api.test', 'test-bearer', AbortSignal.timeout(1000)))
+      .rejects.toThrow('matrix_s1_authentication')
+  })
   it.each([401, 503, 200])('never turns an unreadable status into disconnected (%s)', async code => {
     vi.stubGlobal('fetch', vi.fn(async () => new Response('{}', { status: code, headers: { 'content-type': 'application/json' } })))
     const result = requestMatrixGoogleAccountStatus('https://api.test', 'test-bearer', AbortSignal.timeout(1000))
@@ -354,6 +437,53 @@ describe('account Google OAuth handoff', () => {
       identity: { userId: '@person:matrix.test', deviceId: 'DEVICE' }
     }, 30_000)
     expect(openExternal).toHaveBeenCalledExactlyOnceWith('https://accounts.google.com/o/oauth2/v2/auth?state=fenced')
+  })
+
+  it('reconnects an account Google wants connected again through the same fenced OAuth flow', async () => {
+    const order: string[] = []
+    const captured = owner({ queue: { command: vi.fn(async () => {
+      order.push('publishFence')
+
+      return { v: 1, since: 14 }
+    }) } })
+    const attention: MatrixGoogleConnectionResult = { status: { available: true, sources: [], accountState: 'attention' } }
+    const requestConnectUrl = vi.fn(async () => {
+      order.push('requestConnectUrl')
+
+      return 'https://accounts.google.com/o/oauth2/v2/auth?state=reconnect'
+    })
+    const openExternal = vi.fn(async (url: string) => {
+      order.push(`openExternal:${url}`)
+    })
+
+    await expect(connectHostedMatrixGoogleAccount({
+      currentOwner: () => captured,
+      readStatus: vi.fn(async () => attention),
+      publishFence: publishMatrixGoogleFence,
+      requestConnectUrl,
+      openExternal
+    })).resolves.toEqual(attention)
+
+    expect(order).toEqual(['publishFence', 'requestConnectUrl', 'openExternal:https://accounts.google.com/o/oauth2/v2/auth?state=reconnect'])
+  })
+
+  it('opens nothing for an account that is already connected', async () => {
+    const ready: MatrixGoogleConnectionResult = { status: { available: true, sources: [], accountState: 'ready' } }
+    const publishFence = vi.fn()
+    const requestConnectUrl = vi.fn()
+    const openExternal = vi.fn()
+    const captured = owner()
+
+    await expect(connectHostedMatrixGoogleAccount({
+      currentOwner: () => captured,
+      readStatus: vi.fn(async () => ready),
+      publishFence,
+      requestConnectUrl,
+      openExternal
+    })).resolves.toEqual(ready)
+    expect(publishFence).not.toHaveBeenCalled()
+    expect(requestConnectUrl).not.toHaveBeenCalled()
+    expect(openExternal).not.toHaveBeenCalled()
   })
 
   it('opens no browser and skips OAuth when hosted fence publication fails', async () => {
