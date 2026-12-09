@@ -149,6 +149,10 @@ export function createMatrixGoogleConnectionIpcHandler<Event>(
       return connections.setSourcePreferences(row.preferences)
     }
 
+    if (row.kind === 'disconnect-account' && exactKeys(row, ['kind'])) {
+      return connections.disconnectAccount ? connections.disconnectAccount() : unavailable()
+    }
+
     return invalidInput()
   }
 }
@@ -238,6 +242,13 @@ export async function publishMatrixGoogleFence(
 export async function requestMatrixGoogleAccountStatus(
   resource: string, accessToken: string, signal: AbortSignal
 ): Promise<MatrixGoogleConnectionResult> {
+  return (await readMatrixGoogleAccount(resource, accessToken, signal)).result
+}
+
+/** The projection plus its revision, which stays in main (a disconnect names the revision it saw). */
+async function readMatrixGoogleAccount(
+  resource: string, accessToken: string, signal: AbortSignal
+): Promise<{ result: MatrixGoogleConnectionResult; revision?: number }> {
   const response = await fetch(`${resource}/google/status`, {
     headers: { Authorization: `Bearer ${accessToken}`, Accept: 'application/json' },
     cache: 'no-store', credentials: 'omit', redirect: 'error', signal
@@ -251,7 +262,7 @@ export async function requestMatrixGoogleAccountStatus(
   if (response.status !== 200 || !response.headers.get('content-type')?.startsWith('application/json')) {
     await response.body?.cancel()
 
-    return { status: null, error: 'network' }
+    return { result: { status: null, error: 'network' } }
   }
 
   try {
@@ -261,7 +272,7 @@ export async function requestMatrixGoogleAccountStatus(
         !Number.isSafeInteger(value.revision) || Number(value.revision) < 0 ||
         !Array.isArray(value.scopes) || !value.scopes.every(scope => typeof scope === 'string') ||
         !['ready', 'disconnected', 'attention'].includes(String(value.state))) {
-      return { status: null, error: 'network' }
+      return { result: { status: null, error: 'network' } }
     }
 
     // The pinned account and a recent refusal are additive: an older platform sends neither, and a malformed value is dropped.
@@ -270,15 +281,62 @@ export async function requestMatrixGoogleAccountStatus(
       ? value.googleEmail
       : undefined
 
-    return { status: { available: true, sources: [],
+    return { revision: Number(value.revision), result: { status: { available: true, sources: [],
       accountState: value.state as 'ready' | 'disconnected' | 'attention',
       ...(email && value.state !== 'disconnected' ? { accountEmail: email } : {}),
       ...(value.refusal === 'google_account_mismatch' && value.state !== 'disconnected'
         ? { accountNotice: 'google_account_mismatch' as const }
-        : {}) } }
+        : {}) } } }
+  } catch {
+    return { result: { status: null, error: 'network' } }
+  }
+}
+
+/**
+ * Disconnect the account's hosted Google connection (Shell `POST /google/disconnect`, which revokes the
+ * Google grant). Reads the current revision first and names it, so a disconnect never acts on a
+ * connection it didn't see; then reads the projection again and returns it. Only a projection that
+ * says `disconnected` means it is done: an `attention` answer (revocation not confirmed) is returned
+ * as it is so the window can say Disconnect didn't finish and offer it again.
+ */
+export async function requestMatrixGoogleAccountDisconnect(
+  resource: string, accessToken: string, signal: AbortSignal
+): Promise<MatrixGoogleConnectionResult> {
+  const before = await readMatrixGoogleAccount(resource, accessToken, signal)
+
+  if (!before.result.status || before.revision === undefined || before.result.status.accountState === 'disconnected') {
+    return before.result
+  }
+
+  const response = await fetch(`${resource}/google/disconnect`, {
+    method: 'POST', headers: { Authorization: `Bearer ${accessToken}`, Accept: 'application/json', 'Content-Type': 'application/json' },
+    body: JSON.stringify({ profile: 'atum.google-connection/1', requestId: randomUUID(), expectedRevision: before.revision }),
+    cache: 'no-store', credentials: 'omit', redirect: 'error', signal
+  })
+
+  if (response.status === 401) {
+    await response.body?.cancel()
+    throw new Error('matrix_s1_authentication')
+  }
+
+  if (response.status !== 200 || !response.headers.get('content-type')?.startsWith('application/json')) {
+    await response.body?.cancel()
+
+    // A changed connection (409) is not a failure of this Mac: the person reads the new state and decides again.
+    return { status: null, error: response.status === 409 ? 'busy' : 'network' }
+  }
+
+  try {
+    const value = record(await readDomainJson(response, 32 * 1024))
+
+    if (!value || value.profile !== 'atum.google-connection/1' || value.state !== 'revoking') {
+      return { status: null, error: 'network' }
+    }
   } catch {
     return { status: null, error: 'network' }
   }
+
+  return (await readMatrixGoogleAccount(resource, accessToken, signal)).result
 }
 
 /** Start the existing platform OAuth flow; only main may open the validated Google URL. */
@@ -354,7 +412,9 @@ export async function connectHostedMatrixGoogleAccount(
     return { status: null, error: 'cancelled' }
   }
 
-  if (current.status?.accountState !== 'disconnected') {
+  // A disconnected account connects; an account Google wants connected again (`attention`) reconnects
+  // through the same platform flow. A ready account is already connected: nothing opens.
+  if (current.status?.accountState !== 'disconnected' && current.status?.accountState !== 'attention') {
     return current
   }
 

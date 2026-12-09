@@ -57,6 +57,36 @@ one `read()` when the Settings row opens). No timers, no polling, no new request
   - `MatrixDriveSyncSettings` renders the `syncPill.settings.rowTitle` / `rowHelp` summary row in
     Settings › Connections (control id `drive-sync`, after Google).
 
+## Review round 1 fixes (Codex Sol R1 HOLD, 4 × P1)
+
+1. **Reconnect from `attention` really reconnects.** `connectHostedMatrixGoogleAccount` now runs the
+   fenced platform OAuth flow for `attention` as well as `disconnected` (fence → `POST /google/connect`
+   → browser). Shell's `google_connection_begin` does not gate on account state, so this is a supported
+   path. A `ready` account still opens nothing. The settings row offers Reconnect Google whatever the
+   assistant can do, like Connect.
+2. **Hosted Disconnect is wired to the platform; hosted switches stay absent.**
+   - Shell exposes `POST /api/matrix/v1/google/disconnect` (`{profile, requestId, expectedRevision}`,
+     answers `{state: "revoking"}`; revokes the Google grant). New
+     `requestMatrixGoogleAccountDisconnect` reads `/google/status` for the revision (kept in main),
+     posts the disconnect, and returns the fresh projection; 409 → `busy`, 401 → bearer refresh.
+   - New bridge call `disconnectAccount()` / IPC kind `disconnect-account` (preload + main, owner-scope
+     checked like status). The card shows "Disconnect Google" on the account row when the bridge has it;
+     success is only a projection that says `disconnected`. An `attention` answer (revocation not
+     confirmed) keeps the dialog open with `googleBoundary.disconnectFailed` so it can be pressed again.
+   - The platform has **no per-service scope update** (consent is all-or-nothing, `GOOGLE_SCOPES`), so
+     hosted accounts get no Gmail / Calendar / Google Drive switches: hosted status carries no
+     `sources`, and the legacy `disconnect(groupId)` / `setSourcePreferences` calls can only name a
+     legacy per-Mac group. Server follow-up: a hosted scope-update route if per-service switches are wanted.
+   - Server follow-up to verify: the locked copy says Disconnect clears Atum's searchable Google Drive
+     copy; the host's Drive-index check refuses after disconnect, purge of the existing copy is host-side.
+3. **The pill says `Synced` only with positive evidence**: Drive `ready` with current facts
+   (`healthy`). `paused` → "Paused" (`syncPill.popover.sourceState.paused`), `disconnected` /
+   `unavailable` → "Not connected", stale facts or anything unknown → status-unavailable + Refresh.
+   With only Atum Drive reported, the healthy popover no longer says "files and searchable memory are up
+   to date"; the Atum Drive source row says "Up to date" instead.
+4. **`cleanup_failed` Retry finishes turning Drive off.** New action `retryCleanup` (label Retry) maps to
+   `disconnect()` in Settings and Drive, matching Drive's own Try again; never `connect()`.
+
 ## Server compatibility (copy spec §5.1)
 
 `src/matrix/chatgpt-training-copy.ts` / `chatgpt-training-confirm.tsx` are untouched: their

@@ -64,6 +64,8 @@ interface GoogleConnectionsCopy {
   connecting: string
   account: (index: number) => string
   disconnect: string
+  /** The account-wide Disconnect Google button. */
+  accountDisconnect: string
   disconnectTitle: string
   disconnectTitleAccount: (email: string) => string
   disconnectDescription: string
@@ -175,6 +177,7 @@ function googleCopy(locale: Locale): GoogleConnectionsCopy {
     connecting: text('googleBoundary.connecting'),
     account: own.account,
     disconnect: text('googleBoundary.disconnectShort'),
+    accountDisconnect: text('googleBoundary.disconnect'),
     disconnectTitle: text('googleBoundary.disconnectTitle'),
     disconnectTitleAccount: email => matrixGoogleBoundaryText(locale, 'googleBoundary.disconnectTitleAccount', { email }),
     disconnectDescription: text('googleBoundary.disconnectDescription'),
@@ -394,8 +397,10 @@ export function MatrixGoogleConnectionSettings({
   // A read that failed for a moment (the saved connection stays) reads differently from an action
   // that failed (M-T2).
   const [errorFromRead, setErrorFromRead] = useState(false)
-  const [disconnectTarget, setDisconnectTarget] = useState<{ groupId: string; email?: string } | null>(null)
-  const disconnectGroup = disconnectTarget?.groupId ?? null
+  // What Disconnect acts on: the account-wide (hosted) connection, or one legacy per-Mac source group.
+  const [disconnectTarget, setDisconnectTarget] = useState<
+    { kind: 'account'; email?: string } | { kind: 'group'; groupId: string; email?: string } | null
+  >(null)
   // Google disconnected: one quiet confirmation until the next action.
   const [disconnected, setDisconnected] = useState(false)
   const lifetime = useRef(0)
@@ -593,14 +598,14 @@ export function MatrixGoogleConnectionSettings({
   )
 
   const disconnect = useCallback(async () => {
-    if (!active || !bridge || !disconnectGroup || pending !== null) {
+    if (!active || !bridge || !disconnectTarget || pending !== null) {
       return
     }
 
-    const groupId = disconnectGroup
+    const target = disconnectTarget
     const started = ++request.current
     const currentLifetime = lifetime.current
-    const action: PendingAction = `disconnect:${groupId}`
+    const action: PendingAction = target.kind === 'account' ? 'disconnect:account' : `disconnect:${target.groupId}`
     let completed = false
     let applied = false
     setPending(action)
@@ -608,10 +613,20 @@ export function MatrixGoogleConnectionSettings({
     setDisconnected(false)
 
     try {
-      const succeeded = apply(await bridge.disconnect(groupId), started, currentLifetime)
+      if (target.kind === 'account' && !bridge.disconnectAccount) {
+        throw new Error(text.disconnectFailed)
+      }
+
+      const result = target.kind === 'account'
+        ? await bridge.disconnectAccount!()
+        : await bridge.disconnect(target.groupId)
+
+      const succeeded = apply(result, started, currentLifetime)
       applied = true
 
-      if (!succeeded && accepts(started, currentLifetime)) {
+      // The account is disconnected only when the platform says so: a revocation it couldn't confirm
+      // leaves the dialog open with the failure line, and Disconnect can be pressed again.
+      if (!succeeded || (target.kind === 'account' && result.status?.accountState !== 'disconnected')) {
         throw new Error(text.disconnectFailed)
       }
 
@@ -632,7 +647,7 @@ export function MatrixGoogleConnectionSettings({
         setDisconnected(true)
       }
     }
-  }, [accepts, active, apply, bridge, disconnectGroup, finishPending, pending, retainLastGoodStatus, text.disconnectFailed])
+  }, [accepts, active, apply, bridge, disconnectTarget, finishPending, pending, retainLastGoodStatus, text.disconnectFailed])
 
   const groups = useMemo(() => (status ? groupsFor(status) : []), [status])
   const degraded = Boolean(status?.degraded || status?.sources.some(source => source.state === 'reconnect'))
@@ -696,11 +711,26 @@ export function MatrixGoogleConnectionSettings({
             <SettingsRow
               className="atum-settings-row-quiet"
               control={
-                status.accountState === 'attention' &&
-                offerConnect && (
-                  <Button disabled={pending !== null} onClick={() => void connect()} size="sm" variant="secondary">
-                    {pending === 'connect:google' ? text.connecting : text.reconnectAction}
-                  </Button>
+                // Reconnect is about the account, like Connect: offered whatever the assistant can do now.
+                (status.accountState === 'attention' || bridge?.disconnectAccount) && (
+                  <span className="flex flex-wrap items-center justify-end gap-1">
+                    {status.accountState === 'attention' && (
+                      <Button disabled={pending !== null} onClick={() => void connect()} size="sm" variant="secondary">
+                        {pending === 'connect:google' ? text.connecting : text.reconnectAction}
+                      </Button>
+                    )}
+                    {bridge?.disconnectAccount && (
+                      <Button
+                        data-matrix-google-disconnect-account
+                        disabled={pending !== null}
+                        onClick={() => setDisconnectTarget({ kind: 'account', email: status.accountEmail })}
+                        size="sm"
+                        variant="text"
+                      >
+                        {text.accountDisconnect}
+                      </Button>
+                    )}
+                  </span>
                 )
               }
               role="status"
@@ -765,7 +795,9 @@ export function MatrixGoogleConnectionSettings({
                   <Button
                     disabled={pending !== null}
                     // The dialog names the account only by an address, never by a calendar's name.
-                    onClick={() => setDisconnectTarget({ groupId, email: name.includes('@') ? name : undefined })}
+                    onClick={() =>
+                      setDisconnectTarget({ kind: 'group', groupId, email: name.includes('@') ? name : undefined })
+                    }
                     size="sm"
                     variant="text"
                   >
@@ -828,7 +860,7 @@ export function MatrixGoogleConnectionSettings({
         destructive
         onClose={() => setDisconnectTarget(null)}
         onConfirm={disconnect}
-        open={disconnectGroup !== null}
+        open={disconnectTarget !== null}
         title={disconnectTarget?.email ? text.disconnectTitleAccount(disconnectTarget.email) : text.disconnectTitle}
       />
     </>

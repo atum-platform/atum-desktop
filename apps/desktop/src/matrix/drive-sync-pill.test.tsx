@@ -37,8 +37,12 @@ describe('matrixSyncPillState', () => {
     googleDenied: true,
     conflictCount: 2,
     deleteSafety: true,
+    cleanupFailed: true,
     error: true,
     syncing: true,
+    paused: true,
+    notConnected: true,
+    healthy: true,
     skipped: 3
   }
 
@@ -49,8 +53,11 @@ describe('matrixSyncPillState', () => {
       ['googleDenied', 'needsAttention', 'reconnectGoogle'],
       ['conflictCount', 'needsAttention', 'openDriveFolder'],
       ['deleteSafety', 'needsAttention', 'openDriveFolder'],
+      ['cleanupFailed', 'needsAttention', 'retryCleanup'],
       ['error', 'needsAttention', 'retry'],
       ['syncing', 'syncing', 'refresh'],
+      ['paused', 'paused', undefined],
+      ['notConnected', 'notConnected', undefined],
       ['skipped', 'synced', 'refresh']
     ]
 
@@ -63,9 +70,16 @@ describe('matrixSyncPillState', () => {
       delete input[fact]
     }
 
+    // Atum Drive alone is healthy: Synced, without claiming memory is up to date too.
+    expect(matrixSyncPillState(input)).toEqual({ tone: 'synced', action: 'refresh' })
+    expect(matrixSyncPillState({ ...input, sources: [{ source: 'chatMemory', state: 'ready' }] }).detail).toEqual({
+      key: 'syncPill.detail.synced'
+    })
+    // Without positive evidence of health, never Synced.
+    delete input.healthy
     expect(matrixSyncPillState(input)).toEqual({
-      tone: 'synced',
-      detail: { key: 'syncPill.detail.synced' },
+      tone: 'needsAttention',
+      detail: { key: 'syncPill.detail.statusUnavailable' },
       action: 'refresh'
     })
   })
@@ -88,17 +102,17 @@ describe('matrixSyncPillState', () => {
   })
 
   it('stays synced while Google Drive waits on a limit or the network, and notes too-large files', () => {
-    expect(matrixSyncPillState({ loaded: true, googleRateLimited: true })).toMatchObject({
+    expect(matrixSyncPillState({ loaded: true, healthy: true, googleRateLimited: true })).toMatchObject({
       tone: 'synced',
       detail: { key: 'syncPill.detail.googleRateLimited' }
     })
-    expect(matrixSyncPillState({ loaded: true, googleOffline: true }).detail).toEqual({
+    expect(matrixSyncPillState({ loaded: true, healthy: true, googleOffline: true }).detail).toEqual({
       key: 'syncPill.detail.googleOffline'
     })
-    expect(matrixSyncPillState({ loaded: true, skipped: 1 }).detail).toEqual({
+    expect(matrixSyncPillState({ loaded: true, healthy: true, skipped: 1 }).detail).toEqual({
       key: 'syncPill.detail.partialTooLargeOne'
     })
-    expect(matrixSyncPillState({ loaded: true, skipped: 5 }).detail).toEqual({
+    expect(matrixSyncPillState({ loaded: true, healthy: true, skipped: 5 }).detail).toEqual({
       key: 'syncPill.detail.partialTooLargeMany',
       count: 5
     })
@@ -138,6 +152,35 @@ describe('matrixSyncPillInputFromDrive', () => {
     })
   })
 
+  it('says Synced only for a ready Drive with current facts, never for paused, off or unavailable', () => {
+    const pill = (overrides: Partial<MatrixDriveView>) =>
+      matrixSyncPillState(matrixSyncPillInputFromDrive(view(overrides)))
+
+    expect(pill({ state: 'ready' })).toEqual({ tone: 'synced', action: 'refresh' })
+    expect(pill({ state: 'paused' })).toEqual({ tone: 'paused' })
+    expect(pill({ state: 'disconnected' })).toEqual({ tone: 'notConnected' })
+    expect(pill({ state: 'unavailable' })).toEqual({ tone: 'notConnected' })
+    expect(pill({ state: 'ready', factsStale: true })).toMatchObject({
+      tone: 'needsAttention',
+      detail: { key: 'syncPill.detail.statusUnavailable' }
+    })
+    expect(matrixSyncPillLabel('en', matrixSyncPillInputFromDrive(view({ state: 'paused' })), NOW)).toBe('Paused')
+    expect(matrixSyncPillLabel('vi', matrixSyncPillInputFromDrive(view({ state: 'disconnected' })), NOW)).toBe(
+      'Chưa kết nối'
+    )
+    expect(matrixSyncPillLabel('en', matrixSyncPillInputFromDrive(view({ state: 'unavailable' })), NOW)).not.toMatch(
+      /Synced/
+    )
+  })
+
+  it('retries a Drive that did not finish turning off by finishing the cleanup', () => {
+    expect(matrixSyncPillState(matrixSyncPillInputFromDrive(view({ state: 'cleanup_failed' })))).toEqual({
+      tone: 'needsAttention',
+      detail: { key: 'syncPill.detail.needsAttention' },
+      action: 'retryCleanup'
+    })
+  })
+
   it('never carries a file name or folder into the pill', () => {
     const input = matrixSyncPillInputFromDrive(
       view({
@@ -166,8 +209,12 @@ describe('MatrixDriveSyncPill', () => {
     renderPill({
       input: {
         loaded: true,
+        healthy: true,
         lastSyncAt: NOW - 5 * 60_000,
-        sources: [{ source: 'atumDrive', state: 'ready', count: 12 }]
+        sources: [
+          { source: 'atumDrive', state: 'ready', count: 12 },
+          { source: 'chatMemory', state: 'ready' }
+        ]
       },
       onAction: { refresh },
       onOpenSettings: openSettings
@@ -182,6 +229,7 @@ describe('MatrixDriveSyncPill', () => {
     expect(within(popover).getByText('Your Atum Drive files and searchable memory are up to date.')).toBeTruthy()
     expect(within(popover).getByText('Last synced 5m ago')).toBeTruthy()
     expect(within(popover).getByText('12 files ready')).toBeTruthy()
+    expect(within(popover).getByText('Chat memory')).toBeTruthy()
 
     fireEvent.click(within(popover).getByRole('button', { name: 'Refresh' }))
     expect(refresh).toHaveBeenCalledOnce()
@@ -212,7 +260,7 @@ describe('MatrixDriveSyncPill', () => {
     expect(within(popover).queryByRole('button')).toBeNull()
     unmount()
 
-    renderPill({ input: { loaded: true }, onAction: { refresh: vi.fn() }, refreshing: true })
+    renderPill({ input: { loaded: true, healthy: true }, onAction: { refresh: vi.fn() }, refreshing: true })
     fireEvent.click(screen.getByRole('button', { name: /sync status/ }))
     const busy = await screen.findByRole<HTMLButtonElement>('button', { name: 'Refreshing…' })
     expect(busy.disabled).toBe(true)
@@ -240,7 +288,7 @@ describe('MatrixDriveSyncPill', () => {
   })
 
   it('labels the synced pill without a time when Drive has never finished a sync', () => {
-    expect(matrixSyncPillLabel('en', { loaded: true }, NOW)).toBe('Synced')
+    expect(matrixSyncPillLabel('en', { loaded: true, healthy: true }, NOW)).toBe('Synced')
     expect(matrixSyncPillLabel('ja', { loaded: true, syncing: true }, NOW)).toBe('同期中')
   })
 })
@@ -251,6 +299,7 @@ function driveBridge(read: () => Promise<MatrixDriveView>) {
   const bridge = {
     read: vi.fn(read),
     connect: vi.fn(async () => view({ revision: 9 })),
+    disconnect: vi.fn(async () => view({ state: 'disconnected', revision: 10 })),
     reveal: vi.fn(async () => {}),
     subscribe: vi.fn((next: (view: MatrixDriveView) => void) => {
       listener = next
@@ -259,7 +308,8 @@ function driveBridge(read: () => Promise<MatrixDriveView>) {
         listener = undefined
       }
     })
-  } as unknown as MatrixDriveBridge & Record<'read' | 'connect' | 'reveal' | 'subscribe', ReturnType<typeof vi.fn>>
+  } as unknown as MatrixDriveBridge &
+    Record<'read' | 'connect' | 'disconnect' | 'reveal' | 'subscribe', ReturnType<typeof vi.fn>>
 
   return { bridge, push: (next: MatrixDriveView) => listener?.(next) }
 }
@@ -306,6 +356,20 @@ describe('MatrixDriveSyncSettings', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Refresh' }))
     await waitFor(() => expect(bridge.read).toHaveBeenCalledTimes(2))
     expect(await screen.findByRole('button', { name: /sync status: Synced/ })).toBeTruthy()
+  })
+
+  it('finishes turning Drive off on Retry after a failed cleanup, and never turns it back on', async () => {
+    const { bridge } = driveBridge(async () => view({ state: 'cleanup_failed', revision: 2 }))
+    render(
+      <I18nProvider configClient={null} initialLocale="en">
+        <MatrixDriveSyncSettings bridge={bridge} />
+      </I18nProvider>
+    )
+
+    fireEvent.click(await screen.findByRole('button', { name: /sync status: Needs attention/ }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Retry' }))
+    await waitFor(() => expect(bridge.disconnect).toHaveBeenCalledOnce())
+    expect(bridge.connect).not.toHaveBeenCalled()
   })
 
   it('draws nothing in a build without Drive', () => {

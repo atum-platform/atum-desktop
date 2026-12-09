@@ -261,6 +261,7 @@ const bridge: MatrixUiBridge = {
     connect: (grant, context) =>
       ipcRenderer.invoke(MATRIX_GOOGLE_CONNECTION_IPC, { kind: 'connect', grant, ...(context ? { context } : {}) }),
     disconnect: groupId => ipcRenderer.invoke(MATRIX_GOOGLE_CONNECTION_IPC, { kind: 'disconnect', groupId }),
+    disconnectAccount: () => ipcRenderer.invoke(MATRIX_GOOGLE_CONNECTION_IPC, { kind: 'disconnect-account' }),
     setSourcePreferences: preferences =>
       ipcRenderer.invoke(MATRIX_GOOGLE_CONNECTION_IPC, { kind: 'preferences', preferences }),
     writeProposals: () => ipcRenderer.invoke(MATRIX_GOOGLE_WRITE_IPC, { kind: 'list' }),

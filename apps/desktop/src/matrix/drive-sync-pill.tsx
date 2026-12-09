@@ -29,12 +29,15 @@ const TONE_DOT: Record<MatrixSyncPillTone, StatusTone> = {
   syncing: 'live',
   offline: 'muted',
   pausedLowDisk: 'warn',
-  needsAttention: 'warn'
+  needsAttention: 'warn',
+  paused: 'muted',
+  notConnected: 'muted'
 }
 
 const ACTION_KEY: Record<MatrixSyncPillAction, MatrixGoogleBoundaryPlainKey> = {
   refresh: 'syncPill.action.refresh',
   retry: 'syncPill.action.retry',
+  retryCleanup: 'syncPill.action.retry',
   reconnectGoogle: 'syncPill.action.reconnectGoogle',
   openDriveFolder: 'syncPill.action.openDriveFolder',
   manageStorage: 'syncPill.action.manageStorage'
@@ -62,6 +65,13 @@ export function matrixSyncPillLabel(locale: Locale, input: MatrixSyncPillInput, 
 
     case 'syncing':
       return matrixGoogleBoundaryText(locale, 'syncPill.label.syncing')
+
+    // Drive's own paused and off states, in the pill's closed source words.
+    case 'paused':
+      return matrixGoogleBoundaryText(locale, 'syncPill.popover.sourceState.paused')
+
+    case 'notConnected':
+      return matrixGoogleBoundaryText(locale, 'syncPill.popover.sourceState.notConnected')
 
     case 'synced':
       return input.lastSyncAt
@@ -132,7 +142,7 @@ export function MatrixDriveSyncPill({
   const sources = input.sources ?? []
 
   const actionLabel =
-    action && (action === 'refresh' || action === 'retry') && refreshing
+    action === 'refresh' && refreshing
       ? matrixGoogleBoundaryText(locale, 'syncPill.action.refreshing')
       : action
         ? matrixGoogleBoundaryText(locale, ACTION_KEY[action])
@@ -310,6 +320,8 @@ export function MatrixDriveSyncSettings({ bridge = defaultDriveBridge() }: { bri
             onAction={{
               refresh: () => void run('refresh', () => bridge.read()),
               retry: () => void run('retry', () => bridge.connect()),
+              // Turning Drive off didn't finish: Retry finishes turning it off (as Drive's own Try again does).
+              retryCleanup: () => void run('retryCleanup', () => bridge.disconnect()),
               openDriveFolder: () => void run('openDriveFolder', () => bridge.reveal()),
               manageStorage: () => void run('manageStorage', () => bridge.reveal())
             }}

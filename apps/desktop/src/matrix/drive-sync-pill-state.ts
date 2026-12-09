@@ -36,6 +36,14 @@ export interface MatrixSyncPillInput {
   /** Sync stopped after a large change to protect files (`delete_safety`). */
   deleteSafety?: boolean
   error?: boolean
+  /** Turning Drive off didn't finish: Retry finishes turning it off, never turns it back on. */
+  cleanupFailed?: boolean
+  /** Sync is paused (not for low disk space). */
+  paused?: boolean
+  /** Drive is off or not in this build. */
+  notConnected?: boolean
+  /** Positive evidence that sync is healthy now (Drive `ready` with current facts). `Synced` needs it. */
+  healthy?: boolean
   /** Syncing or loading. */
   syncing?: boolean
   /** Files left out of search because they are too large (`partial`). */
@@ -44,8 +52,10 @@ export interface MatrixSyncPillInput {
   sources?: MatrixSyncSourceRow[]
 }
 
-export type MatrixSyncPillTone = 'offline' | 'pausedLowDisk' | 'needsAttention' | 'syncing' | 'synced' | 'checking'
-export type MatrixSyncPillAction = 'refresh' | 'manageStorage' | 'reconnectGoogle' | 'openDriveFolder' | 'retry'
+export type MatrixSyncPillTone =
+  'offline' | 'pausedLowDisk' | 'needsAttention' | 'paused' | 'syncing' | 'synced' | 'notConnected' | 'checking'
+export type MatrixSyncPillAction =
+  'refresh' | 'manageStorage' | 'reconnectGoogle' | 'openDriveFolder' | 'retry' | 'retryCleanup'
 
 type CountDetailKey = 'syncPill.detail.conflictsMany' | 'syncPill.detail.partialTooLargeMany'
 
@@ -66,7 +76,9 @@ const count = (value: number | undefined) => (value && value > 0 ? Math.floor(va
 
 /**
  * The deterministic priority, highest first: offline › low disk › attention (Google sign-in,
- * conflicts, delete safety, errors) › syncing › synced (with too-large files noted) › checking.
+ * conflicts, delete safety, errors) › syncing › paused › not connected › synced (with too-large
+ * files noted) › checking. `Synced` needs positive evidence (`healthy`); anything else known but
+ * not healthy says the status couldn't be checked, never `Synced`.
  */
 export function matrixSyncPillState(input: MatrixSyncPillInput): MatrixSyncPillState {
   if (input.offline) {
@@ -98,6 +110,10 @@ export function matrixSyncPillState(input: MatrixSyncPillInput): MatrixSyncPillS
     return { tone: 'needsAttention', detail: { key: 'syncPill.detail.safetyPause' }, action: 'openDriveFolder' }
   }
 
+  if (input.cleanupFailed) {
+    return { tone: 'needsAttention', detail: { key: 'syncPill.detail.needsAttention' }, action: 'retryCleanup' }
+  }
+
   if (input.error) {
     return { tone: 'needsAttention', detail: { key: 'syncPill.detail.needsAttention' }, action: 'retry' }
   }
@@ -110,7 +126,17 @@ export function matrixSyncPillState(input: MatrixSyncPillInput): MatrixSyncPillS
     return { tone: 'checking' }
   }
 
-  if (input.unavailable) {
+  // Drive's own paused and off states: calm, named, and never `Synced`. Resuming and turning Drive on
+  // stay with Drive's own controls.
+  if (input.paused) {
+    return { tone: 'paused' }
+  }
+
+  if (input.notConnected) {
+    return { tone: 'notConnected' }
+  }
+
+  if (input.unavailable || !input.healthy) {
     // Nothing current is known: a quiet attention state whose only action reads again.
     return { tone: 'needsAttention', detail: { key: 'syncPill.detail.statusUnavailable' }, action: 'refresh' }
   }
@@ -125,9 +151,13 @@ export function matrixSyncPillState(input: MatrixSyncPillInput): MatrixSyncPillS
         ? { key: 'syncPill.detail.partialTooLargeOne' }
         : skipped > 1
           ? { key: 'syncPill.detail.partialTooLargeMany', count: skipped }
-          : { key: 'syncPill.detail.synced' }
+          : // "Files and searchable memory are up to date" only when memory reported too; Atum Drive
+            // alone says so in its own source row.
+            input.sources?.some(row => row.source === 'chatMemory' && row.state === 'ready')
+            ? { key: 'syncPill.detail.synced' }
+            : undefined
 
-  return { tone: 'synced', detail, action: 'refresh' }
+  return { tone: 'synced', ...(detail ? { detail } : {}), action: 'refresh' }
 }
 
 /**
@@ -136,7 +166,7 @@ export function matrixSyncPillState(input: MatrixSyncPillInput): MatrixSyncPillS
  * their closed status reaches the window; until then the pill speaks for Atum Drive only.
  */
 export function matrixSyncPillInputFromDrive(
-  view: Pick<MatrixDriveView, 'issues' | 'lastSyncAt' | 'progress' | 'quota' | 'state'> | null
+  view: Pick<MatrixDriveView, 'factsStale' | 'issues' | 'lastSyncAt' | 'progress' | 'quota' | 'state'> | null
 ): MatrixSyncPillInput {
   if (!view) {
     return { loaded: false }
@@ -147,7 +177,7 @@ export function matrixSyncPillInputFromDrive(
 
   const pausedLowDisk = Boolean(issue('drive_full')) || view.quota?.state === 'exceeded'
   const conflicts = issue('conflicts')
-  const error = ['error', 'reauthenticate', 'cleanup_failed'].includes(view.state) || Boolean(issue('errors'))
+  const error = ['error', 'reauthenticate'].includes(view.state) || Boolean(issue('errors'))
   const syncing = ['authorizing', 'connecting', 'syncing'].includes(view.state) || Boolean(view.progress?.active)
 
   const state: MatrixSyncSourceState =
@@ -155,7 +185,7 @@ export function matrixSyncPillInputFromDrive(
       ? 'paused'
       : view.state === 'reauthenticate' || Boolean(issue('signed_out'))
         ? 'needsReconnect'
-        : error || conflicts
+        : error || conflicts || view.state === 'cleanup_failed'
           ? 'attention'
           : syncing
             ? 'syncing'
@@ -169,6 +199,10 @@ export function matrixSyncPillInputFromDrive(
     pausedLowDisk,
     conflictCount: conflicts ? (conflicts.count ?? 1) : 0,
     error,
+    cleanupFailed: view.state === 'cleanup_failed',
+    paused: view.state === 'paused',
+    notConnected: view.state === 'disconnected' || view.state === 'unavailable',
+    healthy: view.state === 'ready' && !view.factsStale,
     syncing,
     ...(view.lastSyncAt ? { lastSyncAt: view.lastSyncAt } : {}),
     sources: [{ source: 'atumDrive', state }]

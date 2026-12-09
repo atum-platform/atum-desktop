@@ -300,6 +300,59 @@ describe('MatrixGoogleConnectionSettings', () => {
     await waitFor(() => expect(google.connect).toHaveBeenCalledWith('google'))
   })
 
+  it('offers Reconnect Google for the account whatever the assistant can do now', async () => {
+    renderSettings({
+      bridge: bridge({ available: true, sources: [], accountState: 'attention' }),
+      assistant: { state: 'unavailable', reason: 'not_configured' }
+    })
+    expect(await screen.findByRole('button', { name: 'Reconnect Google' })).toBeTruthy()
+  })
+
+  describe('hosted account Disconnect', () => {
+    const hosted = (after: MatrixGoogleConnectionStatus['accountState']) => {
+      const google = bridge({ available: true, sources: [], accountState: 'ready' })
+
+      return Object.assign(google, {
+        disconnectAccount: vi.fn(async () => result({ available: true, sources: [], accountState: after }))
+      })
+    }
+
+    it('disconnects the account through the platform, never a per-Mac group, and says it is done', async () => {
+      const google = hosted('disconnected')
+      renderSettings({ bridge: google })
+
+      fireEvent.click(await screen.findByRole('button', { name: 'Disconnect Google' }))
+      expect(screen.getByText('Disconnect Google?')).toBeTruthy()
+      fireEvent.click(screen.getAllByRole('button', { name: 'Disconnect Google' }).at(-1)!)
+
+      await waitFor(() => expect(google.disconnectAccount).toHaveBeenCalledOnce())
+      expect(google.disconnect).not.toHaveBeenCalled()
+      expect(google.setSourcePreferences).not.toHaveBeenCalled()
+      expect(
+        await screen.findByText('Google disconnected. Access stopped and Atum cleared its searchable Google Drive copy.')
+      ).toBeTruthy()
+      expect(await screen.findByRole('button', { name: 'Connect Google' })).toBeTruthy()
+    })
+
+    it('keeps the dialog open with the failure line when the platform could not confirm the revocation', async () => {
+      const google = hosted('attention')
+      renderSettings({ bridge: google })
+
+      fireEvent.click(await screen.findByRole('button', { name: 'Disconnect Google' }))
+      fireEvent.click(screen.getAllByRole('button', { name: 'Disconnect Google' }).at(-1)!)
+
+      expect(await screen.findByText('Couldn’t disconnect Google right now. Try again.')).toBeTruthy()
+      expect(screen.queryByText(/Google disconnected/)).toBeNull()
+      expect(screen.getByRole('dialog')).toBeTruthy()
+    })
+
+    it('offers no account Disconnect on a build whose bridge has none', async () => {
+      renderSettings({ bridge: bridge({ available: true, sources: [], accountState: 'ready' }) })
+      await screen.findByText('Connected')
+      expect(screen.queryByRole('button', { name: 'Disconnect Google' })).toBeNull()
+    })
+  })
+
   it('drops the Mac-only wording and keeps Atum Drive separate from Google', async () => {
     renderSettings({ bridge: bridge({ available: true, sources: [], accountState: 'ready' }) })
     await screen.findByText('Connected')

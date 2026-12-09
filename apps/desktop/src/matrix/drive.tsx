@@ -1289,6 +1289,8 @@ export function MatrixDrive({
         onAction={{
           refresh: () => void run(() => bridge.read(), 'refresh'),
           retry: () => perform('connect'),
+          // Same as the header's own Try again for cleanup_failed: finish turning Drive off, never reconnect.
+          retryCleanup: () => perform('disconnect'),
           openDriveFolder: () => void run(() => bridge.reveal()),
           manageStorage: () => void run(() => bridge.reveal())
         }}
