@@ -9,6 +9,12 @@ import { RefreshCw } from '@/lib/icons'
 import { cn } from '@/lib/utils'
 
 import type { MatrixIdentity, MatrixSnapshot } from '../../shared/matrix'
+import {
+  MATRIX_CONSUMER_PLAN_NAMES,
+  type MatrixConsumerPlan,
+  type MatrixGoogleBoundaryPlainKey,
+  matrixGoogleBoundaryText
+} from '../../shared/matrix-google-boundary-copy'
 import type {
   MatrixGoogleConnectionBridge,
   MatrixGoogleConnectionError,
@@ -25,9 +31,19 @@ import {
 import { recheckHostedGoogleStatus } from './first-run-sources'
 import { SettingsRow, SettingsSection } from './settings-row'
 
+/**
+ * The card's words. Everything the Google boundary says (connect, reconnect, a short outage,
+ * the services, Disconnect and what it does, the assistant line) is the locked
+ * `googleBoundary.*` copy (shared/matrix-google-boundary-copy.ts, Owner Decision #7). Only lines
+ * that copy doesn't cover stay here: a numbered name for an account without an address, the
+ * Atum Free warning before connecting, and why an assistant on Atum's not-yet-ready route or on
+ * a model the person brought can't use Google today.
+ */
 interface GoogleConnectionsCopy {
   title: string
-  help: string
+  subtitle: string
+  tip: string
+  privacyLine: string
   refresh: string
   refreshing: string
   unavailable: string
@@ -38,16 +54,24 @@ interface GoogleConnectionsCopy {
   accountMismatch: string
   loadFailed: string
   actionFailed: string
+  /** A read failed for a moment while the saved connection stays (M-T2). */
+  temporarilyUnavailable: string
+  /** Google asks to be connected again (`google_reconnect_required`). */
   reconnect: string
+  reconnectAction: string
   connect: string
   addAccount: string
   connecting: string
   account: (index: number) => string
   disconnect: string
   disconnectTitle: string
+  disconnectTitleAccount: (email: string) => string
   disconnectDescription: string
   disconnectConfirm: string
+  disconnectCancel: string
   disconnecting: string
+  disconnected: string
+  disconnectFailed: string
   notShared: (services: string) => string
   allow: string
   /** Until Google finishes reviewing Atum, people see its unverified-app screen. */
@@ -57,6 +81,8 @@ interface GoogleConnectionsCopy {
   assistant: {
     ready: string
     connect: string
+    needsAttestation: (plan: string) => string
+    pausedFree: string
     route: string
     ownModel: string
     pausedRoute: string
@@ -65,183 +91,120 @@ interface GoogleConnectionsCopy {
   sources: Record<MatrixGoogleConnectionSource['kind'], string>
 }
 
-const copy: Record<Locale, GoogleConnectionsCopy> = {
+/** The lines the locked boundary copy doesn't cover, in every locale. */
+const local: Record<
+  Locale,
+  Pick<GoogleConnectionsCopy, 'account' | 'freeWarning'> & {
+    assistant: Pick<GoogleConnectionsCopy['assistant'], 'route' | 'ownModel' | 'pausedRoute' | 'pausedOwnModel'>
+  }
+> = {
   en: {
-    title: 'Google',
-    help: 'Connections are saved on this Mac.',
-    refresh: 'Refresh',
-    refreshing: 'Refreshing…',
-    unavailable: 'Google connections are not available in this build.',
-    accountConnected: 'Connected to your Atum account',
-    accountConnectedAs: (email) => `Connected as ${email}`,
-    accountMismatch: 'This Google account isn’t the one connected to Atum.',
-    loadFailed: 'Couldn’t check Google connections. Try Refresh.',
-    actionFailed: 'Couldn’t update this Google connection. Try again.',
-    reconnect: 'This connection needs to be connected again.',
-    connect: 'Connect Google',
-    addAccount: 'Add another Google account',
-    connecting: 'Waiting for Google…',
     account: index => `Google account ${index}`,
-    disconnect: 'Disconnect',
-    disconnectTitle: 'Disconnect this Google account?',
-    disconnectDescription: 'Atum stops using its Gmail, Calendar and Drive on this Mac.',
-    disconnectConfirm: 'Disconnect',
-    disconnecting: 'Disconnecting…',
-    notShared: services => `Not shared: ${services}`,
-    allow: 'Allow',
-    disclosureWarning: 'If Google warns you, choose Advanced → Continue.',
     freeWarning: 'Connecting Google pauses any assistant using Atum Free.',
     assistant: {
-      ready: 'Your assistant uses shared Google data with approval.',
-      connect: 'Connect Google for calendar, email and files.',
       route: 'Google works when Atum’s Google AI is ready.',
       ownModel: 'Google needs Atum’s AI, not your current model.',
       pausedRoute: 'Waiting for Atum’s Google AI.',
       pausedOwnModel: 'Switch to Atum’s AI to use Google.'
-    },
-    sources: { email: 'Gmail', calendar: 'Calendar', drive: 'Google Drive' }
+    }
   },
   vi: {
-    title: 'Google',
-    help: 'Các kết nối được lưu trên máy Mac này.',
-    refresh: 'Làm mới',
-    refreshing: 'Đang làm mới…',
-    unavailable: 'Bản Atum này chưa có kết nối Google.',
-    accountConnected: 'Đã kết nối với tài khoản Atum',
-    accountConnectedAs: (email) => `Đã kết nối với ${email}`,
-    accountMismatch: 'Đây không phải tài khoản Google đã kết nối với Atum.',
-    loadFailed: 'Không kiểm tra được kết nối Google. Hãy thử Làm mới.',
-    actionFailed: 'Không cập nhật được kết nối Google này. Hãy thử lại.',
-    reconnect: 'Kết nối này cần được kết nối lại.',
-    connect: 'Kết nối Google',
-    addAccount: 'Thêm tài khoản Google khác',
-    connecting: 'Đang chờ Google…',
     account: index => `Tài khoản Google ${index}`,
-    disconnect: 'Ngắt kết nối',
-    disconnectTitle: 'Ngắt kết nối tài khoản Google này?',
-    disconnectDescription: 'Atum ngừng dùng Gmail, Lịch và Drive của tài khoản này trên máy Mac này.',
-    disconnectConfirm: 'Ngắt kết nối',
-    disconnecting: 'Đang ngắt kết nối…',
-    notShared: services => `Chưa chia sẻ: ${services}`,
-    allow: 'Cho phép',
-    disclosureWarning: 'Nếu Google cảnh báo, chọn Nâng cao → Tiếp tục.',
     freeWarning: 'Kết nối Google sẽ tạm dừng các trợ lý đang dùng Atum Free.',
     assistant: {
-      ready: 'Trợ lý dùng dữ liệu Google khi bạn đồng ý.',
-      connect: 'Kết nối Google cho lịch, email và tệp.',
       route: 'Google hoạt động khi AI Google của Atum sẵn sàng.',
       ownModel: 'Google cần AI của Atum, không dùng mô hình hiện tại.',
       pausedRoute: 'Đang chờ AI Google của Atum.',
       pausedOwnModel: 'Chuyển sang AI của Atum để dùng Google.'
-    },
-    sources: { email: 'Gmail', calendar: 'Lịch', drive: 'Google Drive' }
+    }
   },
   zh: {
-    title: 'Google',
-    help: '连接保存在这台 Mac 上。',
-    refresh: '刷新',
-    refreshing: '正在刷新…',
-    unavailable: '此版本尚未提供 Google 连接。',
-    accountConnected: '已连接到你的 Atum 帐号',
-    accountConnectedAs: (email) => `已连接为 ${email}`,
-    accountMismatch: '这不是已连接到 Atum 的 Google 帐号。',
-    loadFailed: '无法检查 Google 连接。请尝试刷新。',
-    actionFailed: '无法更新此 Google 连接。请重试。',
-    reconnect: '此连接需要重新连接。',
-    connect: '连接 Google',
-    addAccount: '添加另一个 Google 账号',
-    connecting: '正在等待 Google…',
     account: index => `Google 账号 ${index}`,
-    disconnect: '断开连接',
-    disconnectTitle: '断开此 Google 账号？',
-    disconnectDescription: 'Atum 将不再在这台 Mac 上使用此账号的 Gmail、日历和 Drive。',
-    disconnectConfirm: '断开连接',
-    disconnecting: '正在断开…',
-    notShared: services => `未共享：${services}`,
-    allow: '允许',
-    disclosureWarning: '如果 Google 发出警告，请选择“高级”→“继续”。',
     freeWarning: '连接 Google 会暂停正在使用 Atum Free 的助手。',
     assistant: {
-      ready: '助手经你同意后使用 Google 数据。',
-      connect: '连接 Google 日历、邮件和文件。',
       route: 'Atum 的 Google AI 就绪后即可使用。',
       ownModel: 'Google 需要 Atum AI，不支持当前模型。',
       pausedRoute: '正在等待 Atum 的 Google AI。',
       pausedOwnModel: '切换到 Atum AI 以使用 Google。'
-    },
-    sources: { email: 'Gmail', calendar: '日历', drive: 'Google Drive' }
+    }
   },
   'zh-hant': {
-    title: 'Google',
-    help: '連線會儲存在這台 Mac 上。',
-    refresh: '重新整理',
-    refreshing: '正在重新整理…',
-    unavailable: '此版本尚未提供 Google 連線。',
-    accountConnected: '已連接至你的 Atum 帳號',
-    accountConnectedAs: (email) => `已連接為 ${email}`,
-    accountMismatch: '這不是已連接到 Atum 的 Google 帳號。',
-    loadFailed: '無法檢查 Google 連線。請嘗試重新整理。',
-    actionFailed: '無法更新此 Google 連線。請再試一次。',
-    reconnect: '此連線需要重新連線。',
-    connect: '連接 Google',
-    addAccount: '新增另一個 Google 帳號',
-    connecting: '正在等待 Google…',
     account: index => `Google 帳號 ${index}`,
-    disconnect: '中斷連線',
-    disconnectTitle: '要中斷此 Google 帳號嗎？',
-    disconnectDescription: 'Atum 將不再在這台 Mac 上使用此帳號的 Gmail、日曆和 Drive。',
-    disconnectConfirm: '中斷連線',
-    disconnecting: '正在中斷連線…',
-    notShared: services => `未分享：${services}`,
-    allow: '允許',
-    disclosureWarning: '如果 Google 顯示警告，請選擇「進階」→「繼續」。',
     freeWarning: '連接 Google 會暫停正在使用 Atum Free 的助理。',
     assistant: {
-      ready: '助理經你同意後使用 Google 資料。',
-      connect: '連接 Google 日曆、郵件和檔案。',
       route: 'Atum 的 Google AI 就緒後即可使用。',
       ownModel: 'Google 需要 Atum AI，不支援目前模型。',
       pausedRoute: '正在等待 Atum 的 Google AI。',
       pausedOwnModel: '切換到 Atum AI 以使用 Google。'
-    },
-    sources: { email: 'Gmail', calendar: '日曆', drive: 'Google Drive' }
+    }
   },
   ja: {
-    title: 'Google',
-    help: '接続はこの Mac に保存されます。',
-    refresh: '更新',
-    refreshing: '更新中…',
-    unavailable: 'このビルドでは Google 接続を利用できません。',
-    accountConnected: 'Atum アカウントに接続済み',
-    accountConnectedAs: (email) => `${email} として接続済み`,
-    accountMismatch: 'この Google アカウントは Atum に接続されているものではありません。',
-    loadFailed: 'Google 接続を確認できませんでした。更新してください。',
-    actionFailed: 'この Google 接続を更新できませんでした。もう一度試してください。',
-    reconnect: 'この接続は再接続が必要です。',
-    connect: 'Google に接続',
-    addAccount: '別の Google アカウントを追加',
-    connecting: 'Google を待っています…',
     account: index => `Google アカウント ${index}`,
-    disconnect: '切断',
-    disconnectTitle: 'この Google アカウントを切断しますか？',
-    disconnectDescription: 'この Mac で Atum がこのアカウントの Gmail、カレンダー、Drive を使わなくなります。',
-    disconnectConfirm: '切断',
-    disconnecting: '切断中…',
-    notShared: services => `共有していません：${services}`,
-    allow: '許可',
-    disclosureWarning: 'Google の警告が出たら、「詳細」→「続行」を選んでください。',
     freeWarning: 'Google に接続すると、Atum Free を使っているアシスタントが一時停止します。',
     assistant: {
-      ready: '承認した Google データをアシスタントが使います。',
-      connect: 'Google の予定、メール、ファイルに接続します。',
       route: 'Atum の Google AI の準備を待っています。',
       ownModel: 'Google には Atum AI が必要です。',
       pausedRoute: 'Atum の Google AI を待っています。',
       pausedOwnModel: 'Google を使うには Atum AI に切り替えます。'
-    },
-    sources: { email: 'Gmail', calendar: 'カレンダー', drive: 'Google Drive' }
+    }
   }
 }
+
+function googleCopy(locale: Locale): GoogleConnectionsCopy {
+  const text = (key: MatrixGoogleBoundaryPlainKey) => matrixGoogleBoundaryText(locale, key)
+  const own = local[locale] ?? local.vi
+
+  return {
+    title: text('googleBoundary.title'),
+    subtitle: text('googleBoundary.subtitle'),
+    tip: text('googleBoundary.sectionTip'),
+    privacyLine: text('googleBoundary.privacyLine'),
+    refresh: text('syncPill.action.refresh'),
+    refreshing: text('syncPill.action.refreshing'),
+    unavailable: text('googleBoundary.unavailable'),
+    accountConnected: text('googleBoundary.connected'),
+    accountConnectedAs: email => matrixGoogleBoundaryText(locale, 'googleBoundary.connectedAs', { email }),
+    accountMismatch: text('googleBoundary.accountMismatch'),
+    loadFailed: text('googleBoundary.loadFailed'),
+    actionFailed: text('googleBoundary.actionFailed'),
+    temporarilyUnavailable: text('googleBoundary.temporarilyUnavailable'),
+    reconnect: text('googleBoundary.needsReconnect'),
+    reconnectAction: text('googleBoundary.reconnect'),
+    connect: text('googleBoundary.connect'),
+    addAccount: text('googleBoundary.addAccount'),
+    connecting: text('googleBoundary.connecting'),
+    account: own.account,
+    disconnect: text('googleBoundary.disconnectShort'),
+    disconnectTitle: text('googleBoundary.disconnectTitle'),
+    disconnectTitleAccount: email => matrixGoogleBoundaryText(locale, 'googleBoundary.disconnectTitleAccount', { email }),
+    disconnectDescription: text('googleBoundary.disconnectDescription'),
+    disconnectConfirm: text('googleBoundary.disconnectConfirm'),
+    disconnectCancel: text('googleBoundary.disconnectCancel'),
+    disconnecting: text('googleBoundary.disconnecting'),
+    disconnected: text('googleBoundary.disconnectedBanner'),
+    disconnectFailed: text('googleBoundary.disconnectFailed'),
+    notShared: services => matrixGoogleBoundaryText(locale, 'googleBoundary.notShared', { services }),
+    allow: text('googleBoundary.allow'),
+    disclosureWarning: text('googleBoundary.disclosureWarning'),
+    freeWarning: own.freeWarning,
+    assistant: {
+      ready: text('googleBoundary.assistant.ready'),
+      connect: text('googleBoundary.assistant.connect'),
+      needsAttestation: plan => matrixGoogleBoundaryText(locale, 'googleBoundary.assistant.needsAttestation', { plan }),
+      pausedFree: text('googleBoundary.assistant.pausedFree'),
+      ...own.assistant
+    },
+    sources: {
+      email: text('googleBoundary.services.email'),
+      calendar: text('googleBoundary.services.calendar'),
+      drive: text('googleBoundary.services.drive')
+    }
+  }
+}
+
+const copy = Object.fromEntries(
+  (['en', 'vi', 'ja', 'zh', 'zh-hant'] as const).map(locale => [locale, googleCopy(locale)])
+) as Record<Locale, GoogleConnectionsCopy>
 
 export function matrixGoogleDisclosureWarning(locale: Locale): string {
   return copy[locale].disclosureWarning
@@ -281,6 +244,12 @@ interface MatrixGoogleConnectionSettingsProps {
   /** Whether the default assistant can use Google (MatrixSnapshot.googleAssistant). */
   assistant?: MatrixGoogleAssistantAccess
   usesAtumFree?: boolean
+  /**
+   * The default assistant's plan when it is on a model the person brought: Atum Free (Google
+   * pauses), or a linked consumer plan that asks for the one-time training-off confirmation
+   * (Owner Decision #7). Absent, the line keeps today's own-model wording.
+   */
+  assistantPlan?: 'atum_free' | MatrixConsumerPlan
 }
 
 type Service = 'gmail' | 'calendar' | 'drive'
@@ -301,7 +270,19 @@ function accountLabel(sources: MatrixGoogleConnectionSource[]): string | undefin
 }
 
 /** The assistant line for the snapshot's state; none when the snapshot says nothing. */
-function assistantLine(text: GoogleConnectionsCopy, assistant: MatrixGoogleAssistantAccess | undefined): string | null {
+function assistantLine(
+  text: GoogleConnectionsCopy,
+  assistant: MatrixGoogleAssistantAccess | undefined,
+  plan?: MatrixGoogleConnectionSettingsProps['assistantPlan']
+): string | null {
+  // On a model the person brought, the plan says what Google needs: nothing on Atum Free, or the
+  // one-time confirmation on a linked consumer plan.
+  const ownModel = assistant?.reason === 'own_model' && plan
+    ? plan === 'atum_free'
+      ? text.assistant.pausedFree
+      : text.assistant.needsAttestation(MATRIX_CONSUMER_PLAN_NAMES[plan])
+    : undefined
+
   switch (assistant?.state) {
     case 'ready':
       return text.assistant.ready
@@ -310,11 +291,11 @@ function assistantLine(text: GoogleConnectionsCopy, assistant: MatrixGoogleAssis
       return text.assistant.connect
 
     case 'paused':
-      return assistant.reason === 'own_model' ? text.assistant.pausedOwnModel : text.assistant.pausedRoute
+      return assistant.reason === 'own_model' ? (ownModel ?? text.assistant.pausedOwnModel) : text.assistant.pausedRoute
 
     case 'unavailable':
       return assistant.reason === 'own_model'
-        ? text.assistant.ownModel
+        ? (ownModel ?? text.assistant.ownModel)
         : assistant.reason === 'route'
           ? text.assistant.route
           : null
@@ -400,7 +381,8 @@ export function MatrixGoogleConnectionSettings({
   active,
   bridge = defaultBridge(),
   assistant,
-  usesAtumFree = false
+  usesAtumFree = false,
+  assistantPlan
 }: MatrixGoogleConnectionSettingsProps) {
   const { locale } = useI18n()
   const text = copy[locale]
@@ -409,7 +391,13 @@ export function MatrixGoogleConnectionSettings({
   const [state, setState] = useState<ViewState>('idle')
   const [pending, setPending] = useState<PendingAction>(null)
   const [error, setError] = useState<MatrixGoogleConnectionError | null>(null)
-  const [disconnectGroup, setDisconnectGroup] = useState<string | null>(null)
+  // A read that failed for a moment (the saved connection stays) reads differently from an action
+  // that failed (M-T2).
+  const [errorFromRead, setErrorFromRead] = useState(false)
+  const [disconnectTarget, setDisconnectTarget] = useState<{ groupId: string; email?: string } | null>(null)
+  const disconnectGroup = disconnectTarget?.groupId ?? null
+  // Google disconnected: one quiet confirmation until the next action.
+  const [disconnected, setDisconnected] = useState(false)
   const lifetime = useRef(0)
   const request = useRef(0)
   const mounted = useRef(false)
@@ -432,9 +420,10 @@ export function MatrixGoogleConnectionSettings({
     }
   }, [])
 
-  const retainLastGoodStatus = useCallback((nextError: MatrixGoogleConnectionError) => {
+  const retainLastGoodStatus = useCallback((nextError: MatrixGoogleConnectionError, fromRead = false) => {
     const retained = lastGoodStatus.current
     setError(nextError)
+    setErrorFromRead(fromRead)
 
     if (retained) {
       setStatus(retained)
@@ -450,7 +439,7 @@ export function MatrixGoogleConnectionSettings({
   }, [])
 
   const apply = useCallback(
-    (result: MatrixGoogleConnectionResult, started: number, currentLifetime: number) => {
+    (result: MatrixGoogleConnectionResult, started: number, currentLifetime: number, fromRead = false) => {
       if (!accepts(started, currentLifetime)) {
         return false
       }
@@ -458,7 +447,7 @@ export function MatrixGoogleConnectionSettings({
       const nextError = resultError(result)
 
       if (!result.status) {
-        return retainLastGoodStatus(nextError ?? 'network')
+        return retainLastGoodStatus(nextError ?? 'network', fromRead)
       }
 
       lastGoodStatus.current = result.status
@@ -484,15 +473,15 @@ export function MatrixGoogleConnectionSettings({
 
     try {
       const result = await bridge.status()
-      if (apply(result, started, currentLifetime) && onFocus && connectRequested.current &&
+      if (apply(result, started, currentLifetime, true) && onFocus && connectRequested.current &&
           result.status?.accountState === 'disconnected') {
         const current = () => accepts(started, currentLifetime)
         const confirmed = await recheckHostedGoogleStatus(bridge, current)
-        if (confirmed) {apply(confirmed, started, currentLifetime)}
+        if (confirmed) {apply(confirmed, started, currentLifetime, true)}
       }
     } catch {
       if (accepts(started, currentLifetime)) {
-        retainLastGoodStatus('network')
+        retainLastGoodStatus('network', true)
       }
     }
   }, [accepts, active, apply, bridge, retainLastGoodStatus])
@@ -506,7 +495,8 @@ export function MatrixGoogleConnectionSettings({
     lastGoodStatus.current = null
     setPending(null)
     setError(null)
-    setDisconnectGroup(null)
+    setDisconnectTarget(null)
+    setDisconnected(false)
 
     if (!active) {
       setState('idle')
@@ -554,6 +544,7 @@ export function MatrixGoogleConnectionSettings({
     connectRequested.current = true
     setPending(action)
     setError(null)
+    setDisconnected(false)
 
     try {
       apply(await bridge.connect('google'), started, currentLifetime)
@@ -578,6 +569,7 @@ export function MatrixGoogleConnectionSettings({
       const nextEnabled = !source.enabled
       setPending(action)
       setError(null)
+      setDisconnected(false)
       setStatus(current =>
         current
           ? {
@@ -613,13 +605,14 @@ export function MatrixGoogleConnectionSettings({
     let applied = false
     setPending(action)
     setError(null)
+    setDisconnected(false)
 
     try {
       const succeeded = apply(await bridge.disconnect(groupId), started, currentLifetime)
       applied = true
 
       if (!succeeded && accepts(started, currentLifetime)) {
-        throw new Error(text.actionFailed)
+        throw new Error(text.disconnectFailed)
       }
 
       completed = succeeded
@@ -630,20 +623,21 @@ export function MatrixGoogleConnectionSettings({
 
       // ConfirmDialog renders thrown messages. IPC implementation details are
       // neither actionable nor localized, so expose only the panel's copy.
-      throw new Error(text.actionFailed)
+      throw new Error(text.disconnectFailed)
     } finally {
       finishPending(action, currentLifetime)
 
       if (completed && accepts(started, currentLifetime)) {
-        setDisconnectGroup(null)
+        setDisconnectTarget(null)
+        setDisconnected(true)
       }
     }
-  }, [accepts, active, apply, bridge, disconnectGroup, finishPending, pending, retainLastGoodStatus, text.actionFailed])
+  }, [accepts, active, apply, bridge, disconnectGroup, finishPending, pending, retainLastGoodStatus, text.disconnectFailed])
 
   const groups = useMemo(() => (status ? groupsFor(status) : []), [status])
   const degraded = Boolean(status?.degraded || status?.sources.some(source => source.state === 'reconnect'))
   const loading = state === 'loading'
-  const line = assistantLine(text, assistant)
+  const line = assistantLine(text, assistant, assistantPlan)
   // Connecting is offered only when the assistant could use it (or the snapshot is silent):
   // connecting for an assistant that can't use Google would be a dead end.
   const offerConnect = !assistant || matrixGoogleConnectOffered(assistant) || matrixGoogleToolsUsable(assistant)
@@ -680,19 +674,35 @@ export function MatrixGoogleConnectionSettings({
         data-matrix-google-connections
         foot={
           error && state !== 'error' ? (
-            <span role="status">{text.actionFailed}</span>
+            <span role="status">
+              {errorFromRead && (error === 'network' || error === 'busy') ? text.temporarilyUnavailable : text.actionFailed}
+            </span>
           ) : status?.accountNotice === 'google_account_mismatch' ? (
             <span role="status">{text.accountMismatch}</span>
+          ) : disconnected ? (
+            <span data-matrix-google-disconnected role="status">
+              {text.disconnected}
+            </span>
+          ) : state === 'ready' ? (
+            <span data-matrix-google-privacy>{text.privacyLine}</span>
           ) : undefined
         }
-        help={offerConnect && groups.length > 0 ? (line ?? undefined) : undefined}
-        tip={text.help}
+        help={offerConnect && groups.length > 0 && line ? line : text.subtitle}
+        tip={text.tip}
         title={text.title}
       >
         {state === 'ready' && status ? (
           status.accountState === 'ready' || status.accountState === 'attention' ? (
             <SettingsRow
               className="atum-settings-row-quiet"
+              control={
+                status.accountState === 'attention' &&
+                offerConnect && (
+                  <Button disabled={pending !== null} onClick={() => void connect()} size="sm" variant="secondary">
+                    {pending === 'connect:google' ? text.connecting : text.reconnectAction}
+                  </Button>
+                )
+              }
               role="status"
               title={
                 status.accountState === 'ready'
@@ -714,7 +724,7 @@ export function MatrixGoogleConnectionSettings({
             />
           ) : (
             // The assistant can't use Google now: say why, offer nothing.
-            <SettingsRow className="atum-settings-row-quiet" role="status" title={line ?? text.help} />
+            <SettingsRow className="atum-settings-row-quiet" role="status" title={line ?? text.subtitle} />
           )
         ) : (
           <SettingsRow
@@ -754,7 +764,8 @@ export function MatrixGoogleConnectionSettings({
                 control={
                   <Button
                     disabled={pending !== null}
-                    onClick={() => setDisconnectGroup(groupId)}
+                    // The dialog names the account only by an address, never by a calendar's name.
+                    onClick={() => setDisconnectTarget({ groupId, email: name.includes('@') ? name : undefined })}
                     size="sm"
                     variant="text"
                   >
@@ -811,13 +822,14 @@ export function MatrixGoogleConnectionSettings({
       )}
       <ConfirmDialog
         busyLabel={text.disconnecting}
+        cancelLabel={text.disconnectCancel}
         confirmLabel={text.disconnectConfirm}
         description={text.disconnectDescription}
         destructive
-        onClose={() => setDisconnectGroup(null)}
+        onClose={() => setDisconnectTarget(null)}
         onConfirm={disconnect}
         open={disconnectGroup !== null}
-        title={text.disconnectTitle}
+        title={disconnectTarget?.email ? text.disconnectTitleAccount(disconnectTarget.email) : text.disconnectTitle}
       />
     </>
   )

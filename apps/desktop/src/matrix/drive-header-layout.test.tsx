@@ -205,9 +205,14 @@ describe('Drive title bar never wraps or collides (REQ-DRIVE-HEADER-OVERFLOW-01)
       expect(classes(status)).toContain('whitespace-nowrap')
       expect(classes(status.querySelector('span[title]'))).toContain('truncate')
       expect(classes(status.firstElementChild)).toContain('shrink-0')
+      // Owner Decision #7: the calm sync pill sits in the same status slot, beside the skipped-files note.
+      expect(statusSlot.querySelector('[data-matrix-drive-sync-pill]')).not.toBeNull()
 
       for (const button of within(statusSlot).queryAllByRole('button')) {
-        if (!button.hasAttribute('data-matrix-drive-skipped')) {
+        if (button.hasAttribute('data-matrix-drive-sync-pill')) {
+          // The sync pill truncates like the skipped-files note: it asks for no width at min-content.
+          expect(classes(button)).toEqual(expect.arrayContaining(['min-w-0', 'grid-cols-[minmax(0,max-content)]']))
+        } else if (!button.hasAttribute('data-matrix-drive-skipped')) {
           expect(classes(button)).toContain('shrink-0')
         }
       }

@@ -47,6 +47,7 @@ import { useMatrixCopy } from './copy'
 import { $matrixFeedbackOpen, MatrixDesktopSettings, MatrixReportingSettings, MatrixUpdateSettings } from './desktop-settings'
 import { MatrixDisplaySettings, MatrixNotificationSettings, useMatrixDisplaySetting } from './display-settings'
 import { AssistantRepair, DomainIdentity } from './domain'
+import { MatrixDriveSyncSettings } from './drive-sync-pill'
 import { FounderContactUs } from './founder/contact-us'
 import { accountUsesAtumFree, MatrixGoogleConnectionSettings } from './google-connection-settings'
 import { HermesSetup } from './hermes-setup'
@@ -430,6 +431,10 @@ function ConnectionsPane({ onClose, snapshot }: { onClose(): void; snapshot: Mat
             <SettingsRow className="atum-settings-row-quiet" role="status" title={copy.notAvailableYet} />
           </SettingsSection>
         )}
+      </SettingsControl>
+      <SettingsControl id="drive-sync">
+        {/* Owner Decision #7: the calm Atum Drive & memory summary, from the Drive view the app already has. */}
+        {snapshot.identity && <MatrixDriveSyncSettings key={`drive-sync:${scopeKey}`} />}
       </SettingsControl>
       <SettingsControl id="video-consent">
         <VideoConsentSettings bridge={subscriptionsBridge} scopeKey={scopeKey} />
