@@ -104,6 +104,7 @@ export function AtumAppView({
   app,
   bridge: injectedBridge,
   hidden = false,
+  fresh = false,
   onConnect,
   linkRecovery,
   routeId,
@@ -117,6 +118,8 @@ export function AtumAppView({
   /** Matrix supplies its own narrow capability; Atum retains the preload fallback. */
   bridge?: AppViewBridge
   hidden?: boolean
+  /** Ask main for a distinct opening on first mount (panel Reload / same-route reopen). */
+  fresh?: boolean
   /** Opens the connect card for `not_linked` / `unlinked`; the view itself never navigates to a login. */
   onConnect?: () => void
   linkRecovery?: { label: string; message: string }
@@ -236,8 +239,9 @@ export function AtumAppView({
         ...(startParam ? { start_param: startParam } : {}),
         background: ground,
         locale: presentation.current.locale,
-        // Every reopen (Try again, Retry, back online) is a distinct opening in main, never a join.
-        ...(attempt > 0 ? { fresh: true } : {})
+        // Every reopen (Try again, Retry, back online, or panel Reload / same-route remount)
+        // is a distinct opening in main, never a join against a pending view.
+        ...(attempt > 0 || fresh ? { fresh: true } : {})
       })
       .then(result => {
         if (!active) {
@@ -292,7 +296,7 @@ export function AtumAppView({
         void bridge.close(opened)
       }
     }
-  }, [app, attempt, bridge, panelPresentation, routeId, startParam])
+  }, [app, attempt, bridge, fresh, panelPresentation, routeId, startParam])
 
   const report = useCallback(() => {
     const node = hostRef.current

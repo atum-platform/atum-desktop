@@ -300,3 +300,33 @@ it('switches pages by ⌘/Ctrl+digit only for a page that exists and never from 
   fireEvent.keyDown(panel, { key: '2', ctrlKey: true })
   await waitFor(() => expect(open).toHaveBeenLastCalledWith(expect.objectContaining({ route_id: 'shop' })))
 })
+
+it('passes fresh: true on More -> Reload while the initial open is still pending so the old mount cannot close the replacement (Sol R2 P1)', async () => {
+  let resolveFirst!: (value: { viewId: string }) => void
+  let resolveSecond!: (value: { viewId: string }) => void
+  open
+    .mockImplementationOnce(() => new Promise(resolve => { resolveFirst = resolve }))
+    .mockImplementationOnce(() => new Promise(resolve => { resolveSecond = resolve }))
+
+  render(frame())
+  fireEvent.click(await screen.findByRole('button', { name: 'Garden' }))
+  await waitFor(() => expect(open).toHaveBeenCalledTimes(1))
+  expect(open).toHaveBeenNthCalledWith(1, expect.not.objectContaining({ fresh: true }))
+
+  // Trigger More -> Reload while the first open() is still pending.
+  fireEvent.keyDown(screen.getByRole('button', { name: 'More' }), { key: 'Enter' })
+  fireEvent.click(await screen.findByRole('menuitem', { name: /Reload/ }))
+  await waitFor(() => expect(open).toHaveBeenCalledTimes(2))
+  expect(open).toHaveBeenNthCalledWith(2, expect.objectContaining({ route_id: 'garden', fresh: true }))
+
+  // Main supersedes the first opening (distinct IDs or superseded error) and resolves the replacement.
+  await act(async () => {
+    resolveFirst({ viewId: 'v-old' })
+    resolveSecond({ viewId: 'v-new' })
+    await Promise.resolve()
+  })
+
+  // The old unmount closes only its own superseded view ID and never touches the replacement view.
+  expect(close).toHaveBeenCalledWith('v-old')
+  expect(close).not.toHaveBeenCalledWith('v-new')
+})

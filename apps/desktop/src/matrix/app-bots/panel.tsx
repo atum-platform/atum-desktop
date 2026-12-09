@@ -93,12 +93,15 @@ export function AppBotPanel({
   const [menu, setMenu] = useState<MatrixAppMenu | null>(null)
   const [failed, setFailed] = useState(false)
   const [attempt, setAttempt] = useState(0)
-  const [selected, setSelected] = useState<string | null>(null)
+  const [page, setPage] = useState<{ routeId: string | null; revision: number; fresh: boolean }>({
+    routeId: null,
+    revision: 0,
+    fresh: false
+  })
+  const selected = page.routeId
   // A bot message's route button may carry a start parameter for the page it opens; it belongs to
   // that one opening only, never to a page the person picks afterwards.
   const [startParam, setStartParam] = useState<string>()
-  // Choosing a page again reopens it, even when it is the page already open.
-  const [pageRevision, setPageRevision] = useState(0)
   const [navigation, setNavigation] = useState<AppViewState | null>(null)
   const [loading, setLoading] = useState(false)
   const [openedInBrowser, setOpenedInBrowser] = useState(false)
@@ -125,7 +128,7 @@ export function AppBotPanel({
 
     if (!menuAllowed) {
       setMenu(null)
-      setSelected(null)
+      setPage(prev => ({ routeId: null, revision: prev.revision, fresh: false }))
       setStartParam(undefined)
 
       return
@@ -214,16 +217,15 @@ export function AppBotPanel({
   const currentRoute = launchable.find(route => route.id === selected)
 
   const choose = useCallback((id: string) => {
-    setPageRevision(value => value + 1)
+    setPage(prev => ({ routeId: id, revision: prev.revision + 1, fresh: prev.routeId === id }))
     setNavigation(null)
     setStartParam(undefined)
-    setSelected(id)
   }, [])
 
   const goHome = () => {
     setNavigation(null)
     setStartParam(undefined)
-    setSelected(null)
+    setPage(prev => ({ routeId: null, revision: prev.revision, fresh: false }))
   }
 
   // Back walks the page's own history first; at a page's root it returns to the app's pages.
@@ -242,13 +244,14 @@ export function AppBotPanel({
   }
 
   // A loaded page reloads (main never reloads a one-time launch URL: it launches afresh);
-  // a page that failed or never opened is reopened as a fresh launch.
+  // a page that failed or never opened is reopened as a fresh launch so main supersedes
+  // any in-flight opening instead of returning the same view ID to both mounts.
   const reload = () => {
     if (navigation && navigation.status === 'ready') {
       void bridge?.view.reload(navigation.viewId)
     } else {
       setNavigation(null)
-      setPageRevision(value => value + 1)
+      setPage(prev => ({ ...prev, revision: prev.revision + 1, fresh: true }))
     }
   }
 
@@ -325,9 +328,13 @@ export function AppBotPanel({
 
     setNavigation(null)
     setStartParam(request.startParam)
-    // Each request is a fresh opening, even of the page already on screen.
-    setPageRevision(value => value + 1)
-    setSelected(request.routeId)
+    // Each request is a fresh opening; if the same route is already opening/open, pass `fresh`
+    // so main supersedes it instead of joining and letting the old unmount close the replacement.
+    setPage(prev => ({
+      routeId: request.routeId,
+      revision: prev.revision + 1,
+      fresh: prev.routeId === request.routeId
+    }))
     onRequestConsumed?.(request.serial)
   }, [app.app_id, launchable, menu, menuAllowed, onRequestConsumed, ready, request])
 
@@ -516,8 +523,9 @@ export function AppBotPanel({
               app={app.app}
               background={look.pageBase}
               bridge={bridge.view}
+              fresh={page.fresh}
               hidden={hidden || !ready}
-              key={`${app.app_version_id}:${currentRoute.id}:${pageRevision}`}
+              key={`${app.app_version_id}:${currentRoute.id}:${page.revision}`}
               linkRecovery={
                 app.link.mode === 'none' ? { label: words.linkLabel, message: words.linkMessage(name) } : undefined
               }
