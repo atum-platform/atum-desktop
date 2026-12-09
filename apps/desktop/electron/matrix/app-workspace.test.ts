@@ -869,6 +869,47 @@ describe('Matrix app workspace composition', () => {
       expect(f.views.revokeApp).toHaveBeenCalledWith({ ...oldScope, app: 'demoza' })
     })
 
+    it('revokes app view and evicts workspace cache on any link state, mode, or surface authority change even without guest_enabled (A4-S2D)', async () => {
+      const alpha = descriptor(
+        'alpha',
+        '00000000-0000-4000-8000-aaaaaaaa1111',
+        '00000000-0000-4000-8000-bbbbbbbb2222',
+        'external_account'
+      )
+
+      let current = alpha
+      let manifestReads = 0
+
+      const f = fixture(resource => {
+        if (!resource.app) {
+          return catalog([current])
+        }
+
+        manifestReads += 1
+
+        return workspace(current)
+      })
+
+      await f.apps.refresh()
+      await f.apps.surfaces.manifest('alpha')
+      expect(manifestReads).toBe(1)
+      f.views.revokeApp.mockClear()
+
+      // Link state changes never_linked -> linked on a non-guest app: must revoke old view & evict cache.
+      current = { ...alpha, link: { ...alpha.link, state: 'linked' } }
+      await f.apps.refresh()
+      expect(f.views.revokeApp).toHaveBeenCalledWith({ ...oldScope, app: 'alpha' })
+
+      await f.apps.surfaces.manifest('alpha')
+      expect(manifestReads).toBe(2)
+      f.views.revokeApp.mockClear()
+
+      // Surface withdrawal (has_surface: true -> false) revokes app view.
+      current = { ...current, has_surface: false }
+      await f.apps.refresh()
+      expect(f.views.revokeApp).toHaveBeenCalledWith({ ...oldScope, app: 'alpha' })
+    })
+
     it('keeps the room-context gate for the same app without a bot', async () => {
       const linked = { ...moon, matrix_room_context: null, link: { ...moon.link, state: 'linked' } }
       const f = fixture(() => catalog([linked]))

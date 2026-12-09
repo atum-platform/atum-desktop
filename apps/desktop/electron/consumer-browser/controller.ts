@@ -20,6 +20,7 @@ import {
 import { browserUpdateUrl } from '../../shared/browser/update-restore'
 import { type AppViewEgress, createConsumerBrowserEgress } from '../app-view/egress'
 import { ATUM_FILE_VIEW_PARTITION } from '../atum-file-view-constants'
+import { safeDownloadName } from '../download-name'
 
 import { nextPopupWindow } from './lifecycle'
 
@@ -59,16 +60,9 @@ interface ConsumerBrowserControllerDeps {
 /** At most this many downloads at once per browser tab session; a page cannot queue more. */
 export const CONSUMER_BROWSER_MAX_DOWNLOADS = 3
 
-/** A file name the save panel can start from: no folders, control characters or hidden dot. */
+/** A file name the save panel can start from: no folders, control or invisible format characters, or hidden dot. */
 export function consumerBrowserDownloadName(value: string): string {
-  const name = [...path.basename(String(value ?? ''))]
-    .map(char => (char.charCodeAt(0) < 32 || char.charCodeAt(0) === 127 || '/\\:'.includes(char) ? '_' : char))
-    .join('')
-    .replace(/^\.+/u, '')
-    .slice(0, 200)
-    .trim()
-
-  return name || 'download'
+  return safeDownloadName(value)
 }
 
 function validPartition(value: unknown): value is string {

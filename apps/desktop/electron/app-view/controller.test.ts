@@ -3,7 +3,7 @@ import { EventEmitter } from 'node:events'
 import { describe, expect, it, type Mock, vi } from 'vitest'
 
 import type { AppViewState } from '../../shared/app-view/ipc'
-import type { AppManifestResponse } from '../../shared/app-view/protocol'
+import { type AppLaunchIssue, type AppManifestResponse, AppSurfaceError, type BotPanelStatus } from '../../shared/app-view/protocol'
 
 import {
   appViewAcceptLanguages,
@@ -14,6 +14,7 @@ import {
   type GuestContentsLike,
   type SessionLike
 } from './controller'
+import { appViewTelemetryLogLine, type AppViewTelemetryRecord } from './telemetry'
 
 const ORIGIN = 'https://partner.example'
 const LAUNCH_PATH = '/atum/launch/panel'
@@ -146,9 +147,11 @@ function fixture() {
         isDestroyed: () => destroyed,
         loadURL: async url => {
           guest.loaded.push(url)
+          events.emit('did-start-navigation', {}, url, false, true)
         },
         reload: () => {
           guest.reloads += 1
+          events.emit('did-start-navigation', {}, guest.url || `${ORIGIN}/home`, false, true)
         },
         close: () => {
           destroyed = true
@@ -621,5 +624,1081 @@ describe('native edit menu lifetime (Sol R1 P1 #7)', () => {
     f.menuHandles.at(-1)!.onClosed()
     f.controller.setVisibility({ viewId, visible: false, overlayActive: false })
     expect(f.menuHandles.at(-1)!.close).not.toHaveBeenCalled()
+  })
+})
+
+describe('A4-S2D one-view container reuse, authority teardown, continuation guards and telemetry', () => {
+  type HeadersListener = (
+    details: {
+      url: string
+      resourceType: string
+      statusCode: number
+      responseHeaders?: Record<string, string[] | string>
+      webContentsId?: number
+    },
+    callback: (response: { cancel?: boolean }) => void
+  ) => void
+
+  function s2dFixture(options: {
+    delayClose?: boolean
+    failClear?: boolean
+    guestRssKb?: number
+    launchProfile?: 'atum.app-launch/1' | 'atum.app-launch/2'
+    linkState?: 'never_linked' | 'linked' | 'unlinked'
+    openRouteWithoutSession?: (app: string, routeId: string) => boolean
+    panelLink?: (app: string, begin: boolean) => Promise<BotPanelStatus | null>
+    onBindingChanged?: (app: string) => Promise<void> | void
+    indexedHistory?: { enableClear?: boolean }
+  } = {}) {
+    let clock = 1_000
+    let account = { accountKey: 'a'.repeat(64), generation: 1 }
+    let manifestVersion = 'v1'
+    let manifestOrigins: Array<{ origin: string; kinds: Array<'connect'> }> = []
+    let launchCounter = 0
+    let manifestOverride: (() => Promise<AppManifestResponse>) | null = null
+    let launchOverride: ((app: string, routeId: string) => Promise<AppLaunchIssue>) | null = null
+    let sleepOverride: ((ms: number) => Promise<void>) | null = null
+
+    type IndexedGuest = Guest & {
+      stop: Mock<() => void>
+      pid: number
+      finishClose: () => void
+      holdNextStart?: boolean
+      historyEntries: string[]
+      historyIndex: number
+      historyClear: Mock<() => void>
+      pushHistory: (url: string) => void
+    }
+
+    const guests: IndexedGuest[] = []
+    const views: Array<{ setBackgroundColor: Mock<(color: string) => void>; setVisible: Mock<(v: boolean) => void> }> = []
+    const states: AppViewState[] = []
+    const attached = new Set<unknown>()
+    const launches: Array<{ app: string; routeId: string; code: number }> = []
+    const telemetry: AppViewTelemetryRecord[] = []
+    const editMenus: AppViewEditMenuCommand[][] = []
+    const menuHandles: Array<{ close: Mock<() => void>; onClosed: () => void }> = []
+    const headersListeners = new Map<string, HeadersListener>()
+    const sessions = new Map<
+      string,
+      SessionLike & {
+        clearStorageData: Mock<() => Promise<void>>
+        clearCache: Mock<() => Promise<void>>
+      }
+    >()
+
+    const buildManifest = (): AppManifestResponse =>
+      ({
+        web_origin: ORIGIN,
+        network_origins: manifestOrigins,
+        manifest: {
+          profile: 'atum.remote-app-manifest/1',
+          manifest_version: '1.0.0',
+          app: {
+            id: 'app-demo-id',
+            slug: 'demo',
+            app_version_id: manifestVersion,
+            name: { vi: 'Demo', en: 'Demo' },
+            verified: true,
+            availability: 'available'
+          },
+          link: { mode: 'external_account', state: options.linkState ?? 'linked' },
+          launch: { profile: options.launchProfile ?? 'atum.app-launch/2', path: LAUNCH_PATH },
+          routes: [
+            { id: 'home', label: { vi: 'Home', en: 'Home' }, icon: 'house', path: '/home', placements: ['menu'], session: 'required' },
+            { id: 'shop', label: { vi: 'Shop', en: 'Shop' }, icon: 'wallet', path: '/shop', placements: ['menu'], session: 'required' },
+            { id: 'public', label: { vi: 'Public', en: 'Public' }, icon: 'globe', path: '/public', placements: ['menu'], session: 'none' }
+          ]
+        }
+      }) as AppManifestResponse
+
+    const controller = createAppViewController({
+      account: () => account,
+      knownAppIds: ['demo', 'alpha'],
+      now: () => clock,
+      sleep: ms => (sleepOverride ? sleepOverride(ms) : Promise.resolve()),
+      onTelemetry: record => telemetry.push(record),
+      guestMemoryKb: pid => (pid > 0 ? (options.guestRssKb ?? 65_536) : undefined),
+      openRouteWithoutSession: options.openRouteWithoutSession,
+      onBindingChanged: options.onBindingChanged,
+      surfaces: () => ({
+        manifest: async () => {
+          clock += 10
+
+          return manifestOverride ? manifestOverride() : buildManifest()
+        },
+        launch: async (app, routeId) => {
+          clock += 25
+
+          if (launchOverride) {
+            return launchOverride(app, routeId)
+          }
+
+          launchCounter += 1
+          launches.push({ app, routeId, code: launchCounter })
+
+          return { launchUrl: `${ORIGIN}${LAUNCH_PATH}?code=${launchCounter}`, expiresAt: clock + 60_000 }
+        },
+        ...(options.panelLink ? { panelLink: options.panelLink } : {})
+      }),
+      userDataPath: '/disposable',
+      readDirectory: async () => null,
+      openExternal: async () => {},
+      ipcMain: { handle: () => {}, removeHandler: () => {} },
+      createEgress: () => ({ ready: Promise.resolve(), close: () => {} }),
+      showEditMenu: (items, onClosed) => {
+        editMenus.push(items)
+        const handle = { close: vi.fn<() => void>(), onClosed }
+        menuHandles.push(handle)
+
+        return handle
+      },
+      hostWindow: () => ({
+        isDestroyed: () => false,
+        isFocused: () => true,
+        getContentBounds: () => ({ width: 1200, height: 800 }),
+        contentView: {
+          addChildView: view => attached.add(view),
+          removeChildView: view => attached.delete(view)
+        },
+        webContents: { id: 1, send: (_channel, value) => states.push(value as AppViewState) },
+        once: () => {}
+      }),
+      createView: () => {
+        const events = new EventEmitter()
+        let destroyed = false
+        const pid = 4000 + guests.length
+
+        const finishClose = () => {
+          if (!destroyed) {
+            destroyed = true
+            events.emit('destroyed')
+          }
+        }
+
+        const historyClear = vi.fn<() => void>(() => {
+          if (guest.historyEntries.length > 0 && guest.historyIndex >= 0) {
+            guest.historyEntries = [guest.historyEntries[guest.historyIndex]!]
+            guest.historyIndex = 0
+          } else {
+            guest.historyEntries = []
+            guest.historyIndex = -1
+          }
+        })
+
+        const guest: IndexedGuest = {
+          id: guests.length + 200,
+          pid,
+          events,
+          url: '',
+          loaded: [],
+          reloads: 0,
+          focused: true,
+          stop: vi.fn<() => void>(),
+          finishClose,
+          historyEntries: [],
+          historyIndex: -1,
+          historyClear,
+          pushHistory: (url: string) => {
+            guest.historyEntries = guest.historyEntries.slice(0, guest.historyIndex + 1)
+            guest.historyEntries.push(url)
+            guest.historyIndex = guest.historyEntries.length - 1
+            guest.url = url
+          },
+          cut: vi.fn<() => void>(),
+          copy: vi.fn<() => void>(),
+          paste: vi.fn<() => void>(),
+          selectAll: vi.fn<() => void>(),
+          isFocused: () => guest.focused,
+          getOSProcessId: () => pid,
+          history: { back: false, forward: false, goBack: vi.fn<() => void>(), goForward: vi.fn<() => void>() },
+          getURL: () => guest.url,
+          navigationHistory: options.indexedHistory
+            ? {
+                canGoBack: () => guest.historyIndex > 0,
+                goBack: () => {
+                  guest.history.goBack()
+
+                  if (guest.historyIndex > 0) {
+                    guest.historyIndex -= 1
+                    guest.url = guest.historyEntries[guest.historyIndex]!
+                  }
+                },
+                canGoForward: () => guest.historyIndex >= 0 && guest.historyIndex < guest.historyEntries.length - 1,
+                goForward: () => {
+                  guest.history.goForward()
+
+                  if (guest.historyIndex < guest.historyEntries.length - 1) {
+                    guest.historyIndex += 1
+                    guest.url = guest.historyEntries[guest.historyIndex]!
+                  }
+                },
+                ...(options.indexedHistory.enableClear === false ? {} : { clear: historyClear }),
+                getActiveIndex: () => guest.historyIndex,
+                getEntryAtIndex: index =>
+                  index >= 0 && index < guest.historyEntries.length ? { url: guest.historyEntries[index]! } : null
+              }
+            : {
+                canGoBack: () => guest.history.back,
+                goBack: () => guest.history.goBack(),
+                canGoForward: () => guest.history.forward,
+                goForward: () => guest.history.goForward()
+              },
+          isDestroyed: () => destroyed,
+          loadURL: async url => {
+            guest.loaded.push(url)
+
+            if (!guest.holdNextStart) {
+              events.emit('did-start-navigation', {}, url, false, true)
+            }
+          },
+          reload: () => {
+            guest.reloads += 1
+
+            if (!guest.holdNextStart) {
+              events.emit('did-start-navigation', {}, guest.url || `${ORIGIN}/home`, false, true)
+            }
+          },
+          close: () => {
+            if (!options.delayClose) {
+              finishClose()
+            }
+          },
+          focus: vi.fn(),
+          setWebRTCIPHandlingPolicy: () => {},
+          on: events.on.bind(events),
+          once: events.once.bind(events),
+          setWindowOpenHandler: () => {}
+        }
+
+        guests.push(guest)
+
+        const view = {
+          webContents: guest,
+          setBounds: () => {},
+          setVisible: vi.fn<(v: boolean) => void>(),
+          setBackgroundColor: vi.fn<(color: string) => void>()
+        }
+
+        views.push(view)
+
+        return view
+      },
+      sessionFromPartition: partition => {
+        if (!sessions.has(partition)) {
+          sessions.set(partition, {
+            setProxy: async () => {},
+            resolveProxy: async () => '',
+            closeAllConnections: async () => {},
+            clearStorageData: vi.fn(async () => {
+              if (options.failClear) {
+                throw new Error('disk_busy')
+              }
+            }),
+            clearCache: vi.fn(async () => {}),
+            webRequest: {
+              onBeforeRequest: () => {},
+              onHeadersReceived: (_filter, listener) => {
+                headersListeners.set(partition, listener)
+              }
+            },
+            setPermissionCheckHandler: () => {},
+            setPermissionRequestHandler: () => {},
+            on: () => {}
+          })
+        }
+
+        return sessions.get(partition)!
+      }
+    })
+
+    const settle = () => new Promise(resolve => setTimeout(resolve, 0))
+
+    const openAndPaint = async (routeId = 'home', extra: Record<string, unknown> = {}) => {
+      const { viewId } = await controller.open({ app: 'demo', route_id: routeId, panelNavigation: true, ...extra })
+      await settle()
+      controller.setVisibility({ viewId, visible: true, overlayActive: false })
+      controller.setBounds({ viewId, bounds: { x: 600, y: 60, width: 500, height: 600 } })
+      clock += 40
+      const guest = guests.at(-1)!
+      guest.url = `${ORIGIN}/${routeId}`
+      guest.events.emit('did-finish-load')
+
+      return { viewId, guest, view: views.at(-1)! }
+    }
+
+    return {
+      controller,
+      guests,
+      views,
+      states,
+      attached,
+      launches,
+      telemetry,
+      editMenus,
+      menuHandles,
+      headersListeners,
+      sessions,
+      buildManifest,
+      advanceClock: (ms: number) => {
+        clock += ms
+      },
+      setAccount: (next: { accountKey: string; generation: number }) => {
+        account = next
+      },
+      setManifestVersion: (version: string) => {
+        manifestVersion = version
+      },
+      setManifestOrigins: (origins: Array<{ origin: string; kinds: Array<'connect'> }>) => {
+        manifestOrigins = origins
+      },
+      setManifestOverride: (fn: (() => Promise<AppManifestResponse>) | null) => {
+        manifestOverride = fn
+      },
+      setLaunchOverride: (fn: ((app: string, routeId: string) => Promise<AppLaunchIssue>) | null) => {
+        launchOverride = fn
+      },
+      setSleepOverride: (fn: ((ms: number) => Promise<void>) | null) => {
+        sleepOverride = fn
+      },
+      settle,
+      openAndPaint
+    }
+  }
+
+  it('reuses 1 visible view per {account, generation, app} across route switches, start_param CTAs, and same-route reopen with fresh signed launches (T1 & T10)', async () => {
+    const f = s2dFixture()
+    const { viewId, guest, view } = await f.openAndPaint('home')
+
+    expect(f.guests).toHaveLength(1)
+    expect(f.attached.has(view)).toBe(true)
+    expect(f.launches).toEqual([{ app: 'demo', routeId: 'home', code: 1 }])
+
+    // Route switch: reuses the SAME viewId and WebContentsView, synchronously hides, and mints a fresh signed launch.
+    const switched = await f.controller.open({ app: 'demo', route_id: 'shop', panelNavigation: true, start_param: 'cta_9' })
+    expect(switched.viewId).toBe(viewId)
+    expect(f.guests).toHaveLength(1)
+    expect(guest.stop).toHaveBeenCalledTimes(1)
+    // Synchronously hidden/detached while launching so route A pixels never show underneath.
+    expect(f.attached.has(view)).toBe(false)
+
+    await f.settle()
+    expect(f.launches).toEqual([
+      { app: 'demo', routeId: 'home', code: 1 },
+      { app: 'demo', routeId: 'shop', code: 2 }
+    ])
+    expect(guest.loaded.at(-1)).toBe(`${ORIGIN}${LAUNCH_PATH}?code=2#atum_start_param=cta_9`)
+    // Still hidden until the new navigation's did-finish-load paints.
+    expect(f.attached.has(view)).toBe(false)
+
+    guest.url = `${ORIGIN}/shop`
+    guest.events.emit('did-navigate', {}, `${ORIGIN}/shop`)
+    guest.events.emit('did-finish-load')
+    expect(f.attached.has(view)).toBe(true)
+
+    // Same-route reopen WITHOUT start_param: still reuses container, executes a fresh signed launch, and NEVER leaks prior start_param.
+    const reopened = await f.controller.open({ app: 'demo', route_id: 'shop', panelNavigation: true })
+    expect(reopened.viewId).toBe(viewId)
+    expect(f.guests).toHaveLength(1)
+    expect(f.attached.has(view)).toBe(false)
+    await f.settle()
+    expect(f.launches).toHaveLength(3)
+    expect(guest.loaded.at(-1)).toBe(`${ORIGIN}${LAUNCH_PATH}?code=3`)
+    expect(guest.loaded.at(-1)).not.toContain('cta_9')
+
+    // Closing destroys immediately: strictly 0 parked views.
+    await f.controller.close(viewId)
+    expect(guest.isDestroyed()).toBe(true)
+    expect(f.controller.states()).toEqual([])
+  })
+
+  it('destroys and hides the view immediately on networkPolicyFingerprint mismatch without overwriting app_unavailable', async () => {
+    const f = s2dFixture()
+    const { viewId, guest, view } = await f.openAndPaint('home')
+    expect(f.attached.has(view)).toBe(true)
+
+    // Manifest version changes underneath the live view.
+    f.setManifestVersion('v2')
+    f.states.length = 0
+    await f.controller.open({ app: 'demo', route_id: 'shop', panelNavigation: true })
+    await f.settle()
+
+    // Renderer gets typed app_unavailable and is NOT overwritten by a trailing destroyed state.
+    expect(f.states.filter(s => s.viewId === viewId)).toEqual([
+      { viewId, status: 'launching' },
+      { viewId, status: 'error', error: 'app_unavailable' }
+    ])
+    expect(f.attached.has(view)).toBe(false)
+    expect(guest.isDestroyed()).toBe(true)
+    expect(f.controller.states()).toEqual([])
+    expect(f.telemetry.at(-1)).toMatchObject({ event: 'teardown', outcome: 'policy_mismatch' })
+
+    // Next open cold-creates a fresh WebContentsView under the new policy.
+    const fresh = await f.controller.open({ app: 'demo', route_id: 'shop', panelNavigation: true })
+    await f.settle()
+    expect(fresh.viewId).not.toBe(viewId)
+    expect(f.guests).toHaveLength(2)
+    expect(f.guests[1]!.isDestroyed()).toBe(false)
+  })
+
+  it('destroys and hides a crashed view on render-process-gone without overwriting load_failed, so Retry cold-creates cleanly', async () => {
+    const f = s2dFixture()
+    const { viewId, guest, view } = await f.openAndPaint('home')
+    f.advanceClock(2_500)
+    f.states.length = 0
+
+    guest.events.emit('render-process-gone')
+    await f.settle()
+
+    expect(f.states.filter(s => s.viewId === viewId)).toEqual([{ viewId, status: 'error', error: 'load_failed' }])
+    expect(f.attached.has(view)).toBe(false)
+    expect(guest.isDestroyed()).toBe(true)
+    expect(f.controller.states()).toEqual([])
+    expect(f.telemetry.at(-1)).toMatchObject({ event: 'crash', outcome: 'crashed', idleMs: 2_500, guestRssKb: 65_536 })
+
+    // Reopening cold-creates a clean guest instead of trying to navigate the crashed renderer.
+    const recovered = await f.controller.open({ app: 'demo', route_id: 'home', panelNavigation: true })
+    await f.settle()
+    expect(recovered.viewId).not.toBe(viewId)
+    expect(f.guests).toHaveLength(2)
+    expect(f.guests[1]!.loaded).toHaveLength(1)
+  })
+
+  it('synchronously hides and detaches views on revokeAccount BEFORE async teardown and cancels matching openings while preserving poison', async () => {
+    const f = s2dFixture({ delayClose: true, failClear: true })
+    const { guest, view } = await f.openAndPaint('home')
+    expect(f.attached.has(view)).toBe(true)
+
+    // Start a pending opening on another app in generation 1 as well.
+    let releaseManifest!: () => void
+    f.setManifestOverride(
+      () =>
+        new Promise<AppManifestResponse>(resolve => {
+          releaseManifest = () => resolve({
+            ...f.buildManifest(),
+            manifest: {
+              ...f.buildManifest().manifest,
+              app: { ...f.buildManifest().manifest.app, slug: 'alpha' }
+            }
+          } as AppManifestResponse)
+        })
+    )
+    const pendingAlpha = f.controller.open({ app: 'alpha', route_id: 'home' })
+    await f.settle()
+
+    const revocation = f.controller.revokeAccount({ accountKey: 'a'.repeat(64), generation: 2 })
+    // Synchronously detached & hidden BEFORE guest close/clearPartition resolves!
+    expect(f.attached.has(view)).toBe(false)
+    expect(view.setVisible).toHaveBeenCalledWith(false)
+
+    guest.finishClose()
+    releaseManifest()
+    await expect(pendingAlpha).rejects.toThrow('account_unavailable')
+    await expect(revocation).rejects.toThrow('disk_busy')
+
+    // Account stays poisoned after failed clear.
+    await expect(f.controller.open({ app: 'demo', route_id: 'home' })).rejects.toThrow('account_unavailable')
+  })
+
+  it('revokeApp matches new {accountKey, generation, app} key for generation <= generation across records and openings and hides synchronously', async () => {
+    const f = s2dFixture({ delayClose: true })
+    const { guest, view } = await f.openAndPaint('home')
+    expect(f.attached.has(view)).toBe(true)
+
+    // Advance generation to 2 and start a pending opening on alpha at generation 2, while demo record is generation 1.
+    let releaseAlpha!: () => void
+    f.setManifestOverride(
+      () =>
+        new Promise<AppManifestResponse>(resolve => {
+          releaseAlpha = () => resolve(f.buildManifest())
+        })
+    )
+    f.setAccount({ accountKey: 'a'.repeat(64), generation: 2 })
+    const pendingGen2 = f.controller.open({ app: 'demo', route_id: 'home' })
+    await f.settle()
+
+    // Revoking generation 3 must tear down BOTH gen-1 record AND gen-2 in-flight opening for demo.
+    const revoking = f.controller.revokeApp({ accountKey: 'a'.repeat(64), generation: 3, app: 'demo' })
+    expect(f.attached.has(view)).toBe(false)
+    expect(view.setVisible).toHaveBeenCalledWith(false)
+
+    guest.finishClose()
+    releaseAlpha()
+    await expect(pendingGen2).rejects.toThrow('account_unavailable')
+    await revoking
+    expect(guest.isDestroyed()).toBe(true)
+    expect(f.controller.states()).toEqual([])
+  })
+
+  it('ignores stale route A launch, did-finish-load, did-fail-load, did-navigate, and landing headers after route B starts on the reused view', async () => {
+    const f = s2dFixture()
+    const { viewId, guest, view } = await f.openAndPaint('home')
+
+    // Hold route A's launch, then request route B on the reused container.
+    const pendingLaunches = new Map<string, (issue: AppLaunchIssue) => void>()
+    f.setLaunchOverride(
+      (_app, routeId) =>
+        new Promise<AppLaunchIssue>(resolve => {
+          pendingLaunches.set(routeId, resolve)
+        })
+    )
+
+    await f.controller.open({ app: 'demo', route_id: 'home', panelNavigation: true })
+    await f.settle()
+    expect(pendingLaunches.has('home')).toBe(true)
+
+    // Switch to route B while route A's launch is still in flight.
+    f.states.length = 0
+    await f.controller.open({ app: 'demo', route_id: 'shop', panelNavigation: true })
+    await f.settle()
+    expect(pendingLaunches.has('shop')).toBe(true)
+
+    // Stale events from route A arrive while route B is still awaiting launch (navigationBegun === false).
+    guest.events.emit('did-navigate', {}, `${ORIGIN}/home`)
+    guest.events.emit('did-finish-load')
+    guest.events.emit('did-fail-load', {}, -105, 'ERR_NAME_NOT_RESOLVED', `${ORIGIN}/home`, true)
+    expect(f.attached.has(view)).toBe(false)
+    expect(f.states).toEqual([{ viewId, status: 'launching' }])
+
+    // Route A's launch resolves LATE: must be completely ignored (never calls loadURL!).
+    const loadedBefore = guest.loaded.length
+    pendingLaunches.get('home')!({ launchUrl: `${ORIGIN}${LAUNCH_PATH}?code=staleA`, expiresAt: 100_000 })
+    await f.settle()
+    expect(guest.loaded).toHaveLength(loadedBefore)
+    expect(f.states).toEqual([{ viewId, status: 'launching' }])
+
+    // Now route B's launch resolves and begins loading.
+    const routeBLaunchUrl = `${ORIGIN}${LAUNCH_PATH}?code=freshB`
+    pendingLaunches.get('shop')!({ launchUrl: routeBLaunchUrl, expiresAt: 100_000 })
+    await f.settle()
+    expect(guest.loaded.at(-1)).toBe(routeBLaunchUrl)
+
+    // A stale landing header from route A's URL is ignored because expectedLanding + guard belong to route B.
+    const partition = `persist:atum-app-${'a'.repeat(64)}-demo`
+    const headerListener = f.headersListeners.get(partition)!
+    headerListener(
+      {
+        url: `${ORIGIN}${LAUNCH_PATH}?code=staleA`,
+        resourceType: 'mainFrame',
+        statusCode: 401,
+        responseHeaders: { 'atum-launch-error': ['launch_invalid'] },
+        webContentsId: guest.id
+      },
+      () => {}
+    )
+    expect(f.states).toEqual([{ viewId, status: 'launching' }])
+
+    // Route B finishes loading and paints!
+    guest.url = `${ORIGIN}/shop`
+    guest.events.emit('did-navigate', {}, `${ORIGIN}/shop`)
+    guest.events.emit('did-finish-load')
+    expect(f.attached.has(view)).toBe(true)
+    expect(f.states.at(-1)).toEqual({ viewId, status: 'ready' })
+  })
+
+  it('ignores a stale retry sleep from route A after route B starts, and invalidates edit menus across route/document changes', async () => {
+    const f = s2dFixture()
+    const { guest } = await f.openAndPaint('home')
+
+    // Open an edit menu on document 1, then navigate to document 2 via did-navigate: menu closes & command is no-op.
+    guest.events.emit('context-menu', { preventDefault: () => {} }, { isEditable: true })
+    expect(f.editMenus).toHaveLength(1)
+    guest.events.emit('did-navigate', {}, `${ORIGIN}/home/sub`)
+    expect(f.menuHandles.at(-1)!.close).toHaveBeenCalledOnce()
+    f.editMenus.at(-1)!.find(item => item.role === 'paste')!.run()
+    expect(guest.paste).not.toHaveBeenCalled()
+
+    // Trigger retryable launch failure on route A and hold its retry sleep.
+    let wakeRetry!: () => void
+    let routeACalls = 0
+    f.setSleepOverride(
+      () =>
+        new Promise<void>(resolve => {
+          wakeRetry = resolve
+        })
+    )
+    f.setLaunchOverride(async (_app, routeId) => {
+      if (routeId === 'home') {
+        routeACalls += 1
+        throw new AppSurfaceError('temporarily_unavailable', 503, 500)
+      }
+
+      return { launchUrl: `${ORIGIN}${LAUNCH_PATH}?code=shop1`, expiresAt: 100_000 }
+    })
+
+    await f.controller.open({ app: 'demo', route_id: 'home', panelNavigation: true })
+    await f.settle()
+    expect(routeACalls).toBe(1)
+
+    // Switch to route B while route A is sleeping for retry.
+    await f.controller.open({ app: 'demo', route_id: 'shop', panelNavigation: true })
+    await f.settle()
+    expect(guest.loaded.at(-1)).toBe(`${ORIGIN}${LAUNCH_PATH}?code=shop1`)
+
+    // Wake route A's stale retry sleep: must NOT relaunch route A!
+    wakeRetry()
+    await f.settle()
+    expect(routeACalls).toBe(1)
+  })
+
+  it('records privacy-safe P0 telemetry across cold_create, reuse_navigate, reload_in_place, and teardown with zero identifiers', async () => {
+    const f = s2dFixture({ guestRssKb: 81_920 })
+    const { viewId, guest } = await f.openAndPaint('home')
+
+    expect(f.telemetry.at(-1)).toMatchObject({
+      rung: 'cold_create',
+      event: 'open_complete',
+      outcome: 'ready',
+      manifestMs: 10,
+      launchMs: 25,
+      loadToPaintMs: 40,
+      guestRssKb: 81_920
+    })
+
+    // Reuse navigate
+    await f.controller.open({ app: 'demo', route_id: 'shop', panelNavigation: true, start_param: 'secret_cta' })
+    await f.settle()
+    f.advanceClock(30)
+    guest.url = `${ORIGIN}/shop`
+    guest.events.emit('did-navigate', {}, `${ORIGIN}/shop`)
+    guest.events.emit('did-finish-load')
+    expect(f.telemetry.at(-1)).toMatchObject({
+      rung: 'reuse_navigate',
+      event: 'open_complete',
+      outcome: 'ready',
+      manifestMs: 10,
+      launchMs: 25,
+      loadToPaintMs: 30,
+      guestRssKb: 81_920
+    })
+
+    // Reload in place
+    await f.controller.reload(viewId)
+    f.advanceClock(15)
+    guest.events.emit('did-navigate', {}, `${ORIGIN}/shop`)
+    guest.events.emit('did-finish-load')
+    expect(f.telemetry.at(-1)).toMatchObject({
+      rung: 'reload_in_place',
+      event: 'open_complete',
+      outcome: 'ready',
+      loadToPaintMs: 15,
+      totalMs: 15,
+      guestRssKb: 81_920
+    })
+
+    // Teardown after idle period
+    f.advanceClock(5_000)
+    await f.controller.close(viewId)
+    expect(f.telemetry.at(-1)).toMatchObject({
+      rung: 'reload_in_place',
+      event: 'teardown',
+      outcome: 'destroyed',
+      idleMs: 5_000,
+      guestRssKb: 81_920
+    })
+
+    // Strictly zero URLs, paths, query params, tokens, slugs, or IDs in any serialized telemetry or log line.
+    const serialized = JSON.stringify(f.telemetry) + '\n' + f.telemetry.map(appViewTelemetryLogLine).join('\n')
+
+    for (const forbidden of [ORIGIN, LAUNCH_PATH, 'secret_cta', 'demo', viewId, 'a'.repeat(16), 'code=']) {
+      expect(serialized).not.toContain(forbidden)
+    }
+  })
+
+  it('destroys the old WebContents, clears partition storage/cache, invalidates workspace cache, and cold-creates a clean view on observeLink binding confirmation (Sol R1 P1 #3)', async () => {
+    let pollCount = 0
+    const onBindingChanged = vi.fn()
+
+    const f = s2dFixture({
+      onBindingChanged,
+      panelLink: async (_app, begin) => {
+        if (begin) {
+          return {
+            profile: 'atum.bot-panel-status/1',
+            attempt_id: 'attempt-1',
+            state: 'pending',
+            binding_revision: 1
+          }
+        }
+
+        pollCount += 1
+
+        return {
+          profile: 'atum.bot-panel-status/1',
+          attempt_id: 'attempt-1',
+          state: 'linked',
+          binding_revision: 2
+        }
+      }
+    })
+
+    // First launch fails with not_linked, triggering observeLink.
+    let failFirst = true
+    f.setLaunchOverride(async (_app, routeId) => {
+      if (failFirst) {
+        failFirst = false
+        throw new AppSurfaceError('not_linked', 409)
+      }
+
+      f.launches.push({ app: 'demo', routeId, code: 99 })
+
+      return { launchUrl: `${ORIGIN}${LAUNCH_PATH}?code=99`, expiresAt: 100_000 }
+    })
+
+    const { viewId } = await f.controller.open({ app: 'demo', route_id: 'home', panelNavigation: true })
+    f.controller.setVisibility({ viewId, visible: true, overlayActive: false })
+    f.controller.setBounds({ viewId, bounds: { x: 600, y: 60, width: 500, height: 600 } })
+
+    // Wait for observeLink to complete full binding teardown, partition wipe, and cold recreate.
+    await vi.waitFor(() => expect(f.guests).toHaveLength(2))
+    await vi.waitFor(() => expect(f.guests[1]!.loaded).toHaveLength(1))
+
+    expect(pollCount).toBe(1)
+    expect(f.guests[0]!.isDestroyed()).toBe(true)
+    expect(f.guests[1]!.isDestroyed()).toBe(false)
+    expect(onBindingChanged).toHaveBeenCalledWith('demo')
+
+    const partition = `persist:atum-app-${'a'.repeat(64)}-demo`
+    const session = f.sessions.get(partition)!
+    expect(session.clearStorageData).toHaveBeenCalledTimes(1)
+    expect(session.clearCache).toHaveBeenCalledTimes(1)
+
+    expect(f.launches).toEqual([{ app: 'demo', routeId: 'home', code: 99 }])
+    expect(f.guests[1]!.loaded[0]).toBe(`${ORIGIN}${LAUNCH_PATH}?code=99`)
+
+    // Painting the clean replacement view attaches it seamlessly under the same viewId.
+    f.guests[1]!.url = `${ORIGIN}/home`
+    f.guests[1]!.events.emit('did-finish-load')
+    expect(f.attached.has(f.views[1]!)).toBe(true)
+    expect(f.states.at(-1)).toEqual({ viewId, status: 'ready' })
+  })
+
+  it('ignores late did-finish-load and did-fail-load from intent A after intent B called loadURL but before intent B emits did-start-navigation (Sol R1 P1 #4)', async () => {
+    const f = s2dFixture()
+    const { viewId, guest, view } = await f.openAndPaint('home')
+
+    // Hold did-start-navigation on the reused view's next loadURL (intent B).
+    guest.holdNextStart = true
+    f.states.length = 0
+    await f.controller.open({ app: 'demo', route_id: 'shop', panelNavigation: true })
+    await f.settle()
+
+    const routeBLaunchUrl = `${ORIGIN}${LAUNCH_PATH}?code=2`
+    expect(guest.loaded.at(-1)).toBe(routeBLaunchUrl)
+    // navigationBegun is now TRUE, awaitingLoadStart is TRUE!
+
+    // Late events from intent A arrive before Chromium starts navigating intent B.
+    guest.events.emit('did-start-navigation', {}, `${ORIGIN}/home/sub`, false, true)
+    guest.events.emit('did-navigate', {}, `${ORIGIN}/home`)
+    guest.events.emit('did-finish-load')
+    guest.events.emit('did-fail-load', {}, -105, 'ERR_NAME_NOT_RESOLVED', `${ORIGIN}/home`, true)
+
+    // Intent B must NOT be completed, failed, attached, or have its expectedLanding cleared!
+    expect(f.attached.has(view)).toBe(false)
+    expect(f.states).toEqual([{ viewId, status: 'launching' }])
+
+    // Now Chromium confirms intent B's navigation start.
+    guest.events.emit('did-start-navigation', {}, routeBLaunchUrl, false, true)
+
+    // A stale ERR_ABORTED (-3) from stopping intent A must not clear intent B's expectedLanding.
+    guest.events.emit('did-fail-load', {}, -3, 'ERR_ABORTED', `${ORIGIN}/home`, true)
+    expect(f.states).toEqual([{ viewId, status: 'launching' }])
+
+    // Intent B's landing header correlation is STILL intact (proving late events did not clear expectedLanding)!
+    const partition = `persist:atum-app-${'a'.repeat(64)}-demo`
+    const headerListener = f.headersListeners.get(partition)!
+    headerListener(
+      {
+        url: routeBLaunchUrl,
+        resourceType: 'mainFrame',
+        statusCode: 401,
+        responseHeaders: { 'atum-launch-error': ['launch_invalid'] },
+        webContentsId: guest.id
+      },
+      () => {}
+    )
+    expect(f.states.at(-1)).toEqual({ viewId, status: 'error', error: 'security_failure' })
+
+    // Verify normal completion after matching did-start-navigation as well.
+    guest.holdNextStart = true
+    f.states.length = 0
+    await f.controller.open({ app: 'demo', route_id: 'shop', panelNavigation: true })
+    await f.settle()
+    const routeBLaunchUrl2 = `${ORIGIN}${LAUNCH_PATH}?code=3`
+    guest.events.emit('did-finish-load')
+    expect(f.states).toEqual([{ viewId, status: 'launching' }])
+    guest.events.emit('did-start-navigation', {}, routeBLaunchUrl2, false, true)
+
+    // Sol R2 P1 #4: A late did-finish-load from route A arriving AFTER route B's
+    // did-start-navigation but BEFORE route B commits (did-navigate) must NOT attach route A,
+    // mark route B ready, or clear route B's expectedLanding correlation!
+    guest.events.emit('did-finish-load')
+    expect(f.attached.has(view)).toBe(false)
+    expect(f.states).toEqual([{ viewId, status: 'launching' }])
+
+    // Late did-fail-load from route A's URL while route B is provisional is also ignored.
+    guest.events.emit('did-fail-load', {}, -105, 'ERR_NAME_NOT_RESOLVED', `${ORIGIN}/home`, true)
+    expect(f.states).toEqual([{ viewId, status: 'launching' }])
+
+    // Route B's landing header correlation is STILL intact after A's late finish!
+    headerListener(
+      {
+        url: routeBLaunchUrl2,
+        resourceType: 'mainFrame',
+        statusCode: 401,
+        responseHeaders: { 'atum-launch-error': ['launch_invalid'] },
+        webContentsId: guest.id
+      },
+      () => {}
+    )
+    expect(f.states.at(-1)).toEqual({ viewId, status: 'error', error: 'security_failure' })
+
+    // Once route B commits (did-navigate) and finishes, it paints and becomes ready.
+    guest.holdNextStart = true
+    f.states.length = 0
+    await f.controller.open({ app: 'demo', route_id: 'shop', panelNavigation: true })
+    await f.settle()
+    const routeBLaunchUrl3 = `${ORIGIN}${LAUNCH_PATH}?code=4`
+    guest.events.emit('did-start-navigation', {}, routeBLaunchUrl3, false, true)
+    guest.events.emit('did-finish-load')
+    expect(f.attached.has(view)).toBe(false)
+    guest.url = `${ORIGIN}/shop`
+    guest.events.emit('did-navigate', {}, `${ORIGIN}/shop`)
+    guest.events.emit('did-finish-load')
+    expect(f.attached.has(view)).toBe(true)
+    expect(f.states.at(-1)).toEqual({ viewId, status: 'ready' })
+  })
+
+  it('clears and floors navigationHistory across route switches and blocks back/forward to prior intents or launch entries (Sol R1 P1 #5)', async () => {
+    // Part A: With navigationHistory.clear() supported (real Electron)
+    const f = s2dFixture({ indexedHistory: { enableClear: true } })
+    const { viewId } = await f.controller.open({ app: 'demo', route_id: 'home', panelNavigation: true })
+    await f.settle()
+    const guest = f.guests[0]!
+    guest.pushHistory(`${ORIGIN}${LAUNCH_PATH}?code=1`)
+    guest.pushHistory(`${ORIGIN}/home`)
+    guest.events.emit('did-navigate', {}, `${ORIGIN}/home`)
+    guest.events.emit('did-finish-load')
+    // First navigable landing pruned the launch entry.
+    expect(guest.historyEntries).toEqual([`${ORIGIN}/home`])
+
+    // In-route sub-navigation works normally within the same intent.
+    guest.pushHistory(`${ORIGIN}/home/item-1`)
+    guest.events.emit('did-navigate', {}, `${ORIGIN}/home/item-1`)
+    expect(f.states.at(-1)).toMatchObject({ canGoBack: true, canGoForward: false })
+
+    // Switch to route B on the reused container: history is cleared & floored on landing.
+    await f.controller.open({ app: 'demo', route_id: 'shop', panelNavigation: true })
+    await f.settle()
+    guest.pushHistory(`${ORIGIN}${LAUNCH_PATH}?code=2`)
+    guest.events.emit('did-navigate', {}, `${ORIGIN}${LAUNCH_PATH}?code=2`)
+    // Cannot go back while at a launch URL / floor pending.
+    expect(f.states.at(-1)).toMatchObject({ canGoBack: false, canGoForward: false })
+    guest.pushHistory(`${ORIGIN}/shop`)
+    guest.events.emit('did-navigate', {}, `${ORIGIN}/shop`)
+    expect(guest.historyEntries).toEqual([`${ORIGIN}/shop`])
+    expect(f.states.at(-1)).toMatchObject({ canGoBack: false, canGoForward: false })
+    guest.events.emit('did-finish-load')
+    f.controller.back(viewId)
+    expect(guest.history.goBack).not.toHaveBeenCalled()
+
+    // Part B: Even WITHOUT navigationHistory.clear(), historyFloorIndex + entry URL checks block crossing intent or launch entries!
+    const fNoClear = s2dFixture({ indexedHistory: { enableClear: false } })
+    const { viewId: id2 } = await fNoClear.controller.open({ app: 'demo', route_id: 'home', panelNavigation: true })
+    await fNoClear.settle()
+    const g2 = fNoClear.guests[0]!
+    g2.pushHistory(`${ORIGIN}${LAUNCH_PATH}?code=1`)
+    g2.pushHistory(`${ORIGIN}/home`)
+    g2.events.emit('did-navigate', {}, `${ORIGIN}/home`)
+    // Active index is 1, floor is 1, entry 0 is launch URL -> cannot go back!
+    expect(fNoClear.states.at(-1)).toMatchObject({ canGoBack: false, canGoForward: false })
+    g2.events.emit('did-finish-load')
+    fNoClear.controller.back(id2)
+    expect(g2.history.goBack).not.toHaveBeenCalled()
+
+    // Navigate within route A, then switch to route B without clear().
+    g2.pushHistory(`${ORIGIN}/home/detail`)
+    g2.events.emit('did-navigate', {}, `${ORIGIN}/home/detail`)
+    expect(fNoClear.states.at(-1)).toMatchObject({ canGoBack: true, canGoForward: false })
+
+    await fNoClear.controller.open({ app: 'demo', route_id: 'shop', panelNavigation: true })
+    await fNoClear.settle()
+    g2.pushHistory(`${ORIGIN}${LAUNCH_PATH}?code=2`)
+    g2.pushHistory(`${ORIGIN}/shop`)
+    g2.events.emit('did-navigate', {}, `${ORIGIN}/shop`)
+    // Active index is 4 (floor = 4): back cannot cross into route A or launch URL!
+    expect(fNoClear.states.at(-1)).toMatchObject({ canGoBack: false, canGoForward: false })
+    g2.events.emit('did-finish-load')
+    fNoClear.controller.back(id2)
+    expect(g2.history.goBack).not.toHaveBeenCalled()
+
+    // Forward to a committed launch entry (e.g., if active index is before a launch URL entry) is also blocked!
+    g2.pushHistory(`${ORIGIN}/shop/sub`)
+    g2.historyEntries.push(`${ORIGIN}/callback?code=one_time_secret`)
+    g2.events.emit('did-navigate', {}, `${ORIGIN}/shop/sub`)
+    expect(fNoClear.states.at(-1)).toMatchObject({ canGoBack: true, canGoForward: false })
+    fNoClear.controller.forward(id2)
+    expect(g2.history.goForward).not.toHaveBeenCalled()
+  })
+
+  it('prevents a stalled binding reset from wiping a replacement session after a concurrent revokeApp (Sol R2 P1 #3)', async () => {
+    let releaseStalledClose!: () => void
+    let closeCalls = 0
+    const fRace = s2dFixture({
+      panelLink: async (_app, begin) =>
+        begin
+          ? { profile: 'atum.bot-panel-status/1', attempt_id: 'attempt-race', state: 'pending', binding_revision: 1 }
+          : { profile: 'atum.bot-panel-status/1', attempt_id: 'attempt-race', state: 'linked', binding_revision: 2 }
+    })
+
+    let failRaceFirst = true
+    fRace.setLaunchOverride(async (_app, routeId) => {
+      if (failRaceFirst) {
+        failRaceFirst = false
+        throw new AppSurfaceError('not_linked', 409)
+      }
+
+      const code = fRace.launches.length + 1
+      fRace.launches.push({ app: 'demo', routeId, code })
+
+      return { launchUrl: `${ORIGIN}${LAUNCH_PATH}?code=${code}`, expiresAt: 100_000 }
+    })
+
+    await fRace.controller.open({ app: 'demo', route_id: 'home', panelNavigation: true })
+    const racePartition = `persist:atum-app-${'a'.repeat(64)}-demo`
+    const raceSession = fRace.sessions.get(racePartition)!
+    raceSession.closeAllConnections = vi.fn(async () => {
+      closeCalls += 1
+
+      if (closeCalls === 1) {
+        await new Promise<void>(resolve => {
+          releaseStalledClose = resolve
+        })
+      }
+    })
+
+    // Wait until observeLink enters recreateForNewBinding and stalls inside closeAllConnections.
+    await vi.waitFor(() => expect(closeCalls).toBe(1))
+
+    // Concurrent catalog-driven revokeApp arrives while the earlier binding reset is stalled.
+    const revoking = fRace.controller.revokeApp({ accountKey: 'a'.repeat(64), generation: 1, app: 'demo' })
+    await fRace.settle()
+
+    // While the stalled clear is still in flight, the partition stays blocked so no replacement can race it.
+    await expect(fRace.controller.open({ app: 'demo', route_id: 'home' })).rejects.toThrow('account_unavailable')
+
+    // Unblock the earlier binding reset's closeAllConnections: because its epoch was superseded,
+    // it MUST abort before clearStorageData/clearCache, letting revokeApp perform the sole clean wipe.
+    releaseStalledClose()
+    await revoking
+
+    expect(raceSession.clearStorageData).toHaveBeenCalledTimes(1)
+    expect(raceSession.clearCache).toHaveBeenCalledTimes(1)
+
+    // A fresh replacement guest now opens cleanly and its storage is never wiped afterwards.
+    const replacement = await fRace.controller.open({ app: 'demo', route_id: 'home', panelNavigation: true })
+    await fRace.settle()
+    expect(replacement.viewId).toBeTruthy()
+    expect(raceSession.clearStorageData).toHaveBeenCalledTimes(1)
+    expect(raceSession.clearCache).toHaveBeenCalledTimes(1)
+  })
+
+  it('establishes the history floor on did-navigate-in-page when an SPA strips #atum_start_param via replaceState (Sol R2 P1 #5)', async () => {
+    const f = s2dFixture({ indexedHistory: { enableClear: true } })
+    const { viewId } = await f.controller.open({
+      app: 'demo',
+      route_id: 'shop',
+      panelNavigation: true,
+      start_param: 'cta_42'
+    })
+    await f.settle()
+    const guest = f.guests[0]!
+
+    // Landing still carries #atum_start_param through did-navigate and did-finish-load.
+    const landingWithParam = `${ORIGIN}/shop#atum_start_param=cta_42`
+    guest.pushHistory(`${ORIGIN}${LAUNCH_PATH}?code=1#atum_start_param=cta_42`)
+    guest.pushHistory(landingWithParam)
+    guest.url = landingWithParam
+    guest.events.emit('did-navigate', {}, landingWithParam)
+    guest.events.emit('did-finish-load')
+    expect(f.states.at(-1)).toMatchObject({ viewId, status: 'ready' })
+
+    // SPA strips #atum_start_param via history.replaceState -> did-navigate-in-page.
+    guest.historyEntries[guest.historyEntries.length - 1] = `${ORIGIN}/shop`
+    guest.url = `${ORIGIN}/shop`
+    guest.events.emit('did-navigate-in-page', {}, `${ORIGIN}/shop`)
+    expect(guest.historyEntries).toEqual([`${ORIGIN}/shop`])
+    expect(f.states.at(-1)).toMatchObject({ canGoBack: false, canGoForward: false })
+
+    // Subsequent SPA subpage navigation now enables Back and Forward normally!
+    guest.pushHistory(`${ORIGIN}/shop/detail-1`)
+    guest.url = `${ORIGIN}/shop/detail-1`
+    guest.events.emit('did-navigate-in-page', {}, `${ORIGIN}/shop/detail-1`)
+    expect(f.states.at(-1)).toMatchObject({ canGoBack: true, canGoForward: false })
+
+    f.controller.back(viewId)
+    expect(guest.history.goBack).toHaveBeenCalledTimes(1)
+    expect(guest.historyEntries[guest.navigationHistory!.getActiveIndex!()]).toBe(`${ORIGIN}/shop`)
+
+    guest.events.emit('did-navigate-in-page', {}, `${ORIGIN}/shop`)
+    expect(f.states.at(-1)).toMatchObject({ canGoBack: false, canGoForward: true })
+
+    f.controller.forward(viewId)
+    expect(guest.history.goForward).toHaveBeenCalledTimes(1)
+  })
+
+  it('ignores in-page navigation from route A while route B is provisional so B establishes its own history floor (Sol R3 P1 #1)', async () => {
+    const f = s2dFixture({ indexedHistory: { enableClear: false } })
+    const { viewId } = await f.controller.open({ app: 'demo', route_id: 'home', panelNavigation: true })
+    await f.settle()
+    const guest = f.guests[0]!
+
+    guest.pushHistory(`${ORIGIN}/home`)
+    guest.url = `${ORIGIN}/home`
+    guest.events.emit('did-navigate', {}, `${ORIGIN}/home`)
+    guest.events.emit('did-finish-load')
+
+    // Start route B on the reused view: did-start-navigation fires, awaitingLoadCommit is true.
+    await f.controller.open({ app: 'demo', route_id: 'shop', panelNavigation: true })
+    await f.settle()
+
+    // While route B is still provisional, route A fires did-navigate-in-page via history.replaceState.
+    guest.events.emit('did-navigate-in-page', {}, `${ORIGIN}/home?tab=1`)
+
+    // Route B now commits /shop: floorPending must STILL be true so /shop establishes its own floor.
+    guest.pushHistory(`${ORIGIN}/shop`)
+    guest.url = `${ORIGIN}/shop`
+    guest.events.emit('did-navigate', {}, `${ORIGIN}/shop`)
+    guest.events.emit('did-finish-load')
+
+    expect(f.states.at(-1)).toMatchObject({ viewId, status: 'ready' })
+    f.controller.back(viewId)
+    expect(guest.history.goBack).not.toHaveBeenCalled()
+  })
+
+  it('settles in-place reload to load_failed when a same-origin redirect fails (Sol R3 P1 #2)', async () => {
+    const f = s2dFixture()
+    const { viewId, guest } = await f.openAndPaint('shop')
+
+    await f.controller.reload(viewId)
+    expect(f.states.at(-1)).toMatchObject({ viewId, status: 'launching' })
+
+    // Electron emits a same-origin redirect during reload, then did-fail-load for the redirected URL.
+    guest.events.emit('did-redirect-navigation', {}, `${ORIGIN}/shop/v2`, false, true)
+    guest.events.emit('did-fail-load', {}, -105, 'ERR_NAME_NOT_RESOLVED', `${ORIGIN}/shop/v2`, true)
+
+    expect(f.states.at(-1)).toEqual({ viewId, status: 'error', error: 'load_failed' })
+
+    // Also verify will-redirect updates activeLoadUrl when did-redirect-navigation is not emitted separately.
+    await f.controller.open({ app: 'demo', route_id: 'shop', panelNavigation: true })
+    await f.settle()
+    guest.url = `${ORIGIN}/shop`
+    guest.events.emit('did-navigate', {}, `${ORIGIN}/shop`)
+    guest.events.emit('did-finish-load')
+    await f.controller.reload(viewId)
+    guest.events.emit('will-redirect', { preventDefault: () => {} }, `${ORIGIN}/shop/v3`, false, true)
+    guest.events.emit('did-fail-load', {}, -105, 'ERR_NAME_NOT_RESOLVED', `${ORIGIN}/shop/v3`, true)
+
+    expect(f.states.at(-1)).toEqual({ viewId, status: 'error', error: 'load_failed' })
   })
 })
