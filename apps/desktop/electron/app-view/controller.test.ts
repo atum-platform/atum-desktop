@@ -1,0 +1,625 @@
+import { EventEmitter } from 'node:events'
+
+import { describe, expect, it, type Mock, vi } from 'vitest'
+
+import type { AppViewState } from '../../shared/app-view/ipc'
+import type { AppManifestResponse } from '../../shared/app-view/protocol'
+
+import {
+  appViewAcceptLanguages,
+  appViewBackground,
+  appViewEditMenu,
+  type AppViewEditMenuCommand,
+  createAppViewController,
+  type GuestContentsLike,
+  type SessionLike
+} from './controller'
+
+const ORIGIN = 'https://partner.example'
+const LAUNCH_PATH = '/atum/launch/panel'
+
+/** A generic catalog app: no names, only declared data. */
+function manifest(): AppManifestResponse {
+  return {
+    web_origin: ORIGIN,
+    network_origins: [],
+    manifest: {
+      profile: 'atum.remote-app-manifest/1',
+      manifest_version: '1.0.0',
+      app: {
+        id: 'app-id',
+        slug: 'partner',
+        app_version_id: 'v1',
+        name: { vi: 'Partner', en: 'Partner' },
+        verified: true,
+        availability: 'available'
+      },
+      link: { mode: 'external_account', state: 'linked' },
+      launch: { profile: 'atum.app-launch/2', path: LAUNCH_PATH },
+      routes: [
+        { id: 'home', label: { vi: 'Home', en: 'Home' }, icon: 'house', path: '/home', placements: ['menu'], session: 'required' }
+      ]
+    }
+  } as AppManifestResponse
+}
+
+type Guest = GuestContentsLike & {
+  events: EventEmitter
+  url: string
+  loaded: string[]
+  reloads: number
+  focused: boolean
+  history: { back: boolean; forward: boolean; goBack: Mock<() => void>; goForward: Mock<() => void> }
+  cut: Mock<() => void>
+  copy: Mock<() => void>
+  paste: Mock<() => void>
+  selectAll: Mock<() => void>
+}
+
+type HeaderListener = (
+  details: { url: string; requestHeaders: Record<string, string> },
+  callback: (response: { requestHeaders?: Record<string, string> }) => void
+) => void
+
+function fixture() {
+  let account = { accountKey: 'a'.repeat(64), generation: 1 }
+  const guests: Guest[] = []
+  const views: Array<{ setBackgroundColor: Mock<(color: string) => void> }> = []
+  const states: AppViewState[] = []
+  const attached = new Set<unknown>()
+  const launches: string[] = []
+  const sessions = new Map<string, SessionLike & { headerListener?: HeaderListener }>()
+  const editMenus: AppViewEditMenuCommand[][] = []
+  const menuHandles: Array<{ close: Mock<() => void>; onClosed: () => void }> = []
+  const returned = vi.fn()
+  const hostFocus = vi.fn()
+  const host = { focused: true }
+  /** Manifest reads park here when `holdManifests` is set, so a test can interleave opens. */
+  const heldManifests: Array<() => void> = []
+  let holdManifests = false
+
+  const controller = createAppViewController({
+    account: () => account,
+    knownAppIds: ['partner'],
+    surfaces: () => ({
+      manifest: async () => {
+        if (holdManifests) {
+          await new Promise<void>(resolve => heldManifests.push(resolve))
+        }
+
+        return manifest()
+      },
+      launch: async () => {
+        launches.push('mint')
+
+        return { launchUrl: `${ORIGIN}${LAUNCH_PATH}?code=${launches.length}`, expiresAt: Date.now() + 60_000 }
+      }
+    }),
+    userDataPath: '/disposable',
+    readDirectory: async () => null,
+    openExternal: async () => {},
+    ipcMain: { handle: () => {}, removeHandler: () => {} },
+    createEgress: () => ({ ready: Promise.resolve(), close: () => {} }),
+    showEditMenu: (items, onClosed) => {
+      editMenus.push(items)
+      const handle = { close: vi.fn<() => void>(), onClosed }
+      menuHandles.push(handle)
+
+      return handle
+    },
+    onReturnToHost: returned,
+    hostWindow: () => ({
+      isDestroyed: () => false,
+      isFocused: () => host.focused,
+      getContentBounds: () => ({ width: 1200, height: 800 }),
+      contentView: {
+        addChildView: view => attached.add(view),
+        removeChildView: view => attached.delete(view)
+      },
+      webContents: { id: 1, send: (_channel, value) => states.push(value as AppViewState), focus: hostFocus },
+      once: () => {}
+    }),
+    createView: () => {
+      const events = new EventEmitter()
+      let destroyed = false
+
+      const guest: Guest = {
+        id: guests.length + 100,
+        events,
+        url: '',
+        loaded: [],
+        reloads: 0,
+        focused: true,
+        cut: vi.fn<() => void>(),
+        copy: vi.fn<() => void>(),
+        paste: vi.fn<() => void>(),
+        selectAll: vi.fn<() => void>(),
+        isFocused: () => guest.focused,
+        history: { back: false, forward: false, goBack: vi.fn<() => void>(), goForward: vi.fn<() => void>() },
+        getURL: () => guest.url,
+        navigationHistory: {
+          canGoBack: () => guest.history.back,
+          goBack: () => guest.history.goBack(),
+          canGoForward: () => guest.history.forward,
+          goForward: () => guest.history.goForward()
+        },
+        isDestroyed: () => destroyed,
+        loadURL: async url => {
+          guest.loaded.push(url)
+        },
+        reload: () => {
+          guest.reloads += 1
+        },
+        close: () => {
+          destroyed = true
+          events.emit('destroyed')
+        },
+        focus: vi.fn(),
+        setWebRTCIPHandlingPolicy: () => {},
+        on: events.on.bind(events),
+        once: events.once.bind(events),
+        setWindowOpenHandler: () => {}
+      }
+
+      guests.push(guest)
+      const view = { webContents: guest, setBounds: () => {}, setVisible: () => {}, setBackgroundColor: vi.fn<(color: string) => void>() }
+      views.push(view)
+
+      return view
+    },
+    sessionFromPartition: partition => {
+      if (!sessions.has(partition)) {
+        sessions.set(partition, {
+          setProxy: async () => {},
+          resolveProxy: async () => '',
+          closeAllConnections: async () => {},
+          clearStorageData: async () => {},
+          clearCache: async () => {},
+          webRequest: {
+            onBeforeRequest: () => {},
+            onHeadersReceived: () => {},
+            onBeforeSendHeaders: (_filter, listener) => {
+              sessions.get(partition)!.headerListener = listener
+            }
+          },
+          setPermissionCheckHandler: () => {},
+          setPermissionRequestHandler: () => {},
+          on: () => {}
+        })
+      }
+
+      return sessions.get(partition)!
+    }
+  })
+
+  const settle = () => new Promise(resolve => setTimeout(resolve, 0))
+
+  /** Open, show and size a view; the guest has navigated but painted nothing yet. */
+  const openShown = async (input: Record<string, unknown> = {}) => {
+    const { viewId } = await controller.open({ app: 'partner', route_id: 'home', panelNavigation: true, ...input })
+    await settle()
+    controller.setVisibility({ viewId, visible: true, overlayActive: false })
+    controller.setBounds({ viewId, bounds: { x: 600, y: 60, width: 500, height: 600 } })
+
+    return { viewId, guest: guests.at(-1)!, view: views.at(-1)! }
+  }
+
+  const ready = (guest: Guest, path = '/home') => {
+    guest.url = `${ORIGIN}${path}`
+    guest.events.emit('dom-ready')
+    guest.events.emit('did-finish-load')
+  }
+
+  return {
+    controller,
+    attached,
+    states,
+    launches,
+    sessions,
+    editMenus,
+    menuHandles,
+    guests,
+    views,
+    host,
+    holdManifests: (value: boolean) => {
+      holdManifests = value
+    },
+    releaseManifests: () => {
+      for (const release of heldManifests.splice(0)) {
+        release()
+      }
+    },
+    returned,
+    hostFocus,
+    openShown,
+    ready,
+    settle,
+    switchAccount: () => {
+      account = { ...account, generation: account.generation + 1 }
+    }
+  }
+}
+
+describe('app view first paint', () => {
+  it('paints the declared ground before loading and attaches only once the first document is ready', async () => {
+    const f = fixture()
+    const { guest, view } = await f.openShown({ background: '#F7F6F2' })
+
+    expect(view.setBackgroundColor).toHaveBeenCalledWith('#F7F6F2')
+    expect(guest.loaded).toHaveLength(1)
+    // Visible and sized, but nothing painted yet: the host ground shows, never a white view.
+    expect(f.attached.has(view)).toBe(false)
+    // `dom-ready` fires before a client-rendered page paints: still hidden (Sol R1 P1 #6b).
+    guest.events.emit('dom-ready')
+    expect(f.attached.has(view)).toBe(false)
+    guest.events.emit('did-finish-load')
+    expect(f.attached.has(view)).toBe(true)
+  })
+
+  it('stays hidden when the view is detached, fails, or loses its account before its main frame loads', async () => {
+    const detached = fixture()
+    const one = await detached.openShown()
+    one.guest.events.emit('dom-ready')
+    detached.controller.setVisibility({ viewId: one.viewId, visible: false, overlayActive: false })
+    one.guest.events.emit('did-finish-load')
+    expect(detached.attached.has(one.view)).toBe(false)
+
+    const failed = fixture()
+    const two = await failed.openShown()
+    two.guest.events.emit('dom-ready')
+    two.guest.events.emit('did-fail-load', {}, -105, 'failed', `${ORIGIN}/home`, true)
+    two.guest.events.emit('did-finish-load')
+    expect(failed.attached.has(two.view)).toBe(false)
+
+    const switched = fixture()
+    const three = await switched.openShown()
+    three.guest.events.emit('dom-ready')
+    switched.switchAccount()
+    three.guest.events.emit('did-finish-load')
+    expect(switched.attached.has(three.view)).toBe(false)
+  })
+
+  it('ignores a ground that is not a plain hex colour', async () => {
+    const f = fixture()
+    const { view } = await f.openShown({ background: 'url(https://tracker.example/x)' })
+
+    expect(view.setBackgroundColor).not.toHaveBeenCalled()
+  })
+
+  it('never attaches a document that finished after the account generation changed', async () => {
+    const f = fixture()
+    const { guest, view } = await f.openShown()
+
+    f.switchAccount()
+    guest.events.emit('dom-ready')
+    guest.events.emit('did-finish-load')
+    expect(f.attached.has(view)).toBe(false)
+  })
+
+  it('never attaches a refused landing, and detaches a page that fails after painting', async () => {
+    const f = fixture()
+    const { guest, view } = await f.openShown()
+
+    f.ready(guest)
+    expect(f.attached.has(view)).toBe(true)
+    guest.events.emit('did-fail-load', {}, -105, 'failed', `${ORIGIN}/home`, true)
+    expect(f.attached.has(view)).toBe(false)
+    guest.events.emit('dom-ready')
+    expect(f.attached.has(view)).toBe(false)
+  })
+})
+
+describe('app view reload', () => {
+  it('reloads a painted app page in place without spending a new launch', async () => {
+    const f = fixture()
+    const { viewId, guest } = await f.openShown()
+
+    f.ready(guest, '/home/detail')
+    expect(f.launches).toHaveLength(1)
+    await f.controller.reload(viewId)
+    expect(guest.reloads).toBe(1)
+    expect(f.launches).toHaveLength(1)
+    expect(f.states.at(-1)).toMatchObject({ viewId, status: 'launching' })
+  })
+
+  it('never reloads a one-time launch URL: a document still at the launch path launches afresh', async () => {
+    const f = fixture()
+    const { viewId, guest } = await f.openShown()
+
+    f.ready(guest, LAUNCH_PATH)
+    await f.controller.reload(viewId)
+    await f.settle()
+    expect(guest.reloads).toBe(0)
+    expect(f.launches).toHaveLength(2)
+    expect(guest.loaded.at(-1)).toContain('code=2')
+  })
+
+  it('launches afresh after a failed load instead of reloading it', async () => {
+    const f = fixture()
+    const { viewId, guest } = await f.openShown()
+
+    guest.events.emit('did-fail-load', {}, -105, 'failed', `${ORIGIN}/home`, true)
+    await f.controller.reload(viewId)
+    await f.settle()
+    expect(guest.reloads).toBe(0)
+    expect(f.launches).toHaveLength(2)
+  })
+})
+
+describe('app view navigation and keys', () => {
+  it('reports and follows forward history', async () => {
+    const f = fixture()
+    const { viewId, guest } = await f.openShown()
+
+    guest.history.forward = true
+    guest.events.emit('did-navigate', {}, `${ORIGIN}/home`)
+    expect(f.states.at(-1)).toMatchObject({ viewId, canGoForward: true, matchedRouteId: 'home' })
+    f.controller.forward(viewId)
+    expect(guest.history.goForward).toHaveBeenCalledOnce()
+  })
+
+  it('leaves Escape and ⌘/Ctrl+1–9 to the page and keeps only the host chord (Sol R1 P1 #3)', async () => {
+    const f = fixture()
+    const { guest } = await f.openShown()
+    const key = (input: Record<string, unknown>) => {
+      const event = { preventDefault: vi.fn() }
+      guest.events.emit('before-input-event', event, { type: 'keyDown', ...input })
+
+      return event.preventDefault
+    }
+
+    const statesBefore = f.states.length
+    expect(key({ key: 'Escape' })).not.toHaveBeenCalled()
+
+    // A guest field or dialog owns its digits: nothing is cancelled, the host never takes focus.
+    for (const digit of ['1', '2', '9']) {
+      expect(key({ key: digit, meta: true })).not.toHaveBeenCalled()
+      expect(key({ key: digit, control: true })).not.toHaveBeenCalled()
+    }
+
+    expect(f.hostFocus).not.toHaveBeenCalled()
+    expect(f.states).toHaveLength(statesBefore)
+    expect(key({ key: 'H', meta: true, shift: true })).toHaveBeenCalledOnce()
+    expect(f.hostFocus).toHaveBeenCalledOnce()
+    expect(f.returned).toHaveBeenCalledOnce()
+  })
+
+  it("sends a supported Atum locale as Accept-Language on the app's own origin only (Sol R1 P2 #1)", async () => {
+    const f = fixture()
+
+    await f.openShown({ locale: 'vi' })
+    const session = [...f.sessions.values()][0]!
+
+    const send = (url: string, requestHeaders: Record<string, string> = { 'accept-language': 'en-US' }) => {
+      let out: Record<string, string> | undefined
+      session.headerListener!({ url, requestHeaders }, response => {
+        out = response.requestHeaders
+      })
+
+      return out
+    }
+
+    expect(send(`${ORIGIN}/api/data`)).toEqual({ 'Accept-Language': 'vi-VN,vi,en' })
+    // Third parties and look-alike hosts keep their headers untouched.
+    expect(send('https://tracker.example/pixel')).toEqual({ 'accept-language': 'en-US' })
+    expect(send('https://partner.example.evil.test/x')).toEqual({ 'accept-language': 'en-US' })
+
+    // An unknown locale never replaces the mapped one, and never reaches a header verbatim.
+    await f.controller.open({ app: 'partner', route_id: 'home', locale: 'xx-evil\r\nX-Injected: 1', start_param: 'other' })
+    await f.settle()
+    expect(send(`${ORIGIN}/api/data`)).toEqual({ 'Accept-Language': 'vi-VN,vi,en' })
+  })
+})
+
+describe('app view native edit menu', () => {
+  it('offers built-in edit roles over the attached live view only', async () => {
+    const f = fixture()
+    const { guest } = await f.openShown()
+    const menu = (params: Record<string, unknown>) => {
+      const event = { preventDefault: vi.fn() }
+      guest.events.emit('context-menu', event, params)
+
+      return event.preventDefault
+    }
+
+    // Not painted, so not attached: no menu at all.
+    expect(menu({ isEditable: true })).toHaveBeenCalled()
+    expect(f.editMenus).toHaveLength(0)
+
+    f.ready(guest)
+    menu({ isEditable: true, editFlags: { canCut: false, canCopy: false, canPaste: true, canSelectAll: true } })
+    expect(f.editMenus.at(-1)!.map(({ role, enabled }) => ({ role, enabled }))).toEqual([
+      { role: 'cut', enabled: false },
+      { role: 'copy', enabled: false },
+      { role: 'paste', enabled: true },
+      { role: 'selectAll', enabled: true }
+    ])
+    expect(guest.focus).toHaveBeenCalled()
+    menu({ selectionText: 'chosen words' })
+    expect(f.editMenus.at(-1)!.map(({ role, enabled }) => ({ role, enabled }))).toEqual([{ role: 'copy', enabled: true }])
+    menu({ selectionText: '   ', linkURL: `${ORIGIN}/x` })
+    expect(f.editMenus).toHaveLength(2)
+
+    f.switchAccount()
+    menu({ isEditable: true })
+    expect(f.editMenus).toHaveLength(2)
+  })
+})
+
+describe('presentation inputs', () => {
+  it('maps only known locales and plain hex grounds', () => {
+    expect(appViewAcceptLanguages('zh-hant')).toBe('zh-TW,zh-Hant,zh,en')
+    expect(appViewAcceptLanguages('toString')).toBeNull()
+    expect(appViewAcceptLanguages(undefined)).toBeNull()
+    expect(appViewBackground('#0a0B0c')).toBe('#0a0B0c')
+    expect(appViewBackground('#fff')).toBeNull()
+    expect(appViewBackground('red')).toBeNull()
+  })
+
+  it('builds the edit menu from the context alone', () => {
+    expect(appViewEditMenu({ isEditable: true }).map(item => item.role)).toEqual(['cut', 'copy', 'paste', 'selectAll'])
+    expect(appViewEditMenu({ selectionText: 'x' })).toEqual([{ role: 'copy', enabled: true }])
+    expect(appViewEditMenu({})).toEqual([])
+    expect(appViewEditMenu(undefined)).toEqual([])
+  })
+})
+
+describe('explicit retry is a distinct opening (Sol R1 P1 #1)', () => {
+  it('a fresh open while the first is still pending never hands both callers the same view', async () => {
+    const f = fixture()
+    f.holdManifests(true)
+    const first = f.controller.open({ app: 'partner', route_id: 'home', panelNavigation: true })
+    await f.settle()
+    const retry = f.controller.open({ app: 'partner', route_id: 'home', panelNavigation: true, fresh: true })
+    await f.settle()
+    f.releaseManifests()
+
+    const [stale, adopted] = await Promise.allSettled([first, retry])
+    expect(stale).toMatchObject({ status: 'rejected', reason: new Error('app_view_superseded') })
+    expect(adopted.status).toBe('fulfilled')
+    const { viewId } = (adopted as PromiseFulfilledResult<{ viewId: string }>).value
+    // Only the retry created a view: the superseded opening has no id a stale callback could close.
+    expect(f.guests).toHaveLength(1)
+    expect(f.guests[0]!.isDestroyed()).toBe(false)
+    expect(f.controller.states()).toEqual([{ viewId, status: 'launching' }])
+  })
+
+  it('a plain open still joins the pending one', async () => {
+    const f = fixture()
+    f.holdManifests(true)
+    const first = f.controller.open({ app: 'partner', route_id: 'home' })
+    const second = f.controller.open({ app: 'partner', route_id: 'home' })
+    await f.settle()
+    f.releaseManifests()
+    expect((await first).viewId).toBe((await second).viewId)
+    expect(f.guests).toHaveLength(1)
+  })
+
+  it('a fresh open replaces a live view with a new id instead of returning it', async () => {
+    const f = fixture()
+    const { viewId: old, guest } = await f.openShown()
+    const { viewId } = await f.controller.open({ app: 'partner', route_id: 'home', panelNavigation: true, fresh: true })
+    await f.settle()
+    expect(viewId).not.toBe(old)
+    expect(guest.isDestroyed()).toBe(true)
+    expect(f.guests.at(-1)!.isDestroyed()).toBe(false)
+    expect(f.controller.states().map(state => state.viewId)).toEqual([viewId])
+  })
+})
+
+describe('reload never replays a signed launch (Sol R1 P1 #2)', () => {
+  it.each([
+    [`${LAUNCH_PATH}/?code=1`, 'the launch path with a trailing slash'],
+    ['/callback?code=abc', 'a callback path carrying a code'],
+    ['/home?state=xyz', 'any sign-in parameter'],
+    [`${LAUNCH_PATH}/`, 'the launch path with a trailing slash and no query']
+  ])('launches afresh from %s (%s)', async path => {
+    const f = fixture()
+    const { viewId, guest } = await f.openShown()
+
+    f.ready(guest, path)
+    await f.controller.reload(viewId)
+    await f.settle()
+    expect(guest.reloads).toBe(0)
+    expect(f.launches).toHaveLength(2)
+  })
+
+  it('still reloads an ordinary app page with an innocuous query in place', async () => {
+    const f = fixture()
+    const { viewId, guest } = await f.openShown()
+
+    f.ready(guest, '/home/detail?tab=2')
+    await f.controller.reload(viewId)
+    expect(guest.reloads).toBe(1)
+    expect(f.launches).toHaveLength(1)
+  })
+})
+
+describe('native edit menu lifetime (Sol R1 P1 #7)', () => {
+  const raise = (guest: { events: EventEmitter }, params: Record<string, unknown> = { isEditable: true }) =>
+    guest.events.emit('context-menu', { preventDefault: () => {} }, params)
+
+  it('refuses the menu when focus is declined, by the window or by the guest', async () => {
+    const f = fixture()
+    const { guest } = await f.openShown()
+    f.ready(guest)
+
+    f.host.focused = false
+    raise(guest)
+    expect(f.editMenus).toHaveLength(0)
+    expect(guest.focus).not.toHaveBeenCalled()
+
+    f.host.focused = true
+    guest.focused = false
+    raise(guest)
+    expect(f.editMenus).toHaveLength(0)
+
+    guest.focused = true
+    raise(guest)
+    expect(f.editMenus).toHaveLength(1)
+  })
+
+  it('refuses the menu over a detached view', async () => {
+    const f = fixture()
+    const { viewId, guest } = await f.openShown()
+    f.ready(guest)
+    f.controller.setVisibility({ viewId, visible: false, overlayActive: false })
+    raise(guest)
+    expect(f.editMenus).toHaveLength(0)
+  })
+
+  it('runs each command on the originating guest only while it is live', async () => {
+    const f = fixture()
+    const { viewId, guest } = await f.openShown()
+    f.ready(guest)
+    raise(guest)
+    const items = f.editMenus.at(-1)!
+    items.find(item => item.role === 'paste')!.run()
+    expect(guest.paste).toHaveBeenCalledOnce()
+
+    // Detached while the menu is open: dismissed synchronously, and a late click is a no-op.
+    f.controller.setVisibility({ viewId, visible: false, overlayActive: false })
+    expect(f.menuHandles.at(-1)!.close).toHaveBeenCalledOnce()
+
+    for (const item of items) {
+      item.run()
+    }
+
+    expect(guest.cut).not.toHaveBeenCalled()
+    expect(guest.paste).toHaveBeenCalledOnce()
+    expect(guest.selectAll).not.toHaveBeenCalled()
+    expect(f.hostFocus).not.toHaveBeenCalled()
+  })
+
+  it('dismisses the menu synchronously when its view closes or its account is revoked', async () => {
+    const closing = fixture()
+    const one = await closing.openShown()
+    closing.ready(one.guest)
+    raise(one.guest)
+    const closed = closing.controller.close(one.viewId)
+    expect(closing.menuHandles.at(-1)!.close).toHaveBeenCalledOnce()
+    await closed
+    closing.editMenus.at(-1)!.find(item => item.role === 'cut')!.run()
+    expect(one.guest.cut).not.toHaveBeenCalled()
+
+    const revoked = fixture()
+    const two = await revoked.openShown()
+    revoked.ready(two.guest)
+    raise(two.guest)
+    const revocation = revoked.controller.revokeAccount({ accountKey: 'a'.repeat(64), generation: 1 })
+    expect(revoked.menuHandles.at(-1)!.close).toHaveBeenCalledOnce()
+    await revocation
+    revoked.editMenus.at(-1)!.find(item => item.role === 'paste')!.run()
+    expect(two.guest.paste).not.toHaveBeenCalled()
+  })
+
+  it('forgets a menu the person dismissed, so a later detach closes nothing stale', async () => {
+    const f = fixture()
+    const { viewId, guest } = await f.openShown()
+    f.ready(guest)
+    raise(guest)
+    f.menuHandles.at(-1)!.onClosed()
+    f.controller.setVisibility({ viewId, visible: false, overlayActive: false })
+    expect(f.menuHandles.at(-1)!.close).not.toHaveBeenCalled()
+  })
+})

@@ -66,7 +66,12 @@ import { Tip, TipNative } from '@/components/ui/tooltip'
 import { useMediaQuery } from '@/hooks/use-media-query'
 import { useI18n } from '@/i18n'
 import { appSurfaceIcon } from '@/lib/atum-app-surface-icons'
-import { ATUM_COMPACT_BREAKPOINT_PX, ATUM_WORKSPACE_DEFAULT_PERCENT } from '@/lib/atum-shell-geometry'
+import {
+  ATUM_COMPACT_BREAKPOINT_PX,
+  ATUM_DESTINATION_RAIL_WIDTH,
+  ATUM_ROSTER_WIDTH,
+  ATUM_WORKSPACE_DEFAULT_PERCENT
+} from '@/lib/atum-shell-geometry'
 import {
   AlertTriangle,
   ArrowBackUp,
@@ -208,6 +213,7 @@ import {
   parseAppBotOutcome,
   pollAppBotOutcome
 } from './app-bots/outcomes'
+import { appPanelCramped } from './app-bots/panel-width'
 import type { AppBotRouteRequest } from './app-bots/route-request'
 import { AppBotSetupCard } from './app-bots/setup-card'
 import { useAppBotComposerActions } from './app-bots/use-composer-actions'
@@ -7593,6 +7599,29 @@ function useWindowFacts() {
   return facts
 }
 
+/**
+ * An app room's side panel needs 360 px beside a readable chat. Where the split cannot hold both
+ * (a wide-enough window with the roster showing), the panel opens as the compact drawer instead.
+ */
+function useAppPanelCramped(active: boolean, sidebarShowing: boolean) {
+  const [cramped, setCramped] = useState(false)
+
+  useEffect(() => {
+    const update = () =>
+      setCramped(
+        active &&
+          appPanelCramped(window.innerWidth - ATUM_DESTINATION_RAIL_WIDTH - (sidebarShowing ? ATUM_ROSTER_WIDTH : 0))
+      )
+
+    update()
+    window.addEventListener('resize', update)
+
+    return () => window.removeEventListener('resize', update)
+  }, [active, sidebarShowing])
+
+  return active && cramped
+}
+
 function useCompact() {
   const [compact, setCompact] = useState(() => window.innerWidth < ATUM_COMPACT_BREAKPOINT_PX)
   useEffect(() => {
@@ -9116,7 +9145,10 @@ function MatrixAccountView({
   const currentWorkbenchScope = matrixWorkbenchScope(snapshot)
   const workspaceOpen = workspaceScope === currentWorkspaceScope
   const workspaceTabCount = workspaceTabs.scope === currentWorkspaceScope ? workspaceTabs.count : 0
-  const workspaceOverFrame = workspaceOpen && (compact || workspaceExpanded)
+  const appPanelDrawer = useAppPanelCramped(Boolean(roomBot) && !compact, sidebarShowing)
+  // The workbench's drawer: a compact window, or an app panel that cannot fit 360 px beside the chat.
+  const workbenchCompact = compact || appPanelDrawer
+  const workspaceOverFrame = workspaceOpen && (workbenchCompact || workspaceExpanded)
 
   useEffect(() => {
     setAppRouteRequest(current => (current?.scope === currentWorkbenchScope ? current : undefined))
@@ -11168,7 +11200,7 @@ function MatrixAccountView({
             <MatrixWorkbench
               appRouteRequest={appRouteRequest}
               browserRequest={browserRequest}
-              compact={compact}
+              compact={workbenchCompact}
               deskRequest={deskRequest}
               documentRequest={documentRequest}
               driveRequest={drivePreviewRequest}

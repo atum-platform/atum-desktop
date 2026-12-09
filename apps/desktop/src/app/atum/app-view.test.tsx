@@ -4,9 +4,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { I18nProvider } from '@/i18n'
 import { holdAppViewOverlay, overlapsAppView, resetAppViewOverlayForTests } from '@/store/app-view-overlay'
 
-import type { AppViewBridge, AppViewState } from '../../../shared/app-view/ipc'
+import { APP_VIEW_FALLBACK_GROUND, type AppViewBridge, type AppViewState } from '../../../shared/app-view/ipc'
 
-import { AtumAppView } from './app-view'
+import { AtumAppView, hostGround } from './app-view'
 
 type Bridge = AppViewBridge
 
@@ -84,7 +84,7 @@ describe('AtumAppView', () => {
     const view = mount(bridge)
     // Visibility is a layout effect; geometry is a later passive effect.
     await waitFor(() => expect(calls.some(call => call.name === 'setBounds')).toBe(true))
-    expect(calls[0]).toEqual({ name: 'open', args: [{ app: 'moon', route_id: 'readings' }] })
+    expect(calls[0]).toEqual({ name: 'open', args: [{ app: 'moon', background: '#ffffff', route_id: 'readings', locale: 'en' }] })
 
     const bounds = calls.find(call => call.name === 'setBounds')!.args[0] as {
       viewId: string
@@ -293,4 +293,140 @@ it('recovers from a changed policy by opening a new view, not reloading the old 
   expect(
     calls.some(call => call.name === 'setVisibility' && (call.args[0] as { viewId: string }).viewId === 'view-2')
   ).toBe(true)
+})
+
+it('follows geometry by events only: no polling timer while a view is open', async () => {
+  const interval = vi.spyOn(window, 'setInterval')
+  const bridge = {
+    open: vi.fn(async () => ({ viewId: 'view-poll' })),
+    setBounds: vi.fn(async () => ({ ok: true as const })),
+    setVisibility: vi.fn(async () => ({ ok: true as const })),
+    focus: vi.fn(async () => ({ ok: true as const })),
+    reload: vi.fn(async () => ({ ok: true as const })),
+    close: vi.fn(async () => ({ ok: true as const })),
+    onState: () => () => {}
+  }
+
+  render(
+    <I18nProvider configClient={null} initialLocale="en">
+      <AtumAppView app="partner" background="#101010" bridge={bridge} routeId="home" />
+    </I18nProvider>
+  )
+  await waitFor(() => expect(bridge.open).toHaveBeenCalledWith({ app: 'partner', route_id: 'home', background: '#101010', locale: 'en' }))
+  await waitFor(() => expect(bridge.setVisibility).toHaveBeenCalled())
+  // Testing Library's own `waitFor` polls at 50 ms; the view itself starts no timer.
+  expect(interval.mock.calls.filter(([, ms]) => ms !== 50)).toEqual([])
+  interval.mockRestore()
+})
+
+describe('Try again while the first open is still pending (Sol R1 P1 #1)', () => {
+  function deferredBridge() {
+    const pending: Array<(value: { viewId: string } | { error: string }) => void> = []
+    const calls: Array<{ name: string; args: unknown[] }> = []
+
+    const record = (name: string) => (...args: unknown[]) => {
+      calls.push({ name, args })
+
+      return Promise.resolve({ ok: true as const })
+    }
+
+    const bridge: Bridge = {
+      open: vi.fn(input => {
+        calls.push({ name: 'open', args: [input] })
+
+        return new Promise<{ viewId: string } | { error: string }>(resolve => pending.push(resolve))
+      }),
+      setBounds: record('setBounds') as Bridge['setBounds'],
+      setVisibility: record('setVisibility') as Bridge['setVisibility'],
+      focus: record('focus') as Bridge['focus'],
+      reload: record('reload') as Bridge['reload'],
+      close: record('close') as Bridge['close'],
+      onState: () => () => {}
+    }
+
+    return { bridge, calls, pending }
+  }
+
+  const flush = async () => {
+    for (let index = 0; index < 10; index += 1) {
+      await act(async () => {
+        await Promise.resolve()
+      })
+    }
+  }
+
+  const tryAgainWhilePending = async (first: string, second: string) => {
+    vi.useFakeTimers()
+    const { bridge, calls, pending } = deferredBridge()
+    mount(bridge, { panelPresentation: { failed: 'Failed', offline: 'Offline', slow: 'Still opening', retry: 'Try again' } })
+    expect(pending).toHaveLength(1)
+    act(() => {
+      vi.advanceTimersByTime(8_000)
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
+    expect(pending).toHaveLength(2)
+    // The retry asks main for a distinct opening, never a join of the pending one.
+    expect(calls.filter(call => call.name === 'open').map(call => (call.args[0] as { fresh?: boolean }).fresh)).toEqual([
+      undefined,
+      true
+    ])
+    // Both answers arrive, the superseded one first.
+    pending[0]!({ viewId: first })
+    pending[1]!({ viewId: second })
+    await flush()
+    vi.useRealTimers()
+
+    return calls
+  }
+
+  it('never closes the view the retry adopted, even when main hands both callbacks the same id', async () => {
+    const calls = await tryAgainWhilePending('view-same', 'view-same')
+
+    expect(calls.some(call => call.name === 'close')).toBe(false)
+    expect(
+      calls.some(call => call.name === 'setVisibility' && (call.args[0] as { viewId: string }).viewId === 'view-same')
+    ).toBe(true)
+  })
+
+  it('closes only the superseded view when the retry got its own', async () => {
+    const calls = await tryAgainWhilePending('view-old', 'view-new')
+
+    expect(calls.filter(call => call.name === 'close').map(call => call.args[0])).toEqual(['view-old'])
+    expect(
+      calls.some(call => call.name === 'setVisibility' && (call.args[0] as { viewId: string }).viewId === 'view-new')
+    ).toBe(true)
+  })
+})
+
+describe('first-paint ground (Sol R1 P1 #6a)', () => {
+  it('skips a translucent card for the nearest opaque theme ground', () => {
+    const node = document.createElement('div')
+    node.style.backgroundColor = 'rgba(255, 255, 255, 0.06)'
+    node.style.setProperty('--atum-bg', '#17181C')
+    document.body.append(node)
+    expect(hostGround(node)).toBe('#17181c')
+    node.remove()
+  })
+
+  it("falls back to Atum's opaque light or dark ground when no token resolves", () => {
+    const dark = document.createElement('div')
+    dark.className = 'dark'
+    const inner = document.createElement('div')
+    inner.style.backgroundColor = 'rgba(255, 255, 255, 0.7)'
+    dark.append(inner)
+    document.body.append(dark)
+    expect(hostGround(inner)).toBe(APP_VIEW_FALLBACK_GROUND.dark)
+    dark.className = 'ak-light'
+    expect(hostGround(inner)).toBe(APP_VIEW_FALLBACK_GROUND.light)
+    dark.remove()
+    expect(hostGround(null)).toMatch(/^#[0-9a-f]{6}$/)
+  })
+
+  it('always sends main an opaque ground when no look pack declares one', async () => {
+    const { bridge } = fakeBridge()
+    mount(bridge)
+    await waitFor(() => expect(bridge.open).toHaveBeenCalled())
+    const input = vi.mocked(bridge.open).mock.calls[0]![0]
+    expect(input.background).toMatch(/^#[0-9a-f]{6}$/)
+  })
 })

@@ -8,6 +8,8 @@ export interface ResolvedAppPanelLook {
   tone?: LookPackGround['tone']
   /** Kit theme for an open page's host: follows the page base, not the ground (a dark ground may sit over a paper page). */
   pageTone?: 'light' | 'dark'
+  /** The declared page base (`#rrggbb`) an open page's native view paints before its first document. */
+  pageBase?: string
   accent: string | null
   style: LookCssProperties
 }
@@ -44,7 +46,14 @@ export function resolveAppPanelLook(
     style['--look-accent'] = accent
   }
 
-  return { ground, tone: ground?.tone, ...(pageTone ? { pageTone } : {}), accent, style }
+  return {
+    ground,
+    tone: ground?.tone,
+    ...(pageTone ? { pageTone } : {}),
+    ...(pageBase && /^#[0-9a-f]{6}$/i.test(pageBase) ? { pageBase } : {}),
+    accent,
+    style
+  }
 }
 
 /** WCAG relative luminance: a page ground is light when black ink out-contrasts white on it. */

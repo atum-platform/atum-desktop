@@ -88,15 +88,108 @@
   width: 100%;
 }
 
-/* A page: Atum's bar (Back, the app, the page) over the app's own view. */
+/* Atum's one bar over an app page: Back/Forward, the app and its page (a page switcher), More.
+   While the panel is the workbench's only tab it is also the column's host row (Focus, Close,
+   the window controls when the panel owns the frame) and there is no tab strip above it. */
 .app-panel-bar {
+  position: relative;
   display: flex;
   height: var(--ak-h-lg);
   flex-shrink: 0;
   align-items: center;
-  gap: var(--ak-s2);
-  padding: 0 var(--ak-s2) 0 var(--ak-s2);
+  gap: var(--ak-s1);
+  padding: 0 var(--ak-s2);
   border-bottom: 0.5px solid var(--ak-line);
+}
+
+/* The merged row sits in the shell's title band: the band's height (the native view may never
+   rise into it), draggable between its controls, the right edge reserving native window tools. */
+.app-panel-bar--host {
+  height: var(--atum-l-header);
+  padding-inline: var(--ak-s3) max(0.625rem, var(--titlebar-tools-right, 0.625rem));
+  -webkit-app-region: drag;
+}
+
+.app-panel-bar--host :is(button, a, [role='button'], .app-panel-title) {
+  -webkit-app-region: no-drag;
+}
+
+.app-panel-title {
+  display: flex;
+  min-width: 0;
+  flex: 0 1 auto;
+  margin: 0;
+  font: var(--ak-t-body-strong);
+}
+
+/* The app and its live page; with more than one page it opens the page list. */
+.app-panel-switch {
+  display: inline-flex;
+  min-width: 0;
+  height: var(--ak-h-md);
+  align-items: center;
+  gap: var(--ak-s2);
+  padding: 0 var(--ak-s2) 0 var(--ak-s1);
+  border-radius: var(--ak-r-sm);
+  color: inherit;
+  font: inherit;
+}
+
+button.app-panel-switch:hover,
+button.app-panel-switch[data-state='open'] {
+  background: var(--ak-fill-quiet);
+}
+
+.app-panel-switch-caret {
+  width: var(--ak-i-sm);
+  height: var(--ak-i-sm);
+  flex-shrink: 0;
+  color: var(--ak-ink-3);
+}
+
+.app-panel-bar-spacer {
+  min-width: var(--ak-s2);
+  flex: 1;
+}
+
+/* "Opened in browser": one quiet line beside the menu that did it, gone on its own. */
+.app-panel-bar-note {
+  display: inline-flex;
+  min-width: 0;
+  align-items: center;
+  gap: var(--ak-s1);
+  overflow: hidden;
+  color: var(--ak-ink-2);
+  font: var(--ak-t-callout);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.app-panel-bar-note > .ak-icon {
+  width: var(--ak-i-sm);
+  height: var(--ak-i-sm);
+  flex-shrink: 0;
+}
+
+/* The page's progress: along the bar's bottom edge, inside the bar, so the native view below
+   can never cover it. */
+.app-panel-hairline {
+  position: absolute;
+  inset: auto 0 -0.5px;
+  pointer-events: none;
+}
+
+/* A slow page: a calm line and a fresh-launch Retry, in the flow above the view. */
+.app-panel-slow {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--ak-s3);
+  padding: var(--ak-s2) var(--ak-s3);
+  border-bottom: 0.5px solid var(--ak-line);
+  color: var(--ak-ink-2);
+  font: var(--ak-t-callout);
 }
 
 .app-panel-view {

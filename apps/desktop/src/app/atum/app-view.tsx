@@ -7,7 +7,7 @@ import { AlertCircle, WifiOff } from '@/lib/icons'
 import { trackAppViewAttachment } from '@/store/app-view-attachment'
 import { $appViewOverlayCount, setAppViewRect } from '@/store/app-view-overlay'
 
-import type { AppViewBridge, AppViewError, AppViewState } from '../../../shared/app-view/ipc'
+import { APP_VIEW_FALLBACK_GROUND, type AppViewBridge, type AppViewError, type AppViewState } from '../../../shared/app-view/ipc'
 
 /**
  * The renderer half of an app view. Main owns the `WebContentsView`; this
@@ -28,6 +28,64 @@ function sameBounds(
   return a !== null && a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height
 }
 
+/** A plain opaque colour as `#rrggbb`; translucent, `color-mix()` or unknown values are not a ground. */
+function opaqueHex(value: string | null | undefined): string | undefined {
+  const text = value?.trim() ?? ''
+  const hex = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(text)
+
+  if (hex) {
+    const digits = hex[1]!.length === 3 ? [...hex[1]!].map(digit => digit + digit).join('') : hex[1]!
+
+    return `#${digits.toLowerCase()}`
+  }
+
+  const match = /^rgba?\((\d+),\s*(\d+),\s*(\d+)(?:,\s*([\d.]+))?\)$/.exec(text)
+
+  if (!match || (match[4] !== undefined && Number(match[4]) < 1)) {
+    return undefined
+  }
+
+  return `#${match.slice(1, 4).map(entry => Math.min(255, Number(entry)).toString(16).padStart(2, '0')).join('')}`
+}
+
+/** Atum's own grounds, nearest first; a translucent card is skipped for the ground beneath it. */
+const GROUND_TOKENS = ['--app-panel-page-base', '--atum-ground', '--atum-bg', '--ak-ground', '--atum-surface'] as const
+
+/**
+ * Always an opaque `#rrggbb` for the view's first paint: the host element's own ground when it is
+ * opaque, else the nearest opaque theme token, else Atum's light or dark ground for the tone in
+ * force (a look pack's tone first). A translucent `--atum-card` never leaves the view unpainted.
+ */
+export function hostGround(node: HTMLElement | null): string {
+  if (node) {
+    const style = getComputedStyle(node)
+    const own = opaqueHex(style.backgroundColor)
+
+    if (own) {
+      return own
+    }
+
+    for (const token of GROUND_TOKENS) {
+      const value = opaqueHex(style.getPropertyValue(token) || node.style.getPropertyValue(token))
+
+      if (value) {
+        return value
+      }
+    }
+  }
+
+  const toned = node?.closest('.ak-dark, .ak-light, .dark, .light') ?? document.documentElement
+
+  const dark = toned.matches('.ak-dark, .dark')
+    || (!toned.matches('.ak-light, .light') && typeof window.matchMedia === 'function'
+      && window.matchMedia('(prefers-color-scheme: dark)').matches)
+
+  return dark ? APP_VIEW_FALLBACK_GROUND.dark : APP_VIEW_FALLBACK_GROUND.light
+}
+
+/** A page still opening after this long gets a calm notice and a fresh-launch Retry; it is never killed. */
+export const APP_VIEW_SLOW_NOTICE_MS = 8_000
+
 function measure(node: HTMLElement): { x: number; y: number; width: number; height: number } {
   const rect = node.getBoundingClientRect()
 
@@ -46,17 +104,22 @@ export function AtumAppView({
   app,
   bridge: injectedBridge,
   hidden = false,
+  fresh = false,
   onConnect,
   linkRecovery,
   routeId,
   startParam,
   onNavigation,
+  onLoadingChange,
+  background,
   panelPresentation: panelCopy
 }: {
   app: string
   /** Matrix supplies its own narrow capability; Atum retains the preload fallback. */
   bridge?: AppViewBridge
   hidden?: boolean
+  /** Ask main for a distinct opening on first mount (panel Reload / same-route reopen). */
+  fresh?: boolean
   /** Opens the connect card for `not_linked` / `unlinked`; the view itself never navigates to a login. */
   onConnect?: () => void
   linkRecovery?: { label: string; message: string }
@@ -64,10 +127,17 @@ export function AtumAppView({
   /** A Bot API route button's opaque start parameter; main decides whether it may be used. */
   startParam?: string
   onNavigation?: (state: AppViewState) => void
+  /** The page is opening or reloading; the panel draws its progress line above the native view. */
+  onLoadingChange?: (loading: boolean) => void
+  /** The app's declared page ground (`#rrggbb`); else the host element's own ground. */
+  background?: string
   /** Inside the app side panel: host-drawn states (one glyph, one line, one action) with its copy. */
-  panelPresentation?: { failed: string; offline: string }
+  panelPresentation?: { failed: string; offline: string; slow?: string; retry?: string }
 }) {
-  const { t } = useI18n()
+  const { locale, t } = useI18n()
+  // Presentation read at open time only: a theme or language change never reopens a page.
+  const presentation = useRef({ background, locale })
+  presentation.current = { background, locale }
   const panelPresentation = Boolean(panelCopy)
   const navigationCallback = useRef(onNavigation)
   navigationCallback.current = onNavigation
@@ -102,6 +172,9 @@ export function AtumAppView({
   const overlayCount = useStore($appViewOverlayCount)
   const [intersecting, setIntersecting] = useState(true)
   const lastBounds = useRef<{ x: number; y: number; width: number; height: number } | null>(null)
+  /** The latest opening's outcome (its adopted view id, or null), and the view this component holds. */
+  const latestOpen = useRef<Promise<string | null> | null>(null)
+  const adoptedView = useRef<string | null>(null)
   const viewId = phase.kind === 'open' ? phase.viewId : null
   const failed = panelPresentation && (phase.kind === 'failed' || (phase.kind === 'open' && phase.state === 'error'))
   const bridge = injectedBridge ?? window.hermesDesktop?.appView
@@ -115,24 +188,6 @@ export function AtumAppView({
 
     let active = true
     let opened: string | null = null
-
-    const deadline = panelPresentation
-      ? window.setTimeout(() => {
-          setPhase(current => {
-            if (current.kind === 'opening' || (current.kind === 'open' && current.state === 'launching')) {
-              active = false
-
-              if (opened) {
-                void bridge.close(opened)
-              }
-
-              return { kind: 'failed', error: 'load_failed' }
-            }
-
-            return current
-          })
-        }, 15_000)
-      : undefined
 
     const stopState = bridge.onState(state => {
       if (!active || state.viewId !== opened) {
@@ -153,20 +208,48 @@ export function AtumAppView({
       )
     })
 
-    void bridge
+    const ground = presentation.current.background ?? hostGround(hostRef.current)
+
+    // A superseded opening's view is released only once every newer opening has answered, and
+    // never when one of them adopted that same view: Try again can fire while this open is still
+    // waiting on main, and the retry's view must not be closed by this callback.
+    const release = async (released: string, own: Promise<string | null>) => {
+      let latest = latestOpen.current
+
+      while (latest && latest !== own) {
+        await latest
+
+        if (latestOpen.current === latest) {
+          break
+        }
+
+        latest = latestOpen.current
+      }
+
+      if (adoptedView.current !== released) {
+        void bridge.close(released)
+      }
+    }
+
+    const outcome: Promise<string | null> = bridge
       .open({
         app,
         route_id: routeId,
         ...(panelPresentation ? { panelNavigation: true } : {}),
-        ...(startParam ? { start_param: startParam } : {})
+        ...(startParam ? { start_param: startParam } : {}),
+        background: ground,
+        locale: presentation.current.locale,
+        // Every reopen (Try again, Retry, back online, or panel Reload / same-route remount)
+        // is a distinct opening in main, never a join against a pending view.
+        ...(attempt > 0 || fresh ? { fresh: true } : {})
       })
       .then(result => {
         if (!active) {
           if ('viewId' in result) {
-            void bridge.close(result.viewId)
+            void release(result.viewId, outcome)
           }
 
-          return
+          return null
         }
 
         if ('error' in result) {
@@ -181,29 +264,39 @@ export function AtumAppView({
                   : 'temporarily_unavailable'
           })
 
-          return
+          return null
         }
 
         opened = result.viewId
+        adoptedView.current = result.viewId
         lastBounds.current = null
         setPhase({ kind: 'open', viewId: result.viewId, state: 'launching' })
+
+        return result.viewId
       })
       .catch(() => {
         if (active) {
           setPhase({ kind: 'failed', error: 'temporarily_unavailable' })
         }
+
+        return null
       })
+
+    latestOpen.current = outcome
 
     return () => {
       active = false
       stopState()
-      window.clearTimeout(deadline)
 
       if (opened) {
+        if (adoptedView.current === opened) {
+          adoptedView.current = null
+        }
+
         void bridge.close(opened)
       }
     }
-  }, [app, attempt, bridge, panelPresentation, routeId, startParam])
+  }, [app, attempt, bridge, fresh, panelPresentation, routeId, startParam])
 
   const report = useCallback(() => {
     const node = hostRef.current
@@ -221,8 +314,8 @@ export function AtumAppView({
     }
   }, [bridge, hidden, intersecting, viewId])
 
-  // Geometry: element resize, window resize, layout and scroll, transition
-  // end, and a final measurement after transitions.
+  // Geometry, event-driven only: element resize, visibility, window resize, layout and scroll,
+  // and the end of a transition or animation. No polling timer.
   useEffect(() => {
     const node = hostRef.current
 
@@ -247,7 +340,7 @@ export function AtumAppView({
     window.addEventListener('resize', onWindow)
     document.addEventListener('scroll', onWindow, true)
     document.addEventListener('transitionend', onWindow, true)
-    const settle = window.setInterval(report, 500)
+    document.addEventListener('animationend', onWindow, true)
 
     return () => {
       observer.disconnect()
@@ -255,7 +348,7 @@ export function AtumAppView({
       window.removeEventListener('resize', onWindow)
       document.removeEventListener('scroll', onWindow, true)
       document.removeEventListener('transitionend', onWindow, true)
-      window.clearInterval(settle)
+      document.removeEventListener('animationend', onWindow, true)
     }
   }, [report, viewId])
 
@@ -294,6 +387,36 @@ export function AtumAppView({
     [bridge, viewId]
   )
 
+  const loading =
+    !offline &&
+    !(phase.kind === 'failed' || (phase.kind === 'open' && phase.state === 'error')) &&
+    (phase.kind === 'opening' || (phase.kind === 'open' && phase.state === 'launching'))
+
+  const loadingCallback = useRef(onLoadingChange)
+  loadingCallback.current = onLoadingChange
+  useEffect(() => loadingCallback.current?.(loading), [loading])
+  useEffect(() => () => loadingCallback.current?.(false), [])
+
+  const [slow, setSlow] = useState(false)
+
+  useEffect(() => {
+    setSlow(false)
+
+    if (!loading || !panelCopy?.slow) {
+      return
+    }
+
+    const timer = window.setTimeout(() => setSlow(true), APP_VIEW_SLOW_NOTICE_MS)
+
+    return () => window.clearTimeout(timer)
+  }, [attempt, loading, panelCopy?.slow, viewId])
+
+  // A fresh view and a fresh launch; the slow one is closed only now, by the person's choice.
+  const reopen = () => {
+    setPhase({ kind: 'opening' })
+    setAttempt(current => current + 1)
+  }
+
   const retry = () => {
     if (!bridge) {
       return
@@ -303,8 +426,7 @@ export function AtumAppView({
     // what this view opened under. Reloading keeps that view, and its answer,
     // so recovery reopens instead.
     if (reopenToRecover) {
-      setPhase({ kind: 'opening' })
-      setAttempt(current => current + 1)
+      reopen()
 
       return
     }
@@ -340,8 +462,8 @@ export function AtumAppView({
     account_unavailable: t.atum.appView.accountUnavailable
   }
 
-  // In the panel every failure reopens the page (the slow-page deadline closed its view);
-  // standalone views keep their own per-error recovery.
+  // In the panel every failure reopens the page as a fresh launch (never a reload of a
+  // one-time launch URL); standalone views keep their own per-error recovery.
   const reopenToRecover = error === 'app_unavailable' || (panelPresentation && error !== null)
 
   const retryable =
@@ -356,6 +478,15 @@ export function AtumAppView({
       data-atum-app-view-route={routeId}
       data-atum-app-view-state={error ? 'error' : phase.kind === 'open' ? phase.state : phase.kind}
     >
+      {slow && loading && panelCopy?.slow ? (
+        // In the flow above the host, so the native view shrinks beneath it and never covers it.
+        <div className="app-panel-slow" data-app-panel-slow role="status">
+          <span>{panelCopy.slow}</span>
+          <button className="ak-btn ak-btn--sm" onClick={reopen} type="button">
+            {panelCopy.retry ?? t.atum.appView.retry}
+          </button>
+        </div>
+      ) : null}
       <div className="relative min-h-0 flex-1 bg-(--atum-card)" ref={hostRef}>
         {offline && panelCopy && (
           <div className="app-panel-state absolute inset-0" data-app-panel-state role="status">
@@ -363,16 +494,17 @@ export function AtumAppView({
             <p>{panelCopy.offline}</p>
           </div>
         )}
-        {!offline && (phase.kind === 'opening' || (phase.kind === 'open' && phase.state === 'launching' && !error)) ? (
+        {loading ? (
+          // The panel's progress line lives in its header, above the native view's bounds.
           <div
             className={
               panelPresentation
-                ? 'app-panel-progress absolute inset-x-0 top-0'
+                ? 'sr-only'
                 : 'absolute inset-0 flex items-center justify-center text-[length:var(--atum-t-ui)] text-(--atum-ink-muted)'
             }
             role="status"
           >
-            <span className={panelPresentation ? 'sr-only' : undefined}>{t.atum.appView.loading}</span>
+            <span>{t.atum.appView.loading}</span>
           </div>
         ) : null}
         {!offline && error && panelCopy ? (

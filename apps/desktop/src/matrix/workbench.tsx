@@ -28,6 +28,7 @@ import type { AgentScreenTransport } from './agent-screen/transport'
 import { agentScreenAskEvent } from './agent-screen/use-status'
 import { directAppBot } from './app-bots/direct-app'
 import { AppBotPanel } from './app-bots/panel'
+import { APP_PANEL_MIN_WIDTH, fitAppPanelWidth, MIN_CHAT_WIDTH_BESIDE_PANEL, readAppPanelWidth, saveAppPanelWidth } from './app-bots/panel-width'
 import type { AppBotRouteRequest } from './app-bots/route-request'
 import { registerBrowserUpdateCheckpoint, saveBrowserUpdate, takeBrowserUpdate } from './browser-update-checkpoint'
 import { useMatrixCopy } from './copy'
@@ -79,9 +80,6 @@ interface MatrixWorkbenchTabState {
   screenOpen: boolean
   selected: MatrixWorkbenchSelection
 }
-
-/** Below this, the chat beside an open side panel is too narrow to read. */
-const MIN_CHAT_WIDTH_BESIDE_PANEL = 440
 
 interface DrivePreviewKinds {
   pdf: string
@@ -348,12 +346,15 @@ export function MatrixWorkbench({
 
   useEffect(() => {
     if (!scopeReady) {return}
+
     return registerBrowserUpdateCheckpoint(() => {
       const tabs = browserTabs.filter(tab => tab.url !== 'about:blank' && tab.status !== 'start')
       const urls = tabs.flatMap(tab => tab.status === 'ready' ? browserUpdateUrl(tab.url) ?? [] : [])
+
       if (urls.length !== tabs.length) {
         throw new Error('browser_update_tab_unavailable')
       }
+
       saveBrowserUpdate(window.localStorage, scope, {
         urls, selected: tabs.findIndex(tab => scopedTabState.selected === `browser:${tab.id}`), open: !hidden
       })
@@ -363,10 +364,12 @@ export function MatrixWorkbench({
   useEffect(() => {
     if (!scopeReady || tabState.scope !== scope) {return}
     const saved = takeBrowserUpdate(window.localStorage, scope)
+
     if (!saved) {return}
     const browsers = saved.urls.map(url => createConsumerBrowserTab(url))
     const active = browsers[saved.selected]
     setTabState(current => ({ ...current, browsers, selected: active ? `browser:${active.id}` : current.selected }))
+
     if (saved.open) {onBrowserUpdateRestored?.(scope)}
   }, [scope, scopeReady, tabState.scope, onBrowserUpdateRestored])
 
@@ -400,6 +403,14 @@ export function MatrixWorkbench({
 
   const tabCount =
     (tabOpen ? 1 : 0) + (hasDrivePreview ? 1 : 0) + (screenOpen ? 1 : 0) + browserTabs.length + terminalTabs.length
+
+  // The app panel alone in the workbench draws the column's single host row itself. Beside any
+  // other tab (a document, a browser, a terminal) the tab strip stays and keeps the app's tab.
+  const appPanelSole = Boolean(botApp) && selected === 'launcher' && tabCount === 0
+  const panelAppId = botApp?.app_id
+  const [panelWidth, setPanelWidth] = useState<{ appId: string; width: number | null } | null>(null)
+  const storedPanelWidth = useMemo(() => (panelAppId ? readAppPanelWidth(panelAppId) : null), [panelAppId])
+  const preferredPanelWidth = panelAppId ? (panelWidth?.appId === panelAppId ? panelWidth.width : storedPanelWidth) : null
   useMatrixTerminalRead(snapshot, scope, selected.startsWith('terminal:') ? activeTerminalId : null, !hidden && !obstructed)
   const matrixBrowser = window.atumMatrix.consumerBrowser
 
@@ -708,9 +719,12 @@ export function MatrixWorkbench({
               ? `browser:${activeBrowserId}`
               : undefined
       }
+      bare={appPanelSole}
       drawer={compact}
+      fitWidth={botApp ? fitAppPanelWidth : undefined}
       fullFrame={expanded}
       hidden={hidden}
+      minWidth={botApp ? APP_PANEL_MIN_WIDTH : undefined}
       motionPhase={motion.phase}
       onActivate={id =>
         updateScopedTabState(current => ({
@@ -786,8 +800,17 @@ export function MatrixWorkbench({
       onExpand={onExpand}
       onMotionEnd={motion.finishExit}
       onPercentChange={onPercentChange}
+      onWidthChange={
+        panelAppId
+          ? width => {
+              saveAppPanelWidth(panelAppId, width)
+              setPanelWidth({ appId: panelAppId, width: readAppPanelWidth(panelAppId) })
+            }
+          : undefined
+      }
       panelId={panelId}
       percent={percent}
+      preferredWidth={preferredPanelWidth}
       tabs={[
         // The agent's own tab, pinned first: its face and name, no ×.
         ...(deskAgent
@@ -816,12 +839,15 @@ export function MatrixWorkbench({
           title: tab.title,
           icon: <World aria-hidden className="size-3.5" />
         })),
-        ...(selected === 'launcher'
+        // An app room's panel keeps its tab whichever tab is selected (it stays mounted, hidden,
+        // behind the others): clicking it returns to the app page. Close panel is its way out.
+        ...(selected === 'launcher' || botApp
           ? [
               {
                 id: 'launcher',
                 title: botApp?.bot?.display_name ?? t.atum.workspace.launcherTab,
-                icon: <World aria-hidden className="size-3.5" />
+                icon: <World aria-hidden className="size-3.5" />,
+                ...(botApp ? { pinned: true } : {})
               }
             ]
           : [])
@@ -1017,6 +1043,16 @@ export function MatrixWorkbench({
           {botApp ? <AppBotPanel
             app={botApp}
             botApiRoom={botApiRoom}
+            chrome={
+              appPanelSole
+                ? {
+                    // Close is the way back here; no second "Back to chat" beside it.
+                    windowControls: compact || expanded ? windowControls : undefined,
+                    focus: compact ? undefined : { active: expanded, onChange: onExpand },
+                    onClose: closeWorkbench
+                  }
+                : undefined
+            }
             hidden={hidden || obstructed || selected !== 'launcher' || (compact && motion.phase !== 'open')}
             key={`${snapshot.petScope ?? ''}:${scope}:${botApp.app_version_id}`}
             onBackToChat={closeWorkbench}

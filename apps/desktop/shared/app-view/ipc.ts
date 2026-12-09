@@ -15,11 +15,16 @@ export const APP_VIEW_IPC = {
   focus: 'atum:app-view:focus',
   reload: 'atum:app-view:reload',
   back: 'atum:app-view:back',
+  forward: 'atum:app-view:forward',
   external: 'atum:app-view:external',
   close: 'atum:app-view:close',
   /** main → renderer */
   state: 'atum:app-view:state'
 } as const
+
+/** Atum's opaque light and dark window grounds: the view's first paint when no opaque theme token
+ * resolves (a translucent `--atum-card` is never a ground). */
+export const APP_VIEW_FALLBACK_GROUND = { light: '#ffffff', dark: '#141416' } as const
 
 export interface AppViewOpenInput {
   app: string
@@ -29,6 +34,14 @@ export interface AppViewOpenInput {
   /** A Bot API route button's opaque `start_param`. Main appends it only as the
    * `#atum_start_param=` fragment of a validated `atum.app-launch/2` launch URL. */
   start_param?: string
+  /** Cosmetic only: the host ground (`#rrggbb`) the view paints before its first document, so a
+   * loading page never flashes white. Main ignores anything that is not a plain hex colour. */
+  background?: string
+  /** Atum's interface locale. Main maps a supported code onto the guest's `Accept-Language`. */
+  locale?: string
+  /** The person's explicit retry: main starts a distinct opening (and view) instead of joining an
+   * in-flight or live one, so a superseded renderer callback can never close the retry's view. */
+  fresh?: boolean
 }
 
 export interface AppViewOpenResult {
@@ -57,7 +70,7 @@ export interface AppViewVisibilityInput {
 
 /**
  * Typed failure vocabulary shown in the tab body. Platform launch refusals
- * arrive verbatim; Moon's landing header maps onto the same set; transport
+ * arrive verbatim; a catalog app's landing header maps onto the same set; transport
  * and policy outcomes are named here.
  */
 export type AppViewError =
@@ -79,8 +92,8 @@ export type AppViewStatus = 'launching' | 'ready' | 'error' | 'destroyed'
 
 export interface AppViewState {
   viewId: string
-  panelCommand?: 'focus-chat' | number
   canGoBack?: boolean
+  canGoForward?: boolean
   matchedRouteId?: string | null
   atRouteRoot?: boolean
   status: AppViewStatus
@@ -102,6 +115,7 @@ export interface AppViewBridge {
   setVisibility: (input: AppViewVisibilityInput) => Promise<AppViewResult<{ ok: true }>>
   focus: (viewId: string) => Promise<AppViewResult<{ ok: true }>>
   back?: (viewId: string) => Promise<AppViewResult<{ ok: true }>>
+  forward?: (viewId: string) => Promise<AppViewResult<{ ok: true }>>
   external?: (viewId: string) => Promise<AppViewResult<{ ok: true }>>
   reload: (viewId: string) => Promise<AppViewResult<{ ok: true }>>
   close: (viewId: string) => Promise<AppViewResult<{ ok: true }>>

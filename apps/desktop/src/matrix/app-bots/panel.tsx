@@ -1,17 +1,36 @@
 import './panel.css'
 
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import { AppCatalogAvatar } from '@/app/atum/app-catalog-presentation'
 import { AtumAppView } from '@/app/atum/app-view'
 import { Button } from '@/components/ui/button'
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuShortcut,
+  DropdownMenuTrigger
+} from '@/components/ui/dropdown-menu'
 import { NoticeBand } from '@/components/ui/error-state'
 import { Tip } from '@/components/ui/tooltip'
 import { VerifiedMark } from '@/components/verified-mark'
 import { useMediaQuery } from '@/hooks/use-media-query'
 import { useI18n } from '@/i18n'
 import { appSurfaceIcon } from '@/lib/atum-app-surface-icons'
-import { ChevronLeft, ExternalLink } from '@/lib/icons'
+import {
+  ArrowsDiagonal,
+  ArrowsDiagonalMinimize,
+  Check,
+  ChevronDown,
+  ChevronLeft,
+  ChevronRight,
+  ExternalLink,
+  MoreHorizontal,
+  RefreshCw,
+  X
+} from '@/lib/icons'
+import { formatCombo, isEditableTarget } from '@/lib/keybinds/combo'
 import { cn } from '@/lib/utils'
 
 import { type AppDescriptor, appLocalizedCopy } from '../../../shared/app-catalog'
@@ -21,7 +40,6 @@ import type { MatrixAppMenu, MatrixSnapshot } from '../../../shared/matrix'
 import { matrixDisplayMode } from '../../../shared/matrix-display-preferences'
 import { appVerificationTier } from '../../../shared/verification'
 import { useAppCopy } from '../app-copy'
-import { focusMatrixComposer } from '../composer-focus'
 
 import { panelCopy } from './panel-copy'
 import { resolveAppPanelLook } from './panel-look'
@@ -29,10 +47,26 @@ import type { AppBotRouteRequest } from './route-request'
 
 type Route = MatrixAppMenu['routes'][number]
 
+/** How long "Opened in browser" stays beside the menu that did it. */
+const OPENED_NOTICE_MS = 2_400
+
+/**
+ * The workbench's own controls, handed to the panel while it is the workbench's only tab: the
+ * panel's bar then *is* the column's single host row (no tab strip above it).
+ */
+export interface AppPanelHostChrome {
+  /** Leads the row when the panel owns the frame (drawer or focus). */
+  windowControls?: ReactNode
+  /** Focus mode: the panel over the chat column. Absent where there is no split to return to. */
+  focus?: { active: boolean; onChange(value: boolean): void }
+  onClose(): void
+}
+
 /** Preserve user-visible identity, state and recovery behavior across connection changes. */
 export function AppBotPanel({
   app,
   botApiRoom,
+  chrome,
   hidden,
   onBackToChat,
   onRequestConsumed,
@@ -42,6 +76,8 @@ export function AppBotPanel({
   app: AppDescriptor
   /** Bot API apps own their web login, so their room never needs an Atum account link. */
   botApiRoom: boolean
+  /** Present while the panel is the workbench's sole tab: one merged host row. */
+  chrome?: AppPanelHostChrome
   hidden: boolean
   onBackToChat(): void
   onRequestConsumed?(serial: number): void
@@ -57,13 +93,20 @@ export function AppBotPanel({
   const [menu, setMenu] = useState<MatrixAppMenu | null>(null)
   const [failed, setFailed] = useState(false)
   const [attempt, setAttempt] = useState(0)
-  const [selected, setSelected] = useState<string | null>(null)
+  const [page, setPage] = useState<{ routeId: string | null; revision: number; fresh: boolean }>({
+    routeId: null,
+    revision: 0,
+    fresh: false
+  })
+  const selected = page.routeId
   // A bot message's route button may carry a start parameter for the page it opens; it belongs to
   // that one opening only, never to a page the person picks afterwards.
   const [startParam, setStartParam] = useState<string>()
-  // Choosing a page again reopens it, even when it is the page already open.
-  const [pageRevision, setPageRevision] = useState(0)
   const [navigation, setNavigation] = useState<AppViewState | null>(null)
+  const [loading, setLoading] = useState(false)
+  const [openedInBrowser, setOpenedInBrowser] = useState(false)
+  // `default_page` opens once per panel, on the first menu; Back to the pages never re-triggers it.
+  const defaultConsidered = useRef(false)
   // Read inside the effect without making the menu itself a dependency (that would re-read).
   const holdsMenu = useRef(false)
   holdsMenu.current = menu !== null
@@ -85,7 +128,7 @@ export function AppBotPanel({
 
     if (!menuAllowed) {
       setMenu(null)
-      setSelected(null)
+      setPage(prev => ({ routeId: null, revision: prev.revision, fresh: false }))
       setStartParam(undefined)
 
       return
@@ -173,17 +216,16 @@ export function AppBotPanel({
 
   const currentRoute = launchable.find(route => route.id === selected)
 
-  const choose = (id: string) => {
-    setPageRevision(value => value + 1)
+  const choose = useCallback((id: string) => {
+    setPage(prev => ({ routeId: id, revision: prev.revision + 1, fresh: prev.routeId === id }))
     setNavigation(null)
     setStartParam(undefined)
-    setSelected(id)
-  }
+  }, [])
 
   const goHome = () => {
     setNavigation(null)
     setStartParam(undefined)
-    setSelected(null)
+    setPage(prev => ({ routeId: null, revision: prev.revision, fresh: false }))
   }
 
   // Back walks the page's own history first; at a page's root it returns to the app's pages.
@@ -195,31 +237,82 @@ export function AppBotPanel({
     }
   }
 
+  const goForward = () => {
+    if (navigation?.canGoForward) {
+      void bridge?.view.forward?.(navigation.viewId)
+    }
+  }
+
+  // A loaded page reloads (main never reloads a one-time launch URL: it launches afresh);
+  // a page that failed or never opened is reopened as a fresh launch so main supersedes
+  // any in-flight opening instead of returning the same view ID to both mounts.
+  const reload = () => {
+    if (navigation && navigation.status === 'ready') {
+      void bridge?.view.reload(navigation.viewId)
+    } else {
+      setNavigation(null)
+      setPage(prev => ({ ...prev, revision: prev.revision + 1, fresh: true }))
+    }
+  }
+
+  const openInBrowser = () => {
+    if (!navigation || !bridge?.view.external) {
+      return
+    }
+
+    void bridge.view.external(navigation.viewId).then(result => {
+      if (!('error' in result)) {
+        setOpenedInBrowser(true)
+      }
+    }, () => undefined)
+  }
+
+  useEffect(() => {
+    if (!openedInBrowser) {
+      return
+    }
+
+    const timer = window.setTimeout(() => setOpenedInBrowser(false), OPENED_NOTICE_MS)
+
+    return () => window.clearTimeout(timer)
+  }, [openedInBrowser])
+
   // A URL match retitles the bar only onto a page this panel shows (or the open one): an app
   // whose chat route sits at "/" must not retitle every undeclared sub-page with the chat's name.
   const matched = navigation?.matchedRouteId
   const activeId = matched && (matched === selected || routes.some(route => route.id === matched)) ? matched : selected
   const shownRoute = launchable.find(route => route.id === activeId) ?? currentRoute
 
+  // The guest owns its own keys (T7): ⌘/Ctrl+1–9 switch pages only while the host has focus.
   const onNavigation = (state: AppViewState) => {
-    if (state.panelCommand === 'focus-chat') {
-      focusMatrixComposer()
-
-      return
-    }
-
-    if (typeof state.panelCommand === 'number') {
-      const route = routes[state.panelCommand]
-
-      if (route) {
-        choose(route.id)
-      }
-
-      return
-    }
-
     setNavigation(previous => (previous?.viewId === state.viewId ? { ...previous, ...state } : state))
   }
+
+  // T11: a valid declared `default_page` opens directly when the app is linked and available;
+  // otherwise (absent, unlinked, unavailable, or an explicit request) the page list stays home.
+  // A Bot API room may browse its pages, but it is never proof of a link: an app that declares an
+  // external account opens its default page only once that account is linked.
+  useEffect(() => {
+    if (!menu || defaultConsidered.current) {
+      return
+    }
+
+    defaultConsidered.current = true
+    const target = menu.defaultPage
+
+    if (
+      !target ||
+      selected !== null ||
+      request?.appId === app.app_id ||
+      !ready ||
+      !linked ||
+      !routes.some(route => route.id === target)
+    ) {
+      return
+    }
+
+    choose(target)
+  }, [app.app_id, choose, linked, menu, ready, request?.appId, routes, selected])
 
   useEffect(() => {
     if (
@@ -235,9 +328,13 @@ export function AppBotPanel({
 
     setNavigation(null)
     setStartParam(request.startParam)
-    // Each request is a fresh opening, even of the page already on screen.
-    setPageRevision(value => value + 1)
-    setSelected(request.routeId)
+    // Each request is a fresh opening; if the same route is already opening/open, pass `fresh`
+    // so main supersedes it instead of joining and letting the old unmount close the replacement.
+    setPage(prev => ({
+      routeId: request.routeId,
+      revision: prev.revision + 1,
+      fresh: prev.routeId === request.routeId
+    }))
     onRequestConsumed?.(request.serial)
   }, [app.app_id, launchable, menu, menuAllowed, onRequestConsumed, ready, request])
 
@@ -252,52 +349,170 @@ export function AppBotPanel({
       data-atum-look={look.ground ? 'pack' : undefined}
       data-atum-look-tone={look.tone}
       onKeyDown={event => {
-        if ((event.metaKey || event.ctrlKey) && /^[1-9]$/.test(event.key)) {
-          const route = routes[Number(event.key) - 1]
+        // Escape is never taken here (T7): a menu or a page closes on its own, and the way back
+        // to the chat is Close or the host chord.
+        if (!(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey || isEditableTarget(event.target)) {
+          return
+        }
 
-          if (route) {
+        if (/^[1-9]$/.test(event.key)) {
+          const index = Number(event.key)
+          const route = index >= 1 && index <= routes.length ? routes[index - 1] : undefined
+
+          if (route && !(event.target instanceof Element && event.target.closest('[role="dialog"],[role="alertdialog"],[role="menu"]'))) {
             event.preventDefault()
             choose(route.id)
           }
-        } else if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'r' && navigation) {
+        } else if (event.key.toLowerCase() === 'r' && currentRoute) {
           event.preventDefault()
-          void bridge?.view.reload(navigation.viewId)
-        } else if (event.key === 'Escape') {
-          event.preventDefault()
-          focusMatrixComposer()
+          reload()
         }
       }}
       style={look.style}
     >
-      {bridge && currentRoute ? (
-        <>
-          {/* Atum's standard bar over every app page: Back, the app, the page. */}
-          <header className="app-panel-bar" data-app-panel-bar>
-            <Tip label={words.back}>
-              <button aria-label={words.back} className="ak-iconbtn ak-iconbtn--sm" onClick={goBack} type="button">
-                <ChevronLeft aria-hidden className="ak-icon" />
-              </button>
-            </Tip>
-            <AppCatalogAvatar app={app} className="size-5 text-[0.5625rem]" locale={locale} tile />
-            <h2 className="min-w-0 flex-1 truncate [font:var(--ak-t-body-strong)]" data-app-panel-page>
-              {shownRoute ? routeLabel(shownRoute) : name}
-            </h2>
-            <Tip label={words.openInBrowser}>
+      {(chrome || (bridge && currentRoute)) && (
+        // Atum's one bar: Back/Forward, the app and its page (a page switcher), Focus, More, Close.
+        // Its progress line runs along its bottom edge, above the native view's bounds.
+        <header
+          className={cn('app-panel-bar', chrome && 'app-panel-bar--host')}
+          data-app-panel-bar
+          data-app-panel-host-bar={chrome ? '' : undefined}
+        >
+          {chrome?.windowControls}
+          {bridge && currentRoute ? (
+            <>
+              <Tip label={words.back}>
+                <button aria-label={words.back} className="ak-iconbtn ak-iconbtn--sm" onClick={goBack} type="button">
+                  <ChevronLeft aria-hidden className="ak-icon" />
+                </button>
+              </Tip>
+              {navigation?.canGoForward && bridge.view.forward && (
+                <Tip label={words.forward}>
+                  <button
+                    aria-label={words.forward}
+                    className="ak-iconbtn ak-iconbtn--sm"
+                    data-app-panel-forward
+                    onClick={goForward}
+                    type="button"
+                  >
+                    <ChevronRight aria-hidden className="ak-icon" />
+                  </button>
+                </Tip>
+              )}
+              <h2 className="app-panel-title" data-app-panel-page>
+                {routes.length > 1 ? (
+                  <DropdownMenu modal={false}>
+                    <DropdownMenuTrigger asChild>
+                      <button className="app-panel-switch" data-app-panel-switch type="button">
+                        <AppCatalogAvatar app={app} className="size-5 text-[0.5625rem]" locale={locale} tile />
+                        <span className="truncate">{shownRoute ? routeLabel(shownRoute) : name}</span>
+                        <ChevronDown aria-hidden className="ak-icon app-panel-switch-caret" />
+                      </button>
+                    </DropdownMenuTrigger>
+                    <DropdownMenuContent align="start" className="min-w-48">
+                      {routes.map((route, index) => {
+                        const Icon = appSurfaceIcon(route.icon)
+
+                        return (
+                          <DropdownMenuItem
+                            data-app-panel-switch-item={route.id}
+                            disabled={route.session === 'required' && !linked && !botApiRoom}
+                            key={route.id}
+                            onSelect={() => choose(route.id)}
+                          >
+                            <Icon aria-hidden />
+                            <span className="min-w-0 flex-1 truncate">{routeLabel(route)}</span>
+                            {route.id === activeId && <Check aria-hidden />}
+                            {index < 9 && <DropdownMenuShortcut>{formatCombo(`mod+${index + 1}`)}</DropdownMenuShortcut>}
+                          </DropdownMenuItem>
+                        )
+                      })}
+                    </DropdownMenuContent>
+                  </DropdownMenu>
+                ) : (
+                  <span className="app-panel-switch">
+                    <AppCatalogAvatar app={app} className="size-5 text-[0.5625rem]" locale={locale} tile />
+                    <span className="truncate">{shownRoute ? routeLabel(shownRoute) : name}</span>
+                  </span>
+                )}
+              </h2>
+            </>
+          ) : null}
+          <span aria-hidden className="app-panel-bar-spacer" />
+          {openedInBrowser && (
+            <span className="app-panel-bar-note" data-app-panel-opened role="status">
+              <Check aria-hidden className="ak-icon" />
+              {words.openedInBrowser}
+            </span>
+          )}
+          {chrome?.focus && (
+            <Tip label={chrome.focus.active ? words.unfocus : words.focus}>
               <button
-                aria-label={words.openInBrowser}
+                aria-label={chrome.focus.active ? words.unfocus : words.focus}
+                aria-pressed={chrome.focus.active}
                 className="ak-iconbtn ak-iconbtn--sm"
-                disabled={!navigation || !bridge.view.external}
-                onClick={() => {
-                  if (navigation) {
-                    void bridge.view.external?.(navigation.viewId)
-                  }
-                }}
+                data-app-panel-focus
+                onClick={() => chrome.focus?.onChange(!chrome.focus.active)}
                 type="button"
               >
-                <ExternalLink aria-hidden className="ak-icon" />
+                {chrome.focus.active ? (
+                  <ArrowsDiagonalMinimize aria-hidden className="ak-icon" />
+                ) : (
+                  <ArrowsDiagonal aria-hidden className="ak-icon" />
+                )}
               </button>
             </Tip>
-          </header>
+          )}
+          {bridge && currentRoute && (
+            <DropdownMenu modal={false}>
+              <Tip label={words.more}>
+                <DropdownMenuTrigger asChild>
+                  <button aria-label={words.more} className="ak-iconbtn ak-iconbtn--sm" data-app-panel-more type="button">
+                    <MoreHorizontal aria-hidden className="ak-icon" />
+                  </button>
+                </DropdownMenuTrigger>
+              </Tip>
+              <DropdownMenuContent align="end" className="min-w-44">
+                <DropdownMenuItem data-app-panel-reload onSelect={reload}>
+                  <RefreshCw aria-hidden />
+                  <span className="flex-1">{words.reload}</span>
+                  <DropdownMenuShortcut>{formatCombo('mod+r')}</DropdownMenuShortcut>
+                </DropdownMenuItem>
+                <DropdownMenuItem
+                  data-app-panel-external
+                  disabled={!navigation || !bridge.view.external}
+                  onSelect={openInBrowser}
+                >
+                  <ExternalLink aria-hidden />
+                  <span className="flex-1">{words.openInBrowser}</span>
+                </DropdownMenuItem>
+                {routes.length > 1 && (
+                  <DropdownMenuItem data-app-panel-pages onSelect={goHome}>
+                    <ChevronLeft aria-hidden />
+                    <span className="flex-1">{words.pages}</span>
+                  </DropdownMenuItem>
+                )}
+              </DropdownMenuContent>
+            </DropdownMenu>
+          )}
+          {chrome && (
+            <Tip label={words.close}>
+              <button
+                aria-label={words.close}
+                className="ak-iconbtn ak-iconbtn--sm"
+                data-app-panel-close
+                onClick={chrome.onClose}
+                type="button"
+              >
+                <X aria-hidden className="ak-icon" />
+              </button>
+            </Tip>
+          )}
+          {loading && bridge && currentRoute && <span aria-hidden className="app-panel-progress app-panel-hairline" />}
+        </header>
+      )}
+      {bridge && currentRoute ? (
+        <>
           {!ready && (
             <NoticeBand className="m-(--ak-s3)" role="status" tone="notice">
               {copy.unavailable}
@@ -306,15 +521,18 @@ export function AppBotPanel({
           <div className={cn('app-panel-view', look.pageTone && `ak-${look.pageTone}`)} data-app-panel-view>
             <AtumAppView
               app={app.app}
+              background={look.pageBase}
               bridge={bridge.view}
+              fresh={page.fresh}
               hidden={hidden || !ready}
-              key={`${app.app_version_id}:${currentRoute.id}:${pageRevision}`}
+              key={`${app.app_version_id}:${currentRoute.id}:${page.revision}`}
               linkRecovery={
                 app.link.mode === 'none' ? { label: words.linkLabel, message: words.linkMessage(name) } : undefined
               }
               onConnect={onBackToChat}
+              onLoadingChange={setLoading}
               onNavigation={onNavigation}
-              panelPresentation={{ failed: words.failed, offline: words.offline }}
+              panelPresentation={{ failed: words.failed, offline: words.offline, slow: words.slow, retry: words.retry }}
               routeId={currentRoute.id}
               startParam={startParam}
             />
