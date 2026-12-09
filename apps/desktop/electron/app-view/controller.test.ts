@@ -1646,4 +1646,59 @@ describe('A4-S2D one-view container reuse, authority teardown, continuation guar
     f.controller.forward(viewId)
     expect(guest.history.goForward).toHaveBeenCalledTimes(1)
   })
+
+  it('ignores in-page navigation from route A while route B is provisional so B establishes its own history floor (Sol R3 P1 #1)', async () => {
+    const f = s2dFixture({ indexedHistory: { enableClear: false } })
+    const { viewId } = await f.controller.open({ app: 'demo', route_id: 'home', panelNavigation: true })
+    await f.settle()
+    const guest = f.guests[0]!
+
+    guest.pushHistory(`${ORIGIN}/home`)
+    guest.url = `${ORIGIN}/home`
+    guest.events.emit('did-navigate', {}, `${ORIGIN}/home`)
+    guest.events.emit('did-finish-load')
+
+    // Start route B on the reused view: did-start-navigation fires, awaitingLoadCommit is true.
+    await f.controller.open({ app: 'demo', route_id: 'shop', panelNavigation: true })
+    await f.settle()
+
+    // While route B is still provisional, route A fires did-navigate-in-page via history.replaceState.
+    guest.events.emit('did-navigate-in-page', {}, `${ORIGIN}/home?tab=1`)
+
+    // Route B now commits /shop: floorPending must STILL be true so /shop establishes its own floor.
+    guest.pushHistory(`${ORIGIN}/shop`)
+    guest.url = `${ORIGIN}/shop`
+    guest.events.emit('did-navigate', {}, `${ORIGIN}/shop`)
+    guest.events.emit('did-finish-load')
+
+    expect(f.states.at(-1)).toMatchObject({ viewId, status: 'ready' })
+    f.controller.back(viewId)
+    expect(guest.history.goBack).not.toHaveBeenCalled()
+  })
+
+  it('settles in-place reload to load_failed when a same-origin redirect fails (Sol R3 P1 #2)', async () => {
+    const f = s2dFixture()
+    const { viewId, guest } = await f.openAndPaint('shop')
+
+    await f.controller.reload(viewId)
+    expect(f.states.at(-1)).toMatchObject({ viewId, status: 'launching' })
+
+    // Electron emits a same-origin redirect during reload, then did-fail-load for the redirected URL.
+    guest.events.emit('did-redirect-navigation', {}, `${ORIGIN}/shop/v2`, false, true)
+    guest.events.emit('did-fail-load', {}, -105, 'ERR_NAME_NOT_RESOLVED', `${ORIGIN}/shop/v2`, true)
+
+    expect(f.states.at(-1)).toEqual({ viewId, status: 'error', error: 'load_failed' })
+
+    // Also verify will-redirect updates activeLoadUrl when did-redirect-navigation is not emitted separately.
+    await f.controller.open({ app: 'demo', route_id: 'shop', panelNavigation: true })
+    await f.settle()
+    guest.url = `${ORIGIN}/shop`
+    guest.events.emit('did-navigate', {}, `${ORIGIN}/shop`)
+    guest.events.emit('did-finish-load')
+    await f.controller.reload(viewId)
+    guest.events.emit('will-redirect', { preventDefault: () => {} }, `${ORIGIN}/shop/v3`, false, true)
+    guest.events.emit('did-fail-load', {}, -105, 'ERR_NAME_NOT_RESOLVED', `${ORIGIN}/shop/v3`, true)
+
+    expect(f.states.at(-1)).toEqual({ viewId, status: 'error', error: 'load_failed' })
+  })
 })

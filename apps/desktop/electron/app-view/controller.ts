@@ -1347,7 +1347,12 @@ export function createAppViewController(deps: AppViewControllerDeps): AppViewCon
       })}
     })
 
-    const guardNavigation = (event: { preventDefault: () => void }, rawUrl: string, redirect: boolean) => {
+    const guardNavigation = (
+      event: { preventDefault: () => void },
+      rawUrl: string,
+      redirect: boolean,
+      isMainFrame = true
+    ) => {
       if (!isCurrent(record) || guestIds.get(contents.id) !== record.viewId) {
         event.preventDefault()
 
@@ -1365,6 +1370,10 @@ export function createAppViewController(deps: AppViewControllerDeps): AppViewCon
       }
 
       if (parsed.protocol === 'https:' && matchesOrigin(parsed, record.webOrigin)) {
+        if (redirect && isMainFrame && record.navigationBegun && !record.awaitingLoadStart) {
+          record.activeLoadUrl = rawUrl
+        }
+
         return
       }
 
@@ -1394,8 +1403,10 @@ export function createAppViewController(deps: AppViewControllerDeps): AppViewCon
     contents.on('will-navigate', (event: { preventDefault: () => void }, rawUrl: string) =>
       guardNavigation(event, rawUrl, false)
     )
-    contents.on('will-redirect', (event: { preventDefault: () => void }, rawUrl: string) =>
-      guardNavigation(event, rawUrl, true)
+    contents.on(
+      'will-redirect',
+      (event: { preventDefault: () => void }, rawUrl: string, _isInPlace = false, isMainFrame = true) =>
+        guardNavigation(event, rawUrl, true, isMainFrame)
     )
     contents.setWindowOpenHandler(details => {
       if (!isCurrent(record) || guestIds.get(contents.id) !== record.viewId) {
@@ -1546,6 +1557,7 @@ export function createAppViewController(deps: AppViewControllerDeps): AppViewCon
         !isMainFrame ||
         !isCurrent(record) ||
         !hasActiveLoad() ||
+        (inPage && record.awaitingLoadCommit) ||
         record.status === 'error' ||
         guestIds.get(contents.id) !== record.viewId
       ) {
@@ -1611,6 +1623,15 @@ export function createAppViewController(deps: AppViewControllerDeps): AppViewCon
         record.pendingLoadGuard = null
         record.pendingLoadUrl = null
       } else if (hasActiveLoad()) {
+        record.activeLoadUrl = url
+      }
+    })
+    contents.on('did-redirect-navigation', (_event: unknown, url: string, isInPlace = false, isMainFrame = true) => {
+      if (!isMainFrame || isInPlace || !isCurrent(record) || guestIds.get(contents.id) !== record.viewId) {
+        return
+      }
+
+      if (hasActiveLoad()) {
         record.activeLoadUrl = url
       }
     })
