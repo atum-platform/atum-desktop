@@ -31,7 +31,6 @@ import { type LaunchFlight, LaunchHero, type LaunchPhase } from './launch-hero'
 import { LAUNCH_STEPS, launchGatePercent, launchPercent, launchStepIndex } from './launch-progress'
 import { MatrixOwnerDeviceRepairNotice } from './owner-device-repair-notice'
 import { matrixReadinessCopy } from './readiness-copy'
-import { MatrixRosterConversations } from './roster-conversations'
 import { useSecurityCopy } from './security-copy'
 import { RecoveryKeyPanel } from './security-panel'
 import { MatrixSignOutConfirm } from './sign-out'
@@ -950,18 +949,8 @@ export function MatrixStartupScreen({ onDone, snapshot }: { onDone: () => void; 
             {title}
           </p>
         )}
-        {Boolean(snapshot.cachedRoster?.length) && snapshot.state !== 'ready' && (
-          <aside className="relative mb-3 max-h-72 w-[calc(100%-1.5rem)] max-w-sm overflow-y-auto rounded-xl bg-(--atum-sunk) p-2 lg:absolute lg:inset-y-14 lg:start-3 lg:z-10 lg:mb-0 lg:max-h-none lg:w-52 xl:w-64">
-            <MatrixRosterConversations
-              assistantOpening={false}
-              fail={() => {}}
-              onOpen={() => {}}
-              openAgentChat={() => {}}
-              openAssistant={() => {}}
-              snapshot={snapshot}
-            />
-          </aside>
-        )}
+        {/* Nothing of the chat shell is drawn on the night: the saved roster hydrates the real
+            sidebar behind the launch and shows only as the night lifts (roster-conversations.tsx). */}
       </div>
       <SubscriptionConnectDialog
         onClose={() => setPlanSignInOpen(false)}

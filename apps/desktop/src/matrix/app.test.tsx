@@ -10943,6 +10943,24 @@ describe('cold-start preparation screen', () => {
     expect(bridge.connectHermes).toHaveBeenCalledWith('!assistant:test')
   })
 
+  it('paints nothing of the chat shell over or through the launch on a cold start with a saved roster', async () => {
+    // Owner, 2026-12-09: the cached roster leaked through the splash on cold launch.
+    const cachedRoster = [{ roomId: '!saved:test', slot: 'chat' as const, name: 'Saved chat' }]
+    const { view } = fixture(async () => ({ ...signedOut, state: 'connecting', identity: owner, cachedRoster }))
+
+    // Frame 0, before main's first snapshot: only the bare window ground.
+    expect(view.container.querySelector('[data-matrix-unsettled]')).not.toBeNull()
+    expect(view.container.querySelector('[data-matrix-shell-layer]')).toBeNull()
+    expect(screen.queryByText('Saved chat')).toBeNull()
+
+    // The launch owns the window: nothing of the roster is drawn on the night, and the shell
+    // hydrating behind it stays inert until the night lifts.
+    await waitFor(() => expect(plate()).not.toBeNull())
+    expect(within(plate() as HTMLElement).queryByText('Saved chat')).toBeNull()
+    expect(plate()?.querySelector('aside')).toBeNull()
+    expect(view.container.querySelector('[data-matrix-shell-layer]')?.hasAttribute('inert')).toBe(true)
+  })
+
   it('lands automatically on the roster cloud primary without a local assistant', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true })
     const { bridge, emit } = fixture(async () => ({ ...signedOut, state: 'connecting', identity: owner }))
