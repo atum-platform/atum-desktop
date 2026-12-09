@@ -961,18 +961,22 @@ it('opens the shell without a roster wait', () => {
   expect(matrixStartupBlocking(ready)).toBe(false)
 })
 
-it('paints the saved roster during initial sync and removes it when the SDK is ready', () => {
+it('never draws the saved roster on the launch night, even while the cached roster is waiting for sync', () => {
+  // Owner, 2026-12-09: the cached chat roster leaked through the splash on cold launch. The saved
+  // roster hydrates only the real sidebar behind the launch (roster-conversations.test.tsx).
   const cachedRoster = [{ roomId: '!saved:test', slot: 'chat' as const, name: 'Saved chat' }]
-  const draw = (state: MatrixSnapshot['state']) => (
+
+  const view = render(
     <I18nProvider configClient={null} initialLocale="en">
-      <MatrixStartupScreen onDone={vi.fn()} snapshot={{ ...base, state, cachedRoster: state === 'ready' ? undefined : cachedRoster }} />
+      <MatrixStartupScreen onDone={vi.fn()} snapshot={{ ...base, state: 'connecting', cachedRoster }} />
     </I18nProvider>
   )
-  const view = render(draw('connecting'))
-  expect(screen.getByText('Saved chats · Syncing…')).toBeTruthy()
-  expect(screen.getByText('Saved chat')).toBeTruthy()
-  view.rerender(draw('ready'))
+
+  const stage = view.container.querySelector('[data-slot="matrix-startup"]')
+  expect(stage).not.toBeNull()
   expect(screen.queryByText('Saved chat')).toBeNull()
+  expect(screen.queryByText('Saved chats · Syncing…')).toBeNull()
+  expect(stage?.querySelector('aside')).toBeNull()
 })
 
 it('never holds the window for a failed roster read: the app opens and the roster retries inside it', () => {
