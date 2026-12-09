@@ -34,7 +34,11 @@ export function AtumWorkspaceSurface({
   drawer = false,
   fullFrame = false,
   motionPhase = 'open',
-  onMotionEnd
+  onMotionEnd,
+  bare = false,
+  minWidth,
+  preferredWidth,
+  onWidthChange
 }: {
   tabs: WorkspaceSurfaceTab[]
   activeId?: string
@@ -53,6 +57,14 @@ export function AtumWorkspaceSurface({
   fullFrame?: boolean
   motionPhase?: 'entering' | 'open' | 'exiting'
   onMotionEnd?(): void
+  /** The sole tab draws the column's host row itself (its own controls); no tab strip. */
+  bare?: boolean
+  /** A px floor for the split column (the chat still keeps the percent ceiling). */
+  minWidth?: number
+  /** A remembered px width for the split column, applied while it fits. */
+  preferredWidth?: number | null
+  /** The px width the person settled on by dragging or with the keyboard. */
+  onWidthChange?(width: number): void
 }) {
   const { t } = useI18n()
   const asideRef = useRef<HTMLElement>(null)
@@ -143,6 +155,41 @@ export function AtumWorkspaceSurface({
     tabs[next]?.click()
   }
 
+  const splitWidth = () => Math.max(1, asideRef.current?.parentElement?.getBoundingClientRect().width ?? 1)
+
+  const clampPercent = (value: number, split: number) => {
+    const floor = minWidth ? Math.min(ATUM_WORKSPACE_MAX_PERCENT, (minWidth / split) * 100) : 0
+
+    return Math.max(ATUM_WORKSPACE_MIN_PERCENT, floor, Math.min(ATUM_WORKSPACE_MAX_PERCENT, value))
+  }
+
+  // A remembered width and the px floor follow the split on mount, on a change of either, and
+  // on a window resize: the column keeps its px width while it fits, never below the floor.
+  const sizing = useRef({ percent, onPercentChange })
+  sizing.current = { percent, onPercentChange }
+  useLayoutEffect(() => {
+    if (overFrame || hidden || (!minWidth && preferredWidth == null)) {
+      return
+    }
+
+    const fit = () => {
+      const split = splitWidth()
+      const current = sizing.current.percent
+      const target = clampPercent(preferredWidth != null ? (preferredWidth / split) * 100 : current, split)
+
+      if (Math.abs(target - current) >= 0.25) {
+        sizing.current.onPercentChange(target)
+      }
+    }
+
+    fit()
+    window.addEventListener('resize', fit)
+
+    return () => window.removeEventListener('resize', fit)
+    // `clampPercent`/`splitWidth` read only refs and these props.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [hidden, minWidth, overFrame, preferredWidth])
+
   const startResize = (event: React.PointerEvent<HTMLDivElement>) => {
     event.preventDefault()
     resizeCleanup.current?.()
@@ -150,17 +197,19 @@ export function AtumWorkspaceSurface({
     const startPercent = percent
     // The split is the whole main region: the sidebar column beside it has no
     // gutter any more, so nothing is subtracted from the measured width.
-    const splitWidth = Math.max(1, asideRef.current?.parentElement?.getBoundingClientRect().width ?? 1)
+    const split = splitWidth()
+    let latest = percent
 
-    const onMove = (move: PointerEvent) =>
-      onPercentChange(
-        Math.max(
-          ATUM_WORKSPACE_MIN_PERCENT,
-          Math.min(ATUM_WORKSPACE_MAX_PERCENT, startPercent + ((startX - move.clientX) / splitWidth) * 100)
-        )
-      )
+    const onMove = (move: PointerEvent) => {
+      latest = clampPercent(startPercent + ((startX - move.clientX) / split) * 100, split)
+      onPercentChange(latest)
+    }
 
     const onUp = () => {
+      if (latest !== startPercent) {
+        onWidthChange?.((latest / 100) * split)
+      }
+
       window.removeEventListener('pointermove', onMove)
       window.removeEventListener('pointerup', onUp)
       window.removeEventListener('pointercancel', onUp)
@@ -209,9 +258,10 @@ export function AtumWorkspaceSurface({
 
               if (change) {
                 event.preventDefault()
-                onPercentChange(
-                  Math.max(ATUM_WORKSPACE_MIN_PERCENT, Math.min(ATUM_WORKSPACE_MAX_PERCENT, percent + change))
-                )
+                const split = splitWidth()
+                const next = clampPercent(percent + change, split)
+                onPercentChange(next)
+                onWidthChange?.((next / 100) * split)
               }
             }}
             onPointerDown={startResize}
@@ -226,7 +276,7 @@ export function AtumWorkspaceSurface({
             is the leftmost column, so the window controls lead it. The right
             padding reserves the native window-control overlay on Windows and
             Linux — this column is always the rightmost while it shows. */}
-        <div
+        {!bare && <div
           className="flex h-(--atum-l-header) shrink-0 items-center gap-1.5 ps-3 pe-[max(0.625rem,var(--titlebar-tools-right,0.625rem))] [-webkit-app-region:drag]"
           data-atum-workspace-tabbar
           data-local-keybinds={`${tabs.length ? 'ctrl+w mod+w ' : ''}${onAdd ? 'ctrl+t mod+t' : ''}`.trim()}
@@ -336,7 +386,7 @@ export function AtumWorkspaceSurface({
             </Tip>
           </div>
           </TipSide>
-        </div>
+        </div>}
         <div className="min-h-0 flex-1 overflow-hidden" id={panelId} role={active ? 'tabpanel' : 'region'}>
           {children}
         </div>

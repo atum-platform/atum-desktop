@@ -653,8 +653,9 @@ const bridge: MatrixUiBridge = {
       setVisibility: input => ipcRenderer.invoke(APP_VIEW_IPC.visibility, input),
       focus: id => ipcRenderer.invoke(APP_VIEW_IPC.focus, id),
       back: id => ipcRenderer.invoke(APP_VIEW_IPC.back, id),
-    external: id => ipcRenderer.invoke(APP_VIEW_IPC.external, id),
-    reload: id => ipcRenderer.invoke(APP_VIEW_IPC.reload, id),
+      forward: id => ipcRenderer.invoke(APP_VIEW_IPC.forward, id),
+      external: id => ipcRenderer.invoke(APP_VIEW_IPC.external, id),
+      reload: id => ipcRenderer.invoke(APP_VIEW_IPC.reload, id),
       close: id => ipcRenderer.invoke(APP_VIEW_IPC.close, id),
       onState: listener => {
         const receive = (_event: Electron.IpcRendererEvent, state: AppViewState) => listener(state)

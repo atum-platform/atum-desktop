@@ -21705,6 +21705,12 @@ async function start() {
       openExternal: url => shell.openExternal(url),
       onReturnToHost: () => {
         ui?.webContents.send('matrix:apps:return')
+      },
+      // Built-in roles only (A4-S1D): no app code, no clipboard API, no downloads.
+      showEditMenu: items => {
+        if (ui && !ui.isDestroyed()) {
+          Menu.buildFromTemplate(items.map(item => ({ role: item.role, enabled: item.enabled }))).popup({ window: ui })
+        }
       }
     })
 

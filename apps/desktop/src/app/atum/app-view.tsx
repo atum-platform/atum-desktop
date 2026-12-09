@@ -28,6 +28,20 @@ function sameBounds(
   return a !== null && a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height
 }
 
+/** The host element's own opaque ground as `#rrggbb`, for the view's first paint. */
+function hostGround(node: HTMLElement | null): string | undefined {
+  const match = node ? /^rgba?\((\d+),\s*(\d+),\s*(\d+)(?:,\s*([\d.]+))?\)$/.exec(getComputedStyle(node).backgroundColor) : null
+
+  if (!match || (match[4] !== undefined && Number(match[4]) < 1)) {
+    return undefined
+  }
+
+  return `#${match.slice(1, 4).map(value => Number(value).toString(16).padStart(2, '0')).join('')}`
+}
+
+/** A page still opening after this long gets a calm notice and a fresh-launch Retry; it is never killed. */
+export const APP_VIEW_SLOW_NOTICE_MS = 8_000
+
 function measure(node: HTMLElement): { x: number; y: number; width: number; height: number } {
   const rect = node.getBoundingClientRect()
 
@@ -51,6 +65,8 @@ export function AtumAppView({
   routeId,
   startParam,
   onNavigation,
+  onLoadingChange,
+  background,
   panelPresentation: panelCopy
 }: {
   app: string
@@ -64,10 +80,17 @@ export function AtumAppView({
   /** A Bot API route button's opaque start parameter; main decides whether it may be used. */
   startParam?: string
   onNavigation?: (state: AppViewState) => void
+  /** The page is opening or reloading; the panel draws its progress line above the native view. */
+  onLoadingChange?: (loading: boolean) => void
+  /** The app's declared page ground (`#rrggbb`); else the host element's own ground. */
+  background?: string
   /** Inside the app side panel: host-drawn states (one glyph, one line, one action) with its copy. */
-  panelPresentation?: { failed: string; offline: string }
+  panelPresentation?: { failed: string; offline: string; slow?: string; retry?: string }
 }) {
-  const { t } = useI18n()
+  const { locale, t } = useI18n()
+  // Presentation read at open time only: a theme or language change never reopens a page.
+  const presentation = useRef({ background, locale })
+  presentation.current = { background, locale }
   const panelPresentation = Boolean(panelCopy)
   const navigationCallback = useRef(onNavigation)
   navigationCallback.current = onNavigation
@@ -116,24 +139,6 @@ export function AtumAppView({
     let active = true
     let opened: string | null = null
 
-    const deadline = panelPresentation
-      ? window.setTimeout(() => {
-          setPhase(current => {
-            if (current.kind === 'opening' || (current.kind === 'open' && current.state === 'launching')) {
-              active = false
-
-              if (opened) {
-                void bridge.close(opened)
-              }
-
-              return { kind: 'failed', error: 'load_failed' }
-            }
-
-            return current
-          })
-        }, 15_000)
-      : undefined
-
     const stopState = bridge.onState(state => {
       if (!active || state.viewId !== opened) {
         return
@@ -153,12 +158,16 @@ export function AtumAppView({
       )
     })
 
+    const ground = presentation.current.background ?? hostGround(hostRef.current)
+
     void bridge
       .open({
         app,
         route_id: routeId,
         ...(panelPresentation ? { panelNavigation: true } : {}),
-        ...(startParam ? { start_param: startParam } : {})
+        ...(startParam ? { start_param: startParam } : {}),
+        ...(ground ? { background: ground } : {}),
+        locale: presentation.current.locale
       })
       .then(result => {
         if (!active) {
@@ -197,7 +206,6 @@ export function AtumAppView({
     return () => {
       active = false
       stopState()
-      window.clearTimeout(deadline)
 
       if (opened) {
         void bridge.close(opened)
@@ -221,8 +229,8 @@ export function AtumAppView({
     }
   }, [bridge, hidden, intersecting, viewId])
 
-  // Geometry: element resize, window resize, layout and scroll, transition
-  // end, and a final measurement after transitions.
+  // Geometry, event-driven only: element resize, visibility, window resize, layout and scroll,
+  // and the end of a transition or animation. No polling timer.
   useEffect(() => {
     const node = hostRef.current
 
@@ -247,7 +255,7 @@ export function AtumAppView({
     window.addEventListener('resize', onWindow)
     document.addEventListener('scroll', onWindow, true)
     document.addEventListener('transitionend', onWindow, true)
-    const settle = window.setInterval(report, 500)
+    document.addEventListener('animationend', onWindow, true)
 
     return () => {
       observer.disconnect()
@@ -255,7 +263,7 @@ export function AtumAppView({
       window.removeEventListener('resize', onWindow)
       document.removeEventListener('scroll', onWindow, true)
       document.removeEventListener('transitionend', onWindow, true)
-      window.clearInterval(settle)
+      document.removeEventListener('animationend', onWindow, true)
     }
   }, [report, viewId])
 
@@ -294,6 +302,36 @@ export function AtumAppView({
     [bridge, viewId]
   )
 
+  const loading =
+    !offline &&
+    !(phase.kind === 'failed' || (phase.kind === 'open' && phase.state === 'error')) &&
+    (phase.kind === 'opening' || (phase.kind === 'open' && phase.state === 'launching'))
+
+  const loadingCallback = useRef(onLoadingChange)
+  loadingCallback.current = onLoadingChange
+  useEffect(() => loadingCallback.current?.(loading), [loading])
+  useEffect(() => () => loadingCallback.current?.(false), [])
+
+  const [slow, setSlow] = useState(false)
+
+  useEffect(() => {
+    setSlow(false)
+
+    if (!loading || !panelCopy?.slow) {
+      return
+    }
+
+    const timer = window.setTimeout(() => setSlow(true), APP_VIEW_SLOW_NOTICE_MS)
+
+    return () => window.clearTimeout(timer)
+  }, [attempt, loading, panelCopy?.slow, viewId])
+
+  // A fresh view and a fresh launch; the slow one is closed only now, by the person's choice.
+  const reopen = () => {
+    setPhase({ kind: 'opening' })
+    setAttempt(current => current + 1)
+  }
+
   const retry = () => {
     if (!bridge) {
       return
@@ -303,8 +341,7 @@ export function AtumAppView({
     // what this view opened under. Reloading keeps that view, and its answer,
     // so recovery reopens instead.
     if (reopenToRecover) {
-      setPhase({ kind: 'opening' })
-      setAttempt(current => current + 1)
+      reopen()
 
       return
     }
@@ -340,8 +377,8 @@ export function AtumAppView({
     account_unavailable: t.atum.appView.accountUnavailable
   }
 
-  // In the panel every failure reopens the page (the slow-page deadline closed its view);
-  // standalone views keep their own per-error recovery.
+  // In the panel every failure reopens the page as a fresh launch (never a reload of a
+  // one-time launch URL); standalone views keep their own per-error recovery.
   const reopenToRecover = error === 'app_unavailable' || (panelPresentation && error !== null)
 
   const retryable =
@@ -356,6 +393,15 @@ export function AtumAppView({
       data-atum-app-view-route={routeId}
       data-atum-app-view-state={error ? 'error' : phase.kind === 'open' ? phase.state : phase.kind}
     >
+      {slow && loading && panelCopy?.slow ? (
+        // In the flow above the host, so the native view shrinks beneath it and never covers it.
+        <div className="app-panel-slow" data-app-panel-slow role="status">
+          <span>{panelCopy.slow}</span>
+          <button className="ak-btn ak-btn--sm" onClick={reopen} type="button">
+            {panelCopy.retry ?? t.atum.appView.retry}
+          </button>
+        </div>
+      ) : null}
       <div className="relative min-h-0 flex-1 bg-(--atum-card)" ref={hostRef}>
         {offline && panelCopy && (
           <div className="app-panel-state absolute inset-0" data-app-panel-state role="status">
@@ -363,16 +409,17 @@ export function AtumAppView({
             <p>{panelCopy.offline}</p>
           </div>
         )}
-        {!offline && (phase.kind === 'opening' || (phase.kind === 'open' && phase.state === 'launching' && !error)) ? (
+        {loading ? (
+          // The panel's progress line lives in its header, above the native view's bounds.
           <div
             className={
               panelPresentation
-                ? 'app-panel-progress absolute inset-x-0 top-0'
+                ? 'sr-only'
                 : 'absolute inset-0 flex items-center justify-center text-[length:var(--atum-t-ui)] text-(--atum-ink-muted)'
             }
             role="status"
           >
-            <span className={panelPresentation ? 'sr-only' : undefined}>{t.atum.appView.loading}</span>
+            <span>{t.atum.appView.loading}</span>
           </div>
         ) : null}
         {!offline && error && panelCopy ? (

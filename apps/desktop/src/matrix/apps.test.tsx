@@ -445,7 +445,7 @@ describe('MatrixApps', () => {
     const { apps, view } = fixture()
 
     fireEvent.click(await screen.findByRole('button', { name: 'Open River' }))
-    await waitFor(() => expect(view.open).toHaveBeenCalledWith({ app: 'river', route_id: 'explore' }))
+    await waitFor(() => expect(view.open).toHaveBeenCalledWith({ app: 'river', route_id: 'explore', locale: 'en' }))
     expect(apps.connection).not.toHaveBeenCalledWith(river.app_id, 'begin')
   })
 

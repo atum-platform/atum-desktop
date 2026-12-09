@@ -84,7 +84,7 @@ describe('AtumAppView', () => {
     const view = mount(bridge)
     // Visibility is a layout effect; geometry is a later passive effect.
     await waitFor(() => expect(calls.some(call => call.name === 'setBounds')).toBe(true))
-    expect(calls[0]).toEqual({ name: 'open', args: [{ app: 'moon', route_id: 'readings' }] })
+    expect(calls[0]).toEqual({ name: 'open', args: [{ app: 'moon', route_id: 'readings', locale: 'en' }] })
 
     const bounds = calls.find(call => call.name === 'setBounds')!.args[0] as {
       viewId: string
@@ -293,4 +293,28 @@ it('recovers from a changed policy by opening a new view, not reloading the old 
   expect(
     calls.some(call => call.name === 'setVisibility' && (call.args[0] as { viewId: string }).viewId === 'view-2')
   ).toBe(true)
+})
+
+it('follows geometry by events only: no polling timer while a view is open', async () => {
+  const interval = vi.spyOn(window, 'setInterval')
+  const bridge = {
+    open: vi.fn(async () => ({ viewId: 'view-poll' })),
+    setBounds: vi.fn(async () => ({ ok: true as const })),
+    setVisibility: vi.fn(async () => ({ ok: true as const })),
+    focus: vi.fn(async () => ({ ok: true as const })),
+    reload: vi.fn(async () => ({ ok: true as const })),
+    close: vi.fn(async () => ({ ok: true as const })),
+    onState: () => () => {}
+  }
+
+  render(
+    <I18nProvider configClient={null} initialLocale="en">
+      <AtumAppView app="partner" background="#101010" bridge={bridge} routeId="home" />
+    </I18nProvider>
+  )
+  await waitFor(() => expect(bridge.open).toHaveBeenCalledWith({ app: 'partner', route_id: 'home', background: '#101010', locale: 'en' }))
+  await waitFor(() => expect(bridge.setVisibility).toHaveBeenCalled())
+  // Testing Library's own `waitFor` polls at 50 ms; the view itself starts no timer.
+  expect(interval.mock.calls.filter(([, ms]) => ms !== 50)).toEqual([])
+  interval.mockRestore()
 })

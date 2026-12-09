@@ -720,7 +720,7 @@ it('retires the app pane when native account generation changes without changing
 
   const view = render(frame(dm))
   fireEvent.click(await screen.findByRole('button', { name: 'Readings' }))
-  await waitFor(() => expect(open).toHaveBeenCalledWith({ app: 'moon', panelNavigation: true, route_id: 'readings' }))
+  await waitFor(() => expect(open).toHaveBeenCalledWith({ app: 'moon', panelNavigation: true, route_id: 'readings', locale: 'en' }))
   expect(open).toHaveBeenCalledOnce()
   view.rerender(frame({ ...dm, petScope: 'account:2' }))
   await waitFor(() => expect(closeView).toHaveBeenCalledWith('generation-one-view'))
@@ -802,4 +802,48 @@ it('brings the app pane forward on repeated route-chip taps even after switching
   view.rerender(frame(dm, false, false, false, () => {}, { documentRequest: 2, appRouteRequest: req2, onAppRouteRequestConsumed: consumed }))
   await waitFor(() => expect(open).toHaveBeenCalledTimes(2))
   expect(screen.getByRole('button', { name: 'Back' }).closest('[hidden]')).toBeNull()
+})
+
+it('merges the app panel into one host row while it is the only tab, and restores the tab strip beside others', async () => {
+  const app: AppDescriptor = {
+    app: 'orchid', app_id: 'orchid-id', app_version_id: 'orchid-v1', name: { en: 'Orchid' }, subtitle: null,
+    description: null, icon: null, accent: null, affiliation: 'partner', verified: true,
+    availability: 'available', roster_default: true, roster_order: 1, supported_modes: ['direct'], has_surface: true,
+    link: { mode: 'external_account', state: 'linked' }, bot: {
+      v: 1, user_id: '@orchid:test', handle: 'orchid', display_name: 'Orchid', avatar: { url: '', sha256: 'c'.repeat(64) },
+      device_generation: 1, device: { device_id: 'BOT', ed25519: 'c'.repeat(43), curve25519: 'd'.repeat(43) },
+      state: 'active', groups: false, consent: 'accepted', disclosure_version: 1, open_route_id: 'home',
+      open_shared_memory: false, purchase_route_id: 'garden'
+    }
+  }
+
+  const menu = vi.fn(async () => ({
+    app,
+    routes: [{ id: 'garden', label: { en: 'Garden', vi: 'Vườn' }, icon: 'compass', session: 'required' as const }]
+  }))
+  Object.assign(window.atumMatrix, { apps: { menu, onReturn: () => () => {}, view: {
+    open: vi.fn(async () => ({ viewId: 'orchid-view' })), close: async () => ({ ok: true as const }),
+    setVisibility: async () => ({ ok: true as const }), setBounds: async () => ({ ok: true as const }),
+    focus: async () => ({ ok: true as const }), reload: async () => ({ ok: true as const }), onState: () => () => {}
+  } } })
+
+  const dm: MatrixSnapshot = {
+    ...state,
+    linkedDocument: null,
+    apps: { state: 'ready', apps: [app], connections: {} },
+    rooms: [{ id: state.roomId!, name: 'Orchid', encrypted: false, direct: true, membership: 'join',
+      participants: [{ userId: state.identity!.userId, membership: 'join' }, { userId: app.bot!.user_id, membership: 'join' }] }]
+  }
+  const onClose = vi.fn()
+  const view = render(frame(dm, false, false, false, onClose))
+  await screen.findByRole('button', { name: 'Garden' })
+  expect(document.querySelector('[data-atum-workspace-tabbar]')).toBeNull()
+  expect(document.querySelectorAll('[data-app-panel-host-bar]')).toHaveLength(1)
+  fireEvent.click(screen.getByRole('button', { name: 'Close' }))
+  await waitFor(() => expect(onClose).toHaveBeenCalledOnce())
+
+  // With the linked document open beside it, the tab strip returns and owns Close again.
+  view.rerender(frame({ ...dm, linkedDocument: state.linkedDocument }, false, false, false, onClose, { documentRequest: 1 }))
+  await waitFor(() => expect(document.querySelector('[data-atum-workspace-tabbar]')).toBeTruthy())
+  expect(document.querySelector('[data-app-panel-host-bar]')).toBeNull()
 })
