@@ -90,6 +90,12 @@ export type AppViewError =
 
 export type AppViewStatus = 'launching' | 'ready' | 'error' | 'destroyed'
 
+/**
+ * A transient download outcome for one view (A4-S3). The vocabulary is closed and carries no URL,
+ * path, file name or response detail: the renderer shows calm copy and nothing else.
+ */
+export type AppViewNotice = 'download_refused' | 'download_busy' | 'download_failed'
+
 export interface AppViewState {
   viewId: string
   canGoBack?: boolean
@@ -100,6 +106,11 @@ export interface AppViewState {
   error?: AppViewError
   /** For `rate_limited` and `temporarily_unavailable`: when a retry may be offered. */
   retryAfterMs?: number
+  /**
+   * Present only on a notice message: a one-off outcome, never a lifecycle change. Consumers show
+   * it and otherwise ignore the message (its `status` merely echoes the current one).
+   */
+  notice?: AppViewNotice
 }
 
 export interface AppViewResultFailure {

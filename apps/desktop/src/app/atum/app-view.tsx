@@ -3,11 +3,17 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react
 
 import { Button } from '@/components/ui/button'
 import { useI18n } from '@/i18n'
-import { AlertCircle, WifiOff } from '@/lib/icons'
+import { AlertCircle, WifiOff, X } from '@/lib/icons'
 import { trackAppViewAttachment } from '@/store/app-view-attachment'
 import { $appViewOverlayCount, setAppViewRect } from '@/store/app-view-overlay'
 
-import { APP_VIEW_FALLBACK_GROUND, type AppViewBridge, type AppViewError, type AppViewState } from '../../../shared/app-view/ipc'
+import {
+  APP_VIEW_FALLBACK_GROUND,
+  type AppViewBridge,
+  type AppViewError,
+  type AppViewNotice,
+  type AppViewState
+} from '../../../shared/app-view/ipc'
 
 /**
  * The renderer half of an app view. Main owns the `WebContentsView`; this
@@ -85,6 +91,11 @@ export function hostGround(node: HTMLElement | null): string {
 
 /** A page still opening after this long gets a calm notice and a fresh-launch Retry; it is never killed. */
 export const APP_VIEW_SLOW_NOTICE_MS = 8_000
+
+/** A download notice clears itself after this long (or when dismissed); it never blocks the page. */
+export const APP_VIEW_DOWNLOAD_NOTICE_MS = 6_000
+
+const APP_VIEW_NOTICES: readonly AppViewNotice[] = ['download_refused', 'download_busy', 'download_failed']
 
 function measure(node: HTMLElement): { x: number; y: number; width: number; height: number } {
   const rect = node.getBoundingClientRect()
@@ -169,6 +180,8 @@ export function AtumAppView({
   }, [panelPresentation])
   const hostRef = useRef<HTMLDivElement>(null)
   const [phase, setPhase] = useState<Phase>({ kind: 'opening' })
+  /** The latest download outcome for the held view; `serial` restarts the auto-clear on a repeat. */
+  const [notice, setNotice] = useState<{ type: AppViewNotice; serial: number } | null>(null)
   /**
    * Bumped to reopen from scratch. A view is bound to the manifest it opened
    * under, so when the app's declared reach or version changes, reloading the
@@ -276,6 +289,17 @@ export function AtumAppView({
 
     const stopState = bridge.onState(state => {
       if (!active || state.viewId !== opened) {
+        return
+      }
+
+      // A notice is a one-off outcome, never a lifecycle or navigation change.
+      if (state.notice !== undefined) {
+        const type = state.notice
+
+        if (APP_VIEW_NOTICES.includes(type)) {
+          setNotice(current => ({ type, serial: (current?.serial ?? 0) + 1 }))
+        }
+
         return
       }
 
@@ -516,6 +540,18 @@ export function AtumAppView({
 
   const [slow, setSlow] = useState(false)
 
+  // A notice belongs to the view that raised it, and clears itself.
+  useEffect(() => setNotice(null), [viewId])
+  useEffect(() => {
+    if (!notice) {
+      return
+    }
+
+    const timer = window.setTimeout(() => setNotice(null), APP_VIEW_DOWNLOAD_NOTICE_MS)
+
+    return () => window.clearTimeout(timer)
+  }, [notice])
+
   useEffect(() => {
     setSlow(false)
 
@@ -592,6 +628,12 @@ export function AtumAppView({
 
   const connectable = error === 'not_linked' || error === 'unlinked'
 
+  const noticeCopy: Record<AppViewNotice, string> = {
+    download_refused: t.atum.browser.downloadRefused,
+    download_busy: t.atum.browser.downloadBusy,
+    download_failed: t.atum.browser.downloadFailed
+  }
+
   return (
     <div
       className={hidden ? 'hidden' : 'flex h-full min-h-0 w-full flex-1 flex-col'}
@@ -605,6 +647,30 @@ export function AtumAppView({
           <span>{panelCopy.slow}</span>
           <button className="ak-btn ak-btn--sm" onClick={reopen} type="button">
             {panelCopy.retry ?? t.atum.appView.retry}
+          </button>
+        </div>
+      ) : null}
+      {notice && !error && !offline ? (
+        // In the flow above the host, like the slow line: the native view shrinks beneath it while
+        // it shows and is never covered by it.
+        <div
+          className={
+            panelPresentation
+              ? 'app-panel-slow'
+              : 'flex shrink-0 items-center justify-between gap-2 bg-(--atum-sunk) px-3 py-2 text-xs text-(--atum-ink)'
+          }
+          data-atum-app-view-notice={notice.type}
+          role="status"
+        >
+          <span>{noticeCopy[notice.type]}</span>
+          <button
+            aria-label={t.notifications.dismiss}
+            className="atum-icon-btn size-6 shrink-0 rounded-[0.375rem]"
+            data-icon-only
+            onClick={() => setNotice(null)}
+            type="button"
+          >
+            <X aria-hidden className="size-3.5" />
           </button>
         </div>
       ) : null}

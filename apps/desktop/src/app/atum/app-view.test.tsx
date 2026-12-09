@@ -565,3 +565,83 @@ describe('A4-S2D mounted container reuse and error preservation', () => {
     view.unmount()
   })
 })
+
+describe('A4-S3 download notices', () => {
+  const opened = async (props: Partial<Parameters<typeof AtumAppView>[0]> = {}) => {
+    const fake = fakeBridge()
+    const onNavigation = vi.fn()
+    const view = mount(fake.bridge, { onNavigation, ...props })
+    await waitFor(() => expect(fake.calls.some(call => call.name === 'setVisibility')).toBe(true))
+    act(() => fake.emit({ viewId: 'view-1', status: 'ready', canGoBack: true, matchedRouteId: 'readings' }))
+    onNavigation.mockClear()
+
+    return { ...fake, onNavigation, view }
+  }
+
+  it('shows the existing download copy for each notice without touching lifecycle or navigation state', async () => {
+    const { emit, onNavigation, view } = await opened()
+    const container = view.container
+
+    for (const [notice, copy] of [
+      ['download_refused', 'Downloads aren’t available in this view.'],
+      ['download_busy', 'Wait for your other downloads to finish first.'],
+      ['download_failed', 'The download didn’t finish. Try again.']
+    ] as const) {
+      act(() => emit({ viewId: 'view-1', status: 'ready', notice }))
+      expect(screen.getByRole('status').textContent).toContain(copy)
+      expect(container.querySelector(`[data-atum-app-view-notice="${notice}"]`)).not.toBeNull()
+    }
+
+    expect(onNavigation).not.toHaveBeenCalled()
+    expect(container.querySelector('[data-atum-app-view-state="ready"]')).not.toBeNull()
+  })
+
+  it('ignores a notice for another view and an unknown notice', async () => {
+    const { emit, view } = await opened()
+    const container = view.container
+
+    act(() => emit({ viewId: 'view-2', status: 'ready', notice: 'download_refused' }))
+    act(() => emit({ viewId: 'view-1', status: 'ready', notice: 'download_unknown' as never }))
+    expect(container.querySelector('[data-atum-app-view-notice]')).toBeNull()
+  })
+
+  it('clears itself after a few seconds and can be dismissed', async () => {
+    const { emit, view } = await opened()
+    const container = view.container
+
+    vi.useFakeTimers()
+
+    try {
+      act(() => emit({ viewId: 'view-1', status: 'ready', notice: 'download_busy' }))
+      expect(container.querySelector('[data-atum-app-view-notice]')).not.toBeNull()
+      act(() => {
+        vi.advanceTimersByTime(5_999)
+      })
+      expect(container.querySelector('[data-atum-app-view-notice]')).not.toBeNull()
+      act(() => {
+        vi.advanceTimersByTime(1)
+      })
+      expect(container.querySelector('[data-atum-app-view-notice]')).toBeNull()
+
+      act(() => emit({ viewId: 'view-1', status: 'ready', notice: 'download_failed' }))
+      fireEvent.click(screen.getByRole('button', { name: 'Dismiss notification' }))
+      expect(container.querySelector('[data-atum-app-view-notice]')).toBeNull()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('renders above the native view host, never inside it, and yields to a failure state', async () => {
+    const { emit, view } = await opened()
+    const container = view.container
+
+    act(() => emit({ viewId: 'view-1', status: 'ready', notice: 'download_refused' }))
+    const notice = container.querySelector('[data-atum-app-view-notice]')!
+    const host = notice.nextElementSibling as HTMLElement
+    expect(host.className).toContain('flex-1')
+    expect(host.contains(notice)).toBe(false)
+
+    act(() => emit({ viewId: 'view-1', status: 'error', error: 'load_failed' }))
+    expect(container.querySelector('[data-atum-app-view-notice]')).toBeNull()
+  })
+})

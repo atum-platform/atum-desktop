@@ -23,12 +23,14 @@
  */
 
 import { randomBytes, randomUUID } from 'node:crypto'
+import path from 'node:path'
 
 import {
   APP_VIEW_IPC,
   type AppViewBounds,
   type AppViewBoundsInput,
   type AppViewError,
+  type AppViewNotice,
   type AppViewOpenInput,
   type AppViewOpenResult,
   type AppViewState,
@@ -46,6 +48,7 @@ import {
 import { assertSafeBrowserRequestUrl, clampBrowserBounds, scaleBrowserBounds } from '../../shared/browser/policy'
 import { ATUM_SHELL_HEADER_HEIGHT } from '../atum-window-mode'
 import { nextPopupWindow } from '../consumer-browser/lifecycle'
+import { safeDownloadName } from '../download-name'
 import { mayFocusViewContents } from '../matrix/window-focus'
 
 import { type AppViewEgress, createAppViewEgress, type EgressSession } from './egress'
@@ -87,6 +90,13 @@ const CLEAR_CONCURRENCY = 4
 export const APP_VIEW_DESTROY_GRACE_MS = 1_500
 /** The renderer paints the titlebar; a view may never cover that band. */
 export const APP_VIEW_TOP_INSET_DIPS = ATUM_SHELL_HEADER_HEIGHT
+/** At most this many downloads at once per app partition; a page cannot queue more. */
+export const APP_VIEW_MAX_DOWNLOADS = 3
+/**
+ * A download is honoured only this soon after the person's own native input (mouse down, key down,
+ * context menu) on the same guest and document. Page script cannot synthesize that input.
+ */
+export const APP_VIEW_DOWNLOAD_GESTURE_MS = 5_000
 
 // ---------------------------------------------------------------------------
 // Electron seams
@@ -130,14 +140,50 @@ export interface SessionLike extends EgressSession {
     handler: ((contents: unknown, permission: string, callback: (granted: boolean) => void) => void) | null
   ) => void
   setDevicePermissionHandler?: (handler: (() => boolean) | null) => void
-  on: (event: 'will-download', listener: (event: { preventDefault: () => void }) => void) => void
+  on: (
+    event: 'will-download',
+    listener: (
+      event: { preventDefault: () => void },
+      item?: DownloadItemLike | null,
+      webContents?: { id: number; isDestroyed: () => boolean; mainFrame?: DownloadFrameLike | null } | null,
+      frame?: DownloadFrameLike | null
+    ) => void
+  ) => void
   clearStorageData: () => Promise<void>
   clearCache: () => Promise<void>
+}
+
+/** The part of Electron's `WebFrameMain` used to verify top-frame, same-origin download provenance. */
+export interface DownloadFrameLike {
+  readonly detached?: boolean
+  readonly parent?: unknown | null
+  readonly origin?: string
+  readonly frameToken?: string
+  readonly processId?: number
+  readonly routingId?: number
+}
+
+/**
+ * The part of Electron's `DownloadItem` an app view may touch. There is deliberately no
+ * `setSavePath`: nothing reaches disk without the person choosing where in the native save panel,
+ * and nothing is ever opened automatically.
+ */
+export interface DownloadItemLike {
+  getURL?: () => string
+  getURLChain: () => string[]
+  getFilename: () => string
+  getSavePath: () => string
+  hasUserGesture: () => boolean
+  getInitiatorOrigin: () => string
+  setSaveDialogOptions: (options: { defaultPath?: string }) => void
+  cancel: () => void
+  once: (event: 'done', listener: (event: unknown, state: 'completed' | 'cancelled' | 'interrupted') => void) => void
 }
 
 export interface GuestContentsLike {
   id: number
   getURL?: () => string
+  mainFrame?: DownloadFrameLike | null
   navigationHistory?: {
     canGoBack(): boolean
     goBack(): void
@@ -257,6 +303,12 @@ export interface AppViewControllerDeps {
   onTelemetry?: (record: AppViewTelemetryRecord) => void
   /** Optional guest process working set reader in KiB for P0 RSS telemetry. */
   guestMemoryKb?: (pid: number) => number | undefined
+  /**
+   * App views may download what the person asked for (A4-S3): the save panel starts in this folder
+   * and the person picks where each file goes. `finished` gets the chosen path of a completed file
+   * (the Dock bounce on macOS). Absent, every download is refused.
+   */
+  downloads?: { directory: () => string; finished?: (file: string) => void }
 }
 
 export interface AppViewEditMenuCommand extends AppViewEditMenuItem {
@@ -456,6 +508,12 @@ interface ViewRecord {
   telemetry: ViewTelemetryState
   /** A Bot API route button's start parameter, fragment-only on a validated v2 launch URL. */
   startParam: string | null
+  /**
+   * The person's most recent native input on this exact guest and document while it was shown.
+   * Cleared whenever the view hides, detaches, navigates to a new document, relaunches or closes,
+   * and consumed by the first download it authorizes.
+   */
+  gesture: { at: number; contentsId: number; documentId: number; intentId: number } | null
 }
 
 function isRefusal(code: string): code is AppViewError {
@@ -508,6 +566,36 @@ function matchesOrigin(url: URL, origin: string): boolean {
   const protocol = url.protocol === 'wss:' ? 'https:' : url.protocol === 'ws:' ? 'http:' : url.protocol
 
   return protocol === expected.protocol && url.hostname === expected.hostname && url.port === expected.port
+}
+
+/**
+ * Every hop a download took (redirects included) is the view's own HTTPS origin: no credentials,
+ * no `http:`, `data:`, `blob:`, `file:` or other opaque scheme, and no other host, not even a
+ * declared `connect` origin (those are data channels, never file sources). `finalUrl`, when the
+ * item reports one, must be the chain's last hop.
+ */
+export function appViewDownloadChainAllowed(chain: unknown, finalUrl: unknown, webOrigin: string): boolean {
+  if (!Array.isArray(chain) || chain.length === 0) {
+    return false
+  }
+
+  try {
+    for (const raw of chain) {
+      if (typeof raw !== 'string') {
+        return false
+      }
+
+      const parsed = new URL(raw)
+
+      if (parsed.protocol !== 'https:' || parsed.username || parsed.password || !matchesOrigin(parsed, webOrigin)) {
+        return false
+      }
+    }
+  } catch {
+    return false
+  }
+
+  return finalUrl === undefined || finalUrl === chain.at(-1)
 }
 
 export interface AppViewController {
@@ -598,6 +686,15 @@ export function createAppViewController(deps: AppViewControllerDeps): AppViewCon
   let activeMenu: { viewId: string; handle: AppViewEditMenuHandle } | null = null
   const boundHosts = new WeakSet<HostWindowLike>()
   let disposed = false
+
+  /**
+   * Downloads in flight, each owned by one `{account, partition, view}`. An entry leaves the map
+   * exactly once (its `done`, or a forced cancel), so counts derive from the map and never drift.
+   */
+  const activeDownloads = new Map<
+    DownloadItemLike,
+    { item: DownloadItemLike; accountKey: string; partition: string; viewId: string; guard: DocumentGuard }
+  >()
 
   // Strictly one visible view container per `{accountKey, generation, app}` (T10).
   // Reusing the container never bypasses a fresh signed launch (T1).
@@ -776,6 +873,277 @@ export function createAppViewController(deps: AppViewControllerDeps): AppViewCon
     }
 
     record.attached = false
+    record.gesture = null
+  }
+
+  // ---- downloads (A4-S3) ---------------------------------------------------
+
+  /** Cancel every matching in-flight download synchronously; its later `done` is ignored. */
+  const cancelDownloads = (match: (entry: { accountKey: string; partition: string; viewId: string }) => boolean): void => {
+    for (const entry of [...activeDownloads.values()]) {
+      if (!match(entry)) {
+        continue
+      }
+
+      activeDownloads.delete(entry.item)
+
+      try {
+        entry.item.cancel()
+      } catch {
+        /* the item already finished or its session is gone */
+      }
+    }
+  }
+
+  /** The person's own native input on a shown, current guest. Synthetic page events never get here. */
+  const recordGesture = (record: ViewRecord, contents: GuestContentsLike): void => {
+    if (
+      !isCurrent(record) ||
+      guestIds.get(contents.id) !== record.viewId ||
+      record.view.webContents !== contents ||
+      !record.attached ||
+      contents.isDestroyed()
+    ) {
+      return
+    }
+
+    record.gesture = { at: now(), contentsId: contents.id, documentId: record.documentId, intentId: record.intentId }
+  }
+
+  /** A path-, URL- and name-free outcome for the view's host; nothing for a view that is gone. */
+  const notifyDownload = (record: ViewRecord | undefined, notice: AppViewNotice): void => {
+    if (!record || !isCurrent(record)) {
+      return
+    }
+
+    const host = deps.hostWindow()
+
+    if (host && !host.isDestroyed()) {
+      host.webContents.send(APP_VIEW_IPC.state, { viewId: record.viewId, status: record.status, notice } satisfies AppViewState)
+    }
+  }
+
+  /**
+   * Fail-closed `will-download`: honoured only for the live, current, shown, ready guest of this
+   * exact partition, within moments of the person's own input on that document, when every hop is
+   * the view's own HTTPS origin, and under the per-partition cap. The save panel always asks where
+   * to save (no save path is ever set) and nothing is opened afterwards.
+   */
+  const isSameHttpsOriginString = (candidate: unknown, expectedOrigin: string): boolean => {
+    if (typeof candidate !== 'string' || !candidate || candidate === 'null') {
+      return false
+    }
+
+    try {
+      const parsed = new URL(candidate)
+      const expected = new URL(expectedOrigin)
+
+      return (
+        parsed.protocol === 'https:' &&
+        expected.protocol === 'https:' &&
+        !parsed.username &&
+        !parsed.password &&
+        parsed.hostname === expected.hostname &&
+        parsed.port === expected.port &&
+        parsed.origin === expected.origin
+      )
+    } catch {
+      return false
+    }
+  }
+
+  const matchesMainFrame = (frame: DownloadFrameLike, mainFrame: DownloadFrameLike | null | undefined): boolean => {
+    if (frame.detached === true || frame.parent != null) {
+      return false
+    }
+
+    if (!mainFrame) {
+      return true
+    }
+
+    if (mainFrame.detached === true) {
+      return false
+    }
+
+    if (frame === mainFrame) {
+      return true
+    }
+
+    if (
+      typeof frame.frameToken === 'string' &&
+      frame.frameToken.length > 0 &&
+      typeof mainFrame.frameToken === 'string' &&
+      mainFrame.frameToken.length > 0
+    ) {
+      return frame.frameToken === mainFrame.frameToken
+    }
+
+    if (
+      typeof frame.processId === 'number' &&
+      typeof frame.routingId === 'number' &&
+      typeof mainFrame.processId === 'number' &&
+      typeof mainFrame.routingId === 'number'
+    ) {
+      return frame.processId === mainFrame.processId && frame.routingId === mainFrame.routingId
+    }
+
+    return false
+  }
+
+  const handleDownload = (
+    owned: { deny: boolean },
+    partition: string,
+    event: { preventDefault: () => void },
+    item: DownloadItemLike | null | undefined,
+    contents: { id: number; isDestroyed: () => boolean; mainFrame?: DownloadFrameLike | null } | null | undefined,
+    frame?: DownloadFrameLike | null
+  ): void => {
+    const viewId = contents ? guestIds.get(contents.id) : undefined
+    const record = viewId ? records.get(viewId) : undefined
+    const ownRecord = record && record.partition === partition ? record : undefined
+
+    const refuse = (notice: AppViewNotice): void => {
+      event.preventDefault()
+      notifyDownload(ownRecord, notice)
+    }
+
+    if (!deps.downloads || !item || !contents || contents.isDestroyed() || disposed || owned.deny || blockedPartitions.has(partition)) {
+      refuse('download_refused')
+
+      return
+    }
+
+    if (
+      !ownRecord ||
+      !isCurrent(ownRecord) ||
+      ownRecord.view.webContents.id !== contents.id ||
+      !ownRecord.attached ||
+      !ownRecord.visible ||
+      ownRecord.overlayActive ||
+      !ownRecord.hasCommittedDocument ||
+      ownRecord.status !== 'ready'
+    ) {
+      refuse('download_refused')
+
+      return
+    }
+
+    // One gesture authorizes at most one download attempt, whatever its outcome.
+    const gesture = ownRecord.gesture
+    ownRecord.gesture = null
+
+    if (
+      !gesture ||
+      gesture.contentsId !== contents.id ||
+      gesture.documentId !== ownRecord.documentId ||
+      gesture.intentId !== ownRecord.intentId ||
+      now() - gesture.at < 0 ||
+      now() - gesture.at > APP_VIEW_DOWNLOAD_GESTURE_MS
+    ) {
+      refuse('download_refused')
+
+      return
+    }
+
+    // Require Electron's per-download user-activation proof and top-frame same-origin provenance.
+    let hasUserGesture = false
+    let initiatorOrigin = ''
+
+    try {
+      hasUserGesture = item.hasUserGesture() === true
+      initiatorOrigin = item.getInitiatorOrigin()
+    } catch {
+      hasUserGesture = false
+      initiatorOrigin = ''
+    }
+
+    const liveMainFrame = ownRecord.view.webContents.mainFrame ?? contents.mainFrame
+
+    if (
+      !hasUserGesture ||
+      !frame ||
+      !matchesMainFrame(frame, liveMainFrame) ||
+      !isSameHttpsOriginString(frame.origin, ownRecord.webOrigin) ||
+      !isSameHttpsOriginString(initiatorOrigin, ownRecord.webOrigin)
+    ) {
+      refuse('download_refused')
+
+      return
+    }
+
+    let chain: unknown
+    let finalUrl: unknown
+
+    try {
+      chain = item.getURLChain()
+      finalUrl = item.getURL?.()
+    } catch {
+      chain = null
+    }
+
+    if (!appViewDownloadChainAllowed(chain, finalUrl, ownRecord.webOrigin)) {
+      refuse('download_refused')
+
+      return
+    }
+
+    if ([...activeDownloads.values()].filter(entry => entry.partition === partition).length >= APP_VIEW_MAX_DOWNLOADS) {
+      refuse('download_busy')
+
+      return
+    }
+
+    try {
+      // No save path is set, so Electron asks where to save: nothing lands on disk unseen, and the
+      // standard download pipeline keeps the OS quarantine/provenance attributes.
+      item.setSaveDialogOptions({ defaultPath: path.join(deps.downloads.directory(), safeDownloadName(item.getFilename())) })
+    } catch {
+      refuse('download_failed')
+
+      return
+    }
+
+    const docGuard = captureDocumentGuard(ownRecord)
+    const entry = { item, accountKey: ownRecord.accountKey, partition, viewId: ownRecord.viewId, guard: docGuard }
+    activeDownloads.set(item, entry)
+
+    item.once('done', (_done, state) => {
+      // A forced cancel already released this entry: never report or finish it afterwards.
+      if (activeDownloads.get(item) !== entry) {
+        return
+      }
+
+      activeDownloads.delete(item)
+
+      if (
+        owned.deny ||
+        !matchesDocument(ownRecord, entry.guard) ||
+        ownRecord.status !== 'ready' ||
+        records.get(entry.viewId) !== ownRecord
+      ) {
+        return
+      }
+
+      if (state === 'completed') {
+        let savePath = ''
+
+        try {
+          savePath = item.getSavePath()
+        } catch {
+          savePath = ''
+        }
+
+        if (savePath) {
+          try {
+            deps.downloads?.finished?.(savePath)
+          } catch {
+            /* a Dock bounce never affects the view */
+          }
+        }
+      } else if (state === 'interrupted') {
+        notifyDownload(ownRecord, 'download_failed')
+      }
+    })
   }
 
   const emit = (record: ViewRecord, state: Omit<AppViewState, 'viewId'>, guard?: IntentGuard | DocumentGuard): void => {
@@ -791,9 +1159,14 @@ export function createAppViewController(deps: AppViewControllerDeps): AppViewCon
 
     record.status = state.status
 
-    // A refused or failed page never stays painted over the host's own failure state.
-    if (state.status === 'error' && record.attached) {
-      applyLayout(record)
+    // A refused or failed page never stays painted over the host's own failure state, and any
+    // in-flight download from that view is cancelled immediately.
+    if (state.status === 'error') {
+      cancelDownloads(entry => entry.viewId === record.viewId)
+
+      if (record.attached) {
+        applyLayout(record)
+      }
     }
 
     if (state.error === 'not_linked' && record.launchV2) {void observeLink(record)}
@@ -824,6 +1197,8 @@ export function createAppViewController(deps: AppViewControllerDeps): AppViewCon
 
     const previousLanguages = configuredSessions.get(partition)?.languages ?? null
     blockedPartitions.add(partition)
+    // The old binding's files never finish into the new one.
+    cancelDownloads(entry => entry.partition === partition)
     const nextEpoch = (partitionEpochs.get(partition) ?? 0) + 1
     partitionEpochs.set(partition, nextEpoch)
     record.partitionEpoch = nextEpoch
@@ -1139,9 +1514,11 @@ export function createAppViewController(deps: AppViewControllerDeps): AppViewCon
       session.setPermissionCheckHandler(() => false)
       session.setPermissionRequestHandler((_contents, _permission, callback) => callback(false))
       session.setDevicePermissionHandler?.(() => false)
-      session.on('will-download', event => event.preventDefault())
-      installRequestFilter(entry)
       const owned = entry
+      session.on('will-download', (event, item, webContents, frame) =>
+        handleDownload(owned, partition, event, item, webContents, frame)
+      )
+      installRequestFilter(entry)
       // Atum's locale as `Accept-Language`, only on requests to the app's own origin: never on a
       // declared data origin, a third party, or anything once the partition is denied.
       session.webRequest.onBeforeSendHeaders?.({ urls: ['https://*/*'] }, (details, callback) => {
@@ -1251,6 +1628,8 @@ export function createAppViewController(deps: AppViewControllerDeps): AppViewCon
     expectedEpoch === undefined || (partitionEpochs.get(partition) ?? 0) === expectedEpoch
 
   const clearPartition = async (partition: string, expectedEpoch?: number): Promise<void> => {
+    // Synchronously, before any await: a partition being wiped keeps no download running.
+    cancelDownloads(entry => entry.partition === partition)
     const prior = partitionClears.get(partition)
     let release!: () => void
     const own = new Promise<void>(resolve => {
@@ -1445,6 +1824,13 @@ export function createAppViewController(deps: AppViewControllerDeps): AppViewCon
       record.attached &&
       !contents.isDestroyed()
 
+    // The person's own primary pointer press on the shown guest. Script-dispatched events never reach main.
+    contents.on('before-mouse-event', (_event: unknown, mouse?: { type?: string; button?: string }) => {
+      if (mouse?.type === 'mouseDown' && (mouse.button === undefined || mouse.button === 'left')) {
+        recordGesture(record, contents)
+      }
+    })
+
     contents.on('context-menu', (event: { preventDefault?: () => void }, params?: AppViewContextMenuParams) => {
       event.preventDefault?.()
 
@@ -1501,7 +1887,15 @@ export function createAppViewController(deps: AppViewControllerDeps): AppViewCon
       'before-input-event',
       (
         event: { preventDefault: () => void },
-        input: { type?: string; key?: string; meta?: boolean; control?: boolean; shift?: boolean }
+        input: {
+          type?: string
+          key?: string
+          meta?: boolean
+          control?: boolean
+          alt?: boolean
+          shift?: boolean
+          isAutoRepeat?: boolean
+        }
       ) => {
         if (!isCurrent(record) || guestIds.get(contents.id) !== record.viewId) {
           return
@@ -1509,6 +1903,18 @@ export function createAppViewController(deps: AppViewControllerDeps): AppViewCon
 
         if (input.type === 'keyDown') {
           record.lastActiveAt = now()
+
+          // Only explicit button/link activation keys (Enter or Space, without modifier chords
+          // or auto-repeat) arm a download gesture; typing or modifier-only keys never do.
+          if (
+            input.isAutoRepeat !== true &&
+            input.meta !== true &&
+            input.control !== true &&
+            input.alt !== true &&
+            (input.key === 'Enter' || input.key === ' ' || input.key === 'Spacebar')
+          ) {
+            recordGesture(record, contents)
+          }
         }
 
         if (input.type === 'keyDown' && record.panelNavigation) {
@@ -1569,6 +1975,7 @@ export function createAppViewController(deps: AppViewControllerDeps): AppViewCon
         record.hasCommittedDocument = true
         record.activeLoadUrl = url
         record.documentId += 1
+        record.gesture = null
         closeEditMenu(record.viewId)
       }
 
@@ -1765,6 +2172,7 @@ export function createAppViewController(deps: AppViewControllerDeps): AppViewCon
       record.view.setVisible(true)
     } else if (record.attached) {
       closeEditMenu(record.viewId)
+      record.gesture = null
       record.view.setVisible(false)
       host.contentView.removeChildView(record.view)
       record.attached = false
@@ -1804,6 +2212,7 @@ export function createAppViewController(deps: AppViewControllerDeps): AppViewCon
 
     record.closing = true
     hideAndDetach(record)
+    cancelDownloads(entry => entry.viewId === record.viewId)
     records.delete(record.viewId)
     const key = liveKey(record.accountKey, record.generation, record.app)
 
@@ -2093,7 +2502,9 @@ export function createAppViewController(deps: AppViewControllerDeps): AppViewCon
       }
     }
 
-    // A fresh launch is a new first paint: the previous document never shows under it.
+    // A fresh launch is a new first paint: the previous document never shows under it, and
+    // transfers started on the superseded intent are cancelled immediately.
+    cancelDownloads(entry => entry.viewId === record.viewId)
     hideAndDetach(record)
     record.telemetry = {
       rung,
@@ -2543,7 +2954,8 @@ export function createAppViewController(deps: AppViewControllerDeps): AppViewCon
         startedAt,
         settled: false
       },
-      startParam
+      startParam,
+      gesture: null
     }
 
     records.set(record.viewId, record)
@@ -2645,6 +3057,7 @@ export function createAppViewController(deps: AppViewControllerDeps): AppViewCon
         record.navigationRevision += 1
         record.expectedLanding = null
         record.expectedLandingGuard = null
+        record.gesture = null
         const reloadIntentGuard = captureIntentGuard(record)
         record.pendingLoadGuard = reloadIntentGuard
         record.pendingLoadUrl = record.view.webContents.getURL?.() || null
@@ -2661,6 +3074,7 @@ export function createAppViewController(deps: AppViewControllerDeps): AppViewCon
           loadStartedAt: startedAt,
           settled: false
         }
+        cancelDownloads(entry => entry.viewId === record.viewId)
         closeEditMenu(record.viewId)
         emit(record, { status: 'launching' }, captureDocumentGuard(record))
         record.view.webContents.reload!()
@@ -2682,6 +3096,7 @@ export function createAppViewController(deps: AppViewControllerDeps): AppViewCon
       // a later complete sweep. A failed clear leaves the account poisoned.
       blockedAccounts.add(accountKey)
       closeEditMenu()
+      cancelDownloads(entry => entry.accountKey === accountKey)
 
       for (const [key, entry] of openings.entries()) {
         if (entry.accountKey === accountKey && entry.generation <= generation) {
@@ -2740,6 +3155,7 @@ export function createAppViewController(deps: AppViewControllerDeps): AppViewCon
 
       const partition = appViewPartition(accountKey, app)
       blockedPartitions.add(partition)
+      cancelDownloads(entry => entry.partition === partition)
 
       for (const record of records.values()) {
         if (record.partition === partition) {
@@ -2800,6 +3216,7 @@ export function createAppViewController(deps: AppViewControllerDeps): AppViewCon
       disposed = true
       closeEditMenu()
       openings.clear()
+      cancelDownloads(() => true)
 
       for (const entry of configuredSessions.values()) {
         entry.deny = true

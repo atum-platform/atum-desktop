@@ -8,6 +8,6 @@
     "noUncheckedIndexedAccess": true,
     "exactOptionalPropertyTypes": true
   },
-  "include": ["shared/browser", "electron/consumer-browser", "electron/app-view/egress.ts", "electron/atum-file-view-constants.ts"],
+  "include": ["shared/browser", "electron/consumer-browser", "electron/app-view/egress.ts", "electron/atum-file-view-constants.ts", "electron/download-name.ts"],
   "exclude": []
 }
