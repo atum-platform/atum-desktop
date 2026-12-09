@@ -1617,7 +1617,7 @@ describe('isolated Matrix composition', () => {
         .toBe('Moon can only read text messages for now.')
       expect((screen.getByLabelText('Attach file (up to 20 MB)') as HTMLInputElement).disabled).toBe(true)
       fireEvent.click(await screen.findByRole('menuitem', { name: 'Readings' }))
-      await waitFor(() => expect(appView.open).toHaveBeenCalledWith({ app: 'moon', panelNavigation: true, route_id: 'readings', locale: 'en', background: expect.stringMatching(/^#[0-9a-f]{6}$/) }))
+      await waitFor(() => expect(appView.open).toHaveBeenCalledWith({ app: 'moon', panelNavigation: true, route_id: 'readings', locale: 'en', background: expect.stringMatching(/^#[0-9a-f]{6}$/), fresh: true }))
       expect(f.view.container.querySelector('[data-atum-app-view-route="readings"]')).toBeTruthy()
     } else {
       expect(history).not.toHaveBeenCalled()
@@ -2432,7 +2432,7 @@ describe('isolated Matrix composition', () => {
       pointerType: 'mouse'
     })
     fireEvent.click(await screen.findByRole('menuitem', { name: 'Readings' }))
-    await waitFor(() => expect(appOpen).toHaveBeenCalledWith({ app: 'moon', panelNavigation: true, route_id: 'readings', locale: 'en', background: expect.stringMatching(/^#[0-9a-f]{6}$/) }))
+    await waitFor(() => expect(appOpen).toHaveBeenCalledWith({ app: 'moon', panelNavigation: true, route_id: 'readings', locale: 'en', background: expect.stringMatching(/^#[0-9a-f]{6}$/), fresh: true }))
 
     const composer = await screen.findByRole('textbox', { name: COMPOSER })
     fireEvent.change(composer, { target: { value: 'Hello Moon' } })
@@ -10941,6 +10941,24 @@ describe('cold-start preparation screen', () => {
       expect(bridge.command).toHaveBeenCalledWith({ kind: 'create', name: '', invite: ['@atum:test'], direct: true })
     )
     expect(bridge.connectHermes).toHaveBeenCalledWith('!assistant:test')
+  })
+
+  it('paints nothing of the chat shell over or through the launch on a cold start with a saved roster', async () => {
+    // Owner, 2026-12-09: the cached roster leaked through the splash on cold launch.
+    const cachedRoster = [{ roomId: '!saved:test', slot: 'chat' as const, name: 'Saved chat' }]
+    const { view } = fixture(async () => ({ ...signedOut, state: 'connecting', identity: owner, cachedRoster }))
+
+    // Frame 0, before main's first snapshot: only the bare window ground.
+    expect(view.container.querySelector('[data-matrix-unsettled]')).not.toBeNull()
+    expect(view.container.querySelector('[data-matrix-shell-layer]')).toBeNull()
+    expect(screen.queryByText('Saved chat')).toBeNull()
+
+    // The launch owns the window: nothing of the roster is drawn on the night, and the shell
+    // hydrating behind it stays inert until the night lifts.
+    await waitFor(() => expect(plate()).not.toBeNull())
+    expect(within(plate() as HTMLElement).queryByText('Saved chat')).toBeNull()
+    expect(plate()?.querySelector('aside')).toBeNull()
+    expect(view.container.querySelector('[data-matrix-shell-layer]')?.hasAttribute('inert')).toBe(true)
   })
 
   it('lands automatically on the roster cloud primary without a local assistant', async () => {

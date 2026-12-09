@@ -84,7 +84,7 @@ describe('AtumAppView', () => {
     const view = mount(bridge)
     // Visibility is a layout effect; geometry is a later passive effect.
     await waitFor(() => expect(calls.some(call => call.name === 'setBounds')).toBe(true))
-    expect(calls[0]).toEqual({ name: 'open', args: [{ app: 'moon', background: '#ffffff', route_id: 'readings', locale: 'en' }] })
+    expect(calls[0]).toEqual({ name: 'open', args: [{ app: 'moon', background: '#ffffff', fresh: true, route_id: 'readings', locale: 'en' }] })
 
     const bounds = calls.find(call => call.name === 'setBounds')!.args[0] as {
       viewId: string
@@ -312,7 +312,7 @@ it('follows geometry by events only: no polling timer while a view is open', asy
       <AtumAppView app="partner" background="#101010" bridge={bridge} routeId="home" />
     </I18nProvider>
   )
-  await waitFor(() => expect(bridge.open).toHaveBeenCalledWith({ app: 'partner', route_id: 'home', background: '#101010', locale: 'en' }))
+  await waitFor(() => expect(bridge.open).toHaveBeenCalledWith({ app: 'partner', route_id: 'home', background: '#101010', fresh: true, locale: 'en' }))
   await waitFor(() => expect(bridge.setVisibility).toHaveBeenCalled())
   // Testing Library's own `waitFor` polls at 50 ms; the view itself starts no timer.
   expect(interval.mock.calls.filter(([, ms]) => ms !== 50)).toEqual([])
@@ -365,9 +365,9 @@ describe('Try again while the first open is still pending (Sol R1 P1 #1)', () =>
     })
     fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
     expect(pending).toHaveLength(2)
-    // The retry asks main for a distinct opening, never a join of the pending one.
+    // Both the initial mount and the retry ask main for a distinct opening, never a join of a departing/pending one.
     expect(calls.filter(call => call.name === 'open').map(call => (call.args[0] as { fresh?: boolean }).fresh)).toEqual([
-      undefined,
+      true,
       true
     ])
     // Both answers arrive, the superseded one first.
@@ -428,5 +428,220 @@ describe('first-paint ground (Sol R1 P1 #6a)', () => {
     await waitFor(() => expect(bridge.open).toHaveBeenCalled())
     const input = vi.mocked(bridge.open).mock.calls[0]![0]
     expect(input.background).toMatch(/^#[0-9a-f]{6}$/)
+  })
+})
+
+describe('A4-S2D mounted container reuse and error preservation', () => {
+  it('reuses the live viewId across routeId, startParam, and navigationRevision updates without calling close()', async () => {
+    const { bridge, calls, emit } = fakeBridge({ viewId: 'view-reused' })
+
+    const view = render(
+      <I18nProvider configClient={null} initialLocale="en">
+        <AtumAppView app="demo" bridge={bridge} navigationRevision={1} routeId="home" />
+      </I18nProvider>
+    )
+
+    await waitFor(() => expect(calls.filter(c => c.name === 'open')).toHaveLength(1))
+    act(() => emit({ viewId: 'view-reused', status: 'ready' }))
+
+    // Route switch + start_param CTA keeps the component mounted and never closes the reused viewId.
+    view.rerender(
+      <I18nProvider configClient={null} initialLocale="en">
+        <AtumAppView app="demo" bridge={bridge} navigationRevision={2} routeId="shop" startParam="cta_1" />
+      </I18nProvider>
+    )
+    await waitFor(() => expect(calls.filter(c => c.name === 'open')).toHaveLength(2))
+    expect(calls.some(c => c.name === 'close')).toBe(false)
+    expect(calls.filter(c => c.name === 'open')[1]!.args[0]).toMatchObject({
+      app: 'demo',
+      route_id: 'shop',
+      start_param: 'cta_1'
+    })
+    expect((calls.filter(c => c.name === 'open')[1]!.args[0] as { fresh?: boolean }).fresh).toBeUndefined()
+
+    // Unmount closes the reused view immediately.
+    view.unmount()
+    expect(calls.filter(c => c.name === 'close')).toEqual([{ name: 'close', args: ['view-reused'] }])
+  })
+
+  it('closes the previous view only when main returns a distinct replacement viewId', async () => {
+    const { bridge, calls } = fakeBridge({ viewId: 'view-2' }, ['view-1', 'view-2'])
+
+    const view = render(
+      <I18nProvider configClient={null} initialLocale="en">
+        <AtumAppView app="demo" bridge={bridge} navigationRevision={1} routeId="home" />
+      </I18nProvider>
+    )
+
+    await waitFor(() => expect(calls.filter(c => c.name === 'open')).toHaveLength(1))
+    view.rerender(
+      <I18nProvider configClient={null} initialLocale="en">
+        <AtumAppView app="demo" bridge={bridge} navigationRevision={2} routeId="shop" />
+      </I18nProvider>
+    )
+    await waitFor(() => expect(calls.filter(c => c.name === 'open')).toHaveLength(2))
+    expect(calls.filter(c => c.name === 'close')).toEqual([{ name: 'close', args: ['view-1'] }])
+
+    view.unmount()
+    expect(calls.filter(c => c.name === 'close')).toEqual([
+      { name: 'close', args: ['view-1'] },
+      { name: 'close', args: ['view-2'] }
+    ])
+  })
+
+  it('preserves a typed error refusal when a destroyed event arrives, and does not stick fresh: true on later route switches', async () => {
+    const { bridge, calls, emit } = fakeBridge({ viewId: 'view-2' }, ['view-1', 'view-2', 'view-2'])
+
+    const view = render(
+      <I18nProvider configClient={null} initialLocale="en">
+        <AtumAppView app="demo" bridge={bridge} navigationRevision={1} routeId="home" />
+      </I18nProvider>
+    )
+
+    await waitFor(() => expect(calls.filter(c => c.name === 'open')).toHaveLength(1))
+    act(() => emit({ viewId: 'view-1', status: 'error', error: 'app_unavailable' }))
+    act(() => emit({ viewId: 'view-1', status: 'destroyed' }))
+    expect(screen.getByRole('alert')).toBeTruthy()
+
+    // Try again passes fresh: true once.
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
+    await waitFor(() => expect(calls.filter(c => c.name === 'open')).toHaveLength(2))
+    expect((calls.filter(c => c.name === 'open')[1]!.args[0] as { fresh?: boolean }).fresh).toBe(true)
+
+    // Subsequent route switch must NOT send fresh: true and reuses view-2 without closing it.
+    view.rerender(
+      <I18nProvider configClient={null} initialLocale="en">
+        <AtumAppView app="demo" bridge={bridge} navigationRevision={2} routeId="shop" />
+      </I18nProvider>
+    )
+    await waitFor(() => expect(calls.filter(c => c.name === 'open')).toHaveLength(3))
+    expect((calls.filter(c => c.name === 'open')[2]!.args[0] as { fresh?: boolean }).fresh).toBeUndefined()
+    expect(calls.filter(c => c.name === 'close')).toEqual([{ name: 'close', args: ['view-1'] }])
+    view.unmount()
+  })
+
+  it('destroys a panel view when hidden and reopens fresh on show, while obstructed detaches without closing (Sol R1 P1 #2)', async () => {
+    const { bridge, calls } = fakeBridge({ viewId: 'view-2' }, ['view-1', 'view-2'])
+    const panelCopy = { failed: 'Failed', offline: 'Offline' }
+
+    const view = render(
+      <I18nProvider configClient={null} initialLocale="en">
+        <AtumAppView app="demo" bridge={bridge} panelPresentation={panelCopy} routeId="home" />
+      </I18nProvider>
+    )
+
+    await waitFor(() => expect(calls.some(c => c.name === 'setVisibility')).toBe(true))
+
+    // Obstructed (modal/drawer scrim) detaches via overlayActive without closing.
+    view.rerender(
+      <I18nProvider configClient={null} initialLocale="en">
+        <AtumAppView app="demo" bridge={bridge} obstructed panelPresentation={panelCopy} routeId="home" />
+      </I18nProvider>
+    )
+    await waitFor(() =>
+      expect(calls.at(-1)).toEqual({
+        name: 'setVisibility',
+        args: [{ viewId: 'view-1', visible: true, overlayActive: true }]
+      })
+    )
+    expect(calls.some(c => c.name === 'close')).toBe(false)
+
+    // Hidden (panel closed) destroys immediately — zero parked views.
+    view.rerender(
+      <I18nProvider configClient={null} initialLocale="en">
+        <AtumAppView app="demo" bridge={bridge} hidden panelPresentation={panelCopy} routeId="home" />
+      </I18nProvider>
+    )
+    await waitFor(() => expect(calls.filter(c => c.name === 'close')).toEqual([{ name: 'close', args: ['view-1'] }]))
+
+    // Reopening performs a fresh signed open().
+    view.rerender(
+      <I18nProvider configClient={null} initialLocale="en">
+        <AtumAppView app="demo" bridge={bridge} panelPresentation={panelCopy} routeId="home" />
+      </I18nProvider>
+    )
+    await waitFor(() => expect(calls.filter(c => c.name === 'open')).toHaveLength(2))
+    expect((calls.filter(c => c.name === 'open')[1]!.args[0] as { fresh?: boolean }).fresh).toBe(true)
+    view.unmount()
+  })
+})
+
+describe('A4-S3 download notices', () => {
+  const opened = async (props: Partial<Parameters<typeof AtumAppView>[0]> = {}) => {
+    const fake = fakeBridge()
+    const onNavigation = vi.fn()
+    const view = mount(fake.bridge, { onNavigation, ...props })
+    await waitFor(() => expect(fake.calls.some(call => call.name === 'setVisibility')).toBe(true))
+    act(() => fake.emit({ viewId: 'view-1', status: 'ready', canGoBack: true, matchedRouteId: 'readings' }))
+    onNavigation.mockClear()
+
+    return { ...fake, onNavigation, view }
+  }
+
+  it('shows the existing download copy for each notice without touching lifecycle or navigation state', async () => {
+    const { emit, onNavigation, view } = await opened()
+    const container = view.container
+
+    for (const [notice, copy] of [
+      ['download_refused', 'Downloads aren’t available in this view.'],
+      ['download_busy', 'Wait for your other downloads to finish first.'],
+      ['download_failed', 'The download didn’t finish. Try again.']
+    ] as const) {
+      act(() => emit({ viewId: 'view-1', status: 'ready', notice }))
+      expect(screen.getByRole('status').textContent).toContain(copy)
+      expect(container.querySelector(`[data-atum-app-view-notice="${notice}"]`)).not.toBeNull()
+    }
+
+    expect(onNavigation).not.toHaveBeenCalled()
+    expect(container.querySelector('[data-atum-app-view-state="ready"]')).not.toBeNull()
+  })
+
+  it('ignores a notice for another view and an unknown notice', async () => {
+    const { emit, view } = await opened()
+    const container = view.container
+
+    act(() => emit({ viewId: 'view-2', status: 'ready', notice: 'download_refused' }))
+    act(() => emit({ viewId: 'view-1', status: 'ready', notice: 'download_unknown' as never }))
+    expect(container.querySelector('[data-atum-app-view-notice]')).toBeNull()
+  })
+
+  it('clears itself after a few seconds and can be dismissed', async () => {
+    const { emit, view } = await opened()
+    const container = view.container
+
+    vi.useFakeTimers()
+
+    try {
+      act(() => emit({ viewId: 'view-1', status: 'ready', notice: 'download_busy' }))
+      expect(container.querySelector('[data-atum-app-view-notice]')).not.toBeNull()
+      act(() => {
+        vi.advanceTimersByTime(5_999)
+      })
+      expect(container.querySelector('[data-atum-app-view-notice]')).not.toBeNull()
+      act(() => {
+        vi.advanceTimersByTime(1)
+      })
+      expect(container.querySelector('[data-atum-app-view-notice]')).toBeNull()
+
+      act(() => emit({ viewId: 'view-1', status: 'ready', notice: 'download_failed' }))
+      fireEvent.click(screen.getByRole('button', { name: 'Dismiss notification' }))
+      expect(container.querySelector('[data-atum-app-view-notice]')).toBeNull()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('renders above the native view host, never inside it, and yields to a failure state', async () => {
+    const { emit, view } = await opened()
+    const container = view.container
+
+    act(() => emit({ viewId: 'view-1', status: 'ready', notice: 'download_refused' }))
+    const notice = container.querySelector('[data-atum-app-view-notice]')!
+    const host = notice.nextElementSibling as HTMLElement
+    expect(host.className).toContain('flex-1')
+    expect(host.contains(notice)).toBe(false)
+
+    act(() => emit({ viewId: 'view-1', status: 'error', error: 'load_failed' }))
+    expect(container.querySelector('[data-atum-app-view-notice]')).toBeNull()
   })
 })

@@ -268,6 +268,7 @@ import { publicGroupRoutingRole } from '../../shared/room-participation/relevanc
 import { resolveProjectedConversation } from '../../src/matrix/conversation-marker'
 import { matrixSdkCommandTimeout } from '../../src/matrix/sdk-host-queue'
 import { type AppViewController, createAppViewController } from '../app-view/controller'
+import { appViewTelemetryLogLine, guestWorkingSetKb } from '../app-view/telemetry'
 import { AtumConsumerFilesService } from '../atum-consumer-files'
 import { AtumPdfViewController, clearPdfViewSessionStorage, hardenPdfViewSession } from '../atum-pdf-view'
 import { createReportingSink } from '../atum-reporting-sinks'
@@ -21673,19 +21674,32 @@ async function start() {
     })
     appViews = createAppViewController({
       panelPreload: path.join(assets, 'matrix-app-panel-preload.js'),
-      // The controller permits this main-proven plain-page path only for v1 manifests.
+      // The controller permits this main-proven plain-page path only for v1 manifests
+      // when the app is not linked.
       openRouteWithoutSession: slug => {
         const app = matrixApps?.snapshot().apps.find(candidate => candidate.app === slug)
         const room = state.rooms.find(candidate => candidate.id === state.roomId)
 
         return Boolean(
           app &&
+            app.link.state !== 'linked' &&
             room &&
             isBotApiRoomForApp(state.messages, app, room.encrypted, {
               room,
               ownUserId: state.identity?.userId
             })
         )
+      },
+      onBindingChanged: slug => matrixApps?.invalidateAppSurface(slug),
+      // A person-triggered, same-origin app download asks where to save (A4-S3), starting in
+      // Downloads; nothing is saved silently or opened afterwards.
+      downloads: {
+        directory: () => app.getPath('downloads'),
+        finished: file => {
+          if (process.platform === 'darwin') {
+            app.dock?.downloadFinished(file)
+          }
+        }
       },
       createView: preferences => new WebContentsView({ webPreferences: preferences }),
       sessionFromPartition: partition => session.fromPartition(partition),
@@ -21724,6 +21738,16 @@ async function start() {
         }
       },
       openExternal: url => shell.openExternal(url),
+      guestMemoryKb: pid => {
+        try {
+          return guestWorkingSetKb(app.getAppMetrics(), pid)
+        } catch {
+          return undefined
+        }
+      },
+      onTelemetry: record => {
+        console.warn(appViewTelemetryLogLine(record))
+      },
       onReturnToHost: () => {
         ui?.webContents.send('matrix:apps:return')
       },

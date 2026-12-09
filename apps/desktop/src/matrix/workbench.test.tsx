@@ -720,7 +720,7 @@ it('retires the app pane when native account generation changes without changing
 
   const view = render(frame(dm))
   fireEvent.click(await screen.findByRole('button', { name: 'Readings' }))
-  await waitFor(() => expect(open).toHaveBeenCalledWith({ app: 'moon', panelNavigation: true, route_id: 'readings', locale: 'en', background: expect.stringMatching(/^#[0-9a-f]{6}$/) }))
+  await waitFor(() => expect(open).toHaveBeenCalledWith({ app: 'moon', fresh: true, panelNavigation: true, route_id: 'readings', locale: 'en', background: expect.stringMatching(/^#[0-9a-f]{6}$/) }))
   expect(open).toHaveBeenCalledOnce()
   view.rerender(frame({ ...dm, petScope: 'account:2' }))
   await waitFor(() => expect(closeView).toHaveBeenCalledWith('generation-one-view'))
