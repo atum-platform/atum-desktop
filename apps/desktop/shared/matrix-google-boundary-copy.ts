@@ -136,7 +136,7 @@ const en = {
   'googleBoundary.disconnecting': 'Disconnecting…',
 
   'googleBoundary.disconnectedBanner':
-    'Google disconnected. Access stopped and Atum cleared its searchable Google Drive copy.',
+    'Google disconnected. Your assistants no longer have access to your Google account.',
 
   'googleBoundary.disconnectFailed': 'Couldn’t disconnect Google right now. Try again.',
 
@@ -337,7 +337,7 @@ const vi: MatrixGoogleBoundaryTable = {
   'googleBoundary.disconnecting': 'Đang ngắt kết nối…',
 
   'googleBoundary.disconnectedBanner':
-    'Đã ngắt kết nối Google. Quyền truy cập đã dừng và Atum đã xóa bản tìm kiếm Google Drive.',
+    'Đã ngắt kết nối Google. Trợ lý không còn quyền truy cập vào tài khoản Google của bạn.',
 
   'googleBoundary.disconnectFailed': 'Chưa ngắt kết nối Google được lúc này. Hãy thử lại.',
 
@@ -537,7 +537,7 @@ const ja: MatrixGoogleBoundaryTable = {
   'googleBoundary.disconnecting': '切断しています…',
 
   'googleBoundary.disconnectedBanner':
-    'Google を切断しました。アクセスを停止し、Atum の Google Drive 検索用コピーを削除しました。',
+    'Google の接続を解除しました。アシスタントは Google アカウントにアクセスできなくなりました。',
 
   'googleBoundary.disconnectFailed': 'いまは Google を切断できませんでした。もう一度お試しください。',
 
@@ -726,7 +726,7 @@ const zh: MatrixGoogleBoundaryTable = {
 
   'googleBoundary.disconnecting': '正在断开连接…',
 
-  'googleBoundary.disconnectedBanner': '已断开 Google 连接。已停止访问并清除 Atum 中可搜索的 Google Drive 副本。',
+  'googleBoundary.disconnectedBanner': '已断开 Google 连接。你的助理不再拥有访问 Google 账号的权限。',
 
   'googleBoundary.disconnectFailed': '暂时无法断开 Google 连接。请重试。',
 
@@ -904,7 +904,7 @@ const zhHant: MatrixGoogleBoundaryTable = {
 
   'googleBoundary.disconnecting': '正在中斷連線…',
 
-  'googleBoundary.disconnectedBanner': '已中斷 Google 連線。已停止存取並清除 Atum 中可搜尋的 Google Drive 副本。',
+  'googleBoundary.disconnectedBanner': '已中斷 Google 連線。你的助理不再擁有存取 Google 帳號的權限。',
 
   'googleBoundary.disconnectFailed': '暫時無法中斷 Google 連線。請再試一次。',
 

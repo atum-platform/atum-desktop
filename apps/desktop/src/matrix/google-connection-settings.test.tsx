@@ -265,7 +265,7 @@ describe('MatrixGoogleConnectionSettings', () => {
     await waitFor(() => expect(google.disconnect).toHaveBeenCalledWith('group-one'))
     // One quiet confirmation once it is done.
     expect(
-      await screen.findByText('Google disconnected. Access stopped and Atum cleared its searchable Google Drive copy.')
+      await screen.findByText('Google disconnected. Your assistants no longer have access to your Google account.')
     ).toBeTruthy()
   })
 
@@ -329,8 +329,10 @@ describe('MatrixGoogleConnectionSettings', () => {
       expect(google.disconnect).not.toHaveBeenCalled()
       expect(google.setSourcePreferences).not.toHaveBeenCalled()
       expect(
-        await screen.findByText('Google disconnected. Access stopped and Atum cleared its searchable Google Drive copy.')
+        await screen.findByText('Google disconnected. Your assistants no longer have access to your Google account.')
       ).toBeTruthy()
+      // The platform confirms the revocation; the host clears the searchable copy later, so the line doesn't claim it.
+      expect(screen.queryByText(/searchable|cleared/i)).toBeNull()
       expect(await screen.findByRole('button', { name: 'Connect Google' })).toBeTruthy()
     })
 

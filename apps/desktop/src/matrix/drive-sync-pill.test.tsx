@@ -164,6 +164,10 @@ describe('matrixSyncPillInputFromDrive', () => {
       tone: 'needsAttention',
       detail: { key: 'syncPill.detail.statusUnavailable' }
     })
+    // Its Atum Drive row never says "Up to date" under that headline.
+    expect(matrixSyncPillInputFromDrive(view({ state: 'ready', factsStale: true })).sources).toEqual([
+      { source: 'atumDrive', state: 'attention' }
+    ])
     expect(matrixSyncPillLabel('en', matrixSyncPillInputFromDrive(view({ state: 'paused' })), NOW)).toBe('Paused')
     expect(matrixSyncPillLabel('vi', matrixSyncPillInputFromDrive(view({ state: 'disconnected' })), NOW)).toBe(
       'Chưa kết nối'

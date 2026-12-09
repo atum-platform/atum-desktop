@@ -77,8 +77,8 @@ one `read()` when the Settings row opens). No timers, no polling, no new request
      hosted accounts get no Gmail / Calendar / Google Drive switches: hosted status carries no
      `sources`, and the legacy `disconnect(groupId)` / `setSourcePreferences` calls can only name a
      legacy per-Mac group. Server follow-up: a hosted scope-update route if per-service switches are wanted.
-   - Server follow-up to verify: the locked copy says Disconnect clears Atum's searchable Google Drive
-     copy; the host's Drive-index check refuses after disconnect, purge of the existing copy is host-side.
+   - The post-disconnect banner claims only the confirmed revocation (R2); clearing the searchable Drive
+     copy is the host's asynchronous purge, which the Desktop doesn't observe.
 3. **The pill says `Synced` only with positive evidence**: Drive `ready` with current facts
    (`healthy`). `paused` → "Paused" (`syncPill.popover.sourceState.paused`), `disconnected` /
    `unavailable` → "Not connected", stale facts or anything unknown → status-unavailable + Refresh.
@@ -86,6 +86,15 @@ one `read()` when the Settings row opens). No timers, no polling, no new request
    to date"; the Atum Drive source row says "Up to date" instead.
 4. **`cleanup_failed` Retry finishes turning Drive off.** New action `retryCleanup` (label Retry) maps to
    `disconnect()` in Settings and Drive, matching Drive's own Try again; never `connect()`.
+
+## Review round 2 fixes (Codex Sol R2 HOLD, 1 × P1 + 1 × P2)
+
+- **P1:** `POST /google/disconnect` confirms the grant revocation; the host purges the searchable Google
+  Drive index later (and that can fail). `googleBoundary.disconnectedBanner` now states only the
+  confirmed revocation (Neon spec update, all 5 locales verbatim): "Google disconnected. Your assistants
+  no longer have access to your Google account."
+- **P2:** a `ready` Drive with stale facts now shows its Atum Drive source row as `attention`, so the
+  popover row never says "Up to date" under the status-unavailable headline.
 
 ## Server compatibility (copy spec §5.1)
 

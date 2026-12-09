@@ -191,7 +191,10 @@ export function matrixSyncPillInputFromDrive(
             ? 'syncing'
             : view.state === 'disconnected' || view.state === 'unavailable'
               ? 'notConnected'
-              : 'ready'
+              : // Stale facts can't say "Up to date": the row agrees with the headline.
+                view.factsStale
+                ? 'attention'
+                : 'ready'
 
   return {
     loaded: true,
