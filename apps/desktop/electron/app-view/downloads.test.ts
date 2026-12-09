@@ -13,6 +13,7 @@ import {
   APP_VIEW_MAX_DOWNLOADS,
   appViewDownloadChainAllowed,
   createAppViewController,
+  type DownloadFrameLike,
   type DownloadItemLike,
   type GuestContentsLike,
   type SessionLike
@@ -29,7 +30,8 @@ type Guest = GuestContentsLike & { events: EventEmitter; url: string; loaded: st
 type WillDownload = (
   event: { preventDefault: () => void },
   item?: DownloadItemLike | null,
-  webContents?: { id: number; isDestroyed: () => boolean } | null
+  webContents?: { id: number; isDestroyed: () => boolean; mainFrame?: DownloadFrameLike | null } | null,
+  frame?: DownloadFrameLike | null
 ) => void
 
 type FakeItem = DownloadItemLike & {
@@ -41,7 +43,16 @@ type FakeItem = DownloadItemLike & {
   finish: (state: 'completed' | 'cancelled' | 'interrupted', savePath?: string) => void
 }
 
-function downloadItem(chain: string[], options: { url?: string; filename?: string; cancelEmitsDone?: boolean } = {}): FakeItem {
+function downloadItem(
+  chain: string[],
+  options: {
+    url?: string
+    filename?: string
+    cancelEmitsDone?: boolean
+    hasUserGesture?: boolean | (() => boolean)
+    initiatorOrigin?: string | (() => string)
+  } = {}
+): FakeItem {
   const events = new EventEmitter()
 
   const item: FakeItem = {
@@ -51,6 +62,10 @@ function downloadItem(chain: string[], options: { url?: string; filename?: strin
     getURL: () => (options.url === undefined ? (chain.at(-1) ?? '') : options.url),
     getFilename: () => options.filename ?? 'report.pdf',
     getSavePath: () => item.savePath,
+    hasUserGesture: () =>
+      typeof options.hasUserGesture === 'function' ? options.hasUserGesture() : (options.hasUserGesture ?? true),
+    getInitiatorOrigin: () =>
+      typeof options.initiatorOrigin === 'function' ? options.initiatorOrigin() : (options.initiatorOrigin ?? ORIGIN),
     setSaveDialogOptions: vi.fn<(options: { defaultPath?: string }) => void>(),
     // Present on the fake only so a test can prove the controller never calls it.
     setSavePath: vi.fn<(path: string) => void>(),
@@ -108,7 +123,8 @@ function fixture(options: {
         link: { mode: 'external_account', state: 'linked' },
         launch: { profile: 'atum.app-launch/2', path: LAUNCH_PATH },
         routes: [
-          { id: 'home', label: { vi: 'Home', en: 'Home' }, icon: 'house', path: '/home', placements: ['menu'], session: 'required' }
+          { id: 'home', label: { vi: 'Home', en: 'Home' }, icon: 'house', path: '/home', placements: ['menu'], session: 'required' },
+          { id: 'docs', label: { vi: 'Docs', en: 'Docs' }, icon: 'file', path: '/docs', placements: ['menu'], session: 'required' }
         ]
       }
     }) as AppManifestResponse
@@ -153,11 +169,22 @@ function fixture(options: {
       const events = new EventEmitter()
       let destroyed = false
 
+      const guestId = guests.length + 300
+      const mainFrame: DownloadFrameLike = {
+        detached: false,
+        parent: null,
+        origin: ORIGIN,
+        frameToken: `frame-${guestId}`,
+        processId: 10,
+        routingId: guestId
+      }
+
       const guest: Guest = {
-        id: guests.length + 300,
+        id: guestId,
         events,
         url: '',
         loaded: [],
+        mainFrame,
         getURL: () => guest.url,
         isDestroyed: () => destroyed,
         loadURL: async url => {
@@ -223,9 +250,13 @@ function fixture(options: {
   const click = (guest: Guest) => guest.events.emit('before-mouse-event', {}, { type: 'mouseDown', button: 'left' })
 
   /** Offer one download to the partition's `will-download` handler, as Electron would. */
-  const offer = (item: DownloadItemLike | null, contents: Guest | null) => {
+  const offer = (
+    item: DownloadItemLike | null,
+    contents: Guest | null,
+    frame: DownloadFrameLike | null | undefined = contents?.mainFrame ?? null
+  ) => {
     const event = { preventDefault: vi.fn<() => void>() }
-    sessions.get(partition)!.willDownload!(event, item, contents)
+    sessions.get(partition)!.willDownload!(event, item, contents, frame)
 
     return event
   }
@@ -290,23 +321,87 @@ describe('app view downloads: accepted path', () => {
     expect(f.notices()).toEqual([])
   })
 
-  it('accepts a keyboard activation and a context-menu gesture, but not key auto-repeat or other mouse events', async () => {
+  it('accepts Enter/Space activation keys, and refuses modifier keys, typing, shortcuts, right-click, context-menu, auto-repeat and other events', async () => {
     const f = fixture()
     const { guest } = await f.openReady()
 
     guest.events.emit('before-input-event', { preventDefault: () => {} }, { type: 'keyDown', key: 'Enter' })
     expect(f.offer(downloadItem([FILE]), guest).preventDefault).not.toHaveBeenCalled()
 
-    guest.events.emit('context-menu', { preventDefault: () => {} }, {})
+    guest.events.emit('before-input-event', { preventDefault: () => {} }, { type: 'keyDown', key: ' ' })
     expect(f.offer(downloadItem([FILE]), guest).preventDefault).not.toHaveBeenCalled()
 
-    guest.events.emit('before-input-event', { preventDefault: () => {} }, { type: 'keyDown', key: 'Enter', isAutoRepeat: true })
+    // Unrelated keyboard inputs (modifier-only, typing, shortcuts, auto-repeat) never arm a download.
+    for (const input of [
+      { type: 'keyDown', key: 'Shift' },
+      { type: 'keyDown', key: 'Meta' },
+      { type: 'keyDown', key: 'Control' },
+      { type: 'keyDown', key: 'Alt' },
+      { type: 'keyDown', key: 'a' },
+      { type: 'keyDown', key: 'Escape' },
+      { type: 'keyDown', key: 'Enter', meta: true },
+      { type: 'keyDown', key: 'Enter', control: true },
+      { type: 'keyDown', key: 'Enter', alt: true },
+      { type: 'keyDown', key: 'Enter', isAutoRepeat: true }
+    ]) {
+      guest.events.emit('before-input-event', { preventDefault: () => {} }, input)
+      expect(f.offer(downloadItem([FILE]), guest).preventDefault).toHaveBeenCalledTimes(1)
+    }
+
+    // Edit context-menu and non-primary mouse buttons never arm a download.
+    guest.events.emit('context-menu', { preventDefault: () => {} }, {})
+    expect(f.offer(downloadItem([FILE]), guest).preventDefault).toHaveBeenCalledTimes(1)
+
+    guest.events.emit('before-mouse-event', {}, { type: 'mouseDown', button: 'right' })
     expect(f.offer(downloadItem([FILE]), guest).preventDefault).toHaveBeenCalledTimes(1)
 
     for (const type of ['mouseUp', 'mouseMove', 'mouseWheel', 'keyUp']) {
       guest.events.emit('before-mouse-event', {}, { type })
       guest.events.emit('before-input-event', { preventDefault: () => {} }, { type })
       expect(f.offer(downloadItem([FILE]), guest).preventDefault).toHaveBeenCalledTimes(1)
+    }
+  })
+
+  it('requires Electron native user gesture and current top-frame same-origin provenance', async () => {
+    const f = fixture()
+    const { guest } = await f.openReady()
+
+    // Native hasUserGesture=false is refused even after a real click.
+    f.click(guest)
+    expect(f.offer(downloadItem([FILE], { hasUserGesture: false }), guest).preventDefault).toHaveBeenCalledTimes(1)
+
+    // Throwing hasUserGesture fails closed.
+    f.click(guest)
+    expect(
+      f.offer(
+        downloadItem([FILE], {
+          hasUserGesture: () => {
+            throw new Error('gone')
+          }
+        }),
+        guest
+      ).preventDefault
+    ).toHaveBeenCalledTimes(1)
+
+    // Missing frame, detached frame, subframe, stale frame token, or wrong frame origin are refused.
+    for (const badFrame of [
+      null,
+      { ...guest.mainFrame!, detached: true },
+      { ...guest.mainFrame!, parent: guest.mainFrame },
+      { ...guest.mainFrame!, frameToken: 'stale-frame', routingId: 9999 },
+      { ...guest.mainFrame!, origin: 'null' },
+      { ...guest.mainFrame!, origin: '' },
+      { ...guest.mainFrame!, origin: 'https://other.example' },
+      { ...guest.mainFrame!, origin: CONNECT_ORIGIN }
+    ]) {
+      f.click(guest)
+      expect(f.offer(downloadItem([FILE]), guest, badFrame).preventDefault).toHaveBeenCalledTimes(1)
+    }
+
+    // Missing, opaque, or cross-origin initiatorOrigin on DownloadItem is refused.
+    for (const badOrigin of ['', 'null', 'http://partner.example', 'https://other.example', CONNECT_ORIGIN]) {
+      f.click(guest)
+      expect(f.offer(downloadItem([FILE], { initiatorOrigin: badOrigin }), guest).preventDefault).toHaveBeenCalledTimes(1)
     }
   })
 
@@ -743,7 +838,8 @@ describe('app view downloads: teardown cancels synchronously', () => {
     })
     void f.controller.reload(viewId)
     await vi.waitFor(() => expect(f.states.some(state => state.error === 'not_linked')).toBe(true))
-    expect(item.cancel).not.toHaveBeenCalled()
+    // Both reload supersession and entering the error state cancel the prior download immediately.
+    expect(item.cancel).toHaveBeenCalledTimes(1)
 
     f.setLaunchOverride(async () => ({ launchUrl: `${ORIGIN}${LAUNCH_PATH}?code=9`, expiresAt: Number.MAX_SAFE_INTEGER }))
     linked = true
@@ -757,6 +853,41 @@ describe('app view downloads: teardown cancels synchronously', () => {
 })
 
 describe('app view downloads: notices carry no URL, path or file name', () => {
+  it('cancels active downloads on route supersession and load errors, and ignores late done callbacks', async () => {
+    const f = fixture()
+    const { viewId, guest } = await f.openReady()
+    const onRouteA = downloadItem([FILE], { cancelEmitsDone: false })
+
+    f.click(guest)
+    expect(f.offer(onRouteA, guest).preventDefault).not.toHaveBeenCalled()
+
+    // Switching to another route reuses the view but immediately cancels Route A's download.
+    const next = await f.controller.open({ app: 'partner', route_id: 'docs', panelNavigation: true })
+    expect(next.viewId).toBe(viewId)
+    expect(onRouteA.cancel).toHaveBeenCalledTimes(1)
+
+    // Complete Route B, then deliver late done events from Route A: neither Dock nor notices fire.
+    await f.settle()
+    guest.url = `${ORIGIN}/docs`
+    guest.events.emit('did-navigate', {}, `${ORIGIN}/docs`, true)
+    guest.events.emit('did-finish-load')
+    onRouteA.finish('completed', '/person/Downloads/stale-a.pdf')
+    expect(f.finished).not.toHaveBeenCalled()
+    expect(f.notices()).toEqual([])
+
+    // Start a download on Route B, then trigger a main-frame load failure: cancelled immediately.
+    const onRouteB = downloadItem([FILE], { cancelEmitsDone: false })
+    f.click(guest)
+    expect(f.offer(onRouteB, guest).preventDefault).not.toHaveBeenCalled()
+    guest.events.emit('did-fail-load', {}, -105, 'failed', `${ORIGIN}/docs`, true)
+    expect(onRouteB.cancel).toHaveBeenCalledTimes(1)
+
+    // Late interrupted/completed callbacks after error never emit download_failed or call finished.
+    onRouteB.finish('interrupted', '/person/Downloads/stale-b.pdf')
+    expect(f.finished).not.toHaveBeenCalled()
+    expect(f.notices()).toEqual([])
+  })
+
   it('sends only the closed notice vocabulary over the state channel', async () => {
     const f = fixture()
     const { guest } = await f.openReady()
@@ -800,6 +931,14 @@ describe('download file names', () => {
     ['.bashrc', 'bashrc'],
     ['...', 'download'],
     ['  .  spaced.txt  ', 'spaced.txt'],
+    ['report.pdf...', 'report.pdf'],
+    ['trailing-space.txt   ', 'trailing-space.txt'],
+    ['CON', '_CON'],
+    ['con.txt', '_con.txt'],
+    ['NUL.pdf', '_NUL.pdf'],
+    ['com1.log', '_com1.log'],
+    ['LPT9.tar.gz', '_LPT9.tar.gz'],
+    ['console.txt', 'console.txt'],
     ['', 'download'],
     ['/', 'download'],
     ['folder/', 'download']
@@ -807,10 +946,12 @@ describe('download file names', () => {
     expect(safeDownloadName(input)).toBe(expected)
   })
 
-  it('handles non-string input and bounds the length by code points', () => {
+  it('handles non-string input and bounds UTF-8 byte length without splitting code points', () => {
     expect(safeDownloadName(undefined)).toBe('download')
     expect(safeDownloadName(null)).toBe('download')
-    expect(safeDownloadName(`${'😀'.repeat(250)}.pdf`)).toBe('😀'.repeat(200))
+    // Each emoji is 4 UTF-8 bytes, so 200 bytes holds 50 whole emoji.
+    expect(safeDownloadName(`${'😀'.repeat(250)}.pdf`)).toBe('😀'.repeat(50))
+    expect(Buffer.byteLength(safeDownloadName(`${'😀'.repeat(250)}.pdf`), 'utf8')).toBeLessThanOrEqual(200)
   })
 
   it('is the same sanitizer browser tabs use', () => {
