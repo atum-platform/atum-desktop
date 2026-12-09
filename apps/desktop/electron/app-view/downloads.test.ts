@@ -888,6 +888,30 @@ describe('app view downloads: notices carry no URL, path or file name', () => {
     expect(f.notices()).toEqual([])
   })
 
+  it('cancels active downloads synchronously on in-place reload and ignores late done callbacks', async () => {
+    const f = fixture()
+    const { viewId, guest } = await f.openReady()
+    const active = downloadItem([FILE], { cancelEmitsDone: false })
+
+    f.click(guest)
+    expect(f.offer(active, guest).preventDefault).not.toHaveBeenCalled()
+
+    guest.reload = vi.fn(() => {
+      guest.events.emit('did-start-navigation', {}, guest.url, false, true)
+    })
+
+    await f.controller.reload(viewId)
+    expect(guest.reload).toHaveBeenCalledTimes(1)
+    expect(active.cancel).toHaveBeenCalledTimes(1)
+
+    // Even after the reloaded page finishes, a late completion from the pre-reload item is ignored.
+    guest.events.emit('did-navigate', {}, `${ORIGIN}/home`, true)
+    guest.events.emit('did-finish-load')
+    active.finish('completed', '/person/Downloads/pre-reload.pdf')
+    expect(f.finished).not.toHaveBeenCalled()
+    expect(f.notices()).toEqual([])
+  })
+
   it('sends only the closed notice vocabulary over the state channel', async () => {
     const f = fixture()
     const { guest } = await f.openReady()

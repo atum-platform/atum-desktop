@@ -17,13 +17,20 @@ behind a stricter gate.
    partition that is current (`isCurrent`: account, generation, partition epoch), attached,
    visible, not obstructed by a renderer overlay, has a committed document and is `ready`.
    Launching, failed, hidden, detached, closing, revoked and stale views are refused.
-3. **The person's own input.** A native `mouseDown` (`before-mouse-event`), a non-repeat
-   `keyDown` (`before-input-event`) or a `context-menu` on that guest while it was shown, within
-   `APP_VIEW_DOWNLOAD_GESTURE_MS` (5 s), on the same document and intent. Page script cannot
-   synthesize these events. The gesture is cleared when the view hides, detaches, is obstructed,
-   commits a new document, reloads, relaunches or closes. One gesture authorizes at most one
-   download attempt, so a page cannot probe and then retry. A link click that starts a navigation
-   which turns into a download keeps its gesture, because no new document commits.
+3. **The person's own input, native activation and top-frame provenance.** A primary `mouseDown`
+   (`before-mouse-event`) or a non-repeat `Enter`/`Space` activation key without `meta`/`control`/`alt`
+   (`before-input-event`) on that guest while it was shown, within `APP_VIEW_DOWNLOAD_GESTURE_MS`
+   (5 s), on the same document and intent — plus Chromium's native `item.hasUserGesture() === true`,
+   the live top `frame === webContents.mainFrame` (`!detached`, `parent == null`, `frame.origin`
+   matching `record.webOrigin`), and `item.getInitiatorOrigin()` matching `record.webOrigin`. Edit
+   context menus, modifier-only keys, typing, shortcut chords, subframes and opaque origins never
+   authorize a download. One gesture authorizes at most one download attempt, and the gesture is
+   cleared when the view hides, detaches, is obstructed, commits a new document, reloads,
+   relaunches or closes.
+   *(Chromium architecture boundary: Blink derives `DownloadItem.hasUserGesture()` from the top
+   frame's transient user activation so ordinary SPA `<button onClick>` downloads work; the
+   explicit OS Save dialog — with zero silent `setSavePath` writes — remains the final human
+   confirmation gate before any byte reaches disk.)*
 4. **The whole redirect chain is the view's own origin.** `appViewDownloadChainAllowed`: a
    non-empty `getURLChain()` in which every hop is `https:`, carries no credentials and matches
    `record.webOrigin` (scheme, host and port). `data:`, `blob:`, `http:`, `file:`, `about:`,
@@ -42,20 +49,23 @@ behind a stricter gate.
   tabs now share through `consumerBrowserDownloadName`. It keeps only the last path segment
   (either separator), removes bidi, isolate and zero-width format characters (so
   `invoice\u202Efdp.exe` shows its real extension), replaces C0/DEL/C1 controls and `:` with
-  `_`, strips leading dots and whitespace, caps the length at 200 code points, and falls back to
-  `download`.
+  `_`, strips leading and trailing dots/whitespace, prefixes Windows reserved device names
+  (`CON`, `PRN`, `AUX`, `NUL`, `COM1`–`COM9`, `LPT1`–`LPT9`), bounds the name to 200 UTF-8 bytes
+  without splitting code points, and falls back to `download`.
 - On `done`: `completed` with a non-empty chosen path calls `deps.downloads.finished(path)` (the
-  Dock bounce on macOS) only while the view is still current and the partition is not denied.
+  Dock bounce on macOS) only while the view is still `ready`, matches the captured document guard
+  (`{account, generation, app, attachment, intent, document}`), and the partition is not denied.
   `interrupted` sends `download_failed`. A cancelled save panel is silent.
 
 ## Teardown
 
-Downloads are tracked per `{accountKey, partition, viewId}` in one map. An entry leaves the map
-exactly once, so counts cannot drift or underflow. In-flight items are cancelled synchronously,
-before any await, by `destroyRecord` (close, supersede, crash), `recreateForNewBinding`,
-`clearPartition` (and so the cold-start sweep), `revokeApp`, `revokeAccount` and `dispose`. A
-`done` that arrives after a forced cancel is ignored, so a revoked view never reports a finished
-file.
+Downloads are tracked per `{accountKey, partition, viewId, documentGuard}` in one map. An entry
+leaves the map exactly once, so counts cannot drift or underflow. In-flight items are cancelled
+synchronously, before any await, by route supersession (`startNavigate`), in-place `reload`,
+entering an error state (`emit` with `status === 'error'`), `destroyRecord` (close, supersede,
+crash), `recreateForNewBinding`, `clearPartition` (and so the cold-start sweep), `revokeApp`,
+`revokeAccount` and `dispose`. A `done` that arrives after a forced cancel or document change is
+ignored, so a revoked, failed or superseded view never reports a finished file or error notice.
 
 ## Renderer notice
 

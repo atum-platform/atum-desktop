@@ -3074,6 +3074,7 @@ export function createAppViewController(deps: AppViewControllerDeps): AppViewCon
           loadStartedAt: startedAt,
           settled: false
         }
+        cancelDownloads(entry => entry.viewId === record.viewId)
         closeEditMenu(record.viewId)
         emit(record, { status: 'launching' }, captureDocumentGuard(record))
         record.view.webContents.reload!()
