@@ -7,7 +7,7 @@ import { AlertCircle, WifiOff } from '@/lib/icons'
 import { trackAppViewAttachment } from '@/store/app-view-attachment'
 import { $appViewOverlayCount, setAppViewRect } from '@/store/app-view-overlay'
 
-import type { AppViewBridge, AppViewError, AppViewState } from '../../../shared/app-view/ipc'
+import { APP_VIEW_FALLBACK_GROUND, type AppViewBridge, type AppViewError, type AppViewState } from '../../../shared/app-view/ipc'
 
 /**
  * The renderer half of an app view. Main owns the `WebContentsView`; this
@@ -28,15 +28,59 @@ function sameBounds(
   return a !== null && a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height
 }
 
-/** The host element's own opaque ground as `#rrggbb`, for the view's first paint. */
-function hostGround(node: HTMLElement | null): string | undefined {
-  const match = node ? /^rgba?\((\d+),\s*(\d+),\s*(\d+)(?:,\s*([\d.]+))?\)$/.exec(getComputedStyle(node).backgroundColor) : null
+/** A plain opaque colour as `#rrggbb`; translucent, `color-mix()` or unknown values are not a ground. */
+function opaqueHex(value: string | null | undefined): string | undefined {
+  const text = value?.trim() ?? ''
+  const hex = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(text)
+
+  if (hex) {
+    const digits = hex[1]!.length === 3 ? [...hex[1]!].map(digit => digit + digit).join('') : hex[1]!
+
+    return `#${digits.toLowerCase()}`
+  }
+
+  const match = /^rgba?\((\d+),\s*(\d+),\s*(\d+)(?:,\s*([\d.]+))?\)$/.exec(text)
 
   if (!match || (match[4] !== undefined && Number(match[4]) < 1)) {
     return undefined
   }
 
-  return `#${match.slice(1, 4).map(value => Number(value).toString(16).padStart(2, '0')).join('')}`
+  return `#${match.slice(1, 4).map(entry => Math.min(255, Number(entry)).toString(16).padStart(2, '0')).join('')}`
+}
+
+/** Atum's own grounds, nearest first; a translucent card is skipped for the ground beneath it. */
+const GROUND_TOKENS = ['--app-panel-page-base', '--atum-ground', '--atum-bg', '--ak-ground', '--atum-surface'] as const
+
+/**
+ * Always an opaque `#rrggbb` for the view's first paint: the host element's own ground when it is
+ * opaque, else the nearest opaque theme token, else Atum's light or dark ground for the tone in
+ * force (a look pack's tone first). A translucent `--atum-card` never leaves the view unpainted.
+ */
+export function hostGround(node: HTMLElement | null): string {
+  if (node) {
+    const style = getComputedStyle(node)
+    const own = opaqueHex(style.backgroundColor)
+
+    if (own) {
+      return own
+    }
+
+    for (const token of GROUND_TOKENS) {
+      const value = opaqueHex(style.getPropertyValue(token) || node.style.getPropertyValue(token))
+
+      if (value) {
+        return value
+      }
+    }
+  }
+
+  const toned = node?.closest('.ak-dark, .ak-light, .dark, .light') ?? document.documentElement
+
+  const dark = toned.matches('.ak-dark, .dark')
+    || (!toned.matches('.ak-light, .light') && typeof window.matchMedia === 'function'
+      && window.matchMedia('(prefers-color-scheme: dark)').matches)
+
+  return dark ? APP_VIEW_FALLBACK_GROUND.dark : APP_VIEW_FALLBACK_GROUND.light
 }
 
 /** A page still opening after this long gets a calm notice and a fresh-launch Retry; it is never killed. */
@@ -125,6 +169,9 @@ export function AtumAppView({
   const overlayCount = useStore($appViewOverlayCount)
   const [intersecting, setIntersecting] = useState(true)
   const lastBounds = useRef<{ x: number; y: number; width: number; height: number } | null>(null)
+  /** The latest opening's outcome (its adopted view id, or null), and the view this component holds. */
+  const latestOpen = useRef<Promise<string | null> | null>(null)
+  const adoptedView = useRef<string | null>(null)
   const viewId = phase.kind === 'open' ? phase.viewId : null
   const failed = panelPresentation && (phase.kind === 'failed' || (phase.kind === 'open' && phase.state === 'error'))
   const bridge = injectedBridge ?? window.hermesDesktop?.appView
@@ -160,22 +207,45 @@ export function AtumAppView({
 
     const ground = presentation.current.background ?? hostGround(hostRef.current)
 
-    void bridge
+    // A superseded opening's view is released only once every newer opening has answered, and
+    // never when one of them adopted that same view: Try again can fire while this open is still
+    // waiting on main, and the retry's view must not be closed by this callback.
+    const release = async (released: string, own: Promise<string | null>) => {
+      let latest = latestOpen.current
+
+      while (latest && latest !== own) {
+        await latest
+
+        if (latestOpen.current === latest) {
+          break
+        }
+
+        latest = latestOpen.current
+      }
+
+      if (adoptedView.current !== released) {
+        void bridge.close(released)
+      }
+    }
+
+    const outcome: Promise<string | null> = bridge
       .open({
         app,
         route_id: routeId,
         ...(panelPresentation ? { panelNavigation: true } : {}),
         ...(startParam ? { start_param: startParam } : {}),
-        ...(ground ? { background: ground } : {}),
-        locale: presentation.current.locale
+        background: ground,
+        locale: presentation.current.locale,
+        // Every reopen (Try again, Retry, back online) is a distinct opening in main, never a join.
+        ...(attempt > 0 ? { fresh: true } : {})
       })
       .then(result => {
         if (!active) {
           if ('viewId' in result) {
-            void bridge.close(result.viewId)
+            void release(result.viewId, outcome)
           }
 
-          return
+          return null
         }
 
         if ('error' in result) {
@@ -190,24 +260,35 @@ export function AtumAppView({
                   : 'temporarily_unavailable'
           })
 
-          return
+          return null
         }
 
         opened = result.viewId
+        adoptedView.current = result.viewId
         lastBounds.current = null
         setPhase({ kind: 'open', viewId: result.viewId, state: 'launching' })
+
+        return result.viewId
       })
       .catch(() => {
         if (active) {
           setPhase({ kind: 'failed', error: 'temporarily_unavailable' })
         }
+
+        return null
       })
+
+    latestOpen.current = outcome
 
     return () => {
       active = false
       stopState()
 
       if (opened) {
+        if (adoptedView.current === opened) {
+          adoptedView.current = null
+        }
+
         void bridge.close(opened)
       }
     }

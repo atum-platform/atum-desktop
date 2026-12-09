@@ -280,22 +280,15 @@ export function AppBotPanel({
   const activeId = matched && (matched === selected || routes.some(route => route.id === matched)) ? matched : selected
   const shownRoute = launchable.find(route => route.id === activeId) ?? currentRoute
 
+  // The guest owns its own keys (T7): ⌘/Ctrl+1–9 switch pages only while the host has focus.
   const onNavigation = (state: AppViewState) => {
-    if (typeof state.panelCommand === 'number') {
-      const route = routes[state.panelCommand]
-
-      if (route) {
-        choose(route.id)
-      }
-
-      return
-    }
-
     setNavigation(previous => (previous?.viewId === state.viewId ? { ...previous, ...state } : state))
   }
 
   // T11: a valid declared `default_page` opens directly when the app is linked and available;
   // otherwise (absent, unlinked, unavailable, or an explicit request) the page list stays home.
+  // A Bot API room may browse its pages, but it is never proof of a link: an app that declares an
+  // external account opens its default page only once that account is linked.
   useEffect(() => {
     if (!menu || defaultConsidered.current) {
       return
@@ -309,14 +302,14 @@ export function AppBotPanel({
       selected !== null ||
       request?.appId === app.app_id ||
       !ready ||
-      !(linked || botApiRoom) ||
+      !linked ||
       !routes.some(route => route.id === target)
     ) {
       return
     }
 
     choose(target)
-  }, [app.app_id, botApiRoom, choose, linked, menu, ready, request?.appId, routes, selected])
+  }, [app.app_id, choose, linked, menu, ready, request?.appId, routes, selected])
 
   useEffect(() => {
     if (
@@ -356,9 +349,10 @@ export function AppBotPanel({
         }
 
         if (/^[1-9]$/.test(event.key)) {
-          const route = routes[Number(event.key) - 1]
+          const index = Number(event.key)
+          const route = index >= 1 && index <= routes.length ? routes[index - 1] : undefined
 
-          if (route) {
+          if (route && !(event.target instanceof Element && event.target.closest('[role="dialog"],[role="alertdialog"],[role="menu"]'))) {
             event.preventDefault()
             choose(route.id)
           }

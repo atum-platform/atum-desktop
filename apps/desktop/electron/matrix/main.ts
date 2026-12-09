@@ -21706,10 +21706,38 @@ async function start() {
       onReturnToHost: () => {
         ui?.webContents.send('matrix:apps:return')
       },
-      // Built-in roles only (A4-S1D): no app code, no clipboard API, no downloads.
-      showEditMenu: items => {
-        if (ui && !ui.isDestroyed()) {
-          Menu.buildFromTemplate(items.map(item => ({ role: item.role, enabled: item.enabled }))).popup({ window: ui })
+      // Edit commands bound to the guest that raised the menu (A4-S1D): each item's `run` acts on
+      // that exact WebContents after re-checking it is live, never on the focused (host) contents.
+      // No app code, no clipboard API, no downloads. The controller dismisses it with its guest.
+      showEditMenu: (items, onClosed) => {
+        const host = ui
+
+        if (!host || host.isDestroyed()) {
+          return null
+        }
+
+        const labels = { cut: 'Cut', copy: 'Copy', paste: 'Paste', selectAll: 'Select All' } as const
+        const keys = { cut: 'CmdOrCtrl+X', copy: 'CmdOrCtrl+C', paste: 'CmdOrCtrl+V', selectAll: 'CmdOrCtrl+A' } as const
+
+        const menu = Menu.buildFromTemplate(
+          items.map(item => ({
+            label: labels[item.role],
+            accelerator: keys[item.role],
+            registerAccelerator: false,
+            enabled: item.enabled,
+            click: () => item.run()
+          }))
+        )
+
+        menu.once('menu-will-close', onClosed)
+        menu.popup({ window: host })
+
+        return {
+          close: () => {
+            if (!host.isDestroyed()) {
+              menu.closePopup(host)
+            }
+          }
         }
       }
     })

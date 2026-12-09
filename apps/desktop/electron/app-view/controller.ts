@@ -107,6 +107,14 @@ export interface WebRequestLike {
       callback: (response: { cancel?: boolean }) => void
     ) => void
   ) => void
+  /** Scoped header rewrite: Atum's locale rides only on requests to the app's own origin. */
+  onBeforeSendHeaders?: (
+    filter: { urls: string[] },
+    listener: (
+      details: { url: string; requestHeaders: Record<string, string> },
+      callback: (response: { requestHeaders?: Record<string, string> }) => void
+    ) => void
+  ) => void
 }
 
 export interface SessionLike extends EgressSession {
@@ -116,9 +124,6 @@ export interface SessionLike extends EgressSession {
     handler: ((contents: unknown, permission: string, callback: (granted: boolean) => void) => void) | null
   ) => void
   setDevicePermissionHandler?: (handler: (() => boolean) | null) => void
-  /** Electron's per-session Accept-Language seam: `setUserAgent(agent, acceptLanguages)`. */
-  getUserAgent?: () => string
-  setUserAgent?: (userAgent: string, acceptLanguages?: string) => void
   on: (event: 'will-download', listener: (event: { preventDefault: () => void }) => void) => void
   clearStorageData: () => Promise<void>
   clearCache: () => Promise<void>
@@ -134,6 +139,13 @@ export interface GuestContentsLike {
   loadURL: (url: string) => Promise<void>
   close: () => void
   focus: () => void
+  /** Whether focus actually landed on this guest (a declined focus never opens its edit menu). */
+  isFocused?: () => boolean
+  /** Editing commands bound to this exact guest, never to whichever contents is focused. */
+  cut?: () => void
+  copy?: () => void
+  paste?: () => void
+  selectAll?: () => void
   send?: (channel: string, payload: unknown) => void
   setWebRTCIPHandlingPolicy: (policy: 'disable_non_proxied_udp') => void
   on: (event: string, listener: (...args: any[]) => void) => void
@@ -215,11 +227,24 @@ export interface AppViewControllerDeps {
   sleep?: (ms: number) => Promise<void>
   /** Return focus to the host selection after the guest's explicit host shortcut. */
   onReturnToHost?: () => void
-  /** Pops Electron's native edit menu (built-in roles only) over the host window. */
-  showEditMenu?: (items: AppViewEditMenuItem[]) => void
+  /**
+   * Pops a native edit menu over the host window. Each item's `run` acts on the guest that raised
+   * it and re-checks that guest is live. `onClosed` fires on `menu-will-close`. The returned handle
+   * lets the controller dismiss the menu the moment its guest hides, detaches, closes or is revoked.
+   */
+  showEditMenu?: (items: AppViewEditMenuCommand[], onClosed: () => void) => AppViewEditMenuHandle | null | undefined
 }
 
-/** Built-in Electron edit roles: the menu never runs app code or touches the clipboard itself. */
+export interface AppViewEditMenuCommand extends AppViewEditMenuItem {
+  /** Runs the edit command on the originating guest only, and only while it is current and attached. */
+  run: () => void
+}
+
+export interface AppViewEditMenuHandle {
+  close: () => void
+}
+
+/** The edit commands offered: each runs on the guest's own contents, never app code or a clipboard API. */
 export type AppViewEditRole = 'cut' | 'copy' | 'paste' | 'selectAll'
 
 export interface AppViewEditMenuItem {
@@ -262,6 +287,27 @@ export function appViewAcceptLanguages(locale: unknown): string | null {
   return typeof locale === 'string' && Object.hasOwn(ACCEPT_LANGUAGES, locale) ? ACCEPT_LANGUAGES[locale]! : null
 }
 
+/**
+ * Query names that mark a one-time launch or sign-in document. A page still carrying one (or any
+ * name its own launch URL carried) is never reloaded in place: Reload launches afresh instead.
+ */
+const LAUNCH_QUERY_KEYS: ReadonlySet<string> = new Set([
+  'code',
+  'launch_code',
+  'token',
+  'state',
+  'session_token',
+  'ticket',
+  'nonce',
+  'id_token',
+  'access_token'
+])
+
+/** `/launch` and `/launch/` are the same document for the reload guard. */
+function normalizedPath(path: string): string {
+  return path.replace(/\/+$/, '') || '/'
+}
+
 /** A cosmetic first-paint ground is a plain opaque hex colour or nothing. */
 export function appViewBackground(value: unknown): string | null {
   return typeof value === 'string' && /^#[0-9a-f]{6}$/i.test(value) ? value : null
@@ -295,6 +341,8 @@ interface ViewRecord {
   expectedLanding: string | null
   /** Path of the last one-time launch URL this view navigated: a document there is never reloaded. */
   launchPath: string | null
+  /** Query names the launch URL carried: a document still carrying any of them is never reloaded. */
+  launchParams: string[]
   /** The current navigation's first document is ready: only then may the view attach (no white flash). */
   painted: boolean
   closing: boolean
@@ -407,6 +455,8 @@ export function createAppViewController(deps: AppViewControllerDeps): AppViewCon
       egress?: AppViewEgress
       egressOrigins?: ReadonlySet<string>
       policyInstalled?: boolean
+      /** Atum's locale for this partition's own-origin requests only. */
+      languages?: string | null
     }
   >()
 
@@ -420,8 +470,14 @@ export function createAppViewController(deps: AppViewControllerDeps): AppViewCon
   const blockedAccounts = new Set<string>()
   const blockedPartitions = new Set<string>()
   const partitionEpochs = new Map<string, number>()
-  /** Concurrent opens for one key share one promise, reserved before any await. */
-  const openings = new Map<string, Promise<AppViewOpenResult>>()
+  /**
+   * Concurrent opens for one key share one promise, reserved before any await. An explicit retry
+   * (`fresh`) replaces the reservation: the superseded opening never creates a view, so a stale
+   * renderer callback can never be handed (and close) the view the retry adopts.
+   */
+  const openings = new Map<string, { promise: Promise<AppViewOpenResult>; token: object }>()
+  /** The one native edit menu on screen, and the guest it acts on. */
+  let activeMenu: { viewId: string; handle: AppViewEditMenuHandle } | null = null
   const boundHosts = new WeakSet<HostWindowLike>()
   let disposed = false
 
@@ -437,6 +493,23 @@ export function createAppViewController(deps: AppViewControllerDeps): AppViewCon
     }
 
     return account
+  }
+
+  /** Dismiss the edit menu (of one view, or any) synchronously, before its guest goes away. */
+  const closeEditMenu = (viewId?: string): void => {
+    const menu = activeMenu
+
+    if (!menu || (viewId !== undefined && menu.viewId !== viewId)) {
+      return
+    }
+
+    activeMenu = null
+
+    try {
+      menu.handle.close()
+    } catch {
+      /* the menu or its window is already gone */
+    }
   }
 
   const isCurrent = (record: ViewRecord): boolean => {
@@ -601,6 +674,31 @@ export function createAppViewController(deps: AppViewControllerDeps): AppViewCon
       session.setDevicePermissionHandler?.(() => false)
       session.on('will-download', event => event.preventDefault())
       installRequestFilter(entry)
+      const owned = entry
+      // Atum's locale as `Accept-Language`, only on requests to the app's own origin: never on a
+      // declared data origin, a third party, or anything once the partition is denied.
+      session.webRequest.onBeforeSendHeaders?.({ urls: ['https://*/*'] }, (details, callback) => {
+        const languages = owned.languages
+        let own = false
+
+        try {
+          own = Boolean(languages && owned.origin && !owned.deny && matchesOrigin(new URL(details.url), owned.origin))
+        } catch {
+          own = false
+        }
+
+        if (!own) {
+          callback({ requestHeaders: details.requestHeaders })
+
+          return
+        }
+
+        const headers = Object.fromEntries(
+          Object.entries(details.requestHeaders).filter(([name]) => name.toLowerCase() !== 'accept-language')
+        )
+
+        callback({ requestHeaders: { ...headers, 'Accept-Language': languages! } })
+      })
       // One controller-owned dispatcher per session: a catalog app's landing header on a
       // main-frame response is correlated to the guest that navigated.
       session.webRequest.onHeadersReceived({ urls: ['<all_urls>'] }, (details, callback) => {
@@ -787,26 +885,60 @@ export function createAppViewController(deps: AppViewControllerDeps): AppViewCon
 
       return { action: 'deny' }
     })
-    // Native edit menu only: built-in Electron roles over the live, attached view that raised it.
+
+    // Native edit menu only, over the live, attached, focused view that raised it. Every item
+    // acts on this exact guest's contents and re-checks it is still live: a menu that outlives
+    // its guest can never cut or paste into the host window.
+    const liveAttached = () =>
+      isCurrent(record) && record.attached && !contents.isDestroyed() && guestIds.get(contents.id) === record.viewId
+
     contents.on('context-menu', (event: { preventDefault?: () => void }, params?: AppViewContextMenuParams) => {
       event.preventDefault?.()
 
-      if (!isCurrent(record) || !record.attached || contents.isDestroyed() || guestIds.get(contents.id) !== record.viewId) {
+      if (!liveAttached() || !deps.showEditMenu) {
         return
       }
 
       const items = appViewEditMenu(params)
 
-      if (items.length === 0 || !deps.showEditMenu) {
+      // On macOS focusing the contents activates Atum: refuse the menu rather than steal focus.
+      if (items.length === 0 || !mayFocusViewContents(deps.hostWindow())) {
         return
       }
 
-      // The roles act on the focused contents: make that this view, never the host's selection.
-      if (mayFocusViewContents(deps.hostWindow())) {
-        contents.focus()
+      contents.focus()
+
+      if ((contents.isFocused && !contents.isFocused()) || !liveAttached()) {
+        return
       }
 
-      deps.showEditMenu(items)
+      closeEditMenu()
+
+      const commands: AppViewEditMenuCommand[] = items.map(item => ({
+        ...item,
+        run: () => {
+          if (liveAttached()) {
+            contents[item.role]?.()
+          }
+        }
+      }))
+
+      let shown: AppViewEditMenuHandle | null = null
+      let closed = false
+
+      shown = deps.showEditMenu(commands, () => {
+        closed = true
+
+        if (shown && activeMenu?.handle === shown) {
+          activeMenu = null
+        }
+      }) ?? null
+
+      if (shown && !closed && liveAttached()) {
+        activeMenu = { viewId: record.viewId, handle: shown }
+      } else if (shown && !closed) {
+        shown.close()
+      }
     })
     contents.on('will-attach-webview', (event: { preventDefault: () => void }) => event.preventDefault())
     contents.on(
@@ -823,15 +955,9 @@ export function createAppViewController(deps: AppViewControllerDeps): AppViewCon
             return
           }
 
-          // The page owns Escape (a dialog, a menu, a field of its own); the way back to Atum is
-          // the documented host chord below or the panel's Close.
-          if ((input.meta || input.control) && !input.shift && /^[1-9]$/.test(input.key ?? '')) {
-            event.preventDefault()
-            deps.hostWindow()?.webContents.focus?.()
-            emit(record, { status: record.status, panelCommand: Number(input.key) - 1 })
-
-            return
-          }
+          // The page owns every other key (T7): Escape, ⌘/Ctrl+1–9 and the rest belong to its own
+          // fields, dialogs and menus. The host's page shortcuts work while the host has focus;
+          // the way back there is the documented host chord below or the panel's Close.
         }
 
         // Standalone views keep provider keys. Host return is an explicit, documented
@@ -871,9 +997,10 @@ export function createAppViewController(deps: AppViewControllerDeps): AppViewCon
       })
     }
 
-    // First paint: the view attaches once this navigation's top-level document is ready, never
-    // before (the host ground and header progress show until then), never for a refused landing,
-    // and never for a record that lost its account, generation, partition or panel meanwhile.
+    // First paint: the view attaches once this navigation's main frame has finished loading (not at
+    // `dom-ready`, which fires before a client-rendered page paints), never before (the host ground
+    // and header progress show until then), never for a refused landing, and never for a record
+    // that lost its account, generation, partition or panel meanwhile.
     const markPainted = () => {
       if (record.painted || !record.navigationBegun || record.status === 'error' || !isCurrent(record)) {
         return
@@ -885,7 +1012,6 @@ export function createAppViewController(deps: AppViewControllerDeps): AppViewCon
 
     contents.on('did-navigate', reportNavigation)
     contents.on('did-navigate-in-page', reportNavigation)
-    contents.on('dom-ready', markPainted)
     contents.on('did-finish-load', () => {
       // A launch is terminal once its main frame painted. Do not let a stale
       // header from that navigation be consumed by a later retry/reload.
@@ -941,6 +1067,8 @@ export function createAppViewController(deps: AppViewControllerDeps): AppViewCon
     const host = deps.hostWindow()
 
     if (!host || host.isDestroyed() || record.closing) {
+      closeEditMenu(record.viewId)
+
       return
     }
 
@@ -961,6 +1089,7 @@ export function createAppViewController(deps: AppViewControllerDeps): AppViewCon
       record.view.setBounds(record.bounds!)
       record.view.setVisible(true)
     } else if (record.attached) {
+      closeEditMenu(record.viewId)
       record.view.setVisible(false)
       host.contentView.removeChildView(record.view)
       record.attached = false
@@ -989,6 +1118,7 @@ export function createAppViewController(deps: AppViewControllerDeps): AppViewCon
     }
 
     record.closing = true
+    closeEditMenu(record.viewId)
     records.delete(record.viewId)
     liveKeys.delete(liveKey(record.accountKey, record.generation, record.app, record.routeId, record.startParam))
     const host = deps.hostWindow()
@@ -1169,9 +1299,12 @@ export function createAppViewController(deps: AppViewControllerDeps): AppViewCon
       record.expectedLanding = issued.launchUrl
 
       try {
-        record.launchPath = new URL(issued.launchUrl).pathname
+        const launch = new URL(issued.launchUrl)
+        record.launchPath = launch.pathname
+        record.launchParams = [...launch.searchParams.keys()].map(name => name.toLowerCase())
       } catch {
         record.launchPath = null
+        record.launchParams = []
       }
     }
 
@@ -1203,10 +1336,19 @@ export function createAppViewController(deps: AppViewControllerDeps): AppViewCon
     try {
       const current = new URL(contents.getURL?.() ?? '')
 
+      // A same-origin redirect can keep a signed code on another spelling of the launch path
+      // (`/launch/`) or on a callback path: any launch or sign-in parameter means a fresh launch.
+      const carriesLaunch = [...current.searchParams.keys()].some(name => {
+        const key = name.toLowerCase()
+
+        return LAUNCH_QUERY_KEYS.has(key) || record.launchParams.includes(key)
+      })
+
       return (
         current.protocol === 'https:' &&
         matchesOrigin(current, record.webOrigin) &&
-        current.pathname !== record.launchPath &&
+        (record.launchPath === null || normalizedPath(current.pathname) !== normalizedPath(record.launchPath)) &&
+        !carriesLaunch &&
         !current.hash.includes('atum_start_param')
       )
     } catch {
@@ -1285,11 +1427,16 @@ export function createAppViewController(deps: AppViewControllerDeps): AppViewCon
 
     const key = liveKey(account.accountKey, account.generation, app, routeId, startParam)
     const existing = liveKeys.get(key)
+    // The person's explicit retry: a distinct opening and a distinct view, never a join.
+    const fresh = input?.fresh === true
 
     if (existing) {
       const record = records.get(existing)
 
-      if (record && !record.closing) {
+      if (record && !record.closing && fresh) {
+        // Removed from every map synchronously; the guest closes behind the new opening.
+        void destroyRecord(record)
+      } else if (record && !record.closing) {
         if (record.status === 'error') {
           // A refused view is re-opened as a new user operation (fresh
           // retry budget, fresh launch) instead of being focused as-is.
@@ -1314,19 +1461,21 @@ export function createAppViewController(deps: AppViewControllerDeps): AppViewCon
     // same {account, generation, app, route} share one outcome.
     const inFlight = openings.get(key)
 
-    if (inFlight) {
-      return inFlight
+    if (inFlight && !fresh) {
+      return inFlight.promise
     }
 
     const presentation = { background: appViewBackground(input?.background), languages: appViewAcceptLanguages(input?.locale) }
+    const token = {}
+    const claimed = () => openings.get(key)?.token === token
 
-    const opening = createView(account, key, app, routeId, input.panelNavigation === true, startParam, presentation).finally(() => {
-      if (openings.get(key) === opening) {
+    const opening = createView(account, key, app, routeId, input.panelNavigation === true, startParam, presentation, claimed).finally(() => {
+      if (claimed()) {
         openings.delete(key)
       }
     })
 
-    openings.set(key, opening)
+    openings.set(key, { promise: opening, token })
 
     return opening
   }
@@ -1338,7 +1487,8 @@ export function createAppViewController(deps: AppViewControllerDeps): AppViewCon
     routeId: string,
     panelNavigation: boolean,
     startParam: string | null = null,
-    presentation: { background: string | null; languages: string | null } = { background: null, languages: null }
+    presentation: { background: string | null; languages: string | null } = { background: null, languages: null },
+    claimed: () => boolean = () => true
   ): Promise<AppViewOpenResult> => {
     const surfaces = deps.surfaces()
 
@@ -1368,16 +1518,11 @@ export function createAppViewController(deps: AppViewControllerDeps): AppViewCon
       throw new Error('route_unknown')
     }
 
-    const guestSession = await configureSession(
+    await configureSession(
       partition,
       manifest.web_origin,
       new Set(manifest.network_origins.filter(entry => entry.kinds.includes('connect')).map(entry => entry.origin))
     )
-
-    // Atum's locale, as a CORS-safelisted request header and nothing else.
-    if (presentation.languages && guestSession.setUserAgent && guestSession.getUserAgent) {
-      guestSession.setUserAgent(guestSession.getUserAgent(), presentation.languages)
-    }
 
     const afterNetwork = deps.account()
 
@@ -1391,6 +1536,18 @@ export function createAppViewController(deps: AppViewControllerDeps): AppViewCon
       (partitionEpochs.get(partition) ?? 0) !== expectedEpoch
     ) {
       throw new Error('account_unavailable')
+    }
+
+    // An explicit retry replaced this opening while it waited: it never creates a view.
+    if (!claimed()) {
+      throw new Error('app_view_superseded')
+    }
+
+    // Atum's locale, as a CORS-safelisted request header on the app's own origin only.
+    const configured = configuredSessions.get(partition)
+
+    if (presentation.languages && configured) {
+      configured.languages = presentation.languages
     }
 
     const embedNonce = manifest.manifest.embed && deps.panelPreload ? randomUUID() : null
@@ -1431,6 +1588,7 @@ export function createAppViewController(deps: AppViewControllerDeps): AppViewCon
       retryUsed: false,
       expectedLanding: null,
       launchPath: null,
+      launchParams: [],
       painted: false,
       closing: false,
       operation: null,
@@ -1554,6 +1712,7 @@ export function createAppViewController(deps: AppViewControllerDeps): AppViewCon
       // Blocked from here; released only by this revocation succeeding or by
       // a later complete sweep. A failed clear leaves the account poisoned.
       blockedAccounts.add(accountKey)
+      closeEditMenu()
 
       const outgoing = [...records.values()].filter(
         record => record.accountKey === accountKey && record.generation <= generation
@@ -1587,6 +1746,13 @@ export function createAppViewController(deps: AppViewControllerDeps): AppViewCon
 
       const partition = appViewPartition(accountKey, app)
       blockedPartitions.add(partition)
+
+      for (const record of records.values()) {
+        if (record.partition === partition) {
+          closeEditMenu(record.viewId)
+        }
+      }
+
       partitionEpochs.set(partition, (partitionEpochs.get(partition) ?? 0) + 1)
       const expectedEpoch = partitionEpochs.get(partition)
 
@@ -1623,6 +1789,7 @@ export function createAppViewController(deps: AppViewControllerDeps): AppViewCon
     states: () => [...records.values()].map(record => ({ viewId: record.viewId, status: record.status })),
     dispose: () => {
       disposed = true
+      closeEditMenu()
 
       for (const entry of configuredSessions.values()) {
         entry.deny = true

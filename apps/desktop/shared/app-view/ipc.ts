@@ -22,6 +22,10 @@ export const APP_VIEW_IPC = {
   state: 'atum:app-view:state'
 } as const
 
+/** Atum's opaque light and dark window grounds: the view's first paint when no opaque theme token
+ * resolves (a translucent `--atum-card` is never a ground). */
+export const APP_VIEW_FALLBACK_GROUND = { light: '#ffffff', dark: '#141416' } as const
+
 export interface AppViewOpenInput {
   app: string
   route_id: string
@@ -35,6 +39,9 @@ export interface AppViewOpenInput {
   background?: string
   /** Atum's interface locale. Main maps a supported code onto the guest's `Accept-Language`. */
   locale?: string
+  /** The person's explicit retry: main starts a distinct opening (and view) instead of joining an
+   * in-flight or live one, so a superseded renderer callback can never close the retry's view. */
+  fresh?: boolean
 }
 
 export interface AppViewOpenResult {
@@ -85,8 +92,6 @@ export type AppViewStatus = 'launching' | 'ready' | 'error' | 'destroyed'
 
 export interface AppViewState {
   viewId: string
-  /** The guest's ⌘/Ctrl+1–9: the host's page at that index (the page owns Escape, T7). */
-  panelCommand?: number
   canGoBack?: boolean
   canGoForward?: boolean
   matchedRouteId?: string | null

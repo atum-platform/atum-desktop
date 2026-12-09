@@ -38,6 +38,7 @@ export function AtumWorkspaceSurface({
   bare = false,
   minWidth,
   preferredWidth,
+  fitWidth,
   onWidthChange
 }: {
   tabs: WorkspaceSurfaceTab[]
@@ -63,6 +64,8 @@ export function AtumWorkspaceSurface({
   minWidth?: number
   /** A remembered px width for the split column, applied while it fits. */
   preferredWidth?: number | null
+  /** Narrows a remembered width to what the split can hold beside its neighbour (px in, px out). */
+  fitWidth?(preferred: number, split: number): number
   /** The px width the person settled on by dragging or with the keyboard. */
   onWidthChange?(width: number): void
 }) {
@@ -165,8 +168,8 @@ export function AtumWorkspaceSurface({
 
   // A remembered width and the px floor follow the split on mount, on a change of either, and
   // on a window resize: the column keeps its px width while it fits, never below the floor.
-  const sizing = useRef({ percent, onPercentChange })
-  sizing.current = { percent, onPercentChange }
+  const sizing = useRef({ percent, onPercentChange, fitWidth })
+  sizing.current = { percent, onPercentChange, fitWidth }
   useLayoutEffect(() => {
     if (overFrame || hidden || (!minWidth && preferredWidth == null)) {
       return
@@ -175,7 +178,9 @@ export function AtumWorkspaceSurface({
     const fit = () => {
       const split = splitWidth()
       const current = sizing.current.percent
-      const target = clampPercent(preferredWidth != null ? (preferredWidth / split) * 100 : current, split)
+      const narrow = sizing.current.fitWidth
+      const width = preferredWidth != null ? (narrow ? narrow(preferredWidth, split) : preferredWidth) : null
+      const target = clampPercent(width != null ? (width / split) * 100 : current, split)
 
       if (Math.abs(target - current) >= 0.25) {
         sizing.current.onPercentChange(target)

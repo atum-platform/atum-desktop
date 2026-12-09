@@ -255,3 +255,48 @@ it('hands the declared page ground and the locale to the view', async () => {
   fireEvent.click(await screen.findByRole('button', { name: 'Garden' }))
   await waitFor(() => expect(open).toHaveBeenCalledWith(expect.objectContaining({ background: '#F7F6F2', locale: 'en' })))
 })
+
+it('never auto-opens the default page in a Bot API room whose external account is not linked (Sol R1 P1 #5)', async () => {
+  const withDefault = { ...baseMenu, pages: [{ routeId: 'garden', glyph: 'heart' }, { routeId: 'shop', glyph: 'article' }], defaultPage: 'shop' }
+  menu.mockResolvedValue(withDefault)
+
+  for (const state of ['never_linked', 'unlinked'] as const) {
+    render(frame({ botApiRoom: true, descriptor: { ...app, link: { mode: 'external_account', state } } }))
+    // The room may still browse its pages; the default page is never launched by itself.
+    expect(await screen.findByRole('button', { name: 'Garden' })).toBeTruthy()
+    await act(async () => { await Promise.resolve() })
+    expect(open).not.toHaveBeenCalled()
+    cleanup()
+  }
+
+  render(frame({ botApiRoom: true }))
+  await waitFor(() => expect(open).toHaveBeenCalledWith(expect.objectContaining({ route_id: 'shop' })))
+  fireEvent.click(screen.getByRole('button', { name: 'Back' }))
+  expect(await screen.findByRole('button', { name: 'Garden' })).toBeTruthy()
+  expect(open).toHaveBeenCalledOnce()
+})
+
+it('switches pages by ⌘/Ctrl+digit only for a page that exists and never from a dialog (Sol R1 P1 #3)', async () => {
+  await openPage()
+  const panel = document.querySelector('[data-app-bot-panel]')!
+
+  // Two pages: ⌘9 and ⌘3 name nothing, so they are left to whoever else wants them.
+  for (const key of ['3', '9']) {
+    const event = new KeyboardEvent('keydown', { key, metaKey: true, bubbles: true, cancelable: true })
+    panel.dispatchEvent(event)
+    expect(event.defaultPrevented).toBe(false)
+  }
+
+  const dialog = document.createElement('div')
+  dialog.setAttribute('role', 'dialog')
+  const inside = document.createElement('button')
+  dialog.appendChild(inside)
+  panel.appendChild(dialog)
+  const fromDialog = new KeyboardEvent('keydown', { key: '2', ctrlKey: true, bubbles: true, cancelable: true })
+  inside.dispatchEvent(fromDialog)
+  expect(fromDialog.defaultPrevented).toBe(false)
+  expect(open).toHaveBeenCalledOnce()
+
+  fireEvent.keyDown(panel, { key: '2', ctrlKey: true })
+  await waitFor(() => expect(open).toHaveBeenLastCalledWith(expect.objectContaining({ route_id: 'shop' })))
+})

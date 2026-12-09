@@ -4,6 +4,7 @@ import {
   APP_PANEL_MAX_WIDTH,
   APP_PANEL_MIN_WIDTH,
   appPanelCramped,
+  fitAppPanelWidth,
   readAppPanelWidth,
   saveAppPanelWidth
 } from './panel-width'
@@ -36,4 +37,11 @@ it('survives unreadable storage and keeps the record small', () => {
 it('turns the panel into a drawer only when the split cannot hold a readable chat beside 360 px', () => {
   expect(appPanelCramped(800)).toBe(false)
   expect(appPanelCramped(799)).toBe(true)
+})
+
+it('narrows a wide remembered width so the chat keeps 440 px while both fit (Sol R1 P2 #2)', () => {
+  expect(fitAppPanelWidth(900, 1200)).toBe(760)
+  expect(fitAppPanelWidth(500, 1200)).toBe(500)
+  // Never below the panel's own floor, even when the split is tight.
+  expect(fitAppPanelWidth(900, 700)).toBe(APP_PANEL_MIN_WIDTH)
 })

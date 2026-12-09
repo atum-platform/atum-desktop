@@ -86,7 +86,7 @@ it('keeps composer-only actions out of the panel while an explicit action opens 
   const consumed = vi.fn()
   const request = { appId: app.app_id, routeId: 'top-up', scope: '!dm:test', serial: 1 }
   const view = render(frame(false, app, request, consumed))
-  await waitFor(() => expect(open).toHaveBeenCalledWith({ app: 'moon', panelNavigation: true, route_id: 'top-up', locale: 'en' }))
+  await waitFor(() => expect(open).toHaveBeenCalledWith({ app: 'moon', panelNavigation: true, route_id: 'top-up', locale: 'en', background: expect.stringMatching(/^#[0-9a-f]{6}$/) }))
   expect(consumed).toHaveBeenCalledWith(1)
   expect(JSON.stringify(open.mock.calls)).not.toContain('http')
   // The page opens under Atum's bar, named for the page.
@@ -111,7 +111,7 @@ it('keeps the catalog chat route launchable for an explicit request without dupl
   const consumed = vi.fn()
   render(frame(false, app, { appId: app.app_id, routeId: 'chat', scope: '!dm:test', serial: 2 }, consumed))
 
-  await waitFor(() => expect(open).toHaveBeenCalledWith({ app: 'moon', panelNavigation: true, route_id: 'chat', locale: 'en' }))
+  await waitFor(() => expect(open).toHaveBeenCalledWith({ app: 'moon', panelNavigation: true, route_id: 'chat', locale: 'en', background: expect.stringMatching(/^#[0-9a-f]{6}$/) }))
   expect(consumed).toHaveBeenCalledWith(2)
   fireEvent.click(screen.getByRole('button', { name: 'Back' }))
   expect(screen.getByRole('button', { name: 'Readings' })).toBeTruthy()
@@ -140,7 +140,7 @@ it('shows and launches declared routes for an unlinked Bot API room without offe
   render(frame(false, unlinked, undefined, undefined, true))
 
   fireEvent.click(await screen.findByRole('button', { name: 'Readings' }))
-  await waitFor(() => expect(open).toHaveBeenCalledWith({ app: 'moon', panelNavigation: true, route_id: 'readings', locale: 'en' }))
+  await waitFor(() => expect(open).toHaveBeenCalledWith({ app: 'moon', panelNavigation: true, route_id: 'readings', locale: 'en', background: expect.stringMatching(/^#[0-9a-f]{6}$/) }))
   expect(menu).toHaveBeenCalledWith(app.app_id)
   expect(screen.queryByRole('button', { name: 'Connect' })).toBeNull()
 })
@@ -247,7 +247,7 @@ it('gives an app this client has never heard of the same panel, from its declare
   expect(screen.getByRole('heading', { name: 'Zed' })).toBeTruthy()
   expect(screen.getByText('Anything at all')).toBeTruthy()
   fireEvent.click(await screen.findByRole('button', { name: 'Board' }))
-  await waitFor(() => expect(open).toHaveBeenCalledWith({ app: 'zz-never-seen', panelNavigation: true, route_id: 'board', locale: 'en' }))
+  await waitFor(() => expect(open).toHaveBeenCalledWith({ app: 'zz-never-seen', panelNavigation: true, route_id: 'board', locale: 'en', background: expect.stringMatching(/^#[0-9a-f]{6}$/) }))
   expect(screen.getByRole('heading', { name: 'Board' })).toBeTruthy()
   expect(panelNode().dataset.atumLook).toBeUndefined()
 
@@ -324,7 +324,7 @@ it('takes declared pages in their declared order and glyphs, and keeps undeclare
   })
   const consumed = vi.fn()
   render(frame(false, app, { appId: app.app_id, routeId: 'top-up', scope: '!dm:test', serial: 3 }, consumed))
-  await waitFor(() => expect(open).toHaveBeenCalledWith({ app: 'moon', panelNavigation: true, route_id: 'top-up', locale: 'en' }))
+  await waitFor(() => expect(open).toHaveBeenCalledWith({ app: 'moon', panelNavigation: true, route_id: 'top-up', locale: 'en', background: expect.stringMatching(/^#[0-9a-f]{6}$/) }))
   fireEvent.click(screen.getByRole('button', { name: 'Back' }))
   const pages = screen.getByRole('region', { name: 'Open in Moon' })
   expect(within(pages).getAllByRole('button').map(button => button.textContent)).toEqual(['Tarot', 'Readings'])

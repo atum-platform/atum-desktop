@@ -28,7 +28,7 @@ import type { AgentScreenTransport } from './agent-screen/transport'
 import { agentScreenAskEvent } from './agent-screen/use-status'
 import { directAppBot } from './app-bots/direct-app'
 import { AppBotPanel } from './app-bots/panel'
-import { APP_PANEL_MIN_WIDTH, MIN_CHAT_WIDTH_BESIDE_PANEL, readAppPanelWidth, saveAppPanelWidth } from './app-bots/panel-width'
+import { APP_PANEL_MIN_WIDTH, fitAppPanelWidth, MIN_CHAT_WIDTH_BESIDE_PANEL, readAppPanelWidth, saveAppPanelWidth } from './app-bots/panel-width'
 import type { AppBotRouteRequest } from './app-bots/route-request'
 import { registerBrowserUpdateCheckpoint, saveBrowserUpdate, takeBrowserUpdate } from './browser-update-checkpoint'
 import { useMatrixCopy } from './copy'
@@ -404,7 +404,8 @@ export function MatrixWorkbench({
   const tabCount =
     (tabOpen ? 1 : 0) + (hasDrivePreview ? 1 : 0) + (screenOpen ? 1 : 0) + browserTabs.length + terminalTabs.length
 
-  // The app panel alone in the workbench draws the column's single host row itself.
+  // The app panel alone in the workbench draws the column's single host row itself. Beside any
+  // other tab (a document, a browser, a terminal) the tab strip stays and keeps the app's tab.
   const appPanelSole = Boolean(botApp) && selected === 'launcher' && tabCount === 0
   const panelAppId = botApp?.app_id
   const [panelWidth, setPanelWidth] = useState<{ appId: string; width: number | null } | null>(null)
@@ -720,6 +721,7 @@ export function MatrixWorkbench({
       }
       bare={appPanelSole}
       drawer={compact}
+      fitWidth={botApp ? fitAppPanelWidth : undefined}
       fullFrame={expanded}
       hidden={hidden}
       minWidth={botApp ? APP_PANEL_MIN_WIDTH : undefined}
@@ -837,12 +839,15 @@ export function MatrixWorkbench({
           title: tab.title,
           icon: <World aria-hidden className="size-3.5" />
         })),
-        ...(selected === 'launcher'
+        // An app room's panel keeps its tab whichever tab is selected (it stays mounted, hidden,
+        // behind the others): clicking it returns to the app page. Close panel is its way out.
+        ...(selected === 'launcher' || botApp
           ? [
               {
                 id: 'launcher',
                 title: botApp?.bot?.display_name ?? t.atum.workspace.launcherTab,
-                icon: <World aria-hidden className="size-3.5" />
+                icon: <World aria-hidden className="size-3.5" />,
+                ...(botApp ? { pinned: true } : {})
               }
             ]
           : [])

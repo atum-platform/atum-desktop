@@ -52,3 +52,11 @@ export function saveAppPanelWidth(appId: string, width: number): void {
 export function appPanelCramped(splitWidth: number): boolean {
   return splitWidth - APP_PANEL_MIN_WIDTH < MIN_CHAT_WIDTH_BESIDE_PANEL
 }
+
+/**
+ * A remembered width, narrowed so the chat keeps its 440 px beside it while both fit: never wider
+ * than the split minus the chat's floor, never narrower than the panel's own 360 px floor.
+ */
+export function fitAppPanelWidth(saved: number, splitWidth: number): number {
+  return Math.min(saved, Math.max(APP_PANEL_MIN_WIDTH, splitWidth - MIN_CHAT_WIDTH_BESIDE_PANEL))
+}

@@ -720,7 +720,7 @@ it('retires the app pane when native account generation changes without changing
 
   const view = render(frame(dm))
   fireEvent.click(await screen.findByRole('button', { name: 'Readings' }))
-  await waitFor(() => expect(open).toHaveBeenCalledWith({ app: 'moon', panelNavigation: true, route_id: 'readings', locale: 'en' }))
+  await waitFor(() => expect(open).toHaveBeenCalledWith({ app: 'moon', panelNavigation: true, route_id: 'readings', locale: 'en', background: expect.stringMatching(/^#[0-9a-f]{6}$/) }))
   expect(open).toHaveBeenCalledOnce()
   view.rerender(frame({ ...dm, petScope: 'account:2' }))
   await waitFor(() => expect(closeView).toHaveBeenCalledWith('generation-one-view'))
@@ -846,4 +846,17 @@ it('merges the app panel into one host row while it is the only tab, and restore
   view.rerender(frame({ ...dm, linkedDocument: state.linkedDocument }, false, false, false, onClose, { documentRequest: 1 }))
   await waitFor(() => expect(document.querySelector('[data-atum-workspace-tabbar]')).toBeTruthy())
   expect(document.querySelector('[data-app-panel-host-bar]')).toBeNull()
+
+  // Sol R1 P1 #4: with the document tab selected, the app's tab stays in the strip and brings
+  // the app page back.
+  const documentTab = await screen.findByRole('tab', { name: state.linkedDocument!.name })
+  fireEvent.click(documentTab)
+  await waitFor(() => expect(documentTab.getAttribute('aria-selected')).toBe('true'))
+  const appTab = screen.getByRole('tab', { name: 'Orchid' })
+  expect(appTab.getAttribute('aria-selected')).toBe('false')
+  expect(document.querySelector('[data-app-bot-panel]')!.closest('[hidden]')).not.toBeNull()
+  fireEvent.click(appTab)
+  await waitFor(() => expect(screen.getByRole('tab', { name: 'Orchid' }).getAttribute('aria-selected')).toBe('true'))
+  expect(document.querySelector('[data-app-bot-panel]')!.closest('[hidden]')).toBeNull()
+  expect(screen.getByRole('button', { name: 'Garden' })).toBeTruthy()
 })
