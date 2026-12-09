@@ -50,6 +50,12 @@ import { mayFocusViewContents } from '../matrix/window-focus'
 
 import { type AppViewEgress, createAppViewEgress, type EgressSession } from './egress'
 import { appViewPartition, type DirectoryEntry, discoverAppViewPartitions, forEachBounded, isAppId } from './partitions'
+import {
+  type AppViewTelemetryOutcome,
+  type AppViewTelemetryRecord,
+  type AppViewTelemetryRung,
+  sanitizeAppViewTelemetry
+} from './telemetry'
 
 /**
  * Everything about a manifest that decides what a view may reach: the origin
@@ -135,6 +141,10 @@ export interface GuestContentsLike {
   navigationHistory?: { canGoBack(): boolean; goBack(): void; canGoForward(): boolean; goForward(): void }
   /** Reloads the current document. Never used while that document may be a launch URL. */
   reload?: () => void
+  /** Stops any in-flight load when reusing a view for a new navigation intent. */
+  stop?: () => void
+  /** OS process ID of the guest renderer, used to read device RSS telemetry. */
+  getOSProcessId?: () => number
   isDestroyed: () => boolean
   loadURL: (url: string) => Promise<void>
   close: () => void
@@ -233,6 +243,10 @@ export interface AppViewControllerDeps {
    * lets the controller dismiss the menu the moment its guest hides, detaches, closes or is revoked.
    */
   showEditMenu?: (items: AppViewEditMenuCommand[], onClosed: () => void) => AppViewEditMenuHandle | null | undefined
+  /** Privacy-safe P0 device timing, memory, crash and idle telemetry (closed vocabulary only). */
+  onTelemetry?: (record: AppViewTelemetryRecord) => void
+  /** Optional guest process working set reader in KiB for P0 RSS telemetry. */
+  guestMemoryKb?: (pid: number) => number | undefined
 }
 
 export interface AppViewEditMenuCommand extends AppViewEditMenuItem {
@@ -317,6 +331,28 @@ export function appViewBackground(value: unknown): string | null {
 // Records
 // ---------------------------------------------------------------------------
 
+interface IntentGuard {
+  accountKey: string
+  generation: number
+  app: string
+  attachmentId: number
+  intentId: number
+}
+
+interface DocumentGuard extends IntentGuard {
+  documentId: number
+}
+
+interface ViewTelemetryState {
+  rung: AppViewTelemetryRung
+  intentId: number
+  startedAt: number
+  manifestMs?: number
+  launchMs?: number
+  loadStartedAt?: number
+  settled: boolean
+}
+
 interface ViewRecord {
   viewId: string
   app: string
@@ -324,6 +360,7 @@ interface ViewRecord {
   accountKey: string
   generation: number
   partition: string
+  partitionEpoch: number
   webOrigin: string
   /** `networkPolicyFingerprint` of the manifest this view opened under. */
   networkPolicy: string
@@ -339,6 +376,8 @@ interface ViewRecord {
   retryUsed: boolean
   /** The exact launch URL whose main-frame response may carry a catalog app's landing header. */
   expectedLanding: string | null
+  /** Full continuation guard for `expectedLanding` correlation. */
+  expectedLandingGuard: DocumentGuard | null
   /** Path of the last one-time launch URL this view navigated: a document there is never reloaded. */
   launchPath: string | null
   /** Query names the launch URL carried: a document still carrying any of them is never reloaded. */
@@ -353,6 +392,15 @@ interface ViewRecord {
   routes: { id: string; path: string }[]
   panelNavigation: boolean
   navigationRevision: number
+  /** Monotonic per-renderer attachment/open counter for continuation guards. */
+  attachmentId: number
+  /** Monotonic per-navigation/reload intent counter for continuation guards. */
+  intentId: number
+  /** Monotonic per-main-frame document counter for continuation guards. */
+  documentId: number
+  /** Timestamp of the most recent user/view activity, used for idle telemetry at teardown/crash. */
+  lastActiveAt: number
+  telemetry: ViewTelemetryState
   /** A Bot API route button's start parameter, fragment-only on a validated v2 launch URL. */
   startParam: string | null
 }
@@ -438,7 +486,7 @@ export function createAppViewController(deps: AppViewControllerDeps): AppViewCon
     typeof deps.knownAppIds === 'function' ? deps.knownAppIds() : deps.knownAppIds
 
   const records = new Map<string, ViewRecord>()
-  /** One live view per `{accountKey, app, route_id}` per generation. */
+  /** Strictly one visible view per `{accountKey, generation, app}` (T10 — no parked pool). */
   const liveKeys = new Map<string, string>()
 
   /**
@@ -470,20 +518,36 @@ export function createAppViewController(deps: AppViewControllerDeps): AppViewCon
   const blockedAccounts = new Set<string>()
   const blockedPartitions = new Set<string>()
   const partitionEpochs = new Map<string, number>()
+
   /**
-   * Concurrent opens for one key share one promise, reserved before any await. An explicit retry
-   * (`fresh`) replaces the reservation: the superseded opening never creates a view, so a stale
-   * renderer callback can never be handed (and close) the view the retry adopts.
+   * Concurrent opens for the exact same `{account, generation, app}` target share one promise,
+   * reserved before any await. An explicit retry (`fresh`) or a different route/startParam target
+   * replaces the reservation: the superseded opening never creates a view, so a stale renderer
+   * callback can never be handed (and close) the replacement view.
    */
-  const openings = new Map<string, { promise: Promise<AppViewOpenResult>; token: object }>()
+  const openings = new Map<
+    string,
+    {
+      accountKey: string
+      generation: number
+      app: string
+      routeId: string
+      startParam: string | null
+      panelNavigation: boolean
+      promise: Promise<AppViewOpenResult>
+      token: object
+    }
+  >()
+
   /** The one native edit menu on screen, and the guest it acts on. */
   let activeMenu: { viewId: string; handle: AppViewEditMenuHandle } | null = null
   const boundHosts = new WeakSet<HostWindowLike>()
   let disposed = false
 
-  // A start parameter is its own view: an open page is never silently reused for another target.
-  const liveKey = (accountKey: string, generation: number, app: string, routeId: string, startParam: string | null): string =>
-    `${accountKey}:${generation}:${app}:${routeId}${startParam ? `#${startParam}` : ''}`
+  // Strictly one visible view container per `{accountKey, generation, app}` (T10).
+  // Reusing the container never bypasses a fresh signed launch (T1).
+  const liveKey = (accountKey: string, generation: number, app: string): string =>
+    `${accountKey}:${generation}:${app}`
 
   const currentAccount = (): { accountKey: string; generation: number } => {
     const account = deps.account()
@@ -493,6 +557,89 @@ export function createAppViewController(deps: AppViewControllerDeps): AppViewCon
     }
 
     return account
+  }
+
+  const sampleGuestRssKb = (record: ViewRecord): number | undefined => {
+    if (!deps.guestMemoryKb) {
+      return undefined
+    }
+
+    try {
+      const contents = record.view.webContents
+
+      if (!contents || contents.isDestroyed() || typeof contents.getOSProcessId !== 'function') {
+        return undefined
+      }
+
+      const pid = contents.getOSProcessId()
+
+      if (typeof pid !== 'number' || !Number.isFinite(pid) || pid <= 0) {
+        return undefined
+      }
+
+      const kb = deps.guestMemoryKb(pid)
+
+      return typeof kb === 'number' && Number.isFinite(kb) && kb >= 0 ? Math.round(kb) : undefined
+    } catch {
+      return undefined
+    }
+  }
+
+  const emitTelemetry = (entry: AppViewTelemetryRecord): void => {
+    if (!deps.onTelemetry) {
+      return
+    }
+
+    try {
+      deps.onTelemetry(sanitizeAppViewTelemetry(entry))
+    } catch {
+      /* telemetry must never disrupt view lifecycle */
+    }
+  }
+
+  const settleOpenComplete = (record: ViewRecord): void => {
+    if (record.telemetry.settled || record.telemetry.intentId !== record.intentId) {
+      return
+    }
+
+    record.telemetry.settled = true
+    const finishedAt = now()
+    record.lastActiveAt = finishedAt
+
+    const loadToPaintMs =
+      record.telemetry.loadStartedAt === undefined ? undefined : Math.max(0, finishedAt - record.telemetry.loadStartedAt)
+
+    const guestRssKb = sampleGuestRssKb(record)
+
+    emitTelemetry({
+      rung: record.telemetry.rung,
+      event: 'open_complete',
+      outcome: 'ready',
+      ...(record.telemetry.manifestMs === undefined ? {} : { manifestMs: record.telemetry.manifestMs }),
+      ...(record.telemetry.launchMs === undefined ? {} : { launchMs: record.telemetry.launchMs }),
+      ...(loadToPaintMs === undefined ? {} : { loadToPaintMs }),
+      totalMs: Math.max(0, finishedAt - record.telemetry.startedAt),
+      ...(guestRssKb === undefined ? {} : { guestRssKb })
+    })
+  }
+
+  const settleOpenFailed = (record: ViewRecord, outcome: AppViewTelemetryOutcome): void => {
+    if (record.telemetry.settled || record.telemetry.intentId !== record.intentId) {
+      return
+    }
+
+    record.telemetry.settled = true
+    const guestRssKb = sampleGuestRssKb(record)
+
+    emitTelemetry({
+      rung: record.telemetry.rung,
+      event: 'open_failed',
+      outcome,
+      ...(record.telemetry.manifestMs === undefined ? {} : { manifestMs: record.telemetry.manifestMs }),
+      ...(record.telemetry.launchMs === undefined ? {} : { launchMs: record.telemetry.launchMs }),
+      totalMs: Math.max(0, now() - record.telemetry.startedAt),
+      ...(guestRssKb === undefined ? {} : { guestRssKb })
+    })
   }
 
   /** Dismiss the edit menu (of one view, or any) synchronously, before its guest goes away. */
@@ -518,14 +665,75 @@ export function createAppViewController(deps: AppViewControllerDeps): AppViewCon
     return (
       !record.closing &&
       !disposed &&
+      !blockedAccounts.has(record.accountKey) &&
       !blockedPartitions.has(record.partition) &&
+      (partitionEpochs.get(record.partition) ?? 0) === record.partitionEpoch &&
+      records.get(record.viewId) === record &&
       account !== null &&
       account.accountKey === record.accountKey &&
       account.generation === record.generation
     )
   }
 
-  const emit = (record: ViewRecord, state: Omit<AppViewState, 'viewId'>): void => {
+  const captureIntentGuard = (record: ViewRecord): IntentGuard => ({
+    accountKey: record.accountKey,
+    generation: record.generation,
+    app: record.app,
+    attachmentId: record.attachmentId,
+    intentId: record.intentId
+  })
+
+  const captureDocumentGuard = (record: ViewRecord): DocumentGuard => ({
+    ...captureIntentGuard(record),
+    documentId: record.documentId
+  })
+
+  const matchesIntent = (record: ViewRecord, guard: IntentGuard): boolean =>
+    isCurrent(record) &&
+    record.accountKey === guard.accountKey &&
+    record.generation === guard.generation &&
+    record.app === guard.app &&
+    record.attachmentId === guard.attachmentId &&
+    record.intentId === guard.intentId &&
+    guestIds.get(record.view.webContents.id) === record.viewId
+
+  const matchesDocument = (record: ViewRecord, guard: DocumentGuard): boolean =>
+    matchesIntent(record, guard) && record.documentId === guard.documentId
+
+  const hideAndDetach = (record: ViewRecord): void => {
+    record.painted = false
+    closeEditMenu(record.viewId)
+    const host = deps.hostWindow()
+
+    if (record.attached && host && !host.isDestroyed()) {
+      try {
+        record.view.setVisible(false)
+        host.contentView.removeChildView(record.view)
+      } catch {
+        /* the window may be tearing down */
+      }
+    } else {
+      try {
+        record.view.setVisible(false)
+      } catch {
+        /* view may already be gone */
+      }
+    }
+
+    record.attached = false
+  }
+
+  const emit = (record: ViewRecord, state: Omit<AppViewState, 'viewId'>, guard?: IntentGuard | DocumentGuard): void => {
+    if (state.status !== 'destroyed') {
+      if (guard) {
+        if ('documentId' in guard ? !matchesDocument(record, guard) : !matchesIntent(record, guard)) {
+          return
+        }
+      } else if (!isCurrent(record)) {
+        return
+      }
+    }
+
     record.status = state.status
 
     // A refused or failed page never stays painted over the host's own failure state.
@@ -545,10 +753,10 @@ export function createAppViewController(deps: AppViewControllerDeps): AppViewCon
   const observeLink = async (record: ViewRecord): Promise<void> => {
     const surfaces = deps.surfaces()
 
-    if (record.linkWatch === record.navigationRevision || !surfaces?.panelLink || !isCurrent(record)) {return}
-    const revision = record.navigationRevision
-    record.linkWatch = revision
-    const current = () => isCurrent(record) && record.navigationRevision === revision
+    if (record.linkWatch === record.intentId || !surfaces?.panelLink || !isCurrent(record)) {return}
+    const guard = captureIntentGuard(record)
+    record.linkWatch = guard.intentId
+    const current = () => matchesIntent(record, guard)
 
     try {
       const attempt = await surfaces.panelLink(record.app, true)
@@ -571,19 +779,14 @@ export function createAppViewController(deps: AppViewControllerDeps): AppViewCon
         await record.operation
 
         if (!current()) {return}
-        await runOperation(record, () => {
-          record.retryUsed = false
-          record.navigationBegun = false
-
-          return navigate(record)
-        })
+        await startNavigate(record, 'reuse_navigate', now())
 
         return
       }
     } catch {
       // Keep the actionable not-linked state; reopening/reload can start a new observation.
     } finally {
-      if (record.linkWatch === revision) {
+      if (record.linkWatch === guard.intentId) {
         record.linkWatch = null
       }
     }
@@ -717,16 +920,28 @@ export function createAppViewController(deps: AppViewControllerDeps): AppViewCon
 
         // Only the response to the launch navigation main initiated may
         // carry the landing header, and only while that launch is in
-        // flight; the correlation is consumed by the first matching response.
-        if (record.status !== 'launching' || !record.expectedLanding || details.url !== record.expectedLanding) {
+        // flight for the exact current {account, generation, app, attachment, intent, document};
+        // the correlation is consumed by the first matching response.
+        if (
+          record.status !== 'launching' ||
+          !record.navigationBegun ||
+          !record.expectedLanding ||
+          !record.expectedLandingGuard ||
+          !matchesDocument(record, record.expectedLandingGuard) ||
+          details.url !== record.expectedLanding
+        ) {
           return
         }
 
+        const guard = record.expectedLandingGuard
         record.expectedLanding = null
+        record.expectedLandingGuard = null
         const landing = headerValue(details.responseHeaders, 'atum-launch-error')
 
         if (landing) {
-          emit(record, { status: 'error', error: landingError(landing) })
+          const error = landingError(landing)
+          emit(record, { status: 'error', error }, guard)
+          settleOpenFailed(record, error)
         }
       })
     }
@@ -804,8 +1019,18 @@ export function createAppViewController(deps: AppViewControllerDeps): AppViewCon
 
     // Guest preload exposes cosmetic messages only. Never authenticate from this relay.
     contents.on('ipc-message', (event: { senderFrame?: { url: string; parent: unknown } }, channel: string, message: unknown) => {
-      if (!record.embedNonce || !isCurrent(record) || channel !== 'atum:panel:guest'
-        || !event.senderFrame || event.senderFrame.parent !== null) {return}
+      if (
+        !record.embedNonce ||
+        !isCurrent(record) ||
+        !record.navigationBegun ||
+        record.status === 'error' ||
+        guestIds.get(contents.id) !== record.viewId ||
+        channel !== 'atum:panel:guest' ||
+        !event.senderFrame ||
+        event.senderFrame.parent !== null
+      ) {
+        return
+      }
 
       try {
         if (new URL(event.senderFrame.url).origin !== record.webOrigin) {return}
@@ -823,6 +1048,12 @@ export function createAppViewController(deps: AppViewControllerDeps): AppViewCon
     })
 
     const guardNavigation = (event: { preventDefault: () => void }, rawUrl: string, redirect: boolean) => {
+      if (!isCurrent(record) || guestIds.get(contents.id) !== record.viewId) {
+        event.preventDefault()
+
+        return
+      }
+
       let parsed: URL
 
       try {
@@ -843,10 +1074,13 @@ export function createAppViewController(deps: AppViewControllerDeps): AppViewCon
       // validated launch URL per Fetch/RFC redirect rules. Cancel it completely instead of
       // handing it off to the external browser.
       if (redirect && (record.status === 'launching' || record.expectedLanding !== null)) {
+        const guard = captureDocumentGuard(record)
         record.expectedLanding = null
+        record.expectedLandingGuard = null
 
-        if (isCurrent(record) && record.status === 'launching') {
-          emit(record, { status: 'error', error: 'load_failed' })
+        if (matchesDocument(record, guard) && record.navigationBegun && record.status === 'launching') {
+          emit(record, { status: 'error', error: 'load_failed' }, guard)
+          settleOpenFailed(record, 'load_failed')
         }
 
         return
@@ -864,6 +1098,10 @@ export function createAppViewController(deps: AppViewControllerDeps): AppViewCon
       guardNavigation(event, rawUrl, true)
     )
     contents.setWindowOpenHandler(details => {
+      if (!isCurrent(record) || guestIds.get(contents.id) !== record.viewId) {
+        return { action: 'deny' }
+      }
+
       const window = nextPopupWindow(popupTimestamps.get(contents.id) ?? [], now())
       popupTimestamps.set(contents.id, window.timestamps)
 
@@ -873,6 +1111,7 @@ export function createAppViewController(deps: AppViewControllerDeps): AppViewCon
 
           if (parsed.protocol === 'https:' && matchesOrigin(parsed, record.webOrigin)) {
             if (isCurrent(record) && !contents.isDestroyed()) {
+              record.lastActiveAt = now()
               void contents.loadURL(parsed.toString()).catch(() => undefined)
             }
           } else if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
@@ -887,10 +1126,13 @@ export function createAppViewController(deps: AppViewControllerDeps): AppViewCon
     })
 
     // Native edit menu only, over the live, attached, focused view that raised it. Every item
-    // acts on this exact guest's contents and re-checks it is still live: a menu that outlives
-    // its guest can never cut or paste into the host window.
-    const liveAttached = () =>
-      isCurrent(record) && record.attached && !contents.isDestroyed() && guestIds.get(contents.id) === record.viewId
+    // acts on this exact guest's contents and re-checks the full continuation guard
+    // {account, generation, app, attachment, intent, document}: a menu that outlives its guest
+    // or document can never cut or paste into the host window or a different route.
+    const liveAttached = (guard?: DocumentGuard) =>
+      (guard ? matchesDocument(record, guard) : isCurrent(record) && guestIds.get(contents.id) === record.viewId) &&
+      record.attached &&
+      !contents.isDestroyed()
 
     contents.on('context-menu', (event: { preventDefault?: () => void }, params?: AppViewContextMenuParams) => {
       event.preventDefault?.()
@@ -906,9 +1148,11 @@ export function createAppViewController(deps: AppViewControllerDeps): AppViewCon
         return
       }
 
+      const menuGuard = captureDocumentGuard(record)
+      record.lastActiveAt = now()
       contents.focus()
 
-      if ((contents.isFocused && !contents.isFocused()) || !liveAttached()) {
+      if ((contents.isFocused && !contents.isFocused()) || !liveAttached(menuGuard)) {
         return
       }
 
@@ -917,7 +1161,8 @@ export function createAppViewController(deps: AppViewControllerDeps): AppViewCon
       const commands: AppViewEditMenuCommand[] = items.map(item => ({
         ...item,
         run: () => {
-          if (liveAttached()) {
+          if (liveAttached(menuGuard)) {
+            record.lastActiveAt = now()
             contents[item.role]?.()
           }
         }
@@ -934,7 +1179,7 @@ export function createAppViewController(deps: AppViewControllerDeps): AppViewCon
         }
       }) ?? null
 
-      if (shown && !closed && liveAttached()) {
+      if (shown && !closed && liveAttached(menuGuard)) {
         activeMenu = { viewId: record.viewId, handle: shown }
       } else if (shown && !closed) {
         shown.close()
@@ -947,7 +1192,15 @@ export function createAppViewController(deps: AppViewControllerDeps): AppViewCon
         event: { preventDefault: () => void },
         input: { type?: string; key?: string; meta?: boolean; control?: boolean; shift?: boolean }
       ) => {
-        if (input.type === 'keyDown' && record.panelNavigation && isCurrent(record)) {
+        if (!isCurrent(record) || guestIds.get(contents.id) !== record.viewId) {
+          return
+        }
+
+        if (input.type === 'keyDown') {
+          record.lastActiveAt = now()
+        }
+
+        if (input.type === 'keyDown' && record.panelNavigation) {
           if ((input.meta || input.control) && input.key?.toLowerCase() === 'r') {
             event.preventDefault()
             void controller.reload(record.viewId).catch(() => undefined)
@@ -982,27 +1235,44 @@ export function createAppViewController(deps: AppViewControllerDeps): AppViewCon
       }
     )
 
-    const reportNavigation = (_event: unknown, url: string, isMainFrame = true) => {
-      if (!isMainFrame || !isCurrent(record)) {
+    const reportNavigation = (inPage: boolean) => (_event: unknown, url: string, isMainFrame = true) => {
+      if (
+        !isMainFrame ||
+        !isCurrent(record) ||
+        !record.navigationBegun ||
+        record.status === 'error' ||
+        guestIds.get(contents.id) !== record.viewId
+      ) {
         return
       }
 
+      if (!inPage) {
+        record.documentId += 1
+        closeEditMenu(record.viewId)
+      }
+
+      const guard = captureDocumentGuard(record)
+      record.lastActiveAt = now()
       const match = matchAppPanelRoute(url, record.webOrigin, record.routes)
-      emit(record, {
-        status: record.status,
-        canGoBack: contents.navigationHistory?.canGoBack() ?? false,
-        canGoForward: contents.navigationHistory?.canGoForward() ?? false,
-        matchedRouteId: match?.id ?? null,
-        atRouteRoot: match?.root ?? false
-      })
+      emit(
+        record,
+        {
+          status: record.status,
+          canGoBack: contents.navigationHistory?.canGoBack() ?? false,
+          canGoForward: contents.navigationHistory?.canGoForward() ?? false,
+          matchedRouteId: match?.id ?? null,
+          atRouteRoot: match?.root ?? false
+        },
+        guard
+      )
     }
 
     // First paint: the view attaches once this navigation's main frame has finished loading (not at
     // `dom-ready`, which fires before a client-rendered page paints), never before (the host ground
     // and header progress show until then), never for a refused landing, and never for a record
-    // that lost its account, generation, partition or panel meanwhile.
-    const markPainted = () => {
-      if (record.painted || !record.navigationBegun || record.status === 'error' || !isCurrent(record)) {
+    // that lost its account, generation, partition, attachment, intent or document meanwhile.
+    const markPainted = (guard: DocumentGuard) => {
+      if (record.painted || !record.navigationBegun || record.status === 'error' || !matchesDocument(record, guard)) {
         return
       }
 
@@ -1010,36 +1280,69 @@ export function createAppViewController(deps: AppViewControllerDeps): AppViewCon
       applyLayout(record)
     }
 
-    contents.on('did-navigate', reportNavigation)
-    contents.on('did-navigate-in-page', reportNavigation)
+    contents.on('did-start-navigation', (_event: unknown, _url: string, isInPlace = false, isMainFrame = true) => {
+      if (isMainFrame && !isInPlace && isCurrent(record) && guestIds.get(contents.id) === record.viewId) {
+        closeEditMenu(record.viewId)
+      }
+    })
+    contents.on('did-navigate', reportNavigation(false))
+    contents.on('did-navigate-in-page', reportNavigation(true))
     contents.on('did-finish-load', () => {
+      if (!isCurrent(record) || !record.navigationBegun || guestIds.get(contents.id) !== record.viewId) {
+        return
+      }
+
+      const guard = captureDocumentGuard(record)
       // A launch is terminal once its main frame painted. Do not let a stale
       // header from that navigation be consumed by a later retry/reload.
       record.expectedLanding = null
-      markPainted()
+      record.expectedLandingGuard = null
+      markPainted(guard)
 
-      if (isCurrent(record) && record.status === 'launching') {
-        emit(record, { status: 'ready' })
+      if (matchesDocument(record, guard) && record.status === 'launching') {
+        emit(record, { status: 'ready' }, guard)
+        settleOpenComplete(record)
       }
     })
     contents.on(
       'did-fail-load',
       (_event: unknown, code: number, _description: string, _url: string, isMainFrame: boolean) => {
-        if (isMainFrame) {
-          record.expectedLanding = null
+        if (!isMainFrame || !isCurrent(record) || !record.navigationBegun || guestIds.get(contents.id) !== record.viewId) {
+          return
+        }
 
-          if (code !== -3 && isCurrent(record)) {
-            emit(record, { status: 'error', error: 'load_failed' })
-          }
+        const guard = captureDocumentGuard(record)
+        record.expectedLanding = null
+        record.expectedLandingGuard = null
+
+        if (code !== -3 && matchesDocument(record, guard)) {
+          emit(record, { status: 'error', error: 'load_failed' }, guard)
+          settleOpenFailed(record, 'load_failed')
         }
       }
     )
     contents.on('render-process-gone', () => {
       record.expectedLanding = null
+      record.expectedLandingGuard = null
+      const guestRssKb = sampleGuestRssKb(record)
+      const idleMs = Math.max(0, now() - record.lastActiveAt)
 
-      if (isCurrent(record)) {
-        emit(record, { status: 'error', error: 'load_failed' })
+      if (isCurrent(record) && guestIds.get(contents.id) === record.viewId) {
+        const guard = captureDocumentGuard(record)
+        emit(record, { status: 'error', error: 'load_failed' }, guard)
+        record.telemetry.settled = true
+        emitTelemetry({
+          rung: record.telemetry.rung,
+          event: 'crash',
+          outcome: 'crashed',
+          idleMs,
+          ...(guestRssKb === undefined ? {} : { guestRssKb })
+        })
       }
+
+      // Immediately hide and destroy the dead record/WebContents so the next open or Retry
+      // cold-creates a clean WebContentsView instead of navigating a crashed renderer.
+      void destroyRecord(record, { emitDestroyed: false, recordTelemetry: false })
     })
     contents.on('destroyed', () => {
       guestIds.delete(contents.id)
@@ -1112,27 +1415,44 @@ export function createAppViewController(deps: AppViewControllerDeps): AppViewCon
 
   // ---- lifecycle -----------------------------------------------------------
 
-  const destroyRecord = async (record: ViewRecord): Promise<void> => {
+  const destroyRecord = async (
+    record: ViewRecord,
+    options?: {
+      emitDestroyed?: boolean
+      telemetryOutcome?: 'destroyed' | 'superseded' | 'policy_mismatch' | 'revoked'
+      recordTelemetry?: boolean
+    }
+  ): Promise<void> => {
     if (record.closing) {
       return
     }
 
-    record.closing = true
-    closeEditMenu(record.viewId)
-    records.delete(record.viewId)
-    liveKeys.delete(liveKey(record.accountKey, record.generation, record.app, record.routeId, record.startParam))
-    const host = deps.hostWindow()
+    const guestRssKb = sampleGuestRssKb(record)
+    const idleMs = Math.max(0, now() - record.lastActiveAt)
 
-    if (record.attached && host && !host.isDestroyed()) {
-      try {
-        record.view.setVisible(false)
-        host.contentView.removeChildView(record.view)
-      } catch {
-        /* the window may be tearing down */
-      }
+    record.closing = true
+    hideAndDetach(record)
+    records.delete(record.viewId)
+    const key = liveKey(record.accountKey, record.generation, record.app)
+
+    if (liveKeys.get(key) === record.viewId) {
+      liveKeys.delete(key)
     }
 
-    record.attached = false
+    if (options?.recordTelemetry !== false) {
+      record.telemetry.settled = true
+      emitTelemetry({
+        rung: record.telemetry.rung,
+        event: 'teardown',
+        outcome: options?.telemetryOutcome ?? 'destroyed',
+        ...(record.telemetry.manifestMs === undefined ? {} : { manifestMs: record.telemetry.manifestMs }),
+        ...(record.telemetry.launchMs === undefined ? {} : { launchMs: record.telemetry.launchMs }),
+        totalMs: Math.max(0, now() - record.telemetry.startedAt),
+        idleMs,
+        ...(guestRssKb === undefined ? {} : { guestRssKb })
+      })
+    }
+
     const contents = record.view.webContents
 
     if (contents && !contents.isDestroyed()) {
@@ -1150,7 +1470,9 @@ export function createAppViewController(deps: AppViewControllerDeps): AppViewCon
       await Promise.race([destroyed, sleep(APP_VIEW_DESTROY_GRACE_MS)])
     }
 
-    emit(record, { status: 'destroyed' })
+    if (options?.emitDestroyed !== false) {
+      emit(record, { status: 'destroyed' })
+    }
   }
 
   const refusalError = (error: unknown): { error: AppViewError; retryAfterMs?: number; retryable: boolean } => {
@@ -1177,61 +1499,64 @@ export function createAppViewController(deps: AppViewControllerDeps): AppViewCon
   }
 
   /**
-   * Resolve and navigate. Exactly one automatic retry per user operation,
-   * and only when the platform's answer proves a fresh launch is safe.
+   * Resolve and navigate for one explicit intent. Exactly one automatic retry per user operation,
+   * and only when the platform's answer proves a fresh launch is safe. Every async step verifies
+   * the full `{account, generation, app, attachment, intent}` guard before acting.
    */
-  const navigate = async (record: ViewRecord): Promise<void> => {
+  const navigateAttempt = async (record: ViewRecord, guard: IntentGuard): Promise<void> => {
     const surfaces = deps.surfaces()
 
-    if (!surfaces || !isCurrent(record)) {
-      emit(record, { status: 'error', error: 'account_unavailable' })
+    if (!surfaces || !matchesIntent(record, guard)) {
+      if (!surfaces && isCurrent(record) && matchesIntent(record, guard)) {
+        emit(record, { status: 'error', error: 'account_unavailable' }, guard)
+        settleOpenFailed(record, 'account_unavailable')
+      }
 
       return
     }
 
-    record.navigationRevision += 1
-    // A fresh launch is a new first paint: the previous document never shows under it.
-    record.painted = false
-    applyLayout(record)
-    emit(record, { status: 'launching' })
-    // A prior navigation may have failed without a response header. Its
-    // landing correlation must never survive into this fresh operation.
-    record.expectedLanding = null
-
     let manifest: AppManifestResponse
+    const manifestStart = now()
 
     try {
       manifest = await surfaces.manifest(record.app)
     } catch (error) {
-      if (!isCurrent(record)) {
+      if (!matchesIntent(record, guard)) {
         return
       }
 
       const refusal = refusalError(error)
-      emit(record, { status: 'error', error: refusal.error === 'route_unknown' ? 'app_unavailable' : refusal.error })
+      const mapped = refusal.error === 'route_unknown' ? 'app_unavailable' : refusal.error
+      emit(record, { status: 'error', error: mapped }, guard)
+      settleOpenFailed(record, mapped)
 
       return
     }
 
-    if (!isCurrent(record)) {
+    if (!matchesIntent(record, guard)) {
       return
     }
+
+    record.telemetry.manifestMs = Math.max(0, now() - manifestStart)
 
     if (networkPolicyFingerprint(manifest) !== record.networkPolicy) {
       // The origin, the app version, or the reach it granted changed under
       // us. The session was configured for the old one, and a repin that
       // narrows reach must not leave this view running with the old grant.
-      // Refuse rather than rebind silently; a fresh open adopts the new
-      // policy.
-      emit(record, { status: 'error', error: 'app_unavailable' })
+      // Emit the typed refusal first, then immediately hide and destroy the
+      // record/WebContents without overwriting the renderer's refusal state.
+      emit(record, { status: 'error', error: 'app_unavailable' }, guard)
+      void destroyRecord(record, { emitDestroyed: false, telemetryOutcome: 'policy_mismatch' })
 
       return
     }
 
+    record.routes = manifest.manifest.routes
     const route = manifest.manifest.routes.find(entry => entry.id === record.routeId)
 
     if (!route) {
-      emit(record, { status: 'error', error: 'route_unknown' })
+      emit(record, { status: 'error', error: 'route_unknown' }, guard)
+      settleOpenFailed(record, 'route_unknown')
 
       return
     }
@@ -1243,11 +1568,12 @@ export function createAppViewController(deps: AppViewControllerDeps): AppViewCon
       target = `${manifest.web_origin}${route.path}`
     } else {
       let issued: AppLaunchIssue
+      const launchStart = now()
 
       try {
         issued = await surfaces.launch(record.app, record.routeId)
       } catch (error) {
-        if (!isCurrent(record)) {
+        if (!matchesIntent(record, guard)) {
           return
         }
 
@@ -1256,39 +1582,47 @@ export function createAppViewController(deps: AppViewControllerDeps): AppViewCon
         if (refusal.retryable && !record.retryUsed) {
           record.retryUsed = true
           const delay = refusal.retryAfterMs ?? 1_000
-          emit(record, { status: 'launching', retryAfterMs: delay })
+          emit(record, { status: 'launching', retryAfterMs: delay }, guard)
           await sleep(Math.min(delay, MAX_RETRY_DELAY_MS))
 
-          if (!isCurrent(record)) {
+          if (!matchesIntent(record, guard)) {
             return
           }
 
-          return navigate(record)
+          return navigateAttempt(record, guard)
         }
 
-        emit(record, {
-          status: 'error',
-          error: refusal.error,
-          ...(refusal.retryAfterMs === undefined ? {} : { retryAfterMs: refusal.retryAfterMs })
-        })
+        emit(
+          record,
+          {
+            status: 'error',
+            error: refusal.error,
+            ...(refusal.retryAfterMs === undefined ? {} : { retryAfterMs: refusal.retryAfterMs })
+          },
+          guard
+        )
+        settleOpenFailed(record, refusal.error)
 
         return
       }
 
-      if (!isCurrent(record)) {
+      if (!matchesIntent(record, guard)) {
         return
       }
+
+      record.telemetry.launchMs = Math.max(0, now() - launchStart)
 
       if (issued.expiresAt <= now()) {
         if (!record.retryUsed && !record.navigationBegun) {
           // Expired before any navigation: provably unredeemed, one fresh launch.
           record.retryUsed = true
 
-          return navigate(record)
+          return navigateAttempt(record, guard)
         }
 
         // A second expired launch is never navigated.
-        emit(record, { status: 'error', error: 'temporarily_unavailable' })
+        emit(record, { status: 'error', error: 'temporarily_unavailable' }, guard)
+        settleOpenFailed(record, 'temporarily_unavailable')
 
         return
       }
@@ -1310,20 +1644,69 @@ export function createAppViewController(deps: AppViewControllerDeps): AppViewCon
 
     const contents = record.view.webContents
 
-    if (!isCurrent(record) || !contents || contents.isDestroyed()) {
+    if (!matchesIntent(record, guard) || !contents || contents.isDestroyed()) {
       return
     }
 
+    const loadDocumentId = ++record.documentId
+    const loadGuard: DocumentGuard = { ...guard, documentId: loadDocumentId }
+
+    if (record.expectedLanding !== null) {
+      record.expectedLandingGuard = loadGuard
+    }
+
     record.navigationBegun = true
+    record.telemetry.loadStartedAt = now()
 
     try {
       await contents.loadURL(target)
     } catch {
       // Once loadURL has begun, nothing is "unredeemed": report, never relaunch.
-      if (isCurrent(record) && record.status === 'launching') {
-        emit(record, { status: 'error', error: 'load_failed' })
+      if (matchesDocument(record, loadGuard) && record.status === 'launching') {
+        emit(record, { status: 'error', error: 'load_failed' }, loadGuard)
+        settleOpenFailed(record, 'load_failed')
       }
     }
+  }
+
+  /**
+   * Begin a brand-new navigation intent on `record`, superseding any prior in-flight intent.
+   * Synchronously hides the native view and clears all prior launch state so nothing from the
+   * previous route can show underneath or leak into the new intent.
+   */
+  const startNavigate = (record: ViewRecord, rung: AppViewTelemetryRung, startedAt: number): Promise<void> => {
+    record.intentId += 1
+    record.documentId += 1
+    record.navigationRevision += 1
+    record.navigationBegun = false
+    record.retryUsed = false
+    record.expectedLanding = null
+    record.expectedLandingGuard = null
+    record.launchPath = null
+    record.launchParams = []
+    record.linkWatch = null
+    record.lastActiveAt = startedAt
+    // A fresh launch is a new first paint: the previous document never shows under it.
+    hideAndDetach(record)
+    record.telemetry = {
+      rung,
+      intentId: record.intentId,
+      startedAt,
+      settled: false
+    }
+
+    const guard = captureIntentGuard(record)
+    emit(record, { status: 'launching' }, guard)
+
+    const operation = navigateAttempt(record, guard).finally(() => {
+      if (record.operation === operation) {
+        record.operation = null
+      }
+    })
+
+    record.operation = operation
+
+    return operation
   }
 
   const reloadableInPlace = (record: ViewRecord): boolean => {
@@ -1354,22 +1737,6 @@ export function createAppViewController(deps: AppViewControllerDeps): AppViewCon
     } catch {
       return false
     }
-  }
-
-  const runOperation = (record: ViewRecord, work: () => Promise<void>): Promise<void> => {
-    if (record.operation) {
-      return record.operation
-    }
-
-    const operation = work().finally(() => {
-      if (record.operation === operation) {
-        record.operation = null
-      }
-    })
-
-    record.operation = operation
-
-    return operation
   }
 
   // ---- public API ----------------------------------------------------------
@@ -1420,62 +1787,109 @@ export function createAppViewController(deps: AppViewControllerDeps): AppViewCon
 
     ensureHostBound(host)
     const account = currentAccount()
+    const partition = appViewPartition(account.accountKey, app)
 
-    if (blockedPartitions.has(appViewPartition(account.accountKey, app))) {
+    if (blockedPartitions.has(partition)) {
       throw new Error('account_unavailable')
     }
 
-    const key = liveKey(account.accountKey, account.generation, app, routeId, startParam)
+    const startedAt = now()
+    const key = liveKey(account.accountKey, account.generation, app)
     const existing = liveKeys.get(key)
     // The person's explicit retry: a distinct opening and a distinct view, never a join.
     const fresh = input?.fresh === true
+    const panelNavigation = input.panelNavigation === true
+    const presentation = { background: appViewBackground(input?.background), languages: appViewAcceptLanguages(input?.locale) }
 
     if (existing) {
       const record = records.get(existing)
+      const contents = record?.view.webContents
 
-      if (record && !record.closing && fresh) {
+      if (!record || record.closing || !contents || contents.isDestroyed()) {
+        if (record && !record.closing) {
+          void destroyRecord(record, { telemetryOutcome: 'superseded' })
+        } else if (liveKeys.get(key) === existing) {
+          liveKeys.delete(key)
+        }
+      } else if (fresh) {
         // Removed from every map synchronously; the guest closes behind the new opening.
-        void destroyRecord(record)
-      } else if (record && !record.closing) {
-        if (record.status === 'error') {
-          // A refused view is re-opened as a new user operation (fresh
-          // retry budget, fresh launch) instead of being focused as-is.
-          void runOperation(record, () => {
-            record.retryUsed = false
-            record.navigationBegun = false
-
-            return navigate(record)
-          })
+        void destroyRecord(record, { telemetryOutcome: 'superseded' })
+      } else {
+        // One-view container reuse per `{account, generation, app}` (T10):
+        // keep the live WebContentsView, synchronously hide it, clear prior target state,
+        // and ALWAYS execute a fresh signed launch (or fresh manifest/route check for session='none')
+        // so protected targets never bypass signed launch (T1).
+        try {
+          contents.stop?.()
+        } catch {
+          /* guest may have no active load */
         }
 
-        // On macOS focusing the contents activates Atum: only while the window already has focus.
-        if (mayFocusViewContents(deps.hostWindow())) {
-          record.view.webContents.focus()
+        record.attachmentId += 1
+        record.routeId = routeId
+        record.startParam = startParam
+        record.panelNavigation = panelNavigation
+
+        if (presentation.background) {
+          record.view.setBackgroundColor?.(presentation.background)
         }
 
-        return { viewId: existing }
+        const configured = configuredSessions.get(record.partition)
+
+        if (presentation.languages && configured) {
+          configured.languages = presentation.languages
+        }
+
+        void startNavigate(record, 'reuse_navigate', startedAt)
+
+        return { viewId: record.viewId }
       }
     }
 
     // Reserve the key before the first await so concurrent opens for the
-    // same {account, generation, app, route} share one outcome.
+    // exact same `{account, generation, app, route, startParam}` share one outcome.
+    // A `fresh` retry or a different route/startParam target supersedes the in-flight opening.
     const inFlight = openings.get(key)
 
-    if (inFlight && !fresh) {
+    if (
+      inFlight &&
+      !fresh &&
+      inFlight.routeId === routeId &&
+      inFlight.startParam === startParam &&
+      inFlight.panelNavigation === panelNavigation
+    ) {
       return inFlight.promise
     }
 
-    const presentation = { background: appViewBackground(input?.background), languages: appViewAcceptLanguages(input?.locale) }
     const token = {}
     const claimed = () => openings.get(key)?.token === token
 
-    const opening = createView(account, key, app, routeId, input.panelNavigation === true, startParam, presentation, claimed).finally(() => {
+    const opening = createView(
+      account,
+      key,
+      app,
+      routeId,
+      panelNavigation,
+      startParam,
+      presentation,
+      claimed,
+      startedAt
+    ).finally(() => {
       if (claimed()) {
         openings.delete(key)
       }
     })
 
-    openings.set(key, { promise: opening, token })
+    openings.set(key, {
+      accountKey: account.accountKey,
+      generation: account.generation,
+      app,
+      routeId,
+      startParam,
+      panelNavigation,
+      promise: opening,
+      token
+    })
 
     return opening
   }
@@ -1488,7 +1902,8 @@ export function createAppViewController(deps: AppViewControllerDeps): AppViewCon
     panelNavigation: boolean,
     startParam: string | null = null,
     presentation: { background: string | null; languages: string | null } = { background: null, languages: null },
-    claimed: () => boolean = () => true
+    claimed: () => boolean = () => true,
+    startedAt: number = now()
   ): Promise<AppViewOpenResult> => {
     const surfaces = deps.surfaces()
 
@@ -1538,9 +1953,22 @@ export function createAppViewController(deps: AppViewControllerDeps): AppViewCon
       throw new Error('account_unavailable')
     }
 
-    // An explicit retry replaced this opening while it waited: it never creates a view.
+    // An explicit retry or newer target replaced this opening while it waited: never create a view.
     if (!claimed()) {
       throw new Error('app_view_superseded')
+    }
+
+    // Strictly 1 visible view per `{account, generation, app}` (zero parked views).
+    const priorId = liveKeys.get(key)
+
+    if (priorId) {
+      const prior = records.get(priorId)
+
+      if (prior && !prior.closing) {
+        void destroyRecord(prior, { telemetryOutcome: 'superseded' })
+      } else {
+        liveKeys.delete(key)
+      }
     }
 
     // Atum's locale, as a CORS-safelisted request header on the app's own origin only.
@@ -1576,6 +2004,7 @@ export function createAppViewController(deps: AppViewControllerDeps): AppViewCon
       accountKey: account.accountKey,
       generation: account.generation,
       partition,
+      partitionEpoch: expectedEpoch,
       webOrigin: manifest.web_origin,
       networkPolicy: networkPolicyFingerprint(manifest),
       view,
@@ -1587,6 +2016,7 @@ export function createAppViewController(deps: AppViewControllerDeps): AppViewCon
       navigationBegun: false,
       retryUsed: false,
       expectedLanding: null,
+      expectedLandingGuard: null,
       launchPath: null,
       launchParams: [],
       painted: false,
@@ -1598,13 +2028,23 @@ export function createAppViewController(deps: AppViewControllerDeps): AppViewCon
       routes: manifest.manifest.routes,
       panelNavigation,
       navigationRevision: 0,
+      attachmentId: 1,
+      intentId: 0,
+      documentId: 0,
+      lastActiveAt: startedAt,
+      telemetry: {
+        rung: 'cold_create',
+        intentId: 0,
+        startedAt,
+        settled: false
+      },
       startParam
     }
 
     records.set(record.viewId, record)
     liveKeys.set(key, record.viewId)
     attachGuestPolicy(record)
-    void runOperation(record, () => navigate(record))
+    void startNavigate(record, 'cold_create', startedAt)
 
     return { viewId: record.viewId }
   }
@@ -1630,6 +2070,7 @@ export function createAppViewController(deps: AppViewControllerDeps): AppViewCon
 
       record.visible = input.visible === true
       record.overlayActive = input.overlayActive === true
+      record.lastActiveAt = now()
       applyLayout(record)
     },
     focus: viewId => {
@@ -1640,6 +2081,7 @@ export function createAppViewController(deps: AppViewControllerDeps): AppViewCon
       // A view that finished loading while the person is in another app must not pull Atum forward.
       if (record && !record.closing && record.attached && contents && !contents.isDestroyed() &&
         mayFocusViewContents(deps.hostWindow())) {
+        record.lastActiveAt = now()
         contents.focus()
       }
     },
@@ -1647,6 +2089,7 @@ export function createAppViewController(deps: AppViewControllerDeps): AppViewCon
       const record = records.get(viewId)
 
       if (record && isCurrent(record) && record.view.webContents.navigationHistory?.canGoBack()) {
+        record.lastActiveAt = now()
         record.view.webContents.navigationHistory.goBack()
       }
     },
@@ -1654,6 +2097,7 @@ export function createAppViewController(deps: AppViewControllerDeps): AppViewCon
       const record = records.get(viewId)
 
       if (record && isCurrent(record) && record.view.webContents.navigationHistory?.canGoForward()) {
+        record.lastActiveAt = now()
         record.view.webContents.navigationHistory.goForward()
       }
     },
@@ -1664,6 +2108,7 @@ export function createAppViewController(deps: AppViewControllerDeps): AppViewCon
         return
       }
 
+      record.lastActiveAt = now()
       const current = record.view.webContents.getURL?.()
       const match = current ? matchAppPanelRoute(current, record.webOrigin, record.routes) : null
       const route = record.routes.find(entry => entry.id === (match?.id ?? record.routeId))
@@ -1684,28 +2129,40 @@ export function createAppViewController(deps: AppViewControllerDeps): AppViewCon
         throw new Error('app_view_unknown')
       }
 
+      const startedAt = now()
+
       // A painted page that is not a one-time launch document reloads in place. Anything else
       // (a launch URL, a start parameter, a failed or unpainted load) is a new user operation:
       // one retry budget, one fresh launch for a session-required route.
       if (!record.operation && isCurrent(record) && reloadableInPlace(record)) {
-        emit(record, { status: 'launching' })
+        record.intentId += 1
+        record.documentId += 1
+        record.navigationRevision += 1
+        record.expectedLanding = null
+        record.expectedLandingGuard = null
+        record.navigationBegun = true
+        record.lastActiveAt = startedAt
+        record.telemetry = {
+          rung: 'reload_in_place',
+          intentId: record.intentId,
+          startedAt,
+          loadStartedAt: startedAt,
+          settled: false
+        }
+        closeEditMenu(record.viewId)
+        emit(record, { status: 'launching' }, captureDocumentGuard(record))
         record.view.webContents.reload!()
 
         return
       }
 
-      await runOperation(record, () => {
-        record.retryUsed = false
-        record.navigationBegun = false
-
-        return navigate(record)
-      })
+      await startNavigate(record, 'reuse_navigate', startedAt)
     },
     close: async viewId => {
       const record = records.get(viewId)
 
       if (record) {
-        await destroyRecord(record)
+        await destroyRecord(record, { telemetryOutcome: 'destroyed' })
       }
     },
     revokeAccount: async ({ accountKey, generation }) => {
@@ -1714,11 +2171,23 @@ export function createAppViewController(deps: AppViewControllerDeps): AppViewCon
       blockedAccounts.add(accountKey)
       closeEditMenu()
 
+      for (const [key, entry] of openings.entries()) {
+        if (entry.accountKey === accountKey && entry.generation <= generation) {
+          openings.delete(key)
+        }
+      }
+
       const outgoing = [...records.values()].filter(
         record => record.accountKey === accountKey && record.generation <= generation
       )
 
-      await Promise.all(outgoing.map(record => destroyRecord(record)))
+      // Synchronously hide and detach every outgoing view BEFORE awaiting async teardown/clear
+      // so zero pixels of the previous account can linger during account hand-off.
+      for (const record of outgoing) {
+        hideAndDetach(record)
+      }
+
+      await Promise.all(outgoing.map(record => destroyRecord(record, { telemetryOutcome: 'revoked' })))
       const partitions = new Set<string>()
 
       for (const app of knownAppIds().filter(isAppId)) {
@@ -1756,17 +2225,22 @@ export function createAppViewController(deps: AppViewControllerDeps): AppViewCon
       partitionEpochs.set(partition, (partitionEpochs.get(partition) ?? 0) + 1)
       const expectedEpoch = partitionEpochs.get(partition)
 
-      const outgoing = [...records.values()].filter(
-        record => record.accountKey === accountKey && record.generation <= generation && record.app === app
-      )
-
-      for (const key of openings.keys()) {
-        if (key.startsWith(`${accountKey}:${generation}:${app}:`)) {
+      for (const [key, entry] of openings.entries()) {
+        if (entry.accountKey === accountKey && entry.generation <= generation && entry.app === app) {
           openings.delete(key)
         }
       }
 
-      await Promise.all(outgoing.map(record => destroyRecord(record)))
+      const outgoing = [...records.values()].filter(
+        record => record.accountKey === accountKey && record.generation <= generation && record.app === app
+      )
+
+      // Synchronously hide and detach every outgoing view BEFORE awaiting async teardown/clear.
+      for (const record of outgoing) {
+        hideAndDetach(record)
+      }
+
+      await Promise.all(outgoing.map(record => destroyRecord(record, { telemetryOutcome: 'revoked' })))
       await clearPartition(partition)
 
       if (partitionEpochs.get(partition) === expectedEpoch) {
@@ -1790,6 +2264,7 @@ export function createAppViewController(deps: AppViewControllerDeps): AppViewCon
     dispose: () => {
       disposed = true
       closeEditMenu()
+      openings.clear()
 
       for (const entry of configuredSessions.values()) {
         entry.deny = true
@@ -1811,8 +2286,9 @@ export function createAppViewController(deps: AppViewControllerDeps): AppViewCon
         deps.ipcMain.removeHandler(channel)
       }
 
-      for (const record of records.values()) {
-        void destroyRecord(record)
+      for (const record of [...records.values()]) {
+        hideAndDetach(record)
+        void destroyRecord(record, { telemetryOutcome: 'destroyed' })
       }
     }
   }

@@ -330,3 +330,50 @@ it('passes fresh: true on More -> Reload while the initial open is still pending
   expect(close).toHaveBeenCalledWith('v-old')
   expect(close).not.toHaveBeenCalledWith('v-new')
 })
+
+it('keeps AtumAppView mounted and reuses one view across dropdown switch, shortcut, and route CTA until goHome (A4-S2D)', async () => {
+  // Simulate main reusing the single live container per {account, generation, app}.
+  open.mockResolvedValue({ viewId: 'view-reused' })
+
+  const view = render(frame())
+  fireEvent.click(await screen.findByRole('button', { name: 'Garden' }))
+  await waitFor(() => expect(open).toHaveBeenCalledTimes(1))
+  emit({ status: 'ready', matchedRouteId: 'garden' }, 'view-reused')
+
+  // Switch page via dropdown: no close(), fresh open() on the reused container.
+  fireEvent.keyDown(window.document.querySelector('[data-app-panel-switch]')!, { key: 'Enter' })
+  const list = await screen.findByRole('menu')
+  fireEvent.click(within(list).getAllByRole('menuitem')[1]!)
+  await waitFor(() => expect(open).toHaveBeenCalledTimes(2))
+  expect(open).toHaveBeenLastCalledWith(expect.objectContaining({ route_id: 'shop' }))
+  expect(open).toHaveBeenNthCalledWith(2, expect.not.objectContaining({ fresh: true }))
+  expect(close).not.toHaveBeenCalled()
+
+  // Switch page via ⌘1 shortcut: still no close().
+  const panel = window.document.querySelector('[data-app-bot-panel]')!
+  fireEvent.keyDown(panel, { key: '1', metaKey: true })
+  await waitFor(() => expect(open).toHaveBeenCalledTimes(3))
+  expect(open).toHaveBeenLastCalledWith(expect.objectContaining({ route_id: 'garden' }))
+  expect(close).not.toHaveBeenCalled()
+
+  // Route CTA with start_param reuses the container without close() and forwards start_param.
+  view.rerender(
+    <I18nProvider configClient={null} initialLocale="en">
+      <AppBotPanel
+        app={app}
+        botApiRoom={false}
+        hidden={false}
+        onBackToChat={() => {}}
+        request={{ appId: app.app_id, routeId: 'shop', scope: '!dm:test', serial: 7, startParam: 'cta_42' }}
+        snapshot={snapshot}
+      />
+    </I18nProvider>
+  )
+  await waitFor(() => expect(open).toHaveBeenCalledTimes(4))
+  expect(open).toHaveBeenLastCalledWith(expect.objectContaining({ route_id: 'shop', start_param: 'cta_42' }))
+  expect(close).not.toHaveBeenCalled()
+
+  // Returning to page-list home (goHome) unmounts AtumAppView and destroys the view immediately (0 parked views).
+  fireEvent.click(screen.getByRole('button', { name: 'Back' }))
+  expect(close).toHaveBeenCalledExactlyOnceWith('view-reused')
+})

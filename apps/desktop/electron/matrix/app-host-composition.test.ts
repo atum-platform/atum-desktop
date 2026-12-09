@@ -413,19 +413,21 @@ describe('generic native app host seam', () => {
     }
   )
 
-  it('appends a Bot API start_param only as the fragment of a validated v2 launch URL', async () => {
+  it('appends a Bot API start_param only as the fragment of a validated v2 launch URL on the reused container', async () => {
     const f = await fixture('unknown-orchid', 'atum.app-launch/2', true)
     await f.apps.refresh()
     await consent(f)
     const plain = await f.views.open({ app: 'unknown-orchid', route_id: 'library' })
     await vi.waitFor(() => expect(f.guests[0].loaded).toHaveLength(1))
     const routed = await f.views.open({ app: 'unknown-orchid', route_id: 'library', start_param: 'rep_9k2m' })
-    await vi.waitFor(() => expect(f.guests[1]?.loaded).toHaveLength(1))
+    await vi.waitFor(() => expect(f.guests[0].loaded).toHaveLength(2))
 
-    // A start parameter is its own view; the plain page was not reused or re-targeted.
-    expect(routed.viewId).not.toBe(plain.viewId)
+    // One visible container per {account, generation, app} is reused, while ALWAYS minting a fresh signed launch (T1).
+    expect(routed.viewId).toBe(plain.viewId)
+    expect(f.guests).toHaveLength(1)
+    expect(f.requests.filter(request => request.action === 'launch')).toHaveLength(2)
     expect(f.guests[0].loaded[0]).toBe(`https://unknown-orchid.provider.test/atum/launch?code=${'l'.repeat(43)}`)
-    expect(f.guests[1].loaded[0]).toBe(
+    expect(f.guests[0].loaded[1]).toBe(
       `https://unknown-orchid.provider.test/atum/launch?code=${'l'.repeat(43)}#atum_start_param=rep_9k2m`
     )
     // The platform never sees it: the launch request carries only the route.

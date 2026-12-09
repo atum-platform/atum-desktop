@@ -217,7 +217,7 @@ export function AppBotPanel({
   const currentRoute = launchable.find(route => route.id === selected)
 
   const choose = useCallback((id: string) => {
-    setPage(prev => ({ routeId: id, revision: prev.revision + 1, fresh: prev.routeId === id }))
+    setPage(prev => ({ routeId: id, revision: prev.revision + 1, fresh: false }))
     setNavigation(null)
     setStartParam(undefined)
   }, [])
@@ -328,12 +328,12 @@ export function AppBotPanel({
 
     setNavigation(null)
     setStartParam(request.startParam)
-    // Each request is a fresh opening; if the same route is already opening/open, pass `fresh`
-    // so main supersedes it instead of joining and letting the old unmount close the replacement.
+    // Keep `<AtumAppView>` mounted so main reuses the 1 visible container for `{account, generation, app}`
+    // while still executing a fresh signed launch for the requested route/start_param.
     setPage(prev => ({
       routeId: request.routeId,
       revision: prev.revision + 1,
-      fresh: prev.routeId === request.routeId
+      fresh: false
     }))
     onRequestConsumed?.(request.serial)
   }, [app.app_id, launchable, menu, menuAllowed, onRequestConsumed, ready, request])
@@ -525,10 +525,11 @@ export function AppBotPanel({
               bridge={bridge.view}
               fresh={page.fresh}
               hidden={hidden || !ready}
-              key={`${app.app_version_id}:${currentRoute.id}:${page.revision}`}
+              key={`${app.app}:${app.app_version_id}`}
               linkRecovery={
                 app.link.mode === 'none' ? { label: words.linkLabel, message: words.linkMessage(name) } : undefined
               }
+              navigationRevision={page.revision}
               onConnect={onBackToChat}
               onLoadingChange={setLoading}
               onNavigation={onNavigation}

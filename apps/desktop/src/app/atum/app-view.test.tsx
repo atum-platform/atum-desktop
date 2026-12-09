@@ -430,3 +430,93 @@ describe('first-paint ground (Sol R1 P1 #6a)', () => {
     expect(input.background).toMatch(/^#[0-9a-f]{6}$/)
   })
 })
+
+describe('A4-S2D mounted container reuse and error preservation', () => {
+  it('reuses the live viewId across routeId, startParam, and navigationRevision updates without calling close()', async () => {
+    const { bridge, calls, emit } = fakeBridge({ viewId: 'view-reused' })
+
+    const view = render(
+      <I18nProvider configClient={null} initialLocale="en">
+        <AtumAppView app="demo" bridge={bridge} navigationRevision={1} routeId="home" />
+      </I18nProvider>
+    )
+
+    await waitFor(() => expect(calls.filter(c => c.name === 'open')).toHaveLength(1))
+    act(() => emit({ viewId: 'view-reused', status: 'ready' }))
+
+    // Route switch + start_param CTA keeps the component mounted and never closes the reused viewId.
+    view.rerender(
+      <I18nProvider configClient={null} initialLocale="en">
+        <AtumAppView app="demo" bridge={bridge} navigationRevision={2} routeId="shop" startParam="cta_1" />
+      </I18nProvider>
+    )
+    await waitFor(() => expect(calls.filter(c => c.name === 'open')).toHaveLength(2))
+    expect(calls.some(c => c.name === 'close')).toBe(false)
+    expect(calls.filter(c => c.name === 'open')[1]!.args[0]).toMatchObject({
+      app: 'demo',
+      route_id: 'shop',
+      start_param: 'cta_1'
+    })
+    expect((calls.filter(c => c.name === 'open')[1]!.args[0] as { fresh?: boolean }).fresh).toBeUndefined()
+
+    // Unmount closes the reused view immediately.
+    view.unmount()
+    expect(calls.filter(c => c.name === 'close')).toEqual([{ name: 'close', args: ['view-reused'] }])
+  })
+
+  it('closes the previous view only when main returns a distinct replacement viewId', async () => {
+    const { bridge, calls } = fakeBridge({ viewId: 'view-2' }, ['view-1', 'view-2'])
+
+    const view = render(
+      <I18nProvider configClient={null} initialLocale="en">
+        <AtumAppView app="demo" bridge={bridge} navigationRevision={1} routeId="home" />
+      </I18nProvider>
+    )
+
+    await waitFor(() => expect(calls.filter(c => c.name === 'open')).toHaveLength(1))
+    view.rerender(
+      <I18nProvider configClient={null} initialLocale="en">
+        <AtumAppView app="demo" bridge={bridge} navigationRevision={2} routeId="shop" />
+      </I18nProvider>
+    )
+    await waitFor(() => expect(calls.filter(c => c.name === 'open')).toHaveLength(2))
+    expect(calls.filter(c => c.name === 'close')).toEqual([{ name: 'close', args: ['view-1'] }])
+
+    view.unmount()
+    expect(calls.filter(c => c.name === 'close')).toEqual([
+      { name: 'close', args: ['view-1'] },
+      { name: 'close', args: ['view-2'] }
+    ])
+  })
+
+  it('preserves a typed error refusal when a destroyed event arrives, and does not stick fresh: true on later route switches', async () => {
+    const { bridge, calls, emit } = fakeBridge({ viewId: 'view-2' }, ['view-1', 'view-2', 'view-2'])
+
+    const view = render(
+      <I18nProvider configClient={null} initialLocale="en">
+        <AtumAppView app="demo" bridge={bridge} navigationRevision={1} routeId="home" />
+      </I18nProvider>
+    )
+
+    await waitFor(() => expect(calls.filter(c => c.name === 'open')).toHaveLength(1))
+    act(() => emit({ viewId: 'view-1', status: 'error', error: 'app_unavailable' }))
+    act(() => emit({ viewId: 'view-1', status: 'destroyed' }))
+    expect(screen.getByRole('alert')).toBeTruthy()
+
+    // Try again passes fresh: true once.
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
+    await waitFor(() => expect(calls.filter(c => c.name === 'open')).toHaveLength(2))
+    expect((calls.filter(c => c.name === 'open')[1]!.args[0] as { fresh?: boolean }).fresh).toBe(true)
+
+    // Subsequent route switch must NOT send fresh: true and reuses view-2 without closing it.
+    view.rerender(
+      <I18nProvider configClient={null} initialLocale="en">
+        <AtumAppView app="demo" bridge={bridge} navigationRevision={2} routeId="shop" />
+      </I18nProvider>
+    )
+    await waitFor(() => expect(calls.filter(c => c.name === 'open')).toHaveLength(3))
+    expect((calls.filter(c => c.name === 'open')[2]!.args[0] as { fresh?: boolean }).fresh).toBeUndefined()
+    expect(calls.filter(c => c.name === 'close')).toEqual([{ name: 'close', args: ['view-1'] }])
+    view.unmount()
+  })
+})

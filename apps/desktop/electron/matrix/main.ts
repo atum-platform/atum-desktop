@@ -268,6 +268,7 @@ import { publicGroupRoutingRole } from '../../shared/room-participation/relevanc
 import { resolveProjectedConversation } from '../../src/matrix/conversation-marker'
 import { matrixSdkCommandTimeout } from '../../src/matrix/sdk-host-queue'
 import { type AppViewController, createAppViewController } from '../app-view/controller'
+import { appViewTelemetryLogLine, guestWorkingSetKb } from '../app-view/telemetry'
 import { AtumConsumerFilesService } from '../atum-consumer-files'
 import { AtumPdfViewController, clearPdfViewSessionStorage, hardenPdfViewSession } from '../atum-pdf-view'
 import { createReportingSink } from '../atum-reporting-sinks'
@@ -21724,6 +21725,16 @@ async function start() {
         }
       },
       openExternal: url => shell.openExternal(url),
+      guestMemoryKb: pid => {
+        try {
+          return guestWorkingSetKb(app.getAppMetrics(), pid)
+        } catch {
+          return undefined
+        }
+      },
+      onTelemetry: record => {
+        console.warn(appViewTelemetryLogLine(record))
+      },
       onReturnToHost: () => {
         ui?.webContents.send('matrix:apps:return')
       },
