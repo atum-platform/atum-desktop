@@ -1,5 +1,5 @@
 import { act, fireEvent, render, screen, within } from '@testing-library/react'
-import { expect, it, vi } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 
 import { createInitialDesktopUpdateState } from '../../../vendor/t3-updates/apps/desktop/src/updates/updateMachine'
 import type { DesktopUpdateState } from '../../../vendor/t3-updates/packages/contracts/src/desktopUpdates'
@@ -143,4 +143,66 @@ it('shows immediate Restarting feedback in the dialog and rail while restart IPC
   await act(async () => {resolveRestart(false)})
   expect(within(dialog).getByRole('status').textContent).toContain('Finish current work to restart.')
   expect(within(dialog).getByRole('button', { name: 'Restart' })).toBeTruthy()
+})
+
+describe('background AI plan updates folded into the one pill (REQ-PROVIDER-AUTO-UPDATE-01)', () => {
+  function renderFolded(overrides: Partial<DesktopUpdateState>, plans: 'failed' | 'available' | 'updating' | null, plansQueued = false) {
+    const bridge = {
+      checkUpdates: vi.fn(async () => true), downloadUpdate: vi.fn(async () => true), restart: vi.fn(async () => true)
+    }
+    const openAiPlans = vi.fn()
+    const view = render(<SidebarUpdatePill
+      bridge={bridge}
+      busy={false}
+      locale="en"
+      openAiPlans={openAiPlans}
+      openReleaseHistory={vi.fn()}
+      plans={plans}
+      plansQueued={plansQueued}
+      state={state(overrides)}
+    />)
+
+    return { bridge, openAiPlans, view }
+  }
+
+  it.each([
+    ['failed', 'AI plan update needs attention', 'error'],
+    ['available', 'AI plan update available', 'available'],
+    ['updating', 'Updating AI plans in background…', 'idle']
+  ] as const)('plan-only %s: the same single control says so and opens AI plans', async (plans, label, glyph) => {
+    const { bridge, openAiPlans, view } = renderFolded({ status: 'up-to-date' }, plans)
+    const button = screen.getByRole('button', { name: label })
+
+    expect(view.container.querySelectorAll('button')).toHaveLength(1)
+    expect(button.dataset.atumUpdateGlyph).toBe(glyph)
+    await act(async () => {fireEvent.click(button)})
+    expect(openAiPlans).toHaveBeenCalledOnce()
+    expect(bridge.checkUpdates).not.toHaveBeenCalled()
+  })
+
+  it('app-only: nothing about plans when none is actionable', () => {
+    const { view } = renderFolded({ status: 'up-to-date' }, null)
+
+    expect(screen.getByRole('button', { name: 'Up to date' })).toBeTruthy()
+    expect(view.container.querySelector('[data-atum-update-plans]')).toBeNull()
+  })
+
+  it('combined: Atum’s own update wins the pill, and its restart dialog notes the plans and links to them', () => {
+    const { openAiPlans, view } = renderFolded({ status: 'downloaded', downloadedVersion: '1.1.0' }, 'failed', true)
+
+    expect(view.container.querySelectorAll('button')).toHaveLength(1)
+    fireEvent.click(screen.getByRole('button', { name: 'Update ready — restart to install' }))
+    const dialog = screen.getByRole('dialog')
+
+    expect(within(dialog).getByText('Your AI plans will also update.')).toBeTruthy()
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Open AI plans' }))
+    expect(openAiPlans).toHaveBeenCalledOnce()
+    expect(screen.queryByRole('dialog')).toBeNull()
+  })
+
+  it('combined while Atum checks or downloads: the plan state waits its turn', () => {
+    renderFolded({ status: 'downloading', downloadPercent: 40 }, 'available')
+
+    expect(screen.queryByRole('button', { name: 'AI plan update available' })).toBeNull()
+  })
 })

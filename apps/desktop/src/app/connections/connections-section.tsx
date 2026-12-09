@@ -30,6 +30,8 @@ import {
   setFirstRunAutoEnabled
 } from './first-run-store'
 import { LocalPlanRows } from './local-plan-rows'
+import { ProviderUpdatesRow } from './provider-updates-row'
+import type { ProviderUpdatesBridge } from './provider-updates-store'
 import {
   $accountConnections,
   $accountConnectProgress,
@@ -108,6 +110,7 @@ export function AccountSubscriptionsSection({
 }: {
   bridge?: Pick<ConnectionsBridge, 'openPlanConnect'> &
     Partial<Pick<MatrixWorkBridge, 'readPlanConsent' | 'revokePlanConsent' | 'readPlanLabels' | 'readLocalPlans' | 'localPlanAction' | 'subscribe'>> &
+    Partial<ProviderUpdatesBridge> &
     WorkAccountConsentBridge
   /** Closes Settings so the owner lands on Work. */
   onLeave?: () => void
@@ -308,6 +311,7 @@ export function AccountSubscriptionsSection({
         title={firstRun.autoTitle}
       />
       <LocalPlanRows bridge={bridge} key={scopeKey} manageLabel={copy.manage} onLeave={onLeave} />
+      <ProviderUpdatesRow bridge={bridge} />
       {keyDialog === 'connect' && (
         <SubscriptionConnectDialog
           onClose={() => setKeyDialog(null)}

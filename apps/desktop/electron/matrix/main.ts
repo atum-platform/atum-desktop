@@ -21989,6 +21989,7 @@ async function start() {
           petOverlays?.observe()
         }
       },
+      online: () => net.isOnline(),
       publish: (channel, projection) => {
         ui?.webContents.send(channel, projection)
         if (channel === MATRIX_WORK_IPC.changed && projection && state.firstRunWorkPending &&
