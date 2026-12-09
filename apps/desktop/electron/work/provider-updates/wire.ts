@@ -11,12 +11,16 @@ import type { ProviderUpdateWire } from './coordinator'
 /**
  * T3 Work's own RPCs for background plan updates, over the Work owner socket (the same frames
  * `provider-config.ts` and `local-plans.ts` already speak):
- * - `server.refreshProviders` (via `readWorkProviders`): provider snapshots with `versionAdvisory`.
- * - `orchestration.subscribeShell`: the first `snapshot` item lists threads with `providerInstanceId`
- *   and `activeRunId`; the socket closes right after it.
- * - `server.updateProvider` `{ provider, instanceId }`: T3's one-click update (needs `providers:manage`).
- *   Tried on the loopback bootstrap socket first; only an authorization refusal falls back to the
- *   paired owner cookie (`writeOwner`, whose fetch pairs the owner once on a loopback 401).
+ * - `server.refreshProviders` (via `readWorkProviders`, `readOwner`): provider snapshots with
+ *   `versionAdvisory`. The restricted loopback bootstrap token is allowed to read this.
+ * - `orchestration.subscribeShell` (`ownerSession`): the first `snapshot` item lists threads with
+ *   `providerInstanceId` and `activeRunId`; the socket closes right after it.
+ * - `server.updateProvider` `{ provider, instanceId }` (`ownerSession`): T3's one-click update.
+ *
+ * Work's bootstrap token is refused for both of the last two, so they never use it: they always ask
+ * for an owner-cookie socket ticket through `ownerSession`, whose fetch pairs the owner once on a
+ * loopback 401 (cold headless startup has no owner cookie yet). Every step honours the caller's
+ * `AbortSignal`, so nothing pairs, retries or reconnects after the coordinator stops.
  */
 
 const SHELL_TIMEOUT_MS = 15_000
@@ -27,7 +31,7 @@ const ACTIVE_RUN_STATUSES = new Set(['preparing', 'queued', 'starting', 'running
 
 type Outcome =
   | { kind: 'success'; value: unknown }
-  | { kind: 'failure'; unauthorized: boolean }
+  | { kind: 'failure' }
   | { kind: 'chunk'; values: unknown[] }
   | { kind: 'transport' }
 
@@ -84,7 +88,7 @@ function requestOnce(
         } else if (frame._tag === 'Exit') {
           finish(frame.exit?._tag === 'Success'
             ? { kind: 'success', value: frame.exit.value }
-            : { kind: 'failure', unauthorized: JSON.stringify(frame.exit?.cause ?? null).includes('EnvironmentAuthorizationError') })
+            : { kind: 'failure' })
         }
       } catch {
         finish({ kind: 'transport' })
@@ -117,55 +121,40 @@ export function activeInstancesFromShell(values: unknown[]): Set<string> | undef
   return active
 }
 
-export function createProviderUpdateWire(origin: string, readOwner: OwnerFetch, writeOwner: OwnerFetch): ProviderUpdateWire {
-  return {
-    async check() {
-      const providers = await readWorkProviders(origin, readOwner, true)
+export function createProviderUpdateWire(origin: string, readOwner: OwnerFetch, ownerSession: OwnerFetch): ProviderUpdateWire {
+  // Owner-cookie ticket only: the bootstrap bearer is never offered for owner-scoped RPCs.
+  const ownerTarget = async (signal: AbortSignal) => signal.aborted
+    ? undefined
+    : workOwnerSocketTarget(origin, { fetch: ownerSession.fetch }, signal, false).catch(() => undefined)
 
-      return Array.isArray(providers) ? providers : undefined
+  return {
+    async check(signal) {
+      const providers = await readWorkProviders(origin, readOwner, true, signal)
+
+      return !signal.aborted && Array.isArray(providers) ? providers : undefined
     },
 
     async activeInstances(signal) {
-      for (const preferBootstrap of readOwner.bootstrapToken ? [true, false] : [false]) {
-        const target = await workOwnerSocketTarget(origin, readOwner, signal, preferBootstrap).catch(() => undefined)
+      const target = await ownerTarget(signal)
 
-        if (!target) {continue}
+      if (!target || signal.aborted) {return undefined}
+      const outcome = await requestOnce(target, 'orchestration.subscribeShell', {}, SHELL_TIMEOUT_MS, signal,
+        values => values.some(each => (each as { kind?: unknown } | null)?.kind === 'snapshot'))
 
-        const outcome = await requestOnce(target, 'orchestration.subscribeShell', {}, SHELL_TIMEOUT_MS, signal,
-          values => values.some(each => (each as { kind?: unknown } | null)?.kind === 'snapshot'))
-
-        if (outcome.kind === 'chunk') {return activeInstancesFromShell(outcome.values)}
-
-        if (target.authMode !== 'bootstrap' || signal.aborted) {return undefined}
-      }
-
-      return undefined
+      return outcome.kind === 'chunk' ? activeInstancesFromShell(outcome.values) : undefined
     },
 
     async update(input, signal) {
-      const payload = { provider: input.provider, instanceId: input.instanceId }
-      const attempts: Array<[OwnerFetch, boolean]> = readOwner.bootstrapToken ? [[readOwner, true], [writeOwner, false]] : [[writeOwner, false]]
+      const target = await ownerTarget(signal)
 
-      for (const [owner, preferBootstrap] of attempts) {
-        const target = await workOwnerSocketTarget(origin, owner, signal, preferBootstrap).catch(() => undefined)
+      if (!target || signal.aborted) {return { ok: false }}
+      const outcome = await requestOnce(target, 'server.updateProvider',
+        { provider: input.provider, instanceId: input.instanceId }, UPDATE_TIMEOUT_MS, signal)
 
-        if (!target) {continue}
-        const outcome = await requestOnce(target, 'server.updateProvider', payload, UPDATE_TIMEOUT_MS, signal)
+      if (outcome.kind !== 'success') {return { ok: false }}
+      const providers = (outcome.value as { providers?: unknown } | undefined)?.providers
 
-        if (outcome.kind === 'success') {
-          const providers = (outcome.value as { providers?: unknown } | undefined)?.providers
-
-          return { ok: true, ...(Array.isArray(providers) ? { providers } : {}) }
-        }
-
-        // A real update failure is T3's answer; only a refused bootstrap socket earns the owner-cookie retry.
-        const refusedBootstrap = target.authMode === 'bootstrap' &&
-          (outcome.kind === 'transport' || (outcome.kind === 'failure' && outcome.unauthorized))
-
-        if (!refusedBootstrap || signal.aborted) {return { ok: false }}
-      }
-
-      return { ok: false }
+      return { ok: true, ...(Array.isArray(providers) ? { providers } : {}) }
     }
   }
 }

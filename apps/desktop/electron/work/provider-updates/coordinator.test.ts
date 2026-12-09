@@ -210,6 +210,57 @@ describe('ProviderUpdateCoordinator', () => {
     expect(h.coordinator.snapshot()?.plans[0].state).toBe('failed')
   })
 
+  it('never reports T3’s `unchanged` as Updated: it stays retryable, with backoff', async () => {
+    const h = harness([codexBehind])
+
+    // T3 could not verify the installed version (or still sees it behind).
+    h.setUpdate(async () => ({ ok: true, providers: [{ ...provider(codexBehind), updateState: { status: 'unchanged' } }] }))
+    h.coordinator.start()
+    await vi.advanceTimersByTimeAsync(1_000)
+
+    expect(h.coordinator.snapshot()?.plans[0].state).toBe('failed')
+    expect(h.published.some(each => each?.plans[0]?.state === 'updated')).toBe(false)
+    expect(h.updates).toHaveLength(1)
+
+    // Backed off, then retried on its own.
+    await vi.advanceTimersByTimeAsync(59_000)
+    expect(h.updates).toHaveLength(1)
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(h.updates).toHaveLength(2)
+
+    // Even with no updateState, a plan still behind afterwards is not "Updated".
+    h.setUpdate(async () => ({ ok: true, providers: [provider(codexBehind)] }))
+    await h.coordinator.act('retry', 'codex')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(h.updates).toHaveLength(3)
+    expect(h.coordinator.snapshot()?.plans[0].state).toBe('failed')
+  })
+
+  it('re-checks the network right before the installer: going offline mid-check never starts an update', async () => {
+    let online = true
+    const h = harness([codexBehind], { online: () => online })
+
+    // The network drops while the idle check is in flight.
+    vi.mocked(h.wire.activeInstances).mockImplementation(async () => {
+      online = false
+
+      return new Set<string>()
+    })
+    h.coordinator.start()
+    await vi.advanceTimersByTimeAsync(1_000)
+
+    expect(h.updates).toEqual([])
+    expect(h.coordinator.snapshot()).toEqual({ plans: [{ plan: 'codex', state: 'available' }], checking: false, offline: true })
+
+    // Back online: the same plan updates.
+    vi.mocked(h.wire.activeInstances).mockResolvedValue(new Set())
+    online = true
+    h.coordinator.networkOnline()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(h.updates).toEqual([{ provider: 'codex', instanceId: 'codex' }])
+    expect(h.coordinator.snapshot()?.offline).toBe(false)
+  })
+
   it('waits offline without calling Work, and resumes when the network is back', async () => {
     let online = false
     const h = harness([codexBehind], { online: () => online })

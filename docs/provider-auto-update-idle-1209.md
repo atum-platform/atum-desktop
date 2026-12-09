@@ -39,14 +39,25 @@ in `electron/work/provider-updates/coordinator.ts`; T3 has no "update when idle"
     thread list counts as busy; busy → `waiting_for_turn`, re-looked every 60 s;
   - idleness is re-read right before each update; one cycle at a time (requests during a cycle
     coalesce into one follow-up); updates run one after another;
-  - offline (`net.isOnline()`) → no Work call, `offline` shown, resumes on `networkOnline()`;
-  - failure → `failed` with exponential backoff (5 min doubling to 6 h); T3's own
-    `updateState.status: 'failed'` counts as a failure even when the call answered; a manual
-    retry clears the backoff;
+  - offline (`net.isOnline()`) → no Work call, `offline` shown, resumes on `networkOnline()`; the
+    network is re-checked right before each installer call, so going offline mid-check leaves the
+    plan `available` and the row `offline` instead of starting an update;
+  - only a verified update counts: `updateState.status: 'succeeded'` (or no state and no longer
+    behind). T3's `failed` and `unchanged` (could not verify the installed version, or still behind)
+    are `failed` with exponential backoff (5 min doubling to 6 h), never `Updated`; a manual retry
+    clears the backoff;
   - `stop()` aborts the in-flight socket, forgets all state and publishes `null`.
-- `apps/desktop/electron/work/provider-updates/wire.ts` — the three RPCs above. `server.updateProvider`
-  is tried on the bootstrap socket first; only an authorization refusal (or a refused bootstrap
-  socket) falls back to the owner cookie. A genuine `ServerProviderUpdateError` is never retried there.
+- `apps/desktop/electron/work/provider-updates/wire.ts` — the three RPCs above. Work's bootstrap token
+  permits `server.refreshProviders` and refuses `orchestration.subscribeShell` and
+  `server.updateProvider`, so those two always use an owner-cookie socket ticket (never the bearer).
+  On cold headless startup there is no owner cookie yet: the ticket request's loopback 401 pairs the
+  owner view once (`createWorkLoopbackFetch`), then retries with a fresh timeout. Every step honours
+  the coordinator's `AbortSignal`: `readWorkProviders` closes its socket on abort and skips the cookie
+  fallback, and nothing pairs after `stop()` (main-work's pairing hook also checks the coordinator
+  still owns that Work incarnation). A genuine `ServerProviderUpdateError` is never retried.
+- `electron/work/surface/provider-config.ts` — `readWorkProviders(…, signal?)`; the socket-ticket
+  request registers the caller's signal through `withLoopbackTimeout`, so a post-pairing retry gets
+  a fresh 8 s timeout but still stops on the caller's abort (also benefits `local-plans.ts`).
 - `electron/matrix/main-work.ts` — coordinator bound to one Work incarnation of the signed-in account;
   reconciled on every publication beat (Work ready, the 60 s timer, wake, network back); stopped on
   quit, `retire` (sign-out / account switch), Work off and incarnation exit. `main.ts` passes
@@ -71,11 +82,20 @@ in `electron/work/provider-updates/coordinator.ts`; T3 has no "update when idle"
 - There is a small window between the idleness read and T3 starting the update in which a new turn
   could start. T3 has no "update only if idle" flag; adding one to `server.updateProvider` would close
   it. The window is seconds; the check is repeated before every update.
-- Whether the desktop bootstrap bearer carries `providers:manage` depends on the Work build; the
-  wire falls back to the paired owner cookie when it does not (which may pair the owner view once,
-  as the Connect MCP refresh already does).
+- Background updates may pair the owner view once on a cold headless start (as the Connect MCP
+  refresh already does), because the idle check and the update need the owner session.
+- **Work-side companion (Sol R1 P1 #2):** an installation-gate turn lock in `atum-work` so T3 itself
+  refuses to start an update while a turn runs on an instance sharing the installation. Lands in
+  `atum-work` after Work 0.1.38.
 - The rail pill only renders where Atum's own updater is present (`status.desktopUpdate`); dev builds
   without it show plan states in Settings only.
+
+## Review log
+
+- Sol R1 (`f007eaed`): HOLD. Desktop P1 #1 (cold headless owner session before `subscribeShell`) and
+  P2s (online re-check before the installer, abort through `check()`, `unchanged` ≠ Updated) fixed
+  in the follow-up commit with regression tests (`wire.test.ts`, `coordinator.test.ts`). P1 #2 is the
+  Work-side companion above.
 
 ## Verification
 

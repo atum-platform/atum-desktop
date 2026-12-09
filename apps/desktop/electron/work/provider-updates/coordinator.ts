@@ -359,6 +359,15 @@ export class ProviderUpdateCoordinator {
         continue
       }
 
+      // The network can drop while the checks run: never start an installer offline.
+      if (!this.options.online()) {
+        this.offline = true
+        record.state = 'available'
+        this.emit()
+
+        return
+      }
+
       record.state = 'updating'
       this.emit()
 
@@ -374,7 +383,11 @@ export class ProviderUpdateCoordinator {
         this.native = new Map([...this.native, ...projectNativePlans(result.providers)])
       }
 
-      if (result.ok && status !== 'failed' && (status === 'succeeded' || status === 'unchanged' || after?.behind === false)) {
+      // Only a verified update counts. T3 answers `unchanged` when it could not verify the installed version or still
+      // sees it behind: that stays retryable, with backoff, never "Updated".
+      const verified = status === 'succeeded' || (status === undefined && after?.behind === false)
+
+      if (result.ok && verified) {
         record.state = 'updated'
         record.failures = 0
         record.retryAt = 0
@@ -400,7 +413,7 @@ export class ProviderUpdateCoordinator {
 
   private nextDelay(): number {
     const now = this.now()
-    let delay = this.options.checkIntervalMs
+    let delay = this.offline ? this.options.idleRetryMs : this.options.checkIntervalMs
 
     for (const record of this.records.values()) {
       // Waiting for a turn, or an update T3 started elsewhere (Work's own Settings): look again soon.

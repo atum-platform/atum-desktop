@@ -1125,15 +1125,17 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
       if (!providerUpdatesEligible(running) || running !== providerUpdatesFor) {return undefined}
       const ownerPartition = deps.sessionFromPartition(partitionFor(running.accountKey))
       const partitionFetch: typeof fetch = typeof ownerPartition?.fetch === 'function' ? ownerPartition.fetch.bind(ownerPartition) : fetch
-      // Mutations need the paired owner cookie when the bootstrap socket is refused; pair once on a loopback 401,
-      // exactly as the Connect MCP refresh does.
-      const writeFetch = createWorkLoopbackFetch(running.origin, partitionFetch, undefined, undefined, async () => {
-        if (host.current() === running && nativeOwner !== running && !deps.closing() && !workStopping) {
+      // `orchestration.subscribeShell` and `server.updateProvider` need the owner session (the bootstrap token is
+      // refused for both). Cold headless startup has no owner cookie yet: pair once on the loopback 401, exactly as the
+      // Connect MCP refresh does, and never after this coordinator let go of this incarnation.
+      const ownerSessionFetch = createWorkLoopbackFetch(running.origin, partitionFetch, undefined, undefined, async () => {
+        if (providerUpdatesFor === running && host.current() === running && nativeOwner !== running &&
+            !deps.closing() && !workStopping) {
           await surface.open({ retryUnavailable: true })
         }
       })
 
-      return createProviderUpdateWire(running.origin, ownerFetchFor(running.accountKey, running), { fetch: writeFetch })
+      return createProviderUpdateWire(running.origin, ownerFetchFor(running.accountKey, running), { fetch: ownerSessionFetch })
     },
     online: () => deps.online?.() ?? true,
     publish: snapshot => deps.publish(MATRIX_WORK_IPC.providerUpdatesChanged, snapshot),

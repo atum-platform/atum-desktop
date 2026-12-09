@@ -59,9 +59,11 @@ export function workBootstrapSocketTarget(origin: string, token: string | undefi
 export async function workOwnerSocketUrl(origin: string, owner: OwnerFetch, signal?: AbortSignal): Promise<URL | undefined> {
   if (!isLoopbackWorkOrigin(origin)) {return undefined}
 
+  // `withLoopbackTimeout` remembers the caller's signal: a retry after owner pairing gets a fresh
+  // timeout but still honours the caller's abort (teardown never pairs or retries).
   const ticket = await owner.fetch(`${origin}/api/auth/websocket-ticket/rpc`, {
     method: 'POST', credentials: 'include', redirect: 'error',
-    signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(8_000)]) : AbortSignal.timeout(8_000)
+    signal: signal ? withLoopbackTimeout(signal, 8_000) : AbortSignal.timeout(8_000)
   })
 
   const body = ticket.ok ? await ticket.json() as { ticket?: unknown } : undefined
@@ -375,8 +377,11 @@ export async function readCurrentWorkProviders(
   return current() === running ? providers : undefined
 }
 
-function readProvidersOverSocket(target: WorkSocketTarget, refresh: boolean): Promise<{ ok: boolean; providers?: unknown }> {
+function readProvidersOverSocket(
+  target: WorkSocketTarget, refresh: boolean, signal?: AbortSignal
+): Promise<{ ok: boolean; providers?: unknown }> {
   return new Promise(resolve => {
+    if (signal?.aborted) {return resolve({ ok: false })}
     const socket = openWorkWebSocket(target)
     let settled = false
 
@@ -384,11 +389,15 @@ function readProvidersOverSocket(target: WorkSocketTarget, refresh: boolean): Pr
       if (settled) {return}
       settled = true
       clearTimeout(timer)
+      signal?.removeEventListener('abort', abort)
       resolve({ ok, providers })
       socket.close()
     }
+    const abort = () => finish(false)
 
     const timer = setTimeout(() => finish(false), refresh ? WORK_PROVIDER_REFRESH.timeoutMs : 5_000)
+
+    signal?.addEventListener('abort', abort, { once: true })
 
     socket.addEventListener('open', () => {
       const { tag, payload } = refresh ? WORK_PROVIDER_REFRESH : { tag: 'server.getConfig', payload: {} }
@@ -412,25 +421,29 @@ function readProvidersOverSocket(target: WorkSocketTarget, refresh: boolean): Pr
   })
 }
 
-/** Read-only Work owner RPC. Prefers direct loopback bootstrap auth (Work 0.1.31+) with cookie fallback (Work 0.1.30). */
-export async function readWorkProviders(origin: string, owner: OwnerFetch, refresh = false): Promise<unknown> {
+/**
+ * Read-only Work owner RPC. Prefers direct loopback bootstrap auth (Work 0.1.31+) with cookie fallback (Work 0.1.30).
+ * An aborted `signal` closes the socket at once and skips the cookie fallback.
+ */
+export async function readWorkProviders(origin: string, owner: OwnerFetch, refresh = false, signal?: AbortSignal): Promise<unknown> {
   try {
-    const primary = await workOwnerSocketTarget(origin, owner, undefined, true)
+    if (signal?.aborted) {return undefined}
+    const primary = await workOwnerSocketTarget(origin, owner, signal, true)
 
-    if (!primary) {return undefined}
+    if (!primary || signal?.aborted) {return undefined}
 
-    const first = await readProvidersOverSocket(primary, refresh)
+    const first = await readProvidersOverSocket(primary, refresh, signal)
 
-    if (first.ok || primary.authMode !== 'bootstrap') {
+    if (first.ok || primary.authMode !== 'bootstrap' || signal?.aborted) {
       return first.providers
     }
 
     // Older Work 0.1.30 rejects loopback bearer WS upgrade: fall back cleanly to cookie ticket auth.
-    const fallback = await workOwnerSocketTarget(origin, owner, undefined, false)
+    const fallback = await workOwnerSocketTarget(origin, owner, signal, false)
 
-    if (!fallback) {return undefined}
+    if (!fallback || signal?.aborted) {return undefined}
 
-    return (await readProvidersOverSocket(fallback, refresh)).providers
+    return (await readProvidersOverSocket(fallback, refresh, signal)).providers
   } catch {
     return undefined
   }
