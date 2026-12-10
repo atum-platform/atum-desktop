@@ -89,3 +89,66 @@ app bot's 30 s typing, and does not send a stop for it either: the bot's typing 
 from the platform's bot host. The person's own typing is separate: `MatrixTypingSignal` in
 `app.tsx` sends `typing: true` (renewed every 20 s) and an explicit `typing: false` when the box
 empties, after a 6 s pause, or on leaving the chat (`sendMatrixTyping`, `message-commands.ts`).
+
+## 3. App bot row opens its existing chat directly (`REQ-APP-BOT-ROW-DIRECT-OPEN-01`)
+
+**Before.** Every click on an app bot's roster row went `onOpenApp` -> `useOpenApp` ->
+`openAppBotChat` -> main `appChat` -> `startAppChat` -> SDK `openAppBotDm`, with the row showing
+"Opening chat…" for the round trip, even when the DM was already in the snapshot.
+
+**Now.** `roster-conversations.tsx` `appBotDirectRoom` decides, from the snapshot alone, whether
+the row's room is exactly the one the bot's open would reuse (`chooseAppBotDm`'s `reused` answer in
+`app-bot-dm.ts`). If so, the row calls the same `selectRoom` every chat row uses (Matrix `select`):
+no pending state, no main round trip. Conditions, all required:
+
+- the app is openable (`!appDisabled`: catalog ready, app available, bot `active` with a device);
+- the bot's consent is `accepted`;
+- the row's room is the account pointer's room (`appBot.current`) for this app and bot, not
+  deleted (`hidden`), joined, plain (`encrypted === false`, encryption not pending);
+- its members (join or invite) are the person and the bot only, with the bot present
+  (`appBotDmUsable`, read from the snapshot's `participants`);
+- no other plain joined or invited room with this bot exists (otherwise which room is the chat is
+  the open's decision).
+
+Anything else keeps `openAppBotChat`: no room yet (first open), deleted chat, encrypted legacy
+chat, unknown encryption, consent required, bot left, extra members, an invitation, or a rival
+chat. While the bot cannot be opened, the existing read-only select of its chat is unchanged.
+
+**What `openAppBotChat` does, and the direct path.**
+
+| Side effect of the open | Needed for an existing reused room? |
+| --- | --- |
+| Main readiness gate and one open per app (`openingAppChats`) | No: the select is the ordinary chat-row command, gated by the SDK's own `select` checks. |
+| Bot open refusal (paused, starting, no device) | Kept: the direct path requires `!appDisabled`, which checks the same state. |
+| Platform `bot/start` (legacy transport) naming the canonical room | Not called. The account pointer (`io.atum.app_bot.dm.*`, synced account data) already names the room. Risk below. |
+| `chooseAppBotDm` choosing the room | Mirrored by the conditions above for the `reused` case. |
+| Join an invitation from the bot | Not applicable: invitations go through the open. |
+| Create a room, move out of an encrypted one, leave a raced empty room | Not applicable: only when no usable plain room exists. |
+| Pointer repair and `m.direct` (`rememberDirect`) | Not needed: only written when the pointer does not already name the room, and the direct path requires that it does. |
+| Unhide a deleted chat (`showAppBotDm`) | Not applicable: deleted chats go through the open. |
+| Wait for the room to sync, then select it and write the selection | The room is already in the snapshot; `select` sets the same selection and clears the destination. |
+| `main.log` `app bot open … outcome=reused` line | Replaced by main's existing `app bot chat selected` line for a bot room select. |
+| Renderer "Opening chat…" and the failure band with Retry | Dropped: the point of the change. A failed select reports through the roster's ordinary `fail`. |
+
+Per-screen selection (PR #330, `screen-selection.ts`) reads the selected room from snapshots, so a
+`select` from the bot row is remembered the same way as from any chat row. Deep links, the start
+menu, Discover, notices and `use-open-app.ts` are unchanged and still open through main.
+
+**Verified.** `src/matrix/roster-conversations.test.tsx`: an existing plain chat is selected with
+no `onOpenApp` call and no busy or "Opening chat…" state; no room still calls `onOpenApp`; deleted,
+encrypted, encryption pending, consent required, bot left, an extra member, an invitation and a
+rival chat all still call `onOpenApp`; plus unit cases for `appBotDirectRoom`. The direct-select
+tests fail against the previous row code.
+
+## Known gaps and risks
+
+- Chips: the look mapping applies only while a ground is drawn. A person who set their background
+  to none keeps the Kit chips even when the app declares chat tokens.
+- Chips: the radius applies to every tone only when `chat.tokens.composer` is present; with null
+  composer tokens the Kit pill stays, as the agreed mapping lists no radius for that row.
+- Typing: the 0.6 dot floor guarantees 3:1 only for an ink/bubble pair that is itself text-grade
+  (about 4.5:1); a pack with a weaker declared pair would be dimmer.
+- Direct open, legacy transport: skipping `bot/start` means a platform-canonical room that differs
+  from the synced pointer is not reconciled on a row click; the next open through main (any other
+  entry point, or recovery) still reconciles it. Signed `bot_api` apps never used `bot/start`.
+- Not verified in the running app on this machine; the checks are unit and component tests.

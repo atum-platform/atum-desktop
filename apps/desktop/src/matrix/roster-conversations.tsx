@@ -646,6 +646,61 @@ function appBotReadableRoom(room: MatrixRoom | undefined): MatrixRoom | undefine
   return room && room.membership === 'join' && !room.appBot?.hidden ? room : undefined
 }
 
+/**
+ * The bot chat its row opens directly, like any chat row: a select, no "Opening chat…" and no
+ * round trip through main (`openAppBotChat`). It is just the person's Matrix DM with the bot, so
+ * when that room is already the one the bot's open would reuse (`chooseAppBotDm`'s `reused`
+ * answer: the account's pointer names it, it is joined, plain and in sight, the bot is still in it
+ * and nobody else is, and no other chat with the bot could be preferred), opening it needs nothing
+ * main's open would do. Anything else (no room yet, a deleted or encrypted one, another chat with
+ * the bot, consent not given) goes through the bot's open, which finds, repairs or makes the room.
+ * Display hints only: main still checks the bot before every send.
+ */
+export function appBotDirectRoom(
+  app: AppDescriptor,
+  room: MatrixRoom | undefined,
+  rooms: readonly MatrixRoom[],
+  ownerId: string | undefined
+): MatrixRoom | undefined {
+  const bot = app.bot
+
+  if (
+    !bot ||
+    !ownerId ||
+    bot.consent !== 'accepted' ||
+    !room ||
+    !room.appBot?.current ||
+    !isAppBotRoom(room, app) ||
+    room.appBot.hidden ||
+    room.membership !== 'join' ||
+    // Fail closed: `encrypted` stays true until the crypto store answers; an encrypted chat is moved out of.
+    room.encrypted !== false ||
+    room.encryptionPending
+  ) {
+    return undefined
+  }
+
+  const present = room.participants?.filter(member => member.membership === 'join' || member.membership === 'invite')
+
+  if (
+    !present?.some(member => member.userId === bot.user_id) ||
+    !present.every(member => member.userId === ownerId || member.userId === bot.user_id)
+  ) {
+    return undefined
+  }
+
+  // Another plain chat or invitation with this bot: which one is its chat is the open's call.
+  const rival = rooms.some(
+    other =>
+      other.id !== room.id &&
+      other.appBot?.botUserId === bot.user_id &&
+      (other.membership === 'join' || other.membership === 'invite') &&
+      other.encrypted === false
+  )
+
+  return rival ? undefined : room
+}
+
 /** What an assistant's avatar dot says. Every assistant row carries one: `live` while it can
  * answer (here, or on another of your Macs), `needs_you` when something the person can do
  * would bring it back, and `off` (a hollow ring) while it is not running anywhere yet. People
@@ -1806,6 +1861,12 @@ export function MatrixRosterConversations({
           // chat is still the person's to read: the row selects that room as any chat row does.
           // Sending there stays main's call (it re-checks the bot before a send).
           const readable = appDisabled(app) ? appBotReadableRoom(room) : undefined
+
+          // Its chat is already there and the bot can be opened: select it like any chat row.
+          const direct = appDisabled(app)
+            ? undefined
+            : appBotDirectRoom(app, room, snapshot.rooms, snapshot.identity?.userId)
+
           const blocked = !ready || Boolean(openingApp)
           const visibleBotRoom = room && !room.appBot?.hidden ? room : undefined
 
@@ -1817,7 +1878,15 @@ export function MatrixRosterConversations({
               locale={locale}
               now={now}
               onInfo={onAppInfo ? () => onAppInfo(app) : undefined}
-              onOpen={() => (readable ? selectRoom(readable.id) : onOpenApp?.(app))}
+              onOpen={() => {
+                const chat = readable ?? direct
+
+                if (chat) {
+                  selectRoom(chat.id)
+                } else {
+                  onOpenApp?.(app)
+                }
+              }}
               pending={openingApp === app.app_id ? appWords.openingChat : undefined}
               room={room}
               searchHandle={searching ? handles[app.bot.user_id] ?? app.bot.handle : undefined}
