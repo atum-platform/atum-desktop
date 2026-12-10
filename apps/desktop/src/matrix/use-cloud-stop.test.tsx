@@ -35,7 +35,7 @@ vi.mock('./cloud-stop', async importOriginal => {
   }
 })
 
-import { MATRIX_STOP_SETTLE_MS, useMatrixCloudStop } from './use-cloud-stop'
+import { useMatrixCloudStop } from './use-cloud-stop'
 
 function deferred() {
   let settle!: (result: MatrixStopResult) => void
@@ -124,20 +124,9 @@ describe('what the Stop control says after an owner Stop', () => {
     expect(view.result.current.refused).toBe(false)
   })
 
-  it('settles quietly when no final arrives in a short while and the agent is no longer working', async () => {
-    vi.useFakeTimers()
-    const view = mount()
-    const request = deferred()
-    press(view, request)
-    await act(async () => request.settle('stopping'))
-    view.rerender({ messages: [], room, snapshot, working: false })
-    act(() => vi.advanceTimersByTime(MATRIX_STOP_SETTLE_MS - 1))
-    expect(view.result.current.stopping).toBe(true)
-    act(() => vi.advanceTimersByTime(1))
-    expect(view.result.current).toMatchObject({ stopping: false, refused: false, requested: true, ready: false })
-  })
-
-  it('re-arms Stop when the turn is still working after the wait, and a second press asks again', async () => {
+  // M-G3: S2's immediate `m.typing: false` ends the turn's working state; no client timer waits.
+  // A legacy typing signal lapses (~30 s) while the turn still runs: that is not the turn's end.
+  it('drops Stopping on a lapsed typing signal but keeps Stop retryable on the same unanswered turn', async () => {
     vi.useFakeTimers()
     const view = mount()
     const first = deferred()
@@ -145,10 +134,16 @@ describe('what the Stop control says after an owner Stop', () => {
     state.run = run
     act(() => view.result.current.stop())
     await act(async () => first.settle('stopping'))
-    act(() => vi.advanceTimersByTime(MATRIX_STOP_SETTLE_MS - 1))
-    expect(view.result.current).toMatchObject({ stopping: true, requested: true, ready: false })
-    act(() => vi.advanceTimersByTime(1))
-    expect(view.result.current).toMatchObject({ stopping: false, refused: false, requested: false, ready: true })
+    expect(view.result.current.stopping).toBe(true)
+
+    view.rerender({ messages: [], room, snapshot, working: false })
+    expect(view.result.current).toMatchObject({
+      shown: true, stopping: false, refused: false, requested: false, ready: true, target: '$owner', dismissedEvents: []
+    })
+    expect(vi.getTimerCount()).toBe(0)
+
+    view.rerender({ messages: [], room, snapshot, working: true })
+    expect(view.result.current).toMatchObject({ shown: true, stopping: false, ready: true, target: '$owner' })
 
     const second = deferred()
     run.mockImplementation(() => second.promise)
@@ -157,32 +152,90 @@ describe('what the Stop control says after an owner Stop', () => {
     expect(view.result.current).toMatchObject({ stopping: true, requested: true, ready: false })
   })
 
-  it('reads working when the wait ends, not when Stop was pressed', async () => {
-    vi.useFakeTimers()
+  // S2 replies directly with the settled notice when there was no progress line to edit, and
+  // `m.typing: false` can land on the update before it.
+  it('settles the same turn when S2\'s settled reply lands after typing already dropped', async () => {
+    state.useRealTargeting = true
+
+    const question: MatrixMessage = {
+      id: '$active', sender: '@owner:test', body: 'Keep working', timestamp: 1, own: true,
+      encrypted: true, decryptionFailed: false, pending: false, failed: false, attachment: false
+    }
+
+    const view = renderHook(props => useMatrixCloudStop(props), {
+      initialProps: { messages: [question], room, snapshot: { ...snapshot, messages: [question] }, working: true } as Parameters<typeof useMatrixCloudStop>[0]
+    })
+
+    expect(view.result.current).toMatchObject({ shown: true, ready: true, target: '$active' })
+
+    const request = deferred()
+    press(view, request)
+    await act(async () => request.settle('stopping'))
+    view.rerender({ messages: [question], room, snapshot: { ...snapshot, messages: [question] }, working: false })
+    expect(view.result.current).toMatchObject({
+      shown: true, stopping: false, requested: false, ready: true, target: '$active', dismissedEvents: []
+    })
+
+    const settled: MatrixMessage = {
+      ...question, id: '$settled', sender: '@agent:test', own: false, notice: true, body: ' ', timestamp: 2, replyTo: '$active',
+      progress: { profile: 'atum.agent-turns/1.3', scope: 'owner_private', phase: 'settled', kind: 'settled', revision: 1 }
+    }
+
+    view.rerender({ messages: [question, settled], room, snapshot: { ...snapshot, messages: [question, settled] }, working: false })
+    expect(view.result.current).toMatchObject({ shown: false, stopping: false, refused: false, dismissedEvents: ['$active'] })
+  })
+
+  it('settles at once when the host answers nothing_running, without a banner', async () => {
+    const view = mount()
+    const request = deferred()
+    press(view, request)
+    await act(async () => request.settle('settled'))
+    expect(view.result.current).toMatchObject({
+      shown: false, stopping: false, refused: false, stopped: false, ready: false, dismissedEvents: ['$owner']
+    })
+  })
+
+  // `stop_requested` is retryable at the host: a second press sends a fresh request.
+  it('keeps an unconfirmed Stop pressable while the turn works, and a second press asks again', async () => {
+    const view = mount()
+    const first = deferred()
+    const run = vi.fn(() => first.promise)
+    state.run = run
+    act(() => view.result.current.stop())
+    expect(view.result.current).toMatchObject({ stopping: true, requested: true, ready: false })
+    await act(async () => first.settle('stopping'))
+    expect(view.result.current).toMatchObject({ stopping: true, refused: false, requested: false, ready: true })
+
+    const second = deferred()
+    run.mockImplementation(() => second.promise)
+    act(() => view.result.current.stop())
+    expect(run).toHaveBeenCalledTimes(2)
+    expect(view.result.current).toMatchObject({ stopping: true, requested: true, ready: false })
+    await act(async () => second.settle('stopped'))
+    expect(view.result.current).toMatchObject({ stopping: false, refused: false, requested: true, ready: false })
+  })
+
+  it('reads working when the answer arrives, not when Stop was pressed', async () => {
     const view = mount()
     view.rerender({ messages: [], room, snapshot, working: false })
     const request = deferred()
     press(view, request)
-    await act(async () => request.settle('stopping'))
-    // The typing signal comes back: the turn is still running.
+    // The typing signal comes back before the answer: the turn is still running.
     view.rerender({ messages: [], room, snapshot, working: true })
-    act(() => vi.advanceTimersByTime(MATRIX_STOP_SETTLE_MS))
-    expect(view.result.current).toMatchObject({ stopping: false, requested: false, ready: true })
+    await act(async () => request.settle('stopping'))
+    expect(view.result.current).toMatchObject({ shown: true, stopping: true, requested: false, ready: true })
   })
 
-  it('never lets an old wait clobber a newer Stop on another turn', async () => {
-    vi.useFakeTimers()
+  it('never lets an older press clobber a newer Stop on another turn', async () => {
     const view = mount('$first')
     const first = deferred()
     press(view, first)
-    await act(async () => first.settle('stopping'))
-    act(() => vi.advanceTimersByTime(MATRIX_STOP_SETTLE_MS - 1))
 
     state.target = '$second'
     view.rerender({ messages: [], room, snapshot, working: true })
     const second = deferred()
     press(view, second)
-    act(() => vi.advanceTimersByTime(1))
+    await act(async () => first.settle('stopped'))
     expect(view.result.current).toMatchObject({ target: '$second', stopping: true, requested: true, ready: false })
   })
 
@@ -203,16 +256,13 @@ describe('what the Stop control says after an owner Stop', () => {
     expect(run).toHaveBeenCalledTimes(1)
   })
 
-  it('allows another attempt when the schedule interruption remains unconfirmed', async () => {
-    vi.useFakeTimers()
+  it('allows another attempt at once when the schedule interruption remains unconfirmed', async () => {
     state.scheduled = { schedule: { job: 'routine', execution: 'fire-a' } }
     const view = mount(undefined)
     const request = deferred()
     press(view, request)
     await act(async () => request.settle('stopping'))
-    expect(view.result.current).toMatchObject({ stopping: true, stopped: false, ready: false })
-    act(() => vi.advanceTimersByTime(MATRIX_STOP_SETTLE_MS))
-    expect(view.result.current).toMatchObject({ stopping: false, stopped: false, ready: true })
+    expect(view.result.current).toMatchObject({ stopping: true, stopped: false, ready: true })
     const retry = deferred()
     press(view, retry)
     await act(async () => retry.settle('stopped'))
@@ -341,14 +391,18 @@ describe('what the Stop control says after an owner Stop', () => {
     })
   })
 
-  it('unblocks the composer when an unconfirmed Stop settles quietly after the wait', async () => {
-    vi.useFakeTimers()
+  it('keeps an unconfirmed Stop on a quiet unanswered turn until a retry settles it', async () => {
     const view = mount('$dead')
     const request = deferred()
     press(view, request)
     await act(async () => request.settle('stopping'))
     view.rerender({ messages: [], room, snapshot, working: false })
-    act(() => vi.advanceTimersByTime(MATRIX_STOP_SETTLE_MS))
+    expect(view.result.current).toMatchObject({ shown: true, stopping: false, ready: true, dismissedEvents: [] })
+
+    // The retry finds nothing running (`nothing_running`): the composer is free again.
+    const retry = deferred()
+    press(view, retry)
+    await act(async () => retry.settle('settled'))
     expect(view.result.current).toMatchObject({
       shown: false,
       stopping: false,
@@ -421,8 +475,7 @@ describe('what the Stop control says after an owner Stop', () => {
     })
   })
 
-  it('re-arms Stop after MATRIX_STOP_SETTLE_MS when a confirmed owner-private progress line is live after typing expires', async () => {
-    vi.useFakeTimers()
+  it('keeps Stop pressable while a confirmed progress line is live, then settles on the settled marker', async () => {
     state.useRealTargeting = true
     const messages: MatrixMessage[] = [
       {
@@ -471,17 +524,19 @@ describe('what the Stop control says after an owner Stop', () => {
     const request = deferred()
     press(view, request)
     await act(async () => request.settle('stopping'))
-    expect(view.result.current).toMatchObject({ shown: true, stopping: true, ready: false, target: '$active' })
-
-    act(() => vi.advanceTimersByTime(MATRIX_STOP_SETTLE_MS))
     expect(view.result.current).toMatchObject({
-      shown: true,
-      ready: true,
-      stopping: false,
-      requested: false,
-      refused: false,
-      target: '$active',
-      dismissedEvents: []
+      shown: true, stopping: true, requested: false, refused: false, ready: true, target: '$active', dismissedEvents: []
+    })
+
+    // S2's immediate terminal edit: `io.atum.progress` settled (agent-turns/1.3, owner_private).
+    const settled: MatrixMessage[] = [
+      messages[0]!,
+      { ...messages[1]!, body: ' ', progress: { ...messages[1]!.progress!, phase: 'settled', kind: 'settled', revision: 2 } }
+    ]
+
+    view.rerender({ messages: settled, room, snapshot: { ...snapshot, typing: [], messages: settled }, working: false })
+    expect(view.result.current).toMatchObject({
+      shown: false, stopping: false, refused: false, dismissedEvents: ['$active']
     })
   })
 

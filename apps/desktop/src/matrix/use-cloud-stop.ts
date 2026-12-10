@@ -7,6 +7,7 @@ import {
   executeMatrixStop,
   matrixCloudStopProgressLine,
   matrixCloudStopScheduled,
+  matrixCloudStopSettled,
   matrixCloudStopTarget,
   matrixShowCloudStop,
   type MatrixStopResult,
@@ -15,16 +16,14 @@ import {
 } from './cloud-stop'
 import { matrixUnansweredOwnerMessage } from './no-reply-banner'
 
-/** How long an unconfirmed Stop keeps saying "Stopping…" before it settles without a word. */
-export const MATRIX_STOP_SETTLE_MS = 15_000
-
 export interface MatrixCloudStop {
   /** The question the running cloud turn answers: Stop names it. Absent while nothing runs. */
   target?: string
   /** Stop is offered: a named turn, or a Hermes agent still working. */
   shown: boolean
   route: MatrixStopRoute
-  /** Stop can be pressed now (a path exists and this press was not already sent). */
+  /** Stop can be pressed now: a path exists and no press is in flight or settled. An unconfirmed
+   * ("Stopping…") press can be sent again: the host's `stop_requested` is retryable (M-G3). */
   ready: boolean
   /** This target already has a Stop in flight or settled. */
   requested: boolean
@@ -47,9 +46,13 @@ interface StopAttempt {
 }
 
 interface StopStatus extends StopAttempt {
-  result: MatrixStopResult | 'sending' | 'refused'
+  /** `unconfirmed`: a `stopping` press whose typing lapsed. Retryable and quiet, still awaiting S2's settled line. */
+  result: MatrixStopResult | 'sending' | 'refused' | 'unconfirmed'
   released?: boolean
 }
+
+/** A press whose turn ended while still unconfirmed has settled; it no longer says "Stopping…". */
+const settle = (result: StopStatus['result']) => (result === 'stopping' || result === 'unconfirmed' ? 'settled' : result)
 
 /** The composer and agent desk share the exact-source cloud Stop path. */
 export function useMatrixCloudStop({
@@ -121,52 +124,43 @@ export function useMatrixCloudStop({
     [baseLiveWorking, progressLine, progressTarget]
   )
 
-  // The settle timer and async Stop handlers read whether the addressed turn is still working
-  // when they complete, not when Stop was pressed.
+  // Async Stop handlers read whether the addressed turn is still working when they complete,
+  // not when Stop was pressed.
   const isTurnLiveRef = useRef(isTurnLive)
 
   useEffect(() => {
     isTurnLiveRef.current = isTurnLive
   }, [isTurnLive])
 
-  useEffect(() => {
-    if (status?.result !== 'stopping') {
-      return
-    }
-
-    const settle = window.setTimeout(() => {
-      // A turn still working after the wait did not stop: Stop re-arms so it can be pressed again.
-      // A scheduled run re-arms likewise; otherwise the Stop settles quietly and releases the turn.
-      const live = status.scheduled || isTurnLiveRef.current(status.eventId)
-
-      if (live) {
-        setStatus(current => (current === status ? null : current))
-        return
-      }
-
-      if (!status.scheduled && status.eventId) {
-        dismissEvent(status.eventId)
-      }
-
-      setStatus(current => (current === status ? { ...status, result: 'settled', released: true } : current))
-    }, MATRIX_STOP_SETTLE_MS)
-
-    return () => window.clearTimeout(settle)
-  }, [dismissEvent, status])
-
+  // A stopped or refused press is released once its turn stops working. An unconfirmed one needs the
+  // turn's own end, S2's settled `io.atum.progress`: a lapsed typing signal only drops "Stopping…" and
+  // keeps Stop retryable on the same turn, and the press still settles if that line lands on a later
+  // update (typing can drop before S2's settled reply). No client timer guesses at either.
   useEffect(() => {
     if (!status || status.roomId !== room?.id || status.scheduled || status.released) {
       return
     }
 
-    if ((status.result === 'stopped' || status.result === 'refused') && !isTurnLive(status.eventId)) {
-      if (status.eventId) {
-        dismissEvent(status.eventId)
+    if (status.result === 'sending' || isTurnLive(status.eventId)) {
+      return
+    }
+
+    const unconfirmed = status.result === 'stopping' || status.result === 'unconfirmed'
+
+    if (unconfirmed && !matrixCloudStopSettled(messages, progressAgentId, status.eventId)) {
+      if (status.result === 'stopping') {
+        setStatus(current => (current === status ? { ...current, result: 'unconfirmed' } : current))
       }
 
-      setStatus(current => (current === status ? { ...current, released: true } : current))
+      return
     }
-  }, [dismissEvent, isTurnLive, room?.id, status])
+
+    if (status.eventId) {
+      dismissEvent(status.eventId)
+    }
+
+    setStatus(current => (current === status ? { ...current, result: settle(current.result), released: true } : current))
+  }, [dismissEvent, isTurnLive, messages, progressAgentId, room?.id, status])
 
   const hasNewerOwnMessage = Boolean(
     status &&
@@ -287,7 +281,7 @@ export function useMatrixCloudStop({
       working: showWorking
     })
 
-  const requested = Boolean(current && current.result !== 'refused')
+  const requested = Boolean(current && !['refused', 'stopping', 'unconfirmed'].includes(current.result))
   const stopping = current?.result === 'sending' || current?.result === 'stopping'
   const stopped = Boolean(
     activeStatus?.scheduled === true &&
@@ -333,31 +327,25 @@ export function useMatrixCloudStop({
     inFlight.current = attempt
     setStatus({ ...attempt, result: 'sending' })
 
+    // One answer, success or failure: release at once when nothing was running, or when a confirmed
+    // or refused press finds its turn no longer working (an unconfirmed one waits for the effect above).
+    const finish = (result: StopStatus['result']) => {
+      if (inFlight.current !== attempt) {
+        return
+      }
+
+      const didRelease = result === 'settled' ||
+        (result !== 'stopping' && !(attempt.scheduled || isTurnLiveRef.current(attempt.eventId)))
+
+      if (didRelease && !attempt.scheduled && attempt.eventId) {
+        dismissEvent(attempt.eventId)
+      }
+
+      setStatus({ ...attempt, result, ...(didRelease ? { released: true } : {}) })
+    }
+
     void executeMatrixStop(route, room.id, stopTurn)
-      .then(result => {
-        if (inFlight.current === attempt) {
-          const liveNow = attempt.scheduled || isTurnLiveRef.current(attempt.eventId)
-          const didRelease = result === 'settled' || (result === 'stopped' && !liveNow)
-
-          if (didRelease && !attempt.scheduled && attempt.eventId) {
-            dismissEvent(attempt.eventId)
-          }
-
-          setStatus({ ...attempt, result, ...(didRelease ? { released: true } : {}) })
-        }
-      })
-      .catch(() => {
-        if (inFlight.current === attempt) {
-          const liveNow = attempt.scheduled || isTurnLiveRef.current(attempt.eventId)
-          const didRelease = !liveNow
-
-          if (didRelease && !attempt.scheduled && attempt.eventId) {
-            dismissEvent(attempt.eventId)
-          }
-
-          setStatus({ ...attempt, result: 'refused', ...(didRelease ? { released: true } : {}) })
-        }
-      })
+      .then(finish, () => finish('refused'))
       .finally(() => {
         if (inFlight.current === attempt) {
           inFlight.current = null

@@ -2,7 +2,14 @@ import { describe, expect, it, vi } from 'vitest'
 
 import type { MatrixLocalTurnView, MatrixMessage } from '../../shared/matrix'
 
-import { executeMatrixStop, matrixCloudStopScheduled, matrixCloudStopTarget, matrixShowCloudStop, matrixStopRoute } from './cloud-stop'
+import {
+  executeMatrixStop,
+  matrixCloudStopScheduled,
+  matrixCloudStopSettled,
+  matrixCloudStopTarget,
+  matrixShowCloudStop,
+  matrixStopRoute
+} from './cloud-stop'
 
 const ROOM = '!assistant:test'
 const TURN = '00000000-0000-4000-8000-31f949766961'
@@ -254,8 +261,25 @@ describe('Stop routing', () => {
     const hostRoute = matrixStopRoute({ runtime: 'hermes', eventId: '$owner', working: true })
     const legacyRoute = matrixStopRoute({ eventId: '$owner', working: true })
     await expect(executeMatrixStop(hostRoute, '!room:test', async () => ({ state: 'stopped' }))).resolves.toBe('stopped')
-    await expect(executeMatrixStop(legacyRoute, '!room:test', async () => ({ state: 'completed' }))).resolves.toBe('stopped')
     await expect(executeMatrixStop(hostRoute, '!room:test', async () => ({ state: 'stop_requested' }))).resolves.toBe('stopping')
+    await expect(executeMatrixStop(legacyRoute, '!room:test', async () => ({ state: 'stop_requested' }))).resolves.toBe('stopping')
+  })
+  // M-G3: host `nothing_running`, legacy S1 `completed` and schedule `finished` all arrive as `completed`.
+  it('settles cleanly when nothing was running, on every route', async () => {
+    const schedule = { job: 'job', execution: 'fire' }
+
+    for (const route of [
+      matrixStopRoute({ runtime: 'hermes', eventId: '$owner', working: true }),
+      matrixStopRoute({ eventId: '$owner', working: true }),
+      matrixStopRoute({ runtime: 'hermes', working: true, scheduled: { schedule } })
+    ]) {
+      await expect(executeMatrixStop(route, '!room:test', async () => ({ state: 'completed' }))).resolves.toBe('settled')
+    }
+  })
+  it('refuses an outcome outside the contract', async () => {
+    const route = matrixStopRoute({ runtime: 'hermes', eventId: '$owner', working: true })
+    await expect(executeMatrixStop(route, '!room:test', async () => ({ state: 'finished' } as never)))
+      .rejects.toThrow('matrix_host_stop_unconfirmed')
   })
   it('passes a failed Stop through as a failure', async () => {
     const route = matrixStopRoute({ runtime: 'hermes', eventId: '$owner', working: true })
@@ -285,4 +309,17 @@ it('only reads the native tuple from the bound agent’s current cron progress',
   expect(matrixCloudStopScheduled([older, { ...cron, redacted: true }, answer], '@agent:test'))
     .toEqual({ schedule: { ...schedule, execution: 'fire-a' } })
   expect(matrixCloudStopScheduled([message({ ...cron, progress: { ...progress, phase: 'settled' } })], '@agent:test')).toBeUndefined()
+})
+
+it('recognises only the bound agent’s confirmed settled line for the exact turn', () => {
+  const progress = { profile: 'atum.agent-turns/1.3' as const, scope: 'owner_private' as const, phase: 'settled' as const, kind: 'settled' as const, revision: 2 }
+  const settled = message({ id: '$line', sender: '@agent:test', own: false, notice: true, replyTo: '$owner', body: ' ', progress })
+
+  expect(matrixCloudStopSettled([settled], '@agent:test', '$owner')).toBe(true)
+  expect(matrixCloudStopSettled([settled], '@agent:test', '$other')).toBe(false)
+  expect(matrixCloudStopSettled([settled], '@foreign:test', '$owner')).toBe(false)
+  expect(matrixCloudStopSettled([{ ...settled, pending: true }], '@agent:test', '$owner')).toBe(false)
+  expect(matrixCloudStopSettled([{ ...settled, progress: { ...progress, phase: 'working', kind: 'heartbeat' } }], '@agent:test', '$owner')).toBe(false)
+  expect(matrixCloudStopSettled([{ ...settled, progress: { ...progress, kind: 'heartbeat' } }], '@agent:test', '$owner')).toBe(false)
+  expect(matrixCloudStopSettled([settled], undefined, '$owner')).toBe(false)
 })

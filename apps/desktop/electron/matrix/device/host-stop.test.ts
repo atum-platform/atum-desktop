@@ -9,7 +9,7 @@ const requestId = '00000000-0000-4000-8000-212ac6e5d0d3'
 const schedule = { kind: 'schedule', job: 'same-job', execution: 'fire-a' } as const
 
 describe('Shell host Stop', () => {
-  it('sends the exact source with owner bearer, CSRF origin and contract header', async () => {
+  it('sends the exact source with owner bearer, CSRF origin and contract header (older Shell: no state, interrupted decides)', async () => {
     const fetcher = vi.fn(async (_url: Parameters<typeof fetch>[0], init?: RequestInit) => {
       const body = JSON.parse(String(init?.body))
       expect(body).toEqual({ agent, requestId, source: turn })
@@ -38,6 +38,30 @@ describe('Shell host Stop', () => {
     await expect(requestHostStop('https://shell.test/api/matrix/v1', 'synthetic-token', agent, turn, requestId, signal, fetcher)).resolves.toEqual({ state: 'stop_requested' })
   })
 
+  // M-G3 (atum-platform#1142): Shell names the owner-turn outcome beside the installed booleans.
+  it.each([
+    ['stopped', true, 'stopped'],
+    ['nothing_running', true, 'completed'],
+    ['stop_requested', false, 'stop_requested']
+  ] as const)('maps the manual receipt state %s', async (state, interrupted, expected) => {
+    const fetcher: typeof fetch = async () => Response.json({ ok: true, requestId, cancelled: true, interrupted, state })
+    await expect(requestHostStop('https://shell.test', 'synthetic-token', agent, turn, requestId, signal, fetcher))
+      .resolves.toEqual({ state: expected })
+  })
+
+  it.each([
+    ['stopped', false],
+    ['nothing_running', false],
+    ['stop_requested', true],
+    ['interrupted', true],
+    ['finished', true],
+    [null, true]
+  ] as const)('refuses a manual state %s that contradicts interrupted=%s', async (state, interrupted) => {
+    const fetcher: typeof fetch = async () => Response.json({ ok: true, requestId, cancelled: true, interrupted, state })
+    await expect(requestHostStop('https://shell.test', 'synthetic-token', agent, turn, requestId, signal, fetcher))
+      .rejects.toThrow('matrix_host_stop_unconfirmed')
+  })
+
   it('refuses an unconfirmed receipt', async () => {
     await expect(requestHostStop('https://shell.test/api/matrix/v1', 'synthetic-token', agent, turn, requestId, signal, async () => Response.json({ ok: true }))).rejects.toThrow('matrix_host_stop_unconfirmed')
   })
@@ -50,7 +74,7 @@ describe('Shell host Stop', () => {
   })
   it.each([
     ['interrupted', true, 'stopped'],
-    ['finished', false, 'finished'],
+    ['finished', false, 'completed'],
     ['pending', false, 'stop_requested'],
     ['unknown', false, 'stop_requested']
   ] as const)('maps schedule receipt %s without overclaiming interruption', async (state, interrupted, expected) => {
