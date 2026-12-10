@@ -312,6 +312,13 @@ describe('launch decision', () => {
     expect(launchDecision({ ...base, self: 'backup' })).toBe('restore-failed-update')
   })
 
+  it('leaves a new version that is alive and still starting alone when the backup is launched by hand, unless the launcher gave up', () => {
+    expect(launchDecision({ ...base, self: 'backup', startedPid: 123, startedAlive: true })).toBe('leave-starting-target')
+    expect(launchDecision({ ...base, self: 'backup', startedPid: 123, startedAlive: true, gaveUp: true })).toBe('restore-failed-update')
+    expect(launchDecision({ ...base, self: 'backup', startedPid: 123, startedAlive: false })).toBe('restore-failed-update')
+    expect(launchDecision({ ...base, self: 'backup', startedPid: null, gaveUp: false })).toBe('restore-failed-update')
+  })
+
   it('does not run the backup once the new version has shown a window', () => {
     expect(launchDecision({ ...base, self: 'backup', shown: true })).toBe('leave-healthy-backup')
     expect(launchDecision({ ...base, self: 'target', shown: true })).toBe('none')

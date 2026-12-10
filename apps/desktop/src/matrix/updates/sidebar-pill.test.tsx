@@ -135,9 +135,9 @@ it('after a rolled-back update, says what happened without an error glyph, and o
   const buttons = screen.getAllByRole('button')
   expect(buttons).toHaveLength(1)
   expect(buttons[0].getAttribute('data-atum-update-glyph')).toBe('retry')
-  expect(buttons[0].getAttribute('aria-label')).toBe('The update didn’t finish. Please try again.')
+  expect(buttons[0].getAttribute('aria-label')).toBe('Still on previous version. Click to retry.')
   // The internal reason stays in main.log; the screen-reader status uses the same plain words.
-  expect(screen.getByRole('status').textContent).toBe('The update didn’t finish. Please try again.')
+  expect(screen.getByRole('status').textContent).toBe('Still on previous version. Click to retry.')
   await act(async () => {fireEvent.click(buttons[0])})
   expect(bridge.checkUpdates).toHaveBeenCalledOnce()
   expect(bridge.downloadUpdate).not.toHaveBeenCalled()

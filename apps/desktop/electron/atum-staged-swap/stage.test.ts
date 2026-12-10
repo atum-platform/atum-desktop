@@ -16,7 +16,7 @@ import {
   verifyArchivePathsStream
 } from './stage'
 import { describeSnapshotDiff, snapshotMatches } from './state'
-import { markStarted, markStockOnly, readInstallFailure, readJournal, recordLaunchFailure, stageRoot } from './store'
+import { markStarted, markStockOnly, readInstallFailure, readJournal, readLaunchFailure, recordLaunchFailure, stageRoot } from './store'
 import { fakeSystem, type FakeSystem, temporaryRoots, writeBundle, writeZip } from './test-fixtures'
 import type { WaiterOptions } from './waiter'
 
@@ -529,9 +529,14 @@ describe.skipIf(process.platform !== 'darwin')('install', () => {
 
     await fs.writeFile(path.join(w.handoffDirectory, 'shown'), 'stale')
     await fs.writeFile(path.join(w.handoffDirectory, 'started'), '1')
+    await fs.writeFile(path.join(w.handoffDirectory, 'gave-up'), '')
+    // An earlier attempt's cause: a new attempt must never inherit it.
+    recordLaunchFailure(w.root, '1.0.1', 'work:work_update_rolled_back cause=work_trial_deadline')
     await w.swap.install({ relaunch: false })
     expect(await fs.readdir(w.handoffDirectory)).toEqual([])
+    expect(readLaunchFailure(w.root, '1.0.1')).toBeNull()
     expect(w.waiters[0].relaunch).toBe(false)
+    expect(w.waiters[0].gaveUpMarker).toBe(path.join(w.handoffDirectory, 'gave-up'))
   })
 
   it("does not wait for Electron's own direct-child helpers (including Renderer) or detached native-ssh cloudflared", async () => {

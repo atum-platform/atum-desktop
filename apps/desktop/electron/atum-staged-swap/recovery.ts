@@ -15,16 +15,17 @@ import {
 } from './state'
 import {
   acquireRecoveryLock,
+  clearLaunchFailure,
   markerExists,
   markStockOnly,
   readJournal,
+  readLaunchFailure,
   readPreparedStage,
   readStartedPid,
   recordInstallFailure,
   removeJournal,
   removePreparedStage,
   stageRoot,
-  takeLaunchFailure,
   writeFailureNotice
 } from './store'
 
@@ -140,7 +141,8 @@ export async function recoverStagedSwap(options: RecoveryOptions): Promise<boole
       backupExists: await exists(journal.backup),
       shown: markerExists(options.handoffDirectory, 'shown') || options.workSelected?.(journal) === true,
       startedPid,
-      startedAlive: startedPid !== null && alive(startedPid)
+      startedAlive: startedPid !== null && alive(startedPid),
+      gaveUp: markerExists(options.handoffDirectory, 'gave-up')
     })
 
     return { journal, self, decision }
@@ -195,13 +197,24 @@ async function recoverUnderLock(
     return true
   }
 
+  if (decision === 'leave-starting-target') {
+    // The new version is alive and still starting, and the launcher has not given up on it. Bring it forward
+    // (a second instance hands over to it) and leave; the launcher's own limit still decides.
+    options.log('[updates] stage backup launched while the new version is still starting; leaving it alone')
+    await open(journal.target)
+    options.exit()
+
+    return true
+  }
+
   // Both remaining decisions put the signed backup back at the target.
   await (options.verify ?? defaultVerify)(journal.backup)
 
-  // Why the new version gave up: its own record when it quit on purpose, otherwise what the markers show.
+  // Why the new version gave up: its own record when it quit on purpose, otherwise what the markers show. Read only:
+  // the record is cleared after the restore and its outcome are recorded, so an interruption keeps it.
   const startedPid = readStartedPid(options.handoffDirectory)
 
-  const cause = takeLaunchFailure(root, journal.toVersion) ?? (
+  const cause = readLaunchFailure(root, journal.toVersion) ?? (
     decision === 'restore-missing-target' ? 'swap_interrupted' : startedPid === null ? 'did_not_start' : 'not_confirmed_healthy'
   )
 
@@ -219,13 +232,16 @@ async function recoverUnderLock(
     keptForRetry = await canKeepForRetry(options.home, root, journal)
     swapSync(journal.target, journal.backup, keptForRetry ? journal.next : `${journal.next}.failed-${now()}`)
 
-    if (!keptForRetry) {removePreparedStage(root)}
+    if (!keptForRetry) {
+      try {removePreparedStage(root)} catch { /* The next stage drops a record that matches nothing. */ }
+    }
   }
 
   markStockOnly(root, journal.toVersion, decision)
   recordInstallFailure(root, journal.fromVersion, journal.toVersion, `Rolled back after launch failure (${decision}: ${cause})`)
   writeFailureNotice(root, journal.fromVersion, journal.toVersion)
   removeJournal(root)
+  clearLaunchFailure(root)
   await open(journal.target)
   options.log(`[updates] stage restored previous bundle (${decision}) cause=${cause} kept_for_retry=${keptForRetry}`)
   options.exit()

@@ -8,16 +8,22 @@ import { writeFileDurably } from '../work/session/files'
 import { workAccountRoot, workSessionPaths } from '../work/session/paths'
 import { WorkSessionError } from '../work/session/redact'
 
-import { confirmHealthyStart } from './cleanup'
-import {
-  finishStartup,
-  startupFailureCode,
-  waitForWorkResumeOwner,
-  type WorkResumeBlock,
-  workResumeFailureOutcome
-} from './first-launch'
+import { confirmHealthyStart, retireBackup } from './cleanup'
+import { finishStartup, waitForWorkResumeOwner, type WorkResumeBlock } from './first-launch'
 import { recoverStagedSwap } from './recovery'
-import { markerExists, markStarted, readInstallFailure, readJournal, recordLaunchFailure, stageRoot, writeJournal } from './store'
+import { swapSync } from './state'
+import {
+  markerExists,
+  markStarted,
+  readInstallFailure,
+  readJournal,
+  readLaunchFailure,
+  recordInstallFailure,
+  recordLaunchFailure,
+  removeJournal,
+  stageRoot,
+  writeJournal
+} from './store'
 import { temporaryRoots } from './test-fixtures'
 import { selectedWorkUpdate, stagedWorkSelection } from './work-selection'
 
@@ -27,11 +33,44 @@ afterEach(roots.cleanup)
 
 const ID = 'com.atum.matrix-candidate'
 
-/** A virtual clock: `sleep` advances it, so a 6 s wait takes no real time. */
+/**
+ * A virtual clock: a sleep that runs out advances it, so a 90 s wait takes no real time. A sleep cancelled first (the
+ * read won the race against the deadline) does not.
+ */
 function clock() {
   let now = 0
 
-  return { now: () => now, sleep: async (ms: number) => {now += ms} }
+  return {
+    now: () => now,
+    sleep: (ms: number, signal?: AbortSignal) => new Promise<void>(resolve => {
+      setImmediate(() => {
+        if (!signal?.aborted) {now += ms}
+        resolve()
+      })
+    })
+  }
+}
+
+/** The owner wait as main-work.ts wires it, with a virtual clock and counted reads. */
+function ownerWait(time: ReturnType<typeof clock>, options: {
+  local?: () => WorkResumeBlock | undefined
+  ready?: () => WorkResumeBlock | undefined
+  resolve?: () => Promise<void>
+  log?: string[]
+}) {
+  const reads = vi.fn(options.resolve ?? (async () => {}))
+  const { local: localBlock } = options
+
+  return {
+    reads,
+    run: () => waitForWorkResumeOwner({
+      localBlock: localBlock ?? (() => undefined),
+      resolve: reads,
+      ready: options.ready ?? (() => undefined),
+      log: line => options.log?.push(line),
+      ...time
+    })
+  }
 }
 
 /**
@@ -48,11 +87,13 @@ async function pairedSwap() {
   const handoffDirectory = path.join(userData, 'update-handoff')
   const work = { id: randomUUID(), accountKey: 'a'.repeat(64), pin: '0.1.39' }
 
-  for (const [bundle, text] of [[target, 'new'], [backup, 'old']] as const) {
+  const write = async (bundle: string, text: string) => {
     await fs.mkdir(bundle, { recursive: true })
     await fs.writeFile(path.join(bundle, 'version'), text)
   }
 
+  await write(target, 'new')
+  await write(backup, 'old')
   await fs.mkdir(path.dirname(next), { recursive: true })
   await fs.mkdir(handoffDirectory, { recursive: true })
   writeJournal(root, { v: 2, target, backup, next, fromVersion: '0.20.71', toVersion: '0.20.72', relaunch: true, work })
@@ -63,9 +104,9 @@ async function pairedSwap() {
   // The new version owns the instance lock (main.ts markStarted) and is alive: this test process stands in for it.
   markStarted(handoffDirectory, process.pid)
 
-  const selection = stagedWorkSelection({ home, root, original: journal })
-  /** What a committed Work trial does (update.ts run → planned.select). */
-  const commitWork = () => selection.select(() => writeFileDurably(updateState, JSON.stringify({ version: 1, pin: work.pin, committed: [work.id] })))
+  const commitWork = () => stagedWorkSelection({ home, root, original: readJournal(home, root)! })
+    .select(() => writeFileDurably(updateState, JSON.stringify({ version: 1, pin: work.pin, committed: [work.id] })))
+
   const timers: (NodeJS.Timeout | null)[] = []
 
   const confirm = vi.fn(() => {
@@ -74,42 +115,65 @@ async function pairedSwap() {
 
   const quit = vi.fn()
   const log: string[] = []
+  let retry: (() => Promise<void>) | undefined
+  let closing = false
+
+  onTestFinished(() => {for (const timer of timers) {if (timer) {clearTimeout(timer)}}})
 
   /** main.ts's `finishStartup` wiring, with the real journal, markers, Work selection and launch-failure record. */
-  const startup = (resumeWork: () => Promise<void>, startChat: () => Promise<void> = async () => {}) => finishStartup({
+  const startup = (resumeWork: () => Promise<unknown>, startChat: () => Promise<void> = async () => {}) => finishStartup({
     startChat,
-    chatFailed: () => {},
-    resumeWork,
+    chatFailed: (_code, complete) => {retry = complete},
+    resumeWork: async () => {await resumeWork()},
     workSelected: () => selectedWorkUpdate(userData, journal),
     confirm,
     rollBack: cause => {
       recordLaunchFailure(root, journal.toVersion, cause)
-      quit()
+
+      if (!closing) {quit()}
     },
     unconfirmed: cause => recordLaunchFailure(root, journal.toVersion, cause),
     log: line => log.push(line)
   })
 
-  /** The update launcher's next step when the new version exits without `shown`: open the signed backup. */
-  const backupLaunch = () => recoverStagedSwap({
-    home, id: ID, bundle: backup, handoffDirectory, log: line => log.push(line), workSelected: j => selectedWorkUpdate(userData, j),
-    exit: () => {}, open: async () => {}, verify: async () => {}, terminate: async () => {}
-  })
+  /** What the update launcher does when the new version exits without `shown` (waiter.ts step 4). */
+  const launcherGivesUp = () => fs.writeFile(path.join(handoffDirectory, 'gave-up'), '')
+
+  /** The signed backup starting: by the launcher after it gave up, or by hand (a Dock bookmark). */
+  const backupLaunch = (extra: Partial<Parameters<typeof recoverStagedSwap>[0]> = {}) => {
+    const opened: string[] = []
+    const exits = { count: 0 }
+
+    return {
+      opened, exits,
+      result: recoverStagedSwap({
+        home, id: ID, bundle: backup, handoffDirectory, log: line => log.push(line), workSelected: j => selectedWorkUpdate(userData, j),
+        exit: () => {exits.count++}, open: async bundle => {opened.push(bundle)}, verify: async () => {}, terminate: async () => {},
+        ...extra
+      })
+    }
+  }
 
   const text = (bundle: string) => fs.readFile(path.join(bundle, 'version'), 'utf8')
 
-  onTestFinished(() => {for (const timer of timers) {if (timer) {clearTimeout(timer)}}})
-
-  return { home, root, target, backup, handoffDirectory, work, journal, commitWork, confirm, quit, log, startup, backupLaunch, text }
+  return {
+    home, root, target, backup, next, userData, handoffDirectory, work, journal, commitWork, confirm, quit, log, write,
+    startup, launcherGivesUp, backupLaunch, text,
+    retry: () => retry,
+    setClosing: (value: boolean) => {closing = value}
+  }
 }
 
 describe('waiting for the Work owner on the first launch after an update', () => {
-  it('waits out an owner and a device enrollment that are not ready yet, then resumes', async () => {
+  it('(1) waits out an owner and a device enrollment that are not ready yet, then resumes', async () => {
     const time = clock()
     const log: string[] = []
-    const block = (): WorkResumeBlock | undefined => time.now() < 2_000 ? 'owner_unresolved' : time.now() < 6_000 ? 'device_unenrolled' : undefined
 
-    const waited = await waitForWorkResumeOwner({ block: async () => block(), closing: () => false, log: line => log.push(line), ...time })
+    const { run } = ownerWait(time, {
+      log, ready: () => time.now() < 2_000 ? 'owner_unresolved' : time.now() < 6_000 ? 'device_unenrolled' : undefined
+    })
+
+    const waited = await run()
 
     expect(waited).toBeGreaterThanOrEqual(6_000)
     expect(waited).toBeLessThan(12_000)
@@ -123,154 +187,385 @@ describe('waiting for the Work owner on the first launch after an update', () =>
   it('stays silent when everything is ready at once', async () => {
     const log: string[] = []
 
-    expect(await waitForWorkResumeOwner({ block: async () => undefined, closing: () => false, log: line => log.push(line), ...clock() })).toBe(0)
+    expect(await ownerWait(clock(), { log }).run()).toBe(0)
     expect(log).toEqual([])
   })
 
-  it.each([
-    ['signed_out', 'work_update_owner_unavailable'],
-    ['account_changed', 'work_update_owner_unavailable'],
-    ['work_off', 'work_update_owner_unavailable'],
-    ['pin_mismatch', 'work_update_pin_mismatch']
-  ] as const)('does not wait for a block that will not clear by itself (%s)', async (reason, code) => {
-    const block = vi.fn(async () => reason)
-    const log: string[] = []
-
-    await expect(waitForWorkResumeOwner({ block, closing: () => false, log: line => log.push(line), ...clock() })).rejects.toThrow(code)
-    expect(block).toHaveBeenCalledTimes(1)
-    expect(log).toEqual([`[atum-work] update resume_unavailable reason=${reason} waited_ms=0`])
-  })
-
-  it('gives up at its bound, well inside the launcher’s 300 s live limit, and says why', async () => {
+  it('(2) gives up at the absolute 90 s deadline and names what was missing', async () => {
     const time = clock()
     const log: string[] = []
 
-    await expect(waitForWorkResumeOwner({ block: async () => 'device_unenrolled', closing: () => false, log: line => log.push(line), ...time }))
-      .rejects.toThrow('work_update_owner_unavailable')
+    await expect(ownerWait(time, { log, ready: () => 'device_unenrolled' }).run()).rejects.toMatchObject({
+      message: 'work_update_owner_unavailable', block: 'device_unenrolled', waitedMs: 90_000
+    })
     expect(time.now()).toBe(90_000)
     expect(log.at(-1)).toBe('[atum-work] update resume_unavailable reason=device_unenrolled waited_ms=90000')
   })
 
-  it('stops waiting when the app is quitting', async () => {
-    let closing = false
+  it('(2) a read still in flight at the deadline does not extend it, and its late success is not accepted', async () => {
     const time = clock()
+    let late!: () => void
+    const hung = new Promise<void>(resolve => {late = resolve})
+    const ready = vi.fn((): WorkResumeBlock | undefined => 'owner_unresolved')
+    const started: number[] = []
 
-    await expect(waitForWorkResumeOwner({
-      block: async () => {closing = time.now() > 1_000;
+    // Reads answer at once until 80 s; the next one, started well before the deadline, never answers in time.
+    const { run } = ownerWait(time, { ready, resolve: () => {
+      started.push(time.now())
 
- return 'owner_unresolved'}, closing: () => closing, log: () => {}, ...time
-    })).rejects.toThrow('work_update_owner_unavailable')
-    expect(time.now()).toBeLessThan(5_000)
+      return time.now() < 80_000 ? Promise.resolve() : hung
+    } })
+
+    await expect(run()).rejects.toMatchObject({ block: 'owner_unresolved', waitedMs: 90_000 })
+    expect(time.now()).toBe(90_000)
+    // The hung read really was in flight: started before the deadline, and the deadline still held.
+    expect(started.at(-1)).toBeGreaterThanOrEqual(80_000)
+    expect(started.at(-1)).toBeLessThan(90_000)
+    const looked = ready.mock.calls.length
+
+    ready.mockReturnValue(undefined)
+    late()
+    await hung
+    expect(ready).toHaveBeenCalledTimes(looked)
+  })
+
+  it.each([
+    ['quitting', 'work_update_owner_unavailable'],
+    ['signed_out', 'work_update_owner_unavailable'],
+    ['account_changed', 'work_update_owner_unavailable'],
+    ['work_off', 'work_update_owner_unavailable'],
+    ['pin_mismatch', 'work_update_pin_mismatch']
+  ] as const)('(3) fails at once on a local block (%s), before any network read', async (block, code) => {
+    const log: string[] = []
+    const { run, reads } = ownerWait(clock(), { log, local: () => block, ready: () => 'owner_unresolved' })
+
+    await expect(run()).rejects.toThrow(code)
+    expect(reads).not.toHaveBeenCalled()
+    expect(log).toEqual([`[atum-work] update resume_unavailable reason=${block} waited_ms=0`])
+  })
+
+  it('(3) an account change during the read wins over the read’s result', async () => {
+    let local: WorkResumeBlock | undefined
+    const ready = vi.fn((): WorkResumeBlock | undefined => undefined)
+    const { run } = ownerWait(clock(), { local: () => local, ready, resolve: async () => {local = 'account_changed'} })
+
+    await expect(run()).rejects.toMatchObject({ block: 'account_changed' })
+    expect(ready).not.toHaveBeenCalled()
   })
 })
 
 describe('the first launch after a paired Desktop + Work update', () => {
-  it('(1) an owner that is not ready for six seconds does not quit the app: Work commits and the launch is confirmed', async () => {
+  it('(1) readiness at +6 s: no quit, Work commits, the launch is confirmed', async () => {
     const w = await pairedSwap()
     const time = clock()
-    const owner = (): WorkResumeBlock | undefined => time.now() < 6_000 ? 'device_unenrolled' : undefined
+    const { run } = ownerWait(time, { ready: () => time.now() < 6_000 ? 'device_unenrolled' : undefined })
 
-    const result = await w.startup(async () => {
-      await waitForWorkResumeOwner({ block: async () => owner(), closing: () => false, log: line => w.log.push(line), ...time })
+    await w.startup(async () => {
+      await run()
       w.commitWork()
     })
 
-    expect(result).toBe('confirmed')
     expect(w.quit).not.toHaveBeenCalled()
     expect(w.confirm).toHaveBeenCalledTimes(1)
     expect(markerExists(w.handoffDirectory, 'shown')).toBe(true)
-    expect(selectedWorkUpdate(path.join(w.home, 'userdata'), w.journal)).toBe(true)
-    // A later backup launch (a Dock bookmark) leaves the healthy update alone.
-    expect(await w.backupLaunch()).toBe(true)
+    expect(selectedWorkUpdate(w.userData, w.journal)).toBe(true)
+    const late = w.backupLaunch()
+
+    expect(await late.result).toBe(true)
     expect(await w.text(w.target)).toBe('new')
-    expect(readInstallFailure(w.root)).toBeNull()
   })
 
-  it('(2) a Work update that genuinely fails still rolls both halves back, and the record names the real cause', async () => {
+  it('(2) readiness never arrives: quits at the deadline, and the rollback records exactly why', async () => {
     const w = await pairedSwap()
+    const time = clock()
+    const { run } = ownerWait(time, { ready: () => 'device_unenrolled' })
 
-    const result = await w.startup(async () => {throw new WorkSessionError('work_update_rolled_back')})
+    await w.startup(run)
 
-    expect(result).toBe('rolling-back')
     expect(w.quit).toHaveBeenCalledTimes(1)
     expect(w.confirm).not.toHaveBeenCalled()
-    expect(w.log).toContain('[updates] first launch: Work update failed code=work_update_rolled_back; quitting so the previous version is restored')
-    expect(await w.backupLaunch()).toBe(true)
+    expect(markerExists(w.handoffDirectory, 'shown')).toBe(false)
+    await w.launcherGivesUp()
+    expect(await w.backupLaunch().result).toBe(true)
     expect(await w.text(w.target)).toBe('old')
-    expect(readInstallFailure(w.root)).toMatchObject({
-      fromVersion: '0.20.71', toVersion: '0.20.72',
-      reason: 'Rolled back after launch failure (restore-failed-update: work:work_update_rolled_back)'
-    })
+    expect(readInstallFailure(w.root)?.reason).toBe(
+      'Rolled back after launch failure (restore-failed-update: work:work_update_owner_unavailable reason=device_unenrolled waited_ms=90000)'
+    )
+    // No Desktop N+1 is left on a Work home at the previous pin: the pair went back together.
+    expect(readJournal(w.home, w.root)).toBeNull()
   })
 
-  it('(2) a build whose Work pin does not match the plan rolls back too', async () => {
+  it('(3) a sign-out during the wait rolls back at once, without a network read', async () => {
     const w = await pairedSwap()
+    const { run, reads } = ownerWait(clock(), { local: () => 'signed_out' })
 
-    expect(await w.startup(async () => {
-      await waitForWorkResumeOwner({ block: async () => 'pin_mismatch', closing: () => false, log: () => {}, ...clock() })
-    })).toBe('rolling-back')
-    expect(await w.backupLaunch()).toBe(true)
-    expect(readInstallFailure(w.root)?.reason).toContain('work:work_update_pin_mismatch')
+    await w.startup(run)
+
+    expect(reads).not.toHaveBeenCalled()
+    expect(w.quit).toHaveBeenCalledTimes(1)
+    expect(readLaunchFailure(w.root, '0.20.72')).toBe('work:work_update_owner_unavailable reason=signed_out waited_ms=0')
   })
 
-  it('an owner that never becomes available keeps this version and leaves Work on its previous pin for later', async () => {
+  it('a person quitting during the wait: the launch is not confirmed, the cause is recorded, and no second quit is asked for', async () => {
     const w = await pairedSwap()
 
-    expect(await w.startup(async () => {
-      await waitForWorkResumeOwner({ block: async () => 'owner_unresolved', closing: () => false, log: () => {}, ...clock() })
-    })).toBe('confirmed')
+    w.setClosing(true)
+    await w.startup(ownerWait(clock(), { local: () => 'quitting' }).run)
+
     expect(w.quit).not.toHaveBeenCalled()
-    expect(w.log).toContain('[updates] first launch: Work update deferred code=work_update_owner_unavailable; keeping this version, Work updates when it next starts')
+    expect(w.confirm).not.toHaveBeenCalled()
+    expect(readLaunchFailure(w.root, '0.20.72')).toBe('work:work_update_owner_unavailable reason=quitting waited_ms=0')
+  })
+
+  it('(4) a chat-engine error, then a successful Try again with Work pending, finishes start-up: shown, no rollback', async () => {
+    const w = await pairedSwap()
+    const resumeWork = vi.fn(async () => {w.commitWork()})
+
+    await w.startup(resumeWork, async () => {throw new Error('matrix_operation_failed')})
+
+    expect(w.log).toContain('[Matrix] startup failed code=matrix_operation_failed')
+    expect(resumeWork).not.toHaveBeenCalled()
+    expect(w.confirm).not.toHaveBeenCalled()
+    expect(w.quit).not.toHaveBeenCalled()
+    expect(readLaunchFailure(w.root, '0.20.72')).toBe('matrix:matrix_operation_failed')
+
+    // Try again started the engine (main.ts 'retry'): the same completion runs, once.
+    await w.retry()!()
+    await w.retry()!()
+    expect(resumeWork).toHaveBeenCalledTimes(1)
+    expect(w.confirm).toHaveBeenCalledTimes(1)
     expect(markerExists(w.handoffDirectory, 'shown')).toBe(true)
-    // Work is untouched and may still take the update through the same planned selection while the swap is kept.
-    expect(selectedWorkUpdate(path.join(w.home, 'userdata'), w.journal)).toBe(false)
-    w.commitWork()
-    expect(selectedWorkUpdate(path.join(w.home, 'userdata'), w.journal)).toBe(true)
+    // The earlier cause is gone, and a later backup launch leaves the healthy update in place.
+    expect(readLaunchFailure(w.root, '0.20.72')).toBeNull()
+    expect(await w.backupLaunch().result).toBe(true)
+    expect(await w.text(w.target)).toBe('new')
+  })
+
+  it('(8) a genuine Work failure before selection rolls both halves back and records the specific code', async () => {
+    const w = await pairedSwap()
+
+    await w.startup(async () => {throw new WorkSessionError('work_update_rolled_back', 'work_trial_deadline')})
+
+    expect(w.quit).toHaveBeenCalledTimes(1)
+    await w.launcherGivesUp()
+    expect(await w.backupLaunch().result).toBe(true)
+    expect(await w.text(w.target)).toBe('old')
+    expect(readInstallFailure(w.root)?.reason).toBe(
+      'Rolled back after launch failure (restore-failed-update: work:work_update_rolled_back cause=work_trial_deadline)'
+    )
+  })
+
+  it('(8) a build whose Work pin does not match the plan rolls back too', async () => {
+    const w = await pairedSwap()
+
+    await w.startup(ownerWait(clock(), { local: () => 'pin_mismatch' }).run)
+
+    expect(w.quit).toHaveBeenCalledTimes(1)
+    expect(readLaunchFailure(w.root, '0.20.72')).toBe('work:work_update_pin_mismatch reason=pin_mismatch waited_ms=0')
   })
 
   it('a Work failure after Work already selected the new pin keeps this version (the previous one could not run it)', async () => {
     const w = await pairedSwap()
 
     w.commitWork()
-    expect(await w.startup(async () => {throw new WorkSessionError('work_update_activation_unconfirmed')})).toBe('confirmed')
+    await w.startup(async () => {throw new WorkSessionError('work_update_activation_unconfirmed')})
+
     expect(w.quit).not.toHaveBeenCalled()
     expect(w.confirm).toHaveBeenCalledTimes(1)
-  })
-
-  it('(3) a chat-engine error with a Work update pending neither quits nor resumes Work; the launcher stays the judge', async () => {
-    const w = await pairedSwap()
-    const resumeWork = vi.fn(async () => {})
-
-    expect(await w.startup(resumeWork, async () => {throw new Error('matrix_operation_failed')})).toBe('unconfirmed')
-    expect(w.quit).not.toHaveBeenCalled()
-    expect(resumeWork).not.toHaveBeenCalled()
-    expect(w.confirm).not.toHaveBeenCalled()
-    expect(w.log).toContain('[Matrix] startup failed code=matrix_operation_failed')
-    // If the launch never proves itself and the launcher restores the backup, the record says why.
-    expect(await w.backupLaunch()).toBe(true)
-    expect(readInstallFailure(w.root)?.reason).toBe('Rolled back after launch failure (restore-failed-update: matrix:matrix_operation_failed)')
   })
 
   it('an ordinary launch with nothing pending is confirmed and logs nothing about updates', async () => {
     const w = await pairedSwap()
 
-    expect(await w.startup(async () => {})).toBe('confirmed')
+    await w.startup(async () => {})
+    expect(w.confirm).toHaveBeenCalledTimes(1)
     expect(w.log).toEqual([])
   })
 })
 
-describe('startup failure codes', () => {
-  it('keeps plain codes and never passes a message that could carry a path or a secret', () => {
-    expect(startupFailureCode(new Error('work_update_rolled_back'))).toBe('work_update_rolled_back')
-    expect(startupFailureCode(new Error('ENOENT: no such file, open /private/var/example/secret'))).toBe('unexpected_error')
-    expect(startupFailureCode('token=abc')).toBe('unexpected_error')
-    expect(startupFailureCode(undefined)).toBe('unexpected_error')
+describe('(5) the signed backup launched while the new version is still waiting', () => {
+  it('leaves a live, starting new version alone when the launcher has not given up', async () => {
+    const w = await pairedSwap()
+    const launch = w.backupLaunch()
+
+    expect(await launch.result).toBe(true)
+    expect(await w.text(w.target)).toBe('new')
+    expect(await w.text(w.backup)).toBe('old')
+    expect(readJournal(w.home, w.root)).not.toBeNull()
+    expect(launch.opened).toEqual([w.target])
+    expect(launch.exits.count).toBe(1)
+    expect(readInstallFailure(w.root)).toBeNull()
   })
 
-  it('rolls back only for failures of the Work update itself', () => {
-    expect(workResumeFailureOutcome('work_update_owner_unavailable', false)).toBe('defer-work')
-    expect(workResumeFailureOutcome('work_update_owner_changed', false)).toBe('roll-back')
-    expect(workResumeFailureOutcome('work_update_rolled_back', false)).toBe('roll-back')
-    expect(workResumeFailureOutcome('work_update_rolled_back', true)).toBe('keep')
+  it('restores once the launcher gave up, even while the new version is still alive', async () => {
+    const w = await pairedSwap()
+
+    await w.launcherGivesUp()
+    expect(await w.backupLaunch().result).toBe(true)
+    expect(await w.text(w.target)).toBe('old')
+  })
+
+  it('restores when the new version is not running', async () => {
+    const w = await pairedSwap()
+
+    expect(await w.backupLaunch({ alive: () => false }).result).toBe(true)
+    expect(await w.text(w.target)).toBe('old')
+    expect(readInstallFailure(w.root)?.reason).toBe('Rolled back after launch failure (restore-failed-update: not_confirmed_healthy)')
+  })
+
+  it('restores when nothing ever started', async () => {
+    const w = await pairedSwap()
+
+    await fs.rm(path.join(w.handoffDirectory, 'started'))
+    expect(await w.backupLaunch().result).toBe(true)
+    expect(await w.text(w.target)).toBe('old')
+    expect(readInstallFailure(w.root)?.reason).toBe('Rolled back after launch failure (restore-failed-update: did_not_start)')
+  })
+})
+
+/**
+ * Hop 1 (0.20.72 -> fixed): the swap, the launcher and the backup's recovery are 0.20.72 code. These fixtures do what
+ * 0.20.72 does: its install removes `prepared.json` and clears only `started` and `shown`; its launcher writes no
+ * `gave-up`; its recovery ignores `launch-failure.json`, renames the failed bundle `.failed-<ts>` and records a generic
+ * reason. Only the fixed new process's own behaviour (the wait, the logging, the completion) applies.
+ */
+describe('(6) mixed-version first hop: the old side is 0.20.72', () => {
+  /** 0.20.72's recovery in its backup (no `gave-up` check, cause file ignored and left in place). */
+  const oldSideRecover = async (w: Awaited<ReturnType<typeof pairedSwap>>) => {
+    swapSync(w.target, w.backup, `${w.next}.failed-${Date.now()}`)
+    recordInstallFailure(w.root, '0.20.71', '0.20.72', 'Rolled back after launch failure (restore-failed-update)')
+    removeJournal(w.root)
+  }
+
+  /** 0.20.72 staging the same version again and swapping it in (fresh journal, no `prepared.json`, cause file kept). */
+  const oldSideRetry = async (w: Awaited<ReturnType<typeof pairedSwap>>) => {
+    await w.write(w.next, 'new')
+    await fs.rm(path.join(w.handoffDirectory, 'shown'), { force: true })
+    swapSync(w.target, w.next, w.backup)
+    writeJournal(w.root, { ...w.journal })
+    markStarted(w.handoffDirectory, process.pid)
+  }
+
+  it('success path: the fixed build confirms, clears a stale cause and the old side’s leftovers retire normally', async () => {
+    const w = await pairedSwap()
+
+    recordLaunchFailure(w.root, '0.20.72', 'work:work_update_owner_unavailable reason=owner_unresolved waited_ms=90000')
+    await w.write(`${w.next}.failed-1`, 'stale')
+    const time = clock()
+    const { run } = ownerWait(time, { ready: () => time.now() < 6_000 ? 'owner_unresolved' : undefined })
+
+    await w.startup(async () => {
+      await run()
+      w.commitWork()
+    })
+
+    expect(w.quit).not.toHaveBeenCalled()
+    expect(markerExists(w.handoffDirectory, 'shown')).toBe(true)
+    expect(readLaunchFailure(w.root, '0.20.72')).toBeNull()
+    // Work moved, so the backup and the whole staging directory (with the `.failed-` leftover) retire.
+    expect(await retireBackup({
+      home: w.home, id: ID, bundle: w.target, handoffDirectory: w.handoffDirectory, log: () => {},
+      canRetire: journal => selectedWorkUpdate(w.userData, journal),
+      remove: async (...paths) => {for (const each of paths) {await fs.rm(each, { recursive: true, force: true })}
+
+ return true}
+    })).toBe(true)
+    await expect(fs.stat(path.dirname(w.next))).rejects.toThrow()
+    expect(readJournal(w.home, w.root)).toBeNull()
+  })
+
+  it('rollback, then retry: the old side ignores the cause; the fixed build’s next launch is not blamed for it', async () => {
+    const w = await pairedSwap()
+
+    await w.startup(async () => {throw new WorkSessionError('work_update_rolled_back', 'work_trial_deadline')})
+    expect(w.quit).toHaveBeenCalledTimes(1)
+    await oldSideRecover(w)
+    expect(await w.text(w.target)).toBe('old')
+    // The old side left the cause file behind and kept no prepared stage: nothing to reuse on hop 1.
+    expect(readLaunchFailure(w.root, '0.20.72')).toContain('work_trial_deadline')
+    await expect(fs.stat(path.join(w.root, 'prepared.json'))).rejects.toThrow()
+
+    await oldSideRetry(w)
+    w.quit.mockClear()
+    w.confirm.mockClear()
+    const time = clock()
+    const { run } = ownerWait(time, { ready: () => time.now() < 3_000 ? 'device_unenrolled' : undefined })
+
+    const again = await pairedStartup(w, async () => {
+      await run()
+      w.commitWork()
+    })
+
+    expect(again.quit).not.toHaveBeenCalled()
+    expect(markerExists(w.handoffDirectory, 'shown')).toBe(true)
+    expect(readLaunchFailure(w.root, '0.20.72')).toBeNull()
+    expect(await w.text(w.target)).toBe('new')
+  })
+
+  it('hop 2 tolerance: a fixed backup ignores a stale cause recorded for another version and a missing prepared stage', async () => {
+    const w = await pairedSwap()
+
+    recordLaunchFailure(w.root, '0.20.70', 'work:work_update_rolled_back cause=work_trial_deadline')
+    await w.launcherGivesUp()
+    expect(await w.backupLaunch().result).toBe(true)
+    expect(await w.text(w.target)).toBe('old')
+    expect(readInstallFailure(w.root)?.reason).toBe('Rolled back after launch failure (restore-failed-update: not_confirmed_healthy)')
+    expect((await fs.readdir(path.dirname(w.next))).some(name => name.includes('.failed-'))).toBe(true)
+  })
+})
+
+/** A second start-up of the same swap (a fresh process), with fresh spies. */
+async function pairedStartup(w: Awaited<ReturnType<typeof pairedSwap>>, resumeWork: () => Promise<void>) {
+  const quit = vi.fn()
+  const timers: (NodeJS.Timeout | null)[] = []
+
+  onTestFinished(() => {for (const timer of timers) {if (timer) {clearTimeout(timer)}}})
+  await finishStartup({
+    startChat: async () => {},
+    chatFailed: () => {},
+    resumeWork,
+    workSelected: () => selectedWorkUpdate(w.userData, w.journal),
+    confirm: () => {timers.push(confirmHealthyStart({ home: w.home, id: ID, bundle: w.target, handoffDirectory: w.handoffDirectory, version: '0.20.72', log: () => {} }))},
+    rollBack: cause => {recordLaunchFailure(w.root, '0.20.72', cause); quit()},
+    unconfirmed: () => {},
+    log: () => {}
+  })
+
+  return { quit }
+}
+
+describe('(7) the cause record', () => {
+  it('a diagnostics file that cannot be read or removed never stops the restore', async () => {
+    const w = await pairedSwap()
+    const blocked = path.join(w.root, 'launch-failure.json')
+
+    // A directory where the file should be: reading fails and removing it throws.
+    await fs.mkdir(path.join(blocked, 'inside'), { recursive: true })
+    await w.launcherGivesUp()
+    expect(await w.backupLaunch().result).toBe(true)
+    expect(await w.text(w.target)).toBe('old')
+    expect(readInstallFailure(w.root)?.reason).toBe('Rolled back after launch failure (restore-failed-update: not_confirmed_healthy)')
+  })
+
+  it('an interruption between reading the cause and restoring keeps it for the next attempt', async () => {
+    const w = await pairedSwap()
+
+    recordLaunchFailure(w.root, '0.20.72', 'work:work_update_rolled_back cause=work_trial_deadline')
+    await w.launcherGivesUp()
+    await expect(w.backupLaunch({ verify: async () => {throw new Error('bad signature')} }).result).rejects.toThrow('bad signature')
+    expect(readLaunchFailure(w.root, '0.20.72')).toBe('work:work_update_rolled_back cause=work_trial_deadline')
+    expect(await w.text(w.target)).toBe('new')
+
+    expect(await w.backupLaunch().result).toBe(true)
+    expect(readInstallFailure(w.root)?.reason).toContain('work:work_update_rolled_back cause=work_trial_deadline')
+    expect(readLaunchFailure(w.root, '0.20.72')).toBeNull()
+  })
+
+  it('a healthy start clears an earlier attempt’s cause, so a later failure is never blamed on it', async () => {
+    const w = await pairedSwap()
+
+    recordLaunchFailure(w.root, '0.20.72', 'matrix:matrix_operation_failed')
+    await w.startup(async () => {})
+    expect(readLaunchFailure(w.root, '0.20.72')).toBeNull()
   })
 })

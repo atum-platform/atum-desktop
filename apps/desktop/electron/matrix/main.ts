@@ -2202,6 +2202,9 @@ let updateDraining = false
 let matrixApps: ReturnType<typeof createMatrixApps> | undefined
 /** Self-work slice A: the Work page, its server and the assistants' route, for the signed-in account (main-work.ts). */
 let work: MatrixWork | undefined
+/** Start-up's completion (Work resume, then healthy or not), kept while the chat engine has failed to start, so the
+ * Try again that starts it reaches the same decision (first-launch.ts finishStartup). */
+let pendingStartupCompletion: (() => Promise<void>) | undefined
 let appLoadHost: Host | undefined
 let outcomeStore: EncryptedStore
 let pendingMatrixDrafts: PendingMatrixDrafts | undefined
@@ -27877,6 +27880,15 @@ async function start() {
               }
             })
 
+            // The chat engine failed at start-up and has now started: finish start-up the same way (the pending Work
+            // update, then healthy), so the launcher does not undo a launch that has become healthy.
+            if (pendingStartupCompletion) {
+              const complete = pendingStartupCompletion
+
+              pendingStartupCompletion = undefined
+              void complete()
+            }
+
             break
 
           default:
@@ -28020,9 +28032,10 @@ async function start() {
         void reconcileOrphanedEnrollments()
       }
     },
-    chatFailed: () => {
+    chatFailed: (_code, complete) => {
       startupState = undefined
       publish({ ...state, state: 'error', error: 'matrix_vault_unavailable' })
+      pendingStartupCompletion = complete
     },
     resumeWork: async () => {
       if (plannedWork?.work && !work) {throw new Error('work_update_owner_unavailable')}
@@ -28046,7 +28059,8 @@ async function start() {
     },
     rollBack: cause => {
       if (unconfirmedSwap) {recordLaunchFailure(stage.root, unconfirmedSwap.toVersion, cause)}
-      app.quit()
+      // A quit already under way (the person quit during the wait) needs no second one.
+      if (!closing) {app.quit()}
     },
     unconfirmed: cause => {
       if (!unconfirmedSwap) {return}

@@ -38,6 +38,7 @@ async function launcher(options: {
   const log = path.join(dir, 'open.log')
   const started = path.join(dir, 'started')
   const shown = path.join(dir, 'shown')
+  const gaveUp = path.join(dir, 'gave-up')
   const target = path.join(dir, 'Target.app')
   const backup = path.join(dir, 'previous.app')
   const opener = path.join(dir, 'open')
@@ -66,7 +67,7 @@ esac
   const parentExited = once(parent, 'exit')
 
   const args = waiterArguments({
-    parentPid: parent.pid!, target, backup, startedMarker: started, shownMarker: shown,
+    parentPid: parent.pid!, target, backup, startedMarker: started, shownMarker: shown, gaveUpMarker: gaveUp,
     relaunch: options.relaunch ?? true, opener,
     noStartSeconds: options.noStartSeconds ?? 30, liveSeconds: options.liveSeconds ?? 30
   })
@@ -119,7 +120,9 @@ esac
     expect(parentPolls).toBe(1)
     const calls = (await fs.readFile(log, 'utf8')).split('\n').filter(Boolean)
 
-    return { calls, seconds, target, backup }
+    const gaveUpWritten = await fs.stat(gaveUp).then(() => true, () => false)
+
+    return { calls, seconds, target, backup, gaveUp: gaveUpWritten }
   } finally {
     // Also reap the opener on rollback and assertion failure. No 20/30-second orphan sleeps
     // survive into sibling tests, and nothing can touch roots after their cleanup.
@@ -141,12 +144,14 @@ describe('update launcher script', () => {
     const run = await launcher({ onPoll: async ({ shown }) => { await fs.writeFile(shown, '') } })
 
     expect(run.calls).toEqual([`-n -W ${run.target}`])
+    expect(run.gaveUp).toBe(false)
   })
 
-  it('opens the signed backup when the new version exits before showing a window', async () => {
+  it('opens the signed backup when the new version exits before showing a window, saying it gave up first', async () => {
     const run = await launcher({ exitOnLaunch: true })
 
     expect(run.calls).toEqual([`-n -W ${run.target}`, `-n ${run.backup}`])
+    expect(run.gaveUp).toBe(true)
   })
 
   it('opens the backup when the target cannot be opened at all', async () => {
@@ -160,6 +165,7 @@ describe('update launcher script', () => {
 
     expect(run.calls).toEqual([`-n -W ${run.target}`, `-n ${run.backup}`])
     expect(run.seconds).toBe(3)
+    expect(run.gaveUp).toBe(true)
   })
 
   it('does not roll back a slow launch whose process is alive and has started', async () => {

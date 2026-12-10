@@ -61,31 +61,39 @@ exist:
 Both are slow at exactly that moment: about 6 s after a cold start on a loaded 8 GiB Mac, while 0.20.72's services
 were still starting. Neither is slow a few seconds later.
 
-**Which statement threw: `throw new Error('work_update_owner_unavailable')` in `resumeUpdate`, with `account()`
-undefined. Confidence: high, about 80 %.**
+**Leading explanation:** the single-shot owner check in `resumeUpdate` threw `work_update_owner_unavailable` with
+`account()` undefined, and the bare `catch` quit. **Of the two halves, device enrollment is the cleaner timing fit**
+(review note): `resumeUpdate` had already awaited the principal read before checking, so a principal that was merely
+slow had resolved by then. A principal read that *failed* would also leave no owner. Confidence that it was the owner
+check rather than another throw in that block is good, not certain.
 
-Evidence:
+What the evidence does and does not show:
 
-- `startSdk()` almost certainly returned. "Agents synced" was logged at 08:43:09.2, and the roster read in `startSdk()`
-  needs the human host, so `startHost('human')` (`startSdk`'s only uncaught throw) had already succeeded. The
-  agent-host start inside it is wrapped in its own `try`.
-- The quit came about 1.3 s after the roster sync. That fits one `readDomain` round trip in `resolveOwner` followed by
-  the precondition check.
-- No `[atum-work] update …` line was logged, so `WorkSession.start()` never reached the update driver. A throw inside
-  `session.start()` before its first log line was possible in principle (`work_restore_unfinished`, or
-  `work_reset_home_running` from a stale `server-runtime.json`). But both are persistent conditions that would also
-  have failed the second launch. Also, the swap only runs after every process from the old bundle, including the Work
-  server, has exited (`stage.ts` `waitForBundleProcesses`).
-- On the second launch the same code waited long enough, and the Work update ran at about 13 s.
-- `readDomain` and the device enrollment are the only inputs to the precondition that change by themselves within
+- "Agents synced" at 08:43:09.2 shows the roster read inside `startSdk()` completed. It does **not** prove `startSdk()`
+  had returned: more start-up work follows it (`main.ts:18186` onward, including a final `publish`, `:12551`). A
+  `startSdk()` throw (`matrix_operation_failed`, a vault error) cannot be ruled out from the log alone. Both would have
+  ended in the same silent quit.
+- No `[atum-work] update …` line was logged, so the Work update driver never ran. A throw inside `session.start()`
+  before its first line (`work_restore_unfinished`, `work_reset_home_running`) is possible in principle. But those are
+  lasting conditions that would also have failed the second launch, which updated Work at about 13 s.
+- The owner principal and the device enrollment are the only inputs to the check that change by themselves within
   seconds.
 
-**Unproven:** whether the owner principal or the device enrollment was the missing half. 0.20.72 discards the error.
-The new build logs `[atum-work] update resume_waiting reason=owner_unresolved|device_unenrolled` (see below), so the
-next occurrence will name it.
+**Unproven:** which statement threw, and which half was missing. 0.20.72 discarded the error. The fixed build logs
+each case separately:
 
-The updater and staged-swap code is identical in 0.20.71 and 0.20.72. The defect was in the incoming build's first
-launch. A fixed build therefore cures it on its own first launch: updating *into* the fixed build is already protected.
+| Case | Line |
+| --- | --- |
+| `startSdk` threw | `[Matrix] startup failed code=<code>` |
+| owner not resolved | `[atum-work] update resume_waiting reason=owner_unresolved` |
+| device not enrolled | `[atum-work] update resume_waiting reason=device_unenrolled` |
+| Work switched off | `[atum-work] update resume_unavailable reason=work_off` |
+| pin mismatch | `[atum-work] update resume_unavailable reason=pin_mismatch` |
+
+The next occurrence will therefore name the cause.
+
+The updater and staged-swap code is identical in 0.20.71 and 0.20.72. The defect is in the incoming build's first
+launch, so a fixed build protects its own first launch, including hop 1 (see "Mixed-version first hop").
 
 ### Why it cost a full re-stage
 
@@ -95,233 +103,283 @@ launch. A fixed build therefore cures it on its own first launch: updating *into
 - After the rollback, auto-download was paused by the install-failure circuit breaker (`electron/t3-updates/service.ts`
   `activeInstallFailure`). The rail showed the danger glyph, and its accessible text was the raw internal reason.
 
-## The fix
+## The fix (round 2: smaller)
 
-### A and B: a healthy launch is never rolled back, and a genuine failure still is
+Round 1 also *deferred* the Work half: when the owner never arrived, it kept Desktop N+1, confirmed it healthy and
+let Work update later. Review proved that this creates stranded states. If Work is off, the account changes, or the
+deferred trial later fails before selecting the new pin, `shown` is written while the Work home stays on the old pin.
+Backup retirement then refuses (`canRetireBackup`), and every later stage fails with `Rollback copy still retained`, so
+the next Desktop update could not be delivered.
 
-The end of start-up is now `finishStartup` in `electron/atum-staged-swap/first-launch.ts`. `main.ts:27998` calls it
-with the same steps as before, so the decision is tested on its own.
+**Round 2 removes deferral.** An updater fix must not add a state that blocks future updates. Every outcome is one of
+the two that already existed:
 
-1. **Wait out the owner (`waitForWorkResumeOwner`).** `resumeUpdate` (`main-work.ts:1734`) re-reads the precondition
-   with backoff (0.25 → 5 s) for up to 90 s (`WORK_RESUME_WAIT_MS`). That stays well inside the launcher's 300 s live
-   limit and leaves room for the Work trial, which has a 20 s prepare and a 25 s commit deadline. Each block is named:
-   - `owner_unresolved` and `device_unenrolled` are waited for.
-   - `signed_out`, `account_changed` and `work_off` are the person's state. They fail at once, without waiting.
-   - `pin_mismatch` means the build is inconsistent. It fails at once, as `work_update_pin_mismatch`.
-2. **Decide the swap from what actually failed (`workResumeFailureOutcome`).**
-   - **The chat engine failed to start:** nothing quits. The launch is simply not confirmed, so the launcher's own limit
-     decides, the same as for an update without Work. Work is not resumed, so a rollback still restores a matching
-     Desktop and Work pair. Before this fix, any startup error with a Work update pending quit at once and rolled back.
-   - **The owner never became available** (`work_update_owner_unavailable`): keep this version and confirm it healthy.
-     Work moves to the new pin the next time it starts (`session.ts` `applyShippedPin`). Nothing in the Work home was
-     touched: no reset and no snapshot happen before the owner check. The home is in the same state as after an update
-     prepared while Work was not running (`work: null`), which is already a supported path. A rollback would not help,
-     because the previous version needs the same owner, network and enrollment.
-   - **Work's own update failed** (trial failed or rolled back, restore unfinished, pin unverified, owner changed, pin
-     mismatch): record the cause and quit. The launcher then restores both halves. The pairing invariant holds.
-   - **Work already selected the new pin** (`selectedWorkUpdate`): keep this version. The previous version cannot run
-     that home, and recovery already refuses to roll back in that case (`recovery.ts` `workSelected`).
+- keep this version, because Work has selected the new pin; or
+- quit, so the launcher restores the previous Desktop and Work together.
 
-Is Desktop N+1 with the previous Work pin a real state? Yes. `prepareUpdate` returns `null` when Work is not live
-(`main-work.ts`, `prepareUpdate`), so the swap carries `work: null`, and Work updates lazily through `applyShippedPin` on
-its next start. The swap's backup is kept until Work has moved to the new pin (`main.ts` `canRetireBackup` →
-`workHomesReadCurrentPin`). The only direction the invariant forbids is the previous Desktop with the new Work pin.
-Deferral never creates that, because Desktop is confirmed before Work can select.
+### 1. A bounded, fenced wait, which is the fix for the incident
 
-The launcher and recovery are unchanged. A crash before the window, a bundle that cannot start, a launch that never
-confirms within 60 s or 300 s, a tamper mismatch, or a genuine Work update failure all still roll back.
+`waitForWorkResumeOwner` (`electron/atum-staged-swap/first-launch.ts:64`), called from `resumeUpdate`
+(`electron/matrix/main-work.ts:1740`):
 
-### C: never silent
+- **Absolute deadline.** 90 s (`WORK_RESUME_WAIT_MS`), counted from the first call and including reads that are in
+  flight. Each owner read is raced against the deadline (`first-launch.ts:96`). A read that has not settled by then
+  does not extend it, and its later result is never looked at. The deadline timer is cancelled when the read wins.
+  90 s stays well inside the launcher's 300 s live limit, with room for the Work trial (20 s prepare and 25 s commit
+  deadlines).
+- **Local state first, every round, before any network I/O.** `quitting`, `signed_out`, `account_changed`, `work_off`
+  (the account home's `work-disabled` marker, readable without an owner: `host.ts:942`) and `pin_mismatch` fail at
+  once.
+- **Fenced.** `localBlock()` is read again after each read, so a quit or an account change during the read wins over its
+  result. `resolveOwner` already fences a late answer by account generation.
+- **No parallel read.** The owner read is the same in-flight read that `activate()` uses (`resolveOwnerShared`,
+  `main-work.ts:399`, now also called from `activate()` at `:1600`).
+- **What it waits for.** Only `owner_unresolved` and `device_unenrolled` are waited for, with backoff from 0.25 s to
+  5 s.
 
-Every branch logs its reason to main.log and contains only codes, never messages (`startupFailureCode` reduces anything
-else to `unexpected_error`):
+### 2. No deferral
 
-| Line | Meaning |
-| --- | --- |
-| `[atum-work] update resume_waiting reason=<block> waited_ms=<n>` | The owner was not ready; the launch is waiting (logged when the reason changes) |
-| `[atum-work] update resume_ready waited_ms=<n>` | It became ready after a wait |
-| `[atum-work] update resume_unavailable reason=<block> waited_ms=<n>` | It gave up (a lasting block, or the 90 s bound) |
-| `[atum-work] update resume_failed code=<code>` | `session.start()` (the update driver) threw |
-| `[Matrix] startup failed code=<code>` | The chat engine did not start (this used to be silent) |
-| `[updates] first launch not confirmed: matrix:<code>` | That happened on the first launch after an update |
-| `[updates] first launch: Work update failed code=<code>; quitting so the previous version is restored` | Genuine Work failure: rolling back |
-| `[updates] first launch: Work update deferred code=work_update_owner_unavailable; keeping this version, Work updates when it next starts` | The owner never came: keeping Desktop |
-| `[updates] first launch: Work update already selected code=<code>; keeping this version` | Work already on the new pin |
-| `[updates] first launch confirmed healthy version=<v> ms=<uptime>` | `shown` written on the first launch after an update |
-| `[updates] stage restored previous bundle (<decision>) cause=<cause> kept_for_retry=<bool>` | Recovery, in the restored version's log |
+When the deadline passes (or a local block appears), `startupCompletion` (`first-launch.ts:167`) records the exact
+cause and quits. The shipped behaviour for an unrecoverable paired update is unchanged, but it is no longer silent.
+Example cause: `work:work_update_owner_unavailable reason=device_unenrolled waited_ms=90000`.
 
-The launch writes its cause to `staged-swap/launch-failure.json` before it quits (`store.ts` `recordLaunchFailure`).
-Recovery reads that file and deletes it (`takeLaunchFailure`). When the launch did not record a cause, recovery uses
-what the markers show: `did_not_start`, `not_confirmed_healthy` or `swap_interrupted`. The install-failure record now
-reads, for example, `Rolled back after launch failure (restore-failed-update: work:work_update_rolled_back)`.
+- `startingUpdate` handling: round 1 added none, so nothing was removed. It is still cleared only on a successful
+  resume, and every failure now quits, so it cannot outlive a failure.
+- `finishStartup` returns nothing; tests assert outcomes (quit, `shown`, journal, records).
 
-### D: no re-staging of verified bytes
+### 3. A failed chat-engine start, then Try again
 
-`stage.ts` install keeps `prepared.json` after the swap. When recovery rolls back and that record names this exact
-version, target and staging path, and the path is free, recovery puts the failed bundle back at `journal.next` instead
-of `<next>.failed-<ts>` (`recovery.ts` `canKeepForRetry`). A retry then takes the existing
-`tryReusePreparedStage` path (`stage.ts:633`).
+A `startSdk()` failure still neither quits nor resumes Work. `finishStartup` (`first-launch.ts:205`) hands its
+single-flight completion to `chatFailed`, and `main.ts` keeps it in `pendingStartupCompletion` (`main.ts:2207`,
+`:28038`). When the person's Try again (`case 'retry'`, `main.ts:27885`) starts the engine, the same completion runs:
+the Work resume, then healthy or rollback. The launcher therefore does not undo a launch that has become healthy. If no
+retry ever succeeds, the launcher's limit decides, as for any update.
 
-That path takes a fresh content seal, runs the full pinned `codesign --verify --deep --strict --all-architectures`
-and `spctl`, seals again and compares the two. Install still compares the seal after the swap. The tamper checks are
-therefore exactly those of an ordinary reuse. Only `ditto`, normalise and `gktool` prewarm are skipped. Disk use is
-unchanged: the same copy used to sit there as `.failed-<ts>` until the next sweep. When the record does not match,
-recovery keeps the old behaviour.
+### 4. The backup launched during the wait
 
-### E: the rail after a rollback
+The wait runs before `shown`. That widened the window in which a launch of `previous.app` (for example a Dock bookmark
+that followed the rename) rolled back a healthy, running new version, from about 6 s to as much as 90 s.
 
-`src/matrix/updates/sidebar-pill.tsx`. The breaker's rolled-back state is detected as error, `install`, nothing
-downloaded and a `notAppliedVersion` (`rolledBack`). It draws a calm `retry` glyph (Refresh, no danger tone) instead of
-`error`. Its label and its screen-reader status say what happened, using placeholder copy instead of the raw internal
-reason. The one click is the existing `checkUpdates` → `checkNow` manual retry, which lifts the breaker for that
-version, downloads (the ZIP is cached) and stages through the reuse path above. The Settings row was already plain (it
-says `installFailed` and offers Try again) and is unchanged.
+- **The waiter now writes `gave-up`** (`waiter.ts:70`, next to `started` and `shown`) immediately before it opens the
+  backup, whether on its timeout or because the app exited unshown.
+- **Recovery restores in these cases** (`state.ts:254`): when `gave-up` exists, or when the `started` pid is absent or
+  dead.
+- **Otherwise it leaves the live new version alone.** When the `started` pid is alive and there is no `gave-up`, the
+  decision is `leave-starting-target` (`recovery.ts:200`): bring the new version forward and exit.
+- **The launcher's own timeouts are unchanged**, and the marker is cleared with the others when a swap starts
+  (`store.ts` `clearMarkers`).
 
-Placeholder copy keys (no new user-visible strings were written):
+**Person-initiated quit during the wait: shipped behaviour kept, and documented as a known gap.** Confirming the launch
+on quit would write `shown` while the Work home is still on the old pin, which is exactly the stranded state described
+above. So a quit during the wait still ends unconfirmed:
 
-| Key | Meaning | Wired to now |
+1. The wait sees `quitting` (Work's `closing()`) and records
+   `work:work_update_owner_unavailable reason=quitting waited_ms=…`. It does not ask for a second quit.
+2. The launcher sees the exit, writes `gave-up` and opens the backup.
+3. The person comes back on the previous version with Desktop and Work consistent.
+
+This is a surprise, but a recorded one, and it is not a new state. A healthy launch normally leaves this window within
+seconds.
+
+### 5. Mixed-version first hop: accepted and tested
+
+On hop 1 (0.20.72 → fixed) the swap, the launcher and the backup's recovery are all 0.20.72 code:
+
+- the swap deletes `prepared.json`
+- the launcher writes no `gave-up`
+- recovery ignores `launch-failure.json`, renames the failed bundle `.failed-*` and restores whenever the backup runs
+
+There is no compatibility handoff into the old build. The table shows what is provable on each hop:
+
+| Behaviour | Hop 1 (0.20.72 → fixed) | Hop 2 (fixed → next) |
 | --- | --- | --- |
-| `UpdateCopy.rolledBack` (`src/matrix/updates/copy.ts`) | Rail label and status after a Restart came back on the previous version (the update was rolled back); the click retries | each locale's `installFailed` ("The update didn't finish. Please try again.") |
+| Bounded, fenced wait; no self-rollback of a healthy launch | yes (the new process's own code) | yes |
+| Logging of each block and of `startSdk` failures | yes | yes |
+| Try again after a chat-engine failure completes start-up | yes | yes |
+| Cause in the install-failure record | no (0.20.72's recovery writes the generic reason) | yes |
+| Re-verified stage reuse after a rollback | no (0.20.72 removed `prepared.json`) | yes |
+| `gave-up` guard against a backup launched during the wait | no (0.20.72 waiter and recovery) | yes |
+| Calm retry rail state after a rollback | no (the rolled-back app is 0.20.72) | yes |
 
-### G: what was reused, and the custom gap
+The fixed build tolerates what an old-side swap leaves behind. `first-launch.test.ts` covers each item under "(6)":
 
-Reused:
+- **A stale `launch-failure.json`.** A healthy start clears it. A failing start overwrites it. A recovery that is
+  fixed code ignores one recorded for another version.
+- **A missing `prepared.json`.** The rollback renames the bundle `.failed-*`, as before.
+- **Leftover `.failed-*` directories.** They are retired with the swap's staging directory, or swept by the next stage.
 
-- the launcher and its markers: `waiter.ts:11`, `store.ts` `markStarted` / `markShown`
-- the recovery lock, journal, decision and install-failure record: `recovery.ts`, `state.ts` `launchDecision`,
-  `store.ts` `recordInstallFailure`
-- the Work selection: `work-selection.ts` `selectedWorkUpdate`, `stagedWorkSelection`
-- the owner and enrollment signals as they are: `main-work.ts` `resolveOwner` and `sameScope`, `deps.deviceServiceId`,
-  `host.enabled`
-- `confirmHealthyStart`: `cleanup.ts:127`
-- the prepared-stage reuse and its full re-verification: `stage.ts:633`
-- the circuit breaker and manual retry: `service.ts:80`, `297`
-- the rail control and its copy table: `sidebar-pill.tsx`, `copy.ts`
+### 6. Cause record hygiene
 
-The custom gap is small:
+The cause file is `staged-swap/launch-failure.json`, a code string with no paths or messages.
 
-- a bounded re-check loop over the existing precondition, plus a three-way outcome rule (`first-launch.ts`)
-- one small cause file (`store.ts`)
-- keeping `prepared.json` and choosing the restore destination (`stage.ts`, `recovery.ts`)
-- one rail branch
+- **It is cleared** at the start of every swap (`stage.ts:952`) and on every healthy start (`cleanup.ts:142`).
+- **Recovery reads it without deleting it** (`recovery.ts:217`) and clears it only after the restore and its record
+  (`recovery.ts:244`). An interruption therefore keeps it.
+- **No diagnostic file operation can throw out of recovery.** `readLaunchFailure` and `clearLaunchFailure`
+  (`store.ts:185`, `:194`) never throw, and the prepared-record removal is guarded.
+- **The specific Work code is kept.** A rolled-back trial throws `WorkSessionError('work_update_rolled_back', <reason>)`
+  (`session.ts:173`), so a trial timeout is recorded as `work:work_update_rolled_back cause=work_trial_deadline`
+  instead of collapsing into the summary code.
 
-There is no new state machine and no wrapper layer.
+### 7. Kept from round 1
+
+- **Verified-stage reuse after a rollback.** The swap keeps `prepared.json`, and recovery puts the bundle back at
+  `journal.next`. The retry re-verifies it with a fresh seal, codesign, spctl and a second seal.
+- **The calm retry rail state.** It appears when the status is error with an `install` context, nothing is downloaded
+  and a `notAppliedVersion` is set. One click runs the existing manual retry.
+
+### 8. Copy (locked, applied verbatim)
+
+`UpdateCopy.rolledBack` in `apps/desktop/src/matrix/updates/copy.ts` now carries the five locked strings, and the
+placeholder mechanism is gone. The rail never prints this label inline. It is the button's accessible name and its
+tooltip; `sidebar-pill.test.tsx` asserts the rail itself contains no text. Rail-width truncation therefore does not
+apply. The tooltip's own wrapping has not been checked on a real display.
+
+## State walk (final design)
+
+| Situation | On disk afterwards | What happens next |
+| --- | --- | --- |
+| Success (owner ready) | `shown`; journal and backup kept; cause cleared | The backup and staging directory retire about 10 min later, once Work is on the new pin; the journal is removed |
+| Wait, then success | as above | as above |
+| Deadline (or local block) | cause file; no `shown` | App quits → launcher writes `gave-up` and opens the backup → restore: target is the previous version, the failed bundle is kept at `journal.next` for re-verified reuse (or `.failed-*`), the install-failure record names the cause, the journal is removed, the breaker pauses auto-download, and the rail offers retry. No loop: a retry is a click |
+| Crash during the wait | no `shown`, `started` pid dead | Launcher writes `gave-up` and opens the backup → restore, cause `not_confirmed_healthy`. A power loss is the same: the next launch of the target sees the dead `started` pid and restores |
+| Person quits during the wait | cause `…reason=quitting`; no `shown` | As for a deadline: the previous version reopens, with Desktop and Work consistent (known gap, see 4) |
+| Second instance during the wait | unchanged | Its recovery sees a live `started` pid and decides `none`. It loses the instance lock and quits; the first instance raises its window |
+| Backup launched during the wait (hop 2) | unchanged | `leave-starting-target`: the new version is brought forward and the backup exits. The launcher still decides |
+| Backup launched during the wait (hop 1) | — | 0.20.72 recovery restores (accepted hop-1 limitation) |
+| Power loss between the renames | target missing, backup present | Any later launch: `restore-missing-target`, cause `swap_interrupted` |
+
+Every row ends with a runnable app. The journal clears on retirement or on restore. The backup retires once Work is on
+the new pin, and no path writes `shown` while Work is still on the old pin. No row loops.
 
 ## History: is this an earlier failure again?
 
 - **Stock Squirrel / ShipIt on the Mac mini.** Qualification of the stock updater failed on the slow Mac mini. The
-  stock-only harness was retired, and the prepared staged swap became the default (`eb05313b`
-  `fix(desktop): make prepared updates the default`; `docs/desktop-update-graft-2026-11-27.md`). That was a failure of
-  the install mechanism: ShipIt kept the old app. Today's swap worked: the new bundle ran.
-- **T3 updater graft, #149 (`4c2c5704`).** It introduced the paired Desktop and Work update, the journal's `work` plan
-  and `resumeUpdate` on the first launch. The precondition that fails today has been there since then. It went unseen
-  because on a fast Mac the owner and enrollment are usually ready by the time `startSdk()` returns.
-- **0.20.62 reliability overhaul, #261–#265 (`548d2ae7`, "harden macOS auto-updater staging, cache containment,
-  progress UX, and logging").** It fixed staging, cache and progress failures before the swap, and added the
-  install-failure record. That is a different stage of the update.
-- **0.20.64 (`1f2afb0d`, "eliminate macOS updater restart loops, 4x full-bundle hashing").** It fixed restart loops
-  and added the attempt-counting circuit breaker that paused auto-download here. Again, a different mechanism.
+  stock-only harness was retired, and the prepared staged swap became the default (`eb05313b`;
+  `docs/desktop-update-graft-2026-11-27.md`). That was the install mechanism failing: ShipIt kept the old app. Today
+  the swap worked.
+- **T3 updater graft, #149 (`4c2c5704`).** It introduced the paired Desktop and Work update and `resumeUpdate` on the
+  first launch. The single-shot owner check has been there since then. It went unseen because on a fast Mac the owner
+  and enrollment are usually ready in time.
+- **0.20.62 reliability overhaul, #261–#265 (`548d2ae7`).** It fixed staging, cache and progress failures before the
+  swap. That is a different stage of the update.
+- **0.20.64 (`1f2afb0d`).** It fixed restart loops and added the attempt-counting breaker. A different mechanism.
 
-**Verdict: today's failure is a new mechanism.** The first launch of a correctly installed build quit itself, and its
-own startup turned a transient Work-owner precondition into a quit-and-rollback, discarding the error. None of the
-earlier fixes touched that block.
+**Verdict: a new mechanism.** A correctly installed build's own first launch turned a transient Work-owner
+precondition into a silent quit-and-rollback.
 
 ## Why a DMG release smoke cannot catch it
 
-A DMG install has no swap journal and no Work plan, so `plannedWork` is `undefined`. `resumeUpdate` returns at once and
-the quit branch is never reached. The defect needs all of the following together:
+A DMG install has no swap journal and no Work plan, so `resumeUpdate` returns at once. The defect needs all of the
+following together:
 
-- an in-app update FROM a previous version
-- with Work live at Restart, so the journal carries `work`
-- on a Mac slow enough that the owner read or device enrollment lands after `startSdk()` returns
+- an in-app update from a previous version
+- Work live at Restart, so the journal carries `work`
+- a Mac slow enough that the owner read or device enrollment lands after start-up reaches the check
 
 ## Acceptance on the Mac mini (coordinator)
 
 Prerequisites:
 
-- The fixed build is published to a disposable or beta feed, as in `docs/desktop-update-graft-2026-11-27.md`.
+- The fixed build, and a fixed-plus-one test build, are published to a disposable or beta feed
+  (`docs/desktop-update-graft-2026-11-27.md`).
 - Work is open and running before each Restart, so the swap is paired.
-- Logs are in `~/Library/Logs/Atum/main.log`, or the path the build reports. Staging state is in
-  `~/Library/Caches/com.atum.matrix-candidate/staged-swap/`.
+- Logs are in main.log. Staging state is in `~/Library/Caches/com.atum.matrix-candidate/staged-swap/`.
 
-**1. INTO the fixed build** (from 0.20.72 or earlier). Run it 3 times, reinstalling the old version from its DMG
-between runs.
+### Provable on hop 1 (0.20.72 → fixed)
 
-1. Start the old version, open Work, and let the fixed version download. Click Restart.
-2. Expect it to reopen on the fixed version with no rollback. In main.log, in this order:
-   - `[atum-work] update resume_waiting reason=…` (may be absent if the owner was ready at once)
-   - `[atum-work] update resume_ready waited_ms=…`
+Run it 3 times, reinstalling 0.20.72 from its DMG between runs.
+
+1. Start 0.20.72, open Work, let the fixed version download, and click Restart.
+2. Expect: the app reopens on the fixed version and stays there.
+3. In main.log, in this order:
+   - `[atum-work] update resume_waiting reason=…` and `resume_ready waited_ms=…`, **only if a wait happened**: neither
+     appears when the owner was ready at once.
    - `[atum-work] update update_reset_before_snapshot`, then `update_snapshot_taken`, `update_trial_prepared`,
-     `update_committed`
-   - `[updates] first launch confirmed healthy version=<fixed>`
-3. Then:
-   - `staged-swap/install-failure.json` is absent.
-   - About 10 minutes later: `[updates] stage backup retired after healthy launch`.
+     `update_committed`.
+   - `[updates] first launch confirmed healthy version=<fixed>`.
+4. About 10 min later: `[updates] stage backup retired after healthy launch`.
+5. There is no `install-failure.json`.
 
-**2. FROM the fixed build** to a fixed-plus-one test build. Run it 3 times in a row, alternating a freshly booted Mac
-mini with one that is busy (for example, a build running). Expect the same lines as in step 1.
+Not provable on hop 1, because 0.20.72 code runs those parts: a recorded cause, stage reuse, the `gave-up` guard and
+the new rail state.
 
-**3. Deferral path.** Disconnect the network right after clicking Restart (from the fixed build).
+### Provable on hop 2 (fixed → fixed+1)
 
-- Expect `resume_waiting reason=owner_unresolved`, then about 90 s later
-  `resume_unavailable reason=owner_unresolved waited_ms=9…`.
-- Then `[updates] first launch: Work update deferred code=work_update_owner_unavailable; keeping this version, Work
-  updates when it next starts`, then `first launch confirmed healthy`.
-- No rollback.
-- Reconnect and open Work. Expect `[atum-work] update update_committed`.
+**A. Success.** Run it 3 consecutive times, alternating a freshly booted mini with a busy one (for example, a build
+running). Expect the same lines as on hop 1.
 
-**4. Genuine rollback still works.** Use a signed, unpublished test build whose Work update fails. For example, its
-shipped Work pin manifest names a wrong `sha256` for `work-runtime/t3`. A corrupted binary would fail codesign at
-staging instead. This one is optional if no such build is at hand.
+**B. Deadline.** Gate the Work readiness signal only, not the whole network: pulling the network can break Matrix
+before the Work check, which tests the wrong path. The wait needs two signals:
 
-- Expect `[updates] first launch: Work update failed code=work_update_pin_unverified; quitting …`.
-- The previous version reopens, and its log says
-  `[updates] stage restored previous bundle (restore-failed-update) cause=work:work_update_pin_unverified
-  kept_for_retry=true`.
-- `install-failure.json` has that reason.
-- The rail shows the calm retry glyph.
-- Click it. The log shows `stage reused verified bundle version=…`, with no `stage phase=unpack` line.
+- the owner principal: `readDomain`, the platform identity read
+- this Mac's active device enrollment: `deviceServiceId`, from the device registry
+
+Block the platform host that serves one of them, and leave the Matrix homeserver reachable. Do this with a
+`pf`/Little Snitch rule or an `/etc/hosts` entry added just before Restart and removed afterwards.
+
+**Not verified here:** which hostnames serve the platform identity and registry calls on this build. Read them from
+the build's config, or from main.log's request lines, before the run. If they share a host with Matrix, this gate
+cannot be made specific without a test build. Do **not** revoke the device: a revocation runs the device-revoke flow,
+not a transient delay.
+
+1. After Restart, expect `resume_waiting reason=device_unenrolled`.
+2. About 90 s later: `resume_unavailable reason=device_unenrolled waited_ms=900…`.
+3. Then: `[updates] first launch: Work update could not resume (work:… reason=device_unenrolled waited_ms=…); quitting
+   so the previous version is restored`.
+4. The previous version reopens. Its log says `[updates] stage restored previous bundle (restore-failed-update)
+   cause=work:work_update_owner_unavailable reason=device_unenrolled waited_ms=… kept_for_retry=true`.
+5. The rail shows the calm retry glyph with "Still on previous version. Click to retry."
+6. Restore the device enrollment and click the rail. Expect `stage reused verified bundle version=…` with no
+   `stage phase=unpack` line, then a successful update.
+
+**C. Backup launched during the wait.** During B's wait, open the old copy from a Dock bookmark that points into
+`staged-swap/previous.app`. Expect `[updates] stage backup launched while the new version is still starting; leaving it
+alone`, and the new version stays.
+
+**D. Genuine Work failure (optional).** Use a signed, unpublished test build with a valid pin digest whose Work trial
+exits before `prepared`. A wrong shipped SHA-256 fails `prepareUpdate()` while the old app is still running, so it
+never reaches a rollback.
+
+1. Expect `update_trial_failed`, then `resume_failed code=work_update_rolled_back cause=<child code>`, then
+   `Work update could not resume (work:work_update_rolled_back cause=…)`.
+2. The rollback's log names that cause.
 
 ## Verification
 
-Run from `apps/desktop`, with `node_modules` (and the repo root's) symlinked to the shared-deps checkout, as the other
-recent docs did. The Mac's load average was about 110 because of other agents.
+Run from `apps/desktop`, with `apps/desktop/node_modules` linked to the shared-deps checkout's `apps/desktop/node_modules`
+and the repo root's `node_modules` linked to the shared-deps root. Nothing was installed. The load average was 100–230
+from other agents.
 
 | Command | Result |
 | --- | --- |
-| `npx vitest run --project electron electron/atum-staged-swap/ electron/t3-updates/` (default 15 s timeout) | 127 passed, 9 failed. All 9 were timeouts in pre-existing tests (background-priority `rm` under load); the set changed between runs |
-| the same command with `--testTimeout=180000` | 136 passed, 0 failed (6 files) |
+| `npx vitest run --project electron --testTimeout=180000 electron/atum-staged-swap/ electron/t3-updates/ electron/work/session/` | 237 passed, 3 skipped, 0 failed (18 files) |
 | `npx vitest run --project ui --testTimeout=120000 src/matrix/updates/ src/app/settings/about-settings.test.tsx` | 50 passed |
-| `npm run typecheck` (boundary + `tsc` for `.`, consumer-browser, electron) | exit 0 (with `apps/desktop/node_modules` linked to shared-deps `apps/desktop/node_modules`; linking it to the root `node_modules` instead fails to resolve `@assistant-ui/react-streamdown`, which is environmental) |
-| `npx tsc -p tsconfig.electron.json --noEmit` (re-run after the last `main-work.ts` edit) | exit 0 |
-| `npm run lint -- --quiet` | exit 0 (warnings only: `padding-line-between-statements`, as in the surrounding code) |
+| `npm run typecheck` (boundary + `tsc` for `.`, consumer-browser, electron) | exit 0 |
+| `npm run lint -- --quiet` | exit 0 |
+| `python3 scripts/public_guard.py --base origin/main --head HEAD` | PASS (run after committing) |
 
-New tests:
+Mutation checks (do the new tests fail without the change?):
 
-- `electron/atum-staged-swap/first-launch.test.ts`:
-  - (1) an owner not ready for 6 s → no quit, confirmed, Work commits
-  - (2) a genuine Work failure, or a pin mismatch → rollback with the real recorded cause
-  - (3) a chat-engine error with Work pending → no quit and no Work resume, and the cause is named if the launcher
-    rolls back
-  - deferral, keep-after-select, bounds, the closing state, and code sanitising
-- `stage.test.ts`: (4) a retry after a rollback re-verifies the kept bundle without `ditto` or `gktool`; without a
-  record, the `.failed-` copy is kept and the cause comes from the markers
-- `sidebar-pill.test.tsx`: the rolled-back rail state
+- Reverting the `leave-starting-target` decision fails "(5) leaves a live, starting new version alone".
+- Removing the deadline race fails "(2) a read still in flight at the deadline…" (it hangs to the test timeout).
+
+The other new tests assert behaviour that did not exist before round 2, so they fail on round 1 by construction:
+
+- the absolute deadline
+- local blocks before the read
+- the completion after a retry
+- a cause read without deleting
+- clearing at the swap
+- `gave-up`
+- the trial-timeout detail
 
 ## Known gaps and deferred work
 
-- **A transient chat-engine failure on the first launch** still ends in a rollback after the launcher's 300 s limit,
-  because nothing confirms the launch later. This behaviour predates the fix, applies to every update, and is not
-  today's mechanism. A follow-up could confirm on the first `ready` snapshot. Now the reason is at least logged and
-  recorded.
-- **A deferred Work update** keeps the swap's backup until Work moves to the new pin. Until then a later staged update
-  refuses with `Rollback copy still retained`. This is the same pre-existing behaviour as any `work: null` update whose
-  home has not moved yet.
-- **After deferral, Work stays down** until the owner resolves. If Work's own trial later fails on N+1, Work stays
-  unavailable until the next Desktop update. Before the fix, that pair would have been rolled back.
-- **The second automatic retry** (`attempts >= 2`) still shows the Settings "Download Atum" escalation
-  (`recovery: 'manual_download'`). It is unchanged.
-- **A stale `launch-failure.json`** written by a launch that later confirms is left behind. It only matches the same
-  `toVersion` and is consumed on the next rollback, so it is harmless.
-- **The root cause is inferred, not observed.** The first occurrence on the new build will name the missing half of the
-  owner.
+- **Hop 1 limitations** (table above). A backup launched during the wait on hop 1 rolls back a healthy new version,
+  and that window is now up to 90 s instead of about 6 s. Hop-1 rollbacks record the generic reason and re-unpack on
+  retry.
+- **A person quitting during the wait** comes back on the previous version (see 4).
+- **A chat-engine failure that is never retried successfully** still ends in a rollback at the launcher's 300 s limit.
+- **The second automatic retry** (`attempts >= 2`) still shows Settings' "Download Atum" escalation.
+- **The root cause is inferred, not observed.** The new logging will name it on the next occurrence.

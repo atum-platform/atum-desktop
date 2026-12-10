@@ -366,7 +366,8 @@ describe('update through the session', () => {
     }
 
     events.length = 0
-    await expect(session.start()).rejects.toMatchObject({ code: 'work_update_rolled_back' })
+    // The summary code keeps the trial's own reason, so the first launch can record it.
+    await expect(session.start()).rejects.toMatchObject({ code: 'work_update_rolled_back', detail: 'migration_failed' })
 
     // exactly one start of the new binary, the failed trial; nothing after the restore
     expect(events.filter(event => event.startsWith('start:'))).toEqual(['start:0.1.12:nocont:trial'])

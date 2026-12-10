@@ -3,7 +3,7 @@ import { type ChildProcess, spawn } from 'node:child_process'
 /**
  * The launcher that outlives the old main process.
  *
- * Arguments: PARENT_PID TARGET BACKUP STARTED SHOWN RELAUNCH OPENER NO_START_SECONDS LIVE_SECONDS
+ * Arguments: PARENT_PID TARGET BACKUP STARTED SHOWN RELAUNCH OPENER NO_START_SECONDS LIVE_SECONDS [GAVE_UP]
  *
  * It never changes either bundle. It only waits for the old process, reopens the target, and, if the new
  * version fails to put a window up, reopens the signed backup, which restores itself (recovery.ts).
@@ -18,6 +18,7 @@ relaunch=$6
 opener=$7
 no_start_limit=$8
 live_limit=$9
+gave_up=\${10}
 
 # 1. Wait for the old main process to exit. Both renames happen before it does.
 while kill -0 "$parent" 2>/dev/null; do
@@ -64,7 +65,11 @@ if [ -f "$shown" ]; then
   exit 0
 fi
 
-# 4. The new version never showed a window. Reopen the old one; it swaps itself back.
+# 4. The new version never showed a window. Say so first (recovery in the backup only rolls back a new version
+#    that is still alive when this marker exists), then reopen the old one; it swaps itself back.
+if [ -n "$gave_up" ]; then
+  : > "$gave_up" 2>/dev/null
+fi
 if [ -d "$backup" ]; then
   "$opener" -n "$backup"
 fi
@@ -77,6 +82,8 @@ export interface WaiterOptions {
   backup: string
   startedMarker: string
   shownMarker: string
+  /** Written just before the backup is opened because the launcher gave up on the new version. */
+  gaveUpMarker?: string
   relaunch: boolean
   opener?: string
   noStartSeconds?: number
@@ -88,7 +95,7 @@ export function waiterArguments(options: WaiterOptions): string[] {
     '-c', WAITER_SCRIPT, 'atum-staged-launch',
     String(options.parentPid), options.target, options.backup, options.startedMarker, options.shownMarker,
     options.relaunch ? '1' : '0', options.opener ?? '/usr/bin/open',
-    String(options.noStartSeconds ?? 60), String(options.liveSeconds ?? 300)
+    String(options.noStartSeconds ?? 60), String(options.liveSeconds ?? 300), options.gaveUpMarker ?? ''
   ]
 }
 

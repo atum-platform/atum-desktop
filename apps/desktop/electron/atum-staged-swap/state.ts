@@ -88,8 +88,10 @@ export function describeSnapshotDiff(
 ): SnapshotDiff {
   let total = 0
   const sample: string[] = []
+
   const record = (entry: string) => {
     total++
+
     if (sample.length < limit) {sample.push(entry)}
   }
 
@@ -208,6 +210,7 @@ export function parseJournal(raw: unknown, home: string, root: string): Journal 
   }
 
   const work = value.work as Partial<StagedWorkUpdate> | null | undefined
+
   if (work != null && (typeof work !== 'object' || typeof work.id !== 'string' || !/^[0-9a-f-]{36}$/u.test(work.id) ||
       typeof work.accountKey !== 'string' || !/^[a-f0-9]{32,64}$/u.test(work.accountKey) ||
       typeof work.pin !== 'string' || !/^\d+\.\d+\.\d+$/u.test(work.pin))) {return null}
@@ -216,7 +219,8 @@ export function parseJournal(raw: unknown, home: string, root: string): Journal 
     ...(work !== undefined ? { work: work as StagedWorkUpdate | null } : {}) }
 }
 
-export type LaunchDecision = 'none' | 'restore-missing-target' | 'restore-failed-update' | 'leave-healthy-backup' | 'drop-stale-journal'
+export type LaunchDecision =
+  | 'none' | 'restore-missing-target' | 'restore-failed-update' | 'leave-healthy-backup' | 'leave-starting-target' | 'drop-stale-journal'
 
 export interface LaunchFacts {
   /** This process's bundle: the target, the backup, the staged copy, or something unrelated. */
@@ -227,6 +231,8 @@ export interface LaunchFacts {
   /** The new version's recorded start (its pid) when it began but never showed a window. */
   startedPid: number | null
   startedAlive: boolean
+  /** The update launcher gave up on the new version and opened the backup (waiter.ts writes `gave-up` first). */
+  gaveUp?: boolean
 }
 
 /** What a launch should do about an in-flight or finished swap. Keyed on the filesystem and the journal,
@@ -240,8 +246,13 @@ export function launchDecision(facts: LaunchFacts): LaunchDecision {
   // Swap finished. The new version has proven itself once it showed a window.
   if (facts.shown) {return facts.self === 'backup' ? 'leave-healthy-backup' : 'none'}
 
-  // The backup running while the new version never showed: the waiter's timeout, or a manual launch.
-  if (facts.self === 'backup') {return 'restore-failed-update'}
+  // The backup running while the new version never showed. When the launcher gave up on it (timeout, or it exited
+  // unshown) or it is not running, restore. A new version that is alive and still starting (it may be waiting for
+  // its Work owner) and that the launcher has not given up on is left alone: this is a Dock bookmark or a manual
+  // launch of the old copy, and the launcher's own limit still decides.
+  if (facts.self === 'backup') {
+    return facts.startedPid !== null && facts.startedAlive && !facts.gaveUp ? 'leave-starting-target' : 'restore-failed-update'
+  }
 
   // The new version running, but an earlier launch of it started and died before its window.
   if (facts.self === 'target' && facts.startedPid !== null && !facts.startedAlive) {return 'restore-failed-update'}

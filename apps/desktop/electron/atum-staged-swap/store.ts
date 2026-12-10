@@ -162,12 +162,15 @@ export function clearInstallFailure(root: string): void {
 }
 
 const LAUNCH_FAILURE = 'launch-failure.json'
-/** Codes only (`work:work_update_rolled_back`): never a message that could carry a path or a secret. */
-const LAUNCH_FAILURE_CAUSE = /^[a-z][a-z0-9_:.-]{0,95}$/u
+/** Codes only (`work:work_update_owner_unavailable reason=device_unenrolled waited_ms=90000`): never a message that
+ * could carry a path or a secret. */
+const LAUNCH_FAILURE_CAUSE = /^[a-z][a-z0-9_:.= -]{0,159}$/u
 
 /**
  * Why the new version's first launch gave up, written by that launch just before it quits. The recovery that
- * restores the backup names it in the install-failure record instead of a generic "launch failure".
+ * restores the backup names it in the install-failure record instead of a generic "launch failure". Cleared when a
+ * swap starts (stage.ts install) and when a launch proves healthy (cleanup.ts confirmHealthyStart), so a retry never
+ * inherits an earlier attempt's cause.
  */
 export function recordLaunchFailure(root: string, toVersion: string, cause: string): void {
   if (!LAUNCH_FAILURE_CAUSE.test(cause)) {return}
@@ -178,17 +181,18 @@ export function recordLaunchFailure(root: string, toVersion: string, cause: stri
   } catch { /* The rollback matters more than its explanation. */ }
 }
 
-/** Read and delete the recorded cause; only one written for this exact version counts. */
-export function takeLaunchFailure(root: string, toVersion: string): string | null {
-  const file = path.join(root, LAUNCH_FAILURE)
-  const value = readJson(file) as { toVersion?: unknown; cause?: unknown } | null
+/** The recorded cause for this exact version, or null. Reads only: recovery clears it after the restore. Never throws. */
+export function readLaunchFailure(root: string, toVersion: string): string | null {
+  const value = readJson(path.join(root, LAUNCH_FAILURE)) as { toVersion?: unknown; cause?: unknown } | null
 
-  if (value === null) {return null}
-  rmSync(file, { force: true })
-
-  return value.toVersion === toVersion && typeof value.cause === 'string' && LAUNCH_FAILURE_CAUSE.test(value.cause)
+  return value?.toVersion === toVersion && typeof value.cause === 'string' && LAUNCH_FAILURE_CAUSE.test(value.cause)
     ? value.cause
     : null
+}
+
+/** Best effort, never throws: a diagnostics file must never stop a swap, a restore or a healthy start. */
+export function clearLaunchFailure(root: string): void {
+  try {rmSync(path.join(root, LAUNCH_FAILURE), { force: true })} catch { /* Diagnostics only. */ }
 }
 
 export function appendProgress(root: string, line: string): void {
@@ -259,10 +263,17 @@ export function readStartedPid(handoffDirectory: string): number | null {
   }
 }
 
-export const markerExists = (handoffDirectory: string, name: 'started' | 'shown') => existsSync(path.join(handoffDirectory, name))
+/**
+ * `started`: the new version owns the instance lock (its pid). `shown`: it proved itself (cleanup.ts
+ * confirmHealthyStart). `gave-up`: the update launcher stopped waiting for it (timeout, or it exited unshown) and is
+ * about to open the signed backup (waiter.ts). Only `gave-up` lets a backup that finds the new version alive roll it back.
+ */
+export type HandoffMarker = 'started' | 'shown' | 'gave-up'
+
+export const markerExists = (handoffDirectory: string, name: HandoffMarker) => existsSync(path.join(handoffDirectory, name))
 
 export function clearMarkers(handoffDirectory: string): void {
-  for (const name of ['started', 'shown']) {rmSync(path.join(handoffDirectory, name), { force: true })}
+  for (const name of ['started', 'shown', 'gave-up']) {rmSync(path.join(handoffDirectory, name), { force: true })}
 }
 
 const RECOVERY_LOCK = 'recovery.lock'
