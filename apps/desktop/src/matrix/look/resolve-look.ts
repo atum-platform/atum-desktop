@@ -13,6 +13,8 @@ import {
 } from '../../../shared/look-pack'
 import type { MatrixRoom, MatrixSnapshot } from '../../../shared/matrix'
 
+import { hairlineForRatio, inkOnFill, lookContrast } from './contrast'
+
 export type LookCssProperties = CSSProperties & Record<`--${string}`, string | number | undefined>
 
 export interface ResolvedConversationLook {
@@ -70,18 +72,36 @@ export function lookAssetUrl(sha256: string): string {
 }
 
 /** Validated descriptor values become custom properties; selectors see no app or pack identity. */
+/** The ground's derived inks and hairline, or the tone's defaults when the pack has none. */
+export function groundInks(
+  ground: LookPackGround,
+  derived: LookPackDerivedGround | undefined
+): Pick<LookPackDerivedGround, 'ink' | 'ink_soft' | 'ink_muted' | 'ink_faint' | 'line'> {
+  const dark = ground.tone === 'dark'
+
+  return {
+    ink: derived?.ink ?? (dark ? '#FFFFFFFF' : '#151515FF'),
+    ink_soft: derived?.ink_soft ?? (dark ? '#FFFFFFF2' : '#151515F2'),
+    ink_muted: derived?.ink_muted ?? (dark ? '#FFFFFFE6' : '#151515E6'),
+    ink_faint: derived?.ink_faint ?? (dark ? '#FFFFFFB3' : '#151515B3'),
+    line: derived?.line ?? (dark ? '#FFFFFFA6' : '#151515A6')
+  }
+}
+
 export function groundStyle(
   ground: LookPackGround,
   derived: LookPackDerivedGround | undefined,
   use: 'full' | 'thumb' = 'full'
 ): LookCssProperties {
+  const inks = groundInks(ground, derived)
+
   const style: LookCssProperties = {
     '--look-base': ground.base,
-    '--atum-ink': derived?.ink ?? (ground.tone === 'dark' ? '#FFFFFFFF' : '#151515FF'),
-    '--atum-ink-soft': derived?.ink_soft ?? (ground.tone === 'dark' ? '#FFFFFFF2' : '#151515F2'),
-    '--atum-ink-muted': derived?.ink_muted ?? (ground.tone === 'dark' ? '#FFFFFFE6' : '#151515E6'),
-    '--atum-ink-faint': derived?.ink_faint ?? (ground.tone === 'dark' ? '#FFFFFFB3' : '#151515B3'),
-    '--atum-line': derived?.line ?? (ground.tone === 'dark' ? '#FFFFFFA6' : '#151515A6'),
+    '--atum-ink': inks.ink,
+    '--atum-ink-soft': inks.ink_soft,
+    '--atum-ink-muted': inks.ink_muted,
+    '--atum-ink-faint': inks.ink_faint,
+    '--atum-line': inks.line,
     '--look-scrim': derived?.scrim ?? ground.base,
     '--look-band-ink': ground.tone === 'dark' ? '#FFFFFFFF' : '#151515FF'
   }
@@ -157,6 +177,84 @@ function identityStyle(tokens: LookPackChatTokens | null, accent: string | null)
   return style
 }
 
+export type ChatChipTone = 'neutral' | 'subtle' | 'accent'
+
+export interface ChatChipToneLook {
+  fill: string
+  ink: string
+  line: string
+}
+
+export interface ChatChipLook {
+  /** The composer's declared radius; absent keeps the Kit's pill. */
+  radius?: string
+  tones: Record<ChatChipTone, ChatChipToneLook>
+}
+
+const NO_FILL = 'transparent'
+
+/**
+ * The composer chips' colours on a look (docs/app-look-chips-typing-direct-open-1210.md), the mapping agreed with the
+ * platform and iOS (atum-protocol `look-pack.ts`). Only declared values are used:
+ * - neutral: the composer's fill and ink, and the ground's hairline when that fill is under 3:1
+ *   against the ground's base (so the pill stays visible on a light look);
+ * - subtle: no fill, the ground's soft ink and hairline;
+ * - accent: the look's accent with black or white ink, whichever contrasts more (the look has no
+ *   accent ink, and the composer's action colour is not it); no accent means the neutral row;
+ * - no chat tokens or no composer tokens: every tone is the ground's inks and hairline, unfilled.
+ */
+export function chatChipLook(input: {
+  tokens: LookPackChatTokens | null
+  ground: LookPackGround
+  derived: LookPackDerivedGround | undefined
+  accent: string | null
+}): ChatChipLook {
+  const { tokens, ground, accent } = input
+  const inks = groundInks(ground, input.derived)
+  const composer = tokens?.composer
+  const subtle = { fill: NO_FILL, ink: inks.ink_soft, line: inks.line }
+
+  if (!tokens || !composer) {
+    const plain = { fill: NO_FILL, ink: inks.ink, line: inks.line }
+
+    return { tones: { neutral: plain, subtle, accent: plain } }
+  }
+
+  const contrast = lookContrast(composer.fill, ground.base)
+
+  const neutral = {
+    fill: composer.fill,
+    ink: composer.ink,
+    // An unmeasurable pair keeps the hairline: a pill that may vanish is the worse failure.
+    line: contrast === null || hairlineForRatio(contrast) ? inks.line : NO_FILL
+  }
+
+  return {
+    radius: BUBBLE_RADII[tokens.radii.composer],
+    tones: {
+      neutral,
+      subtle,
+      accent: accent ? { fill: accent, ink: inkOnFill(accent), line: NO_FILL } : neutral
+    }
+  }
+}
+
+function chatChipStyle(look: ChatChipLook): LookCssProperties {
+  const style: LookCssProperties = {}
+
+  if (look.radius) {
+    style['--look-chip-radius'] = look.radius
+  }
+
+  for (const [tone, colours] of Object.entries(look.tones)) {
+    style[`--look-chip-${tone}-fill`] = colours.fill
+    style[`--look-chip-${tone}-ink`] = colours.ink
+    style[`--look-chip-${tone}-line`] = colours.line
+  }
+
+  return style
+}
+
 function directApp(snapshot: Pick<MatrixSnapshot, 'apps' | 'identity'>, room: MatrixRoom): AppDescriptor | undefined {
   if (!room.direct || room.membership !== 'join' || !snapshot.identity) {
     return undefined
@@ -225,6 +323,8 @@ export function resolveConversationLook({
       : identityPack.accent.light
     : null
 
+  const derived = pack ? appearanceDerived(pack, appearance) : undefined
+
   return {
     pack,
     ground,
@@ -232,9 +332,10 @@ export function resolveConversationLook({
     tokens,
     hasIdentityColors: Boolean(tokens || accent),
     style: {
-      ...(ground ? groundStyle(ground, appearanceDerived(pack!, appearance)) : {}),
+      ...(ground ? groundStyle(ground, derived) : {}),
       ...(ground ? chatGlassStyle(ground.tone) : {}),
-      ...identityStyle(tokens, accent)
+      ...identityStyle(tokens, accent),
+      ...(ground ? chatChipStyle(chatChipLook({ tokens, ground, derived, accent })) : {})
     },
     selection: accountData
   }
