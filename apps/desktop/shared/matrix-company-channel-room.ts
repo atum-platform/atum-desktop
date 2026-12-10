@@ -1,5 +1,6 @@
-import type { MatrixRoom } from './matrix'
+import type { MatrixRoom, MatrixSnapshot } from './matrix'
 import { isCompanyPrivateCosClaim } from './matrix-company-private-cos-claim'
+import { matrixNotesSelfCompanyId } from './matrix-notes-self'
 
 /** Immutable metadata for new plain Team Space channel and conversation rooms. */
 export const MATRIX_COMPANY_CHANNEL_TYPE = 'io.atum.company_channel.v1'
@@ -208,4 +209,32 @@ export function isTeamSpaceRoom(
   >> | null | undefined
 ): boolean {
   return Boolean(room?.companyChannel) || isCompanyConversationRoom(room) || isCompanyPrivateCosClaim(room)
+}
+
+/**
+ * Whether a room draws Team Space's Slack layout: a company channel or conversation, a company bot DM claim, or this
+ * account's company-scoped "You" notes room (a scope the notes snapshot verified, never a room merely typed as notes).
+ * Layout only: threads, Saved, company lookups and the bot's name and face keep their own verified checks, so an
+ * unverified bot DM claim gets the layout and a neutral face. The personal "You" notes and Personal chats stay out.
+ */
+export function teamSpacePresentation(
+  room: Partial<Pick<MatrixRoom,
+    'companyChannel' | 'companyConversation' | 'companyPrivateCos' | 'companyPrivateCosBound' |
+    'companyPrivateCosClaim' | 'id' | 'membership' | 'roomType'
+  >> | null | undefined,
+  snapshot: Partial<Pick<MatrixSnapshot, 'notesSelf'>> | null | undefined
+): boolean {
+  return isTeamSpaceRoom(room) || Boolean(room?.id && matrixNotesSelfCompanyId(snapshot?.notesSelf, room.id))
+}
+
+/** Slack tints a message that mentions you in a channel or group DM only: in a DM (a person's or the bot's) every
+ * message is to you, so a mention there draws no tint. A company conversation of more than two joined people is a
+ * group DM (Matrix membership, a display hint like everything this decides). */
+export function teamSpaceMentionTint(
+  room: Partial<Pick<MatrixRoom, 'companyChannel' | 'companyConversation' | 'participants' | 'roomType'>> | null | undefined
+): boolean {
+  return Boolean(room?.companyChannel) || (
+    isCompanyConversationRoom(room) &&
+    (room?.participants ?? []).filter(member => member.membership === 'join').length > 2
+  )
 }
