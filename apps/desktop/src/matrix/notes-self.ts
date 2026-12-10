@@ -235,6 +235,8 @@ function matrixNotesSelfScope(
     }
   }
 
+  let publishedView: string | undefined
+
   const converge = async (): Promise<MatrixNotesSelfScopeSnapshot> => {
     const rooms = inspection()
     const winner = rooms.winner
@@ -289,7 +291,14 @@ function matrixNotesSelfScope(
     }
 
     const next = view()
-    changed()
+    // Republish only when the view moved: every /sync ends in SYNCING -> SYNCING (M-C2).
+    const json = JSON.stringify(next)
+
+    if (json !== publishedView) {
+      publishedView = json
+      changed()
+    }
+
     wake()
 
     return next

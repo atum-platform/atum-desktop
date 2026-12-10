@@ -55,8 +55,10 @@ export function matrixStarterOnboarding(
     onChange: next => { if (next === 'offline' && synced && !stopped) { synced = false; changed() } }
   })
   const sync = (state: string, _previous?: unknown, data?: unknown) => {
+    const was = synced
     synced = matrixSyncedAfter(synced, state, health.observe(state, data))
-    changed()
+    // Republish only when it moved: every /sync ends in SYNCING -> SYNCING (M-C2).
+    if (synced !== was) { changed() }
   }
   client.on(ClientEvent.Sync, sync)
 

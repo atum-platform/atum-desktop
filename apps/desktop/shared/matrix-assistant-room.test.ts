@@ -78,6 +78,8 @@ describe('the assistant room display hint', () => {
   it('recognises a plain two-member assistant room as it does an encrypted one', () => {
     expect(isAssistantRoom(summary({ plainAgent: true }), OWNER, AGENT)).toBe(true)
     expect(isAssistantRoom(summary({ encrypted: true }), OWNER, AGENT)).toBe(true)
+    // M-C2 lazy members: two loaded members are not two members until the list is complete.
+    expect(isAssistantRoom(summary({ encrypted: true, membersPartial: true }), OWNER, AGENT)).toBe(false)
   })
 
   it('ignores historical left or banned members while still rejecting active third members', () => {

@@ -12,6 +12,7 @@ import {
 } from '../../shared/matrix'
 import type { MatrixGoogleFenceObservation } from '../../shared/matrix-google-fence'
 import type { MatrixSendDiagnosticObservation } from '../../shared/matrix-send-failure'
+import type { MatrixSnapshotUpdate } from '../../shared/matrix-snapshot-lanes'
 import type { MatrixUndecryptableObservation } from '../../shared/matrix-undecryptable'
 import type { MatrixSdkHostCommand, MatrixSdkHostPort } from '../../src/matrix/sdk-host-port'
 
@@ -21,6 +22,7 @@ contextBridge.exposeInMainWorld('matrixSdkHost', {
   configuration: () => ipcRenderer.invoke(channel.sdkConfig),
   refresh: (handle: string) => ipcRenderer.invoke(channel.sdkRefresh, handle),
   snapshot: (value: MatrixSnapshot) => ipcRenderer.send(channel.sdkSnapshot, value),
+  snapshotUpdate: (value: MatrixSnapshotUpdate) => ipcRenderer.send(channel.sdkSnapshotUpdate, value),
   invocation: (value: MatrixInvocationHint) => ipcRenderer.send(channel.sdkInvocation, value),
   notification: (value: MatrixNotificationHint) => ipcRenderer.send(channel.sdkNotification, value),
   googleFence: (value: MatrixGoogleFenceObservation) => ipcRenderer.send(channel.sdkGoogleFence, value),

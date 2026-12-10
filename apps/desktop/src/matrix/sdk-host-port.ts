@@ -8,6 +8,7 @@ import type {
 } from '../../shared/matrix'
 import type { MatrixGoogleFenceObservation } from '../../shared/matrix-google-fence'
 import type { MatrixSendDiagnosticObservation } from '../../shared/matrix-send-failure'
+import type { MatrixSnapshotUpdate } from '../../shared/matrix-snapshot-lanes'
 import type { MatrixUndecryptableObservation } from '../../shared/matrix-undecryptable'
 
 import type { MatrixAppBotEvent } from './sdk-app-bot'
@@ -39,6 +40,10 @@ export interface MatrixSdkHostPort {
   /** The SDK's current state, after every change that matters to the host. Called from the
    * SDK's own event handling, like `invocation`: it returns at once and never throws. */
   snapshot(value: MatrixSnapshot): void
+  /** Optional split delivery (shared/matrix-snapshot-lanes.ts). A host that has it receives the
+   * initial full snapshot and then only roster / open-room / ephemeral deltas, instead of
+   * `snapshot`, so a typing tick never re-sends the whole room list and open timeline. */
+  snapshotUpdate?(value: MatrixSnapshotUpdate): void
   /** An event in a watched room that may be an invocation; a hint only, which the host
    * re-reads through the SDK before acting on it. */
   invocation(value: MatrixInvocationHint): void
@@ -69,4 +74,4 @@ export interface MatrixSdkHostPort {
  *   token. No credential crosses in the command itself. Its result is whether the SDK took
  *   a new token; an SDK without a refresh handle takes none.
  */
-export type MatrixSdkHostCommand = MatrixSdkCommand | { kind: 'stop' } | { kind: 'renewed' }
+export type MatrixSdkHostCommand = MatrixSdkCommand | { kind: 'stop' } | { kind: 'renewed' } | { kind: 'snapshotFull' }

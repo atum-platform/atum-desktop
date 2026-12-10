@@ -406,6 +406,11 @@ describe("an agent host's token refresh", () => {
     expect(human.threadSupport).toBe(true)
     expect(boundSdkConfiguration(account, 'agent', agent)).not.toHaveProperty('threadSupport')
     expect(boundSdkConfiguration(account, 'app:river', agent)).not.toHaveProperty('threadSupport')
+    // M-C2: lazy-loaded members on the person's own SDK only; hidden engines keep full membership.
+    expect(human.lazyLoadMembers).toBe(true)
+    for (const role of ['agent', 'agent:00000000-0000-4000-8000-3d68c3458eb4', 'app:river'] as const) {
+      expect(boundSdkConfiguration(account, role, agent)).not.toHaveProperty('lazyLoadMembers')
+    }
     expect(['human', 'agent', 'agent:x', 'app:river'].map(role => matrixAgentRenews(role as never))).toEqual([
       false,
       true,

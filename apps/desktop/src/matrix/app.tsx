@@ -562,6 +562,7 @@ import { settingsIndexCopy } from './settings-index-copy'
 import { $matrixSettingsRequest } from './settings-requests'
 import { type MatrixSettingsPane, MatrixSettingsSheet } from './settings-sheet'
 import { MatrixSignIn } from './sign-in'
+import { subscribeMatrixSnapshots } from './snapshot-subscription'
 import { MatrixStartChatButton } from './start-chat'
 import { matrixStartupBlocking, MatrixStartupScreen } from './startup-screen'
 import { MatrixStoreSidebar, useMatrixStoreNavigation } from './store/store-sidebar'
@@ -8327,7 +8328,7 @@ export function MatrixApp({
     let live = true
     let received = false
 
-    const unsubscribe = window.atumMatrix.subscribe(next => {
+    const unsubscribe = subscribeMatrixSnapshots(window.atumMatrix, next => {
       received = true
 
       if (live) {
