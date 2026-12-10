@@ -28,6 +28,8 @@ export interface UpdateCopy {
   ready: (version: string | null) => string
   versionReady: (version: string) => string
   restart: string
+  /** The rail after a Restart came back on the previous version (the update was rolled back); one click retries. */
+  rolledBack: string
   restartBusy: string
   restartFailed: string
   restarting: string
@@ -70,6 +72,7 @@ const en: UpdateCopy = {
   ready: version => (version ? `Atum ${version} is ready. Restart now?` : 'Update ready. Restart now?'),
   versionReady: version => `Atum ${version} is ready`,
   restart: 'Restart',
+  rolledBack: 'Still on previous version. Click to retry.',
   restartBusy: 'Finish current work to restart.',
   restartFailed: 'The update could not restart Atum. Please try again.',
   restarting: 'Restarting Atum…',
@@ -115,6 +118,7 @@ const copy: Record<Locale, UpdateCopy> = {
       version ? `Atum ${version} đã sẵn sàng. Khởi động lại ngay?` : 'Bản cập nhật đã sẵn sàng. Khởi động lại ngay?',
     versionReady: version => `Atum ${version} đã sẵn sàng`,
     restart: 'Khởi động lại',
+    rolledBack: 'Vẫn ở phiên bản trước. Nhấp để thử lại.',
     restartBusy: 'Hoàn tất công việc hiện tại để khởi động lại.',
     restartFailed: 'Không thể khởi động lại Atum để cập nhật. Hãy thử lại.',
     restarting: 'Đang khởi động lại Atum…',
@@ -160,6 +164,7 @@ const copy: Record<Locale, UpdateCopy> = {
         : 'アップデートの準備ができました。今すぐ再起動しますか？',
     versionReady: version => `Atum ${version} の準備ができました`,
     restart: '再起動',
+    rolledBack: '前のバージョンのままです。クリックで再試行できます。',
     restartBusy: '再起動する前に現在の作業を完了してください。',
     restartFailed: 'アップデートのため Atum を再起動できませんでした。もう一度お試しください。',
     restarting: 'Atum を再起動中…',
@@ -200,6 +205,7 @@ const copy: Record<Locale, UpdateCopy> = {
     ready: version => (version ? `Atum ${version} 已准备好。现在重启吗？` : '更新已准备好。现在重启吗？'),
     versionReady: version => `Atum ${version} 已准备好`,
     restart: '重启',
+    rolledBack: '仍为原版本。点击重试。',
     restartBusy: '请先完成当前工作，再重启。',
     restartFailed: '无法重启 Atum 以完成更新。请重试。',
     restarting: '正在重启 Atum…',
@@ -240,6 +246,7 @@ const copy: Record<Locale, UpdateCopy> = {
     ready: version => (version ? `Atum ${version} 已準備好。現在重新啟動嗎？` : '更新已準備好。現在重新啟動嗎？'),
     versionReady: version => `Atum ${version} 已準備好`,
     restart: '重新啟動',
+    rolledBack: '仍為原版本。點選重試。',
     restartBusy: '請先完成目前工作，再重新啟動。',
     restartFailed: '無法重新啟動 Atum 以完成更新。請再試一次。',
     restarting: '正在重新啟動 Atum…',

@@ -34,6 +34,7 @@ import {
 } from './state'
 import {
   appendProgress,
+  clearLaunchFailure,
   clearMarkers,
   recordInstallFailure as persistInstallFailure,
   readPreparedStage,
@@ -947,13 +948,16 @@ export class StagedSwap {
     // so Restart can never close Atum with nothing left to reopen it (re-review F2).
     try {
       clearMarkers(handoffDirectory)
+      // A new attempt starts with no cause: a retry never inherits the previous attempt's reason.
+      clearLaunchFailure(this.root)
       writeJournal(this.root, {
         v: 2, target, backup, next: bundle, fromVersion: version, toVersion: this.stagedVersion, relaunch: mode.relaunch,
         ...(mode.work !== undefined ? { work: mode.work } : {})
       })
       await this.tools.spawnWaiter({
         parentPid: process.pid, target, backup, relaunch: mode.relaunch,
-        startedMarker: path.join(handoffDirectory, 'started'), shownMarker: path.join(handoffDirectory, 'shown')
+        startedMarker: path.join(handoffDirectory, 'started'), shownMarker: path.join(handoffDirectory, 'shown'),
+        gaveUpMarker: path.join(handoffDirectory, 'gave-up')
       })
       this.waiterRunning = true
 
@@ -999,7 +1003,10 @@ export class StagedSwap {
       throw new Error('Staged tamper snapshot changed after swap')
     }
 
-    removePreparedStage(this.root)
+    // The prepared-stage record is kept: it names the staging path the bundle came from, which is where launch
+    // recovery puts the bundle back if this version is rolled back, so a retry re-verifies those bytes instead of
+    // unpacking the archive again (recovery.ts canKeepForRetry). While nothing is there it matches nothing, and the
+    // next stage of any other version drops it (cleanup.ts cleanStaleStages).
     this.move('relaunch')
   }
 

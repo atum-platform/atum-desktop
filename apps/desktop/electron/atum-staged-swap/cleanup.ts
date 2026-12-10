@@ -5,6 +5,7 @@ import { rawFsPromises } from './raw-fs'
 import { isUpdateDirectory, type Journal } from './state'
 import {
   clearInstallFailure,
+  clearLaunchFailure,
   markerExists,
   markShown,
   readInstallFailure,
@@ -137,6 +138,8 @@ export function confirmHealthyStart(
 
   if (options.hidden && !journal) {return null}
   markShown(options.handoffDirectory)
+  // Proven healthy: no earlier attempt's cause may be attributed to anything later.
+  clearLaunchFailure(root)
 
   const failure = readInstallFailure(root)
 

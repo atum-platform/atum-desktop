@@ -14,6 +14,7 @@ const {
   renameSync,
   rmSync,
   statSync,
+  utimesSync,
   writeSync
 } = rawFs
 
@@ -122,9 +123,11 @@ export function recordInstallFailure(
   try {
     mkdirSync(root, { recursive: true, mode: 0o700 })
     const previous = readInstallFailure(root)
+
     const attempts = previous && previous.fromVersion === fromVersion && previous.toVersion === toVersion
       ? previous.attempts + 1
       : 1
+
     const record: InstallFailureRecord = {
       fromVersion,
       toVersion,
@@ -157,6 +160,40 @@ export function readInstallFailure(root: string): InstallFailureRecord | null {
 
 export function clearInstallFailure(root: string): void {
   rmSync(path.join(root, INSTALL_FAILURE), { force: true })
+}
+
+const LAUNCH_FAILURE = 'launch-failure.json'
+/** Codes only (`work:work_update_owner_unavailable reason=device_unenrolled waited_ms=90000`): never a message that
+ * could carry a path or a secret. */
+const LAUNCH_FAILURE_CAUSE = /^[a-z][a-z0-9_:.= -]{0,159}$/u
+
+/**
+ * Why the new version's first launch gave up, written by that launch just before it quits. The recovery that
+ * restores the backup names it in the install-failure record instead of a generic "launch failure". Cleared when a
+ * swap starts (stage.ts install) and when a launch proves healthy (cleanup.ts confirmHealthyStart), so a retry never
+ * inherits an earlier attempt's cause.
+ */
+export function recordLaunchFailure(root: string, toVersion: string, cause: string): void {
+  if (!LAUNCH_FAILURE_CAUSE.test(cause)) {return}
+
+  try {
+    mkdirSync(root, { recursive: true, mode: 0o700 })
+    writeFileAtomicSync(path.join(root, LAUNCH_FAILURE), JSON.stringify({ toVersion, cause, at: Date.now() }))
+  } catch { /* The rollback matters more than its explanation. */ }
+}
+
+/** The recorded cause for this exact version, or null. Reads only: recovery clears it after the restore. Never throws. */
+export function readLaunchFailure(root: string, toVersion: string): string | null {
+  const value = readJson(path.join(root, LAUNCH_FAILURE)) as { toVersion?: unknown; cause?: unknown } | null
+
+  return value?.toVersion === toVersion && typeof value.cause === 'string' && LAUNCH_FAILURE_CAUSE.test(value.cause)
+    ? value.cause
+    : null
+}
+
+/** Best effort, never throws: a diagnostics file must never stop a swap, a restore or a healthy start. */
+export function clearLaunchFailure(root: string): void {
+  try {rmSync(path.join(root, LAUNCH_FAILURE), { force: true })} catch { /* Diagnostics only. */ }
 }
 
 export function appendProgress(root: string, line: string): void {
@@ -202,11 +239,17 @@ export function consumeFailureNotice(root: string, runningVersion: string): bool
   return notice.fromVersion === runningVersion
 }
 
-/** Liveness signal for the waiter: written once the new version owns the instance lock. */
-export function markStarted(handoffDirectory: string, pid: number): void {
+/** Liveness signal for the waiter: written once the new version owns the instance lock. The file holds the pid and
+ * nothing else: every waiter, including one an older version already started, runs `kill -0 "$(cat started)"`, so any
+ * extra content makes a live start look dead and rolls a healthy launch back. When it started is the file's own
+ * modification time (the write is atomic), which recovery uses to bound how long a start counts as "still starting". */
+export function markStarted(handoffDirectory: string, pid: number, now: number = Date.now()): void {
   try {
     mkdirSync(handoffDirectory, { recursive: true, mode: 0o700 })
-    writeFileAtomicSync(path.join(handoffDirectory, 'started'), String(pid))
+    const file = path.join(handoffDirectory, 'started')
+
+    writeFileAtomicSync(file, String(pid))
+    utimesSync(file, now / 1000, now / 1000)
   } catch { /* Without it the waiter falls back to its shorter no-start deadline. */ }
 }
 
@@ -227,10 +270,26 @@ export function readStartedPid(handoffDirectory: string): number | null {
   }
 }
 
-export const markerExists = (handoffDirectory: string, name: 'started' | 'shown') => existsSync(path.join(handoffDirectory, name))
+/**
+ * `started`: the new version owns the instance lock (its pid). `shown`: it proved itself (cleanup.ts
+ * confirmHealthyStart). `gave-up`: the update launcher stopped waiting for it (timeout, or it exited unshown) and is
+ * about to open the signed backup (waiter.ts). Only `gave-up` lets a backup that finds the new version alive roll it back.
+ */
+export type HandoffMarker = 'started' | 'shown' | 'gave-up'
+
+/** When the recorded start happened: the marker's own modification time (see `markStarted`). */
+export function readStartedAt(handoffDirectory: string): number | null {
+  try {
+    return statSync(path.join(handoffDirectory, 'started')).mtimeMs
+  } catch {
+    return null
+  }
+}
+
+export const markerExists = (handoffDirectory: string, name: HandoffMarker) => existsSync(path.join(handoffDirectory, name))
 
 export function clearMarkers(handoffDirectory: string): void {
-  for (const name of ['started', 'shown']) {rmSync(path.join(handoffDirectory, name), { force: true })}
+  for (const name of ['started', 'shown', 'gave-up']) {rmSync(path.join(handoffDirectory, name), { force: true })}
 }
 
 const RECOVERY_LOCK = 'recovery.lock'

@@ -20,6 +20,7 @@ import type {
 } from "../../shared/matrix-work"
 import { MATRIX_WORK_IPC, type MatrixWorkProjection, type WorkHostSettingsTarget, type WorkSettingsTripEnded } from '../../shared/matrix-work'
 import type { WorkRelayPlan } from '../../shared/matrix-work-relay'
+import { startupFailureCause, waitForWorkResumeOwner } from '../atum-staged-swap/first-launch'
 import type { StagedWorkUpdate } from '../atum-staged-swap/state'
 import type { SafeStorageLike } from '../encrypted-store'
 import { admitConnector } from '../work/connector/admission'
@@ -37,7 +38,7 @@ import { verifyPinDigest, type WorkUpdateSelection } from '../work/session/updat
 import { createWorkCompileCache } from '../work/sidecar/compile-cache'
 import type { WorkDesktopUpdateHandler } from '../work/sidecar/desktop-control'
 import { ForwardGrantsStore } from '../work/sidecar/forward-grants'
-import { type WorkAccess, WorkHost } from '../work/sidecar/host'
+import { type WorkAccess, workDisabledMarker, WorkHost } from '../work/sidecar/host'
 import { workHasAttachedTerminal, type WorkIncarnation } from '../work/sidecar/process'
 import { createKeychainSecretStore } from '../work/sidecar/secret-store'
 import { T3McpWithdrawalError, WorkT3McpPublication } from '../work/sidecar/t3-mcp'
@@ -392,6 +393,15 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
     if (principal && !deps.closing() && current?.accountKey === scope.accountKey && current.generation === scope.generation) {
       owner = { ...scope, principal }
     }
+  }
+
+  /** One owner read at a time: activation and the first launch's update resume share the read in flight. */
+  const resolveOwnerShared = (): Promise<void> => {
+    resolving ??= resolveOwner().catch(() => {
+      deps.log('[atum-work] account_identity_unavailable')
+    }).finally(() => { resolving = undefined })
+
+    return resolving
   }
 
   let startingUpdate = Boolean(deps.plannedUpdate)
@@ -1587,10 +1597,7 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
       // keys() drops a key whose account or generation is no longer the signed-in one, and cancels its forwards
       modelKeys.keys()
 
-      resolving ??= resolveOwner().catch(() => {
-        deps.log('[atum-work] account_identity_unavailable')
-      }).finally(() => { resolving = undefined })
-      await resolving
+      await resolveOwnerShared()
 
       await lifecycle.activate()
 
@@ -1736,12 +1743,40 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
         startingUpdate = false
         return
       }
-      await resolveOwner()
-      if (account()?.key !== expected.accountKey || !host.enabled() || readShippedPin(deps.resources).version !== expected.pin) {
-        throw new Error('work_update_owner_unavailable')
+      // The first launch after a swap reaches here seconds after the window is up: the owner principal is a network
+      // read and this Mac's device enrollment arrives asynchronously, so one early look is not an answer. Wait for
+      // them within an absolute bound; local blocks are read before any network read and fail at once
+      // (first-launch.ts). A miss quits so the launcher restores the previous pair (main.ts finishStartup).
+      await waitForWorkResumeOwner({
+        localBlock: () => {
+          if (deps.closing()) {return 'quitting'}
+          const scope = deps.scope()
+          if (!scope) {return 'signed_out'}
+          if (scope.accountKey !== expected.accountKey) {return 'account_changed'}
+          if (existsSync(workDisabledMarker(rootFor(expected.accountKey)))) {return 'work_off'}
+          return readShippedPin(deps.resources).version === expected.pin ? undefined : 'pin_mismatch'
+        },
+        resolve: resolveOwnerShared,
+        ready: () => {
+          const scope = deps.scope()
+          if (!scope || !sameScope(scope)) {return 'owner_unresolved'}
+          if (!deps.deviceServiceId()) {return 'device_unenrolled'}
+          if (account()?.key !== expected.accountKey) {return 'owner_unresolved'}
+          return host.enabled() ? undefined : 'work_off'
+        },
+        log: line => deps.log(line)
+      })
+      let live: WorkIncarnation
+      try {
+        live = host.current() ?? await session.start()
+      } catch (error) {
+        deps.log(`[atum-work] update resume_failed code=${startupFailureCause(error)}`)
+        throw error
       }
-      const live = host.current() ?? await session.start()
-      if (live.accountKey !== expected.accountKey) {throw new Error('work_update_owner_changed')}
+      if (live.accountKey !== expected.accountKey) {
+        deps.log('[atum-work] update resume_failed code=work_update_owner_changed')
+        throw new Error('work_update_owner_changed')
+      }
       resumed = true
       startingUpdate = false
     },

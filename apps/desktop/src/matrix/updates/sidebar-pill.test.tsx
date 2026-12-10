@@ -126,6 +126,23 @@ it('checks for updates from the idle glyph and shows the failure as the glyph an
   expect(failed.getAttribute('data-atum-update-glyph')).toBe('error')
 })
 
+it('after a rolled-back update, says what happened without an error glyph, and one click retries', async () => {
+  // The install breaker's state once the previous Restart came back on this version (t3-updates/service.ts effectiveState).
+  const { bridge } = renderPill({
+    status: 'error', errorContext: 'install', availableVersion: '1.1.0', notAppliedVersion: '1.1.0', canRetry: true,
+    message: 'Update to 1.1.0 did not finish: Rolled back after launch failure (restore-failed-update: work:work_update_rolled_back)'
+  })
+  const buttons = screen.getAllByRole('button')
+  expect(buttons).toHaveLength(1)
+  expect(buttons[0].getAttribute('data-atum-update-glyph')).toBe('retry')
+  expect(buttons[0].getAttribute('aria-label')).toBe('Still on previous version. Click to retry.')
+  // The internal reason stays in main.log; the screen-reader status uses the same plain words.
+  expect(screen.getByRole('status').textContent).toBe('Still on previous version. Click to retry.')
+  await act(async () => {fireEvent.click(buttons[0])})
+  expect(bridge.checkUpdates).toHaveBeenCalledOnce()
+  expect(bridge.downloadUpdate).not.toHaveBeenCalled()
+})
+
 it('shows immediate Restarting feedback in the dialog and rail while restart IPC is in flight, and surfaces refusal', async () => {
   let resolveRestart!: (accepted: boolean) => void
   const { bridge, view } = renderPill()

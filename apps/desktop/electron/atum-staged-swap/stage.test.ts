@@ -5,6 +5,7 @@ import { promisify } from 'node:util'
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import { recoverStagedSwap } from './recovery'
 import {
   runStageCommand,
   snapshot,
@@ -15,7 +16,7 @@ import {
   verifyArchivePathsStream
 } from './stage'
 import { describeSnapshotDiff, snapshotMatches } from './state'
-import { markStockOnly, readInstallFailure, readJournal, stageRoot } from './store'
+import { markStarted, markStockOnly, readInstallFailure, readJournal, readLaunchFailure, recordLaunchFailure, stageRoot } from './store'
 import { fakeSystem, type FakeSystem, temporaryRoots, writeBundle, writeZip } from './test-fixtures'
 import type { WaiterOptions } from './waiter'
 
@@ -468,14 +469,74 @@ describe.skipIf(process.platform !== 'darwin')('install', () => {
     expect(progress).toContain('stage state=relaunch')
   })
 
+  it('after a rollback, a retry re-verifies the bundle that failed to launch instead of unpacking the archive again', async () => {
+    const w = await prepared()
+    const zip = await writeZip(w.home, '1.0.1')
+    const backup = path.join(w.root, 'previous.app')
+
+    await w.swap.install({ relaunch: true })
+    const journal = readJournal(w.home, w.root)!
+
+    // The new version quit before it proved healthy, with its reason; the waiter opened the signed backup.
+    recordLaunchFailure(w.root, '1.0.1', 'work:work_update_rolled_back')
+    const recoveryLog: string[] = []
+
+    expect(await recoverStagedSwap({
+      home: w.home, id: ID, bundle: backup, handoffDirectory: w.handoffDirectory, log: line => recoveryLog.push(line),
+      exit: () => {}, open: async () => {}, verify: async () => {}, terminate: async () => {}
+    })).toBe(true)
+    expect(await version(w.target)).toContain('1.0.0')
+    expect(await version(journal.next)).toContain('1.0.1')
+    expect(readInstallFailure(w.root)?.reason).toBe('Rolled back after launch failure (restore-failed-update: work:work_update_rolled_back)')
+    expect(recoveryLog).toContain('[updates] stage restored previous bundle (restore-failed-update) cause=work:work_update_rolled_back kept_for_retry=true')
+
+    // The restored version retries: no ditto, no gktool, but the full trust checks run again on the kept bytes.
+    const retrySystem = fakeSystem()
+    const retry = new StagedSwap({
+      home: w.home, id: ID, target: w.target, version: '1.0.0', handoffDirectory: w.handoffDirectory,
+      enabled: () => true, log: line => w.log.push(line), processWaitMs: 300,
+      tools: { run: retrySystem.run, processes: async () => [], spawnWaiter: w.spawnWaiter, gktoolPresent: async () => true, macMajor: () => 26 }
+    })
+
+    await retry.prepare(zip, '1.0.1')
+    expect(retry.ready).toBe(true)
+    expect(retrySystem.calls.some(call => call.startsWith('ditto '))).toBe(false)
+    expect(retrySystem.calls.some(call => call.startsWith('gktool '))).toBe(false)
+    expect(retrySystem.calls).toContain('codesign --verify')
+    expect(retrySystem.calls).toContain('spctl -a')
+    expect(w.log.some(line => line.includes('stage reused verified bundle version=1.0.1'))).toBe(true)
+  })
+
+  it('after a rollback with no prepared-stage record, sets the failed bundle aside and names the cause from the markers', async () => {
+    const w = await prepared()
+    const backup = path.join(w.root, 'previous.app')
+
+    await w.swap.install({ relaunch: true })
+    const journal = readJournal(w.home, w.root)!
+
+    await fs.rm(path.join(w.root, 'prepared.json'))
+    markStarted(w.handoffDirectory, 999_999)
+    expect(await recoverStagedSwap({
+      home: w.home, id: ID, bundle: backup, handoffDirectory: w.handoffDirectory, log: () => {},
+      exit: () => {}, open: async () => {}, verify: async () => {}, terminate: async () => {}
+    })).toBe(true)
+    expect((await fs.readdir(path.dirname(journal.next))).filter(name => name.includes('.failed-'))).toHaveLength(1)
+    expect(readInstallFailure(w.root)?.reason).toBe('Rolled back after launch failure (restore-failed-update: not_confirmed_healthy)')
+  })
+
   it('clears stale launch markers before the launcher exists', async () => {
     const w = await prepared()
 
     await fs.writeFile(path.join(w.handoffDirectory, 'shown'), 'stale')
     await fs.writeFile(path.join(w.handoffDirectory, 'started'), '1')
+    await fs.writeFile(path.join(w.handoffDirectory, 'gave-up'), '')
+    // An earlier attempt's cause: a new attempt must never inherit it.
+    recordLaunchFailure(w.root, '1.0.1', 'work:work_update_rolled_back cause=work_trial_deadline')
     await w.swap.install({ relaunch: false })
     expect(await fs.readdir(w.handoffDirectory)).toEqual([])
+    expect(readLaunchFailure(w.root, '1.0.1')).toBeNull()
     expect(w.waiters[0].relaunch).toBe(false)
+    expect(w.waiters[0].gaveUpMarker).toBe(path.join(w.handoffDirectory, 'gave-up'))
   })
 
   it("does not wait for Electron's own direct-child helpers (including Renderer) or detached native-ssh cloudflared", async () => {

@@ -184,6 +184,13 @@ describe('main-owned update: a failed trial restores, then resets, then starts t
     expect(driver.readState()?.pin ?? '0.1.11').toBe('0.1.11')
   })
 
+  it('keeps the trial timeout as its own reason, so the first launch can record it', async () => {
+    const { hosts, driver } = lab({ prepareWithinMs: 40, commitWithinMs: 40 })
+    hosts[V2.version].trialMode = () => ({ prepared: new Promise<void>(() => undefined), commit: async () => undefined })
+
+    expect(await driver.update(V2)).toMatchObject({ outcome: 'rolled_back', reason: 'work_trial_deadline' })
+  })
+
   it('recovers forward when acknowledgement fails after durable selection', async () => {
     const { hosts, driver } = lab()
     hosts[V2.version].trialMode = () => ({

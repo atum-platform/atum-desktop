@@ -273,11 +273,12 @@ import { AtumConsumerFilesService } from '../atum-consumer-files'
 import { AtumPdfViewController, clearPdfViewSessionStorage, hardenPdfViewSession } from '../atum-pdf-view'
 import { createReportingSink } from '../atum-reporting-sinks'
 import { confirmHealthyStart } from '../atum-staged-swap/cleanup'
+import { finishStartup } from '../atum-staged-swap/first-launch'
 import { recoverAtStartup } from '../atum-staged-swap/recovery'
 import { StagedSwap } from '../atum-staged-swap/stage'
 import { ATUM_BUNDLE_ID as STAGED_APP_ID } from '../atum-staged-swap/state'
 import type { Journal, StagedWorkUpdate } from '../atum-staged-swap/state'
-import { markerExists, markStarted, readJournal, stagedSwapEnabled } from '../atum-staged-swap/store'
+import { markerExists, markStarted, readJournal, recordLaunchFailure, stagedSwapEnabled } from '../atum-staged-swap/store'
 import { selectedWorkUpdate, stagedWorkSelection, workHomesReadCurrentPin } from '../atum-staged-swap/work-selection'
 import { readGoogleClient } from '../atum-utilities'
 import { createConsumerBrowserController } from '../consumer-browser/controller'
@@ -2201,6 +2202,9 @@ let updateDraining = false
 let matrixApps: ReturnType<typeof createMatrixApps> | undefined
 /** Self-work slice A: the Work page, its server and the assistants' route, for the signed-in account (main-work.ts). */
 let work: MatrixWork | undefined
+/** Start-up's completion (Work resume, then healthy or not), kept while the chat engine has failed to start, so the
+ * Try again that starts it reaches the same decision (first-launch.ts finishStartup). */
+let pendingStartupCompletion: (() => Promise<void>) | undefined
 let appLoadHost: Host | undefined
 let outcomeStore: EncryptedStore
 let pendingMatrixDrafts: PendingMatrixDrafts | undefined
@@ -18499,9 +18503,10 @@ async function start() {
 
   const updateJournal = app.isPackaged ? readJournal(app.getPath('home'), stage.root) : null
 
-  const plannedWork = updateJournal?.target === path.resolve(process.resourcesPath, '..', '..') &&
-    updateJournal.toVersion === app.getVersion() && updateJournal.work !== undefined &&
-    !markerExists(handoffDirectory, 'shown') ? updateJournal : undefined
+  // This process is the new version of a swap that has not proved itself yet (its first launch after an update).
+  const unconfirmedSwap = updateJournal?.target === path.resolve(process.resourcesPath, '..', '..') &&
+    updateJournal.toVersion === app.getVersion() && !markerExists(handoffDirectory, 'shown') ? updateJournal : undefined
+  const plannedWork = unconfirmedSwap?.work !== undefined ? unconfirmedSwap : undefined
 
   let admittedUpdateOwner: (() => boolean) | undefined
   desktopServices = new MatrixDesktopServices({
@@ -27875,6 +27880,15 @@ async function start() {
               }
             })
 
+            // The chat engine failed at start-up and has now started: finish start-up the same way (the pending Work
+            // update, then healthy), so the launcher does not undo a launch that has become healthy.
+            if (pendingStartupCompletion) {
+              const complete = pendingStartupCompletion
+
+              pendingStartupCompletion = undefined
+              void complete()
+            }
+
             break
 
           default:
@@ -27991,34 +28005,45 @@ async function start() {
     `[Matrix] launch ${launchVisibility} ms=${Math.round(process.uptime() * 1000)}`
   )
 
-  try {
-    agentCleanupRequired = account.hasOrphanedEnrollments()
-    publish(state)
+  // Start the chat engine, resume a pending Work update, then confirm this launch healthy; which way an update's swap
+  // goes when something fails is decided in first-launch.ts, and every branch logs its reason.
+  await finishStartup({
+    startChat: async () => {
+      agentCleanupRequired = account.hasOrphanedEnrollments()
+      publish(state)
 
-    if (account.signOutPending()) {
-      publish({ ...state, state: 'error', error: 'matrix_sign_out_pending' })
-    } else if (account.sessionEnded()) {
-      // Ended at the sign-in server: no chat engine to start until the person signs in again.
-      console.warn('[Matrix] launch: the chat session saved here was ended; asking to sign in again')
-      publish(matrixSessionEndedSnapshot(state))
-    } else {
-      if (config.domain && account.identity()) {
-        startupState = { step: 'assistant', state: 'working' }
+      if (account.signOutPending()) {
+        publish({ ...state, state: 'error', error: 'matrix_sign_out_pending' })
+      } else if (account.sessionEnded()) {
+        // Ended at the sign-in server: no chat engine to start until the person signs in again.
+        console.warn('[Matrix] launch: the chat session saved here was ended; asking to sign in again')
+        publish(matrixSessionEndedSnapshot(state))
+      } else {
+        if (config.domain && account.identity()) {
+          startupState = { step: 'assistant', state: 'working' }
+        }
+
+        await startSdk()
+
+        if (!unusedRoot()) {
+          defaultAgent.readiness?.start()
+        }
+
+        void reconcileOrphanedEnrollments()
       }
-
-      await startSdk()
-
-      if (!unusedRoot()) {
-        defaultAgent.readiness?.start()
-      }
-
-      void reconcileOrphanedEnrollments()
-    }
-
-    if (plannedWork?.work && !work) {throw new Error('work_update_owner_unavailable')}
-    await work?.resumeUpdate()
-
-    if (app.isPackaged && process.platform === 'darwin') {
+    },
+    chatFailed: (_code, complete) => {
+      startupState = undefined
+      publish({ ...state, state: 'error', error: 'matrix_vault_unavailable' })
+      pendingStartupCompletion = complete
+    },
+    resumeWork: async () => {
+      if (plannedWork?.work && !work) {throw new Error('work_update_owner_unavailable')}
+      await work?.resumeUpdate()
+    },
+    workSelected: () => Boolean(plannedWork) && selectedWorkUpdate(app.getPath('userData'), plannedWork!),
+    confirm: () => {
+      if (!app.isPackaged || process.platform !== 'darwin') {return}
       confirmHealthyStart({
         hidden: deviceLaunch === 'login_hidden' || startupPresentationPending,
         canRetire: canRetireBackup,
@@ -28029,13 +28054,21 @@ async function start() {
         version: app.getVersion(),
         log: line => console.warn(line)
       })
-    }
-  } catch {
-    startupState = undefined
-    publish({ ...state, state: 'error', error: 'matrix_vault_unavailable' })
 
-    if (plannedWork?.work && !selectedWorkUpdate(app.getPath('userData'), plannedWork)) {app.quit()}
-  }
+      if (unconfirmedSwap) {console.warn(`[updates] first launch confirmed healthy version=${app.getVersion()} ms=${Math.round(process.uptime() * 1000)}`)}
+    },
+    rollBack: cause => {
+      if (unconfirmedSwap) {recordLaunchFailure(stage.root, unconfirmedSwap.toVersion, cause)}
+      // A quit already under way (the person quit during the wait) needs no second one.
+      if (!closing) {app.quit()}
+    },
+    unconfirmed: cause => {
+      if (!unconfirmedSwap) {return}
+      console.warn(`[updates] first launch not confirmed: ${cause}`)
+      recordLaunchFailure(stage.root, unconfirmedSwap.toVersion, cause)
+    },
+    log: line => console.warn(line)
+  })
 }
 
 // Recovery runs before the normal single-instance lock: a failed replacement may still be alive, and it works

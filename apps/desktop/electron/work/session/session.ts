@@ -6,7 +6,7 @@ import { removeDurably } from './files'
 import { type OwnerViewPort, pairOwnerView } from './pairing'
 import type { WorkPartitionWipeScope } from './partition'
 import { partitionFor, type WorkSessionAccount, workSessionPaths, type WorkSessionPaths } from './paths'
-import { WorkSessionError } from './redact'
+import { safeReasonCode, WorkSessionError } from './redact'
 import { homeRunningFromRuntimeFile, ResetCoordinator, type ResetReport } from './reset'
 import { createPairingGrantLookup, createT3AuthCli, type PairingGrantLookup, type T3AuthCli } from './t3-auth'
 import { type PinHost, type PinRef, type UpdateDeps, UpdateDriver, type UpdateOutcome, type WorkUpdateSelection } from './update'
@@ -169,7 +169,8 @@ export class WorkSession {
 
     if (outcome.outcome === 'rolled_back') {
       await outcome.host.stop().catch(() => undefined)
-      throw new WorkSessionError('work_update_rolled_back')
+      // Keep why the trial failed (`work_trial_deadline`, the child's own code): the first launch records it.
+      throw new WorkSessionError('work_update_rolled_back', safeReasonCode(outcome.reason) ?? 'trial_failed')
     }
 
     throw new WorkSessionError(outcome.outcome === 'refused' ? `work_update_${outcome.reason}` : 'work_update_failed')
