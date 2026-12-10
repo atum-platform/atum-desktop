@@ -149,6 +149,35 @@ describe('the composer plus menu', () => {
     await waitFor(() => expect(screen.queryByRole('menu')).toBeNull())
   })
 
+  it('keeps Photos open and greys only Files, with its reason, where the chat takes photos but no files', async () => {
+    const onAction = vi.fn()
+    render(
+      <ComposerPlusMenu
+        attachUnavailable="Moon can read text and photos, but not files yet."
+        availability={{ photos: true, files: false, routines: false, skills: false }}
+        onAction={onAction}
+      />
+    )
+
+    const trigger = screen.getByRole('button', { name: 'More actions' })
+    expect(trigger.hasAttribute('data-attach-closed')).toBe(false)
+    openMenu(trigger)
+
+    const menu = await screen.findByRole('menu')
+    expect(within(menu).getAllByRole('menuitem').map(item => item.textContent)).toEqual(['Photos and videos', 'Files'])
+    const files = within(menu).getByRole('menuitem', { name: 'Files' })
+    expect(files.getAttribute('aria-disabled')).toBe('true')
+    expect(files.hasAttribute('data-composer-plus-attach-closed')).toBe(true)
+    expect(window.document.getElementById(files.getAttribute('aria-describedby')!)?.textContent)
+      .toBe('Moon can read text and photos, but not files yet.')
+    expect(menu.querySelector('[data-composer-plus-hint]')).toBeNull()
+
+    fireEvent.click(files)
+    expect(onAction).not.toHaveBeenCalled()
+    fireEvent.click(within(menu).getByRole('menuitem', { name: 'Photos and videos' }))
+    expect(onAction).toHaveBeenCalledWith('photos')
+  })
+
   it('leads with the app’s declared screens, then attach and the assistant’s entries', async () => {
     const open = vi.fn()
     const onAction = vi.fn()

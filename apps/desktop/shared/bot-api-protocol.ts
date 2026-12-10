@@ -7,7 +7,17 @@
 export const BOT_API_PROTOCOL = 'atum.bot-api/1.1' as const
 export const BOT_API_MATRIX_METADATA = 'io.atum.bot_api/1' as const
 
-export type BotApiPhotoMimeType = 'image/jpeg' | 'image/png' | 'image/webp'
+/**
+ * The photo types a Bot API update carries, either way: a bot's `sendPhoto` and a person's `m.image` the
+ * cloud controller's Bot API host forwards as `kind: 'photo'`. Mirrors the controller's ingress schema
+ * (`packages/cloud-controller`, not vendored in this repo), which accepts only these three.
+ */
+export const BOT_API_PHOTO_MIME_TYPES = ['image/jpeg', 'image/png', 'image/webp'] as const
+
+export type BotApiPhotoMimeType = (typeof BOT_API_PHOTO_MIME_TYPES)[number]
+
+/** The most photos one person's message carries to a Bot API app: the same ingress schema's bound. */
+export const BOT_API_MAX_PHOTOS = 4
 
 export interface BotApiMatrixPhotoMetadata {
   file_ref: string

@@ -10842,7 +10842,7 @@ describe('isolated Matrix composition', () => {
       expect((screen.getByLabelText('Photos and videos') as HTMLInputElement).disabled).toBe(true)
     })
 
-    it('draws it in an app’s Bot API chat that declares no screens (Skinexa): Files greyed, text-only reason', async () => {
+    it('draws it in an app’s Bot API chat that declares no screens (Skinexa): Photos open, Files greyed with its reason', async () => {
       const f = fixture()
       await screen.findByRole('button', { name: 'Continue with Google' })
 
@@ -10934,14 +10934,14 @@ describe('isolated Matrix composition', () => {
       expect(composerPlus().hasAttribute('disabled')).toBe(false)
 
       const opened = await openPlus()
-      expect(items(opened)).toEqual(['Files'])
+      expect(items(opened)).toEqual(['Photos and videos', 'Files'])
       const files = within(opened).getByRole('menuitem', { name: 'Files' })
       expect(files.getAttribute('aria-disabled')).toBe('true')
       expect(window.document.getElementById(files.getAttribute('aria-describedby')!)?.textContent)
-        .toBe('Skinexa can only read text messages for now.')
-      // No upload can reach the app: both pickers are off.
+        .toBe('Skinexa can read text and photos, but not files yet.')
+      // Its host reads photos (REQ-MOON-PHOTOS-DESKTOP-01), never files: only the Photos picker is on.
       expect((screen.getByLabelText('Attach file (up to 20 MB)') as HTMLInputElement).disabled).toBe(true)
-      expect((screen.getByLabelText('Photos and videos') as HTMLInputElement).disabled).toBe(true)
+      expect((screen.getByLabelText('Photos and videos') as HTMLInputElement).disabled).toBe(false)
     })
   })
 })
@@ -14327,6 +14327,187 @@ describe("Home's chat (launch night, second wave)", () => {
     expect(fireEvent.paste(box, clipboardPaste([notes], { 'text/plain': 'notes.txt' }))).toBe(true)
     expect(window.document.querySelector('[data-matrix-staged-file]')).toBeNull()
     expect(command).not.toHaveBeenCalled()
+  })
+
+  describe('an app’s chat (REQ-MOON-PHOTOS-DESKTOP-01)', () => {
+    const moonApp = (transport: 'bot_api' | 'legacy'): AppDescriptor => ({
+      app: 'moon',
+      app_id: '00000000-0000-4000-8000-00000000a001',
+      app_version_id: '00000000-0000-4000-8000-00000000a002',
+      name: { en: 'Moon' },
+      subtitle: null,
+      description: null,
+      icon: null,
+      accent: null,
+      affiliation: 'first_party',
+      verified: true,
+      verification: 'official',
+      availability: 'available',
+      roster_default: true,
+      roster_order: 0,
+      supported_modes: [],
+      matrix_room_context: 'addressed_only',
+      has_surface: false,
+      link: { mode: 'external_account', state: 'never_linked' },
+      bot: {
+        v: 1,
+        user_id: '@app-moon:test',
+        handle: 'moon_bot',
+        display_name: 'Moon',
+        avatar: { url: 'data:image/png;base64,cG9ydHJhaXQ=', sha256: 'a'.repeat(64) },
+        device_generation: 1,
+        device: { device_id: 'MOON_1', ed25519: 'a'.repeat(43), curve25519: 'b'.repeat(43) },
+        state: 'active',
+        groups: false,
+        consent: 'accepted',
+        disclosure_version: 1,
+        open_route_id: 'chat',
+        open_shared_memory: false,
+        purchase_route_id: 'chat',
+        ...(transport === 'bot_api' ? { transport_mode: 'bot_api' as const } : {})
+      }
+    })
+
+    const moonRoom: MatrixRoom = {
+      id: '!moon:test',
+      name: 'Moon',
+      membership: 'join',
+      encrypted: false,
+      direct: true,
+      participants: [{ userId: owner.userId, membership: 'join' }, { userId: '@app-moon:test', membership: 'join' }]
+    }
+
+    const moonChat = (transport: 'bot_api' | 'legacy' = 'bot_api'): MatrixSnapshot => ({
+      ...ready,
+      apps: { state: 'ready', apps: [moonApp(transport)], connections: {} },
+      rooms: [...ready.rooms, moonRoom],
+      roomId: moonRoom.id,
+      members: [
+        { userId: owner.userId, name: 'Owner', membership: 'join', canRemove: false },
+        { userId: '@app-moon:test', name: 'Moon', membership: 'join', canRemove: false }
+      ],
+      messages: []
+    })
+
+    const photoPicker = () => screen.getByLabelText('Photos and videos') as HTMLInputElement
+    const filePicker = () => screen.getByLabelText('Attach file (up to 20 MB)') as HTMLInputElement
+    const stagedNames = () => [...window.document.querySelectorAll<HTMLElement>('[data-matrix-staged-file]')]
+      .map(chip => chip.querySelector('[data-matrix-file-card]')?.textContent?.split(/\d/)[0])
+    const notice = (kind: string) => window.document.querySelector(`[data-matrix-attach-notice="${kind}"]`)?.textContent
+
+    async function openPlusMenu() {
+      fireEvent.pointerDown(screen.getByRole('button', { name: 'More actions' }), { button: 0, ctrlKey: false })
+
+      return screen.findByRole('menu')
+    }
+
+    beforeEach(() => {
+      mediaPrepare.image.mockReset()
+      mediaPrepare.video.mockReset()
+      mediaPrepare.image.mockImplementation(async file => preparedPhoto(file))
+    })
+
+    it('takes photos but greys Files in a Bot API app’s chat, with the photos-and-text reason', async () => {
+      await openChat(moonChat())
+      await waitFor(() => expect(photoPicker().disabled).toBe(false))
+      expect(filePicker().disabled).toBe(true)
+      expect(photoPicker().accept).toBe('image/jpeg,image/png,image/webp')
+
+      const menu = await openPlusMenu()
+      expect(within(menu).getAllByRole('menuitem').map(item => item.textContent)).toEqual(['Photos and videos', 'Files'])
+      expect(within(menu).getByRole('menuitem', { name: 'Photos and videos' }).getAttribute('aria-disabled')).toBeNull()
+      const files = within(menu).getByRole('menuitem', { name: 'Files' })
+      expect(files.getAttribute('aria-disabled')).toBe('true')
+      expect(window.document.getElementById(files.getAttribute('aria-describedby')!)?.textContent)
+        .toBe('Moon can read text and photos, but not files yet.')
+      expect(screen.queryByText('Moon can only read text messages for now.')).toBeNull()
+    })
+
+    it('keeps a legacy app’s chat text only: both pickers off, the text-only reason', async () => {
+      // A legacy app's direct chat opens its own setup over the shell, so its box is read without the a11y filter.
+      fixture(async () => moonChat('legacy'), 'en')
+      await waitFor(() => expect(plate()).toBeNull(), LAUNCH_OPENS)
+      const box = await screen.findByRole('textbox', { name: COMPOSER, hidden: true })
+      const plus = () => screen.getByRole('button', { name: 'More actions', hidden: true })
+      await waitFor(() => expect(plus().hasAttribute('data-attach-closed')).toBe(true))
+      expect(photoPicker().disabled).toBe(true)
+      expect(filePicker().disabled).toBe(true)
+
+      fireEvent.pointerDown(plus(), { button: 0, ctrlKey: false })
+      const menu = await screen.findByRole('menu', { hidden: true })
+      expect(within(menu).getAllByRole('menuitem', { hidden: true }).map(item => item.textContent)).toEqual(['Files'])
+      const files = within(menu).getByRole('menuitem', { name: 'Files', hidden: true })
+      expect(window.document.getElementById(files.getAttribute('aria-describedby')!)?.textContent)
+        .toBe('Moon can only read text messages for now.')
+      fireEvent.keyDown(menu, { key: 'Escape' })
+
+      // Drop and paste follow the same gate: nothing stages.
+      const photo = new File(['raw'], 'moon.jpg', { type: 'image/jpeg' })
+      fireEvent.drop(dropZone(), fileDrag([photo]))
+      expect(fireEvent.paste(box, clipboardPaste([photo]))).toBe(true)
+      expect(window.document.querySelector('[data-matrix-staged-file]')).toBeNull()
+    })
+
+    it('stages only JPEG, PNG and WebP photos from a drop, saying why the rest stayed out', async () => {
+      await openChat(moonChat())
+      await waitFor(() => expect(photoPicker().disabled).toBe(false))
+      const jpeg = new File(['1'], 'night.jpg', { type: 'image/jpeg' })
+      const webp = new File(['2'], 'crescent.webp', { type: 'image/webp' })
+      const gif = new File(['3'], 'spin.gif', { type: 'image/gif' })
+      const pdf = new File(['4'], 'chart.pdf', { type: 'application/pdf' })
+
+      fireEvent.dragEnter(dropZone(), fileDrag([jpeg, gif, pdf, webp]))
+      expect(fireEvent.drop(dropZone(), fileDrag([jpeg, gif, pdf, webp]))).toBe(false)
+
+      await waitFor(() => expect(stagedNames()).toEqual(['night.jpg', 'crescent.webp']))
+      expect(notice('photo-type')).toBe('Only JPEG, PNG, and WebP photos can be attached here.')
+      expect(mediaPrepare.image).toHaveBeenCalledTimes(2)
+    })
+
+    it('stages at most four photos from a paste, and refuses a fifth with the limit', async () => {
+      await openChat(moonChat())
+      await waitFor(() => expect(photoPicker().disabled).toBe(false))
+      const box = screen.getByRole('textbox', { name: COMPOSER })
+      const photos = Array.from({ length: 4 }, (_, index) => new File([`${index}`], `phase-${index}.png`, { type: 'image/png' }))
+
+      expect(fireEvent.paste(box, clipboardPaste(photos))).toBe(false)
+      await waitFor(() => expect(stagedNames()).toHaveLength(4))
+      expect(notice('photo-limit')).toBeUndefined()
+
+      const fifth = new File(['5'], 'phase-5.png', { type: 'image/png' })
+      expect(fireEvent.paste(box, clipboardPaste([fifth]))).toBe(false)
+      expect(stagedNames()).toHaveLength(4)
+      expect(notice('photo-limit')).toBe('Attach up to 4 photos per message.')
+
+      // The Photos picker ends in the same gate: a video is not a photo the app reads.
+      const firstChip = window.document.querySelector<HTMLElement>('[data-matrix-staged-file]')!
+      fireEvent.click(within(firstChip).getByRole('button', { name: /^Remove / }))
+      fireEvent.change(photoPicker(), { target: { files: [new File(['v'], 'clip.mp4', { type: 'video/mp4' })] } })
+      expect(stagedNames()).toHaveLength(3)
+      expect(notice('photo-type')).toBe('Only JPEG, PNG, and WebP photos can be attached here.')
+    })
+
+    it('sends a staged photo to the app’s room as an inline image before the words', async () => {
+      const command = vi.fn<MatrixUiBridge['command']>(async () => null)
+      await openChat(moonChat(), command)
+      await waitFor(() => expect(photoPicker().disabled).toBe(false))
+      const photo = new File(['raw'], 'moon.jpg', { type: 'image/jpeg' })
+
+      fireEvent.change(photoPicker(), { target: { files: [photo] } })
+      await waitFor(() => expect(window.document.querySelector('img[data-matrix-staged-preview]')).not.toBeNull())
+      fireEvent.change(screen.getByRole('textbox', { name: COMPOSER }), { target: { value: 'What phase is this?' } })
+      fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+
+      await waitFor(() => expect(command.mock.calls.some(([request]) => (request as { kind: string }).kind === 'send')).toBe(true))
+      const kinds = command.mock.calls.map(([request]) => (request as { kind: string }).kind).filter(kind => kind === 'attach' || kind === 'send')
+      expect(kinds).toEqual(['attach', 'send'])
+      expect(command.mock.calls.find(([request]) => (request as { kind: string }).kind === 'attach')![0]).toEqual({
+        kind: 'attach', roomId: moonRoom.id, name: 'moon.jpg', contentType: 'image/jpeg',
+        bytes: new Uint8Array([7]), media: preparedPhoto(photo).media, matrixTransactionId: expect.stringMatching(/^atum-a-/)
+      })
+      expect(command.mock.calls.find(([request]) => (request as { kind: string }).kind === 'send')![0])
+        .toMatchObject({ kind: 'send', roomId: moonRoom.id, body: 'What phase is this?' })
+    })
   })
 
   it('offers Forward for a received photo but not a received video, which forwarding cannot carry', async () => {

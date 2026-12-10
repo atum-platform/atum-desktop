@@ -101,6 +101,7 @@ import { AGENT_ONE_CONVERSATION } from '../../shared/agent-conversation/enabled'
 import { AGENT_HOMES_CLOUD_ONLY } from '../../shared/agent-home-cloud-only'
 import { type AppDescriptor, appLocalizedCopy } from '../../shared/app-catalog'
 import type { MatrixAppHistoryEntry } from '../../shared/app-history'
+import { BOT_API_MAX_PHOTOS, BOT_API_PHOTO_MIME_TYPES } from '../../shared/bot-api-protocol'
 import type { LookRoomAccountData } from '../../shared/look-pack'
 import {
   MATRIX_MAX_TURN_INPUTS,
@@ -310,7 +311,15 @@ import {
 } from './company-presentation-hooks'
 import { $companyAIStatuses, companySpaceScope } from './company-space-store'
 import { companyTurnMemory } from './company-turn-memory'
-import { MAX_STAGED_FILES, pastedAttachments, planStagedFiles, stagedMediaKind, stagedTransactionId } from './composer-attachments'
+import {
+  botApiSendablePhotos,
+  isBotApiPhotoFile,
+  MAX_STAGED_FILES,
+  pastedAttachments,
+  planStagedFiles,
+  stagedMediaKind,
+  stagedTransactionId
+} from './composer-attachments'
 import { ComposerDock } from './composer-dock'
 import {
   clearLocalMatrixDraftsForIdentity,
@@ -2488,6 +2497,9 @@ interface AttachNotice {
   tooLarge?: boolean
   overflow?: boolean
   folders?: boolean
+  /** A Bot API app's chat: past `BOT_API_MAX_PHOTOS`, or not a JPEG, PNG or WebP photo. */
+  photoLimit?: boolean
+  photoType?: boolean
 }
 
 function MatrixComposer({
@@ -2796,13 +2808,19 @@ function MatrixComposer({
   // attachments, not in a thread outside Company Files, and never into an edit. Drop and paste follow the same gate.
   // Staged files go only where the box takes files: choosing an app recipient (or Team Space closing attachments)
   // keeps them staged but out of sight and never sent, until the conversation takes files again.
-  const attachEligible = !recipient && !attachClosed && !(threadRootId && !companyFiles)
+  // A Bot API app's chat (REQ-MOON-PHOTOS-DESKTOP-01) takes photos, never files: its host forwards an `m.image` to
+  // the app as a photo (JPEG, PNG or WebP, at most four a message). Only its direct chat, whose recipient is that
+  // bot: a legacy app recipient (picked in a group, or a legacy app's own chat) stays text only.
+  const attachOpen = !attachClosed && !(threadRootId && !companyFiles)
+  const filesEligible = attachOpen && !recipient
+  const photosOnly = attachOpen && Boolean(recipient) && botApiRoom && Boolean(room.direct)
+  const attachEligible = filesEligible || photosOnly
 
   const plusAvailability: ComposerPlusAvailability = {
     poll: richAvailable,
     location: richAvailable,
     photos: attachEligible,
-    files: attachEligible,
+    files: filesEligible,
     routines: Boolean(composerAgentPrincipal && window.atumMatrix.routines),
     skills: Boolean(composerAgentPrincipal && snapshot.apps)
   }
@@ -2897,15 +2915,25 @@ function MatrixComposer({
   // Every way into the box ends here: the `+` pickers, a drop on the chat and a paste. `media`: a photo or video goes
   // as inline media (outside Team Space, whose files take the protected Company Drive path). Files over 20 MB, past the
   // box's ten-input bound (counting Drive files the turn reads) or folders stay out, and the box says why; the rest stage.
+  // A Bot API app's chat takes only its readable photos, at most four a message, all as inline images.
   const stageFiles = useCallback((files: readonly File[], { media, directories = 0 }: { media: boolean; directories?: number }) => {
-    const plan = planStagedFiles(files, { staged: stagedRef.current.length, driveInputs: driveInputs.current })
+    const photos = photosOnly ? files.filter(isBotApiPhotoFile) : files
+    const unsupported = files.length - photos.length
+
+    const plan = planStagedFiles(photos, {
+      staged: stagedRef.current.length,
+      driveInputs: driveInputs.current,
+      ...(photosOnly ? { max: BOT_API_MAX_PHOTOS } : {})
+    })
+
     setMediaUnreadable(false)
 
-    setAttachNotice(plan.tooLarge.length || plan.overflow.length || directories
+    setAttachNotice(plan.tooLarge.length || plan.overflow.length || directories || unsupported
       ? {
           ...(plan.tooLarge.length ? { tooLarge: true } : {}),
-          ...(plan.overflow.length ? { overflow: true } : {}),
-          ...(directories ? { folders: true } : {})
+          ...(plan.overflow.length ? (photosOnly ? { photoLimit: true } : { overflow: true }) : {}),
+          ...(directories ? { folders: true } : {}),
+          ...(unsupported ? { photoType: true } : {})
         }
       : null)
 
@@ -2914,7 +2942,7 @@ function MatrixComposer({
     }
 
     const added = plan.accepted.map((file): StagedAttachment => {
-      const kind = media && !teamSpaceBox ? stagedMediaKind(file) : undefined
+      const kind = (media || photosOnly) && !teamSpaceBox ? stagedMediaKind(file) : undefined
       stagedIds.current += 1
 
       return {
@@ -2928,7 +2956,7 @@ function MatrixComposer({
     updateStaged(current => [...current, ...added])
     input.current?.focus({ preventScroll: true })
     prepareNext.current()
-  }, [teamSpaceBox, updateStaged])
+  }, [photosOnly, teamSpaceBox, updateStaged])
 
   // One staged file leaves the box: removed with its ×, or sent. Its preparation, if any, is aborted.
   const unstage = useCallback((id: string) => {
@@ -3470,20 +3498,23 @@ function MatrixComposer({
     (room.roomType === MATRIX_NOTES_SELF_ROOM_TYPE && !notesSelfRoom)
 
   // Where the box takes no files, the `+` keeps its Files entry greyed and says why (never a silent upload an app
-  // cannot read: an official bot's chat is text only, `appBotGroupMessageError` refuses any attachment).
+  // cannot read: a legacy app's chat is text only, `appBotGroupMessageError` refuses any attachment; a Bot API app's
+  // chat keeps Photos and greys only Files).
   const recipientName = recipientBot?.display_name || appLocalizedCopy(recipientApp?.name ?? null, locale, '')
 
-  const attachUnavailableReason = attachEligible
+  const attachUnavailableReason = filesEligible
     ? undefined
-    : attachClosed
-      ? companyConversation || privateCos
-        ? matrixTeamSpaceCopy(locale).conversationAttachments
-        : composerChannel.channel?.visibility === 'private'
-          ? matrixTeamSpaceCopy(locale).privateAttachments
-          : matrixTeamSpaceCopy(locale).channelAttachments
-      : recipient
-        ? recipientName ? copy.attachTextOnly(recipientName) : copy.attachTextOnlyApps
-        : copy.attachThreadClosed
+    : photosOnly
+      ? recipientName ? copy.attachPhotosOnly(recipientName) : copy.attachPhotosOnlyApps
+      : attachClosed
+        ? companyConversation || privateCos
+          ? matrixTeamSpaceCopy(locale).conversationAttachments
+          : composerChannel.channel?.visibility === 'private'
+            ? matrixTeamSpaceCopy(locale).privateAttachments
+            : matrixTeamSpaceCopy(locale).channelAttachments
+        : recipient
+          ? recipientName ? copy.attachTextOnly(recipientName) : copy.attachTextOnlyApps
+          : copy.attachThreadClosed
 
   // The app's own declared screens lead its chat's `+`. Main stays authoritative: the renderer has labels, icons
   // and route ids only, and launches by `{app, route_id}`.
@@ -3501,7 +3532,7 @@ function MatrixComposer({
       })
     : []
 
-  const sendableStaged = attachEligible ? staged : NO_STAGED
+  const sendableStaged = filesEligible ? staged : photosOnly ? botApiSendablePhotos(staged) : NO_STAGED
   const hasSendableStaged = sendableStaged.length > 0
   const canAttach = !disabled && attachEligible && mode?.kind !== 'edit'
   const canAttachRef = useRef(canAttach)
@@ -3580,7 +3611,7 @@ function MatrixComposer({
   ): Promise<boolean> => {
     // Files go only where the box takes them now: never to an app recipient, nor the whole room on its way
     // to one. They stay staged for when the conversation takes files again.
-    const attachments = attachEligible ? staging : NO_STAGED
+    const attachments = filesEligible ? staging : photosOnly ? botApiSendablePhotos(staging) : NO_STAGED
 
     if ((!body.trim() && attachments.length === 0) || (directIntakeApp && !appReady)) {
       return false
@@ -5032,7 +5063,7 @@ function MatrixComposer({
                 onAction={runComposerPlus}
               />
               <input
-                accept="image/*,video/*"
+                accept={photosOnly ? BOT_API_PHOTO_MIME_TYPES.join(',') : 'image/*,video/*'}
                 aria-label={copy.attachPhotos}
                 className="sr-only"
                 disabled={disabled || !attachEligible}
@@ -5045,7 +5076,7 @@ function MatrixComposer({
               <input
                 aria-label={copy.attach}
                 className="sr-only"
-                disabled={disabled || !attachEligible}
+                disabled={disabled || !filesEligible}
                 multiple
                 onChange={stageAttachment}
                 ref={fileInput}
@@ -5199,13 +5230,20 @@ function MatrixComposer({
           {copy.fileTooLarge}
         </p>
       )}
-      {(attachNotice?.overflow || attachNotice?.folders) && (
+      {(attachNotice?.overflow || attachNotice?.folders || attachNotice?.photoLimit || attachNotice?.photoType) && (
         <p
           className="mx-auto w-[min(var(--composer-width),calc(100%-2rem))] px-3 pb-2 text-xs text-(--atum-ink-muted)"
-          data-matrix-attach-notice={attachNotice.overflow ? 'overflow' : 'folders'}
+          data-matrix-attach-notice={
+            attachNotice.overflow ? 'overflow' : attachNotice.photoLimit ? 'photo-limit' : attachNotice.photoType ? 'photo-type' : 'folders'
+          }
           role="status"
         >
-          {[attachNotice.overflow ? copy.tooManyFiles(MAX_STAGED_FILES) : '', attachNotice.folders ? copy.folderNotSupported : '']
+          {[
+            attachNotice.overflow ? copy.tooManyFiles(MAX_STAGED_FILES) : '',
+            attachNotice.photoLimit ? copy.attachPhotoLimit(BOT_API_MAX_PHOTOS) : '',
+            attachNotice.photoType ? copy.attachPhotoType : '',
+            attachNotice.folders ? copy.folderNotSupported : ''
+          ]
             .filter(Boolean)
             .join(' ')}
         </p>

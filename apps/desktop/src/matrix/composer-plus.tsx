@@ -24,6 +24,7 @@ import { useRichContentCopy } from './rich-content-copy'
  * the app's own declared screens first, then what can be attached (the same file pipeline the box always had, plus
  * polls and places where the chat takes them), then the assistant's routines and skills where the chat has one.
  * Where this chat takes no files, the Files entry stays, greyed, with one line saying why: the "+" is never hidden.
+ * A chat that takes photos but no files (a Bot API app's) keeps Photos and greys only Files, with its reason.
  */
 export type ComposerPlusKind = 'photos' | 'files' | 'poll' | 'location' | 'routines' | 'skills'
 
@@ -69,7 +70,7 @@ export function ComposerPlusMenu({
   onAction
 }: {
   appActions?: readonly ComposerPlusAppAction[]
-  /** Why this chat takes no files right now; shown under a greyed Files entry when neither attach entry applies. */
+  /** Why this chat takes no files right now; shown under a greyed Files entry whenever Files doesn't apply. */
   attachUnavailable?: string
   availability: ComposerPlusAvailability
   disabled?: boolean
@@ -83,7 +84,16 @@ export function ComposerPlusMenu({
   const skillsSoon = !useStore($betaFeatures).granted
   const reasonId = useId()
   const attachOpen = availability.photos || availability.files
-  const attachNote = !attachOpen ? attachUnavailable : undefined
+  const attachNote = !availability.files ? attachUnavailable : undefined
+  // With Photos open, the greyed Files entry follows it in the attach group; otherwise it stands alone.
+  const filesClosedAlone = attachNote && !attachOpen ? attachNote : undefined
+
+  const filesClosed = (
+    <DropdownMenuItem aria-describedby={reasonId} data-composer-plus-attach-closed disabled>
+      {ICONS.files}
+      {copy.attachFiles}
+    </DropdownMenuItem>
+  )
 
   const labels: Record<ComposerPlusKind, string> = {
     photos: copy.attachPhotos,
@@ -101,7 +111,7 @@ export function ComposerPlusMenu({
           <Button
             aria-label={copy.composerAdd}
             className="atum-icon-btn size-7"
-            data-attach-closed={attachNote ? true : undefined}
+            data-attach-closed={filesClosedAlone ? true : undefined}
             data-composer-plus
             disabled={disabled}
             size="icon"
@@ -127,15 +137,10 @@ export function ComposerPlusMenu({
                 {action.label}
               </DropdownMenuItem>
             ))}
-            {(kinds.length > 0 || attachNote) && <DropdownMenuSeparator />}
+            {(kinds.length > 0 || filesClosedAlone) && <DropdownMenuSeparator />}
           </>
         )}
-        {attachNote && (
-          <DropdownMenuItem aria-describedby={reasonId} data-composer-plus-attach-closed disabled>
-            {ICONS.files}
-            {labels.files}
-          </DropdownMenuItem>
-        )}
+        {filesClosedAlone && filesClosed}
         {[
           kinds.filter(kind => kind === 'photos' || kind === 'files' || kind === 'poll' || kind === 'location'),
           kinds.filter(kind => kind === 'routines' || kind === 'skills')
@@ -143,21 +148,23 @@ export function ComposerPlusMenu({
           .filter(group => group.length > 0)
           .map((group, index) => (
             <Fragment key={group[0]}>
-              {(index > 0 || attachNote) && <DropdownMenuSeparator />}
+              {(index > 0 || filesClosedAlone) && <DropdownMenuSeparator />}
               {group.map(kind => {
                 const soon = kind === 'skills' && skillsSoon
 
                 return (
-                  <DropdownMenuItem
-                    data-composer-plus-coming-soon={soon ? true : undefined}
-                    disabled={soon}
-                    key={kind}
-                    onSelect={() => onAction(kind)}
-                  >
-                    {ICONS[kind]}
-                    {labels[kind]}
-                    {soon && <span className="ml-auto pl-3">{t.surfaces.comingSoon}</span>}
-                  </DropdownMenuItem>
+                  <Fragment key={kind}>
+                    <DropdownMenuItem
+                      data-composer-plus-coming-soon={soon ? true : undefined}
+                      disabled={soon}
+                      onSelect={() => onAction(kind)}
+                    >
+                      {ICONS[kind]}
+                      {labels[kind]}
+                      {soon && <span className="ml-auto pl-3">{t.surfaces.comingSoon}</span>}
+                    </DropdownMenuItem>
+                    {kind === 'photos' && attachNote && filesClosed}
+                  </Fragment>
                 )
               })}
             </Fragment>
@@ -168,7 +175,7 @@ export function ComposerPlusMenu({
             <DropdownMenuLabel
               className="font-normal whitespace-normal text-(--ak-ink-3) [font:var(--ak-t-caption)]"
               data-composer-plus-attach-reason={attachNote ? true : undefined}
-              data-composer-plus-hint={attachOpen ? true : undefined}
+              data-composer-plus-hint={attachOpen && !attachNote ? true : undefined}
               id={attachNote ? reasonId : undefined}
             >
               {attachNote ?? copy.plusHint}
