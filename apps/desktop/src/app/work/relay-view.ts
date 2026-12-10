@@ -1,5 +1,6 @@
 /** View models for the native plan picker, turn presentation and plan usage. */
 
+import type { WorkAgentPlans } from '../../../shared/matrix-work'
 import {
   type WorkRelayFallbackReason,
   type WorkRelayLimit,
@@ -30,6 +31,8 @@ export interface WorkRelayPickerInput {
   limit?: WorkRelayLimit
   /** The chrome of the agent's latest turn here, for the composer chip. */
   lastTurn?: WorkRelayTurnChrome
+  /** Whether the selected model's own row can answer (`workRelayModelServing`); the chip agrees with that row. */
+  currentServing?: Pick<WorkRelayModelServing, 'ready'>
 }
 
 /** The composer chip's red warning (owner rule 11-11), only while the selection names this plan. Never for a held run. */
@@ -61,18 +64,87 @@ export function workRelayPickerView(input: WorkRelayPickerInput): WorkRelayPicke
     ? { ...base, rows: 'greyed', greyed, ...(greyed === 'connect' ? { fix: greyed } : {}) }
     : { ...base, rows: 'selectable' }
 
-  const chip = currentModel ? workRelayChip(greyed, input.limit, input.lastTurn) : undefined
+  // The selected model's row cannot answer (its Mac lacks the model, or every Mac serving it is off): the chip says so too.
+  const chipGreyed = greyed ?? (input.currentServing && !input.currentServing.ready ? 'unavailable' : undefined)
+  const chip = currentModel ? workRelayChip(chipGreyed, input.limit, input.lastTurn) : undefined
 
   return chip ? { ...view, chip } : view
 }
 
 /**
- * One of the owner's Macs serves the plan now, by server liveness (`WorkRelayMachine.online`, the sole authority), honouring
- * a device pin. The relay routes a cloud agent's turn to any such Mac, so the plan can answer even when this Mac's own
- * publication is missing (owner P0 2026-12-10), exactly as a plan's `connected` already counts those Macs.
+ * A plan's Macs as the picker's rows and the composer chip both judge them. A Mac the platform does not list as eligible
+ * for this assistant (`eligibility`, from the bootstrap's per-assistant `planEligibility`) cannot answer here, so it
+ * reads as off. Absent when the account read named no Macs.
  */
-export function workRelayServedOnline(machines: readonly WorkRelayMachine[] | undefined, pinned?: string): boolean {
-  return Boolean(machines?.some(machine => machine.online && (!pinned || machine.id === pinned)))
+export function workRelayPlanMachines(
+  plans: Pick<WorkAgentPlans, 'machines' | 'eligibility'>,
+  plan: WorkRelayPlan
+): readonly WorkRelayMachine[] | undefined {
+  const rows = plans.machines?.[plan]
+  const eligibility = plans.eligibility?.[plan]
+
+  if (!rows || !eligibility) {
+    return rows
+  }
+
+  const allowed = new Set(eligibility.status === 'selectable' ? eligibility.machines : [])
+
+  return rows.map(machine => (machine.online && !allowed.has(machine.id) ? { ...machine, online: false } : machine))
+}
+
+/** Liveness is current only in a live read; a stale or failed one keeps old `online` facts that may no longer hold. */
+export function workRelayLivenessKnown(plans: Pick<WorkAgentPlans, 'status'>): boolean {
+  return plans.status === undefined || plans.status === 'ok'
+}
+
+/**
+ * The plan can answer for this selection (the picker's `unavailable` reason when it cannot): this Mac's own publication
+ * counts unless the selection is pinned to another Mac; otherwise an eligible Mac that is on, the pinned one if pinned.
+ * A stale read never lets a remote Mac's old liveness clear the warning. With no Macs named, this Mac's word alone.
+ */
+export function workRelayPlanPublished(
+  plans: Pick<WorkAgentPlans, 'published' | 'status'>,
+  machines: readonly WorkRelayMachine[] | undefined,
+  pinned?: string
+): boolean {
+  if (!machines) {
+    return plans.published
+  }
+
+  if (plans.published && (!pinned || machines.some(machine => machine.thisMac && machine.id === pinned))) {
+    return true
+  }
+
+  return workRelayLivenessKnown(plans) && machines.some(machine => machine.online && (!pinned || machine.id === pinned))
+}
+
+export interface WorkRelayModelServing {
+  /** The Macs that could answer with this model. */
+  eligible: readonly WorkRelayMachine[]
+  /** The selection names a Mac that does not offer this model. */
+  unavailableOnMac: boolean
+  /** Every Mac that could answer with it is off (only with liveness known). */
+  macsOff: boolean
+  ready: boolean
+}
+
+/**
+ * The Macs that can answer with one plan model, shared by the picker's row and the composer chip so the two never
+ * disagree: those that list it (a Mac that lists no models serves the whole plan) and, with a pin, only the pinned Mac,
+ * which must list it.
+ */
+export function workRelayModelServing(
+  machines: readonly WorkRelayMachine[],
+  model: string,
+  pinned?: string,
+  livenessKnown = true
+): WorkRelayModelServing {
+  const listing = machines.filter(machine => !machine.models || machine.models.includes(model))
+  const eligible = pinned ? listing.filter(machine => machine.id === pinned && machine.models?.includes(model)) : listing
+  const unavailableOnMac = Boolean(pinned && !eligible.length)
+  const macsOff = livenessKnown && eligible.length > 0 && eligible.every(machine => !machine.online)
+
+  return { eligible, unavailableOnMac, macsOff, ready: !unavailableOnMac && !macsOff }
 }
 
 function workRelayChip(

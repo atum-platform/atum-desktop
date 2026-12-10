@@ -150,7 +150,8 @@ export function createOwnerRelay(
     catalog: Omit<WorkAgentPlans, 'selection'>,
     account: ReadonlyMap<WorkRelayPlan, WorkSubscriptionState>,
     selectionRow: z.infer<typeof selectionSnapshot>,
-    statusInfo?: { status: 'ok' | 'stale_cached' | 'error'; errorCode?: string; staleAt?: number }
+    statusInfo?: { status: 'ok' | 'stale_cached' | 'error'; errorCode?: string; staleAt?: number },
+    eligibility?: WorkAgentPlans['eligibility']
   ): WorkAgentPlans {
     const device = thisDevice?.()
     const machines: NonNullable<WorkAgentPlans['machines']> = {}
@@ -171,6 +172,7 @@ export function createOwnerRelay(
       selection: selection && { ...selection, revision: selectionRevision },
       ...(machines && Object.keys(machines).length ? { machines } : {}),
       ...(efforts && efforts.length > 1 ? { efforts } : {}),
+      ...(eligibility && Object.keys(eligibility).length ? { eligibility } : {}),
       ...(statusInfo ? statusInfo : { status: 'ok' as const })
     }
   }
@@ -265,7 +267,8 @@ export function createOwnerRelay(
         selectionRow,
         shared.status === 'stale_cached'
           ? { status: 'stale_cached', errorCode: shared.errorCode, staleAt: now() }
-          : { status: 'ok' }
+          : { status: 'ok' },
+        Object.fromEntries(entry.planEligibility.plans.map(row => [row.plan, { status: row.status, machines: row.machines }]))
       )
     },
     async select(principal: string, model: string, plan: WorkRelayPlan = 'codex', effort?: WorkRelayEffort, expectedRevision?: number) {

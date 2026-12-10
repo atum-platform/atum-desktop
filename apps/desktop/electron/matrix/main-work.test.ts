@@ -1215,6 +1215,85 @@ describe('createMatrixWork', () => {
     }
   })
 
+  it('holds plan availability pending until the first publication attempt settles, then invalidates on settle and on a replaced record (REQ-COLD-BOOT-RELAY-MODEL-ERROR-P0)', async () => {
+    const { work, deps, bootstrapEvents } = build({}, true)
+
+    const incarnation: WorkIncarnation = {
+      id: 'publication-settle-incarnation',
+      accountKey: 'a'.repeat(64),
+      generation: 1,
+      origin: 'http://127.0.0.1:34301',
+      home: '/unused-fixture',
+      pid: 462,
+      exited: new Promise(() => {}),
+      takePairingUrl: () => undefined,
+      desktopBootstrapToken: () => 'publication-settle-loopback-token'
+    }
+
+    vi.stubGlobal('fetch', vi.fn<typeof fetch>(async (input, init) => {
+      if (String(input).startsWith('http://127.0.0.1:34301/api/connect/link-state')) {
+        return Response.json({ linked: true, linkableHere: false, tunnelHostname: 'mac.example.test' })
+      }
+
+      const body = (init?.body ? JSON.parse(String(init.body)) : {}) as { operation?: string; deviceServiceId?: string; routeEpoch?: number }
+
+      return body.operation === 'work_heartbeat'
+        ? Response.json({
+            deviceServiceId: body.deviceServiceId, routeEpoch: body.routeEpoch, tunnelState: 'online', liveness: 'online',
+            livenessSource: 'heartbeat', lastHeartbeatAt: Date.now(), recordedAt: Date.now()
+          })
+        : Response.json({ ok: true })
+    }))
+
+    const current = vi.spyOn(WorkHost.prototype, 'current').mockReturnValue(incarnation)
+    const watch = vi.spyOn(modelDefault, 'watchWorkModelDefault').mockReturnValue({ ready: Promise.resolve(), refresh: new Promise(() => {}) })
+    const lastProbe = vi.spyOn(WorkT3McpPublication.prototype, 'lastTunnelProbe').mockReturnValue({ ok: true, rttMs: 9, at: Date.now() })
+    // The cold boot: no acknowledged record until the attempt (held open here) publishes one.
+    let record: string | undefined
+    const publicationKey = vi.spyOn(WorkT3McpPublication.prototype, 'publicationKey').mockImplementation(() => record)
+    const isPublished = vi.spyOn(WorkT3McpPublication.prototype, 'isPublished').mockImplementation(() => record !== undefined)
+    let settle!: () => void
+
+    const refreshMcp = vi.spyOn(WorkT3McpPublication.prototype, 'refresh').mockImplementation(() => new Promise<void>(resolve => {
+      settle = () => { record = 'record-a'; resolve() }
+    }))
+
+    const planStatus = () => bootstrapEvents.filter(event => event.reason === 'plan_status').length
+    const pending = async () => ((await read()) as MatrixWorkProjection | null)?.publicationPending
+
+    try {
+      await work.activate()
+      await vi.waitFor(() => expect(refreshMcp).toHaveBeenCalled())
+      expect(await pending()).toBe(true)
+      const before = planStatus()
+
+      // The attempt settles: no longer pending, and the window is told to re-read (after the bounded heartbeat wait).
+      settle()
+      await vi.waitFor(() => expect(planStatus()).toBe(before + 1))
+      expect(await pending()).toBeUndefined()
+
+      // A later refresh that leaves the record as it was says nothing.
+      refreshMcp.mockImplementation(async () => {})
+      await work.setMacPlanFactsEnabled(deps.deviceServiceId()!, true)
+      await delay(20)
+      expect(planStatus()).toBe(before + 1)
+
+      // A refresh that drops the record and publishes a new one reads `true → true`, yet it still invalidates.
+      refreshMcp.mockImplementation(async () => { record = 'record-b' })
+      await work.setMacPlanFactsEnabled(deps.deviceServiceId()!, true)
+      await vi.waitFor(() => expect(planStatus()).toBe(before + 2))
+    } finally {
+      vi.unstubAllGlobals()
+      current.mockRestore()
+      watch.mockRestore()
+      lastProbe.mockRestore()
+      publicationKey.mockRestore()
+      isPublished.mockRestore()
+      refreshMcp.mockRestore()
+      await work.quit()
+    }
+  })
+
   it('triggers fresh probe, work_heartbeat, model-bootstrap invalidation/refresh, and bootstrapUpdated on tunnel and heartbeat recovery without spamming steady-state online', async () => {
     const invalidateBootstrap = vi.fn()
     const refreshBootstrap = vi.fn()

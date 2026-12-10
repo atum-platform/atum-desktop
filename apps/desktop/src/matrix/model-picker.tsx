@@ -16,14 +16,21 @@ import {
 import { ACCOUNT_PLAN_PICKER_PROVIDER, accountPickerPlans, accountPlanOfPickerProvider, accountPlanRows } from '@/app/connections/view'
 import { workRelayServedByName } from '@/app/work/relay-chrome'
 import { WORK_RELAY_PLAN_NAMES, workRelayChipText, workRelayCopy } from '@/app/work/relay-copy'
-import { workRelayFallbackReason, workRelayPickerView, workRelayServedOnline } from '@/app/work/relay-view'
+import {
+  workRelayFallbackReason,
+  workRelayLivenessKnown,
+  workRelayModelServing,
+  workRelayPickerView,
+  workRelayPlanMachines,
+  workRelayPlanPublished
+} from '@/app/work/relay-view'
 import type { WorkRelayFix, WorkRelayPickerView } from '@/app/work/relay-view'
 import {
   $work,
   $workBootstrapRevision,
   setWorkActive,
+  useWorkPlanAvailabilitySettled,
   useWorkPlansSettled,
-  useWorkPlanWarningsSettled,
   WORK_PLANS_GRACE_MS
 } from '@/app/work/store'
 import { Button } from '@/components/ui/button'
@@ -109,6 +116,7 @@ import {
   acknowledgeAgentPlanSelection,
   acknowledgeAgentPlanSelectionForAgent,
   agentPlansKey,
+  agentPlansReadAfterAvailability,
   agentPlansShownSelection,
   beginAgentPlansRead,
   beginAgentPlansWrite,
@@ -451,7 +459,7 @@ export function MatrixModelPicker({
   const work = useStore($work)
   const bootstrapRevision = useStore($workBootstrapRevision)
   const workPlansReady = useWorkPlansSettled()
-  const workPlanWarningsSettled = useWorkPlanWarningsSettled()
+  const workPlanAvailabilitySettled = useWorkPlanAvailabilitySettled()
   const workHere = Boolean(work)
   const accountConnections = useStore($accountConnections)
   const planStatusRevision = work?.planStatusRevision
@@ -557,16 +565,21 @@ export function MatrixModelPicker({
 
   const planReadReason = readAgentPlans && agentPlans === undefined ? words.modelsLoading : words.modelsUnavailable
 
+  // Liveness from a stale or failed read is old: no remote Mac's `online` may clear a warning, nor raise "Macs off".
+  const relayLivenessKnown = agentPlans ? workRelayLivenessKnown(agentPlans) : true
+  // A plan's Macs, the pin and the selected model, judged once for both the chip and the card's rows.
+  const relayMachines = (plan: WorkRelayPlan) => (agentPlans ? workRelayPlanMachines(agentPlans, plan) : undefined)
+  const relayPin = (plan: WorkRelayPlan) => (shownPlanSelection?.plan === plan ? shownPlanSelection.deviceServiceId : undefined)
+
   const workRelay: readonly MatrixModelPickerRelay[] | undefined = providedWorkRelay ?? (
     readAgentPlans && selectAgentPlan && agentPrincipal && agentPlans !== undefined
       ? WORK_RELAY_PLANS.filter(plan => plan !== 'opencode-go' || agentPlans?.plans[plan]?.models?.length || shownPlanSelection?.plan === plan).map(plan => ({
           view: workRelayPickerView({
             plan,
-            // This Mac's publication, or any of the owner's Macs that serves the plan now (server liveness, a pin honoured).
-            published: agentPlans?.published === true || workRelayServedOnline(
-              agentPlans?.machines?.[plan],
-              shownPlanSelection?.plan === plan ? shownPlanSelection.deviceServiceId : undefined
-            ),
+            published: agentPlans ? workRelayPlanPublished(agentPlans, relayMachines(plan), relayPin(plan)) : false,
+            currentServing: shownPlanSelection?.plan === plan
+              ? workRelayModelServing(relayMachines(plan) ?? [], shownPlanSelection.model, relayPin(plan), relayLivenessKnown)
+              : undefined,
             connected: agentPlans?.plans[plan]?.state === 'connected',
             selection: shownPlanSelection,
             limit: work?.planLimits?.find(each => each.plan === plan),
@@ -575,7 +588,7 @@ export function MatrixModelPicker({
               : undefined
           }),
           models: agentPlans?.plans[plan]?.models ?? [],
-          ...(agentPlans?.machines?.[plan] ? { machines: agentPlans.machines[plan] } : {}),
+          ...(relayMachines(plan) ? { machines: relayMachines(plan) } : {}),
           ...(plan !== 'opencode-go' && agentPlans?.efforts ? { efforts: agentPlans.efforts } : {}),
           ...(shownPlanSelection?.plan === plan && shownPlanSelection.effort ? { effort: shownPlanSelection.effort } : {}),
           ...(shownPlanSelection?.plan === plan && shownPlanSelection.deviceServiceId
@@ -1224,14 +1237,10 @@ export function MatrixModelPicker({
     const name = WORK_RELAY_PLAN_NAMES[plan]
 
     return modelsFor(each).map(model => {
-    // The Macs that list this model (a Mac that lists no models serves the whole plan). With Macs
-    // known and every one of them off, the row waits: nothing could answer with it now.
-    const machines = (each.machines ?? []).filter(machine => !machine.models || machine.models.includes(model.id))
-    const eligible = each.deviceServiceId
-      ? machines.filter(machine => machine.id === each.deviceServiceId && machine.models?.includes(model.id))
-      : machines
-    const unavailableOnMac = Boolean(each.deviceServiceId && !eligible.length)
-    const macsOff = eligible.length > 0 && eligible.every(machine => !machine.online)
+    // The Macs that list this model, the pin, and whether any is on: the same judgement the chip makes for the selected
+    // model (`workRelayModelServing`). With Macs known and every one of them off, the row waits.
+    const { eligible, unavailableOnMac, macsOff } =
+      workRelayModelServing(each.machines ?? [], model.id, each.deviceServiceId, relayLivenessKnown)
     const ready = each.view.rows === 'selectable' && !unavailableOnMac && !macsOff
 
     return {
@@ -2925,11 +2934,23 @@ export function MatrixModelPicker({
         (agentPlans == null && agentPlansEntry?.status === 'error'))
   )
 
-  // While this Mac's Work is starting, a greyed plan is not known yet: its read predates Work's providers and its relay
-  // publication. It is held in the neutral face (the cached face or the pulse), never shown as an error (owner P0
-  // 2026-12-10), bounded by the warnings grace. A limit or a fallback is a reported fact and is not held.
+  // Until this Mac's Work has finished its first relay publication attempt and a plan read begun after it has landed, an
+  // unavailable plan is not known yet: it is held in the neutral face (the cached face or the pulse), never shown as an
+  // error (owner P0 2026-12-10). A cached snapshot is held the same way until a live read replaces it. Bounded by
+  // WORK_PLAN_AVAILABILITY_WAIT_MS. A selection pinned to another Mac does not wait on this Mac, and a limit or a
+  // fallback is a reported fact: neither is held.
+  const selectedPin = selectedRelay ? relayPin(selectedRelay.view.plan) : undefined
+
+  const pinnedElsewhere = Boolean(
+    selectedPin && !(selectedRelay?.machines ?? []).some(machine => machine.thisMac && machine.id === selectedPin)
+  )
+
   const relayGreyedPending =
-    Boolean(readAgentPlans) && !workPlanWarningsSettled && selectedRelay?.view.chip?.kind === 'greyed'
+    Boolean(readAgentPlans) && selectedRelay?.view.chip?.kind === 'greyed' && !pinnedElsewhere &&
+    (!workPlanAvailabilitySettled || !agentPlansReadAfterAvailability(agentPlansEntry))
+
+  // The first plan read is still out while Work starts: the chip stays neutral (its card keeps the Retry).
+  const chipColdFailed = coldPlansFailed && !(agentPlans === undefined && !workPlanAvailabilitySettled)
 
   const swrReconciling = Boolean(
     hasDurableFace &&
@@ -2950,7 +2971,7 @@ export function MatrixModelPicker({
     !pendingModel &&
     !pendingHome &&
     !hasDurableFace &&
-    !coldPlansFailed &&
+    !chipColdFailed &&
     ((!workPlansReady && needsThisMacWork) || agentPlans === undefined || relayGreyedPending)
 
   const plansReadProblem = Boolean(
@@ -3006,7 +3027,7 @@ export function MatrixModelPicker({
         })
       : undefined
 
-  const chipWarning = chipUnknown ? undefined : coldPlansFailed ? words.modelsUnavailable : relayChip ??
+  const chipWarning = chipUnknown ? undefined : chipColdFailed ? words.modelsUnavailable : relayChip ??
     (chipDown && savedCloudPlan
       ? words.planUnavailable[chipDown](
           savedCloudPlan.source === 'openrouter_free' ? 'Atum Free'
@@ -3052,7 +3073,7 @@ export function MatrixModelPicker({
 
   const chipLabel = swrReconciling && cachedFace
     ? cachedFace.displayName
-    : coldPlansFailed
+    : chipColdFailed
       ? words.modelsUnavailable
       : choiceLoading
         ? (lastAgentModelLabel(agentPrincipal) ?? words.modelLoading)
@@ -3060,7 +3081,7 @@ export function MatrixModelPicker({
           ? (lastAgentModelLabel(agentPrincipal) ?? MATRIX_MODEL_NAME_PENDING)
           : knownChipLabel
 
-  const chipPlaceholder = !swrReconciling && (coldPlansFailed || choiceLoading || choiceUnconfirmed)
+  const chipPlaceholder = !swrReconciling && (chipColdFailed || choiceLoading || choiceUnconfirmed)
   const chipNameKnown =
     !chipPlaceholder &&
     !chipLabel.startsWith(words.modelLoading) &&
@@ -3085,7 +3106,7 @@ export function MatrixModelPicker({
   // Kept after this render commits (the effect sits above the early return, hooks keep their order).
   // Only a live confirmed name/face is kept: never a loading word, neutral word, or SWR placeholder.
   const liveConfirmed = Boolean(
-    cloud && chipNameKnown && !switching && !chipUnknown && !swrReconciling && !coldPlansFailed && !agentPlansEntry?.hydratedFromCache
+    cloud && chipNameKnown && !switching && !chipUnknown && !swrReconciling && !chipColdFailed && !agentPlansEntry?.hydratedFromCache
   )
   shownChipLabel.current = liveConfirmed ? chipLabel : undefined
 

@@ -173,7 +173,7 @@ persisted for the next boot.
 - Neither change touched the deeper cause of the minutes-after-boot report: the `unavailable` reason reads **only
   this Mac's** publication, while `connected` already counts any online Mac.
 
-## Fix (this branch)
+## Fix, round 1 (`3ee06430`, superseded in part by round 2 below)
 
 1. **Startup is never an error.** While this Mac's Work is known to be starting (`workPlansSettled()` false), a
    *greyed* relay chip is not known yet. It is held: no red glyph, no tooltip. The chip shows the existing neutral
@@ -223,3 +223,104 @@ The remaining custom code:
 - `src/app/work/store.test.ts`: the warnings grace is independent of the names grace and settles when the providers
   answer.
 - `src/app/work/relay-view.test.ts`: `workRelayServedOnline`, with and without a pin.
+
+## Round 2 (after cross-family review HOLD, three P1s)
+
+### New production evidence
+
+On the Mac mini cold boot at 08:45:58.8Z, Work was `ready` at 08:46:16.5Z and `view-start` at 08:46:57Z. The platform's
+publication row puts the new publish token at about 08:47:00Z, **~62 s after boot**. The Air took about 24 s. A fixed
+30 s hold therefore expires first on a single slow Mac.
+
+### Why round 1 was not enough
+
+- **P1-1.** The hold lifted when `plansReady` turned true or after a fixed 30 s timer:
+  - `plansReady` waits for publication only during first-run onboarding;
+  - the hold lifted before the replacement read landed, so a cached `published: false` could still flash;
+  - a drop and re-publish within one refresh reads `true → true` and sent no invalidation;
+  - the timer triggered no read.
+- **P1-2.** `workRelayServedOnline` counted an online Mac for the plan even when that Mac did not offer the selected
+  model, which the picker's own row already disables. The local-publication branch ignored a pin to another Mac.
+  Account-wide machine facts ignored per-assistant eligibility, and cached `online` survived a failed refresh.
+- **P1-3.** With no cached face and Work starting, a still-pending first read hit the 4 s `coldPlansTimedOut` and
+  painted the red "Models unavailable" chip.
+
+### What changed
+
+- **Pending until the first publication attempt and the read after it (P1-1).**
+  - Main tracks the Work incarnation whose first eligible `t3Mcp.refresh` has settled (`publicationSettled`,
+    `electron/matrix/main-work.ts`). It projects `MatrixWorkProjection.publicationPending` until then, via a new
+    `WorkSurfaceParts.publicationPending()` (`surface.ts`).
+  - When that attempt settles, main waits up to 10 s for its heartbeat, so this Mac's liveness is online on the server
+    before the read. It then calls `surface.planStatusChanged()`.
+  - It also invalidates whenever the publication *record* changes. The new `T3McpPublication.publicationKey()` returns
+    the session and expiry, so a drop and re-publish within one refresh is detected. This replaces the
+    `nowPublished !== wasPublished` check.
+  - The renderer's `workPlanAvailabilitySettled()` (`src/app/work/store.ts`) is false while Work is starting or
+    `publicationPending` is set.
+  - On the pending → settled edge the store marks the agent-plans reads (`markAgentPlansAvailabilitySettled`) and
+    bumps `$workBootstrapRevision`. A greyed chip stays held until an entry comes from a read begun after that mark
+    (`agentPlansReadAfterAvailability`). Entries hydrated from the durable cache count as before the mark.
+  - A failed attempt settles too: the read after it shows the existing warning.
+- **The outer bound is `WORK_PLAN_AVAILABILITY_WAIT_MS` = 120 s.** It runs from the first surface that asks, which on
+  a cold boot is when the chats became usable. It is about twice the slowest observed publication: 62 s after boot,
+  ~56 s after the chats. When it runs out it also marks and re-reads, so a publication that never settles still ends
+  in the real warning. If Work starts again in the same window, the bound restarts instead of being inherited as
+  already expired (review P2).
+- **Not held when this Mac doesn't decide it (review P2).** A selection pinned to another Mac is not held while this
+  Mac starts, so a known remote failure shows at once.
+- **One judgement for the chip and the row (P1-2).** `workRelayServedOnline` is deleted. The picker's row matching
+  moved into `workRelayModelServing()` (`src/app/work/relay-view.ts`), and both the rows and the chip's
+  `currentServing` use it, so they cannot disagree. The rules:
+  - **Eligibility:** main now projects the bootstrap's per-assistant `planEligibility` as `WorkAgentPlans.eligibility`
+    (`relay.ts`). `workRelayPlanMachines()` reads any Mac not listed as eligible for this assistant as off.
+  - **Model support and pin:** the pinned Mac must list the model; otherwise a Mac that lists it, or lists no models.
+  - **Liveness:** on a stale or failed read, old `online` facts neither clear a warning nor raise "Macs off"
+    (`workRelayLivenessKnown`).
+  - **Plan-level:** `workRelayPlanPublished()` counts this Mac's publication only when the selection isn't pinned to
+    another Mac; otherwise it needs an eligible Mac that is on.
+- **A pending first read keeps the chip neutral (P1-3).** `chipColdFailed` stops the 4 s cold timeout from turning the
+  chip red while Work is still starting. The inline "Try again" button (`data-matrix-plans-retry`) still appears at
+  4 s.
+
+### Why the Mac mini had to publish again (from code, unverified)
+
+Ordinary quit keeps the record (`retire` runs only on sign-out). Two code facts point to the record being missing from
+early in the boot, not merely renewed:
+
+- During a renewal `state.published` is kept until the new one is acknowledged (`t3-mcp.ts:575`), so a renewal alone
+  never makes `isPublished` false.
+- The 08:46:57Z `view-start` is the loopback pairing callback in `refreshT3Mcp`. It is needed for a cookie-authenticated
+  mint (`POST /api/auth/pairing-token`), i.e. the refresh minted a new session.
+
+The branch consistent with both Macs minting at every boot is the session check in `publish()` (`t3-mcp.ts:347-364`).
+It drops a stored record whose session is not in Work's native or loopback session list after Work restarts. If so,
+**the record is dropped and re-made on every cold boot**. Other possibilities: a `retiring` flag left by an
+interrupted withdraw, or a changed `deviceServiceId`. Confirm on the Mac mini by checking whether the stored session
+appears in Work's session list right after Work starts. The R2 fix holds the chip neutral through that re-publication
+either way.
+
+### Tests (round 2)
+
+Each test below fails without the round-2 change and passes with it:
+
+- `src/matrix/model-picker.test.tsx`, block `REQ-COLD-BOOT-RELAY-MODEL-ERROR-P0`:
+  - (1) single Mac publishing at +62 s while Work is long ready: neutral throughout, then ready on the settle push;
+  - (1b) same with no cached face (pulse);
+  - (2) a failed attempt shows the warning after the read that follows it;
+  - (2b) a publication that never settles shows the warning at 120 s, not before;
+  - (3) a cached `published: false` at boot with the Mac in fact published shows no red flash;
+  - (5) pinned Mac offline while this Mac is published: the warning stays, even while this Mac's publication is
+    pending;
+  - (6) the pinned online Mac lacks the selected model: the warning stays and that model's row is disabled;
+  - the extended `P1-6` test: the chip stays neutral past 4 s, and 24 s, while Work starts, with Retry visible.
+
+  The test of real failures after settle (not served, Macs off, signed out, probe error) and the two-Mac ready case
+  pass both ways.
+- `electron/matrix/main-work.test.ts` (4): `publicationPending` holds until the attempt settles; settling invalidates
+  once; an unchanged refresh doesn't; a dropped and re-made record (`true → true`) does. The last part fails with the
+  old `nowPublished !== wasPublished` rule.
+- `src/app/work/store.test.ts`: availability semantics, the 120 s bound and its re-read, settling on the push, and a
+  restart waiting afresh.
+- `src/app/work/relay-view.test.ts`: pin, eligibility, stale liveness, model support, and the chip following the
+  row.

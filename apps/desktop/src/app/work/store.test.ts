@@ -12,11 +12,12 @@ import {
   connectWorkBridge,
   resetWorkStoreForTests,
   setWorkActive,
+  useWorkPlanAvailabilitySettled,
   useWorkPlansSettled,
-  useWorkPlanWarningsSettled,
-  WORK_PLAN_WARNINGS_GRACE_MS,
+  WORK_PLAN_AVAILABILITY_WAIT_MS,
   WORK_PLANS_GRACE_MS,
   workOnRail,
+  workPlanAvailabilitySettled,
   workPlansSettled
 } from './store'
 
@@ -109,30 +110,47 @@ describe('the Work store', () => {
     expect(workPlansSettled(at('ready'))).toBe(true)
   })
 
-  it('holds plan warnings for the startup publication wait, independent of the 4 s names grace (P0 2026-12-10)', () => {
-    vi.useFakeTimers()
-    expect(WORK_PLAN_WARNINGS_GRACE_MS).toBe(30_000)
-    $work.set({ ...READY, view: 'starting', plansReady: false })
-    const names = renderHook(useWorkPlansSettled)
-    const warnings = renderHook(useWorkPlanWarningsSettled)
-
-    act(() => void vi.advanceTimersByTime(WORK_PLANS_GRACE_MS))
-    expect(names.result.current).toBe(true)
-    expect(warnings.result.current).toBe(false)
-
-    act(() => void vi.advanceTimersByTime(WORK_PLAN_WARNINGS_GRACE_MS - WORK_PLANS_GRACE_MS - 1))
-    expect(warnings.result.current).toBe(false)
-    act(() => void vi.advanceTimersByTime(1))
-    expect(warnings.result.current).toBe(true)
+  it('keeps plan availability pending through Work\'s first publication attempt, not a fixed time (P0 2026-12-10)', () => {
+    expect(workPlanAvailabilitySettled({ ...READY, plansReady: true, publicationPending: true })).toBe(false)
+    expect(workPlanAvailabilitySettled({ ...READY, plansReady: true })).toBe(true)
+    expect(workPlanAvailabilitySettled({ ...READY, view: 'starting', plansReady: false })).toBe(false)
+    expect(workPlanAvailabilitySettled({ ...READY, view: 'unavailable', publicationPending: true })).toBe(true)
+    expect(workPlanAvailabilitySettled({ ...READY, view: 'off', publicationPending: true })).toBe(true)
+    expect(workPlanAvailabilitySettled(null)).toBe(true)
   })
 
-  it('settles plan warnings the moment Work\'s providers answer', () => {
-    $work.set({ ...READY, view: 'starting', plansReady: false })
-    const { result } = renderHook(useWorkPlanWarningsSettled)
-    expect(result.current).toBe(false)
+  it('bounds the availability wait at 120 s, re-reading when it runs out, apart from the 4 s names grace', () => {
+    vi.useFakeTimers()
+    expect(WORK_PLAN_AVAILABILITY_WAIT_MS).toBe(120_000)
+    $work.set({ ...READY, plansReady: true, publicationPending: true })
+    const names = renderHook(useWorkPlansSettled)
+    const availability = renderHook(useWorkPlanAvailabilitySettled)
+    const revision = $workBootstrapRevision.get()
 
-    act(() => $work.set({ ...READY, view: 'ready', plansReady: true }))
+    act(() => void vi.advanceTimersByTime(62_000))
+    expect(names.result.current).toBe(true)
+    expect(availability.result.current).toBe(false)
+
+    act(() => void vi.advanceTimersByTime(WORK_PLAN_AVAILABILITY_WAIT_MS - 62_000))
+    expect(availability.result.current).toBe(true)
+    expect($workBootstrapRevision.get()).toBe(revision + 1)
+  })
+
+  it('settles the moment the publication attempt settles, and re-reads; a later Work restart waits afresh', () => {
+    vi.useFakeTimers()
+    $work.set({ ...READY, plansReady: true, publicationPending: true })
+    const { result } = renderHook(useWorkPlanAvailabilitySettled)
+    const revision = $workBootstrapRevision.get()
+
+    act(() => $work.set({ ...READY, plansReady: true }))
     expect(result.current).toBe(true)
+    expect($workBootstrapRevision.get()).toBe(revision + 1)
+
+    // Work starts again in the same window: the wait is not inherited as already over.
+    act(() => $work.set({ ...READY, view: 'starting', plansReady: false }))
+    expect(result.current).toBe(false)
+    act(() => void vi.advanceTimersByTime(WORK_PLAN_AVAILABILITY_WAIT_MS - 1))
+    expect(result.current).toBe(false)
   })
 
   it('clears the old clock on account change, even when the next Work is still starting', () => {

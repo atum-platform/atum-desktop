@@ -149,6 +149,11 @@ export interface WorkAgentPlans {
    */
   efforts?: readonly WorkRelayEffort[]
   /**
+   * The platform's per-assistant plan eligibility (`atum.agent-model-bootstrap` `planEligibility`): whether the plan is
+   * selectable for this assistant and through which Macs. Absent when the bootstrap was not read.
+   */
+  eligibility?: Partial<Record<WorkRelayPlan, { status: 'selectable' | 'connect' | 'unavailable'; machines: readonly string[] }>>
+  /**
    * Explicit freshness/error status (`ok` = live verified, `stale_cached` = preserved last verified
    * snapshot after refresh failure, `error` = failed with no cached snapshot).
    */
@@ -169,6 +174,12 @@ export interface MatrixWorkProjection {
    * until then (owner 2026-11-29, the launch blip). Absent from an older main.
    */
   plansReady?: boolean
+  /**
+   * True until this Work's first eligible relay publication attempt has settled (published or not). Until then a plan
+   * that reads unpublished is pending, never unavailable (REQ-COLD-BOOT-RELAY-MODEL-ERROR-P0). Absent once it settled,
+   * when Work cannot publish (off, plan reporting off), and from an older main.
+   */
+  publicationPending?: true
   planLimits?: readonly WorkRelayLimit[]
   view: MatrixWorkViewState
   /** The Atum provider's balance read (lane S). No figure ever crosses. */

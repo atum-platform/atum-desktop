@@ -57,6 +57,8 @@ export interface WorkSurfaceParts {
   enabled(): boolean
   /** Work's providers answered for the running server (its native plans are known). */
   plansReady?(): boolean
+  /** This Work's first eligible relay publication attempt has not settled yet (`MatrixWorkProjection.publicationPending`). */
+  publicationPending?(): boolean
   /** S's balance read for the Atum provider (`readModelAccess`). */
   readAccess?(): Promise<WorkAccess>
   readPlanUsage?(): Promise<MatrixWorkProjection['planLimits']>
@@ -284,6 +286,7 @@ export class WorkSurface {
       ...(this.planLimits?.length ? { planLimits: this.planLimits } : {}),
       ...(this.planStatusRevision ? { planStatusRevision: this.planStatusRevision } : {}),
       ...(parts.plansReady ? { plansReady: parts.plansReady() } : {}),
+      ...(parts.publicationPending?.() ? { publicationPending: true as const } : {}),
       ...(this.settingsRoute && this.view ? { settingsRoute: true as const } : {}),
       ...(this.settingsExit && this.view ? { settingsExit: this.settingsExit } : {}),
       view: this.viewState(parts),
