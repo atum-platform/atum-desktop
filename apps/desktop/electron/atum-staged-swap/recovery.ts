@@ -18,10 +18,13 @@ import {
   markerExists,
   markStockOnly,
   readJournal,
+  readPreparedStage,
   readStartedPid,
   recordInstallFailure,
   removeJournal,
+  removePreparedStage,
   stageRoot,
+  takeLaunchFailure,
   writeFailureNotice
 } from './store'
 
@@ -88,6 +91,15 @@ export async function terminateBundleProcesses(bundle: string): Promise<void> {
 }
 
 const exists = (file: string) => rawFsPromises.lstat(file).then(() => true, () => false)
+
+/** The swap kept the prepared-stage record (stage.ts install): it still names this exact version, target and
+ * staging path, and that path is free, so the failed bundle can go back to it for a cheap re-verified retry. */
+async function canKeepForRetry(home: string, root: string, journal: Journal): Promise<boolean> {
+  const prepared = readPreparedStage(home, root)
+
+  return Boolean(prepared && prepared.version === journal.toVersion && prepared.target === journal.target &&
+    prepared.bundle === journal.next && !await exists(journal.next))
+}
 
 function which(self: string, journal: Journal): LaunchFacts['self'] {
   if (self === journal.target) {return 'target'}
@@ -186,20 +198,36 @@ async function recoverUnderLock(
   // Both remaining decisions put the signed backup back at the target.
   await (options.verify ?? defaultVerify)(journal.backup)
 
+  // Why the new version gave up: its own record when it quit on purpose, otherwise what the markers show.
+  const startedPid = readStartedPid(options.handoffDirectory)
+
+  const cause = takeLaunchFailure(root, journal.toVersion) ?? (
+    decision === 'restore-missing-target' ? 'swap_interrupted' : startedPid === null ? 'did_not_start' : 'not_confirmed_healthy'
+  )
+
+  let keptForRetry = false
+
   if (decision === 'restore-missing-target') {
     rawFs.renameSync(journal.backup, journal.target)
   } else {
     // Do not terminate ourselves: when the new version is the one running, exit() ends it.
     if (which(self, journal) !== 'target') {await (options.terminate ?? terminateBundleProcesses)(journal.target)}
-    swapSync(journal.target, journal.backup, `${journal.next}.failed-${now()}`)
+    // The bytes that failed to launch are the same signed, verified bytes a retry would unpack again. Put them back
+    // where the prepared-stage record points, so a retry re-verifies them (fresh seal + codesign + spctl, stage.ts
+    // tryReusePreparedStage) instead of unpacking the archive again. Anything else keeps the `.failed-` name and is
+    // swept with the next stage.
+    keptForRetry = await canKeepForRetry(options.home, root, journal)
+    swapSync(journal.target, journal.backup, keptForRetry ? journal.next : `${journal.next}.failed-${now()}`)
+
+    if (!keptForRetry) {removePreparedStage(root)}
   }
 
   markStockOnly(root, journal.toVersion, decision)
-  recordInstallFailure(root, journal.fromVersion, journal.toVersion, `Rolled back after launch failure (${decision})`)
+  recordInstallFailure(root, journal.fromVersion, journal.toVersion, `Rolled back after launch failure (${decision}: ${cause})`)
   writeFailureNotice(root, journal.fromVersion, journal.toVersion)
   removeJournal(root)
   await open(journal.target)
-  options.log(`[updates] stage restored previous bundle (${decision})`)
+  options.log(`[updates] stage restored previous bundle (${decision}) cause=${cause} kept_for_retry=${keptForRetry}`)
   options.exit()
 
   return true

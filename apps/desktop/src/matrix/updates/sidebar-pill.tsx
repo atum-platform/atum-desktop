@@ -35,7 +35,7 @@ const restartCountdown: Record<Locale, (seconds: number) => string> = {
 }
 
 /** The one glyph the rail shows for the update, by state. */
-export type RailUpdateGlyph = 'idle' | 'checking' | 'available' | 'downloading' | 'ready' | 'restarting' | 'error'
+export type RailUpdateGlyph = 'idle' | 'checking' | 'available' | 'downloading' | 'ready' | 'restarting' | 'retry' | 'error'
 
 interface Props {
   state: DesktopUpdateState
@@ -124,6 +124,7 @@ export function SidebarUpdatePill({ state, locale, busy, bridge, openReleaseHist
   // Atum's own update first: plans fold in only while it has nothing to say beyond "up to date" or "check".
   const appQuiet = action === 'none' && !pending && !activeCountdown && failure === null && state.errorContext === null &&
     state.status !== 'checking' && state.status !== 'downloading'
+
   const planFold = appQuiet && openAiPlans ? plans ?? null : null
 
   const disabled = planFold ? false : !state.enabled || state.status === 'checking' || state.status === 'downloading' ||
@@ -131,6 +132,13 @@ export function SidebarUpdatePill({ state, locale, busy, bridge, openReleaseHist
 
   const seconds = activeCountdown ? Math.max(0, Math.ceil((deadline - now) / 1000)) : 0
   const failed = failure !== null || state.errorContext !== null
+
+  // The previous Restart came back on this version (the update was rolled back): nothing is downloaded and the
+  // install breaker holds the version (t3-updates/service.ts effectiveState). Say what happened, calmly, and make the
+  // one click a retry (checkUpdates: the breaker's manual retry, which re-verifies the kept bytes). Not an error.
+  const rolledBack = failure === null && state.status === 'error' && state.errorContext === 'install' &&
+    !state.downloadedVersion && Boolean(state.notAppliedVersion)
+
   const preparing = state.status === 'downloading' && state.downloadPercent !== null && state.downloadPercent >= 100
 
   const label = planFold
@@ -145,6 +153,7 @@ export function SidebarUpdatePill({ state, locale, busy, bridge, openReleaseHist
             : state.status === 'downloading' ? copy.downloading(state.downloadPercent)
               : pending && action === 'download' ? copy.download
                 : failure ?? (action === 'install' ? (state.errorContext === 'install' ? copy.installFailed : copy.readyLabel)
+                  : rolledBack ? copy.rolledBack
                   : state.errorContext ? copy.retry
                     : action === 'download' ? copy.available : state.status === 'up-to-date' ? copy.upToDate : copy.check)
 
@@ -155,6 +164,7 @@ export function SidebarUpdatePill({ state, locale, busy, bridge, openReleaseHist
     ? 'restarting'
     : state.status === 'checking' || (pending && action === 'none') ? 'checking'
       : state.status === 'downloading' || (pending && action === 'download') ? 'downloading'
+        : rolledBack ? 'retry'
         : failed ? 'error'
           : action === 'install' ? 'ready' : action === 'download' ? 'available' : 'idle'
 
@@ -208,7 +218,7 @@ export function SidebarUpdatePill({ state, locale, busy, bridge, openReleaseHist
     setConfirming(false)
   }
 
-  const status = failure ?? state.message ?? (busy ? copy.restartBusy : copy.installFailed)
+  const status = failure ?? (rolledBack ? copy.rolledBack : state.message) ?? (busy ? copy.restartBusy : copy.installFailed)
 
   const showStatus = failure !== null || Boolean(state.notAppliedVersion) || state.errorContext === 'install' ||
     (busy && action === 'install')

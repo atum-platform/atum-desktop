@@ -122,9 +122,11 @@ export function recordInstallFailure(
   try {
     mkdirSync(root, { recursive: true, mode: 0o700 })
     const previous = readInstallFailure(root)
+
     const attempts = previous && previous.fromVersion === fromVersion && previous.toVersion === toVersion
       ? previous.attempts + 1
       : 1
+
     const record: InstallFailureRecord = {
       fromVersion,
       toVersion,
@@ -157,6 +159,36 @@ export function readInstallFailure(root: string): InstallFailureRecord | null {
 
 export function clearInstallFailure(root: string): void {
   rmSync(path.join(root, INSTALL_FAILURE), { force: true })
+}
+
+const LAUNCH_FAILURE = 'launch-failure.json'
+/** Codes only (`work:work_update_rolled_back`): never a message that could carry a path or a secret. */
+const LAUNCH_FAILURE_CAUSE = /^[a-z][a-z0-9_:.-]{0,95}$/u
+
+/**
+ * Why the new version's first launch gave up, written by that launch just before it quits. The recovery that
+ * restores the backup names it in the install-failure record instead of a generic "launch failure".
+ */
+export function recordLaunchFailure(root: string, toVersion: string, cause: string): void {
+  if (!LAUNCH_FAILURE_CAUSE.test(cause)) {return}
+
+  try {
+    mkdirSync(root, { recursive: true, mode: 0o700 })
+    writeFileAtomicSync(path.join(root, LAUNCH_FAILURE), JSON.stringify({ toVersion, cause, at: Date.now() }))
+  } catch { /* The rollback matters more than its explanation. */ }
+}
+
+/** Read and delete the recorded cause; only one written for this exact version counts. */
+export function takeLaunchFailure(root: string, toVersion: string): string | null {
+  const file = path.join(root, LAUNCH_FAILURE)
+  const value = readJson(file) as { toVersion?: unknown; cause?: unknown } | null
+
+  if (value === null) {return null}
+  rmSync(file, { force: true })
+
+  return value.toVersion === toVersion && typeof value.cause === 'string' && LAUNCH_FAILURE_CAUSE.test(value.cause)
+    ? value.cause
+    : null
 }
 
 export function appendProgress(root: string, line: string): void {

@@ -20,6 +20,7 @@ import type {
 } from "../../shared/matrix-work"
 import { MATRIX_WORK_IPC, type MatrixWorkProjection, type WorkHostSettingsTarget, type WorkSettingsTripEnded } from '../../shared/matrix-work'
 import type { WorkRelayPlan } from '../../shared/matrix-work-relay'
+import { startupFailureCode, waitForWorkResumeOwner } from '../atum-staged-swap/first-launch'
 import type { StagedWorkUpdate } from '../atum-staged-swap/state'
 import type { SafeStorageLike } from '../encrypted-store'
 import { admitConnector } from '../work/connector/admission'
@@ -1736,12 +1737,35 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
         startingUpdate = false
         return
       }
-      await resolveOwner()
-      if (account()?.key !== expected.accountKey || !host.enabled() || readShippedPin(deps.resources).version !== expected.pin) {
-        throw new Error('work_update_owner_unavailable')
+      // The first launch after a swap reaches here seconds after the window is up: the owner principal is a network
+      // read and this Mac's device enrollment arrives asynchronously, so one early look is not an answer. Wait them
+      // out within a bound; a block that will not clear by itself fails at once (first-launch.ts).
+      await waitForWorkResumeOwner({
+        block: async () => {
+          await resolveOwner()
+          const scope = deps.scope()
+          if (!scope) {return 'signed_out'}
+          if (scope.accountKey !== expected.accountKey) {return 'account_changed'}
+          if (readShippedPin(deps.resources).version !== expected.pin) {return 'pin_mismatch'}
+          if (!sameScope(scope)) {return 'owner_unresolved'}
+          if (!deps.deviceServiceId()) {return 'device_unenrolled'}
+          if (account()?.key !== expected.accountKey) {return 'owner_unresolved'}
+          return host.enabled() ? undefined : 'work_off'
+        },
+        closing: () => deps.closing(),
+        log: line => deps.log(line)
+      })
+      let live: WorkIncarnation
+      try {
+        live = host.current() ?? await session.start()
+      } catch (error) {
+        deps.log(`[atum-work] update resume_failed code=${startupFailureCode(error)}`)
+        throw error
       }
-      const live = host.current() ?? await session.start()
-      if (live.accountKey !== expected.accountKey) {throw new Error('work_update_owner_changed')}
+      if (live.accountKey !== expected.accountKey) {
+        deps.log('[atum-work] update resume_failed code=work_update_owner_changed')
+        throw new Error('work_update_owner_changed')
+      }
       resumed = true
       startingUpdate = false
     },

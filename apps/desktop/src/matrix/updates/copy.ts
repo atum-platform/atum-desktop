@@ -28,6 +28,12 @@ export interface UpdateCopy {
   ready: (version: string | null) => string
   versionReady: (version: string) => string
   restart: string
+  /**
+   * PLACEHOLDER copy key (REQ-UPDATER-FIRST-ATTEMPT-ROLLBACK-P0): the rail after a Restart came back on the previous
+   * version (the update was rolled back), with one click to retry. Wired to `installFailed` until the authored
+   * string is supplied.
+   */
+  rolledBack: string
   restartBusy: string
   restartFailed: string
   restarting: string
@@ -45,7 +51,7 @@ export interface UpdateCopy {
   whatsNew: string
 }
 
-const en: UpdateCopy = {
+const en: Omit<UpdateCopy, PlaceholderKey> = {
   available: 'Update available',
   beta: 'Try beta updates',
   betaHelp: 'Get new versions earlier. You can switch back at any time.',
@@ -86,7 +92,10 @@ const en: UpdateCopy = {
   whatsNew: "What's new"
 }
 
-const copy: Record<Locale, UpdateCopy> = {
+/** Keys still waiting for authored copy, wired to the nearest existing string (see `UpdateCopy.rolledBack`). */
+type PlaceholderKey = 'rolledBack'
+
+const copy: Record<Locale, Omit<UpdateCopy, PlaceholderKey>> = {
   en,
   vi: {
     available: 'Đã có bản cập nhật',
@@ -257,8 +266,12 @@ const copy: Record<Locale, UpdateCopy> = {
   }
 }
 
+const withPlaceholders = (text: Omit<UpdateCopy, PlaceholderKey>): UpdateCopy => ({ ...text, rolledBack: text.installFailed })
+
+const resolved = Object.fromEntries(Object.entries(copy).map(([locale, text]) => [locale, withPlaceholders(text)])) as Record<Locale, UpdateCopy>
+
 export function updateCopy(locale: Locale): UpdateCopy {
-  return copy[locale]
+  return resolved[locale]
 }
 
 export function updateStateLabel(

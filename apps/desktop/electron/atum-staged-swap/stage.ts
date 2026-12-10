@@ -999,7 +999,10 @@ export class StagedSwap {
       throw new Error('Staged tamper snapshot changed after swap')
     }
 
-    removePreparedStage(this.root)
+    // The prepared-stage record is kept: it names the staging path the bundle came from, which is where launch
+    // recovery puts the bundle back if this version is rolled back, so a retry re-verifies those bytes instead of
+    // unpacking the archive again (recovery.ts canKeepForRetry). While nothing is there it matches nothing, and the
+    // next stage of any other version drops it (cleanup.ts cleanStaleStages).
     this.move('relaunch')
   }
 
