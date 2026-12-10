@@ -15,7 +15,8 @@ export const teamSpaceNewDay = matrixNewDay
 export const teamSpaceDayLabel = matrixDayLabel
 
 /** A line across the column with its words in a pill at the centre: the day, or where unread
- * starts. Colours live in styles.css (`.atum-divider`), so a chat's look can retint them. */
+ * starts. Colours live in styles.css (`.atum-divider`), so a chat's look can retint them. In
+ * Team Space (`flat`) it is its own full-bleed row between messages, never inside one's tint. */
 interface DividerLineProps extends ComponentProps<'div'> {
   flat: boolean
 }
@@ -23,7 +24,8 @@ interface DividerLineProps extends ComponentProps<'div'> {
 function DividerLine({ children, className, flat, ...props }: DividerLineProps) {
   return (
     <div
-      className={`atum-divider relative flex h-7 items-center justify-center ${flat ? '-ms-[3.75rem] -me-5' : 'w-full'} ${className ?? ''}`}
+      className={`atum-divider relative flex h-7 w-full items-center justify-center ${className ?? ''}`}
+      data-team-space-divider-row={flat || undefined}
       role="separator"
       {...props}
     >

@@ -38,9 +38,10 @@
   right: 1.25rem;
 }
 
-/* The box: a plain bordered field the column's width (less Slack's 20px gutters), not a floating pill. */
+/* The box: a plain bordered field the column's width (less Slack's 20px gutters), not a floating pill.
+   The root keeps the base 5px grab padding each side, so its visible surface is exactly pane − 40px. */
 .atum-shell [data-team-space-layout] [data-slot='composer-root'] {
-  width: calc(100% - 2.5rem);
+  width: calc(100% - 2.5rem + 10px);
   border-radius: 0.625rem;
 }
 
