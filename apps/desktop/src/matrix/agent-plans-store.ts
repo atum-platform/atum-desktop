@@ -36,7 +36,10 @@ export interface AgentPlansEntry {
   staleAt?: number
   /** True when hydrated from durable SWR storage before a live read settles in this session. */
   hydratedFromCache?: boolean
-  /** The number of the read that last settled this entry (`beginAgentPlansRead`); absent before any read here. */
+  /**
+   * The number of the last read that settled this entry with verified facts (`status: 'ok'`). A failed or errored read
+   * keeps the previous number: an old payload it preserves never counts as read after Work's availability settled.
+   */
   readSequence?: number
   /** The latest-started write still in flight, shown in place of `value.selection`. */
   pending?: AgentPlansIntent
@@ -419,16 +422,14 @@ export function settleAgentPlansRead(read: AgentPlansRead, value: WorkAgentPlans
         status: 'stale_cached',
         errorCode: value.errorCode ?? 'read_failed',
         staleAt: value.staleAt ?? now,
-        hydratedFromCache: false,
-        readSequence: read.read
+        hydratedFromCache: false
       })
     } else {
       put(read.key, null, {
         status: 'error',
         errorCode: value.errorCode ?? 'read_failed',
         staleAt: value.staleAt ?? now,
-        hydratedFromCache: false,
-        readSequence: read.read
+        hydratedFromCache: false
       })
     }
 
@@ -442,8 +443,7 @@ export function settleAgentPlansRead(read: AgentPlansRead, value: WorkAgentPlans
       status: 'stale_cached',
       errorCode: value.errorCode ?? 'refresh_failed',
       staleAt: value.staleAt ?? now,
-      hydratedFromCache: false,
-      readSequence: read.read
+      hydratedFromCache: false
     })
 
     return
@@ -481,16 +481,14 @@ export function failAgentPlansRead(read: AgentPlansRead, errorCode = 'read_faile
       status: 'stale_cached',
       errorCode,
       staleAt: now,
-      hydratedFromCache: false,
-      readSequence: read.read
+      hydratedFromCache: false
     })
   } else {
     put(read.key, null, {
       status: 'error',
       errorCode,
       staleAt: now,
-      hydratedFromCache: false,
-      readSequence: read.read
+      hydratedFromCache: false
     })
   }
 }

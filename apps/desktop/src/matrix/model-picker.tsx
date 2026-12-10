@@ -565,8 +565,12 @@ export function MatrixModelPicker({
 
   const planReadReason = readAgentPlans && agentPlans === undefined ? words.modelsLoading : words.modelsUnavailable
 
-  // Liveness from a stale or failed read is old: no remote Mac's `online` may clear a warning, nor raise "Macs off".
-  const relayLivenessKnown = agentPlans ? workRelayLivenessKnown(agentPlans) : true
+  // Liveness from a stale or failed read is old: no remote Mac's `online` may clear a warning, nor raise "Macs off". The
+  // store entry says so (a failed refresh keeps the old payload, marked `stale_cached`), not only the payload itself.
+  const relayLivenessKnown = agentPlans
+    ? workRelayLivenessKnown(agentPlans) && !agentPlansEntry?.hydratedFromCache &&
+      agentPlansEntry?.status !== 'stale_cached' && agentPlansEntry?.status !== 'error'
+    : true
   // A plan's Macs, the pin and the selected model, judged once for both the chip and the card's rows.
   const relayMachines = (plan: WorkRelayPlan) => (agentPlans ? workRelayPlanMachines(agentPlans, plan) : undefined)
   const relayPin = (plan: WorkRelayPlan) => (shownPlanSelection?.plan === plan ? shownPlanSelection.deviceServiceId : undefined)
@@ -576,7 +580,7 @@ export function MatrixModelPicker({
       ? WORK_RELAY_PLANS.filter(plan => plan !== 'opencode-go' || agentPlans?.plans[plan]?.models?.length || shownPlanSelection?.plan === plan).map(plan => ({
           view: workRelayPickerView({
             plan,
-            published: agentPlans ? workRelayPlanPublished(agentPlans, relayMachines(plan), relayPin(plan)) : false,
+            published: agentPlans ? workRelayPlanPublished(agentPlans, relayMachines(plan), relayPin(plan), relayLivenessKnown) : false,
             currentServing: shownPlanSelection?.plan === plan
               ? workRelayModelServing(relayMachines(plan) ?? [], shownPlanSelection.model, relayPin(plan), relayLivenessKnown)
               : undefined,
@@ -2941,9 +2945,8 @@ export function MatrixModelPicker({
   // fallback is a reported fact: neither is held.
   const selectedPin = selectedRelay ? relayPin(selectedRelay.view.plan) : undefined
 
-  const pinnedElsewhere = Boolean(
-    selectedPin && !(selectedRelay?.machines ?? []).some(machine => machine.thisMac && machine.id === selectedPin)
-  )
+  // Pinned to another Mac only when this Mac's own id is known and differs; with it unknown, the hold stays.
+  const pinnedElsewhere = Boolean(selectedPin && work?.deviceServiceId && selectedPin !== work.deviceServiceId)
 
   const relayGreyedPending =
     Boolean(readAgentPlans) && selectedRelay?.view.chip?.kind === 'greyed' && !pinnedElsewhere &&

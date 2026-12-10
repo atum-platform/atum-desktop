@@ -100,12 +100,14 @@ export function workRelayLivenessKnown(plans: Pick<WorkAgentPlans, 'status'>): b
 /**
  * The plan can answer for this selection (the picker's `unavailable` reason when it cannot): this Mac's own publication
  * counts unless the selection is pinned to another Mac; otherwise an eligible Mac that is on, the pinned one if pinned.
- * A stale read never lets a remote Mac's old liveness clear the warning. With no Macs named, this Mac's word alone.
+ * Without current liveness (`livenessKnown` false: a stale or failed read, judged from the store entry, not its payload)
+ * a remote Mac's old `online` never clears the warning. With no Macs named, this Mac's word alone.
  */
 export function workRelayPlanPublished(
-  plans: Pick<WorkAgentPlans, 'published' | 'status'>,
+  plans: Pick<WorkAgentPlans, 'published'>,
   machines: readonly WorkRelayMachine[] | undefined,
-  pinned?: string
+  pinned?: string,
+  livenessKnown = true
 ): boolean {
   if (!machines) {
     return plans.published
@@ -115,13 +117,13 @@ export function workRelayPlanPublished(
     return true
   }
 
-  return workRelayLivenessKnown(plans) && machines.some(machine => machine.online && (!pinned || machine.id === pinned))
+  return livenessKnown && machines.some(machine => machine.online && (!pinned || machine.id === pinned))
 }
 
 export interface WorkRelayModelServing {
   /** The Macs that could answer with this model. */
   eligible: readonly WorkRelayMachine[]
-  /** The selection names a Mac that does not offer this model. */
+  /** The pinned Mac does not offer this model, or (unpinned) every Mac with a known inventory leaves it out. */
   unavailableOnMac: boolean
   /** Every Mac that could answer with it is off (only with liveness known). */
   macsOff: boolean
@@ -130,8 +132,8 @@ export interface WorkRelayModelServing {
 
 /**
  * The Macs that can answer with one plan model, shared by the picker's row and the composer chip so the two never
- * disagree: those that list it (a Mac that lists no models serves the whole plan) and, with a pin, only the pinned Mac,
- * which must list it.
+ * disagree: those that list it (a Mac with no known inventory serves the whole plan) and, with a pin, only the pinned
+ * Mac, which must list it. With Macs known and none of them listing it or of unknown inventory, nothing serves it.
  */
 export function workRelayModelServing(
   machines: readonly WorkRelayMachine[],
@@ -141,7 +143,7 @@ export function workRelayModelServing(
 ): WorkRelayModelServing {
   const listing = machines.filter(machine => !machine.models || machine.models.includes(model))
   const eligible = pinned ? listing.filter(machine => machine.id === pinned && machine.models?.includes(model)) : listing
-  const unavailableOnMac = Boolean(pinned && !eligible.length)
+  const unavailableOnMac = pinned ? !eligible.length : machines.length > 0 && !listing.length
   const macsOff = livenessKnown && eligible.length > 0 && eligible.every(machine => !machine.online)
 
   return { eligible, unavailableOnMac, macsOff, ready: !unavailableOnMac && !macsOff }

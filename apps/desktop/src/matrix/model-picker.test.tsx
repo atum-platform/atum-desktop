@@ -3976,7 +3976,7 @@ describe('REQ-COLD-BOOT-RELAY-MODEL-ERROR-P0: a relay plan is never an error bef
   })
 
   it('(5) keeps the warning for a selection pinned to an offline Mac while this Mac is published, without waiting on this Mac', async () => {
-    $work.set({ view: 'ready', plansReady: true, publicationPending: true, protons: 'ok' })
+    $work.set({ view: 'ready', plansReady: true, publicationPending: true, deviceServiceId: 'device-mini', protons: 'ok' })
     mount(async () => ({
       ...PUBLISHED, selection: { ...SELECTION, deviceServiceId: 'device-air' }, machines: { claude: [{ ...air, online: false }, mini] }
     }))
@@ -3991,6 +3991,96 @@ describe('REQ-COLD-BOOT-RELAY-MODEL-ERROR-P0: a relay plan is never an error bef
       ...UNPUBLISHED, selection: { ...SELECTION, deviceServiceId: 'device-air' },
       machines: { claude: [{ ...air, models: ['claude-opus-5-5'] }, { ...mini, online: false }] }
     }))
+
+    await waitFor(() => expectWarning())
+    const card = await open(/^Model/)
+    await waitFor(() => expect(rail(card, 'claude-plan')).toBeTruthy())
+    fireEvent.click(rail(card, 'claude-plan'))
+    expect(disabledRow(row(card, SONNET_ROUTE))).toBe(true)
+  })
+
+  /** Settles a cold boot whose publication succeeded, with the next plan read answering `next`. */
+  const settleWith = async (readAgentPlans: ReturnType<typeof vi.fn>, next: () => Promise<WorkAgentPlans>) => {
+    readAgentPlans.mockImplementation(next)
+    await act(async () => { $work.set({ view: 'ready', plansReady: true, planStatusRevision: 2, protons: 'ok' }) })
+    await flush()
+    await flush()
+  }
+
+  it.each([
+    ['the read after settle rejects (IPC)', () => Promise.reject(new Error('ipc_closed'))],
+    ['the read after settle carries an explicit bootstrap error', async () => ({
+      published: true, plans: {}, selection: null, status: 'error' as const, errorCode: 'bootstrap_503'
+    })]
+  ])('(R3 1-2) never turns red on an old `published: false` when %s; the read error shows instead', async (_case, next) => {
+    vi.useFakeTimers()
+
+    try {
+      bindModelNamesAccount('@cold-boot:atum.test')
+      keepAgentModelFace(agent, {
+        displayName: 'Claude Sonnet 5.5', provider: 'claude-plan', providerLabel: 'Claude', plan: 'claude', model: 'claude-sonnet-5-5'
+      })
+      const readAgentPlans = vi.fn(async () => UNPUBLISHED)
+      await coldBoot(readAgentPlans)
+      const reads = readAgentPlans.mock.calls.length
+      await settleWith(readAgentPlans, next as () => Promise<WorkAgentPlans>)
+      expect(readAgentPlans.mock.calls.length).toBeGreaterThan(reads)
+      expectNoWarning()
+      expect(chip().textContent).toBe('Claude Sonnet 5.5')
+    } finally {
+      vi.useRealTimers()
+    }
+
+    const card = await open(/^Model/)
+    expect(card.querySelector('[data-matrix-plans-error]')).toBeTruthy()
+  })
+
+  it.each([
+    ['pinned to this Mac, with no row for it in the read', 'device-mini', { deviceServiceId: 'device-mini' }],
+    ['pinned while this Mac\'s own id is not known yet', 'device-mini', {}]
+  ])('(R3 3-4) holds the chip neutral while Work starts: %s', async (_case, pin, local) => {
+    vi.useFakeTimers()
+
+    try {
+      $work.set({ view: 'starting', plansReady: false, protons: 'ok', ...local })
+      mount(async () => ({ ...UNPUBLISHED, selection: { ...SELECTION, deviceServiceId: pin }, machines: { claude: [{ ...air, online: false }] } }))
+      await flush()
+
+      for (const step of [2_000, 5_000, 10_000]) {
+        await advance(step)
+        await flush()
+        expectNoWarning()
+      }
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('(R3 5) a failed refresh leaves remote liveness stale: the cached `online` no longer clears the warning, chip and row agree', async () => {
+    $accountConnections.set(ACCOUNT_CONNECTIONS_FIXTURE)
+    $work.set({ view: 'ready', plansReady: true, protons: 'ok' })
+    const readAgentPlans = vi.fn(async (): Promise<WorkAgentPlans> => ({ ...UNPUBLISHED, machines: { claude: [air, { ...mini, online: false }] } }))
+    mount(readAgentPlans)
+    await waitFor(() => expect(chip().getAttribute('aria-label')).toMatch(/^Model: Claude Sonnet 5\.5/u))
+    expectNoWarning()
+
+    readAgentPlans.mockRejectedValue(new Error('bootstrap_down'))
+    act(() => {
+      invalidateAgentPlansFreshness([agent])
+      $workBootstrapRevision.set($workBootstrapRevision.get() + 1)
+    })
+    await waitFor(() => expectWarning())
+
+    const card = await open(/^Model/)
+    await waitFor(() => expect(rail(card, 'claude-plan')).toBeTruthy())
+    fireEvent.click(rail(card, 'claude-plan'))
+    expect(disabledRow(row(card, SONNET_ROUTE))).toBe(true)
+  })
+
+  it('(R3 6) unpinned: the only online Mac lists an inventory without the selected model, so the warning shows and the row is disabled', async () => {
+    $accountConnections.set(ACCOUNT_CONNECTIONS_FIXTURE)
+    $work.set({ view: 'ready', plansReady: true, protons: 'ok' })
+    mount(async () => ({ ...UNPUBLISHED, machines: { claude: [{ ...air, models: ['claude-opus-5-5'] }] } }))
 
     await waitFor(() => expectWarning())
     const card = await open(/^Model/)

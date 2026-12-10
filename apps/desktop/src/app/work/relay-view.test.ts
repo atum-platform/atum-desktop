@@ -311,7 +311,7 @@ describe('plan availability for the chip and the rows (REQ-COLD-BOOT-RELAY-MODEL
   it('counts an eligible Mac that is on, never on old liveness from a stale read', () => {
     expect(workRelayPlanPublished({ published: false }, [air, mini])).toBe(true)
     expect(workRelayPlanPublished({ published: false }, [air, mini], 'mini')).toBe(false)
-    expect(workRelayPlanPublished({ published: false, status: 'stale_cached' }, [air, mini])).toBe(false)
+    expect(workRelayPlanPublished({ published: false }, [air, mini], undefined, false)).toBe(false)
   })
 
   it('reads a Mac the platform does not list for this assistant as off', () => {
@@ -330,6 +330,12 @@ describe('plan availability for the chip and the rows (REQ-COLD-BOOT-RELAY-MODEL
     expect(workRelayModelServing([air], 'claude-opus-5-5', 'air')).toMatchObject({ ready: true })
     expect(workRelayModelServing([{ ...air, online: false }], 'claude-opus-5-5')).toMatchObject({ macsOff: true, ready: false })
     expect(workRelayModelServing([{ ...air, online: false }], 'claude-opus-5-5', undefined, false)).toMatchObject({ macsOff: false, ready: true })
+  })
+
+  it('(R3) unpinned: a model every known inventory leaves out is unavailable; a Mac with no inventory still serves the plan', () => {
+    expect(workRelayModelServing([air], 'claude-sonnet-5-5')).toMatchObject({ unavailableOnMac: true, ready: false })
+    expect(workRelayModelServing([air, { ...mini, online: true }], 'claude-sonnet-5-5')).toMatchObject({ ready: true })
+    expect(workRelayModelServing([], 'claude-sonnet-5-5')).toMatchObject({ ready: true })
   })
 
   it('warns on the chip when the selected model\'s row cannot answer, even with the plan selectable', () => {

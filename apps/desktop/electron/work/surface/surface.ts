@@ -287,6 +287,7 @@ export class WorkSurface {
       ...(this.planStatusRevision ? { planStatusRevision: this.planStatusRevision } : {}),
       ...(parts.plansReady ? { plansReady: parts.plansReady() } : {}),
       ...(parts.publicationPending?.() ? { publicationPending: true as const } : {}),
+      ...(parts.deviceServiceId?.() ? { deviceServiceId: parts.deviceServiceId() } : {}),
       ...(this.settingsRoute && this.view ? { settingsRoute: true as const } : {}),
       ...(this.settingsExit && this.view ? { settingsExit: this.settingsExit } : {}),
       view: this.viewState(parts),

@@ -136,6 +136,19 @@ describe('the Work store', () => {
     expect($workBootstrapRevision.get()).toBe(revision + 1)
   })
 
+  it('(R3) clears the bounded wait when availability settles on its own: no second re-read at 120 s', () => {
+    vi.useFakeTimers()
+    $work.set({ ...READY, plansReady: true, publicationPending: true })
+    renderHook(useWorkPlanAvailabilitySettled)
+    const revision = $workBootstrapRevision.get()
+
+    act(() => $work.set({ ...READY, plansReady: true }))
+    expect($workBootstrapRevision.get()).toBe(revision + 1)
+
+    act(() => void vi.advanceTimersByTime(WORK_PLAN_AVAILABILITY_WAIT_MS))
+    expect($workBootstrapRevision.get()).toBe(revision + 1)
+  })
+
   it('settles the moment the publication attempt settles, and re-reads; a later Work restart waits afresh', () => {
     vi.useFakeTimers()
     $work.set({ ...READY, plansReady: true, publicationPending: true })

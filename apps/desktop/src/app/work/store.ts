@@ -137,9 +137,13 @@ function workPlansGrace(ms: number, settledOf: (projection: MatrixWorkProjection
   const $over = atom(false)
   let timer: ReturnType<typeof setTimeout> | undefined
 
-  const reset = () => {
+  const cancel = () => {
     clearTimeout(timer)
     timer = undefined
+  }
+
+  const reset = () => {
+    cancel()
     $over.set(false)
   }
 
@@ -164,7 +168,7 @@ function workPlansGrace(ms: number, settledOf: (projection: MatrixWorkProjection
     return settled || graceOver
   }
 
-  return { useGrace, reset }
+  return { useGrace, reset, cancel }
 }
 
 /** Plan availability settled: every read begun before is stale, and the pickers re-read through the existing push. */
@@ -190,6 +194,8 @@ $work.listen(projection => {
   availabilityWasSettled = settled
 
   if (settled) {
+    // Settled on its own: the bounded wait is no longer needed and must not re-read again later.
+    availabilityGrace.cancel()
     availabilitySettled()
   } else {
     availabilityGrace.reset()

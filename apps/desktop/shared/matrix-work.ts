@@ -180,6 +180,8 @@ export interface MatrixWorkProjection {
    * when Work cannot publish (off, plan reporting off), and from an older main.
    */
   publicationPending?: true
+  /** This Mac's device service id, when enrolled: a plan selection pinned to it waits on this Mac's Work. */
+  deviceServiceId?: string
   planLimits?: readonly WorkRelayLimit[]
   view: MatrixWorkViewState
   /** The Atum provider's balance read (lane S). No figure ever crosses. */

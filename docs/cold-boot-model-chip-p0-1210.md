@@ -324,3 +324,35 @@ Each test below fails without the round-2 change and passes with it:
   restart waiting afresh.
 - `src/app/work/relay-view.test.ts`: pin, eligibility, stale liveness, model support, and the chip following the
   row.
+
+## Round 3 (final review round: the remaining holes in P1-1 and P1-2)
+
+- **P1-1(a): a failed read never counts as "after the settle".** `AgentPlansEntry.readSequence` is now stamped only by a
+  verified read (`status: 'ok'`, `settleAgentPlansRead`). A rejected IPC read (`failAgentPlansRead`), an explicit main
+  `error`, or a main `stale_cached` keeps the entry's previous number. An old `published: false` payload they preserve
+  stays held (neutral chip). The card shows the existing read-error banner with its Retry (`data-matrix-plans-error`),
+  never "unavailable".
+- **P1-1(b): a pin to this Mac is judged by this Mac's id.** Main now projects `MatrixWorkProjection.deviceServiceId`
+  from the existing `WorkSurfaceParts.deviceServiceId()`. A pin counts as "another Mac", and skips the startup hold,
+  only when that id is known and differs. If the local id is unknown, the hold stays.
+- **P1-2(a): freshness comes from the store entry.** Liveness counts as known only when the entry is not
+  `stale_cached`, `error` or hydrated from cache, as well as the payload's own status. It is passed to both
+  `workRelayPlanPublished(…, livenessKnown)` and `workRelayModelServing(…, livenessKnown)`, so a remote Mac's cached
+  `online: true` cannot clear the warning after a failed refresh. Chip and row agree.
+- **P1-2(b): the inventory wildcard applies only to a Mac with no inventory.** In `workRelayModelServing`, an unpinned
+  model is unavailable when Macs are known and none of them either lists it or has no inventory at all. A Mac with no
+  inventory still serves the whole plan, as before this PR.
+- **P2:** the 120 s availability timer is cancelled when availability settles on its own, so it no longer causes a
+  second re-read.
+
+Tests: all eight new tests fail on round 2 and pass now.
+
+- `model-picker.test.tsx`:
+  - (R3 1-2) a rejected read, or an explicit bootstrap error, after settle: no red, and the read-error banner shows;
+  - (R3 3-4) a pin to this Mac with no row for it, and a pin while the local id is unknown: neutral while Work starts;
+  - (R3 5) a failed refresh makes cached remote liveness stale: the warning shows and the row is disabled;
+  - (R3 6) unpinned, the only online Mac's inventory lacks the model: warning shown, row disabled.
+- `relay-view.test.ts`: the wildcard rule.
+- `store.test.ts`: no re-read at 120 s after settling.
+
+The two-Mac "no inventory serves the plan" test passes both ways, which confirms the wildcard is preserved.
