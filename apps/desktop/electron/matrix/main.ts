@@ -246,6 +246,16 @@ import type {
   MatrixSecurity
 } from '../../shared/matrix-security'
 import { parseMatrixShelfModel } from '../../shared/matrix-shelf-models'
+import {
+  applyMatrixEphemeral,
+  carryMatrixEphemeral,
+  createMatrixSnapshotDecoder,
+  createMatrixSnapshotEncoder,
+  matrixEphemeralOnly,
+  type MatrixEphemeralUpdate,
+  type MatrixSnapshotDecoder,
+  matrixSnapshotUpdate
+} from '../../shared/matrix-snapshot-lanes'
 import { matrixStatusAsk } from '../../shared/matrix-status-ask'
 import { MatrixStatusLine } from '../../shared/matrix-status-line'
 import { matrixProgressCopy, matrixStatusLineCopy } from '../../shared/matrix-status-line-copy'
@@ -1270,6 +1280,11 @@ type Host = {
   holds?: string
   /** The renewal in flight, which a refresh of the old token waits for. */
   renewing?: Promise<void>
+  /** This host's split SDK snapshot delivery (shared/matrix-snapshot-lanes.ts): the merged
+   * snapshot of its current engine generation. */
+  lanes?: MatrixSnapshotDecoder
+  /** A full snapshot was asked for after a stale or out-of-order delta. */
+  lanesResync?: boolean
 }
 const hosts = new Map<MatrixHostRole, Host>()
 const trustedAgents = new WeakMap<Host, Host>()
@@ -7446,6 +7461,52 @@ const presentationCommand = createPresentationDispatch({
   run: value => command(value)
 })
 
+/**
+ * Main -> UI split delivery (M-C2, shared/matrix-snapshot-lanes.ts). The window holds the last
+ * full snapshot of one generation and merges roster / open-room / ephemeral deltas into it. A
+ * new generation (with a full snapshot) starts on every account or device change, when the
+ * person's SDK engine starts or recovers, and when the window (re)loads and asks for it.
+ */
+const uiLaneBoot = Date.now().toString(36)
+let uiLaneGeneration = 0
+const uiLanes = createMatrixSnapshotEncoder(() => `${uiLaneBoot}.${++uiLaneGeneration}`)
+let uiLaneFull = true
+/** The published `state` the latest ephemeral patches started from (app-bot enrichment). */
+let ephemeralOrigin: MatrixSnapshot | undefined
+
+function sendUiSnapshot(value: MatrixSnapshot) {
+  if (!ui || ui.isDestroyed()) {
+    return
+  }
+
+  const last = uiLanes.last()
+  const full =
+    uiLaneFull ||
+    !last ||
+    last.identity?.userId !== value.identity?.userId ||
+    last.identity?.deviceId !== value.identity?.deviceId
+  uiLaneFull = false
+  const update = full ? uiLanes.full(value) : uiLanes.encode(value)
+
+  if (update) {
+    ui.webContents.send(channel.snapshot, update)
+  }
+}
+
+/** Typing and other people's read ticks from the person's SDK: patch, never a full publish. */
+function publishEphemeral(update: MatrixEphemeralUpdate) {
+  ephemeralOrigin ??= state
+  state = applyMatrixEphemeral(state, update)
+
+  if (ui && !ui.isDestroyed()) {
+    const sent = uiLanes.ephemeral(update)
+
+    if (sent) {
+      ui.webContents.send(channel.snapshot, sent)
+    }
+  }
+}
+
 function publish(next: MatrixSnapshot) {
   const screenScope = agentScreenScope()
 
@@ -7783,6 +7844,7 @@ function publish(next: MatrixSnapshot) {
     }
   }
 
+  ephemeralOrigin = undefined
   state = {
     ...next,
     roomId: projectedRoomId,
@@ -7928,7 +7990,7 @@ function publish(next: MatrixSnapshot) {
   if (ui && !ui.isDestroyed()) {
     applyMatrixDisplayZoom(ui.webContents, state)
     // Main keeps the rooms' own claims; the window only sees a company channel the directory confirms.
-    ui.webContents.send(channel.snapshot, { ...companyProjection(state), cachedRoster })
+    sendUiSnapshot({ ...companyProjection(state), cachedRoster })
   }
 
   if (state.identity && state.state === 'ready') {
@@ -22266,6 +22328,61 @@ async function start() {
       /* Not one of this Mac's SDK hosts: nothing to say. */
     }
   })
+  ipcMain.on(channel.sdkSnapshotUpdate, (event, update: unknown) => {
+    let entry: [MatrixHostRole, Host]
+
+    try {
+      entry = requireHost(event)
+    } catch {
+      return
+    }
+
+    const [role, host] = entry
+
+    if (!matrixSnapshotUpdate(update)) {
+      return
+    }
+
+    const lanes = (host.lanes ??= createMatrixSnapshotDecoder())
+    const snapshot = lanes.apply(update)
+
+    if (!snapshot) {
+      // A stale engine generation or a gap never merges: ask this host's seam for a full one.
+      if (!host.lanesResync) {
+        host.lanesResync = true
+        void host.queue
+          .command({ kind: 'snapshotFull' }, 30_000)
+          .catch(() => {})
+          .finally(() => {
+            host.lanesResync = false
+          })
+      }
+
+      return
+    }
+
+    if (update.kind === 'full' && role === 'human') {
+      // A new or recovered engine: the window starts over from a full snapshot too.
+      uiLaneFull = true
+    }
+
+    if (matrixEphemeralOnly(update)) {
+      if (
+        role === 'human' &&
+        hosts.get('human') === host &&
+        !closing &&
+        state.identity?.userId === host.identity.userId &&
+        state.identity?.deviceId === host.identity.deviceId
+      ) {
+        publishEphemeral(update.ephemeral)
+      }
+
+      return
+    }
+
+    // The merged snapshot takes the one existing snapshot path below, unchanged.
+    ipcMain.emit(channel.sdkSnapshot, event, snapshot)
+  })
   ipcMain.on(channel.sdkSnapshot, (event, snapshot: MatrixSnapshot) => {
     try {
       const [role, host] = requireHost(event)
@@ -22476,9 +22593,14 @@ async function start() {
 
         void enrichAppBotDisplay(published, host).then(enriched => {
           // A later sync already owns the UI; evidence for an older timeline
-          // may never repaint over it.
-          if (!closing && hosts.get('human') === host && state === published && enriched !== published) {
-            publish(enriched)
+          // may never repaint over it. Typing/read ticks since then are kept (M-C2).
+          if (
+            !closing &&
+            hosts.get('human') === host &&
+            (state === published || ephemeralOrigin === published) &&
+            enriched !== published
+          ) {
+            publish(state === published ? enriched : carryMatrixEphemeral(state, enriched))
           }
         })
 
@@ -23696,6 +23818,14 @@ async function start() {
         }
 
         return pets.write(request.target, request.revision, request.pet)
+      }
+
+      if (request?.kind === 'snapshotResync') {
+        // A (re)loaded window, or one that saw a stale or gapped delta: a new generation, whole.
+        uiLaneFull = true
+        sendUiSnapshot({ ...companyProjection(state), cachedRoster })
+
+        return null
       }
 
       if (request?.kind === 'snapshot') {

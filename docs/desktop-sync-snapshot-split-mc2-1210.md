@@ -1,0 +1,130 @@
+# Desktop lazy members (human client) & split `MatrixSnapshot` delivery (M-C2)
+
+Date: 2026-12-10 · Wave 1 P0 `M-C2` of the whole-system lean pass, under the binding Astra R1
+amendment #3. Sources: `F-T1-C3`, `F-T1-C4`, `N-T1-C1`, `N-T1-C2`.
+
+**Sync protocol churn: none.** Classic `/sync` stays; MSC4186 Sliding Sync is deferred to a measured
+prototype with parity evidence. `initialSyncLimit` stays 50 until cold-start tests prove 20.
+**Server payload churn: none. Roster cache churn: none.**
+
+## What changed
+
+### 1. `lazyLoadMembers` on the person's own SDK only
+
+- `electron/matrix/sdk-host.ts` `boundSdkConfiguration` adds `lazyLoadMembers: true` for
+  `role === 'human'` only, beside `threadSupport`. Agent, `agent:<principal>`, `app:<slug>` and
+  controller engines never get it, because they decide things from who is in a room. `sdk.ts` also
+  honours the flag only outside app-bot mode (`lazyMembers`), so a stray flag cannot reach a hidden
+  engine.
+- `src/matrix/lazy-members.ts` is a thin layer over the SDK's own `room.loadMembersIfNeeded()`:
+  - `matrixMembersComplete(room)`: `room.membersLoaded()`, or the server room summary
+    (`m.joined_member_count` / `m.invited_member_count`, sent with every lazy-loading sync)
+    matches the members held. A two-person chat whose members both spoke needs no request. A store
+    synced before this release already holds every member and has no summary, so it counts as
+    complete. matrix-js-sdk 42.4.0 has no "toggled lazy loading" store reset.
+  - `matrixLazyMemberLoader`: runs at most 3 loads at a time, with the open room first. Joined
+    rooms of up to 64 people (DMs, assistant chats, groups) load in the background. Larger Team Space
+    channels stay lazy until opened. A failed load waits 30 s before the next try, so it never loops.
+- In the projection, a joined room whose members are incomplete carries `membersPartial: true`
+  (`shared/matrix.ts` `MatrixRoom`) until its members arrive. Checks that count members fail
+  closed while it is set:
+  - `isAssistantRoom` (`shared/matrix-assistant-room.ts`) returns false. Two loaded members are
+    not "a private two-person chat" while a silent third may be missing.
+  - `matrixGroupTurnInvalidated` (`electron/matrix/group-turns.ts`) ends a *meeting* turn.
+    A shared group is unaffected, because main re-reads the room from the server before posting.
+- Places that need the full member list:
+  - Open room member list, `@`-mention picker and read ticks (`members`, `readBy`): the loader
+    completes the open room first, whatever its size.
+  - Forward (`sdk.ts` `forward`): `await memberLoader.complete(target)` runs first. The "own
+    assistant" scope exception also requires `matrixMembersComplete`.
+  - Peer identity review (`peer-identity.ts`): loads members before it walks the joined members.
+  - Group turns (`readGroupRoom`): already read full state from the server
+    (`client.roomState`), so lazy loading does not affect them.
+  - Megolm key sharing: the SDK's `getEncryptionTargetMembers()` already calls
+    `loadMembersIfNeeded()`.
+  - DM/group participant counts and DM peer detection: these rooms are 64 people or fewer, so the
+    background loader completes them.
+
+### 2. Split snapshot delivery: `roster` / `open-room` / `ephemeral`
+
+`shared/matrix-snapshot-lanes.ts` defines the wire envelope:
+`{ kind: 'full', generation, sequence, snapshot }` or
+`{ kind: 'delta', generation, sequence, roster?, openRoom?, ephemeral? }`.
+
+- The SDK still projects one `MatrixSnapshot`; only *delivery* is split. `MATRIX_OPEN_ROOM_KEYS`
+  (timeline, members, typing, pins, threads, selection, `localTurns`, …) go on `openRoom`. Every
+  other top-level key goes on `roster`. Unchanged keys are not sent.
+- **Ephemeral lane.** In `sdk.ts`, `RoomMemberEvent.Typing` and other people's `RoomEvent.Receipt`
+  no longer call `changed()` / `snapshot()`. `publishEphemeral` computes only the changed per-room
+  typing, the open room's typing, and the open room's own-message `readBy` (the same
+  `publicReaderLookup`). It patches the last projection and calls `publish(snapshot, ephemeral)`.
+  Main applies the patch to its state and forwards the ephemeral lane, and the window patches its
+  copy. Nothing rebuilds the roster or clones the open timeline. An **own** receipt (any device)
+  still runs a full pass, because it moves unread state and previews.
+- **Generation fencing.** Every update carries the sender's generation:
+  - SDK → main: one generation per engine start, minted in `sdk-host-serve.ts`.
+  - Main → UI: a new generation on every full snapshot.
+
+  A receiver applies a delta only on top of the full snapshot of the same generation, in sequence.
+  A stale account/session, a gap, or a delta with no base (a reloaded window) is dropped, and the
+  receiver asks for a fresh full snapshot:
+  - Main sends the `snapshotFull` host command; the seam re-sends its last snapshot, not the SDK.
+  - The window calls `snapshotResync`.
+- **A full snapshot is sent on:**
+  - engine start and SDK recovery (the first update of every generation);
+  - account or device change (main's UI encoder compares the identity);
+  - window load or reload (the window asks on subscribe);
+  - any refused delta.
+- **Hop by hop:**
+  - SDK → main (`sdk-host-serve.ts`, new `sdkSnapshotUpdate` channel): diffs by content, keeping
+    each key's last JSON in the hidden SDK renderer. Main decodes per host (`Host.lanes`) and passes
+    the merged snapshot to the **unchanged** existing `sdkSnapshot` handler through `ipcMain.emit`.
+    An ephemeral-only update skips that handler (`publishEphemeral`). The legacy `sdkSnapshot`
+    channel still accepts whole snapshots.
+  - Main → UI (`sendUiSnapshot`, existing `matrix:snapshot` channel now carrying envelopes): diffs
+    by reference, comparing arrays element by element one level deep. Main's projections re-spread
+    rooms without touching their contents, so an untouched lane compares equal without serialising.
+  - UI (`src/matrix/snapshot-subscription.ts`): merges in the window's own world, so only the
+    changed lane crosses the context bridge. Untouched rooms and messages keep their object
+    identity for React. `ui-preload.ts` keeps `subscribe` (whole snapshots, merged in the preload)
+    for any other listener. Bridges without `subscribeUpdates` (tests, mocks) fall back to it.
+- App-bot display enrichment no longer loses a repaint to a typing tick:
+  `ephemeralOrigin` + `carryMatrixEphemeral`.
+
+### 3. Roster cache invariants: unchanged
+
+`electron/matrix/roster-snapshot-cache.ts` is untouched. Encrypted-room preview text and sender
+are still stripped (`:37`), and sign-out, session end, device revocation and domain revocation
+still clear it (`cachedRosterView`). `cachedRoster` now travels on the roster lane. Its existing
+tests pass.
+
+## Deferred (recorded, not built)
+
+- **Preview cache collapse** (`N-T1-C2` step 2: `preview-summary-store` / `preview-reconciliation`
+  into `IndexedDBStore` plus a `safeStorage` roster cache). It is not clean or verifiable in this
+  slice without risking blank encrypted DMs or plaintext on disk, so it is deferred per the
+  amendment.
+- `initialSyncLimit: 20`, which needs cold-start evidence first.
+- MSC4186 Sliding Sync, which needs a measured prototype.
+- Per-room roster patches: a roster change still resends the whole `rooms` array, but only when
+  rooms actually changed.
+- A `MessagePortMain` single-hop channel.
+- Large-channel roster counts: `roster-conversations.tsx` and `person-info-panel.tsx` show the
+  loaded joined count until the channel is opened. The company directory's `memberCount` is
+  unaffected.
+
+## Verification (2026-12-10, local)
+
+New tests:
+- `shared/matrix-snapshot-lanes.test.ts`
+- `src/matrix/lazy-members.test.ts`
+- `src/matrix/sdk-host-serve.test.ts`
+- `src/matrix/snapshot-subscription.test.ts`
+- `electron/matrix/main-snapshot-lanes.test.ts`: the real `main.ts` callbacks, extracted.
+- `src/matrix/sdk-plain-rooms.test.ts` › "split delivery and lazy members": a real js-sdk client.
+  It checks that typing and other people's receipts produce ephemeral updates and zero rebuilds,
+  that lazy loading is human-only, and the partial → complete flow for small rooms and opened
+  channels.
+- Extended `sdk-host.test.ts`, `shared/matrix-assistant-room.test.ts` and `group-turns.test.ts`.
+
+See the commit and the Sol R1 review brief for exact counts and typecheck/lint/public-guard results.

@@ -22,7 +22,6 @@ import {
   MATRIX_CHANNELS as channel,
   type MatrixCloudAgentRequest,
   type MatrixCommand,
-  type MatrixSnapshot,
   type MatrixUiBridge
 } from '../../shared/matrix'
 import { type AgentScreenStreamEvent, MATRIX_AGENT_SCREEN_IPC } from '../../shared/matrix-agent-screen'
@@ -41,6 +40,11 @@ import { MATRIX_NATIVE_MAC_IPC } from '../../shared/matrix-native-mac'
 import { MATRIX_PAGES_IPC, type MatrixPagesState } from '../../shared/matrix-pages'
 import { MATRIX_PERMISSIONS_IPC } from '../../shared/matrix-permissions'
 import type { ProviderUpdatesSnapshot } from '../../shared/matrix-provider-updates'
+import {
+  createMatrixSnapshotDecoder,
+  matrixSnapshotUpdate,
+  type MatrixSnapshotUpdate
+} from '../../shared/matrix-snapshot-lanes'
 import type {
   MatrixChatGptTrainingConfirmResult,
   MatrixChatGptTrainingRevokeResult,
@@ -934,9 +938,31 @@ const bridge: MatrixUiBridge = {
   cacheRoster: rows => ipcRenderer.invoke(channel.ui, { kind: 'command', command: { kind: 'cacheRoster', rows } }),
   openLink: url => ipcRenderer.invoke(channel.ui, { kind: 'openLink', url }),
   openSourceNotices: title => ipcRenderer.invoke(channel.ui, { kind: 'openSourceNotices', title }),
-  subscribe: listener => {
-    const receive = (_event: Electron.IpcRendererEvent, snapshot: MatrixSnapshot) => listener(snapshot)
+  // Split delivery (M-C2): the window merges lanes itself (src/matrix/snapshot-subscription.ts),
+  // so only the changed lane crosses the context bridge.
+  subscribeUpdates: listener => {
+    const receive = (_event: Electron.IpcRendererEvent, update: MatrixSnapshotUpdate) => listener(update)
     ipcRenderer.on(channel.snapshot, receive)
+
+    return () => {
+      ipcRenderer.removeListener(channel.snapshot, receive)
+    }
+  },
+  snapshotResync: () => ipcRenderer.invoke(channel.ui, { kind: 'snapshotResync' }).then(() => {}),
+  // Whole snapshots for a listener that wants them: merged here, generation-fenced.
+  subscribe: listener => {
+    const lanes = createMatrixSnapshotDecoder()
+    const receive = (_event: Electron.IpcRendererEvent, update: MatrixSnapshotUpdate) => {
+      const snapshot = matrixSnapshotUpdate(update) ? lanes.apply(update) : null
+
+      if (snapshot) {
+        listener(snapshot)
+      } else {
+        void ipcRenderer.invoke(channel.ui, { kind: 'snapshotResync' }).catch(() => {})
+      }
+    }
+    ipcRenderer.on(channel.snapshot, receive)
+    void ipcRenderer.invoke(channel.ui, { kind: 'snapshotResync' }).catch(() => {})
 
     return () => {
       ipcRenderer.removeListener(channel.snapshot, receive)

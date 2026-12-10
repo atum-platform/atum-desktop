@@ -93,8 +93,11 @@ describe('group hints and who answers them', () => {
       )
     ).toBe(true)
     expect(matrixGroupTurnInvalidated([group], group.id, AGENT, own)).toBe(true)
+    // M-C2 lazy members: a meeting whose member list is not complete may hide someone else.
+    expect(matrixGroupTurnInvalidated([{ ...meeting, membersPartial: true }], meeting.id, AGENT, own)).toBe(true)
     // A shared group's turn is not ended by who is there; main re-reads it before posting.
     expect(matrixGroupTurnInvalidated([group], group.id, AGENT)).toBe(false)
+    expect(matrixGroupTurnInvalidated([{ ...group, membersPartial: true }], group.id, AGENT)).toBe(false)
   })
 })
 

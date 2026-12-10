@@ -1,4 +1,9 @@
 import type { MatrixSnapshot } from '../../shared/matrix'
+import {
+  createMatrixSnapshotEncoder,
+  type MatrixEphemeralUpdate,
+  matrixJsonSnapshotEquality
+} from '../../shared/matrix-snapshot-lanes'
 
 import { startMatrixSdk } from './sdk'
 import { matrixSdkErrorPayload } from './sdk-error-code'
@@ -41,11 +46,29 @@ export function serveMatrixSdk(
   host: MatrixSdkHostPort,
   start: typeof startMatrixSdk = startMatrixSdk
 ): { started: Promise<MatrixSdk> } {
+  // One generation per engine start: main never merges a delta from an earlier engine, account
+  // or session into this one's snapshot (M-C2). Deltas compare content, in this hidden renderer.
+  const engine = `${Date.now().toString(36)}.${Math.random().toString(36).slice(2, 10)}`
+  let restarts = 0
+  const lanes = createMatrixSnapshotEncoder(() => `${engine}.${restarts++}`, matrixJsonSnapshotEquality())
+  const deliver = (snapshot: MatrixSnapshot, ephemeral?: MatrixEphemeralUpdate) => {
+    if (!host.snapshotUpdate) {
+      host.snapshot(snapshot)
+
+      return
+    }
+
+    const update = ephemeral ? lanes.ephemeral(ephemeral, snapshot) : lanes.encode(snapshot)
+
+    if (update) {
+      host.snapshotUpdate(update)
+    }
+  }
   const started = host.configuration().then(config =>
     start(
       config,
       handle => host.refresh(handle),
-      snapshot => host.snapshot(snapshot),
+      deliver,
       hint => host.invocation(hint),
       hint => host.notification?.(hint),
       observation => host.googleFence?.(observation),
@@ -57,9 +80,22 @@ export function serveMatrixSdk(
 
   void started.catch(() => {
     host.googleFence?.({ state: 'unknown' })
-    host.snapshot(startFailed())
+    lanes.reset()
+    deliver(startFailed())
   })
   host.commands((id, command) => {
+    if (command.kind === 'snapshotFull') {
+      const last = lanes.last()
+
+      if (last && host.snapshotUpdate) {
+        host.snapshotUpdate(lanes.full(last))
+      }
+
+      host.result(id, true, null)
+
+      return
+    }
+
     void started
       .then(async sdk =>
         command.kind === 'stop' ? sdk.stop() : command.kind === 'renewed' ? sdk.renewed() : sdk.command(command)

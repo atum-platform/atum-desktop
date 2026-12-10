@@ -85,6 +85,8 @@ export function isAssistantRoom(room: MatrixRoom, ownerId?: string, agentId?: st
 
   return (
     Boolean(ownerId && agentId) &&
+    // Lazy members (M-C2): a silent third member may not be loaded yet. Never private until counted.
+    room.membersPartial !== true &&
     !companyPrivateCosMarked(room) &&
     (room.roomType === MATRIX_ASSISTANT_ROOM_TYPE || room.managedSignupRoom === true) &&
     (room.encrypted || room.plainAgent === true) &&

@@ -1,5 +1,7 @@
 import type { MatrixClient } from 'matrix-js-sdk'
 
+import { matrixMembersComplete } from './lazy-members'
+
 /** This is SDK truth for a joined peer, not a renderer-supplied trust claim.
  * Own-identity recovery stays on the owner recovery/agent handshake path.
  */
@@ -104,6 +106,13 @@ export async function requireMatrixRoomPeerTrust(
     room.hasEncryptionStateEvent()
   if (!live() || !crypto || !room) {
     throw new Error('matrix_identity_review_stale')
+  }
+  // The person's SDK lazy-loads members (M-C2): review everyone, not only recent senders.
+  if (!matrixMembersComplete(room)) {
+    await room.loadMembersIfNeeded()
+    if (!live()) {
+      throw new Error('matrix_identity_review_stale')
+    }
   }
   for (const member of room.getJoinedMembers()) {
     if (member.userId === client.getUserId()) {

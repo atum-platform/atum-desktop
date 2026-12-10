@@ -75,7 +75,10 @@ export function matrixGroupTurnInvalidated(
       room.participants?.some(member => member.userId === agentId && !['join', 'invite'].includes(member.membership))
     ) ||
     Boolean(
-      meeting && room.participants && matrixGroupMode(room.participants, meeting.ownerId, meeting.ownAgentIds) !== 'meeting'
+      meeting &&
+        // Lazy members (M-C2): a private meeting is private only once everyone is counted.
+        (room.membersPartial === true ||
+          (room.participants && matrixGroupMode(room.participants, meeting.ownerId, meeting.ownAgentIds) !== 'meeting'))
     )
   )
 }

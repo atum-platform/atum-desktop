@@ -14,6 +14,7 @@ import {
   PendingEventOrdering,
   Room,
   RoomEvent,
+  RoomMemberEvent,
   RoomStateEvent,
   SyncState,
   User
@@ -34,13 +35,14 @@ import { I18nProvider } from '@/i18n'
 import { appBotPhotoForRenderer } from '../../electron/matrix/bot-api-media'
 import { parseMatrixCommand } from '../../electron/matrix/ipc-policy'
 import type { AppDescriptor } from '../../shared/app-catalog'
-import { MATRIX_MAX_FILE_BYTES, type MatrixMessage, type MatrixSnapshot } from '../../shared/matrix'
+import { MATRIX_MAX_FILE_BYTES, type MatrixMessage, type MatrixSdkConfiguration, type MatrixSnapshot } from '../../shared/matrix'
 import {
   MATRIX_COMPANY_CHANNEL_BINDING,
   MATRIX_COMPANY_CHANNEL_ROOM_VERSION,
   MATRIX_COMPANY_CHANNEL_TYPE
 } from '../../shared/matrix-company-channel-room'
 import { MATRIX_VOICE_TRANSCRIPTION_PROFILE } from '../../shared/matrix-rich-content'
+import type { MatrixEphemeralUpdate } from '../../shared/matrix-snapshot-lanes'
 
 import { authorizedBotApi } from './app-bots/bot-api'
 import { MatrixBotApiPhotoView } from './app-bots/bot-photo'
@@ -99,13 +101,20 @@ interface RoomOptions {
   create?: Record<string, unknown>
   /** The invitation marks a direct chat. */
   direct?: boolean
+  /** Built like a room synced with lazy-loaded members (M-C2). */
+  lazy?: boolean
+  /** The server's room summary (`m.joined_member_count` / `m.invited_member_count`). */
+  summary?: { joined: number; invited?: number }
 }
 
 /** A room this device holds. Plain unless `encrypted` (a room made before 0.20). */
 function holdRoom(client: MatrixClient, id: string, options: RoomOptions = {}) {
   const userId = client.getSafeUserId()
   const membership = options.membership ?? 'join'
-  const room = new Room(id, client, userId, { pendingEventOrdering: options.pendingEventOrdering })
+  const room = new Room(id, client, userId, {
+    pendingEventOrdering: options.pendingEventOrdering,
+    ...(options.lazy ? { lazyLoadMembers: true } : {})
+  })
   room.currentState.setStateEvents([
     new MatrixEvent({
       type: EventType.RoomCreate,
@@ -144,6 +153,15 @@ function holdRoom(client: MatrixClient, id: string, options: RoomOptions = {}) {
     )
   ])
   room.updateMyMembership(membership)
+
+  if (options.summary) {
+    room.setSummary({
+      'm.heroes': [],
+      'm.joined_member_count': options.summary.joined,
+      'm.invited_member_count': options.summary.invited ?? 0
+    })
+  }
+
   client.store.storeRoom(room)
 
   return room
@@ -153,7 +171,8 @@ async function sdkFor(
   userId: string,
   prepare: (client: MatrixClient) => void = () => {},
   mode?: 'app-bot',
-  useConfiguredStore = false
+  useConfiguredStore = false,
+  configuration: Partial<MatrixSdkConfiguration> = {}
 ) {
   const actual = await vi.importActual<typeof MatrixSdk>('matrix-js-sdk')
   let client!: MatrixClient
@@ -191,6 +210,8 @@ async function sdkFor(
   const offerAppBotEvent = vi.fn()
   const offerSendDiagnostic = vi.fn()
   const snapshots: MatrixSnapshot[] = []
+  const ephemerals: MatrixEphemeralUpdate[] = []
+  let rebuilds = 0
 
   const sdk = await startMatrixSdk(
     {
@@ -199,10 +220,19 @@ async function sdkFor(
       deviceId: 'DEVICE',
       accessToken: 'fixture',
       storageKey: btoa('0'.repeat(32)),
-      ...(mode ? { mode } : { threadSupport: true })
+      ...(mode ? { mode } : { threadSupport: true }),
+      ...configuration
     },
     vi.fn(),
-    value => snapshots.push(value),
+    (value, ephemeral) => {
+      snapshots.push(value)
+
+      if (ephemeral) {
+        ephemerals.push(ephemeral)
+      } else {
+        rebuilds++
+      }
+    },
     undefined,
     undefined,
     undefined,
@@ -214,8 +244,133 @@ async function sdkFor(
   stops.push(sdk.stop)
   client.emit(ClientEvent.Sync, SyncState.Prepared, null)
 
-  return { client, sdk, join, offerAppBotEvent, offerSendDiagnostic, latest: () => snapshots.at(-1)! }
+  return {
+    client,
+    sdk,
+    join,
+    offerAppBotEvent,
+    offerSendDiagnostic,
+    latest: () => snapshots.at(-1)!,
+    ephemerals,
+    rebuilds: () => rebuilds
+  }
 }
+
+describe('split delivery and lazy members on the person’s SDK (M-C2)', () => {
+  const friend = '@friend:test'
+  const stranger = '@stranger:test'
+  const settle = () => new Promise(resolve => setTimeout(resolve, 80))
+  const memberEvent = (roomId: string, userId: string) =>
+    new MatrixEvent({ type: EventType.RoomMember, state_key: userId, room_id: roomId, sender: userId, content: { membership: 'join' } })
+  const receipt = (roomId: string, eventId: string, userId: string) =>
+    new MatrixEvent({ type: 'm.receipt', room_id: roomId, content: { [eventId]: { 'm.read': { [userId]: { ts: 1 } } } } })
+
+  it('keeps classic /sync and initialSyncLimit 50, with lazy members only when main asked for the person’s SDK', async () => {
+    const human = await sdkFor(owner, () => {}, undefined, false, { lazyLoadMembers: true })
+    expect(human.client.startClient).toHaveBeenCalledWith(expect.objectContaining({ initialSyncLimit: 50, lazyLoadMembers: true }))
+
+    const engine = await sdkFor(owner)
+    expect(vi.mocked(engine.client.startClient).mock.calls[0]?.[0]).toMatchObject({ initialSyncLimit: 50 })
+    expect(vi.mocked(engine.client.startClient).mock.calls[0]?.[0]).not.toHaveProperty('lazyLoadMembers')
+
+    // Even a stray flag never turns it on for a hidden app-bot engine.
+    const bot = await sdkFor(moonBot, () => {}, 'app-bot', false, { lazyLoadMembers: true })
+    expect(vi.mocked(bot.client.startClient).mock.calls[0]?.[0]).not.toHaveProperty('lazyLoadMembers')
+  })
+
+  it('sends typing and other people’s receipts on the ephemeral lane with zero roster or timeline rebuilds', async () => {
+    const roomId = '!typing:test'
+    const f = await sdkFor(owner)
+    const room = holdRoom(f.client, roomId, { members: { [friend]: 'join' } })
+    // Offline homeserver: pagination answers at once, so nothing else republishes meanwhile.
+    vi.spyOn(f.client.http, 'authedRequest').mockResolvedValue({ chunk: [] } as never)
+    await f.sdk.command({ kind: 'select', roomId })
+    await vi.waitFor(() => expect(f.latest().roomId).toBe(roomId))
+    await settle()
+    const rebuilds = f.rebuilds()
+
+    const member = room.getMember(friend)!
+    member.typing = true
+    f.client.emit(RoomMemberEvent.Typing, new MatrixEvent({ type: 'm.typing', content: { user_ids: [friend] } }), member)
+
+    await vi.waitFor(() => expect(f.ephemerals).toHaveLength(1))
+    expect(f.ephemerals[0]).toEqual({ roomId, roomTyping: { [roomId]: [friend] }, typing: [friend] })
+    expect(f.latest().typing).toEqual([friend])
+    expect(f.latest().rooms.find(value => value.id === roomId)?.typing).toEqual([friend])
+    expect(f.rebuilds()).toBe(rebuilds)
+
+    member.typing = false
+    f.client.emit(RoomMemberEvent.Typing, new MatrixEvent({ type: 'm.typing', content: { user_ids: [] } }), member)
+    await vi.waitFor(() => expect(f.ephemerals).toHaveLength(2))
+    expect(f.latest().rooms.find(value => value.id === roomId)).not.toHaveProperty('typing')
+
+    // Another person's read receipt never re-projects the roster or the open timeline.
+    f.client.emit(RoomEvent.Receipt, receipt(roomId, '$somewhere', friend), room)
+    await settle()
+    expect(f.rebuilds()).toBe(rebuilds)
+
+    // My own receipt (another device of mine) moves unread state: one full pass.
+    f.client.emit(RoomEvent.Receipt, receipt(roomId, '$somewhere', owner), room)
+    await vi.waitFor(() => expect(f.rebuilds()).toBeGreaterThan(rebuilds))
+  })
+
+  it('marks a room partial until its members load, completing small rooms in the background', async () => {
+    const roomId = '!lazy-small:test'
+    const f = await sdkFor(owner, () => {}, undefined, false, { lazyLoadMembers: true })
+    // The lazy sync sent two of three joined members: a silent stranger is missing.
+    const room = holdRoom(f.client, roomId, { lazy: true, members: { [friend]: 'join' }, summary: { joined: 3 } })
+    let finish!: () => void
+    const load = vi.spyOn(room, 'loadMembersIfNeeded').mockImplementation(
+      () =>
+        new Promise<boolean>(resolve => {
+          finish = () => {
+            room.currentState.markOutOfBandMembersStarted()
+            room.currentState.setOutOfBandMembers([memberEvent(roomId, stranger)])
+            resolve(true)
+          }
+        })
+    )
+
+    f.client.emit(RoomEvent.Name, room)
+    await vi.waitFor(() => expect(f.latest().rooms.find(value => value.id === roomId)).toMatchObject({ membersPartial: true }))
+    expect(load).toHaveBeenCalledTimes(1)
+
+    finish()
+    await vi.waitFor(() => expect(f.latest().rooms.find(value => value.id === roomId)?.membersPartial).toBeUndefined())
+    expect(f.latest().rooms.find(value => value.id === roomId)?.participants?.map(value => value.userId)).toContain(stranger)
+  })
+
+  it('leaves a large channel lazy until it is opened, then loads it first for the member list and @-mentions', async () => {
+    const roomId = '!lazy-channel:test'
+    const f = await sdkFor(owner, () => {}, undefined, false, { lazyLoadMembers: true })
+    const room = holdRoom(f.client, roomId, { lazy: true, members: { [friend]: 'join' }, summary: { joined: 120 } })
+    const load = vi.spyOn(room, 'loadMembersIfNeeded').mockImplementation(async () => {
+      room.currentState.markOutOfBandMembersStarted()
+      room.currentState.setOutOfBandMembers([memberEvent(roomId, stranger)])
+
+      return true
+    })
+
+    f.client.emit(RoomEvent.Name, room)
+    await vi.waitFor(() => expect(f.latest().rooms.find(value => value.id === roomId)).toMatchObject({ membersPartial: true }))
+    expect(load).not.toHaveBeenCalled()
+
+    await f.sdk.command({ kind: 'select', roomId })
+    await vi.waitFor(() => expect(load).toHaveBeenCalledTimes(1))
+    await vi.waitFor(() => expect(f.latest().members?.map(value => value.userId)).toContain(stranger))
+    await vi.waitFor(() => expect(f.latest().rooms.find(value => value.id === roomId)?.membersPartial).toBeUndefined())
+  })
+
+  it('never projects a partial room on an SDK without lazy members (agent and controller engines)', async () => {
+    const roomId = '!full:test'
+    const f = await sdkFor(owner)
+    holdRoom(f.client, roomId, { members: { [friend]: 'join' }, summary: { joined: 3 } })
+    f.client.emit(RoomEvent.Name, f.client.getRoom(roomId)!)
+
+    await vi.waitFor(() => expect(f.latest().rooms.some(value => value.id === roomId)).toBe(true))
+    expect(f.latest().rooms.find(value => value.id === roomId)).not.toHaveProperty('membersPartial')
+  })
+})
 
 describe('retrying a failed send', () => {
   it('lets a retry reach a second room while the first room’s native send fails', async () => {

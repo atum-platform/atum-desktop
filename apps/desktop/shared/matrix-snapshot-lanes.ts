@@ -1,0 +1,399 @@
+import type { MatrixMessage, MatrixRoom, MatrixSnapshot } from './matrix'
+
+/**
+ * Split delivery of the person's `MatrixSnapshot` across the SDK -> main -> UI hops (M-C2).
+ *
+ * The SDK still projects one `MatrixSnapshot`; only its *delivery* is split. Each hop keeps
+ * the receiver's last copy and sends just the top-level keys that changed, grouped by lane:
+ *
+ * - `roster`: the room list, sidebar and account-wide state (everything not open-room).
+ * - `openRoom`: the open room's timeline and state (`MATRIX_OPEN_ROOM_KEYS`).
+ * - `ephemeral`: `m.typing` and other people's `m.receipt` read ticks. These never cause a
+ *   roster rebuild or an open-room timeline clone; they patch the receiver's copy in place.
+ *
+ * Every update carries the sender's `generation` (one per SDK start, account or UI load) and
+ * a `sequence`. A receiver applies a delta only on top of the full snapshot of the same
+ * generation, in order. Anything else (a stale account/session, a gap, no base after a
+ * window reload) is dropped and the receiver asks for a fresh full snapshot instead.
+ */
+
+/** Top-level keys owned by the open room. Every other key travels on the roster lane. */
+export const MATRIX_OPEN_ROOM_KEYS: ReadonlySet<string> = new Set<keyof MatrixSnapshot>([
+  'roomId',
+  'destination',
+  'messages',
+  'latestIncomingMessageId',
+  'firstRunGreetingReplyId',
+  'readMarkerEventId',
+  'unreadFromEventId',
+  'pinnedMessages',
+  'threads',
+  'membershipLines',
+  'typing',
+  'historyStart',
+  'confirmedZeroOwnMessages',
+  'members',
+  'historyFocused',
+  'canSend',
+  'localTurns',
+  'hermesPrompts'
+])
+
+export interface MatrixSnapshotPatch {
+  set: Partial<MatrixSnapshot>
+  /** Keys the receiver must drop (absent or `undefined` in the new snapshot). */
+  unset?: string[]
+}
+
+/** Typing and other people's read receipts: display-only, never a roster or timeline rebuild. */
+export interface MatrixEphemeralUpdate {
+  /** The open room `typing`/`readBy` belong to; a receiver showing another room ignores them. */
+  roomId: string | null
+  /** Changed per-room typing only; an empty list means nobody types there now. */
+  roomTyping?: Record<string, string[]>
+  /** Who types in the open room, when it changed. */
+  typing?: string[]
+  /** Changed `readBy` of open-room messages, by message id. */
+  readBy?: Record<string, string[]>
+}
+
+export type MatrixSnapshotUpdate =
+  | { kind: 'full'; generation: string; sequence: number; snapshot: MatrixSnapshot }
+  | {
+      kind: 'delta'
+      generation: string
+      sequence: number
+      roster?: MatrixSnapshotPatch
+      openRoom?: MatrixSnapshotPatch
+      ephemeral?: MatrixEphemeralUpdate
+    }
+
+export function matrixSnapshotUpdate(value: unknown): value is MatrixSnapshotUpdate {
+  const update = value as Partial<MatrixSnapshotUpdate> | null
+
+  return Boolean(
+    update &&
+      typeof update === 'object' &&
+      (update.kind === 'full' || update.kind === 'delta') &&
+      typeof update.generation === 'string' &&
+      typeof update.sequence === 'number'
+  )
+}
+
+/** Only `ephemeral` changed: no roster or open-room key moved. */
+export function matrixEphemeralOnly(update: MatrixSnapshotUpdate): update is Extract<MatrixSnapshotUpdate, { kind: 'delta' }> & {
+  ephemeral: MatrixEphemeralUpdate
+} {
+  return update.kind === 'delta' && !update.roster && !update.openRoom && Boolean(update.ephemeral)
+}
+
+type Equality = (key: string, previous: unknown, next: unknown) => boolean
+
+function plainObject(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value)
+}
+
+function shallowObjectEqual(left: unknown, right: unknown): boolean {
+  if (left === right) {
+    return true
+  }
+
+  if (!plainObject(left) || !plainObject(right)) {
+    return false
+  }
+
+  const keys = Object.keys(left)
+
+  return keys.length === Object.keys(right).length && keys.every(key => left[key] === right[key])
+}
+
+/**
+ * Main's cheap equality: references, arrays element by element, and one level into each
+ * element. Main's projections re-spread rooms (`{ ...room, assistant }`) without touching their
+ * contents, so an untouched lane compares equal without serialising anything. A false
+ * "changed" only resends a key; a false "equal" is impossible while snapshots stay immutable.
+ */
+export const matrixShallowSnapshotEquality: Equality = (_key, previous, next) => {
+  if (previous === next) {
+    return true
+  }
+
+  if (Array.isArray(previous) && Array.isArray(next)) {
+    return previous.length === next.length && previous.every((value, index) => shallowObjectEqual(value, next[index]))
+  }
+
+  return shallowObjectEqual(previous, next)
+}
+
+/**
+ * The SDK's equality: it re-projects fresh objects on every pass, so it compares content. Each
+ * key's last serialisation is kept, so a pass stringifies only the new values, inside the
+ * hidden SDK renderer and never on the main or UI thread.
+ */
+export function matrixJsonSnapshotEquality(): Equality {
+  const cache = new Map<string, { value: unknown; json: string }>()
+  const json = (key: string, value: unknown) => {
+    const cached = cache.get(key)
+
+    return cached && cached.value === value ? cached.json : JSON.stringify(value)
+  }
+
+  return (key, previous, next) => {
+    if (previous === next) {
+      return true
+    }
+
+    const before = json(key, previous)
+    const after = json(key, next)
+    cache.set(key, { value: next, json: after })
+
+    return before === after
+  }
+}
+
+function present(snapshot: MatrixSnapshot, key: string): boolean {
+  return (snapshot as unknown as Record<string, unknown>)[key] !== undefined
+}
+
+function sameList(left: readonly string[] | undefined, right: readonly string[] | undefined): boolean {
+  const a = left ?? []
+  const b = right ?? []
+
+  return a.length === b.length && a.every((value, index) => value === b[index])
+}
+
+/** Applies typing and read ticks to a snapshot copy, touching only the rooms/messages that moved. */
+export function applyMatrixEphemeral(snapshot: MatrixSnapshot, update: MatrixEphemeralUpdate): MatrixSnapshot {
+  let next = snapshot
+  const roomTyping = update.roomTyping
+
+  if (roomTyping) {
+    let changed = false
+    const rooms = snapshot.rooms.map((room): MatrixRoom => {
+      const typing = roomTyping[room.id]
+
+      if (!typing || sameList(room.typing, typing)) {
+        return room
+      }
+
+      changed = true
+
+      if (typing.length) {
+        return { ...room, typing }
+      }
+
+      const { typing: _cleared, ...rest } = room
+
+      return rest
+    })
+
+    if (changed) {
+      next = { ...next, rooms }
+    }
+  }
+
+  if (update.roomId !== snapshot.roomId) {
+    return next
+  }
+
+  if (update.typing && !sameList(snapshot.typing, update.typing)) {
+    next = { ...next, typing: update.typing }
+  }
+
+  const readBy = update.readBy
+
+  if (readBy) {
+    let changed = false
+    const messages = snapshot.messages.map((message): MatrixMessage => {
+      const readers = readBy[message.id]
+
+      if (!readers || sameList(message.readBy, readers)) {
+        return message
+      }
+
+      changed = true
+
+      return { ...message, readBy: readers }
+    })
+
+    if (changed) {
+      next = { ...next, messages }
+    }
+  }
+
+  return next
+}
+
+/**
+ * Keeps the newest typing/read ticks when main republishes an older derived snapshot (for
+ * example app-bot display enrichment that started before an ephemeral update arrived).
+ */
+export function carryMatrixEphemeral(from: MatrixSnapshot, into: MatrixSnapshot): MatrixSnapshot {
+  const roomTyping: Record<string, string[]> = {}
+
+  for (const room of from.rooms) {
+    roomTyping[room.id] = room.typing ?? []
+  }
+
+  const readBy: Record<string, string[]> = {}
+
+  if (from.roomId === into.roomId) {
+    for (const message of from.messages) {
+      if (message.readBy) {
+        readBy[message.id] = message.readBy
+      }
+    }
+  }
+
+  return applyMatrixEphemeral(into, {
+    roomId: from.roomId,
+    roomTyping,
+    ...(from.roomId === into.roomId ? { typing: from.typing ?? [], readBy } : {})
+  })
+}
+
+function applyPatch(snapshot: MatrixSnapshot, patch: MatrixSnapshotPatch): MatrixSnapshot {
+  const next = { ...snapshot, ...patch.set } as Record<string, unknown>
+
+  for (const key of patch.unset ?? []) {
+    delete next[key]
+  }
+
+  return next as unknown as MatrixSnapshot
+}
+
+/**
+ * The sending side of one hop. `encode` diffs against what the receiver holds; `ephemeral`
+ * forwards typing/read ticks and records them so the next diff starts from the same copy.
+ */
+export function createMatrixSnapshotEncoder(generation: () => string, equality: Equality = matrixShallowSnapshotEquality) {
+  let last: MatrixSnapshot | undefined
+  let current = generation()
+  let sequence = 0
+
+  const full = (snapshot: MatrixSnapshot): MatrixSnapshotUpdate => {
+    current = generation()
+    sequence = 0
+    last = snapshot
+
+    return { kind: 'full', generation: current, sequence, snapshot }
+  }
+
+  return {
+    full,
+    /** What the receiver holds now (undefined before the first full snapshot). */
+    last: () => last,
+    /** Next send starts over from a full snapshot (account switch, recovery, reload). */
+    reset() {
+      last = undefined
+    },
+    encode(next: MatrixSnapshot): MatrixSnapshotUpdate | null {
+      if (!last) {
+        return full(next)
+      }
+
+      const previous = last
+      const roster: MatrixSnapshotPatch = { set: {} }
+      const openRoom: MatrixSnapshotPatch = { set: {} }
+      const keys = new Set([...Object.keys(previous), ...Object.keys(next)])
+
+      for (const key of keys) {
+        const lane = MATRIX_OPEN_ROOM_KEYS.has(key) ? openRoom : roster
+
+        if (!present(next, key)) {
+          if (present(previous, key)) {
+            ;(lane.unset ??= []).push(key)
+          }
+        } else if (
+          !present(previous, key) ||
+          !equality(
+            key,
+            (previous as unknown as Record<string, unknown>)[key],
+            (next as unknown as Record<string, unknown>)[key]
+          )
+        ) {
+          ;(lane.set as Record<string, unknown>)[key] = (next as unknown as Record<string, unknown>)[key]
+        }
+      }
+
+      last = next
+      const changed = (patch: MatrixSnapshotPatch) => Object.keys(patch.set).length > 0 || Boolean(patch.unset?.length)
+
+      if (!changed(roster) && !changed(openRoom)) {
+        return null
+      }
+
+      return {
+        kind: 'delta',
+        generation: current,
+        sequence: ++sequence,
+        ...(changed(roster) ? { roster } : {}),
+        ...(changed(openRoom) ? { openRoom } : {})
+      }
+    },
+    ephemeral(update: MatrixEphemeralUpdate, patched?: MatrixSnapshot): MatrixSnapshotUpdate | null {
+      if (!last) {
+        return patched ? full(patched) : null
+      }
+
+      last = patched ?? applyMatrixEphemeral(last, update)
+
+      return { kind: 'delta', generation: current, sequence: ++sequence, ephemeral: update }
+    }
+  }
+}
+
+export type MatrixSnapshotEncoder = ReturnType<typeof createMatrixSnapshotEncoder>
+
+/**
+ * The receiving side of one hop. `apply` returns the merged snapshot, or null when the update
+ * cannot be applied (no base yet, another generation, or out of order): the caller then asks
+ * the sender for a full snapshot and keeps showing what it has.
+ */
+export function createMatrixSnapshotDecoder() {
+  let generation: string | undefined
+  let sequence = 0
+  let current: MatrixSnapshot | undefined
+
+  return {
+    current: () => current,
+    generation: () => generation,
+    apply(update: MatrixSnapshotUpdate): MatrixSnapshot | null {
+      if (update.kind === 'full') {
+        generation = update.generation
+        sequence = update.sequence
+        current = update.snapshot
+
+        return current
+      }
+
+      if (!current || update.generation !== generation || update.sequence !== sequence + 1) {
+        // Fence: a stale account/session or a gap never merges; wait for the next full one.
+        generation = undefined
+
+        return null
+      }
+
+      sequence = update.sequence
+      let next = current
+
+      if (update.roster) {
+        next = applyPatch(next, update.roster)
+      }
+
+      if (update.openRoom) {
+        next = applyPatch(next, update.openRoom)
+      }
+
+      if (update.ephemeral) {
+        next = applyMatrixEphemeral(next, update.ephemeral)
+      }
+
+      current = next
+
+      return next
+    }
+  }
+}
+
+export type MatrixSnapshotDecoder = ReturnType<typeof createMatrixSnapshotDecoder>

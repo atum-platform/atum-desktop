@@ -244,6 +244,7 @@
     "shared/matrix-turn-intake.ts",
     "shared/matrix-models.ts",
     "shared/matrix-shelf-models.ts",
+    "shared/matrix-snapshot-lanes.ts",
     "shared/matrix-model-display-name.ts",
     "shared/matrix-subscriptions.ts",
     "shared/matrix-video-consent.ts",
