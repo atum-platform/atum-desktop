@@ -200,6 +200,22 @@ export class WorkT3McpPublication {
     }
   }
 
+  /**
+   * The identity of the publication `isPublished` accepts (its session and expiry), or undefined. A refresh that drops a
+   * record and publishes a new one reads `true → true` through `isPublished`; this tells the two records apart.
+   */
+  publicationKey(store: SecretStore, deviceServiceId: string): string | undefined {
+    if (!this.isPublished(store, deviceServiceId)) {return undefined}
+
+    try {
+      const { published } = this.load(store)
+
+      return published ? `${published.sessionId}:${published.expiresAt}` : 'published'
+    } catch {
+      return 'published'
+    }
+  }
+
   isRefreshing(accountKey: string, deviceServiceId: string): boolean {
     return (this.running?.target.accountKey === accountKey && this.running.target.deviceServiceId === deviceServiceId) ||
       this.queued.has(JSON.stringify([accountKey, deviceServiceId]))

@@ -84,6 +84,9 @@ export const MATRIX_WORK_MODEL_ROLE = 'work'
 /** Periodic `work_heartbeat` cadence while awake and tunnel is healthy (matches `0606` 90 s online window). */
 export const WORK_HEARTBEAT_INTERVAL_MS = 30_000
 
+/** How long the first settled publication waits for its heartbeat before the window re-reads the plans anyway. */
+const PUBLICATION_HEARTBEAT_WAIT_MS = 10_000
+
 export interface MatrixWorkModelPort {
   /** The proxy's loopback base URL (`http://127.0.0.1:<port>/v1`), or undefined while it is not running. */
   baseUrl(): string | undefined
@@ -544,6 +547,9 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
   } | undefined
   let nativeRefresh: { incarnation: NonNullable<ReturnType<WorkHost['current']>>; at: number } | undefined
   let nativeOwner: NonNullable<ReturnType<WorkHost['current']>> | undefined
+  // The Work incarnation whose first eligible relay publication attempt has settled (published or not). Until then the
+  // window holds a relay plan's availability as pending rather than unavailable (REQ-COLD-BOOT-RELAY-MODEL-ERROR-P0).
+  let publicationSettled: NonNullable<ReturnType<WorkHost['current']>> | undefined
 
   const clearAcknowledgedHeartbeat = () => {
     heartbeatSeq += 1
@@ -557,6 +563,7 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
     heartbeatTimer = undefined
     clearAcknowledgedHeartbeat()
     modelDefaultWatch = undefined
+    publicationSettled = undefined
     nativePlans = undefined
     nativeRefresh = undefined
     nativeOwner = undefined
@@ -911,7 +918,8 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
     }
 
     const store = mcpStore(active)
-    const wasPublished = t3Mcp.isPublished(store, deviceServiceId)
+    const wasKey = t3Mcp.publicationKey(store, deviceServiceId)
+    const wasPublished = wasKey !== undefined
     const probeEpoch = t3Mcp.currentProbeEpoch()
     void t3Mcp.refresh({
       ...custody,
@@ -923,15 +931,32 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
     }).finally(() => {
       if (t3Mcp.currentProbeEpoch() !== probeEpoch) {return}
 
-      const nowPublished = t3Mcp.isPublished(store, deviceServiceId)
+      const nowKey = t3Mcp.publicationKey(store, deviceServiceId)
+      const nowPublished = nowKey !== undefined
+      const firstSettle = current() && publicationSettled !== running
+      const heartbeat = current() && nowPublished && !sleeping ? sendWorkHeartbeat() : undefined
 
-      if (current() && nowPublished && !sleeping) {
-        void sendWorkHeartbeat()
+      // Invalidate whenever the publication changed, including a record dropped and re-made within this one refresh
+      // (`true → true`), and once when this incarnation's first attempt settles, so the window's plan read follows it.
+      const invalidate = () => {
+        if (!current()) {return}
+
+        if (firstSettle) {publicationSettled = running}
+
+        if (firstSettle || nowKey !== wasKey ||
+            (!wasPublished && firstRunHasWorkPlan(currentNativePlans(active)))) {
+          surface.planStatusChanged()
+        }
       }
 
-      if (current() && (nowPublished !== wasPublished ||
-          (!wasPublished && firstRunHasWorkPlan(currentNativePlans(active))))) {
-        surface.planStatusChanged()
+      // The first settle waits (bounded) for its heartbeat, so the read it starts sees this Mac's liveness online.
+      if (firstSettle && heartbeat) {
+        void Promise.race([
+          heartbeat.catch(() => undefined),
+          new Promise<void>(resolve => setTimeout(resolve, PUBLICATION_HEARTBEAT_WAIT_MS).unref())
+        ]).then(invalidate)
+      } else {
+        invalidate()
       }
     }).catch(error => logMcpFailure(error, 't3_mcp_refresh_failed'))
   }
@@ -1460,6 +1485,22 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
         return setupWorkLocalPlan(running.origin, deps.sessionFromPartition(partitionFor(bound.key)), plan, action, scope.signal)
       },
       deviceServiceId: () => deps.deviceServiceId(),
+      publicationPending: () => {
+        if (workStopping || deps.closing() || !host.enabled()) {return false}
+
+        const deviceServiceId = deps.deviceServiceId()
+
+        try {
+          if (!deviceServiceId || revokedDevices.has(deviceServiceId) ||
+              !planFactTarget(bound, deviceServiceId).reporter.enabled()) {return false}
+        } catch {
+          return false
+        }
+
+        const running = host.current()
+
+        return !running || publicationSettled !== running
+      },
       plansReady: () => {
         const plans = currentNativePlans(bound)
         if (!plans?.ready) {return false}
