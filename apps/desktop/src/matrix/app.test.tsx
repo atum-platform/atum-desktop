@@ -14889,6 +14889,132 @@ describe("Home's chat (launch night, second wave)", () => {
       expect(command.mock.calls.find(([request]) => (request as { kind: string }).kind === 'send')![0])
         .toMatchObject({ kind: 'send', roomId: moonRoom.id, body: 'What phase is this?' })
     })
+
+    // R2: a chat that becomes a Bot API app's once its catalog arrives, with the box already holding a draft.
+    const beforeCatalog = (): MatrixSnapshot => ({ ...moonChat(), apps: undefined })
+    const kindsOf = (command: ReturnType<typeof vi.fn<MatrixUiBridge['command']>>) =>
+      command.mock.calls.map(([request]) => (request as { kind: string }).kind)
+
+    it('drops staged files when the chat turns photos-only, says why, and still takes a new photo', async () => {
+      const { emit } = await openChat(beforeCatalog())
+      await waitFor(() => expect(filePicker().disabled).toBe(false))
+      const pdfs = Array.from({ length: 4 }, (_, index) => new File([`${index}`], `chart-${index}.pdf`, { type: 'application/pdf' }))
+      fireEvent.change(filePicker(), { target: { files: pdfs } })
+      expect(window.document.querySelectorAll('[data-matrix-staged-file]')).toHaveLength(4)
+
+      emit(moonChat())
+      await waitFor(() => expect(filePicker().disabled).toBe(true))
+      // Nothing is hidden yet counted: the box is empty and says why.
+      await waitFor(() => expect(window.document.querySelectorAll('[data-matrix-staged-file]')).toHaveLength(0))
+      expect(notice('photo-type')).toBe('Only JPEG, PNG, and WebP photos can be attached here.')
+
+      fireEvent.change(photoPicker(), { target: { files: [new File(['1'], 'night.jpg', { type: 'image/jpeg' })] } })
+      await waitFor(() => expect(stagedNames()).toEqual(['night.jpg']))
+      expect(notice('photo-limit')).toBeUndefined()
+    })
+
+    it('keeps four of six staged photos when the chat turns photos-only, says so, and sends exactly what it shows', async () => {
+      const command = vi.fn<MatrixUiBridge['command']>(async () => null)
+      const { emit } = await openChat(beforeCatalog(), command)
+      await waitFor(() => expect(photoPicker().disabled).toBe(false))
+      const photos = Array.from({ length: 6 }, (_, index) => new File([`${index}`], `phase${String.fromCharCode(97 + index)}.png`, { type: 'image/png' }))
+      fireEvent.change(photoPicker(), { target: { files: photos } })
+      await waitFor(() => expect(stagedNames()).toHaveLength(6))
+
+      emit(moonChat())
+      await waitFor(() => expect(stagedNames()).toEqual(['phasea.png', 'phaseb.png', 'phasec.png', 'phased.png']))
+      expect(notice('photo-limit')).toBe('Attach up to 4 photos per message.')
+
+      fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+      await waitFor(() => expect(kindsOf(command).filter(kind => kind === 'attach')).toHaveLength(4))
+      expect(command.mock.calls.filter(([request]) => (request as { kind: string }).kind === 'attach')
+        .map(([request]) => (request as { name: string }).name)).toEqual(['phasea.png', 'phaseb.png', 'phasec.png', 'phased.png'])
+      await waitFor(() => expect(window.document.querySelectorAll('[data-matrix-staged-file]')).toHaveLength(0))
+    })
+
+    const sentByOwner = (): MatrixSnapshot => ({ ...moonChat(), messages: [message('$mine', { body: 'Draft agenda' })] })
+
+    async function startEdit() {
+      const box = screen.getByRole('textbox', { name: COMPOSER }) as HTMLTextAreaElement
+      fireEvent.keyDown(box, { key: 'ArrowUp' })
+      await waitFor(() => expect(box.value).toBe('Draft agenda'))
+
+      return box
+    }
+
+    it('takes no photo into an edit in a Bot API app’s chat, and queues nothing for the next message', async () => {
+      const command = vi.fn<MatrixUiBridge['command']>(async () => '$edit')
+      await openChat(sentByOwner(), command)
+      await waitFor(() => expect(photoPicker().disabled).toBe(false))
+      const box = await startEdit()
+
+      expect(photoPicker().disabled).toBe(true)
+      const menu = await openPlusMenu()
+      expect(within(menu).queryByRole('menuitem', { name: 'Photos and videos' })).toBeNull()
+      fireEvent.keyDown(menu, { key: 'Escape' })
+
+      // A picker result that still arrives is ignored.
+      fireEvent.change(photoPicker(), { target: { files: [new File(['1'], 'night.jpg', { type: 'image/jpeg' })] } })
+      expect(window.document.querySelector('[data-matrix-staged-file]')).toBeNull()
+
+      fireEvent.change(box, { target: { value: 'Final agenda' } })
+      fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+      await waitFor(() => expect(command).toHaveBeenCalledWith(expect.objectContaining({ kind: 'edit', body: 'Final agenda' })))
+      await waitFor(() => expect(photoPicker().disabled).toBe(false))
+      expect(window.document.querySelector('[data-matrix-staged-file]')).toBeNull()
+      expect(kindsOf(command)).not.toContain('attach')
+    })
+
+    it('ignores what the Photos picker returns once the box went into an edit while it was open', async () => {
+      const command = vi.fn<MatrixUiBridge['command']>(async () => '$edit')
+      await openChat(sentByOwner(), command)
+      await waitFor(() => expect(photoPicker().disabled).toBe(false))
+      const click = vi.spyOn(photoPicker(), 'click').mockImplementation(() => {})
+      const menu = await openPlusMenu()
+      fireEvent.click(within(menu).getByRole('menuitem', { name: 'Photos and videos' }))
+      await waitFor(() => expect(click).toHaveBeenCalledOnce())
+
+      // The native picker is still open when the person starts editing; then it returns a photo.
+      await startEdit()
+      const picker = photoPicker()
+      Object.defineProperty(picker, 'files', { configurable: true, value: [new File(['1'], 'night.jpg', { type: 'image/jpeg' })] })
+      picker.disabled = false
+      fireEvent.change(picker)
+      expect(window.document.querySelector('[data-matrix-staged-file]')).toBeNull()
+      expect(mediaPrepare.image).not.toHaveBeenCalled()
+    })
+
+    it('keeps photos off for the selected bot in a room another Bot API bot shares, despite a stale direct marker', async () => {
+      const sun: AppDescriptor = {
+        ...moonApp('bot_api'),
+        app: 'sun',
+        app_id: '00000000-0000-4000-8000-00000000b001',
+        app_version_id: '00000000-0000-4000-8000-00000000b002',
+        name: { en: 'Sun' },
+        bot: { ...moonApp('bot_api').bot!, user_id: '@app-sun:test', handle: 'sun_bot', display_name: 'Sun' }
+      }
+
+      const sunAnswer: MatrixSnapshot['messages'][number] = {
+        ...message('$sun', { own: false, sender: '@app-sun:test', body: 'Hello', encrypted: false }),
+        botApi: { version: 'io.atum.bot_api/1', botId: sun.app_id, publicMessageId: 1, fallbackText: 'Hello' }
+      }
+
+      // Moon (a legacy app) is the room's implicit recipient; Sun's authenticated Bot API message is in the room too.
+      await openChat({
+        ...moonChat('legacy'),
+        apps: { state: 'ready', apps: [moonApp('legacy'), sun], connections: {} },
+        rooms: [...ready.rooms, {
+          ...moonRoom,
+          participants: [...moonRoom.participants!, { userId: '@app-sun:test', membership: 'join' }]
+        }],
+        members: [...moonChat().members!, { userId: '@app-sun:test', name: 'Sun', membership: 'join', canRemove: false }],
+        messages: [sunAnswer]
+      }).catch(() => undefined)
+      await waitFor(() => expect(screen.getByRole('textbox', { name: COMPOSER, hidden: true })).toBeTruthy())
+      await waitFor(() => expect(screen.getByRole('button', { name: 'More actions', hidden: true }).hasAttribute('data-attach-closed')).toBe(true))
+      expect(photoPicker().disabled).toBe(true)
+      expect(filePicker().disabled).toBe(true)
+    })
   })
 
   it('offers Forward for a received photo but not a received video, which forwarding cannot carry', async () => {

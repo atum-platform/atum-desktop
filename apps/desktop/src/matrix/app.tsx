@@ -104,6 +104,7 @@ import { AGENT_HOMES_CLOUD_ONLY } from '../../shared/agent-home-cloud-only'
 import { type AppDescriptor, appLocalizedCopy } from '../../shared/app-catalog'
 import type { MatrixAppHistoryEntry } from '../../shared/app-history'
 import { BOT_API_MAX_PHOTOS, BOT_API_PHOTO_MIME_TYPES } from '../../shared/bot-api-protocol'
+import { isBotApiRoomForApp, isDirectAppBotRoom } from '../../shared/bot-api-room'
 import type { LookRoomAccountData } from '../../shared/look-pack'
 import {
   MATRIX_MAX_TURN_INPUTS,
@@ -2822,17 +2823,26 @@ function MatrixComposer({
   // Staged files go only where the box takes files: choosing an app recipient (or Team Space closing attachments)
   // keeps them staged but out of sight and never sent, until the conversation takes files again.
   // A Bot API app's chat (REQ-MOON-PHOTOS-DESKTOP-01) takes photos, never files: its host forwards an `m.image` to
-  // the app as a photo (JPEG, PNG or WebP, at most four a message). Only its direct chat, whose recipient is that
-  // bot: a legacy app recipient (picked in a group, or a legacy app's own chat) stays text only.
+  // the app as a photo (JPEG, PNG or WebP, at most four a message). Only the selected bot's own one-to-one chat with
+  // this owner, on that bot's Bot API evidence: a legacy app recipient, or another bot's message in a room that still
+  // carries a direct marker, stays text only. Never into an edit: the edit saves words only.
+  const photoBotApiChat = useMemo(() => {
+    const app = recipient ? snapshot.apps?.apps.find(entry => entry.app_id === recipient) : undefined
+    const context = { room, ownUserId: snapshot.identity?.userId }
+
+    return isDirectAppBotRoom(app, context) && isBotApiRoomForApp(snapshot.messages, app, room.encrypted, context)
+  }, [recipient, room, snapshot.apps?.apps, snapshot.identity?.userId, snapshot.messages])
+
   const attachOpen = !attachClosed && !(threadRootId && !companyFiles)
   const filesEligible = attachOpen && !recipient
-  const photosOnly = attachOpen && Boolean(recipient) && botApiRoom && Boolean(room.direct)
+  const photosOnly = attachOpen && photoBotApiChat
   const attachEligible = filesEligible || photosOnly
+  const photosEditing = photosOnly && mode?.kind === 'edit'
 
   const plusAvailability: ComposerPlusAvailability = {
     poll: richAvailable,
     location: richAvailable,
-    photos: attachEligible,
+    photos: attachEligible && !photosEditing,
     files: filesEligible,
     routines: Boolean(composerAgentPrincipal && window.atumMatrix.routines),
     skills: Boolean(composerAgentPrincipal && snapshot.apps)
@@ -2929,12 +2939,15 @@ function MatrixComposer({
   // as inline media (outside Team Space, whose files take the protected Company Drive path). Files over 20 MB, past the
   // box's ten-input bound (counting Drive files the turn reads) or folders stay out, and the box says why; the rest stage.
   // A Bot API app's chat takes only its readable photos, at most four a message, all as inline images.
-  const stageFiles = useCallback((files: readonly File[], { media, directories = 0 }: { media: boolean; directories?: number }) => {
+  const stageFiles = useCallback((
+    files: readonly File[],
+    { media, directories = 0, focus = true }: { media: boolean; directories?: number; focus?: boolean }
+  ) => {
     const photos = photosOnly ? files.filter(isBotApiPhotoFile) : files
     const unsupported = files.length - photos.length
 
     const plan = planStagedFiles(photos, {
-      staged: stagedRef.current.length,
+      staged: photosOnly ? botApiSendablePhotos(stagedRef.current).length : stagedRef.current.length,
       driveInputs: driveInputs.current,
       ...(photosOnly ? { max: BOT_API_MAX_PHOTOS } : {})
     })
@@ -2967,7 +2980,11 @@ function MatrixComposer({
     })
 
     updateStaged(current => [...current, ...added])
-    input.current?.focus({ preventScroll: true })
+
+    if (focus) {
+      input.current?.focus({ preventScroll: true })
+    }
+
     prepareNext.current()
   }, [photosOnly, teamSpaceBox, updateStaged])
 
@@ -2992,8 +3009,37 @@ function MatrixComposer({
   const stagePhotoOrVideo = useCallback((event: ChangeEvent<HTMLInputElement>) => {
     const files = Array.from(event.target.files ?? [])
     event.target.value = ''
+
+    // The native picker stays open while the box changes: a Bot API app's chat that went into an edit (or closed)
+    // meanwhile takes nothing from it, as drop and paste don't.
+    if (photosOnly && !canAttachRef.current) {
+      return
+    }
+
     stageFiles(files, { media: true })
-  }, [stageFiles])
+  }, [photosOnly, stageFiles])
+
+  // A chat that becomes a Bot API app's (its catalog arrived, or its recipient changed) rebuilds the box through the
+  // same gate: readable photos stay, up to four; anything else leaves the box and the notice says why. Nothing it
+  // holds is ever hidden yet counted, and what it shows is what Send sends.
+  useEffect(() => {
+    if (!photosOnly) {
+      return
+    }
+
+    const keep = botApiSendablePhotos(stagedRef.current)
+    const rest = stagedRef.current.filter(entry => !keep.includes(entry))
+
+    if (rest.length === 0) {
+      return
+    }
+
+    for (const entry of rest) {
+      unstage(entry.id)
+    }
+
+    stageFiles(rest.map(entry => entry.file), { media: true, focus: false })
+  }, [photosOnly, stageFiles, unstage])
 
   // No preparation outlives its room or its box, and another room's files never wait in this one.
   useEffect(() => () => {
@@ -5079,7 +5125,7 @@ function MatrixComposer({
                 accept={photosOnly ? BOT_API_PHOTO_MIME_TYPES.join(',') : 'image/*,video/*'}
                 aria-label={copy.attachPhotos}
                 className="sr-only"
-                disabled={disabled || !attachEligible}
+                disabled={disabled || !attachEligible || photosEditing}
                 multiple
                 onChange={stagePhotoOrVideo}
                 ref={photoInput}

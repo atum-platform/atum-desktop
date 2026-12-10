@@ -77,6 +77,47 @@ dependency store; nothing was installed.
 - Normal chats: the existing group and person attach, drop, paste and send suites still pass
   unchanged.
 
+## Round 2 (review HOLD: two P1s and one P2)
+
+- **P1-1: hidden items could use up the four photo slots.** A draft staged before the chat was
+  known as a Bot API chat was hidden but still counted. Examples: four PDFs staged while the
+  catalog was loading, or six photos.
+  - Now, when photo-only mode turns on (catalog arrives, recipient changes), an effect rebuilds the
+    box through the same `stageFiles` gate. Readable inline photos stay, up to four. Every other
+    entry is unstaged, and its file goes back through `stageFiles`. A JPEG/PNG/WebP staged as a
+    plain file comes back as a prepared photo. Anything else is refused with `attachPhotoType`, and
+    photos past four with `attachPhotoLimit`.
+  - **Option chosen: remove with the notice.** The alternative was keeping excluded items visible
+    but unsendable. That would show the person something Send silently skips, and would keep
+    holding it. Removing it with the existing notice line means nothing is lost without a word and
+    nothing is held out of view. What the box shows, counts and sends is always the same list.
+  - The four-photo capacity now counts only eligible photos (`botApiSendablePhotos`). This is a
+    safety net; after the rebuild it equals the staged list.
+- **P1-2: the Photos picker worked during an edit.** In a Bot API chat in edit mode, the Photos
+  entry is withdrawn from the `+` menu and the picker input is disabled. When the native picker
+  returns, `stagePhotoOrVideo` checks `canAttachRef` again, because the box can go into an edit
+  while the picker is open. Saving an edit therefore never leaves a photo queued.
+- **P2: photo eligibility is bound to the selected bot.** `photosOnly` now requires
+  `isDirectAppBotRoom(recipientApp)` and `isBotApiRoomForApp(messages, recipientApp)` from
+  `shared/bot-api-room.ts`, instead of the room-wide `botApiRoom` plus `room.direct`. Another
+  catalog bot's Bot API message in a shared room that still carries a direct marker no longer
+  turns photos on for the recipient.
+- **Tests added** (`app.test.tsx`, "REQ-MOON-PHOTOS-DESKTOP-01"). All five fail against the
+  Round 1 code and pass now:
+  1. Four PDFs staged before the catalog: the box empties with the type notice, and a new JPEG
+     stages.
+  2. Six photos staged before the catalog: four stay with the limit notice, and Send sends exactly
+     those four.
+  3. Edit in a Bot API chat: the Photos entry is gone, the picker is disabled, a late picker result
+     is ignored, and Save sends only the edit with nothing queued.
+  4. The box goes into an edit while the picker is open: the returned photo is ignored.
+  5. A room shared with a second Bot API bot, with a stale direct marker: photos stay off for the
+     selected legacy bot.
+- **Not fixed (reported only): ordinary chats have the same hole on `main`.** In a normal chat,
+  the Photos picker stays enabled during an edit, a picked photo stages, and it remains queued
+  after Save. This was checked with a throwaway probe test, not committed. It is outside this
+  request and needs its own fix.
+
 ## Known gaps
 
 - The server-side acceptance (the host forwards `m.image` as `kind: 'photo'`; the ingress
