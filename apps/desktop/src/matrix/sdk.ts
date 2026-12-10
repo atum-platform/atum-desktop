@@ -150,6 +150,7 @@ import {
   joinCompanyPrivateCosRoom,
   leaveCompanyPrivateCosRoom,
   openCompanyCitation,
+  probeCompanyPrivateCosGreeting,
   publishCompanyOnboardingWelcome,
   publishCompanyPresentation,
   publishCompanyPrivateCos,
@@ -5279,6 +5280,11 @@ export async function startMatrixSdk(
         if (state !== 'ready') {throw new Error('matrix_company_ai_unavailable')}
 
         return publishCompanyPrivateCosGreeting(client, command)
+
+      case 'companyPrivateCosGreetingProbe':
+        if (state !== 'ready') {throw new Error('matrix_company_ai_unavailable')}
+
+        return probeCompanyPrivateCosGreeting(client, command, () => !stopped && state === 'ready')
 
       case 'companyPrivateCosLeave':
         if (state !== 'ready') {throw new Error('matrix_company_ai_unavailable')}
