@@ -2,6 +2,7 @@ import { EventType, type MatrixClient, MatrixEvent, MsgType } from 'matrix-js-sd
 import { describe, expect, it, vi } from 'vitest'
 
 import greetingClaim from '../../contracts/atum-company-private-cos-v1.2/fixtures/greeting.claim.json'
+import greetingCardContent from '../../contracts/atum-company-private-cos-v1.2/fixtures/greeting.matrix-content.card.json'
 import greetingContent from '../../contracts/atum-company-private-cos-v1.2/fixtures/greeting.matrix-content.json'
 import type {MatrixCompanyAIWatchCheckpoint} from '../../shared/matrix-company-ai-sdk'
 import { MATRIX_COMPANY_CHANNEL_BINDING, MATRIX_COMPANY_CHANNEL_TYPE } from '../../shared/matrix-company-channel-room'
@@ -11,7 +12,9 @@ import {
   joinCompanyAIChannel,
   joinCompanyPrivateCosRoom,
   openCompanyCitation,
+  probeCompanyPrivateCosGreeting,
   publishCompanyPresentation,
+  publishCompanyPrivateCos,
   publishCompanyPrivateCosGreeting,
   publishCompanyThread,
   publishCompanyThreadMessage,
@@ -812,5 +815,159 @@ describe('company 1.6 presentation transport',()=>{
     h.sdk.relations.mockResolvedValue({events:[],nextBatch:'more'})
     await expect(publishCompanyPresentation(h.sdk,{...h.command,reconcile:true})).rejects.toThrow('lookup_unconfirmed')
     expect(h.sdk.sendEvent).not.toHaveBeenCalled()
+  })
+})
+
+describe('private CoS welcome probe',()=>{
+  const boardId='00000000-0000-4000-8000-7b0cac15d6b0'
+  const cardId='00000000-0000-4000-8000-ed2914fe0e5a'
+  const probeScope={...privateScope,boardId,cardId}
+  const swap=(content:object,from:string,to:string)=>JSON.parse(JSON.stringify(content).replaceAll(from,to)) as Record<string,unknown>
+  const wrongBoard=swap(greetingContent,boardId,'00000000-0000-4000-8000-0b0a4d000001')
+  const wrongCard=swap(greetingCardContent,cardId,'00000000-0000-4000-8000-0ca4d0000001')
+
+  const wire=(id:string,content:Record<string,unknown>,input:{sender?:string;unsigned?:Record<string,unknown>}={})=>
+    ({type:EventType.RoomMessage,event_id:id,room_id:privateRoomId,sender:input.sender??agentUserId,
+      origin_server_ts:1_000,content,...(input.unsigned?{unsigned:input.unsigned}:{})})
+
+  const reply={msgtype:MsgType.Text,body:'Here is your answer.','m.relates_to':{'m.in_reply_to':{event_id:'$question'}}}
+
+  function probeClient(pages:Array<Record<string,unknown>|Error>,onRequest:()=>void=()=>{}){
+    const joined=privateRoom({members:[memberUserId,agentUserId]});joined.setMembership('join')
+    const sdk=client([joined as never],{})
+    let page=0
+    vi.mocked(sdk.createMessagesRequest).mockImplementation(async()=>{
+      const next=pages[Math.min(page++,pages.length-1)]!
+      onRequest()
+
+      if(next instanceof Error){throw next}
+
+      return next as never
+    })
+
+    return sdk
+  }
+
+  async function emitted(locale:'en'|'vi',kind:'company_board'|'company_board_card'){
+    const joined=privateRoom({members:[memberUserId,agentUserId]});joined.setMembership('join')
+    const sdk=client([joined as never],{})
+
+    const text=locale==='vi'
+      ?'Chào mừng bạn! Tôi là Chief of Staff riêng của bạn—hãy hỏi @Chief of Staff tại đây hoặc mở bảng công ty.'
+      :greetingClaim.text
+
+    const base=`https://atumplatform.com/#atum-board/${companyId}/${boardId}`
+    await publishCompanyPrivateCosGreeting(sdk,{...privateScope,transactionId:'tx-private-greeting',locale,text,
+      mention:{userId:memberUserId},agentPill:{userId:agentUserId,displayName:'Chief of Staff',label:'@Chief of Staff',
+        href:`https://matrix.to/#/${agentUserId}`},link:kind==='company_board'
+        ?{kind,companyId,boardId,title:locale==='vi'?'Mở bảng công ty':'Open company board',url:base}
+        :{kind,companyId,boardId,cardId,title:locale==='vi'?'Cách dùng không gian công ty':'How to use your company space',
+          url:`${base}/card/${cardId}`}})
+
+    return (sdk.sendEvent.mock.calls[0] as unknown[])[2] as Record<string,unknown>
+  }
+
+  async function sentReply(){
+    const joined=privateRoom({members:[memberUserId,agentUserId]});joined.setMembership('join')
+    const sdk=client([joined as never],{'$question':event('$question',{room:privateRoomId,sender:memberUserId})})
+    await publishCompanyPrivateCos(sdk,{...privateScope,eventId:'$question',transactionId:'tx-private-reply',
+      text:'Here is your answer.'})
+
+    return (sdk.sendEvent.mock.calls[0] as unknown[])[2] as Record<string,unknown>
+  }
+
+  it.each([['frozen board fixture',greetingContent],['frozen card fixture',greetingCardContent]] as const)(
+    'finds the emitted welcome: %s',async(_name,content)=>{
+      const sdk=probeClient([{start:'s0',end:'p1',chunk:[wire('$reply',reply),wire('$welcome',content)]}])
+      await expect(probeCompanyPrivateCosGreeting(sdk,probeScope)).resolves.toEqual({state:'found',eventId:'$welcome'})
+      const call=vi.mocked(sdk.createMessagesRequest).mock.calls[0]!
+      expect(call.slice(0,4)).toEqual([privateRoomId,null,100,'f'])
+      expect(call[4]?.getRoomTimelineFilterComponent()?.toJSON())
+        .toEqual({types:[EventType.RoomMessage],senders:[agentUserId]})
+    })
+
+  it.each([['en','company_board'],['en','company_board_card'],['vi','company_board'],['vi','company_board_card']] as const)(
+    'matches the exact %s %s form the publisher sends, on a later page',async(locale,kind)=>{
+      const sdk=probeClient([{start:'s0',end:'p1',chunk:[wire('$reply',reply)]},
+        {start:'p1',end:'p2',chunk:[wire('$welcome',await emitted(locale,kind))]}])
+
+      await expect(probeCompanyPrivateCosGreeting(sdk,probeScope)).resolves.toEqual({state:'found',eventId:'$welcome'})
+      expect(vi.mocked(sdk.createMessagesRequest).mock.calls.map(call=>call[1])).toEqual([null,'p1'])
+    })
+
+  it('skips a welcome-shaped event with another board or card of the same company, then finds the genuine one',async()=>{
+    const sdk=probeClient([{start:'s0',end:'p1',chunk:[wire('$wrong-board',wrongBoard),wire('$wrong-card',wrongCard),
+      wire('$welcome',greetingCardContent)]}])
+
+    await expect(probeCompanyPrivateCosGreeting(sdk,probeScope)).resolves.toEqual({state:'found',eventId:'$welcome'})
+  })
+
+  it('reports verified absence for an empty room and for every non-welcome event',async()=>{
+    const otherCompany=swap(greetingContent,companyId,otherCompanyId)
+    const noPill={...greetingContent,formatted_body:greetingContent.body}
+    const noMention={...greetingContent,'m.mentions':{user_ids:[]}}
+    await expect(probeCompanyPrivateCosGreeting(probeClient([{start:'s0',chunk:[]}]),probeScope))
+      .resolves.toEqual({state:'absent'})
+
+    const sdk=probeClient([{start:'s0',end:'p1',chunk:[wire('$reply',await sentReply()),
+      wire('$member',greetingContent,{sender:memberUserId}),wire('$other',otherCompany),
+      wire('$wrong-board',wrongBoard),wire('$wrong-card',wrongCard)]},
+    {start:'p1',end:'p2',chunk:[wire('$redacted',{},{unsigned:{redacted_because:{type:'m.room.redaction',
+      event_id:'$redaction',sender:'@manager:test',origin_server_ts:2_000,content:{}}}}),
+    wire('$no-pill',noPill),wire('$no-mention',noMention)]},{start:'p2',chunk:[]}])
+
+    await expect(probeCompanyPrivateCosGreeting(sdk,probeScope)).resolves.toEqual({state:'absent'})
+    expect(sdk.createMessagesRequest).toHaveBeenCalledTimes(3)
+  })
+
+  it('never reports absence when history could not be walked to its end',async()=>{
+    const cases:Array<[string,Array<Record<string,unknown>|Error>,string]>=[
+      ['request failure',[new Error('matrix_http_502')],'request_failed'],
+      ['missing start',[{end:'p1',chunk:[]}],'missing_token'],
+      ['events but no end',[{start:'s0',chunk:[wire('$reply',reply)]}],'missing_token'],
+      ['start differs from the requested token',[{start:'s0',end:'p1',chunk:[]},{start:'p9',chunk:[]}],'invalid_response'],
+      ['page-1 start equals end',[{start:'s0',end:'s0',chunk:[]}],'invalid_response'],
+      ['non-advancing end',[{start:'s0',end:'p1',chunk:[]},{start:'p1',end:'p1',chunk:[]}],'invalid_response'],
+      ['token cycle',[{start:'s0',end:'p1',chunk:[]},{start:'p1',end:'p2',chunk:[]},{start:'p2',end:'p1',chunk:[]}],
+        'invalid_response'],
+      ['chunk not an array',[{start:'s0',end:'p1',chunk:'none'}],'invalid_response'],
+      ['sparse entry',[{start:'s0',end:'p1',chunk:[{room_id:privateRoomId,event_id:'$sparse'}]}],'invalid_response'],
+      ['foreign room',[{start:'s0',end:'p1',chunk:[{...wire('$other-room',greetingContent),room_id:otherRoomId}]}],
+        'invalid_response'],
+      ['later failure',[{start:'s0',end:'p1',chunk:[]},new Error('matrix_timeout')],'request_failed']]
+
+    for(const [name,pages,reason] of cases){
+      await expect(probeCompanyPrivateCosGreeting(probeClient(pages),probeScope),name)
+        .resolves.toEqual({state:'incomplete',reason})
+    }
+
+    let token=0
+    const capped=probeClient([])
+    vi.mocked(capped.createMessagesRequest).mockImplementation(async()=>({start:token===0?'s0':`p${token}`,end:`p${++token}`,
+      chunk:[wire(`$reply-${token}`,reply)]}) as never)
+    await expect(probeCompanyPrivateCosGreeting(capped,probeScope)).resolves.toEqual({state:'incomplete',reason:'page_cap'})
+    expect(capped.createMessagesRequest).toHaveBeenCalledTimes(20)
+  })
+
+  it('refuses an unbound room, a foreign identity, bad link ids and a stopped engine instead of guessing',async()=>{
+    const sdk=probeClient([{start:'s0',chunk:[]}])
+
+    for(const scope of [{...probeScope,companyId:otherCompanyId},{...probeScope,agentUserId:'@someone:atum.example'},
+      {...probeScope,boardId:'board'},{...probeScope,cardId:''}]){
+      await expect(probeCompanyPrivateCosGreeting(sdk,scope)).rejects.toThrow('matrix_company_ai_unavailable')
+    }
+
+    await expect(probeCompanyPrivateCosGreeting(sdk,probeScope,()=>false)).rejects.toThrow('matrix_company_ai_unavailable')
+    expect(sdk.createMessagesRequest).not.toHaveBeenCalled()
+  })
+
+  it('never answers from a terminal page that arrived after the engine stopped',async()=>{
+    let live=true
+
+    for(const page of [{start:'s0',chunk:[]},{start:'s0',end:'p1',chunk:[wire('$welcome',greetingContent)]}]){
+      live=true
+      const sdk=probeClient([page],()=>{live=false})
+      await expect(probeCompanyPrivateCosGreeting(sdk,probeScope,()=>live)).rejects.toThrow('matrix_company_ai_unavailable')
+    }
   })
 })
