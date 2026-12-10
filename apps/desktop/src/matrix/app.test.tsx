@@ -3697,7 +3697,133 @@ describe('isolated Matrix composition', () => {
     await waitFor(() => expect(screen.queryByRole('button', { name: 'Stop' })).toBeNull())
   })
 
-  it('holds the cloud Stop disabled past the request until its target clears, then re-enables for the next one', async () => {
+  describe('M-G3 host Stop outcomes', () => {
+    const sentAt = Date.now()
+    const question = { ...controlsState.messages[0]!, id: '$cloud-ask', body: 'Plan the trip', timestamp: sentAt }
+
+    const progress = {
+      ...question,
+      id: '$cloud-progress',
+      sender: '@atum:test',
+      own: false,
+      notice: true,
+      replyTo: '$cloud-ask',
+      body: 'Working',
+      timestamp: sentAt + 1,
+      progress: { profile: 'atum.agent-turns/1.3', scope: 'owner_private', phase: 'working', kind: 'heartbeat', revision: 1 }
+    } as MatrixSnapshot['messages'][number]
+
+    const cloud: MatrixSnapshot = {
+      ...controlsState,
+      rooms: controlsState.rooms.map(each => ({ ...each, agentPrincipal: 'cloud-t' })),
+      messages: [question, progress],
+      typing: ['@atum:test'],
+      agents: [
+        {
+          principal: 'cloud-t',
+          userId: '@atum:test',
+          ready: false,
+          isDefault: false,
+          atumModel: true,
+          hermes: 'unavailable',
+          answering: 'cloud',
+          runtime: 'hermes'
+        }
+      ]
+    }
+
+    const refusedCopy = "Couldn't stop this reply. It may have already finished."
+
+    it('treats nothing_running as a clean settle: no banner, no retry, Stop gone', async () => {
+      const { emit, bridge } = fixture()
+      // Main maps the host's `nothing_running` to the shared `completed` outcome.
+      const cloudAgent = vi.fn(async () => ({ state: 'completed' as const }))
+      bridge.cloudAgent = cloudAgent as unknown as MatrixUiBridge['cloudAgent']
+
+      emit({ ...cloud, messages: [question] })
+      fireEvent.click(await screen.findByRole('button', { name: 'Stop' }))
+      await waitFor(() => expect(screen.queryByRole('button', { name: 'Stopping…' })).toBeNull())
+      expect(screen.queryByText(refusedCopy)).toBeNull()
+      // The last stale typing signal lapses: the chat is idle, with nothing to retry.
+      emit({ ...cloud, typing: [], messages: [question] })
+      await waitFor(() => expect(screen.queryByRole('button', { name: /^Stop/u })).toBeNull())
+      expect(screen.queryByText(refusedCopy)).toBeNull()
+      expect(screen.queryByText(/stopped/i)).toBeNull()
+      expect((cloudAgent.mock.calls as unknown[][]).filter(([arg]) => (arg as { action?: string }).action === 'stopTurn'))
+        .toHaveLength(1)
+    })
+
+    it('clears Stopping the moment S2 sends m.typing false and the settled progress edit', async () => {
+      const { emit, bridge } = fixture()
+      bridge.cloudAgent = vi.fn(async () => ({ state: 'stop_requested' as const })) as unknown as MatrixUiBridge['cloudAgent']
+
+      emit(cloud)
+      fireEvent.click(await screen.findByRole('button', { name: 'Stop' }))
+      expect(await screen.findByRole('button', { name: 'Stopping…' })).toBeTruthy()
+
+      const settled = {
+        ...progress,
+        body: ' ',
+        progress: { ...progress.progress!, phase: 'settled', kind: 'settled', revision: 2 }
+      } as MatrixSnapshot['messages'][number]
+
+      emit({ ...cloud, typing: [], messages: [question, settled] })
+      await waitFor(() => expect(screen.queryByRole('button', { name: /^Stop/u })).toBeNull())
+      expect(screen.queryByText(refusedCopy)).toBeNull()
+      expect(screen.getByRole('button', { name: 'Send' })).toBeTruthy()
+    })
+
+    it('keeps Stop retryable when only the typing signal lapses after stop_requested', async () => {
+      const { emit, bridge } = fixture()
+      const cloudAgent = vi.fn(async () => ({ state: 'stop_requested' as const }))
+      bridge.cloudAgent = cloudAgent as unknown as MatrixUiBridge['cloudAgent']
+
+      const stopCalls = () =>
+        (cloudAgent.mock.calls as unknown[][]).filter(([arg]) => (arg as { action?: string }).action === 'stopTurn')
+
+      emit({ ...cloud, messages: [question] })
+      fireEvent.click(await screen.findByRole('button', { name: 'Stop' }))
+      expect(await screen.findByRole('button', { name: 'Stopping…' })).toBeTruthy()
+
+      // No settled edit, no answer: the turn may still be running.
+      emit({ ...cloud, typing: [], messages: [question] })
+      const stop = await screen.findByRole('button', { name: 'Stop' })
+      expect(stop.hasAttribute('disabled')).toBe(false)
+      expect(screen.queryByText(refusedCopy)).toBeNull()
+
+      emit({ ...cloud, messages: [question] })
+      fireEvent.click(await screen.findByRole('button', { name: 'Stop' }))
+      await waitFor(() => expect(stopCalls()).toHaveLength(2))
+      expect(stopCalls()[1]?.[0]).toEqual({ action: 'stopTurn', roomId: '!assistant:test', eventId: '$cloud-ask' })
+    })
+
+    it('settles the turn when S2\'s settled reply lands after typing already dropped', async () => {
+      const { emit, bridge } = fixture()
+      bridge.cloudAgent = vi.fn(async () => ({ state: 'stop_requested' as const })) as unknown as MatrixUiBridge['cloudAgent']
+
+      emit({ ...cloud, messages: [question] })
+      fireEvent.click(await screen.findByRole('button', { name: 'Stop' }))
+      expect(await screen.findByRole('button', { name: 'Stopping…' })).toBeTruthy()
+
+      emit({ ...cloud, typing: [], messages: [question] })
+      expect((await screen.findByRole('button', { name: 'Stop' })).hasAttribute('disabled')).toBe(false)
+
+      // No progress line existed, so S2 replies to the source with the settled notice.
+      const settled = {
+        ...progress,
+        id: '$cloud-settled',
+        body: ' ',
+        progress: { ...progress.progress!, phase: 'settled', kind: 'settled', revision: 1 }
+      } as MatrixSnapshot['messages'][number]
+
+      emit({ ...cloud, typing: [], messages: [question, settled] })
+      await waitFor(() => expect(screen.queryByRole('button', { name: /^Stop/u })).toBeNull())
+      expect(screen.queryByText(refusedCopy)).toBeNull()
+      expect(screen.getByRole('button', { name: 'Send' })).toBeTruthy()
+    })
+  })
+
+  it('keeps an unconfirmed cloud Stop retryable until its target clears, then re-enables for the next one', async () => {
     const { emit, bridge } = fixture()
 
     let settleStop: (value: { state: 'stop_requested' }) => void = () => {}
@@ -3743,20 +3869,25 @@ describe('isolated Matrix composition', () => {
       expect(cloudAgent).toHaveBeenCalledWith({ action: 'stopTurn', roomId: '!assistant:test', eventId: '$cloud-ask' })
     )
 
-    // The request resolved, but the agent has not confirmed the turn stopped: it keeps saying
-    // Stopping, never stopped, and waits out the snapshot.
-    await act(async () => settleStop({ state: 'stop_requested' }))
-    expect(screen.getByRole('button', { name: 'Stopping…' }).hasAttribute('disabled')).toBe(true)
-    expect(screen.queryByText(/stopped/i)).toBeNull()
-    fireEvent.click(screen.getByRole('button', { name: 'Stopping…' }))
-
     // Only Stop requests count: the access band also reads cloud status through this bridge.
     const stopCalls = () =>
       (cloudAgent.mock.calls as unknown[][]).filter(
         ([arg]) => (arg as { action?: string } | undefined)?.action === 'stopTurn'
       )
 
+    // In flight: one press only.
+    expect(screen.getByRole('button', { name: 'Stopping…' }).hasAttribute('disabled')).toBe(true)
+    fireEvent.click(screen.getByRole('button', { name: 'Stopping…' }))
     expect(stopCalls()).toHaveLength(1)
+
+    // The host answered `stop_requested` (M-G3: transient and retryable): it keeps saying
+    // Stopping, never stopped, and a second press sends a fresh request.
+    await act(async () => settleStop({ state: 'stop_requested' }))
+    expect(screen.getByRole('button', { name: 'Stopping…' }).hasAttribute('disabled')).toBe(false)
+    expect(screen.queryByText(/stopped/i)).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Stopping…' }))
+    await waitFor(() => expect(stopCalls()).toHaveLength(2))
+    await act(async () => settleStop({ state: 'stop_requested' }))
 
     const answer = {
       ...question,

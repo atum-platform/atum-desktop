@@ -53,7 +53,7 @@ export async function requestHostStop(
       return { state: 'stopped' }
     }
     if (receipt.cancelled === false && receipt.interrupted === false) {
-      if (receipt.state === 'finished') { return { state: 'finished' } }
+      if (receipt.state === 'finished') { return { state: 'completed' } }
       if (receipt.state === 'pending' || receipt.state === 'unknown') { return { state: 'stop_requested' } }
     }
     throw new Error('matrix_host_stop_unconfirmed')
@@ -61,6 +61,16 @@ export async function requestHostStop(
   if (receipt.cancelled !== true || typeof receipt.interrupted !== 'boolean') {
     throw new Error('matrix_host_stop_unconfirmed')
   }
-  // A cut to the manual turn's tools only confirms that Stop was requested.
-  return { state: receipt.interrupted ? 'stopped' : 'stop_requested' }
+
+  // M-G3: Shell names the outcome; an older Shell omits it, so `interrupted` alone decides.
+  // `nothing_running` is a clean success (the turn had already ended); `stop_requested` stays retryable.
+  const state = receipt.state === undefined ? (receipt.interrupted ? 'stopped' : 'stop_requested') : receipt.state
+
+  if (receipt.interrupted && state === 'stopped') { return { state } }
+
+  if (receipt.interrupted && state === 'nothing_running') { return { state: 'completed' } }
+
+  if (!receipt.interrupted && state === 'stop_requested') { return { state } }
+
+  throw new Error('matrix_host_stop_unconfirmed')
 }

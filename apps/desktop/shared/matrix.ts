@@ -1241,7 +1241,8 @@ export type MatrixCloudStopRequest =
   | { action: 'stopSchedule'; roomId: string; schedule: MatrixScheduleIdentity }
 
 export interface MatrixCloudStopOutcome {
-  state: 'stopped' | 'stop_requested' | 'completed' | 'finished'
+  /** `completed`: nothing was running (S1 `completed`, host `nothing_running`, schedule `finished`). */
+  state: 'stopped' | 'stop_requested' | 'completed'
 }
 
 export interface MatrixCloudAgentStatus {
