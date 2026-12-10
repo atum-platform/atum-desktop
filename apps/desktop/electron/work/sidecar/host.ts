@@ -938,8 +938,13 @@ export class WorkHost {
   }
 }
 
+/** Work's off switch for one account home (§8.5). Readable without an owner: it is a file in the home. */
+export function workDisabledMarker(root: string) {
+  return join(root, 'work-disabled')
+}
+
 function disabledMarker(account: Account) {
-  return join(account.root, 'work-disabled')
+  return workDisabledMarker(account.root)
 }
 
 function supported() {

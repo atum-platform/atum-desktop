@@ -11,19 +11,26 @@ import {
   type LaunchFacts,
   parseProcesses,
   PINNED_REQUIREMENT,
+  type ProcessRow,
   swapSync
 } from './state'
 import {
   acquireRecoveryLock,
+  clearLaunchFailure,
   markerExists,
   markStockOnly,
   readJournal,
+  readLaunchFailure,
+  readPreparedStage,
+  readStartedAt,
   readStartedPid,
   recordInstallFailure,
   removeJournal,
+  removePreparedStage,
   stageRoot,
   writeFailureNotice
 } from './store'
+import { LIVE_LIMIT_SECONDS } from './waiter'
 
 const execute = promisify(execFile)
 
@@ -43,7 +50,12 @@ export interface RecoveryOptions {
   terminate?: (bundle: string) => Promise<void>
   alive?: (pid: number) => boolean
   now?: () => number
+  /** The process table (`ps -ww -axo pid=,ppid=,comm=`), to check a recorded pid is really the new version. */
+  processes?: () => Promise<ProcessRow[]>
 }
+
+const defaultProcesses = async (): Promise<ProcessRow[]> =>
+  parseProcesses((await execute('/bin/ps', ['-ww', '-axo', 'pid=,ppid=,comm='], { timeout: 5000 })).stdout)
 
 const defaultOpen = async (bundle: string) => {
   await execute('/usr/bin/open', ['-n', bundle], { timeout: 5000 })
@@ -89,6 +101,15 @@ export async function terminateBundleProcesses(bundle: string): Promise<void> {
 
 const exists = (file: string) => rawFsPromises.lstat(file).then(() => true, () => false)
 
+/** The swap kept the prepared-stage record (stage.ts install): it still names this exact version, target and
+ * staging path, and that path is free, so the failed bundle can go back to it for a cheap re-verified retry. */
+async function canKeepForRetry(home: string, root: string, journal: Journal): Promise<boolean> {
+  const prepared = readPreparedStage(home, root)
+
+  return Boolean(prepared && prepared.version === journal.toVersion && prepared.target === journal.target &&
+    prepared.bundle === journal.next && !await exists(journal.next))
+}
+
 function which(self: string, journal: Journal): LaunchFacts['self'] {
   if (self === journal.target) {return 'target'}
 
@@ -121,23 +142,44 @@ export async function recoverStagedSwap(options: RecoveryOptions): Promise<boole
     if (!journal) {return null}
     const self = await rawFsPromises.realpath(options.bundle).catch(() => options.bundle)
     const startedPid = readStartedPid(options.handoffDirectory)
+    const startedAlive = startedPid !== null && alive(startedPid)
+    const role = which(self, journal)
+    const shown = markerExists(options.handoffDirectory, 'shown') || options.workSelected?.(journal) === true
+    const gaveUp = markerExists(options.handoffDirectory, 'gave-up')
 
     const decision = launchDecision({
-      self: which(self, journal),
+      self: role,
       targetExists: await exists(journal.target),
       backupExists: await exists(journal.backup),
-      shown: markerExists(options.handoffDirectory, 'shown') || options.workSelected?.(journal) === true,
+      shown,
       startedPid,
-      startedAlive: startedPid !== null && alive(startedPid)
+      startedAlive,
+      gaveUp,
+      // Only asked when it decides anything: a backup, no healthy marker, no give-up, a live recorded pid.
+      startingTarget: role === 'backup' && !shown && !gaveUp && startedAlive &&
+        await startingTarget(options, journal, startedPid!)
     })
 
     return { journal, self, decision }
   }
 
-  // Nothing to do (a healthy new version, the usual case for a while after an update) takes no lock.
+  // Bring the starting new version forward and leave. Never under `recovery.lock`: holding it would refuse the new
+  // version's durable Work selection (work-selection.ts) and make a waiter-opened backup leave without restoring.
+  const redirect = async (journal: Journal) => {
+    options.log('[updates] stage backup launched while the new version is still starting; leaving it alone')
+    await (options.open ?? defaultOpen)(journal.target).catch(() => options.log('[updates] stage could not reopen the app'))
+    options.exit()
+
+    return true
+  }
+
+  // Nothing to do (a healthy new version, the usual case for a while after an update) takes no lock, and neither does
+  // leaving a starting new version alone: it is decided read-only, from the journal, the markers and the process.
   const first = await decide()
 
   if (!first || first.decision === 'none') {return false}
+
+  if (first.decision === 'leave-starting-target') {return redirect(first.journal)}
 
   const release = acquireRecoveryLock(root, alive, options.now)
 
@@ -148,14 +190,39 @@ export async function recoverStagedSwap(options: RecoveryOptions): Promise<boole
     return true
   }
 
+  let redirectTo: Journal | undefined
+
   try {
     const current = await decide()
 
     if (!current || current.decision === 'none') {return false}
 
-    return await recoverUnderLock(options, root, current)
+    // The new version started while the lock was taken: leave it, after releasing the lock.
+    if (current.decision === 'leave-starting-target') {
+      redirectTo = current.journal
+    } else {
+      return await recoverUnderLock(options, root, current)
+    }
   } finally {
     release()
+  }
+
+  return redirect(redirectTo!)
+}
+
+/** The recorded start is the new version still starting: started within the launcher's live limit, and the pid is a
+ * process whose executable lies inside the target bundle (not a recycled pid). Anything unverifiable is not. */
+async function startingTarget(options: RecoveryOptions, journal: Journal, pid: number): Promise<boolean> {
+  const at = readStartedAt(options.handoffDirectory)
+
+  if (at === null || Math.abs((options.now ?? Date.now)() - at) > LIVE_LIMIT_SECONDS * 1000) {return false}
+
+  try {
+    const row = (await (options.processes ?? defaultProcesses)()).find(each => each.pid === pid)
+
+    return Boolean(row?.command.startsWith(`${journal.target}${path.sep}`))
+  } catch {
+    return false
   }
 }
 
@@ -186,20 +253,40 @@ async function recoverUnderLock(
   // Both remaining decisions put the signed backup back at the target.
   await (options.verify ?? defaultVerify)(journal.backup)
 
+  // Why the new version gave up: its own record when it quit on purpose, otherwise what the markers show. Read only:
+  // the record is cleared after the restore and its outcome are recorded, so an interruption keeps it.
+  const startedPid = readStartedPid(options.handoffDirectory)
+
+  const cause = readLaunchFailure(root, journal.toVersion) ?? (
+    decision === 'restore-missing-target' ? 'swap_interrupted' : startedPid === null ? 'did_not_start' : 'not_confirmed_healthy'
+  )
+
+  let keptForRetry = false
+
   if (decision === 'restore-missing-target') {
     rawFs.renameSync(journal.backup, journal.target)
   } else {
     // Do not terminate ourselves: when the new version is the one running, exit() ends it.
     if (which(self, journal) !== 'target') {await (options.terminate ?? terminateBundleProcesses)(journal.target)}
-    swapSync(journal.target, journal.backup, `${journal.next}.failed-${now()}`)
+    // The bytes that failed to launch are the same signed, verified bytes a retry would unpack again. Put them back
+    // where the prepared-stage record points, so a retry re-verifies them (fresh seal + codesign + spctl, stage.ts
+    // tryReusePreparedStage) instead of unpacking the archive again. Anything else keeps the `.failed-` name and is
+    // swept with the next stage.
+    keptForRetry = await canKeepForRetry(options.home, root, journal)
+    swapSync(journal.target, journal.backup, keptForRetry ? journal.next : `${journal.next}.failed-${now()}`)
+
+    if (!keptForRetry) {
+      try {removePreparedStage(root)} catch { /* The next stage drops a record that matches nothing. */ }
+    }
   }
 
   markStockOnly(root, journal.toVersion, decision)
-  recordInstallFailure(root, journal.fromVersion, journal.toVersion, `Rolled back after launch failure (${decision})`)
+  recordInstallFailure(root, journal.fromVersion, journal.toVersion, `Rolled back after launch failure (${decision}: ${cause})`)
   writeFailureNotice(root, journal.fromVersion, journal.toVersion)
   removeJournal(root)
+  clearLaunchFailure(root)
   await open(journal.target)
-  options.log(`[updates] stage restored previous bundle (${decision})`)
+  options.log(`[updates] stage restored previous bundle (${decision}) cause=${cause} kept_for_retry=${keptForRetry}`)
   options.exit()
 
   return true

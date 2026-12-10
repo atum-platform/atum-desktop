@@ -16,8 +16,14 @@ export function redactPairingSecrets(text: string): string {
 
 /** An Error that carries a stable code and no free text from a child process. */
 export class WorkSessionError extends Error {
-  constructor(readonly code: string) {
+  /** `detail`: the underlying safe code when `code` is a summary (a rolled-back trial's `work_trial_deadline`). */
+  constructor(readonly code: string, readonly detail?: string) {
     super(code)
     this.name = 'WorkSessionError'
   }
+}
+
+/** A reason reduced to a plain code, or undefined: never a message that could carry a path or a secret. */
+export function safeReasonCode(reason: string | undefined): string | undefined {
+  return reason && /^[a-z][a-z0-9_]{0,63}$/u.test(reason) ? reason : undefined
 }
