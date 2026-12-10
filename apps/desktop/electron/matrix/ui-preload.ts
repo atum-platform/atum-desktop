@@ -957,7 +957,7 @@ const bridge: MatrixUiBridge = {
 
       if (snapshot) {
         listener(snapshot)
-      } else {
+      } else if (snapshot === null) {
         void ipcRenderer.invoke(channel.ui, { kind: 'snapshotResync' }).catch(() => {})
       }
     }

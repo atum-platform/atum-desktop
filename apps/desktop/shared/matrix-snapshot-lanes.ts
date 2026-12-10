@@ -68,15 +68,50 @@ export type MatrixSnapshotUpdate =
       ephemeral?: MatrixEphemeralUpdate
     }
 
-export function matrixSnapshotUpdate(value: unknown): value is MatrixSnapshotUpdate {
-  const update = value as Partial<MatrixSnapshotUpdate> | null
+const objectLike = (value: unknown): value is Record<string, unknown> =>
+  Boolean(value) && typeof value === 'object' && !Array.isArray(value)
 
-  return Boolean(
-    update &&
-      typeof update === 'object' &&
-      (update.kind === 'full' || update.kind === 'delta') &&
-      typeof update.generation === 'string' &&
-      typeof update.sequence === 'number'
+const patchLike = (value: unknown) =>
+  value === undefined ||
+  (objectLike(value) &&
+    objectLike(value.set) &&
+    (value.unset === undefined || (Array.isArray(value.unset) && value.unset.every(key => typeof key === 'string'))))
+
+const listMap = (value: unknown) =>
+  value === undefined ||
+  (objectLike(value) &&
+    Object.values(value).every(list => Array.isArray(list) && list.every(item => typeof item === 'string')))
+
+/** The envelope's header and the shape of each lane; anything else is not an update. */
+export function matrixSnapshotUpdate(value: unknown): value is MatrixSnapshotUpdate {
+  if (
+    !objectLike(value) ||
+    typeof value.generation !== 'string' ||
+    !Number.isSafeInteger(value.sequence) ||
+    (value.sequence as number) < 0
+  ) {
+    return false
+  }
+
+  if (value.kind === 'full') {
+    const snapshot = value.snapshot
+
+    return objectLike(snapshot) && typeof snapshot.state === 'string' && Array.isArray(snapshot.rooms) && Array.isArray(snapshot.messages)
+  }
+
+  const ephemeral = value.ephemeral
+
+  return (
+    value.kind === 'delta' &&
+    patchLike(value.roster) &&
+    patchLike(value.openRoom) &&
+    (ephemeral === undefined ||
+      (objectLike(ephemeral) &&
+        (ephemeral.roomId === null || typeof ephemeral.roomId === 'string') &&
+        listMap(ephemeral.roomTyping) &&
+        listMap(ephemeral.readBy) &&
+        (ephemeral.typing === undefined ||
+          (Array.isArray(ephemeral.typing) && ephemeral.typing.every(item => typeof item === 'string')))))
   )
 }
 
@@ -132,6 +167,7 @@ export const matrixShallowSnapshotEquality: Equality = (_key, previous, next) =>
  */
 export function matrixJsonSnapshotEquality(): Equality {
   const cache = new Map<string, { value: unknown; json: string }>()
+
   const json = (key: string, value: unknown) => {
     const cached = cache.get(key)
 
@@ -169,6 +205,7 @@ export function applyMatrixEphemeral(snapshot: MatrixSnapshot, update: MatrixEph
 
   if (roomTyping) {
     let changed = false
+
     const rooms = snapshot.rooms.map((room): MatrixRoom => {
       const typing = roomTyping[room.id]
 
@@ -204,6 +241,7 @@ export function applyMatrixEphemeral(snapshot: MatrixSnapshot, update: MatrixEph
 
   if (readBy) {
     let changed = false
+
     const messages = snapshot.messages.map((message): MatrixMessage => {
       const readers = readBy[message.id]
 
@@ -262,17 +300,27 @@ function applyPatch(snapshot: MatrixSnapshot, patch: MatrixSnapshotPatch): Matri
   return next as unknown as MatrixSnapshot
 }
 
+/** A generation is `<source>#<n>`: one source per sender (an engine start, a main boot), and
+ * `n` grows with every full snapshot that source sends. */
+function parseGeneration(value: string): { source: string; n: number } {
+  const at = value.lastIndexOf('#')
+  const n = Number(value.slice(at + 1))
+
+  return at > 0 && Number.isSafeInteger(n) ? { source: value.slice(0, at), n } : { source: value, n: -1 }
+}
+
 /**
  * The sending side of one hop. `encode` diffs against what the receiver holds; `ephemeral`
  * forwards typing/read ticks and records them so the next diff starts from the same copy.
  */
-export function createMatrixSnapshotEncoder(generation: () => string, equality: Equality = matrixShallowSnapshotEquality) {
+export function createMatrixSnapshotEncoder(source: string, equality: Equality = matrixShallowSnapshotEquality) {
   let last: MatrixSnapshot | undefined
-  let current = generation()
+  let fulls = 0
+  let current = `${source}#${fulls}`
   let sequence = 0
 
   const full = (snapshot: MatrixSnapshot): MatrixSnapshotUpdate => {
-    current = generation()
+    current = `${source}#${++fulls}`
     sequence = 0
     last = snapshot
 
@@ -346,21 +394,37 @@ export function createMatrixSnapshotEncoder(generation: () => string, equality: 
 export type MatrixSnapshotEncoder = ReturnType<typeof createMatrixSnapshotEncoder>
 
 /**
- * The receiving side of one hop. `apply` returns the merged snapshot, or null when the update
- * cannot be applied (no base yet, another generation, or out of order): the caller then asks
- * the sender for a full snapshot and keeps showing what it has.
+ * The receiving side of one hop. `apply` returns:
+ * - the merged snapshot;
+ * - `null` when the update cannot be applied (no base yet, another source's delta, or out of
+ *   order): the caller asks the sender for a full snapshot and keeps showing what it has;
+ * - `undefined` for a delayed update from an older generation of the same source than the one
+ *   held (generations only move forward): ignored, nothing to do.
  */
 export function createMatrixSnapshotDecoder() {
   let generation: string | undefined
+  /** The newest generation seen, kept even while waiting for a full snapshot. */
+  let newest: { source: string; n: number } | undefined
   let sequence = 0
   let current: MatrixSnapshot | undefined
+
+  const older = (value: string) => {
+    const parsed = parseGeneration(value)
+
+    return Boolean(newest && parsed.source === newest.source && parsed.n < newest.n)
+  }
 
   return {
     current: () => current,
     generation: () => generation,
-    apply(update: MatrixSnapshotUpdate): MatrixSnapshot | null {
+    apply(update: MatrixSnapshotUpdate): MatrixSnapshot | null | undefined {
+      if (older(update.generation)) {
+        return undefined
+      }
+
       if (update.kind === 'full') {
         generation = update.generation
+        newest = parseGeneration(update.generation)
         sequence = update.sequence
         current = update.snapshot
 

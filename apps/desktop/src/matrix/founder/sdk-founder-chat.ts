@@ -519,9 +519,13 @@ export function matrixFounderChat(
   })
 
   const sync = (state: string, _previous?: unknown, data?: unknown) => {
+    const was = synced
     synced = matrixSyncedAfter(synced, state, health.observe(state, data), { prepared: true })
     admitAll()
-    deps.changed()
+    // Republish only when it moved: every /sync ends in SYNCING -> SYNCING (M-C2).
+    if (synced !== was) {
+      deps.changed()
+    }
   }
 
   const accountData = (event: MatrixEvent) => {

@@ -1,5 +1,8 @@
 import type { MatrixSnapshot, MatrixUiBridge } from '../../shared/matrix'
-import { createMatrixSnapshotDecoder } from '../../shared/matrix-snapshot-lanes'
+import { createMatrixSnapshotDecoder, matrixSnapshotUpdate } from '../../shared/matrix-snapshot-lanes'
+
+/** How long an asked-for full snapshot may take before a refused delta may ask again. */
+export const MATRIX_SNAPSHOT_RESYNC_WAIT_MS = 5_000
 
 /**
  * The window's side of split snapshot delivery (M-C2, shared/matrix-snapshot-lanes.ts).
@@ -11,7 +14,8 @@ import { createMatrixSnapshotDecoder } from '../../shared/matrix-snapshot-lanes'
  * On subscribe (first mount or a window reload) the window asks for a fresh full snapshot with
  * a new generation. A delta from another generation, out of order, or before any full one is
  * dropped and asked for again: the window keeps showing what it has, never a merge of a stale
- * account or session into the current one.
+ * account or session into the current one. One ask is outstanding at a time; it lapses when it
+ * fails or when no full snapshot arrives within `MATRIX_SNAPSHOT_RESYNC_WAIT_MS`.
  */
 export function subscribeMatrixSnapshots(
   bridge: Pick<MatrixUiBridge, 'subscribe' | 'subscribeUpdates' | 'snapshotResync'>,
@@ -23,30 +27,41 @@ export function subscribeMatrixSnapshots(
 
   const resync = bridge.snapshotResync.bind(bridge)
   const lanes = createMatrixSnapshotDecoder()
-  let asking = true
+  let asking: ReturnType<typeof setTimeout> | undefined
+
+  const settle = () => {
+    clearTimeout(asking)
+    asking = undefined
+  }
+
   const ask = () => {
-    // A failed ask lets the next dropped delta ask again.
-    void resync().catch(() => {
-      asking = false
-    })
+    if (asking) {
+      return
+    }
+
+    asking = setTimeout(settle, MATRIX_SNAPSHOT_RESYNC_WAIT_MS)
+    // A failed ask lets the next refused delta ask again.
+    void resync().catch(settle)
   }
 
   const unsubscribe = bridge.subscribeUpdates(update => {
-    const snapshot = lanes.apply(update)
+    const snapshot = matrixSnapshotUpdate(update) ? lanes.apply(update) : null
 
     if (snapshot) {
       if (update.kind === 'full') {
-        asking = false
+        settle()
       }
 
       listener(snapshot)
-    } else if (!asking) {
-      asking = true
+    } else if (snapshot === null) {
       ask()
     }
   })
 
   ask()
 
-  return unsubscribe
+  return () => {
+    settle()
+    unsubscribe()
+  }
 }

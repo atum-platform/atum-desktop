@@ -227,7 +227,13 @@ export function assistantRoomInvalidated(
   agentId?: string
 ) {
   return Boolean(
-    roomId && agentId && !rooms.some(room => room.id === roomId && isAssistantRoom(room, ownerId, agentId))
+    roomId &&
+      agentId &&
+      // Lazy members (M-C2): a room still loading its members is unknown, not changed. Someone who
+      // joins arrives through sync as a member event, so a running turn still ends on them.
+      !rooms.some(
+        room => room.id === roomId && (room.membersPartial === true || isAssistantRoom(room, ownerId, agentId))
+      )
   )
 }
 

@@ -1678,6 +1678,7 @@ function ownerRepairController(): MatrixOwnerDeviceRepair {
         resetDeviceControlReadyChecks()
         ownerUnlock = undefined
         ownerUnlockRetryAt = 0
+        clearOwnerUnlockRetry()
         sessionRestartedAt = undefined
       }
 
@@ -1728,6 +1729,9 @@ let ownerUnlock: { host: Host; result: MatrixOwnerUnlock; identity: number } | u
 let ownerUnlockRunning: Promise<MatrixOwnerUnlock | undefined> | undefined
 /** After a failed unlock (offline), the next sync-triggered one waits this long. */
 let ownerUnlockRetryAt = 0
+/** The retry of a failed silent unlock, on its own clock: snapshots are deduplicated and typing
+ * skips them (M-C2), so an idle Mac may see no further snapshot to retry on. */
+let ownerUnlockRetryTimer: ReturnType<typeof setTimeout> | undefined
 /** The human host this Mac already asked the person's other devices for (device-approval.ts). */
 let approvalAsked: Host | undefined
 /** The human host whose device was given its name (device-name.ts), once per sign-in. */
@@ -1881,6 +1885,28 @@ function ownerIdentityChanges(humanHost: Host): number {
   return (hosts.get('human') === humanHost ? state.security?.identityChanges : undefined) ?? 0
 }
 
+/**
+ * Whether the person's device should unlock itself now (owner-unlock.ts): after the first sync,
+ * after a new sign-in, after a key arrives, and again when the identity it verified was replaced
+ * while it runs (the reset shows now).
+ */
+function ownerUnlockDue(host: Host, view: Pick<MatrixSnapshot, 'state' | 'security'>): boolean {
+  return (
+    view.state === 'ready' &&
+    view.security?.storage === 'present' &&
+    (ownerUnlock?.host !== host ||
+      ownerUnlock.result.state === 'unknown' ||
+      (ownerUnlock.result.state === 'unlocked' && ownerUnlock.identity !== ownerIdentityChanges(host))) &&
+    !ownerUnlockRunning &&
+    Date.now() >= ownerUnlockRetryAt
+  )
+}
+
+function clearOwnerUnlockRetry() {
+  clearTimeout(ownerUnlockRetryTimer)
+  ownerUnlockRetryTimer = undefined
+}
+
 /** The silent unlock after the person's first sync, or when a key arrives: one at a time. */
 function unlockOwner(reason: string): Promise<MatrixOwnerUnlock | undefined> {
   const humanHost = hosts.get('human')
@@ -1893,11 +1919,23 @@ function unlockOwner(reason: string): Promise<MatrixOwnerUnlock | undefined> {
     return ownerUnlockRunning
   }
 
+  clearOwnerUnlockRetry()
   const running = serializeSecurity(() => unlockOwnerNow(humanHost, () => {}))
     .catch(error => {
       const code = error instanceof Error && /^matrix_[a-z0-9_]+$/.test(error.message) ? error.message : 'unexpected'
       console.warn(`[Matrix] owner unlock reason=${reason} ok=false code=${code}`)
       ownerUnlockRetryAt = Date.now() + 30_000
+      clearOwnerUnlockRetry()
+      ownerUnlockRetryTimer = setTimeout(() => {
+        ownerUnlockRetryTimer = undefined
+        // Its own clock is the schedule: the 30 s wait is over even if Date.now lags the timer.
+        ownerUnlockRetryAt = 0
+
+        // Only the same person's host, still signed in and still due, with no snapshot needed.
+        if (!closing && hosts.get('human') === humanHost && ownerUnlockDue(humanHost, state)) {
+          void unlockOwner('retry')
+        }
+      }, 30_000)
 
       return undefined
     })
@@ -7467,9 +7505,7 @@ const presentationCommand = createPresentationDispatch({
  * new generation (with a full snapshot) starts on every account or device change, when the
  * person's SDK engine starts or recovers, and when the window (re)loads and asks for it.
  */
-const uiLaneBoot = Date.now().toString(36)
-let uiLaneGeneration = 0
-const uiLanes = createMatrixSnapshotEncoder(() => `${uiLaneBoot}.${++uiLaneGeneration}`)
+const uiLanes = createMatrixSnapshotEncoder(`main.${Date.now().toString(36)}`)
 let uiLaneFull = true
 /** The published `state` the latest ephemeral patches started from (app-bot enrichment). */
 let ephemeralOrigin: MatrixSnapshot | undefined
@@ -22329,59 +22365,65 @@ async function start() {
     }
   })
   ipcMain.on(channel.sdkSnapshotUpdate, (event, update: unknown) => {
-    let entry: [MatrixHostRole, Host]
+    // Decoding sits inside the try: a foreign sender or a malformed payload ends here, quietly.
+    let merged: { snapshot: MatrixSnapshot } | undefined
 
     try {
-      entry = requireHost(event)
+      const [role, host] = requireHost(event)
+
+      if (!matrixSnapshotUpdate(update)) {
+        return
+      }
+
+      const lanes = (host.lanes ??= createMatrixSnapshotDecoder())
+      const snapshot = lanes.apply(update)
+
+      if (snapshot === undefined) {
+        // A delayed update from an older generation of this engine: already superseded.
+        return
+      }
+
+      if (!snapshot) {
+        // A stale engine generation or a gap never merges: ask this host's seam for a full one.
+        if (!host.lanesResync) {
+          host.lanesResync = true
+          void host.queue
+            .command({ kind: 'snapshotFull' }, 30_000)
+            .catch(() => {})
+            .finally(() => {
+              host.lanesResync = false
+            })
+        }
+
+        return
+      }
+
+      if (update.kind === 'full' && role === 'human') {
+        // A new or recovered engine: the window starts over from a full snapshot too.
+        uiLaneFull = true
+      }
+
+      if (matrixEphemeralOnly(update)) {
+        if (
+          role === 'human' &&
+          hosts.get('human') === host &&
+          !closing &&
+          state.identity?.userId === host.identity.userId &&
+          state.identity?.deviceId === host.identity.deviceId
+        ) {
+          publishEphemeral(update.ephemeral)
+        }
+
+        return
+      }
+
+      merged = { snapshot }
     } catch {
       return
     }
 
-    const [role, host] = entry
-
-    if (!matrixSnapshotUpdate(update)) {
-      return
-    }
-
-    const lanes = (host.lanes ??= createMatrixSnapshotDecoder())
-    const snapshot = lanes.apply(update)
-
-    if (!snapshot) {
-      // A stale engine generation or a gap never merges: ask this host's seam for a full one.
-      if (!host.lanesResync) {
-        host.lanesResync = true
-        void host.queue
-          .command({ kind: 'snapshotFull' }, 30_000)
-          .catch(() => {})
-          .finally(() => {
-            host.lanesResync = false
-          })
-      }
-
-      return
-    }
-
-    if (update.kind === 'full' && role === 'human') {
-      // A new or recovered engine: the window starts over from a full snapshot too.
-      uiLaneFull = true
-    }
-
-    if (matrixEphemeralOnly(update)) {
-      if (
-        role === 'human' &&
-        hosts.get('human') === host &&
-        !closing &&
-        state.identity?.userId === host.identity.userId &&
-        state.identity?.deviceId === host.identity.deviceId
-      ) {
-        publishEphemeral(update.ephemeral)
-      }
-
-      return
-    }
-
-    // The merged snapshot takes the one existing snapshot path below, unchanged.
-    ipcMain.emit(channel.sdkSnapshot, event, snapshot)
+    // The merged snapshot takes the one existing snapshot path below, unchanged (its own try).
+    ipcMain.emit(channel.sdkSnapshot, event, merged.snapshot)
   })
   ipcMain.on(channel.sdkSnapshot, (event, snapshot: MatrixSnapshot) => {
     try {
@@ -22579,15 +22621,7 @@ async function start() {
         // The person's device unlocks by itself once its account's recovery is known
         // (owner-unlock.ts): after the first sync, after a new sign-in, after a key arrives, and
         // again when the identity it verified was replaced while it runs (the reset shows now).
-        if (
-          snapshot.state === 'ready' &&
-          snapshot.security?.storage === 'present' &&
-          (ownerUnlock?.host !== host ||
-            ownerUnlock.result.state === 'unknown' ||
-            (ownerUnlock.result.state === 'unlocked' && ownerUnlock.identity !== ownerIdentityChanges(host))) &&
-          !ownerUnlockRunning &&
-          Date.now() >= ownerUnlockRetryAt
-        ) {
+        if (snapshot.state === 'ready' && snapshot.security?.storage === 'present' && ownerUnlockDue(host, snapshot)) {
           void unlockOwner('sync')
         }
 

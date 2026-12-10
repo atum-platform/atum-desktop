@@ -95,7 +95,7 @@ function harness(role: 'human' | 'agent' = 'human') {
     channel: MATRIX_CHANNELS,
     ipcMain: { emit },
     ui: { isDestroyed: () => false, webContents: { send: (_channel: string, update: MatrixSnapshotUpdate) => sent.push(update) } },
-    uiLanes: createMatrixSnapshotEncoder(() => `ui.${++generation}`),
+    uiLanes: createMatrixSnapshotEncoder(`ui.${++generation}`),
     requireHost: () => [role, host],
     createMatrixSnapshotDecoder,
     matrixSnapshotUpdate,
@@ -104,7 +104,7 @@ function harness(role: 'human' | 'agent' = 'human') {
   }
   const receive = mainCode(ctx, 'sdkSnapshotUpdate', ['publishEphemeral']) as (event: unknown, update: unknown) => void
   const ui = mainCode(ctx, undefined, ['sendUiSnapshot']) as { sendUiSnapshot(value: MatrixSnapshot): void }
-  const sdk = createMatrixSnapshotEncoder(() => `sdk.${++generation}`)
+  const sdk = createMatrixSnapshotEncoder(`sdk.${++generation}`)
 
   return { ctx: Object.assign(vars, { uiLanes: ctx.uiLanes }), host, emit, sent, receive: (update: unknown) => receive({}, update), sdk, ui }
 }
@@ -164,7 +164,7 @@ describe('main’s split snapshot delivery (M-C2)', () => {
 
   it('ignores a stale-generation delta and asks the seam once for a full snapshot', () => {
     const f = harness()
-    const old = createMatrixSnapshotEncoder(() => 'old-engine')
+    const old = createMatrixSnapshotEncoder('old-engine')
     old.encode(base())
     f.receive(f.sdk.encode(base())!)
     f.emit.mockClear()

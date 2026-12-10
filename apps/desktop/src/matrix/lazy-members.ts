@@ -5,49 +5,38 @@ import type { Room } from 'matrix-js-sdk'
  *
  * `lazyLoadMembers` keeps classic `/sync` small: the server sends only the members the
  * timeline needs. Atum still decides privacy from who is in a room (a private assistant chat,
- * a private meeting), so every room the roster can act on is completed with the SDK's own
- * `room.loadMembersIfNeeded()`:
- * - rooms up to `MATRIX_EAGER_MEMBER_ROOM_LIMIT` people (DMs, assistant chats, groups) in the
- *   background, a few at a time;
- * - the open room first, whatever its size (member list, @-mention picker, read ticks);
- * - large Team Space channels otherwise stay lazy until opened.
- * Until a room is complete its projection says `membersPartial`, and the privacy checks that
+ * a private meeting, an official bot's one-to-one chat), so it trusts only the SDK's own
+ * authoritative load state, `room.membersLoaded()` after `room.loadMembersIfNeeded()`:
+ * never a member count, which the SDK falls back to computing from the very members it holds
+ * when the server summary is absent, and which can be stale.
+ *
+ * - On every start the person's SDK hydrates its joined rooms of up to
+ *   `MATRIX_EAGER_MEMBER_ROOM_LIMIT` people (DMs, assistant and bot chats, groups) before it
+ *   reports ready, bounded by `MATRIX_MEMBER_GATE_MS` (sdk.ts).
+ * - Later rooms of that size hydrate in the background, a few at a time.
+ * - Foreground needs (the open room, Forward, Delete chat, peer review) never queue behind the
+ *   background slots: they load directly.
+ * - Every `/members` request has a deadline (media.ts `MATRIX_MEMBERS_TIMEOUT_MS`), so a stalled
+ *   request rejects, the SDK clears its promise and a later pass may try again.
+ * Until a room is loaded its projection says `membersPartial`, and the privacy checks that
  * count members fail closed (shared/matrix-assistant-room.ts, electron/matrix/group-turns.ts).
  */
 export const MATRIX_EAGER_MEMBER_ROOM_LIMIT = 64
 
-/** Bounded parallel member loads, so a fresh sign-in never fans out one request per room. */
+/** Bounded parallel background loads, so a fresh sign-in never fans out one request per room. */
 export const MATRIX_MEMBER_LOAD_CONCURRENCY = 3
+
+/** The longest the person's SDK withholds `ready` while its small rooms hydrate on start. */
+export const MATRIX_MEMBER_GATE_MS = 8_000
 
 const RETRY_MS = 30_000
 
-/**
- * Whether this client holds every joined and invited member. Native first: `membersLoaded()`.
- * Otherwise the server's room summary (`m.joined_member_count` / `m.invited_member_count`, sent
- * with every lazy-loading sync) must match the members held: a two-person chat whose members
- * both spoke in the synced window needs no request at all. A store synced before lazy loading
- * holds every member already and has no summary, so it counts as complete.
- */
+/** Whether this client holds every member, by the SDK's authoritative load state only. */
 export function matrixMembersComplete(room: Room): boolean {
-  if (room.membersLoaded()) {
-    return true
-  }
-
-  let joined = 0
-  let invited = 0
-
-  for (const member of room.currentState.getMembers()) {
-    if (member.membership === 'join') {
-      joined++
-    } else if (member.membership === 'invite') {
-      invited++
-    }
-  }
-
-  return joined >= room.getJoinedMemberCount() && invited >= room.getInvitedMemberCount()
+  return room.membersLoaded()
 }
 
-/** Whether the background completer takes this room without it being opened. */
+/** Whether the background completer (and the start gate) takes this room without it being opened. */
 export function matrixEagerMemberRoom(room: Room): boolean {
   return room.getInvitedAndJoinedMemberCount() <= MATRIX_EAGER_MEMBER_ROOM_LIMIT
 }
@@ -61,65 +50,121 @@ export function matrixLazyMemberLoader(input: {
 }) {
   const queue: Room[] = []
   const queued = new Set<string>()
+  const inflight = new Set<string>()
   const retryAt = new Map<string, number>()
+  const foreground = new Map<string, Promise<boolean>>()
+  const settled = new Set<() => void>()
   const now = input.now ?? Date.now
   let running = 0
+
+  const load = (room: Room) =>
+    room.loadMembersIfNeeded().then(
+      () => {
+        retryAt.delete(room.roomId)
+      },
+      () => {
+        // A failed or timed-out load is retried by a later pass, not in a loop.
+        retryAt.set(room.roomId, now() + RETRY_MS)
+      }
+    )
 
   const pump = () => {
     while (running < (input.concurrency ?? MATRIX_MEMBER_LOAD_CONCURRENCY) && queue.length) {
       const room = queue.shift()!
       queued.delete(room.roomId)
+      inflight.add(room.roomId)
       running++
-      void room
+      void load(room).finally(() => {
+        running--
+        inflight.delete(room.roomId)
+        settled.forEach(notify => notify())
+
+        if (input.active()) {
+          input.changed()
+          pump()
+        }
+      })
+    }
+  }
+
+  const eligible = (room: Room) =>
+    input.active() &&
+    room.getMyMembership() === 'join' &&
+    (retryAt.get(room.roomId) ?? 0) <= now() &&
+    !matrixMembersComplete(room)
+
+  const request = (room: Room) => {
+    if (queued.has(room.roomId) || inflight.has(room.roomId) || foreground.has(room.roomId) || !eligible(room)) {
+      return
+    }
+
+    queued.add(room.roomId)
+    queue.push(room)
+    pump()
+  }
+
+  return {
+    /** Queue a joined room whose members are not loaded (background slots). */
+    request,
+    /**
+     * Load a room now, outside the background slots (open room, Forward, Delete chat, peer
+     * review). Never throws; resolves whether the room is complete afterwards.
+     */
+    complete(room: Room): Promise<boolean> {
+      if (matrixMembersComplete(room)) {
+        return Promise.resolve(true)
+      }
+
+      const pending = foreground.get(room.roomId)
+
+      if (pending) {
+        return pending
+      }
+
+      const done = room
         .loadMembersIfNeeded()
         .then(
           () => {
             retryAt.delete(room.roomId)
           },
-          () => {
-            // A failed load is retried by a later pass, not in a loop.
-            retryAt.set(room.roomId, now() + RETRY_MS)
-          }
+          () => {}
         )
-        .finally(() => {
-          running--
+        .then(() => {
+          foreground.delete(room.roomId)
 
           if (input.active()) {
             input.changed()
-            pump()
           }
+
+          return matrixMembersComplete(room)
         })
-    }
-  }
 
-  return {
-    /** Queue a joined room whose members are incomplete; `first` puts the open room ahead. */
-    request(room: Room, first = false) {
-      if (
-        !input.active() ||
-        room.getMyMembership() !== 'join' ||
-        queued.has(room.roomId) ||
-        (retryAt.get(room.roomId) ?? 0) > now() ||
-        matrixMembersComplete(room)
-      ) {
-        return
-      }
+      foreground.set(room.roomId, done)
 
-      queued.add(room.roomId)
-
-      if (first) {
-        queue.unshift(room)
-      } else {
-        queue.push(room)
-      }
-
-      pump()
+      return done
     },
-    /** Complete a room before a command that needs every member (never throws). */
-    async complete(room: Room): Promise<void> {
-      if (!matrixMembersComplete(room)) {
-        await room.loadMembersIfNeeded().catch(() => {})
-      }
+    /** Queue `rooms` and resolve once every one has settled, or after `deadlineMs`. */
+    hydrate(rooms: readonly Room[], deadlineMs: number): Promise<void> {
+      rooms.forEach(request)
+
+      return new Promise<void>(resolve => {
+        const check = () => {
+          if (rooms.every(room => !queued.has(room.roomId) && !inflight.has(room.roomId))) {
+            finish()
+          }
+        }
+
+        const timer = setTimeout(() => finish(), deadlineMs)
+
+        const finish = () => {
+          clearTimeout(timer)
+          settled.delete(check)
+          resolve()
+        }
+
+        settled.add(check)
+        check()
+      })
     }
   }
 }

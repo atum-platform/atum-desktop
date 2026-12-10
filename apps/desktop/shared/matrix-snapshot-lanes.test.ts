@@ -9,6 +9,7 @@ import {
   matrixEphemeralOnly,
   matrixJsonSnapshotEquality,
   matrixShallowSnapshotEquality,
+  matrixSnapshotUpdate,
   type MatrixSnapshotUpdate
 } from './matrix-snapshot-lanes'
 
@@ -36,7 +37,7 @@ const base = (extra: Partial<MatrixSnapshot> = {}): MatrixSnapshot => ({
 
 let generations = 0
 const encoder = (equality = matrixShallowSnapshotEquality) =>
-  createMatrixSnapshotEncoder(() => `g${++generations}`, equality)
+  createMatrixSnapshotEncoder(`g${++generations}`, equality)
 
 describe('split MatrixSnapshot delivery (M-C2)', () => {
   it('starts with one full snapshot, then sends nothing while nothing changed', () => {
@@ -174,6 +175,37 @@ describe('split MatrixSnapshot delivery (M-C2)', () => {
     const resync = lanes.full(lanes.last()!)
     expect(resync.generation).not.toBe(full.generation)
     expect(decoder.apply(resync)?.rooms).toEqual([room('!b:test')])
+  })
+
+  it('ignores a delayed older-generation full snapshot or delta from the same sender (Sol R1 P2)', () => {
+    const lanes = encoder()
+    const decoder = createMatrixSnapshotDecoder()
+    const first = lanes.encode(base())!
+    const delayedDelta = lanes.encode(base({ roomId: '!b:test' }))!
+    const newer = lanes.full(base({ rooms: [room('!new:test')] }))
+
+    decoder.apply(newer)
+    expect(decoder.apply(first)).toBeUndefined()
+    expect(decoder.apply(delayedDelta)).toBeUndefined()
+    // The newer base is intact and keeps merging.
+    expect(decoder.current()?.rooms).toEqual([room('!new:test')])
+    expect(decoder.apply(lanes.encode(base({ rooms: [room('!new:test')], roomId: '!c:test' }))!)?.roomId).toBe('!c:test')
+  })
+
+  it('accepts only well-formed envelopes', () => {
+    const lanes = encoder()
+    const full = lanes.encode(base())!
+
+    expect(matrixSnapshotUpdate(full)).toBe(true)
+    expect(matrixSnapshotUpdate(lanes.encode(base({ roomId: null }))!)).toBe(true)
+    expect(matrixSnapshotUpdate(base())).toBe(false)
+    expect(matrixSnapshotUpdate({ ...full, sequence: -1 })).toBe(false)
+    expect(matrixSnapshotUpdate({ ...full, snapshot: { state: 'ready' } })).toBe(false)
+    expect(matrixSnapshotUpdate({ kind: 'delta', generation: 'g#1', sequence: 1, roster: { set: [] } })).toBe(false)
+    expect(matrixSnapshotUpdate({ kind: 'delta', generation: 'g#1', sequence: 1, ephemeral: { roomId: 1 } })).toBe(false)
+    expect(
+      matrixSnapshotUpdate({ kind: 'delta', generation: 'g#1', sequence: 1, ephemeral: { roomId: null, roomTyping: { '!a': [1] } } })
+    ).toBe(false)
   })
 
   it('keeps newer typing and read ticks when main republishes an older derived snapshot', () => {

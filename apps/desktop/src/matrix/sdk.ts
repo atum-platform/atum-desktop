@@ -19,6 +19,7 @@ import {
   MatrixScheduler,
   Method,
   MsgType,
+  NotificationCountType,
   PendingEventOrdering,
   RelationType,
   type Room,
@@ -222,7 +223,12 @@ import { changeIgnoredUser, ignoredInvitation, matrixInvitationSender } from './
 import { matrixInvitePrivacy } from './invite-privacy'
 import { scanMatrixInvocations, watchMatrixInvocations } from './invocation-listener'
 import { discoveryReport } from './joined-room-discovery'
-import { matrixEagerMemberRoom, matrixLazyMemberLoader, matrixMembersComplete } from './lazy-members'
+import {
+  MATRIX_MEMBER_GATE_MS,
+  matrixEagerMemberRoom,
+  matrixLazyMemberLoader,
+  matrixMembersComplete
+} from './lazy-members'
 import { matrixLinkPreviews } from './link-preview-media'
 import { boundedMatrixFetch, downloadMatrixAttachment } from './media'
 import { matrixMemberAvatars } from './member-avatar-media'
@@ -1436,6 +1442,10 @@ export async function startMatrixSdk(
   let ephemeralTimer: ReturnType<typeof setTimeout> | undefined
   const ephemeralRooms = new Set<string>()
   const memberLoader = matrixLazyMemberLoader({ changed: () => changed(), active: () => !stopped })
+  // Lazy members: on every start the small joined rooms hydrate before the person's SDK says
+  // `ready` (bounded), so a returning account never reads as having no assistant or bot chats.
+  let memberGate: 'idle' | 'running' | 'done' = lazyMembers ? 'idle' : 'done'
+  let unreadDigest = ''
   let previewBackfillTimer: ReturnType<typeof setTimeout> | undefined
   let previewBackfillAt = Infinity
   let emptyTimelineRetryTimer: ReturnType<typeof setTimeout> | undefined
@@ -2140,8 +2150,11 @@ export async function startMatrixSdk(
         // Lazy members: complete small rooms in the background and the open room first; until
         // then the room says so and member-counting privacy checks fail closed (lazy-members.ts).
         const membersPartial = lazyMembers && joined && !matrixMembersComplete(r)
-        if (membersPartial && (r.roomId === roomId || matrixEagerMemberRoom(r))) {
-          memberLoader.request(r, r.roomId === roomId)
+        if (membersPartial && r.roomId === roomId) {
+          // The open room never waits behind background slots (member list, @-mentions, read ticks).
+          void memberLoader.complete(r)
+        } else if (membersPartial && matrixEagerMemberRoom(r)) {
+          memberLoader.request(r)
         }
 
         return {
@@ -2272,9 +2285,10 @@ export async function startMatrixSdk(
         : [...departedRoomIds]
 
     publishSnapshot({
-      state,
-      ...(degraded && state === 'ready' ? { degraded: true as const } : {}),
-      ...(state === 'ready' && preparedFromCache && !liveSynced ? { cacheOnly: true as const } : {}),
+      // Withheld while the start's member hydration runs (bounded by MATRIX_MEMBER_GATE_MS).
+      state: state === 'ready' && memberGate === 'running' ? 'connecting' : state,
+      ...(degraded && state === 'ready' && memberGate !== 'running' ? { degraded: true as const } : {}),
+      ...(state === 'ready' && memberGate !== 'running' && preparedFromCache && !liveSynced ? { cacheOnly: true as const } : {}),
       ...(publishedDepartedRoomIds.length > 0 ? { departedRoomIds: publishedDepartedRoomIds } : {}),
       displayPreferences: displayPreferences.snapshot(state === 'ready', liveSynced),
       invitePrivacy: invitePrivacy.snapshot(state === 'ready'),
@@ -2990,8 +3004,9 @@ export async function startMatrixSdk(
   client.on(UserEvent.AvatarUrl, profile.synced)
   client.on(UserEvent.DisplayName, profile.synced)
 
-  client.on(ClientEvent.Sync, (status, _previous, data) => {
+  client.on(ClientEvent.Sync, (status, previous, data) => {
     const wasHealthy = state === 'ready' && !degraded
+    const before = { state, degraded, liveSynced, preparedFromCache, roomId, destination, memberGate }
     // A reconnecting or briefly failing sync is degraded, not offline (matrix-sync-health.ts):
     // the engine stays 'ready' so running turns, the lease and every watch carry on, and the
     // snapshot says `degraded` so main takes no new claim until the sync is back.
@@ -3104,10 +3119,72 @@ export async function startMatrixSdk(
       }
     }
 
+    if (state === 'ready' && memberGate === 'idle') {
+      startMemberGate()
+    }
+
+    // A steady SYNCING -> SYNCING follows every /sync response, including typing-only and
+    // receipt-only ones (M-C2). Its events already marked the projection dirty (`changed`) or
+    // went on the ephemeral lane, so it rebuilds only on a real transition, or when the server's
+    // unread counts moved (those arrive without an event the client re-emits).
+    const steady =
+      status === 'SYNCING' &&
+      previous === 'SYNCING' &&
+      before.state === state &&
+      before.degraded === degraded &&
+      before.liveSynced === liveSynced &&
+      before.preparedFromCache === preparedFromCache &&
+      before.roomId === roomId &&
+      before.destination === destination &&
+      before.memberGate === memberGate &&
+      lastPublished !== undefined
+
+    const unreadChanged = unreadMoved()
+
+    if (steady && !unreadChanged) {
+      return
+    }
+
     // Authority-bearing readiness transitions must not be coalesced away by
     // the timeline's rendering debounce during a quick disconnect/reconnect.
     snapshot()
   })
+
+  /** The server's unread counts per room, as the roster projects them (conversations.ts). */
+  function unreadMoved(): boolean {
+    let digest = ''
+
+    for (const room of client.getRooms()) {
+      digest += `${room.roomId}\0${room.getUnreadNotificationCount(NotificationCountType.Total)}\0${room.getUnreadNotificationCount(NotificationCountType.Highlight)}\n`
+    }
+
+    const moved = digest !== unreadDigest
+    unreadDigest = digest
+
+    return moved
+  }
+
+  /** Hydrate the small joined rooms once per start, then report ready (lazy-members.ts). */
+  function startMemberGate() {
+    memberGate = 'running'
+    const rooms = client
+      .getRooms()
+      .filter(room => room.getMyMembership() === 'join' && matrixEagerMemberRoom(room) && !matrixMembersComplete(room))
+      // Assistant and official bot chats first: they carry the two-person checks.
+      .sort((left, right) => Number(gateFirst(right)) - Number(gateFirst(left)))
+
+    void memberLoader.hydrate(rooms, MATRIX_MEMBER_GATE_MS).finally(() => {
+      memberGate = 'done'
+
+      if (!stopped) {
+        snapshot()
+      }
+    })
+  }
+
+  function gateFirst(room: Room): boolean {
+    return room.getType() === MATRIX_ASSISTANT_ROOM_TYPE || Boolean(appBotDmMarker(room, configuration.userId))
+  }
 
   const roomChanged = (room: Room) => {
     void reconcileLateAssistantInvite(room).catch(() => {})
@@ -3543,6 +3620,13 @@ export async function startMatrixSdk(
     }
 
     const bot = appBotDmMarker(room, client.getSafeUserId())
+
+    // Lazy members (M-C2): the bot's membership may not have arrived yet. Decide hide vs leave
+    // from the full member list only, never leave an official bot's chat on a partial one.
+    if (bot && room.getMyMembership() === 'join' && !(await memberLoader.complete(room))) {
+      throw new Error('matrix_app_bot_syncing')
+    }
+
     const keep = Boolean(bot && appBotDmUsable(room, client.getSafeUserId(), bot.appId, bot.botUserId))
 
     if (keep) {

@@ -108,9 +108,10 @@ export async function requireMatrixRoomPeerTrust(
     throw new Error('matrix_identity_review_stale')
   }
   // The person's SDK lazy-loads members (M-C2): review everyone, not only recent senders.
+  // A failed or incomplete load never reviews a partial list: the send waits (fails closed).
   if (!matrixMembersComplete(room)) {
     await room.loadMembersIfNeeded()
-    if (!live()) {
+    if (!live() || !matrixMembersComplete(room)) {
       throw new Error('matrix_identity_review_stale')
     }
   }

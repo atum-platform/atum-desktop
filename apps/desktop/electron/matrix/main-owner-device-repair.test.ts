@@ -767,6 +767,7 @@ it('main resumes only the human host and clears old storage only after signed ba
     resetDeviceControlReadyChecks: vi.fn(),
     ownerUnlock: undefined,
     ownerUnlockRetryAt: 0,
+    clearOwnerUnlockRetry: vi.fn(),
     sessionRestartedAt: undefined,
     startHost: vi.fn(async () => {
       hosts.set('human', { identity: newOwner, queue: { stop: vi.fn(async () => {}) } })
@@ -787,6 +788,8 @@ it('main resumes only the human host and clears old storage only after signed ba
   expect(humanStop).toHaveBeenCalledOnce()
   expect(agentStop).not.toHaveBeenCalled()
   expect(hosts.get('agent')).toBe(agentHost)
+  // The replaced host's pending silent-unlock retry is cancelled with it (M-C2).
+  expect(context.clearOwnerUnlockRetry).toHaveBeenCalled()
   expect(context.startHost).toHaveBeenCalledExactlyOnceWith('human', { preserveRuntime: true })
   expect(context.clearDevice).not.toHaveBeenCalled()
   expect(context.deviceLedger.forget).not.toHaveBeenCalled()

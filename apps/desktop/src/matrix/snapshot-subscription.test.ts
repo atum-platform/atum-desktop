@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from 'vitest'
 import type { MatrixSnapshot } from '../../shared/matrix'
 import { createMatrixSnapshotEncoder, type MatrixSnapshotUpdate } from '../../shared/matrix-snapshot-lanes'
 
-import { subscribeMatrixSnapshots } from './snapshot-subscription'
+import { MATRIX_SNAPSHOT_RESYNC_WAIT_MS, subscribeMatrixSnapshots } from './snapshot-subscription'
 
 const snapshot = (userId: string, extra: Partial<MatrixSnapshot> = {}): MatrixSnapshot => ({
   state: 'ready',
@@ -37,7 +37,7 @@ function bridge() {
 }
 
 let generation = 0
-const encoder = () => createMatrixSnapshotEncoder(() => `main.${++generation}`)
+const encoder = () => createMatrixSnapshotEncoder(`main.${++generation}`)
 
 describe('the window’s split snapshot subscription (M-C2)', () => {
   it('asks for a fresh full snapshot on (re)load and hydrates from it', () => {
@@ -77,6 +77,32 @@ describe('the window’s split snapshot subscription (M-C2)', () => {
     // The answer is a new full snapshot: the window starts over from it.
     b.push(current.full(snapshot('@b:test', { roomId: '!b:test' })))
     expect(seen.at(-1)?.roomId).toBe('!b:test')
+  })
+
+  it('lets the next refused delta ask again when an ask fails or never delivers (Sol R1 P2)', async () => {
+    vi.useFakeTimers()
+
+    try {
+      const b = bridge()
+      b.snapshotResync.mockRejectedValueOnce(new Error('main busy'))
+      subscribeMatrixSnapshots(b.value, () => {})
+      await vi.advanceTimersByTimeAsync(0)
+
+      const stale = encoder()
+      stale.encode(snapshot('@x:test'))
+      // The failed ask lapsed: a refused delta asks again at once.
+      b.push(stale.encode(snapshot('@x:test', { roomId: '!r:test' }))!)
+      expect(b.snapshotResync).toHaveBeenCalledTimes(2)
+
+      // This ask is accepted but no full snapshot comes: it lapses after its wait.
+      b.push(stale.encode(snapshot('@x:test', { roomId: '!s:test' }))!)
+      expect(b.snapshotResync).toHaveBeenCalledTimes(2)
+      await vi.advanceTimersByTimeAsync(MATRIX_SNAPSHOT_RESYNC_WAIT_MS)
+      b.push(stale.encode(snapshot('@x:test', { roomId: '!t:test' }))!)
+      expect(b.snapshotResync).toHaveBeenCalledTimes(3)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('falls back to whole snapshots on a bridge without split delivery', () => {

@@ -49,8 +49,7 @@ export function serveMatrixSdk(
   // One generation per engine start: main never merges a delta from an earlier engine, account
   // or session into this one's snapshot (M-C2). Deltas compare content, in this hidden renderer.
   const engine = `${Date.now().toString(36)}.${Math.random().toString(36).slice(2, 10)}`
-  let restarts = 0
-  const lanes = createMatrixSnapshotEncoder(() => `${engine}.${restarts++}`, matrixJsonSnapshotEquality())
+  const lanes = createMatrixSnapshotEncoder(engine, matrixJsonSnapshotEquality())
   const deliver = (snapshot: MatrixSnapshot, ephemeral?: MatrixEphemeralUpdate) => {
     if (!host.snapshotUpdate) {
       host.snapshot(snapshot)

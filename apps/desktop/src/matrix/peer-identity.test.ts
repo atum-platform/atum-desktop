@@ -135,3 +135,47 @@ it('lets a send into a room without encryption through under strict isolation, w
     requireMatrixRoomPeerTrust(encrypted.client, encrypted.room.roomId, 'signed', () => true)
   ).rejects.toThrow('matrix_identity_review_required')
 })
+
+// M-C2 (Sol R1 P1 #1): the person's SDK lazy-loads members. Signed-mode review never runs on the
+// partial list: it loads everyone first, and a failed load refuses the send.
+function lazyFixture() {
+  const client = createClient({ baseUrl: 'https://matrix.test', userId: '@owner:test' })
+  const room = new Room('!lazy:test', client, client.getSafeUserId(), { lazyLoadMembers: true })
+  room.updateMyMembership('join')
+  room.currentState.setStateEvents([
+    new MatrixEvent({ room_id: room.roomId, event_id: '$enc', type: EventType.RoomEncryption, state_key: '', content: { algorithm: 'm.megolm.v1.aes-sha2' } }),
+    new MatrixEvent({ room_id: room.roomId, event_id: '$own', type: EventType.RoomMember, state_key: '@owner:test', sender: '@owner:test', content: { membership: 'join' } })
+  ])
+  client.store.storeRoom(room)
+  const silent = new MatrixEvent({ room_id: room.roomId, event_id: '$silent', type: EventType.RoomMember, state_key: '@silent:test', sender: '@silent:test', content: { membership: 'join' } })
+  const crypto = {
+    getUserDeviceInfo: vi.fn(async () => new Map()),
+    getUserVerificationStatus: vi.fn(async () => new UserVerificationStatus(false, true, true, true)),
+    withdrawVerificationRequirement: vi.fn(async () => {})
+  }
+  vi.spyOn(client, 'getCrypto').mockReturnValue(crypto as never)
+
+  return { client, room, silent, crypto }
+}
+
+it('reviews a silent member the lazy sync never sent, after loading the full list', async () => {
+  const f = lazyFixture()
+  vi.spyOn(f.room, 'loadMembersIfNeeded').mockImplementation(async () => {
+    f.room.currentState.markOutOfBandMembersStarted()
+    f.room.currentState.setOutOfBandMembers([f.silent])
+
+    return true
+  })
+
+  expect(f.room.membersLoaded()).toBe(false)
+  await expect(requireMatrixRoomPeerTrust(f.client, f.room.roomId, 'signed', () => true)).rejects.toThrow('matrix_identity_review_required')
+  expect(f.crypto.getUserVerificationStatus).toHaveBeenCalledWith('@silent:test')
+})
+
+it('refuses a signed-mode send when the member list cannot be loaded', async () => {
+  const f = lazyFixture()
+  vi.spyOn(f.room, 'loadMembersIfNeeded').mockRejectedValue(new Error('timed out'))
+
+  await expect(requireMatrixRoomPeerTrust(f.client, f.room.roomId, 'signed', () => true)).rejects.toThrow('timed out')
+  expect(f.crypto.getUserVerificationStatus).not.toHaveBeenCalled()
+})

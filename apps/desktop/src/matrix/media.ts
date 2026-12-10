@@ -82,6 +82,9 @@ export async function downloadMatrixAttachment(
   return { name, bytes: resolvedBytes }
 }
 
+/** Deadline for one lazy-loaded `/members` read (M-C2). */
+export const MATRIX_MEMBERS_TIMEOUT_MS = 20_000
+
 export interface BoundedMatrixFetchOptions {
   /**
    * Per-attempt timeout (ms) for room `/send/` and `/redact/` writes, or a dynamic resolver
@@ -97,7 +100,7 @@ export interface BoundedMatrixFetchOptions {
   canSend?: () => boolean
 }
 
-/** Keep SDK auth/refresh; bound media, room send/redact writes, and explicit read/moderation requests, not sync. */
+/** Keep SDK auth/refresh; bound media, room send/redact writes, `/members`, and explicit read/moderation requests, not sync. */
 export function boundedMatrixFetch(
   fetcher?: typeof fetch,
   options: BoundedMatrixFetchOptions = {}
@@ -118,6 +121,9 @@ export function boundedMatrixFetch(
       /\/rooms\/[^/]+\/(ban|unban|report\/[^/]+)$/.test(url.pathname)
 
     const sendWrite = /\/_matrix\/client\/[^/]+\/rooms\/[^/]+\/(?:send|redact)\//.test(url.pathname)
+    // Lazy-loaded members (M-C2): a stalled /members must reject, so the SDK clears its
+    // member-load promise and the room can be asked again instead of holding a slot forever.
+    const members = /\/_matrix\/client\/[^/]+\/rooms\/[^/]+\/members$/.test(url.pathname)
 
     if (sendWrite && options.canSend && !options.canSend()) {
       throw new DOMException('matrix_offline', 'AbortError')
@@ -133,7 +139,15 @@ export function boundedMatrixFetch(
       throw new DOMException('matrix_send_budget_exhausted', 'TimeoutError')
     }
 
-    const timeoutMs = media ? MATRIX_MEDIA_TIMEOUT_MS : sendWrite ? sendTimeoutMs : read || moderation ? 10000 : undefined
+    const timeoutMs = media
+      ? MATRIX_MEDIA_TIMEOUT_MS
+      : sendWrite
+        ? sendTimeoutMs
+        : members
+          ? MATRIX_MEMBERS_TIMEOUT_MS
+          : read || moderation
+            ? 10000
+            : undefined
 
     const response = await (fetcher ?? fetch)(input, {
       ...init,

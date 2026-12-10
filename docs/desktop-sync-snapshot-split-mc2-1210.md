@@ -17,11 +17,8 @@ prototype with parity evidence. `initialSyncLimit` stays 50 until cold-start tes
   honours the flag only outside app-bot mode (`lazyMembers`), so a stray flag cannot reach a hidden
   engine.
 - `src/matrix/lazy-members.ts` is a thin layer over the SDK's own `room.loadMembersIfNeeded()`:
-  - `matrixMembersComplete(room)`: `room.membersLoaded()`, or the server room summary
-    (`m.joined_member_count` / `m.invited_member_count`, sent with every lazy-loading sync)
-    matches the members held. A two-person chat whose members both spoke needs no request. A store
-    synced before this release already holds every member and has no summary, so it counts as
-    complete. matrix-js-sdk 42.4.0 has no "toggled lazy loading" store reset.
+  - `matrixMembersComplete(room)`: `room.membersLoaded()` only. A member count proves nothing; see
+    Sol R1 fix 1.
   - `matrixLazyMemberLoader`: runs at most 3 loads at a time, with the open room first. Joined
     rooms of up to 64 people (DMs, assistant chats, groups) load in the background. Larger Team Space
     channels stay lazy until opened. A failed load waits 30 s before the next try, so it never loops.
@@ -97,6 +94,52 @@ prototype with parity evidence. `initialSyncLimit` stays 50 until cold-start tes
 are still stripped (`:37`), and sign-out, session end, device revocation and domain revocation
 still clear it (`cachedRosterView`). `cachedRoster` now travels on the roster lane. Its existing
 tests pass.
+
+## Sol R1 fixes (HOLD `d6a07a0b`, 5 × P1 + 2 × P2)
+
+1. **Membership is complete only when the SDK says so.** `matrixMembersComplete` is now just
+   `room.membersLoaded()`. Without a server summary the SDK falls back to counting the members it
+   already holds, so owner + assistant read as "2 of 2" and passed the private-room check. A zero
+   or stale summary passed too. Membership counts are no longer trusted at all. Peer review also
+   refuses when the load resolves but the room is still not loaded. Because every room is partial
+   at launch until it loads, two more changes prevent a flap:
+   - **Start gate:** the person's SDK reports `connecting` (and not `cacheOnly`) until its joined
+     rooms of 64 people or fewer have loaded, at most `MATRIX_MEMBER_GATE_MS` = 8 s. Assistant and
+     bot chats load first. A returning account therefore never reads as having no assistant or
+     bot chats.
+   - **Partial is "unknown" for turn invalidation:** `assistantRoomInvalidated` no longer ends a
+     turn in a room that is still loading its members. Someone joining arrives through sync as a
+     member event, so a running turn still ends on them.
+   - **Admission still fails closed:** `isAssistantRoom` is false for a partial room, and so is the
+     Forward scope exception.
+2. **Delete chat hydrates first.** `forgetRoom` loads the full member list before choosing between
+   hiding and leave+forget for a chat with an official bot marker. If the load fails it refuses
+   with the existing closed code `matrix_app_bot_syncing` and never leaves or forgets.
+3. **Stalled `/members` cannot block other rooms.**
+   - `boundedMatrixFetch` gives `/members` a 20 s deadline (`MATRIX_MEMBERS_TIMEOUT_MS`), so a hung
+     request rejects and the SDK clears its member-load promise.
+   - The open room, Forward, Delete chat and peer review load through `complete()`, outside the
+     three background slots.
+   - Background requests now skip a room that is already loading.
+4. **A steady `SYNCING → SYNCING` no longer rebuilds.** matrix-js-sdk emits it after every
+   `/sync`, including typing-only and receipt-only responses. The handler now rebuilds only on a
+   real transition: sync state, health, first live sync, cache, selection, or the start gate. It
+   also rebuilds when the server's unread counts moved, using a per-room digest, because those
+   arrive without a re-emitted event. The other sync listeners now call `changed()` only when
+   their own state moves: starter onboarding, first-run onboarding and founder chat compare their
+   synced state, and notes-self compares its converged view.
+5. **The silent-unlock retry has its own timer.** A failed unlock arms a 30 s timer that retries
+   directly through the shared `ownerUnlockDue` check, without waiting for a snapshot. It does
+   nothing if the human host was replaced, the account signed out, or the app is quitting. It is
+   cleared when the next attempt starts and when the host is replaced.
+
+P2s:
+- **Generations only move forward:** a generation is now `<source>#<n>`. A delayed full snapshot
+  or delta from an older generation of the same sender is ignored (`undefined`) without dropping
+  the current base.
+- **The window's resync latch lapses:** it resets when the ask fails or after 5 s with no full
+  snapshot.
+- **Main decodes inside its `try`,** and the envelope guard now validates each lane's shape.
 
 ## Deferred (recorded, not built)
 
