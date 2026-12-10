@@ -53,6 +53,25 @@ export function inkOnFill(fill: string): typeof LOOK_BLACK | typeof LOOK_WHITE {
   return inkForRatios(lookContrast(LOOK_BLACK, fill) ?? 0, lookContrast(LOOK_WHITE, fill) ?? 0)
 }
 
+/** `ink` painted at `opacity` over an opaque `ground` (alphas in the hex ignored), as `#RRGGBB`. */
+export function lookPaintedOver(ink: string, opacity: number, ground: string): string | null {
+  const a = HEX.exec(ink)?.[1]
+  const b = HEX.exec(ground)?.[1]
+
+  if (!a || !b) {
+    return null
+  }
+
+  return `#${[0, 2, 4]
+    .map(at => {
+      const value = parseInt(a.slice(at, at + 2), 16) * opacity + parseInt(b.slice(at, at + 2), 16) * (1 - opacity)
+
+      return Math.round(value).toString(16).padStart(2, '0')
+    })
+    .join('')
+    .toUpperCase()}`
+}
+
 /** A chip fill below this contrast against the ground draws the ground's hairline. */
 export const LOOK_HAIRLINE_MIN_CONTRAST = 3
 

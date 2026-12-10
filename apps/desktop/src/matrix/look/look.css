@@ -119,8 +119,9 @@
 
 /* The typing bubble is the incoming bubble that is still being written: on a look it takes the
    same material and ink as `.matrix-chat-bubble` above, not the owner's bubble and the ground's ink
-   (white dots on a white bubble on a dark look). The dots never fade below 0.6 of that ink, so they
-   stay at least 3:1 against the bubble. No look: styles.css's bubble, unchanged. */
+   (white dots on a white bubble on a dark look). The dots fade only to `--look-typing-dot-floor`
+   (resolve-look.ts `typingDotFloor`: 0.6, or full ink when dimming would fall under 3:1 against the
+   bubble), so they stay visible; the motion stays. No look: styles.css's bubble, unchanged. */
 .atum-shell :is([data-atum-look='pack'], [data-atum-look-tokens]) .atum-typing-bubble {
   background: var(--look-app-bubble, var(--ak-sunk));
   color: var(--look-bubble-ink, var(--ak-ink));
@@ -132,14 +133,14 @@
 
 .atum-shell :is([data-atum-look='pack'], [data-atum-look-tokens]) .atum-typing-bubble .atum-typing-dot {
   animation-name: atum-look-typing-dot;
-  opacity: 0.6;
+  opacity: var(--look-typing-dot-floor, 0.6);
 }
 
 @keyframes atum-look-typing-dot {
   0%,
   60%,
   100% {
-    opacity: 0.6;
+    opacity: var(--look-typing-dot-floor, 0.6);
     transform: translateY(0) scale(0.92);
   }
   30% {

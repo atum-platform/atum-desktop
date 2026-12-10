@@ -670,6 +670,9 @@ export function appBotDirectRoom(
     bot.consent !== 'accepted' ||
     !room ||
     !room.appBot?.current ||
+    // Not just the roster's choice (that can be a recovered room): the synced pointer must name it,
+    // or the open would repair the pointer and `m.direct`, or pick another room.
+    !room.appBot.pointer ||
     !isAppBotRoom(room, app) ||
     room.appBot.hidden ||
     room.membership !== 'join' ||
@@ -689,13 +692,14 @@ export function appBotDirectRoom(
     return undefined
   }
 
-  // Another plain chat or invitation with this bot: which one is its chat is the open's call.
+  // Any invitation from or with this bot, or another plain chat with it: which one is its chat is
+  // the open's call (an invitation back can win over an empty chat).
   const rival = rooms.some(
     other =>
       other.id !== room.id &&
-      other.appBot?.botUserId === bot.user_id &&
-      (other.membership === 'join' || other.membership === 'invite') &&
-      other.encrypted === false
+      (other.appBot?.botUserId === bot.user_id ||
+        Boolean(other.participants?.some(member => member.userId === bot.user_id))) &&
+      (other.membership === 'invite' || (other.membership === 'join' && other.encrypted === false))
   )
 
   return rival ? undefined : room

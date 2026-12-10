@@ -130,3 +130,17 @@ it('themes an open page by its page base, so host states stay legible on a paper
   expect(resolveAppPanelLook({ look: pack }, 'dark').pageTone).toBeUndefined()
   expect(resolveAppPanelLook({ look: pack }, 'light').pageTone).toBe('light')
 })
+
+it('reads the page tone with the chips’ shared WCAG rule (look/contrast.ts)', async () => {
+  const { inkOnFill } = await import('../look/contrast')
+  const pack = withGrounds(moon, '#FFFFFF', '#111828')
+
+  for (const base of ['#D8612F', '#767676', '#777777', '#0E1D60', '#F7F6F2']) {
+    pack.panel!.page_base = { light: base, dark: null }
+    expect(resolveAppPanelLook({ look: pack }, 'light').pageTone, base).toBe(inkOnFill(base) === '#000000' ? 'light' : 'dark')
+  }
+
+  // #D8612F: black 5.67:1 beats white 3.70:1, so a light page.
+  pack.panel!.page_base = { light: '#D8612F', dark: null }
+  expect(resolveAppPanelLook({ look: pack }, 'light').pageTone).toBe('light')
+})

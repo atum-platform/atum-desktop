@@ -30,6 +30,7 @@ import {
   matrixFailureRetry,
   matrixFailureSubject
 } from './chat-error'
+import { appBotDirectRoom } from './roster-conversations'
 import { projectMatrixRoster } from './roster-model'
 import { startMatrixSdk } from './sdk'
 
@@ -78,6 +79,9 @@ const moonApp = {
   availability: 'available',
   bot: { user_id: moonBot, display_name: 'Moon', state: 'active' }
 } as unknown as AppDescriptor
+
+/** The row's direct select also asks for the person's consent, which this catalog stub leaves out. */
+const consented = { ...moonApp, bot: { ...moonApp.bot!, consent: 'accepted' } } as AppDescriptor
 
 const stops: Array<() => Promise<void>> = []
 
@@ -730,7 +734,7 @@ describe('opening Moon after a restart', () => {
 
     // The roster's row already points at the room a click opens.
     expect(f.room('!moon-talked:test')?.appBot).toEqual({ appId: moon, botUserId: moonBot, current: true })
-    expect(f.room('!moon-empty:test')?.appBot).toEqual({ appId: moon, botUserId: moonBot })
+    expect(f.room('!moon-empty:test')?.appBot).toEqual({ appId: moon, botUserId: moonBot, pointer: true })
     await expect(f.sdk.command(open)).resolves.toMatchObject({
       roomId: '!moon-talked:test',
       outcome: 'recovered',
@@ -802,7 +806,7 @@ describe('opening Moon after a restart', () => {
 
     // The existing shortcut can reopen Moon, but the pending invitation lives in Requests.
     expect(f.room('!moon-history:test')?.appBot).toEqual({ appId: moon, botUserId: moonBot, current: true })
-    expect(f.room('!moon-empty:test')?.appBot).toEqual({ appId: moon, botUserId: moonBot })
+    expect(f.room('!moon-empty:test')?.appBot).toEqual({ appId: moon, botUserId: moonBot, pointer: true })
     const roster = projectMatrixRoster({
       ...f.latest(),
       apps: { state: 'ready', apps: [moonApp], connections: {} },
@@ -823,6 +827,47 @@ describe('opening Moon after a restart', () => {
     expect(f.create).not.toHaveBeenCalled()
     expect(f.pointerWrites()).toEqual([{ v: 1, room_id: '!moon-history:test', bot_user_id: moonBot }])
     expect(f.latest().roomId).toBe('!moon-history:test')
+  })
+
+  it('never lets the row select an empty chat the pointer does not name, when the open joins the pointed history room', async () => {
+    // Review round 2 (PR #334): an empty joined chat, and the history room the pointer names that Moon
+    // invited the person back to, with no m.direct entry. The roster's choice is the empty chat (the
+    // invitation is not a roster candidate without m.direct), but the open joins the pointed room.
+    const f = await freshSdk(client => {
+      moonRoom(client, '!moon-empty:test')
+      heldRoom(client, '!moon-history:test', 'invite', moonBot)
+      pointMoonAt(client, '!moon-history:test')
+    })
+
+    // Plain, joined, only the person and Moon: everything but the pointer would allow a direct select.
+    await vi.waitFor(() => expect(f.room('!moon-empty:test')?.encrypted).toBe(false))
+    const empty = f.room('!moon-empty:test')!
+
+    expect(empty.appBot).toEqual({ appId: moon, botUserId: moonBot, current: true })
+    expect(appBotDirectRoom(consented, empty, f.latest().rooms, owner)).toBeUndefined()
+
+    await expect(f.sdk.command(open)).resolves.toMatchObject({ roomId: '!moon-history:test', outcome: 'rejoined' })
+    expect(f.join).toHaveBeenCalledWith('!moon-history:test')
+  })
+
+  it('lets the row select the plain chat the pointer names, as the open reuses it unchanged', async () => {
+    const f = await freshSdk(client => {
+      moonRoom(client, '!moon-plain:test')
+      pointMoonAt(client, '!moon-plain:test')
+    })
+
+    // The crypto store answers that the room is plain after the first snapshot.
+    await vi.waitFor(() => expect(f.room('!moon-plain:test')?.encrypted).toBe(false))
+    const plain = f.room('!moon-plain:test')!
+
+    expect(plain.appBot).toEqual({ appId: moon, botUserId: moonBot, current: true, pointer: true })
+    expect(appBotDirectRoom(consented, plain, f.latest().rooms, owner)).toBe(plain)
+
+    await expect(f.sdk.command(open)).resolves.toMatchObject({
+      roomId: '!moon-plain:test',
+      outcome: 'reused',
+      pointer: 'kept'
+    })
   })
 
   it('keeps the person in the Moon chat they are talking in, beside an invitation into an older room', async () => {
@@ -956,7 +1001,7 @@ describe('moving Moon out of an encrypted chat', () => {
       botUserId: moonBot,
       movedAt: expect.any(Number)
     })
-    expect(f.room('!moon-old:test')?.appBot).toEqual({ appId: moon, botUserId: moonBot })
+    expect(f.room('!moon-old:test')?.appBot).toEqual({ appId: moon, botUserId: moonBot, pointer: true })
 
     for (let click = 0; click < 10; click++) {
       await expect(f.sdk.command(open)).resolves.toMatchObject({ roomId: '!moon-new:test' })
@@ -1107,7 +1152,7 @@ describe('Delete chat on Moon', () => {
     expect(f.forget).not.toHaveBeenCalled()
     expect(f.client.getRoom('!moon:test')?.getMyMembership()).toBe('join')
     expect(f.latest().roomId).toBeNull()
-    expect(f.room('!moon:test')?.appBot).toEqual({ appId: moon, botUserId: moonBot, current: true, hidden: true })
+    expect(f.room('!moon:test')?.appBot).toEqual({ appId: moon, botUserId: moonBot, current: true, pointer: true, hidden: true })
 
     await expect(f.sdk.command(open)).resolves.toMatchObject({ roomId: '!moon:test', outcome: 'reused', shown: 'shown' })
     expect(f.create).not.toHaveBeenCalled()

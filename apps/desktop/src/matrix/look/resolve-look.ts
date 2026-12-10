@@ -13,7 +13,7 @@ import {
 } from '../../../shared/look-pack'
 import type { MatrixRoom, MatrixSnapshot } from '../../../shared/matrix'
 
-import { hairlineForRatio, inkOnFill, lookContrast } from './contrast'
+import { hairlineForRatio, inkOnFill, lookContrast, lookPaintedOver } from './contrast'
 
 export type LookCssProperties = CSSProperties & Record<`--${string}`, string | number | undefined>
 
@@ -142,6 +142,28 @@ const BUBBLE_RADII: Record<LookPackRadius, string> = {
   'xl-tail-end': 'var(--ak-r-xl)'
 }
 
+/** How faint the typing dots get on a look: they pulse down to this share of the bubble ink. */
+export const LOOK_TYPING_DOT_FLOOR = 0.6
+/** The dots are non-text UI: at their faintest they stay at least this against the bubble. */
+const TYPING_DOT_MIN_CONTRAST = 3
+
+/**
+ * The typing dots' faintest opacity over the look's incoming bubble: 0.6, or full ink when the
+ * declared ink dimmed to 0.6 would fall under 3:1 against the bubble (e.g. #767676 on #FFFFFF is
+ * 4.54:1 solid but 2.24:1 dimmed). The motion stays either way.
+ */
+export function typingDotFloor(tokens: LookPackChatTokens | null): number {
+  if (!tokens) {
+    return LOOK_TYPING_DOT_FLOOR
+  }
+
+  const { app_bubble: bubble, bubble_foreground: ink } = tokens.colors
+  const dimmed = lookPaintedOver(ink, LOOK_TYPING_DOT_FLOOR, bubble)
+  const contrast = dimmed ? lookContrast(dimmed, bubble) : null
+
+  return contrast !== null && contrast >= TYPING_DOT_MIN_CONTRAST ? LOOK_TYPING_DOT_FLOOR : 1
+}
+
 /** Project the pack's chat bubble styles and send accent into the renderer. */
 function identityStyle(tokens: LookPackChatTokens | null, accent: string | null): LookCssProperties {
   const style: LookCssProperties = {}
@@ -156,6 +178,7 @@ function identityStyle(tokens: LookPackChatTokens | null, accent: string | null)
     style['--look-app-bubble'] = tokens.colors.app_bubble
     style['--look-bubble-ink'] = tokens.colors.bubble_foreground
     style['--look-bubble-border'] = tokens.colors.border
+    style['--look-typing-dot-floor'] = typingDotFloor(tokens)
 
     for (const role of ['owner', 'app'] as const) {
       const radius = tokens.radii[`${role}_bubble`]

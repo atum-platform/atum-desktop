@@ -152,3 +152,31 @@ tests fail against the previous row code.
   from the synced pointer is not reconciled on a row click; the next open through main (any other
   entry point, or recovery) still reconciles it. Signed `bot_api` apps never used `bot/start`.
 - Not verified in the running app on this machine; the checks are unit and component tests.
+
+## Round 2 (review of PR #334)
+
+- **P1, direct open could select the wrong DM.** `appBot.current` is the roster's choice, which can
+  be a recovered room; it did not prove the synced pointer names it. Reproduced: an empty joined DM
+  plus the pointer-named history room Moon invited the person back to, with no `m.direct` entry
+  (`appBotDmInvites` only finds invitations through `m.direct`, so the roster chose the empty room
+  while the SDK open joins the pointed one). Fix: the roster projection (`app-bot-dm.ts`
+  `appBotDmRooms`) now also marks `appBot.pointer` when `appBotDmPointer` (the same pointer the SDK
+  open reads) names the room (`shared/matrix.ts` `MatrixRoomAppBot.pointer`). `appBotDirectRoom`
+  requires `current && pointer` on a joined room, which is exactly `chooseAppBotDm`'s `reused`
+  answer (no pointer or `m.direct` write in that case), and falls through to the open when there is
+  any invitation with the bot, whatever its encryption. Tests: `sdk-app-bot-dm.test.ts` reproduces
+  the case end to end (row: no direct room; open: joins the history room) and the positive case
+  (pointer names the plain joined chat: direct, and the open reuses it with `pointer: 'kept'`);
+  `roster-conversations.test.tsx` adds the unpointed, pointed-history-invite and pending-invite
+  cases. The new tests fail against the round 1 row code.
+- **P2, typing dots on a weak ink.** `resolve-look.ts` `typingDotFloor` computes once per look
+  whether the declared `bubble_foreground` at 0.6 over `app_bubble` stays at least 3:1
+  (`lookPaintedOver` + `lookContrast`), and emits `--look-typing-dot-floor` (0.6, or 1 when it
+  would not). `look.css` uses it as the dot's resting opacity and in the keyframes; the scale and
+  translate motion stays. `#767676` on `#FFFFFF` (4.54:1 solid, 2.24:1 at 0.6) now stays at full ink.
+  This closes the round 1 gap about weaker ink/bubble pairs.
+- **P2, one contrast helper.** `app-bots/panel-look.ts` `hexTone` now uses `look/contrast.ts`
+  `inkOnFill` (light when black wins, ties to black). Same formula, threshold and tie rule as
+  before, so no visible change for the decoded `#RRGGBB` page bases it receives; the only
+  difference is for an undecodable value (never passed: the decoder validates hex), which would now
+  read as light instead of dark. Chip results are unchanged.

@@ -2687,7 +2687,7 @@ describe('an official bot in the roster', () => {
 
   // Its chat is just a Matrix DM with a Matrix user (docs/app-look-chips-typing-direct-open-1210.md).
   const plainChat = (extra: Partial<MatrixRoom> = {}, appBot: Partial<NonNullable<MatrixRoom['appBot']>> = {}) =>
-    moonChat({ encrypted: false, ...extra }, appBot)
+    moonChat({ encrypted: false, ...extra }, { pointer: true, ...appBot })
 
   it('selects its existing chat directly, with no open through main and no "Opening chat…"', async () => {
     const { command, onOpenApp } = renderRoster(moonSnapshot(plainChat()))
@@ -2728,6 +2728,39 @@ describe('an official bot in the roster', () => {
         })
       )],
     ['the chat is an invitation', () => moonSnapshot(plainChat({ membership: 'invite' }))],
+    ['the pointer does not name the chat (the roster recovered it)', () =>
+      moonSnapshot(plainChat({}, { pointer: undefined }))],
+    ['the pointer names a history chat the bot invited the person back to', () => {
+      // Review round 2: an empty joined chat the roster prefers, and the pointed invitation (no m.direct).
+      const empty = plainChat({ id: '!empty:test', preview: undefined, lastActiveAt: 0, unreadNotifications: 0 }, { pointer: undefined })
+      const history: MatrixRoom = {
+        id: '!history:test',
+        name: 'Moon',
+        membership: 'invite',
+        encrypted: false,
+        direct: true,
+        participants: [
+          { userId: owner, membership: 'invite' },
+          { userId: moonBot, membership: 'join' }
+        ]
+      }
+      const base = moonSnapshot(empty)
+
+      return { ...base, rooms: [...base.rooms, history] }
+    }],
+    ['there is a pending invitation with the bot', () => {
+      const base = moonSnapshot(plainChat())
+      const invite: MatrixRoom = {
+        id: '!moon-invite:test',
+        name: 'Moon',
+        membership: 'invite',
+        // Its encryption is unknown before joining: any invitation with the bot counts.
+        encrypted: true,
+        participants: [{ userId: moonBot, membership: 'join' }]
+      }
+
+      return { ...base, rooms: [...base.rooms, invite] }
+    }],
     ['another plain chat with the bot could be its chat', () => {
       const chat = plainChat()
       const other = plainChat({ id: '!moon-other:test' }, { current: undefined })
