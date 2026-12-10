@@ -6,6 +6,7 @@
  * (the `+` pickers, drag-and-drop and paste all end in the same list) and these rules stay testable.
  */
 
+import { BOT_API_MAX_PHOTOS, BOT_API_PHOTO_MIME_TYPES } from '../../shared/bot-api-protocol'
 import { MATRIX_MAX_FILE_BYTES, MATRIX_MAX_TURN_INPUTS } from '../../shared/matrix'
 import { MATRIX_MEDIA_VIDEO_MIME_TYPES } from '../../shared/matrix-rich-content'
 
@@ -227,14 +228,16 @@ export interface StagingPlan {
 
 /**
  * Splits new files against the box's room: each is at most `maxBytes`, and the box holds at most
- * `MAX_STAGED_FILES` inputs counting what it already holds and the Drive files a turn will read.
+ * `MAX_STAGED_FILES` inputs counting what it already holds and the Drive files a turn will read
+ * (`max` lowers that bound, as a Bot API app's chat does to `BOT_API_MAX_PHOTOS`).
  * Files that fit stage in order; the others are reported, never silently dropped.
  */
 export function planStagedFiles(
   files: readonly File[],
-  { staged, driveInputs = 0, maxBytes = MATRIX_MAX_FILE_BYTES }: { staged: number; driveInputs?: number; maxBytes?: number }
+  { staged, driveInputs = 0, maxBytes = MATRIX_MAX_FILE_BYTES, max = MAX_STAGED_FILES }:
+    { staged: number; driveInputs?: number; maxBytes?: number; max?: number }
 ): StagingPlan {
-  const room = Math.max(0, Math.min(MAX_STAGED_FILES, MAX_STAGED_FILES - driveInputs) - staged)
+  const room = Math.max(0, Math.min(max, MAX_STAGED_FILES - driveInputs) - staged)
   const plan: StagingPlan = { accepted: [], tooLarge: [], overflow: [] }
 
   for (const file of files) {
@@ -248,4 +251,24 @@ export function planStagedFiles(
   }
 
   return plan
+}
+
+/**
+ * A photo a Bot API app can read: JPEG, PNG or WebP by its declared type (the controller's ingress schema,
+ * `BOT_API_PHOTO_MIME_TYPES`). A GIF, HEIC, video or any other file stays out of that app's chat.
+ */
+export function isBotApiPhotoFile(file: File): boolean {
+  const type = file.type.split(';', 1)[0]!.trim().toLowerCase()
+
+  return (BOT_API_PHOTO_MIME_TYPES as readonly string[]).includes(type)
+}
+
+/**
+ * What a Bot API app's chat sends of the staged list: its readable photos only, prepared as inline images,
+ * at most `BOT_API_MAX_PHOTOS`. Anything else staged before (where the chat still took files) waits, unsent.
+ */
+export function botApiSendablePhotos<T extends { file: File; media?: 'image' | 'video' }>(staged: readonly T[]): readonly T[] {
+  const photos = staged.filter(entry => entry.media === 'image' && isBotApiPhotoFile(entry.file))
+
+  return photos.length === staged.length && photos.length <= BOT_API_MAX_PHOTOS ? staged : photos.slice(0, BOT_API_MAX_PHOTOS)
 }

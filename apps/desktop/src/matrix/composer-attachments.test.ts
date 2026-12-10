@@ -1,10 +1,13 @@
 import { describe, expect, it } from 'vitest'
 
+import { BOT_API_MAX_PHOTOS } from '../../shared/bot-api-protocol'
 import { MATRIX_MAX_FILE_BYTES } from '../../shared/matrix'
 
 import {
+  botApiSendablePhotos,
   clipboardFiles,
   droppedFiles,
+  isBotApiPhotoFile,
   isExternalFileDrag,
   MAX_STAGED_FILES,
   namePastedFile,
@@ -236,5 +239,45 @@ describe('planStagedFiles', () => {
     expect(withDrive.accepted).toEqual([files[0]])
 
     expect(planStagedFiles(files.slice(0, 1), { staged: 0, driveInputs: 12 }).accepted).toEqual([])
+  })
+})
+
+describe('Bot API photos', () => {
+  it('reads JPEG, PNG and WebP as photos, nothing else', () => {
+    expect(isBotApiPhotoFile(new File([''], 'a.jpg', { type: 'image/jpeg' }))).toBe(true)
+    expect(isBotApiPhotoFile(new File([''], 'a.png', { type: 'image/png' }))).toBe(true)
+    expect(isBotApiPhotoFile(new File([''], 'a.webp', { type: 'image/webp' }))).toBe(true)
+    expect(isBotApiPhotoFile(new File([''], 'a.gif', { type: 'image/gif' }))).toBe(false)
+    expect(isBotApiPhotoFile(new File([''], 'a.heic', { type: 'image/heic' }))).toBe(false)
+    expect(isBotApiPhotoFile(new File([''], 'a.mp4', { type: 'video/mp4' }))).toBe(false)
+    expect(isBotApiPhotoFile(new File([''], 'a.pdf', { type: 'application/pdf' }))).toBe(false)
+    expect(isBotApiPhotoFile(new File([''], 'a.jpg'))).toBe(false)
+  })
+
+  it('caps the box at four photos with `max`, still keeping files over 20 MB out', () => {
+    const photos = Array.from({ length: 6 }, (_, index) => new File(['x'], `p${index}.jpg`, { type: 'image/jpeg' }))
+
+    const fresh = planStagedFiles(photos, { staged: 0, max: BOT_API_MAX_PHOTOS })
+    expect(fresh.accepted).toEqual(photos.slice(0, 4))
+    expect(fresh.overflow).toEqual(photos.slice(4))
+
+    expect(planStagedFiles(photos.slice(0, 2), { staged: 3, max: BOT_API_MAX_PHOTOS })).toEqual({
+      accepted: [photos[0]], tooLarge: [], overflow: [photos[1]]
+    })
+
+    const big = sized('huge.jpg', MATRIX_MAX_FILE_BYTES + 1)
+    expect(planStagedFiles([big], { staged: 0, max: BOT_API_MAX_PHOTOS }).tooLarge).toEqual([big])
+  })
+
+  it('sends only readable inline photos, at most four, keeping the list as is when it all fits', () => {
+    const photo = (name: string) => ({ file: new File(['x'], name, { type: 'image/png' }), media: 'image' as const })
+    const fits = [photo('a.png'), photo('b.png')]
+    expect(botApiSendablePhotos(fits)).toBe(fits)
+
+    const mixed = [photo('a.png'), { file: new File(['x'], 'notes.pdf', { type: 'application/pdf' }) }, photo('b.png')]
+    expect(botApiSendablePhotos(mixed)).toEqual([mixed[0], mixed[2]])
+
+    const many = Array.from({ length: 5 }, (_, index) => photo(`${index}.png`))
+    expect(botApiSendablePhotos(many)).toEqual(many.slice(0, 4))
   })
 })
