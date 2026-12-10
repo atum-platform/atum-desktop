@@ -192,6 +192,23 @@ export interface MatrixCompanyPrivateCosGreetingRequest extends MatrixCompanyPri
     {kind:'company_board';companyId:string;boardId:string;title:string;url:string}
 }
 
+/**
+ * Read-only probe of the bound private room for the platform welcome this agent already emitted.
+ * `absent` is verified absence (pagination ended cleanly); `incomplete` must never be treated as absence.
+ */
+export interface MatrixCompanyPrivateCosGreetingProbeRequest extends MatrixCompanyPrivateCosScope {
+  /** This company's board (`atum_private.company_boards.id`); not derivable from the company id. */
+  boardId: string
+  /** The getting-started card: `md5('atum.company-board.welcome/2:card:' || companyId || ':getting_started')::uuid`. */
+  cardId: string
+}
+export type MatrixCompanyPrivateCosGreetingProbeIncompleteReason =
+  'page_cap' | 'request_failed' | 'missing_token' | 'invalid_response'
+export type MatrixCompanyPrivateCosGreetingProbeValue =
+  | {state: 'found'; eventId: string}
+  | {state: 'absent'}
+  | {state: 'incomplete'; reason: MatrixCompanyPrivateCosGreetingProbeIncompleteReason}
+
 export interface MatrixCompanyAIPublishValue {
   eventId: string
 }
@@ -212,4 +229,5 @@ export type MatrixCompanyAISdkCommand =
   | ({ kind: 'companyPrivateCosQuestion' } & MatrixCompanyPrivateCosQuestionRequest)
   | ({ kind: 'companyPrivateCosPublish' } & MatrixCompanyPrivateCosPublishRequest)
   | ({ kind: 'companyPrivateCosGreeting' } & MatrixCompanyPrivateCosGreetingRequest)
+  | ({ kind: 'companyPrivateCosGreetingProbe' } & MatrixCompanyPrivateCosGreetingProbeRequest)
   | ({ kind: 'companyPrivateCosLeave' } & MatrixCompanyPrivateCosScope)
