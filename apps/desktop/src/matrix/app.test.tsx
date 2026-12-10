@@ -4494,6 +4494,106 @@ describe('isolated Matrix composition', () => {
     }
   })
 
+  // Sol R1 P1 #1: Team Space's restore is a select that lands later. Chats clicked before it lands wins: the late
+  // arrival neither snaps the window back to Team Space nor leaves Team Space's room on Chats.
+  it('lets a newer Chats click supersede a Team Space restore that lands late', async () => {
+    const command = vi.fn(async () => null)
+    const companies = companyWorkspaceWithChannel('!launch:test')
+    const { emit } = fixture(undefined, 'en', workplacePages(), command, undefined, companies)
+    const assistant = controlsState.rooms[0]!
+    const linh: MatrixRoom = {
+      id: '!linh:test', name: 'Linh', membership: 'join', encrypted: true, direct: true,
+      participants: [{ userId: '@owner:test', membership: 'join' }, { userId: '@linh:test', membership: 'join' }]
+    }
+    const channel: MatrixRoom = {
+      id: '!launch:test', name: 'launch', membership: 'join', encrypted: false, roomType: MATRIX_COMPANY_CHANNEL_TYPE,
+      companyChannel: { companyId: 'company-a', channelId: '00000000-0000-4000-8000-676a3a34ff0f' }
+    }
+    const dm: MatrixRoom = {
+      id: '!dm-mai:test', name: 'Mai', membership: 'join', encrypted: true, roomType: MATRIX_COMPANY_CONVERSATION_TYPE,
+      companyConversation: { companyId: 'company-a', conversationId: 'conversation-mai' },
+      participants: [{ userId: '@owner:test', membership: 'join' }, { userId: '@mai:test', membership: 'join' }]
+    }
+    const state = (roomId: string): MatrixSnapshot => ({
+      ...controlsState, companyWorkspaceEnabled: true, roomId, rooms: [assistant, linh, channel, dm]
+    })
+    const mainRail = () => screen.getByRole('navigation', { name: 'Main navigation' })
+    const current = (name: string) => within(mainRail()).getByRole('button', { name }).getAttribute('aria-current')
+
+    // Each screen has its own room: Linh for Chats, the DM for Team Space.
+    emit(state(linh.id))
+    await waitFor(() => expect(current('Chats')).toBe('page'))
+    emit(state(dm.id))
+    await waitFor(() => expect(current('Team space')).toBe('page'))
+    fireEvent.click(within(mainRail()).getByRole('button', { name: 'Chats' }))
+    emit(state(linh.id))
+    await waitFor(() => expect(current('Chats')).toBe('page'))
+
+    // Team Space asks for its DM; Chats is clicked before that selection lands.
+    command.mockClear()
+    fireEvent.click(within(mainRail()).getByRole('button', { name: 'Team space' }))
+    await waitFor(() => expect(command).toHaveBeenCalledWith({ kind: 'select', roomId: dm.id }))
+    fireEvent.click(within(mainRail()).getByRole('button', { name: 'Chats' }))
+    await waitFor(() => expect(current('Chats')).toBe('page'))
+
+    // The DM lands late: the window stays on Chats and hands Chats its own room back.
+    command.mockClear()
+    emit(state(dm.id))
+    await waitFor(() => expect(command).toHaveBeenCalledWith({ kind: 'select', roomId: linh.id }))
+    expect(current('Chats')).toBe('page')
+    expect(window.document.querySelector('[data-matrix-company-workspace]')).toBeNull()
+    expect(screen.queryByRole('textbox', { name: 'Message Mai' })).toBeNull()
+    emit(state(linh.id))
+    expect(await screen.findByRole('textbox', { name: 'Message Linh' })).toBeTruthy()
+    expect(current('Chats')).toBe('page')
+  })
+
+  // Sol R1 P1 #3: the personal "You" notes are Chats' even when selected from outside while Team Space is on screen,
+  // and never render in Team Space's pane; a company's notes stay in Team Space.
+  it('takes the personal notes to Chats and keeps a company’s notes in Team Space', async () => {
+    const companies = companyWorkspaceWithChannel('!launch:test')
+    const { emit } = fixture(undefined, 'en', workplacePages(), vi.fn(async () => null), undefined, companies)
+    const assistant = controlsState.rooms[0]!
+    const notesRoom = (id: string): MatrixRoom => ({
+      id, name: 'You', membership: 'join', encrypted: false, roomType: MATRIX_NOTES_SELF_ROOM_TYPE,
+      participants: [{ userId: '@owner:test', membership: 'join' }]
+    })
+    const personalNotes = notesRoom('!personal-notes:test')
+    const companyNotes = notesRoom('!company-notes:test')
+    const channel: MatrixRoom = {
+      id: '!launch:test', name: 'launch', membership: 'join', encrypted: false, roomType: MATRIX_COMPANY_CHANNEL_TYPE,
+      companyChannel: { companyId: 'company-a', channelId: '00000000-0000-4000-8000-676a3a34ff0f' }
+    }
+    const scope = (roomId: string) => ({
+      state: 'ready' as const, roomId, duplicates: [], quarantinedRoomIds: [], retiredRoomIds: [], pointerWritable: true
+    })
+    const state = (roomId: string): MatrixSnapshot => ({
+      ...controlsState,
+      companyWorkspaceEnabled: true,
+      roomId,
+      rooms: [assistant, personalNotes, companyNotes, channel],
+      notesSelf: { ...scope(personalNotes.id), companies: { 'company-a': scope(companyNotes.id) } }
+    })
+    const mainRail = () => screen.getByRole('navigation', { name: 'Main navigation' })
+    const current = (name: string) => within(mainRail()).getByRole('button', { name }).getAttribute('aria-current')
+    const workspace = () => window.document.querySelector('[data-matrix-company-workspace]')
+
+    emit(state(channel.id))
+    await waitFor(() => expect(current('Team space')).toBe('page'))
+
+    // The personal notes, selected from outside: Chats, and nothing of them inside Team Space.
+    emit(state(personalNotes.id))
+    await waitFor(() => expect(current('Chats')).toBe('page'))
+    expect(workspace()).toBeNull()
+    expect(await screen.findByRole('textbox', { name: 'Message You' })).toBeTruthy()
+
+    // A company's notes: Team Space's, drawn in its pane.
+    emit(state(companyNotes.id))
+    await waitFor(() => expect(current('Team space')).toBe('page'))
+    await waitFor(() => expect(workspace()).toBeTruthy())
+    await waitFor(() => expect(workspace()!.querySelector('[data-slot="composer-root"]')).toBeTruthy())
+  })
+
   // A notification or link into a personal chat while Team Space is on screen goes to Chats; into a Team Space room,
   // to Team Space. Neither screen is left showing the other's room or its own home with the chat nowhere.
   it('follows an outside selection to the screen the room belongs to', async () => {

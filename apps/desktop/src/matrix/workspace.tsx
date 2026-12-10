@@ -25,6 +25,7 @@ import {
 } from './history-search'
 import { OwnAvatar } from './rail-account'
 import { roomTypingUsers } from './roster-working'
+import { matrixTeamSpaceRoomToOpen } from './screen-selection'
 import { teamSpaceAccountKey } from './team-space/keys'
 import {
   $matrixMessageLinkRequest,
@@ -109,6 +110,12 @@ export function MatrixWorkspace({ channelContent, comingSoon, notices, onChannel
   const acceptPrivateCosInvitation = useCallback(
     (roomId: string, isCurrent?: () => boolean) => acceptCompanyRoomInvitation(roomId, isCurrent, false),
     [acceptCompanyRoomInvitation]
+  )
+
+  // The company's own last room, read at the moment of a company switch (screen-selection.ts).
+  const rememberedTeamSpaceRoom = useCallback(
+    (companyId: string) => matrixTeamSpaceRoomToOpen(snapshotRef.current, companyId),
+    []
   )
 
   const rejectPrivateCosRoom = useCallback(async (roomId: string) => {
@@ -508,6 +515,7 @@ export function MatrixWorkspace({ channelContent, comingSoon, notices, onChannel
         projectsEnabled={Boolean(props.snapshot.companyProjectSourcesEnabled)}
         projectSourcesEnabled={Boolean(props.snapshot.companyProjectSourcesEnabled)}
         redactedEventIds={props.snapshot.redactedEventIds}
+        rememberedRoomId={rememberedTeamSpaceRoom}
         rooms={roomsWithTyping}
         savedMessages={props.snapshot.savedMessages}
         searchEnabled

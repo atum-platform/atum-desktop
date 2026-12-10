@@ -8594,6 +8594,10 @@ function MatrixAccountView({
   const [workplaceActive, setWorkplaceActive] = useState(false)
   const [teamSpaceTranscriptVisible, setTeamSpaceTranscriptVisible] = useState(false)
   const homeEscapeRoomId = useRef<string | null>(null)
+  // Team Space's restore of its own room is a select that lands later (selectTeamSpaceRoom). A newer screen choice
+  // supersedes it: its late arrival neither takes the window back to Team Space nor stays on Chat (Sol R1 P1 #1).
+  const pendingTeamSpaceRestore = useRef<string | null>(null)
+  const supersededTeamSpaceRestore = useRef<string | null>(null)
   const [driveActive, setDriveActive] = useState(false)
   const [driveDestination, setDriveDestination] = useState<MatrixDriveDestination>('recents')
   const [drivePreviewRequest, setDrivePreviewRequest] = useState<MatrixDrivePreviewRequest>()
@@ -9109,6 +9113,9 @@ function MatrixAccountView({
   // Notes-to-self integration seam: Team Space keeps its sidebar while this company's notes room
   // occupies the same transcript pane. Its company identity comes from immutable create content.
   const notesSelfBound = Boolean(room && matrixNotesSelfRoom(snapshot.notesSelf, room.id))
+  // Only a company's notes are Team Space's (REQ-DESKTOP-SHELL-POLISH-ISOLATION-01): the personal "You" notes are Chat's
+  // and never open in Team Space's pane, however they were selected.
+  const companyNotesSelfBound = notesSelfBound && teamSpaceSelected
 
   // Local facts and the profile cache are projected once; the rail only selects states.
   const surfaces = useMatrixSurfaces(snapshot)
@@ -9117,7 +9124,7 @@ function MatrixAccountView({
   const teamSpaceSoon = railSurfaceState('teamSpace', surfaces) === 'coming_soon'
 
   const teamSpaceChannelOpen = Boolean(
-    workplaceActive && !settingsTrip && !teamSpaceSoon && (companyChannelBound || notesSelfBound)
+    workplaceActive && !settingsTrip && !teamSpaceSoon && (companyChannelBound || companyNotesSelfBound)
   )
 
   const conversationShellVisible = (!workplaceActive && !companyChannelBound && !teamSpaceSelected) || teamSpaceChannelOpen
@@ -9204,7 +9211,7 @@ function MatrixAccountView({
     roomId: founderDraftShown ? null : (room?.id ?? null),
     onScreen:
       !founderDraftShown &&
-      (companyChannelBound || notesSelfBound
+      (companyChannelBound || companyNotesSelfBound
         ? teamSpaceChannelOpen && teamSpaceTranscriptVisible
         : !workplaceActive) &&
       !driveActive &&
@@ -9562,7 +9569,14 @@ function MatrixAccountView({
     const roomId = matrixTeamSpaceRoomToOpen(snapshot, activeCompanyId)
 
     if (roomId) {
-      void runMatrixCommand({ kind: 'select', roomId }).catch(fail)
+      pendingTeamSpaceRestore.current = roomId
+      void runMatrixCommand({ kind: 'select', roomId }).catch(error => {
+        if (pendingTeamSpaceRestore.current === roomId) {
+          pendingTeamSpaceRestore.current = null
+        }
+
+        fail(error)
+      })
     }
   }
 
@@ -9781,7 +9795,7 @@ function MatrixAccountView({
   // The other way (REQ-DESKTOP-SHELL-POLISH-ISOLATION-01): a personal chat selected while Team Space is on screen (a
   // notification, a link, the palette) is Chat's, so the window goes to Chat rather than leave Team Space on its home
   // with the chat nowhere. Only a new selection counts: entering Team Space with no room of its own to restore keeps
-  // the personal selection under Team Space's home. A notes room Team Space shows itself stays there.
+  // the personal selection under Team Space's home. The personal "You" notes are Chat's too; a company's notes stay.
   const workplaceSelectedRoomId = useRef(room?.id)
   useEffect(() => {
     const previous = workplaceSelectedRoomId.current
@@ -9789,11 +9803,11 @@ function MatrixAccountView({
 
     if (
       workplaceActive && room && room.id !== previous && room.membership === 'join' && !teamSpaceSelected &&
-      !notesSelfBound && !settingsTrip && !driveActive && !appDestination
+      !settingsTrip && !driveActive && !appDestination
     ) {
       setWorkplaceActive(false)
     }
-  }, [appDestination, driveActive, notesSelfBound, room, settingsTrip, teamSpaceSelected, workplaceActive])
+  }, [appDestination, driveActive, room, settingsTrip, teamSpaceSelected, workplaceActive])
 
   // The rail's badges (layout r2 G, owner 2026-11-24): they replace the bell. An assistant that asks for
   // the person counts on Chat beside the chats that wait; Drive shows a red dot for a problem only they can fix.
@@ -9829,6 +9843,14 @@ function MatrixAccountView({
 
   // The rail's destination change, shared by the rail and the title bar's ← →.
   const changeDestination = (destination: AtumShellDestination) => {
+    const pendingRestore = pendingTeamSpaceRestore.current
+    pendingTeamSpaceRestore.current = null
+
+    if (destination !== 'workplace' && pendingRestore && room?.id !== pendingRestore) {
+      homeEscapeRoomId.current = pendingRestore
+      supersededTeamSpaceRestore.current = pendingRestore
+    }
+
     setWorkActive(destination === 'work')
     setSettingsTrip(undefined)
     setWorkplacePage(undefined)
@@ -9848,6 +9870,27 @@ function MatrixAccountView({
       selectTeamSpaceRoom()
     }
   }
+
+  // A Team Space restore landing: done while Team Space is still on screen; superseded by a newer screen choice, it
+  // hands Chat back its own room (the escape above already kept the window off Team Space).
+  useEffect(() => {
+    if (!room) {
+      return
+    }
+
+    if (room.id === pendingTeamSpaceRestore.current) {
+      pendingTeamSpaceRestore.current = null
+    }
+
+    if (room.id === supersededTeamSpaceRestore.current) {
+      supersededTeamSpaceRestore.current = null
+
+      if (railDestination === 'chat') {
+        selectDefaultConversation()
+      }
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- the selected room's arrival is the only trigger.
+  }, [room?.id])
 
   // The neutral right panel's screen and whether it is open (layout r2 §2), remembered per screen.
   const rightPanels = useStore($matrixRightPanel)
@@ -11041,7 +11084,7 @@ function MatrixAccountView({
                 />
               ) : workplaceActive ? (
                 <MatrixWorkspace
-                  channelContent={companyChannelContentAuthorized || notesSelfBound ? conversationContent : undefined}
+                  channelContent={companyChannelContentAuthorized || companyNotesSelfBound ? conversationContent : undefined}
                   cloudOnly={cloudOnly}
                   comingSoon={teamSpaceSoon && !settingsTrip}
                   exitTo={

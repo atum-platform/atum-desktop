@@ -82,6 +82,17 @@ describe('Team Space’s own last room', () => {
     expect(next.matrixTeamSpaceRoomToOpen({ ...state, identity: { userId: '@new:test', deviceId: 'X' } })).toBeUndefined()
   })
 
+  // Sol R1 P1 #2: the company switcher asks this first, so a company's DM or notes survives a switch away and back.
+  it('restores a company’s notes or DM, not just a channel, for the company switched back to', async () => {
+    const { matrixTeamSpaceRoomToOpen, rememberMatrixTeamSpaceRoom } = await relaunch()
+    rememberMatrixTeamSpaceRoom(owner.userId, 'company-a', companyNotes.id)
+    rememberMatrixTeamSpaceRoom(owner.userId, 'company-b', dmB.id)
+
+    expect(matrixTeamSpaceRoomToOpen(snapshot(), 'company-a')).toBe(companyNotes.id)
+    expect(matrixTeamSpaceRoomToOpen(snapshot(), 'company-b')).toBe(dmB.id)
+    expect(JSON.parse(window.localStorage.getItem(KEY) ?? '{}')[`${owner.userId}\ncompany-a`]).toBe(companyNotes.id)
+  })
+
   it('never restores a room left, gone, or one that is not Team Space’s', async () => {
     const { matrixTeamSpaceRoomToOpen, rememberMatrixTeamSpaceRoom } = await relaunch()
     rememberMatrixTeamSpaceRoom(owner.userId, 'company-a', channelA.id)

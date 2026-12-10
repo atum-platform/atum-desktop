@@ -121,6 +121,19 @@ personal chat selected while Team Space was on screen (a notification, a link) l
   screen (`selectTeamSpaceRoom`), else its home. A new personal selection while Team Space is on screen moves the window to
   Chats (company notes Team Space shows itself stay). Work hides the chat's panels (item 1).
 
+### Sol R1 on item 5 (three P1 edge cases)
+
+- **A late Team Space restore no longer beats a newer Chats click.** `selectTeamSpaceRoom` records the room it asked
+  for (`pendingTeamSpaceRestore`). A screen change before it lands marks it superseded: its room becomes the Home escape
+  (so the enter-Team-Space effect stays off) and, when it lands on Chats, Chats selects its own room again.
+- **A company switch restores the company's own last room.** `MatrixCompanyWorkspace` takes `rememberedRoomId`
+  (from `matrixTeamSpaceRoomToOpen`, supplied by `workspace.tsx`). `selectCompany` opens it first, so a DM or the
+  company's notes is never traded for the last or default channel (which would also overwrite the memory); a room
+  that no longer opens falls back to that channel.
+- **The personal "You" notes never open in Team Space.** `notesSelfBound` covers personal and company notes; Team
+  Space's pane, its read attention and the screen follow now use `companyNotesSelfBound` (company-scoped only). A
+  personal notes selection while Team Space is on screen goes to Chats.
+
 ## Tests
 
 - `src/app/work/work-screen.test.tsx`: "names the thread in B only while the view is not in Code mode…":
@@ -141,4 +154,7 @@ personal chat selected while Team Space was on screen (a notification, a link) l
   window's theme; chords still work; the CSS keeps the band/card split.
 - `src/matrix/screen-selection.test.ts`: predicate, per-company memory across relaunch and accounts, stale rooms
   rejected, Chats never restores company notes.
+- Sol R1: `app.test.tsx` (late restore superseded by Chats; personal notes to Chats, company notes in Team Space),
+  `company-workspace.test.tsx` (a company switch restores its DM before its last channel, falling back when it no longer
+  opens), `screen-selection.test.ts` (a company's notes or DM restored per company).
 - Every new test fails on the previous source and passes with the fix.
