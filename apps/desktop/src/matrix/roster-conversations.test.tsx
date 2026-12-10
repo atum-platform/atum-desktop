@@ -2748,6 +2748,19 @@ describe('an official bot in the roster', () => {
 
       return { ...base, rooms: [...base.rooms, history] }
     }],
+    ['the pointer names the empty chat but the bot invited the person back elsewhere (bot only as inviter)', () => {
+      // Review round 2, variant: no m.direct entry and no member list on the invitation, only its inviter.
+      const base = moonSnapshot(plainChat({ id: '!empty:test', preview: undefined, lastActiveAt: 0, unreadNotifications: 0 }))
+      const history: MatrixRoom = {
+        id: '!history:test',
+        name: 'Moon',
+        membership: 'invite',
+        encrypted: false,
+        inviterId: moonBot
+      }
+
+      return { ...base, rooms: [...base.rooms, history] }
+    }],
     ['there is a pending invitation with the bot', () => {
       const base = moonSnapshot(plainChat())
       const invite: MatrixRoom = {

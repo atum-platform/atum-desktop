@@ -180,3 +180,7 @@ tests fail against the previous row code.
   before, so no visible change for the decoded `#RRGGBB` page bases it receives; the only
   difference is for an undecodable value (never passed: the decoder validates hex), which would now
   read as light instead of dark. Chip results are unchanged.
+
+## Round 2 review follow-up (coordinator, 2026-12-10)
+
+Review found a variant of the wrong-chat case: the pointer names the empty joined chat while the bot has invited the person back to another room that shows the bot only as its inviter (no member list, no `m.direct` entry). The direct-open guard now also counts an invitation whose `inviterId` is the bot as a rival, so the click goes through the full open. Regression case added in `roster-conversations.test.tsx`; it fails without the guard change.

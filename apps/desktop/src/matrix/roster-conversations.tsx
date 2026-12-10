@@ -698,6 +698,8 @@ export function appBotDirectRoom(
     other =>
       other.id !== room.id &&
       (other.appBot?.botUserId === bot.user_id ||
+        // An invitation the bot sent can show the bot only as its inviter (no member list, no `m.direct` entry).
+        (other.membership === 'invite' && other.inviterId === bot.user_id) ||
         Boolean(other.participants?.some(member => member.userId === bot.user_id))) &&
       (other.membership === 'invite' || (other.membership === 'join' && other.encrypted === false))
   )
