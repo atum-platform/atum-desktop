@@ -113,6 +113,11 @@ dependency store; nothing was installed.
   4. The box goes into an edit while the picker is open: the returned photo is ignored.
   5. A room shared with a second Bot API bot, with a stale direct marker: photos stay off for the
      selected legacy bot.
+- **R3:** The rebuild waits while a send is running, keyed on the composer's existing `sending`
+  state, then rebuilds whatever is left once the send settles. A file still uploading is never
+  requeued under a new id, and a failed one stays once and is rebuilt to the photo-only rules.
+- **R3:** Photo eligibility now also requires the app's declared `transport_mode === 'bot_api'`, so
+  a legacy app with Bot API history in the room gets no Photos. The shared helper is unchanged.
 - **Not fixed (reported only): ordinary chats have the same hole on `main`.** In a normal chat,
   the Photos picker stays enabled during an edit, a picked photo stages, and it remains queued
   after Save. This was checked with a throwaway probe test, not committed. It is outside this

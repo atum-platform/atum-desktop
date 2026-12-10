@@ -104,7 +104,7 @@ import { AGENT_HOMES_CLOUD_ONLY } from '../../shared/agent-home-cloud-only'
 import { type AppDescriptor, appLocalizedCopy } from '../../shared/app-catalog'
 import type { MatrixAppHistoryEntry } from '../../shared/app-history'
 import { BOT_API_MAX_PHOTOS, BOT_API_PHOTO_MIME_TYPES } from '../../shared/bot-api-protocol'
-import { isBotApiRoomForApp, isDirectAppBotRoom } from '../../shared/bot-api-room'
+import { isDirectAppBotRoom } from '../../shared/bot-api-room'
 import type { LookRoomAccountData } from '../../shared/look-pack'
 import {
   MATRIX_MAX_TURN_INPUTS,
@@ -2824,14 +2824,14 @@ function MatrixComposer({
   // keeps them staged but out of sight and never sent, until the conversation takes files again.
   // A Bot API app's chat (REQ-MOON-PHOTOS-DESKTOP-01) takes photos, never files: its host forwards an `m.image` to
   // the app as a photo (JPEG, PNG or WebP, at most four a message). Only the selected bot's own one-to-one chat with
-  // this owner, on that bot's Bot API evidence: a legacy app recipient, or another bot's message in a room that still
-  // carries a direct marker, stays text only. Never into an edit: the edit saves words only.
+  // this owner, and only when its catalog entry declares the Bot API transport: a legacy app (even one with Bot API
+  // history in the room), or another bot's message in a room that still carries a direct marker, stays text only.
+  // Never into an edit: the edit saves words only.
   const photoBotApiChat = useMemo(() => {
     const app = recipient ? snapshot.apps?.apps.find(entry => entry.app_id === recipient) : undefined
-    const context = { room, ownUserId: snapshot.identity?.userId }
 
-    return isDirectAppBotRoom(app, context) && isBotApiRoomForApp(snapshot.messages, app, room.encrypted, context)
-  }, [recipient, room, snapshot.apps?.apps, snapshot.identity?.userId, snapshot.messages])
+    return app?.bot?.transport_mode === 'bot_api' && isDirectAppBotRoom(app, { room, ownUserId: snapshot.identity?.userId })
+  }, [recipient, room, snapshot.apps?.apps, snapshot.identity?.userId])
 
   const attachOpen = !attachClosed && !(threadRootId && !companyFiles)
   const filesEligible = attachOpen && !recipient
@@ -3021,9 +3021,10 @@ function MatrixComposer({
 
   // A chat that becomes a Bot API app's (its catalog arrived, or its recipient changed) rebuilds the box through the
   // same gate: readable photos stay, up to four; anything else leaves the box and the notice says why. Nothing it
-  // holds is ever hidden yet counted, and what it shows is what Send sends.
+  // holds is ever hidden yet counted, and what it shows is what Send sends. Never while a send runs: its files leave
+  // the box by their own staged ids as they go, so the rebuild waits and then takes only what is left.
   useEffect(() => {
-    if (!photosOnly) {
+    if (!photosOnly || sending) {
       return
     }
 
@@ -3039,7 +3040,7 @@ function MatrixComposer({
     }
 
     stageFiles(rest.map(entry => entry.file), { media: true, focus: false })
-  }, [photosOnly, stageFiles, unstage])
+  }, [photosOnly, sending, stageFiles, unstage])
 
   // No preparation outlives its room or its box, and another room's files never wait in this one.
   useEffect(() => () => {

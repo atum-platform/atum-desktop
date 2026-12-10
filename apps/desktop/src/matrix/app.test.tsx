@@ -15015,6 +15015,90 @@ describe("Home's chat (launch night, second wave)", () => {
       expect(photoPicker().disabled).toBe(true)
       expect(filePicker().disabled).toBe(true)
     })
+
+    // R3: the catalog arrives while a file staged before it is still uploading.
+    function pendingAttach() {
+      const settle: { resolve?: () => void; reject?: (error: Error) => void } = {}
+      let first = true
+
+      const command = vi.fn<MatrixUiBridge['command']>(async request => {
+        if ((request as { kind: string }).kind === 'attach' && first) {
+          first = false
+
+          return new Promise<null>((resolve, reject) => {
+            settle.resolve = () => resolve(null)
+            settle.reject = reject
+          })
+        }
+
+        return null
+      })
+
+      return { command, settle }
+    }
+
+    const attachCalls = (command: ReturnType<typeof vi.fn<MatrixUiBridge['command']>>) =>
+      command.mock.calls.filter(([request]) => (request as { kind: string }).kind === 'attach')
+        .map(([request]) => request as { name: string; media?: unknown })
+
+    it('never requeues a file that went out while the chat turned photos-only mid-upload', async () => {
+      const { command, settle } = pendingAttach()
+      const { emit } = await openChat(beforeCatalog(), command)
+      await waitFor(() => expect(filePicker().disabled).toBe(false))
+      fireEvent.change(filePicker(), { target: { files: [readable(new File(['jpg'], 'night.jpg', { type: 'image/jpeg' }), 'jpg')] } })
+      expect(stagedNames()).toEqual(['night.jpg'])
+
+      fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+      await waitFor(() => expect(attachCalls(command)).toHaveLength(1))
+      emit(moonChat())
+      await waitFor(() => expect(filePicker().disabled).toBe(true))
+      settle.resolve!()
+
+      await waitFor(() => expect(window.document.querySelector('[data-matrix-staged-file]')).toBeNull())
+      await new Promise(resolve => setTimeout(resolve, 50))
+      expect(window.document.querySelector('[data-matrix-staged-file]')).toBeNull()
+      expect(attachCalls(command).map(call => call.name)).toEqual(['night.jpg'])
+    })
+
+    it('keeps a file whose upload failed once, reconciled to a photo after the send, and sends it once on retry', async () => {
+      const { command, settle } = pendingAttach()
+      const { emit } = await openChat(beforeCatalog(), command)
+      await waitFor(() => expect(filePicker().disabled).toBe(false))
+      fireEvent.change(filePicker(), { target: { files: [readable(new File(['jpg'], 'night.jpg', { type: 'image/jpeg' }), 'jpg')] } })
+
+      fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+      await waitFor(() => expect(attachCalls(command)).toHaveLength(1))
+      emit(moonChat())
+      await waitFor(() => expect(filePicker().disabled).toBe(true))
+      // While it uploads, the box never prepares a second copy of the same file.
+      await new Promise(resolve => setTimeout(resolve, 50))
+      expect(mediaPrepare.image).not.toHaveBeenCalled()
+      settle.reject!(new Error('network'))
+
+      // Still there once, now a prepared photo under photos-only rules.
+      await waitFor(() => expect(window.document.querySelector('img[data-matrix-staged-preview]')).not.toBeNull())
+      expect(stagedNames()).toEqual(['night.jpg'])
+
+      fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+      await waitFor(() => expect(attachCalls(command)).toHaveLength(2))
+      expect(attachCalls(command)[1]).toMatchObject({ name: 'night.jpg', media: preparedPhoto(new File([''], 'night.jpg')).media })
+      await waitFor(() => expect(window.document.querySelector('[data-matrix-staged-file]')).toBeNull())
+      expect(attachCalls(command)).toHaveLength(2)
+    })
+
+    it('keeps photos off for a legacy-declared app even with its own Bot API history in the room', async () => {
+      const history: MatrixSnapshot['messages'][number] = {
+        ...message('$moon', { own: false, sender: '@app-moon:test', body: 'Hello', encrypted: false }),
+        botApi: { version: 'io.atum.bot_api/1', botId: moonApp('legacy').app_id, publicMessageId: 1, fallbackText: 'Hello' }
+      }
+
+      fixture(async () => ({ ...moonChat('legacy'), messages: [history] }), 'en')
+      await waitFor(() => expect(plate()).toBeNull(), LAUNCH_OPENS)
+      await screen.findByRole('textbox', { name: COMPOSER, hidden: true })
+      await waitFor(() => expect(screen.getByRole('button', { name: 'More actions', hidden: true }).hasAttribute('data-attach-closed')).toBe(true))
+      expect(photoPicker().disabled).toBe(true)
+      expect(filePicker().disabled).toBe(true)
+    })
   })
 
   it('offers Forward for a received photo but not a received video, which forwarding cannot carry', async () => {
