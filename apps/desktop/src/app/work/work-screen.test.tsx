@@ -195,6 +195,46 @@ describe('WorkScreen: the title band (spec §1.4, §8.2)', () => {
     expect(screen.queryByRole('heading', { name: 'Work' })).toBeNull()
   })
 
+  // REQ-DESKTOP-SHELL-POLISH-ISOLATION-01 (owner 2026-12-10): "No project / New thread" showed twice in Code mode,
+  // in the band and in the view's own header. The view drops its breadcrumb only in Work mode (atum-work
+  // `hostNamesThread`) and keeps it, with its thread actions, in Code mode, so the band names the thread only
+  // outside Code mode, and follows the switch at once.
+  it('names the thread in B only while the view is not in Code mode, where the view’s own breadcrumb is the title', async () => {
+    let report: ((snapshot: { projectId: string; mode: 'work' | 'code' } | null) => void) | undefined
+
+    const work = Object.assign(bridge(), {
+      getSidebar: vi.fn(async () => ({ open: true, edge: 280, thread: { title: 'New thread', repo: 'No project' } })),
+      onSidebarChanged: vi.fn(() => () => {})
+    })
+
+    work.getSurfaceMode.mockResolvedValue({ projectId: 'p1', mode: 'code' })
+    work.onSurfaceModeChanged.mockImplementation(listener => {
+      report = listener
+
+      return () => {}
+    })
+    show({}, { work })
+
+    const code = await screen.findByRole('button', { name: 'Code' })
+    await waitFor(() => expect(code.getAttribute('aria-pressed')).toBe('true'))
+    await waitFor(() => expect(work.getSidebar).toHaveBeenCalled())
+    expect(screen.queryByRole('heading', { name: 'No project / New thread' })).toBeNull()
+    expect(screen.getByRole('heading', { name: 'Work' }).className).toContain('sr-only')
+
+    // The switch to Work names it at once (optimistic), as the view drops its own breadcrumb.
+    fireEvent.click(screen.getByRole('button', { name: 'Work' }))
+    expect(work.setSurfaceMode).toHaveBeenCalledWith('p1', 'work')
+    expect((await screen.findByRole('heading', { name: 'No project / New thread' })).className).not.toContain('sr-only')
+
+    // The view reporting Code again (another project, or its own settings) hands the title back to the view.
+    act(() => report?.({ projectId: 'p2', mode: 'code' }))
+    expect(screen.queryByRole('heading', { name: 'No project / New thread' })).toBeNull()
+
+    // No project open (no mode to report): the view names it in Work mode, so the band keeps the name.
+    act(() => report?.(null))
+    expect(await screen.findByRole('heading', { name: 'No project / New thread' })).toBeTruthy()
+  })
+
   // Owner 2026-12-01 round 2: the Atum mark and name stay at the left as on every screen, and the thread's name
   // starts over the thread's card, as Chats names the agent over its main card. The leading cluster spans the
   // view's list by the list's reported edge (the shared left-panel rule in styles.css); the name follows it.

@@ -2644,6 +2644,16 @@ html[data-atum-vibrancy] [data-atum-main][data-atum-team-roster] [data-matrix-co
   content: none;
 }
 
+/* The side panel never shows beside Work (shell-frame's `workspaceOpen` is false there), but a workbench opened
+   in a chat stays mounted and, until it is closed, unhidden in the split after the Work view
+   (REQ-DESKTOP-SHELL-POLISH-ISOLATION-01). Work is then the split's first child, and the chat-beside-panel rules
+   below would give it the chat's white card behind the transparent view, painting over the frame between Work's
+   own cards (the desk turned white after a browser tab was opened in a chat's panel). Work never takes those
+   rules, and its title band always reaches the window's edge, as it does with no panel mounted. */
+[data-atum-shell] [data-atum-main-split] > [data-atum-work] > [data-atum-main-header] {
+  margin-inline-end: calc(-1 * var(--atum-panel-gap));
+}
+
 [data-atum-shell][data-atum-rail]:not([data-atum-roster-flow]) {
   --atum-main-corner: var(--atum-r-panel);
 }
@@ -2680,7 +2690,7 @@ html[data-atum-vibrancy] [data-atum-main][data-atum-team-roster] [data-matrix-co
 
 [data-atum-main]:has([data-atum-workspace][data-atum-drawer='false']:not([hidden]))
   [data-atum-main-split]
-  > :first-child {
+  > :first-child:not([data-atum-work]) {
   position: relative;
   isolation: isolate;
   /* An app look's ground (look.css) fills the same card. */
@@ -2689,7 +2699,7 @@ html[data-atum-vibrancy] [data-atum-main][data-atum-team-roster] [data-matrix-co
 
 [data-atum-main]:has([data-atum-workspace][data-atum-drawer='false']:not([hidden]))
   [data-atum-main-split]
-  > :first-child:not([data-atum-look='pack'])::before {
+  > :first-child:not([data-atum-look='pack'], [data-atum-work])::before {
   content: '';
   position: absolute;
   z-index: -1;

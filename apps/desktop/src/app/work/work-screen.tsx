@@ -9,7 +9,15 @@ import { requestMatrixSettings } from '@/matrix/settings-requests'
 import type { MatrixWorkBridge, MatrixWorkProjection, MatrixWorkViewState } from '../../../shared/matrix-work'
 
 import { workCopy, type WorkWords } from './copy'
-import { useWorkHistoryArrows, useWorkSidebar, WorkModeSwitch, WorkRightPanelToggle, WorkTitle } from './work-band'
+import {
+  useWorkHistoryArrows,
+  useWorkSidebar,
+  useWorkSurfaceMode,
+  workBandNamesThread,
+  WorkModeSwitch,
+  WorkRightPanelToggle,
+  WorkTitle
+} from './work-band'
 import { WorkPreviewContext } from './work-preview'
 import { useWorkSettingsTrip, WorkPreferencesFrame, WorkSettingsBack } from './work-settings-trip'
 
@@ -96,6 +104,7 @@ export function WorkScreen({
   useEffect(() => bridge.onHostSettingsRequested?.(target => requestMatrixSettings(target)), [bridge])
 
   const sidebar = useWorkSidebar(bridge, active && view === 'ready')
+  const surface = useWorkSurfaceMode(bridge, active && view === 'ready')
   const webview = useRef<HTMLElement | null>(null)
   const focusView = useCallback(() => webview.current?.focus(), [])
   const settingsTrip = useWorkSettingsTrip(bridge, projection, active, focusView)
@@ -139,7 +148,7 @@ export function WorkScreen({
                   </button>
                 )}
                 {/* C, read from the right edge: the panel toggle last, the mode switch before it (layout r1 C). */}
-                <WorkModeSwitch bridge={bridge} copy={copy} ready={projection.view === 'ready'} />
+                <WorkModeSwitch bridge={bridge} copy={copy} surface={surface} />
                 {projection.view === 'ready' && <WorkRightPanelToggle bridge={bridge} locale={locale} state={sidebar?.rightPanel} />}
               </div>
             }
@@ -148,7 +157,10 @@ export function WorkScreen({
             windowControls={windowControls}
           >
             <div className="flex min-w-0 items-center gap-3">
-              <WorkTitle copy={copy} thread={projection.view === 'ready' ? sidebar?.thread : null} />
+              <WorkTitle
+                copy={copy}
+                thread={projection.view === 'ready' && workBandNamesThread(surface[0]) ? sidebar?.thread : null}
+              />
             </div>
           </AtumMainHeaderSurface>
           {owner && <MatrixGoogleWorkWriteProposals key={owner} owner={owner} />}

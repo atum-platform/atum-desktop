@@ -131,7 +131,16 @@ export function useWorkHistoryArrows(bridge: Pick<MatrixWorkBridge, 'runCommand'
  * Chats names the agent over its main card (styles.css, `--atum-left-panel-edge`); the Atum mark and name stay in
  * the leading cluster as on every screen. No thread open, or an older view that reports none: the page keeps its
  * name for assistive tech only. The branch rides the tooltip.
+ *
+ * One title per thread (REQ-DESKTOP-SHELL-POLISH-ISOLATION-01): the view drops its own breadcrumb only in Work mode
+ * (atum-work `hostNamesThread`); Code mode keeps it, with its thread actions. So the band names the thread only
+ * while the view is not in Code mode ({@link workBandNamesThread}).
  */
+/** Whether the band names the open thread: not in Code mode, where the view's own breadcrumb is the one title. */
+export function workBandNamesThread(surface: WorkSurfaceModeSnapshot | null): boolean {
+  return surface?.mode !== 'code'
+}
+
 export function WorkTitle({ copy, thread }: { copy: WorkWords; thread?: WorkOpenThread | null }) {
   if (!thread) {
     return <h1 className="sr-only">{copy.title}</h1>
@@ -169,13 +178,14 @@ export function WorkTitle({ copy, thread }: { copy: WorkWords; thread?: WorkOpen
 export function WorkModeSwitch({
   bridge,
   copy,
-  ready
+  surface
 }: {
-  bridge: Pick<MatrixWorkBridge, 'getSurfaceMode' | 'onSurfaceModeChanged' | 'setSurfaceMode'>
+  bridge: Pick<MatrixWorkBridge, 'setSurfaceMode'>
   copy: WorkWords
-  ready: boolean
+  /** The screen's {@link useWorkSurfaceMode} state, shared with the title so both follow one optimistic choice. */
+  surface: ReturnType<typeof useWorkSurfaceMode>
 }) {
-  const [snapshot, setSnapshot] = useWorkSurfaceMode(bridge, ready)
+  const [snapshot, setSnapshot] = surface
 
   if (!snapshot) {
     return null
