@@ -117,6 +117,37 @@
   border-end-end-radius: var(--look-app-radius-end, var(--look-app-radius));
 }
 
+/* The typing bubble is the incoming bubble that is still being written: on a look it takes the
+   same material and ink as `.matrix-chat-bubble` above, not the owner's bubble and the ground's ink
+   (white dots on a white bubble on a dark look). The dots never fade below 0.6 of that ink, so they
+   stay at least 3:1 against the bubble. No look: styles.css's bubble, unchanged. */
+.atum-shell :is([data-atum-look='pack'], [data-atum-look-tokens]) .atum-typing-bubble {
+  background: var(--look-app-bubble, var(--ak-sunk));
+  color: var(--look-bubble-ink, var(--ak-ink));
+}
+
+.atum-shell [data-atum-look-tokens] .atum-typing-bubble {
+  border: 1px solid var(--look-bubble-border);
+}
+
+.atum-shell :is([data-atum-look='pack'], [data-atum-look-tokens]) .atum-typing-bubble .atum-typing-dot {
+  animation-name: atum-look-typing-dot;
+  opacity: 0.6;
+}
+
+@keyframes atum-look-typing-dot {
+  0%,
+  60%,
+  100% {
+    opacity: 0.6;
+    transform: translateY(0) scale(0.92);
+  }
+  30% {
+    opacity: 1;
+    transform: translateY(-2px) scale(1);
+  }
+}
+
 .atum-shell [data-atum-look-tokens] [data-app-history-source] {
   color: var(--atum-ink-muted);
 }
@@ -295,7 +326,7 @@
     display: none;
   }
 
-  .atum-shell [data-atum-look-tokens] :is(.composer-human-message, .matrix-chat-bubble, .app-history-message) {
+  .atum-shell [data-atum-look-tokens] :is(.composer-human-message, .matrix-chat-bubble, .app-history-message, .atum-typing-bubble) {
     border: 1px solid CanvasText !important;
     background: Canvas !important;
     color: CanvasText !important;

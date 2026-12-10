@@ -58,3 +58,34 @@ null-token and null-composer fallback, no-accent fallback, the hairline either s
 the ground base, exactly 3.0 giving none, the 0.04045 branch, a tie going to black, `#RRGGBBAA`
 measured opaque, per-appearance ground base and accent, no chip properties without a look, and the
 CSS reading only the look properties.
+
+## 2. Typing bubble visible on a look (`REQ-MOON-LOOK-TYPING-01`)
+
+**Cause.** `styles.css` `.atum-typing-bubble` paints `--atum-user-bubble` (the *owner's* bubble)
+with `--atum-ink-muted` dots. On a look, `resolve-look.ts` sets those to the pack's owner bubble
+(`#F7F6F2` on the navy look) and the ground's derived ink (`#FFFFFFE6`), so the dots were white
+on a near-white bubble (about 1.1:1 at their faintest).
+
+**Fix, same mechanism.** `look/look.css` now gives the typing bubble the incoming bubble's look
+material exactly as `.matrix-chat-bubble` already gets it: background
+`var(--look-app-bubble, var(--ak-sunk))`, ink `var(--look-bubble-ink, var(--ak-ink))`, and the
+pack's `--look-bubble-border` hairline when chat tokens are declared (also added to the
+forced-colors bubble rule). A borrowed ground without tokens gets the Kit's tone-matched sunk
+material and ink, as message bubbles do. On a look the dots pulse between 0.6 and 1 of that ink
+(`atum-look-typing-dot`) instead of 0.34 to 0.95, keeping them at least 3:1 against the bubble at
+their faintest for a text-grade ink/bubble pair. Bubble against ground relies on the declared
+`app_bubble` plus its `border`, the same as message bubbles. No look: `styles.css` is untouched.
+
+**Verified.** `src/matrix/look/typing-look.test.ts`: the look rules read the look properties,
+dots at the CSS floor are at least 3:1 on the published navy look's white bubble and on a dark
+bubble with light ink, the old pairing is shown under 1.5:1, and the no-look bubble rule is unchanged
+with every look rule scoped under a look attribute.
+
+**Lingering indicator (not changed here).** `src/matrix/sdk.ts` `appBotTyping` calls
+`client.sendTyping(roomId, typing, 30_000)`, but only when the SDK runs in `mode: 'app-bot'`
+(the bot-side host); nothing in this repository dispatches `appBotTyping` (its only references are
+the command type in `shared/matrix.ts` and the SDK case). So the person's Desktop does not send the
+app bot's 30 s typing, and does not send a stop for it either: the bot's typing (and any stop) comes
+from the platform's bot host. The person's own typing is separate: `MatrixTypingSignal` in
+`app.tsx` sends `typing: true` (renewed every 20 s) and an explicit `typing: false` when the box
+empties, after a 6 s pause, or on leaving the chat (`sendMatrixTyping`, `message-commands.ts`).
