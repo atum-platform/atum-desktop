@@ -1,9 +1,29 @@
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
+
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { I18nProvider } from '@/i18n'
 
+import type { MatrixMessage, MatrixRoom, MatrixSnapshot, MatrixUiBridge } from '../../../shared/matrix'
+import type { MatrixCompanyBridge } from '../../../shared/matrix-company'
+import {
+  MATRIX_COMPANY_CHANNEL_TYPE,
+  MATRIX_COMPANY_CONVERSATION_TYPE,
+  teamSpaceMentionTint,
+  teamSpacePresentation
+} from '../../../shared/matrix-company-channel-room'
+import { MATRIX_NOTES_SELF_ROOM_TYPE, type MatrixNotesSelfScopeSnapshot } from '../../../shared/matrix-notes-self'
+import { MatrixApp } from '../app'
 import { matrixAgo } from '../message-time'
+import {
+  playgroundCompanyDesktopAdapter,
+  playgroundPrivateCosRoom,
+  withPlaygroundPrivateCos
+} from '../playground/company-ai-fixtures'
+import { TEAM_COMPANY_ID, TEAM_COS_USER_ID } from '../playground/team-space-fixtures'
+import { setMatrixRightPanel } from '../right-panel'
 
 import {
   TeamSpaceDayDivider,
@@ -337,5 +357,322 @@ describe('Team Space unread boundary', () => {
     expect(screen.getByRole('button', { name: 'New messages' }).classList.contains('atum-divider-pill')).toBe(true)
     expect(unread.hasAttribute('data-divider-emphasis')).toBe(true)
     expect(day.hasAttribute('data-divider-emphasis')).toBe(false)
+  })
+})
+
+// D1 (REQ-TEAMSPACE-SLACK-UX-NAMED-BOT-01 §3.1–3.2): one presentation predicate opts rows and container into Slack's
+// layout for channels, company conversations, the bot DM and the company "You" notes. Personal Chats stay as they are.
+describe('Team Space’s Slack layout reaches the bot DM and the company “You” notes', () => {
+  const OWNER = '@owner:test'
+  const LINH = '@linh:test'
+  const CHANNEL = '00000000-0000-4000-8000-676a3a34ff0f'
+  const DAY = new Date(2026, 11, 9, 10).getTime()
+  const scope = (roomId?: string): MatrixNotesSelfScopeSnapshot => ({
+    state: roomId ? 'ready' : 'uncreated',
+    ...(roomId ? { roomId } : {}),
+    duplicates: [],
+    quarantinedRoomIds: [],
+    retiredRoomIds: [],
+    pointerWritable: true
+  })
+
+  const message = (id: string, over: Partial<MatrixMessage> = {}): MatrixMessage => ({
+    id, sender: LINH, body: `Body ${id}`, timestamp: DAY, own: false, encrypted: false, decryptionFailed: false,
+    pending: false, failed: false, attachment: false, ...over
+  })
+
+  const mentionsMe = { mentions: { userIds: [OWNER], room: false } }
+
+  function companies(): MatrixCompanyBridge {
+    const company = { id: TEAM_COMPANY_ID, displayName: 'Alpha', role: 'admin' as const, authorityGeneration: 1 }
+
+    return {
+      pending: vi.fn(async () => ({ ok: true as const, request: null })),
+      request: vi.fn(async input => input.action === 'list'
+        ? { ok: true as const, value: { schemaVersion: 1 as const, companies: [company], invitations: [] } }
+        : input.action === 'read'
+          ? { ok: true as const, value: { schemaVersion: 1 as const, company, members: [], projects: [] } }
+          : input.action === 'list-channels'
+            ? { ok: true as const, value: { schemaVersion: 1 as const, channels: [{
+                schemaVersion: 1 as const,
+                channel: {
+                  id: CHANNEL, companyId: company.id, displayName: 'launch', visibility: 'company' as const,
+                  state: 'active' as const, projectId: null, authorityGeneration: 1, channelGeneration: 1
+                },
+                memberPrincipals: [],
+                room: { state: 'ready' as const, roomId: '!launch:test' }
+              }] } }
+            : { ok: false as const, error: 'missing' as const })
+    }
+  }
+
+  /** The whole window, as app.test.tsx mounts it: the layout opt-in lives in the chat view, not in a part. */
+  async function mount(state: Partial<MatrixSnapshot>, { companyDesktop, width }: { companyDesktop?: unknown; width: number }) {
+    vi.stubGlobal('innerWidth', width)
+    vi.spyOn(window.document, 'hasFocus').mockReturnValue(true)
+    let listener: ((state: MatrixSnapshot) => void) | undefined
+    const none = vi.fn(async () => {})
+
+    const project = (value: MatrixSnapshot): MatrixSnapshot => value.identity
+      ? {
+          ...value,
+          agentRoster: { state: 'ready', since: 0 },
+          displayPreferences: {
+            appearance: { value: 'system', writable: true },
+            textSize: { value: 100, writable: true },
+            language: { value: 'en', writable: true }
+          }
+        }
+      : value
+
+    window.atumMatrix = {
+      companies: companies(),
+      companyDesktop,
+      windowFacts: vi.fn(async () => ({ platform: 'darwin', isFullscreen: false, windowButtonPosition: { x: 12, y: 13 }, overlayWidth: 0 })),
+      subscribeWindow: vi.fn(() => vi.fn()),
+      setWindowMode: none,
+      setWindowAppearance: none,
+      snapshot: async () => signedOut,
+      signIn: none,
+      cancelSignIn: none,
+      signOut: none,
+      retry: none,
+      betaFeatures: vi.fn(async () => true),
+      readDomain: vi.fn(async () => ({ issuer: 'https://id.test/', subject: 'alice', principal: 'principal' })),
+      enrollment: vi.fn(async () => ({ state: 'absent' as const, identity: null })),
+      command: vi.fn(async () => null),
+      openLink: none,
+      subscribe: (fn: (state: MatrixSnapshot) => void) => {
+        listener = fn
+
+        return vi.fn()
+      }
+    } as unknown as MatrixUiBridge
+
+    const view = render(<MatrixApp cloudOnly />)
+    await screen.findByRole('button', { name: /Google/ })
+    act(() => listener?.(project({
+      ...signedOut,
+      state: 'ready',
+      identity: { userId: OWNER, deviceId: 'OWNER' },
+      companyWorkspaceEnabled: true,
+      members: [
+        { userId: OWNER, name: 'Minh', membership: 'join', canRemove: false },
+        { userId: LINH, name: 'Linh', membership: 'join', canRemove: false }
+      ],
+      ...state
+    } as MatrixSnapshot)))
+
+    const row = async (id: string) => waitFor(() => {
+      const found = [...view.container.querySelectorAll<HTMLElement>('[data-matrix-message-id]')]
+        .find(element => element.dataset.matrixMessageId === id)
+      expect(found).toBeTruthy()
+
+      return found!
+    })
+
+    return { view, row }
+  }
+
+  const signedOut: MatrixSnapshot = { state: 'signed_out', identity: null, rooms: [], roomId: null, messages: [], error: null }
+
+  /** What the Slack container promises at every width: no narrow column, no right-hand bubble, a pane-wide box. */
+  const SLACK_CSS = readFileSync(resolve(process.cwd(), 'src/matrix/team-space/slack-layout.css'), 'utf8').replace(/\s+/gu, ' ')
+
+  beforeEach(() => {
+    window.localStorage.setItem('io.atum.desktop.language', 'en')
+    window.localStorage.setItem('io.atum.welcome.played', '1')
+    setMatrixRightPanel('chat', false)
+    Object.defineProperty(Element.prototype, 'scrollIntoView', { configurable: true, value: vi.fn() })
+  })
+
+  afterEach(() => {
+    vi.restoreAllMocks()
+    vi.stubGlobal('innerWidth', 1024)
+    Reflect.deleteProperty(window, 'atumMatrix')
+  })
+
+  /** Slack's grammar in one room: the opt-in container, flat own rows, hoisted dividers and the pane-wide box. */
+  async function expectSlackRoom(
+    rendered: Awaited<ReturnType<typeof mount>>,
+    { own, other, tinted }: { own: string; other: string; tinted: boolean }
+  ) {
+    const ownRow = await rendered.row(own)
+    const container = ownRow.closest<HTMLElement>('[data-team-space-layout]')
+    expect(container).toBeTruthy()
+    // The box is the container's, so slack-layout.css sizes it to the pane less Slack's 20px gutters.
+    expect(container!.querySelector('[data-slot="composer-root"]')).toBeTruthy()
+
+    // Own = others: one flat column, 60px start gutter and 20px end gutter, header and body on the same edge.
+    for (const row of [ownRow, await rendered.row(other)]) {
+      expect(row.className).toContain('ps-[3.75rem]')
+      expect(row.className).toContain('pe-5')
+      expect(row.className).toContain('items-stretch')
+      expect(row.className).not.toContain('items-end')
+      expect(row.querySelector('[data-matrix-bubble-column]')).toBeNull()
+      expect(row.querySelector('.flex-row-reverse')).toBeNull()
+    }
+
+    expect(ownRow.querySelector('[data-team-space-sender]')?.textContent).toContain('Minh')
+
+    // Every day or unread line is its own full-bleed row, never inside a message's hover or mention tint.
+    const dividers = [...container!.querySelectorAll<HTMLElement>('[data-team-space-day], [data-team-space-new-messages]')]
+    expect(dividers.length).toBeGreaterThan(0)
+
+    for (const divider of dividers) {
+      expect(divider.closest('[data-matrix-message-id]')).toBeNull()
+      expect(divider.hasAttribute('data-team-space-divider-row')).toBe(true)
+      expect(divider.className).toContain('w-full')
+      expect(divider.className).not.toContain('-ms-[3.75rem]')
+    }
+
+    const tints = container!.querySelectorAll('[data-matrix-mentioned]')
+    expect(tints.length).toBe(tinted ? 1 : 0)
+
+    return { container: container!, ownRow }
+  }
+
+  it('keeps the container rules that make a room Slack-shaped', () => {
+    expect(SLACK_CSS).toContain("[data-team-space-layout] [data-slot='aui_thread-content'] { max-width: none; padding-inline: 0;")
+    expect(SLACK_CSS).toContain("[data-team-space-layout] [data-slot='aui_user-message-root'] { align-items: stretch; }")
+    expect(SLACK_CSS).toContain("[data-team-space-layout] [data-slot='composer-root'] { width: calc(100% - 2.5rem + 10px);")
+    expect(SLACK_CSS).toContain('[data-team-space-layout] { --composer-width: 100%;')
+  })
+
+  it.each([1440, 900])('draws the verified bot DM as Slack rows at %ipx, with no mention tint in a DM', async width => {
+    const room = playgroundPrivateCosRoom(OWNER, DAY)
+    const rendered = await mount({
+      roomId: room.id,
+      rooms: [room],
+      members: [
+        { userId: OWNER, name: 'Minh', membership: 'join', canRemove: false },
+        { userId: TEAM_COS_USER_ID, name: 'Chief of Staff', membership: 'join', canRemove: false }
+      ],
+      messages: [
+        message('$bot', { sender: TEAM_COS_USER_ID, ...mentionsMe }),
+        message('$mine', { sender: OWNER, own: true, timestamp: DAY + 60_000 })
+      ]
+    }, { companyDesktop: withPlaygroundPrivateCos(playgroundCompanyDesktopAdapter()), width })
+
+    await expectSlackRoom(rendered, { own: '$mine', other: '$bot', tinted: false })
+  })
+
+  it.each([1440, 900])('draws the company “You” notes as Slack rows at %ipx', async width => {
+    const notes: MatrixRoom = {
+      id: '!company-notes:test',
+      name: 'Spoofable name',
+      membership: 'join',
+      encrypted: false,
+      roomType: MATRIX_NOTES_SELF_ROOM_TYPE,
+      participants: [{ userId: OWNER, membership: 'join' }]
+    }
+
+    const rendered = await mount({
+      roomId: notes.id,
+      rooms: [notes],
+      notesSelf: { ...scope(), companies: { [TEAM_COMPANY_ID]: scope(notes.id) } },
+      messages: [
+        message('$first', { sender: OWNER, own: true }),
+        message('$second', { sender: OWNER, own: true, timestamp: DAY + 86_400_000 })
+      ]
+    }, { width })
+
+    await expectSlackRoom(rendered, { own: '$second', other: '$first', tinted: false })
+  })
+
+  it('gives an unverified bot DM claim the layout only: its content gate still holds', async () => {
+    const claim: MatrixRoom = {
+      ...playgroundPrivateCosRoom(OWNER, DAY),
+      id: '!claim:test',
+      companyPrivateCos: undefined,
+      companyPrivateCosClaim: true
+    }
+
+    // Presentation says Slack for the claim, with no binding behind it.
+    expect(teamSpacePresentation(claim, {})).toBe(true)
+
+    const unbound = await mount({
+      roomId: claim.id,
+      rooms: [claim],
+      messages: [message('$claimed', { sender: TEAM_COS_USER_ID, ...mentionsMe })]
+    }, { companyDesktop: playgroundCompanyDesktopAdapter(), width: 1440 })
+
+    // …but a claim alone still mounts no transcript: only the platform's current binding admits the room.
+    await screen.findByText('launch')
+    expect(unbound.view.container.querySelector('[data-matrix-message-id]')).toBeNull()
+  })
+
+  it('still tints a mention of you across a channel row, with its day line outside the tint', async () => {
+    const channel: MatrixRoom = {
+      id: '!launch:test',
+      name: 'launch',
+      membership: 'join',
+      encrypted: false,
+      roomType: MATRIX_COMPANY_CHANNEL_TYPE,
+      companyChannel: { companyId: TEAM_COMPANY_ID, channelId: CHANNEL },
+      participants: [{ userId: OWNER, membership: 'join' }, { userId: LINH, membership: 'join' }]
+    }
+
+    const rendered = await mount({
+      roomId: channel.id,
+      rooms: [channel],
+      messages: [
+        message('$ping', mentionsMe),
+        message('$mine', { sender: OWNER, own: true, timestamp: DAY + 60_000 })
+      ]
+    }, { width: 1440 })
+
+    await expectSlackRoom(rendered, { own: '$mine', other: '$ping', tinted: true })
+    const ping = await rendered.row('$ping')
+    expect(ping.hasAttribute('data-matrix-mentioned')).toBe(true)
+    // Full width: the tint is the row's own background, edge to edge, never a rounded card.
+    expect(ping.className).toContain('bg-(--atum-row-hover)')
+    expect(ping.className).not.toContain('rounded-')
+    // The day line sits right before the tinted row, as its own row.
+    expect(ping.previousElementSibling?.hasAttribute('data-team-space-day')).toBe(true)
+  })
+
+  it('leaves a Personal chat and the personal “You” notes in the bubble layout', async () => {
+    const human: MatrixRoom = { id: '!human:test', name: 'Linh', membership: 'join', encrypted: false, direct: true }
+    const rendered = await mount({
+      roomId: human.id,
+      rooms: [human],
+      messages: [
+        message('$hi', mentionsMe),
+        message('$mine', { sender: OWNER, own: true, timestamp: DAY + 60_000 })
+      ]
+    }, { width: 1440 })
+
+    const mine = await rendered.row('$mine')
+    const hi = await rendered.row('$hi')
+    expect(mine.closest('[data-team-space-layout]')).toBeNull()
+    expect(rendered.view.container.querySelector('[data-team-space-layout]')).toBeNull()
+    // Unchanged bubble grammar: yours on the right, theirs in a 78% column, a mention as a rounded card.
+    expect(mine.className).toContain('items-end')
+    expect(mine.className).not.toContain('ps-[3.75rem]')
+    expect(hi.querySelector('[data-matrix-bubble-column]')?.className).toContain('max-w-[78%]')
+    expect(hi.hasAttribute('data-matrix-mentioned')).toBe(true)
+    expect(hi.className).toContain('rounded-(--atum-r-card)')
+    expect(rendered.view.container.querySelector('[data-team-space-sender]')).toBeNull()
+    expect(rendered.view.container.querySelector('[data-team-space-divider-row]')).toBeNull()
+  })
+
+  it('decides presentation only from Team Space facts and a verified company notes scope', () => {
+    const notesSelf = { ...scope('!personal-notes:test'), companies: { [TEAM_COMPANY_ID]: scope('!company-notes:test') } }
+    const typedNotes = { id: '!typed:test', roomType: MATRIX_NOTES_SELF_ROOM_TYPE }
+
+    expect(teamSpacePresentation({ id: '!company-notes:test' }, { notesSelf })).toBe(true)
+    expect(teamSpacePresentation({ id: '!personal-notes:test' }, { notesSelf })).toBe(false)
+    expect(teamSpacePresentation(typedNotes, { notesSelf })).toBe(false)
+    expect(teamSpacePresentation({ id: '!dm:test' }, { notesSelf })).toBe(false)
+    expect(teamSpacePresentation({ id: '!claim:test', companyPrivateCosClaim: true }, undefined)).toBe(true)
+    expect(teamSpacePresentation({ id: '!c:test', roomType: MATRIX_COMPANY_CONVERSATION_TYPE }, undefined)).toBe(true)
+
+    const joined = (count: number) => Array.from({ length: count }, (_, index) => ({ userId: `@p${index}:test`, membership: 'join' }))
+    const conversation = { companyId: TEAM_COMPANY_ID, conversationId: 'c' }
+    expect(teamSpaceMentionTint({ companyChannel: { companyId: TEAM_COMPANY_ID, channelId: 'x' } })).toBe(true)
+    expect(teamSpaceMentionTint({ companyConversation: conversation, participants: joined(3) })).toBe(true)
+    expect(teamSpaceMentionTint({ companyConversation: conversation, participants: joined(2) })).toBe(false)
+    expect(teamSpaceMentionTint({ roomType: MATRIX_NOTES_SELF_ROOM_TYPE })).toBe(false)
   })
 })

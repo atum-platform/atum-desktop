@@ -1,0 +1,86 @@
+{
+  "pack": 1,
+  "count": 8,
+  "presets": [
+    {
+      "index": 0,
+      "id": "preset-01-evelyn",
+      "file": "preset-01-evelyn.png",
+      "width": 512,
+      "height": 512,
+      "bytes": 308005,
+      "backdrop": "#F3E8DD",
+      "sha256": "ee4f0dd501ecf7db975108fbe765b1af51a37d502c6d4dc3a66df5e961a5d617"
+    },
+    {
+      "index": 1,
+      "id": "preset-02-mark",
+      "file": "preset-02-mark.png",
+      "width": 512,
+      "height": 512,
+      "bytes": 250000,
+      "backdrop": "#DCE8F2",
+      "sha256": "d01306c9965537e9b12b03bdd2f74db3342ec6fda2e539e94f84605f8b4ea155"
+    },
+    {
+      "index": 2,
+      "id": "preset-03-linh",
+      "file": "preset-03-linh.png",
+      "width": 512,
+      "height": 512,
+      "bytes": 319918,
+      "backdrop": "#DFEAE2",
+      "sha256": "6484003bffe994a9fceca0d4e76dbea8e60f757bc47eae6dc2b06c465c19d46a"
+    },
+    {
+      "index": 3,
+      "id": "preset-04-david",
+      "file": "preset-04-david.png",
+      "width": 512,
+      "height": 512,
+      "bytes": 289308,
+      "backdrop": "#F2EBD5",
+      "sha256": "0f79dfd40072a1a520124fd20f5a087420f3d64c2fb7dbfa3746d2bf7c0f8c72"
+    },
+    {
+      "index": 4,
+      "id": "preset-05-claire",
+      "file": "preset-05-claire.png",
+      "width": 512,
+      "height": 512,
+      "bytes": 256845,
+      "backdrop": "#E7E4F2",
+      "sha256": "da1b382707fdf2f8cec99579771bf20edac7e991b66e93ab19a4d21463c6f8eb"
+    },
+    {
+      "index": 5,
+      "id": "preset-06-kenji",
+      "file": "preset-06-kenji.png",
+      "width": 512,
+      "height": 512,
+      "bytes": 303562,
+      "backdrop": "#F3E6DC",
+      "sha256": "46c7bebbe952ac0846ae1624013a8220650833ce8df6ace7d72ff0257f7e5a04"
+    },
+    {
+      "index": 6,
+      "id": "preset-07-priya",
+      "file": "preset-07-priya.png",
+      "width": 512,
+      "height": 512,
+      "bytes": 314222,
+      "backdrop": "#F2E2E4",
+      "sha256": "1fa2f00af920c071630cd1f486325e14e201e1f08ba38fa757b755bc2d0581f8"
+    },
+    {
+      "index": 7,
+      "id": "preset-08-mateo",
+      "file": "preset-08-mateo.png",
+      "width": 512,
+      "height": 512,
+      "bytes": 311348,
+      "backdrop": "#DCECEB",
+      "sha256": "1013a5d6ebfb0ca1674450c92f2725566d8eaa7426847f4e090a8fa1427aa831"
+    }
+  ]
+}
