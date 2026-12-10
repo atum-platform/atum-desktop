@@ -158,6 +158,20 @@ export function matrixCloudStopScheduled(
   return { schedule: confirmedProgress(line) ? progress.schedule : undefined }
 }
 
+/** S2's terminal Stop edit: the bound agent's confirmed settled progress line for this exact turn. */
+export function matrixCloudStopSettled(
+  messages: readonly MatrixMessage[],
+  agentId: string | undefined,
+  eventId: string | undefined
+): boolean {
+  return Boolean(agentId && eventId && messages.some(each =>
+    each.sender === agentId &&
+    each.replyTo === eventId &&
+    each.progress?.phase === 'settled' &&
+    each.progress.scope === 'owner_private' &&
+    confirmedProgress(each)))
+}
+
 function confirmedProgress(line: MatrixMessage): boolean {
   return line.id.startsWith('$') && !line.decryptionFailed && !line.pending && !line.failed
 }

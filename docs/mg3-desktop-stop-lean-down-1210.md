@@ -11,8 +11,8 @@ The platform slice is live: atum-platform#1142 (`674667746`).
   - `nothing_running` (`interrupted: true`): nothing was active. This counts as a clean success.
   - `stop_requested` (`interrupted: false`): the stop is in progress and can be retried. Shell no longer caches it as
     terminal.
-  - An older Shell leaves `state` out, so `interrupted` alone decides the outcome. A `state` that contradicts
-    `interrupted` is refused, the same way Shell refuses it.
+  - An older Shell leaves `state` out (`undefined`), so `interrupted` alone decides the outcome. An explicit
+    `state: null`, or a `state` that contradicts `interrupted`, is refused, the same way Shell refuses it.
 - On Stop, S2 immediately sends `m.typing: false`, then the settled `io.atum.progress` edit
   (`atum.agent-turns/1.3`, `owner_private`, `phase/kind: settled`). The existing
   `matrixHideEndedTransientLines` rule already hides a settled line, so the working line and typing both
@@ -33,9 +33,15 @@ The platform slice is live: atum-platform#1142 (`674667746`).
   `stopped`.
 - `src/matrix/use-cloud-stop.ts`:
   - **Deleted the 15 s `MATRIX_STOP_SETTLE_MS` timer.** It guessed whether an unconfirmed Stop had worked: at 15 s
-    it either re-armed Stop or settled it quietly. The turn's own end now releases a `stopping` press at once, in
-    the same effect that already released `stopped` and `refused` presses. That end is `m.typing: false` together
-    with the settled progress line.
+    it either re-armed Stop or settled it quietly. Now only real evidence releases a `stopping` press:
+    - S2's confirmed settled `io.atum.progress` line from the bound agent for that exact turn
+      (`matrixCloudStopSettled` in `cloud-stop.ts`), arriving with `m.typing: false`;
+    - the turn answering or clearing, which moves the target away;
+    - a later press that answers `stopped`/`completed`.
+
+    A lapsed typing signal on its own (legacy S1 typing expires at about 30 s while the turn may still run) only
+    drops "Stopping…". Stop stays on the same unanswered turn and can be pressed again; it is not dismissed
+    (Codex Sol R1 P1).
   - **`stop_requested` can be retried right away.** "Stopping…" stays visible but the button is enabled. A second
     press sends a fresh request, because the host gives each manual press a new `requestId`. Schedule Stop
     behaves the same way and keeps its stable per-execution request ID.
@@ -58,6 +64,13 @@ The platform slice is live: atum-platform#1142 (`674667746`).
   never reached it.
 - Legacy S1 `stopCloudTurn`, the Mac-local `cancelHermes` Stop, schedule Stop (`operation: 'stop'`), and
   network-error retry (any failure → `refused`, re-pressable) are unchanged.
+
+## Review
+
+- Codex Sol R1 returned `HOLD e12545bb` on one P1: a typing lapse after `stop_requested` dismissed Stop for a
+  live turn. It also raised one P2: explicit `state: null` should be refused. Both are fixed in the follow-up
+  commit, with regression tests in `use-cloud-stop.test.tsx`, `app.test.tsx`, `cloud-stop.test.ts` and
+  `host-stop.test.ts`.
 
 ## Verification (local, 2026-12-10)
 

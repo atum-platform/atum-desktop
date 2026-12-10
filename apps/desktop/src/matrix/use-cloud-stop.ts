@@ -7,6 +7,7 @@ import {
   executeMatrixStop,
   matrixCloudStopProgressLine,
   matrixCloudStopScheduled,
+  matrixCloudStopSettled,
   matrixCloudStopTarget,
   matrixShowCloudStop,
   type MatrixStopResult,
@@ -130,21 +131,30 @@ export function useMatrixCloudStop({
     isTurnLiveRef.current = isTurnLive
   }, [isTurnLive])
 
-  // The turn's own end (S2's immediate `m.typing: false` and settled `io.atum.progress`) releases
-  // a stopped, still-stopping or refused press at once; no client timer guesses at it.
+  // A stopped or refused press is released once its turn stops working. An unconfirmed one needs the
+  // turn's own end, S2's settled `io.atum.progress`: a lapsed typing signal only drops "Stopping…" and
+  // keeps Stop retryable on the same turn. No client timer guesses at either.
   useEffect(() => {
     if (!status || status.roomId !== room?.id || status.scheduled || status.released) {
       return
     }
 
-    if (status.result !== 'sending' && !isTurnLive(status.eventId)) {
-      if (status.eventId) {
-        dismissEvent(status.eventId)
-      }
-
-      setStatus(current => (current === status ? { ...current, result: settle(current.result), released: true } : current))
+    if (status.result === 'sending' || isTurnLive(status.eventId)) {
+      return
     }
-  }, [dismissEvent, isTurnLive, room?.id, status])
+
+    if (status.result === 'stopping' && !matrixCloudStopSettled(messages, progressAgentId, status.eventId)) {
+      setStatus(current => (current === status ? null : current))
+
+      return
+    }
+
+    if (status.eventId) {
+      dismissEvent(status.eventId)
+    }
+
+    setStatus(current => (current === status ? { ...current, result: settle(current.result), released: true } : current))
+  }, [dismissEvent, isTurnLive, messages, progressAgentId, room?.id, status])
 
   const hasNewerOwnMessage = Boolean(
     status &&
@@ -311,19 +321,21 @@ export function useMatrixCloudStop({
     inFlight.current = attempt
     setStatus({ ...attempt, result: 'sending' })
 
-    // One answer, success or failure: release at once when nothing was running or the turn has ended.
+    // One answer, success or failure: release at once when nothing was running, or when a confirmed
+    // or refused press finds its turn no longer working (an unconfirmed one waits for the effect above).
     const finish = (result: StopStatus['result']) => {
       if (inFlight.current !== attempt) {
         return
       }
 
-      const didRelease = result === 'settled' || !(attempt.scheduled || isTurnLiveRef.current(attempt.eventId))
+      const didRelease = result === 'settled' ||
+        (result !== 'stopping' && !(attempt.scheduled || isTurnLiveRef.current(attempt.eventId)))
 
       if (didRelease && !attempt.scheduled && attempt.eventId) {
         dismissEvent(attempt.eventId)
       }
 
-      setStatus(didRelease ? { ...attempt, result: settle(result), released: true } : { ...attempt, result })
+      setStatus({ ...attempt, result, ...(didRelease ? { released: true } : {}) })
     }
 
     void executeMatrixStop(route, room.id, stopTurn)

@@ -125,18 +125,31 @@ describe('what the Stop control says after an owner Stop', () => {
   })
 
   // M-G3: S2's immediate `m.typing: false` ends the turn's working state; no client timer waits.
-  it('settles a still-stopping press the moment the agent stops working, with no timer', async () => {
+  // A legacy typing signal lapses (~30 s) while the turn still runs: that is not the turn's end.
+  it('drops Stopping on a lapsed typing signal but keeps Stop retryable on the same unanswered turn', async () => {
     vi.useFakeTimers()
     const view = mount()
-    const request = deferred()
-    press(view, request)
-    await act(async () => request.settle('stopping'))
+    const first = deferred()
+    const run = vi.fn(() => first.promise)
+    state.run = run
+    act(() => view.result.current.stop())
+    await act(async () => first.settle('stopping'))
     expect(view.result.current.stopping).toBe(true)
+
     view.rerender({ messages: [], room, snapshot, working: false })
     expect(view.result.current).toMatchObject({
-      shown: false, stopping: false, refused: false, requested: true, ready: false, dismissedEvents: ['$owner']
+      shown: true, stopping: false, refused: false, requested: false, ready: true, target: '$owner', dismissedEvents: []
     })
     expect(vi.getTimerCount()).toBe(0)
+
+    view.rerender({ messages: [], room, snapshot, working: true })
+    expect(view.result.current).toMatchObject({ shown: true, stopping: false, ready: true, target: '$owner' })
+
+    const second = deferred()
+    run.mockImplementation(() => second.promise)
+    act(() => view.result.current.stop())
+    expect(run).toHaveBeenCalledTimes(2)
+    expect(view.result.current).toMatchObject({ stopping: true, requested: true, ready: false })
   })
 
   it('settles at once when the host answers nothing_running, without a banner', async () => {
@@ -345,12 +358,18 @@ describe('what the Stop control says after an owner Stop', () => {
     })
   })
 
-  it('unblocks the composer as soon as an unconfirmed Stop\'s turn stops working', async () => {
+  it('keeps an unconfirmed Stop on a quiet unanswered turn until a retry settles it', async () => {
     const view = mount('$dead')
     const request = deferred()
     press(view, request)
     await act(async () => request.settle('stopping'))
     view.rerender({ messages: [], room, snapshot, working: false })
+    expect(view.result.current).toMatchObject({ shown: true, stopping: false, ready: true, dismissedEvents: [] })
+
+    // The retry finds nothing running (`nothing_running`): the composer is free again.
+    const retry = deferred()
+    press(view, retry)
+    await act(async () => retry.settle('settled'))
     expect(view.result.current).toMatchObject({
       shown: false,
       stopping: false,

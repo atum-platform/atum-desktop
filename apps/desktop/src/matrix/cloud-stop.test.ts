@@ -2,7 +2,14 @@ import { describe, expect, it, vi } from 'vitest'
 
 import type { MatrixLocalTurnView, MatrixMessage } from '../../shared/matrix'
 
-import { executeMatrixStop, matrixCloudStopScheduled, matrixCloudStopTarget, matrixShowCloudStop, matrixStopRoute } from './cloud-stop'
+import {
+  executeMatrixStop,
+  matrixCloudStopScheduled,
+  matrixCloudStopSettled,
+  matrixCloudStopTarget,
+  matrixShowCloudStop,
+  matrixStopRoute
+} from './cloud-stop'
 
 const ROOM = '!assistant:test'
 const TURN = '00000000-0000-4000-8000-31f949766961'
@@ -302,4 +309,16 @@ it('only reads the native tuple from the bound agent’s current cron progress',
   expect(matrixCloudStopScheduled([older, { ...cron, redacted: true }, answer], '@agent:test'))
     .toEqual({ schedule: { ...schedule, execution: 'fire-a' } })
   expect(matrixCloudStopScheduled([message({ ...cron, progress: { ...progress, phase: 'settled' } })], '@agent:test')).toBeUndefined()
+})
+
+it('recognises only the bound agent’s confirmed settled line for the exact turn', () => {
+  const progress = { profile: 'atum.agent-turns/1.3' as const, scope: 'owner_private' as const, phase: 'settled' as const, kind: 'settled' as const, revision: 2 }
+  const settled = message({ id: '$line', sender: '@agent:test', own: false, notice: true, replyTo: '$owner', body: ' ', progress })
+
+  expect(matrixCloudStopSettled([settled], '@agent:test', '$owner')).toBe(true)
+  expect(matrixCloudStopSettled([settled], '@agent:test', '$other')).toBe(false)
+  expect(matrixCloudStopSettled([settled], '@foreign:test', '$owner')).toBe(false)
+  expect(matrixCloudStopSettled([{ ...settled, pending: true }], '@agent:test', '$owner')).toBe(false)
+  expect(matrixCloudStopSettled([{ ...settled, progress: { ...progress, phase: 'working', kind: 'heartbeat' } }], '@agent:test', '$owner')).toBe(false)
+  expect(matrixCloudStopSettled([settled], undefined, '$owner')).toBe(false)
 })

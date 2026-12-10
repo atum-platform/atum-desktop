@@ -3772,6 +3772,30 @@ describe('isolated Matrix composition', () => {
       expect(screen.queryByText(refusedCopy)).toBeNull()
       expect(screen.getByRole('button', { name: 'Send' })).toBeTruthy()
     })
+
+    it('keeps Stop retryable when only the typing signal lapses after stop_requested', async () => {
+      const { emit, bridge } = fixture()
+      const cloudAgent = vi.fn(async () => ({ state: 'stop_requested' as const }))
+      bridge.cloudAgent = cloudAgent as unknown as MatrixUiBridge['cloudAgent']
+
+      const stopCalls = () =>
+        (cloudAgent.mock.calls as unknown[][]).filter(([arg]) => (arg as { action?: string }).action === 'stopTurn')
+
+      emit({ ...cloud, messages: [question] })
+      fireEvent.click(await screen.findByRole('button', { name: 'Stop' }))
+      expect(await screen.findByRole('button', { name: 'Stopping…' })).toBeTruthy()
+
+      // No settled edit, no answer: the turn may still be running.
+      emit({ ...cloud, typing: [], messages: [question] })
+      const stop = await screen.findByRole('button', { name: 'Stop' })
+      expect(stop.hasAttribute('disabled')).toBe(false)
+      expect(screen.queryByText(refusedCopy)).toBeNull()
+
+      emit({ ...cloud, messages: [question] })
+      fireEvent.click(await screen.findByRole('button', { name: 'Stop' }))
+      await waitFor(() => expect(stopCalls()).toHaveLength(2))
+      expect(stopCalls()[1]?.[0]).toEqual({ action: 'stopTurn', roomId: '!assistant:test', eventId: '$cloud-ask' })
+    })
   })
 
   it('keeps an unconfirmed cloud Stop retryable until its target clears, then re-enables for the next one', async () => {

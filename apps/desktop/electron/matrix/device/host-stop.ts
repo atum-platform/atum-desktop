@@ -64,7 +64,7 @@ export async function requestHostStop(
 
   // M-G3: Shell names the outcome; an older Shell omits it, so `interrupted` alone decides.
   // `nothing_running` is a clean success (the turn had already ended); `stop_requested` stays retryable.
-  const state = receipt.state ?? (receipt.interrupted ? 'stopped' : 'stop_requested')
+  const state = receipt.state === undefined ? (receipt.interrupted ? 'stopped' : 'stop_requested') : receipt.state
 
   if (receipt.interrupted && state === 'stopped') { return { state } }
 

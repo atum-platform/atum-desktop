@@ -54,7 +54,8 @@ describe('Shell host Stop', () => {
     ['nothing_running', false],
     ['stop_requested', true],
     ['interrupted', true],
-    ['finished', true]
+    ['finished', true],
+    [null, true]
   ] as const)('refuses a manual state %s that contradicts interrupted=%s', async (state, interrupted) => {
     const fetcher: typeof fetch = async () => Response.json({ ok: true, requestId, cancelled: true, interrupted, state })
     await expect(requestHostStop('https://shell.test', 'synthetic-token', agent, turn, requestId, signal, fetcher))
