@@ -153,6 +153,7 @@ import {
   joinCompanyPrivateCosRoom,
   leaveCompanyPrivateCosRoom,
   openCompanyCitation,
+  probeCompanyPrivateCosGreeting,
   publishCompanyOnboardingWelcome,
   publishCompanyPresentation,
   publishCompanyPrivateCos,
@@ -5509,6 +5510,11 @@ export async function startMatrixSdk(
 
         return publishCompanyPrivateCosGreeting(client, command)
 
+      case 'companyPrivateCosGreetingProbe':
+        if (state !== 'ready') {throw new Error('matrix_company_ai_unavailable')}
+
+        return probeCompanyPrivateCosGreeting(client, command, () => !stopped && state === 'ready')
+
       case 'companyPrivateCosLeave':
         if (state !== 'ready') {throw new Error('matrix_company_ai_unavailable')}
 
@@ -8642,6 +8648,11 @@ export async function startMatrixSdk(
         await crypto.forceDiscardSession(command.roomId)
 
         return null
+
+      // Main resolves agentConversation, cacheRoster, groupPolicy and the web-preview kinds itself; any
+      // other kind is not engine vocabulary and is refused rather than answered with undefined.
+      default:
+        throw new Error('matrix_command_invalid')
     }
   }
 
