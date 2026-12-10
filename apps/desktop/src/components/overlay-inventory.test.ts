@@ -157,7 +157,6 @@ describe('app-view overlay inventory', () => {
     expect(offenders, 'overlay occurrences without a hold in the element or a hook in the component (add the hold, or justify the component in NOT_OVERLAPPING)').toEqual([])
     // Justifications that rest on behaviour are pinned to the code that provides it.
     expect(readFileSync(join(ROOT, 'components/pet/floating-pet.tsx'), 'utf8')).toMatch(/\|\| appViewsAttached > 0\) \{\s*return null/u)
-    expect(readFileSync(join(ROOT, 'app/chat/composer/index.tsx'), 'utf8')).toMatch(/\{poppedOut \? <AppViewOverlayHold \/> : null\}/u)
     const appView = readFileSync(join(ROOT, 'app/atum/app-view.tsx'), 'utf8')
 
     expect(appView).toMatch(/trackAppViewAttachment\(viewId, attached, \(\) =>\s*bridge\.setVisibility\(/u)

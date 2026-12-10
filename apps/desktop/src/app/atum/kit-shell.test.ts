@@ -14,7 +14,6 @@ import { KIT_SHELL_CSS, KIT_SHELL_TOKENS, resolveKitShell, shellRamps } from './
 // before the move (HEAD 01058169), in both appearances and under vibrancy.
 
 const styles = readFileSync(resolve(__dirname, '../../styles.css'), 'utf8')
-const indexHtml = readFileSync(resolve(__dirname, '../../../index.html'), 'utf8')
 const stripComments = (css: string) => css.replace(/\/\*[\s\S]*?\*\//gu, '')
 
 const BEFORE_MOVE = {
@@ -160,14 +159,11 @@ describe('Chats reads the Kit shell sheet (REQ-WORK-CHATS-UNIFIED-SHELL-01 S1)',
 
   it('never matches the T3 bridge: the desktop sets no data-atum-mode', () => {
     expect(styles).not.toContain('data-atum-mode')
-    expect(indexHtml).not.toContain('data-atum-mode')
   })
 
   it("agrees with the Kit's layout constants and material vocabulary", () => {
     expect(ATUM_DESTINATION_RAIL_WIDTH).toBe(shellConstants.layout.rail)
     expect(ATUM_ROSTER_WIDTH).toBe(shellConstants.layout.roster)
     expect(ATUM_PANEL_GAP).toBe(shellConstants.layout.gap)
-    // index.html writes the window's material to the attribute the sheet reads.
-    expect(indexHtml).toContain(`setAttribute('${shellConstants.material.attribute}', '${shellConstants.material.values.vibrancy}')`)
   })
 })

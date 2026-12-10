@@ -76,7 +76,10 @@ node apps/desktop/scripts/legacy-dependency-closure.mjs matrix-closure.json
 ```
 
 It starts at Matrix HTML/native entries and retained scripts, then conservatively
-protects surviving presentation/type imports. Test-only Matrix fixtures and the
+protects surviving presentation/type imports. The legacy `index.html` → `src/main.tsx`
+renderer and its chat/session/DM-workspace trees were deleted in M-C6
+(`docs/mc6-desktop-retire-dead-chat-trees-1210.md` at the repository root); the
+remaining unreachable legacy renderer modules are listed there as follow-up. Test-only Matrix fixtures and the
 recovery/update suites remain. Candidates are inventoried, never auto-deleted.
 Legacy Electron E2E/performance/installer harnesses were removed with their
 retired target; the existing Matrix playground proof scripts remain. Signed

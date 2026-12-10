@@ -1,19 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { AtumAccountClient } from '@/lib/atum-account-client'
-import { parseAtumArtifactRefs } from '@/lib/atum-artifacts'
 import { authFailureKind } from '@/lib/atum-auth'
 import type { AtumMessagingClient, AtumMessagingMessage } from '@/lib/atum-messaging-client'
 
-import {
-  $atumDmArtifactByConversation,
-  $atumDmPreviewByConversation,
-  clearAtumDmWorkspace,
-  presentAtumDmArtifactIntent,
-  setAtumDmConversationPreviewTarget,
-  setAtumDmForegroundConversation,
-  setAtumDmWorkspaceAccount
-} from './atum-dm-workspace'
 import {
   $atumAccountScopeId,
   $atumAccountStatus,
@@ -48,10 +38,15 @@ import {
   signInToAtumWithPassword,
   signOutOfAtum
 } from './atum-messaging'
-import { $workspaceOpen, setWorkspaceOpen } from './atum-shell'
 import { $sessionPreviewRegistry, clearSessionPreviewRegistry } from './preview'
 import { $dirtyPreviewUrls } from './preview-edit'
-import { resetWorkbenchTabs } from './workbench-tabs'
+
+// The composition seam's dependents (the retired DM workspace used to be the only one).
+const dependent = {
+  clear: vi.fn<() => void>(),
+  present: vi.fn<(conversationId: string, resourceRefs: unknown) => void>(),
+  setAccount: vi.fn<(accountId: string | null) => void>()
+}
 
 const status = {
   accountId: 'account-a',
@@ -202,17 +197,11 @@ function installClients(
   Object.assign(window, { hermesDesktop: { messaging, account } })
   configureAtumMessagingComposition({
     account: () => account,
-    clearDependentState: clearAtumDmWorkspace,
+    clearDependentState: dependent.clear,
     clearPreviewState: clearSessionPreviewRegistry,
     ensureSpecialistConversation: specialist => messaging.ensureSpecialistConversation(specialist),
-    presentArtifactIntents: (conversationId, resourceRefs) => {
-      for (const ref of parseAtumArtifactRefs(resourceRefs)) {
-        if (ref.presentation?.intent === 'open') {
-          presentAtumDmArtifactIntent(conversationId, ref)
-        }
-      }
-    },
-    setDependentAccount: setAtumDmWorkspaceAccount
+    presentArtifactIntents: dependent.present,
+    setDependentAccount: dependent.setAccount
   })
 
   return { account, messaging }
@@ -221,6 +210,9 @@ function installClients(
 beforeEach(() => {
   resetAtumMessagingState()
   vi.restoreAllMocks()
+  dependent.clear.mockReset()
+  dependent.present.mockReset()
+  dependent.setAccount.mockReset()
 })
 
 describe('Atum messaging renderer store', () => {
@@ -299,7 +291,7 @@ describe('Atum messaging renderer store', () => {
     expect($atumMessages.get()['conversation-1']).toEqual([canonical])
   })
 
-  it('opens the exact typed artifact returned by a new foreground specialist message', async () => {
+  it('hands the artifact intents of a new foreground specialist message to the dependent workspace', async () => {
     const conversationId = 'conversation-specialist'
 
     const baseline = message({
@@ -347,9 +339,6 @@ describe('Atum messaging renderer store', () => {
       messages: vi.fn().mockResolvedValueOnce([baseline]).mockResolvedValueOnce([baseline, response])
     })
 
-    resetWorkbenchTabs()
-    setAtumDmWorkspaceAccount('account-a')
-    setAtumDmForegroundConversation(conversationId)
     $atumActiveConversationId.set(conversationId)
     $atumRoster.set([
       {
@@ -363,19 +352,13 @@ describe('Atum messaging renderer store', () => {
         payload: { specialist: 'provider-a' }
       }
     ])
-    setWorkspaceOpen(false)
 
     await loadAtumMessages(conversationId, { markRead: false })
-    expect($workspaceOpen.get()).toBe(false)
+    expect(dependent.present).not.toHaveBeenCalled()
 
     await loadAtumMessages(conversationId, { markRead: false })
-    await vi.waitFor(() =>
-      expect($atumDmArtifactByConversation.get()[conversationId]?.activeResourceId).toBe('reading:exact-42')
-    )
-
-    expect($workspaceOpen.get()).toBe(true)
-    expect(messaging.artifact).toHaveBeenCalledWith(conversationId, 'reading:exact-42')
-    expect($atumDmPreviewByConversation.get()[conversationId]?.url).toBe('https://provider.test/embed/signed-exact-42')
+    expect(dependent.present).toHaveBeenCalledExactlyOnceWith(conversationId, response.metadata?.resource_refs)
+    expect(messaging.artifact).not.toHaveBeenCalled()
   })
 
   it('does not replay an already reconciled presentation intent', async () => {
@@ -410,9 +393,6 @@ describe('Atum messaging renderer store', () => {
         .mockResolvedValueOnce([baseline, response])
     })
 
-    resetWorkbenchTabs()
-    setAtumDmWorkspaceAccount('account-a')
-    setAtumDmForegroundConversation(conversationId)
     $atumActiveConversationId.set(conversationId)
     $atumRoster.set([
       {
@@ -429,14 +409,12 @@ describe('Atum messaging renderer store', () => {
 
     await loadAtumMessages(conversationId, { markRead: false })
     await loadAtumMessages(conversationId, { markRead: false })
-    await vi.waitFor(() => expect(messaging.artifact).toHaveBeenCalledOnce())
-    setWorkspaceOpen(false)
+    expect(dependent.present).toHaveBeenCalledOnce()
 
     await loadAtumMessages(conversationId, { markRead: false })
 
-    expect($workspaceOpen.get()).toBe(false)
-    expect(messaging.artifact).toHaveBeenCalledOnce()
-    expect($atumDmArtifactByConversation.get()[conversationId]?.tabs).toHaveLength(1)
+    expect(dependent.present).toHaveBeenCalledExactlyOnceWith(conversationId, response.metadata?.resource_refs)
+    expect(messaging.messages).toHaveBeenCalledTimes(3)
   })
 
   it('consumes a presentation intent once across concurrent message loads', async () => {
@@ -478,9 +456,6 @@ describe('Atum messaging renderer store', () => {
       messages: vi.fn().mockResolvedValueOnce([baseline]).mockReturnValueOnce(first).mockReturnValueOnce(second)
     })
 
-    resetWorkbenchTabs()
-    setAtumDmWorkspaceAccount('account-a')
-    setAtumDmForegroundConversation(conversationId)
     $atumActiveConversationId.set(conversationId)
     $atumRoster.set([
       {
@@ -502,8 +477,8 @@ describe('Atum messaging renderer store', () => {
     resolveSecond([baseline, response])
     await Promise.all([firstLoad, secondLoad])
 
-    await vi.waitFor(() => expect(messaging.artifact).toHaveBeenCalledOnce())
-    expect($atumDmArtifactByConversation.get()[conversationId]?.tabs).toHaveLength(1)
+    expect(dependent.present).toHaveBeenCalledExactlyOnceWith(conversationId, response.metadata?.resource_refs)
+    expect(messaging.messages).toHaveBeenCalledTimes(3)
   })
 
   it('records a newly loaded background specialist message without taking panel focus', async () => {
@@ -533,9 +508,6 @@ describe('Atum messaging renderer store', () => {
       messages: vi.fn().mockResolvedValueOnce([baseline]).mockResolvedValueOnce([baseline, response])
     })
 
-    resetWorkbenchTabs()
-    setAtumDmWorkspaceAccount('account-a')
-    setAtumDmForegroundConversation('conversation-foreground')
     $atumActiveConversationId.set('conversation-foreground')
     $atumRoster.set([
       {
@@ -549,14 +521,13 @@ describe('Atum messaging renderer store', () => {
         payload: {}
       }
     ])
-    setWorkspaceOpen(false)
 
     await loadAtumMessages(conversationId, { markRead: false })
     await loadAtumMessages(conversationId, { markRead: false })
 
-    expect($workspaceOpen.get()).toBe(false)
+    expect(messaging.messages).toHaveBeenCalledTimes(2)
     expect(messaging.artifact).not.toHaveBeenCalled()
-    expect($atumDmArtifactByConversation.get()[conversationId]).toBeUndefined()
+    expect(dependent.present).not.toHaveBeenCalled()
   })
 
   it('converts the mention span to code points, which is how the hosted validator measures it', async () => {
@@ -980,12 +951,6 @@ describe('Atum messaging renderer store', () => {
       providers: { google: true, password: true }
     })
     setAtumDraft('conversation-1', 'private A draft')
-    setAtumDmConversationPreviewTarget('conversation-1', {
-      kind: 'url',
-      label: 'Account A artifact',
-      source: 'https://files.atum.app/account-a',
-      url: 'https://files.atum.app/account-a'
-    })
     $atumMessages.set({ 'conversation-1': [message()] })
 
     const pending = refreshAtumRoster()
@@ -996,7 +961,7 @@ describe('Atum messaging renderer store', () => {
     expect($atumRoster.get()).toEqual([])
     expect($atumMessages.get()).toEqual({})
     expect($atumDrafts.get()).toEqual({})
-    expect($atumDmPreviewByConversation.get()).toEqual({})
+    expect(dependent.clear).toHaveBeenCalled()
     expect($atumAccountStatus.get().state).toBe('signed_out')
   })
 
@@ -1134,12 +1099,6 @@ describe('Atum messaging renderer store', () => {
       providers: { google: true, password: true }
     })
     setAtumDraft('conversation-1', 'account A only')
-    setAtumDmConversationPreviewTarget('conversation-1', {
-      kind: 'url',
-      label: 'Account A artifact',
-      source: 'https://files.atum.app/account-a',
-      url: 'https://files.atum.app/account-a'
-    })
     // This is the old unscoped registry shape: a local main-owned token must
     // never survive into account B's workbench.
     $sessionPreviewRegistry.set({
@@ -1165,7 +1124,7 @@ describe('Atum messaging renderer store', () => {
     await refreshAtumAccountStatus()
     expect($atumAccountStatus.get().account?.id).toBe('account-b')
     expect($atumDrafts.get()).toEqual({})
-    expect($atumDmPreviewByConversation.get()).toEqual({})
+    expect(dependent.clear).toHaveBeenCalled()
     expect($sessionPreviewRegistry.get()).toEqual({})
   })
 
