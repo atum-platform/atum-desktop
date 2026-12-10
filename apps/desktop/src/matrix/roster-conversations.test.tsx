@@ -27,7 +27,7 @@ import { $founderDraftOpen, closeFounderDraft } from './founder/founder-store'
 import { $matrixMemberAvatars } from './member-avatars'
 import { matrixClock } from './message-time'
 import { bindMatrixHandleOwner, rememberMatrixHandle, resetMatrixHandlesForTest } from './person-handles'
-import { matrixAgentDot, matrixListenerStatus, MatrixRosterConversations } from './roster-conversations'
+import { appBotDirectRoom, matrixAgentDot, matrixListenerStatus, MatrixRosterConversations } from './roster-conversations'
 import { matrixAgentConversationRoom } from './roster-preview'
 
 const owner = '@owner:test'
@@ -2683,6 +2683,123 @@ describe('an official bot in the roster', () => {
 
     renderRoster(moonSnapshot(moonChat({}, { hidden: true }), paused))
     expect(screen.getByRole('button', { name: 'Moon' }).hasAttribute('disabled')).toBe(true)
+  })
+
+  // Its chat is just a Matrix DM with a Matrix user (docs/app-look-chips-typing-direct-open-1210.md).
+  const plainChat = (extra: Partial<MatrixRoom> = {}, appBot: Partial<NonNullable<MatrixRoom['appBot']>> = {}) =>
+    moonChat({ encrypted: false, ...extra }, { pointer: true, ...appBot })
+
+  it('selects its existing chat directly, with no open through main and no "Opening chat…"', async () => {
+    const { command, onOpenApp } = renderRoster(moonSnapshot(plainChat()))
+
+    const row = screen.getByRole('button', { name: 'Moon' })
+    fireEvent.click(row)
+
+    await waitFor(() => expect(command).toHaveBeenCalledExactlyOnceWith({ kind: 'select', roomId: '!moon-chat:test' }))
+    expect(onOpenApp).not.toHaveBeenCalled()
+    expect(row.getAttribute('aria-busy')).toBeNull()
+    expect(row.textContent).not.toContain(matrixAppCopy.en.openingChat)
+  })
+
+  it('opens through main when it has no chat yet', () => {
+    const { command, onOpenApp } = renderRoster(moonSnapshot(null))
+
+    fireEvent.click(screen.getByRole('button', { name: 'Moon' }))
+    expect(onOpenApp).toHaveBeenCalledExactlyOnceWith(moonApp)
+    expect(command).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['the chat was deleted (it must be shown again)', () => moonSnapshot(plainChat({}, { hidden: true }))],
+    ['the chat is encrypted (it is moved out of)', () => moonSnapshot(moonChat())],
+    ['the chat’s encryption is not known yet', () => moonSnapshot(plainChat({ encryptionPending: true }))],
+    ['the person has not given consent', () =>
+      moonSnapshot(plainChat(), moonSnapshotWith({ bot: { ...moonApp.bot!, consent: 'required' } }))],
+    ['the bot left the chat', () =>
+      moonSnapshot(plainChat({ participants: [{ userId: owner, membership: 'join' }, { userId: moonBot, membership: 'leave' }] }))],
+    ['someone else is in the chat', () =>
+      moonSnapshot(
+        plainChat({
+          participants: [
+            { userId: owner, membership: 'join' },
+            { userId: moonBot, membership: 'join' },
+            { userId: '@guest:test', membership: 'join' }
+          ]
+        })
+      )],
+    ['the chat is an invitation', () => moonSnapshot(plainChat({ membership: 'invite' }))],
+    ['the pointer does not name the chat (the roster recovered it)', () =>
+      moonSnapshot(plainChat({}, { pointer: undefined }))],
+    ['the pointer names a history chat the bot invited the person back to', () => {
+      // Review round 2: an empty joined chat the roster prefers, and the pointed invitation (no m.direct).
+      const empty = plainChat({ id: '!empty:test', preview: undefined, lastActiveAt: 0, unreadNotifications: 0 }, { pointer: undefined })
+      const history: MatrixRoom = {
+        id: '!history:test',
+        name: 'Moon',
+        membership: 'invite',
+        encrypted: false,
+        direct: true,
+        participants: [
+          { userId: owner, membership: 'invite' },
+          { userId: moonBot, membership: 'join' }
+        ]
+      }
+      const base = moonSnapshot(empty)
+
+      return { ...base, rooms: [...base.rooms, history] }
+    }],
+    ['the pointer names the empty chat but the bot invited the person back elsewhere (bot only as inviter)', () => {
+      // Review round 2, variant: no m.direct entry and no member list on the invitation, only its inviter.
+      const base = moonSnapshot(plainChat({ id: '!empty:test', preview: undefined, lastActiveAt: 0, unreadNotifications: 0 }))
+      const history: MatrixRoom = {
+        id: '!history:test',
+        name: 'Moon',
+        membership: 'invite',
+        encrypted: false,
+        inviterId: moonBot
+      }
+
+      return { ...base, rooms: [...base.rooms, history] }
+    }],
+    ['there is a pending invitation with the bot', () => {
+      const base = moonSnapshot(plainChat())
+      const invite: MatrixRoom = {
+        id: '!moon-invite:test',
+        name: 'Moon',
+        membership: 'invite',
+        // Its encryption is unknown before joining: any invitation with the bot counts.
+        encrypted: true,
+        participants: [{ userId: moonBot, membership: 'join' }]
+      }
+
+      return { ...base, rooms: [...base.rooms, invite] }
+    }],
+    ['another plain chat with the bot could be its chat', () => {
+      const chat = plainChat()
+      const other = plainChat({ id: '!moon-other:test' }, { current: undefined })
+      const base = moonSnapshot(chat)
+
+      return { ...base, rooms: [...base.rooms, other] }
+    }]
+  ])('still opens through main when %s', (_case, snapshot) => {
+    const { command, onOpenApp } = renderRoster(snapshot())
+
+    // The bot's own row (an invitation is also listed under requests).
+    fireEvent.click(moonRow()!.querySelector('button')!)
+    expect(onOpenApp).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ app_id: moonApp.app_id }))
+    expect(command).not.toHaveBeenCalled()
+  })
+
+  it('selects directly only what the bot’s open would reuse', () => {
+    const chat = plainChat()
+    const rooms = [chat]
+
+    expect(appBotDirectRoom(moonApp, chat, rooms, owner)).toBe(chat)
+    expect(appBotDirectRoom(moonApp, undefined, rooms, owner)).toBeUndefined()
+    expect(appBotDirectRoom(moonApp, plainChat({}, { current: undefined }), rooms, owner)).toBeUndefined()
+    expect(appBotDirectRoom(moonApp, plainChat({ participants: undefined }), rooms, owner)).toBeUndefined()
+    expect(appBotDirectRoom(moonApp, chat, rooms, undefined)).toBeUndefined()
+    expect(appBotDirectRoom({ ...moonApp, bot: null }, chat, rooms, owner)).toBeUndefined()
   })
 
   it('says it is opening, in Vietnamese, and waits', () => {

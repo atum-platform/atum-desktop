@@ -359,7 +359,8 @@ export function appBotDmRooms(client: MatrixClient): Map<string, MatrixRoomAppBo
     const invites = appBotDmInvites(client, marker.botUserId).filter(room => !rooms.has(room.roomId))
     const all = [...held, ...invites]
     const candidates = all.map(room => appBotDmCandidate(client, room.roomId, marker.appId, marker.botUserId))
-    const choice = chooseAppBotDm(appBotDmPointer(client, marker.appId, marker.botUserId), candidates)
+    const pointedId = appBotDmPointer(client, marker.appId, marker.botUserId)
+    const choice = chooseAppBotDm(pointedId, candidates)
 
     all.forEach((room, index) => {
       const hiddenAt = room.getMyMembership() === 'join' ? appBotDmHiddenAt(room) : undefined
@@ -368,6 +369,7 @@ export function appBotDmRooms(client: MatrixClient): Map<string, MatrixRoomAppBo
         appId: marker.appId,
         botUserId: marker.botUserId,
         ...(choice.action !== 'create' && choice.roomId === room.roomId ? { current: true as const } : {}),
+        ...(pointedId === room.roomId ? { pointer: true as const } : {}),
         ...(hiddenAt !== undefined && candidates[index]!.lastMessageAt <= hiddenAt ? { hidden: true as const } : {})
       })
     })

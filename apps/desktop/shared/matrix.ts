@@ -352,6 +352,10 @@ export interface MatrixRoomAppBot {
   botUserId: string
   /** The chat the bot's row opens: the room opening the bot again reuses (src/matrix/app-bot-dm.ts). */
   current?: true
+  /** The account's synced pointer (`io.atum.app_bot.dm.<app>`) names this room. With `current` on a
+   * joined room it is exactly the chat the bot's open reuses unchanged (`chooseAppBotDm` `reused`),
+   * so the row may select it directly. */
+  pointer?: true
   /** The person deleted this chat. Delete chat keeps a bot's room and its history, out of sight,
    * until the bot is opened again or something new arrives in it. */
   hidden?: true
