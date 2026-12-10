@@ -320,5 +320,6 @@ it('recognises only the bound agent’s confirmed settled line for the exact tur
   expect(matrixCloudStopSettled([settled], '@foreign:test', '$owner')).toBe(false)
   expect(matrixCloudStopSettled([{ ...settled, pending: true }], '@agent:test', '$owner')).toBe(false)
   expect(matrixCloudStopSettled([{ ...settled, progress: { ...progress, phase: 'working', kind: 'heartbeat' } }], '@agent:test', '$owner')).toBe(false)
+  expect(matrixCloudStopSettled([{ ...settled, progress: { ...progress, kind: 'heartbeat' } }], '@agent:test', '$owner')).toBe(false)
   expect(matrixCloudStopSettled([settled], undefined, '$owner')).toBe(false)
 })

@@ -41,7 +41,9 @@ The platform slice is live: atum-platform#1142 (`674667746`).
 
     A lapsed typing signal on its own (legacy S1 typing expires at about 30 s while the turn may still run) only
     drops "Stopping…". Stop stays on the same unanswered turn and can be pressed again; it is not dismissed
-    (Codex Sol R1 P1).
+    (Codex Sol R1 P1). The press is kept as an internal `unconfirmed` result, which is retryable and quiet, so
+    S2's settled reply still settles the turn if it lands on a later update than `m.typing: false` (Codex Sol
+    R2 P1). A settled line must carry both `phase` and `kind` `settled` (R2 P2).
   - **`stop_requested` can be retried right away.** "Stopping…" stays visible but the button is enabled. A second
     press sends a fresh request, because the host gives each manual press a new `requestId`. Schedule Stop
     behaves the same way and keeps its stable per-execution request ID.
@@ -71,6 +73,9 @@ The platform slice is live: atum-platform#1142 (`674667746`).
   live turn. It also raised one P2: explicit `state: null` should be refused. Both are fixed in the follow-up
   commit, with regression tests in `use-cloud-stop.test.tsx`, `app.test.tsx`, `cloud-stop.test.ts` and
   `host-stop.test.ts`.
+- Codex Sol R2 raised one P1: when typing dropped before S2's settled direct reply, the press was erased and
+  Stop stayed enabled. It also raised one P2: require `kind: 'settled'`. Both are fixed in the third commit,
+  with regression tests in the hook and app suites. The hook test fails on the R1 code.
 
 ## Verification (local, 2026-12-10)
 

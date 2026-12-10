@@ -152,6 +152,39 @@ describe('what the Stop control says after an owner Stop', () => {
     expect(view.result.current).toMatchObject({ stopping: true, requested: true, ready: false })
   })
 
+  // S2 replies directly with the settled notice when there was no progress line to edit, and
+  // `m.typing: false` can land on the update before it.
+  it('settles the same turn when S2\'s settled reply lands after typing already dropped', async () => {
+    state.useRealTargeting = true
+
+    const question: MatrixMessage = {
+      id: '$active', sender: '@owner:test', body: 'Keep working', timestamp: 1, own: true,
+      encrypted: true, decryptionFailed: false, pending: false, failed: false, attachment: false
+    }
+
+    const view = renderHook(props => useMatrixCloudStop(props), {
+      initialProps: { messages: [question], room, snapshot: { ...snapshot, messages: [question] }, working: true } as Parameters<typeof useMatrixCloudStop>[0]
+    })
+
+    expect(view.result.current).toMatchObject({ shown: true, ready: true, target: '$active' })
+
+    const request = deferred()
+    press(view, request)
+    await act(async () => request.settle('stopping'))
+    view.rerender({ messages: [question], room, snapshot: { ...snapshot, messages: [question] }, working: false })
+    expect(view.result.current).toMatchObject({
+      shown: true, stopping: false, requested: false, ready: true, target: '$active', dismissedEvents: []
+    })
+
+    const settled: MatrixMessage = {
+      ...question, id: '$settled', sender: '@agent:test', own: false, notice: true, body: ' ', timestamp: 2, replyTo: '$active',
+      progress: { profile: 'atum.agent-turns/1.3', scope: 'owner_private', phase: 'settled', kind: 'settled', revision: 1 }
+    }
+
+    view.rerender({ messages: [question, settled], room, snapshot: { ...snapshot, messages: [question, settled] }, working: false })
+    expect(view.result.current).toMatchObject({ shown: false, stopping: false, refused: false, dismissedEvents: ['$active'] })
+  })
+
   it('settles at once when the host answers nothing_running, without a banner', async () => {
     const view = mount()
     const request = deferred()

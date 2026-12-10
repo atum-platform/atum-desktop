@@ -168,6 +168,7 @@ export function matrixCloudStopSettled(
     each.sender === agentId &&
     each.replyTo === eventId &&
     each.progress?.phase === 'settled' &&
+    each.progress.kind === 'settled' &&
     each.progress.scope === 'owner_private' &&
     confirmedProgress(each)))
 }

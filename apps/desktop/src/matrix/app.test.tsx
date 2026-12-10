@@ -3796,6 +3796,31 @@ describe('isolated Matrix composition', () => {
       await waitFor(() => expect(stopCalls()).toHaveLength(2))
       expect(stopCalls()[1]?.[0]).toEqual({ action: 'stopTurn', roomId: '!assistant:test', eventId: '$cloud-ask' })
     })
+
+    it('settles the turn when S2\'s settled reply lands after typing already dropped', async () => {
+      const { emit, bridge } = fixture()
+      bridge.cloudAgent = vi.fn(async () => ({ state: 'stop_requested' as const })) as unknown as MatrixUiBridge['cloudAgent']
+
+      emit({ ...cloud, messages: [question] })
+      fireEvent.click(await screen.findByRole('button', { name: 'Stop' }))
+      expect(await screen.findByRole('button', { name: 'Stopping…' })).toBeTruthy()
+
+      emit({ ...cloud, typing: [], messages: [question] })
+      expect((await screen.findByRole('button', { name: 'Stop' })).hasAttribute('disabled')).toBe(false)
+
+      // No progress line existed, so S2 replies to the source with the settled notice.
+      const settled = {
+        ...progress,
+        id: '$cloud-settled',
+        body: ' ',
+        progress: { ...progress.progress!, phase: 'settled', kind: 'settled', revision: 1 }
+      } as MatrixSnapshot['messages'][number]
+
+      emit({ ...cloud, typing: [], messages: [question, settled] })
+      await waitFor(() => expect(screen.queryByRole('button', { name: /^Stop/u })).toBeNull())
+      expect(screen.queryByText(refusedCopy)).toBeNull()
+      expect(screen.getByRole('button', { name: 'Send' })).toBeTruthy()
+    })
   })
 
   it('keeps an unconfirmed cloud Stop retryable until its target clears, then re-enables for the next one', async () => {

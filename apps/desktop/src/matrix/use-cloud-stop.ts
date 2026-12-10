@@ -46,12 +46,13 @@ interface StopAttempt {
 }
 
 interface StopStatus extends StopAttempt {
-  result: MatrixStopResult | 'sending' | 'refused'
+  /** `unconfirmed`: a `stopping` press whose typing lapsed. Retryable and quiet, still awaiting S2's settled line. */
+  result: MatrixStopResult | 'sending' | 'refused' | 'unconfirmed'
   released?: boolean
 }
 
 /** A press whose turn ended while still unconfirmed has settled; it no longer says "Stopping…". */
-const settle = (result: StopStatus['result']) => (result === 'stopping' ? 'settled' : result)
+const settle = (result: StopStatus['result']) => (result === 'stopping' || result === 'unconfirmed' ? 'settled' : result)
 
 /** The composer and agent desk share the exact-source cloud Stop path. */
 export function useMatrixCloudStop({
@@ -133,7 +134,8 @@ export function useMatrixCloudStop({
 
   // A stopped or refused press is released once its turn stops working. An unconfirmed one needs the
   // turn's own end, S2's settled `io.atum.progress`: a lapsed typing signal only drops "Stopping…" and
-  // keeps Stop retryable on the same turn. No client timer guesses at either.
+  // keeps Stop retryable on the same turn, and the press still settles if that line lands on a later
+  // update (typing can drop before S2's settled reply). No client timer guesses at either.
   useEffect(() => {
     if (!status || status.roomId !== room?.id || status.scheduled || status.released) {
       return
@@ -143,8 +145,12 @@ export function useMatrixCloudStop({
       return
     }
 
-    if (status.result === 'stopping' && !matrixCloudStopSettled(messages, progressAgentId, status.eventId)) {
-      setStatus(current => (current === status ? null : current))
+    const unconfirmed = status.result === 'stopping' || status.result === 'unconfirmed'
+
+    if (unconfirmed && !matrixCloudStopSettled(messages, progressAgentId, status.eventId)) {
+      if (status.result === 'stopping') {
+        setStatus(current => (current === status ? { ...current, result: 'unconfirmed' } : current))
+      }
 
       return
     }
@@ -275,7 +281,7 @@ export function useMatrixCloudStop({
       working: showWorking
     })
 
-  const requested = Boolean(current && current.result !== 'refused' && current.result !== 'stopping')
+  const requested = Boolean(current && !['refused', 'stopping', 'unconfirmed'].includes(current.result))
   const stopping = current?.result === 'sending' || current?.result === 'stopping'
   const stopped = Boolean(
     activeStatus?.scheduled === true &&
