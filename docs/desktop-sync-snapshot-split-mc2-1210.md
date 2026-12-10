@@ -170,6 +170,22 @@ P2s:
 - **Lanes own their keys:** the envelope guard rejects a roster patch that touches open-room keys,
   and the reverse.
 
+## Sol R3 fixes (HOLD `40bc6fa2`, 2 × P1)
+
+1. **A departed assistant ends the run even while members load.** Assistant rooms drop left and
+   banned members from `participants`. A partial room's projection now also carries
+   `departedMembers`: the members the SDK already holds as `leave` or `ban`, sent only with
+   `membersPartial`, so `participants` and the UI are unchanged. `partialRoomMayBePrivate` treats
+   a departed assistant as proof the room is not private, so `assistantRoomInvalidated` returns
+   true.
+2. **Unlock handoff and quit ordering.**
+   - **Handoff:** when an unlock settles and a *different* human host is now current and due,
+     because its ready trigger was absorbed by the in-flight unlock, it is unlocked at once and
+     arms its own retry if that fails.
+   - **Quit:** the quit handler calls `resetOwnerUnlockRetry(true)` as its first statement, before
+     any await. That cancels the timer and sets `ownerUnlockQuitting`, so no unlock starts,
+     re-arms or retries during the asynchronous drain.
+
 ## Deferred (recorded, not built)
 
 - **Preview cache collapse** (`N-T1-C2` step 2: `preview-summary-store` / `preview-reconciliation`

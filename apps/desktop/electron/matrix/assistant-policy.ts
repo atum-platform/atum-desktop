@@ -230,7 +230,11 @@ function partialRoomMayBePrivate(room: MatrixRoom, ownerId: string, agentId: str
   const loaded = room.participants ?? []
   const present = (membership: string) => membership === 'join' || membership === 'invite'
 
-  if (loaded.some(member => present(member.membership) && member.userId !== ownerId && member.userId !== agentId)) {
+  if (
+    loaded.some(member => present(member.membership) && member.userId !== ownerId && member.userId !== agentId) ||
+    // The assistant explicitly left or was banned (assistant rooms drop it from `participants`).
+    room.departedMembers?.includes(agentId)
+  ) {
     return false
   }
 

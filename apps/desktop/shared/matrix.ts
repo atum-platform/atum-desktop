@@ -197,6 +197,9 @@ export interface MatrixRoom {
    * `participants` may miss someone. Privacy decisions that depend on who is in the room
    * (a private assistant chat, a private meeting) fail closed while it is set. */
   membersPartial?: true
+  /** With `membersPartial` only: members the SDK already holds as left or banned. Assistant
+   * rooms drop them from `participants`, so this is how "left" stays distinct from "not loaded". */
+  departedMembers?: string[]
   /** Whether this account's current room power allows a message. Display hint only; main rechecks. */
   canSend?: boolean
   /** The room has end-to-end encryption: always the truth, never stretched to mean "Atum may use

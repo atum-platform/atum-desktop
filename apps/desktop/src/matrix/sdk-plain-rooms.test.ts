@@ -33,6 +33,7 @@ import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 
 import { I18nProvider } from '@/i18n'
 
+import { assistantRoomInvalidated } from '../../electron/matrix/assistant-policy'
 import { appBotPhotoForRenderer } from '../../electron/matrix/bot-api-media'
 import { parseMatrixCommand } from '../../electron/matrix/ipc-policy'
 import type { AppDescriptor } from '../../shared/app-catalog'
@@ -628,6 +629,31 @@ describe('split delivery and lazy members on the person’s SDK (M-C2)', () => {
     await settle()
     expect(f.rebuilds()).toBeGreaterThan(rebuilds)
     expect(f.latest().rooms.find(value => value.id === roomId)?.unreadNotifications).toBe(1)
+  })
+
+  // Sol R3 P1 #1: a real SDK room, members not loaded, the assistant's membership is `leave`.
+  it('ends the assistant run when the assistant left a room still loading its members', async () => {
+    const rooms: Record<string, Room> = {}
+    const f = await sdkFor(owner, client => {
+      for (const [id, membership] of [['!left:test', 'leave'], ['!still:test', 'join']] as const) {
+        const room = holdRoom(client, id, { lazy: true, type: MATRIX_ASSISTANT_ROOM_TYPE, members: { [agent]: membership } })
+        vi.spyOn(room, 'loadMembersIfNeeded').mockImplementation(() => new Promise<boolean>(() => {}))
+        rooms[id] = room
+      }
+    }, undefined, false, { lazyLoadMembers: true })
+
+    await vi.waitFor(() => expect(f.latest().rooms.some(value => value.id === '!left:test')).toBe(true))
+    expect(rooms['!left:test']!.membersLoaded()).toBe(false)
+    const left = f.latest().rooms.find(value => value.id === '!left:test')!
+    const still = f.latest().rooms.find(value => value.id === '!still:test')!
+
+    // The projection drops the departed assistant from participants, but keeps the departure.
+    expect(left).toMatchObject({ membersPartial: true, departedMembers: [agent] })
+    expect(left.participants?.map(value => value.userId)).not.toContain(agent)
+    expect(assistantRoomInvalidated([{ ...left, plainAgent: true }], left.id, owner, agent)).toBe(true)
+    // Still joined, rest unknown: the run goes on.
+    expect(still).not.toHaveProperty('departedMembers')
+    expect(assistantRoomInvalidated([{ ...still, plainAgent: true }], still.id, owner, agent)).toBe(false)
   })
 
   it('never projects a partial room on an SDK without lazy members (agent and controller engines)', async () => {

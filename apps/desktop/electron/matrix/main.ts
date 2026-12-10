@@ -1731,6 +1731,8 @@ let ownerUnlockRetryAt = 0
 /** The retry of a failed silent unlock, on its own clock: snapshots are deduplicated and typing
  * skips them (M-C2), so an idle Mac may see no further snapshot to retry on. */
 let ownerUnlockRetryTimer: ReturnType<typeof setTimeout> | undefined
+/** Set when a quit begins, before its asynchronous drain: no unlock starts, re-arms or retries. */
+let ownerUnlockQuitting = false
 /** The human host this Mac already asked the person's other devices for (device-approval.ts). */
 let approvalAsked: Host | undefined
 /** The human host whose device was given its name (device-name.ts), once per sign-in. */
@@ -1908,7 +1910,8 @@ function clearOwnerUnlockRetry() {
 
 /** A new human host, a sign-out or a quit: no pending retry, and no cooldown left over from a
  * host that is gone, so a replacement unlocks as soon as it is ready (and arms its own retry). */
-function resetOwnerUnlockRetry() {
+function resetOwnerUnlockRetry(quitting = false) {
+  ownerUnlockQuitting ||= quitting
   clearOwnerUnlockRetry()
   ownerUnlockRetryAt = 0
 }
@@ -1917,7 +1920,7 @@ function resetOwnerUnlockRetry() {
 function unlockOwner(reason: string): Promise<MatrixOwnerUnlock | undefined> {
   const humanHost = hosts.get('human')
 
-  if (!humanHost || closing) {
+  if (!humanHost || closing || ownerUnlockQuitting) {
     return Promise.resolve(undefined)
   }
 
@@ -1932,7 +1935,7 @@ function unlockOwner(reason: string): Promise<MatrixOwnerUnlock | undefined> {
       console.warn(`[Matrix] owner unlock reason=${reason} ok=false code=${code}`)
 
       // A host replaced meanwhile left no cooldown for its successor (resetOwnerUnlockRetry).
-      if (closing || hosts.get('human') !== humanHost) {
+      if (closing || ownerUnlockQuitting || hosts.get('human') !== humanHost) {
         return undefined
       }
 
@@ -1944,7 +1947,7 @@ function unlockOwner(reason: string): Promise<MatrixOwnerUnlock | undefined> {
         ownerUnlockRetryAt = 0
 
         // Only the same person's host, still signed in and still due, with no snapshot needed.
-        if (!closing && hosts.get('human') === humanHost && ownerUnlockDue(humanHost, state)) {
+        if (!closing && !ownerUnlockQuitting && hosts.get('human') === humanHost && ownerUnlockDue(humanHost, state)) {
           void unlockOwner('retry')
         }
       }, 30_000)
@@ -1954,6 +1957,14 @@ function unlockOwner(reason: string): Promise<MatrixOwnerUnlock | undefined> {
     .finally(() => {
       if (ownerUnlockRunning === running) {
         ownerUnlockRunning = undefined
+      }
+
+      // Handoff: a replacement host that became ready while this one's unlock was in flight had
+      // its own trigger absorbed by it. Unlock the current host now if it still needs it.
+      const current = hosts.get('human')
+
+      if (!closing && !ownerUnlockQuitting && current && current !== humanHost && ownerUnlockDue(current, state)) {
+        void unlockOwner('handoff')
       }
     })
 
@@ -28277,6 +28288,8 @@ if (stagedRecovery === 'exiting') {
     'before-quit',
     createMatrixQuitHandler(
       async () => {
+        // Before any await: no silent-unlock retry may fire, or re-arm, during the quit drain.
+        resetOwnerUnlockRetry(true)
         // Presence is network best effort; it must not gate local credential saves.
         void ownPresence.offline().catch(() => {})
 

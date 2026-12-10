@@ -38,7 +38,7 @@ function helpers(context: object) {
 
   return runInNewContext(code, sandbox) as {
     unlockOwner(reason: string): Promise<unknown>
-    resetOwnerUnlockRetry(): void
+    resetOwnerUnlockRetry(quitting?: boolean): void
     ownerUnlockDue(host: unknown, view: unknown): boolean
   }
 }
@@ -52,6 +52,7 @@ function harness() {
     ownerUnlockRetryAt: 0,
     ownerUnlockRetryTimer: undefined as ReturnType<typeof setTimeout> | undefined,
     closing: false,
+    ownerUnlockQuitting: false,
     state: { state: 'ready', security: { storage: 'present' }, identity: host.identity } as Record<string, unknown>
   }
 
@@ -181,12 +182,16 @@ describe('silent unlock retry (M-C2, Sol R1 P1 #5)', () => {
     const hostB = { identity: { userId: '@owner:test', deviceId: 'DEV' } }
     f.hosts.set('human', hostB)
     f.resetOwnerUnlockRetry()
+    // Host B's own attempt (the handoff) succeeds.
+    f.unlockOwnerNow.mockResolvedValueOnce({ state: 'unlocked' } as never)
     fail(new Error('matrix_offline'))
     await running
+    await vi.advanceTimersByTimeAsync(0)
 
+    // Host A's failure left no cooldown and no timer; host B was tried at once, and succeeded.
+    expect(f.unlockOwnerNow.mock.calls.map(call => (call as unknown[])[0])).toEqual([expect.anything(), hostB])
     expect(f.vars.ownerUnlockRetryAt).toBe(0)
     expect(f.vars.ownerUnlockRetryTimer).toBeUndefined()
-    expect(f.ownerUnlockDue(hostB, f.vars.state)).toBe(true)
   })
 
   it('cancels a pending retry at once on sign-out and on quit: no stray callback', async () => {
@@ -213,8 +218,80 @@ describe('silent unlock retry (M-C2, Sol R1 P1 #5)', () => {
   it('wires the reset into host registration, sign-out and both quit paths', () => {
     const text = source.getFullText()
 
-    expect(text).toMatch(/hosts\.set\(role, host\)\n\n  if \(role === 'human'\) \{\n    resetOwnerUnlockRetry\(\)/)
+    expect(text).toMatch(/hosts\.set\(role, host\)\n\n {2}if \(role === 'human'\) \{\n {4}resetOwnerUnlockRetry\(\)/)
     expect(text).toMatch(/case 'signOut': \{[^}]*?resetOwnerUnlockRetry\(\)/)
     expect(text.match(/closing = true\n\s+resetOwnerUnlockRetry\(\)/g)).toHaveLength(2)
+  })
+
+  // Sol R3 P1 #5: host B became ready while host A's unlock was still in flight.
+  it('hands off to a replacement host whose ready trigger was absorbed by the old host’s unlock', async () => {
+    vi.useFakeTimers()
+    const f = harness()
+    let failA!: (error: Error) => void
+    f.unlockOwnerNow.mockImplementationOnce(() => new Promise((_resolve, reject) => { failA = reject }))
+
+    const runningA = f.unlockOwner('sync')
+    const hostB = { identity: { userId: '@owner:test', deviceId: 'DEV' } }
+    f.hosts.set('human', hostB)
+    f.resetOwnerUnlockRetry()
+    // B's ready snapshot asks while A's unlock still runs: absorbed, no second attempt yet.
+    expect(f.ownerUnlockDue(hostB, f.vars.state)).toBe(false)
+    void f.unlockOwner('sync')
+    expect(f.unlockOwnerNow).toHaveBeenCalledTimes(1)
+
+    failA(new Error('matrix_offline'))
+    await runningA
+    await vi.advanceTimersByTimeAsync(0)
+
+    // B is unlocked straight away, not stranded with no attempt and no timer.
+    expect(f.unlockOwnerNow).toHaveBeenCalledTimes(2)
+    expect(f.unlockOwnerNow.mock.calls[1]).toEqual([hostB, expect.any(Function)])
+    // B failed too: its own retry is armed and fires.
+    expect(f.vars.ownerUnlockRetryTimer).toBeDefined()
+    await vi.advanceTimersByTimeAsync(30_000)
+    expect(f.unlockOwnerNow).toHaveBeenCalledTimes(3)
+  })
+
+  it('stops every unlock path from the first line of a quit, through its asynchronous drain', async () => {
+    vi.useFakeTimers()
+    const f = harness()
+    await f.unlockOwner('sync')
+    expect(f.vars.ownerUnlockRetryTimer).toBeDefined()
+
+    // The quit handler's first statement, before any await.
+    f.resetOwnerUnlockRetry(true)
+    expect(vi.getTimerCount()).toBe(0)
+
+    // The drain runs (closing is still false): nothing fires, starts, or re-arms meanwhile.
+    await f.unlockOwner('sync')
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(f.unlockOwnerNow).toHaveBeenCalledTimes(1)
+    expect(f.vars.ownerUnlockRetryTimer).toBeUndefined()
+  })
+
+  it('arms nothing when an unlock that began before the quit fails during the drain', async () => {
+    vi.useFakeTimers()
+    const f = harness()
+    let fail!: (error: Error) => void
+    f.unlockOwnerNow.mockImplementationOnce(() => new Promise((_resolve, reject) => { fail = reject }))
+
+    const running = f.unlockOwner('sync')
+    f.resetOwnerUnlockRetry(true)
+    fail(new Error('matrix_offline'))
+    await running
+    await vi.advanceTimersByTimeAsync(60_000)
+
+    expect(f.unlockOwnerNow).toHaveBeenCalledTimes(1)
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('resets before the quit handler’s first await', () => {
+    const text = source.getFullText()
+    const start = text.indexOf('createMatrixQuitHandler(\n      async () => {')
+    const body = text.slice(start, start + 2_000)
+
+    expect(start).toBeGreaterThan(0)
+    expect(body.indexOf('resetOwnerUnlockRetry(true)')).toBeGreaterThan(0)
+    expect(body.indexOf('resetOwnerUnlockRetry(true)')).toBeLessThan(body.indexOf('await '))
   })
 })

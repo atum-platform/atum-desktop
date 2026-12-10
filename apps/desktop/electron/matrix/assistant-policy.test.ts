@@ -382,6 +382,16 @@ describe('native assistant boundary independent of SDK liveness', () => {
         assistantRoomInvalidated(partial([owner, agent, { userId: '@third:test', membership }]), room.id, owner.userId, agent.userId)
       ).toBe(true)
     }
+    // Sol R3 P1 #1: assistant rooms drop a departed assistant from `participants`; the SDK's
+    // explicit leave/ban still ends the run while the rest of the list is loading.
+    for (const departed of [[agent.userId], [agent.userId, '@old:test']]) {
+      expect(
+        assistantRoomInvalidated([{ ...room, membersPartial: true, participants: [owner], departedMembers: departed }], room.id, owner.userId, agent.userId)
+      ).toBe(true)
+    }
+    expect(
+      assistantRoomInvalidated([{ ...room, membersPartial: true, participants: [owner, agent], departedMembers: ['@old:test'] }], room.id, owner.userId, agent.userId)
+    ).toBe(false)
     // So does the assistant having left, or a room that is not an assistant room at all.
     expect(
       assistantRoomInvalidated(partial([owner, { ...agent, membership: 'leave' }]), room.id, owner.userId, agent.userId)

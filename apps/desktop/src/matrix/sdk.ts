@@ -225,6 +225,7 @@ import { scanMatrixInvocations, watchMatrixInvocations } from './invocation-list
 import { discoveryReport } from './joined-room-discovery'
 import {
   MATRIX_MEMBER_GATE_MS,
+  matrixDepartedMembers,
   matrixEagerMemberRoom,
   matrixLazyMemberLoader,
   matrixMembersComplete
@@ -2190,7 +2191,7 @@ export async function startMatrixSdk(
           conversation: projectedConversationMarker(r, configuration.userId),
           conversationOwnerId: configuration.userId,
           ...(roomTyping?.length ? { typing: roomTyping } : {}),
-          ...(membersPartial ? { membersPartial: true as const } : {}),
+          ...(membersPartial ? { membersPartial: true as const, ...matrixDepartedMembers(r) } : {}),
           ...(appBot ? { appBot } : {})
         }
       })

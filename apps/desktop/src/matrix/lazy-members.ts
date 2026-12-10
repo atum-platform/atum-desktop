@@ -36,6 +36,16 @@ export function matrixMembersComplete(room: Room): boolean {
   return room.membersLoaded()
 }
 
+/** Members this client already holds as left or banned, for a partial room's projection. */
+export function matrixDepartedMembers(room: Room): { departedMembers?: string[] } {
+  const departed = room.currentState
+    .getMembers()
+    .filter(member => member.membership === 'leave' || member.membership === 'ban')
+    .map(member => member.userId)
+
+  return departed.length ? { departedMembers: departed } : {}
+}
+
 /** Whether the background completer (and the start gate) takes this room without it being opened. */
 export function matrixEagerMemberRoom(room: Room): boolean {
   return room.getInvitedAndJoinedMemberCount() <= MATRIX_EAGER_MEMBER_ROOM_LIMIT
