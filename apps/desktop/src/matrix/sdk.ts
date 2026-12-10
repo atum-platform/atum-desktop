@@ -8416,6 +8416,11 @@ export async function startMatrixSdk(
         await crypto.forceDiscardSession(command.roomId)
 
         return null
+
+      // Main resolves agentConversation, cacheRoster, groupPolicy and the web-preview kinds itself; any
+      // other kind is not engine vocabulary and is refused rather than answered with undefined.
+      default:
+        throw new Error('matrix_command_invalid')
     }
   }
 

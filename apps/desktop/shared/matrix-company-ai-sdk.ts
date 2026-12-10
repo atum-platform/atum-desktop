@@ -196,7 +196,12 @@ export interface MatrixCompanyPrivateCosGreetingRequest extends MatrixCompanyPri
  * Read-only probe of the bound private room for the platform welcome this agent already emitted.
  * `absent` is verified absence (pagination ended cleanly); `incomplete` must never be treated as absence.
  */
-export type MatrixCompanyPrivateCosGreetingProbeRequest = MatrixCompanyPrivateCosScope
+export interface MatrixCompanyPrivateCosGreetingProbeRequest extends MatrixCompanyPrivateCosScope {
+  /** This company's board (`atum_private.company_boards.id`); not derivable from the company id. */
+  boardId: string
+  /** The getting-started card: `md5('atum.company-board.welcome/2:card:' || companyId || ':getting_started')::uuid`. */
+  cardId: string
+}
 export type MatrixCompanyPrivateCosGreetingProbeIncompleteReason =
   'page_cap' | 'request_failed' | 'missing_token' | 'invalid_response'
 export type MatrixCompanyPrivateCosGreetingProbeValue =

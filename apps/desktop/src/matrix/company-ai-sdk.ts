@@ -861,50 +861,53 @@ export async function publishCompanyPrivateCosGreeting(
 const GREETING_PROBE_PAGES = 20
 const GREETING_PROBE_LIMIT = 100
 
-/** The two welcome forms `0395` emits, each with its locale's board and getting-started card link titles. */
-const PRIVATE_COS_WELCOMES = [
-  {text: 'Welcome! I’m your private Chief of Staff—ask @Chief of Staff here, or open your company board.',
-    board: 'Open company board', card: 'How to use your company space'},
-  {text: 'Chào mừng bạn! Tôi là Chief of Staff riêng của bạn—hãy hỏi @Chief of Staff tại đây hoặc mở bảng công ty.',
-    board: 'Mở bảng công ty', card: 'Cách dùng không gian công ty'}
+const PRIVATE_COS_WELCOME_TEXTS = [
+  'Welcome! I’m your private Chief of Staff—ask @Chief of Staff here, or open your company board.',
+  'Chào mừng bạn! Tôi là Chief of Staff riêng của bạn—hãy hỏi @Chief of Staff tại đây hoặc mở bảng công ty.'
 ] as const
 
-/** Only the exact emitted welcome: this agent, the bound member mention, the agent pill and this company's link. */
-function privateCosWelcome(event: MatrixEvent, scope: MatrixCompanyPrivateCosScope): boolean {
-  const body = event.getSender() === scope.agentUserId && event.getRoomId() === scope.roomId ? textContent(event) : null
+/**
+ * The emitted welcome, by the same test `0625`'s acknowledgement applies: this agent, exactly the bound
+ * member mentioned, the agent pill, one of the two `0395` texts, and this company's board or its
+ * deterministic getting-started card as the link.
+ */
+function privateCosWelcome(event: MatrixEvent, command: MatrixCompanyPrivateCosGreetingProbeRequest): boolean {
+  const body = event.getSender() === command.agentUserId ? textContent(event) : null
   const content = event.getContent()
   const mentions = mentionedUserIds(content)
+  const board = `https://atumplatform.com/#atum-board/${command.companyId}/${command.boardId}`
 
-  if (body === null || mentions.length !== 1 || mentions[0] !== scope.memberUserId ||
-      content.format !== 'org.matrix.custom.html' || typeof content.formatted_body !== 'string') {return false}
+  return body !== null && mentions.length === 1 && mentions[0] === command.memberUserId &&
+    typeof content.formatted_body === 'string' &&
+    content.formatted_body.includes(`<a href="https://matrix.to/#/${command.agentUserId}">@Chief of Staff</a>`) &&
+    PRIVATE_COS_WELCOME_TEXTS.some(text => body.startsWith(`${text}\n\n`)) &&
+    [board, `${board}/card/${command.cardId}`].some(link => body.endsWith(`: ${link}`))
+}
 
-  const pill = `<a href="${escapeHtml(`https://matrix.to/#/${scope.agentUserId}`)}">@Chief of Staff</a>`
-
-  return PRIVATE_COS_WELCOMES.some(copy => [copy.board, copy.card].some(title => {
-    const prefix = `${copy.text}\n\n${title}: `
-    const url = body.startsWith(prefix) ? body.slice(prefix.length) : ''
-
-    return BOARD_LINK.exec(url)?.[1] === scope.companyId && url.includes('/card/') === (title === copy.card) &&
-      content.formatted_body === `${escapeHtml(copy.text).replace('@Chief of Staff', pill)}` +
-        `<br><br><a href="${escapeHtml(url)}">${escapeHtml(title)}</a>`
-  }))
+function probeWireEvent(raw: unknown, roomId: string): raw is Record<string, unknown> {
+  return record(raw) && typeof raw.event_id === 'string' && EVENT_ID.test(raw.event_id) && raw.room_id === roomId &&
+    typeof raw.sender === 'string' && typeof raw.type === 'string' && record(raw.content)
 }
 
 /**
  * Before any greeting send: read this agent's own messages in the bound private room forward from
- * the room's start. `absent` only when pagination ended cleanly; anything short of that is `incomplete`.
+ * the room's start. `absent` only for an empty final page with no `end` after an unbroken token chain;
+ * anything short of that is `incomplete`.
  */
 export async function probeCompanyPrivateCosGreeting(
   client: MatrixClient,
   command: MatrixCompanyPrivateCosGreetingProbeRequest,
   active: () => boolean = () => true
 ): Promise<MatrixCompanyPrivateCosGreetingProbeValue> {
-  if (!active() || client.getUserId() !== command.agentUserId) {return unavailable()}
+  if (!active() || client.getUserId() !== command.agentUserId || !UUID.test(command.boardId) ||
+      !UUID.test(command.cardId)) {return unavailable()}
+
   const room = privateCosRoom(client, command, 'agent')
 
   const filter = Filter.fromJson(null, 'company-private-cos-greeting-probe',
     {room: {timeline: {types: [EventType.RoomMessage], senders: [command.agentUserId]}}})
 
+  const seen = new Set<string>()
   let from: string | null = null
 
   for (let page = 0; page < GREETING_PROBE_PAGES; page += 1) {
@@ -913,30 +916,33 @@ export async function probeCompanyPrivateCosGreeting(
     const batch = await client.createMessagesRequest(room.roomId, from, GREETING_PROBE_LIMIT, Direction.Forward, filter)
       .catch(() => null)
 
+    if (!active()) {return unavailable()}
+
     if (batch === null) {return {state: 'incomplete', reason: 'request_failed'}}
 
     if (!record(batch) || !Array.isArray(batch.chunk) || batch.chunk.length > GREETING_PROBE_LIMIT ||
         batch.end !== undefined && pageToken(batch.end) === null) {return {state: 'incomplete', reason: 'invalid_response'}}
 
-    if (pageToken(batch.start) === null) {return {state: 'incomplete', reason: 'missing_token'}}
+    const start = pageToken(batch.start)
+    const end = pageToken(batch.end)
+
+    if (!start || !end && batch.chunk.length > 0) {return {state: 'incomplete', reason: 'missing_token'}}
+
+    // An unbroken chain: each page starts where the last ended, and no token is ever revisited.
+    if (from !== null && start !== from || end !== null && (end === start || seen.has(end))) {
+      return {state: 'incomplete', reason: 'invalid_response'}
+    }
+
+    seen.add(start)
 
     for (const raw of batch.chunk) {
-      const event = record(raw) ? new MatrixEvent(raw as never) : null
-      const eventId = event?.getId()
+      if (!probeWireEvent(raw, room.roomId)) {return {state: 'incomplete', reason: 'invalid_response'}}
 
-      if (!event || !eventId || !EVENT_ID.test(eventId) || event.getRoomId() !== room.roomId) {
-        return {state: 'incomplete', reason: 'invalid_response'}
-      }
-
-      if (privateCosWelcome(event, command)) {return {state: 'found', eventId}}
+      if (privateCosWelcome(new MatrixEvent(raw as never), command)) {return {state: 'found', eventId: raw.event_id as string}}
     }
 
     // Matrix omits `end` only when no further events are available: the forward walk is complete.
-    const end = pageToken(batch.end)
-
     if (!end) {return {state: 'absent'}}
-
-    if (end === from) {return {state: 'incomplete', reason: 'invalid_response'}}
     from = end
   }
 

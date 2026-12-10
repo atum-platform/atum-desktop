@@ -40,7 +40,8 @@ const powerLevels = {users: {'@manager:test': 100 as const, [memberUserId]: 0 as
 const scope = {roomId, companyId, memberPrincipal: '00000000-0000-4000-8000-ef2223ad86ad',
   membershipIncarnation: incarnation, executorId, attemptId, memberUserId, agentUserId, managerUserId: '@manager:test',
   roomName: 'Chief of Staff' as const, historyVisibility: 'joined' as const, joinRule: 'invite' as const,
-  guestAccess: 'forbidden' as const, powerLevels}
+  guestAccess: 'forbidden' as const, powerLevels, boardId: '00000000-0000-4000-8000-7b0cac15d6b0',
+  cardId: '00000000-0000-4000-8000-ed2914fe0e5a'}
 
 afterEach(async () => {
   await Promise.all(stops.splice(0).map(stop => stop()))
@@ -127,7 +128,7 @@ describe('companyPrivateCosGreetingProbe through the SDK host seam', () => {
       origin_server_ts: 1, content: greetingContent}
 
     const messages = vi.spyOn(client, 'createMessagesRequest')
-      .mockResolvedValueOnce({start: 's0', chunk: [welcome]} as never)
+      .mockResolvedValueOnce({start: 's0', end: 'p1', chunk: [welcome]} as never)
       .mockResolvedValueOnce({start: 's0', chunk: []} as never)
       .mockRejectedValueOnce(new Error('matrix_http_502'))
 
@@ -141,17 +142,15 @@ describe('companyPrivateCosGreetingProbe through the SDK host seam', () => {
     expect(messages.mock.calls[0]?.slice(0, 4)).toEqual([roomId, null, 100, 'f'])
   })
 
-  it('refuses a probe outside the bound room scope; an unknown command kind never probes', async () => {
+  it('refuses a probe outside the bound room scope and an unknown command kind', async () => {
     const {client, command} = await hostedSdk()
     const messages = vi.spyOn(client, 'createMessagesRequest')
 
     await expect(command({kind: 'companyPrivateCosGreetingProbe', ...scope,
       companyId: '00000000-0000-4000-8000-876425eb0072'}))
       .resolves.toEqual({ok: false, value: 'matrix_company_ai_unavailable'})
-    // The sdk.ts switch has no default arm: an unknown kind runs nothing and yields no probe state, so the
-    // controller's strict result check (found | absent | incomplete) is what refuses it.
     await expect(command({kind: 'companyPrivateCosGreetingProbeAll', ...scope}))
-      .resolves.toEqual({ok: true, value: undefined})
+      .resolves.toEqual({ok: false, value: 'matrix_command_invalid'})
     expect(messages).not.toHaveBeenCalled()
   })
 })
