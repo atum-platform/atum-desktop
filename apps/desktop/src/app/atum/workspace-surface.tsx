@@ -2,7 +2,7 @@ import { type ReactNode, useEffect, useLayoutEffect, useRef } from 'react'
 
 import { Tip, TipSide } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
-import { ATUM_WORKSPACE_MAX_PERCENT, ATUM_WORKSPACE_MIN_PERCENT } from '@/lib/atum-shell-geometry'
+import { ATUM_WORKSPACE_MAX_PERCENT, ATUM_WORKSPACE_MIN_PERCENT, fitAtumSidePanelWidth } from '@/lib/atum-shell-geometry'
 import { ArrowsDiagonal, ArrowsDiagonalMinimize, LayoutSidebarRight, Plus, X } from '@/lib/icons'
 import { FOCUSED_LOCAL_TAB_CLOSE_EVENT } from '@/lib/local-tab-close'
 import { cn } from '@/lib/utils'
@@ -178,7 +178,7 @@ export function AtumWorkspaceSurface({
     const fit = () => {
       const split = splitWidth()
       const current = sizing.current.percent
-      const narrow = sizing.current.fitWidth
+      const narrow = sizing.current.fitWidth ?? fitAtumSidePanelWidth
       const width = preferredWidth != null ? (narrow ? narrow(preferredWidth, split) : preferredWidth) : null
       const target = clampPercent(width != null ? (width / split) * 100 : current, split)
 

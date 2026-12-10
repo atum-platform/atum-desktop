@@ -273,6 +273,12 @@ export interface MatrixCompanyWorkspaceProps {
    * The owner verifies the current account's Matrix membership before acting.
    */
   onOpenChannel(roomId: string, isCurrent?: () => boolean): Promise<void>
+  /**
+   * The room this account last had open in a company (a channel, a company DM, its bot DM or the company's notes),
+   * still joined, from screen-selection.ts: switching back to the company restores it before its last or default
+   * channel (REQ-DESKTOP-SHELL-POLISH-ISOLATION-01).
+   */
+  rememberedRoomId?(companyId: string): string | undefined
   /** Uses the existing company-room invitation helper without selecting or navigating. */
   onAcceptPrivateCosInvite?(roomId: string, isCurrent?: () => boolean): Promise<void>
   /** Full-state verification failed after join: leave and hide the bound look-alike. */
@@ -416,7 +422,7 @@ export function MatrixCompanyWorkspace({ accountKey, activeRoomId, activity: syn
     onAcceptPrivateCosInvite, onChannelVisibilityChange, onFollowCompanyThread, onOpenActivityItem, onOpenChannel,
     onOpenCompanyDraft, onOpenCompanyThread, onOpenPinned,
     onOpenSavedMessage, onOpenSearchResult, onOpenThread, onPurgeCompanyDraft, onSendCompanyDraft, onReadCompanyThread, onLoadOlderCompanyThreads, onLoadOlderCompanyMentions,
-    onRejectPrivateCosRoom, preferredCompanyId,
+    onRejectPrivateCosRoom, preferredCompanyId, rememberedRoomId,
     threads = [] }: MatrixCompanyWorkspaceProps) {
   const { locale } = useI18n()
   const copy = matrixCompanyCopy(locale)
@@ -559,6 +565,8 @@ export function MatrixCompanyWorkspace({ accountKey, activeRoomId, activity: syn
   })
 
   openChannelRef.current = onOpenChannel
+  const rememberedRoomIdRef = useRef(rememberedRoomId)
+  rememberedRoomIdRef.current = rememberedRoomId
   roomsRef.current = rooms
 
   // This is intentionally assigned while rendering: a promise that resolves
@@ -1271,9 +1279,20 @@ export function MatrixCompanyWorkspace({ accountKey, activeRoomId, activity: syn
     void loadChannels(companyId, scope)
 
     if (openLastChannel) {
-      void convergeToDefaultChannel(companyId, readLastChannelId(accountKey, companyId) ?? null, scope)
+      // The company's own last room first (a DM or its notes as much as a channel), so coming back never trades it
+      // for the last or default channel; a room that no longer opens falls back to that channel.
+      const remembered = rememberedRoomIdRef.current?.(companyId)
+      const still = () => inScope(scope) && selectedCompanyIdRef.current === companyId
+
+      if (remembered) {
+        void openChannelRef.current(remembered, still).catch(() => {
+          if (still()) {void convergeToDefaultChannel(companyId, readLastChannelId(accountKey, companyId) ?? null, scope)}
+        })
+      } else {
+        void convergeToDefaultChannel(companyId, readLastChannelId(accountKey, companyId) ?? null, scope)
+      }
     }
-  }, [accountKey, clearProjectSelection, closeCompanyDialogs, convergeToDefaultChannel, loadChannels, readCompany])
+  }, [accountKey, clearProjectSelection, closeCompanyDialogs, convergeToDefaultChannel, inScope, loadChannels, readCompany])
 
   const openJoinedCompany = async (companyId: string) => {
     selectCompany(companyId, false)

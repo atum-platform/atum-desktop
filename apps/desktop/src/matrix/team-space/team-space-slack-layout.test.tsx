@@ -526,6 +526,9 @@ describe('Team Space’s Slack layout reaches the bot DM and the company “You�
       expect(divider.className).not.toContain('-ms-[3.75rem]')
     }
 
+    // The band the stylesheet fills and rounds (slack-layout.css) is this room's dock edge.
+    expect(container!.querySelector('[data-matrix-dock-edge]')?.matches('[data-team-space-layout] [data-matrix-dock-edge]')).toBe(true)
+
     const tints = container!.querySelectorAll('[data-matrix-mentioned]')
     expect(tints.length).toBe(tinted ? 1 : 0)
 
@@ -537,6 +540,18 @@ describe('Team Space’s Slack layout reaches the bot DM and the company “You�
     expect(SLACK_CSS).toContain("[data-team-space-layout] [data-slot='aui_user-message-root'] { align-items: stretch; }")
     expect(SLACK_CSS).toContain("[data-team-space-layout] [data-slot='composer-root'] { width: calc(100% - 2.5rem + 10px);")
     expect(SLACK_CSS).toContain('[data-team-space-layout] { --composer-width: 100%;')
+  })
+
+  // REQ-DESKTOP-SHELL-POLISH-ISOLATION-01 (owner 2026-12-10): beside the open channel overview the main card's
+  // lower-right corner was square. The solid dock band ends at the card's edge there, past any rounded clip, so
+  // it carries the card's own bottom corners.
+  it('rounds the solid dock band to the main card’s bottom corners', () => {
+    const rule = SLACK_CSS.slice(SLACK_CSS.indexOf('[data-team-space-layout] [data-matrix-dock-edge] {'))
+    const body = rule.slice(0, rule.indexOf('}'))
+
+    expect(body).toContain('background: var(--atum-main-bg, var(--atum-card));')
+    expect(body).toContain('border-end-start-radius: var(--atum-r-panel);')
+    expect(body).toContain('border-end-end-radius: var(--atum-r-panel);')
   })
 
   it.each([1440, 900])('draws the verified bot DM as Slack rows at %ipx, with no mention tint in a DM', async width => {

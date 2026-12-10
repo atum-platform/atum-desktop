@@ -3,11 +3,13 @@
  * in CSS px keyed by the app's catalog id, in this device's renderer storage, never synced.
  */
 
-/** Below this an app page is cramped; the panel never splits narrower. */
-export const APP_PANEL_MIN_WIDTH = 360
+import { ATUM_CHAT_MIN_WIDTH_BESIDE_PANEL, ATUM_SIDE_PANEL_MIN_WIDTH, fitAtumSidePanelWidth } from '@/lib/atum-shell-geometry'
+
+/** Below this an app page is cramped; the panel never splits narrower (every side panel's floor). */
+export const APP_PANEL_MIN_WIDTH = ATUM_SIDE_PANEL_MIN_WIDTH
 export const APP_PANEL_MAX_WIDTH = 1200
 /** Below this, the chat beside an open side panel is too narrow to read. */
-export const MIN_CHAT_WIDTH_BESIDE_PANEL = 440
+export const MIN_CHAT_WIDTH_BESIDE_PANEL = ATUM_CHAT_MIN_WIDTH_BESIDE_PANEL
 
 const STORAGE_KEY = 'atum.app-panel.width.v1'
 const MAX_REMEMBERED = 64
@@ -57,6 +59,4 @@ export function appPanelCramped(splitWidth: number): boolean {
  * A remembered width, narrowed so the chat keeps its 440 px beside it while both fit: never wider
  * than the split minus the chat's floor, never narrower than the panel's own 360 px floor.
  */
-export function fitAppPanelWidth(saved: number, splitWidth: number): number {
-  return Math.min(saved, Math.max(APP_PANEL_MIN_WIDTH, splitWidth - MIN_CHAT_WIDTH_BESIDE_PANEL))
-}
+export const fitAppPanelWidth = fitAtumSidePanelWidth
