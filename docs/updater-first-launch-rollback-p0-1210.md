@@ -436,3 +436,13 @@ The other new tests assert behaviour that did not exist before round 2, so they 
   the installed app is correctly restored, but the cause and the retry breaker's entry are lost. The window is two
   synchronous filesystem steps wide, and the shipped code has the same window. No rollback-intent persistence was
   added.
+
+## Round 3 final-review fix (coordinator, 2026-12-10)
+
+The final review found a P0 in round 3: `markStarted` had started writing `pid` then a timestamp line. Every update
+waiter, including the one an already-running 0.20.72 spawns, checks liveness with `kill -0 "$(cat started)"`; with two
+lines that check fails for a live process, so the waiter opens the backup and a healthy launch rolls back (reproduced by
+the reviewer with both the 0.20.72 and round-3 waiter scripts). Fix: `started` holds only the pid again, and the start
+time is the marker file's own modification time (`markStarted` sets it, `readStartedAt` reads it). Regression test:
+`electron/atum-staged-swap/started-marker.test.ts` asserts the file content is exactly the pid and that the shell
+`kill -0 "$(cat started)"` check succeeds for a live pid; it fails against the round-3 two-line writer.
