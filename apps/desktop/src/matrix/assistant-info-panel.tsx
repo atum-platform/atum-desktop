@@ -56,6 +56,9 @@ interface PanelProps {
   onExpand(value: boolean): void
   onPercentChange(value: number): void
   percent: number
+  /** The panel's px width to keep while it fits (Work's default until dragged), and where a drag reports it. */
+  preferredWidth?: number
+  onWidthChange?(width: number): void
   room: MatrixRoom
   snapshot: MatrixSnapshot
   windowControls: ReactNode
@@ -78,6 +81,8 @@ export function MatrixAssistantInfoPanel({
   onExpand,
   onPercentChange,
   percent,
+  preferredWidth,
+  onWidthChange,
   room,
   snapshot,
   windowControls
@@ -118,8 +123,10 @@ export function MatrixAssistantInfoPanel({
       onExpand={onExpand}
       onMotionEnd={motion.finishExit}
       onPercentChange={onPercentChange}
+      onWidthChange={onWidthChange}
       panelId={panelId}
       percent={percent}
+      preferredWidth={preferredWidth}
       tabs={[
         {
           id: 'assistant',

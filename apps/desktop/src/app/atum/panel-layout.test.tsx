@@ -98,7 +98,93 @@ describe('standard panel layout: the stylesheet contract', () => {
   it('keeps Work’s three cards on the frame: no joined main card under the view', () => {
     expect(rule('[data-atum-main]:has([data-atum-work])::before')).toContain('content: none;')
   })
+
+  // REQ-DESKTOP-SHELL-POLISH-ISOLATION-01 (owner 2026-12-10): a browser tab opened in a chat's side panel, then
+  // Work. The workbench stays mounted and unhidden after the Work view, so Work is the split's first child, and
+  // the chat-beside-panel card painted white behind the transparent view: the desk between Work's cards turned
+  // white. Evaluated against the real stylesheet, not its text.
+  it('paints no main card behind the Work view while a chat’s side panel is still mounted beside it', () => {
+    const cardRules = mainCardSelectors()
+
+    const split = (first: string) => {
+      document.body.innerHTML = `
+        <main data-atum-shell data-atum-rail>
+          <div data-atum-main>
+            <div data-atum-main-split>
+              ${first}
+              <aside data-atum-workspace data-atum-drawer="false" data-atum-motion="closed"></aside>
+            </div>
+          </div>
+        </main>`
+
+      return document.querySelector<HTMLElement>('[data-atum-main-split] > :first-child')!
+    }
+
+    const matching = (element: Element) => cardRules.filter(selector => safeMatches(element, selector))
+
+    // Control: beside the panel, a chat's column takes its own white card, so the check is not vacuous.
+    expect(matching(split('<section data-atum-chat><header data-atum-main-header></header></section>'))).not.toEqual([])
+
+    const work = split('<section data-atum-work><header data-atum-main-header></header><div data-atum-work-host></div></section>')
+    expect(matching(work)).toEqual([])
+
+    for (const inner of work.querySelectorAll('*')) {
+      expect(matching(inner), inner.outerHTML).toEqual([])
+    }
+
+    // Its title band still reaches the window's edge, as with no panel mounted.
+    expect(safeMatches(work.querySelector('[data-atum-main-header]')!, '[data-atum-shell] [data-atum-main-split] > [data-atum-work] > [data-atum-main-header]')).toBe(true)
+    expect(rule('[data-atum-shell] [data-atum-main-split] > [data-atum-work] > [data-atum-main-header]')).toContain(
+      'margin-inline-end: calc(-1 * var(--atum-panel-gap));'
+    )
+    document.body.innerHTML = ''
+  })
 })
+
+/** Every selector (pseudo-element stripped) whose rule paints the main card's ground. */
+function mainCardSelectors(): string[] {
+  const css = styles.replace(/\/\*[\s\S]*?\*\//g, '')
+  const selectors: string[] = []
+
+  for (const [, prelude, body] of css.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+    if (!/background(-color)?:\s*var\(--atum-main-bg\)/.test(body!)) {continue}
+    selectors.push(...splitSelectorList(prelude!.trim()).map(selector => selector.replace(/::(before|after)$/, '')))
+  }
+
+  expect(selectors.length).toBeGreaterThan(0)
+
+  return selectors
+}
+
+/** Splits a selector list on its top-level commas (never those inside `:not(…)` or `:has(…)`). */
+function splitSelectorList(list: string): string[] {
+  const parts: string[] = []
+  let depth = 0
+  let start = 0
+
+  for (let index = 0; index < list.length; index++) {
+    const char = list[index]
+
+    if (char === '(') {depth++}
+    else if (char === ')') {depth--}
+    else if (char === ',' && depth === 0) {
+      parts.push(list.slice(start, index).trim())
+      start = index + 1
+    }
+  }
+
+  parts.push(list.slice(start).trim())
+
+  return parts.filter(Boolean)
+}
+
+function safeMatches(element: Element, selector: string): boolean {
+  try {
+    return element.matches(selector)
+  } catch {
+    return false
+  }
+}
 
 describe('standard panel layout: every right pane adopts the card', () => {
   const matrix = sources(join(SRC, 'matrix'))

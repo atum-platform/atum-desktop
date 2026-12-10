@@ -10,7 +10,7 @@ import { EmptyState } from '@/components/ui/empty-state'
 import { ErrorState, NoticeBand } from '@/components/ui/error-state'
 import { Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
-import { ATUM_DESTINATION_RAIL_WIDTH, ATUM_ROSTER_WIDTH } from '@/lib/atum-shell-geometry'
+import { ATUM_DESTINATION_RAIL_WIDTH, ATUM_ROSTER_WIDTH, ATUM_SIDE_PANEL_DEFAULT_WIDTH } from '@/lib/atum-shell-geometry'
 import { ChevronLeft, Code, FileText, RefreshCw, Spinner, World } from '@/lib/icons'
 import { shikiLanguageForFilename } from '@/lib/markdown-code'
 import { phosphorIcon } from '@/lib/phosphor-icon'
@@ -160,6 +160,8 @@ export function MatrixWorkbench({
   onClose,
   onExpand,
   onPercentChange,
+  preferredWidth,
+  onWidthChange,
   onTabCountChange,
   appRouteRequest,
   onAppRouteRequestConsumed,
@@ -187,6 +189,12 @@ export function MatrixWorkbench({
   onClose(): void
   onExpand(value: boolean): void
   onPercentChange(value: number): void
+  /**
+   * The panel's px width to keep while it fits (Work's 540 px until dragged), and where a drag reports it. An app's
+   * panel keeps its own remembered width instead (A4-S1D), opening at the same default.
+   */
+  preferredWidth?: number
+  onWidthChange?(width: number): void
   /** The shell consumes this for its collapsed plus/count affordance. */
   onTabCountChange?(count: number): void
   appRouteRequest?: AppBotRouteRequest
@@ -410,7 +418,9 @@ export function MatrixWorkbench({
   const panelAppId = botApp?.app_id
   const [panelWidth, setPanelWidth] = useState<{ appId: string; width: number | null } | null>(null)
   const storedPanelWidth = useMemo(() => (panelAppId ? readAppPanelWidth(panelAppId) : null), [panelAppId])
-  const preferredPanelWidth = panelAppId ? (panelWidth?.appId === panelAppId ? panelWidth.width : storedPanelWidth) : null
+  const preferredPanelWidth = panelAppId
+    ? ((panelWidth?.appId === panelAppId ? panelWidth.width : storedPanelWidth) ?? ATUM_SIDE_PANEL_DEFAULT_WIDTH)
+    : preferredWidth
   useMatrixTerminalRead(snapshot, scope, selected.startsWith('terminal:') ? activeTerminalId : null, !hidden && !obstructed)
   const matrixBrowser = window.atumMatrix.consumerBrowser
 
@@ -806,7 +816,7 @@ export function MatrixWorkbench({
               saveAppPanelWidth(panelAppId, width)
               setPanelWidth({ appId: panelAppId, width: readAppPanelWidth(panelAppId) })
             }
-          : undefined
+          : onWidthChange
       }
       panelId={panelId}
       percent={percent}
