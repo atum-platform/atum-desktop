@@ -1677,8 +1677,7 @@ function ownerRepairController(): MatrixOwnerDeviceRepair {
         humanPrepared = false
         resetDeviceControlReadyChecks()
         ownerUnlock = undefined
-        ownerUnlockRetryAt = 0
-        clearOwnerUnlockRetry()
+        resetOwnerUnlockRetry()
         sessionRestartedAt = undefined
       }
 
@@ -1907,6 +1906,13 @@ function clearOwnerUnlockRetry() {
   ownerUnlockRetryTimer = undefined
 }
 
+/** A new human host, a sign-out or a quit: no pending retry, and no cooldown left over from a
+ * host that is gone, so a replacement unlocks as soon as it is ready (and arms its own retry). */
+function resetOwnerUnlockRetry() {
+  clearOwnerUnlockRetry()
+  ownerUnlockRetryAt = 0
+}
+
 /** The silent unlock after the person's first sync, or when a key arrives: one at a time. */
 function unlockOwner(reason: string): Promise<MatrixOwnerUnlock | undefined> {
   const humanHost = hosts.get('human')
@@ -1924,6 +1930,12 @@ function unlockOwner(reason: string): Promise<MatrixOwnerUnlock | undefined> {
     .catch(error => {
       const code = error instanceof Error && /^matrix_[a-z0-9_]+$/.test(error.message) ? error.message : 'unexpected'
       console.warn(`[Matrix] owner unlock reason=${reason} ok=false code=${code}`)
+
+      // A host replaced meanwhile left no cooldown for its successor (resetOwnerUnlockRetry).
+      if (closing || hosts.get('human') !== humanHost) {
+        return undefined
+      }
+
       ownerUnlockRetryAt = Date.now() + 30_000
       clearOwnerUnlockRetry()
       ownerUnlockRetryTimer = setTimeout(() => {
@@ -11990,6 +12002,10 @@ async function startHost(role: MatrixHostRole, options: { preserveRuntime?: bool
   }
 
   hosts.set(role, host)
+
+  if (role === 'human') {
+    resetOwnerUnlockRetry()
+  }
 
   if (enrollment?.identity) {
     const enrolledOwner = state.identity
@@ -27887,6 +27903,7 @@ async function start() {
           case 'signOut': {
             // The saved roster goes first: a sign-out that fails later is retried, never left readable.
             rosterSnapshotCache?.clear()
+            resetOwnerUnlockRetry()
             ownerDeviceRepair = undefined
             resetDeviceControlReadyChecks()
             deviceControlOwner = undefined
@@ -28301,6 +28318,7 @@ if (stagedRecovery === 'exiting') {
 
         const driveStop = timedStop('drive', () => drive?.dispose())
         closing = true
+        resetOwnerUnlockRetry()
         // Quitting is not a revocation: Work's gate closes without a cutoff, then its server stops.
         const workStop = timedStop('work', () => work?.quit())
         ownPresence.stop()
@@ -28382,6 +28400,7 @@ if (stagedRecovery === 'exiting') {
         log: line => console.warn(line),
         forceCleanup: () => {
           closing = true
+          resetOwnerUnlockRetry()
           localBrain?.killNow()
           ownedBackgroundChildren.killNow()
         }

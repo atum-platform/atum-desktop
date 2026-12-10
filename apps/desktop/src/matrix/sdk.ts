@@ -1833,8 +1833,36 @@ export async function startMatrixSdk(
 
   const typingIn = (room: Room, ignored: ReadonlySet<string>) => matrixTyping(room, configuration.userId, ignored)
 
+  // The pinned SDK emits UnreadNotifications on every /sync touching the room, typing-only and
+  // receipt-only ones included, with counts unchanged (0 -> 0). Only a moved count republishes (M-C2).
+  const unreadHandlers = new Map<Room, () => void>()
+  const unreadCounts = (room: Room) =>
+    [
+      `${room.getUnreadNotificationCount(NotificationCountType.Total)}:${room.getUnreadNotificationCount(NotificationCountType.Highlight)}`,
+      ...room.getThreads().map(thread =>
+        `${thread.id}:${room.getThreadUnreadNotificationCount(thread.id, NotificationCountType.Total)}:${room.getThreadUnreadNotificationCount(thread.id, NotificationCountType.Highlight)}`)
+    ].join('\n')
+  const watchUnread = (room: Room) => {
+    let seen = unreadCounts(room)
+    const handler = () => {
+      const next = unreadCounts(room)
+
+      if (next !== seen) {
+        seen = next
+        changed()
+      }
+    }
+
+    unreadHandlers.set(room, handler)
+    room.on(RoomEvent.UnreadNotifications, handler)
+  }
+
   const forgetThreadRoom = (room: Room) => {
-    room.off(RoomEvent.UnreadNotifications, changed)
+    const unread = unreadHandlers.get(room)
+    if (unread) {
+      room.off(RoomEvent.UnreadNotifications, unread)
+      unreadHandlers.delete(room)
+    }
     room.off(ThreadEvent.New, changed)
     room.off(ThreadEvent.Update, changed)
     room.off(ThreadEvent.NewReply, changed)
@@ -1848,7 +1876,7 @@ export async function startMatrixSdk(
     }
 
     threadRooms.add(room)
-    room.on(RoomEvent.UnreadNotifications, changed)
+    watchUnread(room)
     room.on(ThreadEvent.New, changed)
     room.on(ThreadEvent.Update, changed)
     room.on(ThreadEvent.NewReply, changed)
@@ -3623,7 +3651,7 @@ export async function startMatrixSdk(
 
     // Lazy members (M-C2): the bot's membership may not have arrived yet. Decide hide vs leave
     // from the full member list only, never leave an official bot's chat on a partial one.
-    if (bot && room.getMyMembership() === 'join' && !(await memberLoader.complete(room))) {
+    if (bot && room.getMyMembership() === 'join' && !(await memberLoader.complete(room, { force: true }))) {
       throw new Error('matrix_app_bot_syncing')
     }
 
@@ -8131,7 +8159,7 @@ export async function startMatrixSdk(
         const sourceBinding = createBinding(sourceRoom)
         const targetBinding = createBinding(targetRoom)
         // Lazy members: count everyone before calling the target a private two-person chat.
-        await memberLoader.complete(targetRoom)
+        await memberLoader.complete(targetRoom, { force: true })
         const members = targetRoom.getMembers().filter(member => ['join', 'invite'].includes(member.membership ?? ''))
 
         const ownAssistant =

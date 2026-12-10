@@ -220,6 +220,36 @@ export function assistantBlocked(input: {
   )
 }
 
+/**
+ * Lazy members (M-C2): whether a room still loading its members could yet be this pair's private
+ * chat. What is already loaded is evidence: anyone else joined or invited, or the assistant
+ * having left, proves it is not, at once. Otherwise only the unloaded remainder is unknown, and
+ * every other property must still hold, judged as if the loaded owner and assistant were all.
+ */
+function partialRoomMayBePrivate(room: MatrixRoom, ownerId: string, agentId: string): boolean {
+  const loaded = room.participants ?? []
+  const present = (membership: string) => membership === 'join' || membership === 'invite'
+
+  if (loaded.some(member => present(member.membership) && member.userId !== ownerId && member.userId !== agentId)) {
+    return false
+  }
+
+  const membership = (userId: string) => loaded.find(member => member.userId === userId)?.membership ?? 'join'
+
+  return isAssistantRoom(
+    {
+      ...room,
+      membersPartial: undefined,
+      participants: [
+        { userId: ownerId, membership: membership(ownerId) },
+        { userId: agentId, membership: membership(agentId) }
+      ]
+    },
+    ownerId,
+    agentId
+  )
+}
+
 export function assistantRoomInvalidated(
   rooms: MatrixRoom[],
   roomId: string | undefined,
@@ -229,10 +259,15 @@ export function assistantRoomInvalidated(
   return Boolean(
     roomId &&
       agentId &&
-      // Lazy members (M-C2): a room still loading its members is unknown, not changed. Someone who
-      // joins arrives through sync as a member event, so a running turn still ends on them.
+      // A room still loading its members is unknown, not changed, unless what is loaded already
+      // disproves it. Someone who joins arrives through sync as a member event, so a running turn
+      // still ends on them.
       !rooms.some(
-        room => room.id === roomId && (room.membersPartial === true || isAssistantRoom(room, ownerId, agentId))
+        room =>
+          room.id === roomId &&
+          (room.membersPartial === true
+            ? partialRoomMayBePrivate(room, ownerId, agentId)
+            : isAssistantRoom(room, ownerId, agentId))
       )
   )
 }

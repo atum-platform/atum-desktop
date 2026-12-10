@@ -141,6 +141,35 @@ P2s:
   snapshot.
 - **Main decodes inside its `try`,** and the envelope guard now validates each lane's shape.
 
+## Sol R2 fixes (HOLD `3e6c4855`, 4 × P1)
+
+1. **A partial room that already shows a third person is invalidated.** `assistantRoomInvalidated`
+   treats a `membersPartial` room as unknown only while its loaded members could still be the
+   owner + assistant private chat (`partialRoomMayBePrivate`). It returns invalidated at once for:
+   - anyone else loaded as joined or invited;
+   - the assistant loaded as gone;
+   - any other `isAssistantRoom` property failing.
+2. **A failing `/members` on the open room no longer loops.**
+   - The passive `complete()` call from the projection honours the room's 30 s failure cooldown.
+   - A failed load does not call `changed()`, so it cannot trigger another projection.
+   - Forward and Delete chat pass `{ force: true }`: they try inside the cooldown and fail closed.
+     Peer review already loads directly.
+3. **`RoomEvent.UnreadNotifications` republishes only on a moved count.** The pinned sync
+   processor emits it on typing-only and receipt-only responses with counts unchanged (0 → 0).
+   The thread-room listener now compares a per-room digest of room and per-thread total/highlight
+   counts. The regression test drives the real `SyncApi.processSyncResponse`, and fails with the
+   old listener.
+4. **A replacement host never inherits a silent-unlock cooldown.** `resetOwnerUnlockRetry` cancels
+   the timer and clears the cooldown. It runs when a human host registers, on sign-out, and on
+   both quit paths. A failure that settles after its host was replaced arms no cooldown and no
+   timer for the successor.
+
+P2s:
+- **Foreground loads count in the start gate:** the gate check includes foreground in-flight rooms,
+  and a settling foreground load re-checks it.
+- **Lanes own their keys:** the envelope guard rejects a roster patch that touches open-room keys,
+  and the reverse.
+
 ## Deferred (recorded, not built)
 
 - **Preview cache collapse** (`N-T1-C2` step 2: `preview-summary-store` / `preview-reconciliation`

@@ -101,6 +101,38 @@ describe('lazy-loaded members for the person’s SDK (M-C2)', () => {
     expect(stalled[0]!.raw.loadMembersIfNeeded).toHaveBeenCalledTimes(1)
   })
 
+  it('never storms a failing open room: passive loads wait out the cooldown, forced ones try (Sol R2 P1 #3)', async () => {
+    let now = 1_000
+    const changed = vi.fn()
+    const loader = matrixLazyMemberLoader({ changed, active: () => true, now: () => now })
+    const room = fakeRoom('!open-failing')
+
+    const first = loader.complete(room.room)
+    room.fail(new Error('403'))
+    await expect(first).resolves.toBe(false)
+    // A failure changed nothing in the room: no republish, so no projection loop.
+    expect(changed).not.toHaveBeenCalled()
+
+    // Every later projection asks again within the cooldown: no request.
+    for (let index = 0; index < 5; index++) {
+      await expect(loader.complete(room.room)).resolves.toBe(false)
+    }
+    expect(room.raw.loadMembersIfNeeded).toHaveBeenCalledTimes(1)
+
+    // An explicit action (Forward, Delete chat) still tries, and its caller fails closed.
+    const forced = loader.complete(room.room, { force: true })
+    room.fail(new Error('403'))
+    await expect(forced).resolves.toBe(false)
+    expect(room.raw.loadMembersIfNeeded).toHaveBeenCalledTimes(2)
+
+    // After the cooldown a passive load tries again; a success republishes.
+    now += 31_000
+    const later = loader.complete(room.room)
+    room.release()
+    await expect(later).resolves.toBe(true)
+    expect(changed).toHaveBeenCalledTimes(1)
+  })
+
   it('a foreground load reports failure instead of throwing, and fails closed', async () => {
     const loader = matrixLazyMemberLoader({ changed: vi.fn(), active: () => true })
     const room = fakeRoom('!down')

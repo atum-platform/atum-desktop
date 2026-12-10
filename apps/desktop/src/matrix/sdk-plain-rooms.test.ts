@@ -27,6 +27,7 @@ import {
   Thread,
   THREAD_RELATION_TYPE
 } from 'matrix-js-sdk/lib/models/thread'
+import { SyncApi } from 'matrix-js-sdk/lib/sync'
 import { createElement } from 'react'
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 
@@ -538,6 +539,95 @@ describe('split delivery and lazy members on the person’s SDK (M-C2)', () => {
     await f.sdk.command({ kind: 'select', roomId: open.roomId })
     await vi.waitFor(() => expect(f.latest().members?.map(value => value.userId)).toContain(stranger))
     expect(load).toHaveBeenCalledTimes(1)
+  })
+
+  // Sol R2 P1 #3: a persistently failing /members on the open room never storms.
+  it('tries a failing open room once per cooldown while projections continue, yet Forward still tries and fails closed', async () => {
+    const companyId = '00000000-0000-4000-8000-8c031eadb7f3'
+    const channelId = '00000000-0000-4000-8000-16b7785de2e4'
+    const f = await sdkFor(owner, () => {}, undefined, false, { lazyLoadMembers: true })
+    await vi.waitFor(() => expect(f.latest().state).toBe('ready'))
+    const open = holdRoom(f.client, '!open-failing:test', { lazy: true, members: { [friend]: 'join' } })
+    const load = vi.spyOn(open, 'loadMembersIfNeeded').mockRejectedValue(new Error('forbidden'))
+    vi.spyOn(f.client.http, 'authedRequest').mockResolvedValue({ chunk: [] } as never)
+
+    await f.sdk.command({ kind: 'select', roomId: open.roomId })
+    for (let index = 0; index < 5; index++) {
+      f.client.emit(RoomEvent.Name, open)
+      await settle()
+    }
+
+    expect(load).toHaveBeenCalledTimes(1)
+    expect(f.latest().rooms.find(value => value.id === open.roomId)).toMatchObject({ membersPartial: true })
+
+    const source = holdRoom(f.client, '!company-failing:test', {
+      type: MATRIX_COMPANY_CHANNEL_TYPE,
+      create: { room_version: MATRIX_COMPANY_CHANNEL_ROOM_VERSION, [MATRIX_COMPANY_CHANNEL_BINDING]: { companyId, channelId } }
+    })
+    await source.addLiveEvents([new MatrixEvent({
+      type: EventType.RoomMessage, room_id: source.roomId, event_id: '$failing', sender: owner,
+      origin_server_ts: 1, content: { msgtype: 'm.text', body: 'Team only' }
+    })], { addToState: false })
+    await expect(f.sdk.command({ kind: 'forward', roomId: source.roomId, eventId: '$failing',
+      toRoomId: open.roomId, dialogNonce: 'failing' })).rejects.toThrow('matrix_forward_scope')
+    expect(load).toHaveBeenCalledTimes(2)
+  })
+
+  // Sol R2 P1 #4: the real pinned sync processor, on an open group room (thread listeners on).
+  it('does not rebuild an open group room on typing-only or receipt-only /sync responses through the real SDK', async () => {
+    const roomId = '!group-real:test'
+    const third = '@third:test'
+    const f = await sdkFor(owner)
+    // The SDK's own /sync response processor (private in its types; driven here as SyncApi does).
+    const sync = new SyncApi(f.client, { threadSupport: true }, {} as never) as unknown as {
+      processSyncResponse(syncEventData: object, data: never): Promise<void>
+    }
+    const member = (userId: string) =>
+      ({ type: EventType.RoomMember, state_key: userId, sender: userId, event_id: `$m-${userId}`, origin_server_ts: 1, content: { membership: 'join' } })
+    const response = (batch: string, room: Record<string, unknown>) =>
+      sync.processSyncResponse(
+        { oldSyncToken: undefined, nextSyncToken: batch, catchingUp: false, fromCache: false },
+        { next_batch: batch, rooms: { join: { [roomId]: { timeline: { events: [], limited: false }, ...room } } } } as never
+      )
+    const steady = () => f.client.emit(ClientEvent.Sync, SyncState.Syncing, SyncState.Syncing)
+
+    await response('s1', {
+      state: { events: [
+        { type: EventType.RoomCreate, state_key: '', sender: owner, event_id: '$create', origin_server_ts: 1, content: {} },
+        member(owner), member(friend), member(third)
+      ] },
+      summary: { 'm.joined_member_count': 3, 'm.invited_member_count': 0 },
+      unread_notifications: { notification_count: 0, highlight_count: 0 }
+    })
+    vi.spyOn(f.client.http, 'authedRequest').mockResolvedValue({ chunk: [] } as never)
+    await f.sdk.command({ kind: 'select', roomId })
+    f.client.emit(ClientEvent.Sync, SyncState.Syncing, SyncState.Prepared)
+    steady()
+    await settle()
+    await settle()
+    const rebuilds = f.rebuilds()
+
+    await response('s2', {
+      ephemeral: { events: [{ type: 'm.typing', content: { user_ids: [friend] } }] },
+      unread_notifications: { notification_count: 0, highlight_count: 0 }
+    })
+    steady()
+    await response('s3', {
+      ephemeral: { events: [{ type: 'm.receipt', content: { '$elsewhere': { 'm.read': { [friend]: { ts: 2 } } } } }] },
+      unread_notifications: { notification_count: 0, highlight_count: 0 }
+    })
+    steady()
+    await settle()
+
+    expect(f.rebuilds()).toBe(rebuilds)
+    expect(f.ephemerals.some(update => update.typing?.includes(friend))).toBe(true)
+
+    // A real unread change (0 -> 1) still rebuilds.
+    await response('s4', { unread_notifications: { notification_count: 1, highlight_count: 0 } })
+    steady()
+    await settle()
+    expect(f.rebuilds()).toBeGreaterThan(rebuilds)
+    expect(f.latest().rooms.find(value => value.id === roomId)?.unreadNotifications).toBe(1)
   })
 
   it('never projects a partial room on an SDK without lazy members (agent and controller engines)', async () => {

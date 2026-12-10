@@ -447,6 +447,7 @@ describe('main app chat open, while its room is on its way', () => {
       forgetAgents: vi.fn(async () => {}),
       outcomeStore: { clear: vi.fn() },
       rosterSnapshotCache: { clear: vi.fn() },
+      resetOwnerUnlockRetry: vi.fn(),
       signedOutNotice: () => null,
       deviceIdentity: undefined,
       ownPresence: { offline: vi.fn(async () => {}) },
@@ -594,6 +595,8 @@ describe('main app chat open, while its room is on its way', () => {
     // Not refused as a pending operation: the open holds nothing.
     await expect(f.invoke(f.event, { kind: 'signOut' })).resolves.toBeUndefined()
     expect(f.context.rosterSnapshotCache.clear).toHaveBeenCalledOnce()
+    // A pending silent-unlock retry is cancelled with the sign-out (M-C2).
+    expect(f.context.resetOwnerUnlockRetry).toHaveBeenCalledOnce()
     expect(f.context.account.signOut).toHaveBeenCalledOnce()
     expect(f.signedIn()).toBeNull()
 
@@ -767,7 +770,7 @@ it('main resumes only the human host and clears old storage only after signed ba
     resetDeviceControlReadyChecks: vi.fn(),
     ownerUnlock: undefined,
     ownerUnlockRetryAt: 0,
-    clearOwnerUnlockRetry: vi.fn(),
+    resetOwnerUnlockRetry: vi.fn(),
     sessionRestartedAt: undefined,
     startHost: vi.fn(async () => {
       hosts.set('human', { identity: newOwner, queue: { stop: vi.fn(async () => {}) } })
@@ -789,7 +792,7 @@ it('main resumes only the human host and clears old storage only after signed ba
   expect(agentStop).not.toHaveBeenCalled()
   expect(hosts.get('agent')).toBe(agentHost)
   // The replaced host's pending silent-unlock retry is cancelled with it (M-C2).
-  expect(context.clearOwnerUnlockRetry).toHaveBeenCalled()
+  expect(context.resetOwnerUnlockRetry).toHaveBeenCalled()
   expect(context.startHost).toHaveBeenCalledExactlyOnceWith('human', { preserveRuntime: true })
   expect(context.clearDevice).not.toHaveBeenCalled()
   expect(context.deviceLedger.forget).not.toHaveBeenCalled()

@@ -107,10 +107,14 @@ export function matrixLazyMemberLoader(input: {
     /** Queue a joined room whose members are not loaded (background slots). */
     request,
     /**
-     * Load a room now, outside the background slots (open room, Forward, Delete chat, peer
-     * review). Never throws; resolves whether the room is complete afterwards.
+     * Load a room now, outside the background slots. Never throws; resolves whether the room is
+     * complete afterwards.
+     * - Passive (the open room, from the projection): honours the room's failure cooldown, and
+     *   only a successful load republishes, so a failing `/members` never loops projections.
+     * - `force` (an explicit action: Forward, Delete chat): tries even inside the cooldown, and
+     *   its caller fails closed on `false`.
      */
-    complete(room: Room): Promise<boolean> {
+    complete(room: Room, options: { force?: boolean } = {}): Promise<boolean> {
       if (matrixMembersComplete(room)) {
         return Promise.resolve(true)
       }
@@ -121,18 +125,30 @@ export function matrixLazyMemberLoader(input: {
         return pending
       }
 
+      if (!options.force && (retryAt.get(room.roomId) ?? 0) > now()) {
+        return Promise.resolve(false)
+      }
+
       const done = room
         .loadMembersIfNeeded()
         .then(
           () => {
             retryAt.delete(room.roomId)
-          },
-          () => {}
-        )
-        .then(() => {
-          foreground.delete(room.roomId)
 
-          if (input.active()) {
+            return true
+          },
+          () => {
+            retryAt.set(room.roomId, now() + RETRY_MS)
+
+            return false
+          }
+        )
+        .then(loaded => {
+          foreground.delete(room.roomId)
+          settled.forEach(notify => notify())
+
+          // A failure changed nothing in the room: no republish, so no projection loop.
+          if (loaded && input.active()) {
             input.changed()
           }
 
@@ -149,7 +165,7 @@ export function matrixLazyMemberLoader(input: {
 
       return new Promise<void>(resolve => {
         const check = () => {
-          if (rooms.every(room => !queued.has(room.roomId) && !inflight.has(room.roomId))) {
+          if (rooms.every(room => !queued.has(room.roomId) && !inflight.has(room.roomId) && !foreground.has(room.roomId))) {
             finish()
           }
         }

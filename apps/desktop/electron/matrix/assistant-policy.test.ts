@@ -367,6 +367,29 @@ describe('native assistant boundary independent of SDK liveness', () => {
     expect(assistantBlocked({ ...idle, listening: true, fromListener: true })).toBe(false)
     expect(assistantBlocked({ ...idle, invocation: true, listening: true, fromListener: true })).toBe(true)
   })
+  it('keeps a lazily loading room unknown only while its loaded members could still be private (M-C2, Sol R2 P1 #1)', () => {
+    const owner = { userId: '@owner:test', membership: 'join' }
+    const agent = { userId: assistant.userId, membership: 'join' }
+    const partial = (participants: { userId: string; membership: string }[]) =>
+      [{ ...room, membersPartial: true as const, participants }]
+
+    // Nothing loaded disproves it: unknown, the running turn goes on.
+    expect(assistantRoomInvalidated(partial([owner]), room.id, owner.userId, agent.userId)).toBe(false)
+    expect(assistantRoomInvalidated(partial([owner, agent]), room.id, owner.userId, agent.userId)).toBe(false)
+    // A confirmed third person, joined or invited, ends it at once.
+    for (const membership of ['join', 'invite']) {
+      expect(
+        assistantRoomInvalidated(partial([owner, agent, { userId: '@third:test', membership }]), room.id, owner.userId, agent.userId)
+      ).toBe(true)
+    }
+    // So does the assistant having left, or a room that is not an assistant room at all.
+    expect(
+      assistantRoomInvalidated(partial([owner, { ...agent, membership: 'leave' }]), room.id, owner.userId, agent.userId)
+    ).toBe(true)
+    expect(
+      assistantRoomInvalidated([{ ...room, roomType: undefined, membersPartial: true, participants: [owner, agent] }], room.id, owner.userId, agent.userId)
+    ).toBe(true)
+  })
   it('invalidates the protected run when membership is lost or widened by an active member', () => {
     expect(assistantRoomInvalidated([room], room.id, '@owner:test', assistant.userId)).toBe(false)
     expect(assistantRoomInvalidated([], room.id, '@owner:test', assistant.userId)).toBe(true)

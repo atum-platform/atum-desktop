@@ -71,11 +71,15 @@ export type MatrixSnapshotUpdate =
 const objectLike = (value: unknown): value is Record<string, unknown> =>
   Boolean(value) && typeof value === 'object' && !Array.isArray(value)
 
-const patchLike = (value: unknown) =>
+/** A lane patch touching only its own keys (`openRoom`: MATRIX_OPEN_ROOM_KEYS; `roster`: all others). */
+const patchLike = (value: unknown, openRoom: boolean) =>
   value === undefined ||
   (objectLike(value) &&
     objectLike(value.set) &&
-    (value.unset === undefined || (Array.isArray(value.unset) && value.unset.every(key => typeof key === 'string'))))
+    Object.keys(value.set).every(key => MATRIX_OPEN_ROOM_KEYS.has(key) === openRoom) &&
+    (value.unset === undefined ||
+      (Array.isArray(value.unset) &&
+        value.unset.every(key => typeof key === 'string' && MATRIX_OPEN_ROOM_KEYS.has(key) === openRoom))))
 
 const listMap = (value: unknown) =>
   value === undefined ||
@@ -103,8 +107,8 @@ export function matrixSnapshotUpdate(value: unknown): value is MatrixSnapshotUpd
 
   return (
     value.kind === 'delta' &&
-    patchLike(value.roster) &&
-    patchLike(value.openRoom) &&
+    patchLike(value.roster, false) &&
+    patchLike(value.openRoom, true) &&
     (ephemeral === undefined ||
       (objectLike(ephemeral) &&
         (ephemeral.roomId === null || typeof ephemeral.roomId === 'string') &&

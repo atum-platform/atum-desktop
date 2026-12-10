@@ -202,6 +202,11 @@ describe('split MatrixSnapshot delivery (M-C2)', () => {
     expect(matrixSnapshotUpdate({ ...full, sequence: -1 })).toBe(false)
     expect(matrixSnapshotUpdate({ ...full, snapshot: { state: 'ready' } })).toBe(false)
     expect(matrixSnapshotUpdate({ kind: 'delta', generation: 'g#1', sequence: 1, roster: { set: [] } })).toBe(false)
+    // Lane key ownership (Sol R2 P2): a roster patch never carries the timeline, and vice versa.
+    expect(matrixSnapshotUpdate({ kind: 'delta', generation: 'g#1', sequence: 1, roster: { set: { messages: [] } } })).toBe(false)
+    expect(matrixSnapshotUpdate({ kind: 'delta', generation: 'g#1', sequence: 1, openRoom: { set: { rooms: [] } } })).toBe(false)
+    expect(matrixSnapshotUpdate({ kind: 'delta', generation: 'g#1', sequence: 1, openRoom: { set: {}, unset: ['rooms'] } })).toBe(false)
+    expect(matrixSnapshotUpdate({ kind: 'delta', generation: 'g#1', sequence: 1, roster: { set: { rooms: [] } }, openRoom: { set: { messages: [] } } })).toBe(true)
     expect(matrixSnapshotUpdate({ kind: 'delta', generation: 'g#1', sequence: 1, ephemeral: { roomId: 1 } })).toBe(false)
     expect(
       matrixSnapshotUpdate({ kind: 'delta', generation: 'g#1', sequence: 1, ephemeral: { roomId: null, roomTyping: { '!a': [1] } } })
