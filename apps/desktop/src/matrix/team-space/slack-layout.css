@@ -59,8 +59,12 @@
   padding-inline: 0;
 }
 
-/* Slack's box is pinned under the messages, not floated over them: the dock's band is solid ground. */
+/* Slack's box is pinned under the messages, not floated over them: the dock's band is solid ground. The band sits on
+   the main card's foot, so it takes the card's bottom corners: beside an open right card its end is the card's
+   edge, where no rounded ancestor clips it (REQ-DESKTOP-SHELL-POLISH-ISOLATION-01, the square lower-right corner). */
 .atum-shell [data-team-space-layout] [data-matrix-dock-edge] {
+  border-end-start-radius: var(--atum-r-panel);
+  border-end-end-radius: var(--atum-r-panel);
   background: var(--atum-main-bg, var(--atum-card));
   -webkit-backdrop-filter: none;
   backdrop-filter: none;

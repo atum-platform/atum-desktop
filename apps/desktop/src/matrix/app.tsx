@@ -70,7 +70,9 @@ import {
   ATUM_COMPACT_BREAKPOINT_PX,
   ATUM_DESTINATION_RAIL_WIDTH,
   ATUM_ROSTER_WIDTH,
-  ATUM_WORKSPACE_DEFAULT_PERCENT
+  ATUM_SIDE_PANEL_DEFAULT_WIDTH,
+  atumSidePanelPercent,
+  fitAtumSidePanelWidth
 } from '@/lib/atum-shell-geometry'
 import {
   AlertTriangle,
@@ -547,6 +549,12 @@ import { type MatrixRosterHit, MatrixRosterMessageResults, useRosterSearchCopy }
 import { matrixPrimaryAgentName, matrixRosterAgentName, type MatrixRosterProjection, projectMatrixRoster } from './roster-model'
 import { matrixAgentConversationRoom } from './roster-preview'
 import { roomTypingUsers } from './roster-working'
+import {
+  matrixTeamSpaceRoomCompanyId,
+  matrixTeamSpaceRoomToOpen,
+  matrixTeamSpaceSelection,
+  rememberMatrixTeamSpaceRoom
+} from './screen-selection'
 import { $matrixDeviceToShow, VerificationPrompt } from './security-panel'
 import { MatrixSendState } from './send-state'
 import { SETTINGS_SEARCH_ALIASES, type SettingsSectionId } from './settings-index'
@@ -690,6 +698,11 @@ const initialWindowFacts: MatrixWindowFacts = {
 const EMPTY_COMPOSER_MESSAGES: readonly ThreadMessage[] = []
 
 // assistant-ui keys its conversion cache by this function and each source message.
+/** The side panel's default (Work's 540 px, narrowed so the chat keeps its floor) as a percent of `splitWidth`. */
+function sidePanelPercentFor(splitWidth: number): number {
+  return atumSidePanelPercent(fitAtumSidePanelWidth(ATUM_SIDE_PANEL_DEFAULT_WIDTH, splitWidth), splitWidth)
+}
+
 function asThreadMessage(message: ThreadMessageLike): ThreadMessageLike {
   return message
 }
@@ -8572,7 +8585,12 @@ function MatrixAccountView({
   const [appRouteRequest, setAppRouteRequest] = useState<AppBotRouteRequest>()
   const appRouteRequestSerialRef = useRef(0)
   const [workspaceExpanded, setWorkspaceExpanded] = useState(false)
-  const [workspacePercent, setWorkspacePercent] = useState(ATUM_WORKSPACE_DEFAULT_PERCENT)
+  // The side panel opens at Work's right-panel width, not half the window (REQ-DESKTOP-SHELL-POLISH-ISOLATION-01);
+  // a drag keeps its px width for the session. The percent follows it on the split (workspace-surface.tsx).
+  const [sidePanelWidth, setSidePanelWidth] = useState(ATUM_SIDE_PANEL_DEFAULT_WIDTH)
+  const [workspacePercent, setWorkspacePercent] = useState(() =>
+    sidePanelPercentFor(window.innerWidth - ATUM_DESTINATION_RAIL_WIDTH - ATUM_ROSTER_WIDTH)
+  )
   const [workplaceActive, setWorkplaceActive] = useState(false)
   const [teamSpaceTranscriptVisible, setTeamSpaceTranscriptVisible] = useState(false)
   const homeEscapeRoomId = useRef<string | null>(null)
@@ -9022,13 +9040,21 @@ function MatrixAccountView({
   }, [createdAssistantRoomId, snapshot.rooms])
   const room = snapshot.rooms.find(value => value.id === snapshot.roomId)
   const chatAccount = snapshot.identity?.userId
+  // Team Space's room, a company's "You" notes included: never Chat's (REQ-DESKTOP-SHELL-POLISH-ISOLATION-01).
+  const teamSpaceSelected = matrixTeamSpaceSelection(room, snapshot)
+  const teamSpaceCompanyId = teamSpaceSelected ? matrixTeamSpaceRoomCompanyId(room, snapshot) : undefined
   useEffect(() => {
-    // Store/app snapshots may retain the previous room or clear it. Neither is a new Chat choice.
-    if (chatAccount && room && room.membership === 'join' && !isTeamSpaceRoom(room) &&
+    // Store/app snapshots may retain the previous room or clear it. Neither is a new Chat choice. Each screen keeps its
+    // own last room: Chat its personal chat, Team Space its room per company (screen-selection.ts).
+    if (chatAccount && room && room.membership === 'join' &&
       (!snapshot.destination || snapshot.destination.kind === 'room')) {
-      rememberMatrixLastChat(chatAccount, room.id)
+      if (teamSpaceSelected) {
+        rememberMatrixTeamSpaceRoom(chatAccount, teamSpaceCompanyId, room.id)
+      } else {
+        rememberMatrixLastChat(chatAccount, room.id)
+      }
     }
-  }, [chatAccount, room, snapshot.destination])
+  }, [chatAccount, room, snapshot.destination, teamSpaceCompanyId, teamSpaceSelected])
   const privateCosAccountPrefix = `${teamSpaceAccountKey(snapshot.identity)}\n`
 
   const verifiedPrivateCosRoom = room && Object.entries(privateCosRecords).some(([key, state]) =>
@@ -9094,7 +9120,7 @@ function MatrixAccountView({
     workplaceActive && !settingsTrip && !teamSpaceSoon && (companyChannelBound || notesSelfBound)
   )
 
-  const conversationShellVisible = (!workplaceActive && !companyChannelBound) || teamSpaceChannelOpen
+  const conversationShellVisible = (!workplaceActive && !companyChannelBound && !teamSpaceSelected) || teamSpaceChannelOpen
 
   const roomBot = directAppBot(snapshot)
 
@@ -9514,12 +9540,26 @@ function MatrixAccountView({
   }
 
   const selectDefaultConversation = () => {
-    if (room && !isTeamSpaceRoom(room) && !appDestination) {
+    if (room && !teamSpaceSelected && !appDestination) {
       return
     }
 
     // The last Chat, else the primary agent's conversation (last-chat.ts): Chat never opens empty.
     const roomId = matrixChatRoomToOpen(snapshot, { anyConversation: true })
+
+    if (roomId) {
+      void runMatrixCommand({ kind: 'select', roomId }).catch(fail)
+    }
+  }
+
+  // Team Space opens on its own last room for the company on screen (screen-selection.ts), never on Chat's: with none
+  // remembered it stays on its own home.
+  const selectTeamSpaceRoom = () => {
+    if (teamSpaceSelected || appDestination) {
+      return
+    }
+
+    const roomId = matrixTeamSpaceRoomToOpen(snapshot, activeCompanyId)
 
     if (roomId) {
       void runMatrixCommand({ kind: 'select', roomId }).catch(fail)
@@ -9538,7 +9578,7 @@ function MatrixAccountView({
   }
 
   const focusRosterSearch = () => {
-    if (room && isTeamSpaceRoom(room)) {
+    if (room && teamSpaceSelected) {
       homeEscapeRoomId.current = room.id
     }
 
@@ -9578,7 +9618,7 @@ function MatrixAccountView({
   // on. The kill switch preserves the old fresh-room path so a rollback changes no legacy
   // interaction.
   const newMessage = () => {
-    if (room && isTeamSpaceRoom(room)) {
+    if (room && teamSpaceSelected) {
       homeEscapeRoomId.current = room.id
     }
 
@@ -9597,6 +9637,12 @@ function MatrixAccountView({
   const workplaceOnScreen = workplaceActive && workplaceOnRail && !settingsTrip
   // Self-work slice A: Work, right below Chats, while main reports it for this account on this Mac.
   const workOnScreen = workActive && workOnRail(work)
+  // The chat's side panel belongs to the chat (REQ-DESKTOP-SHELL-POLISH-ISOLATION-01): on Work it stays mounted, so
+  // its tabs survive, but is never shown — docked, compact drawer or expanded — never covers the Work view, and its
+  // keyboard (Escape) and native views stand down. Coming back to the chat shows it again.
+  const chatWorkspaceShown = workspaceOpen && !workOnScreen
+  const chatWorkspaceOverFrame = workspaceOverFrame && !workOnScreen
+  const chatInfoShown = infoShown && !workOnScreen
 
   const railDestination: MatrixNavScreen = workOnScreen
     ? 'work'
@@ -9718,7 +9764,7 @@ function MatrixAccountView({
   )
 
   useEffect(() => {
-    if (!room || !isTeamSpaceRoom(room)) {
+    if (!room || !teamSpaceSelected) {
       homeEscapeRoomId.current = null
 
       return
@@ -9730,7 +9776,24 @@ function MatrixAccountView({
     if (homeEscapeRoomId.current !== room.id && !settingsTrip && !driveActive && !appDestination) {
       setWorkplaceActive(true)
     }
-  }, [appDestination, driveActive, room, settingsTrip])
+  }, [appDestination, driveActive, room, settingsTrip, teamSpaceSelected])
+
+  // The other way (REQ-DESKTOP-SHELL-POLISH-ISOLATION-01): a personal chat selected while Team Space is on screen (a
+  // notification, a link, the palette) is Chat's, so the window goes to Chat rather than leave Team Space on its home
+  // with the chat nowhere. Only a new selection counts: entering Team Space with no room of its own to restore keeps
+  // the personal selection under Team Space's home. A notes room Team Space shows itself stays there.
+  const workplaceSelectedRoomId = useRef(room?.id)
+  useEffect(() => {
+    const previous = workplaceSelectedRoomId.current
+    workplaceSelectedRoomId.current = room?.id
+
+    if (
+      workplaceActive && room && room.id !== previous && room.membership === 'join' && !teamSpaceSelected &&
+      !notesSelfBound && !settingsTrip && !driveActive && !appDestination
+    ) {
+      setWorkplaceActive(false)
+    }
+  }, [appDestination, driveActive, notesSelfBound, room, settingsTrip, teamSpaceSelected, workplaceActive])
 
   // The rail's badges (layout r2 G, owner 2026-11-24): they replace the bell. An assistant that asks for
   // the person counts on Chat beside the chats that wait; Drive shows a red dot for a problem only they can fix.
@@ -9771,7 +9834,7 @@ function MatrixAccountView({
     setWorkplacePage(undefined)
     setDriveActive(destination === 'drive')
 
-    if (destination === 'chat' && room && isTeamSpaceRoom(room)) {
+    if (destination === 'chat' && room && teamSpaceSelected) {
       homeEscapeRoomId.current = room.id
     }
 
@@ -9781,6 +9844,8 @@ function MatrixAccountView({
       void runMatrixCommand({ kind: 'discoverApps' }).catch(fail)
     } else if (destination === 'chat') {
       selectDefaultConversation()
+    } else if (destination === 'workplace') {
+      selectTeamSpaceRoom()
     }
   }
 
@@ -9803,9 +9868,9 @@ function MatrixAccountView({
   const navEntry: MatrixNavEntry | null = !snapshot.identity
     ? null
     : railDestination === 'chat'
-      ? { screen: 'chat', ...(room && !isTeamSpaceRoom(room) ? { roomId: room.id } : {}) }
+      ? { screen: 'chat', ...(room && !teamSpaceSelected ? { roomId: room.id } : {}) }
       : railDestination === 'workplace'
-        ? { screen: 'workplace', ...(room && isTeamSpaceRoom(room) ? { roomId: room.id } : {}) }
+        ? { screen: 'workplace', ...(room && teamSpaceSelected ? { roomId: room.id } : {}) }
         : railDestination === 'discover'
           ? { screen: 'discover', shelf: storeShelf }
           : railDestination === 'drive'
@@ -9952,7 +10017,7 @@ function MatrixAccountView({
     matrixChatTitle(value, { locale, untitled: t.atum.roster.untitledChat, chatOn: chat.chatOn })
 
   const openFromPalette = (roomId: string) => {
-    if (room && isTeamSpaceRoom(room)) {
+    if (room && teamSpaceSelected) {
       homeEscapeRoomId.current = room.id
     }
 
@@ -10079,7 +10144,7 @@ function MatrixAccountView({
           if (next) {
             openFromPalette(next.id)
           } else {
-            if (room && isTeamSpaceRoom(room)) {
+            if (room && teamSpaceSelected) {
               homeEscapeRoomId.current = room.id
             }
 
@@ -11058,7 +11123,8 @@ function MatrixAccountView({
                   preferredAgentPrincipal={settingsTrip?.agentPrincipal ?? activeAgentPrincipal}
                   snapshot={snapshot}
                 />
-              ) : companyChannelBound ? (
+              ) : companyChannelBound || teamSpaceSelected ? (
+                // Chat never paints Team Space's room (a company's notes included), even before its own selection lands.
                 <EmptyState className="m-auto p-8" description={copy.noRoomHelp} title={copy.noRoom} />
               ) : (
                 conversationContent
@@ -11157,7 +11223,7 @@ function MatrixAccountView({
           sidebarShowing={sidebarShowing && !workplaceOnScreen && !workOnScreen}
           workspace={motion => (
             <>
-              {infoShown && assistantInfo && !conversationInfo && room && (
+              {chatInfoShown && assistantInfo && !conversationInfo && room && (
                 <MatrixAssistantInfoPanel
                   agent={assistantInfo}
                   compact={compact}
@@ -11171,7 +11237,9 @@ function MatrixAccountView({
                   }}
                   onExpand={setWorkspaceExpanded}
                   onPercentChange={setWorkspacePercent}
+                  onWidthChange={setSidePanelWidth}
                   percent={workspacePercent}
+                  preferredWidth={sidePanelWidth}
                   room={room}
                   snapshot={roomView}
                   windowControls={
@@ -11185,7 +11253,7 @@ function MatrixAccountView({
                   }
                 />
               )}
-              {infoShown && conversationInfo && room && (
+              {chatInfoShown && conversationInfo && room && (
                 <MatrixPersonInfoPanel
                   compact={compact}
                   expanded={workspaceExpanded}
@@ -11199,7 +11267,9 @@ function MatrixAccountView({
                   }}
                   onExpand={setWorkspaceExpanded}
                   onPercentChange={setWorkspacePercent}
+                  onWidthChange={setSidePanelWidth}
                   percent={workspacePercent}
+                  preferredWidth={sidePanelWidth}
                   room={room}
                   snapshot={snapshot}
                   threadPreview={conversationInfo.kind === 'group' && snapshot.threads
@@ -11224,7 +11294,7 @@ function MatrixAccountView({
               documentRequest={documentRequest}
               driveRequest={drivePreviewRequest}
               expanded={workspaceExpanded}
-              hidden={!workspaceOpen || infoShown}
+              hidden={!chatWorkspaceShown || infoShown}
               motion={motion}
               obstructed={drawerOpen || overlaid || anyAgentPrompts(snapshot)}
               onAppRouteRequestConsumed={serial =>
@@ -11256,7 +11326,9 @@ function MatrixAccountView({
               onPercentChange={setWorkspacePercent}
               onScreenRequestConsumed={serial => setScreenRequest(current => (current === serial ? undefined : current))}
               onTabCountChange={reportWorkspaceTabs}
+              onWidthChange={setSidePanelWidth}
               percent={workspacePercent}
+              preferredWidth={sidePanelWidth}
               screenRequest={screenRequest}
               screenTransport={screenShown ? screenTransport ?? undefined : undefined}
               snapshot={snapshot}
@@ -11275,9 +11347,9 @@ function MatrixAccountView({
             />
             </>
           )}
-          workspaceInSplit={workspaceOpen && !workspaceOverFrame}
-          workspaceOpen={workspaceOpen && !workOnScreen}
-          workspaceOverFrame={workspaceOverFrame}
+          workspaceInSplit={chatWorkspaceShown && !chatWorkspaceOverFrame}
+          workspaceOpen={chatWorkspaceShown}
+          workspaceOverFrame={chatWorkspaceOverFrame}
           workspacePercent={workspacePercent}
         />
       </div>

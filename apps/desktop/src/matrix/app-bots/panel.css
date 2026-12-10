@@ -114,6 +114,26 @@
   -webkit-app-region: no-drag;
 }
 
+/* The workbench's only tab (REQ-DESKTOP-SHELL-POLISH-ISOLATION-01): the host row is Atum's, in the shell's grey title
+   band across the full width as every screen's is, in the window's own theme (never the app's ink or ground), and the
+   app's declared look is the rounded card under the band, the frame showing between it and the chat's card. */
+.app-panel-frame {
+  display: flex;
+  height: 100%;
+  min-height: 0;
+  flex-direction: column;
+}
+
+.app-panel-frame > .app-panel-bar--host {
+  border-bottom: 0;
+  background: transparent;
+}
+
+.app-panel-frame > .app-panel {
+  height: auto;
+  flex: 1;
+}
+
 .app-panel-title {
   display: flex;
   min-width: 0;

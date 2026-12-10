@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { FIRST_RUN_GREETING_RETRY_MS } from '@/app/connections/first-run-controller'
 import { resetFirstRunForTests, settleFirstRunPickForTests } from '@/app/connections/first-run-store'
 import { resetAccountConnections } from '@/app/connections/store'
-import { $work, $workActive, resetWorkStoreForTests } from '@/app/work/store'
+import { $work, $workActive, resetWorkStoreForTests, setWorkActive } from '@/app/work/store'
 import { $appViewOverlayCount } from '@/store/app-view-overlay'
 import { $bindings, resetAllBindings, setBinding } from '@/store/keybinds'
 
@@ -72,6 +72,7 @@ import { $outgoingEchoes } from './outgoing-echo'
 import { matrixHandleAccount, rememberMatrixHandle, resetMatrixHandlesForTest } from './person-handles'
 import { COMPANY_AI_ANSWER_FIXTURE, playgroundCompanyDesktopAdapter } from './playground/company-ai-fixtures'
 import { setMatrixRightPanel } from './right-panel'
+import { $matrixLastTeamSpaceRoom } from './screen-selection'
 import { SETTINGS_APP_SECTIONS, SETTINGS_SCREEN_SECTIONS } from './settings-index'
 import { endWorkSettingsTrip, requestMatrixSettings } from './settings-requests'
 import { normalizeMatrixSettingsPane } from './settings-revamp'
@@ -1132,6 +1133,7 @@ afterEach(() => {
   resetMatrixMacSourcesNotice()
   $assistantNameOverrides.set({})
   $matrixLastChatByAccount.set({})
+  $matrixLastTeamSpaceRoom.set({})
   setMatrixDriveTaskScope(null, null)
   $outgoingEchoes.set([])
   // The window keeps closed boxes' drafts in memory; each test is a fresh window.
@@ -4380,6 +4382,198 @@ describe('isolated Matrix composition', () => {
     expect(window.document.querySelector('[data-matrix-company-workspace]')).toBeTruthy()
   })
 
+  // REQ-DESKTOP-SHELL-POLISH-ISOLATION-01 (owner 2026-12-10): "go to teamspace -> open a chat -> switch back to Chats
+  // screen -> the teamspace chat is still open". Each screen restores its own last room, and Work isolates both.
+  it('keeps each screen’s own room: Team Space -> Chats -> Team Space -> Work -> Chats', async () => {
+    const command = vi.fn(async () => null)
+    const companies = companyWorkspaceWithChannel('!launch:test')
+    const work = {
+      getSurfaceMode: vi.fn(async () => null),
+      setSurfaceMode: vi.fn(async () => {}),
+      onSurfaceModeChanged: vi.fn(() => () => {}),
+      read: vi.fn(async () => ({
+        view: 'ready' as const,
+        protons: 'ok' as const,
+        guest: { src: 'about:blank#work', partition: 'persist:atum-work-test' }
+      })),
+      subscribe: vi.fn(() => () => {}),
+      open: vi.fn(async () => {}),
+      retry: vi.fn(async () => {}),
+      readAgentPlans: vi.fn(async () => ({ published: true, plans: {}, selection: null }))
+    } as unknown as NonNullable<MatrixUiBridge['work']>
+    const { emit } = fixture(undefined, 'en', workplacePages(), command, undefined, companies, undefined, { work })
+    const assistant = controlsState.rooms[0]!
+    const linh: MatrixRoom = {
+      id: '!linh:test',
+      name: 'Linh',
+      membership: 'join',
+      encrypted: true,
+      direct: true,
+      participants: [
+        { userId: '@owner:test', membership: 'join' },
+        { userId: '@linh:test', membership: 'join' }
+      ]
+    }
+    const channel: MatrixRoom = {
+      id: '!launch:test',
+      name: 'launch',
+      membership: 'join',
+      encrypted: false,
+      roomType: MATRIX_COMPANY_CHANNEL_TYPE,
+      companyChannel: { companyId: 'company-a', channelId: '00000000-0000-4000-8000-676a3a34ff0f' }
+    }
+    // A company DM: Team Space's own room, and not the default channel Team Space would open by itself.
+    const dm: MatrixRoom = {
+      id: '!dm-mai:test',
+      name: 'Mai',
+      membership: 'join',
+      encrypted: true,
+      roomType: MATRIX_COMPANY_CONVERSATION_TYPE,
+      companyConversation: { companyId: 'company-a', conversationId: 'conversation-mai' },
+      participants: [
+        { userId: '@owner:test', membership: 'join' },
+        { userId: '@mai:test', membership: 'join' }
+      ]
+    }
+    const state = (roomId: string): MatrixSnapshot => ({
+      ...controlsState,
+      companyWorkspaceEnabled: true,
+      roomId,
+      rooms: [assistant, linh, channel, dm]
+    })
+    const mainRail = () => screen.getByRole('navigation', { name: 'Main navigation' })
+    const current = (name: string) => within(mainRail()).getByRole('button', { name }).getAttribute('aria-current')
+    const selected = (roomId: string) => expect(command).toHaveBeenCalledWith({ kind: 'select', roomId })
+
+    try {
+      // Chats: a personal chat with Linh, remembered as Chats' own.
+      emit(state(linh.id))
+      await waitFor(() => expect(current('Chats')).toBe('page'))
+
+      // Team Space: a company DM opened there (a link or the sidebar enters Team Space).
+      emit(state(dm.id))
+      await waitFor(() => expect(current('Team space')).toBe('page'))
+      await waitFor(() => expect(window.document.querySelector('[data-matrix-company-workspace]')).toBeTruthy())
+
+      // Back to Chats: Linh again, never the DM, not even for the frame before the selection lands.
+      command.mockClear()
+      fireEvent.click(within(mainRail()).getByRole('button', { name: 'Chats' }))
+      await waitFor(() => selected(linh.id))
+      expect(window.document.querySelector('[data-matrix-company-workspace]')).toBeNull()
+      expect(screen.queryByRole('textbox', { name: /Message (Mai|#launch)/ })).toBeNull()
+      expect(window.document.querySelector('[data-matrix-header-identity]')?.textContent ?? '').not.toContain('Mai')
+      emit(state(linh.id))
+      await waitFor(() => expect(current('Chats')).toBe('page'))
+      expect(JSON.parse(window.localStorage.getItem('atum.desktop.lastChatByAccount.v1') ?? '{}')).toEqual({
+        '@owner:test': linh.id
+      })
+
+      // Back to Team Space: its own DM again, not Linh and not its default channel.
+      command.mockClear()
+      fireEvent.click(within(mainRail()).getByRole('button', { name: 'Team space' }))
+      await waitFor(() => selected(dm.id))
+      expect(command).not.toHaveBeenCalledWith({ kind: 'select', roomId: linh.id })
+      emit(state(dm.id))
+      await waitFor(() => expect(current('Team space')).toBe('page'))
+
+      // Work isolates both: no Team Space transcript, no workspace, no chat panel beside the view.
+      await waitFor(() => expect(window.document.querySelector('[data-atum-work-host] webview')).toBeTruthy())
+      act(() => setWorkActive(true))
+      await waitFor(() => expect(window.document.querySelector('[data-atum-work]')).toBeTruthy())
+      expect(window.document.querySelector('[data-matrix-company-workspace]')).toBeNull()
+      expect(window.document.querySelector('[data-atum-chat]')).toBeNull()
+
+      // And from Work back to Chats: Linh, never the DM Team Space left selected.
+      command.mockClear()
+      fireEvent.click(within(mainRail()).getByRole('button', { name: 'Chats' }))
+      await waitFor(() => selected(linh.id))
+      expect(window.document.querySelector('[data-matrix-company-workspace]')).toBeNull()
+      expect(screen.queryByRole('textbox', { name: /Message (Mai|#launch)/ })).toBeNull()
+    } finally {
+      act(() => resetWorkStoreForTests())
+    }
+  })
+
+  // A notification or link into a personal chat while Team Space is on screen goes to Chats; into a Team Space room,
+  // to Team Space. Neither screen is left showing the other's room or its own home with the chat nowhere.
+  it('follows an outside selection to the screen the room belongs to', async () => {
+    const companies = companyWorkspaceWithChannel('!launch:test')
+    const { emit } = fixture(undefined, 'en', workplacePages(), vi.fn(async () => null), undefined, companies)
+    const assistant = controlsState.rooms[0]!
+    const linh: MatrixRoom = {
+      id: '!linh:test', name: 'Linh', membership: 'join', encrypted: true, direct: true,
+      participants: [{ userId: '@owner:test', membership: 'join' }, { userId: '@linh:test', membership: 'join' }]
+    }
+    const channel: MatrixRoom = {
+      id: '!launch:test', name: 'launch', membership: 'join', encrypted: false, roomType: MATRIX_COMPANY_CHANNEL_TYPE,
+      companyChannel: { companyId: 'company-a', channelId: '00000000-0000-4000-8000-676a3a34ff0f' }
+    }
+    const state = (roomId: string): MatrixSnapshot => ({
+      ...controlsState, companyWorkspaceEnabled: true, roomId, rooms: [assistant, linh, channel]
+    })
+    const mainRail = () => screen.getByRole('navigation', { name: 'Main navigation' })
+    const current = (name: string) => within(mainRail()).getByRole('button', { name }).getAttribute('aria-current')
+
+    emit(state(channel.id))
+    await waitFor(() => expect(current('Team space')).toBe('page'))
+
+    emit(state(linh.id))
+    await waitFor(() => expect(current('Chats')).toBe('page'))
+    expect(window.document.querySelector('[data-matrix-company-workspace]')).toBeNull()
+    expect(await screen.findByRole('textbox', { name: 'Message Linh' })).toBeTruthy()
+
+    emit(state(channel.id))
+    await waitFor(() => expect(current('Team space')).toBe('page'))
+    expect(screen.queryByRole('textbox', { name: 'Message Linh' })).toBeNull()
+  })
+
+  // The same isolation for a company's "You" notes, which Team Space draws as its own room (#327) but Chats once took
+  // for a personal chat: remembered as Chats' last chat and left open on the Chats screen.
+  it('never keeps a company’s notes room as Chats’ room', async () => {
+    const command = vi.fn(async () => null)
+    const companies = companyWorkspaceWithChannel('!launch:test')
+    const { emit } = fixture(undefined, 'en', workplacePages(), command, undefined, companies)
+    const assistant = controlsState.rooms[0]!
+    const notes: MatrixRoom = {
+      id: '!company-notes:test',
+      name: 'You',
+      membership: 'join',
+      encrypted: false,
+      roomType: MATRIX_NOTES_SELF_ROOM_TYPE,
+      participants: [{ userId: '@owner:test', membership: 'join' }]
+    }
+    const scope = (roomId: string) => ({
+      state: 'ready' as const, roomId, duplicates: [], quarantinedRoomIds: [], retiredRoomIds: [], pointerWritable: true
+    })
+    const state = (roomId: string): MatrixSnapshot => ({
+      ...controlsState,
+      companyWorkspaceEnabled: true,
+      roomId,
+      rooms: [assistant, notes],
+      notesSelf: { ...scope('!personal-notes:test'), companies: { 'company-a': scope(notes.id) } }
+    })
+    const mainRail = () => screen.getByRole('navigation', { name: 'Main navigation' })
+
+    emit(state(assistant.id))
+    await waitFor(() =>
+      expect(within(mainRail()).getByRole('button', { name: 'Chats' }).getAttribute('aria-current')).toBe('page')
+    )
+
+    // Opening the company's notes (a link, or Team Space's sidebar) is Team Space's, and never Chats' last chat.
+    emit(state(notes.id))
+    await waitFor(() =>
+      expect(within(mainRail()).getByRole('button', { name: 'Team space' }).getAttribute('aria-current')).toBe('page')
+    )
+    expect(JSON.parse(window.localStorage.getItem('atum.desktop.lastChatByAccount.v1') ?? '{}')).toEqual({
+      '@owner:test': assistant.id
+    })
+
+    command.mockClear()
+    fireEvent.click(within(mainRail()).getByRole('button', { name: 'Chats' }))
+    await waitFor(() => expect(command).toHaveBeenCalledWith({ kind: 'select', roomId: assistant.id }))
+    expect(screen.queryByRole('textbox', { name: 'Message You' })).toBeNull()
+  })
+
   it('puts company chrome in a channel: its own menu, the rail dot and mention count, and channels in the palette only inside Team space', async () => {
     const command = vi.fn(async () => null)
     const companies = companyWorkspaceWithChannel('!launch:test')
@@ -5407,6 +5601,72 @@ describe('isolated Matrix composition', () => {
     }
   })
 
+  // REQ-DESKTOP-SHELL-POLISH-ISOLATION-01 (owner 2026-12-10): a chat's workbench (a browser tab) left open, then
+  // Work. Docked it painted a white card behind the Work view; compact or expanded it stayed an opaque overlay
+  // over Work and its Escape still closed or un-expanded it. On Work it stays mounted but is never shown.
+  it.each(['docked', 'expanded', 'compact'] as const)(
+    'keeps a %s chat workbench mounted but hidden, inert and deaf to Escape while Work is on screen',
+    async layout => {
+      vi.stubGlobal('innerWidth', layout === 'compact' ? 700 : 1220)
+      const work = {
+        getSurfaceMode: vi.fn(async () => null),
+        setSurfaceMode: vi.fn(async () => {}),
+        onSurfaceModeChanged: vi.fn(() => () => {}),
+        read: vi.fn(async () => ({
+          view: 'ready' as const,
+          protons: 'ok' as const,
+          guest: { src: 'about:blank#work', partition: 'persist:atum-work-test' }
+        })),
+        subscribe: vi.fn(() => () => {}),
+        open: vi.fn(async () => {}),
+        retry: vi.fn(async () => {}),
+        readAgentPlans: vi.fn(async () => ({ published: true, plans: {}, selection: null }))
+      } as unknown as NonNullable<MatrixUiBridge['work']>
+
+      const { emit } = fixture(undefined, 'en', undefined, undefined, undefined, undefined, undefined, { work })
+      const workspace = () =>
+        window.document.querySelector('[data-matrix-workbench-launcher]')?.closest<HTMLElement>('[data-atum-workspace]') ?? null
+
+      try {
+        emit(controlsState)
+        fireEvent.click(await screen.findByRole('button', { name: 'Show side panel' }))
+        await waitFor(() => expect(workspace()?.hidden).toBe(false))
+
+        if (layout === 'expanded') {
+          fireEvent.click(screen.getByRole('button', { name: 'Expand' }))
+        }
+
+        const overFrame = layout !== 'docked'
+        await waitFor(() =>
+          expect(Boolean(window.document.querySelector('[data-atum-workspace-over-frame]'))).toBe(overFrame)
+        )
+        await waitFor(() => expect(window.document.querySelector('[data-atum-work-host] webview')).toBeTruthy())
+
+        act(() => setWorkActive(true))
+        await waitFor(() => expect(window.document.querySelector('[data-atum-work]')).toBeTruthy())
+
+        // Mounted (its tabs survive), hidden and inert: nothing of the chat's panel covers or sits beside Work.
+        expect(workspace()).toBeTruthy()
+        expect(workspace()!.hidden).toBe(true)
+        expect(workspace()!.hasAttribute('inert')).toBe(true)
+        expect(window.document.querySelector('[data-atum-workspace-over-frame]')).toBeNull()
+        expect(window.document.querySelector<HTMLElement>('[data-atum-main-split]')!.style.gridTemplateColumns).toBe(
+          'minmax(0, 1fr) minmax(0, 0fr)'
+        )
+        expect(window.document.querySelector('[data-atum-main-split]')!.firstElementChild?.hasAttribute('data-atum-work')).toBe(true)
+
+        // Escape meant for Work never reaches the chat's panel.
+        fireEvent.keyDown(window, { key: 'Escape', code: 'Escape' })
+
+        act(() => setWorkActive(false))
+        await waitFor(() => expect(workspace()?.hidden).toBe(false))
+        expect(Boolean(window.document.querySelector('[data-atum-workspace-over-frame]'))).toBe(overFrame)
+      } finally {
+        act(() => resetWorkStoreForTests())
+      }
+    }
+  )
+
   it('opens conversation info from the titlebar in a chat with a person, and the workbench in an assistant chat', async () => {
     const command = vi.fn(async (value: Parameters<MatrixUiBridge['command']>[0]) =>
       value.kind === 'roomShared' ? { section: value.section, items: [], source: 'device', unreadable: 0 } : null
@@ -5465,6 +5725,27 @@ describe('isolated Matrix composition', () => {
     await waitFor(() => expect(slot()?.hasAttribute('inert')).toBe(true))
     fireEvent.click(screen.getByRole('button', { name: 'Close workspace' }))
     await waitFor(() => expect(slot()?.hasAttribute('inert')).toBe(false))
+  })
+
+  // REQ-DESKTOP-SHELL-POLISH-ISOLATION-01 (owner 2026-12-10): the side panel opened at half the window, far wider
+  // than Work's 540 px right panel. It opens at Work's width; a narrower split keeps the chat's 440 px floor.
+  it.each([
+    [1350, 'minmax(0, 60fr) minmax(0, 40fr)'],
+    [900, `minmax(0, ${100 - (460 / 900) * 100}fr) minmax(0, ${(460 / 900) * 100}fr)`]
+  ])('opens the side panel at Work’s right-panel width on a %ipx split', async (split, columns) => {
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      return {
+        width: this.hasAttribute('data-atum-main-split') ? split : 0,
+        height: 0, top: 0, left: 0, right: 0, bottom: 0, x: 0, y: 0, toJSON: () => ({})
+      } as DOMRect
+    })
+    const { emit } = fixture()
+    emit(controlsState)
+    fireEvent.click(screen.getByRole('button', { name: 'Show side panel' }))
+    await waitFor(() => expect(window.document.querySelector('[data-matrix-workbench-launcher]')).toBeTruthy())
+    await waitFor(() =>
+      expect(window.document.querySelector<HTMLElement>('[data-atum-main-split]')!.style.gridTemplateColumns).toBe(columns)
+    )
   })
 
   it('leaves the roster where it is when the window has room for the side panel', async () => {
