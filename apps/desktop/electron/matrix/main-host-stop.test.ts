@@ -45,6 +45,15 @@ describe('main host Stop dispatch', () => {
     expect(requests[1]?.requestId).not.toBe(requests[0]?.requestId)
     expect(f.legacyStop).not.toHaveBeenCalled()
   })
+  // M-G3: `stop_requested` is retryable; a second manual press reaches the host as a fresh request.
+  it('sends a fresh manual request after an unconfirmed stop_requested and passes the settled outcome through', async () => {
+    const f = fixture(true)
+    await expect(f.run()).resolves.toEqual({ state: 'stop_requested' })
+    f.hostStop.mockResolvedValueOnce({ state: 'completed' })
+    await expect(f.run()).resolves.toEqual({ state: 'completed' })
+    const [first, second] = f.hostStop.mock.calls.map(call => call[4])
+    expect(second).not.toBe(first)
+  })
   it('rejects a schedule Stop for the legacy runtime before either transport', () => {
     const f = fixture(false)
     expect(() => f.run(scheduled)).toThrow('matrix_host_stop_invalid')

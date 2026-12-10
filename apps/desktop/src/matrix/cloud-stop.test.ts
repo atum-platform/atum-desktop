@@ -254,8 +254,25 @@ describe('Stop routing', () => {
     const hostRoute = matrixStopRoute({ runtime: 'hermes', eventId: '$owner', working: true })
     const legacyRoute = matrixStopRoute({ eventId: '$owner', working: true })
     await expect(executeMatrixStop(hostRoute, '!room:test', async () => ({ state: 'stopped' }))).resolves.toBe('stopped')
-    await expect(executeMatrixStop(legacyRoute, '!room:test', async () => ({ state: 'completed' }))).resolves.toBe('stopped')
     await expect(executeMatrixStop(hostRoute, '!room:test', async () => ({ state: 'stop_requested' }))).resolves.toBe('stopping')
+    await expect(executeMatrixStop(legacyRoute, '!room:test', async () => ({ state: 'stop_requested' }))).resolves.toBe('stopping')
+  })
+  // M-G3: host `nothing_running`, legacy S1 `completed` and schedule `finished` all arrive as `completed`.
+  it('settles cleanly when nothing was running, on every route', async () => {
+    const schedule = { job: 'job', execution: 'fire' }
+
+    for (const route of [
+      matrixStopRoute({ runtime: 'hermes', eventId: '$owner', working: true }),
+      matrixStopRoute({ eventId: '$owner', working: true }),
+      matrixStopRoute({ runtime: 'hermes', working: true, scheduled: { schedule } })
+    ]) {
+      await expect(executeMatrixStop(route, '!room:test', async () => ({ state: 'completed' }))).resolves.toBe('settled')
+    }
+  })
+  it('refuses an outcome outside the contract', async () => {
+    const route = matrixStopRoute({ runtime: 'hermes', eventId: '$owner', working: true })
+    await expect(executeMatrixStop(route, '!room:test', async () => ({ state: 'finished' } as never)))
+      .rejects.toThrow('matrix_host_stop_unconfirmed')
   })
   it('passes a failed Stop through as a failure', async () => {
     const route = matrixStopRoute({ runtime: 'hermes', eventId: '$owner', working: true })

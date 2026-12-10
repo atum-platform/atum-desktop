@@ -94,6 +94,13 @@ export function matrixStopRoute(input: {
 
 export type MatrixStopResult = 'stopped' | 'stopping' | 'settled'
 
+/** `stopping` (the host's transient `stop_requested`) is retryable; `settled` means nothing was running. */
+const STOP_RESULT: Record<MatrixCloudStopOutcome['state'], MatrixStopResult> = {
+  stopped: 'stopped',
+  stop_requested: 'stopping',
+  completed: 'settled'
+}
+
 export async function executeMatrixStop(
   route: MatrixStopRoute,
   roomId: string,
@@ -103,18 +110,17 @@ export async function executeMatrixStop(
     throw new Error('matrix_stop_unavailable')
   }
 
-  if (route.kind === 'schedule') {
-    const outcome = await stop({ action: 'stopSchedule', roomId, schedule: route.schedule })
+  const outcome = await stop(route.kind === 'schedule'
+    ? { action: 'stopSchedule', roomId, schedule: route.schedule }
+    : { action: 'stopTurn', roomId, eventId: route.eventId })
 
-    if (outcome.state === 'stopped') { return 'stopped' }
-    if (outcome.state === 'finished') { return 'settled' }
-    if (outcome.state === 'stop_requested') { return 'stopping' }
+  const result = STOP_RESULT[outcome.state]
+
+  if (!result) {
     throw new Error('matrix_host_stop_unconfirmed')
   }
 
-  const outcome = await stop({ action: 'stopTurn', roomId, eventId: route.eventId })
-
-  return outcome.state === 'stopped' || outcome.state === 'completed' ? 'stopped' : 'stopping'
+  return result
 }
 
 /** Read the confirmed owner-private manual progress line from the bound agent. */
