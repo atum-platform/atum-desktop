@@ -1,6 +1,6 @@
 import './panel.css'
 
-import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { type KeyboardEvent, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import { AppCatalogAvatar } from '@/app/atum/app-catalog-presentation'
 import { AtumAppView } from '@/app/atum/app-view'
@@ -349,7 +349,170 @@ export function AppBotPanel({
 
   const routeLabel = (route: Route) => appLocalizedCopy(route.label, locale, route.id)
 
-  return (
+  // Escape is never taken here (T7): a menu or a page closes on its own, and the way back to the chat is Close or
+  // the host chord.
+  const onPanelKeyDown = (event: KeyboardEvent<HTMLElement>) => {
+    if (!(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey || isEditableTarget(event.target)) {
+      return
+    }
+
+    if (/^[1-9]$/.test(event.key)) {
+      const index = Number(event.key)
+      const route = index >= 1 && index <= routes.length ? routes[index - 1] : undefined
+
+      if (route && !(event.target instanceof Element && event.target.closest('[role="dialog"],[role="alertdialog"],[role="menu"]'))) {
+        event.preventDefault()
+        choose(route.id)
+      }
+    } else if (event.key.toLowerCase() === 'r' && currentRoute) {
+      event.preventDefault()
+      reload()
+    }
+  }
+
+  // Atum's one bar: Back/Forward, the app and its page (a page switcher), Focus, More, Close. Its progress line runs
+  // along its bottom edge, above the native view's bounds.
+  const bar = (chrome || (bridge && currentRoute)) ? (
+    <header
+      className={cn('app-panel-bar', chrome && 'app-panel-bar--host')}
+      data-app-panel-bar
+      data-app-panel-host-bar={chrome ? '' : undefined}
+    >
+      {chrome?.windowControls}
+      {bridge && currentRoute ? (
+        <>
+          <Tip label={words.back}>
+            <button aria-label={words.back} className="ak-iconbtn ak-iconbtn--sm" onClick={goBack} type="button">
+              <ChevronLeft aria-hidden className="ak-icon" />
+            </button>
+          </Tip>
+          {navigation?.canGoForward && bridge.view.forward && (
+            <Tip label={words.forward}>
+              <button
+                aria-label={words.forward}
+                className="ak-iconbtn ak-iconbtn--sm"
+                data-app-panel-forward
+                onClick={goForward}
+                type="button"
+              >
+                <ChevronRight aria-hidden className="ak-icon" />
+              </button>
+            </Tip>
+          )}
+          <h2 className="app-panel-title" data-app-panel-page>
+            {routes.length > 1 ? (
+              <DropdownMenu modal={false}>
+                <DropdownMenuTrigger asChild>
+                  <button className="app-panel-switch" data-app-panel-switch type="button">
+                    <AppCatalogAvatar app={app} className="size-5 text-[0.5625rem]" locale={locale} tile />
+                    <span className="truncate">{shownRoute ? routeLabel(shownRoute) : name}</span>
+                    <ChevronDown aria-hidden className="ak-icon app-panel-switch-caret" />
+                  </button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="start" className="min-w-48">
+                  {routes.map((route, index) => {
+                    const Icon = appSurfaceIcon(route.icon)
+
+                    return (
+                      <DropdownMenuItem
+                        data-app-panel-switch-item={route.id}
+                        disabled={route.session === 'required' && !linked && !botApiRoom}
+                        key={route.id}
+                        onSelect={() => choose(route.id)}
+                      >
+                        <Icon aria-hidden />
+                        <span className="min-w-0 flex-1 truncate">{routeLabel(route)}</span>
+                        {route.id === activeId && <Check aria-hidden />}
+                        {index < 9 && <DropdownMenuShortcut>{formatCombo(`mod+${index + 1}`)}</DropdownMenuShortcut>}
+                      </DropdownMenuItem>
+                    )
+                  })}
+                </DropdownMenuContent>
+              </DropdownMenu>
+            ) : (
+              <span className="app-panel-switch">
+                <AppCatalogAvatar app={app} className="size-5 text-[0.5625rem]" locale={locale} tile />
+                <span className="truncate">{shownRoute ? routeLabel(shownRoute) : name}</span>
+              </span>
+            )}
+          </h2>
+        </>
+      ) : null}
+      <span aria-hidden className="app-panel-bar-spacer" />
+      {openedInBrowser && (
+        <span className="app-panel-bar-note" data-app-panel-opened role="status">
+          <Check aria-hidden className="ak-icon" />
+          {words.openedInBrowser}
+        </span>
+      )}
+      {chrome?.focus && (
+        <Tip label={chrome.focus.active ? words.unfocus : words.focus}>
+          <button
+            aria-label={chrome.focus.active ? words.unfocus : words.focus}
+            aria-pressed={chrome.focus.active}
+            className="ak-iconbtn ak-iconbtn--sm"
+            data-app-panel-focus
+            onClick={() => chrome.focus?.onChange(!chrome.focus.active)}
+            type="button"
+          >
+            {chrome.focus.active ? (
+              <ArrowsDiagonalMinimize aria-hidden className="ak-icon" />
+            ) : (
+              <ArrowsDiagonal aria-hidden className="ak-icon" />
+            )}
+          </button>
+        </Tip>
+      )}
+      {bridge && currentRoute && (
+        <DropdownMenu modal={false}>
+          <Tip label={words.more}>
+            <DropdownMenuTrigger asChild>
+              <button aria-label={words.more} className="ak-iconbtn ak-iconbtn--sm" data-app-panel-more type="button">
+                <MoreHorizontal aria-hidden className="ak-icon" />
+              </button>
+            </DropdownMenuTrigger>
+          </Tip>
+          <DropdownMenuContent align="end" className="min-w-44">
+            <DropdownMenuItem data-app-panel-reload onSelect={reload}>
+              <RefreshCw aria-hidden />
+              <span className="flex-1">{words.reload}</span>
+              <DropdownMenuShortcut>{formatCombo('mod+r')}</DropdownMenuShortcut>
+            </DropdownMenuItem>
+            <DropdownMenuItem
+              data-app-panel-external
+              disabled={!navigation || !bridge.view.external}
+              onSelect={openInBrowser}
+            >
+              <ExternalLink aria-hidden />
+              <span className="flex-1">{words.openInBrowser}</span>
+            </DropdownMenuItem>
+            {routes.length > 1 && (
+              <DropdownMenuItem data-app-panel-pages onSelect={goHome}>
+                <ChevronLeft aria-hidden />
+                <span className="flex-1">{words.pages}</span>
+              </DropdownMenuItem>
+            )}
+          </DropdownMenuContent>
+        </DropdownMenu>
+      )}
+      {chrome && (
+        <Tip label={words.close}>
+          <button
+            aria-label={words.close}
+            className="ak-iconbtn ak-iconbtn--sm"
+            data-app-panel-close
+            onClick={chrome.onClose}
+            type="button"
+          >
+            <X aria-hidden className="ak-icon" />
+          </button>
+        </Tip>
+      )}
+      {loading && bridge && currentRoute && <span aria-hidden className="app-panel-progress app-panel-hairline" />}
+    </header>
+  ) : null
+
+  const card = (content: ReactNode) => (
     <section
       aria-label={name}
       className={cn('app-panel', look.ground && (look.tone === 'dark' ? 'ak-dark' : 'ak-light'))}
@@ -357,169 +520,15 @@ export function AppBotPanel({
       data-app-panel-accent={look.accent ? true : undefined}
       data-atum-look={look.ground ? 'pack' : undefined}
       data-atum-look-tone={look.tone}
-      onKeyDown={event => {
-        // Escape is never taken here (T7): a menu or a page closes on its own, and the way back
-        // to the chat is Close or the host chord.
-        if (!(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey || isEditableTarget(event.target)) {
-          return
-        }
-
-        if (/^[1-9]$/.test(event.key)) {
-          const index = Number(event.key)
-          const route = index >= 1 && index <= routes.length ? routes[index - 1] : undefined
-
-          if (route && !(event.target instanceof Element && event.target.closest('[role="dialog"],[role="alertdialog"],[role="menu"]'))) {
-            event.preventDefault()
-            choose(route.id)
-          }
-        } else if (event.key.toLowerCase() === 'r' && currentRoute) {
-          event.preventDefault()
-          reload()
-        }
-      }}
+      onKeyDown={chrome ? undefined : onPanelKeyDown}
       style={look.style}
     >
-      {(chrome || (bridge && currentRoute)) && (
-        // Atum's one bar: Back/Forward, the app and its page (a page switcher), Focus, More, Close.
-        // Its progress line runs along its bottom edge, above the native view's bounds.
-        <header
-          className={cn('app-panel-bar', chrome && 'app-panel-bar--host')}
-          data-app-panel-bar
-          data-app-panel-host-bar={chrome ? '' : undefined}
-        >
-          {chrome?.windowControls}
-          {bridge && currentRoute ? (
-            <>
-              <Tip label={words.back}>
-                <button aria-label={words.back} className="ak-iconbtn ak-iconbtn--sm" onClick={goBack} type="button">
-                  <ChevronLeft aria-hidden className="ak-icon" />
-                </button>
-              </Tip>
-              {navigation?.canGoForward && bridge.view.forward && (
-                <Tip label={words.forward}>
-                  <button
-                    aria-label={words.forward}
-                    className="ak-iconbtn ak-iconbtn--sm"
-                    data-app-panel-forward
-                    onClick={goForward}
-                    type="button"
-                  >
-                    <ChevronRight aria-hidden className="ak-icon" />
-                  </button>
-                </Tip>
-              )}
-              <h2 className="app-panel-title" data-app-panel-page>
-                {routes.length > 1 ? (
-                  <DropdownMenu modal={false}>
-                    <DropdownMenuTrigger asChild>
-                      <button className="app-panel-switch" data-app-panel-switch type="button">
-                        <AppCatalogAvatar app={app} className="size-5 text-[0.5625rem]" locale={locale} tile />
-                        <span className="truncate">{shownRoute ? routeLabel(shownRoute) : name}</span>
-                        <ChevronDown aria-hidden className="ak-icon app-panel-switch-caret" />
-                      </button>
-                    </DropdownMenuTrigger>
-                    <DropdownMenuContent align="start" className="min-w-48">
-                      {routes.map((route, index) => {
-                        const Icon = appSurfaceIcon(route.icon)
+      {content}
+    </section>
+  )
 
-                        return (
-                          <DropdownMenuItem
-                            data-app-panel-switch-item={route.id}
-                            disabled={route.session === 'required' && !linked && !botApiRoom}
-                            key={route.id}
-                            onSelect={() => choose(route.id)}
-                          >
-                            <Icon aria-hidden />
-                            <span className="min-w-0 flex-1 truncate">{routeLabel(route)}</span>
-                            {route.id === activeId && <Check aria-hidden />}
-                            {index < 9 && <DropdownMenuShortcut>{formatCombo(`mod+${index + 1}`)}</DropdownMenuShortcut>}
-                          </DropdownMenuItem>
-                        )
-                      })}
-                    </DropdownMenuContent>
-                  </DropdownMenu>
-                ) : (
-                  <span className="app-panel-switch">
-                    <AppCatalogAvatar app={app} className="size-5 text-[0.5625rem]" locale={locale} tile />
-                    <span className="truncate">{shownRoute ? routeLabel(shownRoute) : name}</span>
-                  </span>
-                )}
-              </h2>
-            </>
-          ) : null}
-          <span aria-hidden className="app-panel-bar-spacer" />
-          {openedInBrowser && (
-            <span className="app-panel-bar-note" data-app-panel-opened role="status">
-              <Check aria-hidden className="ak-icon" />
-              {words.openedInBrowser}
-            </span>
-          )}
-          {chrome?.focus && (
-            <Tip label={chrome.focus.active ? words.unfocus : words.focus}>
-              <button
-                aria-label={chrome.focus.active ? words.unfocus : words.focus}
-                aria-pressed={chrome.focus.active}
-                className="ak-iconbtn ak-iconbtn--sm"
-                data-app-panel-focus
-                onClick={() => chrome.focus?.onChange(!chrome.focus.active)}
-                type="button"
-              >
-                {chrome.focus.active ? (
-                  <ArrowsDiagonalMinimize aria-hidden className="ak-icon" />
-                ) : (
-                  <ArrowsDiagonal aria-hidden className="ak-icon" />
-                )}
-              </button>
-            </Tip>
-          )}
-          {bridge && currentRoute && (
-            <DropdownMenu modal={false}>
-              <Tip label={words.more}>
-                <DropdownMenuTrigger asChild>
-                  <button aria-label={words.more} className="ak-iconbtn ak-iconbtn--sm" data-app-panel-more type="button">
-                    <MoreHorizontal aria-hidden className="ak-icon" />
-                  </button>
-                </DropdownMenuTrigger>
-              </Tip>
-              <DropdownMenuContent align="end" className="min-w-44">
-                <DropdownMenuItem data-app-panel-reload onSelect={reload}>
-                  <RefreshCw aria-hidden />
-                  <span className="flex-1">{words.reload}</span>
-                  <DropdownMenuShortcut>{formatCombo('mod+r')}</DropdownMenuShortcut>
-                </DropdownMenuItem>
-                <DropdownMenuItem
-                  data-app-panel-external
-                  disabled={!navigation || !bridge.view.external}
-                  onSelect={openInBrowser}
-                >
-                  <ExternalLink aria-hidden />
-                  <span className="flex-1">{words.openInBrowser}</span>
-                </DropdownMenuItem>
-                {routes.length > 1 && (
-                  <DropdownMenuItem data-app-panel-pages onSelect={goHome}>
-                    <ChevronLeft aria-hidden />
-                    <span className="flex-1">{words.pages}</span>
-                  </DropdownMenuItem>
-                )}
-              </DropdownMenuContent>
-            </DropdownMenu>
-          )}
-          {chrome && (
-            <Tip label={words.close}>
-              <button
-                aria-label={words.close}
-                className="ak-iconbtn ak-iconbtn--sm"
-                data-app-panel-close
-                onClick={chrome.onClose}
-                type="button"
-              >
-                <X aria-hidden className="ak-icon" />
-              </button>
-            </Tip>
-          )}
-          {loading && bridge && currentRoute && <span aria-hidden className="app-panel-progress app-panel-hairline" />}
-        </header>
-      )}
+  const body = (
+    <>
       {bridge && currentRoute ? (
         <>
           {!ready && (
@@ -625,6 +634,23 @@ export function AppBotPanel({
           </section>
         </div>
       )}
-    </section>
+    </>
+  )
+
+  // The workbench's only tab (REQ-DESKTOP-SHELL-POLISH-ISOLATION-01): the bar is the column's host row in Atum's own
+  // title band, in the window's theme, and the app's declared look is the rounded card below it, as every side panel's
+  // card stands under the band. Beside other tabs the bar heads the app's own card.
+  return chrome ? (
+    <div className="app-panel-frame" data-app-panel-frame onKeyDown={onPanelKeyDown}>
+      {bar}
+      {card(body)}
+    </div>
+  ) : (
+    card(
+      <>
+        {bar}
+        {body}
+      </>
+    )
   )
 }

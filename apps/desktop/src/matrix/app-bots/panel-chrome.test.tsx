@@ -1,3 +1,6 @@
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
+
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
@@ -439,4 +442,52 @@ it('closes the native view when the panel hides and launches afresh on reopen (S
   )
   await waitFor(() => expect(open).toHaveBeenCalledTimes(2))
   expect(open).toHaveBeenNthCalledWith(2, expect.objectContaining({ route_id: 'garden', fresh: true }))
+})
+
+// REQ-DESKTOP-SHELL-POLISH-ISOLATION-01 (owner 2026-12-10, Moon's panel): as the sole tab, the app's ground and ink
+// filled the window's title band with a flat top edge, so Atum's grey band stopped at the chat. The host row is now
+// Atum's, in the band and the window's theme, and the app's declared look is the rounded card under it.
+it('puts the sole tab’s host row in Atum’s band and the app’s look on the card below it', async () => {
+  const look = {
+    profile: 'atum.look-pack/1', version: '1.0.0', name: { en: 'Night', vi: 'Đêm' },
+    panel: { background: { light: { base: '#1B1F5C', tone: 'dark', layers: [] } } }
+  } as unknown as AppDescriptor['look']
+  const onClose = vi.fn()
+  render(frame({ descriptor: { ...app, look }, chrome: { onClose, focus: { active: false, onChange: () => {} } } }))
+  await screen.findByRole('button', { name: 'Garden' })
+
+  const bar = bars()[0] as HTMLElement
+  const card = document.querySelector<HTMLElement>('[data-app-bot-panel]')!
+  const frameElement = bar.parentElement!
+
+  expect(frameElement.hasAttribute('data-app-panel-frame')).toBe(true)
+  expect([...frameElement.children]).toEqual([bar, card])
+  // The band keeps the window's theme: no app ground, ink or Kit tone reaches the row.
+  expect(card.contains(bar)).toBe(false)
+  expect(card.getAttribute('data-atum-look')).toBe('pack')
+  expect(card.style.getPropertyValue('--look-base')).toBe('#1B1F5C')
+  expect(card.classList.contains('ak-dark')).toBe(true)
+  expect(bar.closest('[style*="--look-base"], .ak-dark, .ak-light')).toBeNull()
+  // The page chords still answer from the row as from the card.
+  fireEvent.keyDown(within(bar).getByRole('button', { name: 'Close' }), { key: '1', metaKey: true })
+  await waitFor(() => expect(open).toHaveBeenCalledOnce())
+  expect(open).toHaveBeenCalledWith(expect.objectContaining({ route_id: 'garden' }))
+
+  // Beside other tabs the page bar still heads the app's own card.
+  cleanup()
+  open.mockClear()
+  await openPage()
+  expect(document.querySelector('[data-app-bot-panel]')!.contains(bars()[0]!)).toBe(true)
+  expect(document.querySelector('[data-app-panel-frame]')).toBeNull()
+})
+
+it('styles the host row as band, not card, and the card as the full rounded panel', () => {
+  const css = readFileSync(resolve(process.cwd(), 'src/matrix/app-bots/panel.css'), 'utf8').replace(/\s+/gu, ' ')
+
+  expect(css).toContain('.app-panel-frame > .app-panel-bar--host { border-bottom: 0; background: transparent; }')
+  expect(css).toContain('.app-panel-frame > .app-panel { height: auto; flex: 1; }')
+  // The card keeps its own corners and clip on all four sides.
+  expect(css).toMatch(/\.app-panel \{[^}]*overflow: hidden;[^}]*border-radius: var\(--atum-r-panel\);/u)
+  // The band row is the shell's header height, so the card starts exactly where every side panel's card does.
+  expect(css).toMatch(/\.app-panel-bar--host \{ height: var\(--atum-l-header\);/u)
 })
