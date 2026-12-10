@@ -6,7 +6,7 @@ import { $firstRunAccountVersion } from '@/app/connections/first-run-controller'
 import { invalidateAgentPlansFreshness } from '@/matrix/agent-plans-store'
 import { $workSettingsTrip, endWorkSettingsTrip } from '@/matrix/settings-requests'
 
-import type { MatrixWorkBridge, MatrixWorkProjection } from '../../../shared/matrix-work'
+import { type MatrixWorkBridge, type MatrixWorkProjection, WORK_STARTUP_PLAN_READY_WAIT_MS } from '../../../shared/matrix-work'
 
 /** Main's projection of Work on this Mac. `undefined`: not read yet; `null`: no Work for this account here. */
 export const $work = atom<MatrixWorkProjection | null | undefined>(undefined)
@@ -110,38 +110,61 @@ export function workPlansSettled(projection: MatrixWorkProjection | null | undef
   return projection.plansReady ?? projection.view === 'ready'
 }
 
-/** Set once the current account's grace has run out, so every surface stops waiting together. */
-const $workPlansGraceOver = atom(false)
-let graceTimer: ReturnType<typeof setTimeout> | undefined
+/**
+ * A greyed plan's warning (the chip's red "{Plan} unavailable") waits longer than a name: a greyed reason read while Work
+ * starts says only that its providers and its relay publication have not answered yet, which is not an error (owner P0
+ * 2026-12-10). Bounded by the existing wait for a starting Work's provider probe and publication.
+ */
+export const WORK_PLAN_WARNINGS_GRACE_MS = WORK_STARTUP_PLAN_READY_WAIT_MS
 
-function resetWorkPlansGrace(): void {
-  clearTimeout(graceTimer)
-  graceTimer = undefined
-  $workPlansGraceOver.set(false)
+/**
+ * One grace per wait, set once the current account's grace has run out so every surface stops waiting together. It
+ * starts from the first surface that asks and resets with the account.
+ */
+function workPlansGrace(ms: number) {
+  const $over = atom(false)
+  let timer: ReturnType<typeof setTimeout> | undefined
+
+  const reset = () => {
+    clearTimeout(timer)
+    timer = undefined
+    $over.set(false)
+  }
+
+  $firstRunAccountVersion.listen(reset)
+
+  function useGrace(): boolean {
+    const settled = workPlansSettled(useStore($work))
+    const graceOver = useStore($over)
+    const accountVersion = useStore($firstRunAccountVersion)
+
+    useEffect(() => {
+      if (settled || graceOver || timer) {
+        return
+      }
+
+      timer = setTimeout(() => $over.set(true), ms)
+    }, [accountVersion, graceOver, settled])
+
+    return settled || graceOver
+  }
+
+  return { useGrace, reset }
 }
 
-$firstRunAccountVersion.listen(resetWorkPlansGrace)
+const namesGrace = workPlansGrace(WORK_PLANS_GRACE_MS)
+const warningsGrace = workPlansGrace(WORK_PLAN_WARNINGS_GRACE_MS)
 
 /** `workPlansSettled`, or the grace (from the first surface that asks) has run out. */
-export function useWorkPlansSettled(): boolean {
-  const settled = workPlansSettled(useStore($work))
-  const graceOver = useStore($workPlansGraceOver)
-  const accountVersion = useStore($firstRunAccountVersion)
+export const useWorkPlansSettled: () => boolean = namesGrace.useGrace
 
-  useEffect(() => {
-    if (settled || graceOver || graceTimer) {
-      return
-    }
-
-    graceTimer = setTimeout(() => $workPlansGraceOver.set(true), WORK_PLANS_GRACE_MS)
-  }, [accountVersion, graceOver, settled])
-
-  return settled || graceOver
-}
+/** `workPlansSettled`, or the longer warnings grace has run out: only then may a greyed plan show as an error. */
+export const useWorkPlanWarningsSettled: () => boolean = warningsGrace.useGrace
 
 export function resetWorkStoreForTests(): void {
   $work.set(undefined)
   $workActive.set(false)
   $workBootstrapRevision.set(0)
-  resetWorkPlansGrace()
+  namesGrace.reset()
+  warningsGrace.reset()
 }

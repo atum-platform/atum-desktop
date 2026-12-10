@@ -190,3 +190,36 @@ persisted for the next boot.
 
 Not changed: the main-process publication refresh, i.e. why the Mac mini's record could be missing and the
 `true → true` no-invalidation gap. Both are recorded above with the log lines that would confirm them on the Mac mini.
+
+### What was reused, and the remaining custom code
+
+Reused:
+
+- `workPlansSettled()` and the grace pattern (`src/app/work/store.ts`). The pattern is now one `workPlansGrace(ms)`
+  factory serving two hooks: `useWorkPlansSettled` (4 s, unchanged) and the new `useWorkPlanWarningsSettled` (30 s).
+- `WORK_STARTUP_PLAN_READY_WAIT_MS` (`shared/matrix-work.ts`).
+- The neutral visuals the picker already has: `swrReconciling` (cached face) and `chipUnknown` (pulse).
+- The existing invalidations: `planStatusRevision` and `work.view`.
+- Server liveness in `WorkRelayMachine.online`, as `withAccountModels` already uses it.
+
+The remaining custom code:
+
+- `relayGreyedPending`, three lines in `model-picker.tsx`.
+- `workRelayServedOnline()`, a one-line helper in `relay-view.ts`.
+
+**Copy:** unchanged. No new strings or keys were needed.
+
+### Tests
+
+- `src/matrix/model-picker.test.tsx`, block `REQ-COLD-BOOT-RELAY-MODEL-ERROR-P0`:
+  - A returning user's cached face shows no red mark through 11 s of Work starting, then flips to ready on connect.
+  - A first-ever boot shows the pulse, never the error, then names the plan.
+  - The error still shows once the 30 s bound runs out.
+  - After startup, every real failure still shows: unpublished with no Mac serving the plan, the only serving Mac
+    offline, a pinned Mac offline, signed out, and a probe error.
+  - The two-Mac case reads ready.
+
+  Without the picker fix, the four hold and two-Mac tests fail and the five failure-case tests pass.
+- `src/app/work/store.test.ts`: the warnings grace is independent of the names grace and settles when the providers
+  answer.
+- `src/app/work/relay-view.test.ts`: `workRelayServedOnline`, with and without a pin.

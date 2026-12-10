@@ -3,6 +3,7 @@
 import {
   type WorkRelayFallbackReason,
   type WorkRelayLimit,
+  type WorkRelayMachine,
   type WorkRelayOperation,
   type WorkRelayPlan,
   type WorkRelayReceipt,
@@ -63,6 +64,15 @@ export function workRelayPickerView(input: WorkRelayPickerInput): WorkRelayPicke
   const chip = currentModel ? workRelayChip(greyed, input.limit, input.lastTurn) : undefined
 
   return chip ? { ...view, chip } : view
+}
+
+/**
+ * One of the owner's Macs serves the plan now, by server liveness (`WorkRelayMachine.online`, the sole authority), honouring
+ * a device pin. The relay routes a cloud agent's turn to any such Mac, so the plan can answer even when this Mac's own
+ * publication is missing (owner P0 2026-12-10), exactly as a plan's `connected` already counts those Macs.
+ */
+export function workRelayServedOnline(machines: readonly WorkRelayMachine[] | undefined, pinned?: string): boolean {
+  return Boolean(machines?.some(machine => machine.online && (!pinned || machine.id === pinned)))
 }
 
 function workRelayChip(

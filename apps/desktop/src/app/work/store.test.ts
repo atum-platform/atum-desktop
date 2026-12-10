@@ -13,6 +13,8 @@ import {
   resetWorkStoreForTests,
   setWorkActive,
   useWorkPlansSettled,
+  useWorkPlanWarningsSettled,
+  WORK_PLAN_WARNINGS_GRACE_MS,
   WORK_PLANS_GRACE_MS,
   workOnRail,
   workPlansSettled
@@ -105,6 +107,32 @@ describe('the Work store', () => {
     // An older main without the field: the ready view settles it.
     expect(workPlansSettled(at('starting'))).toBe(false)
     expect(workPlansSettled(at('ready'))).toBe(true)
+  })
+
+  it('holds plan warnings for the startup publication wait, independent of the 4 s names grace (P0 2026-12-10)', () => {
+    vi.useFakeTimers()
+    expect(WORK_PLAN_WARNINGS_GRACE_MS).toBe(30_000)
+    $work.set({ ...READY, view: 'starting', plansReady: false })
+    const names = renderHook(useWorkPlansSettled)
+    const warnings = renderHook(useWorkPlanWarningsSettled)
+
+    act(() => void vi.advanceTimersByTime(WORK_PLANS_GRACE_MS))
+    expect(names.result.current).toBe(true)
+    expect(warnings.result.current).toBe(false)
+
+    act(() => void vi.advanceTimersByTime(WORK_PLAN_WARNINGS_GRACE_MS - WORK_PLANS_GRACE_MS - 1))
+    expect(warnings.result.current).toBe(false)
+    act(() => void vi.advanceTimersByTime(1))
+    expect(warnings.result.current).toBe(true)
+  })
+
+  it('settles plan warnings the moment Work\'s providers answer', () => {
+    $work.set({ ...READY, view: 'starting', plansReady: false })
+    const { result } = renderHook(useWorkPlanWarningsSettled)
+    expect(result.current).toBe(false)
+
+    act(() => $work.set({ ...READY, view: 'ready', plansReady: true }))
+    expect(result.current).toBe(true)
   })
 
   it('clears the old clock on account change, even when the next Work is still starting', () => {

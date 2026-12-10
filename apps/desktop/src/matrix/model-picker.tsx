@@ -16,13 +16,14 @@ import {
 import { ACCOUNT_PLAN_PICKER_PROVIDER, accountPickerPlans, accountPlanOfPickerProvider, accountPlanRows } from '@/app/connections/view'
 import { workRelayServedByName } from '@/app/work/relay-chrome'
 import { WORK_RELAY_PLAN_NAMES, workRelayChipText, workRelayCopy } from '@/app/work/relay-copy'
-import { workRelayFallbackReason, workRelayPickerView } from '@/app/work/relay-view'
+import { workRelayFallbackReason, workRelayPickerView, workRelayServedOnline } from '@/app/work/relay-view'
 import type { WorkRelayFix, WorkRelayPickerView } from '@/app/work/relay-view'
 import {
   $work,
   $workBootstrapRevision,
   setWorkActive,
   useWorkPlansSettled,
+  useWorkPlanWarningsSettled,
   WORK_PLANS_GRACE_MS
 } from '@/app/work/store'
 import { Button } from '@/components/ui/button'
@@ -450,6 +451,7 @@ export function MatrixModelPicker({
   const work = useStore($work)
   const bootstrapRevision = useStore($workBootstrapRevision)
   const workPlansReady = useWorkPlansSettled()
+  const workPlanWarningsSettled = useWorkPlanWarningsSettled()
   const workHere = Boolean(work)
   const accountConnections = useStore($accountConnections)
   const planStatusRevision = work?.planStatusRevision
@@ -560,7 +562,11 @@ export function MatrixModelPicker({
       ? WORK_RELAY_PLANS.filter(plan => plan !== 'opencode-go' || agentPlans?.plans[plan]?.models?.length || shownPlanSelection?.plan === plan).map(plan => ({
           view: workRelayPickerView({
             plan,
-            published: agentPlans?.published === true,
+            // This Mac's publication, or any of the owner's Macs that serves the plan now (server liveness, a pin honoured).
+            published: agentPlans?.published === true || workRelayServedOnline(
+              agentPlans?.machines?.[plan],
+              shownPlanSelection?.plan === plan ? shownPlanSelection.deviceServiceId : undefined
+            ),
             connected: agentPlans?.plans[plan]?.state === 'connected',
             selection: shownPlanSelection,
             limit: work?.planLimits?.find(each => each.plan === plan),
@@ -2919,6 +2925,12 @@ export function MatrixModelPicker({
         (agentPlans == null && agentPlansEntry?.status === 'error'))
   )
 
+  // While this Mac's Work is starting, a greyed plan is not known yet: its read predates Work's providers and its relay
+  // publication. It is held in the neutral face (the cached face or the pulse), never shown as an error (owner P0
+  // 2026-12-10), bounded by the warnings grace. A limit or a fallback is a reported fact and is not held.
+  const relayGreyedPending =
+    Boolean(readAgentPlans) && !workPlanWarningsSettled && selectedRelay?.view.chip?.kind === 'greyed'
+
   const swrReconciling = Boolean(
     hasDurableFace &&
       !pendingCloudSubscription &&
@@ -2928,7 +2940,8 @@ export function MatrixModelPicker({
       (agentPlans === undefined ||
         agentPlansEntry?.hydratedFromCache ||
         (agentPlans == null && agentPlansEntry?.status === 'error') ||
-        (!workPlansReady && needsThisMacWork))
+        (!workPlansReady && needsThisMacWork) ||
+        relayGreyedPending)
   )
 
   const chipUnknown =
@@ -2938,7 +2951,7 @@ export function MatrixModelPicker({
     !pendingHome &&
     !hasDurableFace &&
     !coldPlansFailed &&
-    ((!workPlansReady && needsThisMacWork) || agentPlans === undefined)
+    ((!workPlansReady && needsThisMacWork) || agentPlans === undefined || relayGreyedPending)
 
   const plansReadProblem = Boolean(
     readAgentPlans &&
@@ -2983,7 +2996,7 @@ export function MatrixModelPicker({
 
   // Relay R1: the selected plan's own warning (greyed, at its limit, or the last turn fell back). Never for a held run.
   const relayChip =
-    !chipUnknown && relayCurrent && !pendingCloudSubscription && selectedRelay?.view.chip
+    !chipUnknown && !relayGreyedPending && relayCurrent && !pendingCloudSubscription && selectedRelay?.view.chip
       ? workRelayChipText(selectedRelay.view.chip, {
           words: relayWords,
           plan: relayPlanName,

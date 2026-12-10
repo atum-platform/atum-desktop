@@ -12,6 +12,7 @@ import {
   workRelayFallbackReason,
   type WorkRelayPickerInput,
   workRelayPickerView,
+  workRelayServedOnline,
   type WorkRelayTurnChrome,
   workRelayTurnChrome,
   workRelayUsage
@@ -291,5 +292,22 @@ describe('the words (airy: one line, no cost, no relay, no token)', () => {
     const weeklyReset = Date.UTC(2026, 10, 29, 8, 14)
     expect(workRelayUsageText({ kind: 'used', percent: 42, resetsAt: weeklyReset }, context)).toMatch(/resets .*:\d{2}/u)
     expect(workRelayUsageText({ kind: 'unknown' }, { words: context.words, now: 0, locale: 'en' })).toBe('Usage not reported')
+  })
+})
+
+describe('workRelayServedOnline (P0 2026-12-10)', () => {
+  const air = { id: 'air', name: 'MacBook Air', kind: 'laptop' as const, online: true }
+  const mini = { id: 'mini', name: 'Mac mini', kind: 'mac-mini' as const, online: false }
+
+  it('is true while any of the owner\'s Macs serves the plan online, and false with none', () => {
+    expect(workRelayServedOnline([air, mini])).toBe(true)
+    expect(workRelayServedOnline([mini])).toBe(false)
+    expect(workRelayServedOnline([])).toBe(false)
+    expect(workRelayServedOnline(undefined)).toBe(false)
+  })
+
+  it('honours a device pin: only the pinned Mac counts', () => {
+    expect(workRelayServedOnline([air, mini], 'air')).toBe(true)
+    expect(workRelayServedOnline([air, mini], 'mini')).toBe(false)
   })
 })
