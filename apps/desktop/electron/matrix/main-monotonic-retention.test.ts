@@ -57,7 +57,8 @@ function mainCode(name: string, context: Record<string, unknown>, ipc = false, h
     clearTimeout,
     setTimeout,
     queueMicrotask,
-    Date
+    Date,
+    ephemeralOrigin: undefined
   }
   Object.defineProperties(sandbox, Object.getOwnPropertyDescriptors(context))
 
