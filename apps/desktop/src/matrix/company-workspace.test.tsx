@@ -22,6 +22,7 @@ import type {
 import { MatrixCompanyWorkspace } from './company-workspace'
 import { playgroundCompanyDesktopAdapter } from './playground/company-ai-fixtures'
 import { TEAM_COMPANY_ID } from './playground/team-space-fixtures'
+import { writeLastChannelId } from './team-space/company-switcher'
 import { $companyDirectories, companyDirectoryCache } from './team-space/directory-store'
 import { teamSpaceKey } from './team-space/keys'
 import {
@@ -1250,6 +1251,61 @@ describe('MatrixCompanyWorkspace', () => {
     expect(onOpenChannel).not.toHaveBeenCalledWith('!alpha-decisions:test', expect.any(Function))
     await waitFor(() => expect(screen.queryByText('Couldn’t open this channel.')).toBeNull())
     expect(screen.getByTestId('bound-transcript')).toBeTruthy()
+  })
+
+  // REQ-DESKTOP-SHELL-POLISH-ISOLATION-01, Sol R1 P1 #2: coming back to a company restores the room this account last
+  // had open there (a DM or the company's notes as much as a channel) before its last or default channel, so the switch
+  // never trades the DM for #general; a remembered room that no longer opens falls back to that channel.
+  it('restores a company’s own last room on a company switch before its last channel', async () => {
+    const alpha = { id: 'company-a', displayName: 'Alpha', role: 'admin' as const, authorityGeneration: 1 }
+    const beta = { id: 'company-b', displayName: 'Beta', role: 'admin' as const, authorityGeneration: 1 }
+    const alphaChannelId = '40000000-0000-4000-8000-00000000000a'
+    let dmOpens = true
+    const onOpenChannel = vi.fn(async (roomId: string) => {
+      if (roomId === '!alpha-dm:test' && !dmOpens) {throw new Error('left')}
+    })
+    const bridge: MatrixCompanyBridge = { pending: noPending, request: vi.fn(async input => {
+      if (input.action === 'list') {return { ok: true as const, value: directory([alpha, beta]) }}
+
+      if (input.action === 'read') {return { ok: true as const, value: snapshot(input.companyId,
+        input.companyId === alpha.id ? alpha.displayName : beta.displayName) }}
+
+      if (input.action === 'list-channels') {
+        return { ok: true as const, value: input.companyId === alpha.id
+          ? readyChannelDirectory(alpha.id, alphaChannelId, '!alpha-general:test', 'general')
+          : readyChannelDirectory(beta.id, '40000000-0000-4000-8000-00000000000b', '!beta-launch:test', 'launch') }
+      }
+
+      return { ok: false as const, error: 'invalid' as const }
+    }) }
+
+    writeLastChannelId('account-a', alpha.id, alphaChannelId)
+    renderWorkspace({
+      bridge,
+      convergenceAttempts: 1,
+      convergenceDelayMs: 0,
+      onOpenChannel,
+      rememberedRoomId: companyId => (companyId === alpha.id ? '!alpha-dm:test' : undefined)
+    })
+    await screen.findByRole('heading', { name: /^(Alpha|Beta)$/ })
+
+    if (!screen.queryByRole('heading', { name: 'Beta' })) {await switchCompany('Beta')}
+
+    await screen.findByRole('heading', { name: 'Beta' })
+    onOpenChannel.mockClear()
+    await switchCompany('Alpha')
+    await screen.findByRole('heading', { name: 'Alpha' })
+    await waitFor(() => expect(onOpenChannel).toHaveBeenCalledWith('!alpha-dm:test', expect.any(Function)))
+    await act(async () => { await Promise.resolve() })
+    expect(onOpenChannel).not.toHaveBeenCalledWith('!alpha-general:test', expect.any(Function))
+
+    // The DM gone (left, or no longer admitted): the company's last channel, as before.
+    dmOpens = false
+    await switchCompany('Beta')
+    await screen.findByRole('heading', { name: 'Beta' })
+    onOpenChannel.mockClear()
+    await switchCompany('Alpha')
+    await waitFor(() => expect(onOpenChannel).toHaveBeenCalledWith('!alpha-general:test', expect.any(Function)))
   })
 
   it('shows an unavailable directory as an error, never as an empty company list', async () => {

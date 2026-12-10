@@ -69,6 +69,9 @@ interface PanelProps {
   onExpand(value: boolean): void
   onPercentChange(value: number): void
   percent: number
+  /** The panel's px width to keep while it fits (Work's default until dragged), and where a drag reports it. */
+  preferredWidth?: number
+  onWidthChange?(width: number): void
   room: MatrixRoom
   snapshot: MatrixSnapshot
   threadPreview?: ReactNode
@@ -92,6 +95,8 @@ function PersonInfoPanelFor({
   onExpand,
   onPercentChange,
   percent,
+  preferredWidth,
+  onWidthChange,
   room,
   snapshot,
   threadPreview,
@@ -116,8 +121,10 @@ function PersonInfoPanelFor({
       onExpand={onExpand}
       onMotionEnd={motion.finishExit}
       onPercentChange={onPercentChange}
+      onWidthChange={onWidthChange}
       panelId={panelId}
       percent={percent}
+      preferredWidth={preferredWidth}
       tabs={[{ id: 'info', title, icon: <Info aria-hidden className="size-3.5" />, pinned: true }]}
       windowControls={windowControls}
     >
