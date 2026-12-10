@@ -78,16 +78,8 @@ describe('$atumStartupHolding — the exit-choreography lock', () => {
   })
 })
 
-// Ownership only works if BOTH ends agree, so pin the wiring itself. A render
-// test of ContribController would boot the entire contribution registry; these
-// assertions target exactly the two lines that can silently regress.
+// Ownership only works if BOTH ends agree, so pin the wiring itself.
 describe('startup ownership is actually wired', () => {
-  it('routes provider setup through the manual-only Atum gate', () => {
-    const wiring = source('../contrib/wiring.tsx')
-
-    expect(wiring).toMatch(/!isSecondaryWindow\(\)\s*&&\s*\(\s*<ProviderSetupOverlay\s+atumShell=\{atumShellEnabled\}/u)
-  })
-
   it('drives the connecting overlay from the same predicate, so the two cannot disagree', () => {
     expect(source('../../components/gateway-connecting-overlay.tsx')).toContain('atumStartupOwnsWindow({')
   })

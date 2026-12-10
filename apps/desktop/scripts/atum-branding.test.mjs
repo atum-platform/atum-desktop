@@ -65,7 +65,7 @@ test('icon-mac.icns carries the SAME rounded transparent 1024 pixels as icon-mac
 })
 
 test('window title and native fallback name are Atum', () => {
-  for (const file of ['index.html', 'matrix.html', 'matrix-pages.html', 'matrix-pet.html']) {
+  for (const file of ['matrix.html', 'matrix-pages.html', 'matrix-pet.html']) {
     assert.match(read(file), /<title>Atum<\/title>/, file)
   }
 

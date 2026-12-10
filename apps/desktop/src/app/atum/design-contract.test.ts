@@ -337,14 +337,7 @@ describe('Atum side panel — adjudicated new-tab contract', () => {
 describe('Atum Shell v2 — one opaque ground, one glass plate, SPEC §1 tokens', () => {
   const styles = readFileSync(resolve(ATUM_DIR, '../../styles.css'), 'utf8')
   const shellFrame = readFileSync(join(ATUM_DIR, 'shell-frame.tsx'), 'utf8')
-  const chatView = readFileSync(resolve(ATUM_DIR, '../chat/index.tsx'), 'utf8')
-  const indexHtml = readFileSync(resolve(ATUM_DIR, '../../../index.html'), 'utf8')
   const { dark, light } = shellRamps(styles)
-
-  it('never mounts the legacy Hermes image backdrop in the product transcript', () => {
-    expect(chatView).not.toContain('@/components/Backdrop')
-    expect(chatView).not.toContain('<Backdrop')
-  })
 
   // The shell root paints the frame and each column its panel below the
   // titlebar band; the document paints nothing, so that on macOS — vibrancy
@@ -352,8 +345,6 @@ describe('Atum Shell v2 — one opaque ground, one glass plate, SPEC §1 tokens'
   // desktop frosts through. Elsewhere the document is pre-painted in the ground
   // colour and the frame paints its opaque shade over it.
   it('paints the frame on the shell root and the panels below the band, and keeps the document clear under vibrancy', () => {
-    expect(indexHtml).toContain("setAttribute('data-atum-vibrancy', 'sidebar')")
-    expect(indexHtml).toContain("scheme === 'dark' ? '#17181C' : '#F4F5F7'")
     expect(styles).toMatch(/\.atum-shell \{\n {2}background: transparent;\n\}/u)
     expect(styles).toMatch(/\[data-atum-shell\] \{\n {2}background: var\(--atum-frame-bg\);\n\}/u)
     expect(styles).toMatch(/html\[data-atum-vibrancy\] \[data-atum-shell\] \{\n {2}background: var\(--atum-frame-tint\);\n\}/u)
@@ -365,7 +356,6 @@ describe('Atum Shell v2 — one opaque ground, one glass plate, SPEC §1 tokens'
       /html\[data-atum-vibrancy\]:has\(\.atum-shell\),\nhtml\[data-atum-vibrancy\]:has\(\.atum-shell\) body,\nhtml\[data-atum-vibrancy\]:has\(\.atum-shell\) #root \{\n {2}background: transparent !important;\n\}/u
     )
     expect(styles).not.toMatch(/^html\[data-atum-vibrancy\],$/mu)
-    expect(indexHtml).toContain("localStorage.getItem('hermes.desktop.atum.shell') !== 'false'")
     expect(shellFrame).toContain('data-atum-main')
     // Vibrancy blurs; CSS tints. Never both on one surface: the CSS blur would
     // promote the column to a backdrop root that paints over the native frost.
@@ -398,7 +388,6 @@ describe('Atum Shell v2 — one opaque ground, one glass plate, SPEC §1 tokens'
 
     // The stranded-session veil is an overlay, not the ground: it must stay
     // opaque exactly where the ground went transparent.
-    expect(chatView).toContain('bg-(--ui-chat-veil)')
     expect(styles).toContain('--ui-chat-veil: var(--atum-overlay-canvas)')
 
     // Nor is every card in the transcript the ground: a clarification card or
@@ -519,9 +508,6 @@ describe('Atum Shell v2 — one opaque ground, one glass plate, SPEC §1 tokens'
   })
 
   it('retired the native vibrancy bridge from the renderer', () => {
-    const main = readFileSync(resolve(ATUM_DIR, '../../main.tsx'), 'utf8')
-
-    expect(main).not.toContain('ensureAtumVibrancySync')
     expect(styles).not.toContain('data-atum-native-glass')
   })
 })

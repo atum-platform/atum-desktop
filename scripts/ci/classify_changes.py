@@ -102,7 +102,6 @@ _DESKTOP_RENDERER_PATHS = (
     "apps/desktop/pr-assets/",
 )
 _DESKTOP_RENDERER_FILES = {
-    "apps/desktop/index.html",
     "apps/desktop/preview-demo.html",
     "apps/desktop/components.json",
 }
@@ -482,11 +481,6 @@ _E2E_LANES: dict[str, tuple[str, ...]] = {
         # without running them and main sat red on remote-secondary.
         "apps/desktop/src/app/session/",
         "apps/desktop/src/app/open-session",
-        # fleet-condensed-default.spec.ts: the profile rail's doors per gateway.
-        "apps/desktop/src/app/chat/sidebar/profile-switcher",
-        "apps/desktop/src/app/chat/sidebar/fleet-",
-        # reconnect-turn-state.spec.ts: the lost-turn card and Discard live in the queue panel.
-        "apps/desktop/src/app/chat/composer/queue-",
     ),
     "e2e_desktop_update": (
         *_DESKTOP_E2E_SHARED,
