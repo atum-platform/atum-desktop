@@ -233,6 +233,9 @@ export interface LaunchFacts {
   startedAlive: boolean
   /** The update launcher gave up on the new version and opened the backup (waiter.ts writes `gave-up` first). */
   gaveUp?: boolean
+  /** The recorded start is verifiably the new version still starting: the pid is alive, its executable lies inside the
+   * target bundle, and it started within the launcher's live limit. Only this lets a backup leave it alone. */
+  startingTarget?: boolean
 }
 
 /** What a launch should do about an in-flight or finished swap. Keyed on the filesystem and the journal,
@@ -251,7 +254,7 @@ export function launchDecision(facts: LaunchFacts): LaunchDecision {
   // its Work owner) and that the launcher has not given up on is left alone: this is a Dock bookmark or a manual
   // launch of the old copy, and the launcher's own limit still decides.
   if (facts.self === 'backup') {
-    return facts.startedPid !== null && facts.startedAlive && !facts.gaveUp ? 'leave-starting-target' : 'restore-failed-update'
+    return facts.startingTarget && !facts.gaveUp ? 'leave-starting-target' : 'restore-failed-update'
   }
 
   // The new version running, but an earlier launch of it started and died before its window.

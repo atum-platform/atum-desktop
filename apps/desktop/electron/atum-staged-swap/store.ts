@@ -238,11 +238,12 @@ export function consumeFailureNotice(root: string, runningVersion: string): bool
   return notice.fromVersion === runningVersion
 }
 
-/** Liveness signal for the waiter: written once the new version owns the instance lock. */
-export function markStarted(handoffDirectory: string, pid: number): void {
+/** Liveness signal for the waiter: written once the new version owns the instance lock. The pid comes first (older
+ * readers parse only that), then when it started, so recovery can bound how long a start counts as "still starting". */
+export function markStarted(handoffDirectory: string, pid: number, now: number = Date.now()): void {
   try {
     mkdirSync(handoffDirectory, { recursive: true, mode: 0o700 })
-    writeFileAtomicSync(path.join(handoffDirectory, 'started'), String(pid))
+    writeFileAtomicSync(path.join(handoffDirectory, 'started'), `${pid}\n${now}`)
   } catch { /* Without it the waiter falls back to its shorter no-start deadline. */ }
 }
 
@@ -269,6 +270,19 @@ export function readStartedPid(handoffDirectory: string): number | null {
  * about to open the signed backup (waiter.ts). Only `gave-up` lets a backup that finds the new version alive roll it back.
  */
 export type HandoffMarker = 'started' | 'shown' | 'gave-up'
+
+/** When the recorded start happened: its timestamp line, or the marker's own time when an older writer left none. */
+export function readStartedAt(handoffDirectory: string): number | null {
+  const file = path.join(handoffDirectory, 'started')
+
+  try {
+    const at = Number(readFileSync(file, 'utf8').split('\n')[1])
+
+    return Number.isFinite(at) && at > 0 ? at : statSync(file).mtimeMs
+  } catch {
+    return null
+  }
+}
 
 export const markerExists = (handoffDirectory: string, name: HandoffMarker) => existsSync(path.join(handoffDirectory, name))
 

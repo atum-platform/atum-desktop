@@ -313,9 +313,12 @@ describe('launch decision', () => {
   })
 
   it('leaves a new version that is alive and still starting alone when the backup is launched by hand, unless the launcher gave up', () => {
-    expect(launchDecision({ ...base, self: 'backup', startedPid: 123, startedAlive: true })).toBe('leave-starting-target')
-    expect(launchDecision({ ...base, self: 'backup', startedPid: 123, startedAlive: true, gaveUp: true })).toBe('restore-failed-update')
-    expect(launchDecision({ ...base, self: 'backup', startedPid: 123, startedAlive: false })).toBe('restore-failed-update')
+    const live = { startedPid: 123, startedAlive: true }
+
+    expect(launchDecision({ ...base, ...live, self: 'backup', startingTarget: true })).toBe('leave-starting-target')
+    expect(launchDecision({ ...base, ...live, self: 'backup', startingTarget: true, gaveUp: true })).toBe('restore-failed-update')
+    // Alive is not enough: a start that is stale, or a pid that is not the new version, is not "starting".
+    expect(launchDecision({ ...base, ...live, self: 'backup', startingTarget: false })).toBe('restore-failed-update')
     expect(launchDecision({ ...base, self: 'backup', startedPid: null, gaveUp: false })).toBe('restore-failed-update')
   })
 

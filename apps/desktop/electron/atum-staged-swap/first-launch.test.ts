@@ -34,19 +34,47 @@ afterEach(roots.cleanup)
 const ID = 'com.atum.matrix-candidate'
 
 /**
- * A virtual clock: a sleep that runs out advances it, so a 90 s wait takes no real time. A sleep cancelled first (the
- * read won the race against the deadline) does not.
+ * A virtual clock with a time-ordered timer queue: the earliest pending sleep fires next and advances the clock, one per
+ * turn of the event loop (so a race settles, and cancels its other timers, before the next one fires). A cancelled
+ * sleep resolves without advancing it. A 90 s wait takes no real time.
  */
 function clock() {
   let now = 0
+  let scheduled = false
+  const timers: { at: number; resolve: () => void; signal?: AbortSignal }[] = []
+
+  const tick = () => {
+    scheduled = false
+
+    for (const timer of timers.filter(each => each.signal?.aborted)) {
+      timers.splice(timers.indexOf(timer), 1)
+      timer.resolve()
+    }
+
+    if (!timers.length) {return}
+    timers.sort((a, b) => a.at - b.at)
+    const next = timers.shift()!
+
+    now = Math.max(now, next.at)
+    next.resolve()
+
+    if (timers.length) {schedule()}
+  }
+
+  const schedule = () => {
+    if (!scheduled) {
+      scheduled = true
+      setImmediate(tick)
+    }
+  }
 
   return {
     now: () => now,
+    set: (value: number) => {now = value},
     sleep: (ms: number, signal?: AbortSignal) => new Promise<void>(resolve => {
-      setImmediate(() => {
-        if (!signal?.aborted) {now += ms}
-        resolve()
-      })
+      timers.push({ at: now + ms, resolve, signal })
+      signal?.addEventListener('abort', schedule, { once: true })
+      schedule()
     })
   }
 }
@@ -229,6 +257,38 @@ describe('waiting for the Work owner on the first launch after an update', () =>
     expect(ready).toHaveBeenCalledTimes(looked)
   })
 
+  it('(R3-6) a read that settles just after the deadline is not accepted', async () => {
+    const time = clock()
+    let answered = false
+
+    const { run } = ownerWait(time, {
+      ready: () => answered ? undefined : 'owner_unresolved',
+      resolve: async () => {
+        if (time.now() >= 85_000) {
+          time.set(90_001)
+          answered = true
+        }
+      }
+    })
+
+    await expect(run()).rejects.toMatchObject({ block: 'owner_unresolved', waitedMs: 90_001 })
+  })
+
+  it('(R3-6) a quit committed while the owner read is still pending ends the wait promptly as `quitting`', async () => {
+    const time = clock()
+    const log: string[] = []
+
+    const { run } = ownerWait(time, {
+      log,
+      local: () => time.now() >= 1_000 ? 'quitting' : undefined,
+      resolve: () => new Promise<void>(() => undefined)
+    })
+
+    await expect(run()).rejects.toMatchObject({ block: 'quitting' })
+    expect(time.now()).toBeLessThan(2_000)
+    expect(log.at(-1)).toMatch(/^\[atum-work\] update resume_unavailable reason=quitting waited_ms=1\d{3}$/u)
+  })
+
   it.each([
     ['quitting', 'work_update_owner_unavailable'],
     ['signed_out', 'work_update_owner_unavailable'],
@@ -383,10 +443,13 @@ describe('the first launch after a paired Desktop + Work update', () => {
   })
 })
 
+/** The process table with this test process standing in for the new version: its executable inside `bundle`. */
+const runningFrom = (bundle: string) => async () => [{ pid: process.pid, ppid: 1, command: path.join(bundle, 'Contents', 'MacOS', 'Atum') }]
+
 describe('(5) the signed backup launched while the new version is still waiting', () => {
-  it('leaves a live, starting new version alone when the launcher has not given up', async () => {
+  it('(R3-5) leaves a verified, recently started new version alone when the launcher has not given up', async () => {
     const w = await pairedSwap()
-    const launch = w.backupLaunch()
+    const launch = w.backupLaunch({ processes: runningFrom(w.target) })
 
     expect(await launch.result).toBe(true)
     expect(await w.text(w.target)).toBe('new')
@@ -420,6 +483,60 @@ describe('(5) the signed backup launched while the new version is still waiting'
     expect(await w.backupLaunch().result).toBe(true)
     expect(await w.text(w.target)).toBe('old')
     expect(readInstallFailure(w.root)?.reason).toBe('Rolled back after launch failure (restore-failed-update: did_not_start)')
+  })
+
+  it('(R3-3) restores when the recorded start is older than the launcher’s live limit (a hung manual launch after a reboot)', async () => {
+    const w = await pairedSwap()
+
+    markStarted(w.handoffDirectory, process.pid, Date.now() - 301_000)
+    expect(await w.backupLaunch({ processes: runningFrom(w.target) }).result).toBe(true)
+    expect(await w.text(w.target)).toBe('old')
+  })
+
+  it('(R3-4) restores when the live pid is not the new version (a recycled pid)', async () => {
+    const w = await pairedSwap()
+
+    expect(await w.backupLaunch({ processes: runningFrom(path.join(w.home, 'Elsewhere', 'Other.app')) }).result).toBe(true)
+    expect(await w.text(w.target)).toBe('old')
+  })
+
+  it('restores when the process table cannot be read', async () => {
+    const w = await pairedSwap()
+
+    expect(await w.backupLaunch({ processes: async () => {throw new Error('ps failed')} }).result).toBe(true)
+    expect(await w.text(w.target)).toBe('old')
+  })
+
+  it('(R3-1) the redirect holds no recovery lock: Work can durably select the new pin while it is in progress', async () => {
+    const w = await pairedSwap()
+    let finish!: () => void
+    const opening = new Promise<void>(resolve => {finish = resolve})
+    let entered!: () => void
+    const inOpen = new Promise<void>(resolve => {entered = resolve})
+    const launch = w.backupLaunch({ processes: runningFrom(w.target), open: async () => {entered(); await opening} })
+
+    await inOpen
+    expect(() => w.commitWork()).not.toThrow()
+    expect(selectedWorkUpdate(w.userData, w.journal)).toBe(true)
+    finish()
+    expect(await launch.result).toBe(true)
+    expect(await w.text(w.target)).toBe('new')
+  })
+
+  it('(R3-2) a backup the launcher opens (gave-up) during another backup’s redirect still restores', async () => {
+    const w = await pairedSwap()
+    let finish!: () => void
+    const opening = new Promise<void>(resolve => {finish = resolve})
+    let entered!: () => void
+    const inOpen = new Promise<void>(resolve => {entered = resolve})
+    const manual = w.backupLaunch({ processes: runningFrom(w.target), open: async () => {entered(); await opening} })
+
+    await inOpen
+    await w.launcherGivesUp()
+    expect(await w.backupLaunch({ processes: runningFrom(w.target) }).result).toBe(true)
+    expect(await w.text(w.target)).toBe('old')
+    finish()
+    await manual.result
   })
 })
 
@@ -547,12 +664,14 @@ describe('(7) the cause record', () => {
     expect(readInstallFailure(w.root)?.reason).toBe('Rolled back after launch failure (restore-failed-update: not_confirmed_healthy)')
   })
 
-  it('an interruption between reading the cause and restoring keeps it for the next attempt', async () => {
+  it('an interruption after the cause is read and before the renames keeps it for the next attempt', async () => {
     const w = await pairedSwap()
 
     recordLaunchFailure(w.root, '0.20.72', 'work:work_update_rolled_back cause=work_trial_deadline')
     await w.launcherGivesUp()
-    await expect(w.backupLaunch({ verify: async () => {throw new Error('bad signature')} }).result).rejects.toThrow('bad signature')
+    // Stopping the new version's processes runs after the cause is read and before either rename.
+    // (A death between the renames and the install-failure write is a known, deferred gap: see the doc.)
+    await expect(w.backupLaunch({ terminate: async () => {throw new Error('could not stop')} }).result).rejects.toThrow('could not stop')
     expect(readLaunchFailure(w.root, '0.20.72')).toBe('work:work_update_rolled_back cause=work_trial_deadline')
     expect(await w.text(w.target)).toBe('new')
 

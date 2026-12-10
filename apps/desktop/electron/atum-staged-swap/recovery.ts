@@ -11,6 +11,7 @@ import {
   type LaunchFacts,
   parseProcesses,
   PINNED_REQUIREMENT,
+  type ProcessRow,
   swapSync
 } from './state'
 import {
@@ -21,6 +22,7 @@ import {
   readJournal,
   readLaunchFailure,
   readPreparedStage,
+  readStartedAt,
   readStartedPid,
   recordInstallFailure,
   removeJournal,
@@ -28,6 +30,7 @@ import {
   stageRoot,
   writeFailureNotice
 } from './store'
+import { LIVE_LIMIT_SECONDS } from './waiter'
 
 const execute = promisify(execFile)
 
@@ -47,7 +50,12 @@ export interface RecoveryOptions {
   terminate?: (bundle: string) => Promise<void>
   alive?: (pid: number) => boolean
   now?: () => number
+  /** The process table (`ps -ww -axo pid=,ppid=,comm=`), to check a recorded pid is really the new version. */
+  processes?: () => Promise<ProcessRow[]>
 }
+
+const defaultProcesses = async (): Promise<ProcessRow[]> =>
+  parseProcesses((await execute('/bin/ps', ['-ww', '-axo', 'pid=,ppid=,comm='], { timeout: 5000 })).stdout)
 
 const defaultOpen = async (bundle: string) => {
   await execute('/usr/bin/open', ['-n', bundle], { timeout: 5000 })
@@ -134,24 +142,44 @@ export async function recoverStagedSwap(options: RecoveryOptions): Promise<boole
     if (!journal) {return null}
     const self = await rawFsPromises.realpath(options.bundle).catch(() => options.bundle)
     const startedPid = readStartedPid(options.handoffDirectory)
+    const startedAlive = startedPid !== null && alive(startedPid)
+    const role = which(self, journal)
+    const shown = markerExists(options.handoffDirectory, 'shown') || options.workSelected?.(journal) === true
+    const gaveUp = markerExists(options.handoffDirectory, 'gave-up')
 
     const decision = launchDecision({
-      self: which(self, journal),
+      self: role,
       targetExists: await exists(journal.target),
       backupExists: await exists(journal.backup),
-      shown: markerExists(options.handoffDirectory, 'shown') || options.workSelected?.(journal) === true,
+      shown,
       startedPid,
-      startedAlive: startedPid !== null && alive(startedPid),
-      gaveUp: markerExists(options.handoffDirectory, 'gave-up')
+      startedAlive,
+      gaveUp,
+      // Only asked when it decides anything: a backup, no healthy marker, no give-up, a live recorded pid.
+      startingTarget: role === 'backup' && !shown && !gaveUp && startedAlive &&
+        await startingTarget(options, journal, startedPid!)
     })
 
     return { journal, self, decision }
   }
 
-  // Nothing to do (a healthy new version, the usual case for a while after an update) takes no lock.
+  // Bring the starting new version forward and leave. Never under `recovery.lock`: holding it would refuse the new
+  // version's durable Work selection (work-selection.ts) and make a waiter-opened backup leave without restoring.
+  const redirect = async (journal: Journal) => {
+    options.log('[updates] stage backup launched while the new version is still starting; leaving it alone')
+    await (options.open ?? defaultOpen)(journal.target).catch(() => options.log('[updates] stage could not reopen the app'))
+    options.exit()
+
+    return true
+  }
+
+  // Nothing to do (a healthy new version, the usual case for a while after an update) takes no lock, and neither does
+  // leaving a starting new version alone: it is decided read-only, from the journal, the markers and the process.
   const first = await decide()
 
   if (!first || first.decision === 'none') {return false}
+
+  if (first.decision === 'leave-starting-target') {return redirect(first.journal)}
 
   const release = acquireRecoveryLock(root, alive, options.now)
 
@@ -162,14 +190,39 @@ export async function recoverStagedSwap(options: RecoveryOptions): Promise<boole
     return true
   }
 
+  let redirectTo: Journal | undefined
+
   try {
     const current = await decide()
 
     if (!current || current.decision === 'none') {return false}
 
-    return await recoverUnderLock(options, root, current)
+    // The new version started while the lock was taken: leave it, after releasing the lock.
+    if (current.decision === 'leave-starting-target') {
+      redirectTo = current.journal
+    } else {
+      return await recoverUnderLock(options, root, current)
+    }
   } finally {
     release()
+  }
+
+  return redirect(redirectTo!)
+}
+
+/** The recorded start is the new version still starting: started within the launcher's live limit, and the pid is a
+ * process whose executable lies inside the target bundle (not a recycled pid). Anything unverifiable is not. */
+async function startingTarget(options: RecoveryOptions, journal: Journal, pid: number): Promise<boolean> {
+  const at = readStartedAt(options.handoffDirectory)
+
+  if (at === null || Math.abs((options.now ?? Date.now)() - at) > LIVE_LIMIT_SECONDS * 1000) {return false}
+
+  try {
+    const row = (await (options.processes ?? defaultProcesses)()).find(each => each.pid === pid)
+
+    return Boolean(row?.command.startsWith(`${journal.target}${path.sep}`))
+  } catch {
+    return false
   }
 }
 
@@ -191,16 +244,6 @@ async function recoverUnderLock(
 
   if (decision === 'leave-healthy-backup') {
     // The new version already ran fine; this copy in Caches has no business running.
-    await open(journal.target)
-    options.exit()
-
-    return true
-  }
-
-  if (decision === 'leave-starting-target') {
-    // The new version is alive and still starting, and the launcher has not given up on it. Bring it forward
-    // (a second instance hands over to it) and leave; the launcher's own limit still decides.
-    options.log('[updates] stage backup launched while the new version is still starting; leaving it alone')
     await open(journal.target)
     options.exit()
 

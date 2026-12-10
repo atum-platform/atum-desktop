@@ -33,6 +33,8 @@ export type WorkResumeBlock =
  * Work trial itself (20 s prepare + 25 s commit deadlines, update.ts). */
 export const WORK_RESUME_WAIT_MS = 90_000
 const BACKOFF_MS = [250, 500, 1000, 2000, 3000, 5000] as const
+/** How often a pending read re-checks local blocks, so a quit committed during it is seen without waiting for it. */
+const LOCAL_POLL_MS = 250
 
 export class WorkResumeBlocked extends Error {
   constructor(readonly block: WorkResumeBlock, readonly waitedMs: number) {
@@ -93,9 +95,21 @@ export async function waitForWorkResumeOwner(options: {
 
     const deadlineTimer = new AbortController()
 
+    // While the read is pending, a local block (a quit committed, a sign-out) ends the round at once.
+    const watchLocal = async (): Promise<boolean> => {
+      while (!deadlineTimer.signal.aborted) {
+        await sleep(LOCAL_POLL_MS, deadlineTimer.signal)
+
+        if (!deadlineTimer.signal.aborted && options.localBlock()) {return false}
+      }
+
+      return false
+    }
+
     const settled = await Promise.race([
       options.resolve().then(() => true, () => true),
-      sleep(Math.max(0, deadline - now()), deadlineTimer.signal).then(() => false)
+      sleep(Math.max(0, deadline - now()), deadlineTimer.signal).then(() => false),
+      watchLocal()
     ])
 
     deadlineTimer.abort()
@@ -103,8 +117,8 @@ export async function waitForWorkResumeOwner(options: {
 
     if (after) {fail(after)}
 
-    // The read did not settle within the bound: its result, whenever it comes, is not accepted.
-    if (!settled) {fail(last)}
+    // The read did not settle within the bound (or settled after it): its result is not accepted.
+    if (!settled || now() > deadline) {fail(last)}
 
     const block = options.ready()
 

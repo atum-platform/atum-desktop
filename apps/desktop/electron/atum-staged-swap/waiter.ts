@@ -76,6 +76,9 @@ fi
 exit 0
 `
 
+/** How long the launcher waits for a new version that has started and is alive before it gives up on it. */
+export const LIVE_LIMIT_SECONDS = 300
+
 export interface WaiterOptions {
   parentPid: number
   target: string
@@ -95,7 +98,7 @@ export function waiterArguments(options: WaiterOptions): string[] {
     '-c', WAITER_SCRIPT, 'atum-staged-launch',
     String(options.parentPid), options.target, options.backup, options.startedMarker, options.shownMarker,
     options.relaunch ? '1' : '0', options.opener ?? '/usr/bin/open',
-    String(options.noStartSeconds ?? 60), String(options.liveSeconds ?? 300), options.gaveUpMarker ?? ''
+    String(options.noStartSeconds ?? 60), String(options.liveSeconds ?? LIVE_LIMIT_SECONDS), options.gaveUpMarker ?? ''
   ]
 }
 

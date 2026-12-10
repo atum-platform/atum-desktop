@@ -162,10 +162,10 @@ that followed the rename) rolled back a healthy, running new version, from about
 
 - **The waiter now writes `gave-up`** (`waiter.ts:70`, next to `started` and `shown`) immediately before it opens the
   backup, whether on its timeout or because the app exited unshown.
-- **Recovery restores in these cases** (`state.ts:254`): when `gave-up` exists, or when the `started` pid is absent or
-  dead.
-- **Otherwise it leaves the live new version alone.** When the `started` pid is alive and there is no `gave-up`, the
-  decision is `leave-starting-target` (`recovery.ts:200`): bring the new version forward and exit.
+- **Recovery restores unless the new version is verifiably still starting** (`state.ts:257`). It restores when
+  `gave-up` exists, and when the recorded start is not verified (see Round 3).
+- **Otherwise it leaves the new version alone.** The decision is `leave-starting-target`: bring the new version
+  forward and exit, without the recovery lock (`recovery.ts:182`, Round 3).
 - **The launcher's own timeouts are unchanged**, and the marker is cleared with the others when a swap starts
   (`store.ts` `clearMarkers`).
 
@@ -235,6 +235,43 @@ placeholder mechanism is gone. The rail never prints this label inline. It is th
 tooltip; `sidebar-pill.test.tsx` asserts the rail itself contains no text. Rail-width truncation therefore does not
 apply. The tooltip's own wrapping has not been checked on a real display.
 
+## Round 3: the redirect, narrowed
+
+Review of round 2 found holes confined to the `leave-starting-target` redirect. Fixed narrowly:
+
+1. **The redirect takes no `recovery.lock`.**
+   - **Why.** Holding the lock while awaiting `open` caused two failures:
+     - Work's durable pin selection, which takes the same lock strictly (`work-selection.ts:48`), failed with
+       `work_update_recovery_in_progress`, and a Dock click undid a healthy update.
+     - A waiter-opened backup that found the lock held left quietly, so a hung update never rolled back.
+   - **Now.** The redirect is decided read-only, from the journal, the markers and the process, before any lock. The
+     `open` of the target and the `exit` both happen outside the lock (`recovery.ts:168`, `:182`).
+   - **Re-check under the lock.** The locked re-check remains only for decisions that restore. If, under the lock,
+     the decision turns out to be the redirect, the lock is released first (`recovery.ts:202`).
+   - **A waiter-opened backup always restores.** It has `gave-up`, which never yields the redirect, so it always
+     reaches the locked restore.
+2. **The live-pid guard is bounded and verified** (`startingTarget`, `recovery.ts:215`). The redirect applies only
+   when all three hold:
+   - **(a) Recent start.** The recorded start is within the launcher's live limit (`LIVE_LIMIT_SECONDS` = 300 s,
+     `waiter.ts:80`), measured from the `started` marker. `markStarted` now writes `pid` then a timestamp line
+     (`store.ts:243`); older readers still parse the pid. `readStartedAt` falls back to the marker's mtime for an older
+     writer (`store.ts:275`). This covers a hung manual launch after a reboot, with no waiter left to write `gave-up`.
+   - **(b) Verified pid.** The pid is alive, and its executable lies inside the journal's target bundle. This uses the
+     same `ps -ww -axo pid=,ppid=,comm=` listing and `parseProcesses` recovery already uses, so a recycled pid is not
+     taken for the new version.
+   - **(c) Otherwise, restore.** Anything that cannot be verified takes the restore path: a stale start, an unreadable
+     process table, or a pid outside the bundle.
+3. **P2s done.**
+   - **Strict deadline.** A read that settles after 90,000 ms is rejected even though its promise beat the timer
+     (`first-launch.ts:121`).
+   - **Quit during a pending read.** While a read is pending, local blocks are re-checked every 250 ms
+     (`watchLocal`, `first-launch.ts:99`). A quit committed during a hung read ends the wait as `reason=quitting`
+     within a quarter second instead of at the deadline. Whether the cause write lands before the process exits
+     depends on the quit handler's own drain; it is not guaranteed.
+4. **Test name fixed.** The "interruption" test now throws after the cause is read and before either rename (in
+   stopping the new version's processes). It no longer claims to cover the window after the renames, which is
+   deferred (see Known gaps).
+
 ## State walk (final design)
 
 | Situation | On disk afterwards | What happens next |
@@ -245,7 +282,8 @@ apply. The tooltip's own wrapping has not been checked on a real display.
 | Crash during the wait | no `shown`, `started` pid dead | Launcher writes `gave-up` and opens the backup → restore, cause `not_confirmed_healthy`. A power loss is the same: the next launch of the target sees the dead `started` pid and restores |
 | Person quits during the wait | cause `…reason=quitting`; no `shown` | As for a deadline: the previous version reopens, with Desktop and Work consistent (known gap, see 4) |
 | Second instance during the wait | unchanged | Its recovery sees a live `started` pid and decides `none`. It loses the instance lock and quits; the first instance raises its window |
-| Backup launched during the wait (hop 2) | unchanged | `leave-starting-target`: the new version is brought forward and the backup exits. The launcher still decides |
+| Backup launched during the wait (hop 2) | unchanged | When the start is recent and the pid is verified inside the target: `leave-starting-target`, without the lock; the new version is brought forward and the backup exits, and Work's selection and the launcher's own backup are unaffected. Otherwise: restore |
+| Reboot after the renames, then a manual launch that hangs | `started` (with timestamp) | A later backup launch: once the start is older than 300 s, or the pid is no longer the new version, restore |
 | Backup launched during the wait (hop 1) | — | 0.20.72 recovery restores (accepted hop-1 limitation) |
 | Power loss between the renames | target missing, backup present | Any later launch: `restore-missing-target`, cause `swap_interrupted` |
 
@@ -353,7 +391,7 @@ from other agents.
 
 | Command | Result |
 | --- | --- |
-| `npx vitest run --project electron --testTimeout=180000 electron/atum-staged-swap/ electron/t3-updates/ electron/work/session/` | 237 passed, 3 skipped, 0 failed (18 files) |
+| `npx vitest run --project electron --testTimeout=180000 electron/atum-staged-swap/ electron/t3-updates/ electron/work/session/` | round 3: 244 passed, 3 skipped, 0 failed (18 files) |
 | `npx vitest run --project ui --testTimeout=120000 src/matrix/updates/ src/app/settings/about-settings.test.tsx` | 50 passed |
 | `npm run typecheck` (boundary + `tsc` for `.`, consumer-browser, electron) | exit 0 |
 | `npm run lint -- --quiet` | exit 0 |
@@ -363,6 +401,17 @@ Mutation checks (do the new tests fail without the change?):
 
 - Reverting the `leave-starting-target` decision fails "(5) leaves a live, starting new version alone".
 - Removing the deadline race fails "(2) a read still in flight at the deadline…" (it hangs to the test timeout).
+- Round 3, each run with that one change reverted:
+
+  | Change reverted | Failing test |
+  | --- | --- |
+  | Redirect back under the lock | R3-1 and R3-2 |
+  | No time bound | R3-3 |
+  | No pid check | R3-4 |
+  | No strict deadline | R3-6 (read at 90,001 ms) |
+  | No local watch during the read | R3-6 (quit during a pending read) |
+
+  R3-5 (a verified, recent start is still redirected) is the keep case.
 
 The other new tests assert behaviour that did not exist before round 2, so they fail on round 1 by construction:
 
@@ -383,3 +432,7 @@ The other new tests assert behaviour that did not exist before round 2, so they 
 - **A chat-engine failure that is never retried successfully** still ends in a rollback at the launcher's 300 s limit.
 - **The second automatic retry** (`attempts >= 2`) still shows Settings' "Download Atum" escalation.
 - **The root cause is inferred, not observed.** The new logging will name it on the next occurrence.
+- **Deferred by the coordinator (P2).** If recovery dies between the restore renames and the install-failure write,
+  the installed app is correctly restored, but the cause and the retry breaker's entry are lost. The window is two
+  synchronous filesystem steps wide, and the shipped code has the same window. No rollback-intent persistence was
+  added.
