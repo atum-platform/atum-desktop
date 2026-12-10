@@ -2,7 +2,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { $accountConnect, $accountConnections, resetAccountConnections, resetWorkAccountConsent } from '@/app/connections/store'
-import { $work, $workActive, $workBootstrapRevision, resetWorkStoreForTests } from '@/app/work/store'
+import { $work, $workActive, $workBootstrapRevision, resetWorkStoreForTests, WORK_PLAN_AVAILABILITY_WAIT_MS } from '@/app/work/store'
 import { I18nProvider } from '@/i18n'
 
 import ownerSnapshotFixture from '../../contracts/atum-agent-home-v2.5/fixtures/owner.placement.snapshot.json'
@@ -33,7 +33,13 @@ import type { MatrixChatGptTrainingStatus } from '../../shared/matrix-subscripti
 import type { WorkAgentPlans } from '../../shared/matrix-work'
 import type { WorkRelaySelection as WorkRelaySelectionForTest } from '../../shared/matrix-work-relay'
 
-import { invalidateAgentPlansFreshness, resetAgentPlansForTests } from './agent-plans-store'
+import {
+  AGENT_PLANS_CACHE_KEY,
+  agentPlansKey,
+  bindAgentPlansAccount,
+  invalidateAgentPlansFreshness,
+  resetAgentPlansForTests
+} from './agent-plans-store'
 import { bindModelNamesAccount, keepAgentModelFace, learnAgentModelNames, resetModelNamesForTests } from './model-names'
 import { MatrixModelPicker, type MatrixModelPickerRelay } from './model-picker'
 import { readMatrixModelPickerPreferences, writeMatrixModelPickerPreferences } from './model-picker-preferences'
@@ -3660,7 +3666,7 @@ describe('Slice 2 Desktop 0 ms SWR first paint, fresh-cache deduplication, push 
     await screen.findByRole('button', { name: 'Model: GPT-6.2 Astra' })
   })
 
-  it('P1-6: exits pulsing skeleton at 4 s on a stalled cold read, renders visible Retry, and recovers on Retry click', async () => {
+  it('P1-6: renders visible Retry at 4 s on a stalled cold read, keeps the chip neutral while Work starts, and recovers on Retry click', async () => {
     vi.useFakeTimers()
     try {
       bindModelNamesAccount('@cold-owner:atum.test')
@@ -3690,11 +3696,19 @@ describe('Slice 2 Desktop 0 ms SWR first paint, fresh-cache deduplication, push 
       expect(chip.querySelector('[data-matrix-model-loading]')).toBeTruthy()
       expect(window.document.querySelector('[data-matrix-plans-retry]')).toBeNull()
 
-      // At 4 s: pulsing skeleton exits and explicit Retry button renders visibly!
+      // At 4 s the explicit Retry renders, but while Work is still starting the chip itself stays neutral: the pulse,
+      // no red mark and no "Models unavailable" (REQ-COLD-BOOT-RELAY-MODEL-ERROR-P0, review R2 P1-3).
       await act(async () => {
         vi.advanceTimersByTime(1)
       })
-      expect(chip.querySelector('[data-matrix-model-loading]')).toBeNull()
+      expect(chip.querySelector('[data-matrix-model-loading]')).toBeTruthy()
+      expect(chip.querySelector('[data-matrix-model-warning]')).toBeNull()
+      expect(chip.hasAttribute('data-matrix-model-unavailable')).toBe(false)
+      expect(chip.textContent).not.toContain('Models unavailable')
+      await act(async () => {
+        vi.advanceTimersByTime(20_000)
+      })
+      expect(chip.querySelector('[data-matrix-model-warning]')).toBeNull()
       const retryButton = window.document.querySelector<HTMLButtonElement>('[data-matrix-plans-retry]')
       expect(retryButton).toBeTruthy()
       expect(retryButton?.textContent).toBe('Try again')
@@ -3800,5 +3814,298 @@ describe('Slice 2 Desktop 0 ms SWR first paint, fresh-cache deduplication, push 
     fireEvent.click(chip)
     const card = await screen.findByRole('dialog', { name: 'Model' })
     expect(card.querySelector('[data-matrix-plans-error="error"]')).toBeTruthy()
+  })
+})
+
+describe('REQ-COLD-BOOT-RELAY-MODEL-ERROR-P0: a relay plan is never an error before its availability is known (owner 2026-12-10)', () => {
+  const agent = '00000000-0000-4000-8000-00000000c0b0'
+  const SELECTION = { provider: 'atum-work', plan: 'claude', model: 'claude-sonnet-5-5', revision: 3 } as const
+  const MODELS = [{ id: 'claude-sonnet-5-5', displayName: 'Claude Sonnet 5.5' }, { id: 'claude-opus-5-5', displayName: 'Claude Opus 5.5' }]
+  const SONNET_ROUTE = matrixModelRouteId('claude-plan', 'claude-sonnet-5-5')
+  const air = { id: 'device-air', name: 'MacBook Air', kind: 'laptop' as const, online: true }
+  const mini = { id: 'device-mini', name: 'Mac mini', kind: 'mac-mini' as const, online: true, thisMac: true as const }
+  // A single-Mac owner on the Mac mini: Claude is connected here, but this Mac has not published yet (and so is off).
+
+  const UNPUBLISHED: WorkAgentPlans = {
+    published: false, plans: { claude: { state: 'connected', models: MODELS } }, selection: SELECTION,
+    machines: { claude: [{ ...mini, online: false }] }, status: 'ok'
+  }
+
+  const PUBLISHED: WorkAgentPlans = { ...UNPUBLISHED, published: true, machines: { claude: [mini] } }
+  let scopeCount = 0
+  let scope = ''
+
+  const mount = (readAgentPlans: () => Promise<WorkAgentPlans>) => {
+    scope = `account:cold-boot-${++scopeCount}`
+
+    return picker(ROOM, {
+      cloud: true, here: 'cloud', agentPrincipal: agent, preferenceScope: scope,
+      cloudChoice: { offered: ['default'], current: 'default', revision: 1 },
+      bridge: { work: { readAgentPlans, selectRelay: vi.fn() } as unknown as NonNullable<MatrixUiBridge['work']> }
+    })
+  }
+
+  const chip = () => screen.getByRole('button', { name: /^Model/ })
+
+  const expectNoWarning = () => {
+    expect(chip().querySelector('[data-matrix-model-warning]')).toBeNull()
+    expect(chip().hasAttribute('data-matrix-model-unavailable')).toBe(false)
+    expect(chip().getAttribute('aria-label')).not.toMatch(/unavailable|isn’t connected/u)
+  }
+
+  const expectWarning = (tip = 'Claude unavailable') => {
+    expect(chip().dataset.matrixModelUnavailable).toBe('relay_greyed')
+    expect(chip().querySelector('[data-matrix-model-warning]')).toBeTruthy()
+    expect(chip().getAttribute('aria-label')).toContain(tip)
+  }
+
+  const flush = () => act(async () => { await Promise.resolve(); await Promise.resolve() })
+  const advance = (ms: number) => act(async () => { vi.advanceTimersByTime(ms) })
+
+  /** The Mac mini's 0.20.72 cold boot: Work ready ~10 s after the chats, its first publication settling ~56 s after them. */
+  const coldBoot = async (readAgentPlans: ReturnType<typeof vi.fn>) => {
+    $work.set({ view: 'starting', plansReady: false, protons: 'ok' })
+    mount(readAgentPlans as unknown as () => Promise<WorkAgentPlans>)
+    await flush()
+    expectNoWarning()
+
+    await advance(10_000)
+    await act(async () => { $work.set({ view: 'ready', plansReady: true, publicationPending: true, planStatusRevision: 1, protons: 'ok' }) })
+    await flush()
+
+    for (const step of [5_000, 15_000, 15_000, 11_000]) {
+      await advance(step)
+      await flush()
+      expectNoWarning()
+    }
+  }
+
+  it('(1) holds the chip neutral until a single Mac publishes ~62 s after boot, then shows ready with no unrelated re-render', async () => {
+    vi.useFakeTimers()
+
+    try {
+      bindModelNamesAccount('@cold-boot:atum.test')
+      keepAgentModelFace(agent, {
+        displayName: 'Claude Sonnet 5.5', provider: 'claude-plan', providerLabel: 'Claude', plan: 'claude', model: 'claude-sonnet-5-5'
+      })
+      const readAgentPlans = vi.fn(async () => UNPUBLISHED)
+      await coldBoot(readAgentPlans)
+      expect(chip().textContent).toBe('Claude Sonnet 5.5')
+
+      // The attempt settles and published: main's projection drops `publicationPending` and bumps the revision.
+      readAgentPlans.mockResolvedValue(PUBLISHED)
+      await act(async () => { $work.set({ view: 'ready', plansReady: true, planStatusRevision: 2, protons: 'ok' }) })
+      await flush()
+      expectNoWarning()
+      expect(chip().getAttribute('aria-label')).toBe('Model: Claude Sonnet 5.5')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('(1b) shows the neutral pulse on a first-ever boot through the same wait', async () => {
+    vi.useFakeTimers()
+
+    try {
+      const readAgentPlans = vi.fn(async () => UNPUBLISHED)
+      await coldBoot(readAgentPlans)
+      expect(chip().querySelector('[data-matrix-model-loading]')).toBeTruthy()
+
+      readAgentPlans.mockResolvedValue(PUBLISHED)
+      await act(async () => { $work.set({ view: 'ready', plansReady: true, planStatusRevision: 2, protons: 'ok' }) })
+      await flush()
+      expect(chip().querySelector('[data-matrix-model-loading]')).toBeNull()
+      expect(chip().getAttribute('aria-label')).toBe('Model: Claude Sonnet 5.5')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('(2) shows the warning once a failed publication attempt settles and the read after it lands', async () => {
+    vi.useFakeTimers()
+
+    try {
+      const readAgentPlans = vi.fn(async () => UNPUBLISHED)
+      await coldBoot(readAgentPlans)
+      const reads = readAgentPlans.mock.calls.length
+
+      await act(async () => { $work.set({ view: 'ready', plansReady: true, planStatusRevision: 2, protons: 'ok' }) })
+      await flush()
+      expect(readAgentPlans.mock.calls.length).toBeGreaterThan(reads)
+      expectWarning()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('(2b) still ends in the warning when the publication never settles: the 120 s bound re-reads', async () => {
+    vi.useFakeTimers()
+
+    try {
+      const readAgentPlans = vi.fn(async () => UNPUBLISHED)
+      await coldBoot(readAgentPlans)
+      await advance(WORK_PLAN_AVAILABILITY_WAIT_MS - 57_000)
+      await flush()
+      expectNoWarning()
+
+      await advance(1_000)
+      await flush()
+      expectWarning()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('(3) never flashes a cached `published: false` at boot when this Mac is in fact published', async () => {
+    const owner = '@cache-owner:atum.test'
+    const key = agentPlansKey(`account:cold-boot-${scopeCount + 1}`, agent)
+    window.localStorage.setItem(AGENT_PLANS_CACHE_KEY, JSON.stringify({
+      schemaVersion: 1, accountKey: owner, updatedAt: Date.now(), entries: { [key]: { value: UNPUBLISHED, confirmedAt: Date.now() - 60_000 } }
+    }))
+    bindAgentPlansAccount(owner)
+    $work.set({ view: 'ready', plansReady: true, protons: 'ok' })
+    const live = deferred<WorkAgentPlans>()
+    mount(() => live.promise)
+
+    await waitFor(() => expect(chip().getAttribute('aria-label')).toMatch(/^Model/u))
+    expectNoWarning()
+
+    await act(async () => live.resolve(PUBLISHED))
+    expectNoWarning()
+    expect(chip().getAttribute('aria-label')).toBe('Model: Claude Sonnet 5.5')
+  })
+
+  it('(5) keeps the warning for a selection pinned to an offline Mac while this Mac is published, without waiting on this Mac', async () => {
+    $work.set({ view: 'ready', plansReady: true, publicationPending: true, deviceServiceId: 'device-mini', protons: 'ok' })
+    mount(async () => ({
+      ...PUBLISHED, selection: { ...SELECTION, deviceServiceId: 'device-air' }, machines: { claude: [{ ...air, online: false }, mini] }
+    }))
+
+    await waitFor(() => expectWarning())
+  })
+
+  it('(6) keeps the warning when the online Mac does not serve the selected model, and agrees with that model\'s row', async () => {
+    $accountConnections.set(ACCOUNT_CONNECTIONS_FIXTURE)
+    $work.set({ view: 'ready', plansReady: true, protons: 'ok' })
+    mount(async () => ({
+      ...UNPUBLISHED, selection: { ...SELECTION, deviceServiceId: 'device-air' },
+      machines: { claude: [{ ...air, models: ['claude-opus-5-5'] }, { ...mini, online: false }] }
+    }))
+
+    await waitFor(() => expectWarning())
+    const card = await open(/^Model/)
+    await waitFor(() => expect(rail(card, 'claude-plan')).toBeTruthy())
+    fireEvent.click(rail(card, 'claude-plan'))
+    expect(disabledRow(row(card, SONNET_ROUTE))).toBe(true)
+  })
+
+  /** Settles a cold boot whose publication succeeded, with the next plan read answering `next`. */
+  const settleWith = async (readAgentPlans: ReturnType<typeof vi.fn>, next: () => Promise<WorkAgentPlans>) => {
+    readAgentPlans.mockImplementation(next)
+    await act(async () => { $work.set({ view: 'ready', plansReady: true, planStatusRevision: 2, protons: 'ok' }) })
+    await flush()
+    await flush()
+  }
+
+  it.each([
+    ['the read after settle rejects (IPC)', () => Promise.reject(new Error('ipc_closed'))],
+    ['the read after settle carries an explicit bootstrap error', async () => ({
+      published: true, plans: {}, selection: null, status: 'error' as const, errorCode: 'bootstrap_503'
+    })]
+  ])('(R3 1-2) never turns red on an old `published: false` when %s; the read error shows instead', async (_case, next) => {
+    vi.useFakeTimers()
+
+    try {
+      bindModelNamesAccount('@cold-boot:atum.test')
+      keepAgentModelFace(agent, {
+        displayName: 'Claude Sonnet 5.5', provider: 'claude-plan', providerLabel: 'Claude', plan: 'claude', model: 'claude-sonnet-5-5'
+      })
+      const readAgentPlans = vi.fn(async () => UNPUBLISHED)
+      await coldBoot(readAgentPlans)
+      const reads = readAgentPlans.mock.calls.length
+      await settleWith(readAgentPlans, next as () => Promise<WorkAgentPlans>)
+      expect(readAgentPlans.mock.calls.length).toBeGreaterThan(reads)
+      expectNoWarning()
+      expect(chip().textContent).toBe('Claude Sonnet 5.5')
+    } finally {
+      vi.useRealTimers()
+    }
+
+    const card = await open(/^Model/)
+    expect(card.querySelector('[data-matrix-plans-error]')).toBeTruthy()
+  })
+
+  it.each([
+    ['pinned to this Mac, with no row for it in the read', 'device-mini', { deviceServiceId: 'device-mini' }],
+    ['pinned while this Mac\'s own id is not known yet', 'device-mini', {}]
+  ])('(R3 3-4) holds the chip neutral while Work starts: %s', async (_case, pin, local) => {
+    vi.useFakeTimers()
+
+    try {
+      $work.set({ view: 'starting', plansReady: false, protons: 'ok', ...local })
+      mount(async () => ({ ...UNPUBLISHED, selection: { ...SELECTION, deviceServiceId: pin }, machines: { claude: [{ ...air, online: false }] } }))
+      await flush()
+
+      for (const step of [2_000, 5_000, 10_000]) {
+        await advance(step)
+        await flush()
+        expectNoWarning()
+      }
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('(R3 5) a failed refresh leaves remote liveness stale: the cached `online` no longer clears the warning, chip and row agree', async () => {
+    $accountConnections.set(ACCOUNT_CONNECTIONS_FIXTURE)
+    $work.set({ view: 'ready', plansReady: true, protons: 'ok' })
+    const readAgentPlans = vi.fn(async (): Promise<WorkAgentPlans> => ({ ...UNPUBLISHED, machines: { claude: [air, { ...mini, online: false }] } }))
+    mount(readAgentPlans)
+    await waitFor(() => expect(chip().getAttribute('aria-label')).toMatch(/^Model: Claude Sonnet 5\.5/u))
+    expectNoWarning()
+
+    readAgentPlans.mockRejectedValue(new Error('bootstrap_down'))
+    act(() => {
+      invalidateAgentPlansFreshness([agent])
+      $workBootstrapRevision.set($workBootstrapRevision.get() + 1)
+    })
+    await waitFor(() => expectWarning())
+
+    const card = await open(/^Model/)
+    await waitFor(() => expect(rail(card, 'claude-plan')).toBeTruthy())
+    fireEvent.click(rail(card, 'claude-plan'))
+    expect(disabledRow(row(card, SONNET_ROUTE))).toBe(true)
+  })
+
+  it('(R3 6) unpinned: the only online Mac lists an inventory without the selected model, so the warning shows and the row is disabled', async () => {
+    $accountConnections.set(ACCOUNT_CONNECTIONS_FIXTURE)
+    $work.set({ view: 'ready', plansReady: true, protons: 'ok' })
+    mount(async () => ({ ...UNPUBLISHED, machines: { claude: [{ ...air, models: ['claude-opus-5-5'] }] } }))
+
+    await waitFor(() => expectWarning())
+    const card = await open(/^Model/)
+    await waitFor(() => expect(rail(card, 'claude-plan')).toBeTruthy())
+    fireEvent.click(rail(card, 'claude-plan'))
+    expect(disabledRow(row(card, SONNET_ROUTE))).toBe(true)
+  })
+
+  it.each([
+    ['no Mac serves Claude', { ...UNPUBLISHED, machines: undefined }, 'Claude unavailable'],
+    ['the only Mac serving Claude is off', { ...UNPUBLISHED, machines: { claude: [{ ...air, online: false }, { ...mini, online: false }] } }, 'Claude unavailable'],
+    ['Claude signed out', { ...PUBLISHED, plans: { claude: { state: 'disconnected' as const } } }, 'Claude isn’t connected on any of your Macs'],
+    ['Claude\'s probe errored (no Claude fact)', { ...PUBLISHED, plans: {} }, 'Claude isn’t connected on any of your Macs']
+  ])('after its availability settled, a real failure still shows the error: %s', async (_case, plans, tip) => {
+    $work.set({ view: 'ready', plansReady: true, protons: 'ok' })
+    mount(async () => plans as WorkAgentPlans)
+
+    await waitFor(() => expectWarning(tip))
+  })
+
+  it('reads ready when this Mac\'s own publication is missing but another eligible Mac serves Claude (two Macs, 0.20.72)', async () => {
+    $work.set({ view: 'ready', plansReady: true, protons: 'ok' })
+    mount(async () => ({ ...UNPUBLISHED, machines: { claude: [air, { ...mini, online: false }] } }))
+
+    await waitFor(() => expect(chip().getAttribute('aria-label')).toMatch(/^Model: Claude Sonnet 5\.5/u))
+    expectNoWarning()
   })
 })

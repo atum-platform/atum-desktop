@@ -124,6 +124,7 @@ import type { MatrixRosterSearchCommand } from './matrix-roster-search'
 import type { MatrixSavedMessagesSnapshot } from './matrix-saved-messages'
 import type { MatrixNativeSecurityCommand, MatrixSecurity, MatrixSecurityCommand } from './matrix-security'
 import type { MatrixShelfModelId, MatrixShelfModelView } from './matrix-shelf-models'
+import type { MatrixSnapshotUpdate } from './matrix-snapshot-lanes'
 import type { MatrixStoreBridge, MatrixStoreSnapshot } from './matrix-store'
 import type { MatrixStoreRunLedger } from './matrix-store-runs'
 import type { MatrixGoogleRouteSwitch, MatrixSubscriptionFallback } from './matrix-subscription-fallback'
@@ -192,6 +193,13 @@ export interface MatrixRoom {
   inviterName?: string
   /** User IDs currently typing via native `m.typing`, excluding self and ignored users. Omitted when empty. Display only. */
   typing?: string[]
+  /** The person's lazy-loading SDK has not loaded this room's full member list yet, so
+   * `participants` may miss someone. Privacy decisions that depend on who is in the room
+   * (a private assistant chat, a private meeting) fail closed while it is set. */
+  membersPartial?: true
+  /** With `membersPartial` only: members the SDK already holds as left or banned. Assistant
+   * rooms drop them from `participants`, so this is how "left" stays distinct from "not loaded". */
+  departedMembers?: string[]
   /** Whether this account's current room power allows a message. Display hint only; main rechecks. */
   canSend?: boolean
   /** The room has end-to-end encryption: always the truth, never stretched to mean "Atum may use
@@ -344,6 +352,10 @@ export interface MatrixRoomAppBot {
   botUserId: string
   /** The chat the bot's row opens: the room opening the bot again reuses (src/matrix/app-bot-dm.ts). */
   current?: true
+  /** The account's synced pointer (`io.atum.app_bot.dm.<app>`) names this room. With `current` on a
+   * joined room it is exactly the chat the bot's open reuses unchanged (`chooseAppBotDm` `reused`),
+   * so the row may select it directly. */
+  pointer?: true
   /** The person deleted this chat. Delete chat keeps a bot's room and its history, out of sight,
    * until the bot is opened again or something new arrives in it. */
   hidden?: true
@@ -2681,6 +2693,11 @@ export interface MatrixUiBridge {
    * the row's own words. */
   openSourceNotices?(title: string): Promise<void>
   subscribe(listener: (snapshot: MatrixSnapshot) => void): () => void
+  /** Split main -> UI delivery (shared/matrix-snapshot-lanes.ts). The window merges the lanes
+   * itself, so a typing tick never clones the whole snapshot across the context bridge. */
+  subscribeUpdates?(listener: (update: MatrixSnapshotUpdate) => void): () => void
+  /** Asks main for a fresh full snapshot with a new generation (window load, stale or gapped delta). */
+  snapshotResync?(): Promise<void>
 }
 
 /** Main → trusted SDK host only; never exposed by the UI preload. */
@@ -2692,6 +2709,9 @@ export interface MatrixSdkConfiguration extends MatrixIdentity {
   /** The person's visible desktop host projects standard Matrix threads. Hidden agent,
    * app-bot and controller engines leave this off so their intake keeps the room timeline. */
   threadSupport?: true
+  /** Lazy-load room members (classic /sync filter). Main sets it for the person's own SDK only;
+   * hidden agent, app-bot and controller engines keep full membership (M-C2). */
+  lazyLoadMembers?: true
   /** Desktop is the existing projection-bearing behaviour; app-bot is an explicit future mode. */
   mode?: 'desktop' | 'app-bot'
   /** People encrypt only to verified devices unless the bot runtime opts in to all member devices. */
@@ -2801,6 +2821,8 @@ export const MATRIX_CHANNELS = {
   sdkConfig: 'matrix:sdk:config',
   sdkRefresh: 'matrix:sdk:refresh',
   sdkSnapshot: 'matrix:sdk:snapshot',
+  /** Split SDK -> main delivery (shared/matrix-snapshot-lanes.ts): full, roster, open-room, ephemeral. */
+  sdkSnapshotUpdate: 'matrix:sdk:snapshot-update',
   sdkInvocation: 'matrix:sdk:invocation',
   sdkNotification: 'matrix:sdk:notification',
   sdkGoogleFence: 'matrix:sdk:google-fence',

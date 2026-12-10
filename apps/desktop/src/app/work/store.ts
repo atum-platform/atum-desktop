@@ -3,7 +3,7 @@ import { atom } from 'nanostores'
 import { useEffect } from 'react'
 
 import { $firstRunAccountVersion } from '@/app/connections/first-run-controller'
-import { invalidateAgentPlansFreshness } from '@/matrix/agent-plans-store'
+import { invalidateAgentPlansFreshness, markAgentPlansAvailabilitySettled } from '@/matrix/agent-plans-store'
 import { $workSettingsTrip, endWorkSettingsTrip } from '@/matrix/settings-requests'
 
 import type { MatrixWorkBridge, MatrixWorkProjection } from '../../../shared/matrix-work'
@@ -110,38 +110,109 @@ export function workPlansSettled(projection: MatrixWorkProjection | null | undef
   return projection.plansReady ?? projection.view === 'ready'
 }
 
-/** Set once the current account's grace has run out, so every surface stops waiting together. */
-const $workPlansGraceOver = atom(false)
-let graceTimer: ReturnType<typeof setTimeout> | undefined
+/**
+ * Whether a relay plan's availability on this Mac is known. Beyond `workPlansSettled`, a Work that has not finished its
+ * first relay publication attempt (`publicationPending`) is still pending: a plan read before that attempt says this Mac
+ * is unpublished, which is not an error (owner P0 2026-12-10: the Mac mini published about 62 s after a cold boot).
+ */
+export function workPlanAvailabilitySettled(projection: MatrixWorkProjection | null | undefined): boolean {
+  if (!projection || projection.view === 'off' || projection.view === 'unavailable') {
+    return true
+  }
 
-function resetWorkPlansGrace(): void {
-  clearTimeout(graceTimer)
-  graceTimer = undefined
-  $workPlansGraceOver.set(false)
+  return workPlansSettled(projection) && !projection.publicationPending
 }
 
-$firstRunAccountVersion.listen(resetWorkPlansGrace)
+/**
+ * The outer bound on that wait, so a publication that never settles still ends in the real warning. About twice the
+ * slowest cold publication observed (the Mac mini, ~62 s after boot and ~56 s after the chats were usable).
+ */
+export const WORK_PLAN_AVAILABILITY_WAIT_MS = 120_000
+
+/**
+ * One grace per wait, set once the current account's grace has run out so every surface stops waiting together. It
+ * starts from the first surface that asks and resets with the account (and, for `restartable`, when Work starts again).
+ */
+function workPlansGrace(ms: number, settledOf: (projection: MatrixWorkProjection | null | undefined) => boolean, onExpire?: () => void) {
+  const $over = atom(false)
+  let timer: ReturnType<typeof setTimeout> | undefined
+
+  const cancel = () => {
+    clearTimeout(timer)
+    timer = undefined
+  }
+
+  const reset = () => {
+    cancel()
+    $over.set(false)
+  }
+
+  $firstRunAccountVersion.listen(reset)
+
+  function useGrace(): boolean {
+    const settled = settledOf(useStore($work))
+    const graceOver = useStore($over)
+    const accountVersion = useStore($firstRunAccountVersion)
+
+    useEffect(() => {
+      if (settled || graceOver || timer) {
+        return
+      }
+
+      timer = setTimeout(() => {
+        $over.set(true)
+        onExpire?.()
+      }, ms)
+    }, [accountVersion, graceOver, settled])
+
+    return settled || graceOver
+  }
+
+  return { useGrace, reset, cancel }
+}
+
+/** Plan availability settled: every read begun before is stale, and the pickers re-read through the existing push. */
+function availabilitySettled(): void {
+  markAgentPlansAvailabilitySettled()
+  $workBootstrapRevision.set($workBootstrapRevision.get() + 1)
+}
+
+const namesGrace = workPlansGrace(WORK_PLANS_GRACE_MS, workPlansSettled)
+const availabilityGrace = workPlansGrace(WORK_PLAN_AVAILABILITY_WAIT_MS, workPlanAvailabilitySettled, availabilitySettled)
+
+// Pending → settled: the plan read that follows is the one the chip may judge. Settled → pending (Work starting again in
+// this window): the bounded wait starts over instead of inheriting an expired one.
+let availabilityWasSettled = workPlanAvailabilitySettled($work.get())
+
+$work.listen(projection => {
+  const settled = workPlanAvailabilitySettled(projection)
+
+  if (settled === availabilityWasSettled) {
+    return
+  }
+
+  availabilityWasSettled = settled
+
+  if (settled) {
+    // Settled on its own: the bounded wait is no longer needed and must not re-read again later.
+    availabilityGrace.cancel()
+    availabilitySettled()
+  } else {
+    availabilityGrace.reset()
+  }
+})
 
 /** `workPlansSettled`, or the grace (from the first surface that asks) has run out. */
-export function useWorkPlansSettled(): boolean {
-  const settled = workPlansSettled(useStore($work))
-  const graceOver = useStore($workPlansGraceOver)
-  const accountVersion = useStore($firstRunAccountVersion)
+export const useWorkPlansSettled: () => boolean = namesGrace.useGrace
 
-  useEffect(() => {
-    if (settled || graceOver || graceTimer) {
-      return
-    }
-
-    graceTimer = setTimeout(() => $workPlansGraceOver.set(true), WORK_PLANS_GRACE_MS)
-  }, [accountVersion, graceOver, settled])
-
-  return settled || graceOver
-}
+/** `workPlanAvailabilitySettled`, or its bounded wait has run out: only then may an unpublished plan show as an error. */
+export const useWorkPlanAvailabilitySettled: () => boolean = availabilityGrace.useGrace
 
 export function resetWorkStoreForTests(): void {
   $work.set(undefined)
   $workActive.set(false)
   $workBootstrapRevision.set(0)
-  resetWorkPlansGrace()
+  namesGrace.reset()
+  availabilityGrace.reset()
+  availabilityWasSettled = true
 }

@@ -19,10 +19,12 @@ import {
   MatrixScheduler,
   Method,
   MsgType,
+  NotificationCountType,
   PendingEventOrdering,
   RelationType,
   type Room,
   RoomEvent,
+  type RoomMember,
   RoomMemberEvent,
   RoomStateEvent,
   safeGetRetryAfterMs,
@@ -94,6 +96,7 @@ import {
   type MatrixSendDiagnosticPhase,
   sanitizeMatrixSendCode
 } from '../../shared/matrix-send-failure'
+import { applyMatrixEphemeral, type MatrixEphemeralUpdate } from '../../shared/matrix-snapshot-lanes'
 import { createMatrixSyncHealth, matrixSyncTokenRefused } from '../../shared/matrix-sync-health'
 import { MATRIX_TASK_FILES_KEY, parseMatrixTaskFilesPromise } from '../../shared/matrix-task-files'
 import { MATRIX_TRANSIENT_REDACTION_REASON } from '../../shared/matrix-transient-lines'
@@ -221,6 +224,13 @@ import { changeIgnoredUser, ignoredInvitation, matrixInvitationSender } from './
 import { matrixInvitePrivacy } from './invite-privacy'
 import { scanMatrixInvocations, watchMatrixInvocations } from './invocation-listener'
 import { discoveryReport } from './joined-room-discovery'
+import {
+  MATRIX_MEMBER_GATE_MS,
+  matrixDepartedMembers,
+  matrixEagerMemberRoom,
+  matrixLazyMemberLoader,
+  matrixMembersComplete
+} from './lazy-members'
 import { matrixLinkPreviews } from './link-preview-media'
 import { boundedMatrixFetch, downloadMatrixAttachment } from './media'
 import { matrixMemberAvatars } from './member-avatar-media'
@@ -764,7 +774,9 @@ function isSafeRawMatrixEvent(value: unknown): value is Partial<IEvent> {
 export async function startMatrixSdk(
   configuration: MatrixSdkConfiguration,
   refresh: (handle: string) => Promise<MatrixRefreshResult>,
-  publish: (snapshot: MatrixSnapshot) => void,
+  /** The person's projection. `ephemeral` is set when only typing or other people's read
+   * ticks moved: `snapshot` is then the last one patched in place, never a rebuild. */
+  publish: (snapshot: MatrixSnapshot, ephemeral?: MatrixEphemeralUpdate) => void,
   offerInvocation: (hint: MatrixInvocationHint) => void = () => {},
   offerNotification: (hint: MatrixNotificationHint) => void = () => {},
   offerGoogleFence: (observation: MatrixGoogleFenceObservation) => void = () => {},
@@ -774,6 +786,8 @@ export async function startMatrixSdk(
 ) {
   const appBotMode = configuration.mode === 'app-bot'
   const detachedPendingEvents = !appBotMode && configuration.threadSupport === true
+  // Main sets lazy members for the person's own SDK only (sdk-host.ts boundSdkConfiguration).
+  const lazyMembers = !appBotMode && configuration.lazyLoadMembers === true
 
   const initialPrivateCosNotificationRoomIds = matrixCompanyPrivateCosNotificationRoomIds(
     configuration.companyPrivateCosNotificationRoomIds ?? []
@@ -1424,6 +1438,16 @@ export async function startMatrixSdk(
   >()
 
   let dirtyTimer: ReturnType<typeof setTimeout> | undefined
+  // M-C2 split delivery: typing and other people's receipts patch the last projection
+  // (`ephemeral`) instead of rebuilding the roster and open timeline.
+  let lastPublished: MatrixSnapshot | undefined
+  let ephemeralTimer: ReturnType<typeof setTimeout> | undefined
+  const ephemeralRooms = new Set<string>()
+  const memberLoader = matrixLazyMemberLoader({ changed: () => changed(), active: () => !stopped })
+  // Lazy members: on every start the small joined rooms hydrate before the person's SDK says
+  // `ready` (bounded), so a returning account never reads as having no assistant or bot chats.
+  let memberGate: 'idle' | 'running' | 'done' = lazyMembers ? 'idle' : 'done'
+  let unreadDigest = ''
   let previewBackfillTimer: ReturnType<typeof setTimeout> | undefined
   let previewBackfillAt = Infinity
   let emptyTimelineRetryTimer: ReturnType<typeof setTimeout> | undefined
@@ -1811,8 +1835,36 @@ export async function startMatrixSdk(
 
   const typingIn = (room: Room, ignored: ReadonlySet<string>) => matrixTyping(room, configuration.userId, ignored)
 
+  // The pinned SDK emits UnreadNotifications on every /sync touching the room, typing-only and
+  // receipt-only ones included, with counts unchanged (0 -> 0). Only a moved count republishes (M-C2).
+  const unreadHandlers = new Map<Room, () => void>()
+  const unreadCounts = (room: Room) =>
+    [
+      `${room.getUnreadNotificationCount(NotificationCountType.Total)}:${room.getUnreadNotificationCount(NotificationCountType.Highlight)}`,
+      ...room.getThreads().map(thread =>
+        `${thread.id}:${room.getThreadUnreadNotificationCount(thread.id, NotificationCountType.Total)}:${room.getThreadUnreadNotificationCount(thread.id, NotificationCountType.Highlight)}`)
+    ].join('\n')
+  const watchUnread = (room: Room) => {
+    let seen = unreadCounts(room)
+    const handler = () => {
+      const next = unreadCounts(room)
+
+      if (next !== seen) {
+        seen = next
+        changed()
+      }
+    }
+
+    unreadHandlers.set(room, handler)
+    room.on(RoomEvent.UnreadNotifications, handler)
+  }
+
   const forgetThreadRoom = (room: Room) => {
-    room.off(RoomEvent.UnreadNotifications, changed)
+    const unread = unreadHandlers.get(room)
+    if (unread) {
+      room.off(RoomEvent.UnreadNotifications, unread)
+      unreadHandlers.delete(room)
+    }
     room.off(ThreadEvent.New, changed)
     room.off(ThreadEvent.Update, changed)
     room.off(ThreadEvent.NewReply, changed)
@@ -1826,7 +1878,7 @@ export async function startMatrixSdk(
     }
 
     threadRooms.add(room)
-    room.on(RoomEvent.UnreadNotifications, changed)
+    watchUnread(room)
     room.on(ThreadEvent.New, changed)
     room.on(ThreadEvent.Update, changed)
     room.on(ThreadEvent.NewReply, changed)
@@ -2125,11 +2177,22 @@ export async function startMatrixSdk(
           })
         }
 
+        // Lazy members: complete small rooms in the background and the open room first; until
+        // then the room says so and member-counting privacy checks fail closed (lazy-members.ts).
+        const membersPartial = lazyMembers && joined && !matrixMembersComplete(r)
+        if (membersPartial && r.roomId === roomId) {
+          // The open room never waits behind background slots (member list, @-mentions, read ticks).
+          void memberLoader.complete(r)
+        } else if (membersPartial && matrixEagerMemberRoom(r)) {
+          memberLoader.request(r)
+        }
+
         return {
           ...projectedRoom,
           conversation: projectedConversationMarker(r, configuration.userId),
           conversationOwnerId: configuration.userId,
           ...(roomTyping?.length ? { typing: roomTyping } : {}),
+          ...(membersPartial ? { membersPartial: true as const, ...matrixDepartedMembers(r) } : {}),
           ...(appBot ? { appBot } : {})
         }
       })
@@ -2251,10 +2314,11 @@ export async function startMatrixSdk(
         ? [...new Set([...departedRoomIds, ...hiddenCaptureRoomIds])]
         : [...departedRoomIds]
 
-    publish({
-      state,
-      ...(degraded && state === 'ready' ? { degraded: true as const } : {}),
-      ...(state === 'ready' && preparedFromCache && !liveSynced ? { cacheOnly: true as const } : {}),
+    publishSnapshot({
+      // Withheld while the start's member hydration runs (bounded by MATRIX_MEMBER_GATE_MS).
+      state: state === 'ready' && memberGate === 'running' ? 'connecting' : state,
+      ...(degraded && state === 'ready' && memberGate !== 'running' ? { degraded: true as const } : {}),
+      ...(state === 'ready' && memberGate !== 'running' && preparedFromCache && !liveSynced ? { cacheOnly: true as const } : {}),
       ...(publishedDepartedRoomIds.length > 0 ? { departedRoomIds: publishedDepartedRoomIds } : {}),
       displayPreferences: displayPreferences.snapshot(state === 'ready', liveSynced),
       invitePrivacy: invitePrivacy.snapshot(state === 'ready'),
@@ -2869,6 +2933,98 @@ export async function startMatrixSdk(
     }
   }
 
+  function publishSnapshot(value: MatrixSnapshot) {
+    lastPublished = value
+    publish(value)
+  }
+
+  /** Typing or another person's receipt in `id`: queued for the ephemeral lane, never `snapshot()`. */
+  function ephemeralChanged(id: string) {
+    if (stopped || appBotMode) {
+      return
+    }
+
+    ephemeralRooms.add(id)
+    ephemeralTimer ??= setTimeout(publishEphemeral, 40)
+  }
+
+  function publishEphemeral() {
+    ephemeralTimer = undefined
+    const ids = [...ephemeralRooms]
+    ephemeralRooms.clear()
+    const last = lastPublished
+
+    if (stopped || !last) {
+      return
+    }
+
+    const ignored = new Set(client.getIgnoredUsers())
+    const shown = new Map(last.rooms.map(value => [value.id, value]))
+    const update: MatrixEphemeralUpdate = { roomId: last.roomId }
+    const sameList = (left: readonly string[] | undefined, right: readonly string[]) =>
+      (left ?? []).length === right.length && right.every((value, index) => left?.[index] === value)
+
+    for (const id of ids) {
+      const room = client.getRoom(id)
+      const projected = shown.get(id)
+
+      if (!room || !projected) {
+        continue
+      }
+
+      const typing = room.getMyMembership() === 'join' ? typingIn(room, ignored) : []
+
+      if (!sameList(projected.typing, typing)) {
+        (update.roomTyping ??= {})[id] = typing
+      }
+
+      if (id !== last.roomId) {
+        continue
+      }
+
+      if (!sameList(last.typing, typing)) {
+        update.typing = typing
+      }
+
+      // The same exact-placement read ticks the full projection computes for own messages.
+      const readers = publicReaderLookup(room)
+
+      for (const value of last.messages) {
+        if (!value.own || !room.findEventById(value.id)) {
+          continue
+        }
+
+        const readBy = readers(value.id)
+
+        if (!sameList(value.readBy, readBy)) {
+          (update.readBy ??= {})[value.id] = readBy
+        }
+      }
+    }
+
+    if (!update.roomTyping && !update.typing && !update.readBy) {
+      return
+    }
+
+    lastPublished = applyMatrixEphemeral(last, update)
+    publish(lastPublished, update)
+  }
+
+  /** Own receipts (any device) move unread state and previews: a full pass. Anyone else's only
+   * moves read ticks in the open room: the ephemeral lane. */
+  function receiptChanged(event: MatrixEvent, room: Room) {
+    const content = event.getContent<Record<string, Record<string, Record<string, unknown>>>>()
+    const own = Object.values(content ?? {}).some(types =>
+      Object.values(types ?? {}).some(readers => Boolean(readers && Object.hasOwn(readers, configuration.userId)))
+    )
+
+    if (own) {
+      changed()
+    } else if (room.roomId === lastPublished?.roomId) {
+      ephemeralChanged(room.roomId)
+    }
+  }
+
   const activityContentChanged = () => {
     activityProjectionRevision++
     rosterPrivateHistoryRevision++
@@ -2878,8 +3034,9 @@ export async function startMatrixSdk(
   client.on(UserEvent.AvatarUrl, profile.synced)
   client.on(UserEvent.DisplayName, profile.synced)
 
-  client.on(ClientEvent.Sync, (status, _previous, data) => {
+  client.on(ClientEvent.Sync, (status, previous, data) => {
     const wasHealthy = state === 'ready' && !degraded
+    const before = { state, degraded, liveSynced, preparedFromCache, roomId, destination, memberGate }
     // A reconnecting or briefly failing sync is degraded, not offline (matrix-sync-health.ts):
     // the engine stays 'ready' so running turns, the lease and every watch carry on, and the
     // snapshot says `degraded` so main takes no new claim until the sync is back.
@@ -2992,10 +3149,72 @@ export async function startMatrixSdk(
       }
     }
 
+    if (state === 'ready' && memberGate === 'idle') {
+      startMemberGate()
+    }
+
+    // A steady SYNCING -> SYNCING follows every /sync response, including typing-only and
+    // receipt-only ones (M-C2). Its events already marked the projection dirty (`changed`) or
+    // went on the ephemeral lane, so it rebuilds only on a real transition, or when the server's
+    // unread counts moved (those arrive without an event the client re-emits).
+    const steady =
+      status === 'SYNCING' &&
+      previous === 'SYNCING' &&
+      before.state === state &&
+      before.degraded === degraded &&
+      before.liveSynced === liveSynced &&
+      before.preparedFromCache === preparedFromCache &&
+      before.roomId === roomId &&
+      before.destination === destination &&
+      before.memberGate === memberGate &&
+      lastPublished !== undefined
+
+    const unreadChanged = unreadMoved()
+
+    if (steady && !unreadChanged) {
+      return
+    }
+
     // Authority-bearing readiness transitions must not be coalesced away by
     // the timeline's rendering debounce during a quick disconnect/reconnect.
     snapshot()
   })
+
+  /** The server's unread counts per room, as the roster projects them (conversations.ts). */
+  function unreadMoved(): boolean {
+    let digest = ''
+
+    for (const room of client.getRooms()) {
+      digest += `${room.roomId}\0${room.getUnreadNotificationCount(NotificationCountType.Total)}\0${room.getUnreadNotificationCount(NotificationCountType.Highlight)}\n`
+    }
+
+    const moved = digest !== unreadDigest
+    unreadDigest = digest
+
+    return moved
+  }
+
+  /** Hydrate the small joined rooms once per start, then report ready (lazy-members.ts). */
+  function startMemberGate() {
+    memberGate = 'running'
+    const rooms = client
+      .getRooms()
+      .filter(room => room.getMyMembership() === 'join' && matrixEagerMemberRoom(room) && !matrixMembersComplete(room))
+      // Assistant and official bot chats first: they carry the two-person checks.
+      .sort((left, right) => Number(gateFirst(right)) - Number(gateFirst(left)))
+
+    void memberLoader.hydrate(rooms, MATRIX_MEMBER_GATE_MS).finally(() => {
+      memberGate = 'done'
+
+      if (!stopped) {
+        snapshot()
+      }
+    })
+  }
+
+  function gateFirst(room: Room): boolean {
+    return room.getType() === MATRIX_ASSISTANT_ROOM_TYPE || Boolean(appBotDmMarker(room, configuration.userId))
+  }
 
   const roomChanged = (room: Room) => {
     void reconcileLateAssistantInvite(room).catch(() => {})
@@ -3261,7 +3480,7 @@ export async function startMatrixSdk(
     changed()
   })
   client.on(RoomEvent.Name, changed)
-  client.on(RoomEvent.Receipt, changed)
+  client.on(RoomEvent.Receipt, receiptChanged)
   client.on(RoomEvent.AccountData, changed)
   client.on(RoomStateEvent.Members, changed)
   client.on(RoomStateEvent.Events, changed)
@@ -3355,7 +3574,7 @@ export async function startMatrixSdk(
     activityContentChanged()
   })
   client.on(RoomEvent.RedactionCancelled, activityContentChanged)
-  client.on(RoomMemberEvent.Typing, changed)
+  client.on(RoomMemberEvent.Typing, (_event: MatrixEvent, member: RoomMember) => ephemeralChanged(member.roomId))
   client.on(ClientEvent.DeleteRoom, deletedRoomId => {
     const room = client.getRoom(deletedRoomId)
     if (room) {
@@ -3406,8 +3625,11 @@ export async function startMatrixSdk(
   initializeMatrixDeviceIsolation(crypto, configuration.deviceIsolation, configuration.keySharing)
   // The person's desktop projects SDK threads and durable local echoes. Hidden
   // agent/app/controller engines keep their chronological room-timeline intake.
+  // Classic /sync stays (MSC4186 is deferred to a measured prototype). The initial window
+  // stays 50 until cold-start evidence proves a smaller one; lazy members is the person's SDK only.
   await client.startClient({
     initialSyncLimit: 50,
+    ...(lazyMembers ? { lazyLoadMembers: true } : {}),
     ...(configuration.threadSupport ? { threadSupport: true } : {}),
     ...(detachedPendingEvents ? { pendingEventOrdering: PendingEventOrdering.Detached } : {})
   })
@@ -3428,6 +3650,13 @@ export async function startMatrixSdk(
     }
 
     const bot = appBotDmMarker(room, client.getSafeUserId())
+
+    // Lazy members (M-C2): the bot's membership may not have arrived yet. Decide hide vs leave
+    // from the full member list only, never leave an official bot's chat on a partial one.
+    if (bot && room.getMyMembership() === 'join' && !(await memberLoader.complete(room, { force: true }))) {
+      throw new Error('matrix_app_bot_syncing')
+    }
+
     const keep = Boolean(bot && appBotDmUsable(room, client.getSafeUserId(), bot.appId, bot.botUserId))
 
     if (keep) {
@@ -7936,9 +8165,12 @@ export async function startMatrixSdk(
 
         const sourceBinding = createBinding(sourceRoom)
         const targetBinding = createBinding(targetRoom)
+        // Lazy members: count everyone before calling the target a private two-person chat.
+        await memberLoader.complete(targetRoom, { force: true })
         const members = targetRoom.getMembers().filter(member => ['join', 'invite'].includes(member.membership ?? ''))
 
         const ownAssistant =
+          matrixMembersComplete(targetRoom) &&
           targetRoom.getType() === MATRIX_ASSISTANT_ROOM_TYPE &&
           members.length === 2 &&
           members.some(member => member.userId === configuration.userId && member.membership === 'join')
@@ -8483,6 +8715,8 @@ export async function startMatrixSdk(
       }
 
       clearTimeout(dirtyTimer)
+      clearTimeout(ephemeralTimer)
+      ephemeralTimer = undefined
       clearTimeout(previewBackfillTimer)
       clearTimeout(emptyTimelineRetryTimer)
       previewBackfillTimer = undefined

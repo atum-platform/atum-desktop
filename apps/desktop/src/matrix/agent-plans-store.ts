@@ -36,6 +36,11 @@ export interface AgentPlansEntry {
   staleAt?: number
   /** True when hydrated from durable SWR storage before a live read settles in this session. */
   hydratedFromCache?: boolean
+  /**
+   * The number of the last read that settled this entry with verified facts (`status: 'ok'`). A failed or errored read
+   * keeps the previous number: an old payload it preserves never counts as read after Work's availability settled.
+   */
+  readSequence?: number
   /** The latest-started write still in flight, shown in place of `value.selection`. */
   pending?: AgentPlansIntent
 }
@@ -78,6 +83,8 @@ let generation = 0
 let account: string | null = null
 let sequence = 0
 let keys = new Map<string, KeyState>()
+/** The last read begun before Work's plan availability settled (`markAgentPlansAvailabilitySettled`). */
+let availabilityMark = 0
 
 function storage(): Storage | undefined {
   try {
@@ -222,6 +229,20 @@ export function agentPlansSession(): number {
   return generation
 }
 
+/**
+ * Work's plan availability on this Mac just settled (its first relay publication attempt finished, or the bounded wait ran
+ * out): every read begun before now predates it, and every entry is due a fresh read (REQ-COLD-BOOT-RELAY-MODEL-ERROR-P0).
+ */
+export function markAgentPlansAvailabilitySettled(): void {
+  availabilityMark = sequence
+  invalidateAgentPlansFreshness()
+}
+
+/** The entry comes from a live read begun after Work's plan availability last settled. */
+export function agentPlansReadAfterAvailability(entry: AgentPlansEntry | undefined): boolean {
+  return entry?.readSequence !== undefined && entry.readSequence > availabilityMark && !entry.hydratedFromCache
+}
+
 /** True when a live verified read settled for `key` within `ttlMs` and has not been invalidated. */
 export function isAgentPlansFresh(key: string, now: number = Date.now(), ttlMs: number = AGENT_PLANS_FRESH_TTL_MS): boolean {
   const entry = $agentPlans.get()[key]
@@ -341,6 +362,9 @@ function put(
     ...(meta && 'hydratedFromCache' in meta
       ? meta.hydratedFromCache ? { hydratedFromCache: true } : {}
       : existing?.hydratedFromCache ? { hydratedFromCache: true } : {}),
+    ...(meta?.readSequence !== undefined
+      ? { readSequence: meta.readSequence }
+      : existing?.readSequence !== undefined ? { readSequence: existing.readSequence } : {}),
     ...(pending ? { pending } : {})
   }
 
@@ -432,7 +456,8 @@ export function settleAgentPlansRead(read: AgentPlansRead, value: WorkAgentPlans
     errorCode: undefined,
     staleAt: undefined,
     confirmedAt: now,
-    hydratedFromCache: false
+    hydratedFromCache: false,
+    readSequence: read.read
   })
 }
 
@@ -610,6 +635,7 @@ export function resetAgentPlansForTests(clearStorage = true): void {
   generation += 1
   account = null
   sequence = 0
+  availabilityMark = 0
   keys = new Map()
   $agentPlans.set({})
 

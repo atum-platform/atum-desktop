@@ -185,6 +185,12 @@ async function run(): Promise<string[]> {
       requireSdkCaller(event)
       startupFailed ||= (value as { error?: unknown } | null)?.error === 'matrix_sdk_start_failed'
     })
+    // Split delivery (M-C2): a start failure arrives as the engine's full snapshot.
+    ipcMain.on(channel.sdkSnapshotUpdate, (event, value: unknown) => {
+      requireSdkCaller(event)
+      const update = value as { kind?: unknown; snapshot?: { error?: unknown } } | null
+      startupFailed ||= update?.kind === 'full' && update.snapshot?.error === 'matrix_sdk_start_failed'
+    })
     ipcMain.on(channel.sdkInvocation, event => requireSdkCaller(event))
     ipcMain.on(channel.sdkNotification, event => requireSdkCaller(event))
     ipcMain.on(channel.sdkGoogleFence, event => requireSdkCaller(event))

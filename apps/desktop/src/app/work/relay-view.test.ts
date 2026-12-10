@@ -10,8 +10,11 @@ import { WORK_RELAY_PLAN_NAMES, workRelayChipText, workRelayCopy, workRelayTurnT
 import {
   WORK_RELAY_UI_WAIT_MS,
   workRelayFallbackReason,
+  workRelayModelServing,
   type WorkRelayPickerInput,
   workRelayPickerView,
+  workRelayPlanMachines,
+  workRelayPlanPublished,
   type WorkRelayTurnChrome,
   workRelayTurnChrome,
   workRelayUsage
@@ -291,5 +294,57 @@ describe('the words (airy: one line, no cost, no relay, no token)', () => {
     const weeklyReset = Date.UTC(2026, 10, 29, 8, 14)
     expect(workRelayUsageText({ kind: 'used', percent: 42, resetsAt: weeklyReset }, context)).toMatch(/resets .*:\d{2}/u)
     expect(workRelayUsageText({ kind: 'unknown' }, { words: context.words, now: 0, locale: 'en' })).toBe('Usage not reported')
+  })
+})
+
+describe('plan availability for the chip and the rows (REQ-COLD-BOOT-RELAY-MODEL-ERROR-P0)', () => {
+  const air = { id: 'air', name: 'MacBook Air', kind: 'laptop' as const, online: true, models: ['claude-opus-5-5'] }
+  const mini = { id: 'mini', name: 'Mac mini', kind: 'mac-mini' as const, online: false, thisMac: true as const }
+
+  it('counts this Mac\'s publication unless the selection is pinned to another Mac', () => {
+    expect(workRelayPlanPublished({ published: true }, [air, mini])).toBe(true)
+    expect(workRelayPlanPublished({ published: true }, [air, mini], 'mini')).toBe(true)
+    expect(workRelayPlanPublished({ published: true }, [{ ...air, online: false }, mini], 'air')).toBe(false)
+    expect(workRelayPlanPublished({ published: true }, undefined)).toBe(true)
+  })
+
+  it('counts an eligible Mac that is on, never on old liveness from a stale read', () => {
+    expect(workRelayPlanPublished({ published: false }, [air, mini])).toBe(true)
+    expect(workRelayPlanPublished({ published: false }, [air, mini], 'mini')).toBe(false)
+    expect(workRelayPlanPublished({ published: false }, [air, mini], undefined, false)).toBe(false)
+  })
+
+  it('reads a Mac the platform does not list for this assistant as off', () => {
+    const machines = workRelayPlanMachines({
+      machines: { claude: [air, mini] },
+      eligibility: { claude: { status: 'selectable', machines: ['mini'] } }
+    }, 'claude')
+
+    expect(machines?.find(machine => machine.id === 'air')?.online).toBe(false)
+    expect(workRelayPlanMachines({ machines: { claude: [air] }, eligibility: { claude: { status: 'unavailable', machines: ['air'] } } }, 'claude')?.[0]?.online).toBe(false)
+    expect(workRelayPlanMachines({ machines: { claude: [air] } }, 'claude')?.[0]?.online).toBe(true)
+  })
+
+  it('judges one model the way its row does: the pinned Mac must offer it, and some Mac serving it must be on', () => {
+    expect(workRelayModelServing([air], 'claude-sonnet-5-5', 'air')).toMatchObject({ unavailableOnMac: true, ready: false })
+    expect(workRelayModelServing([air], 'claude-opus-5-5', 'air')).toMatchObject({ ready: true })
+    expect(workRelayModelServing([{ ...air, online: false }], 'claude-opus-5-5')).toMatchObject({ macsOff: true, ready: false })
+    expect(workRelayModelServing([{ ...air, online: false }], 'claude-opus-5-5', undefined, false)).toMatchObject({ macsOff: false, ready: true })
+  })
+
+  it('(R3) unpinned: a model every known inventory leaves out is unavailable; a Mac with no inventory still serves the plan', () => {
+    expect(workRelayModelServing([air], 'claude-sonnet-5-5')).toMatchObject({ unavailableOnMac: true, ready: false })
+    expect(workRelayModelServing([air, { ...mini, online: true }], 'claude-sonnet-5-5')).toMatchObject({ ready: true })
+    expect(workRelayModelServing([], 'claude-sonnet-5-5')).toMatchObject({ ready: true })
+  })
+
+  it('warns on the chip when the selected model\'s row cannot answer, even with the plan selectable', () => {
+    const view = workRelayPickerView({
+      ...picker({ selection: { provider: 'atum-work', plan: 'codex', model: 'gpt-6-luna', revision: 1 } }),
+      currentServing: { ready: false }
+    })
+
+    expect(view.rows).toBe('selectable')
+    expect(view.chip).toEqual({ kind: 'greyed', greyed: 'unavailable' })
   })
 })

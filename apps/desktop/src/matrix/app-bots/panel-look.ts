@@ -1,5 +1,6 @@
 import type { AppDescriptor } from '../../../shared/app-catalog'
 import type { LookPackGround } from '../../../shared/look-pack'
+import { inkOnFill, LOOK_BLACK } from '../look/contrast'
 import { groundStyle, type LookCssProperties } from '../look/resolve-look'
 
 /** Panel art is independent of chat art (look-pack v1.1). Missing panel data uses Kit. */
@@ -56,14 +57,8 @@ export function resolveAppPanelLook(
   }
 }
 
-/** WCAG relative luminance: a page ground is light when black ink out-contrasts white on it. */
+/** A page ground is light when black ink out-contrasts white on it (ties go to black), the
+ * same WCAG rule as the chips' accent ink (look/contrast.ts). */
 function hexTone(hex: string): 'light' | 'dark' {
-  const [r, g, b] = [1, 3, 5].map(index => {
-    const c = parseInt(hex.slice(index, index + 2), 16) / 255
-
-    return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4
-  })
-  const luminance = 0.2126 * r! + 0.7152 * g! + 0.0722 * b!
-
-  return (luminance + 0.05) / 0.05 >= 1.05 / (luminance + 0.05) ? 'light' : 'dark'
+  return inkOnFill(hex) === LOOK_BLACK ? 'light' : 'dark'
 }

@@ -246,6 +246,16 @@ import type {
   MatrixSecurity
 } from '../../shared/matrix-security'
 import { parseMatrixShelfModel } from '../../shared/matrix-shelf-models'
+import {
+  applyMatrixEphemeral,
+  carryMatrixEphemeral,
+  createMatrixSnapshotDecoder,
+  createMatrixSnapshotEncoder,
+  matrixEphemeralOnly,
+  type MatrixEphemeralUpdate,
+  type MatrixSnapshotDecoder,
+  matrixSnapshotUpdate
+} from '../../shared/matrix-snapshot-lanes'
 import { matrixStatusAsk } from '../../shared/matrix-status-ask'
 import { MatrixStatusLine } from '../../shared/matrix-status-line'
 import { matrixProgressCopy, matrixStatusLineCopy } from '../../shared/matrix-status-line-copy'
@@ -1271,6 +1281,11 @@ type Host = {
   holds?: string
   /** The renewal in flight, which a refresh of the old token waits for. */
   renewing?: Promise<void>
+  /** This host's split SDK snapshot delivery (shared/matrix-snapshot-lanes.ts): the merged
+   * snapshot of its current engine generation. */
+  lanes?: MatrixSnapshotDecoder
+  /** A full snapshot was asked for after a stale or out-of-order delta. */
+  lanesResync?: boolean
 }
 const hosts = new Map<MatrixHostRole, Host>()
 const trustedAgents = new WeakMap<Host, Host>()
@@ -1663,7 +1678,7 @@ function ownerRepairController(): MatrixOwnerDeviceRepair {
         humanPrepared = false
         resetDeviceControlReadyChecks()
         ownerUnlock = undefined
-        ownerUnlockRetryAt = 0
+        resetOwnerUnlockRetry()
         sessionRestartedAt = undefined
       }
 
@@ -1714,6 +1729,11 @@ let ownerUnlock: { host: Host; result: MatrixOwnerUnlock; identity: number } | u
 let ownerUnlockRunning: Promise<MatrixOwnerUnlock | undefined> | undefined
 /** After a failed unlock (offline), the next sync-triggered one waits this long. */
 let ownerUnlockRetryAt = 0
+/** The retry of a failed silent unlock, on its own clock: snapshots are deduplicated and typing
+ * skips them (M-C2), so an idle Mac may see no further snapshot to retry on. */
+let ownerUnlockRetryTimer: ReturnType<typeof setTimeout> | undefined
+/** Set when a quit begins, before its asynchronous drain: no unlock starts, re-arms or retries. */
+let ownerUnlockQuitting = false
 /** The human host this Mac already asked the person's other devices for (device-approval.ts). */
 let approvalAsked: Host | undefined
 /** The human host whose device was given its name (device-name.ts), once per sign-in. */
@@ -1867,11 +1887,41 @@ function ownerIdentityChanges(humanHost: Host): number {
   return (hosts.get('human') === humanHost ? state.security?.identityChanges : undefined) ?? 0
 }
 
+/**
+ * Whether the person's device should unlock itself now (owner-unlock.ts): after the first sync,
+ * after a new sign-in, after a key arrives, and again when the identity it verified was replaced
+ * while it runs (the reset shows now).
+ */
+function ownerUnlockDue(host: Host, view: Pick<MatrixSnapshot, 'state' | 'security'>): boolean {
+  return (
+    view.state === 'ready' &&
+    view.security?.storage === 'present' &&
+    (ownerUnlock?.host !== host ||
+      ownerUnlock.result.state === 'unknown' ||
+      (ownerUnlock.result.state === 'unlocked' && ownerUnlock.identity !== ownerIdentityChanges(host))) &&
+    !ownerUnlockRunning &&
+    Date.now() >= ownerUnlockRetryAt
+  )
+}
+
+function clearOwnerUnlockRetry() {
+  clearTimeout(ownerUnlockRetryTimer)
+  ownerUnlockRetryTimer = undefined
+}
+
+/** A new human host, a sign-out or a quit: no pending retry, and no cooldown left over from a
+ * host that is gone, so a replacement unlocks as soon as it is ready (and arms its own retry). */
+function resetOwnerUnlockRetry(quitting = false) {
+  ownerUnlockQuitting ||= quitting
+  clearOwnerUnlockRetry()
+  ownerUnlockRetryAt = 0
+}
+
 /** The silent unlock after the person's first sync, or when a key arrives: one at a time. */
 function unlockOwner(reason: string): Promise<MatrixOwnerUnlock | undefined> {
   const humanHost = hosts.get('human')
 
-  if (!humanHost || closing) {
+  if (!humanHost || closing || ownerUnlockQuitting) {
     return Promise.resolve(undefined)
   }
 
@@ -1879,17 +1929,43 @@ function unlockOwner(reason: string): Promise<MatrixOwnerUnlock | undefined> {
     return ownerUnlockRunning
   }
 
+  clearOwnerUnlockRetry()
   const running = serializeSecurity(() => unlockOwnerNow(humanHost, () => {}))
     .catch(error => {
       const code = error instanceof Error && /^matrix_[a-z0-9_]+$/.test(error.message) ? error.message : 'unexpected'
       console.warn(`[Matrix] owner unlock reason=${reason} ok=false code=${code}`)
+
+      // A host replaced meanwhile left no cooldown for its successor (resetOwnerUnlockRetry).
+      if (closing || ownerUnlockQuitting || hosts.get('human') !== humanHost) {
+        return undefined
+      }
+
       ownerUnlockRetryAt = Date.now() + 30_000
+      clearOwnerUnlockRetry()
+      ownerUnlockRetryTimer = setTimeout(() => {
+        ownerUnlockRetryTimer = undefined
+        // Its own clock is the schedule: the 30 s wait is over even if Date.now lags the timer.
+        ownerUnlockRetryAt = 0
+
+        // Only the same person's host, still signed in and still due, with no snapshot needed.
+        if (!closing && !ownerUnlockQuitting && hosts.get('human') === humanHost && ownerUnlockDue(humanHost, state)) {
+          void unlockOwner('retry')
+        }
+      }, 30_000)
 
       return undefined
     })
     .finally(() => {
       if (ownerUnlockRunning === running) {
         ownerUnlockRunning = undefined
+      }
+
+      // Handoff: a replacement host that became ready while this one's unlock was in flight had
+      // its own trigger absorbed by it. Unlock the current host now if it still needs it.
+      const current = hosts.get('human')
+
+      if (!closing && !ownerUnlockQuitting && current && current !== humanHost && ownerUnlockDue(current, state)) {
+        void unlockOwner('handoff')
       }
     })
 
@@ -7450,6 +7526,50 @@ const presentationCommand = createPresentationDispatch({
   run: value => command(value)
 })
 
+/**
+ * Main -> UI split delivery (M-C2, shared/matrix-snapshot-lanes.ts). The window holds the last
+ * full snapshot of one generation and merges roster / open-room / ephemeral deltas into it. A
+ * new generation (with a full snapshot) starts on every account or device change, when the
+ * person's SDK engine starts or recovers, and when the window (re)loads and asks for it.
+ */
+const uiLanes = createMatrixSnapshotEncoder(`main.${Date.now().toString(36)}`)
+let uiLaneFull = true
+/** The published `state` the latest ephemeral patches started from (app-bot enrichment). */
+let ephemeralOrigin: MatrixSnapshot | undefined
+
+function sendUiSnapshot(value: MatrixSnapshot) {
+  if (!ui || ui.isDestroyed()) {
+    return
+  }
+
+  const last = uiLanes.last()
+  const full =
+    uiLaneFull ||
+    !last ||
+    last.identity?.userId !== value.identity?.userId ||
+    last.identity?.deviceId !== value.identity?.deviceId
+  uiLaneFull = false
+  const update = full ? uiLanes.full(value) : uiLanes.encode(value)
+
+  if (update) {
+    ui.webContents.send(channel.snapshot, update)
+  }
+}
+
+/** Typing and other people's read ticks from the person's SDK: patch, never a full publish. */
+function publishEphemeral(update: MatrixEphemeralUpdate) {
+  ephemeralOrigin ??= state
+  state = applyMatrixEphemeral(state, update)
+
+  if (ui && !ui.isDestroyed()) {
+    const sent = uiLanes.ephemeral(update)
+
+    if (sent) {
+      ui.webContents.send(channel.snapshot, sent)
+    }
+  }
+}
+
 function publish(next: MatrixSnapshot) {
   const screenScope = agentScreenScope()
 
@@ -7787,6 +7907,7 @@ function publish(next: MatrixSnapshot) {
     }
   }
 
+  ephemeralOrigin = undefined
   state = {
     ...next,
     roomId: projectedRoomId,
@@ -7932,7 +8053,7 @@ function publish(next: MatrixSnapshot) {
   if (ui && !ui.isDestroyed()) {
     applyMatrixDisplayZoom(ui.webContents, state)
     // Main keeps the rooms' own claims; the window only sees a company channel the directory confirms.
-    ui.webContents.send(channel.snapshot, { ...companyProjection(state), cachedRoster })
+    sendUiSnapshot({ ...companyProjection(state), cachedRoster })
   }
 
   if (state.identity && state.state === 'ready') {
@@ -11896,6 +12017,10 @@ async function startHost(role: MatrixHostRole, options: { preserveRuntime?: bool
   }
 
   hosts.set(role, host)
+
+  if (role === 'human') {
+    resetOwnerUnlockRetry()
+  }
 
   if (enrollment?.identity) {
     const enrolledOwner = state.identity
@@ -22271,6 +22396,67 @@ async function start() {
       /* Not one of this Mac's SDK hosts: nothing to say. */
     }
   })
+  ipcMain.on(channel.sdkSnapshotUpdate, (event, update: unknown) => {
+    // Decoding sits inside the try: a foreign sender or a malformed payload ends here, quietly.
+    let merged: { snapshot: MatrixSnapshot } | undefined
+
+    try {
+      const [role, host] = requireHost(event)
+
+      if (!matrixSnapshotUpdate(update)) {
+        return
+      }
+
+      const lanes = (host.lanes ??= createMatrixSnapshotDecoder())
+      const snapshot = lanes.apply(update)
+
+      if (snapshot === undefined) {
+        // A delayed update from an older generation of this engine: already superseded.
+        return
+      }
+
+      if (!snapshot) {
+        // A stale engine generation or a gap never merges: ask this host's seam for a full one.
+        if (!host.lanesResync) {
+          host.lanesResync = true
+          void host.queue
+            .command({ kind: 'snapshotFull' }, 30_000)
+            .catch(() => {})
+            .finally(() => {
+              host.lanesResync = false
+            })
+        }
+
+        return
+      }
+
+      if (update.kind === 'full' && role === 'human') {
+        // A new or recovered engine: the window starts over from a full snapshot too.
+        uiLaneFull = true
+      }
+
+      if (matrixEphemeralOnly(update)) {
+        if (
+          role === 'human' &&
+          hosts.get('human') === host &&
+          !closing &&
+          state.identity?.userId === host.identity.userId &&
+          state.identity?.deviceId === host.identity.deviceId
+        ) {
+          publishEphemeral(update.ephemeral)
+        }
+
+        return
+      }
+
+      merged = { snapshot }
+    } catch {
+      return
+    }
+
+    // The merged snapshot takes the one existing snapshot path below, unchanged (its own try).
+    ipcMain.emit(channel.sdkSnapshot, event, merged.snapshot)
+  })
   ipcMain.on(channel.sdkSnapshot, (event, snapshot: MatrixSnapshot) => {
     try {
       const [role, host] = requireHost(event)
@@ -22467,23 +22653,20 @@ async function start() {
         // The person's device unlocks by itself once its account's recovery is known
         // (owner-unlock.ts): after the first sync, after a new sign-in, after a key arrives, and
         // again when the identity it verified was replaced while it runs (the reset shows now).
-        if (
-          snapshot.state === 'ready' &&
-          snapshot.security?.storage === 'present' &&
-          (ownerUnlock?.host !== host ||
-            ownerUnlock.result.state === 'unknown' ||
-            (ownerUnlock.result.state === 'unlocked' && ownerUnlock.identity !== ownerIdentityChanges(host))) &&
-          !ownerUnlockRunning &&
-          Date.now() >= ownerUnlockRetryAt
-        ) {
+        if (snapshot.state === 'ready' && snapshot.security?.storage === 'present' && ownerUnlockDue(host, snapshot)) {
           void unlockOwner('sync')
         }
 
         void enrichAppBotDisplay(published, host).then(enriched => {
           // A later sync already owns the UI; evidence for an older timeline
-          // may never repaint over it.
-          if (!closing && hosts.get('human') === host && state === published && enriched !== published) {
-            publish(enriched)
+          // may never repaint over it. Typing/read ticks since then are kept (M-C2).
+          if (
+            !closing &&
+            hosts.get('human') === host &&
+            (state === published || ephemeralOrigin === published) &&
+            enriched !== published
+          ) {
+            publish(state === published ? enriched : carryMatrixEphemeral(state, enriched))
           }
         })
 
@@ -23701,6 +23884,14 @@ async function start() {
         }
 
         return pets.write(request.target, request.revision, request.pet)
+      }
+
+      if (request?.kind === 'snapshotResync') {
+        // A (re)loaded window, or one that saw a stale or gapped delta: a new generation, whole.
+        uiLaneFull = true
+        sendUiSnapshot({ ...companyProjection(state), cachedRoster })
+
+        return null
       }
 
       if (request?.kind === 'snapshot') {
@@ -27728,6 +27919,7 @@ async function start() {
           case 'signOut': {
             // The saved roster goes first: a sign-out that fails later is retried, never left readable.
             rosterSnapshotCache?.clear()
+            resetOwnerUnlockRetry()
             ownerDeviceRepair = undefined
             resetDeviceControlReadyChecks()
             deviceControlOwner = undefined
@@ -28129,6 +28321,8 @@ if (stagedRecovery === 'exiting') {
     'before-quit',
     createMatrixQuitHandler(
       async () => {
+        // Before any await: no silent-unlock retry may fire, or re-arm, during the quit drain.
+        resetOwnerUnlockRetry(true)
         // Presence is network best effort; it must not gate local credential saves.
         void ownPresence.offline().catch(() => {})
 
@@ -28170,6 +28364,7 @@ if (stagedRecovery === 'exiting') {
 
         const driveStop = timedStop('drive', () => drive?.dispose())
         closing = true
+        resetOwnerUnlockRetry()
         // Quitting is not a revocation: Work's gate closes without a cutoff, then its server stops.
         const workStop = timedStop('work', () => work?.quit())
         ownPresence.stop()
@@ -28251,6 +28446,7 @@ if (stagedRecovery === 'exiting') {
         log: line => console.warn(line),
         forceCleanup: () => {
           closing = true
+          resetOwnerUnlockRetry()
           localBrain?.killNow()
           ownedBackgroundChildren.killNow()
         }

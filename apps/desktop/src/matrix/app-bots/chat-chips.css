@@ -113,6 +113,52 @@
   color: var(--ak-ink);
 }
 
+/*
+ * On an app's look the chips take the look's own composer colours, like the composer under them
+ * (docs/app-look-chips-typing-direct-open-1210.md). The values are the look's declared tokens, resolved per tone by
+ * resolve-look.ts `chatChipLook` into `--look-chip-*`; selectors still never name an app.
+ */
+.atum-shell [data-atum-look='pack'] .atum-chat-chip {
+  --chip-fill: var(--look-chip-neutral-fill);
+  --chip-ink: var(--look-chip-neutral-ink);
+  --chip-line: var(--look-chip-neutral-line);
+
+  border-color: var(--chip-line);
+  border-radius: var(--look-chip-radius, var(--ak-r-full));
+  background: var(--chip-fill);
+  color: var(--chip-ink);
+}
+
+.atum-shell [data-atum-look='pack'] .atum-chat-chip[data-tone='subtle'] {
+  --chip-fill: var(--look-chip-subtle-fill);
+  --chip-ink: var(--look-chip-subtle-ink);
+  --chip-line: var(--look-chip-subtle-line);
+}
+
+.atum-shell [data-atum-look='pack'] .atum-chat-chip[data-tone='accent'] {
+  --chip-fill: var(--look-chip-accent-fill);
+  --chip-ink: var(--look-chip-accent-ink);
+  --chip-line: var(--look-chip-accent-line);
+}
+
+.atum-shell [data-atum-look='pack'] .atum-chat-chip:hover {
+  background: color-mix(in srgb, var(--chip-ink) 10%, var(--chip-fill));
+}
+
+.atum-shell [data-atum-look='pack'] .atum-chat-chip__main {
+  border-radius: inherit;
+}
+
+/* The dismiss mark is the tone's text colour. */
+.atum-shell [data-atum-look='pack'] .atum-chat-chip__dismiss {
+  color: inherit;
+}
+
+.atum-shell [data-atum-look='pack'] .atum-chat-chip__dismiss:hover {
+  background: color-mix(in srgb, currentColor 14%, transparent);
+  color: inherit;
+}
+
 .atum-chat-chip__main:focus-visible,
 .atum-chat-chip__dismiss:focus-visible {
   outline: 2px solid var(--ak-focus);

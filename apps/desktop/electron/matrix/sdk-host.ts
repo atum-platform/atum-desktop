@@ -85,7 +85,10 @@ export function boundSdkConfiguration(
 
   // Only the person's desktop projection needs SDK threads. Agent, app-bot and controller
   // engines consume room events as intake and must retain the SDK's threadSupport=false default.
-  const scoped = role === 'human' ? { ...value, threadSupport: true as const } : value
+  // Lazy-loaded members (M-C2) are likewise the person's own SDK only: hidden engines decide
+  // from who is in a room and keep the SDK's full member list from sync.
+  const scoped =
+    role === 'human' ? { ...value, threadSupport: true as const, lazyLoadMembers: true as const } : value
 
   return refreshHandle !== undefined && matrixAgentRenews(role) ? { ...scoped, refreshToken: refreshHandle } : scoped
 }
