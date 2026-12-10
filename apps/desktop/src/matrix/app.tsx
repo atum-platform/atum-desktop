@@ -132,7 +132,9 @@ import { matrixCompanyBoardCopy } from '../../shared/matrix-company-board-copy'
 import {
   isCompanyConversationRoom,
   isTeamSpaceRoom,
-  MATRIX_COMPANY_CHANNEL_TYPE
+  MATRIX_COMPANY_CHANNEL_TYPE,
+  teamSpaceMentionTint,
+  teamSpacePresentation
 } from '../../shared/matrix-company-channel-room'
 import { matrixCompanyCopy } from '../../shared/matrix-company-copy'
 import {
@@ -701,6 +703,8 @@ function useTranscriptFormats(locale: string) {
 const ConversationActions = createContext<{
   formats: ReturnType<typeof matrixTranscriptFormats>
   room: MatrixRoom
+  /** Team Space's Slack rows (`teamSpacePresentation`): layout only, never a verified binding. */
+  teamSpaceLayout?: boolean
   accountKey?: string
   cloud?: boolean
   /** The assistant's Matrix user: its answers render as markdown, as in the old app. */
@@ -1051,14 +1055,16 @@ function MatrixEventMessageBubble({ row }: { row: MatrixEventMetadata }) {
   const senderAgent = action?.agents?.find(value => value.userId === message.sender)
   // Team Space reads like Slack: every message on the left, edge to edge, and each run opens on
   // the sender's face, name and time. A new day starts a new run under its day line.
-  const flat = Boolean(action?.room && isTeamSpaceRoom(action.room))
+  const flat = Boolean(action?.teamSpaceLayout)
   const savedScope = Boolean(action?.room.companyChannel || action?.room.companyConversation)
   const flatRunStart = runStart !== false || Boolean(dayStart)
 
+  // Slack tints a mention of you in a channel or group DM; a Team Space DM is all to you and draws none.
   const mentioned = Boolean(
     !message.own &&
       action?.ownerUserId &&
-      (message.mentions?.room || message.mentions?.userIds.includes(action.ownerUserId))
+      (message.mentions?.room || message.mentions?.userIds.includes(action.ownerUserId)) &&
+      (!flat || teamSpaceMentionTint(action.room))
   )
 
   const projectedSaved = Boolean(
@@ -1458,8 +1464,27 @@ function MatrixEventMessageBubble({ row }: { row: MatrixEventMetadata }) {
     return null
   }
 
+  // The day and unread lines. In Team Space each is its own full-bleed row before the message, never inside its
+  // hover or mention tint; bubble chats keep them inside the row as before.
+  const dividers = (
+    <>
+      {message.id === action?.firstUnreadId && !dayStart && (
+        <TeamSpaceNewMessagesDivider flat={flat} onJump={() => jumpToMessage(message.id)} />
+      )}
+      {dayStart && (
+        <TeamSpaceDayDivider
+          flat={flat}
+          onJumpToNew={message.id === action?.firstUnreadId ? () => jumpToMessage(message.id) : undefined}
+          timestamp={message.timestamp}
+        />
+      )}
+    </>
+  )
+
   // Right-click opens the message's options at the pointer, as in every chat app.
   return (
+    <>
+    {flat && dividers}
     <MatrixMessageContextMenu disabled={!(ownMenu || reportMenu || answer)}>
     <MessagePrimitive.Root
       className={flat
@@ -1476,16 +1501,7 @@ function MatrixEventMessageBubble({ row }: { row: MatrixEventMetadata }) {
       data-slot={message.own ? 'aui_user-message-root' : 'aui_assistant-message-root'}
       data-team-space-run-start={flat && flatRunStart ? true : undefined}
     >
-      {message.id === action?.firstUnreadId && !dayStart && (
-        <TeamSpaceNewMessagesDivider flat={flat} onJump={() => jumpToMessage(message.id)} />
-      )}
-      {dayStart && (
-        <TeamSpaceDayDivider
-          flat={flat}
-          onJumpToNew={message.id === action?.firstUnreadId ? () => jumpToMessage(message.id) : undefined}
-          timestamp={message.timestamp}
-        />
-      )}
+      {!flat && dividers}
       {flat && flatRunStart && (
         <div className="relative flex min-w-0 items-baseline gap-2" data-team-space-sender>
           <span className="absolute -start-10 top-0.5" data-matrix-avatar={message.sender}>
@@ -2041,6 +2057,7 @@ function MatrixEventMessageBubble({ row }: { row: MatrixEventMetadata }) {
       {flat && threadReplies !== undefined && threadReplies > 0 && <TeamSpaceRepliesDivider count={threadReplies} />}
     </MessagePrimitive.Root>
     </MatrixMessageContextMenu>
+    </>
   )
 }
 
@@ -5693,6 +5710,7 @@ function MatrixThreadDetail({
             value={{
               formats,
               room,
+              teamSpaceLayout: teamSpacePresentation(room, snapshot),
               offline: snapshot.state === 'offline',
               accountKey,
               captureCard,
@@ -6865,6 +6883,8 @@ function Conversation({
   const companyChannel = room.roomType === MATRIX_COMPANY_CHANNEL_TYPE
   const companyConversation = isCompanyConversationRoom(room)
   const teamSpaceRoom = companyChannel || companyConversation
+  // Slack's layout also covers the bot DM and the company "You" notes; threads and lookups keep `teamSpaceRoom`.
+  const teamSpaceLayout = teamSpacePresentation(room, snapshot)
   const notesSelfRoom = matrixNotesSelfRoom(snapshot.notesSelf, room.id)
   const notesSelfKnownRoom = matrixNotesSelfKnownRoom(snapshot.notesSelf, room.id)
   const notesCopy = matrixTeamSpaceCopy(locale)
@@ -6918,9 +6938,7 @@ function Conversation({
     locale
   )
 
-  const showTypingSenders = Boolean(
-    companyChannel || companyConversation || (matrixRoomShowsSenders(room) && !room.companyPrivateCos)
-  )
+  const showTypingSenders = Boolean(teamSpaceLayout || (matrixRoomShowsSenders(room) && !room.companyPrivateCos))
 
   const showThreads = room.membership === 'join' && (teamSpaceRoom || snapshot.threads !== undefined)
 
@@ -6933,7 +6951,7 @@ function Conversation({
       className={`relative flex min-h-0 flex-1 flex-col ${sidePanelOpen && !compact ? ATUM_RIGHT_CARD_RESERVE : ''}`}
       data-pet-stage
       // Team Space's Slack layout (team-space/slack-layout.css): flat runs, edge to edge.
-      data-team-space-layout={companyChannel || companyConversation || undefined}
+      data-team-space-layout={teamSpaceLayout || undefined}
     >
       {forwarding.dialog}
       {/* The chat column's drop frame: beside an open side panel it covers the chat only. */}
@@ -6999,6 +7017,7 @@ function Conversation({
             value={{
               formats,
               room,
+              teamSpaceLayout,
               offline: snapshot.state === 'offline',
               accountKey: teamSpaceAccountKey(snapshot.identity),
               captureCard,
