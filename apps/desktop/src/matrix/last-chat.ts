@@ -2,7 +2,7 @@ import { Codecs, persistentAtom } from '@/lib/persisted'
 
 import type { MatrixRoom, MatrixSnapshot } from '../../shared/matrix'
 import { isAssistantRoom } from '../../shared/matrix-assistant-room'
-import { isTeamSpaceRoom } from '../../shared/matrix-company-channel-room'
+import { teamSpacePresentation } from '../../shared/matrix-company-channel-room'
 import { matrixManagedFirstRunRoom } from '../../shared/matrix-first-run-place'
 
 import { agentRoomId, primaryAgent } from './room-agent'
@@ -26,9 +26,17 @@ export function rememberMatrixLastChat(account: string, roomId: string): void {
   }
 }
 
-function homeRoom(rooms: readonly MatrixRoom[], roomId: string | undefined): MatrixRoom | undefined {
+/** A room that is Chat's to show: never Team Space's, a company's "You" notes included (screen-selection.ts). */
+function personalRoom(room: MatrixRoom, snapshot: Partial<Pick<MatrixSnapshot, 'notesSelf'>>): boolean {
+  return !teamSpacePresentation(room, snapshot)
+}
+
+function homeRoom(
+  snapshot: Pick<MatrixSnapshot, 'rooms'> & Partial<Pick<MatrixSnapshot, 'notesSelf'>>,
+  roomId: string | undefined
+): MatrixRoom | undefined {
   return roomId
-    ? rooms.find(room => room.id === roomId && room.membership === 'join' && !isTeamSpaceRoom(room))
+    ? snapshot.rooms.find(room => room.id === roomId && room.membership === 'join' && personalRoom(room, snapshot))
     : undefined
 }
 
@@ -37,10 +45,10 @@ function homeRoom(rooms: readonly MatrixRoom[], roomId: string | undefined): Mat
  * chat (read-only history once its enrollment was replaced) is not one to land in.
  */
 export function matrixRememberedChat(
-  snapshot: Pick<MatrixSnapshot, 'agents' | 'assistant' | 'identity' | 'rooms'>
+  snapshot: Pick<MatrixSnapshot, 'agents' | 'assistant' | 'identity' | 'rooms'> & Partial<Pick<MatrixSnapshot, 'notesSelf'>>
 ): string | undefined {
   const account = snapshot.identity?.userId
-  const room = account ? homeRoom(snapshot.rooms, $matrixLastChatByAccount.get()[account]) : undefined
+  const room = account ? homeRoom(snapshot, $matrixLastChatByAccount.get()[account]) : undefined
 
   const formerAssistant =
     room?.assistant &&
@@ -87,13 +95,13 @@ export function matrixChatRoomToOpen(
   }
 
   const primary = primaryAgent(snapshot)
-  const primaryRoom = primary ? homeRoom(snapshot.rooms, agentRoomId(snapshot, primary.principal)) : undefined
+  const primaryRoom = primary ? homeRoom(snapshot, agentRoomId(snapshot, primary.principal)) : undefined
 
   if (primaryRoom) {
     return primaryRoom.id
   }
 
-  const homeRooms = snapshot.rooms.filter(room => !isTeamSpaceRoom(room))
+  const homeRooms = snapshot.rooms.filter(room => personalRoom(room, snapshot))
   const assistantRoom = homeRooms.find(room => isAssistantRoom(room, account, snapshot.assistant?.userId))
 
   if (assistantRoom) {
