@@ -14811,6 +14811,40 @@ describe("Home's chat (launch night, second wave)", () => {
       expect(mediaPrepare.image).not.toHaveBeenCalled()
     })
 
+    it.each(['success', 'failure'])('preserves the restored caption and photo after a late edit %s', async outcome => {
+      let finishEdit!: () => void
+      let finishPhoto!: () => void
+      const photo = new File(['raw'], 'beach.jpg', { type: 'image/jpeg' })
+      mediaPrepare.image.mockImplementationOnce(() => new Promise(resolve => {
+        finishPhoto = () => resolve(preparedPhoto(photo))
+      }))
+      const command = vi.fn<MatrixUiBridge['command']>(async request => {
+        if (request.kind !== 'edit') {return '$sent'}
+        return new Promise<string>((resolve, reject) => {
+          finishEdit = outcome === 'success' ? () => resolve('$edited') : () => reject(new Error('edit failed'))
+        })
+      })
+      await openChat(sent(group), command)
+      const box = () => screen.getByRole('textbox', { name: COMPOSER }) as HTMLTextAreaElement
+      fireEvent.change(box(), { target: { value: 'Trip caption' } })
+      fireEvent.change(photoPicker(), { target: { files: [photo] } })
+      fireEvent.keyDown(window.document.querySelector<HTMLButtonElement>('[data-matrix-message-id="$mine"] [data-matrix-message-actions]')!, { key: 'Enter' })
+      fireEvent.click(screen.getByRole('menuitem', { name: 'Edit' }))
+      fireEvent.change(box(), { target: { value: 'Revised agenda' } })
+      fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+      await waitFor(() => expect(kindsOf(command)).toContain('edit'))
+      fireEvent.click(screen.getByRole('button', { name: 'Cancel editing' }))
+      await waitFor(() => expect(box().value).toBe('Trip caption'))
+      await act(async () => {
+        finishEdit()
+        finishPhoto()
+      })
+      await waitFor(() => expect(box().value).toBe('Trip caption'))
+      fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+      await waitFor(() => expect(command).toHaveBeenCalledWith(expect.objectContaining({ kind: 'send', body: 'Trip caption' })))
+      expect(kindsOf(command).filter(kind => kind === 'attach' || kind === 'send')).toEqual(['attach', 'send'])
+    })
+
     it('keeps a photo staged before the edit out of the edit, then sends it with the next message', async () => {
       const command = vi.fn<MatrixUiBridge['command']>(async () => '$edit')
       await openChat(sent(group), command)

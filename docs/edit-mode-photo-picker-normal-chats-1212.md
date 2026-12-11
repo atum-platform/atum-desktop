@@ -67,3 +67,14 @@ checkout only):
 - `tsc -p . --noEmit`: clean.
 - `eslint src/matrix/app.tsx src/matrix/app.test.tsx`: 0 errors. The warning count matches the
   baseline.
+
+## Save completion after Cancel
+
+The first review reproduced an edit request finishing after Cancel had restored a draft caption.
+Save now checks whether the same edit still owns the composer before restoring text on failure
+or ending edit mode on success. Starting another edit creates a distinct edit object even for
+the same message. Cancel and switching to a reply transfer ownership immediately.
+
+The regression cases hold both photo preparation and the edit request open. After Cancel, they
+complete the request with success or failure and verify that the next Send submits the original
+photo and caption exactly once.

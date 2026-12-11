@@ -2842,9 +2842,8 @@ function MatrixComposer({
   // An edit saves words only, in every chat (BUG-EDIT-MODE-PHOTO-PICKER-NORMAL-CHATS): neither picker is offered
   // while one runs, so nothing chosen then can wait in the box and ride along with the next message.
   const editingMessage = mode?.kind === 'edit'
-  // As of now (set again by `beginEdit` before its render): a picker that returns into an edit stages nothing.
-  const editingRef = useRef(editingMessage)
-  editingRef.current = editingMessage
+  const modeRef = useRef(mode)
+  modeRef.current = mode
 
   const plusAvailability: ComposerPlusAvailability = {
     poll: richAvailable,
@@ -3014,7 +3013,7 @@ function MatrixComposer({
     const files = Array.from(event.target.files ?? [])
     event.target.value = ''
 
-    if (editingRef.current) {
+    if (modeRef.current?.kind === 'edit') {
       return
     }
 
@@ -3025,7 +3024,7 @@ function MatrixComposer({
     const files = Array.from(event.target.files ?? [])
     event.target.value = ''
 
-    if (editingRef.current || (photosOnly && !canAttachRef.current)) {
+    if (modeRef.current?.kind === 'edit' || (photosOnly && !canAttachRef.current)) {
       return
     }
 
@@ -4230,6 +4229,7 @@ function MatrixComposer({
 
   // An edit ends (saved or cancelled): the box gives back what was in it before.
   const leaveEdit = useCallback(() => {
+    modeRef.current = null
     setMode(current => (current?.kind === 'edit' ? null : current))
     composer.current?.setText(draftBeforeEdit.current)
     draftBeforeEdit.current = ''
@@ -4273,10 +4273,11 @@ function MatrixComposer({
     }
 
     // A picker that returns before the edit's render still finds the box closed to files.
-    editingRef.current = true
+    const edit = { kind: 'edit' as const, message, reask: reasks(message) }
+    modeRef.current = edit
     canAttachRef.current = false
 
-    setMode({ kind: 'edit', message, reask: reasks(message) })
+    setMode(edit)
     composer.current?.setText(message.body)
     focusInput()
   }
@@ -4320,13 +4321,16 @@ function MatrixComposer({
     try {
       await runMatrixCommand({ kind: 'edit', roomId: room.id, eventId: editing.message.id, body })
     } catch (error) {
-      composer.current?.setText(body)
+      if (modeRef.current === editing) {composer.current?.setText(body)}
       fail(error)
 
       return
     } finally {
       setSending(false)
     }
+
+    // Cancel or switching messages transfers the box back to another draft.
+    if (modeRef.current !== editing) {return}
 
     leaveEdit()
     onSent?.()
@@ -4489,8 +4493,6 @@ function MatrixComposer({
 
   const beginEditRef = useRef(beginEdit)
   beginEditRef.current = beginEdit
-  const modeRef = useRef(mode)
-  modeRef.current = mode
   const ready = !disabled && !paused && !sending
 
   // The strip steps aside while the person does anything else in the box.
@@ -4560,7 +4562,9 @@ function MatrixComposer({
           draftBeforeEdit.current = ''
         }
 
-        setMode({ kind: 'reply', message })
+        const reply = { kind: 'reply' as const, message }
+        modeRef.current = reply
+        setMode(reply)
         focusInput()
       },
       editMessage: message => beginEditRef.current(message),
