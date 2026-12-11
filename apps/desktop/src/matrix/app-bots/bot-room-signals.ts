@@ -53,11 +53,6 @@ function signalRevision(content: unknown): number | undefined {
   return keys.length === 1 && keys[0] === 'revision' && isAppBotChatChipsRevision(revision) ? revision : undefined
 }
 
-/** Whether this event is a chips signal of any shape: never a message, preview or unread. */
-export function isAppBotChipsSignalEvent(event: MatrixEvent): boolean {
-  return event.getType() === APP_BOT_CHAT_CHIPS_SIGNAL
-}
-
 /**
  * The highest chips revision in the room's loaded timeline, counting only plain (never
  * encrypted) signals sent by the room's declared bot with exactly `{ revision }`.
