@@ -38,3 +38,41 @@ fire-and-forget.
 - `npm run typecheck` (apps/desktop): pass.
 - eslint on the two changed files: 0 errors (4 pre-existing padding warnings in the test file).
 - `python3 scripts/public_guard.py --base origin/main --head HEAD`: PASS.
+
+## Follow-up: keep the last chips on screen across chat opens (2026-12-11)
+
+Owner report (via the app team): chips reloaded from scratch on every chat open; the app's web
+client keeps the last chips on screen and refreshes them quietly.
+
+- `chat-chips.ts` keeps the last applied set per chat in an in-memory map keyed by the same
+  `(account, slug, room)` scope key `read` uses, with its `revision` and the time the platform
+  answered. On open, that set renders immediately (same render, no empty frame) while the existing
+  read runs.
+- A read with the same `revision` and `cleared` keeps the object on screen as it is; a different
+  `revision`, or `cleared`, replaces it. Every applied read refreshes the entry.
+- `CHAT_CHIPS_CACHE_TTL_MS` = 24 h: long enough to cover a working day of switching between chats,
+  short enough that a window left open overnight never opens a chat on yesterday's suggestions.
+  Each chip's own `expires_at` still filters as before.
+- Dismissals: a confirmed dismissal also removes the chip from the cached set, even when it
+  confirms after the person left the chat. Unconfirmed (offline) intents keep the chip hidden from
+  the cached set, including on the frame before the hidden-set state catches up. The existing
+  dismissal fencing is unchanged. A cached chip can be dismissed before the read answers; a stale
+  revision gets the existing `revision_mismatch` re-read path.
+- Accounts: entries are keyed by account, and `retainChatChipsAccount` (renamed from
+  `retainChatChipDismissals`; called by the hook and by the shell in `app.tsx`) drops every other
+  account's intents **and** cached sets on switch or sign-out. A scope change shows only that
+  scope's own entry.
+- **Storage choice: in memory for the session, not `localStorage`** (`src/lib/storage.ts` is the
+  persistence choke point that was considered). Pending dismissal intents are memory-only by
+  design ("a restart reads the platform's truth"). A persisted cache would outlive them, so after
+  a restart it could briefly bring back a chip the person dismissed offline. Persisting would also
+  leave app-declared DM content on disk for a marginal gain: only the first open after a restart.
+  This matches `agent-attribution-store.ts` (in-memory, wiped on account switch). The cache holds
+  only the chips read response (no tokens or credentials).
+
+Verification: chat-chips vitest 40 passed. The six new "cached chip set per chat" tests (cached
+set before the read answers; same revision keeps the object; different revision or cleared
+replaces it; TTL; dismissed chip not resurrected, confirmed in-chat, confirmed after leaving, and
+pending offline; account isolation) all fail against the previous `chat-chips.ts`. Removing the
+cache-side dismissal patch or the same-revision keep each fails its own test. `npm run typecheck`
+passes, eslint has 0 errors on the changed files, and `public_guard` passes.

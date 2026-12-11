@@ -14,6 +14,7 @@ import type {
 import type { MatrixAppMenu } from '../../../shared/matrix'
 
 import {
+  CHAT_CHIPS_CACHE_TTL_MS,
   CHAT_CHIPS_MESSAGE_BACKOFF_MS,
   CHAT_CHIPS_MESSAGE_DEBOUNCE_MS,
   type ChatChipsBridge,
@@ -731,6 +732,158 @@ describe('useAppBotChatChips', () => {
     expect(pendingChatChipDismissals(scope)).toEqual([])
     expect(bridge.botChips).toHaveBeenCalledTimes(2)
     expect(result.current.chips.map(each => each.id)).toEqual(['c1'])
+  })
+})
+
+describe('cached chip set per chat', () => {
+  const OTHER = '!other:chat.example'
+  const OTHER_ACCOUNT = '@other:chat.example\u0000DEV2'
+
+  const at = (bridge: ChatChipsBridge, extra: Partial<UseAppBotChatChipsInput> = {}) => ({
+    bridge,
+    accountKey: ACCOUNT,
+    app,
+    roomId: ROOM,
+    eligible: true,
+    latestBotMessageId: undefined,
+    now: () => now,
+    ...extra
+  })
+
+  /** The next read never answers: what shows is what the hook had before any read. */
+  const hang = (bridge: ReturnType<typeof bridgeWith>) =>
+    bridge.botChips.mockImplementationOnce(() => new Promise<AppBotChatChipsResponse>(() => {}))
+
+  /** Opens ROOM (answered with `first`), then moves to another chat. */
+  async function visitedChat(first: AppBotChatChipsResponse) {
+    const bridge = bridgeWith([first, state(1, [])])
+    const hook = renderHook((props: UseAppBotChatChipsInput) => useAppBotChatChips(props), { initialProps: at(bridge) })
+    await flush()
+    hook.rerender(at(bridge, { roomId: OTHER }))
+    await flush()
+
+    return { bridge, ...hook }
+  }
+
+  it('shows the cached set at once on reopen, before the read answers', async () => {
+    const { bridge, result, rerender } = await visitedChat(state(3, [chip(1)]))
+    expect(result.current.chips).toEqual([])
+
+    hang(bridge)
+    rerender(at(bridge))
+    expect(result.current.chips.map(each => each.id)).toEqual(['c1'])
+    expect(result.current.state?.revision).toBe(3)
+    await flush()
+    expect(result.current.chips.map(each => each.id)).toEqual(['c1'])
+  })
+
+  it('keeps the shown set as it is when the read returns the same revision', async () => {
+    const { bridge, result, rerender } = await visitedChat(state(3, [chip(1)]))
+    const answer = deferred<AppBotChatChipsResponse>()
+    bridge.botChips.mockImplementationOnce(() => answer.promise)
+    rerender(at(bridge))
+    const shown = result.current.state
+    expect(shown?.revision).toBe(3)
+
+    await act(async () => answer.resolve(state(3, [chip(1)])))
+    expect(result.current.state).toBe(shown)
+    expect(result.current.chips.map(each => each.id)).toEqual(['c1'])
+  })
+
+  it('replaces the shown set when the read returns a different revision, or clears it', async () => {
+    const { bridge, result, rerender } = await visitedChat(state(3, [chip(1)]))
+    const answer = deferred<AppBotChatChipsResponse>()
+    bridge.botChips.mockImplementationOnce(() => answer.promise)
+    rerender(at(bridge))
+    expect(result.current.chips.map(each => each.id)).toEqual(['c1'])
+
+    await act(async () => answer.resolve(state(4, [chip(2)])))
+    expect(result.current.chips.map(each => each.id)).toEqual(['c2'])
+
+    bridge.botChips.mockImplementationOnce(async () => state(4, [], true))
+    act(() => result.current.refresh())
+    await flush()
+    expect(result.current.state?.cleared).toBe(true)
+    expect(result.current.chips).toEqual([])
+  })
+
+  it('does not show a cached set past its TTL', async () => {
+    const { bridge, result, rerender } = await visitedChat(state(3, [chip(1, { expires_at: NOW + 2 * CHAT_CHIPS_CACHE_TTL_MS })]))
+
+    now = NOW + CHAT_CHIPS_CACHE_TTL_MS - 1
+    hang(bridge)
+    rerender(at(bridge))
+    expect(result.current.chips.map(each => each.id)).toEqual(['c1'])
+
+    rerender(at(bridge, { roomId: OTHER }))
+    now = NOW + CHAT_CHIPS_CACHE_TTL_MS
+    hang(bridge)
+    rerender(at(bridge))
+    expect(result.current.state).toBeNull()
+    expect(result.current.chips).toEqual([])
+  })
+
+  it('never brings back a dismissed chip from the cache', async () => {
+    // Confirmed while in the chat.
+    const confirmedBridge = bridgeWith([state(3, [chip(1), chip(2)]), state(1, [])])
+    const confirmed = { bridge: confirmedBridge, ...useChips({ bridge: confirmedBridge }) }
+    await flush()
+    act(() => confirmed.result.current.dismiss(confirmed.result.current.chips[0]!))
+    await flush()
+    confirmed.rerender(at(confirmed.bridge, { roomId: OTHER }))
+    await flush()
+    hang(confirmed.bridge)
+    confirmed.rerender(at(confirmed.bridge))
+    expect(confirmed.result.current.chips.map(each => each.id)).toEqual(['c2'])
+    confirmed.unmount()
+
+    // Confirmed only after the person left the chat.
+    resetChatChipDismissals()
+    const later = deferred<AppBotChatChipsDismissResult>()
+    const bridge2 = bridgeWith([state(3, [chip(1), chip(2)]), state(1, [])])
+    const second = useChips({ bridge: bridge2 })
+    await flush()
+    bridge2.botChipsDismiss.mockImplementationOnce(() => later.promise)
+    act(() => second.result.current.dismiss(second.result.current.chips[0]!))
+    second.rerender(at(bridge2, { roomId: OTHER }))
+    await flush()
+    await act(async () => later.resolve({ kind: 'dismissed', revision: 4 }))
+    hang(bridge2)
+    second.rerender(at(bridge2))
+    expect(second.result.current.chips.map(each => each.id)).toEqual(['c2'])
+    second.unmount()
+
+    // Still unconfirmed (offline): hidden from the cached set on reopen.
+    resetChatChipDismissals()
+    const bridge3 = bridgeWith([state(3, [chip(1), chip(2)]), state(1, [])], [new Error('offline')])
+    const third = useChips({ bridge: bridge3 })
+    await flush()
+    act(() => third.result.current.dismiss(third.result.current.chips[0]!))
+    await flush()
+    third.rerender(at(bridge3, { roomId: OTHER }))
+    await flush()
+    hang(bridge3)
+    third.rerender(at(bridge3))
+    expect(third.result.current.chips.map(each => each.id)).toEqual(['c2'])
+  })
+
+  it("never shows one account's cached chips in another", async () => {
+    const { bridge, result, rerender } = await visitedChat(state(3, [chip(1)]))
+    hang(bridge)
+    rerender(at(bridge))
+    expect(result.current.chips.map(each => each.id)).toEqual(['c1'])
+
+    hang(bridge)
+    rerender(at(bridge, { accountKey: OTHER_ACCOUNT }))
+    expect(result.current.state).toBeNull()
+    expect(result.current.chips).toEqual([])
+    await flush()
+
+    // The switch let the first account's cached sets go: coming back reads the platform afresh.
+    hang(bridge)
+    rerender(at(bridge))
+    expect(result.current.state).toBeNull()
+    expect(result.current.chips).toEqual([])
   })
 })
 

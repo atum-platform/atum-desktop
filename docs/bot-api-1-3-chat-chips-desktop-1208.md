@@ -57,7 +57,7 @@ user-facing string was added; chip labels come from the bot or the manifest.
 
 ### Refresh
 
-- One read on eligible DM open (or scope change), on window `focus` / `visibilitychange` (at most
+- One read on eligible DM open (or scope change; the last applied set for that chat, cached in memory for up to 24 h, shows meanwhile and is replaced only by a different revision or `cleared`), on window `focus` / `visibilitychange` (at most
   every 15 s: every app read shares one hourly bucket), on `online`, and after the bot's newest
   message changes a short backoff (0.8 / 2 / 5 / 10 s) that stops once a read shows a newer
   revision (2026-12-11, see `app-chips-prompt-refresh-1211.md`).

@@ -134,11 +134,67 @@ function dropPending(scope: string, instanceId: string) {
   }
 }
 
-/** Another account (or none) took over: its intents never outlive it. */
-export function retainChatChipDismissals(accountKey: string | null) {
-  for (const scope of [...pendingDismissals.keys()]) {
-    if (!accountKey || !scope.startsWith(`${accountKey}\u0000`)) {
-      pendingDismissals.delete(scope)
+// --- Last applied chip set per chat ------------------------------------------------------------
+
+/**
+ * A cached set older than this is not shown on open; the read decides. Long enough to cover a
+ * working day of switching between chats, short enough that a window left open overnight never
+ * greets the person with yesterday's suggestions. Each chip's own `expires_at` still applies.
+ */
+export const CHAT_CHIPS_CACHE_TTL_MS = 24 * 60 * 60 * 1000
+
+interface CachedChips {
+  value: AppBotChatChipsResponse
+  /** When the platform last answered with this set. */
+  at: number
+}
+
+/**
+ * The last set applied per `(account, slug, room)` scope, shown at once when the chat opens again
+ * while the read runs. In memory only, like the dismissal intents it must stay in step with: a
+ * restart reads the platform's truth. App-declared UI data, never a credential.
+ */
+const chipsCache = new Map<string, CachedChips>()
+
+function cachedChips(scope: string, at: number): AppBotChatChipsResponse | null {
+  const entry = scope ? chipsCache.get(scope) : undefined
+
+  if (!entry) {
+    return null
+  }
+
+  if (at - entry.at >= CHAT_CHIPS_CACHE_TTL_MS) {
+    chipsCache.delete(scope)
+
+    return null
+  }
+
+  return entry.value
+}
+
+/** A confirmed dismissal leaves the cached set too, even when the person has left the chat. */
+function dropCachedChip(scope: string, instanceId: string, revision: number) {
+  const entry = chipsCache.get(scope)
+
+  if (entry) {
+    chipsCache.set(scope, {
+      at: entry.at,
+      value: {
+        ...entry.value,
+        revision: Math.max(entry.value.revision, revision),
+        chips: entry.value.chips.filter(each => each.instance_id !== instanceId)
+      }
+    })
+  }
+}
+
+/** Another account (or none) took over: its intents and cached chips never outlive it. */
+export function retainChatChipsAccount(accountKey: string | null) {
+  for (const store of [pendingDismissals, chipsCache]) {
+    for (const scope of [...store.keys()]) {
+      if (!accountKey || !scope.startsWith(`${accountKey}\u0000`)) {
+        store.delete(scope)
+      }
     }
   }
 }
@@ -151,6 +207,7 @@ export function pendingChatChipDismissals(scope: string): string[] {
 /** Test seam. */
 export function resetChatChipDismissals() {
   pendingDismissals.clear()
+  chipsCache.clear()
 }
 
 // --- Hook ---------------------------------------------------------------------------------------
@@ -169,7 +226,10 @@ export interface UseAppBotChatChipsInput {
 }
 
 export interface AppBotChatChipsState {
-  /** The last good read for this exact scope; null before one arrives or after it failed. */
+  /**
+   * The last good read for this exact scope, or until one arrives the set cached from the last
+   * visit (within `CHAT_CHIPS_CACHE_TTL_MS`); null when there is neither.
+   */
   state: AppBotChatChipsResponse | null
   /** Unexpired server chips not dismissed here. */
   chips: BotApiNativeChatChip[]
@@ -200,14 +260,16 @@ export function useAppBotChatChips(input: UseAppBotChatChipsInput): AppBotChatCh
   const lastRead = useRef(0)
   /** The newest read issued, until it settles: the message backoff joins it instead of adding one. */
   const inFlight = useRef<{ ticket: number; scope: string; done: Promise<AppBotChatChipsResponse | null> } | null>(null)
-  /** What is held right now, read by the message backoff without re-running its effect. */
-  const heldRef = useRef(result)
-  heldRef.current = result
+  // What this chat shows: its own last read, else (just opened) the set cached from the last visit.
+  const current = scope ? (result?.scope === scope ? result.value : cachedChips(scope, now())) : null
+  /** What is held right now, read by `read` and the message backoff without re-running effects. */
+  const heldRef = useRef({ scope, value: current })
+  heldRef.current = { scope, value: current }
   const dismissRef = useRef<(chip: BotApiNativeChatChip, revision: number) => void>(() => {})
 
-  // Intents belong to one account: a switch or sign-out lets the others go.
+  // Intents and cached sets belong to one account: a switch or sign-out lets the others go.
   useEffect(() => {
-    retainChatChipDismissals(accountKey || null)
+    retainChatChipsAccount(accountKey || null)
   }, [accountKey])
 
   /**
@@ -239,8 +301,13 @@ export function useAppBotChatChips(input: UseAppBotChatChipsInput): AppBotChatCh
           return null
         }
 
-        setResult({ scope: asked, value })
-        setClock(nowRef.current())
+        // The same revision (and clearing) is the same set: keep what is on screen as it is.
+        const held = heldRef.current.scope === asked ? heldRef.current.value : null
+        const applied = held && held.revision === value.revision && held.cleared === value.cleared ? held : value
+        const at = nowRef.current()
+        chipsCache.set(asked, { value: applied, at })
+        setResult({ scope: asked, value: applied })
+        setClock(at)
         const pending = pendingDismissals.get(asked)
 
         if (!pending) {
@@ -332,21 +399,25 @@ export function useAppBotChatChips(input: UseAppBotChatChipsInput): AppBotChatCh
               }
 
               dropPending(asked, chip.instance_id)
+              dropCachedChip(asked, chip.instance_id, outcome.revision)
 
               if (scopeRef.current === asked) {
                 setHidden(new Set(pendingDismissals.get(asked)?.keys() ?? []))
-                setResult(current =>
-                  current?.scope === asked
+                setResult(current => {
+                  // Before this chat's first read answers, the set on screen is the cached one.
+                  const base = current?.scope === asked ? current.value : (chipsCache.get(asked)?.value ?? null)
+
+                  return base
                     ? {
                         scope: asked,
                         value: {
-                          ...current.value,
-                          revision: Math.max(current.value.revision, outcome.revision),
-                          chips: current.value.chips.filter(each => each.instance_id !== chip.instance_id)
+                          ...base,
+                          revision: Math.max(base.revision, outcome.revision),
+                          chips: base.chips.filter(each => each.instance_id !== chip.instance_id)
                         }
                       }
                     : current
-                )
+                })
               }
 
               return
@@ -388,20 +459,23 @@ export function useAppBotChatChips(input: UseAppBotChatChipsInput): AppBotChatCh
 
   const dismiss = useCallback(
     (chip: BotApiNativeChatChip) => {
-      if (!chip.dismissible || !scope || result?.scope !== scope) {
+      // A cached set is dismissible too: a stale revision is answered with a mismatch and retried.
+      if (!chip.dismissible || !scope || !current) {
         return
       }
 
-      setHidden(current => new Set(current).add(chip.instance_id))
+      setHidden(currentHidden => new Set(currentHidden).add(chip.instance_id))
       pendingFor(scope).set(chip.instance_id, { attempts: 0 })
-      send(chip, result.value.revision)
+      send(chip, current.revision)
     },
-    [result, scope, send]
+    [current, scope, send]
   )
 
-  // Open (or a new scope): read once; nothing from another scope is shown meanwhile.
+  // Open (or a new scope): read once; nothing from another scope is shown meanwhile, and the
+  // cached set (if any) stays on screen until the read answers.
   useEffect(() => {
     setHidden(new Set(scope ? (pendingDismissals.get(scope)?.keys() ?? []) : []))
+    setClock(nowRef.current())
     read()
   }, [read, scope])
 
@@ -450,7 +524,7 @@ export function useAppBotChatChips(input: UseAppBotChatChipsInput): AppBotChatCh
     }
 
     seenBotMessage.current = latestBotMessageId
-    const held = heldRef.current?.scope === scope ? heldRef.current.value.revision : null
+    const held = heldRef.current.scope === scope ? (heldRef.current.value?.revision ?? null) : null
     // Nothing held yet for this scope: the first answer in the sequence sets the bar.
     let baseline = held
     let step = 0
@@ -505,12 +579,18 @@ export function useAppBotChatChips(input: UseAppBotChatChipsInput): AppBotChatCh
     }
   }, [latestBotMessageId, read, scope])
 
-  const current = result?.scope === scope && scope ? result.value : null
+  const chips = useMemo(() => {
+    if (!current) {
+      return []
+    }
 
-  const chips = useMemo(
-    () => (current ? effectiveChatChips(current.chips, clock).filter(chip => !hidden.has(chip.instance_id)) : []),
-    [clock, current, hidden]
-  )
+    // Unconfirmed dismissals for this chat stay hidden even on the frame before `hidden` catches up.
+    const pending = pendingDismissals.get(scope)
+
+    return effectiveChatChips(current.chips, clock).filter(
+      chip => !hidden.has(chip.instance_id) && !pending?.has(chip.instance_id)
+    )
+  }, [clock, current, hidden, scope])
 
   // Re-evaluate at the next expiry, so an expired chip leaves without waiting for a read.
   useEffect(() => {
