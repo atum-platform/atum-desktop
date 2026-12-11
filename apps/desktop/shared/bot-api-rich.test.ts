@@ -5,6 +5,8 @@ import { describe, expect, it } from 'vitest'
 import {
   BOT_API_MATRIX_RICH_KEY,
   BOT_API_MATRIX_RICH_VERSION,
+  BOT_API_RICH_FEATURE_HTML_FULL,
+  BOT_API_RICH_SUPPORTED_FEATURES,
   botApiRichEventContent,
   isBotApiStartParam,
   parseBotApiRichRenderModel
@@ -65,6 +67,16 @@ describe('rich reader edge cases', () => {
     expect(parseBotApiRichRenderModel(event({ requires: 'cards' }), auth)).toBeNull()
     expect(parseBotApiRichRenderModel(event({ requires: ['Bad'] }), auth)).toBeNull()
     expect(parseBotApiRichRenderModel(event({ requires: ['x'] }), auth, { supportedFeatures: new Set(['x']) })).not.toBeNull()
+  })
+
+  it('keeps a block that requires html_full, which this client renders, and still drops any other feature (v1.4 A1)', () => {
+    expect([...BOT_API_RICH_SUPPORTED_FEATURES]).toEqual([BOT_API_RICH_FEATURE_HTML_FULL])
+    expect(parseBotApiRichRenderModel(event({ requires: ['html_full'], text_html: '<h1>T</h1>' }), auth)?.text).toEqual({
+      kind: 'html',
+      html: '<h1>T</h1>'
+    })
+    expect(parseBotApiRichRenderModel(event({ requires: ['html_full', 'callback'] }), auth)).toBeNull()
+    expect(parseBotApiRichRenderModel(event({ requires: ['link_preview_default'] }), auth)).toBeNull()
   })
 
   it('rejects explicit nulls, unknown keys on known shapes, unsafe URLs and bad tones (R6)', () => {

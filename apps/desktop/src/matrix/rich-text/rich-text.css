@@ -1,0 +1,259 @@
+/* Matrix rich text (matrix-rich-text.tsx), inside any bubble or caption. Every colour is the
+   surface's own ink (`currentColor`) unless a look has measured a better one for that exact
+   bubble (resolve-look.ts `bubbleRichTextLook`, mapped at the end of this file). The ink already
+   meets AA on its bubble, so links, quotes and code are legible on every bubble, both sides,
+   light and dark. Links are always underlined: colour is never the only cue. */
+
+.matrix-rich-text {
+  min-width: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.matrix-rich-text > :first-child {
+  margin-top: 0;
+}
+
+.matrix-rich-text > :last-child {
+  margin-bottom: 0;
+}
+
+.matrix-rich-text :where(.matrix-rich-p) {
+  margin: 0.375rem 0 0;
+}
+
+.matrix-rich-text :where(.matrix-rich-p:first-child, li > :first-child, .matrix-rich-details-body > :first-child) {
+  margin-top: 0;
+}
+
+.matrix-rich-text :where(.matrix-rich-h) {
+  margin: 0.75rem 0 0.125rem;
+  font-weight: 650;
+  line-height: 1.3;
+}
+
+.matrix-rich-text :where(.matrix-rich-h1, .matrix-rich-h2) {
+  font-size: 1.125em;
+}
+
+.matrix-rich-text :where(.matrix-rich-h3, .matrix-rich-h4, .matrix-rich-h5, .matrix-rich-h6) {
+  font-size: 1em;
+}
+
+.matrix-rich-text :where(.matrix-rich-sup, .matrix-rich-sub) {
+  font-size: 0.75em;
+  line-height: 0;
+}
+
+.matrix-rich-text a.matrix-rich-link[data-matrix-rich-link] {
+  border-radius: 2px;
+  color: var(--matrix-rich-link, currentColor);
+  font-weight: inherit;
+  text-decoration-line: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 0.18em;
+  cursor: pointer;
+}
+
+.matrix-rich-text a.matrix-rich-link[data-matrix-rich-link]:hover {
+  text-decoration-thickness: 2px;
+}
+
+.matrix-rich-text .matrix-rich-link:focus-visible,
+.matrix-rich-text .matrix-rich-spoiler[data-hidden]:focus-visible,
+.matrix-rich-text .matrix-rich-details > summary:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 2px;
+}
+
+/* A quote is set apart by its bar (non-text, at least 3:1), never by fading its words. */
+.matrix-rich-text .matrix-rich-quote {
+  margin: 0.375rem 0 0;
+  border-inline-start: 3px solid var(--matrix-rich-quote-bar, color-mix(in srgb, currentColor 62%, transparent));
+  padding-inline-start: 0.625rem;
+  color: inherit;
+  font-style: normal;
+}
+
+.matrix-rich-text .matrix-rich-code,
+.matrix-rich-text .matrix-rich-pre {
+  background: var(--matrix-rich-code-fill, color-mix(in srgb, currentColor 7%, transparent));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, currentColor 16%, transparent);
+  color: inherit;
+}
+
+.matrix-rich-text .matrix-rich-code {
+  border-radius: 0.25rem;
+  padding: 0.05em 0.3em;
+  font-family: var(--ak-font-mono, ui-monospace, 'SF Mono', Menlo, monospace);
+  font-size: 0.9em;
+}
+
+.matrix-rich-text .matrix-rich-pre {
+  margin: 0.375rem 0 0;
+  overflow: hidden;
+  border-radius: 0.5rem;
+}
+
+.matrix-rich-text .matrix-rich-pre-language {
+  padding: 0.375rem 0.625rem 0;
+  font-family: var(--ak-font-mono, ui-monospace, 'SF Mono', Menlo, monospace);
+  font-size: 0.6875rem;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+}
+
+.matrix-rich-text .matrix-rich-pre pre {
+  margin: 0;
+  overflow-x: auto;
+  padding: 0.5rem 0.625rem;
+  background: none;
+  color: inherit;
+  font-family: var(--ak-font-mono, ui-monospace, 'SF Mono', Menlo, monospace);
+  font-size: 0.8125rem;
+  line-height: 1.45;
+  white-space: pre;
+}
+
+.matrix-rich-text .matrix-rich-list {
+  margin: 0.25rem 0 0;
+  padding-inline-start: 1.25rem;
+}
+
+.matrix-rich-text ul.matrix-rich-list {
+  list-style: disc;
+}
+
+.matrix-rich-text ul.matrix-rich-list ul.matrix-rich-list {
+  list-style: circle;
+}
+
+.matrix-rich-text ol.matrix-rich-list {
+  list-style: decimal;
+}
+
+/* Lists deeper than four levels keep their markers at the fourth level's indent. */
+.matrix-rich-text .matrix-rich-list--flat {
+  padding-inline-start: 0;
+  list-style-position: inside;
+}
+
+.matrix-rich-text .matrix-rich-list > li {
+  margin: 0.125rem 0 0;
+}
+
+.matrix-rich-text .matrix-rich-list > li::marker {
+  color: currentColor;
+}
+
+.matrix-rich-text .matrix-rich-hr {
+  margin: 0.5rem 0;
+  border: 0;
+  border-top: 1px solid color-mix(in srgb, currentColor 40%, transparent);
+}
+
+.matrix-rich-text .matrix-rich-table {
+  max-width: 100%;
+  margin: 0.375rem 0 0;
+  overflow-x: auto;
+  border-radius: 0.375rem;
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, currentColor 18%, transparent);
+}
+
+.matrix-rich-text .matrix-rich-table table {
+  min-width: 100%;
+  border-collapse: collapse;
+  font-size: 0.875em;
+}
+
+.matrix-rich-text .matrix-rich-table caption {
+  padding: 0.375rem 0.625rem 0;
+  caption-side: top;
+  font-weight: 600;
+  text-align: start;
+}
+
+.matrix-rich-text .matrix-rich-table :is(th, td) {
+  padding: 0.3125rem 0.625rem;
+  text-align: start;
+  vertical-align: top;
+}
+
+.matrix-rich-text .matrix-rich-table tr + tr :is(th, td),
+.matrix-rich-text .matrix-rich-table tbody tr:first-child :is(th, td) {
+  border-top: 1px solid color-mix(in srgb, currentColor 16%, transparent);
+}
+
+.matrix-rich-text .matrix-rich-table thead tr:first-child :is(th, td),
+.matrix-rich-text .matrix-rich-table table > tbody:first-child tr:first-child :is(th, td) {
+  border-top: 0;
+}
+
+.matrix-rich-text .matrix-rich-table th {
+  font-weight: 600;
+}
+
+.matrix-rich-text .matrix-rich-highlight {
+  border-radius: 0.2em;
+  padding: 0 0.15em;
+}
+
+/* An unrevealed spoiler is a solid bar of the surrounding ink; its words, colours included, are
+   painted transparent inside it. */
+.matrix-rich-text .matrix-rich-spoiler[data-hidden] {
+  border-radius: 0.2em;
+  background: currentColor;
+  cursor: pointer;
+  user-select: none;
+}
+
+.matrix-rich-text .matrix-rich-spoiler[data-hidden] .matrix-rich-spoiler-words,
+.matrix-rich-text .matrix-rich-spoiler[data-hidden] .matrix-rich-spoiler-words * {
+  color: transparent !important;
+  text-decoration-color: transparent !important;
+  background: transparent !important;
+}
+
+.matrix-rich-text .matrix-rich-details {
+  margin: 0.375rem 0 0;
+}
+
+.matrix-rich-text .matrix-rich-details > summary {
+  border-radius: 2px;
+  cursor: pointer;
+  font-weight: 600;
+}
+
+.matrix-rich-text .matrix-rich-details-body {
+  margin-top: 0.25rem;
+  padding-inline-start: 0.75rem;
+}
+
+/* A look's measured colours for each side's bubble (resolve-look.ts). Without a look the
+   defaults above draw in the bubble's own ink. A bubble being edited is back on the quiet field. */
+.atum-shell [data-atum-look-tokens] .matrix-chat-bubble {
+  --matrix-rich-link: var(--look-app-bubble-link);
+  --matrix-rich-quote-bar: var(--look-app-bubble-quote-bar);
+  --matrix-rich-code-fill: var(--look-app-bubble-code-fill);
+}
+
+.atum-shell [data-atum-look-tokens] .composer-human-message:not([data-slot='aui_edit-composer-root'] *) {
+  --matrix-rich-link: var(--look-owner-bubble-link);
+  --matrix-rich-quote-bar: var(--look-owner-bubble-quote-bar);
+  --matrix-rich-code-fill: var(--look-owner-bubble-code-fill);
+}
+
+@media (forced-colors: active) {
+  .matrix-rich-text a.matrix-rich-link[data-matrix-rich-link] {
+    color: LinkText;
+  }
+
+  .matrix-rich-text .matrix-rich-spoiler[data-hidden] {
+    background: CanvasText;
+    forced-color-adjust: none;
+  }
+
+  .matrix-rich-text .matrix-rich-quote {
+    border-inline-start-color: CanvasText;
+  }
+}

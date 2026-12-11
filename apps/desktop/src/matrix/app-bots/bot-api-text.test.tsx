@@ -20,7 +20,7 @@ it('renders the platform’s bounded formatting as real elements', () => {
   expect(container.querySelector('code')?.textContent).toBe('two')
   expect(container.querySelector('u')?.textContent).toBe('Choose')
   expect(container.querySelector('blockquote')?.textContent).toContain('Choose one')
-  expect(container.querySelector('[data-matrix-bot-api-spoiler]')?.textContent).toBe('secret')
+  expect(container.querySelector('[data-matrix-rich-spoiler="hidden"]')?.textContent).toBe('secret')
 })
 
 it('keeps an unsafe link inert and opens a safe one through the host', () => {
@@ -78,4 +78,41 @@ it('keeps contract links, including fragments and mail, while rejecting credenti
 it('falls back to the plain body when the platform sent no formatting', () => {
   render(<MatrixBotApiText body="Hello *not markdown*" />)
   expect(screen.getByText('Hello *not markdown*')).toBeTruthy()
+})
+
+it('makes the bare web links of an ordinary bot body links, opened in Atum’s browser', () => {
+  const open = vi.fn()
+  const { container } = render(
+    <MatrixBotApiText body={'Your reading: https://moon.example/r/42.\nPrivacy: https://u:p@localhost'} onOpenLink={open} />
+  )
+
+  fireEvent.click(screen.getByRole('link', { name: 'https://moon.example/r/42' }))
+  expect(open).toHaveBeenCalledExactlyOnceWith('https://moon.example/r/42')
+  expect(container.querySelectorAll('a')).toHaveLength(1)
+  expect(container.textContent).toBe('Your reading: https://moon.example/r/42.\nPrivacy: https://u:p@localhost')
+})
+
+it('renders the html_full subset and degrades one unsupported element alone, never the whole message', () => {
+  const { container } = render(
+    <MatrixBotApiText
+      body="fallback body"
+      formattedBody={
+        '<h3>Your month</h3><ul><li>steady</li><li>focused</li></ul>' +
+        '<table><tr><th>Week</th></tr><tr><td>1</td></tr></table>' +
+        '<details><summary>Why</summary>Because</details><marquee>still here</marquee>'
+      }
+    />
+  )
+
+  expect(container.querySelector('h3')?.textContent).toBe('Your month')
+  expect(container.querySelectorAll('li')).toHaveLength(2)
+  expect(container.querySelector('thead th')?.textContent).toBe('Week')
+  expect(container.querySelector('details summary')?.textContent).toBe('Why')
+  expect(container.textContent).toContain('still here')
+  expect(container.textContent).not.toContain('fallback body')
+})
+
+it('shows the plain body when the formatted body shows nothing', () => {
+  render(<MatrixBotApiText body="plain words" formattedBody="<mx-reply>quoted</mx-reply>" />)
+  expect(screen.getByText('plain words')).toBeTruthy()
 })

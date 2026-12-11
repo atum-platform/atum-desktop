@@ -15430,6 +15430,59 @@ describe("Home's chat (launch night, second wave)", () => {
     await waitFor(() => expect(command).toHaveBeenCalledWith({ kind: 'download', roomId: group.id, eventId: '$m2' }))
   })
 
+  it("draws Matrix HTML from both people and agents through the typed reader (REQ-RICH-TEXT-AND-LINK-PREVIEWS-01)", async () => {
+    const bea = {
+      principal: 'bea-principal',
+      userId: '@bea:test',
+      name: 'Bea',
+      isDefault: false,
+      ready: true,
+      hermes: 'ready' as const,
+      atumModel: true
+    }
+
+    const { view } = await openChat({
+      ...ready,
+      roomId: group.id,
+      agents: [bea],
+      members: [
+        { userId: owner.userId, name: 'Owner', membership: 'join', canRemove: false },
+        { userId: '@linh:test', name: 'Linh', membership: 'join', canRemove: false },
+        { userId: bea.userId, name: 'Bea', membership: 'join', canRemove: false }
+      ],
+      messages: [
+        message('$rich-person', {
+          own: false,
+          sender: '@linh:test',
+          body: '* steady\n* focused',
+          formattedBody: '<ul><li>steady</li><li><span data-mx-spoiler>focused</span></li></ul><script>alert(1)</script>'
+        }),
+        message('$rich-agent', {
+          own: false,
+          sender: bea.userId,
+          body: 'The **plan** is ready.',
+          formattedBody: '<p>The <strong>html</strong> copy</p>'
+        })
+      ]
+    })
+
+    const person = await waitFor(() => {
+      const found = view.container.querySelector<HTMLElement>('[data-matrix-message-id="$rich-person"] [data-matrix-rich-text="person"]')
+      expect(found).toBeTruthy()
+
+      return found!
+    })
+
+    expect([...person.querySelectorAll('li')].map(item => item.textContent)).toEqual(['steady', 'focused'])
+    expect(person.querySelector('[data-matrix-rich-spoiler="hidden"]')?.textContent).toBe('focused')
+    expect(person.closest('[data-matrix-meta-flow]')?.getAttribute('data-matrix-meta-flow')).toBe('row')
+    expect(view.container.querySelector('script')).toBeNull()
+
+    const agent = view.container.querySelector<HTMLElement>('[data-matrix-message-id="$rich-agent"]')!
+    expect(agent.querySelector('[data-matrix-rich-text] strong')?.textContent).toBe('html')
+    expect(within(agent).queryByText('plan')).toBeNull()
+  })
+
   it('offers Try now inline and keeps Delete last in the failed message menu', async () => {
     const command = vi.fn<MatrixUiBridge['command']>(async () => null)
     await openChat(

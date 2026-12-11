@@ -539,6 +539,11 @@ export interface MatrixMessage {
   privateCosAgentPill?: { userId: string; label: '@Chief of Staff'; href: string }
   /** Strict platform board/card target paired with the greeting pill. */
   privateCosBoardLink?: { title: string; href: string }
+  /** Someone else's `org.matrix.custom.html` text (`m.text`, `m.notice`, `m.emote`), from the
+   * content the message shows now (its sender's latest edit), within the people's size bound. The
+   * renderer draws it only through its typed Matrix HTML reader, with `body` as the fallback; a
+   * bot, company or Chief of Staff message never carries it (they have their own readers). */
+  formattedBody?: string
   /** Untrusted display correlation only, never proof of result provenance. */
   resultFor?: string
   /** The `io.atum.turn` marker of a local-path question or answer (UUID). Display
