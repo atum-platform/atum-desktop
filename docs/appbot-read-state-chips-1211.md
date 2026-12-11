@@ -25,12 +25,12 @@ reader), wired in `apps/desktop/src/matrix/sdk.ts` (`case 'appBotRead'`,
 - Sends exactly `POST /rooms/{roomId}/receipt/m.read/{eventId}` with body `{}`: public,
   unthreaded `m.read`, as the bot, on exactly that event. No retargeting, no group branch, no
   `m.fully_read`, no account data, roster or classification writes.
-- **Older than the current receipt is a no-op success** (decided with Platform): the event id is
-  returned and nothing is sent. "Current" is the bot's synced unthreaded `m.read` receipt and the
-  last receipt this session sent (covers the gap before the sync echo). Order is compared by the
-  events' `origin_server_ts`; a request for the current event itself is also a no-op. When the
-  current receipt's timestamp cannot be learned, the receipt is sent (Synapse itself ignores an
-  unthreaded receipt older than the stored one).
+- **Older than the current receipt is a no-op success** (decided with Platform), from the
+  caller's view: the event id is returned. The engine does not judge order itself (review R1 P2:
+  timestamps are not the server's order). The exact event the bot's receipt already names (its
+  synced unthreaded `m.read`, or the last one this session sent, before its sync echo) sends
+  nothing; any other event is POSTed, and the homeserver's monotonic handling of unthreaded
+  receipts ignores one older than the stored receipt.
 
 Closed error codes (`MatrixAppBotReadFailure`):
 
@@ -55,15 +55,24 @@ Closed error codes (`MatrixAppBotReadFailure`):
   refused.
 - `revision`: positive safe integer, `1 <= revision <= 2^31 - 1` (`APP_BOT_CHAT_CHIPS_MAX_REVISION`).
 - App-bot session only; canonical room id; bot joined.
-- **Unencrypted rooms only.** The SDK's plain-room answer for bot rooms (`plainRoomAnswer`:
-  synced encryption state plus the crypto store) must say plain; encrypted, or not known in time,
-  is refused and nothing is sent. Reason: encrypted, the event travels as `m.room.encrypted`, which
-  the default `.m.rule.encrypted` / `.m.rule.encrypted_room_one_to_one` push rules turn into a
-  notification and unread badge on every client.
+- **Unencrypted rooms only**, checked twice. Reason: encrypted, the event travels as
+  `m.room.encrypted`, which the default `.m.rule.encrypted` / `.m.rule.encrypted_room_one_to_one`
+  push rules turn into a notification and unread badge on every client.
+  1. Local, cheap early refusal: the SDK's plain-room answer for bot rooms (`plainRoomAnswer`:
+     synced encryption state plus the crypto store) must say plain; encrypted or not known in time
+     -> `matrix_app_bot_signal_encrypted`, and the server is not asked.
+  2. Authoritative (review R1 P1-1: a bot whose `/sync` lags still sees a room the server has just
+     encrypted as plain): `GET /rooms/{roomId}/state/m.room.encryption/` through the client's authed
+     HTTP, bounded by `localTimeoutMs` 5 s (`APP_BOT_SIGNAL_ENCRYPTION_CHECK_MS`). Only a 404
+     `M_NOT_FOUND` means plain. An event there -> `matrix_app_bot_signal_encrypted`. Any other
+     answer, error or timeout -> `matrix_app_bot_chips_signal_unavailable` (fail closed).
 - Power levels are neither checked nor changed: a timeline event falls under `events_default`
   (0 in a private chat), so a bot at 0 can send it in every app-bot DM.
-- Sent through `client.sendEvent` (the normal send path; it would encrypt in a room the crypto
-  store knows is encrypted, as a second guard).
+- Sent raw: `PUT /rooms/{roomId}/send/io.atum.chat_chips/{txnId}` with body exactly
+  `{ revision }`, never `client.sendEvent`, whose send path re-decides encryption from the local
+  view. What goes on the wire is exactly the plaintext event the authoritative check approved.
+- **Known P2 residual:** encryption enabled on the server in the milliseconds between that GET and
+  the PUT. A client cannot close this window.
 
 Closed error codes (`MatrixAppBotChipsSignalFailure`):
 
@@ -72,9 +81,9 @@ Closed error codes (`MatrixAppBotChipsSignalFailure`):
 | `matrix_app_bot_mode_required` | not an app-bot session |
 | `matrix_app_bot_chips_signal_invalid` | bad room id, revision out of range / not an integer, or any extra field |
 | `matrix_app_bot_chips_signal_not_joined` | bot not joined |
-| `matrix_app_bot_signal_encrypted` | room encrypted, or its encryption state not known: nothing sent |
+| `matrix_app_bot_signal_encrypted` | encrypted locally or on the server, or the local encryption state not known: nothing sent |
 | `matrix_app_bot_chips_signal_forbidden` | the server refused the send (`M_FORBIDDEN`) |
-| `matrix_app_bot_chips_signal_unavailable` | anything else |
+| `matrix_app_bot_chips_signal_unavailable` | the server's encryption answer was not a definite 404 (error, timeout), the send failed otherwise, or it returned no event id |
 
 All read and signal codes are in the SDK seam's closed vocabulary (`src/matrix/sdk-error-code.ts`).
 
@@ -101,6 +110,9 @@ timeline event, which needs only `events_default` (0).
   last Shell read: one read after `CHAT_CHIPS_REVISION_DEBOUNCE_MS` (250 ms), so a burst
   coalesces. Same or lower: nothing. Before the first read lands nothing extra happens. Each
   revision asks at most once, so a Shell that lags the signal is not polled.
+- A failed read holds nothing (review R1 P2): once the first read has failed, the held revision
+  counts as 0, so a later signal still asks once (per-revision dedup kept, so a failing Shell is
+  not looped on).
 - The signal is a wake-up only; chips stay authoritative in the Shell.
 
 ### Visibility: the signal is never a message
@@ -117,22 +129,34 @@ plain `io.atum.chat_chips` event is excluded without new filtering code:
 | Desktop OS notifications | `watchMatrixNotifications` `deliver` (`src/matrix/notifications.ts`) | only `m.room.message` |
 | Unread count badge | server `unread_notifications` | no default push rule matches a plain `io.atum.chat_chips` (see residual risk) |
 | Search, link previews, unread line, read-up-to | built from projected messages | the event is never a projected message |
+| The person's read state (`m.fully_read`, `m.read` / `m.read.private`) | `latestSettledEvent` (`src/matrix/read-receipts.ts`) | skips `io.atum.chat_chips` when choosing the receipt target (review R1 P1-2) |
 
-Tests cover transcript, preview, unread dot and the projected unread count.
+The read-state fix is deliberately narrow: only the chips signal type is skipped. Narrowing the
+receipt target to the transcript's message predicate would leave a notifying non-message event
+(a room tombstone's highlight, a call invite) after the last message unacknowledged, so the
+server's badge for it would never clear. The signal itself never notifies under default rules, so
+skipping it leaves no badge behind.
+
+Tests cover transcript, preview, unread dot, the projected unread count and the person's read
+markers (no write for a signal after an acknowledged message; the next message still moves them).
 
 ### Residual risk
 
 - A room the person set to "All messages" (`writeRoomNotificationMode` `all`) has a room-specific
   push rule with `notify` and no conditions; Matrix applies room rules to every event type, so the
   homeserver would count (and push) each plain signal in that room. Default and mention-only rooms
-  are unaffected. Possible fixes, not made here: a per-account override rule
-  `{ type == io.atum.chat_chips } -> []` written by clients, or a server-side base rule.
+  are unaffected. **For Platform:** possible fixes, not made here: a per-account override rule
+  `{ event_match type == io.atum.chat_chips } -> []` (dont_notify) written by clients, or a
+  homeserver-side base rule. Until then, a person on "All messages" in a bot DM may see a push and
+  an unread count for each signal.
+- The GET -> PUT window above (P2).
 - An encrypted room's `io.atum.chat_chips` (not sendable through this command) would show as
   "waiting for this message" until decrypted, like any encrypted event; it is never projected.
 
 ## Verification
 
-Focused vitest: `sdk-plain-rooms.test.ts` "an official bot's read receipt and chips signal"
-(appBotRead, appBotChipsSignal, the person's chat and the chips signal) and `chat-chips.test.tsx`
-"the bot's chips signal revision". 16 of 18 new tests fail on `origin/main`; the 2 that pass there
-are negative cases. `npm run typecheck`, eslint on changed files, `scripts/public_guard.py` pass.
+Focused vitest: `sdk-plain-rooms.test.ts` "an official bot's read receipt and chips signal",
+`chat-chips.test.tsx` "the bot's chips signal revision", and `read-receipts.test.ts`. Against
+`origin/main` the first-round tests fail except negative cases; the round-2 tests (authoritative
+check, raw send, receipt ordering, read state, failed first read) fail on `1f792eb3`.
+`npm run typecheck`, eslint on changed files, `scripts/public_guard.py` pass.

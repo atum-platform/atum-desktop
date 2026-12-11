@@ -1,4 +1,4 @@
-import { type MatrixClient, type MatrixEvent, Method, ReceiptType, type Room } from 'matrix-js-sdk'
+import { EventType, type MatrixClient, type MatrixEvent, Method, ReceiptType } from 'matrix-js-sdk'
 
 import {
   APP_BOT_CHAT_CHIPS_MAX_REVISION,
@@ -83,23 +83,13 @@ export function appBotChatChipsRevision(events: readonly MatrixEvent[], botUserI
 }
 
 /** What the bot last receipted in a room from this session, before sync echoes it. */
-export type AppBotReceipts = Map<string, { eventId: string; ts: number }>
-
-async function eventTs(client: MatrixClient, room: Room, eventId: string): Promise<number | undefined> {
-  const held = room.findEventById(eventId)?.getTs()
-
-  if (typeof held === 'number') {
-    return held
-  }
-
-  const raw = await client.fetchRoomEvent(room.roomId, eventId).catch(() => undefined)
-
-  return typeof raw?.origin_server_ts === 'number' ? raw.origin_server_ts : undefined
-}
+export type AppBotReceipts = Map<string, string>
 
 /**
- * Send the bot's public `m.read` on exactly `eventId` in `roomId`. Resolves to `eventId`. An event
- * older than the bot's current receipt (by the server's timestamp) is a no-op success.
+ * Send the bot's public `m.read` on exactly `eventId` in `roomId`. Resolves to `eventId`. The
+ * exact event the bot's receipt already names is a no-op. Any other event is sent: a receipt for
+ * an event older than the current one is ignored by the homeserver's monotonic unthreaded receipt
+ * handling, so to the caller "older" is still a no-op success.
  */
 export async function sendAppBotRead(
   client: MatrixClient,
@@ -126,26 +116,14 @@ export async function sendAppBotRead(
     )
   })
 
-  if (raw?.event_id !== eventId || raw.room_id !== roomId || typeof raw.origin_server_ts !== 'number') {
+  if (raw?.event_id !== eventId || raw.room_id !== roomId) {
     throw failure('matrix_app_bot_read_event_not_found')
   }
 
-  const ts = raw.origin_server_ts
-  const me = client.getSafeUserId()
-  const synced = room.getReadReceiptForUserId(me, true, ReceiptType.Read)
-  const local = receipts.get(roomId)
-  const currents: Array<{ eventId: string; ts: number | undefined }> = []
+  const synced = room.getReadReceiptForUserId(client.getSafeUserId(), true, ReceiptType.Read)?.eventId
 
-  if (local) {
-    currents.push(local)
-  }
-
-  if (synced && synced.eventId !== local?.eventId) {
-    currents.push({ eventId: synced.eventId, ts: await eventTs(client, room, synced.eventId) })
-  }
-
-  // Already there, or older than where the bot already is: nothing to send.
-  if (currents.some(current => current.eventId === eventId || (current.ts !== undefined && ts < current.ts))) {
+  // Already exactly there: nothing to send.
+  if (synced === eventId || receipts.get(roomId) === eventId) {
     return eventId
   }
 
@@ -169,18 +147,47 @@ export async function sendAppBotRead(
       )
     })
 
-  receipts.set(roomId, { eventId, ts })
+  receipts.set(roomId, eventId)
 
   return eventId
 }
 
 const SIGNAL_FIELDS = new Set(['kind', 'roomId', 'revision'])
 
+/** How long the homeserver's own answer about a room's encryption is waited for. */
+export const APP_BOT_SIGNAL_ENCRYPTION_CHECK_MS = 5_000
+
+/**
+ * The homeserver's own answer: `false` only for a definite 404 `M_NOT_FOUND` on the room's
+ * `m.room.encryption` state; an event there is encrypted (`true`); anything else is unknown.
+ */
+async function serverEncrypted(client: MatrixClient, roomId: string): Promise<boolean | undefined> {
+  try {
+    await client.http.authedRequest(
+      Method.Get,
+      `/rooms/${encodeURIComponent(roomId)}/state/${encodeURIComponent(EventType.RoomEncryption)}/`,
+      undefined,
+      undefined,
+      { prefix: '/_matrix/client/v3', localTimeoutMs: APP_BOT_SIGNAL_ENCRYPTION_CHECK_MS }
+    )
+
+    return true
+  } catch (error) {
+    return errcode(error) === 'M_NOT_FOUND' && (error as { httpStatus?: unknown }).httpStatus === 404 ? false : undefined
+  }
+}
+
 /**
  * Send the chips wake signal: one plain `io.atum.chat_chips` timeline event with exactly
- * `{ revision }`. Resolves to its event id. Refused unless the crypto store confirms the room is
- * unencrypted (unknown is refused). Power levels are neither checked nor changed: the type falls
- * under `events_default` (0 in a private chat), as any message does.
+ * `{ revision }`. Resolves to its event id. Power levels are neither checked nor changed: the type
+ * falls under `events_default` (0 in a private chat), as any message does.
+ *
+ * Plain rooms only, checked twice: the SDK's local plain-room answer first (a cheap early refusal;
+ * unknown is refused), then the homeserver's own room state, because a bot whose sync lags would
+ * still see a room the server has just encrypted as plain. The event is then PUT raw, so what goes
+ * on the wire is exactly the plaintext event that check approved, never re-decided by the SDK's
+ * send path. Encryption enabled on the server between that GET and the PUT cannot be closed from
+ * a client (a known residual).
  */
 export async function sendAppBotChipsSignal(
   client: MatrixClient,
@@ -194,7 +201,8 @@ export async function sendAppBotChipsSignal(
     throw failure('matrix_app_bot_chips_signal_invalid')
   }
 
-  const room = client.getRoom(request.roomId)
+  const roomId = request.roomId
+  const room = client.getRoom(roomId)
 
   if (!room || room.getMyMembership() !== 'join') {
     throw failure('matrix_app_bot_chips_signal_not_joined')
@@ -205,13 +213,33 @@ export async function sendAppBotChipsSignal(
     throw failure('matrix_app_bot_signal_encrypted')
   }
 
-  const sent = await client
-    .sendEvent(request.roomId, APP_BOT_CHAT_CHIPS_SIGNAL as never, { revision: request.revision } as never)
+  const encrypted = await serverEncrypted(client, roomId)
+
+  if (encrypted === true) {
+    throw failure('matrix_app_bot_signal_encrypted')
+  }
+
+  if (encrypted === undefined) {
+    throw failure('matrix_app_bot_chips_signal_unavailable')
+  }
+
+  const sent = (await client.http
+    .authedRequest(
+      Method.Put,
+      `/rooms/${encodeURIComponent(roomId)}/send/${encodeURIComponent(APP_BOT_CHAT_CHIPS_SIGNAL)}/${encodeURIComponent(client.makeTxnId())}`,
+      undefined,
+      { revision: request.revision },
+      { prefix: '/_matrix/client/v3' }
+    )
     .catch((error: unknown) => {
       throw failure(
         errcode(error) === 'M_FORBIDDEN' ? 'matrix_app_bot_chips_signal_forbidden' : 'matrix_app_bot_chips_signal_unavailable'
       )
-    })
+    })) as { event_id?: unknown } | undefined
+
+  if (typeof sent?.event_id !== 'string') {
+    throw failure('matrix_app_bot_chips_signal_unavailable')
+  }
 
   return sent.event_id
 }

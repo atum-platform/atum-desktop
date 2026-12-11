@@ -435,6 +435,25 @@ describe('useAppBotChatChips', () => {
       expect(bridge.botChips).toHaveBeenCalledTimes(3)
     })
 
+    it('still reads once for a newer signal after the first read failed', async () => {
+      vi.useFakeTimers()
+      const bridge = bridgeWith([new Error('matrix_app_bot_chips_unavailable'), new Error('again'), state(4, [chip(4)])])
+      const { result, rerender } = useChips({ bridge })
+      await flush()
+      expect(bridge.botChips).toHaveBeenCalledTimes(1)
+      expect(result.current.state).toBeNull()
+
+      // Each revision asks once, even when that read fails too: no loop.
+      rerender({ ...props, bridge, signalRevision: 3 })
+      await act(async () => vi.advanceTimersByTimeAsync(CHAT_CHIPS_REVISION_DEBOUNCE_MS * 10))
+      expect(bridge.botChips).toHaveBeenCalledTimes(2)
+
+      rerender({ ...props, bridge, signalRevision: 4 })
+      await act(async () => vi.advanceTimersByTimeAsync(CHAT_CHIPS_REVISION_DEBOUNCE_MS * 10))
+      expect(bridge.botChips).toHaveBeenCalledTimes(3)
+      expect(result.current.chips.map(each => each.id)).toEqual(['c4'])
+    })
+
     it('waits for the first read, and asks nothing more when it already carries the revision', async () => {
       vi.useFakeTimers()
       const first = deferred<AppBotChatChipsResponse>()

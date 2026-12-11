@@ -190,6 +190,8 @@ export function useAppBotChatChips(input: UseAppBotChatChipsInput): AppBotChatCh
   const scope = eligible && accountKey && slug ? chatChipsScopeKey(accountKey, slug, roomId) : ''
 
   const [result, setResult] = useState<{ scope: string; value: AppBotChatChipsResponse } | null>(null)
+  /** The scope whose latest read failed with nothing held: a chips signal may still ask again. */
+  const [failedScope, setFailedScope] = useState('')
   const [hidden, setHidden] = useState<ReadonlySet<string>>(() => new Set())
   const [clock, setClock] = useState(() => now())
   const seq = useRef(0)
@@ -258,6 +260,9 @@ export function useAppBotChatChips(input: UseAppBotChatChipsInput): AppBotChatCh
       },
       () => {
         // Unavailable, offline or refused: keep whatever this scope last showed.
+        if (ticket === seq.current && scopeRef.current === asked) {
+          setFailedScope(asked)
+        }
       }
     )
   }, [appId, bridge, roomId, scope])
@@ -434,7 +439,8 @@ export function useAppBotChatChips(input: UseAppBotChatChipsInput): AppBotChatCh
 
   // The bot published a newer revision than the one held here: one coalesced read. Each revision
   // asks at most once, so a Shell that lags the signal is not polled; the next signal asks again.
-  const heldRevision = current?.revision
+  // A failed read holds nothing (0), so a later signal still asks.
+  const heldRevision = current?.revision ?? (failedScope === scope && scope ? 0 : undefined)
   const askedRevision = useRef<{ scope: string; revision: number } | null>(null)
 
   useEffect(() => {
