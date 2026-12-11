@@ -95,6 +95,12 @@ const OWN_HTML = '<p>Mine: <a href="https://example.com/mine">my link</a> and <c
 // The same messages' Markdown bodies through today's Markdown renderer, for the parity measurement.
 const AGENT_MARKDOWN = adapterOutput.map(entry => entry.body).join('\n\n')
 
+// One event with both legacy producer defects alongside content that must stay typed.
+const mixedCases = adapterOutput.filter(entry => ['sql_literal', 'multiline_maths', 'mermaid'].includes(entry.name))
+const mixedHtml = mixedCases.map(entry => entry.formatted_body).join('\n') +
+  '<pre><code class="language-svg">&lt;svg&gt;&lt;/svg&gt;</code></pre><span data-mx-spoiler>hidden note</span>'
+const mixedBody = mixedCases.map(entry => entry.body).join('\n\n') + '\n\n```svg\n<svg></svg>\n```\n\nhidden note'
+
 const ownDocument = parseMatrixHtml(OWN_HTML, { mode: 'person', resolveLink: resolvePersonLink })!
 
 function Fixture() {
@@ -126,7 +132,7 @@ function Fixture() {
               {adapterOutput.map(entry => (
                 <div data-adapter-case={entry.name} key={entry.name}>
                   <MatrixPersonRichText fallback={<MarkdownContent host={MATRIX_MARKDOWN_HOST} isRunning={false} text={entry.body} />}
-                    formattedBody={entry.formatted_body} sourceBody={entry.body} onOpenLink={() => {}} />
+                    formattedBody={entry.formatted_body} onOpenLink={() => {}} sourceBody={entry.body} />
                 </div>
               ))}
             </div>
@@ -135,6 +141,10 @@ function Fixture() {
             <div className="matrix-chat-bubble whitespace-pre-wrap break-words" data-proof-markdown>
               <MarkdownContent host={MATRIX_MARKDOWN_HOST} isRunning={false} text={AGENT_MARKDOWN} />
             </div>
+          </div>
+          <div className="matrix-chat-bubble" data-proof-mixed>
+            <MatrixPersonRichText fallback={<MarkdownContent host={MATRIX_MARKDOWN_HOST} isRunning={false} text={mixedBody} />}
+              formattedBody={mixedHtml} onOpenLink={() => {}} sourceBody={mixedBody} />
           </div>
           <div className="max-w-full self-end" data-slot="aui_user-bubble-actions">
             <div className="composer-human-message whitespace-pre-wrap break-words" data-proof="own">

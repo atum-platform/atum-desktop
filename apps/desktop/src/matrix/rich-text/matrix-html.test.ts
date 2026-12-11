@@ -283,11 +283,20 @@ describe('the Atum agent adapter’s real output (tests/gateway/test_matrix_rich
   const html = (name: string) => adapter.find(entry => entry.name === name)!.formatted_body
   const personNodes = (name: string) => person(html(name))?.nodes
 
-  it.each(['sql_literal', 'multiline_maths'])('uses the intact body when the adapter loses %s formatting', name => {
+  it.each(['sql_literal', 'multiline_maths'])('recovers the typed node when the adapter loses %s formatting', name => {
     const entry = adapterFixtures.find(fixture => fixture.name === name)!
     expect(parseMatrixHtml(entry.formatted_body, {
       mode: 'person', resolveLink: resolveBotApiLink, sourceBody: entry.body
-    })).toBeNull()
+    })?.nodes).toContainEqual(name === 'sql_literal'
+      ? { kind: 'code-block', language: 'sql', text: 'SELECT $$hello$$;' }
+      : { kind: 'paragraph', children: [{ kind: 'math', display: true, tex: 'a + b = c' }] })
+  })
+
+  it('keeps the original spaces inside dollar-quoted code', () => {
+    const nodes = parseMatrixHtml('<pre><code>SELECT <div data-mx-maths="hello">hello</div>;\n</code></pre>', {
+      mode: 'person', resolveLink: resolveBotApiLink, sourceBody: '```sql\nSELECT $$  hello  $$;\n```'
+    })?.nodes
+    expect(nodes).toEqual([{ kind: 'code-block', language: null, text: 'SELECT $$  hello  $$;' }])
   })
 
   it('retains typed formatting for intact SQL and explicitly tagged equations', () => {

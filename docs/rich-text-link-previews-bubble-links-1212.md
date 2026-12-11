@@ -122,7 +122,7 @@ white-on-white. Quotes and code used the window's muted ink and sunk fill the sa
 
 | Check | Result |
 | --- | --- |
-| `vitest run src/matrix/rich-text src/matrix/look src/matrix/app-bots shared/bot-api-rich.test.ts src/matrix/message.test.ts src/matrix/link-preview-media.test.ts src/matrix/notifications.test.ts` | 29 files, 531 tests pass |
+| `vitest run src/matrix/rich-text src/matrix/look src/matrix/app-bots shared/bot-api-rich.test.ts src/matrix/message.test.ts src/matrix/link-preview-media.test.ts src/matrix/notifications.test.ts` | 29 files, 533 tests pass |
 | `vitest run src/matrix/app.test.tsx` (includes the new person/agent bubble case) | 589 pass |
 | Full `vitest run` (device-approval integration excluded) | Previous full run had 20 failures. All 20 reproduced on the base revision, including the locale-sensitive Vietnamese weekday assertion |
 | `node src/matrix/rich-text/fixture/rich-text.browser-proof.mjs` (real Chrome, Moon navy / Andy light look / Kit default × light/dark; measures every link, quote bar, quote text, inline code, code block, declared colour and spoiler against its painted bubble, both sides) | pass; Moon incoming link `#151515` on `#FFFFFF` 18.26:1 |
@@ -151,8 +151,12 @@ the Mermaid source. The browser proof observed no requests outside the fixture a
 
 The adapter fixture includes a dollar-quoted SQL query and a multiline display equation. For older
 events where the adapter produced math markup inside code or left a display equation split by HTML
-line breaks, the incoming message uses its original body. This preserves the exact query when copied
-and renders the multiline equation with the existing math renderer. The Bot API reader is unchanged.
+line breaks, the typed reader repairs only the affected code or equation. For damaged code, a
+bounded parse of the original body supplies matching literal code text, including spaces inside
+dollar quotes. For a display equation, the reader replaces the matching delimiter and text nodes
+with one typed math node. Surrounding formatting, spoilers, and diagram source remain in the
+same typed document. One mixed browser fixture checks SQL display and copy, display maths,
+Mermaid and SVG source, and a closed spoiler together across all six scenarios.
 
 Links and inline code inside validated color spans inherit the local ink and background. Chromium
 measured both at 21:1 for white on black in all six scenarios. The proof also exercised the real

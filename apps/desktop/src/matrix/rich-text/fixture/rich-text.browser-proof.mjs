@@ -56,17 +56,26 @@ try {
       const scenario = `${look}-${appearance}`
       await page.goto(`https://fixture.test/src/matrix/rich-text/fixture/rich-text-fixture.html?look=${look}&appearance=${appearance}`)
       await page.locator(`[data-proof-scenario="${scenario}"] [data-proof="own"] .matrix-rich-text`).waitFor({ timeout: 10_000 })
-      await page.locator(`[data-proof-scenario="${scenario}"] [data-proof-agent] [data-matrix-rich-math="display"] .katex-display`).waitFor({ timeout: 10_000 })
+      await page.locator(`[data-proof-scenario="${scenario}"] [data-proof-agent] [data-matrix-rich-math="display"] .katex-display`).first().waitFor({ timeout: 10_000 })
       await page.locator(`[data-proof-scenario="${scenario}"] [data-proof-agent] [data-matrix-rich-language="python"] .aui-shiki span[style]`).first().waitFor({ timeout: 15_000 })
       await page.locator(`[data-proof-scenario="${scenario}"] [data-proof-markdown] .aui-shiki span[style]`).first().waitFor({ timeout: 15_000 })
       await page.waitForTimeout(500)
       assert.deepEqual(errors, [], `${scenario}: no page errors`)
 
+      const mixed = page.locator('[data-proof-mixed] [data-matrix-rich-text="person"]')
+      await mixed.waitFor()
+      assert.equal(await mixed.locator('.katex-display annotation').textContent(), 'a + b = c')
+      assert.equal(await mixed.locator('[data-matrix-rich-spoiler="hidden"]').count(), 1)
+      for (const [lang, literal] of [['mermaid', 'graph TD'], ['svg', '<svg></svg>']]) {
+        const fence = mixed.locator(`[data-matrix-rich-language="${lang}"]`)
+        assert.ok((await fence.textContent()).includes(literal))
+        assert.equal(await fence.locator('img,svg[aria-roledescription],svg image').count(), 0)
+      }
       let copied
       if (scenario === 'moon-light') {
         await page.exposeFunction('recordCopy', value => { copied = value })
         await page.evaluate(() => Object.defineProperty(navigator, 'clipboard', { value: { writeText: globalThis.recordCopy } }))
-        await page.locator('[data-adapter-case="sql_literal"]').getByRole('button', { name: 'Copy code' }).click()
+        await mixed.locator('[data-matrix-rich-language="sql"]').getByRole('button', { name: 'Copy code' }).click()
         assert.equal(copied, 'SELECT $$hello$$;', 'Copy preserves SQL delimiters')
       }
       const measured = await page.evaluate(() => {
@@ -213,7 +222,7 @@ try {
       })
 
       const { agent } = measured
-      assert.equal(agent.katexCount, 3, `${scenario}: inline, display and inline maths drawn by KaTeX`)
+      assert.equal(agent.katexCount, 4, `${scenario}: inline, display and inline maths drawn by KaTeX`)
       assert.equal(agent.displayMaths, 2, `${scenario}: single-line and multiline display equations`)
       assert.equal(agent.sql?.trimEnd(), 'SELECT $$hello$$;')
       assert.equal(agent.multiline?.trim(), 'a + b = c')

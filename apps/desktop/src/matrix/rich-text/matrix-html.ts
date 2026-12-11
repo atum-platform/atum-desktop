@@ -11,6 +11,10 @@
  * failure or nothing visible send the whole message back to its plain `body`.
  */
 
+import remarkParse from 'remark-parse'
+import { unified } from 'unified'
+import { visitParents } from 'unist-util-visit-parents'
+
 export type MatrixRichMode = 'person' | 'bot'
 
 export type MatrixRichMark = 'strong' | 'em' | 'underline' | 'strike' | 'sup' | 'sub'
@@ -227,6 +231,7 @@ export function linkifyMatrixText(text: string, resolveLink: (href: string) => s
 }
 
 interface Walk {
+  literalCode?: Map<string, string[]>
   options: MatrixRichOptions
   elements: number
   colors: boolean
@@ -354,6 +359,38 @@ function codeLanguage(pre: Element): string | null {
   return null
 }
 
+// Legacy producers interpreted dollar pairs even in code. Compare the recovered
+// delimiters to actual Markdown code nodes to retain spaces the producer trimmed.
+// Markdown is only a source of literal strings here; it never renders the message.
+function codeKey(kind: string, value: string): string {
+  return kind + ':' + value.replace(/(\$\$|\$)([^\n$]+?)\1/gu, (_, delimiter: string, content: string) =>
+    delimiter + content.trim() + delimiter)
+}
+
+function originalCode(element: Element, walk: Walk, value: string): string {
+  const source = walk.options.sourceBody
+  if (walk.options.mode !== 'person' || !source || !withinSize(source, 'person') ||
+      !element.querySelector('[data-mx-maths]')) {return value}
+
+  if (!walk.literalCode) {
+    const originals = new Map<string, string[]>()
+    walk.literalCode = originals
+    try {
+      visitParents(unified().use(remarkParse).parse(source), node => {
+        if (node.type !== 'code' && node.type !== 'inlineCode') {return}
+        const key = codeKey(node.type, node.value)
+        const matches = originals.get(key)
+        if (matches) {matches.push(node.value)}
+        else {originals.set(key, [node.value])}
+      })
+    } catch {
+      // Keep this code readable if the optional original cannot be parsed.
+      originals.clear()
+    }
+  }
+  return walk.literalCode.get(codeKey(tagOf(element) === 'pre' ? 'code' : 'inlineCode', value))?.shift() ?? value
+}
+
 /** Everything a subtree says as text, `<br>` as a newline (code, inline code). */
 function plainText(node: Node, walk: Walk, depth: number): string {
   if (isText(node)) {
@@ -369,6 +406,12 @@ function plainText(node: Node, walk: Walk, depth: number): string {
 
   if (DROPPED.has(tag)) {
     return ''
+  }
+
+  const tex = mathTex(node, walk)
+  if (tex !== null) {
+    const delimiter = tag === 'div' ? '$$' : '$'
+    return delimiter + tex + delimiter
   }
 
   if (tag === 'br') {
@@ -408,6 +451,31 @@ function children(element: Element, walk: Walk, context: Context): MatrixRichNod
     }
   }
 
+  // Legacy display equations consist of delimiter-only lines separated by <br>.
+  // Recover just that group of siblings, preserving links, spoilers and code around it.
+  const source = walk.options.sourceBody
+  if (walk.options.mode === 'person' && (tag === 'body' || tag === 'p' || tag === 'div') &&
+      source && nodes.some(node => node.kind === 'text' && node.text.trim() === '$$') && withinSize(source, 'person')) {
+    let start = -1
+    for (let i = 0; i < nodes.length; i++) {
+      const node = nodes[i]!
+      if (node.kind === 'text' && node.text.trim() === '$$') {
+        if (start >= 0 && nodes[i - 1]?.kind === 'break') {
+          const tex = nodes.slice(start + 2, i - 1).map(part => part.kind === 'text' ? part.text : '\n').join('')
+          if (boundedTex(tex) &&
+              source.includes('$$\n' + tex + '\n$$')) {
+            nodes.splice(start, i - start + 1, { kind: 'math', display: true, tex })
+            i = start
+          }
+          start = -1
+        } else {
+          start = nodes[i + 1]?.kind === 'break' ? i : -1
+        }
+      } else if (node.kind !== 'text' && node.kind !== 'break') {
+        start = -1
+      }
+    }
+  }
   return nodes
 }
 
@@ -637,6 +705,10 @@ function mathTex(element: Element, walk: Walk): string | null {
     return null
   }
 
+  return boundedTex(raw)
+}
+
+function boundedTex(raw: string): string | null {
   const tex = raw.trim()
 
   // eslint-disable-next-line no-control-regex
@@ -702,14 +774,14 @@ function convert(element: Element, walk: Walk, context: Context): MatrixRichNode
       return [{ kind: 'mark', mark: 'sub', children: inner() }]
 
     case 'code':
-      return [{ kind: 'inline-code', text: plainText(element, walk, context.depth).replace(/^\n+|\n+$/gu, '') }]
+      return [{ kind: 'inline-code', text: originalCode(element, walk, plainText(element, walk, context.depth).replace(/^\n+|\n+$/gu, '')) }]
 
     case 'pre':
       return [
         {
           kind: 'code-block',
           language: codeLanguage(element),
-          text: [...element.childNodes].map(child => plainText(child, walk, context.depth + 1)).join('').replace(/\n$/u, '')
+          text: originalCode(element, walk, plainText(element, walk, context.depth).replace(/\n$/u, ''))
         }
       ]
 
@@ -859,23 +931,6 @@ export function parseMatrixHtml(html: string, options: MatrixRichOptions): Matri
 
   try {
     const parsed = new DOMParser().parseFromString(html, 'text/html')
-    // Older adapters tokenized TeX inside code, discarding literal delimiters
-    // and whitespace. Only the original body can recover the exact code.
-    if (options.mode === 'person' && options.sourceBody?.includes('$')) {
-      if (parsed.body.querySelector('code [data-mx-maths], pre [data-mx-maths]')) {
-        return null
-      }
-
-      // A delimiter-only display block was serialized as lines separated by
-      // <br>, without a Matrix math node. Let the body renderer typeset it.
-      if (html.includes('$$') && (options.sourceBody.match(/^[ \t]*\$\$[ \t]*\r?$/gmu)?.length ?? 0) >= 2) {
-        for (const br of parsed.body.querySelectorAll('br')) {
-          if (br.previousSibling?.nodeType === 3 && br.previousSibling.textContent?.trim() === '$$' && !br.closest('code, pre')) {
-            return null
-          }
-        }
-      }
-    }
     const walk: Walk = { options, elements: 0, colors: false, spoilers: 0 }
     const nodes = children(parsed.body, walk, { depth: 1, listDepth: 0, inLink: false })
 

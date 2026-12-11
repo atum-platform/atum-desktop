@@ -249,6 +249,24 @@ describe('people’s and agents’ maths and code keep the Markdown path’s ren
     expect(card.textContent).toContain('A[Start] --> B{Ready?}')
   })
 
+  it('repairs both legacy blocks inside one typed message and keeps the diagram and spoiler semantics', () => {
+    const sql = adapterFixtures.find(entry => entry.name === 'sql_literal')!
+    const maths = adapterFixtures.find(entry => entry.name === 'multiline_maths')!
+    const mermaid = adapterFixtures.find(entry => entry.name === 'mermaid')!
+    const combined = [sql, maths, mermaid]
+    const { container } = render(<MatrixPersonRichText
+      fallback={<span>whole-message fallback</span>}
+      formattedBody={combined.map(entry => entry.formatted_body).join('\n') + '<span data-mx-spoiler>private</span>'}
+      sourceBody={combined.map(entry => entry.body).join('\n\n') + '\nprivate'}
+    />)
+    expect(container.querySelector('[data-matrix-rich-language="sql"] code')?.textContent ??
+      container.querySelector('[data-shiki-language="sql"]')?.textContent).toBe('SELECT $$hello$$;')
+    expect(container.querySelector('.katex-display annotation')?.textContent).toBe('a + b = c')
+    expect(container.querySelector('[data-shiki-language="mermaid"]')?.textContent).toContain('graph TD')
+    expect(container.querySelector('[data-matrix-rich-spoiler="hidden"]')?.textContent).toBe('private')
+    expect(container.textContent).not.toContain('whole-message fallback')
+  })
+
   it('keeps an SVG fence as highlighted source, never a drawing', () => {
     const { container } = view('<pre><code class="language-svg">&lt;svg&gt;&lt;image href="https://tracker.example/p.png"/&gt;&lt;/svg&gt;</code></pre>', vi.fn(), 'person')
 
