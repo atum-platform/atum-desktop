@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ResetCoordinator } from './reset'
 import type { FakeT3Home} from './test-support';
 import { FakeHost, type FakeToken, removeAccount, tempAccount } from './test-support'
-import { type PinRef, type UpdateDeps, UpdateDriver } from './update'
+import { type PinRef, type UpdateDeps, UpdateDriver, workPinSwapRefusal } from './update'
 
 const roots: string[] = []
 
@@ -324,5 +324,38 @@ describe('main-owned update: a crash at any point is finished before the home se
     expect(await driver.recover()).toBe('reset_only')
     await coordinator.reconcile()
     expect(coordinator.pending()).toBeUndefined()
+  })
+})
+
+describe('workPinSwapRefusal: Work release identity is separate from the shipped binary digest', () => {
+  const A = 'ff5a2704b8dd2647d521a08cdc4a238778bc15fedece021937600a0e4ed8b48a'
+  const B = 'b'.repeat(64)
+
+  const pin = (version: string, sha256?: string, archiveSha256?: string): PinRef =>
+    ({ version, resources: `/pins/${version}`, ...(sha256 ? { sha256 } : {}), ...(archiveSha256 ? { archiveSha256 } : {}) })
+
+  it('accepts one Work archive re-signed by two Desktop builds (the 0.20.73 -> 0.20.74 shape)', () => {
+    expect(workPinSwapRefusal(pin('0.1.40', '1'.repeat(64), A), pin('0.1.40', '2'.repeat(64), A))).toBeUndefined()
+  })
+
+  it('accepts a newer Work release and an identical binary, as before', () => {
+    expect(workPinSwapRefusal(pin('0.1.40', '1'.repeat(64), A), pin('0.1.41', '2'.repeat(64), B))).toBeUndefined()
+    expect(workPinSwapRefusal(pin('0.1.40', '1'.repeat(64)), pin('0.1.40', '1'.repeat(64)))).toBeUndefined()
+  })
+
+  it('refuses a downgrade, whatever the identity', () => {
+    expect(workPinSwapRefusal(pin('0.1.40', '1'.repeat(64), A), pin('0.1.39', '1'.repeat(64), A))).toBe('work_update_pin_downgrade')
+  })
+
+  it('refuses the same version from a different archive', () => {
+    expect(workPinSwapRefusal(pin('0.1.40', B, A), pin('0.1.40', B, B))).toBe('work_update_pin_incompatible')
+    expect(workPinSwapRefusal(pin('0.1.40', '1'.repeat(64), A), pin('0.1.40', '2'.repeat(64), B))).toBe('work_update_pin_incompatible')
+  })
+
+  it('keeps the binary-exact rule for legacy pins without an archive identity', () => {
+    expect(workPinSwapRefusal(pin('0.1.40', '1'.repeat(64)), pin('0.1.40', '2'.repeat(64), A))).toBe('work_update_pin_legacy_mismatch')
+    expect(workPinSwapRefusal(pin('0.1.40', '1'.repeat(64), A), pin('0.1.40', '2'.repeat(64)))).toBe('work_update_pin_legacy_mismatch')
+    // Two manifests with no digests at all are not "the same binary".
+    expect(workPinSwapRefusal(pin('0.1.40'), pin('0.1.40'))).toBe('work_update_pin_legacy_mismatch')
   })
 })

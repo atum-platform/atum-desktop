@@ -41,8 +41,12 @@ import type { ResetCoordinator } from './reset'
 export interface PinRef {
   version: string
   resources: string
-  /** sha256 of `work-runtime/t3`, from the build's manifest. */
+  /** sha256 of `work-runtime/t3` as shipped, from the build's manifest: the binary's integrity. Release signing
+   * timestamps `t3`, so two builds of the same Work release carry different values here. */
   sha256?: string
+  /** sha256 of the Work release archive the runtime was staged from: the release's identity. Absent from manifests
+   * written before it was recorded (legacy pins). */
+  archiveSha256?: string
 }
 
 /** T3's trial context (S0-5 §3.6, `T3_SERVICE_LAUNCHER_CONTEXT`, protocol 4). */
@@ -123,6 +127,40 @@ export async function verifyPinDigest(pin: PinRef): Promise<void> {
   if (!pin.sha256 || !existsSync(executable) || sha256File(executable) !== pin.sha256) {
     throw new WorkSessionError('work_pin_unverified')
   }
+}
+
+/** Why a Desktop swap cannot carry the running Work home over to the Work runtime the new build ships. */
+export type WorkPinSwapRefusal =
+  /** The new build ships an older Work release than the one running. */
+  | 'work_update_pin_downgrade'
+  /** Same Work version, but staged from a different release archive: not the same release. */
+  | 'work_update_pin_incompatible'
+  /** Same Work version and a different server binary, and one side records no archive identity to prove it is the
+   * same release (a legacy pin): refused, exactly as before archive identity existed. */
+  | 'work_update_pin_legacy_mismatch'
+
+/**
+ * Release identity, not binary bytes, decides whether a same-version Work runtime is the same release. Release signing
+ * re-signs `t3` with a timestamp on every Desktop build, so the same Work archive yields a different shipped digest
+ * each time. The binary's integrity is a separate check (`verifyPinDigest` on the target, against its own manifest).
+ *
+ * - newer version: allowed (the first launch runs Work's normal trial update);
+ * - same version, identical binary: allowed (unchanged from before);
+ * - same version, both pins record the archive: allowed only when it is the same archive;
+ * - same version, either pin without an archive identity: only the identical binary is accepted (conservative).
+ */
+export function workPinSwapRefusal(current: PinRef, target: PinRef): WorkPinSwapRefusal | undefined {
+  if (semver.lt(target.version, current.version)) {return 'work_update_pin_downgrade'}
+
+  if (target.version !== current.version) {return undefined}
+
+  if (current.archiveSha256 && target.archiveSha256) {
+    return current.archiveSha256 === target.archiveSha256 ? undefined : 'work_update_pin_incompatible'
+  }
+
+  if (current.sha256 !== undefined && current.sha256 === target.sha256) {return undefined}
+
+  return 'work_update_pin_legacy_mismatch'
 }
 
 export interface WorkUpdateSelection {

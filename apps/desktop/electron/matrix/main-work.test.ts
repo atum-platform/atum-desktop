@@ -10,6 +10,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { MATRIX_WORK_IPC, type MatrixWorkProjection, WORK_STARTUP_PLAN_READY_WAIT_MS, type WorkAttentionSnapshot, type WorkBootstrapUpdatedEvent, type WorkSidebarSnapshot, type WorkSurfaceModeSnapshot } from '../../shared/matrix-work'
 import { type OpenOwnerView, type OwnerViewPort, WorkSession, workSessionPaths } from '../work/session'
 import { WorkHost } from '../work/sidecar/host'
+import * as sidecarProcess from '../work/sidecar/process'
 import type { WorkIncarnation } from '../work/sidecar/process'
 import { createKeychainSecretStore } from '../work/sidecar/secret-store'
 import { WorkT3McpPublication } from '../work/sidecar/t3-mcp'
@@ -17,7 +18,7 @@ import * as modelDefault from '../work/surface/model-default'
 import * as providerConfig from '../work/surface/provider-config'
 
 import { matrixRosterAgentAnswersInCloud } from './cloud-agent-placement'
-import { createMatrixWork, MATRIX_WORK_MODEL_ROLE, type MatrixWorkDeps, readWorkAccess, WORK_MIN_AVAILABLE_MICRO_PROTONS, WorkModelKeys } from './main-work'
+import { createMatrixWork, MATRIX_WORK_MODEL_ROLE, type MatrixWorkDeps, readShippedPin, readWorkAccess, WORK_MIN_AVAILABLE_MICRO_PROTONS, WorkModelKeys } from './main-work'
 import { matrixCloudOnlyReadiness, MatrixReadinessMonitor } from './readiness'
 
 const { handlers } = vi.hoisted(() => ({ handlers: new Map<string, (event: unknown, value?: unknown) => Promise<unknown>>() }))
@@ -580,6 +581,112 @@ describe('createMatrixWork', () => {
     expect(JSON.parse(readFileSync(paths.marker, 'utf8')).restore).toBe('done')
     // the interrupted snapshot is gone only after the restore completed; it was never reused as a live home
     expect(existsSync(paths.snapshot)).toBe(false)
+  })
+
+  describe('prepareUpdate: Work release identity vs server binary integrity', () => {
+    const ARCHIVE = 'ff5a2704b8dd2647d521a08cdc4a238778bc15fedece021937600a0e4ed8b48a'
+    const OTHER_ARCHIVE = 'a'.repeat(64)
+
+    /** A packaged runtime: `t3` bytes and the manifest a release writes (`sha256` as shipped after signing). */
+    function stagePin(resources: string, pin: { version: string; server: string; archiveSha256?: string; sha256?: string }) {
+      mkdirSync(join(resources, 'work-runtime'), { recursive: true })
+      writeFileSync(join(resources, 'work-runtime', 't3'), pin.server)
+      writeFileSync(join(resources, 'work-runtime', 'pin.json'), JSON.stringify({
+        version: pin.version,
+        sha256: pin.sha256 ?? createHash('sha256').update(pin.server).digest('hex'),
+        ...(pin.archiveSha256 ? { archiveSha256: pin.archiveSha256 } : {})
+      }))
+    }
+
+    function live(current: Parameters<typeof stagePin>[1], staged: Parameters<typeof stagePin>[1], terminal = false) {
+      const built = build({}, true)
+      const next = join(built.deps.resources, '..', 'staged', 'Contents', 'Resources')
+      stagePin(built.deps.resources, current)
+      stagePin(next, staged)
+
+      const incarnation: WorkIncarnation = {
+        id: 'work-instance', accountKey: 'a'.repeat(64), generation: 1, origin: 'http://127.0.0.1:34291',
+        home: '/unused-fixture', pid: 123, exited: new Promise(() => {}), takePairingUrl: () => undefined
+      }
+      vi.spyOn(WorkHost.prototype, 'current').mockReturnValue(incarnation)
+
+      const attached = vi.spyOn(sidecarProcess, 'workHasAttachedTerminal').mockResolvedValue(terminal)
+
+      return { ...built, next, attached }
+    }
+
+    it('carries Work over when Desktop repackages the same Work release with a re-signed server (0.20.73 -> 0.20.74)', async () => {
+      const { work, next } = live(
+        { version: '0.1.40', server: 't3 signed by build 0.20.73', archiveSha256: ARCHIVE },
+        { version: '0.1.40', server: 't3 signed by build 0.20.74', archiveSha256: ARCHIVE }
+      )
+
+      await expect(work.prepareUpdate(next)).resolves.toMatchObject({ accountKey: 'a'.repeat(64), pin: '0.1.40' })
+      work.cancelPreparedUpdate()
+    })
+
+    it('still accepts the identical server binary, with or without archive identity', async () => {
+      const { work, next } = live({ version: '0.1.40', server: 'same' }, { version: '0.1.40', server: 'same', archiveSha256: ARCHIVE })
+
+      await expect(work.prepareUpdate(next)).resolves.toMatchObject({ pin: '0.1.40' })
+      work.cancelPreparedUpdate()
+    })
+
+    it('refuses the same Work version staged from a different release archive', async () => {
+      const { work, next } = live(
+        { version: '0.1.40', server: 'a', archiveSha256: ARCHIVE },
+        { version: '0.1.40', server: 'b', archiveSha256: OTHER_ARCHIVE }
+      )
+
+      await expect(work.prepareUpdate(next)).rejects.toThrow('work_update_pin_incompatible')
+    })
+
+    it.each([
+      ['the running build', { version: '0.1.40', server: 'a' }, { version: '0.1.40', server: 'b', archiveSha256: ARCHIVE }],
+      ['the staged build', { version: '0.1.40', server: 'a', archiveSha256: ARCHIVE }, { version: '0.1.40', server: 'b' }]
+    ])('keeps the binary-exact rule when %s records no archive identity (legacy pin)', async (_side, current, staged) => {
+      const { work, next } = live(current, staged)
+
+      await expect(work.prepareUpdate(next)).rejects.toThrow('work_update_pin_legacy_mismatch')
+    })
+
+    it('refuses an older Work release', async () => {
+      const { work, next } = live(
+        { version: '0.1.40', server: 'a', archiveSha256: ARCHIVE },
+        { version: '0.1.39', server: 'b', archiveSha256: OTHER_ARCHIVE }
+      )
+
+      await expect(work.prepareUpdate(next)).rejects.toThrow('work_update_pin_downgrade')
+    })
+
+    it('still verifies the staged server against its own digest when the release identity matches', async () => {
+      const { work, next } = live(
+        { version: '0.1.40', server: 'a', archiveSha256: ARCHIVE },
+        { version: '0.1.40', server: 'tampered after signing', archiveSha256: ARCHIVE, sha256: 'b'.repeat(64) }
+      )
+
+      await expect(work.prepareUpdate(next)).rejects.toThrow('work_pin_unverified')
+    })
+
+    it('still refuses while a terminal is attached to Work when the release identity matches', async () => {
+      const { work, next, attached } = live(
+        { version: '0.1.40', server: 'a', archiveSha256: ARCHIVE },
+        { version: '0.1.40', server: 'b', archiveSha256: ARCHIVE },
+        true
+      )
+
+      await expect(work.prepareUpdate(next)).rejects.toThrow('work_update_terminal_active')
+      expect(attached).toHaveBeenCalledWith(123)
+    })
+
+    it('reads archive identity only from a well-formed digest', () => {
+      const { deps } = build({}, true)
+      stagePin(deps.resources, { version: '0.1.40', server: 'a', archiveSha256: 'not-a-digest' })
+
+      expect(readShippedPin(deps.resources)).not.toHaveProperty('archiveSha256')
+      stagePin(deps.resources, { version: '0.1.40', server: 'a', archiveSha256: ARCHIVE })
+      expect(readShippedPin(deps.resources)).toMatchObject({ version: '0.1.40', archiveSha256: ARCHIVE })
+    })
   })
 
   it('leaves Work stopped when the shell updates before an account is bound', async () => {
