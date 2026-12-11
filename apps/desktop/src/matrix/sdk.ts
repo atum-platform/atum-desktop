@@ -285,7 +285,7 @@ import { publicReaderLookup } from './read-state'
 import { readMatrixReplyQuote } from './reply-quote'
 import { matrixRichMedia } from './rich-media'
 import { roomSelection } from './room-navigation'
-import { writeRoomMute, writeRoomNotificationMode } from './room-notification-mode'
+import { ensureChatChipsQuietRule, writeRoomMute, writeRoomNotificationMode } from './room-notification-mode'
 import { matrixRoomPolicy } from './room-policy'
 import { readMatrixRoomShared, readMatrixRoomSharedThumbnail } from './room-shared'
 import { joinRoomSuccessor, replacedRoomIds } from './room-upgrade'
@@ -1368,6 +1368,7 @@ export async function startMatrixSdk(
   const selection = roomSelection(localStorage, configuration.userId, configuration.deviceId)
   let restoredSelection = false
   let preparedFromCache = false
+  let chatChipsQuietRuleTried = false
   let selectionRevision = 0
   let conversationNotice: string | null = null
   // The sync is reconnecting or failing within its grace (matrix-sync-health.ts).
@@ -3100,6 +3101,13 @@ export async function startMatrixSdk(
 
     if (status === 'PREPARED' && fromCache) {
       preparedFromCache = true
+    }
+
+    // Once per session on the first live sync, for a person's account (never the app-bot engine): silence app bots'
+    // chips signal account-wide so a room set to All messages does not badge it. Idempotent; failures retry next session.
+    if (!appBotMode && !chatChipsQuietRuleTried && !fromCache && status === 'PREPARED') {
+      chatChipsQuietRuleTried = true
+      void ensureChatChipsQuietRule(client, () => !stopped).catch(() => undefined)
     }
 
     // When sync transitions back to healthy (or completes a live PREPARED/SYNCING after cooldown),
