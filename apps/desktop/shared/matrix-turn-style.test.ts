@@ -66,9 +66,9 @@ describe('the settings that carry the agent’s words to the owner', () => {
     expect(MATRIX_NARRATION_DISPLAY.interim_assistant_messages).toBe(true)
     expect(MATRIX_NARRATION_DISPLAY.show_commentary).toBe(true)
   })
-  it('keep Hermes tool-status lines out of the Matrix chat, where only the agent speaks', () => {
-    // The messaging gateway resolves display.platforms.matrix.tool_progress before the global key.
-    expect(MATRIX_NARRATION_DISPLAY.platforms.matrix.tool_progress).toBe('off')
-    expect(MATRIX_NARRATION_DISPLAY.tool_progress).not.toBe(MATRIX_NARRATION_DISPLAY.platforms.matrix.tool_progress)
+  it('show Hermes tool-status lines in the Matrix chat, overriding any earlier off', () => {
+    // The messaging gateway resolves display.platforms.matrix.tool_progress before the global key; it is written
+    // explicitly so a home configured 'off' by an earlier build is switched back on (owner decision 2026-12-11).
+    expect(MATRIX_NARRATION_DISPLAY.platforms.matrix.tool_progress).toBe('all')
   })
 })

@@ -14,6 +14,7 @@ import {
   MATRIX_FULL_HERMES_CONFIG,
   MATRIX_MANAGED_CONTEXT_LENGTH,
   MATRIX_MANAGED_ENDPOINT,
+  MATRIX_MATRIX_TOOL_PROGRESS,
   MATRIX_MODEL_CHECK_WRITES,
   matrixAtumModelSwitchBlocked,
   matrixHermesReadiness,
@@ -57,7 +58,8 @@ describe('Hermes-owned setup', () => {
     expect(f.api).toHaveBeenCalledExactlyOnceWith('/api/config', {
       config: {
         auxiliary: { title_generation: { enabled: false } },
-        compression: { protect_first_n: 0 }
+        compression: { protect_first_n: 0 },
+        display: MATRIX_MATRIX_TOOL_PROGRESS
       }
     })
 
@@ -179,16 +181,18 @@ describe('Hermes-owned setup', () => {
       tool_progress: 'all',
       interim_assistant_messages: true,
       show_commentary: true,
-      platforms: { matrix: { tool_progress: 'off' } }
+      platforms: { matrix: { tool_progress: 'all' } }
     })
     expect(sent.display).toEqual(MATRIX_NARRATION_DISPLAY)
     // Part of what the launch-time model check writes, so a build that changes it checks the profile once.
     expect(MATRIX_MODEL_CHECK_WRITES.full.display).toEqual(MATRIX_NARRATION_DISPLAY)
     // Only the full profile carries them: the defaults an earlier build's profile is brought up to never rewrite a
-    // choice the person made (display settings are theirs once the full profile has been applied).
+    // choice the person made (display settings are theirs once the full profile has been applied), except the one
+    // Atum-owned key that decides whether the Matrix gateway posts tool progress (owner decision 2026-12-11).
     const defaults = fixture()
     await applyMatrixManagedDefaults(defaults.connection, signal())
-    expect(JSON.stringify(defaults.api.mock.calls)).not.toContain('display')
+    const display = (defaults.api.mock.calls[0]![1] as { config: { display?: unknown } }).config.display
+    expect(display).toEqual({ platforms: { matrix: { tool_progress: 'all' } } })
   })
   it("saves Atum's model under its own endpoint name, never the old built-in provider's", async () => {
     // 'atum-managed' is the old app's registered Hermes provider; it reads its key from
@@ -232,7 +236,8 @@ describe('Hermes-owned setup', () => {
           config: {
             model: { context_length: MATRIX_MANAGED_CONTEXT_LENGTH },
             auxiliary: { title_generation: { enabled: false } },
-            compression: { protect_first_n: 0 }
+            compression: { protect_first_n: 0 },
+            display: { platforms: { matrix: { tool_progress: 'all' } } }
           }
         }
       ]
@@ -258,7 +263,8 @@ describe('Hermes-owned setup', () => {
         {
           config: {
             auxiliary: { title_generation: { enabled: false } },
-            compression: { protect_first_n: 0 }
+            compression: { protect_first_n: 0 },
+            display: { platforms: { matrix: { tool_progress: 'all' } } }
           }
         }
       ]
@@ -323,10 +329,17 @@ describe('what the launch-time model check writes (G1-13)', () => {
     {
       route: '/api/config',
       body: {
-        config: { auxiliary: writes.auxiliary, compression: writes.compression, model: { context_length: writes.contextLength } }
+        config: { auxiliary: writes.auxiliary, compression: writes.compression, display: writes.matrixToolProgress, model: { context_length: writes.contextLength } }
       }
     },
-    { route: '/api/config', body: { config: { auxiliary: writes.auxiliary, compression: writes.compression } } },
+    // A fresh profile's managed-model setup or a repair: the endpoint write carries the Matrix tool-progress key too.
+    {
+      route: '/api/config',
+      body: {
+        config: { auxiliary: writes.auxiliary, compression: writes.compression, display: writes.matrixToolProgress, model: { context_length: writes.contextLength } }
+      }
+    },
+    { route: '/api/config', body: { config: { auxiliary: writes.auxiliary, compression: writes.compression, display: writes.matrixToolProgress } } },
     { route: '/api/config', body: { config: writes.full } }
   ]
 
@@ -423,5 +436,44 @@ describe('why an unfinished setup blocks its agent', () => {
     for (const key of ['operation', 'agentOperation', 'domainOperation', 'invocation', 'signIn'] as const) {
       expect(matrixAtumModelSwitchBlocked({ ...available, [key]: true })).toBe(true)
     }
+  })
+})
+
+describe('existing homes switch Matrix tool progress back on', () => {
+  it('a profile whose full-profile marker is already set still gets the Matrix tool-progress key on the next model check', async () => {
+    // The full profile is applied once per home; the managed defaults run on every model check, so a home an
+    // earlier build configured with 'off' is switched to 'all' without re-applying the whole profile.
+    const f = fixture()
+    await applyMatrixManagedDefaults(f.connection, signal(), false)
+    expect(f.api).toHaveBeenCalledWith('/api/config', { config: expect.objectContaining({ display: MATRIX_MATRIX_TOOL_PROGRESS }) })
+    // And the model check's writes include it, so a build that changes it re-runs the check on every Mac once.
+    expect(MATRIX_MODEL_CHECK_WRITES.matrixToolProgress).toEqual({ platforms: { matrix: { tool_progress: 'all' } } })
+  })
+})
+
+describe('a model repair also switches Matrix tool progress on', () => {
+  it.each([
+    ['a managed profile that needs its model repaired', 'auto'],
+    ['a signed-out plan that falls back to Atum', 'openai-codex']
+  ])('%s gets the tool-progress key even though the managed defaults are skipped', async (_name, provider) => {
+    const f = fixture()
+    let ready = false
+    f.request.mockImplementation(async (method: string) => {
+      if (method === 'config.get') {
+        return { config: { model: { provider } } }
+      }
+
+      return method === 'setup.runtime_check' ? { ok: ready } : { ready: true }
+    })
+    f.api.mockImplementation(async () => {
+      ready = true
+    })
+
+    await prepareMatrixHermesModel(f.connection, value, signal())
+
+    const displays = f.api.mock.calls
+      .filter(([route]) => route === '/api/config')
+      .map(([, body]) => (body as { config: { display?: unknown } }).config.display)
+    expect(displays).toContainEqual(MATRIX_MATRIX_TOOL_PROGRESS)
   })
 })

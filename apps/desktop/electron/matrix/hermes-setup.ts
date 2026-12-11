@@ -138,14 +138,23 @@ export async function applyMatrixFullHermes(connection: MatrixHermesConnection, 
 /** Everything the launch-time model check writes into a profile besides the proxy's address,
  * model and key, as data. A change to any of it invalidates the stamp that lets a later launch
  * skip the check (model-check.ts); hermes-setup.test.ts fails when a write is not listed here. */
+/** The one display key the defaults below carry. The full profile is applied once per home (a marker in
+ * full-hermes.ts), so a home an earlier build configured with `platforms.matrix.tool_progress: 'off'` would keep
+ * it; this deep-merge sets only that Atum-owned key (not a setting the person chooses) on every model check. */
+export const MATRIX_MATRIX_TOOL_PROGRESS = {
+  platforms: { matrix: { tool_progress: MATRIX_NARRATION_DISPLAY.platforms.matrix.tool_progress } }
+} as const
+
 export const MATRIX_MODEL_CHECK_WRITES = {
   endpoint: MATRIX_MANAGED_ENDPOINT,
   endpointOptions: MATRIX_ENDPOINT_OPTIONS,
   contextLength: MATRIX_MANAGED_CONTEXT_LENGTH,
   auxiliary: MATRIX_TITLES_OFF,
   compression: MATRIX_COMPRESSION,
+  matrixToolProgress: MATRIX_MATRIX_TOOL_PROGRESS,
   full: MATRIX_FULL_HERMES_CONFIG
 } as const
+
 
 /** Current defaults for a profile set up by an earlier build (settings deep-merge). */
 export async function applyMatrixManagedDefaults(connection: MatrixHermesConnection, signal: AbortSignal, managed = true) {
@@ -154,7 +163,8 @@ export async function applyMatrixManagedDefaults(connection: MatrixHermesConnect
     config: {
       ...(managed ? { model: { context_length: MATRIX_MANAGED_CONTEXT_LENGTH } } : {}),
       auxiliary: MATRIX_TITLES_OFF,
-      compression: MATRIX_COMPRESSION
+      compression: MATRIX_COMPRESSION,
+      display: MATRIX_MATRIX_TOOL_PROGRESS
     }
   })
 }
@@ -243,9 +253,10 @@ async function configureEndpoint(
     ...MATRIX_ENDPOINT_OPTIONS
   })
   signal.throwIfAborted()
-  // Only what Atum needs on top of Hermes's defaults; the rest stays Hermes's.
+  // Only what Atum needs on top of Hermes's defaults; the rest stays Hermes's. The Matrix tool-progress key rides
+  // along so a model repair or fallback (which returns before the managed defaults) never leaves it 'off'.
   await connection.api('/api/config', {
-    config: { auxiliary: MATRIX_TITLES_OFF, compression: MATRIX_COMPRESSION, ...extra }
+    config: { auxiliary: MATRIX_TITLES_OFF, compression: MATRIX_COMPRESSION, display: MATRIX_MATRIX_TOOL_PROGRESS, ...extra }
   })
 
   return matrixHermesReadiness(connection, signal)
