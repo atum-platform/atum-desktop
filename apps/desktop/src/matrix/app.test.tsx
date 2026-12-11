@@ -14710,6 +14710,169 @@ describe("Home's chat (launch night, second wave)", () => {
     expect(command).not.toHaveBeenCalled()
   })
 
+  // BUG-EDIT-MODE-PHOTO-PICKER-NORMAL-CHATS: editing a sent message in an ordinary chat offered the Photos picker; the
+  // chosen photo waited in the box, Save changed only the words, and the photo went out with the next message.
+  describe('an edit in an ordinary chat takes no photo or file (BUG-EDIT-MODE-PHOTO-PICKER-NORMAL-CHATS)', () => {
+    const direct = {
+      id: '!linh:test',
+      name: 'Linh',
+      membership: 'join',
+      encrypted: true,
+      direct: true,
+      participants: [{ userId: owner.userId, membership: 'join' }, { userId: '@linh:test', membership: 'join' }]
+    }
+
+    const sent = (room: { id: string }): MatrixSnapshot => ({
+      ...ready,
+      rooms: [...ready.rooms, direct],
+      roomId: room.id,
+      messages: [message('$mine', { body: 'Draft agenda' })]
+    })
+
+    const photoPicker = () => screen.getByLabelText('Photos and videos') as HTMLInputElement
+    const filePicker = () => screen.getByLabelText('Attach file (up to 20 MB)') as HTMLInputElement
+    const stagedChips = () => window.document.querySelectorAll('[data-matrix-staged-file]')
+
+    const kindsOf = (command: ReturnType<typeof vi.fn<MatrixUiBridge['command']>>) =>
+      command.mock.calls.map(([request]) => (request as { kind: string }).kind)
+
+    async function openPlusMenu() {
+      fireEvent.pointerDown(screen.getByRole('button', { name: 'More actions' }), { button: 0, ctrlKey: false })
+
+      return screen.findByRole('menu')
+    }
+
+    async function startEdit() {
+      const box = screen.getByRole('textbox', { name: COMPOSER }) as HTMLTextAreaElement
+      fireEvent.keyDown(box, { key: 'ArrowUp' })
+      await waitFor(() => expect(box.value).toBe('Draft agenda'))
+
+      return box
+    }
+
+    beforeEach(() => {
+      mediaPrepare.image.mockReset()
+      mediaPrepare.video.mockReset()
+      mediaPrepare.image.mockImplementation(async file => preparedPhoto(file))
+    })
+
+    it.each([['a group', group], ['a one-to-one chat with a person', direct]])(
+      'offers neither picker during an edit in %s, saves only the words, and queues nothing for the next message',
+      async (_label, room) => {
+        const command = vi.fn<MatrixUiBridge['command']>(async () => '$edit')
+        await openChat(sent(room), command)
+        await waitFor(() => expect(photoPicker().disabled).toBe(false))
+        expect(filePicker().disabled).toBe(false)
+        const box = await startEdit()
+
+        expect(photoPicker().disabled).toBe(true)
+        expect(filePicker().disabled).toBe(true)
+        const menu = await openPlusMenu()
+        expect(within(menu).queryByRole('menuitem', { name: 'Photos and videos' })).toBeNull()
+        expect(within(menu).queryByRole('menuitem', { name: 'Files' })).toBeNull()
+        fireEvent.keyDown(menu, { key: 'Escape' })
+
+        // A picker result that still arrives is ignored, from either picker.
+        fireEvent.change(photoPicker(), { target: { files: [new File(['1'], 'beach.jpg', { type: 'image/jpeg' })] } })
+        fireEvent.change(filePicker(), { target: { files: [new File(['2'], 'notes.txt', { type: 'text/plain' })] } })
+        expect(stagedChips()).toHaveLength(0)
+        expect(mediaPrepare.image).not.toHaveBeenCalled()
+
+        fireEvent.change(box, { target: { value: 'Final agenda' } })
+        fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+        await waitFor(() => expect(command).toHaveBeenCalledWith(expect.objectContaining({ kind: 'edit', body: 'Final agenda' })))
+        await waitFor(() => expect(photoPicker().disabled).toBe(false))
+        expect(filePicker().disabled).toBe(false)
+        expect(stagedChips()).toHaveLength(0)
+
+        // The next message carries its own words only.
+        fireEvent.change(box, { target: { value: 'See you there' } })
+        fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+        await waitFor(() => expect(kindsOf(command)).toContain('send'))
+        expect(kindsOf(command)).not.toContain('attach')
+      }
+    )
+
+    it('ignores what the Photos picker returns once the box went into an edit while it was open', async () => {
+      await openChat(sent(group))
+      await waitFor(() => expect(photoPicker().disabled).toBe(false))
+      const click = vi.spyOn(photoPicker(), 'click').mockImplementation(() => {})
+      const menu = await openPlusMenu()
+      fireEvent.click(within(menu).getByRole('menuitem', { name: 'Photos and videos' }))
+      await waitFor(() => expect(click).toHaveBeenCalledOnce())
+
+      // The native picker is still open when the person starts editing; then it returns a photo.
+      await startEdit()
+      const picker = photoPicker()
+      Object.defineProperty(picker, 'files', { configurable: true, value: [new File(['1'], 'beach.jpg', { type: 'image/jpeg' })] })
+      picker.disabled = false
+      fireEvent.change(picker)
+      expect(stagedChips()).toHaveLength(0)
+      expect(mediaPrepare.image).not.toHaveBeenCalled()
+    })
+
+    it.each(['success', 'failure'])('preserves the restored caption and photo after a late edit %s', async outcome => {
+      let finishEdit!: () => void
+      let finishPhoto!: () => void
+      const photo = new File(['raw'], 'beach.jpg', { type: 'image/jpeg' })
+      mediaPrepare.image.mockImplementationOnce(() => new Promise(resolve => {
+        finishPhoto = () => resolve(preparedPhoto(photo))
+      }))
+      const command = vi.fn<MatrixUiBridge['command']>(async request => {
+        if (request.kind !== 'edit') {return '$sent'}
+        return new Promise<string>((resolve, reject) => {
+          finishEdit = outcome === 'success' ? () => resolve('$edited') : () => reject(new Error('edit failed'))
+        })
+      })
+      await openChat(sent(group), command)
+      const box = () => screen.getByRole('textbox', { name: COMPOSER }) as HTMLTextAreaElement
+      fireEvent.change(box(), { target: { value: 'Trip caption' } })
+      fireEvent.change(photoPicker(), { target: { files: [photo] } })
+      fireEvent.keyDown(window.document.querySelector<HTMLButtonElement>('[data-matrix-message-id="$mine"] [data-matrix-message-actions]')!, { key: 'Enter' })
+      fireEvent.click(screen.getByRole('menuitem', { name: 'Edit' }))
+      fireEvent.change(box(), { target: { value: 'Revised agenda' } })
+      fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+      await waitFor(() => expect(kindsOf(command)).toContain('edit'))
+      fireEvent.click(screen.getByRole('button', { name: 'Cancel editing' }))
+      await waitFor(() => expect(box().value).toBe('Trip caption'))
+      await act(async () => {
+        finishEdit()
+        finishPhoto()
+      })
+      await waitFor(() => expect(box().value).toBe('Trip caption'))
+      fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+      await waitFor(() => expect(command).toHaveBeenCalledWith(expect.objectContaining({ kind: 'send', body: 'Trip caption' })))
+      expect(kindsOf(command).filter(kind => kind === 'attach' || kind === 'send')).toEqual(['attach', 'send'])
+    })
+
+    it('keeps a photo staged before the edit out of the edit, then sends it with the next message', async () => {
+      const command = vi.fn<MatrixUiBridge['command']>(async () => '$edit')
+      await openChat(sent(group), command)
+      await waitFor(() => expect(photoPicker().disabled).toBe(false))
+      const photo = new File(['raw'], 'beach.jpg', { type: 'image/jpeg' })
+      fireEvent.change(photoPicker(), { target: { files: [photo] } })
+      await waitFor(() => expect(window.document.querySelector('img[data-matrix-staged-preview]')).not.toBeNull())
+
+      // Up in the empty box edits the last message: the staged photo waits out of sight, as the draft does.
+      const box = await startEdit()
+      expect(stagedChips()).toHaveLength(0)
+      fireEvent.change(box, { target: { value: 'Final agenda' } })
+      fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+      await waitFor(() => expect(command).toHaveBeenCalledWith(expect.objectContaining({ kind: 'edit', body: 'Final agenda' })))
+      expect(kindsOf(command)).not.toContain('attach')
+
+      // The edit over, the photo is back in the box and goes, as ever, before the words.
+      await waitFor(() => expect(stagedChips()).toHaveLength(1))
+      fireEvent.change(box, { target: { value: 'From the trip' } })
+      fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+      await waitFor(() => expect(kindsOf(command)).toContain('send'))
+      expect(kindsOf(command).filter(kind => kind === 'attach' || kind === 'send')).toEqual(['attach', 'send'])
+      expect(command.mock.calls.find(([request]) => (request as { kind: string }).kind === 'attach')![0])
+        .toMatchObject({ kind: 'attach', roomId: group.id, name: 'beach.jpg', media: preparedPhoto(photo).media })
+      expect(mediaPrepare.image).toHaveBeenCalledOnce()
+    })
+  })
+
   describe('an app’s chat (REQ-MOON-PHOTOS-DESKTOP-01)', () => {
     const moonApp = (transport: 'bot_api' | 'legacy'): AppDescriptor => ({
       app: 'moon',

@@ -2839,13 +2839,17 @@ function MatrixComposer({
   const filesEligible = attachOpen && !recipient
   const photosOnly = attachOpen && photoBotApiChat
   const attachEligible = filesEligible || photosOnly
-  const photosEditing = photosOnly && mode?.kind === 'edit'
+  // An edit saves words only, in every chat (BUG-EDIT-MODE-PHOTO-PICKER-NORMAL-CHATS): neither picker is offered
+  // while one runs, so nothing chosen then can wait in the box and ride along with the next message.
+  const editingMessage = mode?.kind === 'edit'
+  const modeRef = useRef(mode)
+  modeRef.current = mode
 
   const plusAvailability: ComposerPlusAvailability = {
     poll: richAvailable,
     location: richAvailable,
-    photos: attachEligible && !photosEditing,
-    files: filesEligible,
+    photos: attachEligible && !editingMessage,
+    files: filesEligible && !editingMessage,
     routines: Boolean(composerAgentPrincipal && window.atumMatrix.routines),
     skills: Boolean(composerAgentPrincipal && snapshot.apps)
   }
@@ -3002,9 +3006,17 @@ function MatrixComposer({
   }, [updateStaged])
 
   // The Files picker stages files as files; the Photos picker prepares photos and videos as inline media.
+  // The native picker stays open while the box changes: a box that went into an edit meanwhile takes nothing from
+  // it, in any chat, as drop and paste don't (nor a Bot API app's chat that closed). A box only briefly busy (a send
+  // or a Drive check in flight) still keeps what was chosen.
   const stageAttachment = useCallback((event: ChangeEvent<HTMLInputElement>) => {
     const files = Array.from(event.target.files ?? [])
     event.target.value = ''
+
+    if (modeRef.current?.kind === 'edit') {
+      return
+    }
+
     stageFiles(files, { media: false })
   }, [stageFiles])
 
@@ -3012,9 +3024,7 @@ function MatrixComposer({
     const files = Array.from(event.target.files ?? [])
     event.target.value = ''
 
-    // The native picker stays open while the box changes: a Bot API app's chat that went into an edit (or closed)
-    // meanwhile takes nothing from it, as drop and paste don't.
-    if (photosOnly && !canAttachRef.current) {
+    if (modeRef.current?.kind === 'edit' || (photosOnly && !canAttachRef.current)) {
       return
     }
 
@@ -3594,7 +3604,12 @@ function MatrixComposer({
       })
     : []
 
-  const sendableStaged = filesEligible ? staged : photosOnly ? botApiSendablePhotos(staged) : NO_STAGED
+  // Files staged before an edit wait out of sight while it runs (as the draft's words do) and come back when it ends:
+  // Save changes words only, so the box never shows them beside the edit as if they went with it.
+  const sendableStaged = editingMessage
+    ? NO_STAGED
+    : filesEligible ? staged : photosOnly ? botApiSendablePhotos(staged) : NO_STAGED
+
   const hasSendableStaged = sendableStaged.length > 0
   const canAttach = !disabled && attachEligible && mode?.kind !== 'edit'
   const canAttachRef = useRef(canAttach)
@@ -4214,6 +4229,7 @@ function MatrixComposer({
 
   // An edit ends (saved or cancelled): the box gives back what was in it before.
   const leaveEdit = useCallback(() => {
+    modeRef.current = null
     setMode(current => (current?.kind === 'edit' ? null : current))
     composer.current?.setText(draftBeforeEdit.current)
     draftBeforeEdit.current = ''
@@ -4256,7 +4272,12 @@ function MatrixComposer({
       draftBeforeEdit.current = composer.current?.getState().text ?? ''
     }
 
-    setMode({ kind: 'edit', message, reask: reasks(message) })
+    // A picker that returns before the edit's render still finds the box closed to files.
+    const edit = { kind: 'edit' as const, message, reask: reasks(message) }
+    modeRef.current = edit
+    canAttachRef.current = false
+
+    setMode(edit)
     composer.current?.setText(message.body)
     focusInput()
   }
@@ -4300,13 +4321,16 @@ function MatrixComposer({
     try {
       await runMatrixCommand({ kind: 'edit', roomId: room.id, eventId: editing.message.id, body })
     } catch (error) {
-      composer.current?.setText(body)
+      if (modeRef.current === editing) {composer.current?.setText(body)}
       fail(error)
 
       return
     } finally {
       setSending(false)
     }
+
+    // Cancel or switching messages transfers the box back to another draft.
+    if (modeRef.current !== editing) {return}
 
     leaveEdit()
     onSent?.()
@@ -4469,8 +4493,6 @@ function MatrixComposer({
 
   const beginEditRef = useRef(beginEdit)
   beginEditRef.current = beginEdit
-  const modeRef = useRef(mode)
-  modeRef.current = mode
   const ready = !disabled && !paused && !sending
 
   // The strip steps aside while the person does anything else in the box.
@@ -4540,7 +4562,9 @@ function MatrixComposer({
           draftBeforeEdit.current = ''
         }
 
-        setMode({ kind: 'reply', message })
+        const reply = { kind: 'reply' as const, message }
+        modeRef.current = reply
+        setMode(reply)
         focusInput()
       },
       editMessage: message => beginEditRef.current(message),
@@ -4943,7 +4967,7 @@ function MatrixComposer({
                     <MatrixVoiceStart start={() => void voiceNote.start()} />
                   )}
                   <MatrixSendButton
-                    disabled={disabled || paused || sending || (preparingMedia && attachEligible)}
+                    disabled={disabled || paused || sending || (preparingMedia && attachEligible && !editingMessage)}
                     editing={mode?.kind === 'edit'}
                     file={hasSendableStaged && mode?.kind !== 'edit'}
                     label={mode?.kind === 'edit' ? chat.saveEdit : copy.send}
@@ -5128,7 +5152,7 @@ function MatrixComposer({
                 accept={photosOnly ? BOT_API_PHOTO_MIME_TYPES.join(',') : 'image/*,video/*'}
                 aria-label={copy.attachPhotos}
                 className="sr-only"
-                disabled={disabled || !attachEligible || photosEditing}
+                disabled={disabled || !attachEligible || editingMessage}
                 multiple
                 onChange={stagePhotoOrVideo}
                 ref={photoInput}
@@ -5138,7 +5162,7 @@ function MatrixComposer({
               <input
                 aria-label={copy.attach}
                 className="sr-only"
-                disabled={disabled || !filesEligible}
+                disabled={disabled || !filesEligible || editingMessage}
                 multiple
                 onChange={stageAttachment}
                 ref={fileInput}
