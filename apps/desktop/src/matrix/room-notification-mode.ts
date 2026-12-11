@@ -9,6 +9,7 @@ import {
   RuleId
 } from 'matrix-js-sdk'
 
+import { APP_BOT_CHAT_CHIPS_SIGNAL } from '../../shared/matrix'
 import type { MatrixNotificationOverride, MatrixRoomNotificationMode } from '../../shared/matrix-notification-policy'
 
 const GLOBAL = 'global'
@@ -154,4 +155,50 @@ export async function writeRoomNotificationMode(
   }
 
   requireActive()
+}
+
+/** The account-wide rule that keeps an app bot's chip signal (`io.atum.chat_chips`, a body-less timeline event)
+ * silent everywhere. Override rules run before room rules, so it holds even in a room set to All messages.
+ * Rule ids starting with `.` are reserved for server defaults, so the id has no leading dot. */
+export const CHAT_CHIPS_QUIET_RULE_ID = 'atum.chat_chips'
+export const CHAT_CHIPS_SIGNAL_TYPE = APP_BOT_CHAT_CHIPS_SIGNAL
+
+function quietRuleCurrent(rule: IPushRule | undefined) {
+  const condition = rule?.conditions?.[0]
+
+  return Boolean(
+    rule && rule.enabled && rule.actions.length === 0 && rule.conditions?.length === 1 &&
+    condition?.kind === ConditionKind.EventMatch && condition.key === 'type' && condition.pattern === CHAT_CHIPS_SIGNAL_TYPE
+  )
+}
+
+/**
+ * Once per account, idempotent: install the override that silences the chip signal. Reads the synced rules
+ * first, so an account that already has it (from this or another client) makes no request. Failures are
+ * left to the next sign-in; they only mean an All-messages room may badge a signal.
+ */
+export async function ensureChatChipsQuietRule(client: MatrixClient, active: () => boolean): Promise<'present' | 'installed'> {
+  const existing = client.pushRules?.global.override?.find(rule => rule.rule_id === CHAT_CHIPS_QUIET_RULE_ID)
+
+  if (quietRuleCurrent(existing)) {
+    return 'present'
+  }
+
+  if (!active()) {
+    throw new Error('matrix_push_rule_unavailable')
+  }
+
+  await client.addPushRule(GLOBAL, PushRuleKind.Override, CHAT_CHIPS_QUIET_RULE_ID, {
+    conditions: [{ kind: ConditionKind.EventMatch, key: 'type', pattern: CHAT_CHIPS_SIGNAL_TYPE }],
+    actions: []
+  })
+
+  if (existing && !existing.enabled) {
+    if (!active()) {
+      throw new Error('matrix_push_rule_unavailable')
+    }
+    await client.setPushRuleEnabled(GLOBAL, PushRuleKind.Override, CHAT_CHIPS_QUIET_RULE_ID, true)
+  }
+
+  return 'installed'
 }
