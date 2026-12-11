@@ -149,6 +149,22 @@ describe('native Work plan facts', () => {
     expect(await reporter.refresh(target, async () => ({}), 'codex')).toBe(false)
   })
 
+  it('reports a landed change even when a sibling plan\'s report is refused in the same batch', async () => {
+    let refuseCodex = true
+    const { root, target, bodies } = fixture(body =>
+      (refuseCodex && body.provider === 'codex' ? new Response(null, { status: 503 }) : acknowledges(body)))
+    const reporter = new WorkPlanFacts(root)
+    const read = async (): Promise<PlanCapabilities> => ({ claude: { state: 'connected', models }, codex: { state: 'connected', models } })
+
+    // Claude's sign-in lands while Codex's report is refused: the change still reaches the caller.
+    expect(await reporter.refresh(target, read)).toBe(true)
+    // The refused plan was not recorded, so the next beat sends it again.
+    refuseCodex = false
+    expect(await reporter.refresh(target, read)).toBe(true)
+    expect(await reporter.refresh(target, read)).toBe(false)
+    expect(bodies.filter(body => body.provider === 'claude')).toHaveLength(1)
+  })
+
   it('reuses a repair when another provider returns a delayed refusal for the same route', async () => {
     let finish!: () => void
     const inFlight = new Promise<void>(resolve => {finish = resolve})

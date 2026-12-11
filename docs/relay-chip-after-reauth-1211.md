@@ -104,3 +104,12 @@ All three tests fail on `origin/main` and pass with the fix. Every suite under `
 2. Run `claude auth login`, or sign in from Work's provider screen and close Settings. Within about 60 s (seconds from
    Settings), the log shows `plan=claude state=connected`, and the chip clears without a restart. A message sent then is
    answered by the plan, with no fallback notice.
+
+## Review (Sol R1, 2026-12-11)
+
+- P1 fixed: a sibling provider's refused report no longer swallows another plan's landed change. `WorkPlanFacts.report`
+  returns the change and the refused plan is retried on the next beat, because it was never recorded. An explicit
+  withdrawal still throws on any refusal. Test: "reports a landed change even when a sibling plan's report is refused".
+- P2 deferred, not blocking: scope the accelerated re-check to the lapsed provider (Work's `refreshProviders` accepts an
+  `instanceId`) and narrow the Settings-exit probe. Today both refresh every provider, at most once a minute for 30
+  minutes after a lapse plus once per Settings exit.

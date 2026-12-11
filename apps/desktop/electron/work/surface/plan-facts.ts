@@ -176,9 +176,15 @@ export class WorkPlanFacts {
     if (force) {this.enrollment.ready = batch.then(() => undefined)}
     const results = await batch
 
-    if (results.some(result => result.status === 'rejected')) {throw new Error('work_plan_fact_report_failed')}
+    const changed = results.some(result => result.status === 'fulfilled' && result.value)
 
-    return results.some(result => result.status === 'fulfilled' && result.value)
+    // A sibling provider's refusal must not swallow another plan's landed change: the window still has to re-read
+    // (REQ-RELAY-CHIP-AFTER-REAUTH). The refused plan is not recorded, so the next beat sends it again; send() logged it.
+    if (results.some(result => result.status === 'rejected') && (force || !changed)) {
+      throw new Error('work_plan_fact_report_failed')
+    }
+
+    return changed
   }
 
   private async send(target: PlanFactTarget, provider: AccountPlanProvider, capability: Capability, force: boolean): Promise<boolean> {
