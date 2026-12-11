@@ -376,24 +376,24 @@ describe('useAppBotChatChips', () => {
     expect(bridge.botChips).toHaveBeenCalledTimes(2)
   })
 
-  describe('the bot’s chips revision in room state', () => {
+  describe('the bot’s chips signal revision', () => {
     const props = { accountKey: ACCOUNT, app, roomId: ROOM, eligible: true, latestBotMessageId: undefined, now: () => now }
 
     it('reads once when it rises above the revision held, and never for the same or a lower one', async () => {
       vi.useFakeTimers()
       const bridge = bridgeWith([state(3, []), state(5, [chip(5)])])
-      const { result, rerender } = useChips({ bridge, stateRevision: 3 })
+      const { result, rerender } = useChips({ bridge, signalRevision: 3 })
       await flush()
       expect(bridge.botChips).toHaveBeenCalledTimes(1)
 
-      for (const stateRevision of [3, 2, undefined]) {
-        rerender({ ...props, bridge, stateRevision })
+      for (const signalRevision of [3, 2, undefined]) {
+        rerender({ ...props, bridge, signalRevision })
         await act(async () => vi.advanceTimersByTimeAsync(CHAT_CHIPS_REVISION_DEBOUNCE_MS * 4))
       }
 
       expect(bridge.botChips).toHaveBeenCalledTimes(1)
 
-      rerender({ ...props, bridge, stateRevision: 5 })
+      rerender({ ...props, bridge, signalRevision: 5 })
       await act(async () => vi.advanceTimersByTimeAsync(CHAT_CHIPS_REVISION_DEBOUNCE_MS))
       expect(bridge.botChips).toHaveBeenCalledTimes(2)
       expect(result.current.chips.map(each => each.id)).toEqual(['c5'])
@@ -408,8 +408,8 @@ describe('useAppBotChatChips', () => {
       const { rerender } = useChips({ bridge })
       await flush()
 
-      for (const stateRevision of [2, 4, 7, 9]) {
-        rerender({ ...props, bridge, stateRevision })
+      for (const signalRevision of [2, 4, 7, 9]) {
+        rerender({ ...props, bridge, signalRevision })
         await act(async () => vi.advanceTimersByTimeAsync(CHAT_CHIPS_REVISION_DEBOUNCE_MS - 1))
       }
 
@@ -426,11 +426,11 @@ describe('useAppBotChatChips', () => {
       const { rerender } = useChips({ bridge })
       await flush()
 
-      rerender({ ...props, bridge, stateRevision: 4 })
+      rerender({ ...props, bridge, signalRevision: 4 })
       await act(async () => vi.advanceTimersByTimeAsync(CHAT_CHIPS_REVISION_DEBOUNCE_MS * 20))
       expect(bridge.botChips).toHaveBeenCalledTimes(2)
 
-      rerender({ ...props, bridge, stateRevision: 5 })
+      rerender({ ...props, bridge, signalRevision: 5 })
       await act(async () => vi.advanceTimersByTimeAsync(CHAT_CHIPS_REVISION_DEBOUNCE_MS * 20))
       expect(bridge.botChips).toHaveBeenCalledTimes(3)
     })
@@ -439,7 +439,7 @@ describe('useAppBotChatChips', () => {
       vi.useFakeTimers()
       const first = deferred<AppBotChatChipsResponse>()
       const bridge = bridgeWith([first.promise])
-      useChips({ bridge, stateRevision: 6 })
+      useChips({ bridge, signalRevision: 6 })
       await act(async () => vi.advanceTimersByTimeAsync(CHAT_CHIPS_REVISION_DEBOUNCE_MS * 4))
       expect(bridge.botChips).toHaveBeenCalledTimes(1)
 

@@ -2806,7 +2806,7 @@ function MatrixComposer({
     roomId: room.id,
     eligible: chipsEligible,
     latestBotMessageId,
-    stateRevision: chipsEligible && room.appBot?.botUserId === chipsBotUserId ? room.chatChipsRevision : undefined
+    signalRevision: chipsEligible && room.appBot?.botUserId === chipsBotUserId ? room.chatChipsRevision : undefined
   })
   const driveSelection = useStore($matrixDriveTaskSelection)
   const driveCopy = matrixDriveCopy[locale]

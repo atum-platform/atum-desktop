@@ -127,7 +127,7 @@ import {
   showAppBotDm
 } from './app-bot-dm'
 import { waitForRoom } from './app-bot-room-wait'
-import { appBotChatChipsRevision, type AppBotReceipts, sendAppBotRead, sendAppBotState } from './app-bots/bot-room-signals'
+import { appBotChatChipsRevision, type AppBotReceipts, sendAppBotChipsSignal, sendAppBotRead } from './app-bots/bot-room-signals'
 import { appShortcuts } from './app-shortcuts'
 import {
   adoptAssistantRoomInvitation,
@@ -2051,7 +2051,9 @@ export async function startMatrixSdk(
       .map(r => {
         const appBot = appBots.get(r.roomId)
         const joined = r.getMyMembership() === 'join'
-        const chatChipsRevision = appBot && joined ? appBotChatChipsRevision(r, appBot.botUserId) : undefined
+        const chatChipsRevision = appBot && joined
+          ? appBotChatChipsRevision(r.getLiveTimeline().getEvents(), appBot.botUserId)
+          : undefined
         const roomTyping = joined ? typingIn(r, ignored) : undefined
         const plain = plainConfirmed(r)
         const encryptionPending = !plain && !r.hasEncryptionStateEvent() && plainVerdicts.get(r.roomId) !== false
@@ -7403,12 +7405,12 @@ export async function startMatrixSdk(
 
         return sendAppBotRead(client, command.roomId, command.eventId, appBotReceipts)
 
-      case 'appBotState':
+      case 'appBotChipsSignal':
         if (!appBotMode) {
           throw new Error('matrix_app_bot_mode_required')
         }
 
-        return sendAppBotState(client, command)
+        return sendAppBotChipsSignal(client, command)
       case 'appBotProfile': {
         if (
           !appBotMode ||

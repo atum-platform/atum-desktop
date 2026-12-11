@@ -20,7 +20,7 @@ import type { MatrixRoom } from '../../../shared/matrix'
 export const CHAT_CHIPS_MESSAGE_DEBOUNCE_MS = 800
 /** The window coming forward reads again at most this often (every app read shares one bucket). */
 export const CHAT_CHIPS_FOCUS_MIN_GAP_MS = 15_000
-/** A burst of chips revisions from the bot's room state settles into one read. */
+/** A burst of chips signals from the bot settles into one read. */
 export const CHAT_CHIPS_REVISION_DEBOUNCE_MS = 250
 /** A dismissal the platform refused twice for a newer set is let go, so it cannot loop. */
 const MAX_DISMISS_ATTEMPTS = 2
@@ -162,7 +162,7 @@ export interface UseAppBotChatChipsInput {
   latestBotMessageId: string | undefined
   /** The room's `io.atum.chat_chips` revision from the declared bot (`MatrixRoom.chatChipsRevision`):
    * above the revision held here, it asks again once. Absent when the bot never sent one. */
-  stateRevision?: number
+  signalRevision?: number
   now?: () => number
 }
 
@@ -181,7 +181,7 @@ export interface AppBotChatChipsState {
  * and a failure is never surfaced: ordinary chat stays exactly as it was.
  */
 export function useAppBotChatChips(input: UseAppBotChatChipsInput): AppBotChatChipsState {
-  const { bridge, accountKey, app, roomId, eligible, latestBotMessageId, stateRevision } = input
+  const { bridge, accountKey, app, roomId, eligible, latestBotMessageId, signalRevision } = input
   const now = input.now ?? Date.now
   const nowRef = useRef(now)
   nowRef.current = now
@@ -438,23 +438,23 @@ export function useAppBotChatChips(input: UseAppBotChatChipsInput): AppBotChatCh
   const askedRevision = useRef<{ scope: string; revision: number } | null>(null)
 
   useEffect(() => {
-    if (!scope || stateRevision === undefined || heldRevision === undefined || stateRevision <= heldRevision) {
+    if (!scope || signalRevision === undefined || heldRevision === undefined || signalRevision <= heldRevision) {
       return
     }
 
     const asked = askedRevision.current
 
-    if (asked?.scope === scope && stateRevision <= asked.revision) {
+    if (asked?.scope === scope && signalRevision <= asked.revision) {
       return
     }
 
     const timer = setTimeout(() => {
-      askedRevision.current = { scope, revision: stateRevision }
+      askedRevision.current = { scope, revision: signalRevision }
       read()
     }, CHAT_CHIPS_REVISION_DEBOUNCE_MS)
 
     return () => clearTimeout(timer)
-  }, [heldRevision, read, scope, stateRevision])
+  }, [heldRevision, read, scope, signalRevision])
 
   const chips = useMemo(
     () => (current ? effectiveChatChips(current.chips, clock).filter(chip => !hidden.has(chip.instance_id)) : []),

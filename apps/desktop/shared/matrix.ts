@@ -263,9 +263,9 @@ export interface MatrixRoom {
   /** An official bot's one-to-one chat with this account (Moon, Andy), read by the SDK from the
    * room's own marker and its current members. Display only; main re-checks before a send. */
   appBot?: MatrixRoomAppBot
-  /** The newest `io.atum.chat_chips` revision (state key `''`) in an official bot's chat, only when
-   * that state was sent by the room's declared bot (`appBot.botUserId`). A wake signal only: chips
-   * themselves are always read from the Shell. Absent when the bot never sent one. */
+  /** The highest `io.atum.chat_chips` revision in an official bot's chat's loaded timeline, from
+   * plain signals sent by the room's declared bot (`appBot.botUserId`) only. A wake signal only:
+   * chips themselves are always read from the Shell. Absent when there is none. */
   chatChipsRevision?: number
   canInvite?: boolean
   /** The group's shared topic (standard `m.room.topic`), one bounded line. Display only. */
@@ -351,8 +351,9 @@ export interface MatrixRoom {
  * An official bot's chat with this account. The roster draws it inside the bot's own row (one
  * row per bot), never as a chat of its own.
  */
-/** The chips wake signal a bot sends in its chat (`appBotState`); the only state type it may send. */
-export const APP_BOT_CHAT_CHIPS_STATE = 'io.atum.chat_chips' as const
+/** The chips wake signal a bot sends in its chat (`appBotChipsSignal`): a plain timeline event type,
+ * never a message. The only type that command sends. */
+export const APP_BOT_CHAT_CHIPS_SIGNAL = 'io.atum.chat_chips' as const
 /** The largest accepted chips revision (2^31 - 1): a positive safe integer at or below this. */
 export const APP_BOT_CHAT_CHIPS_MAX_REVISION = 2_147_483_647
 
@@ -369,15 +370,17 @@ export type MatrixAppBotReadFailure =
   /** Anything else (network, rate limit, server error): nothing is known to have been sent. */
   | 'matrix_app_bot_read_unavailable'
 
-/** Closed refusals of `appBotState`. */
-export type MatrixAppBotStateFailure =
+/** Closed refusals of `appBotChipsSignal`. */
+export type MatrixAppBotChipsSignalFailure =
   | 'matrix_app_bot_mode_required'
-  /** Not `io.atum.chat_chips` with state key `''` and exactly `{ revision }` in range, or a bad room id. */
-  | 'matrix_app_bot_state_invalid'
-  | 'matrix_app_bot_state_not_joined'
-  /** The bot's power level is below what the room requires for this state type. */
-  | 'matrix_app_bot_state_forbidden'
-  | 'matrix_app_bot_state_unavailable'
+  /** A bad room id, a revision outside 1..2^31-1, or any field besides `roomId` and `revision`. */
+  | 'matrix_app_bot_chips_signal_invalid'
+  | 'matrix_app_bot_chips_signal_not_joined'
+  /** The room is encrypted, or its encryption state is not known: nothing is sent. */
+  | 'matrix_app_bot_signal_encrypted'
+  /** The server refused the send (`M_FORBIDDEN`). */
+  | 'matrix_app_bot_chips_signal_forbidden'
+  | 'matrix_app_bot_chips_signal_unavailable'
 
 export interface MatrixRoomAppBot {
   appId: string
@@ -2184,15 +2187,10 @@ export type MatrixSdkCommand =
    * event id; an event older than the bot's current receipt is a no-op success that sends nothing.
    * Refusals: `MatrixAppBotReadFailure`. */
   | { kind: 'appBotRead'; roomId: string; eventId: string }
-  /** The one allowlisted room state a bot may send: the chips wake signal (`appBotState`).
-   * Resolves to the state event's id. Refusals: `MatrixAppBotStateFailure`. */
-  | {
-      kind: 'appBotState'
-      roomId: string
-      type: typeof APP_BOT_CHAT_CHIPS_STATE
-      stateKey: ''
-      content: { revision: number }
-    }
+  /** The chips wake signal (`appBotChipsSignal`): one plain, body-less `io.atum.chat_chips`
+   * timeline event with exactly `{ revision }`, in an unencrypted room only. Resolves to its event
+   * id. Refusals: `MatrixAppBotChipsSignalFailure`. */
+  | { kind: 'appBotChipsSignal'; roomId: string; revision: number }
   | { kind: 'appBotProfile'; displayName: string; avatar?: Uint8Array; mimeType?: 'image/png' }
   | { kind: 'appBotRoomState'; roomId: string; type: string; content?: Record<string, unknown> }
   | { kind: 'appBotDeviceKeys' }

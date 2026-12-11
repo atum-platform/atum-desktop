@@ -6,9 +6,9 @@ the second one into a chips read within seconds. Requested by Platform for two o
 App-agnostic throughout: no app slug, name or id appears in this code.
 
 Code: `apps/desktop/src/matrix/app-bots/bot-room-signals.ts` (both commands, the projection
-reader), wired in `apps/desktop/src/matrix/sdk.ts` (`case 'appBotRead'`, `case 'appBotState'`,
-room projection `chatChipsRevision`), types in `apps/desktop/shared/matrix.ts`, listener in
-`apps/desktop/src/matrix/app-bots/chat-chips.ts`.
+reader), wired in `apps/desktop/src/matrix/sdk.ts` (`case 'appBotRead'`,
+`case 'appBotChipsSignal'`, room projection `chatChipsRevision`), types in
+`apps/desktop/shared/matrix.ts`, listener in `apps/desktop/src/matrix/app-bots/chat-chips.ts`.
 
 ## `appBotRead`
 
@@ -42,83 +42,97 @@ Closed error codes (`MatrixAppBotReadFailure`):
 | `matrix_app_bot_read_event_not_found` | event fetch `M_NOT_FOUND`/`M_FORBIDDEN`, event in another room, or receipt POST `M_NOT_FOUND` |
 | `matrix_app_bot_read_unavailable` | anything else (network, rate limit, 5xx) |
 
-## `appBotState`
+## `appBotChipsSignal` (replaces the never-shipped `appBotState`)
 
 ```ts
-{ kind: 'appBotState'; roomId: string; type: 'io.atum.chat_chips'; stateKey: ''; content: { revision: number } }
-// resolves to the state event id
+{ kind: 'appBotChipsSignal'; roomId: string; revision: number }  // resolves to the event id
 ```
 
-- Allowlist, not a generic state writer: type exactly `io.atum.chat_chips`, state key exactly
-  `''`, content exactly `{ revision }` (no other keys).
+- Sends ONE non-state timeline event as the bot: type exactly `io.atum.chat_chips`, content
+  exactly `{ revision }`. No `body`, no `msgtype`, no other key, so no client draws a message or a
+  room-list line for it, and a plain `io.atum.chat_chips` matches no default notify push rule.
+- Not a generic sender: the type is fixed and any field besides `kind`, `roomId`, `revision` is
+  refused.
 - `revision`: positive safe integer, `1 <= revision <= 2^31 - 1` (`APP_BOT_CHAT_CHIPS_MAX_REVISION`).
 - App-bot session only; canonical room id; bot joined.
-- Power is checked locally first (`RoomState.maySendStateEvent`); a server `M_FORBIDDEN` maps to the
-  same code. Power levels are never changed.
-- Sends one state event; content sent is exactly `{ revision }`.
+- **Unencrypted rooms only.** The SDK's plain-room answer for bot rooms (`plainRoomAnswer`:
+  synced encryption state plus the crypto store) must say plain; encrypted, or not known in time,
+  is refused and nothing is sent. Reason: encrypted, the event travels as `m.room.encrypted`, which
+  the default `.m.rule.encrypted` / `.m.rule.encrypted_room_one_to_one` push rules turn into a
+  notification and unread badge on every client.
+- Power levels are neither checked nor changed: a timeline event falls under `events_default`
+  (0 in a private chat), so a bot at 0 can send it in every app-bot DM.
+- Sent through `client.sendEvent` (the normal send path; it would encrypt in a room the crypto
+  store knows is encrypted, as a second guard).
 
-Closed error codes (`MatrixAppBotStateFailure`):
+Closed error codes (`MatrixAppBotChipsSignalFailure`):
 
 | Code | When |
 | --- | --- |
 | `matrix_app_bot_mode_required` | not an app-bot session |
-| `matrix_app_bot_state_invalid` | wrong type, state key, content shape, revision, or bad room id |
-| `matrix_app_bot_state_not_joined` | bot not joined |
-| `matrix_app_bot_state_forbidden` | bot's power below what the room requires for this type |
-| `matrix_app_bot_state_unavailable` | anything else |
+| `matrix_app_bot_chips_signal_invalid` | bad room id, revision out of range / not an integer, or any extra field |
+| `matrix_app_bot_chips_signal_not_joined` | bot not joined |
+| `matrix_app_bot_signal_encrypted` | room encrypted, or its encryption state not known: nothing sent |
+| `matrix_app_bot_chips_signal_forbidden` | the server refused the send (`M_FORBIDDEN`) |
+| `matrix_app_bot_chips_signal_unavailable` | anything else |
 
-All nine new codes are in the SDK seam's closed vocabulary (`src/matrix/sdk-error-code.ts`).
+All read and signal codes are in the SDK seam's closed vocabulary (`src/matrix/sdk-error-code.ts`).
 
-## Power-level finding
+### Why not room state (the power-level finding)
 
-Matrix rule: a state event type not listed in `power_levels.events` needs `state_default`.
-Synapse's `private_chat` preset writes `users: {creator: 100}`, `users_default: 0`,
-`state_default: 50`, and an `events` map listing only standard `m.room.*` types. So
-`io.atum.chat_chips` needs **50** in a default private DM.
-
-How app-bot DMs are created in this repo (both via `createConversation`,
-`src/matrix/conversations.ts`, `preset: private_chat`, no `power_level_content_override` for
-these paths):
-
-| Creation path | Creator | Bot's level | Can the bot send `io.atum.chat_chips` in existing rooms? |
-| --- | --- | --- | --- |
-| Person-created (Desktop `createAppBotRoom`, `sdk.ts`; used when the platform answers `create` or is unavailable) | person | 0 (`users_default`) | **No** (`matrix_app_bot_state_forbidden`) |
-| Bot-created (bot-side `appBotDirectRoomWith`, `sdk.ts`) | bot | 100 | **Yes** |
-| Platform-named canonical rooms (`bot/start` answers `ready`) | created outside this repo | depends on who created it | Yes only if the bot created it, or the room's power levels give it >= 50 / list the type at <= its level |
-
-On room version 12 (creators are privileged by the create event rather than `users`), the answer
-is the same: the creator can, an invited bot at `users_default` 0 cannot.
-
-Options for Platform (no migration done here):
-
-1. New rooms: set the level at creation. Caveat: Synapse merges `power_level_content_override`
-   **shallowly**, so an `events` key replaces the preset's whole `events` map. Pass the full map,
-   e.g. the preset's defaults plus `"io.atum.chat_chips": 0`, not just the new entry. For
-   person-created rooms this override belongs in Desktop's `createAppBotRoom`; that is a separate
-   change, not made here.
-2. A non-state timeline signal. Note: Desktop already reads chips (debounced) after any new
-   message from the bot (`latestBotMessageId`), so a visible bot message already triggers a read; a
-   custom non-message event type would need its own projection (follow-up).
+The first version sent `io.atum.chat_chips` as room state. A state type not listed in
+`power_levels.events` needs `state_default`, which Synapse's `private_chat` preset sets to 50.
+Desktop creates most app-bot DMs itself (`createAppBotRoom` -> `createConversation`,
+`preset: private_chat`, no `power_level_content_override`), so the person is 100 and the bot is 0:
+the bot could not send that state in existing person-created rooms (only in rooms it created
+itself, as `appBotDirectRoomWith` does). Platform will not migrate power levels, so the signal is a
+timeline event, which needs only `events_default` (0).
 
 ## Desktop listener
 
-- Projection: for a joined room the SDK recognises as an official bot's chat
-  (`appBotDmRooms`, the account's marker + current members), the room snapshot gets
-  `chatChipsRevision` from the `io.atum.chat_chips` state (key `''`) only when its sender is that
-  room's declared `appBot.botUserId` and the revision is valid. Absent otherwise.
-- `useAppBotChatChips` gains an optional `stateRevision` (wired in `app.tsx` only for the
-  chips-eligible room whose declared bot is the catalog bot). When it is above the revision held
-  from the last Shell read, one read runs after `CHAT_CHIPS_REVISION_DEBOUNCE_MS` (250 ms), so a
-  burst coalesces. Same or lower does nothing. Before the first read lands nothing extra happens.
-  Each revision asks at most once, so a Shell that lags the signal is not polled; the next
-  revision asks again. No new polling.
-- The state is a wake signal only; chips stay authoritative in the Shell. If the state never
-  exists in a room (the forbidden case above), behaviour is exactly as before.
+- Projection (`sdk.ts` room projection -> `appBotChatChipsRevision`): for a joined room the SDK
+  recognises as an official bot's chat (`appBotDmRooms`: the account's marker + current members),
+  `MatrixRoom.chatChipsRevision` is the HIGHEST revision among the loaded live timeline's
+  `io.atum.chat_chips` events that are plain (wire type is the clear type, not encrypted), not
+  redacted, not state, sent by that room's declared `appBot.botUserId`, with content exactly
+  `{ revision }` in range. Everything else is ignored. Absent when there is none.
+- `useAppBotChatChips` takes an optional `signalRevision` (wired in `app.tsx` only for the
+  chips-eligible room whose declared bot is the catalog bot). Above the revision held from the
+  last Shell read: one read after `CHAT_CHIPS_REVISION_DEBOUNCE_MS` (250 ms), so a burst
+  coalesces. Same or lower: nothing. Before the first read lands nothing extra happens. Each
+  revision asks at most once, so a Shell that lags the signal is not polled.
+- The signal is a wake-up only; chips stay authoritative in the Shell.
+
+### Visibility: the signal is never a message
+
+Every path that turns timeline events into something visible admits only message types, so a
+plain `io.atum.chat_chips` event is excluded without new filtering code:
+
+| Path | Where | Why it is excluded |
+| --- | --- | --- |
+| Transcript | `matrixMessage` (`src/matrix/message.ts`) | returns `null` for any type other than `m.room.message`, sticker, poll start (or a decryption failure) |
+| Chat-list preview / last line | `previewOf` / `messageLike` (`src/matrix/room-preview.ts`) | `messageLike` admits only message, sticker, `m.room.encrypted`, poll start |
+| Unread dot | `matrixRoomUnread` (`room-preview.ts`) | same `messageLike` test |
+| "Has the chat started" | `matrixRoomDialogue` (`room-preview.ts`) | same `messageLike` test |
+| Desktop OS notifications | `watchMatrixNotifications` `deliver` (`src/matrix/notifications.ts`) | only `m.room.message` |
+| Unread count badge | server `unread_notifications` | no default push rule matches a plain `io.atum.chat_chips` (see residual risk) |
+| Search, link previews, unread line, read-up-to | built from projected messages | the event is never a projected message |
+
+Tests cover transcript, preview, unread dot and the projected unread count.
+
+### Residual risk
+
+- A room the person set to "All messages" (`writeRoomNotificationMode` `all`) has a room-specific
+  push rule with `notify` and no conditions; Matrix applies room rules to every event type, so the
+  homeserver would count (and push) each plain signal in that room. Default and mention-only rooms
+  are unaffected. Possible fixes, not made here: a per-account override rule
+  `{ type == io.atum.chat_chips } -> []` written by clients, or a server-side base rule.
+- An encrypted room's `io.atum.chat_chips` (not sendable through this command) would show as
+  "waiting for this message" until decrypted, like any encrypted event; it is never projected.
 
 ## Verification
 
-Focused vitest (`sdk-plain-rooms.test.ts` "an official bot's read receipt and chips signal",
-`chat-chips.test.tsx` "the bot's chips revision in room state"): 15 of the 17 new tests fail on
-`origin/main` (the 2 that pass there are negative cases: state from a non-bot sender or invalid
-revision is not projected; no extra read when the first read already carries the revision).
-`npm run typecheck`, eslint on changed files, `scripts/public_guard.py` pass.
+Focused vitest: `sdk-plain-rooms.test.ts` "an official bot's read receipt and chips signal"
+(appBotRead, appBotChipsSignal, the person's chat and the chips signal) and `chat-chips.test.tsx`
+"the bot's chips signal revision". 16 of 18 new tests fail on `origin/main`; the 2 that pass there
+are negative cases. `npm run typecheck`, eslint on changed files, `scripts/public_guard.py` pass.

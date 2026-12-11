@@ -1,12 +1,13 @@
-import { type MatrixClient, Method, ReceiptType, type Room } from 'matrix-js-sdk'
+import { type MatrixClient, type MatrixEvent, Method, ReceiptType, type Room } from 'matrix-js-sdk'
 
 import {
   APP_BOT_CHAT_CHIPS_MAX_REVISION,
-  APP_BOT_CHAT_CHIPS_STATE,
-  type MatrixAppBotReadFailure,
-  type MatrixAppBotStateFailure
+  APP_BOT_CHAT_CHIPS_SIGNAL,
+  type MatrixAppBotChipsSignalFailure,
+  type MatrixAppBotReadFailure
 } from '../../../shared/matrix'
 import { isCanonicalMatrixRoomId } from '../../../shared/matrix-app-bot-dm'
+import { plainRoomAnswer } from '../plain-room'
 
 /**
  * Two narrow signals an app bot's SDK session sends into its own rooms, and the one the person's
@@ -15,13 +16,15 @@ import { isCanonicalMatrixRoomId } from '../../../shared/matrix-app-bot-dm'
  * - `appBotRead`: a public, unthreaded `m.read` receipt as the bot on exactly one event. It never
  *   looks at the live timeline (an app-bot client removes plaintext events from it), never moves to
  *   another event, and writes no `m.fully_read`, account data, roster or classification.
- * - `appBotState`: the chips wake signal `io.atum.chat_chips` (state key `''`, `{ revision }`).
- *   It is not a generic state writer: every other type, key or shape is refused.
+ * - `appBotChipsSignal`: one plain, body-less timeline event `io.atum.chat_chips` with exactly
+ *   `{ revision }`, in a room known to be unencrypted. Not a generic sender: nothing else is sent.
+ *   Encrypted it would arrive as `m.room.encrypted`, which the default `.m.rule.encrypted` push
+ *   rules turn into a notification and an unread badge on every client, so it is refused there.
  */
 
 const EVENT_ID = /^\$[!-~]+$/u
 
-function failure(code: MatrixAppBotReadFailure | MatrixAppBotStateFailure): Error {
+function failure(code: MatrixAppBotReadFailure | MatrixAppBotChipsSignalFailure): Error {
   return new Error(code)
 }
 
@@ -38,12 +41,50 @@ export function isAppBotChatChipsRevision(value: unknown): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 1 && value <= APP_BOT_CHAT_CHIPS_MAX_REVISION
 }
 
-/** The room's current chips revision, only when the room's declared bot sent it. */
-export function appBotChatChipsRevision(room: Room, botUserId: string): number | undefined {
-  const event = room.currentState.getStateEvents(APP_BOT_CHAT_CHIPS_STATE, '')
-  const revision: unknown = event?.getContent()?.revision
+/** `{ revision }` and nothing else. */
+function signalRevision(content: unknown): number | undefined {
+  if (typeof content !== 'object' || content === null || Array.isArray(content)) {
+    return undefined
+  }
 
-  return event && event.getSender() === botUserId && isAppBotChatChipsRevision(revision) ? revision : undefined
+  const keys = Object.keys(content)
+  const revision: unknown = (content as Record<string, unknown>).revision
+
+  return keys.length === 1 && keys[0] === 'revision' && isAppBotChatChipsRevision(revision) ? revision : undefined
+}
+
+/** Whether this event is a chips signal of any shape: never a message, preview or unread. */
+export function isAppBotChipsSignalEvent(event: MatrixEvent): boolean {
+  return event.getType() === APP_BOT_CHAT_CHIPS_SIGNAL
+}
+
+/**
+ * The highest chips revision in the room's loaded timeline, counting only plain (never
+ * encrypted) signals sent by the room's declared bot with exactly `{ revision }`.
+ */
+export function appBotChatChipsRevision(events: readonly MatrixEvent[], botUserId: string): number | undefined {
+  let highest: number | undefined
+
+  for (const event of events) {
+    if (
+      event.getType() !== APP_BOT_CHAT_CHIPS_SIGNAL ||
+      event.getWireType() !== APP_BOT_CHAT_CHIPS_SIGNAL ||
+      event.isEncrypted() ||
+      event.isRedacted() ||
+      event.isState() ||
+      event.getSender() !== botUserId
+    ) {
+      continue
+    }
+
+    const revision = signalRevision(event.getContent())
+
+    if (revision !== undefined && (highest === undefined || revision > highest)) {
+      highest = revision
+    }
+  }
+
+  return highest
 }
 
 /** What the bot last receipted in a room from this session, before sync echoes it. */
@@ -138,47 +179,43 @@ export async function sendAppBotRead(
   return eventId
 }
 
-export interface AppBotStateRequest {
-  roomId: unknown
-  type: unknown
-  stateKey: unknown
-  content: unknown
-}
+const SIGNAL_FIELDS = new Set(['kind', 'roomId', 'revision'])
 
-/** Send the chips wake signal. Resolves to the state event's id. */
-export async function sendAppBotState(client: MatrixClient, request: AppBotStateRequest): Promise<string> {
-  const content = request.content as Record<string, unknown> | null
-
+/**
+ * Send the chips wake signal: one plain `io.atum.chat_chips` timeline event with exactly
+ * `{ revision }`. Resolves to its event id. Refused unless the crypto store confirms the room is
+ * unencrypted (unknown is refused). Power levels are neither checked nor changed: the type falls
+ * under `events_default` (0 in a private chat), as any message does.
+ */
+export async function sendAppBotChipsSignal(
+  client: MatrixClient,
+  request: { roomId: unknown; revision: unknown }
+): Promise<string> {
   if (
     !isCanonicalMatrixRoomId(request.roomId) ||
-    request.type !== APP_BOT_CHAT_CHIPS_STATE ||
-    request.stateKey !== '' ||
-    typeof content !== 'object' ||
-    content === null ||
-    Array.isArray(content) ||
-    Object.keys(content).length !== 1 ||
-    !isAppBotChatChipsRevision(content.revision)
+    !isAppBotChatChipsRevision(request.revision) ||
+    Object.keys(request).some(key => !SIGNAL_FIELDS.has(key))
   ) {
-    throw failure('matrix_app_bot_state_invalid')
+    throw failure('matrix_app_bot_chips_signal_invalid')
   }
 
   const room = client.getRoom(request.roomId)
-  const me = client.getSafeUserId()
 
   if (!room || room.getMyMembership() !== 'join') {
-    throw failure('matrix_app_bot_state_not_joined')
+    throw failure('matrix_app_bot_chips_signal_not_joined')
   }
 
-  // A private chat's `state_default` is 50 and this type has no `events` entry of its own unless
-  // the room's creator gave it one: a bot at 0 is refused here, and the server would refuse it too.
-  if (!room.currentState.maySendStateEvent(APP_BOT_CHAT_CHIPS_STATE, me)) {
-    throw failure('matrix_app_bot_state_forbidden')
+  // The SDK's own plain-room answer for bot rooms: synced state and the crypto store both.
+  if ((await plainRoomAnswer(client, room)) !== true) {
+    throw failure('matrix_app_bot_signal_encrypted')
   }
 
   const sent = await client
-    .sendStateEvent(request.roomId, APP_BOT_CHAT_CHIPS_STATE as never, { revision: content.revision } as never, '')
+    .sendEvent(request.roomId, APP_BOT_CHAT_CHIPS_SIGNAL as never, { revision: request.revision } as never)
     .catch((error: unknown) => {
-      throw failure(errcode(error) === 'M_FORBIDDEN' ? 'matrix_app_bot_state_forbidden' : 'matrix_app_bot_state_unavailable')
+      throw failure(
+        errcode(error) === 'M_FORBIDDEN' ? 'matrix_app_bot_chips_signal_forbidden' : 'matrix_app_bot_chips_signal_unavailable'
+      )
     })
 
   return sent.event_id
