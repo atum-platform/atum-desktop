@@ -27,6 +27,8 @@ export const CHAT_CHIPS_MESSAGE_DEBOUNCE_MS = 800
 export const CHAT_CHIPS_MESSAGE_BACKOFF_MS: readonly number[] = [CHAT_CHIPS_MESSAGE_DEBOUNCE_MS, 2_000, 5_000, 10_000]
 /** The window coming forward reads again at most this often (every app read shares one bucket). */
 export const CHAT_CHIPS_FOCUS_MIN_GAP_MS = 15_000
+/** A burst of chips signals from the bot settles into one read. */
+export const CHAT_CHIPS_REVISION_DEBOUNCE_MS = 250
 /** A dismissal the platform refused twice for a newer set is let go, so it cannot loop. */
 const MAX_DISMISS_ATTEMPTS = 2
 /** setTimeout's ceiling; a later expiry is looked at again when this one fires. */
@@ -244,6 +246,9 @@ export interface UseAppBotChatChipsInput {
   eligible: boolean
   /** The newest message the bot sent in this room: a change asks again, debounced. */
   latestBotMessageId: string | undefined
+  /** The room's `io.atum.chat_chips` revision from the declared bot (`MatrixRoom.chatChipsRevision`):
+   * above the revision held here, it asks again once. Absent when the bot never sent one. */
+  signalRevision?: number
   now?: () => number
 }
 
@@ -265,7 +270,7 @@ export interface AppBotChatChipsState {
  * and a failure is never surfaced: ordinary chat stays exactly as it was.
  */
 export function useAppBotChatChips(input: UseAppBotChatChipsInput): AppBotChatChipsState {
-  const { bridge, accountKey, app, roomId, eligible, latestBotMessageId } = input
+  const { bridge, accountKey, app, roomId, eligible, latestBotMessageId, signalRevision } = input
   const now = input.now ?? Date.now
   const nowRef = useRef(now)
   nowRef.current = now
@@ -274,6 +279,8 @@ export function useAppBotChatChips(input: UseAppBotChatChipsInput): AppBotChatCh
   const scope = eligible && accountKey && slug ? chatChipsScopeKey(accountKey, slug, roomId) : ''
 
   const [result, setResult] = useState<{ scope: string; value: AppBotChatChipsResponse } | null>(null)
+  /** The scope whose latest read failed with nothing held: a chips signal may still ask again. */
+  const [failedScope, setFailedScope] = useState('')
   const [hidden, setHidden] = useState<ReadonlySet<string>>(() => new Set())
   const [clock, setClock] = useState(() => now())
   const seq = useRef(0)
@@ -392,6 +399,10 @@ export function useAppBotChatChips(input: UseAppBotChatChipsInput): AppBotChatCh
       },
       () => {
         // Unavailable, offline or refused: keep whatever this scope last showed.
+        if (ticket === seq.current && scopeRef.current === asked) {
+          setFailedScope(asked)
+        }
+
         return null
       }
     )
@@ -660,6 +671,31 @@ export function useAppBotChatChips(input: UseAppBotChatChipsInput): AppBotChatCh
 
   // A cached set shown on open is filtered at the current time, not the previous chat's clock.
   const viewClock = result?.scope === scope ? clock : Math.max(clock, now())
+
+  // The bot published a newer revision than the one held here: one coalesced read. Each revision
+  // asks at most once, so a Shell that lags the signal is not polled; the next signal asks again.
+  // A failed read holds nothing (0), so a later signal still asks.
+  const heldRevision = current?.revision ?? (failedScope === scope && scope ? 0 : undefined)
+  const askedRevision = useRef<{ scope: string; revision: number } | null>(null)
+
+  useEffect(() => {
+    if (!scope || signalRevision === undefined || heldRevision === undefined || signalRevision <= heldRevision) {
+      return
+    }
+
+    const asked = askedRevision.current
+
+    if (asked?.scope === scope && signalRevision <= asked.revision) {
+      return
+    }
+
+    const timer = setTimeout(() => {
+      askedRevision.current = { scope, revision: signalRevision }
+      read()
+    }, CHAT_CHIPS_REVISION_DEBOUNCE_MS)
+
+    return () => clearTimeout(timer)
+  }, [heldRevision, read, scope, signalRevision])
 
   const chips = useMemo(() => {
     if (!current) {

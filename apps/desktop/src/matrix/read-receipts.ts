@@ -1,6 +1,7 @@
 import { ClientEvent, type MatrixClient, type MatrixEvent, type Room, RoomEvent, type SyncState } from 'matrix-js-sdk'
 import type { IRoomTimelineData } from 'matrix-js-sdk/lib/models/event-timeline-set'
 
+import { APP_BOT_CHAT_CHIPS_SIGNAL } from '../../shared/matrix'
 import { matrixSyncApplied } from '../../shared/matrix-sync-health'
 
 import { matrixRoomTimelineEvents } from './threads'
@@ -18,9 +19,13 @@ export const READ_RETRY_MS = [1_000, 4_000, 15_000] as const
  * an event the server knows.
  *
  * Only the displayed main window counts. Group and Team Space threads use their own receipts.
+ * An app bot's chips signal (`io.atum.chat_chips`) is a wake-up, never something the person saw:
+ * it never moves this account's read state (its own "older" event stays the target).
  */
 export function latestSettledEvent(room: Room): MatrixEvent | undefined {
-  const settled = (event: MatrixEvent) => Boolean(event.getId()?.startsWith('$')) && event.status === null
+  const settled = (event: MatrixEvent) =>
+    Boolean(event.getId()?.startsWith('$')) && event.status === null && event.getType() !== APP_BOT_CHAT_CHIPS_SIGNAL
+
   const events = matrixRoomTimelineEvents(room)
   let latest: MatrixEvent | undefined
 

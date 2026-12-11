@@ -263,6 +263,10 @@ export interface MatrixRoom {
   /** An official bot's one-to-one chat with this account (Moon, Andy), read by the SDK from the
    * room's own marker and its current members. Display only; main re-checks before a send. */
   appBot?: MatrixRoomAppBot
+  /** The highest `io.atum.chat_chips` revision in an official bot's chat's loaded timeline, from
+   * plain signals sent by the room's declared bot (`appBot.botUserId`) only. A wake signal only:
+   * chips themselves are always read from the Shell. Absent when there is none. */
+  chatChipsRevision?: number
   canInvite?: boolean
   /** The group's shared topic (standard `m.room.topic`), one bounded line. Display only. */
   topic?: string
@@ -347,6 +351,37 @@ export interface MatrixRoom {
  * An official bot's chat with this account. The roster draws it inside the bot's own row (one
  * row per bot), never as a chat of its own.
  */
+/** The chips wake signal a bot sends in its chat (`appBotChipsSignal`): a plain timeline event type,
+ * never a message. The only type that command sends. */
+export const APP_BOT_CHAT_CHIPS_SIGNAL = 'io.atum.chat_chips' as const
+/** The largest accepted chips revision (2^31 - 1): a positive safe integer at or below this. */
+export const APP_BOT_CHAT_CHIPS_MAX_REVISION = 2_147_483_647
+
+/** Closed refusals of `appBotRead`. */
+export type MatrixAppBotReadFailure =
+  /** Not an app-bot SDK session. */
+  | 'matrix_app_bot_mode_required'
+  /** The room or event id is malformed. */
+  | 'matrix_app_bot_read_invalid'
+  /** The bot is not joined to the room (locally, or the server refused the receipt with M_FORBIDDEN). */
+  | 'matrix_app_bot_read_not_joined'
+  /** The event does not exist in that room, or the server will not show it to the bot. */
+  | 'matrix_app_bot_read_event_not_found'
+  /** Anything else (network, rate limit, server error): nothing is known to have been sent. */
+  | 'matrix_app_bot_read_unavailable'
+
+/** Closed refusals of `appBotChipsSignal`. */
+export type MatrixAppBotChipsSignalFailure =
+  | 'matrix_app_bot_mode_required'
+  /** A bad room id, a revision outside 1..2^31-1, or any field besides `roomId` and `revision`. */
+  | 'matrix_app_bot_chips_signal_invalid'
+  | 'matrix_app_bot_chips_signal_not_joined'
+  /** The room is encrypted, or its encryption state is not known: nothing is sent. */
+  | 'matrix_app_bot_signal_encrypted'
+  /** The server refused the send (`M_FORBIDDEN`). */
+  | 'matrix_app_bot_chips_signal_forbidden'
+  | 'matrix_app_bot_chips_signal_unavailable'
+
 export interface MatrixRoomAppBot {
   appId: string
   botUserId: string
@@ -2148,6 +2183,14 @@ export type MatrixSdkCommand =
       photo?: { bytes_base64: string; mime_type: BotApiPhotoMimeType; width: number; height: number }
     }
   | { kind: 'appBotTyping'; roomId: string; typing: boolean }
+  /** Public, unthreaded `m.read` as the bot on exactly `eventId` (`appBotRead`). Resolves to that
+   * event id; an event older than the bot's current receipt is a no-op success that sends nothing.
+   * Refusals: `MatrixAppBotReadFailure`. */
+  | { kind: 'appBotRead'; roomId: string; eventId: string }
+  /** The chips wake signal (`appBotChipsSignal`): one plain, body-less `io.atum.chat_chips`
+   * timeline event with exactly `{ revision }`, in an unencrypted room only. Resolves to its event
+   * id. Refusals: `MatrixAppBotChipsSignalFailure`. */
+  | { kind: 'appBotChipsSignal'; roomId: string; revision: number }
   | { kind: 'appBotProfile'; displayName: string; avatar?: Uint8Array; mimeType?: 'image/png' }
   | { kind: 'appBotRoomState'; roomId: string; type: string; content?: Record<string, unknown> }
   | { kind: 'appBotDeviceKeys' }
