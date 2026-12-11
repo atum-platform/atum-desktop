@@ -25,18 +25,18 @@ export const MATRIX_TURN_STYLE =
  * future default can never silence the owner's progress. They shape events, not the system prompt or
  * the tool list, so they are not part of a conversation's configuration digest.
  *
- * `platforms.matrix.tool_progress: 'off'` keeps Hermes's messaging gateway from posting its own
- * tool-status lines ("📚 Reading skill …") into the Matrix chat as messages. The Matrix gateway falls
- * back to the global `display.tool_progress` above, which is meant for the desktop's `tool.start`
- * events (tui_gateway reads only the global key). In the chat the owner sees the agent's own remarks
- * (`interim_assistant_messages`), the typing row's working line (the Atum presentation extension's
- * codes, plugins/platforms/matrix/PRESENTATION.md) and the answer, never a tool log.
+ * `platforms.matrix.tool_progress: 'all'`: Hermes's messaging gateway posts its tool-status lines ("📚 Reading skill …")
+ * into the Matrix chat, so the owner sees what the agent is doing (owner decision 2026-12-11: "I'd rather see the tool
+ * progress"). It is written out explicitly rather than left to fall back to the global key, so a Mac home or cloud
+ * sandbox that an earlier build configured with `'off'` is switched back on when this config is applied. `'all'` matches
+ * what cloud agents showed before (the gateway's global default); Hermes's narrower `'new'` (only when the tool changes)
+ * would hide repeated steps the owner asked to see.
  */
 export const MATRIX_NARRATION_DISPLAY = {
   tool_progress: 'all',
   interim_assistant_messages: true,
   show_commentary: true,
-  platforms: { matrix: { tool_progress: 'off' } }
+  platforms: { matrix: { tool_progress: 'all' } }
 } as const
 
 /**
