@@ -77,6 +77,9 @@ it('draws Moon’s bubble links in the bubble ink: its orange accent fails on th
     expect(tokens?.colors).toMatchObject({ app_bubble: '#FFFFFF', owner_bubble: '#F7F6F2', bubble_foreground: '#151515' })
     expect(style['--look-app-bubble-link']).toBe('#151515')
     expect(style['--look-owner-bubble-link']).toBe('#151515')
+    // Code cards follow the bubble's tone, not the navy ground's: both of Moon's bubbles are light.
+    expect(style['--look-app-bubble-scheme']).toBe('light')
+    expect(style['--look-owner-bubble-scheme']).toBe('light')
 
     for (const role of ['app', 'owner'] as const) {
       const fill = tokens!.colors[`${role}_bubble`]
@@ -121,6 +124,11 @@ it('keeps every link, quote bar and code fill legible on any declared bubble', (
       }
     }
   }
+})
+
+it('gives a dark bubble a dark code scheme and a light one a light scheme', () => {
+  expect(bubbleRichTextLook('#1B2230', '#FFFFFF', null).scheme).toBe('dark')
+  expect(bubbleRichTextLook('#FFFFFF', '#151515', null).scheme).toBe('light')
 })
 
 it('measures an 8-digit colour as its opaque RGB, as every look colour is', () => {

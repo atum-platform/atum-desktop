@@ -189,6 +189,7 @@ function identityStyle(tokens: LookPackChatTokens | null, accent: string | null)
       style[`--look-${role}-bubble-link`] = text.link
       style[`--look-${role}-bubble-quote-bar`] = text.quoteBar
       style[`--look-${role}-bubble-code-fill`] = text.codeFill
+      style[`--look-${role}-bubble-scheme`] = text.scheme
     }
 
     for (const role of ['owner', 'app'] as const) {

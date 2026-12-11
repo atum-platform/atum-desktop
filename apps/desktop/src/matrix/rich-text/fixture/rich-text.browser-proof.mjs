@@ -34,9 +34,16 @@ const browser = await chromium.launch({ executablePath: chrome, headless: true }
 const results = []
 
 try {
-  const page = await browser.newPage({ viewport: { width: 640, height: 1100 }, deviceScaleFactor: 2 })
+  const page = await browser.newPage({ viewport: { width: 640, height: 3200 }, deviceScaleFactor: 2 })
   const errors = []
+  const outside = []
   page.on('pageerror', error => errors.push(error.message))
+  // Nothing a message draws may reach the network: every request must be the fixture's own build.
+  page.on('request', request => {
+    const url = request.url()
+    // `atum-look://` is the look's own verified art (the app's local asset scheme), not message content.
+    if (!/^(?:https:\/\/fixture\.test\/|data:|blob:|atum-look:\/\/)/u.test(url)) outside.push(url)
+  })
   await page.route('https://fixture.test/**', async route => {
     const file = new URL(route.request().url()).pathname.slice(1)
     const types = { '.html': 'text/html', '.css': 'text/css', '.js': 'application/javascript', '.svg': 'image/svg+xml', '.woff2': 'font/woff2' }
@@ -49,6 +56,10 @@ try {
       const scenario = `${look}-${appearance}`
       await page.goto(`https://fixture.test/src/matrix/rich-text/fixture/rich-text-fixture.html?look=${look}&appearance=${appearance}`)
       await page.locator(`[data-proof-scenario="${scenario}"] [data-proof="own"] .matrix-rich-text`).waitFor({ timeout: 10_000 })
+      await page.locator(`[data-proof-scenario="${scenario}"] [data-proof-agent] [data-matrix-rich-math="display"] .katex-display`).waitFor({ timeout: 10_000 })
+      await page.locator(`[data-proof-scenario="${scenario}"] [data-proof-agent] [data-matrix-rich-language="python"] .aui-shiki span[style]`).first().waitFor({ timeout: 15_000 })
+      await page.locator(`[data-proof-scenario="${scenario}"] [data-proof-markdown] .aui-shiki span[style]`).first().waitFor({ timeout: 15_000 })
+      await page.waitForTimeout(500)
       assert.deepEqual(errors, [], `${scenario}: no page errors`)
 
       const measured = await page.evaluate(() => {
@@ -109,7 +120,42 @@ try {
 
         const hex = rgb => `#${rgb.map(v => v.toString(16).padStart(2, '0')).join('').toUpperCase()}`
 
-        return [...document.querySelectorAll('[data-proof]')].map(bubble => {
+        const agentBubble = document.querySelector('[data-proof-agent]')
+        const agentFill = ground(agentBubble)
+        const katex = [...agentBubble.querySelectorAll('[data-matrix-rich-math] .katex')]
+        const shikiCard = agentBubble.querySelector('[data-matrix-rich-language="python"]')
+        const tokens = [...shikiCard.querySelectorAll('.aui-shiki span[style]')].filter(span => span.textContent.trim())
+        const tokenRatios = tokens.map(span => ({
+          text: span.textContent,
+          ratio: ratio(under(getComputedStyle(span).color, span), ground(span))
+        }))
+        const mermaid = agentBubble.querySelector('[data-matrix-rich-language="mermaid"] svg[aria-roledescription]')
+        const agent = {
+          fill: hex(agentFill),
+          katexCount: katex.length,
+          katexRatio: Math.min(...katex.map(node => ratio(under(getComputedStyle(node).color, node), ground(node)))),
+          displayMaths: agentBubble.querySelectorAll('.katex-display').length,
+          rawDollars: /\$\$|\$e\^/u.test(agentBubble.textContent),
+          codeCardGround: hex(ground(tokens[0])),
+          minToken: tokenRatios.reduce((low, token) => (token.ratio < low.ratio ? token : low), { ratio: 99 }),
+          mermaidSvg: Boolean(mermaid),
+          mermaidSource: agentBubble.querySelector('[data-matrix-rich-language="mermaid"]')?.textContent.includes('graph TD'),
+          mermaidLabels: mermaid ? [...mermaid.querySelectorAll('text, span, div')].map(node => node.textContent.trim()).filter(Boolean).slice(0, 6) : []
+        }
+
+        // Today's Markdown renderer on the same messages, in the same bubble: the parity baseline.
+        const markdownBubble = document.querySelector('[data-proof-markdown]')
+        const markdownTokens = [...markdownBubble.querySelectorAll('.aui-shiki span[style]')].filter(span => span.textContent.trim())
+        const markdown = {
+          katexCount: markdownBubble.querySelectorAll('.katex').length,
+          displayMaths: markdownBubble.querySelectorAll('.katex-display').length,
+          mermaidSvg: Boolean(markdownBubble.querySelector('svg[id^="mmd-"], [data-streamdown="mermaid-block"] svg, svg[aria-roledescription]')),
+          minToken: markdownTokens
+            .map(span => ({ text: span.textContent, ratio: ratio(under(getComputedStyle(span).color, span), ground(span)) }))
+            .reduce((low, token) => (token.ratio < low.ratio ? token : low), { ratio: 99 })
+        }
+
+        const bubbles = [...document.querySelectorAll('[data-proof]')].map(bubble => {
           const fill = ground(bubble)
           const text = bubble.querySelector('.matrix-rich-text')
           const ink = under(getComputedStyle(text).color, bubble)
@@ -151,9 +197,20 @@ try {
             })()
           }
         })
+
+        return { agent, markdown, bubbles }
       })
 
-      for (const bubble of measured) {
+      const { agent } = measured
+      assert.equal(agent.katexCount, 3, `${scenario}: inline, display and inline maths drawn by KaTeX`)
+      assert.equal(agent.displayMaths, 1, `${scenario}: one display equation`)
+      assert.equal(agent.rawDollars, false, `${scenario}: no raw TeX delimiters`)
+      assert.ok(agent.katexRatio >= 4.5, `${scenario}: maths ink ${agent.katexRatio}:1 on ${agent.fill}`)
+      assert.ok(agent.minToken.ratio >= 4.5, `${scenario}: highlighted code contrast ${agent.minToken.ratio}`)
+      assert.ok(agent.mermaidSource && !agent.mermaidSvg, `${scenario}: readable diagram source`)
+      assert.deepEqual(outside, [], `${scenario}: no request left the fixture`)
+
+      for (const bubble of measured.bubbles) {
         const label = `${scenario} ${bubble.bubble}`
         assert.ok(bubble.ink.ratio >= 4.5, `${label}: body ink ${bubble.ink.ratio}`)
         assert.ok(bubble.link.ratio >= 4.5, `${label}: link ${bubble.link.colour} on ${bubble.fill} is ${bubble.link.ratio}:1`)
@@ -170,7 +227,7 @@ try {
         }
       }
 
-      results.push({ scenario, bubbles: measured })
+      results.push({ scenario, agent, markdown: measured.markdown, bubbles: measured.bubbles })
       await page.locator(`[data-proof-scenario="${scenario}"] > div`).screenshot({
         path: path.join(shots, `rich-text-${scenario}.png`),
         animations: 'disabled'

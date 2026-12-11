@@ -13,6 +13,8 @@ import {
 
 import { cn } from '@/lib/utils'
 
+import { MatrixRichCode } from './code'
+import { MatrixRichMath } from './math'
 import {
   MATRIX_RICH_MAX_LIST_INDENT,
   type MatrixRichDocument,
@@ -23,6 +25,9 @@ import {
 import { matrixRichSpanColors, type MatrixRichSurface, measureMatrixRichSurface } from './surface'
 
 interface RenderContext {
+  /** People's and agents' messages draw code and maths with the Markdown path's renderers; a
+   * Bot API message keeps the v1.4 A1 contract's plain, bubble-styled code. */
+  mode: MatrixRichMode
   open: (url: string) => void
   surface: MatrixRichSurface | null
   /** Inside a spoiler nobody has revealed: words stay, nothing in it is a link yet. */
@@ -187,8 +192,15 @@ function renderNode(node: MatrixRichNode, context: RenderContext, key: string): 
         </blockquote>
       )
 
+    case 'math':
+      return <MatrixRichMath display={node.display} key={key} tex={node.tex} />
+
     case 'code-block':
-      return (
+      return context.mode === 'person' ? (
+        <div className="matrix-rich-code-card" data-matrix-rich-language={node.language ?? undefined} dir="ltr" key={key}>
+          <MatrixRichCode language={node.language} text={node.text} />
+        </div>
+      ) : (
         <div className="matrix-rich-pre" data-matrix-rich-language={node.language ?? undefined} dir="ltr" key={key}>
           {node.language && <div className="matrix-rich-pre-language">{node.language}</div>}
           <pre>
@@ -298,7 +310,7 @@ export function MatrixRichTextView({
     setRevealed(previous => (previous.has(id) ? previous : new Set([...previous, id])))
   }, [])
 
-  const context: RenderContext = { open: onOpenLink, surface, hidden: false, revealed, reveal, next: { spoiler: 0 } }
+  const context: RenderContext = { mode, open: onOpenLink, surface, hidden: false, revealed, reveal, next: { spoiler: 0 } }
 
   return (
     <div

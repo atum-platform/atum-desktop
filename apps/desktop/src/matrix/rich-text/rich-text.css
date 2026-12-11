@@ -115,6 +115,32 @@
   white-space: pre;
 }
 
+/* A person's or agent's code block is the Markdown path's own card (Shiki, its label and Copy);
+   it keeps ordinary whitespace handling inside. Maths inherits the bubble ink; display maths
+   is its own scrollable line. */
+.matrix-rich-text .matrix-rich-code-card {
+  margin: 0.375rem 0 0;
+  white-space: normal;
+}
+
+.matrix-rich-code-card .aui-shiki > div {
+  background-color: light-dark(white, black);
+  color: light-dark(black, white);
+}
+
+.matrix-rich-text .matrix-rich-math--display {
+  display: block;
+  max-width: 100%;
+  margin: 0.375rem 0 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+}
+
+.matrix-rich-text .matrix-rich-math .katex {
+  color: inherit;
+  white-space: normal;
+}
+
 .matrix-rich-text .matrix-rich-list {
   margin: 0.25rem 0 0;
   padding-inline-start: 1.25rem;
@@ -235,6 +261,16 @@
   --matrix-rich-link: var(--look-app-bubble-link);
   --matrix-rich-quote-bar: var(--look-app-bubble-quote-bar);
   --matrix-rich-code-fill: var(--look-app-bubble-code-fill);
+}
+
+/* Code cards follow `light-dark()`: on a look they take the bubble's own tone, never the ground's
+   (a dark ground's white bubble would otherwise get dark-theme code colours). */
+.atum-shell [data-atum-look-tokens] .matrix-chat-bubble .matrix-rich-code-card {
+  color-scheme: var(--look-app-bubble-scheme, normal);
+}
+
+.atum-shell [data-atum-look-tokens] .composer-human-message .matrix-rich-code-card {
+  color-scheme: var(--look-owner-bubble-scheme, normal);
 }
 
 .atum-shell [data-atum-look-tokens] .composer-human-message:not([data-slot='aui_edit-composer-root'] *) {

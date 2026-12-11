@@ -1,4 +1,4 @@
-import { inkOnFill, lookContrast, lookPaintedOver } from './contrast'
+import { inkOnFill, LOOK_BLACK, lookContrast, lookPaintedOver } from './contrast'
 
 /** Text inside a bubble (links, quotes, code) meets WCAG AA against that bubble's own fill. */
 export const BUBBLE_TEXT_MIN_CONTRAST = 4.5
@@ -15,6 +15,9 @@ export interface BubbleRichTextLook {
   quoteBar: string
   /** Code background: a tint of the ink over the bubble that keeps the ink at AA. */
   codeFill: string
+  /** The colour scheme of the bubble's own fill (dark ink means a light bubble), so code that
+   * follows `light-dark()` (Shiki's themes) takes the bubble's tone, not the ground's. */
+  scheme: 'light' | 'dark'
 }
 
 const opaque = (hex: string) => hex.slice(0, 7).toUpperCase()
@@ -43,5 +46,5 @@ export function bubbleRichTextLook(fill: string, ink: string, accent: string | n
       tint => tint !== null && passes(text, tint, BUBBLE_TEXT_MIN_CONTRAST) && passes(link, tint, BUBBLE_TEXT_MIN_CONTRAST)
     ) ?? bubble
 
-  return { link, quoteBar, codeFill }
+  return { link, quoteBar, codeFill, scheme: inkOnFill(bubble) === LOOK_BLACK ? 'light' : 'dark' }
 }

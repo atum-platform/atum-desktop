@@ -32,6 +32,7 @@ export type MatrixRichNode =
   | { kind: 'rule' }
   | { kind: 'table'; caption: MatrixRichNode[] | null; head: MatrixRichRow[]; body: MatrixRichRow[] }
   | { kind: 'details'; summary: MatrixRichNode[]; children: MatrixRichNode[] }
+  | { kind: 'math'; display: boolean; tex: string }
 
 export interface MatrixRichCell {
   header: boolean
@@ -60,6 +61,8 @@ export const MATRIX_RICH_MAX_DEPTH = 48
 /** Lists indent at most this deep; deeper lists keep their markers at this indent. */
 export const MATRIX_RICH_MAX_LIST_INDENT = 4
 export const MATRIX_RICH_MAX_COLUMNS = 12
+/** The longest TeX one `data-mx-maths` may carry before it shows as its text instead. */
+export const MATRIX_RICH_MAX_MATH_UTF16 = 4_096
 const MAX_ORDERED_START = 999_999
 const MAX_IMAGE_ALT = 256
 
@@ -400,7 +403,7 @@ function children(element: Element, walk: Walk, context: Context): MatrixRichNod
     }
 
     if (isElement(child)) {
-      nodes.push(...convert(child, walk, { ...context, depth: context.depth + 1 }))
+      nodes.push(...convert(child, walk, { ...context, depth: context.depth + 1 }).filter(node => !emptyBlock(node)))
     }
   }
 
@@ -453,6 +456,11 @@ function flatten(nodes: MatrixRichNode[]): MatrixRichNode[] {
 
       case 'code-block':
         out.push({ kind: 'inline-code', text: node.text })
+
+        break
+
+      case 'math':
+        out.push({ ...node, display: false })
 
         break
 
@@ -614,12 +622,45 @@ function list(element: Element, walk: Walk, context: Context): MatrixRichNode {
   }
 }
 
+/**
+ * Matrix's maths extension (`data-mx-maths` on `span` for inline and `div` for display, as the
+ * Atum agent adapter and Element send it): the attribute's TeX, bounded and free of control
+ * characters other than line breaks and tabs, or null so the element keeps its fallback text.
+ * People's and agents' messages only: the Bot API subset (v1.4 A1) deliberately omits it.
+ */
+function mathTex(element: Element, walk: Walk): string | null {
+  const tag = tagOf(element)
+  const raw = element.getAttribute('data-mx-maths')
+
+  if (walk.options.mode !== 'person' || (tag !== 'span' && tag !== 'div') || raw === null) {
+    return null
+  }
+
+  const tex = raw.trim()
+
+  // eslint-disable-next-line no-control-regex
+  return tex.length > 0 && tex.length <= MATRIX_RICH_MAX_MATH_UTF16 && !/[\u0000-\u0008\u000b-\u001f\u007f]/u.test(tex)
+    ? tex
+    : null
+}
+
+/** A paragraph or block with nothing in it (e.g. what `<p><div>…</div></p>` leaves behind). */
+function emptyBlock(node: MatrixRichNode): boolean {
+  return (node.kind === 'paragraph' || node.kind === 'block') && node.children.length === 0
+}
+
 function convert(element: Element, walk: Walk, context: Context): MatrixRichNode[] {
   count(walk, context.depth)
   const tag = tagOf(element)
 
   if (DROPPED.has(tag)) {
     return []
+  }
+
+  const tex = mathTex(element, walk)
+
+  if (tex !== null) {
+    return [{ kind: 'math', display: tag === 'div', tex }]
   }
 
   const inner = () => children(element, walk, context)
@@ -782,6 +823,9 @@ function visible(nodes: MatrixRichNode[]): boolean {
 
       case 'code-block':
         return node.text.trim().length > 0
+
+      case 'math':
+        return true
 
       case 'break':
 

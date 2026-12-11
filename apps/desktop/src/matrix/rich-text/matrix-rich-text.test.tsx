@@ -1,11 +1,20 @@
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import adapterFixtures from './fixture/adapter-output.json'
 import { resolveBotApiLink } from './links'
 import { parseMatrixHtml } from './matrix-html'
 import { MatrixRichTextView } from './matrix-rich-text'
 import { MatrixPersonRichText, resolvePersonLink } from './person-rich-text'
 import { compositeLayers, matrixRichSpanColors, measureMatrixRichSurface, parseComputedColor } from './surface'
+
+// Shiki itself is exercised in real Chrome (fixture/rich-text.browser-proof.mjs); here it only has
+// to receive the exact source and language.
+vi.mock('react-shiki', () => ({
+  default: ({ children, language }: { children: string; language: string }) => (
+    <div data-shiki-language={language}>{children}</div>
+  )
+}))
 
 afterEach(cleanup)
 
@@ -186,5 +195,72 @@ describe('surface measurement', () => {
     expect(matrixRichSpanColors({ color: null, background: '#0E1D60' }, white)).toEqual({})
     expect(matrixRichSpanColors({ color: '#FFFFFF', background: '#0E1D60' }, white)).toEqual({ color: '#FFFFFF', background: '#0E1D60' })
     expect(matrixRichSpanColors({ color: '#0B5CAD', background: null }, null)).toEqual({})
+  })
+})
+
+describe('people’s and agents’ maths and code keep the Markdown path’s renderers', () => {
+  const adapter = adapterFixtures as Array<{ name: string; formatted_body: string }>
+  const html = (name: string) => adapter.find(entry => entry.name === name)!.formatted_body
+
+  it('draws inline and display maths with KaTeX, in the bubble ink, with MathML for assistive technology', () => {
+    const { container } = view(html('display_maths'), vi.fn(), 'person')
+    const display = container.querySelector<HTMLElement>('[data-matrix-rich-math="display"]')!
+    const inline = container.querySelector<HTMLElement>('[data-matrix-rich-math="inline"]')!
+
+    expect(display.querySelector('.katex-display')).not.toBeNull()
+    expect(display.querySelector('annotation[encoding="application/x-tex"]')?.textContent).toBe('A = \\pi r^2')
+    expect(inline.querySelector('.katex')).not.toBeNull()
+    expect(inline.querySelector('.katex-display')).toBeNull()
+    expect(inline.querySelector('annotation')?.textContent).toBe('r')
+    expect(container.querySelectorAll('p')).toHaveLength(2)
+  })
+
+  it('keeps KaTeX’s trust off: a link or HTML extension in TeX never becomes one', () => {
+    const { container } = view('<span data-mx-maths="\\href{javascript:alert(1)}{x} \\htmlClass{evil}{y}">x</span>', vi.fn(), 'person')
+
+    expect(container.querySelector('a')).toBeNull()
+    expect(container.querySelector('.evil')).toBeNull()
+    expect(container.querySelector('[data-matrix-rich-math]')?.textContent).not.toBe('')
+  })
+
+  it('shows unrenderable TeX through KaTeX’s lenient pass instead of dropping it', () => {
+    const { container } = view('<span data-mx-maths="\\frac{1}{">x</span>', vi.fn(), 'person')
+
+    expect(container.querySelector('[data-matrix-rich-math]')?.textContent).toContain('\\frac{1}{')
+  })
+
+  it('draws fenced code as the Markdown path’s code card with its language label', () => {
+    const { container } = view(html('fenced_code'), vi.fn(), 'person')
+    const card = container.querySelector<HTMLElement>('[data-matrix-rich-language="python"]')!
+
+    expect(card.className).toContain('matrix-rich-code-card')
+    expect(card.textContent).toContain('python')
+    expect(card.textContent).toContain('def add(a, b):')
+    expect(card.textContent).toContain('# <sum>')
+    expect(card.querySelector('[data-shiki-language]')?.getAttribute('data-shiki-language')).toBe('python')
+    expect(container.querySelector('.matrix-rich-pre')).toBeNull()
+  })
+
+  it('shows Mermaid source in the code card without running the diagram renderer', () => {
+    const { container } = view(html('mermaid'), vi.fn(), 'person')
+    const card = container.querySelector<HTMLElement>('[data-matrix-rich-language="mermaid"]')!
+
+    expect(card.textContent).toContain('graph TD')
+    expect(card.textContent).toContain('A[Start] --> B{Ready?}')
+  })
+
+  it('keeps an SVG fence as highlighted source, never a drawing', () => {
+    const { container } = view('<pre><code class="language-svg">&lt;svg&gt;&lt;image href="https://tracker.example/p.png"/&gt;&lt;/svg&gt;</code></pre>', vi.fn(), 'person')
+
+    expect(container.querySelector('svg image')).toBeNull()
+    expect(container.querySelector('[data-matrix-rich-language="svg"]')?.textContent).toContain('<svg>')
+  })
+
+  it('leaves a Bot API code block as the contract’s plain bubble-styled block', () => {
+    const { container } = view(html('fenced_code'))
+
+    expect(container.querySelector('.matrix-rich-pre .matrix-rich-pre-language')?.textContent).toBe('python')
+    expect(container.querySelector('.matrix-rich-code-card')).toBeNull()
+    expect(container.querySelector('[data-matrix-rich-math]')).toBeNull()
   })
 })

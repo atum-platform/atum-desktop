@@ -59,12 +59,39 @@ keyed by the HTML, so an edit starts hidden and closed again.
   an official app bot (its HTML is read only through its envelope), a company presentation line,
   a progress line, the CoS greeting, a poll or a file. In an ordinary incoming bubble, status lines retain their dedicated presentation,
   and Team Space's mention rendering keeps precedence. Body fallback = today's Markdown.
-- Eligible incoming agent messages follow the same formatted-body contract as incoming people.
-  The agent adapter derives HTML from Markdown, so Markdown-specific presentation such as maths,
-  diagrams and syntax highlighting can differ when an agent supplies formatted HTML. Missing or
-  unreadable formatted HTML falls back to the existing Markdown renderer.
+- **Agents** follow exactly the same contract as people (Platform: no sender exception). Their
+  maths and highlighting use the shared rendering libraries. Mermaid fences show their source. Missing or unreadable HTML falls back to the existing Markdown renderer.
 - Own bubbles keep plain text (unchanged); search, previews in the chat list, notifications, copy and
   forwarding keep `body`.
+
+## Maths, code and diagrams in people's and agents' HTML
+
+The Atum agent adapter (`plugins/platforms/matrix/adapter.py`) turns Markdown into HTML with
+`$…$` → `<span data-mx-maths>`, single-line `$$…$$` → `<div data-mx-maths>` and fences →
+`<pre><code class="language-x">`. Its real output for inline maths, display maths, fenced Python and
+Mermaid is stored in `apps/desktop/src/matrix/rich-text/fixture/adapter-output.json`, and
+`tests/gateway/test_matrix_rich_text_fixture.py` fails if the adapter's output ever differs from it.
+
+- **Maths** (`matrix-html.ts` `mathTex`, `math.tsx`): `data-mx-maths` on `span` (inline) or `div`
+  (display), person mode only, becomes a typed `math` node when the TeX is non-empty, at most 4,096
+  UTF-16 units and free of control characters other than tab and newline; otherwise the element keeps
+  its fallback text. It draws through KaTeX, the Markdown path's renderer, with the same strict-then-
+  lenient options and KaTeX's default `trust: false` (`\href`, `\htmlClass`… stay inert; tested).
+  KaTeX builds the DOM itself (`katex.render`), so no HTML string is parsed; its MathML stays for
+  assistive technology; the ink is the bubble's. The empty paragraphs the adapter's `<p><div>` leaves
+  are dropped.
+- **Code** (`code.tsx`): in person mode a `pre` is the Markdown path's Shiki code card
+  (`SyntaxHighlighter`, language label, Copy). On a look, the card takes the bubble's own colour
+  scheme (`--look-<side>-bubble-scheme`), so `light-dark()` code colours follow the white bubble, not
+  the navy ground. Bot API code blocks keep the v1.4 contract's plain, bubble-styled block.
+- **Mermaid:** Matrix HTML shows the diagram source in a code card. The existing diagram renderer
+  inserts the generated SVG into the document and does not enforce a resource policy for every
+  diagram construct. A successful local flowchart fixture alone cannot establish that boundary.
+- **Parity gap, exact:** the Markdown path also draws ```` ```svg ```` fences as images (DOMPurify SVG
+  profile). Matrix HTML keeps `language-svg` as highlighted source, because an SVG can reference
+  outside resources and this path is open to any incoming sender. GFM alerts and URL embeds, which
+  exist only in Markdown syntax, have no Matrix HTML form; the adapter sends them as a blockquote and a
+  link, which render as such.
 
 ## Link previews
 
@@ -95,9 +122,9 @@ white-on-white. Quotes and code used the window's muted ink and sunk fill the sa
 
 | Check | Result |
 | --- | --- |
-| `vitest run src/matrix/rich-text src/matrix/look src/matrix/app-bots shared/bot-api-rich.test.ts src/matrix/message.test.ts src/matrix/link-preview-media.test.ts src/matrix/notifications.test.ts` | 29 files, 515 tests pass |
+| `vitest run src/matrix/rich-text src/matrix/look src/matrix/app-bots shared/bot-api-rich.test.ts src/matrix/message.test.ts src/matrix/link-preview-media.test.ts src/matrix/notifications.test.ts` | 29 files, 528 tests pass |
 | `vitest run src/matrix/app.test.tsx` (includes the new person/agent bubble case) | 589 pass |
-| Full `vitest run` (device-approval integration excluded) | 24,908 pass; 20 fail, all outside this slice and environment-bound (native Hermes/launchctl job runners, noVNC archive, gateway setup registry, an ICU weekday label in `message-time.test.ts`) |
+| Full `vitest run` (device-approval integration excluded) | 24,908 pass; 20 fail, 19 failed identically on the baseline; the weekday label case passed in isolation on both revisions, leaving its full-suite cause unresolved |
 | `node src/matrix/rich-text/fixture/rich-text.browser-proof.mjs` (real Chrome, Moon navy / Andy light look / Kit default × light/dark; measures every link, quote bar, quote text, inline code, code block, declared colour and spoiler against its painted bubble, both sides) | pass; Moon incoming link `#151515` on `#FFFFFF` 18.26:1 |
 | `tsc -p . --noEmit` | 0 errors |
 | `eslint` on touched files | 0 errors |
@@ -109,7 +136,13 @@ CSS in Chrome, not the Electron window.
 ## Known limits
 
 - Spoiler reason (`data-mx-spoiler="…"`) is not shown (no approved copy; same as iOS).
-- No syntax highlighting in Matrix HTML code blocks (iOS parity; Markdown keeps Shiki).
+- Bot API code blocks are not highlighted (v1.4 contract and iOS parity); people's and agents' are.
+- Matrix HTML code cards use the light or dark backing appropriate to the syntax palette.
 - Nesting 49–100 is valid A1 but falls back to the structured plain body (iOS's bound).
 - Declared colours re-measure on render and on window theme/appearance changes; a look switch inside an
   open chat re-measures on the next render.
+
+The adapter fixture matched all four Python projections. The two focused chat routing tests
+and renderer typecheck passed. In six Chrome scenarios, the lowest measured highlighted token
+contrast was 5.05:1; default dark measured 5.42:1. Each displayed three KaTeX expressions and
+the Mermaid source. The browser proof observed no requests outside the fixture and local schemes.

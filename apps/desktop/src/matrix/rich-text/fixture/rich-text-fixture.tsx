@@ -7,13 +7,19 @@ import moonFixture from '../../../../shared/__fixtures__/look-pack-v1/fixtures/m
 import type { AppDescriptor } from '../../../../shared/app-catalog'
 import { decodeLookPack, type LookPackPublished } from '../../../../shared/look-pack'
 import type { MatrixRoom } from '../../../../shared/matrix'
+import { MarkdownContent } from '../../../components/assistant-ui/markdown-surface'
+import { TooltipProvider } from '../../../components/ui/tooltip'
+import { I18nProvider } from '../../../i18n'
 import { cn } from '../../../lib/utils'
 import { MatrixBotApiText } from '../../app-bots/bot-api-text'
 import { resolveConversationLook } from '../../look/resolve-look'
+import { MATRIX_MARKDOWN_HOST } from '../../markdown-host'
 import { PLAYGROUND_ANDY_LOOK } from '../../playground/app-look-fixtures'
 import { parseMatrixHtml } from '../matrix-html'
 import { MatrixRichTextView } from '../matrix-rich-text'
 import { MatrixPersonRichText, resolvePersonLink } from '../person-rich-text'
+
+import adapterOutput from './adapter-output.json'
 
 /**
  * Rendered fixture: the shipped renderer and styles in real bubbles. `?look=moon|andy|none` and
@@ -26,6 +32,8 @@ const lookName = params.get('look') ?? 'moon'
 const appearance = params.get('appearance') === 'dark' ? 'dark' : 'light'
 
 document.documentElement.classList.toggle('dark', appearance === 'dark')
+// As the app's theme installer does (themes/appearance.ts): `light-dark()` follows it.
+document.documentElement.style.setProperty('color-scheme', appearance)
 
 const packs: Record<string, LookPackPublished | null> = {
   moon: decodeLookPack(moonFixture),
@@ -81,6 +89,11 @@ const PERSON_HTML =
 
 const OWN_HTML = '<p>Mine: <a href="https://example.com/mine">my link</a> and <code>code</code></p><blockquote>my quote</blockquote>'
 
+// The Atum agent adapter's real output (tests/gateway/test_matrix_rich_text_fixture.py).
+const AGENT_HTML = adapterOutput.map(entry => entry.formatted_body).join('\n')
+// The same messages' Markdown bodies through today's Markdown renderer, for the parity measurement.
+const AGENT_MARKDOWN = adapterOutput.map(entry => entry.body).join('\n\n')
+
 const ownDocument = parseMatrixHtml(OWN_HTML, { mode: 'person', resolveLink: resolvePersonLink })!
 
 function Fixture() {
@@ -107,6 +120,16 @@ function Fixture() {
               <MatrixPersonRichText fallback={null} formattedBody={PERSON_HTML} onOpenLink={() => {}} />
             </div>
           </div>
+          <div className="max-w-[78%] self-start">
+            <div className="matrix-chat-bubble whitespace-pre-wrap break-words" data-proof-agent>
+              <MatrixPersonRichText fallback={null} formattedBody={AGENT_HTML} onOpenLink={() => {}} />
+            </div>
+          </div>
+          <div className="max-w-[78%] self-start">
+            <div className="matrix-chat-bubble whitespace-pre-wrap break-words" data-proof-markdown>
+              <MarkdownContent host={MATRIX_MARKDOWN_HOST} isRunning={false} text={AGENT_MARKDOWN} />
+            </div>
+          </div>
           <div className="max-w-full self-end" data-slot="aui_user-bubble-actions">
             <div className="composer-human-message whitespace-pre-wrap break-words" data-proof="own">
               <MatrixRichTextView document={ownDocument} mode="person" onOpenLink={() => {}} />
@@ -118,4 +141,10 @@ function Fixture() {
   )
 }
 
-createRoot(document.getElementById('root')!).render(<Fixture />)
+createRoot(document.getElementById('root')!).render(
+  <I18nProvider initialLocale="en">
+    <TooltipProvider>
+      <Fixture />
+    </TooltipProvider>
+  </I18nProvider>
+)

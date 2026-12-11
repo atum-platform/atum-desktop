@@ -1,10 +1,12 @@
 import { describe, expect, it } from 'vitest'
 
+import adapterFixtures from './fixture/adapter-output.json'
 import { resolveBotApiLink } from './links'
 import {
   linkifyMatrixText,
   MATRIX_RICH_BOT_MAX_UTF16,
   MATRIX_RICH_MAX_DEPTH,
+  MATRIX_RICH_MAX_MATH_UTF16,
   MATRIX_RICH_MAX_TAGS,
   MATRIX_RICH_PERSON_MAX_BYTES,
   matrixPlainDocument,
@@ -273,5 +275,55 @@ describe('bounds send the plain body', () => {
     expect(bot('<mx-reply>quoted</mx-reply>')).toBeNull()
     expect(bot('<br><hr>')).toBeNull()
     expect(bot('   ')).toBeNull()
+  })
+})
+
+describe('the Atum agent adapter’s real output (tests/gateway/test_matrix_rich_text_fixture.py)', () => {
+  const adapter = adapterFixtures as Array<{ name: string; formatted_body: string }>
+  const html = (name: string) => adapter.find(entry => entry.name === name)!.formatted_body
+  const personNodes = (name: string) => person(html(name))?.nodes
+
+  it('reads inline maths as a typed node and leaves unpaired dollars as words', () => {
+    expect(personNodes('inline_maths')).toEqual([
+      text('Euler wrote '),
+      { kind: 'math', display: false, tex: 'e^{i\\pi} + 1 = 0' },
+      text(' and prices stay at $5 or $6.')
+    ])
+  })
+
+  it('reads display maths as a block, without the empty paragraphs its <p><div> wrapping leaves', () => {
+    expect(personNodes('display_maths')).toEqual([
+      { kind: 'paragraph', children: [text('The area is')] },
+      { kind: 'math', display: true, tex: 'A = \\pi r^2' },
+      { kind: 'paragraph', children: [text('for a circle of radius '), { kind: 'math', display: false, tex: 'r' }, text('.')] }
+    ])
+  })
+
+  it('reads fenced code with its language and Mermaid as a mermaid code block', () => {
+    expect(personNodes('fenced_code')).toEqual([
+      text('Run this:'),
+      { kind: 'code-block', language: 'python', text: 'def add(a, b):\n    return a + b  # <sum>' }
+    ])
+    expect(personNodes('mermaid')).toEqual([
+      { kind: 'code-block', language: 'mermaid', text: 'graph TD\n  A[Start] --> B{Ready?}\n  B -->|yes| C[Done]' }
+    ])
+  })
+
+  it('keeps maths out of the Bot API subset: its fallback text shows instead', () => {
+    expect(bot(html('inline_maths'))?.nodes).toEqual([
+      text('Euler wrote '),
+      text('e^{i\\pi} + 1 = 0'),
+      text(' and prices stay at $5 or $6.')
+    ])
+  })
+
+  it('validates the TeX it admits, and drops to the fallback text otherwise', () => {
+    expect(person('<span data-mx-maths="">x</span>')?.nodes).toEqual([text('x')])
+    expect(person('<span data-mx-maths="a\u0007b">ab</span>')?.nodes).toEqual([text('ab')])
+    expect(person(`<span data-mx-maths="${'x'.repeat(MATRIX_RICH_MAX_MATH_UTF16 + 1)}">long</span>`)?.nodes).toEqual([text('long')])
+    expect(person('<p data-mx-maths="x^2">p</p>')?.nodes).toEqual([{ kind: 'paragraph', children: [text('p')] }])
+    expect(person('<table><tr><td><div data-mx-maths="x^2">x</div></td></tr></table>')?.nodes).toEqual([
+      { kind: 'table', caption: null, head: [], body: [{ cells: [{ header: false, children: [{ kind: 'math', display: false, tex: 'x^2' }] }] }] }
+    ])
   })
 })
