@@ -14,6 +14,7 @@ import type {
 import type { MatrixAppMenu } from '../../../shared/matrix'
 
 import {
+  CHAT_CHIPS_MESSAGE_BACKOFF_MS,
   CHAT_CHIPS_MESSAGE_DEBOUNCE_MS,
   type ChatChipsBridge,
   chatChipsComposerIdle,
@@ -373,6 +374,172 @@ describe('useAppBotChatChips', () => {
     expect(bridge.botChips).toHaveBeenCalledTimes(1)
     act(() => vi.advanceTimersByTime(1))
     expect(bridge.botChips).toHaveBeenCalledTimes(2)
+  })
+
+  describe('after a bot message: short backoff until the revision moves', () => {
+    const advance = (ms: number) => act(async () => {
+      await vi.advanceTimersByTimeAsync(ms)
+    })
+
+    /** The Shell's current answer; a test publishes by replacing it. */
+    let server = state(1, [])
+
+    function serverBridge() {
+      return {
+        botChips: vi.fn(async () => server),
+        botChipsDismiss: vi.fn(async () => ({ kind: 'dismissed' as const, revision: 99 }))
+      } satisfies ChatChipsBridge
+    }
+
+    const props = (bridge: ChatChipsBridge, latestBotMessageId: string, extra: Partial<UseAppBotChatChipsInput> = {}) => ({
+      bridge,
+      accountKey: ACCOUNT,
+      app,
+      roomId: ROOM,
+      eligible: true,
+      latestBotMessageId,
+      now: () => now,
+      ...extra
+    })
+
+    beforeEach(() => {
+      vi.useFakeTimers()
+      server = state(1, [])
+    })
+
+    it('backs off at 0.8/2/5/10 s', () => {
+      expect(CHAT_CHIPS_MESSAGE_BACKOFF_MS).toEqual([CHAT_CHIPS_MESSAGE_DEBOUNCE_MS, 2_000, 5_000, 10_000])
+    })
+
+    it('shows chips the app published 1 s after its reply at the 2 s read, then stops', async () => {
+      const bridge = serverBridge()
+      const { result, rerender } = useChips({ bridge, latestBotMessageId: '$a' })
+      await flush()
+      expect(bridge.botChips).toHaveBeenCalledTimes(1)
+
+      rerender(props(bridge, '$b'))
+      await advance(800)
+      expect(bridge.botChips).toHaveBeenCalledTimes(2)
+      expect(result.current.chips).toEqual([])
+
+      await advance(200)
+      server = state(2, [chip(1)])
+      await advance(999)
+      expect(bridge.botChips).toHaveBeenCalledTimes(2)
+      await advance(1)
+      expect(bridge.botChips).toHaveBeenCalledTimes(3)
+      expect(result.current.chips.map(each => each.id)).toEqual(['c1'])
+
+      await advance(60_000)
+      expect(bridge.botChips).toHaveBeenCalledTimes(3)
+    })
+
+    it('reads exactly at the backoff steps when chips never change, then nothing more', async () => {
+      const bridge = serverBridge()
+      const { rerender } = useChips({ bridge, latestBotMessageId: '$a' })
+      await flush()
+      rerender(props(bridge, '$b'))
+
+      let elapsed = 0
+
+      for (const [index, at] of CHAT_CHIPS_MESSAGE_BACKOFF_MS.entries()) {
+        await advance(at - elapsed - 1)
+        expect(bridge.botChips).toHaveBeenCalledTimes(1 + index)
+        await advance(1)
+        expect(bridge.botChips).toHaveBeenCalledTimes(2 + index)
+        elapsed = at
+      }
+
+      await advance(120_000)
+      expect(bridge.botChips).toHaveBeenCalledTimes(1 + CHAT_CHIPS_MESSAGE_BACKOFF_MS.length)
+    })
+
+    it('restarts on a newer bot message and cancels the old timers', async () => {
+      const bridge = serverBridge()
+      const { rerender } = useChips({ bridge, latestBotMessageId: '$a' })
+      await flush()
+      rerender(props(bridge, '$b'))
+      await advance(2_000)
+      expect(bridge.botChips).toHaveBeenCalledTimes(3)
+
+      // +2.5 s: a newer message. Its sequence runs at 3.3 / 4.5 / 7.5 / 12.5 s; the old 5 s and 10 s are gone.
+      await advance(500)
+      rerender(props(bridge, '$c'))
+      await advance(800)
+      expect(bridge.botChips).toHaveBeenCalledTimes(4)
+      await advance(1_200)
+      expect(bridge.botChips).toHaveBeenCalledTimes(5)
+      await advance(500)
+      expect(bridge.botChips).toHaveBeenCalledTimes(5)
+      await advance(2_500)
+      expect(bridge.botChips).toHaveBeenCalledTimes(6)
+      await advance(5_000)
+      expect(bridge.botChips).toHaveBeenCalledTimes(7)
+      await advance(120_000)
+      expect(bridge.botChips).toHaveBeenCalledTimes(7)
+    })
+
+    it('cancels pending backoff reads when the chat changes', async () => {
+      const bridge = serverBridge()
+      const { rerender } = useChips({ bridge, latestBotMessageId: '$a' })
+      await flush()
+      rerender(props(bridge, '$b'))
+      await advance(2_000)
+      expect(bridge.botChips).toHaveBeenCalledTimes(3)
+
+      rerender(props(bridge, '$b', { roomId: '!other:chat.example' }))
+      await flush()
+      // The other chat's own open read, and nothing from the old sequence.
+      expect(bridge.botChips).toHaveBeenCalledTimes(4)
+      expect(bridge.botChips).toHaveBeenLastCalledWith(app.app_id, '!other:chat.example')
+      await advance(120_000)
+      expect(bridge.botChips).toHaveBeenCalledTimes(4)
+
+      rerender(props(bridge, '$c', { roomId: '!other:chat.example', eligible: false }))
+      await advance(120_000)
+      expect(bridge.botChips).toHaveBeenCalledTimes(4)
+    })
+
+    it('keeps one backoff read in flight at a time', async () => {
+      const slow = deferred<AppBotChatChipsResponse>()
+      let inFlight = 0
+      let most = 0
+      const bridge = serverBridge()
+      bridge.botChips.mockImplementation(async () => {
+        inFlight += 1
+        most = Math.max(most, inFlight)
+
+        try {
+          return bridge.botChips.mock.calls.length === 2 ? await slow.promise : server
+        } finally {
+          inFlight -= 1
+        }
+      })
+      const { rerender } = useChips({ bridge, latestBotMessageId: '$a' })
+      await flush()
+      rerender(props(bridge, '$b'))
+      await advance(800)
+      expect(bridge.botChips).toHaveBeenCalledTimes(2)
+
+      // The 0.8 s read hangs past every later step: nothing piles up behind it.
+      await advance(30_000)
+      expect(bridge.botChips).toHaveBeenCalledTimes(2)
+
+      await act(async () => slow.resolve(state(1, [])))
+      await advance(1_199)
+      expect(bridge.botChips).toHaveBeenCalledTimes(2)
+      await advance(1)
+      expect(bridge.botChips).toHaveBeenCalledTimes(3)
+      expect(most).toBe(1)
+    })
+
+    it('never reads without the chips capability', async () => {
+      const missing = {} as unknown as ChatChipsBridge
+      const { rerender } = useChips({ bridge: missing, latestBotMessageId: '$a' })
+      rerender(props(missing, '$b'))
+      await advance(30_000)
+      expect(vi.getTimerCount()).toBe(0)
+    })
   })
 
   it('reads again when the window comes forward, at most once per gap', async () => {

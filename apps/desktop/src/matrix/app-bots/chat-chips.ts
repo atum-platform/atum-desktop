@@ -18,6 +18,13 @@ import type { MatrixRoom } from '../../../shared/matrix'
 
 /** A bot's reply lands in a burst: one read after it settles, not one per event. */
 export const CHAT_CHIPS_MESSAGE_DEBOUNCE_MS = 800
+/**
+ * After a bot message, read again at these offsets (ms) until a read shows a newer revision than
+ * the one held before the message. Apps publish chips just after the reply so the reply is never
+ * delayed; one read at the debounce alone can land before them. Each step waits for the previous
+ * read to settle, so this sequence never has two reads in flight.
+ */
+export const CHAT_CHIPS_MESSAGE_BACKOFF_MS: readonly number[] = [CHAT_CHIPS_MESSAGE_DEBOUNCE_MS, 2_000, 5_000, 10_000]
 /** The window coming forward reads again at most this often (every app read shares one bucket). */
 export const CHAT_CHIPS_FOCUS_MIN_GAP_MS = 15_000
 /** A dismissal the platform refused twice for a newer set is let go, so it cannot loop. */
@@ -191,6 +198,11 @@ export function useAppBotChatChips(input: UseAppBotChatChipsInput): AppBotChatCh
   const scopeRef = useRef(scope)
   scopeRef.current = scope
   const lastRead = useRef(0)
+  /** The newest read issued, until it settles: the message backoff joins it instead of adding one. */
+  const inFlight = useRef<{ ticket: number; scope: string; done: Promise<AppBotChatChipsResponse | null> } | null>(null)
+  /** What is held right now, read by the message backoff without re-running its effect. */
+  const heldRef = useRef(result)
+  heldRef.current = result
   const dismissRef = useRef<(chip: BotApiNativeChatChip, revision: number) => void>(() => {})
 
   // Intents belong to one account: a switch or sign-out lets the others go.
@@ -198,10 +210,14 @@ export function useAppBotChatChips(input: UseAppBotChatChipsInput): AppBotChatCh
     retainChatChipDismissals(accountKey || null)
   }, [accountKey])
 
-  const read = useCallback(() => {
+  /**
+   * Issues one read. Resolves to the answer it applied, or null when it failed or was overtaken;
+   * returns null when no read was issued at all (no chips methods, no scope).
+   */
+  const read = useCallback((): Promise<AppBotChatChipsResponse | null> | null => {
     // An older bridge without the chips methods simply has no chips: ordinary chat is untouched.
     if (typeof bridge?.botChips !== 'function' || !scope || !appId) {
-      return
+      return null
     }
 
     const ticket = ++seq.current
@@ -214,13 +230,13 @@ export function useAppBotChatChips(input: UseAppBotChatChipsInput): AppBotChatCh
       reading = bridge.botChips(appId, roomId)
     } catch {
       // A synchronous throw is a quiet failed read, never a broken chat.
-      return
+      return null
     }
 
-    void reading.then(
+    const done = reading.then(
       value => {
         if (ticket !== seq.current || scopeRef.current !== asked) {
-          return
+          return null
         }
 
         setResult({ scope: asked, value })
@@ -230,7 +246,7 @@ export function useAppBotChatChips(input: UseAppBotChatChipsInput): AppBotChatCh
         if (!pending) {
           setHidden(new Set())
 
-          return
+          return value
         }
 
         // Reconcile what was dismissed here but not yet confirmed: gone means done; still there
@@ -250,11 +266,23 @@ export function useAppBotChatChips(input: UseAppBotChatChipsInput): AppBotChatCh
             dismissRef.current(chip, value.revision)
           }
         }
+
+        return value
       },
       () => {
         // Unavailable, offline or refused: keep whatever this scope last showed.
+        return null
       }
     )
+
+    inFlight.current = { ticket, scope: asked, done }
+    void done.finally(() => {
+      if (inFlight.current?.ticket === ticket) {
+        inFlight.current = null
+      }
+    })
+
+    return done
   }, [appId, bridge, roomId, scope])
 
   const send = useCallback(
@@ -409,7 +437,9 @@ export function useAppBotChatChips(input: UseAppBotChatChipsInput): AppBotChatCh
     }
   }, [read, scope])
 
-  // A new message from the bot: one coalesced read once the burst settles.
+  // A new message from the bot: read once the burst settles, then on a short backoff until the
+  // revision moves past the one held before the message. A newer message, another scope or unmount
+  // cancels the rest (the effect re-runs or cleans up).
   const seenBotMessage = useRef(latestBotMessageId)
 
   useEffect(() => {
@@ -420,9 +450,59 @@ export function useAppBotChatChips(input: UseAppBotChatChipsInput): AppBotChatCh
     }
 
     seenBotMessage.current = latestBotMessageId
-    const timer = setTimeout(read, CHAT_CHIPS_MESSAGE_DEBOUNCE_MS)
+    const held = heldRef.current?.scope === scope ? heldRef.current.value.revision : null
+    // Nothing held yet for this scope: the first answer in the sequence sets the bar.
+    let baseline = held
+    let step = 0
+    let timer: ReturnType<typeof setTimeout> | undefined
+    let stopped = false
 
-    return () => clearTimeout(timer)
+    const next = () => {
+      if (stopped || step >= CHAT_CHIPS_MESSAGE_BACKOFF_MS.length) {
+        return
+      }
+
+      const delay = CHAT_CHIPS_MESSAGE_BACKOFF_MS[step]! - (step > 0 ? CHAT_CHIPS_MESSAGE_BACKOFF_MS[step - 1]! : 0)
+      step += 1
+      timer = setTimeout(tick, delay)
+    }
+
+    const tick = () => {
+      timer = undefined
+      // Join a read already in flight rather than adding a second one.
+      const reading = inFlight.current?.scope === scope ? inFlight.current.done : read()
+
+      if (!reading) {
+        // Nothing can be read here (no chips methods, no scope): stop, never spin.
+        return
+      }
+
+      void reading.then(value => {
+        if (stopped) {
+          return
+        }
+
+        if (value) {
+          if (baseline === null) {
+            baseline = value.revision
+          } else if (value.revision > baseline) {
+            return
+          }
+        }
+
+        next()
+      })
+    }
+
+    next()
+
+    return () => {
+      stopped = true
+
+      if (timer !== undefined) {
+        clearTimeout(timer)
+      }
+    }
   }, [latestBotMessageId, read, scope])
 
   const current = result?.scope === scope && scope ? result.value : null
@@ -452,5 +532,10 @@ export function useAppBotChatChips(input: UseAppBotChatChipsInput): AppBotChatCh
     return () => clearTimeout(timer)
   }, [clock, current])
 
-  return { state: current, chips, dismiss, refresh: read }
+  // `refresh` stays fire-and-forget for callers; only the message backoff awaits a read.
+  const refresh = useCallback(() => {
+    void read()
+  }, [read])
+
+  return { state: current, chips, dismiss, refresh }
 }
