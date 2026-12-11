@@ -15,6 +15,7 @@ import type { MatrixAppMenu } from '../../../shared/matrix'
 
 import {
   CHAT_CHIPS_MESSAGE_DEBOUNCE_MS,
+  CHAT_CHIPS_REVISION_DEBOUNCE_MS,
   type ChatChipsBridge,
   chatChipsComposerIdle,
   chatChipsRoomEligible,
@@ -373,6 +374,79 @@ describe('useAppBotChatChips', () => {
     expect(bridge.botChips).toHaveBeenCalledTimes(1)
     act(() => vi.advanceTimersByTime(1))
     expect(bridge.botChips).toHaveBeenCalledTimes(2)
+  })
+
+  describe('the bot’s chips revision in room state', () => {
+    const props = { accountKey: ACCOUNT, app, roomId: ROOM, eligible: true, latestBotMessageId: undefined, now: () => now }
+
+    it('reads once when it rises above the revision held, and never for the same or a lower one', async () => {
+      vi.useFakeTimers()
+      const bridge = bridgeWith([state(3, []), state(5, [chip(5)])])
+      const { result, rerender } = useChips({ bridge, stateRevision: 3 })
+      await flush()
+      expect(bridge.botChips).toHaveBeenCalledTimes(1)
+
+      for (const stateRevision of [3, 2, undefined]) {
+        rerender({ ...props, bridge, stateRevision })
+        await act(async () => vi.advanceTimersByTimeAsync(CHAT_CHIPS_REVISION_DEBOUNCE_MS * 4))
+      }
+
+      expect(bridge.botChips).toHaveBeenCalledTimes(1)
+
+      rerender({ ...props, bridge, stateRevision: 5 })
+      await act(async () => vi.advanceTimersByTimeAsync(CHAT_CHIPS_REVISION_DEBOUNCE_MS))
+      expect(bridge.botChips).toHaveBeenCalledTimes(2)
+      expect(result.current.chips.map(each => each.id)).toEqual(['c5'])
+
+      await act(async () => vi.advanceTimersByTimeAsync(CHAT_CHIPS_REVISION_DEBOUNCE_MS * 10))
+      expect(bridge.botChips).toHaveBeenCalledTimes(2)
+    })
+
+    it('coalesces a burst of revisions into one read', async () => {
+      vi.useFakeTimers()
+      const bridge = bridgeWith([state(1, []), state(9, [])])
+      const { rerender } = useChips({ bridge })
+      await flush()
+
+      for (const stateRevision of [2, 4, 7, 9]) {
+        rerender({ ...props, bridge, stateRevision })
+        await act(async () => vi.advanceTimersByTimeAsync(CHAT_CHIPS_REVISION_DEBOUNCE_MS - 1))
+      }
+
+      expect(bridge.botChips).toHaveBeenCalledTimes(1)
+      await act(async () => vi.advanceTimersByTimeAsync(1))
+      expect(bridge.botChips).toHaveBeenCalledTimes(2)
+      await act(async () => vi.advanceTimersByTimeAsync(CHAT_CHIPS_REVISION_DEBOUNCE_MS * 10))
+      expect(bridge.botChips).toHaveBeenCalledTimes(2)
+    })
+
+    it('does not poll a Shell that has not caught up with the signal yet', async () => {
+      vi.useFakeTimers()
+      const bridge = bridgeWith([state(1, [])])
+      const { rerender } = useChips({ bridge })
+      await flush()
+
+      rerender({ ...props, bridge, stateRevision: 4 })
+      await act(async () => vi.advanceTimersByTimeAsync(CHAT_CHIPS_REVISION_DEBOUNCE_MS * 20))
+      expect(bridge.botChips).toHaveBeenCalledTimes(2)
+
+      rerender({ ...props, bridge, stateRevision: 5 })
+      await act(async () => vi.advanceTimersByTimeAsync(CHAT_CHIPS_REVISION_DEBOUNCE_MS * 20))
+      expect(bridge.botChips).toHaveBeenCalledTimes(3)
+    })
+
+    it('waits for the first read, and asks nothing more when it already carries the revision', async () => {
+      vi.useFakeTimers()
+      const first = deferred<AppBotChatChipsResponse>()
+      const bridge = bridgeWith([first.promise])
+      useChips({ bridge, stateRevision: 6 })
+      await act(async () => vi.advanceTimersByTimeAsync(CHAT_CHIPS_REVISION_DEBOUNCE_MS * 4))
+      expect(bridge.botChips).toHaveBeenCalledTimes(1)
+
+      await act(async () => first.resolve(state(6, [])))
+      await act(async () => vi.advanceTimersByTimeAsync(CHAT_CHIPS_REVISION_DEBOUNCE_MS * 4))
+      expect(bridge.botChips).toHaveBeenCalledTimes(1)
+    })
   })
 
   it('reads again when the window comes forward, at most once per gap', async () => {

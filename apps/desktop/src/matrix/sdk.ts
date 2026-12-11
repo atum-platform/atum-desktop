@@ -127,6 +127,7 @@ import {
   showAppBotDm
 } from './app-bot-dm'
 import { waitForRoom } from './app-bot-room-wait'
+import { appBotChatChipsRevision, type AppBotReceipts, sendAppBotRead, sendAppBotState } from './app-bots/bot-room-signals'
 import { appShortcuts } from './app-shortcuts'
 import {
   adoptAssistantRoomInvitation,
@@ -1390,6 +1391,8 @@ export async function startMatrixSdk(
   let appBotWatching = false
 
   let markAppBotReady: () => void = () => {}
+  /** `appBotRead`: what this session last receipted per room, before its sync echo arrives. */
+  const appBotReceipts: AppBotReceipts = new Map()
 
   const appBotReady = appBotMode
     ? new Promise<void>(resolve => {
@@ -2048,6 +2051,7 @@ export async function startMatrixSdk(
       .map(r => {
         const appBot = appBots.get(r.roomId)
         const joined = r.getMyMembership() === 'join'
+        const chatChipsRevision = appBot && joined ? appBotChatChipsRevision(r, appBot.botUserId) : undefined
         const roomTyping = joined ? typingIn(r, ignored) : undefined
         const plain = plainConfirmed(r)
         const encryptionPending = !plain && !r.hasEncryptionStateEvent() && plainVerdicts.get(r.roomId) !== false
@@ -2193,7 +2197,8 @@ export async function startMatrixSdk(
           conversationOwnerId: configuration.userId,
           ...(roomTyping?.length ? { typing: roomTyping } : {}),
           ...(membersPartial ? { membersPartial: true as const, ...matrixDepartedMembers(r) } : {}),
-          ...(appBot ? { appBot } : {})
+          ...(appBot ? { appBot } : {}),
+          ...(chatChipsRevision !== undefined ? { chatChipsRevision } : {})
         }
       })
 
@@ -7390,6 +7395,20 @@ export async function startMatrixSdk(
         await client.sendTyping(command.roomId, command.typing, 30_000)
 
         return null
+
+      case 'appBotRead':
+        if (!appBotMode) {
+          throw new Error('matrix_app_bot_mode_required')
+        }
+
+        return sendAppBotRead(client, command.roomId, command.eventId, appBotReceipts)
+
+      case 'appBotState':
+        if (!appBotMode) {
+          throw new Error('matrix_app_bot_mode_required')
+        }
+
+        return sendAppBotState(client, command)
       case 'appBotProfile': {
         if (
           !appBotMode ||
