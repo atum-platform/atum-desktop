@@ -15,3 +15,17 @@ Platform holds its controller deploy (which now builds from the public pin) unti
 this change, so cloud agents never lose the lines in between.
 
 Verified: `shared/matrix-turn-style.test.ts` and `electron/matrix/hermes-setup.test.ts` pass; electron typecheck passes.
+
+## Review round 1 fix (2026-12-11)
+
+Cross-family review found that existing Mac homes would keep `'off'`: the full profile (which carries `display`) is
+applied once per home behind the `matrix-full-hermes:<executor>` marker, so a changed value never reaches a home that
+already has the marker. Fix: `applyMatrixManagedDefaults` (run on every model check) now also deep-merges the one
+Atum-owned key `display.platforms.matrix.tool_progress` (`MATRIX_MATRIX_TOOL_PROGRESS`), and the model check's writes
+include it, so this build re-runs the check once on every Mac and switches the key to `'all'` without re-applying the
+rest of the profile or touching any display setting the person chose. Tests: `hermes-setup.test.ts` covers the
+managed-defaults payload and an already-marked home; 50/50 across setup, model-check and full-profile suites.
+
+Known P2 (not fixed here): Hermes's progress lines are ordinary `m.text` messages, so a turn that posts progress and
+then stalls clears the no-reply banner as if the agent had answered (`src/matrix/no-reply-banner.tsx`). This was also
+true before 1b035c60 turned progress off.
