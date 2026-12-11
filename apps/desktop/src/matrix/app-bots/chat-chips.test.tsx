@@ -23,6 +23,7 @@ import {
   chatChipsScopeKey,
   pendingChatChipDismissals,
   resetChatChipDismissals,
+  retainChatChipsAccount,
   starterChipsShown,
   useAppBotChatChips,
   type UseAppBotChatChipsInput
@@ -335,6 +336,7 @@ describe('useAppBotChatChips', () => {
       }),
       botChipsDismiss: vi.fn()
     } as unknown as ChatChipsBridge
+
     const thrown = useChips({ bridge: throwing })
     await flush()
     expect(thrown.result.current.state).toBeNull()
@@ -557,6 +559,8 @@ describe('useAppBotChatChips', () => {
       window.dispatchEvent(new Event('focus'))
     })
     expect(bridge.botChips).toHaveBeenCalledTimes(2)
+    // Once that read has settled, coming back online always asks again (a pending one is joined).
+    await flush()
     act(() => {
       window.dispatchEvent(new Event('online'))
     })
@@ -694,12 +698,14 @@ describe('useAppBotChatChips', () => {
 
   it('fences a delayed in-flight GET against a confirmed dismissal so the chip cannot return', async () => {
     const delayedRead = deferred<AppBotChatChipsResponse>()
+
     const bridge: ChatChipsBridge & { botChips: ReturnType<typeof vi.fn>; botChipsDismiss: ReturnType<typeof vi.fn> } = {
       botChips: vi.fn()
         .mockResolvedValueOnce(state(4, [chip(1)]))
         .mockImplementationOnce(() => delayedRead.promise),
       botChipsDismiss: vi.fn().mockResolvedValueOnce({ kind: 'dismissed', revision: 5 })
     }
+
     const { result } = useChips({ bridge })
     await flush()
     expect(result.current.chips.map(each => each.id)).toEqual(['c1'])
@@ -723,6 +729,7 @@ describe('useAppBotChatChips', () => {
       [state(4, [chip(1)]), state(4, [chip(1)])],
       [{ kind: 'not_dismissed', revision: 4 }]
     )
+
     const scope = chatChipsScopeKey(ACCOUNT, app.app, ROOM)
     const { result } = useChips({ bridge })
     await flush()
@@ -884,6 +891,156 @@ describe('cached chip set per chat', () => {
     rerender(at(bridge))
     expect(result.current.state).toBeNull()
     expect(result.current.chips).toEqual([])
+  })
+})
+
+describe('cached chips across composer instances', () => {
+  const OTHER = '!other:chat.example'
+
+  const at = (bridge: ChatChipsBridge, extra: Partial<UseAppBotChatChipsInput> = {}) => ({
+    bridge,
+    accountKey: ACCOUNT,
+    app,
+    roomId: ROOM,
+    eligible: true,
+    latestBotMessageId: undefined,
+    now: () => now,
+    ...extra
+  })
+
+  const hang = (bridge: ReturnType<typeof bridgeWith>) =>
+    bridge.botChips.mockImplementationOnce(() => new Promise<AppBotChatChipsResponse>(() => {}))
+
+  /** A fresh composer on ROOM whose open read never answers: it shows only what is cached. */
+  function useCachedView(bridge: ReturnType<typeof bridgeWith>) {
+    hang(bridge)
+
+    return useChips({ bridge })
+  }
+
+  it('keeps a dismissal confirmed after reopening, against the reopened read that predates it', async () => {
+    const bridge = bridgeWith([state(4, [chip(1), chip(2)])])
+    const confirm = deferred<AppBotChatChipsDismissResult>()
+    bridge.botChipsDismiss.mockImplementationOnce(() => confirm.promise)
+    const first = useChips({ bridge })
+    await flush()
+    act(() => first.result.current.dismiss(first.result.current.chips[0]!))
+    first.unmount()
+
+    // Reopened: its GET is out (and will answer the pre-dismissal revision 4).
+    const reopenedRead = deferred<AppBotChatChipsResponse>()
+    bridge.botChips.mockImplementationOnce(() => reopenedRead.promise)
+    const reopened = useChips({ bridge })
+    expect(reopened.result.current.chips.map(each => each.id)).toEqual(['c2'])
+
+    await act(async () => confirm.resolve({ kind: 'dismissed', revision: 5 }))
+    await act(async () => reopenedRead.resolve(state(4, [chip(1), chip(2)])))
+    expect(reopened.result.current.chips.map(each => each.id)).toEqual(['c2'])
+    reopened.unmount()
+
+    // The cache still has it removed.
+    const again = useCachedView(bridge)
+    expect(again.result.current.chips.map(each => each.id)).toEqual(['c2'])
+  })
+
+  it('never lets an unmounted composer overwrite a newer cached set', async () => {
+    const bridge = bridgeWith([state(1, [])])
+    const old = deferred<AppBotChatChipsResponse>()
+    bridge.botChips.mockImplementationOnce(() => old.promise)
+    const first = useChips({ bridge })
+    first.unmount()
+
+    bridge.botChips.mockImplementationOnce(async () => state(6, [chip(2)]))
+    const second = useChips({ bridge })
+    await flush()
+    expect(second.result.current.chips.map(each => each.id)).toEqual(['c2'])
+    second.unmount()
+
+    await act(async () => old.resolve(state(5, [chip(1)])))
+    const view = useCachedView(bridge)
+    expect(view.result.current.chips.map(each => each.id)).toEqual(['c2'])
+  })
+
+  it('caches nothing for an account dropped while its read was out', async () => {
+    // The composer goes away with the sign-out.
+    const bridge = bridgeWith([state(1, [])])
+    const old = deferred<AppBotChatChipsResponse>()
+    bridge.botChips.mockImplementationOnce(() => old.promise)
+    const first = useChips({ bridge })
+    first.unmount()
+    retainChatChipsAccount(null)
+    await act(async () => old.resolve(state(3, [chip(1)])))
+    retainChatChipsAccount(ACCOUNT)
+    const view = useCachedView(bridge)
+    expect(view.result.current.chips).toEqual([])
+    view.unmount()
+
+    // The shell signs out before the composer re-renders.
+    const late = deferred<AppBotChatChipsResponse>()
+    bridge.botChips.mockImplementationOnce(() => late.promise)
+    const mounted = useChips({ bridge })
+    retainChatChipsAccount(null)
+    await act(async () => late.resolve(state(3, [chip(1)])))
+    mounted.unmount()
+    retainChatChipsAccount(ACCOUNT)
+    const after = useCachedView(bridge)
+    expect(after.result.current.chips).toEqual([])
+  })
+
+  it('joins a pending backoff read when the network comes back', async () => {
+    vi.useFakeTimers()
+    const bridge = bridgeWith([state(1, [])])
+    const { rerender } = useChips({ bridge, latestBotMessageId: '$a' })
+    await flush()
+    const pending = deferred<AppBotChatChipsResponse>()
+    bridge.botChips.mockImplementationOnce(() => pending.promise)
+    rerender(at(bridge, { latestBotMessageId: '$b' }))
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(CHAT_CHIPS_MESSAGE_DEBOUNCE_MS)
+    })
+    expect(bridge.botChips).toHaveBeenCalledTimes(2)
+
+    act(() => {
+      window.dispatchEvent(new Event('online'))
+      window.dispatchEvent(new Event('focus'))
+    })
+    expect(bridge.botChips).toHaveBeenCalledTimes(2)
+
+    // It answered: nothing more for the network event.
+    await act(async () => pending.resolve(state(1, [])))
+    await flush()
+    expect(bridge.botChips).toHaveBeenCalledTimes(2)
+  })
+
+  it('filters a cached chip that expired while away on the first render back', async () => {
+    const bridge = bridgeWith([state(3, [chip(1, { expires_at: NOW + 1_000 }), chip(2)]), state(1, [])])
+    const renders: Array<{ roomId: string; ids: string[] }> = []
+
+    const hook = renderHook(
+      (props: UseAppBotChatChipsInput) => {
+        const value = useAppBotChatChips(props)
+        renders.push({ roomId: props.roomId, ids: value.chips.map(each => each.id) })
+
+        return value
+      },
+      { initialProps: at(bridge) }
+    )
+
+    await flush()
+    expect(hook.result.current.chips.map(each => each.id)).toEqual(['c1', 'c2'])
+    hook.rerender(at(bridge, { roomId: OTHER }))
+    await flush()
+
+    now = NOW + 2_000
+    hang(bridge)
+    const mark = renders.length
+    hook.rerender(at(bridge))
+    const back = renders.slice(mark).filter(each => each.roomId === ROOM)
+    expect(back.length).toBeGreaterThan(0)
+
+    for (const each of back) {
+      expect(each.ids).toEqual(['c2'])
+    }
   })
 })
 

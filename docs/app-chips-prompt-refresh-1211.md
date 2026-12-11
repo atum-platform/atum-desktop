@@ -76,3 +76,33 @@ replaces it; TTL; dismissed chip not resurrected, confirmed in-chat, confirmed a
 pending offline; account isolation) all fail against the previous `chat-chips.ts`. Removing the
 cache-side dismissal patch or the same-revision keep each fails its own test. `npm run typecheck`
 passes, eslint has 0 errors on the changed files, and `public_guard` passes.
+
+## Review round 2: the cache across composer remounts (2026-12-11)
+
+Cross-family review of PR #337 found two P1s where the cache and a remounted composer interacted.
+
+- **A confirmed dismissal undone by a reopened chat's GET.** The POST only fenced reads on its own
+  composer instance. Now a module-level floor per scope (`dismissFloors`) records the revision each
+  confirmed dismissal reached and a dismissal epoch. A GET issued before that confirmation that
+  answers an older revision is never applied, and the patched cached set is shown instead.
+  - The floor applies only to reads issued before the confirmation. Reads issued after it are the
+    platform's truth whatever their revision, so a floor can never block a chat for the rest of
+    the session (for example if revisions were ever reset).
+- **A GET from an unmounted composer writing state or the cache.** Each composer has an `alive`
+  flag. After unmount, its reads write neither state nor cache, and the follow-up reads that a
+  late dismissal confirmation triggers are not issued. A confirmation still patches the shared
+  cache and floor, but only for the account last retained.
+  - `retainChatChipsAccount` records the retained account. The cache and floors are never written
+    for a scope outside it, so a GET answering after sign-out or an account switch repopulates
+    nothing. It also drops the other accounts' floors.
+- **P2: focus/online join an in-flight read** for the same chat instead of adding a second. Coming
+  back online, it asks again only if that read failed.
+- **P2: expiry on render.** A cached set shown on open is filtered by `expires_at` at the current
+  time, not the previous chat's clock, so a chip that expired while the person was away never
+  shows for a frame.
+
+Verification: chat-chips vitest 45 passed. The five new "cached chips across composer instances"
+tests all fail on `1b027b36`, and removing any one guard (floor, alive check, account gate,
+in-flight join, render-time clock) fails exactly its own test. The existing focus/online test now
+lets the focus read settle before `online`, per the join rule. `npm run typecheck` passes, eslint
+has 0 errors and 0 warnings on the changed files, and `public_guard` passes.
