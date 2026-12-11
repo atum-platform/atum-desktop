@@ -1294,6 +1294,214 @@ describe('createMatrixWork', () => {
     }
   })
 
+  describe('a Claude sign-in that lapses and is signed in again in Work (REQ-RELAY-CHIP-AFTER-REAUTH)', () => {
+    const claude = (signedIn: boolean) => [{
+      instanceId: 'claudeAgent', driver: 'claudeAgent', enabled: true, installed: true,
+      status: signedIn ? 'ready' : 'error',
+      auth: signedIn ? { status: 'authenticated', type: 'claude.ai' } : { status: 'unauthenticated' },
+      models: [{ slug: 'claude-sonnet-5-5', name: 'Claude Sonnet 5.5', isCustom: false }]
+    }]
+
+    async function signInFixture(origin: string) {
+      const built = build({}, true)
+
+      const incarnation: WorkIncarnation = {
+        id: `reauth-${origin}`, accountKey: 'a'.repeat(64), generation: 1, origin, home: '/unused-fixture', pid: 470,
+        exited: new Promise(() => {}), takePairingUrl: () => undefined, desktopBootstrapToken: () => 'reauth-loopback-token'
+      }
+      // Each Claude report to the platform can be held open, as a slow platform would hold it.
+
+      const reports: string[] = []
+      let hold: Promise<void> | undefined
+      let refuse = false
+
+      vi.stubGlobal('fetch', vi.fn<typeof fetch>(async (input, init) => {
+        if (String(input).startsWith(`${origin}/api/connect/link-state`)) {
+          return Response.json({ linked: true, linkableHere: false, tunnelHostname: 'mac.example.test' })
+        }
+
+        const body = (init?.body ? JSON.parse(String(init.body)) : {}) as Record<string, unknown>
+
+        if (body.operation === 'work_subscription_report') {
+          if (body.provider === 'claude' && hold) {await hold}
+
+          if (body.provider === 'claude' && refuse) {return new Response(null, { status: 503 })}
+          reports.push(`${String(body.provider)}:${String(body.state)}`)
+
+          return Response.json({ deviceServiceId: body.deviceServiceId, provider: body.provider, observedAt: body.observedAt,
+            state: body.state, recordedAt: body.observedAt })
+        }
+
+        return Response.json({ ok: true })
+      }))
+
+      let host: WorkHost | undefined
+      let pushProviders!: (providers: unknown[]) => void
+
+      const spies = [
+        vi.spyOn(WorkHost.prototype, 'current').mockImplementation(function (this: WorkHost) {
+          host = this
+
+          return incarnation
+        }),
+        vi.spyOn(modelDefault, 'watchWorkModelDefault').mockImplementation((_origin, _owner, _signal, _current, onProviders) => {
+          pushProviders = providers => onProviders?.(providers)
+
+          return { ready: Promise.resolve(), refresh: new Promise(() => {}) }
+        }),
+        vi.spyOn(WorkT3McpPublication.prototype, 'refresh').mockResolvedValue(undefined),
+        vi.spyOn(WorkT3McpPublication.prototype, 'isPublished').mockReturnValue(false)
+      ]
+
+      const planStatus = () => built.bootstrapEvents.filter(event => event.reason === 'plan_status').length
+
+      const holdClaudeReport = () => {
+        let release!: () => void
+        hold = new Promise<void>(resolve => {release = resolve})
+
+        return () => {
+          hold = undefined
+          release()
+        }
+      }
+
+      await built.work.activate()
+      await vi.waitFor(() => expect(pushProviders).toBeDefined())
+
+      return {
+        ...built, reports, planStatus, holdClaudeReport, push: (providers: unknown[]) => pushProviders(providers),
+        refuseClaudeReports: (value: boolean) => {refuse = value},
+        settingsRoute: (onSettings: boolean | null) =>
+          (host as unknown as { options: { settingsRouteChanged?(value: boolean | null): void } }).options.settingsRouteChanged?.(onSettings),
+        restore: async () => {
+          vi.unstubAllGlobals()
+          await built.work.quit()
+
+          for (const spy of spies) {spy.mockRestore()}
+        }
+      }
+    }
+
+    it('re-reads the plans once the platform has the new sign-in, so a lapsed sign-in\'s error does not stick after the owner signs in again', async () => {
+      const fixture = await signInFixture('http://127.0.0.1:34311')
+      const { reports, planStatus, holdClaudeReport, push } = fixture
+
+      try {
+        // Signed in.
+        push(claude(true))
+        await vi.waitFor(() => expect(reports).toContain('claude:connected'))
+        await delay(20)
+
+        // The sign-in lapses. The window re-reads at once, but the platform still holds "connected" for this Mac.
+        let release = holdClaudeReport()
+        let before = planStatus()
+        push(claude(false))
+        await vi.waitFor(() => expect(planStatus()).toBe(before + 1))
+        await delay(20)
+        expect(planStatus()).toBe(before + 1)
+        // Once the platform has the lapse, the window reads again and the chip shows it.
+        release()
+        await vi.waitFor(() => expect(reports.at(-1)).toBe('claude:disconnected'))
+        await vi.waitFor(() => expect(planStatus()).toBe(before + 2))
+
+        // The owner signs in again in Work. The first read still finds "disconnected" on the platform: without a read after
+        // the report lands, the chip kept that error until a restart.
+        release = holdClaudeReport()
+        before = planStatus()
+        push(claude(true))
+        await vi.waitFor(() => expect(planStatus()).toBe(before + 1))
+        await delay(20)
+        expect(planStatus()).toBe(before + 1)
+        release()
+        await vi.waitFor(() => expect(reports.at(-1)).toBe('claude:connected'))
+        await vi.waitFor(() => expect(planStatus()).toBe(before + 2))
+
+        // An unchanged repeat sends nothing new, and asks the window for nothing.
+        before = planStatus()
+        push(claude(true))
+        await delay(20)
+        expect(planStatus()).toBe(before)
+
+        // The platform refuses a report: the next beat retries it, and the window reads again when that one lands.
+        const read = vi.spyOn(providerConfig, 'readWorkProviders').mockResolvedValue(claude(false))
+
+        try {
+          fixture.refuseClaudeReports(true)
+          before = planStatus()
+          push(claude(false))
+          await vi.waitFor(() => expect(fixture.logs).toContain('[atum-work] plan_fact_refresh_failed'))
+          expect(planStatus()).toBe(before + 1)
+          fixture.refuseClaudeReports(false)
+          await fixture.work.setMacPlanFactsEnabled(fixture.deps.deviceServiceId()!, true)
+          await vi.waitFor(() => expect(reports.at(-1)).toBe('claude:disconnected'))
+          await vi.waitFor(() => expect(planStatus()).toBe(before + 2))
+        } finally {
+          read.mockRestore()
+        }
+      } finally {
+        await fixture.restore()
+      }
+    })
+
+    it('re-reads Work\'s plans every beat while a sign-in has lapsed, and at once when the owner leaves Work\'s Settings', async () => {
+      const fixture = await signInFixture('http://127.0.0.1:34312')
+      const { push, reports, deps, work, settingsRoute } = fixture
+      let native = claude(true)
+      const read = vi.spyOn(providerConfig, 'readWorkProviders').mockImplementation(async () => native)
+      const start = Date.now()
+      let now = start
+      const clock = vi.spyOn(Date, 'now').mockImplementation(() => now)
+      const beat = () => work.setMacPlanFactsEnabled(deps.deviceServiceId()!, true)
+
+      try {
+        push(claude(true))
+        await vi.waitFor(() => expect(reports).toContain('claude:connected'))
+
+        // Signed in: Work's plans are re-read every 5 minutes, not on every 60 s beat.
+        now = start + 50_000
+        await beat()
+        await delay(10)
+        expect(read).not.toHaveBeenCalled()
+
+        // The sign-in lapses: Work never re-checks by itself when the owner signs in again, so each beat re-reads.
+        native = claude(false)
+        push(claude(false))
+        await vi.waitFor(() => expect(reports.at(-1)).toBe('claude:disconnected'))
+        now = start + 100_000
+        await beat()
+        await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(1))
+
+        // The owner signs in again in Work; the next beat finds it and reports it.
+        native = claude(true)
+        now = start + 150_000
+        await beat()
+        await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(2))
+        await vi.waitFor(() => expect(reports.at(-1)).toBe('claude:connected'))
+
+        // Signed in again: back to the 5-minute cadence.
+        now = start + 200_000
+        await beat()
+        await delay(10)
+        expect(read).toHaveBeenCalledTimes(2)
+
+        // Leaving Work's Settings, where a plan is signed in again, re-reads at once.
+        settingsRoute(true)
+        expect(read).toHaveBeenCalledTimes(2)
+        settingsRoute(false)
+        await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(3))
+        // A view that goes away is not the owner leaving Settings.
+        settingsRoute(true)
+        settingsRoute(null)
+        await delay(10)
+        expect(read).toHaveBeenCalledTimes(3)
+      } finally {
+        clock.mockRestore()
+        read.mockRestore()
+        await fixture.restore()
+      }
+    })
+  })
+
   it('triggers fresh probe, work_heartbeat, model-bootstrap invalidation/refresh, and bootstrapUpdated on tunnel and heartbeat recovery without spamming steady-state online', async () => {
     const invalidateBootstrap = vi.fn()
     const refreshBootstrap = vi.fn()

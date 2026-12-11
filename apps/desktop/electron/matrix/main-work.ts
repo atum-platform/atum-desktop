@@ -87,6 +87,15 @@ export const WORK_HEARTBEAT_INTERVAL_MS = 30_000
 
 /** How long the first settled publication waits for its heartbeat before the window re-reads the plans anyway. */
 const PUBLICATION_HEARTBEAT_WAIT_MS = 10_000
+/** How often the publication beat (every 60 s) re-reads this Mac's native plans from Work. */
+const NATIVE_REFRESH_MS = 5 * 60_000
+/**
+ * A lapsed sign-in (a plan seen signed in during this Work run now reads signed out) is re-read on every beat instead, for
+ * this long after it lapsed. Work re-checks a plan's sign-in only on its own probes, never when the owner signs in again
+ * (REQ-RELAY-CHIP-AFTER-REAUTH, docs/relay-chip-after-reauth-1211.md).
+ */
+const LAPSED_NATIVE_REFRESH_MS = 45_000
+const LAPSED_SIGN_IN_WATCH_MS = 30 * 60_000
 
 export interface MatrixWorkModelPort {
   /** The proxy's loopback base URL (`http://127.0.0.1:<port>/v1`), or undefined while it is not running. */
@@ -554,9 +563,14 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
     capabilities: PlanCapabilities
     labels: ReturnType<typeof projectPlanLabels>
     ready: boolean
+    /** Plans seen signed in during this incarnation. */
+    signedIn: ReadonlySet<keyof PlanCapabilities>
+    /** When one of `signedIn` read signed out, while it still does. */
+    lapsedAt?: number
   } | undefined
   let nativeRefresh: { incarnation: NonNullable<ReturnType<WorkHost['current']>>; at: number } | undefined
   let nativeOwner: NonNullable<ReturnType<WorkHost['current']>> | undefined
+  let onWorkSettings = false
   // The Work incarnation whose first eligible relay publication attempt has settled (published or not). Until then the
   // window holds a relay plan's availability as pending rather than unavailable (REQ-COLD-BOOT-RELAY-MODEL-ERROR-P0).
   let publicationSettled: NonNullable<ReturnType<WorkHost['current']>> | undefined
@@ -1053,7 +1067,14 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
       deps.publish(MATRIX_WORK_IPC.attentionChanged, snapshot)
       deps.onAttentionChanged?.(snapshot)
     },
-    settingsRouteChanged: onSettings => surface.settingsRouteChanged(onSettings),
+    settingsRouteChanged: onSettings => {
+      const left = onWorkSettings && onSettings !== true
+      onWorkSettings = onSettings === true
+      surface.settingsRouteChanged(onSettings)
+
+      // Leaving Work's Settings (where a plan is connected again) re-reads the plans at once: Work does not re-check by itself.
+      if (left && onSettings === false && !deps.closing()) {refreshNativePlans(undefined, true)}
+    },
     settingsExitChanged: exit => surface.settingsExitChanged(exit),
     settingsClosed: () => surface.settingsClosed(),
     openHostSettings: target => deps.publish(MATRIX_WORK_IPC.hostSettingsRequested, target),
@@ -1136,7 +1157,18 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
     const ready = Boolean(previous?.ready || probeFinished || hasFreshnessTag || pickPublishedWorkSubscription(capabilities, labels))
 
     if (previous?.ready === ready && JSON.stringify([previous.capabilities, previous.labels]) === JSON.stringify([capabilities, labels])) {return}
-    nativePlans = { incarnation: running, capabilities, labels, ready }
+    const signedIn = new Set(previous?.signedIn)
+
+    for (const plan of Object.keys(capabilities) as (keyof PlanCapabilities)[]) {
+      if (capabilities[plan]?.state === 'connected') {signedIn.add(plan)}
+    }
+
+    const lapsed = [...signedIn].some(plan => capabilities[plan]?.state === 'disconnected')
+    nativePlans = {
+      incarnation: running, capabilities, labels, ready, signedIn,
+      ...(lapsed ? { lapsedAt: previous?.lapsedAt ?? Date.now() } : {})
+    }
+    // This Mac's own catalog changed: read now. The platform's copy follows when the report below lands.
     surface.planStatusChanged()
     void refreshPlanFacts().catch(() => deps.log('[atum-work] plan_fact_refresh_failed'))
   }
@@ -1198,7 +1230,12 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
     })
   }
 
-  const refreshPlanFacts = async (plan?: WorkRelayPlan) => {
+  /**
+   * Report this Mac's plans to the platform. When the platform's copy changed, the window reads the plans again: a read begun
+   * before the report landed found this Mac's previous fact, so without this the chip kept a lapsed sign-in's error long after
+   * the owner signed in again (REQ-RELAY-CHIP-AFTER-REAUTH).
+   */
+  const refreshPlanFacts = async (plan?: WorkRelayPlan): Promise<void> => {
     const running = host.current()
     const active = account()
     const deviceServiceId = deps.deviceServiceId()
@@ -1209,15 +1246,19 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
       deps.deviceServiceId() === deviceServiceId && !revokedDevices.has(deviceServiceId)
     const { reporter, target } = planFactTarget(active, deviceServiceId, current)
 
-    await reporter.refresh(target, async () => currentNativePlans(active)?.capabilities ?? {}, plan)
+    if (await reporter.refresh(target, async () => currentNativePlans(active)?.capabilities ?? {}, plan) && current()) {
+      surface.planStatusChanged()
+    }
   }
 
-  const refreshWorkPublication = (initialRefresh?: Promise<unknown[] | undefined>) => {
-    syncProviderUpdates()
+  /** Re-read this Mac's native plans from Work when due (`force`: now). Work reports the answer on its config stream too. */
+  const refreshNativePlans = (initialRefresh?: Promise<unknown[] | undefined>, force = false) => {
     const running = host.current()
+    const lapsedAt = nativePlans?.incarnation === running ? nativePlans?.lapsedAt : undefined
+    const every = lapsedAt !== undefined && Date.now() - lapsedAt < LAPSED_SIGN_IN_WATCH_MS ? LAPSED_NATIVE_REFRESH_MS : NATIVE_REFRESH_MS
 
     if (running && canAuthIncarnation(running) && host.enabled() && !workStopping &&
-        (nativeRefresh?.incarnation !== running || Date.now() - nativeRefresh.at >= 5 * 60_000)) {
+        (force || nativeRefresh?.incarnation !== running || Date.now() - nativeRefresh.at >= every)) {
       const refresh = { incarnation: running, at: Date.now() }
       nativeRefresh = refresh
       const current = () => nativeRefresh === refresh && canAuthIncarnation(running) &&
@@ -1231,6 +1272,11 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
           observeNativePlans(running, providers, Array.isArray(providers))
         })
     }
+  }
+
+  const refreshWorkPublication = (initialRefresh?: Promise<unknown[] | undefined>) => {
+    syncProviderUpdates()
+    refreshNativePlans(initialRefresh)
 
     void refreshPlanFacts().catch(() => deps.log('[atum-work] plan_fact_refresh_failed'))
 

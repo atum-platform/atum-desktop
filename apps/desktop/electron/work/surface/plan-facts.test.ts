@@ -122,6 +122,49 @@ describe('native Work plan facts', () => {
     ])
   })
 
+  it('says whether the platform\'s copy changed, so the window re-reads only after a sign-in change lands (REQ-RELAY-CHIP-AFTER-REAUTH)', async () => {
+    let refuse = false
+    const { root, target, bodies } = fixture(body => (refuse ? new Response(null, { status: 503 }) : acknowledges(body)))
+    const reporter = new WorkPlanFacts(root)
+    let plans: PlanCapabilities = { claude: { state: 'connected', models } }
+    const read = async () => plans
+
+    expect(await reporter.refresh(target, read, 'claude')).toBe(true)
+    // An unchanged plan within the refresh window is not sent again.
+    expect(await reporter.refresh(target, read, 'claude')).toBe(false)
+
+    // The sign-in lapses, then the owner signs in again: each change is a new acknowledged fact.
+    plans = { claude: { state: 'disconnected' } }
+    expect(await reporter.refresh(target, read, 'claude')).toBe(true)
+    // The first report of the new sign-in fails; the retry that lands is still the change.
+    plans = { claude: { state: 'connected', models } }
+    refuse = true
+    await expect(reporter.refresh(target, read, 'claude')).rejects.toThrow('work_plan_fact_report_failed')
+    refuse = false
+    expect(await reporter.refresh(target, read, 'claude')).toBe(true)
+    expect(await reporter.refresh(target, read, 'claude')).toBe(false)
+    expect(bodies.map(body => body.state)).toEqual(['connected', 'disconnected', 'connected', 'connected'])
+
+    // A plan the native read does not name is not reported.
+    expect(await reporter.refresh(target, async () => ({}), 'codex')).toBe(false)
+  })
+
+  it('reports a landed change even when a sibling plan\'s report is refused in the same batch', async () => {
+    let refuseCodex = true
+    const { root, target, bodies } = fixture(body =>
+      (refuseCodex && body.provider === 'codex' ? new Response(null, { status: 503 }) : acknowledges(body)))
+    const reporter = new WorkPlanFacts(root)
+    const read = async (): Promise<PlanCapabilities> => ({ claude: { state: 'connected', models }, codex: { state: 'connected', models } })
+
+    // Claude's sign-in lands while Codex's report is refused: the change still reaches the caller.
+    expect(await reporter.refresh(target, read)).toBe(true)
+    // The refused plan was not recorded, so the next beat sends it again.
+    refuseCodex = false
+    expect(await reporter.refresh(target, read)).toBe(true)
+    expect(await reporter.refresh(target, read)).toBe(false)
+    expect(bodies.filter(body => body.provider === 'claude')).toHaveLength(1)
+  })
+
   it('reuses a repair when another provider returns a delayed refusal for the same route', async () => {
     let finish!: () => void
     const inFlight = new Promise<void>(resolve => {finish = resolve})
