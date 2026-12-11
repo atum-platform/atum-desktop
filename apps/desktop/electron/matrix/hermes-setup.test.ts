@@ -179,7 +179,7 @@ describe('Hermes-owned setup', () => {
       tool_progress: 'all',
       interim_assistant_messages: true,
       show_commentary: true,
-      platforms: { matrix: { tool_progress: 'off' } }
+      platforms: { matrix: { tool_progress: 'all' } }
     })
     expect(sent.display).toEqual(MATRIX_NARRATION_DISPLAY)
     // Part of what the launch-time model check writes, so a build that changes it checks the profile once.
