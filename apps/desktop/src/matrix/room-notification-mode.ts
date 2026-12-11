@@ -9,6 +9,7 @@ import {
   RuleId
 } from 'matrix-js-sdk'
 
+import { APP_BOT_CHAT_CHIPS_SIGNAL } from '../../shared/matrix'
 import type { MatrixNotificationOverride, MatrixRoomNotificationMode } from '../../shared/matrix-notification-policy'
 
 const GLOBAL = 'global'
@@ -160,7 +161,7 @@ export async function writeRoomNotificationMode(
  * silent everywhere. Override rules run before room rules, so it holds even in a room set to All messages.
  * Rule ids starting with `.` are reserved for server defaults, so the id has no leading dot. */
 export const CHAT_CHIPS_QUIET_RULE_ID = 'atum.chat_chips'
-export const CHAT_CHIPS_SIGNAL_TYPE = 'io.atum.chat_chips'
+export const CHAT_CHIPS_SIGNAL_TYPE = APP_BOT_CHAT_CHIPS_SIGNAL
 
 function quietRuleCurrent(rule: IPushRule | undefined) {
   const condition = rule?.conditions?.[0]

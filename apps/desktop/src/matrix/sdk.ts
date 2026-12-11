@@ -3103,9 +3103,11 @@ export async function startMatrixSdk(
       preparedFromCache = true
     }
 
-    // Once per session on the first live sync, for a person's account (never the app-bot engine): silence app bots'
-    // chips signal account-wide so a room set to All messages does not badge it. Idempotent; failures retry next session.
-    if (!appBotMode && !chatChipsQuietRuleTried && !fromCache && status === 'PREPARED') {
+    // Once per session on the first live sync, for the person's own account only: silence app bots' chips signal
+    // account-wide so a room set to All messages does not badge it. Idempotent; failures retry next session. Main sets
+    // threadSupport on the person's host alone (boundSdkConfiguration), so hidden agent, app and app-bot engines never
+    // write it to their own accounts.
+    if (!appBotMode && configuration.threadSupport === true && !chatChipsQuietRuleTried && !fromCache && status === 'PREPARED') {
       chatChipsQuietRuleTried = true
       void ensureChatChipsQuietRule(client, () => !stopped).catch(() => undefined)
     }

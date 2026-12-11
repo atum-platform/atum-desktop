@@ -22,7 +22,8 @@ function homeserver() {
     addPushRule: async (_scope: string, kind: PushRuleKind, id: string, body: Partial<IPushRule>) => {
       const rows = list(kind)
       const at = rows.findIndex(rule => rule.rule_id === id)
-      const rule = { rule_id: id, default: false, enabled: true, actions: [], ...body } as IPushRule
+      // Like Synapse: a PUT replaces conditions and actions but keeps an existing rule's enabled state.
+      const rule = { rule_id: id, default: false, enabled: at >= 0 ? rows[at]!.enabled : true, actions: [], ...body } as IPushRule
 
       if (at >= 0) {rows[at] = rule} else {rows.push(rule)}
 
@@ -104,8 +105,10 @@ describe("an app bot's chips signal stays silent account-wide", () => {
     expect(await ensureChatChipsQuietRule(client, () => true)).toBe('installed')
     expect(quiet(client.pushRules!)!.enabled).toBe(true)
     quiet(client.pushRules!)!.actions = ['notify'] as never
+    quiet(client.pushRules!)!.conditions = [{ kind: 'event_match', key: 'type', pattern: 'm.room.message' }] as never
     await ensureChatChipsQuietRule(client, () => true)
     expect(quiet(client.pushRules!)!.actions).toEqual([])
+    expect(quiet(client.pushRules!)!.conditions).toEqual([{ kind: 'event_match', key: 'type', pattern: 'io.atum.chat_chips' }])
   })
 
   it('leaves room rules alone, so a room set to All messages keeps notifying for real messages', async () => {
