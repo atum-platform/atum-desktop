@@ -2839,13 +2839,18 @@ function MatrixComposer({
   const filesEligible = attachOpen && !recipient
   const photosOnly = attachOpen && photoBotApiChat
   const attachEligible = filesEligible || photosOnly
-  const photosEditing = photosOnly && mode?.kind === 'edit'
+  // An edit saves words only, in every chat (BUG-EDIT-MODE-PHOTO-PICKER-NORMAL-CHATS): neither picker is offered
+  // while one runs, so nothing chosen then can wait in the box and ride along with the next message.
+  const editingMessage = mode?.kind === 'edit'
+  // As of now (set again by `beginEdit` before its render): a picker that returns into an edit stages nothing.
+  const editingRef = useRef(editingMessage)
+  editingRef.current = editingMessage
 
   const plusAvailability: ComposerPlusAvailability = {
     poll: richAvailable,
     location: richAvailable,
-    photos: attachEligible && !photosEditing,
-    files: filesEligible,
+    photos: attachEligible && !editingMessage,
+    files: filesEligible && !editingMessage,
     routines: Boolean(composerAgentPrincipal && window.atumMatrix.routines),
     skills: Boolean(composerAgentPrincipal && snapshot.apps)
   }
@@ -3002,9 +3007,17 @@ function MatrixComposer({
   }, [updateStaged])
 
   // The Files picker stages files as files; the Photos picker prepares photos and videos as inline media.
+  // The native picker stays open while the box changes: a box that went into an edit meanwhile takes nothing from
+  // it, in any chat, as drop and paste don't (nor a Bot API app's chat that closed). A box only briefly busy (a send
+  // or a Drive check in flight) still keeps what was chosen.
   const stageAttachment = useCallback((event: ChangeEvent<HTMLInputElement>) => {
     const files = Array.from(event.target.files ?? [])
     event.target.value = ''
+
+    if (editingRef.current) {
+      return
+    }
+
     stageFiles(files, { media: false })
   }, [stageFiles])
 
@@ -3012,9 +3025,7 @@ function MatrixComposer({
     const files = Array.from(event.target.files ?? [])
     event.target.value = ''
 
-    // The native picker stays open while the box changes: a Bot API app's chat that went into an edit (or closed)
-    // meanwhile takes nothing from it, as drop and paste don't.
-    if (photosOnly && !canAttachRef.current) {
+    if (editingRef.current || (photosOnly && !canAttachRef.current)) {
       return
     }
 
@@ -3594,7 +3605,12 @@ function MatrixComposer({
       })
     : []
 
-  const sendableStaged = filesEligible ? staged : photosOnly ? botApiSendablePhotos(staged) : NO_STAGED
+  // Files staged before an edit wait out of sight while it runs (as the draft's words do) and come back when it ends:
+  // Save changes words only, so the box never shows them beside the edit as if they went with it.
+  const sendableStaged = editingMessage
+    ? NO_STAGED
+    : filesEligible ? staged : photosOnly ? botApiSendablePhotos(staged) : NO_STAGED
+
   const hasSendableStaged = sendableStaged.length > 0
   const canAttach = !disabled && attachEligible && mode?.kind !== 'edit'
   const canAttachRef = useRef(canAttach)
@@ -4255,6 +4271,10 @@ function MatrixComposer({
     if (mode?.kind !== 'edit') {
       draftBeforeEdit.current = composer.current?.getState().text ?? ''
     }
+
+    // A picker that returns before the edit's render still finds the box closed to files.
+    editingRef.current = true
+    canAttachRef.current = false
 
     setMode({ kind: 'edit', message, reask: reasks(message) })
     composer.current?.setText(message.body)
@@ -4943,7 +4963,7 @@ function MatrixComposer({
                     <MatrixVoiceStart start={() => void voiceNote.start()} />
                   )}
                   <MatrixSendButton
-                    disabled={disabled || paused || sending || (preparingMedia && attachEligible)}
+                    disabled={disabled || paused || sending || (preparingMedia && attachEligible && !editingMessage)}
                     editing={mode?.kind === 'edit'}
                     file={hasSendableStaged && mode?.kind !== 'edit'}
                     label={mode?.kind === 'edit' ? chat.saveEdit : copy.send}
@@ -5128,7 +5148,7 @@ function MatrixComposer({
                 accept={photosOnly ? BOT_API_PHOTO_MIME_TYPES.join(',') : 'image/*,video/*'}
                 aria-label={copy.attachPhotos}
                 className="sr-only"
-                disabled={disabled || !attachEligible || photosEditing}
+                disabled={disabled || !attachEligible || editingMessage}
                 multiple
                 onChange={stagePhotoOrVideo}
                 ref={photoInput}
@@ -5138,7 +5158,7 @@ function MatrixComposer({
               <input
                 aria-label={copy.attach}
                 className="sr-only"
-                disabled={disabled || !filesEligible}
+                disabled={disabled || !filesEligible || editingMessage}
                 multiple
                 onChange={stageAttachment}
                 ref={fileInput}
