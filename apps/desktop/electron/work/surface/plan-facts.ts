@@ -128,7 +128,11 @@ export class WorkPlanFacts {
     }
   }
 
-  refresh(target: PlanFactTarget, read: () => Promise<PlanCapabilities>, provider?: AccountPlanProvider): Promise<void> {
+  /**
+   * Report this Mac's plans. Resolves true when the platform acknowledged a fact that differs from the last one it acknowledged
+   * here (a sign-in change, a new model list, or a first report). A skipped or periodic repeat resolves false.
+   */
+  refresh(target: PlanFactTarget, read: () => Promise<PlanCapabilities>, provider?: AccountPlanProvider): Promise<boolean> {
     let capabilities: Promise<PlanCapabilities> | undefined
 
     return this.report(target, provider ? [provider] : ACCOUNT_PLAN_PROVIDERS, async plan =>
@@ -141,12 +145,12 @@ export class WorkPlanFacts {
     this.state.enabled = enabled
   }
 
-  withdraw(target: PlanFactTarget): Promise<void> {
-    return this.report(target, ACCOUNT_PLAN_PROVIDERS, () => disconnected, true)
+  async withdraw(target: PlanFactTarget): Promise<void> {
+    await this.report(target, ACCOUNT_PLAN_PROVIDERS, () => disconnected, true)
   }
 
   private async report(target: PlanFactTarget, providers: readonly AccountPlanProvider[],
-    read: (provider: AccountPlanProvider) => Capability | Promise<Capability | undefined>, force = false) {
+    read: (provider: AccountPlanProvider) => Capability | Promise<Capability | undefined>, force = false): Promise<boolean> {
     if (this.enrollment?.epoch !== target.enrollmentEpoch || !this.enrollment) {
       // Drain the prior enrollment before clearing its acknowledgements or starting a new one.
       const ready = Promise.all(this.pending.values()).then(() => {this.reported.clear()})
@@ -159,7 +163,7 @@ export class WorkPlanFacts {
       const next = Promise.all([ready, this.pending.get(provider)]).then(async () => {
         const capability = await read(provider)
 
-        if (capability) {await this.send(target, provider, capability, force)}
+        return capability ? this.send(target, provider, capability, force) : false
       })
       const settled = next.catch(() => undefined).finally(() => {
         if (this.pending.get(provider) === settled) {this.pending.delete(provider)}
@@ -173,12 +177,17 @@ export class WorkPlanFacts {
     const results = await batch
 
     if (results.some(result => result.status === 'rejected')) {throw new Error('work_plan_fact_report_failed')}
+
+    return results.some(result => result.status === 'fulfilled' && result.value)
   }
 
-  private async send(target: PlanFactTarget, provider: AccountPlanProvider, capability: Capability, force: boolean) {
+  private async send(target: PlanFactTarget, provider: AccountPlanProvider, capability: Capability, force: boolean): Promise<boolean> {
     const last = this.reported.get(provider)
     if (!force && last?.state === capability.state && Date.now() - last.at < REFRESH_MS &&
-        (capability.models === undefined || JSON.stringify(last.models) === JSON.stringify(capability.models))) {return}
+        (capability.models === undefined || JSON.stringify(last.models) === JSON.stringify(capability.models))) {return false}
+
+    const changed = !last || last.state !== capability.state ||
+      (capability.models !== undefined && JSON.stringify(last.models) !== JSON.stringify(capability.models))
 
     const { account: { accountId }, deviceServiceId, platform } = target
     const call = deviceServiceCall(platform)
@@ -205,6 +214,8 @@ export class WorkPlanFacts {
         ...capability, at,
         models: capability.state === 'connected' ? capability.models ?? last?.models : undefined
       })
+
+      return changed
     } catch (error) {
       const status = (error as { status?: number } | null)?.status
       const reason = typeof status === 'number' ? `registry_${status}` : 'registry_request_failed'
