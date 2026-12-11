@@ -3,7 +3,6 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 import type { BrowserWindow, IpcMain, IpcMainInvokeEvent, Session } from 'electron'
-import semver from 'semver'
 
 import type { AtumPetBinding } from '../../shared/atum-account-preferences'
 import type { ProviderUpdatesSnapshot } from '../../shared/matrix-provider-updates'
@@ -34,7 +33,7 @@ import { clearWorkPartition, partitionFor, type PinRef, WorkSession, workSession
 import { removeDurably } from '../work/session/files'
 import { workAccountRoot } from '../work/session/paths'
 import { createT3AuthCli } from '../work/session/t3-auth'
-import { verifyPinDigest, type WorkUpdateSelection } from '../work/session/update'
+import { verifyPinDigest, workPinSwapRefusal, type WorkUpdateSelection } from '../work/session/update'
 import { createWorkCompileCache } from '../work/sidecar/compile-cache'
 import type { WorkDesktopUpdateHandler } from '../work/sidecar/desktop-control'
 import { ForwardGrantsStore } from '../work/sidecar/forward-grants'
@@ -333,16 +332,24 @@ export class WorkModelKeys {
   }
 }
 
-/** The pin this build ships: `work-runtime/pin.json`, written when the runtime is staged (version and `t3` digest). */
+/** The pin this build ships: `work-runtime/pin.json`, written when the runtime is staged (version, `t3` digest as
+ * shipped, and the Work release archive digest when the build recorded it). */
 export function readShippedPin(resources: string): PinRef {
   try {
     const raw = JSON.parse(readFileSync(join(resources, 'work-runtime', 'pin.json'), 'utf8')) as {
       version?: unknown
       sha256?: unknown
+      archiveSha256?: unknown
     }
 
     if (typeof raw.version === 'string' && /^\d+\.\d+\.\d+$/u.test(raw.version)) {
-      return { version: raw.version, resources, ...(typeof raw.sha256 === 'string' ? { sha256: raw.sha256 } : {}) }
+      return {
+        version: raw.version, resources,
+        ...(typeof raw.sha256 === 'string' ? { sha256: raw.sha256 } : {}),
+        // Only a well-formed digest counts as an identity; anything else reads as a legacy pin.
+        ...(typeof raw.archiveSha256 === 'string' && /^[a-f0-9]{64}$/u.test(raw.archiveSha256)
+          ? { archiveSha256: raw.archiveSha256 } : {})
+      }
     }
   } catch {
     // an older stage without a manifest
@@ -1811,10 +1818,11 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
       }
       const current = readShippedPin(deps.resources)
       const target = readShippedPin(resources)
-      if (semver.lt(target.version, current.version) ||
-          (target.version === current.version && current.sha256 !== target.sha256)) {
-        throw new Error('work_update_pin_incompatible')
-      }
+      // Release identity (version + archive) decides compatibility; the target binary's own integrity is checked next.
+      const refusal = workPinSwapRefusal(current, target)
+
+      if (refusal) {throw new Error(refusal)}
+
       const [, terminal] = await Promise.all([verifyPinDigest(target), workHasAttachedTerminal(live.pid)])
       if (terminal) {throw new Error('work_update_terminal_active')}
       if (host.current() !== live || session.held()) {throw new Error('work_update_owner_changed')}

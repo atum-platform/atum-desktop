@@ -38,6 +38,11 @@ export async function stageWorkTheme(directory) {
   }
 }
 
+/** `work-runtime/pin.json`: the Work release identity (version + source archive digest) and the server binary digest. */
+export function workPinManifest(serverSha256, pinned = work) {
+  return { version: pinned.version, sha256: serverSha256, archiveSha256: pinned.sha256 }
+}
+
 export async function stageWorkRuntime({ resources, platform, arch, archive }) {
   if (!archive || platform !== 'darwin' || arch !== 'arm64') {
     return
@@ -65,12 +70,16 @@ export async function stageWorkRuntime({ resources, platform, arch, archive }) {
     if (process.platform === platform && process.arch === arch) {
       await stageWorkTheme(scratch)
     }
-    // The pin this build ships, for main's update driver (`readShippedPin`): its version and the digest of the server.
+    // The pin this build ships, for main's update driver (`readShippedPin`). Two separate facts:
+    // - `archiveSha256` is the identity of the Work release: the verified source archive above. It stays the same
+    //   when the same release is packaged again.
+    // - `sha256` is the integrity of the server binary as shipped. Release signing re-signs `t3` with a timestamp and
+    //   rewrites only this field (Platform matrix-after-sign.mjs), so two builds of one release differ here.
     const server = createHash('sha256')
     for await (const chunk of createReadStream(join(scratch, 't3'))) {
       server.update(chunk)
     }
-    await writeFile(join(scratch, 'pin.json'), JSON.stringify({ version: work.version, sha256: server.digest('hex') }))
+    await writeFile(join(scratch, 'pin.json'), JSON.stringify(workPinManifest(server.digest('hex'))))
     await rename(scratch, target)
   } finally {
     await rm(scratch, { force: true, recursive: true })

@@ -285,6 +285,7 @@ import { createReportingSink } from '../atum-reporting-sinks'
 import { confirmHealthyStart } from '../atum-staged-swap/cleanup'
 import { finishStartup } from '../atum-staged-swap/first-launch'
 import { recoverAtStartup } from '../atum-staged-swap/recovery'
+import { RESTART_REFUSAL, type RestartPreparePhase, restartRefusalLine } from '../atum-staged-swap/restart-refusal'
 import { StagedSwap } from '../atum-staged-swap/stage'
 import { ATUM_BUNDLE_ID as STAGED_APP_ID } from '../atum-staged-swap/state'
 import type { Journal, StagedWorkUpdate } from '../atum-staged-swap/state'
@@ -2286,7 +2287,7 @@ let outcomeStore: EncryptedStore
 let pendingMatrixDrafts: PendingMatrixDrafts | undefined
 let documents: MatrixRoomDocuments
 const documentClose = new MatrixDocumentClose()
-let pendingUpdateSwap: { currentOwner: () => boolean; prepare: () => Promise<void>; run: () => Promise<void>; refused: () => void } | null = null
+let pendingUpdateSwap: { currentOwner: () => boolean; prepare: (phase: (next: RestartPreparePhase) => void) => Promise<void>; run: () => Promise<void>; refused: () => void } | null = null
 
 async function prepareDocumentClose(updating = false): Promise<void> {
   const window = ui
@@ -18697,11 +18698,15 @@ async function start() {
         let workUpdate: StagedWorkUpdate | null = null
         pendingUpdateSwap = {
           currentOwner,
-          async prepare() {
-            if (state.terminals?.some(terminal => terminal.open) || !await matrixConsumerBrowser.canRestartForUpdate()) {
-              throw new Error('Close active terminal or browser work before restarting.')
-            }
+          async prepare(phase) {
+            // Coded so main.log tells the causes apart (restart-refusal.ts); the UI copy is unchanged.
+            phase('local_work')
 
+            if (state.terminals?.some(terminal => terminal.open)) {throw new Error(RESTART_REFUSAL.terminalOpen)}
+
+            if (!await matrixConsumerBrowser.canRestartForUpdate()) {throw new Error(RESTART_REFUSAL.browserBusy)}
+
+            phase('work')
             workUpdate = await work?.prepareUpdate(stage.preparedResources()) ?? null
           },
           async run() {
@@ -28433,11 +28438,25 @@ if (stagedRecovery === 'exiting') {
       },
       {
         prepare: async () => {
-          await prepareDocumentClose(Boolean(pendingUpdateSwap))
-          await pendingUpdateSwap?.prepare()
+          const swap = pendingUpdateSwap
+          let phase: RestartPreparePhase = 'document'
 
-          if (pendingUpdateSwap && (!pendingUpdateSwap.currentOwner() || isolationBusy() || matrixConsumerBrowser.hasActiveDownloads())) {
-            throw new Error('Local work started during restart preparation.')
+          try {
+            await prepareDocumentClose(Boolean(pendingUpdateSwap))
+            await pendingUpdateSwap?.prepare(next => {phase = next})
+
+            phase = 'recheck'
+
+            if (pendingUpdateSwap && !pendingUpdateSwap.currentOwner()) {throw new Error(RESTART_REFUSAL.ownerChanged)}
+
+            if (pendingUpdateSwap && (isolationBusy() || matrixConsumerBrowser.hasActiveDownloads())) {
+              throw new Error(RESTART_REFUSAL.localWorkStarted)
+            }
+          } catch (error) {
+            // The quit handler only learns that preparation failed; record which check refused, as a code.
+            if (swap) {console.warn(restartRefusalLine(phase, error))}
+
+            throw error
           }
         },
         // No new work is admitted after the document checkpoint. Window-close
