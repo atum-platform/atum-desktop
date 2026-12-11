@@ -11,6 +11,7 @@
  * failure or nothing visible send the whole message back to its plain `body`.
  */
 
+import remarkMath from 'remark-math'
 import remarkParse from 'remark-parse'
 import { unified } from 'unified'
 import { visitParents } from 'unist-util-visit-parents'
@@ -231,7 +232,7 @@ export function linkifyMatrixText(text: string, resolveLink: (href: string) => s
 }
 
 interface Walk {
-  literalCode?: Map<string, string[]>
+  sourceLiterals?: { code: Map<string, string[]>; equations: string[] }
   options: MatrixRichOptions
   elements: number
   colors: boolean
@@ -367,28 +368,37 @@ function codeKey(kind: string, value: string): string {
     delimiter + content.trim() + delimiter)
 }
 
+// Read literal source nodes only; none of the Markdown tree is rendered.
+function sourceLiterals(walk: Walk, source: string) {
+  if (walk.sourceLiterals) {return walk.sourceLiterals}
+  const code = new Map<string, string[]>()
+  const equations: string[] = []
+  try {
+    visitParents(unified().use(remarkParse).use(remarkMath).parse(source), node => {
+      if (node.type === 'code' || node.type === 'inlineCode') {
+        const key = codeKey(node.type, node.value)
+        const matches = code.get(key)
+        if (matches) {matches.push(node.value)}
+        else {code.set(key, [node.value])}
+      } else if (node.type === 'math') {
+        const tex = boundedTex(node.value.replace(/\r\n?/gu, '\n'))
+        if (tex) {equations.push(tex)}
+      }
+    })
+  } catch {
+    code.clear()
+    equations.length = 0
+  }
+  walk.sourceLiterals = { code, equations }
+  return walk.sourceLiterals
+}
+
 function originalCode(element: Element, walk: Walk, value: string): string {
   const source = walk.options.sourceBody
   if (walk.options.mode !== 'person' || !source || !withinSize(source, 'person') ||
       !element.querySelector('[data-mx-maths]')) {return value}
-
-  if (!walk.literalCode) {
-    const originals = new Map<string, string[]>()
-    walk.literalCode = originals
-    try {
-      visitParents(unified().use(remarkParse).parse(source), node => {
-        if (node.type !== 'code' && node.type !== 'inlineCode') {return}
-        const key = codeKey(node.type, node.value)
-        const matches = originals.get(key)
-        if (matches) {matches.push(node.value)}
-        else {originals.set(key, [node.value])}
-      })
-    } catch {
-      // Keep this code readable if the optional original cannot be parsed.
-      originals.clear()
-    }
-  }
-  return walk.literalCode.get(codeKey(tagOf(element) === 'pre' ? 'code' : 'inlineCode', value))?.shift() ?? value
+  const kind = tagOf(element) === 'pre' ? 'code' : 'inlineCode'
+  return sourceLiterals(walk, source).code.get(kind + ':' + value)?.shift() ?? value
 }
 
 /** Everything a subtree says as text, `<br>` as a newline (code, inline code). */
@@ -409,9 +419,11 @@ function plainText(node: Node, walk: Walk, depth: number): string {
   }
 
   const tex = mathTex(node, walk)
-  if (tex !== null) {
+  const emptyCodeLiteral = walk.options.mode === 'person' && (tag === 'div' || tag === 'span') &&
+    node.getAttribute('data-mx-maths') === '' && node.textContent === ''
+  if (tex !== null || emptyCodeLiteral) {
     const delimiter = tag === 'div' ? '$$' : '$'
-    return delimiter + tex + delimiter
+    return delimiter + (tex ?? '') + delimiter
   }
 
   if (tag === 'br') {
@@ -462,9 +474,13 @@ function children(element: Element, walk: Walk, context: Context): MatrixRichNod
       if (node.kind === 'text' && node.text.trim() === '$$') {
         if (start >= 0 && nodes[i - 1]?.kind === 'break') {
           const tex = nodes.slice(start + 2, i - 1).map(part => part.kind === 'text' ? part.text : '\n').join('')
-          if (boundedTex(tex) &&
-              source.includes('$$\n' + tex + '\n$$')) {
-            nodes.splice(start, i - start + 1, { kind: 'math', display: true, tex })
+          // The legacy HTML converter can collapse a TeX row separator. Match its
+          // projection, then consume the original once, in message order.
+          const equations = sourceLiterals(walk, source).equations
+          const match = equations.findIndex(original => original === tex || original.replace(/\\\\/gu, '\\') === tex)
+          if (match >= 0) {
+            const original = equations.splice(match, 1)[0]!
+            nodes.splice(start, i - start + 1, { kind: 'math', display: true, tex: original })
             i = start
           }
           start = -1

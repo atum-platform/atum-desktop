@@ -25,6 +25,9 @@ SAMPLES = {
     "fenced_code": "Run this:\n\n```python\ndef add(a, b):\n    return a + b  # <sum>\n```\n",
     "sql_literal": "Query:\n\n```sql\nSELECT $$hello$$;\n```",
     "multiline_maths": "An equation:\n\n$$\na + b = c\n$$\n\nafter.",
+    "sql_space": "```sql\nSELECT $$ $$ AS separator;\n```",
+    "aligned_maths": "$$\n" + r"\begin{aligned}" + "\n" + r"a &= b \\" + "\nc &= d\n" + r"\end{aligned}" + "\n$$",
+    "crlf_maths": "$$\r\nx+y\r\n$$",
     "mermaid": "```mermaid\ngraph TD\n  A[Start] --> B{Ready?}\n  B -->|yes| C[Done]\n```\n",
 }
 

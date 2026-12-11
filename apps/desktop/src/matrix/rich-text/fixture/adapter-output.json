@@ -35,6 +35,27 @@
     "formatted_body": "<p>An equation:</p>\n<p>$$<br>\na + b = c<br>\n$$</p>\n<p>after.</p>"
   },
   {
+    "name": "sql_space",
+    "markdown": "```sql\nSELECT $$ $$ AS separator;\n```",
+    "body": "```sql\nSELECT $$ $$ AS separator;\n```",
+    "format": "org.matrix.custom.html",
+    "formatted_body": "<pre><code class=\"language-sql\">SELECT <div data-mx-maths=\"\"></div> AS separator;\n</code></pre>"
+  },
+  {
+    "name": "aligned_maths",
+    "markdown": "$$\n\\begin{aligned}\na &= b \\\\\nc &= d\n\\end{aligned}\n$$",
+    "body": "$$\n\\begin{aligned}\na &= b \\\\\nc &= d\n\\end{aligned}\n$$",
+    "format": "org.matrix.custom.html",
+    "formatted_body": "$$<br>\n\\begin{aligned}<br>\na &amp;= b \\<br>\nc &amp;= d<br>\n\\end{aligned}<br>\n$$"
+  },
+  {
+    "name": "crlf_maths",
+    "markdown": "$$\r\nx+y\r\n$$",
+    "body": "$$\r\nx+y\r\n$$",
+    "format": "org.matrix.custom.html",
+    "formatted_body": "$$<br>\nx+y<br>\n$$"
+  },
+  {
     "name": "mermaid",
     "markdown": "```mermaid\ngraph TD\n  A[Start] --> B{Ready?}\n  B -->|yes| C[Done]\n```\n",
     "body": "```mermaid\ngraph TD\n  A[Start] --> B{Ready?}\n  B -->|yes| C[Done]\n```\n",

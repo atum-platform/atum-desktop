@@ -17,6 +17,7 @@ import { build } from 'vite'
 const root = process.cwd()
 const outDir = path.resolve(process.argv[2] ?? 'build/rich-text-proof')
 const shots = path.resolve(process.argv[3] ?? path.join(outDir, 'shots'))
+const adapterOutput = JSON.parse(await readFile(new URL('./adapter-output.json', import.meta.url), 'utf8'))
 const chrome = process.env.CHROME ?? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
 
 await build({
@@ -71,12 +72,21 @@ try {
         assert.ok((await fence.textContent()).includes(literal))
         assert.equal(await fence.locator('img,svg[aria-roledescription],svg image').count(), 0)
       }
+      const spacedSql = page.locator('[data-adapter-case="sql_space"]')
+      assert.equal((await spacedSql.locator('code').textContent()).trimEnd(), 'SELECT $$ $$ AS separator;')
+      for (const name of ['aligned_maths', 'crlf_maths']) {
+        const fixture = adapterOutput.find(entry => entry.name === name)
+        const tex = fixture.body.replace(/\r\n/gu, '\n').slice(3, -3)
+        assert.equal(await page.locator(`[data-adapter-case="${name}"] .katex-display annotation`).textContent(), tex)
+      }
       let copied
       if (scenario === 'moon-light') {
         await page.exposeFunction('recordCopy', value => { copied = value })
         await page.evaluate(() => Object.defineProperty(navigator, 'clipboard', { value: { writeText: globalThis.recordCopy } }))
         await mixed.locator('[data-matrix-rich-language="sql"]').getByRole('button', { name: 'Copy code' }).click()
         assert.equal(copied, 'SELECT $$hello$$;', 'Copy preserves SQL delimiters')
+        await spacedSql.getByRole('button', { name: 'Copy code' }).click()
+        assert.equal(copied, 'SELECT $$ $$ AS separator;', 'Copy preserves a whitespace-only SQL literal')
       }
       const measured = await page.evaluate(() => {
         const canvas = document.createElement('canvas')
@@ -222,8 +232,8 @@ try {
       })
 
       const { agent } = measured
-      assert.equal(agent.katexCount, 4, `${scenario}: inline, display and inline maths drawn by KaTeX`)
-      assert.equal(agent.displayMaths, 2, `${scenario}: single-line and multiline display equations`)
+      assert.equal(agent.katexCount, 6, `${scenario}: inline, display and inline maths drawn by KaTeX`)
+      assert.equal(agent.displayMaths, 4, `${scenario}: single-line and multiline display equations`)
       assert.equal(agent.sql?.trimEnd(), 'SELECT $$hello$$;')
       assert.equal(agent.multiline?.trim(), 'a + b = c')
       assert.ok(agent.katexRatio >= 4.5, `${scenario}: maths ink ${agent.katexRatio}:1 on ${agent.fill}`)

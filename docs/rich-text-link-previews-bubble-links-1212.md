@@ -161,3 +161,16 @@ Mermaid and SVG source, and a closed spoiler together across all six scenarios.
 Links and inline code inside validated color spans inherit the local ink and background. Chromium
 measured both at 21:1 for white on black in all six scenarios. The proof also exercised the real
 Copy button and verified the original SQL string including both dollar delimiters.
+
+### Final review corrections
+
+The third review found two additional fidelity issues on the previous checkpoint. The adapter
+stores an empty math attribute for a whitespace-only dollar-quoted SQL string. The code reader
+now retains its delimiters so it can match the original value, including the space. For display
+equations it reads bounded TeX from the original math nodes, normalizes line endings, and matches
+both intact and Markdown-unescaped row separators. Each recovered equation is consumed once.
+
+Actual adapter fixtures reproduce the SQL separator, aligned equation and CRLF cases. All three
+failed before this correction. The browser proof checks the SQL display and Copy payload, KaTeX
+annotations for both equations, and the existing mixed-message and contrast cases. This revision
+still requires independent sign-off; the third-round HOLD applied to its parent.

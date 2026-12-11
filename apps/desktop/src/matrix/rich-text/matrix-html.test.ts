@@ -292,6 +292,21 @@ describe('the Atum agent adapter’s real output (tests/gateway/test_matrix_rich
       : { kind: 'paragraph', children: [{ kind: 'math', display: true, tex: 'a + b = c' }] })
   })
 
+  it('preserves a whitespace-only SQL string from the real adapter', () => {
+    const entry = adapterFixtures.find(fixture => fixture.name === 'sql_space')!
+    expect(parseMatrixHtml(entry.formatted_body, {
+      mode: 'person', resolveLink: resolveBotApiLink, sourceBody: entry.body
+    })?.nodes).toEqual([{ kind: 'code-block', language: 'sql', text: 'SELECT $$ $$ AS separator;' }])
+  })
+
+  it.each(['aligned_maths', 'crlf_maths'])('typesets the original TeX in %s', name => {
+    const entry = adapterFixtures.find(fixture => fixture.name === name)!
+    const tex = entry.body.replace(/\r\n/gu, '\n').slice(3, -3)
+    expect(parseMatrixHtml(entry.formatted_body, {
+      mode: 'person', resolveLink: resolveBotApiLink, sourceBody: entry.body
+    })?.nodes).toEqual([{ kind: 'math', display: true, tex }])
+  })
+
   it('keeps the original spaces inside dollar-quoted code', () => {
     const nodes = parseMatrixHtml('<pre><code>SELECT <div data-mx-maths="hello">hello</div>;\n</code></pre>', {
       mode: 'person', resolveLink: resolveBotApiLink, sourceBody: '```sql\nSELECT $$  hello  $$;\n```'
