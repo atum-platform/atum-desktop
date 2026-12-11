@@ -224,6 +224,13 @@
   padding: 0 0.15em;
 }
 
+/* A validated span owns the painted surface for its descendants. */
+.matrix-rich-text :is([data-matrix-rich-background], [data-matrix-rich-color]) {
+  --matrix-rich-link: currentColor;
+  --matrix-rich-code-fill: transparent;
+  --matrix-rich-quote-bar: currentColor;
+}
+
 /* An unrevealed spoiler is a solid bar of the surrounding ink; its words, colours included, are
    painted transparent inside it. */
 .matrix-rich-text .matrix-rich-spoiler[data-hidden] {

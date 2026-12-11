@@ -283,6 +283,23 @@ describe('the Atum agent adapter’s real output (tests/gateway/test_matrix_rich
   const html = (name: string) => adapter.find(entry => entry.name === name)!.formatted_body
   const personNodes = (name: string) => person(html(name))?.nodes
 
+  it.each(['sql_literal', 'multiline_maths'])('uses the intact body when the adapter loses %s formatting', name => {
+    const entry = adapterFixtures.find(fixture => fixture.name === name)!
+    expect(parseMatrixHtml(entry.formatted_body, {
+      mode: 'person', resolveLink: resolveBotApiLink, sourceBody: entry.body
+    })).toBeNull()
+  })
+
+  it('retains typed formatting for intact SQL and explicitly tagged equations', () => {
+    const sourceBody = 'Query: `SELECT $$hello$$;`'
+    expect(parseMatrixHtml('<p>Query: <code>SELECT $$hello$$;</code></p>', {
+      mode: 'person', resolveLink: resolveBotApiLink, sourceBody
+    })?.nodes).toEqual([{ kind: 'paragraph', children: [text('Query: '), { kind: 'inline-code', text: 'SELECT $$hello$$;' }] }])
+    expect(parseMatrixHtml('<div data-mx-maths="a+b">a+b</div>', {
+      mode: 'person', resolveLink: resolveBotApiLink, sourceBody: '$$\na+b\n$$'
+    })?.nodes).toEqual([{ kind: 'math', display: true, tex: 'a+b' }])
+  })
+
   it('reads inline maths as a typed node and leaves unpaired dollars as words', () => {
     expect(personNodes('inline_maths')).toEqual([
       text('Euler wrote '),

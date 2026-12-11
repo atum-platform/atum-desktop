@@ -140,6 +140,7 @@ const BLOCK_KINDS = new Set<MatrixRichNode['kind']>([
 const CONTAINERS = new Set(['ul', 'ol', 'table', 'thead', 'tbody', 'tfoot', 'tr'])
 
 export interface MatrixRichOptions {
+  sourceBody?: string
   mode: MatrixRichMode
   /** The one link policy: a safe target, or null to keep the words inert. */
   resolveLink: (href: string) => string | null
@@ -858,6 +859,23 @@ export function parseMatrixHtml(html: string, options: MatrixRichOptions): Matri
 
   try {
     const parsed = new DOMParser().parseFromString(html, 'text/html')
+    // Older adapters tokenized TeX inside code, discarding literal delimiters
+    // and whitespace. Only the original body can recover the exact code.
+    if (options.mode === 'person' && options.sourceBody?.includes('$')) {
+      if (parsed.body.querySelector('code [data-mx-maths], pre [data-mx-maths]')) {
+        return null
+      }
+
+      // A delimiter-only display block was serialized as lines separated by
+      // <br>, without a Matrix math node. Let the body renderer typeset it.
+      if (html.includes('$$') && (options.sourceBody.match(/^[ \t]*\$\$[ \t]*\r?$/gmu)?.length ?? 0) >= 2) {
+        for (const br of parsed.body.querySelectorAll('br')) {
+          if (br.previousSibling?.nodeType === 3 && br.previousSibling.textContent?.trim() === '$$' && !br.closest('code, pre')) {
+            return null
+          }
+        }
+      }
+    }
     const walk: Walk = { options, elements: 0, colors: false, spoilers: 0 }
     const nodes = children(parsed.body, walk, { depth: 1, listDepth: 0, inLink: false })
 

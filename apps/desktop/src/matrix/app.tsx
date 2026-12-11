@@ -1808,6 +1808,7 @@ function MatrixEventMessageBubble({ row }: { row: MatrixEventMetadata }) {
                 <MatrixPersonRichText
                   fallback={<MarkdownContent host={MATRIX_MARKDOWN_HOST} isRunning={false} text={message.body} />}
                   formattedBody={incomingRich}
+                  sourceBody={message.body}
                 />
               ) : (
                 // People, apps and older history write markdown too; the host opens web links

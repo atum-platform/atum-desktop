@@ -32,16 +32,18 @@ function openPersonLink(url: string): void {
  */
 export function MatrixPersonRichText({
   fallback,
+  sourceBody,
   formattedBody,
   onOpenLink = openPersonLink
 }: {
   fallback: ReactNode
+  sourceBody?: string
   formattedBody: string
   onOpenLink?: (url: string) => void
 }) {
   const document = useMemo(
-    () => parseMatrixHtml(formattedBody, { mode: 'person', resolveLink: resolvePersonLink }),
-    [formattedBody]
+    () => parseMatrixHtml(formattedBody, { mode: 'person', resolveLink: resolvePersonLink, sourceBody }),
+    [formattedBody, sourceBody]
   )
 
   if (!document) {

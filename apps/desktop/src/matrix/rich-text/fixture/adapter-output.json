@@ -21,6 +21,20 @@
     "formatted_body": "Run this:\n<pre><code class=\"language-python\">def add(a, b):\n    return a + b  # &lt;sum&gt;\n</code></pre>"
   },
   {
+    "name": "sql_literal",
+    "markdown": "Query:\n\n```sql\nSELECT $$hello$$;\n```",
+    "body": "Query:\n\n```sql\nSELECT $$hello$$;\n```",
+    "format": "org.matrix.custom.html",
+    "formatted_body": "Query:\n<pre><code class=\"language-sql\">SELECT <div data-mx-maths=\"hello\">hello</div>;\n</code></pre>"
+  },
+  {
+    "name": "multiline_maths",
+    "markdown": "An equation:\n\n$$\na + b = c\n$$\n\nafter.",
+    "body": "An equation:\n\n$$\na + b = c\n$$\n\nafter.",
+    "format": "org.matrix.custom.html",
+    "formatted_body": "<p>An equation:</p>\n<p>$$<br>\na + b = c<br>\n$$</p>\n<p>after.</p>"
+  },
+  {
     "name": "mermaid",
     "markdown": "```mermaid\ngraph TD\n  A[Start] --> B{Ready?}\n  B -->|yes| C[Done]\n```\n",
     "body": "```mermaid\ngraph TD\n  A[Start] --> B{Ready?}\n  B -->|yes| C[Done]\n```\n",

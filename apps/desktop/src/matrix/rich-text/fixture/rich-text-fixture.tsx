@@ -73,7 +73,9 @@ const look = resolveConversationLook({
   appearance
 })
 
-const BOT_HTML =
+const NESTED_HIGHLIGHT = '<span data-mx-color="#FFFFFF" data-mx-bg-color="#000000"><a href="https://example.com/nested">nested link</a> and <code>nested code</code></span>'
+
+const BOT_HTML = NESTED_HIGHLIGHT +
   '<p><b>Tháng này</b> thưởng cho nhịp độ đều đặn.</p>\n' +
   '<blockquote>Hoàn thành việc đang dở trước khi mở mặt trận thứ hai.</blockquote>\n' +
   '<p><a href="https://moon.example/reading/42">Xem bản luận giải</a> · gõ <code>/reading</code> · https://moon.example/help</p>\n' +
@@ -90,7 +92,6 @@ const PERSON_HTML =
 const OWN_HTML = '<p>Mine: <a href="https://example.com/mine">my link</a> and <code>code</code></p><blockquote>my quote</blockquote>'
 
 // The Atum agent adapter's real output (tests/gateway/test_matrix_rich_text_fixture.py).
-const AGENT_HTML = adapterOutput.map(entry => entry.formatted_body).join('\n')
 // The same messages' Markdown bodies through today's Markdown renderer, for the parity measurement.
 const AGENT_MARKDOWN = adapterOutput.map(entry => entry.body).join('\n\n')
 
@@ -122,7 +123,12 @@ function Fixture() {
           </div>
           <div className="max-w-[78%] self-start">
             <div className="matrix-chat-bubble whitespace-pre-wrap break-words" data-proof-agent>
-              <MatrixPersonRichText fallback={null} formattedBody={AGENT_HTML} onOpenLink={() => {}} />
+              {adapterOutput.map(entry => (
+                <div data-adapter-case={entry.name} key={entry.name}>
+                  <MatrixPersonRichText fallback={<MarkdownContent host={MATRIX_MARKDOWN_HOST} isRunning={false} text={entry.body} />}
+                    formattedBody={entry.formatted_body} sourceBody={entry.body} onOpenLink={() => {}} />
+                </div>
+              ))}
             </div>
           </div>
           <div className="max-w-[78%] self-start">

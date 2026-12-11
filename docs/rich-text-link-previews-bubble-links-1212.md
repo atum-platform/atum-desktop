@@ -122,9 +122,9 @@ white-on-white. Quotes and code used the window's muted ink and sunk fill the sa
 
 | Check | Result |
 | --- | --- |
-| `vitest run src/matrix/rich-text src/matrix/look src/matrix/app-bots shared/bot-api-rich.test.ts src/matrix/message.test.ts src/matrix/link-preview-media.test.ts src/matrix/notifications.test.ts` | 29 files, 528 tests pass |
+| `vitest run src/matrix/rich-text src/matrix/look src/matrix/app-bots shared/bot-api-rich.test.ts src/matrix/message.test.ts src/matrix/link-preview-media.test.ts src/matrix/notifications.test.ts` | 29 files, 531 tests pass |
 | `vitest run src/matrix/app.test.tsx` (includes the new person/agent bubble case) | 589 pass |
-| Full `vitest run` (device-approval integration excluded) | 24,908 pass; 20 fail, 19 failed identically on the baseline; the weekday label case passed in isolation on both revisions, leaving its full-suite cause unresolved |
+| Full `vitest run` (device-approval integration excluded) | Previous full run had 20 failures. All 20 reproduced on the base revision, including the locale-sensitive Vietnamese weekday assertion |
 | `node src/matrix/rich-text/fixture/rich-text.browser-proof.mjs` (real Chrome, Moon navy / Andy light look / Kit default × light/dark; measures every link, quote bar, quote text, inline code, code block, declared colour and spoiler against its painted bubble, both sides) | pass; Moon incoming link `#151515` on `#FFFFFF` 18.26:1 |
 | `tsc -p . --noEmit` | 0 errors |
 | `eslint` on touched files | 0 errors |
@@ -146,3 +146,14 @@ The adapter fixture matched all four Python projections. The two focused chat ro
 and renderer typecheck passed. In six Chrome scenarios, the lowest measured highlighted token
 contrast was 5.05:1; default dark measured 5.42:1. Each displayed three KaTeX expressions and
 the Mermaid source. The browser proof observed no requests outside the fixture and local schemes.
+
+## Review corrections
+
+The adapter fixture includes a dollar-quoted SQL query and a multiline display equation. For older
+events where the adapter produced math markup inside code or left a display equation split by HTML
+line breaks, the incoming message uses its original body. This preserves the exact query when copied
+and renders the multiline equation with the existing math renderer. The Bot API reader is unchanged.
+
+Links and inline code inside validated color spans inherit the local ink and background. Chromium
+measured both at 21:1 for white on black in all six scenarios. The proof also exercised the real
+Copy button and verified the original SQL string including both dollar delimiters.

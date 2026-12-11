@@ -62,6 +62,13 @@ try {
       await page.waitForTimeout(500)
       assert.deepEqual(errors, [], `${scenario}: no page errors`)
 
+      let copied
+      if (scenario === 'moon-light') {
+        await page.exposeFunction('recordCopy', value => { copied = value })
+        await page.evaluate(() => Object.defineProperty(navigator, 'clipboard', { value: { writeText: globalThis.recordCopy } }))
+        await page.locator('[data-adapter-case="sql_literal"]').getByRole('button', { name: 'Copy code' }).click()
+        assert.equal(copied, 'SELECT $$hello$$;', 'Copy preserves SQL delimiters')
+      }
       const measured = await page.evaluate(() => {
         const canvas = document.createElement('canvas')
         canvas.width = 1
@@ -135,7 +142,8 @@ try {
           katexCount: katex.length,
           katexRatio: Math.min(...katex.map(node => ratio(under(getComputedStyle(node).color, node), ground(node)))),
           displayMaths: agentBubble.querySelectorAll('.katex-display').length,
-          rawDollars: /\$\$|\$e\^/u.test(agentBubble.textContent),
+          sql: agentBubble.querySelector('[data-adapter-case="sql_literal"] code')?.textContent,
+          multiline: agentBubble.querySelector('[data-adapter-case="multiline_maths"] .katex-display annotation')?.textContent,
           codeCardGround: hex(ground(tokens[0])),
           minToken: tokenRatios.reduce((low, token) => (token.ratio < low.ratio ? token : low), { ratio: 99 }),
           mermaidSvg: Boolean(mermaid),
@@ -159,9 +167,9 @@ try {
           const fill = ground(bubble)
           const text = bubble.querySelector('.matrix-rich-text')
           const ink = under(getComputedStyle(text).color, bubble)
-          const link = bubble.querySelector('a.matrix-rich-link')
+          const link = bubble.querySelector('p a.matrix-rich-link') ?? bubble.querySelector('a.matrix-rich-link')
           const quote = bubble.querySelector('.matrix-rich-quote')
-          const code = bubble.querySelector('.matrix-rich-code')
+          const code = bubble.querySelector('p .matrix-rich-code') ?? bubble.querySelector('.matrix-rich-code')
           const pre = bubble.querySelector('.matrix-rich-pre pre')
           const linkInk = under(getComputedStyle(link).color, bubble)
           const bar = under(getComputedStyle(quote).borderInlineStartColor, bubble)
@@ -171,6 +179,9 @@ try {
 
           return {
             bubble: bubble.dataset.proof,
+            highlighted: [...bubble.querySelectorAll('[data-matrix-rich-background] :is(a,code)')].map(el => ({
+              text: el.textContent, ratio: ratio(under(getComputedStyle(el).color, el), ground(el))
+            })),
             fill: hex(fill),
             ink: { colour: hex(ink), ratio: ratio(ink, fill) },
             link: {
@@ -203,8 +214,9 @@ try {
 
       const { agent } = measured
       assert.equal(agent.katexCount, 3, `${scenario}: inline, display and inline maths drawn by KaTeX`)
-      assert.equal(agent.displayMaths, 1, `${scenario}: one display equation`)
-      assert.equal(agent.rawDollars, false, `${scenario}: no raw TeX delimiters`)
+      assert.equal(agent.displayMaths, 2, `${scenario}: single-line and multiline display equations`)
+      assert.equal(agent.sql?.trimEnd(), 'SELECT $$hello$$;')
+      assert.equal(agent.multiline?.trim(), 'a + b = c')
       assert.ok(agent.katexRatio >= 4.5, `${scenario}: maths ink ${agent.katexRatio}:1 on ${agent.fill}`)
       assert.ok(agent.minToken.ratio >= 4.5, `${scenario}: highlighted code contrast ${agent.minToken.ratio}`)
       assert.ok(agent.mermaidSource && !agent.mermaidSvg, `${scenario}: readable diagram source`)
@@ -221,6 +233,8 @@ try {
         if (bubble.pre) assert.ok(bubble.pre.ratio >= 4.5, `${label}: code block ${bubble.pre.ratio}:1`)
         for (const colour of bubble.colours) assert.ok(colour.ratio >= 4.5, `${label}: declared ${colour.declared} drawn at ${colour.ratio}:1`)
         if (bubble.bubble === 'bot') {
+          assert.equal(bubble.highlighted.length, 2)
+          for (const item of bubble.highlighted) assert.ok(item.ratio >= 4.5, `${label}: ${item.text} ${item.ratio}:1`)
           assert.equal(bubble.dropped, 1, `${label}: the failing orange declared colour falls back to the bubble ink`)
           assert.ok(bubble.spoiler && bubble.spoiler.ratio >= 3, `${label}: a hidden spoiler is a visible bar`)
           assert.equal(bubble.spoiler.wordsAlpha, 0, `${label}: a hidden spoiler's words are not painted`)
