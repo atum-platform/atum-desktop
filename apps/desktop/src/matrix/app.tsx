@@ -199,7 +199,7 @@ import { MatrixBotApiPhotoView } from './app-bots/bot-photo'
 import {
   chatChipsComposerIdle,
   chatChipsRoomEligible,
-  retainChatChipDismissals,
+  retainChatChipsAccount,
   starterChipsShown,
   useAppBotChatChips
 } from './app-bots/chat-chips'
@@ -2805,7 +2805,8 @@ function MatrixComposer({
     app: composerApp,
     roomId: room.id,
     eligible: chipsEligible,
-    latestBotMessageId
+    latestBotMessageId,
+    signalRevision: chipsEligible && room.appBot?.botUserId === chipsBotUserId ? room.chatChipsRevision : undefined
   })
   const driveSelection = useStore($matrixDriveTaskSelection)
   const driveCopy = matrixDriveCopy[locale]
@@ -8659,13 +8660,13 @@ function MatrixAccountView({
   const [browserRequest, setBrowserRequest] = useState<{ id: string; url: string; scope: string }>()
   // First run: pick the best plan this Mac already has while the launch screen shows (owner 2026-11-27).
   useFirstRunAutoPick(snapshot)
-  // Pending offline chat-chip dismissals belong to one signed-in account: clear them at the shell
+  // Pending offline chat-chip dismissals and cached chip sets belong to one signed-in account: clear them at the shell
   // lifecycle so sign-out or account switch purges them even when no composer is mounted.
   const shellChipsAccountKey = snapshot.identity
     ? `${snapshot.identity.userId}\u0000${snapshot.identity.deviceId}`
     : ''
   useEffect(() => {
-    retainChatChipDismissals(shellChipsAccountKey || null)
+    retainChatChipsAccount(shellChipsAccountKey || null)
   }, [shellChipsAccountKey])
   const [terminalRequest, setTerminalRequest] = useState<{ id: string; scope: string; serial: number }>()
   const [appRouteRequest, setAppRouteRequest] = useState<AppBotRouteRequest>()

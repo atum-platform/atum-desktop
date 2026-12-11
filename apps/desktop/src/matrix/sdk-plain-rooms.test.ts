@@ -4977,3 +4977,396 @@ describe('a group’s shared name and topic', () => {
     expect(topic).not.toHaveBeenCalled()
   })
 })
+
+describe('an official bot’s read receipt and chips signal', () => {
+  const bot = (prepare: (client: MatrixClient) => void = () => {}) => sdkFor(moonBot, prepare, 'app-bot')
+
+  const raw = (eventId: string, ts: number, roomId = '!dm:test') => ({
+    type: EventType.RoomMessage,
+    room_id: roomId,
+    event_id: eventId,
+    sender: owner,
+    origin_server_ts: ts,
+    content: { msgtype: 'm.text', body: 'xin chào' }
+  })
+
+  /** The server's events by id, as `GET /rooms/{room}/event/{event}` answers. */
+  const serve = (client: MatrixClient, events: Array<ReturnType<typeof raw>>) =>
+    vi.spyOn(client, 'fetchRoomEvent').mockImplementation(async (roomId, eventId) => {
+      const found = events.find(event => event.event_id === eventId && event.room_id === roomId)
+
+      if (!found) {
+        throw new MatrixError({ errcode: 'M_NOT_FOUND', error: 'Event not found' }, 404)
+      }
+
+      return found as never
+    })
+
+  const botReceipt = (room: Room, eventId: string) =>
+    room.addReceipt(new MatrixEvent({
+      type: 'm.receipt',
+      room_id: room.roomId,
+      content: { [eventId]: { 'm.read': { [moonBot]: { ts: 1 } } } }
+    }))
+
+  describe('appBotRead', () => {
+    it('is refused outside an app-bot session', async () => {
+      const f = await sdkFor(owner, client => holdRoom(client, '!dm:test'))
+      const http = vi.spyOn(f.client.http, 'authedRequest').mockResolvedValue({} as never)
+
+      await expect(f.sdk.command({ kind: 'appBotRead', roomId: '!dm:test', eventId: '$message' })).rejects.toThrow(
+        'matrix_app_bot_mode_required'
+      )
+      expect(http).not.toHaveBeenCalled()
+    })
+
+    it('refuses malformed ids, a room it has not joined, and an event of another room', async () => {
+      const f = await bot(client => {
+        holdRoom(client, '!dm:test')
+        holdRoom(client, '!invite:test', { membership: 'invite', inviter: owner })
+        holdRoom(client, '!other:test')
+      })
+
+      serve(f.client, [raw('$message', 2_000), raw('$elsewhere', 2_000, '!other:test')])
+      const http = vi.spyOn(f.client.http, 'authedRequest').mockResolvedValue({} as never)
+
+      for (const [roomId, eventId] of [['dm:test', '$message'], ['!dm', '$message'], ['!dm:test', 'message'], ['!dm:test', '$a b'], ['!dm:test', '$']]) {
+        await expect(f.sdk.command({ kind: 'appBotRead', roomId: roomId!, eventId: eventId! })).rejects.toThrow(
+          'matrix_app_bot_read_invalid'
+        )
+      }
+
+      for (const roomId of ['!invite:test', '!missing:test']) {
+        await expect(f.sdk.command({ kind: 'appBotRead', roomId, eventId: '$message' })).rejects.toThrow(
+          'matrix_app_bot_read_not_joined'
+        )
+      }
+
+      await expect(f.sdk.command({ kind: 'appBotRead', roomId: '!dm:test', eventId: '$elsewhere' })).rejects.toThrow(
+        'matrix_app_bot_read_event_not_found'
+      )
+      expect(http).not.toHaveBeenCalled()
+    })
+
+    it('refuses an event the server places in another room than the one named', async () => {
+      const f = await bot(client => holdRoom(client, '!dm:test'))
+      vi.spyOn(f.client, 'fetchRoomEvent').mockResolvedValue(raw('$message', 2_000, '!other:test') as never)
+      const http = vi.spyOn(f.client.http, 'authedRequest').mockResolvedValue({} as never)
+
+      await expect(f.sdk.command({ kind: 'appBotRead', roomId: '!dm:test', eventId: '$message' })).rejects.toThrow(
+        'matrix_app_bot_read_event_not_found'
+      )
+      expect(http).not.toHaveBeenCalled()
+    })
+
+    it('sends one public, unthreaded m.read on exactly that event, with nothing in the live timeline', async () => {
+      const f = await bot(client => holdRoom(client, '!dm:test'))
+      serve(f.client, [raw('$message', 2_000)])
+      expect(f.client.getRoom('!dm:test')!.getLiveTimeline().getEvents()).toHaveLength(0)
+      const http = vi.spyOn(f.client.http, 'authedRequest').mockResolvedValue({} as never)
+      const accountData = vi.spyOn(f.client, 'setRoomAccountData')
+      const readMarkers = vi.spyOn(f.client, 'setRoomReadMarkersHttpRequest')
+      const receipt = vi.spyOn(f.client, 'sendReceipt')
+
+      await expect(f.sdk.command({ kind: 'appBotRead', roomId: '!dm:test', eventId: '$message' })).resolves.toBe('$message')
+
+      expect(http.mock.calls).toEqual([
+        ['POST', '/rooms/!dm%3Atest/receipt/m.read/%24message', undefined, {}, { prefix: '/_matrix/client/v3' }]
+      ])
+      expect(accountData).not.toHaveBeenCalled()
+      expect(f.client.setAccountDataRaw).not.toHaveBeenCalled()
+      expect(readMarkers).not.toHaveBeenCalled()
+      expect(receipt).not.toHaveBeenCalled()
+    })
+
+    it('sends nothing for the exact event its receipt names, and leaves an older one to the server', async () => {
+      let room!: Room
+
+      const f = await bot(client => {
+        room = holdRoom(client, '!dm:test')
+      })
+
+      serve(f.client, [raw('$older', 1_000), raw('$current', 2_000), raw('$newer', 3_000)])
+      botReceipt(room, '$current')
+      const http = vi.spyOn(f.client.http, 'authedRequest').mockResolvedValue({} as never)
+
+      await expect(f.sdk.command({ kind: 'appBotRead', roomId: '!dm:test', eventId: '$current' })).resolves.toBe('$current')
+      expect(http).not.toHaveBeenCalled()
+
+      // The homeserver keeps unthreaded receipts monotonic: an older one is sent and ignored there.
+      await expect(f.sdk.command({ kind: 'appBotRead', roomId: '!dm:test', eventId: '$older' })).resolves.toBe('$older')
+      await expect(f.sdk.command({ kind: 'appBotRead', roomId: '!dm:test', eventId: '$newer' })).resolves.toBe('$newer')
+      // Just sent, before its sync echo: the same event again is nothing to send.
+      await expect(f.sdk.command({ kind: 'appBotRead', roomId: '!dm:test', eventId: '$newer' })).resolves.toBe('$newer')
+      expect(http.mock.calls.map(call => call[1])).toEqual([
+        '/rooms/!dm%3Atest/receipt/m.read/%24older',
+        '/rooms/!dm%3Atest/receipt/m.read/%24newer'
+      ])
+    })
+
+    it('reports a refused receipt with a closed code', async () => {
+      const f = await bot(client => holdRoom(client, '!dm:test'))
+      serve(f.client, [raw('$message', 2_000)])
+      vi.spyOn(f.client.http, 'authedRequest').mockRejectedValue(new MatrixError({ errcode: 'M_FORBIDDEN' }, 403))
+
+      await expect(f.sdk.command({ kind: 'appBotRead', roomId: '!dm:test', eventId: '$message' })).rejects.toThrow(
+        'matrix_app_bot_read_not_joined'
+      )
+    })
+  })
+
+  describe('appBotChipsSignal', () => {
+    const request = (patch: Record<string, unknown> = {}) =>
+      ({ kind: 'appBotChipsSignal', roomId: '!dm:test', revision: 7, ...patch }) as never
+
+    const STATE = '/rooms/!dm%3Atest/state/m.room.encryption/'
+
+    /** The homeserver: its answer for the room's encryption state, and the raw send. */
+    const homeserver = (client: MatrixClient, encryption: () => Promise<unknown>) => {
+      const sendEvent = vi.spyOn(client, 'sendEvent').mockResolvedValue({ event_id: '$wrong-path' })
+
+      const http = vi.spyOn(client.http, 'authedRequest').mockImplementation(async (method, path) => {
+        if (method === 'GET' && path.includes('/state/m.room.encryption/')) {
+          return encryption() as never
+        }
+
+        if (method === 'PUT' && path.includes('/send/io.atum.chat_chips/')) {
+          return { event_id: '$signal' } as never
+        }
+
+        throw new Error(`unexpected ${method} ${path}`)
+      })
+
+      return { http, sendEvent, sends: () => http.mock.calls.filter(call => call[0] === 'PUT') }
+    }
+
+    const plainOnServer = () => Promise.reject(new MatrixError({ errcode: 'M_NOT_FOUND', error: 'not found' }, 404))
+
+    it('is refused outside an app-bot session', async () => {
+      const f = await sdkFor(owner, client => holdRoom(client, '!dm:test'))
+      const server = homeserver(f.client, plainOnServer)
+
+      await expect(f.sdk.command(request())).rejects.toThrow('matrix_app_bot_mode_required')
+      expect(server.http).not.toHaveBeenCalled()
+    })
+
+    it('refuses a bad room id, a bad revision, or any extra field', async () => {
+      const f = await bot(client => holdRoom(client, '!dm:test'))
+      const server = homeserver(f.client, plainOnServer)
+
+      for (const patch of [
+        { roomId: 'dm:test' },
+        { roomId: '!dm' },
+        { revision: 0 },
+        { revision: -1 },
+        { revision: 1.5 },
+        { revision: 2_147_483_648 },
+        { revision: '7' },
+        { revision: undefined },
+        { content: { revision: 7 } },
+        { body: 'hi' },
+        { msgtype: 'm.notice' }
+      ]) {
+        await expect(f.sdk.command(request(patch))).rejects.toThrow('matrix_app_bot_chips_signal_invalid')
+      }
+
+      expect(server.http).not.toHaveBeenCalled()
+    })
+
+    it('asks the homeserver, then PUTs exactly one plain io.atum.chat_chips event with exactly { revision }', async () => {
+      const f = await bot(client => holdRoom(client, '!dm:test'))
+      const server = homeserver(f.client, plainOnServer)
+      const state = vi.spyOn(f.client, 'sendStateEvent')
+
+      await expect(f.sdk.command(request({ revision: 2_147_483_647 }))).resolves.toBe('$signal')
+
+      expect(server.http.mock.calls.map(call => call[0])).toEqual(['GET', 'PUT'])
+      expect(server.http.mock.calls[0]![1]).toBe(STATE)
+      expect(server.sends()).toHaveLength(1)
+      expect(server.sends()[0]![1]).toMatch(/^\/rooms\/!dm%3Atest\/send\/io\.atum\.chat_chips\/[^/]+$/u)
+      expect(server.sends()[0]![3]).toEqual({ revision: 2_147_483_647 })
+      expect(Object.keys(server.sends()[0]![3] as object)).toEqual(['revision'])
+      expect(server.sendEvent).not.toHaveBeenCalled()
+      expect(state).not.toHaveBeenCalled()
+    })
+
+    it('refuses when the homeserver says the room is encrypted although this client still sees it plain', async () => {
+      const f = await bot(client => holdRoom(client, '!dm:test'))
+      const server = homeserver(f.client, async () => ({ algorithm: 'm.megolm.v1.aes-sha2' }))
+
+      await expect(f.sdk.command(request())).rejects.toThrow('matrix_app_bot_signal_encrypted')
+      expect(server.sends()).toHaveLength(0)
+      expect(server.sendEvent).not.toHaveBeenCalled()
+    })
+
+    it('refuses when the homeserver cannot say: another error, or no answer in time', async () => {
+      const f = await bot(client => holdRoom(client, '!dm:test'))
+      let answer: () => Promise<unknown> = () => Promise.reject(new MatrixError({ errcode: 'M_FORBIDDEN' }, 403))
+      const server = homeserver(f.client, () => answer())
+
+      await expect(f.sdk.command(request())).rejects.toThrow('matrix_app_bot_chips_signal_unavailable')
+      answer = () => Promise.reject(new MatrixError({ errcode: 'M_UNKNOWN' }, 500))
+      await expect(f.sdk.command(request())).rejects.toThrow('matrix_app_bot_chips_signal_unavailable')
+      // The client's own local timeout, as `localTimeoutMs` raises it.
+      answer = () => Promise.reject(new Error('timeout'))
+      await expect(f.sdk.command(request())).rejects.toThrow('matrix_app_bot_chips_signal_unavailable')
+      // A 404 that is not M_NOT_FOUND (an endpoint the server does not have) is not "plain".
+      answer = () => Promise.reject(new MatrixError({ errcode: 'M_UNRECOGNIZED' }, 404))
+      await expect(f.sdk.command(request())).rejects.toThrow('matrix_app_bot_chips_signal_unavailable')
+
+      expect(server.http.mock.calls.every(call => call[0] === 'GET')).toBe(true)
+      expect(server.http.mock.calls.every(call => (call[4] as { localTimeoutMs?: number }).localTimeoutMs === 5_000)).toBe(true)
+      expect(server.sends()).toHaveLength(0)
+    })
+
+    it('refuses an encrypted room, or one whose encryption the crypto store has not answered, without asking the server', async () => {
+      const f = await bot(client => {
+        holdRoom(client, '!old:test', { encrypted: true })
+        // No encryption state synced yet, but the crypto store knows it is encrypted.
+        holdRoom(client, '!lag:test')
+        // The crypto store never answers in time.
+        holdRoom(client, '!unknown:test')
+        vi.mocked(client.getCrypto).mockReturnValue({
+          globalBlacklistUnverifiedDevices: false,
+          isEncryptionEnabledInRoom: (roomId: string) =>
+            roomId === '!unknown:test' ? new Promise<boolean>(() => {}) : Promise.resolve(roomId === '!lag:test')
+        } as unknown as ReturnType<MatrixClient['getCrypto']>)
+      })
+
+      const server = homeserver(f.client, plainOnServer)
+
+      await expect(f.sdk.command(request({ roomId: '!old:test' }))).rejects.toThrow('matrix_app_bot_signal_encrypted')
+      await expect(f.sdk.command(request({ roomId: '!lag:test' }))).rejects.toThrow('matrix_app_bot_signal_encrypted')
+
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+
+      try {
+        const unknown = f.sdk.command(request({ roomId: '!unknown:test' }))
+        const refused = expect(unknown).rejects.toThrow('matrix_app_bot_signal_encrypted')
+        await vi.advanceTimersByTimeAsync(PLAIN_ANSWER_MS)
+        await refused
+      } finally {
+        vi.useRealTimers()
+      }
+
+      expect(server.http).not.toHaveBeenCalled()
+      expect(server.sendEvent).not.toHaveBeenCalled()
+    })
+
+    it('refuses a room it has not joined and reports a refused send with a closed code', async () => {
+      const f = await bot(client => {
+        holdRoom(client, '!dm:test')
+        holdRoom(client, '!invite:test', { membership: 'invite', inviter: owner })
+      })
+
+      const http = vi.spyOn(f.client.http, 'authedRequest').mockImplementation(async method => {
+        throw method === 'GET'
+          ? new MatrixError({ errcode: 'M_NOT_FOUND' }, 404)
+          : new MatrixError({ errcode: 'M_FORBIDDEN' }, 403)
+      })
+
+      await expect(f.sdk.command(request({ roomId: '!invite:test' }))).rejects.toThrow('matrix_app_bot_chips_signal_not_joined')
+      expect(http).not.toHaveBeenCalled()
+      await expect(f.sdk.command(request())).rejects.toThrow('matrix_app_bot_chips_signal_forbidden')
+      expect(http.mock.calls.map(call => call[0])).toEqual(['GET', 'PUT'])
+    })
+  })
+
+  describe('the person’s chat and the chips signal', () => {
+    const signal = (eventId: string, sender: string, content: Record<string, unknown>, ts = 3_000) =>
+      new MatrixEvent({ type: 'io.atum.chat_chips', room_id: '!moon:test', event_id: eventId, sender, origin_server_ts: ts, content })
+
+    const botChat = (client: MatrixClient) => {
+      const room = holdRoom(client, '!moon:test', { members: { [moonBot]: 'join' } })
+      room.currentState.setStateEvents([
+        new MatrixEvent({
+          type: APP_BOT_DM_MARKER, state_key: '', room_id: room.roomId, sender: owner,
+          content: { v: 1, app_id: moon, bot_user_id: moonBot }
+        })
+      ])
+
+      return room
+    }
+
+    const projected = (f: Awaited<ReturnType<typeof sdkFor>>) => f.latest().rooms.find(room => room.id === '!moon:test')
+
+    it('projects the highest plain revision the declared bot sent, and nothing from anyone else', async () => {
+      let room!: Room
+
+      const f = await sdkFor(owner, client => {
+        room = botChat(client)
+      })
+
+      await vi.waitFor(() => expect(projected(f)?.appBot).toBeDefined())
+      expect(projected(f)).not.toHaveProperty('chatChipsRevision')
+
+      await room.addLiveEvents([
+        signal('$s1', moonBot, { revision: 4 }, 3_000),
+        signal('$s2', moonBot, { revision: 9 }, 3_001),
+        signal('$s3', moonBot, { revision: 6 }, 3_002),
+        // Not the declared bot, not exactly `{ revision }`, or not a revision: never counted.
+        signal('$x1', owner, { revision: 50 }, 3_003),
+        signal('$x2', moonBot, { revision: 60, body: 'hi' }, 3_004),
+        signal('$x3', moonBot, { revision: 0 }, 3_005),
+        signal('$x4', moonBot, { revision: '70' }, 3_006)
+      ], { addToState: false })
+
+      await vi.waitFor(() => expect(projected(f)).toMatchObject({ chatChipsRevision: 9 }))
+    })
+
+    it('ignores a signal in a room that is not the bot’s chat, and an encrypted one', async () => {
+      let plain!: Room
+      let chat!: Room
+
+      const f = await sdkFor(owner, client => {
+        chat = botChat(client)
+        plain = holdRoom(client, '!plain:test', { members: { [moonBot]: 'join' } })
+      })
+
+      await vi.waitFor(() => expect(projected(f)?.appBot).toBeDefined())
+      await plain.addLiveEvents([
+        new MatrixEvent({ type: 'io.atum.chat_chips', room_id: '!plain:test', event_id: '$p', sender: moonBot, content: { revision: 3 } })
+      ], { addToState: false })
+      // As if it had arrived encrypted and been decrypted.
+      const decrypted = signal('$e', moonBot, { revision: 5 })
+      vi.spyOn(decrypted, 'isEncrypted').mockReturnValue(true)
+      await chat.addLiveEvents([decrypted], { addToState: false })
+      await f.sdk.command({ kind: 'select', roomId: '!moon:test' })
+
+      await vi.waitFor(() => expect(f.latest().roomId).toBe('!moon:test'))
+      expect(projected(f)).not.toHaveProperty('chatChipsRevision')
+      expect(f.latest().rooms.find(room => room.id === '!plain:test')).not.toHaveProperty('chatChipsRevision')
+    })
+
+    it('never shows the signal in the transcript, the chat list preview or as unread', async () => {
+      let room!: Room
+
+      const f = await sdkFor(owner, client => {
+        room = botChat(client)
+      })
+
+      await room.addLiveEvents([
+        new MatrixEvent({
+          type: EventType.RoomMessage, room_id: '!moon:test', event_id: '$hello', sender: moonBot,
+          origin_server_ts: 2_000, content: { msgtype: 'm.text', body: 'Xin chào' }
+        })
+      ], { addToState: false })
+      room.addReceipt(new MatrixEvent({
+        type: 'm.receipt',
+        room_id: '!moon:test',
+        content: { $hello: { 'm.read': { [owner]: { ts: 2_001 } } } }
+      }))
+      room.setUnreadNotificationCount(NotificationCountType.Total, 0)
+      await f.sdk.command({ kind: 'select', roomId: '!moon:test' })
+      await vi.waitFor(() => expect(f.latest().messages.map(message => message.id)).toEqual(['$hello']))
+
+      await room.addLiveEvents([signal('$signal', moonBot, { revision: 2 })], { addToState: false })
+
+      await vi.waitFor(() => expect(projected(f)).toMatchObject({ chatChipsRevision: 2 }))
+      expect(f.latest().messages.map(message => message.id)).toEqual(['$hello'])
+      expect(projected(f)?.preview).toMatchObject({ kind: 'text', text: 'Xin chào' })
+      expect(projected(f)?.unread).toBe(false)
+      expect(projected(f)?.unreadNotifications ?? 0).toBe(0)
+    })
+  })
+})

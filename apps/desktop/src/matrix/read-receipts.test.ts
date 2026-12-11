@@ -418,3 +418,21 @@ it('stops for good: a stopped session neither sends nor listens', async () => {
   expect(g.write).not.toHaveBeenCalled()
   g.select(null)
 })
+
+it('never moves the read state for an app bot’s chips signal, and moves it again for the next message', async () => {
+  const f = fixture({ encrypted: false })
+  await f.arrive(f.room, '$hello')
+  f.receipts.attend(f.room.roomId)
+  await settle()
+  expect(f.write).toHaveBeenCalledExactlyOnceWith(f.room.roomId, '$hello', '$hello', undefined)
+
+  await f.arrive(f.room, '$signal', { type: 'io.atum.chat_chips' })
+  expect(latestSettledEvent(f.room)?.getId()).toBe('$hello')
+  await vi.advanceTimersByTimeAsync(READ_MAX_WAIT_MS * 3)
+  expect(f.write).toHaveBeenCalledOnce()
+
+  await f.arrive(f.room, '$next')
+  await settle()
+  expect(f.write).toHaveBeenCalledTimes(2)
+  expect(f.write).toHaveBeenLastCalledWith(f.room.roomId, '$next', '$next', undefined)
+})
