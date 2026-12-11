@@ -253,9 +253,10 @@ async function configureEndpoint(
     ...MATRIX_ENDPOINT_OPTIONS
   })
   signal.throwIfAborted()
-  // Only what Atum needs on top of Hermes's defaults; the rest stays Hermes's.
+  // Only what Atum needs on top of Hermes's defaults; the rest stays Hermes's. The Matrix tool-progress key rides
+  // along so a model repair or fallback (which returns before the managed defaults) never leaves it 'off'.
   await connection.api('/api/config', {
-    config: { auxiliary: MATRIX_TITLES_OFF, compression: MATRIX_COMPRESSION, ...extra }
+    config: { auxiliary: MATRIX_TITLES_OFF, compression: MATRIX_COMPRESSION, display: MATRIX_MATRIX_TOOL_PROGRESS, ...extra }
   })
 
   return matrixHermesReadiness(connection, signal)

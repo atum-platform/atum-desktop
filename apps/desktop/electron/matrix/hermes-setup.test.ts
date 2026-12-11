@@ -263,7 +263,8 @@ describe('Hermes-owned setup', () => {
         {
           config: {
             auxiliary: { title_generation: { enabled: false } },
-            compression: { protect_first_n: 0 }
+            compression: { protect_first_n: 0 },
+            display: { platforms: { matrix: { tool_progress: 'all' } } }
           }
         }
       ]
@@ -331,11 +332,11 @@ describe('what the launch-time model check writes (G1-13)', () => {
         config: { auxiliary: writes.auxiliary, compression: writes.compression, display: writes.matrixToolProgress, model: { context_length: writes.contextLength } }
       }
     },
-    // A fresh profile's managed-model setup (the full profile, written next, carries the display settings).
+    // A fresh profile's managed-model setup or a repair: the endpoint write carries the Matrix tool-progress key too.
     {
       route: '/api/config',
       body: {
-        config: { auxiliary: writes.auxiliary, compression: writes.compression, model: { context_length: writes.contextLength } }
+        config: { auxiliary: writes.auxiliary, compression: writes.compression, display: writes.matrixToolProgress, model: { context_length: writes.contextLength } }
       }
     },
     { route: '/api/config', body: { config: { auxiliary: writes.auxiliary, compression: writes.compression, display: writes.matrixToolProgress } } },
@@ -447,5 +448,32 @@ describe('existing homes switch Matrix tool progress back on', () => {
     expect(f.api).toHaveBeenCalledWith('/api/config', { config: expect.objectContaining({ display: MATRIX_MATRIX_TOOL_PROGRESS }) })
     // And the model check's writes include it, so a build that changes it re-runs the check on every Mac once.
     expect(MATRIX_MODEL_CHECK_WRITES.matrixToolProgress).toEqual({ platforms: { matrix: { tool_progress: 'all' } } })
+  })
+})
+
+describe('a model repair also switches Matrix tool progress on', () => {
+  it.each([
+    ['a managed profile that needs its model repaired', 'auto'],
+    ['a signed-out plan that falls back to Atum', 'openai-codex']
+  ])('%s gets the tool-progress key even though the managed defaults are skipped', async (_name, provider) => {
+    const f = fixture()
+    let ready = false
+    f.request.mockImplementation(async (method: string) => {
+      if (method === 'config.get') {
+        return { config: { model: { provider } } }
+      }
+
+      return method === 'setup.runtime_check' ? { ok: ready } : { ready: true }
+    })
+    f.api.mockImplementation(async () => {
+      ready = true
+    })
+
+    await prepareMatrixHermesModel(f.connection, value, signal())
+
+    const displays = f.api.mock.calls
+      .filter(([route]) => route === '/api/config')
+      .map(([, body]) => (body as { config: { display?: unknown } }).config.display)
+    expect(displays).toContainEqual(MATRIX_MATRIX_TOOL_PROGRESS)
   })
 })

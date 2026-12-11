@@ -29,3 +29,10 @@ managed-defaults payload and an already-marked home; 50/50 across setup, model-c
 Known P2 (not fixed here): Hermes's progress lines are ordinary `m.text` messages, so a turn that posts progress and
 then stalls clears the no-reply banner as if the agent had answered (`src/matrix/no-reply-banner.tsx`). This was also
 true before 1b035c60 turned progress off.
+
+## Review round 2 fix (2026-12-11)
+
+Round 2 found that a model repair or a signed-out-plan fallback returns from `prepareMatrixHermesModel` before the
+managed defaults run, then saves a new stamp, so tool progress could stay `'off'`. The endpoint write used by those
+paths (`configureEndpoint`) now carries `display: MATRIX_MATRIX_TOOL_PROGRESS` too. Tests: both recovery paths send the
+key (they fail without the change); 52/52 across setup, model-check and full-profile suites.
