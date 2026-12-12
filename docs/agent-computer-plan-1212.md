@@ -214,7 +214,7 @@ continues past the turn.
 
 **The `activity` operation (S2).** A separate path beside `/v1/display` on the same hub and controller
 socket (`P:client/packages/cloud-controller/src/device/hub-child.ts:261-274`, `display/server.ts:34-36`).
-First frame: the token, the owner and agent principals, and the room and thread being watched. After that
+First frame: the token, the owner and agent principals, the room and thread being watched, and the Matrix event ID of the owner's message whose turn is being watched (the message Watch was pressed on). After that
 the server sends JSON text frames only: the turn stamp, tool ID, state, redacted command, and on completion
 redacted output, exit code and a truncated flag. Two control frames carry no content: `turn` (a new turn
 started, clear the stage) and `unavailable` (the binding could not be proved, clear the stage).
@@ -242,15 +242,22 @@ otherwise.
    publish on the root of the compression lineage (`gateway/session_authority.py:271-278,290-291`). The
    reader takes the first entry of `get_compression_lineage` (`hermes_state_compression.py:914`), which is
    the rule `logical_owner` itself uses, and reads that session's stream.
-3. **The turn's stamp.** Hermes stamps each frame with `authority_epoch`, `admission_id` and
-   `execution_generation` (`gateway/session_events.py:41-44`). The stamp is set when the turn is claimed,
-   in the same step that publishes `message.start` (`session_authority.py:1236-1247`), and cleared when the
-   turn returns (`:1321`). A tool event is published only while its generation is the one executing
-   (`:1113-1122`). The watched turn is the stamp on the newest frame that carries all three fields. The
-   reader forwards a `terminal` frame only when its stamp equals that one exactly. Frames with a partial
-   stamp, such as a cancelled queued message (`:939`), are ignored. When a newer frame carries a different
-   full stamp, the reader sends `turn` first, and Desktop clears the stage before anything from the new
-   turn is shown.
+3. **The watched turn, resolved independently of replay.** Hermes stamps each frame with `authority_epoch`,
+   `admission_id` and `execution_generation` (`gateway/session_events.py:41-44`). The stamp is set when the
+   turn is claimed, in the same step that publishes `message.start` (`session_authority.py:1236-1247`), and
+   cleared when the turn returns (`:1321`). A tool event is published only while its generation is the one
+   executing (`:1113-1122`). The reader does **not** infer the turn from the newest frame: a completed turn A
+   still owns the newest stamped frame while the watched turn B is queued. Instead it resolves B's admission
+   from the watched Matrix event ID with Hermes's own lookup, `find_session_admission` keyed by the messaging
+   principal, the session and `request_id` = that event ID (`session_authority.py:598-601`, the same lookup
+   the native admission path uses). Until that admission exists and has been claimed (its frames carry its
+   `admission_id` with a full stamp), the reader sends only `unavailable` and the stage stays clear. Once
+   claimed, it forwards a `terminal` frame only when the frame's `admission_id`, `authority_epoch` and
+   `execution_generation` all equal that admission's stamp. Frames from any other admission, including the
+   newest one, are never forwarded. Because the admission is looked up directly, a Watch pressed mid-turn
+   still binds to B even after B's `message.start` has left the ring. Frames with a partial stamp, such as a
+   cancelled queued message (`:939`), are ignored. When the owner moves Watch to another message, Desktop
+   sends a new first frame and the reader sends `turn` before anything from the new turn is shown.
 4. **Clear when unproven.** No exact row, a failed re-check on a later poll, a gap in the ring
    (`snapshot_required`, `session_events.py:79-90`) or a changed authority epoch each send `unavailable`.
    Main drops the buffer and the pane shows its cleared state. After a gap the reader restarts from the
@@ -320,6 +327,10 @@ Tests the build must add:
 - **S2 turn binding**, run against the pinned Hermes store and authority, not a mock:
   - Two successive turns on one gateway instance: the second turn's stage never shows the first turn's
     command or output, and a late frame stamped with the first turn is dropped.
+  - Watch opened on turn B after turn A has completed but before B is claimed: the stage stays clear
+    (`unavailable`) and A's command and output are never delivered; once B is claimed, only B's frames show.
+  - Watch opened mid-turn on B after B's `message.start` has left the ring: B is still bound through its
+    admission lookup and its command shows.
   - A room whose only session row has a different sender: refused, pane cleared.
   - A compressed session: the reader follows the lineage root and still shows the turn's command, and it
     does not read the physical transcript's stream.
@@ -419,3 +430,15 @@ Not verified live. Slice 1 starts by checking these on a real S2 agent, before a
 
 Other limits: the hub's forwarding was read only in `hub-child.ts`; the caps in 5.2 are proposals, not
 measured; the contract-pack change needs a version bump that was not sized here.
+
+## R3b changes (coordinator, after Astra R3)
+
+Astra R3 confirmed the R3 fixes for the session lookup, the compression root, the Mac callbacks and the
+snapshot projection, and held on one P1: the watched turn was inferred from the newest fully stamped frame,
+so a Watch on a queued turn B could replay a completed turn A. Fixed: the Watch request now carries the
+watched message's Matrix event ID; the reader resolves that turn's admission with Hermes's own
+`find_session_admission` (`gateway/session_authority.py:598-601`), keeps the stage clear until that
+admission is claimed, and forwards only frames carrying its exact stamp. Two acceptance tests added: Watch
+between A's completion and B's claim never shows A, and a mid-turn Watch binds to B after its
+`message.start` has left the ring. The review ceiling (three rounds) was reached; this P1 was fixed and
+adjudicated by the coordinator as specified by the reviewer.
