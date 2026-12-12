@@ -296,6 +296,8 @@ describe('the recovery key kept for the person on this Mac', () => {
     for (const unreadable of [
       JSON.stringify({ ...JSON.parse(raw), source: 'passkey' }),
       JSON.stringify({ ...JSON.parse(raw), v: 2 }),
+      JSON.stringify({ ...JSON.parse(raw), v: 3 }),
+      JSON.stringify({ ...JSON.parse(raw), v: undefined }),
       '{not json'
     ]) {
       items.set(name, unreadable)

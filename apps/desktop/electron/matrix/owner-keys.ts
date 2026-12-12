@@ -205,7 +205,7 @@ export class MatrixOwnerKeys {
     // Read back exactly the person it was kept for: a hash collision or an edited file
     // never hands one person's key to another, and never reads as "nothing kept" either.
     if (
-      (value?.v !== 1 && value?.v !== 2) ||
+      !value ||
       value.issuer !== binding.issuer ||
       value.subject !== binding.subject ||
       value.userId !== binding.userId ||
@@ -224,6 +224,7 @@ export class MatrixOwnerKeys {
     }
 
     if (
+      value.v !== 1 ||
       !SOURCES.has(value.source as MatrixOwnerKeySource) ||
       (value.keyId !== undefined && (typeof value.keyId !== 'string' || !KEY_ID.test(value.keyId))) ||
       (value.custody !== undefined && value.custody !== 'device') ||

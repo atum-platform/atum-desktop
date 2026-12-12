@@ -81,3 +81,11 @@ warnings remain. No install, app build, live account, networked SDK, release or 
 The synthetic local signing flag is named localSigning to distinguish it from
 the server signing flag. The earlier property access resembled a local network
 hostname to the public identifier check. No policy exception was added.
+
+## Integration verification
+
+The full Electron project caught a narrowing issue in the versioned vault
+reader. After handling version 2, the reader now requires version 1 before
+reading confirmed fields. The malformed-record test also checks missing
+and unknown versions. The Electron project typecheck and all 259 focused
+tests passed after the correction. No live profile was accessed.
