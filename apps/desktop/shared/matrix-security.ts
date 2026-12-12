@@ -159,6 +159,8 @@ export type MatrixNativeSecurityCommand =
   | MatrixAgentIdentityToDeviceRead
   | { kind: 'agentRecoveryKey'; userId: string; ownerKey: string; key?: string }
   | { kind: 'ownerRecovery'; command: Extract<MatrixSecurityCommand, { kind: 'recoverySetUp' | 'recoveryRestore' }> }
+  /** Quiet first-Mac setup only, with the exact key main has already protected. */
+  | ({ kind: 'ownerRecoverySetup' } & MatrixRecoveryKey)
   /** Read-only: what this device still lacks of the person's identity (MatrixOwnerStatus). */
   | { kind: 'ownerStatus' }
   /** Read-only: whether a key is the account's current recovery key (MatrixRecoveryCheck). */

@@ -2,7 +2,7 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { EncryptedStore } from '../encrypted-store'
 
@@ -16,6 +16,7 @@ import {
   MatrixOwnerKeys,
   retainMatrixOwnerKey
 } from './owner-keys'
+import { ensureMatrixOwnerRecovery } from './owner-recovery'
 
 const directories: string[] = []
 
@@ -69,6 +70,74 @@ function legacyRecord(initial?: { key: string; custody?: 'device' }) {
 }
 
 describe('the recovery key kept for the person on this Mac', () => {
+  it('resumes from a protected pending slot, including a crash after remote success and failed promotion', async () => {
+    const { store, file } = fixture()
+    const { legacy, record } = legacyRecord()
+    const made = { id: 'staged', key: KEY }
+    const created = vi.fn(() => made)
+
+    const restart = (step: 'interrupted' | 'disk_full' | 'confirmed') => {
+      const keys = new MatrixOwnerKeys(store)
+
+      return ensureMatrixOwnerRecovery({
+        remembered: () => keptMatrixOwnerKey(keys, minh, legacy)?.key,
+        storage: () => step === 'interrupted' ? 'absent' : 'present',
+        pending: () => keys.pending(minh, 'A'),
+        stage: value => keys.stage(minh, 'A', value),
+        assertCurrent: () => {},
+        command: async command => {
+          if (command.kind === 'recoveryCreateKey') {return created()}
+          expect(command).toEqual({ kind: 'ownerRecoverySetup', ...made })
+          expect(new MatrixOwnerKeys(store).pending(minh, 'A')).toEqual(made)
+
+          if (step === 'interrupted') {throw new Error('matrix_operation_timeout')}
+
+          if (step === 'disk_full') {
+            vi.spyOn(store, 'setItem').mockImplementationOnce(() => {throw new Error('auth_storage_disk_full')})
+          }
+
+          return made.id
+        },
+        remember: (key, keyId) => {
+          retainMatrixOwnerKey(keys, minh, legacy, key, { source: 'created', keyId, custody: 'device' })
+        }
+      })
+    }
+
+    await expect(restart('interrupted')).rejects.toThrow('matrix_operation_timeout')
+    await expect(restart('disk_full')).rejects.toThrow('auth_storage_disk_full')
+    expect(record()).toBeUndefined()
+    const reopened = new MatrixOwnerKeys(store)
+    expect(reopened.current(minh)).toBeUndefined()
+    expect(reopened.pending(minh, 'A')).toEqual(made)
+    expect(readFileSync(file, 'utf8')).not.toContain(KEY)
+    expect(() => reopened.pending(minh, 'B')).toThrow('matrix_recovery_stale')
+
+    for (const change of [{ subject: 'other' }, { issuer: 'https://other.test/' }, { userId: '@other:test' }]) {
+      expect(reopened.pending({ ...minh, ...change }, 'A')).toBeUndefined()
+    }
+
+    expect(() => reopened.stage(minh, 'A', { ...made, key: OTHER })).toThrow('matrix_recovery_kept')
+    expect(() => reopened.retain(minh, OTHER, { source: 'icloud' })).toThrow('matrix_recovery_kept')
+    await expect(restart('confirmed')).resolves.toBe(KEY)
+    expect(created).toHaveBeenCalledOnce()
+    expect(reopened.pending(minh, 'A')).toBeUndefined()
+    expect(reopened.current(minh)).toMatchObject({ key: KEY, keyId: made.id, source: 'created', custody: 'device' })
+    expect(record()).toEqual({ key: KEY, custody: 'device' })
+    expect(() => reopened.stage(minh, 'A', made)).toThrow('matrix_recovery_kept')
+  })
+
+  it('requires successful protected read-back and forgets pending state on explicit forget', () => {
+    const { keys, store } = fixture()
+    vi.spyOn(store, 'setItem').mockImplementationOnce(() => {})
+    const made = { id: 'staged', key: KEY }
+
+    expect(() => keys.stage(minh, 'A', made)).toThrow('matrix_vault_unavailable')
+    keys.stage(minh, 'A', made)
+    forgetMatrixOwnerKey(keys, minh, legacyRecord().legacy)
+    expect(keys.pending(minh, 'A')).toBeUndefined()
+  })
+
   it('survives the account record: one entry per person, encrypted, the person never in the clear', () => {
     const { file, keys } = fixture()
     keys.retain(minh, KEY, { source: 'typed', keyId: 'qwen3.5-plus' })

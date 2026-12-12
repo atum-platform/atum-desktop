@@ -1,6 +1,8 @@
 import { type MatrixClient, MatrixError, Method } from 'matrix-js-sdk'
+import { encodeUnpaddedBase64 } from 'matrix-js-sdk/lib/base64'
 import {
   canAcceptVerificationRequest,
+  CrossSigningKey,
   type CryptoCallbacks,
   type GeneratedSecretStorageKey,
   type ShowSasCallbacks,
@@ -12,6 +14,7 @@ import {
   VerifierEvent
 } from 'matrix-js-sdk/lib/crypto-api'
 import { CryptoEvent } from 'matrix-js-sdk/lib/crypto-api/CryptoEvent'
+import type { KeyBackupInfo } from 'matrix-js-sdk/lib/crypto-api/keybackup'
 import { decodeRecoveryKey } from 'matrix-js-sdk/lib/crypto-api/recovery-key'
 import type { SecretStorageKeyDescriptionAesV1 } from 'matrix-js-sdk/lib/secret-storage'
 
@@ -384,13 +387,17 @@ export function matrixSecurity(client: MatrixClient, cache: ReturnType<typeof re
 
   client.on(CryptoEvent.DevicesUpdated, devicesChanged)
 
-  async function requireNoBackup() {
+  async function serverBackup(): Promise<KeyBackupInfo | undefined> {
     // The crypto status helpers swallow network errors as null. Only an explicit
     // protocol-level absence permits setup: bootstrap may delete old backups.
     try {
-      await client.http.authedRequest(Method.Get, '/room_keys/version', undefined, undefined, {
+      const info = await client.http.authedRequest<KeyBackupInfo>(Method.Get, '/room_keys/version', undefined, undefined, {
         prefix: '/_matrix/client/v3'
       })
+
+      if (typeof info?.version !== 'string' || !info.version) {throw new Error('matrix_recovery_exists')}
+
+      return info
     } catch (error) {
       if (error instanceof MatrixError && error.httpStatus === 404 && error.errcode === 'M_NOT_FOUND') {
         return
@@ -398,8 +405,10 @@ export function matrixSecurity(client: MatrixClient, cache: ReturnType<typeof re
 
       throw error
     }
+  }
 
-    throw new Error('matrix_recovery_exists')
+  async function requireNoBackup() {
+    if (await serverBackup()) {throw new Error('matrix_recovery_exists')}
   }
 
   async function safeToCreate(fresh = false) {
@@ -418,7 +427,7 @@ export function matrixSecurity(client: MatrixClient, cache: ReturnType<typeof re
     requireLive()
   }
 
-  function run(work: () => Promise<number | undefined>) {
+  function run(work: () => Promise<number | undefined>, propagate = false) {
     if (working || preparing) {
       throw new Error('matrix_recovery_pending')
     }
@@ -436,10 +445,12 @@ export function matrixSecurity(client: MatrixClient, cache: ReturnType<typeof re
             state.restored = restored
           }
         },
-        () => {
+        error => {
           if (live) {
             state.recovery = 'failed'
           }
+
+          if (propagate) {throw error}
         }
       )
       .finally(() => {
@@ -455,9 +466,9 @@ export function matrixSecurity(client: MatrixClient, cache: ReturnType<typeof re
 
   /** Checks the key against the account's current recovery and caches it for this
    * operation; returns the key id it unlocks. */
-  async function unlock(key: Uint8Array<ArrayBuffer>, fresh = false): Promise<string> {
+  async function unlock(key: Uint8Array<ArrayBuffer>, fresh = false, keyId?: string): Promise<string> {
     const storage = fresh ? storageNow() : client.secretStorage
-    const info = await storage.getKey()
+    const info = await storage.getKey(keyId)
     requireLive()
 
     const description = info?.[1] as Partial<SecretStorageKeyDescriptionAesV1> | undefined
@@ -514,6 +525,175 @@ export function matrixSecurity(client: MatrixClient, cache: ReturnType<typeof re
     await crypto.getUserDeviceInfo([client.getUserId()!], true)
     requireLive()
     await crypto.bootstrapCrossSigning({})
+  }
+
+  // getUserDeviceInfo may use an already tracked user's cache. Compare the server's
+  // actual signing keys with the SDK's verified, locally held private identity.
+  async function ownerSigningExists(): Promise<boolean> {
+    const me = client.getUserId()!
+    await crypto.getUserDeviceInfo([me], true)
+    const status = await crypto.getCrossSigningStatus()
+    const remote = await client.downloadKeysForUsers([me])
+
+    if (!remote.device_keys?.[me]?.[client.getDeviceId()!] || Object.keys(remote.failures ?? {}).length) {
+      throw new Error('matrix_recovery_incomplete')
+    }
+
+    const pairs = [
+      [CrossSigningKey.Master, remote.master_keys?.[me]],
+      [CrossSigningKey.SelfSigning, remote.self_signing_keys?.[me]],
+      [CrossSigningKey.UserSigning, remote.user_signing_keys?.[me]]
+    ] as const
+
+    if (pairs.every(([, value]) => value === undefined)) {
+      // Local-only signing keys could be an interrupted upload. The SDK cannot
+      // safely replay it. Never reset an uncertain identity.
+      if (status.publicKeysOnDevice || Object.values(status.privateKeysCachedLocally).some(Boolean)) {
+        throw new Error('matrix_recovery_incomplete')
+      }
+
+      return false
+    }
+
+    for (const [type, value] of pairs) {
+      const local = await crypto.getCrossSigningKeyId(type)
+
+      if (!local || value?.user_id !== me || value.keys?.[`ed25519:${local}`] !== local) {
+        throw new Error('matrix_recovery_exists')
+      }
+    }
+
+    return true
+  }
+
+  /** The UUID reserved with the key is also its SDK secret-storage id. A restart can
+   * identify even the interval between adding the key and making it the default. */
+  async function setupOwnerRecovery(id: string, key: Uint8Array<ArrayBuffer>) {
+    const storage = currentSecretStorage(client, cache, id)
+    const signingSecrets = ['m.cross_signing.master', 'm.cross_signing.user_signing', 'm.cross_signing.self_signing'] as const
+    const backupSecret = 'm.megolm_backup.v1'
+
+    const requireDefault = async () => {
+      if ((await storage.getDefaultKeyId()) !== id || (await client.secretStorage.getDefaultKeyId()) !== id) {
+        throw new Error('matrix_recovery_incomplete')
+      }
+
+      requireLive()
+    }
+
+    const current = await storage.getDefaultKeyId()
+
+    if (current === null) {
+      await safeToCreate(true)
+
+      // A detached secret or a stale synced default is not an empty account.
+      if (await client.secretStorage.getDefaultKeyId()) {throw new Error('matrix_recovery_exists')}
+
+      for (const name of [...signingSecrets, backupSecret] as const) {
+        if ((await storage.get(name)) !== undefined) {throw new Error('matrix_recovery_exists')}
+      }
+
+      const added = await storage.hasKey(id)
+
+      if (added) {await unlock(key, true, id)}
+
+      if (!(await ownerSigningExists())) {
+        // This attempt adds its storage key only after the signing identity exists.
+        if (added || (await storage.getDefaultKeyId()) !== null) {throw new Error('matrix_recovery_exists')}
+        await requireNoBackup()
+        requireLive()
+        await crypto.bootstrapCrossSigning({ authUploadDeviceSigningKeys: request => request({}) })
+
+        if (!(await ownerSigningExists())) {throw new Error('matrix_recovery_incomplete')}
+      }
+
+      await requireNoBackup()
+
+      if (!added) {
+        if ((await storage.getDefaultKeyId()) !== null || (await storage.hasKey(id))) {
+          throw new Error('matrix_recovery_exists')
+        }
+
+        requireLive()
+        await storage.addKey('m.secret_storage.v1.aes-hmac-sha2', { key }, id)
+        await unlock(key, true, id)
+      }
+
+      if ((await storage.getDefaultKeyId()) !== null) {throw new Error('matrix_recovery_exists')}
+      requireLive()
+      await storage.setDefaultKeyId(id)
+    }
+
+    if ((await unlock(key, true)) !== id || !(await ownerSigningExists())) {
+      throw new Error('matrix_recovery_exists')
+    }
+
+    // Authenticate any partial exports before letting the SDK finish exporting
+    // the same signing keys. No create callback: it cannot invent a replacement.
+    const hasSecret = async (name: typeof signingSecrets[number] | typeof backupSecret) => {
+      const value = await storage.get(name)
+
+      if (value === '') {throw new Error('matrix_recovery_incomplete')}
+
+      return value !== undefined
+    }
+
+    const exported = (await Promise.all(signingSecrets.map(hasSecret))).every(Boolean)
+    const saved = await hasSecret(backupSecret)
+    const backup = await serverBackup()
+
+    if (backup) {
+      const trust = await crypto.isKeyBackupTrusted(backup)
+
+      if (!trust.trusted || !trust.matchesDecryptionKey || !exported) {
+        throw new Error('matrix_recovery_exists')
+      }
+
+      await crypto.checkKeyBackupAndEnable()
+    } else if (saved) {
+      throw new Error('matrix_recovery_exists')
+    }
+
+    if (!exported || (backup && !saved)) {
+      await requireDefault()
+      await crypto.bootstrapSecretStorage({})
+    }
+
+    if (!backup) {
+      if (!(await crypto.isSecretStorageReady())) {throw new Error('matrix_recovery_incomplete')}
+      await requireDefault()
+      await requireNoBackup()
+      requireLive()
+      await crypto.resetKeyBackup()
+    }
+
+    const confirmed = await serverBackup()
+
+    if (!confirmed || (backup && confirmed.version !== backup.version) ||
+        confirmed.version !== await crypto.getActiveSessionBackupVersion() ||
+        !(await crypto.isSecretStorageReady()) || !(await ownDeviceSigned())) {
+      throw new Error('matrix_recovery_incomplete')
+    }
+
+    const trust = await crypto.isKeyBackupTrusted(confirmed)
+    const secret = await storage.get(backupSecret)
+    const local = await crypto.getSessionBackupPrivateKey()
+
+    try {
+      if (!trust.trusted || !trust.matchesDecryptionKey || !local || secret !== encodeUnpaddedBase64(local)) {
+        throw new Error('matrix_recovery_incomplete')
+      }
+    } finally {
+      local?.fill(0)
+    }
+
+    for (const name of signingSecrets) {
+      if (!(await storage.get(name))) {throw new Error('matrix_recovery_incomplete')}
+    }
+
+    if (!(await ownerSigningExists()) || (await unlock(key, true)) !== id) {
+      throw new Error('matrix_recovery_incomplete')
+    }
   }
 
   async function exclusive<T>(work: () => Promise<T>): Promise<T> {
@@ -935,6 +1115,26 @@ export function matrixSecurity(client: MatrixClient, cache: ReturnType<typeof re
       requireLive()
 
       return null
+    }
+
+    if (command.kind === 'ownerRecoverySetup') {
+      if (!storage()) {throw new Error('matrix_recovery_pending')}
+
+      if (staged?.id === command.id) {discard()}
+      await run(async () => {
+        const raw = decodeRecoveryKey(command.key)
+
+        try {
+          await setupOwnerRecovery(command.id, raw)
+
+          return undefined
+        } finally {
+          raw.fill(0)
+        }
+      }, true)
+      requireLive()
+
+      return command.id
     }
 
     if (command.kind === 'ownerRecovery') {

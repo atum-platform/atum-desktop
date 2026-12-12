@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
 
+import type { MatrixRecoveryKey } from '../../shared/matrix-security'
 import type { EncryptedStore } from '../encrypted-store'
 
 /**
@@ -105,6 +106,12 @@ interface StoredOwnerKey extends MatrixOwnerKey, MatrixOwnerBinding {
   v: 1
 }
 
+// Same encrypted slot, distinct version: even an older reader cannot use a pending key.
+interface PendingOwnerKey extends MatrixOwnerBinding, MatrixRecoveryKey {
+  v: 2
+  deviceId: string
+}
+
 /** The recovery key format (base58 in groups, with spaces), with room to spare. */
 const RECOVERY_KEY = /^[A-Za-z0-9 ]{1,256}$/
 const KEY_ID = /^[!-~]{1,255}$/
@@ -141,6 +148,38 @@ export class MatrixOwnerKeys {
    * nothing but the person's typed key is ever written over it (`retain`).
    */
   current(binding: MatrixOwnerBinding): MatrixOwnerKey | undefined {
+    const value = this.read(binding)
+
+    return value && 'source' in value ? value : undefined
+  }
+
+  pending(binding: MatrixOwnerBinding, deviceId: string): MatrixRecoveryKey | undefined {
+    const value = this.read(binding)
+
+    if (!value || 'source' in value) {return undefined}
+
+    if (value.deviceId !== deviceId) {throw new Error('matrix_recovery_stale')}
+
+    return { id: value.id, key: value.key }
+  }
+
+  /** Reserve the slot before the SDK can publish anything. Never replace another attempt. */
+  stage(binding: MatrixOwnerBinding, deviceId: string, made: MatrixRecoveryKey): void {
+    if (!validBinding(binding) || !deviceId || typeof made.id !== 'string' || !KEY_ID.test(made.id) ||
+        typeof made.key !== 'string' || !RECOVERY_KEY.test(made.key)) {
+      throw new Error('matrix_recovery_invalid')
+    }
+
+    if (this.read(binding)) {throw new Error('matrix_recovery_kept')}
+
+    const pending: PendingOwnerKey = { ...binding, v: 2, deviceId, id: made.id, key: made.key }
+    this.store.setItem(entryName(binding), JSON.stringify(pending))
+    const saved = this.pending(binding, deviceId)
+
+    if (saved?.id !== made.id || saved.key !== made.key) {throw new Error('matrix_vault_unavailable')}
+  }
+
+  private read(binding: MatrixOwnerBinding): MatrixOwnerKey | (MatrixRecoveryKey & { deviceId: string }) | undefined {
     if (!validBinding(binding)) {
       return undefined
     }
@@ -151,14 +190,14 @@ export class MatrixOwnerKeys {
       throw new Error('matrix_vault_unavailable')
     }
 
-    if (!raw) {
+    if (raw === null) {
       return undefined
     }
 
-    let value: Partial<StoredOwnerKey>
+    let value: Partial<StoredOwnerKey> | Partial<PendingOwnerKey>
 
     try {
-      value = JSON.parse(raw) as Partial<StoredOwnerKey>
+      value = JSON.parse(raw)
     } catch {
       throw new Error('matrix_vault_unavailable')
     }
@@ -166,12 +205,25 @@ export class MatrixOwnerKeys {
     // Read back exactly the person it was kept for: a hash collision or an edited file
     // never hands one person's key to another, and never reads as "nothing kept" either.
     if (
-      value?.v !== 1 ||
+      (value?.v !== 1 && value?.v !== 2) ||
       value.issuer !== binding.issuer ||
       value.subject !== binding.subject ||
       value.userId !== binding.userId ||
       typeof value.key !== 'string' ||
-      !RECOVERY_KEY.test(value.key) ||
+      !RECOVERY_KEY.test(value.key)
+    ) {
+      throw new Error('matrix_vault_unavailable')
+    }
+
+    if (value.v === 2) {
+      if (typeof value.id !== 'string' || !KEY_ID.test(value.id) || typeof value.deviceId !== 'string' || !value.deviceId) {
+        throw new Error('matrix_vault_unavailable')
+      }
+
+      return { deviceId: value.deviceId, id: value.id, key: value.key }
+    }
+
+    if (
       !SOURCES.has(value.source as MatrixOwnerKeySource) ||
       (value.keyId !== undefined && (typeof value.keyId !== 'string' || !KEY_ID.test(value.keyId))) ||
       (value.custody !== undefined && value.custody !== 'device') ||
@@ -214,7 +266,13 @@ export class MatrixOwnerKeys {
     // read never stops it. Any other key reads first, and a vault or entry that can't be read
     // throws here: never written over what it may hold.
     const fromPerson = options.source === 'typed' || options.byPerson === true
-    const current = fromPerson ? undefined : this.current(binding)
+    const storedKey = fromPerson ? undefined : this.read(binding)
+
+    if (storedKey && 'id' in storedKey && (options.source !== 'created' || options.keyId !== storedKey.id || key !== storedKey.key)) {
+      throw new Error('matrix_recovery_kept')
+    }
+
+    const current = storedKey && 'source' in storedKey ? storedKey : undefined
     const retention = matrixOwnerKeyRetention(current, key, options)
 
     if (retention === 'refuse') {
