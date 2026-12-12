@@ -430,6 +430,52 @@ Tests:
 - `main-restart-warnings.test.ts`: the device-approval port sends through `securityCommand`; the post-drain cause type.
 - `sidebar-pill.test.tsx`: "the active account changed" with Retry.
 
+## 4h. Sol P1 verification: device approval stays counted until the SDK settles it (2026-12-12)
+
+Sol's P1-only verification of `fc5843fd` held on one P1: **device approval could still be interrupted.**
+
+- **Cause.** `approveOwnDevice` ran in the security queue, but the queue let go of it when main's 30 s IPC wait timed
+  out (`device-approval.ts` `answer`, `src/matrix/sdk-host-queue.ts` `request`, main.ts's device-approval port). That
+  timer drops the reply. It does not cancel the SDK command: the signature upload allows 60 s per HTTP attempt and can
+  retry ([matrix-js-sdk v42.4.0 `OutgoingRequestProcessor.ts:171-213`](https://github.com/matrix-org/matrix-js-sdk/blob/v42.4.0/src/rust-crypto/OutgoingRequestProcessor.ts#L171-L213)).
+  The first Restart named a security failure. An immediate Try again took that failure count as its baseline and
+  could pass every quit check while the upload was still running.
+- **Fix: a thin settle on the existing queue, no new state machine.**
+  - `MatrixSdkHost.command` (`src/matrix/sdk-host-queue.ts`) takes an optional `settled(ok)`, called exactly once with
+    how the command really ended in the SDK. A reply that arrives after main's wait timed out still settles it. The
+    host keeps such a command, only when `settled` was given, in a `lingering` map until its reply arrives. `true`
+    means the SDK succeeded. `false` means it failed, was never sent, or the queue closed before a reply. The queue
+    closes when the SDK window is destroyed, its renderer process dies, or it expires, so the outcome becomes unknown
+    and counts as a failure.
+  - `securityCommand` (`electron/matrix/security-queue.ts`) passes `settled` for a security write, and the queue's
+    work for it ends only when `settled` is called. The caller (device approval) still gets the reply, cut short by its
+    own 30 s wait, as before. A command outside the security writes is sent without `settled`, unchanged.
+  - The restart checks base the wait on the unsettled count (`securityQueue.pending` > 0 → `securityBusy`), not on a
+    failure-count delta. A Try again after a timed-out approval keeps waiting while the upload runs. It goes ahead by
+    itself once the SDK settles the write successfully. Past the press-time ceiling (60 s) it refuses as
+    `securityTimeout` with Try again and Later, and nothing is installed. A late `false` (the SDK failed, or went away)
+    is a failed security write: Restart names it with Try again and Later, and never installs over it.
+  - Restart never kills the write. While it is unsettled, the next security write waits behind it in the queue, as the
+    queue already serializes them. That is the right order for two cross-signing writes.
+- **Decision.** The hold has no separate cap of its own: a command the SDK never answers stays counted until its window
+  goes away. That is bounded per attempt by the restart's 60 s ceiling, which refuses and never installs. Uncapped, it
+  can only ever refuse a restart, never cut off a write.
+
+Tests (the first fails on `fc5843fd` at the Try again, Sol's reproduction; checked by swapping the two old source files
+back in under the new tests):
+
+- `security-queue.test.ts` › "a write stays counted until the SDK settles it" uses the real `MatrixSdkHost`, the real
+  queue and `waitForRestartWrites`, with fake timers.
+  - The SDK reply comes at 150 s. Restart at 0 s refuses, and the caller hears `matrix_operation_timeout` at 30 s.
+    Try again at 60 s still refuses. Try again at 120 s goes ahead at 150 s, when the write settles, with no failure
+    counted.
+  - A late failure reply is named `securityFailed`.
+  - An SDK window that closes before replying counts as a failure (`securityFailed`; fails on `fc5843fd` too).
+  - A reply within the wait settles at once.
+- `sdk-host-queue.test.ts`: `settled` hears a late success once, a timely failure, a close while unanswered, and a send
+  after the close.
+- `main-restart-warnings.test.ts`: the device-approval port passes `settled` to the SDK host.
+
 ## 7. Follow-ups (not in this lane)
 
 - **Make first-Mac recovery-key setup durably resumable** across Restart and Cmd-Q (pre-existing risk, Sol R1 P1 #1).

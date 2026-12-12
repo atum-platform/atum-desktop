@@ -544,3 +544,40 @@ it('reports ordinary pending SDK work for native policy-change admission', async
   await refused
   expect(queue.busy).toBe(false)
 })
+
+it('says how a command really ended when asked, even after its wait timed out (restart §4h)', async () => {
+  vi.useFakeTimers()
+
+  try {
+    const ids: string[] = []
+    const queue = new MatrixSdkHost(next => { ids.push(next) }, vi.fn())
+    const settled: Record<string, boolean[]> = { late: [], failed: [], closed: [], plain: [] }
+
+    // Timed out here, answered by the SDK later: the caller hears the timeout; `settled` hears the real end, once.
+    const late = queue.command({ kind: 'approveOwnDevice' }, 1_000, ok => settled.late!.push(ok)).catch(error => error.message)
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(await late).toBe('matrix_operation_timeout')
+    expect(settled.late).toEqual([])
+    queue.result(ids[0]!, true, null)
+    queue.result(ids[0]!, true, null)
+    expect(settled.late).toEqual([true])
+
+    // A failure in time settles false at once.
+    const failed = queue.command({ kind: 'approveOwnDevice' }, 1_000, ok => settled.failed!.push(ok)).catch(() => {})
+    queue.result(ids[1]!, false, 'matrix_operation_failed')
+    await failed
+    expect(settled.failed).toEqual([false])
+
+    // Still unanswered when the SDK goes away: unknown, so false.
+    void queue.command({ kind: 'approveOwnDevice' }, 1_000, ok => settled.closed!.push(ok)).catch(() => {})
+    await vi.advanceTimersByTimeAsync(1_000)
+    queue.close()
+    expect(settled.closed).toEqual([false])
+
+    // After the close nothing is sent, and it says so at once.
+    await queue.command({ kind: 'approveOwnDevice' }, 1_000, ok => settled.plain!.push(ok)).catch(() => {})
+    expect(settled.plain).toEqual([false])
+  } finally {
+    vi.useRealTimers()
+  }
+})

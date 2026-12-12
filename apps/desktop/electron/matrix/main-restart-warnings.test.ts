@@ -64,7 +64,8 @@ describe('restart to update in main.ts', () => {
   it('device approval’s cross-signing write goes through the security queue, the comparison does not (Sol R3 P1 #1)', () => {
     const approval = main.slice(main.indexOf('const deviceApproval = new MatrixDeviceApproval({'), main.indexOf('  grantable: () => {'))
 
-    expect(approval).toContain('securityCommand(securityQueue, value.kind, () => humanHost.queue.command(value, timeoutMs))')
+    // Held until the SDK settles the write, not until main's 30 s wait times out (§4h).
+    expect(approval).toContain('securityCommand(securityQueue, value.kind, settled => humanHost.queue.command(value, timeoutMs, settled))')
     expect(approval).not.toMatch(/humanHost \? humanHost\.queue\.command\(value, timeoutMs\)/u)
   })
 

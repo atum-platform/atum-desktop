@@ -2019,8 +2019,9 @@ const deviceApproval = new MatrixDeviceApproval({
 
     // The cross-signing write after a comparison goes through the security queue, counted and deferred while an update
     // quit runs; the comparison and the key exchange around it do not (security-queue.ts `securityCommand`, Sol R3 P1 #1).
+    // It stays counted until the SDK says how it ended, not until this 30 s wait runs out (§4h).
     return humanHost
-      ? securityCommand(securityQueue, value.kind, () => humanHost.queue.command(value, timeoutMs))
+      ? securityCommand(securityQueue, value.kind, settled => humanHost.queue.command(value, timeoutMs, settled))
       : Promise.reject(new Error('matrix_not_ready'))
   },
   grantable: () => {

@@ -89,7 +89,36 @@ export class MatrixSecurityQueue {
  */
 const SECURITY_WRITE_COMMANDS: ReadonlySet<string> = new Set(['approveOwnDevice'])
 
-/** Send one SDK command: a security write through the queue (counted, deferred while an update quit runs), else as is. */
-export function securityCommand<T>(queue: MatrixSecurityQueue, kind: string, send: () => Promise<T>): Promise<T> {
-  return SECURITY_WRITE_COMMANDS.has(kind) ? queue.run(send) : send()
+/** Why a security write the SDK reported as failed, or whose outcome can no longer be known, is counted as failed. */
+export const SECURITY_WRITE_UNSETTLED = 'matrix_security_write_unsettled'
+
+/**
+ * Send one SDK command: a security write through the queue (counted, deferred while an update quit runs), else as is.
+ *
+ * `send` takes `settled`, to be called once with how the command really ended in the SDK (sdk-host-queue.ts `command`).
+ * The caller gets the reply as before, cut short by its own wait; the queue holds the write, counted, until the SDK says
+ * it ended, not until main's wait for the reply runs out (docs/restart-refusal-honest-1212.md §4h). A cross-signing
+ * upload outlives that 30 s wait (matrix-js-sdk retries each request with its own 60 s bound), so a Restart, and a Retry
+ * after it, keep waiting on it. A write the SDK failed, or whose SDK went away before saying (`settled(false)`), counts
+ * as a failed security write. A command outside the security writes is sent without `settled`.
+ */
+export function securityCommand<T>(
+  queue: MatrixSecurityQueue,
+  kind: string,
+  send: (settled?: (ok: boolean) => void) => Promise<T>
+): Promise<T> {
+  if (!SECURITY_WRITE_COMMANDS.has(kind)) {return send()}
+
+  return new Promise<T>((resolve, reject) => {
+    queue.run(() => new Promise<void>((done, failed) => {
+      const settled = (ok: boolean) => (ok ? done() : failed(new Error(SECURITY_WRITE_UNSETTLED)))
+
+      try {
+        send(settled).then(resolve, reject)
+      } catch (error) {
+        reject(error)
+        settled(false)
+      }
+    })).catch(() => {}) // Counted by the queue (`failures`); the caller hears the reply's own failure.
+  })
 }
