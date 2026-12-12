@@ -10,10 +10,13 @@ const KEY = 'EsTc Samp leKe yNot ReaL 0000 1111 2222 3333 4444 5555 6666'
 function port(overrides: Partial<MatrixOwnerRecoveryPort> = {}) {
   const commands: MatrixSdkCommand[] = []
   const remembered: string[] = []
+  let pending: { id: string; key: string } | undefined
 
   const value: MatrixOwnerRecoveryPort = {
     remembered: () => undefined,
     storage: () => 'absent',
+    pending: () => pending,
+    stage: made => {pending = made},
     command: vi.fn(async (command: MatrixSdkCommand) => {
       commands.push(command)
 
@@ -21,8 +24,10 @@ function port(overrides: Partial<MatrixOwnerRecoveryPort> = {}) {
         return { id: 'staged', key: KEY }
       }
 
-      if (command.kind === 'ownerRecovery') {
-        return KEY
+      if (command.kind === 'ownerRecoverySetup') {
+        expect(pending).toEqual({ id: command.id, key: command.key })
+
+        return command.id
       }
 
       return null
@@ -42,7 +47,7 @@ describe("a first Mac's recovery key", () => {
     await expect(ensureMatrixOwnerRecovery(first)).resolves.toBe(KEY)
     expect(commands).toEqual([
       { kind: 'recoveryCreateKey' },
-      { kind: 'ownerRecovery', command: { kind: 'recoverySetUp', id: 'staged' } }
+      { kind: 'ownerRecoverySetup', id: 'staged', key: KEY }
     ])
     expect(remembered).toEqual([KEY])
   })
@@ -69,7 +74,7 @@ describe("a first Mac's recovery key", () => {
     expect(commands).toEqual([])
   })
 
-  it('is forgotten, not kept, when the SDK could not set it up (an identity appeared meanwhile)', async () => {
+  it('stays pending when an identity appeared meanwhile', async () => {
     const failing = port()
 
     failing.port.command = vi.fn(async (command: MatrixSdkCommand) => {
@@ -79,7 +84,7 @@ describe("a first Mac's recovery key", () => {
         return { id: 'staged', key: KEY }
       }
 
-      if (command.kind === 'ownerRecovery') {
+      if (command.kind === 'ownerRecoverySetup') {
         throw new Error('matrix_recovery_exists')
       }
 
@@ -87,7 +92,7 @@ describe("a first Mac's recovery key", () => {
     })
 
     await expect(ensureMatrixOwnerRecovery(failing.port)).resolves.toBeUndefined()
-    expect(failing.commands.at(-1)).toEqual({ kind: 'recoveryDiscard' })
+    expect(failing.port.pending()?.key).toBe(KEY)
     expect(failing.remembered).toEqual([])
   })
 
@@ -116,7 +121,7 @@ describe("a first Mac's recovery key", () => {
     const mismatch = port()
 
     mismatch.port.command = vi.fn(async (command: MatrixSdkCommand) =>
-      command.kind === 'recoveryCreateKey' ? { id: 'staged', key: KEY } : command.kind === 'ownerRecovery' ? 'other' : null
+      command.kind === 'recoveryCreateKey' ? { id: 'staged', key: KEY } : command.kind === 'ownerRecoverySetup' ? 'other' : null
     )
 
     await expect(ensureMatrixOwnerRecovery(mismatch.port)).rejects.toThrow('matrix_recovery_incomplete')
@@ -155,6 +160,31 @@ describe("a first Mac's recovery key", () => {
 
     await expect(ensureMatrixOwnerRecovery(odd)).rejects.toThrow('matrix_recovery_invalid')
     expect(remembered).toEqual([])
+  })
+
+  it('never requests a remote write when staging fails', async () => {
+    const f = port({ stage: () => {throw new Error('auth_storage_disk_full')} })
+
+    await expect(ensureMatrixOwnerRecovery(f.port)).rejects.toThrow('auth_storage_disk_full')
+    expect(f.commands.map(c => c.kind)).toEqual(['recoveryCreateKey', 'recoveryDiscard'])
+    expect(f.remembered).toEqual([])
+  })
+
+  it('does not promote a late success after switching accounts', async () => {
+    let current = true
+
+    const f = port({
+      pending: () => ({ key: KEY, id: 'staged' }),
+      assertCurrent: () => {if (!current) {throw new Error('matrix_recovery_stale')}},
+      command: async () => {
+        current = false
+
+        return 'staged'
+      }
+    })
+
+    await expect(ensureMatrixOwnerRecovery(f.port)).rejects.toThrow('matrix_recovery_stale')
+    expect(f.remembered).toEqual([])
   })
 
   it('never writes the key anywhere but the port, made, failed or refused', async () => {

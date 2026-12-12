@@ -4923,6 +4923,8 @@ export async function startMatrixSdk(
 
       case 'ownerRecovery':
 
+      case 'ownerRecoverySetup':
+
       case 'ownerStatus':
 
       case 'recoveryCheck':

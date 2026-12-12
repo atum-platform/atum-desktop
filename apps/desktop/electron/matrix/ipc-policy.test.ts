@@ -900,6 +900,7 @@ describe('Matrix boundary', () => {
       'agentIdentityRestore',
       'agentRecoveryKey',
       'ownerRecovery',
+      'ownerRecoverySetup',
       'ownerReaderCrossSignDevice'
     ]) {
       expect(() => parseMatrixCommand({ kind })).toThrow()

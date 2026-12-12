@@ -175,6 +175,19 @@ describe('signing out of this Mac', () => {
   describe('with the recovery key kept on this Mac', () => {
     const kept = { recovery: 'idle' as const, storage: 'present' as const, kept: true as const }
 
+    it.each([true, false])('offers explicit Forget for pending setup without claiming a confirmed key, forget=%s', async forget => {
+      const native = bridge()
+      openDialog({ ...base, security: { recovery: 'idle', storage: 'absent', pendingRecovery: true } })
+      const dialog = await screen.findByRole('dialog', { name: 'Sign out of Atum on this Mac?' })
+      const box = within(dialog).getByRole('checkbox', { name: /Forget the key on this Mac/ })
+
+      expect(box.getAttribute('aria-checked')).toBe('false')
+      expect(within(dialog).queryByText(/next time you just sign in/)).toBeNull()
+      if (forget) {fireEvent.click(box)}
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Sign out anyway' }))
+      await waitFor(() => expect(native.signOut).toHaveBeenCalledWith(forget ? { forgetKey: true } : undefined))
+    })
+
     it('keeps it: signing in again here just works, in one step', async () => {
       const native = bridge()
       openDialog({ ...base, security: kept })

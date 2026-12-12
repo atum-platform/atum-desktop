@@ -917,7 +917,7 @@ import {
 } from './owner-keys'
 import { createOwnerReaderTrustPoller, prepareOwnerReaderControls } from './owner-reader-poll'
 import { compareCurrentOwnerReader, crossSignCurrentOwnerReader } from './owner-reader-trust'
-import { ensureMatrixOwnerRecovery } from './owner-recovery'
+import { ensureMatrixOwnerRecovery, type MatrixOwnerRecoveryPort, resumeMatrixOwnerRecovery } from './owner-recovery'
 import { matrixMayAskOtherDevices, type MatrixOwnerUnlock, unlockMatrixOwner } from './owner-unlock'
 import { isMatrixAuxiliaryRequest, MatrixPagesAuxiliaryScope } from './pages-auxiliary'
 import { forwardMatrixPagesRequest, readMatrixPagesMedia, selectMatrixPagesAgent } from './pages-bridge'
@@ -1465,9 +1465,10 @@ function retainOwnerKey(identity: MatrixIdentity, key: string, options: MatrixOw
 /** What the person's window may know of the kept key (never the key): whether this Mac keeps
  * one, and whether it was made quietly and not written down. Read from the vault once per
  * account device and change: publish runs on every sync and must not decrypt each time. */
-let recoveryCustody: { owner: string; kept: boolean; custody?: 'device' } | undefined
+type OwnerCustody = { kept: boolean; custody?: 'device'; pendingRecovery?: true }
+let recoveryCustody: (OwnerCustody & { owner: string }) | undefined
 
-function ownerRecoveryCustody(identity: MatrixIdentity | null | undefined): { kept: boolean; custody?: 'device' } {
+function ownerRecoveryCustody(identity: MatrixIdentity | null | undefined): OwnerCustody {
   if (!identity || !account) {
     return { kept: false }
   }
@@ -1475,18 +1476,18 @@ function ownerRecoveryCustody(identity: MatrixIdentity | null | undefined): { ke
   const owner = `${identity.userId}\n${identity.deviceId}`
 
   if (recoveryCustody?.owner !== owner) {
-    let kept: MatrixOwnerKey | undefined
-
     try {
-      kept = keptOwnerKey(identity)
+      const kept = keptOwnerKey(identity)
+      const binding = ownerBinding(identity)
+      const pending = !kept && binding && ownerKeys?.pending(binding, identity.deviceId) !== undefined
+      recoveryCustody = { owner, kept: Boolean(kept), ...(kept?.custody ? { custody: kept.custody } : {}),
+        ...(pending ? { pendingRecovery: true } : {}) }
     } catch {
-      kept = undefined
+      recoveryCustody = { owner, kept: false }
     }
-
-    recoveryCustody = { owner, kept: Boolean(kept), ...(kept?.custody ? { custody: kept.custody } : {}) }
   }
 
-  return { kept: recoveryCustody.kept, ...(recoveryCustody.custody ? { custody: recoveryCustody.custody } : {}) }
+  return recoveryCustody
 }
 
 function setOwnerRecoveryCustody(identity: MatrixIdentity, kept?: MatrixOwnerKey) {
@@ -1509,6 +1510,7 @@ function securityView(
   const {
     custody: _previous,
     kept: _kept,
+    pendingRecovery: _pendingRecovery,
     keyStale: _stale,
     unverifiedDevices: _unverified,
     verification: shown,
@@ -1540,6 +1542,7 @@ function securityView(
     ...facts,
     ...(icloud ? { icloud } : {}),
     ...(custody.kept ? { kept: true as const } : {}),
+    ...(custody.pendingRecovery ? { pendingRecovery: true as const } : {}),
     ...(custody.custody ? { custody: custody.custody } : {}),
     ...(keyStale ? { keyStale: true as const } : {}),
     ...(approval ? { approval } : {})
@@ -1760,6 +1763,61 @@ let deviceNamed: Host | undefined
 /** This Mac's model, read once when first needed (device-name.ts). */
 let macModel: Promise<string | undefined> | undefined
 
+/** Called only inside serializeSecurity, both on first use and after a restart. */
+function ownerRecoveryPort(host: Host, assertCurrent: () => void): MatrixOwnerRecoveryPort {
+  const { identity } = host
+  const binding = ownerBinding(identity)
+  const keys = ownerKeys
+
+  if (!binding || !keys) {throw new Error('matrix_recovery_stale')}
+
+  const current = () => {
+    assertCurrent()
+    const owner = account.identity()
+    const now = ownerBinding(identity)
+
+    if (closing || hosts.get('human') !== host || ownerKeys !== keys ||
+        owner?.userId !== identity.userId || owner.deviceId !== identity.deviceId ||
+        now?.issuer !== binding.issuer || now.subject !== binding.subject) {
+      throw new Error('matrix_recovery_stale')
+    }
+  }
+
+  return {
+    assertCurrent: current,
+    remembered: () => keptOwnerKey(identity)?.key,
+    storage: () => state.security?.storage,
+    pending: () => keys.pending(binding, identity.deviceId),
+    previous: id => keys.previousForRestore(binding, identity.deviceId, id),
+    stage: made => {
+      if (securityQueue.quitting) {throw new Error(SECURITY_DEFERRED)}
+
+      // Migration tolerates an unreadable legacy record. Creation must not.
+      if (account.recoveryKey(identity)) {throw new Error('matrix_recovery_kept')}
+      keys.stage(binding, identity.deviceId, made)
+      recoveryCustody = undefined
+      publish(state)
+    },
+    command: value => {
+      if (value.kind !== 'ownerRecoverySetup' && value.kind !== 'ownerRestore') {return host.queue.command(value, 120_000)}
+
+      if (securityQueue.quitting) {throw new Error(SECURITY_DEFERRED)}
+
+      // A timeout ends the IPC wait, but the SDK may still be publishing. Hold the queue
+      // until its actual reply or host teardown, then retry against the durable key.
+      let done!: () => void
+      const settled = new Promise<void>(resolve => {done = resolve})
+
+      return host.queue.command(value, 120_000, done).finally(() => settled)
+    },
+    remember: (key, keyId) => {
+      retainOwnerKey(identity, key, { source: 'created', custody: 'device', keyId })
+      ownerKeyChanged()
+      publish(state)
+    }
+  }
+}
+
 /** One silent unlock, inside serializeSecurity (never nested in another one). */
 async function unlockOwnerNow(humanHost: Host, assertCurrent: () => void): Promise<MatrixOwnerUnlock> {
   // The identity this device verified was replaced since the last unlock (reset from another
@@ -1776,6 +1834,7 @@ async function unlockOwnerNow(humanHost: Host, assertCurrent: () => void): Promi
   const identity = humanHost.identity
 
   const result = await unlockMatrixOwner({
+    resume: status => resumeMatrixOwnerRecovery(ownerRecoveryPort(humanHost, assertCurrent), status),
     status: async () => {
       const status = (await humanHost.queue.command({ kind: 'ownerStatus' }, 60_000)) as MatrixOwnerStatus
       observeOwnDevice(identity, status?.ownKey)
@@ -1914,9 +1973,10 @@ function ownerIdentityChanges(humanHost: Host): number {
 function ownerUnlockDue(host: Host, view: Pick<MatrixSnapshot, 'state' | 'security'>): boolean {
   return (
     view.state === 'ready' &&
-    view.security?.storage === 'present' &&
+    view.security?.storage !== undefined &&
     (ownerUnlock?.host !== host ||
       ownerUnlock.result.state === 'unknown' ||
+      (ownerUnlock.result.state === 'no_recovery' && view.security.storage === 'present') ||
       (ownerUnlock.result.state === 'unlocked' && ownerUnlock.identity !== ownerIdentityChanges(host))) &&
     !ownerUnlockRunning &&
     Date.now() >= ownerUnlockRetryAt
@@ -9301,24 +9361,12 @@ function ensureAgentTrust(
     } else if (unlocked.state === 'needs_key') {
       throw new Error('matrix_owner_recovery_required')
     } else {
-      // Not once an update quit began (Sol R2 P1 #1): the recovery is published in several steps and kept here only at
-      // the end, so a quit in between would strand it. Nothing is written yet; the next launch makes it.
+      // Never start a new recovery write during an update quit.
       if (securityQueue.quitting) {throw new Error(SECURITY_DEFERRED)}
 
       // A first Mac's account has no recovery yet: it is made and kept here now, so the first
       // hello never waits on it (owner-recovery.ts); the person writes it down later.
-      ownerKey = await ensureMatrixOwnerRecovery({
-        remembered: () => keptOwnerKey(humanHost!.identity)?.key,
-        storage: () => state.security?.storage,
-        command: value => humanHost!.queue.command(value, 120_000),
-        remember: key => {
-          retainOwnerKey(humanHost!.identity, key, { source: 'created', custody: 'device' })
-          ownerKeyChanged()
-          console.warn('[Matrix] recovery key made and kept on this Mac')
-          publish(state)
-        },
-        assertCurrent
-      })
+      ownerKey = await ensureMatrixOwnerRecovery(ownerRecoveryPort(humanHost!, assertCurrent))
 
       if (!ownerKey) {
         throw new Error('matrix_owner_recovery_required')
@@ -22797,7 +22845,7 @@ async function start() {
         // The person's device unlocks by itself once its account's recovery is known
         // (owner-unlock.ts): after the first sync, after a new sign-in, after a key arrives, and
         // again when the identity it verified was replaced while it runs (the reset shows now).
-        if (snapshot.state === 'ready' && snapshot.security?.storage === 'present' && ownerUnlockDue(host, snapshot)) {
+        if (ownerUnlockDue(host, snapshot)) {
           void unlockOwner('sync')
         }
 
@@ -27811,6 +27859,10 @@ async function start() {
           return serializeSecurity(async () => {
             if (!owner || closing || hosts.get('human') !== owner) {
               throw new Error('matrix_recovery_stale')
+            }
+
+            if (input.kind === 'recoverySetUp' && ownerRecoveryPort(owner, () => {}).pending()) {
+              throw new Error('matrix_recovery_pending')
             }
 
             const key = await owner.queue.command({ kind: 'ownerRecovery', command: input }, 120_000)

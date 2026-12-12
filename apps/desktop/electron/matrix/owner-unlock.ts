@@ -50,6 +50,8 @@ export function matrixMayAskOtherDevices(result: MatrixOwnerUnlock | undefined):
 
 export interface MatrixOwnerUnlockPort {
   status(): Promise<MatrixOwnerStatus>
+  /** Undefined for no pending setup, null for a conflicting server recovery. */
+  resume?(status: MatrixOwnerStatus): Promise<string | null | undefined>
   /** The key kept for this person on this Mac (owner-keys.ts), if any. */
   kept(): MatrixOwnerKey | undefined
   /** iCloud Keychain's copy (icloud-keychain.ts), when that is available on this Mac. Read only
@@ -112,6 +114,19 @@ export async function unlockMatrixOwner(port: MatrixOwnerUnlockPort): Promise<Ma
 
   if (status.storage === undefined) {
     return { state: 'unknown' }
+  }
+
+  if (port.resume) {
+    const resumed = await port.resume(status)
+    port.assertCurrent()
+
+    if (resumed === null) {
+      return { state: 'needs_key', complete: false, reason: 'stale' }
+    }
+
+    if (resumed) {
+      return { state: 'unlocked', key: resumed, source: 'created', restored: false, signed: true, backup: true }
+    }
   }
 
   if (status.storage === 'absent') {

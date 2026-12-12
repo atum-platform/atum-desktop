@@ -1,5 +1,5 @@
 import type { MatrixSdkCommand } from '../../shared/matrix'
-import type { MatrixRecoveryKey } from '../../shared/matrix-security'
+import type { MatrixOwnerRestore, MatrixOwnerStatus, MatrixRecoveryCheck, MatrixRecoveryKey } from '../../shared/matrix-security'
 
 /**
  * The owner's recovery key on a first Mac (golden path §3 step 0; owner decision
@@ -10,7 +10,7 @@ import type { MatrixRecoveryKey } from '../../shared/matrix-security'
  * out (sign-out.tsx). A second Mac still asks for it, because the account already has one.
  *
  * Matrix owns the key's cryptography: the human SDK's own `recoveryCreateKey` and
- * `recoverySetUp`, which refuse to replace any recovery, signing identity or key backup the
+ * `ownerRecoverySetup`, which refuse to replace any recovery, signing identity or key backup the
  * account already has. The key is never logged, printed or sent anywhere but the SDK.
  */
 export interface MatrixOwnerRecoveryPort {
@@ -21,8 +21,11 @@ export interface MatrixOwnerRecoveryPort {
   storage(): 'present' | 'absent' | undefined
   /** The human SDK (main → SDK only). */
   command(value: MatrixSdkCommand): Promise<unknown>
-  /** Keeps a quietly made key on this Mac, marked as not yet written down. */
-  remember(key: string): void
+  pending(): MatrixRecoveryKey | null | undefined
+  previous?(publishedId: string): MatrixRecoveryKey | undefined
+  stage(made: MatrixRecoveryKey): void
+  /** Replaces only this pending attempt, after authoritative SDK confirmation. */
+  remember(key: string, keyId: string): void
   /** Throws once the account, device or SDK this work belongs to has changed. */
   assertCurrent(): void
 }
@@ -50,7 +53,13 @@ export async function ensureMatrixOwnerRecovery(port: MatrixOwnerRecoveryPort): 
     throw new Error('matrix_recovery_unknown')
   }
 
-  if (storage === 'present') {
+  const pending = port.pending()
+
+  if (pending) {
+    return finish(port, pending)
+  }
+
+  if (pending === null || storage === 'present') {
     return undefined
   }
 
@@ -81,27 +90,85 @@ export async function ensureMatrixOwnerRecovery(port: MatrixOwnerRecoveryPort): 
     throw new Error('matrix_recovery_invalid')
   }
 
+  // Synchronous, protected write and read-back. On failure the SDK's short-lived
+  // staging buffer is disposable. No remote mutation has been requested.
   try {
-    // The SDK sets up signing, secret storage and key backup under the new key, then reads
-    // it back against the server before handing it over.
-    const confirmed = await port.command({ kind: 'ownerRecovery', command: { kind: 'recoverySetUp', id: made.id } })
+    port.stage(made)
+  } catch (error) {
+    await port.command({ kind: 'recoveryDiscard' }).catch(() => {})
+    throw error
+  }
+
+  return finish(port, made)
+}
+
+/** A different sign-in may restore an already published key, never finish the old device's setup. */
+export async function resumeMatrixOwnerRecovery(
+  port: MatrixOwnerRecoveryPort, status: Pick<MatrixOwnerStatus, 'storage' | 'keyId'>
+): Promise<string | null | undefined> {
+  port.assertCurrent()
+  if (status.storage === undefined) {return undefined}
+  const pending = port.pending()
+
+  if (pending === undefined) {return undefined}
+  if (pending) {return (await ensureMatrixOwnerRecovery(port)) ?? null}
+  if (status.storage === 'absent') {return undefined}
+
+  const previous = status.keyId && port.previous?.(status.keyId)
+  if (!previous || previous.id !== status.keyId) {return null}
+
+  const { key, id } = previous
+  const matches = async () => {
+    const check = await port.command({ kind: 'recoveryCheck', key }) as MatrixRecoveryCheck
     port.assertCurrent()
 
-    if (confirmed !== made.key) {
+    return check?.valid === true && check.keyId === id && port.previous?.(id)?.key === key
+  }
+
+  try {
+    if (!(await matches())) {return null}
+    const restored = await port.command({ kind: 'ownerRestore', key, expectedKeyId: id }) as MatrixOwnerRestore
+    port.assertCurrent()
+
+    if (restored?.keyId !== id || restored.signed !== true || restored.backup !== true || !(await matches())) {
+      return null
+    }
+  } catch (error) {
+    port.assertCurrent()
+    if (error instanceof Error && ['matrix_recovery_key_invalid', 'matrix_recovery_incomplete', 'matrix_recovery_exists'].includes(error.message)) {
+      return null
+    }
+
+    throw error
+  }
+
+  port.remember(key, id)
+
+  return key
+}
+
+async function finish(port: MatrixOwnerRecoveryPort, made: MatrixRecoveryKey): Promise<string | undefined> {
+  port.assertCurrent()
+
+  try {
+    const id = await port.command({ kind: 'ownerRecoverySetup', id: made.id, key: made.key })
+    port.assertCurrent()
+    const pending = port.pending()
+
+    if (id !== made.id || pending?.id !== made.id || pending.key !== made.key) {
       throw new Error('matrix_recovery_incomplete')
     }
   } catch (error) {
-    // A key that was never set up is forgotten in the SDK too.
-    await port.command({ kind: 'recoveryDiscard' }).catch(() => {})
+    port.assertCurrent()
 
-    if (error instanceof Error && error.message === 'matrix_recovery_exists') {
+    if (error instanceof Error && ['matrix_recovery_exists', 'matrix_recovery_key_invalid'].includes(error.message)) {
       return undefined
     }
 
     throw error
   }
 
-  port.remember(made.key)
+  port.remember(made.key, made.id)
 
   return made.key
 }

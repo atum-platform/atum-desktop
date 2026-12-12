@@ -48,7 +48,7 @@ describe('restart to update in main.ts', () => {
     expect(main).toContain('await serializeSecurity(() => crossSignCurrentOwnerReader({ owner, current }))')
     expect(main).not.toMatch(/^\s*await crossSignCurrentOwnerReader\(/mu)
     // A first Mac's recovery is never begun once the quit began; device isolation refuses a new rebuild.
-    const trust = main.slice(main.indexOf('function ensureAgentTrust('), main.indexOf('ownerKey = await ensureMatrixOwnerRecovery({'))
+    const trust = main.slice(main.indexOf('function ensureAgentTrust('), main.indexOf('ownerKey = await ensureMatrixOwnerRecovery('))
 
     expect(trust).toContain('if (securityQueue.quitting) {throw new Error(SECURITY_DEFERRED)}')
     expect(main).toContain('if (!isolationPolicy || isolationBusy() || sdkBusy || securityQueue.quitting) {')
