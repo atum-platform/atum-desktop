@@ -618,10 +618,11 @@ describe('Matrix app resource authority', () => {
     vi.stubGlobal('fetch', fetcher)
     await account.appRequest({ app: 'river', action: 'manifest' })
     expect(fetcher).toHaveBeenCalledWith('https://api.test/apps/river/manifest', expect.objectContaining({
-      method: 'GET', headers: expect.objectContaining({ 'Atum-App-Panel-Profile': 'atum.app-panel/1' })
+      method: 'GET', headers: expect.objectContaining({ 'Atum-App-Panel-Profile': 'atum.app-panel/1', 'X-Atum-Look-Pack': '1' })
     }))
     await account.appRequest({ app: 'river', action: 'launch' })
     expect(fetcher.mock.calls[1]?.[1]?.headers).not.toHaveProperty('Atum-App-Panel-Profile')
+    expect(fetcher.mock.calls[1]?.[1]?.headers).not.toHaveProperty('X-Atum-Look-Pack')
   })
   it('negotiates atum.chat-chips/1 only on the manifest read', async () => {
     const { account } = fixture()

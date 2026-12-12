@@ -2858,7 +2858,11 @@ export class MatrixAccount {
           ? { [APP_LAUNCH_NEGOTIATION_HEADER]: APP_LAUNCH_NEGOTIATION_VALUE }
           : {}),
         ...(resource.action === 'manifest'
-          ? { [APP_PANEL_NEGOTIATION_HEADER]: APP_PANEL_PROFILE, [APP_CHIPS_NEGOTIATION_HEADER]: APP_CHIPS_NEGOTIATION_VALUE }
+          ? {
+              [APP_PANEL_NEGOTIATION_HEADER]: APP_PANEL_PROFILE,
+              [APP_CHIPS_NEGOTIATION_HEADER]: APP_CHIPS_NEGOTIATION_VALUE,
+              [LOOK_PACK_NEGOTIATION_HEADER]: LOOK_PACK_NEGOTIATION_VALUE
+            }
           : {}),
         ...(resource.action === 'manifest' && options?.nativeIntake
           ? { [APP_INTAKE_NEGOTIATION_HEADER]: APP_INTAKE_DIRECT_PROFILE }

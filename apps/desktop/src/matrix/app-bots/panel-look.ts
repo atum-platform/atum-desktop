@@ -103,8 +103,8 @@ export function resolveAppPanelLook(
   // Declared: the web page keeps its valid base for its first paint, whatever its tone. With none,
   // under a window of the other tone, Atum's own ground for the appearance paints it instead.
   const pageBase = !declared ? declaredBase : (validBase ?? (appearance !== outer ? APP_VIEW_FALLBACK_GROUND[appearance] : null))
-  // Atum's states over the page read in the appearance's ink, so they sit on a ground of its tone.
-  const hostGround = !declared || !pageBase ? null : hexTone(pageBase) === appearance ? pageBase : APP_VIEW_FALLBACK_GROUND[appearance]
+  // Page colors cannot guarantee contrast for Kit's muted icons and status text.
+  const hostGround = declared && pageBase ? APP_VIEW_FALLBACK_GROUND[appearance] : null
 
   if (pageBase) {
     style['--app-panel-page-base'] = pageBase

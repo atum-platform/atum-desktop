@@ -572,7 +572,13 @@ export function createMatrixApps(deps: {
 
     // A background re-read of an unreadable catalog stays "unavailable" until it has an answer,
     // rather than flashing the apps pages to "loading" every few seconds.
-    if (!background || status !== 'unavailable') {
+    // Publishing loading unmounts the guest. Only an already-read, same-account
+    // catalog with every non-look field unchanged can keep the current view.
+    const withoutLook = (app: AppDescriptor) => ({ ...app, look: undefined })
+    const lookOnly = looked && status === 'ready' && same(scope, deps.account.appScope()) &&
+      JSON.stringify(looked.catalog.apps.map(withoutLook)) === JSON.stringify(apps.map(withoutLook))
+
+    if (!lookOnly && (!background || status !== 'unavailable')) {
       status = 'loading'
       deps.changed()
     }
@@ -767,7 +773,7 @@ export function createMatrixApps(deps: {
       )
       adoptLooks()
 
-      if (scope) {
+      if (scope && !lookOnly) {
         void loadGallery(scope, ticket)
       }
 

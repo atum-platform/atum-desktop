@@ -1,5 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import noArt from '../../shared/__fixtures__/look-pack-v1.3/fixtures/no-art.published.json'
+import pageBase from '../../shared/__fixtures__/look-pack-v1.3/fixtures/page-base.published.json'
 import { ACME, botAppWire } from '../../shared/app-catalog.test-support'
 import { AppSurfaceError } from '../../shared/app-view/protocol'
 
@@ -382,6 +384,28 @@ describe('Matrix app workspace composition', () => {
 
     // Icons load after a refresh answers and tell the window when they land: let that finish.
     const settle = () => new Promise<void>(resolve => setImmediate(resolve))
+
+    it('keeps an open guest ready across look replacement and removal', async () => {
+      const descriptor = { ...river, app_id: noArt.publisher.app_id }
+      let look: unknown = noArt
+      const { f } = open(() => {
+        const updated = { ...descriptor, look }
+
+        return catalog([updated])
+      })
+      await f.apps.refresh()
+      const states: string[] = []
+      f.changed.mockImplementation(() => { states.push(f.apps.snapshot().state) })
+      for (const next of [pageBase, null]) {
+        look = next
+        minutes(10)
+        await f.apps.revalidate()
+        expect(f.apps.snapshot().apps[0]?.look?.version ?? null).toBe(next?.version ?? null)
+      }
+      expect(states.length).toBeGreaterThanOrEqual(2)
+      expect(new Set(states)).toEqual(new Set(['ready']))
+      expect(f.views.revokeApp).not.toHaveBeenCalled()
+    })
 
     it('adopts an app published after it signed in, the next time the window looks', async () => {
       let published = false

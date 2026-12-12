@@ -81,3 +81,22 @@ Platform froze the field as additive look-pack v1.3, under the unchanged `atum.l
 
 - **Owner confirmation:** whether the sole-tab merged host row should also take the declared appearance, which would need its own opaque title-band backing.
 - **Optional:** give the in-card bar's menus the legacy pack-ground tone too. Today legacy menus stay in the window theme, which is unchanged behaviour.
+
+## Review corrections
+
+A same-account revalidation now keeps the guest mounted only when all non-look
+descriptor fields compare equal. Other refreshes retain the normal loading and
+withdrawal path. A look-only refresh skips a second gallery read. The existing
+manifest request also negotiates look-pack v1, so the workspace fallback can
+obtain the descriptor when an older catalog omits it.
+
+Declared page colors remain the guest first paint. Native states use the Kit
+ground for that appearance even on a matching tone, because muted ink on a
+midtone such as #777777 did not meet contrast requirements.
+
+Before the correction, the refresh published loading and the manifest lacked
+the header. All 372 tests passed after correction across account-domain,
+app-workspace, panel-appearance and panel-appearance-render. Revalidation
+published only ready snapshots through pack replacement and removal. The
+rendered panel retained one open and one menu read. The merged title band
+remains window-owned. No producer or release changes.

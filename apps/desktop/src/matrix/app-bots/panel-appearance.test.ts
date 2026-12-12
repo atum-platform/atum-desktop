@@ -99,8 +99,14 @@ describe('the declared panel appearance', () => {
     const panel: LookPackPublished['panel'] = { background: null, derived: {}, page_base: { light: '#F7F6F2', dark: null } }
     const agree = resolveAppPanelLook(pack({ default: 'light' }, panel), 'dark')
 
-    expect(agree).toMatchObject({ ground: null, appearance: 'light', pageBase: '#F7F6F2', hostGround: '#F7F6F2', pageTone: 'light', backing: true })
+    expect(agree).toMatchObject({ ground: null, appearance: 'light', pageBase: '#F7F6F2', hostGround: APP_VIEW_FALLBACK_GROUND.light, pageTone: 'light', backing: true })
     expect(agree.style['--app-panel-page-base']).toBe('#F7F6F2')
+
+    const midtone = resolveAppPanelLook(pack({ default: 'light' }, {
+      ...panel, page_base: { light: '#777777', dark: null }
+    }), 'light')
+    expect(midtone.pageBase).toBe('#777777')
+    expect(midtone.hostGround).toBe(APP_VIEW_FALLBACK_GROUND.light)
 
     // A dark control backing above a paper page: the web page still paints its own base first.
     for (const outer of ['light', 'dark'] as const) {

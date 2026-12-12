@@ -182,7 +182,7 @@ it('never lets a menu read from an older look replace the catalog’s, and drops
   const older = { ...noArt, version: 0, panel_appearance: { default: 'light' as const } }
   menu.mockResolvedValue(menuFor(older))
   const view = render(frame({ outer: 'dark' }))
-  await screen.findByRole('button', { name: 'Home' })
+  await choosePage('Reports')
   expect(card().dataset.appPanelAppearance).toBe('dark')
 
   // Replaced by a pack without a declaration: legacy, at once, whatever the menu still holds.
@@ -193,6 +193,7 @@ it('never lets a menu read from an older look replace the catalog’s, and drops
   expect(card().hasAttribute('data-app-panel-appearance')).toBe(false)
   expect(card().className).not.toMatch(/ak-(dark|light)/)
   expect(menu).toHaveBeenCalledTimes(1)
+  expect(open).toHaveBeenCalledOnce()
 })
 
 it('leaves the sole tab’s merged host row and its menus in the window’s theme', async () => {
