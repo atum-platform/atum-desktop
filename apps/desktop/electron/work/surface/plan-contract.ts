@@ -167,7 +167,8 @@ const WorkPlanEligibilityRowSchema = z
   .object({
     plan: z.enum(WORK_RELAY_PLANS),
     status: z.enum(['selectable', 'connect', 'unavailable']),
-    models: z.array(WorkSubscriptionPlanModelSchema).max(16),
+    // Platform merges eligible models across Macs. The 16-model limit applies to each fact above.
+    models: z.array(WorkSubscriptionPlanModelSchema),
     machines: z.array(uuid).max(64)
   })
   .strict()
