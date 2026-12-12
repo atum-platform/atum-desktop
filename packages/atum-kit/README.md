@@ -45,6 +45,14 @@ before the move; `apps/desktop/src/app/atum/kit-shell.test.ts` freezes them). at
 - `approved-0.1.css` holds the moved values (its Shell section); `test/shell.test.ts` fails if the sheet
   drifts from them, if a bridge rule escapes its scope, or if the output is not byte-for-byte stable.
 
+- `src/composer/` (`@atum/kit/composer`): the shared composer (owner 2026-12-12, option B), grafted from T3 Code
+  v0.1.11 with each seam named in its file: `ComposerControl` (T3's control chip, class recipe verbatim),
+  `ComposerFooter` (ChatComposer's footer row: attach, project, controls, primary actions; a size container so the
+  model chip sheds its mark, then truncates, at narrow widths) and `ComposerModelPickerTrigger` (ProviderModelPicker's
+  chip; the host owns the popover). Tailwind classes in T3's colour names; the desktop maps them to T3's
+  `--app-theme-*` variables inside the footer and adds the folder as a Tailwind source. `test/composer.test.tsx`
+  checks the recipe against the vendored upstream files. Inventory and plan: `docs/chats-composer-graft-1212.md`.
+
 - `t3/`: T3 Code's design layer (MIT), vendored byte for byte from tag v0.1.11 by
   `scripts/sync-t3-design.mjs` (`npm run --workspace @atum/kit sync:t3`), the base of the Kit since
   2026-11-24. `scripts/t3-theme.mjs` turns the Kit's palette into a T3 theme file

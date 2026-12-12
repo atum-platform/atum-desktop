@@ -14,6 +14,9 @@ Atum uses them as the base of the Atum Kit (owner decision 2026-11-24, option B)
   file in that format (`dist/atum-t3-theme.json`).
 - `apps/web/src/components/chat/ComposerSurface.tsx` and `components/ui/button.tsx`: the composer and control
   recipes the desktop composer copies (`apps/desktop/src/styles.css`, "T3 composer").
+- `components/chat/ComposerControl.tsx`, `ComposerControlsBar.tsx`, `ChatComposer.tsx` (its footer row) and
+  `ProviderModelPicker.tsx` (its trigger): the sources of the shared composer in `src/composer/` (owner 2026-12-12),
+  adapted at the seams each grafted file names.
 - `components/ui/menu.tsx`, `popover.tsx`, `dialog.tsx` + `dialog-styles.ts`, `tooltip.tsx`, `toast.tsx`: the overlay
   recipes (glass, radius, rows, backdrop) that `apps/desktop/src/styles.css` ("T3 overlays") paints Atum's Radix menus,
   popovers, dialogs, tooltips and toasts with (migration step 3).
