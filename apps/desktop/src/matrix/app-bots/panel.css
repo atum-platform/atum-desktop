@@ -3,6 +3,8 @@
 
      home   the app's identity centred on its ground, then its pages as one grouped raised list
      page   Atum's bar (Back, the app, the page, Open in browser) over the app's own view
+   manage Atum's own Account and Settings sections under the pages, and their screens under the
+          same bar: the same rows and material for every app, filled from declarations and reads
 
    Selectors never name an app, a slug or a pack. An app's look arrives only as the custom
    properties resolveAppPanelLook sets from its declared look pack. */
@@ -193,6 +195,143 @@
 
 .app-panel-primary {
   width: 100%;
+}
+
+/* Atum's own sections under the pages: a quiet heading over the same raised group. A row is its
+   glyph, its label, its value and a chevron; a value that does not fit beside the label moves
+   under it rather than squeezing either. */
+.app-panel-manage {
+  display: flex;
+  width: min(100%, 28rem);
+  flex-shrink: 0;
+  flex-direction: column;
+  gap: var(--ak-s2);
+}
+
+.app-panel-section-title {
+  margin: 0;
+  padding-inline: var(--ak-s4);
+  color: var(--ak-ink-2);
+  font: 600 0.8125rem/1.125rem var(--ak-font);
+}
+
+.app-panel-manage-text {
+  display: flex;
+  min-width: 0;
+  flex: 1;
+  flex-wrap: wrap;
+  align-items: baseline;
+  column-gap: var(--ak-s3);
+  padding-block: 10px;
+}
+
+.app-panel-manage-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.app-panel-manage-value {
+  min-width: 0;
+  margin-inline-start: auto;
+  color: var(--ak-ink-2);
+  font: 500 0.875rem/1.25rem var(--ak-font);
+  overflow-wrap: anywhere;
+  text-align: end;
+}
+
+.app-panel-manage-skeleton {
+  width: 4.5rem;
+  height: 0.75rem;
+  margin-inline-start: auto;
+  align-self: center;
+  border-radius: var(--ak-r-full);
+}
+
+.app-panel-manage-chevron.ak-icon {
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+  margin: 0;
+  color: var(--ak-ink-2);
+}
+
+/* A screen: one raised card on the ground, its state line, then what it means and what can be done. */
+.app-panel-manage-screen {
+  display: flex;
+  min-height: 0;
+  flex: 1;
+  flex-direction: column;
+  align-items: center;
+  overflow-y: auto;
+  padding: var(--ak-s6) clamp(var(--ak-s5), 6%, 1.75rem) var(--ak-s8);
+}
+
+.app-panel-card {
+  display: flex;
+  width: min(100%, 28rem);
+  flex-shrink: 0;
+  flex-direction: column;
+  overflow: hidden;
+  border-radius: 19px;
+  background: var(--ak-raised);
+  box-shadow: var(--ak-shadow-1);
+}
+
+.app-panel-manage-state {
+  display: flex;
+  min-height: 52px;
+  align-items: center;
+  gap: 14px;
+  padding: 0 var(--ak-s4);
+  font: 500 1rem/1.375rem var(--ak-font);
+}
+
+.app-panel-manage-detail {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ak-s3);
+  padding: var(--ak-s3) var(--ak-s4) var(--ak-s4);
+  border-top: 0.5px solid var(--ak-line);
+}
+
+.app-panel-manage-line,
+.app-panel-manage-outcome {
+  margin: 0;
+  color: var(--ak-ink-2);
+  font: var(--ak-t-callout);
+  overflow-wrap: anywhere;
+}
+
+.app-panel-manage-outcome {
+  color: var(--ak-ink);
+  font-weight: 600;
+}
+
+.app-panel-manage-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--ak-s2);
+  padding-top: var(--ak-s1);
+}
+
+/* Long words in any language wrap inside the button instead of widening the panel. */
+.app-panel-manage-action {
+  height: auto;
+  min-height: var(--ak-h-md);
+  max-width: 100%;
+  padding-block: 6px;
+  white-space: normal;
+  text-align: center;
+}
+
+.app-panel-manage-action.ak-btn--sm {
+  min-height: var(--ak-h-sm);
+}
+
+.app-panel-manage-detail .notice-band {
+  flex-wrap: wrap;
 }
 
 /* Atum's one bar over an app page: Back/Forward, the app and its page (a page switcher), More.
@@ -456,6 +595,24 @@ button.app-panel-switch[data-state='open'] {
   box-shadow: var(--ak-shadow-1);
 }
 
+/* A screen's card is the same material as the pages' group. */
+.app-panel[data-atum-look-tone='dark'] .app-panel-card {
+  background: color-mix(in srgb, var(--look-tile, #ffffff) 12%, transparent);
+  box-shadow: none;
+}
+
+.app-panel[data-atum-look-tone='light'] .app-panel-card {
+  background: var(--look-tile, #ffffff);
+  box-shadow: var(--ak-shadow-1);
+}
+
+/* A section heading sits on the ground itself: give it the same quiet backing as the name. */
+.app-panel[data-atum-look='pack'] .app-panel-section-title {
+  align-self: flex-start;
+  border-radius: var(--ak-r-full);
+  background: color-mix(in srgb, var(--look-base) 72%, transparent);
+}
+
 .app-panel[data-atum-look='pack'] .ak-skeleton {
   background: color-mix(in srgb, var(--look-tile, var(--atum-ink)) 14%, transparent);
 }
@@ -528,7 +685,8 @@ button.app-panel-switch[data-state='open'] {
     display: none;
   }
 
-  .app-panel-list {
+  .app-panel-list,
+  .app-panel-card {
     border: 1px solid ButtonText;
   }
 

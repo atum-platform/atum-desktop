@@ -1094,12 +1094,175 @@ describe('Matrix app workspace composition', () => {
         f.withdrawParticipant.mockRejectedValueOnce(new Error('cleanup failed'))
       }
 
-      await expect(f.apps.connection(moon.app_id, 'disconnect')).rejects.toThrow('cleanup failed')
+      // A local failure is its own fact (R3-B1): the unlink is still attempted and reported apart.
+      await expect(f.apps.connection(moon.app_id, 'disconnect')).resolves.toMatchObject({ localCleanup: 'unconfirmed' })
       expect(f.withdrawParticipant).toHaveBeenCalledWith('moon')
       expect(f.views.revokeApp).toHaveBeenCalledWith({ ...oldScope, app: 'moon' })
       expect(f.account.appRequest).toHaveBeenCalledWith({ app: 'moon', action: 'disconnect' }, undefined)
     }
   )
+
+  describe('a disconnect answer (account-settings plan R3-B)', () => {
+    const unlinked = (cleanup: 'pending' | 'complete' | 'unconfirmed') => ({
+      connection: { state: 'unlinked', connectionRequired: true, available: true, readiness: 'not_linked', cleanup }
+    })
+
+    it('keeps the unlink, the provider receipt, the proxy drain and local cleanup as separate facts', async () => {
+      const f = fixture(resource => {
+        if (!resource.app) {
+          return catalog([moon])
+        }
+
+        if (resource.action === 'disconnect') {
+          return { state: 'unlinked', proxyCleanup: 'unconfirmed' }
+        }
+
+        return unlinked('complete')
+      })
+
+      await f.apps.refresh()
+      const outcome = await f.apps.connection(moon.app_id, 'disconnect')
+
+      // A delivered receipt never stands in for the executor drain the POST could not confirm.
+      expect(outcome).toEqual({
+        unlink: 'unlinked',
+        receipt: 'complete',
+        proxyCleanup: 'unconfirmed',
+        localCleanup: 'complete',
+        connection: expect.objectContaining({ state: 'unlinked', cleanup: 'complete' })
+      })
+    })
+
+    it('reports a lost POST answer as unknown even when the read after it succeeds', async () => {
+      const f = fixture(resource => {
+        if (!resource.app) {
+          return catalog([moon])
+        }
+
+        if (resource.action === 'disconnect') {
+          throw new AppSurfaceError('temporarily_unavailable', 503)
+        }
+
+        return unlinked('complete')
+      })
+
+      await f.apps.refresh()
+
+      await expect(f.apps.connection(moon.app_id, 'disconnect')).resolves.toMatchObject({
+        unlink: 'unknown',
+        proxyCleanup: 'unknown',
+        receipt: 'complete',
+        connection: expect.objectContaining({ state: 'unlinked' })
+      })
+    })
+
+    it('says a confirmed answer without a drain reported nothing, and an unreadable read is unknown', async () => {
+      const f = fixture(resource => {
+        if (!resource.app) {
+          return catalog([moon])
+        }
+
+        if (resource.action === 'disconnect') {
+          return { state: 'never_linked' }
+        }
+
+        throw new AppSurfaceError('temporarily_unavailable', 503)
+      })
+
+      await f.apps.refresh()
+
+      await expect(f.apps.connection(moon.app_id, 'disconnect')).resolves.toEqual({
+        unlink: 'never_linked',
+        receipt: 'unknown',
+        proxyCleanup: 'not_reported',
+        localCleanup: 'complete',
+        connection: null
+      })
+      // The link held before the attempt is not kept on as a fact.
+      expect(f.apps.snapshot().connections.moon).toEqual({ phase: 'failed', error: 'unavailable' })
+    })
+
+    it('waits out a catalog read that began before the disconnect, then reads the catalog again', async () => {
+      const linked = { ...moon, link: { ...moon.link, state: 'linked' } }
+      const unlinkedMoon = { ...moon, link: { ...moon.link, state: 'unlinked' } }
+      const order: string[] = []
+      let slow: ReturnType<typeof deferred<unknown>> | undefined
+      let current: unknown = catalog([linked])
+
+      const f = fixture(resource => {
+        order.push(resource.action ?? (resource.app ? 'app' : 'catalog'))
+
+        if (!resource.app) {
+          return slow ? slow.promise : current
+        }
+
+        if (resource.action === 'disconnect') {
+          current = catalog([unlinkedMoon])
+
+          return { state: 'unlinked', proxyCleanup: 'complete' }
+        }
+
+        return unlinked('complete')
+      })
+
+      await f.apps.refresh()
+      // A background read starts before the disconnect and answers (with the old link) only after it.
+      slow = deferred<unknown>()
+      const reads = order.length
+      const before = f.apps.refresh()
+      await vi.waitFor(() => expect(order.slice(reads)).toEqual(['catalog']))
+      const outcome = f.apps.connection(moon.app_id, 'disconnect')
+      await vi.waitFor(() => expect(order).toContain('connection'))
+      const pending = slow
+      slow = undefined
+      pending.resolve(catalog([linked]))
+      await before
+      await outcome
+
+      // The post-mutation catalog read came after the disconnect, not joined to the older one.
+      expect(order.slice(order.indexOf('disconnect'))).toEqual(['disconnect', 'connection', 'catalog'])
+      expect(f.apps.snapshot().apps.find(app => app.app === 'moon')?.link.state).toBe('unlinked')
+    })
+
+    it('never answers a status read after a disconnect with one that began before it', async () => {
+      const acme = { ...(botAppWire(ACME) as Record<string, unknown>), link: { mode: 'external_account', state: 'linked' } }
+      const late = deferred<unknown>()
+      const botStatus = vi.fn().mockReturnValueOnce(late.promise).mockResolvedValueOnce({ after: true })
+
+      const f = fixture(
+        resource => {
+          if (!resource.app) {
+            return catalog([acme as never])
+          }
+
+          return resource.action === 'disconnect' ? { state: 'unlinked' } : unlinked('complete')
+        },
+        { botStatus }
+      )
+
+      await f.apps.refresh()
+      const before = f.apps.botStatus(ACME.appId)
+      await f.apps.connection(ACME.appId, 'disconnect')
+
+      await expect(f.apps.botStatus(ACME.appId)).resolves.toEqual({ after: true })
+      late.resolve({ after: false })
+      await expect(before).resolves.toEqual({ after: false })
+    })
+
+    it('drops a joined bot status read on request so the next read starts afresh', async () => {
+      const first = deferred<unknown>()
+      const botStatus = vi.fn().mockReturnValueOnce(first.promise).mockResolvedValueOnce({ fresh: true })
+      const f = fixture(resource => (resource.app ? {} : catalog([botAppWire(ACME) as never])), { botStatus })
+      await f.apps.refresh()
+
+      const older = f.apps.botStatus(ACME.appId)
+      f.apps.invalidateBotStatus(ACME.appId)
+      await expect(f.apps.botStatus(ACME.appId)).resolves.toEqual({ fresh: true })
+      first.resolve({ fresh: false })
+      await expect(older).resolves.toEqual({ fresh: false })
+      expect(botStatus).toHaveBeenCalledTimes(2)
+    })
+  })
 
   it('still closes a withdrawn catalog view when participant revocation is offline', async () => {
     let current = catalog([river])

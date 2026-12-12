@@ -38,7 +38,7 @@ import type { MatrixAgentDeskBridge } from './matrix-agent-desk'
 import type { MatrixAgentScreenBridge } from './matrix-agent-screen'
 import type { MatrixAgentSourcesBridge } from './matrix-agent-sources'
 import type { MatrixAliasBridge } from './matrix-aliases'
-import type { MatrixAppConnectionState } from './matrix-apps'
+import type { MatrixAppConnectionState, MatrixAppDisconnectResult } from './matrix-apps'
 import type { MatrixAssistantCardsBridge } from './matrix-assistant-card'
 import type { MatrixAwarenessBridge, MatrixAwarenessControlCommand } from './matrix-awareness-controls'
 import type {
@@ -2480,12 +2480,16 @@ export interface MatrixUiBridge {
     refresh(): Promise<void>
     menu(appId: string): Promise<MatrixAppMenu>
     history(appId: string, cursor?: string | null): Promise<MatrixAppHistoryPage>
-    /** `autoConfirm` (begin only): the setup card's flow confirms on the gated browser return. */
+    /**
+     * `autoConfirm` (begin only): the setup card's flow confirms on the gated browser return.
+     * Disconnect answers with its separate facts (`MatrixAppDisconnectResult`); a throw is an
+     * unknown outcome, never "nothing changed". Every other action answers nothing.
+     */
     connection(
       appId: string,
       action: 'read' | 'begin' | 'confirm' | 'cancel' | 'disconnect',
       options?: { autoConfirm?: true }
-    ): Promise<void>
+    ): Promise<MatrixAppDisconnectResult | void>
     chat(appId: string, locale?: string): Promise<string | null>
     group(appId: string, name: string, locale?: string): Promise<string | null>
     /** Native pins the published bot device before this ordinary Matrix invite. */

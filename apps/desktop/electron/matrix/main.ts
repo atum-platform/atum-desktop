@@ -24174,12 +24174,18 @@ async function start() {
             const scope = account.appScope()
             const revoked = account.appBotRequest(descriptor.app, 'revoke')
 
-            const [result] = await Promise.all([
-              revoked,
-              ...(scope ? [appViews.revokeApp({ ...scope, app: descriptor.app })] : [])
-            ])
+            try {
+              const [result] = await Promise.all([
+                revoked,
+                ...(scope ? [appViews.revokeApp({ ...scope, app: descriptor.app })] : [])
+              ])
 
-            return result
+              return result
+            } finally {
+              // A status read that began before the revoke must not answer the read after it.
+              await revoked.catch(() => undefined)
+              matrixApps?.invalidateBotStatus(id)
+            }
           }
 
           if (request.kind === 'appBotConsent') {
@@ -24867,13 +24873,15 @@ async function start() {
             throw new Error('matrix_app_invalid')
           }
 
-          await matrixApps.connection(
+          // Disconnect answers with its four separate facts (unlink, receipt, proxy and local
+          // cleanup) so the panel shows only what was confirmed; every other action answers nothing.
+          const outcome = await matrixApps.connection(
             request.appId,
             request.action as 'read' | 'begin' | 'confirm' | 'cancel' | 'disconnect',
             request.autoConfirm === true ? { autoConfirm: true } : undefined
           )
 
-          return
+          return request.action === 'disconnect' ? outcome : undefined
         } catch (error) {
           refuse(error instanceof AppSurfaceError ? 'refused_app' : 'failed')
 

@@ -20,6 +20,7 @@ import type { DesktopLocale } from '../../shared/desktop-locale'
 import { decodeLookGallery, type LookPackPublished } from '../../shared/look-pack'
 import type { MatrixAppMenu, MatrixAppWorkspace } from '../../shared/matrix'
 import { appBotOpenRefusal } from '../../shared/matrix-app-bot-failure'
+import type { MatrixAppDisconnectResult } from '../../shared/matrix-apps'
 import type { AppViewController } from '../app-view/controller'
 
 import type { MatrixAccount } from './account'
@@ -145,6 +146,8 @@ export function createMatrixApps(deps: {
   let apps: AppDescriptor[] = []
   let gallery: LookPackPublished[] = []
   let refreshing = false
+  // Settles when the refresh now running finishes, so a post-mutation read can wait it out.
+  let refreshDone: Promise<void> | undefined
   let connection: ReturnType<typeof createAppConnection> | undefined
   let resetPending: Promise<void> | undefined
   const icons = new Map<string, string | null>()
@@ -568,6 +571,10 @@ export function createMatrixApps(deps: {
     }
 
     refreshing = true
+    let finished!: () => void
+    refreshDone = new Promise<void>(resolve => {
+      finished = resolve
+    })
     const started = revision
 
     // A background re-read of an unreadable catalog stays "unavailable" until it has an answer,
@@ -788,8 +795,23 @@ export function createMatrixApps(deps: {
       }
     } finally {
       refreshing = false
+      finished()
       deps.changed()
     }
+  }
+
+  /**
+   * A read that must reflect a mutation that just committed (account-settings plan R3-B3). A
+   * refresh already running may have read before the mutation and is skipped-over by `refresh`
+   * (which returns while busy), so wait it out first, then read afresh. Bounded: a refresh that
+   * keeps restarting is itself a post-mutation read.
+   */
+  async function refreshAfterMutation() {
+    for (let waited = 0; refreshing && refreshDone && waited < 3; waited++) {
+      await refreshDone
+    }
+
+    await refresh()
   }
 
   /**
@@ -1133,11 +1155,22 @@ export function createMatrixApps(deps: {
         return parseAppLaunchIssue(raw, { webOrigin: surface.web_origin, launchPath: surface.manifest.launch.path })
       }
     },
+    /**
+     * Drop a joined bot-status read for this app, so the next reader starts a fresh one. Called
+     * after a consent or link mutation: a read that began before it must not answer after it.
+     */
+    invalidateBotStatus(appId: string) {
+      const app = apps.find(value => value.app_id === appId)
+
+      if (app) {
+        botStatusReads.delete(app.app)
+      }
+    },
     async connection(
       appId: string,
       action: 'read' | 'begin' | 'confirm' | 'cancel' | 'disconnect',
       options?: AppConnectionBeginOptions
-    ) {
+    ): Promise<MatrixAppDisconnectResult | undefined> {
       const app = apps.find(value => value.app_id === appId)
 
       if (!app || !connection || !active()) {
@@ -1149,16 +1182,41 @@ export function createMatrixApps(deps: {
       }
 
       if (action === 'disconnect') {
+        const owner = scope
         withdrawn.add(app.app)
         invalidateApp(app.app)
+
         // Local closure must be attempted even if the server cannot be reached;
-        // a failed personal-session drain must not prevent canonical unlink.
-        await drainWithdrawals([
+        // a failed personal-session drain must not prevent canonical unlink. Each
+        // result is kept on its own: local cleanup and the unlink are separate facts.
+        const [view, participant, unlink] = await Promise.allSettled([
           deps.views().revokeApp({ ...scope!, app: app.app }),
           deps.withdrawParticipant?.(app.app),
           connection.disconnect(app.app)
         ])
-        await refresh()
+
+        // A guest-enabled disconnect also withdraws consent: no older status read may answer now.
+        botStatusReads.delete(app.app)
+
+        // Both projections are read again in every outcome (plan 4.2 step 4).
+        await refreshAfterMutation()
+        deps.changed()
+
+        if (!active() || owner !== scope || unlink.status !== 'fulfilled' || !unlink.value) {
+          // The account changed or a newer operation took over: no outcome belongs to this caller.
+          throw new AppSurfaceError('account_unavailable')
+        }
+
+        const server = unlink.value
+        const observed = server.connection
+
+        return {
+          unlink: server.unlink,
+          receipt: !observed ? 'unknown' : observed.state === 'unlinked' ? (observed.cleanup ?? 'unconfirmed') : 'not_applicable',
+          proxyCleanup: server.proxyCleanup,
+          localCleanup: view.status === 'fulfilled' && participant.status === 'fulfilled' ? 'complete' : 'unconfirmed',
+          connection: observed
+        }
       } else if (action === 'read' || action === 'confirm') {
         const helper = connection
         const owner = scope

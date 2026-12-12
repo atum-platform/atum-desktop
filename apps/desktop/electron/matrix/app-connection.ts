@@ -1,7 +1,11 @@
 import { randomBytes } from 'node:crypto'
 import { createServer, type IncomingMessage, type Server } from 'node:http'
 
-import type { MatrixAppConnection, MatrixAppConnectionState } from '../../shared/matrix-apps'
+import type {
+  MatrixAppConnection,
+  MatrixAppConnectionState,
+  MatrixAppDisconnectResult
+} from '../../shared/matrix-apps'
 
 import { type AppLinkAuthorize, appLinkLogLine, type AppLinkOutcome, type AppLinkStep } from './app-link-log'
 
@@ -63,13 +67,17 @@ export interface AppConnectionBeginOptions {
   autoConfirm?: boolean
 }
 
+/** The server-side facts of one disconnect; the workspace adds this Mac's own cleanup. */
+export type AppConnectionDisconnectOutcome = Pick<MatrixAppDisconnectResult, 'unlink' | 'proxyCleanup' | 'connection'>
+
 export interface AppConnection {
   snapshot(): Readonly<Record<string, MatrixAppConnectionState>>
   read(slug: string): Promise<void>
   begin(slug: string, options?: AppConnectionBeginOptions): Promise<void>
   confirm(slug: string): Promise<void>
   cancel(slug: string): void
-  disconnect(slug: string): Promise<void>
+  /** Null when the account no longer owns the helper or a newer operation superseded this one. */
+  disconnect(slug: string): Promise<AppConnectionDisconnectOutcome | null>
   dispose(): void
 }
 
@@ -802,9 +810,9 @@ export function createAppConnection(deps: AppConnectionDependencies): AppConnect
     report(slug, 'cancel', 'cancelled')
   }
 
-  const disconnect = async (slug: string) => {
+  const disconnect = async (slug: string): Promise<AppConnectionDisconnectOutcome | null> => {
     if (!validSlug(slug)) {
-      return
+      return null
     }
 
     const slot = slotFor(slug)
@@ -814,7 +822,7 @@ export function createAppConnection(deps: AppConnectionDependencies): AppConnect
         stop(slot, slot.attempt, undefined, false)
       }
 
-      return
+      return null
     }
 
     if (slot.attempt) {
@@ -825,29 +833,41 @@ export function createAppConnection(deps: AppConnectionDependencies): AppConnect
     const operation = operationFor(slug)
     slot.attempt = operation
 
+    // The POST answer is kept, not discarded: it is the only evidence of the unlink and of the
+    // executor-session drain. A failed or unreadable answer is `unknown`, never "nothing changed".
+    let posted: Pick<AppConnectionDisconnectOutcome, 'unlink' | 'proxyCleanup'>
+
     try {
-      await deps.request(slug, 'disconnect')
-
-      if (!current(slot, operation)) {
-        stop(slot, operation, undefined, false)
-
-        return
-      }
-
-      const connection = await readConnection(slug)
-
-      if (!current(slot, operation)) {
-        stop(slot, operation, undefined, false)
-
-        return
-      }
-
-      stop(slot, operation, { phase: 'idle', connection })
+      posted = disconnectAnswer(await deps.request(slug, 'disconnect'))
     } catch {
-      if (current(slot, operation)) {
-        fail(slot, operation)
-      }
+      posted = { unlink: 'unknown', proxyCleanup: 'unknown' }
     }
+
+    if (!current(slot, operation)) {
+      stop(slot, operation, undefined, false)
+
+      return null
+    }
+
+    // Read in every case: the observed state after the attempt, whatever the POST said.
+    let connection: MatrixAppConnection | null = null
+
+    try {
+      connection = await readConnection(slug)
+    } catch {
+      connection = null
+    }
+
+    if (!current(slot, operation)) {
+      stop(slot, operation, undefined, false)
+
+      return null
+    }
+
+    // After a disconnect attempt the link held before it is no longer a fact to keep showing.
+    stop(slot, operation, connection ? { phase: 'idle', connection } : { phase: 'failed', error: 'unavailable' })
+
+    return { ...posted, connection }
   }
 
   return {
@@ -963,6 +983,25 @@ export function isLinkReturnUrl(value: string): boolean {
     )
   } catch {
     return false
+  }
+}
+
+/** The disconnect POST's own answer (`{ state, proxyCleanup? }`), read strictly. */
+function disconnectAnswer(value: unknown): Pick<AppConnectionDisconnectOutcome, 'unlink' | 'proxyCleanup'> {
+  if (!record(value) || (value.state !== 'unlinked' && value.state !== 'never_linked')) {
+    return { unlink: 'unknown', proxyCleanup: 'unknown' }
+  }
+
+  const drain = value.proxyCleanup
+
+  return {
+    unlink: value.state,
+    proxyCleanup:
+      drain === undefined
+        ? 'not_reported'
+        : drain === 'complete' || drain === 'pending' || drain === 'unconfirmed'
+          ? drain
+          : 'unknown'
   }
 }
 
