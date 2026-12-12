@@ -94,3 +94,16 @@ sections and voice. Updated the row and effort assertions for Atum and ChatGPT.
 Renderer type checking identified an overly narrow filter type in the legacy
 test helper. It now takes the picker's actual filter type, which allows a
 Favorites view without a provider. No catalog fields or route IDs changed.
+
+## Review corrections
+
+Two regressions reproduced on 51716b1d. Search from Favorites or the Atum
+tab missed eligible ChatGPT rows, and a model shortcut could interrupt a
+pending plan effort save. Search now ignores browse filters until cleared.
+The same busy condition applies at the row and selection handler, so clicks,
+keyboard shortcuts and retries wait for the write. Number shortcuts follow
+the visible route IDs after folding.
+
+The two reproductions now pass. All 189 focused tests passed, renderer
+type checking passed and lint reported warnings only. The selection test
+also verifies the next model pick succeeds after the effort save completes.

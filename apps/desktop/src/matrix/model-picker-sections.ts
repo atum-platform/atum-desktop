@@ -138,10 +138,11 @@ export function pickerSections(input: PickerSectionsInput): PickerSection[] {
 
   const starIds = new Set(favorites)
 
-  const passes = ({ route }: PickerRoute) =>
-    (!filter.favoritesOnly || starIds.has(route.id)) &&
-    (filter.source === undefined || route.provider === filter.source) &&
-    matrixModelRouteMatches(route, query)
+  const searching = Boolean(query.trim())
+  const passes = ({ route }: PickerRoute) => searching
+    ? matrixModelRouteMatches(route, query)
+    : (!filter.favoritesOnly || starIds.has(route.id)) &&
+      (filter.source === undefined || route.provider === filter.source)
 
   // Subscription rows can also be present in the current-home catalog. Merge by stable route id
   // before building Favorites so starring one never draws the same model once at the top and once

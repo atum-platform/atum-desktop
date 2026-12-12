@@ -730,13 +730,13 @@ describe('the T3-layout conversation model picker', () => {
     expect(card.textContent).not.toMatch(/Nguy|Nhật|Thái|Thuc/)
   })
 
-  it('searches the selected family live', async () => {
+  it('searches across eligible families live', async () => {
     picker(ROOM, { managed: false, connected: CHATGPT, bridge: plan() })
     const card = await open('Model: ChatGPT · GPT-5.6 Luna')
     await waitFor(() => expect(rows(card)).toHaveLength(3))
 
     fireEvent.change(search(card), { target: { value: 'sol' } })
-    expect(rowIds(card)).toEqual([SOL_ROUTE])
+    expect(rowIds(card)).toEqual([NHAT_THUC_ROUTE, SOL_ROUTE])
     fireEvent.change(search(card), { target: { value: 'khong co' } })
     expect(rows(card)).toHaveLength(0)
     expect(within(card).getByText('No models match this search.')).toBeTruthy()
@@ -1115,7 +1115,7 @@ describe('the T3-layout conversation model picker', () => {
     fireEvent.keyDown(card, { key: 's' })
     expect((search(card) as HTMLInputElement).value).toBe('s')
     expect(window.document.activeElement).toBe(search(card))
-    expect(rowIds(card)).toEqual([SOL_ROUTE])
+    expect(rowIds(card)).toEqual([NHAT_THUC_ROUTE, SOL_ROUTE])
   })
 
   it('keeps the current name and Connect affordance on an older build without a native catalog', async () => {
@@ -1466,7 +1466,7 @@ describe('account subscriptions in the model picker', () => {
     expect(within(card).queryByText(/Use your ChatGPT|Connect OpenCode|Open ChatGPT in Settings|Reconnect/)).toBeNull()
   })
 
-  it('stars models across providers, keeps each row’s provider mark in Favorites, and searches within a provider', async () => {
+  it('stars models across providers, keeps each row’s provider mark in Favorites, and searches across providers', async () => {
     const subscriptions = subscriptionsBridge({ chatgpt: ['gpt-5.6-luna', 'gpt-6-sol'] })
 
     const selectModelRoute = vi.fn(async (_roomId: string, routeId: string) => ({
@@ -1490,12 +1490,15 @@ describe('account subscriptions in the model picker', () => {
     expect(row(card, SOL_ROUTE).querySelector('svg')).toBeTruthy()
     expect(row(card, NHAT_THUC_ROUTE).querySelector('[data-model-row-subtitle]')).toBeTruthy()
 
-    // Search stays inside the selected provider.
+    // Search reaches all eligible models from Favorites or another provider.
+    fireEvent.change(search(card), { target: { value: 'gpt-5.6-luna' } })
+    expect(rowIds(card)).toEqual([CHATGPT_ROUTE])
+    fireEvent.change(search(card), { target: { value: '' } })
     fireEvent.click(rail(card, 'openai-codex'))
     fireEvent.change(search(card), { target: { value: 'sol' } })
-    expect(rowIds(card)).toEqual([SOL_ROUTE])
+    expect(rowIds(card)).toEqual([NHAT_THUC_ROUTE, SOL_ROUTE])
     fireEvent.change(search(card), { target: { value: 'Nhật' } })
-    expect(rowIds(card)).toEqual([])
+    expect(rowIds(card)).toEqual([NHAT_THUC_ROUTE])
 
     fireEvent.change(search(card), { target: { value: '' } })
     fireEvent.click(row(card, SOL_ROUTE))
@@ -2599,6 +2602,32 @@ describe('account subscriptions in the model picker', () => {
       }
     }
   }
+
+  it('blocks picks until a pending plan effort settles', async () => {
+    const agentPrincipal = '00000000-0000-4000-8000-bd7662a5eeb4'
+    const { bridge, writeSubscription, command } = cloudPlanBridge(subscriptionsBridge({ chatgpt: ['gpt-6-sol'] }))
+    const write = deferred<{ status: 'saved' }>()
+    writeSubscription.mockReturnValueOnce(write.promise)
+    picker(ROOM, { agentPrincipal, bridge, cloud: true, local: true, managed: true, cloudChoice: {
+      offered: ['nguyet-thuc', 'nhat-thuc'], current: 'nguyet-thuc',
+      subscription: { source: 'chatgpt_plan', model: 'gpt-6-sol', effort: 'medium', displayName: 'GPT-6 Sol' },
+      subscriptionState: 'connected'
+    } })
+    const card = await open(/^Model: GPT-6 Sol/)
+    await waitFor(() => expect(row(card, SOL_ROUTE)).toBeTruthy())
+    fireEvent.click(rail(card, 'atum'))
+    const levels = within(card).getByRole('radiogroup', { name: 'Thinking: GPT-6 Sol' })
+
+    fireEvent.click(within(levels).getByRole('radio', { name: /High/ }))
+    expect(writeSubscription).toHaveBeenCalledOnce()
+    fireEvent.keyDown(card, { key: '1', metaKey: true })
+    fireEvent.click(row(card, NGUYET_THUC_ROUTE))
+    expect(command).not.toHaveBeenCalled()
+    write.resolve({ status: 'saved' })
+    await waitFor(() => expect(within(levels).getByRole('radio', { name: /High/ }).hasAttribute('disabled')).toBe(false))
+    fireEvent.click(row(card, NGUYET_THUC_ROUTE))
+    await waitFor(() => expect(command).toHaveBeenCalledTimes(1))
+  })
 
   it('gives the cloud ChatGPT model a thinking column and saves a level with the same plan choice', async () => {
     const agentPrincipal = '00000000-0000-4000-8000-bd7662a5eeb4'

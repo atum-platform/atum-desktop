@@ -2147,8 +2147,10 @@ export function MatrixModelPicker({
     }
   }
 
+  const pickBusy = switching || Boolean(pendingEffort) || pendingPlanEffort?.saved === false
+
   const chooseRoute = (picked: PickerRoute) => {
-    if (picked.disabled || isCurrent(picked.route) || switching || pendingEffort) {
+    if (picked.disabled || isCurrent(picked.route) || pickBusy) {
       return
     }
 
@@ -3239,7 +3241,10 @@ export function MatrixModelPicker({
         onKeyDown={event => {
           if (!event.defaultPrevented && event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey &&
               /^[1-9]$/u.test(event.key) && !confirming && !freeSignIn && !connectPlan) {
-            const picked = sections.flatMap(section => section.rows)[Number(event.key) - 1]
+            // Only visible rows carry jump labels. A folded route must never receive a shortcut.
+            const visible = event.currentTarget.querySelectorAll<HTMLElement>('[data-matrix-model-route]')
+            const id = visible[Number(event.key) - 1]?.dataset.matrixModelRoute
+            const picked = sections.flatMap(section => section.rows).find(each => each.route.id === id)
             if (picked?.route.ready && !picked.disabled) {
               event.preventDefault()
               chooseRoute(picked)
@@ -3288,7 +3293,7 @@ export function MatrixModelPicker({
               />
             ) : undefined
           }
-          busy={switching || Boolean(pendingEffort)}
+          busy={pickBusy}
           favorites={preferences.favorites}
           filter={shownFilter}
           footer={
