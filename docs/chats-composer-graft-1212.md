@@ -167,6 +167,17 @@ from the keyboard, checks Escape returns focus to the chip, and opens it with a 
 Proof run (2026-12-12, `chat-model-picker`, 280/400/700 px x EN/VI x light/dark): 12 of 12 pass. Against the
 `3af3f90f` sources it fails at the first case (mic cannot be clicked with the notice showing).
 
+| Round 2 check | Result |
+| --- | --- |
+| Kit `npm run check` (build check, sync check, typecheck, vitest 8 files) | 54 passed, clean |
+| Kit eslint `src test` | clean |
+| Desktop vitest: voice, composer-surface, model-picker (+ popover, style, shelf, effort column, provider mark), shared-agent-model-picker, composer-dock, composer-plus, composer-drop-zone, company-ai-composer-intake, work-consent-picker, voice-note, playground fixtures, `app.test.tsx` | 18 files, 853 passed |
+| `voice.test.tsx` regression against the `3af3f90f` sources | fails as intended (notice inside the footer) |
+| `npx tsc --noEmit -p apps/desktop` | clean |
+| eslint on changed desktop files | clean |
+| Browser proof, 280/400/700 x EN/VI x light/dark | 12 of 12 pass |
+| `python3 scripts/public_guard.py --base origin/main --head HEAD` | PASS |
+
 ## What is left (slice 2 and later)
 
 - Move the T3 card (`ComposerSurface` `t3` recipe and its "T3 composer" paint in `styles.css`) into the Kit, so the
