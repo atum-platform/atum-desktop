@@ -242,7 +242,7 @@
             {
               "file": "runtime/runtime-manifest.json",
               "key": "browser.node.version",
-              "value": "26.13.1"
+              "value": "26.15.0"
             },
             {
               "file": "runtime/runtime-manifest.json",
@@ -310,9 +310,9 @@
             },
             {
               "name": "Node.js (runtime/browser/node)",
-              "version": "26.13.1",
+              "version": "26.15.0",
               "license": "MIT, with the licences of its bundled components",
-              "source": "https://github.com/nodejs/node/tree/v26.13.1",
+              "source": "https://github.com/nodejs/node/tree/v26.15.0",
               "shippedFiles": [
                 "runtime/browser/node/LICENSE"
               ]

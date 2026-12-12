@@ -5,13 +5,13 @@
     "arch": "arm64"
   },
   "node": {
-    "version": "26.13.1",
-    "archive": "node-v26.13.1-darwin-arm64.tar.gz",
-    "url": "https://nodejs.org/dist/v26.13.1/node-v26.13.1-darwin-arm64.tar.gz",
-    "sha256": "aec2514ea1ceb2ba52455e9ec65986f6749a06dd759e5db2a72e6889668c9735",
-    "root": "node-v26.13.1-darwin-arm64",
+    "version": "26.15.0",
+    "archive": "node-v26.15.0-darwin-arm64.tar.gz",
+    "url": "https://nodejs.org/dist/v26.15.0/node-v26.15.0-darwin-arm64.tar.gz",
+    "sha256": "6de622de10ad1bd66a25d6d5d9cef09aafc9b9985a79e83dfa0d52f0c93be406",
+    "root": "node-v26.15.0-darwin-arm64",
     "executable": "bin/node",
-    "executableSha256": "266dec4dce3a6cdcf5cdc38722a00cf5ae6a12cc51068d2a227655bbb75751ec"
+    "executableSha256": "01664f317e265db40aafb46abcc7c3800fda6f315a07349219d9041da0722e8b"
   },
   "agentBrowser": {
     "version": "0.26.0",
