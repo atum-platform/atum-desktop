@@ -145,6 +145,15 @@ export function createAtumUpdates(options: Options) {
 
   return {
     state: () => effectiveState(),
+    /**
+     * Why the update this launch couldn't install, when the quit before it was not clean: the step main.ts recorded
+     * (`update_shutdown_unclean step=<cause>`, runtime-drain.ts `matrixShutdownCause`). Null for any other failure.
+     */
+    installFailureCause(): string | null {
+      const breaker = activeInstallFailure(state)
+
+      return breaker ? /^update_shutdown_unclean step=([a-z_]{1,32})$/u.exec(breaker.reason)?.[1] ?? null : null
+    },
     status(): AtumUpdateStatus {
       const breaker = activeInstallFailure(state)
 

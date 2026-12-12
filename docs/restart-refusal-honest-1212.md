@@ -90,19 +90,16 @@ Atum adds these pieces:
 | A turn crossing the 15 s drain deadline | marked the shutdown unsafe: no swap, an install failure recorded, the old build relaunched | judged after the abort and teardown (`matrixShutdownClean`, §4b): it updates if the turn settled and every service stopped cleanly |
 | `vendor/t3-updates/.../useUpdateEverything.ts` overlay | only provided the countdown constant | **deleted**, with its manifest entry; `sync.py` still verifies 23 files |
 
-What still refuses a restart, each named in the window and the log:
+What still refuses a restart, each named in the window and the log (updated by §4c-§4e, 2026-12-12):
 
-- `update_restart_account_busy`
-- `update_restart_browser_download`
-- `update_restart_terminal_open`
-- `update_restart_browser_busy`
-- `update_restart_document_unsaved`
 - `update_restart_owner_changed`
 - `update_restart_unavailable`
-- Work's `work_*` codes
+- Work's `work_*` codes, except `work_update_terminal_active`, which is now a warning
+- `update_restart_account_busy`, only after a bounded 5 s wait, and with Restart anyway (§4d)
 
-The terminal, agent-browser and Work-terminal gates are candidates for Fable's analysis: T3 interrupts terminals on
-restart. They protect live processes and unsaved input, so this lane keeps them and only names them.
+The terminal, download, agent-browser, unsaved-document and Work-terminal gates are now **warnings** with Restart anyway
+(§4c). They are reported together as `update_restart_open_work`. The codes `update_restart_terminal_open`,
+`update_restart_browser_busy`, `update_restart_browser_download` and `update_restart_document_unsaved` are deleted.
 
 ## 4a. T3 Code's restart warning (Sol R1 P1, 2026-12-12)
 
@@ -145,13 +142,8 @@ EN and VI are authored to match `apps/desktop/src/matrix/updates/copy.ts`. ja, z
 
 | Key | EN | VI |
 |---|---|---|
-| `restartBusy` / `restartRefusal.account` | Atum is finishing a sign-in or security step. Try again in a moment. | Atum đang hoàn tất một bước đăng nhập hoặc bảo mật. Hãy thử lại sau giây lát. |
-| `restartRefusal.terminal` | A terminal is still open. Close it, then restart. | Một cửa sổ dòng lệnh vẫn đang mở. Hãy đóng nó rồi khởi động lại. |
-| `restartRefusal.browser` | The agent browser has a page loading or unsaved input. Finish there, then restart. | Trình duyệt của trợ lý đang tải trang hoặc có nội dung chưa lưu. Hãy hoàn tất ở đó rồi khởi động lại. |
-| `restartRefusal.download` | A download in the agent browser is still running. Restart when it finishes. | Một tệp trong trình duyệt của trợ lý vẫn đang tải xuống. Hãy khởi động lại khi tải xong. |
-| `restartRefusal.document` | An open document couldn’t be saved. Save or close it, then restart. | Chưa lưu được một tài liệu đang mở. Hãy lưu hoặc đóng nó rồi khởi động lại. |
+| `accountBusy` (shared) / `restartRefusal.account` | Atum is finishing a sign-in or security step. Try again in a moment. | Atum đang hoàn tất một bước đăng nhập hoặc bảo mật. Hãy thử lại sau giây lát. |
 | `restartRefusal.owner` | The active account changed. Check for updates, then restart. | Tài khoản đang dùng đã thay đổi. Hãy kiểm tra bản cập nhật rồi khởi động lại. |
-| `restartRefusal.workTerminal` | A terminal in Work is still running. Close it, then restart. | Một cửa sổ dòng lệnh trong Work vẫn đang chạy. Hãy đóng nó rồi khởi động lại. |
 | `restartRefusal.workBusy` | Work is still starting. Try again in a moment. | Work vẫn đang khởi động. Hãy thử lại sau giây lát. |
 | `restartRefusal.workPair` | This update can’t replace the Work version you’re running. Check for updates to get a fixed version. | Bản cập nhật này không thay thế được phiên bản Work bạn đang chạy. Hãy kiểm tra bản cập nhật để nhận phiên bản đã sửa. |
 | `restartRefusal.unavailable` | Restart to update isn’t available on this Mac right now. Download Atum to update. | Hiện chưa thể khởi động lại để cập nhật trên máy Mac này. Hãy tải Atum để cập nhật. |
@@ -168,9 +160,39 @@ Removed strings:
 
 The refusal buttons reuse the existing `check` ("Check for updates") and `downloadAtum` ("Download Atum") strings.
 
+### New strings (warnings, not refusals, 2026-12-12)
+
+In `apps/desktop/shared/restart-warnings-copy.ts`, shared by the window and the app menu. ja, zh and zh-hant are drafts
+in the same file.
+
+| Key | EN | VI |
+|---|---|---|
+| `restartAnyway` | Restart anyway | Vẫn khởi động lại |
+| `finishingSignIn` | Finishing sign-in… | Đang hoàn tất đăng nhập… |
+| `item.terminal` | 1 terminal open / {n} terminals open | {n} cửa sổ dòng lệnh đang mở |
+| `item.download` | 1 download running / {n} downloads running | {n} tệp đang tải xuống |
+| `item.browser` | a page loading or unsaved input in the agent browser | trình duyệt của trợ lý đang tải trang hoặc có nội dung chưa lưu |
+| `item.document` | 1 document with unsaved changes / {n} documents with unsaved changes | {n} tài liệu có thay đổi chưa lưu |
+| `item.work_terminal` | 1 terminal running in Work / {n} terminals running in Work | {n} cửa sổ dòng lệnh đang chạy trong Work |
+| `openWork` | {Items}. If you restart now, unsaved changes there will be lost. | {Items}. Nếu khởi động lại bây giờ, các thay đổi chưa lưu ở đó sẽ bị mất. |
+| `installFailedBecause` | The update couldn’t install because {cause}. | Không cài được bản cập nhật vì {cause}. |
+| `cause.turn` | an assistant’s reply didn’t stop in time | một câu trả lời của trợ lý không dừng kịp |
+| `cause.work` | Work didn’t shut down cleanly | Work chưa tắt đúng cách |
+| `cause.drive` | Drive didn’t shut down cleanly | Drive chưa tắt đúng cách |
+| `cause.browser` | the agent browser didn’t close cleanly | trình duyệt của trợ lý chưa đóng đúng cách |
+| `cause.service` | a background service didn’t stop cleanly | một dịch vụ nền chưa dừng đúng cách |
+
+Items are joined with ", " (EN, VI), "、" (ja) or "，" (zh, zh-hant), and the first letter is capitalised in EN and VI.
+Example: "1 terminal open, 1 download running. If you restart now, unsaved changes there will be lost." Retry reuses the
+existing `retry` ("Try again") and the rail's rolled-back state; Later reuses `later`.
+
+Removed: the five per-item refusal lines (`restartRefusal.terminal`, `.browser`, `.download`, `.document`,
+`.workTerminal`) in every locale, and the unused `restartBusy`.
+
 ## 6. Verification
 
-The check table is in the handoff message on the lane's final commit. The focused suites are:
+The check table is in the handoff message on the lane's final commit. The focused suites are below. The
+warnings lane adds `electron/matrix/main-restart-warnings.test.ts`, which guards the main.ts wiring as text.
 
 - `src/matrix/updates` (pill and settings)
 - `electron/matrix/runtime-drain.test.ts`, `electron/matrix/quit.test.ts` and `electron/matrix/main-*`
@@ -179,6 +201,56 @@ The check table is in the handoff message on the lane's final commit. The focuse
 - `electron/matrix/desktop-services.test.ts`
 - `electron/matrix/app-menu.test.ts`
 - `electron/t3-updates`
+
+## 4c. Warnings, not refusals (owner ruling via Platform MASTER, 2026-12-12)
+
+The owner's model is "T3 never blocks Restart". T3's own pattern is a confirm that proceeds (`desktopUpdate.logic.ts`
+`window.confirm`, checked in `atum-work` 2026-12-12). It has no refusal or override path, and neither does Work's vendored
+updater. Restart anyway is that confirm, with what is open named.
+
+- **Open work is a warning.** `prepareUpdateRestart` (`restart-refusal.ts`) runs at quit preparation. It checkpoints the
+  documents, counts the open terminals and running downloads, asks the agent browser `canRestartForUpdate`, and runs
+  Work's `prepareUpdate`. It collects every item and throws them together as `RestartOpenWorkError`
+  (`update_restart_open_work`, logged as `cause=update_restart_open_work cause=terminal_1_download_1`). The window, Settings
+  and the app menu name all of it ("1 terminal open, 1 download running") and offer **Later** or **Restart anyway**.
+- **Restart anyway** is `restart(version, { anyway: true })` over IPC, where only a literal `true` counts. It carries
+  through `MatrixDesktopServices` → updater `admit(version, anyway)` → `pendingUpdateSwap.anyway`. Under it the document
+  checkpoint still saves what it can, and a failure is ignored. Terminals, downloads and the agent browser are not
+  checked. Work's `prepareUpdate(resources, allowTerminal = true)` skips only its attached-terminal check.
+- **What still refuses:** Work's own refusals (pin pair, `work_update_owner_busy`, owner changed), a changed account,
+  and a Mac that can't restart to update. Restart anyway cannot get past them, so they win over warnings and keep their
+  way through (Check for updates or Download Atum).
+- **Nothing disables Restart.** After any warning or refusal, Restart (or Restart anyway) stays enabled.
+
+## 4d. Bounded account wait
+
+An account write in flight (sign-in or out, profile selection, account lifecycle, recovery key, device isolation,
+domain) is the only thing that holds Restart. It holds only for `UPDATE_RESTART_ACCOUNT_WAIT_MS` = **5 s**, polling every
+100 ms (`waitForAccountWrite`). These writes are network round trips that finish in a second or two, so 5 s covers a
+normal one without making Restart feel stuck. While Restart waits, the window and Settings say "Finishing sign-in…",
+driven by status `busy`. If the write clears, the restart goes ahead on its own. At the bound the window names the
+cause and offers Restart anyway or Later. The same wait runs at admission and again in the quit recheck.
+
+Known risk (accepted by the owner's ruling): Restart anyway during a sign-in write quits through the normal drain and
+teardown, so that write is cut off. Recovery is the same as a Cmd-Q at that moment: sign in again or retry the security
+step.
+
+## 4e. Unclean shutdown → named cause on the next launch, with Retry
+
+`matrixShutdownClean` is now `matrixShutdownCause` (`runtime-drain.ts`). Each teardown step is named (`lease`, `apps`,
+`brain`, `drive`, `device`, `work`, `jobs`, `sdk`, `browser`), and the function returns the first one that failed, or
+`turn` for an aborted turn still unsettled after the grace. main.log reads
+`[updates] restart phase=shutdown clean=false cause=<step> drain_timed_out=…`. The swap's `run()` throws
+`update_shutdown_unclean step=<step>`, and the staged swap records it unchanged through `recordInstallFailure`. The swap
+mechanics are untouched. On the next launch `t3-updates/service.ts` `installFailureCause()` reads the step back while
+the install breaker holds that version, and status carries it as `installFailureCause`.
+
+- The rail says "The update couldn’t install because Work didn’t shut down cleanly." (`turn`, `work`, `drive` and
+  `browser` are named; every other step reads as "a background service"). One click is **Retry**: the breaker's manual
+  retry re-verifies the kept update, and once it is downloaded again Restart runs by itself. If something running would
+  be interrupted, Retry asks first in the dialog, as T3 does.
+- Settings shows the same sentence, and its Try again does the same.
+- Any other install failure keeps the generic words.
 
 ## 7. Follow-ups (not in this lane)
 

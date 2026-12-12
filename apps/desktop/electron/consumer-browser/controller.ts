@@ -165,6 +165,8 @@ export async function assertPublicBrowserDestination(raw: string): Promise<strin
 export function createConsumerBrowserController(deps: ConsumerBrowserControllerDeps): {
   dispose: () => void
   hasActiveDownloads: () => boolean
+  /** Downloads running now, for the restart warning ("1 download running"). */
+  activeDownloads: () => number
   canRestartForUpdate: () => Promise<boolean>
   releaseAppPartitions: () => Promise<void>
   releaseConsumerPartitions: () => Promise<void>
@@ -481,6 +483,7 @@ export function createConsumerBrowserController(deps: ConsumerBrowserControllerD
       deps.ipcMain.removeHandler(CONSUMER_BROWSER_IPC.release)
     },
     hasActiveDownloads: () => activeDownloadItems.size > 0,
+    activeDownloads: () => activeDownloadItems.size,
     canRestartForUpdate: async () => {
       const guests = [...browserGuests].filter(guest => !guest.isDestroyed())
       const checks = Promise.all(guests.map(async guest => {

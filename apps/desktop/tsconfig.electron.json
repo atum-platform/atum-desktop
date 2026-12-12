@@ -231,6 +231,7 @@
     "shared/matrix-work.ts",
     "shared/matrix-provider-updates.ts",
     "shared/matrix-provider-updates-copy.ts",
+    "shared/restart-warnings-copy.ts",
     "shared/matrix-work-consent-ask.ts",
     "shared/work-local-plans.ts",
     "shared/account-connections.ts",

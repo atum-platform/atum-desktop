@@ -12,6 +12,7 @@ import {
   matrixAppMenuLocale,
   matrixAppMenuTemplate,
   matrixRemoteControlSwitches,
+  matrixRestartRefusedMessage,
   matrixUpdateCheckMessage
 } from './app-menu'
 import { matrixAppMenuCopy, matrixUpdateCheckCopy } from './app-menu-copy'
@@ -274,6 +275,39 @@ describe('Check for Updates…', () => {
         expect(answer?.message.length).toBeGreaterThan(0)
         expect(answer?.message).not.toMatch(/candidate|matrix|hermes|electron/i)
       }
+    }
+  })
+})
+
+describe('Check for Updates… › Restart that comes back refused', () => {
+  it('open work is a warning naming it, with Restart anyway / Later', () => {
+    expect(matrixRestartRefusedMessage({
+      locale: 'en', refusal: 'update_restart_open_work', openWork: [{ kind: 'terminal', count: 1 }, { kind: 'download', count: 1 }]
+    })).toEqual({
+      message: '1 terminal open, 1 download running. If you restart now, unsaved changes there will be lost.',
+      buttons: ['Restart anyway', 'Later'],
+      anyway: true
+    })
+  })
+
+  it('a sign-in still running at the bound offers Restart anyway too', () => {
+    expect(matrixRestartRefusedMessage({ locale: 'en', refusal: 'update_restart_account_busy' })).toMatchObject({
+      buttons: ['Restart anyway', 'Later'], anyway: true
+    })
+  })
+
+  it('any other refusal points at the sidebar, which names it', () => {
+    expect(matrixRestartRefusedMessage({ locale: 'en', refusal: 'work_update_pin_incompatible' })).toEqual({
+      message: matrixUpdateCheckCopy('en').refused, buttons: ['OK'], anyway: false
+    })
+  })
+
+  it('has the words in every Atum language', () => {
+    for (const locale of DESKTOP_LOCALES) {
+      const answer = matrixRestartRefusedMessage({ locale, openWork: [{ kind: 'work_terminal', count: 2 }] })
+
+      expect(answer.message.length).toBeGreaterThan(0)
+      expect(answer.buttons.every(button => button.length > 0)).toBe(true)
     }
   })
 })

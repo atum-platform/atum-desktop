@@ -92,30 +92,36 @@ export function drainMatrixRuntimes(
   })
 }
 
-/**
- * Whether the quit left nothing running, so an update may replace the app. Judged after the abort and teardown, not at
- * the drain deadline: a turn that crossed the deadline, was aborted and then settled while every service stopped cleanly
- * is a clean shutdown. Its record recovers on the next start (local-turn.ts `recover`). A teardown step that failed, or
- * an aborted turn still unsettled after `graceMs`, is not.
- */
-export async function matrixShutdownClean(
-  drained: MatrixRuntimeDrain,
-  teardown: readonly PromiseSettledResult<unknown>[],
-  graceMs = MATRIX_ABORTED_TURN_GRACE_MS
-): Promise<boolean> {
-  if (!teardown.every(result => result.status === 'fulfilled')) {return false}
+/** A teardown step of the quit, named so an unclean shutdown says which part did not stop (main.ts quit handler). */
+export type MatrixTeardownStep = 'lease' | 'apps' | 'brain' | 'drive' | 'device' | 'work' | 'jobs' | 'sdk' | 'browser'
 
-  if (!drained.timedOut) {return true}
+/**
+ * Why the quit did not leave nothing running, or null when it did, so an update may replace the app. Judged after the
+ * abort and teardown, not at the drain deadline: a turn that crossed the deadline, was aborted and then settled while
+ * every service stopped cleanly is a clean shutdown. Its record recovers on the next start (local-turn.ts `recover`).
+ * The cause is the first teardown step that failed, or `turn` for an aborted turn still unsettled after `graceMs`. The
+ * install-failure record carries it, so the next launch says why the update didn't install (docs §4c).
+ */
+export async function matrixShutdownCause(
+  drained: MatrixRuntimeDrain,
+  teardown: readonly (readonly [MatrixTeardownStep, PromiseSettledResult<unknown>])[],
+  graceMs = MATRIX_ABORTED_TURN_GRACE_MS
+): Promise<MatrixTeardownStep | 'turn' | null> {
+  const failed = teardown.find(([, result]) => result.status !== 'fulfilled')
+
+  if (failed) {return failed[0]}
+
+  if (!drained.timedOut) {return null}
 
   let timer: ReturnType<typeof setTimeout> | undefined
 
-  const grace = new Promise<boolean>(resolve => {
-    timer = setTimeout(() => resolve(false), Math.max(0, graceMs))
+  const grace = new Promise<'turn'>(resolve => {
+    timer = setTimeout(() => resolve('turn'), Math.max(0, graceMs))
     timer.unref?.()
   })
 
   try {
-    return await Promise.race([drained.turnsSettled.then(() => true), grace])
+    return await Promise.race([drained.turnsSettled.then(() => null), grace])
   } finally {
     clearTimeout(timer)
   }

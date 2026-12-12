@@ -242,6 +242,63 @@ describe('SoftwareUpdate', () => {
     expect(container.textContent).not.toContain('Finish current work')
   })
 
+  it('a sign-in still running at the bound offers Restart anyway, which goes ahead', async () => {
+    const restart = vi.fn(async (_anyway?: boolean) => false)
+
+    settings({ refusal: 'update_restart_account_busy', restart, status: status('downloaded', { version: '1.1.0' }) })
+    fireEvent.click(screen.getByRole('button', { name: 'Restart to update' }))
+    const anyway = await screen.findByRole('button', { name: 'Restart anyway' })
+    // Never a dead end: the ordinary Restart stays too.
+    expect((screen.getByRole('button', { name: 'Restart to update' }) as HTMLButtonElement).disabled).toBe(false)
+    fireEvent.click(anyway)
+    await waitFor(() => expect(restart).toHaveBeenLastCalledWith(true))
+  })
+
+  it('open work is a warning that names it, and Restart anyway goes ahead', async () => {
+    const restart = vi.fn(async (_anyway?: boolean) => false)
+
+    const { container } = settings({
+      openWork: [{ kind: 'terminal', count: 1 }, { kind: 'download', count: 1 }],
+      refusal: 'update_restart_open_work',
+      restart,
+      status: status('downloaded', { version: '1.1.0' })
+    })
+
+    fireEvent.click(screen.getByRole('button', { name: 'Restart to update' }))
+    await waitFor(() => expect(screen.getByText(
+      '1 terminal open, 1 download running. If you restart now, unsaved changes there will be lost.'
+    )).toBeTruthy())
+    expect(container.querySelector('[data-update-refusal="open_work"]')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Restart anyway' }))
+    await waitFor(() => expect(restart).toHaveBeenLastCalledWith(true))
+  })
+
+  it('says "Finishing sign-in…" while Restart waits on a sign-in write', async () => {
+    settings({ busy: true, restart: vi.fn(() => new Promise<boolean>(() => {})), status: status('downloaded', { version: '1.1.0' }) })
+
+    fireEvent.click(screen.getByRole('button', { name: 'Restart to update' }))
+    await waitFor(() => expect(screen.getByRole('status').textContent).toBe('Finishing sign-in…'))
+  })
+
+  it('after an unclean shutdown, says why the update didn’t install, and Retry restarts to it once ready', async () => {
+    const failed = status('error', { version: '1.1.0', error: { code: 'failed', message: 'ignored', stage: 'install' } })
+    const view = settings({ installFailureCause: 'drive', status: failed })
+
+    expect(screen.getByRole('status').textContent).toContain('The update couldn’t install because Drive didn’t shut down cleanly.')
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
+    await waitFor(() => expect(view.calls.checkNow).toHaveBeenCalledOnce())
+    expect(view.calls.restart).not.toHaveBeenCalled()
+
+    view.rerender(
+      <SoftwareUpdate
+        busy={false} checkNow={view.calls.checkNow} currentVersion="1.0.0" locale="en"
+        openDownload={view.calls.openDownload} restart={view.calls.restart} setChannel={view.calls.setChannel}
+        status={status('downloaded', { version: '1.1.0' })}
+      />
+    )
+    await waitFor(() => expect(view.calls.restart).toHaveBeenCalledOnce())
+  })
+
   it('restarts at once when nothing is running, with no warning', async () => {
     const { calls } = settings({ status: status('downloaded', { version: '1.1.0' }) })
 

@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 
 import { BrandMark } from '@/components/brand-mark'
 import { Button } from '@/components/ui/button'
@@ -8,9 +8,10 @@ import type { Locale } from '@/i18n'
 import { AlertCircle, Download, Refresh, Spinner } from '@/lib/icons'
 import { cn } from '@/lib/utils'
 
-import type { MatrixDesktopServicesBridge } from '../../../shared/matrix-desktop-services'
+import type { MatrixDesktopServicesBridge, MatrixRestartOpenWork } from '../../../shared/matrix-desktop-services'
 import type { ProviderUpdatesPillState } from '../../../shared/matrix-provider-updates'
 import { matrixProviderUpdatesText } from '../../../shared/matrix-provider-updates-copy'
+import { installFailureText, restartOpenWorkText, restartWarningsCopy } from '../../../shared/restart-warnings-copy'
 import { resolveDesktopUpdateButtonAction } from '../../../vendor/t3-updates/apps/web/src/components/desktopUpdate.logic'
 import type { DesktopUpdateState } from '../../../vendor/t3-updates/packages/contracts/src/desktopUpdates'
 import { ATUM_LINKS } from '../atum-links'
@@ -27,6 +28,12 @@ interface Props {
   refusal?: string | null
   /** Something running that the restart interrupts (status `interruptible`): the dialog says so, as T3 Code does. */
   interrupts?: boolean
+  /** Open work the last Restart found (status `restartOpenWork`): named in a warning with Restart anyway. */
+  openWork?: readonly MatrixRestartOpenWork[] | null
+  /** An account write in flight (status `busy`): a pending Restart says "Finishing sign-in…" while it waits. */
+  busy?: boolean
+  /** Why the last update didn't install (status `installFailureCause`): said on this launch, with Retry. */
+  installFailureCause?: string | null
   bridge: Required<Pick<MatrixDesktopServicesBridge, 'checkUpdates' | 'downloadUpdate' | 'restart'>>
   openReleaseHistory: () => void
   /**
@@ -54,9 +61,11 @@ const PLAN_PILL_LABEL = {
  * runs resume across it, as in T3 Code; a refusal says its cause (docs/restart-refusal-honest-1212.md).
  */
 export function SidebarUpdatePill({
-  state, locale, refusal, interrupts, bridge, openReleaseHistory, plans, plansQueued, openAiPlans
+  state, locale, refusal, interrupts, openWork, busy, installFailureCause, bridge, openReleaseHistory, plans, plansQueued,
+  openAiPlans
 }: Props) {
   const copy = updateCopy(locale)
+  const warnings = restartWarningsCopy(locale)
   const action = resolveDesktopUpdateButtonAction(state)
   const [confirming, setConfirming] = useState(false)
   const [confirmedVersion, setConfirmedVersion] = useState<string | null>(null)
@@ -64,14 +73,16 @@ export function SidebarUpdatePill({
   const [failure, setFailure] = useState<string | null>(null)
   // Main refused the restart: its coded cause arrives with the status (`refusal`), read when shown.
   const [refused, setRefused] = useState(false)
+  // Retry after an update that didn't install: once the retried version is ready again, restart to it.
+  const [retryVersion, setRetryVersion] = useState<string | null>(null)
 
-  const restart = async (expectedVersion: string) => {
+  const restart = async (expectedVersion: string, anyway = false) => {
     setFailure(null)
     setRefused(false)
     setPending(true)
 
     try {
-      if (!await bridge.restart(expectedVersion)) {
+      if (!await (anyway ? bridge.restart(expectedVersion, { anyway: true }) : bridge.restart(expectedVersion))) {
         setRefused(true)
         setPending(false)
       }
@@ -81,9 +92,15 @@ export function SidebarUpdatePill({
     }
   }
 
-  const failureText = refused ? restartRefusalText(copy, refusal) : failure
-  const refusalKind = refused ? restartRefusalKind(refusal) : null
+  // Open work, or a sign-in still finishing past its wait, is a warning: the person may Restart anyway (owner ruling
+  // 2026-12-12, "T3 never blocks Restart").
+  const openWorkText = refused && openWork && openWork.length > 0 ? restartOpenWorkText(locale, openWork) : null
+  const refusalKind = refused && !openWorkText ? restartRefusalKind(refusal) : null
+  const failureText = openWorkText ?? (refused ? restartRefusalText(copy, refusal) : failure)
+  const anyway = openWorkText !== null || refusalKind === 'account'
   const restarting = pending && action === 'install'
+  // Restart waits a few seconds for a sign-in or security write before it goes ahead (main.ts `waitForAccountWrite`).
+  const restartingText = busy ? warnings.finishingSignIn : copy.restarting
 
   // Atum's own update first: plans fold in only while it has nothing to say beyond "up to date" or "check".
   const appQuiet = action === 'none' && !pending && failureText === null && state.errorContext === null &&
@@ -101,19 +118,35 @@ export function SidebarUpdatePill({
   const rolledBack = failure === null && state.status === 'error' && state.errorContext === 'install' &&
     !state.downloadedVersion && Boolean(state.notAppliedVersion)
 
+  // Why it didn't install, when the quit before it was not clean: said on this launch (t3-updates/service.ts).
+  const rolledBackText = (rolledBack ? installFailureText(locale, installFailureCause) : null) ?? copy.rolledBack
+
+  // Retry restarts to update: once the retried version is downloaded and verified again, Restart runs from the dialog,
+  // after T3's warning when something running would be interrupted.
+  useEffect(() => {
+    if (!retryVersion || state.status !== 'downloaded' || state.downloadedVersion !== retryVersion) {return}
+
+    setRetryVersion(null)
+    setConfirmedVersion(retryVersion)
+    setConfirming(true)
+
+    if (!interrupts) {void restart(retryVersion)}
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- runs once per retried version reaching `downloaded`
+  }, [retryVersion, state.status, state.downloadedVersion])
+
   const preparing = state.status === 'downloading' && state.downloadPercent !== null && state.downloadPercent >= 100
 
   const label = planFold
     ? matrixProviderUpdatesText(locale, PLAN_PILL_LABEL[planFold])
     : restarting
-    ? copy.restarting
+    ? restartingText
     : !state.enabled ? copy.unavailable
         : state.status === 'checking' || (pending && action === 'none') ? copy.checking
           : preparing ? copy.preparing
             : state.status === 'downloading' ? copy.downloading(state.downloadPercent)
               : pending && action === 'download' ? copy.download
                 : failureText ?? (action === 'install' ? (state.errorContext === 'install' ? copy.installFailed : copy.readyLabel)
-                  : rolledBack ? copy.rolledBack
+                  : rolledBack ? rolledBackText
                   : state.errorContext ? copy.retry
                     : action === 'download' ? copy.available : state.status === 'up-to-date' ? copy.upToDate : copy.check)
 
@@ -139,6 +172,8 @@ export function SidebarUpdatePill({
     setFailure(null)
     setRefused(false)
 
+    if (rolledBack) {setRetryVersion(state.notAppliedVersion ?? null)}
+
     if (action === 'install') {
       setConfirmedVersion(state.downloadedVersion)
       setConfirming(true)
@@ -162,14 +197,14 @@ export function SidebarUpdatePill({
   const ready = Boolean(confirmedVersion) && confirmedVersion === state.downloadedVersion && !restarting
 
   const restartNow = () => {
-    if (ready) {void restart(confirmedVersion!)}
+    if (ready) {void restart(confirmedVersion!, anyway)}
   }
 
   // Once a restart is already in flight, dismissing the dialog still leaves the rail pill spinning.
   const close = () => setConfirming(false)
 
   // `state.message` after a refused admission is main's code: never read out raw.
-  const status = failureText ?? (rolledBack ? copy.rolledBack : refusal ? restartRefusalText(copy, refusal) : state.message) ??
+  const status = failureText ?? (rolledBack ? rolledBackText : refusal ? restartRefusalText(copy, refusal) : state.message) ??
     copy.installFailed
 
   const showStatus = failureText !== null || Boolean(state.notAppliedVersion) || state.errorContext === 'install'
@@ -224,19 +259,25 @@ export function SidebarUpdatePill({
           {restarting ? (
             <div className="flex items-center justify-end gap-2 text-sm text-(--atum-ink-muted)" role="status">
               <Spinner aria-hidden className="animate-spin motion-reduce:animate-none" size={16} />
-              <span>{copy.restarting}</span>
+              <span>{restartingText}</span>
             </div>
           ) : (
             <div className="space-y-2">
               {failureText && (
-                <p className="text-xs text-(--atum-danger)" data-atum-update-refusal={refusalKind ?? undefined} role="status">
+                <p
+                  className={cn('text-xs', anyway ? 'text-(--atum-ink-muted)' : 'text-(--atum-danger)')}
+                  data-atum-update-refusal={openWorkText ? 'open_work' : refusalKind ?? undefined}
+                  role="status"
+                >
                   {failureText}
                 </p>
               )}
               <div className="flex flex-wrap justify-end gap-2">
                 <Button onClick={close} variant="ghost">{copy.later}</Button>
                 {wayThrough && <Button onClick={wayThrough.run} variant="secondary">{wayThrough.label}</Button>}
-                <Button autoFocus disabled={!ready} onClick={restartNow}>{copy.restart}</Button>
+                <Button autoFocus data-atum-update-anyway={anyway || undefined} disabled={!ready} onClick={restartNow}>
+                  {anyway ? warnings.restartAnyway : copy.restart}
+                </Button>
               </div>
             </div>
           )}

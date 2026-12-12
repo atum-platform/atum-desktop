@@ -203,7 +203,8 @@ export interface MatrixWork {
   /** Notify an already-mounted Work guest to reread the owner-level Work pet. */
   notifyPetChanged(): Promise<boolean>
   warmCompileCache(): void
-  prepareUpdate(resources: string): Promise<StagedWorkUpdate | null>
+  /** `allowTerminal`: Restart anyway goes ahead over an attached terminal (restart-refusal.ts `prepareUpdateRestart`). */
+  prepareUpdate(resources: string, allowTerminal?: boolean): Promise<StagedWorkUpdate | null>
   cancelPreparedUpdate(): void
   resumeUpdate(): Promise<void>
   /** The window may have become ready, or the account may have changed. Idempotent. */
@@ -1809,7 +1810,7 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
         await Promise.all([reporter.withdraw(target), clearT3Mcp(bound, deviceServiceId, undefined, true)])
       }
     },
-    async prepareUpdate(resources) {
+    async prepareUpdate(resources, allowTerminal = false) {
       const live = host.current()
       if (host.pendingStart() || session.held()) {throw new Error('work_update_owner_busy')}
       if (!live) {
@@ -1824,7 +1825,7 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
       if (refusal) {throw new Error(refusal)}
 
       const [, terminal] = await Promise.all([verifyPinDigest(target), workHasAttachedTerminal(live.pid)])
-      if (terminal) {throw new Error('work_update_terminal_active')}
+      if (terminal && !allowTerminal) {throw new Error('work_update_terminal_active')}
       if (host.current() !== live || session.held()) {throw new Error('work_update_owner_changed')}
 
       updatePrepared = true

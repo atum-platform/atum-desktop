@@ -6,7 +6,8 @@ import type { IpcMain, IpcMainEvent, IpcMainInvokeEvent } from 'electron'
 import type { DiagnosticError, ProductEvent, TurnObservation } from '../../shared/atum-observability'
 import {
   MATRIX_DESKTOP_SERVICES as channels,
-  type MatrixDesktopServicesStatus
+  type MatrixDesktopServicesStatus,
+  type MatrixRestartOpenWork
 } from '../../shared/matrix-desktop-services'
 import { AtumObservability, type ReportingSink } from '../atum-observability'
 import { createReportingSink } from '../atum-reporting-sinks'
@@ -32,6 +33,9 @@ export class MatrixDesktopServices {
   private previousBusy = false
   private previousInterruptible = false
   private restartRefusal: string | null = null
+  private restartOpenWork: readonly MatrixRestartOpenWork[] | null = null
+  /** The Restart in flight was Restart anyway (`restart`): `admit` lets open work and a held account write through. */
+  private restartAnyway = false
   /** Sends in flight. Never a reason to refuse a restart, only to warn that it interrupts them (`interruptible`). */
   private pendingMessages = 0
 
@@ -50,7 +54,8 @@ export class MatrixDesktopServices {
       interruptible?: () => boolean
       resources: string
       currentChannel: 'latest' | 'beta' | null
-      admit: (expectedVersion: string) => Promise<string | null>
+      /** `anyway`: the person chose Restart anyway after a warning; only hard refusals still hold the restart. */
+      admit: (expectedVersion: string, anyway: boolean) => Promise<string | null>
       native: Parameters<typeof createAtumUpdates>[0]['native']
       changed: (status: MatrixDesktopServicesStatus) => void
       updateSettings?: DesktopUpdateSettings
@@ -135,7 +140,7 @@ export class MatrixDesktopServices {
       currentChannel: options.currentChannel,
       native: options.native,
       admit: async version => {
-        const refusal = await options.admit(version)
+        const refusal = await options.admit(version, this.restartAnyway)
 
         // 'stage-lost' is the download going away, not a refusal: the updater offers it again.
         if (refusal && refusal !== 'stage-lost') {this.restartRefused(refusal)}
@@ -158,7 +163,9 @@ export class MatrixDesktopServices {
       version: this.options.version,
       busy: this.busy(),
       interruptible: this.interruptible(),
-      restartRefusal: this.restartRefusal
+      restartRefusal: this.restartRefusal,
+      restartOpenWork: this.restartOpenWork,
+      installFailureCause: this.updater.installFailureCause()
     }
   }
   /**
@@ -172,9 +179,10 @@ export class MatrixDesktopServices {
   private interruptible() {
     return this.pendingMessages > 0 || Boolean(this.options.interruptible?.())
   }
-  /** A refused update restart's coded cause, for the window to say in words. */
-  restartRefused(code: string) {
+  /** A refused update restart's coded cause, and the open work it names, for the window to say in words. */
+  restartRefused(code: string, open?: readonly MatrixRestartOpenWork[]) {
     this.restartRefusal = code
+    this.restartOpenWork = open && open.length > 0 ? [...open] : null
     this.changed()
   }
   private changed() {
@@ -286,13 +294,21 @@ export class MatrixDesktopServices {
   downloadUpdate() {
     return this.updater.download()
   }
-  restart(expectedVersion?: string) {
-    if (this.restartRefusal !== null) {
+  /** `anyway`: Restart anyway, after a warning named open work or an account write outlasted its wait. */
+  async restart(expectedVersion?: string, anyway = false) {
+    if (this.restartRefusal !== null || this.restartOpenWork !== null) {
       this.restartRefusal = null
+      this.restartOpenWork = null
       this.changed()
     }
 
-    return this.updater.restart(expectedVersion)
+    this.restartAnyway = anyway
+
+    try {
+      return await this.updater.restart(expectedVersion)
+    } finally {
+      this.restartAnyway = false
+    }
   }
   endSession(success: boolean) {
     void this.updater.stop()
@@ -325,12 +341,12 @@ export function installMatrixDesktopServicesIpc(options: {
   handle(channels.channel, channel => services.setUpdateChannel(channel))
   handle(channels.check, () => services.checkUpdates())
   handle(channels.download, () => services.downloadUpdate())
-  handle(channels.restart, expectedVersion => {
+  handle(channels.restart, (expectedVersion, options) => {
     if (typeof expectedVersion !== 'string' || !/^\d+\.\d+\.\d+(?:-[a-zA-Z0-9.-]+)?$/.test(expectedVersion) || expectedVersion.length > 64) {
       return false
     }
 
-    return services.restart(expectedVersion)
+    return services.restart(expectedVersion, (options as { anyway?: unknown } | undefined)?.anyway === true)
   })
 
   for (const [channel, action] of [

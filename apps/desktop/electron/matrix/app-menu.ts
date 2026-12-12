@@ -3,6 +3,8 @@ import type { Menu, MenuItemConstructorOptions } from 'electron'
 import type { AtumUpdateState } from '../../shared/atum-update-flow'
 import { DEFAULT_DESKTOP_LOCALE, type DesktopLocale, desktopLocaleFor } from '../../shared/desktop-locale'
 import type { MatrixSnapshot } from '../../shared/matrix'
+import type { MatrixRestartOpenWork } from '../../shared/matrix-desktop-services'
+import { restartOpenWorkText, restartWarningsCopy } from '../../shared/restart-warnings-copy'
 
 import { type MatrixAppMenuCopy, matrixAppMenuCopy, matrixUpdateCheckCopy } from './app-menu-copy'
 
@@ -302,4 +304,27 @@ export function matrixUpdateCheckMessage(input: {
     default:
       return { message: copy.unavailable, buttons: [copy.ok], restart: false }
   }
+}
+
+/**
+ * After the menu's Restart came back refused: a warning the person can override (open work, or a sign-in still finishing
+ * past its wait) as Restart anyway / Later, like the window; any other refusal points at the sidebar, which names it.
+ */
+export function matrixRestartRefusedMessage(input: {
+  locale: DesktopLocale
+  refusal?: string | null
+  openWork?: readonly MatrixRestartOpenWork[] | null
+}): { message: string; buttons: string[]; anyway: boolean } {
+  const copy = matrixUpdateCheckCopy(input.locale)
+  const warnings = restartWarningsCopy(input.locale)
+
+  if (input.openWork && input.openWork.length > 0) {
+    return { message: restartOpenWorkText(input.locale, input.openWork), buttons: [warnings.restartAnyway, copy.later], anyway: true }
+  }
+
+  if (input.refusal === 'update_restart_account_busy') {
+    return { message: warnings.accountBusy, buttons: [warnings.restartAnyway, copy.later], anyway: true }
+  }
+
+  return { message: copy.refused, buttons: [copy.ok], anyway: false }
 }

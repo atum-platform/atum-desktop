@@ -286,11 +286,15 @@ import { confirmHealthyStart } from '../atum-staged-swap/cleanup'
 import { finishStartup } from '../atum-staged-swap/first-launch'
 import { recoverAtStartup } from '../atum-staged-swap/recovery'
 import {
+  prepareUpdateRestart,
   RESTART_REFUSAL,
+  type RestartOpenWork,
+  RestartOpenWorkError,
   type RestartPreparePhase,
   restartRefusalCode,
   restartRefusalLine,
-  updateRestartGate
+  updateRestartGate,
+  waitForAccountWrite
 } from '../atum-staged-swap/restart-refusal'
 import { StagedSwap } from '../atum-staged-swap/stage'
 import { ATUM_BUNDLE_ID as STAGED_APP_ID } from '../atum-staged-swap/state'
@@ -447,9 +451,9 @@ import {
   MATRIX_MENU_WEBSITE,
   matrixAppMenuLocale,
   matrixRemoteControlSwitches,
+  matrixRestartRefusedMessage,
   matrixUpdateCheckMessage
 } from './app-menu'
-import { matrixUpdateCheckCopy } from './app-menu-copy'
 import { createMatrixApps } from './app-workspace'
 import { MatrixAssistantCards, registerMatrixAssistantCardsIpc } from './assistant-card'
 import { matrixAssistantNameEntries, MatrixAssistantNameSync } from './assistant-name-sync'
@@ -977,7 +981,12 @@ import { recoverMatrixResult } from './result-recovery'
 import { MatrixRetiredAgentRooms } from './retired-agent-rooms'
 import { MatrixRosterRecovery, type MatrixRosterScope, refreshMatrixRosterOnWake } from './roster-recovery'
 import { MatrixRosterSnapshotCache } from './roster-snapshot-cache'
-import { drainMatrixRuntimes, MATRIX_RUNTIME_DRAIN_TIMEOUT_MS, matrixShutdownClean } from './runtime-drain'
+import {
+  drainMatrixRuntimes,
+  MATRIX_RUNTIME_DRAIN_TIMEOUT_MS,
+  matrixShutdownCause,
+  type MatrixTeardownStep
+} from './runtime-drain'
 import { matrixRuntimeFailureCode, selectMatrixHermesRuntime, selectMatrixLocalBrainProcess } from './runtime-selection'
 import {
   appHostDisposition,
@@ -2281,7 +2290,8 @@ let desktopServices: MatrixDesktopServices | undefined
 /** Restart-to-update continuity: the progress window, the saved place, and what the last Restart left. */
 let stagedRecoveryFailed = false
 let previousUpdateBounds: UpdateHandoffBounds | null = null
-let updateShutdownSafe = false
+/** Why the update quit was not clean (runtime-drain.ts `matrixShutdownCause`), or null when it was. */
+let updateShutdownCause: string | null = 'not_drained'
 let updateDraining = false
 let matrixApps: ReturnType<typeof createMatrixApps> | undefined
 /** Self-work slice A: the Work page, its server and the assistants' route, for the signed-in account (main-work.ts). */
@@ -2294,9 +2304,18 @@ let outcomeStore: EncryptedStore
 let pendingMatrixDrafts: PendingMatrixDrafts | undefined
 let documents: MatrixRoomDocuments
 const documentClose = new MatrixDocumentClose()
-let pendingUpdateSwap: { currentOwner: () => boolean; prepare: (phase: (next: RestartPreparePhase) => void) => Promise<void>; run: () => Promise<void>; refused: (code: string) => void } | null = null
-/** The coded cause of the last refused update-restart preparation, for `pendingUpdateSwap.refused`. */
-let updateRefusalCode: string = RESTART_REFUSAL.documentUnsaved
+
+let pendingUpdateSwap: {
+  currentOwner: () => boolean
+  /** Restart anyway: open work and an account write past its bounded wait no longer hold this restart. */
+  anyway: boolean
+  prepare: (phase: (next: RestartPreparePhase) => void) => Promise<void>
+  run: () => Promise<void>
+  refused: (code: string, open?: readonly RestartOpenWork[]) => void
+} | null = null
+
+/** The last refused update-restart preparation, for `pendingUpdateSwap.refused`: its code and any open work it named. */
+let updateRefusal: { code: string; open?: readonly RestartOpenWork[] } = { code: 'unexpected_error' }
 /** Drive tasks between their first check and their last file grant: a restart interrupts them (`interruptible`). */
 let driveTasksInFlight = 0
 
@@ -5491,9 +5510,10 @@ function isolationBusy(): boolean {
 }
 
 /**
- * The only local state that holds an update restart (restart-refusal.ts `updateRestartGate`): an account write in flight,
- * or a browser download. Agent runs, waiting turns, runs on other Macs, message sends and verifications do not: they
- * are drained, resumed or re-sent across the restart, as T3 Code's own updater assumes.
+ * The only local state that holds an update restart (restart-refusal.ts `updateRestartGate`): an account write in
+ * flight, and only for a bounded wait (`waitForAccountWrite`). Agent runs, waiting turns, runs on other Macs, message
+ * sends and verifications do not: they are drained, resumed or re-sent across the restart, as T3 Code's own updater
+ * assumes. Open work (terminals, downloads, unsaved input) is a warning with Restart anyway (`prepareUpdateRestart`).
  */
 function updateRestartRefusal(): string | null {
   return updateRestartGate({
@@ -5501,7 +5521,6 @@ function updateRestartRefusal(): string | null {
       (operation && !appOperation) || profileSelection || lifecycle?.busy || domainOperation || securityPending ||
       isolationPolicy?.changing || state.security?.recovery === 'working'
     ),
-    browserDownloads: matrixConsumerBrowser.hasActiveDownloads(),
     agents: allAgents().map(each => ({
       invocation: each.invocation, operation: each.operation, executionPending: each.localTurns?.executionPending
     })),
@@ -18598,12 +18617,16 @@ async function checkForUpdatesFromMenu(locale: DesktopLocale) {
   const choice =
     ui && !ui.isDestroyed() ? await dialog.showMessageBox(ui, options) : await dialog.showMessageBox(options)
 
-  if (answer.restart && choice.response === 0 && !await services.restart(status.update.version ?? undefined) && !closing) {
-    // Never a silent no-op: the sidebar's update dialog names the cause (copy.ts `restartRefusal`).
-    const copy = matrixUpdateCheckCopy(locale)
-    const refused = { type: 'info' as const, message: copy.refused, buttons: [copy.ok] }
+  const version = status.update.version ?? undefined
 
-    await (ui && !ui.isDestroyed() ? dialog.showMessageBox(ui, refused) : dialog.showMessageBox(refused))
+  if (answer.restart && choice.response === 0 && !await services.restart(version) && !closing) {
+    // Never a silent no-op: a warning offers Restart anyway; any other refusal points at the sidebar, which names it.
+    const after = services.status()
+    const refusedAnswer = matrixRestartRefusedMessage({ locale, refusal: after.restartRefusal, openWork: after.restartOpenWork })
+    const refused = { type: 'info' as const, message: refusedAnswer.message, buttons: refusedAnswer.buttons, defaultId: 0, cancelId: refusedAnswer.buttons.length - 1 }
+    const second = await (ui && !ui.isDestroyed() ? dialog.showMessageBox(ui, refused) : dialog.showMessageBox(refused))
+
+    if (refusedAnswer.anyway && second.response === 0 && !closing) {void services.restart(version, true)}
   }
 }
 
@@ -18671,6 +18694,7 @@ async function start() {
   const plannedWork = unconfirmedSwap?.work !== undefined ? unconfirmedSwap : undefined
 
   let admittedUpdateOwner: (() => boolean) | undefined
+  let admittedAnyway = false
   desktopServices = new MatrixDesktopServices({
     configPath: path.join(process.resourcesPath, 'atum-desktop-services.json'),
     applicationIdentifier: 'com.atum.matrix-candidate',
@@ -18686,7 +18710,7 @@ async function start() {
     busy: () => updateRestartRefusal() === RESTART_REFUSAL.accountBusy,
     // Not a refusal: the window shows T3 Code's "running tasks will be interrupted" before Restart.
     interruptible: () => driveTasksInFlight > 0 || allAgents().some(each => Boolean(each.invocation?.roomId)),
-    admit: async expectedVersion => {
+    admit: async (expectedVersion, anyway) => {
       admittedUpdateOwner = undefined
       // A refusal is a code: main.log names it and the window says it (copy.ts `restartRefusal`).
       const refuse = (code: string) => {
@@ -18697,7 +18721,9 @@ async function start() {
 
       if (!signedStageEnabled()) {return refuse(RESTART_REFUSAL.unavailable)}
 
-      const gate = updateRestartRefusal()
+      // An account write in flight holds Restart for a bounded wait ("Finishing sign-in…", status `busy`), then it goes
+      // ahead on its own; past the bound the window offers Restart anyway or Later (owner ruling 2026-12-12).
+      const gate = anyway ? null : await waitForAccountWrite(updateRestartRefusal)
 
       if (gate) {return refuse(gate)}
 
@@ -18719,11 +18745,12 @@ async function start() {
 
       if (!currentOwner()) {return refuse(RESTART_REFUSAL.ownerChanged)}
 
-      const recheck = updateRestartRefusal()
+      const recheck = anyway ? null : await waitForAccountWrite(updateRestartRefusal)
 
       if (recheck) {return refuse(recheck)}
 
       admittedUpdateOwner = currentOwner
+      admittedAnyway = anyway
 
       return null
     },
@@ -18731,7 +18758,9 @@ async function start() {
       stage,
       install: () => new Promise<void>((resolve, reject) => {
         const currentOwner = admittedUpdateOwner
+        const anyway = admittedAnyway
         admittedUpdateOwner = undefined
+        admittedAnyway = false
 
         if (pendingUpdateSwap || closing || !currentOwner?.()) {
           reject(new Error('Restart is no longer available. Try again.'))
@@ -18739,24 +18768,27 @@ async function start() {
           return
         }
 
-        updateShutdownSafe = false
+        updateShutdownCause = 'not_drained'
         let workUpdate: StagedWorkUpdate | null = null
         pendingUpdateSwap = {
           currentOwner,
+          anyway,
           async prepare(phase) {
-            // Coded so main.log and the window both name the cause (restart-refusal.ts, copy.ts `restartRefusal`).
-            phase('local_work')
-
-            if (state.terminals?.some(terminal => terminal.open)) {throw new Error(RESTART_REFUSAL.terminalOpen)}
-
-            if (!await matrixConsumerBrowser.canRestartForUpdate()) {throw new Error(RESTART_REFUSAL.browserBusy)}
-
-            phase('work')
-            workUpdate = await work?.prepareUpdate(stage.preparedResources()) ?? null
+            // Open work is a warning, named all at once, with Restart anyway (restart-refusal.ts
+            // `prepareUpdateRestart`); Work's own refusals still refuse. main.log and the window both name the cause.
+            workUpdate = await prepareUpdateRestart({
+              saveDocuments: () => prepareDocumentClose(true),
+              terminals: () => state.terminals?.filter(terminal => terminal.open).length ?? 0,
+              downloads: () => matrixConsumerBrowser.activeDownloads(),
+              browserIdle: () => matrixConsumerBrowser.canRestartForUpdate(),
+              prepareWork: async allowTerminal => await work?.prepareUpdate(stage.preparedResources(), allowTerminal) ?? null
+            }, anyway, phase)
           },
           async run() {
             try {
-              if (!updateShutdownSafe) {throw new Error('Local services did not finish shutting down.')}
+              // Coded, so the next launch says why the update didn't install and offers Retry (t3-updates/service.ts
+              // `installFailureCause`). The swap mechanics are unchanged.
+              if (updateShutdownCause) {throw new Error(`update_shutdown_unclean step=${updateShutdownCause}`)}
 
               if (ui && !ui.isDestroyed() && !ui.isFullScreen()) {
                 saveUpdateBounds(handoffDirectory, ui.getNormalBounds())
@@ -18781,10 +18813,11 @@ async function start() {
               app.exit(0)
             }
           },
-          refused: code => {
+          refused: (code, open) => {
             work?.cancelPreparedUpdate()
-            // The updater logs this as the install failure's cause; the window reads the same code from status.
-            desktopServices?.restartRefused(code)
+            // The updater logs this as the install failure's cause; the window reads the same code (and the open work
+            // it names, for Restart anyway) from status.
+            desktopServices?.restartRefused(code, open)
             reject(new Error(code))
           }
         }
@@ -28467,18 +28500,22 @@ if (stagedRecovery === 'exiting') {
 
         // Credential/SDK shutdown starts beside lease release, never behind it.
         try {
-          const results = await Promise.allSettled([
-            release, clearNativeApps, brainStop, driveStop, deviceStop, workStop, ...jobs,
-            timedStop('sdk', () => account ? account.close(stopSdk) : stopSdk()),
-            matrixConsumerBrowser.releaseConsumerPartitions()
-          ])
+          const steps = [
+            ['lease', release], ['apps', clearNativeApps], ['brain', brainStop], ['drive', driveStop],
+            ['device', deviceStop], ['work', workStop], ...jobs.map(job => ['jobs', job] as const),
+            ['sdk', timedStop('sdk', () => account ? account.close(stopSdk) : stopSdk())],
+            ['browser', matrixConsumerBrowser.releaseConsumerPartitions()]
+          ] as const satisfies readonly (readonly [MatrixTeardownStep, unknown])[]
+
+          const results = await Promise.allSettled(steps.map(([, step]) => step))
 
           // Judged after the abort and teardown: a turn that crossed the drain deadline and then settled does not
-          // cancel the update when every service stopped cleanly (runtime-drain.ts `matrixShutdownClean`).
-          updateShutdownSafe = await matrixShutdownClean(drained, results)
+          // cancel the update when every service stopped cleanly. An unclean one is named (runtime-drain.ts
+          // `matrixShutdownCause`), so the next launch can say why the update didn't install.
+          updateShutdownCause = await matrixShutdownCause(drained, steps.map(([name], index) => [name, results[index]] as const))
 
-          if (pendingUpdateSwap && !updateShutdownSafe) {
-            console.warn(`[updates] restart phase=shutdown clean=false drain_timed_out=${drained.timedOut}`)
+          if (pendingUpdateSwap && updateShutdownCause) {
+            console.warn(`[updates] restart phase=shutdown clean=false cause=${updateShutdownCause} drain_timed_out=${drained.timedOut}`)
           }
         } finally {
           matrixConsumerBrowser.dispose()
@@ -28490,7 +28527,7 @@ if (stagedRecovery === 'exiting') {
         pendingUpdateSwap = null
 
         if (!success) {
-          swap?.refused(updateRefusalCode)
+          swap?.refused(updateRefusal.code, updateRefusal.open)
 
           return 'retry'
         }
@@ -28510,21 +28547,26 @@ if (stagedRecovery === 'exiting') {
           const swap = pendingUpdateSwap
           let phase: RestartPreparePhase = 'document'
 
+          updateRefusal = { code: 'unexpected_error' }
+
           try {
-            await prepareDocumentClose(Boolean(pendingUpdateSwap))
-            await pendingUpdateSwap?.prepare(next => {phase = next})
+            // An update restart checkpoints documents inside its own preparation, where a failure is a warning.
+            if (swap) {await swap.prepare(next => {phase = next})} else {await prepareDocumentClose(false)}
 
             phase = 'recheck'
 
-            if (pendingUpdateSwap && !pendingUpdateSwap.currentOwner()) {throw new Error(RESTART_REFUSAL.ownerChanged)}
+            if (swap && !swap.currentOwner()) {throw new Error(RESTART_REFUSAL.ownerChanged)}
 
-            const recheck = pendingUpdateSwap && updateRestartRefusal()
+            const recheck = swap && !swap.anyway && await waitForAccountWrite(updateRestartRefusal)
 
             if (recheck) {throw new Error(recheck)}
           } catch (error) {
             // The quit handler only learns that preparation failed; record which check refused, as a code.
             if (swap) {
-              updateRefusalCode = restartRefusalCode(phase, error)
+              updateRefusal = {
+                code: restartRefusalCode(error),
+                ...(error instanceof RestartOpenWorkError ? { open: error.open } : {})
+              }
               console.warn(restartRefusalLine(phase, error))
             }
 

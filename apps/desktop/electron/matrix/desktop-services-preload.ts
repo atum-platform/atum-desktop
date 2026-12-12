@@ -29,7 +29,7 @@ export function exposeMatrixDesktopServices(full: boolean) {
     setUpdateChannel: channel => ipcRenderer.invoke(channels.channel, channel),
     checkUpdates: () => ipcRenderer.invoke(channels.check),
     downloadUpdate: () => ipcRenderer.invoke(channels.download),
-    restart: version => ipcRenderer.invoke(channels.restart, version),
+    restart: (version, options) => ipcRenderer.invoke(channels.restart, version, options),
     onChanged: callback => {
       const receive: Parameters<typeof ipcRenderer.on>[1] = (_event, value) => callback(value)
 

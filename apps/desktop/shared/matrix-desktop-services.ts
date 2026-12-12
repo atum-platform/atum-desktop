@@ -34,6 +34,22 @@ export interface MatrixDesktopServicesStatus {
    * Restart. The window says it in words (copy.ts `restartRefusal`); never "finish current work".
    */
   restartRefusal?: string | null
+  /**
+   * Open work the last Restart found (restart-refusal.ts `prepareUpdateRestart`): a warning, never a refusal. The window
+   * names it ("1 terminal open, 1 download running") and offers Restart anyway. Cleared by the next Restart.
+   */
+  restartOpenWork?: readonly MatrixRestartOpenWork[] | null
+  /**
+   * Why the last update didn't install, when the quit before it was not clean (runtime-drain.ts `matrixShutdownCause`:
+   * `turn`, `work`, `drive`, ...). The window says it on this launch and offers Retry (t3-updates/service.ts).
+   */
+  installFailureCause?: string | null
+}
+
+/** Open work a restart closes, by kind and how many (copy: shared/restart-warnings-copy.ts). */
+export interface MatrixRestartOpenWork {
+  kind: 'terminal' | 'download' | 'browser' | 'document' | 'work_terminal'
+  count: number
 }
 
 /** Main owns events and identity. Renderers can only signal shell activity/errors. */
@@ -47,7 +63,8 @@ export interface MatrixDesktopServicesBridge {
   setUpdateChannel(channel: AtumUpdateChannel): Promise<boolean>
   checkUpdates(): Promise<boolean>
   downloadUpdate?(): Promise<boolean>
-  restart(expectedVersion?: string): Promise<boolean>
+  /** `anyway`: Restart anyway after a warning; only refusals Restart anyway can't get past still hold it. */
+  restart(expectedVersion?: string, options?: { anyway?: boolean }): Promise<boolean>
   onChanged(callback: (status: MatrixDesktopServicesStatus) => void): () => void
 }
 

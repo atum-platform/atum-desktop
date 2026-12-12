@@ -113,11 +113,14 @@ export function MatrixUpdateSettings() {
         busy={status.busy}
         checkNow={() => window.atumDesktopServices!.checkUpdates()}
         currentVersion={status.version}
+        installFailureCause={status.installFailureCause}
         interrupts={status.interruptible}
         locale={locale}
         openDownload={() => window.atumMatrix.openLink(ATUM_LINKS.download).then(() => true)}
+        openWork={status.restartOpenWork}
         refusal={status.restartRefusal}
-        restart={() => window.atumDesktopServices!.restart(status.update.version ?? undefined)}
+        restart={anyway =>
+          window.atumDesktopServices!.restart(status.update.version ?? undefined, anyway ? { anyway: true } : undefined)}
         setChannel={channel => window.atumDesktopServices!.setUpdateChannel(channel)}
         status={status.update}
       />
@@ -350,10 +353,13 @@ export function MatrixUpdateFooter() {
   return (
     <SidebarUpdatePill
       bridge={actions}
+      busy={status.busy}
+      installFailureCause={status.installFailureCause}
       interrupts={status.interruptible}
       locale={locale}
       openAiPlans={() => requestMatrixSettings('aiPlans')}
       openReleaseHistory={() => void window.atumMatrix.openLink(UPDATE_RELEASE_HISTORY)}
+      openWork={status.restartOpenWork}
       plans={plans}
       plansQueued={plansQueued}
       refusal={status.restartRefusal}
