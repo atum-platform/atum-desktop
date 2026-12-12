@@ -144,6 +144,7 @@ import {
   requireHumanInvitation
 } from './assistant-room'
 import { matrixBackupAvailability } from './backup-availability'
+import { registerMatrixCalls } from './calls'
 import { captureRoomAccountDataId, isCaptureRoom } from './capture-room'
 import { matrixCheckIns } from './check-ins'
 import { matrixCompanyActivity } from './company-activity'
@@ -3640,6 +3641,8 @@ export async function startMatrixSdk(
   const agentIdentity = agentIdentityCarrier(client)
   const ownerRecovery = ownerRecoveryCarrier(client)
   initializeMatrixDeviceIsolation(crypto, configuration.deviceIsolation, configuration.keySharing)
+  // Calls (REQ-CALLS-VIDEO-MATRIX-RTC-01): default off; registers nothing unless the host enables them.
+  registerMatrixCalls(client, configuration)
   // The person's desktop projects SDK threads and durable local echoes. Hidden
   // agent/app/controller engines keep their chronological room-timeline intake.
   // Classic /sync stays (MSC4186 is deferred to a measured prototype). The initial window

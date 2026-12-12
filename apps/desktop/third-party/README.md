@@ -11,6 +11,7 @@ in a window of the app. This folder holds what the notice is made from. Only `li
 | `licenses/app/` | yes | Hermes Agent (the base of the app and the agent) and the frameworks Electron adds to `Contents/Frameworks` (Squirrel.Mac, Mantle, ReactiveObjC) |
 | `licenses/runtime/python/` | yes | The libraries python-build-standalone builds into the bundled Python |
 | `licenses/local-brain/` | yes | Bun (compiled into the `gbrain` binary) and PostgreSQL (inside PGlite) |
+| `licenses/npm/` | yes | Licence texts for npm packages that ship none of their own and whose licence names a copyright holder, copied from the package's published files; `app-components.json` `npmLicenseFiles` maps each exact `name@version` to them |
 | `licenses/rust/` | yes | Generated: the licences of every Rust crate in a shipped Rust build (`scripts/rust-crate-notices.mjs`) |
 | `engine-components.json` | no | The engine's components: which bundle files each covers, its version, licence, copyright, source (with the exact archives for the LGPL libraries) and licence texts |
 | `app-components.json` | no | The rest of the app: its base, every `Contents/Frameworks` entry, the Rust notices of npm packages, and the bundles under `Resources` with the versions they must have |
@@ -79,8 +80,11 @@ bundle ships is gone.
   catches devDependencies that end up in the bundle, such as `matrix-js-sdk` and `openid-client`.
   Each package's own `LICENSE*`, `LICENCE*`, `COPYING*` and `NOTICE*` files are copied word for
   word, and each distinct text is printed once. A package with no licence file may rely only on a
-  standard text that names no copyright holder (MIT, Apache-2.0, MPL-2.0, CC0-1.0); any other
-  licence without a licence file refuses the package. Packaging is also refused if a package is
+  standard text that names no copyright holder (MIT, Apache-2.0, MPL-2.0, CC0-1.0), or on a text
+  that `app-components.json` `npmLicenseFiles` records for that exact `name@version` and declared
+  `license` under `licenses/npm/` (a package whose declared licence changes refuses until the text
+  is reviewed again) (today `@bufbuild/protobuf 1.10.1`, a `livekit-client` dependency whose BSD part
+  names Google); any other licence without a licence file refuses the package. Packaging is also refused if a package is
   missing, at a different version than the lockfile, or has no licence information.
 - **Rust.** `rust/` holds the crate notices of `@matrix-org/matrix-sdk-crypto-wasm` (in
   `app.asar`) and agent-browser (in `runtime/`). A shipped npm package at another version than

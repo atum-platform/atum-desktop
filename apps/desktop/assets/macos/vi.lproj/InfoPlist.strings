@@ -1,7 +1,7 @@
 /* Why macOS asks, in this language (scripts/matrix-usage-descriptions.mjs is the source). */
-"NSMicrophoneUsageDescription" = "Để bạn nói chuyện với trợ lý bằng giọng nói.";
+"NSMicrophoneUsageDescription" = "Để bạn nói chuyện với trợ lý bằng giọng nói, và gọi thoại hay gọi video với mọi người.";
 "NSAudioCaptureUsageDescription" = "Chỉ khi bạn nhờ trợ lý ghi lại âm thanh đang phát trên máy Mac.";
-"NSCameraUsageDescription" = "Chỉ khi bạn nhờ trợ lý chụp ảnh hoặc quay video bằng camera.";
+"NSCameraUsageDescription" = "Khi bạn gọi video, hoặc khi bạn nhờ trợ lý chụp ảnh hay quay video bằng camera.";
 "NSBluetoothAlwaysUsageDescription" = "Chỉ khi bạn nhờ trợ lý làm việc với một thiết bị Bluetooth.";
 "NSBluetoothPeripheralUsageDescription" = "Chỉ khi bạn nhờ trợ lý làm việc với một thiết bị Bluetooth.";
 "NSAppleEventsUsageDescription" = "Để trợ lý làm việc trong ứng dụng bạn chọn, như Word hay Ghi chú, khi bạn nhờ.";

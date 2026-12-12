@@ -32,6 +32,8 @@ export interface MatrixAppMenuActions {
   updates: boolean
   checkForUpdates: () => void
   website: () => void
+  /** Hide (⌘H) through main, which runs its own synchronous work before hiding the app. */
+  hide?: () => void
 }
 
 /**
@@ -72,7 +74,9 @@ export function matrixAppMenuTemplate(copy: MatrixAppMenuCopy, actions: MatrixAp
         { type: 'separator' },
         { role: 'services', label: copy.services },
         { type: 'separator' },
-        { role: 'hide', label: copy.hide },
+        actions.hide
+          ? { id: 'hide', label: copy.hide, accelerator: 'Command+H', click: actions.hide }
+          : { role: 'hide', label: copy.hide },
         { role: 'hideOthers', label: copy.hideOthers },
         { role: 'unhide', label: copy.unhide },
         { type: 'separator' },
@@ -176,7 +180,8 @@ export function createMatrixAppMenu(
               packaged: deps.packaged,
               updates: deps.updates,
               checkForUpdates: () => deps.checkForUpdates(locale),
-              website: deps.website
+              website: deps.website,
+              hide: deps.hide
             })
           )
         )

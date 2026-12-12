@@ -43,6 +43,22 @@ export function MatrixVoiceDictation({ roomId, disabled, fail }: MatrixVoiceDict
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const interval = useRef<ReturnType<typeof setInterval> | null>(null)
   const stopRef = useRef<() => Promise<void>>(async () => undefined)
+  // Main holds a granted assistant capture, per room, until it is released (calls wait for it).
+  // Each attempt owns its grant object, so a stale attempt never clears a newer attempt's grant.
+  const consentedRoom = useRef<{ roomId: string } | null>(null)
+
+  const sendRelease = (grantedRoom: string) =>
+    void Promise.resolve(window.atumMatrix.voice?.microphone(grantedRoom, 'release')).catch(() => {})
+
+  /** Releases the held grant, or only `owner`'s when given. */
+  const releaseMicrophone = (owner?: { roomId: string }) => {
+    const granted = consentedRoom.current
+
+    if (granted !== null && (owner === undefined || owner === granted)) {
+      consentedRoom.current = null
+      sendRelease(granted.roomId)
+    }
+  }
 
   const clearTimers = () => {
     if (timer.current !== null) {
@@ -78,6 +94,7 @@ export function MatrixVoiceDictation({ roomId, disabled, fail }: MatrixVoiceDict
       invalidate()
       clearTimers()
       handle.cancel()
+      releaseMicrophone()
     }
     // The recorder's handle is a view over stable refs, not lifecycle identity.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -88,6 +105,7 @@ export function MatrixVoiceDictation({ roomId, disabled, fail }: MatrixVoiceDict
       ++epoch.current
       clearTimers()
       handle.cancel()
+      releaseMicrophone()
       transition('idle')
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -104,6 +122,8 @@ export function MatrixVoiceDictation({ roomId, disabled, fail }: MatrixVoiceDict
 
     try {
       const recording = await handle.stop()
+      // The microphone is off once the recorder stops; transcription needs no capture.
+      releaseMicrophone()
 
       if (!current(ownEpoch) || !recording) {
         return
@@ -139,6 +159,9 @@ export function MatrixVoiceDictation({ roomId, disabled, fail }: MatrixVoiceDict
         fail()
       }
     } finally {
+      // The recording has stopped, whatever happened to its transcript.
+      releaseMicrophone()
+
       if (current(ownEpoch)) {
         transition('idle')
       }
@@ -153,6 +176,7 @@ export function MatrixVoiceDictation({ roomId, disabled, fail }: MatrixVoiceDict
     }
 
     const ownEpoch = ++epoch.current
+    let grant: { roomId: string } | null = null
     const bridge = window.atumMatrix.voice
     setNotice('')
     transition('starting')
@@ -173,6 +197,11 @@ export function MatrixVoiceDictation({ roomId, disabled, fail }: MatrixVoiceDict
       const permitted = await bridge.microphone(roomId)
 
       if (!current(ownEpoch)) {
+        // A late grant for a cancelled or superseded attempt: release it, never a newer attempt's.
+        if (permitted) {
+          sendRelease(roomId)
+        }
+
         return
       }
 
@@ -182,12 +211,16 @@ export function MatrixVoiceDictation({ roomId, disabled, fail }: MatrixVoiceDict
         return
       }
 
+      grant = { roomId }
+      consentedRoom.current = grant
+
       stopVoicePlayback()
       await handle.start({
         onError: () => {
           if (current(ownEpoch)) {
             ++epoch.current
             clearTimers()
+            releaseMicrophone(grant ?? undefined)
             setNotice(copy.recordingFailed)
             transition('idle')
             fail()
@@ -217,6 +250,10 @@ export function MatrixVoiceDictation({ roomId, disabled, fail }: MatrixVoiceDict
         fail()
       }
     } finally {
+      if (grant && !phaseIs('recording')) {
+        releaseMicrophone(grant)
+      }
+
       if (current(ownEpoch) && phaseIs('starting')) {
         transition('idle')
       }

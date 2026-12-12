@@ -129,7 +129,11 @@ function ipcFixture() {
     sessionChecks: { released: vi.fn() },
     desktopServices: undefined,
     publish: vi.fn(),
-    reconcileDeviceControl: vi.fn(async () => {})
+    reconcileDeviceControl: vi.fn(async () => {}),
+    // MatrixRTC D4: sign-out holds call admission and every operation's finally releases it.
+    callWindow: { hold: vi.fn(), releaseHold: vi.fn() },
+    // Sign-out drops every held assistant capture.
+    assistantMic: { reset: vi.fn() }
   }
   const invoke = mainCode('ui', context, true)
   const event = { sender: ui.webContents, senderFrame: ui.webContents.mainFrame }
@@ -594,6 +598,13 @@ describe('main app chat open, while its room is on its way', () => {
 
     // Not refused as a pending operation: the open holds nothing.
     await expect(f.invoke(f.event, { kind: 'signOut' })).resolves.toBeUndefined()
+    // MatrixRTC D4: call admission closed at sign-out entry and released when the operation ends.
+    expect(f.context.callWindow.hold).toHaveBeenCalledWith('signing_out')
+    expect(f.context.callWindow.releaseHold).toHaveBeenCalledWith('signing_out')
+    expect(f.context.assistantMic.reset).toHaveBeenCalledOnce()
+    expect(f.context.callWindow.hold.mock.invocationCallOrder[0]).toBeLessThan(
+      f.context.rosterSnapshotCache.clear.mock.invocationCallOrder[0]
+    )
     expect(f.context.rosterSnapshotCache.clear).toHaveBeenCalledOnce()
     // A pending silent-unlock retry is cancelled with the sign-out (M-C2).
     expect(f.context.resetOwnerUnlockRetry).toHaveBeenCalledOnce()

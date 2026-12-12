@@ -12,6 +12,7 @@ import {
   dialog,
   ipcMain,
   Menu,
+  MessageChannelMain,
   nativeImage,
   nativeTheme,
   net,
@@ -235,7 +236,7 @@ import type {
   MatrixProviderOAuthSession,
   MatrixProviderWriteResult
 } from '../../shared/matrix-provider-settings'
-import { matrixHumanVoiceRoom } from '../../shared/matrix-rich-content'
+import { MATRIX_VOICE_MAX_MS, matrixHumanVoiceRoom } from '../../shared/matrix-rich-content'
 import { type MatrixRosterMessagePage, matrixRosterSearchRooms } from '../../shared/matrix-roster-search'
 import { matrixRuntimeConfirmationCopy } from '../../shared/matrix-runtime-copy'
 import type {
@@ -266,7 +267,7 @@ import type { MatrixHermesTerminalEvent, TerminalReadOptions } from '../../share
 import { matrixToolSettingsConfirmationCopy } from '../../shared/matrix-tool-settings-copy'
 import { MATRIX_FIND_TURN, matrixCronTransaction, matrixTurnContent } from '../../shared/matrix-turn'
 import { MatrixTurnVoice } from '../../shared/matrix-turn-voice'
-import { MATRIX_VOICE_IPC } from '../../shared/matrix-voice'
+import { MATRIX_VOICE_IPC, MATRIX_VOICE_MAX_RECORDING_SECONDS } from '../../shared/matrix-voice'
 import { matrixVoiceSettingsConfirmationCopy } from '../../shared/matrix-voice-settings-copy'
 import { MATRIX_WINDOW_CHANNELS } from '../../shared/matrix-window'
 import { formatMatrixWindowFailureDiagnostic } from '../../shared/matrix-window-failure'
@@ -315,7 +316,7 @@ import { createNativeAppWindows, nativeAppPresentation, nativeWordAutomationAllo
 import { NativeAppsController } from '../native-apps'
 import { quickenNativeTooltips } from '../native-tooltip-delay'
 import { ownedBackgroundChildren } from '../owned-background-children'
-import { createAtumKeepAwake } from '../power-save'
+import { createAtumKeepAwake, createKeepAwake } from '../power-save'
 import { reportBackendExit, reportChildProcessGone, reportRendererGone } from '../process-exit-reports'
 import { readUpdateBounds, restoredUpdateBounds, saveUpdateBounds, type UpdateHandoffBounds } from '../update-handoff'
 import { saveUserSelectedFile } from '../user-selected-file-save'
@@ -529,6 +530,17 @@ import { MatrixBackgroundVerifications, MatrixLaunchSummary } from './background
 import { appBotPhotoForRenderer } from './bot-api-media'
 import { createBrowserImport } from './browser-import/compose'
 import { registerBrowserImportIpc } from './browser-import/ipc'
+import {
+  AssistantMicGate,
+  bindMatrixMediaPermissions,
+  compiledSfuOrigins,
+  MATRIX_CALL_WINDOW_IPC,
+  MatrixCallWindowPolicy,
+  matrixMediaPurpose,
+  matrixWindowCsp,
+  RTC_PROOF_BUILD_MARKER,
+  rtcDevOrProofBuild
+} from './call-permissions'
 import { carryCustody, ChatGptCarry, requestChatGptCarry } from './chatgpt-carry'
 import {
   FileChatGptTrainingRevokeJournal,
@@ -1047,7 +1059,7 @@ import { matrixRoomLogHash, MatrixUndecryptableLog } from './undecryptable-log'
 import { MatrixUnverifiedDevices } from './unverified-devices'
 import { MatrixVideoGenerationConsent, requestMatrixVideoConsent } from './video-generation-consent'
 import { parseMatrixVoiceRequest } from './voice'
-import { bindMatrixVoice, matrixVoiceFramePermission, type MatrixVoiceSource } from './voice-binding'
+import { bindMatrixVoice, type MatrixVoiceSource } from './voice-binding'
 import { MatrixWalletController, matrixWalletCursor } from './wallet'
 import { installMatrixWindow, matrixWindowOptions } from './window'
 import { MatrixFrontPolicy, type MatrixFrontReason } from './window-focus'
@@ -1181,6 +1193,8 @@ function openSignInBrowser(url: string, options?: Electron.OpenExternalOptions):
 }
 
 let microphoneConsent: (() => boolean) | undefined
+// MatrixRTC D4: the room whose assistant capture the current consent opened.
+let microphoneConsentRoom: string | undefined
 const messageLinks = new MatrixMessageLinkBroker()
 const inviteLinks = new MatrixInviteLinkBroker()
 let revealStartupLink = false
@@ -6624,7 +6638,12 @@ const appMenu = createMatrixAppMenu({
   packaged: app.isPackaged,
   updates: app.isPackaged && process.platform === 'darwin' && process.arch === 'arm64',
   checkForUpdates: locale => void checkForUpdatesFromMenu(locale),
-  website: () => void shell.openExternal(MATRIX_MENU_WEBSITE)
+  website: () => void shell.openExternal(MATRIX_MENU_WEBSITE),
+  // MatrixRTC D4: Hide (⌘H) ends a call before the app hides; macOS app-hide has no Electron event.
+  hide: () => {
+    callWindow.hold('hidden')
+    app.hide()
+  }
 })
 
 /**
@@ -6726,6 +6745,64 @@ const atumKeepAwake = createAtumKeepAwake(powerSaveBlocker, {
     }
   }
 })
+
+// MatrixRTC D4: assistant microphone sessions, bounded by the longest assistant recording.
+const assistantMic = new AssistantMicGate(Math.max(MATRIX_VOICE_MAX_RECORDING_SECONDS * 1000, MATRIX_VOICE_MAX_MS) + 10_000)
+
+// MatrixRTC D4 (plan §3.8, §3.9): calls are off until the SDK window reports an eligible session.
+const callWindow = new MatrixCallWindowPolicy({
+  allowlist: compiledSfuOrigins(
+    rtcDevOrProofBuild({
+      isPackaged: app.isPackaged,
+      proofMarker: existsSync(path.join(assets, RTC_PROOF_BUILD_MARKER)),
+      proofFlag: process.env.ATUM_RTC_PROOF,
+      server: config.server
+    })
+  ),
+  keepAwake: createKeepAwake(powerSaveBlocker, 'prevent-display-sleep'),
+  createChannel: () => new MessageChannelMain(),
+  sdk: () => hosts.get('human')?.window.webContents,
+  ui: () => ui?.webContents,
+  assistantMicBusy: () => assistantMic.busy(),
+  log: line => console.warn(line)
+})
+
+// A document's CSP changes only by reloading it. Readiness drops before the reload starts.
+function refreshUiCallCsp() {
+  const window = ui
+
+  if (!closing && window && !window.isDestroyed() && callWindow.uiCspStale()) {
+    callWindow.navigationStarted(window.webContents, 'ui_reloaded')
+    window.webContents.reload()
+  }
+}
+
+/** Tracks each Matrix window's main document; a reload, crash or close takes the active call down. */
+function watchCallWindow(contents: Electron.WebContents, reloaded: 'ui_reloaded' | 'sdk_reloaded') {
+  // A UI document that goes away takes its assistant captures with it.
+  const gone = () => reloaded === 'ui_reloaded' && assistantMic.reset()
+
+  contents.on('did-start-navigation', details => {
+    if (details.isMainFrame && !details.isSameDocument) {
+      callWindow.navigationStarted(contents, reloaded)
+      gone()
+    }
+  })
+  contents.on('did-fail-load', (_event, _code, _description, _url, isMainFrame) => {
+    if (isMainFrame) {
+      callWindow.navigationFailed(contents, reloaded)
+    }
+  })
+  contents.on('did-finish-load', () => callWindow.documentLoaded(contents, reloaded === 'ui_reloaded' ? 'ui' : 'sdk'))
+  contents.on('render-process-gone', () => {
+    callWindow.release(contents, reloaded)
+    gone()
+  })
+  contents.on('destroyed', () => {
+    callWindow.release(contents, reloaded === 'ui_reloaded' ? 'ui_closed' : 'sdk_closed')
+    gone()
+  })
+}
 
 function matrixKeepAwakePath(): string {
   return path.join(app.getPath('userData'), 'keep-awake.json')
@@ -11766,6 +11843,13 @@ async function stopHost(role: MatrixHostRole) {
   }
 
   if (role === 'human') {
+    // Sign-out or a human host stop: calls go off for the session and the UI drops its SFU origins.
+    callWindow.end('sign_out')
+
+    if (callWindow.setEnabled(false)) {
+      refreshUiCallCsp()
+    }
+
     humanPrepared = false
     resetDeviceControlReadyChecks()
     documents?.reset()
@@ -11929,28 +12013,20 @@ async function lockWindow(window: BrowserWindow, url: string, host: 'ui' | 'sdk'
   }
 
   // UI guests are validated by the existing consumer-browser controller. The
-  // hidden SDK window never gains a guest capability.
-  const mediaAllowed = (
-    contents: Electron.WebContents | null,
-    permission: string,
-    details: { isMainFrame?: boolean; requestingUrl?: string; mediaTypes?: unknown; mediaType?: unknown }
-  ) =>
-    matrixVoiceFramePermission({
-      trustedContents: host === 'ui' && contents === ui?.webContents && contents === window.webContents,
-      currentConsent:
-        Boolean(microphoneConsent?.()) &&
-        (process.platform !== 'darwin' || systemPreferences.getMediaAccessStatus('microphone') === 'granted'),
-      permission,
-      uiUrl: UI_URL,
-      details
-    })
-
-  window.webContents.session.setPermissionRequestHandler((contents, permission, callback, details) =>
-    callback(mediaAllowed(contents, permission, details))
-  )
-  window.webContents.session.setPermissionCheckHandler((contents, permission, _origin, details) =>
-    mediaAllowed(contents, permission, details)
-  )
+  // hidden SDK window never gains a guest capability. One media purpose at a time (call-permissions.ts).
+  bindMatrixMediaPermissions(window.webContents.session, {
+    uiUrl: UI_URL,
+    trusted: contents => host === 'ui' && contents === ui?.webContents && contents === window.webContents,
+    purpose: () =>
+      host === 'ui'
+        ? matrixMediaPurpose({
+            callActive: callWindow.callActive(),
+            assistantConsent:
+              Boolean(microphoneConsent?.()) &&
+              (process.platform !== 'darwin' || systemPreferences.getMediaAccessStatus('microphone') === 'granted')
+          })
+        : 'none'
+  })
 
   if (!(await window.webContents.session.protocol.isProtocolHandled('atum-matrix'))) {
     window.webContents.session.protocol.handle('atum-matrix', async request => {
@@ -11967,12 +12043,17 @@ async function lockWindow(window: BrowserWindow, url: string, host: 'ui' | 'sdk'
         return new Response(null, { status: 404 })
       }
 
+      // Captured before the fetch: a response for an older UI navigation can never commit.
+      const callSources = host === 'ui' ? callWindow.uiConnectSources() : []
+      const uiNavigation = callWindow.uiNavigation()
       const response = await net.fetch(pathToFileURL(target).href)
       const headers = new Headers(response.headers)
-      headers.set(
-        'Content-Security-Policy',
-        `default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: atum-look:; font-src 'self' data:; media-src ${host === 'ui' ? 'data: blob:' : "'none'"}; connect-src ${host === 'sdk' ? `'self' ${new URL(config.server).origin}` : "'none'"}; worker-src 'self' blob:; base-uri 'none'; form-action 'none'; frame-src 'none'`
-      )
+
+      if (host === 'ui' && target.endsWith('.html')) {
+        callWindow.uiDocumentServed(callSources.join(' '), uiNavigation)
+      }
+
+      headers.set('Content-Security-Policy', matrixWindowCsp(host, new URL(config.server).origin, callSources))
 
       if (target.endsWith('.wasm')) {
         headers.set('Content-Type', 'application/wasm')
@@ -12188,6 +12269,10 @@ async function startHost(role: MatrixHostRole, options: { preserveRuntime?: bool
     host.queue.close()
 
     return
+  }
+
+  if (role === 'human') {
+    watchCallWindow(target.webContents, 'sdk_reloaded')
   }
 
   target.webContents.on('render-process-gone', (_event, details) => {
@@ -20888,7 +20973,37 @@ async function start() {
   })
   ipcMain.handle(MATRIX_VOICE_IPC.microphone, async (event, roomId: unknown, mode: unknown) => {
     requireMatrixCaller(event, ui?.webContents, UI_URL)
+
+    // MatrixRTC D4: the renderer's capture in this room ended. Only that room's hold is released,
+    // and consent goes only when the consented room holds no capture any more.
+    if (mode === 'release') {
+      assistantMic.release(roomId)
+
+      if (microphoneConsentRoom === roomId && !assistantMic.held(roomId)) {
+        microphoneConsent = undefined
+      }
+
+      return false
+    }
+
     microphoneConsent = undefined
+
+    // MatrixRTC D4: the assistant never captures during a call (one media purpose at a time).
+    if (callWindow.callActive()) {
+      return false
+    }
+
+    // While this request is in flight a call cannot start (AssistantMicGate).
+    const requestDone = assistantMic.request()
+
+    try {
+      return await requestMicrophoneConsent(roomId, mode)
+    } finally {
+      requestDone()
+    }
+  })
+
+  async function requestMicrophoneConsent(roomId: unknown, mode: unknown) {
     const owner = hosts.get('human')
 
     const voiceNoteCurrent = () =>
@@ -20906,13 +21021,68 @@ async function start() {
 
     const granted = process.platform !== 'darwin' || (await systemPreferences.askForMediaAccess('microphone'))
 
-    if (!granted || !isCurrent()) {
+    if (!granted || !isCurrent() || callWindow.callActive()) {
       return false
     }
 
     microphoneConsent = isCurrent
+    microphoneConsentRoom = String(roomId)
+    assistantMic.granted(String(roomId))
 
     return true
+  }
+
+  // MatrixRTC D4: only the human SDK window reports eligibility and transports; only the UI window
+  // starts a call, in a room the person has joined. Neither path touches assistant consent.
+  const requireCallSdk = (event: Electron.IpcMainInvokeEvent) => {
+    if (requireHost(event)[0] !== 'human') {
+      throw new Error('matrix_ipc_denied')
+    }
+  }
+
+  ipcMain.handle(MATRIX_CALL_WINDOW_IPC.policy, (event, enabled: unknown) => {
+    requireCallSdk(event)
+
+    if (callWindow.setEnabled(enabled === true)) {
+      refreshUiCallCsp()
+    }
+
+    return callWindow.enabled()
+  })
+  ipcMain.handle(MATRIX_CALL_WINDOW_IPC.transport, (event, url: unknown) => {
+    requireCallSdk(event)
+    const admitted = callWindow.admitTransport(url)
+
+    if (!admitted) {
+      refreshUiCallCsp()
+    }
+
+    return admitted
+  })
+  ipcMain.handle(MATRIX_CALL_WINDOW_IPC.begin, (event, roomId: unknown) => {
+    requireMatrixCaller(event, ui?.webContents, UI_URL)
+
+    if (state.state !== 'ready' || !state.rooms.some(room => room.id === roomId && room.membership === 'join')) {
+      return 'not_joined'
+    }
+
+    const admission = callWindow.start(roomId)
+
+    // A call revokes assistant consent: after the call the assistant asks again.
+    if (admission === 'started') {
+      microphoneConsent = undefined
+    }
+
+    return admission
+  })
+  ipcMain.handle(MATRIX_CALL_WINDOW_IPC.end, event => {
+    if (event.sender === ui?.webContents) {
+      requireMatrixCaller(event, ui.webContents, UI_URL)
+    } else {
+      requireCallSdk(event)
+    }
+
+    callWindow.end('hangup')
   })
 
   const nativeHelper = path.join(assets, 'atum-app-window').replace('app.asar/', 'app.asar.unpacked/')
@@ -22386,6 +22556,12 @@ async function start() {
   })
 
   await lockWindow(ui, UI_URL, 'ui')
+  watchCallWindow(ui.webContents, 'ui_reloaded')
+  // Closing or hiding the window ends a call at once: no camera behind a hidden window.
+  ui.on('close', () => callWindow.end('ui_closed'))
+  ui.on('hide', () => callWindow.hold('hidden'))
+  ui.on('show', () => callWindow.releaseHold('hidden'))
+  ui.on('focus', () => callWindow.releaseHold('hidden'))
   ipcMain.on(MATRIX_WINDOW_CHANNELS.documentCloseReady, (event, id: unknown, ok: unknown) => {
     try {
       requireMatrixCaller(event, ui?.webContents, UI_URL)
@@ -28077,6 +28253,9 @@ async function start() {
           }
 
           case 'signOut': {
+            // MatrixRTC D4: close call admission and end the call before anything below awaits.
+            callWindow.hold('signing_out')
+            assistantMic.reset()
             // The saved roster goes first: a sign-out that fails later is retried, never left readable.
             rosterSnapshotCache?.clear()
             resetOwnerUnlockRetry()
@@ -28306,6 +28485,7 @@ async function start() {
         throw new Error('matrix_operation_failed')
       } finally {
         operation = false
+        callWindow.releaseHold('signing_out')
         sessionChecks.released()
         desktopServices?.refreshBusy()
       }
@@ -28474,6 +28654,8 @@ if (stagedRecovery === 'exiting') {
   // sets `closing`: a launch the person or macOS ends is not a failure (startup-end.ts).
   const quitRequested = trackMatrixQuit(app)
   app.on('before-quit', () => {
+    // MatrixRTC D4: the first quit entry closes call admission and ends the call synchronously.
+    callWindow.hold('quitting')
     workspaceStartup?.stop()
     rosterSnapshotCache?.flush()
   })
@@ -28481,6 +28663,7 @@ if (stagedRecovery === 'exiting') {
     'before-quit',
     createMatrixQuitHandler(
       async () => {
+        callWindow.hold('quitting')
         // Before any await: no silent-unlock retry may fire, or re-arm, during the quit drain.
         resetOwnerUnlockRetry(true)
         // Presence is network best effort; it must not gate local credential saves.
@@ -28612,6 +28795,8 @@ if (stagedRecovery === 'exiting') {
           // The checkpoint may have locked an open editor for the quit that is not happening now.
           if (ui && !ui.isDestroyed()) {ui.webContents.send(MATRIX_WINDOW_CHANNELS.documentCloseReleased)}
           swap?.refused(updateRefusal.code, updateRefusal.open)
+          // MatrixRTC D4: the app stays open for a retry, so calls are admitted again.
+          callWindow.releaseHold('quitting')
 
           return 'retry'
         }

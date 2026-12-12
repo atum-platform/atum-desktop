@@ -58,6 +58,16 @@ it('cancels locally without sending or invoking transcription', async () => {
   expect(f.recorder.cancel).toHaveBeenCalledOnce()
   expect(f.command).not.toHaveBeenCalled()
   expect(f.transcribe).not.toHaveBeenCalled()
+  // The discarded capture is released to main, so a call may start again.
+  await waitFor(() => expect(f.microphone.mock.calls).toEqual([['!room:test', 'voiceNote'], ['!room:test', 'release']]))
+})
+
+it('releases the capture once the recording stops, and never releases a refused consent', async () => {
+  const f = fixture()
+  fireEvent.click(screen.getByRole('button', { name: 'Record voice note' }))
+  fireEvent.click(await screen.findByRole('button', { name: 'Stop recording' }))
+  await screen.findByRole('button', { name: 'Play voice note' })
+  expect(f.microphone.mock.calls).toEqual([['!room:test', 'voiceNote'], ['!room:test', 'release']])
 })
 
 it('reviews a playable note and uploads only after Send', async () => {
@@ -105,4 +115,6 @@ it('gives a recoverable line if the native microphone prompt is refused', async 
   expect(screen.getByRole('button', { name: 'Record voice note' })).toBeTruthy()
   expect(f.getUserMedia).not.toHaveBeenCalled()
   expect(f.command).not.toHaveBeenCalled()
+  // A refused consent opened no capture, so there is nothing to release.
+  expect(f.microphone.mock.calls).toEqual([['!room:test', 'voiceNote']])
 })

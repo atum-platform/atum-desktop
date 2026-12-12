@@ -39,6 +39,9 @@ export const REQUIRED_ASAR_FILES = Object.freeze([
   GOOGLE_DESKTOP_CLIENT_ASAR_PATH
 ])
 
+/** A MatrixRTC proof build's marker (call-permissions.ts): never in a shipped artifact. */
+export const RTC_PROOF_BUILD_MARKER_FILE = 'matrix-rtc-proof-build.json'
+
 export const MODULE_MANIFESTS = REQUIRED_ASAR_FILES.filter(file => file.endsWith('-modules.json'))
 export const FORBIDDEN_MODULE_PATH = /(?:src\/matrix\/playground\/|src\/hermes\.ts$|src\/themes\/context\.tsx$|src\/store\/(?:gateway|profile|session|atum-messaging)(?:\/|$)|electron\/atum-messaging\/|electron\/main\.ts$|(?:^|\/)fixtures?(?:\/|$)|(?:^|\/)legacy(?:\/|$))/iu
 /**
@@ -235,6 +238,7 @@ export async function auditMatrixShipArtifact({ appRoot, expected = null, observ
     } else {
       for (const required of REQUIRED_ASAR_FILES) if (!entries.includes(required)) add(issues, 'matrix_required_asar_entry_missing', { path: required })
       for (const entry of entries) if (FORBIDDEN_MODULE_PATH.test(entry)) add(issues, 'legacy_or_fixture_asar_entry', { path: entry })
+      if (entries.some(entry => path.posix.basename(entry) === RTC_PROOF_BUILD_MARKER_FILE)) add(issues, 'rtc_proof_marker_packaged')
 
       const packageJson = jsonObject(archiveJson(archive, 'package.json'))
       if (!packageJson) {

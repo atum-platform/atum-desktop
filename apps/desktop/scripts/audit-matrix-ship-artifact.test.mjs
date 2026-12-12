@@ -1,4 +1,4 @@
-import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { finished } from 'node:stream/promises'
@@ -7,7 +7,7 @@ import { createPackage } from '@electron/asar'
 import { afterEach, expect, it } from 'vitest'
 
 import { REQUIRED_RUNTIME_COMPONENTS } from './audit-runtime-licenses.mjs'
-import { auditMatrixShipArtifact, MODULE_MANIFESTS, SHIPPED_CONTRACT_MODULES } from './audit-matrix-ship-artifact.mjs'
+import { auditMatrixShipArtifact, MODULE_MANIFESTS, RTC_PROOF_BUILD_MARKER_FILE, SHIPPED_CONTRACT_MODULES } from './audit-matrix-ship-artifact.mjs'
 import { writeNoticesFixture } from './third-party-notices.fixture.mjs'
 
 const directories = []
@@ -259,6 +259,16 @@ it('returns one bounded unreadable-ASAR issue instead of throwing', async () => 
   expect(receipt.result).toBe('fail')
   expect(receipt.issues.filter(issue => issue.code === 'asar_unreadable')).toEqual([{ code: 'asar_unreadable' }])
   expect(receipt.observed.asar).toMatchObject({ entryCount: 0, entryIndexSha256: null })
+})
+
+it('refuses a MatrixRTC proof build: its marker never ships, and the release builder excludes it', async () => {
+  const app = await fixture({ archiveOverrides: { [RTC_PROOF_BUILD_MARKER_FILE]: JSON.stringify({ rtcProof: true }) } })
+  const receipt = await auditMatrixShipArtifact({ appRoot: app, expected, observedPublicConfig: expected.publicConfig })
+  expect(receipt.result).toBe('fail')
+  expect(receipt.issues).toContainEqual({ code: 'rtc_proof_marker_packaged' })
+
+  const release = JSON.parse(await readFile(new URL('../matrix-release-builder.json', import.meta.url), 'utf8'))
+  expect(release.files).toContain(`!${RTC_PROOF_BUILD_MARKER_FILE}`)
 })
 
 it.each(['matrix-pet.html', 'matrix-pet-preload.js'])('requires the overlay %s in the actual archive', async file => {

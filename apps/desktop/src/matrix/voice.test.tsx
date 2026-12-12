@@ -115,12 +115,100 @@ describe('Matrix explicit dictation', () => {
     await waitFor(() =>
       expect(transcribe).toHaveBeenCalledExactlyOnceWith('!room:test', 'data:audio/webm;base64,AQID', 'audio/webm')
     )
+    // The microphone stopped before transcription: it is released while the transcript is pending.
+    expect(vi.mocked(f.bridge.microphone).mock.calls).toEqual([['!room:test'], ['!room:test', 'release']])
     draft.text = 'typed while transcribing'
     await act(async () => resolve('  dictated text  '))
     expect(draft.setText).toHaveBeenCalledExactlyOnceWith('typed while transcribing dictated text')
     expect(f.command).not.toHaveBeenCalled()
     expect(f.fail).not.toHaveBeenCalled()
-    expect(f.bridge.microphone).toHaveBeenCalledExactlyOnceWith('!room:test')
+    // Consent once, then the finished capture is released to main (a call may start again).
+    expect(vi.mocked(f.bridge.microphone).mock.calls).toEqual([['!room:test'], ['!room:test', 'release']])
+  })
+
+  it('releases a granted capture when the dictation is unmounted mid-recording, and never a refused one', async () => {
+    const f = fixture()
+    const view = render(f.view())
+    fireEvent.click(screen.getByRole('button', { name: 'Voice dictation' }))
+    await screen.findByRole('button', { name: 'Stop dictation' })
+    view.unmount()
+    expect(vi.mocked(f.bridge.microphone).mock.calls).toEqual([['!room:test'], ['!room:test', 'release']])
+
+    const refused = fixture({ microphone: vi.fn(async () => false) })
+    render(refused.view())
+    fireEvent.click(screen.getByRole('button', { name: 'Voice dictation' }))
+    await waitFor(() => expect(refused.bridge.microphone).toHaveBeenCalledTimes(1))
+    expect(vi.mocked(refused.bridge.microphone).mock.calls).toEqual([['!room:test']])
+  })
+
+  it.each(['unmounted', 'disabled'] as const)(
+    'releases a grant that arrives after the dictation was %s, for that room',
+    async how => {
+      let grant: (value: boolean) => void = () => undefined
+
+      const microphone = vi.fn(
+        () =>
+          new Promise<boolean>(done => {
+            grant = done
+          })
+      )
+
+      const f = fixture({ microphone })
+      const view = render(f.view())
+      fireEvent.click(screen.getByRole('button', { name: 'Voice dictation' }))
+      await waitFor(() => expect(microphone).toHaveBeenCalledTimes(1))
+
+      if (how === 'unmounted') {
+        view.unmount()
+      } else {
+        view.rerender(f.view(true))
+      }
+
+      await act(async () => grant(true))
+      await waitFor(() => expect(microphone.mock.calls).toEqual([['!room:test'], ['!room:test', 'release']]))
+      expect(recorder.start).not.toHaveBeenCalled()
+    }
+  )
+
+  it('a late grant for a superseded attempt never clears the newer attempt\'s grant', async () => {
+    const grants: ((value: boolean) => void)[] = []
+
+    const microphone = vi.fn(
+      () =>
+        new Promise<boolean>(done => {
+          grants.push(done)
+        })
+    )
+
+    const f = fixture({ microphone })
+    const view = render(f.view())
+
+    // Attempt 1 waits on its grant; dictation is disabled and re-enabled meanwhile.
+    fireEvent.click(screen.getByRole('button', { name: 'Voice dictation' }))
+    await waitFor(() => expect(microphone).toHaveBeenCalledTimes(1))
+    view.rerender(f.view(true))
+    view.rerender(f.view(false))
+
+    // Attempt 2 is granted and records.
+    fireEvent.click(screen.getByRole('button', { name: 'Voice dictation' }))
+    await waitFor(() => expect(microphone).toHaveBeenCalledTimes(2))
+    await act(async () => grants[1]!(true))
+    await screen.findByRole('button', { name: 'Stop dictation' })
+
+    // Attempt 1's late grant is released on its own, leaving attempt 2's grant held.
+    await act(async () => grants[0]!(true))
+    expect(microphone.mock.calls).toEqual([['!room:test'], ['!room:test'], ['!room:test', 'release']])
+
+    // Attempt 2 still releases its own grant when it stops.
+    fireEvent.click(screen.getByRole('button', { name: 'Stop dictation' }))
+    await waitFor(() =>
+      expect(microphone.mock.calls).toEqual([
+        ['!room:test'],
+        ['!room:test'],
+        ['!room:test', 'release'],
+        ['!room:test', 'release']
+      ])
+    )
   })
 
   it('preserves the draft on silence and gives localized feedback', async () => {

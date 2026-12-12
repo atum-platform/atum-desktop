@@ -104,6 +104,41 @@ describe('the generated notice', () => {
     })
     expect(() => collectNpmPackages({ repoRoot, licenseChoices: { 'left-pad': 'MIT' } })).toThrow('package_license_choice_invalid')
   })
+  it('takes the catalog licence text for a package that ships none and whose licence names a holder', () => {
+    const repoRoot = path.join(temporary(), 'repo')
+    writeRepositoryFixture(repoRoot)
+    const file = path.join(repoRoot, 'node_modules/no-file/package.json')
+    const manifest = JSON.parse(readFileSync(file, 'utf8'))
+    manifest.license = '(Apache-2.0 AND BSD-3-Clause)'
+    writeFileSync(file, JSON.stringify(manifest))
+    expect(() => collectNpmPackages({ repoRoot })).toThrow('package_license_text_missing')
+    const entry = { license: '(Apache-2.0 AND BSD-3-Clause)', files: ['npm/no-file.txt'] }
+    const npm = collectNpmPackages({ repoRoot, licenseTexts: { [`no-file@${manifest.version}`]: entry } })
+    expect(npm.find(item => item.name === 'no-file')).toMatchObject({ licenseFiles: [], standardTexts: ['npm/no-file.txt'] })
+    expect(() => collectNpmPackages({ repoRoot, licenseTexts: { 'no-file@0.0.1': entry } })).toThrow(
+      'package_license_text_missing'
+    )
+    // The package's declared licence changed since the text was recorded: refuse until reviewed.
+    expect(() =>
+      collectNpmPackages({ repoRoot, licenseTexts: { [`no-file@${manifest.version}`]: { ...entry, license: 'Apache-2.0' } } })
+    ).toThrow('package_license_text_mismatch')
+  })
+  it('refuses a catalog npm licence text that is missing or keyed without an exact version', () => {
+    const root = temporary()
+    const licensesRoot = path.join(root, 'licenses')
+    const appCatalogFile = path.join(root, 'app-components.json')
+    writeLicenseTexts(licensesRoot)
+    const write = npmLicenseFiles => writeFileSync(appCatalogFile, JSON.stringify({ ...fixtureAppCatalog(), npmLicenseFiles }))
+    const entry = { license: 'MIT', files: ['texts/MIT.txt'] }
+    write({ 'left-pad@1.3.0': entry })
+    expect(readAppCatalog({ catalogFile: appCatalogFile, licensesRoot }).npmLicenseFiles).toEqual({ 'left-pad@1.3.0': entry })
+    write({ 'left-pad@1.3.0': { ...entry, files: ['npm/absent.txt'] } })
+    expect(() => readAppCatalog({ catalogFile: appCatalogFile, licensesRoot })).toThrow('app_catalog_npm_license_missing')
+    write({ 'left-pad@1.3.0': { files: entry.files } })
+    expect(() => readAppCatalog({ catalogFile: appCatalogFile, licensesRoot })).toThrow('app_catalog_npm_license_declared')
+    write({ 'left-pad': entry })
+    expect(() => readAppCatalog({ catalogFile: appCatalogFile, licensesRoot })).toThrow('app_catalog_npm_license_files')
+  })
   it('covers every engine item, Electron, the shipped npm packages and the licence texts, and passes its audit', () => {
     const { resources, inventory } = writeNoticesFixture(temporary())
     const notice = readFileSync(path.join(resources, 'licenses', NOTICE_FILE), 'utf8')
