@@ -8,9 +8,14 @@ import { ChevronRight } from '@/lib/icons'
 import { type AppBotStatus, parseAppBotStatus } from '../../../shared/app-bot-status'
 import type { AppDescriptor } from '../../../shared/app-catalog'
 import type { MatrixSnapshot } from '../../../shared/matrix'
-import type { MatrixAppConnection, MatrixAppDisconnectResult } from '../../../shared/matrix-apps'
+import {
+  isMatrixAppNotSent,
+  type MatrixAppConnection,
+  type MatrixAppManageTarget
+} from '../../../shared/matrix-apps'
 
 import {
+  accountSectionShown,
   type AccountStateKey,
   type AccountView,
   accountView,
@@ -39,6 +44,8 @@ type AppsBridge = NonNullable<NonNullable<Window['atumMatrix']>['apps']>
 interface Confirming {
   kind: 'disconnect' | 'withdraw'
   binding: string
+  /** What the dialog showed, sent with the command so main can refuse a stale one (R1 P1-5). */
+  expect: MatrixAppManageTarget | null
 }
 
 export interface AppManageState {
@@ -50,28 +57,33 @@ export interface AppManageState {
   askWithdraw(): void
   closeConfirm(): void
   confirm(): void
-  /** Retry clean-up a disconnect left unconfirmed: the same disconnect, which the platform treats as idempotent. */
-  retryCleanup(): void
+  /** Read both projections again. Read-only: it never re-sends a Disconnect or a Withdraw. */
   checkAgain(): void
 }
+
+type ConnectionSlot = NonNullable<MatrixSnapshot['apps']>['connections'][string]
 
 /**
  * Live reads and the two Withdrawal actions behind the panel's Account and Settings sections.
  *
- * Reads are side-effect free: the bot status (`GET …/bot`) and, after an action, the catalog. The
- * connection read is never started passively: the workspace's connection read settles local
- * authority (it can close page views), so the panel only shows the connection read its own
- * Disconnect produced and re-reads it only after one.
+ * Both projections are read side-effect free: the bot status (`GET …/bot`) and the connection
+ * (`GET …/connection` through `connectionStatus`, which settles nothing and closes no page). They
+ * are read again together, as one reconciliation, whenever the panel comes on screen, a screen
+ * opens, a relevant catalog or link-flow fact changes, after either action, and on Check again
+ * (review R1 P1-1). Until that read completes, a value kept from before is shown as stale.
  */
 export function useAppManage({
   app,
   bridge,
   hidden,
+  screen = null,
   snapshot
 }: {
   app: AppDescriptor
   bridge: AppsBridge | undefined
   hidden: boolean
+  /** The management screen open now: a dialog never outlives the screen it opened on. */
+  screen?: ManageScreen | null
   snapshot: MatrixSnapshot
 }): AppManageState {
   const binding = manageBinding({
@@ -82,6 +94,17 @@ export function useAppManage({
     appId: app.app_id,
     appVersionId: app.app_version_id
   })
+
+  const expect: MatrixAppManageTarget | null =
+    snapshot.petScope && snapshot.identity
+      ? {
+          scope: snapshot.petScope,
+          userId: snapshot.identity.userId,
+          deviceId: snapshot.identity.deviceId,
+          roomId: snapshot.roomId ?? null,
+          appVersionId: app.app_version_id
+        }
+      : null
 
   const memoryKey = disconnectMemoryKey({
     petScope: snapshot.petScope,
@@ -102,7 +125,12 @@ export function useAppManage({
     }
   }, [])
 
+  const readsConnection = accountSectionShown(app) && Boolean(bridge?.connectionStatus)
   const [status, setStatus] = useState<LiveRead<AppBotStatus> | null>(() => (app.bot ? { status: 'loading' } : null))
+
+  const [connection, setConnection] = useState<LiveRead<MatrixAppConnection> | null>(() =>
+    readsConnection ? { status: 'loading' } : null
+  )
 
   // A record restored after a remount keeps its clean-up facts but announces no outcome.
   const [disconnect, setDisconnect] = useState<DisconnectRecord | undefined>(() => {
@@ -113,199 +141,248 @@ export function useAppManage({
 
   const [withdraw, setWithdraw] = useState<WithdrawRecord | undefined>()
   const [busy, setBusy] = useState<'disconnect' | 'withdraw' | null>(null)
+  const busyRef = useRef(false)
   const [confirming, setConfirming] = useState<Confirming | null>(null)
-  // Every read and action takes a ticket; only the latest one may land. An action takes one too,
-  // so a read that began before a mutation can never answer after it (R3-B3).
+  // Every reconciliation and action takes a ticket; only the latest one may land. An action takes
+  // one too, so a read that began before a mutation can never answer after it (R3-B3).
   const ticket = useRef(0)
+  // Actions take their own ticket for the busy state, so a read started meanwhile never strands it.
+  const action = useRef(0)
 
   const current = useCallback((captured: string, mine: number) => live.current && bindingRef.current === captured && ticket.current === mine, [])
 
-  const readStatus = useCallback(
-    async (captured: string, mine = ++ticket.current) => {
-      if (!app.bot) {
-        return
+  /** One reconciliation: both reads together, under one ticket, compared only with each other. */
+  const reconcile = useCallback(
+    async (captured: string) => {
+      const mine = ++ticket.current
+      const reads: Array<Promise<void>> = []
+
+      if (app.bot) {
+        setStatus(previous => ({ status: 'loading', ...cachedOf(previous) }))
+
+        reads.push(
+          (async () => {
+            let parsed: AppBotStatus | null = null
+
+            try {
+              parsed = bridge?.botStatus ? parseAppBotStatus(await bridge.botStatus(app.app_id)) : null
+            } catch {
+              parsed = null
+            }
+
+            if (!current(captured, mine)) {
+              return
+            }
+
+            if (!parsed) {
+              setStatus(previous => ({ status: 'failed', ...cachedOf(previous) }))
+
+              return
+            }
+
+            setStatus({ status: 'ok', value: parsed, round: mine })
+            setWithdraw(previous => (previous ? { ...previous, observedAfter: true } : previous))
+
+            // Without a connection read the status is the observed link.
+            if (!readsConnection) {
+              setDisconnect(previous => (previous ? { ...previous, observedAfter: true } : previous))
+            }
+          })()
+        )
       }
 
-      setStatus(previous => ({ status: 'loading', ...cachedOf(previous) }))
+      if (readsConnection && bridge?.connectionStatus) {
+        const read = bridge.connectionStatus
+        setConnection(previous => ({ status: 'loading', ...cachedOf(previous) }))
 
-      if (!bridge?.botStatus) {
-        setStatus(previous => ({ status: 'failed', ...cachedOf(previous) }))
+        reads.push(
+          (async () => {
+            let value: MatrixAppConnection | null = null
 
-        return
+            try {
+              value = await read(app.app_id)
+            } catch {
+              value = null
+            }
+
+            if (!current(captured, mine)) {
+              return
+            }
+
+            if (!value) {
+              setConnection(previous => ({ status: 'failed', ...cachedOf(previous) }))
+
+              return
+            }
+
+            setConnection({ status: 'ok', value, round: mine })
+            setDisconnect(previous => (previous ? { ...previous, observedAfter: true } : previous))
+          })()
+        )
+      } else if (!app.bot && current(captured, mine)) {
+        // Neither read exists: the catalog the workspace keeps current is the observed link.
+        setDisconnect(previous => (previous ? { ...previous, observedAfter: true } : previous))
       }
 
-      let parsed: AppBotStatus | null = null
-
-      try {
-        parsed = parseAppBotStatus(await bridge.botStatus(app.app_id))
-      } catch {
-        parsed = null
-      }
-
-      if (!current(captured, mine)) {
-        return
-      }
-
-      if (!parsed) {
-        setStatus(previous => ({ status: 'failed', ...cachedOf(previous) }))
-
-        return
-      }
-
-      setStatus({ status: 'ok', value: parsed })
-      // A successful read after an action: the observed state may now be shown.
-      setDisconnect(previous => (previous ? { ...previous, observedAfter: true } : previous))
-      setWithdraw(previous => (previous ? { ...previous, observedAfter: true } : previous))
+      await Promise.all(reads)
     },
-    [app.app_id, app.bot, bridge, current]
+    [app.app_id, app.bot, bridge, current, readsConnection]
   )
 
-  // The first read, once the panel is on screen.
-  const started = useRef(false)
+  // What changes the answer: the binding, the catalog's facts for this app, and the link flow
+  // (a Connect finishing here or in the setup card). Reopening the panel or a screen reads again.
+  const slot: ConnectionSlot | undefined = snapshot.apps?.connections[app.app]
+
+  const facts = [
+    binding,
+    app.availability,
+    app.link.mode,
+    app.link.state,
+    app.bot?.consent ?? '',
+    String(app.bot?.disclosure_version ?? ''),
+    slot?.phase ?? '',
+    slot?.connection?.state ?? '',
+    slot?.connection?.readiness ?? '',
+    String(slot?.connection?.available ?? ''),
+    slot?.connection?.cleanup ?? ''
+  ].join('\u0000')
 
   useEffect(() => {
-    if (hidden || started.current) {
+    // While an action runs, its own reconciliation follows it; nothing reads in between.
+    if (hidden || busyRef.current) {
       return
     }
 
-    started.current = true
+    void reconcile(bindingRef.current)
+  }, [facts, hidden, reconcile, screen])
 
-    if (app.bot) {
-      void readStatus(bindingRef.current)
-    } else if (disconnect) {
-      // Without a bot there is no status read: the catalog is the observed state.
-      setDisconnect(previous => (previous ? { ...previous, observedAfter: true } : previous))
+  // A confirmation belongs to the screen it opened on: leaving or switching the screen drops it.
+  useEffect(() => {
+    setConfirming(null)
+  }, [screen])
+
+  const begin = useCallback((kind: 'disconnect' | 'withdraw') => {
+    const mine = ++action.current
+    ++ticket.current
+    busyRef.current = true
+    setBusy(kind)
+
+    return mine
+  }, [])
+
+  const end = useCallback((mine: number) => {
+    if (action.current === mine) {
+      busyRef.current = false
+      setBusy(null)
     }
-  }, [app.bot, disconnect, hidden, readStatus])
-
-  /**
-   * Refresh both projections after an action, in every outcome (plan §4.2 step 4). A Disconnect
-   * already read the connection and the catalog in main after waiting out older reads, so it asks
-   * only for the status; Withdraw and Check again also read the catalog.
-   */
-  const rereadAll = useCallback(
-    async (captured: string, reads: { connection: boolean; catalog: boolean }) => {
-      const mine = ++ticket.current
-
-      if (reads.connection && bridge?.connection) {
-        await bridge.connection(app.app_id, 'read').catch(() => undefined)
-      }
-
-      const catalogRead = reads.catalog && bridge ? await bridge.refresh().then(() => true, () => false) : false
-
-      if (!current(captured, mine)) {
-        return
-      }
-
-      if (app.bot) {
-        await readStatus(captured, mine)
-      } else if (catalogRead) {
-        // Without a bot the catalog the workspace keeps is the observed link.
-        setDisconnect(previous => (previous ? { ...previous, observedAfter: true } : previous))
-      }
-    },
-    [app.app_id, app.bot, bridge, current, readStatus]
-  )
+  }, [])
 
   const runDisconnect = useCallback(
-    async (captured: string) => {
-      if (!bridge?.connection || bindingRef.current !== captured) {
+    async (open: Confirming) => {
+      if (!bridge?.connection || !open.expect || bindingRef.current !== open.binding) {
         return
       }
 
-      const mine = ++ticket.current
-      setBusy('disconnect')
-      // A status read before the mutation is no longer a state to fall back on after it.
+      const mine = begin('disconnect')
+      // A read before the mutation is no longer a state to fall back on after it.
       setStatus(previous => (previous ? { status: 'loading' } : previous))
-      let result: MatrixAppDisconnectResult | void
+      setConnection(previous => (previous ? { status: 'loading' } : previous))
+      let result: Awaited<ReturnType<AppsBridge['connection']>> | undefined
 
       try {
-        result = await bridge.connection(app.app_id, 'disconnect')
+        result = await bridge.connection(app.app_id, 'disconnect', { expect: open.expect })
       } catch {
         result = undefined
       }
 
       // The account, room, app or version changed while this ran: drop the answer, report nothing.
-      if (!live.current || bindingRef.current !== captured) {
+      if (!live.current || bindingRef.current !== open.binding) {
+        end(mine)
+
         return
       }
 
-      const record = result ? disconnectRecord(result) : unknownDisconnect()
+      // Main refused before sending: nothing changed, so there is no outcome to report.
+      if (!isMatrixAppNotSent(result)) {
+        const record = result ? disconnectRecord(result) : unknownDisconnect()
+        const observed = result ? result.connection : null
 
-      setDisconnect(previous => {
-        const next = mergeDisconnect(previous, record)
-        rememberDisconnect(memoryKey, next)
+        if (observed) {
+          // The disconnect's own read after it stands until this reconciliation's read lands.
+          setConnection(previous => (previous ? { status: 'ok', value: observed } : previous))
+        }
 
-        return next
-      })
+        setDisconnect(previous => {
+          const next = mergeDisconnect(previous, record)
+          rememberDisconnect(memoryKey, next)
 
-      if (ticket.current === mine) {
-        setBusy(null)
+          return next
+        })
       }
 
-      await rereadAll(captured, { connection: false, catalog: false })
+      end(mine)
+      await reconcile(open.binding)
     },
-    [app.app_id, bridge, memoryKey, rereadAll]
+    [app.app_id, begin, bridge, end, memoryKey, reconcile]
   )
 
   const runWithdraw = useCallback(
-    async (captured: string) => {
-      if (!bridge?.botRevoke || bindingRef.current !== captured) {
+    async (open: Confirming) => {
+      if (!bridge?.botRevoke || !open.expect || bindingRef.current !== open.binding) {
         return
       }
 
-      const mine = ++ticket.current
-      setBusy('withdraw')
+      const mine = begin('withdraw')
       setStatus(previous => (previous ? { status: 'loading' } : previous))
-      let answer: AppBotStatus | null = null
+      let raw: unknown
 
       try {
-        answer = parseAppBotStatus(await bridge.botRevoke(app.app_id))
+        raw = await bridge.botRevoke(app.app_id, open.expect)
       } catch {
-        answer = null
+        raw = undefined
       }
 
-      if (!live.current || bindingRef.current !== captured) {
+      if (!live.current || bindingRef.current !== open.binding) {
+        end(mine)
+
         return
       }
 
-      const outcome = withdrawOutcome(answer)
+      if (!isMatrixAppNotSent(raw)) {
+        const answer = parseAppBotStatus(raw)
+        // Main already read the catalog again after the revoke; its status answer is a fresh read.
+        setWithdraw({ outcome: withdrawOutcome(answer), observedAfter: answer !== null })
 
-      // The revoke's own status answer is a fresh read of the permission.
-      if (answer) {
-        setStatus({ status: 'ok', value: answer })
+        if (answer) {
+          setStatus({ status: 'ok', value: answer })
+        }
       }
 
-      setWithdraw({ outcome, observedAfter: answer !== null })
-
-      if (ticket.current === mine) {
-        setBusy(null)
-      }
-
-      await rereadAll(captured, { connection: false, catalog: true })
+      end(mine)
+      await reconcile(open.binding)
     },
-    [app.app_id, bridge, rereadAll]
+    [app.app_id, begin, bridge, end, reconcile]
   )
-
-  const connectionRead = connectionFromSlot(snapshot.apps?.connections[app.app], disconnect)
 
   const account = accountView({
     app,
     status,
-    connection: connectionRead,
+    connection,
     record: disconnect,
     busy: busy === 'disconnect'
   })
 
   const permission = permissionView({ app, status, record: withdraw, busy: busy === 'withdraw' })
 
+  const closeConfirm = useCallback(() => setConfirming(null), [])
+
   return {
     account,
     permission,
     confirming,
-    askDisconnect: () => setConfirming({ kind: 'disconnect', binding: bindingRef.current }),
-    askWithdraw: () => setConfirming({ kind: 'withdraw', binding: bindingRef.current }),
-    closeConfirm: () => setConfirming(null),
+    askDisconnect: () => setConfirming({ kind: 'disconnect', binding: bindingRef.current, expect }),
+    askWithdraw: () => setConfirming({ kind: 'withdraw', binding: bindingRef.current, expect }),
+    closeConfirm,
     confirm: () => {
       const open = confirming
       setConfirming(null)
@@ -315,19 +392,16 @@ export function useAppManage({
       }
 
       // The binding the dialog captured must still hold at confirm; otherwise nothing is sent and
-      // the screen reads again from the start.
-      if (open.binding !== bindingRef.current) {
-        void rereadAll(bindingRef.current, { connection: false, catalog: true })
+      // the screen reads again from the start. Main checks the same binding again (R1 P1-5).
+      if (open.binding !== bindingRef.current || !open.expect) {
+        void reconcile(bindingRef.current)
 
         return
       }
 
-      void (open.kind === 'disconnect' ? runDisconnect(open.binding) : runWithdraw(open.binding))
+      void (open.kind === 'disconnect' ? runDisconnect(open) : runWithdraw(open))
     },
-    retryCleanup: () => void runDisconnect(bindingRef.current),
-    // After a Disconnect, Check again also re-reads the connection (its receipt); before one the
-    // connection read is never started from here (it settles local authority).
-    checkAgain: () => void rereadAll(bindingRef.current, { connection: Boolean(disconnect), catalog: true })
+    checkAgain: () => void reconcile(bindingRef.current)
   }
 }
 
@@ -339,34 +413,6 @@ function cachedOf<T>(read: LiveRead<T> | null): { cached?: T } {
   const value = read.status === 'ok' ? read.value : read.cached
 
   return value === undefined ? {} : { cached: value }
-}
-
-/**
- * The connection read, only after this panel's own Disconnect: the slot then holds that
- * operation's read and any Check again after it. Before one, an older slot is not shown.
- */
-function connectionFromSlot(
-  slot: NonNullable<MatrixSnapshot['apps']>['connections'][string] | undefined,
-  record: DisconnectRecord | undefined
-): LiveRead<MatrixAppConnection> | null {
-  if (!record) {
-    return null
-  }
-
-  // The snapshot has not carried the slot yet: the disconnect's own read after it stands in.
-  if (!slot) {
-    return record.connection ? { status: 'ok', value: record.connection } : null
-  }
-
-  if (slot.phase === 'idle' && slot.connection) {
-    return { status: 'ok', value: slot.connection }
-  }
-
-  if (slot.phase === 'failed') {
-    return { status: 'failed' }
-  }
-
-  return slot.connection ? { status: 'loading', cached: slot.connection } : null
 }
 
 const accountStateWord = (words: ManageWords, state: AccountStateKey) => words.account.state[state]
@@ -618,7 +664,7 @@ export function AppAccountScreen({
           )}
           <Line>{text.explainAtumConnection(appName)}</Line>
           <Line>{text.explainAppOwnSignIn(appName)}</Line>
-          {view.kind === 'state' && (view.disconnectOffered || view.cleanupRetry || view.receipt === 'unconfirmed') && (
+          {view.kind === 'state' && (view.disconnectOffered || view.recheck) && (
             <div className="app-panel-manage-actions">
               {view.disconnectOffered && (
                 <button
@@ -630,17 +676,8 @@ export function AppAccountScreen({
                   {text.disconnect.action}
                 </button>
               )}
-              {view.cleanupRetry && (
-                <button
-                  className="ak-btn ak-btn--sm ak-btn--plain app-panel-manage-action"
-                  data-app-panel-cleanup-retry
-                  onClick={manage.retryCleanup}
-                  type="button"
-                >
-                  {text.disconnect.cleanupRetry}
-                </button>
-              )}
-              {!view.cleanupRetry && view.receipt === 'unconfirmed' && <CheckAgain label={text.checkAgain} onClick={manage.checkAgain} />}
+              {/* Read-only: unconfirmed clean-up is checked again, never re-sent (review R1 P1-2). */}
+              {view.recheck && <CheckAgain label={text.checkAgain} onClick={manage.checkAgain} />}
             </div>
           )}
         </div>

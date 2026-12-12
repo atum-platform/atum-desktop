@@ -137,6 +137,7 @@ import { matrixAgentStatusText, matrixCheckingLine } from '../../shared/matrix-a
 import { appBotTurnRefusal } from '../../shared/matrix-app-bot-failure'
 import { appChatCopy } from '../../shared/matrix-app-chat-copy'
 import { matrixApprovalCopy } from '../../shared/matrix-approval-copy'
+import type { MatrixAppManageTarget } from '../../shared/matrix-apps'
 import { checkAssistantName, isAssistantNameLocked } from '../../shared/matrix-assistant-name'
 import { isAssistantRoom, MATRIX_ASSISTANT_ROOM_TYPE, usableAgentRoom } from '../../shared/matrix-assistant-room'
 import { matrixAuxiliaryConfirmationCopy } from '../../shared/matrix-auxiliary-copy'
@@ -451,6 +452,7 @@ import { connectAppRoom, createAppConversation } from './app-conversation'
 import { AppIconDiskCache } from './app-icon'
 import { applyMatrixAppIdentity } from './app-identity'
 import { appBotStatusLogLine, appLinkLogLine, type AppLinkOutcome, appMenuFailedLogLine } from './app-link-log'
+import { appManageTarget, appManageTargetHolds } from './app-manage-target'
 import {
   closeMatrixDevToolsInShippedBuild,
   createMatrixAppMenu,
@@ -4558,6 +4560,21 @@ function petScopeToken() {
   const scope = account?.appScope()
 
   return scope ? `${scope.accountKey}:${scope.generation}` : undefined
+}
+
+/**
+ * Main's own live binding for a panel management command on `appId` (app-manage-target.ts): the
+ * account generation the renderer sees as `petScope`, the signed-in device, the open room and the
+ * app version in the current catalog. Null while any of them is unknown, which matches nothing.
+ */
+function liveManageTarget(appId: string): MatrixAppManageTarget | null {
+  const scope = petScopeToken()
+  const identity = state.identity
+  const version = matrixApps?.snapshot().apps.find(app => app.app_id === appId)?.app_version_id
+
+  return scope && identity && version
+    ? { scope, userId: identity.userId, deviceId: identity.deviceId, roomId: state.roomId, appVersionId: version }
+    : null
 }
 
 /**
@@ -21949,6 +21966,8 @@ async function start() {
       lookAssets,
       // The setup card's link confirms by itself only while this fresh read shows consent.
       botStatus: slug => account.appBotRequest(slug, 'read'),
+      // Withdraw consent; `current` is the management dialog's binding, re-checked at dispatch.
+      botRevoke: (slug, current) => account.appBotRequest(slug, 'revoke', undefined, { current }),
       // A catalog that could not be read is read again in the background (app-workspace.ts).
       schedule: (run, ms) => {
         const timer = setTimeout(run, ms)
@@ -22953,6 +22972,8 @@ async function start() {
         action?: unknown
         /** `appConnection` begin only: the setup card's flow confirms on the gated return. */
         autoConfirm?: unknown
+        /** `appConnection` disconnect and `appBotRevoke`: the management dialog's binding. */
+        expect?: unknown
         command?: unknown
         deviceId?: unknown
         roomId?: string
@@ -24165,27 +24186,19 @@ async function start() {
           }
 
           if (request.kind === 'appBotRevoke') {
-            // The setup card's link flow confirms by itself only while consent stands
-            // (app-connection.ts gate): withdrawing consent ends any flow still open.
-            await matrixApps.connection(id, 'cancel').catch(() => {})
+            // The panel's Withdraw names what its dialog showed (review R1 P1-5): main compares
+            // that with its own live state before anything is sent, and again at dispatch.
+            const target = request.expect === undefined ? undefined : appManageTarget(request.expect)
 
-            // Revocation is a per-app cleanup: withdraw the platform consent and clear
-            // this account's app-view partition, including any guest browser session.
-            const scope = account.appScope()
-            const revoked = account.appBotRequest(descriptor.app, 'revoke')
-
-            try {
-              const [result] = await Promise.all([
-                revoked,
-                ...(scope ? [appViews.revokeApp({ ...scope, app: descriptor.app })] : [])
-              ])
-
-              return result
-            } finally {
-              // A status read that began before the revoke must not answer the read after it.
-              await revoked.catch(() => undefined)
-              matrixApps?.invalidateBotStatus(id)
+            if (target === null) {
+              throw new Error('matrix_command_invalid')
             }
+
+            // Revocation is a per-app cleanup run by the workspace: it ends any open link flow
+            // (that flow confirms by itself only while consent stands), withdraws the platform
+            // consent, clears this account's app-view partition (guest browser session included),
+            // drops older status reads and reads the catalog again after the revoke.
+            return await matrixApps.revokeBot(id, target ? () => !closing && appManageTargetHolds(target, liveManageTarget(id)) : undefined)
           }
 
           if (request.kind === 'appBotConsent') {
@@ -24798,7 +24811,7 @@ async function start() {
         })
       }
 
-      if (['appsRefresh', 'appMenu', 'appHistory', 'appConnection'].includes(request?.kind ?? '')) {
+      if (['appsRefresh', 'appMenu', 'appHistory', 'appConnection', 'appConnectionStatus'].includes(request?.kind ?? '')) {
         // Connect and its later steps say in main.log why they did not start (app-link-log.ts).
         const linkSlug =
           request.kind === 'appConnection' && typeof request.appId === 'string'
@@ -24865,20 +24878,37 @@ async function start() {
             return await matrixApps.history(request.appId, typeof cursor === 'string' ? cursor : null)
           }
 
+          if (request.kind === 'appConnectionStatus') {
+            // Display only: the platform's connection read, with no settle and no flow change.
+            return await matrixApps.connectionStatus(request.appId)
+          }
+
+          const target = request.expect === undefined ? undefined : appManageTarget(request.expect)
+
           if (
             !['read', 'begin', 'confirm', 'cancel', 'disconnect'].includes(String(request.action)) ||
-            (request.autoConfirm !== undefined && (request.autoConfirm !== true || request.action !== 'begin'))
+            (request.autoConfirm !== undefined && (request.autoConfirm !== true || request.action !== 'begin')) ||
+            target === null ||
+            (target !== undefined && request.action !== 'disconnect')
           ) {
             refuse('refused_invalid')
             throw new Error('matrix_app_invalid')
           }
 
+          const appId = request.appId
+
           // Disconnect answers with its four separate facts (unlink, receipt, proxy and local
-          // cleanup) so the panel shows only what was confirmed; every other action answers nothing.
+          // cleanup) so the panel shows only what was confirmed, or `not_sent` when the dialog's
+          // binding no longer matches main's live state (checked before any side effect and again
+          // at dispatch). Every other action answers nothing.
           const outcome = await matrixApps.connection(
-            request.appId,
+            appId,
             request.action as 'read' | 'begin' | 'confirm' | 'cancel' | 'disconnect',
-            request.autoConfirm === true ? { autoConfirm: true } : undefined
+            request.autoConfirm === true
+              ? { autoConfirm: true }
+              : target
+                ? { current: () => !closing && appManageTargetHolds(target, liveManageTarget(appId)) }
+                : undefined
           )
 
           return request.action === 'disconnect' ? outcome : undefined

@@ -25,8 +25,15 @@ import type { MatrixAppConnection, MatrixAppDisconnectResult } from '../../../sh
  */
 export const BOT_API_WITHDRAW_ENFORCED = false
 
-/** One live read the panel made: in flight, answered, or failed (keeping the last answer it had). */
-export type LiveRead<T> = { status: 'loading'; cached?: T } | { status: 'ok'; value: T } | { status: 'failed'; cached?: T }
+/**
+ * One live read the panel made: in flight, answered, or failed (keeping the last answer it had).
+ * `round` names the reconciliation an answer came from: two answers are compared only when they
+ * came from the same one (review R1 P1-1).
+ */
+export type LiveRead<T> =
+  | { status: 'loading'; cached?: T }
+  | { status: 'ok'; value: T; round?: number }
+  | { status: 'failed'; cached?: T }
 
 /** The last Disconnect this panel ran for the app, kept as its separate facts (R3-B1). */
 export interface DisconnectRecord {
@@ -77,8 +84,12 @@ export type AccountView =
       /** The last action's own result line. */
       outcome: 'done' | 'notDone' | null
       cleanup: CleanupLine | null
-      /** Clean-up the disconnect did not confirm may be retried (the link reads as not linked). */
-      cleanupRetry: boolean
+      /**
+       * A read-only Check again is offered: clean-up is still unconfirmed while the link reads as
+       * ended, or the provider's receipt is pending or unconfirmed. Nothing is ever re-sent from
+       * here (review R1 P1-2): a new Disconnect goes only through the linked-state confirmation.
+       */
+      recheck: boolean
     }
 
 /** Only the work actually confirmed is described (R3-B2). */
@@ -244,7 +255,10 @@ export interface AccountInputs {
   app: Pick<AppDescriptor, 'app' | 'bot' | 'has_history' | 'link'>
   /** The bot status read (the side-effect-free source of link state for apps with a bot). */
   status: LiveRead<AppBotStatus> | null
-  /** The connection read after this panel's own Disconnect; absent before one. */
+  /**
+   * The side-effect-free connection read (`GET …/connection`, which carries readiness and the
+   * provider's receipt). Null when the panel cannot read it; then the bot status, else the catalog.
+   */
   connection: LiveRead<MatrixAppConnection> | null
   record: DisconnectRecord | undefined
   /** A Disconnect is running now. */
@@ -267,8 +281,10 @@ export function accountView({ app, status, connection, record, busy }: AccountIn
     return { kind: 'unknown', cleanup }
   }
 
-  // The latest read of the link: the connection read after a disconnect (it carries the receipt),
-  // else the bot status, else, for an app without a bot, the catalog the workspace keeps current.
+  // The latest read of the link: the connection read (it carries readiness and the provider's
+  // receipt, which the bot status flattens), else the bot status, else, for an app without a bot,
+  // the catalog the workspace keeps current. A value kept from an earlier read is stale until the
+  // current read completes, and a stale value never offers a destructive action.
   const statusValue = status?.status === 'ok' ? status.value : (status?.cached ?? null)
   const connectionValue = connection?.status === 'ok' ? connection.value : (connection?.cached ?? null)
   const fresh = (read: LiveRead<unknown> | null) => read?.status === 'ok'
@@ -279,10 +295,14 @@ export function accountView({ app, status, connection, record, busy }: AccountIn
   if (connection && connectionValue) {
     link = fromConnection(connectionValue)
     stale = !fresh(connection)
+  } else if (connection?.status === 'loading') {
+    // The connection read is under way: no other source stands in for what it will say.
+    return { kind: 'loading' }
   } else if (status && statusValue) {
     link = fromStatus(statusValue)
-    stale = !fresh(status)
-  } else if (!app.bot) {
+    // Without the connection read the status is a partial view: shown, never acted on.
+    stale = !fresh(status) || connection?.status === 'failed'
+  } else if (!app.bot && connection?.status !== 'failed') {
     link = fromDescriptor(app)
   } else if (record && record.unlink !== 'unknown') {
     // Nothing newer is readable, but the disconnect's own answer committed this state.
@@ -295,11 +315,16 @@ export function accountView({ app, status, connection, record, busy }: AccountIn
     return reading ? { kind: 'loading' } : { kind: 'cantCheck' }
   }
 
-  // Two fresh reads that disagree about the link: never pick one (plan §4.2 step 7).
-  if (connection && fresh(connection) && status && fresh(status) && connectionValue && statusValue) {
-    if (connectionValue.state !== statusValue.link.state) {
-      return { kind: 'unknown', cleanup }
-    }
+  // Two fresh reads of the same reconciliation that disagree about the link: never pick one
+  // (plan §4.2 step 7). Reads from different moments are not compared.
+  if (
+    connection?.status === 'ok' &&
+    status?.status === 'ok' &&
+    connection.round !== undefined &&
+    connection.round === status.round &&
+    connection.value.state !== status.value.link.state
+  ) {
+    return { kind: 'unknown', cleanup }
   }
 
   const state = accountState(link, app, statusValue)
@@ -325,7 +350,7 @@ export function accountView({ app, status, connection, record, busy }: AccountIn
     receipt,
     outcome,
     cleanup,
-    cleanupRetry: cleanup === 'pending' && !linked && !stale
+    recheck: !stale && ((cleanup === 'pending' && !linked) || receipt !== null)
   }
 }
 

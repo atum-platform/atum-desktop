@@ -193,8 +193,6 @@ export interface ManageWords {
       cleanupConfirmed: (app: string) => string
       /** manage.disconnect.cleanup.pending: any cleanup the disconnect did not confirm. */
       cleanupPending: (app: string) => string
-      /** Re-runs the same disconnect (idempotent on the platform) to finish cleanup. */
-      cleanupRetry: string
     }
   }
   settings: {
@@ -271,8 +269,7 @@ const manageEn: ManageWords = {
       unknown: 'Atum couldn’t confirm the disconnect. Check again to see where it stands.',
       notDone: app => `Atum couldn’t confirm the disconnect, and ${app} still shows as connected. You can try again.`,
       cleanupConfirmed: app => `Atum closed its sessions for ${app}.`,
-      cleanupPending: app => `Atum hasn’t confirmed that all its sessions for ${app} are closed.`,
-      cleanupRetry: 'Try clean-up again'
+      cleanupPending: app => `Atum hasn’t confirmed that all its sessions for ${app} are closed.`
     }
   },
   settings: {
@@ -292,7 +289,8 @@ const manageEn: ManageWords = {
         action: 'Withdraw permission',
         confirmTitle: app => `Withdraw ${app}’s chat permission?`,
         confirmBodyChat: app => `Atum will withdraw this permission. To use ${app} in your chats again, you’ll need to agree again.`,
-        confirmBodyPages: app => `Atum will stop opening new ${app} pages. Messages you send in the chat still reach ${app}.`,
+        // Neutral in slice 1 (review R1 P2, plan R3-A3): no promise about pages until a v2 profile is known.
+        confirmBodyPages: app => `Atum will withdraw this permission. Messages you send in the chat still reach ${app}.`,
         confirmAction: 'Withdraw',
         done: app => `Atum withdrew ${app}’s chat permission.`,
         unknown: 'Atum couldn’t confirm the withdrawal. Check again to see where it stands.',
@@ -344,8 +342,7 @@ const manageVi: ManageWords = {
       unknown: 'Atum chưa xác nhận được việc ngắt kết nối. Hãy kiểm tra lại để xem tình trạng hiện tại.',
       notDone: app => `Atum chưa xác nhận được việc ngắt kết nối và ${app} vẫn hiện là đã kết nối. Bạn có thể thử lại.`,
       cleanupConfirmed: app => `Atum đã đóng các phiên của mình cho ${app}.`,
-      cleanupPending: app => `Atum chưa xác nhận được rằng mọi phiên của mình cho ${app} đều đã đóng.`,
-      cleanupRetry: 'Dọn dẹp lại'
+      cleanupPending: app => `Atum chưa xác nhận được rằng mọi phiên của mình cho ${app} đều đã đóng.`
     }
   },
   settings: {
@@ -365,7 +362,7 @@ const manageVi: ManageWords = {
         action: 'Rút lại quyền',
         confirmTitle: app => `Rút lại quyền trò chuyện của ${app}?`,
         confirmBodyChat: app => `Atum sẽ rút lại quyền này. Để dùng lại ${app} trong trò chuyện, bạn cần đồng ý lại.`,
-        confirmBodyPages: app => `Atum sẽ ngừng mở trang mới của ${app}. Tin nhắn bạn gửi trong trò chuyện vẫn đến ${app}.`,
+        confirmBodyPages: app => `Atum sẽ rút lại quyền này. Tin nhắn bạn gửi trong trò chuyện vẫn đến ${app}.`,
         confirmAction: 'Rút lại',
         done: app => `Atum đã rút lại quyền trò chuyện của ${app}.`,
         unknown: 'Atum chưa xác nhận được việc rút lại quyền. Hãy kiểm tra lại để xem tình trạng hiện tại.',

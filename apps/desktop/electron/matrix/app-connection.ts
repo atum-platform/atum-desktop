@@ -20,7 +20,16 @@ const RETURN_PAGE_TAP = 'Atum: đã nhận. Quay lại Atum để hoàn tất k�
 type AppConnectionAction = 'connection' | 'connect' | 'confirm' | 'disconnect'
 
 export interface AppConnectionDependencies {
-  request: (slug: string, action: AppConnectionAction, body?: unknown) => Promise<unknown>
+  /**
+   * `current` (disconnect only) is checked again by the account right before the request leaves
+   * this Mac; when it no longer holds the request throws `app_surface_cancelled` unsent.
+   */
+  request: (
+    slug: string,
+    action: AppConnectionAction,
+    body?: unknown,
+    options?: { current: () => boolean }
+  ) => Promise<unknown>
   /** Legacy/test fallback. Production opens the app-bound sheet below. */
   openExternal: (url: string) => Promise<void> | void
   /** Open the approved authorization page without exposing its URL to the renderer. */
@@ -76,8 +85,11 @@ export interface AppConnection {
   begin(slug: string, options?: AppConnectionBeginOptions): Promise<void>
   confirm(slug: string): Promise<void>
   cancel(slug: string): void
-  /** Null when the account no longer owns the helper or a newer operation superseded this one. */
-  disconnect(slug: string): Promise<AppConnectionDisconnectOutcome | null>
+  /**
+   * Null when the account no longer owns the helper or a newer operation superseded this one;
+   * `not_sent` when `current` no longer held at dispatch, so nothing left this Mac.
+   */
+  disconnect(slug: string, options?: { current: () => boolean }): Promise<AppConnectionDisconnectOutcome | 'not_sent' | null>
   dispose(): void
 }
 
@@ -88,6 +100,12 @@ interface Attempt {
   /** Started by the setup card: the gated return confirms without a tap. */
   readonly autoConfirm: boolean
   readonly startedAt: number
+  /**
+   * A Disconnect holds the slot until its own answer and read are in. `cancel` (Connect's cancel,
+   * and the workspace's invalidation when a catalog reads the unlink) never takes that evidence
+   * from its caller; only a newer begin, a dispose or a lost owner supersede it.
+   */
+  readonly disconnect?: true
   server?: Server
   timer?: ReturnType<typeof setTimeout>
   cancelled: boolean
@@ -179,8 +197,9 @@ export function createAppConnection(deps: AppConnectionDependencies): AppConnect
   const current = (slot: Slot, attempt: Attempt) => owns() && slot.attempt === attempt && !attempt.cancelled
 
   // A read or disconnect holds the slot like an attempt, but never accepts a return.
-  const operationFor = (slug: string): Attempt => ({
+  const operationFor = (slug: string, disconnect = false): Attempt => ({
     slug,
+    ...(disconnect ? { disconnect: true as const } : {}),
     path: '',
     sequence: ++sequence,
     autoConfirm: false,
@@ -802,7 +821,9 @@ export function createAppConnection(deps: AppConnectionDependencies): AppConnect
   const cancel = (slug: string) => {
     const slot = slots.get(slug)
 
-    if (!slot?.attempt) {
+    // Cancel ends a Connect flow. A Disconnect already sent cannot be called back, and its answer
+    // belongs to the person who confirmed it (review R1 P1-3): it is left to finish.
+    if (!slot?.attempt || slot.attempt.disconnect) {
       return
     }
 
@@ -810,7 +831,10 @@ export function createAppConnection(deps: AppConnectionDependencies): AppConnect
     report(slug, 'cancel', 'cancelled')
   }
 
-  const disconnect = async (slug: string): Promise<AppConnectionDisconnectOutcome | null> => {
+  const disconnect = async (
+    slug: string,
+    options?: { current: () => boolean }
+  ): Promise<AppConnectionDisconnectOutcome | 'not_sent' | null> => {
     if (!validSlug(slug)) {
       return null
     }
@@ -829,8 +853,9 @@ export function createAppConnection(deps: AppConnectionDependencies): AppConnect
       stop(slot, slot.attempt)
     }
 
+    const before = slot.state
     publish(slot, { phase: 'opening', ...(slot.state.connection ? { connection: slot.state.connection } : {}) })
-    const operation = operationFor(slug)
+    const operation = operationFor(slug, true)
     slot.attempt = operation
 
     // The POST answer is kept, not discarded: it is the only evidence of the unlink and of the
@@ -838,8 +863,21 @@ export function createAppConnection(deps: AppConnectionDependencies): AppConnect
     let posted: Pick<AppConnectionDisconnectOutcome, 'unlink' | 'proxyCleanup'>
 
     try {
-      posted = disconnectAnswer(await deps.request(slug, 'disconnect'))
-    } catch {
+      posted = disconnectAnswer(
+        await (options ? deps.request(slug, 'disconnect', undefined, options) : deps.request(slug, 'disconnect'))
+      )
+    } catch (error) {
+      // Refused before it left this Mac (the dialog's binding no longer held): nothing changed.
+      if (errorCode(error) === 'app_surface_cancelled') {
+        if (current(slot, operation)) {
+          stop(slot, operation, before.phase === 'idle' ? before : { phase: 'idle', ...(before.connection ? { connection: before.connection } : {}) })
+        } else if (!owns()) {
+          stop(slot, operation, undefined, false)
+        }
+
+        return 'not_sent'
+      }
+
       posted = { unlink: 'unknown', proxyCleanup: 'unknown' }
     }
 
@@ -986,6 +1024,10 @@ export function isLinkReturnUrl(value: string): boolean {
   }
 }
 
+function errorCode(error: unknown): unknown {
+  return typeof error === 'object' && error !== null ? (error as { code?: unknown }).code : undefined
+}
+
 /** The disconnect POST's own answer (`{ state, proxyCleanup? }`), read strictly. */
 function disconnectAnswer(value: unknown): Pick<AppConnectionDisconnectOutcome, 'unlink' | 'proxyCleanup'> {
   if (!record(value) || (value.state !== 'unlinked' && value.state !== 'never_linked')) {
@@ -1005,7 +1047,8 @@ function disconnectAnswer(value: unknown): Pick<AppConnectionDisconnectOutcome, 
   }
 }
 
-function connectionFrom(value: unknown): MatrixAppConnection | null {
+/** The connection endpoint's body, read strictly; null when it is not one. */
+export function connectionFrom(value: unknown): MatrixAppConnection | null {
   if (!record(value) || !record(value.connection)) {
     return null
   }

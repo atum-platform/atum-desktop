@@ -48,7 +48,7 @@ const status = (
   ...(more.guest ? { guest: more.guest } : {})
 })
 
-const ok = <T>(value: T) => ({ status: 'ok' as const, value })
+const ok = <T>(value: T, round?: number) => ({ status: 'ok' as const, value, ...(round === undefined ? {} : { round }) })
 
 const connection = (state: MatrixAppConnection['state'], extra: Partial<MatrixAppConnection> = {}): MatrixAppConnection => ({
   state,
@@ -143,16 +143,54 @@ describe('the Atum connection rows (plan §4.5)', () => {
     }
   })
 
-  it('never picks one of two fresh reads that disagree about the link', () => {
+  it('never picks one of two fresh reads of the same check that disagree about the link', () => {
     expect(
       accountView({
         app: app(),
-        status: ok(status('accepted', 'linked')),
-        connection: ok(connection('unlinked', { cleanup: 'complete' })),
+        status: ok(status('accepted', 'linked'), 7),
+        connection: ok(connection('unlinked', { cleanup: 'complete' }), 7),
         record: record(),
         busy: false
       })
     ).toMatchObject({ kind: 'unknown' })
+  })
+
+  // Review R1 P1-1: reads from different moments are not a disagreement; the connection read wins.
+  it('compares only reads from the same check, and takes the link from the connection read', () => {
+    expect(
+      accountView({
+        app: app(),
+        status: ok(status('accepted', 'linked'), 8),
+        connection: ok(connection('unlinked', { cleanup: 'complete' }), 7),
+        record: undefined,
+        busy: false
+      })
+    ).toMatchObject({ kind: 'state', state: 'disconnected' })
+  })
+
+  it('draws a dead-lettered receipt (linked, unavailable, available) as needing attention, not finishing', () => {
+    const flattened = { ...status('accepted', 'linked'), link: { state: 'linked' as const, ready: false, available: true } }
+
+    expect(
+      accountView({
+        app: app(),
+        status: ok(flattened, 3),
+        connection: ok(connection('linked', { readiness: 'unavailable', available: true }), 3),
+        record: undefined,
+        busy: false
+      })
+    ).toMatchObject({ kind: 'state', state: 'needsAttention', disconnectOffered: true })
+  })
+
+  it('shows nothing from the status while the connection read is under way, and never acts on a partial view', () => {
+    const fresh = ok(status('accepted', 'linked'))
+
+    expect(accountView({ app: app(), status: fresh, connection: { status: 'loading' }, record: undefined, busy: false })).toEqual({
+      kind: 'loading'
+    })
+    expect(
+      accountView({ app: app(), status: fresh, connection: { status: 'failed' }, record: undefined, busy: false })
+    ).toMatchObject({ kind: 'state', state: 'connected', stale: true, disconnectOffered: false })
   })
 
   it('reads an app without a bot from the catalog the workspace keeps', () => {
@@ -228,7 +266,9 @@ describe('Disconnect outcomes (plan §4.2, R3-B)', () => {
       busy: false
     })
 
-    expect(view).toMatchObject({ kind: 'state', receipt: null, cleanup: 'pending', cleanupRetry: true, outcome: 'done' })
+    // Only a read-only Check again: nothing is re-sent from here (review R1 P1-2).
+    expect(view).toMatchObject({ kind: 'state', receipt: null, cleanup: 'pending', recheck: true, outcome: 'done' })
+    expect(view).not.toHaveProperty('cleanupRetry')
   })
 
   it('lets a later attempt confirm clean-up, but never lets an answer that reports nothing clear it', () => {

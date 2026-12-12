@@ -138,7 +138,7 @@ export function AppBotPanel({
   const menuAllowed = linked || botApiRoom
   const name = app.bot?.display_name ?? appLocalizedCopy(app.name, locale, app.app)
   const subtitle = appLocalizedCopy(app.subtitle, locale)
-  const manage = useAppManage({ app, bridge, hidden, snapshot })
+  const manage = useAppManage({ app, bridge, hidden, screen: manageScreen, snapshot })
   useManageFocus(manageScreen, manageTitle, panelRoot)
 
   useEffect(() => {
@@ -329,6 +329,8 @@ export function AppBotPanel({
     if (
       !target ||
       selected !== null ||
+      // An explicit management screen opened before the menu arrived wins over the default page.
+      manageScreen !== null ||
       request?.appId === app.app_id ||
       !ready ||
       !linked ||
@@ -338,7 +340,7 @@ export function AppBotPanel({
     }
 
     choose(target)
-  }, [app.app_id, choose, linked, menu, ready, request?.appId, routes, selected])
+  }, [app.app_id, choose, linked, manageScreen, menu, ready, request?.appId, routes, selected])
 
   useEffect(() => {
     if (

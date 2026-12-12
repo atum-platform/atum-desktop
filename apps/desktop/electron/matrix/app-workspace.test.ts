@@ -107,6 +107,7 @@ function fixture(
     schedule?: (run: () => void, ms: number) => () => void
     log?: (line: string) => void
     botStatus?: (slug: string) => Promise<unknown>
+    botRevoke?: (slug: string, current: () => boolean) => Promise<unknown>
     openAuthorize?: (request: AppAuthSheetRequest) => Promise<{ close(): void }>
     locale?: () => 'en' | 'vi' | 'ja' | 'zh' | 'zh-hant'
   } = {}
@@ -1249,18 +1250,216 @@ describe('Matrix app workspace composition', () => {
       await expect(before).resolves.toEqual({ after: false })
     })
 
-    it('drops a joined bot status read on request so the next read starts afresh', async () => {
-      const first = deferred<unknown>()
-      const botStatus = vi.fn().mockReturnValueOnce(first.promise).mockResolvedValueOnce({ fresh: true })
-      const f = fixture(resource => (resource.app ? {} : catalog([botAppWire(ACME) as never])), { botStatus })
+    // Review R1 P1-3, the reviewer's probe: the server commits the unlink before it answers the
+    // POST; a competing catalog read adopts the unlinked descriptor in between and invalidates the
+    // app. The confirmed answer still belongs to the person who confirmed it.
+    it('keeps a confirmed disconnect answer when a catalog adopts the unlink before the POST returns', async () => {
+      const linked = { ...moon, link: { ...moon.link, state: 'linked' } }
+      const unlinkedMoon = { ...moon, link: { ...moon.link, state: 'unlinked' } }
+      const order: string[] = []
+      const post = deferred<unknown>()
+      let current: unknown = catalog([linked])
+
+      const f = fixture(resource => {
+        order.push(resource.action ?? 'catalog')
+
+        if (!resource.app) {
+          return current
+        }
+
+        if (resource.action === 'disconnect') {
+          // Committed on the server; the answer is still on its way.
+          current = catalog([unlinkedMoon])
+
+          return post.promise
+        }
+
+        return unlinked('complete')
+      })
+
+      await f.apps.refresh()
+      const outcome = f.apps.connection(moon.app_id, 'disconnect')
+      await vi.waitFor(() => expect(order).toContain('disconnect'))
+      // The competing read sees the unlink and invalidates the app (which cancels Connect).
+      await f.apps.refresh()
+      post.resolve({ state: 'unlinked', proxyCleanup: 'complete' })
+
+      await expect(outcome).resolves.toMatchObject({ unlink: 'unlinked', proxyCleanup: 'complete', receipt: 'complete' })
+      expect(order.slice(order.indexOf('disconnect'))).toEqual(['disconnect', 'catalog', 'connection', 'catalog'])
+    })
+
+    // Review R1 P1-5: main refuses a command whose dialog binding it no longer holds.
+    it('sends nothing and touches nothing when the dialog binding no longer holds', async () => {
+      const linked = { ...moon, link: { ...moon.link, state: 'linked' } }
+      const f = fixture(resource => (resource.app ? unlinked('complete') : catalog([linked])))
+      await f.apps.refresh()
+      f.account.appRequest.mockClear()
+
+      await expect(f.apps.connection(moon.app_id, 'disconnect', { current: () => false })).resolves.toEqual({ outcome: 'not_sent' })
+      expect(f.account.appRequest).not.toHaveBeenCalled()
+      expect(f.views.revokeApp).not.toHaveBeenCalled()
+      expect(f.withdrawParticipant).not.toHaveBeenCalled()
+      expect(() => f.apps.participant(moon.app_id)).not.toThrow()
+    })
+
+    it('answers not_sent and keeps the link when the binding fails at dispatch', async () => {
+      const linked = { ...moon, link: { ...moon.link, state: 'linked' } }
+      const f = fixture(resource => (resource.app ? unlinked('complete') : catalog([linked])))
+      await f.apps.refresh()
+      let holds = true
+      // As the account does: the grant is read first, then the precondition is checked once more.
+      f.account.appRequest.mockImplementation(async (resource: { app?: string; action?: string }, _body?: unknown, options?: { current?: () => boolean }) => {
+        await Promise.resolve()
+
+        if (resource.action === 'disconnect' && options?.current?.() === false) {
+          throw new AppSurfaceError('app_surface_cancelled')
+        }
+
+        return resource.app ? unlinked('complete') : catalog([linked])
+      })
+
+      const outcome = f.apps.connection(moon.app_id, 'disconnect', { current: () => holds })
+      holds = false
+
+      await expect(outcome).resolves.toEqual({ outcome: 'not_sent' })
+      expect(f.account.appRequest.mock.calls.some(([resource]) => resource.action === 'connection')).toBe(false)
+      // The link stands, so this Mac does not keep it withdrawn.
+      expect(() => f.apps.participant(moon.app_id)).not.toThrow()
+    })
+  })
+
+  describe('the side-effect-free connection read (review R1 P1-1)', () => {
+    it('reads the connection through the strict decoder and settles nothing', async () => {
+      const deadLettered = { state: 'linked', connectionRequired: true, available: true, readiness: 'unavailable' }
+      const linked = { ...moon, link: { ...moon.link, state: 'linked' } }
+      const f = fixture(resource => (resource.app ? { connection: deadLettered } : catalog([linked])))
+      await f.apps.refresh()
+      vi.clearAllMocks()
+
+      await expect(f.apps.connectionStatus(moon.app_id)).resolves.toEqual(deadLettered)
+      expect(f.account.appRequest.mock.calls).toEqual([[{ app: 'moon', action: 'connection' }]])
+      // No page closes, no participant leaves, no flow state changes: unlike connection('read').
+      expect(f.views.revokeApp).not.toHaveBeenCalled()
+      expect(f.withdrawParticipant).not.toHaveBeenCalled()
+      expect(f.stopParticipants).not.toHaveBeenCalled()
+      expect(f.apps.snapshot().connections.moon).toBeUndefined()
+    })
+
+    it('refuses an unreadable body and an app that declares no connection', async () => {
+      const f = fixture(resource => (resource.app ? { connection: { state: 'maybe' } } : catalog([river, moon])))
       await f.apps.refresh()
 
-      const older = f.apps.botStatus(ACME.appId)
-      f.apps.invalidateBotStatus(ACME.appId)
-      await expect(f.apps.botStatus(ACME.appId)).resolves.toEqual({ fresh: true })
-      first.resolve({ fresh: false })
-      await expect(older).resolves.toEqual({ fresh: false })
-      expect(botStatus).toHaveBeenCalledTimes(2)
+      await expectCode(f.apps.connectionStatus(moon.app_id), 'app_unavailable')
+      await expectCode(f.apps.connectionStatus(river.app_id), 'app_unavailable')
+    })
+  })
+
+  describe('withdrawing the chat permission (review R1 P1-4, P1-5)', () => {
+    const acme = (consent: 'accepted' | 'required') => botAppWire(ACME, {}, { consent })
+
+    it('reads the catalog again after the revoke even when an older read is still running', async () => {
+      const order: string[] = []
+      let slow: ReturnType<typeof deferred<unknown>> | undefined
+      let current: unknown = catalog([acme('accepted') as never])
+
+      const botRevoke = vi.fn(async () => {
+        order.push('revoke')
+        current = catalog([acme('required') as never])
+
+        return { profile: 'atum.app-bot-status/1', consent: { state: 'revoked', disclosure_version: 1 }, link: { state: 'never_linked', ready: false, available: false } }
+      })
+
+      const f = fixture(
+        resource => {
+          if (!resource.app) {
+            order.push('catalog')
+
+            return slow ? slow.promise : current
+          }
+
+          return {}
+        },
+        { botRevoke }
+      )
+
+      await f.apps.refresh()
+      // An older read begins before the revoke and answers, with consent still accepted, after it.
+      slow = deferred<unknown>()
+      const older = f.apps.refresh(true)
+      await vi.waitFor(() => expect(order.at(-1)).toBe('catalog'))
+      const revoked = f.apps.revokeBot(ACME.appId)
+      await vi.waitFor(() => expect(order).toContain('revoke'))
+      const pending = slow
+      slow = undefined
+      pending.resolve(catalog([acme('accepted') as never]))
+      await older
+      await revoked
+
+      // A newer catalog read really ran after the revoke and is the one published.
+      expect(order.slice(order.indexOf('revoke'))).toEqual(['revoke', 'catalog'])
+      expect(f.apps.snapshot().apps.find(app => app.app === ACME.slug)?.bot?.consent).toBe('required')
+    })
+
+    it('joins a refresh that began after the revoke instead of returning before it lands', async () => {
+      const order: string[] = []
+      let slow: ReturnType<typeof deferred<unknown>> | undefined
+      let current: unknown = catalog([acme('accepted') as never])
+
+      const botRevoke = vi.fn(async () => {
+        current = catalog([acme('required') as never])
+        // Something else starts a refresh right after the revoke commits (a window focus, a sync).
+        slow = deferred<unknown>()
+        void f.apps.refresh()
+
+        return {}
+      })
+
+      const f = fixture(
+        resource => {
+          if (!resource.app) {
+            order.push('catalog')
+
+            return slow ? slow.promise : current
+          }
+
+          return {}
+        },
+        { botRevoke }
+      )
+
+      await f.apps.refresh()
+      let settled = false
+      const revoked = f.apps.revokeBot(ACME.appId).then(() => (settled = true))
+      await vi.waitFor(() => expect(order.length).toBe(2))
+      expect(settled).toBe(false)
+      slow!.resolve(current)
+      slow = undefined
+      await revoked
+      expect(f.apps.snapshot().apps.find(app => app.app === ACME.slug)?.bot?.consent).toBe('required')
+    })
+
+    it('sends nothing when the dialog binding no longer holds, before or at dispatch', async () => {
+      const botRevoke = vi.fn(async (_slug: string, current: () => boolean) => {
+        await Promise.resolve()
+
+        if (!current()) {
+          throw new AppSurfaceError('app_surface_cancelled')
+        }
+
+        return {}
+      })
+
+      const f = fixture(resource => (resource.app ? {} : catalog([acme('accepted') as never])), { botRevoke })
+      await f.apps.refresh()
+
+      await expect(f.apps.revokeBot(ACME.appId, () => false)).resolves.toEqual({ outcome: 'not_sent' })
+      expect(botRevoke).not.toHaveBeenCalled()
+      expect(f.views.revokeApp).not.toHaveBeenCalled()
+
+      let holds = true
+      const late = f.apps.revokeBot(ACME.appId, () => holds)
+      holds = false
+      await expect(late).resolves.toEqual({ outcome: 'not_sent' })
     })
   })
 

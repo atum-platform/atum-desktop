@@ -20,13 +20,13 @@ import type { DesktopLocale } from '../../shared/desktop-locale'
 import { decodeLookGallery, type LookPackPublished } from '../../shared/look-pack'
 import type { MatrixAppMenu, MatrixAppWorkspace } from '../../shared/matrix'
 import { appBotOpenRefusal } from '../../shared/matrix-app-bot-failure'
-import type { MatrixAppDisconnectResult } from '../../shared/matrix-apps'
+import type { MatrixAppConnection, MatrixAppDisconnectResult, MatrixAppNotSent } from '../../shared/matrix-apps'
 import type { AppViewController } from '../app-view/controller'
 
 import type { MatrixAccount } from './account'
 import type { AppAuthSheetRequest } from './app-auth-sheet'
 import { appBotConsentStands } from './app-bots/authority'
-import { type AppConnectionBeginOptions, createAppConnection } from './app-connection'
+import { type AppConnectionBeginOptions, connectionFrom, createAppConnection } from './app-connection'
 import { appIcon, type AppIconCache } from './app-icon'
 import { appCatalogLogLine, appCatalogPartialLogLine } from './app-link-log'
 import type { MatrixLookAssets } from './look-asset'
@@ -98,6 +98,12 @@ function lookedCatalog(
   return { apps: [...apps, ...answer.filter(app => !known.has(app.app_id))], kept }
 }
 
+const NOT_SENT: MatrixAppNotSent = Object.freeze({ outcome: 'not_sent' })
+
+function errorCode(error: unknown): unknown {
+  return typeof error === 'object' && error !== null ? (error as { code?: unknown }).code : undefined
+}
+
 /** Always attempt every independent withdrawal, but never conceal a failure. */
 async function drainWithdrawals(operations: Array<Promise<unknown> | undefined>) {
   const results = await Promise.allSettled(operations)
@@ -139,6 +145,12 @@ export function createMatrixApps(deps: {
    * never confirms by itself.
    */
   botStatus?(slug: string): Promise<unknown>
+  /**
+   * Withdraw this account's chat consent for an app (`DELETE …/bot/consent`). `current` is checked
+   * again right before the request leaves this Mac; when it no longer holds the request throws
+   * `app_surface_cancelled` unsent.
+   */
+  botRevoke?(slug: string, current: () => boolean): Promise<unknown>
 }) {
   let scope: Scope | null = null
   let revision = 0
@@ -148,6 +160,8 @@ export function createMatrixApps(deps: {
   let refreshing = false
   // Settles when the refresh now running finishes, so a post-mutation read can wait it out.
   let refreshDone: Promise<void> | undefined
+  // Counts refreshes as they start: a post-mutation read joins only one that started after it.
+  let refreshStarts = 0
   let connection: ReturnType<typeof createAppConnection> | undefined
   let resetPending: Promise<void> | undefined
   const icons = new Map<string, string | null>()
@@ -571,6 +585,7 @@ export function createMatrixApps(deps: {
     }
 
     refreshing = true
+    refreshStarts++
     let finished!: () => void
     refreshDone = new Promise<void>(resolve => {
       finished = resolve
@@ -663,7 +678,10 @@ export function createMatrixApps(deps: {
                 }
               }
             : {}),
-          request: (slug, action, body) => request({ app: slug, action }, body as Record<string, unknown> | undefined),
+          request: (slug, action, body, options) =>
+            options
+              ? request({ app: slug, action }, body as Record<string, unknown> | undefined, options)
+              : request({ app: slug, action }, body as Record<string, unknown> | undefined),
           // What a tapped confirm requires of the app (requireApp), minus the transient
           // catalog-loading state: an attempt is cancelled outright when its app changes.
           confirmable: slug => active() && apps.some(app => app.app === slug && app.availability === 'available'),
@@ -802,13 +820,24 @@ export function createMatrixApps(deps: {
 
   /**
    * A read that must reflect a mutation that just committed (account-settings plan R3-B3). A
-   * refresh already running may have read before the mutation and is skipped-over by `refresh`
-   * (which returns while busy), so wait it out first, then read afresh. Bounded: a refresh that
-   * keeps restarting is itself a post-mutation read.
+   * refresh already running may have read before the mutation, and `refresh` returns at once while
+   * busy, so: wait out any refresh that started before this call, then run a fresh one, or join
+   * one that started after the call (its read already follows the mutation). It resolves only
+   * once a catalog read begun after the mutation has been adopted or has failed.
    */
   async function refreshAfterMutation() {
-    for (let waited = 0; refreshing && refreshDone && waited < 3; waited++) {
-      await refreshDone
+    const after = refreshStarts
+
+    while (refreshing && refreshDone) {
+      const running = refreshDone
+
+      if (refreshStarts > after) {
+        await running
+
+        return
+      }
+
+      await running
     }
 
     await refresh()
@@ -1156,21 +1185,78 @@ export function createMatrixApps(deps: {
       }
     },
     /**
-     * Drop a joined bot-status read for this app, so the next reader starts a fresh one. Called
-     * after a consent or link mutation: a read that began before it must not answer after it.
+     * The Atum connection as the platform reads it now, for display only (review R1 P1-1): the
+     * connection GET through the strict decoder, and nothing else. Unlike `connection('read')` it
+     * settles nothing, closes no page and leaves the helper's flow alone.
      */
-    invalidateBotStatus(appId: string) {
+    async connectionStatus(appId: string): Promise<MatrixAppConnection> {
       const app = apps.find(value => value.app_id === appId)
 
-      if (app) {
-        botStatusReads.delete(app.app)
+      if (!app || !active() || app.link.mode !== 'external_account') {
+        throw new AppSurfaceError('app_unavailable')
       }
+
+      const ticket = revision
+      const raw = await request({ app: app.app, action: 'connection' })
+
+      if (!active() || ticket !== revision) {
+        throw new AppSurfaceError('account_unavailable')
+      }
+
+      const parsed = connectionFrom(raw)
+
+      if (!parsed) {
+        throw new AppSurfaceError('app_unavailable')
+      }
+
+      return parsed
+    },
+    /**
+     * Withdraw the chat consent, then reconcile in main (review R1 P1-4): the view partition is
+     * cleared beside the revoke, joined status reads are dropped once it settles, and the catalog
+     * is read again by a refresh that begins after it, which this awaits. `current` is the
+     * management dialog's binding: checked before any side effect and again at dispatch, and a
+     * mismatch answers `not_sent` with nothing sent.
+     */
+    async revokeBot(appId: string, current?: () => boolean): Promise<unknown> {
+      const app = apps.find(value => value.app_id === appId)
+
+      if (!app?.bot || !deps.botRevoke || !active() || !scope) {
+        throw new AppSurfaceError('app_unavailable')
+      }
+
+      if (current?.() === false) {
+        return NOT_SENT
+      }
+
+      const owner = scope
+      // The setup card's flow confirms by itself only while consent stands: end any flow open.
+      connection?.cancel(app.app)
+      confirmed.delete(app.app)
+      const revoked = deps.botRevoke(app.app, current ?? (() => true))
+      const [result] = await Promise.allSettled([revoked, deps.views().revokeApp({ ...owner, app: app.app })])
+
+      // A status read that began before the revoke must not answer a read after it.
+      botStatusReads.delete(app.app)
+
+      if (result.status === 'rejected' && errorCode(result.reason) === 'app_surface_cancelled') {
+        return NOT_SENT
+      }
+
+      await refreshAfterMutation()
+      deps.changed()
+
+      if (result.status === 'rejected') {
+        throw result.reason
+      }
+
+      return result.value
     },
     async connection(
       appId: string,
       action: 'read' | 'begin' | 'confirm' | 'cancel' | 'disconnect',
-      options?: AppConnectionBeginOptions
-    ): Promise<MatrixAppDisconnectResult | undefined> {
+      options?: AppConnectionBeginOptions & { current?: () => boolean }
+    ): Promise<MatrixAppDisconnectResult | MatrixAppNotSent | undefined> {
       const app = apps.find(value => value.app_id === appId)
 
       if (!app || !connection || !active()) {
@@ -1182,6 +1268,11 @@ export function createMatrixApps(deps: {
       }
 
       if (action === 'disconnect') {
+        // The management dialog's binding (review R1 P1-5): refused before any side effect.
+        if (options?.current?.() === false) {
+          return NOT_SENT
+        }
+
         const owner = scope
         withdrawn.add(app.app)
         invalidateApp(app.app)
@@ -1192,8 +1283,18 @@ export function createMatrixApps(deps: {
         const [view, participant, unlink] = await Promise.allSettled([
           deps.views().revokeApp({ ...scope!, app: app.app }),
           deps.withdrawParticipant?.(app.app),
-          connection.disconnect(app.app)
+          options?.current ? connection.disconnect(app.app, { current: options.current }) : connection.disconnect(app.app)
         ])
+
+        if (unlink.status === 'fulfilled' && unlink.value === 'not_sent') {
+          // The binding changed in the moment before dispatch: the link stands, so this Mac does
+          // not keep it withdrawn. Pages it closed reopen on demand; the catalog is read again.
+          withdrawn.delete(app.app)
+          await refreshAfterMutation()
+          deps.changed()
+
+          return NOT_SENT
+        }
 
         // A guest-enabled disconnect also withdraws consent: no older status read may answer now.
         botStatusReads.delete(app.app)
@@ -1207,7 +1308,7 @@ export function createMatrixApps(deps: {
           throw new AppSurfaceError('account_unavailable')
         }
 
-        const server = unlink.value
+        const server = unlink.value as Exclude<typeof unlink.value, 'not_sent' | null>
         const observed = server.connection
 
         return {

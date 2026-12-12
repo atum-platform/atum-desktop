@@ -42,3 +42,26 @@ export interface MatrixAppDisconnectResult {
   localCleanup: 'complete' | 'unconfirmed'
   connection: MatrixAppConnection | null
 }
+
+/**
+ * What a management dialog showed when it opened (account-settings plan §4.2 step 1), sent with
+ * Disconnect and Withdraw so main can refuse a command its own state no longer matches. `scope`
+ * is the account and grant generation (`MatrixSnapshot.petScope`). Authority still comes from
+ * main's current grant; this is only a precondition, never sent to the server.
+ */
+export interface MatrixAppManageTarget {
+  scope: string
+  userId: string
+  deviceId: string
+  roomId: string | null
+  appVersionId: string
+}
+
+/** Main refused the command before anything left this Mac: nothing changed. */
+export interface MatrixAppNotSent {
+  outcome: 'not_sent'
+}
+
+export function isMatrixAppNotSent(value: unknown): value is MatrixAppNotSent {
+  return typeof value === 'object' && value !== null && (value as { outcome?: unknown }).outcome === 'not_sent'
+}

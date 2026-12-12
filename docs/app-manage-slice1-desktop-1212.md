@@ -34,10 +34,10 @@ are unchanged.
   facts: `unlink`, `receipt` (provider `link.unlinked` delivery from the GET), `proxyCleanup`
   (executor drain from the POST) and `localCleanup` (this Mac). A local failure no longer throws.
   The post-mutation catalog read first waits out a refresh already running
-  (`refreshAfterMutation`), and joined bot-status reads are dropped after the mutation;
-  `invalidateBotStatus(appId)` is exposed for the revoke path.
+  (`refreshAfterMutation`), and joined bot-status reads are dropped after the mutation. Since R1
+  the revoke runs in the workspace too (`revokeBot`), which drops them itself.
 - `electron/matrix/main.ts`: the `appConnection` IPC returns the disconnect result (nothing for
-  other actions); `appBotRevoke` invalidates joined status reads once the revoke settles.
+  other actions); `appBotRevoke` delegates to the workspace's `revokeBot` (since R1).
 - `shared/matrix-apps.ts`, `shared/matrix.ts`: `MatrixAppDisconnectResult` and the bridge type.
 - Renderer (`src/matrix/app-bots/account-state.ts`, `manage-sections.tsx`): outcomes are only
   confirmed or unknown. Only confirmed clean-up is described; unknown proxy or local clean-up stays
@@ -50,23 +50,26 @@ are unchanged.
 
 ## Decisions taken
 
-1. **No passive connection read.** The workspace's `connection('read')` runs `settle()`, which can
-   withdraw the participant and close page views; firing it on panel open in a Bot API room would
-   be a regression. The panel reads the side-effect-free bot status (`GET …/bot`, which carries
-   link state, readiness and availability) and, without a bot, the catalog. It uses the connection
-   read only after its own Disconnect (and on Check again after one).
+1. **No settling connection read from the panel; a display-only one instead (revised after R1).**
+   The workspace's `connection('read')` runs `settle()`, which can withdraw the participant and
+   close page views, so the panel never calls it. Since R1 it reads `connectionStatus(appId)`
+   (`GET …/connection` through the existing strict `connectionFrom` decoder, nothing else) beside
+   the bot status. See "Round 1 review fixes" below.
 2. **Bot API Withdraw gate (plan §4.3).** `BOT_API_WITHDRAW_ENFORCED = false` in
    `account-state.ts`: Bot API apps show the permission state without Withdraw until the
    coordinator verifies migration 0630 live in production. One predicate on the declared transport.
 3. **Neutral withdrawal wording (R3-A3).** The done line only says Atum withdrew the permission. The
    Bot API confirm body (reachable only once the gate flips) says Atum stops opening *new* pages and
    that chat messages still reach the app. Nothing says open pages close or messages stop.
-4. **Try clean-up again.** When clean-up is not confirmed and the link reads as not linked, the
-   screen offers the same disconnect again (idempotent on the platform), as Settings › Linked apps
-   already does for local clean-up. A confirmed answer replaces the pending fact; an answer that
-   reports no drain never clears an earlier unknown one.
-5. **Conflicting reads.** The disconnect's own connection read and a fresh status read that
-   disagree about the link show "couldn't confirm" with Check again; neither is picked.
+4. **No clean-up retry in slice 1 (revised after R1, coordinator decision).** The former "Try
+   clean-up again" re-sent Disconnect without a confirmation. It is removed. While clean-up is
+   unconfirmed, or the provider receipt is pending or unconfirmed, the screen offers only a
+   read-only **Check again**. Unknown proxy or local clean-up stays pending (no read clears it). A
+   future retry needs an operation scoped to the original clean-up; a new Disconnect goes only
+   through the linked-state confirmation.
+5. **Conflicting reads.** A connection read and a status read *of the same reconciliation* that
+   disagree about the link show "couldn't confirm" with Check again; neither is picked. Reads from
+   different moments are never compared (R1 P1-1); the connection read wins as the link source.
 6. **Loading** shows a skeleton value rather than the catalog's link as first paint.
 7. **Copy is provisional.** EN and VI are plain placeholders until the copywriting owner locks them;
    ja, zh and zh-hant read English meanwhile (`manageCopy` in `panel-copy.ts`).
@@ -79,8 +82,8 @@ are unchanged.
 needsAttention, disconnected, cleanupPending, cleanupUnconfirmed, loading, cantCheck}`,
 `.staleNotice`, `.retry`, `.checkAgain`,
 `.disconnect.{action, confirmTitle, confirmBody, keepsAppAccount, guestAlsoWithdraws,
-botApiStillKnown, confirmAction, done, unknown, notDone, cleanupConfirmed, cleanupPending,
-cleanupRetry}`;
+botApiStillKnown, confirmAction, done, unknown, notDone, cleanupConfirmed, cleanupPending}`
+(`cleanupRetry` removed after R1);
 `settings.permissions`, `.permissionsTitle`, `.consent.label`,
 `.consent.state.{allowed, notGiven, withdrawn, cantCheck}`,
 `.consent.effect.{chat, pages, pagesMessagesStillSent, guest}`, `.consent.disclosureVersion`,
@@ -97,7 +100,17 @@ unknown, notDone}`.
 | Connection/workspace | `vitest run electron/matrix/app-workspace.test.ts app-connection.test.ts app-host-composition.test.ts` | 143 pass |
 | Electron matrix | `vitest run --project electron electron/matrix` | 10035 pass; 16 fail in `mac-job-runner`, `mac-job-startup`, `conversation/jobs`: this worktree has no `.venv/bin/python` (spawn ENOENT), unrelated to these files |
 | Lint | `eslint` on changed files | no errors on changed lines (pre-existing `shared/matrix.ts` import-order errors and blank-line warnings remain on base) |
-| Real-panel render | Chrome via the app's Vite config, generic app, 280 and 380 px × light/dark × Kit/look-pack × EN/VI, home + both screens + after Disconnect | no horizontal overflow; screen titles take focus; last row reachable by keyboard |
+| Real-panel render | Chrome via the app's Vite config, generic app, 280 and 380 px × light/dark × Kit/look-pack × EN/VI, home + both screens + after Disconnect | no horizontal overflow; screen titles take focus; last row reachable by keyboard (pre-R1; not re-run after R1, which removed a button and changed no layout) |
+
+After the R1 fixes (Node 24, from `apps/desktop`):
+
+| Check | Command | Result |
+| --- | --- | --- |
+| Typecheck | `check:boundary` + `tsc -p .` + `tsc -p tsconfig.electron.json` + `tsc -p tsconfig.consumer-browser.json` | pass |
+| App-bots UI suite | `vitest run --project ui src/matrix/app-bots` | 20 files, 325 pass |
+| Electron focused | `vitest run --project electron electron/matrix/app-workspace.test.ts app-connection.test.ts app-host-composition.test.ts app-manage-target.test.ts ui-preload.test.ts` | 5 files, 198 pass |
+| Lint | `eslint` on changed files | 0 errors on changed files except the pre-existing `shared/matrix.ts` import-order errors on base; no warnings on changed lines |
+| Public guard | `python3 scripts/public_guard.py --base cb19d2fe --head HEAD` (repo root) | see commit report |
 
 Mutation checks: removing the wait-out in `refreshAfterMutation` fails the workspace ordering test;
 treating unknown proxy clean-up as done fails six renderer tests.
@@ -105,6 +118,37 @@ treating unknown proxy clean-up as done fails six renderer tests.
 Not run: Playwright E2E, packaging, installed-app behaviour, live two-account acceptance (plan §8.6
 live rows), and the L1 real-bytes wire fixtures (not yet produced; tests use hand-built bodies
 matching `matrix-app-links.ts` and `matrix-authority.ts`).
+
+## Round 1 review fixes (Codex Sol R1 HOLD, five P1) · December 12, 2026
+
+Review: coordinator session memory `integration-seams-1212/account-slice1-desktop-review-r1.md`.
+Each fix has a regression test that fails with the fix reverted (checked by temporarily
+reverting each one; all reverts restored).
+
+| Finding | Fix | Regression test(s) |
+| --- | --- | --- |
+| **P1-1** Account and Permissions stay stale after Connect/consent; bot status flattens a dead-lettered receipt; another device's unlink is invisible | Workspace `connectionStatus(appId)` (IPC `appConnectionStatus`, bridge `connectionStatus`): the connection GET through `connectionFrom`, no `settle()`, no view/participant/flow change. The panel reads it beside the bot status as one reconciliation (one ticket, `round` on each answer) on panel show, screen open, binding change, catalog facts (link state/mode, consent, disclosure, availability) and link-flow slot changes, after either action and on Check again. A value kept from before is stale (no destructive action) until the current read lands; while the connection read is under way the status does not stand in for it; a failed connection read leaves the status shown as stale. Only reads of the same round are compared. Pending/unconfirmed receipts get a read-only Check again | `manage-sections.test.tsx`: "reads both projections again when a Connect or consent change reaches a panel that stays mounted", "reads again each time the panel comes back on screen…", "draws a dead-lettered provider receipt … as needing attention, not finishing", "shows an unlink made on another device…"; `account-state.test.ts`: "compares only reads from the same check…", "draws a dead-lettered receipt…", "shows nothing from the status while the connection read is under way…"; `app-workspace.test.ts`: "reads the connection through the strict decoder and settles nothing" |
+| **P1-2** "Try clean-up again" re-sent Disconnect unconfirmed | Removed (`retryCleanup`, `cleanupRetry` copy). `AccountView.recheck` drives a read-only Check again | "never undoes a link made again elsewhere: Check again only reads, and Disconnect asks again"; "reports a local clean-up failure apart from the unlink, and offers only a read-only Check again"; account-state "keeps unknown proxy clean-up pending…" asserts `recheck` and no `cleanupRetry` |
+| **P1-3** Catalog adoption cancelled the in-flight Disconnect and discarded its confirmed answer | `app-connection.ts`: a Disconnect operation is marked `disconnect: true`; `cancel()` (Connect's cancel and the workspace's `invalidateApp`) leaves it to finish. Only a newer begin, dispose or a lost owner supersede it | `app-connection.test.ts` "keeps a confirmed answer when Connect is cancelled while the Disconnect is in flight"; `app-workspace.test.ts` "keeps a confirmed disconnect answer when a catalog adopts the unlink before the POST returns" (the reviewer's probe: catalog → disconnect → catalog → connection → catalog) |
+| **P1-4** Withdraw had no reliable post-mutation catalog read; panel used `bridge.refresh()` (early return while busy) | The revoke moved into the workspace (`revokeBot`): it cancels any open Connect flow, revokes beside the view-partition clear, drops joined status reads and **awaits** `refreshAfterMutation()`. That function now counts refresh starts: it waits out a refresh begun before the call and then runs a fresh one, or joins one begun after it, and resolves only once a post-mutation catalog read has landed. The panel no longer calls `bridge.refresh()`; it re-reads status and connection | `app-workspace.test.ts` "reads the catalog again after the revoke even when an older read is still running" (older catalog resolving after revoke; newer one runs and is published), "joins a refresh that began after the revoke instead of returning before it lands"; renderer "withdraws the chat permission…" asserts no `refresh` and fresh reads of both projections |
+| **P1-5** Destructive commands dropped the dialog binding at IPC | `MatrixAppManageTarget` (`scope` = `petScope`, user, device, room, app version) is captured with the dialog and sent with `connection(…,'disconnect',{expect})` and `botRevoke(appId, expect)`. Main parses it strictly (`app-manage-target.ts`) and builds `current()` from its own live state (`liveManageTarget` in `main.ts`). The workspace checks it before any side effect, and it is checked again right before the request leaves (`appRequest`/`appBotRequest` `current` option, after the grant read). A mismatch answers `{ outcome: 'not_sent' }`; the renderer reports nothing and re-reads. Callers without a binding (Apps page, Settings) keep their behaviour. Server payloads are unchanged | `app-manage-target.test.ts` (stale scope, account, device, room, version; strict shape); `app-workspace.test.ts` "sends nothing and touches nothing when the dialog binding no longer holds", "answers not_sent and keeps the link when the binding fails at dispatch", revoke "sends nothing when the dialog binding no longer holds, before or at dispatch"; `app-connection.test.ts` "answers not_sent, reads nothing and keeps the link…"; `ui-preload.test.ts` "carries the dialog binding with Disconnect and Withdraw…"; renderer "reports nothing when main refuses a command…" |
+
+P2 dispositions:
+
+- **Delayed default page reopening an abandoned dialog — fixed.** The default page never runs over
+  a management screen opened before the menu arrived (`panel.tsx`), and a confirmation is dropped
+  whenever the screen changes (`useAppManage({ screen })`). Tests: "keeps a management screen
+  opened before the menu arrives…", "drops an open confirmation when its screen is left".
+- **Bot API confirm copy — fixed.** `confirmBodyPages` (EN/VI) is now neutral ("Atum will withdraw
+  this permission. Messages you send in the chat still reach {app}."); still unreachable while
+  `BOT_API_WITHDRAW_ENFORCED = false`. Copy stays provisional for the copywriting owner.
+- **No-bot reachability — left open.** Workbench mounts the panel only for a direct bot room; a
+  desktop host entry for connection-only apps needs a host decision (slice 2+).
+
+Known residual (recorded, not blocking): if the binding fails in the moment between the
+workspace's pre-check and dispatch (only the grant read is in between), local closure (views,
+participant) may already have run; the workspace then drops its local withdrawal and reads the
+catalog again, so pages reopen on demand and the link is untouched.
 
 ## Left for later slices
 
