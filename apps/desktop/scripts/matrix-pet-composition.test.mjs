@@ -2,7 +2,7 @@ import path from 'node:path'
 
 import { expect, it } from 'vitest'
 
-import { matrixPetRendererModules } from './matrix-pet-composition.mjs'
+import { assertMatrixPetPresentationPaths, matrixPetRendererModules } from './matrix-pet-composition.mjs'
 
 const root = '/workspace/apps/desktop'
 it('allows only presentation modules and ignores framework package locations', () => {
@@ -63,6 +63,31 @@ it('allows the pet chat box and its shared presentation, recording the kit icons
     'src/matrix/pet/chat-box.tsx',
     'src/matrix/pet/pet-face.tsx'
   ])
+})
+it('allows the kit composer footer row and its class merger that the shared composer surface renders', () => {
+  const ids = [
+    '/workspace/packages/atum-kit/src/composer/cn.ts',
+    '/workspace/packages/atum-kit/src/composer/composer-footer.tsx',
+    path.join(root, 'src/app/chat/composer/composer-surface.tsx')
+  ]
+  const modules = matrixPetRendererModules(ids, root)
+  expect(modules).toEqual([
+    '@atum/kit/src/composer/cn.ts',
+    '@atum/kit/src/composer/composer-footer.tsx',
+    'src/app/chat/composer/composer-surface.tsx'
+  ])
+  // The shipped manifest is re-checked by the artifact audit with the same allowlist.
+  expect(() => assertMatrixPetPresentationPaths(modules)).not.toThrow()
+})
+it('still rejects the rest of the kit composer: its barrel, the model chip and its controls', () => {
+  for (const file of ['index.ts', 'model-picker-trigger.tsx', 'composer-control.tsx', 'composer-footer.ts', 'cn.tsx']) {
+    expect(() => matrixPetRendererModules([`/workspace/packages/atum-kit/src/composer/${file}`], root)).toThrow(
+      'matrix_pet_composition_denied'
+    )
+  }
+  expect(() => assertMatrixPetPresentationPaths(['@atum/kit/src/composer/model-picker-trigger.tsx'])).toThrow(
+    'matrix_pet_composition_denied:manifest'
+  )
 })
 it('still rejects the rest of the kit, other workspace packages and the general chat', () => {
   for (const id of [

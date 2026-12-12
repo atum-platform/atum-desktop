@@ -178,6 +178,28 @@ Proof run (2026-12-12, `chat-model-picker`, 280/400/700 px x EN/VI x light/dark)
 | Browser proof, 280/400/700 x EN/VI x light/dark | 12 of 12 pass |
 | `python3 scripts/public_guard.py --base origin/main --head HEAD` | PASS |
 
+## CI fix: the pet overlay bundle gate (2026-12-12)
+
+Hosted `client` failed on `3af3f90f` in "Build canonical Matrix bundles" with
+`matrix_pet_composition_denied:…/packages/atum-kit/src/composer/cn.ts`. The pet overlay renderer is a security
+boundary: `apps/desktop/scripts/matrix-pet-composition.mjs` checks the built graph and admits only presentation
+modules. The pet chat box (`src/matrix/pet/chat-box.tsx`) shares `composer-surface.tsx`, which imported the
+`src/composer` barrel, so all five composer files (barrel, `cn`, footer, control, model chip) entered the pet.
+
+- `composer-surface.tsx` now imports `src/composer/composer-footer` directly (it only renders the footer). The
+  pet graph now holds just `cn.ts` (clsx + tailwind-merge) and `composer-footer.tsx` (markup and classes). Both
+  were read and are pure presentation: no Electron, Matrix, network, storage or account access.
+- `KIT_MODULE` and the `@atum/kit/` part of `ALLOWED` admit exactly `src/composer/(?:cn\.ts|composer-footer\.tsx)`;
+  the barrel, the control and the model chip stay denied. The header comment, broken since the public snapshot,
+  now explains the boundary and why these two files are allowed.
+- `matrix-pet-composition.test.mjs` admits the two files (through both the graph check and the manifest check the
+  ship-artifact audit uses) and proves the barrel, `model-picker-trigger.tsx` and `composer-control.tsx` are denied.
+
+The pet renderer step of `build-matrix-candidate.mjs` was run alone (the same vite config, input and
+`matrixPetCompositionEvidence` plugin), since the disk could not hold the full candidate build. It fails on
+`b95b2834` with the CI error and passes with the fix. The manifest lists `@atum/kit/src/composer/cn.ts` and
+`@atum/kit/src/composer/composer-footer.tsx` and no other composer file.
+
 ## What is left (slice 2 and later)
 
 - Move the T3 card (`ComposerSurface` `t3` recipe and its "T3 composer" paint in `styles.css`) into the Kit, so the

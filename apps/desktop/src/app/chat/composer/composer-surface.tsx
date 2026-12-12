@@ -5,7 +5,9 @@ import { composerFill, composerSurfaceGlass } from '@/components/chat/composer-d
 import { cn } from '@/lib/utils'
 
 // Source path, not '@atum/kit/composer': worktrees link node_modules to a shared checkout (see lib/phosphor-icon.tsx).
-import { ComposerFooter } from '../../../../../../packages/atum-kit/src/composer'
+// The footer's own file, not the barrel: the pet overlay shares this surface, and its bundle gate admits
+// only the footer and `cn` (scripts/matrix-pet-composition.mjs).
+import { ComposerFooter } from '../../../../../../packages/atum-kit/src/composer/composer-footer'
 
 /** The `t3` recipe's feedback slot, above the footer row (null outside it). */
 const ComposerFeedbackSlot = createContext<HTMLElement | null>(null)
