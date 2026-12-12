@@ -8,7 +8,7 @@ has both controls, sliders sit immediately left of `+`, and `+` stays rightmost 
 
 | Screen | Before | After | Opens |
 | --- | --- | --- | --- |
-| Chats | gear in the panel foot | Search → Filter → **sliders** → + | Settings › Screens › Chat |
+| Chats | gear in the panel foot | Search (Filter inside) → **sliders** → + | Settings › Screens › Chat |
 | Atum Drive | gear in the panel foot | Search → **sliders** → + | Settings › Screens › Drive |
 | Discover | gear in the panel foot | Search → **sliders** (Discover has no plus) | Settings › Screens › Discover |
 | Team space | gear in the panel foot, next to Add people | Search → **sliders** → + | Settings › Team Space |
@@ -41,3 +41,5 @@ has both controls, sliders sit immediately left of `+`, and `+` stays rightmost 
 - `vitest --project ui` on `src/matrix/app.test.tsx` plus the drive, store, team-space, company-workspace,
   roster-filter and panel-search tests; `tsc --noEmit -p apps/desktop/tsconfig.json`; ESLint on the changed files
   (no new warnings).
+
+The existing Chats filter sits inside Search, with its own trigger outside the input label. The two adjacent header actions are Preferences and New. The Work branch uses the same arrangement.

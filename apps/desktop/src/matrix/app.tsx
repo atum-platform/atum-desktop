@@ -8224,18 +8224,20 @@ function MatrixRoster({
           label={t.atum.roster.search}
           onValueChange={setQuery}
           placeholder={searchScope === 'device' ? searchCopy.privatePlaceholder : t.atum.roster.searchPlaceholder}
+          searchFilter={
+            <MatrixRosterFilterButton
+              available={rosterFilters}
+              onSearchScopeChange={changeSearchScope}
+              onValueChange={filter => {
+                if (snapshot.identity?.userId) {
+                  rememberMatrixRosterFilter(snapshot.identity.userId, filter)
+                }
+              }}
+              searchScope={searchScope}
+              value={rosterFilter}
+            />
+          }
           value={query}
-        />
-        <MatrixRosterFilterButton
-          available={rosterFilters}
-          onSearchScopeChange={changeSearchScope}
-          onValueChange={filter => {
-            if (snapshot.identity?.userId) {
-              rememberMatrixRosterFilter(snapshot.identity.userId, filter)
-            }
-          }}
-          searchScope={searchScope}
-          value={rosterFilter}
         />
         {/* Chat preferences: Settings › Screens › Chat, left of the plus (owner 2026-12-12). */}
         {onOpenSettings && (

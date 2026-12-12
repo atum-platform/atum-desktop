@@ -18391,7 +18391,7 @@ describe('the rail goes where it is clicked, the first time', () => {
     expect(place('Chats')).toBe('page')
   })
 
-  // Owner 2026-12-12: each screen's own preferences wear sliders, left of the plus on the search row (Search → filter →
+  // Owner 2026-12-12: each screen's own preferences wear sliders, left of the plus on the search row (Search →
   // sliders → +); the gear is the account's global Settings alone, and no screen keeps a second preferences button.
   it('puts each screen’s sliders preferences left of its plus and keeps the gear for global Settings', async () => {
     const friend = { id: '!friend:test', name: 'Friend', membership: 'join' as const, direct: true, encrypted: true,
@@ -18431,16 +18431,16 @@ describe('the rail goes where it is clicked, the first time', () => {
       return { row, button }
     }
     const order = (row: HTMLElement) => [...row.querySelectorAll('input, button')]
-      .filter(control => !control.closest('label')?.contains(control) || control.tagName === 'INPUT')
+      .filter(control => !control.closest('[data-atum-panel-search]') || control.tagName === 'INPUT')
       .map(control => control.tagName === 'INPUT' ? 'search' : control.hasAttribute('data-atum-screen-preferences') ? 'sliders'
         : control.hasAttribute('data-atum-create-menu') ? 'plus' : control.hasAttribute('data-atum-roster-filter') ? 'filter' : '?')
 
-    // Chats: Search → Filter → sliders → +. The filter stays its own menu with Unread and Favourites.
+    // Chats: Search (with Filter) → sliders → +. The filter stays its own menu with Unread and Favourites.
     const chats = window.document.querySelector<HTMLElement>('[data-atum-roster]:not([data-matrix-drive-sidebar]):not([data-matrix-store-sidebar])')!
     const chat = preferences(chats, 'Settings')
-    expect(order(chat.row)).toEqual(['search', 'filter', 'sliders', 'plus'])
+    expect(order(chat.row)).toEqual(['search', 'sliders', 'plus'])
     expect(chats.querySelector('[data-atum-roster-foot] [data-atum-roster-settings]')).toBeNull()
-    const filter = within(chat.row).getByRole('button', { name: 'Filter' })
+    const filter = within(chat.row.querySelector<HTMLElement>('[data-atum-panel-search]')!).getByRole('button', { name: 'Filter' })
     expect(icon(filter)).toBe('atum-icon-funnel-simple')
     fireEvent.pointerDown(filter, { button: 0 })
     const filters = await screen.findByRole('menu')
