@@ -1,167 +1,261 @@
-# Updater: custom code versus T3 native (12 December 2026)
+# Updater: custom code versus T3 native (12 December 2026, revision 2)
 
-**Why is it being refused?** The new Desktop ships the same Work version (0.1.40) as the one running, but Apple
-signing rewrites Work's server file on every build. A check of ours from 27 November reads "same version, different
-file" as an incompatible Work and cancels Restart. Both builds were fine. T3 has no such check, and it guards nothing.
+**Why is it being refused?** To decide whether the new Desktop carries the same Work, 0.20.73 compares a fingerprint
+of Work's signed server file. Apple signing stamps that file with a time on every build, so the same Work (0.1.40)
+reads as a different one and Restart is cancelled. A signed file's fingerprint is the wrong identity. Remove it.
 
 ## Owner summary
 
-1. **The refusal was a false alarm from custom code.** T3 has no such check. Recommendation: delete it.
-2. **T3 does not block Restart at all.** It warns that running tasks will be interrupted, stops its server, installs,
-   and threads continue afterwards. Our busy refusal and our Desktop-plus-Work pairing are both additions.
-3. **Work already ships inside the Desktop bundle.** The separate Work version buys nothing at Restart. Since 0.20.65
-   it has been bumped with almost every Desktop release, and 0.1.41 is 0.1.40's source renamed to pass the check.
-4. **Keep two custom pieces:** the staged install (the stock macOS installer failed on our bundle) and the launcher
-   that restores the previous version when a new one cannot open. Delete or shrink the rest: about 700 lines.
-5. **Plan:** 0.20.75 unblocks today's case. 0.20.76 removes the pin check and the busy refusal. 0.20.77 removes the
-   pairing. Each fix takes effect one release later, because the installed version is the one that refuses.
+1. **The refusal is a wrong check, not a real problem.** Both builds were fine. 0.20.75 compares the Work release
+   itself; 0.20.76 deletes the last fingerprint comparison. The question behind it (is this the same Work?) stays.
+2. **T3's auto-resume is real, but narrower than "everything resumes".** A Work thread that was running gets a new
+   "continue" turn after the restart, unless it was stopped, is waiting on an approval, or the setting is off. It
+   does not cover an assistant turn running on this Mac outside Work, a live terminal, or an unsaved form.
+3. **We keep Work's update safety.** It signs out old sessions, copies the database, and trial-starts the new Work
+   before committing. T3 has the same contract for its standalone server. We need it because Atum can roll the app
+   back and T3 cannot, and a restored database would otherwise bring a revoked login back to life.
+4. **We also keep:** the staged install and the launcher that restores the previous version; the rollback copy; and
+   refusals for an unsaved document, a download, a live terminal, and a sign-in or security step in flight. Each
+   prevents a named loss (section 4). The first draft's "delete about 700 lines" was wrong: most of that code stays.
+5. **Plan:** 0.20.75 is the intended bridge from .73 and .74, proven only when the signed restart with Work open
+   passes. 0.20.76 names the real reason, stops runs elsewhere from blocking, and deletes the fingerprint check.
+   0.20.77 at the earliest stops Work from deciding whether Desktop rolls back, and only after the proofs in 6.
 
-Method: read at `origin/main` `d25e123c`; T3 Code at `main`
-[`a5199e2c`](https://github.com/pingdotgg/t3code/tree/a5199e2c6ed8907841ae3c0d98292e3ee8daeeeb) (12 December).
-Atum paths are under `apps/desktop/`. T3 links are pinned to that commit, written `T3:` below.
+Method: Atum at `origin/main` `d25e123c` (paths under `apps/desktop/`), with 0.20.73 read at `ed03d3d3`. Work at
+`a939e271`, the commit 0.20.75 ships as Work 0.1.41 (`runtime-tools.json:37-43`). T3 Code at upstream `665d77d6`
+(12 December), written `T3:` below; links are at the end. PR #349 at `a355d3d0` plus its uncommitted round 2.
 
 ## 1. The refusal, step by step
 
 | Step | Where |
 | --- | --- |
-| Restart click reaches the quit handler's `prepare`, phase `work` | `electron/matrix/main.ts:18709-18710`, `:28446` |
-| `prepareUpdate` compares the running Work pin with the staged one | `electron/matrix/main-work.ts:1819-1824` |
-| Same version, different bytes: refused | before #344, `current.sha256 !== target.sha256` (commit `4c2c5704`, #149); now `workPinSwapRefusal`, `electron/work/session/update.ts:152-164` |
-| The bytes differ because signing timestamps `t3` on every build | `electron/work/session/update.ts:44-45`, `scripts/stage-work-runtime.mjs:74-78` |
-| The quit is cancelled with "workspace could not be saved" | `electron/matrix/main.ts:28423-28426`, `:18739-18742` |
-| The rail shows "Finish current work to restart." for any refusal | `src/matrix/updates/sidebar-pill.tsx:85`, `:105`; `src/matrix/updates/copy.ts:76` |
+| Restart reaches the quit handler's `prepare`, phase `work` | `electron/matrix/main.ts:18709-18710` |
+| With Work open, `prepareUpdate` compares the running Work pin with the staged one | `electron/matrix/main-work.ts:1812-1824` |
+| 0.20.73: same version and a different `sha256` is refused as `work_update_pin_incompatible` | `main-work.ts:1765-1773` at `ed03d3d3` |
+| That `sha256` is the digest of the server file `t3` after signing, and signing timestamps it on every build | `scripts/stage-work-runtime.mjs:73-82` |
+| The quit is cancelled with "workspace could not be saved" | `main.ts:18739-18742` |
+| The rail shows "Finish current work to restart." for every refusal | `src/matrix/updates/sidebar-pill.tsx:85`, `:105` |
 
-**The check protects nothing:**
+**What was wrong, and what was not.** The design asked for one decision that ties the shell target, the Work pin and
+the snapshot (`docs/plans/2026-11-27-updates-like-t3.md:98-100`). That needs a Work identity. The implementation
+used the signed file's digest, which answers "is this file intact?", and compared it across two builds.
 
-- With Work closed it is skipped: `if (!live) { … return null }` (`main-work.ts:1815-1818`).
-- On any ordinary start, a same-version Work simply starts: `if (!semver.gt(shipped.version, known.pin)) return`
-  (`electron/work/session/session.ts:152`). A DMG install of the same build takes that path.
-- A downgrade is already refused at start (`session.ts:149`).
-- The staged bundle is already sealed, signature-checked and notarisation-checked as a whole, nested runtime
-  included (`electron/atum-staged-swap/stage.ts:813-848`, re-checked at `:965` and `:987`).
+| Question | Right answer | State |
+| --- | --- | --- |
+| Is this the same Work release? | Version plus the release archive's digest (`archiveSha256`) | In 0.20.75 (#344, `electron/work/session/update.ts:152-159`) |
+| Is the shipped server file intact? | The file against its own manifest (`verifyPinDigest`, `update.ts:124-130`) | Unchanged; never compares two builds |
+| Same version, one pin without an archive digest | Falls back to comparing signed digests (`update.ts:161-163`) | **Delete in 0.20.76.** Every build from .75 records the archive, so the branch is dead |
 
-**How often it could fire.** Whenever Desktop moves and Work does not, with Work open at Restart. Version pairs on
-`main` where that happened since the check landed:
-
-| Desktop | Work |
-| --- | --- |
-| 0.20.56, .57, .58 | 0.1.26 |
-| 0.20.64, .65 | 0.1.32 |
-| 0.20.73, .74 (today) | 0.1.40 |
-
-From `package.json` and `runtime-tools.json` history. I did not check which of the earlier pairs shipped as
-releases, and I found a field report only for today's.
+**How often it could fire.** Whenever Desktop moved and Work did not, with Work open at Restart. Version pairs on
+`main` where that happened: 0.20.56 to .58 (Work 0.1.26), 0.20.64 and .65 (0.1.32), 0.20.73 and .74 (0.1.40). I did
+not check which of the earlier pairs shipped, and I found a field report only for today's.
 
 ## 2. What T3 does natively
 
 | | T3 Code | Atum today |
 | --- | --- | --- |
-| Check, download, state machine, polling | `DesktopUpdates.ts`, `updateMachine.ts` | **Vendored whole** (`vendor/t3-updates/`, manifest pins) |
-| Install | Stock Squirrel.Mac: `quitAndInstall` ([T3: DesktopUpdates.ts:1027](https://github.com/pingdotgg/t3code/blob/a5199e2c6ed8907841ae3c0d98292e3ee8daeeeb/apps/desktop/src/updates/DesktopUpdates.ts#L1027)) | Custom staged swap, bound at `electron/t3-updates/mac.ts:239` |
-| Refuses Restart when | Already quitting, no download, or another update action ([T3: :964-993](https://github.com/pingdotgg/t3code/blob/a5199e2c6ed8907841ae3c0d98292e3ee8daeeeb/apps/desktop/src/updates/DesktopUpdates.ts#L964-L993)). **Never because work is running** | Busy gate, pin check, terminal, browser, document, owner change |
-| Tells the user | "Any running tasks will be interrupted" ([T3: desktopUpdate.logic.ts:207](https://github.com/pingdotgg/t3code/blob/a5199e2c6ed8907841ae3c0d98292e3ee8daeeeb/apps/web/src/components/desktopUpdate.logic.ts#L207-L223)) | One red line for every cause |
-| Drain | Stops each backend: SIGTERM, 5 s grace, 7 s cap ([T3: DesktopBackendManager.ts:50-57](https://github.com/pingdotgg/t3code/blob/a5199e2c6ed8907841ae3c0d98292e3ee8daeeeb/apps/desktop/src/backend/DesktopBackendManager.ts#L50-L57)) | Own quit teardown; Work gets 0.6 s (`electron/work/sidecar/supervisor.py:160-162`) |
-| Thread resume | Server writes a continuation intent per running thread at shutdown, then continues it after start ([T3: ProviderRuntimeRecoveryService.ts:1203](https://github.com/pingdotgg/t3code/blob/a5199e2c6ed8907841ae3c0d98292e3ee8daeeeb/apps/server/src/orchestration-v2/ProviderRuntimeRecoveryService.ts#L1203-L1262), [RestartContinuation.ts](https://github.com/pingdotgg/t3code/blob/a5199e2c6ed8907841ae3c0d98292e3ee8daeeeb/apps/server/src/orchestration-v2/RestartContinuation.ts#L39-L43)). On by default | **Same code**: it is inside the Work binary |
-| Database on a desktop update | Nothing special: the new server migrates forward on start | Snapshot, trial, commit, rollback, paired with the Desktop swap |
-| Snapshot / trial / commit | Only in T3's *service launcher*, for a standalone server ([T3: 07_server-updates.md](https://github.com/pingdotgg/t3code/blob/a5199e2c6ed8907841ae3c0d98292e3ee8daeeeb/docs/internals/07_server-updates.md)) | Re-implemented in Electron main (`electron/work/session/update.ts`) |
-| App rollback | None | Launcher restores the previous bundle |
+| Check, download, state machine | `DesktopUpdates.ts`, `updateMachine.ts` | **Vendored**: 24 files pinned in `vendor/t3-updates/manifest.json` |
+| Install | Stock Squirrel.Mac: `quitAndInstall` ([T3: DesktopUpdates.ts:1027][t3-install]) | Custom staged swap, bound at `electron/t3-updates/mac.ts:239` |
+| Refuses Restart when | Already quitting, no matching download, or another update action ([T3: :964-998][t3-install]). Never because work is running | Section 5 |
+| Tells the user | "Any running tasks will be interrupted" ([T3: desktopUpdate.logic.ts:207-223][t3-warn]) | One red line for every cause; #349 replaces it |
+| Stops its server | SIGTERM, 5 s grace, then waits for the exit even past its 7 s warning ([T3: DesktopBackendManager.ts:46-53, :345-372][t3-stop]) | Work gets 0.6 s, then SIGKILL (`electron/work/sidecar/supervisor.py:153-169`) |
+| Database on a desktop update | The new server migrates forward on start. No snapshot, no trial | Work's update transaction (section 4) |
+| Snapshot, trial, commit | Only for a standalone server, in T3's service launcher ([T3: 07_server-updates.md:17-28][t3-contract]) | The same contract, run by Electron main (`work/session/update.ts:26-38`) |
+| App rollback | None; never downgrades ([T3: :596][t3-install]) | The launcher restores the previous bundle |
 
-**Is the updater grafted whole?** The service and UI logic are. The install step, the Work database transaction and
-the admission gate are ours. Work is T3's server and web client; Atum Desktop is its own Electron shell, so T3's
-shell cannot be taken as is. Thread resume is fully native and was never the reason for a refusal.
+**Is the updater grafted whole?** No. It is a selective graft: the files in the manifest are T3's, checked by
+`vendor/t3-updates/sync.py`. The install step, Work's update transaction and the admission gates are Atum's. Work is
+T3's server and web client, but Atum Desktop is its own Electron shell, so T3's shell is not taken as is.
 
-### What Atum re-implemented, and why
+### What auto-resume covers
 
-| Piece | Stated reason | Source |
-| --- | --- | --- |
-| Staged swap instead of Squirrel | Squirrel fetches the ZIP at Restart, late for our bundle; stock qualification failed on the Mac mini | `docs/plans/2026-11-27-updates-like-t3.md:5`; `eb05313b` (11 Nov); `docs/updater-first-launch-rollback-p0-1210.md:295` |
-| Work update driver | T3's launcher has no hook for an auth reset and prints the pairing token to a log | `electron/work/session/update.ts:26-38`; `0bffe82b` (21 Nov) |
-| Desktop-plus-Work pairing | One commit decision for the shell target, the Work pin and the snapshot | plan `:98`, `:130`; `4c2c5704` (#149) |
-| Pin check at Restart | Came with the pairing; no separate reason recorded | `4c2c5704` (#149) |
-| Busy gate | A proposed default: "irreplaceable local activity" delays Restart. Not an incident | plan `:107`, `:171` |
-| First-launch wait (90 s) and `gave-up` | Fix for the 0.20.72 rollback of a healthy launch, which the pairing caused | #333, `docs/updater-first-launch-rollback-p0-1210.md` |
-
-## 3. Is the separate Work version necessary?
-
-**No, not at Restart.** Work can ride as one unit with Desktop: one version, one signature, T3's resume doing the rest.
-
-| Concern | Finding |
+| Fact | Evidence |
 | --- | --- |
-| Bundle size, Squirrel failure | No change. Work is already inside the bundle (`scripts/stage-work-runtime.mjs`); nothing downloads a standalone Work (`docs/desktop-update-graft-2026-11-27.md:55-56`). |
-| Work state and migrations | Migrations only go forward. Two things are needed: refuse a downgrade (exists, `session.ts:149`) and snapshot the database before a version-changing start. Neither needs a check at Restart or a pairing. |
-| Provider idle auto-update | Unaffected. It calls Work's own `server.updateProvider` at runtime (`docs/provider-auto-update-idle-1209.md:10-17`); providers live outside the bundle. |
-| Signing, notarisation | Signing the nested runtime is what created "same version, different bytes". As one unit, the bundle's signature and seal are the only integrity check. Delete the `pin.json` digest comparisons. |
-| Rollback | Desktop rolls back only before its window is confirmed. If Work starts only after that, a rolled-back launch never touched Work's data, so nothing needs pairing. After that it is forward only, as in T3 (`setAllowDowngrade(false)`, [T3: :596](https://github.com/pingdotgg/t3code/blob/a5199e2c6ed8907841ae3c0d98292e3ee8daeeeb/apps/desktop/src/updates/DesktopUpdates.ts#L596)). |
+| At shutdown the server records a continuation for each eligible running thread | Work `apps/server/src/orchestration-v2/ProviderRuntimeRecoveryService.ts:1181-1237` |
+| After start, the thread gets a **new turn** that says "Continue where you left off", not the old turn resumed | [T3: RestartContinuation.ts:39-40][t3-cont] |
+| Nothing is recorded when the setting is off, globally or for the project | Work `ProviderRuntimeRecoveryService.ts:1182-1196` |
+| No continuation for an archived, deleted, settled or snoozed thread, a turn that already ended (a user stop included), or one waiting on an approval or a secret | [T3: RestartContinuation.ts:44-80][t3-cont] |
+| The setting defaults to on, but a Work trial started without an update plan writes it as off when it is absent | Work `packages/contracts/src/settings.ts:1424-1426`; `supervisor.py:427-431` |
+| Atum gives Work 0.6 s to do the shutdown write. Not measured | `supervisor.py:153-169` |
 
-What stays of the Work version: `runtime-tools.json` as the build's lock on which archive to fetch (commit and
-SHA-256), and the per-home record of the last version that wrote the database. Both are internal.
+So: **yes for an eligible Work thread, as a fresh continuation turn; unproven on Atum's 0.6 s stop; no for anything
+outside Work.** T3's own 5 s grace does not prove it on a loaded Mac either, because T3 waits for the exit.
 
-This is already how a DMG install behaves: no swap journal, no Work plan
-(`docs/updater-first-launch-rollback-p0-1210.md:309`).
+## 3. Can Work ride the Desktop bundle as one versioned unit?
+
+**Shipped as one unit: yes, already.** Work is inside the bundle, under the bundle's signature and notarisation
+(`scripts/stage-work-runtime.mjs`; `electron/atum-staged-swap/stage.ts:813-848`). Nothing downloads Work separately.
+
+**One version number: no.** Work's data needs its own identity, for three reasons:
+
+| Reason | Evidence |
+| --- | --- |
+| Work's database only moves forward, and Atum can roll the app back. An older Work must never open a newer home | `electron/work/session/session.ts:132-151` (`work_pin_downgrade`) |
+| One Desktop serves several account homes, and a dormant one can sit on an older Work for weeks | `electron/atum-staged-swap/work-selection.ts:11-24`; `docs/desktop-update-graft-2026-11-27.md:78-81` |
+| A Work update signs out every session and takes a snapshot. Tying it to the Desktop version would do that on every Desktop release | `work/session/update.ts:307-316` |
+
+The identity must be the **release** (version plus archive), never the signed file. One rule is missing: a Work
+version must always mean the same contents. Today a same-version Work with a different archive starts as if nothing
+changed (`session.ts:152`): no snapshot, no trial, no sign-out, and T3's migrator skips or rejects any migration at
+or below the home's highest recorded ID (Work `apps/server/src/persistence/Migrations.ts:243-273`). Enforce it in
+release tooling: `runtime-tools.json` may not reuse a Work version for a different archive, or lower it.
+
+**What this already buys.** From 0.20.75 a Desktop-only release keeps the same Work version and archive and passes
+the check. Renaming Work to cross the check (0.1.41 is 0.1.40's source) is not needed again.
 
 ## 4. Verdict, piece by piece
 
-| Piece | Where | Verdict | Why, and evidence |
+| Piece | Where | Verdict | The failure it prevents, or why it goes |
 | --- | --- | --- | --- |
-| Pin check at Restart | `update.ts:132-164`, `main-work.ts:1819-1826` | **Delete** | Section 1. Replace with a build-time check that the Work version never goes down. |
-| Pairing: journal `work`, `prepareUpdate`, `resumeUpdate`, durable selection | `main-work.ts:1812-1877`, `atum-staged-swap/work-selection.ts`, `state.ts:188-219`, `main.ts:18635`, `:28237-28241` | **Delete** | Its only field record is two P0s: #333 (a healthy launch rolled back) and today. No recorded case of it saving a failed Work update. |
-| 90 s owner wait | `atum-staged-swap/first-launch.ts:34-145`, `main-work.ts:1845-1863` | **Delete** | Exists only to make the pairing survive a slow Mac. |
-| Backup held until Work is on the new pin | `main.ts:18612-18617`, `stage.ts:702-704` | **Delete** the Work condition | Can block every later update with "Rollback copy still retained" (`docs/updater-first-launch-rollback-p0-1210.md:111`). |
-| Trial and commit handshake, auth reset before snapshot | `update.ts:301-378` | **Delete** after the pairing | T3 Desktop does not use it. Treat "server ready" as success. The reset needs a security read first (`update.ts:34-37`). |
-| Snapshot and restore of the Work database | `update.ts:414-473` | **Keep**, about 60 lines | Platform limit: no down migrations. The fork is about 30 migrations behind upstream (105 against 135), so a catch-up runs many at once. No incident yet. |
-| Busy gate | `desktop-services.ts:133`, `:150-151`; `main.ts:18649-18679`, `:28452`, `:5467-5480` | **Replace with T3 native** | No incident; a plan default. Ordinary Quit already drains turns with a 15 s cap (`main.ts:28350`, `runtime-drain.ts:17`); Restart can use the same drain behind T3's warning. Short account and security operations: wait for them, do not refuse. |
-| Terminal checks | `main.ts:18705`, `main-work.ts:1826-1827` | **Replace with T3 native** | T3 warns and stops its terminals. |
-| Document checkpoint, active download | `main.ts:28445`, `:18653` | **Keep** | Unsaved work would be lost, and nothing restores it. Say which one in the message. |
-| Drain | `main.ts:28325-28417`, `main-work.ts:1730-1754` | **Keep** | It is the ordinary Quit path; Hermes, Matrix, Drive and devices have no T3 equivalent. Simplify: give Work T3's 5 s. |
-| Staged swap | `atum-staged-swap/stage.ts`, `state.ts`, `store.ts`, `cleanup.ts` | **Keep** | Stock ShipIt kept the old app on the Mac mini (`docs/updater-first-launch-rollback-p0-1210.md:295`, `eb05313b`); 757 MB ZIP, 1.9 GB unpacked (`mac.ts:183`, `stage.ts:693`). Simplify: drop the Work fields. |
-| Waiter and recovery | `atum-staged-swap/waiter.ts`, `recovery.ts` | **Keep** | A build that cannot open cannot update itself. Restart loops needed a fix in 0.20.64 (`1f2afb0d`). Simplify: recovery no longer reads Work. |
-| First-launch markers (`started`, `shown`, `gave-up`) | `store.ts`, `cleanup.ts:81-116`, `state.ts:245-263` | **Keep** | They are the launcher's health signal. `shown` moves back to "window and chat engine up". |
-| Swap seam (`pendingUpdateSwap`) | `main.ts:2290`, `:18687-18745`, `:28419-28461` | **Keep** | Binds T3's `quitAndInstall` to our teardown. Drop its `work` phase. |
-| One message for every refusal | `sidebar-pill.tsx:85`, `:105`, `:221` | **Replace with T3 native** | T3 shows the service's own message ([T3: desktopUpdate.logic.ts:225-231](https://github.com/pingdotgg/t3code/blob/a5199e2c6ed8907841ae3c0d98292e3ee8daeeeb/apps/web/src/components/desktopUpdate.logic.ts#L225-L231)). |
+| Signed-digest comparison across builds | `ed03d3d3` `main-work.ts:1768-1771`; today `update.ts:161-163` | **Delete** (0.20.76) | Prevents nothing. It refused two good builds |
+| Release identity at Restart: version not lower, same version means same archive | `update.ts:152-159`, `main-work.ts:1819-1824` | **Keep** | An older Work on a newer home; two Work builds under one version |
+| Server file against its own manifest | `update.ts:124-130` | **Keep** | A build whose Work cannot start would fail its first launch and roll back |
+| Per-home pin check at every start | `session.ts:132-164` | **Keep** | The same downgrade on a DMG install or a dormant account, where no Restart check runs |
+| Sign-out of old sessions before the snapshot and after any restore | `update.ts:307-309`, `work/session/reset.ts` | **Keep** | A restored older database makes a revoked cookie valid again (`reset.test.ts:91-105`) |
+| Snapshot, trial, and the selected version recorded before the child is acknowledged | `update.ts:311-373` | **Keep** | A failed migration with no way back. A rewind after the new Work may already have acted, which erases the record of an outside action so it can repeat. This is T3's contract ([T3: 07_server-updates.md:17-28][t3-contract]; Work `apps/server/src/serverRuntimeStartup.ts:678-709`) |
+| Forward recovery when the acknowledgement is lost | `update.ts:361-367` | **Keep** | Same: once selected, never restore |
+| Pairing: one decision for shell and Work (journal `work`, `prepareUpdate`, `resumeUpdate`, durable selection) | `main-work.ts:1812-1877`, `atum-staged-swap/work-selection.ts`, `state.ts:188-219` | **Keep for now.** Replace with an ordering rule in slice D, after its proofs | Work moving a home forward, then the shell rolling back to a build that cannot read it. Its cost was the 0.20.72 rollback (#333) |
+| 90 s owner wait on first launch | `atum-staged-swap/first-launch.ts`, `main-work.ts:1835-1863` | **Keep** while the pairing stays | A slow Mac turning a healthy launch into a rollback |
+| Rollback copy held while any home is on the old Work | `main.ts:18612-18617`, `stage.ts:696-704` | **Keep**; bound its block on later updates | It is the last signed build that can read a home not yet updated (`docs/desktop-update-graft-2026-11-27.md:78-81`) |
+| Broad busy gate (any invocation, waiting turn, pending message) | `main.ts:5467-5480`, `desktop-services.ts:133` | **Replace** (#349) | Section 5. Most of what it counted was never at risk |
+| Terminal, agent browser, document and download refusals | `main.ts:18705-18707`, `main-work.ts:1826-1827` | **Keep**, each named | Section 5. Nothing restores a PTY, a form or an unsaved document |
+| Quit drain | `main.ts:28325-28417`, `electron/matrix/runtime-drain.ts` | **Keep**; give Work T3's 5 s and wait for its exit | It is the ordinary Quit path. Hermes, Matrix, Drive and devices have no T3 equivalent |
+| Staged swap | `atum-staged-swap/stage.ts`, `state.ts`, `store.ts`, `cleanup.ts` | **Keep** | The stock updater failed qualification on the Mac mini: ShipIt kept the old app (`docs/updater-first-launch-rollback-p0-1210.md:293-304`) |
+| Waiter and recovery | `atum-staged-swap/waiter.ts`, `recovery.ts` | **Keep** | A build that cannot open cannot update itself (`…-p0-1210.md:11-25`) |
+| First-launch markers | `store.ts:246-260`, `cleanup.ts` | **Keep**; a failed `shown` write must be visible | They are the launcher's health signal. `markShown` swallows a write error today (`store.ts:256-260`) |
+| Swap seam (`pendingUpdateSwap`) | `main.ts:18687-18745` | **Keep** | Binds T3's `quitAndInstall` to Atum's teardown |
+| Remote update handoff | `electron/t3-updates/work-handoff.ts`; caller `main.ts:21962`, `desktop-services.ts:137` | **Keep** | The host side of T3's "update the desktop from a paired client" |
+| Provider idle updates | `work/provider-updates/coordinator.ts:337-375`, `main-work.ts:1184-1237` | **Keep**, independent | Never interrupts a turn; bound to one Work incarnation. No updater change may alter its start and stop |
+| One message for every refusal | `sidebar-pill.tsx:85`, `:105` | **Replace** (#349) | T3 shows the service's own error ([T3: desktopUpdate.logic.ts:225][t3-warn]) |
 
-The 700-line figure is an estimate of product code removed, tests excluded: `work-selection.ts` (69), most of
-`first-launch.ts` (241) and `update.ts` (499), and the prepare and resume blocks in `main-work.ts`.
+**Line count.** The first draft's 700 lines is withdrawn. Certain in 0.20.76: one branch and one refusal code.
+Slice D could remove `work-selection.ts` (69 lines), the owner wait and `resumeUpdate`, but it must keep reading the
+old journal, so the net is unknown until D is designed. Kept: `update.ts` (499), `reset.ts` (194),
+`work-handoff.ts` (125).
 
-## 5. Plan
+**The 0.20.72 cause is inferred.** The log shows the new build quitting itself 6 s into a healthy launch. Which
+statement threw is unproven (`docs/updater-first-launch-rollback-p0-1210.md:70-83`).
 
-A Restart is decided by the **installed** version, so a fix in release N first helps the hop from N to N+1.
+## 5. What an update restart interrupts
 
-| Release | Slice | Repo | What the owner sees |
-| --- | --- | --- | --- |
-| 0.20.75 | #344 and Work 0.1.41 (cut in #345; stable still needs the 0.20.73 restart proof, `docs/desktop-0.20.75-cut-1212.md`) | atum-desktop | Restart from 0.20.73 or 0.20.74 works, because Work's version differs. |
-| 0.20.76 | **A.** The lane in flight: a refusal names its real cause. | atum-desktop | A true sentence in place of "Finish current work". |
-| 0.20.76 | **B.** Delete the pin check at Restart. Add the build-time check. | atum-desktop | From 0.20.76 on, Work's version never blocks Restart. |
-| 0.20.76 | **C.** Busy gate becomes T3's warning plus the existing drain. Work gets a 5 s stop. | atum-desktop | From 0.20.76 on, Restart works mid-task; Work threads continue. |
-| 0.20.77 | **D.** Remove the pairing. Confirm the launch when the window and chat engine are up. Work never starts on an unconfirmed launch. | atum-desktop | No rollback caused by Work; no 90 s wait. |
-| 0.20.78 | **E.** Shrink the Work driver to snapshot, restore and downgrade refusal. | atum-desktop | Nothing visible. |
-| later | **F.** Stop bumping Work for Desktop-only releases. Catch the fork up to upstream once E is proven. | release tooling, atum-work | One version. |
+T3's continuation restores one thing: a Work thread. Each other activity needs its own answer.
 
-Each slice needs the two-hop acceptance #333 used (old → fixed, fixed → next) on the Mac mini with Work open.
-Slice D's first hop runs 0.20.76's swap and recovery against 0.20.77's first launch; test that mix explicitly.
+| Activity at Restart | Restored afterwards? | Disposition |
+| --- | --- | --- |
+| Work thread running | A new continuation turn, when eligible (section 2) | Warn. Never refuse |
+| Assistant turn waiting, running on another Mac, or stale | Durable, or not in this process | Never refuse (#349) |
+| Assistant turn executing in Hermes on this Mac | Partly. A turn that never reached Hermes re-runs. One whose result was consumed can stay uncertain (`docs/native-turn-recovery.md:17-36`) | #349 round 2: warn, drain, judge after teardown. Refuse early until the gate below passes |
+| Sign-in, recovery key, device or domain write | No | Refuse, named. It clears in seconds (#349 `account_busy`) |
+| Message send in flight | No. Sends are not durable | Do not refuse. Wait for it inside the quit drain. A durable queue is the real fix (#349 follow-up) |
+| Unsaved form in the agent browser, running download | No | Refuse, named (`main.ts:18707`) |
+| Live terminal, in Atum or attached to Work | No. A continuation does not restore a PTY | Refuse, named (`main.ts:18705`, `main-work.ts:1826-1827`) |
+| Unsaved document | No | Checkpoint, refuse if it fails |
 
-**Not planned:** returning to stock Squirrel. It would delete `stage.ts`, but only a smaller bundle and a fresh
-qualification could justify it.
+### Reconciling with PR #349
 
-### The lane in `fix/restart-refusal-honest`
+On `origin/main`, deleting the busy refusal does not make Restart work mid-turn. It moves the failure later:
 
-| Do | Don't |
+| Step | Where |
 | --- | --- |
-| Carry the cause from main to the renderer as a code, not a boolean (`service.ts` `restart`, `sidebar-pill.tsx:85`, `:105`). | Write user copy for `work_update_pin_incompatible` or `work_update_pin_legacy_mismatch`: slice B deletes them. Map all `work_update_pin_*` to one line. |
-| Reuse `RESTART_REFUSAL` and `restartRefusalLine` (`atum-staged-swap/restart-refusal.ts`). | Add states or files under `atum-staged-swap/`, or touch `first-launch.ts`, `work-selection.ts` or the driver in `update.ts`. |
-| Keep code-to-sentence as one table, so deleting a cause is a one-line edit. | Build permanent copy for "an assistant is mid-task": slice C turns it into a warning. |
-| Cover the causes that survive: unsaved document, active download, account changed, download lost. | Add retries, waits or new gates. |
+| The drain waits 15 s, then aborts every invocation still running | `runtime-drain.ts:60-81` |
+| A timed-out drain marks the shutdown unsafe | `main.ts:28413` |
+| The installer rejects the swap and the old build reopens | `main.ts:18712-18736` |
 
-Copy comes from the copy owner. The branch is not on `origin`, so I have not read its diff.
+The person loses the turn and still has no update. #349's round 2 (uncommitted, read in its worktree) addresses
+this: it judges safety after the abort and teardown, allows 5 s for an aborted turn to settle, and shows T3's
+interruption warning. That is the right end state, and this document adopts it.
 
-## 6. Not verified
+**One gate before it merges:** a test, then a Mac mini run, of a Hermes turn that outlives the 15 s drain, including
+one killed after its result was consumed. Record what the turn became (re-run, marked interrupted, or held as
+unknown with a visible way to resolve it) and whether the update installed. Until that is recorded, keep one early
+refusal: a turn executing on this Mac, the same test #349 uses for its warning. Everything else #349 removes stays
+removed.
 
-- **The Squirrel figures** (1.9 GB, over 126 s, exit 78) are from the brief. The repo records the failure and the
-  sizes, not that log.
-- **Whether 0.20.75 is live.** The cut note says stable promotion was pending.
-- **Earlier same-Work hops.** The code refuses them; I have no logs.
-- **Hermes turns cut off by the drain cap.** Check `docs/native-turn-recovery.md` against slice C before it ships.
-- **Work's 0.6 s stop.** It may be too short for T3 to write continuation intents; T3 also recovers after a lost
-  process, so threads may resume anyway. Measure in slice C.
-- **The fork's migration count** is from a local clone's `origin/main` and may be stale.
+## 6. Plan
+
+Admission is decided by the **installed** version, so an admission change in release N first helps the hop from N
+to N+1. A first-launch change is different: it acts on arrival at N, on state the older installer wrote.
+
+| Release | Slice | What the owner sees |
+| --- | --- | --- |
+| 0.20.75 (cut, not yet stable) | #344 release identity, and Work 0.1.41 | Restart from .73 or .74 with Work open is meant to work, because .73's check sees a newer Work. Proven only when the signed Mac mini restart passes (`docs/desktop-0.20.75-cut-1212.md:7`). Until then .73 and .74 still refuse with Work open; a DMG install avoids the check |
+| 0.20.76 | **A.** #349: named refusals, narrowed gate, one Restart, T3's warning, safety judged after teardown. Gate in section 5 | On arriving: a true sentence in place of "Finish current work". Leaving .76: runs elsewhere no longer block |
+| 0.20.76 | **B.** Delete the signed-digest branch. Add the release-tooling rule from section 3 | Nothing on arrival. Leaving .76, signing can never block Restart |
+| 0.20.76 | **C.** Work stop: 5 s grace and wait for exit. Pass `continuation` explicitly. Log whether continuations were written | A Work thread that was running continues after the restart, when eligible |
+| 0.20.77 at the earliest | **D.** Shell confirmation stops depending on Work, after the proofs below | No rollback from Work-owner timing, no 90 s wait. A failed Work update leaves Work closed on that account; the app no longer rolls back for it |
+| before any upstream catch-up | **E.** A compatibility path for the fork's migrations 111 to 113 | Nothing |
+| later | **F.** Ask upstream for a reset hook and a quiet pairing token in T3's launcher, then adopt it for Work | Nothing |
+
+**The hop from .75 to .76.** The installed .75 judges the Work that .76 offers. So .76 ships either Work 0.1.41
+from the same archive (`64081eb7…`) or a higher version. Slices A to C do not change that hop's admission.
+
+**Slice D proofs.** It lands only when each is tested:
+
+1. No Work entry point opens a home while a rollback is still possible: window open, headless start
+   (`main-work.ts:1477-1485`), prewarm (`:1345`, which becomes eligible once the plan is gone) and the first-run
+   prepared start (`:1610`).
+2. The gate reads a confirmation that was written and read back. A failed write is an error, not a comment.
+3. The per-home downgrade check and the one-version-one-archive rule are in place.
+4. A dormant home still has a signed reader, and "Rollback copy still retained" has a bounded exit
+   (`docs/updater-first-launch-rollback-p0-1210.md:105-112`).
+5. Work's sign-out, snapshot, trial and commit order are unchanged, and a trial without a plan no longer turns
+   continuation off.
+6. Interchange. An older installer still writes the journal's `work` plan and a staged `pin.json` with both
+   digests, and the older backup's recovery treats a durable Work selection as "do not restore"
+   (`atum-staged-swap/recovery.ts:147`). The new first launch must honour all three. Test .76 to .77 with Work
+   open, .75 to .77 skipping .76, and a failed .77 launch restored by each older backup.
+
+**Slice E.** Work's manifest ends at 113 and upstream's at 135. IDs 1 to 110 match by name. IDs 111 to 113 do not:
+
+| ID | Work `a939e271` | Upstream `665d77d6` |
+| --- | --- | --- |
+| 111 | NativeForwardConsent | SupersededRunAttemptIndex |
+| 112 | WorkPresentation | LayoutCommandApprovals |
+| 113 | McpLaunchReceipts | WorkflowSkippedRuns |
+
+T3 checks recorded IDs against names (Work `Migrations.ts:243-273`; [T3: Migrations.ts:262-286][t3-mig]). A home
+holding the fork's three would be rejected or would skip upstream's. Decide the path first: move the fork's
+migrations above upstream's range with a one-time rewrite of the recorded rows, or upstream them.
+
+**Not planned:** returning to stock Squirrel, or dropping the recovery launcher.
+
+## 7. R2 changes
+
+Cross-family review (Codex Astra) returned HOLD on revision 1. Each finding was checked in code and applied.
+
+| Revision 1 said | Revision 2 says | Why |
+| --- | --- | --- |
+| The check "guards nothing"; delete it | The **digest** comparison guards nothing. The release identity check stays | Version and archive identity are what stop a downgrade and a reused version |
+| Delete the trial, commit and sign-out after the pairing | Keep all of it | `reset.test.ts:91-105`; `update.ts:307-373`; T3's own contract |
+| Delete the pairing in 0.20.77 | Keep it. Replace it only after six proofs | Prewarm and headless starts, the swallowed `shown` write, dormant homes, mixed-version interchange |
+| Delete the Work condition on the rollback copy | Keep it; bound its block | It is the last signed reader for a dormant home |
+| Busy gate becomes T3's warning in 0.20.76 | Per activity (section 5), reconciled with #349 round 2, with one gate | On `main` the drain aborts at 15 s and the installer then refuses |
+| Terminal checks become a warning | Keep the refusal, named | A continuation does not restore a PTY |
+| "Threads continue afterwards" | A new continuation turn, for eligible threads, unproven at 0.6 s | Section 2 |
+| The fork is at migration 105 | 113, with IDs 111 to 113 conflicting with upstream | Read at the shipped commit, not a stale `origin/main` |
+| "Each fix takes effect one release later" | True for admission only. First-launch changes act on arrival | Section 6 |
+| 0.20.75 "unblocks today's case" | The intended bridge until the signed restart passes | The cut note still requires that proof |
+| Delete about 700 lines | Withdrawn | Most of that code is kept |
+| `work-handoff.ts` not reviewed | Keep; it has a production caller | `main.ts:21962` |
+| Squirrel figures from the brief (126 s, exit 78) | Removed. Cites the repo's record only | That transcript is not in the repo |
+| "Vendored whole" | A selective graft of 24 pinned files | `vendor/t3-updates/manifest.json` |
+
+## 8. Not verified
+
+- **Whether 0.20.75 is live.** The cut note says stable promotion waits on the signed restart from .73.
+- **"Turn Work off, then Restart" as a workaround on .73 and .74.** The code skips the check when Work is not
+  running (`main-work.ts:1815-1818`). Not tried.
+- **Earlier same-Work hops.** The code refused them; I have no logs.
+- **Work's 0.6 s stop.** Whether continuations are written in that time is unmeasured. Slice C measures it.
+- **What an aborted, consumed-result Hermes turn becomes.** The gate in section 5.
+- **Whether the quit drain waits for a message send in flight.** Not read.
+- **How a dormant home uses the retained rollback copy,** beyond what the graft note states.
+- **#349 round 2** was read uncommitted. It may change before it is pushed.
 - **Vendored files against today's T3.** The manifest compares with `14ae67a9`; drift since then is not measured.
-- **`electron/t3-updates/work-handoff.ts`** (Work asking Desktop to update) was not reviewed. Confirm it has a caller.
+
+[t3-install]: https://github.com/pingdotgg/t3code/blob/665d77d6acc9957a3ebe1226e3f5b45e1646ad73/apps/desktop/src/updates/DesktopUpdates.ts#L964-L1029
+[t3-warn]: https://github.com/pingdotgg/t3code/blob/665d77d6acc9957a3ebe1226e3f5b45e1646ad73/apps/web/src/components/desktopUpdate.logic.ts#L207-L231
+[t3-stop]: https://github.com/pingdotgg/t3code/blob/665d77d6acc9957a3ebe1226e3f5b45e1646ad73/apps/desktop/src/backend/DesktopBackendManager.ts#L46-L53
+[t3-contract]: https://github.com/pingdotgg/t3code/blob/665d77d6acc9957a3ebe1226e3f5b45e1646ad73/docs/internals/07_server-updates.md
+[t3-cont]: https://github.com/pingdotgg/t3code/blob/665d77d6acc9957a3ebe1226e3f5b45e1646ad73/apps/server/src/orchestration-v2/RestartContinuation.ts#L39-L80
+[t3-mig]: https://github.com/pingdotgg/t3code/blob/665d77d6acc9957a3ebe1226e3f5b45e1646ad73/apps/server/src/persistence/Migrations.ts#L262-L286
