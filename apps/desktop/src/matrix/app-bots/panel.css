@@ -1,7 +1,7 @@
 /* An app's side panel: one Kit layout for every app (
    restored 2026-11-07, ).
 
-     home   the app's identity, then its pages as one column of Kit capsules centred on the panel
+     home   the app's identity centred on its ground, then its pages as one grouped raised list
      page   Atum's bar (Back, the app, the page, Open in browser) over the app's own view
 
    Selectors never name an app, a slug or a pack. An app's look arrives only as the custom
@@ -20,68 +20,175 @@
   color: var(--ak-ink);
 }
 
+/* Home: the app's identity centred on the panel's ground, then its pages as one grouped, raised
+   list. The column keeps one width however wide the panel grows; the whole home scrolls when the
+   pages outgrow the panel. */
 .app-panel-home {
   display: flex;
   min-height: 0;
   flex: 1;
   flex-direction: column;
-  overflow-y: auto;
-}
-
-/* Home: the app's identity, the way its Store sheet and start card show it. */
-.app-panel-identity {
-  display: flex;
-  flex-shrink: 0;
   align-items: center;
-  gap: var(--ak-s3);
-  padding: var(--ak-s6) var(--ak-s5) 0;
+  gap: var(--ak-s8);
+  overflow-y: auto;
+  padding: clamp(var(--ak-s8), 12vh, 5.25rem) clamp(var(--ak-s5), 6%, 1.75rem) var(--ak-s8);
 }
 
-/* The pages fill the rest of the home. The bottom padding mirrors the identity block (its top
-   padding plus the 56px avatar), so the column centres on the panel, not on the space below the
-   identity. When the pages outgrow the panel the column's auto margins collapse and it scrolls. */
+.app-panel-identity,
 .app-panel-pages {
   display: flex;
-  min-height: 0;
-  flex: 1;
+  width: min(100%, 28rem);
+  flex-shrink: 0;
   flex-direction: column;
-  padding: var(--ak-s6) var(--ak-s5) calc(var(--ak-s6) + 3.5rem);
 }
 
-.app-panel-page-list {
+.app-panel-identity {
+  align-items: center;
+  gap: 2px;
+  text-align: center;
+}
+
+/* Quiet the pattern under the name without tinting the rest of the panel. */
+.app-panel[data-atum-look='pack'] .app-panel-identity {
+  background: radial-gradient(ellipse 50% 38% at 50% 80%, var(--look-base) 25%, transparent);
+}
+
+/* The icon on a raised ring, the way an app sits on its Store sheet. */
+.app-panel-avatar {
+  flex-shrink: 0;
+  padding: 3px;
+  margin-bottom: 10px;
+  border-radius: 23px;
+  background: var(--look-tile, var(--ak-raised));
+}
+
+.app-panel-name {
+  display: inline-flex;
+  min-width: 0;
+  max-width: 100%;
+  align-items: center;
+  gap: 6px;
+}
+
+.app-panel-name-text {
+  overflow: hidden;
+  margin: 0;
+  font: 650 1.5rem/1.9375rem var(--ak-font-display);
+  letter-spacing: -0.02em;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.app-panel-subtitle {
+  display: -webkit-box;
+  max-width: 100%;
+  overflow: hidden;
+  margin: 0;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  font: 500 0.875rem/1.25rem var(--ak-font);
+  text-wrap: balance;
+}
+
+/* The pages: rows in one neutral raised group, glyph leading, name to the start, shortcut trailing. */
+.app-panel-list {
   display: flex;
-  width: min(100%, 18rem);
   flex-direction: column;
-  align-self: center;
-  gap: var(--ak-s2);
-  margin-block: auto;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  list-style: none;
+  border-radius: 19px;
+  background: var(--ak-raised);
+  box-shadow: var(--ak-shadow-1);
 }
 
-/* A page: a Kit capsule, glyph at the start and the name centred, so a column of names of any
-   length reads as one centred stack. */
 .app-panel-page {
-  display: grid;
+  position: relative;
+  display: flex;
   width: 100%;
-  grid-template-columns: var(--ak-i-md) minmax(0, 1fr) var(--ak-i-md);
-  gap: var(--ak-s2);
+  min-height: 52px;
+  align-items: center;
+  gap: 14px;
+  padding: 0 var(--ak-s4);
+  border: 0;
+  background: transparent;
+  color: var(--ak-ink);
+  font: 500 1rem/1.375rem var(--ak-font);
+  text-align: start;
+  cursor: pointer;
 }
 
-.app-panel-page > .ak-icon {
-  width: var(--ak-i-md);
-  height: var(--ak-i-md);
+/* A hairline between rows, starting under the names. */
+.app-panel-list > li + li > .app-panel-page::before,
+.app-panel-page--placeholder + .app-panel-page--placeholder::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  right: 0;
+  left: calc(var(--ak-s4) + 21px + 14px);
+  height: 0.5px;
+  background: var(--ak-line);
+}
+
+.app-panel-page:hover:not(:disabled) {
+  background: var(--ak-fill-quiet);
+}
+
+.app-panel-page:active:not(:disabled) {
+  background: color-mix(in srgb, var(--ak-ink) 9%, transparent);
+}
+
+.app-panel-page:focus-visible {
+  outline: 2px solid var(--ak-focus);
+  outline-offset: -2px;
+}
+
+.app-panel-page:disabled {
+  cursor: default;
+  opacity: 0.45;
+}
+
+.app-panel-page-glyph.ak-icon {
+  width: 21px;
+  height: 21px;
+  flex-shrink: 0;
   margin: 0;
   color: var(--ak-ink-2);
 }
 
 .app-panel-page-label {
+  min-width: 0;
+  flex: 1;
   overflow: hidden;
-  text-align: center;
+  padding-block: 10px;
   text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.app-panel-page-shortcut {
+  flex-shrink: 0;
+  color: var(--ak-ink-3);
+  font: 500 0.75rem/1rem var(--ak-font);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.02em;
+}
+
+.app-panel-page--placeholder {
+  cursor: default;
 }
 
 .app-panel-page-skeleton {
-  height: var(--ak-h-lg);
+  width: 55%;
+  height: 0.75rem;
   border-radius: var(--ak-r-full);
+}
+
+.app-panel-empty {
+  margin: 0;
+  color: var(--ak-ink-2);
+  font: var(--ak-t-callout);
+  text-align: center;
 }
 
 .app-panel-primary {
@@ -335,29 +442,18 @@ button.app-panel-switch[data-state='open'] {
   opacity: var(--look-l2-opacity, 0);
 }
 
-/* The capsules are the same material as the app's bubbles: on a dark ground a translucent tint
-   of white over the art, on a light ground solid white with the Kit's first shadow, so the art
-   never runs behind a name. Content, not floating chrome, so no glass blur (STYLE §7). */
-.app-panel[data-atum-look-tone='dark'] .app-panel-page {
+/* The pages' group is the same material as the app's bubbles: on a dark ground a translucent
+   tint of white over the art, on a light ground solid white with the Kit's first shadow, so the
+   art never runs behind a name. Content, not floating chrome, so no glass blur (STYLE §7). Rows
+   take the ground's own quiet fill on hover, as they do on the Kit's raised list. */
+.app-panel[data-atum-look-tone='dark'] .app-panel-list {
   background: color-mix(in srgb, var(--look-tile, #ffffff) 12%, transparent);
+  box-shadow: none;
 }
 
-.app-panel[data-atum-look-tone='dark'] .app-panel-page:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--look-tile, #ffffff) 18%, transparent);
-}
-
-.app-panel[data-atum-look-tone='dark'] .app-panel-page:active:not(:disabled) {
-  background: color-mix(in srgb, var(--look-tile, #ffffff) 24%, transparent);
-}
-
-.app-panel[data-atum-look-tone='light'] .app-panel-page {
+.app-panel[data-atum-look-tone='light'] .app-panel-list {
   background: var(--look-tile, #ffffff);
   box-shadow: var(--ak-shadow-1);
-}
-
-.app-panel[data-atum-look-tone='light'] .app-panel-page:hover:not(:disabled),
-.app-panel[data-atum-look-tone='light'] .app-panel-page:active:not(:disabled) {
-  background: color-mix(in srgb, var(--look-tile, #ffffff) 94%, var(--atum-ink));
 }
 
 .app-panel[data-atum-look='pack'] .ak-skeleton {
@@ -432,7 +528,7 @@ button.app-panel-switch[data-state='open'] {
     display: none;
   }
 
-  .app-panel-page {
+  .app-panel-list {
     border: 1px solid ButtonText;
   }
 

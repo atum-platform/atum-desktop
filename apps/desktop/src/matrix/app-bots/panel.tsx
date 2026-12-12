@@ -30,7 +30,7 @@ import {
   RefreshCw,
   X
 } from '@/lib/icons'
-import { formatCombo, isEditableTarget } from '@/lib/keybinds/combo'
+import { formatCombo, IS_MAC, isEditableTarget } from '@/lib/keybinds/combo'
 import { cn } from '@/lib/utils'
 
 import { type AppDescriptor, appLocalizedCopy } from '../../../shared/app-catalog'
@@ -562,75 +562,84 @@ export function AppBotPanel({
         </>
       ) : (
         <div className="app-panel-home">
+          {/* The app's identity, centred on the panel's ground: its icon, its name and seal, its subtitle. */}
           <header className="app-panel-identity" data-app-panel-identity>
-            <span className="ak-appicon-frame shrink-0">
-              <AppCatalogAvatar app={app} className="size-14 text-[1.375rem]" locale={locale} tile />
+            <span className="ak-appicon-frame app-panel-avatar">
+              <AppCatalogAvatar app={app} className="size-18 text-[1.75rem]" locale={locale} tile />
             </span>
-            <div className="min-w-0">
-              <div className="flex min-w-0 items-center gap-1">
-                <h2 className="truncate [font:var(--ak-t-title)]" data-app-catalog-name>
-                  {name}
-                </h2>
-                <VerifiedMark subject="app" tier={appVerificationTier(app)} />
-              </div>
-              {subtitle && <p className="truncate text-(--ak-ink-2) [font:var(--ak-t-callout)]">{subtitle}</p>}
+            <div className="app-panel-name">
+              <h2 className="app-panel-name-text" data-app-catalog-name>
+                {name}
+              </h2>
+              <VerifiedMark size="md" subject="app" tier={appVerificationTier(app)} />
             </div>
+            {subtitle && <p className="app-panel-subtitle">{subtitle}</p>}
           </header>
 
-          {/* The pages: one column of capsules, centred on the panel. */}
+          {/* The pages: one grouped, raised list under the identity, each row its glyph, its name and its shortcut. */}
           <section aria-label={words.openIn(name)} className="app-panel-pages" data-app-panel-pages>
-            <div className="app-panel-page-list">
-              {!menuAllowed ? (
-                // One action, nothing else: the connect card itself lives in the chat.
-                <button
-                  className="ak-btn ak-btn--lg ak-btn--primary app-panel-primary"
-                  data-app-panel-connect
-                  onClick={onBackToChat}
-                  type="button"
-                >
-                  {copy.connect}
-                </button>
-              ) : !ready || (!menu && failed) ? (
-                <NoticeBand role="status" tone="notice">
-                  {copy.unavailable}
-                  {ready && (
-                    <Button onClick={() => setAttempt(value => value + 1)} size="sm" variant="text">
-                      {copy.retry}
-                    </Button>
-                  )}
-                </NoticeBand>
-              ) : !menu ? (
-                <div aria-busy className="contents" data-app-panel-loading>
-                  <span className="sr-only" role="status">
-                    {copy.loading}
+            {!menuAllowed ? (
+              // One action, nothing else: the connect card itself lives in the chat.
+              <button
+                className="ak-btn ak-btn--lg ak-btn--primary app-panel-primary"
+                data-app-panel-connect
+                onClick={onBackToChat}
+                type="button"
+              >
+                {copy.connect}
+              </button>
+            ) : !ready || (!menu && failed) ? (
+              <NoticeBand role="status" tone="notice">
+                {copy.unavailable}
+                {ready && (
+                  <Button onClick={() => setAttempt(value => value + 1)} size="sm" variant="text">
+                    {copy.retry}
+                  </Button>
+                )}
+              </NoticeBand>
+            ) : !menu ? (
+              <div aria-busy className="app-panel-list" data-app-panel-loading>
+                <span className="sr-only" role="status">
+                  {copy.loading}
+                </span>
+                {[0, 1, 2, 3].map(index => (
+                  <span aria-hidden className="app-panel-page app-panel-page--placeholder" key={index}>
+                    <span className="ak-skeleton app-panel-page-skeleton" />
                   </span>
-                  {[0, 1, 2, 3].map(index => (
-                    <span aria-hidden className="ak-skeleton app-panel-page-skeleton" key={index} />
-                  ))}
-                </div>
-              ) : routes.length === 0 ? (
-                <p className="text-center text-(--ak-ink-3) [font:var(--ak-t-callout)]">{words.noScreens}</p>
-              ) : (
-                <div className="contents" data-app-bot-functions>
-                  {routes.map(route => {
-                    const Icon = appSurfaceIcon(route.icon)
+                ))}
+              </div>
+            ) : routes.length === 0 ? (
+              <p className="app-panel-empty">{words.noScreens}</p>
+            ) : (
+              <ul className="app-panel-list" data-app-bot-functions data-app-panel-list role="list">
+                {routes.map((route, index) => {
+                  const Icon = appSurfaceIcon(route.icon)
+                  // The hint is the shortcut onPanelKeyDown takes: ⌘/Ctrl with the page's place, for the first nine.
+                  const shortcut = index < 9 ? index + 1 : null
 
-                    return (
+                  return (
+                    <li key={route.id}>
                       <button
-                        className="ak-btn ak-btn--lg app-panel-page"
+                        aria-keyshortcuts={shortcut ? `${IS_MAC ? 'Meta' : 'Control'}+${shortcut}` : undefined}
+                        className="app-panel-page"
+                        data-app-panel-page-route={route.id}
                         disabled={route.session === 'required' && !linked && !botApiRoom}
-                        key={route.id}
                         onClick={() => choose(route.id)}
                         type="button"
                       >
-                        <Icon aria-hidden className="ak-icon" />
+                        <Icon aria-hidden className="ak-icon app-panel-page-glyph" />
                         <span className="app-panel-page-label">{routeLabel(route)}</span>
+                        {shortcut && (
+                          <kbd aria-hidden className="app-panel-page-shortcut" data-app-panel-shortcut>
+                            {formatCombo(`mod+${shortcut}`)}
+                          </kbd>
+                        )}
                       </button>
-                    )
-                  })}
-                </div>
-              )}
-            </div>
+                    </li>
+                  )
+                })}
+              </ul>
+            )}
           </section>
         </div>
       )}
