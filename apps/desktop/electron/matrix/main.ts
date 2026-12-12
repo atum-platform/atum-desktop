@@ -24594,14 +24594,16 @@ async function start() {
               await pinOfficialAppBot(id, descriptor.bot, human)
             }
 
-            const eventId = (await human.queue.command({
+            // Counted like every other send: T3's interruption warning shows while it is in flight. It never refuses
+            // a restart (appOperation keeps it out of the account-write gate).
+            const eventId = (await observeMessage(() => human.queue.command({
               kind: 'sendAppBotMessage',
               roomId: input.roomId,
               body: input.body,
               userId: descriptor.bot.user_id,
               ...(input.replyTo ? { replyTo: input.replyTo } : {}),
               ...(request.quote ? { quote: request.quote } : {})
-            })) as string
+            }))) as string
 
             return { eventId, result: { state: 'published' } }
           } finally {

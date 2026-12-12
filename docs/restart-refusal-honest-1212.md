@@ -186,3 +186,7 @@ The check table is in the handoff message on the lane's final commit. The focuse
 - Fable's keep, delete or replace decision on the remaining terminal, browser and Work-terminal gates (§4).
 - The Work pin pair still has no in-app way through except a fixed build. A "restart without the Work half" path was
   deliberately **not** built (coordinator ruling, 2026-12-12).
+
+## R2 follow-up (coordinator, after Sol R2)
+
+Official app-bot sends (`sendAppBotMessage`) bypassed `observeMessage`, so they never raised `interruptible` and a restart could drop one without the T3 warning. They are now counted like every other send. They still never refuse a restart, because `appOperation` keeps them out of the account-write gate. Test: `electron/matrix/main-send-interruptible.test.ts`, which fails on `9b2f3d0e` and passes with the fix.
