@@ -3,6 +3,9 @@ import type { ReactNode, Ref } from 'react'
 import { composerFill, composerSurfaceGlass } from '@/components/chat/composer-dock'
 import { cn } from '@/lib/utils'
 
+// Source path, not '@atum/kit/composer': worktrees link node_modules to a shared checkout (see lib/phosphor-icon.tsx).
+import { ComposerFooter } from '../../../../../../packages/atum-kit/src/composer'
+
 export interface ComposerSurfaceProps {
   /** Content adjacent to, but not inside, the pill (for example a utility card). */
   before?: ReactNode
@@ -11,12 +14,15 @@ export interface ComposerSurfaceProps {
   top?: ReactNode
   leading?: ReactNode
   input: ReactNode
+  /** `t3` only: the controls before the actions (the model chip), which shrink first when the row is narrow. */
+  controls?: ReactNode
   actions?: ReactNode
   bottom?: ReactNode
   stacked?: boolean
   /**
    * `t3`: T3 Code's composer (pingdotgg/t3code v0.1.11 ComposerSurface + ChatComposer, vendored in
-   * packages/atum-kit/t3/): the editor above a footer row, leading controls left, actions right.
+   * packages/atum-kit/t3/): the editor above the shared footer row (packages/atum-kit/src/composer,
+   * ComposerFooter): leading controls left, then the controls and the actions right.
    * styles.css ("T3 composer") paints it from T3's own variables.
    */
   recipe?: 'atum' | 't3'
@@ -34,6 +40,7 @@ export function ComposerSurface({
   children,
   className,
   contentClassName,
+  controls,
   faded = false,
   input,
   leading,
@@ -80,18 +87,7 @@ export function ComposerSurface({
               <div className="min-w-0" data-slot="composer-body">
                 {input}
               </div>
-              <div className="flex min-w-0 items-center" data-slot="composer-footer">
-                {leading && (
-                  <div className="flex items-center" data-slot="composer-leading">
-                    {leading}
-                  </div>
-                )}
-                {actions && (
-                  <div className="flex min-w-0 flex-1 items-center justify-end" data-slot="composer-actions">
-                    {actions}
-                  </div>
-                )}
-              </div>
+              <ComposerFooter controls={controls} leading={leading} primary={actions} />
             </>
           ) : (
             <>

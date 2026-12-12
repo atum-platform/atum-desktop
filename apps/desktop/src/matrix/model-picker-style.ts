@@ -43,12 +43,8 @@ export const MODEL_PICKER_VARS = {
   '--mp-trigger-weight': String(spec.trigger.weight)
 } as CSSProperties
 
-/** The composer's chip that opens the card: the current model's mark and name on T3's 8px control, no chevron. */
-export const PICKER_TRIGGER = cn(
-  'inline-flex h-(--mp-trigger-h) max-w-56 min-w-0 shrink-0 items-center gap-(--mp-trigger-gap) rounded-(--mp-trigger-r) px-(--mp-trigger-x)',
-  'text-(length:--mp-trigger-text) [font-weight:var(--mp-trigger-weight)] whitespace-nowrap text-(--ak-ink-2)',
-  'hover:bg-(--atum-hover) aria-expanded:bg-(--atum-hover) disabled:opacity-45 [-webkit-app-region:no-drag]'
-)
+/* The composer's chip that opens the card is T3's own (ComposerModelPickerTrigger, packages/atum-kit/src/composer);
+   its measures match `trigger` above. */
 
 /** A row of the card: a model, its connection, and why it cannot be chosen. */
 export const PICKER_ROW = cn(
