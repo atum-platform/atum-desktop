@@ -46,7 +46,7 @@ import { matrixMentionProjection } from './matrix-mentions'
 import { matrixPollView } from './poll/model'
 import { matrixReplyRoot } from './reply-relation'
 import { matrixRichMedia } from './rich-media'
-import { MATRIX_RICH_PERSON_MAX_BYTES } from './rich-text/matrix-html'
+import { withinPersonHtmlLimit } from './rich-text/limits'
 import { parseCompanyBoardLink } from './team-space/board-link-target'
 
 /** People named on one reaction's tip, at most. */
@@ -386,10 +386,7 @@ function personFormattedBody(content: Record<string, unknown>): string | undefin
     return undefined
   }
 
-  return html.length * 3 <= MATRIX_RICH_PERSON_MAX_BYTES ||
-    new TextEncoder().encode(html).length <= MATRIX_RICH_PERSON_MAX_BYTES
-    ? html
-    : undefined
+  return withinPersonHtmlLimit(html) ? html : undefined
 }
 
 /**
