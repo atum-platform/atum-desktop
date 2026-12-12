@@ -33,7 +33,11 @@ def _archive(path: Path, files: dict[str, object]) -> Path:
 
 def _npm_tree(prefix: str) -> dict[str, object]:
     return {
-        f"{prefix}package.json": {"name": "npm", "version": "11.21.3"},
+        f"{prefix}package.json": {
+            "name": "npm",
+            "version": "11.21.3",
+            "bundleDependencies": ["@npmcli/arborist", "tar"],
+        },
         f"{prefix}lib/cli.js": "",
         f"{prefix}node_modules/tar/package.json": {"name": "tar", "version": "7.5.22"},
         f"{prefix}node_modules/tar/dist/esm/package.json": {"type": "module"},
@@ -49,7 +53,6 @@ def _npm_tree(prefix: str) -> dict[str, object]:
             "name": "@scope/x",
             "version": "1.0.0",
         },
-        f"{prefix}node_modules/broken/package.json": "{not json",
         f"{prefix}node_modules/@scope/package.json": {
             "name": "not-a-package",
             "version": "0.0.0",
@@ -109,16 +112,85 @@ def test_archive_without_npm_is_an_error(tmp_path):
         bundled_npm_lock.lock_from_archive(archive, "elsewhere/", "x")
 
 
-def test_committed_pins_name_both_bundled_npms():
-    items = {item.name: item for item in bundled_npm_lock.bundled_npms(REPO)}
-    pm_npm = json.loads((REPO / "pm" / "lock.json").read_text())["packages"]["npm"]
-    node = json.loads((REPO / "apps" / "desktop" / "browser-runtime.json").read_text())[
-        "node"
-    ]
+@pytest.mark.parametrize(
+    ("change", "error"),
+    [
+        # A manifest we cannot read could hide any package: never skip it.
+        ({"node_modules/broken/package.json": "{not json"}, "unreadable manifest"),
+        ({"node_modules/listless/package.json": "[]"}, "unreadable manifest"),
+        (
+            {"node_modules/nameless/package.json": {"version": "1.0.0"}},
+            "has no name/version",
+        ),
+        (
+            {"node_modules/versionless/package.json": {"name": "versionless"}},
+            "has no name/version",
+        ),
+        # npm declares what it bundles; a declared dependency absent from the tree is a gap.
+        (
+            {
+                "package.json": {
+                    "name": "npm",
+                    "version": "11.21.3",
+                    "bundleDependencies": ["@npmcli/arborist", "tar", "undici"],
+                }
+            },
+            "missing from the archive: undici",
+        ),
+        # A lock holding only npm itself would scan clean while covering nothing.
+        (
+            {"package.json": {"name": "npm", "version": "11.21.3"}},
+            "no bundled dependencies",
+        ),
+        ({"package.json": {"name": "not-npm", "version": "1.0.0"}}, "is not npm's"),
+    ],
+)
+def test_incomplete_inventory_is_an_error(tmp_path, change, error):
+    prefix = "package/"
+    tree = _npm_tree(prefix)
+    tree.update({f"{prefix}{name}": content for name, content in change.items()})
+    archive = _archive(tmp_path / "npm.tgz", tree)
 
+    with pytest.raises(SystemExit, match=error):
+        bundled_npm_lock.lock_from_archive(archive, prefix, "x")
+
+
+def test_npm_dependencies_stand_in_when_bundle_list_is_absent(tmp_path):
+    prefix = "package/"
+    tree = _npm_tree(prefix)
+    tree[f"{prefix}package.json"] = {
+        "name": "npm",
+        "version": "11.21.3",
+        "dependencies": {"tar": "^7.5.22", "glob": "^13.0.6"},
+    }
+    archive = _archive(tmp_path / "npm.tgz", tree)
+
+    with pytest.raises(SystemExit, match="missing from the archive: glob"):
+        bundled_npm_lock.lock_from_archive(archive, prefix, "x")
+
+
+def test_committed_pins_name_every_bundled_npm():
+    items = {item.name: item for item in bundled_npm_lock.bundled_npms(REPO)}
+    pm = json.loads((REPO / "pm" / "lock.json").read_text(encoding="utf-8-sig"))[
+        "packages"
+    ]
+    pm_npm = pm["npm"]
+    pm_node = pm["node"]["artifacts"][bundled_npm_lock.PM_NODE_PLATFORM]
+    node = json.loads(
+        (REPO / "apps" / "desktop" / "browser-runtime.json").read_text(
+            encoding="utf-8-sig"
+        )
+    )["node"]
+
+    assert set(items) == {"hermes-pm-npm", "hermes-pm-node-npm", "browser-runtime-npm"}
     assert items["hermes-pm-npm"].url == pm_npm["artifacts"]["any"]["url"]
     assert items["hermes-pm-npm"].sha256 == pm_npm["artifacts"]["any"]["sha256"]
     assert items["hermes-pm-npm"].npm_prefix == "package/"
+    # PM runs the npm inside its own Node to install the standalone npm (pm/packages.py).
+    assert items["hermes-pm-node-npm"].url == pm_node["url"]
+    assert items["hermes-pm-node-npm"].sha256 == pm_node["sha256"]
+    root = pm_node["url"].rsplit("/", 1)[-1].removesuffix(".tar.xz")
+    assert items["hermes-pm-node-npm"].npm_prefix == f"{root}/lib/node_modules/npm/"
     assert items["browser-runtime-npm"].url == node["url"]
     assert items["browser-runtime-npm"].sha256 == node["sha256"]
     assert (
@@ -161,7 +233,11 @@ def test_main_writes_one_lock_per_bundled_npm(tmp_path, monkeypatch):
 
     assert bundled_npm_lock.main(["--out", str(tmp_path / "out")]) == 0
     for name in ("one", "two"):
-        lock = json.loads((tmp_path / "out" / name / "package-lock.json").read_text())
+        lock = json.loads(
+            (tmp_path / "out" / name / "package-lock.json").read_text(
+                encoding="utf-8-sig"
+            )
+        )
         assert lock["packages"]["node_modules/npm/node_modules/tar"] == {
             "version": "7.5.22"
         }

@@ -123,7 +123,7 @@ test('browser runtime Node pin agrees with BUNDLED_NODE_VERSION in every field',
   assert.equal(node.root, slug)
 
   for (const drift of [
-    { ...node, version: '22.22.0' },
+    { ...node, version: '26.13.1' },
     { ...node, url: node.url.replace(`v${BUNDLED_NODE_VERSION}/`, 'latest/') }
   ]) {
     assert.throws(() => validateBrowserRuntime({ ...BROWSER_RUNTIME, node: drift }), /invalid committed browser runtime lock/)

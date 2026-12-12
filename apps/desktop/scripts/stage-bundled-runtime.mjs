@@ -30,9 +30,11 @@ import { isMain } from './utils.mjs'
 import RESVG from './work-design/resvg-lock.json' with { type: 'json' }
 
 export const BUNDLED_PYTHON_VERSION = '3.14.7'
-// The browser runtime's Node, whose npm/npx the assistant gets on PATH. Node 26 is the LTS line
-// Hermes PM already runs stdio MCP servers on, so native addons built under either share one ABI.
-export const BUNDLED_NODE_VERSION = '26.13.1'
+// The browser runtime's Node, whose npm/npx the assistant gets on PATH and the packaged Local
+// Brain runs on. It stays on the Node 22 LTS line because its binary declares macOS 11.0
+// (`minos`), within the app's macOS 13.0 floor; Node 24 and 26 declare 13.5.
+// See docs/bundled-npm-tar-1212.md.
+export const BUNDLED_NODE_VERSION = '22.23.5'
 export const BUNDLED_RUNTIME_SCHEMA_VERSION = 3
 export { RESTRICTED_PRODUCTIVITY_SKILL_SOURCE_PATHS, RESTRICTED_RUNTIME_SOURCE_PATHS } from './restricted-runtime-skills.mjs'
 

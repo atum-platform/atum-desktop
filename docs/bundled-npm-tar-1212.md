@@ -1,67 +1,95 @@
 # Bundled npm `tar`: native bumps and OSV scan coverage (2026-12-12)
 
-The Platform MASTER ruled on 2026-12-12 (the owner delegated the decision): "Fix it; don't waive it on a false premise." This change is the native fix for the npm copies the app bundles, which carry vulnerable `tar`. It bumps the pinned npm and the pinned Node runtime to current releases, with no shim and no patch to a vendored tree. It also closes the gap that kept those trees out of the CI OSV scan.
+The Platform MASTER ruled on 2026-12-12 (the owner delegated the decision): "Fix it; don't waive it on a false premise." This change is the native fix for the npm copies the app bundles, which carry vulnerable `tar`. It bumps the pinned npm and the pinned Node runtime to current releases, with no shim and no patch to a vendored tree. It also closes the gap that kept those trees out of the CI OSV scan, and makes that scan count toward a required check.
 
-Target release: the first one after 0.20.76. Bridge waiver: PR #350, which expires 2026-12-26.
+Target release: the first one after 0.20.76. Bridge waiver: PR #350, which expires 2026-12-26 (see [Waiver expiry](#waiver-expiry-2026-12-26-0000-utc)).
+
+Revision 2 (after cross-family review R1) changes three things:
+
+- The browser runtime stays on the **Node 22** line (22.23.5), not Node 26, because of the macOS floor.
+- The bundled scan now **gates the required `hermes` check**.
+- **PM Node's own npm** is part of the inventory.
 
 ## Bottom line
 
 - **No npm release bundles a fully patched `tar` yet.** All 23 remaining `tar` advisories are fixed only in tar 8.x, except GHSA-ph3c-p786-j4rp, which is fixed in 7.5.24. The newest npm on every line (12.2.3, 11.21.3 and 10.9.11) still bundles `tar` 7.5.22. tar 8.0.0 came out on 2026-11-28, and npm has not adopted it.
-- Even so, both paths are now on the best available release. Advisories in the bundled npm tree drop from **50 to 28** on the Hermes PM path, and from **85 to 45** on the browser runtime today (**28** once the dated commit is applied on or after 2026-12-21).
-- **The CI scan now covers both bundled npm trees.** Every remaining advisory is printed in the job log with its reason. A dated waiver (`ignoreUntil = 2026-12-26`) lets the scan pass until then. After that date the scan fails again.
+- Every bundled npm is now on `tar` 7.5.22, with the same 23 `tar` advisories on each path.
+  - Hermes PM npm: **50 → 28** total advisories.
+  - Browser runtime npm: **85 → 51** total, and **52 → 23** for `tar`.
+  - PM Node's npm is newly inventoried at **45**.
+- **The CI scan now covers all three bundled npm trees, and it gates `hermes`, a required check.**
+  - Every remaining advisory is printed in the job log with its reason.
+  - A dated waiver (`ignoreUntil = 2026-12-26`) lets the scan pass until 2026-12-26 00:00 UTC.
+  - From then on the scan fails, and so does `hermes` on every PR.
 
-## The two bundled npm paths (both reachable through `npx`)
+## The bundled npm paths
 
-| Path | Pin | Who resolves it | Ships |
+| Inventory name | Pin | Who runs it | Ships |
 |---|---|---|---|
-| **Hermes PM npm** | `pm/lock.json` → `packages.npm` | `tools/mcp_tool_config.py` `_managed_launcher` resolves a bare `npx`/`npm`/`node` for stdio MCP servers through PM. `pm.install.env_for("npm")` puts PM npm's `bin` ahead of PM node's `bin` (`pm/package.py` `compose_env`: "npm's pinned shim must shadow the npm bundled inside node") | Installed per machine by Hermes PM |
-| **Browser runtime npm** | `apps/desktop/browser-runtime.json` → `node` (the npm inside the Node archive) | `apps/desktop/scripts/stage-bundled-runtime.mjs` `stageNodeRuntime` copies `lib/node_modules/npm` and links `bin/npm` and `bin/npx`. `apps/desktop/electron/bundled-runtime.ts` puts `layout.nodeBin` on the assistant backend's `PATH` | Inside the signed app: `Contents/Resources/runtime/browser/node` |
+| `hermes-pm-npm` | `pm/lock.json` → `packages.npm` | `tools/mcp_tool_config.py` `_managed_launcher` resolves a bare `npx`/`npm`/`node` for stdio MCP servers through PM. `pm.install.env_for("npm")` puts PM npm's `bin` ahead of PM node's `bin` (`pm/package.py` `compose_env`) | Installed per machine by Hermes PM |
+| `hermes-pm-node-npm` | `pm/lock.json` → `packages.node` (the npm inside the Node archive; the `darwin-arm64` artifact is scanned, because every platform's archive carries the same pure-JS npm) | `pm/packages.py` `Npm` runs `node <node>/lib/node_modules/npm/bin/npm-cli.js install --global --offline --ignore-scripts <pinned npm tarball>` to install the standalone npm above. Bare `npx` never reaches it, because PM npm's `bin` comes first on `PATH` | Installed per machine by Hermes PM, inside PM's Node |
+| `browser-runtime-npm` | `apps/desktop/browser-runtime.json` → `node` (the npm inside the Node archive) | `apps/desktop/scripts/stage-bundled-runtime.mjs` `stageNodeRuntime` copies `lib/node_modules/npm` and links `bin/npm` and `bin/npx`. `apps/desktop/electron/matrix/hermes-runtime.ts` puts `bundled.nodeBin` on the assistant backend's `PATH`. `apps/desktop/electron/matrix/runtime-selection.ts` runs the packaged Local Brain on this `node` | Inside the signed app: `Contents/Resources/runtime/browser/node` |
 
-PM's own Node (26.12.1) also carries an npm (11.20.0). Bare `npx` never reaches it, because PM npm's `bin` comes first on `PATH`. It is not scanned, and is listed under follow-ups.
+`hermes-pm-node-npm` and `hermes-pm-npm` used to carry the same npm, so scanning one covered both. They stopped matching once PM npm moved to 12.2.3. A future bump of only one of PM's Node or PM's npm would also drop that coverage, so each is scanned separately now.
 
-## Choosing the targets
+## Choosing the browser runtime Node: the macOS floor decides
 
-Rule: the newest release with the fewest advisories in its bundled npm tree that also respects the repo's 14-day release-age rule (`.npmrc` `min-release-age=14`) and the runtime's Node needs.
+The app declares macOS **13.0** (`apps/desktop/matrix-builder.json` and `matrix-release-builder.json` `mac.minimumSystemVersion`). The bundled `node` runs the assistant's `node`/`npx` and the packaged Local Brain, so its binary must load on 13.0.
 
-Counts come from OSV via `osv-scanner` 2.3.8 (checksum-verified against the release's `SHA256SUMS`). It scanned a lockfile generated from each archive's `node_modules/**/package.json`, using the same generator CI uses.
+Each candidate below was measured from the official `darwin-arm64` archive. Its sha256 matched `SHASUMS256.txt`. `minos` is from `otool -l bin/node` (`LC_BUILD_VERSION`). Advisory counts come from `osv-scanner` 2.3.8, run on a lockfile generated from the archive's npm tree by `scripts/ci/bundled_npm_lock.py`.
 
-| npm | bundled `tar` | OSV advisories | Released | Clears 14 days | Where it comes from |
-|---|---|---|---|---|---|
-| 10.9.4 | 6.2.1, 7.4.3 | 85 | n/a | yes | Node 22.22.0 (**old browser runtime pin**) |
-| 10.9.9 / 10.9.11 | 7.5.22 | 51 | n/a | yes | Node 22.23.x / 22.24.0; npm 10 latest |
-| 11.19.1 / 11.20.0 | 7.5.22 | 45 | n/a | yes | Node 24.22.3 / **26.13.1** (2026-11-10) |
-| 11.21.3 | 7.5.22 | 28 | 2026-11-18 | yes (as npm) | Node 24.23.0 / 26.14.0 (2026-11-30, eligible 2026-12-14); Node 24.24.0 / **26.15.0** (2026-12-07 security release, eligible **2026-12-21**) |
-| 12.0.2 | 7.5.19 | 50 | n/a | yes | **old Hermes PM pin** |
-| **12.2.3** | 7.5.22 | 28 | 2026-11-18 | yes | npm `latest`; **new Hermes PM pin** |
+| Node | Released | Clears 14 days | `minos` | npm | `tar` advisories | All advisories |
+|---|---|---|---|---|---|---|
+| 22.22.0 (**old pin**) | n/a | yes | **11.0** | 10.9.4 (tar 6.2.1 + 7.4.3) | 52 | 85 |
+| **22.23.5 (new pin)** | 2026-11-11 | **yes** | **11.0** | 10.9.9 (tar 7.5.22) | **23** | **51** |
+| 22.24.0 | 2026-12-07 | on 2026-12-21 | 11.0 | 10.9.9 | 23 | 51 |
+| 24.22.3 | 2026-11-10 | yes | 13.5 | 11.19.1 | 23 | 45 |
+| 24.24.0 | 2026-12-07 | on 2026-12-21 | 13.5 | 11.21.3 | 23 | 28 |
+| 26.13.1 (R1 pin) | 2026-11-10 | yes | 13.5 | 11.20.0 | 23 | 45 |
+| 26.15.0 | 2026-12-07 | on 2026-12-21 | 13.5 | 11.21.3 | 23 | 28 |
 
-Decisions:
+Decision: **Node 22.23.5**, the newest Node 22 LTS ("Jod") release that clears the 14-day rule. It is a security release.
 
-1. **Hermes PM npm 12.0.2 → 12.2.3.** This is npm `latest`, it is 24 days old, and its engines (`^22.22.2 || ^24.15.0 || >=26.0.0`) accept PM's Node 26.12.1. It is already eligible, so there is no dated gate. It was pinned with the repo's native `python -m pm.cli lock --bump npm 12.2.3`.
-2. **Browser runtime Node 22.22.0 → Node 26 LTS ("Lithium").**
-   - Node 26 is the line Hermes PM already runs stdio MCP servers on. Putting the app's PATH `node`/`npx` on the same major means a native addon built by `npx` under one Node loads under the other: no `NODE_MODULE_VERSION` split (see `tests/tools/test_mcp_node_abi.py`).
-   - Node 22 would only reach 51 (npm 10.9.x).
-   - Node 24.24.0 has the same npm as 26.15.0, but it would introduce a second Node major next to PM's.
-   - The browser runtime's other payloads, agent-browser (a Rust binary) and Chromium, do not run on this Node.
-   - **Now: 26.13.1** (npm 11.20.0, 45 advisories). It is the newest release on any line that already clears the 14-day rule, and it is a security release.
-   - **On or after 2026-12-21: 26.15.0** (npm 11.21.3, 28 advisories). This is the 2026-12-07 security release. It is prepared as the **last commit on this branch**, titled `[apply on/after 2026-12-21]`. The repo's dated-exception style (`.npmrc` `min-release-age-exclude[]` with a date) only covers npm registry packages and cannot express a Node archive pin, so a dated commit is the honest form. If the release is cut before 2026-12-21, ship without that commit. Otherwise keep it.
+- **Same `tar` exposure as Node 24 or 26.** Every candidate's npm bundles tar 7.5.22, with the same 23 advisories. The difference is outside `tar`. Node 24.24.0 and 26.15.0 (npm 11.21.3) carry 5 more advisories (glob ×3, minimatch ×2). Node 22.23.5 (npm 10.9.9) carries 28 more, in npm 10's other dependencies:
+  - brace-expansion ×7, ip-address ×6, cross-spawn ×3, glob ×2, minimatch ×2, picomatch ×2, postcss-selector-parser ×2;
+  - pacote ×2, sigstore ×1, @sigstore/core ×1.
+
+  The one Critical (cross-spawn GHSA-ghv9-86vm-4v8m) affects Windows batch files only. This runtime ships for macOS arm64 only.
+- **Node 24 and 26 raise the floor to 13.5**, which 13.0–13.4 users could not run. Raising the product floor is an **owner decision**, recorded under [Owner decisions](#owner-decisions). Until the owner raises it, the runtime stays compatible.
+- **ABI trade-off.** Node 22 is ABI 127 (`NODE_MODULE_VERSION`). Hermes PM's Node 26 is ABI 147.
+  - A native addon built by the app's `npx` would not load under PM's Node, or the reverse.
+  - This is the same split `main` already ships (22.22.0 next to PM's 26.12.1), so it is not a regression.
+  - Hermes runs stdio MCP servers on its own Node only, and reports an ABI mismatch with a rebuild hint (`tests/tools/test_mcp_node_abi.py`).
+- **Node 22.24.0** carries the 2026-12-07 Node core security fixes with the same npm. It becomes eligible on 2026-12-21 and is a follow-up. It does not change the advisory count.
+
+`apps/desktop/scripts/stage-bundled-runtime.mjs` `BUNDLED_NODE_VERSION` pins the line. `validateBrowserRuntime` rejects any other version or URL.
+
+The Hermes PM npm decision is unchanged from R1: **npm 12.0.2 → 12.2.3**.
+
+- 12.2.3 is npm `latest` and is more than 14 days old.
+- Its engines (`^22.22.2 || ^24.15.0 || >=26.0.0`) accept PM's Node 26.12.1.
+- It was pinned with `python -m pm.cli lock --bump npm 12.2.3`.
 
 Checksums:
 
-- **npm tarballs:** sha256 computed locally. The sha512 matched the registry `dist.integrity` for 12.2.3 (`fa0711dd…e897`). PM's `lock --bump` hashed the same bytes independently.
-- **Node archives:** sha256 matched `https://nodejs.org/dist/v<ver>/SHASUMS256.txt`, whose `.sig` verified (`Good signature`, key `5BE8A3F6C8A5C01D106C0AD820B1A390B168D356`) against the `nodejs/release-keys` keyring.
-  - 26.13.1: archive `aec2514e…9735`, `bin/node` `266dec4d…51ec`.
-  - 26.15.0: archive `6de622de…e406`, `bin/node` `01664f31…2e8b`.
+- **npm 12.2.3 tarball:** the sha256 matches `pm/lock.json`, and the sha512 matched the registry `dist.integrity` (`fa0711dd…e897`).
+- **Node 22.23.5 archive:**
+  - sha256 `e7131995…f742f3d` matched `https://nodejs.org/dist/v22.23.5/SHASUMS256.txt`.
+  - Its `.sig` verified (`Good signature`, key `5BE8A3F6C8A5C01D106C0AD820B1A390B168D356`, from `nodejs/release-keys`).
+  - `bin/node` sha256 is `ff9365cc…22c53cd8`.
+- **PM Node 26.12.1 `darwin-arm64` archive** (unchanged pin): sha256 `18830bf4…4a1bf660` matched `SHASUMS256.txt`.
 
 ## Before and after, per path
 
-| Path | Before | After (now) | After the dated commit (on or after 2026-12-21) |
-|---|---|---|---|
-| Hermes PM npm | npm 12.0.2 / tar 7.5.19: **50** (tar ×20, undici ×11, ip-address ×8, brace-expansion ×5, glob ×3, minimatch ×2, postcss-selector-parser ×1) | npm 12.2.3 / tar 7.5.22: **28** | 28 |
-| Browser runtime npm | Node 22.22.0, npm 10.9.4 / tar 6.2.1 + 7.4.3: **85** | Node 26.13.1, npm 11.20.0: **45** | Node 26.15.0, npm 11.21.3: **28** |
+| Path | Before | After |
+|---|---|---|
+| Hermes PM npm | npm 12.0.2 / tar 7.5.19: **50** | npm 12.2.3 / tar 7.5.22: **28** (tar ×23, glob ×3, minimatch ×2) |
+| Hermes PM Node's npm | Node 26.12.1, npm 11.20.0: not scanned | **45** (tar ×23, undici ×8, ip-address ×5, brace-expansion ×3, glob ×3, minimatch ×2, postcss-selector-parser ×1); pin unchanged |
+| Browser runtime npm | Node 22.22.0, npm 10.9.4 / tar 6.2.1 + 7.4.3: **85** | Node 22.23.5, npm 10.9.9 / tar 7.5.22: **51** |
 
-### Remaining advisories (28; the same IDs on both paths at the final pins)
+Across the three paths, `osv-scanner` reports 124 findings: 1 Critical, 84 High, 38 Medium and 1 Low. These come from 60 distinct advisory IDs.
 
-No released npm fixes these.
+### The 28 advisories no released npm fixes (27 of them on all three paths)
 
 | Package | Advisory | Severity | Fixed in |
 |---|---|---|---|
@@ -69,75 +97,97 @@ No released npm fixes these.
 | tar@7.5.22 | GHSA-p96f-8xj2-g85p | Moderate | tar 8.0.0 |
 | tar@7.5.22 | GHSA-7c32-79xj-j3jp | High | tar 8.0.2 |
 | tar@7.5.22 | GHSA-ph3c-p786-j4rp | High | tar 7.5.24 |
-| glob@13.0.6 | GHSA-3g3m-2fjr-6pw4 | Moderate | glob 13.0.7 / 14.0.2 |
-| glob@13.0.6 | GHSA-c6wh-w8c3-cv3g, GHSA-qxr8-q827-836c | Moderate | glob 14.0.6 |
-| minimatch@10.2.5 | GHSA-c859-jr93-m5j4 | Moderate | minimatch 11.0.8 |
-| minimatch@10.2.5 | GHSA-g3hv-75wg-m249 | Moderate | minimatch 11.0.1 |
+| glob@13.0.6 (PM paths); glob@10.5.0 (browser runtime: the first two only) | GHSA-3g3m-2fjr-6pw4, GHSA-c6wh-w8c3-cv3g, GHSA-qxr8-q827-836c | Moderate | glob 13.0.7 / 14.0.2 / 14.0.6 |
+| minimatch@10.2.5 (PM paths); minimatch@9.0.9 (browser runtime) | GHSA-c859-jr93-m5j4, GHSA-g3hv-75wg-m249 | Moderate | minimatch 11.0.8 / 11.0.1 |
 
-These are additionally open on the browser runtime until the dated commit lands. npm 11.21.3 clears all of them:
+The other 32 IDs are fixed in a newer npm that these pins cannot take yet. Each one's reason in `osv-scanner-bundled-npm.toml` says which:
 
-- undici@6.28.0 ×8: GHSA-2m5v-pch6-74hx, GHSA-3wwx-pv8p-q78v, GHSA-4qv8-2p9j-2685, GHSA-9fm3-97px-rjf6, GHSA-qrxm-fqhp-jwvm, GHSA-r53p-7pc4-xj5r, GHSA-rfgv-xxqx-mfg5, GHSA-xjj6-f33q-929c
-- ip-address@10.5.0 ×5: GHSA-2vr4-cq9g-pvrc, GHSA-h3mg-xc3c-68pw, GHSA-j6r3-76f7-8jcv, GHSA-rpw4-54j3-4h4q, GHSA-rxp7-6hxx-x8q5
-- brace-expansion@5.0.9 ×3: GHSA-6j4f-fj2g-mc7p, GHSA-q2hr-2g5m-vwhr, GHSA-qhr7-859c-m2p7
-- postcss-selector-parser@7.1.4 ×1: GHSA-rj75-hqrm-r3gf
+- **On PM Node's npm 11.20.0 (17):** cleared by npm 11.21.3, which ships with PM Node 26.14.0 and later. The follow-up is PM Node 26.15.0, eligible on 2026-12-21.
+- **On the browser runtime's npm 10.9.9 (24, 9 of them also on PM Node's npm):** npm 11.21.3 and 12.2.3 carry the fix, but only Node 24 and 26 bundle those, and both need macOS 13.5. No Node 22 release does.
 
-Exposure is as described in PR #350's `docs/osv-waiver-1212.md`. Each `npx <pkg>` or `npm install` extracts registry tarballs with this npm's `pacote`/`tar`, so a malicious tarball could exploit the remaining `tar` symlink, PAX and DoS bugs. Running `npx <pkg>` already executes that package's code as the user, so the extra exposure is limited to tarballs that npm extracts but the user did not choose to run, plus crashes of the npx call itself.
+Exposure is as described in PR #350's `docs/osv-waiver-1212.md`.
 
-## Scan coverage (the gap this closes)
+- Each `npx <pkg>` or `npm install` extracts registry tarballs with this npm's `pacote`/`tar`, so a malicious tarball could exploit the remaining `tar` symlink, PAX and DoS bugs. Running `npx <pkg>` already executes that package's code as the user. The extra exposure is limited to tarballs that npm extracts but the user did not choose to run, plus crashes of the `npx` call itself.
+- PM Node's npm extracts only PM's checksum-pinned npm tarball, offline and with `--ignore-scripts`. Its exposure is lower still.
 
-Before this change, `.github/workflows/public-client.yml` `dependency-audit` scanned only `uv.lock` and `package-lock.json`. A bundled npm has no lockfile, so `osv-scanner` found 0 packages in it.
+## Scan coverage, and why it now blocks merge
 
-Now a second step, `Scan npm bundled in pinned runtime archives`, does the following:
+Before this change, `.github/workflows/public-client.yml` `dependency-audit` scanned only `uv.lock` and `package-lock.json`. A bundled npm has no lockfile, so `osv-scanner` found 0 packages in it. `dependency-audit` is also not a required check: `main` branch protection requires only `client` and `hermes`.
 
-1. `python3 scripts/ci/bundled_npm_lock.py --out "$RUNNER_TEMP/bundled-npm"` reads both pins (`pm/lock.json`, `apps/desktop/browser-runtime.json`) and downloads each archive.
+Now a separate job, **`bundled-npm-audit` ("Bundled npm OSV scan")**, runs in two steps.
+
+1. `python3 scripts/ci/bundled_npm_lock.py --out "$RUNNER_TEMP/bundled-npm"` reads the three pins (`pm/lock.json` npm and node, `apps/desktop/browser-runtime.json`) and downloads each archive.
    - It **fails on any sha256 mismatch with the pin**.
-   - It reads every `node_modules/**/package.json` straight out of the archive, with nothing extracted to disk and nothing vendored into the repo.
+   - It reads every `node_modules/**/package.json` straight out of the archive. Nothing is extracted to disk, and nothing is vendored into the repo.
+   - It **fails on an incomplete inventory** rather than writing a partial lock. That covers any unreadable manifest, any manifest without a string `name` and `version`, a root manifest that is not npm's, an npm that declares no bundled dependencies, and any of npm's `bundleDependencies` (or, failing that, `dependencies`) missing from the tree.
    - It writes one lockfileVersion 3 `package-lock.json` per path, with npm itself at `node_modules/npm`.
-2. `osv-scanner scan source --config=osv-scanner-bundled-npm.toml --lockfile=…hermes-pm-npm… --lockfile=…browser-runtime-npm…`
+2. `osv-scanner scan source --config=osv-scanner-bundled-npm.toml` then runs with one `--lockfile=` per path.
 
-The step runs `if: ${{ !cancelled() }}`, so it still reports when the lock scan before it fails.
+The required aggregate job `hermes` now has `needs: [hermes-slice, bundled-npm-audit]`. It passes only when both results are `success`.
+
+- **Why it now blocks merge:** a failing or skipped bundled scan fails `hermes`, which branch protection already requires. No branch-protection change is needed.
+- **Why the repo-lock scan stays separate and advisory:** `dependency-audit` is red on `main` today (33 findings), until PR #350 merges. Gating only the bundled scan avoids blocking every PR on those findings. Making `dependency-audit` required is a separate decision for after #350 lands.
+- **Reasoning without `act`:**
+  - `hermes` runs `if: always()`, so it still runs when `bundled-npm-audit` fails.
+  - Its second step, `test "${{ needs.bundled-npm-audit.result }}" = success`, then exits 1.
+  - So the `hermes` status context is `failure`, and the PR is blocked.
+  - Locally, the scan step's command exits 1 with an expired waiver (see Verification), which makes the job result `failure`.
 
 How `osv-scanner-bundled-npm.toml` is built:
 
-- It has one `[[IgnoredVulns]]` entry per advisory ID, not a package override, so a **new** advisory against these packages fails immediately.
-- Every entry has `ignoreUntil = 2026-12-26`, the PR #350 bridge expiry.
-- Each reason names the path, `package@version`, the fixed version, and whether the dated Node 26.15.0 commit clears it.
-- osv-scanner prints each filtered ID with its reason. The job log reads "Filtered 73 vulnerabilities" (45 browser runtime + 28 Hermes PM), and after the dated commit it will read "Filtered 56" (28 + 28).
-- After the dated commit, the 17 entries it clears no longer match. osv-scanner reports them as unused; they are harmless and can be deleted then.
+- It has one `[[IgnoredVulns]]` entry per advisory ID: 60 entries. There is no package override, so a **new** advisory against these packages fails immediately.
+- Every entry has `ignoreUntil = 2026-12-26`.
+- Each reason names every path with `package@version`, the severity, the fixed version and which pin change clears it.
+- osv-scanner prints each filtered ID with its reason. The job log ends with "Filtered 124 vulnerabilities from output" and "No issues found".
 
-Checked: with the same config and a past `ignoreUntil`, the step exits 1 and prints "73 known vulnerabilities (0 Critical, 50 High, 22 Medium, 1 Low)".
+## Waiver expiry: 2026-12-26 00:00 UTC
 
-## Revisit: 2026-12-26 (the bridge waiver expiry)
+osv-scanner 2.3.8 reads the date-only TOML value `ignoreUntil = 2026-12-26` as `2026-12-26T00:00:00Z`. It ignores the entry only while the current time is before that instant. So the waivers stop at the **start** of 2026-12-26 UTC, which is 07:00 on 2026-12-26 in Asia/Ho_Chi_Minh, not at the end of that day.
 
-On or before 2026-12-26:
+Checked on 2026-12-12 at 02:10 UTC: `ignoreUntil = 2026-12-12` already failed the scan (exit 1, 124 findings), and `ignoreUntil = 2026-12-13` passed. From 2026-12-26 00:00 UTC, `hermes` fails on every PR until one of these happens:
 
-1. Apply the dated Node 26.15.0 commit (it becomes eligible 2026-12-21) if a release has not already taken it.
-2. Check whether npm has shipped a release with `tar` ≥ 8:
+1. **npm ships tar ≥ 8.** Check with:
    ```sh
-   curl -s https://registry.npmjs.org/npm | jq -r '.["dist-tags"].latest'
+   curl -s https://registry.npmjs.org/npm | jq -r '.["dist-tags"]'
    ```
-   Then read `dependencies.tar` for that version.
-   - If npm ships tar 8: bump Hermes PM (`python -m pm.cli lock --bump npm <ver>`) and the browser runtime's Node to the release that carries it, and delete the waiver entries that no longer match.
-   - If not: the scan goes red on 2026-12-27. The owner then decides whether to renew a dated waiver in `osv-scanner-bundled-npm.toml`. **Do not add an undated entry.**
+   Then read `dependencies.tar` for that version. If it is 8 or later:
+   - bump Hermes PM npm with `python -m pm.cli lock --bump npm <ver>`;
+   - bump PM Node and the browser runtime's Node to the releases that carry it, keeping the browser runtime on a line whose `minos` fits the app's floor;
+   - delete the waiver entries that no longer match.
+2. **The owner renews a dated waiver** in `osv-scanner-bundled-npm.toml`. **Do not add an undated entry.**
+
+Act before 2026-12-25 (Asia/Ho_Chi_Minh) so the cut-over does not block unrelated PRs.
+
+## Owner decisions
+
+- **macOS floor (open).** Staying on Node 22 keeps the app's declared macOS 13.0 floor.
+  - Moving the browser runtime to Node 24 or 26 would remove 23 non-`tar` advisories, give one ABI with PM, and follow Node 22's end of life (April 2027). It needs the floor raised to **13.5** in both builder configs.
+  - **Related, pre-existing:** Hermes PM's own Node 26.12.1 (`pm/lock.json` `packages.node` `darwin-*`) already declares `minos 13.5`. On macOS 13.0–13.4, PM-managed `node`/`npx`, including stdio MCP servers, cannot run today. This change neither fixes nor worsens that.
+  - The owner should either raise the product floor to 13.5, or keep 13.0 and accept that PM's Node tools need 13.5.
 
 ## Follow-ups (not in this change)
 
-- **Hermes PM Node 26.12.1 → 26.15.0** (Node core security fixes from 2026-12-07; eligible 2026-12-21): `python -m pm.cli lock --bump node 26.15.0`. That Node's own npm is shadowed by PM npm on `PATH`, so it does not change `npx`.
-- Overriding npm's bundled `tar` with tar 8 during staging would clear the tar advisories now. That is a patch to a vendored tool, which the ruling excludes, so it was not done.
+- **Browser runtime Node 22.23.5 → 22.24.0** (2026-12-07 security release, eligible on 2026-12-21). It has the same npm and the same 51 advisories.
+- **Hermes PM Node 26.12.1 → 26.15.0** (eligible on 2026-12-21), with `python -m pm.cli lock --bump node 26.15.0`. Its npm 11.21.3 takes `hermes-pm-node-npm` from 45 to 28 advisories. Delete the 17 waiver entries it clears. The R1 branch's dated browser-runtime commit (`origin/wip/bundled-node-26.15.0-after-1221`) is superseded by the macOS-floor decision. Do not apply it unless the owner raises the floor.
+- Overriding npm's bundled `tar` with tar 8 during staging would clear the `tar` advisories now. That is a patch to a vendored tool, which the ruling excludes, so it was not done.
 
 ## Verification (2026-12-12, macOS arm64)
 
 | Check | Result |
 |---|---|
-| npm 12.2.3 tarball sha256 = `pm/lock.json` pin; sha512 = registry `dist.integrity` | pass |
-| Node 26.13.1 / 26.15.0 archive sha256 = `SHASUMS256.txt`; `.sig` verified with nodejs/release-keys | pass (both) |
-| `bin/node` sha256 = `executableSha256` (26.13.1 and 26.15.0) | pass |
-| Real archive staged with `stageNodeRuntime`; `node --version`, `npm --version`, `npx --version`; `command -v npx` resolves to the staged `browser/node/bin/npx` | 26.13.1: v26.13.1 / 11.20.0 / 11.20.0, pass. 26.15.0: v26.15.0 / 11.21.3 / 11.21.3, pass, and `npx --yes semver@7.7.3 1.2.3` downloads, extracts and prints `1.2.3` |
-| `vitest run scripts/stage-bundled-runtime.test.mjs electron/bundled-runtime.test.ts scripts/audit-runtime-licenses.test.mjs scripts/third-party-notices.test.mjs` | 78 pass; 1 unrelated failure: `third-party-notices` noVNC test reports `package_not_installed: apps/desktop/node_modules/react-router-dom`, because the shared-deps install is stale (the lockfile has that entry, the install does not) |
-| `pytest tests/scripts/test_bundled_npm_lock.py` | 13 pass |
-| `ruff check` (repo and pre-commit configs) on the new Python | pass |
-| Bundled scan with the waiver config | exit 0; 73 filtered, each printed with its reason |
-| Bundled scan with an expired waiver | exit 1; 73 findings |
-| Bundled scan at the dated 26.15.0 pin (28 waivers) | exit 0; 56 filtered (28 + 28), no unused entries |
-| `pytest` npx/PM resolution: `tests/pm/test_node_resolution.py`, `tests/pm/test_npm_self_install.py`, `tests/pm/test_setup_lock_format.py`, `tests/test_engines_satisfiable.py`, `tests/tools/test_mcp_tool.py`, `test_mcp_tool_issue_948.py`, `test_mcp_node_abi.py`, `test_mcp_npx_cached_bin.py`, `test_mcp_lazy_start.py`, `test_browser_pm.py` | 248 pass, 1 skip; bare-`npx` resolution through PM is unchanged (only the pin moved) |
-| `python3 scripts/public_guard.py --base origin/main --head HEAD` | PASS |
+| `minos` (`otool -l`, `LC_BUILD_VERSION`) of `bin/node`: 22.22.0 / **22.23.5** / 22.24.0 | 11.0 / **11.0** / 11.0 |
+| `minos` of 24.22.3 / 24.24.0 / 26.12.1 (PM) / 26.13.1 | 13.5 for all four |
+| Node 22.23.5 archive sha256 = `SHASUMS256.txt` = pin; `.sig` verified with the nodejs/release-keys key | pass |
+| `bin/node` sha256 = `executableSha256` (22.23.5) | pass |
+| npm 12.2.3 tarball and PM Node 26.12.1 `darwin-arm64` archive sha256 = `pm/lock.json` pins (checked by the generator) | pass |
+| Real 22.23.5 archive staged with `stageNodeRuntime`, then `node`, `npm` and `npx --version`, and `command -v npx` | v22.23.5 / 10.9.9 / 10.9.9; `npx` resolves to the staged `browser/node/bin/npx`; the staged `node` has `minos 11.0`; `npx --yes semver@7.7.3 1.2.3` prints `1.2.3` |
+| `vitest run scripts/stage-bundled-runtime.test.mjs electron/bundled-runtime.test.ts scripts/audit-runtime-licenses.test.mjs scripts/third-party-notices.test.mjs electron/matrix/runtime-selection.test.ts electron/matrix/hermes-runtime.test.ts` | 129 pass. 1 unrelated failure: the `third-party-notices` noVNC test reports `package_not_installed: apps/desktop/node_modules/react-router-dom`, because the shared-deps install is stale. Same as R1 |
+| `pytest tests/scripts/test_bundled_npm_lock.py` | 21 pass, including the new fail-closed cases |
+| `pytest` for npx and PM resolution: `tests/pm/test_node_resolution.py`, `test_npm_self_install.py`, `test_setup_lock_format.py`, `tests/test_engines_satisfiable.py`, `tests/tools/test_mcp_tool.py`, `test_mcp_tool_issue_948.py`, `test_mcp_node_abi.py`, `test_mcp_npx_cached_bin.py`, `test_mcp_lazy_start.py`, `test_browser_pm.py`, plus the above | 269 pass, 1 skip |
+| CI `python-lint` commands: `ruff check .` (ruff 0.15.10) and `python scripts/check-windows-footguns.py --all`. Every `read_text` uses `encoding="utf-8-sig"` and every `write_text` uses `"utf-8"`, which fixes the hosted R1 `python-lint` failure | pass; `ruff format --check` on the new Python also passes |
+| Generator on the real pins | `hermes-pm-npm` 12.2.3 (148 package entries), `hermes-pm-node-npm` 11.20.0 (144), `browser-runtime-npm` 10.9.9 (196) |
+| Bundled scan with the waiver config | exit 0; "Filtered 124 vulnerabilities", each printed with its reason; "No issues found" |
+| Bundled scan with an expired waiver (`ignoreUntil = 2026-12-01`, and `= 2026-12-12` at 02:10 UTC) | exit 1; "124 known vulnerabilities (1 Critical, 84 High, 38 Medium, 1 Low)" |
+| Bundled scan with `ignoreUntil = 2026-12-13` | exit 0 (confirms the start-of-day UTC cut-over) |
+| Workflow: YAML parses; `hermes.needs` = `[hermes-slice, bundled-npm-audit]`; the bundled scan is its own job; `dependency-audit` is unchanged from `main` | pass |
+| `python3 scripts/public_guard.py --base origin/main --head HEAD` | PASS (5 new commits) |

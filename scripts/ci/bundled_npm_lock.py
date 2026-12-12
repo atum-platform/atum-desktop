@@ -2,11 +2,14 @@
 """Lockfiles for the npm trees Atum ships inside its pinned archives.
 
 The CI OSV scan reads lockfiles, and a bundled npm has none: its dependencies
-travel inside the npm package itself. Two bundled npms are reachable through a
-bare ``npx`` (see docs/bundled-npm-tar-1212.md):
+travel inside the npm package itself. Three bundled npms run on users' Macs
+(see docs/bundled-npm-tar-1212.md):
 
 * ``hermes-pm-npm``: the npm that Hermes PM pins in ``pm/lock.json``. MCP stdio
   launches resolve ``npx`` through it (``tools/mcp_tool_config.py``).
+* ``hermes-pm-node-npm``: the npm inside the Node archive that Hermes PM pins in
+  ``pm/lock.json``. PM runs it to install the standalone npm above
+  (``pm/packages.py`` ``Npm``), and it is the npm next to PM's ``node``.
 * ``browser-runtime-npm``: the npm inside the Node archive pinned in
   ``apps/desktop/browser-runtime.json``. The desktop app stages it
   (``apps/desktop/scripts/stage-bundled-runtime.mjs``) and puts its ``bin`` on
@@ -17,6 +20,9 @@ sha256, reads every ``node_modules/**/package.json`` straight out of the
 archive (nothing is extracted to disk), and writes a lockfileVersion 3
 ``package-lock.json`` with npm itself at ``node_modules/npm``. Feed the output
 to ``osv-scanner scan source --lockfile=<dir>/<name>/package-lock.json``.
+
+It fails rather than write a partial inventory: an unreadable or nameless
+manifest, or a bundled dependency of npm missing from the tree, is an error.
 
 Usage:
 
@@ -37,6 +43,10 @@ import urllib.request
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
+# PM pins one Node archive per platform; npm is pure JavaScript, so every one
+# carries the same npm tree. Scan the shipped Mac platform's.
+PM_NODE_PLATFORM = "darwin-arm64"
+
 
 @dataclass(frozen=True)
 class BundledNpm:
@@ -49,12 +59,28 @@ class BundledNpm:
     npm_prefix: str  # archive path of npm's package root, with trailing "/"
 
 
+def _archive_root(url: str) -> str:
+    """``node-v26.12.1-darwin-arm64`` for ``.../node-v26.12.1-darwin-arm64.tar.xz``."""
+    name = url.rsplit("/", 1)[-1]
+    for suffix in (".tar.gz", ".tar.xz", ".tgz"):
+        if name.endswith(suffix):
+            return name[: -len(suffix)]
+    raise SystemExit(f"unsupported Node archive {name!r}")
+
+
 def bundled_npms(repo_root: Path) -> list[BundledNpm]:
-    """Both bundled npms, read from the committed pins."""
-    pm_npm = json.loads((repo_root / "pm" / "lock.json").read_text())["packages"]["npm"]
+    """Every bundled npm, read from the committed pins."""
+    pm = json.loads((repo_root / "pm" / "lock.json").read_text(encoding="utf-8-sig"))[
+        "packages"
+    ]
+    pm_npm = pm["npm"]
     pm_artifact = pm_npm["artifacts"]["any"]
+    pm_node = pm["node"]
+    pm_node_artifact = pm_node["artifacts"][PM_NODE_PLATFORM]
     runtime = json.loads(
-        (repo_root / "apps" / "desktop" / "browser-runtime.json").read_text()
+        (repo_root / "apps" / "desktop" / "browser-runtime.json").read_text(
+            encoding="utf-8-sig"
+        )
     )["node"]
     return [
         BundledNpm(
@@ -63,6 +89,13 @@ def bundled_npms(repo_root: Path) -> list[BundledNpm]:
             url=pm_artifact["url"],
             sha256=pm_artifact["sha256"],
             npm_prefix="package/",
+        ),
+        BundledNpm(
+            name="hermes-pm-node-npm",
+            pin_source=f"pm/lock.json packages.node {pm_node['version']} {PM_NODE_PLATFORM}",
+            url=pm_node_artifact["url"],
+            sha256=pm_node_artifact["sha256"],
+            npm_prefix=f"{_archive_root(pm_node_artifact['url'])}/lib/node_modules/npm/",
         ),
         BundledNpm(
             name="browser-runtime-npm",
@@ -104,21 +137,40 @@ def lock_from_archive(archive: Path, npm_prefix: str, lock_name: str) -> dict:
                 continue
             relative = member.name[len(npm_prefix) :]
             if relative == "package.json":
-                npm_manifest = _manifest(bundle, member)
+                npm_manifest = _manifest(bundle, member, archive)
                 continue
             location = package_location(relative)
             if location is None:
                 continue
-            manifest = _manifest(bundle, member)
+            manifest = _manifest(bundle, member, archive)
             name, version = manifest.get("name"), manifest.get("version")
             if not isinstance(name, str) or not isinstance(version, str):
-                continue
+                raise SystemExit(
+                    f"{archive.name}: {member.name} has no name/version; inventory incomplete"
+                )
             entry = {"version": version}
             if name != location.rsplit("node_modules/", 1)[-1]:
                 entry["name"] = name
             packages[f"node_modules/npm/{location}"] = entry
     if npm_manifest is None:
         raise SystemExit(f"{archive.name}: no npm package.json under {npm_prefix!r}")
+    if npm_manifest.get("name") != "npm" or not isinstance(
+        npm_manifest.get("version"), str
+    ):
+        raise SystemExit(f"{archive.name}: {npm_prefix}package.json is not npm's")
+    # npm ships every dependency inside itself; each must be in the tree we read.
+    bundled = npm_manifest.get("bundleDependencies") or list(
+        npm_manifest.get("dependencies") or {}
+    )
+    if not bundled:
+        raise SystemExit(f"{archive.name}: npm declares no bundled dependencies")
+    missing = sorted(
+        dep for dep in bundled if f"node_modules/npm/node_modules/{dep}" not in packages
+    )
+    if missing:
+        raise SystemExit(
+            f"{archive.name}: npm's bundled dependencies missing from the archive: {', '.join(missing)}"
+        )
     packages["node_modules/npm"] = {"version": npm_manifest["version"]}
     return {
         "name": lock_name,
@@ -128,14 +180,15 @@ def lock_from_archive(archive: Path, npm_prefix: str, lock_name: str) -> dict:
     }
 
 
-def _manifest(bundle: tarfile.TarFile, member: tarfile.TarInfo) -> dict:
+def _manifest(bundle: tarfile.TarFile, member: tarfile.TarInfo, archive: Path) -> dict:
     handle = bundle.extractfile(member)
-    if handle is None:
-        return {}
     try:
-        return json.loads(handle.read().decode("utf-8"))
+        data = json.loads(handle.read().decode("utf-8-sig")) if handle else None
     except (UnicodeDecodeError, json.JSONDecodeError):
-        return {}
+        data = None
+    if not isinstance(data, dict):
+        raise SystemExit(f"{archive.name}: unreadable manifest {member.name}")
+    return data
 
 
 def sha256_file(path: Path) -> str:
@@ -189,7 +242,7 @@ def main(argv: list[str] | None = None) -> int:
         lock = lock_from_archive(archive, item.npm_prefix, item.name)
         target = args.out / item.name / "package-lock.json"
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(json.dumps(lock, indent=2) + "\n")
+        target.write_text(json.dumps(lock, indent=2) + "\n", encoding="utf-8")
         npm_version = lock["packages"]["node_modules/npm"]["version"]
         count = len(lock["packages"]) - 1
         print(
