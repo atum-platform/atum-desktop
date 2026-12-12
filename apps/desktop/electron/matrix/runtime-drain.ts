@@ -15,11 +15,20 @@ interface MatrixRuntimeDrainTarget {
 }
 
 export const MATRIX_RUNTIME_DRAIN_TIMEOUT_MS = 15_000
+/** How long, after teardown, an update restart waits for turns the drain aborted to settle (docs/restart-refusal-honest-1212.md §4). */
+export const MATRIX_ABORTED_TURN_GRACE_MS = 5_000
+
+export interface MatrixRuntimeDrain {
+  /** The drain deadline passed and every still-admitted turn was aborted. */
+  timedOut: boolean
+  /** Settles once every admitted turn has settled, including turns aborted at the deadline. May never settle. */
+  turnsSettled: Promise<void>
+}
 
 export function drainMatrixRuntimes(
   agents: readonly MatrixRuntimeDrainTarget[],
   options: { holdOperations: boolean; reason: 'cancelled' | 'unavailable'; timeoutMs?: number }
-): Promise<{ timedOut: boolean }> {
+): Promise<MatrixRuntimeDrain> {
   const active: Promise<unknown>[] = []
   const slots: NonNullable<MatrixRuntimeDrainTarget['invocation']>[] = []
   const releases: Promise<unknown>[] = []
@@ -57,10 +66,11 @@ export function drainMatrixRuntimes(
     }
   }
 
+  const turnsSettled = Promise.allSettled(active).then(() => undefined)
   const settled = Promise.allSettled([...active, ...releases]).then(() => false)
 
   if (options.timeoutMs === undefined) {
-    return settled.then(timedOut => ({ timedOut }))
+    return settled.then(timedOut => ({ timedOut, turnsSettled }))
   }
 
   let timer: ReturnType<typeof setTimeout>
@@ -78,6 +88,35 @@ export function drainMatrixRuntimes(
       }
     }
 
-    return { timedOut }
+    return { timedOut, turnsSettled }
   })
+}
+
+/**
+ * Whether the quit left nothing running, so an update may replace the app. Judged after the abort and teardown, not at
+ * the drain deadline: a turn that crossed the deadline, was aborted and then settled while every service stopped cleanly
+ * is a clean shutdown. Its record recovers on the next start (local-turn.ts `recover`). A teardown step that failed, or
+ * an aborted turn still unsettled after `graceMs`, is not.
+ */
+export async function matrixShutdownClean(
+  drained: MatrixRuntimeDrain,
+  teardown: readonly PromiseSettledResult<unknown>[],
+  graceMs = MATRIX_ABORTED_TURN_GRACE_MS
+): Promise<boolean> {
+  if (!teardown.every(result => result.status === 'fulfilled')) {return false}
+
+  if (!drained.timedOut) {return true}
+
+  let timer: ReturnType<typeof setTimeout> | undefined
+
+  const grace = new Promise<boolean>(resolve => {
+    timer = setTimeout(() => resolve(false), Math.max(0, graceMs))
+    timer.unref?.()
+  })
+
+  try {
+    return await Promise.race([drained.turnsSettled.then(() => true), grace])
+  } finally {
+    clearTimeout(timer)
+  }
 }

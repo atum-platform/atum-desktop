@@ -260,7 +260,10 @@ export interface MatrixUpdateCheckCopy {
   noNewerRelease: (version: string) => string
   downloading: (version: string) => string
   ready: (version: string) => string
-  busy: string
+  /** T3 Code's own restart warning, added only while something a restart interrupts is running (status `interruptible`). */
+  interrupts: string
+  /** Restart was refused; the sidebar's update dialog names the cause. */
+  refused: string
   failed: string
   unavailable: string
   restart: string
@@ -273,7 +276,8 @@ export const MATRIX_UPDATE_CHECK_COPY: Record<DesktopLocale, MatrixUpdateCheckCo
     noNewerRelease: version => `No newer release is available on this update channel. You’re using Atum ${version}.`,
     downloading: version => `Atum ${version} is downloading. You’ll be asked to restart when it’s ready.`,
     ready: version => `Atum ${version} is ready. Restart Atum to finish updating.`,
-    busy: 'Atum can restart once the current work finishes. Then use Update in the sidebar.',
+    interrupts: 'Any running tasks will be interrupted. Make sure you’re ready before continuing.',
+    refused: 'Atum couldn’t restart. Open Update in the sidebar for details.',
     failed: 'Couldn’t check for updates. Check your connection and try again.',
     unavailable: 'This copy of Atum can’t update itself. Download the latest Atum from atumplatform.com.',
     restart: 'Restart',
@@ -284,7 +288,8 @@ export const MATRIX_UPDATE_CHECK_COPY: Record<DesktopLocale, MatrixUpdateCheckCo
     noNewerRelease: version => `Không có phiên bản mới hơn trên kênh cập nhật này. Bạn đang dùng Atum ${version}.`,
     downloading: version => `Đang tải Atum ${version}. Atum sẽ hỏi bạn khởi động lại khi bản cập nhật sẵn sàng.`,
     ready: version => `Atum ${version} đã sẵn sàng. Khởi động lại Atum để hoàn tất cập nhật.`,
-    busy: 'Atum sẽ khởi động lại được khi việc đang làm xong. Khi đó, bấm Cập nhật ở thanh bên.',
+    interrupts: 'Mọi tác vụ đang chạy sẽ bị gián đoạn. Hãy chắc chắn bạn đã sẵn sàng trước khi tiếp tục.',
+    refused: 'Atum không thể khởi động lại. Mở Cập nhật ở thanh bên để xem chi tiết.',
     failed: 'Không kiểm tra được bản cập nhật. Hãy kiểm tra kết nối mạng rồi thử lại.',
     unavailable: 'Bản Atum này không tự cập nhật được. Hãy tải Atum mới nhất tại atumplatform.com.',
     restart: 'Khởi động lại',
@@ -296,7 +301,8 @@ export const MATRIX_UPDATE_CHECK_COPY: Record<DesktopLocale, MatrixUpdateCheckCo
       `このアップデートチャンネルに新しいリリースはありません。現在 Atum ${version} を使用しています。`,
     downloading: version => `Atum ${version} をダウンロードしています。準備ができたら再起動をお願いします。`,
     ready: version => `Atum ${version} の準備ができました。Atum を再起動するとアップデートが完了します。`,
-    busy: '作業中の処理が終わると再起動できます。そのあとサイドバーの「更新」を押してください。',
+    interrupts: '実行中のタスクはすべて中断されます。準備ができてから続行してください。',
+    refused: 'Atum をまだ再起動できません。サイドバーの「更新」を開いて理由を確認してください。',
     failed: 'アップデートを確認できませんでした。接続を確認して、もう一度お試しください。',
     unavailable: 'この Atum は自動でアップデートできません。atumplatform.com から最新の Atum をダウンロードしてください。',
     restart: '再起動',
@@ -307,7 +313,8 @@ export const MATRIX_UPDATE_CHECK_COPY: Record<DesktopLocale, MatrixUpdateCheckCo
     noNewerRelease: version => `此更新频道没有更新的版本。你当前使用的是 Atum ${version}。`,
     downloading: version => `正在下载 Atum ${version}。准备就绪后会请你重新启动。`,
     ready: version => `Atum ${version} 已准备就绪。重新启动 Atum 即可完成更新。`,
-    busy: '当前工作完成后即可重新启动。届时请点按侧边栏中的“更新”。',
+    interrupts: '所有正在运行的任务都将被中断。请确认已准备好再继续。',
+    refused: 'Atum 暂时无法重新启动。请打开侧边栏中的“更新”查看原因。',
     failed: '无法检查更新。请检查网络连接后重试。',
     unavailable: '此 Atum 无法自动更新。请从 atumplatform.com 下载最新的 Atum。',
     restart: '重新启动',
@@ -318,7 +325,8 @@ export const MATRIX_UPDATE_CHECK_COPY: Record<DesktopLocale, MatrixUpdateCheckCo
     noNewerRelease: version => `此更新頻道沒有較新的版本。你目前使用的是 Atum ${version}。`,
     downloading: version => `正在下載 Atum ${version}。準備就緒後會請你重新啟動。`,
     ready: version => `Atum ${version} 已準備就緒。重新啟動 Atum 即可完成更新。`,
-    busy: '目前的工作完成後即可重新啟動。屆時請點按側邊欄中的「更新」。',
+    interrupts: '所有正在執行的任務都將被中斷。請確認已準備好再繼續。',
+    refused: 'Atum 暫時無法重新啟動。請打開側邊欄中的「更新」查看原因。',
     failed: '無法檢查更新。請檢查網路連線後再試一次。',
     unavailable: '這個 Atum 無法自動更新。請從 atumplatform.com 下載最新的 Atum。',
     restart: '重新啟動',

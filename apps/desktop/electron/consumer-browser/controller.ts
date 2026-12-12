@@ -136,6 +136,18 @@ export function assertTrustedConsumerBrowserSender(
   return owner
 }
 
+function reportBlockedNavigation(contents: WebContents): void {
+  if (contents.isDestroyed()) {return}
+  contents.hostWebContents?.send(CONSUMER_BROWSER_IPC.state, {
+    sourceWebContentsId: contents.id,
+    type: 'navigation_blocked'
+  })
+  contents.hostWebContents?.send(CONSUMER_BROWSER_IPC.popup, {
+    sourceWebContentsId: contents.id,
+    url: ''
+  })
+}
+
 export async function assertPublicBrowserDestination(raw: string): Promise<string> {
   const url = assertSafeBrowserUrl(raw)
 
@@ -293,6 +305,9 @@ export function createConsumerBrowserController(deps: ConsumerBrowserControllerD
           callback({})
         } catch {
           callback({ cancel: true })
+          if (details.resourceType === 'mainFrame' && details.webContents && browserGuests.has(details.webContents)) {
+            reportBlockedNavigation(details.webContents)
+          }
         }
       })()
     })
@@ -369,35 +384,15 @@ export function createConsumerBrowserController(deps: ConsumerBrowserControllerD
 
     browserGuests.add(contents)
     contents.once('destroyed', () => browserGuests.delete(contents))
-    let permittedNavigation: string | null = null
     contents.on('will-navigate', (event, rawUrl) => {
-      if (rawUrl === permittedNavigation) {
-        permittedNavigation = null
-
-        return
+      try {
+        // Keep Chromium's original navigation, including POST bodies and redirect semantics.
+        // The session request filter checks DNS before dispatch; its proxy pins the dialled address.
+        assertSafeBrowserUrl(rawUrl)
+      } catch {
+        event.preventDefault()
+        reportBlockedNavigation(contents)
       }
-
-      event.preventDefault()
-      void assertPublicBrowserDestination(rawUrl)
-        .then(url => {
-          if (contents.isDestroyed()) {
-            return
-          }
-
-          permittedNavigation = url
-
-          return contents.loadURL(url)
-        })
-        .catch(() => {
-          contents.hostWebContents?.send(CONSUMER_BROWSER_IPC.state, {
-            sourceWebContentsId: contents.id,
-            type: 'navigation_blocked'
-          } satisfies ConsumerBrowserNotice)
-          contents.hostWebContents?.send(CONSUMER_BROWSER_IPC.popup, {
-            sourceWebContentsId: contents.id,
-            url: ''
-          } satisfies ConsumerBrowserPopup)
-        })
     })
     contents.setWindowOpenHandler(details => {
       const now = Date.now()

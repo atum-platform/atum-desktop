@@ -258,11 +258,13 @@ describe('Check for Updates…', () => {
     expect(answer?.message).not.toContain('phiên bản mới nhất')
   })
 
-  it('offers to restart a downloaded update, unless work in progress has to finish first', () => {
+  it('always offers to restart a downloaded update, warning as T3 Code does only when something is running', () => {
     const ready = matrixUpdateCheckMessage({ ...base, state: 'downloaded', next: '0.18.2' })
     expect(ready).toMatchObject({ restart: true, buttons: ['Restart', 'Later'] })
-    const busy = matrixUpdateCheckMessage({ ...base, state: 'downloaded', next: '0.18.2', busy: true })
-    expect(busy).toMatchObject({ restart: false, buttons: ['OK'] })
+    expect(ready?.message).not.toContain('interrupted')
+    const running = matrixUpdateCheckMessage({ ...base, state: 'downloaded', next: '0.18.2', interrupts: true })
+    expect(running).toMatchObject({ restart: true, buttons: ['Restart', 'Later'] })
+    expect(running?.message).toContain('Any running tasks will be interrupted. Make sure you’re ready before continuing.')
   })
 
   it('answers in every Atum language', () => {

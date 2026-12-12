@@ -60,6 +60,7 @@ try {
   const legit = run('legit')
   console.log('legit   ', JSON.stringify(legit))
   check('with the pin, a public site still loads, fetches and opens a WebSocket (http forward + CONNECT)', legit.load === 'loaded' && legit.pageTitle === 'attacker page' && legit.fetch === 'LOOPBACK-MARKER' && legit.websocket === 'WS-HELLO' && legit.dialed?.length > 0 && legit.dialed.every(entry => entry.addresses.join() === '93.184.216.34'), legit)
+  check('a guest form submits once with its original method and body', legit.formSubmissions?.length === 1 && legit.formSubmissions[0].method === 'POST' && legit.formSubmissions[0].body === 'choice=blue', legit.formSubmissions)
 } finally {
   rmSync(work, { recursive: true, force: true })
 }

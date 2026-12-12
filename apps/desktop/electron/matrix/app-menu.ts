@@ -269,8 +269,11 @@ export function matrixUpdateCheckMessage(input: {
   state: MatrixUpdateCheckState
   current: string
   next: string | null
-  /** Work in progress: main refuses a restart until it finishes. */
-  busy?: boolean
+  /**
+   * Something running that the restart interrupts: the message adds T3 Code's warning. Restart is always offered; a
+   * refused restart says so afterwards (main.ts `checkForUpdatesFromMenu`).
+   */
+  interrupts?: boolean
 }): { message: string; buttons: string[]; restart: boolean } | null {
   const copy = matrixUpdateCheckCopy(input.locale)
 
@@ -287,9 +290,11 @@ export function matrixUpdateCheckMessage(input: {
       return { message: copy.downloading(input.next ?? input.current), buttons: [copy.ok], restart: false }
 
     case 'downloaded':
-      return input.busy
-        ? { message: `${copy.ready(input.next ?? input.current)} ${copy.busy}`, buttons: [copy.ok], restart: false }
-        : { message: copy.ready(input.next ?? input.current), buttons: [copy.restart, copy.later], restart: true }
+      return {
+        message: input.interrupts ? `${copy.ready(input.next ?? input.current)}\n\n${copy.interrupts}` : copy.ready(input.next ?? input.current),
+        buttons: [copy.restart, copy.later],
+        restart: true
+      }
 
     case 'error':
       return { message: copy.failed, buttons: [copy.ok], restart: false }
