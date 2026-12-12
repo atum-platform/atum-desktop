@@ -28,3 +28,6 @@ two importer outputs at 380 and 280 pixels verified the five-page and
 no-extra-pages layouts. Both fit horizontally and the last page in the
 short panel was reachable by keyboard focus. These component checks do
 not establish installed-app behavior.
+
+The shortcut hints use the stronger secondary ink for small text over a
+light list. The focused 260-test app-bot suite passed after this adjustment.

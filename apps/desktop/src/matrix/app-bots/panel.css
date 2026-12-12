@@ -168,7 +168,7 @@
 
 .app-panel-page-shortcut {
   flex-shrink: 0;
-  color: var(--ak-ink-3);
+  color: var(--ak-ink-2);
   font: 500 0.75rem/1rem var(--ak-font);
   font-variant-numeric: tabular-nums;
   letter-spacing: 0.02em;
