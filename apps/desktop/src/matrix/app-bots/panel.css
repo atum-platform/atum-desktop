@@ -389,6 +389,61 @@ button.app-panel-switch[data-state='open'] {
   --atum-card: var(--app-panel-page-base, var(--look-base));
 }
 
+/* ---------- A declared appearance (look-pack v1.3 `panel_appearance`) ---------- */
+
+/* The card takes the Kit theme of the declared appearance (`.ak-light`: dark ink, `.ak-dark`: light
+   ink; panel.tsx). With no ground of that tone under it and the window in the other theme, Atum
+   paints its own card so the host's words, icons and states never sit on the wrong backdrop. */
+.app-panel[data-app-panel-backing] {
+  background: var(--ak-surface);
+}
+
+/* Under the bar the web page keeps its own declared base (the native view's first paint, never
+   overridden). Atum's states over it (loading, offline, errors) read in the appearance's ink on an
+   opaque ground of its tone: the page base when it agrees, else Atum's own (panel-look.ts). */
+.app-panel[data-app-panel-appearance] [data-app-panel-view] {
+  --atum-ink: var(--ak-ink);
+  --atum-ink-muted: var(--ak-ink-2);
+}
+
+.app-panel[data-app-panel-appearance] [data-app-panel-view][data-app-panel-host-ground] {
+  --atum-card: var(--app-panel-host-ground);
+}
+
+/* The bar's menus are portalled to the body, outside the card's theme: they carry its Kit class
+   (panel.tsx), which sets the T3 colour roles (--app-theme-*) on the menu itself. The shell resolves
+   the menu glass once on <body> in the window's theme (styles.css, T3 overlays), so the same recipe
+   is re-declared here to resolve against the menu's own roles; the --ui-* and --dt-* roles cover the
+   menu outside the shell. */
+.app-panel-menu {
+  --t3-popover: var(--app-theme-surface-overlay);
+  --t3-edge: color-mix(in srgb, var(--app-theme-text) 10%, transparent);
+  --t3-dropdown-glass: color-mix(
+    in srgb,
+    var(--t3-popover) 18%,
+    color-mix(in srgb, var(--t3-popover) var(--glass-opacity), transparent)
+  );
+  --t3-menu-shadow: 0 16px 40px -18px rgb(0 0 0 / 55%);
+  --ui-bg-elevated: var(--ak-raised);
+  --ui-stroke-secondary: var(--ak-line-2);
+  --ui-text-tertiary: var(--ak-ink-3);
+  --ui-control-active-background: var(--ak-fill-selected);
+  --dt-foreground: var(--ak-ink);
+  --dt-popover-foreground: var(--ak-ink);
+  --dt-muted-foreground: var(--ak-ink-3);
+}
+
+.app-panel-menu.ak-dark {
+  --t3-edge: color-mix(in srgb, #fff 8%, transparent);
+  --t3-menu-shadow: 0 18px 44px -18px rgb(0 0 0 / 80%);
+}
+
+/* The Kit class brings only its colours here: the menu keeps the window menus' type. */
+.app-panel-menu:is(.ak-light, .ak-dark) {
+  font: inherit;
+  font-size: var(--conversation-text-font-size);
+}
+
 /* The pack's one accent goes to the panel's one primary action, as it goes to the send button. */
 .app-panel[data-app-panel-accent] .app-panel-primary {
   background: var(--look-accent);

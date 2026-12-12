@@ -92,7 +92,7 @@ export function AppBotPanel({
   const words = panelCopy[locale] ?? panelCopy.en
   const bridge = window.atumMatrix.apps
   const systemDark = useMediaQuery('(prefers-color-scheme: dark)')
-  const look = resolveAppPanelLook(app, matrixDisplayMode(snapshot.displayPreferences?.appearance.value, systemDark))
+  const outerAppearance = matrixDisplayMode(snapshot.displayPreferences?.appearance.value, systemDark)
   const [menu, setMenu] = useState<MatrixAppMenu | null>(null)
   const [failed, setFailed] = useState(false)
   const [attempt, setAttempt] = useState(0)
@@ -224,6 +224,18 @@ export function AppBotPanel({
   )
 
   const currentRoute = launchable.find(route => route.id === selected)
+
+  // The launched page's declared appearance (look-pack v1.3), else the app's, else the legacy look.
+  // Synchronous from the cached look: a page switch or Back home restyles on the same frame, and the
+  // page's first paint already carries it. Never a URL match: the route Atum launched.
+  const look = resolveAppPanelLook(app, outerAppearance, {
+    routeId: currentRoute?.id ?? null,
+    workspaceLook: menu?.app.look
+  })
+
+  // In the card, Atum's bar follows the declared appearance, so its menus (portalled to the body,
+  // outside the card's Kit theme) carry the same theme. The merged host row stays the window's.
+  const menuTheme = !chrome && look.appearance ? `ak-${look.appearance} app-panel-menu` : undefined
 
   const choose = useCallback((id: string) => {
     setPage(prev => ({ routeId: id, revision: prev.revision + 1, fresh: false }))
@@ -409,7 +421,7 @@ export function AppBotPanel({
                     <ChevronDown aria-hidden className="ak-icon app-panel-switch-caret" />
                   </button>
                 </DropdownMenuTrigger>
-                <DropdownMenuContent align="start" className="min-w-48">
+                <DropdownMenuContent align="start" className={cn('min-w-48', menuTheme)}>
                   {routes.map((route, index) => {
                     const Icon = appSurfaceIcon(route.icon)
 
@@ -472,7 +484,7 @@ export function AppBotPanel({
               </button>
             </DropdownMenuTrigger>
           </Tip>
-          <DropdownMenuContent align="end" className="min-w-44">
+          <DropdownMenuContent align="end" className={cn('min-w-44', menuTheme)}>
             <DropdownMenuItem data-app-panel-reload onSelect={reload}>
               <RefreshCw aria-hidden />
               <span className="flex-1">{words.reload}</span>
@@ -515,9 +527,15 @@ export function AppBotPanel({
   const card = (content: ReactNode) => (
     <section
       aria-label={name}
-      className={cn('app-panel', look.ground && (look.tone === 'dark' ? 'ak-dark' : 'ak-light'))}
+      className={cn(
+        'app-panel',
+        look.appearance ? `ak-${look.appearance}` : look.ground && (look.tone === 'dark' ? 'ak-dark' : 'ak-light')
+      )}
       data-app-bot-panel={app.app}
       data-app-panel-accent={look.accent ? true : undefined}
+      data-app-panel-appearance={look.appearance}
+      data-app-panel-appearance-source={look.appearanceSource}
+      data-app-panel-backing={look.backing ? '' : undefined}
       data-atum-look={look.ground ? 'pack' : undefined}
       data-atum-look-tone={look.tone}
       onKeyDown={chrome ? undefined : onPanelKeyDown}
@@ -537,7 +555,11 @@ export function AppBotPanel({
             </NoticeBand>
           )}
           {!hidden && ready && (
-            <div className={cn('app-panel-view', look.pageTone && `ak-${look.pageTone}`)} data-app-panel-view>
+            <div
+              className={cn('app-panel-view', look.pageTone && `ak-${look.pageTone}`)}
+              data-app-panel-host-ground={look.hostGround ? '' : undefined}
+              data-app-panel-view
+            >
               <AtumAppView
                 app={app.app}
                 background={look.pageBase}
