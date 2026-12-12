@@ -574,7 +574,8 @@ export function createMatrixApps(deps: {
     // rather than flashing the apps pages to "loading" every few seconds.
     // Publishing loading unmounts the guest. Only an already-read, same-account
     // catalog with every non-look field unchanged can keep the current view.
-    const withoutLook = (app: AppDescriptor) => ({ ...app, look: undefined })
+    // Catalog v2 also projects the light look accent onto the descriptor.
+    const withoutLook = (app: AppDescriptor) => ({ ...app, look: undefined, accent: undefined })
     const lookOnly = looked && status === 'ready' && same(scope, deps.account.appScope()) &&
       JSON.stringify(looked.catalog.apps.map(withoutLook)) === JSON.stringify(apps.map(withoutLook))
 

@@ -100,3 +100,16 @@ app-workspace, panel-appearance and panel-appearance-render. Revalidation
 published only ready snapshots through pack replacement and removal. The
 rendered panel retained one open and one menu read. The merged title band
 remains window-owned. No producer or release changes.
+
+## Catalog v2 correction
+
+The initial revalidation test held the descriptor accent fixed. Catalog v2
+projects the look's light accent onto the descriptor, so an accented pack
+still caused a transient loading snapshot. Reproduced on a065a1c6 with v2
+while v1 remained green. The comparison now ignores both presentation fields
+and still compares every authority field. Both catalog versions cover changing
+the accent and removing the pack. All 373 focused tests passed. The client
+boundary, renderer and consumer typechecks passed. Electron type checking
+passed after listing the two imported fixtures in its composite project.
+ESLint reported warnings only. Independent approval of this correction is
+still needed before merge.

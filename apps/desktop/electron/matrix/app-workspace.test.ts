@@ -385,25 +385,37 @@ describe('Matrix app workspace composition', () => {
     // Icons load after a refresh answers and tell the window when they land: let that finish.
     const settle = () => new Promise<void>(resolve => setImmediate(resolve))
 
-    it('keeps an open guest ready across look replacement and removal', async () => {
+    it.each([1, 2])('keeps an open guest ready across catalog v%s look replacement and removal', async version => {
       const descriptor = { ...river, app_id: noArt.publisher.app_id }
-      let look: unknown = noArt
+      const first = { ...noArt, accent: { light: '#123456', dark: null } }
+      const second = { ...pageBase, accent: { light: '#654321', dark: null } }
+      let look: typeof first | typeof second | null = first
       const { f } = open(() => {
         const updated = { ...descriptor, look }
 
-        return catalog([updated])
+        return version === 1 ? catalog([updated]) : {
+          profile: 'atum.app-catalog/2',
+          apps: [{
+            ...updated, verification: 'verified', bot: null,
+            chat: { direct: false, direct_profile: null, guest_capable: false, linking: 'none', addressed_groups: false },
+            actions: [{ kind: 'launch_route', route_id: 'open', required_capabilities: ['app.surface.route'] }]
+          }]
+        }
       })
       await f.apps.refresh()
       const states: string[] = []
       f.changed.mockImplementation(() => { states.push(f.apps.snapshot().state) })
-      for (const next of [pageBase, null]) {
+      for (const next of [second, null]) {
         look = next
         minutes(10)
         await f.apps.revalidate()
-        expect(f.apps.snapshot().apps[0]?.look?.version ?? null).toBe(next?.version ?? null)
+        const updated = f.apps.snapshot().apps[0]
+
+        expect(updated?.look?.version ?? null).toBe(next?.version ?? null)
+        expect(updated?.accent).toBe(version === 2 ? next?.accent.light ?? null : null)
+        expect(new Set(states)).toEqual(new Set(['ready']))
       }
       expect(states.length).toBeGreaterThanOrEqual(2)
-      expect(new Set(states)).toEqual(new Set(['ready']))
       expect(f.views.revokeApp).not.toHaveBeenCalled()
     })
 

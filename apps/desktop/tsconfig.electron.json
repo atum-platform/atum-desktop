@@ -32,6 +32,8 @@
     "shared/gmail-mime-test-utils.ts",
     "shared/app-panel-glyphs.json",
     "shared/fixtures/app-intake-direct-v1.json",
+    "shared/__fixtures__/look-pack-v1.3/fixtures/no-art.published.json",
+    "shared/__fixtures__/look-pack-v1.3/fixtures/page-base.published.json",
     "../../packages/atum-kit/pet/pet.ts",
     "../../packages/atum-kit/pet/engine/*.ts",
     "../../packages/atum-kit/pet/hit-box.ts",
