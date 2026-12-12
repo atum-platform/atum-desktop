@@ -10,6 +10,7 @@ import type { AppDescriptor } from '../../../shared/app-catalog'
 import type { MatrixSnapshot } from '../../../shared/matrix'
 import {
   isMatrixAppNotSent,
+  isMatrixAppWithdrawResult,
   type MatrixAppConnection,
   type MatrixAppManageTarget
 } from '../../../shared/matrix-apps'
@@ -151,13 +152,17 @@ export function useAppManage({
 
   const current = useCallback((captured: string, mine: number) => live.current && bindingRef.current === captured && ticket.current === mine, [])
 
+  // Only the bot's presence decides which reads run (review R2, P1-1): main rebuilds the bot
+  // object on every workspace snapshot, so depending on its identity re-read on each timeline update.
+  const hasBot = Boolean(app.bot)
+
   /** One reconciliation: both reads together, under one ticket, compared only with each other. */
   const reconcile = useCallback(
     async (captured: string) => {
       const mine = ++ticket.current
       const reads: Array<Promise<void>> = []
 
-      if (app.bot) {
+      if (hasBot) {
         setStatus(previous => ({ status: 'loading', ...cachedOf(previous) }))
 
         reads.push(
@@ -219,14 +224,14 @@ export function useAppManage({
             setDisconnect(previous => (previous ? { ...previous, observedAfter: true } : previous))
           })()
         )
-      } else if (!app.bot && current(captured, mine)) {
+      } else if (!hasBot && current(captured, mine)) {
         // Neither read exists: the catalog the workspace keeps current is the observed link.
         setDisconnect(previous => (previous ? { ...previous, observedAfter: true } : previous))
       }
 
       await Promise.all(reads)
     },
-    [app.app_id, app.bot, bridge, current, readsConnection]
+    [app.app_id, hasBot, bridge, current, readsConnection]
   )
 
   // What changes the answer: the binding, the catalog's facts for this app, and the link flow
@@ -349,9 +354,15 @@ export function useAppManage({
       }
 
       if (!isMatrixAppNotSent(raw)) {
-        const answer = parseAppBotStatus(raw)
+        // The consent and this Mac's clean-up arrive as separate facts (review R2).
+        const bound = isMatrixAppWithdrawResult(raw) ? raw : null
+        const answer = parseAppBotStatus(bound ? bound.status : raw)
         // Main already read the catalog again after the revoke; its status answer is a fresh read.
-        setWithdraw({ outcome: withdrawOutcome(answer), observedAfter: answer !== null })
+        setWithdraw({
+          outcome: withdrawOutcome(answer),
+          observedAfter: answer !== null,
+          ...(bound ? { localCleanup: bound.localCleanup } : {})
+        })
 
         if (answer) {
           setStatus({ status: 'ok', value: answer })
@@ -747,6 +758,7 @@ export function AppPermissionsScreen({ appName, manage, words }: { appName: stri
                   {consent.withdraw.notDone}
                 </NoticeBand>
               )}
+              {view.cleanup === 'pending' && <Line data="cleanup-pending">{consent.withdraw.cleanupPending(appName)}</Line>}
               {view.stale && (
                 <NoticeBand data-app-panel-stale role="status" tone="notice">
                   {account.staleNotice}

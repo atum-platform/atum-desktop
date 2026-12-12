@@ -223,6 +223,8 @@ export interface ManageWords {
         done: (app: string) => string
         unknown: string
         notDone: string
+        /** manage.permission.cleanup.pending (provisional until the copy lock): this Mac's clean-up unconfirmed. */
+        cleanupPending: (app: string) => string
       }
     }
   }
@@ -294,7 +296,8 @@ const manageEn: ManageWords = {
         confirmAction: 'Withdraw',
         done: app => `Atum withdrew ${app}’s chat permission.`,
         unknown: 'Atum couldn’t confirm the withdrawal. Check again to see where it stands.',
-        notDone: 'Atum couldn’t confirm the withdrawal, and the permission still shows as allowed. You can try again.'
+        notDone: 'Atum couldn’t confirm the withdrawal, and the permission still shows as allowed. You can try again.',
+        cleanupPending: app => `Atum hasn’t confirmed that ${app}’s page data on this Mac is cleared.`
       }
     }
   }
@@ -366,7 +369,8 @@ const manageVi: ManageWords = {
         confirmAction: 'Rút lại',
         done: app => `Atum đã rút lại quyền trò chuyện của ${app}.`,
         unknown: 'Atum chưa xác nhận được việc rút lại quyền. Hãy kiểm tra lại để xem tình trạng hiện tại.',
-        notDone: 'Atum chưa xác nhận được việc rút lại quyền, và quyền này vẫn hiện là đã cho phép. Bạn có thể thử lại.'
+        notDone: 'Atum chưa xác nhận được việc rút lại quyền, và quyền này vẫn hiện là đã cho phép. Bạn có thể thử lại.',
+        cleanupPending: app => `Atum chưa xác nhận được rằng dữ liệu trang của ${app} trên máy Mac này đã được xoá.`
       }
     }
   }

@@ -145,10 +145,35 @@ P2 dispositions:
 - **No-bot reachability — left open.** Workbench mounts the panel only for a direct bot room; a
   desktop host entry for connection-only apps needs a host decision (slice 2+).
 
-Known residual (recorded, not blocking): if the binding fails in the moment between the
-workspace's pre-check and dispatch (only the grant read is in between), local closure (views,
-participant) may already have run; the workspace then drops its local withdrawal and reads the
-catalog again, so pages reopen on demand and the link is untouched.
+~~Known residual: if the binding fails between the workspace's pre-check and dispatch, local
+closure may already have run.~~ Closed in Round 2 (R1 P1-5 below): nothing durable starts before
+the dispatch check.
+
+## Round 2 review fixes (Codex Sol R2 HOLD, three P1) · December 13, 2026
+
+Review: coordinator session memory `integration-seams-1212/account-slice1-desktop-review-r2.md`.
+R1 P1-2, P1-3 and P1-4 were confirmed fixed and are untouched. Each fix below has a regression
+test that fails with the fix reverted (checked by temporarily reverting each one; all restored).
+
+| Finding | Fix | Regression test(s) |
+| --- | --- | --- |
+| **R1 P1-1 (not fixed cleanly)** The panel's re-read depended on `app.bot`, an object main rebuilds on every workspace snapshot, so each timeline update fired both status reads and spent the shared 120/hour budget (status, Withdraw, catalog) | `useAppManage` keys `reconcile` on `hasBot = Boolean(app.bot)` instead of the object. The effect still runs on the primitive `facts` string (binding, availability, link mode/state, consent, disclosure version, link-flow slot), `hidden`, `screen`, and after each action and Check again | `manage-sections.test.tsx` "reads nothing again for an equal descriptor or a timeline update, and once for a real fact change" (3 equal-descriptor + new-timeline re-renders → 0 extra reads; a consent change → exactly 1 status + 1 connection read). With `app.bot` back in the deps it fails with 4 reads instead of 1 |
+| **R1 P1-5 (not fixed)** Disconnect started browser-storage erasure (`views().revokeApp`) and executor revocation (`withdrawParticipant` → `account.revokeApp`) in parallel with the unlink, whose last binding check runs at dispatch, so a `not_sent` could leave durable effects while the link stood. Withdraw cleared the partition the same way | New workspace helper `withdrawAtDispatch` (lean seam over the existing `current` option of `appRequest`/`appBotRequest`): the check the account runs right before `fetch` is wrapped, and durable local cleanup starts only when it holds. A refusal (`not_sent`, or a disconnect that never reached a request) starts nothing. A request that failed before dispatch for another reason (grant read failed: server may be unreachable) still gets its cleanup while the binding holds; a request sent and lost on the network gets it from the dispatch signal. Cleanup acts on the owner scope captured at entry: views get that scope explicitly, and the participant step runs only while that owner is still this account's (`withdrawOwnParticipant`). Disconnect's early closure is now only reversible (`withdrawn` + authority bump), dropped on `not_sent`. Main always receives a `current` for disconnect now (Apps page / Settings callers get an always-true check that only carries the dispatch signal) | `app-workspace.test.ts` "answers not_sent and keeps the link when the binding fails at dispatch" (now asserts `revokeApp` and `withdrawParticipant` never called), "starts local cleanup only at dispatch, and still cleans up when the server is unreachable" (nothing runs during the deferred grant read; after a sent-then-failed POST: `unlink: unknown`, `localCleanup: complete`, cleanup on the entry scope), "reports a failed local cleanup apart from a confirmed unlink", revoke "sends nothing when the dialog binding no longer holds, before or at dispatch" (now asserts no partition clear) |
+| **New P1** Withdraw kept only the consent result and dropped the partition-clear failure, so the panel announced plain success | `revokeBot` keeps both facts. With a binding (the panel) it answers `MatrixAppWithdrawResult { status, localCleanup: 'complete' \| 'unconfirmed' }` (new type + guard in `shared/matrix-apps.ts`). Without one (global Settings) a clean-up failure is thrown after reconciliation, as the handler before the panel did. The renderer keeps `localCleanup` on the `WithdrawRecord`; `permissionView` exposes `cleanup: 'pending'` and the panel draws a line under the withdrawn outcome. A later read never clears it (R3-B2). New copy key `manage.permission.cleanup.pending` (EN/VI) is **provisional pending the Neon copy lock** | `app-workspace.test.ts` "keeps a withdrawn consent and a failed partition clear apart, and clears only after dispatch" (bound: `unconfirmed`, then `complete`; unbound: throws, then resolves the consent); `manage-sections.test.tsx` "shows a withdrawn permission with its clean-up still pending, not plain success, when local clean-up failed", "says nothing about clean-up after a Withdraw whose clean-up completed" |
+
+P2 dispositions:
+
+- **Refresh contention test — tightened.** The old "joins a refresh…" test actually exercised the
+  wait-out branch (its refresh starts before `refreshAfterMutation` captures the counter); it is
+  renamed "waits out a refresh that began during the revoke, then reads exactly once more" with an
+  exact catalog GET count. A new test "joins a refresh that began after the revoke instead of
+  sending another catalog read" starts the newer refresh the moment the older one ends and asserts
+  no fourth catalog GET; disabling the join branch makes it fail (5 GETs instead of 4).
+- **No-bot panel entry point — left open** (host decision, slice 2+).
+
+Decisions recorded: the pre-dispatch fallback (cleanup when the request failed before reaching the
+dispatch check for a reason other than a refusal) keeps the existing rule that local closure must
+not depend on the server; it rechecks the binding first, so a stale dialog never triggers it.
 
 ## Left for later slices
 

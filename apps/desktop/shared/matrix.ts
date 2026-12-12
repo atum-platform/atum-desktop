@@ -2510,7 +2510,11 @@ export interface MatrixUiBridge {
     withdraw(appId: string): Promise<void>
     botStatus(appId: string): Promise<unknown>
     botConsent(appId: string, disclosureVersion: number, locale: string): Promise<unknown>
-    /** `expect`: the dialog's binding; main answers `not_sent` and sends nothing on a mismatch. */
+    /**
+     * `expect`: the dialog's binding; main answers `not_sent` and sends nothing on a mismatch.
+     * With `expect` the answer is `MatrixAppWithdrawResult` (consent and this Mac's clean-up kept
+     * apart); without it, the consent answer itself, and a clean-up failure is thrown.
+     */
     botRevoke(appId: string, expect?: MatrixAppManageTarget): Promise<unknown>
     botOutcome(appId: string, roomId: string, eventId: string): Promise<unknown>
     /** `atum.chat-chips/1` composer nudge chips for this owner's canonical DM with the app's bot. */

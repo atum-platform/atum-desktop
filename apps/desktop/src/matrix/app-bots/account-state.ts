@@ -56,6 +56,11 @@ export interface WithdrawRecord {
   outcome: 'confirmed' | 'unknown'
   /** A status read succeeded after the action. */
   observedAfter: boolean
+  /**
+   * This Mac's clean-up of the app's browser partition, a separate fact from the consent (review
+   * R2). Absent when main did not report it (the outcome itself is unknown).
+   */
+  localCleanup?: 'complete' | 'unconfirmed'
 }
 
 export type AccountStateKey =
@@ -111,6 +116,8 @@ export type PermissionView =
       guest: boolean
       disclosureVersion: number
       outcome: 'done' | 'notDone' | null
+      /** This Mac's clean-up after a Withdraw, when it was not confirmed. Never cleared by a read. */
+      cleanup: 'pending' | null
     }
 
 /** The Account section is the Atum connection: only for apps that declare one. */
@@ -415,7 +422,8 @@ function permissionState(
     transport,
     guest: app.bot?.guest_enabled === true,
     disclosureVersion: status.consent.disclosure_version,
-    outcome: !record ? null : record.outcome === 'confirmed' ? 'done' : allowed ? 'notDone' : null
+    outcome: !record ? null : record.outcome === 'confirmed' ? 'done' : allowed ? 'notDone' : null,
+    cleanup: record?.localCleanup === 'unconfirmed' ? 'pending' : null
   }
 }
 

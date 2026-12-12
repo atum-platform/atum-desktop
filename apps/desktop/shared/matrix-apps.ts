@@ -57,6 +57,26 @@ export interface MatrixAppManageTarget {
   appVersionId: string
 }
 
+/**
+ * A bound Withdraw's separate facts (review R2): the consent DELETE's answer (an
+ * `atum.app-bot-status/1` body, decoded by the renderer) and this Mac's own clean-up of the app's
+ * browser partition. A withdrawn consent with an unconfirmed clean-up is not plain success.
+ */
+export interface MatrixAppWithdrawResult {
+  status: unknown
+  localCleanup: 'complete' | 'unconfirmed'
+}
+
+export function isMatrixAppWithdrawResult(value: unknown): value is MatrixAppWithdrawResult {
+  if (typeof value !== 'object' || value === null) {
+    return false
+  }
+
+  const cleanup = (value as { localCleanup?: unknown }).localCleanup
+
+  return 'status' in value && (cleanup === 'complete' || cleanup === 'unconfirmed')
+}
+
 /** Main refused the command before anything left this Mac: nothing changed. */
 export interface MatrixAppNotSent {
   outcome: 'not_sent'

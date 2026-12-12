@@ -1099,7 +1099,7 @@ describe('Matrix app workspace composition', () => {
       await expect(f.apps.connection(moon.app_id, 'disconnect')).resolves.toMatchObject({ localCleanup: 'unconfirmed' })
       expect(f.withdrawParticipant).toHaveBeenCalledWith('moon')
       expect(f.views.revokeApp).toHaveBeenCalledWith({ ...oldScope, app: 'moon' })
-      expect(f.account.appRequest).toHaveBeenCalledWith({ app: 'moon', action: 'disconnect' }, undefined)
+      expect(f.account.appRequest).toHaveBeenCalledWith({ app: 'moon', action: 'disconnect' }, undefined, { current: expect.any(Function) })
     }
   )
 
@@ -1323,8 +1323,83 @@ describe('Matrix app workspace composition', () => {
 
       await expect(outcome).resolves.toEqual({ outcome: 'not_sent' })
       expect(f.account.appRequest.mock.calls.some(([resource]) => resource.action === 'connection')).toBe(false)
+      // Review R2 P1-5: nothing durable ran while the grant was read; the refusal leaves the app's
+      // browser storage and this Mac's executor enrollment intact.
+      expect(f.views.revokeApp).not.toHaveBeenCalled()
+      expect(f.withdrawParticipant).not.toHaveBeenCalled()
       // The link stands, so this Mac does not keep it withdrawn.
       expect(() => f.apps.participant(moon.app_id)).not.toThrow()
+    })
+
+    // Review R2 P1-5: durable local cleanup starts only once the unlink passes its dispatch check,
+    // acts on the owner captured at entry, and still runs when the server cannot be reached.
+    it('starts local cleanup only at dispatch, and still cleans up when the server is unreachable', async () => {
+      const linked = { ...moon, link: { ...moon.link, state: 'linked' } }
+      const f = fixture(resource => (resource.app ? unlinked('complete') : catalog([linked])))
+      await f.apps.refresh()
+      const grant = deferred<void>()
+
+      f.account.appRequest.mockImplementation(async (resource: { app?: string; action?: string }, _body?: unknown, options?: { current?: () => boolean }) => {
+        if (!resource.app) {
+          return catalog([linked])
+        }
+
+        if (resource.action === 'disconnect') {
+          // As the account does: the grant is read, then the precondition is checked once more.
+          await grant.promise
+
+          if (options?.current?.() === false) {
+            throw new AppSurfaceError('app_surface_cancelled')
+          }
+
+          // Sent, and the network fails on the way back.
+          throw new Error('fetch failed')
+        }
+
+        throw new Error('fetch failed')
+      })
+
+      const outcome = f.apps.connection(moon.app_id, 'disconnect', { current: () => true })
+      await vi.waitFor(() => expect(f.account.appRequest.mock.calls.some(([resource]) => resource.action === 'disconnect')).toBe(true))
+      await Promise.resolve()
+      // Still reading the grant: nothing durable has begun.
+      expect(f.views.revokeApp).not.toHaveBeenCalled()
+      expect(f.withdrawParticipant).not.toHaveBeenCalled()
+
+      grant.resolve()
+
+      await expect(outcome).resolves.toMatchObject({ unlink: 'unknown', proxyCleanup: 'unknown', receipt: 'unknown', localCleanup: 'complete' })
+      expect(f.views.revokeApp).toHaveBeenCalledTimes(1)
+      expect(f.views.revokeApp).toHaveBeenCalledWith({ ...oldScope, app: 'moon' })
+      expect(f.withdrawParticipant).toHaveBeenCalledWith('moon')
+    })
+
+    it('reports a failed local cleanup apart from a confirmed unlink', async () => {
+      const linked = { ...moon, link: { ...moon.link, state: 'linked' } }
+      let committed = false
+
+      const f = fixture(resource => {
+        if (!resource.app) {
+          return catalog([committed ? { ...moon, link: { ...moon.link, state: 'unlinked' } } : linked])
+        }
+
+        if (resource.action === 'disconnect') {
+          committed = true
+
+          return { state: 'unlinked', proxyCleanup: 'complete' }
+        }
+
+        return unlinked('complete')
+      })
+
+      await f.apps.refresh()
+      f.views.revokeApp.mockRejectedValueOnce(new Error('partition_busy'))
+
+      await expect(f.apps.connection(moon.app_id, 'disconnect', { current: () => true })).resolves.toMatchObject({
+        unlink: 'unlinked',
+        proxyCleanup: 'complete',
+        localCleanup: 'unconfirmed'
+      })
     })
   })
 
@@ -1400,7 +1475,9 @@ describe('Matrix app workspace composition', () => {
       expect(f.apps.snapshot().apps.find(app => app.app === ACME.slug)?.bot?.consent).toBe('required')
     })
 
-    it('joins a refresh that began after the revoke instead of returning before it lands', async () => {
+    // This refresh starts inside the revoke, before the post-mutation read captures its counter:
+    // it is waited out and one fresh read follows (review R2 P2: exact request count).
+    it('waits out a refresh that began during the revoke, then reads exactly once more', async () => {
       const order: string[] = []
       let slow: ReturnType<typeof deferred<unknown>> | undefined
       let current: unknown = catalog([acme('accepted') as never])
@@ -1435,6 +1512,76 @@ describe('Matrix app workspace composition', () => {
       slow!.resolve(current)
       slow = undefined
       await revoked
+      expect(order).toEqual(['catalog', 'catalog', 'catalog'])
+      expect(f.apps.snapshot().apps.find(app => app.app === ACME.slug)?.bot?.consent).toBe('required')
+    })
+
+    // Review R2 P2: the join branch. An older refresh is running when the post-mutation read
+    // captures its counter; a newer one starts the moment it ends. The newer read follows the
+    // revoke, so it is joined and no extra catalog GET is sent.
+    it('joins a refresh that began after the revoke instead of sending another catalog read', async () => {
+      const order: string[] = []
+      let slow: ReturnType<typeof deferred<unknown>> | undefined
+      let current: unknown = catalog([acme('accepted') as never])
+
+      const botRevoke = vi.fn(async () => {
+        order.push('revoke')
+        current = catalog([acme('required') as never])
+
+        return {}
+      })
+
+      const f = fixture(
+        resource => {
+          if (!resource.app) {
+            order.push('catalog')
+
+            return slow ? slow.promise : current
+          }
+
+          return {}
+        },
+        { botRevoke }
+      )
+
+      await f.apps.refresh()
+      slow = deferred<unknown>()
+      const older = f.apps.refresh(true)
+      await vi.waitFor(() => expect(order).toEqual(['catalog', 'catalog']))
+      const revoked = f.apps.revokeBot(ACME.appId)
+      await vi.waitFor(() => expect(order).toContain('revoke'))
+      // Let the post-mutation read capture its counter while the older refresh still runs.
+      await new Promise(resolve => setTimeout(resolve, 0))
+
+      // The moment the older refresh ends, something else starts a new one (a focus, a sync).
+      let inside = false
+      let newer = false
+
+      f.changed.mockImplementation(() => {
+        if (inside) {
+          newer = true
+
+          return
+        }
+
+        if (newer || slow) {
+          return
+        }
+
+        inside = true
+        void f.apps.refresh()
+        inside = false
+      })
+
+      const pending = slow
+      slow = undefined
+      pending.resolve(catalog([acme('accepted') as never]))
+      await older
+      await revoked
+
+      expect(newer).toBe(true)
+      // Initial, older, and the newer read the revoke joined: no fourth catalog GET.
+      expect(order).toEqual(['catalog', 'catalog', 'revoke', 'catalog'])
       expect(f.apps.snapshot().apps.find(app => app.app === ACME.slug)?.bot?.consent).toBe('required')
     })
 
@@ -1460,6 +1607,43 @@ describe('Matrix app workspace composition', () => {
       const late = f.apps.revokeBot(ACME.appId, () => holds)
       holds = false
       await expect(late).resolves.toEqual({ outcome: 'not_sent' })
+      // Review R2 P1-5: refused at dispatch, so the app's browser partition was never cleared.
+      expect(f.views.revokeApp).not.toHaveBeenCalled()
+    })
+
+    // Review R2 (new P1): the consent and this Mac's clean-up are separate facts.
+    it('keeps a withdrawn consent and a failed partition clear apart, and clears only after dispatch', async () => {
+      const revokedStatus = { profile: 'atum.app-bot-status/1', consent: { state: 'revoked', disclosure_version: 1 }, link: { state: 'never_linked', ready: false, available: false } }
+      const grant = deferred<void>()
+
+      const botRevoke = vi.fn(async (_slug: string, current: () => boolean) => {
+        await grant.promise
+
+        if (!current()) {
+          throw new AppSurfaceError('app_surface_cancelled')
+        }
+
+        return revokedStatus
+      })
+
+      const f = fixture(resource => (resource.app ? {} : catalog([acme('accepted') as never])), { botRevoke })
+      await f.apps.refresh()
+      f.views.revokeApp.mockRejectedValueOnce(new Error('partition_busy'))
+
+      const bound = f.apps.revokeBot(ACME.appId, () => true)
+      await vi.waitFor(() => expect(botRevoke).toHaveBeenCalled())
+      expect(f.views.revokeApp).not.toHaveBeenCalled()
+      grant.resolve()
+
+      await expect(bound).resolves.toEqual({ status: revokedStatus, localCleanup: 'unconfirmed' })
+      expect(f.views.revokeApp).toHaveBeenCalledWith({ ...oldScope, app: ACME.slug })
+
+      await expect(f.apps.revokeBot(ACME.appId, () => true)).resolves.toEqual({ status: revokedStatus, localCleanup: 'complete' })
+
+      // Global Settings has no binding: a failed clean-up is thrown, as before the panel.
+      f.views.revokeApp.mockRejectedValueOnce(new Error('partition_busy'))
+      await expect(f.apps.revokeBot(ACME.appId)).rejects.toThrow('partition_busy')
+      await expect(f.apps.revokeBot(ACME.appId)).resolves.toEqual(revokedStatus)
     })
   })
 
@@ -1874,7 +2058,7 @@ describe('Matrix app workspace composition', () => {
     expect(f.apps.snapshot().apps.map(app => app.app)).toEqual(['moon'])
     await expect(f.apps.menu(moon.app_id)).rejects.toMatchObject({ code: 'account_unavailable' })
     await f.apps.connection(moon.app_id, 'disconnect')
-    expect(f.account.appRequest).toHaveBeenCalledWith({ app: 'moon', action: 'disconnect' }, undefined)
+    expect(f.account.appRequest).toHaveBeenCalledWith({ app: 'moon', action: 'disconnect' }, undefined, { current: expect.any(Function) })
   })
 
   it('revokes local account views when the connection helper contains an authority failure', async () => {

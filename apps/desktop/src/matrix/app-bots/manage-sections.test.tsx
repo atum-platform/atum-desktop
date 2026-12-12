@@ -61,7 +61,8 @@ const result = (extra: Partial<MatrixAppDisconnectResult> = {}): MatrixAppDiscon
 const bridge = {
   menu: vi.fn(async () => menu),
   botStatus: vi.fn(async (): Promise<unknown> => status('accepted')),
-  botRevoke: vi.fn(async (): Promise<unknown> => status('revoked')),
+  // A bound Withdraw answers its consent and this Mac's clean-up apart (review R2).
+  botRevoke: vi.fn(async (): Promise<unknown> => ({ status: status('revoked'), localCleanup: 'complete' })),
   connection: vi.fn(async (): Promise<MatrixAppDisconnectResult | MatrixAppNotSent | void> => result()),
   connectionStatus: vi.fn(async (): Promise<MatrixAppConnection> => linkedConnection()),
   refresh: vi.fn(async () => undefined)
@@ -73,7 +74,7 @@ beforeEach(() => {
   resetDisconnectMemoryForTests()
   bridge.menu.mockResolvedValue(menu)
   bridge.botStatus.mockResolvedValue(status('accepted'))
-  bridge.botRevoke.mockResolvedValue(status('revoked'))
+  bridge.botRevoke.mockResolvedValue({ status: status('revoked'), localCleanup: 'complete' })
   bridge.connection.mockResolvedValue(result())
   bridge.connectionStatus.mockResolvedValue(linkedConnection())
   bridge.refresh.mockResolvedValue(undefined)
@@ -464,6 +465,35 @@ it('reads again each time the panel comes back on screen, and shows the old valu
   expect(screen.queryByRole('button', { name: 'Withdraw permission' })).toBeNull()
 })
 
+// Review R2 P1-1: main rebuilds the bot object on every snapshot, so an ordinary timeline update
+// reaches the panel as a new-but-equal descriptor. Only a change in the facts reads again.
+it('reads nothing again for an equal descriptor or a timeline update, and once for a real fact change', async () => {
+  const view = render(frame())
+  expect(await row(/^Atum connection: Connected$/u)).toBeTruthy()
+  expect(await row(/^Permissions: Allowed$/u)).toBeTruthy()
+  const statusReads = bridge.botStatus.mock.calls.length
+  const linkReads = bridge.connectionStatus.mock.calls.length
+
+  for (const body of ['one', 'two', 'three']) {
+    const timeline = { ...baseSnapshot, messages: [{ id: body } as never] }
+    view.rerender(frame({ ...app, bot: { ...app.bot! }, link: { ...app.link } }, timeline))
+    await act(async () => { await Promise.resolve() })
+  }
+
+  expect(bridge.botStatus.mock.calls.length).toBe(statusReads)
+  expect(bridge.connectionStatus.mock.calls.length).toBe(linkReads)
+  expect(await row(/^Atum connection: Connected$/u)).toBeTruthy()
+  expect(await row(/^Permissions: Allowed$/u)).toBeTruthy()
+
+  // Consent withdrawn on another device: the catalog's fact changes, and exactly one pass reads.
+  bridge.botStatus.mockResolvedValue(status('revoked'))
+  view.rerender(frame({ ...app, bot: { ...app.bot!, consent: 'required' } }))
+  expect(await row(/^Permissions: Withdrawn$/u)).toBeTruthy()
+  await act(async () => { await Promise.resolve() })
+  expect(bridge.botStatus.mock.calls.length).toBe(statusReads + 1)
+  expect(bridge.connectionStatus.mock.calls.length).toBe(linkReads + 1)
+})
+
 it('withdraws the chat permission with neutral words, and reads both projections again', async () => {
   render(frame())
   await openPermissions()
@@ -483,6 +513,37 @@ it('withdraws the chat permission with neutral words, and reads both projections
   await waitFor(() => expect(bridge.connectionStatus.mock.calls.length).toBeGreaterThan(linkReads))
   expect(bridge.refresh).not.toHaveBeenCalled()
   expect(screen.queryByRole('button', { name: 'Withdraw permission' })).toBeNull()
+})
+
+// Review R2 (new P1): the consent DELETE succeeded but this Mac's partition clear failed.
+it('shows a withdrawn permission with its clean-up still pending, not plain success, when local clean-up failed', async () => {
+  bridge.botRevoke.mockResolvedValueOnce({ status: status('revoked'), localCleanup: 'unconfirmed' })
+  render(frame())
+  await openPermissions()
+  fireEvent.click(screen.getByRole('button', { name: 'Withdraw permission' }))
+  bridge.botStatus.mockResolvedValue(status('revoked'))
+  await confirmIn('Withdraw')
+
+  expect(await screen.findByText('Atum withdrew Zed’s chat permission.')).toBeTruthy()
+  expect(screen.getByText('Withdrawn')).toBeTruthy()
+  const pending = await screen.findByText('Atum hasn’t confirmed that Zed’s page data on this Mac is cleared.')
+  expect(pending.getAttribute('data-app-panel-manage-line')).toBe('cleanup-pending')
+  // The panel's own reconciliation after the action (a successful read) does not clear it.
+  const reads = bridge.botStatus.mock.calls.length
+  await waitFor(() => expect(bridge.botStatus.mock.calls.length).toBeGreaterThanOrEqual(reads))
+  await act(async () => { await Promise.resolve() })
+  expect(screen.getByText('Atum hasn’t confirmed that Zed’s page data on this Mac is cleared.')).toBeTruthy()
+})
+
+it('says nothing about clean-up after a Withdraw whose clean-up completed', async () => {
+  render(frame())
+  await openPermissions()
+  fireEvent.click(screen.getByRole('button', { name: 'Withdraw permission' }))
+  bridge.botStatus.mockResolvedValue(status('revoked'))
+  await confirmIn('Withdraw')
+
+  expect(await screen.findByText('Atum withdrew Zed’s chat permission.')).toBeTruthy()
+  expect(screen.queryByText(/page data on this Mac/u)).toBeNull()
 })
 
 it('withdraw unknown + a read still accepted: “couldn’t confirm”, and Withdraw again', async () => {

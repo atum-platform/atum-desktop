@@ -24196,8 +24196,10 @@ async function start() {
 
             // Revocation is a per-app cleanup run by the workspace: it ends any open link flow
             // (that flow confirms by itself only while consent stands), withdraws the platform
-            // consent, clears this account's app-view partition (guest browser session included),
-            // drops older status reads and reads the catalog again after the revoke.
+            // consent, clears this account's app-view partition (guest browser session included)
+            // only once the DELETE passes its dispatch check, drops older status reads and reads
+            // the catalog again after the revoke. With a binding the answer keeps the consent and
+            // the clean-up apart (`MatrixAppWithdrawResult`, review R2).
             return await matrixApps.revokeBot(id, target ? () => !closing && appManageTargetHolds(target, liveManageTarget(id)) : undefined)
           }
 
