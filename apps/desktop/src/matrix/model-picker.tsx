@@ -159,8 +159,7 @@ import {
   pickerSections
 } from './model-picker-sections'
 import { MODEL_PICKER_VARS, PICKER_NOTE, PICKER_ROW } from './model-picker-style'
-import { shortChipLabel } from './model-short-name'
-import { driverFor, SharedAgentModelEffort, SharedAgentModelPicker } from './shared-agent-model-picker'
+import { pickerDisplayLabel, SharedAgentModelEffort, SharedAgentModelPicker } from './shared-agent-model-picker'
 import { MATRIX_FALLBACK_WHY } from './subscription-fallback-line'
 import { SubscriptionConnectFlow } from './subscriptions'
 import { type WorkConsentPickerProblem, WorkConsentPickerPrompt } from './work-consent-card'
@@ -3114,7 +3113,7 @@ export function MatrixModelPicker({
   shownChipLabel.current = liveConfirmed ? chipLabel : undefined
 
   const chipShelf = currentRoute ? shelfById.get(currentRoute.id) : undefined
-  const chipDriver = driverFor(chipShelf?.maker.id ?? chipRoute.provider)
+  const chipProvider = chipShelf?.maker.id ?? chipRoute.provider
 
   const faceProvider = AGENT_MODEL_FACE_PROVIDERS.find(each => each === chipRoute.provider) as AgentModelFaceProvider | undefined
   const activePlanMachines = shownPlanSelection ? agentPlans?.machines?.[shownPlanSelection.plan] : undefined
@@ -3206,7 +3205,7 @@ export function MatrixModelPicker({
                 ) : (
                   // T3's trigger title (getTriggerDisplayModelName): beside the mark the family word is dropped,
                   // "Sonnet 5.5" by Claude's mark. Without the mark (a warning) the full name stays.
-                  chipNameKnown && !chipWarning ? shortChipLabel(chipLabel, chipDriver) : chipLabel
+                  chipNameKnown && !chipWarning ? pickerDisplayLabel(chipLabel, chipProvider) : chipLabel
                 )
               }
               mark={

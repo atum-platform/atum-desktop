@@ -76,9 +76,8 @@ case, the people-chat mic beside a draft, and the cloud-assistant mic, Send and 
 
 ## Decisions and follow-ups
 
-- **Short name beside Atum's mark.** Following upstream, a family word is dropped off its native provider when the rest
-  still names a model, so Atum's "GPT-6 Luna" reads "6 Luna" on the chip. This needs a UI/UX call: Atum's line-up
-  could pass the full name as `shortName` to opt out.
+- Atum's icon covers several model families. Its catalog keeps published names such as GPT-6 Luna across the chip,
+  picker rows and effort heading. Native provider icons use T3's short labels. Search and routing still use original data.
 - **The legacy toggle is a button, not a combobox item.** The kit does not export `ComboboxItem`, so arrow keys do
   not reach it; Tab does.
 - **Focus after a right-arrow pick** waits until the picked model is selected and its levels unlock (at most about six
@@ -87,3 +86,11 @@ case, the people-chat mic beside a draft, and the cloud-assistant mic, Send and 
   (`voiceDictation`, `stopDictation`, `transcribingDictation`, `notifications.voice`), the `voice.transcribe` bridge,
   and `ComposerFeedback` (`composer-surface.tsx`, a generic slot with no caller now).
 - Platform: versioned `isLegacy` plus the full eligible list on the plan read (owner row with the captain).
+
+## Integration on 246737ea
+
+The focused UI run passed 188 tests across picker, shared host, short labels,
+sections and voice. Updated the row and effort assertions for Atum and ChatGPT.
+Renderer type checking identified an overly narrow filter type in the legacy
+test helper. It now takes the picker's actual filter type, which allows a
+Favorites view without a provider. No catalog fields or route IDs changed.

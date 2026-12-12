@@ -285,7 +285,7 @@ describe('T3’s older-models fold', () => {
   const OLD_CURRENT = { ...route('openai-codex', 'gpt-4.5-kept', { current: true }), legacy: true }
   const NEW = route('openai-codex', 'gpt-6-sol')
 
-  const list = (rows: PickerRoute[], query = '', filter = { favoritesOnly: false, source: 'openai-codex' }, favorites: string[] = []) =>
+  const list = (rows: PickerRoute[], query = '', filter: PickerSectionsInput['filter'] = { favoritesOnly: false, source: 'openai-codex' }, favorites: string[] = []) =>
     pickerSections({
       atum: [],
       connected: rows,

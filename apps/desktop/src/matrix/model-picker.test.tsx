@@ -612,7 +612,7 @@ describe('the T3-layout conversation model picker', () => {
     expect(selected(card)).toHaveLength(1)
     expect(row(card, NGUYET_THUC_ROUTE).getAttribute('aria-selected')).toBe('true')
     // The chip says the model's name; the version lives in the card.
-    expect(screen.getByRole('button', { name: 'Model: GPT-6 Luna' }).textContent).toBe('6 Luna')
+    expect(screen.getByRole('button', { name: 'Model: GPT-6 Luna' }).textContent).toBe('GPT-6 Luna')
   })
 
   it('says the provider card in Vietnamese', async () => {
@@ -1281,7 +1281,7 @@ describe('the thinking column only where a level can be chosen', () => {
     })
     const card = await open('Model: GPT-6.2 Luna')
 
-    expect(card.querySelector('[data-matrix-model-effort-model]')?.textContent).toBe('6.2 Luna')
+    expect(card.querySelector('[data-matrix-model-effort-model]')?.textContent).toBe('GPT-6.2 Luna')
     expect(card.textContent).not.toContain('GPT-6 Luna')
   })
 
@@ -1434,8 +1434,8 @@ describe('account subscriptions in the model picker', () => {
     fireEvent.click(chatGptRail)
     expect(rowIds(card)).toEqual([CHATGPT_ROUTE, SOL_ROUTE])
     expect(rows(card).map(each => each.querySelector('kbd')?.textContent)).toEqual(['⌘1', '⌘2'])
-    expect(row(card, CHATGPT_ROUTE).textContent).toContain('GPT-5.6 Luna')
-    expect(row(card, SOL_ROUTE).textContent).toContain('GPT-6 Sol')
+    expect(row(card, CHATGPT_ROUTE).textContent).toMatch(/^5\.6 Luna/u)
+    expect(row(card, SOL_ROUTE).textContent).toMatch(/^6 Sol/u)
     expect(within(card).queryByText('Plan')).toBeNull()
 
     fireEvent.click(openCodeRail)
@@ -1574,7 +1574,7 @@ describe('account subscriptions in the model picker', () => {
     expect(disabledRow(chatgpt)).toBe(false)
     // The logo names the provider, so the row is the model's name alone (the provider stays in its
     // accessible name).
-    expect(chatgpt.textContent).toContain('GPT-5.6 Luna')
+    expect(chatgpt.textContent).toMatch(/^5\.6 Luna/u)
     expect(chatgpt.querySelector('.sr-only')?.textContent).toContain('ChatGPT')
     expect(rows(card).some(each => each.textContent?.includes('OpenCode Go'))).toBe(false)
   })

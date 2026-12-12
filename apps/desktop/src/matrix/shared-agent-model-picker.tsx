@@ -26,7 +26,7 @@ import type { PickerEffortChoice } from './model-picker-effort-column'
 import type { PickerFilterSource } from './model-picker-filter'
 import { pickerMachinesLine, shelfPrice } from './model-picker-list'
 import { foldLegacyRows, type PickerFilter, type PickerRoute, type PickerSection } from './model-picker-sections'
-import { resolveModelShortName } from './model-short-name'
+import { shortChipLabel } from './model-short-name'
 
 const DRIVER: Readonly<Record<string, string>> = {
   atum: 'acpRegistry',
@@ -44,6 +44,11 @@ const DRIVER: Readonly<Record<string, string>> = {
 /** The T3 driver kind whose mark (and model families) a picker provider id stands for. */
 export function driverFor(source: string) {
   return DRIVER[source] ?? 'acpRegistry'
+}
+
+export function pickerDisplayLabel(label: string, provider?: string): string {
+  // Atum's mark identifies a multi-family catalog. Keep its published family names.
+  return !provider || provider === 'atum' || provider === 'atum-free' ? label : shortChipLabel(label, driverFor(provider))
 }
 
 /** T3's `focusEffort`: the selected level, else the first level, else the column's first row. */
@@ -263,7 +268,7 @@ export function SharedAgentModelPicker({
                                 isFavorite={favorites.includes(route.id)}
                                 isSelected={isCurrent(route)}
                                 jumpLabel={order < 9 && route.ready && !picked.disabled ? `⌘${order + 1}` : null}
-                                name={route.name}
+                                name={pickerDisplayLabel(route.name, shelf?.maker.id ?? route.provider)}
                                 onToggleFavorite={() => onToggleFavorite(route.id)}
                                 providerDisplayName={shelf?.maker.label ?? route.providerLabel}
                                 showInstanceBadge={false}
@@ -336,7 +341,7 @@ export function SharedAgentModelEffort({
   onChange: (effort: WorkRelayEffort) => void
 }) {
   const words = useModelPickerCopy()
-  const shortModel = (provider ? resolveModelShortName({ name: model }, driverFor(provider)) : undefined) ?? model
+  const shortModel = pickerDisplayLabel(model, provider)
 
   const levels: readonly EffortLevel[] = choice.levels.map(level => {
     const conversationEffort = parseMatrixEffort(level)
