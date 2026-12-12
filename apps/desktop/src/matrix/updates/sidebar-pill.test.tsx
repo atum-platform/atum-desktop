@@ -188,14 +188,14 @@ describe('a refused restart names its cause, never "finish current work" (owner 
 
   it.each([
     ['update_restart_terminal_open', 'terminal', 'A terminal is still open. Close it, then restart.'],
-    ['update_restart_browser_busy', 'browser', 'The agent browser has a page loading or unsaved input. Finish there, then restart.'],
-    ['update_restart_browser_download', 'download', 'A download in the agent browser is still running. Restart when it finishes.'],
+    ['update_restart_browser_busy', 'browser', 'A browser tab in Atum is still loading or has unsaved input. Finish there, then restart.'],
+    ['update_restart_browser_download', 'download', 'A download in Atum is still running. Restart when it finishes.'],
     ['update_restart_account_busy', 'account', 'Atum is finishing a sign-in or security step. Try again in a moment.'],
     ['update_restart_document_unsaved', 'document', 'An open document couldn’t be saved. Save or close it, then restart.'],
     ['work_update_terminal_active', 'workTerminal', 'A terminal in Work is still running. Close it, then restart.'],
     ['work_update_owner_busy', 'workBusy', 'Work is still starting. Try again in a moment.'],
-    ['work_update_pin_incompatible', 'workPair', 'This update can’t replace the Work version you’re running. Check for updates to get a fixed version.'],
-    ['work_update_pin_legacy_mismatch', 'workPair', 'This update can’t replace the Work version you’re running. Check for updates to get a fixed version.']
+    ['work_update_pin_incompatible', 'workPair', 'This update isn’t compatible with your current version of Work. Check for updates to look for a newer version.'],
+    ['work_update_pin_legacy_mismatch', 'workPair', 'This update isn’t compatible with your current version of Work. Check for updates to look for a newer version.']
   ] as const)('%s: says %s in the dialog, and Restart stays enabled to try again', async (code, kind, text) => {
     const { dialog } = await refuse(code)
     const line = within(dialog).getByRole('status')
