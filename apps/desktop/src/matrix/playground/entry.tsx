@@ -198,7 +198,23 @@ window.atumMatrix = {
     },
     cap: async () => ({ status: 'saved' as const })
   },
-  ...(settings.aliasNone ? { aliases: playgroundUnclaimedAliases(playgroundAlias) } : {})
+  ...(settings.aliasNone ? { aliases: playgroundUnclaimedAliases(playgroundAlias) } : {}),
+  // `?voice=stt-off`: the composer offers dictation, but speech-to-text is off, so a click shows the notice
+  // (composer-footer.browser-proof.mjs). Nothing records, transcribes or speaks.
+  ...(params.get('voice') === 'stt-off'
+    ? {
+        voice: {
+          settings: async () => ({ sttEnabled: false, sttProvider: 'local', ttsProvider: 'edge', maxRecordingSeconds: 120 }),
+          microphone: async () => false,
+          transcribe: async () => {
+            throw new Error('playground_stt_off')
+          },
+          speak: async () => {
+            throw new Error('playground_stt_off')
+          }
+        }
+      }
+    : {})
 }
 
 if (places.company) {

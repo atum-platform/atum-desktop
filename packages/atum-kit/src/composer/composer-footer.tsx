@@ -10,7 +10,10 @@
  * - Upstream measures the row and moves blocks that do not fit into an overflow menu. Chats' footer has
  *   no blocks to move (one model chip), so the row is a size container instead: the chip is the one
  *   item that shrinks, and under 15rem it drops its provider mark before it truncates its name, as
- *   upstream's compacted composer does. Nothing in the row overlaps down to a 280 px window.
+ *   upstream's compacted composer does, and gives up its minimum width so it never overflows its group onto
+ *   the attach control. Nothing in the row overlaps down to a 280 px window.
+ * - Feedback that belongs to a footer control (dictation's notice) is never a child of the row: the host
+ *   renders it above (T3 keeps such notices in its banner dock), so text cannot push the controls out.
  * - `data-slot` names the desktop's stylesheet already keys on are kept beside upstream's data attributes.
  */
 import type { ComponentPropsWithoutRef, ReactNode } from 'react'
@@ -37,6 +40,9 @@ export function ComposerFooter({ className, controls, leading, primary, project,
         // Seam: a size container, so the chip can shed its mark at narrow widths (see above).
         '@container/composer-footer',
         '@max-[15rem]/composer-footer:[&_[data-chat-provider-model-picker-icon]]:hidden',
+        // ...and gives up upstream's min-w-13, so it truncates inside its group instead of overflowing it and
+        // covering the attach control (upstream moves blocks to an overflow menu before it gets this narrow).
+        '@max-[15rem]/composer-footer:[&_[data-chat-provider-model-picker]]:min-w-0',
         className
       )}
       data-chat-composer-footer="true"

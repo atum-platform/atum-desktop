@@ -1,7 +1,11 @@
+// @vitest-environment jsdom
+// (jsdom only for the ref test, which needs a mounted button; the rest renders static markup.)
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 import { createRef } from 'react'
+import { flushSync } from 'react-dom'
+import { createRoot } from 'react-dom/client'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
 
@@ -12,6 +16,7 @@ import {
   ComposerFooter,
   ComposerModelPickerTrigger
 } from '../src/composer'
+import { cn } from '../src/composer/cn'
 
 const read = (path: string) => readFileSync(join(PACKAGE, path), 'utf8')
 const upstream = (file: string) => read(`t3/upstream/apps/web/src/components/chat/${file}`)
@@ -28,23 +33,24 @@ const classesOf = (markup: string, attribute: string) =>
   new RegExp(`<[^>]*${attribute}[^>]*>`).exec(markup)?.[0].match(/class="([^"]*)"/)?.[1].split(' ') ?? []
 
 describe('the shared composer, grafted from T3 Code v0.1.11', () => {
-  it("keeps ComposerControl's class recipe verbatim", () => {
+  it("keeps ComposerControl's class recipe verbatim, size by size", () => {
     const original = upstream('ComposerControl.tsx')
     const recipe = /function composerControlClassName[\s\S]*?\n}\n/.exec(original)?.[0]
     expect(recipe).toBeTruthy()
 
+    // Upstream's literals, in order: two shared strings, the `size === "xs"` test, the xs branch, the sm branch,
+    // then the pressed state.
+    const literals = [...recipe!.matchAll(/"([^"\n]*)"/g)].map(([, literal]) => literal!)
+    expect(literals).toHaveLength(6)
+    const [base, label, test, xs, sm, pressed] = literals
+    expect(test).toBe('xs')
+
     for (const size of ['sm', 'xs'] as const) {
-      const ours = composerControlClassName(size).split(' ')
-      const theirs = tokens(recipe!)
+      // Upstream's cn over upstream's strings for this size, token for token (a dropped `sm:text-sm` fails).
+      const theirs = cn(base, label, size === 'xs' ? xs : sm, pressed).split(' ')
 
-      // Every class upstream gives this size is here, and nothing else.
-      for (const token of ours) {
-        expect(theirs.has(token), `${size}: ${token}`).toBe(true)
-      }
+      expect(composerControlClassName(size).split(' '), size).toEqual(theirs)
     }
-
-    expect(composerControlClassName('sm')).toContain('h-7 gap-1.5 px-2 font-medium')
-    expect(composerControlClassName('xs')).toContain('h-7 gap-1 has-[[data-composer-label]]:gap-1.5 px-1.75')
   })
 
   it("lays the footer out as ChatComposer's row: attach, project, then controls and primary actions", () => {
@@ -121,15 +127,28 @@ describe('the shared composer, grafted from T3 Code v0.1.11', () => {
 
   it('forwards its ref and props, so a Radix trigger can wrap it', () => {
     const ref = createRef<HTMLButtonElement>()
+    const host = document.createElement('div')
+    const root = createRoot(host)
 
-    const markup = renderToStaticMarkup(
-      <ComposerControl aria-expanded="false" data-state="closed" disabled ref={ref}>
-        x
-      </ComposerControl>
+    flushSync(() =>
+      root.render(
+        <ComposerControl aria-expanded="false" data-state="closed" disabled ref={ref}>
+          x
+        </ComposerControl>
+      )
     )
 
-    expect(markup).toContain('data-state="closed"')
-    expect(markup).toContain('disabled=""')
-    expect(markup).toContain('aria-expanded="false"')
+    try {
+      const button = host.querySelector('button')
+
+      expect(ref.current).toBeInstanceOf(HTMLButtonElement)
+      expect(ref.current).toBe(button)
+      expect(button?.getAttribute('data-state')).toBe('closed')
+      expect(button?.disabled).toBe(true)
+      expect(button?.getAttribute('aria-expanded')).toBe('false')
+      expect(button?.type).toBe('button')
+    } finally {
+      flushSync(() => root.unmount())
+    }
   })
 })

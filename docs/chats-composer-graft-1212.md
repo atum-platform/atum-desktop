@@ -137,14 +137,48 @@ drops its mark and truncates ("GPT-6 L…"); at 400 and 700 px it shows mark and
 | `python3 scripts/public_guard.py --base origin/main --head HEAD` | PASS (2 commits; paths, ancestry, identifiers, secrets, metadata) |
 | Desktop vitest: `scripts/third-party-notices.test.mjs` (catalog note changed) | 34 passed, 1 failed for an environmental reason: the shared `node_modules` used for this run lacks `apps/desktop/node_modules/react-router-dom`, which the lockfile pins (`package_not_installed`); unrelated to this change |
 
+## Review round 2 (Sol R1 HOLD, 2026-12-12)
+
+**P1: dictation's notice pushed the chip and the mic out of the composer.** `MatrixVoiceDictation` rendered its
+notice (and its recording/transcribing activity) beside its button, inside the footer's `shrink-0` primary group,
+so the group grew to the notice's text width and pushed the chip and the mic past the clipped edge (reproduced in
+Chrome at 280 px: both gone). T3 keeps notices off the controls row, in its banner dock above the editor
+(`ChatComposer.tsx` `ComposerBanner.Dock`). Adopted the same rule: `ComposerSurface recipe="t3"` has a
+`composer-feedback` slot above the footer row, and `ComposerFeedback` (`composer-surface.tsx`) portals a footer
+control's feedback into it (in place outside a `t3` surface). `voice.tsx` wraps its activity and notice in it.
+Regression test: `voice.test.tsx` "shows its notice above the footer row" (fails on `3af3f90f`: the notice is
+inside the footer).
+
+**Found while proving it: the chip covered "+" at 280 px.** On `3af3f90f` the chip's upstream `min-w-13` (52 px)
+overflowed its 8 px controls group and painted over the attach button; the proof missed it because it treated any
+box inside another as a nested control. Fixes: the proof now exempts only DOM-nested controls; the footer's 28 px
+ghost-icon rule (`styles.css`) also matches a Button inside a Tip (Tip replaces `data-slot`, so dictation and the
+voice-note button were 36 px); under a 15rem footer the chip gives up `min-w-13` and truncates inside its group
+(`composer-footer.tsx`). At 280 px the chip is now 24 px wide, a sliver of its name with the full name in its
+accessible label; a mark-only chip at that width is a design follow-up (below).
+
+**P2s.** `composer.test.tsx` compares `ComposerControl`'s classes per size against upstream's `cn` over upstream's
+literals for that size (dropping `sm:text-sm` now fails), and the ref test mounts the button and checks the ref is
+that button. The browser proof now runs EN and VI (the longest locale), clicks the mic so the notice shows, checks
+the chip and the mic are inside the composer and topmost at their centre, clicks the mic again, opens the picker
+from the keyboard, checks Escape returns focus to the chip, and opens it with a click. The playground's
+`?voice=stt-off` offers dictation with speech-to-text off, for the proof.
+
+Proof run (2026-12-12, `chat-model-picker`, 280/400/700 px x EN/VI x light/dark): 12 of 12 pass. Against the
+`3af3f90f` sources it fails at the first case (mic cannot be clicked with the notice showing).
+
 ## What is left (slice 2 and later)
 
 - Move the T3 card (`ComposerSurface` `t3` recipe and its "T3 composer" paint in `styles.css`) into the Kit, so the
   whole composer shell is one Kit component.
 - Attach "+" trigger on the Kit's `ComposerControl` (needs T3's ghost `icon-sm` button in the Kit).
 - Effort glyph suffix on the chip (`EffortGlyph`, `describeComposerEffort`), with Chats' levels mapped to T3's.
-- Work side: have Work take the Kit's footer container and Radix trigger only if Work wants them (it already has the
-  fix for its own narrow-width bug in flight separately); otherwise nothing to change in Work.
+- **Open owner row: Work adopts the Kit component.** The owner's outcome is one composer and one model picker for
+  Chats and Work. This branch puts the shared pieces in `@atum/kit/composer` and moves Chats onto them; Work does not
+  consume them yet, so that outcome is not done. Work still has to take the Kit's footer, chip and (after slice 2)
+  card, vendored or through the Work picker kit as described above.
+- Narrowest footer: at 280 px the chip is 24 px, too narrow for its name. Showing the provider mark alone there
+  (the reverse of today's mark-first drop) or T3's overflow menu is a design call for the UI/UX owner.
 
 ## Copy
 

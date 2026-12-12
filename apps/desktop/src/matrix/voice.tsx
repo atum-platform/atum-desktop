@@ -2,6 +2,7 @@ import { useAui, useComposerRuntime } from '@assistant-ui/react'
 import { useStore } from '@nanostores/react'
 import { useEffect, useRef, useState } from 'react'
 
+import { ComposerFeedback } from '@/app/chat/composer/composer-surface'
 import { useMicRecorder } from '@/app/chat/composer/hooks/use-mic-recorder'
 import { VoiceActivity } from '@/app/chat/composer/voice-activity'
 import { blobToDataUrl } from '@/app/session/hooks/use-prompt-actions/utils'
@@ -247,14 +248,17 @@ export function MatrixVoiceDictation({ roomId, disabled, fail }: MatrixVoiceDict
           <Icon aria-hidden className={pending ? 'animate-spin' : undefined} />
         </Button>
       </Tip>
-      {(recording || phase === 'transcribing') && (
-        <VoiceActivity state={{ elapsedSeconds, level, status: recording ? 'recording' : 'transcribing' }} />
-      )}
-      {notice && (
-        <NoticeBand role="status" tone="notice">
-          {notice}
-        </NoticeBand>
-      )}
+      {/* Above the footer row, never inside it: a long notice must not push the picker or mic out */}
+      <ComposerFeedback>
+        {(recording || phase === 'transcribing') && (
+          <VoiceActivity state={{ elapsedSeconds, level, status: recording ? 'recording' : 'transcribing' }} />
+        )}
+        {notice && (
+          <NoticeBand data-matrix-voice-notice role="status" tone="notice">
+            {notice}
+          </NoticeBand>
+        )}
+      </ComposerFeedback>
     </div>
   )
 }

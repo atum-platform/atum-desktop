@@ -1,10 +1,26 @@
-import type { ReactNode, Ref } from 'react'
+import { createContext, type ReactNode, type Ref, useContext, useState } from 'react'
+import { createPortal } from 'react-dom'
 
 import { composerFill, composerSurfaceGlass } from '@/components/chat/composer-dock'
 import { cn } from '@/lib/utils'
 
 // Source path, not '@atum/kit/composer': worktrees link node_modules to a shared checkout (see lib/phosphor-icon.tsx).
 import { ComposerFooter } from '../../../../../../packages/atum-kit/src/composer'
+
+/** The `t3` recipe's feedback slot, above the footer row (null outside it). */
+const ComposerFeedbackSlot = createContext<HTMLElement | null>(null)
+
+/**
+ * Feedback that belongs to a footer control (dictation's activity and notices) but must not sit in the footer row:
+ * T3 keeps such notices off the controls row, in the banner dock above the editor (ChatComposer's
+ * ComposerBanner.Dock), so a long message can never push the model chip or the actions out of the clipped row.
+ * Inside a `t3` ComposerSurface the content renders in the slot above the footer; elsewhere it renders in place.
+ */
+export function ComposerFeedback({ children }: { children?: ReactNode }) {
+  const slot = useContext(ComposerFeedbackSlot)
+
+  return slot ? createPortal(children, slot) : <>{children}</>
+}
 
 export interface ComposerSurfaceProps {
   /** Content adjacent to, but not inside, the pill (for example a utility card). */
@@ -49,6 +65,8 @@ export function ComposerSurface({
   surfaceRef,
   top
 }: ComposerSurfaceProps) {
+  const [feedback, setFeedback] = useState<HTMLDivElement | null>(null)
+
   return (
     <div className="relative w-full rounded-[inherit]">
       {before}
@@ -87,7 +105,15 @@ export function ComposerSurface({
               <div className="min-w-0" data-slot="composer-body">
                 {input}
               </div>
-              <ComposerFooter controls={controls} leading={leading} primary={actions} />
+              {/* ComposerFeedback renders here: the row below stays controls only (see ComposerFeedback). */}
+              <div
+                className="flex min-w-0 flex-col gap-1 px-2 pb-1.5 empty:hidden"
+                data-slot="composer-feedback"
+                ref={setFeedback}
+              />
+              <ComposerFeedbackSlot.Provider value={feedback}>
+                <ComposerFooter controls={controls} leading={leading} primary={actions} />
+              </ComposerFeedbackSlot.Provider>
             </>
           ) : (
             <>

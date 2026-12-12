@@ -1,6 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { ComposerSurface } from '@/app/chat/composer/composer-surface'
 import { I18nProvider } from '@/i18n'
 import { stopVoicePlayback } from '@/lib/voice-playback-engine'
 import { $voicePlayback } from '@/store/voice-playback'
@@ -146,6 +147,43 @@ describe('Matrix explicit dictation', () => {
     expect(await screen.findByText('Configure speech-to-text to use voice mode.')).toBeTruthy()
     expect(f.bridge.microphone).not.toHaveBeenCalled()
     expect(recorder.start).not.toHaveBeenCalled()
+  })
+
+  it('shows its notice above the footer row, never inside it, so the picker and mic keep their place', async () => {
+    // Regression (PR #348 Sol R1): in the shared footer the primary group does not shrink, so a notice rendered
+    // inside it took its full text width and pushed the model chip and the mic out of the clipped composer.
+    const f = fixture({
+      settings: vi.fn(async () => ({
+        sttEnabled: false,
+        sttProvider: 'local',
+        ttsProvider: 'edge',
+        maxRecordingSeconds: 120
+      }))
+    })
+
+    const { container } = render(
+      <I18nProvider configClient={null} initialLocale="vi">
+        <ComposerSurface
+          actions={<MatrixVoiceDictation disabled={false} fail={f.fail} roomId="!room:test" />}
+          controls={<button type="button">Model</button>}
+          input={<textarea aria-label="Message" />}
+          recipe="t3"
+        />
+      </I18nProvider>
+    )
+
+    const footer = container.querySelector('[data-slot="composer-footer"]')!
+    const feedback = container.querySelector('[data-slot="composer-feedback"]')!
+    const mic = footer.querySelector('[data-matrix-voice-dictation] button')!
+    fireEvent.click(mic)
+    const notice = await screen.findByText(/chuyển giọng nói thành văn bản/u)
+
+    expect(footer.contains(notice)).toBe(false)
+    expect(feedback.contains(notice)).toBe(true)
+    // The slot sits above the row, and the row still holds only its controls.
+    expect(feedback.compareDocumentPosition(footer)).toBe(Node.DOCUMENT_POSITION_FOLLOWING)
+    expect(footer.querySelector('[data-slot="composer-primary"]')?.textContent).toBe('')
+    expect(footer.contains(mic)).toBe(true)
   })
 
   it('keeps the composer usable after native permission denial or provider failure', async () => {

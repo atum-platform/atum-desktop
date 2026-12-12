@@ -8007,18 +8007,19 @@ body:has(.atum-shell) :is(.atum-assistant-card, [data-assistant-card-about-edito
 [data-matrix-kit-composer] [data-slot='composer-surface'][data-composer-recipe='t3'] :is([data-slot='composer-rich-input'], [data-pet-chat-input])::placeholder {
   color: var(--app-theme-placeholder);
 }
-/* Button variant="ghost" size="icon-sm": 28px on the 8px control radius, the icon in the muted colour. */
-[data-matrix-kit-composer] [data-slot='composer-surface'][data-composer-recipe='t3'] [data-slot='composer-footer'] :is(.atum-icon-btn, [data-slot='button'][data-variant='ghost']) {
+/* Button variant="ghost" size="icon-sm": 28px on the 8px control radius, the icon in the muted colour. A Button inside
+   a Tip carries the tooltip's data-slot, so its variant and size attributes match it too (dictation, voice note). */
+[data-matrix-kit-composer] [data-slot='composer-surface'][data-composer-recipe='t3'] [data-slot='composer-footer'] :is(.atum-icon-btn, [data-slot='button'][data-variant='ghost'], [data-variant='ghost'][data-size='icon']) {
   width: 28px;
   height: 28px;
   border-radius: var(--control-radius);
   color: var(--app-theme-muted-foreground);
 }
-[data-matrix-kit-composer] [data-slot='composer-surface'][data-composer-recipe='t3'] [data-slot='composer-footer'] :is(.atum-icon-btn, [data-slot='button'][data-variant='ghost']):is(:hover, [data-state='open'], [aria-pressed='true']):not(:disabled) {
+[data-matrix-kit-composer] [data-slot='composer-surface'][data-composer-recipe='t3'] [data-slot='composer-footer'] :is(.atum-icon-btn, [data-slot='button'][data-variant='ghost'], [data-variant='ghost'][data-size='icon']):is(:hover, [data-state='open'], [aria-pressed='true']):not(:disabled) {
   background: var(--app-theme-accent-surface);
   color: var(--app-theme-text);
 }
-[data-matrix-kit-composer] [data-slot='composer-surface'][data-composer-recipe='t3'] [data-slot='composer-footer'] :is(.atum-icon-btn, [data-slot='button'][data-variant='ghost']) svg {
+[data-matrix-kit-composer] [data-slot='composer-surface'][data-composer-recipe='t3'] [data-slot='composer-footer'] :is(.atum-icon-btn, [data-slot='button'][data-variant='ghost'], [data-variant='ghost'][data-size='icon']) svg {
   width: 16px;
   height: 16px;
 }
