@@ -82,7 +82,7 @@
         "copyright": ["Copyright (c) 2026 T3 Tools Inc."],
         "source": "https://github.com/pingdotgg/t3code/tree/59651c1761f6c63e9b6056839067066968e6a406",
         "notes": [
-          "Atum vendors apps/web/src/index.css, themePalette.ts, appearanceContrast.ts, panelAnimations.ts, components/chat/ComposerSurface.tsx and components/ui/button.tsx, menu.tsx and dialog.tsx byte for byte into packages/atum-kit/t3/upstream/ (PIN.json), reads T3's control radius, glass values and theme-role variables from them into the Atum Kit stylesheet, and adopts T3's composer recipe in the desktop composer, with Atum's palette, Phosphor icons and type."
+          "Atum vendors apps/web/src/index.css, themePalette.ts, appearanceContrast.ts, panelAnimations.ts, components/chat/ComposerSurface.tsx and components/ui/button.tsx, menu.tsx and dialog.tsx byte for byte into packages/atum-kit/t3/upstream/ (PIN.json), reads T3's control radius, glass values and theme-role variables from them into the Atum Kit stylesheet, and adopts T3's composer recipe in the desktop composer, with Atum's palette, Phosphor icons and type. It also vendors components/chat/ComposerControl.tsx, ComposerControlsBar.tsx, ChatComposer.tsx and ProviderModelPicker.tsx, and adapts T3's control chip, composer footer row and model chip into packages/atum-kit/src/composer/, which the desktop composer uses."
         ],
         "licenseFiles": ["texts/MIT.txt", "app/t3code-LICENSE.txt"]
       },

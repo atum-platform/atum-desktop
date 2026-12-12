@@ -40,6 +40,8 @@ import { useI18n } from '@/i18n'
 import { AlertCircle, Refresh, Spinner } from '@/lib/icons'
 import { cn } from '@/lib/utils'
 
+// Source path, not '@atum/kit/composer': worktrees link node_modules to a shared checkout (see lib/phosphor-icon.tsx).
+import { ComposerModelPickerTrigger } from '../../../../packages/atum-kit/src/composer'
 import { AGENT_HOMES_CLOUD_ONLY } from '../../shared/agent-home-cloud-only'
 import type {
   MatrixAgentHomeBridge,
@@ -156,7 +158,7 @@ import {
   type PickerRoute,
   pickerSections
 } from './model-picker-sections'
-import { MODEL_PICKER_VARS, PICKER_NOTE, PICKER_ROW, PICKER_TRIGGER } from './model-picker-style'
+import { MODEL_PICKER_VARS, PICKER_NOTE, PICKER_ROW } from './model-picker-style'
 import { SharedAgentModelEffort, SharedAgentModelPicker } from './shared-agent-model-picker'
 import { MATRIX_FALLBACK_WHY } from './subscription-fallback-line'
 import { SubscriptionConnectFlow } from './subscriptions'
@@ -3179,13 +3181,15 @@ export function MatrixModelPicker({
       ) : (
         <Tip label={chipWarning ?? copy.modelPicker}>
           <PopoverTrigger asChild>
-            <button
+            {/* T3's chip (ProviderModelPicker's trigger, grafted into packages/atum-kit/src/composer): the answering
+                model's mark before its name, no chevron (owner 2026-11-24). In a narrow composer it drops the mark
+                before it truncates the name, and it is the footer's one control that shrinks. */}
+            <ComposerModelPickerTrigger
               aria-label={
                 named && !chipUnknown
                   ? `${copy.modelPicker}: ${swrReconciling || chipPlaceholder ? chipLabel : label}${chipWarning && chipDown !== 'reconnect' ? ` · ${chipWarning}` : ''}`
                   : copy.modelPicker
               }
-              className={PICKER_TRIGGER}
               data-matrix-model-picker
               data-matrix-model-unavailable={
                 relayChip && selectedRelay?.view.chip
@@ -3195,31 +3199,34 @@ export function MatrixModelPicker({
                     : undefined
               }
               disabled={disabled}
+              label={
+                chipUnknown ? (
+                  <span aria-hidden className="inline-block h-2.5 w-16 animate-pulse rounded-sm bg-current/20" data-matrix-model-loading />
+                ) : (
+                  chipLabel
+                )
+              }
+              mark={
+                !chipWarning && !chipUnknown ? (
+                  <PickerRouteMark
+                    className="size-(--mp-trigger-mark)"
+                    route={chipRoute}
+                    shelf={currentRoute ? shelfById.get(currentRoute.id) : undefined}
+                  />
+                ) : undefined
+              }
+              status={
+                chipWarning ? (
+                  <AlertCircle
+                    aria-hidden
+                    className="-ms-0.5 size-3.5 shrink-0"
+                    data-matrix-model-warning
+                    style={{ color: 'var(--ak-danger)' }}
+                  />
+                ) : undefined
+              }
               style={MODEL_PICKER_VARS}
-              type="button"
-            >
-              {chipWarning && (
-                <AlertCircle
-                  aria-hidden
-                  className="-ms-0.5 size-3.5 shrink-0"
-                  data-matrix-model-warning
-                  style={{ color: 'var(--ak-danger)' }}
-                />
-              )}
-              {/* T3's chip: the answering model's mark before its name, no chevron (owner 2026-11-24). */}
-              {!chipWarning && !chipUnknown && (
-                <PickerRouteMark
-                  className="size-(--mp-trigger-mark)"
-                  route={chipRoute}
-                  shelf={currentRoute ? shelfById.get(currentRoute.id) : undefined}
-                />
-              )}
-              {chipUnknown ? (
-                <span aria-hidden className="inline-block h-2.5 w-16 animate-pulse rounded-sm bg-current/20" data-matrix-model-loading />
-              ) : (
-                <span className="truncate">{chipLabel}</span>
-              )}
-            </button>
+            />
           </PopoverTrigger>
         </Tip>
       )}

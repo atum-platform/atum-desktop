@@ -1,15 +1,19 @@
 import path from 'node:path'
 
-// Preserve user-visible identity, state and recovery behavior across connection changes.
-// the presentation pieces it shares with that chat: the composer surface, the message clock and
-// the app's icons. None of them reads an account, a room or the network.
+// The pet overlay renderer is a security boundary: only presentation enters it. That is the pet
+// itself, its chat box, and the presentation pieces the box shares with the main chat: the composer
+// surface, the message clock and the app's icons. None of them reads an account, a room or the network.
 const ALLOWED =
-  /^(?:matrix-pet\.html$|src\/styles\.css$|src\/matrix\/pet\/(?:overlay-root\.(?:tsx|css)|overlay-copy\.ts|hit-box\.ts|chat-box\.tsx|pet-face\.tsx)$|src\/matrix\/(?:pet-copy|message-time)\.ts$|src\/components\/(?:ui|pet)\/|src\/components\/chat\/composer-dock\.ts$|src\/app\/chat\/composer\/composer-surface\.tsx$|src\/lib\/(?:utils\.ts|icons\.ts|phosphor-icon\.tsx)$|src\/i18n(?:[./]|$)|shared\/pet(?:\.ts$|-engine\/)|shared\/pet-chat\/atum-pet-chat\.ts$|shared\/matrix-pet-overlay\.ts$|@atum\/kit\/(?:src\/icon\.tsx|dist\/phosphor-icons\.json|pet\/(?:pet\.ts|hit-box\.ts|pet-face\.tsx|pet-sprite-canvas\.tsx|sprite-key\.ts|rest\.ts|surface-model\.ts|dom-world\.ts|menu\.tsx|popover\.tsx|stage\.tsx|engine\/[a-z-]+\.ts))$)/u
+  /^(?:matrix-pet\.html$|src\/styles\.css$|src\/matrix\/pet\/(?:overlay-root\.(?:tsx|css)|overlay-copy\.ts|hit-box\.ts|chat-box\.tsx|pet-face\.tsx)$|src\/matrix\/(?:pet-copy|message-time)\.ts$|src\/components\/(?:ui|pet)\/|src\/components\/chat\/composer-dock\.ts$|src\/app\/chat\/composer\/composer-surface\.tsx$|src\/lib\/(?:utils\.ts|icons\.ts|phosphor-icon\.tsx)$|src\/i18n(?:[./]|$)|shared\/pet(?:\.ts$|-engine\/)|shared\/pet-chat\/atum-pet-chat\.ts$|shared\/matrix-pet-overlay\.ts$|@atum\/kit\/(?:src\/icon\.tsx|src\/composer\/(?:cn\.ts|composer-footer\.tsx)|dist\/phosphor-icons\.json|pet\/(?:pet\.ts|hit-box\.ts|pet-face\.tsx|pet-sprite-canvas\.tsx|sprite-key\.ts|rest\.ts|surface-model\.ts|dom-world\.ts|menu\.tsx|popover\.tsx|stage\.tsx|engine\/[a-z-]+\.ts))$)/u
 /** The Atum Kit workspace package lives beside the app, wherever the install links it from. Only
- * its icon and portable pet presentation modules may enter the overlay; they are recorded under
- * the package name. */
+ * its icon, its portable pet presentation modules and the composer footer row may enter the overlay;
+ * they are recorded under the package name. The composer surface the pet chat box shares renders the
+ * kit's footer row (`src/composer/composer-footer.tsx`) and its class merger (`src/composer/cn.ts`,
+ * clsx + tailwind-merge): React markup and class strings, with no Electron, Matrix, network, storage
+ * or account access. The surface imports the footer's own file, not the `src/composer` barrel, so the
+ * rest of the composer module (the model chip and its controls) stays out of the pet. */
 const KIT_MODULE =
-  /\/packages\/atum-kit\/(src\/icon\.tsx|dist\/phosphor-icons\.json|pet\/(?:pet\.ts|hit-box\.ts|pet-face\.tsx|pet-sprite-canvas\.tsx|sprite-key\.ts|rest\.ts|surface-model\.ts|dom-world\.ts|menu\.tsx|popover\.tsx|stage\.tsx|engine\/[a-z-]+\.ts))$/u
+  /\/packages\/atum-kit\/(src\/icon\.tsx|src\/composer\/(?:cn\.ts|composer-footer\.tsx)|dist\/phosphor-icons\.json|pet\/(?:pet\.ts|hit-box\.ts|pet-face\.tsx|pet-sprite-canvas\.tsx|sprite-key\.ts|rest\.ts|surface-model\.ts|dom-world\.ts|menu\.tsx|popover\.tsx|stage\.tsx|engine\/[a-z-]+\.ts))$/u
 const FORBIDDEN_PACKAGE =
   /(?:^|[/@])(?:electron|matrix-js-sdk|matrix-sdk-crypto-wasm|sandbox-runtime)(?:[/@]|$)|json-rpc-gateway/iu
 

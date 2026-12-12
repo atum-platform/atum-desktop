@@ -4897,46 +4897,6 @@ function MatrixComposer({
         <ComposerSurface
           actions={
             <>
-              {/* The model choice is part of every assistant composer; there is no display
-                  preference that can hide it. */}
-              {room.assistant && (pickerHasModel || pickerConnectionsOnly) && (
-                  <MatrixModelPicker
-                    agentPrincipal={roomAgent?.principal}
-                    assistantName={assistantName}
-                    capability={pickerConnectedModel?.capability}
-                    cloud={cloudAnswering}
-                    cloudChoice={cloudAnswering ? roomAgent?.cloudModel : undefined}
-                    cloudChoiceFailed={
-                      // Settled without an offer, and no destination snapshot holds a SAVED choice either:
-                      // a synthesized default (`here` without `hereSaved`) confirms nothing (r3 P2).
-                      cloudAnswering &&
-                      !pickerLocal &&
-                      roomAgent?.cloudModelPending !== true &&
-                      !roomAgent?.cloudModel &&
-                      roomAgent?.modelDestinations?.hereSaved !== true
-                    }
-                    cloudChoicePending={cloudAnswering && roomAgent?.cloudModelPending === true}
-                    cloudOnly={cloudOnly}
-                    connected={pickerConnectedModel}
-                    destinationDefault={roomAgent?.modelDestinations?.here}
-                    destinationDefaultConfirmed={roomAgent?.modelDestinations?.hereSaved === true}
-                    disabled={room.membership !== 'join' || snapshot.state !== 'ready'}
-                    fail={fail}
-                    here={pickerHere}
-                    home={roomAgent?.home}
-                    lastFallback={matrixLatestAnswerFallback(
-                      contextMessages ?? snapshot.messages,
-                      roomAgent?.userId ?? snapshot.assistant?.userId
-                    )}
-                    local={pickerLocal}
-                    managed={pickerManaged}
-                    onAdvanced={onModelSettings}
-                    onBackToAtum={backToAtum}
-                    onSubscriptions={onSubscriptions}
-                    preferenceScope={`account:${snapshot.identity?.userId ?? 'signed-out'}`}
-                    room={room}
-                  />
-                )}
               {room.assistant && window.atumMatrix.voice && (
                 <MatrixVoiceDictation
                   disabled={disabled || paused || Boolean(recipient)}
@@ -5019,6 +4979,48 @@ function MatrixComposer({
             </>
           }
           className={voiceNote.state.kind !== 'idle' ? 'hidden' : undefined}
+          controls={
+            // The model choice is part of every assistant composer; there is no display preference that can
+            // hide it. It is the shared footer's one shrinking control (packages/atum-kit/src/composer).
+            room.assistant && (pickerHasModel || pickerConnectionsOnly) ? (
+              <MatrixModelPicker
+                agentPrincipal={roomAgent?.principal}
+                assistantName={assistantName}
+                capability={pickerConnectedModel?.capability}
+                cloud={cloudAnswering}
+                cloudChoice={cloudAnswering ? roomAgent?.cloudModel : undefined}
+                cloudChoiceFailed={
+                  // Settled without an offer, and no destination snapshot holds a SAVED choice either:
+                  // a synthesized default (`here` without `hereSaved`) confirms nothing (r3 P2).
+                  cloudAnswering &&
+                  !pickerLocal &&
+                  roomAgent?.cloudModelPending !== true &&
+                  !roomAgent?.cloudModel &&
+                  roomAgent?.modelDestinations?.hereSaved !== true
+                }
+                cloudChoicePending={cloudAnswering && roomAgent?.cloudModelPending === true}
+                cloudOnly={cloudOnly}
+                connected={pickerConnectedModel}
+                destinationDefault={roomAgent?.modelDestinations?.here}
+                destinationDefaultConfirmed={roomAgent?.modelDestinations?.hereSaved === true}
+                disabled={room.membership !== 'join' || snapshot.state !== 'ready'}
+                fail={fail}
+                here={pickerHere}
+                home={roomAgent?.home}
+                lastFallback={matrixLatestAnswerFallback(
+                  contextMessages ?? snapshot.messages,
+                  roomAgent?.userId ?? snapshot.assistant?.userId
+                )}
+                local={pickerLocal}
+                managed={pickerManaged}
+                onAdvanced={onModelSettings}
+                onBackToAtum={backToAtum}
+                onSubscriptions={onSubscriptions}
+                preferenceScope={`account:${snapshot.identity?.userId ?? 'signed-out'}`}
+                room={room}
+              />
+            ) : undefined
+          }
           input={
             <ComposerPrimitive.Input
               addAttachmentOnPaste={false}
