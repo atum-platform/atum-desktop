@@ -269,7 +269,7 @@ export function matrixUpdateCheckMessage(input: {
   state: MatrixUpdateCheckState
   current: string
   next: string | null
-  /** Work in progress: main refuses a restart until it finishes. */
+  /** An account write in flight: main refuses a restart until it finishes (seconds). */
   busy?: boolean
 }): { message: string; buttons: string[]; restart: boolean } | null {
   const copy = matrixUpdateCheckCopy(input.locale)

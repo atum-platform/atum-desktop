@@ -22,7 +22,13 @@ export interface MatrixDesktopServicesStatus {
   update: AtumUpdateStatus
   desktopUpdate?: DesktopUpdateState
   version: string
+  /** An account write in flight (sign-in, security, device isolation): the only local state that holds a restart. */
   busy: boolean
+  /**
+   * The coded cause of the last refused update restart (restart-refusal.ts, Work's `work_*` codes), cleared by the next
+   * Restart. The window says it in words (copy.ts `restartRefusal`); never "finish current work".
+   */
+  restartRefusal?: string | null
 }
 
 /** Main owns events and identity. Renderers can only signal shell activity/errors. */

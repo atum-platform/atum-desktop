@@ -30,7 +30,7 @@ export class MatrixDesktopServices {
   private shellReady = false
   private syncReady = false
   private previousBusy = false
-  private pendingMessages = 0
+  private restartRefusal: string | null = null
 
   constructor(
     private readonly options: {
@@ -129,7 +129,14 @@ export class MatrixDesktopServices {
       userData: options.userData,
       currentChannel: options.currentChannel,
       native: options.native,
-      admit: async version => this.busy() ? 'Wait for local work to finish, then try again.' : options.admit(version),
+      admit: async version => {
+        const refusal = await options.admit(version)
+
+        // 'stage-lost' is the download going away, not a refusal: the updater offers it again.
+        if (refusal && refusal !== 'stage-lost') {this.restartRefused(refusal)}
+
+        return refusal
+      },
       changed: () => this.changed(),
       log: options.log,
       settings
@@ -144,11 +151,21 @@ export class MatrixDesktopServices {
       update: this.updater.status(),
       desktopUpdate: this.updater.state(),
       version: this.options.version,
-      busy: this.busy()
+      busy: this.busy(),
+      restartRefusal: this.restartRefusal
     }
   }
+  /**
+   * Message sends are not part of it: a question to an assistant is a durable local turn that is re-sent after a
+   * restart (local-turn.ts), exactly as T3 Code resumes its threads (docs/restart-refusal-honest-1212.md).
+   */
   private busy() {
-    return this.pendingMessages > 0 || this.options.busy()
+    return this.options.busy()
+  }
+  /** A refused update restart's coded cause, for the window to say in words. */
+  restartRefused(code: string) {
+    this.restartRefusal = code
+    this.changed()
   }
   private changed() {
     this.options.changed(this.status())
@@ -197,9 +214,6 @@ export class MatrixDesktopServices {
   inactive() {}
   resumed() {}
   async message<T>(send: () => Promise<T>): Promise<T> {
-    this.pendingMessages += 1
-    this.refreshBusy()
-
     try {
       const result = await send()
       this.capture({
@@ -214,9 +228,6 @@ export class MatrixDesktopServices {
         properties: { outcome: 'failed' }
       })
       throw error
-    } finally {
-      this.pendingMessages -= 1
-      this.refreshBusy()
     }
   }
   ready() {
@@ -258,6 +269,11 @@ export class MatrixDesktopServices {
     return this.updater.download()
   }
   restart(expectedVersion?: string) {
+    if (this.restartRefusal !== null) {
+      this.restartRefusal = null
+      this.changed()
+    }
+
     return this.updater.restart(expectedVersion)
   }
   endSession(success: boolean) {

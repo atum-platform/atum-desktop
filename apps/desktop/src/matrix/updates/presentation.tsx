@@ -7,7 +7,7 @@ import type { Locale } from '@/i18n'
 import type { AtumUpdateChannel, AtumUpdateStatus } from '../../../shared/atum-update-flow'
 import { SettingsRow } from '../settings-row'
 
-import { updateCopy, updateStateLabel } from './copy'
+import { restartRefusalText, updateCopy, updateStateLabel } from './copy'
 
 type UpdateAction = () => boolean | Promise<boolean>
 type SetUpdateChannel = (channel: AtumUpdateChannel) => boolean | Promise<boolean>
@@ -18,6 +18,8 @@ export interface SoftwareUpdateProps {
   currentVersion: string | null
   locale: Locale
   openDownload: UpdateAction
+  /** The coded cause of the last refused restart (status `restartRefusal`), said in words after Restart fails. */
+  refusal?: string | null
   restart: UpdateAction
   setChannel: SetUpdateChannel
   status: AtumUpdateStatus
@@ -53,6 +55,7 @@ export function SoftwareUpdate({
   currentVersion,
   locale,
   openDownload,
+  refusal,
   restart,
   setChannel,
   status
@@ -184,7 +187,7 @@ export function SoftwareUpdate({
       )}
       {((busy && canRestart && !pendingRestart) || restartFailed) ? (
         <p className="atum-settings-item-note" role="status">
-          {restartFailed ? text.restartFailed : text.restartBusy}
+          {restartFailed ? restartRefusalText(text, refusal) : text.restartBusy}
         </p>
       ) : null}
       <SettingsRow

@@ -218,6 +218,23 @@ describe('SoftwareUpdate', () => {
     expect(screen.getByText('The update could not restart Atum. Please try again.')).toBeTruthy()
   })
 
+  it('after a refused Restart, says the coded cause main recorded instead of a generic line', async () => {
+    const restart = vi.fn(async () => false)
+    const { container } = settings({ refusal: 'work_update_pin_incompatible', restart, status: status('downloaded', { version: '1.1.0' }) })
+
+    fireEvent.click(screen.getByRole('button', { name: 'Restart to update' }))
+    await waitFor(() => expect(screen.getByText(
+      'This update can’t replace the Work version you’re running. Check for updates to get a fixed version.'
+    )).toBeTruthy())
+    expect(container.textContent).not.toContain('Finish current work')
+  })
+
+  it('names the account step when busy, never "finish current work"', () => {
+    settings({ busy: true, status: status('downloaded', { version: '1.1.0' }) })
+
+    expect(screen.getByText('Atum is finishing a sign-in or security step. Try again in a moment.')).toBeTruthy()
+  })
+
   it('shows immediate Checking feedback on click and an indeterminate progress indicator while preparing', async () => {
     let resolveCheck!: (ok: boolean) => void
     const checkNow = vi.fn(() => new Promise<boolean>(resolve => {resolveCheck = resolve}))

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 
 import { BrandMark } from '@/components/brand-mark'
 import { Button } from '@/components/ui/button'
@@ -12,27 +12,10 @@ import type { MatrixDesktopServicesBridge } from '../../../shared/matrix-desktop
 import type { ProviderUpdatesPillState } from '../../../shared/matrix-provider-updates'
 import { matrixProviderUpdatesText } from '../../../shared/matrix-provider-updates-copy'
 import { resolveDesktopUpdateButtonAction } from '../../../vendor/t3-updates/apps/web/src/components/desktopUpdate.logic'
-import { UPDATE_RESTART_DELAY_MS } from '../../../vendor/t3-updates/apps/web/src/components/sidebar/useUpdateEverything'
 import type { DesktopUpdateState } from '../../../vendor/t3-updates/packages/contracts/src/desktopUpdates'
 import { ATUM_LINKS } from '../atum-links'
 
-import { updateCopy } from './copy'
-
-const everythingLabel: Record<Locale, string> = {
-  en: 'Update everything',
-  vi: 'Cập nhật tất cả',
-  ja: 'すべて更新',
-  zh: '全部更新',
-  'zh-hant': '全部更新'
-}
-
-const restartCountdown: Record<Locale, (seconds: number) => string> = {
-  en: seconds => `Restarting in ${seconds}s`,
-  vi: seconds => `Khởi động lại sau ${seconds} giây`,
-  ja: seconds => `${seconds} 秒後に再起動`,
-  zh: seconds => `${seconds} 秒后重新启动`,
-  'zh-hant': seconds => `${seconds} 秒後重新啟動`
-}
+import { restartRefusalKind, restartRefusalText, updateCopy } from './copy'
 
 /** The one glyph the rail shows for the update, by state. */
 export type RailUpdateGlyph = 'idle' | 'checking' | 'available' | 'downloading' | 'ready' | 'restarting' | 'retry' | 'error'
@@ -40,7 +23,8 @@ export type RailUpdateGlyph = 'idle' | 'checking' | 'available' | 'downloading' 
 interface Props {
   state: DesktopUpdateState
   locale: Locale
-  busy: boolean
+  /** The coded cause of the last refused restart (status `restartRefusal`): the dialog says it in words. */
+  refusal?: string | null
   bridge: Required<Pick<MatrixDesktopServicesBridge, 'checkUpdates' | 'downloadUpdate' | 'restart'>>
   openReleaseHistory: () => void
   /**
@@ -48,7 +32,7 @@ interface Props {
    * update is pending; Atum's own update always wins. There is never a second update control in the rail.
    */
   plans?: ProviderUpdatesPillState | null
-  /** Plan updates are queued behind an Atum restart: the restart dialog says so. */
+  /** Plan updates are queued behind an Atum restart: they apply with it, and the dialog says so in one line. */
   plansQueued?: boolean
   /** Settings › Connections › AI plans. */
   openAiPlans?: () => void
@@ -63,26 +47,28 @@ const PLAN_PILL_LABEL = {
 /**
  * The update control at the rail's foot: the destinations' 36px, r8 frame (shown on hover only)
  * around one 24px circle with a 14px kit glyph, or a 20px ring while it downloads. A downloaded
- * update fills the circle with ink, and only a failure takes the danger colour. The
- * restart choices, the countdown and what's new live in the dialog it opens, never in the rail.
+ * update fills the circle with ink, and only a failure takes the danger colour. The one Restart
+ * and what's new live in the dialog it opens, never in the rail. Nothing local disables Restart:
+ * runs resume across it, as in T3 Code; a refusal says its cause (docs/restart-refusal-honest-1212.md).
  */
-export function SidebarUpdatePill({ state, locale, busy, bridge, openReleaseHistory, plans, plansQueued, openAiPlans }: Props) {
+export function SidebarUpdatePill({ state, locale, refusal, bridge, openReleaseHistory, plans, plansQueued, openAiPlans }: Props) {
   const copy = updateCopy(locale)
   const action = resolveDesktopUpdateButtonAction(state)
   const [confirming, setConfirming] = useState(false)
   const [confirmedVersion, setConfirmedVersion] = useState<string | null>(null)
-  const [deadline, setDeadline] = useState<number | null>(null)
-  const [now, setNow] = useState(0)
   const [pending, setPending] = useState(false)
   const [failure, setFailure] = useState<string | null>(null)
+  // Main refused the restart: its coded cause arrives with the status (`refusal`), read when shown.
+  const [refused, setRefused] = useState(false)
 
   const restart = async (expectedVersion: string) => {
     setFailure(null)
+    setRefused(false)
     setPending(true)
 
     try {
       if (!await bridge.restart(expectedVersion)) {
-        setFailure(copy.restartBusy)
+        setRefused(true)
         setPending(false)
       }
     } catch {
@@ -91,47 +77,19 @@ export function SidebarUpdatePill({ state, locale, busy, bridge, openReleaseHist
     }
   }
 
-  useEffect(() => {
-    if (deadline === null || confirmedVersion === null || confirmedVersion !== state.downloadedVersion ) {return}
-    const interval = setInterval(() => setNow(Date.now()), 100)
-
-    const timeout = setTimeout(() => {
-      setDeadline(null)
-      setFailure(null)
-      setPending(true)
-      void bridge.restart(confirmedVersion)
-        .then(accepted => {
-          if (!accepted) {
-            setFailure(copy.restartBusy)
-            setPending(false)
-          }
-        })
-        .catch(() => {
-          setFailure(copy.restartFailed)
-          setPending(false)
-        })
-    }, Math.max(0, deadline - Date.now()))
-
-    return () => {
-      clearInterval(interval)
-      clearTimeout(timeout)
-    }
-  }, [bridge, confirmedVersion, copy.restartBusy, copy.restartFailed, deadline, state.downloadedVersion])
-
-  const activeCountdown = deadline !== null && confirmedVersion === state.downloadedVersion
+  const failureText = refused ? restartRefusalText(copy, refusal) : failure
+  const refusalKind = refused ? restartRefusalKind(refusal) : null
   const restarting = pending && action === 'install'
 
   // Atum's own update first: plans fold in only while it has nothing to say beyond "up to date" or "check".
-  const appQuiet = action === 'none' && !pending && !activeCountdown && failure === null && state.errorContext === null &&
+  const appQuiet = action === 'none' && !pending && failureText === null && state.errorContext === null &&
     state.status !== 'checking' && state.status !== 'downloading'
 
   const planFold = appQuiet && openAiPlans ? plans ?? null : null
 
-  const disabled = planFold ? false : !state.enabled || state.status === 'checking' || state.status === 'downloading' ||
-    pending || activeCountdown || (busy && action === 'install')
+  const disabled = planFold ? false : !state.enabled || state.status === 'checking' || state.status === 'downloading' || pending
 
-  const seconds = activeCountdown ? Math.max(0, Math.ceil((deadline - now) / 1000)) : 0
-  const failed = failure !== null || state.errorContext !== null
+  const failed = failureText !== null || state.errorContext !== null
 
   // The previous Restart came back on this version (the update was rolled back): nothing is downloaded and the
   // install breaker holds the version (t3-updates/service.ts effectiveState). Say what happened, calmly, and make the
@@ -145,14 +103,12 @@ export function SidebarUpdatePill({ state, locale, busy, bridge, openReleaseHist
     ? matrixProviderUpdatesText(locale, PLAN_PILL_LABEL[planFold])
     : restarting
     ? copy.restarting
-    : activeCountdown
-      ? restartCountdown[locale](seconds)
-      : !state.enabled ? copy.unavailable
+    : !state.enabled ? copy.unavailable
         : state.status === 'checking' || (pending && action === 'none') ? copy.checking
           : preparing ? copy.preparing
             : state.status === 'downloading' ? copy.downloading(state.downloadPercent)
               : pending && action === 'download' ? copy.download
-                : failure ?? (action === 'install' ? (state.errorContext === 'install' ? copy.installFailed : copy.readyLabel)
+                : failureText ?? (action === 'install' ? (state.errorContext === 'install' ? copy.installFailed : copy.readyLabel)
                   : rolledBack ? copy.rolledBack
                   : state.errorContext ? copy.retry
                     : action === 'download' ? copy.available : state.status === 'up-to-date' ? copy.upToDate : copy.check)
@@ -160,7 +116,7 @@ export function SidebarUpdatePill({ state, locale, busy, bridge, openReleaseHist
   // A plan update running in the background changes the tip only; the glyph stays calm.
   const glyph: RailUpdateGlyph = planFold
     ? planFold === 'failed' ? 'error' : planFold === 'available' ? 'available' : 'idle'
-    : activeCountdown || restarting
+    : restarting
     ? 'restarting'
     : state.status === 'checking' || (pending && action === 'none') ? 'checking'
       : state.status === 'downloading' || (pending && action === 'download') ? 'downloading'
@@ -177,6 +133,7 @@ export function SidebarUpdatePill({ state, locale, busy, bridge, openReleaseHist
 
     if (disabled) {return}
     setFailure(null)
+    setRefused(false)
 
     if (action === 'install') {
       setConfirmedVersion(state.downloadedVersion)
@@ -198,30 +155,27 @@ export function SidebarUpdatePill({ state, locale, busy, bridge, openReleaseHist
     }
   }
 
-  const ready = Boolean(confirmedVersion) && confirmedVersion === state.downloadedVersion && !busy && !restarting
+  const ready = Boolean(confirmedVersion) && confirmedVersion === state.downloadedVersion && !restarting
 
   const restartNow = () => {
     if (ready) {void restart(confirmedVersion!)}
   }
 
-  const restartAfterCountdown = () => {
-    if (!ready) {return}
-    const start = Date.now()
-    setNow(start)
-    setDeadline(start + UPDATE_RESTART_DELAY_MS)
-  }
-
-  // Closing the dialog during the countdown is "Later": nothing restarts behind a closed dialog.
   // Once a restart is already in flight, dismissing the dialog still leaves the rail pill spinning.
-  const close = () => {
-    setDeadline(null)
-    setConfirming(false)
-  }
+  const close = () => setConfirming(false)
 
-  const status = failure ?? (rolledBack ? copy.rolledBack : state.message) ?? (busy ? copy.restartBusy : copy.installFailed)
+  // `state.message` after a refused admission is main's code: never read out raw.
+  const status = failureText ?? (rolledBack ? copy.rolledBack : refusal ? restartRefusalText(copy, refusal) : state.message) ??
+    copy.installFailed
 
-  const showStatus = failure !== null || Boolean(state.notAppliedVersion) || state.errorContext === 'install' ||
-    (busy && action === 'install')
+  const showStatus = failureText !== null || Boolean(state.notAppliedVersion) || state.errorContext === 'install'
+
+  // The way through a refusal that waiting won't clear: a fixed build, or the full download.
+  const wayThrough = refusalKind === 'workPair' || refusalKind === 'owner'
+    ? { label: copy.check, run: () => {close(); void bridge.checkUpdates()} }
+    : refusalKind === 'unavailable'
+      ? { label: copy.downloadAtum, run: () => {close(); openReleaseHistory()} }
+      : null
 
   return (
     <div className="relative" data-atum-update-pill={state.status} data-atum-update-plans={planFold ?? undefined}>
@@ -245,14 +199,9 @@ export function SidebarUpdatePill({ state, locale, busy, bridge, openReleaseHist
           <DialogTitle>{copy.restartToUpdate}</DialogTitle>
           <DialogDescription>{copy.ready(confirmedVersion)}</DialogDescription>
           {plansQueued && (
-            <div className="flex items-center justify-between gap-2 text-xs text-(--atum-ink-muted)" data-atum-update-plans-note>
-              <span>{matrixProviderUpdatesText(locale, 'providerUpdates.pill.dialogIncludedNote')}</span>
-              {openAiPlans && (
-                <Button onClick={() => {close(); openAiPlans()}} size="sm" variant="ghost">
-                  {matrixProviderUpdatesText(locale, 'providerUpdates.pill.openAiPlans')}
-                </Button>
-              )}
-            </div>
+            <p className="text-xs text-(--atum-ink-muted)" data-atum-update-plans-note>
+              {matrixProviderUpdatesText(locale, 'providerUpdates.pill.dialogIncludedNote')}
+            </p>
           )}
           {state.releaseNotes.length > 0 && (
             <div className="max-h-48 overflow-auto text-xs text-(--atum-ink-muted)" data-update-notes>
@@ -270,17 +219,16 @@ export function SidebarUpdatePill({ state, locale, busy, bridge, openReleaseHist
               <Spinner aria-hidden className="animate-spin motion-reduce:animate-none" size={16} />
               <span>{copy.restarting}</span>
             </div>
-          ) : activeCountdown ? (
-            <div className="flex items-center justify-end gap-3">
-              <span className="text-sm text-(--atum-ink-muted)" role="status">{label}</span>
-              <Button autoFocus onClick={() => setDeadline(null)} variant="ghost">{copy.later}</Button>
-            </div>
           ) : (
             <div className="space-y-2">
-              {failure && <p className="text-xs text-(--atum-danger)" role="status">{failure}</p>}
+              {failureText && (
+                <p className="text-xs text-(--atum-danger)" data-atum-update-refusal={refusalKind ?? undefined} role="status">
+                  {failureText}
+                </p>
+              )}
               <div className="flex flex-wrap justify-end gap-2">
                 <Button onClick={close} variant="ghost">{copy.later}</Button>
-                <Button disabled={!ready} onClick={restartAfterCountdown} variant="secondary">{everythingLabel[locale]}</Button>
+                {wayThrough && <Button onClick={wayThrough.run} variant="secondary">{wayThrough.label}</Button>}
                 <Button autoFocus disabled={!ready} onClick={restartNow}>{copy.restart}</Button>
               </div>
             </div>

@@ -285,7 +285,13 @@ import { createReportingSink } from '../atum-reporting-sinks'
 import { confirmHealthyStart } from '../atum-staged-swap/cleanup'
 import { finishStartup } from '../atum-staged-swap/first-launch'
 import { recoverAtStartup } from '../atum-staged-swap/recovery'
-import { RESTART_REFUSAL, type RestartPreparePhase, restartRefusalLine } from '../atum-staged-swap/restart-refusal'
+import {
+  RESTART_REFUSAL,
+  type RestartPreparePhase,
+  restartRefusalCode,
+  restartRefusalLine,
+  updateRestartGate
+} from '../atum-staged-swap/restart-refusal'
 import { StagedSwap } from '../atum-staged-swap/stage'
 import { ATUM_BUNDLE_ID as STAGED_APP_ID } from '../atum-staged-swap/state'
 import type { Journal, StagedWorkUpdate } from '../atum-staged-swap/state'
@@ -443,6 +449,7 @@ import {
   matrixRemoteControlSwitches,
   matrixUpdateCheckMessage
 } from './app-menu'
+import { matrixUpdateCheckCopy } from './app-menu-copy'
 import { createMatrixApps } from './app-workspace'
 import { MatrixAssistantCards, registerMatrixAssistantCardsIpc } from './assistant-card'
 import { matrixAssistantNameEntries, MatrixAssistantNameSync } from './assistant-name-sync'
@@ -2287,7 +2294,9 @@ let outcomeStore: EncryptedStore
 let pendingMatrixDrafts: PendingMatrixDrafts | undefined
 let documents: MatrixRoomDocuments
 const documentClose = new MatrixDocumentClose()
-let pendingUpdateSwap: { currentOwner: () => boolean; prepare: (phase: (next: RestartPreparePhase) => void) => Promise<void>; run: () => Promise<void>; refused: () => void } | null = null
+let pendingUpdateSwap: { currentOwner: () => boolean; prepare: (phase: (next: RestartPreparePhase) => void) => Promise<void>; run: () => Promise<void>; refused: (code: string) => void } | null = null
+/** The coded cause of the last refused update-restart preparation, for `pendingUpdateSwap.refused`. */
+let updateRefusalCode: string = RESTART_REFUSAL.documentUnsaved
 
 async function prepareDocumentClose(updating = false): Promise<void> {
   const window = ui
@@ -5477,6 +5486,25 @@ function isolationBusy(): boolean {
     (verification && verification !== 'done' && verification !== 'cancelled') ||
     allAgents().some(each => each.invocation || each.localTurns?.executionPending)
   )
+}
+
+/**
+ * The only local state that holds an update restart (restart-refusal.ts `updateRestartGate`): an account write in flight,
+ * or a browser download. Agent runs, waiting turns, runs on other Macs, message sends and verifications do not: they
+ * are drained, resumed or re-sent across the restart, as T3 Code's own updater assumes.
+ */
+function updateRestartRefusal(): string | null {
+  return updateRestartGate({
+    accountWrite: Boolean(
+      operation || profileSelection || lifecycle?.busy || domainOperation || securityPending ||
+      isolationPolicy?.changing || state.security?.recovery === 'working'
+    ),
+    browserDownloads: matrixConsumerBrowser.hasActiveDownloads(),
+    agents: allAgents().map(each => ({
+      invocation: each.invocation, operation: each.operation, executionPending: each.localTurns?.executionPending
+    })),
+    verification: state.security?.verification?.state
+  })
 }
 
 function isolationView(): MatrixSnapshot['deviceIsolation'] {
@@ -18566,8 +18594,12 @@ async function checkForUpdatesFromMenu(locale: DesktopLocale) {
   const choice =
     ui && !ui.isDestroyed() ? await dialog.showMessageBox(ui, options) : await dialog.showMessageBox(options)
 
-  if (answer.restart && choice.response === 0) {
-    void services.restart(status.update.version ?? undefined)
+  if (answer.restart && choice.response === 0 && !await services.restart(status.update.version ?? undefined) && !closing) {
+    // Never a silent no-op: the sidebar's update dialog names the cause (copy.ts `restartRefusal`).
+    const copy = matrixUpdateCheckCopy(locale)
+    const refused = { type: 'info' as const, message: copy.refused, buttons: [copy.ok] }
+
+    await (ui && !ui.isDestroyed() ? dialog.showMessageBox(ui, refused) : dialog.showMessageBox(refused))
   }
 }
 
@@ -18646,13 +18678,22 @@ async function start() {
     supported: process.platform === 'darwin' && process.arch === 'arm64' && !stagedRecoveryFailed,
     resources: process.resourcesPath,
     currentChannel: appUpdaterReleaseChannel(process.resourcesPath),
-    busy: () => isolationBusy() || allAgents().some(each => Boolean(each.invocation)),
+    // Only an account write in flight (seconds) holds an update restart; runs resume across it (updateRestartRefusal).
+    busy: () => updateRestartRefusal() === RESTART_REFUSAL.accountBusy,
     admit: async expectedVersion => {
       admittedUpdateOwner = undefined
+      // A refusal is a code: main.log names it and the window says it (copy.ts `restartRefusal`).
+      const refuse = (code: string) => {
+        console.warn(restartRefusalLine('admit', new Error(code)))
 
-      if (isolationBusy() || matrixConsumerBrowser.hasActiveDownloads() || !signedStageEnabled()) {
-        return 'Wait for local work to finish, then try again.'
+        return code
       }
+
+      if (!signedStageEnabled()) {return refuse(RESTART_REFUSAL.unavailable)}
+
+      const gate = updateRestartRefusal()
+
+      if (gate) {return refuse(gate)}
 
       const scope = account?.appScope()
       const identity = state.identity
@@ -18670,13 +18711,11 @@ async function start() {
           identity?.userId === state.identity?.userId && identity?.deviceId === state.identity?.deviceId
       }
 
-      if (!currentOwner()) {
-        return 'The active account changed. Check for updates and try again.'
-      }
+      if (!currentOwner()) {return refuse(RESTART_REFUSAL.ownerChanged)}
 
-      if (isolationBusy() || matrixConsumerBrowser.hasActiveDownloads()) {
-        return 'Wait for local work to finish, then try again.'
-      }
+      const recheck = updateRestartRefusal()
+
+      if (recheck) {return refuse(recheck)}
 
       admittedUpdateOwner = currentOwner
 
@@ -18699,7 +18738,7 @@ async function start() {
         pendingUpdateSwap = {
           currentOwner,
           async prepare(phase) {
-            // Coded so main.log tells the causes apart (restart-refusal.ts); the UI copy is unchanged.
+            // Coded so main.log and the window both name the cause (restart-refusal.ts, copy.ts `restartRefusal`).
             phase('local_work')
 
             if (state.terminals?.some(terminal => terminal.open)) {throw new Error(RESTART_REFUSAL.terminalOpen)}
@@ -18736,9 +18775,11 @@ async function start() {
               app.exit(0)
             }
           },
-          refused: () => {
+          refused: code => {
             work?.cancelPreparedUpdate()
-            reject(new Error('Restart postponed because the workspace could not be saved.'))
+            // The updater logs this as the install failure's cause; the window reads the same code from status.
+            desktopServices?.restartRefused(code)
+            reject(new Error(code))
           }
         }
         app.quit()
@@ -28421,7 +28462,7 @@ if (stagedRecovery === 'exiting') {
         pendingUpdateSwap = null
 
         if (!success) {
-          swap?.refused()
+          swap?.refused(updateRefusalCode)
 
           return 'retry'
         }
@@ -28449,12 +28490,15 @@ if (stagedRecovery === 'exiting') {
 
             if (pendingUpdateSwap && !pendingUpdateSwap.currentOwner()) {throw new Error(RESTART_REFUSAL.ownerChanged)}
 
-            if (pendingUpdateSwap && (isolationBusy() || matrixConsumerBrowser.hasActiveDownloads())) {
-              throw new Error(RESTART_REFUSAL.localWorkStarted)
-            }
+            const recheck = pendingUpdateSwap && updateRestartRefusal()
+
+            if (recheck) {throw new Error(recheck)}
           } catch (error) {
             // The quit handler only learns that preparation failed; record which check refused, as a code.
-            if (swap) {console.warn(restartRefusalLine(phase, error))}
+            if (swap) {
+              updateRefusalCode = restartRefusalCode(phase, error)
+              console.warn(restartRefusalLine(phase, error))
+            }
 
             throw error
           }

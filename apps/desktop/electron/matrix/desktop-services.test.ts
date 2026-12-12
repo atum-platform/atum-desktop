@@ -61,15 +61,35 @@ describe('Matrix desktop services', () => {
     }
   })
 
-  it('publishes busy while a local message is in flight', async () => {
+  it('never reads a message in flight as busy: a restart re-sends it, as T3 Code resumes its threads', async () => {
     const test = harness()
     await test.services.start()
     let finish!: (value: string) => void
     const pending = test.services.message(() => new Promise<string>(resolve => {finish = resolve}))
-    expect(test.services.status().busy).toBe(true)
+    expect(test.services.status().busy).toBe(false)
     finish('sent')
     await expect(pending).resolves.toBe('sent')
     expect(test.services.status().busy).toBe(false)
+  })
+
+  it('busy is main’s narrow gate alone (an account write), never the count of anything else', () => {
+    const test = harness()
+    test.options.busy.mockReturnValue(true)
+    expect(test.services.status().busy).toBe(true)
+    test.options.busy.mockReturnValue(false)
+    expect(test.services.status().busy).toBe(false)
+  })
+
+  it('carries a refused restart’s coded cause in status, and clears it on the next Restart', async () => {
+    const test = harness()
+    expect(test.services.status().restartRefusal).toBeNull()
+
+    test.services.restartRefused('work_update_pin_incompatible')
+    expect(test.services.status().restartRefusal).toBe('work_update_pin_incompatible')
+    expect(test.options.changed).toHaveBeenLastCalledWith(expect.objectContaining({ restartRefusal: 'work_update_pin_incompatible' }))
+
+    await test.services.restart('1.1.0')
+    expect(test.services.status().restartRefusal).toBeNull()
   })
 
   it('accepts settings IPC only from the owned top frame', () => {

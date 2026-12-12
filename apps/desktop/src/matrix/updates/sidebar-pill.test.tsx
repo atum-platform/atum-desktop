@@ -14,20 +14,25 @@ function state(overrides: Partial<DesktopUpdateState> = {}): DesktopUpdateState 
   return { ...initial, enabled: true, ...overrides }
 }
 
-function renderPill(overrides: Partial<DesktopUpdateState> = { status: 'downloaded', downloadedVersion: '1.1.0' }) {
+function renderPill(
+  overrides: Partial<DesktopUpdateState> = { status: 'downloaded', downloadedVersion: '1.1.0' },
+  refusal: string | null = null
+) {
   const bridge = {
     checkUpdates: vi.fn(async () => true), downloadUpdate: vi.fn(async () => true), restart: vi.fn(async () => true)
   }
 
+  const openReleaseHistory = vi.fn()
+
   const view = render(<SidebarUpdatePill
     bridge={bridge}
-    busy={false}
     locale="en"
-    openReleaseHistory={vi.fn()}
+    openReleaseHistory={openReleaseHistory}
+    refusal={refusal}
     state={state(overrides)}
   />)
 
-  return { bridge, view }
+  return { bridge, openReleaseHistory, view }
 }
 
 it('confirms the expected version before asking the bridge to restart', async () => {
@@ -40,23 +45,13 @@ it('confirms the expected version before asking the bridge to restart', async ()
   expect(bridge.restart).toHaveBeenCalledExactlyOnceWith('1.1.0')
 })
 
-it('allows postponement throughout the five-second countdown, from the dialog', async () => {
-  vi.useFakeTimers()
+it('offers one Restart, never a second near-duplicate "Update everything" or a countdown', () => {
+  renderPill()
+  fireEvent.click(screen.getByRole('button', { name: 'Update ready — restart to install' }))
+  const dialog = screen.getByRole('dialog')
 
-  try {
-    const { bridge } = renderPill()
-    fireEvent.click(screen.getByRole('button', { name: 'Update ready — restart to install' }))
-    const dialog = screen.getByRole('dialog')
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Update everything' }))
-    expect(within(dialog).getByRole('status').textContent).toBe('Restarting in 5s')
-    await act(async () => {await vi.advanceTimersByTimeAsync(4000)})
-    expect(bridge.restart).not.toHaveBeenCalled()
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Later' }))
-    await act(async () => {await vi.advanceTimersByTimeAsync(2000)})
-    expect(bridge.restart).not.toHaveBeenCalled()
-  } finally {
-    vi.useRealTimers()
-  }
+  expect(within(dialog).getAllByRole('button').map(button => button.textContent)).toEqual(['Later', 'Restart', 'Close'])
+  expect(within(dialog).queryByText('Update everything')).toBeNull()
 })
 
 it.each([
@@ -156,10 +151,64 @@ it('shows immediate Restarting feedback in the dialog and rail while restart IPC
   expect(within(dialog).getByRole('status').textContent).toContain('Restarting Atum…')
   expect(view.container.querySelector('[data-atum-update-glyph]')?.getAttribute('data-atum-update-glyph')).toBe('restarting')
 
-  // If restart is refused, the error is shown inside the dialog so the user can retry or dismiss.
+  // If restart is refused with no cause main can name, the dialog says it could not restart, and Restart stays.
   await act(async () => {resolveRestart(false)})
-  expect(within(dialog).getByRole('status').textContent).toContain('Finish current work to restart.')
+  expect(within(dialog).getByRole('status').textContent).toBe('The update could not restart Atum. Please try again.')
   expect(within(dialog).getByRole('button', { name: 'Restart' })).toBeTruthy()
+})
+
+describe('a refused restart names its cause, never "finish current work" (owner P0 2026-12-12)', () => {
+  async function refuse(code: string) {
+    const rendered = renderPill(undefined, code)
+    rendered.bridge.restart.mockResolvedValueOnce(false)
+    fireEvent.click(screen.getByRole('button', { name: 'Update ready — restart to install' }))
+    const dialog = screen.getByRole('dialog')
+    await act(async () => {fireEvent.click(within(dialog).getByRole('button', { name: 'Restart' }))})
+
+    return { ...rendered, dialog }
+  }
+
+  it.each([
+    ['update_restart_terminal_open', 'terminal', 'A terminal is still open. Close it, then restart.'],
+    ['update_restart_browser_busy', 'browser', 'The agent browser has a page loading or unsaved input. Finish there, then restart.'],
+    ['update_restart_browser_download', 'download', 'A download in the agent browser is still running. Restart when it finishes.'],
+    ['update_restart_account_busy', 'account', 'Atum is finishing a sign-in or security step. Try again in a moment.'],
+    ['update_restart_document_unsaved', 'document', 'An open document couldn’t be saved. Save or close it, then restart.'],
+    ['work_update_terminal_active', 'workTerminal', 'A terminal in Work is still running. Close it, then restart.'],
+    ['work_update_owner_busy', 'workBusy', 'Work is still starting. Try again in a moment.'],
+    ['work_update_pin_incompatible', 'workPair', 'This update can’t replace the Work version you’re running. Check for updates to get a fixed version.'],
+    ['work_update_pin_legacy_mismatch', 'workPair', 'This update can’t replace the Work version you’re running. Check for updates to get a fixed version.']
+  ] as const)('%s: says %s in the dialog, and Restart stays enabled to try again', async (code, kind, text) => {
+    const { dialog } = await refuse(code)
+    const line = within(dialog).getByRole('status')
+
+    expect(line.textContent).toBe(text)
+    expect(line.getAttribute('data-atum-update-refusal')).toBe(kind)
+    expect(dialog.textContent).not.toContain('Finish current work')
+    expect((within(dialog).getByRole('button', { name: 'Restart' }) as HTMLButtonElement).disabled).toBe(false)
+  })
+
+  it('a Work pair the staged update cannot take over offers Check for updates as the way through', async () => {
+    const { bridge, dialog } = await refuse('work_update_pin_incompatible')
+
+    await act(async () => {fireEvent.click(within(dialog).getByRole('button', { name: 'Check for updates' }))})
+    expect(bridge.checkUpdates).toHaveBeenCalledOnce()
+    expect(screen.queryByRole('dialog')).toBeNull()
+  })
+
+  it('a Mac that cannot restart to update offers Download Atum', async () => {
+    const { dialog, openReleaseHistory } = await refuse('update_restart_unavailable')
+
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Download Atum' }))
+    expect(openReleaseHistory).toHaveBeenCalledOnce()
+  })
+
+  it('does not read a raw refusal code out to screen readers', () => {
+    renderPill({ status: 'downloaded', downloadedVersion: '1.1.0', errorContext: 'install', message: 'update_restart_account_busy' },
+      'update_restart_account_busy')
+
+    expect(screen.getByRole('status').textContent).toBe('Atum is finishing a sign-in or security step. Try again in a moment.')
+  })
 })
 
 describe('background AI plan updates folded into the one pill (REQ-PROVIDER-AUTO-UPDATE-01)', () => {
@@ -170,7 +219,6 @@ describe('background AI plan updates folded into the one pill (REQ-PROVIDER-AUTO
     const openAiPlans = vi.fn()
     const view = render(<SidebarUpdatePill
       bridge={bridge}
-      busy={false}
       locale="en"
       openAiPlans={openAiPlans}
       openReleaseHistory={vi.fn()}
@@ -204,17 +252,17 @@ describe('background AI plan updates folded into the one pill (REQ-PROVIDER-AUTO
     expect(view.container.querySelector('[data-atum-update-plans]')).toBeNull()
   })
 
-  it('combined: Atum’s own update wins the pill, and its restart dialog notes the plans and links to them', () => {
-    const { openAiPlans, view } = renderFolded({ status: 'downloaded', downloadedVersion: '1.1.0' }, 'failed', true)
+  it('combined: Atum’s own update wins the pill, and its one Restart says in one line that the plans ride along', async () => {
+    const { bridge, view } = renderFolded({ status: 'downloaded', downloadedVersion: '1.1.0' }, 'failed', true)
 
     expect(view.container.querySelectorAll('button')).toHaveLength(1)
     fireEvent.click(screen.getByRole('button', { name: 'Update ready — restart to install' }))
     const dialog = screen.getByRole('dialog')
 
     expect(within(dialog).getByText('Your AI plans will also update.')).toBeTruthy()
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Open AI plans' }))
-    expect(openAiPlans).toHaveBeenCalledOnce()
-    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(within(dialog).queryByRole('button', { name: 'Open AI plans' })).toBeNull()
+    await act(async () => {fireEvent.click(within(dialog).getByRole('button', { name: 'Restart' }))})
+    expect(bridge.restart).toHaveBeenCalledExactlyOnceWith('1.1.0')
   })
 
   it('combined while Atum checks or downloads: the plan state waits its turn', () => {

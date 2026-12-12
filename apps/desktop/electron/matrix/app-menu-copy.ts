@@ -260,7 +260,10 @@ export interface MatrixUpdateCheckCopy {
   noNewerRelease: (version: string) => string
   downloading: (version: string) => string
   ready: (version: string) => string
+  /** An account write in flight: the only local state that holds an update restart (main.ts updateRestartRefusal). */
   busy: string
+  /** Restart was refused; the sidebar's update dialog names the cause. */
+  refused: string
   failed: string
   unavailable: string
   restart: string
@@ -273,7 +276,8 @@ export const MATRIX_UPDATE_CHECK_COPY: Record<DesktopLocale, MatrixUpdateCheckCo
     noNewerRelease: version => `No newer release is available on this update channel. You’re using Atum ${version}.`,
     downloading: version => `Atum ${version} is downloading. You’ll be asked to restart when it’s ready.`,
     ready: version => `Atum ${version} is ready. Restart Atum to finish updating.`,
-    busy: 'Atum can restart once the current work finishes. Then use Update in the sidebar.',
+    busy: 'Atum is finishing a sign-in or security step. Try again in a moment.',
+    refused: 'Atum couldn’t restart yet. Open Update in the sidebar to see why.',
     failed: 'Couldn’t check for updates. Check your connection and try again.',
     unavailable: 'This copy of Atum can’t update itself. Download the latest Atum from atumplatform.com.',
     restart: 'Restart',
@@ -284,7 +288,8 @@ export const MATRIX_UPDATE_CHECK_COPY: Record<DesktopLocale, MatrixUpdateCheckCo
     noNewerRelease: version => `Không có phiên bản mới hơn trên kênh cập nhật này. Bạn đang dùng Atum ${version}.`,
     downloading: version => `Đang tải Atum ${version}. Atum sẽ hỏi bạn khởi động lại khi bản cập nhật sẵn sàng.`,
     ready: version => `Atum ${version} đã sẵn sàng. Khởi động lại Atum để hoàn tất cập nhật.`,
-    busy: 'Atum sẽ khởi động lại được khi việc đang làm xong. Khi đó, bấm Cập nhật ở thanh bên.',
+    busy: 'Atum đang hoàn tất một bước đăng nhập hoặc bảo mật. Hãy thử lại sau giây lát.',
+    refused: 'Atum chưa khởi động lại được. Mở Cập nhật ở thanh bên để xem lý do.',
     failed: 'Không kiểm tra được bản cập nhật. Hãy kiểm tra kết nối mạng rồi thử lại.',
     unavailable: 'Bản Atum này không tự cập nhật được. Hãy tải Atum mới nhất tại atumplatform.com.',
     restart: 'Khởi động lại',
@@ -296,7 +301,8 @@ export const MATRIX_UPDATE_CHECK_COPY: Record<DesktopLocale, MatrixUpdateCheckCo
       `このアップデートチャンネルに新しいリリースはありません。現在 Atum ${version} を使用しています。`,
     downloading: version => `Atum ${version} をダウンロードしています。準備ができたら再起動をお願いします。`,
     ready: version => `Atum ${version} の準備ができました。Atum を再起動するとアップデートが完了します。`,
-    busy: '作業中の処理が終わると再起動できます。そのあとサイドバーの「更新」を押してください。',
+    busy: 'Atum はサインインまたはセキュリティの手順を完了しています。少し待ってから、もう一度お試しください。',
+    refused: 'Atum をまだ再起動できません。サイドバーの「更新」を開いて理由を確認してください。',
     failed: 'アップデートを確認できませんでした。接続を確認して、もう一度お試しください。',
     unavailable: 'この Atum は自動でアップデートできません。atumplatform.com から最新の Atum をダウンロードしてください。',
     restart: '再起動',
@@ -307,7 +313,8 @@ export const MATRIX_UPDATE_CHECK_COPY: Record<DesktopLocale, MatrixUpdateCheckCo
     noNewerRelease: version => `此更新频道没有更新的版本。你当前使用的是 Atum ${version}。`,
     downloading: version => `正在下载 Atum ${version}。准备就绪后会请你重新启动。`,
     ready: version => `Atum ${version} 已准备就绪。重新启动 Atum 即可完成更新。`,
-    busy: '当前工作完成后即可重新启动。届时请点按侧边栏中的“更新”。',
+    busy: 'Atum 正在完成登录或安全步骤。请稍后重试。',
+    refused: 'Atum 暂时无法重新启动。请打开侧边栏中的“更新”查看原因。',
     failed: '无法检查更新。请检查网络连接后重试。',
     unavailable: '此 Atum 无法自动更新。请从 atumplatform.com 下载最新的 Atum。',
     restart: '重新启动',
@@ -318,7 +325,8 @@ export const MATRIX_UPDATE_CHECK_COPY: Record<DesktopLocale, MatrixUpdateCheckCo
     noNewerRelease: version => `此更新頻道沒有較新的版本。你目前使用的是 Atum ${version}。`,
     downloading: version => `正在下載 Atum ${version}。準備就緒後會請你重新啟動。`,
     ready: version => `Atum ${version} 已準備就緒。重新啟動 Atum 即可完成更新。`,
-    busy: '目前的工作完成後即可重新啟動。屆時請點按側邊欄中的「更新」。',
+    busy: 'Atum 正在完成登入或安全步驟。請稍後再試一次。',
+    refused: 'Atum 暫時無法重新啟動。請打開側邊欄中的「更新」查看原因。',
     failed: '無法檢查更新。請檢查網路連線後再試一次。',
     unavailable: '這個 Atum 無法自動更新。請從 atumplatform.com 下載最新的 Atum。',
     restart: '重新啟動',
