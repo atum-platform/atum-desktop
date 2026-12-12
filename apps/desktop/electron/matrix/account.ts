@@ -2956,7 +2956,8 @@ export class MatrixAccount {
   async appBotRequest(
     slug: string,
     action: 'read' | 'consent' | 'revoke' | 'outcome',
-    body?: Record<string, unknown>
+    body?: Record<string, unknown>,
+    options?: { current?: () => boolean }
   ): Promise<unknown> {
     if (!/^[a-z][a-z0-9_-]{0,63}$/.test(slug)) {
       throw new Error('matrix_app_invalid')
@@ -2965,6 +2966,11 @@ export class MatrixAccount {
     await this.readDomain(false)
     const generation = this.generation
     const ownerGrant = this.requireDomainGrant()
+
+    // The caller's precondition, checked last before the request leaves this Mac (as appRequest).
+    if (options?.current?.() === false) {
+      throw new AppSurfaceError('app_surface_cancelled')
+    }
     const suffix = action === 'read' ? 'bot' : action === 'outcome' ? 'bot/outcome' : 'bot/consent'
     const response = await fetch(`${this.config.domain!.resource}/apps/${slug}/${suffix}`, {
       method: action === 'read' ? 'GET' : action === 'revoke' ? 'DELETE' : 'POST',

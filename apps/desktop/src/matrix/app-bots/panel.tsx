@@ -41,7 +41,15 @@ import { matrixDisplayMode } from '../../../shared/matrix-display-preferences'
 import { appVerificationTier } from '../../../shared/verification'
 import { useAppCopy } from '../app-copy'
 
-import { panelCopy } from './panel-copy'
+import {
+  AppAccountScreen,
+  AppManageHome,
+  AppPermissionsScreen,
+  type ManageScreen,
+  useAppManage,
+  useManageFocus
+} from './manage-sections'
+import { manageCopy, panelCopy } from './panel-copy'
 import { resolveAppPanelLook } from './panel-look'
 import type { AppBotRouteRequest } from './route-request'
 
@@ -90,6 +98,7 @@ export function AppBotPanel({
   const { locale } = useI18n()
   const copy = useAppCopy()
   const words = panelCopy[locale] ?? panelCopy.en
+  const manageWords = manageCopy[locale] ?? manageCopy.en
   const bridge = window.atumMatrix.apps
   const systemDark = useMediaQuery('(prefers-color-scheme: dark)')
   const look = resolveAppPanelLook(app, matrixDisplayMode(snapshot.displayPreferences?.appearance.value, systemDark))
@@ -108,6 +117,10 @@ export function AppBotPanel({
   const [navigation, setNavigation] = useState<AppViewState | null>(null)
   const [loading, setLoading] = useState(false)
   const [openedInBrowser, setOpenedInBrowser] = useState(false)
+  // The Atum-owned Account or Permissions screen open over the home, if any (plan §6).
+  const [manageScreen, setManageScreen] = useState<ManageScreen | null>(null)
+  const manageTitle = useRef<HTMLHeadingElement>(null)
+  const panelRoot = useRef<HTMLDivElement>(null)
   // `default_page` opens once per panel, on the first menu; Back to the pages never re-triggers it.
   const defaultConsidered = useRef(false)
   // Read inside the effect without making the menu itself a dependency (that would re-read).
@@ -125,6 +138,8 @@ export function AppBotPanel({
   const menuAllowed = linked || botApiRoom
   const name = app.bot?.display_name ?? appLocalizedCopy(app.name, locale, app.app)
   const subtitle = appLocalizedCopy(app.subtitle, locale)
+  const manage = useAppManage({ app, bridge, hidden, screen: manageScreen, snapshot })
+  useManageFocus(manageScreen, manageTitle, panelRoot)
 
   useEffect(() => {
     let live = true
@@ -226,12 +241,14 @@ export function AppBotPanel({
   const currentRoute = launchable.find(route => route.id === selected)
 
   const choose = useCallback((id: string) => {
+    setManageScreen(null)
     setPage(prev => ({ routeId: id, revision: prev.revision + 1, fresh: false }))
     setNavigation(null)
     setStartParam(undefined)
   }, [])
 
   const goHome = () => {
+    setManageScreen(null)
     setNavigation(null)
     setStartParam(undefined)
     setPage(prev => ({ routeId: null, revision: prev.revision, fresh: false }))
@@ -312,6 +329,8 @@ export function AppBotPanel({
     if (
       !target ||
       selected !== null ||
+      // An explicit management screen opened before the menu arrived wins over the default page.
+      manageScreen !== null ||
       request?.appId === app.app_id ||
       !ready ||
       !linked ||
@@ -321,7 +340,7 @@ export function AppBotPanel({
     }
 
     choose(target)
-  }, [app.app_id, choose, linked, menu, ready, request?.appId, routes, selected])
+  }, [app.app_id, choose, linked, manageScreen, menu, ready, request?.appId, routes, selected])
 
   useEffect(() => {
     if (
@@ -336,6 +355,7 @@ export function AppBotPanel({
     }
 
     setNavigation(null)
+    setManageScreen(null)
     setStartParam(request.startParam)
     // Keep `<AtumAppView>` mounted so main reuses the 1 visible container for `{account, generation, app}`
     // while still executing a fresh signed launch for the requested route/start_param.
@@ -372,7 +392,11 @@ export function AppBotPanel({
 
   // Atum's one bar: Back/Forward, the app and its page (a page switcher), Focus, More, Close. Its progress line runs
   // along its bottom edge, above the native view's bounds.
-  const bar = (chrome || (bridge && currentRoute)) ? (
+  // An Atum-owned screen sits under the same bar, with the same Back to the app's home.
+  const onManageScreen = Boolean(manageScreen && !(bridge && currentRoute))
+  const manageScreenTitle = manageScreen === 'account' ? manageWords.account.title : manageWords.settings.permissionsTitle
+
+  const bar = (chrome || (bridge && currentRoute) || onManageScreen) ? (
     <header
       className={cn('app-panel-bar', chrome && 'app-panel-bar--host')}
       data-app-panel-bar
@@ -435,6 +459,26 @@ export function AppBotPanel({
                 <span className="truncate">{shownRoute ? routeLabel(shownRoute) : name}</span>
               </span>
             )}
+          </h2>
+        </>
+      ) : onManageScreen ? (
+        <>
+          <Tip label={words.back}>
+            <button
+              aria-label={words.back}
+              className="ak-iconbtn ak-iconbtn--sm"
+              data-app-panel-manage-back
+              onClick={goHome}
+              type="button"
+            >
+              <ChevronLeft aria-hidden className="ak-icon" />
+            </button>
+          </Tip>
+          <h2 className="app-panel-title" data-app-panel-manage-title ref={manageTitle} tabIndex={-1}>
+            <span className="app-panel-switch">
+              <AppCatalogAvatar app={app} className="size-5 text-[0.5625rem]" locale={locale} tile />
+              <span className="truncate">{manageScreenTitle}</span>
+            </span>
           </h2>
         </>
       ) : null}
@@ -560,8 +604,12 @@ export function AppBotPanel({
             </div>
           )}
         </>
+      ) : manageScreen === 'account' ? (
+        <AppAccountScreen app={app} appName={name} manage={manage} words={manageWords} />
+      ) : manageScreen === 'permissions' ? (
+        <AppPermissionsScreen appName={name} manage={manage} words={manageWords} />
       ) : (
-        <div className="app-panel-home">
+        <div className="app-panel-home" ref={panelRoot}>
           {/* The app's identity, centred on the panel's ground: its icon, its name and seal, its subtitle. */}
           <header className="app-panel-identity" data-app-panel-identity>
             <span className="ak-appicon-frame app-panel-avatar">
@@ -641,6 +689,9 @@ export function AppBotPanel({
               </ul>
             )}
           </section>
+
+          {/* Atum's own sections, the same for every app: what it declares and what the live reads say. */}
+          <AppManageHome manage={manage} onOpen={setManageScreen} words={manageWords} />
         </div>
       )}
     </>

@@ -1,0 +1,828 @@
+import { type ReactNode, type RefObject, useCallback, useEffect, useRef, useState } from 'react'
+
+import { ConfirmDialog } from '@/components/ui/confirm-dialog'
+import { NoticeBand } from '@/components/ui/error-state'
+import { appSurfaceIcon } from '@/lib/atum-app-surface-icons'
+import { ChevronRight } from '@/lib/icons'
+
+import { type AppBotStatus, parseAppBotStatus } from '../../../shared/app-bot-status'
+import type { AppDescriptor } from '../../../shared/app-catalog'
+import type { MatrixSnapshot } from '../../../shared/matrix'
+import {
+  isMatrixAppNotSent,
+  isMatrixAppWithdrawResult,
+  type MatrixAppConnection,
+  type MatrixAppManageTarget
+} from '../../../shared/matrix-apps'
+
+import {
+  accountSectionShown,
+  type AccountStateKey,
+  type AccountView,
+  accountView,
+  disconnectMemoryKey,
+  type DisconnectRecord,
+  disconnectRecord,
+  type LiveRead,
+  manageBinding,
+  mergeDisconnect,
+  type PermissionStateKey,
+  type PermissionView,
+  permissionView,
+  rememberDisconnect,
+  rememberedDisconnect,
+  unknownDisconnect,
+  withdrawOutcome,
+  type WithdrawRecord
+} from './account-state'
+import type { ManageWords } from './panel-copy'
+
+/** The two Atum-owned screens a home row opens inside the panel. */
+export type ManageScreen = 'account' | 'permissions'
+
+type AppsBridge = NonNullable<NonNullable<Window['atumMatrix']>['apps']>
+
+interface Confirming {
+  kind: 'disconnect' | 'withdraw'
+  binding: string
+  /** What the dialog showed, sent with the command so main can refuse a stale one (R1 P1-5). */
+  expect: MatrixAppManageTarget | null
+}
+
+export interface AppManageState {
+  account: AccountView
+  permission: PermissionView
+  /** The confirmation open now, and the binding it captured when it opened. */
+  confirming: Confirming | null
+  askDisconnect(): void
+  askWithdraw(): void
+  closeConfirm(): void
+  confirm(): void
+  /** Read both projections again. Read-only: it never re-sends a Disconnect or a Withdraw. */
+  checkAgain(): void
+}
+
+type ConnectionSlot = NonNullable<MatrixSnapshot['apps']>['connections'][string]
+
+/**
+ * Live reads and the two Withdrawal actions behind the panel's Account and Settings sections.
+ *
+ * Both projections are read side-effect free: the bot status (`GET …/bot`) and the connection
+ * (`GET …/connection` through `connectionStatus`, which settles nothing and closes no page). They
+ * are read again together, as one reconciliation, whenever the panel comes on screen, a screen
+ * opens, a relevant catalog or link-flow fact changes, after either action, and on Check again
+ * (review R1 P1-1). Until that read completes, a value kept from before is shown as stale.
+ */
+export function useAppManage({
+  app,
+  bridge,
+  hidden,
+  screen = null,
+  snapshot
+}: {
+  app: AppDescriptor
+  bridge: AppsBridge | undefined
+  hidden: boolean
+  /** The management screen open now: a dialog never outlives the screen it opened on. */
+  screen?: ManageScreen | null
+  snapshot: MatrixSnapshot
+}): AppManageState {
+  const binding = manageBinding({
+    petScope: snapshot.petScope,
+    userId: snapshot.identity?.userId,
+    deviceId: snapshot.identity?.deviceId,
+    roomId: snapshot.roomId,
+    appId: app.app_id,
+    appVersionId: app.app_version_id
+  })
+
+  const expect: MatrixAppManageTarget | null =
+    snapshot.petScope && snapshot.identity
+      ? {
+          scope: snapshot.petScope,
+          userId: snapshot.identity.userId,
+          deviceId: snapshot.identity.deviceId,
+          roomId: snapshot.roomId ?? null,
+          appVersionId: app.app_version_id
+        }
+      : null
+
+  const memoryKey = disconnectMemoryKey({
+    petScope: snapshot.petScope,
+    userId: snapshot.identity?.userId,
+    deviceId: snapshot.identity?.deviceId,
+    appId: app.app_id
+  })
+
+  const bindingRef = useRef(binding)
+  bindingRef.current = binding
+  const live = useRef(true)
+
+  useEffect(() => {
+    live.current = true
+
+    return () => {
+      live.current = false
+    }
+  }, [])
+
+  const readsConnection = accountSectionShown(app) && Boolean(bridge?.connectionStatus)
+  const [status, setStatus] = useState<LiveRead<AppBotStatus> | null>(() => (app.bot ? { status: 'loading' } : null))
+
+  const [connection, setConnection] = useState<LiveRead<MatrixAppConnection> | null>(() =>
+    readsConnection ? { status: 'loading' } : null
+  )
+
+  // A record restored after a remount keeps its clean-up facts but announces no outcome.
+  const [disconnect, setDisconnect] = useState<DisconnectRecord | undefined>(() => {
+    const remembered = rememberedDisconnect(memoryKey)
+
+    return remembered ? { ...remembered, announce: false, observedAfter: false } : undefined
+  })
+
+  const [withdraw, setWithdraw] = useState<WithdrawRecord | undefined>()
+  const [busy, setBusy] = useState<'disconnect' | 'withdraw' | null>(null)
+  const busyRef = useRef(false)
+  const [confirming, setConfirming] = useState<Confirming | null>(null)
+  // Every reconciliation and action takes a ticket; only the latest one may land. An action takes
+  // one too, so a read that began before a mutation can never answer after it (R3-B3).
+  const ticket = useRef(0)
+  // Actions take their own ticket for the busy state, so a read started meanwhile never strands it.
+  const action = useRef(0)
+
+  const current = useCallback((captured: string, mine: number) => live.current && bindingRef.current === captured && ticket.current === mine, [])
+
+  // Only the bot's presence decides which reads run (review R2, P1-1): main rebuilds the bot
+  // object on every workspace snapshot, so depending on its identity re-read on each timeline update.
+  const hasBot = Boolean(app.bot)
+
+  /** One reconciliation: both reads together, under one ticket, compared only with each other. */
+  const reconcile = useCallback(
+    async (captured: string) => {
+      const mine = ++ticket.current
+      const reads: Array<Promise<void>> = []
+
+      if (hasBot) {
+        setStatus(previous => ({ status: 'loading', ...cachedOf(previous) }))
+
+        reads.push(
+          (async () => {
+            let parsed: AppBotStatus | null = null
+
+            try {
+              parsed = bridge?.botStatus ? parseAppBotStatus(await bridge.botStatus(app.app_id)) : null
+            } catch {
+              parsed = null
+            }
+
+            if (!current(captured, mine)) {
+              return
+            }
+
+            if (!parsed) {
+              setStatus(previous => ({ status: 'failed', ...cachedOf(previous) }))
+
+              return
+            }
+
+            setStatus({ status: 'ok', value: parsed, round: mine })
+            setWithdraw(previous => (previous ? { ...previous, observedAfter: true } : previous))
+
+            // Without a connection read the status is the observed link.
+            if (!readsConnection) {
+              setDisconnect(previous => (previous ? { ...previous, observedAfter: true } : previous))
+            }
+          })()
+        )
+      }
+
+      if (readsConnection && bridge?.connectionStatus) {
+        const read = bridge.connectionStatus
+        setConnection(previous => ({ status: 'loading', ...cachedOf(previous) }))
+
+        reads.push(
+          (async () => {
+            let value: MatrixAppConnection | null = null
+
+            try {
+              value = await read(app.app_id)
+            } catch {
+              value = null
+            }
+
+            if (!current(captured, mine)) {
+              return
+            }
+
+            if (!value) {
+              setConnection(previous => ({ status: 'failed', ...cachedOf(previous) }))
+
+              return
+            }
+
+            setConnection({ status: 'ok', value, round: mine })
+            setDisconnect(previous => (previous ? { ...previous, observedAfter: true } : previous))
+          })()
+        )
+      } else if (!hasBot && current(captured, mine)) {
+        // Neither read exists: the catalog the workspace keeps current is the observed link.
+        setDisconnect(previous => (previous ? { ...previous, observedAfter: true } : previous))
+      }
+
+      await Promise.all(reads)
+    },
+    [app.app_id, hasBot, bridge, current, readsConnection]
+  )
+
+  // What changes the answer: the binding, the catalog's facts for this app, and the link flow
+  // (a Connect finishing here or in the setup card). Reopening the panel or a screen reads again.
+  const slot: ConnectionSlot | undefined = snapshot.apps?.connections[app.app]
+
+  const facts = [
+    binding,
+    app.availability,
+    app.link.mode,
+    app.link.state,
+    app.bot?.consent ?? '',
+    String(app.bot?.disclosure_version ?? ''),
+    slot?.phase ?? '',
+    slot?.connection?.state ?? '',
+    slot?.connection?.readiness ?? '',
+    String(slot?.connection?.available ?? ''),
+    slot?.connection?.cleanup ?? ''
+  ].join('\u0000')
+
+  useEffect(() => {
+    // While an action runs, its own reconciliation follows it; nothing reads in between.
+    if (hidden || busyRef.current) {
+      return
+    }
+
+    void reconcile(bindingRef.current)
+  }, [facts, hidden, reconcile, screen])
+
+  // A confirmation belongs to the screen it opened on: leaving or switching the screen drops it.
+  useEffect(() => {
+    setConfirming(null)
+  }, [screen])
+
+  const begin = useCallback((kind: 'disconnect' | 'withdraw') => {
+    const mine = ++action.current
+    ++ticket.current
+    busyRef.current = true
+    setBusy(kind)
+
+    return mine
+  }, [])
+
+  const end = useCallback((mine: number) => {
+    if (action.current === mine) {
+      busyRef.current = false
+      setBusy(null)
+    }
+  }, [])
+
+  const runDisconnect = useCallback(
+    async (open: Confirming) => {
+      if (!bridge?.connection || !open.expect || bindingRef.current !== open.binding) {
+        return
+      }
+
+      const mine = begin('disconnect')
+      // A read before the mutation is no longer a state to fall back on after it.
+      setStatus(previous => (previous ? { status: 'loading' } : previous))
+      setConnection(previous => (previous ? { status: 'loading' } : previous))
+      let result: Awaited<ReturnType<AppsBridge['connection']>> | undefined
+
+      try {
+        result = await bridge.connection(app.app_id, 'disconnect', { expect: open.expect })
+      } catch {
+        result = undefined
+      }
+
+      // The account, room, app or version changed while this ran: drop the answer, report nothing.
+      if (!live.current || bindingRef.current !== open.binding) {
+        end(mine)
+
+        return
+      }
+
+      // Main refused before sending: nothing changed, so there is no outcome to report.
+      if (!isMatrixAppNotSent(result)) {
+        const record = result ? disconnectRecord(result) : unknownDisconnect()
+        const observed = result ? result.connection : null
+
+        if (observed) {
+          // The disconnect's own read after it stands until this reconciliation's read lands.
+          setConnection(previous => (previous ? { status: 'ok', value: observed } : previous))
+        }
+
+        setDisconnect(previous => {
+          const next = mergeDisconnect(previous, record)
+          rememberDisconnect(memoryKey, next)
+
+          return next
+        })
+      }
+
+      end(mine)
+      await reconcile(open.binding)
+    },
+    [app.app_id, begin, bridge, end, memoryKey, reconcile]
+  )
+
+  const runWithdraw = useCallback(
+    async (open: Confirming) => {
+      if (!bridge?.botRevoke || !open.expect || bindingRef.current !== open.binding) {
+        return
+      }
+
+      const mine = begin('withdraw')
+      setStatus(previous => (previous ? { status: 'loading' } : previous))
+      let raw: unknown
+
+      try {
+        raw = await bridge.botRevoke(app.app_id, open.expect)
+      } catch {
+        raw = undefined
+      }
+
+      if (!live.current || bindingRef.current !== open.binding) {
+        end(mine)
+
+        return
+      }
+
+      if (!isMatrixAppNotSent(raw)) {
+        // The consent and this Mac's clean-up arrive as separate facts (review R2).
+        const bound = isMatrixAppWithdrawResult(raw) ? raw : null
+        const answer = parseAppBotStatus(bound ? bound.status : raw)
+        // Main already read the catalog again after the revoke; its status answer is a fresh read.
+        setWithdraw({
+          outcome: withdrawOutcome(answer),
+          observedAfter: answer !== null,
+          ...(bound ? { localCleanup: bound.localCleanup } : {})
+        })
+
+        if (answer) {
+          setStatus({ status: 'ok', value: answer })
+        }
+      }
+
+      end(mine)
+      await reconcile(open.binding)
+    },
+    [app.app_id, begin, bridge, end, reconcile]
+  )
+
+  const account = accountView({
+    app,
+    status,
+    connection,
+    record: disconnect,
+    busy: busy === 'disconnect'
+  })
+
+  const permission = permissionView({ app, status, record: withdraw, busy: busy === 'withdraw' })
+
+  const closeConfirm = useCallback(() => setConfirming(null), [])
+
+  return {
+    account,
+    permission,
+    confirming,
+    askDisconnect: () => setConfirming({ kind: 'disconnect', binding: bindingRef.current, expect }),
+    askWithdraw: () => setConfirming({ kind: 'withdraw', binding: bindingRef.current, expect }),
+    closeConfirm,
+    confirm: () => {
+      const open = confirming
+      setConfirming(null)
+
+      if (!open) {
+        return
+      }
+
+      // The binding the dialog captured must still hold at confirm; otherwise nothing is sent and
+      // the screen reads again from the start. Main checks the same binding again (R1 P1-5).
+      if (open.binding !== bindingRef.current || !open.expect) {
+        void reconcile(bindingRef.current)
+
+        return
+      }
+
+      void (open.kind === 'disconnect' ? runDisconnect(open) : runWithdraw(open))
+    },
+    checkAgain: () => void reconcile(bindingRef.current)
+  }
+}
+
+function cachedOf<T>(read: LiveRead<T> | null): { cached?: T } {
+  if (!read) {
+    return {}
+  }
+
+  const value = read.status === 'ok' ? read.value : read.cached
+
+  return value === undefined ? {} : { cached: value }
+}
+
+const accountStateWord = (words: ManageWords, state: AccountStateKey) => words.account.state[state]
+
+const permissionStateWord = (words: ManageWords, state: PermissionStateKey) => words.settings.consent.state[state]
+
+/** The value a home row shows beside its label, or null while it is still being read. */
+function accountValue(words: ManageWords, view: AccountView): string | null {
+  switch (view.kind) {
+    case 'loading':
+
+    case 'hidden':
+      return null
+
+    case 'cantCheck':
+      return words.account.state.cantCheck
+
+    case 'unknown':
+      return words.unconfirmedValue
+
+    case 'state':
+      return accountStateWord(words, view.state)
+  }
+}
+
+function permissionValue(words: ManageWords, view: PermissionView): string | null {
+  switch (view.kind) {
+    case 'loading':
+
+    case 'hidden':
+      return null
+
+    case 'cantCheck':
+      return words.settings.consent.state.cantCheck
+
+    case 'unknown':
+      return words.unconfirmedValue
+
+    case 'state':
+      return permissionStateWord(words, view.state)
+  }
+}
+
+const UserGlyph = appSurfaceIcon('user-circle')
+const PermissionGlyph = appSurfaceIcon('shield-check')
+
+function ManageRow({
+  glyph: Glyph,
+  label,
+  loadingLabel,
+  onOpen,
+  row,
+  value,
+  words
+}: {
+  glyph: ReturnType<typeof appSurfaceIcon>
+  label: string
+  loadingLabel: string
+  onOpen(): void
+  row: ManageScreen
+  value: string | null
+  words: ManageWords
+}) {
+  return (
+    <li>
+      <button
+        aria-busy={value === null || undefined}
+        aria-label={words.rowValue(label, value ?? loadingLabel)}
+        className="app-panel-page app-panel-manage-row"
+        data-app-panel-manage-row={row}
+        onClick={onOpen}
+        type="button"
+      >
+        <Glyph aria-hidden className="ak-icon app-panel-page-glyph" />
+        <span className="app-panel-manage-text">
+          <span className="app-panel-manage-label">{label}</span>
+          {value === null ? (
+            <span aria-hidden className="ak-skeleton app-panel-manage-skeleton" />
+          ) : (
+            <span className="app-panel-manage-value">{value}</span>
+          )}
+        </span>
+        <ChevronRight aria-hidden className="ak-icon app-panel-manage-chevron" />
+      </button>
+    </li>
+  )
+}
+
+/** Home: the Account and Settings sections below the pages. A section with nothing to show is absent. */
+export function AppManageHome({
+  manage,
+  onOpen,
+  words
+}: {
+  manage: AppManageState
+  onOpen(screen: ManageScreen): void
+  words: ManageWords
+}) {
+  const { account, permission } = manage
+
+  return (
+    <>
+      {account.kind !== 'hidden' && (
+        <section aria-labelledby="app-panel-section-account" className="app-panel-manage" data-app-panel-account>
+          <h3 className="app-panel-section-title" id="app-panel-section-account">
+            {words.sectionAccount}
+          </h3>
+          <ul className="app-panel-list" role="list">
+            <ManageRow
+              glyph={UserGlyph}
+              label={words.account.row}
+              loadingLabel={words.account.state.loading}
+              onOpen={() => onOpen('account')}
+              row="account"
+              value={accountValue(words, account)}
+              words={words}
+            />
+          </ul>
+        </section>
+      )}
+      {permission.kind !== 'hidden' && (
+        <section aria-labelledby="app-panel-section-settings" className="app-panel-manage" data-app-panel-settings>
+          <h3 className="app-panel-section-title" id="app-panel-section-settings">
+            {words.sectionSettings}
+          </h3>
+          <ul className="app-panel-list" role="list">
+            <ManageRow
+              glyph={PermissionGlyph}
+              label={words.settings.permissions}
+              loadingLabel={words.account.state.loading}
+              onOpen={() => onOpen('permissions')}
+              row="permissions"
+              value={permissionValue(words, permission)}
+              words={words}
+            />
+          </ul>
+        </section>
+      )}
+    </>
+  )
+}
+
+/** The state line at the top of a screen: the thing's name, and its state (or a skeleton). */
+function StateRow({ glyph: Glyph, label, value }: { glyph: ReturnType<typeof appSurfaceIcon>; label: string; value: string | null }) {
+  return (
+    <div className="app-panel-manage-state" data-app-panel-manage-state>
+      <Glyph aria-hidden className="ak-icon app-panel-page-glyph" />
+      <span className="app-panel-manage-text">
+        <span className="app-panel-manage-label">{label}</span>
+        {value === null ? (
+          <span aria-hidden className="ak-skeleton app-panel-manage-skeleton" />
+        ) : (
+          <span className="app-panel-manage-value" data-app-panel-manage-value>
+            {value}
+          </span>
+        )}
+      </span>
+    </div>
+  )
+}
+
+function Line({ children, data }: { children: ReactNode; data?: string }) {
+  return (
+    <p className="app-panel-manage-line" data-app-panel-manage-line={data}>
+      {children}
+    </p>
+  )
+}
+
+function CheckAgain({ label, onClick }: { label: string; onClick(): void }) {
+  return (
+    <button className="ak-btn ak-btn--sm ak-btn--plain app-panel-manage-action" data-app-panel-check-again onClick={onClick} type="button">
+      {label}
+    </button>
+  )
+}
+
+/** The Atum connection screen: its state, what it is, what it is not, and Disconnect while linked. */
+export function AppAccountScreen({
+  app,
+  appName,
+  manage,
+  words
+}: {
+  app: AppDescriptor
+  appName: string
+  manage: AppManageState
+  words: ManageWords
+}) {
+  const view = manage.account
+  const text = words.account
+  const guestEnabled = app.bot?.guest_enabled === true
+  const botApi = app.bot?.transport_mode === 'bot_api'
+
+  return (
+    <div className="app-panel-manage-screen" data-app-panel-manage-screen="account">
+      <div className="app-panel-card">
+        <StateRow
+          glyph={UserGlyph}
+          label={text.row}
+          value={view.kind === 'loading' || view.kind === 'hidden' ? null : (accountValue(words, view) ?? null)}
+        />
+        <div className="app-panel-manage-detail">
+          {view.kind === 'loading' && (
+            <span className="sr-only" role="status">
+              {text.state.loading}
+            </span>
+          )}
+          {view.kind === 'cantCheck' && (
+            <NoticeBand role="status" tone="notice">
+              {text.state.cantCheck}
+              <CheckAgain label={text.retry} onClick={manage.checkAgain} />
+            </NoticeBand>
+          )}
+          {view.kind === 'unknown' && (
+            <NoticeBand data-app-panel-outcome="unknown" role="status" tone="notice">
+              {text.disconnect.unknown}
+              <CheckAgain label={text.checkAgain} onClick={manage.checkAgain} />
+            </NoticeBand>
+          )}
+          {view.kind === 'state' && view.outcome === 'done' && (
+            <p className="app-panel-manage-outcome" data-app-panel-outcome="done" role="status">
+              {text.disconnect.done(appName)}
+            </p>
+          )}
+          {view.kind === 'state' && view.outcome === 'notDone' && (
+            <NoticeBand data-app-panel-outcome="notDone" role="status" tone="notice">
+              {text.disconnect.notDone(appName)}
+            </NoticeBand>
+          )}
+          {view.kind === 'state' && view.stale && (
+            <NoticeBand data-app-panel-stale role="status" tone="notice">
+              {text.staleNotice}
+              <CheckAgain label={text.retry} onClick={manage.checkAgain} />
+            </NoticeBand>
+          )}
+          {view.kind === 'state' && view.state === 'notConnectedBotApi' && (
+            <Line data="bot-api-sign-in">{text.state.notConnectedBotApiNote(appName)}</Line>
+          )}
+          {view.kind === 'state' && view.receipt === 'pending' && <Line data="receipt-pending">{text.state.cleanupPending(appName)}</Line>}
+          {view.kind === 'state' && view.receipt === 'unconfirmed' && (
+            <Line data="receipt-unconfirmed">{text.state.cleanupUnconfirmed(appName)}</Line>
+          )}
+          {(view.kind === 'state' || view.kind === 'unknown') && view.cleanup === 'confirmed' && (
+            <Line data="cleanup-confirmed">{text.disconnect.cleanupConfirmed(appName)}</Line>
+          )}
+          {(view.kind === 'state' || view.kind === 'unknown') && view.cleanup === 'pending' && (
+            <Line data="cleanup-pending">{text.disconnect.cleanupPending(appName)}</Line>
+          )}
+          <Line>{text.explainAtumConnection(appName)}</Line>
+          <Line>{text.explainAppOwnSignIn(appName)}</Line>
+          {view.kind === 'state' && (view.disconnectOffered || view.recheck) && (
+            <div className="app-panel-manage-actions">
+              {view.disconnectOffered && (
+                <button
+                  className="ak-btn ak-btn--danger app-panel-manage-action"
+                  data-app-panel-disconnect
+                  onClick={manage.askDisconnect}
+                  type="button"
+                >
+                  {text.disconnect.action}
+                </button>
+              )}
+              {/* Read-only: unconfirmed clean-up is checked again, never re-sent (review R1 P1-2). */}
+              {view.recheck && <CheckAgain label={text.checkAgain} onClick={manage.checkAgain} />}
+            </div>
+          )}
+        </div>
+      </div>
+      <ConfirmDialog
+        confirmLabel={text.disconnect.confirmAction}
+        description={
+          <>
+            <span className="block">{text.disconnect.confirmBody(appName)}</span>
+            <span className="mt-2 block">{text.disconnect.keepsAppAccount(appName)}</span>
+            {guestEnabled && <span className="mt-2 block">{text.disconnect.guestAlsoWithdraws(appName)}</span>}
+            {botApi && <span className="mt-2 block">{text.disconnect.botApiStillKnown(appName)}</span>}
+          </>
+        }
+        destructive
+        dismissOnConfirm
+        onClose={manage.closeConfirm}
+        onConfirm={manage.confirm}
+        open={manage.confirming?.kind === 'disconnect'}
+        title={text.disconnect.confirmTitle(appName)}
+      />
+    </div>
+  )
+}
+
+/** The Permissions screen: the chat permission, its effect for the app's transport, and Withdraw. */
+export function AppPermissionsScreen({ appName, manage, words }: { appName: string; manage: AppManageState; words: ManageWords }) {
+  const view = manage.permission
+  const consent = words.settings.consent
+  const account = words.account
+
+  return (
+    <div className="app-panel-manage-screen" data-app-panel-manage-screen="permissions">
+      <div className="app-panel-card">
+        <StateRow
+          glyph={PermissionGlyph}
+          label={consent.label}
+          value={view.kind === 'loading' || view.kind === 'hidden' ? null : (permissionValue(words, view) ?? null)}
+        />
+        <div className="app-panel-manage-detail">
+          {view.kind === 'loading' && (
+            <span className="sr-only" role="status">
+              {account.state.loading}
+            </span>
+          )}
+          {view.kind === 'cantCheck' && (
+            <NoticeBand role="status" tone="notice">
+              {consent.state.cantCheck}
+              <CheckAgain label={account.retry} onClick={manage.checkAgain} />
+            </NoticeBand>
+          )}
+          {(view.kind === 'cantCheck' || view.kind === 'unknown') && view.cleanup === 'pending' && (
+            <Line data="cleanup-pending">{consent.withdraw.cleanupPending(appName)}</Line>
+          )}
+          {view.kind === 'unknown' && (
+            <NoticeBand data-app-panel-outcome="unknown" role="status" tone="notice">
+              {consent.withdraw.unknown}
+              <CheckAgain label={account.checkAgain} onClick={manage.checkAgain} />
+            </NoticeBand>
+          )}
+          {view.kind === 'state' && (
+            <>
+              {view.outcome === 'done' && (
+                <p className="app-panel-manage-outcome" data-app-panel-outcome="done" role="status">
+                  {consent.withdraw.done(appName)}
+                </p>
+              )}
+              {view.outcome === 'notDone' && (
+                <NoticeBand data-app-panel-outcome="notDone" role="status" tone="notice">
+                  {consent.withdraw.notDone}
+                </NoticeBand>
+              )}
+              {view.cleanup === 'pending' && <Line data="cleanup-pending">{consent.withdraw.cleanupPending(appName)}</Line>}
+              {view.stale && (
+                <NoticeBand data-app-panel-stale role="status" tone="notice">
+                  {account.staleNotice}
+                  <CheckAgain label={account.retry} onClick={manage.checkAgain} />
+                </NoticeBand>
+              )}
+              {view.state === 'allowed' && (
+                <>
+                  {view.transport === 'bot_api' ? (
+                    <>
+                      <Line data="effect-pages">{consent.effect.pages(appName)}</Line>
+                      <Line data="effect-messages">{consent.effect.pagesMessagesStillSent(appName)}</Line>
+                    </>
+                  ) : (
+                    <Line data="effect-chat">{consent.effect.chat(appName)}</Line>
+                  )}
+                  {view.guest && <Line data="effect-guest">{consent.effect.guest(appName)}</Line>}
+                </>
+              )}
+              <Line data="disclosure-version">{consent.disclosureVersion(view.disclosureVersion)}</Line>
+              {view.withdrawOffered && (
+                <div className="app-panel-manage-actions">
+                  <button
+                    className="ak-btn ak-btn--danger app-panel-manage-action"
+                    data-app-panel-withdraw
+                    onClick={manage.askWithdraw}
+                    type="button"
+                  >
+                    {consent.withdraw.action}
+                  </button>
+                </div>
+              )}
+              <ConfirmDialog
+                confirmLabel={consent.withdraw.confirmAction}
+                description={view.transport === 'bot_api' ? consent.withdraw.confirmBodyPages(appName) : consent.withdraw.confirmBodyChat(appName)}
+                destructive
+                dismissOnConfirm
+                onClose={manage.closeConfirm}
+                onConfirm={manage.confirm}
+                open={manage.confirming?.kind === 'withdraw'}
+                title={consent.withdraw.confirmTitle(appName)}
+              />
+            </>
+          )}
+        </div>
+      </div>
+    </div>
+  )
+}
+
+/** Moves focus to the screen's title when it opens, and back to the row that opened it on return. */
+export function useManageFocus(screen: ManageScreen | null, title: RefObject<HTMLElement | null>, root: RefObject<HTMLElement | null>) {
+  const previous = useRef<ManageScreen | null>(null)
+
+  useEffect(() => {
+    if (screen) {
+      title.current?.focus()
+    } else if (previous.current) {
+      root.current?.querySelector<HTMLElement>(`[data-app-panel-manage-row="${previous.current}"]`)?.focus()
+    }
+
+    previous.current = screen
+  }, [root, screen, title])
+}

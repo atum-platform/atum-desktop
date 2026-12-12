@@ -180,6 +180,26 @@ describe('Matrix UI preload app-bot intake', () => {
 
     expect(electron.invoke.mock.calls).toEqual([['matrix:ui', { kind: 'appBotMedia', ...input }]])
   })
+
+  // Review R1 P1-5: the management dialog's binding crosses IPC with Disconnect and Withdraw.
+  it('carries the dialog binding with Disconnect and Withdraw, and reads the connection on its own kind', async () => {
+    electron.invoke.mockClear()
+    const appId = '00000000-0000-4000-8000-11e594f48195'
+    const expect_ = { scope: 'acct:1', userId: '@o:test', deviceId: 'D', roomId: '!r:test', appVersionId: 'v1' }
+    const apps = bridge().apps!
+
+    await apps.connection(appId, 'disconnect', { expect: expect_ })
+    await apps.botRevoke(appId, expect_)
+    await apps.botRevoke(appId)
+    await apps.connectionStatus!(appId)
+
+    expect(electron.invoke.mock.calls).toEqual([
+      ['matrix:ui', { kind: 'appConnection', appId, action: 'disconnect', expect: expect_ }],
+      ['matrix:ui', { kind: 'appBotRevoke', appId, expect: expect_ }],
+      ['matrix:ui', { kind: 'appBotRevoke', appId }],
+      ['matrix:ui', { kind: 'appConnectionStatus', appId }]
+    ])
+  })
 })
 
 describe('Matrix UI preload consumer browser bridge', () => {

@@ -38,7 +38,13 @@ import type { MatrixAgentDeskBridge } from './matrix-agent-desk'
 import type { MatrixAgentScreenBridge } from './matrix-agent-screen'
 import type { MatrixAgentSourcesBridge } from './matrix-agent-sources'
 import type { MatrixAliasBridge } from './matrix-aliases'
-import type { MatrixAppConnectionState } from './matrix-apps'
+import type {
+  MatrixAppConnection,
+  MatrixAppConnectionState,
+  MatrixAppDisconnectResult,
+  MatrixAppManageTarget,
+  MatrixAppNotSent
+} from './matrix-apps'
 import type { MatrixAssistantCardsBridge } from './matrix-assistant-card'
 import type { MatrixAwarenessBridge, MatrixAwarenessControlCommand } from './matrix-awareness-controls'
 import type {
@@ -2480,12 +2486,23 @@ export interface MatrixUiBridge {
     refresh(): Promise<void>
     menu(appId: string): Promise<MatrixAppMenu>
     history(appId: string, cursor?: string | null): Promise<MatrixAppHistoryPage>
-    /** `autoConfirm` (begin only): the setup card's flow confirms on the gated browser return. */
+    /**
+     * `autoConfirm` (begin only): the setup card's flow confirms on the gated browser return.
+     * Disconnect answers with its separate facts (`MatrixAppDisconnectResult`); a throw is an
+     * unknown outcome, never "nothing changed". `expect` (disconnect only) is the dialog's
+     * binding: main answers `not_sent` and sends nothing when its own state no longer matches.
+     * Every other action answers nothing.
+     */
     connection(
       appId: string,
       action: 'read' | 'begin' | 'confirm' | 'cancel' | 'disconnect',
-      options?: { autoConfirm?: true }
-    ): Promise<void>
+      options?: { autoConfirm?: true; expect?: MatrixAppManageTarget }
+    ): Promise<MatrixAppDisconnectResult | MatrixAppNotSent | void>
+    /**
+     * The Atum connection as the platform reads it now (`GET …/connection`), with no side effect:
+     * unlike `connection(…, 'read')` it settles nothing, closes no page and touches no flow.
+     */
+    connectionStatus?(appId: string): Promise<MatrixAppConnection>
     chat(appId: string, locale?: string): Promise<string | null>
     group(appId: string, name: string, locale?: string): Promise<string | null>
     /** Native pins the published bot device before this ordinary Matrix invite. */
@@ -2493,7 +2510,12 @@ export interface MatrixUiBridge {
     withdraw(appId: string): Promise<void>
     botStatus(appId: string): Promise<unknown>
     botConsent(appId: string, disclosureVersion: number, locale: string): Promise<unknown>
-    botRevoke(appId: string): Promise<unknown>
+    /**
+     * `expect`: the dialog's binding; main answers `not_sent` and sends nothing on a mismatch.
+     * With `expect` the answer is `MatrixAppWithdrawResult` (consent and this Mac's clean-up kept
+     * apart); without it, the consent answer itself, and a clean-up failure is thrown.
+     */
+    botRevoke(appId: string, expect?: MatrixAppManageTarget): Promise<unknown>
     botOutcome(appId: string, roomId: string, eventId: string): Promise<unknown>
     /** `atum.chat-chips/1` composer nudge chips for this owner's canonical DM with the app's bot. */
     botChips(appId: string, roomId: string): Promise<AppBotChatChipsResponse>

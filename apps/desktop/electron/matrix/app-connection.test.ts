@@ -404,6 +404,111 @@ describe('Matrix app connection lifetime', () => {
     expect(app.snapshot().river).toEqual({ phase: 'idle', connection: afterDisconnect })
     app.dispose()
   })
+
+  describe('the disconnect answer it returns (account-settings plan R3-B1)', () => {
+    const afterDisconnect = {
+      state: 'unlinked' as const,
+      connectionRequired: true,
+      available: true,
+      readiness: 'not_linked' as const,
+      cleanup: 'complete' as const
+    }
+
+    const helper = (disconnect: () => unknown, active = () => true) =>
+      createAppConnection({
+        resource: 'https://matrix.test',
+        active,
+        changed: vi.fn(),
+        openExternal: vi.fn(),
+        request: async (_slug, action) => (action === 'disconnect' ? disconnect() : { connection: afterDisconnect })
+      })
+
+    it('keeps the POST answer and its executor drain beside the read after it', async () => {
+      const app = helper(() => ({ state: 'unlinked', proxyCleanup: 'pending' }))
+
+      await expect(app.disconnect('river')).resolves.toEqual({
+        unlink: 'unlinked',
+        proxyCleanup: 'pending',
+        connection: afterDisconnect
+      })
+      app.dispose()
+    })
+
+    it.each([
+      ['a lost answer', () => Promise.reject(new Error('timeout')), 'unknown'],
+      ['an answer naming no committed state', () => ({ state: 'linked' }), 'unknown'],
+      ['a committed answer with an unreadable drain', () => ({ state: 'unlinked', proxyCleanup: 'maybe' }), 'unlinked']
+    ] as const)('calls %s unknown where it is, even when the read after it completes', async (_name, answer, unlink) => {
+      const app = helper(answer)
+
+      await expect(app.disconnect('river')).resolves.toEqual({ unlink, proxyCleanup: 'unknown', connection: afterDisconnect })
+      app.dispose()
+    })
+
+    it('returns no outcome to an account that no longer owns the helper', async () => {
+      const app = helper(() => ({ state: 'unlinked' }), () => false)
+
+      await expect(app.disconnect('river')).resolves.toBeNull()
+      app.dispose()
+    })
+
+    // Review R1 P1-3: a catalog that sees the unlink before the POST answers invalidates the app,
+    // which cancels Connect. That cancel must not take the confirmed Disconnect's answer with it.
+    it('keeps a confirmed answer when Connect is cancelled while the Disconnect is in flight', async () => {
+      let answer!: (value: unknown) => void
+      const actions: string[] = []
+
+      const app = createAppConnection({
+        resource: 'https://matrix.test',
+        active: () => true,
+        changed: vi.fn(),
+        openExternal: vi.fn(),
+        request: async (_slug, action) => {
+          actions.push(action)
+
+          return action === 'disconnect' ? new Promise(resolve => { answer = resolve }) : { connection: afterDisconnect }
+        }
+      })
+
+      const outcome = app.disconnect('river')
+      await vi.waitFor(() => expect(actions).toEqual(['disconnect']))
+      app.cancel('river')
+      answer({ state: 'unlinked', proxyCleanup: 'complete' })
+
+      await expect(outcome).resolves.toEqual({ unlink: 'unlinked', proxyCleanup: 'complete', connection: afterDisconnect })
+      expect(actions).toEqual(['disconnect', 'connection'])
+      expect(app.snapshot().river).toEqual({ phase: 'idle', connection: afterDisconnect })
+      app.dispose()
+    })
+
+    // Review R1 P1-5: the dialog's binding is checked again as the request leaves this Mac.
+    it('answers not_sent, reads nothing and keeps the link when the binding fails at dispatch', async () => {
+      const actions: string[] = []
+      const linked = { state: 'linked' as const, connectionRequired: true, available: true, readiness: 'ready' as const }
+
+      const app = createAppConnection({
+        resource: 'https://matrix.test',
+        active: () => true,
+        changed: vi.fn(),
+        openExternal: vi.fn(),
+        request: async (_slug, action, _body, options) => {
+          actions.push(action)
+
+          if (action === 'disconnect' && options?.current() === false) {
+            throw Object.assign(new Error('app_surface_cancelled'), { code: 'app_surface_cancelled' })
+          }
+
+          return { connection: linked }
+        }
+      })
+
+      await app.read('river')
+      await expect(app.disconnect('river', { current: () => false })).resolves.toBe('not_sent')
+      expect(actions).toEqual(['connection', 'disconnect'])
+      expect(app.snapshot().river).toEqual({ phase: 'idle', connection: linked })
+      app.dispose()
+    })
+  })
 })
 
 /**

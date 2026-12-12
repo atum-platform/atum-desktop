@@ -632,15 +632,18 @@ const bridge: MatrixUiBridge = {
         kind: 'appConnection',
         appId,
         action,
-        ...(options?.autoConfirm === true ? { autoConfirm: true } : {})
+        ...(options?.autoConfirm === true ? { autoConfirm: true } : {}),
+        // The management dialog's binding: main refuses (`not_sent`) when its state differs.
+        ...(options?.expect ? { expect: options.expect } : {})
       }),
+    connectionStatus: appId => ipcRenderer.invoke(channel.ui, { kind: 'appConnectionStatus', appId }),
     chat: (appId, locale) => ipcRenderer.invoke(channel.ui, { kind: 'appChat', appId, locale }),
     group: (appId, name, locale) => ipcRenderer.invoke(channel.ui, { kind: 'appGroup', appId, name, locale }),
     botInvite: (appId, roomId) => ipcRenderer.invoke(channel.ui, { kind: 'appBotInvite', appId, roomId }),
     withdraw: appId => ipcRenderer.invoke(channel.ui, { kind: 'appWithdraw', appId }),
     botStatus: appId => ipcRenderer.invoke(channel.ui, { kind: 'appBotStatus', appId }),
     botConsent: (appId, disclosureVersion, locale) => ipcRenderer.invoke(channel.ui, { kind: 'appBotConsent', appId, disclosureVersion, locale }),
-    botRevoke: appId => ipcRenderer.invoke(channel.ui, { kind: 'appBotRevoke', appId }),
+    botRevoke: (appId, expect) => ipcRenderer.invoke(channel.ui, { kind: 'appBotRevoke', appId, ...(expect ? { expect } : {}) }),
     botOutcome: (appId, roomId, eventId) => ipcRenderer.invoke(channel.ui, { kind: 'appBotOutcome', appId, roomId, eventId }),
     botApiMedia: input => ipcRenderer.invoke(channel.ui, { kind: 'appBotMedia', ...input }),
     botChips: (appId, roomId) => ipcRenderer.invoke(channel.ui, { kind: 'appBotChips', appId, roomId }),
