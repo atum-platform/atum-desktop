@@ -49,6 +49,9 @@ interface ModelPickerCopy {
   fallbackWhy: Record<MatrixSubscriptionFallbackWhy, (plan: string) => string>
   /** The once-per-conversation Google switch line; the model is Atum's own name, when known. */
   googleSwitched: (model?: string) => string
+  /** T3's trailing row that unfolds a provider's older models, and folds them again (Neon copy, 2026-12-12). */
+  showOlderModels: string
+  hideOlderModels: string
   /** The model line under the thinking level, and the list it opens. */
   chooseModel: string
   modelsLoading: string
@@ -208,6 +211,8 @@ const en: ModelPickerCopy = {
     slow: plan => `${plan} didn’t answer in time`,
     other: plan => `${plan} was unavailable`
   },
+  showOlderModels: 'Show more',
+  hideOlderModels: 'Show fewer',
   chooseModel: 'Choose a model',
   modelsLoading: 'Loading models…',
   modelLoading: 'Loading model…',
@@ -316,6 +321,8 @@ const vi: ModelPickerCopy = {
     slow: plan => `${plan} không trả lời kịp`,
     other: plan => `Lúc đó ${plan} không dùng được`
   },
+  showOlderModels: 'Xem thêm',
+  hideOlderModels: 'Thu gọn',
   chooseModel: 'Chọn mô hình',
   modelsLoading: 'Đang tải danh sách mô hình…',
   modelLoading: 'Đang tải mô hình…',
@@ -423,6 +430,8 @@ const ja: ModelPickerCopy = {
     slow: plan => `${plan} の応答が間に合いませんでした`,
     other: plan => `${plan} が使えませんでした`
   },
+  showOlderModels: 'さらに表示',
+  hideOlderModels: '表示を減らす',
   chooseModel: 'モデルを選ぶ',
   modelsLoading: 'モデルを読み込んでいます…',
   modelLoading: 'モデルを読み込んでいます…',
@@ -530,6 +539,8 @@ const zh: ModelPickerCopy = {
     slow: plan => `${plan} 未能及时回答`,
     other: plan => `${plan} 当时不可用`
   },
+  showOlderModels: '加载更多',
+  hideOlderModels: '收起',
   chooseModel: '选择模型',
   modelsLoading: '正在加载模型…',
   modelLoading: '正在加载模型…',
@@ -636,6 +647,8 @@ const zhHant: ModelPickerCopy = {
     slow: plan => `${plan} 未能及時回答`,
     other: plan => `${plan} 當時無法使用`
   },
+  showOlderModels: '載入更多',
+  hideOlderModels: '收合',
   chooseModel: '選擇模型',
   modelsLoading: '正在載入模型…',
   modelLoading: '正在載入模型…',

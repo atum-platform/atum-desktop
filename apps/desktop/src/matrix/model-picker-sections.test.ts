@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest'
 import { type MatrixModelRoute, matrixModelRouteId } from '../../shared/matrix-models'
 
 import {
+  foldLegacyRows,
   NO_PICKER_FILTER,
   PICKER_DEFAULTS_SECTION,
   pickerFilterActive,
@@ -275,5 +276,65 @@ describe('the model card’s sections', () => {
     expect(pickerFilterActive(NO_PICKER_FILTER)).toBe(false)
     expect(pickerFilterActive({ favoritesOnly: true })).toBe(true)
     expect(pickerFilterActive({ favoritesOnly: false, source: 'openrouter' })).toBe(true)
+  })
+})
+
+describe('T3’s older-models fold', () => {
+  const OLD_A = { ...route('openai-codex', 'gpt-4-old'), legacy: true }
+  const OLD_B = { ...route('openai-codex', 'gpt-3-older'), legacy: true }
+  const OLD_CURRENT = { ...route('openai-codex', 'gpt-4.5-kept', { current: true }), legacy: true }
+  const NEW = route('openai-codex', 'gpt-6-sol')
+
+  const list = (rows: PickerRoute[], query = '', filter = { favoritesOnly: false, source: 'openai-codex' }, favorites: string[] = []) =>
+    pickerSections({
+      atum: [],
+      connected: rows,
+      providers: PROVIDERS,
+      favorites,
+      query,
+      filter,
+      isCurrent: each => each.current
+    })
+
+  const fold = (rows: PickerRoute[], options: { query?: string; favorites?: string[]; expanded?: boolean; favoritesOnly?: boolean } = {}) => {
+    const filter = { favoritesOnly: options.favoritesOnly ?? false, ...(options.favoritesOnly ? {} : { source: 'openai-codex' }) }
+
+    return foldLegacyRows(list(rows, options.query ?? '', filter, options.favorites ?? []), {
+      searching: Boolean(options.query?.trim()),
+      favoritesOnly: filter.favoritesOnly,
+      favorites: options.favorites ?? [],
+      isCurrent: each => each.current,
+      expanded: options.expanded ?? false
+    })
+  }
+
+  const ids = (result: ReturnType<typeof foldLegacyRows>) => result.sections.flatMap(section => section.rows.map(row => row.route.model))
+
+  it('lists older models last, behind a trailing Show more, keeping the current one in view', () => {
+    const folded = fold([OLD_A, NEW, OLD_CURRENT, OLD_B])
+    expect(ids(folded)).toEqual(['gpt-6-sol', 'gpt-4.5-kept'])
+    expect(folded.toggle).toEqual({ expanded: false })
+
+    const open = fold([OLD_A, NEW, OLD_CURRENT, OLD_B], { expanded: true })
+    expect(ids(open)).toEqual(['gpt-6-sol', 'gpt-4-old', 'gpt-4.5-kept', 'gpt-3-older'])
+    expect(open.toggle).toEqual({ expanded: true })
+  })
+
+  it('never folds a favourite, and offers no toggle when nothing would hide', () => {
+    const starred = fold([OLD_A, NEW], { favorites: [OLD_A.route.id] })
+    expect(ids(starred)).toContain('gpt-4-old')
+    expect(starred.toggle).toBeUndefined()
+    expect(fold([NEW, OLD_CURRENT]).toggle).toBeUndefined()
+    expect(fold([NEW]).toggle).toBeUndefined()
+  })
+
+  it('keeps search and Favorites flat, so search reaches every listed model (never a top-N)', () => {
+    const many = Array.from({ length: 40 }, (_, index) => ({ ...route('openai-codex', `gpt-old-${index}`), legacy: true }))
+    const searched = fold([NEW, ...many], { query: 'gpt-old' })
+    expect(ids(searched)).toHaveLength(40)
+    expect(searched.toggle).toBeUndefined()
+
+    const favourites = fold([OLD_A, NEW], { favoritesOnly: true, favorites: [OLD_A.route.id, NEW.route.id] })
+    expect(favourites.toggle).toBeUndefined()
   })
 })

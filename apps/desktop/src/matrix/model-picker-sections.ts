@@ -11,8 +11,8 @@ import { matrixModelRouteMatches, matrixModelRoutesForFacet } from './model-pick
  */
 
 /**
- * Badges drawn beside a model's name. Only data the product has: Atum names its default, and no
- * catalog route carries a "Legacy" flag yet, so there is no such badge to draw.
+ * Badges drawn beside a model's name. Only data the product has: Atum names its default. Older models are
+ * not badged; they fold behind "Show more" (`legacy`, below), as T3 does.
  */
 export type PickerBadge = 'default'
 
@@ -39,6 +39,12 @@ export interface PickerRoute {
   shelf?: MatrixShelfModelView
   /** A plan model's Macs: one icon each after the name, dimmed while that Mac is off. */
   machines?: readonly WorkRelayMachine[]
+  /**
+   * An older model (T3's `isLegacy`): its provider lists it last, behind "Show more". Display only, never sent
+   * anywhere. Pending: no catalog Atum reads carries the flag yet (the platform's plan read is strict and has no
+   * such field), so no row sets it until a source does.
+   */
+  legacy?: boolean
 }
 
 /** A provider family: the id every route carries, and its safe display name. */
@@ -220,4 +226,52 @@ export function pickerSections(input: PickerSectionsInput): PickerSection[] {
   }
 
   return sections
+}
+
+export interface LegacyFold {
+  sections: PickerSection[]
+  /** The trailing "Show more" / "Show fewer" row; absent when the list has no older model to fold. */
+  toggle?: { expanded: boolean }
+}
+
+/**
+ * T3's older-models fold (ModelPickerContent `legacySection`, mobile ModelPicker `isOlder`): in one provider's list,
+ * a model marked `legacy` that is not a favourite goes last, behind a trailing toggle. A favourite is never older, the
+ * current model always shows, and search and Favorites stay flat, so search always reaches every listed model. Rows
+ * are only reordered or hidden, never dropped from what search sees.
+ */
+export function foldLegacyRows(
+  sections: readonly PickerSection[],
+  input: {
+    searching: boolean
+    favoritesOnly: boolean
+    favorites: readonly string[]
+    isCurrent: (route: MatrixModelRoute) => boolean
+    expanded: boolean
+  }
+): LegacyFold {
+  if (input.searching || input.favoritesOnly) {
+    return { sections: [...sections] }
+  }
+
+  const stars = new Set(input.favorites)
+  const older = (row: PickerRoute) => row.legacy === true && !stars.has(row.route.id)
+  const folded = sections.flatMap(section => section.rows.filter(older))
+
+  if (!folded.length) {
+    return { sections: [...sections] }
+  }
+
+  const shownOlder = folded.filter(row => input.expanded || input.isCurrent(row.route))
+  const hidesAny = folded.some(row => !input.isCurrent(row.route))
+
+  const current = sections
+    .map(section => ({ ...section, rows: section.rows.filter(row => !older(row)) }))
+    .filter(section => section.rows.length > 0 || section.note)
+
+  const sectionsOut: PickerSection[] = shownOlder.length
+    ? [...current, { id: 'legacy', rows: shownOlder, current: shownOlder.some(row => input.isCurrent(row.route)) }]
+    : current
+
+  return { sections: sectionsOut, ...(hidesAny ? { toggle: { expanded: input.expanded } } : {}) }
 }

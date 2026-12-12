@@ -612,7 +612,7 @@ describe('the T3-layout conversation model picker', () => {
     expect(selected(card)).toHaveLength(1)
     expect(row(card, NGUYET_THUC_ROUTE).getAttribute('aria-selected')).toBe('true')
     // The chip says the model's name; the version lives in the card.
-    expect(screen.getByRole('button', { name: 'Model: GPT-6 Luna' }).textContent).toBe('GPT-6 Luna')
+    expect(screen.getByRole('button', { name: 'Model: GPT-6 Luna' }).textContent).toBe('6 Luna')
   })
 
   it('says the provider card in Vietnamese', async () => {
@@ -1066,8 +1066,9 @@ describe('the T3-layout conversation model picker', () => {
     const card = await open('Model: ChatGPT · GPT-5.6 Luna · High')
     await waitFor(() => expect(rows(card)).toHaveLength(3))
 
-    row(card, GPT6_ROUTE).focus()
-    fireEvent.keyDown(row(card, GPT6_ROUTE), { key: 'ArrowRight' })
+    // On the selected row, right goes straight to its levels: nothing is picked or written.
+    row(card, CHATGPT_ROUTE).focus()
+    fireEvent.keyDown(row(card, CHATGPT_ROUTE), { key: 'ArrowRight' })
     const high = card.querySelector<HTMLElement>('[data-effort-level="High"]')!
     expect(window.document.activeElement).toBe(high)
 
@@ -1077,6 +1078,32 @@ describe('the T3-layout conversation model picker', () => {
     // Left returns to the Work combobox, which owns list navigation.
     fireEvent.keyDown(window.document.activeElement!, { key: 'ArrowLeft' })
     expect(window.document.activeElement).toBe(search(card))
+  })
+
+  it('right on another row picks it first, then moves to that model’s levels (T3’s right arrow)', async () => {
+    const bridge = plan()
+    const view = picker({ ...ROOM, effort: 'high' }, { managed: false, connected: CHATGPT, bridge })
+    const card = await open('Model: ChatGPT · GPT-5.6 Luna · High')
+    await waitFor(() => expect(rows(card)).toHaveLength(3))
+
+    // Arrowing onto a row only highlights it: nothing is picked and the column keeps the selected model's levels.
+    fireEvent.keyDown(search(card), { key: 'ArrowDown' })
+    fireEvent.keyDown(search(card), { key: 'ArrowDown' })
+    expect(bridge.selectModelRoute).not.toHaveBeenCalled()
+
+    row(card, GPT6_ROUTE).focus()
+    fireEvent.keyDown(row(card, GPT6_ROUTE), { key: 'ArrowRight' })
+    await waitFor(() => expect(bridge.selectModelRoute).toHaveBeenCalledWith(ROOM.id, GPT6_ROUTE, 'agent_default'))
+    expect(bridge.selectModelRoute).toHaveBeenCalledTimes(1)
+    // The column shows the picked model's levels at once, before sync confirms the pick.
+    await waitFor(() =>
+      expect(card.querySelector('[data-matrix-model-effort-model]')?.textContent).toBe('gpt-6-luna')
+    )
+    // Sync confirms the pick; its levels unlock and take focus.
+    view.rerender(undefined, { connected: { provider: 'openai-codex', model: 'gpt-6-luna' } })
+    await waitFor(() =>
+      expect(window.document.activeElement?.closest('[data-matrix-model-effort-column]')).toBeTruthy()
+    )
   })
 
   it('starts a search when the person types on the opened card', async () => {
@@ -1254,7 +1281,7 @@ describe('the thinking column only where a level can be chosen', () => {
     })
     const card = await open('Model: GPT-6.2 Luna')
 
-    expect(card.querySelector('[data-matrix-model-effort-model]')?.textContent).toBe('GPT-6.2 Luna')
+    expect(card.querySelector('[data-matrix-model-effort-model]')?.textContent).toBe('6.2 Luna')
     expect(card.textContent).not.toContain('GPT-6 Luna')
   })
 
@@ -1278,7 +1305,7 @@ describe('the thinking column only where a level can be chosen', () => {
     fireEvent.click(chip)
     const card = await screen.findByRole('dialog')
 
-    expect(card.querySelector('[data-matrix-model-effort-model]')?.textContent).toBe('GPT-5.6 Luna')
+    expect(card.querySelector('[data-matrix-model-effort-model]')?.textContent).toBe('5.6 Luna')
     expect(screen.queryByText(/Nhật Thực/u)).toBeNull()
   })
 
@@ -2601,9 +2628,10 @@ describe('account subscriptions in the model picker', () => {
       expect(within(levels).getByRole('radio', { checked: true }).textContent).toContain('High')
     )
 
-    // The column belongs to the current model's own list: Atum's list must not show GPT-6 Sol's levels.
+    // The column belongs to the selected model, whatever list is showing (T3's docked column): Atum's list keeps
+    // GPT-6 Sol's levels, so the card never changes size between rail tabs.
     fireEvent.click(rail(card, 'atum'))
-    expect(within(card).queryByRole('radiogroup', { name: /^Thinking:/ })).toBeNull()
+    expect(within(card).getByRole('radiogroup', { name: 'Thinking: GPT-6 Sol' })).toBeTruthy()
     fireEvent.click(rail(card, 'openai-codex'))
     expect(within(card).getByRole('radiogroup', { name: 'Thinking: GPT-6 Sol' })).toBeTruthy()
   })
@@ -3392,7 +3420,7 @@ describe('the agent picker as Work’s: Macs on plan rows and the plan’s think
     const card = await openOn(chip)
     const column = card.querySelector<HTMLElement>('[data-matrix-model-effort-column]')!
 
-    expect(column.querySelector('[data-matrix-model-effort-model]')?.textContent).toBe('GPT-6 Sol')
+    expect(column.querySelector('[data-matrix-model-effort-model]')?.textContent).toBe('6 Sol')
     expect(column.querySelector('[data-effort-level="Low"]')?.getAttribute('aria-checked')).toBe('true')
 
     fireEvent.click(column.querySelector<HTMLElement>('[data-effort-level="High"]')!)
@@ -3563,7 +3591,8 @@ describe('Slice 2 Desktop 0 ms SWR first paint, fresh-cache deduplication, push 
     // Frame 0 (0 ms): durable SWR face paints immediately with zero pulsing skeleton!
     const chip = screen.getByRole('button', { name: 'Model: Claude Opus 5.5 · High' })
     expect(chip.querySelector('[data-matrix-model-loading]')).toBeNull()
-    expect(chip.textContent).toBe('Claude Opus 5.5 · High')
+    // Beside Claude's mark the chip reads T3's short name; its accessible name keeps the full one.
+    expect(chip.textContent).toBe('Opus 5.5 · High')
 
     // Background live bootstrap resolves and seamlessly reconciles.
     await act(async () => {
@@ -3807,7 +3836,8 @@ describe('Slice 2 Desktop 0 ms SWR first paint, fresh-cache deduplication, push 
     // face MUST stay rendered instead of being displaced by GPT-6 Luna!
     await waitFor(() => expect(readAgentPlans).toHaveBeenCalledTimes(1))
     const chip = screen.getByRole('button', { name: 'Model: Claude Opus 5.5 · High' })
-    expect(chip.textContent).toBe('Claude Opus 5.5 · High')
+    // Beside Claude's mark the chip reads T3's short name; its accessible name keeps the full one.
+    expect(chip.textContent).toBe('Opus 5.5 · High')
     expect(chip.querySelector('[data-matrix-model-loading]')).toBeNull()
 
     // Popover still surfaces the explicit error/retry banner.
@@ -3890,7 +3920,7 @@ describe('REQ-COLD-BOOT-RELAY-MODEL-ERROR-P0: a relay plan is never an error bef
       })
       const readAgentPlans = vi.fn(async () => UNPUBLISHED)
       await coldBoot(readAgentPlans)
-      expect(chip().textContent).toBe('Claude Sonnet 5.5')
+      expect(chip().textContent).toBe('Sonnet 5.5')
 
       // The attempt settles and published: main's projection drops `publicationPending` and bumps the revision.
       readAgentPlans.mockResolvedValue(PUBLISHED)
@@ -4026,7 +4056,7 @@ describe('REQ-COLD-BOOT-RELAY-MODEL-ERROR-P0: a relay plan is never an error bef
       await settleWith(readAgentPlans, next as () => Promise<WorkAgentPlans>)
       expect(readAgentPlans.mock.calls.length).toBeGreaterThan(reads)
       expectNoWarning()
-      expect(chip().textContent).toBe('Claude Sonnet 5.5')
+      expect(chip().textContent).toBe('Sonnet 5.5')
     } finally {
       vi.useRealTimers()
     }

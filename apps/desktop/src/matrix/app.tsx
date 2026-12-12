@@ -666,7 +666,7 @@ import { useShellShortcuts } from './use-shell-shortcuts'
 import { MatrixDirectAssistantAttribution } from './verified-assistant'
 import { useVideoConsentAsk } from './video-consent-ask'
 import { VideoConsentCard } from './video-consent-card'
-import { MatrixVoiceDictation, useMatrixReadAloud } from './voice'
+import { useMatrixReadAloud } from './voice'
 import { MatrixVoiceLedge, MatrixVoiceStart, useMatrixVoiceNote } from './voice-note/composer'
 import { matrixWalletCopy } from './wallet-copy'
 import { useMatrixWalletHistory } from './wallet-ui'
@@ -4897,14 +4897,6 @@ function MatrixComposer({
         <ComposerSurface
           actions={
             <>
-              {room.assistant && window.atumMatrix.voice && (
-                <MatrixVoiceDictation
-                  disabled={disabled || paused || Boolean(recipient)}
-                  fail={fail}
-                  key={`${snapshot.identity?.userId}:${snapshot.identity?.deviceId}:${room.id}`}
-                  roomId={room.id}
-                />
-              )}
               {cloudStop.shown ? (
                 <button
                   aria-busy={cloudStop.stopping || undefined}
@@ -4934,9 +4926,14 @@ function MatrixComposer({
                 </button>
               ) : (
                 <>
-                  {/* Voice notes sit beside Send, never in its place (owner 2026-11-29). */}
+                  {/* The composer's one mic: a voice note, recorded, reviewed and sent from the ledge above. It sits
+                      beside Send, never in its place (owner 2026-11-29), and stays there while words are typed, which
+                      wait in the hidden box until the note is sent or discarded. Speech to text is the OS keyboard's
+                      own dictation in the box; the separate dictation mic is retired (owner 2026-12-12). Only rooms
+                      that take voice notes show it, so a local Mac assistant (whose voice notes are refused) has no
+                      dead mic. */}
                   {!disabled && !paused && !sending && !attachClosed && !teamSpaceBox &&
-                    !threadRootId && !recipient && !directBotId && !mode && !hasStaged && !draftText.trim() &&
+                    !threadRootId && !recipient && !directBotId && !mode && !hasStaged &&
                     voiceRoom && window.atumMatrix.voice && (
                     <MatrixVoiceStart start={() => void voiceNote.start()} />
                   )}

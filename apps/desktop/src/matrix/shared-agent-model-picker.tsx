@@ -1,4 +1,4 @@
-import { type KeyboardEvent, type ReactNode, type RefObject } from 'react'
+import { type KeyboardEvent, type ReactNode, type RefObject, useRef, useState } from 'react'
 
 import { Button } from '@/components/ui/button'
 import { useI18n } from '@/i18n'
@@ -25,7 +25,8 @@ import { useModelPickerCopy } from './model-picker-copy'
 import type { PickerEffortChoice } from './model-picker-effort-column'
 import type { PickerFilterSource } from './model-picker-filter'
 import { pickerMachinesLine, shelfPrice } from './model-picker-list'
-import type { PickerFilter, PickerRoute, PickerSection } from './model-picker-sections'
+import { foldLegacyRows, type PickerFilter, type PickerRoute, type PickerSection } from './model-picker-sections'
+import { resolveModelShortName } from './model-short-name'
 
 const DRIVER: Readonly<Record<string, string>> = {
   atum: 'acpRegistry',
@@ -40,8 +41,24 @@ const DRIVER: Readonly<Record<string, string>> = {
   google: 'gemini'
 }
 
-function driverFor(source: string) {
+/** The T3 driver kind whose mark (and model families) a picker provider id stands for. */
+export function driverFor(source: string) {
   return DRIVER[source] ?? 'acpRegistry'
+}
+
+/** T3's `focusEffort`: the selected level, else the first level, else the column's first row. */
+function focusEffortColumn(panel: HTMLElement | null): boolean {
+  const column = panel?.querySelector('[data-matrix-model-effort-column]')
+
+  const row =
+    column?.querySelector<HTMLElement>('[data-effort-level][aria-checked="true"]:not(:disabled)') ??
+    column?.querySelector<HTMLElement>('[data-effort-level]:not(:disabled)') ??
+    column?.querySelector<HTMLElement>('[data-effort-row]:not(:disabled)')
+
+  row?.focus({ preventScroll: true })
+  row?.scrollIntoView?.({ block: 'nearest' })
+
+  return row != null
 }
 
 interface SharedAgentModelPickerProps {
@@ -72,10 +89,30 @@ export function SharedAgentModelPicker({
 }: SharedAgentModelPickerProps) {
   const { locale, t } = useI18n()
   const words = useModelPickerCopy()
-  const rows = sections.flatMap(section => section.rows)
+  const panelRef = useRef<HTMLDivElement>(null)
+  // The row the keyboard or pointer is on. It is never written anywhere: only a pick (click, Enter, right arrow) is.
+  const highlightedRef = useRef<string | null>(null)
+  // Rail tabs whose older models are unfolded, as T3's `expandedLegacyInstances`.
+  const [unfolded, setUnfolded] = useState<ReadonlySet<string>>(() => new Set())
+  const railKey = filter.favoritesOnly ? 'favorites' : (filter.source ?? '')
+
+  const fold = foldLegacyRows(sections, {
+    searching: query.trim().length > 0,
+    favoritesOnly: filter.favoritesOnly,
+    favorites,
+    isCurrent,
+    expanded: unfolded.has(railKey)
+  })
+
+  const shownSections = fold.sections
+  const rows = shownSections.flatMap(section => section.rows)
   // Route ids include the destination/connection when the same slug appears twice.
   const keyFor = ({ route }: PickerRoute) => modelPickerModelKey(route.provider, route.id)
   const byKey = new Map(rows.map(row => [keyFor(row), row]))
+  // What a pick still settling reads on later frames: this render's rows and selection.
+  const latest = useRef({ byKey, isCurrent })
+  latest.current = { byKey, isCurrent }
+
   const entries = pickerProviderEntries(sources.map(source => ({
     instanceId: source.id,
     driver: driverFor(source.id),
@@ -86,23 +123,80 @@ export function SharedAgentModelPicker({
       slug: route.id, name: route.name
     }))
   })))
+
   const unavailable = new Set(sources.filter(source => !source.ready).map(source => source.id))
   const selected = rows.find(row => isCurrent(row.route))
 
+  const choosable = (picked: PickerRoute) => !busy && !picked.disabled && picked.route.ready
+
   function choose(key: string | null) {
     const picked = key ? byKey.get(key) : undefined
-    if (picked && !busy && !picked.disabled && picked.route.ready) {onChoose(picked)}
+
+    if (picked && choosable(picked)) {onChoose(picked)}
+  }
+
+  /**
+   * T3's right arrow (ModelPickerContent's search `onKeyDown`, ProviderModelPicker's `focusEffort`): the column shows
+   * the selected model's levels, so a highlighted model that is not the selected one is picked first, through the same
+   * pick as a click (consent and eligibility included), and focus then moves to its levels once they render. A row
+   * that cannot be picked changes nothing.
+   */
+  function toEffort(key: string | null) {
+    const picked = key ? byKey.get(key) : undefined
+
+    if (picked && !isCurrent(picked.route)) {
+      if (!choosable(picked)) {return}
+      onChoose(picked)
+      // The column shows the picked model's levels at once, locked while the pick is written and synced. Focus moves
+      // to them when they unlock (a few seconds at most: the picker holds a pick no longer than that), unless the
+      // person has moved focus somewhere else in the card meanwhile.
+      const origin = window.document.activeElement
+      const until = Date.now() + 6000
+
+      const settle = () => {
+        const active = window.document.activeElement
+        const movedOn = active !== origin && active !== null && panelRef.current?.contains(active) === true
+
+        if (movedOn || !panelRef.current?.isConnected) {return}
+
+        // The row as the latest render has it: a route's `current` flag is fresh only there.
+        const fresh = latest.current.byKey.get(keyFor(picked)) ?? picked
+
+        if (latest.current.isCurrent(fresh.route) && focusEffortColumn(panelRef.current)) {return}
+
+        if (Date.now() < until) {window.requestAnimationFrame(settle)}
+      }
+
+      window.requestAnimationFrame(settle)
+
+      return
+    }
+
+    focusEffortColumn(panelRef.current)
+  }
+
+
+  function searchKeyDown(event: KeyboardEvent<HTMLInputElement>) {
+    if (
+      event.key === 'ArrowRight' && !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey &&
+      event.currentTarget.selectionStart === event.currentTarget.value.length
+    ) {
+      event.preventDefault()
+      event.stopPropagation()
+      toEffort(highlightedRef.current)
+    }
   }
 
   function shortcuts(event: KeyboardEvent<HTMLDivElement>) {
     const target = event.target
-    if (target instanceof HTMLElement && event.key === 'ArrowRight' && target.closest('[role="option"]')) {
-      const effort = event.currentTarget.querySelector<HTMLButtonElement>('[data-effort-row][tabindex="0"]:not(:disabled)')
-      if (effort) {
-        event.preventDefault()
-        effort.focus()
-      }
+    const option = target instanceof HTMLElement ? target.closest<HTMLElement>('[data-matrix-model-route]') : null
+
+    if (option && event.key === 'ArrowRight') {
+      const picked = rows.find(row => row.route.id === option.dataset.matrixModelRoute)
+      event.preventDefault()
+      toEffort(picked ? keyFor(picked) : null)
     }
+
     if (target instanceof HTMLElement && event.key === 'ArrowLeft' && target.closest('[data-matrix-model-effort-column]')) {
       event.preventDefault()
       searchRef.current?.focus()
@@ -114,7 +208,7 @@ export function SharedAgentModelPicker({
 
   return (
     <PickerKitI18nProvider locale={locale}>
-      <div className="flex h-full min-h-0 min-w-0" data-matrix-model-panel onKeyDown={shortcuts}>
+      <div className="flex h-full min-h-0 min-w-0" data-matrix-model-panel onKeyDown={shortcuts} ref={panelRef}>
         <div className="flex min-h-0 shrink-0 flex-col border-r border-(--atum-line)" data-matrix-model-rail>
           <div className="min-h-0 flex-1 overflow-y-auto">
             <ModelPickerSidebar
@@ -133,15 +227,17 @@ export function SharedAgentModelPicker({
         </div>
         {takeover ? <div className="flex min-h-0 min-w-0 flex-1 flex-col">{takeover}</div> : (
           <>
-            <Combobox filter={null} inline items={[...byKey.keys()]} onValueChange={choose} open value={selected ? keyFor(selected) : null}>
+            <Combobox autoHighlight filter={null} inline items={[...byKey.keys()]}
+              onItemHighlighted={key => {highlightedRef.current = key ?? null}}
+              onValueChange={choose} open value={selected ? keyFor(selected) : null}>
               <div className="flex min-h-0 min-w-0 flex-1 flex-col">
                 <div data-matrix-model-search>
                   <ComboboxSearchInput aria-label={words.searchPlaceholder} onChange={event => onQueryChange(event.target.value)}
-                    placeholder={words.searchPlaceholder} ref={searchRef} value={query} />
+                    onKeyDown={searchKeyDown} placeholder={words.searchPlaceholder} ref={searchRef} value={query} />
                 </div>
                 <div className="min-h-0 flex-1 overflow-y-auto" data-matrix-model-list>
                   <ComboboxList className="px-2 py-1.5">
-                    {sections.map(section => (
+                    {shownSections.map(section => (
                       <div key={section.id}>
                         {section.heading && <div className="px-2 py-1 text-xs">{section.heading}</div>}
                         {section.rows.map(picked => {
@@ -149,6 +245,7 @@ export function SharedAgentModelPicker({
                           const order = index++
                           const reason = picked.hint ?? picked.reason ?? tooltip(route)
                           const price = shelf ? shelfPrice(shelf, locale, words.shelfPrice) : undefined
+
                           const meta = [
                             picked.badges?.includes('default') || picked.note === 'default' ? t.matrixShell.modelRecommended : undefined,
                             picked.tagline ? words.taglines[picked.tagline] : undefined,
@@ -198,6 +295,22 @@ export function SharedAgentModelPicker({
                         )}
                       </div>
                     ))}
+                    {fold.toggle && (
+                      // T3's legacy row trails the list, so unfolding reveals the older models above it.
+                      <button aria-expanded={fold.toggle.expanded}
+                        className="flex min-h-7 w-full items-center rounded-sm px-2 py-1 text-left text-sm text-(--atum-ink-muted) outline-none hover:bg-foreground/[0.09] hover:text-(--atum-ink) focus-visible:bg-foreground/[0.09] focus-visible:text-(--atum-ink)"
+                        data-matrix-model-legacy-toggle
+                        onClick={() => setUnfolded(previous => {
+                          const next = new Set(previous)
+
+                          if (!next.delete(railKey)) {next.add(railKey)}
+
+                          return next
+                        })}
+                        type="button">
+                        {fold.toggle.expanded ? words.hideOlderModels : words.showOlderModels}
+                      </button>
+                    )}
                   </ComboboxList>
                   {children}
                 </div>
@@ -213,14 +326,18 @@ export function SharedAgentModelPicker({
 }
 
 export function SharedAgentModelEffort({
-  model, choice, disabled, onChange
+  model, provider, choice, disabled, onChange
 }: {
   model: string
+  /** The model's picker provider id: its heading drops the family word that provider's mark says (T3's short title). */
+  provider?: string
   choice: PickerEffortChoice
   disabled?: boolean
   onChange: (effort: WorkRelayEffort) => void
 }) {
   const words = useModelPickerCopy()
+  const shortModel = (provider ? resolveModelShortName({ name: model }, driverFor(provider)) : undefined) ?? model
+
   const levels: readonly EffortLevel[] = choice.levels.map(level => {
     const conversationEffort = parseMatrixEffort(level)
 
@@ -239,9 +356,10 @@ export function SharedAgentModelEffort({
         levels={levels}
         levelsLabel={`${words.effort}: ${model}`}
         locked={disabled}
-        modelLabel={<span data-matrix-model-effort-model>{model}</span>}
+        modelLabel={<span data-matrix-model-effort-model title={shortModel === model ? undefined : model}>{shortModel}</span>}
         onSelect={id => {
           const level = WORK_RELAY_EFFORTS.find(value => value === id)
+
           if (level) {onChange(level)}
         }}
         selectedId={choice.selected}

@@ -60,7 +60,8 @@
         "copyright": ["Copyright (c) 2026 T3 Tools Inc."],
         "source": "https://github.com/pingdotgg/t3code/tree/65accaf23cc51563e385f4d3ad84a97eecd95ca0",
         "notes": [
-          "Atum adapts the one-line model row of apps/web/src/components/chat/ModelListRow.tsx (provider mark before the name, hover star, shortcut hint) and the effort column of apps/web/src/components/chat/ComposerModelEffort.tsx (ColumnRow, EffortRows, moveBetweenRows) into apps/desktop/src/matrix/model-picker-list.tsx and model-picker-effort-column.tsx, on Atum primitives, tokens and model-choice contracts."
+          "Atum adapts the one-line model row of apps/web/src/components/chat/ModelListRow.tsx (provider mark before the name, hover star, shortcut hint) and the effort column of apps/web/src/components/chat/ComposerModelEffort.tsx (ColumnRow, EffortRows, moveBetweenRows) into apps/desktop/src/matrix/model-picker-list.tsx and model-picker-effort-column.tsx, on Atum primitives, tokens and model-choice contracts.",
+          "apps/desktop/src/matrix/model-short-name.ts takes modelShortName (packages/provider-core/src/modelShortName.ts) and resolveModelShortName with its driver model families (packages/client-runtime/src/providerClients.ts) as is from commit ed478ae0aec490af4c534626da8bae829f3bc966; the legacy-model fold and the right-arrow pick in apps/desktop/src/matrix/shared-agent-model-picker.tsx follow apps/web/src/components/chat/ModelPickerContent.tsx at the same commit."
         ],
         "licenseFiles": ["texts/MIT.txt", "app/t3code-LICENSE.txt"]
       },
