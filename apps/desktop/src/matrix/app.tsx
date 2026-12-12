@@ -91,7 +91,6 @@ import {
   Messages,
   MoreHorizontal,
   Pencil,
-  Settings,
   UserPlus,
   X
 } from '@/lib/icons'
@@ -486,7 +485,7 @@ import {
   pendingOutgoingEchoes,
   settleOutgoingEcho
 } from './outgoing-echo'
-import { MatrixPanelSearch, MatrixPanelSearchRow } from './panel-search'
+import { MatrixPanelSearch, MatrixPanelSearchRow, MatrixScreenPreferencesButton } from './panel-search'
 import { MatrixPeerIdentityPanel } from './peer-identity-panel'
 import { directRoomWith } from './people'
 import { useMatrixHandleContacts } from './person-handle-contacts'
@@ -8238,6 +8237,10 @@ function MatrixRoster({
           searchScope={searchScope}
           value={rosterFilter}
         />
+        {/* Chat preferences: Settings › Screens › Chat, left of the plus (owner 2026-12-12). */}
+        {onOpenSettings && (
+          <MatrixScreenPreferencesButton data-atum-roster-settings label={t.atum.nav.settings} onOpen={onOpenSettings} />
+        )}
         <MatrixStartChatButton
           canFindPeople={Boolean(snapshot.domainEnabled && window.atumMatrix?.aliases)}
           disabled={snapshot.state !== 'ready'}
@@ -8351,9 +8354,10 @@ function MatrixRoster({
           {coverage.filter(Boolean).join(' · ')}
         </p>}
       </div>
-      {/* The left panel's foot (layout r2 E, owner 2026-11-24): Add friends, then the gear. */}
-      <div className="atum-panel-foot" data-atum-roster-foot>
-        {snapshot.domainEnabled && window.atumMatrix?.aliases ? (
+      {/* The left panel's foot (layout r2 E, owner 2026-11-24): Add friends. Chat preferences moved to the search row
+          (owner 2026-12-12), so the foot shows only when there is a friend to add. */}
+      {snapshot.domainEnabled && window.atumMatrix?.aliases && (
+        <div className="atum-panel-foot" data-atum-roster-foot>
           <button
             className="atum-panel-foot-action"
             disabled={snapshot.state !== 'ready'}
@@ -8363,23 +8367,8 @@ function MatrixRoster({
             <UserPlus aria-hidden className="size-4" />
             {createCopy.addFriendTitle}
           </button>
-        ) : (
-          <span className="flex-1" />
-        )}
-        {onOpenSettings && (
-          <Tip label={t.atum.nav.settings}>
-            <button
-              aria-label={t.atum.nav.settings}
-              className="ak-iconbtn ak-iconbtn--sm"
-              data-atum-roster-settings
-              onClick={onOpenSettings}
-              type="button"
-            >
-              <Settings aria-hidden className="ak-icon" />
-            </button>
-          </Tip>
-        )}
-      </div>
+        </div>
+      )}
       {compact && <span className="sr-only">{copy.title}</span>}
     </aside>
   )

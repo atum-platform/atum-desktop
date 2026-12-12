@@ -18391,6 +18391,114 @@ describe('the rail goes where it is clicked, the first time', () => {
     expect(place('Chats')).toBe('page')
   })
 
+  // Owner 2026-12-12: each screen's own preferences wear sliders, left of the plus on the search row (Search → filter →
+  // sliders → +); the gear is the account's global Settings alone, and no screen keeps a second preferences button.
+  it('puts each screen’s sliders preferences left of its plus and keeps the gear for global Settings', async () => {
+    const friend = { id: '!friend:test', name: 'Friend', membership: 'join' as const, direct: true, encrypted: true,
+      favourite: true, unreadNotifications: 2 }
+    // A Drive this Mac can browse and write to, so its plus has New and Upload.
+    const drive = {
+      ...readyDrive(),
+      read: vi.fn(async () => ({ state: 'ready', revision: 3, rows: [], canGoBack: false, truncated: false, canBrowseLocally: true,
+        folderId: 'root-folder' })),
+      create: vi.fn(),
+      upload: vi.fn()
+    } as unknown as MatrixDriveBridge
+    const { sync } = await launch({
+      drive, pages: workplacePages(), companies: companyWorkspaceWithChannel('!channel:test'),
+      snapshot: { companyWorkspaceEnabled: true, rooms: [assistantRoom, friend] }
+    })
+    const sheet = () => window.document.querySelector<HTMLElement>('[data-matrix-settings]')!
+    const close = () => {
+      fireEvent.keyDown(window.document, { key: 'Escape' })
+      expect(sheet().hidden).toBe(true)
+    }
+    const icon = (control: Element) => [...control.querySelector('svg')!.classList].find(name => name.startsWith('atum-icon-') && name !== 'atum-icon-fill')
+    const go = async (name: string) => {
+      fireEvent.click(within(rail()).getByRole('button', { name }))
+      await settle()
+      sync()
+      await settle()
+    }
+    /** The screen's search row, its one preferences button, and that nothing else on its panel opens preferences. */
+    const preferences = (panel: HTMLElement, label: string) => {
+      const row = panel.querySelector<HTMLElement>('[data-atum-panel-search-row], [data-matrix-company-sidebar-search] > div')!
+      const button = within(row).getByRole('button', { name: label })
+      expect(icon(button)).toBe('atum-icon-sliders-horizontal')
+      expect(panel.querySelectorAll('[data-atum-screen-preferences]')).toHaveLength(1)
+      expect(panel.querySelector('.atum-icon-gear')).toBeNull()
+
+      return { row, button }
+    }
+    const order = (row: HTMLElement) => [...row.querySelectorAll('input, button')]
+      .filter(control => !control.closest('label')?.contains(control) || control.tagName === 'INPUT')
+      .map(control => control.tagName === 'INPUT' ? 'search' : control.hasAttribute('data-atum-screen-preferences') ? 'sliders'
+        : control.hasAttribute('data-atum-create-menu') ? 'plus' : control.hasAttribute('data-atum-roster-filter') ? 'filter' : '?')
+
+    // Chats: Search → Filter → sliders → +. The filter stays its own menu with Unread and Favourites.
+    const chats = window.document.querySelector<HTMLElement>('[data-atum-roster]:not([data-matrix-drive-sidebar]):not([data-matrix-store-sidebar])')!
+    const chat = preferences(chats, 'Settings')
+    expect(order(chat.row)).toEqual(['search', 'filter', 'sliders', 'plus'])
+    expect(chats.querySelector('[data-atum-roster-foot] [data-atum-roster-settings]')).toBeNull()
+    const filter = within(chat.row).getByRole('button', { name: 'Filter' })
+    expect(icon(filter)).toBe('atum-icon-funnel-simple')
+    fireEvent.pointerDown(filter, { button: 0 })
+    const filters = await screen.findByRole('menu')
+    expect(within(filters).getByRole('menuitemradio', { name: /Unread/ })).toBeTruthy()
+    expect(within(filters).getByRole('menuitemradio', { name: /Favourites/ })).toBeTruthy()
+    expect(sheet().hidden).toBe(true)
+    fireEvent.keyDown(filters, { key: 'Escape' })
+    await waitFor(() => expect(screen.queryByRole('menu')).toBeNull())
+    fireEvent.click(chat.button)
+    expect(within(sheet()).getByRole('heading', { name: 'Chat', level: 2 })).toBeTruthy()
+    close()
+
+    // The avatar's Settings keeps the gear and opens General.
+    fireEvent.pointerDown(screen.getByRole('button', { name: /^Account: / }), { button: 0 })
+    const global = await screen.findByRole('menuitem', { name: /Settings/ })
+    expect(icon(global)).toBe('atum-icon-gear')
+    fireEvent.click(global)
+    expect(within(sheet()).getByRole('heading', { name: 'General', level: 2 })).toBeTruthy()
+    close()
+
+    // Drive: Search → sliders → +, storage alone in the foot.
+    await go('Atum Drive')
+    const drivePanel = window.document.querySelector<HTMLElement>('[data-matrix-drive-sidebar]')!
+    const drivePrefs = await waitFor(() => {
+      const found = preferences(drivePanel, 'Settings')
+      expect(order(found.row)).toEqual(['search', 'sliders', 'plus'])
+
+      return found
+    })
+    fireEvent.click(drivePrefs.button)
+    expect(within(sheet()).getByRole('heading', { name: 'Drive', level: 2 })).toBeTruthy()
+    close()
+
+    // Discover: Search → sliders (it has no plus).
+    await go('Discover')
+    const storePanel = window.document.querySelector<HTMLElement>('[data-matrix-store-sidebar]')!
+    const store = preferences(storePanel, 'Settings')
+    expect(order(store.row)).toEqual(['search', 'sliders'])
+    fireEvent.click(store.button)
+    expect(within(sheet()).getByRole('heading', { name: 'Discover', level: 2 })).toBeTruthy()
+    close()
+
+    // Team Space: Search → sliders → +; the foot keeps the company switcher and Add people.
+    await go('Team space')
+    const teamPanel = await waitFor(() => {
+      const panel = window.document.querySelector<HTMLElement>('[data-matrix-company-sidebar]')
+      expect(panel?.querySelector('[data-team-space-settings]')).toBeTruthy()
+
+      return panel!
+    })
+    const team = preferences(teamPanel, 'Settings')
+    expect(order(team.row)).toEqual(['search', 'sliders', 'plus'])
+    expect(teamPanel.querySelector('[data-team-space-foot] [data-team-space-settings]')).toBeNull()
+    fireEvent.click(team.button)
+    expect(within(sheet()).getByRole('heading', { name: 'Team Space', level: 2 })).toBeTruthy()
+    close()
+  })
+
   it.each([false, true])('returns to the last Chat from every rail screen (retained room: %s)', async retainRoom => {
     const personalRoom = { id: '!friend:test', name: 'Friend', membership: 'join' as const, direct: true, encrypted: true }
 

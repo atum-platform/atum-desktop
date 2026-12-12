@@ -41,7 +41,6 @@ import {
   MoreHorizontal,
   Pause,
   RefreshCw,
-  Settings,
   Share,
   Upload,
   X
@@ -105,7 +104,7 @@ import type { MatrixDriveTaskScope } from './drive-selection'
 import { MatrixDriveSyncPill } from './drive-sync-pill'
 import { matrixSyncPillInputFromDrive } from './drive-sync-pill-state'
 import { setMatrixNavLocal } from './navigation-history'
-import { MatrixPanelSearch, MatrixPanelSearchRow } from './panel-search'
+import { MatrixPanelSearch, MatrixPanelSearchRow, MatrixScreenPreferencesButton } from './panel-search'
 import { MatrixPlusMenu, type MatrixPlusMenuItem, plusMenuCopy } from './plus-menu'
 import { useMatrixDriveRailView } from './rail-badges'
 import { $matrixRightPanel, setMatrixRightPanel } from './right-panel'
@@ -149,7 +148,7 @@ export function MatrixDriveSidebar({
 }: {
   compact: boolean
   current: MatrixDriveDestination
-  /** The foot's gear. */
+  /** Drive preferences (Settings › Screens › Drive), on the search row left of the plus. */
   onOpenSettings?(): void
   onSelect(destination: MatrixDriveDestination): void
   /** The title bar's ← →, while this column leads the window's row. */
@@ -270,7 +269,8 @@ export function MatrixDriveSidebar({
         <span className="flex-1" />
         {titleBarAction}
       </div>
-      {/* D: Drive's search (it lists matches in the page) and New (layout r2 D, §4). */}
+      {/* D: Drive's search (it lists matches in the page), Drive preferences, then New, rightmost (layout r2 D, §4;
+          owner 2026-12-12). */}
       <MatrixPanelSearchRow data-matrix-drive-search-row>
         <MatrixPanelSearch
           data-matrix-drive-search
@@ -278,6 +278,9 @@ export function MatrixDriveSidebar({
           onValueChange={next => $matrixDriveQuery.set(next)}
           value={query}
         />
+        {onOpenSettings && (
+          <MatrixScreenPreferencesButton data-matrix-drive-settings label={plus.settings} onOpen={onOpenSettings} />
+        )}
         <MatrixPlusMenu items={plusItems} label={plus.newMenu} screen="drive" />
       </MatrixPanelSearchRow>
       {/* Finder's sidebar on the roster panel itself: Recents, the Drive's own folders as Favorites
@@ -310,9 +313,10 @@ export function MatrixDriveSidebar({
           })}
         </div>
       </nav>
-      {/* The left panel's foot (layout r2 E, owner 2026-11-24): storage, then the gear. */}
-      <div className="atum-panel-foot" data-matrix-drive-foot>
-        {quota && quota.total > 0 ? (
+      {/* The left panel's foot (layout r2 E, owner 2026-11-24): storage. Drive preferences moved to the search row
+          (owner 2026-12-12), so the foot shows only with storage to show. */}
+      {quota && quota.total > 0 && (
+        <div className="atum-panel-foot" data-matrix-drive-foot>
           <div className="flex min-w-0 flex-1 flex-col gap-1 px-2" data-matrix-drive-storage={quota.state}>
             <span className="truncate text-xs text-(--atum-ink-muted)">
               {plus.storage(formatDriveSize(quota.used, locale, quota.total), formatDriveSize(quota.total, locale))}
@@ -330,23 +334,8 @@ export function MatrixDriveSidebar({
               />
             </span>
           </div>
-        ) : (
-          <span className="flex-1" />
-        )}
-        {onOpenSettings && (
-          <Tip label={plus.settings}>
-            <button
-              aria-label={plus.settings}
-              className="ak-iconbtn ak-iconbtn--sm"
-              data-matrix-drive-settings
-              onClick={onOpenSettings}
-              type="button"
-            >
-              <Settings aria-hidden className="ak-icon" />
-            </button>
-          </Tip>
-        )}
-      </div>
+        </div>
+      )}
     </aside>
   )
 }
