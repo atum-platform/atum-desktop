@@ -19,3 +19,21 @@ one read returns all 32 models and each machine keeps its own 16. A
 focused tests across relay, model bootstrap, provider configuration,
 plan capabilities and facts passed. Electron type checking passed.
 Lint found warnings only. No installed client or live account was changed.
+
+## Catalog plan boundary checks
+
+The reviewed implementation at a95d5b7f is unchanged. The expanded tests
+cover 17, 32, 64 and 80 distinct IDs from two through five Macs. Each case
+uses one bootstrap request, returns the union and keeps the original machine
+memberships. A separate guard test accepts 16 on one Mac and rejects 17,
+isLegacy and shortName in the legacy model shape. All 86 focused tests
+passed. Electron types passed and lint reported warnings only.
+
+Desktop 0.20.75 on the mini bundled Work 0.1.41 from a939e2719. A fresh
+disposable home and the installed executable served server.getConfig over
+loopback. Of 17 rows from ten providers, Claude Agent returned 13 including
+ten with isLegacy true. None of the 17 supplied a nonempty shortName.
+The runtime contract permits both fields. This observation cannot establish
+what signed-in providers with empty catalogs in the probe would return.
+Continue deriving short labels locally where needed. This reader change
+does not enable metadata reporting or change the release pin.
