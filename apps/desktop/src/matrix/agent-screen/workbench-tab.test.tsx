@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { I18nProvider } from '@/i18n'
 
 import type { MatrixAgentView, MatrixRoom, MatrixSnapshot } from '../../../shared/matrix'
+import { computerCopy } from '../../../shared/matrix-agent-computer-copy'
 import { matrixAgentScreenText } from '../../../shared/matrix-agent-screen-copy'
 import { MatrixWorkbench } from '../workbench'
 
@@ -93,7 +94,7 @@ function panel(screenRequest?: number, screenTransport?: AgentScreenTransport, o
   )
 }
 
-const screenTab = () => screen.queryAllByRole('tab').find(tab => tab.textContent?.includes(copy.tab))
+const screenTab = () => screen.queryAllByRole('tab').find(tab => tab.textContent?.includes(computerCopy.en.computer))
 
 describe('the Screen tab', () => {
   it('never appears where this build cannot reach the agent’s screen', () => {

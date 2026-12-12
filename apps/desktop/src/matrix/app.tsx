@@ -122,6 +122,8 @@ import {
 } from '../../shared/matrix'
 import { matrixActionCopy } from '../../shared/matrix-action-copy'
 import { matrixAgentNeedsLocalSetup, matrixAssistantReplySettingsShown } from '../../shared/matrix-agent-actions'
+import { computerRoom } from '../../shared/matrix-agent-computer'
+import { computerCopy } from '../../shared/matrix-agent-computer-copy'
 import { matrixAgentDeskText } from '../../shared/matrix-agent-desk-copy'
 import { matrixAgentStatusText } from '../../shared/matrix-agent-status-copy'
 import { appChatCopy } from '../../shared/matrix-app-chat-copy'
@@ -7296,7 +7298,8 @@ function Conversation({
                       participants={typingParticipants}
                       showSenders={showTypingSenders}
                       typing={Boolean(agentTyping)}
-                      watchLabel={matrixAgentDeskText(locale).watch}
+                      watchAccessibleLabel={computerCopy[locale].watchLabel}
+                      watchLabel={computerCopy[locale].watch}
                     />
                   ) : undefined
                 )}
@@ -8696,7 +8699,7 @@ function MatrixAccountView({
   const [workspaceTabs, setWorkspaceTabs] = useState({ scope: '', count: 0 })
   const [documentRequest, setDocumentRequest] = useState(0)
   const [deskRequest, setDeskRequest] = useState(0)
-  const [screenRequest, setScreenRequest] = useState<number | undefined>()
+  const [screenRequest, setScreenRequest] = useState<{ scope: string; serial: number }>()
   const [browserRequest, setBrowserRequest] = useState<{ id: string; url: string; scope: string }>()
   // First run: pick the best plan this Mac already has while the launch screen shows (owner 2026-11-27).
   useFirstRunAutoPick(snapshot)
@@ -9609,13 +9612,13 @@ function MatrixAccountView({
 
   // Watch on the working line of an agent's own chat (cloud or relay mode alike).
   const screenAgent = !conversationInfo ? matrixAgentDeskAgent(snapshot, room) : undefined
-  const deskEligible = Boolean(screenAgent)
+  const deskEligible = Boolean(screenAgent && computerRoom(room, snapshot.identity?.userId, screenAgent))
 
   const screenTransport = agentScreenTransport()
   const screenActivity = room && deskEligible ? roomAgentActivity(snapshot, room.id) : undefined
   const screenOwner = snapshot.identity
 
-  const screenScope = room && screenAgent && screenOwner
+  const screenScope = room && screenAgent && screenOwner && deskEligible
     ? JSON.stringify([screenOwner.userId, screenOwner.deviceId, room.id, screenAgent.principal])
     : undefined
 
@@ -9640,10 +9643,11 @@ function MatrixAccountView({
   const screenShown = screenStatus.available
   const screenRunning = screenStatus.running || agentScreenNativeRunning(screenActivity)
 
-  // The agent's Screen opens only on demand, from Watch (owner 12-07: no auto-open on a run or browser step).
+  // Only a click opens Computer. A delayed request must never open a different room.
   const watchDesk = () => {
+    if (!screenScope) {return}
     openWorkspace('workbench')
-    setScreenRequest(value => (value ?? 0) + 1)
+    setScreenRequest(value => ({ scope: screenScope, serial: (value?.serial ?? 0) + 1 }))
   }
 
   const openThreads = (rootId?: string) => {
@@ -10578,7 +10582,7 @@ function MatrixAccountView({
           setPinnedRoomId(null)
           setThreadView(next)
         }}
-        onWatchDesk={screenShown && screenRunning && deskEligible ? watchDesk : undefined}
+        onWatchDesk={deskEligible && (window.atumMatrix.agentComputer || (screenShown && screenRunning)) ? watchDesk : undefined}
         pinsOpen={pinsOpen}
         settled={settled}
         snapshot={roomView}
@@ -11494,13 +11498,13 @@ function MatrixAccountView({
                 setDriveActive(true)
               }}
               onPercentChange={setWorkspacePercent}
-              onScreenRequestConsumed={serial => setScreenRequest(current => (current === serial ? undefined : current))}
+              onScreenRequestConsumed={serial => setScreenRequest(current => (current?.serial === serial ? undefined : current))}
               onTabCountChange={reportWorkspaceTabs}
               onWidthChange={setSidePanelWidth}
               percent={workspacePercent}
               preferredWidth={sidePanelWidth}
-              screenRequest={screenRequest}
-              screenTransport={screenShown ? screenTransport ?? undefined : undefined}
+              screenRequest={screenRequest && screenRequest.scope === screenScope ? screenRequest.serial : undefined}
+              screenTransport={deskEligible && screenShown && screenRunning ? screenTransport ?? undefined : undefined}
               snapshot={snapshot}
               terminalRequest={terminalRequest}
               windowControls={

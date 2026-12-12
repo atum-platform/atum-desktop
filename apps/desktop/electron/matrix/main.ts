@@ -343,6 +343,7 @@ import {
   type MatrixAgentChatsBinding,
   requestBoundMatrixAgentChats
 } from './agent-chats'
+import { registerMatrixAgentComputerIpc } from './agent-computer'
 import { MatrixAgentContent } from './agent-content'
 import {
   MatrixAgentDefinitionError,
@@ -2133,6 +2134,7 @@ let account: MatrixAccount
 const teamSpaceWave2 = teamSpaceWave2CapabilityCache(() =>
   account.teamSpaceWave2('capabilities', teamSpaceWave2Routes.capabilities(), AbortSignal.timeout(15_000)))
 
+let agentComputer: ReturnType<typeof registerMatrixAgentComputerIpc> | undefined
 let stopAgentScreen: (() => void) | undefined
 let lastAgentScreenScope: string | undefined
 
@@ -2140,6 +2142,14 @@ function agentScreenScope(): string | undefined {
   const scope = !closing && account?.appScope()
 
   return scope ? JSON.stringify([scope.accountKey, scope.generation]) : undefined
+}
+
+/** The hub resolves this native grant to the device and independently checks the owner principal. */
+async function readAgentDisplayOwner() {
+  const { principal: ownerPrincipal } = await account.readDomain(false)
+  const { userId, deviceId, accessToken } = account.sdkConfiguration()
+
+  return { ownerPrincipal, userId, deviceId, accessToken }
 }
 
 /** The root encrypted credential file; subscription keys take an account-scoped view of it. */
@@ -8056,6 +8066,8 @@ function publish(next: MatrixSnapshot) {
     officialAccounts: official?.accounts,
     founder: matrixFounderView(official, next.founderChat, next.identity?.userId)
   }
+  // Revoke even when a room or device changes without any further tool frames.
+  agentComputer?.reconcile()
   cachedRoster = cachedRosterView(state, explicitDomainRevoked)
 
   if (!state.identity && !closing && account) {
@@ -18411,6 +18423,7 @@ function endChatSession(): Promise<void> {
     resetDeviceControlReadyChecks()
     deviceControlOwner = undefined
     matrixDeviceStopFence?.('sign_out')
+    agentComputer?.stop()
     await nativeMacSsh?.disconnect().catch(() => console.warn('[Device] native SSH revoke pending after session end'))
     const workDevice = deviceIdentity?.enrollment()?.deviceServiceId
     deviceIdentity?.signOut('sign_out')
@@ -20390,6 +20403,32 @@ async function start() {
       }
     })
   )
+  agentComputer = registerMatrixAgentComputerIpc(ipcMain, {
+    assertSender: event => requireMatrixCaller(event, ui?.webContents, UI_URL),
+    scope: agentScreenScope,
+    snapshot: () => state,
+    device: () => account.identity(),
+    placement: ({ roomId, agentPrincipal }) => {
+      const agent = agentOfRoom(roomId)
+
+      if (!agent || agent.closed || agent.agentPrincipal !== agentPrincipal || isActivelyMovingAgent(agent)) {return}
+
+      return { cloudRoute: isCloudOnlyAgent(agent) || isCloudAgent(agent), role: cloudAgentMacRole(agent) }
+    },
+    credentials: async () => {
+      const host = hosts.get('human')
+      const owner = account.identity()
+
+      if (!config.domain || operation || sessionEnding || !host || !owner ||
+          host.identity.userId !== owner.userId || host.identity.deviceId !== owner.deviceId) {
+        throw new Error('matrix_not_ready')
+      }
+
+      // Like Screen this is a read. The controller independently checks its owner-DM record.
+      // A turn admission would also exclude the platform's verified untyped signup room.
+      return readAgentDisplayOwner()
+    }
+  })
   stopAgentScreen = registerMatrixAgentScreenIpc(ipcMain, {
     assertSender: event => requireMatrixCaller(event, ui?.webContents, UI_URL),
     scope: agentScreenScope,
@@ -20403,12 +20442,7 @@ async function start() {
         !room.assistant || !isAssistantRoom(room, identity.userId, agent.userId)
       ) {return undefined}
 
-      // As with S1 source-authority, use the native owner's own Matrix/MAS grant.
-      // The hub resolves the token to this Matrix device and checks the owner principal itself.
-      const { principal: ownerPrincipal } = await account.readDomain(false)
-      const { userId, deviceId, accessToken } = account.sdkConfiguration()
-
-      return { ownerPrincipal, userId, deviceId, accessToken }
+      return readAgentDisplayOwner()
     },
     matrixDevice: () => account.sdkConfiguration(),
     continue: async ({ roomId, request }, transactionId) => {
@@ -27994,6 +28028,7 @@ async function start() {
             // WS-4: a local Stop already ran above the operation lock; now that sign-out is really
             // happening, fence with sign_out FIRST, synchronously, before any await (account epoch bump).
             matrixDeviceStopFence?.('sign_out')
+            agentComputer?.stop()
             // S1 WS-3b: the device fence comes first and is synchronous: the account epoch moves on
             // and the hub connection closes with a signed Stop (WS-4's stop.ts joins it here).
             await nativeMacSsh?.disconnect()
@@ -28432,6 +28467,7 @@ if (stagedRecovery === 'exiting') {
 
         const driveStop = timedStop('drive', () => drive?.dispose())
         closing = true
+        agentComputer?.stop()
         resetOwnerUnlockRetry()
         // Quitting is not a revocation: Work's gate closes without a cutoff, then its server stops.
         const workStop = timedStop('work', () => work?.quit())
@@ -28537,6 +28573,7 @@ if (stagedRecovery === 'exiting') {
         log: line => console.warn(line),
         forceCleanup: () => {
           closing = true
+          agentComputer?.stop()
           resetOwnerUnlockRetry()
           localBrain?.killNow()
           ownedBackgroundChildren.killNow()

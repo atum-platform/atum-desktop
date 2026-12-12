@@ -980,10 +980,11 @@ it('projects the answer, reasoning and Hermes tool labels for its own session, n
     state: 'complete',
     text: 'done',
     reasoning: 'Weighing the question',
-    tools: [{ name: 'Terminal', state: 'complete', summary: 'Completed', detail: 'ls -la ~/Projects' }]
+    tools: [{ name: 'Terminal', state: 'complete', summary: 'Completed' }]
   })
   const published = JSON.stringify(onActivity.mock.calls)
   expect(published).not.toContain('private')
+  expect(published).not.toContain('ls -la')
   expect(published).not.toContain('must not render')
   expect(published).not.toContain('spinner')
   expect(published).not.toContain('too late')
@@ -1139,7 +1140,7 @@ it('shows a complete reasoning block in place of the thinking so far, and bounds
 
   f.emit('reasoning.delta', { text: 'partial' })
   f.emit('reasoning.available', { text: 'I will list the folder first.' })
-  f.emit('tool.start', { name: 'terminal', context: 'x'.repeat(500) })
+  f.emit('tool.start', { name: 'read_file', context: 'x'.repeat(500) })
   finish(f)
   await pending
 

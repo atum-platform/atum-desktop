@@ -13,8 +13,8 @@ export interface MatrixHermesActivityTool {
   state: 'running' | 'complete'
   /** Native-authored state label; never tool input, output, or provider text. */
   summary?: 'Running' | 'Completed'
-  /** Hermes's own short description of the call (its `context`, e.g. a command or
-   * file), bounded; never the raw arguments or result. */
+  /** Hermes's own short description of the call (its `context`), bounded. Command
+   * and code previews, arguments and results never travel in this projection. */
   detail?: string
 }
 

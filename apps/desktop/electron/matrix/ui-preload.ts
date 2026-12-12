@@ -24,6 +24,7 @@ import {
   type MatrixCommand,
   type MatrixUiBridge
 } from '../../shared/matrix'
+import { MATRIX_AGENT_COMPUTER_IPC } from '../../shared/matrix-agent-computer'
 import { type AgentScreenStreamEvent, MATRIX_AGENT_SCREEN_IPC } from '../../shared/matrix-agent-screen'
 import { MATRIX_AGENT_SOURCES_IPC } from '../../shared/matrix-agent-sources'
 import { MATRIX_CLIPBOARD_IPC } from '../../shared/matrix-clipboard'
@@ -74,6 +75,20 @@ import {
 const invoke = (kind: string) => ipcRenderer.invoke(channel.ui, { kind })
 
 const bridge: MatrixUiBridge = {
+  agentComputer: {
+    watch: (id, target) => ipcRenderer.invoke(MATRIX_AGENT_COMPUTER_IPC.watch, id, target),
+    read: id => ipcRenderer.invoke(MATRIX_AGENT_COMPUTER_IPC.read, id),
+    close: id => ipcRenderer.send(MATRIX_AGENT_COMPUTER_IPC.close, id),
+    subscribe: (id, change) => {
+      const listener = (_event: Electron.IpcRendererEvent, streamId: string, clear: boolean) => {
+        if (streamId === id) {change(clear)}
+      }
+
+      ipcRenderer.on(MATRIX_AGENT_COMPUTER_IPC.change, listener)
+
+      return () => ipcRenderer.removeListener(MATRIX_AGENT_COMPUTER_IPC.change, listener)
+    }
+  },
   agentScreen: {
     request: input => ipcRenderer.invoke(MATRIX_AGENT_SCREEN_IPC.request, input),
     connect: (ticket, id) => ipcRenderer.invoke(MATRIX_AGENT_SCREEN_IPC.stream, ticket, id),

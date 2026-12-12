@@ -35,6 +35,7 @@ import type { MatrixExecutionPolicyBridge, MatrixExecutionPolicyView } from './e
 import type { LookPackPublished, LookRoomAccountData } from './look-pack'
 import type { MatrixAgentAttributionBridge } from './matrix-agent-attribution'
 import type { MatrixAgentDeskBridge } from './matrix-agent-desk'
+import type { MatrixAgentComputerBridge } from './matrix-agent-computer'
 import type { MatrixAgentScreenBridge } from './matrix-agent-screen'
 import type { MatrixAgentSourcesBridge } from './matrix-agent-sources'
 import type { MatrixAliasBridge } from './matrix-aliases'
@@ -574,6 +575,8 @@ export interface MatrixMessage {
   threadRootId?: string
   /** Carries a standard `m.thread` relation even when flattened into a non-threaded DM timeline. */
   inThread?: true
+  /** Exact m.thread root when a private DM is flattened for display. */
+  flatThreadRootId?: string
   /** An `m.notice`: automated status, such as the assistant saying it held a reply. Never an
    * answer: it marks nothing answered and carries no answer actions. */
   notice?: boolean
@@ -2406,6 +2409,7 @@ export interface MatrixSubscriptionsBridge {
 
 export interface MatrixUiBridge {
   agentScreen?: MatrixAgentScreenBridge
+  agentComputer?: MatrixAgentComputerBridge
   /** Closed renderer failure diagnostics written by main to main.log; never message text or ids. */
   windowFailureDiagnostic?(value: MatrixWindowFailureDiagnostic): void
   awareness?: MatrixAwarenessBridge

@@ -188,9 +188,9 @@ class MatrixHermesActivityProjection {
       return
     }
 
-    // Hermes's own one-line context, flattened and bounded; never the raw arguments.
+    // For terminal and execute_code even a short context can be the entire command.
     const detail =
-      typeof value?.context === 'string'
+      value?.name !== 'terminal' && value?.name !== 'execute_code' && typeof value?.context === 'string'
         ? value.context.replace(/\s+/g, ' ').trim().slice(0, MAX_ACTIVITY_DETAIL_CHARS)
         : ''
 

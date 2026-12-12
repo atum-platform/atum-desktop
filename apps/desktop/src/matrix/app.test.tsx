@@ -24,9 +24,8 @@ import {
   type MatrixUiBridge
 } from '../../shared/matrix'
 import { matrixActionCopy } from '../../shared/matrix-action-copy'
-import { matrixAgentDeskText } from '../../shared/matrix-agent-desk-copy'
+import { computerCopy } from '../../shared/matrix-agent-computer-copy'
 import type { MatrixAgentScreenBridge } from '../../shared/matrix-agent-screen'
-import { matrixAgentScreenText } from '../../shared/matrix-agent-screen-copy'
 import type { MatrixAssistantCardsBridge } from '../../shared/matrix-assistant-card'
 import { MATRIX_ASSISTANT_ROOM_TYPE } from '../../shared/matrix-assistant-room'
 import { defaultMatrixCheckInSettings, emptyMatrixCheckInLedger } from '../../shared/matrix-check-ins'
@@ -3353,11 +3352,59 @@ describe('isolated Matrix composition', () => {
     )
   })
 
+  it('offers Watch without a browser and follows the next exact owner event only while Computer stays open', async () => {
+    const { emit, bridge } = fixture()
+    const watch = vi.fn(async () => true)
+    const close = vi.fn()
+
+    bridge.agentComputer = {
+      watch, close, subscribe: () => () => {}, read: async () => ({ state: 'waiting' })
+    }
+
+    const rooms = controlsState.rooms.map(each => ({ ...each, agentPrincipal: 'cloud-t' }))
+
+    const agents: MatrixAgentView[] = [{
+      principal: 'cloud-t', userId: '@atum:test', ready: true, isDefault: false, atumModel: true,
+      hermes: 'ready', answering: 'cloud'
+    }]
+
+    const state = { ...controlsState, rooms, agents, typing: ['@atum:test'] }
+    emit(state)
+    const button = await screen.findByRole('button', { name: computerCopy.en.watchLabel })
+    expect(button.textContent).toBe(computerCopy.en.watch)
+    expect(watch).not.toHaveBeenCalled()
+    fireEvent.click(button)
+    await screen.findByText(computerCopy.en.waiting)
+    expect(watch).toHaveBeenLastCalledWith(expect.any(String), {
+      roomId: state.roomId, agentPrincipal: 'cloud-t', eventId: '$request', threadId: ''
+    })
+    const next = { ...state, messages: [...state.messages, { ...state.messages[0]!, id: '$next' }] }
+    emit(next)
+    await waitFor(() => expect(watch).toHaveBeenLastCalledWith(expect.any(String), expect.objectContaining({ eventId: '$next' })))
+    expect(close).toHaveBeenCalled()
+    close.mockClear()
+    emit({ ...next, rooms: rooms.map(each => ({
+      ...each, agentPrincipal: undefined,
+      participants: [...each.participants!, { userId: '@third:test', membership: 'join' }]
+    })) })
+    await screen.findByText(computerCopy.en.unavailable)
+    expect(close).toHaveBeenCalledOnce()
+    expect(screen.queryByRole('button', { name: computerCopy.en.watchLabel })).toBeNull()
+    const tab = screen.getAllByRole('tab').find(el => el.textContent?.includes(computerCopy.en.computer))!
+    fireEvent.click(within(tab.parentElement!).getByRole('button', { name: /close/i }))
+    await waitFor(() => expect(screen.queryByText(computerCopy.en.unavailable)).toBeNull())
+    watch.mockClear()
+    emit({ ...next, messages: [...next.messages, { ...state.messages[0]!, id: '$later' }] })
+    await screen.findByRole('button', { name: computerCopy.en.watchLabel })
+    expect(watch).not.toHaveBeenCalled()
+    emit({ ...next, rooms: rooms.map(each => ({ ...each, membersPartial: true as const })) })
+    await waitFor(() => expect(screen.queryByRole('button', { name: computerCopy.en.watchLabel })).toBeNull())
+  })
+
   // Owner 12-07 (REQ-BOT-SCREEN-ON-DEMAND-01): the agent's Screen never opens by itself; Watch opens it on demand.
   it('never auto-opens the agent Screen while it works; Watch opens it, and a closed Screen stays closed next turn', async () => {
     const { emit, bridge } = fixture()
-    const watch = matrixAgentDeskText('en').watch
-    const screenCopy = matrixAgentScreenText('en')
+    const watch = computerCopy.en.watchLabel
 
     const request = vi.fn(async (input: Parameters<MatrixAgentScreenBridge['request']>[0]) =>
       input.request.op === 'status'
@@ -3366,7 +3413,7 @@ describe('isolated Matrix composition', () => {
     )
 
     bridge.agentScreen = { request, connect: vi.fn(), send: vi.fn(), acknowledge: vi.fn(), disconnect: vi.fn(), subscribe: vi.fn(() => () => {}) } as unknown as MatrixAgentScreenBridge
-    const screenTab = () => screen.queryAllByRole('tab').find(tab => tab.textContent?.includes(screenCopy.tab))
+    const screenTab = () => screen.queryAllByRole('tab').find(tab => tab.textContent?.includes(computerCopy.en.computer))
 
     const agents: MatrixAgentView[] = [
       { principal: 'cloud-t', userId: '@atum:test', ready: false, isDefault: false, atumModel: true, hermes: 'unavailable', answering: 'cloud' }

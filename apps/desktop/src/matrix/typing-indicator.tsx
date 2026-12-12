@@ -167,6 +167,7 @@ export function MatrixTypingIndicator({
   participants = [],
   showSenders = false,
   typing = false,
+  watchAccessibleLabel,
   watchLabel
 }: {
   agentWorking?: boolean
@@ -180,6 +181,7 @@ export function MatrixTypingIndicator({
   /** Group chats and Team Space channels/conversations show who is typing alongside the bubble. */
   showSenders?: boolean
   typing?: boolean
+  watchAccessibleLabel?: string
   watchLabel?: string
 }) {
   const { locale } = useI18n()
@@ -278,6 +280,7 @@ export function MatrixTypingIndicator({
         <TypingBubble />
         {onWatch && watchLabel && (
           <button
+            aria-label={watchAccessibleLabel}
             className="ak-btn ak-btn--plain ak-btn--sm shrink-0"
             data-matrix-agent-watch
             onClick={onWatch}
