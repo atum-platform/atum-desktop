@@ -7272,6 +7272,7 @@ function Conversation({
                     <p className="self-center justify-self-center text-(--atum-ink-muted)">{copy.empty}</p>
                   )
                 }
+                hasEarlierAppHistory={Boolean(appHistory.hasMore && appHistory.nextCursor)}
                 // A channel's history opens on its intro once nothing older is left to load.
                 leading={
                   firstRunHere || firstRunSkippedHere ? firstRunCard : companyChannel && snapshot.historyStart && snapshot.roomId === room.id ? (
