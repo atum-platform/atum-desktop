@@ -52,7 +52,6 @@ function watchAgentScreenStatus(
 
 interface ScreenProbe {
   scope: string
-  run: string | undefined
   available: boolean
   running: boolean
 }
@@ -76,7 +75,6 @@ export function useAgentScreenStatus(
       if (refused) {refusedScope.current = scope}
       setProbe({
         scope,
-        run,
         available: status !== null,
         running: status?.running === true
       })
@@ -85,7 +83,8 @@ export function useAgentScreenStatus(
 
   if (probe?.scope !== scope || !transport) {return { available: false, running: false }}
 
-  return { available: probe?.available === true, running: Boolean(run && probe?.run === run && probe.running) }
+  // Losing a typing pulse or changing turns must not tear down an existing browser lease.
+  return { available: probe?.available === true, running: probe?.running === true }
 }
 
 /** The controller verifies the event in the bound room. Use a visible agent message or waiting

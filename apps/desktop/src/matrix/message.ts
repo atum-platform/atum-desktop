@@ -752,6 +752,7 @@ export function matrixMessage(
     ...(!failed && isWorkQuestionRequest(original) ? { askedFromWork: true as const } : {}),
     ...(thread ? { thread: true, threadRootId } : {}),
     ...(standardThread ? { inThread: true as const } : {}),
+    ...(standardThread && !thread && own ? { flatThreadRootId: relation.event_id as string } : {}),
     ...(!failed && original.msgtype === 'm.notice' ? { notice: true } : {}),
     ...(reactions ? { reactions } : {}),
     ...(checkIn ? { checkIn } : {}),
