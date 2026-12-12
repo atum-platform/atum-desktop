@@ -15,3 +15,5 @@ Also on `main` since 0.20.75 and riding along:
 
 Acceptance: the in-app update 0.20.75 -> 0.20.76 on the Mac mini, then staged rollout. 0.20.75 itself is still on
 beta at 10%, awaiting the owner's in-app Restart on the mini (stable stays 0.20.73 until it passes).
+
+Copy (copy owner Neon, locked 2026-12-12): the #349 restart strings were corrected before this cut. "Agent browser" becomes "Atum's browser" (the check inspects Atum's built-in browser); the Work-pair refusal no longer promises a fixed build; the app-menu refusal drops "yet" (some refusals are permanent); VI drops the stiff "nó". ja/zh/zh-hant got the same browser accuracy fix and remain drafts.

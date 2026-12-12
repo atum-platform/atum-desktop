@@ -224,7 +224,7 @@ describe('SoftwareUpdate', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Restart to update' }))
     await waitFor(() => expect(screen.getByText(
-      'This update can’t replace the Work version you’re running. Check for updates to get a fixed version.'
+      'This update isn’t compatible with your current version of Work. Check for updates to look for a newer version.'
     )).toBeTruthy())
     expect(container.textContent).not.toContain('Finish current work')
   })
