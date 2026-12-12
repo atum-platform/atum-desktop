@@ -152,14 +152,44 @@ export function messageRevealBudget(groups: readonly MessageGroup[], messageInde
   return groupIndex < 0 ? 0 : groups.slice(groupIndex).reduce((total, group) => total + group.weight, 0)
 }
 
-/** Distance from the viewport's top position to the transcript's bottom before a prepend. */
-export function transcriptPrependAnchor(scrollHeight: number, scrollTop: number): number {
-  return scrollHeight - scrollTop
+/** Rows on screen, top first, with each row's offset from the viewport's top edge. */
+export type TranscriptAnchor = readonly { row: Element; top: number }[]
+
+/** Capture the rows the reader can see. Rows are keyed by group ID, so React keeps these nodes across a
+ * prepend, except a leading reply that the page's user message pulls into its turn: the next row covers it. */
+export function transcriptAnchor(viewport: HTMLElement): TranscriptAnchor {
+  const { bottom, top: edge } = viewport.getBoundingClientRect()
+  const anchor: { row: Element; top: number }[] = []
+
+  for (const row of viewport.querySelectorAll('[data-transcript-row]')) {
+    const rect = row.getBoundingClientRect()
+
+    if (rect.bottom > edge) {
+      anchor.push({ row, top: rect.top - edge })
+    }
+
+    if (rect.top >= bottom) {
+      break
+    }
+  }
+
+  return anchor
 }
 
-/** The scrollTop that keeps the same content in view after older rows were prepended. */
-export function transcriptScrollTop(scrollHeight: number, anchor: number): number {
-  return Math.max(0, scrollHeight - anchor)
+/** Put the first surviving row back at its offset. Only content above it moves it, so a live append below
+ * is a no-op, and a native scroll-anchoring adjustment that already ran leaves nothing to correct. */
+export function restoreTranscriptAnchor(viewport: HTMLElement, anchor: TranscriptAnchor) {
+  const kept = anchor.find(({ row }) => row.isConnected)
+
+  if (!kept) {
+    return
+  }
+
+  const delta = kept.row.getBoundingClientRect().top - viewport.getBoundingClientRect().top - kept.top
+
+  if (delta) {
+    viewport.scrollTop += delta
+  }
 }
 
 /** A history page introduces a new oldest ID while retaining part of the prior window. */
@@ -305,7 +335,7 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
 
   const hiddenCount = firstVisibleGroupIndex(groups, renderBudget)
   const visibleGroups = hiddenCount > 0 ? groups.slice(hiddenCount) : groups
-  const restoreFromBottomRef = useRef<number | null>(null)
+  const restoreAnchorRef = useRef<TranscriptAnchor | null>(null)
   const historyBusyRef = useRef(false)
   const historyHasMoreRef = useRef(true)
   const historyGenerationRef = useRef(0)
@@ -418,7 +448,7 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
   const showEarlier = useCallback(() => {
     const el = scrollRef.current
 
-    restoreFromBottomRef.current = el ? transcriptPrependAnchor(el.scrollHeight, el.scrollTop) : null
+    restoreAnchorRef.current = el ? transcriptAnchor(el) : null
     setRenderBudget(budget => budget + RENDER_BUDGET)
   }, [scrollRef])
 
@@ -429,14 +459,20 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
     historyBusyRef.current = false
     historyHasMoreRef.current = true
     historyPageRef.current = null
-    restoreFromBottomRef.current = null
+    restoreAnchorRef.current = null
   }, [loadEarlier, sessionKey])
 
   useLayoutEffect(() => {
     const el = scrollRef.current
     const page = historyPageRef.current
 
-    if (page && !page.received && transcriptPagePrepended(page.messageIds, messageIds)) {
+    if (page && !page.received) {
+      // A live append or edit can commit while the request is in flight. Keep the anchor for the
+      // page itself; spending it here left the later prepend with nothing to restore.
+      if (!transcriptPagePrepended(page.messageIds, messageIds)) {
+        return
+      }
+
       page.received = true
 
       // A server page can cross the in-memory render budget. Expose one render page in the
@@ -448,9 +484,9 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
       }
     }
 
-    if (el && restoreFromBottomRef.current != null) {
-      el.scrollTop = transcriptScrollTop(el.scrollHeight, restoreFromBottomRef.current)
-      restoreFromBottomRef.current = null
+    if (el && restoreAnchorRef.current) {
+      restoreTranscriptAnchor(el, restoreAnchorRef.current)
+      restoreAnchorRef.current = null
     }
 
     if (page?.received) {
@@ -470,6 +506,11 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
     const atStart = () => {
       frame = 0
 
+      // The reader may keep scrolling while a page is in flight; follow them, not the request.
+      if (historyPageRef.current && !historyPageRef.current.received && restoreAnchorRef.current) {
+        restoreAnchorRef.current = transcriptAnchor(el)
+      }
+
       if (
         el.scrollTop > 48 ||
         el.scrollHeight <= el.clientHeight ||
@@ -486,7 +527,7 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
       }
 
       historyBusyRef.current = true
-      restoreFromBottomRef.current = transcriptPrependAnchor(el.scrollHeight, el.scrollTop)
+      restoreAnchorRef.current = transcriptAnchor(el)
       const generation = historyGenerationRef.current
       const pending = { messageIds: new Set(messageIds), received: false }
       historyPageRef.current = pending
@@ -515,7 +556,7 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
                 !pending.received
               ) {
                 historyPageRef.current = null
-                restoreFromBottomRef.current = null
+                restoreAnchorRef.current = null
               }
             })
           )
@@ -620,6 +661,7 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
                   isVirtualizedGroup(indexInVisible, visibleGroups.length) &&
                     '[contain-intrinsic-size:auto_37.5rem] [content-visibility:auto]'
                 )}
+                data-transcript-row=""
                 key={group.id}
               >
                 <MessageRenderBoundary resetKey={messageSignature}>

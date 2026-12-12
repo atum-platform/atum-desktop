@@ -1,0 +1,79 @@
+# Chat history scroll anchor · December 12, 2026
+
+REQ-CHAT-HISTORY-JUMP-01. A desktop user saw the transcript jump once in
+Skinexa on 0.20.75. Nothing proves which path caused that incident. This
+change fixes a race in the history loader that reproduces the symptom.
+
+## The race
+
+`ThreadMessageList` (`apps/desktop/src/components/assistant-ui/thread/list.tsx`)
+fetches an older page when the reader nears the top of a room. It saved the
+distance from the scroll position to the transcript's bottom, then restored
+that distance at the next layout pass. That pass was often a live message
+arriving below the reader rather than the page. Example: the reader is at
+scrollTop 20 in a 1000px transcript, an 80px message appends, and then the
+400px page prepends. The append spent the restore and moved the view to 100.
+The page then landed with nothing left to restore, so the view stayed at 100
+instead of 420.
+
+## The fix
+
+- Save the rows on screen and each row's offset from the viewport top. The
+  rows are the group nodes, keyed by group ID, which React keeps across a
+  prepend. Restore the first row still connected to the DOM. Only content
+  above that row can move it, so an append below it changes nothing. If
+  Chromium's native anchoring (`overflow-anchor: auto` once the reader has
+  scrolled up, `src/styles.css`) has already corrected the position, there is
+  nothing left to correct.
+- While a page is in flight, a layout pass that does not prepend that page
+  keeps the saved rows. This uses the existing `transcriptPagePrepended`.
+- If the reader keeps scrolling while the page loads, the saved rows are
+  re-captured from the existing rAF-throttled scroll handler.
+- Sometimes the window opens on a reply whose user message is still on the
+  server. When the page brings that message, the reply's row is re-keyed into
+  the new turn and unmounted. The next saved row covers this case.
+- No other behavior changed. `use-stick-to-bottom` still owns following at the
+  bottom. The bounded render budget, the room-change reset, and retiring the
+  anchor after a filtered or failed page all work as before.
+
+The from-bottom helpers `transcriptPrependAnchor` and `transcriptScrollTop`
+were removed. `transcriptAnchor` and `restoreTranscriptAnchor` replace them.
+
+## Verification
+
+`list.lifecycle.test.tsx` renders the real component under an assistant-ui
+external-store runtime with `use-stick-to-bottom`. A layout model gives
+jsdom row heights, scroll geometry and fake animation frames. Eight cases:
+
+| Case | Before | After |
+| --- | --- | --- |
+| Append while the page is in flight (stays at 20), then the prepend | 100 / 100 | 20 / 420 |
+| One snapshot that prepends and appends | 500 | 420 |
+| Reader scrolls from 20 to 150 during the load | 420 | 550 |
+| Page crosses the 300-part render budget | 100 | 420 |
+| Prepend re-keys the visible reply into a new turn | 420 (single-row anchor: 20) | 420 |
+| Filtered or failed page, then a retry | pass | pass |
+| Room change with a page in flight | pass | pass |
+| Following at the bottom on append | pass | pass |
+
+"Before" is the original `list.tsx` with only the row marker added. All five
+regression cases failed there and pass now.
+
+From `apps/desktop`:
+
+- Vitest UI project on `src/components/assistant-ui/thread/` and
+  `src/matrix/composer-dock.test.tsx`: 55 tests passed.
+- ESLint on `src/components/assistant-ui/thread/`: clean.
+- `tsc -p . --noEmit`: no errors in the changed files.
+
+Dependencies came from the main checkout's `node_modules`, linked read-only
+and removed afterward. In that environment, `@assistant-ui/react-streamdown`
+does not resolve. Three markdown test files and nine tsc errors in untouched
+markdown/highlighter files fail on that import. They are unrelated to this
+change.
+
+## Limits
+
+This change has not been checked in a real Chromium build or the installed
+app. jsdom has no native scroll anchoring. Also, nothing ties this race to
+the user's report, so their exact incident is still unconfirmed.
