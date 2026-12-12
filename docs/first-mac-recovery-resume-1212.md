@@ -112,3 +112,7 @@ The correction passed 282 tests across 13 suites, including sign-out and
 a synthetic second device restoring a matching setup without creating a
 new identity, default or backup. The full SDK is not run against a live
 account. Offline or ambiguous server state may still require a retry.
+
+## Integration on December 12
+
+Merged Desktop main at 3f350719 after the independent second review cleared d7396691. The intervening panel and Preferences changes touched no recovery files. Installed-client acceptance remains outstanding.

@@ -20,7 +20,6 @@ import {
   PencilLine,
   Plus,
   SearchIcon,
-  Settings,
   UserPlus
 } from '@/lib/icons'
 import { AppViewOverlayHold } from '@/store/use-app-view-overlay'
@@ -86,7 +85,7 @@ import {
 } from './company-space-store'
 import { CompanySpaceTabs } from './company-space-tabs'
 import { CompanyWalletDrawer } from './company-wallet'
-import { MatrixPanelSearch } from './panel-search'
+import { MatrixPanelSearch, MatrixScreenPreferencesButton } from './panel-search'
 import { MatrixPlusMenu, type MatrixPlusMenuItem, usePlusMenuCopy } from './plus-menu'
 import { $matrixRightPanel, setMatrixRightPanel } from './right-panel'
 import { RosterBadge } from './roster-badge'
@@ -3492,7 +3491,7 @@ export function MatrixCompanyWorkspace({ accountKey, activeRoomId, activity: syn
       <TeamSpaceSidebar compactFull={compact && compactPane === 'sidebar'}
         footer={
           // The left panel's foot (layout r2 E, owner 2026-11-24): the company switcher (it opens upward),
-          // Add people, then the gear.
+          // Add people. Team Space preferences sit on the search row, left of the plus (owner 2026-12-12).
           <div className="atum-panel-foot" data-matrix-company-title data-team-space-foot>
             {orderedCompanies.length > 0 ? (
               <CompanyMenu
@@ -3547,14 +3546,6 @@ export function MatrixCompanyWorkspace({ accountKey, activeRoomId, activity: syn
                 </button>
               </Tip>
             )}
-            {selectedCompanyId && (
-              <Tip label={plusCopy.settings}>
-                <button aria-label={plusCopy.settings} className="ak-iconbtn ak-iconbtn--sm" data-team-space-settings
-                  onClick={() => requestMatrixSettings('teamSpace')} type="button">
-                  <Settings aria-hidden className="ak-icon" />
-                </button>
-              </Tip>
-            )}
           </div>
         }
         hidden={compact && compactPane === 'content'} label={copy.channels} resizeLabel={copy.resizeSidebar}
@@ -3574,7 +3565,12 @@ export function MatrixCompanyWorkspace({ accountKey, activeRoomId, activity: syn
             onValueChange={setSidebarQuery}
             value={sidebarQuery}
           />
-          {/* New, as a plus menu (layout r2 §4): only what this person can make here. */}
+          {/* Team Space preferences, left of the plus (owner 2026-12-12). */}
+          {selectedCompanyId && (
+            <MatrixScreenPreferencesButton data-team-space-settings label={plusCopy.settings}
+              onOpen={() => requestMatrixSettings('teamSpace')} />
+          )}
+          {/* New, as a plus menu (layout r2 §4): only what this person can make here; rightmost. */}
           <MatrixPlusMenu
             disabled={mutationPending}
             items={teamSpacePlusItems}
