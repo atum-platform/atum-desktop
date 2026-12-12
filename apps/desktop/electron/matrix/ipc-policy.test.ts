@@ -1056,6 +1056,27 @@ describe('Matrix boundary', () => {
     expect(() => parseMatrixCommand({ kind: 'select', roomId: 'https://example.test' })).toThrow()
   })
 
+  it('passes a voice note’s OpenRouter transcription provider and still refuses unknown ones', () => {
+    const voice = {
+      kind: 'attach',
+      roomId: '!r:test',
+      name: 'Voice note.ogg',
+      bytes: new Uint8Array([1]),
+      voiceNote: { duration: 1000, waveform: [10] }
+    }
+
+    expect(parseMatrixCommand({ ...voice, transcriptionProvider: 'openrouter' }))
+      .toMatchObject({ kind: 'attach', transcriptionProvider: 'openrouter' })
+
+    for (const transcriptionProvider of ['future_unknown', 'OpenRouter', 'open_router', '', '__proto__', 7, null]) {
+      expect(() => parseMatrixCommand({ ...voice, transcriptionProvider })).toThrow('matrix_command_invalid')
+    }
+
+    // A provider is only meaningful on a voice note.
+    const { voiceNote: _, ...file } = voice
+    expect(() => parseMatrixCommand({ ...file, transcriptionProvider: 'openrouter' })).toThrow('matrix_command_invalid')
+  })
+
   it('validates attach media metadata, MIME allowlists, dimensions, thumbnail bounds, and voiceNote mutual exclusion', () => {
     const thumbBytes = new Uint8Array([0xff, 0xd8, 0xff, 0xe0])
     const imageMedia = {

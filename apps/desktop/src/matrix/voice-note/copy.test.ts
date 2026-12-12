@@ -16,4 +16,9 @@ describe('the voice note copy', () => {
     expect(Object.fromEntries(providers.map(provider => [provider, copy.transcriptionProvider(provider)])))
       .toEqual(MATRIX_VOICE_TRANSCRIPTION_NAMES)
   })
+
+  it('names OpenRouter, which live assistant profiles advertise', () => {
+    expect(matrixVoiceNoteCopy('en').transcriptionProvider('openrouter')).toBe('OpenRouter')
+    expect(matrixVoiceNoteCopy('en').transcribeWith(MATRIX_VOICE_TRANSCRIPTION_NAMES.openrouter)).toBe('Transcribe with OpenRouter?')
+  })
 })
