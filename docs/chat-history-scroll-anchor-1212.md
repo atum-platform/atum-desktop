@@ -72,8 +72,26 @@ does not resolve. Three markdown test files and nine tsc errors in untouched
 markdown/highlighter files fail on that import. They are unrelated to this
 change.
 
-## Limits
+## Integration verification
 
-This change has not been checked in a real Chromium build or the installed
-app. jsdom has no native scroll anchoring. Also, nothing ties this race to
-the user's report, so their exact incident is still unconfirmed.
+The isolated change on Desktop 3f350719 excludes the calls branch. With
+the shared Desktop dependencies, 137 tests passed across 14 suites,
+including the three Markdown files, the thread lifecycle and composer,
+outgoing echo, snapshot and follow tests. The full Desktop typecheck,
+client boundary and thread lint passed.
+
+An offline Chrome harness bundled the real thread list, assistant runtime
+and scroll library with fixed-height synthetic messages. It used a 500 px
+viewport, ten 100 px rows, an 80 px append and a 400 px prepend. Each case
+ran with CSS scroll anchoring set to auto and none. The parent and candidate
+used the same harness.
+
+| Sequence | Parent auto | Parent none | Fixed in both |
+| --- | --- | --- | --- |
+| Append then prepend | 20 → 100 → 500 | 20 → 100 → 100 | 20 → 20 → 420 |
+| Combined update | 20 → 500 | 20 → 500 | 20 → 420 |
+| Append, scroll to 150, prepend | 20 → 100 → 150 → 550 | 20 → 100 → 150 → 150 | 20 → 20 → 150 → 550 |
+
+The numbers are scrollTop values in pixels. The test used synthetic
+content and simplified styles. Installed Electron behavior and the cause
+of the original report remain unverified.
