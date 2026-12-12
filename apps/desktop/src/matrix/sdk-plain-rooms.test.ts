@@ -3189,6 +3189,77 @@ describe('sending a file', () => {
     expect(server.upload).toHaveBeenCalledTimes(2)
   })
 
+  it('gates an OpenRouter assistant on its own grant, never on another provider’s', async () => {
+    const assistant = '@agent:test'
+    const roomId = '!assistant:test'
+    const type = 'io.atum.assistant'
+    const f = await sdkFor(owner, client => holdRoom(client, roomId, { type, members: { [assistant]: 'join' } }))
+    const server = homeserver(f.client)
+    vi.spyOn(f.client, 'getJoinedRooms').mockResolvedValue({ joined_rooms: [roomId] })
+    vi.spyOn(f.client, 'roomState').mockResolvedValue([
+      { type: EventType.RoomCreate, state_key: '', sender: owner, content: { type } },
+      { type: EventType.RoomHistoryVisibility, state_key: '', content: { history_visibility: 'joined' } },
+      { type: EventType.RoomMember, state_key: owner, content: { membership: 'join' } },
+      { type: EventType.RoomMember, state_key: assistant, content: { membership: 'join' } }
+    ] as never)
+    vi.spyOn(f.client, 'isVersionSupported').mockResolvedValue(true)
+    const grantPath = async (provider: string) => {
+      const digest = await globalThis.crypto.subtle.digest('SHA-256', new TextEncoder().encode(JSON.stringify([assistant, provider])))
+      const hex = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('')
+
+      return `/user/%40owner%3Atest/account_data/io.atum.voice_transcription_consent.${hex}`
+    }
+    let provider = 'openrouter'
+    // This assistant already has OpenAI, local and Groq allowed. None of them may stand in for OpenRouter.
+    const grants = new Map<string, unknown>(await Promise.all(
+      ['openai', 'local', 'groq'].map(async other => [await grantPath(other), { allowed: true }] as const)
+    ))
+    const requests = vi.mocked(f.client.http.authedRequest).mockImplementation(async (method, path, _, body) => {
+      if (path === '/profile/%40agent%3Atest') {
+        return { [MATRIX_VOICE_TRANSCRIPTION_PROFILE]: provider }
+      }
+      expect(path).toMatch(/^\/user\/%40owner%3Atest\/account_data\/io\.atum\.voice_transcription_consent\.[a-f0-9]{64}$/)
+      if (method === 'PUT') {
+        grants.set(path, body)
+        return {}
+      }
+      if (!grants.has(path)) {
+        throw new MatrixError({ errcode: 'M_NOT_FOUND' })
+      }
+      return grants.get(path)
+    })
+    const puts = () => requests.mock.calls.filter(([method]) => method === 'PUT').map(([, path]) => path)
+
+    const bytes = new Uint8Array(48)
+    const encoder = new TextEncoder()
+    bytes.set(encoder.encode('OggS'))
+    bytes[26] = 1
+    bytes.set(encoder.encode('OpusHead'), 28)
+    const send = (transcriptionProvider?: 'openai' | 'openrouter') => f.sdk.command({
+      kind: 'attach', roomId, name: 'Voice note.ogg', bytes,
+      voiceNote: { duration: 500, waveform: [] }, voiceNoteAssistant: assistant,
+      ...(transcriptionProvider ? { transcriptionProvider } : {})
+    })
+
+    await expect(send()).resolves.toEqual({ kind: 'transcriptionRequired', provider: 'openrouter' })
+    await expect(send('openai')).resolves.toEqual({ kind: 'transcriptionRequired', provider: 'openrouter' })
+    expect(server.upload).not.toHaveBeenCalled()
+    expect(puts()).toEqual([])
+
+    await expect(send('openrouter')).resolves.toBe('$sent1')
+    expect(puts()).toEqual([await grantPath('openrouter')])
+    expect(grants.get(await grantPath('openrouter'))).toEqual({ allowed: true })
+    expect(server.send.mock.calls[0]?.[2]).toHaveProperty(MATRIX_VOICE_TRANSCRIPTION_PROFILE, 'openrouter')
+    await expect(send()).resolves.toBe('$sent2')
+    expect(puts()).toHaveLength(1)
+
+    provider = 'future_unknown'
+    const before = requests.mock.calls.length
+    await expect(send('openrouter')).resolves.toEqual({ kind: 'transcriptionUnavailable' })
+    expect(requests.mock.calls.slice(before).filter(([, path]) => String(path).includes('/account_data/'))).toEqual([])
+    expect(server.upload).toHaveBeenCalledTimes(2)
+  })
+
   it('sends a static Matrix location with a readable fallback and pinned asset type', async () => {
     const f = await sdkFor(owner, client => holdRoom(client, '!room:test'))
     const server = homeserver(f.client)
