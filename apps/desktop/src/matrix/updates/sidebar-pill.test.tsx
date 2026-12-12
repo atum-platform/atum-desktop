@@ -356,6 +356,15 @@ describe('after an update that couldn’t install, the next launch says why and 
       .toBe('The update couldn’t install because security setup was still running.')
   })
 
+  it('names an account that changed during the drain: the update was skipped, the old build kept (Sol R3 P1 #3)', () => {
+    renderPill({ ...failed, message: 'Update to 1.1.0 did not finish: update_shutdown_unclean step=owner' }, null, false,
+      { installFailureCause: 'owner' })
+
+    expect(screen.getByRole('button').getAttribute('aria-label'))
+      .toBe('The update couldn’t install because the active account changed.')
+    expect(screen.getByRole('button').getAttribute('data-atum-update-glyph')).toBe('retry')
+  })
+
   it('asks first, as T3 Code does, when Retry would interrupt something running', async () => {
     const { bridge, update } = renderPill(failed, null, true, { installFailureCause: 'turn' })
 

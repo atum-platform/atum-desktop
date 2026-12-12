@@ -81,3 +81,15 @@ export class MatrixSecurityQueue {
     return next.then(value => (value === DEFERRED ? this.run(work) : value as T))
   }
 }
+
+/**
+ * SDK commands outside main's own security steps that write security state, so they run in the queue (Sol R3 P1 #1).
+ * `approveOwnDevice` cross-signs the device a comparison just finished with (src/matrix/security.ts); the comparison
+ * before it waits on the other device for as long as the person likes, so it stays outside, interruptible and uncounted.
+ */
+const SECURITY_WRITE_COMMANDS: ReadonlySet<string> = new Set(['approveOwnDevice'])
+
+/** Send one SDK command: a security write through the queue (counted, deferred while an update quit runs), else as is. */
+export function securityCommand<T>(queue: MatrixSecurityQueue, kind: string, send: () => Promise<T>): Promise<T> {
+  return SECURITY_WRITE_COMMANDS.has(kind) ? queue.run(send) : send()
+}

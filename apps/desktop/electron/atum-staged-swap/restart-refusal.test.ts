@@ -277,7 +277,7 @@ describe('settleRestart: the attempt stays bound to the account it started on (S
     const bound = { attempt: { anyway: true, startedAt: 0, cancelled: false }, currentOwner: owner.currentOwner, failuresBefore: 0 }
 
     // Admission: nothing in flight, same account.
-    await expect(settleRestart(bound, () => ({ gate: null, failures: 0 }))).resolves.toBeNull()
+    await expect(settleRestart(bound, () => ({ gate: null, failures: 0 }), { now: () => 100 })).resolves.toBeNull()
 
     // Quit recheck: a sign-in write is in flight, and the account changes before it clears.
     const state: RestartWrites = { gate: RESTART_REFUSAL.accountBusy, failures: 0 }
@@ -290,7 +290,7 @@ describe('settleRestart: the attempt stays bound to the account it started on (S
     const owner = account('@a:atum')
     const bound = { attempt: { anyway: false, startedAt: 0, cancelled: false }, currentOwner: owner.currentOwner, failuresBefore: 0 }
 
-    await expect(settleRestart(bound, () => ({ gate: null, failures: 0 }))).resolves.toBeNull()
+    await expect(settleRestart(bound, () => ({ gate: null, failures: 0 }), { now: () => 100 })).resolves.toBeNull()
   })
 
   it('an account that changed before the wait is named as the change, never as the sign-in that made it', async () => {
@@ -301,6 +301,39 @@ describe('settleRestart: the attempt stays bound to the account it started on (S
     // B's sign-in is still finishing, and the 5 s are long gone: still "The active account changed."
     await expect(settleRestart(bound, () => ({ gate: RESTART_REFUSAL.accountBusy, failures: 0 }), { now: () => 30_000 }))
       .resolves.toBe(RESTART_REFUSAL.ownerChanged)
+  })
+})
+
+describe('settleRestart: the press-time ceiling holds at every later check, not only admission (Sol R3 P1 #2)', () => {
+  const bound = () => ({
+    attempt: { anyway: false, startedAt: 0, cancelled: false } as RestartAttempt,
+    currentOwner: () => true,
+    failuresBefore: 0
+  })
+
+  it('admission at 59 s, then the stage recheck at 61 s: refused as expired, never admitted', async () => {
+    const attempt = bound()
+
+    await expect(admitRestart(attempt, () => ({ gate: null, failures: 0 }), { now: () => 59_000 })).resolves.toBeNull()
+    await expect(settleRestart(attempt, () => ({ gate: null, failures: 0 }), { now: () => 61_000 }))
+      .resolves.toBe(RESTART_REFUSAL.expired)
+  })
+
+  it('the final check before the quit, after a slow preparation, is past the ceiling: expired', async () => {
+    await expect(settleRestart(bound(), () => ({ gate: null, failures: 0 }), { now: () => UPDATE_RESTART_SECURITY_CEILING_MS }))
+      .resolves.toBe(RESTART_REFUSAL.expired)
+    await expect(settleRestart(bound(), () => ({ gate: null, failures: 0 }), { now: () => UPDATE_RESTART_SECURITY_CEILING_MS - 1 }))
+      .resolves.toBeNull()
+  })
+
+  it('a more specific cause still wins past the ceiling: a changed account, a failed or running security write', async () => {
+    const after = { now: () => 61_000 }
+
+    await expect(settleRestart({ ...bound(), currentOwner: () => false }, () => ({ gate: null, failures: 0 }), after))
+      .resolves.toBe(RESTART_REFUSAL.ownerChanged)
+    await expect(settleRestart(bound(), () => ({ gate: null, failures: 1 }), after)).resolves.toBe(RESTART_REFUSAL.securityFailed)
+    await expect(settleRestart(bound(), () => ({ gate: RESTART_REFUSAL.securityBusy, failures: 0 }), after))
+      .resolves.toBe(RESTART_REFUSAL.securityTimeout)
   })
 })
 

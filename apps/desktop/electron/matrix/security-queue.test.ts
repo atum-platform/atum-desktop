@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 
 import { RESTART_REFUSAL, securityAfterDrain, updateRestartGate } from '../atum-staged-swap/restart-refusal'
 
-import { MatrixSecurityQueue, SECURITY_DEFERRED } from './security-queue'
+import { MatrixSecurityQueue, SECURITY_DEFERRED, securityCommand } from './security-queue'
 
 const flush = async () => {
   for (let i = 0; i < 10; i++) {await Promise.resolve()}
@@ -157,6 +157,73 @@ describe('MatrixSecurityQueue: an update quit never cuts off a security write (S
   })
 })
 
+describe('securityCommand: device approval’s cross-signing write is a security write (Sol R3 P1 #1)', () => {
+  it('approveOwnDevice runs in the queue: counted while in flight, so Restart waits on it', async () => {
+    const queue = new MatrixSecurityQueue()
+    const signing = deferred<null>()
+    const sent: string[] = []
+
+    const approve = securityCommand(queue, 'approveOwnDevice', () => {
+      sent.push('approveOwnDevice')
+
+      return signing.promise
+    })
+
+    await flush()
+    expect(sent).toEqual(['approveOwnDevice'])
+    expect(queue.pending).toBe(1)
+    expect(updateRestartGate({ accountWrite: false, securityWrite: queue.pending > 0, agents: [] }))
+      .toBe(RESTART_REFUSAL.securityBusy)
+
+    signing.resolve(null)
+    await approve
+    expect(queue.pending).toBe(0)
+  })
+
+  it('once an update quit begins, the cross-signing write does not start and is not counted; a refused quit runs it', async () => {
+    const queue = new MatrixSecurityQueue()
+    const sent: string[] = []
+
+    queue.beginUpdateQuit()
+    const approve = securityCommand(queue, 'approveOwnDevice', async () => {
+      sent.push('approveOwnDevice')
+
+      return null
+    })
+
+    await flush()
+    expect(sent).toEqual([])
+    expect(queue.pending).toBe(0)
+
+    queue.endUpdateQuit()
+    await expect(approve).resolves.toBeNull()
+    expect(sent).toEqual(['approveOwnDevice'])
+  })
+
+  it('a failed cross-signing write counts as a failed security write', async () => {
+    const queue = new MatrixSecurityQueue()
+
+    await expect(securityCommand(queue, 'approveOwnDevice', async () => {throw new Error('matrix_cross_sign_failed')}))
+      .rejects.toThrow('matrix_cross_sign_failed')
+    await flush()
+    expect(queue.failures).toBe(1)
+  })
+
+  it('the comparison and the key exchange stay outside: never counted, never held by the latch', async () => {
+    const queue = new MatrixSecurityQueue()
+    const comparison = deferred<null>()
+
+    queue.beginUpdateQuit()
+    const start = securityCommand(queue, 'verificationStart', () => comparison.promise)
+    const read = securityCommand(queue, 'ownerRecoveryToDeviceRead', async () => [])
+
+    await expect(read).resolves.toEqual([])
+    expect(queue.pending).toBe(0)
+    comparison.resolve(null)
+    await expect(start).resolves.toBeNull()
+  })
+})
+
 describe('securityAfterDrain: the last check before the SDK stops (Sol R2 P1 #1)', () => {
   const bound = (startedAt = 0) => ({
     attempt: { anyway: true, startedAt, cancelled: true },
@@ -198,5 +265,22 @@ describe('securityAfterDrain: the last check before the SDK stops (Sol R2 P1 #1)
 
   it('a security write that failed during the drain is named `security` too', async () => {
     await expect(securityAfterDrain(bound(), () => ({ gate: null, failures: 1 }), clock())).resolves.toBe('security')
+  })
+
+  it('an account revoked during the drain is named `owner`: the install is skipped, never adopted (Sol R3 P1 #3)', async () => {
+    let active = true
+
+    // The session revocation landed during the drain (account.ts): the account the attempt was bound to is gone.
+    const revoked = { ...bound(), currentOwner: () => active }
+    active = false
+    await expect(securityAfterDrain(revoked, () => ({ gate: null, failures: 0 }), clock())).resolves.toBe('owner')
+  })
+
+  it('an account that changes while the check waits on a security write is named `owner` too', async () => {
+    const time = clock()
+    const changing = { ...bound(), currentOwner: () => time.now() < 2_000 }
+    const writes = () => ({ gate: time.now() < 3_000 ? RESTART_REFUSAL.securityBusy : null, failures: 0 })
+
+    await expect(securityAfterDrain(changing, writes, time)).resolves.toBe('owner')
   })
 })

@@ -287,6 +287,7 @@ import { finishStartup } from '../atum-staged-swap/first-launch'
 import { recoverAtStartup } from '../atum-staged-swap/recovery'
 import {
   admitRestart,
+  type AfterDrainCause,
   type BoundRestart,
   prepareUpdateRestart,
   RESTART_REFUSAL,
@@ -1007,7 +1008,7 @@ import {
   stopSdkWithApps
 } from './sdk-host'
 import { MatrixSdkRendererRecovery } from './sdk-renderer-recovery'
-import { MatrixSecurityQueue, SECURITY_DEFERRED } from './security-queue'
+import { MatrixSecurityQueue, SECURITY_DEFERRED, securityCommand } from './security-queue'
 import { formatMatrixSendDiagnostic } from './send-failure-log'
 import {
   matrixChatTokenRefused,
@@ -2016,7 +2017,11 @@ const deviceApproval = new MatrixDeviceApproval({
   command: (value, timeoutMs) => {
     const humanHost = hosts.get('human')
 
-    return humanHost ? humanHost.queue.command(value, timeoutMs) : Promise.reject(new Error('matrix_not_ready'))
+    // The cross-signing write after a comparison goes through the security queue, counted and deferred while an update
+    // quit runs; the comparison and the key exchange around it do not (security-queue.ts `securityCommand`, Sol R3 P1 #1).
+    return humanHost
+      ? securityCommand(securityQueue, value.kind, () => humanHost.queue.command(value, timeoutMs))
+      : Promise.reject(new Error('matrix_not_ready'))
   },
   grantable: () => {
     const humanHost = hosts.get('human')
@@ -2295,8 +2300,11 @@ let previousUpdateBounds: UpdateHandoffBounds | null = null
 let updateShutdownCause: string | null = 'not_drained'
 /** The teardown step still running, for a quit that hit its deadline before teardown settled (`not_drained`). */
 let updateTeardownPending: (() => string) | undefined
-/** A security write still running, or failed, at the check after the drain (Sol R2 P1 #1): the install is skipped. */
-let updateSecurityCause: 'security' | null = null
+/**
+ * A security write still running, or failed, at the check after the drain (Sol R2 P1 #1), or the account the attempt was
+ * bound to no longer active (Sol R3 P1 #3): the install is skipped.
+ */
+let updateSecurityCause: AfterDrainCause | null = null
 let updateDraining = false
 let matrixApps: ReturnType<typeof createMatrixApps> | undefined
 /** Self-work slice A: the Work page, its server and the assistants' route, for the signed-in account (main-work.ts). */
@@ -28508,7 +28516,8 @@ if (stagedRecovery === 'exiting') {
         // After the drain, before the SDK stops (Sol R2 P1 #1): every security write again. New ones have waited since
         // the quit began (security-queue.ts); one still running is waited on within what is left of the attempt's
         // one-minute ceiling. Past it, or failed, the update is not installed: the old build relaunches and names the
-        // cause with Try again. Reaching that needs a write that started before the quit and outlived the final check
+        // cause with Try again. The same when the account the attempt was bound to changed during the drain (a
+        // session revocation; Sol R3 P1 #3): `owner`, "the active account changed". Reaching that needs a write that started before the quit and outlived the final check
         // too, which the final check refuses; it is the backstop, not the path (docs/restart-refusal-honest-1212.md §4f).
         const draining = pendingUpdateSwap
 
@@ -28517,7 +28526,7 @@ if (stagedRecovery === 'exiting') {
           updateTeardownPending = () => 'security'
           updateSecurityCause = await securityAfterDrain(draining, restartWrites)
           updateTeardownPending = undefined
-          console.warn(`[updates] restart phase=security ms=${Math.round(performance.now() - started)} clean=${updateSecurityCause === null}`)
+          console.warn(`[updates] restart phase=security ms=${Math.round(performance.now() - started)} clean=${updateSecurityCause === null}${updateSecurityCause ? ` cause=${updateSecurityCause}` : ''}`)
         }
 
         // Drive first: once `closing` is set its owner reads as signed out, and a quit must not

@@ -226,6 +226,83 @@ describe('Matrix desktop services', () => {
     expect(restartBinding).toHaveBeenCalledOnce()
   })
 
+  describe('the updater’s own generic refusal, when admission never ran (Sol R3 P1 #2)', () => {
+    afterEach(() => vi.restoreAllMocks())
+
+    function pressAt(test: ReturnType<typeof harness>, pressed: number, returned: number) {
+      let now = pressed
+
+      vi.spyOn(performance, 'now').mockImplementation(() => now)
+
+      const updater = (test.services as unknown as {
+        updater: { restart: (version?: string) => Promise<boolean> }
+      }).updater
+
+      // DesktopUpdates.ts `admitAfterActiveAction`: up to 90 s on another update action, then "refused", no admission.
+      updater.restart = async () => {
+        now = returned
+
+        return false
+      }
+    }
+
+    it('past the press-time ceiling it is this attempt’s expiry, named in status and main.log', async () => {
+      const test = harness()
+      pressAt(test, 1_000, 1_000 + 91_000)
+
+      await expect(test.services.restart('1.1.0')).resolves.toBe(false)
+      expect(test.services.status().restartRefusal).toBe('update_restart_expired')
+      expect(test.options.log).toHaveBeenCalledWith('[updates] restart refused phase=admit cause=update_restart_expired class=Error')
+    })
+
+    it('a quick generic refusal keeps the updater’s own state; Later is never a refusal', async () => {
+      const quick = harness()
+      pressAt(quick, 1_000, 2_000)
+      await quick.services.restart('1.1.0')
+      expect(quick.services.status().restartRefusal).toBeNull()
+
+      vi.restoreAllMocks()
+      const later = harness()
+      let now = 0
+
+      vi.spyOn(performance, 'now').mockImplementation(() => now)
+
+      const updater = (later.services as unknown as { updater: { restart: () => Promise<boolean> } }).updater
+
+      updater.restart = async () => {
+        later.services.cancelRestart()
+        now = 91_000
+
+        return false
+      }
+
+      await later.services.restart('1.1.0')
+      expect(later.services.status().restartRefusal).toBeNull()
+    })
+
+    it('when admission ran, its own cause stands and is never replaced', async () => {
+      const test = harness()
+      let now = 0
+      vi.spyOn(performance, 'now').mockImplementation(() => now)
+      const admit = vi.fn(async () => 'update_restart_owner_changed')
+      const services = new MatrixDesktopServices({ ...test.options, admit })
+      const updater = (services as unknown as { updater: { restart: () => Promise<boolean> } }).updater
+      const internal = services as unknown as { admissionRan: WeakSet<object>; restartRequest: object }
+
+      updater.restart = async () => {
+        now = 91_000
+        // What the updater's admission hook does (desktop-services.ts `admit`).
+        internal.admissionRan.add(internal.restartRequest)
+        services.restartRefused('update_restart_owner_changed')
+
+        return false
+      }
+
+      await services.restart('1.1.0')
+      expect(services.status().restartRefusal).toBe('update_restart_owner_changed')
+    })
+  })
+
   describe('Work commits through the same one-request slot, never with desktop consent (Sol R2 P1 #4)', () => {
     type Report = { outcome?: string; preparedRequestId?: string; reason?: string }
 

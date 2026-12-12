@@ -11,7 +11,13 @@ import {
 } from '../../shared/matrix-desktop-services'
 import { AtumObservability, type ReportingSink } from '../atum-observability'
 import { createReportingSink } from '../atum-reporting-sinks'
-import { RESTART_REFUSAL, type RestartAttempt, type RestartBinding } from '../atum-staged-swap/restart-refusal'
+import {
+  RESTART_REFUSAL,
+  type RestartAttempt,
+  type RestartBinding,
+  restartExpired,
+  restartRefusalLine
+} from '../atum-staged-swap/restart-refusal'
 import { loadOrCreateInstallationId } from '../desktop-installation'
 import { type DesktopServicesConfig, readDesktopServicesConfig } from '../desktop-services-config'
 import {
@@ -50,6 +56,8 @@ export class MatrixDesktopServices {
    * A second request of either kind while one runs is turned away before it can touch it (Sol R1 P1 #4, R2 P1 #4).
    */
   private restartRequest: RestartAttempt | null = null
+  /** Requests admission was called for: one the updater refused before admission gets its cause here (`request`). */
+  private readonly admissionRan = new WeakSet<RestartAttempt>()
   /** Sends in flight. Never a reason to refuse a restart, only to warn that it interrupts them (`interruptible`). */
   private pendingMessages = 0
 
@@ -161,6 +169,8 @@ export class MatrixDesktopServices {
       currentChannel: options.currentChannel,
       native: options.native,
       admit: async version => {
+        if (this.restartRequest) {this.admissionRan.add(this.restartRequest)}
+
         // The request in flight, never a borrowed one: an install no request owns gets no consent and is bound now.
         const refusal = await options.admit(version, this.restartRequest ?? restartAttempt('work', false))
 
@@ -353,10 +363,26 @@ export class MatrixDesktopServices {
     }
 
     try {
-      return await this.updater.restart(expectedVersion)
+      const restarted = await this.updater.restart(expectedVersion)
+
+      if (!restarted) {this.refusedBeforeAdmission(request)}
+
+      return restarted
     } finally {
       if (this.restartRequest === request) {this.restartRequest = null}
     }
+  }
+  /**
+   * The vendored updater can refuse without calling admission: after waiting up to 90 s on another update action
+   * (DesktopUpdates.ts `admitAfterActiveAction`), or a feed refresh and newer download, it returns a generic refusal.
+   * Past the press-time ceiling that is this attempt's expiry, named like admission's (Sol R3 P1 #2); a quicker generic
+   * refusal (no download, another install) keeps the updater's own state. Later is never a refusal.
+   */
+  private refusedBeforeAdmission(request: RestartAttempt) {
+    if (this.admissionRan.has(request) || request.cancelled || !restartExpired(request)) {return}
+
+    this.options.log(restartRefusalLine('admit', new Error(RESTART_REFUSAL.expired)))
+    this.restartRefused(RESTART_REFUSAL.expired)
   }
   /** Later, while Restart waits on a sign-in or security write ("Finishing security setup…"): it stops waiting. */
   cancelRestart() {

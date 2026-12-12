@@ -9,7 +9,7 @@ import type { DesktopLocale } from './desktop-locale'
 import type { MatrixRestartOpenWork } from './matrix-desktop-services'
 
 /** Why an update didn't install, by the teardown step main.ts recorded (runtime-drain.ts `matrixShutdownCause`). */
-export type InstallFailureCauseKind = 'turn' | 'work' | 'drive' | 'browser' | 'security' | 'service'
+export type InstallFailureCauseKind = 'turn' | 'work' | 'drive' | 'browser' | 'security' | 'owner' | 'service'
 
 export interface RestartWarningsCopy {
   /** The button after a warning: the person decides (T3's confirm-and-proceed). */
@@ -69,6 +69,7 @@ const COPY: Record<DesktopLocale, RestartWarningsCopy> = {
       drive: 'Drive didn’t shut down cleanly',
       browser: 'the agent browser didn’t close cleanly',
       security: 'security setup was still running',
+      owner: 'the active account changed',
       service: 'a background service didn’t stop cleanly'
     }
   },
@@ -98,6 +99,7 @@ const COPY: Record<DesktopLocale, RestartWarningsCopy> = {
       drive: 'Drive chưa tắt đúng cách',
       browser: 'trình duyệt của trợ lý chưa đóng đúng cách',
       security: 'thiết lập bảo mật vẫn đang chạy',
+      owner: 'tài khoản đang dùng đã thay đổi',
       service: 'một dịch vụ nền chưa dừng đúng cách'
     }
   },
@@ -127,6 +129,7 @@ const COPY: Record<DesktopLocale, RestartWarningsCopy> = {
       drive: 'Drive が正常に終了しなかった',
       browser: 'エージェントのブラウザが正常に閉じなかった',
       security: 'セキュリティの設定がまだ実行中だった',
+      owner: '使用中のアカウントが変わった',
       service: 'バックグラウンドのサービスが正常に停止しなかった'
     }
   },
@@ -156,6 +159,7 @@ const COPY: Record<DesktopLocale, RestartWarningsCopy> = {
       drive: 'Drive 未能正常关闭',
       browser: '助理浏览器未能正常关闭',
       security: '安全设置仍在进行',
+      owner: '当前账户已更改',
       service: '某个后台服务未能正常停止'
     }
   },
@@ -185,6 +189,7 @@ const COPY: Record<DesktopLocale, RestartWarningsCopy> = {
       drive: 'Drive 未能正常關閉',
       browser: '助理瀏覽器未能正常關閉',
       security: '安全性設定仍在進行',
+      owner: '目前帳號已變更',
       service: '某個背景服務未能正常停止'
     }
   }
@@ -208,7 +213,8 @@ export function installFailureText(locale: DesktopLocale, cause: string | null |
   const copy = COPY[locale]
 
   const kind: InstallFailureCauseKind =
-    cause === 'turn' || cause === 'work' || cause === 'drive' || cause === 'browser' || cause === 'security'
+    cause === 'turn' || cause === 'work' || cause === 'drive' || cause === 'browser' || cause === 'security' ||
+    cause === 'owner'
     ? cause
     : 'service'
 

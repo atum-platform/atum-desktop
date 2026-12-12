@@ -61,6 +61,19 @@ describe('restart to update in main.ts', () => {
     expect(main).toContain('const cause = updateSecurityCause ??')
   })
 
+  it('device approval’s cross-signing write goes through the security queue, the comparison does not (Sol R3 P1 #1)', () => {
+    const approval = main.slice(main.indexOf('const deviceApproval = new MatrixDeviceApproval({'), main.indexOf('  grantable: () => {'))
+
+    expect(approval).toContain('securityCommand(securityQueue, value.kind, () => humanHost.queue.command(value, timeoutMs))')
+    expect(approval).not.toMatch(/humanHost \? humanHost\.queue\.command\(value, timeoutMs\)/u)
+  })
+
+  it('the post-drain check skips the install for a changed account too, and names it (Sol R3 P1 #3)', () => {
+    expect(main).toContain('let updateSecurityCause: AfterDrainCause | null = null')
+    // The cause it returns is what `run` throws, so the next launch says "the active account changed" with Retry.
+    expect(main).toContain('const cause = updateSecurityCause ??')
+  })
+
   it('a failed device-isolation rebuild counts as a failed security write (Sol R2 P1 #2)', () => {
     const isolation = main.slice(main.indexOf("if (input.kind === 'deviceIsolation') {"), main.indexOf("if (input.kind === 'peerIdentity') {"))
     const failure = isolation.slice(isolation.indexOf('} catch {'))

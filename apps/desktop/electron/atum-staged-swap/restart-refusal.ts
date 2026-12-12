@@ -30,7 +30,9 @@ export const RESTART_REFUSAL = {
   cancelled: 'update_restart_cancelled',
   /**
    * The updater's own work before admission (a feed refresh, another update action, a newer download) took the attempt
-   * past its one-minute ceiling, counted from the press (Sol R2 P1 #3): named, with Try again and Later.
+   * past its one-minute ceiling, counted from the press (Sol R2 P1 #3): named, with Try again and Later. The same at
+   * every later Atum check (the stage recheck, the final check before the quit; Sol R3 P1 #2), and for the updater's
+   * own generic refusal after its wait when admission never ran (desktop-services.ts `request`).
    */
   expired: 'update_restart_expired'
 } as const
@@ -184,20 +186,32 @@ export interface BoundRestart extends RestartBinding {
   attempt: RestartAttempt
 }
 
+/** True once the attempt has run past its one-minute ceiling, counted from the press. */
+export function restartExpired(attempt: RestartAttempt, clock: RestartClock = {}): boolean {
+  return (clock.now ?? monotonic)() - attempt.startedAt >= UPDATE_RESTART_SECURITY_CEILING_MS
+}
+
 /**
- * The owner, then one wait in the attempt, then the owner again: at admission and at quit, so an account that changed
- * while the updater or Restart waited refuses with the changed-account cause instead of being silently adopted, and is
- * never reported as the sign-in that changed it. Null to go ahead.
+ * The owner, then one wait in the attempt, then the owner again: at admission, after the stage check and at quit, so an
+ * account that changed while the updater or Restart waited refuses with the changed-account cause instead of being
+ * silently adopted, and is never reported as the sign-in that changed it. Then the press-time ceiling (Sol R3 P1 #2):
+ * past it the attempt ends as `expired`, whatever stage it reached, unless a write already gave a more specific cause.
+ * Null to go ahead.
  */
 export async function settleRestart(
   bound: BoundRestart,
   writes: () => RestartWrites,
-  clock?: RestartClock
+  clock: RestartClock = {}
 ): Promise<string | null> {
   if (!bound.currentOwner()) {return RESTART_REFUSAL.ownerChanged}
 
-  return await waitForRestartWrites(bound.attempt, writes, bound.failuresBefore, clock) ??
-    (bound.currentOwner() ? null : RESTART_REFUSAL.ownerChanged)
+  const waited = await waitForRestartWrites(bound.attempt, writes, bound.failuresBefore, clock)
+
+  if (waited) {return waited}
+
+  if (!bound.currentOwner()) {return RESTART_REFUSAL.ownerChanged}
+
+  return restartExpired(bound.attempt, clock) ? RESTART_REFUSAL.expired : null
 }
 
 /**
@@ -212,25 +226,30 @@ export async function admitRestart(
 ): Promise<string | null> {
   if (bound.attempt.cancelled) {return RESTART_REFUSAL.cancelled}
 
-  if ((clock.now ?? monotonic)() - bound.attempt.startedAt >= UPDATE_RESTART_SECURITY_CEILING_MS) {
-    return RESTART_REFUSAL.expired
-  }
+  if (restartExpired(bound.attempt, clock)) {return RESTART_REFUSAL.expired}
 
   return await settleRestart(bound, writes, clock)
 }
 
+/** Why the install is skipped after the drain: a security write, or the account the attempt was bound to. */
+export type AfterDrainCause = 'security' | 'owner'
+
 /**
  * The last check before the SDK stops, after the runtime drain (Sol R2 P1 #1): every security write again, within what
- * is left of the attempt's one-minute ceiling. Later can no longer stop a quit that has drained, so it is not read.
- * Null to go ahead, or `security`: the install is skipped, the old build relaunches, and that launch names the cause
- * with Try again (t3-updates/service.ts `installFailureCause`). Only security writes: a sign-in was settled by the
+ * is left of the attempt's one-minute ceiling, and the account the attempt was bound to (Sol R3 P1 #3: a session
+ * revocation during the drain invalidates it). Later can no longer stop a quit that has drained, so it is not read, and
+ * the ceiling alone never skips the install here: the drain's own time is bounded, and skipping now only relaunches the
+ * old build. Null to go ahead, or the cause: the install is skipped, the old build relaunches, and that launch names the
+ * cause with Try again (t3-updates/service.ts `installFailureCause`). Only security writes: a sign-in was settled by the
  * final check before the drain, and it is not multi-step key material that a quit could strand.
  */
 export async function securityAfterDrain(
   bound: BoundRestart,
   writes: () => RestartWrites,
   clock?: RestartClock
-): Promise<'security' | null> {
+): Promise<AfterDrainCause | null> {
+  if (!bound.currentOwner()) {return 'owner'}
+
   const securityOnly = () => {
     const read = writes()
 
@@ -239,7 +258,9 @@ export async function securityAfterDrain(
 
   const attempt: RestartAttempt = { ...bound.attempt, cancelled: false }
 
-  return await waitForRestartWrites(attempt, securityOnly, bound.failuresBefore, clock) === null ? null : 'security'
+  if (await waitForRestartWrites(attempt, securityOnly, bound.failuresBefore, clock) !== null) {return 'security'}
+
+  return bound.currentOwner() ? null : 'owner'
 }
 
 /** Open work a restart would close, by kind (copy: shared/restart-warnings-copy.ts). */

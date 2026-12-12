@@ -373,6 +373,63 @@ Tests:
   count, and the press-time binding wiring.
 - `sidebar-pill.test.tsx`, `presentation.test.tsx` and `app-menu.test.ts`: the new words.
 
+## 4g. Sol R3: device approval in the queue, the deadline at every check, the owner after the drain (2026-12-12)
+
+Sol R3 (final) held on three P1s. The rules were already decided; each fix is narrow, and each has a regression test
+that fails on `48c65c3d` (checked by swapping the old source files back in under the new tests: 13 tests fail).
+
+- **P1 #1: device approval's cross-signing write bypassed the latch and the counter.** When a comparison completes,
+  `MatrixDeviceApproval.answer` sends `approveOwnDevice` (`device-approval.ts`), which runs `crossSignDevice` in the SDK
+  (`src/matrix/security.ts`). It went straight to the SDK queue, so Restart's checks passed while it ran.
+  - `securityCommand` (`security-queue.ts`) sends a command through the security queue when it is a security write. The
+    set holds only `approveOwnDevice`. main.ts's device-approval port sends every command through it.
+  - The write is now counted (Restart waits on it, "Finishing security setup…"), deferred while the update quit's latch
+    is set, and a failure counts as a failed security write.
+  - The comparison (`verificationStart`, the person's taps on the other device) and the key exchange after it
+    (`ownerRecoveryToDeviceRead` and the reply) stay outside the queue: interruptible, never counted.
+  - Decision: a deferred `approveOwnDevice` leaves the approval's answer waiting. When the quit goes ahead, the
+    comparison is simply redone after the restart, like any comparison a quit interrupts. When the quit is refused, the
+    write runs.
+- **P1 #2: the press-time deadline covered only admission.**
+  - `settleRestart` (`restart-refusal.ts`) ends with the ceiling: after the owner, the wait and the owner again, an
+    attempt past one minute from the press is refused as `update_restart_expired`. That covers the stage recheck in
+    `admit` and the final check before the quit (`prepare`), so admission at 59 s followed by a recheck at 61 s now
+    refuses. A more specific cause still wins: a changed account, a failed security write, or one still running
+    (`securityTimeout`).
+  - The vendored updater can return a generic refusal without ever calling admission: after waiting up to 90 s on
+    another update action (`DesktopUpdates.ts` `admitAfterActiveAction`), or after a feed refresh and a newer download.
+    `MatrixDesktopServices.request` now notes which requests reached admission. When the updater refuses one that never
+    did and the attempt is past the ceiling, it names it `update_restart_expired`, in status and in main.log
+    (`phase=admit cause=update_restart_expired`). A quicker generic refusal (no download, another install running) keeps
+    the updater's own state, and Later is never a refusal. The vendored files are unchanged, and `sync.py` still passes.
+  - Decision: the check after the drain does not apply the ceiling alone. The drain's own time is bounded (15 s, plus
+    the aborted-turn grace), and skipping the install at that point only relaunches the old build. A security write
+    still running there is bounded by the ceiling, as before.
+- **P1 #3: the account binding went unchecked after the runtime drain.** A session revocation during the drain
+  (`account.ts`) can invalidate the account the attempt was bound to. `securityAfterDrain` now checks the owner
+  before its security wait and again after it, and returns `owner` on a mismatch. main.ts records it as
+  `updateSecurityCause`, `run()` throws `update_shutdown_unclean step=owner`, the update is not installed, and the old
+  build relaunches. That launch says "The update couldn’t install because the active account changed." with **Retry**.
+
+New strings (`shared/restart-warnings-copy.ts`; EN and VI for the copy owner to lock, ja/zh/zh-hant drafts):
+
+| Key | EN | VI |
+|---|---|---|
+| `cause.owner` | the active account changed | tài khoản đang dùng đã thay đổi |
+
+Tests:
+
+- `security-queue.test.ts` › `securityCommand`: the write is counted and holds Restart; it does not start while the latch
+  is set, and it runs once the quit is refused; a failure is counted; the comparison and key exchange stay outside.
+- `security-queue.test.ts` › `securityAfterDrain`: an account revoked during the drain, or one that changes while the
+  check waits on a security write, gives `owner`.
+- `restart-refusal.test.ts` › the press-time ceiling at every later check: admission at 59 s, then a stage recheck at
+  61 s; the final check past the ceiling; specific causes still win.
+- `desktop-services.test.ts` › the updater's own generic refusal: expiry past the ceiling (status and log), a quick
+  refusal and Later left alone, and admission's own cause never replaced.
+- `main-restart-warnings.test.ts`: the device-approval port sends through `securityCommand`; the post-drain cause type.
+- `sidebar-pill.test.tsx`: "the active account changed" with Retry.
+
 ## 7. Follow-ups (not in this lane)
 
 - **Make first-Mac recovery-key setup durably resumable** across Restart and Cmd-Q (pre-existing risk, Sol R1 P1 #1).
