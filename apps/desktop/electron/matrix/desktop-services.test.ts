@@ -202,6 +202,126 @@ describe('Matrix desktop services', () => {
     expect(request()).toBeNull()
   })
 
+  it('binds each request at the press, before the updater refreshes its feed or waits on another action (Sol R2 P1 #3)', async () => {
+    let active = '@a:atum'
+    const restartBinding = vi.fn(() => {
+      const bound = active
+
+      return { currentOwner: () => active === bound, failuresBefore: 0 }
+    })
+    const admit = vi.fn(async () => null as string | null)
+    const test = harness()
+    const services = new MatrixDesktopServices({ ...test.options, admit, restartBinding })
+    const updater = (services as unknown as { updater: { restart: (version?: string) => Promise<boolean> } }).updater
+
+    // The updater's own wait (a feed refresh, another update action) happens before it calls admission: B signs in.
+    updater.restart = async () => {
+      active = '@b:atum'
+      const request = (services as unknown as { restartRequest: { binding: { currentOwner: () => boolean } } }).restartRequest
+
+      return request.binding.currentOwner()
+    }
+
+    await expect(services.restart('1.1.0')).resolves.toBe(false)
+    expect(restartBinding).toHaveBeenCalledOnce()
+  })
+
+  describe('Work commits through the same one-request slot, never with desktop consent (Sol R2 P1 #4)', () => {
+    type Report = { outcome?: string; preparedRequestId?: string; reason?: string }
+
+    function work(test: ReturnType<typeof harness>) {
+      const updater = (test.services as unknown as {
+        updater: { state: () => unknown; restart: (version?: string) => Promise<boolean> }
+      }).updater
+
+      updater.state = () => ({
+        enabled: true, channel: 'latest', status: 'downloaded', currentVersion: '1.0.0', downloadedVersion: '1.1.0'
+      })
+
+      const reports: Report[] = []
+      const connection = { signal: new AbortController().signal, current: () => true, report: (value: Report) => {reports.push(value)} }
+
+      const commit = async () => {
+        test.services.workUpdate({ type: 'requestDesktopUpdate', requestId: 'r1' }, connection as never)
+        await vi.waitFor(() => expect(reports.some(each => each.outcome === 'ready-to-install')).toBe(true))
+        const token = reports.find(each => each.outcome === 'ready-to-install')!.preparedRequestId!
+
+        test.services.workUpdate({ type: 'commitDesktopUpdate', requestId: token }, connection as never)
+      }
+
+      return { updater, reports, commit }
+    }
+
+    const request = (test: ReturnType<typeof harness>) =>
+      (test.services as unknown as { restartRequest: { anyway: boolean; origin?: string; cancelled: boolean } | null }).restartRequest
+
+    it('a Work commit while a desktop Restart anyway is in flight is rejected as a duplicate, and never reads its consent', async () => {
+      const test = harness()
+      const { updater, reports, commit } = work(test)
+      let finish!: (value: boolean) => void
+      const seen: { anyway: boolean; origin?: string }[] = []
+
+      updater.restart = vi.fn(async () => {
+        seen.push({ ...request(test)! })
+
+        return await new Promise<boolean>(resolve => {finish = resolve})
+      })
+
+      const desktop = test.services.restart('1.1.0', true)
+      await Promise.resolve()
+      await commit()
+
+      await vi.waitFor(() => expect(reports.some(each => each.outcome === 'failed')).toBe(true))
+      expect(updater.restart).toHaveBeenCalledOnce()
+      expect(seen).toEqual([expect.objectContaining({ anyway: true, origin: 'desktop' })])
+
+      finish(true)
+      await expect(desktop).resolves.toBe(true)
+    })
+
+    it('a desktop Restart while Work’s commit is in flight is rejected; Work’s request carries no consent and no desktop Later', async () => {
+      const test = harness()
+      const { updater, commit } = work(test)
+      let finish!: (value: boolean) => void
+      const seen: { anyway: boolean; origin?: string }[] = []
+
+      updater.restart = vi.fn(async () => {
+        seen.push({ ...request(test)! })
+
+        return await new Promise<boolean>(resolve => {finish = resolve})
+      })
+
+      await commit()
+      await vi.waitFor(() => expect(updater.restart).toHaveBeenCalledOnce())
+      expect(seen).toEqual([expect.objectContaining({ anyway: false, origin: 'work' })])
+
+      await expect(test.services.restart('1.1.0', true)).resolves.toBe(false)
+      expect(test.services.cancelRestart()).toBe(false)
+      expect(request(test)?.cancelled).toBe(false)
+      expect(updater.restart).toHaveBeenCalledOnce()
+
+      finish(false)
+      await vi.waitFor(() => expect(request(test)).toBeNull())
+    })
+
+    it('admission reads the request in flight: Work’s carries no consent even right after a desktop Restart anyway', async () => {
+      const test = harness()
+      const { updater, commit } = work(test)
+      const admitted: boolean[] = []
+
+      updater.restart = vi.fn(async () => {
+        admitted.push(request(test)!.anyway)
+
+        return false
+      })
+
+      await test.services.restart('1.1.0', true)
+      await commit()
+      await vi.waitFor(() => expect(updater.restart).toHaveBeenCalledTimes(2))
+      expect(admitted).toEqual([true, false])
+    })
+  })
+
   it('says a security write is in flight (status `securityBusy`) so a pending Restart can say "Finishing security setup…"', () => {
     const test = harness()
     let security = false

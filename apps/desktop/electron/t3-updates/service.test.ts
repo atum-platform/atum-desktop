@@ -588,6 +588,36 @@ it('breaks restart loops after a failed install, surfaces actionable error state
   }
 })
 
+it('Later stops an install without an install error, at admission or at the final write check (Sol R2 P2)', async () => {
+  const admit = vi.fn(async () => null as string | null)
+  const { service, install, dispose } = await fixture(vi.fn(async () => {}), admit)
+
+  try {
+    expect(await service.start()).toBe(true)
+    await service.checkNow()
+    await vi.waitFor(() => expect(service.state().status).toBe('downloaded'))
+
+    // Later during admission's wait: refused with the cancel code.
+    admit.mockResolvedValueOnce('update_restart_cancelled')
+    expect(await service.restart('1.1.0')).toBe(false)
+    expect(service.state()).toMatchObject({ status: 'downloaded', errorContext: null, message: null })
+    expect(service.status().error).toBeNull()
+
+    // Later during the final write check, after quitAndInstall began: the updater's generic error never shows.
+    install.mockRejectedValueOnce(new Error('update_restart_cancelled'))
+    expect(await service.restart('1.1.0')).toBe(false)
+    expect(service.state()).toMatchObject({ status: 'downloaded', errorContext: null, message: null })
+    expect(service.status().error).toBeNull()
+
+    // Any other install failure still says so.
+    install.mockRejectedValueOnce(new Error('update_restart_security_timeout'))
+    expect(await service.restart('1.1.0')).toBe(false)
+    expect(service.state().errorContext).toBe('install')
+  } finally {
+    await dispose()
+  }
+})
+
 it('names an unclean shutdown as the cause on the next launch, and a Retry clears it on the way back to Restart', async () => {
   const stageDir = await mkdtemp(path.join(tmpdir(), 'atum-cause-'))
   // What main.ts records when the quit before the swap was not clean (runtime-drain.ts matrixShutdownCause).

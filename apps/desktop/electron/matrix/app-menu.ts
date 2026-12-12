@@ -332,7 +332,9 @@ export function matrixRestartRefusedMessage(input: {
     ? warnings.accountBusy
     : input.refusal === 'update_restart_security_failed'
       ? warnings.securityFailed
-      : input.refusal === 'update_restart_security_timeout' ? warnings.securityTimeout : null
+      : input.refusal === 'update_restart_security_timeout'
+        ? warnings.securityTimeout
+        : input.refusal === 'update_restart_expired' ? warnings.restartExpired : null
 
   if (write) {return { message: write, buttons: [warnings.tryAgain, copy.later], anyway: false, retry: true }}
 

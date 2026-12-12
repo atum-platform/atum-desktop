@@ -302,6 +302,77 @@ the install breaker holds that version, and status carries it as `installFailure
 - Settings shows the same sentence, and its Try again does the same.
 - Any other install failure keeps the generic words.
 
+## 4f. Sol R2: the security latch, the press-time binding, Work's own request (2026-12-12)
+
+Sol R2 held on four P1s. The rules were already decided by Platform MASTER and the coordinator. Each fix below has a
+regression test that fails on `ffae94f9` (checked for the desktop-services and service tests by swapping the old files
+back in).
+
+- **P1 #1: an update shutdown could still cut off a security write.** The final check ran before the runtime drain.
+  During the drain a newly ready agent could start `ensureAgentTrust` and reach first-Mac recovery, and owner-reader
+  cross-signing ran outside the security queue entirely.
+  - `electron/matrix/security-queue.ts` (`MatrixSecurityQueue`) replaces `serializeSecurity`'s three globals with a thin
+    latch and a counter. It is not a new state machine.
+  - The latch is set when the update quit begins (`native.install`) and released only when that quit is refused
+    (`pendingUpdateSwap.refused`). While it is set, new security work does not start and is not counted, so Restart
+    never waits on it. Its promise settles only if the quit is refused; otherwise the next launch redoes it (agent trust
+    on readiness, the owner-reader poller, the person's retry).
+  - Work queued before the latch whose turn comes after it waits the same way, so nothing deadlocks behind the latch.
+    Work already running finishes and is waited on.
+  - Owner-reader cross-signing now runs in the queue (`serializeSecurity(() => crossSignCurrentOwnerReader(…))`).
+  - `ensureAgentTrust` stops before first-Mac recovery once the latch is set (`SECURITY_DEFERRED`). Nothing has been
+    written at that point, and it is deferred, never counted as a failure.
+  - A new device-isolation rebuild is refused while the latch is set.
+  - After the drain and before the SDK stops, `securityAfterDrain` (`restart-refusal.ts`) rechecks every security write
+    within what is left of the 60 s ceiling, counted from the press. Later is not read there, because a drained quit
+    cannot be called back. A write still running past the ceiling, or one that failed, skips the install: `run()` throws
+    `update_shutdown_unclean step=security`, the old build relaunches, and that launch says "The update couldn’t install
+    because security setup was still running." with Retry.
+  - Decision: once the drain has run, the quit cannot be undone (listeners are stopped), so "don't install" means the
+    old build relaunches with the named cause. With the latch, reaching this path needs a write that started before the
+    quit and was still running at the final check, which the final check already refuses. It is the backstop.
+- **P1 #2: a failed device-isolation write could still restart automatically.** The rebuild's catch now calls
+  `securityQueue.failed()`, so a Restart waiting on it gets `update_restart_security_failed` (Try again, Later).
+- **P1 #3: the owner binding and the deadline started at different points.** `MatrixDesktopServices.restart` now takes
+  the binding at the press (`restartBinding()` in main.ts: the active account and the security failures so far) and
+  carries it on the request (`RestartAttempt.binding`). Admission (`admitRestart`) checks, in order:
+  - Later;
+  - the one-minute ceiling from the press (`update_restart_expired`, new copy below) when the updater's feed refresh,
+    its wait on another update action (up to 90 s) or a newer download took longer;
+  - the owner, before any wait, so an A → B switch during the updater's wait says "The active account changed." and
+    never "finishing a sign-in";
+  - then the writes, within the bounds counted from the press, and the owner again.
+  The vendored files are unchanged, and `sync.py` still passes.
+- **P1 #4: Work could bypass duplicate rejection and inherit desktop consent.** Work's handoff now commits through
+  `MatrixDesktopServices`' one request slot, not the raw updater. Its request is `origin: 'work'` with `anyway` always
+  false. A Work commit while a desktop Restart is in flight is turned away (Work reports "The Mac could not restart for
+  the update."), and so is a desktop Restart while Work's commit is in flight. The desktop Later (`cancelRestart`) only
+  touches a desktop request. Admission reads the request in flight. An install no request owns gets no consent and is
+  bound at admission.
+- **P2: Later during the final write check showed the updater's generic install error.** `t3-updates/service.ts` now
+  notes when `native.install` was rejected with `update_restart_cancelled`, and publishes that install failure (and the
+  admission-time cancel) as a plain "downloaded" state with no error. Settings, the rail and the app menu all read it
+  that way.
+
+New strings (`shared/restart-warnings-copy.ts`; EN and VI for the copy owner to lock, ja/zh/zh-hant drafts):
+
+| Key | EN | VI |
+|---|---|---|
+| `restartExpired` | Getting the update ready took longer than expected, so Atum didn’t restart. Try again, or restart later. | Chuẩn bị bản cập nhật lâu hơn dự kiến nên Atum chưa khởi động lại. Hãy thử lại hoặc khởi động lại sau. |
+| `cause.security` | security setup was still running | thiết lập bảo mật vẫn đang chạy |
+
+Tests:
+
+- `electron/matrix/security-queue.test.ts`: the latch, counting, no deadlock, the first-Mac safe point, failures, and
+  owner-reader cross-signing holding Restart. It also covers `securityAfterDrain`.
+- `restart-refusal.test.ts` › `admitRestart`: A → B during the updater wait, bounds from the press, the expiry, and
+  Later. `settleRestart` now checks the owner before the wait.
+- `desktop-services.test.ts`: the press-time binding, and Work vs desktop duplicate rejection and consent, both ways.
+- `t3-updates/service.test.ts`: Later at admission and at the final check leaves no install error.
+- `main-restart-warnings.test.ts`: latch placement, the post-drain recheck before `closing`, the isolation failure
+  count, and the press-time binding wiring.
+- `sidebar-pill.test.tsx`, `presentation.test.tsx` and `app-menu.test.ts`: the new words.
+
 ## 7. Follow-ups (not in this lane)
 
 - **Make first-Mac recovery-key setup durably resumable** across Restart and Cmd-Q (pre-existing risk, Sol R1 P1 #1).

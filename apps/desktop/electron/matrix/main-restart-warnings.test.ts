@@ -17,12 +17,15 @@ describe('restart to update in main.ts', () => {
     expect(main).not.toMatch(/RESTART_REFUSAL\.(terminalOpen|browserBusy|browserDownload|documentUnsaved)/u)
   })
 
-  it('binds the attempt to its account before any wait, and settles (wait, then owner) after every wait (Sol R1 P1 #2)', () => {
+  it('binds the attempt at the press, and settles (owner, wait, owner) at admission and after every wait (Sol R2 P1 #3)', () => {
     const admit = main.slice(main.indexOf('admit: async (expectedVersion, attempt) => {'), main.indexOf('admittedUpdate = bound'))
 
-    // The owner is taken before the first wait.
-    expect(admit.indexOf('const scope = account?.appScope()')).toBeLessThan(admit.indexOf('await settleRestart(bound, restartWrites)'))
-    expect(admit.match(/await settleRestart\(bound, restartWrites\)/gu)).toHaveLength(2)
+    // The binding is the request's, taken at the press (desktop-services.ts `restart`); only an unowned install binds now.
+    expect(main).toContain('    restartBinding,\n    admit: async (expectedVersion, attempt) => {')
+    expect(admit).toContain('const bound: BoundRestart = { attempt, ...attempt.binding ?? restartBinding() }')
+    expect(admit).not.toContain('account?.appScope()')
+    expect(admit.indexOf('await admitRestart(bound, restartWrites)')).toBeLessThan(admit.indexOf('await settleRestart(bound, restartWrites)'))
+    expect(admit.match(/await settleRestart\(bound, restartWrites\)/gu)).toHaveLength(1)
     // The quit recheck waits first and validates the owner inside settleRestart, after that wait.
     expect(main).toContain('const recheck = swap && await settleRestart(swap, restartWrites)')
     expect(main).not.toMatch(/swap && !swap\.currentOwner\(\)/u)
@@ -31,8 +34,39 @@ describe('restart to update in main.ts', () => {
   it('a sign-in or security write is never bypassed by Restart anyway, at admission or at quit (Sol R1 P1 #1)', () => {
     expect(main).not.toMatch(/anyway \? null : await/u)
     expect(main).not.toMatch(/!swap\.anyway/u)
-    expect(main).toContain('securityWrite: Boolean(securityPending || isolationPolicy?.changing || state.security?.recovery === \'working\')')
-    expect(main).toContain('securityWork = next.catch(() => {securityFailures++})')
+    expect(main).toContain('securityWrite: Boolean(securityQueue.pending || isolationPolicy?.changing || state.security?.recovery === \'working\')')
+    expect(main).toContain('return securityQueue.run(work)')
+  })
+
+  it('an update quit defers new security work, and rechecks every security write after the drain (Sol R2 P1 #1)', () => {
+    const install = main.slice(main.indexOf('      install: () => new Promise<void>((resolve, reject) => {'), main.indexOf('        app.quit()\n      })'))
+
+    // Latched when the update quit begins, released only when it is refused.
+    expect(install).toContain('securityQueue.beginUpdateQuit()')
+    expect(install.slice(install.indexOf('refused: (code, open) => {'))).toContain('securityQueue.endUpdateQuit()')
+    // Owner-reader cross-signing runs in the same queue, so it is counted and deferred like the rest.
+    expect(main).toContain('await serializeSecurity(() => crossSignCurrentOwnerReader({ owner, current }))')
+    expect(main).not.toMatch(/^\s*await crossSignCurrentOwnerReader\(/mu)
+    // A first Mac's recovery is never begun once the quit began; device isolation refuses a new rebuild.
+    const trust = main.slice(main.indexOf('function ensureAgentTrust('), main.indexOf('ownerKey = await ensureMatrixOwnerRecovery({'))
+
+    expect(trust).toContain('if (securityQueue.quitting) {throw new Error(SECURITY_DEFERRED)}')
+    expect(main).toContain('if (!isolationPolicy || isolationBusy() || sdkBusy || securityQueue.quitting) {')
+
+    // After the drain and before the SDK stops: the security recheck, and its cause wins over a clean teardown.
+    const close = main.slice(main.indexOf('const drained = await drainMatrixRuntimes(allAgents(), {'), main.indexOf("['sdk', timedStop('sdk'"))
+
+    expect(close).toContain('updateSecurityCause = await securityAfterDrain(draining, restartWrites)')
+    expect(close.indexOf('securityAfterDrain')).toBeLessThan(close.indexOf('closing = true'))
+    expect(main).toContain('const cause = updateSecurityCause ??')
+  })
+
+  it('a failed device-isolation rebuild counts as a failed security write (Sol R2 P1 #2)', () => {
+    const isolation = main.slice(main.indexOf("if (input.kind === 'deviceIsolation') {"), main.indexOf("if (input.kind === 'peerIdentity') {"))
+    const failure = isolation.slice(isolation.indexOf('} catch {'))
+
+    expect(failure.indexOf('securityQueue.failed()')).toBeGreaterThan(-1)
+    expect(failure.indexOf('securityQueue.failed()')).toBeLessThan(failure.indexOf("throw new Error('matrix_device_isolation_unavailable')"))
   })
 
   it('records an unclean shutdown with its named cause, in the form the next launch reads back', () => {
@@ -43,7 +77,7 @@ describe('restart to update in main.ts', () => {
 
   it('a quit that hits its deadline names the teardown step still running, not `not_drained` (Sol R1 P2)', () => {
     expect(main).toContain("updateTeardownPending = () => steps.find((_, index) => !settled[index])?.[0] ?? 'turn'")
-    expect(main).toContain("updateShutdownCause === 'not_drained' ? updateTeardownPending?.() ?? updateShutdownCause : updateShutdownCause")
+    expect(main).toContain("(updateShutdownCause === 'not_drained' ? updateTeardownPending?.() ?? updateShutdownCause : updateShutdownCause)")
   })
 
   it('a refused quit releases the editor the document checkpoint locked (Sol R1 P2)', () => {

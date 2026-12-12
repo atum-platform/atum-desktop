@@ -4,6 +4,7 @@ import { drainMatrixRuntimes, matrixShutdownCause } from '../matrix/runtime-drai
 import { WorkSessionError } from '../work/session/redact'
 
 import {
+  admitRestart,
   prepareUpdateRestart,
   RESTART_REFUSAL,
   type RestartAttempt,
@@ -290,6 +291,71 @@ describe('settleRestart: the attempt stays bound to the account it started on (S
     const bound = { attempt: { anyway: false, startedAt: 0, cancelled: false }, currentOwner: owner.currentOwner, failuresBefore: 0 }
 
     await expect(settleRestart(bound, () => ({ gate: null, failures: 0 }))).resolves.toBeNull()
+  })
+
+  it('an account that changed before the wait is named as the change, never as the sign-in that made it', async () => {
+    const owner = account('@a:atum')
+    const bound = { attempt: { anyway: false, startedAt: 0, cancelled: false }, currentOwner: owner.currentOwner, failuresBefore: 0 }
+
+    owner.switchTo('@b:atum')
+    // B's sign-in is still finishing, and the 5 s are long gone: still "The active account changed."
+    await expect(settleRestart(bound, () => ({ gate: RESTART_REFUSAL.accountBusy, failures: 0 }), { now: () => 30_000 }))
+      .resolves.toBe(RESTART_REFUSAL.ownerChanged)
+  })
+})
+
+describe('admitRestart: bound at the press, counted from the press, whatever the updater did first (Sol R2 P1 #3)', () => {
+  function account(initial: string) {
+    let active = initial
+    const started = active
+
+    return { switchTo: (next: string) => {active = next}, currentOwner: () => active === started }
+  }
+
+  const attempt = (): RestartAttempt => ({ anyway: false, startedAt: 0, cancelled: false })
+
+  it('A → B while the updater refreshed its feed or waited on another action: refused as a changed account', async () => {
+    // Bound at the press, to A (desktop-services.ts `restart`).
+    const owner = account('@a:atum')
+    const bound = { attempt: attempt(), currentOwner: owner.currentOwner, failuresBefore: 0 }
+
+    // The updater's wait (DesktopUpdates.ts admitAfterActiveAction, up to 90 s): B signs in meanwhile.
+    owner.switchTo('@b:atum')
+
+    await expect(admitRestart(bound, () => ({ gate: null, failures: 0 }), { now: () => 20_000 }))
+      .resolves.toBe(RESTART_REFUSAL.ownerChanged)
+  })
+
+  it('a sign-in still running at admission gets what is left of 5 s from the press, not a fresh 5 s', async () => {
+    let now = 4_000
+    const sleep = vi.fn(async (ms: number) => {now += ms})
+    const bound = { attempt: attempt(), currentOwner: () => true, failuresBefore: 0 }
+
+    await expect(admitRestart(bound, () => ({ gate: RESTART_REFUSAL.accountBusy, failures: 0 }), { now: () => now, sleep, pollMs: 100 }))
+      .resolves.toBe(RESTART_REFUSAL.accountBusy)
+    expect(now).toBe(UPDATE_RESTART_ACCOUNT_WAIT_MS)
+  })
+
+  it('a security failure since the press refuses, even one from before admission', async () => {
+    const bound = { attempt: attempt(), currentOwner: () => true, failuresBefore: 3 }
+
+    await expect(admitRestart(bound, () => ({ gate: null, failures: 4 }), { now: () => 1_000 }))
+      .resolves.toBe(RESTART_REFUSAL.securityFailed)
+  })
+
+  it('an updater wait past the one-minute ceiling ends the attempt with its own cause, never runs past it', async () => {
+    const bound = { attempt: attempt(), currentOwner: () => true, failuresBefore: 0 }
+
+    await expect(admitRestart(bound, () => ({ gate: null, failures: 0 }), { now: () => UPDATE_RESTART_SECURITY_CEILING_MS }))
+      .resolves.toBe(RESTART_REFUSAL.expired)
+    await expect(admitRestart(bound, () => ({ gate: null, failures: 0 }), { now: () => UPDATE_RESTART_SECURITY_CEILING_MS - 1 }))
+      .resolves.toBeNull()
+  })
+
+  it('Later pressed while the updater waited: nothing to admit, nothing to say', async () => {
+    const bound = { attempt: { ...attempt(), cancelled: true }, currentOwner: () => true, failuresBefore: 0 }
+
+    await expect(admitRestart(bound, () => ({ gate: null, failures: 0 }), { now: () => 1 })).resolves.toBe(RESTART_REFUSAL.cancelled)
   })
 })
 

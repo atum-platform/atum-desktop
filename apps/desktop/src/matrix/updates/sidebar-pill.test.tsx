@@ -279,7 +279,8 @@ describe('open work is a warning with Restart anyway, never a refusal (owner rul
   it.each([
     ['update_restart_account_busy', 'Atum is finishing a sign-in or security step. Try again in a moment.'],
     ['update_restart_security_failed', 'Security setup didn’t finish, so Atum didn’t restart. Try again, or restart later.'],
-    ['update_restart_security_timeout', 'Security setup is taking longer than expected, so Atum didn’t restart. Try again, or restart later.']
+    ['update_restart_security_timeout', 'Security setup is taking longer than expected, so Atum didn’t restart. Try again, or restart later.'],
+    ['update_restart_expired', 'Getting the update ready took longer than expected, so Atum didn’t restart. Try again, or restart later.']
   ])('%s: named, with Try again or Later, never Restart anyway (Sol R1 P1 #1)', async (code, words) => {
     const { bridge, dialog } = await warn([], code)
 
@@ -345,6 +346,14 @@ describe('after an update that couldn’t install, the next launch says why and 
 
     await act(async () => {update({ status: 'downloaded', downloadedVersion: '1.1.0', errorContext: null })})
     expect(bridge.restart).toHaveBeenCalledExactlyOnceWith('1.1.0')
+  })
+
+  it('names a security write still running after the drain: the update was skipped, not cut off (Sol R2 P1 #1)', () => {
+    renderPill({ ...failed, message: 'Update to 1.1.0 did not finish: update_shutdown_unclean step=security' }, null, false,
+      { installFailureCause: 'security' })
+
+    expect(screen.getByRole('button').getAttribute('aria-label'))
+      .toBe('The update couldn’t install because security setup was still running.')
   })
 
   it('asks first, as T3 Code does, when Retry would interrupt something running', async () => {

@@ -194,7 +194,8 @@ export function SoftwareUpdate({
   const openWorkText = restartFailed && openWork && openWork.length > 0 ? restartOpenWorkText(locale, openWork) : null
   const anyway = openWorkText !== null
   const refusalKind = restartFailed && !openWorkText ? restartRefusalKind(refusal) : null
-  const retryWrite = refusalKind === 'account' || refusalKind === 'securityFailed' || refusalKind === 'securityTimeout'
+  const retryWrite = refusalKind === 'account' || refusalKind === 'securityFailed' || refusalKind === 'securityTimeout' ||
+    refusalKind === 'expired'
   const manualRecovery = status.state === 'error' && status.error?.recovery === 'manual_download'
   const showProgress = status.state === 'downloading' || status.state === 'preparing'
 

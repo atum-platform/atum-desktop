@@ -286,15 +286,18 @@ import { confirmHealthyStart } from '../atum-staged-swap/cleanup'
 import { finishStartup } from '../atum-staged-swap/first-launch'
 import { recoverAtStartup } from '../atum-staged-swap/recovery'
 import {
+  admitRestart,
   type BoundRestart,
   prepareUpdateRestart,
   RESTART_REFUSAL,
+  type RestartBinding,
   type RestartOpenWork,
   RestartOpenWorkError,
   type RestartPreparePhase,
   restartRefusalCode,
   restartRefusalLine,
   type RestartWrites,
+  securityAfterDrain,
   settleRestart,
   updateRestartGate
 } from '../atum-staged-swap/restart-refusal'
@@ -1004,6 +1007,7 @@ import {
   stopSdkWithApps
 } from './sdk-host'
 import { MatrixSdkRendererRecovery } from './sdk-renderer-recovery'
+import { MatrixSecurityQueue, SECURITY_DEFERRED } from './security-queue'
 import { formatMatrixSendDiagnostic } from './send-failure-log'
 import {
   matrixChatTokenRefused,
@@ -1312,26 +1316,19 @@ const trustedAgents = new WeakMap<Host, Host>()
 const backgroundVerifications = new MatrixBackgroundVerifications(line => console.warn(line))
 /** The launch's one log line in place of anything on screen (background-verification.ts). */
 const launchSummary = new MatrixLaunchSummary(line => console.warn(line))
-let securityWork: Promise<unknown> = Promise.resolve()
-let securityPending = 0
-/** Security writes that failed this launch: a Restart waiting on one names the failure and does not restart. */
-let securityFailures = 0
 let isolationPolicy: MatrixDeviceIsolationPolicy | undefined
+/**
+ * Every security write, counted, so a Restart waits on it and never cuts it off; failures are counted for the Restart
+ * waiting on one. Once an update quit begins, new security work waits for the next launch (security-queue.ts).
+ */
+const securityQueue = new MatrixSecurityQueue(() => {
+  if (isolationPolicy) {
+    publish(state)
+  }
+})
 
 function serializeSecurity<T>(work: () => Promise<T>): Promise<T> {
-  securityPending++
-
-  const next = securityWork.then(work, work).finally(() => {
-    securityPending--
-
-    if (isolationPolicy) {
-      publish(state)
-    }
-  })
-
-  securityWork = next.catch(() => {securityFailures++})
-
-  return next
+  return securityQueue.run(work)
 }
 
 /** The person's recovery key on this Mac (owner-keys.ts): kept for the person, not for one
@@ -2298,6 +2295,8 @@ let previousUpdateBounds: UpdateHandoffBounds | null = null
 let updateShutdownCause: string | null = 'not_drained'
 /** The teardown step still running, for a quit that hit its deadline before teardown settled (`not_drained`). */
 let updateTeardownPending: (() => string) | undefined
+/** A security write still running, or failed, at the check after the drain (Sol R2 P1 #1): the install is skipped. */
+let updateSecurityCause: 'security' | null = null
 let updateDraining = false
 let matrixApps: ReturnType<typeof createMatrixApps> | undefined
 /** Self-work slice A: the Work page, its server and the assistants' route, for the signed-in account (main-work.ts). */
@@ -5503,7 +5502,7 @@ function isolationBusy(): boolean {
   return Boolean(
     anyOperation() ||
     domainOperation ||
-    securityPending ||
+    securityQueue.pending ||
     closing ||
     isolationPolicy?.changing ||
     state.security?.recovery === 'working' ||
@@ -5522,7 +5521,7 @@ function isolationBusy(): boolean {
 function updateRestartRefusal(): string | null {
   return updateRestartGate({
     accountWrite: Boolean((operation && !appOperation) || profileSelection || lifecycle?.busy || domainOperation),
-    securityWrite: Boolean(securityPending || isolationPolicy?.changing || state.security?.recovery === 'working'),
+    securityWrite: Boolean(securityQueue.pending || isolationPolicy?.changing || state.security?.recovery === 'working'),
     agents: allAgents().map(each => ({
       invocation: each.invocation, operation: each.operation, executionPending: each.localTurns?.executionPending
     })),
@@ -5537,10 +5536,30 @@ let restartRecoverySeen: MatrixSecurity['recovery'] | undefined
 function restartWrites(): RestartWrites {
   const recovery = state.security?.recovery
 
-  if (restartRecoverySeen === 'working' && recovery === 'failed') {securityFailures++}
+  if (restartRecoverySeen === 'working' && recovery === 'failed') {securityQueue.failed()}
   restartRecoverySeen = recovery
 
-  return { gate: updateRestartRefusal(), failures: securityFailures }
+  return { gate: updateRestartRefusal(), failures: securityQueue.failures }
+}
+
+/**
+ * A Restart request's binding, taken at the press (Sol R2 P1 #3), before the updater refreshes its feed or waits on
+ * another update action: the account active now, and the security failures so far. Revalidated at admission and after
+ * every wait (restart-refusal.ts `settleRestart`).
+ */
+function restartBinding(): RestartBinding {
+  const scope = account?.appScope()
+  const identity = state.identity
+
+  return {
+    currentOwner: () => {
+      const active = account?.appScope()
+
+      return active?.accountKey === scope?.accountKey && active?.generation === scope?.generation &&
+        identity?.userId === state.identity?.userId && identity?.deviceId === state.identity?.deviceId
+    },
+    failuresBefore: restartWrites().failures
+  }
 }
 
 function isolationView(): MatrixSnapshot['deviceIsolation'] {
@@ -9057,7 +9076,8 @@ async function checkOwnerReaderTrust(): Promise<boolean> {
         return pending
       }
 
-      await crossSignCurrentOwnerReader({ owner, current })
+      // In the security queue (Sol R2 P1 #1): counted, so a Restart waits on it, and deferred once an update quit began.
+      await serializeSecurity(() => crossSignCurrentOwnerReader({ owner, current }))
       signedOwnerReaders.add(key)
     }
 
@@ -9272,6 +9292,10 @@ function ensureAgentTrust(
     } else if (unlocked.state === 'needs_key') {
       throw new Error('matrix_owner_recovery_required')
     } else {
+      // Not once an update quit began (Sol R2 P1 #1): the recovery is published in several steps and kept here only at
+      // the end, so a quit in between would strand it. Nothing is written yet; the next launch makes it.
+      if (securityQueue.quitting) {throw new Error(SECURITY_DEFERRED)}
+
       // A first Mac's account has no recovery yet: it is made and kept here now, so the first
       // hello never waits on it (owner-recovery.ts); the person writes it down later.
       ownerKey = await ensureMatrixOwnerRecovery({
@@ -18729,6 +18753,7 @@ async function start() {
     securityBusy: () => updateRestartRefusal() === RESTART_REFUSAL.securityBusy,
     // Not a refusal: the window shows T3 Code's "running tasks will be interrupted" before Restart.
     interruptible: () => driveTasksInFlight > 0 || allAgents().some(each => Boolean(each.invocation?.roomId)),
+    restartBinding,
     admit: async (expectedVersion, attempt) => {
       admittedUpdate = undefined
       // A refusal is a code: main.log names it and the window says it (copy.ts `restartRefusal`).
@@ -18740,24 +18765,15 @@ async function start() {
 
       if (!signedStageEnabled()) {return refuse(RESTART_REFUSAL.unavailable)}
 
-      // Bound to the account it started on, before any wait (Sol R1 P1 #2): a sign-in that lands while Restart waits
-      // is a changed account, never silently adopted.
-      const scope = account?.appScope()
-      const identity = state.identity
-
-      const currentOwner = () => {
-        const active = account?.appScope()
-
-        return active?.accountKey === scope?.accountKey && active?.generation === scope?.generation &&
-          identity?.userId === state.identity?.userId && identity?.deviceId === state.identity?.deviceId
-      }
-
-      const bound: BoundRestart = { attempt, currentOwner, failuresBefore: restartWrites().failures }
+      // Bound at the press (desktop-services.ts `restart`, Sol R2 P1 #3) to the account then active: one that changed
+      // while the updater refreshed its feed or waited on another action refuses here, never silently adopted. An
+      // install no request owns is bound now.
+      const bound: BoundRestart = { attempt, ...attempt.binding ?? restartBinding() }
 
       // A sign-in or security write in flight holds Restart, Restart anyway or not ("Finishing security setup…",
       // status `securityBusy`); it restarts by itself when the write is done, or names a failure (restart-refusal.ts).
-      // The owner is checked again after every wait (`settleRestart`).
-      const gate = await settleRestart(bound, restartWrites)
+      // Every bound counts from the press; the owner is checked before and after every wait (`admitRestart`).
+      const gate = await admitRestart(bound, restartWrites)
 
       if (gate) {return refuse(gate)}
 
@@ -18789,6 +18805,10 @@ async function start() {
 
         updateShutdownCause = 'not_drained'
         updateTeardownPending = undefined
+        updateSecurityCause = null
+        // The update quit begins: no new security work starts until the next launch, or until this quit is refused
+        // (Sol R2 P1 #1). Writes already running finish and are waited on (`prepare`, and again after the drain).
+        securityQueue.beginUpdateQuit()
         let workUpdate: StagedWorkUpdate | null = null
         pendingUpdateSwap = {
           ...admitted,
@@ -18809,7 +18829,8 @@ async function start() {
               // Coded, so the next launch says why the update didn't install and offers Retry (t3-updates/service.ts
               // `installFailureCause`). The swap mechanics are unchanged.
               // A quit that hit its deadline names the step still running rather than `not_drained` (Sol R1 P2).
-              const cause = updateShutdownCause === 'not_drained' ? updateTeardownPending?.() ?? updateShutdownCause : updateShutdownCause
+              const cause = updateSecurityCause ??
+                (updateShutdownCause === 'not_drained' ? updateTeardownPending?.() ?? updateShutdownCause : updateShutdownCause)
 
               if (cause) {throw new Error(`update_shutdown_unclean step=${cause}`)}
 
@@ -18837,6 +18858,8 @@ async function start() {
             }
           },
           refused: (code, open) => {
+            // This quit is not happening: the security work it held back runs now.
+            securityQueue.endUpdateQuit()
             work?.cancelPreparedUpdate()
             // The updater logs this as the install failure's cause; the window reads the same code (and the open work
             // it names, for Restart anyway) from status.
@@ -27547,7 +27570,8 @@ async function start() {
           requireMatrixDisplayIdentity(input.identity, state.identity)
           requireMatrixDisplayIdentity(input.identity, account.identity())
 
-          if (!isolationPolicy || isolationBusy() || sdkBusy) {
+          // Not once an update quit began: a rebuild stops and restarts the SDK (Sol R2 P1 #1).
+          if (!isolationPolicy || isolationBusy() || sdkBusy || securityQueue.quitting) {
             throw new Error('matrix_device_isolation_pending')
           }
 
@@ -27591,6 +27615,9 @@ async function start() {
 
             return null
           } catch {
+            // A failed rebuild clears `changing`: counted, so a Restart waiting on it names the failure and does not
+            // restart by itself (Sol R2 P1 #2).
+            securityQueue.failed()
             publish({ ...state, state: 'error', error: 'matrix_device_isolation_unavailable', canSend: false })
             throw new Error('matrix_device_isolation_unavailable')
           } finally {
@@ -28476,6 +28503,21 @@ if (stagedRecovery === 'exiting') {
 
         if (drained.timedOut) {
           console.warn('[Matrix] quit drain timed out; checkpointing admitted turns before teardown')
+        }
+
+        // After the drain, before the SDK stops (Sol R2 P1 #1): every security write again. New ones have waited since
+        // the quit began (security-queue.ts); one still running is waited on within what is left of the attempt's
+        // one-minute ceiling. Past it, or failed, the update is not installed: the old build relaunches and names the
+        // cause with Try again. Reaching that needs a write that started before the quit and outlived the final check
+        // too, which the final check refuses; it is the backstop, not the path (docs/restart-refusal-honest-1212.md §4f).
+        const draining = pendingUpdateSwap
+
+        if (draining) {
+          const started = performance.now()
+          updateTeardownPending = () => 'security'
+          updateSecurityCause = await securityAfterDrain(draining, restartWrites)
+          updateTeardownPending = undefined
+          console.warn(`[updates] restart phase=security ms=${Math.round(performance.now() - started)} clean=${updateSecurityCause === null}`)
         }
 
         // Drive first: once `closing` is set its owner reads as signed out, and a quit must not

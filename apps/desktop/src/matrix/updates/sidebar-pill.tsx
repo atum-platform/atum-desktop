@@ -107,7 +107,8 @@ export function SidebarUpdatePill({
   const refusalKind = refused && !openWorkText ? restartRefusalKind(refusal) : null
   const failureText = openWorkText ?? (refused ? restartRefusalText(copy, refusal) : failure)
   const anyway = openWorkText !== null
-  const retryWrite = refusalKind === 'account' || refusalKind === 'securityFailed' || refusalKind === 'securityTimeout'
+  const retryWrite = refusalKind === 'account' || refusalKind === 'securityFailed' || refusalKind === 'securityTimeout' ||
+    refusalKind === 'expired'
   const restarting = pending && action === 'install'
   // Restart waits for a sign-in or security write, then goes ahead by itself (restart-refusal.ts `waitForRestartWrites`).
   const waitingOnSecurity = restarting && Boolean(securityBusy)

@@ -8,6 +8,7 @@ export type RestartRefusalKind =
   | 'account'
   | 'securityFailed'
   | 'securityTimeout'
+  | 'expired'
   | 'owner'
   | 'workBusy'
   | 'workPair'
@@ -17,6 +18,7 @@ const REFUSAL_KIND: Record<string, RestartRefusalKind> = {
   update_restart_account_busy: 'account',
   update_restart_security_failed: 'securityFailed',
   update_restart_security_timeout: 'securityTimeout',
+  update_restart_expired: 'expired',
   update_restart_owner_changed: 'owner',
   update_restart_unavailable: 'unavailable',
   work_update_owner_changed: 'owner',
@@ -121,6 +123,7 @@ const en: UpdateCopy = {
     account: restartWarningsCopy('en').accountBusy,
     securityFailed: restartWarningsCopy('en').securityFailed,
     securityTimeout: restartWarningsCopy('en').securityTimeout,
+    expired: restartWarningsCopy('en').restartExpired,
     owner: 'The active account changed. Check for updates, then restart.',
     workBusy: 'Work is still starting. Try again in a moment.',
     workPair: 'This update isn’t compatible with your current version of Work. Check for updates to look for a newer version.',
@@ -176,6 +179,7 @@ const copy: Record<Locale, UpdateCopy> = {
       account: restartWarningsCopy('vi').accountBusy,
       securityFailed: restartWarningsCopy('vi').securityFailed,
       securityTimeout: restartWarningsCopy('vi').securityTimeout,
+      expired: restartWarningsCopy('vi').restartExpired,
       owner: 'Tài khoản đang dùng đã thay đổi. Hãy kiểm tra bản cập nhật rồi khởi động lại.',
       workBusy: 'Work vẫn đang khởi động. Hãy thử lại sau giây lát.',
       workPair: 'Bản cập nhật này không tương thích với phiên bản Work hiện tại. Hãy kiểm tra bản cập nhật để tìm phiên bản mới hơn.',
@@ -231,6 +235,7 @@ const copy: Record<Locale, UpdateCopy> = {
       account: restartWarningsCopy('ja').accountBusy,
       securityFailed: restartWarningsCopy('ja').securityFailed,
       securityTimeout: restartWarningsCopy('ja').securityTimeout,
+      expired: restartWarningsCopy('ja').restartExpired,
       owner: '使用中のアカウントが変わりました。アップデートを確認してから再起動してください。',
       workBusy: 'Work を起動中です。少し待ってから、もう一度お試しください。',
       workPair: 'このアップデートでは実行中の Work を置き換えられません。アップデートを確認して修正版を入手してください。',
@@ -281,6 +286,7 @@ const copy: Record<Locale, UpdateCopy> = {
       account: restartWarningsCopy('zh').accountBusy,
       securityFailed: restartWarningsCopy('zh').securityFailed,
       securityTimeout: restartWarningsCopy('zh').securityTimeout,
+      expired: restartWarningsCopy('zh').restartExpired,
       owner: '当前账户已更改。请检查更新后再重启。',
       workBusy: 'Work 仍在启动。请稍后重试。',
       workPair: '此更新无法替换你正在运行的 Work 版本。请检查更新以获取修复版本。',
@@ -331,6 +337,7 @@ const copy: Record<Locale, UpdateCopy> = {
       account: restartWarningsCopy('zh-hant').accountBusy,
       securityFailed: restartWarningsCopy('zh-hant').securityFailed,
       securityTimeout: restartWarningsCopy('zh-hant').securityTimeout,
+      expired: restartWarningsCopy('zh-hant').restartExpired,
       owner: '目前帳號已變更。請檢查更新後再重新啟動。',
       workBusy: 'Work 仍在啟動。請稍後再試一次。',
       workPair: '此更新無法取代你正在執行的 Work 版本。請檢查更新以取得修正版本。',

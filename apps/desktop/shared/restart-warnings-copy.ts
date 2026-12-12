@@ -9,7 +9,7 @@ import type { DesktopLocale } from './desktop-locale'
 import type { MatrixRestartOpenWork } from './matrix-desktop-services'
 
 /** Why an update didn't install, by the teardown step main.ts recorded (runtime-drain.ts `matrixShutdownCause`). */
-export type InstallFailureCauseKind = 'turn' | 'work' | 'drive' | 'browser' | 'service'
+export type InstallFailureCauseKind = 'turn' | 'work' | 'drive' | 'browser' | 'security' | 'service'
 
 export interface RestartWarningsCopy {
   /** The button after a warning: the person decides (T3's confirm-and-proceed). */
@@ -26,6 +26,8 @@ export interface RestartWarningsCopy {
   securityFailed: string
   /** A security write still running at the one-minute ceiling: Atum did not restart. Said with Try again and Later. */
   securityTimeout: string
+  /** The updater's own work since the press took the attempt past its one-minute ceiling: Try again and Later. */
+  restartExpired: string
   /** The app menu's Try again after one of those. */
   tryAgain: string
   /** One piece of open work, by kind and count ("1 terminal open"). */
@@ -49,6 +51,7 @@ const COPY: Record<DesktopLocale, RestartWarningsCopy> = {
     accountBusy: 'Atum is finishing a sign-in or security step. Try again in a moment.',
     securityFailed: 'Security setup didn’t finish, so Atum didn’t restart. Try again, or restart later.',
     securityTimeout: 'Security setup is taking longer than expected, so Atum didn’t restart. Try again, or restart later.',
+    restartExpired: 'Getting the update ready took longer than expected, so Atum didn’t restart. Try again, or restart later.',
     tryAgain: 'Try again',
     item: {
       terminal: count => (count === 1 ? '1 terminal open' : `${count} terminals open`),
@@ -65,6 +68,7 @@ const COPY: Record<DesktopLocale, RestartWarningsCopy> = {
       work: 'Work didn’t shut down cleanly',
       drive: 'Drive didn’t shut down cleanly',
       browser: 'the agent browser didn’t close cleanly',
+      security: 'security setup was still running',
       service: 'a background service didn’t stop cleanly'
     }
   },
@@ -76,6 +80,7 @@ const COPY: Record<DesktopLocale, RestartWarningsCopy> = {
     accountBusy: 'Atum đang hoàn tất một bước đăng nhập hoặc bảo mật. Hãy thử lại sau giây lát.',
     securityFailed: 'Thiết lập bảo mật chưa hoàn tất nên Atum chưa khởi động lại. Hãy thử lại hoặc khởi động lại sau.',
     securityTimeout: 'Thiết lập bảo mật đang lâu hơn dự kiến nên Atum chưa khởi động lại. Hãy thử lại hoặc khởi động lại sau.',
+    restartExpired: 'Chuẩn bị bản cập nhật lâu hơn dự kiến nên Atum chưa khởi động lại. Hãy thử lại hoặc khởi động lại sau.',
     tryAgain: 'Thử lại',
     item: {
       terminal: count => `${count} cửa sổ dòng lệnh đang mở`,
@@ -92,6 +97,7 @@ const COPY: Record<DesktopLocale, RestartWarningsCopy> = {
       work: 'Work chưa tắt đúng cách',
       drive: 'Drive chưa tắt đúng cách',
       browser: 'trình duyệt của trợ lý chưa đóng đúng cách',
+      security: 'thiết lập bảo mật vẫn đang chạy',
       service: 'một dịch vụ nền chưa dừng đúng cách'
     }
   },
@@ -103,6 +109,7 @@ const COPY: Record<DesktopLocale, RestartWarningsCopy> = {
     accountBusy: 'Atum はサインインまたはセキュリティの手順を完了しています。少し待ってから、もう一度お試しください。',
     securityFailed: 'セキュリティの設定が完了しなかったため、Atum は再起動しませんでした。もう一度お試しいただくか、あとで再起動してください。',
     securityTimeout: 'セキュリティの設定に予想より時間がかかっているため、Atum は再起動しませんでした。もう一度お試しいただくか、あとで再起動してください。',
+    restartExpired: 'アップデートの準備に予想より時間がかかったため、Atum は再起動しませんでした。もう一度お試しいただくか、あとで再起動してください。',
     tryAgain: 'もう一度試す',
     item: {
       terminal: count => `ターミナル ${count} 個が開いています`,
@@ -119,6 +126,7 @@ const COPY: Record<DesktopLocale, RestartWarningsCopy> = {
       work: 'Work が正常に終了しなかった',
       drive: 'Drive が正常に終了しなかった',
       browser: 'エージェントのブラウザが正常に閉じなかった',
+      security: 'セキュリティの設定がまだ実行中だった',
       service: 'バックグラウンドのサービスが正常に停止しなかった'
     }
   },
@@ -130,6 +138,7 @@ const COPY: Record<DesktopLocale, RestartWarningsCopy> = {
     accountBusy: 'Atum 正在完成登录或安全步骤。请稍后重试。',
     securityFailed: '安全设置未完成，因此 Atum 没有重启。请重试，或稍后再重启。',
     securityTimeout: '安全设置耗时超出预期，因此 Atum 没有重启。请重试，或稍后再重启。',
+    restartExpired: '准备更新耗时超出预期，因此 Atum 没有重启。请重试，或稍后再重启。',
     tryAgain: '重试',
     item: {
       terminal: count => `${count} 个终端处于打开状态`,
@@ -146,6 +155,7 @@ const COPY: Record<DesktopLocale, RestartWarningsCopy> = {
       work: 'Work 未能正常关闭',
       drive: 'Drive 未能正常关闭',
       browser: '助理浏览器未能正常关闭',
+      security: '安全设置仍在进行',
       service: '某个后台服务未能正常停止'
     }
   },
@@ -157,6 +167,7 @@ const COPY: Record<DesktopLocale, RestartWarningsCopy> = {
     accountBusy: 'Atum 正在完成登入或安全步驟。請稍後再試一次。',
     securityFailed: '安全性設定未完成，因此 Atum 沒有重新啟動。請再試一次，或稍後再重新啟動。',
     securityTimeout: '安全性設定耗時超出預期，因此 Atum 沒有重新啟動。請再試一次，或稍後再重新啟動。',
+    restartExpired: '準備更新耗時超出預期，因此 Atum 沒有重新啟動。請再試一次，或稍後再重新啟動。',
     tryAgain: '再試一次',
     item: {
       terminal: count => `${count} 個終端機處於開啟狀態`,
@@ -173,6 +184,7 @@ const COPY: Record<DesktopLocale, RestartWarningsCopy> = {
       work: 'Work 未能正常關閉',
       drive: 'Drive 未能正常關閉',
       browser: '助理瀏覽器未能正常關閉',
+      security: '安全性設定仍在進行',
       service: '某個背景服務未能正常停止'
     }
   }
@@ -195,7 +207,8 @@ export function installFailureText(locale: DesktopLocale, cause: string | null |
 
   const copy = COPY[locale]
 
-  const kind: InstallFailureCauseKind = cause === 'turn' || cause === 'work' || cause === 'drive' || cause === 'browser'
+  const kind: InstallFailureCauseKind =
+    cause === 'turn' || cause === 'work' || cause === 'drive' || cause === 'browser' || cause === 'security'
     ? cause
     : 'service'
 

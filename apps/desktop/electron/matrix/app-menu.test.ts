@@ -304,6 +304,11 @@ describe('Check for Updates… › Restart that comes back refused', () => {
       message: 'Thiết lập bảo mật đang lâu hơn dự kiến nên Atum chưa khởi động lại. Hãy thử lại hoặc khởi động lại sau.',
       buttons: ['Thử lại', 'Để sau'], anyway: false, retry: true
     })
+    // The updater's own wait took the attempt past its one-minute ceiling (Sol R2 P1 #3).
+    expect(matrixRestartRefusedMessage({ locale: 'en', refusal: 'update_restart_expired' })).toEqual({
+      message: 'Getting the update ready took longer than expected, so Atum didn’t restart. Try again, or restart later.',
+      buttons: ['Try again', 'Later'], anyway: false, retry: true
+    })
   })
 
   it('any other refusal points at the sidebar, which names it', () => {

@@ -27,7 +27,12 @@ export const RESTART_REFUSAL = {
   /** Open work a restart closes (`RestartOpenWorkError`): a warning with Restart anyway, never a refusal. */
   openWork: 'update_restart_open_work',
   /** Later while Restart waited on a write: not a refusal, nothing to say. */
-  cancelled: 'update_restart_cancelled'
+  cancelled: 'update_restart_cancelled',
+  /**
+   * The updater's own work before admission (a feed refresh, another update action, a newer download) took the attempt
+   * past its one-minute ceiling, counted from the press (Sol R2 P1 #3): named, with Try again and Later.
+   */
+  expired: 'update_restart_expired'
 } as const
 
 /** The code a refused restart reports to the window (copy.ts `restartRefusal`): a plain code, never a message. */
@@ -95,15 +100,33 @@ export interface RestartWrites {
 }
 
 /**
+ * What a request is bound to, taken at the press (Sol R2 P1 #3), before the updater refreshes its feed or waits on
+ * another update action: the account active then, and the security failures counted so far.
+ */
+export interface RestartBinding {
+  /** True while the account active at the press is still the active one. */
+  currentOwner: () => boolean
+  /** Security writes that had failed at the press: one failing after that refuses the attempt. */
+  failuresBefore: number
+}
+
+/**
  * One Restart, from the click to the quit. Built per request (desktop-services.ts `restart`), so its consent and its
- * Later never leak into another request; main binds it to the account it started on (`owner`).
+ * Later never leak into another request, and bound at the press to the account then active (`binding`).
  */
 export interface RestartAttempt {
-  /** Restart anyway: open work (documents, downloads, terminals, the agent browser) no longer holds it. Never a write. */
+  /**
+   * Restart anyway: open work (documents, downloads, terminals, the agent browser) no longer holds it. Never a write.
+   * Only a desktop request carries it: a Work-originated install is always false (Sol R2 P1 #4).
+   */
   readonly anyway: boolean
-  /** Monotonic time the request started (`performance.now()`). */
+  /** Monotonic time of the press (`performance.now()`): every bound in the attempt counts from here. */
   readonly startedAt: number
-  /** Later, while it waits on a write. */
+  /** Who asked: the window, app menu or Settings (`desktop`, the default), or Work's handoff (`work`). */
+  readonly origin?: 'desktop' | 'work'
+  /** Taken at the press. Absent only for an install no request owns; main binds that one at admission. */
+  readonly binding?: RestartBinding
+  /** Later, while it waits on a write. Only the desktop request's own Later sets it. */
   cancelled: boolean
 }
 
@@ -155,27 +178,68 @@ export async function waitForRestartWrites(
 
 /**
  * An admitted update restart's binding (main.ts `admit`, `pendingUpdateSwap`): the request, and the account it started
- * on, taken before any wait (Sol R1 P1 #2).
+ * on, taken at the press (Sol R2 P1 #3).
  */
-export interface BoundRestart {
+export interface BoundRestart extends RestartBinding {
   attempt: RestartAttempt
-  /** True while the account the attempt started on is still the active one. */
-  currentOwner: () => boolean
-  /** Security writes that had failed when the attempt began: one failing after that refuses it. */
-  failuresBefore: number
 }
 
 /**
- * One wait in the attempt, then the owner again: after every wait, at admission and at quit, so a sign-in that lands
- * while Restart waits refuses with the changed-account cause instead of being silently adopted. Null to go ahead.
+ * The owner, then one wait in the attempt, then the owner again: at admission and at quit, so an account that changed
+ * while the updater or Restart waited refuses with the changed-account cause instead of being silently adopted, and is
+ * never reported as the sign-in that changed it. Null to go ahead.
  */
 export async function settleRestart(
   bound: BoundRestart,
   writes: () => RestartWrites,
   clock?: RestartClock
 ): Promise<string | null> {
+  if (!bound.currentOwner()) {return RESTART_REFUSAL.ownerChanged}
+
   return await waitForRestartWrites(bound.attempt, writes, bound.failuresBefore, clock) ??
     (bound.currentOwner() ? null : RESTART_REFUSAL.ownerChanged)
+}
+
+/**
+ * Admission (main.ts `admit`), after whatever the updater did since the press. Past the one-minute ceiling counted from
+ * the press, the attempt ends with its own cause instead of running past its stated bounds (Sol R2 P1 #3); otherwise as
+ * `settleRestart`.
+ */
+export async function admitRestart(
+  bound: BoundRestart,
+  writes: () => RestartWrites,
+  clock: RestartClock = {}
+): Promise<string | null> {
+  if (bound.attempt.cancelled) {return RESTART_REFUSAL.cancelled}
+
+  if ((clock.now ?? monotonic)() - bound.attempt.startedAt >= UPDATE_RESTART_SECURITY_CEILING_MS) {
+    return RESTART_REFUSAL.expired
+  }
+
+  return await settleRestart(bound, writes, clock)
+}
+
+/**
+ * The last check before the SDK stops, after the runtime drain (Sol R2 P1 #1): every security write again, within what
+ * is left of the attempt's one-minute ceiling. Later can no longer stop a quit that has drained, so it is not read.
+ * Null to go ahead, or `security`: the install is skipped, the old build relaunches, and that launch names the cause
+ * with Try again (t3-updates/service.ts `installFailureCause`). Only security writes: a sign-in was settled by the
+ * final check before the drain, and it is not multi-step key material that a quit could strand.
+ */
+export async function securityAfterDrain(
+  bound: BoundRestart,
+  writes: () => RestartWrites,
+  clock?: RestartClock
+): Promise<'security' | null> {
+  const securityOnly = () => {
+    const read = writes()
+
+    return { ...read, gate: read.gate === RESTART_REFUSAL.securityBusy ? read.gate : null }
+  }
+
+  const attempt: RestartAttempt = { ...bound.attempt, cancelled: false }
+
+  return await waitForRestartWrites(attempt, securityOnly, bound.failuresBefore, clock) === null ? null : 'security'
 }
 
 /** Open work a restart would close, by kind (copy: shared/restart-warnings-copy.ts). */

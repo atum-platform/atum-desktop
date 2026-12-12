@@ -11,7 +11,7 @@ import {
 } from '../../shared/matrix-desktop-services'
 import { AtumObservability, type ReportingSink } from '../atum-observability'
 import { createReportingSink } from '../atum-reporting-sinks'
-import { RESTART_REFUSAL, type RestartAttempt } from '../atum-staged-swap/restart-refusal'
+import { RESTART_REFUSAL, type RestartAttempt, type RestartBinding } from '../atum-staged-swap/restart-refusal'
 import { loadOrCreateInstallationId } from '../desktop-installation'
 import { type DesktopServicesConfig, readDesktopServicesConfig } from '../desktop-services-config'
 import {
@@ -23,9 +23,12 @@ import { createAtumUpdates } from '../t3-updates/service'
 import type { DesktopUpdateSettings } from '../t3-updates/settings-contract'
 import { workDesktopUpdateHandler } from '../t3-updates/work-handoff'
 
-/** A new Restart request: its own consent, its own Later, and the start of its one deadline. */
-function restartAttempt(anyway: boolean): RestartAttempt {
-  return { anyway, startedAt: performance.now(), cancelled: false }
+/**
+ * A new Restart request, made at the press: its own consent, its own Later, the start of its one deadline, and the
+ * account it is bound to (Sol R2 P1 #3). Only a desktop request carries consent (Sol R2 P1 #4).
+ */
+function restartAttempt(origin: 'desktop' | 'work', anyway: boolean, binding?: RestartBinding): RestartAttempt {
+  return { origin, anyway: origin === 'desktop' && anyway, startedAt: performance.now(), binding, cancelled: false }
 }
 
 /** One instance owned by the Matrix main process, never by a room or SDK host. */
@@ -42,8 +45,9 @@ export class MatrixDesktopServices {
   private restartRefusal: string | null = null
   private restartOpenWork: readonly MatrixRestartOpenWork[] | null = null
   /**
-   * The one Restart in flight (`restart`), carrying its own consent (Restart anyway) and Later. A second request while
-   * it runs is turned away before it can touch it (Sol R1 P1 #4).
+   * The one update install in flight, the request token admission reads: the window's, menu's or Settings' Restart
+   * (`restart`), carrying its own consent (Restart anyway) and Later, or Work's commit (`workUpdate`), carrying none.
+   * A second request of either kind while one runs is turned away before it can touch it (Sol R1 P1 #4, R2 P1 #4).
    */
   private restartRequest: RestartAttempt | null = null
   /** Sends in flight. Never a reason to refuse a restart, only to warn that it interrupts them (`interruptible`). */
@@ -62,6 +66,8 @@ export class MatrixDesktopServices {
       busy: () => boolean
       /** A security write in flight: a pending Restart says "Finishing security setup…" (status `securityBusy`). */
       securityBusy?: () => boolean
+      /** The account active at the press, bound to the request then (restart-refusal.ts `RestartBinding`). */
+      restartBinding?: () => RestartBinding
       /** A turn running in this process or a Drive task granting files: a restart interrupts it (T3's warning). */
       interruptible?: () => boolean
       resources: string
@@ -155,7 +161,8 @@ export class MatrixDesktopServices {
       currentChannel: options.currentChannel,
       native: options.native,
       admit: async version => {
-        const refusal = await options.admit(version, this.restartRequest ?? restartAttempt(false))
+        // The request in flight, never a borrowed one: an install no request owns gets no consent and is bound now.
+        const refusal = await options.admit(version, this.restartRequest ?? restartAttempt('work', false))
 
         // 'stage-lost' is the download going away, not a refusal: the updater offers it again.
         if (refusal && refusal !== 'stage-lost') {this.restartRefused(refusal)}
@@ -166,7 +173,15 @@ export class MatrixDesktopServices {
       log: options.log,
       settings
     })
-    this.workUpdate = workDesktopUpdateHandler(this.updater)
+    // Work commits through the same one-request slot as the window (Sol R2 P1 #4): never with desktop consent, and turned
+    // away while a desktop Restart is in flight, as a desktop Restart is while Work's commit is.
+    this.workUpdate = workDesktopUpdateHandler({
+      state: () => this.updater.state(),
+      checkNow: () => this.updater.checkNow(),
+      download: () => this.updater.download(),
+      setChannel: channel => this.updater.setChannel(channel),
+      restart: version => this.request(restartAttempt('work', false, options.restartBinding?.()), version)
+    })
   }
 
   start(): Promise<boolean> { return this.updater.start() }
@@ -322,10 +337,13 @@ export class MatrixDesktopServices {
    * `anyway`: Restart anyway, after a warning named open work. The consent belongs to this request alone: a duplicate or
    * concurrent Restart is refused before it can change the one in flight.
    */
-  async restart(expectedVersion?: string, anyway = false) {
+  restart(expectedVersion?: string, anyway = false) {
+    // Bound at the press, before the updater refreshes its feed or waits on another update action (Sol R2 P1 #3).
+    return this.request(restartAttempt('desktop', anyway, this.options.restartBinding?.()), expectedVersion)
+  }
+  private async request(request: RestartAttempt, expectedVersion?: string) {
     if (this.restartRequest) {return false}
 
-    const request = restartAttempt(anyway)
     this.restartRequest = request
 
     if (this.restartRefusal !== null || this.restartOpenWork !== null) {
@@ -342,7 +360,8 @@ export class MatrixDesktopServices {
   }
   /** Later, while Restart waits on a sign-in or security write ("Finishing security setup…"): it stops waiting. */
   cancelRestart() {
-    if (!this.restartRequest) {return false}
+    // The desktop request's own Later: never Work's commit.
+    if (this.restartRequest?.origin !== 'desktop') {return false}
 
     this.restartRequest.cancelled = true
 

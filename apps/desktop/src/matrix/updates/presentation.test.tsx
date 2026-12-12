@@ -245,7 +245,8 @@ describe('SoftwareUpdate', () => {
   it.each([
     ['update_restart_account_busy', 'Atum is finishing a sign-in or security step. Try again in a moment.'],
     ['update_restart_security_failed', 'Security setup didn’t finish, so Atum didn’t restart. Try again, or restart later.'],
-    ['update_restart_security_timeout', 'Security setup is taking longer than expected, so Atum didn’t restart. Try again, or restart later.']
+    ['update_restart_security_timeout', 'Security setup is taking longer than expected, so Atum didn’t restart. Try again, or restart later.'],
+    ['update_restart_expired', 'Getting the update ready took longer than expected, so Atum didn’t restart. Try again, or restart later.']
   ])('%s: named, with Try again, never Restart anyway (Sol R1 P1 #1)', async (code, words) => {
     const restart = vi.fn(async (_anyway?: boolean) => false)
 
