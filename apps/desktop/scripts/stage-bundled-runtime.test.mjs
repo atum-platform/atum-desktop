@@ -14,6 +14,7 @@ import {
   assertLockedBrowserDependencies,
   assertRuntimeBaselineInRepo,
   assertSafeRuntimeTarget,
+  BUNDLED_NODE_VERSION,
   BUNDLED_PYTHON_VERSION,
   browserRuntimeConfig,
   mirroredArchiveUrl,
@@ -110,6 +111,23 @@ test('committed browser runtime pins the accepted arm64 Node, agent-browser, and
     () => validateBrowserRuntime({ ...BROWSER_RUNTIME, chromium: { ...BROWSER_RUNTIME.chromium, revision: 'latest' } }),
     /invalid committed browser runtime lock/
   )
+})
+
+test('browser runtime Node pin agrees with BUNDLED_NODE_VERSION in every field', () => {
+  const node = BROWSER_RUNTIME.node
+  const slug = `node-v${BUNDLED_NODE_VERSION}-darwin-arm64`
+
+  assert.equal(node.version, BUNDLED_NODE_VERSION)
+  assert.equal(node.archive, `${slug}.tar.gz`)
+  assert.equal(node.url, `https://nodejs.org/dist/v${BUNDLED_NODE_VERSION}/${slug}.tar.gz`)
+  assert.equal(node.root, slug)
+
+  for (const drift of [
+    { ...node, version: '26.13.1' },
+    { ...node, url: node.url.replace(`v${BUNDLED_NODE_VERSION}/`, 'latest/') }
+  ]) {
+    assert.throws(() => validateBrowserRuntime({ ...BROWSER_RUNTIME, node: drift }), /invalid committed browser runtime lock/)
+  }
 })
 
 test('installed browser dependencies match the committed runtime and npm locks', () => {
