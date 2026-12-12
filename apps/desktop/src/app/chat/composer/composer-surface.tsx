@@ -1,7 +1,28 @@
-import type { ReactNode, Ref } from 'react'
+import { createContext, type ReactNode, type Ref, useContext, useState } from 'react'
+import { createPortal } from 'react-dom'
 
 import { composerFill, composerSurfaceGlass } from '@/components/chat/composer-dock'
 import { cn } from '@/lib/utils'
+
+// Source path, not '@atum/kit/composer': worktrees link node_modules to a shared checkout (see lib/phosphor-icon.tsx).
+// The footer's own file, not the barrel: the pet overlay shares this surface, and its bundle gate admits
+// only the footer and `cn` (scripts/matrix-pet-composition.mjs).
+import { ComposerFooter } from '../../../../../../packages/atum-kit/src/composer/composer-footer'
+
+/** The `t3` recipe's feedback slot, above the footer row (null outside it). */
+const ComposerFeedbackSlot = createContext<HTMLElement | null>(null)
+
+/**
+ * Feedback that belongs to a footer control (dictation's activity and notices) but must not sit in the footer row:
+ * T3 keeps such notices off the controls row, in the banner dock above the editor (ChatComposer's
+ * ComposerBanner.Dock), so a long message can never push the model chip or the actions out of the clipped row.
+ * Inside a `t3` ComposerSurface the content renders in the slot above the footer; elsewhere it renders in place.
+ */
+export function ComposerFeedback({ children }: { children?: ReactNode }) {
+  const slot = useContext(ComposerFeedbackSlot)
+
+  return slot ? createPortal(children, slot) : <>{children}</>
+}
 
 export interface ComposerSurfaceProps {
   /** Content adjacent to, but not inside, the pill (for example a utility card). */
@@ -11,12 +32,15 @@ export interface ComposerSurfaceProps {
   top?: ReactNode
   leading?: ReactNode
   input: ReactNode
+  /** `t3` only: the controls before the actions (the model chip), which shrink first when the row is narrow. */
+  controls?: ReactNode
   actions?: ReactNode
   bottom?: ReactNode
   stacked?: boolean
   /**
    * `t3`: T3 Code's composer (pingdotgg/t3code v0.1.11 ComposerSurface + ChatComposer, vendored in
-   * packages/atum-kit/t3/): the editor above a footer row, leading controls left, actions right.
+   * packages/atum-kit/t3/): the editor above the shared footer row (packages/atum-kit/src/composer,
+   * ComposerFooter): leading controls left, then the controls and the actions right.
    * styles.css ("T3 composer") paints it from T3's own variables.
    */
   recipe?: 'atum' | 't3'
@@ -34,6 +58,7 @@ export function ComposerSurface({
   children,
   className,
   contentClassName,
+  controls,
   faded = false,
   input,
   leading,
@@ -42,6 +67,8 @@ export function ComposerSurface({
   surfaceRef,
   top
 }: ComposerSurfaceProps) {
+  const [feedback, setFeedback] = useState<HTMLDivElement | null>(null)
+
   return (
     <div className="relative w-full rounded-[inherit]">
       {before}
@@ -80,18 +107,15 @@ export function ComposerSurface({
               <div className="min-w-0" data-slot="composer-body">
                 {input}
               </div>
-              <div className="flex min-w-0 items-center" data-slot="composer-footer">
-                {leading && (
-                  <div className="flex items-center" data-slot="composer-leading">
-                    {leading}
-                  </div>
-                )}
-                {actions && (
-                  <div className="flex min-w-0 flex-1 items-center justify-end" data-slot="composer-actions">
-                    {actions}
-                  </div>
-                )}
-              </div>
+              {/* ComposerFeedback renders here: the row below stays controls only (see ComposerFeedback). */}
+              <div
+                className="flex min-w-0 flex-col gap-1 px-2 pb-1.5 empty:hidden"
+                data-slot="composer-feedback"
+                ref={setFeedback}
+              />
+              <ComposerFeedbackSlot.Provider value={feedback}>
+                <ComposerFooter controls={controls} leading={leading} primary={actions} />
+              </ComposerFeedbackSlot.Provider>
             </>
           ) : (
             <>

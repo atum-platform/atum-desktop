@@ -31,8 +31,8 @@ import RESVG from './work-design/resvg-lock.json' with { type: 'json' }
 
 export const BUNDLED_PYTHON_VERSION = '3.14.7'
 // The browser runtime's Node, whose npm/npx the assistant gets on PATH and the packaged Local
-// Brain runs on. It stays on the Node 22 LTS line because its binary declares macOS 11.0
-// (`minos`), within the app's macOS 13.0 floor; Node 24 and 26 declare 13.5.
+// Brain runs on. This release retains the tested Node 22 line. The approved
+// macOS 13.5 minimum comes from the separate PM Node runtime.
 // See docs/bundled-npm-tar-1212.md.
 export const BUNDLED_NODE_VERSION = '22.23.5'
 export const BUNDLED_RUNTIME_SCHEMA_VERSION = 3

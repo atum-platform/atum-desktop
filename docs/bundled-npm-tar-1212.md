@@ -160,10 +160,7 @@ Act before 2026-12-25 (Asia/Ho_Chi_Minh) so the cut-over does not block unrelate
 
 ## Owner decisions
 
-- **macOS floor (open).** Staying on Node 22 keeps the app's declared macOS 13.0 floor.
-  - Moving the browser runtime to Node 24 or 26 would remove 23 non-`tar` advisories, give one ABI with PM, and follow Node 22's end of life (April 2027). It needs the floor raised to **13.5** in both builder configs.
-  - **Related, pre-existing:** Hermes PM's own Node 26.12.1 (`pm/lock.json` `packages.node` `darwin-*`) already declares `minos 13.5`. On macOS 13.0–13.4, PM-managed `node`/`npx`, including stdio MCP servers, cannot run today. This change neither fixes nor worsens that.
-  - The owner should either raise the product floor to 13.5, or keep 13.0 and accept that PM's Node tools need 13.5.
+- **macOS minimum approved December 12.** Both builder configurations will require Ventura 13.5 because PM Node 26.12.1 already requires it. This resolves the earlier compatibility constraint. The browser runtime stays at the reviewed 22.23.5 pin in this change. A later Node major upgrade requires its own runtime and packaging checks.
 
 ## Follow-ups (not in this change)
 

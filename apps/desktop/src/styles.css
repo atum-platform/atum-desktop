@@ -13,6 +13,8 @@
    for both (REQ-WORK-CHATS-UNIFIED-SHELL-01 S1). Its --ak-shell-* tokens are read below through the old
    --atum-* names, and it carries .atum-icon-btn, .atum-row and .atum-panel-foot. */
 @import '../../../packages/atum-kit/dist/atum-shell.css';
+/* The shared composer (packages/atum-kit/src/composer, grafted from T3 Code) is written in Tailwind classes. */
+@source '../../../packages/atum-kit/src/composer';
 @custom-variant dark (&:is(.dark *));
 
 :root {
@@ -7975,12 +7977,24 @@ body:has(.atum-shell) :is(.atum-assistant-card, [data-assistant-card-about-edito
 [data-matrix-kit-composer] [data-slot='composer-surface'][data-composer-recipe='t3'] [data-slot='composer-body'] {
   padding: 16px 16px 8px;
 }
+/* The footer row is the shared one (packages/atum-kit/src/composer, ComposerFooter: T3's row, its padding and gaps
+   are its own classes). Its controls are T3's ComposerControl, written in T3's colour names (accent, foreground,
+   muted-foreground, ring, background); inside the footer those names are T3's own variables, as they are in Work. */
 [data-matrix-kit-composer] [data-slot='composer-surface'][data-composer-recipe='t3'] [data-slot='composer-footer'] {
-  gap: 8px;
-  padding: 0 8px 8px;
+  --dt-accent: var(--app-theme-accent-surface);
+  --dt-accent-foreground: var(--app-theme-accent-surface-foreground);
+  --dt-foreground: var(--app-theme-text);
+  --dt-muted-foreground: var(--app-theme-muted-foreground);
+  --dt-ring: var(--app-theme-focus);
+  --dt-background: var(--app-theme-canvas);
 }
-[data-matrix-kit-composer] [data-slot='composer-surface'][data-composer-recipe='t3'] :is([data-slot='composer-leading'], [data-slot='composer-actions']) {
+/* Chats' leading slot can hold two controls ("+" and Team Space's "Aa"). */
+[data-matrix-kit-composer] [data-slot='composer-surface'][data-composer-recipe='t3'] [data-slot='composer-leading'] {
   gap: 2px;
+}
+/* The primary actions' own gap (T3's gap-2) spaces the send button. */
+[data-matrix-kit-composer] [data-slot='composer-primary'] .atum-composer-send {
+  margin-inline-start: 0;
 }
 /* text-sm, leading-relaxed; min-h 2lh. */
 [data-matrix-kit-composer] [data-slot='composer-surface'][data-composer-recipe='t3'] :is([data-slot='composer-rich-input'], [data-pet-chat-input]) {
@@ -7993,18 +8007,19 @@ body:has(.atum-shell) :is(.atum-assistant-card, [data-assistant-card-about-edito
 [data-matrix-kit-composer] [data-slot='composer-surface'][data-composer-recipe='t3'] :is([data-slot='composer-rich-input'], [data-pet-chat-input])::placeholder {
   color: var(--app-theme-placeholder);
 }
-/* Button variant="ghost" size="icon-sm": 28px on the 8px control radius, the icon in the muted colour. */
-[data-matrix-kit-composer] [data-slot='composer-surface'][data-composer-recipe='t3'] [data-slot='composer-footer'] :is(.atum-icon-btn, [data-slot='button'][data-variant='ghost']) {
+/* Button variant="ghost" size="icon-sm": 28px on the 8px control radius, the icon in the muted colour. A Button inside
+   a Tip carries the tooltip's data-slot, so its variant and size attributes match it too (dictation, voice note). */
+[data-matrix-kit-composer] [data-slot='composer-surface'][data-composer-recipe='t3'] [data-slot='composer-footer'] :is(.atum-icon-btn, [data-slot='button'][data-variant='ghost'], [data-variant='ghost'][data-size='icon']) {
   width: 28px;
   height: 28px;
   border-radius: var(--control-radius);
   color: var(--app-theme-muted-foreground);
 }
-[data-matrix-kit-composer] [data-slot='composer-surface'][data-composer-recipe='t3'] [data-slot='composer-footer'] :is(.atum-icon-btn, [data-slot='button'][data-variant='ghost']):is(:hover, [data-state='open'], [aria-pressed='true']):not(:disabled) {
+[data-matrix-kit-composer] [data-slot='composer-surface'][data-composer-recipe='t3'] [data-slot='composer-footer'] :is(.atum-icon-btn, [data-slot='button'][data-variant='ghost'], [data-variant='ghost'][data-size='icon']):is(:hover, [data-state='open'], [aria-pressed='true']):not(:disabled) {
   background: var(--app-theme-accent-surface);
   color: var(--app-theme-text);
 }
-[data-matrix-kit-composer] [data-slot='composer-surface'][data-composer-recipe='t3'] [data-slot='composer-footer'] :is(.atum-icon-btn, [data-slot='button'][data-variant='ghost']) svg {
+[data-matrix-kit-composer] [data-slot='composer-surface'][data-composer-recipe='t3'] [data-slot='composer-footer'] :is(.atum-icon-btn, [data-slot='button'][data-variant='ghost'], [data-variant='ghost'][data-size='icon']) svg {
   width: 16px;
   height: 16px;
 }

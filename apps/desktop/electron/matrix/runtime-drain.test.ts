@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 
-import { drainMatrixRuntimes } from './runtime-drain'
+import { drainMatrixRuntimes, matrixShutdownClean } from './runtime-drain'
 
 function agent(room = true) {
   let finish!: () => void
@@ -33,13 +33,13 @@ describe('runtime drain', () => {
     await Promise.resolve()
     expect(settled).toBe(false)
     f.finish()
-    await expect(draining).resolves.toEqual({ timedOut: false })
+    await expect(draining).resolves.toMatchObject({ timedOut: false })
     expect(settled).toBe(true)
   })
 
   it('releases an idle or setup-only lease without awaiting it', async () => {
     const f = agent(false)
-    await expect(drainMatrixRuntimes([f.value], { holdOperations: true, reason: 'cancelled' })).resolves.toEqual({
+    await expect(drainMatrixRuntimes([f.value], { holdOperations: true, reason: 'cancelled' })).resolves.toMatchObject({
       timedOut: false
     })
     expect(f.value.operation).toBe(true)
@@ -59,7 +59,7 @@ describe('runtime drain', () => {
       reason: 'cancelled'
     })
     good.finish()
-    await expect(draining).resolves.toEqual({ timedOut: false })
+    await expect(draining).resolves.toMatchObject({ timedOut: false })
     expect(rejected.lease.drain).toHaveBeenCalledOnce()
   })
 
@@ -74,7 +74,7 @@ describe('runtime drain', () => {
         timeoutMs: 100
       })
       await vi.advanceTimersByTimeAsync(100)
-      await expect(draining).resolves.toEqual({ timedOut: true })
+      await expect(draining).resolves.toMatchObject({ timedOut: true })
       expect(f.value.invocation.abort.signal.aborted).toBe(true)
     } finally {
       vi.useRealTimers()
@@ -92,8 +92,55 @@ describe('runtime drain', () => {
     })
     await expect(
       drainMatrixRuntimes([broken, healthy], { holdOperations: true, reason: 'cancelled' })
-    ).resolves.toEqual({ timedOut: false })
+    ).resolves.toMatchObject({ timedOut: false })
     expect(healthy.listener.drainAndStop).toHaveBeenCalledOnce()
     expect(healthy.lease.release).toHaveBeenCalledOnce()
+  })
+})
+
+describe('update shutdown safety (judged after abort and teardown)', () => {
+  const clean: PromiseSettledResult<unknown>[] = [{ status: 'fulfilled', value: undefined }]
+
+  it('a turn that crosses the drain deadline, then settles after the abort, still updates on a clean shutdown', async () => {
+    vi.useFakeTimers()
+    const f = agent()
+    f.value.invocation.abort.signal.addEventListener('abort', () => setTimeout(() => f.finish(), 50))
+
+    try {
+      const draining = drainMatrixRuntimes([f.value], { holdOperations: true, reason: 'cancelled', timeoutMs: 100 })
+      await vi.advanceTimersByTimeAsync(100)
+      const drained = await draining
+      expect(drained.timedOut).toBe(true)
+      const judged = matrixShutdownClean(drained, clean, 1_000)
+      await vi.advanceTimersByTimeAsync(50)
+      await expect(judged).resolves.toBe(true)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('does not update when an aborted turn never settles', async () => {
+    vi.useFakeTimers()
+    const f = agent()
+
+    try {
+      const draining = drainMatrixRuntimes([f.value], { holdOperations: true, reason: 'cancelled', timeoutMs: 100 })
+      await vi.advanceTimersByTimeAsync(100)
+      const judged = matrixShutdownClean(await draining, clean, 1_000)
+      await vi.advanceTimersByTimeAsync(1_000)
+      await expect(judged).resolves.toBe(false)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('does not update when a service failed to stop, even if every turn drained in time', async () => {
+    const f = agent()
+    const draining = drainMatrixRuntimes([f.value], { holdOperations: true, reason: 'cancelled', timeoutMs: 100 })
+    f.finish()
+    const drained = await draining
+    expect(drained.timedOut).toBe(false)
+    await expect(matrixShutdownClean(drained, [...clean, { status: 'rejected', reason: new Error('sdk') }])).resolves.toBe(false)
+    await expect(matrixShutdownClean(drained, clean)).resolves.toBe(true)
   })
 })

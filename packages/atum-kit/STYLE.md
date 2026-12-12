@@ -332,6 +332,9 @@ exceptions.
   (2026-10-29, delegated design decision; replacing 2026-10-10 "model choice
   off by default"). While the assistant works, the placeholder reads "Add to
   your request…".
+- The footer row and the model chip are the Kit's shared composer (`src/composer/`, T3's own row and chip,
+  owner 2026-12-12). Nothing in the row overlaps at any window width: the model chip is the one control that
+  shrinks; in a narrow composer it drops the provider mark, then truncates the name.
 - **The phone keeps the larger composer** and the model picker in agent chats
   (owner, 2026-10-28).
 - **Team space** adds one quiet "Aa" toggle that opens the formatting row; the
