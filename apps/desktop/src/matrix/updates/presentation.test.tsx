@@ -177,7 +177,7 @@ describe('SoftwareUpdate', () => {
     expect((screen.getByRole('switch', { name: 'Try beta updates' }) as HTMLButtonElement).disabled).toBe(true)
   })
 
-  it('busy-gates both Check now and the single Restart to update action', () => {
+  it('busy-gates Check now, never the single Restart to update action', () => {
     const calls = actions()
     const { rerender } = render(
       <SoftwareUpdate
@@ -194,7 +194,7 @@ describe('SoftwareUpdate', () => {
       />
     )
     expect(screen.getAllByRole('button', { name: 'Restart to update' })).toHaveLength(1)
-    expect((screen.getByRole('button', { name: 'Restart to update' }) as HTMLButtonElement).disabled).toBe(true)
+    expect((screen.getByRole('button', { name: 'Restart to update' }) as HTMLButtonElement).disabled).toBe(false)
   })
 
   it('gives immediate disabled Restarting feedback on click and recovers cleanly if restart is refused', async () => {
@@ -216,6 +216,51 @@ describe('SoftwareUpdate', () => {
     await waitFor(() => expect(button.disabled).toBe(false))
     expect(button.textContent).toBe('Restart to update')
     expect(screen.getByText('The update could not restart Atum. Please try again.')).toBeTruthy()
+  })
+
+  it('after a refused Restart, says the coded cause main recorded instead of a generic line', async () => {
+    const restart = vi.fn(async () => false)
+    const { container } = settings({ refusal: 'work_update_pin_incompatible', restart, status: status('downloaded', { version: '1.1.0' }) })
+
+    fireEvent.click(screen.getByRole('button', { name: 'Restart to update' }))
+    await waitFor(() => expect(screen.getByText(
+      'This update can’t replace the Work version you’re running. Check for updates to get a fixed version.'
+    )).toBeTruthy())
+    expect(container.textContent).not.toContain('Finish current work')
+  })
+
+  it('names the account step when main refuses for it, never "finish current work"', async () => {
+    const restart = vi.fn(async () => false)
+
+    const { container } = settings({
+      busy: true, refusal: 'update_restart_account_busy', restart, status: status('downloaded', { version: '1.1.0' })
+    })
+
+    fireEvent.click(screen.getByRole('button', { name: 'Restart to update' }))
+    await waitFor(() => expect(screen.getByText('Atum is finishing a sign-in or security step. Try again in a moment.')).toBeTruthy())
+    expect(restart).toHaveBeenCalledOnce()
+    expect(container.textContent).not.toContain('Finish current work')
+  })
+
+  it('restarts at once when nothing is running, with no warning', async () => {
+    const { calls } = settings({ status: status('downloaded', { version: '1.1.0' }) })
+
+    fireEvent.click(screen.getByRole('button', { name: 'Restart to update' }))
+    await waitFor(() => expect(calls.restart).toHaveBeenCalledOnce())
+    expect(screen.queryByRole('dialog')).toBeNull()
+  })
+
+  it('asks first with T3 Code’s warning while something running would be interrupted', async () => {
+    const { calls } = settings({ interrupts: true, status: status('downloaded', { version: '1.1.0' }) })
+
+    fireEvent.click(screen.getByRole('button', { name: 'Restart to update' }))
+    expect(calls.restart).not.toHaveBeenCalled()
+    expect(screen.getByText('Any running tasks will be interrupted. Make sure you’re ready before continuing.')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Later' }))
+    expect(calls.restart).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: 'Restart to update' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Restart' }))
+    await waitFor(() => expect(calls.restart).toHaveBeenCalledOnce())
   })
 
   it('shows immediate Checking feedback on click and an indeterminate progress indicator while preparing', async () => {
