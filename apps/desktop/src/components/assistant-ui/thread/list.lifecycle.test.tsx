@@ -68,7 +68,17 @@ function Row() {
   return <p data-id={id} />
 }
 
-function Harness({ initial, loadEarlier, sessionKey }: { initial: Message[]; loadEarlier: () => Promise<boolean>; sessionKey: string }) {
+function Harness({
+  initial,
+  loadEarlier,
+  sessionKey,
+  hasEarlierAppHistory = false
+}: {
+  initial: Message[]
+  loadEarlier: () => Promise<boolean>
+  sessionKey: string
+  hasEarlierAppHistory?: boolean
+}) {
   const [messages, set] = useState(initial)
   setMessages = set
 
@@ -83,6 +93,7 @@ function Harness({ initial, loadEarlier, sessionKey }: { initial: Message[]; loa
       <ThreadMessageList
         clampToComposer={false}
         components={{ AssistantMessage: Row, UserMessage: Row }}
+        hasEarlierAppHistory={hasEarlierAppHistory}
         loadEarlier={loadEarlier}
         sessionKey={sessionKey}
       />
@@ -284,6 +295,44 @@ describe('earlier history keeps the reader on the same row', () => {
     await flush()
 
     expect(viewport.scrollTop).toBe(430)
+  })
+
+  it.each([true, false])('uses a late linked-app cursor when Matrix exhausts first=%s', async matrixFirst => {
+    const matrix = deferredPage()
+    const linked = deferredPage()
+    const { view, viewport } = await mount(range('m', 10, 100), matrix.loadEarlier)
+
+    await scrollTo(viewport, 20)
+
+    const exhaust = async () => {
+      await act(async () => matrix.calls[0].resolve(false))
+      await flush()
+    }
+
+    if (matrixFirst) {
+      await exhaust()
+      await scrollTo(viewport, 15)
+      expect(matrix.loadEarlier).toHaveBeenCalledTimes(1)
+    }
+
+    view.rerender(<Harness hasEarlierAppHistory initial={[]} loadEarlier={linked.loadEarlier} sessionKey="room-a" />)
+
+    if (!matrixFirst) {
+      await scrollTo(viewport, 15)
+      expect(linked.loadEarlier).not.toHaveBeenCalled()
+      await exhaust()
+    }
+
+    await scrollTo(viewport, 10)
+    expect(linked.loadEarlier).toHaveBeenCalledTimes(1)
+    await update(messages => [...range('older', 4, 100), ...messages])
+    view.rerender(<Harness initial={[]} loadEarlier={linked.loadEarlier} sessionKey="room-a" />)
+    await act(async () => linked.calls[0].resolve(false))
+    await flush()
+    expect(viewport.scrollTop).toBe(410)
+
+    await scrollTo(viewport, 0)
+    expect(linked.loadEarlier).toHaveBeenCalledTimes(1)
   })
 
   it('exposes a page that crosses the render budget and still lands on the same row', async () => {

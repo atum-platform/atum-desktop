@@ -82,6 +82,8 @@ interface ThreadMessageListProps {
   /** The conversation's first item, above its first message: the first run's welcome, which stays
    * with the chat until the person has answered it. Shown only while nothing earlier is folded away. */
   leading?: ReactNode
+  /** A linked app can publish its first cursor after the room history is exhausted. */
+  hasEarlierAppHistory?: boolean
   /** Fetch one older server page when the person reaches the start of loaded history. */
   loadEarlier?: () => Promise<boolean>
   loadingIndicator?: ReactNode
@@ -229,6 +231,7 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
   dockClearance = false,
   emptyPlaceholder,
   leading,
+  hasEarlierAppHistory = false,
   loadEarlier,
   loadingIndicator,
   revealMessageId,
@@ -511,7 +514,7 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
         el.scrollTop > 48 ||
         el.scrollHeight <= el.clientHeight ||
         historyBusyRef.current ||
-        !historyHasMoreRef.current
+        (!historyHasMoreRef.current && !hasEarlierAppHistory)
       ) {
         return
       }
@@ -579,7 +582,7 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
       el.removeEventListener('scroll', onScroll)
       cancelAnimationFrame(frame)
     }
-  }, [groups.length, hiddenCount, loadEarlier, messageIds, scrollRef, showEarlier])
+  }, [groups.length, hasEarlierAppHistory, hiddenCount, loadEarlier, messageIds, scrollRef, showEarlier])
 
   return (
     <div

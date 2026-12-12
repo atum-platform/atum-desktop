@@ -116,3 +116,23 @@ All 12 candidate cases passed. Chrome reproduced the old callback loss
 with anchoring off. Its scheduling did not reproduce the old same-frame
 failure, which the deterministic lifecycle tests cover. When regrouping
 removes every captured row, restoration still depends on browser behavior.
+
+## Late linked-app history
+
+A linked app can publish a cursor after Matrix has reached its oldest
+message. The previous fix kept pagination state across changes to the
+loader callback, including a stale exhausted result. The conversation now
+passes the app's existing hasMore and cursor availability as a boolean.
+When the reader reaches the top again, that signal permits a load even
+after a false result. It leaves the in-flight guard and room reset intact.
+The cursor stays in the existing app history hook.
+
+Two regression cases failed on 156c65e2. Both now pass, including a cursor
+published before the Matrix request returns false and one published later.
+The checks also cover duplicate suppression, position after prepend and
+stopping once both sources have no more pages. The focused run passed
+149 tests in 15 suites, plus nine selected full-app tests. All 16 offline
+Chrome scenarios passed. The two new orderings held the scroll position
+at 410 px after a 400 px prepend, with native anchoring on and off.
+This path concerns the legacy linked transport. It does not establish
+which transport or event caused the original Skinexa report.
