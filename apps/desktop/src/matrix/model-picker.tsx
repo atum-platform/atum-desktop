@@ -1571,7 +1571,7 @@ export function MatrixModelPicker({
     providers: [...(shelfRoutes.length ? [{ ...MATRIX_SHELF_PROVIDER }] : []), ...sectionProviders],
     favorites: preferences.favorites,
     query,
-    filter: shownFilter,
+    filter: query.trim() ? { favoritesOnly: false } : shownFilter,
     isCurrent
   })
 

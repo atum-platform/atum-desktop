@@ -231,11 +231,7 @@ describe('the model card’s sections', () => {
     expect(ids(starred)).toEqual([PICKER_DEFAULTS_SECTION])
     expect(models(starred, PICKER_DEFAULTS_SECTION)).toEqual(['gpt-6-sol', 'other/model'])
 
-    for (const filter of [{ favoritesOnly: true }, { favoritesOnly: false, source: 'atum' }]) {
-      const matches = sections({ filter, query: 'gpt-5.6-luna', favorites: [OTHER.route.id] })
-
-      expect(models(matches, pickerProviderSectionId('openai-codex'))).toEqual(['gpt-5.6-luna'])
-    }
+    // Filter and search both apply.
     expect(
       ids(
         sections({

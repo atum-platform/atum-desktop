@@ -107,3 +107,12 @@ the visible route IDs after folding.
 The two reproductions now pass. All 189 focused tests passed, renderer
 type checking passed and lint reported warnings only. The selection test
 also verifies the next model pick succeeds after the effort save completes.
+
+## Shared picker scope
+
+The broader picker run exposed two incorrect assumptions. Move and Advanced
+retain provider-scoped search, so only the Chats caller clears its browse
+filter during a query. A shelf row with the Anthropic mark now checks for the
+short Opus label and keeps the existing maker and pricing assertions. All
+238 tests across the 11 picker, label and voice files passed. Renderer types
+passed. This remains a source checkpoint pending independent clearance.
