@@ -30,7 +30,10 @@ export class MatrixDesktopServices {
   private shellReady = false
   private syncReady = false
   private previousBusy = false
+  private previousInterruptible = false
   private restartRefusal: string | null = null
+  /** Sends in flight. Never a reason to refuse a restart, only to warn that it interrupts them (`interruptible`). */
+  private pendingMessages = 0
 
   constructor(
     private readonly options: {
@@ -43,6 +46,8 @@ export class MatrixDesktopServices {
       packaged: boolean
       supported: boolean
       busy: () => boolean
+      /** A turn running in this process or a Drive task granting files: a restart interrupts it (T3's warning). */
+      interruptible?: () => boolean
       resources: string
       currentChannel: 'latest' | 'beta' | null
       admit: (expectedVersion: string) => Promise<string | null>
@@ -152,6 +157,7 @@ export class MatrixDesktopServices {
       desktopUpdate: this.updater.state(),
       version: this.options.version,
       busy: this.busy(),
+      interruptible: this.interruptible(),
       restartRefusal: this.restartRefusal
     }
   }
@@ -161,6 +167,10 @@ export class MatrixDesktopServices {
    */
   private busy() {
     return this.options.busy()
+  }
+  /** Running work a restart would interrupt: shown as T3 Code's warning before Restart, never a refusal. */
+  private interruptible() {
+    return this.pendingMessages > 0 || Boolean(this.options.interruptible?.())
   }
   /** A refused update restart's coded cause, for the window to say in words. */
   restartRefused(code: string) {
@@ -172,9 +182,11 @@ export class MatrixDesktopServices {
   }
   refreshBusy() {
     const busy = this.busy()
+    const interruptible = this.interruptible()
 
-    if (busy !== this.previousBusy) {
+    if (busy !== this.previousBusy || interruptible !== this.previousInterruptible) {
       this.previousBusy = busy
+      this.previousInterruptible = interruptible
       this.changed()
     }
   }
@@ -214,6 +226,9 @@ export class MatrixDesktopServices {
   inactive() {}
   resumed() {}
   async message<T>(send: () => Promise<T>): Promise<T> {
+    this.pendingMessages += 1
+    this.refreshBusy()
+
     try {
       const result = await send()
       this.capture({
@@ -228,6 +243,9 @@ export class MatrixDesktopServices {
         properties: { outcome: 'failed' }
       })
       throw error
+    } finally {
+      this.pendingMessages -= 1
+      this.refreshBusy()
     }
   }
   ready() {

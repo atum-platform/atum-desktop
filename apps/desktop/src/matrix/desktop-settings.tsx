@@ -113,6 +113,7 @@ export function MatrixUpdateSettings() {
         busy={status.busy}
         checkNow={() => window.atumDesktopServices!.checkUpdates()}
         currentVersion={status.version}
+        interrupts={status.interruptible}
         locale={locale}
         openDownload={() => window.atumMatrix.openLink(ATUM_LINKS.download).then(() => true)}
         refusal={status.restartRefusal}
@@ -349,6 +350,7 @@ export function MatrixUpdateFooter() {
   return (
     <SidebarUpdatePill
       bridge={actions}
+      interrupts={status.interruptible}
       locale={locale}
       openAiPlans={() => requestMatrixSettings('aiPlans')}
       openReleaseHistory={() => void window.atumMatrix.openLink(UPDATE_RELEASE_HISTORY)}

@@ -16,7 +16,8 @@ function state(overrides: Partial<DesktopUpdateState> = {}): DesktopUpdateState 
 
 function renderPill(
   overrides: Partial<DesktopUpdateState> = { status: 'downloaded', downloadedVersion: '1.1.0' },
-  refusal: string | null = null
+  refusal: string | null = null,
+  interrupts = false
 ) {
   const bridge = {
     checkUpdates: vi.fn(async () => true), downloadUpdate: vi.fn(async () => true), restart: vi.fn(async () => true)
@@ -26,6 +27,7 @@ function renderPill(
 
   const view = render(<SidebarUpdatePill
     bridge={bridge}
+    interrupts={interrupts}
     locale="en"
     openReleaseHistory={openReleaseHistory}
     refusal={refusal}
@@ -34,6 +36,22 @@ function renderPill(
 
   return { bridge, openReleaseHistory, view }
 }
+
+it('warns as T3 Code does only while something running would be interrupted, and Restart still goes ahead', async () => {
+  const warning = 'Any running tasks will be interrupted. Make sure you’re ready before continuing.'
+  const quiet = renderPill()
+  fireEvent.click(screen.getByRole('button', { name: 'Update ready — restart to install' }))
+  expect(within(screen.getByRole('dialog')).queryByText(warning)).toBeNull()
+  quiet.view.unmount()
+
+  const { bridge } = renderPill(undefined, null, true)
+  fireEvent.click(screen.getByRole('button', { name: 'Update ready — restart to install' }))
+  const dialog = screen.getByRole('dialog')
+  expect(within(dialog).getByText(warning)).toBeTruthy()
+  expect((within(dialog).getByRole('button', { name: 'Restart' }) as HTMLButtonElement).disabled).toBe(false)
+  await act(async () => {fireEvent.click(within(dialog).getByRole('button', { name: 'Restart' }))})
+  expect(bridge.restart).toHaveBeenCalledExactlyOnceWith('1.1.0')
+})
 
 it('confirms the expected version before asking the bridge to restart', async () => {
   const { bridge } = renderPill()

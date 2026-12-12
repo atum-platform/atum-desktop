@@ -977,7 +977,7 @@ import { recoverMatrixResult } from './result-recovery'
 import { MatrixRetiredAgentRooms } from './retired-agent-rooms'
 import { MatrixRosterRecovery, type MatrixRosterScope, refreshMatrixRosterOnWake } from './roster-recovery'
 import { MatrixRosterSnapshotCache } from './roster-snapshot-cache'
-import { drainMatrixRuntimes, MATRIX_RUNTIME_DRAIN_TIMEOUT_MS } from './runtime-drain'
+import { drainMatrixRuntimes, MATRIX_RUNTIME_DRAIN_TIMEOUT_MS, matrixShutdownClean } from './runtime-drain'
 import { matrixRuntimeFailureCode, selectMatrixHermesRuntime, selectMatrixLocalBrainProcess } from './runtime-selection'
 import {
   appHostDisposition,
@@ -2297,6 +2297,8 @@ const documentClose = new MatrixDocumentClose()
 let pendingUpdateSwap: { currentOwner: () => boolean; prepare: (phase: (next: RestartPreparePhase) => void) => Promise<void>; run: () => Promise<void>; refused: (code: string) => void } | null = null
 /** The coded cause of the last refused update-restart preparation, for `pendingUpdateSwap.refused`. */
 let updateRefusalCode: string = RESTART_REFUSAL.documentUnsaved
+/** Drive tasks between their first check and their last file grant: a restart interrupts them (`interruptible`). */
+let driveTasksInFlight = 0
 
 async function prepareDocumentClose(updating = false): Promise<void> {
   const window = ui
@@ -5496,7 +5498,7 @@ function isolationBusy(): boolean {
 function updateRestartRefusal(): string | null {
   return updateRestartGate({
     accountWrite: Boolean(
-      operation || profileSelection || lifecycle?.busy || domainOperation || securityPending ||
+      (operation && !appOperation) || profileSelection || lifecycle?.busy || domainOperation || securityPending ||
       isolationPolicy?.changing || state.security?.recovery === 'working'
     ),
     browserDownloads: matrixConsumerBrowser.hasActiveDownloads(),
@@ -5642,6 +5644,8 @@ let humanPrepared = false
 // The next gate may open the browser once for the domain grant (right after sign-in).
 let gateInteractive = false
 let operation = false
+/** `operation` is held by an app send, app conversation or app bot invite: app work, not an account write. */
+let appOperation = false
 let domainOperation = false
 /** The official bots whose chat is being opened (`appChat`), each with the human host it was asked of.
  * An open ends by waiting for its room to sync, up to a quarter of a minute (app-bot-room-wait.ts), so
@@ -18576,7 +18580,7 @@ async function checkForUpdatesFromMenu(locale: DesktopLocale) {
     state: status.update.state,
     current: app.getVersion(),
     next: status.update.version,
-    busy: status.busy
+    interrupts: status.interruptible
   })
 
   if (!answer || closing) {
@@ -18680,6 +18684,8 @@ async function start() {
     currentChannel: appUpdaterReleaseChannel(process.resourcesPath),
     // Only an account write in flight (seconds) holds an update restart; runs resume across it (updateRestartRefusal).
     busy: () => updateRestartRefusal() === RESTART_REFUSAL.accountBusy,
+    // Not a refusal: the window shows T3 Code's "running tasks will be interrupted" before Restart.
+    interruptible: () => driveTasksInFlight > 0 || allAgents().some(each => Boolean(each.invocation?.roomId)),
     admit: async expectedVersion => {
       admittedUpdateOwner = undefined
       // A refusal is a code: main.log names it and the window says it (copy.ts `restartRefusal`).
@@ -20221,6 +20227,8 @@ async function start() {
         }
 
         holdOperation(target.agent, true)
+        driveTasksInFlight += 1
+        desktopServices?.refreshBusy()
 
         try {
           return await sendDriveTask({
@@ -20252,7 +20260,9 @@ async function start() {
             }
           })
         } finally {
+          driveTasksInFlight -= 1
           holdOperation(target.agent, false)
+          desktopServices?.refreshBusy()
         }
       }
     },
@@ -24394,6 +24404,7 @@ async function start() {
           }
 
           operation = true
+          appOperation = true
 
           try {
             const pinned = appBotPinRequired(room)
@@ -24409,6 +24420,7 @@ async function start() {
             await human.queue.command({ kind: 'invite', roomId: request.roomId, userId: descriptor.bot.user_id })
           } finally {
             operation = false
+            appOperation = false
             publish(state)
           }
 
@@ -24432,6 +24444,7 @@ async function start() {
             }
 
             operation = true
+            appOperation = true
 
             try {
               // The group is made plain (createConversation's roomEncrypted), so no room keys go
@@ -24444,11 +24457,13 @@ async function start() {
               })) as string
             } finally {
               operation = false
+              appOperation = false
               publish(state)
             }
           }
 
           operation = true
+          appOperation = true
 
           try {
             return await createAppConversation({
@@ -24491,6 +24506,7 @@ async function start() {
             })
           } finally {
             operation = false
+            appOperation = false
             sessionChecks.released()
             publish(state)
           }
@@ -24567,6 +24583,7 @@ async function start() {
           }
 
           operation = true
+          appOperation = true
 
           try {
             // Only an encrypted chat shares room keys with the bot's device; a plain one (every
@@ -24589,6 +24606,7 @@ async function start() {
             return { eventId, result: { state: 'published' } }
           } finally {
             operation = false
+            appOperation = false
             publish(state)
           }
         }
@@ -24600,6 +24618,7 @@ async function start() {
         }
 
         operation = true
+        appOperation = true
 
         return sendAssistantMessage({
           check: () =>
@@ -24628,6 +24647,7 @@ async function start() {
           },
           release: () => {
             operation = false
+            appOperation = false
             sessionChecks.released()
           },
           invoke: eventId => runApp(id, { roomId: input.roomId, eventId })
@@ -28451,7 +28471,13 @@ if (stagedRecovery === 'exiting') {
             matrixConsumerBrowser.releaseConsumerPartitions()
           ])
 
-          updateShutdownSafe = !drained.timedOut && results.every(result => result.status === 'fulfilled')
+          // Judged after the abort and teardown: a turn that crossed the drain deadline and then settled does not
+          // cancel the update when every service stopped cleanly (runtime-drain.ts `matrixShutdownClean`).
+          updateShutdownSafe = await matrixShutdownClean(drained, results)
+
+          if (pendingUpdateSwap && !updateShutdownSafe) {
+            console.warn(`[updates] restart phase=shutdown clean=false drain_timed_out=${drained.timedOut}`)
+          }
         } finally {
           matrixConsumerBrowser.dispose()
         }

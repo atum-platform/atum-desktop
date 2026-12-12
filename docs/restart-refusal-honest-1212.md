@@ -84,6 +84,10 @@ Atum adds these pieces:
 | Refusal in the window | always "Finish current work to restart." | the coded cause in words (copy table below), with a way through when waiting won't help: **Check for updates** for a Work pin pair or a changed account, **Download Atum** when this Mac can't restart to update |
 | main.log | `phase=… cause=<code>`, or nothing for admission | `[updates] restart refused phase=<admit\|document\|local_work\|work\|recheck> cause=<code>[ cause=<Work detail>] class=<ErrorClass>`, for **every** refusal, admission included. The vendored error now carries the code (`cause=Error: work_update_pin_incompatible`). |
 | App menu › Check for Updates › Restart | silent no-op when refused | says "Atum couldn’t restart yet. Open Update in the sidebar to see why." |
+| App menu and Settings while `busy` | menu showed only OK; Settings disabled Restart | both always offer Restart; a refusal names its cause, as in the rail |
+| App sends, app conversations, app bot invites | held the global `operation` flag, which read as an account write | marked `appOperation`; they no longer refuse a restart |
+| Something running when Restart is pressed | (held the restart) | **T3 Code's warning** in the rail dialog, a Settings confirmation and the menu box (§4a) |
+| A turn crossing the 15 s drain deadline | marked the shutdown unsafe: no swap, an install failure recorded, the old build relaunched | judged after the abort and teardown (`matrixShutdownClean`, §4b): it updates if the turn settled and every service stopped cleanly |
 | `vendor/t3-updates/.../useUpdateEverything.ts` overlay | only provided the countdown constant | **deleted**, with its manifest entry; `sync.py` still verifies 23 files |
 
 What still refuses a restart, each named in the window and the log:
@@ -99,6 +103,40 @@ What still refuses a restart, each named in the window and the log:
 
 The terminal, agent-browser and Work-terminal gates are candidates for Fable's analysis: T3 interrupts terminals on
 restart. They protect live processes and unsaved input, so this lane keeps them and only names them.
+
+## 4a. T3 Code's restart warning (Sol R1 P1, 2026-12-12)
+
+Upstream T3 asks before every update restart: "Install update {version} and restart T3 Code? Any running tasks will be
+interrupted. Make sure you're ready before continuing." (`apps/web/src/components/desktopUpdate.logic.ts:206` in
+`atum-work`, and the same wording on `pingdotgg/t3code` main, checked 2026-12-12). Atum grafts the second sentence and
+shows it **only while something a restart interrupts is running**, as the owner asked:
+
+- a room turn running in this process (`agent.invocation.roomId`, which is exactly what the quit drain waits for and aborts);
+- a Drive task between its first check and its last file grant (`driveTasksInFlight`, around `sendDriveTask`);
+- a send in flight through `observeMessage` (the `pendingMessages` count in `desktop-services.ts`, now a warning only).
+
+Main publishes it as `status.interruptible` (never a refusal). Every entry point uses it:
+
+- the rail's Restart dialog adds the line above Later / Restart;
+- Settings › Updates › Restart to update asks first in a small confirmation (Later / Restart) when it is set, and restarts
+  at once when it is not;
+- App menu › Check for Updates adds the line to the "ready" message box, which already offers Restart / Later.
+
+Decision: the EN string uses Atum's typographic apostrophe ("you’re"); otherwise it is T3's text verbatim.
+
+## 4b. A turn that crosses the drain deadline (Sol R1 P1, 2026-12-12)
+
+Before, `updateShutdownSafe = !drained.timedOut && …` made any turn still running at 15 s cancel the update, even if the
+abort ended it a moment later and every service stopped cleanly. The swap was skipped, `recordInstallFailure` ran and
+the old build relaunched, and the recorded failure could pause auto-download of the same version.
+
+Now `matrixShutdownClean` (`runtime-drain.ts`) judges after teardown. A failed teardown step is unclean. A drain that did
+not time out is clean. A drain that timed out is clean once the aborted turns settle, waiting at most
+`MATRIX_ABORTED_TURN_GRACE_MS` (5 s) after teardown. A turn that never settles is still unclean, so the update does not
+replace the app under it. The aborted turn recovers on the next start as in §2. Tests:
+
+- `runtime-drain.test.ts` › update shutdown safety;
+- `restart-refusal.test.ts` › a realistic stale invocation slot (with `roomId`) driven through the drain.
 
 ## 5. Copy for the copy owner to lock
 
@@ -119,12 +157,14 @@ EN and VI are authored to match `apps/desktop/src/matrix/updates/copy.ts`. ja, z
 | `restartRefusal.unavailable` | Restart to update isn’t available on this Mac right now. Download Atum to update. | Hiện chưa thể khởi động lại để cập nhật trên máy Mac này. Hãy tải Atum để cập nhật. |
 | app menu `busy` | Atum is finishing a sign-in or security step. Try again in a moment. | Atum đang hoàn tất một bước đăng nhập hoặc bảo mật. Hãy thử lại sau giây lát. |
 | app menu `refused` (new) | Atum couldn’t restart yet. Open Update in the sidebar to see why. | Atum chưa khởi động lại được. Mở Cập nhật ở thanh bên để xem lý do. |
+| `restartInterrupts` and app menu `interrupts` (new, T3's string) | Any running tasks will be interrupted. Make sure you’re ready before continuing. | Mọi tác vụ đang chạy sẽ bị gián đoạn. Hãy chắc chắn bạn đã sẵn sàng trước khi tiếp tục. |
 
 Removed strings:
 
 - "Finish current work to restart." in every locale
 - "Update everything" and "Restarting in Ns" in every locale
 - the app menu's "Atum can restart once the current work finishes…"
+- the app menu's `busy` line. The menu always offers Restart now, and a refusal gets `refused`.
 
 The refusal buttons reuse the existing `check` ("Check for updates") and `downloadAtum` ("Download Atum") strings.
 
@@ -133,6 +173,8 @@ The refusal buttons reuse the existing `check` ("Check for updates") and `downlo
 The check table is in the handoff message on the lane's final commit. The focused suites are:
 
 - `src/matrix/updates` (pill and settings)
+- `electron/matrix/runtime-drain.test.ts`, `electron/matrix/quit.test.ts` and `electron/matrix/main-*`
+- `src/matrix/desktop-settings.test.tsx`
 - `electron/atum-staged-swap/restart-refusal.test.ts`
 - `electron/matrix/desktop-services.test.ts`
 - `electron/matrix/app-menu.test.ts`

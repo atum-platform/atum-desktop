@@ -72,6 +72,25 @@ describe('Matrix desktop services', () => {
     expect(test.services.status().busy).toBe(false)
   })
 
+  it('reads a send in flight, a running turn or a Drive task as interruptible (a warning), never as busy', async () => {
+    const test = harness()
+    const interruptible = vi.fn(() => false)
+    const services = new MatrixDesktopServices({ ...test.options, interruptible })
+    await services.start()
+    expect(services.status().interruptible).toBe(false)
+    let finish!: (value: string) => void
+    const pending = services.message(() => new Promise<string>(resolve => {finish = resolve}))
+    expect(services.status()).toMatchObject({ interruptible: true, busy: false })
+    finish('sent')
+    await pending
+    expect(services.status().interruptible).toBe(false)
+    interruptible.mockReturnValue(true)
+    expect(services.status()).toMatchObject({ interruptible: true, busy: false })
+    test.options.changed.mockClear()
+    services.refreshBusy()
+    expect(test.options.changed).toHaveBeenCalledWith(expect.objectContaining({ interruptible: true }))
+  })
+
   it('busy is main’s narrow gate alone (an account write), never the count of anything else', () => {
     const test = harness()
     test.options.busy.mockReturnValue(true)

@@ -25,6 +25,8 @@ interface Props {
   locale: Locale
   /** The coded cause of the last refused restart (status `restartRefusal`): the dialog says it in words. */
   refusal?: string | null
+  /** Something running that the restart interrupts (status `interruptible`): the dialog says so, as T3 Code does. */
+  interrupts?: boolean
   bridge: Required<Pick<MatrixDesktopServicesBridge, 'checkUpdates' | 'downloadUpdate' | 'restart'>>
   openReleaseHistory: () => void
   /**
@@ -51,7 +53,9 @@ const PLAN_PILL_LABEL = {
  * and what's new live in the dialog it opens, never in the rail. Nothing local disables Restart:
  * runs resume across it, as in T3 Code; a refusal says its cause (docs/restart-refusal-honest-1212.md).
  */
-export function SidebarUpdatePill({ state, locale, refusal, bridge, openReleaseHistory, plans, plansQueued, openAiPlans }: Props) {
+export function SidebarUpdatePill({
+  state, locale, refusal, interrupts, bridge, openReleaseHistory, plans, plansQueued, openAiPlans
+}: Props) {
   const copy = updateCopy(locale)
   const action = resolveDesktopUpdateButtonAction(state)
   const [confirming, setConfirming] = useState(false)
@@ -198,6 +202,9 @@ export function SidebarUpdatePill({ state, locale, refusal, bridge, openReleaseH
           <BrandMark className="size-9" />
           <DialogTitle>{copy.restartToUpdate}</DialogTitle>
           <DialogDescription>{copy.ready(confirmedVersion)}</DialogDescription>
+          {interrupts && !restarting && (
+            <p className="text-xs text-(--atum-ink-muted)" data-atum-update-interrupts>{copy.restartInterrupts}</p>
+          )}
           {plansQueued && (
             <p className="text-xs text-(--atum-ink-muted)" data-atum-update-plans-note>
               {matrixProviderUpdatesText(locale, 'providerUpdates.pill.dialogIncludedNote')}

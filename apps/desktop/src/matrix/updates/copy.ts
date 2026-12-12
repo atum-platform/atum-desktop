@@ -77,6 +77,8 @@ export interface UpdateCopy {
   rolledBack: string
   /** An account write in flight: the only local state that holds an update restart (main.ts updateRestartRefusal). */
   restartBusy: string
+  /** T3 Code's own restart warning (desktopUpdate.logic.ts), shown only while something a restart interrupts is running. */
+  restartInterrupts: string
   /** A refused restart, by its cause (`restartRefusalKind`): never "finish current work". */
   restartRefusal: Record<RestartRefusalKind, string>
   restartFailed: string
@@ -122,6 +124,7 @@ const en: UpdateCopy = {
   restart: 'Restart',
   rolledBack: 'Still on previous version. Click to retry.',
   restartBusy: 'Atum is finishing a sign-in or security step. Try again in a moment.',
+  restartInterrupts: 'Any running tasks will be interrupted. Make sure you’re ready before continuing.',
   restartRefusal: {
     terminal: 'A terminal is still open. Close it, then restart.',
     browser: 'The agent browser has a page loading or unsaved input. Finish there, then restart.',
@@ -180,6 +183,7 @@ const copy: Record<Locale, UpdateCopy> = {
     restart: 'Khởi động lại',
     rolledBack: 'Vẫn ở phiên bản trước. Nhấp để thử lại.',
     restartBusy: 'Atum đang hoàn tất một bước đăng nhập hoặc bảo mật. Hãy thử lại sau giây lát.',
+    restartInterrupts: 'Mọi tác vụ đang chạy sẽ bị gián đoạn. Hãy chắc chắn bạn đã sẵn sàng trước khi tiếp tục.',
     restartRefusal: {
       terminal: 'Một cửa sổ dòng lệnh vẫn đang mở. Hãy đóng nó rồi khởi động lại.',
       browser: 'Trình duyệt của trợ lý đang tải trang hoặc có nội dung chưa lưu. Hãy hoàn tất ở đó rồi khởi động lại.',
@@ -238,6 +242,7 @@ const copy: Record<Locale, UpdateCopy> = {
     restart: '再起動',
     rolledBack: '前のバージョンのままです。クリックで再試行できます。',
     restartBusy: 'Atum はサインインまたはセキュリティの手順を完了しています。少し待ってから、もう一度お試しください。',
+    restartInterrupts: '実行中のタスクはすべて中断されます。準備ができてから続行してください。',
     restartRefusal: {
       terminal: 'ターミナルが開いたままです。閉じてから再起動してください。',
       browser: 'エージェントのブラウザでページを読み込み中か、未保存の入力があります。そちらを終えてから再起動してください。',
@@ -291,6 +296,7 @@ const copy: Record<Locale, UpdateCopy> = {
     restart: '重启',
     rolledBack: '仍为原版本。点击重试。',
     restartBusy: 'Atum 正在完成登录或安全步骤。请稍后重试。',
+    restartInterrupts: '所有正在运行的任务都将被中断。请确认已准备好再继续。',
     restartRefusal: {
       terminal: '仍有终端处于打开状态。请先关闭，再重启。',
       browser: '助理浏览器中有页面正在加载或有未保存的输入。请先在那里完成，再重启。',
@@ -344,6 +350,7 @@ const copy: Record<Locale, UpdateCopy> = {
     restart: '重新啟動',
     rolledBack: '仍為原版本。點選重試。',
     restartBusy: 'Atum 正在完成登入或安全步驟。請稍後再試一次。',
+    restartInterrupts: '所有正在執行的任務都將被中斷。請確認已準備好再繼續。',
     restartRefusal: {
       terminal: '仍有終端機處於開啟狀態。請先關閉，再重新啟動。',
       browser: '助理瀏覽器中有頁面正在載入或有未儲存的輸入。請先在那裡完成，再重新啟動。',
