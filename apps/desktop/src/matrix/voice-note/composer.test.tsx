@@ -98,6 +98,32 @@ it('asks inline on the first send, and Not now keeps the playable draft', async 
   expect(f.transcribe).not.toHaveBeenCalled()
 })
 
+it('asks for OpenRouter by name and confirms OpenRouter itself', async () => {
+  const f = fixture()
+  f.command.mockResolvedValue({ kind: 'transcriptionRequired', provider: 'openrouter' })
+  fireEvent.click(screen.getByRole('button', { name: 'Record voice note' }))
+  fireEvent.click(await screen.findByRole('button', { name: 'Stop recording' }))
+  fireEvent.click(await screen.findByRole('button', { name: 'Send voice note' }))
+  expect(await screen.findByText('Transcribe with OpenRouter?')).toBeTruthy()
+  f.command.mockResolvedValue('$sent')
+  fireEvent.click(screen.getByRole('button', { name: 'OK' }))
+  await screen.findByRole('button', { name: 'Record voice note' })
+  expect(f.command.mock.lastCall?.[0]).toMatchObject({ kind: 'attach', transcriptionProvider: 'openrouter' })
+})
+
+it('keeps the draft when the assistant names a provider desktop does not know', async () => {
+  const f = fixture()
+  f.command.mockResolvedValue({ kind: 'transcriptionRequired', provider: 'future_unknown' })
+  fireEvent.click(screen.getByRole('button', { name: 'Record voice note' }))
+  fireEvent.click(await screen.findByRole('button', { name: 'Stop recording' }))
+  fireEvent.click(await screen.findByRole('button', { name: 'Send voice note' }))
+  expect(await screen.findByText('Could not send. Try again.')).toBeTruthy()
+  expect(f.command).toHaveBeenCalledTimes(1)
+  expect(screen.getByRole('button', { name: 'Play voice note' })).toBeTruthy()
+  expect(screen.queryByText(/Transcribe with/)).toBeNull()
+  expect(screen.queryByRole('button', { name: 'OK' })).toBeNull()
+})
+
 it('gives a recoverable line if the native microphone prompt is refused', async () => {
   const f = fixture(false)
   fireEvent.click(screen.getByRole('button', { name: 'Record voice note' }))
