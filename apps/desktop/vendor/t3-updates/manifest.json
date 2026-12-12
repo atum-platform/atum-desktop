@@ -568,22 +568,6 @@
       ]
     },
     {
-      "source": "apps/web/src/components/sidebar/useUpdateEverything.ts",
-      "destination": "apps/web/src/components/sidebar/useUpdateEverything.ts",
-      "blob": "87c3a43a598ebe30b332ee6740a6101b83d0b27a",
-      "sha256": "2fe61dbd59b5427d832f5ababa53477837f04761b4d71210e3c1ad87c7c13a18",
-      "overlay": "Select the countdown duration for the local bundled target.",
-      "changes": [
-        [
-          0,
-          275,
-          [
-            "export const UPDATE_RESTART_DELAY_MS = 5_000;\n"
-          ]
-        ]
-      ]
-    },
-    {
       "source": "apps/desktop/src/electron/ElectronHttpExecutor.test.ts",
       "destination": "apps/desktop/src/electron/ElectronHttpExecutor.test.ts",
       "blob": "fb7e947019bb4d1f2b011a57f3fecbec3c91ed01",

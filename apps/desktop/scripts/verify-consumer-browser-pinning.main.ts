@@ -1,3 +1,4 @@
+import { once } from 'node:events'
 import { createServer } from 'node:http'
 // Electron main process for scripts/verify-consumer-browser-pinning.mjs (bundled with esbuild, run by the
 // real Electron binary). It drives the real consumer-browser controller against a real Chromium session.
@@ -12,7 +13,7 @@ import { createServer } from 'node:http'
 //                  public address (recorded, and sent to a closed port so nothing leaves this machine).
 import { connect } from 'node:net'
 
-import { app, BrowserWindow, session } from 'electron'
+import { app, BrowserWindow, session, type WebContents } from 'electron'
 import { WebSocketServer } from 'ws'
 
 import { createConsumerBrowserEgress } from '../electron/app-view/egress'
@@ -32,9 +33,28 @@ const result: Record<string, unknown> = { mode }
 
 async function main(): Promise<void> {
   let markerHits = 0
+  const formSubmissions: Array<{ method: string | undefined; body: string }> = []
 
   const marker = createServer((request, response) => {
     markerHits += 1
+    if (mode === 'legit' && request.url === '/form') {
+      response.setHeader('content-type', 'text/html')
+      response.end('<form action="/submit" method="post"><input name="choice" value="blue"></form>')
+
+      return
+    }
+
+    if (mode === 'legit' && request.url === '/submit') {
+      let body = ''
+      request.setEncoding('utf8').on('data', (chunk: string) => { body += chunk })
+      request.on('end', () => {
+        formSubmissions.push({ method: request.method, body })
+        response.end('Complete')
+      })
+
+      return
+    }
+
     response.setHeader('content-type', request.url === '/marker' ? 'text/plain' : 'text/html')
     response.end(request.url === '/marker' ? 'LOOPBACK-MARKER' : '<!doctype html><title>attacker page</title>')
   })
@@ -52,7 +72,7 @@ async function main(): Promise<void> {
   const partition = 'atum-consumer-browser-pinning'
 
   createConsumerBrowserController({
-    app: { on: () => undefined, removeListener: () => undefined } as never,
+    app,
     browserWindowFromWebContents: () => owner as never,
     ipcMain: { handle: (channel: string, handler: (...args: unknown[]) => unknown) => handlers.set(channel, handler), removeHandler: () => undefined } as never,
     knownAppIds: [],
@@ -86,6 +106,25 @@ async function main(): Promise<void> {
     result.websocket = await window.webContents.executeJavaScript(
       `new Promise(resolve => { const socket = new WebSocket('ws://rebind.test:${port}/'); socket.onmessage = event => resolve(event.data); socket.onerror = () => resolve('WS-FAILED'); setTimeout(() => resolve('WS-TIMEOUT'), 8000) })`
     )
+  }
+
+  if (mode === 'legit') {
+    // Use an attached webview: only it receives the consumer's will-navigate handler.
+    const host = new BrowserWindow({ show: false, webPreferences: { webviewTag: true, sandbox: true } })
+    try {
+      const pageReady = new Promise<WebContents>(resolve => {
+        host.webContents.once('did-attach-webview', (_event, guest) => guest.once('did-finish-load', () => resolve(guest)))
+      })
+      const page = `<webview partition="${partition}" src="${target}form"></webview>`
+      await host.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(page))
+      const guest = await pageReady
+      const submitted = once(guest, 'did-finish-load')
+      await guest.executeJavaScript('document.forms[0].requestSubmit()')
+      await submitted
+      result.formSubmissions = formSubmissions
+    } finally {
+      host.destroy()
+    }
   }
 
   result.markerHits = markerHits

@@ -30,6 +30,9 @@ export class MatrixDesktopServices {
   private shellReady = false
   private syncReady = false
   private previousBusy = false
+  private previousInterruptible = false
+  private restartRefusal: string | null = null
+  /** Sends in flight. Never a reason to refuse a restart, only to warn that it interrupts them (`interruptible`). */
   private pendingMessages = 0
 
   constructor(
@@ -43,6 +46,8 @@ export class MatrixDesktopServices {
       packaged: boolean
       supported: boolean
       busy: () => boolean
+      /** A turn running in this process or a Drive task granting files: a restart interrupts it (T3's warning). */
+      interruptible?: () => boolean
       resources: string
       currentChannel: 'latest' | 'beta' | null
       admit: (expectedVersion: string) => Promise<string | null>
@@ -129,7 +134,14 @@ export class MatrixDesktopServices {
       userData: options.userData,
       currentChannel: options.currentChannel,
       native: options.native,
-      admit: async version => this.busy() ? 'Wait for local work to finish, then try again.' : options.admit(version),
+      admit: async version => {
+        const refusal = await options.admit(version)
+
+        // 'stage-lost' is the download going away, not a refusal: the updater offers it again.
+        if (refusal && refusal !== 'stage-lost') {this.restartRefused(refusal)}
+
+        return refusal
+      },
       changed: () => this.changed(),
       log: options.log,
       settings
@@ -144,20 +156,37 @@ export class MatrixDesktopServices {
       update: this.updater.status(),
       desktopUpdate: this.updater.state(),
       version: this.options.version,
-      busy: this.busy()
+      busy: this.busy(),
+      interruptible: this.interruptible(),
+      restartRefusal: this.restartRefusal
     }
   }
+  /**
+   * Message sends are not part of it: a question to an assistant is a durable local turn that is re-sent after a
+   * restart (local-turn.ts), exactly as T3 Code resumes its threads (docs/restart-refusal-honest-1212.md).
+   */
   private busy() {
-    return this.pendingMessages > 0 || this.options.busy()
+    return this.options.busy()
+  }
+  /** Running work a restart would interrupt: shown as T3 Code's warning before Restart, never a refusal. */
+  private interruptible() {
+    return this.pendingMessages > 0 || Boolean(this.options.interruptible?.())
+  }
+  /** A refused update restart's coded cause, for the window to say in words. */
+  restartRefused(code: string) {
+    this.restartRefusal = code
+    this.changed()
   }
   private changed() {
     this.options.changed(this.status())
   }
   refreshBusy() {
     const busy = this.busy()
+    const interruptible = this.interruptible()
 
-    if (busy !== this.previousBusy) {
+    if (busy !== this.previousBusy || interruptible !== this.previousInterruptible) {
       this.previousBusy = busy
+      this.previousInterruptible = interruptible
       this.changed()
     }
   }
@@ -258,6 +287,11 @@ export class MatrixDesktopServices {
     return this.updater.download()
   }
   restart(expectedVersion?: string) {
+    if (this.restartRefusal !== null) {
+      this.restartRefusal = null
+      this.changed()
+    }
+
     return this.updater.restart(expectedVersion)
   }
   endSession(success: boolean) {
