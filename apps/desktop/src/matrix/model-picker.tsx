@@ -159,7 +159,7 @@ import {
   pickerSections
 } from './model-picker-sections'
 import { MODEL_PICKER_VARS, PICKER_NOTE, PICKER_ROW } from './model-picker-style'
-import { SharedAgentModelEffort, SharedAgentModelPicker } from './shared-agent-model-picker'
+import { pickerDisplayLabel, SharedAgentModelEffort, SharedAgentModelPicker } from './shared-agent-model-picker'
 import { MATRIX_FALLBACK_WHY } from './subscription-fallback-line'
 import { SubscriptionConnectFlow } from './subscriptions'
 import { type WorkConsentPickerProblem, WorkConsentPickerPrompt } from './work-consent-card'
@@ -1571,7 +1571,7 @@ export function MatrixModelPicker({
     providers: [...(shelfRoutes.length ? [{ ...MATRIX_SHELF_PROVIDER }] : []), ...sectionProviders],
     favorites: preferences.favorites,
     query,
-    filter: shownFilter,
+    filter: query.trim() ? { favoritesOnly: false } : shownFilter,
     isCurrent
   })
 
@@ -1690,21 +1690,18 @@ export function MatrixModelPicker({
       ? pickerEffortChoice({ efforts: currentHomeOption.efforts, value: parseMatrixEffort(currentHomeOption.effort) })
       : undefined
 
-  // The column belongs to the model you have now, so it shows only on that model's own list;
-  // browsing another provider's list (e.g. Atum's) must not show the current model's levels.
-  const effortOnCurrentList = !filter.favoritesOnly && filter.source !== undefined && filter.source === currentProvider
-
-  const effortColumn = !effortOnCurrentList
-    ? undefined
-    : planEffortChoice && currentPlan
-      ? { model: currentPlan.route.name, choice: planEffortChoice, plan: currentPlan }
-      : managedEffortChoice && managedEffortRoute
-        ? { model: managedEffortRoute.name, choice: managedEffortChoice }
-        : localEffortChoice
-          ? { model: offered?.displayName ?? '', choice: localEffortChoice }
-          : homeEffortChoice && currentHomeOption
-            ? { model: homeOptionName(currentHomeOption), choice: homeEffortChoice, home: true as const }
-            : undefined
+  // The column belongs to the selected model, a pick in flight included (T3's docked effort column, which shows the
+  // selected model's levels whatever rail tab, favourites or search is showing): picking a model on another provider's
+  // list shows its own levels at once. Hovering or arrowing onto a row never changes it; only a pick does.
+  const effortColumn = planEffortChoice && currentPlan
+    ? { model: currentPlan.route.name, provider: currentPlan.route.provider, choice: planEffortChoice, plan: currentPlan }
+    : managedEffortChoice && managedEffortRoute
+      ? { model: managedEffortRoute.name, provider: managedEffortRoute.provider, choice: managedEffortChoice }
+      : localEffortChoice
+        ? { model: offered?.displayName ?? '', provider: effortRoute?.provider ?? connected?.provider, choice: localEffortChoice }
+        : homeEffortChoice && currentHomeOption
+          ? { model: homeOptionName(currentHomeOption), provider: currentProvider, choice: homeEffortChoice, home: true as const }
+          : undefined
 
   const displayRoute = localRows ? (pendingConnected?.route ?? exactRoute) : undefined
 
@@ -2150,8 +2147,10 @@ export function MatrixModelPicker({
     }
   }
 
+  const pickBusy = switching || Boolean(pendingEffort) || pendingPlanEffort?.saved === false
+
   const chooseRoute = (picked: PickerRoute) => {
-    if (picked.disabled || isCurrent(picked.route) || switching || pendingEffort) {
+    if (picked.disabled || isCurrent(picked.route) || pickBusy) {
       return
     }
 
@@ -3115,6 +3114,9 @@ export function MatrixModelPicker({
   )
   shownChipLabel.current = liveConfirmed ? chipLabel : undefined
 
+  const chipShelf = currentRoute ? shelfById.get(currentRoute.id) : undefined
+  const chipProvider = chipShelf?.maker.id ?? chipRoute.provider
+
   const faceProvider = AGENT_MODEL_FACE_PROVIDERS.find(each => each === chipRoute.provider) as AgentModelFaceProvider | undefined
   const activePlanMachines = shownPlanSelection ? agentPlans?.machines?.[shownPlanSelection.plan] : undefined
   const onlineMachines = activePlanMachines?.filter(machine => machine.online) ?? []
@@ -3203,7 +3205,9 @@ export function MatrixModelPicker({
                 chipUnknown ? (
                   <span aria-hidden className="inline-block h-2.5 w-16 animate-pulse rounded-sm bg-current/20" data-matrix-model-loading />
                 ) : (
-                  chipLabel
+                  // T3's trigger title (getTriggerDisplayModelName): beside the mark the family word is dropped,
+                  // "Sonnet 5.5" by Claude's mark. Without the mark (a warning) the full name stays.
+                  chipNameKnown && !chipWarning ? pickerDisplayLabel(chipLabel, chipProvider) : chipLabel
                 )
               }
               mark={
@@ -3211,7 +3215,7 @@ export function MatrixModelPicker({
                   <PickerRouteMark
                     className="size-(--mp-trigger-mark)"
                     route={chipRoute}
-                    shelf={currentRoute ? shelfById.get(currentRoute.id) : undefined}
+                    shelf={chipShelf}
                   />
                 ) : undefined
               }
@@ -3237,7 +3241,10 @@ export function MatrixModelPicker({
         onKeyDown={event => {
           if (!event.defaultPrevented && event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey &&
               /^[1-9]$/u.test(event.key) && !confirming && !freeSignIn && !connectPlan) {
-            const picked = sections.flatMap(section => section.rows)[Number(event.key) - 1]
+            // Only visible rows carry jump labels. A folded route must never receive a shortcut.
+            const visible = event.currentTarget.querySelectorAll<HTMLElement>('[data-matrix-model-route]')
+            const id = visible[Number(event.key) - 1]?.dataset.matrixModelRoute
+            const picked = sections.flatMap(section => section.rows).find(each => each.route.id === id)
             if (picked?.route.ready && !picked.disabled) {
               event.preventDefault()
               chooseRoute(picked)
@@ -3275,6 +3282,7 @@ export function MatrixModelPicker({
                   (effortColumn.plan ? !effortColumn.plan.route.ready : false)
                 }
                 model={effortColumn.model}
+                {...(effortColumn.provider ? { provider: effortColumn.provider } : {})}
                 onChange={level =>
                   effortColumn.plan
                     ? chooseCloudPlanEffort(effortColumn.plan, level)
@@ -3285,12 +3293,12 @@ export function MatrixModelPicker({
               />
             ) : undefined
           }
-          busy={switching || Boolean(pendingEffort)}
+          busy={pickBusy}
           favorites={preferences.favorites}
           filter={shownFilter}
           footer={
             <>
-              {effortOnCurrentList && currentPlan?.relayPlan && relayEffort && (
+              {currentPlan?.relayPlan && relayEffort && (
                 <div className="shrink-0 border-t border-(--atum-line) px-2 py-1.5" data-matrix-relay-effort-override>
                   {unsupportedRelayEffort && (
                     <p className="text-xs text-(--atum-ink-muted)" role="status">

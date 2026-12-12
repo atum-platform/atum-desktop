@@ -199,8 +199,8 @@ window.atumMatrix = {
     cap: async () => ({ status: 'saved' as const })
   },
   ...(settings.aliasNone ? { aliases: playgroundUnclaimedAliases(playgroundAlias) } : {}),
-  // `?voice=stt-off`: the composer offers dictation, but speech-to-text is off, so a click shows the notice
-  // (composer-footer.browser-proof.mjs). Nothing records, transcribes or speaks.
+  // `?voice=stt-off`: the voice bridge is present, so a room that takes voice notes draws the composer's one mic
+  // (composer-footer.browser-proof.mjs); the microphone is refused, so nothing records, transcribes or speaks.
   ...(params.get('voice') === 'stt-off'
     ? {
         voice: {
