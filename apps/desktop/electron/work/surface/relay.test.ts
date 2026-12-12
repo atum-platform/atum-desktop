@@ -7,7 +7,7 @@ import {
   requestMatrixAgentModelBootstrap
 } from '../../matrix/model-bootstrap'
 
-import type { AgentModelBootstrap } from './plan-contract'
+import { type AgentModelBootstrap, AgentModelBootstrapSchema } from './plan-contract'
 import { createOwnerRelay } from './relay'
 
 const principal = '00000000-0000-4000-8000-00000000b001'
@@ -662,6 +662,35 @@ describe('single shared bootstrap reader, 304 ETag, 30 s TTL, 404->200 recovery,
     expect(p0?.selection).toEqual({ ...codex, revision: 3 })
     expect(p1?.selection).toEqual({ ...codex, revision: 3 })
     expect(p2?.selection).toEqual({ ...claude, revision: 4 })
+  })
+
+  it('accepts a two-Mac eligibility union without widening either Mac fact or accepting new fields', async () => {
+    const models = Array.from({ length: 32 }, (_, index) => ({ id: 'model-' + index, displayName: 'Model ' + index }))
+    const devices = [laptop, mini]
+    const facts = devices.map((deviceServiceId, index) => ({
+      deviceServiceId, status: 'connected', observedAt: NOW, models: models.slice(index * 16, index * 16 + 16)
+    }))
+    const base = makeBootstrap({ plans: { codex: accountPlan('codex', facts, devices) } })
+    const row = { plan: 'codex', status: 'selectable', machines: devices, models }
+    const payload = { ...base, agents: [{ ...base.agents[0], planEligibility: { plans: [row] } }] }
+    const fetcher = vi.fn<typeof fetch>(async () => Response.json(payload))
+    const { relay } = wiredRelay(fetcher, { device: laptop })
+    const result = await relay.readPlans(principal)
+
+    expect(fetcher).toHaveBeenCalledOnce()
+    expect(result?.status).toBe('ok')
+    expect(result?.plans.codex?.models?.map(model => model.id)).toEqual(models.map(model => model.id))
+    expect(result?.machines?.codex?.map(machine => machine.models)).toEqual(facts.map(fact => fact.models.map(model => model.id)))
+
+    const oversized = accountPlan('codex', [{ ...facts[0], models: models.slice(0, 17) }], [laptop])
+    expect(AgentModelBootstrapSchema.safeParse(makeBootstrap({ plans: { codex: oversized } })).success).toBe(false)
+    for (const extra of [{ isLegacy: true }, { shortName: 'Model' }]) {
+      const invalid = { ...row, models: [{ ...models[0], ...extra }] }
+
+      expect(AgentModelBootstrapSchema.safeParse({
+        ...base, agents: [{ ...base.agents[0], planEligibility: { plans: [invalid] } }]
+      }).success).toBe(false)
+    }
   })
 
   it('projects realistic Platform bootstrap payload with non-empty UUID-string rankedMachines & planEligibility.machines, non-v4 UUIDs, and non-ASCII displayName', async () => {
