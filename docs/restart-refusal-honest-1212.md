@@ -95,7 +95,9 @@ What still refuses a restart, each named in the window and the log (updated by �
 - `update_restart_owner_changed`
 - `update_restart_unavailable`
 - Work's `work_*` codes, except `work_update_terminal_active`, which is now a warning
-- `update_restart_account_busy`, only after a bounded 5 s wait, and with Restart anyway (§4d)
+- `update_restart_account_busy`, a sign-in still running at the attempt's 5 s deadline, with Try again (§4d)
+- `update_restart_security_failed` and `update_restart_security_timeout`, a security write that failed or outlasted the
+  60 s ceiling, with Try again (§4d)
 
 The terminal, download, agent-browser, unsaved-document and Work-terminal gates are now **warnings** with Restart anyway
 (§4c). They are reported together as `update_restart_open_work`. The codes `update_restart_terminal_open`,
@@ -169,6 +171,11 @@ in the same file.
 |---|---|---|
 | `restartAnyway` | Restart anyway | Vẫn khởi động lại |
 | `finishingSignIn` | Finishing sign-in… | Đang hoàn tất đăng nhập… |
+| `finishingSecurity` (new, R1) | Finishing security setup… | Đang hoàn tất thiết lập bảo mật… |
+| `restartWhenDone` (new, R1) | Atum will restart when it’s done. | Atum sẽ tự khởi động lại khi xong. |
+| `securityFailed` (new, R1) | Security setup didn’t finish, so Atum didn’t restart. Try again, or restart later. | Thiết lập bảo mật chưa hoàn tất nên Atum chưa khởi động lại. Hãy thử lại hoặc khởi động lại sau. |
+| `securityTimeout` (new, R1) | Security setup is taking longer than expected, so Atum didn’t restart. Try again, or restart later. | Thiết lập bảo mật đang lâu hơn dự kiến nên Atum chưa khởi động lại. Hãy thử lại hoặc khởi động lại sau. |
+| `tryAgain` (new, R1, app menu) | Try again | Thử lại |
 | `item.terminal` | 1 terminal open / {n} terminals open | {n} cửa sổ dòng lệnh đang mở |
 | `item.download` | 1 download running / {n} downloads running | {n} tệp đang tải xuống |
 | `item.browser` | a page loading or unsaved input in the agent browser | trình duyệt của trợ lý đang tải trang hoặc có nội dung chưa lưu |
@@ -213,8 +220,9 @@ updater. Restart anyway is that confirm, with what is open named.
   Work's `prepareUpdate`. It collects every item and throws them together as `RestartOpenWorkError`
   (`update_restart_open_work`, logged as `cause=update_restart_open_work cause=terminal_1_download_1`). The window, Settings
   and the app menu name all of it ("1 terminal open, 1 download running") and offer **Later** or **Restart anyway**.
-- **Restart anyway** is `restart(version, { anyway: true })` over IPC, where only a literal `true` counts. It carries
-  through `MatrixDesktopServices` → updater `admit(version, anyway)` → `pendingUpdateSwap.anyway`. Under it the document
+- **Restart anyway** is `restart(version, { anyway: true })` over IPC, where only a literal `true` counts. It travels with
+  its own request (`RestartAttempt`, §4d) through `MatrixDesktopServices` → updater `admit(version, attempt)` →
+  `pendingUpdateSwap.attempt`. It never gets past a sign-in or security write (§4d). Under it the document
   checkpoint still saves what it can, and a failure is ignored. Terminals, downloads and the agent browser are not
   checked. Work's `prepareUpdate(resources, allowTerminal = true)` skips only its attached-terminal check.
 - **What still refuses:** Work's own refusals (pin pair, `work_update_owner_busy`, owner changed), a changed account,
@@ -222,18 +230,60 @@ updater. Restart anyway is that confirm, with what is open named.
   way through (Check for updates or Download Atum).
 - **Nothing disables Restart.** After any warning or refusal, Restart (or Restart anyway) stays enabled.
 
-## 4d. Bounded account wait
+## 4d. Sign-in and security writes: wait, never cut off (Sol R1 P1 #1-#4, coordinator ruling 2026-12-12)
 
-An account write in flight (sign-in or out, profile selection, account lifecycle, recovery key, device isolation,
-domain) is the only thing that holds Restart. It holds only for `UPDATE_RESTART_ACCOUNT_WAIT_MS` = **5 s**, polling every
-100 ms (`waitForAccountWrite`). These writes are network round trips that finish in a second or two, so 5 s covers a
-normal one without making Restart feel stuck. While Restart waits, the window and Settings say "Finishing sign-in…",
-driven by status `busy`. If the write clears, the restart goes ahead on its own. At the bound the window names the
-cause and offers Restart anyway or Later. The same wait runs at admission and again in the quit recheck.
+The ruling's "a bounded wait, then restart automatically" applies only once the write is safe to interrupt. A security
+write never is. A first Mac's recovery key is published in separate steps (cross-signing, secret storage, backup;
+`src/matrix/security.ts` `recoverySetUp`), and Atum keeps the key locally only after the server read-back
+(`electron/matrix/owner-recovery.ts`). A quit in that gap strands the key: on relaunch the server already has recovery
+state, so no replacement is made. So:
 
-Known risk (accepted by the owner's ruling): Restart anyway during a sign-in write quits through the normal drain and
-teardown, so that write is cut off. Recovery is the same as a Cmd-Q at that moment: sign in again or retry the security
-step.
+- **Restart anyway covers the warning items only** (document, download, terminal, agent browser). It never gets past a
+  sign-in or security write, at admission or in the quit recheck (`waitForRestartWrites`, `settleRestart` in
+  `restart-refusal.ts`). The quit recheck is what keeps an *update* restart from interrupting a security write.
+- **Security write** (`securityPending`, the recovery step `working`, a device-isolation change): Restart waits and says
+  "Finishing security setup… Atum will restart when it's done." with **Later**. When the write completes, the restart
+  goes ahead with no second click. If the write **fails**, or is still running at the **60 s ceiling**
+  (`UPDATE_RESTART_SECURITY_CEILING_MS`), the window names it, offers **Try again** and **Later**, and Atum does **not**
+  restart. The write is never killed. A failure is a rejected `serializeSecurity` task or the recovery step going from
+  `working` to `failed` while Restart waits (`restartWrites` in `main.ts`).
+- **Sign-in or other account write** (sign-in or out, profile selection, account lifecycle, domain): Restart says
+  "Finishing sign-in…" and waits until the attempt's deadline (`UPDATE_RESTART_ACCOUNT_WAIT_MS`, 5 s). If the write
+  clears in time, Restart goes ahead. Otherwise the window names it with **Try again** and **Later**.
+- **One monotonic deadline per attempt.** It starts when Restart is pressed (`performance.now()`). Admission, its
+  recheck and the quit recheck all share it. Each sleep is capped by the time left, so the wait ends at 5 s exactly, not
+  after another 5 s per wait or a full extra poll. The security ceiling is the one exception, and it is measured from
+  the same start.
+- **Bound to its account.** Admission records the active account before its first wait and checks it again after every
+  wait (`settleRestart`): at admission, after the stage check, and after the quit recheck's wait, which now comes
+  before the owner check. A sign-in that lands while Restart waits refuses with "The active account changed", rather
+  than the update going ahead with the previous owner's Work selection.
+- **Consent per request.** Each Restart builds its own attempt (`RestartAttempt`: `anyway`, `startedAt`, `cancelled`),
+  and admission reads that attempt rather than a service-wide flag. A second Restart while one is in flight is turned
+  away before it can change anything (`MatrixDesktopServices.restart`). Later calls `cancelRestart` over IPC, so the
+  waiting attempt stops (`update_restart_cancelled`), and that is never shown as a refusal.
+
+Tests:
+
+- `restart-refusal.test.ts` › `waitForRestartWrites` covers: completes within the ceiling (restarts by itself), fails
+  (named, no restart), passes the ceiling (named at exactly 60 s, no restart), Restart anyway never bypasses, one shared
+  deadline, the capped last sleep, and Later.
+- `restart-refusal.test.ts` › `settleRestart` covers an account change during the admission wait and during the final
+  quit wait.
+- `desktop-services.test.ts` covers per-request consent, a concurrent request turned away, and Later.
+- `main-restart-warnings.test.ts` guards the main.ts wiring as text.
+- `sidebar-pill.test.tsx`, `presentation.test.tsx` and `app-menu.test.ts` cover the words, Try again and Later.
+
+### P2s in the same round
+
+- A running download no longer hides unsaved input in the agent browser. Both are named
+  (`canRestartForUpdate({ ignoreDownloads: true })`).
+- After a successful document checkpoint, a refused quit (a warning, then Later) gives the editor back
+  (`documentCloseReleased` → `releaseMatrixDocumentClose`).
+- A quit that hits the 30 s service deadline names the teardown step still running (`updateTeardownPending`), instead
+  of `not_drained`.
+- After a second failure, Settings keeps the known cause and Try again beside Download Atum.
+- With Restart anyway, Work's `prepareUpdate` never runs the `/bin/ps` terminal probe, so a failing probe can't hold it.
 
 ## 4e. Unclean shutdown → named cause on the next launch, with Retry
 
@@ -253,6 +303,14 @@ the install breaker holds that version, and status carries it as `installFailure
 - Any other install failure keeps the generic words.
 
 ## 7. Follow-ups (not in this lane)
+
+- **Make first-Mac recovery-key setup durably resumable** across Restart and Cmd-Q (pre-existing risk, Sol R1 P1 #1).
+  Save the generated key durably before the first remote write, and on relaunch resume or verify against it, instead of
+  keeping it only after the server read-back (`owner-recovery.ts`). This lane only stops an *update* restart from
+  cutting the write off. Cmd-Q and a crash can still strand it.
+- App menu › Check for Updates › Restart during a security write waits up to 60 s with no in-dialog Later. The menu box
+  has already closed, and the sidebar and Settings do not know about the menu's request. The outcome is still named
+  (Try again / Later) if it does not restart.
 
 - Durable send queue for non-turn sends (§2), instead of any restart gate.
 - Fable's keep, delete or replace decision on the remaining terminal, browser and Work-terminal gates (§4).

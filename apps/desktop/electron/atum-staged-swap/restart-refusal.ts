@@ -4,21 +4,30 @@ import { startupFailureCause, startupFailureCode } from './first-launch'
 
 /**
  * Where an update restart was refused or warned before the app quit:
- * - `admit`: before quitting (main.ts `admit`): a sign-in or security step past its bounded wait, the stage itself;
+ * - `admit`: before quitting (main.ts `admit`): a sign-in or security write that failed or outlasted its wait, the stage;
  * - `document`: checkpointing the open documents;
  * - `local_work`: open work a restart closes (terminals, downloads, the agent browser, an unsaved document): a warning;
  * - `work`: Work's own preparation (`MatrixWork.prepareUpdate`: pin identity, binary integrity, terminal, owner);
- * - `recheck`: the owner changed, or a sign-in started, while preparing.
+ * - `recheck`: the owner changed, or a sign-in or security write failed or outlasted its wait, while preparing.
  */
 export type RestartPreparePhase = 'admit' | 'document' | 'local_work' | 'work' | 'recheck'
 
 /** Coded refusals main.ts raises itself; Work raises its own `work_*` codes. */
 export const RESTART_REFUSAL = {
+  /** A sign-in or other account write still running at the attempt's deadline: Retry or Later, never Restart anyway. */
   accountBusy: 'update_restart_account_busy',
+  /** A security write (recovery key, cross-signing, device isolation) in flight: Restart waits on it, never past it. */
+  securityBusy: 'update_restart_security_busy',
+  /** A security write still running at the 60 s ceiling: named, with Retry or Later; Atum does not restart. */
+  securityTimeout: 'update_restart_security_timeout',
+  /** A security write failed while Restart waited on it: named, with Retry or Later; Atum does not restart. */
+  securityFailed: 'update_restart_security_failed',
   ownerChanged: 'update_restart_owner_changed',
   unavailable: 'update_restart_unavailable',
   /** Open work a restart closes (`RestartOpenWorkError`): a warning with Restart anyway, never a refusal. */
-  openWork: 'update_restart_open_work'
+  openWork: 'update_restart_open_work',
+  /** Later while Restart waited on a write: not a refusal, nothing to say. */
+  cancelled: 'update_restart_cancelled'
 } as const
 
 /** The code a refused restart reports to the window (copy.ts `restartRefusal`): a plain code, never a message. */
@@ -39,49 +48,134 @@ export function restartRefusalLine(phase: RestartPreparePhase, error: unknown): 
 }
 
 /**
- * What main knows when a restart is asked for. Only an account write in flight holds it, and only for a bounded wait
- * (`waitForAccountWrite`); everything else here is listed so the decision is explicit (docs/restart-refusal-honest-1212.md):
+ * What main knows when a restart is asked for. Only an account or security write in flight holds it, and Restart anyway
+ * never gets past one (`waitForRestartWrites`); everything else here is listed so the decision is explicit
+ * (docs/restart-refusal-honest-1212.md):
  * - `agents`: a running turn is drained for up to 15 s at quit, then checkpointed (runtime-drain.ts); a waiting turn is
  *   durable and resumes after the restart (local-turn.ts `recover`); a run on another Mac is not in this process at all;
  * - `verification`: a device verification waits on another device for as long as the person likes; it can be redone.
  * Browser downloads, terminals and unsaved input are warnings the person can override (`prepareUpdateRestart`).
  */
 export interface UpdateRestartGateState {
-  /** Sign-in, sign-out, profile selection, account lifecycle, recovery-key, device-isolation or domain writes. */
+  /** Sign-in, sign-out, profile selection, account lifecycle or domain writes. */
   accountWrite: boolean
+  /**
+   * Recovery-key, cross-signing, secret-storage, backup or device-isolation writes. A first Mac's recovery key is
+   * published in several steps and kept locally only at the end (owner-recovery.ts), so quitting in between strands it.
+   */
+  securityWrite?: boolean
   agents: readonly { invocation?: unknown; operation?: boolean; executionPending?: boolean }[]
   verification?: string
 }
 
 /** The one narrow, short-lived hold before quitting for an update, or null to go ahead. Never a run. */
 export function updateRestartGate(state: UpdateRestartGateState): string | null {
-  return state.accountWrite ? RESTART_REFUSAL.accountBusy : null
+  return state.securityWrite ? RESTART_REFUSAL.securityBusy : state.accountWrite ? RESTART_REFUSAL.accountBusy : null
 }
 
 /**
- * How long Restart waits for an account write in flight before it says so (owner ruling 2026-12-12: "Finishing
- * sign-in…", then restart on its own). Sign-in, recovery-key and device-isolation writes are network round trips that
- * finish in a second or two; past 5 s the window names the cause and offers Restart anyway or Later.
+ * The attempt's one monotonic deadline (Sol R1 P1 #3): every wait in one Restart, at admission and again at quit,
+ * shares it. A sign-in or other account write is waited on until it; past it the window names the cause with Retry.
  */
 export const UPDATE_RESTART_ACCOUNT_WAIT_MS = 5_000
-const ACCOUNT_POLL_MS = 100
+/**
+ * The one exception: a security write is never cut off by a restart (coordinator ruling 2026-12-12), so Restart waits
+ * for it to finish, saying "Finishing security setup…", and then restarts by itself. It never hangs silently: past this
+ * ceiling, or when the write fails, the window names it with Retry and Later, and Atum does not restart.
+ */
+export const UPDATE_RESTART_SECURITY_CEILING_MS = 60_000
+const WRITE_POLL_MS = 100
 
-/** Wait, up to the bound, for an account write to clear. Returns the gate's answer at the end: null to go ahead. */
-export async function waitForAccountWrite(
-  gate: () => string | null,
-  options: { boundMs?: number; pollMs?: number; now?: () => number; sleep?: (ms: number) => Promise<void> } = {}
+/** What Restart reads, each poll, about the writes that hold it (main.ts `restartWrites`). */
+export interface RestartWrites {
+  /** `updateRestartGate`'s answer: `accountBusy`, `securityBusy` or null. */
+  gate: string | null
+  /** Security writes that failed so far this launch (main.ts `serializeSecurity`), or a recovery step that failed. */
+  failures: number
+}
+
+/**
+ * One Restart, from the click to the quit. Built per request (desktop-services.ts `restart`), so its consent and its
+ * Later never leak into another request; main binds it to the account it started on (`owner`).
+ */
+export interface RestartAttempt {
+  /** Restart anyway: open work (documents, downloads, terminals, the agent browser) no longer holds it. Never a write. */
+  readonly anyway: boolean
+  /** Monotonic time the request started (`performance.now()`). */
+  readonly startedAt: number
+  /** Later, while it waits on a write. */
+  cancelled: boolean
+}
+
+export interface RestartClock {
+  now?: () => number
+  sleep?: (ms: number) => Promise<void>
+  pollMs?: number
+}
+
+const monotonic = () => performance.now()
+
+const pause = (ms: number) => new Promise<void>(resolve => {setTimeout(resolve, ms).unref?.()})
+
+/**
+ * Wait for the writes that hold this restart. Null to go ahead; otherwise the code to refuse with:
+ * - `cancelled` after Later;
+ * - `securityFailed` when a security write failed since `failuresBefore` (the attempt's start);
+ * - `securityTimeout` when one still runs at `startedAt` + 60 s;
+ * - `accountBusy` when an account write still runs at `startedAt` + 5 s.
+ * Each sleep is capped by the time left, so the attempt never overruns its deadline.
+ */
+export async function waitForRestartWrites(
+  attempt: RestartAttempt,
+  writes: () => RestartWrites,
+  failuresBefore: number,
+  clock: RestartClock = {}
 ): Promise<string | null> {
-  const now = options.now ?? Date.now
-  const sleep = options.sleep ?? (ms => new Promise<void>(resolve => {setTimeout(resolve, ms).unref?.()}))
-  const deadline = now() + (options.boundMs ?? UPDATE_RESTART_ACCOUNT_WAIT_MS)
-  let refusal = gate()
+  const now = clock.now ?? monotonic
+  const sleep = clock.sleep ?? pause
+  const poll = clock.pollMs ?? WRITE_POLL_MS
 
-  while (refusal === RESTART_REFUSAL.accountBusy && now() < deadline) {
-    await sleep(options.pollMs ?? ACCOUNT_POLL_MS)
-    refusal = gate()
+  for (;;) {
+    if (attempt.cancelled) {return RESTART_REFUSAL.cancelled}
+
+    const read = writes()
+
+    if (read.failures > failuresBefore) {return RESTART_REFUSAL.securityFailed}
+
+    if (read.gate === null) {return null}
+
+    const security = read.gate === RESTART_REFUSAL.securityBusy
+    const left = attempt.startedAt + (security ? UPDATE_RESTART_SECURITY_CEILING_MS : UPDATE_RESTART_ACCOUNT_WAIT_MS) - now()
+
+    if (left <= 0) {return security ? RESTART_REFUSAL.securityTimeout : read.gate}
+
+    await sleep(Math.min(poll, left))
   }
+}
 
-  return refusal
+/**
+ * An admitted update restart's binding (main.ts `admit`, `pendingUpdateSwap`): the request, and the account it started
+ * on, taken before any wait (Sol R1 P1 #2).
+ */
+export interface BoundRestart {
+  attempt: RestartAttempt
+  /** True while the account the attempt started on is still the active one. */
+  currentOwner: () => boolean
+  /** Security writes that had failed when the attempt began: one failing after that refuses it. */
+  failuresBefore: number
+}
+
+/**
+ * One wait in the attempt, then the owner again: after every wait, at admission and at quit, so a sign-in that lands
+ * while Restart waits refuses with the changed-account cause instead of being silently adopted. Null to go ahead.
+ */
+export async function settleRestart(
+  bound: BoundRestart,
+  writes: () => RestartWrites,
+  clock?: RestartClock
+): Promise<string | null> {
+  return await waitForRestartWrites(bound.attempt, writes, bound.failuresBefore, clock) ??
+    (bound.currentOwner() ? null : RESTART_REFUSAL.ownerChanged)
 }
 
 /** Open work a restart would close, by kind (copy: shared/restart-warnings-copy.ts). */
@@ -109,7 +203,7 @@ export interface RestartPreflight<T> {
   terminals: () => number
   /** Downloads running in the agent browser. */
   downloads: () => number
-  /** False while the agent browser has a page loading or unsaved input (consumer-browser `canRestartForUpdate`). */
+  /** False while the agent browser has a page loading or unsaved input, downloads aside (`canRestartForUpdate`). */
   browserIdle: () => Promise<boolean>
   /** Work's preparation. With `allowTerminal` it goes ahead over an attached terminal; its other refusals stand. */
   prepareWork: (allowTerminal: boolean) => Promise<T>
@@ -146,11 +240,10 @@ export async function prepareUpdateRestart<T>(
 
     if (terminals > 0) {open.push({ kind: 'terminal', count: terminals })}
 
-    if (downloads > 0) {
-      open.push({ kind: 'download', count: downloads })
-    } else if (!await preflight.browserIdle()) {
-      open.push({ kind: 'browser', count: 1 })
-    }
+    if (downloads > 0) {open.push({ kind: 'download', count: downloads })}
+
+    // Both: Restart anyway discards the agent browser's input too, so a running download never hides it.
+    if (!await preflight.browserIdle()) {open.push({ kind: 'browser', count: 1 })}
   }
 
   phase('work')

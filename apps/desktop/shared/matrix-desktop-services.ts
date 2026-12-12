@@ -14,6 +14,7 @@ export const MATRIX_DESKTOP_SERVICES = {
   channel: 'matrix:desktop-services:channel',
   download: 'matrix:desktop-services:update-download',
   restart: 'matrix:desktop-services:restart',
+  restartCancel: 'matrix:desktop-services:restart-cancel',
   changed: 'matrix:desktop-services:changed'
 } as const
 
@@ -24,6 +25,11 @@ export interface MatrixDesktopServicesStatus {
   version: string
   /** An account write in flight (sign-in, security, device isolation): the only local state that holds a restart. */
   busy: boolean
+  /**
+   * A security write in flight (recovery key, cross-signing, device isolation): a pending Restart says "Finishing
+   * security setup…" and restarts by itself when it is done, or names a failure with Retry (restart-refusal.ts).
+   */
+  securityBusy?: boolean
   /**
    * Something running that a restart interrupts: a turn in this process, a Drive task granting files, or a send in
    * flight. Never a refusal; every Restart entry point shows T3 Code's warning first (copy.ts `restartInterrupts`).
@@ -65,6 +71,8 @@ export interface MatrixDesktopServicesBridge {
   downloadUpdate?(): Promise<boolean>
   /** `anyway`: Restart anyway after a warning; only refusals Restart anyway can't get past still hold it. */
   restart(expectedVersion?: string, options?: { anyway?: boolean }): Promise<boolean>
+  /** Later while Restart waits on a sign-in or security write: it stops waiting and does not restart. */
+  cancelRestart?(): Promise<boolean>
   onChanged(callback: (status: MatrixDesktopServicesStatus) => void): () => void
 }
 

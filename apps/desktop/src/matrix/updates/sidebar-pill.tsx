@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 
 import { BrandMark } from '@/components/brand-mark'
 import { Button } from '@/components/ui/button'
@@ -32,9 +32,15 @@ interface Props {
   openWork?: readonly MatrixRestartOpenWork[] | null
   /** An account write in flight (status `busy`): a pending Restart says "Finishing sign-in…" while it waits. */
   busy?: boolean
+  /**
+   * A security write in flight (status `securityBusy`): a pending Restart says "Finishing security setup…", restarts by
+   * itself when it is done, and offers Later; a failure or the one-minute ceiling is named with Try again.
+   */
+  securityBusy?: boolean
   /** Why the last update didn't install (status `installFailureCause`): said on this launch, with Retry. */
   installFailureCause?: string | null
-  bridge: Required<Pick<MatrixDesktopServicesBridge, 'checkUpdates' | 'downloadUpdate' | 'restart'>>
+  bridge: Required<Pick<MatrixDesktopServicesBridge, 'checkUpdates' | 'downloadUpdate' | 'restart'>> &
+    Pick<MatrixDesktopServicesBridge, 'cancelRestart'>
   openReleaseHistory: () => void
   /**
    * Background AI plan updates folded into this one pill (REQ-PROVIDER-AUTO-UPDATE-01). Shown only while no Atum
@@ -61,8 +67,8 @@ const PLAN_PILL_LABEL = {
  * runs resume across it, as in T3 Code; a refusal says its cause (docs/restart-refusal-honest-1212.md).
  */
 export function SidebarUpdatePill({
-  state, locale, refusal, interrupts, openWork, busy, installFailureCause, bridge, openReleaseHistory, plans, plansQueued,
-  openAiPlans
+  state, locale, refusal, interrupts, openWork, busy, securityBusy, installFailureCause, bridge, openReleaseHistory, plans,
+  plansQueued, openAiPlans
 }: Props) {
   const copy = updateCopy(locale)
   const warnings = restartWarningsCopy(locale)
@@ -75,15 +81,18 @@ export function SidebarUpdatePill({
   const [refused, setRefused] = useState(false)
   // Retry after an update that didn't install: once the retried version is ready again, restart to it.
   const [retryVersion, setRetryVersion] = useState<string | null>(null)
+  // Later while Restart waited on a write: its `false` is the person's choice, not a refusal to explain.
+  const cancelledRef = useRef(false)
 
   const restart = async (expectedVersion: string, anyway = false) => {
     setFailure(null)
     setRefused(false)
     setPending(true)
+    cancelledRef.current = false
 
     try {
       if (!await (anyway ? bridge.restart(expectedVersion, { anyway: true }) : bridge.restart(expectedVersion))) {
-        setRefused(true)
+        setRefused(!cancelledRef.current)
         setPending(false)
       }
     } catch {
@@ -92,30 +101,34 @@ export function SidebarUpdatePill({
     }
   }
 
-  // Open work, or a sign-in still finishing past its wait, is a warning: the person may Restart anyway (owner ruling
-  // 2026-12-12, "T3 never blocks Restart").
+  // Open work is a warning: the person may Restart anyway (owner ruling 2026-12-12, "T3 never blocks Restart"). A sign-in
+  // or security write is never overridden: once it failed or outlasted its wait, the one button is Try again.
   const openWorkText = refused && openWork && openWork.length > 0 ? restartOpenWorkText(locale, openWork) : null
   const refusalKind = refused && !openWorkText ? restartRefusalKind(refusal) : null
   const failureText = openWorkText ?? (refused ? restartRefusalText(copy, refusal) : failure)
-  const anyway = openWorkText !== null || refusalKind === 'account'
+  const anyway = openWorkText !== null
+  const retryWrite = refusalKind === 'account' || refusalKind === 'securityFailed' || refusalKind === 'securityTimeout'
   const restarting = pending && action === 'install'
-  // Restart waits a few seconds for a sign-in or security write before it goes ahead (main.ts `waitForAccountWrite`).
-  const restartingText = busy ? warnings.finishingSignIn : copy.restarting
+  // Restart waits for a sign-in or security write, then goes ahead by itself (restart-refusal.ts `waitForRestartWrites`).
+  const waitingOnSecurity = restarting && Boolean(securityBusy)
+  const restartingText = waitingOnSecurity ? warnings.finishingSecurity : busy ? warnings.finishingSignIn : copy.restarting
+  // Later on that wait is not an install failure: the update is still ready.
+  const errorContext = state.message === 'update_restart_cancelled' ? null : state.errorContext
 
   // Atum's own update first: plans fold in only while it has nothing to say beyond "up to date" or "check".
-  const appQuiet = action === 'none' && !pending && failureText === null && state.errorContext === null &&
+  const appQuiet = action === 'none' && !pending && failureText === null && errorContext === null &&
     state.status !== 'checking' && state.status !== 'downloading'
 
   const planFold = appQuiet && openAiPlans ? plans ?? null : null
 
   const disabled = planFold ? false : !state.enabled || state.status === 'checking' || state.status === 'downloading' || pending
 
-  const failed = failureText !== null || state.errorContext !== null
+  const failed = failureText !== null || errorContext !== null
 
   // The previous Restart came back on this version (the update was rolled back): nothing is downloaded and the
   // install breaker holds the version (t3-updates/service.ts effectiveState). Say what happened, calmly, and make the
   // one click a retry (checkUpdates: the breaker's manual retry, which re-verifies the kept bytes). Not an error.
-  const rolledBack = failure === null && state.status === 'error' && state.errorContext === 'install' &&
+  const rolledBack = failure === null && state.status === 'error' && errorContext === 'install' &&
     !state.downloadedVersion && Boolean(state.notAppliedVersion)
 
   // Why it didn't install, when the quit before it was not clean: said on this launch (t3-updates/service.ts).
@@ -145,9 +158,9 @@ export function SidebarUpdatePill({
           : preparing ? copy.preparing
             : state.status === 'downloading' ? copy.downloading(state.downloadPercent)
               : pending && action === 'download' ? copy.download
-                : failureText ?? (action === 'install' ? (state.errorContext === 'install' ? copy.installFailed : copy.readyLabel)
+                : failureText ?? (action === 'install' ? (errorContext === 'install' ? copy.installFailed : copy.readyLabel)
                   : rolledBack ? rolledBackText
-                  : state.errorContext ? copy.retry
+                  : errorContext ? copy.retry
                     : action === 'download' ? copy.available : state.status === 'up-to-date' ? copy.upToDate : copy.check)
 
   // A plan update running in the background changes the tip only; the glyph stays calm.
@@ -203,11 +216,18 @@ export function SidebarUpdatePill({
   // Once a restart is already in flight, dismissing the dialog still leaves the rail pill spinning.
   const close = () => setConfirming(false)
 
+  // Later while Restart waits on a security write: it stops waiting and does not restart.
+  const stopWaiting = () => {
+    cancelledRef.current = true
+    close()
+    void bridge.cancelRestart?.()
+  }
+
   // `state.message` after a refused admission is main's code: never read out raw.
   const status = failureText ?? (rolledBack ? rolledBackText : refusal ? restartRefusalText(copy, refusal) : state.message) ??
     copy.installFailed
 
-  const showStatus = failureText !== null || Boolean(state.notAppliedVersion) || state.errorContext === 'install'
+  const showStatus = failureText !== null || Boolean(state.notAppliedVersion) || errorContext === 'install'
 
   // The way through a refusal that waiting won't clear: a fixed build, or the full download.
   const wayThrough = refusalKind === 'workPair' || refusalKind === 'owner'
@@ -257,15 +277,23 @@ export function SidebarUpdatePill({
             </div>
           )}
           {restarting ? (
-            <div className="flex items-center justify-end gap-2 text-sm text-(--atum-ink-muted)" role="status">
-              <Spinner aria-hidden className="animate-spin motion-reduce:animate-none" size={16} />
-              <span>{restartingText}</span>
+            <div className="space-y-2">
+              <div className="flex items-center justify-end gap-2 text-sm text-(--atum-ink-muted)" role="status">
+                <Spinner aria-hidden className="animate-spin motion-reduce:animate-none" size={16} />
+                <span>{restartingText}</span>
+              </div>
+              {waitingOnSecurity && (
+                <div className="flex flex-wrap items-center justify-end gap-2" data-atum-update-security-wait>
+                  <p className="text-xs text-(--atum-ink-muted)">{warnings.restartWhenDone}</p>
+                  <Button onClick={stopWaiting} variant="ghost">{copy.later}</Button>
+                </div>
+              )}
             </div>
           ) : (
             <div className="space-y-2">
               {failureText && (
                 <p
-                  className={cn('text-xs', anyway ? 'text-(--atum-ink-muted)' : 'text-(--atum-danger)')}
+                  className={cn('text-xs', anyway || refusalKind === 'account' ? 'text-(--atum-ink-muted)' : 'text-(--atum-danger)')}
                   data-atum-update-refusal={openWorkText ? 'open_work' : refusalKind ?? undefined}
                   role="status"
                 >
@@ -275,8 +303,14 @@ export function SidebarUpdatePill({
               <div className="flex flex-wrap justify-end gap-2">
                 <Button onClick={close} variant="ghost">{copy.later}</Button>
                 {wayThrough && <Button onClick={wayThrough.run} variant="secondary">{wayThrough.label}</Button>}
-                <Button autoFocus data-atum-update-anyway={anyway || undefined} disabled={!ready} onClick={restartNow}>
-                  {anyway ? warnings.restartAnyway : copy.restart}
+                <Button
+                  autoFocus
+                  data-atum-update-anyway={anyway || undefined}
+                  data-atum-update-retry={retryWrite || undefined}
+                  disabled={!ready}
+                  onClick={restartNow}
+                >
+                  {anyway ? warnings.restartAnyway : retryWrite ? copy.retry : copy.restart}
                 </Button>
               </div>
             </div>

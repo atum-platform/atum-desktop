@@ -167,7 +167,8 @@ export function createConsumerBrowserController(deps: ConsumerBrowserControllerD
   hasActiveDownloads: () => boolean
   /** Downloads running now, for the restart warning ("1 download running"). */
   activeDownloads: () => number
-  canRestartForUpdate: () => Promise<boolean>
+  /** `ignoreDownloads`: judge pages and input only; the restart warning counts downloads on their own. */
+  canRestartForUpdate: (options?: { ignoreDownloads?: boolean }) => Promise<boolean>
   releaseAppPartitions: () => Promise<void>
   releaseConsumerPartitions: () => Promise<void>
 } {
@@ -484,7 +485,7 @@ export function createConsumerBrowserController(deps: ConsumerBrowserControllerD
     },
     hasActiveDownloads: () => activeDownloadItems.size > 0,
     activeDownloads: () => activeDownloadItems.size,
-    canRestartForUpdate: async () => {
+    canRestartForUpdate: async options => {
       const guests = [...browserGuests].filter(guest => !guest.isDestroyed())
       const checks = Promise.all(guests.map(async guest => {
         const url = guest.getURL()
@@ -505,7 +506,8 @@ export function createConsumerBrowserController(deps: ConsumerBrowserControllerD
       }))
       const results = await Promise.race([checks, delay(2_000, null, { ref: false })])
 
-      return results?.every(Boolean) === true && activeDownloadItems.size === 0 && preparing.size === 0 &&
+      return results?.every(Boolean) === true && (options?.ignoreDownloads === true || activeDownloadItems.size === 0) &&
+        preparing.size === 0 &&
         [...browserGuests].every(guest => guest.isDestroyed() || guests.includes(guest))
     },
     releaseAppPartitions: async () => {

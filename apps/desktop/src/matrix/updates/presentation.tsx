@@ -18,6 +18,8 @@ type SetUpdateChannel = (channel: AtumUpdateChannel) => boolean | Promise<boolea
 export interface SoftwareUpdateProps {
   /** An account write in flight: holds Check and the channel. Never Restart; a refused Restart says its cause. */
   busy: boolean
+  /** Later while Restart waits on a security write: it stops waiting and does not restart. */
+  cancelRestart?: UpdateAction
   checkNow: UpdateAction
   currentVersion: string | null
   locale: Locale
@@ -32,6 +34,8 @@ export interface SoftwareUpdateProps {
   installFailureCause?: string | null
   /** `anyway`: Restart anyway, after a warning. */
   restart: (anyway?: boolean) => boolean | Promise<boolean>
+  /** A security write in flight (status `securityBusy`): a pending Restart says "Finishing security setup…". */
+  securityBusy?: boolean
   setChannel: SetUpdateChannel
   status: AtumUpdateStatus
 }
@@ -41,7 +45,11 @@ function updateFailureMessage(status: AtumUpdateStatus, text: ReturnType<typeof 
     return text.diskSpaceNeeded((Math.ceil(status.error.requiredBytes! / 1e8) / 10).toFixed(1))
   }
 
-  if (status.error?.recovery === 'manual_download') {return text.stagingStalled}
+  // A second failure points at the full download, and keeps the known cause beside it (Sol R1 P2).
+  if (status.error?.recovery === 'manual_download') {
+    return installCause ? `${installCause} ${text.stagingStalled}` : text.stagingStalled
+  }
+
   if (status.error?.stage === 'install' && status.error.code === 'failed') {return installCause ?? text.installFailed}
   if (status.error?.code === 'failed' && status.error.stage === 'check') {return text.checkFailed}
 
@@ -62,6 +70,7 @@ function usable(action: UpdateAction): Promise<boolean> {
 /** The Settings row is the only place download progress and retry detail appear. */
 export function SoftwareUpdate({
   busy,
+  cancelRestart,
   checkNow,
   currentVersion,
   installFailureCause,
@@ -71,6 +80,7 @@ export function SoftwareUpdate({
   openWork,
   refusal,
   restart,
+  securityBusy,
   setChannel,
   status
 }: SoftwareUpdateProps) {
@@ -86,13 +96,19 @@ export function SoftwareUpdate({
   // Retry after an update that didn't install: once the retried version is ready again, restart to it.
   const [retryVersion, setRetryVersion] = useState<string | null>(null)
   const actionRef = useRef(false)
+  // Later while Restart waited on a write: its `false` is the person's choice, not a refusal to explain.
+  const cancelledRef = useRef(false)
 
   const pendingCheck = checking || ['checking', 'downloading', 'preparing'].includes(status.state)
   const pendingRestart = restarting || status.state === 'restarting'
   const actionPending = pendingCheck || changingChannel || pendingRestart
 
-  // Restart waits a few seconds for a sign-in or security write before it goes ahead (main.ts `waitForAccountWrite`).
-  const restartingText = busy && status.state !== 'restarting' ? warnings.finishingSignIn : text.restarting
+  // Restart waits for a sign-in or security write, then goes ahead by itself (restart-refusal.ts `waitForRestartWrites`).
+  const waitingOnSecurity = pendingRestart && Boolean(securityBusy) && status.state !== 'restarting'
+
+  const restartingText = waitingOnSecurity
+    ? warnings.finishingSecurity
+    : busy && status.state !== 'restarting' ? warnings.finishingSignIn : text.restarting
   const installCause = status.state === 'error' ? installFailureText(locale, installFailureCause) : null
 
   const stateLabel = pendingRestart
@@ -129,12 +145,13 @@ export function SoftwareUpdate({
     }
 
     actionRef.current = true
+    cancelledRef.current = false
     setRestarting(true)
     setRestartFailed(false)
     const restarted = await usable(() => restart(anyway))
     if (!restarted) {
       setRestarting(false)
-      setRestartFailed(true)
+      setRestartFailed(!cancelledRef.current)
     }
     actionRef.current = false
 
@@ -172,9 +189,12 @@ export function SoftwareUpdate({
     // eslint-disable-next-line react-hooks/exhaustive-deps -- runs once per retried version reaching `downloaded`
   }, [retryVersion, status.state, status.version])
 
-  // Open work, or a sign-in still finishing past its wait, is a warning with Restart anyway (owner ruling 2026-12-12).
+  // Open work is a warning with Restart anyway (owner ruling 2026-12-12). A sign-in or security write is never
+  // overridden: once it failed or outlasted its wait, the way through is Try again.
   const openWorkText = restartFailed && openWork && openWork.length > 0 ? restartOpenWorkText(locale, openWork) : null
-  const anyway = openWorkText !== null || (restartFailed && restartRefusalKind(refusal) === 'account')
+  const anyway = openWorkText !== null
+  const refusalKind = restartFailed && !openWorkText ? restartRefusalKind(refusal) : null
+  const retryWrite = refusalKind === 'account' || refusalKind === 'securityFailed' || refusalKind === 'securityTimeout'
   const manualRecovery = status.state === 'error' && status.error?.recovery === 'manual_download'
   const showProgress = status.state === 'downloading' || status.state === 'preparing'
 
@@ -191,14 +211,21 @@ export function SoftwareUpdate({
               {pendingRestart ? restartingText : text.restartToUpdate}
             </Button>
           ) : (
-            <Button
-              disabled={busy || pendingCheck || pendingRestart || status.state === 'unavailable'}
-              onClick={() => void (manualRecovery ? usable(openDownload) : runCheck())}
-              size="sm"
-              variant="secondary"
-            >
-              {manualRecovery ? text.downloadAtum : status.state === 'error' || checkFailed ? text.retry : text.check}
-            </Button>
+            <span className="flex flex-wrap justify-end gap-2">
+              {manualRecovery && installCause && (
+                <Button data-update-retry disabled={busy || pendingCheck || pendingRestart} onClick={() => void runCheck()} size="sm" variant="ghost">
+                  {text.retry}
+                </Button>
+              )}
+              <Button
+                disabled={busy || pendingCheck || pendingRestart || status.state === 'unavailable'}
+                onClick={() => void (manualRecovery ? usable(openDownload) : runCheck())}
+                size="sm"
+                variant="secondary"
+              >
+                {manualRecovery ? text.downloadAtum : status.state === 'error' || checkFailed ? text.retry : text.check}
+              </Button>
+            </span>
           )
         }
         help={
@@ -229,11 +256,29 @@ export function SoftwareUpdate({
           )}
         </div>
       )}
+      {waitingOnSecurity && (
+        <div className="atum-settings-item-note" data-update-security-wait>
+          <p>{warnings.restartWhenDone}</p>
+          <Button
+            onClick={() => {
+              cancelledRef.current = true
+              void usable(() => cancelRestart?.() ?? false)
+            }}
+            size="sm"
+            variant="ghost"
+          >
+            {text.later}
+          </Button>
+        </div>
+      )}
       {restartFailed ? (
         <div className="atum-settings-item-note" data-update-refusal={openWorkText ? 'open_work' : undefined}>
           <p role="status">{openWorkText ?? restartRefusalText(text, refusal)}</p>
           {anyway && canRestart && !pendingRestart && (
             <Button onClick={() => void runRestart(true)} size="sm" variant="secondary">{warnings.restartAnyway}</Button>
+          )}
+          {retryWrite && canRestart && !pendingRestart && (
+            <Button data-update-retry onClick={() => void runRestart()} size="sm" variant="secondary">{text.retry}</Button>
           )}
         </div>
       ) : null}

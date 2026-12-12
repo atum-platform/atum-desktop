@@ -649,7 +649,7 @@ import { parseTeamSpaceSlash, runTeamSpaceSlash, teamSpaceSlashActions, teamSpac
 import { slashCommandsCopy } from './team-space/slash-commands-copy'
 import { useCompanyChannelFacts } from './team-space/use-channel-facts'
 import { MatrixTerminalOffers } from './terminal'
-import { prepareMatrixDocumentClose, runMatrixCommand } from './text-document-actions'
+import { prepareMatrixDocumentClose, releaseMatrixDocumentClose, runMatrixCommand } from './text-document-actions'
 import { matrixThreadCopy } from './thread-copy'
 import { loadTimelineHistoryPage, MATRIX_TIMELINE_SEARCH_PAGES, waitForTimelineProjection } from './timeline-history'
 import { followTranscriptEnd } from './transcript-follow'
@@ -9098,6 +9098,7 @@ function MatrixAccountView({
 
     if (updating) {checkpointBrowserForUpdate()}
   }), [])
+  useEffect(() => window.atumMatrix.onDocumentCloseReleased?.(releaseMatrixDocumentClose), [])
   useEffect(() => {
     if (paletteBlocked) {
       setPaletteOpen(false)

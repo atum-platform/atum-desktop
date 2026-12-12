@@ -307,24 +307,34 @@ export function matrixUpdateCheckMessage(input: {
 }
 
 /**
- * After the menu's Restart came back refused: a warning the person can override (open work, or a sign-in still finishing
- * past its wait) as Restart anyway / Later, like the window; any other refusal points at the sidebar, which names it.
+ * After the menu's Restart came back refused: open work is a warning the person can override (Restart anyway / Later),
+ * like the window. A sign-in or security write that failed or outlasted its wait is never overridden: it offers
+ * Try again / Later (`retry`). Any other refusal points at the sidebar, which names it.
  */
 export function matrixRestartRefusedMessage(input: {
   locale: DesktopLocale
   refusal?: string | null
   openWork?: readonly MatrixRestartOpenWork[] | null
-}): { message: string; buttons: string[]; anyway: boolean } {
+}): { message: string; buttons: string[]; anyway: boolean; retry: boolean } {
   const copy = matrixUpdateCheckCopy(input.locale)
   const warnings = restartWarningsCopy(input.locale)
 
   if (input.openWork && input.openWork.length > 0) {
-    return { message: restartOpenWorkText(input.locale, input.openWork), buttons: [warnings.restartAnyway, copy.later], anyway: true }
+    return {
+      message: restartOpenWorkText(input.locale, input.openWork),
+      buttons: [warnings.restartAnyway, copy.later],
+      anyway: true,
+      retry: false
+    }
   }
 
-  if (input.refusal === 'update_restart_account_busy') {
-    return { message: warnings.accountBusy, buttons: [warnings.restartAnyway, copy.later], anyway: true }
-  }
+  const write = input.refusal === 'update_restart_account_busy'
+    ? warnings.accountBusy
+    : input.refusal === 'update_restart_security_failed'
+      ? warnings.securityFailed
+      : input.refusal === 'update_restart_security_timeout' ? warnings.securityTimeout : null
 
-  return { message: copy.refused, buttons: [copy.ok], anyway: false }
+  if (write) {return { message: write, buttons: [warnings.tryAgain, copy.later], anyway: false, retry: true }}
+
+  return { message: copy.refused, buttons: [copy.ok], anyway: false, retry: false }
 }

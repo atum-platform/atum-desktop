@@ -122,14 +122,14 @@ describe('Matrix desktop services', () => {
     expect(test.services.status()).toMatchObject({ restartRefusal: null, restartOpenWork: null })
   })
 
-  it('Restart anyway reaches admission, only for that Restart; IPC passes only a literal true', async () => {
+  it('Restart anyway travels with its own request to admission; IPC passes only a literal true', async () => {
     const test = harness()
     const updater = (test.services as unknown as { updater: { restart: (version?: string) => Promise<boolean> } }).updater
     const seen: boolean[] = []
 
-    // The updater calls `admit` inside its restart; read what admission would see at that moment.
+    // The updater calls `admit` inside its restart: admission reads the request it was given, never a shared flag.
     updater.restart = async () => {
-      seen.push((test.services as unknown as { restartAnyway: boolean }).restartAnyway)
+      seen.push((test.services as unknown as { restartRequest: { anyway: boolean } }).restartRequest.anyway)
 
       return false
     }
@@ -137,7 +137,7 @@ describe('Matrix desktop services', () => {
     await test.services.restart('1.1.0', true)
     await test.services.restart('1.1.0')
     expect(seen).toEqual([true, false])
-    expect((test.services as unknown as { restartAnyway: boolean }).restartAnyway).toBe(false)
+    expect((test.services as unknown as { restartRequest: unknown }).restartRequest).toBeNull()
 
     const handles = new Map<string, (...args: any[]) => any>()
     installMatrixDesktopServicesIpc({
@@ -151,6 +151,67 @@ describe('Matrix desktop services', () => {
     await handles.get(channels.restart)!({}, '1.1.0', { anyway: 'yes' })
     await handles.get(channels.restart)!({}, '1.1.0')
     expect(restart.mock.calls).toEqual([['1.1.0', true], ['1.1.0', false], ['1.1.0', false]])
+  })
+
+  it('a duplicate or concurrent Restart is turned away before it can change the one in flight (Sol R1 P1 #4)', async () => {
+    const test = harness()
+    const updater = (test.services as unknown as { updater: { restart: (version?: string) => Promise<boolean> } }).updater
+    let admit!: () => void
+    const admitted: boolean[] = []
+
+    // The accepted Restart anyway is still waiting in admission when a second, stale request arrives.
+    updater.restart = vi.fn(async () => {
+      await new Promise<void>(resolve => {admit = resolve})
+      admitted.push((test.services as unknown as { restartRequest: { anyway: boolean } }).restartRequest.anyway)
+
+      return true
+    })
+
+    test.services.restartRefused('update_restart_open_work', [{ kind: 'terminal', count: 1 }])
+    const first = test.services.restart('1.1.0', true)
+    await Promise.resolve()
+
+    await expect(test.services.restart('0.9.0')).resolves.toBe(false)
+    await expect(test.services.restart('1.1.0', true)).resolves.toBe(false)
+    expect(updater.restart).toHaveBeenCalledOnce()
+
+    admit()
+    await expect(first).resolves.toBe(true)
+    // The first request's consent survived the others.
+    expect(admitted).toEqual([true])
+  })
+
+  it('Later stops a Restart waiting on a write, and is not reported as a refusal', async () => {
+    const test = harness()
+    const updater = (test.services as unknown as { updater: { restart: (version?: string) => Promise<boolean> } }).updater
+    const request = () => (test.services as unknown as { restartRequest: { cancelled: boolean } | null }).restartRequest
+
+    expect(test.services.cancelRestart()).toBe(false)
+
+    updater.restart = async () => {
+      // admission sees the cancel on its next poll and refuses with the cancel code.
+      expect(test.services.cancelRestart()).toBe(true)
+      expect(request()?.cancelled).toBe(true)
+      test.services.restartRefused('update_restart_cancelled')
+
+      return false
+    }
+
+    await expect(test.services.restart('1.1.0')).resolves.toBe(false)
+    expect(test.services.status().restartRefusal).toBeNull()
+    expect(request()).toBeNull()
+  })
+
+  it('says a security write is in flight (status `securityBusy`) so a pending Restart can say "Finishing security setup…"', () => {
+    const test = harness()
+    let security = false
+    const services = new MatrixDesktopServices({ ...test.options, securityBusy: () => security })
+
+    expect(services.status().securityBusy).toBe(false)
+    security = true
+    services.refreshBusy()
+    expect(services.status().securityBusy).toBe(true)
+    expect(test.options.changed).toHaveBeenLastCalledWith(expect.objectContaining({ securityBusy: true }))
   })
 
   it('accepts settings IPC only from the owned top frame', () => {

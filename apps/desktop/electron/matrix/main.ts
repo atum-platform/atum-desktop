@@ -286,6 +286,7 @@ import { confirmHealthyStart } from '../atum-staged-swap/cleanup'
 import { finishStartup } from '../atum-staged-swap/first-launch'
 import { recoverAtStartup } from '../atum-staged-swap/recovery'
 import {
+  type BoundRestart,
   prepareUpdateRestart,
   RESTART_REFUSAL,
   type RestartOpenWork,
@@ -293,8 +294,9 @@ import {
   type RestartPreparePhase,
   restartRefusalCode,
   restartRefusalLine,
-  updateRestartGate,
-  waitForAccountWrite
+  type RestartWrites,
+  settleRestart,
+  updateRestartGate
 } from '../atum-staged-swap/restart-refusal'
 import { StagedSwap } from '../atum-staged-swap/stage'
 import { ATUM_BUNDLE_ID as STAGED_APP_ID } from '../atum-staged-swap/state'
@@ -1312,6 +1314,8 @@ const backgroundVerifications = new MatrixBackgroundVerifications(line => consol
 const launchSummary = new MatrixLaunchSummary(line => console.warn(line))
 let securityWork: Promise<unknown> = Promise.resolve()
 let securityPending = 0
+/** Security writes that failed this launch: a Restart waiting on one names the failure and does not restart. */
+let securityFailures = 0
 let isolationPolicy: MatrixDeviceIsolationPolicy | undefined
 
 function serializeSecurity<T>(work: () => Promise<T>): Promise<T> {
@@ -1325,7 +1329,7 @@ function serializeSecurity<T>(work: () => Promise<T>): Promise<T> {
     }
   })
 
-  securityWork = next.catch(() => {})
+  securityWork = next.catch(() => {securityFailures++})
 
   return next
 }
@@ -2292,6 +2296,8 @@ let stagedRecoveryFailed = false
 let previousUpdateBounds: UpdateHandoffBounds | null = null
 /** Why the update quit was not clean (runtime-drain.ts `matrixShutdownCause`), or null when it was. */
 let updateShutdownCause: string | null = 'not_drained'
+/** The teardown step still running, for a quit that hit its deadline before teardown settled (`not_drained`). */
+let updateTeardownPending: (() => string) | undefined
 let updateDraining = false
 let matrixApps: ReturnType<typeof createMatrixApps> | undefined
 /** Self-work slice A: the Work page, its server and the assistants' route, for the signed-in account (main-work.ts). */
@@ -2305,14 +2311,11 @@ let pendingMatrixDrafts: PendingMatrixDrafts | undefined
 let documents: MatrixRoomDocuments
 const documentClose = new MatrixDocumentClose()
 
-let pendingUpdateSwap: {
-  currentOwner: () => boolean
-  /** Restart anyway: open work and an account write past its bounded wait no longer hold this restart. */
-  anyway: boolean
+let pendingUpdateSwap: (BoundRestart & {
   prepare: (phase: (next: RestartPreparePhase) => void) => Promise<void>
   run: () => Promise<void>
   refused: (code: string, open?: readonly RestartOpenWork[]) => void
-} | null = null
+}) | null = null
 
 /** The last refused update-restart preparation, for `pendingUpdateSwap.refused`: its code and any open work it named. */
 let updateRefusal: { code: string; open?: readonly RestartOpenWork[] } = { code: 'unexpected_error' }
@@ -5510,22 +5513,34 @@ function isolationBusy(): boolean {
 }
 
 /**
- * The only local state that holds an update restart (restart-refusal.ts `updateRestartGate`): an account write in
- * flight, and only for a bounded wait (`waitForAccountWrite`). Agent runs, waiting turns, runs on other Macs, message
- * sends and verifications do not: they are drained, resumed or re-sent across the restart, as T3 Code's own updater
- * assumes. Open work (terminals, downloads, unsaved input) is a warning with Restart anyway (`prepareUpdateRestart`).
+ * The only local state that holds an update restart (restart-refusal.ts `updateRestartGate`): an account or security
+ * write in flight, never bypassed by Restart anyway. A sign-in waits within the attempt's one deadline; a security write
+ * waits until it finishes, up to a minute, and a failure is named (`waitForRestartWrites`). Agent runs, waiting turns,
+ * runs on other Macs, message sends and verifications do not hold it: they are drained, resumed or re-sent across the
+ * restart, as T3 Code's own updater assumes. Open work is a warning with Restart anyway (`prepareUpdateRestart`).
  */
 function updateRestartRefusal(): string | null {
   return updateRestartGate({
-    accountWrite: Boolean(
-      (operation && !appOperation) || profileSelection || lifecycle?.busy || domainOperation || securityPending ||
-      isolationPolicy?.changing || state.security?.recovery === 'working'
-    ),
+    accountWrite: Boolean((operation && !appOperation) || profileSelection || lifecycle?.busy || domainOperation),
+    securityWrite: Boolean(securityPending || isolationPolicy?.changing || state.security?.recovery === 'working'),
     agents: allAgents().map(each => ({
       invocation: each.invocation, operation: each.operation, executionPending: each.localTurns?.executionPending
     })),
     verification: state.security?.verification?.state
   })
+}
+
+/** The recovery step's state at the last read, so a `working` → `failed` change counts as a failed security write. */
+let restartRecoverySeen: MatrixSecurity['recovery'] | undefined
+
+/** What a waiting Restart reads each poll (restart-refusal.ts `waitForRestartWrites`). */
+function restartWrites(): RestartWrites {
+  const recovery = state.security?.recovery
+
+  if (restartRecoverySeen === 'working' && recovery === 'failed') {securityFailures++}
+  restartRecoverySeen = recovery
+
+  return { gate: updateRestartRefusal(), failures: securityFailures }
 }
 
 function isolationView(): MatrixSnapshot['deviceIsolation'] {
@@ -18620,13 +18635,16 @@ async function checkForUpdatesFromMenu(locale: DesktopLocale) {
   const version = status.update.version ?? undefined
 
   if (answer.restart && choice.response === 0 && !await services.restart(version) && !closing) {
-    // Never a silent no-op: a warning offers Restart anyway; any other refusal points at the sidebar, which names it.
+    // Never a silent no-op: a warning offers Restart anyway, a write Try again; any other refusal points at the sidebar.
     const after = services.status()
     const refusedAnswer = matrixRestartRefusedMessage({ locale, refusal: after.restartRefusal, openWork: after.restartOpenWork })
     const refused = { type: 'info' as const, message: refusedAnswer.message, buttons: refusedAnswer.buttons, defaultId: 0, cancelId: refusedAnswer.buttons.length - 1 }
     const second = await (ui && !ui.isDestroyed() ? dialog.showMessageBox(ui, refused) : dialog.showMessageBox(refused))
 
-    if (refusedAnswer.anyway && second.response === 0 && !closing) {void services.restart(version, true)}
+    // Restart anyway for open work; Try again after a sign-in or security write, which is never overridden.
+    if ((refusedAnswer.anyway || refusedAnswer.retry) && second.response === 0 && !closing) {
+      void services.restart(version, refusedAnswer.anyway)
+    }
   }
 }
 
@@ -18693,8 +18711,8 @@ async function start() {
     updateJournal.toVersion === app.getVersion() && !markerExists(handoffDirectory, 'shown') ? updateJournal : undefined
   const plannedWork = unconfirmedSwap?.work !== undefined ? unconfirmedSwap : undefined
 
-  let admittedUpdateOwner: (() => boolean) | undefined
-  let admittedAnyway = false
+  /** The admitted restart, bound to its request and the account it started on (restart-refusal.ts `BoundRestart`). */
+  let admittedUpdate: BoundRestart | undefined
   desktopServices = new MatrixDesktopServices({
     configPath: path.join(process.resourcesPath, 'atum-desktop-services.json'),
     applicationIdentifier: 'com.atum.matrix-candidate',
@@ -18706,12 +18724,13 @@ async function start() {
     supported: process.platform === 'darwin' && process.arch === 'arm64' && !stagedRecoveryFailed,
     resources: process.resourcesPath,
     currentChannel: appUpdaterReleaseChannel(process.resourcesPath),
-    // Only an account write in flight (seconds) holds an update restart; runs resume across it (updateRestartRefusal).
-    busy: () => updateRestartRefusal() === RESTART_REFUSAL.accountBusy,
+    // Only a sign-in or security write in flight holds an update restart; runs resume across it (updateRestartRefusal).
+    busy: () => updateRestartRefusal() !== null,
+    securityBusy: () => updateRestartRefusal() === RESTART_REFUSAL.securityBusy,
     // Not a refusal: the window shows T3 Code's "running tasks will be interrupted" before Restart.
     interruptible: () => driveTasksInFlight > 0 || allAgents().some(each => Boolean(each.invocation?.roomId)),
-    admit: async (expectedVersion, anyway) => {
-      admittedUpdateOwner = undefined
+    admit: async (expectedVersion, attempt) => {
+      admittedUpdate = undefined
       // A refusal is a code: main.log names it and the window says it (copy.ts `restartRefusal`).
       const refuse = (code: string) => {
         console.warn(restartRefusalLine('admit', new Error(code)))
@@ -18721,20 +18740,10 @@ async function start() {
 
       if (!signedStageEnabled()) {return refuse(RESTART_REFUSAL.unavailable)}
 
-      // An account write in flight holds Restart for a bounded wait ("Finishing sign-in…", status `busy`), then it goes
-      // ahead on its own; past the bound the window offers Restart anyway or Later (owner ruling 2026-12-12).
-      const gate = anyway ? null : await waitForAccountWrite(updateRestartRefusal)
-
-      if (gate) {return refuse(gate)}
-
+      // Bound to the account it started on, before any wait (Sol R1 P1 #2): a sign-in that lands while Restart waits
+      // is a changed account, never silently adopted.
       const scope = account?.appScope()
       const identity = state.identity
-
-      try {
-        await stage.assertPrepared(expectedVersion)
-      } catch {
-        return 'stage-lost'
-      }
 
       const currentOwner = () => {
         const active = account?.appScope()
@@ -18743,36 +18752,46 @@ async function start() {
           identity?.userId === state.identity?.userId && identity?.deviceId === state.identity?.deviceId
       }
 
-      if (!currentOwner()) {return refuse(RESTART_REFUSAL.ownerChanged)}
+      const bound: BoundRestart = { attempt, currentOwner, failuresBefore: restartWrites().failures }
 
-      const recheck = anyway ? null : await waitForAccountWrite(updateRestartRefusal)
+      // A sign-in or security write in flight holds Restart, Restart anyway or not ("Finishing security setup…",
+      // status `securityBusy`); it restarts by itself when the write is done, or names a failure (restart-refusal.ts).
+      // The owner is checked again after every wait (`settleRestart`).
+      const gate = await settleRestart(bound, restartWrites)
+
+      if (gate) {return refuse(gate)}
+
+      try {
+        await stage.assertPrepared(expectedVersion)
+      } catch {
+        return 'stage-lost'
+      }
+
+      const recheck = await settleRestart(bound, restartWrites)
 
       if (recheck) {return refuse(recheck)}
 
-      admittedUpdateOwner = currentOwner
-      admittedAnyway = anyway
+      admittedUpdate = bound
 
       return null
     },
     native: {
       stage,
       install: () => new Promise<void>((resolve, reject) => {
-        const currentOwner = admittedUpdateOwner
-        const anyway = admittedAnyway
-        admittedUpdateOwner = undefined
-        admittedAnyway = false
+        const admitted = admittedUpdate
+        admittedUpdate = undefined
 
-        if (pendingUpdateSwap || closing || !currentOwner?.()) {
+        if (pendingUpdateSwap || closing || !admitted?.currentOwner()) {
           reject(new Error('Restart is no longer available. Try again.'))
 
           return
         }
 
         updateShutdownCause = 'not_drained'
+        updateTeardownPending = undefined
         let workUpdate: StagedWorkUpdate | null = null
         pendingUpdateSwap = {
-          currentOwner,
-          anyway,
+          ...admitted,
           async prepare(phase) {
             // Open work is a warning, named all at once, with Restart anyway (restart-refusal.ts
             // `prepareUpdateRestart`); Work's own refusals still refuse. main.log and the window both name the cause.
@@ -18780,15 +18799,19 @@ async function start() {
               saveDocuments: () => prepareDocumentClose(true),
               terminals: () => state.terminals?.filter(terminal => terminal.open).length ?? 0,
               downloads: () => matrixConsumerBrowser.activeDownloads(),
-              browserIdle: () => matrixConsumerBrowser.canRestartForUpdate(),
+              // Pages and input only: downloads are counted on their own, and both are named (Sol R1 P2).
+              browserIdle: () => matrixConsumerBrowser.canRestartForUpdate({ ignoreDownloads: true }),
               prepareWork: async allowTerminal => await work?.prepareUpdate(stage.preparedResources(), allowTerminal) ?? null
-            }, anyway, phase)
+            }, admitted.attempt.anyway, phase)
           },
           async run() {
             try {
               // Coded, so the next launch says why the update didn't install and offers Retry (t3-updates/service.ts
               // `installFailureCause`). The swap mechanics are unchanged.
-              if (updateShutdownCause) {throw new Error(`update_shutdown_unclean step=${updateShutdownCause}`)}
+              // A quit that hit its deadline names the step still running rather than `not_drained` (Sol R1 P2).
+              const cause = updateShutdownCause === 'not_drained' ? updateTeardownPending?.() ?? updateShutdownCause : updateShutdownCause
+
+              if (cause) {throw new Error(`update_shutdown_unclean step=${cause}`)}
 
               if (ui && !ui.isDestroyed() && !ui.isFullScreen()) {
                 saveUpdateBounds(handoffDirectory, ui.getNormalBounds())
@@ -28507,7 +28530,14 @@ if (stagedRecovery === 'exiting') {
             ['browser', matrixConsumerBrowser.releaseConsumerPartitions()]
           ] as const satisfies readonly (readonly [MatrixTeardownStep, unknown])[]
 
-          const results = await Promise.allSettled(steps.map(([, step]) => step))
+          const settled = steps.map(() => false)
+
+          // Until every step settles, a quit deadline names the first one still running (`run`).
+          updateTeardownPending = () => steps.find((_, index) => !settled[index])?.[0] ?? 'turn'
+
+          const results = await Promise.allSettled(steps.map(async ([, step], index) => {
+            try {return await step} finally {settled[index] = true}
+          }))
 
           // Judged after the abort and teardown: a turn that crossed the drain deadline and then settled does not
           // cancel the update when every service stopped cleanly. An unclean one is named (runtime-drain.ts
@@ -28527,6 +28557,8 @@ if (stagedRecovery === 'exiting') {
         pendingUpdateSwap = null
 
         if (!success) {
+          // The checkpoint may have locked an open editor for the quit that is not happening now.
+          if (ui && !ui.isDestroyed()) {ui.webContents.send(MATRIX_WINDOW_CHANNELS.documentCloseReleased)}
           swap?.refused(updateRefusal.code, updateRefusal.open)
 
           return 'retry'
@@ -28555,9 +28587,9 @@ if (stagedRecovery === 'exiting') {
 
             phase = 'recheck'
 
-            if (swap && !swap.currentOwner()) {throw new Error(RESTART_REFUSAL.ownerChanged)}
-
-            const recheck = swap && !swap.anyway && await waitForAccountWrite(updateRestartRefusal)
+            // Never over a sign-in or security write, Restart anyway or not, within the attempt's one deadline; then the
+            // owner it started on, after the wait (Sol R1 P1 #1-#3).
+            const recheck = swap && await settleRestart(swap, restartWrites)
 
             if (recheck) {throw new Error(recheck)}
           } catch (error) {

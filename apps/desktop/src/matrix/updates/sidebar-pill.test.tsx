@@ -19,10 +19,11 @@ function renderPill(
   overrides: Partial<DesktopUpdateState> = { status: 'downloaded', downloadedVersion: '1.1.0' },
   refusal: string | null = null,
   interrupts = false,
-  extra: { openWork?: readonly MatrixRestartOpenWork[]; busy?: boolean; installFailureCause?: string } = {}
+  extra: { openWork?: readonly MatrixRestartOpenWork[]; busy?: boolean; securityBusy?: boolean; installFailureCause?: string } = {}
 ) {
   const bridge = {
-    checkUpdates: vi.fn(async () => true), downloadUpdate: vi.fn(async () => true), restart: vi.fn(async () => true)
+    checkUpdates: vi.fn(async () => true), downloadUpdate: vi.fn(async () => true), restart: vi.fn(async () => true),
+    cancelRestart: vi.fn(async () => true)
   }
 
   const openReleaseHistory = vi.fn()
@@ -37,6 +38,7 @@ function renderPill(
       openReleaseHistory={openReleaseHistory}
       openWork={extra.openWork}
       refusal={refusal}
+      securityBusy={extra.securityBusy}
       state={state(next)}
     />
   )
@@ -274,13 +276,54 @@ describe('open work is a warning with Restart anyway, never a refusal (owner rul
     expect(within(dialog).getByRole('status').textContent).toBe('Finishing sign-in…')
   })
 
-  it('a sign-in write still running at the bound says why and offers Restart anyway or Later', async () => {
-    const { bridge, dialog } = await warn([], 'update_restart_account_busy')
+  it.each([
+    ['update_restart_account_busy', 'Atum is finishing a sign-in or security step. Try again in a moment.'],
+    ['update_restart_security_failed', 'Security setup didn’t finish, so Atum didn’t restart. Try again, or restart later.'],
+    ['update_restart_security_timeout', 'Security setup is taking longer than expected, so Atum didn’t restart. Try again, or restart later.']
+  ])('%s: named, with Try again or Later, never Restart anyway (Sol R1 P1 #1)', async (code, words) => {
+    const { bridge, dialog } = await warn([], code)
 
-    expect(within(dialog).getByRole('status').textContent).toBe('Atum is finishing a sign-in or security step. Try again in a moment.')
+    expect(within(dialog).getByRole('status').textContent).toBe(words)
     expect(within(dialog).getByRole('button', { name: 'Later' })).toBeTruthy()
-    await act(async () => {fireEvent.click(within(dialog).getByRole('button', { name: 'Restart anyway' }))})
-    expect(bridge.restart).toHaveBeenLastCalledWith('1.1.0', { anyway: true })
+    expect(within(dialog).queryByRole('button', { name: 'Restart anyway' })).toBeNull()
+    await act(async () => {fireEvent.click(within(dialog).getByRole('button', { name: 'Try again' }))})
+    expect(bridge.restart).toHaveBeenLastCalledWith('1.1.0')
+  })
+})
+
+describe('Restart waiting on a security write: "Finishing security setup…", then it restarts by itself (Sol R1 P1 #1)', () => {
+  it('says so while it waits, offers Later, and restarts with no second click when the write completes', async () => {
+    const { bridge } = renderPill(undefined, null, false, { securityBusy: true })
+    let finish!: (restarted: boolean) => void
+    bridge.restart.mockImplementationOnce(() => new Promise<boolean>(resolve => {finish = resolve}))
+
+    fireEvent.click(screen.getByRole('button', { name: 'Update ready — restart to install' }))
+    await act(async () => {fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Restart' }))})
+
+    const dialog = screen.getByRole('dialog')
+    expect(within(dialog).getByText('Finishing security setup…')).toBeTruthy()
+    expect(within(dialog).getByText('Atum will restart when it’s done.')).toBeTruthy()
+    expect(within(dialog).getByRole('button', { name: 'Later' })).toBeTruthy()
+
+    // The write completes: main goes ahead on its own.
+    await act(async () => {finish(true)})
+    expect(bridge.restart).toHaveBeenCalledExactlyOnceWith('1.1.0')
+    expect(bridge.cancelRestart).not.toHaveBeenCalled()
+  })
+
+  it('Later stops the wait, does not restart, and is not shown as a refusal', async () => {
+    const { bridge } = renderPill(undefined, 'update_restart_cancelled', false, { securityBusy: true })
+    let finish!: (restarted: boolean) => void
+    bridge.restart.mockImplementationOnce(() => new Promise<boolean>(resolve => {finish = resolve}))
+
+    fireEvent.click(screen.getByRole('button', { name: 'Update ready — restart to install' }))
+    await act(async () => {fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Restart' }))})
+    await act(async () => {fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Later' }))})
+    expect(bridge.cancelRestart).toHaveBeenCalledOnce()
+
+    await act(async () => {finish(false)})
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(screen.getByRole('button').getAttribute('aria-label')).toBe('Update ready — restart to install')
   })
 })
 

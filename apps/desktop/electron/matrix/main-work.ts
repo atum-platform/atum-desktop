@@ -1824,8 +1824,9 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
 
       if (refusal) {throw new Error(refusal)}
 
-      const [, terminal] = await Promise.all([verifyPinDigest(target), workHasAttachedTerminal(live.pid)])
-      if (terminal && !allowTerminal) {throw new Error('work_update_terminal_active')}
+      // Restart anyway skips the terminal probe (`/bin/ps`) entirely, so a probe that fails can't hold it (Sol R1 P2).
+      const [, terminal] = await Promise.all([verifyPinDigest(target), allowTerminal ? false : workHasAttachedTerminal(live.pid)])
+      if (terminal) {throw new Error('work_update_terminal_active')}
       if (host.current() !== live || session.held()) {throw new Error('work_update_owner_changed')}
 
       updatePrepared = true

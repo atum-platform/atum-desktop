@@ -111,6 +111,7 @@ export function MatrixUpdateSettings() {
     <SettingsSection data-matrix-desktop-services title={settings.updates}>
       <SoftwareUpdate
         busy={status.busy}
+        cancelRestart={() => window.atumDesktopServices!.cancelRestart?.() ?? false}
         checkNow={() => window.atumDesktopServices!.checkUpdates()}
         currentVersion={status.version}
         installFailureCause={status.installFailureCause}
@@ -121,6 +122,7 @@ export function MatrixUpdateSettings() {
         refusal={status.restartRefusal}
         restart={anyway =>
           window.atumDesktopServices!.restart(status.update.version ?? undefined, anyway ? { anyway: true } : undefined)}
+        securityBusy={status.securityBusy}
         setChannel={channel => window.atumDesktopServices!.setUpdateChannel(channel)}
         status={status.update}
       />
@@ -340,7 +342,8 @@ export function MatrixUpdateFooter() {
   const bridge = window.atumDesktopServices
 
   const actions = useMemo(() => bridge?.downloadUpdate ? {
-    checkUpdates: bridge.checkUpdates, downloadUpdate: bridge.downloadUpdate, restart: bridge.restart
+    checkUpdates: bridge.checkUpdates, downloadUpdate: bridge.downloadUpdate, restart: bridge.restart,
+    cancelRestart: bridge.cancelRestart
   } : null, [bridge])
   // Background AI plan updates fold into this same pill; there is no second update control (REQ-PROVIDER-AUTO-UPDATE-01).
   const providerUpdates = useProviderUpdates(window.atumMatrix?.work)
@@ -363,6 +366,7 @@ export function MatrixUpdateFooter() {
       plans={plans}
       plansQueued={plansQueued}
       refusal={status.restartRefusal}
+      securityBusy={status.securityBusy}
       state={status.desktopUpdate}
     />
   )

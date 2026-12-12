@@ -722,6 +722,13 @@ const bridge: MatrixUiBridge = {
 
     return () => ipcRenderer.removeListener(MATRIX_WINDOW_CHANNELS.prepareDocumentClose, receive)
   },
+  onDocumentCloseReleased: release => {
+    const receive = () => release()
+
+    ipcRenderer.on(MATRIX_WINDOW_CHANNELS.documentCloseReleased, receive)
+
+    return () => ipcRenderer.removeListener(MATRIX_WINDOW_CHANNELS.documentCloseReleased, receive)
+  },
   setWindowAppearance: appearance => ipcRenderer.invoke(MATRIX_WINDOW_CHANNELS.setAppearance, appearance),
   setWindowMode: async mode => {
     const result = await ipcRenderer.invoke(MATRIX_WINDOW_CHANNELS.setMode, mode)

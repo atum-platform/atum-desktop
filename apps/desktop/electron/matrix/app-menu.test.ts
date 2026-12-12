@@ -286,19 +286,29 @@ describe('Check for Updates… › Restart that comes back refused', () => {
     })).toEqual({
       message: '1 terminal open, 1 download running. If you restart now, unsaved changes there will be lost.',
       buttons: ['Restart anyway', 'Later'],
-      anyway: true
+      anyway: true,
+      retry: false
     })
   })
 
-  it('a sign-in still running at the bound offers Restart anyway too', () => {
-    expect(matrixRestartRefusedMessage({ locale: 'en', refusal: 'update_restart_account_busy' })).toMatchObject({
-      buttons: ['Restart anyway', 'Later'], anyway: true
+  it('a sign-in or security write is never overridden: it is named, with Try again / Later (Sol R1 P1 #1)', () => {
+    expect(matrixRestartRefusedMessage({ locale: 'en', refusal: 'update_restart_account_busy' })).toEqual({
+      message: 'Atum is finishing a sign-in or security step. Try again in a moment.',
+      buttons: ['Try again', 'Later'], anyway: false, retry: true
+    })
+    expect(matrixRestartRefusedMessage({ locale: 'en', refusal: 'update_restart_security_failed' })).toEqual({
+      message: 'Security setup didn’t finish, so Atum didn’t restart. Try again, or restart later.',
+      buttons: ['Try again', 'Later'], anyway: false, retry: true
+    })
+    expect(matrixRestartRefusedMessage({ locale: 'vi', refusal: 'update_restart_security_timeout' })).toEqual({
+      message: 'Thiết lập bảo mật đang lâu hơn dự kiến nên Atum chưa khởi động lại. Hãy thử lại hoặc khởi động lại sau.',
+      buttons: ['Thử lại', 'Để sau'], anyway: false, retry: true
     })
   })
 
   it('any other refusal points at the sidebar, which names it', () => {
     expect(matrixRestartRefusedMessage({ locale: 'en', refusal: 'work_update_pin_incompatible' })).toEqual({
-      message: matrixUpdateCheckCopy('en').refused, buttons: ['OK'], anyway: false
+      message: matrixUpdateCheckCopy('en').refused, buttons: ['OK'], anyway: false, retry: false
     })
   })
 

@@ -14,10 +14,20 @@ export type InstallFailureCauseKind = 'turn' | 'work' | 'drive' | 'browser' | 's
 export interface RestartWarningsCopy {
   /** The button after a warning: the person decides (T3's confirm-and-proceed). */
   restartAnyway: string
-  /** While Restart waits, at most a few seconds, for a sign-in or security write to finish. */
+  /** While Restart waits, at most a few seconds, for a sign-in to finish. */
   finishingSignIn: string
-  /** The write is still running at the bound: said with Restart anyway and Later. */
+  /** While Restart waits, up to a minute, for a security write (recovery key, device isolation) to finish. */
+  finishingSecurity: string
+  /** Beside `finishingSecurity`: Restart goes ahead by itself; Later stops it. */
+  restartWhenDone: string
+  /** A sign-in still running at the attempt's deadline: said with Try again and Later. Never Restart anyway. */
   accountBusy: string
+  /** A security write failed while Restart waited: Atum did not restart. Said with Try again and Later. */
+  securityFailed: string
+  /** A security write still running at the one-minute ceiling: Atum did not restart. Said with Try again and Later. */
+  securityTimeout: string
+  /** The app menu's Try again after one of those. */
+  tryAgain: string
   /** One piece of open work, by kind and count ("1 terminal open"). */
   item: Record<MatrixRestartOpenWork['kind'], (count: number) => string>
   separator: string
@@ -34,7 +44,12 @@ const COPY: Record<DesktopLocale, RestartWarningsCopy> = {
   en: {
     restartAnyway: 'Restart anyway',
     finishingSignIn: 'Finishing sign-in…',
+    finishingSecurity: 'Finishing security setup…',
+    restartWhenDone: 'Atum will restart when it’s done.',
     accountBusy: 'Atum is finishing a sign-in or security step. Try again in a moment.',
+    securityFailed: 'Security setup didn’t finish, so Atum didn’t restart. Try again, or restart later.',
+    securityTimeout: 'Security setup is taking longer than expected, so Atum didn’t restart. Try again, or restart later.',
+    tryAgain: 'Try again',
     item: {
       terminal: count => (count === 1 ? '1 terminal open' : `${count} terminals open`),
       download: count => (count === 1 ? '1 download running' : `${count} downloads running`),
@@ -56,7 +71,12 @@ const COPY: Record<DesktopLocale, RestartWarningsCopy> = {
   vi: {
     restartAnyway: 'Vẫn khởi động lại',
     finishingSignIn: 'Đang hoàn tất đăng nhập…',
+    finishingSecurity: 'Đang hoàn tất thiết lập bảo mật…',
+    restartWhenDone: 'Atum sẽ tự khởi động lại khi xong.',
     accountBusy: 'Atum đang hoàn tất một bước đăng nhập hoặc bảo mật. Hãy thử lại sau giây lát.',
+    securityFailed: 'Thiết lập bảo mật chưa hoàn tất nên Atum chưa khởi động lại. Hãy thử lại hoặc khởi động lại sau.',
+    securityTimeout: 'Thiết lập bảo mật đang lâu hơn dự kiến nên Atum chưa khởi động lại. Hãy thử lại hoặc khởi động lại sau.',
+    tryAgain: 'Thử lại',
     item: {
       terminal: count => `${count} cửa sổ dòng lệnh đang mở`,
       download: count => `${count} tệp đang tải xuống`,
@@ -78,7 +98,12 @@ const COPY: Record<DesktopLocale, RestartWarningsCopy> = {
   ja: {
     restartAnyway: 'このまま再起動',
     finishingSignIn: 'サインインを完了しています…',
+    finishingSecurity: 'セキュリティの設定を完了しています…',
+    restartWhenDone: '完了すると Atum は自動的に再起動します。',
     accountBusy: 'Atum はサインインまたはセキュリティの手順を完了しています。少し待ってから、もう一度お試しください。',
+    securityFailed: 'セキュリティの設定が完了しなかったため、Atum は再起動しませんでした。もう一度お試しいただくか、あとで再起動してください。',
+    securityTimeout: 'セキュリティの設定に予想より時間がかかっているため、Atum は再起動しませんでした。もう一度お試しいただくか、あとで再起動してください。',
+    tryAgain: 'もう一度試す',
     item: {
       terminal: count => `ターミナル ${count} 個が開いています`,
       download: count => `ダウンロード ${count} 件が進行中です`,
@@ -100,7 +125,12 @@ const COPY: Record<DesktopLocale, RestartWarningsCopy> = {
   zh: {
     restartAnyway: '仍然重启',
     finishingSignIn: '正在完成登录…',
+    finishingSecurity: '正在完成安全设置…',
+    restartWhenDone: '完成后 Atum 会自动重启。',
     accountBusy: 'Atum 正在完成登录或安全步骤。请稍后重试。',
+    securityFailed: '安全设置未完成，因此 Atum 没有重启。请重试，或稍后再重启。',
+    securityTimeout: '安全设置耗时超出预期，因此 Atum 没有重启。请重试，或稍后再重启。',
+    tryAgain: '重试',
     item: {
       terminal: count => `${count} 个终端处于打开状态`,
       download: count => `${count} 个下载正在进行`,
@@ -122,7 +152,12 @@ const COPY: Record<DesktopLocale, RestartWarningsCopy> = {
   'zh-hant': {
     restartAnyway: '仍然重新啟動',
     finishingSignIn: '正在完成登入…',
+    finishingSecurity: '正在完成安全性設定…',
+    restartWhenDone: '完成後 Atum 會自動重新啟動。',
     accountBusy: 'Atum 正在完成登入或安全步驟。請稍後再試一次。',
+    securityFailed: '安全性設定未完成，因此 Atum 沒有重新啟動。請再試一次，或稍後再重新啟動。',
+    securityTimeout: '安全性設定耗時超出預期，因此 Atum 沒有重新啟動。請再試一次，或稍後再重新啟動。',
+    tryAgain: '再試一次',
     item: {
       terminal: count => `${count} 個終端機處於開啟狀態`,
       download: count => `${count} 個下載正在進行`,

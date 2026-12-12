@@ -6,12 +6,16 @@ import { WorkSessionError } from '../work/session/redact'
 import {
   prepareUpdateRestart,
   RESTART_REFUSAL,
+  type RestartAttempt,
   RestartOpenWorkError,
   type RestartPreflight,
   restartRefusalLine,
+  type RestartWrites,
+  settleRestart,
   UPDATE_RESTART_ACCOUNT_WAIT_MS,
+  UPDATE_RESTART_SECURITY_CEILING_MS,
   updateRestartGate,
-  waitForAccountWrite,
+  waitForRestartWrites,
   WORK_TERMINAL_ACTIVE
 } from './restart-refusal'
 
@@ -115,48 +119,177 @@ describe('updateRestartGate: what may hold an update restart', () => {
     expect(updateRestartGate({ ...quiet, verification: 'requested' })).toBeNull()
   })
 
-  it('holds, with its own cause, only for an account write in flight', () => {
+  it('holds, with its own cause, only for an account or security write in flight', () => {
     expect(updateRestartGate({ ...quiet, accountWrite: true })).toBe(RESTART_REFUSAL.accountBusy)
+    expect(updateRestartGate({ ...quiet, securityWrite: true })).toBe(RESTART_REFUSAL.securityBusy)
+    expect(updateRestartGate({ ...quiet, accountWrite: true, securityWrite: true })).toBe(RESTART_REFUSAL.securityBusy)
   })
 })
 
-describe('waitForAccountWrite: a bounded wait, then restart on its own or say why (owner ruling 2026-12-12)', () => {
-  function clock() {
+describe('waitForRestartWrites: one attempt, one deadline; a security write is never cut off (Sol R1 P1 #1-#3)', () => {
+  /** A fake monotonic clock; `at` runs each scheduled change once its time is reached. */
+  function clock(changes: Record<number, () => void> = {}) {
     let at = 0
+    const sleeps: number[] = []
 
-    return { now: () => at, sleep: async (ms: number) => {at += ms} }
+    return {
+      now: () => at,
+      sleeps,
+      sleep: async (ms: number) => {
+        sleeps.push(ms)
+        at += ms
+
+        for (const [time, change] of Object.entries(changes)) {
+          if (at >= Number(time)) {
+            change()
+            delete changes[Number(time)]
+          }
+        }
+      },
+      pollMs: 300
+    }
   }
 
-  it('goes ahead by itself when the sign-in write clears within the bound', async () => {
-    const time = clock()
-    let busy = true
-    const gate = () => (busy ? RESTART_REFUSAL.accountBusy : null)
+  const attempt = (anyway = false): RestartAttempt => ({ anyway, startedAt: 0, cancelled: false })
 
-    const waited = waitForAccountWrite(gate, {
-      ...time,
-      sleep: async ms => {
-        await time.sleep(ms)
+  function writes(initial: Partial<RestartWrites> = {}) {
+    const value: RestartWrites = { gate: null, failures: 0, ...initial }
 
-        if (time.now() >= 1_200) {busy = false}
-      }
-    })
+    return { value, read: () => ({ ...value }) }
+  }
 
-    await expect(waited).resolves.toBeNull()
+  it('a sign-in that clears within the deadline goes ahead by itself', async () => {
+    const state = writes({ gate: RESTART_REFUSAL.accountBusy })
+    const time = clock({ 1_200: () => {state.value.gate = null} })
+
+    await expect(waitForRestartWrites(attempt(), state.read, 0, time)).resolves.toBeNull()
     expect(time.now()).toBeLessThan(UPDATE_RESTART_ACCOUNT_WAIT_MS)
   })
 
-  it('stops at the bound and reports the cause, so the window offers Restart anyway or Later', async () => {
+  it('a sign-in past the deadline is named, at the deadline exactly: the last sleep is capped by the time left', async () => {
     const time = clock()
 
-    await expect(waitForAccountWrite(() => RESTART_REFUSAL.accountBusy, time)).resolves.toBe(RESTART_REFUSAL.accountBusy)
+    await expect(waitForRestartWrites(attempt(), writes({ gate: RESTART_REFUSAL.accountBusy }).read, 0, time))
+      .resolves.toBe(RESTART_REFUSAL.accountBusy)
     expect(time.now()).toBe(UPDATE_RESTART_ACCOUNT_WAIT_MS)
+    expect(time.sleeps.at(-1)).toBe(UPDATE_RESTART_ACCOUNT_WAIT_MS % 300)
+  })
+
+  it('every wait in the attempt shares one deadline: admission, its recheck and the quit recheck never get a fresh 5 s', async () => {
+    const state = writes({ gate: RESTART_REFUSAL.accountBusy })
+    const time = clock({ 4_000: () => {state.value.gate = null} })
+    const once = attempt()
+
+    // Admission waits 4 s; then a second sign-in write starts before the quit recheck.
+    await expect(waitForRestartWrites(once, state.read, 0, time)).resolves.toBeNull()
+    state.value.gate = RESTART_REFUSAL.accountBusy
+
+    await expect(waitForRestartWrites(once, state.read, 0, time)).resolves.toBe(RESTART_REFUSAL.accountBusy)
+    expect(time.now()).toBe(UPDATE_RESTART_ACCOUNT_WAIT_MS)
+  })
+
+  it('Restart anyway never gets past a sign-in or security write', async () => {
+    const time = clock()
+
+    await expect(waitForRestartWrites(attempt(true), writes({ gate: RESTART_REFUSAL.accountBusy }).read, 0, time))
+      .resolves.toBe(RESTART_REFUSAL.accountBusy)
+    await expect(waitForRestartWrites(attempt(true), writes({ gate: RESTART_REFUSAL.securityBusy }).read, 0, clock()))
+      .resolves.toBe(RESTART_REFUSAL.securityTimeout)
+  })
+
+  it('a security write that completes within the ceiling: keeps waiting past 5 s, then restarts by itself', async () => {
+    const state = writes({ gate: RESTART_REFUSAL.securityBusy })
+    const time = clock({ 20_000: () => {state.value.gate = null} })
+
+    await expect(waitForRestartWrites(attempt(), state.read, 0, time)).resolves.toBeNull()
+    expect(time.now()).toBeGreaterThanOrEqual(20_000)
+    expect(time.now()).toBeLessThan(UPDATE_RESTART_SECURITY_CEILING_MS)
+  })
+
+  it('a security write that fails: named as a failure, and Atum does not restart', async () => {
+    const state = writes({ gate: RESTART_REFUSAL.securityBusy, failures: 2 })
+    // The write ends in failure: it no longer holds, but it failed since the attempt began.
+    const time = clock({ 3_000: () => {state.value.gate = null; state.value.failures = 3} })
+
+    await expect(waitForRestartWrites(attempt(), state.read, 2, time)).resolves.toBe(RESTART_REFUSAL.securityFailed)
+    expect(time.now()).toBe(3_000)
+  })
+
+  it('a security write past the one-minute ceiling: named, at the ceiling exactly, and Atum does not restart', async () => {
+    const time = clock()
+
+    await expect(waitForRestartWrites(attempt(), writes({ gate: RESTART_REFUSAL.securityBusy }).read, 0, time))
+      .resolves.toBe(RESTART_REFUSAL.securityTimeout)
+    expect(time.now()).toBe(UPDATE_RESTART_SECURITY_CEILING_MS)
+  })
+
+  it('Later stops the wait without restarting', async () => {
+    const once = attempt()
+    const time = clock({ 2_000: () => {once.cancelled = true} })
+
+    await expect(waitForRestartWrites(once, writes({ gate: RESTART_REFUSAL.securityBusy }).read, 0, time))
+      .resolves.toBe(RESTART_REFUSAL.cancelled)
+    expect(time.now()).toBe(2_100)
   })
 
   it('never waits when nothing is in flight', async () => {
     const time = clock()
 
-    await expect(waitForAccountWrite(() => null, time)).resolves.toBeNull()
+    await expect(waitForRestartWrites(attempt(), writes().read, 0, time)).resolves.toBeNull()
     expect(time.now()).toBe(0)
+  })
+})
+
+describe('settleRestart: the attempt stays bound to the account it started on (Sol R1 P1 #2)', () => {
+  function account(initial: string) {
+    let active = initial
+    const started = active
+
+    return { switchTo: (next: string) => {active = next}, currentOwner: () => active === started }
+  }
+
+  const sleepUntil = (changes: Map<number, () => void>) => {
+    let at = 0
+
+    return {
+      now: () => at,
+      sleep: async (ms: number) => {
+        at += ms
+
+        for (const [time, change] of changes) {if (at >= time) {change(); changes.delete(time)}}
+      }
+    }
+  }
+
+  it('a sign-in that lands while Restart waits is a changed account, never silently adopted', async () => {
+    const owner = account('@a:atum')
+    const state: RestartWrites = { gate: RESTART_REFUSAL.accountBusy, failures: 0 }
+    // The write in flight was switching accounts: when it clears, a different account is active.
+    const clock = sleepUntil(new Map([[1_000, () => {state.gate = null; owner.switchTo('@b:atum')}]]))
+    const bound = { attempt: { anyway: false, startedAt: 0, cancelled: false }, currentOwner: owner.currentOwner, failuresBefore: 0 }
+
+    await expect(settleRestart(bound, () => ({ ...state }), clock)).resolves.toBe(RESTART_REFUSAL.ownerChanged)
+  })
+
+  it('the quit recheck revalidates after its own wait: an account change during the final wait refuses teardown', async () => {
+    const owner = account('@a:atum')
+    const bound = { attempt: { anyway: true, startedAt: 0, cancelled: false }, currentOwner: owner.currentOwner, failuresBefore: 0 }
+
+    // Admission: nothing in flight, same account.
+    await expect(settleRestart(bound, () => ({ gate: null, failures: 0 }))).resolves.toBeNull()
+
+    // Quit recheck: a sign-in write is in flight, and the account changes before it clears.
+    const state: RestartWrites = { gate: RESTART_REFUSAL.accountBusy, failures: 0 }
+    const clock = sleepUntil(new Map([[300, () => {owner.switchTo('@b:atum'); state.gate = null}]]))
+
+    await expect(settleRestart(bound, () => ({ ...state }), clock)).resolves.toBe(RESTART_REFUSAL.ownerChanged)
+  })
+
+  it('goes ahead when the writes clear and the account is the one it started on', async () => {
+    const owner = account('@a:atum')
+    const bound = { attempt: { anyway: false, startedAt: 0, cancelled: false }, currentOwner: owner.currentOwner, failuresBefore: 0 }
+
+    await expect(settleRestart(bound, () => ({ gate: null, failures: 0 }))).resolves.toBeNull()
   })
 })
 
@@ -200,6 +333,13 @@ describe('prepareUpdateRestart: open work is a warning with Restart anyway, neve
     expect(anyway.prepareWork).toHaveBeenCalledWith(true)
     // The checkpoint still saves what it can before the restart.
     expect(anyway.value.saveDocuments).toHaveBeenCalledOnce()
+  })
+
+  it('a running download never hides unsaved input in the agent browser: both are named (Sol R1 P2)', async () => {
+    const { value } = preflight({ downloads: 1, browserBusy: true })
+    const error = await prepareUpdateRestart(value, false, phase).catch((caught: unknown) => caught) as RestartOpenWorkError
+
+    expect(error.open).toEqual([{ kind: 'download', count: 1 }, { kind: 'browser', count: 1 }])
   })
 
   it('names everything open at once ("1 terminal open, 1 download running")', async () => {

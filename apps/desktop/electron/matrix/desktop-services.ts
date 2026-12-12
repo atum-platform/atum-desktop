@@ -11,6 +11,7 @@ import {
 } from '../../shared/matrix-desktop-services'
 import { AtumObservability, type ReportingSink } from '../atum-observability'
 import { createReportingSink } from '../atum-reporting-sinks'
+import { RESTART_REFUSAL, type RestartAttempt } from '../atum-staged-swap/restart-refusal'
 import { loadOrCreateInstallationId } from '../desktop-installation'
 import { type DesktopServicesConfig, readDesktopServicesConfig } from '../desktop-services-config'
 import {
@@ -22,6 +23,11 @@ import { createAtumUpdates } from '../t3-updates/service'
 import type { DesktopUpdateSettings } from '../t3-updates/settings-contract'
 import { workDesktopUpdateHandler } from '../t3-updates/work-handoff'
 
+/** A new Restart request: its own consent, its own Later, and the start of its one deadline. */
+function restartAttempt(anyway: boolean): RestartAttempt {
+  return { anyway, startedAt: performance.now(), cancelled: false }
+}
+
 /** One instance owned by the Matrix main process, never by a room or SDK host. */
 export class MatrixDesktopServices {
   private readonly reporting: AtumObservability
@@ -31,11 +37,15 @@ export class MatrixDesktopServices {
   private shellReady = false
   private syncReady = false
   private previousBusy = false
+  private previousSecurityBusy = false
   private previousInterruptible = false
   private restartRefusal: string | null = null
   private restartOpenWork: readonly MatrixRestartOpenWork[] | null = null
-  /** The Restart in flight was Restart anyway (`restart`): `admit` lets open work and a held account write through. */
-  private restartAnyway = false
+  /**
+   * The one Restart in flight (`restart`), carrying its own consent (Restart anyway) and Later. A second request while
+   * it runs is turned away before it can touch it (Sol R1 P1 #4).
+   */
+  private restartRequest: RestartAttempt | null = null
   /** Sends in flight. Never a reason to refuse a restart, only to warn that it interrupts them (`interruptible`). */
   private pendingMessages = 0
 
@@ -50,12 +60,17 @@ export class MatrixDesktopServices {
       packaged: boolean
       supported: boolean
       busy: () => boolean
+      /** A security write in flight: a pending Restart says "Finishing security setup…" (status `securityBusy`). */
+      securityBusy?: () => boolean
       /** A turn running in this process or a Drive task granting files: a restart interrupts it (T3's warning). */
       interruptible?: () => boolean
       resources: string
       currentChannel: 'latest' | 'beta' | null
-      /** `anyway`: the person chose Restart anyway after a warning; only hard refusals still hold the restart. */
-      admit: (expectedVersion: string, anyway: boolean) => Promise<string | null>
+      /**
+       * `attempt`: this request's consent (Restart anyway lets only open work through, never a write) and its Later.
+       * main.ts binds it to the account it started on and to one deadline (restart-refusal.ts `waitForRestartWrites`).
+       */
+      admit: (expectedVersion: string, attempt: RestartAttempt) => Promise<string | null>
       native: Parameters<typeof createAtumUpdates>[0]['native']
       changed: (status: MatrixDesktopServicesStatus) => void
       updateSettings?: DesktopUpdateSettings
@@ -140,7 +155,7 @@ export class MatrixDesktopServices {
       currentChannel: options.currentChannel,
       native: options.native,
       admit: async version => {
-        const refusal = await options.admit(version, this.restartAnyway)
+        const refusal = await options.admit(version, this.restartRequest ?? restartAttempt(false))
 
         // 'stage-lost' is the download going away, not a refusal: the updater offers it again.
         if (refusal && refusal !== 'stage-lost') {this.restartRefused(refusal)}
@@ -162,6 +177,7 @@ export class MatrixDesktopServices {
       desktopUpdate: this.updater.state(),
       version: this.options.version,
       busy: this.busy(),
+      securityBusy: this.securityBusy(),
       interruptible: this.interruptible(),
       restartRefusal: this.restartRefusal,
       restartOpenWork: this.restartOpenWork,
@@ -175,12 +191,18 @@ export class MatrixDesktopServices {
   private busy() {
     return this.options.busy()
   }
+  private securityBusy() {
+    return Boolean(this.options.securityBusy?.())
+  }
   /** Running work a restart would interrupt: shown as T3 Code's warning before Restart, never a refusal. */
   private interruptible() {
     return this.pendingMessages > 0 || Boolean(this.options.interruptible?.())
   }
   /** A refused update restart's coded cause, and the open work it names, for the window to say in words. */
   restartRefused(code: string, open?: readonly MatrixRestartOpenWork[]) {
+    // Later while Restart waited: the person chose it, so there is nothing to say.
+    if (code === RESTART_REFUSAL.cancelled) {return}
+
     this.restartRefusal = code
     this.restartOpenWork = open && open.length > 0 ? [...open] : null
     this.changed()
@@ -190,10 +212,12 @@ export class MatrixDesktopServices {
   }
   refreshBusy() {
     const busy = this.busy()
+    const securityBusy = this.securityBusy()
     const interruptible = this.interruptible()
 
-    if (busy !== this.previousBusy || interruptible !== this.previousInterruptible) {
+    if (busy !== this.previousBusy || securityBusy !== this.previousSecurityBusy || interruptible !== this.previousInterruptible) {
       this.previousBusy = busy
+      this.previousSecurityBusy = securityBusy
       this.previousInterruptible = interruptible
       this.changed()
     }
@@ -294,21 +318,35 @@ export class MatrixDesktopServices {
   downloadUpdate() {
     return this.updater.download()
   }
-  /** `anyway`: Restart anyway, after a warning named open work or an account write outlasted its wait. */
+  /**
+   * `anyway`: Restart anyway, after a warning named open work. The consent belongs to this request alone: a duplicate or
+   * concurrent Restart is refused before it can change the one in flight.
+   */
   async restart(expectedVersion?: string, anyway = false) {
+    if (this.restartRequest) {return false}
+
+    const request = restartAttempt(anyway)
+    this.restartRequest = request
+
     if (this.restartRefusal !== null || this.restartOpenWork !== null) {
       this.restartRefusal = null
       this.restartOpenWork = null
       this.changed()
     }
 
-    this.restartAnyway = anyway
-
     try {
       return await this.updater.restart(expectedVersion)
     } finally {
-      this.restartAnyway = false
+      if (this.restartRequest === request) {this.restartRequest = null}
     }
+  }
+  /** Later, while Restart waits on a sign-in or security write ("Finishing security setup…"): it stops waiting. */
+  cancelRestart() {
+    if (!this.restartRequest) {return false}
+
+    this.restartRequest.cancelled = true
+
+    return true
   }
   endSession(success: boolean) {
     void this.updater.stop()
@@ -348,6 +386,7 @@ export function installMatrixDesktopServicesIpc(options: {
 
     return services.restart(expectedVersion, (options as { anyway?: unknown } | undefined)?.anyway === true)
   })
+  handle(channels.restartCancel, () => services.cancelRestart())
 
   for (const [channel, action] of [
     [channels.ready, () => services.ready()],
