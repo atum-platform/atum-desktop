@@ -153,14 +153,23 @@ export class MatrixOwnerKeys {
     return value && 'source' in value ? value : undefined
   }
 
-  pending(binding: MatrixOwnerBinding, deviceId: string): MatrixRecoveryKey | undefined {
+  /** null means another device's unfinished setup. Never resume its writes on this device. */
+  pending(binding: MatrixOwnerBinding, deviceId: string): MatrixRecoveryKey | null | undefined {
     const value = this.read(binding)
 
     if (!value || 'source' in value) {return undefined}
 
-    if (value.deviceId !== deviceId) {throw new Error('matrix_recovery_stale')}
+    if (value.deviceId !== deviceId) {return null}
 
     return { id: value.id, key: value.key }
+  }
+
+  previousForRestore(binding: MatrixOwnerBinding, deviceId: string, publishedId: string): MatrixRecoveryKey | undefined {
+    const value = this.read(binding)
+
+    return value && 'id' in value && value.deviceId !== deviceId && value.id === publishedId
+      ? { id: value.id, key: value.key }
+      : undefined
   }
 
   /** Reserve the slot before the SDK can publish anything. Never replace another attempt. */

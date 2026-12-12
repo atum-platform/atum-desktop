@@ -37,12 +37,12 @@ function account() {
 
   const publicKey = (name: string) => ({ [me]: { user_id: me, keys: { [`ed25519:${name}`]: name } } })
 
-  const launch = () => {
+  const launch = (device = 'A') => {
     const cache = recoveryKeyCache()
 
     const client = Object.assign(new EventEmitter(), {
       getUserId: () => me,
-      getDeviceId: () => 'A',
+      getDeviceId: () => device,
       isInitialSyncComplete: () => server.synced,
       getAccountData: (name: string) => ({ getContent: () => data.get(name) }),
       setAccountData: async (name: string, content: unknown) => {
@@ -50,7 +50,7 @@ function account() {
         commit(name)
       },
       downloadKeysForUsers: async () => ({
-        device_keys: { [me]: { A: {} } }, failures: {},
+        device_keys: { [me]: { [device]: {} } }, failures: {},
         ...(server.signing ? {
           master_keys: publicKey('master_key'), self_signing_keys: publicKey('self_signing_key'),
           user_signing_keys: publicKey('user_signing_key')
@@ -98,6 +98,8 @@ function account() {
       },
       isKeyBackupTrusted: async () => ({ trusted: server.trusted, matchesDecryptionKey: server.matches }),
       checkKeyBackupAndEnable: async () => {},
+      loadSessionBackupPrivateKeyFromSecretStorage: async () => {},
+      restoreKeyBackup: async () => ({ imported: 0 }),
       resetKeyBackup: async () => {
         expect(server.backup).toBe(false)
         server.backup = true
@@ -141,6 +143,22 @@ describe('native first-Mac recovery setup', () => {
     second.security.stop()
     const before = writes.length
     await expect(launch().attempt()).resolves.toBe(id)
+    expect(writes).toHaveLength(before)
+  })
+
+  it('a new sign-in can only restore a completed, matching and trusted pending setup', async () => {
+    const { launch, server, writes } = account()
+    const original = launch()
+    await original.attempt()
+    original.security.stop()
+    const before = writes.length
+    const restore = (expectedKeyId: string) => launch('B').security.nativeCommand({ kind: 'ownerRestore', key, expectedKeyId })
+
+    await expect(restore('wrong')).rejects.toThrow('matrix_recovery_key_invalid')
+    server.trusted = false
+    await expect(restore(id)).rejects.toThrow('matrix_recovery_incomplete')
+    server.trusted = true
+    await expect(restore(id)).resolves.toEqual({ keyId: id, signed: true, backup: true })
     expect(writes).toHaveLength(before)
   })
 

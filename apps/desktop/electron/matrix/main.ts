@@ -917,7 +917,7 @@ import {
 } from './owner-keys'
 import { createOwnerReaderTrustPoller, prepareOwnerReaderControls } from './owner-reader-poll'
 import { compareCurrentOwnerReader, crossSignCurrentOwnerReader } from './owner-reader-trust'
-import { ensureMatrixOwnerRecovery, type MatrixOwnerRecoveryPort } from './owner-recovery'
+import { ensureMatrixOwnerRecovery, type MatrixOwnerRecoveryPort, resumeMatrixOwnerRecovery } from './owner-recovery'
 import { matrixMayAskOtherDevices, type MatrixOwnerUnlock, unlockMatrixOwner } from './owner-unlock'
 import { isMatrixAuxiliaryRequest, MatrixPagesAuxiliaryScope } from './pages-auxiliary'
 import { forwardMatrixPagesRequest, readMatrixPagesMedia, selectMatrixPagesAgent } from './pages-bridge'
@@ -1465,9 +1465,10 @@ function retainOwnerKey(identity: MatrixIdentity, key: string, options: MatrixOw
 /** What the person's window may know of the kept key (never the key): whether this Mac keeps
  * one, and whether it was made quietly and not written down. Read from the vault once per
  * account device and change: publish runs on every sync and must not decrypt each time. */
-let recoveryCustody: { owner: string; kept: boolean; custody?: 'device' } | undefined
+type OwnerCustody = { kept: boolean; custody?: 'device'; pendingRecovery?: true }
+let recoveryCustody: (OwnerCustody & { owner: string }) | undefined
 
-function ownerRecoveryCustody(identity: MatrixIdentity | null | undefined): { kept: boolean; custody?: 'device' } {
+function ownerRecoveryCustody(identity: MatrixIdentity | null | undefined): OwnerCustody {
   if (!identity || !account) {
     return { kept: false }
   }
@@ -1475,18 +1476,18 @@ function ownerRecoveryCustody(identity: MatrixIdentity | null | undefined): { ke
   const owner = `${identity.userId}\n${identity.deviceId}`
 
   if (recoveryCustody?.owner !== owner) {
-    let kept: MatrixOwnerKey | undefined
-
     try {
-      kept = keptOwnerKey(identity)
+      const kept = keptOwnerKey(identity)
+      const binding = ownerBinding(identity)
+      const pending = !kept && binding && ownerKeys?.pending(binding, identity.deviceId) !== undefined
+      recoveryCustody = { owner, kept: Boolean(kept), ...(kept?.custody ? { custody: kept.custody } : {}),
+        ...(pending ? { pendingRecovery: true } : {}) }
     } catch {
-      kept = undefined
+      recoveryCustody = { owner, kept: false }
     }
-
-    recoveryCustody = { owner, kept: Boolean(kept), ...(kept?.custody ? { custody: kept.custody } : {}) }
   }
 
-  return { kept: recoveryCustody.kept, ...(recoveryCustody.custody ? { custody: recoveryCustody.custody } : {}) }
+  return recoveryCustody
 }
 
 function setOwnerRecoveryCustody(identity: MatrixIdentity, kept?: MatrixOwnerKey) {
@@ -1509,6 +1510,7 @@ function securityView(
   const {
     custody: _previous,
     kept: _kept,
+    pendingRecovery: _pendingRecovery,
     keyStale: _stale,
     unverifiedDevices: _unverified,
     verification: shown,
@@ -1540,6 +1542,7 @@ function securityView(
     ...facts,
     ...(icloud ? { icloud } : {}),
     ...(custody.kept ? { kept: true as const } : {}),
+    ...(custody.pendingRecovery ? { pendingRecovery: true as const } : {}),
     ...(custody.custody ? { custody: custody.custody } : {}),
     ...(keyStale ? { keyStale: true as const } : {}),
     ...(approval ? { approval } : {})
@@ -1785,15 +1788,18 @@ function ownerRecoveryPort(host: Host, assertCurrent: () => void): MatrixOwnerRe
     remembered: () => keptOwnerKey(identity)?.key,
     storage: () => state.security?.storage,
     pending: () => keys.pending(binding, identity.deviceId),
+    previous: id => keys.previousForRestore(binding, identity.deviceId, id),
     stage: made => {
       if (securityQueue.quitting) {throw new Error(SECURITY_DEFERRED)}
 
       // Migration tolerates an unreadable legacy record. Creation must not.
       if (account.recoveryKey(identity)) {throw new Error('matrix_recovery_kept')}
       keys.stage(binding, identity.deviceId, made)
+      recoveryCustody = undefined
+      publish(state)
     },
     command: value => {
-      if (value.kind !== 'ownerRecoverySetup') {return host.queue.command(value, 120_000)}
+      if (value.kind !== 'ownerRecoverySetup' && value.kind !== 'ownerRestore') {return host.queue.command(value, 120_000)}
 
       if (securityQueue.quitting) {throw new Error(SECURITY_DEFERRED)}
 
@@ -1828,14 +1834,7 @@ async function unlockOwnerNow(humanHost: Host, assertCurrent: () => void): Promi
   const identity = humanHost.identity
 
   const result = await unlockMatrixOwner({
-    resume: async () => {
-      const port = ownerRecoveryPort(humanHost, assertCurrent)
-      port.assertCurrent()
-
-      if (!port.pending()) {return undefined}
-
-      return (await ensureMatrixOwnerRecovery(port)) ?? null
-    },
+    resume: status => resumeMatrixOwnerRecovery(ownerRecoveryPort(humanHost, assertCurrent), status),
     status: async () => {
       const status = (await humanHost.queue.command({ kind: 'ownerStatus' }, 60_000)) as MatrixOwnerStatus
       observeOwnDevice(identity, status?.ownKey)

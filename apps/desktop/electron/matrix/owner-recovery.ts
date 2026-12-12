@@ -1,5 +1,5 @@
 import type { MatrixSdkCommand } from '../../shared/matrix'
-import type { MatrixRecoveryKey } from '../../shared/matrix-security'
+import type { MatrixOwnerRestore, MatrixOwnerStatus, MatrixRecoveryCheck, MatrixRecoveryKey } from '../../shared/matrix-security'
 
 /**
  * The owner's recovery key on a first Mac (golden path §3 step 0; owner decision
@@ -21,7 +21,8 @@ export interface MatrixOwnerRecoveryPort {
   storage(): 'present' | 'absent' | undefined
   /** The human SDK (main → SDK only). */
   command(value: MatrixSdkCommand): Promise<unknown>
-  pending(): MatrixRecoveryKey | undefined
+  pending(): MatrixRecoveryKey | null | undefined
+  previous?(publishedId: string): MatrixRecoveryKey | undefined
   stage(made: MatrixRecoveryKey): void
   /** Replaces only this pending attempt, after authoritative SDK confirmation. */
   remember(key: string, keyId: string): void
@@ -58,7 +59,7 @@ export async function ensureMatrixOwnerRecovery(port: MatrixOwnerRecoveryPort): 
     return finish(port, pending)
   }
 
-  if (storage === 'present') {
+  if (pending === null || storage === 'present') {
     return undefined
   }
 
@@ -99,6 +100,51 @@ export async function ensureMatrixOwnerRecovery(port: MatrixOwnerRecoveryPort): 
   }
 
   return finish(port, made)
+}
+
+/** A different sign-in may restore an already published key, never finish the old device's setup. */
+export async function resumeMatrixOwnerRecovery(
+  port: MatrixOwnerRecoveryPort, status: Pick<MatrixOwnerStatus, 'storage' | 'keyId'>
+): Promise<string | null | undefined> {
+  port.assertCurrent()
+  if (status.storage === undefined) {return undefined}
+  const pending = port.pending()
+
+  if (pending === undefined) {return undefined}
+  if (pending) {return (await ensureMatrixOwnerRecovery(port)) ?? null}
+  if (status.storage === 'absent') {return undefined}
+
+  const previous = status.keyId && port.previous?.(status.keyId)
+  if (!previous || previous.id !== status.keyId) {return null}
+
+  const { key, id } = previous
+  const matches = async () => {
+    const check = await port.command({ kind: 'recoveryCheck', key }) as MatrixRecoveryCheck
+    port.assertCurrent()
+
+    return check?.valid === true && check.keyId === id && port.previous?.(id)?.key === key
+  }
+
+  try {
+    if (!(await matches())) {return null}
+    const restored = await port.command({ kind: 'ownerRestore', key, expectedKeyId: id }) as MatrixOwnerRestore
+    port.assertCurrent()
+
+    if (restored?.keyId !== id || restored.signed !== true || restored.backup !== true || !(await matches())) {
+      return null
+    }
+  } catch (error) {
+    port.assertCurrent()
+    if (error instanceof Error && ['matrix_recovery_key_invalid', 'matrix_recovery_incomplete', 'matrix_recovery_exists'].includes(error.message)) {
+      return null
+    }
+
+    throw error
+  }
+
+  port.remember(key, id)
+
+  return key
 }
 
 async function finish(port: MatrixOwnerRecoveryPort, made: MatrixRecoveryKey): Promise<string | undefined> {

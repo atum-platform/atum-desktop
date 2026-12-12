@@ -566,12 +566,13 @@ export function matrixSecurity(client: MatrixClient, cache: ReturnType<typeof re
     return true
   }
 
+  const signingSecrets = ['m.cross_signing.master', 'm.cross_signing.user_signing', 'm.cross_signing.self_signing'] as const
+  const backupSecret = 'm.megolm_backup.v1'
+
   /** The UUID reserved with the key is also its SDK secret-storage id. A restart can
    * identify even the interval between adding the key and making it the default. */
   async function setupOwnerRecovery(id: string, key: Uint8Array<ArrayBuffer>) {
     const storage = currentSecretStorage(client, cache, id)
-    const signingSecrets = ['m.cross_signing.master', 'm.cross_signing.user_signing', 'm.cross_signing.self_signing'] as const
-    const backupSecret = 'm.megolm_backup.v1'
 
     const requireDefault = async () => {
       if ((await storage.getDefaultKeyId()) !== id || (await client.secretStorage.getDefaultKeyId()) !== id) {
@@ -667,9 +668,15 @@ export function matrixSecurity(client: MatrixClient, cache: ReturnType<typeof re
       await crypto.resetKeyBackup()
     }
 
+    await confirmOwnerRecovery(id, key, backup?.version)
+  }
+
+  // A replacement device may verify an already published setup but must not create or repair it.
+  async function confirmOwnerRecovery(id: string, key: Uint8Array<ArrayBuffer>, expectedVersion?: string) {
+    const storage = currentSecretStorage(client, cache, id)
     const confirmed = await serverBackup()
 
-    if (!confirmed || (backup && confirmed.version !== backup.version) ||
+    if (!confirmed || (expectedVersion && confirmed.version !== expectedVersion) ||
         confirmed.version !== await crypto.getActiveSessionBackupVersion() ||
         !(await crypto.isSecretStorageReady()) || !(await ownDeviceSigned())) {
       throw new Error('matrix_recovery_incomplete')
@@ -991,6 +998,11 @@ export function matrixSecurity(client: MatrixClient, cache: ReturnType<typeof re
 
         try {
           const keyId = await unlock(raw, true)
+
+          if (command.expectedKeyId !== undefined && command.expectedKeyId !== keyId) {
+            throw new Error('matrix_recovery_key_invalid')
+          }
+
           const me = client.getUserId()!
           await crypto.getUserDeviceInfo([me], true)
           const cached = (await crypto.getCrossSigningStatus()).privateKeysCachedLocally
@@ -1019,6 +1031,11 @@ export function matrixSecurity(client: MatrixClient, cache: ReturnType<typeof re
 
           requireLive()
           const signed = await ownDeviceSigned()
+
+          if (command.expectedKeyId !== undefined) {
+            if (!signed || !backup) {throw new Error('matrix_recovery_incomplete')}
+            await confirmOwnerRecovery(command.expectedKeyId, raw)
+          }
 
           if (backup) {
             // Every old message key, in the background: the chats redraw as each one decrypts.

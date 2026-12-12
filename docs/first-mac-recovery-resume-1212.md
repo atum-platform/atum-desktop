@@ -89,3 +89,26 @@ reader. After handling version 2, the reader now requires version 1 before
 reading confirmed fields. The malformed-record test also checks missing
 and unknown versions. The Electron project typecheck and all 259 focused
 tests passed after the correction. No live profile was accessed.
+
+## R1 correction for signing back in
+
+The previous device's unfinished record no longer throws on every unlock
+after the account signs back in on a new Matrix device. Only the original
+device can continue setup writes. For the same account on a new device,
+an existing published default matching the protected ID can be restored.
+The SDK checks the current key ID and verifies the signing identity,
+device signature, secret storage, backup version, trust and key match before
+promotion. Main verifies the current owner and pending entry again.
+
+An absent default allows the normal person-led Settings setup subject to
+the SDK's existing creation checks. Quiet creation cannot overwrite the
+previous attempt. A conflicting or incomplete published recovery requires
+the person's key. The app never silently discards the previous entry.
+Both sign-out surfaces allow explicit Forget for a pending entry without
+claiming that it is confirmed or available from iCloud. Forget defaults off.
+
+The reopening test and two sign-out dialog controls failed on 0dc0f939.
+The correction passed 282 tests across 13 suites, including sign-out and
+a synthetic second device restoring a matching setup without creating a
+new identity, default or backup. The full SDK is not run against a live
+account. Offline or ambiguous server state may still require a retry.

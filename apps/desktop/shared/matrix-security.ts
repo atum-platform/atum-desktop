@@ -45,6 +45,8 @@ export interface MatrixSecurity {
    * Presentation only; never the key.
    */
   kept?: true
+  /** Allows explicit Forget at sign-out without presenting a pending entry as confirmed. */
+  pendingRecovery?: true
   /**
    * A new device of the person's waiting to be approved (synced account data
    * `io.atum.device_approval`, written by that device): which one, and until when. No secret.
@@ -167,7 +169,7 @@ export type MatrixNativeSecurityCommand =
   | { kind: 'recoveryCheck'; key: string }
   /** Silent, complete unlock with a key main keeps: signing, then the key backup, then every
    * old message key in the background (MatrixOwnerRestore). Never creates or replaces anything. */
-  | { kind: 'ownerRestore'; key: string }
+  | { kind: 'ownerRestore'; key: string; expectedKeyId?: string }
   /** Read-only: what this device's store knows about one other device and its identity
    * (MatrixAgentTrustStatus): public keys and trust flags only. */
   | { kind: 'agentTrustStatus'; peer: { userId: string; deviceId: string } }

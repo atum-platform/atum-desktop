@@ -16,7 +16,7 @@ import {
   MatrixOwnerKeys,
   retainMatrixOwnerKey
 } from './owner-keys'
-import { ensureMatrixOwnerRecovery } from './owner-recovery'
+import { ensureMatrixOwnerRecovery, resumeMatrixOwnerRecovery } from './owner-recovery'
 
 const directories: string[] = []
 
@@ -111,7 +111,7 @@ describe('the recovery key kept for the person on this Mac', () => {
     expect(reopened.current(minh)).toBeUndefined()
     expect(reopened.pending(minh, 'A')).toEqual(made)
     expect(readFileSync(file, 'utf8')).not.toContain(KEY)
-    expect(() => reopened.pending(minh, 'B')).toThrow('matrix_recovery_stale')
+    expect(reopened.pending(minh, 'B')).toBeNull()
 
     for (const change of [{ subject: 'other' }, { issuer: 'https://other.test/' }, { userId: '@other:test' }]) {
       expect(reopened.pending({ ...minh, ...change }, 'A')).toBeUndefined()
@@ -125,6 +125,51 @@ describe('the recovery key kept for the person on this Mac', () => {
     expect(reopened.current(minh)).toMatchObject({ key: KEY, keyId: made.id, source: 'created', custody: 'device' })
     expect(record()).toEqual({ key: KEY, custody: 'device' })
     expect(() => reopened.stage(minh, 'A', made)).toThrow('matrix_recovery_kept')
+  })
+
+  it('reopens a previous device’s unfinished entry for restore only after a matching sync', async () => {
+    const { keys, store } = fixture()
+    const made = { id: 'published', key: KEY }
+    keys.stage(minh, 'A', made)
+    const next = new MatrixOwnerKeys(store)
+    const calls: string[] = []
+    const port = {
+      remembered: () => undefined,
+      pending: () => next.pending(minh, 'B'),
+      previous: (id: string) => next.previousForRestore(minh, 'B', id),
+      storage: () => 'absent' as const,
+      stage: vi.fn(),
+      command: async ({ kind }: { kind: string }) => {
+        calls.push(kind)
+
+        return kind === 'recoveryCheck' ? { valid: true, keyId: made.id } : { keyId: made.id, signed: true, backup: true }
+      },
+      remember: (key: string, keyId: string) => next.retain(minh, key, { source: 'created', keyId, custody: 'device' }),
+      assertCurrent: () => {}
+    }
+
+    expect(next.pending(minh, 'B')).toBeNull()
+    expect(next.previousForRestore({ ...minh, subject: 'other' }, 'B', made.id)).toBeUndefined()
+    expect(next.previousForRestore(minh, 'B', 'different')).toBeUndefined()
+    expect(next.previousForRestore(minh, 'A', made.id)).toBeUndefined()
+    await expect(ensureMatrixOwnerRecovery(port)).resolves.toBeUndefined()
+    await expect(resumeMatrixOwnerRecovery(port, { storage: 'absent' })).resolves.toBeUndefined()
+    await expect(resumeMatrixOwnerRecovery(port, { storage: 'present', keyId: 'different' })).resolves.toBeNull()
+    expect(calls).toEqual([])
+    expect(port.stage).not.toHaveBeenCalled()
+    expect(next.pending(minh, 'A')).toEqual(made)
+    const status = { storage: 'present' as const, keyId: made.id }
+
+    for (const result of [{ signed: false, backup: true }, { signed: true, backup: false }, { signed: true, backup: true, keyId: 'different' }]) {
+      const incomplete = { ...port, command: async ({ kind }: { kind: string }) =>
+        kind === 'recoveryCheck' ? { valid: true, keyId: made.id } : { keyId: made.id, ...result } }
+      await expect(resumeMatrixOwnerRecovery(incomplete, status)).resolves.toBeNull()
+      expect(next.current(minh)).toBeUndefined()
+    }
+
+    await expect(resumeMatrixOwnerRecovery(port, status)).resolves.toBe(KEY)
+    expect(calls).toEqual(['recoveryCheck', 'ownerRestore', 'recoveryCheck'])
+    expect(next.current(minh)).toMatchObject({ key: KEY, keyId: made.id, custody: 'device' })
   })
 
   it('requires successful protected read-back and forgets pending state on explicit forget', () => {
