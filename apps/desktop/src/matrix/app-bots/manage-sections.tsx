@@ -740,6 +740,9 @@ export function AppPermissionsScreen({ appName, manage, words }: { appName: stri
               <CheckAgain label={account.retry} onClick={manage.checkAgain} />
             </NoticeBand>
           )}
+          {(view.kind === 'cantCheck' || view.kind === 'unknown') && view.cleanup === 'pending' && (
+            <Line data="cleanup-pending">{consent.withdraw.cleanupPending(appName)}</Line>
+          )}
           {view.kind === 'unknown' && (
             <NoticeBand data-app-panel-outcome="unknown" role="status" tone="notice">
               {consent.withdraw.unknown}

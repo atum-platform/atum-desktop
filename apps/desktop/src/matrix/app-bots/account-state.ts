@@ -105,8 +105,8 @@ export type PermissionStateKey = 'allowed' | 'notGiven' | 'withdrawn'
 export type PermissionView =
   | { kind: 'hidden' }
   | { kind: 'loading' }
-  | { kind: 'cantCheck' }
-  | { kind: 'unknown' }
+  | { kind: 'cantCheck'; cleanup: 'pending' | null }
+  | { kind: 'unknown'; cleanup: 'pending' | null }
   | {
       kind: 'state'
       state: PermissionStateKey
@@ -378,8 +378,12 @@ export function permissionView({ app, status, record, busy }: PermissionInputs):
     return { kind: 'loading' }
   }
 
+  // This Mac's clean-up fact stands whatever the consent read says (review R3), so it shows in
+  // every state, including while the consent is unknown or cannot be checked.
+  const cleanup = record?.localCleanup === 'unconfirmed' ? 'pending' : null
+
   if (record?.outcome === 'unknown' && !record.observedAfter) {
-    return { kind: 'unknown' }
+    return { kind: 'unknown', cleanup }
   }
 
   if (!status || status.status === 'loading') {
@@ -387,7 +391,7 @@ export function permissionView({ app, status, record, busy }: PermissionInputs):
   }
 
   if (status.status === 'failed') {
-    return status.cached ? permissionState(app, status.cached, true, record) : { kind: 'cantCheck' }
+    return status.cached ? permissionState(app, status.cached, true, record) : { kind: 'cantCheck', cleanup }
   }
 
   return permissionState(app, status.value, false, record)

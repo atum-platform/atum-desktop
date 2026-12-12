@@ -294,13 +294,23 @@ describe('Disconnect outcomes (plan §4.2, R3-B)', () => {
 describe('the chat permission rows (plan §4.5, §4.3)', () => {
   const quiet = { record: undefined, busy: false }
 
+  // Review R3: a Withdraw whose answer was lost and whose clean-up failed keeps the clean-up line
+  // while the consent is unknown or cannot be checked.
+  it('keeps the clean-up line while the consent is unknown or cannot be checked', () => {
+    const lost = { outcome: 'unknown' as const, observedAfter: false, localCleanup: 'unconfirmed' as const }
+    expect(permissionView({ ...quiet, app: app(), status: { status: 'failed' }, record: lost })).toEqual({ kind: 'unknown', cleanup: 'pending' })
+    expect(
+      permissionView({ ...quiet, app: app(), status: { status: 'failed' }, record: { ...lost, observedAfter: true } })
+    ).toEqual({ kind: 'cantCheck', cleanup: 'pending' })
+  })
+
   it('is hidden without a bot', () => {
     expect(permissionView({ ...quiet, app: app(undefined, null), status: null })).toEqual({ kind: 'hidden' })
   })
 
   it('loads, cannot check, and keeps a cached answer only as stale', () => {
     expect(permissionView({ ...quiet, app: app(), status: { status: 'loading' } }).kind).toBe('loading')
-    expect(permissionView({ ...quiet, app: app(), status: { status: 'failed' } })).toEqual({ kind: 'cantCheck' })
+    expect(permissionView({ ...quiet, app: app(), status: { status: 'failed' } })).toEqual({ kind: 'cantCheck', cleanup: null })
     expect(permissionView({ ...quiet, app: app(), status: { status: 'failed', cached: status('accepted') } })).toMatchObject({
       state: 'allowed',
       stale: true,
@@ -331,7 +341,8 @@ describe('the chat permission rows (plan §4.5, §4.3)', () => {
     expect(withdrawOutcome(status('accepted'))).toBe('unknown')
     expect(withdrawOutcome(null)).toBe('unknown')
     expect(permissionView({ ...quiet, app: app(), status: ok(status('accepted')), record: { outcome: 'unknown', observedAfter: false } })).toEqual({
-      kind: 'unknown'
+      kind: 'unknown',
+      cleanup: null
     })
     expect(
       permissionView({ ...quiet, app: app(), status: ok(status('accepted')), record: { outcome: 'unknown', observedAfter: true } })
