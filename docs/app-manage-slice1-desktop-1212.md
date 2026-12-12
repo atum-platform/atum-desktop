@@ -196,3 +196,13 @@ Sol R3 (final round) held on two residual paths, each needing two faults at once
 Verified on Node 24: both tsc clean; ui app-bots 328 passed; electron app-workspace, app-connection, app-manage-target, app-host-composition 165 passed; public guard PASS.
 
 Sol verification (account-slice1-desktop-verify-r3fix.md) confirmed the Disconnect fix and that the bound Withdraw result reaches the panel. It held on one display gap: with the consent unknown or uncheckable, the clean-up line was not drawn. The coordinator now draws it in those states too (`permissionView` carries `cleanup` on `unknown` and `cantCheck`; `manage-sections.tsx` renders it). Test: `account-state.test.ts` "keeps the clean-up line while the consent is unknown or cannot be checked" (fails without the fix). UI app-bots 329 passed, both tsc clean.
+
+## Copy lock (lane L0, December 13)
+
+The copywriting owner (Neon) locked the VI and EN strings for every slice 1 key. The table lives in the programme's copy file (`account-settings-copy-l0.md`, 57 locked keys). `panel-copy.ts` now carries the locked `manageEn` and `manageVi` verbatim. What changed from the provisional strings, and why:
+
+- Clean-up lines say "this device", never "this Mac", because iOS reads the same keys. They state plainly that clean-up is still pending. The permission line names Atum's *local* page data for the app, so it never implies the app's own data is deleted.
+- The Disconnect dialog says Atum will "start closing" its sessions, because closing is not confirmed until the answer arrives. "Done" reads "Atum ended its connection to {app}", which keeps the Atum connection separate from the app's own sign-in.
+- In Vietnamese, "phiên Atum giữ" (the sessions Atum holds) replaces "phiên của mình".
+
+The tests now expect the locked strings. Verified on Node 24: ui app-bots 329 passed, renderer tsc clean, eslint clean on both files.

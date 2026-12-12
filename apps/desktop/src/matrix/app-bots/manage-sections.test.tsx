@@ -194,7 +194,7 @@ it('never falls back to the state read before a confirmed disconnect when nothin
   bridge.connectionStatus.mockRejectedValue(new Error('offline'))
   await confirmIn('Disconnect')
 
-  expect(await screen.findByText('Atum disconnected Zed.')).toBeTruthy()
+  expect(await screen.findByText('Atum ended its connection to Zed.')).toBeTruthy()
   expect(screen.getByText('Disconnected')).toBeTruthy()
   expect(screen.queryByText('Connected')).toBeNull()
 })
@@ -218,7 +218,7 @@ it('a Bot API app never linked through Atum says so, and that the app may still 
 
   expect(await row(/^Atum connection: Not connected through Atum$/u)).toBeTruthy()
   await openAccount()
-  expect(screen.getByText('Zed may still know you through its own sign-in.')).toBeTruthy()
+  expect(screen.getByText('Zed may still recognise you through its own sign-in.')).toBeTruthy()
   expect(screen.queryByRole('button', { name: 'Disconnect' })).toBeNull()
   expect(bridge.connection).not.toHaveBeenCalled()
 })
@@ -235,11 +235,11 @@ it('confirms a disconnect from its own answer and describes only the clean-up co
   bridge.connectionStatus.mockResolvedValue(unlinkedConnection())
   await confirmIn('Disconnect')
 
-  expect(await screen.findByText('Atum disconnected Zed.')).toBeTruthy()
+  expect(await screen.findByText('Atum ended its connection to Zed.')).toBeTruthy()
   // The dialog's binding crosses IPC with the command (review R1 P1-5).
   expect(bridge.connection).toHaveBeenCalledWith('zz-id', 'disconnect', { expect: target })
   // The provider got the receipt, but the executor drain was not confirmed: it stays pending.
-  expect(screen.getByText('Atum hasn’t confirmed that all its sessions for Zed are closed.')).toBeTruthy()
+  expect(screen.getByText('Clean-up is still pending. Atum couldn’t confirm that all of its sessions for Zed are closed.')).toBeTruthy()
   expect(screen.queryByText('Atum closed its sessions for Zed.')).toBeNull()
   expect(screen.queryByText(/will finish on their own/u)).toBeNull()
   expect(screen.queryByRole('button', { name: 'Disconnect' })).toBeNull()
@@ -255,8 +255,8 @@ it('POST unconfirmed + read complete: shows the observed state without announcin
   await confirmIn('Disconnect')
 
   expect(await screen.findByText('Disconnected')).toBeTruthy()
-  expect(screen.queryByText('Atum disconnected Zed.')).toBeNull()
-  expect(screen.getByText('Atum hasn’t confirmed that all its sessions for Zed are closed.')).toBeTruthy()
+  expect(screen.queryByText('Atum ended its connection to Zed.')).toBeNull()
+  expect(screen.getByText('Clean-up is still pending. Atum couldn’t confirm that all of its sessions for Zed are closed.')).toBeTruthy()
 })
 
 it('lost POST + a read still showing the link: “couldn’t confirm, still connected”, and Disconnect again', async () => {
@@ -313,8 +313,8 @@ it('reports a local clean-up failure apart from the unlink, and offers only a re
   bridge.connectionStatus.mockResolvedValue(unlinkedConnection())
   await confirmIn('Disconnect')
 
-  const pendingLine = 'Atum hasn’t confirmed that all its sessions for Zed are closed.'
-  expect(await screen.findByText('Atum disconnected Zed.')).toBeTruthy()
+  const pendingLine = 'Clean-up is still pending. Atum couldn’t confirm that all of its sessions for Zed are closed.'
+  expect(await screen.findByText('Atum ended its connection to Zed.')).toBeTruthy()
   expect(screen.getByText(pendingLine)).toBeTruthy()
   expect(screen.queryByRole('button', { name: 'Try clean-up again' })).toBeNull()
 
@@ -336,7 +336,7 @@ it('never undoes a link made again elsewhere: Check again only reads, and Discon
   bridge.botStatus.mockResolvedValue(status('required', 'unlinked'))
   bridge.connectionStatus.mockResolvedValue(unlinkedConnection())
   await confirmIn('Disconnect')
-  expect(await screen.findByText('Atum hasn’t confirmed that all its sessions for Zed are closed.')).toBeTruthy()
+  expect(await screen.findByText('Clean-up is still pending. Atum couldn’t confirm that all of its sessions for Zed are closed.')).toBeTruthy()
 
   // Linked again from another device, and consent agreed again, while the warning is on screen.
   bridge.botStatus.mockResolvedValue(status('accepted'))
@@ -360,7 +360,7 @@ it('keeps unknown proxy clean-up pending across a successful connection read and
   bridge.botStatus.mockResolvedValue(status('required', 'unlinked'))
   bridge.connectionStatus.mockResolvedValue(unlinkedConnection())
   await confirmIn('Disconnect')
-  const pendingLine = 'Atum hasn’t confirmed that all its sessions for Zed are closed.'
+  const pendingLine = 'Clean-up is still pending. Atum couldn’t confirm that all of its sessions for Zed are closed.'
   expect(await screen.findByText(pendingLine)).toBeTruthy()
 
   // A fresh, complete connection read lands in the slot: the receipt is fine, the drain still unknown.
@@ -376,7 +376,7 @@ it('keeps unknown proxy clean-up pending across a successful connection read and
   await openAccount()
   expect(await screen.findByText(pendingLine)).toBeTruthy()
   // The remounted panel announces no outcome of its own.
-  expect(screen.queryByText('Atum disconnected Zed.')).toBeNull()
+  expect(screen.queryByText('Atum ended its connection to Zed.')).toBeNull()
 })
 
 it('draws the provider receipt from the connection read: finishing and not confirmed differ', async () => {
@@ -526,13 +526,13 @@ it('shows a withdrawn permission with its clean-up still pending, not plain succ
 
   expect(await screen.findByText('Atum withdrew Zed’s chat permission.')).toBeTruthy()
   expect(screen.getByText('Withdrawn')).toBeTruthy()
-  const pending = await screen.findByText('Atum hasn’t confirmed that Zed’s page data on this Mac is cleared.')
+  const pending = await screen.findByText('Clean-up on this device is still pending. Atum couldn’t confirm that its local page data for Zed is cleared.')
   expect(pending.getAttribute('data-app-panel-manage-line')).toBe('cleanup-pending')
   // The panel's own reconciliation after the action (a successful read) does not clear it.
   const reads = bridge.botStatus.mock.calls.length
   await waitFor(() => expect(bridge.botStatus.mock.calls.length).toBeGreaterThanOrEqual(reads))
   await act(async () => { await Promise.resolve() })
-  expect(screen.getByText('Atum hasn’t confirmed that Zed’s page data on this Mac is cleared.')).toBeTruthy()
+  expect(screen.getByText('Clean-up on this device is still pending. Atum couldn’t confirm that its local page data for Zed is cleared.')).toBeTruthy()
 })
 
 it('says nothing about clean-up after a Withdraw whose clean-up completed', async () => {
@@ -590,7 +590,7 @@ it('reports nothing when main refuses a command whose dialog binding it no longe
   await confirmIn('Disconnect')
 
   expect(await screen.findByRole('button', { name: 'Disconnect' })).toBeTruthy()
-  expect(screen.queryByText('Atum disconnected Zed.')).toBeNull()
+  expect(screen.queryByText('Atum ended its connection to Zed.')).toBeNull()
   expect(screen.queryByText(/couldn’t confirm/u)).toBeNull()
   expect(screen.queryByText(/hasn’t confirmed/u)).toBeNull()
 })

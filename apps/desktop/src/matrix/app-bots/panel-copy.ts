@@ -189,7 +189,7 @@ export interface ManageWords {
       done: (app: string) => string
       unknown: string
       notDone: (app: string) => string
-      /** manage.disconnect.cleanup.confirmed: Atum's own sessions and this Mac's data, both confirmed. */
+      /** manage.disconnect.cleanup.confirmed: Atum's own sessions and this device's data, both confirmed. */
       cleanupConfirmed: (app: string) => string
       /** manage.disconnect.cleanup.pending: any cleanup the disconnect did not confirm. */
       cleanupPending: (app: string) => string
@@ -223,7 +223,7 @@ export interface ManageWords {
         done: (app: string) => string
         unknown: string
         notDone: string
-        /** manage.permission.cleanup.pending (provisional until the copy lock): this Mac's clean-up unconfirmed. */
+        /** manage.permission.cleanup.pending: this device's clean-up unconfirmed. */
         cleanupPending: (app: string) => string
       }
     }
@@ -245,7 +245,7 @@ const manageEn: ManageWords = {
       connected: 'Connected',
       notConnected: 'Not connected',
       notConnectedBotApi: 'Not connected through Atum',
-      notConnectedBotApiNote: app => `${app} may still know you through its own sign-in.`,
+      notConnectedBotApiNote: app => `${app} may still recognise you through its own sign-in.`,
       guest: 'Using as guest',
       finishing: 'Finishing setup',
       needsAttention: 'Needs attention',
@@ -261,17 +261,18 @@ const manageEn: ManageWords = {
     disconnect: {
       action: 'Disconnect',
       confirmTitle: app => `Disconnect ${app}?`,
-      confirmBody: app => `Atum will end its connection to your ${app} account and close the sessions Atum holds for it.`,
+      confirmBody: app =>
+        `Atum will end its connection to your ${app} account and start closing the sessions Atum holds for it.`,
       keepsAppAccount: app => `This doesn’t sign you out of ${app} or delete your ${app} account.`,
       guestAlsoWithdraws: app =>
         `This also withdraws ${app}’s chat permission. You can use ${app} as a guest again after you agree again.`,
       botApiStillKnown: app => `${app} may still recognise you in the chat through its own sign-in.`,
       confirmAction: 'Disconnect',
-      done: app => `Atum disconnected ${app}.`,
+      done: app => `Atum ended its connection to ${app}.`,
       unknown: 'Atum couldn’t confirm the disconnect. Check again to see where it stands.',
       notDone: app => `Atum couldn’t confirm the disconnect, and ${app} still shows as connected. You can try again.`,
       cleanupConfirmed: app => `Atum closed its sessions for ${app}.`,
-      cleanupPending: app => `Atum hasn’t confirmed that all its sessions for ${app} are closed.`
+      cleanupPending: app => `Clean-up is still pending. Atum couldn’t confirm that all of its sessions for ${app} are closed.`
     }
   },
   settings: {
@@ -297,7 +298,8 @@ const manageEn: ManageWords = {
         done: app => `Atum withdrew ${app}’s chat permission.`,
         unknown: 'Atum couldn’t confirm the withdrawal. Check again to see where it stands.',
         notDone: 'Atum couldn’t confirm the withdrawal, and the permission still shows as allowed. You can try again.',
-        cleanupPending: app => `Atum hasn’t confirmed that ${app}’s page data on this Mac is cleared.`
+        cleanupPending: app =>
+          `Clean-up on this device is still pending. Atum couldn’t confirm that its local page data for ${app} is cleared.`
       }
     }
   }
@@ -311,7 +313,7 @@ const manageVi: ManageWords = {
   account: {
     row: 'Kết nối Atum',
     title: 'Kết nối Atum',
-    explainAtumConnection: app => `Kết nối Atum liên kết tài khoản Atum của bạn với tài khoản của bạn trong ${app}.`,
+    explainAtumConnection: app => `Kết nối Atum liên kết tài khoản Atum với tài khoản của bạn trong ${app}.`,
     explainAppOwnSignIn: app =>
       `Việc đăng nhập, đăng xuất, đổi tài khoản và xóa tài khoản ${app} được thực hiện trong ${app}. Atum không làm những việc này.`,
     state: {
@@ -335,17 +337,18 @@ const manageVi: ManageWords = {
       action: 'Ngắt kết nối',
       confirmTitle: app => `Ngắt kết nối ${app}?`,
       confirmBody: app =>
-        `Atum sẽ kết thúc kết nối với tài khoản ${app} của bạn và đóng các phiên Atum đang giữ cho tài khoản đó.`,
+        `Atum sẽ kết thúc kết nối với tài khoản ${app} của bạn và bắt đầu đóng các phiên Atum đang giữ cho tài khoản đó.`,
       keepsAppAccount: app => `Việc này không đăng xuất bạn khỏi ${app} và không xóa tài khoản ${app} của bạn.`,
       guestAlsoWithdraws: app =>
         `Việc này cũng rút lại quyền trò chuyện của ${app}. Bạn có thể dùng ${app} với tư cách khách sau khi đồng ý lại.`,
       botApiStillKnown: app => `${app} vẫn có thể nhận ra bạn trong trò chuyện qua đăng nhập riêng của ${app}.`,
       confirmAction: 'Ngắt kết nối',
-      done: app => `Atum đã ngắt kết nối ${app}.`,
+      done: app => `Atum đã ngắt kết nối với ${app}.`,
       unknown: 'Atum chưa xác nhận được việc ngắt kết nối. Hãy kiểm tra lại để xem tình trạng hiện tại.',
-      notDone: app => `Atum chưa xác nhận được việc ngắt kết nối và ${app} vẫn hiện là đã kết nối. Bạn có thể thử lại.`,
-      cleanupConfirmed: app => `Atum đã đóng các phiên của mình cho ${app}.`,
-      cleanupPending: app => `Atum chưa xác nhận được rằng mọi phiên của mình cho ${app} đều đã đóng.`
+      notDone: app => `Atum chưa xác nhận được việc ngắt kết nối, và ${app} vẫn hiện là đã kết nối. Bạn có thể thử lại.`,
+      cleanupConfirmed: app => `Atum đã đóng các phiên Atum giữ cho ${app}.`,
+      cleanupPending: app =>
+        `Việc dọn dẹp vẫn đang chờ. Atum chưa xác nhận được rằng mọi phiên Atum giữ cho ${app} đều đã đóng.`
     }
   },
   settings: {
@@ -370,13 +373,14 @@ const manageVi: ManageWords = {
         done: app => `Atum đã rút lại quyền trò chuyện của ${app}.`,
         unknown: 'Atum chưa xác nhận được việc rút lại quyền. Hãy kiểm tra lại để xem tình trạng hiện tại.',
         notDone: 'Atum chưa xác nhận được việc rút lại quyền, và quyền này vẫn hiện là đã cho phép. Bạn có thể thử lại.',
-        cleanupPending: app => `Atum chưa xác nhận được rằng dữ liệu trang của ${app} trên máy Mac này đã được xoá.`
+        cleanupPending: app =>
+          `Việc dọn dẹp trên thiết bị này vẫn đang chờ. Atum chưa xác nhận được rằng dữ liệu trang cục bộ của Atum cho ${app} đã được xóa.`
       }
     }
   }
 }
 
-/** Locked VI and EN come first (plan §7); the other three locales read English until then. */
+/** Locked VI and EN (lane L0); ja, zh and zh-hant read English until translated. */
 export const manageCopy: Record<Locale, ManageWords> = {
   en: manageEn,
   vi: manageVi,
