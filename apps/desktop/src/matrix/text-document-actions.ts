@@ -6,6 +6,8 @@ import { noteMatrixDestinationRequest } from './destination-requests'
 export type MatrixDocumentDetachPrepare = (() => Promise<void>) & {
   /** Restores the visible editor only if this exact preflight remains active. */
   resumeAfterActionFailure?: (error: unknown) => void
+  /** The quit a successful checkpoint was for was refused: the editor takes input again, with no error. */
+  release?: () => void
 }
 
 interface ActiveDetach {
@@ -43,6 +45,11 @@ export function runMatrixDocumentAction<T>(action: () => Promise<T>): Promise<T>
 
 export function prepareMatrixDocumentClose(): Promise<void> {
   return runMatrixDocumentAction(() => Promise.resolve())
+}
+
+/** Main refused the quit after the checkpoint (Later on a restart warning): the visible editor is usable again. */
+export function releaseMatrixDocumentClose(): void {
+  active?.prepare.release?.()
 }
 
 export function runMatrixCommand(command: MatrixCommand): Promise<unknown> {

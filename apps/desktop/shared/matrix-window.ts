@@ -43,5 +43,7 @@ export const MATRIX_WINDOW_CHANNELS = {
   setMode: 'matrix:window:set-mode',
   setAppearance: 'matrix:window:set-appearance',
   prepareDocumentClose: 'matrix:window:prepare-document-close',
-  documentCloseReady: 'matrix:window:document-close-ready'
+  documentCloseReady: 'matrix:window:document-close-ready',
+  /** The quit the checkpoint was for was refused (Later on a restart warning): the editor takes input again. */
+  documentCloseReleased: 'matrix:window:document-close-released'
 } as const

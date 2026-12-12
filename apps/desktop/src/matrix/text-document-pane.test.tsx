@@ -4,7 +4,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { I18nProvider, TRANSLATIONS } from '@/i18n'
 import type { WorkspaceTextFileLease } from '@/lib/workspace-text-file-lease'
 
-import { registerMatrixDocumentDetach, runMatrixDocumentAction } from './text-document-actions'
+import {
+  prepareMatrixDocumentClose,
+  registerMatrixDocumentDetach,
+  releaseMatrixDocumentClose,
+  runMatrixDocumentAction
+} from './text-document-actions'
 import { MatrixTextDocumentPane } from './text-document-pane'
 
 vi.mock('@/themes/context', () => ({ useTheme: () => ({ resolvedMode: 'light' }) }))
@@ -296,6 +301,33 @@ describe('MatrixTextDocumentPane', () => {
       await waitFor(() => expect(editor.disabled).toBe(false))
       expect(screen.getByText('Couldn’t save. Your changes are still here.')).toBeTruthy()
       expect(view.container.textContent).not.toMatch(/Hermes|Matrix|candidate/u)
+    } finally {
+      release()
+    }
+
+    view.unmount()
+  })
+
+  it('a quit refused after a successful checkpoint (restart warning, then Later) gives the editor back (Sol R1 P2)', async () => {
+    const { lease } = leaseFor('Alpha')
+    const detachReady = vi.fn<(prepare: (() => Promise<void>) | null) => void>()
+    const view = mount(lease, { onDetachReady: detachReady })
+    await waitFor(() => proseMirror(view.container))
+    const editor = switchToSource()
+    fireEvent.change(editor, { target: { value: 'Checkpointed', selectionStart: 12, selectionEnd: 12 } })
+    const prepare = detachReady.mock.calls.at(-1)?.[0]!
+    const release = registerMatrixDocumentDetach(prepare)
+
+    try {
+      // The quit's checkpoint succeeds and locks input for the close…
+      await expect(prepareMatrixDocumentClose()).resolves.toBeUndefined()
+      await waitFor(() => expect(editor.disabled).toBe(true))
+
+      // …then main refuses the quit (Later on the warning): the editor takes input again, with no error.
+      act(() => releaseMatrixDocumentClose())
+      await waitFor(() => expect(editor.disabled).toBe(false))
+      expect(screen.queryByText('Couldn’t save. Your changes are still here.')).toBeNull()
+      expect(editor.value).toBe('Checkpointed')
     } finally {
       release()
     }

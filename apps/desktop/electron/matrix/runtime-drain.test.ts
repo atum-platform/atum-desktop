@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 
-import { drainMatrixRuntimes, matrixShutdownClean } from './runtime-drain'
+import { drainMatrixRuntimes, matrixShutdownCause } from './runtime-drain'
 
 function agent(room = true) {
   let finish!: () => void
@@ -99,7 +99,7 @@ describe('runtime drain', () => {
 })
 
 describe('update shutdown safety (judged after abort and teardown)', () => {
-  const clean: PromiseSettledResult<unknown>[] = [{ status: 'fulfilled', value: undefined }]
+  const clean = [['sdk', { status: 'fulfilled', value: undefined }]] as const
 
   it('a turn that crosses the drain deadline, then settles after the abort, still updates on a clean shutdown', async () => {
     vi.useFakeTimers()
@@ -111,9 +111,9 @@ describe('update shutdown safety (judged after abort and teardown)', () => {
       await vi.advanceTimersByTimeAsync(100)
       const drained = await draining
       expect(drained.timedOut).toBe(true)
-      const judged = matrixShutdownClean(drained, clean, 1_000)
+      const judged = matrixShutdownCause(drained, clean, 1_000)
       await vi.advanceTimersByTimeAsync(50)
-      await expect(judged).resolves.toBe(true)
+      await expect(judged).resolves.toBeNull()
     } finally {
       vi.useRealTimers()
     }
@@ -126,9 +126,10 @@ describe('update shutdown safety (judged after abort and teardown)', () => {
     try {
       const draining = drainMatrixRuntimes([f.value], { holdOperations: true, reason: 'cancelled', timeoutMs: 100 })
       await vi.advanceTimersByTimeAsync(100)
-      const judged = matrixShutdownClean(await draining, clean, 1_000)
+      const judged = matrixShutdownCause(await draining, clean, 1_000)
       await vi.advanceTimersByTimeAsync(1_000)
-      await expect(judged).resolves.toBe(false)
+      // Named, so the next launch says why the update didn't install.
+      await expect(judged).resolves.toBe('turn')
     } finally {
       vi.useRealTimers()
     }
@@ -140,7 +141,7 @@ describe('update shutdown safety (judged after abort and teardown)', () => {
     f.finish()
     const drained = await draining
     expect(drained.timedOut).toBe(false)
-    await expect(matrixShutdownClean(drained, [...clean, { status: 'rejected', reason: new Error('sdk') }])).resolves.toBe(false)
-    await expect(matrixShutdownClean(drained, clean)).resolves.toBe(true)
+    await expect(matrixShutdownCause(drained, [...clean, ['work', { status: 'rejected', reason: new Error('work') }]])).resolves.toBe('work')
+    await expect(matrixShutdownCause(drained, clean)).resolves.toBeNull()
   })
 })

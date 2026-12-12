@@ -3,6 +3,8 @@ import type { Menu, MenuItemConstructorOptions } from 'electron'
 import type { AtumUpdateState } from '../../shared/atum-update-flow'
 import { DEFAULT_DESKTOP_LOCALE, type DesktopLocale, desktopLocaleFor } from '../../shared/desktop-locale'
 import type { MatrixSnapshot } from '../../shared/matrix'
+import type { MatrixRestartOpenWork } from '../../shared/matrix-desktop-services'
+import { restartOpenWorkText, restartWarningsCopy } from '../../shared/restart-warnings-copy'
 
 import { type MatrixAppMenuCopy, matrixAppMenuCopy, matrixUpdateCheckCopy } from './app-menu-copy'
 
@@ -302,4 +304,39 @@ export function matrixUpdateCheckMessage(input: {
     default:
       return { message: copy.unavailable, buttons: [copy.ok], restart: false }
   }
+}
+
+/**
+ * After the menu's Restart came back refused: open work is a warning the person can override (Restart anyway / Later),
+ * like the window. A sign-in or security write that failed or outlasted its wait is never overridden: it offers
+ * Try again / Later (`retry`). Any other refusal points at the sidebar, which names it.
+ */
+export function matrixRestartRefusedMessage(input: {
+  locale: DesktopLocale
+  refusal?: string | null
+  openWork?: readonly MatrixRestartOpenWork[] | null
+}): { message: string; buttons: string[]; anyway: boolean; retry: boolean } {
+  const copy = matrixUpdateCheckCopy(input.locale)
+  const warnings = restartWarningsCopy(input.locale)
+
+  if (input.openWork && input.openWork.length > 0) {
+    return {
+      message: restartOpenWorkText(input.locale, input.openWork),
+      buttons: [warnings.restartAnyway, copy.later],
+      anyway: true,
+      retry: false
+    }
+  }
+
+  const write = input.refusal === 'update_restart_account_busy'
+    ? warnings.accountBusy
+    : input.refusal === 'update_restart_security_failed'
+      ? warnings.securityFailed
+      : input.refusal === 'update_restart_security_timeout'
+        ? warnings.securityTimeout
+        : input.refusal === 'update_restart_expired' ? warnings.restartExpired : null
+
+  if (write) {return { message: write, buttons: [warnings.tryAgain, copy.later], anyway: false, retry: true }}
+
+  return { message: copy.refused, buttons: [copy.ok], anyway: false, retry: false }
 }

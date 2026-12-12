@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 
 import type { AtumUpdateState, AtumUpdateStatus } from '../../../shared/atum-update-flow'
@@ -237,9 +237,104 @@ describe('SoftwareUpdate', () => {
     })
 
     fireEvent.click(screen.getByRole('button', { name: 'Restart to update' }))
-    await waitFor(() => expect(screen.getByText('Atum is finishing a sign-in or security step. Try again in a moment.')).toBeTruthy())
+    await waitFor(() => expect(screen.getByText('Atum is finishing a sign-in or account change. Try again in a moment.')).toBeTruthy())
     expect(restart).toHaveBeenCalledOnce()
     expect(container.textContent).not.toContain('Finish current work')
+  })
+
+  it.each([
+    ['update_restart_account_busy', 'Atum is finishing a sign-in or account change. Try again in a moment.'],
+    ['update_restart_security_failed', 'Security setup didn’t finish, so Atum didn’t restart. Try again, or restart later.'],
+    ['update_restart_security_timeout', 'Security setup is taking longer than expected, so Atum didn’t restart. Try again, or restart later.'],
+    ['update_restart_expired', 'Getting the update ready took longer than expected, so Atum didn’t restart. Try again, or restart later.']
+  ])('%s: named, with Try again, never Restart anyway (Sol R1 P1 #1)', async (code, words) => {
+    const restart = vi.fn(async (_anyway?: boolean) => false)
+
+    settings({ refusal: code, restart, status: status('downloaded', { version: '1.1.0' }) })
+    fireEvent.click(screen.getByRole('button', { name: 'Restart to update' }))
+    await waitFor(() => expect(screen.getByText(words)).toBeTruthy())
+    expect(screen.queryByRole('button', { name: 'Restart anyway' })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
+    await waitFor(() => expect(restart).toHaveBeenCalledTimes(2))
+    expect(restart).toHaveBeenLastCalledWith(false)
+  })
+
+  it('says "Finishing security setup…" while Restart waits on a security write, and Later stops it without a refusal', async () => {
+    let finish!: (restarted: boolean) => void
+    const restart = vi.fn(() => new Promise<boolean>(resolve => {finish = resolve}))
+    const cancelRestart = vi.fn(async () => true)
+
+    const { container } = settings({
+      busy: true, securityBusy: true, cancelRestart, restart, status: status('downloaded', { version: '1.1.0' })
+    })
+
+    fireEvent.click(screen.getByRole('button', { name: 'Restart to update' }))
+    await waitFor(() => expect(screen.getAllByText('Finishing security setup…').length).toBeGreaterThan(0))
+    expect(screen.getByText('Atum will restart when it’s done.')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Later' }))
+    await waitFor(() => expect(cancelRestart).toHaveBeenCalledOnce())
+
+    await act(async () => {finish(false)})
+    expect(container.querySelector('[data-update-refusal]')).toBeNull()
+    expect(screen.getByText('Restart to update')).toBeTruthy()
+  })
+
+  it('after a second failure, keeps the known cause and Try again beside Download Atum (Sol R1 P2)', async () => {
+    const failed = status('error', {
+      version: '1.1.0', error: { code: 'failed', message: 'ignored', stage: 'install', recovery: 'manual_download' }
+    })
+
+    const view = settings({ installFailureCause: 'work', status: failed })
+
+    expect(screen.getByRole('status').textContent).toContain('The update couldn’t install because Work didn’t shut down cleanly.')
+    expect(screen.getByRole('button', { name: 'Download Atum' })).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
+    await waitFor(() => expect(view.calls.checkNow).toHaveBeenCalledOnce())
+  })
+
+  it('open work is a warning that names it, and Restart anyway goes ahead', async () => {
+    const restart = vi.fn(async (_anyway?: boolean) => false)
+
+    const { container } = settings({
+      openWork: [{ kind: 'terminal', count: 1 }, { kind: 'download', count: 1 }],
+      refusal: 'update_restart_open_work',
+      restart,
+      status: status('downloaded', { version: '1.1.0' })
+    })
+
+    fireEvent.click(screen.getByRole('button', { name: 'Restart to update' }))
+    await waitFor(() => expect(screen.getByText(
+      '1 terminal open, 1 download in progress. If you restart now, unfinished work there will be lost.'
+    )).toBeTruthy())
+    expect(container.querySelector('[data-update-refusal="open_work"]')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Restart anyway' }))
+    await waitFor(() => expect(restart).toHaveBeenLastCalledWith(true))
+  })
+
+  it('says "Finishing sign-in…" while Restart waits on a sign-in write', async () => {
+    settings({ busy: true, restart: vi.fn(() => new Promise<boolean>(() => {})), status: status('downloaded', { version: '1.1.0' }) })
+
+    fireEvent.click(screen.getByRole('button', { name: 'Restart to update' }))
+    await waitFor(() => expect(screen.getByRole('status').textContent).toBe('Finishing sign-in…'))
+  })
+
+  it('after an unclean shutdown, says why the update didn’t install, and Retry restarts to it once ready', async () => {
+    const failed = status('error', { version: '1.1.0', error: { code: 'failed', message: 'ignored', stage: 'install' } })
+    const view = settings({ installFailureCause: 'drive', status: failed })
+
+    expect(screen.getByRole('status').textContent).toContain('The update couldn’t install because Drive didn’t shut down cleanly.')
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
+    await waitFor(() => expect(view.calls.checkNow).toHaveBeenCalledOnce())
+    expect(view.calls.restart).not.toHaveBeenCalled()
+
+    view.rerender(
+      <SoftwareUpdate
+        busy={false} checkNow={view.calls.checkNow} currentVersion="1.0.0" locale="en"
+        openDownload={view.calls.openDownload} restart={view.calls.restart} setChannel={view.calls.setChannel}
+        status={status('downloaded', { version: '1.1.0' })}
+      />
+    )
+    await waitFor(() => expect(view.calls.restart).toHaveBeenCalledOnce())
   })
 
   it('restarts at once when nothing is running, with no warning', async () => {

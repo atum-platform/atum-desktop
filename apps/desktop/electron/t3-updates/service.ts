@@ -15,6 +15,7 @@ import * as Policy from '../../vendor/t3-updates/apps/desktop/src/updates/Deskto
 import * as Updates from '../../vendor/t3-updates/apps/desktop/src/updates/DesktopUpdates'
 import { createInitialDesktopUpdateState } from '../../vendor/t3-updates/apps/desktop/src/updates/updateMachine'
 import type { DesktopRuntimeInfo, DesktopUpdateChannel, DesktopUpdateState } from '../../vendor/t3-updates/packages/contracts/src/desktopUpdates'
+import { RESTART_REFUSAL } from '../atum-staged-swap/restart-refusal'
 import {
   clearInstallFailure,
   hasJournal,
@@ -72,6 +73,8 @@ export function createAtumUpdates(options: Options) {
   let manualRetryVersion: string | null = null
   let loggedBreakerKey: string | null = null
   let started: Promise<boolean> | undefined
+  /** The last install was stopped by Later (`update_restart_cancelled`): its failure is not an install error. */
+  let installCancelled = false
   let runtime: { stop: () => Promise<void>; run: <A, E>(effect: Effect.Effect<A,E,Updates.DesktopUpdates>) => Promise<A> } | undefined
 
   const run = <A, E>(operation: (updates: Updates.DesktopUpdates['Service']) => Effect.Effect<A,E>) =>
@@ -109,7 +112,14 @@ export function createAtumUpdates(options: Options) {
     }
   }
 
-  const publish = (next: DesktopUpdateState) => {
+  const publish = (published: DesktopUpdateState) => {
+    // Later is the person's choice, not a failed install: whether admission or the final write check stopped it, the
+    // update stays ready with nothing to report, never the updater's generic quit-and-install error (Sol R2 P2).
+    const cancelled = published.errorContext === 'install' &&
+      (installCancelled || published.message === RESTART_REFUSAL.cancelled)
+    const next = cancelled ? { ...published, message: null, errorContext: null } : published
+
+    if (published.errorContext === 'install') {installCancelled = false}
     const stageLost = state.downloadedVersion !== null && next.downloadedVersion === null
     state = next
     options.changed()
@@ -145,6 +155,15 @@ export function createAtumUpdates(options: Options) {
 
   return {
     state: () => effectiveState(),
+    /**
+     * Why the update this launch couldn't install, when the quit before it was not clean: the step main.ts recorded
+     * (`update_shutdown_unclean step=<cause>`, runtime-drain.ts `matrixShutdownCause`). Null for any other failure.
+     */
+    installFailureCause(): string | null {
+      const breaker = activeInstallFailure(state)
+
+      return breaker ? /^update_shutdown_unclean step=([a-z_]{1,32})$/u.exec(breaker.reason)?.[1] ?? null : null
+    },
     status(): AtumUpdateStatus {
       const breaker = activeInstallFailure(state)
 
@@ -211,6 +230,10 @@ export function createAtumUpdates(options: Options) {
         try {
           const mac = createMacUpdatePort({
             ...options.native,
+            install: () => options.native.install().catch((error: unknown) => {
+              installCancelled = error instanceof Error && error.message === RESTART_REFUSAL.cancelled
+              throw error
+            }),
             log: options.log,
             checkedOffer: version => {offer = version ? { version, channel: state.channel } : null}
           })

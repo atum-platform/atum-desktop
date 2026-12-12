@@ -679,6 +679,19 @@ describe('createMatrixWork', () => {
       expect(attached).toHaveBeenCalledWith(123)
     })
 
+    it('Restart anyway never runs the terminal probe, so a probe that fails cannot hold it (Sol R1 P2)', async () => {
+      const { work, next, attached } = live(
+        { version: '0.1.40', server: 'a', archiveSha256: ARCHIVE },
+        { version: '0.1.40', server: 'b', archiveSha256: ARCHIVE }
+      )
+
+      attached.mockRejectedValue(new Error('ps failed'))
+
+      await expect(work.prepareUpdate(next, true)).resolves.toMatchObject({ pin: '0.1.40' })
+      expect(attached).not.toHaveBeenCalled()
+      work.cancelPreparedUpdate()
+    })
+
     it('reads archive identity only from a well-formed digest', () => {
       const { deps } = build({}, true)
       stagePin(deps.resources, { version: '0.1.40', server: 'a', archiveSha256: 'not-a-digest' })

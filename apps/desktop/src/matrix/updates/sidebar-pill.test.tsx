@@ -1,6 +1,7 @@
 import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 
+import type { MatrixRestartOpenWork } from '../../../shared/matrix-desktop-services'
 import { createInitialDesktopUpdateState } from '../../../vendor/t3-updates/apps/desktop/src/updates/updateMachine'
 import type { DesktopUpdateState } from '../../../vendor/t3-updates/packages/contracts/src/desktopUpdates'
 
@@ -17,24 +18,34 @@ function state(overrides: Partial<DesktopUpdateState> = {}): DesktopUpdateState 
 function renderPill(
   overrides: Partial<DesktopUpdateState> = { status: 'downloaded', downloadedVersion: '1.1.0' },
   refusal: string | null = null,
-  interrupts = false
+  interrupts = false,
+  extra: { openWork?: readonly MatrixRestartOpenWork[]; busy?: boolean; securityBusy?: boolean; installFailureCause?: string } = {}
 ) {
   const bridge = {
-    checkUpdates: vi.fn(async () => true), downloadUpdate: vi.fn(async () => true), restart: vi.fn(async () => true)
+    checkUpdates: vi.fn(async () => true), downloadUpdate: vi.fn(async () => true), restart: vi.fn(async () => true),
+    cancelRestart: vi.fn(async () => true)
   }
 
   const openReleaseHistory = vi.fn()
 
-  const view = render(<SidebarUpdatePill
-    bridge={bridge}
-    interrupts={interrupts}
-    locale="en"
-    openReleaseHistory={openReleaseHistory}
-    refusal={refusal}
-    state={state(overrides)}
-  />)
+  const element = (next: Partial<DesktopUpdateState>) => (
+    <SidebarUpdatePill
+      bridge={bridge}
+      busy={extra.busy}
+      installFailureCause={extra.installFailureCause}
+      interrupts={interrupts}
+      locale="en"
+      openReleaseHistory={openReleaseHistory}
+      openWork={extra.openWork}
+      refusal={refusal}
+      securityBusy={extra.securityBusy}
+      state={state(next)}
+    />
+  )
 
-  return { bridge, openReleaseHistory, view }
+  const view = render(element(overrides))
+
+  return { bridge, openReleaseHistory, view, update: (next: Partial<DesktopUpdateState>) => view.rerender(element(next)) }
 }
 
 it('warns as T3 Code does only while something running would be interrupted, and Restart still goes ahead', async () => {
@@ -187,12 +198,6 @@ describe('a refused restart names its cause, never "finish current work" (owner 
   }
 
   it.each([
-    ['update_restart_terminal_open', 'terminal', 'A terminal is still open. Close it, then restart.'],
-    ['update_restart_browser_busy', 'browser', 'A browser tab in Atum is still loading or has unsaved input. Finish there, then restart.'],
-    ['update_restart_browser_download', 'download', 'A download in Atum is still running. Restart when it finishes.'],
-    ['update_restart_account_busy', 'account', 'Atum is finishing a sign-in or security step. Try again in a moment.'],
-    ['update_restart_document_unsaved', 'document', 'An open document couldn’t be saved. Save or close it, then restart.'],
-    ['work_update_terminal_active', 'workTerminal', 'A terminal in Work is still running. Close it, then restart.'],
     ['work_update_owner_busy', 'workBusy', 'Work is still starting. Try again in a moment.'],
     ['work_update_pin_incompatible', 'workPair', 'This update isn’t compatible with your current version of Work. Check for updates to look for a newer version.'],
     ['work_update_pin_legacy_mismatch', 'workPair', 'This update isn’t compatible with your current version of Work. Check for updates to look for a newer version.']
@@ -225,7 +230,153 @@ describe('a refused restart names its cause, never "finish current work" (owner 
     renderPill({ status: 'downloaded', downloadedVersion: '1.1.0', errorContext: 'install', message: 'update_restart_account_busy' },
       'update_restart_account_busy')
 
-    expect(screen.getByRole('status').textContent).toBe('Atum is finishing a sign-in or security step. Try again in a moment.')
+    expect(screen.getByRole('status').textContent).toBe('Atum is finishing a sign-in or account change. Try again in a moment.')
+  })
+})
+
+describe('open work is a warning with Restart anyway, never a refusal (owner ruling 2026-12-12)', () => {
+  async function warn(openWork: readonly MatrixRestartOpenWork[], refusal = 'update_restart_open_work') {
+    const rendered = renderPill(undefined, refusal, false, { openWork })
+    rendered.bridge.restart.mockResolvedValueOnce(false)
+    fireEvent.click(screen.getByRole('button', { name: 'Update ready — restart to install' }))
+    const dialog = screen.getByRole('dialog')
+    await act(async () => {fireEvent.click(within(dialog).getByRole('button', { name: 'Restart' }))})
+
+    return { ...rendered, dialog }
+  }
+
+  it.each([
+    [[{ kind: 'document', count: 1 }], '1 document with unsaved changes. If you restart now, unfinished work there will be lost.'],
+    [[{ kind: 'download', count: 1 }], '1 download in progress. If you restart now, unfinished work there will be lost.'],
+    [[{ kind: 'terminal', count: 1 }], '1 terminal open. If you restart now, unfinished work there will be lost.'],
+    [[{ kind: 'work_terminal', count: 1 }], '1 terminal running in Work. If you restart now, unfinished work there will be lost.'],
+    [[{ kind: 'browser', count: 1 }], 'A page loading or unsaved input in Atum’s browser. If you restart now, unfinished work there will be lost.'],
+    [[{ kind: 'terminal', count: 1 }, { kind: 'download', count: 1 }], '1 terminal open, 1 download in progress. If you restart now, unfinished work there will be lost.']
+  ] as const)('%j: names what is open, and Restart anyway goes ahead', async (openWork, text) => {
+    const { bridge, dialog } = await warn(openWork)
+    const line = within(dialog).getByRole('status')
+
+    expect(line.textContent).toBe(text)
+    expect(line.getAttribute('data-atum-update-refusal')).toBe('open_work')
+    expect(within(dialog).getByRole('button', { name: 'Later' })).toBeTruthy()
+    const anyway = within(dialog).getByRole('button', { name: 'Restart anyway' }) as HTMLButtonElement
+    expect(anyway.disabled).toBe(false)
+
+    await act(async () => {fireEvent.click(anyway)})
+    expect(bridge.restart).toHaveBeenLastCalledWith('1.1.0', { anyway: true })
+  })
+
+  it('while Restart waits on a sign-in write it says "Finishing sign-in…"', async () => {
+    const { bridge } = renderPill(undefined, null, false, { busy: true })
+    bridge.restart.mockImplementationOnce(() => new Promise<boolean>(() => {}))
+    fireEvent.click(screen.getByRole('button', { name: 'Update ready — restart to install' }))
+    const dialog = screen.getByRole('dialog')
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Restart' }))
+
+    expect(within(dialog).getByRole('status').textContent).toBe('Finishing sign-in…')
+  })
+
+  it.each([
+    ['update_restart_account_busy', 'Atum is finishing a sign-in or account change. Try again in a moment.'],
+    ['update_restart_security_failed', 'Security setup didn’t finish, so Atum didn’t restart. Try again, or restart later.'],
+    ['update_restart_security_timeout', 'Security setup is taking longer than expected, so Atum didn’t restart. Try again, or restart later.'],
+    ['update_restart_expired', 'Getting the update ready took longer than expected, so Atum didn’t restart. Try again, or restart later.']
+  ])('%s: named, with Try again or Later, never Restart anyway (Sol R1 P1 #1)', async (code, words) => {
+    const { bridge, dialog } = await warn([], code)
+
+    expect(within(dialog).getByRole('status').textContent).toBe(words)
+    expect(within(dialog).getByRole('button', { name: 'Later' })).toBeTruthy()
+    expect(within(dialog).queryByRole('button', { name: 'Restart anyway' })).toBeNull()
+    await act(async () => {fireEvent.click(within(dialog).getByRole('button', { name: 'Try again' }))})
+    expect(bridge.restart).toHaveBeenLastCalledWith('1.1.0')
+  })
+})
+
+describe('Restart waiting on a security write: "Finishing security setup…", then it restarts by itself (Sol R1 P1 #1)', () => {
+  it('says so while it waits, offers Later, and restarts with no second click when the write completes', async () => {
+    const { bridge } = renderPill(undefined, null, false, { securityBusy: true })
+    let finish!: (restarted: boolean) => void
+    bridge.restart.mockImplementationOnce(() => new Promise<boolean>(resolve => {finish = resolve}))
+
+    fireEvent.click(screen.getByRole('button', { name: 'Update ready — restart to install' }))
+    await act(async () => {fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Restart' }))})
+
+    const dialog = screen.getByRole('dialog')
+    expect(within(dialog).getByText('Finishing security setup…')).toBeTruthy()
+    expect(within(dialog).getByText('Atum will restart when it’s done.')).toBeTruthy()
+    expect(within(dialog).getByRole('button', { name: 'Later' })).toBeTruthy()
+
+    // The write completes: main goes ahead on its own.
+    await act(async () => {finish(true)})
+    expect(bridge.restart).toHaveBeenCalledExactlyOnceWith('1.1.0')
+    expect(bridge.cancelRestart).not.toHaveBeenCalled()
+  })
+
+  it('Later stops the wait, does not restart, and is not shown as a refusal', async () => {
+    const { bridge } = renderPill(undefined, 'update_restart_cancelled', false, { securityBusy: true })
+    let finish!: (restarted: boolean) => void
+    bridge.restart.mockImplementationOnce(() => new Promise<boolean>(resolve => {finish = resolve}))
+
+    fireEvent.click(screen.getByRole('button', { name: 'Update ready — restart to install' }))
+    await act(async () => {fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Restart' }))})
+    await act(async () => {fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Later' }))})
+    expect(bridge.cancelRestart).toHaveBeenCalledOnce()
+
+    await act(async () => {finish(false)})
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(screen.getByRole('button').getAttribute('aria-label')).toBe('Update ready — restart to install')
+  })
+})
+
+describe('after an update that couldn’t install, the next launch says why and Retry restarts to update', () => {
+  const failed = {
+    status: 'error', errorContext: 'install', availableVersion: '1.1.0', notAppliedVersion: '1.1.0', canRetry: true,
+    message: 'Update to 1.1.0 did not finish: update_shutdown_unclean step=work'
+  } as const
+
+  it('names the cause, and Retry re-checks then restarts once the update is ready again', async () => {
+    const { bridge, update } = renderPill(failed, null, false, { installFailureCause: 'work' })
+    const button = screen.getByRole('button')
+
+    expect(button.getAttribute('aria-label')).toBe('The update couldn’t install because Work didn’t shut down cleanly.')
+    expect(button.getAttribute('data-atum-update-glyph')).toBe('retry')
+    await act(async () => {fireEvent.click(button)})
+    expect(bridge.checkUpdates).toHaveBeenCalledOnce()
+    expect(bridge.restart).not.toHaveBeenCalled()
+
+    await act(async () => {update({ status: 'downloaded', downloadedVersion: '1.1.0', errorContext: null })})
+    expect(bridge.restart).toHaveBeenCalledExactlyOnceWith('1.1.0')
+  })
+
+  it('names a security write still running after the drain: the update was skipped, not cut off (Sol R2 P1 #1)', () => {
+    renderPill({ ...failed, message: 'Update to 1.1.0 did not finish: update_shutdown_unclean step=security' }, null, false,
+      { installFailureCause: 'security' })
+
+    expect(screen.getByRole('button').getAttribute('aria-label'))
+      .toBe('The update couldn’t install because security setup hadn’t finished.')
+  })
+
+  it('names an account that changed during the drain: the update was skipped, the old build kept (Sol R3 P1 #3)', () => {
+    renderPill({ ...failed, message: 'Update to 1.1.0 did not finish: update_shutdown_unclean step=owner' }, null, false,
+      { installFailureCause: 'owner' })
+
+    expect(screen.getByRole('button').getAttribute('aria-label'))
+      .toBe('The update couldn’t install because the active account changed.')
+    expect(screen.getByRole('button').getAttribute('data-atum-update-glyph')).toBe('retry')
+  })
+
+  it('asks first, as T3 Code does, when Retry would interrupt something running', async () => {
+    const { bridge, update } = renderPill(failed, null, true, { installFailureCause: 'turn' })
+
+    expect(screen.getByRole('button').getAttribute('aria-label'))
+      .toBe('The update couldn’t install because an assistant’s reply didn’t stop in time.')
+    await act(async () => {fireEvent.click(screen.getByRole('button'))})
+    await act(async () => {update({ status: 'downloaded', downloadedVersion: '1.1.0', errorContext: null })})
+
+    const dialog = screen.getByRole('dialog')
+    expect(bridge.restart).not.toHaveBeenCalled()
+    await act(async () => {fireEvent.click(within(dialog).getByRole('button', { name: 'Restart' }))})
+    expect(bridge.restart).toHaveBeenCalledExactlyOnceWith('1.1.0')
   })
 })
 
