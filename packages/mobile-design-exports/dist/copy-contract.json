@@ -8459,6 +8459,7 @@
           "mistral",
           "elevenlabs",
           "xai",
+          "openrouter",
           "deepinfra",
           "nous"
         ]
@@ -8475,6 +8476,7 @@
           "mistral",
           "elevenlabs",
           "xai",
+          "openrouter",
           "deepinfra",
           "nous"
         ]
@@ -8491,6 +8493,7 @@
           "mistral",
           "elevenlabs",
           "xai",
+          "openrouter",
           "deepinfra",
           "nous"
         ]
@@ -8507,6 +8510,7 @@
           "mistral",
           "elevenlabs",
           "xai",
+          "openrouter",
           "deepinfra",
           "nous"
         ]
@@ -8523,6 +8527,7 @@
           "mistral",
           "elevenlabs",
           "xai",
+          "openrouter",
           "deepinfra",
           "nous"
         ]
@@ -8539,6 +8544,7 @@
           "mistral",
           "elevenlabs",
           "xai",
+          "openrouter",
           "deepinfra",
           "nous"
         ]
@@ -8555,6 +8561,24 @@
           "mistral",
           "elevenlabs",
           "xai",
+          "openrouter",
+          "deepinfra",
+          "nous"
+        ]
+      }
+    ],
+    "src.matrix.voice-note.copy.copies.transcriptionProvider.provider=openrouter": [
+      {
+        "kind": "choice",
+        "nullable": false,
+        "values": [
+          "local",
+          "openai",
+          "groq",
+          "mistral",
+          "elevenlabs",
+          "xai",
+          "openrouter",
           "deepinfra",
           "nous"
         ]
@@ -8571,6 +8595,7 @@
           "mistral",
           "elevenlabs",
           "xai",
+          "openrouter",
           "deepinfra",
           "nous"
         ]

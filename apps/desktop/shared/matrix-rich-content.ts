@@ -43,6 +43,7 @@ export const MATRIX_VOICE_TRANSCRIPTION_NAMES = {
   mistral: 'Mistral',
   nous: 'External speech provider',
   openai: 'OpenAI',
+  openrouter: 'OpenRouter',
   xai: 'xAI'
 } as const
 
