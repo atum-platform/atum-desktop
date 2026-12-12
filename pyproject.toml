@@ -653,7 +653,8 @@ environments = ["python_version >= '3.14'"]
 # these floors against the exact 3.14 environment before release.
 constraint-dependencies = [
   # filelock 4.2.1 fixes the 3.x advisory set; deliberately cross the major boundary.
-  "filelock>=4.2.1,<5",
+  # 4.3.0 fixes the 4.2.x advisory set (GHSA-22wc-j8c9-7gxg family, 2026-12-12 OSV scan).
+  "filelock>=4.3.0,<5",
   "anyio>=4.14.2,<5",
   "fsspec>=2026.6.0,<2027",
   "tornado>=6.6.1,<7",
