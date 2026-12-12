@@ -284,7 +284,7 @@ describe('Check for Updates… › Restart that comes back refused', () => {
     expect(matrixRestartRefusedMessage({
       locale: 'en', refusal: 'update_restart_open_work', openWork: [{ kind: 'terminal', count: 1 }, { kind: 'download', count: 1 }]
     })).toEqual({
-      message: '1 terminal open, 1 download running. If you restart now, unsaved changes there will be lost.',
+      message: '1 terminal open, 1 download in progress. If you restart now, unfinished work there will be lost.',
       buttons: ['Restart anyway', 'Later'],
       anyway: true,
       retry: false
@@ -293,7 +293,7 @@ describe('Check for Updates… › Restart that comes back refused', () => {
 
   it('a sign-in or security write is never overridden: it is named, with Try again / Later (Sol R1 P1 #1)', () => {
     expect(matrixRestartRefusedMessage({ locale: 'en', refusal: 'update_restart_account_busy' })).toEqual({
-      message: 'Atum is finishing a sign-in or security step. Try again in a moment.',
+      message: 'Atum is finishing a sign-in or account change. Try again in a moment.',
       buttons: ['Try again', 'Later'], anyway: false, retry: true
     })
     expect(matrixRestartRefusedMessage({ locale: 'en', refusal: 'update_restart_security_failed' })).toEqual({
@@ -301,7 +301,7 @@ describe('Check for Updates… › Restart that comes back refused', () => {
       buttons: ['Try again', 'Later'], anyway: false, retry: true
     })
     expect(matrixRestartRefusedMessage({ locale: 'vi', refusal: 'update_restart_security_timeout' })).toEqual({
-      message: 'Thiết lập bảo mật đang lâu hơn dự kiến nên Atum chưa khởi động lại. Hãy thử lại hoặc khởi động lại sau.',
+      message: 'Thiết lập bảo mật đang kéo dài hơn dự kiến nên Atum chưa khởi động lại. Hãy thử lại hoặc khởi động lại sau.',
       buttons: ['Thử lại', 'Để sau'], anyway: false, retry: true
     })
     // The updater's own wait took the attempt past its one-minute ceiling (Sol R2 P1 #3).

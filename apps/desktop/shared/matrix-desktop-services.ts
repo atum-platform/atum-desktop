@@ -42,7 +42,7 @@ export interface MatrixDesktopServicesStatus {
   restartRefusal?: string | null
   /**
    * Open work the last Restart found (restart-refusal.ts `prepareUpdateRestart`): a warning, never a refusal. The window
-   * names it ("1 terminal open, 1 download running") and offers Restart anyway. Cleared by the next Restart.
+   * names it ("1 terminal open, 1 download in progress") and offers Restart anyway. Cleared by the next Restart.
    */
   restartOpenWork?: readonly MatrixRestartOpenWork[] | null
   /**

@@ -230,7 +230,7 @@ describe('a refused restart names its cause, never "finish current work" (owner 
     renderPill({ status: 'downloaded', downloadedVersion: '1.1.0', errorContext: 'install', message: 'update_restart_account_busy' },
       'update_restart_account_busy')
 
-    expect(screen.getByRole('status').textContent).toBe('Atum is finishing a sign-in or security step. Try again in a moment.')
+    expect(screen.getByRole('status').textContent).toBe('Atum is finishing a sign-in or account change. Try again in a moment.')
   })
 })
 
@@ -246,12 +246,12 @@ describe('open work is a warning with Restart anyway, never a refusal (owner rul
   }
 
   it.each([
-    [[{ kind: 'document', count: 1 }], '1 document with unsaved changes. If you restart now, unsaved changes there will be lost.'],
-    [[{ kind: 'download', count: 1 }], '1 download running. If you restart now, unsaved changes there will be lost.'],
-    [[{ kind: 'terminal', count: 1 }], '1 terminal open. If you restart now, unsaved changes there will be lost.'],
-    [[{ kind: 'work_terminal', count: 1 }], '1 terminal running in Work. If you restart now, unsaved changes there will be lost.'],
-    [[{ kind: 'browser', count: 1 }], 'A page loading or unsaved input in the agent browser. If you restart now, unsaved changes there will be lost.'],
-    [[{ kind: 'terminal', count: 1 }, { kind: 'download', count: 1 }], '1 terminal open, 1 download running. If you restart now, unsaved changes there will be lost.']
+    [[{ kind: 'document', count: 1 }], '1 document with unsaved changes. If you restart now, unfinished work there will be lost.'],
+    [[{ kind: 'download', count: 1 }], '1 download in progress. If you restart now, unfinished work there will be lost.'],
+    [[{ kind: 'terminal', count: 1 }], '1 terminal open. If you restart now, unfinished work there will be lost.'],
+    [[{ kind: 'work_terminal', count: 1 }], '1 terminal running in Work. If you restart now, unfinished work there will be lost.'],
+    [[{ kind: 'browser', count: 1 }], 'A page loading or unsaved input in Atum’s browser. If you restart now, unfinished work there will be lost.'],
+    [[{ kind: 'terminal', count: 1 }, { kind: 'download', count: 1 }], '1 terminal open, 1 download in progress. If you restart now, unfinished work there will be lost.']
   ] as const)('%j: names what is open, and Restart anyway goes ahead', async (openWork, text) => {
     const { bridge, dialog } = await warn(openWork)
     const line = within(dialog).getByRole('status')
@@ -277,7 +277,7 @@ describe('open work is a warning with Restart anyway, never a refusal (owner rul
   })
 
   it.each([
-    ['update_restart_account_busy', 'Atum is finishing a sign-in or security step. Try again in a moment.'],
+    ['update_restart_account_busy', 'Atum is finishing a sign-in or account change. Try again in a moment.'],
     ['update_restart_security_failed', 'Security setup didn’t finish, so Atum didn’t restart. Try again, or restart later.'],
     ['update_restart_security_timeout', 'Security setup is taking longer than expected, so Atum didn’t restart. Try again, or restart later.'],
     ['update_restart_expired', 'Getting the update ready took longer than expected, so Atum didn’t restart. Try again, or restart later.']
@@ -353,7 +353,7 @@ describe('after an update that couldn’t install, the next launch says why and 
       { installFailureCause: 'security' })
 
     expect(screen.getByRole('button').getAttribute('aria-label'))
-      .toBe('The update couldn’t install because security setup was still running.')
+      .toBe('The update couldn’t install because security setup hadn’t finished.')
   })
 
   it('names an account that changed during the drain: the update was skipped, the old build kept (Sol R3 P1 #3)', () => {

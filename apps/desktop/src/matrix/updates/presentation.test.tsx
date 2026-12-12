@@ -237,13 +237,13 @@ describe('SoftwareUpdate', () => {
     })
 
     fireEvent.click(screen.getByRole('button', { name: 'Restart to update' }))
-    await waitFor(() => expect(screen.getByText('Atum is finishing a sign-in or security step. Try again in a moment.')).toBeTruthy())
+    await waitFor(() => expect(screen.getByText('Atum is finishing a sign-in or account change. Try again in a moment.')).toBeTruthy())
     expect(restart).toHaveBeenCalledOnce()
     expect(container.textContent).not.toContain('Finish current work')
   })
 
   it.each([
-    ['update_restart_account_busy', 'Atum is finishing a sign-in or security step. Try again in a moment.'],
+    ['update_restart_account_busy', 'Atum is finishing a sign-in or account change. Try again in a moment.'],
     ['update_restart_security_failed', 'Security setup didn’t finish, so Atum didn’t restart. Try again, or restart later.'],
     ['update_restart_security_timeout', 'Security setup is taking longer than expected, so Atum didn’t restart. Try again, or restart later.'],
     ['update_restart_expired', 'Getting the update ready took longer than expected, so Atum didn’t restart. Try again, or restart later.']
@@ -304,7 +304,7 @@ describe('SoftwareUpdate', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Restart to update' }))
     await waitFor(() => expect(screen.getByText(
-      '1 terminal open, 1 download running. If you restart now, unsaved changes there will be lost.'
+      '1 terminal open, 1 download in progress. If you restart now, unfinished work there will be lost.'
     )).toBeTruthy())
     expect(container.querySelector('[data-update-refusal="open_work"]')).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: 'Restart anyway' }))

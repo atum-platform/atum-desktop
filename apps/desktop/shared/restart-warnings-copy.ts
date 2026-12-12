@@ -3,7 +3,7 @@
  * (owner ruling 2026-12-12, "T3 never blocks Restart"; docs/restart-refusal-honest-1212.md §4c-§4e). Shared by the
  * window (src/matrix/updates) and the app menu (electron/matrix/app-menu.ts) so both say the same thing.
  *
- * `en` and `vi` are for the copy owner to lock; `ja`, `zh` and `zh-hant` are working drafts with the same keys.
+ * `en` and `vi` are locked by the copy owner (Neon, 2026-12-12); `ja`, `zh` and `zh-hant` are working drafts with the same keys.
  */
 import type { DesktopLocale } from './desktop-locale'
 import type { MatrixRestartOpenWork } from './matrix-desktop-services'
@@ -48,29 +48,29 @@ const COPY: Record<DesktopLocale, RestartWarningsCopy> = {
     finishingSignIn: 'Finishing sign-in…',
     finishingSecurity: 'Finishing security setup…',
     restartWhenDone: 'Atum will restart when it’s done.',
-    accountBusy: 'Atum is finishing a sign-in or security step. Try again in a moment.',
+    accountBusy: 'Atum is finishing a sign-in or account change. Try again in a moment.',
     securityFailed: 'Security setup didn’t finish, so Atum didn’t restart. Try again, or restart later.',
     securityTimeout: 'Security setup is taking longer than expected, so Atum didn’t restart. Try again, or restart later.',
     restartExpired: 'Getting the update ready took longer than expected, so Atum didn’t restart. Try again, or restart later.',
     tryAgain: 'Try again',
     item: {
       terminal: count => (count === 1 ? '1 terminal open' : `${count} terminals open`),
-      download: count => (count === 1 ? '1 download running' : `${count} downloads running`),
-      browser: () => 'a page loading or unsaved input in the agent browser',
+      download: count => (count === 1 ? '1 download in progress' : `${count} downloads in progress`),
+      browser: () => 'a page loading or unsaved input in Atum’s browser',
       document: count => (count === 1 ? '1 document with unsaved changes' : `${count} documents with unsaved changes`),
       work_terminal: count => (count === 1 ? '1 terminal running in Work' : `${count} terminals running in Work`)
     },
     separator: ', ',
-    openWork: items => `${capitalized(items)}. If you restart now, unsaved changes there will be lost.`,
+    openWork: items => `${capitalized(items)}. If you restart now, unfinished work there will be lost.`,
     installFailedBecause: cause => `The update couldn’t install because ${cause}.`,
     cause: {
       turn: 'an assistant’s reply didn’t stop in time',
       work: 'Work didn’t shut down cleanly',
       drive: 'Drive didn’t shut down cleanly',
-      browser: 'the agent browser didn’t close cleanly',
-      security: 'security setup was still running',
+      browser: 'Atum’s browser didn’t close cleanly',
+      security: 'security setup hadn’t finished',
       owner: 'the active account changed',
-      service: 'a background service didn’t stop cleanly'
+      service: 'Atum didn’t shut down cleanly'
     }
   },
   vi: {
@@ -78,29 +78,29 @@ const COPY: Record<DesktopLocale, RestartWarningsCopy> = {
     finishingSignIn: 'Đang hoàn tất đăng nhập…',
     finishingSecurity: 'Đang hoàn tất thiết lập bảo mật…',
     restartWhenDone: 'Atum sẽ tự khởi động lại khi xong.',
-    accountBusy: 'Atum đang hoàn tất một bước đăng nhập hoặc bảo mật. Hãy thử lại sau giây lát.',
+    accountBusy: 'Atum đang hoàn tất đăng nhập hoặc thay đổi tài khoản. Hãy thử lại sau giây lát.',
     securityFailed: 'Thiết lập bảo mật chưa hoàn tất nên Atum chưa khởi động lại. Hãy thử lại hoặc khởi động lại sau.',
-    securityTimeout: 'Thiết lập bảo mật đang lâu hơn dự kiến nên Atum chưa khởi động lại. Hãy thử lại hoặc khởi động lại sau.',
-    restartExpired: 'Chuẩn bị bản cập nhật lâu hơn dự kiến nên Atum chưa khởi động lại. Hãy thử lại hoặc khởi động lại sau.',
+    securityTimeout: 'Thiết lập bảo mật đang kéo dài hơn dự kiến nên Atum chưa khởi động lại. Hãy thử lại hoặc khởi động lại sau.',
+    restartExpired: 'Chuẩn bị bản cập nhật kéo dài hơn dự kiến nên Atum chưa khởi động lại. Hãy thử lại hoặc khởi động lại sau.',
     tryAgain: 'Thử lại',
     item: {
       terminal: count => `${count} cửa sổ dòng lệnh đang mở`,
       download: count => `${count} tệp đang tải xuống`,
-      browser: () => 'trình duyệt của trợ lý đang tải trang hoặc có nội dung chưa lưu',
+      browser: () => 'trình duyệt trong Atum đang tải trang hoặc có nội dung chưa lưu',
       document: count => `${count} tài liệu có thay đổi chưa lưu`,
       work_terminal: count => `${count} cửa sổ dòng lệnh đang chạy trong Work`
     },
     separator: ', ',
-    openWork: items => `${capitalized(items)}. Nếu khởi động lại bây giờ, các thay đổi chưa lưu ở đó sẽ bị mất.`,
+    openWork: items => `${capitalized(items)}. Nếu khởi động lại bây giờ, phần việc đang dở hoặc chưa lưu ở đó sẽ bị mất.`,
     installFailedBecause: cause => `Không cài được bản cập nhật vì ${cause}.`,
     cause: {
       turn: 'một câu trả lời của trợ lý không dừng kịp',
-      work: 'Work chưa tắt đúng cách',
-      drive: 'Drive chưa tắt đúng cách',
-      browser: 'trình duyệt của trợ lý chưa đóng đúng cách',
-      security: 'thiết lập bảo mật vẫn đang chạy',
+      work: 'Work chưa tắt hoàn toàn',
+      drive: 'Drive chưa tắt hoàn toàn',
+      browser: 'trình duyệt trong Atum chưa đóng hoàn toàn',
+      security: 'thiết lập bảo mật chưa hoàn tất',
       owner: 'tài khoản đang dùng đã thay đổi',
-      service: 'một dịch vụ nền chưa dừng đúng cách'
+      service: 'Atum chưa tắt hoàn toàn'
     }
   },
   ja: {
@@ -116,7 +116,7 @@ const COPY: Record<DesktopLocale, RestartWarningsCopy> = {
     item: {
       terminal: count => `ターミナル ${count} 個が開いています`,
       download: count => `ダウンロード ${count} 件が進行中です`,
-      browser: () => 'エージェントのブラウザでページを読み込み中か、未保存の入力があります',
+      browser: () => 'Atum のブラウザでページを読み込み中か、未保存の入力があります',
       document: count => `未保存の変更がある書類が ${count} 件あります`,
       work_terminal: count => `Work でターミナル ${count} 個が実行中です`
     },
@@ -127,7 +127,7 @@ const COPY: Record<DesktopLocale, RestartWarningsCopy> = {
       turn: 'アシスタントの返信が時間内に止まらなかった',
       work: 'Work が正常に終了しなかった',
       drive: 'Drive が正常に終了しなかった',
-      browser: 'エージェントのブラウザが正常に閉じなかった',
+      browser: 'Atum のブラウザが正常に閉じなかった',
       security: 'セキュリティの設定がまだ実行中だった',
       owner: '使用中のアカウントが変わった',
       service: 'バックグラウンドのサービスが正常に停止しなかった'
@@ -146,7 +146,7 @@ const COPY: Record<DesktopLocale, RestartWarningsCopy> = {
     item: {
       terminal: count => `${count} 个终端处于打开状态`,
       download: count => `${count} 个下载正在进行`,
-      browser: () => '助理浏览器中有页面正在加载或有未保存的输入',
+      browser: () => 'Atum 内置浏览器中有页面正在加载或有未保存的输入',
       document: count => `${count} 个文档有未保存的更改`,
       work_terminal: count => `Work 中有 ${count} 个终端正在运行`
     },
@@ -157,7 +157,7 @@ const COPY: Record<DesktopLocale, RestartWarningsCopy> = {
       turn: '助理的回复未能及时停止',
       work: 'Work 未能正常关闭',
       drive: 'Drive 未能正常关闭',
-      browser: '助理浏览器未能正常关闭',
+      browser: 'Atum 内置浏览器未能正常关闭',
       security: '安全设置仍在进行',
       owner: '当前账户已更改',
       service: '某个后台服务未能正常停止'
@@ -176,7 +176,7 @@ const COPY: Record<DesktopLocale, RestartWarningsCopy> = {
     item: {
       terminal: count => `${count} 個終端機處於開啟狀態`,
       download: count => `${count} 個下載正在進行`,
-      browser: () => '助理瀏覽器中有頁面正在載入或有未儲存的輸入',
+      browser: () => 'Atum 內建瀏覽器中有頁面正在載入或有未儲存的輸入',
       document: count => `${count} 份文件有未儲存的變更`,
       work_terminal: count => `Work 中有 ${count} 個終端機正在執行`
     },
@@ -187,7 +187,7 @@ const COPY: Record<DesktopLocale, RestartWarningsCopy> = {
       turn: '助理的回覆未能及時停止',
       work: 'Work 未能正常關閉',
       drive: 'Drive 未能正常關閉',
-      browser: '助理瀏覽器未能正常關閉',
+      browser: 'Atum 內建瀏覽器未能正常關閉',
       security: '安全性設定仍在進行',
       owner: '目前帳號已變更',
       service: '某個背景服務未能正常停止'
@@ -199,7 +199,7 @@ export function restartWarningsCopy(locale: DesktopLocale): RestartWarningsCopy 
   return COPY[locale]
 }
 
-/** The warning for open work: "1 terminal open, 1 download running. If you restart now, …". */
+/** The warning for open work: "1 terminal open, 1 download in progress. If you restart now, …". */
 export function restartOpenWorkText(locale: DesktopLocale, open: readonly MatrixRestartOpenWork[]): string {
   const copy = COPY[locale]
 

@@ -165,7 +165,7 @@ export async function assertPublicBrowserDestination(raw: string): Promise<strin
 export function createConsumerBrowserController(deps: ConsumerBrowserControllerDeps): {
   dispose: () => void
   hasActiveDownloads: () => boolean
-  /** Downloads running now, for the restart warning ("1 download running"). */
+  /** Downloads running now, for the restart warning ("1 download in progress"). */
   activeDownloads: () => number
   /** `ignoreDownloads`: judge pages and input only; the restart warning counts downloads on their own. */
   canRestartForUpdate: (options?: { ignoreDownloads?: boolean }) => Promise<boolean>

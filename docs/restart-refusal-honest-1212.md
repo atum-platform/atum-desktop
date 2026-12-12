@@ -137,21 +137,23 @@ replace the app under it. The aborted turn recovers on the next start as in §2.
 - `runtime-drain.test.ts` › update shutdown safety;
 - `restart-refusal.test.ts` › a realistic stale invocation slot (with `roomId`) driven through the drain.
 
-## 5. Copy for the copy owner to lock
+## 5. Copy, locked by the copy owner (Neon, 2026-12-12)
 
-EN and VI are authored to match `apps/desktop/src/matrix/updates/copy.ts`. ja, zh and zh-hant are working drafts in
-`copy.ts` and `app-menu-copy.ts`, for the copy owner to confirm.
+Every EN and VI string below is locked by the copy owner (Neon, 2026-12-12). The kept refusal keys carry the wording
+#349/#353 locked in `apps/desktop/src/matrix/updates/copy.ts` and `apps/desktop/electron/matrix/app-menu-copy.ts`
+(Desktop 0.20.76); the warning strings live in `apps/desktop/shared/restart-warnings-copy.ts`. ja, zh and zh-hant are
+working drafts in the same files, except that `item.browser` and `cause.browser` now name Atum's built-in browser (the
+check inspects that browser, not an assistant's) in every locale.
 
 | Key | EN | VI |
 |---|---|---|
-| `accountBusy` (shared) / `restartRefusal.account` | Atum is finishing a sign-in or security step. Try again in a moment. | Atum đang hoàn tất một bước đăng nhập hoặc bảo mật. Hãy thử lại sau giây lát. |
+| `accountBusy` (shared) / `restartRefusal.account` | Atum is finishing a sign-in or account change. Try again in a moment. | Atum đang hoàn tất đăng nhập hoặc thay đổi tài khoản. Hãy thử lại sau giây lát. |
 | `restartRefusal.owner` | The active account changed. Check for updates, then restart. | Tài khoản đang dùng đã thay đổi. Hãy kiểm tra bản cập nhật rồi khởi động lại. |
 | `restartRefusal.workBusy` | Work is still starting. Try again in a moment. | Work vẫn đang khởi động. Hãy thử lại sau giây lát. |
-| `restartRefusal.workPair` | This update can’t replace the Work version you’re running. Check for updates to get a fixed version. | Bản cập nhật này không thay thế được phiên bản Work bạn đang chạy. Hãy kiểm tra bản cập nhật để nhận phiên bản đã sửa. |
+| `restartRefusal.workPair` | This update isn’t compatible with your current version of Work. Check for updates to look for a newer version. | Bản cập nhật này không tương thích với phiên bản Work hiện tại. Hãy kiểm tra bản cập nhật để tìm phiên bản mới hơn. |
 | `restartRefusal.unavailable` | Restart to update isn’t available on this Mac right now. Download Atum to update. | Hiện chưa thể khởi động lại để cập nhật trên máy Mac này. Hãy tải Atum để cập nhật. |
-| app menu `busy` | Atum is finishing a sign-in or security step. Try again in a moment. | Atum đang hoàn tất một bước đăng nhập hoặc bảo mật. Hãy thử lại sau giây lát. |
-| app menu `refused` (new) | Atum couldn’t restart yet. Open Update in the sidebar to see why. | Atum chưa khởi động lại được. Mở Cập nhật ở thanh bên để xem lý do. |
-| `restartInterrupts` and app menu `interrupts` (new, T3's string) | Any running tasks will be interrupted. Make sure you’re ready before continuing. | Mọi tác vụ đang chạy sẽ bị gián đoạn. Hãy chắc chắn bạn đã sẵn sàng trước khi tiếp tục. |
+| app menu `refused` | Atum couldn’t restart. Open Update in the sidebar for details. | Atum không thể khởi động lại. Mở Cập nhật ở thanh bên để xem chi tiết. |
+| `restartInterrupts` and app menu `interrupts` (T3's string) | Any running tasks will be interrupted. Make sure you’re ready before continuing. | Mọi tác vụ đang chạy sẽ bị gián đoạn. Hãy chắc chắn bạn đã sẵn sàng trước khi tiếp tục. |
 
 Removed strings:
 
@@ -162,36 +164,39 @@ Removed strings:
 
 The refusal buttons reuse the existing `check` ("Check for updates") and `downloadAtum` ("Download Atum") strings.
 
-### New strings (warnings, not refusals, 2026-12-12)
+### Warning strings (warnings, not refusals, 2026-12-12)
 
-In `apps/desktop/shared/restart-warnings-copy.ts`, shared by the window and the app menu. ja, zh and zh-hant are drafts
-in the same file.
+In `apps/desktop/shared/restart-warnings-copy.ts`, shared by the window and the app menu. EN and VI are locked by the
+copy owner (Neon, 2026-12-12); ja, zh and zh-hant are drafts in the same file.
 
 | Key | EN | VI |
 |---|---|---|
 | `restartAnyway` | Restart anyway | Vẫn khởi động lại |
 | `finishingSignIn` | Finishing sign-in… | Đang hoàn tất đăng nhập… |
-| `finishingSecurity` (new, R1) | Finishing security setup… | Đang hoàn tất thiết lập bảo mật… |
-| `restartWhenDone` (new, R1) | Atum will restart when it’s done. | Atum sẽ tự khởi động lại khi xong. |
-| `securityFailed` (new, R1) | Security setup didn’t finish, so Atum didn’t restart. Try again, or restart later. | Thiết lập bảo mật chưa hoàn tất nên Atum chưa khởi động lại. Hãy thử lại hoặc khởi động lại sau. |
-| `securityTimeout` (new, R1) | Security setup is taking longer than expected, so Atum didn’t restart. Try again, or restart later. | Thiết lập bảo mật đang lâu hơn dự kiến nên Atum chưa khởi động lại. Hãy thử lại hoặc khởi động lại sau. |
-| `tryAgain` (new, R1, app menu) | Try again | Thử lại |
+| `finishingSecurity` (R1) | Finishing security setup… | Đang hoàn tất thiết lập bảo mật… |
+| `restartWhenDone` (R1) | Atum will restart when it’s done. | Atum sẽ tự khởi động lại khi xong. |
+| `securityFailed` (R1) | Security setup didn’t finish, so Atum didn’t restart. Try again, or restart later. | Thiết lập bảo mật chưa hoàn tất nên Atum chưa khởi động lại. Hãy thử lại hoặc khởi động lại sau. |
+| `securityTimeout` (R1) | Security setup is taking longer than expected, so Atum didn’t restart. Try again, or restart later. | Thiết lập bảo mật đang kéo dài hơn dự kiến nên Atum chưa khởi động lại. Hãy thử lại hoặc khởi động lại sau. |
+| `restartExpired` (R2) | Getting the update ready took longer than expected, so Atum didn’t restart. Try again, or restart later. | Chuẩn bị bản cập nhật kéo dài hơn dự kiến nên Atum chưa khởi động lại. Hãy thử lại hoặc khởi động lại sau. |
+| `tryAgain` (R1, app menu) | Try again | Thử lại |
 | `item.terminal` | 1 terminal open / {n} terminals open | {n} cửa sổ dòng lệnh đang mở |
-| `item.download` | 1 download running / {n} downloads running | {n} tệp đang tải xuống |
-| `item.browser` | a page loading or unsaved input in the agent browser | trình duyệt của trợ lý đang tải trang hoặc có nội dung chưa lưu |
+| `item.download` | 1 download in progress / {n} downloads in progress | {n} tệp đang tải xuống |
+| `item.browser` | a page loading or unsaved input in Atum’s browser | trình duyệt trong Atum đang tải trang hoặc có nội dung chưa lưu |
 | `item.document` | 1 document with unsaved changes / {n} documents with unsaved changes | {n} tài liệu có thay đổi chưa lưu |
 | `item.work_terminal` | 1 terminal running in Work / {n} terminals running in Work | {n} cửa sổ dòng lệnh đang chạy trong Work |
-| `openWork` | {Items}. If you restart now, unsaved changes there will be lost. | {Items}. Nếu khởi động lại bây giờ, các thay đổi chưa lưu ở đó sẽ bị mất. |
+| `openWork` | {Items}. If you restart now, unfinished work there will be lost. | {Items}. Nếu khởi động lại bây giờ, phần việc đang dở hoặc chưa lưu ở đó sẽ bị mất. |
 | `installFailedBecause` | The update couldn’t install because {cause}. | Không cài được bản cập nhật vì {cause}. |
 | `cause.turn` | an assistant’s reply didn’t stop in time | một câu trả lời của trợ lý không dừng kịp |
-| `cause.work` | Work didn’t shut down cleanly | Work chưa tắt đúng cách |
-| `cause.drive` | Drive didn’t shut down cleanly | Drive chưa tắt đúng cách |
-| `cause.browser` | the agent browser didn’t close cleanly | trình duyệt của trợ lý chưa đóng đúng cách |
-| `cause.service` | a background service didn’t stop cleanly | một dịch vụ nền chưa dừng đúng cách |
+| `cause.work` | Work didn’t shut down cleanly | Work chưa tắt hoàn toàn |
+| `cause.drive` | Drive didn’t shut down cleanly | Drive chưa tắt hoàn toàn |
+| `cause.browser` | Atum’s browser didn’t close cleanly | trình duyệt trong Atum chưa đóng hoàn toàn |
+| `cause.security` (R2) | security setup hadn’t finished | thiết lập bảo mật chưa hoàn tất |
+| `cause.owner` | the active account changed | tài khoản đang dùng đã thay đổi |
+| `cause.service` | Atum didn’t shut down cleanly | Atum chưa tắt hoàn toàn |
 
 Items are joined with ", " (EN, VI), "、" (ja) or "，" (zh, zh-hant), and the first letter is capitalised in EN and VI.
-Example: "1 terminal open, 1 download running. If you restart now, unsaved changes there will be lost." Retry reuses the
-existing `retry` ("Try again") and the rail's rolled-back state; Later reuses `later`.
+Example: "1 terminal open, 1 download in progress. If you restart now, unfinished work there will be lost." Retry reuses
+the existing `retry` ("Try again") and the rail's rolled-back state; Later reuses `later`.
 
 Removed: the five per-item refusal lines (`restartRefusal.terminal`, `.browser`, `.download`, `.document`,
 `.workTerminal`) in every locale, and the unused `restartBusy`.
@@ -219,7 +224,7 @@ updater. Restart anyway is that confirm, with what is open named.
   documents, counts the open terminals and running downloads, asks the agent browser `canRestartForUpdate`, and runs
   Work's `prepareUpdate`. It collects every item and throws them together as `RestartOpenWorkError`
   (`update_restart_open_work`, logged as `cause=update_restart_open_work cause=terminal_1_download_1`). The window, Settings
-  and the app menu name all of it ("1 terminal open, 1 download running") and offer **Later** or **Restart anyway**.
+  and the app menu name all of it ("1 terminal open, 1 download in progress") and offer **Later** or **Restart anyway**.
 - **Restart anyway** is `restart(version, { anyway: true })` over IPC, where only a literal `true` counts. It travels with
   its own request (`RestartAttempt`, §4d) through `MatrixDesktopServices` → updater `admit(version, attempt)` →
   `pendingUpdateSwap.attempt`. It never gets past a sign-in or security write (§4d). Under it the document
@@ -327,7 +332,7 @@ back in).
     within what is left of the 60 s ceiling, counted from the press. Later is not read there, because a drained quit
     cannot be called back. A write still running past the ceiling, or one that failed, skips the install: `run()` throws
     `update_shutdown_unclean step=security`, the old build relaunches, and that launch says "The update couldn’t install
-    because security setup was still running." with Retry.
+    because security setup hadn’t finished." with Retry.
   - Decision: once the drain has run, the quit cannot be undone (listeners are stopped), so "don't install" means the
     old build relaunches with the named cause. With the latch, reaching this path needs a write that started before the
     quit and was still running at the final check, which the final check already refuses. It is the backstop.
@@ -354,12 +359,7 @@ back in).
   admission-time cancel) as a plain "downloaded" state with no error. Settings, the rail and the app menu all read it
   that way.
 
-New strings (`shared/restart-warnings-copy.ts`; EN and VI for the copy owner to lock, ja/zh/zh-hant drafts):
-
-| Key | EN | VI |
-|---|---|---|
-| `restartExpired` | Getting the update ready took longer than expected, so Atum didn’t restart. Try again, or restart later. | Chuẩn bị bản cập nhật lâu hơn dự kiến nên Atum chưa khởi động lại. Hãy thử lại hoặc khởi động lại sau. |
-| `cause.security` | security setup was still running | thiết lập bảo mật vẫn đang chạy |
+New strings (`shared/restart-warnings-copy.ts`): `restartExpired` and `cause.security`. Their EN and VI wording is locked by the copy owner (Neon, 2026-12-12) and listed in §5.
 
 Tests:
 
@@ -494,3 +494,13 @@ back in under the new tests):
 ## R2 follow-up (coordinator, after Sol R2)
 
 Official app-bot sends (`sendAppBotMessage`) bypassed `observeMessage`, so they never raised `interruptible` and a restart could drop one without the T3 warning. They are now counted like every other send. They still never refuse a restart, because `appOperation` keeps them out of the account-write gate. Test: `electron/matrix/main-send-interruptible.test.ts`, which fails on `9b2f3d0e` and passes with the fix.
+
+## Rebase onto 0.20.76 and copy lock (2026-12-12)
+
+- Rebased onto `main` `8547425d` (#353, the Desktop 0.20.76 cut). The conflicts were in `updates/copy.ts` and
+  `sidebar-pill.test.tsx`. #352's design held: the per-item refusal keys stay deleted, and every kept key carries
+  #349/#353's locked wording (`workPair`, app menu `refused`; see §5).
+- Applied the copy owner's locked EN/VI strings (Neon, 2026-12-12) to `shared/restart-warnings-copy.ts`, which
+  `restartRefusal.account` in `copy.ts` reads. ja, zh and zh-hant got the same accuracy fix: `item.browser` and
+  `cause.browser` name Atum's built-in browser, not an assistant's. The rest of those locales remain drafts. The tests
+  that asserted the old wording were updated.

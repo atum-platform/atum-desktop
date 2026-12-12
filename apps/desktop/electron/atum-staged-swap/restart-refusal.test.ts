@@ -441,7 +441,7 @@ describe('prepareUpdateRestart: open work is a warning with Restart anyway, neve
     expect(error.open).toEqual([{ kind: 'download', count: 1 }, { kind: 'browser', count: 1 }])
   })
 
-  it('names everything open at once ("1 terminal open, 1 download running")', async () => {
+  it('names everything open at once ("1 terminal open, 1 download in progress")', async () => {
     const { value } = preflight({ terminals: 1, downloads: 1, workTerminal: true })
     const error = await prepareUpdateRestart(value, false, phase).catch((caught: unknown) => caught) as RestartOpenWorkError
 
