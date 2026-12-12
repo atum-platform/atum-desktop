@@ -1458,3 +1458,74 @@ it('surfaces bounded transactionId for own pending, delivered, synced, and redac
     expect(matrixMessage(malformed, '@owner:test', new Set())).not.toHaveProperty('transactionId')
   }
 })
+
+describe('people’s Matrix HTML (REQ-RICH-TEXT-AND-LINK-PREVIEWS-01)', () => {
+  const html = {
+    msgtype: 'm.text',
+    body: '* one\n* two',
+    format: 'org.matrix.custom.html',
+    formatted_body: '<ul><li>one</li><li>two</li></ul>'
+  }
+
+  it('carries someone else’s formatted body for text, notices and emotes, exactly as sent', () => {
+    for (const msgtype of ['m.text', 'm.notice', 'm.emote']) {
+      expect(matrixMessage(event({ ...html, msgtype }, '@linh:test'), '@owner:test', new Set())?.formattedBody).toBe(
+        html.formatted_body
+      )
+    }
+  })
+
+  it('never for another format, another msgtype, your own message or an oversized body', () => {
+    const projected = (content: Record<string, unknown>, sender = '@linh:test') =>
+      matrixMessage(event(content, sender), '@owner:test', new Set())
+
+    expect(projected({ ...html, format: 'org.matrix.custom.markdown' })).not.toHaveProperty('formattedBody')
+    expect(projected({ ...html, format: undefined })).not.toHaveProperty('formattedBody')
+    expect(projected({ ...html, formatted_body: 7 })).not.toHaveProperty('formattedBody')
+    expect(projected({ ...html, formatted_body: '  ' })).not.toHaveProperty('formattedBody')
+    expect(projected({ ...html, msgtype: 'm.file' })).not.toHaveProperty('formattedBody')
+    expect(projected(html, '@owner:test')).not.toHaveProperty('formattedBody')
+    expect(projected({ ...html, formatted_body: 'é'.repeat(32_769) })).not.toHaveProperty('formattedBody')
+    expect(projected({ ...html, formatted_body: 'é'.repeat(32_768) })?.formattedBody).toHaveLength(32_768)
+  })
+
+  it('never for an official app bot: its HTML is read only through its Bot API envelope', () => {
+    const message = matrixMessage(event({ ...html, 'io.atum.bot_api': botMetadata }, botUser), '@owner:test', new Set())
+
+    expect(message).not.toHaveProperty('formattedBody')
+    expect(message?.botApi?.formattedBody).toBe(html.formatted_body)
+    expect(matrixMessage(event(html, botUser), '@owner:test', new Set())).not.toHaveProperty('formattedBody')
+  })
+
+  it('follows the sender’s latest edit, and drops the HTML when the edit has none', () => {
+    const original = new MatrixEvent({
+      type: EventType.RoomMessage,
+      room_id: '!room:test',
+      event_id: '$html-original',
+      sender: '@linh:test',
+      origin_server_ts: 1,
+      content: html
+    })
+
+    const edit = (newContent: Record<string, unknown>) =>
+      new MatrixEvent({
+        type: EventType.RoomMessage,
+        room_id: '!room:test',
+        event_id: '$html-edit',
+        sender: '@linh:test',
+        origin_server_ts: 2,
+        content: {
+          msgtype: 'm.text',
+          body: '* edited',
+          'm.new_content': newContent,
+          'm.relates_to': { rel_type: 'm.replace', event_id: '$html-original' }
+        }
+      })
+
+    original.makeReplaced(edit({ ...html, formatted_body: '<b>edited</b>' }))
+    expect(matrixMessage(original, '@owner:test', new Set())?.formattedBody).toBe('<b>edited</b>')
+
+    original.makeReplaced(edit({ msgtype: 'm.text', body: 'plain edit' }))
+    expect(matrixMessage(original, '@owner:test', new Set())).not.toHaveProperty('formattedBody')
+  })
+})

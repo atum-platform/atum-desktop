@@ -13,6 +13,7 @@ import {
 } from '../../../shared/look-pack'
 import type { MatrixRoom, MatrixSnapshot } from '../../../shared/matrix'
 
+import { bubbleRichTextLook } from './bubble-text-look'
 import { hairlineForRatio, inkOnFill, lookContrast, lookPaintedOver } from './contrast'
 
 export type LookCssProperties = CSSProperties & Record<`--${string}`, string | number | undefined>
@@ -179,6 +180,17 @@ function identityStyle(tokens: LookPackChatTokens | null, accent: string | null)
     style['--look-bubble-ink'] = tokens.colors.bubble_foreground
     style['--look-bubble-border'] = tokens.colors.border
     style['--look-typing-dot-floor'] = typingDotFloor(tokens)
+
+    // Links, quotes and code inside each side's bubble, measured against that bubble (both sides,
+    // the accent of the current appearance).
+    for (const [role, fill] of [['app', tokens.colors.app_bubble], ['owner', tokens.colors.owner_bubble]] as const) {
+      const text = bubbleRichTextLook(fill, tokens.colors.bubble_foreground, accent)
+
+      style[`--look-${role}-bubble-link`] = text.link
+      style[`--look-${role}-bubble-quote-bar`] = text.quoteBar
+      style[`--look-${role}-bubble-code-fill`] = text.codeFill
+      style[`--look-${role}-bubble-scheme`] = text.scheme
+    }
 
     for (const role of ['owner', 'app'] as const) {
       const radius = tokens.radii[`${role}_bubble`]

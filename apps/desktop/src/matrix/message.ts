@@ -46,6 +46,7 @@ import { matrixMentionProjection } from './matrix-mentions'
 import { matrixPollView } from './poll/model'
 import { matrixReplyRoot } from './reply-relation'
 import { matrixRichMedia } from './rich-media'
+import { MATRIX_RICH_PERSON_MAX_BYTES } from './rich-text/matrix-html'
 import { parseCompanyBoardLink } from './team-space/board-link-target'
 
 /** People named on one reaction's tip, at most. */
@@ -365,6 +366,32 @@ export function shownContent(event: MatrixEvent, room?: Room): Shown {
 
 const BOT_API_EVENT_KEYS = ['io.atum.bot_api', BOT_API_MATRIX_RICH_KEY] as const
 
+const FORMATTED_TEXT_MSGTYPES = new Set(['m.text', 'm.notice', 'm.emote'])
+
+/**
+ * Someone else's Matrix HTML, for the renderer's typed reader (rich-text/matrix-html.ts): only
+ * text messages whose `format` is exactly `org.matrix.custom.html`, from the content they show
+ * now, within the people's size bound. Too large means the plain `body`, as before.
+ */
+function personFormattedBody(content: Record<string, unknown>): string | undefined {
+  const html = content.formatted_body
+
+  if (
+    content.format !== 'org.matrix.custom.html' ||
+    typeof html !== 'string' ||
+    html.trim() === '' ||
+    typeof content.msgtype !== 'string' ||
+    !FORMATTED_TEXT_MSGTYPES.has(content.msgtype)
+  ) {
+    return undefined
+  }
+
+  return html.length * 3 <= MATRIX_RICH_PERSON_MAX_BYTES ||
+    new TextEncoder().encode(html).length <= MATRIX_RICH_PERSON_MAX_BYTES
+    ? html
+    : undefined
+}
+
 /**
  * Shared Bot API event validation used across transcript projection, link previews, and OS
  * notifications: validates any replacement's sender, `m.replace` relation and encryption state via
@@ -673,6 +700,14 @@ export function matrixMessage(
   // Structured Work consent prompt (`work_consent_required`): surfaced only in owner-private assistant DMs.
   const workConsentRequired =
     !failed && !own && !subscriptionFallback && !googleSwitch ? parseWorkConsentRequiredNotice(original) : undefined
+  // A catalog bot's HTML is read only through its authorized Bot API envelope, a company line or
+  // the Chief of Staff greeting through their own projections; everyone else's through the
+  // renderer's typed Matrix HTML reader.
+  const formattedBody =
+    !failed && !own && !botApiClaimed && !isOfficialAppBotUser(event.getSender()) && !companyClaimed &&
+    !progress && !privateCosGreeting && !poll && !file
+      ? personFormattedBody(content)
+      : undefined
 
   return {
     id,
@@ -698,6 +733,7 @@ export function matrixMessage(
     ...(!failed && replyTo ? { replyTo } : {}),
     ...(mentions ? { mentions } : {}),
     ...(privateCosGreeting ?? {}),
+    ...(formattedBody ? { formattedBody } : {}),
     // Current answers are ordinary rich replies carrying `io.atum.result`; a question that
     // replies to something is never an answer, even with its turn marker.
     ...((original['io.atum.result'] || (turn && !own)) && resultFor ? { resultFor } : {}),

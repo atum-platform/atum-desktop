@@ -71,6 +71,7 @@ import type { PreparedMediaAttachment } from './media-prepare'
 import { $outgoingEchoes } from './outgoing-echo'
 import { matrixHandleAccount, rememberMatrixHandle, resetMatrixHandlesForTest } from './person-handles'
 import { COMPANY_AI_ANSWER_FIXTURE, playgroundCompanyDesktopAdapter } from './playground/company-ai-fixtures'
+import richTextAdapterOutput from './rich-text/fixture/adapter-output.json'
 import { setMatrixRightPanel } from './right-panel'
 import { $matrixLastTeamSpaceRoom } from './screen-selection'
 import { SETTINGS_APP_SECTIONS, SETTINGS_SCREEN_SECTIONS } from './settings-index'
@@ -15428,6 +15429,106 @@ describe("Home's chat (launch night, second wave)", () => {
     expect(within(card).getByText(/2\s*kB/i)).toBeTruthy()
     fireEvent.click(within(card).getByRole('button', { name: 'Save menu.pdf' }))
     await waitFor(() => expect(command).toHaveBeenCalledWith({ kind: 'download', roomId: group.id, eventId: '$m2' }))
+  })
+
+  it("draws Matrix HTML from both people and agents through the typed reader (REQ-RICH-TEXT-AND-LINK-PREVIEWS-01)", async () => {
+    const bea = {
+      principal: 'bea-principal',
+      userId: '@bea:test',
+      name: 'Bea',
+      isDefault: false,
+      ready: true,
+      hermes: 'ready' as const,
+      atumModel: true
+    }
+
+    const { view } = await openChat({
+      ...ready,
+      roomId: group.id,
+      agents: [bea],
+      members: [
+        { userId: owner.userId, name: 'Owner', membership: 'join', canRemove: false },
+        { userId: '@linh:test', name: 'Linh', membership: 'join', canRemove: false },
+        { userId: bea.userId, name: 'Bea', membership: 'join', canRemove: false }
+      ],
+      messages: [
+        message('$rich-person', {
+          own: false,
+          sender: '@linh:test',
+          body: '* steady\n* focused',
+          formattedBody: '<ul><li>steady</li><li><span data-mx-spoiler>focused</span></li></ul><script>alert(1)</script>'
+        }),
+        message('$rich-agent', {
+          own: false,
+          sender: bea.userId,
+          body: 'The **plan** is ready.',
+          formattedBody: '<p>The <strong>html</strong> copy</p>'
+        })
+      ]
+    })
+
+    const person = await waitFor(() => {
+      const found = view.container.querySelector<HTMLElement>('[data-matrix-message-id="$rich-person"] [data-matrix-rich-text="person"]')
+      expect(found).toBeTruthy()
+
+      return found!
+    })
+
+    expect([...person.querySelectorAll('li')].map(item => item.textContent)).toEqual(['steady', 'focused'])
+    expect(person.querySelector('[data-matrix-rich-spoiler="hidden"]')?.textContent).toBe('focused')
+    expect(person.closest('[data-matrix-meta-flow]')?.getAttribute('data-matrix-meta-flow')).toBe('row')
+    expect(view.container.querySelector('script')).toBeNull()
+
+    const agent = view.container.querySelector<HTMLElement>('[data-matrix-message-id="$rich-agent"]')!
+    expect(agent.querySelector('[data-matrix-rich-text] strong')?.textContent).toBe('html')
+    expect(within(agent).queryByText('plan')).toBeNull()
+  })
+
+  it("keeps an agent's maths and code from its adapter's Matrix HTML (REQ-RICH-TEXT-AND-LINK-PREVIEWS-01)", async () => {
+    const bea = {
+      principal: 'bea-principal',
+      userId: '@bea:test',
+      name: 'Bea',
+      isDefault: false,
+      ready: true,
+      hermes: 'ready' as const,
+      atumModel: true
+    }
+
+    const adapter = (name: string) => richTextAdapterOutput.find(entry => entry.name === name)!
+
+    const { view } = await openChat({
+      ...ready,
+      roomId: group.id,
+      agents: [bea],
+      members: [
+        { userId: owner.userId, name: 'Owner', membership: 'join', canRemove: false },
+        { userId: bea.userId, name: 'Bea', membership: 'join', canRemove: false }
+      ],
+      messages: ['display_maths', 'fenced_code'].map((name, index) =>
+        message(`$agent-${name}`, {
+          own: false,
+          sender: bea.userId,
+          body: adapter(name).body,
+          formattedBody: adapter(name).formatted_body,
+          timestamp: index + 1
+        })
+      )
+    })
+
+    const maths = await waitFor(() => {
+      const found = view.container.querySelector<HTMLElement>('[data-matrix-message-id="$agent-display_maths"] [data-matrix-rich-math="display"]')
+      expect(found?.querySelector('.katex-display')).toBeTruthy()
+
+      return found!
+    })
+
+    expect(maths.querySelector('annotation')?.textContent).toBe('A = \\pi r^2')
+    expect(view.container.querySelector('[data-matrix-message-id="$agent-display_maths"]')?.textContent).not.toContain('$$')
+
+    const code = view.container.querySelector<HTMLElement>('[data-matrix-message-id="$agent-fenced_code"] [data-matrix-rich-language="python"]')!
+    expect(code.textContent).toContain('python')
+    expect(code.textContent).not.toContain('```')
   })
 
   it('offers Try now inline and keeps Delete last in the failed message menu', async () => {

@@ -19,8 +19,20 @@ export const BOT_API_RICH_MAX_CARD_BUTTONS = 3
 export const BOT_API_RICH_MAX_TEXT_HTML_UTF16 = 16_384
 export const BOT_API_RICH_MAX_REQUIRES = 8
 
-/** Optional features this client renders. Empty: any declared `requires` drops the rich block (R3). */
-export const BOT_API_RICH_SUPPORTED_FEATURES: ReadonlySet<string> = new Set()
+/**
+ * Rich-block `requires` feature for formatted text that uses Matrix HTML outside the frozen
+ * Telegram subset (atum-platform `spec/bot-api/v1.4` A1; `@atum/protocol/bot-api`
+ * `BOT_API_RICH_FEATURE_HTML_FULL`). Readers without it discard the rich block (R3).
+ */
+export const BOT_API_RICH_FEATURE_HTML_FULL = 'html_full' as const
+
+/**
+ * Optional features this client renders (R3); any other declared `requires` drops the rich block.
+ * `html_full`: every A1 tag and attribute renders through the typed Matrix HTML reader
+ * (src/matrix/rich-text/matrix-html.ts), with per-element degradation. `link_preview_default`
+ * is a Shell-side choice that arrives as an ordinary `link_preview`, so it is not a reader feature.
+ */
+export const BOT_API_RICH_SUPPORTED_FEATURES: ReadonlySet<string> = new Set([BOT_API_RICH_FEATURE_HTML_FULL])
 
 const START_PARAM = /^[A-Za-z0-9_-]{1,64}$/u
 

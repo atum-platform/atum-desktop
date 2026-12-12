@@ -1,0 +1,65 @@
+[
+  {
+    "name": "inline_maths",
+    "markdown": "Euler wrote $e^{i\\pi} + 1 = 0$ and prices stay at $5 or $6.",
+    "body": "Euler wrote $e^{i\\pi} + 1 = 0$ and prices stay at $5 or $6.",
+    "format": "org.matrix.custom.html",
+    "formatted_body": "Euler wrote <span data-mx-maths=\"e^{i\\pi} + 1 = 0\">e^{i\\pi} + 1 = 0</span> and prices stay at $5 or $6."
+  },
+  {
+    "name": "display_maths",
+    "markdown": "The area is\n\n$$A = \\pi r^2$$\n\nfor a circle of radius $r$.",
+    "body": "The area is\n\n$$A = \\pi r^2$$\n\nfor a circle of radius $r$.",
+    "format": "org.matrix.custom.html",
+    "formatted_body": "<p>The area is</p>\n<p><div data-mx-maths=\"A = \\pi r^2\">A = \\pi r^2</div></p>\n<p>for a circle of radius <span data-mx-maths=\"r\">r</span>.</p>"
+  },
+  {
+    "name": "fenced_code",
+    "markdown": "Run this:\n\n```python\ndef add(a, b):\n    return a + b  # <sum>\n```\n",
+    "body": "Run this:\n\n```python\ndef add(a, b):\n    return a + b  # <sum>\n```\n",
+    "format": "org.matrix.custom.html",
+    "formatted_body": "Run this:\n<pre><code class=\"language-python\">def add(a, b):\n    return a + b  # &lt;sum&gt;\n</code></pre>"
+  },
+  {
+    "name": "sql_literal",
+    "markdown": "Query:\n\n```sql\nSELECT $$hello$$;\n```",
+    "body": "Query:\n\n```sql\nSELECT $$hello$$;\n```",
+    "format": "org.matrix.custom.html",
+    "formatted_body": "Query:\n<pre><code class=\"language-sql\">SELECT <div data-mx-maths=\"hello\">hello</div>;\n</code></pre>"
+  },
+  {
+    "name": "multiline_maths",
+    "markdown": "An equation:\n\n$$\na + b = c\n$$\n\nafter.",
+    "body": "An equation:\n\n$$\na + b = c\n$$\n\nafter.",
+    "format": "org.matrix.custom.html",
+    "formatted_body": "<p>An equation:</p>\n<p>$$<br>\na + b = c<br>\n$$</p>\n<p>after.</p>"
+  },
+  {
+    "name": "sql_space",
+    "markdown": "```sql\nSELECT $$ $$ AS separator;\n```",
+    "body": "```sql\nSELECT $$ $$ AS separator;\n```",
+    "format": "org.matrix.custom.html",
+    "formatted_body": "<pre><code class=\"language-sql\">SELECT <div data-mx-maths=\"\"></div> AS separator;\n</code></pre>"
+  },
+  {
+    "name": "aligned_maths",
+    "markdown": "$$\n\\begin{aligned}\na &= b \\\\\nc &= d\n\\end{aligned}\n$$",
+    "body": "$$\n\\begin{aligned}\na &= b \\\\\nc &= d\n\\end{aligned}\n$$",
+    "format": "org.matrix.custom.html",
+    "formatted_body": "$$<br>\n\\begin{aligned}<br>\na &amp;= b \\<br>\nc &amp;= d<br>\n\\end{aligned}<br>\n$$"
+  },
+  {
+    "name": "crlf_maths",
+    "markdown": "$$\r\nx+y\r\n$$",
+    "body": "$$\r\nx+y\r\n$$",
+    "format": "org.matrix.custom.html",
+    "formatted_body": "$$<br>\nx+y<br>\n$$"
+  },
+  {
+    "name": "mermaid",
+    "markdown": "```mermaid\ngraph TD\n  A[Start] --> B{Ready?}\n  B -->|yes| C[Done]\n```\n",
+    "body": "```mermaid\ngraph TD\n  A[Start] --> B{Ready?}\n  B -->|yes| C[Done]\n```\n",
+    "format": "org.matrix.custom.html",
+    "formatted_body": "<pre><code class=\"language-mermaid\">graph TD\n  A[Start] --&gt; B{Ready?}\n  B --&gt;|yes| C[Done]\n</code></pre>"
+  }
+]

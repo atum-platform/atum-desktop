@@ -525,6 +525,7 @@ import { ResultRecoveryOutcome, useResultRecovery } from './result-recovery'
 import { richContentCopy } from './rich-content-copy'
 import { MatrixRichContentDialog } from './rich-content-dialog'
 import { MatrixRichRow } from './rich-row'
+import { MatrixPersonRichText } from './rich-text/person-rich-text'
 import {
   $matrixRightPanel,
   MATRIX_RIGHT_PANEL_MIN_WINDOW,
@@ -1082,6 +1083,11 @@ function MatrixEventMessageBubble({ row }: { row: MatrixEventMetadata }) {
   const flat = Boolean(action?.teamSpaceLayout)
   const savedScope = Boolean(action?.room.companyChannel || action?.room.companyConversation)
   const flatRunStart = runStart !== false || Boolean(dayStart)
+  // Ordinary incoming messages use their declared Matrix HTML. Specialized message
+  // types keep their own projections and Team Space retains its mention pills.
+  const incomingRich = !message.own && !companyAgent && !botApp && !status && !privateCosGreeting && !(flat && message.mentions)
+    ? message.formattedBody
+    : undefined
 
   // Slack tints a mention of you in a channel or group DM; a Team Space DM is all to you and draws none.
   const mentioned = Boolean(
@@ -1460,7 +1466,7 @@ function MatrixEventMessageBubble({ row }: { row: MatrixEventMetadata }) {
   // corner its own row.
   const bubbleMetaFlow: 'plain' | 'markdown' | 'row' = message.own && !flat
     ? 'plain'
-    : botApi || (companyAgent && companyAnswer)
+    : botApi || (companyAgent && companyAnswer) || incomingRich
       ? 'row'
       : 'markdown'
 
@@ -1796,6 +1802,14 @@ function MatrixEventMessageBubble({ row }: { row: MatrixEventMetadata }) {
                 <MarkdownContent host={MATRIX_MARKDOWN_HOST} isRunning={false} text={privateCosGreeting} />
               ) : flat && message.mentions && action ? (
                 <TeamSpaceMentionContent message={message} people={people} roomId={action.room.id} />
+              ) : incomingRich ? (
+                // Formatted in Element, a bridge or a phone: its Matrix HTML through the typed
+                // reader, or its body as Markdown, as before, when that HTML cannot show.
+                <MatrixPersonRichText
+                  fallback={<MarkdownContent host={MATRIX_MARKDOWN_HOST} isRunning={false} text={message.body} />}
+                  formattedBody={incomingRich}
+                  sourceBody={message.body}
+                />
               ) : (
                 // People, apps and older history write markdown too; the host opens web links
                 // in the browser and renders nothing unsafe.
