@@ -30,6 +30,9 @@ import { isMain } from './utils.mjs'
 import RESVG from './work-design/resvg-lock.json' with { type: 'json' }
 
 export const BUNDLED_PYTHON_VERSION = '3.14.7'
+// The browser runtime's Node, whose npm/npx the assistant gets on PATH. Node 26 is the LTS line
+// Hermes PM already runs stdio MCP servers on, so native addons built under either share one ABI.
+export const BUNDLED_NODE_VERSION = '26.13.1'
 export const BUNDLED_RUNTIME_SCHEMA_VERSION = 3
 export { RESTRICTED_PRODUCTIVITY_SKILL_SOURCE_PATHS, RESTRICTED_RUNTIME_SOURCE_PATHS } from './restricted-runtime-skills.mjs'
 
@@ -78,8 +81,8 @@ function validateBrowserRuntime(config = BROWSER_RUNTIME) {
     config?.schemaVersion !== 1 ||
     config.target?.platform !== RUNTIME_BASELINE.acceptedArtifact.platform ||
     config.target?.arch !== RUNTIME_BASELINE.acceptedArtifact.arch ||
-    config.node?.version !== '22.22.0' ||
-    !config.node?.url?.startsWith('https://nodejs.org/dist/v22.22.0/') ||
+    config.node?.version !== BUNDLED_NODE_VERSION ||
+    !config.node?.url?.startsWith(`https://nodejs.org/dist/v${BUNDLED_NODE_VERSION}/`) ||
     !sha256.test(config.node?.sha256 || '') ||
     !sha256.test(config.node?.executableSha256 || '') ||
     config.agentBrowser?.version !== '0.26.0' ||
