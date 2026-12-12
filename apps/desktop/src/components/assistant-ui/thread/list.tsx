@@ -452,6 +452,7 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
     setRenderBudget(budget => budget + RENDER_BUDGET)
   }, [scrollRef])
 
+  // A linked app can replace loadEarlier as its loading state changes within the same room.
   // Room changes must retire the old page before the prepend layout effect sees the new
   // transcript. A passive effect runs too late and can apply the old room's anchor once.
   useLayoutEffect(() => {
@@ -460,7 +461,7 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
     historyHasMoreRef.current = true
     historyPageRef.current = null
     restoreAnchorRef.current = null
-  }, [loadEarlier, sessionKey])
+  }, [sessionKey])
 
   useLayoutEffect(() => {
     const el = scrollRef.current
@@ -505,11 +506,6 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
 
     const atStart = () => {
       frame = 0
-
-      // The reader may keep scrolling while a page is in flight; follow them, not the request.
-      if (historyPageRef.current && !historyPageRef.current.received && restoreAnchorRef.current) {
-        restoreAnchorRef.current = transcriptAnchor(el)
-      }
 
       if (
         el.scrollTop > 48 ||
@@ -564,6 +560,14 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
     }
 
     const onScroll = () => {
+      // The page can commit before the next frame, and a live append can cancel that frame.
+      // Capture the reader's position now. Only checking for another page can wait.
+      if (historyPageRef.current && !historyPageRef.current.received && restoreAnchorRef.current) {
+        restoreAnchorRef.current = transcriptAnchor(el)
+
+        return
+      }
+
       if (!frame) {
         frame = requestAnimationFrame(atStart)
       }

@@ -251,6 +251,41 @@ describe('earlier history keeps the reader on the same row', () => {
     expect(viewport.scrollTop).toBe(550)
   })
 
+  it.each([false, true])('keeps a scroll before the next frame with intervening append=%s', async append => {
+    const { calls, loadEarlier } = deferredPage()
+    const { viewport } = await mount(range('m', 10, 100), loadEarlier)
+
+    await scrollTo(viewport, 20)
+    viewport.scrollTop = 150
+    viewport.dispatchEvent(new Event('scroll'))
+
+    if (append) {
+      await update(messages => [...messages, message('live', 80)])
+    }
+
+    await update(messages => [...range('older', 4, 100), ...messages])
+    await act(async () => calls[0].resolve(true))
+    await flush()
+
+    expect(viewport.scrollTop).toBe(550)
+  })
+
+  it('keeps the pending page when linked app loading changes the callback in the same room', async () => {
+    const { calls, loadEarlier } = deferredPage()
+    const { view, viewport } = await mount(range('m', 10, 100), loadEarlier)
+
+    await scrollTo(viewport, 20)
+    view.rerender(<Harness initial={[]} loadEarlier={() => loadEarlier()} sessionKey="room-a" />)
+    await scrollTo(viewport, 30)
+    expect(loadEarlier).toHaveBeenCalledTimes(1)
+
+    await update(messages => [...range('older', 4, 100), ...messages])
+    await act(async () => calls[0].resolve(true))
+    await flush()
+
+    expect(viewport.scrollTop).toBe(430)
+  })
+
   it('exposes a page that crosses the render budget and still lands on the same row', async () => {
     const { calls, loadEarlier } = deferredPage()
     // Ten rows of 30 parts fill the 300-part render budget exactly.

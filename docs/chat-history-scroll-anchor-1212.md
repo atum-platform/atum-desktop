@@ -95,3 +95,24 @@ used the same harness.
 The numbers are scrollTop values in pixels. The test used synthetic
 content and simplified styles. Installed Electron behavior and the cause
 of the original report remain unverified.
+
+## Review follow-up
+
+The first review found two ways to lose position. The scroll listener now
+captures the visible rows immediately while a page is pending. A prepend
+can commit before an animation frame, and a live append can cancel the
+frame. Only a session change clears the pagination state. The linked app
+can change its loading callback within a session without losing the
+pending page or issuing a duplicate request.
+
+All three new lifecycle checks failed on b4d1c461. Two restored 420 px
+instead of 550 px before the frame. The third started a second load on
+callback replacement. All 11 lifecycle tests now pass. The wider run
+passed 140 tests in 14 suites, full Desktop typecheck, boundary and lint.
+
+The offline Chrome comparison now includes a prepend during a scroll
+event with and without a live append, plus a same-room callback change.
+All 12 candidate cases passed. Chrome reproduced the old callback loss
+with anchoring off. Its scheduling did not reproduce the old same-frame
+failure, which the deterministic lifecycle tests cover. When regrouping
+removes every captured row, restoration still depends on browser behavior.
