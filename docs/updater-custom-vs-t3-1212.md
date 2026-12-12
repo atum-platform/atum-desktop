@@ -23,7 +23,7 @@ reads as a different one and Restart is cancelled. A signed file's fingerprint i
 
 Method: Atum at `origin/main` `d25e123c` (paths under `apps/desktop/`), with 0.20.73 read at `ed03d3d3`. Work at
 `a939e271`, the commit 0.20.75 ships as Work 0.1.41 (`runtime-tools.json:37-43`). T3 Code at upstream `665d77d6`
-(12 December), written `T3:` below; links are at the end. PR #349 at `a355d3d0` plus its uncommitted round 2.
+(12 December), written `T3:` below; links are at the end. PR #349 at `9b2f3d0e` (its round 2).
 
 ## 1. The refusal, step by step
 
@@ -144,9 +144,9 @@ T3's continuation restores one thing: a Work thread. Each other activity needs i
 | --- | --- | --- |
 | Work thread running | A new continuation turn, when eligible (section 2) | Warn. Never refuse |
 | Assistant turn waiting, running on another Mac, or stale | Durable, or not in this process | Never refuse (#349) |
-| Assistant turn executing in Hermes on this Mac | Partly. A turn that never reached Hermes re-runs. One whose result was consumed can stay uncertain (`docs/native-turn-recovery.md:17-36`) | #349 round 2: warn, drain, judge after teardown. Refuse early until the gate below passes |
+| Assistant turn executing in Hermes on this Mac | Partly. A turn that never reached Hermes re-runs. One whose result was consumed can stay uncertain (`docs/native-turn-recovery.md:17-36`) | #349: warn, drain 15 s, abort, then judge install safety after teardown. No early refusal |
 | Sign-in, recovery key, device or domain write | No | Refuse, named. It clears in seconds (#349 `account_busy`) |
-| Message send in flight | No. Sends are not durable | Do not refuse. Wait for it inside the quit drain. A durable queue is the real fix (#349 follow-up) |
+| Message send in flight | No. Sends are not durable | Do not refuse. #349 counts it for the warning only; a restart can lose a non-durable send, the same as Cmd-Q. Proposed (not built): wait for it inside the quit drain, or a durable send queue |
 | Unsaved form in the agent browser, running download | No | Refuse, named (`main.ts:18707`) |
 | Live terminal, in Atum or attached to Work | No. A continuation does not restore a PTY | Refuse, named (`main.ts:18705`, `main-work.ts:1826-1827`) |
 | Unsaved document | No | Checkpoint, refuse if it fails |
@@ -161,15 +161,20 @@ On `origin/main`, deleting the busy refusal does not make Restart work mid-turn.
 | A timed-out drain marks the shutdown unsafe | `main.ts:28413` |
 | The installer rejects the swap and the old build reopens | `main.ts:18712-18736` |
 
-The person loses the turn and still has no update. #349's round 2 (uncommitted, read in its worktree) addresses
-this: it judges safety after the abort and teardown, allows 5 s for an aborted turn to settle, and shows T3's
-interruption warning. That is the right end state, and this document adopts it.
+The person loses the turn and still has no update. #349 at `9b2f3d0e` addresses this: it judges safety after the
+abort and teardown (`runtime-drain.ts:82`, `:101`), allows 5 s for an aborted turn to settle, refuses the install
+only if a teardown step fails or a turn never settles, and shows T3's interruption warning. That is the end state,
+and this document adopts it.
 
-**One gate before it merges:** a test, then a Mac mini run, of a Hermes turn that outlives the 15 s drain, including
-one killed after its result was consumed. Record what the turn became (re-run, marked interrupted, or held as
-unknown with a visible way to resolve it) and whether the update installed. Until that is recorded, keep one early
-refusal: a turn executing on this Mac, the same test #349 uses for its warning. Everything else #349 removes stays
-removed.
+**No early refusal for a turn executing on this Mac** (corrected after review). A turn whose result was consumed
+before Hermes died is never re-run: on restart recovery a durable local turn still marked `running` and
+`submitted` becomes `interrupted`, and Desktop posts one "couldn't confirm" notice in the room
+(`docs/native-turn-recovery.md:17`, `local-turn.ts:688`, test `local-turn.test.ts:2326`). An abort that settles
+before exit uses the turn's recorded evidence to choose a safe retry, a side-effect check, or an interruption
+notice (`local-turn.ts:1289`, `shared/matrix-turn-effects.ts:240`). With #349's after-teardown install decision,
+no duplicate-effect or data-loss path needs an extra refusal. **Verification, not a merge gate:** a signed Mac mini
+run of a turn that outlives the 15 s drain, including one killed after its result was consumed, recording what the
+turn became and whether the update installed.
 
 ## 6. Plan
 
@@ -259,3 +264,11 @@ Cross-family review (Codex Astra) returned HOLD on revision 1. Each finding was 
 [t3-contract]: https://github.com/pingdotgg/t3code/blob/665d77d6acc9957a3ebe1226e3f5b45e1646ad73/docs/internals/07_server-updates.md
 [t3-cont]: https://github.com/pingdotgg/t3code/blob/665d77d6acc9957a3ebe1226e3f5b45e1646ad73/apps/server/src/orchestration-v2/RestartContinuation.ts#L39-L80
 [t3-mig]: https://github.com/pingdotgg/t3code/blob/665d77d6acc9957a3ebe1226e3f5b45e1646ad73/apps/server/src/persistence/Migrations.ts#L262-L286
+
+## R2b changes (coordinator, after Astra R2)
+
+Astra R2 confirmed the five R1 fixes and held on one P1: the proposed early refusal for a Hermes turn executing
+on this Mac. Code shows consumed-result turns become `interrupted` with one notice and are never re-run, and
+#349 already refuses an unsafe install after teardown, so the refusal is removed from the recommendation and the
+signed Mac mini run becomes a verification step. P2s applied: #349 is pinned to `9b2f3d0e`; waiting for plain
+message sends is labelled proposed work.
