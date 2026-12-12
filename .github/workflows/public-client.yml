@@ -116,6 +116,18 @@ jobs:
           "$RUNNER_TEMP/osv-scanner" scan source \
             --lockfile=uv.lock \
             --lockfile=package-lock.json
+      # The npm that ships inside Hermes PM's pin and the desktop browser runtime's Node archive
+      # has no lockfile of its own; derive one from the checksum-pinned archives and scan it.
+      # Runs even when the lock scan above fails, so both results are always reported.
+      - name: Scan npm bundled in pinned runtime archives
+        if: ${{ !cancelled() }}
+        run: |
+          set -euo pipefail
+          python3 scripts/ci/bundled_npm_lock.py --out "$RUNNER_TEMP/bundled-npm"
+          "$RUNNER_TEMP/osv-scanner" scan source \
+            --config=osv-scanner-bundled-npm.toml \
+            --lockfile="$RUNNER_TEMP/bundled-npm/hermes-pm-npm/package-lock.json" \
+            --lockfile="$RUNNER_TEMP/bundled-npm/browser-runtime-npm/package-lock.json"
 
   workspaces:
     runs-on: ubuntu-latest
