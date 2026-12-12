@@ -27,7 +27,7 @@
   "artifactName": "Atum-Matrix-Candidate-${version}-${os}-${arch}.${ext}",
   "mac": {
     "category": "public.app-category.developer-tools",
-    "minimumSystemVersion": "13.0",
+    "minimumSystemVersion": "13.5",
     "entitlements": "electron/entitlements.mac.plist",
     "entitlementsInherit": "electron/entitlements.mac.inherit.plist",
     "icon": "assets/icon-mac.icns",

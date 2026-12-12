@@ -35,6 +35,15 @@ The private coordinator injects its own afterSign hook and calls its private
 build driver against the assembled public tree. The public release config has
 no missing private afterSign path. Both configs claim `atum://` for native login.
 
+Both packaging commands target Apple silicon Macs running macOS Ventura 13.5
+or later. Electron Builder writes `mac.minimumSystemVersion` to the app's
+`LSMinimumSystemVersion`. Hermes PM uses the Node binary pinned in
+[`pm/lock.json`](../../../pm/lock.json) for managed commands such as `npx`
+when launching MCP servers. That binary requires 13.5. The separate Node
+runtime in [`browser-runtime.json`](../browser-runtime.json) also runs Local
+Brain. When changing either pin, check the `minos` of the verified Apple
+silicon binary with `xcrun vtool -show-build <path-to-node>`.
+
 Private driver source preflight requires these public files:
 
 - `apps/desktop/package.json` and the root `package-lock.json`, with aligned versions;
