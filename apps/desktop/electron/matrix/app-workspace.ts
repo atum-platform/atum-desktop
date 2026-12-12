@@ -1303,11 +1303,20 @@ export function createMatrixApps(deps: {
       await refreshAfterMutation()
       deps.changed()
 
+      const failed = (local ?? []).find(step => step.status === 'rejected')
+
       if (result.status === 'rejected') {
+        // Review R3: the revoke may have committed with its answer lost while this Mac's clean-up
+        // ran and failed. A bound caller still learns the clean-up fact; the consent stays unknown
+        // until the status read the panel makes next.
+        if (current && local) {
+          const unknown: MatrixAppWithdrawResult = { status: null, localCleanup: failed ? 'unconfirmed' : 'complete' }
+
+          return unknown
+        }
+
         throw result.reason
       }
-
-      const failed = (local ?? []).find(step => step.status === 'rejected')
 
       if (!current) {
         if (failed?.status === 'rejected') {
@@ -1368,7 +1377,12 @@ export function createMatrixApps(deps: {
           [bound => deps.views().revokeApp({ ...bound, app: app.app }), withdrawOwnParticipant(app.app)]
         )
 
-        if (unlink.status === 'fulfilled' && unlink.value === 'not_sent') {
+        // Review R3: with no clean-up started, the request never passed its dispatch check (the
+        // grant read failed while the binding had changed), so nothing left this Mac even though the
+        // helper reports an unknown answer. That is a not_sent too.
+        const unsent = unlink.status === 'fulfilled' && (unlink.value === 'not_sent' || (local === null && unlink.value !== null))
+
+        if (unsent) {
           // The binding changed in the moment before dispatch: the link stands and nothing durable
           // ran, so this Mac does not keep it withdrawn. Pages it closed reopen on demand; the
           // catalog is read again.

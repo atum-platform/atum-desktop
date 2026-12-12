@@ -183,3 +183,14 @@ not depend on the server; it rechecks the binding first, so a stale dialog never
   the effect, and its outcome handling does not yet follow §4.2.
 - Slices 2–5: About, management routes (with the R3-A2 signed-launch-only purpose), Conversation
   rows, Connect/Reconnect where reachable. Delete chat and Remove app stay deferred (R3-C1).
+
+## Round 3 review fixes (coordinator)
+
+Sol R3 (final round) held on two residual paths, each needing two faults at once. The coordinator fixed both directly:
+
+| Finding | Fix | Test |
+|---|---|---|
+| Disconnect: the grant read fails while the binding has changed, so no POST and no clean-up, yet the app stayed blocked as withdrawn on this Mac | When no clean-up started, the request never passed its dispatch check; the workspace treats that as `not_sent`, drops the withdrawn mark and reads again | `app-workspace.test.ts` "does not keep the app withdrawn when the request fails before dispatch with the binding changed" (fails without the fix) |
+| Withdraw: the revoke commits but its answer is lost and the partition clear fails, so the panel showed Withdrawn with no clean-up line | A bound caller now gets `{ status: null, localCleanup }` instead of a thrown error once clean-up ran, so the pending line shows; the consent stays unknown until the next status read. Callers without a binding still get the thrown error | added to "keeps a withdrawn consent and a failed partition clear apart, and clears only after dispatch" (fails without the fix) |
+
+Verified on Node 24: both tsc clean; ui app-bots 328 passed; electron app-workspace, app-connection, app-manage-target, app-host-composition 165 passed; public guard PASS.

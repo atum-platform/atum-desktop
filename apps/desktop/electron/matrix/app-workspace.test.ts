@@ -1331,6 +1331,30 @@ describe('Matrix app workspace composition', () => {
       expect(() => f.apps.participant(moon.app_id)).not.toThrow()
     })
 
+    // Review R3: a grant read that fails while the binding has changed sends nothing and runs no
+    // clean-up, so the app must not stay blocked as withdrawn on this Mac.
+    it('does not keep the app withdrawn when the request fails before dispatch with the binding changed', async () => {
+      const linked = { ...moon, link: { ...moon.link, state: 'linked' } }
+      const f = fixture(resource => (resource.app ? unlinked('complete') : catalog([linked])))
+      await f.apps.refresh()
+      let holds = true
+      f.account.appRequest.mockImplementation(async (resource: { app?: string; action?: string }) => {
+        await Promise.resolve()
+
+        if (resource.action === 'disconnect') {
+          holds = false
+          throw new Error('fetch failed')
+        }
+
+        return resource.app ? unlinked('complete') : catalog([linked])
+      })
+
+      await expect(f.apps.connection(moon.app_id, 'disconnect', { current: () => holds })).resolves.toEqual({ outcome: 'not_sent' })
+      expect(f.views.revokeApp).not.toHaveBeenCalled()
+      expect(f.withdrawParticipant).not.toHaveBeenCalled()
+      expect(() => f.apps.participant(moon.app_id)).not.toThrow()
+    })
+
     // Review R2 P1-5: durable local cleanup starts only once the unlink passes its dispatch check,
     // acts on the owner captured at entry, and still runs when the server cannot be reached.
     it('starts local cleanup only at dispatch, and still cleans up when the server is unreachable', async () => {
@@ -1639,6 +1663,19 @@ describe('Matrix app workspace composition', () => {
       expect(f.views.revokeApp).toHaveBeenCalledWith({ ...oldScope, app: ACME.slug })
 
       await expect(f.apps.revokeBot(ACME.appId, () => true)).resolves.toEqual({ status: revokedStatus, localCleanup: 'complete' })
+
+      // Review R3: the revoke's answer is lost after dispatch and the clean-up fails: the bound
+      // caller still learns the clean-up is unconfirmed, with the consent left unknown.
+      const lost = vi.fn(async (_slug: string, current: () => boolean) => {
+        current()
+        throw new Error('fetch failed')
+      })
+      const g = fixture(resource => (resource.app ? {} : catalog([acme('accepted') as never])), { botRevoke: lost })
+      await g.apps.refresh()
+      g.views.revokeApp.mockRejectedValueOnce(new Error('partition_busy'))
+      await expect(g.apps.revokeBot(ACME.appId, () => true)).resolves.toEqual({ status: null, localCleanup: 'unconfirmed' })
+      // Without a binding the request error is still thrown.
+      await expect(g.apps.revokeBot(ACME.appId)).rejects.toThrow('fetch failed')
 
       // Global Settings has no binding: a failed clean-up is thrown, as before the panel.
       f.views.revokeApp.mockRejectedValueOnce(new Error('partition_busy'))
