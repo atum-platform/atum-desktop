@@ -132,10 +132,12 @@ On or before 2026-12-26:
 | npm 12.2.3 tarball sha256 = `pm/lock.json` pin; sha512 = registry `dist.integrity` | pass |
 | Node 26.13.1 / 26.15.0 archive sha256 = `SHASUMS256.txt`; `.sig` verified with nodejs/release-keys | pass (both) |
 | `bin/node` sha256 = `executableSha256` (26.13.1 and 26.15.0) | pass |
-| Real archive staged with `stageNodeRuntime`; `node --version`, `npm --version`, `npx --version`; `command -v npx` resolves to the staged `browser/node/bin/npx` | 26.13.1: v26.13.1 / 11.20.0 / 11.20.0, pass. 26.15.0: in the dated commit |
+| Real archive staged with `stageNodeRuntime`; `node --version`, `npm --version`, `npx --version`; `command -v npx` resolves to the staged `browser/node/bin/npx` | 26.13.1: v26.13.1 / 11.20.0 / 11.20.0, pass. 26.15.0: v26.15.0 / 11.21.3 / 11.21.3, pass, and `npx --yes semver@7.7.3 1.2.3` downloads, extracts and prints `1.2.3` |
 | `vitest run scripts/stage-bundled-runtime.test.mjs electron/bundled-runtime.test.ts scripts/audit-runtime-licenses.test.mjs scripts/third-party-notices.test.mjs` | 78 pass; 1 unrelated failure: `third-party-notices` noVNC test reports `package_not_installed: apps/desktop/node_modules/react-router-dom`, because the shared-deps install is stale (the lockfile has that entry, the install does not) |
 | `pytest tests/scripts/test_bundled_npm_lock.py` | 13 pass |
 | `ruff check` (repo and pre-commit configs) on the new Python | pass |
 | Bundled scan with the waiver config | exit 0; 73 filtered, each printed with its reason |
 | Bundled scan with an expired waiver | exit 1; 73 findings |
-| `python3 scripts/public_guard.py --base origin/main --head HEAD` | see PR / handoff |
+| Bundled scan at the dated 26.15.0 pin (28 waivers) | exit 0; 56 filtered (28 + 28), no unused entries |
+| `pytest` npx/PM resolution: `tests/pm/test_node_resolution.py`, `tests/pm/test_npm_self_install.py`, `tests/pm/test_setup_lock_format.py`, `tests/test_engines_satisfiable.py`, `tests/tools/test_mcp_tool.py`, `test_mcp_tool_issue_948.py`, `test_mcp_node_abi.py`, `test_mcp_npx_cached_bin.py`, `test_mcp_lazy_start.py`, `test_browser_pm.py` | 248 pass, 1 skip; bare-`npx` resolution through PM is unchanged (only the pin moved) |
+| `python3 scripts/public_guard.py --base origin/main --head HEAD` | PASS |
