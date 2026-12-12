@@ -664,9 +664,12 @@ describe('single shared bootstrap reader, 304 ETag, 30 s TTL, 404->200 recovery,
     expect(p2?.selection).toEqual({ ...claude, revision: 4 })
   })
 
-  it('accepts a two-Mac eligibility union without widening either Mac fact or accepting new fields', async () => {
-    const models = Array.from({ length: 32 }, (_, index) => ({ id: 'model-' + index, displayName: 'Model ' + index }))
-    const devices = [laptop, mini]
+  it.each([17, 32, 64, 80])('reads %i eligible models across Macs in one bootstrap', async count => {
+    const models = Array.from({ length: count }, (_, index) => ({ id: 'model-' + index, displayName: 'Model ' + index }))
+    const devices = Array.from({ length: Math.ceil(count / 16) }, (_, index) =>
+      '00000000-0000-4000-8000-0000000000a' + (index + 1)
+    )
+
     const facts = devices.map((deviceServiceId, index) => ({
       deviceServiceId, status: 'connected', observedAt: NOW, models: models.slice(index * 16, index * 16 + 16)
     }))
@@ -681,9 +684,23 @@ describe('single shared bootstrap reader, 304 ETag, 30 s TTL, 404->200 recovery,
     expect(result?.status).toBe('ok')
     expect(result?.plans.codex?.models?.map(model => model.id)).toEqual(models.map(model => model.id))
     expect(result?.machines?.codex?.map(machine => machine.models)).toEqual(facts.map(fact => fact.models.map(model => model.id)))
+  })
 
-    const oversized = accountPlan('codex', [{ ...facts[0], models: models.slice(0, 17) }], [laptop])
-    expect(AgentModelBootstrapSchema.safeParse(makeBootstrap({ plans: { codex: oversized } })).success).toBe(false)
+  it('keeps each Mac fact capped at 16 and rejects unnegotiated model fields', () => {
+    const models = Array.from({ length: 17 }, (_, index) => ({ id: 'model-' + index, displayName: 'Model ' + index }))
+    const base = makeBootstrap()
+    const row = { plan: 'codex', status: 'selectable', machines: [laptop] }
+    const acceptsFact = (count: number) => {
+      const fact = { deviceServiceId: laptop, status: 'connected', observedAt: NOW, models: models.slice(0, count) }
+
+      return AgentModelBootstrapSchema.safeParse(makeBootstrap({
+        plans: { codex: accountPlan('codex', [fact], [laptop]) }
+      })).success
+    }
+
+    expect(acceptsFact(16)).toBe(true)
+    expect(acceptsFact(17)).toBe(false)
+
     for (const extra of [{ isLegacy: true }, { shortName: 'Model' }]) {
       const invalid = { ...row, models: [{ ...models[0], ...extra }] }
 
