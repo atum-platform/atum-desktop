@@ -174,7 +174,9 @@ export function AtumConsumerBrowser({
           // Main denies native popup windows and turns validated public URLs
           // into normal tabs; without this flag Electron suppresses the event.
           allowPopups: true,
-          className: 'h-full w-full flex-1 bg-(--atum-card)',
+          // The guest canvas is transparent and an unstyled page inks it black, so a page that
+          // paints no ground of its own sits on an opaque light canvas, never on the dark chrome.
+          className: 'h-full w-full flex-1 bg-(--atum-web-canvas) [color-scheme:light]',
           host,
           partition: tab.partition,
           src: url
