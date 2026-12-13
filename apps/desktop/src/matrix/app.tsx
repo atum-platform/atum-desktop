@@ -9316,6 +9316,9 @@ function MatrixAccountView({
 
   const currentWorkbenchScope = matrixWorkbenchScope(snapshot)
   const workspaceOpen = workspaceScope === currentWorkspaceScope
+  // Self-work slice A: Work, right below Chats, while main reports it for this account on this Mac. Personal Work is its
+  // own screen (REQ-SPACE-WORK-SPLIT-01): while it is on screen no chat or Team Space room is, whatever stays selected.
+  const workOnScreen = workActive && workOnRail(work)
   const workspaceTabCount = workspaceTabs.scope === currentWorkspaceScope ? workspaceTabs.count : 0
   const appPanelDrawer = useAppPanelCramped(Boolean(roomBot) && !compact, sidebarShowing)
   // The workbench's drawer: a compact window, or an app panel that cannot fit 360 px beside the chat.
@@ -9331,6 +9334,8 @@ function MatrixAccountView({
     roomId: founderDraftShown ? null : (room?.id ?? null),
     onScreen:
       !founderDraftShown &&
+      // Work covers the transcript: nothing behind it is read, a company channel's or a personal chat's.
+      !workOnScreen &&
       (companyChannelBound || companyNotesSelfBound
         ? teamSpaceChannelOpen && teamSpaceTranscriptVisible
         : !workplaceActive) &&
@@ -9768,10 +9773,9 @@ function MatrixAccountView({
   }
 
   const workplaceOnRail = railSurfaceState('teamSpace', surfaces) === 'on'
-  // Workplace as the rail's place (not a page opened from Settings, which is a side trip).
-  const workplaceOnScreen = workplaceActive && workplaceOnRail && !settingsTrip
-  // Self-work slice A: Work, right below Chats, while main reports it for this account on this Mac.
-  const workOnScreen = workActive && workOnRail(work)
+  // Workplace as the rail's place (not a page opened from Settings, which is a side trip). Never under Work: Team Space's
+  // shortcuts, palette channels and ⌘N stand down on the Personal Work screen (REQ-SPACE-WORK-SPLIT-01).
+  const workplaceOnScreen = workplaceActive && workplaceOnRail && !settingsTrip && !workOnScreen
   // The chat's side panel belongs to the chat (REQ-DESKTOP-SHELL-POLISH-ISOLATION-01): on Work it stays mounted, so
   // its tabs survive, but is never shown — docked, compact drawer or expanded — never covers the Work view, and its
   // keyboard (Escape) and native views stand down. Coming back to the chat shows it again.
@@ -9907,11 +9911,12 @@ function MatrixAccountView({
 
     // A notification or deep link into a validated company room enters Team
     // Space. Clicking Home marks this exact room as an intentional escape until
-    // the personal-room selection arrives, so it cannot bounce back or leak.
-    if (homeEscapeRoomId.current !== room.id && !settingsTrip && !driveActive && !appDestination) {
+    // the personal-room selection arrives, so it cannot bounce back or leak. Work keeps its screen: a Team Space room
+    // left selected never re-arms Team Space under it (REQ-SPACE-WORK-SPLIT-01); leaving Work re-runs this.
+    if (homeEscapeRoomId.current !== room.id && !settingsTrip && !driveActive && !appDestination && !workOnScreen) {
       setWorkplaceActive(true)
     }
-  }, [appDestination, driveActive, room, settingsTrip, teamSpaceSelected])
+  }, [appDestination, driveActive, room, settingsTrip, teamSpaceSelected, workOnScreen])
 
   // The other way (REQ-DESKTOP-SHELL-POLISH-ISOLATION-01): a personal chat selected while Team Space is on screen (a
   // notification, a link, the palette) is Chat's, so the window goes to Chat rather than leave Team Space on its home

@@ -2,7 +2,7 @@ import type { AppDescriptor } from '../../shared/app-catalog'
 import type { MatrixRoom, MatrixSnapshot } from '../../shared/matrix'
 import type { MatrixAliasBridge } from '../../shared/matrix-aliases'
 import { MATRIX_ASSISTANT_ROOM_TYPE } from '../../shared/matrix-assistant-room'
-import { isCompanyConversationRoom } from '../../shared/matrix-company-channel-room'
+import { isTeamSpaceRoom, teamSpacePresentation } from '../../shared/matrix-company-channel-room'
 import type {
   MatrixPeopleSearchBridge,
   MatrixPeopleSearchPerson,
@@ -80,8 +80,9 @@ export function directPartner(room: MatrixRoom, ownerId: string): string | undef
     room.assistant ||
     room.roomType === MATRIX_ASSISTANT_ROOM_TYPE ||
     room.appGroup ||
-    // A company DM is the company's room, not a personal chat with that person.
-    isCompanyConversationRoom(room)
+    // Any Team Space room is the company's, not a personal chat with that person: a company DM, a channel, or the
+    // company bot's DM (REQ-SPACE-WORK-SPLIT-01). The company bot is no Personal contact.
+    isTeamSpaceRoom(room)
   ) {
     return undefined
   }
@@ -260,7 +261,8 @@ export function groupConversations(snapshot: MatrixSnapshot): MatrixRoom[] {
         !room.direct &&
         !room.assistant &&
         room.roomType !== MATRIX_ASSISTANT_ROOM_TYPE &&
-        !isCompanyConversationRoom(room) &&
+        // Team Space's rooms (channels, company DMs, the company bot's DM, a company's notes) are no Personal group.
+        !teamSpacePresentation(room, snapshot) &&
         Boolean(room.name.trim()) &&
         !directPartner(room, ownerId)
     )

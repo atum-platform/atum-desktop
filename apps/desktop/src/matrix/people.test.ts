@@ -3,6 +3,8 @@ import { describe, expect, it, vi } from 'vitest'
 import type { MatrixRoom, MatrixSnapshot } from '../../shared/matrix'
 import type { MatrixAliasBridge, MatrixAliasResult } from '../../shared/matrix-aliases'
 import { MATRIX_ASSISTANT_ROOM_TYPE } from '../../shared/matrix-assistant-room'
+import { MATRIX_COMPANY_CHANNEL_TYPE } from '../../shared/matrix-company-channel-room'
+import { MATRIX_NOTES_SELF_ROOM_TYPE } from '../../shared/matrix-notes-self'
 import type { MatrixPeopleSearchBridge, MatrixPeopleSearchResponse } from '../../shared/matrix-people-search'
 
 import {
@@ -143,6 +145,79 @@ describe('people the owner already talks to', () => {
     expect(matchesName('Linh', 'lan')).toBe(false)
     expect(matchesName('@lan', 'lan', 'lan')).toBe(true)
     expect(matchesName('Linh', '')).toBe(true)
+  })
+})
+
+// REQ-SPACE-WORK-SPLIT-01: Team Space's rooms never feed Personal Start chat, New Group, person search or pickers.
+describe('Team Space rooms in the personal lists', () => {
+  const COMPANY = '00000000-0000-4000-8000-000000000a01'
+  const personal = dm('!linh:test', '@linh:test', 'Linh', 10)
+
+  const group: MatrixRoom = {
+    id: '!group:test',
+    name: 'Design team',
+    membership: 'join',
+    encrypted: true,
+    lastActiveAt: 20,
+    participants: [
+      { userId: ME, membership: 'join' },
+      { userId: '@linh:test', membership: 'join' },
+      { userId: '@tam:test', membership: 'join' }
+    ]
+  }
+
+  // A company channel: joined, named, not direct. Before the fence it read as a personal group.
+  const channel: MatrixRoom = {
+    ...group,
+    id: '!launch:test',
+    name: 'launch',
+    encrypted: false,
+    lastActiveAt: 30,
+    roomType: MATRIX_COMPANY_CHANNEL_TYPE,
+    companyChannel: { companyId: COMPANY, channelId: '00000000-0000-4000-8000-000000000c01' }
+  }
+
+  // A quarantined company bot DM (a private-CoS marker that did not parse): Team Space's, never a contact.
+  const botClaim = dm('!cos-claim:test', '@company-bot:test', 'Company bot', 40, { companyPrivateCosClaim: true })
+
+  // A company's "You" notes, verified by the notes snapshot.
+  const companyNotes: MatrixRoom = {
+    id: '!company-notes:test',
+    name: 'Notes',
+    membership: 'join',
+    encrypted: true,
+    lastActiveAt: 50,
+    roomType: MATRIX_NOTES_SELF_ROOM_TYPE,
+    participants: [{ userId: ME, membership: 'join' }]
+  }
+
+  const notesSelf = {
+    state: 'ready' as const,
+    duplicates: [],
+    quarantinedRoomIds: [],
+    retiredRoomIds: [],
+    pointerWritable: true,
+    companies: {
+      [COMPANY]: {
+        state: 'ready' as const,
+        roomId: companyNotes.id,
+        duplicates: [],
+        quarantinedRoomIds: [],
+        retiredRoomIds: [],
+        pointerWritable: true
+      }
+    }
+  }
+
+  const all = snapshot([personal, group, channel, botClaim, companyNotes], { notesSelf })
+
+  it('lists no company channel or company notes as a personal group', () => {
+    expect(groupConversations(all).map(room => room.id)).toEqual(['!group:test'])
+  })
+
+  it('lists no company bot as a known person, and opens no Team Space room for one', () => {
+    expect(knownPeople(all).map(person => person.userId)).toEqual(['@linh:test'])
+    expect(directRoomWith(all, '@company-bot:test')).toBeUndefined()
   })
 })
 
