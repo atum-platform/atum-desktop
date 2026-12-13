@@ -8,6 +8,7 @@ import type { Locale } from '@/i18n'
 import { AlertCircle, Download, Refresh, Spinner } from '@/lib/icons'
 import { cn } from '@/lib/utils'
 
+import { formatUpdateRequiredGb, parseDiskSpaceUpdateError } from '../../../shared/atum-update-flow'
 import type { MatrixDesktopServicesBridge, MatrixRestartOpenWork } from '../../../shared/matrix-desktop-services'
 import type { ProviderUpdatesPillState } from '../../../shared/matrix-provider-updates'
 import { matrixProviderUpdatesText } from '../../../shared/matrix-provider-updates-copy'
@@ -116,15 +117,25 @@ export function SidebarUpdatePill({
   // Later on that wait is not an install failure: the update is still ready.
   const errorContext = state.message === 'update_restart_cancelled' ? null : state.errorContext
 
+  const diskSpaceError = errorContext === 'download' || state.status === 'error'
+    ? parseDiskSpaceUpdateError(state.message)
+    : null
+
+  const diskSpaceText = diskSpaceError
+    ? diskSpaceError.requiredBytes !== undefined
+      ? copy.diskSpaceNeeded(formatUpdateRequiredGb(diskSpaceError.requiredBytes))
+      : copy.diskSpace
+    : null
+
   // Atum's own update first: plans fold in only while it has nothing to say beyond "up to date" or "check".
-  const appQuiet = action === 'none' && !pending && failureText === null && errorContext === null &&
+  const appQuiet = action === 'none' && !pending && failureText === null && errorContext === null && diskSpaceText === null &&
     state.status !== 'checking' && state.status !== 'downloading'
 
   const planFold = appQuiet && openAiPlans ? plans ?? null : null
 
   const disabled = planFold ? false : !state.enabled || state.status === 'checking' || state.status === 'downloading' || pending
 
-  const failed = failureText !== null || errorContext !== null
+  const failed = failureText !== null || errorContext !== null || diskSpaceText !== null
 
   // The previous Restart came back on this version (the update was rolled back): nothing is downloaded and the
   // install breaker holds the version (t3-updates/service.ts effectiveState). Say what happened, calmly, and make the
@@ -161,8 +172,8 @@ export function SidebarUpdatePill({
               : pending && action === 'download' ? copy.download
                 : failureText ?? (action === 'install' ? (errorContext === 'install' ? copy.installFailed : copy.readyLabel)
                   : rolledBack ? rolledBackText
-                  : errorContext ? copy.retry
-                    : action === 'download' ? copy.available : state.status === 'up-to-date' ? copy.upToDate : copy.check)
+                  : diskSpaceText ?? (errorContext ? copy.retry
+                    : action === 'download' ? copy.available : state.status === 'up-to-date' ? copy.upToDate : copy.check))
 
   // A plan update running in the background changes the tip only; the glyph stays calm.
   const glyph: RailUpdateGlyph = planFold
@@ -225,10 +236,10 @@ export function SidebarUpdatePill({
   }
 
   // `state.message` after a refused admission is main's code: never read out raw.
-  const status = failureText ?? (rolledBack ? rolledBackText : refusal ? restartRefusalText(copy, refusal) : state.message) ??
+  const status = failureText ?? (rolledBack ? rolledBackText : diskSpaceText ?? (refusal ? restartRefusalText(copy, refusal) : state.message)) ??
     copy.installFailed
 
-  const showStatus = failureText !== null || Boolean(state.notAppliedVersion) || errorContext === 'install'
+  const showStatus = failureText !== null || Boolean(state.notAppliedVersion) || errorContext === 'install' || diskSpaceText !== null
 
   // The way through a refusal that waiting won't clear: a fixed build, or the full download.
   const wayThrough = refusalKind === 'workPair' || refusalKind === 'owner'

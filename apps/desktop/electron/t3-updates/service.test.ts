@@ -296,6 +296,7 @@ it('purges pending cache on corrupt archive failures, preserves it on disk/ident
   expect(isCorruptArchiveError(new Error('unzip failed (exit 9): End-of-central-directory signature not found'))).toBe(true)
   expect(isCorruptArchiveError(new Error('Archive must contain exactly one app'))).toBe(true)
   expect(isCorruptArchiveError(new Error('Staged swap ineligible: disk'))).toBe(false)
+  expect(isCorruptArchiveError(new Error('Staged swap ineligible: disk (needs 5.1 GB free)'))).toBe(false)
   expect(isCorruptArchiveError(new Error('Staged app is not notarized'))).toBe(false)
   expect(isCorruptArchiveError(new Error('Command failed: /usr/bin/ditto: No space left on device'))).toBe(false)
 
@@ -792,5 +793,61 @@ it('preserves install-failure attempts across unconfirmed replacement startups s
     expect(readInstallFailure(root)).toBeNull()
   } finally {
     await rm(home, { recursive: true, force: true })
+  }
+})
+
+it('classifies staged-swap disk-space failures into code=disk_space with requiredBytes, surfaces status=error, and retries cleanly once space is freed', async () => {
+  let failDisk = true
+  const prepare = vi.fn(async () => {
+    if (failDisk) {
+      throw Object.assign(new Error('Staged swap ineligible: disk (needs 5.1 GB free)'), { requiredBytes: 5_080_000_000 })
+    }
+  })
+  const { service, dispose } = await fixture(prepare)
+
+  try {
+    expect(await service.start()).toBe(true)
+    await service.checkNow()
+    await vi.waitFor(() => expect(service.state().errorContext).toBe('download'))
+
+    expect(service.state().message).toContain('Staged swap ineligible: disk (needs 5.1 GB free)')
+    expect(service.status()).toMatchObject({
+      state: 'error',
+      version: '1.1.0',
+      error: {
+        stage: 'download',
+        code: 'disk_space',
+        requiredBytes: 5_100_000_000
+      }
+    })
+
+    // Once space is freed, retrying via Settings' checkNow() re-runs staging and reaches downloaded.
+    failDisk = false
+    expect(await service.checkNow()).toBe(true)
+    await vi.waitFor(() => expect(service.state().status).toBe('downloaded'))
+    expect(service.status()).toMatchObject({ state: 'downloaded', error: null })
+    expect(prepare).toHaveBeenCalledTimes(2)
+  } finally {
+    await dispose()
+  }
+
+  // Fallback disk-space errors without a GB figure (bare staged-swap disk, ENOSPC) still classify as disk_space.
+  for (const [errorFactory, expectedBytes] of [
+    [() => new Error('Staged swap ineligible: disk'), undefined],
+    [() => new Error('Insufficient free space: needs 5.4 GB free'), 5_400_000_000],
+    [() => Object.assign(new Error('ENOSPC: no space left on device, write'), { code: 'ENOSPC' }), undefined]
+  ] as const) {
+    const run = await fixture(async () => {throw errorFactory()})
+
+    try {
+      expect(await run.service.start()).toBe(true)
+      await run.service.checkNow()
+      await vi.waitFor(() => expect(run.service.state().errorContext).toBe('download'))
+      expect(run.service.status().state).toBe('error')
+      expect(run.service.status().error?.code).toBe('disk_space')
+      expect(run.service.status().error?.requiredBytes).toBe(expectedBytes)
+    } finally {
+      await run.dispose()
+    }
   }
 })

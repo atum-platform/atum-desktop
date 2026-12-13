@@ -440,3 +440,76 @@ describe('background AI plan updates folded into the one pill (REQ-PROVIDER-AUTO
     expect(screen.queryByRole('button', { name: 'AI plan update available' })).toBeNull()
   })
 })
+
+describe('disk-space download failure surfaces localized requirement and keeps one-click retry', () => {
+  const stagedDiskMessage =
+    'Electron updater failed to download the update on channel latest. Error: Staged swap ineligible: disk (needs 5.1 GB free)'
+
+  it.each([
+    ['en', 'This update needs 5.1 GB free. Free up space, then try again.'],
+    ['vi', 'Bản cập nhật này cần 5.1 GB trống. Hãy giải phóng dung lượng rồi thử lại.'],
+    ['ja', 'この更新には 5.1 GB の空き容量が必要です。空き容量を増やして再試行してください。'],
+    ['zh', '此更新需要 5.1 GB 可用空间。请释放空间后重试。'],
+    ['zh-hant', '此更新需要 5.1 GB 可用空間。請釋放空間後再試一次。']
+  ] as const)('surfaces %s disk-space tooltip and retries via downloadUpdate on click', async (locale, expected) => {
+    const bridge = {
+      checkUpdates: vi.fn(async () => true),
+      downloadUpdate: vi.fn(async () => true),
+      restart: vi.fn(async () => true),
+      cancelRestart: vi.fn(async () => true)
+    }
+
+    render(
+      <SidebarUpdatePill
+        bridge={bridge}
+        locale={locale}
+        openReleaseHistory={vi.fn()}
+        state={state({
+          status: 'available',
+          availableVersion: '1.1.0',
+          errorContext: 'download',
+          canRetry: true,
+          message: stagedDiskMessage
+        })}
+      />
+    )
+
+    const button = screen.getByRole('button', { name: expected })
+    expect(button.getAttribute('data-atum-update-glyph')).toBe('error')
+    expect(screen.getByRole('status').textContent).toBe(expected)
+
+    await act(async () => {fireEvent.click(button)})
+    expect(bridge.downloadUpdate).toHaveBeenCalledOnce()
+    expect(bridge.checkUpdates).not.toHaveBeenCalled()
+  })
+
+  it('falls back to generic disk-space copy when no GB figure is present, including status=error', async () => {
+    const { bridge } = renderPill({
+      status: 'error',
+      errorContext: 'download',
+      canRetry: true,
+      message: 'Electron updater failed to download the update on channel latest. Error [ENOSPC]: ENOSPC: no space left on device'
+    })
+
+    const expected = 'Not enough free disk space to download this update. Free up space, then try again.'
+    const button = screen.getByRole('button', { name: expected })
+    expect(button.getAttribute('data-atum-update-glyph')).toBe('error')
+    expect(screen.getByRole('status').textContent).toBe(expected)
+
+    await act(async () => {fireEvent.click(button)})
+    expect(bridge.checkUpdates).toHaveBeenCalledOnce()
+  })
+
+  it('keeps generic Try again for non-disk download errors', () => {
+    renderPill({
+      status: 'available',
+      availableVersion: '1.1.0',
+      errorContext: 'download',
+      canRetry: true,
+      message: 'Electron updater failed to download the update on channel latest. Error: Signature verification failed.'
+    })
+
+    const button = screen.getByRole('button', { name: 'Try again' })
+    expect(button.getAttribute('data-atum-update-glyph')).toBe('error')
+  })
+})

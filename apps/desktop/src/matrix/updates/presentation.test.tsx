@@ -147,6 +147,42 @@ describe('SoftwareUpdate', () => {
     expect(screen.getByRole('status').textContent).toContain(hash)
   })
 
+  it.each([
+    ['en', 'This update needs 5.1 GB free. Free up space, then try again.', 'Not enough free disk space to download this update. Free up space, then try again.'],
+    ['vi', 'Bản cập nhật này cần 5.1 GB trống. Hãy giải phóng dung lượng rồi thử lại.', 'Không đủ dung lượng trống để tải bản cập nhật này. Hãy giải phóng dung lượng rồi thử lại.'],
+    ['ja', 'この更新には 5.1 GB の空き容量が必要です。空き容量を増やして再試行してください。', 'このアップデートをダウンロードする空き容量が足りません。空き容量を確保してから、もう一度お試しください。'],
+    ['zh', '此更新需要 5.1 GB 可用空间。请释放空间后重试。', '没有足够的磁盘空间下载此更新。请释放空间后重试。'],
+    ['zh-hant', '此更新需要 5.1 GB 可用空間。請釋放空間後再試一次。', '沒有足夠的磁碟空間下載此更新。請釋放空間後再試一次。']
+  ] as const)('renders localized disk-space requirement and fallback in %s, with Try again', async (locale, needed, fallback) => {
+    const view = settings({
+      locale,
+      status: status('error', {
+        version: '1.1.0',
+        error: {
+          code: 'disk_space',
+          message: 'Electron updater failed to download the update on channel latest. Error: Staged swap ineligible: disk (needs 5.1 GB free)',
+          requiredBytes: 5_100_000_000,
+          stage: 'download'
+        }
+      })
+    })
+    expect(screen.getByRole('status').textContent).toContain(needed)
+    fireEvent.click(screen.getByRole('button'))
+    await waitFor(() => expect(view.calls.checkNow).toHaveBeenCalledOnce())
+
+    view.rerender(
+      <SoftwareUpdate
+        busy={false} checkNow={view.calls.checkNow} currentVersion="1.0.0" locale={locale}
+        openDownload={view.calls.openDownload} restart={view.calls.restart} setChannel={view.calls.setChannel}
+        status={status('error', {
+          version: '1.1.0',
+          error: { code: 'disk_space', message: 'Staged swap ineligible: disk', stage: 'download' }
+        })}
+      />
+    )
+    expect(screen.getByRole('status').textContent).toContain(fallback)
+  })
+
   it('shows restarting instead of the busy restart explanation after Restart is accepted', () => {
     settings({ busy: true, status: status('restarting' as AtumUpdateState, { version: '1.1.0' }) })
     expect(screen.getByRole('status').textContent).toContain('Restarting Atum…')
