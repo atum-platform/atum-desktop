@@ -4,8 +4,10 @@ import { Tip } from '@/components/ui/tooltip'
 import { NotebookTabs, Pencil, UserPlus } from '@/lib/icons'
 
 import type { MatrixSnapshot } from '../../../shared/matrix'
+import { useContactsDiscoveryReachCopy } from '../contacts-discovery-reach-copy'
 import { notPeople } from '../people'
 
+import { PersonAssistantAccessSection } from './assistant-access-section'
 import { PersonalContactsDialog, type PersonalContactsDialogStart } from './contacts-dialog'
 import { usePersonalContactsCopy } from './copy'
 import { usePersonalContacts } from './use-personal-contacts'
@@ -91,6 +93,7 @@ export function PersonalContactChatInfoSection({
   userId: string | undefined
 }) {
   const copy = usePersonalContactsCopy()
+  const reach = useContactsDiscoveryReachCopy()
   const { contacts, setStart, start } = useContactsDialog(active)
 
   if (!contacts || !userId || notPeople(host.snapshot).has(userId)) {
@@ -120,6 +123,15 @@ export function PersonalContactChatInfoSection({
                     {contact.relationship}
                   </span>
                 )}
+                {contact.origin === 'invite' && (
+                  <span
+                    className="block truncate [font:var(--ak-t-callout)] text-(--ak-ink-3)"
+                    data-personal-contact-provenance="invite"
+                    title={reach.inviteAcceptProvenanceHint}
+                  >
+                    {reach.inviteAcceptProvenanceBadge}
+                  </span>
+                )}
               </span>
               <span className="shrink-0 [font:var(--ak-t-callout)] text-(--ak-ink-3)">{copy.openCardAction}</span>
             </button>
@@ -146,6 +158,9 @@ export function PersonalContactChatInfoSection({
           </button>
         )}
       </div>
+      {window.atumMatrix?.assistantReach && (
+        <PersonAssistantAccessSection contact={contact} name={contact?.alias ?? name ?? userId} snapshot={host.snapshot} userId={userId} />
+      )}
       <PersonalContactsDialog
         {...host}
         onOpenChange={open => !open && setStart(null)}

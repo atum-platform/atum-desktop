@@ -26,6 +26,14 @@ import {
   type MatrixSignInMethod,
   type MatrixTurnReply
 } from '../../shared/matrix'
+import {
+  type AssistantReachBlockInput,
+  type AssistantReachUpdateInput,
+  isValidAssistantReachAssistantId,
+  parseAssistantReachBlockInput,
+  parseAssistantReachUpdateInput
+} from '../../shared/matrix-assistant-reach'
+import { isValidChatMemoryRoomId, parseChatMemoryPutRequest } from '../../shared/matrix-chat-memory'
 import { matrixCheckInChange, matrixCheckInFeedbackChange } from '../../shared/matrix-check-ins'
 import {
   isValidCompanyPeopleRolesCompanyId,
@@ -73,6 +81,7 @@ import { parseMatrixShelfModel } from '../../shared/matrix-shelf-models'
 import { parseTeamSpaceSidebarChange } from '../../shared/matrix-team-space-sidebar'
 
 import { parseMatrixAgentAttributionRequest } from './agent-attribution'
+import type { MatrixChatMemoryAction } from './chat-memory'
 import type { MatrixContactsAction } from './contacts'
 import {
   parseMatrixGuestIntroRequest,
@@ -1422,6 +1431,60 @@ export function parseMatrixGuestSetIpc(value: unknown): {
   return { input, ...(identity ? { identity } : {}) }
 }
 
+export type MatrixAssistantReachIpcRequest =
+  | { op: 'read'; assistantId: string; identity?: MatrixIdentity }
+  | { op: 'update'; input: AssistantReachUpdateInput; identity?: MatrixIdentity }
+  | { op: 'block'; input: AssistantReachBlockInput; identity?: MatrixIdentity }
+
+/**
+ * Closed IPC envelope validator for `kind: 'assistant-reach'` (D2, #1220): `read` one assistant's policy,
+ * `update` its contacts-reach switch and ceilings, or `block` one person from it. The visitor is never the
+ * caller's own account nor an assistant or app.
+ */
+export function parseMatrixAssistantReachIpc(value: unknown): MatrixAssistantReachIpcRequest {
+  if (!isPlainRecord(value) || value.kind !== 'assistant-reach') {
+    throw new Error('matrix_command_invalid')
+  }
+
+  if (value.op === 'read') {
+    if (!hasOnlyKeys(value, ['kind', 'op', 'assistantId', 'identity']) || !isValidAssistantReachAssistantId(value.assistantId)) {
+      throw new Error('matrix_command_invalid')
+    }
+
+    const identity = parseMatrixOptionalIdentity(value.identity)
+
+    return { op: 'read', assistantId: value.assistantId, ...(identity ? { identity } : {}) }
+  }
+
+  if (value.op !== 'update' && value.op !== 'block') {
+    throw new Error('matrix_command_invalid')
+  }
+
+  if (!hasOnlyKeys(value, ['kind', 'op', 'input', 'identity'])) {
+    throw new Error('matrix_command_invalid')
+  }
+
+  const identity = parseMatrixOptionalIdentity(value.identity)
+
+  if (value.op === 'update') {
+    const input = parseAssistantReachUpdateInput(value.input)
+
+    if (!input) {
+      throw new Error('matrix_command_invalid')
+    }
+
+    return { op: 'update', input, ...(identity ? { identity } : {}) }
+  }
+
+  const input = parseAssistantReachBlockInput(value.input, identity?.userId)
+
+  if (!input) {
+    throw new Error('matrix_command_invalid')
+  }
+
+  return { op: 'block', input, ...(identity ? { identity } : {}) }
+}
+
 /** Closed IPC envelope validator for `kind: 'peer-bots'`. */
 export function parseMatrixPeerBotIpc(value: unknown): {
   input: MatrixPeerBotRequest
@@ -1552,6 +1615,50 @@ export function parseMatrixContactsIpc(value: unknown): {
     }
 
     return { action: { op: 'remove', contactId: value.contactId, input }, ...(identity ? { identity } : {}) }
+  }
+
+  throw new Error('matrix_command_invalid')
+}
+
+/** Closed IPC envelope validator for `kind: 'chat-memory'` (`atum.chat-memory/1`). */
+export function parseMatrixChatMemoryIpc(value: unknown): {
+  action: MatrixChatMemoryAction
+  identity?: MatrixIdentity
+} {
+  if (!isPlainRecord(value) || value.kind !== 'chat-memory' || typeof value.op !== 'string') {
+    throw new Error('matrix_command_invalid')
+  }
+
+  const identity = parseMatrixOptionalIdentity(value.identity)
+
+  if (value.op === 'list') {
+    if (!hasOnlyKeys(value, ['kind', 'op', 'identity'])) {
+      throw new Error('matrix_command_invalid')
+    }
+
+    return { action: { op: 'list' }, ...(identity ? { identity } : {}) }
+  }
+
+  if (value.op === 'readRoom') {
+    if (!hasOnlyKeys(value, ['kind', 'op', 'roomId', 'identity']) || !isValidChatMemoryRoomId(value.roomId)) {
+      throw new Error('matrix_command_invalid')
+    }
+
+    return { action: { op: 'readRoom', roomId: value.roomId }, ...(identity ? { identity } : {}) }
+  }
+
+  if (value.op === 'set') {
+    if (!hasOnlyKeys(value, ['kind', 'op', 'input', 'identity'])) {
+      throw new Error('matrix_command_invalid')
+    }
+
+    const input = parseChatMemoryPutRequest(value.input)
+
+    if (!input) {
+      throw new Error('matrix_command_invalid')
+    }
+
+    return { action: { op: 'set', input }, ...(identity ? { identity } : {}) }
   }
 
   throw new Error('matrix_command_invalid')

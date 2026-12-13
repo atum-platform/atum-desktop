@@ -47,7 +47,9 @@ import type {
   MatrixAppNotSent
 } from './matrix-apps'
 import type { MatrixAssistantCardsBridge } from './matrix-assistant-card'
+import type { MatrixAssistantReachBridge } from './matrix-assistant-reach'
 import type { MatrixAwarenessBridge, MatrixAwarenessControlCommand } from './matrix-awareness-controls'
+import type { MatrixChatMemoryBridge } from './matrix-chat-memory'
 import type {
   MatrixCheckInChange,
   MatrixCheckInFeedbackChange,
@@ -2446,12 +2448,16 @@ export interface MatrixUiBridge {
   companyPeopleRoles?: MatrixCompanyPeopleRolesBridge
   googleConnections?: MatrixGoogleConnectionBridge
   aliases?: MatrixAliasBridge
+  /** REQ-AGENT-INCOGNITO-01 (`atum.chat-memory/1`): per-chat memory pause control and §9.2 send authority. */
+  chatMemory?: MatrixChatMemoryBridge
   /** REQ-CONTACT-MANAGEMENT-01 (`atum.contacts/1`): personal contacts book. */
   contacts?: MatrixContactsBridge
   /** MSG-SLICE-4 / MSG-SLICE-5: verified assistant owner attribution lookup. */
   agentAttribution?: MatrixAgentAttributionBridge
   /** MSG-SLICE-4: Friend's Bot warm outbound intro and guest contact management. */
   guestIntro?: MatrixGuestIntroBridge
+  /** D2 (#1220): contacts reachability and per-person assistant block, when this build offers them. */
+  assistantReach?: MatrixAssistantReachBridge
   /** MSG-SLICE-5: Cross-owner Bot-to-Bot bilateral consent and room management. */
   peerBots?: MatrixPeerBotBridge
   /** Native Synapse people directory plus the one exact-email MAS seam. */

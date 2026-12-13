@@ -365,6 +365,35 @@ const bridge: MatrixUiBridge = {
       void Promise.resolve(ipcRenderer.invoke(channel.ui, { kind: 'aliasDiagnostic', value: line })).catch(() => {})
     }
   },
+  chatMemory: {
+    list: identity =>
+      ipcRenderer.invoke(channel.ui, {
+        kind: 'chat-memory',
+        op: 'list',
+        ...(identity ? { identity: { userId: identity.userId, deviceId: identity.deviceId } } : {})
+      }),
+    readRoom: (roomId, identity) =>
+      ipcRenderer.invoke(channel.ui, {
+        kind: 'chat-memory',
+        op: 'readRoom',
+        roomId,
+        ...(identity ? { identity: { userId: identity.userId, deviceId: identity.deviceId } } : {})
+      }),
+    set: (input, identity) => {
+      // Reject malformed mutations before projection can turn them into valid requests.
+      if (!input || typeof input !== 'object' ||
+          Object.keys(input).some(key => !['v', 'roomId', 'excluded', 'expectedGeneration', 'requestId'].includes(key))) {
+        return Promise.resolve({ outcome: 'invalid' })
+      }
+
+      return ipcRenderer.invoke(channel.ui, {
+        kind: 'chat-memory',
+        op: 'set',
+        input,
+        ...(identity ? { identity: { userId: identity.userId, deviceId: identity.deviceId } } : {})
+      })
+    }
+  },
   contacts: {
     list: identity =>
       ipcRenderer.invoke(channel.ui, {
@@ -471,6 +500,44 @@ const bridge: MatrixUiBridge = {
           enabled: input.enabled,
           monthlyMicroUsd: input.monthlyMicroUsd
         },
+        ...(identity ? { identity: { userId: identity.userId, deviceId: identity.deviceId } } : {})
+      })
+  },
+  assistantReach: {
+    read: (assistantId, identity) =>
+      ipcRenderer.invoke(channel.ui, {
+        kind: 'assistant-reach',
+        op: 'read',
+        assistantId,
+        ...(identity ? { identity: { userId: identity.userId, deviceId: identity.deviceId } } : {})
+      }),
+    update: (input, identity) =>
+      ipcRenderer.invoke(channel.ui, {
+        kind: 'assistant-reach',
+        op: 'update',
+        input:
+          input && typeof input === 'object'
+            ? {
+                assistantId: input.assistantId,
+                expectedRevision: input.expectedRevision,
+                audienceMode: input.audienceMode,
+                contactsReach: input.contactsReach,
+                ...(input.contactMonthlyMicroUsd !== undefined ? { contactMonthlyMicroUsd: input.contactMonthlyMicroUsd } : {}),
+                ...(input.contactsMonthlyBudgetMicroUsd !== undefined
+                  ? { contactsMonthlyBudgetMicroUsd: input.contactsMonthlyBudgetMicroUsd }
+                  : {})
+              }
+            : input,
+        ...(identity ? { identity: { userId: identity.userId, deviceId: identity.deviceId } } : {})
+      }),
+    block: (input, identity) =>
+      ipcRenderer.invoke(channel.ui, {
+        kind: 'assistant-reach',
+        op: 'block',
+        input:
+          input && typeof input === 'object'
+            ? { assistantId: input.assistantId, visitorMxid: input.visitorMxid, blockAllAssistants: input.blockAllAssistants }
+            : input,
         ...(identity ? { identity: { userId: identity.userId, deviceId: identity.deviceId } } : {})
       })
   },

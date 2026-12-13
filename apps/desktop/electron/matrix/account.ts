@@ -54,6 +54,12 @@ import type {
 import type { MatrixVerifiedAgentAttribution } from '../../shared/matrix-agent-attribution'
 import type { MatrixAliasChange, MatrixAliasRequest } from '../../shared/matrix-aliases'
 import { isCanonicalMatrixRoomId } from '../../shared/matrix-app-bot-dm'
+import type {
+  AssistantReachBlockInput,
+  AssistantReachBlockReceipt,
+  AssistantReachPolicy,
+  AssistantReachUpdateInput
+} from '../../shared/matrix-assistant-reach'
 import type { MatrixCompanyMutation, MatrixCompanyNativeFamily, MatrixCompanyRequest } from '../../shared/matrix-company'
 import type { MatrixCompanyIntentJournal, MatrixCompanyNativeContext } from '../../shared/matrix-company-ai'
 import { MatrixCompanyNativeError, parseMatrixCompanyAIRequest } from '../../shared/matrix-company-ai'
@@ -133,11 +139,22 @@ import {
   readMatrixAgentRoutines
 } from './agent-routines'
 import { MatrixAliasError, parseMatrixAliasRequest, requestMatrixAlias } from './aliases'
+import {
+  AssistantReachError,
+  requestAssistantContactBlock,
+  requestAssistantReachRead,
+  requestAssistantReachUpdate
+} from './assistant-reach'
 import { authorizeNative, type NativeGrant } from './authorization'
 import {
   readMatrixBackgroundSweepSetting,
   writeMatrixBackgroundSweepSetting
 } from './background-sweep-settings'
+import {
+  type MatrixChatMemoryAction,
+  type MatrixChatMemoryResult,
+  requestChatMemory
+} from './chat-memory'
 import { isMatrixCompanyMutation, MatrixCompanyError, parseMatrixCompanyRequest, requestMatrixCompany } from './company'
 import { requestMatrixCompanyAI } from './company-ai'
 import { requestMatrixCompanyBoard } from './company-board'
@@ -4262,6 +4279,60 @@ export class MatrixAccount {
     )
   }
 
+  /** D2 (#1220): one owned assistant's access policy, with the contacts-reach fields when Shell offers them. */
+  async assistantReachRead(
+    assistantId: string,
+    signal: AbortSignal,
+    expectedIdentity?: MatrixIdentity
+  ): Promise<AssistantReachPolicy> {
+    return this.runBotCommsDomain(
+      signal,
+      expectedIdentity,
+      {
+        authentication: () => new AssistantReachError('authentication'),
+        cancelled: () => new AssistantReachError('cancelled'),
+        isAuthentication: error => error instanceof AssistantReachError && error.code === 'authentication'
+      },
+      (resource, grant) => requestAssistantReachRead(resource, grant, assistantId, signal)
+    )
+  }
+
+  /** D2 (#1220): the owner's explicit reach switch and monthly ceilings. Never sent without an owner action. */
+  async assistantReachUpdate(
+    input: AssistantReachUpdateInput,
+    signal: AbortSignal,
+    expectedIdentity?: MatrixIdentity
+  ): Promise<AssistantReachPolicy> {
+    return this.runBotCommsDomain(
+      signal,
+      expectedIdentity,
+      {
+        authentication: () => new AssistantReachError('authentication'),
+        cancelled: () => new AssistantReachError('cancelled'),
+        isAuthentication: error => error instanceof AssistantReachError && error.code === 'authentication'
+      },
+      (resource, grant) => requestAssistantReachUpdate(resource, grant, input, signal)
+    )
+  }
+
+  /** D2 (#1220): block one person from this assistant (or all of the owner's). */
+  async assistantReachBlock(
+    input: AssistantReachBlockInput,
+    signal: AbortSignal,
+    expectedIdentity?: MatrixIdentity
+  ): Promise<AssistantReachBlockReceipt> {
+    return this.runBotCommsDomain(
+      signal,
+      expectedIdentity,
+      {
+        authentication: () => new AssistantReachError('authentication'),
+        cancelled: () => new AssistantReachError('cancelled'),
+        isAuthentication: error => error instanceof AssistantReachError && error.code === 'authentication'
+      },
+      (resource, grant, owner) => requestAssistantContactBlock(resource, grant, input, signal, { ownerMxid: owner.userId })
+    )
+  }
+
   /** MSG-SLICE-5: list, propose, accept, or revoke cross-owner peer-bot rooms. */
   async peerBots(
     input: MatrixPeerBotRequest,
@@ -4381,6 +4452,107 @@ export class MatrixAccount {
     }
 
     return isLive() ? result : { outcome: 'unavailable' }
+  }
+
+  /** REQ-AGENT-INCOGNITO-01 (`atum.chat-memory/1`): account-fenced per-chat memory operations. */
+  async chatMemory(
+    action: MatrixChatMemoryAction,
+    signal: AbortSignal,
+    expectedIdentity?: MatrixIdentity
+  ): Promise<MatrixChatMemoryResult> {
+    if (signal.aborted) {
+      return { outcome: 'unknown', reason: 'timeout' }
+    }
+
+    const scope = this.appScope()
+    const resource = this.config.domain?.resource
+
+    if (!scope || !resource) {
+      return { outcome: 'unauthorized' }
+    }
+
+    let owner: AccountRecord
+
+    try {
+      owner = this.domainOwner()
+    } catch {
+      return { outcome: 'unauthorized' }
+    }
+
+    if (
+      expectedIdentity &&
+      (owner.userId !== expectedIdentity.userId || owner.deviceId !== expectedIdentity.deviceId)
+    ) {
+      return { outcome: 'unauthorized' }
+    }
+
+    let grant: DomainGrant
+
+    try {
+      grant = await this.agentGrant()
+    } catch (error) {
+      return error instanceof Error && error.message === 'matrix_domain_signed_out'
+        ? { outcome: 'unauthorized' }
+        : { outcome: 'unknown', reason: 'unavailable' }
+    }
+
+    const isLive = (): boolean => {
+      if (signal.aborted) {
+        return false
+      }
+
+      const currentScope = this.appScope()
+      let currentOwner: AccountRecord
+
+      try {
+        currentOwner = this.domainOwner()
+      } catch {
+        return false
+      }
+
+      return Boolean(
+        currentScope &&
+          currentScope.accountKey === scope.accountKey &&
+          currentScope.generation === scope.generation &&
+          currentOwner.userId === owner.userId &&
+          currentOwner.deviceId === owner.deviceId &&
+          currentOwner.storageKey === owner.storageKey &&
+          this.domainGrant(currentOwner)?.sessionId === grant.sessionId
+      )
+    }
+
+    if (!isLive()) {
+      return { outcome: 'unknown', reason: 'unavailable' }
+    }
+
+    let result = await requestChatMemory(resource, grant, action, signal)
+
+    // Only idempotent GET reads may refresh and retry once on 401; never silently
+    // re-issue PUT toggles behind the renderer store's retry & conflict fence.
+    const isRead = action.op === 'list' || action.op === 'readRoom'
+
+    if (result.outcome === 'unauthorized' && isRead) {
+      if (!isLive()) {
+        return { outcome: 'unknown', reason: 'unavailable' }
+      }
+
+      try {
+        const current = this.requireDomainGrant()
+        grant = current.accessToken === grant.accessToken ? await this.refreshDomain() : current
+      } catch (error) {
+        return error instanceof Error && error.message === 'matrix_domain_signed_out'
+          ? { outcome: 'unauthorized' }
+          : { outcome: 'unknown', reason: 'unavailable' }
+      }
+
+      if (!isLive()) {
+        return { outcome: 'unknown', reason: 'unavailable' }
+      }
+
+      result = await requestChatMemory(resource, grant, action, signal)
+    }
+
+    return isLive() ? result : { outcome: 'unknown', reason: 'unavailable' }
   }
 
   private companyJournalKey(): string {

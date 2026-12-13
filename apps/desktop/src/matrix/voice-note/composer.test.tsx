@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 
 import type { MatrixCommand, MatrixUiBridge } from '../../../shared/matrix'
@@ -8,15 +8,15 @@ import { startMatrixVoiceRecording } from './recording'
 
 vi.mock('./recording', () => ({ startMatrixVoiceRecording: vi.fn() }))
 
-function ComposerFixture() {
-  const voice = useMatrixVoiceNote('!room:test')
+function ComposerFixture({ check }: { check?: () => Promise<boolean> }) {
+  const voice = useMatrixVoiceNote('!room:test', undefined, check)
 
   return voice.state.kind === 'idle'
     ? <MatrixVoiceStart start={() => void voice.start()} />
     : <MatrixVoiceLedge disabled={false} voice={voice} />
 }
 
-function fixture(granted = true) {
+function fixture(granted = true, check?: () => Promise<boolean>) {
   const command = vi.fn<(input: MatrixCommand) => Promise<unknown>>(async () => '$sent')
   const transcribe = vi.fn()
   const microphone = vi.fn(async () => granted)
@@ -36,7 +36,7 @@ function fixture(granted = true) {
   }
 
   vi.mocked(startMatrixVoiceRecording).mockReturnValue(recorder)
-  render(<ComposerFixture />)
+  render(<ComposerFixture check={check} />)
 
   return { command, draft, getUserMedia, microphone, recorder, transcribe }
 }
@@ -68,6 +68,22 @@ it('releases the capture once the recording stops, and never releases a refused 
   fireEvent.click(await screen.findByRole('button', { name: 'Stop recording' }))
   await screen.findByRole('button', { name: 'Play voice note' })
   expect(f.microphone.mock.calls).toEqual([['!room:test', 'voiceNote'], ['!room:test', 'release']])
+})
+
+it('does not upload a discarded recording after a delayed send check or start a second check', async () => {
+  let release!: (value: boolean) => void
+  const check = vi.fn(() => new Promise<boolean>(resolve => { release = resolve }))
+  const f = fixture(true, check)
+  fireEvent.click(screen.getByRole('button', { name: 'Record voice note' }))
+  fireEvent.click(await screen.findByRole('button', { name: 'Stop recording' }))
+  const send = await screen.findByRole('button', { name: 'Send voice note' })
+  fireEvent.click(send)
+  fireEvent.click(send)
+  expect(check).toHaveBeenCalledOnce()
+  fireEvent.click(screen.getByRole('button', { name: 'Discard voice note' }))
+  await act(async () => release(true))
+  expect(f.command).not.toHaveBeenCalled()
+  expect(screen.getByRole('button', { name: 'Record voice note' })).toBeTruthy()
 })
 
 it('reviews a playable note and uploads only after Send', async () => {

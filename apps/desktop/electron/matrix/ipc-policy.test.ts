@@ -13,6 +13,8 @@ import {
   matrixOpenLink,
   matrixPdfBelowTitlebar,
   matrixSaveDialogFilename,
+  parseMatrixAssistantReachIpc,
+  parseMatrixChatMemoryIpc,
   parseMatrixCommand,
   parseMatrixNewSignInDismiss,
   parseMatrixNotificationHint,
@@ -1608,6 +1610,96 @@ describe('invite privacy command and notification hint boundary', () => {
       { kind: 'send', roomId: '!r:test', body: 'Yes', roomMention: true, botApiReply: { appId, sourceEventId: '$rich-1' } }
     ]) {
       expect(() => parseMatrixCommand(bad)).toThrow('matrix_command_invalid')
+    }
+  })
+
+  it('validates per-chat memory IPC envelopes strictly and rejects owner, aliases, and extra fields (T6.7)', () => {
+    const roomId = '!personal1:chat.example'
+    const requestId = '11111111-1111-4111-8111-1111111111aa'
+    const identity = { userId: '@alice:test', deviceId: 'DEV_A' }
+
+    expect(parseMatrixChatMemoryIpc({ kind: 'chat-memory', op: 'list', identity })).toEqual({
+      action: { op: 'list' },
+      identity
+    })
+    expect(parseMatrixChatMemoryIpc({ kind: 'chat-memory', op: 'readRoom', roomId, identity })).toEqual({
+      action: { op: 'readRoom', roomId },
+      identity
+    })
+    expect(
+      parseMatrixChatMemoryIpc({
+        kind: 'chat-memory',
+        op: 'set',
+        input: { v: 1, roomId, excluded: true, expectedGeneration: 0, requestId },
+        identity
+      })
+    ).toEqual({
+      action: { op: 'set', input: { v: 1, roomId, excluded: true, expectedGeneration: 0, requestId } },
+      identity
+    })
+
+    for (const bad of [
+      { kind: 'chat-memory', op: 'list', extra: true },
+      { kind: 'chat-memory', op: 'readRoom', roomId: '#alias:chat.example' },
+      {
+        kind: 'chat-memory',
+        op: 'set',
+        input: { v: 1, roomId, excluded: true, expectedGeneration: 0, requestId, owner: 'forged' }
+      },
+      {
+        kind: 'chat-memory',
+        op: 'set',
+        input: { v: 1, roomId, excluded: true, expectedGeneration: 0, requestId: '11111111-1111-4111-8111-11111111111A' }
+      },
+      { kind: 'chat-memory', op: 'delete' }
+    ]) {
+      expect(() => parseMatrixChatMemoryIpc(bad)).toThrow('matrix_command_invalid')
+    }
+  })
+})
+
+describe('assistant reach IPC envelope (D2, #1220)', () => {
+  const assistantId = '0b6f5c9b-1c2d-4e5f-8a9b-0c1d2e3f4a5b'
+  const identity = { userId: '@owner:test', deviceId: 'DEV' }
+
+  it('accepts read, update and block with only their closed fields', () => {
+    expect(parseMatrixAssistantReachIpc({ kind: 'assistant-reach', op: 'read', assistantId, identity })).toEqual({
+      op: 'read',
+      assistantId,
+      identity
+    })
+    expect(
+      parseMatrixAssistantReachIpc({
+        kind: 'assistant-reach',
+        op: 'update',
+        input: { assistantId, expectedRevision: 2, audienceMode: 'friends', contactsReach: true, contactMonthlyMicroUsd: 500_000 }
+      })
+    ).toEqual({
+      op: 'update',
+      input: { assistantId, expectedRevision: 2, audienceMode: 'friends', contactsReach: true, contactMonthlyMicroUsd: 500_000 }
+    })
+    expect(
+      parseMatrixAssistantReachIpc({
+        kind: 'assistant-reach',
+        op: 'block',
+        input: { assistantId, visitorMxid: '@binh:test', blockAllAssistants: true },
+        identity
+      })
+    ).toEqual({ op: 'block', input: { assistantId, visitorMxid: '@binh:test', blockAllAssistants: true }, identity })
+  })
+
+  it('refuses an unblock op (no #1220 route), stray keys, a self-block and reach on only_me', () => {
+    const refused = [
+      { kind: 'assistant-reach', op: 'unblock', input: { assistantId, visitorMxid: '@binh:test' } },
+      { kind: 'assistant-reach', op: 'read', assistantId, url: 'https://evil.test' },
+      { kind: 'assistant-reach', op: 'read', assistantId: 'not-a-uuid' },
+      { kind: 'assistant-reach', op: 'block', input: { assistantId, visitorMxid: '@owner:test', blockAllAssistants: false }, identity },
+      { kind: 'assistant-reach', op: 'update', input: { assistantId, expectedRevision: 2, audienceMode: 'only_me', contactsReach: true } },
+      { kind: 'guest-list', op: 'read', assistantId }
+    ]
+
+    for (const value of refused) {
+      expect(() => parseMatrixAssistantReachIpc(value)).toThrow('matrix_command_invalid')
     }
   })
 })

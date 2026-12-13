@@ -390,6 +390,25 @@ function LiveDialog({
 }
 
 describe('saving someone', () => {
+  it('discloses primary assistant reach before saving a new contact', async () => {
+    const { bridge, store } = await readyStore([])
+    const principal = 'b49abe59-81ab-4f2d-9aa1-d8067ec9ef15'
+    const read = vi.fn(async () => ({ ok: true, policy: { supported: true, contactsReach: true } }))
+    window.atumMatrix = { ...window.atumMatrix, assistantReach: { read } } as unknown as MatrixUiBridge
+
+    const view = snapshot({
+      agents: [{
+        principal, assistantId: '6e6d919b-a274-4b68-843c-cdb4cda7409e', userId: atumId, isDefault: true,
+        ready: true, hermes: 'ready', atumModel: true
+      }]
+    })
+
+    renderLiveDialog(store, { view: 'save', matrixUser: linhId, name: 'Linh Trần' }, view)
+    expect(await screen.findByText('Linh Trần will be able to message your assistant.')).toBeTruthy()
+    expect(read).toHaveBeenCalledWith(principal, view.identity)
+    expect(bridge.save).not.toHaveBeenCalled()
+  })
+
   it('finds a person already talked to, prefills their name, fills a suggestion, and saves', async () => {
     const { bridge, store } = await readyStore([])
     renderLiveDialog(store, { view: 'list' })

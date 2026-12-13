@@ -41,6 +41,7 @@ import { AboutSection, type PersonaChange } from './about-section'
 import type { AssistantCardControlSlots } from './agent-controls'
 import { BackgroundSweepRow } from './background-sweep-row'
 import { CardHandle, CardMenu, type CardPhotoActions, useAgentHandle } from './card-menu'
+import { ContactsReachRow } from './contacts-reach-row'
 import { type AssistantCardCopy, useAssistantCardCopy } from './copy'
 import { GuestIntroRow } from './guest-intro-dialog'
 import { ModelDestinationsRow } from './model-destinations-row'
@@ -944,6 +945,11 @@ function CardSections({
 
     if (window.atumMatrix?.peerBots) {
       others.push(<PeerBotsRow agent={agent} key="peer-bots" name={name} snapshot={snapshot} />)
+    }
+
+    // D2: "Let saved contacts message my assistant". Renders nothing until Shell offers it.
+    if (window.atumMatrix?.assistantReach) {
+      others.push(<ContactsReachRow agent={agent} key="contacts-reach" snapshot={snapshot} />)
     }
   }
 
