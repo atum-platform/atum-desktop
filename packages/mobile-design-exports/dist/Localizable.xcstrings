@@ -94762,31 +94762,31 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "{count} people"
+            "value": "%1$lld people"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "{count}人のメンバー"
+            "value": "%1$lld人のメンバー"
           }
         },
         "vi": {
           "stringUnit": {
             "state": "translated",
-            "value": "{count} thành viên"
+            "value": "%1$lld thành viên"
           }
         },
         "zh": {
           "stringUnit": {
             "state": "translated",
-            "value": "{count} 位成员"
+            "value": "%1$lld 位成员"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "{count} 位成員"
+            "value": "%1$lld 位成員"
           }
         }
       }
@@ -95748,31 +95748,31 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Showing {shown} of {total}"
+            "value": "Showing %1$lld of %2$lld"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "{total}人中 {shown}人を表示"
+            "value": "%2$lld人中 %1$lld人を表示"
           }
         },
         "vi": {
           "stringUnit": {
             "state": "translated",
-            "value": "Hiển thị {shown}/{total}"
+            "value": "Hiển thị %1$lld/%2$lld"
           }
         },
         "zh": {
           "stringUnit": {
             "state": "translated",
-            "value": "显示 {shown}/{total} 位"
+            "value": "显示 %1$lld/%2$lld 位"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "顯示 {shown}/{total} 位"
+            "value": "顯示 %1$lld/%2$lld 位"
           }
         }
       }
@@ -95782,31 +95782,31 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Leads {channel}"
+            "value": "Leads %1$@"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "{channel} のリード"
+            "value": "%1$@ のリード"
           }
         },
         "vi": {
           "stringUnit": {
             "state": "translated",
-            "value": "Phụ trách {channel}"
+            "value": "Phụ trách %1$@"
           }
         },
         "zh": {
           "stringUnit": {
             "state": "translated",
-            "value": "负责 {channel}"
+            "value": "负责 %1$@"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "負責 {channel}"
+            "value": "負責 %1$@"
           }
         }
       }
@@ -95816,31 +95816,31 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Leads {count} channels"
+            "value": "Leads %1$lld channels"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "{count}件のチャンネルをリード"
+            "value": "%1$lld件のチャンネルをリード"
           }
         },
         "vi": {
           "stringUnit": {
             "state": "translated",
-            "value": "Phụ trách {count} kênh"
+            "value": "Phụ trách %1$lld kênh"
           }
         },
         "zh": {
           "stringUnit": {
             "state": "translated",
-            "value": "负责 {count} 个频道"
+            "value": "负责 %1$lld 个频道"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "負責 {count} 個頻道"
+            "value": "負責 %1$lld 個頻道"
           }
         }
       }
@@ -96326,31 +96326,31 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Reports to {name}"
+            "value": "Reports to %1$@"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "上長：{name}"
+            "value": "上長：%1$@"
           }
         },
         "vi": {
           "stringUnit": {
             "state": "translated",
-            "value": "Báo cáo cho {name}"
+            "value": "Báo cáo cho %1$@"
           }
         },
         "zh": {
           "stringUnit": {
             "state": "translated",
-            "value": "向 {name} 汇报"
+            "value": "向 %1$@ 汇报"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "向 {name} 彙報"
+            "value": "向 %1$@ 彙報"
           }
         }
       }
@@ -97346,31 +97346,31 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "{count} contacts"
+            "value": "%1$lld contacts"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "{count}件の連絡先"
+            "value": "%1$lld件の連絡先"
           }
         },
         "vi": {
           "stringUnit": {
             "state": "translated",
-            "value": "{count} liên hệ"
+            "value": "%1$lld liên hệ"
           }
         },
         "zh": {
           "stringUnit": {
             "state": "translated",
-            "value": "{count} 位联系人"
+            "value": "%1$lld 位联系人"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "{count} 位聯絡人"
+            "value": "%1$lld 位聯絡人"
           }
         }
       }

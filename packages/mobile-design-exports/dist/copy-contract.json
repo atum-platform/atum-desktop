@@ -5761,7 +5761,12 @@
     "src.matrix.company-people-roles.copy.copies.clearFieldAction": [],
     "src.matrix.company-people-roles.copy.copies.conflictKeepMyChangesAction": [],
     "src.matrix.company-people-roles.copy.copies.conflictUseLatestAction": [],
-    "src.matrix.company-people-roles.copy.copies.count": [],
+    "src.matrix.company-people-roles.copy.copies.count": [
+      {
+        "kind": "number",
+        "nullable": false
+      }
+    ],
     "src.matrix.company-people-roles.copy.copies.countOne": [],
     "src.matrix.company-people-roles.copy.copies.deniedBody": [],
     "src.matrix.company-people-roles.copy.copies.deniedTitle": [],
@@ -5790,9 +5795,28 @@
     "src.matrix.company-people-roles.copy.copies.filterChannelLeads": [],
     "src.matrix.company-people-roles.copy.copies.filterEmptyBody": [],
     "src.matrix.company-people-roles.copy.copies.filterEmptyTitle": [],
-    "src.matrix.company-people-roles.copy.copies.filteredCount": [],
-    "src.matrix.company-people-roles.copy.copies.leadsChannel": [],
-    "src.matrix.company-people-roles.copy.copies.leadsChannelsCount": [],
+    "src.matrix.company-people-roles.copy.copies.filteredCount": [
+      {
+        "kind": "number",
+        "nullable": false
+      },
+      {
+        "kind": "number",
+        "nullable": false
+      }
+    ],
+    "src.matrix.company-people-roles.copy.copies.leadsChannel": [
+      {
+        "kind": "string",
+        "nullable": false
+      }
+    ],
+    "src.matrix.company-people-roles.copy.copies.leadsChannelsCount": [
+      {
+        "kind": "number",
+        "nullable": false
+      }
+    ],
     "src.matrix.company-people-roles.copy.copies.leadsChannelsCountOne": [],
     "src.matrix.company-people-roles.copy.copies.loadFailedBody": [],
     "src.matrix.company-people-roles.copy.copies.loadFailedTitle": [],
@@ -5807,7 +5831,12 @@
     "src.matrix.company-people-roles.copy.copies.reportsToChangeAction": [],
     "src.matrix.company-people-roles.copy.copies.reportsToHelper": [],
     "src.matrix.company-people-roles.copy.copies.reportsToLabel": [],
-    "src.matrix.company-people-roles.copy.copies.reportsToLine": [],
+    "src.matrix.company-people-roles.copy.copies.reportsToLine": [
+      {
+        "kind": "string",
+        "nullable": false
+      }
+    ],
     "src.matrix.company-people-roles.copy.copies.reportsToNoneOption": [],
     "src.matrix.company-people-roles.copy.copies.reportsToPickerSearchPlaceholder": [],
     "src.matrix.company-people-roles.copy.copies.reportsToPickerTitle": [],
@@ -5837,7 +5866,12 @@
     "src.matrix.contacts.copy.copies.chatInfoSavePrompt": [],
     "src.matrix.contacts.copy.copies.chatInfoSectionTitle": [],
     "src.matrix.contacts.copy.copies.clearFieldAction": [],
-    "src.matrix.contacts.copy.copies.count": [],
+    "src.matrix.contacts.copy.copies.count": [
+      {
+        "kind": "number",
+        "nullable": false
+      }
+    ],
     "src.matrix.contacts.copy.copies.countOne": [],
     "src.matrix.contacts.copy.copies.doneAction": [],
     "src.matrix.contacts.copy.copies.editAction": [],
