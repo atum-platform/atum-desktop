@@ -206,8 +206,11 @@ def protected_auxiliary_client(async_mode=False):
         current = protected_workspace_route()
         if current != route:
             raise WorkspaceRouteRequired("Atum account routing changed. Retry this operation.")
+        from agent.people_facts import strip_people_facts_markers
         allowed = {"messages", "temperature", "top_p", "max_tokens", "tools", "tool_choice", "timeout", "stop", "stream", "stream_options", "response_format"}
-        request = {key: value for key, value in kwargs.items() if key in allowed and value is not None}
+        request = strip_people_facts_markers(
+            {key: value for key, value in kwargs.items() if key in allowed and value is not None}
+        )
         request["model"] = route["model"]
         request["max_tokens"] = min(request.get("max_tokens") or 4096, 8192)
         request["extra_headers"] = managed_backend_headers(route["base_url"], session_id)

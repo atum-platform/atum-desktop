@@ -5,6 +5,7 @@ import type { AgentTaskBinding, AgentTaskMessage, AgentTaskOwnedAgent, AgentTask
 import type { AppDescriptor } from './app-catalog'
 import type { MatrixAppHistoryPage } from './app-history'
 import type { AppBotIntakeSetup, AppBotIntakeTarget, AppIntakeDraft } from './app-intake'
+import type { AppManageRoles } from './app-manage'
 import type { AppPanelPages } from './app-panel'
 import type { AppShortcutState, AppShortcutVisibility } from './app-shortcuts'
 import type { AppViewBridge } from './app-view/ipc'
@@ -177,6 +178,10 @@ export interface MatrixAppWorkspace {
 export interface MatrixAppMenu {
   pages?: AppPanelPages['pages']
   defaultPage?: string
+  /** Negotiated `atum.app-manage/1` roles (ids of `routes`); never among the Pages, opened signed only. */
+  manage?: AppManageRoles
+  /** The validated manifest declares a signed `atum.app-launch/2` profile (consent-gated pages, 0630). */
+  launchV2?: boolean
   app: AppDescriptor
   routes: Array<{ id: string; label: { vi: string; en: string }; icon: string; session: 'none' | 'required' }>
   /** Declared composer functions, including actions absent from the page menu. */

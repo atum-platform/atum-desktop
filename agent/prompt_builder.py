@@ -438,6 +438,14 @@ HERMES_AGENT_HELP_GUIDANCE_NO_SKILLS = (
     "(or read it yourself if you have a way to fetch web content)."
 )
 
+# Fixed cache-prefix-safe instruction (contains no facts): clarifies that current saved-contact
+# and team-role facts arrive solely in a per-message wire block, never from memory or prior turns.
+PEOPLE_FACTS_GUIDANCE = (
+    "Saved-contact and team-role facts appear only in a \"current people facts\" block on the "
+    "present message; with no block there are no current facts, and anything about a person's "
+    "relationship in earlier messages or memory is past dialogue and may be out of date."
+)
+
 
 # Keep the every-session memory scope even when task knowledge cannot be saved as a skill.
 def build_memory_guidance(

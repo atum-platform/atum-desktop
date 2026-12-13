@@ -675,6 +675,7 @@ describe('A4-S2D one-view container reuse, authority teardown, continuation guar
     const states: AppViewState[] = []
     const attached = new Set<unknown>()
     const launches: Array<{ app: string; routeId: string; code: number }> = []
+    const externals: string[] = []
     const telemetry: AppViewTelemetryRecord[] = []
     const editMenus: AppViewEditMenuCommand[][] = []
     const menuHandles: Array<{ close: Mock<() => void>; onClosed: () => void }> = []
@@ -743,7 +744,9 @@ describe('A4-S2D one-view container reuse, authority teardown, continuation guar
       }),
       userDataPath: '/disposable',
       readDirectory: async () => null,
-      openExternal: async () => {},
+      openExternal: async url => {
+        externals.push(url)
+      },
       ipcMain: { handle: () => {}, removeHandler: () => {} },
       createEgress: () => ({ ready: Promise.resolve(), close: () => {} }),
       showEditMenu: (items, onClosed) => {
@@ -934,6 +937,7 @@ describe('A4-S2D one-view container reuse, authority teardown, continuation guar
       states,
       attached,
       launches,
+      externals,
       telemetry,
       editMenus,
       menuHandles,
@@ -1700,5 +1704,263 @@ describe('A4-S2D one-view container reuse, authority teardown, continuation guar
     guest.events.emit('did-fail-load', {}, -105, 'ERR_NAME_NOT_RESOLVED', `${ORIGIN}/shop/v3`, true)
 
     expect(f.states.at(-1)).toEqual({ viewId, status: 'error', error: 'load_failed' })
+  })
+
+  describe('R3-A2: a management open is signed or nothing (atum.app-manage/1)', () => {
+    type Profile = 'atum.app-launch/1' | 'atum.app-launch/2'
+    type Link = 'never_linked' | 'linked'
+
+    /**
+     * The platform's answer for a launch: a v1 launch is never consent-gated; a v2 launch after
+     * withdrawal is refused `not_linked` (0630); nothing is issued for an account never linked
+     * through Atum on v1 (the Bot API room's plain page was the only way in).
+     */
+    function scenario(profile: Profile, link: Link, withdrawn: boolean) {
+      const f = s2dFixture({ launchProfile: profile, linkState: link, openRouteWithoutSession: () => true })
+      const refused = (profile === 'atum.app-launch/2' && withdrawn) || (profile === 'atum.app-launch/1' && link !== 'linked')
+
+      if (refused) {
+        f.setLaunchOverride(async () => {
+          throw new AppSurfaceError('not_linked', 403)
+        })
+      }
+
+      return { f, refused }
+    }
+
+    const plain = `${ORIGIN}/home`
+
+    it.each([
+      ['never-linked Bot API v1 room', 'atum.app-launch/1', 'never_linked', false],
+      ['never-linked Bot API v1 room, after withdrawal', 'atum.app-launch/1', 'never_linked', true],
+      ['linked v1 route', 'atum.app-launch/1', 'linked', false],
+      ['linked v1 route, after withdrawal', 'atum.app-launch/1', 'linked', true],
+      ['v2 route', 'atum.app-launch/2', 'never_linked', false],
+      ['v2 route, after withdrawal', 'atum.app-launch/2', 'never_linked', true]
+    ] as const)('%s: never the plain page; a signed launch or the refusal', async (_label, profile, link, withdrawn) => {
+      const { f, refused } = scenario(profile, link, withdrawn)
+      let launchCalls = 0
+      const realLaunch = refused
+        ? null
+        : (app: string, routeId: string) => {
+            launchCalls += 1
+            f.launches.push({ app, routeId, code: launchCalls })
+
+            return Promise.resolve({ launchUrl: `${ORIGIN}${LAUNCH_PATH}?code=${launchCalls}`, expiresAt: 10_000_000 })
+          }
+
+      if (realLaunch) {
+        f.setLaunchOverride(realLaunch)
+      } else {
+        f.setLaunchOverride(async () => {
+          launchCalls += 1
+          throw new AppSurfaceError('not_linked', 403)
+        })
+      }
+
+      const { viewId } = await f.controller.open({ app: 'demo', route_id: 'home', panelNavigation: true, purpose: 'manage' })
+      await f.settle()
+      const loaded = f.guests.flatMap(guest => guest.loaded)
+
+      expect(loaded).not.toContain(plain)
+      expect(launchCalls).toBeGreaterThanOrEqual(1)
+
+      if (refused) {
+        expect(loaded).toEqual([])
+        expect(f.states.at(-1)).toMatchObject({ viewId, status: 'error', error: 'not_linked' })
+      } else {
+        expect(loaded).toEqual([`${ORIGIN}${LAUNCH_PATH}?code=1`])
+        expect(f.launches).toEqual([{ app: 'demo', routeId: 'home', code: 1 }])
+      }
+    })
+
+    it.each([
+      ['never-linked Bot API v1 room', 'atum.app-launch/1', 'never_linked', plain],
+      ['linked v1 route', 'atum.app-launch/1', 'linked', `${ORIGIN}${LAUNCH_PATH}?code=1`],
+      ['v2 route', 'atum.app-launch/2', 'never_linked', `${ORIGIN}${LAUNCH_PATH}?code=1`]
+    ] as const)('an ordinary page keeps its legacy open: %s', async (_label, profile, link, expected) => {
+      const f = s2dFixture({ launchProfile: profile, linkState: link, openRouteWithoutSession: () => true })
+
+      await f.controller.open({ app: 'demo', route_id: 'home', panelNavigation: true })
+      await f.settle()
+
+      expect(f.guests.at(-1)!.loaded).toEqual([expected])
+      expect(f.launches).toHaveLength(expected === plain ? 0 : 1)
+    })
+
+    it('refuses a session-free route for a management open, and opens it plainly as an ordinary page', async () => {
+      const managed = s2dFixture({ launchProfile: 'atum.app-launch/1', linkState: 'never_linked', openRouteWithoutSession: () => true })
+      const { viewId } = await managed.controller.open({ app: 'demo', route_id: 'public', panelNavigation: true, purpose: 'manage' })
+      await managed.settle()
+
+      expect(managed.guests.flatMap(guest => guest.loaded)).toEqual([])
+      expect(managed.launches).toEqual([])
+      expect(managed.states.at(-1)).toEqual({ viewId, status: 'error', error: 'route_session_not_required' })
+
+      const ordinary = s2dFixture({ launchProfile: 'atum.app-launch/1', linkState: 'never_linked' })
+      await ordinary.controller.open({ app: 'demo', route_id: 'public', panelNavigation: true })
+      await ordinary.settle()
+      expect(ordinary.guests.at(-1)!.loaded).toEqual([`${ORIGIN}/public`])
+    })
+
+    it('treats a route this manifest names as a role as a management open even without the purpose', async () => {
+      const f = s2dFixture({ launchProfile: 'atum.app-launch/1', linkState: 'never_linked', openRouteWithoutSession: () => true })
+      f.setManifestOverride(async () => ({ ...f.buildManifest(), manage: { settingsRouteId: 'home' } }))
+      f.setLaunchOverride(async () => {
+        throw new AppSurfaceError('not_linked', 403)
+      })
+
+      const { viewId } = await f.controller.open({ app: 'demo', route_id: 'home', panelNavigation: true })
+      await f.settle()
+
+      expect(f.guests.flatMap(guest => guest.loaded)).not.toContain(plain)
+      expect(f.states.at(-1)).toMatchObject({ viewId, status: 'error', error: 'not_linked' })
+
+      // A route the manifest does not name keeps its legacy plain page in the same room.
+      const other = await f.controller.open({ app: 'demo', route_id: 'shop', panelNavigation: true, fresh: true })
+      await f.settle()
+      expect(f.guests.at(-1)!.loaded).toEqual([`${ORIGIN}/shop`])
+      expect(other.viewId).not.toBe(viewId)
+    })
+
+    it('never joins an ordinary in-flight opening of the same route, and keeps the purpose on a reused v2 view', async () => {
+      const f = s2dFixture({ launchProfile: 'atum.app-launch/2', linkState: 'never_linked' })
+      const { viewId, guest } = await f.openAndPaint('shop')
+
+      // Reused container: the role page is still a fresh signed launch.
+      const managed = await f.controller.open({ app: 'demo', route_id: 'home', panelNavigation: true, purpose: 'manage' })
+      await f.settle()
+      expect(managed.viewId).toBe(viewId)
+      expect(guest.loaded.at(-1)).toBe(`${ORIGIN}${LAUNCH_PATH}?code=2`)
+      expect(f.launches.map(launch => launch.routeId)).toEqual(['shop', 'home'])
+    })
+
+    describe('Open in browser never sends a management page out (P1-1)', () => {
+      it('refuses a successful (signed, painted) management view', async () => {
+        const f = s2dFixture({ launchProfile: 'atum.app-launch/2' })
+        const { viewId } = await f.openAndPaint('home', { purpose: 'manage' })
+
+        await expect(f.controller.external(viewId)).rejects.toThrow('navigation_blocked')
+        expect(f.externals).toEqual([])
+      })
+
+      it('refuses a refused management view (the typed refusal is on screen)', async () => {
+        const f = s2dFixture({ launchProfile: 'atum.app-launch/2' })
+        f.setLaunchOverride(async () => {
+          throw new AppSurfaceError('not_linked', 403)
+        })
+
+        const { viewId } = await f.controller.open({ app: 'demo', route_id: 'home', panelNavigation: true, purpose: 'manage' })
+        await f.settle()
+        expect(f.states.at(-1)).toMatchObject({ viewId, status: 'error', error: 'not_linked' })
+
+        await expect(f.controller.external(viewId)).rejects.toThrow('navigation_blocked')
+        expect(f.externals).toEqual([])
+      })
+
+      it('refuses a role main inferred from the manifest when the renderer sent no purpose', async () => {
+        const f = s2dFixture({ launchProfile: 'atum.app-launch/2' })
+        f.setManifestOverride(async () => ({ ...f.buildManifest(), manage: { accountRouteId: 'home' } }))
+        const { viewId } = await f.openAndPaint('home')
+
+        await expect(f.controller.external(viewId)).rejects.toThrow('navigation_blocked')
+        expect(f.externals).toEqual([])
+      })
+
+      it('refuses an ordinary view whose guest navigated onto a declared role page', async () => {
+        const f = s2dFixture({ launchProfile: 'atum.app-launch/2' })
+        f.setManifestOverride(async () => ({ ...f.buildManifest(), manage: { settingsRouteId: 'home' } }))
+        const { viewId, guest } = await f.openAndPaint('shop')
+        guest.url = `${ORIGIN}/home`
+
+        await expect(f.controller.external(viewId)).rejects.toThrow('navigation_blocked')
+        expect(f.externals).toEqual([])
+      })
+
+      it('refuses an ordinary route that shares its path with a declared management role (R2 P1-1)', async () => {
+        const f = s2dFixture({ launchProfile: 'atum.app-launch/2' })
+        f.setManifestOverride(async () => {
+          const base = f.buildManifest()
+          return {
+            ...base,
+            manifest: {
+              ...base.manifest,
+              routes: [
+                { id: 'profile', label: { vi: 'Hồ sơ', en: 'Profile' }, icon: 'user', path: '/account', placements: ['menu'], session: 'required' },
+                { id: 'account', label: { vi: 'Tài khoản', en: 'Account' }, icon: 'user', path: '/account/', placements: ['menu'], session: 'required' },
+                ...base.manifest.routes
+              ]
+            },
+            manage: { accountRouteId: 'account' }
+          }
+        })
+        const { viewId, guest } = await f.openAndPaint('profile')
+        guest.url = `${ORIGIN}/account`
+
+        await expect(f.controller.external(viewId)).rejects.toThrow('navigation_blocked')
+        expect(f.externals).toEqual([])
+      })
+
+      it('keeps Open in browser for an ordinary page', async () => {
+        const f = s2dFixture({ launchProfile: 'atum.app-launch/2' })
+        f.setManifestOverride(async () => ({ ...f.buildManifest(), manage: { settingsRouteId: 'home' } }))
+        const { viewId } = await f.openAndPaint('shop')
+
+        await f.controller.external(viewId)
+        expect(f.externals).toEqual([`${ORIGIN}/shop`])
+      })
+    })
+
+    describe('a recognised management view keeps its classification (P1-2)', () => {
+      it('a reload after the manifest drops the role (route kept) stays signed-only and keeps the refusal', async () => {
+        const f = s2dFixture({ launchProfile: 'atum.app-launch/1', linkState: 'never_linked', openRouteWithoutSession: () => true })
+        let roles: AppManifestResponse['manage'] = { settingsRouteId: 'home' }
+        f.setManifestOverride(async () => ({ ...f.buildManifest(), manage: roles }))
+        let launchCalls = 0
+        f.setLaunchOverride(async () => {
+          launchCalls += 1
+          throw new AppSurfaceError('not_linked', 403)
+        })
+
+        const { viewId } = await f.controller.open({ app: 'demo', route_id: 'home', panelNavigation: true })
+        await f.settle()
+        expect(f.states.at(-1)).toMatchObject({ viewId, status: 'error', error: 'not_linked' })
+
+        // The frozen contract lets a refresh omit the role while the route stays declared.
+        roles = null
+        await f.controller.reload(viewId)
+        await f.settle()
+
+        expect(f.guests.flatMap(guest => guest.loaded)).not.toContain(`${ORIGIN}/home`)
+        expect(launchCalls).toBe(2)
+        expect(f.states.at(-1)).toMatchObject({ viewId, status: 'error', error: 'not_linked' })
+        await expect(f.controller.external(viewId)).rejects.toThrow('navigation_blocked')
+      })
+
+      it('a same-route reopen without the purpose on a reused v2 view is not downgraded', async () => {
+        const f = s2dFixture({ launchProfile: 'atum.app-launch/2' })
+        const { viewId } = await f.openAndPaint('home', { purpose: 'manage' })
+
+        const again = await f.controller.open({ app: 'demo', route_id: 'home', panelNavigation: true })
+        await f.settle()
+        expect(again.viewId).toBe(viewId)
+        await expect(f.controller.external(viewId)).rejects.toThrow('navigation_blocked')
+
+        // A new selection of a different route is a new intent: an ordinary page again.
+        const page = await f.controller.open({ app: 'demo', route_id: 'shop', panelNavigation: true })
+        await f.settle()
+        expect(page.viewId).toBe(viewId)
+        f.guests.at(-1)!.url = `${ORIGIN}/shop`
+        await f.controller.external(viewId)
+        expect(f.externals).toEqual([`${ORIGIN}/shop`])
+      })
+    })
+
+    it('rejects an unknown purpose before any work', async () => {
+      const f = s2dFixture()
+
+      await expect(f.controller.open({ app: 'demo', route_id: 'home', purpose: 'admin' as never })).rejects.toThrow('route_unknown')
+      expect(f.guests).toHaveLength(0)
+    })
   })
 })

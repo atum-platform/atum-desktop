@@ -16,6 +16,7 @@ import {
   parseAppCatalog
 } from '../../shared/app-catalog'
 import { APP_INTAKE_DIRECT_PROFILE, APP_INTAKE_NEGOTIATION_HEADER } from '../../shared/app-intake'
+import { APP_MANAGE_NEGOTIATION_HEADER, APP_MANAGE_PROFILE } from '../../shared/app-manage'
 import { APP_PANEL_NEGOTIATION_HEADER, APP_PANEL_PROFILE } from '../../shared/app-panel'
 import { APP_LAUNCH_NEGOTIATION_HEADER, APP_LAUNCH_NEGOTIATION_VALUE, APP_LAUNCH_REFUSALS, AppSurfaceError } from '../../shared/app-view/protocol'
 import type { AtumPersonalPet } from '../../shared/atum-account-pets'
@@ -2874,7 +2875,12 @@ export class MatrixAccount {
           ? { [APP_LAUNCH_NEGOTIATION_HEADER]: APP_LAUNCH_NEGOTIATION_VALUE }
           : {}),
         ...(resource.action === 'manifest'
-          ? { [APP_PANEL_NEGOTIATION_HEADER]: APP_PANEL_PROFILE, [APP_CHIPS_NEGOTIATION_HEADER]: APP_CHIPS_NEGOTIATION_VALUE }
+          ? {
+              [APP_PANEL_NEGOTIATION_HEADER]: APP_PANEL_PROFILE,
+              // An older Shell ignores it: the manifest and its pages stay exactly as before.
+              [APP_MANAGE_NEGOTIATION_HEADER]: APP_MANAGE_PROFILE,
+              [APP_CHIPS_NEGOTIATION_HEADER]: APP_CHIPS_NEGOTIATION_VALUE
+            }
           : {}),
         ...(resource.action === 'manifest' && options?.nativeIntake
           ? { [APP_INTAKE_NEGOTIATION_HEADER]: APP_INTAKE_DIRECT_PROFILE }

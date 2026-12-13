@@ -177,7 +177,9 @@ export function MatrixWorkbench({
   driveRequest,
   onDriveRequestClose,
   onAskDrivePreview,
-  onOpenDrive
+  onOpenDrive,
+  onConversationFail,
+  onConversationBackground
 }: {
   snapshot: MatrixSnapshot
   hidden: boolean
@@ -216,6 +218,10 @@ export function MatrixWorkbench({
   onAskDrivePreview?(request: MatrixDrivePreviewRequest): void
   /** The new tab's Files tool: Atum Drive, the file browser. Absent without Drive. */
   onOpenDrive?(): void
+  /** The chat's own failure reporter: with it, an app's panel offers the chat's Conversation controls. */
+  onConversationFail?(cause?: unknown): void
+  /** Opens the open chat's background picker (the chat header's own); absent where it cannot show. */
+  onConversationBackground?(): void
 }) {
   const { locale, t } = useI18n()
   const copy = useDocumentCopy()
@@ -1062,6 +1068,27 @@ export function MatrixWorkbench({
                     windowControls: compact || expanded ? windowControls : undefined,
                     focus: compact ? undefined : { active: expanded, onChange: onExpand },
                     onClose: closeWorkbench
+                  }
+                : undefined
+            }
+            conversation={
+              // The app chat's own room and handlers (slice 4): Pin, Notifications, Background.
+              room && room.membership === 'join' && onConversationFail
+                ? {
+                    room,
+                    fail: onConversationFail,
+                    ...(onConversationBackground
+                      ? {
+                          onBackground: () => {
+                            // The picker sits over the chat: focus mode gives the chat its column back first.
+                            if (expanded) {
+                              onExpand(false)
+                            }
+
+                            onConversationBackground()
+                          }
+                        }
+                      : {})
                   }
                 : undefined
             }
