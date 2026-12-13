@@ -30,6 +30,7 @@ import type { MatrixSnapshot } from '../../../shared/matrix'
 import { appOnboardingCopy, appOnboardingTerms } from '../../../shared/matrix-app-onboarding-copy'
 import { matrixDisplayMode } from '../../../shared/matrix-display-preferences'
 
+import { appBotSetupGuest, appBotSetupUpdateOnly } from './setup-reach'
 import { AppStartDialog } from './start-dialog'
 
 function parseBotStatus(value: unknown): AppBotStatus {
@@ -329,7 +330,7 @@ function AppBotSetup({ app, snapshot, onReadyChange }: AppBotSetupCardProps) {
   const botAvailable = Boolean(bot)
   const declaredIntake = app.intake_profile !== undefined
   const directIntake = app.intake_profile === APP_INTAKE_DIRECT_PROFILE
-  const guestEnabled = bot?.guest_enabled === true && !declaredIntake
+  const guestEnabled = appBotSetupGuest(app)
   const guestText = guestCopy[locale]
   const [guestBoundary, setGuestBoundary] = useState(false)
   const previousGuest = useRef<string | null>(null)
@@ -816,7 +817,7 @@ function AppBotSetup({ app, snapshot, onReadyChange }: AppBotSetupCardProps) {
   const botApp = { ...app, bot }
 
   // A disclosure this Atum has no words for cannot be agreed to here: the dialog says to update, with nothing to press.
-  if ((declaredIntake && !directIntake) || (!consentAccepted && bot.disclosure_version !== shownDisclosureVersion)) {
+  if (appBotSetupUpdateOnly(app, consentAccepted)) {
     return <AppStartDialog app={botApp} appearance={appearance} line={text.update(bot.display_name)} lineProps={{ 'data-app-bot-update': true }} />
   }
 

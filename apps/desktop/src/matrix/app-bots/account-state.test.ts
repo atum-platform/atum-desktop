@@ -368,7 +368,7 @@ describe('no per-app branching', () => {
   })
 
   it('names no app in the sections’ code or copy', () => {
-    for (const file of ['account-state.ts', 'manage-sections.tsx']) {
+    for (const file of ['account-state.ts', 'manage-sections.tsx', 'setup-reach.ts']) {
       const source = readFileSync(resolve(process.cwd(), 'src/matrix/app-bots', file), 'utf8')
 
       expect(source).not.toMatch(/\b(moon|andy|skinexa|river|zephyr|orchid|demoza|acme)\b/iu)
@@ -394,5 +394,173 @@ describe('R3-A3: the v2 withdrawal sentence', () => {
     ['a legacy-turn app', 'legacy_turn', true, false]
   ] as const)('with the switch on, %s -> %s', (_label, transport, launchV2, shown) => {
     expect(withdrawnV2Shown({ transport, launchV2, enforced: true })).toBe(shown)
+  })
+})
+
+describe('slice 5: Connect, Reconnect and Agree again (plan §4.4)', () => {
+  const reachable = { connect: true, consent: true }
+  const unreachable = { connect: false, consent: false }
+
+  it('offers Connect while never linked and Reconnect once disconnected, each only where the flow is reachable', () => {
+    const neverLinked = app({ mode: 'external_account', state: 'never_linked' })
+    const unlinked = app({ mode: 'external_account', state: 'unlinked' })
+
+    expect(accountView({ ...base, app: neverLinked, status: ok(status('required', 'never_linked')), reach: reachable })).toMatchObject({
+      state: 'notConnected',
+      connect: { action: 'connect', reachable: true }
+    })
+    expect(accountView({ ...base, app: unlinked, status: ok(status('required', 'unlinked')), reach: reachable })).toMatchObject({
+      state: 'disconnected',
+      connect: { action: 'reconnect', reachable: true }
+    })
+    // Unreachable: the view still carries the action, so the screen draws the line, never a button.
+    expect(accountView({ ...base, app: neverLinked, status: ok(status('required', 'never_linked')), reach: unreachable })).toMatchObject({
+      connect: { action: 'connect', reachable: false }
+    })
+  })
+
+  it('names the action from the link for a guest: Connect if never linked, Reconnect if disconnected', () => {
+    const guest = { guest: { enabled: true, state: 'ready' as const } }
+
+    for (const [link, action] of [['never_linked', 'connect'], ['unlinked', 'reconnect']] as const) {
+      expect(
+        accountView({
+          ...base,
+          app: app({ mode: 'external_account', state: link }, { guest_enabled: true }),
+          status: ok(status('accepted', link, guest)),
+          reach: reachable
+        })
+      ).toMatchObject({ state: 'guest', connect: { action, reachable: true } })
+    }
+  })
+
+  it('keeps the Bot API sign-in line and says the connection cannot be made here in an ordinary Bot API room', () => {
+    expect(
+      accountView({
+        ...base,
+        app: app({ mode: 'external_account', state: 'never_linked' }, { transport_mode: 'bot_api' }),
+        status: ok(status('required', 'never_linked')),
+        reach: unreachable
+      })
+    ).toMatchObject({ state: 'notConnectedBotApi', connect: { action: 'connect', reachable: false } })
+  })
+
+  it('never offers Connect while linked, loading, unable to check, stale, unknown or still reading the reach', () => {
+    const neverLinked = app({ mode: 'external_account', state: 'never_linked' })
+
+    expect(accountView({ ...base, app: app(), status: ok(status('accepted', 'linked')), reach: reachable })).toMatchObject({
+      state: 'connected',
+      connect: null
+    })
+    expect(
+      accountView({ ...base, app: app(), status: ok(status('accepted', 'linked', { ready: false })), reach: reachable })
+    ).toMatchObject({ state: 'finishing', connect: null })
+    expect(
+      accountView({ ...base, app: app(), status: ok(status('accepted', 'linked', { available: false })), reach: reachable })
+    ).toMatchObject({ state: 'needsAttention', connect: null })
+    expect(accountView({ ...base, app: neverLinked, status: { status: 'loading' }, reach: reachable })).toEqual({ kind: 'loading' })
+    expect(accountView({ ...base, app: neverLinked, status: { status: 'failed' }, reach: reachable })).toEqual({ kind: 'cantCheck' })
+    expect(
+      accountView({
+        ...base,
+        app: neverLinked,
+        status: { status: 'failed', cached: status('required', 'never_linked') },
+        reach: reachable
+      })
+    ).toMatchObject({ stale: true, connect: null })
+    expect(
+      accountView({
+        ...base,
+        app: neverLinked,
+        status: ok(status('required', 'never_linked')),
+        record: record({ unlink: 'unknown', observedAfter: false }),
+        reach: reachable
+      })
+    ).toMatchObject({ kind: 'unknown' })
+    expect(accountView({ ...base, app: neverLinked, status: ok(status('required', 'never_linked')), busy: true, reach: reachable })).toEqual({
+      kind: 'loading'
+    })
+    // The flow's reach is not known yet: nothing is drawn rather than a line that may be wrong.
+    expect(accountView({ ...base, app: neverLinked, status: ok(status('required', 'never_linked')), reach: null })).toMatchObject({
+      connect: null
+    })
+  })
+
+  it('offers Agree again while not given, accepted only at an older version, or withdrawn', () => {
+    const withdrawApp = app()
+
+    expect(permissionView({ app: withdrawApp, status: ok(status('required')), record: undefined, busy: false, reach: reachable })).toMatchObject({
+      state: 'notGiven',
+      agreeAgain: { reachable: true }
+    })
+    expect(
+      permissionView({ app: withdrawApp, status: ok(status('accepted', 'linked', { version: 0 })), record: undefined, busy: false, reach: reachable })
+    ).toMatchObject({ state: 'notGiven', agreeAgain: { reachable: true } })
+    expect(permissionView({ app: withdrawApp, status: ok(status('revoked')), record: undefined, busy: false, reach: reachable })).toMatchObject({
+      state: 'withdrawn',
+      agreeAgain: { reachable: true }
+    })
+    expect(permissionView({ app: withdrawApp, status: ok(status('revoked')), record: undefined, busy: false, reach: unreachable })).toMatchObject({
+      state: 'withdrawn',
+      agreeAgain: { reachable: false }
+    })
+  })
+
+  it('never offers Agree again while allowed, loading, unable to check, stale, unknown or still reading the reach', () => {
+    const withdrawApp = app()
+
+    const view = (input: Partial<Parameters<typeof permissionView>[0]>) =>
+      permissionView({ app: withdrawApp, status: ok(status('revoked')), record: undefined, busy: false, reach: reachable, ...input })
+
+    expect(view({ status: ok(status('accepted')) })).toMatchObject({ state: 'allowed', agreeAgain: null })
+    expect(view({ status: { status: 'loading' } })).toEqual({ kind: 'loading' })
+    expect(view({ status: { status: 'failed' } })).toEqual({ kind: 'cantCheck', cleanup: null })
+    expect(view({ status: { status: 'failed', cached: status('revoked') } })).toMatchObject({ stale: true, agreeAgain: null })
+    expect(view({ status: { status: 'loading', cached: status('revoked') } })).toMatchObject({ stale: true, agreeAgain: null })
+    expect(view({ record: { outcome: 'unknown', observedAfter: false } })).toEqual({ kind: 'unknown', cleanup: null })
+    expect(view({ busy: true })).toEqual({ kind: 'loading' })
+    expect(view({ reach: null })).toMatchObject({ state: 'withdrawn', agreeAgain: null })
+  })
+
+  it('retires a withdrawal’s line once the permission reads allowed again, or once the person agreed again from here', () => {
+    const withdrawApp = app()
+    const confirmed = { outcome: 'confirmed' as const, observedAfter: true }
+
+    expect(permissionView({ app: withdrawApp, status: ok(status('accepted')), record: confirmed, busy: false })).toMatchObject({
+      state: 'allowed',
+      outcome: null
+    })
+    expect(
+      permissionView({ app: withdrawApp, status: ok(status('revoked')), record: { ...confirmed, announce: false }, busy: false })
+    ).toMatchObject({ state: 'withdrawn', outcome: null })
+    expect(
+      permissionView({
+        app: withdrawApp,
+        status: ok(status('accepted')),
+        record: { outcome: 'unknown', observedAfter: true, announce: false },
+        busy: false
+      })
+    ).toMatchObject({ state: 'allowed', outcome: null, withdrawOffered: true })
+    // The clean-up fact still stands after the hand-off: only a later confirmation clears it.
+    expect(
+      permissionView({
+        app: withdrawApp,
+        status: ok(status('accepted')),
+        record: { ...confirmed, localCleanup: 'unconfirmed', announce: false },
+        busy: false
+      })
+    ).toMatchObject({ outcome: null, cleanup: 'pending' })
+  })
+
+  it('retires a disconnect’s line after Reconnect from here, keeping its clean-up facts', () => {
+    expect(
+      accountView({
+        ...base,
+        app: app(),
+        status: ok(status('accepted', 'linked')),
+        record: record({ unlink: 'unknown', proxyCleanup: 'unknown', announce: false }),
+        reach: reachable
+      })
+    ).toMatchObject({ state: 'connected', outcome: null, cleanup: 'pending' })
   })
 })

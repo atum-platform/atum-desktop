@@ -223,6 +223,7 @@ import {
 import { appPanelCramped } from './app-bots/panel-width'
 import type { AppBotRouteRequest } from './app-bots/route-request'
 import { AppBotSetupCard } from './app-bots/setup-card'
+import { appBotSetupMounted } from './app-bots/setup-reach'
 import { useAppBotComposerActions } from './app-bots/use-composer-actions'
 import { useAppBotHistory } from './app-bots/use-history'
 import { useOpenApp } from './app-bots/use-open-app'
@@ -4685,7 +4686,7 @@ function MatrixComposer({
     <AssistantRuntimeProvider runtime={runtime}>
       <MatrixComposerRuntimeRef initialText={initialDraft || undefined} target={composer} />
       <MatrixStoreDraftSeed roomId={threadRootId ? `${room.id}#${threadRootId}` : room.id} />
-      {recipientApp?.bot && (!botApiRoom || directIntakeApp?.app_id === recipient) && (
+      {recipientApp?.bot && appBotSetupMounted({ hasBot: true, botApiRoom, directIntake: directIntakeApp?.app_id === recipient }) && (
         <AppBotSetupCard
           app={recipientApp}
           onReadyChange={onBotSetupReady}

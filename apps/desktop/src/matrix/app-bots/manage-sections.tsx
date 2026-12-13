@@ -1,4 +1,4 @@
-import { type ReactNode, type RefObject, useCallback, useEffect, useRef, useState } from 'react'
+import { type ReactNode, type RefObject, useCallback, useEffect, useId, useRef, useState } from 'react'
 
 import { ConfirmDialog } from '@/components/ui/confirm-dialog'
 import { NoticeBand } from '@/components/ui/error-state'
@@ -38,6 +38,7 @@ import {
   type WithdrawRecord
 } from './account-state'
 import type { ManageWords } from './panel-copy'
+import { type AppBotSetupReach, appBotSetupReach, NO_SETUP_REACH } from './setup-reach'
 
 /** The Atum-owned screens a home row opens inside the panel. */
 export type ManageScreen = 'account' | 'permissions' | 'about'
@@ -75,6 +76,11 @@ export interface AppManageState {
   confirm(): void
   /** Read both projections again. Read-only: it never re-sends a Disconnect or a Withdraw. */
   checkAgain(): void
+  /**
+   * The person goes on in the chat's setup card (Connect, Reconnect, Agree again; slice 5): the
+   * last action's line is retired, so the state read on return is shown on its own.
+   */
+  handOff(): void
 }
 
 type ConnectionSlot = NonNullable<MatrixSnapshot['apps']>['connections'][string]
@@ -93,6 +99,7 @@ export function useAppManage({
   bridge,
   hidden,
   screen = null,
+  setupMounted = false,
   snapshot
 }: {
   app: AppDescriptor
@@ -100,6 +107,8 @@ export function useAppManage({
   hidden: boolean
   /** The management screen open now: a dialog never outlives the screen it opened on. */
   screen?: ManageScreen | null
+  /** The chat mounts its setup card for this app (`appBotSetupMounted`, §4.4). */
+  setupMounted?: boolean
   snapshot: MatrixSnapshot
 }): AppManageState {
   const binding = manageBinding({
@@ -390,15 +399,26 @@ export function useAppManage({
     [app.app_id, begin, bridge, end, reconcile]
   )
 
+  // What the chat's setup card can do (§4.4): known unreachable when the card is not mounted or the
+  // status cannot be read; unknown (nothing drawn yet) while the status read is under way.
+  const reach: AppBotSetupReach | null = !setupMounted || !bridge
+    ? NO_SETUP_REACH
+    : status?.status === 'ok'
+      ? appBotSetupReach({ app, status: status.value, mounted: true })
+      : status?.status === 'failed' || !status
+        ? NO_SETUP_REACH
+        : null
+
   const account = accountView({
     app,
     status,
     connection,
     record: disconnect,
-    busy: busy === 'disconnect'
+    busy: busy === 'disconnect',
+    reach
   })
 
-  const permission = permissionView({ app, status, record: withdraw, busy: busy === 'withdraw' })
+  const permission = permissionView({ app, status, record: withdraw, busy: busy === 'withdraw', reach })
 
   const closeConfirm = useCallback(() => setConfirming(null), [])
 
@@ -427,7 +447,20 @@ export function useAppManage({
 
       void (open.kind === 'disconnect' ? runDisconnect(open) : runWithdraw(open))
     },
-    checkAgain: () => void reconcile(bindingRef.current)
+    checkAgain: () => void reconcile(bindingRef.current),
+    handOff: () => {
+      setDisconnect(previous => {
+        if (!previous) {
+          return previous
+        }
+
+        const next = { ...previous, announce: false }
+        rememberDisconnect(memoryKey, next)
+
+        return next
+      })
+      setWithdraw(previous => (previous ? { ...previous, announce: false } : previous))
+    }
   }
 }
 
@@ -802,16 +835,65 @@ function CheckAgain({ label, onClick }: { label: string; onClick(): void }) {
   )
 }
 
+/**
+ * Connect, Reconnect or Agree again (slice 5, §4.4): one button that goes on in the chat's own
+ * setup card, or, where that card cannot do it, the line saying so. Never a disabled button.
+ */
+function HandOff({
+  action,
+  data,
+  note,
+  onHandOff,
+  unavailable,
+  unavailableData
+}: {
+  action: string
+  data: string
+  /** Where the person goes on, read with the button. */
+  note?: string
+  onHandOff?(): void
+  unavailable: string
+  unavailableData: string
+}) {
+  const noteId = useId()
+
+  if (!onHandOff) {
+    return <Line data={unavailableData}>{unavailable}</Line>
+  }
+
+  return (
+    <div className="app-panel-manage-actions app-panel-manage-actions--handoff">
+      <button
+        aria-describedby={note ? noteId : undefined}
+        className="ak-btn ak-btn--primary app-panel-manage-action"
+        data-app-panel-handoff={data}
+        onClick={onHandOff}
+        type="button"
+      >
+        {action}
+      </button>
+      {note && (
+        <p className="app-panel-manage-line" data-app-panel-manage-line="connect-in-chat" id={noteId}>
+          {note}
+        </p>
+      )}
+    </div>
+  )
+}
+
 /** The Atum connection screen: its state, what it is, what it is not, and Disconnect while linked. */
 export function AppAccountScreen({
   app,
   appName,
   manage,
+  onHandOff,
   words
 }: {
   app: AppDescriptor
   appName: string
   manage: AppManageState
+  /** The existing hand-off to the chat, where its setup card runs Connect (slice 5, §4.4). */
+  onHandOff?(): void
   words: ManageWords
 }) {
   const view = manage.account
@@ -876,6 +958,16 @@ export function AppAccountScreen({
           )}
           <Line>{text.explainAtumConnection(appName)}</Line>
           <Line>{text.explainAppOwnSignIn(appName)}</Line>
+          {view.kind === 'state' && view.connect && (
+            <HandOff
+              action={view.connect.action === 'reconnect' ? text.reconnect : text.connect}
+              data={view.connect.action}
+              note={text.connectInChat(appName)}
+              onHandOff={view.connect.reachable ? onHandOff : undefined}
+              unavailable={text.connectUnavailable(appName)}
+              unavailableData="connect-unavailable"
+            />
+          )}
           {view.kind === 'state' && (view.disconnectOffered || view.recheck) && (
             <div className="app-panel-manage-actions">
               {view.disconnectOffered && (
@@ -920,12 +1012,15 @@ export function AppPermissionsScreen({
   appName,
   launchV2,
   manage,
+  onHandOff,
   words
 }: {
   appName: string
   /** The validated manifest declares a signed v2 launch; unknown (no manifest read) is not v2. */
   launchV2?: boolean
   manage: AppManageState
+  /** The existing hand-off to the chat, where its setup card asks for agreement (slice 5, §4.4). */
+  onHandOff?(): void
   words: ManageWords
 }) {
   const view = manage.permission
@@ -997,6 +1092,15 @@ export function AppPermissionsScreen({
                 </>
               )}
               <Line data="disclosure-version">{consent.disclosureVersion(view.disclosureVersion)}</Line>
+              {view.agreeAgain && (
+                <HandOff
+                  action={consent.agreeAgain}
+                  data="agree-again"
+                  onHandOff={view.agreeAgain.reachable ? onHandOff : undefined}
+                  unavailable={consent.agreeUnavailable(appName)}
+                  unavailableData="agree-unavailable"
+                />
+              )}
               {view.withdrawOffered && (
                 <div className="app-panel-manage-actions">
                   <button
