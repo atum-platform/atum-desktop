@@ -30,8 +30,12 @@ unchanged (§4.6). The accept surface is therefore the chat it opens:
 `src/matrix/contact-invite-accepted-notice.tsx`, rendered above the composer of the direct chat with the
 inviter, for the account that accepted.
 
+- A link is bound to the ready account before redemption. Only the current request can open a chat.
+  Notices are kept separately by inviter for that account and cleared on sign-out. Dismissing one leaves
+  the others alone.
 - After an accept, the book is read again (waiting for any read already in flight, which may predate the
-  accept), then the notice says one of:
+  accept). The outcome is recorded only after a successful, applied list in the same account generation.
+  A failed refresh shows no notice. A later contact edit cannot change the recorded outcome. Possibilities include
   - `added`: post-accept line, the Personal Contacts-only disclosure (never a company or Team Space;
     remove or block anytime) and the Keep note for assistant reach;
   - `already`: the inviter was saved before;
@@ -54,12 +58,19 @@ Wire, matched 1:1 to #1220 (`shared/matrix-assistant-reach.ts`, `electron/matrix
 | update | `PUT /api/matrix/v1/agents/:assistantId/access-policy` | `{expectedRevision, audienceMode, contactsReach, contactMonthlyMicroUsd?, contactsMonthlyBudgetMicroUsd?}` |
 | block | `POST /api/matrix/v1/agents/:assistantId/contacts/block` | `{visitorMxid, blockAllAssistants, leaveRoom: true}` |
 
+- The path parameter named `assistantId` takes the **agent principal UUID**. Platform
+  `matrix-authority.ts` passes it to `matrix-strangers.ts` unchanged. Migration 0643 looks it up as
+  `assistants.principal`. The roster's separate `assistantId` identifies the assistant record and
+  indicates that this account has an authorized record. Tests use different UUIDs for the two fields.
+- The limit fields round-trip six decimal places, preserving sub-cent amounts when another limit changes.
 - Bearer only, no cookies, no redirects, no query string; bodies are rebuilt in main from validated fields.
 - IPC: `kind: 'assistant-reach'`, `op: 'read' | 'update' | 'block'`, closed envelope, `userId`+`deviceId`
   fence (`ipc-policy.ts`, `main-assistant-reach.ts`, `ui-preload.ts` `assistantReach`).
-- Dark-ship: `404/405/501` → `unsupported`; `503 matrix_503` → `disabled`; a policy without the five reach
+- Dark-ship: `404/405/501` → `unsupported`; bare `503 matrix_503` → `disabled`; a policy without the five reach
   keys → `supported: false`. All three draw nothing. Any other failed read shows the locked
-  `reachReadErrorBanner`, never "Off". A write answered without the reach keys is reported as not applied.
+  `reachReadErrorBanner`, including 403 and detailed 503 responses. Shell uses the same bare 503 for a
+  closed flag and some internal failures, so those cases cannot be distinguished. A write answered
+  without the reach keys is reported as not applied.
 - Errors: `409` `funding_required`, `payment_selection_required`, `assistant_not_ready`,
   `budget_below_allocated` (with `allocatedMicroUsd`), other `409` → `conflict` (the panel re-reads);
   `429` with `Retry-After`.
@@ -77,6 +88,10 @@ Owner surfaces:
 - Person card (chat info, `contacts/assistant-access-section.tsx`): status badge for the primary assistant
   — blocked here, access off, keep first (invitation contact), or allowed with its monthly cap — and
   **Block from assistant** with "Also block from all of my assistants", via the native `Dialog`.
+  Without contact provenance, an enabled policy alone cannot confirm eligibility. The card keeps
+  Block available and omits the positive badge. An all-assistants receipt applies across primary changes.
+- New contact saves wait for the primary policy read and show the locked disclosure when reach is on.
+  An unavailable read displays the locked error and leaves contact saving available.
 
 Stale-flight guards: reads and writes are fenced by account, assistant and a generation, so a late answer
 for a previous account or an older request never lands; dialogs say nothing after unmount, a chat change,
@@ -93,7 +108,14 @@ or an account switch. Blocks are remembered per account in memory only.
   visitor start route (`ownerMxid`), not built here; the copy is in the module for that slice.
 - `contactsReach` shown is effective reach (`contactsReach && audienceMode !== 'only_me'`, plan §6.1).
 
-## Verification (local, 2026-12-13)
+## Review verification (local, 2026-12-13)
+
+The independent comparison against the W4 Markdown tables matched all 196 keys and 980 strings.
+Focused regressions passed in eight suites (105 tests), covering distinct roster identifiers, money
+precision, disclosure, account and request changes, overlapping reads, failed refreshes, dismissal,
+late writes, block scope and person changes. No server switches or deployment changes were made.
+
+## Builder verification (local, 2026-12-13)
 
 From `apps/desktop`:
 

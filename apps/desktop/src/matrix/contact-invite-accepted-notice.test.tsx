@@ -112,12 +112,12 @@ function renderNotice(bridge: MatrixContactsBridge, room: MatrixRoom = anaRoom) 
 
 beforeEach(() => {
   window.atumMatrix = { command: vi.fn(async () => null) } as unknown as MatrixUiBridge
-  $matrixContactInviteAccepted.set(null)
+  $matrixContactInviteAccepted.set([])
 })
 
 afterEach(() => {
   cleanup()
-  $matrixContactInviteAccepted.set(null)
+  $matrixContactInviteAccepted.set([])
 })
 
 describe('D0 accept disclosure: what accepting did', () => {
@@ -147,7 +147,82 @@ describe('D0 accept disclosure: what accepting did', () => {
     )
 
     await waitFor(() => expect(result.current).toBe('settled'))
-    expect($matrixContactInviteAccepted.get()).toMatchObject({ userId: me, deviceId: 'D', inviter: ana })
+    expect($matrixContactInviteAccepted.get()).toMatchObject([{ userId: me, deviceId: 'D', inviter: ana }])
+  })
+
+  it.each(['unmount', 'account', 'newer request'])('ignores a late accept after %s', async change => {
+    let finish!: (answer: MatrixAliasResult) => void
+
+    const bridge = {
+      pending: vi.fn(),
+      request: vi.fn(() => new Promise<MatrixAliasResult>(resolve => (finish = resolve)))
+    } as unknown as MatrixAliasBridge
+
+    const onAccepted = vi.fn()
+    const initialProps = { bridge, onAccepted, ready: true, request: { serial: 1, token: 'a'.repeat(43) }, snapshot: SNAPSHOT }
+    const hook = renderHook(props => useContactInviteAccept(props), { initialProps })
+    const finishFirst = finish
+
+    if (change === 'unmount') {
+      hook.unmount()
+    } else if (change === 'account') {
+      hook.rerender({ ...initialProps, snapshot: { ...SNAPSHOT, identity: { userId: '@second:test', deviceId: 'D' } } })
+    } else {
+      hook.rerender({ ...initialProps, request: { serial: 2, token: 'b'.repeat(43) } })
+      await act(async () => finish({ ok: true, value: { kind: 'accept', state: 'accepted', inviterMatrixUser: '@other:test' } }))
+      expect(onAccepted).toHaveBeenCalledOnce()
+      onAccepted.mockClear()
+    }
+
+    await act(async () => finishFirst({ ok: true, value: { kind: 'accept', state: 'accepted', inviterMatrixUser: ana } }))
+    expect(onAccepted).not.toHaveBeenCalled()
+    expect($matrixContactInviteAccepted.get().some(item => item.inviter === ana)).toBe(false)
+  })
+
+  it('waits out a list that predates acceptance and only uses the next list', async () => {
+    const bridge = contactsBridge([[]])
+    let finishOld!: (result: PersonalContactListResult) => void
+    let finishFresh!: (result: PersonalContactListResult) => void
+    bridge.list.mockResolvedValueOnce({ outcome: 'ok', bookRevision: 1, contacts: [] })
+      .mockImplementationOnce(() => new Promise(resolve => (finishOld = resolve)))
+      .mockImplementationOnce(() => new Promise(resolve => (finishFresh = resolve)))
+    const store = createPersonalContactsStore({ getBridge: () => bridge })
+
+    const { container } = render(wrap(
+      <PersonalContactsProvider identity={SNAPSHOT.identity} store={store}>
+        <ContactInviteAcceptedNotice onOpenRoom={vi.fn()} room={anaRoom} snapshot={SNAPSHOT} />
+      </PersonalContactsProvider>
+    ))
+
+    await waitFor(() => expect(store.getState().status).toBe('ready'))
+    act(() => {
+      void store.load()
+      recordContactInviteAccepted({ userId: me, deviceId: 'D', inviter: ana, startedAt: STARTED })
+    })
+    await act(async () => finishOld({ outcome: 'ok', bookRevision: 1, contacts: [] }))
+    expect(bridge.list).toHaveBeenCalledTimes(3)
+    expect(container.querySelector('[data-contact-invite-accepted]')).toBeNull()
+    await act(async () => finishFresh({ outcome: 'ok', bookRevision: 2, contacts: [contact()] }))
+    expect(container.querySelector('[data-contact-invite-accepted="added"]')).not.toBeNull()
+  })
+
+  it('never infers a skipped add from cached contacts after a failed refresh', async () => {
+    const bridge = contactsBridge([[]])
+    bridge.list.mockResolvedValueOnce({ outcome: 'ok', bookRevision: 1, contacts: [] })
+      .mockResolvedValueOnce({ outcome: 'unavailable' })
+    recordContactInviteAccepted({ userId: me, deviceId: 'D', inviter: ana, startedAt: STARTED })
+    const { container } = renderNotice(bridge)
+    await waitFor(() => expect(bridge.list).toHaveBeenCalledTimes(2))
+    await act(async () => {})
+    expect(container.querySelector('[data-contact-invite-accepted]')).toBeNull()
+  })
+
+  it('keeps concurrent notices separate and dismisses only the current inviter', async () => {
+    recordContactInviteAccepted({ userId: me, deviceId: 'D', inviter: ana, startedAt: STARTED })
+    recordContactInviteAccepted({ userId: me, deviceId: 'D', inviter: '@other:test', startedAt: STARTED })
+    renderNotice(contactsBridge([[]]))
+    fireEvent.click(await screen.findByRole('button', { name: copy.suggestionsDismissAction }))
+    expect($matrixContactInviteAccepted.get()).toMatchObject([{ inviter: '@other:test' }])
   })
 
   it('after a server-side add: the post-accept line, the Personal Contacts disclosure and the Keep note', async () => {
@@ -207,7 +282,7 @@ describe('D0 accept disclosure: what accepting did', () => {
     await waitFor(() => expect(here.container.querySelector('[data-contact-invite-accepted]')).not.toBeNull())
     fireEvent.click(screen.getByRole('button', { name: copy.suggestionsDismissAction }))
     await waitFor(() => expect(here.container.querySelector('[data-contact-invite-accepted]')).toBeNull())
-    expect($matrixContactInviteAccepted.get()).toBeNull()
+    expect($matrixContactInviteAccepted.get()).toEqual([])
   })
 })
 

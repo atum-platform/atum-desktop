@@ -17,7 +17,7 @@ import { ContactsReachRow } from './contacts-reach-row'
 
 const copy = contactsDiscoveryReachCopy('en')
 const assistantId = '0b6f5c9b-1c2d-4e5f-8a9b-0c1d2e3f4a5b'
-const agent = { assistantId, principal: 'p', userId: '@agent-0123456789abcdef0123:test', isDefault: true } as MatrixAgentView
+const agent = { assistantId: '6e6d919b-a274-4b68-843c-cdb4cda7409e', principal: assistantId, userId: '@agent-0123456789abcdef0123:test', isDefault: true } as MatrixAgentView
 
 function snapshot(userId = '@owner:test'): MatrixSnapshot {
   return { state: 'ready', identity: { userId, deviceId: 'DEV' }, rooms: [], messages: [], members: [], error: null } as unknown as MatrixSnapshot
@@ -83,10 +83,9 @@ describe('ContactsReachRow (D2)', () => {
     expect(second.container.querySelector('[data-assistant-card-contacts-reach]')).toBeNull()
   })
 
-  it('shows the read-error banner on a failed read, never "Off"', async () => {
-    bridge.read.mockResolvedValueOnce({ ok: false, code: 'unavailable' })
+  it.each(['unavailable', 'denied'] as const)('shows the read-error banner on %s, never "Off"', async code => {
+    bridge.read.mockResolvedValueOnce({ ok: false, code })
     const { container } = render(wrap(<ContactsReachRow agent={agent} snapshot={snapshot()} />))
-    await openRow()
     expect(await screen.findByText(copy.reachReadErrorBanner)).toBeTruthy()
     expect(container.querySelector('[data-contacts-reach-toggle]')).toBeNull()
     expect(screen.queryByText(copy.reachToggleSubtitleOff)).toBeNull()
@@ -101,6 +100,7 @@ describe('ContactsReachRow (D2)', () => {
     await openRow()
 
     const toggle = (await screen.findByRole('switch', { name: copy.reachToggleTitle })) as HTMLButtonElement
+    expect(bridge.read).toHaveBeenCalledWith(agent.principal, snapshot().identity)
     expect(toggle.getAttribute('aria-checked')).toBe('false')
     expect(screen.getAllByText(copy.reachToggleSubtitleOff).length).toBeGreaterThan(0)
     expect(screen.getByText('Default limits: US$0.50 per contact and US$10 total per month.')).toBeTruthy()
@@ -189,6 +189,25 @@ describe('ContactsReachRow (D2)', () => {
     expect(await screen.findByText(formatReachCopy(copy.reachErrorBudgetBelowAllocated, 'US$1.50'))).toBeTruthy()
   })
 
+  it('does not flash a loading row or carry a pending confirmation over to another assistant', async () => {
+    let finish!: (result: AssistantReachUpdateResult) => void
+    bridge.update.mockImplementationOnce(() => new Promise(resolve => (finish = resolve)))
+    const view = render(wrap(<ContactsReachRow agent={agent} snapshot={snapshot()} />))
+    expect(view.container.innerHTML).toBe('')
+    await openRow()
+    fireEvent.click(await screen.findByRole('switch'))
+    const confirm = await screen.findByRole('button', { name: copy.reachConfirmAction })
+    fireEvent.click(confirm)
+    fireEvent.click(confirm)
+    expect(bridge.update).toHaveBeenCalledTimes(1)
+    const next = { ...agent, principal: 'b49abe59-81ab-4f2d-9aa1-d8067ec9ef15' }
+    view.rerender(wrap(<ContactsReachRow agent={next} snapshot={snapshot()} />))
+    await waitFor(() => expect(bridge.read).toHaveBeenCalledWith(next.principal, snapshot().identity))
+    await act(async () => finish({ ok: true, policy: policy({ contactsReach: true, audienceMode: 'friends' }) }))
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect((await screen.findByRole('switch')).getAttribute('aria-checked')).toBe('false')
+  })
+
   it('ignores a late read for a previous account', async () => {
     let resolveFirst!: (value: AssistantReachReadResult) => void
     bridge.read
@@ -198,7 +217,6 @@ describe('ContactsReachRow (D2)', () => {
     view.rerender(wrap(<ContactsReachRow agent={agent} snapshot={snapshot('@second:test')} />))
     await waitFor(() => expect(bridge.read).toHaveBeenCalledTimes(2))
     await act(async () => resolveFirst({ ok: true, policy: policy({ audienceMode: 'friends', contactsReach: true }) }))
-    await openRow()
     expect(await screen.findByText(copy.reachReadErrorBanner)).toBeTruthy()
     expect(view.container.querySelector('[data-contacts-reach-toggle]')).toBeNull()
   })

@@ -301,18 +301,23 @@ export function parseAssistantReachBlockInput(value: unknown, ownerMxid?: string
 
 /** `US$0.50`, `US$10`: the locked copy's own currency form. */
 export function formatAssistantReachMicroUsd(micro: number): string {
-  const cents = Math.round(micro / 10_000)
-  const whole = Math.floor(cents / 100)
-  const rest = cents % 100
+  const whole = Math.floor(micro / 1_000_000)
+  const rest = micro % 1_000_000
 
-  return rest === 0 ? `US$${whole}` : `US$${whole}.${String(rest).padStart(2, '0')}`
+  if (!rest) {
+    return `US$${whole}`
+  }
+
+  const fraction = String(rest).padStart(6, '0').replace(/0+$/u, '').padEnd(2, '0')
+
+  return `US$${whole}.${fraction}`
 }
 
 /** `"0.50"` → 500000; nothing for an unreadable or out-of-range amount. */
 export function parseAssistantReachDollars(text: string, max: number): number | undefined {
   const trimmed = text.trim().replace(/^US\$|^\$/u, '')
 
-  if (!/^\d{1,3}(?:\.\d{1,2})?$/u.test(trimmed)) {
+  if (!/^\d{1,3}(?:\.\d{1,6})?$/u.test(trimmed)) {
     return undefined
   }
 

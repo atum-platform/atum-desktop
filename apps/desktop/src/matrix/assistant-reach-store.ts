@@ -2,7 +2,7 @@ import { useStore } from '@nanostores/react'
 import { atom } from 'nanostores'
 import { useCallback, useEffect, useRef, useState } from 'react'
 
-import type { MatrixSnapshot } from '../../shared/matrix'
+import type { MatrixAgentView, MatrixSnapshot } from '../../shared/matrix'
 import {
   type AssistantReachBlockResult,
   type AssistantReachFailure,
@@ -39,14 +39,20 @@ function reachBridge(): MatrixAssistantReachBridge | undefined {
 }
 
 function identityOf(snapshot: MatrixSnapshot): { userId: string; deviceId: string } | undefined {
-  const identity = snapshot.identity
+  const identity = snapshot.state === 'signed_out' ? undefined : snapshot.identity
 
   return identity?.userId && identity.deviceId ? { userId: identity.userId, deviceId: identity.deviceId } : undefined
 }
 
 /** `hidden` for a switched-off or older Shell; `error` for anything that may be transient. */
 export function assistantReachReadOutcome(failure: AssistantReachFailure): 'hidden' | 'error' {
-  return failure.code === 'unsupported' || failure.code === 'disabled' || failure.code === 'denied' ? 'hidden' : 'error'
+  return failure.code === 'unsupported' || failure.code === 'disabled' ? 'hidden' : 'error'
+}
+
+// Shell forwards the route's [assistantId] directly as p_agent (assistants.principal).
+// The separate roster record ID only indicates an owner-authorized platform record.
+export function reachAgentPrincipal(agent: MatrixAgentView | undefined): string | undefined {
+  return isValidAssistantReachAssistantId(agent?.assistantId) ? agent?.principal : undefined
 }
 
 export interface UseAssistantReach {
@@ -76,9 +82,7 @@ export function useAssistantReach(snapshot: MatrixSnapshot, assistantId: string 
       return
     }
 
-    setState(previous =>
-      previous.key === current && previous.view.status === 'ready' ? previous : { key: current, view: { status: 'loading' } }
-    )
+    setState({ key: current, view: { status: 'loading' } })
 
     void bridge
       .read(id, who)
@@ -157,7 +161,8 @@ export function useAssistantReachBlocked(snapshot: MatrixSnapshot, assistantId: 
   const identity = identityOf(snapshot)
   const account = identity ? `${identity.userId}|${identity.deviceId}` : ''
 
-  return Boolean(assistantId) && blocked.account === account && blocked.keys.has(blockKey(assistantId ?? '', visitorMxid))
+  return Boolean(assistantId && blocked.account === account &&
+    (blocked.keys.has(blockKey(assistantId, visitorMxid)) || blocked.keys.has(blockKey('*', visitorMxid))))
 }
 
 /**
@@ -188,7 +193,7 @@ export async function blockFromAssistant(
   if (result.ok && currentAccount() === account) {
     const previous = $blocked.get()
     const keys = new Set(previous.account === account ? previous.keys : [])
-    keys.add(blockKey(input.assistantId, input.visitorMxid))
+    keys.add(blockKey(result.receipt.blockAllAssistants ? '*' : input.assistantId, input.visitorMxid))
     $blocked.set({ account, keys })
   }
 

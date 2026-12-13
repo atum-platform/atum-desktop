@@ -152,6 +152,13 @@ describe('assistant reach wire (shared)', () => {
     expect(formatAssistantReachMicroUsd(500_000)).toBe('US$0.50')
     expect(formatAssistantReachMicroUsd(10_000_000)).toBe('US$10')
     expect(formatAssistantReachMicroUsd(2_250_000)).toBe('US$2.25')
+
+    for (const micro of [1, 4_999, 500_001, 509_999, 9_999_999]) {
+      expect(parseAssistantReachDollars(formatAssistantReachMicroUsd(micro), 10_000_000)).toBe(micro)
+    }
+
+    expect(formatAssistantReachMicroUsd(500_001)).toBe('US$0.500001')
+    expect(parseAssistantReachDollars('0.0000001', 10_000_000)).toBeUndefined()
     expect(parseAssistantReachDollars('0.50', 10_000_000)).toBe(500_000)
     expect(parseAssistantReachDollars('US$10', 50_000_000)).toBe(10_000_000)
     expect(parseAssistantReachDollars('0', 10_000_000)).toBeUndefined()
@@ -180,6 +187,8 @@ describe('assistant reach native client (#1220 routes)', () => {
 
     mockFetch(json({ error: 'matrix_503' }, 503))
     expect(await codeOf(requestAssistantReachRead(RESOURCE, GRANT, AGENT, new AbortController().signal))).toBe('disabled')
+    mockFetch(json({ error: 'matrix_503', details: { reason: 'capacity_unavailable' } }, 503))
+    expect(await codeOf(requestAssistantReachRead(RESOURCE, GRANT, AGENT, new AbortController().signal))).toBe('unavailable')
     mockFetch(new Response('gateway', { status: 503, headers: { 'content-type': 'text/plain' } }))
     expect(await codeOf(requestAssistantReachRead(RESOURCE, GRANT, AGENT, new AbortController().signal))).toBe('unavailable')
     mockFetch(json({ nope: true }))

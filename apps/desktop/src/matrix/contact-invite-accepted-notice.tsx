@@ -37,16 +37,20 @@ export interface ContactInviteAccepted {
   inviter: string
   /** When the accept request left this window (ms since epoch). */
   startedAt: number
-  /** The book was asked again after this acceptance; until then nothing is said. */
-  loaded?: true
+  /** A fresh list must have landed before the notice can report an outcome. */
+  outcome?: ContactInviteAcceptedOutcome
 }
 
-export const $matrixContactInviteAccepted = atom<ContactInviteAccepted | null>(null)
+export const $matrixContactInviteAccepted = atom<readonly ContactInviteAccepted[]>([])
 
 let acceptSerial = 0
 
 export function recordContactInviteAccepted(value: Omit<ContactInviteAccepted, 'serial'>): void {
-  $matrixContactInviteAccepted.set({ ...value, serial: ++acceptSerial })
+  const others = $matrixContactInviteAccepted.get().filter(item =>
+    item.userId === value.userId && item.deviceId === value.deviceId && item.inviter !== value.inviter
+  )
+
+  $matrixContactInviteAccepted.set([...others, { ...value, serial: ++acceptSerial }])
 }
 
 /** Clock slack between this Mac and the server when a v1 book cannot say who created a contact. */
@@ -85,32 +89,67 @@ export function ContactInviteAcceptedNotice({
   room: MatrixRoom
   snapshot: MatrixSnapshot
 }) {
-  const accepted = useStore($matrixContactInviteAccepted)
+  const notices = useStore($matrixContactInviteAccepted)
   const contacts = usePersonalContacts()
   const copy = useContactsDiscoveryReachCopy()
-  const [viewing, setViewing] = useState(false)
-  const identity = snapshot.identity
-  const mine = Boolean(accepted && identity && accepted.userId === identity.userId && accepted.deviceId === identity.deviceId)
+  const [viewing, setViewing] = useState<number | null>(null)
+  const identity = snapshot.state === 'signed_out' ? undefined : snapshot.identity
   const partner = identity?.userId ? directPartner(room, identity.userId) : undefined
-  const here = mine && accepted !== null && partner === accepted.inviter
+
+  const accepted = notices.find(item =>
+    item.userId === identity?.userId && item.deviceId === identity.deviceId && item.inviter === partner
+  )
+
   const available = Boolean(contacts?.available)
   const store = contacts?.store
-  const refreshing = Boolean(contacts?.state.refreshing)
 
   // The book is read again once per acceptance (`load` marks itself refreshing at once), so a server-side
   // add shows without waiting for a window focus. A read already in flight may predate the accept, so the
   // fresh one waits for it rather than sharing its answer.
   useEffect(() => {
-    if (here && available && store && accepted && !accepted.loaded && !refreshing) {
-      void store.load()
+    if (!available || !store || !accepted || accepted.outcome) {
+      return
+    }
 
-      if ($matrixContactInviteAccepted.get()?.serial === accepted.serial) {
-        $matrixContactInviteAccepted.set({ ...accepted, loaded: true })
+    let live = true
+
+    const refresh = async () => {
+      const generation = store.getState().generation
+
+      if (store.getState().refreshing) {
+        await store.load()
+      }
+
+      const before = store.getState()
+
+      if (!live || before.generation !== generation || before.owner !== accepted.userId || before.deviceId !== accepted.deviceId) {
+        return
+      }
+
+      const result = await store.load()
+      const after = store.getState()
+
+      if (!live || result.outcome !== 'ok' || after.generation !== generation || after.stale ||
+          after.contacts === before.contacts || after.bookRevision !== result.bookRevision) {
+        return
+      }
+
+      const outcome = contactInviteAcceptedOutcome(store.findByMatrixUser(accepted.inviter), after.contacts.length, accepted.startedAt)
+      const current = $matrixContactInviteAccepted.get()
+
+      if (current.some(item => item.serial === accepted.serial)) {
+        $matrixContactInviteAccepted.set(current.map(item => item.serial === accepted.serial ? { ...item, outcome } : item))
       }
     }
-  }, [accepted, available, here, refreshing, store])
 
-  if (!here || !accepted?.loaded || !contacts || !available || contacts.state.refreshing) {
+    void refresh()
+
+    return () => {
+      live = false
+    }
+  }, [accepted, available, store])
+
+  if (!accepted?.outcome || !contacts || !available) {
     return null
   }
 
@@ -118,14 +157,12 @@ export function ContactInviteAcceptedNotice({
     ? contacts.state.byMatrixUser[accepted.inviter]
     : undefined
 
-  const outcome = contactInviteAcceptedOutcome(contact, contacts.state.contacts.length, accepted.startedAt)
+  const outcome = accepted.outcome
   const member = snapshot.members?.find(value => value.userId === accepted.inviter)?.name?.trim()
   const name = contact?.alias ?? (member || room.name.trim() || accepted.inviter)
 
   const dismiss = () => {
-    if ($matrixContactInviteAccepted.get()?.serial === accepted.serial) {
-      $matrixContactInviteAccepted.set(null)
-    }
+    $matrixContactInviteAccepted.set($matrixContactInviteAccepted.get().filter(item => item.serial !== accepted.serial))
   }
 
   const text =
@@ -160,11 +197,11 @@ export function ContactInviteAcceptedNotice({
             </>
           )}
         </span>
-        {(outcome === 'added' || outcome === 'already') && (
+        {contact && (outcome === 'added' || outcome === 'already') && (
           <Button
             className="ms-2"
             data-contact-invite-accepted-view
-            onClick={() => setViewing(true)}
+            onClick={() => setViewing(accepted.serial)}
             size="sm"
             type="button"
             variant="secondary"
@@ -176,11 +213,11 @@ export function ContactInviteAcceptedNotice({
           {copy.suggestionsDismissAction}
         </Button>
       </NoticeBand>
-      {viewing && (
+      {viewing === accepted.serial && (
         <PersonalContactsDialog
-          onOpenChange={open => !open && setViewing(false)}
+          onOpenChange={open => !open && setViewing(null)}
           onOpenRoom={roomId => {
-            setViewing(false)
+            setViewing(null)
             onOpenRoom(roomId)
           }}
           open

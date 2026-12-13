@@ -101,9 +101,9 @@ export async function assistantReachHttpError(response: Response): Promise<Assis
   }
 
   if (status === 503) {
-    const { error } = await errorEnvelope(response)
+    const { error, details } = await errorEnvelope(response)
 
-    return new AssistantReachError(error === 'matrix_503' ? 'disabled' : 'unavailable')
+    return new AssistantReachError(error === 'matrix_503' && !Object.keys(details).length ? 'disabled' : 'unavailable')
   }
 
   const after = status === 429 ? retryAfter(response.headers) : undefined

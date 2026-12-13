@@ -20,7 +20,7 @@ const copy = contactsDiscoveryReachCopy('en')
 const assistantId = '0b6f5c9b-1c2d-4e5f-8a9b-0c1d2e3f4a5b'
 const owner = '@owner:test'
 const binh = '@binh:test'
-const primary = { assistantId, principal: 'p', userId: '@agent-0123456789abcdef0123:test', isDefault: true } as MatrixAgentView
+const primary = { assistantId: '6e6d919b-a274-4b68-843c-cdb4cda7409e', principal: assistantId, userId: '@agent-0123456789abcdef0123:test', isDefault: true } as MatrixAgentView
 
 function snapshot(userId = owner): MatrixSnapshot {
   return {
@@ -95,11 +95,11 @@ describe('person card assistant access (D2)', () => {
     expect(assistantAccessStatus({ blocked: false, contactsReach: true, contact: undefined })).toBe('disabled')
     expect(assistantAccessStatus({ blocked: false, contactsReach: true, contact: contact({ origin: 'invite' }) })).toBe('needs_keep')
     expect(assistantAccessStatus({ blocked: false, contactsReach: true, contact: contact({ origin: 'manual' }) })).toBe('allowed')
-    expect(assistantAccessStatus({ blocked: false, contactsReach: true, contact: contact() })).toBe('allowed')
+    expect(assistantAccessStatus({ blocked: false, contactsReach: true, contact: contact() })).toBe('unknown')
   })
 
   it('shows the allowed badge with the monthly cap for a saved contact', async () => {
-    render(wrap(<PersonAssistantAccessSection contact={contact()} name="Bình" snapshot={snapshot()} userId={binh} />))
+    render(wrap(<PersonAssistantAccessSection contact={contact({ origin: 'manual' })} name="Bình" snapshot={snapshot()} userId={binh} />))
     expect(await screen.findByText(copy.personCardReachAllowedBadge)).toBeTruthy()
     expect(screen.getByText(formatReachCopy(copy.personCardReachCapDetail, 'US$0.50'))).toBeTruthy()
   })
@@ -117,9 +117,26 @@ describe('person card assistant access (D2)', () => {
     expect(container.innerHTML).toBe('')
   })
 
+  it('does not assert access without provenance, and drops an open confirmation when the person changes', async () => {
+    const view = render(wrap(<PersonAssistantAccessSection contact={contact()} name="Bình" snapshot={snapshot()} userId={binh} />))
+    fireEvent.click(await screen.findByText(copy.personCardBlockAssistantAction))
+    expect(screen.queryByText(copy.personCardReachAllowedBadge)).toBeNull()
+    expect(screen.getByRole('dialog')).toBeTruthy()
+    view.rerender(wrap(<PersonAssistantAccessSection contact={undefined} name="Ana" snapshot={snapshot()} userId="@ana:test" />))
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(bridge.block).not.toHaveBeenCalled()
+  })
+
+  it('shows the locked error on a failed read without claiming access is off', async () => {
+    bridge.read.mockResolvedValueOnce({ ok: false, code: 'denied' })
+    render(wrap(<PersonAssistantAccessSection contact={contact()} name="Bình" snapshot={snapshot()} userId={binh} />))
+    expect(await screen.findByText(copy.reachReadErrorBanner)).toBeTruthy()
+    expect(screen.queryByText(copy.personCardReachDisabledBadge)).toBeNull()
+  })
+
   it('blocks from the assistant only after the confirmation, with the all-assistants option', async () => {
     bridge.block.mockResolvedValueOnce({ ok: true, receipt: { visitorMxid: binh, blockAllAssistants: true } })
-    const { container } = render(wrap(<PersonAssistantAccessSection contact={contact()} name="Bình" snapshot={snapshot()} userId={binh} />))
+    const { container, rerender } = render(wrap(<PersonAssistantAccessSection contact={contact()} name="Bình" snapshot={snapshot()} userId={binh} />))
     fireEvent.click(await screen.findByText(copy.personCardBlockAssistantAction))
 
     const dialog = await screen.findByRole('dialog')
@@ -141,6 +158,10 @@ describe('person card assistant access (D2)', () => {
     // #1220 has no unblock route for this receipt: nothing to click.
     expect(container.querySelector('[data-person-assistant-block]')).toBeNull()
     expect(screen.queryByText(copy.personCardUnblockAction)).toBeNull()
+    const other = { ...snapshot(), agents: [{ ...primary, principal: 'b49abe59-81ab-4f2d-9aa1-d8067ec9ef15' }] }
+    rerender(wrap(<PersonAssistantAccessSection contact={contact()} name="Bình" snapshot={other} userId={binh} />))
+    expect(await screen.findByText(copy.personCardReachBlockedBadge)).toBeTruthy()
+    expect(screen.queryByText(formatReachCopy(copy.blockAllSuccessToast, 'Bình'))).toBeNull()
   })
 
   it('keeps the dialog with the locked error when the block fails', async () => {
@@ -165,6 +186,9 @@ describe('person card assistant access (D2)', () => {
     await act(async () => resolve({ ok: true, receipt: { visitorMxid: binh, blockAllAssistants: false } }))
     expect(errors).not.toHaveBeenCalled()
     errors.mockRestore()
+    render(wrap(<PersonAssistantAccessSection contact={contact()} name="Bình" snapshot={snapshot('@owner3:test')} userId={binh} />))
+    expect(await screen.findByText(copy.personCardBlockAssistantAction)).toBeTruthy()
+    expect(screen.queryByText(copy.personCardReachBlockedBadge)).toBeNull()
   })
 
   it('never offers itself for the owner or one of their assistants', async () => {

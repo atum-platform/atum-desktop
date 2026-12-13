@@ -16,7 +16,7 @@ import {
   formatAssistantReachMicroUsd,
   parseAssistantReachDollars
 } from '../../../shared/matrix-assistant-reach'
-import { useAssistantReach, type UseAssistantReach } from '../assistant-reach-store'
+import { reachAgentPrincipal, useAssistantReach, type UseAssistantReach } from '../assistant-reach-store'
 import {
   type ContactsDiscoveryReachCopy,
   formatReachCopy,
@@ -35,27 +35,30 @@ import { RowGlyph } from './row-glyph'
  * A failed read shows the locked read-error banner, never "Off"; a Shell without reach shows nothing.
  */
 export function ContactsReachRow({ agent, snapshot }: { agent: MatrixAgentView; snapshot: MatrixSnapshot }) {
-  const reach = useAssistantReach(snapshot, agent.assistantId)
+  const reach = useAssistantReach(snapshot, reachAgentPrincipal(agent))
   const copy = useContactsDiscoveryReachCopy()
   const [open, setOpen] = useState(false)
   const view = reach.view
 
-  if (view.status === 'idle' || view.status === 'hidden') {
+  if (view.status === 'idle' || view.status === 'hidden' || view.status === 'loading') {
     return null
   }
 
-  const value =
-    view.status === 'ready'
-      ? view.policy.contactsReach
-        ? formatReachCopy(
-            copy.reachToggleSubtitleOn,
-            formatAssistantReachMicroUsd(view.policy.contactMonthlyMicroUsd),
-            formatAssistantReachMicroUsd(view.policy.contactsMonthlyBudgetMicroUsd)
-          )
-        : copy.reachToggleSubtitleOff
-      : view.status === 'loading'
-        ? '…'
-        : ''
+  if (view.status === 'error') {
+    return (
+      <NoticeBand data-contacts-reach-read-error role="alert" tone="failure">
+        <span>{copy.reachReadErrorBanner}</span>
+      </NoticeBand>
+    )
+  }
+
+  const value = view.policy.contactsReach
+    ? formatReachCopy(
+        copy.reachToggleSubtitleOn,
+        formatAssistantReachMicroUsd(view.policy.contactMonthlyMicroUsd),
+        formatAssistantReachMicroUsd(view.policy.contactsMonthlyBudgetMicroUsd)
+      )
+    : copy.reachToggleSubtitleOff
 
   return (
     <>
@@ -68,20 +71,14 @@ export function ContactsReachRow({ agent, snapshot }: { agent: MatrixAgentView; 
       >
         <RowGlyph icon={Users} />
         <span className="atum-settings-row-title min-w-0 flex-1">{copy.reachSectionTitle}</span>
-        <span className="atum-card-row-value truncate" data-contacts-reach-value={view.status === 'ready' ? String(view.policy.contactsReach) : view.status}>
+        <span className="atum-card-row-value truncate" data-contacts-reach-value={String(view.policy.contactsReach)}>
           {value}
         </span>
         <ChevronRight aria-hidden className="atum-settings-chevron" data-open={open || undefined} />
       </button>
       {open && (
         <div className="space-y-2 px-3.5 pb-3" data-contacts-reach-panel={view.status}>
-          {view.status === 'error' && (
-            <NoticeBand data-contacts-reach-read-error role="alert" tone="failure">
-              <span>{copy.reachReadErrorBanner}</span>
-            </NoticeBand>
-          )}
-          {view.status === 'loading' && <p className="text-(length:--atum-t-caption) text-(--atum-ink-muted)">…</p>}
-          {view.status === 'ready' && <ReachPanel copy={copy} policy={view.policy} reach={reach} snapshot={snapshot} />}
+          <ReachPanel copy={copy} policy={view.policy} reach={reach} snapshot={snapshot} />
         </div>
       )}
     </>
@@ -100,7 +97,9 @@ function failureText(copy: ContactsDiscoveryReachCopy, failure: AssistantReachFa
       return copy.reachErrorAssistantNotReady
 
     case 'budget_below_allocated':
-      return formatReachCopy(copy.reachErrorBudgetBelowAllocated, formatAssistantReachMicroUsd(failure.allocatedMicroUsd ?? 0))
+      return failure.allocatedMicroUsd === undefined
+        ? copy.reachErrorUnavailable
+        : formatReachCopy(copy.reachErrorBudgetBelowAllocated, formatAssistantReachMicroUsd(failure.allocatedMicroUsd))
 
     default:
       return copy.reachErrorUnavailable
@@ -150,7 +149,7 @@ function ReachPanel({
   const budget = formatAssistantReachMicroUsd(policy.contactsMonthlyBudgetMicroUsd)
 
   const write = async (kind: Exclude<Pending, null>, contactsReach: boolean, limits?: { cap: number; budget: number }) => {
-    if (pending) {
+    if (!ready || pending) {
       return
     }
 

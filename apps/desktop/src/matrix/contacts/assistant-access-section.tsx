@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useLayoutEffect, useRef, useState } from 'react'
 
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
@@ -12,6 +12,7 @@ import type { PersonalContact } from '../../../shared/matrix-contacts'
 import {
   assistantReachAccountKey,
   blockFromAssistant,
+  reachAgentPrincipal,
   useAssistantReach,
   useAssistantReachBlocked
 } from '../assistant-reach-store'
@@ -34,7 +35,7 @@ import { usePersonalContactsCopy } from './copy'
  * no unblock route for this receipt, so "Blocked" reflects a block confirmed in this window, and no Unblock is
  * offered. The person is never told (the locked copy says so); nothing here reaches the visitor.
  */
-export type AssistantAccessStatus = 'blocked' | 'disabled' | 'needs_keep' | 'allowed'
+export type AssistantAccessStatus = 'blocked' | 'disabled' | 'needs_keep' | 'allowed' | 'unknown'
 
 export function assistantAccessStatus(input: {
   blocked: boolean
@@ -49,10 +50,15 @@ export function assistantAccessStatus(input: {
     return 'disabled'
   }
 
+  // A v1 book omits provenance. An unkept invitation must never look eligible.
+  if (!input.contact.origin) {
+    return 'unknown'
+  }
+
   return input.contact.origin === 'invite' ? 'needs_keep' : 'allowed'
 }
 
-function badgeText(copy: ContactsDiscoveryReachCopy, status: AssistantAccessStatus): string {
+function badgeText(copy: ContactsDiscoveryReachCopy, status: Exclude<AssistantAccessStatus, 'unknown'>): string {
   switch (status) {
     case 'blocked':
       return copy.personCardReachBlockedBadge
@@ -80,13 +86,23 @@ export function PersonAssistantAccessSection({
   userId: string
 }) {
   const copy = useContactsDiscoveryReachCopy()
-  const assistantId = primaryAgent(snapshot)?.assistantId
+  const assistantId = reachAgentPrincipal(primaryAgent(snapshot))
   const reach = useAssistantReach(snapshot, assistantId)
   const blocked = useAssistantReachBlocked(snapshot, assistantId, userId)
-  const [dialog, setDialog] = useState(false)
-  const [done, setDone] = useState<string | null>(null)
 
-  if (reach.view.status !== 'ready' || !assistantId || notPeople(snapshot).has(userId) || userId === snapshot.identity?.userId) {
+  if (!assistantId || notPeople(snapshot).has(userId) || userId === snapshot.identity?.userId) {
+    return null
+  }
+
+  if (reach.view.status === 'error') {
+    return (
+      <NoticeBand role="alert" tone="failure">
+        <span>{copy.reachReadErrorBanner}</span>
+      </NoticeBand>
+    )
+  }
+
+  if (reach.view.status !== 'ready') {
     return null
   }
 
@@ -97,40 +113,68 @@ export function PersonAssistantAccessSection({
     <>
       <h3 className="ak-section">{copy.personCardReachSectionTitle}</h3>
       <div className="ak-group ak-group--plain" data-person-assistant-access={status}>
-        <div className="ak-row">
-          <ShieldLock aria-hidden className="ak-icon size-4" />
-          <span className="ak-row-main min-w-0">
-            <span className="block truncate" data-person-assistant-access-badge>
-              {badgeText(copy, status)}
-            </span>
-            {status === 'allowed' && (
-              <span className="block truncate [font:var(--ak-t-callout)] text-(--ak-ink-3)" data-person-assistant-access-cap>
-                {formatReachCopy(copy.personCardReachCapDetail, formatAssistantReachMicroUsd(policy.contactMonthlyMicroUsd))}
+        {status !== 'unknown' && (
+          <div className="ak-row">
+            <ShieldLock aria-hidden className="ak-icon size-4" />
+            <span className="ak-row-main min-w-0">
+              <span className="block truncate" data-person-assistant-access-badge>
+                {badgeText(copy, status)}
               </span>
-            )}
-          </span>
-        </div>
-        {!blocked && (
-          <button
-            className="ak-row w-full text-left text-(--ak-danger)"
-            data-person-assistant-block
-            disabled={snapshot.state !== 'ready'}
-            onClick={() => {
-              setDone(null)
-              setDialog(true)
-            }}
-            type="button"
-          >
-            <ShieldLock aria-hidden className="size-4 text-(--ak-danger)" />
-            <span className="ak-row-main">{copy.personCardBlockAssistantAction}</span>
-          </button>
+              {status === 'allowed' && (
+                <span className="block truncate [font:var(--ak-t-callout)] text-(--ak-ink-3)" data-person-assistant-access-cap>
+                  {formatReachCopy(copy.personCardReachCapDetail, formatAssistantReachMicroUsd(policy.contactMonthlyMicroUsd))}
+                </span>
+              )}
+            </span>
+          </div>
         )}
-        {done && (
-          <p className="px-3 py-1 [font:var(--ak-t-callout)] text-(--ak-ink-3)" data-person-assistant-block-done role="status">
-            {done}
-          </p>
-        )}
+        <PersonBlockControl
+          assistantId={assistantId}
+          blocked={blocked}
+          copy={copy}
+          key={JSON.stringify([assistantReachAccountKey(snapshot), assistantId, userId])}
+          name={name}
+          snapshot={snapshot}
+          userId={userId}
+        />
       </div>
+    </>
+  )
+}
+
+function PersonBlockControl({ assistantId, blocked, copy, name, snapshot, userId }: {
+  assistantId: string
+  blocked: boolean
+  copy: ContactsDiscoveryReachCopy
+  name: string
+  snapshot: MatrixSnapshot
+  userId: string
+}) {
+  const [dialog, setDialog] = useState(false)
+  const [done, setDone] = useState<string | null>(null)
+
+  return (
+    <>
+      {!blocked && (
+        <button
+          className="ak-row w-full text-left text-(--ak-danger)"
+          data-person-assistant-block
+          disabled={snapshot.state !== 'ready'}
+          onClick={() => {
+            setDone(null)
+            setDialog(true)
+          }}
+          type="button"
+        >
+          <ShieldLock aria-hidden className="size-4 text-(--ak-danger)" />
+          <span className="ak-row-main">{copy.personCardBlockAssistantAction}</span>
+        </button>
+      )}
+      {done && (
+        <p className="px-3 py-1 [font:var(--ak-t-callout)] text-(--ak-ink-3)" data-person-assistant-block-done role="status">
+          {done}
+        </p>
+      )}
       {dialog && (
         <BlockFromAssistantDialog
           assistantId={assistantId}
@@ -171,7 +215,7 @@ function BlockFromAssistantDialog({
   const account = useRef(assistantReachAccountKey(snapshot))
   account.current = assistantReachAccountKey(snapshot)
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     mounted.current = true
 
     return () => {
@@ -191,7 +235,7 @@ function BlockFromAssistantDialog({
     const result = await blockFromAssistant(
       snapshot,
       { assistantId, visitorMxid: userId, blockAllAssistants: all },
-      () => account.current
+      () => mounted.current ? account.current : ''
     )
 
     // The dialog closed, the chat changed, or the account switched while the block was out: say nothing here.

@@ -8874,9 +8874,8 @@ function MatrixAccountView({
   const contactInvite = useContactInviteAccept({
     bridge: window.atumMatrix?.aliases,
     onAccepted: (inviter, roomId) => {
-      const request = $matrixInviteJoinRequest.get()
-
-      if (request) {clearMatrixInviteJoinRequest(request)}
+      if (!inviteJoinRequest || $matrixInviteJoinRequest.get()?.serial !== inviteJoinRequest.serial) {return}
+      clearMatrixInviteJoinRequest(inviteJoinRequest)
       setSettingsOpen(false)
       setDriveActive(false)
       setWorkplaceActive(false)

@@ -1,12 +1,13 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 
 import type { MatrixSnapshot } from '../../shared/matrix'
 import type { MatrixAliasBridge } from '../../shared/matrix-aliases'
 
-import { recordContactInviteAccepted } from './contact-invite-accepted-notice'
+import { $matrixContactInviteAccepted, recordContactInviteAccepted } from './contact-invite-accepted-notice'
 import { directRoomWith } from './people'
 import type { PersonInviteOutcome } from './person-search'
-import type { MatrixInviteJoinRequest } from './team-space/invite-join'
+import { $matrixInviteJoinRequest, bindMatrixInviteJoinAccount, type MatrixInviteJoinRequest } from './team-space/invite-join'
+import { teamSpaceAccountKey } from './team-space/keys'
 
 /**
  * Personal "join Atum" invitations (owner 2026-11-25, platform 0550). Sending one reuses the
@@ -77,31 +78,64 @@ export function useContactInviteAccept({
   snapshot: MatrixSnapshot
 }): 'checking' | 'settled' {
   const [settled, setSettled] = useState<number | undefined>(undefined)
-  const asked = useRef<number | undefined>(undefined)
+
+  const asked = useRef<{
+    serial: number
+    account: string
+    startedAt: number
+    result: Promise<ContactAcceptOutcome>
+  } | null>(null)
+
   const latest = useRef({ onAccepted, snapshot })
-  latest.current = { onAccepted, snapshot }
+  useLayoutEffect(() => {
+    latest.current = { onAccepted, snapshot }
+  })
   const serial = request?.serial
   const token = request?.token
+  const account = teamSpaceAccountKey(snapshot.identity)
+
+  // This hook belongs to the account view. Do not replay its notices after sign-out.
+  useLayoutEffect(() => () => {
+    $matrixContactInviteAccepted.set([])
+  }, [account])
 
   useEffect(() => {
-    if (!ready || serial === undefined || !token || asked.current === serial) {
+    if (!ready || !request || serial === undefined || !token || settled === serial ||
+        (request.accountKey && request.accountKey !== account)) {
       return
     }
 
-    asked.current = serial
-    const startedAt = Date.now()
-    void acceptContactInvite(bridge, token).then(outcome => {
+    // Bind before sending. A new account must not redeem a link already offered by another.
+    const tracked = $matrixInviteJoinRequest.get()?.serial === serial
+
+    if (tracked && !bindMatrixInviteJoinAccount(request, account)) {
+      return
+    }
+
+    // Reuse the same answer through StrictMode, transient disconnects and the account binding update.
+    if (asked.current?.serial !== serial) {
+      asked.current = { serial, account, startedAt: Date.now(), result: acceptContactInvite(bridge, token) }
+    }
+
+    const flight = asked.current
+    let live = true
+    void flight.result.then(outcome => {
+      const { onAccepted, snapshot } = latest.current
+
+      if (!live || flight.account !== teamSpaceAccountKey(snapshot.identity) ||
+          (tracked && $matrixInviteJoinRequest.get()?.serial !== serial)) {
+        return
+      }
+
       if (outcome.state === 'accepted') {
-        const { onAccepted, snapshot } = latest.current
         const identity = snapshot.identity
 
-        // D0: the opened chat says what accepting did (contact-invite-accepted-notice.tsx).
         if (identity?.userId && identity.deviceId) {
           recordContactInviteAccepted({
             userId: identity.userId,
             deviceId: identity.deviceId,
             inviter: outcome.inviterMatrixUser,
-            startedAt
+            startedAt: flight.startedAt
           })
         }
 
@@ -110,8 +144,14 @@ export function useContactInviteAccept({
 
       setSettled(serial)
     })
-  }, [bridge, ready, serial, token])
+
+    return () => {
+      live = false
+    }
+  }, [account, bridge, ready, request, serial, settled, token])
 
   // A paste flow (no token yet) and a settled request belong to Team Space.
-  return serial === undefined || !token || settled === serial ? 'settled' : 'checking'
+  return serial === undefined || !token || settled === serial || (request?.accountKey && request.accountKey !== account)
+    ? 'settled'
+    : 'checking'
 }
