@@ -75,7 +75,14 @@ export interface PersonalContact {
   revision: number
   createdAt: string
   updatedAt: string
+  /**
+   * Provenance (`spec/contacts/v2`, plan §4.4): `invite` for a contact the server added when an invitation
+   * was accepted, `manual` once saved or kept by hand. Absent on the v1 wire, which never sends it.
+   */
+  origin?: PersonalContactOrigin
 }
+
+export type PersonalContactOrigin = 'invite' | 'manual'
 
 export interface PersonalContactListResponse {
   schemaVersion: typeof PERSONAL_CONTACTS_SCHEMA_VERSION
@@ -493,8 +500,12 @@ export function parsePersonalContact(value: unknown): PersonalContact | null {
       'revision',
       'createdAt',
       'updatedAt'
-    ])
+    ], ['origin'])
   ) {
+    return null
+  }
+
+  if (value.origin !== undefined && value.origin !== 'invite' && value.origin !== 'manual') {
     return null
   }
 
@@ -532,7 +543,8 @@ export function parsePersonalContact(value: unknown): PersonalContact | null {
     note,
     revision: value.revision,
     createdAt: value.createdAt,
-    updatedAt: value.updatedAt
+    updatedAt: value.updatedAt,
+    ...(value.origin === 'invite' || value.origin === 'manual' ? { origin: value.origin } : {})
   }
 }
 

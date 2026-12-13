@@ -18,7 +18,9 @@ import {
   type PersonalContactTextFieldKind,
   sanitizeContactAlias
 } from '../../../shared/matrix-contacts'
+import { reachAgentPrincipal, useAssistantReach, useAssistantReachBlocked } from '../assistant-reach-store'
 import { useMatrixAvatarFace } from '../avatar-face'
+import { formatReachCopy, useContactsDiscoveryReachCopy } from '../contacts-discovery-reach-copy'
 import { useCreationAction } from '../creation-action'
 import { directRoomWith, knownPeople, matchesName } from '../people'
 import { useMatrixHandleContacts } from '../person-handle-contacts'
@@ -26,6 +28,7 @@ import { personHandleText } from '../person-handle-line'
 import { useMatrixHandles } from '../person-handles'
 import { matrixPersonInfoCopy } from '../person-info-copy'
 import { type FoundPerson, PersonAction, type PersonOffer, PersonRow, PersonSearch } from '../person-search'
+import { primaryAgent } from '../room-agent'
 import { useRosterCreateCopy } from '../roster-create-copy'
 import { runMatrixCommand } from '../text-document-actions'
 
@@ -299,6 +302,7 @@ function ContactsBody({
         onGone={next => go({ kind: 'list' }, next)}
         onNotice={setNotice}
         onSaved={(matrixUser, next) => go({ kind: 'card', matrixUser }, next)}
+        snapshot={snapshot}
         store={store}
         title={copy.saveAction}
         track={track}
@@ -323,6 +327,7 @@ function ContactsBody({
         onGone={next => go({ kind: 'list' }, next)}
         onNotice={setNotice}
         onSaved={(matrixUser, next) => go({ kind: 'card', matrixUser }, next)}
+        snapshot={snapshot}
         store={store}
         title={copy.chatInfoEditPrompt}
         track={track}
@@ -807,6 +812,7 @@ function ContactEditor({
   onGone,
   onNotice,
   onSaved,
+  snapshot,
   store,
   title,
   track
@@ -821,11 +827,16 @@ function ContactEditor({
   onGone(notice: Notice | null): void
   onNotice(notice: Notice | null): void
   onSaved(matrixUser: string, notice: Notice | null): void
+  snapshot: MatrixSnapshot
   store: PersonalContactsStore
   title: string
   track: TrackStoreCall
 }) {
   const [values, setValues] = useState<FieldValues>(initial)
+  const reachCopy = useContactsDiscoveryReachCopy()
+  const assistantId = contact ? undefined : reachAgentPrincipal(primaryAgent(snapshot))
+  const { view: reach } = useAssistantReach(snapshot, assistantId)
+  const blocked = useAssistantReachBlocked(snapshot, assistantId, matrixUser)
   const [errors, setErrors] = useState<FieldErrors>({})
   const [busy, setBusy] = useState(false)
   const [bookConflict, setBookConflict] = useState(false)
@@ -905,7 +916,7 @@ function ContactEditor({
   }
 
   const submit = async () => {
-    if (busy || refreshingBook || bookConflict) {
+    if (busy || refreshingBook || bookConflict || reach.status === 'loading') {
       return
     }
 
@@ -1055,6 +1066,16 @@ function ContactEditor({
       }}
     >
       <ViewHeader description={copy.privateHint} title={title} />
+      {reach.status === 'ready' && reach.policy.contactsReach && !blocked && (
+        <NoticeBand data-contact-save-reach role="status" tone="notice">
+          <span>{formatReachCopy(reachCopy.saveScreenReachDisclosure, initial.alias || matrixUser)}</span>
+        </NoticeBand>
+      )}
+      {reach.status === 'error' && (
+        <NoticeBand role="alert" tone="failure">
+          <span>{reachCopy.reachReadErrorBanner}</span>
+        </NoticeBand>
+      )}
       {field(
         'alias',
         copy.aliasLabel,
@@ -1156,7 +1177,7 @@ function ContactEditor({
         <Button data-personal-contact-cancel disabled={busy || refreshingBook} onClick={onCancel} type="button" variant="ghost">
           {copy.cancelAction}
         </Button>
-        <Button data-personal-contact-submit disabled={busy || refreshingBook || bookConflict} type="submit">
+        <Button data-personal-contact-submit disabled={busy || refreshingBook || bookConflict || reach.status === 'loading'} type="submit">
           {busy && <Spinner className="size-3.5 animate-spin" />}
           {copy.doneAction}
         </Button>

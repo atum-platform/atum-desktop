@@ -503,6 +503,44 @@ const bridge: MatrixUiBridge = {
         ...(identity ? { identity: { userId: identity.userId, deviceId: identity.deviceId } } : {})
       })
   },
+  assistantReach: {
+    read: (assistantId, identity) =>
+      ipcRenderer.invoke(channel.ui, {
+        kind: 'assistant-reach',
+        op: 'read',
+        assistantId,
+        ...(identity ? { identity: { userId: identity.userId, deviceId: identity.deviceId } } : {})
+      }),
+    update: (input, identity) =>
+      ipcRenderer.invoke(channel.ui, {
+        kind: 'assistant-reach',
+        op: 'update',
+        input:
+          input && typeof input === 'object'
+            ? {
+                assistantId: input.assistantId,
+                expectedRevision: input.expectedRevision,
+                audienceMode: input.audienceMode,
+                contactsReach: input.contactsReach,
+                ...(input.contactMonthlyMicroUsd !== undefined ? { contactMonthlyMicroUsd: input.contactMonthlyMicroUsd } : {}),
+                ...(input.contactsMonthlyBudgetMicroUsd !== undefined
+                  ? { contactsMonthlyBudgetMicroUsd: input.contactsMonthlyBudgetMicroUsd }
+                  : {})
+              }
+            : input,
+        ...(identity ? { identity: { userId: identity.userId, deviceId: identity.deviceId } } : {})
+      }),
+    block: (input, identity) =>
+      ipcRenderer.invoke(channel.ui, {
+        kind: 'assistant-reach',
+        op: 'block',
+        input:
+          input && typeof input === 'object'
+            ? { assistantId: input.assistantId, visitorMxid: input.visitorMxid, blockAllAssistants: input.blockAllAssistants }
+            : input,
+        ...(identity ? { identity: { userId: identity.userId, deviceId: identity.deviceId } } : {})
+      })
+  },
   peerBots: {
     request: (input, identity) =>
       ipcRenderer.invoke(channel.ui, {

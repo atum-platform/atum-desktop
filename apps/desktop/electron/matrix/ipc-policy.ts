@@ -26,6 +26,13 @@ import {
   type MatrixSignInMethod,
   type MatrixTurnReply
 } from '../../shared/matrix'
+import {
+  type AssistantReachBlockInput,
+  type AssistantReachUpdateInput,
+  isValidAssistantReachAssistantId,
+  parseAssistantReachBlockInput,
+  parseAssistantReachUpdateInput
+} from '../../shared/matrix-assistant-reach'
 import { isValidChatMemoryRoomId, parseChatMemoryPutRequest } from '../../shared/matrix-chat-memory'
 import { matrixCheckInChange, matrixCheckInFeedbackChange } from '../../shared/matrix-check-ins'
 import {
@@ -1422,6 +1429,60 @@ export function parseMatrixGuestSetIpc(value: unknown): {
   const input = parseMatrixGuestSetRequest(value.input, identity ? { ownerMxid: identity.userId } : undefined)
 
   return { input, ...(identity ? { identity } : {}) }
+}
+
+export type MatrixAssistantReachIpcRequest =
+  | { op: 'read'; assistantId: string; identity?: MatrixIdentity }
+  | { op: 'update'; input: AssistantReachUpdateInput; identity?: MatrixIdentity }
+  | { op: 'block'; input: AssistantReachBlockInput; identity?: MatrixIdentity }
+
+/**
+ * Closed IPC envelope validator for `kind: 'assistant-reach'` (D2, #1220): `read` one assistant's policy,
+ * `update` its contacts-reach switch and ceilings, or `block` one person from it. The visitor is never the
+ * caller's own account nor an assistant or app.
+ */
+export function parseMatrixAssistantReachIpc(value: unknown): MatrixAssistantReachIpcRequest {
+  if (!isPlainRecord(value) || value.kind !== 'assistant-reach') {
+    throw new Error('matrix_command_invalid')
+  }
+
+  if (value.op === 'read') {
+    if (!hasOnlyKeys(value, ['kind', 'op', 'assistantId', 'identity']) || !isValidAssistantReachAssistantId(value.assistantId)) {
+      throw new Error('matrix_command_invalid')
+    }
+
+    const identity = parseMatrixOptionalIdentity(value.identity)
+
+    return { op: 'read', assistantId: value.assistantId, ...(identity ? { identity } : {}) }
+  }
+
+  if (value.op !== 'update' && value.op !== 'block') {
+    throw new Error('matrix_command_invalid')
+  }
+
+  if (!hasOnlyKeys(value, ['kind', 'op', 'input', 'identity'])) {
+    throw new Error('matrix_command_invalid')
+  }
+
+  const identity = parseMatrixOptionalIdentity(value.identity)
+
+  if (value.op === 'update') {
+    const input = parseAssistantReachUpdateInput(value.input)
+
+    if (!input) {
+      throw new Error('matrix_command_invalid')
+    }
+
+    return { op: 'update', input, ...(identity ? { identity } : {}) }
+  }
+
+  const input = parseAssistantReachBlockInput(value.input, identity?.userId)
+
+  if (!input) {
+    throw new Error('matrix_command_invalid')
+  }
+
+  return { op: 'block', input, ...(identity ? { identity } : {}) }
 }
 
 /** Closed IPC envelope validator for `kind: 'peer-bots'`. */

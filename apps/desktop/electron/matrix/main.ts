@@ -853,6 +853,7 @@ import { MacSourceReadiness, nativeMacSourceStatus } from './mac-sources/readine
 import { RemoteMacSourcesService } from './mac-sources/remote'
 import { matrixMainAgentContentTarget } from './main-agent-content'
 import { handleMatrixAliasPending, handleMatrixAliasRequest } from './main-aliases'
+import { handleAssistantReachRequest } from './main-assistant-reach'
 import {
   handleMatrixAgentAttributionRequest,
   handleMatrixGuestIntroRequest,
@@ -23337,6 +23338,23 @@ async function start() {
           currentIdentity: () => state.identity,
           set: (input, expectedIdentity) =>
             account.guestSet(input, AbortSignal.timeout(15_000), expectedIdentity)
+        })
+      }
+
+      if (request?.kind === 'assistant-reach') {
+        return handleAssistantReachRequest(request, {
+          event,
+          ui: ui?.webContents,
+          uiUrl: UI_URL,
+          closing,
+          available: () => Boolean(config.domain && state.identity && account.appScope()),
+          currentIdentity: () => state.identity,
+          read: (assistantId, expectedIdentity) =>
+            account.assistantReachRead(assistantId, AbortSignal.timeout(15_000), expectedIdentity),
+          update: (input, expectedIdentity) =>
+            account.assistantReachUpdate(input, AbortSignal.timeout(15_000), expectedIdentity),
+          block: (input, expectedIdentity) =>
+            account.assistantReachBlock(input, AbortSignal.timeout(20_000), expectedIdentity)
         })
       }
 
