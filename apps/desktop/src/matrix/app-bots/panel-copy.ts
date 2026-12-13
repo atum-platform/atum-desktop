@@ -133,8 +133,8 @@ export const panelCopy: Record<Locale, PanelWords> = {
  * The panel's standard Account and Settings sections (account-settings plan slice 1, §7). Every
  * string is generic: `app` is the catalog name, never a per-app string.
  *
- * PROVISIONAL: these EN and VI strings are placeholders until the copywriting owner locks them.
- * `ja`, `zh` and `zh-hant` show English until then. Three things stay distinct in every string:
+ * EN and VI are locked by the copywriting owner (lane L0, slices 1 to 4 and R3); `ja`, `zh` and
+ * `zh-hant` show English until translated. Three things stay distinct in every string:
  * the Atum connection, the chat permission, and the app's own sign-in (plan §2). Mutation outcomes
  * are only "done" or "couldn't confirm"; a failed read is a read state, never an outcome. Withdrawal
  * wording is neutral (R3-A3): it never says that open pages close or that messages stop.
@@ -144,6 +144,27 @@ export interface ManageWords {
   sectionAccount: string
   /** appManage.section.settings */
   sectionSettings: string
+  /** appManage.section.conversation (desktop, slice 4) */
+  sectionConversation: string
+  /** appManage.section.about (slice 2) */
+  sectionAbout: string
+  /** manage.row.unavailable.retry: a management row's signed launch was refused or failed (R3-A2). */
+  rowUnavailable: string
+  /** appManage.routeNeedsConnection: a management row's page needs the Atum connection first. */
+  routeNeedsConnection: (app: string) => string
+  about: {
+    /** appManage.about.row */
+    row: (app: string) => string
+    /** appManage.about.title */
+    title: string
+    developer: string
+    website: string
+    privacy: string
+    terms: string
+    support: string
+    /** appManage.about.opensInBrowser: accessible hint on each external link row. */
+    opensInBrowser: string
+  }
   /** Accessible row name: the row's label with its state, read together (§7 accessibility). */
   rowValue: (label: string, value: string) => string
   /** A home row's value while an action's outcome could not be confirmed (a state, not an action). */
@@ -157,6 +178,8 @@ export interface ManageWords {
     explainAtumConnection: (app: string) => string
     /** appManage.account.explain.appOwnSignIn */
     explainAppOwnSignIn: (app: string) => string
+    /** appManage.account.manageInApp: the app's own account page (slice 3, only when received). */
+    manageInApp: (app: string) => string
     state: {
       connected: string
       notConnected: string
@@ -200,6 +223,8 @@ export interface ManageWords {
     permissions: string
     /** appManage.settings.permissions.title */
     permissionsTitle: string
+    /** appManage.settings.appSettings: the app's own settings page (slice 3, only when received). */
+    appSettings: string
     consent: {
       label: string
       state: { allowed: string; notGiven: string; withdrawn: string; cantCheck: string }
@@ -221,6 +246,11 @@ export interface ManageWords {
         confirmAction: string
         /** manage.permission.withdrawn.neutral */
         done: (app: string) => string
+        /**
+         * manage.permission.withdrawn.v2: only for a confirmed v2 launch profile once 0630 is live
+         * (`withdrawnV2Shown`, R3-A3); never for an unknown or v1 profile.
+         */
+        doneV2: (app: string) => string
         unknown: string
         notDone: string
         /** manage.permission.cleanup.pending: this device's clean-up unconfirmed. */
@@ -233,6 +263,20 @@ export interface ManageWords {
 const manageEn: ManageWords = {
   sectionAccount: 'Account',
   sectionSettings: 'Settings',
+  sectionConversation: 'Conversation',
+  sectionAbout: 'About',
+  rowUnavailable: 'Couldn’t open this page right now.',
+  routeNeedsConnection: app => `Connect ${app} through Atum to open this page.`,
+  about: {
+    row: app => `About ${app}`,
+    title: 'About',
+    developer: 'Developer',
+    website: 'Website',
+    privacy: 'Privacy policy',
+    terms: 'Terms',
+    support: 'Support',
+    opensInBrowser: 'Opens in browser'
+  },
   rowValue: (label, value) => `${label}: ${value}`,
   unconfirmedValue: 'Couldn’t confirm',
   account: {
@@ -241,6 +285,7 @@ const manageEn: ManageWords = {
     explainAtumConnection: app => `The Atum connection links your Atum account to your account in ${app}.`,
     explainAppOwnSignIn: app =>
       `Signing in or out of ${app}, switching accounts and deleting your ${app} account happen inside ${app}. Atum doesn’t do these.`,
+    manageInApp: app => `Manage account in ${app}`,
     state: {
       connected: 'Connected',
       notConnected: 'Not connected',
@@ -278,6 +323,7 @@ const manageEn: ManageWords = {
   settings: {
     permissions: 'Permissions',
     permissionsTitle: 'Permissions',
+    appSettings: 'App settings',
     consent: {
       label: 'Chat permission',
       state: { allowed: 'Allowed', notGiven: 'Not given yet', withdrawn: 'Withdrawn', cantCheck: 'Can’t check right now' },
@@ -296,6 +342,7 @@ const manageEn: ManageWords = {
         confirmBodyPages: app => `Atum will withdraw this permission. Messages you send in the chat still reach ${app}.`,
         confirmAction: 'Withdraw',
         done: app => `Atum withdrew ${app}’s chat permission.`,
+        doneV2: app => `Atum won’t open new pages for ${app} until you agree again.`,
         unknown: 'Atum couldn’t confirm the withdrawal. Check again to see where it stands.',
         notDone: 'Atum couldn’t confirm the withdrawal, and the permission still shows as allowed. You can try again.',
         cleanupPending: app =>
@@ -308,6 +355,20 @@ const manageEn: ManageWords = {
 const manageVi: ManageWords = {
   sectionAccount: 'Tài khoản',
   sectionSettings: 'Cài đặt',
+  sectionConversation: 'Cuộc trò chuyện',
+  sectionAbout: 'Giới thiệu',
+  rowUnavailable: 'Chưa mở được trang này lúc này.',
+  routeNeedsConnection: app => `Kết nối ${app} qua Atum để mở trang này.`,
+  about: {
+    row: app => `Giới thiệu về ${app}`,
+    title: 'Giới thiệu',
+    developer: 'Nhà phát triển',
+    website: 'Trang web',
+    privacy: 'Chính sách quyền riêng tư',
+    terms: 'Điều khoản',
+    support: 'Hỗ trợ',
+    opensInBrowser: 'Mở trong trình duyệt'
+  },
   rowValue: (label, value) => `${label}: ${value}`,
   unconfirmedValue: 'Chưa xác nhận được',
   account: {
@@ -316,6 +377,7 @@ const manageVi: ManageWords = {
     explainAtumConnection: app => `Kết nối Atum liên kết tài khoản Atum với tài khoản của bạn trong ${app}.`,
     explainAppOwnSignIn: app =>
       `Việc đăng nhập, đăng xuất, đổi tài khoản và xóa tài khoản ${app} được thực hiện trong ${app}. Atum không làm những việc này.`,
+    manageInApp: app => `Quản lý tài khoản trong ${app}`,
     state: {
       connected: 'Đã kết nối',
       notConnected: 'Chưa kết nối',
@@ -354,6 +416,7 @@ const manageVi: ManageWords = {
   settings: {
     permissions: 'Quyền',
     permissionsTitle: 'Quyền',
+    appSettings: 'Cài đặt ứng dụng',
     consent: {
       label: 'Quyền trò chuyện',
       state: { allowed: 'Đã cho phép', notGiven: 'Chưa cho phép', withdrawn: 'Đã rút lại', cantCheck: 'Chưa kiểm tra được lúc này' },
@@ -371,6 +434,7 @@ const manageVi: ManageWords = {
         confirmBodyPages: app => `Atum sẽ rút lại quyền này. Tin nhắn bạn gửi trong trò chuyện vẫn đến ${app}.`,
         confirmAction: 'Rút lại',
         done: app => `Atum đã rút lại quyền trò chuyện của ${app}.`,
+        doneV2: app => `Atum sẽ không mở trang mới của ${app} cho đến khi bạn đồng ý lại.`,
         unknown: 'Atum chưa xác nhận được việc rút lại quyền. Hãy kiểm tra lại để xem tình trạng hiện tại.',
         notDone: 'Atum chưa xác nhận được việc rút lại quyền, và quyền này vẫn hiện là đã cho phép. Bạn có thể thử lại.',
         cleanupPending: app =>

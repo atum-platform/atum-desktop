@@ -7581,6 +7581,7 @@ function ConversationHeaderActions({
   cloudOnly,
   currentLook,
   fail,
+  lookPickerRequest,
   onLookPreview,
   onPins,
   onPreview,
@@ -7594,6 +7595,8 @@ function ConversationHeaderActions({
   cloudOnly: boolean
   currentLook: LookRoomAccountData
   fail(cause?: unknown): void
+  /** Bumped by the app panel's Background row for this chat: opens this header's own picker. */
+  lookPickerRequest?: number
   onLookPreview(look: LookRoomAccountData): void
   onPins?: () => void
   onPreview(): void
@@ -7610,6 +7613,16 @@ function ConversationHeaderActions({
   const [members, setMembers] = useState(false)
   const [replySettings, setReplySettings] = useState(false)
   const [lookPicker, setLookPicker] = useState(false)
+  // A request made before this header mounted (another chat) is never replayed here.
+  const handledLookRequest = useRef(lookPickerRequest)
+
+  useEffect(() => {
+    if (lookPickerRequest !== undefined && lookPickerRequest !== handledLookRequest.current) {
+      handledLookRequest.current = lookPickerRequest
+      setLookPicker(true)
+    }
+  }, [lookPickerRequest])
+
   const roomChannel = useCompanyChannelFacts(teamSpaceAccountKey(snapshot.identity), room).channel
 
   if (!room || room.membership !== 'join') {
@@ -8720,6 +8733,8 @@ function MatrixAccountView({
   const pendingTeamSpaceRestore = useRef<{ id: number; roomId: string } | null>(null)
   const supersededTeamSpaceRestore = useRef<{ id: number; roomId: string } | null>(null)
   const [driveActive, setDriveActive] = useState(false)
+  // The app panel's Background row asks the open chat's header to show its own picker (slice 4).
+  const [panelLookRequest, setPanelLookRequest] = useState<{ roomId: string; serial: number }>()
   const [driveDestination, setDriveDestination] = useState<MatrixDriveDestination>('recents')
   const [drivePreviewRequest, setDrivePreviewRequest] = useState<MatrixDrivePreviewRequest>()
   // Workplace opens on its list, or straight on a page (the model picker's Advanced options).
@@ -9871,6 +9886,10 @@ function MatrixAccountView({
     ? teamSpaceChannelOpen && teamSpaceTranscriptVisible
     : conversationShellVisible
 
+  // The open chat's header (and so its background picker) is on screen: the same rule that mounts it.
+  const conversationHeaderShown =
+    conversationShellVisible && teamSpaceChannelHeaded && !founderDraftShown && !driveActive && !appDestination
+
   // The title bar names an assistant's own chat: the cloud or Mac icon follows its name, one icon
   // (agent-home-control.tsx MatrixAgentTitlePlace). It is the D1 popover's trigger while a Mac home or
   // a move needs it, and otherwise a plain icon the name's button is described by.
@@ -10825,6 +10844,7 @@ function MatrixAccountView({
                         currentLook={conversationLook?.selection ?? { v: 1, background: { kind: 'default' } }}
                         fail={fail}
                         key={`conversation:${room.id}`}
+                        lookPickerRequest={panelLookRequest?.roomId === room.id ? panelLookRequest.serial : undefined}
                         onLookPreview={look => setLookPreview({ roomId: room.id, look })}
                         onPins={snapshot.pinnedMessages ? togglePinnedMessages : undefined}
                         onPreview={revealDocument}
@@ -11494,6 +11514,13 @@ function MatrixAccountView({
               }
               onBrowserUpdateRestored={restoreBrowserWorkspace}
               onClose={closeWorkspace}
+              onConversationBackground={
+                // Only where the chat header (and so its picker) is on screen for this chat.
+                conversationHeaderShown && room
+                  ? () => setPanelLookRequest(previous => ({ roomId: room.id, serial: (previous?.serial ?? 0) + 1 }))
+                  : undefined
+              }
+              onConversationFail={fail}
               onDriveRequestClose={() => setDrivePreviewRequest(undefined)}
               onExpand={setWorkspaceExpanded}
               onOpenDrive={() => {

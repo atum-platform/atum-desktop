@@ -1,0 +1,1 @@
+Copied verbatim from atum-platform 7a6297b69 (#1196), spec/app-catalog/v1.2/fixtures (About fields, the shared public URL vectors and real-DB wire captures). Vendored so desktop verification needs no sibling checkout or network.

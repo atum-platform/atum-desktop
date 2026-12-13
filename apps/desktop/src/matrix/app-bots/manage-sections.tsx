@@ -3,11 +3,12 @@ import { type ReactNode, type RefObject, useCallback, useEffect, useRef, useStat
 import { ConfirmDialog } from '@/components/ui/confirm-dialog'
 import { NoticeBand } from '@/components/ui/error-state'
 import { appSurfaceIcon } from '@/lib/atum-app-surface-icons'
-import { ChevronRight } from '@/lib/icons'
+import { ChevronRight, ExternalLink } from '@/lib/icons'
 
 import { type AppBotStatus, parseAppBotStatus } from '../../../shared/app-bot-status'
-import type { AppDescriptor } from '../../../shared/app-catalog'
-import type { MatrixSnapshot } from '../../../shared/matrix'
+import { APP_ABOUT_LINK_FIELDS, type AppAboutLinkField, type AppDescriptor, appLocalizedCopy } from '../../../shared/app-catalog'
+import { appPublicUrlHost, isAppPublicUrl } from '../../../shared/app-public-url'
+import type { MatrixAppMenu, MatrixSnapshot } from '../../../shared/matrix'
 import {
   isMatrixAppNotSent,
   isMatrixAppWithdrawResult,
@@ -32,13 +33,27 @@ import {
   rememberDisconnect,
   rememberedDisconnect,
   unknownDisconnect,
+  withdrawnV2Shown,
   withdrawOutcome,
   type WithdrawRecord
 } from './account-state'
 import type { ManageWords } from './panel-copy'
 
-/** The two Atum-owned screens a home row opens inside the panel. */
-export type ManageScreen = 'account' | 'permissions'
+/** The Atum-owned screens a home row opens inside the panel. */
+export type ManageScreen = 'account' | 'permissions' | 'about'
+
+type MenuRoute = MatrixAppMenu['routes'][number]
+
+/**
+ * One of the app's own management pages (`atum.app-manage/1`), as a row under Account or Settings.
+ * `gated`: the page needs the Atum connection first (the same rule a page row follows), so the
+ * row is shown closed with the reason under it. It never takes a ⌘ shortcut.
+ */
+export interface ManageRouteRow {
+  route: MenuRoute
+  gated: boolean
+  onOpen(): void
+}
 
 type AppsBridge = NonNullable<NonNullable<Window['atumMatrix']>['apps']>
 
@@ -512,57 +527,243 @@ function ManageRow({
   )
 }
 
-/** Home: the Account and Settings sections below the pages. A section with nothing to show is absent. */
+const AboutGlyph = appSurfaceIcon('info')
+
+/** A row that opens something (a screen or a page) with no state of its own: glyph, label, chevron. */
+function OpenRow({
+  data,
+  describedBy,
+  disabled,
+  glyph: Glyph,
+  label,
+  onOpen
+}: {
+  data: Record<string, string>
+  describedBy?: string
+  disabled?: boolean
+  glyph: ReturnType<typeof appSurfaceIcon>
+  label: string
+  onOpen(): void
+}) {
+  return (
+    <button
+      aria-describedby={describedBy}
+      className="app-panel-page app-panel-manage-row"
+      disabled={disabled}
+      onClick={onOpen}
+      type="button"
+      {...data}
+    >
+      <Glyph aria-hidden className="ak-icon app-panel-page-glyph" />
+      {/* These labels carry the app's name: they wrap rather than hide it at 280 px. */}
+      <span className="app-panel-page-label app-panel-page-label--wrap">{label}</span>
+      <ChevronRight aria-hidden className="ak-icon app-panel-manage-chevron" />
+    </button>
+  )
+}
+
+/** The app's own account or settings page: opened in the panel, signed only, never a Page. */
+function RouteRow({ label, role, row, words, appName }: { label: string; role: 'account' | 'settings'; row: ManageRouteRow; words: ManageWords; appName: string }) {
+  const gateId = `app-panel-manage-gate-${role}`
+
+  return (
+    <li>
+      <OpenRow
+        data={{ 'data-app-panel-manage-route': role }}
+        describedBy={row.gated ? gateId : undefined}
+        disabled={row.gated}
+        glyph={appSurfaceIcon(row.route.icon)}
+        label={label}
+        onOpen={row.onOpen}
+      />
+      {row.gated && (
+        <p className="app-panel-manage-gate" data-app-panel-manage-gate={role} id={gateId}>
+          {words.routeNeedsConnection(appName)}
+        </p>
+      )}
+    </li>
+  )
+}
+
+/**
+ * Home: Atum's standard sections below the pages, in one order on every app (plan §6): Account,
+ * Settings, Conversation, About. A section with nothing to show is absent, never drawn empty.
+ */
 export function AppManageHome({
+  about = false,
+  appName = '',
+  conversation,
   manage,
   onOpen,
+  roles,
   words
 }: {
+  /** The catalog declares a description or an About field. */
+  about?: boolean
+  appName?: string
+  /** The Conversation section, drawn between Settings and About (desktop, slice 4). */
+  conversation?: ReactNode
   manage: AppManageState
   onOpen(screen: ManageScreen): void
+  /** The roles the manifest carried (slice 3); absent from an older Shell. */
+  roles?: { account?: ManageRouteRow; settings?: ManageRouteRow }
   words: ManageWords
 }) {
   const { account, permission } = manage
 
   return (
     <>
-      {account.kind !== 'hidden' && (
+      {(account.kind !== 'hidden' || roles?.account) && (
         <section aria-labelledby="app-panel-section-account" className="app-panel-manage" data-app-panel-account>
           <h3 className="app-panel-section-title" id="app-panel-section-account">
             {words.sectionAccount}
           </h3>
           <ul className="app-panel-list" role="list">
-            <ManageRow
-              glyph={UserGlyph}
-              label={words.account.row}
-              loadingLabel={words.account.state.loading}
-              onOpen={() => onOpen('account')}
-              row="account"
-              value={accountValue(words, account)}
-              words={words}
-            />
+            {account.kind !== 'hidden' && (
+              <ManageRow
+                glyph={UserGlyph}
+                label={words.account.row}
+                loadingLabel={words.account.state.loading}
+                onOpen={() => onOpen('account')}
+                row="account"
+                value={accountValue(words, account)}
+                words={words}
+              />
+            )}
+            {roles?.account && (
+              <RouteRow appName={appName} label={words.account.manageInApp(appName)} role="account" row={roles.account} words={words} />
+            )}
           </ul>
         </section>
       )}
-      {permission.kind !== 'hidden' && (
+      {(permission.kind !== 'hidden' || roles?.settings) && (
         <section aria-labelledby="app-panel-section-settings" className="app-panel-manage" data-app-panel-settings>
           <h3 className="app-panel-section-title" id="app-panel-section-settings">
             {words.sectionSettings}
           </h3>
           <ul className="app-panel-list" role="list">
-            <ManageRow
-              glyph={PermissionGlyph}
-              label={words.settings.permissions}
-              loadingLabel={words.account.state.loading}
-              onOpen={() => onOpen('permissions')}
-              row="permissions"
-              value={permissionValue(words, permission)}
-              words={words}
-            />
+            {permission.kind !== 'hidden' && (
+              <ManageRow
+                glyph={PermissionGlyph}
+                label={words.settings.permissions}
+                loadingLabel={words.account.state.loading}
+                onOpen={() => onOpen('permissions')}
+                row="permissions"
+                value={permissionValue(words, permission)}
+                words={words}
+              />
+            )}
+            {roles?.settings && (
+              <RouteRow appName={appName} label={words.settings.appSettings} role="settings" row={roles.settings} words={words} />
+            )}
+          </ul>
+        </section>
+      )}
+      {conversation}
+      {about && (
+        <section aria-labelledby="app-panel-section-about" className="app-panel-manage" data-app-panel-about>
+          <h3 className="app-panel-section-title" id="app-panel-section-about">
+            {words.sectionAbout}
+          </h3>
+          <ul className="app-panel-list" role="list">
+            <li>
+              <OpenRow
+                data={{ 'data-app-panel-manage-row': 'about' }}
+                glyph={AboutGlyph}
+                label={words.about.row(appName)}
+                onOpen={() => onOpen('about')}
+              />
+            </li>
           </ul>
         </section>
       )}
     </>
+  )
+}
+
+const ABOUT_LINK_LABEL: Record<AppAboutLinkField, keyof Pick<ManageWords['about'], 'website' | 'privacy' | 'terms' | 'support'>> = {
+  website_url: 'website',
+  privacy_url: 'privacy',
+  terms_url: 'terms',
+  support_url: 'support'
+}
+
+/**
+ * The About screen: the description, the developer, then each declared link with its host. Only
+ * declared rows are drawn. A link opens in the system browser, and only a URL inside the public
+ * URL rule (https, canonical, no credentials, query or fragment) is ever offered or opened.
+ */
+export function AppAboutScreen({
+  app,
+  locale,
+  openLink,
+  words
+}: {
+  app: AppDescriptor
+  locale: string
+  /** The system browser (main re-checks the URL); absent where no opener exists. */
+  openLink?: (url: string) => unknown
+  words: ManageWords
+}) {
+  const description = appLocalizedCopy(app.description, locale)
+
+  const links = APP_ABOUT_LINK_FIELDS.flatMap(field => {
+    const url = app[field]
+    const host = appPublicUrlHost(url)
+
+    return url && host ? [{ field, url, host, label: words.about[ABOUT_LINK_LABEL[field]] }] : []
+  })
+
+  const open = (url: string) => {
+    if (isAppPublicUrl(url)) {
+      void Promise.resolve(openLink?.(url)).catch(() => undefined)
+    }
+  }
+
+  return (
+    <div className="app-panel-manage-screen" data-app-panel-manage-screen="about">
+      {description && (
+        <div className="app-panel-card">
+          <p className="app-panel-about-description" data-app-panel-about-description>
+            {description}
+          </p>
+        </div>
+      )}
+      {(app.developer_name || links.length > 0) && (
+        <ul className="app-panel-list app-panel-about-list" role="list">
+          {app.developer_name && (
+            <li>
+              <div className="app-panel-page app-panel-about-row" data-app-panel-about-row="developer">
+                <span className="app-panel-manage-text">
+                  <span className="app-panel-manage-label">{words.about.developer}</span>
+                  <span className="app-panel-manage-value">{app.developer_name}</span>
+                </span>
+              </div>
+            </li>
+          )}
+          {links.map(link => (
+            <li key={link.field}>
+              <button
+                aria-description={words.about.opensInBrowser}
+                aria-label={words.rowValue(link.label, link.host)}
+                className="app-panel-page app-panel-about-row"
+                data-app-panel-about-link={link.field}
+                disabled={!openLink}
+                onClick={() => open(link.url)}
+                title={words.about.opensInBrowser}
+                type="button"
+              >
+                <span className="app-panel-manage-text">
+                  <span className="app-panel-manage-label">{link.label}</span>
+                  <span className="app-panel-manage-value app-panel-about-host">{link.host}</span>
+                </span>
+                <ExternalLink aria-hidden className="ak-icon app-panel-manage-chevron" />
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
   )
 }
 
@@ -715,7 +916,18 @@ export function AppAccountScreen({
 }
 
 /** The Permissions screen: the chat permission, its effect for the app's transport, and Withdraw. */
-export function AppPermissionsScreen({ appName, manage, words }: { appName: string; manage: AppManageState; words: ManageWords }) {
+export function AppPermissionsScreen({
+  appName,
+  launchV2,
+  manage,
+  words
+}: {
+  appName: string
+  /** The validated manifest declares a signed v2 launch; unknown (no manifest read) is not v2. */
+  launchV2?: boolean
+  manage: AppManageState
+  words: ManageWords
+}) {
   const view = manage.permission
   const consent = words.settings.consent
   const account = words.account
@@ -755,6 +967,9 @@ export function AppPermissionsScreen({ appName, manage, words }: { appName: stri
                 <p className="app-panel-manage-outcome" data-app-panel-outcome="done" role="status">
                   {consent.withdraw.done(appName)}
                 </p>
+              )}
+              {view.outcome === 'done' && withdrawnV2Shown({ transport: view.transport, launchV2 }) && (
+                <Line data="withdrawn-v2">{consent.withdraw.doneV2(appName)}</Line>
               )}
               {view.outcome === 'notDone' && (
                 <NoticeBand data-app-panel-outcome="notDone" role="status" tone="notice">
