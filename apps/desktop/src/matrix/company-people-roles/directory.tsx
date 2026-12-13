@@ -1,4 +1,4 @@
-import { type KeyboardEvent, useEffect, useId, useMemo, useRef, useState } from 'react'
+import { type KeyboardEvent, type MutableRefObject, useEffect, useId, useMemo, useRef, useState } from 'react'
 
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent } from '@/components/ui/dialog'
@@ -57,6 +57,7 @@ export function CompanyPeopleRolesDialog({ channelNames, fallbackName, onClose, 
   const copy = useCompanyPeopleRolesCopy()
   const { locale } = useI18n()
   const [editing, setEditing] = useState<string | null>(null)
+  const closePickerRef = useRef<(() => void) | null>(null)
 
   const rows = useMemo(
     () => buildPeopleRolesRows({ people: state.people, viewer: state.viewer, profiles, channelNames, fallbackName, locale }),
@@ -89,11 +90,18 @@ export function CompanyPeopleRolesDialog({ channelNames, fallbackName, onClose, 
         aria-describedby={undefined}
         className="atum-sheet max-w-lg"
         data-company-people-roles
+        onEscapeKeyDown={event => {
+          if (closePickerRef.current) {
+            event.preventDefault()
+            closePickerRef.current()
+          }
+        }}
         onOpenAutoFocus={focusDialogField}
         showCloseButton={false}
       >
         {editingKnown ? (
           <PeopleRolesEditor
+            closePickerRef={closePickerRef}
             copy={copy}
             key={editing}
             memberRef={editing}
@@ -313,6 +321,7 @@ function draftOf(base: PeopleRolesEditorBase): PeopleRolesEditorDraft {
 }
 
 function PeopleRolesEditor({
+  closePickerRef,
   copy,
   memberRef,
   onDone,
@@ -321,6 +330,7 @@ function PeopleRolesEditor({
   state,
   store
 }: {
+  closePickerRef: MutableRefObject<(() => void) | null>
   copy: CompanyPeopleRolesCopy
   memberRef: string
   onDone(): void
@@ -334,8 +344,8 @@ function PeopleRolesEditor({
   const [base, setBase] = useState<PeopleRolesEditorBase | null>(() => (row ? baseOf(row) : null))
   const [draft, setDraft] = useState<PeopleRolesEditorDraft>(() => (row ? draftOf(baseOf(row)) : { title: '', reportsTo: null }))
   const [error, setError] = useState<PeopleRolesEditorError | null>(null)
-  /** Someone saved first: their version plus the fields this user actually changed, waiting for resolution. */
-  const [conflict, setConflict] = useState<{ base: PeopleRolesEditorBase; patch: PeopleRolesPatch } | null>(null)
+  /** Someone saved first: their version, waiting for the user to keep their own changes or use latest. */
+  const [conflict, setConflict] = useState<PeopleRolesEditorBase | null>(null)
   const [busy, setBusy] = useState(false)
   const [picking, setPicking] = useState(false)
   const [pickerQuery, setPickerQuery] = useState('')
@@ -351,6 +361,19 @@ function PeopleRolesEditor({
       live.current = false
     }
   }, [])
+
+  useEffect(() => {
+    closePickerRef.current = picking
+      ? () => {
+          setPicking(false)
+          setPickerActive(0)
+        }
+      : null
+
+    return () => {
+      closePickerRef.current = null
+    }
+  }, [closePickerRef, picking])
 
   const saving = busy || state.savingMemberRefs.includes(memberRef)
   const titleCheck = checkPeopleRolesTitle(draft.title)
@@ -446,7 +469,7 @@ function PeopleRolesEditor({
     if (resolution.kind === 'saved') {
       onDone()
     } else if (resolution.kind === 'conflict') {
-      setConflict({ base: resolution.base, patch: check.patch })
+      setConflict(resolution.base)
       setPicking(false)
       setError(null)
     } else if (resolution.kind === 'evicted') {
@@ -626,12 +649,20 @@ function PeopleRolesEditor({
           <div className="flex flex-wrap justify-end gap-2">
             <Button
               onClick={() => {
-                // Rebase only the fields this user changed onto the latest server version so
-                // concurrent edits to untouched fields by colleagues are never overwritten.
-                const rebased = rebasePeopleRolesDraft(draft, conflict.patch, conflict.base)
-                const nextCheck = checkPeopleRolesDraft(memberRef, conflict.base, rebased)
+                // Rebase every field currently changed relative to the pre-conflict base (including
+                // edits made while reviewing the conflict) onto the latest server version, preserving
+                // concurrent edits by colleagues to fields the user did not touch.
+                const currentTitleCheck = checkPeopleRolesTitle(draft.title)
+                const titleChanged = !currentTitleCheck.ok || currentTitleCheck.value !== base.title
+                const reportsToChanged = draft.reportsTo !== base.reportsTo
+                const activePatch: PeopleRolesPatch = {
+                  ...(titleChanged ? { title: currentTitleCheck.ok ? currentTitleCheck.value : null } : {}),
+                  ...(reportsToChanged ? { reportsTo: draft.reportsTo } : {})
+                }
+                const rebased = rebasePeopleRolesDraft(draft, activePatch, conflict)
+                const nextCheck = checkPeopleRolesDraft(memberRef, conflict, rebased)
 
-                setBase(conflict.base)
+                setBase(conflict)
                 setDraft(rebased)
                 setConflict(null)
                 setError(nextCheck.ok ? null : nextCheck.error)
@@ -644,8 +675,8 @@ function PeopleRolesEditor({
             </Button>
             <Button
               onClick={() => {
-                setBase(conflict.base)
-                setDraft(draftOf(conflict.base))
+                setBase(conflict)
+                setDraft(draftOf(conflict))
                 setConflict(null)
                 setError(null)
               }}

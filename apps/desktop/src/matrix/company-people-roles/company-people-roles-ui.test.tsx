@@ -418,6 +418,30 @@ describe('People & roles editor', () => {
     })
   })
 
+  it('on a conflict keeps edits made while reviewing the conflict (such as Remove manager) when clicking Keep my changes', async () => {
+    const { bridge, updateDescription } = conflicting()
+    const { editor } = await openEditor(bridge)
+
+    fireEvent.change(titleField(), { target: { value: 'Lead' } })
+    save()
+    expect(await screen.findByText(en.errorConflictUpdated)).toBeTruthy()
+
+    // While reviewing the 409 conflict, the user also removes the manager before clicking Keep my changes.
+    fireEvent.click(within(editor).getByRole('button', { name: en.removeManagerAction }))
+    expect(editor.querySelector('[data-people-roles-manager]')?.textContent).toBe(en.reportsToNoneOption)
+
+    fireEvent.click(within(editor).getByRole('button', { name: en.conflictKeepMyChangesAction }))
+    expect(screen.queryByText(en.errorConflictUpdated)).toBeNull()
+    expect(titleField().value).toBe('Lead')
+    expect(editor.querySelector('[data-people-roles-manager]')?.textContent).toBe(en.reportsToNoneOption)
+
+    save()
+    await waitFor(() => expect(updateDescription).toHaveBeenCalledTimes(2))
+    expect(updateDescription.mock.calls[1]![0]).toEqual({
+      companyId: COMPANY_ID, memberRef: REFS.member, expectedRevision: 9, title: 'Lead', reportsTo: null
+    })
+  })
+
   it('on a conflict treats Keep my changes as a no-op when the colleague already saved the same title', async () => {
     const { bridge, updateDescription } = conflicting()
     const { editor } = await openEditor(bridge)
@@ -621,6 +645,35 @@ describe('People & roles inside Team Space', () => {
     await act(async () => release())
     await openDirectory()
     expect(within(directory() as HTMLElement).getByText('Minh')).toBeTruthy()
+  })
+
+  it('keeps the People & roles dialog and unsaved editor draft open when pressing Escape inside the manager picker', async () => {
+    const { bridge } = peopleBridge()
+
+    render(teamSpace(platform(), bridge))
+    await screen.findByRole('button', { name: 'Open # general' })
+    await openDirectory()
+
+    const lanRow = memberRow(REFS.member)
+    fireEvent.click(lanRow.querySelector<HTMLElement>('[data-people-roles-edit]')!)
+
+    const editor = await waitFor(() => {
+      const form = document.querySelector<HTMLElement>('[data-company-people-roles-editor]')
+      expect(form).toBeTruthy()
+      return form!
+    })
+    const titleInput = within(editor).getByLabelText(en.titleLabel) as HTMLInputElement
+    fireEvent.change(titleInput, { target: { value: 'Unsaved Draft Title' } })
+    fireEvent.click(within(editor).getByRole('button', { name: en.reportsToChangeAction }))
+
+    const picker = editor.querySelector<HTMLElement>('[data-people-roles-picker]')!
+    const search = within(picker).getByRole('searchbox', { name: en.reportsToPickerSearchPlaceholder })
+
+    // Escape closes ONLY the manager picker — the Radix dialog and unsaved draft MUST stay open!
+    fireEvent.keyDown(search, { key: 'Escape' })
+    await waitFor(() => expect(editor.querySelector('[data-people-roles-picker]')).toBeNull())
+    expect(directory()).toBeTruthy()
+    expect((within(editor).getByLabelText(en.titleLabel) as HTMLInputElement).value).toBe('Unsaved Draft Title')
   })
 
   it.each([
