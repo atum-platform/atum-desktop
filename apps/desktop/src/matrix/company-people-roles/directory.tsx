@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { type KeyboardEvent, useEffect, useId, useMemo, useRef, useState } from 'react'
 
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent } from '@/components/ui/dialog'
@@ -27,8 +27,10 @@ import {
   type PeopleRolesEditorDraft,
   type PeopleRolesEditorError,
   type PeopleRolesFilter,
+  type PeopleRolesPatch,
   type PeopleRolesProfile,
   type PeopleRolesRow,
+  rebasePeopleRolesDraft,
   reportsLine,
   resolvePeopleRolesSave,
   roleLabel
@@ -332,11 +334,13 @@ function PeopleRolesEditor({
   const [base, setBase] = useState<PeopleRolesEditorBase | null>(() => (row ? baseOf(row) : null))
   const [draft, setDraft] = useState<PeopleRolesEditorDraft>(() => (row ? draftOf(baseOf(row)) : { title: '', reportsTo: null }))
   const [error, setError] = useState<PeopleRolesEditorError | null>(null)
-  /** Someone saved first: their version, waiting for the person to keep their own changes or use it. */
-  const [conflict, setConflict] = useState<PeopleRolesEditorBase | null>(null)
+  /** Someone saved first: their version plus the fields this user actually changed, waiting for resolution. */
+  const [conflict, setConflict] = useState<{ base: PeopleRolesEditorBase; patch: PeopleRolesPatch } | null>(null)
   const [busy, setBusy] = useState(false)
   const [picking, setPicking] = useState(false)
   const [pickerQuery, setPickerQuery] = useState('')
+  const [pickerActive, setPickerActive] = useState(0)
+  const pickerListId = useId()
   const live = useRef(true)
   const generation = useRef(state.generation)
 
@@ -366,6 +370,55 @@ function PeopleRolesEditor({
         .some(value => value && value.normalize('NFKC').toLocaleLowerCase(locale).includes(needle))))
   }, [locale, memberRef, pickerQuery, rows])
 
+  const pickerOptions = useMemo(
+    () => [
+      { id: 'none', memberRef: null as string | null, label: copy.reportsToNoneOption, title: null as string | null },
+      ...candidates.map(item => ({
+        id: item.memberRef,
+        memberRef: item.memberRef as string | null,
+        label: item.name,
+        title: item.title
+      }))
+    ],
+    [candidates, copy.reportsToNoneOption]
+  )
+  const highlightedPickerIndex = Math.min(pickerActive, Math.max(pickerOptions.length - 1, 0))
+  const activePickerOption = pickerOptions[highlightedPickerIndex]
+
+  const chooseManager = (nextManager: string | null) => {
+    setDraft(current => ({ ...current, reportsTo: nextManager }))
+    setPicking(false)
+    setPickerQuery('')
+    setPickerActive(0)
+    setError(null)
+  }
+
+  const onPickerKeyDown = (event: KeyboardEvent<HTMLElement>) => {
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      event.preventDefault()
+      const step = event.key === 'ArrowDown' ? 1 : -1
+
+      setPickerActive((highlightedPickerIndex + step + pickerOptions.length) % Math.max(pickerOptions.length, 1))
+    } else if (event.key === 'Home') {
+      event.preventDefault()
+      setPickerActive(0)
+    } else if (event.key === 'End') {
+      event.preventDefault()
+      setPickerActive(Math.max(pickerOptions.length - 1, 0))
+    } else if (event.key === 'Enter') {
+      event.preventDefault()
+
+      if (activePickerOption) {
+        chooseManager(activePickerOption.memberRef)
+      }
+    } else if (event.key === 'Escape') {
+      event.preventDefault()
+      event.stopPropagation()
+      setPicking(false)
+      setPickerActive(0)
+    }
+  }
+
   const save = async () => {
     if (saving || conflict || !row || !base) {
       return
@@ -393,7 +446,7 @@ function PeopleRolesEditor({
     if (resolution.kind === 'saved') {
       onDone()
     } else if (resolution.kind === 'conflict') {
-      setConflict(resolution.base)
+      setConflict({ base: resolution.base, patch: check.patch })
       setPicking(false)
       setError(null)
     } else if (resolution.kind === 'evicted') {
@@ -473,7 +526,16 @@ function PeopleRolesEditor({
           <span className="min-w-0 flex-1 truncate text-sm" data-people-roles-manager>
             {draft.reportsTo ? managerName ?? copy.noManagerSet : copy.reportsToNoneOption}
           </span>
-          <Button disabled={saving || gone} onClick={() => setPicking(value => !value)} size="sm" type="button" variant="secondary">
+          <Button
+            disabled={saving || gone}
+            onClick={() => {
+              setPicking(value => !value)
+              setPickerActive(0)
+            }}
+            size="sm"
+            type="button"
+            variant="secondary"
+          >
             {draft.reportsTo ? copy.reportsToChangeAction : copy.reportsToSelectAction}
           </Button>
           {draft.reportsTo && (
@@ -497,43 +559,62 @@ function PeopleRolesEditor({
           <div className="grid gap-2 rounded-md border border-(--atum-line) p-2" data-people-roles-picker>
             <span className="text-xs font-medium">{copy.reportsToPickerTitle}</span>
             <Input
+              aria-activedescendant={activePickerOption ? `${pickerListId}-${activePickerOption.id}` : undefined}
+              aria-autocomplete="list"
+              aria-controls={pickerListId}
+              aria-expanded
               aria-label={copy.reportsToPickerSearchPlaceholder}
-              onChange={event => setPickerQuery(event.target.value)}
+              autoFocus
+              onChange={event => {
+                setPickerQuery(event.target.value)
+                setPickerActive(0)
+              }}
+              onKeyDown={onPickerKeyDown}
               placeholder={copy.reportsToPickerSearchPlaceholder}
               type="search"
               value={pickerQuery}
             />
-            <ul aria-label={copy.reportsToPickerTitle} className="grid max-h-48 gap-1 overflow-y-auto" role="listbox">
-              <li
-                aria-selected={draft.reportsTo === null}
-                className="cursor-pointer rounded px-2 py-1 text-sm hover:bg-(--atum-surface-2)"
-                data-people-roles-picker-none
-                onClick={() => {
-                  setDraft(current => ({ ...current, reportsTo: null }))
-                  setPicking(false)
-                  setError(null)
-                }}
-                role="option"
-              >
-                {copy.reportsToNoneOption}
-              </li>
-              {candidates.map(item => (
-                <li
-                  aria-selected={draft.reportsTo === item.memberRef}
-                  className="flex cursor-pointer items-center gap-2 rounded px-2 py-1 text-sm hover:bg-(--atum-surface-2)"
-                  data-people-roles-picker-option={item.memberRef}
-                  key={item.memberRef}
-                  onClick={() => {
-                    setDraft(current => ({ ...current, reportsTo: item.memberRef }))
-                    setPicking(false)
-                    setError(null)
-                  }}
-                  role="option"
-                >
-                  <span className="truncate">{item.name}</span>
-                  {item.title && <span className="truncate text-xs text-(--atum-ink-muted)">{item.title}</span>}
-                </li>
-              ))}
+            <ul
+              aria-label={copy.reportsToPickerTitle}
+              className="grid max-h-48 gap-1 overflow-y-auto"
+              id={pickerListId}
+              role="listbox"
+            >
+              {pickerOptions.map((option, index) => {
+                const selected = draft.reportsTo === option.memberRef
+                const active = index === highlightedPickerIndex
+
+                return (
+                  <li className="list-none" key={option.id} role="presentation">
+                    <button
+                      aria-selected={selected}
+                      className={cn(
+                        'flex w-full cursor-pointer items-center gap-2 rounded px-2 py-1 text-left text-sm hover:bg-(--atum-surface-2) focus-visible:ring-2 focus-visible:ring-(--atum-accent) focus-visible:outline-none',
+                        active && 'bg-(--atum-surface-2)'
+                      )}
+                      data-active={active ? 'true' : undefined}
+                      data-people-roles-picker-none={option.memberRef === null ? '' : undefined}
+                      data-people-roles-picker-option={option.memberRef ?? undefined}
+                      id={`${pickerListId}-${option.id}`}
+                      onClick={() => chooseManager(option.memberRef)}
+                      onKeyDown={event => {
+                        if (event.key === 'Escape') {
+                          event.preventDefault()
+                          event.stopPropagation()
+                          setPicking(false)
+                          setPickerActive(0)
+                        }
+                      }}
+                      onMouseEnter={() => setPickerActive(index)}
+                      role="option"
+                      type="button"
+                    >
+                      <span className="truncate">{option.label}</span>
+                      {option.title && <span className="truncate text-xs text-(--atum-ink-muted)">{option.title}</span>}
+                    </button>
+                  </li>
+                )
+              })}
             </ul>
           </div>
         )}
@@ -545,9 +626,15 @@ function PeopleRolesEditor({
           <div className="flex flex-wrap justify-end gap-2">
             <Button
               onClick={() => {
-                // Their revision, our words: the next save is checked against what is on the server now.
-                setBase(conflict)
+                // Rebase only the fields this user changed onto the latest server version so
+                // concurrent edits to untouched fields by colleagues are never overwritten.
+                const rebased = rebasePeopleRolesDraft(draft, conflict.patch, conflict.base)
+                const nextCheck = checkPeopleRolesDraft(memberRef, conflict.base, rebased)
+
+                setBase(conflict.base)
+                setDraft(rebased)
                 setConflict(null)
+                setError(nextCheck.ok ? null : nextCheck.error)
               }}
               size="sm"
               type="button"
@@ -557,9 +644,10 @@ function PeopleRolesEditor({
             </Button>
             <Button
               onClick={() => {
-                setBase(conflict)
-                setDraft(draftOf(conflict))
+                setBase(conflict.base)
+                setDraft(draftOf(conflict.base))
                 setConflict(null)
+                setError(null)
               }}
               size="sm"
               type="button"

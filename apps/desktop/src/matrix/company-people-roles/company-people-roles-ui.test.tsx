@@ -30,6 +30,7 @@ import {
 import { CompanyPeopleRolesProvider } from './context'
 import { copies } from './copy'
 import { CompanyPeopleRolesDialog } from './directory'
+import { useTeamSpacePeopleRoles } from './team-space-entry'
 
 vi.stubGlobal('ResizeObserver', TestResizeObserver)
 
@@ -394,7 +395,7 @@ describe('People & roles editor', () => {
     return peers
   }
 
-  it('on a conflict says so, holds Save, and keeps the person’s changes against the newer version when asked', async () => {
+  it('on a conflict says so, holds Save, and rebases only the user-changed fields onto the newer version when asked', async () => {
     const { bridge, updateDescription } = conflicting()
     const { editor } = await openEditor(bridge)
 
@@ -408,12 +409,105 @@ describe('People & roles editor', () => {
     fireEvent.click(within(editor).getByRole('button', { name: en.conflictKeepMyChangesAction }))
     expect(screen.queryByText(en.errorConflictUpdated)).toBeNull()
     expect(titleField().value).toBe('Lead')
-    // The manager was not touched here, and the newer version moved it: the person's draft still names Bảo.
+    // Untouched manager adopts the colleague's newer assignment (Minh), never overwriting it back to Bảo.
+    expect(editor.querySelector('[data-people-roles-manager]')?.textContent).toBe('Minh')
     save()
     await waitFor(() => expect(updateDescription).toHaveBeenCalledTimes(2))
     expect(updateDescription.mock.calls[1]![0]).toEqual({
-      companyId: COMPANY_ID, memberRef: REFS.member, expectedRevision: 9, title: 'Lead', reportsTo: REFS.admin
+      companyId: COMPANY_ID, memberRef: REFS.member, expectedRevision: 9, title: 'Lead'
     })
+  })
+
+  it('on a conflict treats Keep my changes as a no-op when the colleague already saved the same title', async () => {
+    const { bridge, updateDescription } = conflicting()
+    const { editor } = await openEditor(bridge)
+
+    fireEvent.change(titleField(), { target: { value: 'Principal Designer' } })
+    save()
+    fireEvent.click(await within(editor).findByRole('button', { name: en.conflictKeepMyChangesAction }))
+    expect(await screen.findByText(en.errorNoChanges)).toBeTruthy()
+    expect(editor.querySelector('[data-people-roles-manager]')?.textContent).toBe('Minh')
+    save()
+    expect(updateDescription).toHaveBeenCalledTimes(1)
+  })
+
+  it('lets keyboard-only users navigate and select a manager with Arrow keys, Enter, and Escape', async () => {
+    const { bridge, updateDescription } = peopleBridge()
+    const { editor } = await openEditor(bridge)
+
+    fireEvent.click(within(editor).getByRole('button', { name: en.reportsToChangeAction }))
+    const picker = editor.querySelector<HTMLElement>('[data-people-roles-picker]')!
+    const search = within(picker).getByRole('searchbox', { name: en.reportsToPickerSearchPlaceholder })
+
+    // Escape closes the picker without submitting the editor.
+    fireEvent.keyDown(search, { key: 'Escape' })
+    expect(editor.querySelector('[data-people-roles-picker]')).toBeNull()
+    expect(updateDescription).not.toHaveBeenCalled()
+
+    // Reopen, arrow down to Minh (option 1 after "No manager"), and press Enter to select.
+    fireEvent.click(within(editor).getByRole('button', { name: en.reportsToChangeAction }))
+    const reopenedSearch = within(editor.querySelector<HTMLElement>('[data-people-roles-picker]')!).getByRole(
+      'searchbox',
+      { name: en.reportsToPickerSearchPlaceholder }
+    )
+
+    fireEvent.keyDown(reopenedSearch, { key: 'ArrowDown' })
+    fireEvent.keyDown(reopenedSearch, { key: 'Enter' })
+
+    expect(editor.querySelector('[data-people-roles-picker]')).toBeNull()
+    expect(editor.querySelector('[data-people-roles-manager]')?.textContent).toBe('Minh')
+    expect(updateDescription).not.toHaveBeenCalled()
+
+    save()
+    await waitFor(() => expect(updateDescription).toHaveBeenCalledTimes(1))
+    expect(updateDescription.mock.calls[0]![0]).toEqual({
+      companyId: COMPANY_ID, memberRef: REFS.member, expectedRevision: 3, reportsTo: REFS.owner
+    })
+  })
+
+  it('hides the entry point while an authority-change refresh is in flight and keeps the stale roster on transient error', async () => {
+    let finishRefresh!: (result: MatrixCompanyPeopleRolesReadResult) => void
+    const peers = peopleBridge()
+
+    peers.read.mockImplementationOnce(async () => ({ outcome: 'ok', data: roster(COMPANY_ID, 'owner') }))
+    peers.read.mockImplementationOnce(() => new Promise(resolve => { finishRefresh = resolve }))
+
+    function EntryProbe({ authorityGeneration }: { authorityGeneration: number }) {
+      const entry = useTeamSpacePeopleRoles({
+        authorityGeneration,
+        channels: [],
+        companyId: COMPANY_ID,
+        fallbackName: 'Someone',
+        roster: []
+      })
+
+      return entry.menuEntry ? <button onClick={entry.menuEntry.onOpen} type="button">{entry.menuEntry.label}</button> : null
+    }
+
+    const { rerender } = render(
+      <I18nProvider configClient={null} initialLocale="en">
+        <CompanyPeopleRolesProvider bridge={peers.bridge} owner={OWNER}>
+          <EntryProbe authorityGeneration={1} />
+        </CompanyPeopleRolesProvider>
+      </I18nProvider>
+    )
+
+    expect(await screen.findByRole('button', { name: en.title })).toBeTruthy()
+
+    // Authority generation advances -> refresh starts -> entry hides while access is rechecked.
+    rerender(
+      <I18nProvider configClient={null} initialLocale="en">
+        <CompanyPeopleRolesProvider bridge={peers.bridge} owner={OWNER}>
+          <EntryProbe authorityGeneration={2} />
+        </CompanyPeopleRolesProvider>
+      </I18nProvider>
+    )
+    await waitFor(() => expect(peers.read).toHaveBeenCalledTimes(2))
+    expect(screen.queryByRole('button', { name: en.title })).toBeNull()
+
+    // Transient 503 preserves the retained stale roster so the entry returns cleanly.
+    await act(async () => finishRefresh({ outcome: 'unavailable' }))
+    expect(await screen.findByRole('button', { name: en.title })).toBeTruthy()
   })
 
   it('on a conflict can take the newer version into the form instead', async () => {

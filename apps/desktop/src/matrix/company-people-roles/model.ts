@@ -185,6 +185,7 @@ export function peopleRolesAvailable(state: CompanyPeopleRolesStoreState, surfac
     state.owner &&
     state.companyId === surfaceCompanyId &&
     state.status === 'ready' &&
+    !state.loading &&
     state.snapshotDigest !== null &&
     state.viewer
   )
@@ -280,6 +281,21 @@ export function checkPeopleRolesDraft(memberRef: string, base: PeopleRolesEditor
   }
 
   return { ok: true, patch }
+}
+
+/**
+ * Rebases only the fields changed by this user onto the latest server version from a 409 conflict,
+ * preserving concurrent edits made by colleagues to fields the user did not touch.
+ */
+export function rebasePeopleRolesDraft(
+  draft: PeopleRolesEditorDraft,
+  patch: PeopleRolesPatch,
+  latest: PeopleRolesEditorBase
+): PeopleRolesEditorDraft {
+  return {
+    title: Object.hasOwn(patch, 'title') ? draft.title : latest.title ?? '',
+    reportsTo: Object.hasOwn(patch, 'reportsTo') ? draft.reportsTo : latest.reportsTo
+  }
 }
 
 export type PeopleRolesSaveResolution =

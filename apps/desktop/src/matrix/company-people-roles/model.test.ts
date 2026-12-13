@@ -14,6 +14,7 @@ import {
   loadFailedBody,
   peopleCountLine,
   peopleRolesAvailable,
+  rebasePeopleRolesDraft,
   reportsLine,
   resolvePeopleRolesSave
 } from './model'
@@ -139,7 +140,9 @@ describe('People & roles availability (fail closed)', () => {
     expect(peopleRolesAvailable(state({ snapshotDigest: null }), COMPANY)).toBe(false)
     expect(peopleRolesAvailable(state({ viewer: null }), COMPANY)).toBe(false)
     expect(peopleRolesAvailable(state({ owner: null }), COMPANY)).toBe(false)
-    // A stale roster stays on screen.
+    // A stale roster stays on screen once the read finishes, but hides while a refresh is in flight.
+    expect(peopleRolesAvailable(state({ loading: true }), COMPANY)).toBe(false)
+    expect(peopleRolesAvailable(state({ loading: true, stale: true }), COMPANY)).toBe(false)
     expect(peopleRolesAvailable(state({ stale: true, lastError: 'unavailable' }), COMPANY)).toBe(true)
   })
 })
@@ -164,6 +167,28 @@ describe('People & roles editor checks', () => {
     expect(checkPeopleRolesDraft(MEMBER, base, { title: 'Designer', reportsTo: null })).toEqual({ ok: true, patch: { reportsTo: null } })
     expect(checkPeopleRolesDraft(MEMBER, base, { title: '', reportsTo: OWNER })).toEqual({ ok: true, patch: { title: null, reportsTo: OWNER } })
     expect(checkPeopleRolesDraft(MEMBER, base, { title: 'Designer', reportsTo: MEMBER })).toEqual({ ok: false, error: 'errorSelfReporting' })
+  })
+
+  it('rebases only the user-changed fields onto a 409 latest revision without overwriting untouched colleague fields', () => {
+    const latest = { title: 'Principal Designer', reportsTo: OWNER, descriptionRevision: 9 }
+
+    // Title-only edit keeps the user title and preserves the colleague's new manager.
+    const titleRebased = rebasePeopleRolesDraft({ title: 'Lead', reportsTo: ADMIN }, { title: 'Lead' }, latest)
+    expect(titleRebased).toEqual({ title: 'Lead', reportsTo: OWNER })
+    expect(checkPeopleRolesDraft(MEMBER, latest, titleRebased)).toEqual({ ok: true, patch: { title: 'Lead' } })
+
+    // Manager-only edit keeps the user manager and preserves the colleague's new title.
+    const managerRebased = rebasePeopleRolesDraft({ title: 'Designer', reportsTo: null }, { reportsTo: null }, latest)
+    expect(managerRebased).toEqual({ title: 'Principal Designer', reportsTo: null })
+    expect(checkPeopleRolesDraft(MEMBER, latest, managerRebased)).toEqual({ ok: true, patch: { reportsTo: null } })
+
+    // If the colleague already applied the exact same title edit, rebasing produces a no-op.
+    const sameTitleRebased = rebasePeopleRolesDraft(
+      { title: 'Principal Designer', reportsTo: ADMIN },
+      { title: 'Principal Designer' },
+      latest
+    )
+    expect(checkPeopleRolesDraft(MEMBER, latest, sameTitleRebased)).toEqual({ ok: false, error: 'errorNoChanges' })
   })
 
   it('maps every server outcome to the locked words', () => {
