@@ -1,10 +1,3 @@
-import type {
-  BotApiMatrixMetadata,
-  BotApiMatrixPhotoMetadata,
-  BotApiPhotoMimeType
-} from './bot-api-protocol'
-import type { BotApiRichRenderModel } from './bot-api-rich'
-
 import type { ConversationMarker, ConversationWrite } from './agent-conversation/types'
 import type { MatrixConversationView } from './agent-conversation/view'
 import type { MatrixRoutinesBridge } from './agent-routines'
@@ -26,6 +19,12 @@ import type {
 import type { MatrixBackgroundSweepBridge } from './background-sweep'
 import type { AppBotChatChipsDismissResult, AppBotChatChipsResponse, AppStarterChip } from './bot-api-chips'
 import type {
+  BotApiMatrixMetadata,
+  BotApiMatrixPhotoMetadata,
+  BotApiPhotoMimeType
+} from './bot-api-protocol'
+import type { BotApiRichRenderModel } from './bot-api-rich'
+import type {
   ConsumerBrowserNotice,
   ConsumerBrowserPopup,
   ConsumerBrowserPrepareInput,
@@ -35,8 +34,8 @@ import type { DesktopLocale } from './desktop-locale'
 import type { MatrixExecutionPolicyBridge, MatrixExecutionPolicyView } from './execution-policy'
 import type { LookPackPublished, LookRoomAccountData } from './look-pack'
 import type { MatrixAgentAttributionBridge } from './matrix-agent-attribution'
-import type { MatrixAgentDeskBridge } from './matrix-agent-desk'
 import type { MatrixAgentComputerBridge } from './matrix-agent-computer'
+import type { MatrixAgentDeskBridge } from './matrix-agent-desk'
 import type { MatrixAgentScreenBridge } from './matrix-agent-screen'
 import type { MatrixAgentSourcesBridge } from './matrix-agent-sources'
 import type { MatrixAliasBridge } from './matrix-aliases'
@@ -64,11 +63,13 @@ import type { MatrixCompanyActivityItem } from './matrix-company-activity'
 import type { MatrixCompanyAISdkCommand } from './matrix-company-ai-sdk'
 import type { MatrixCompanyChannelRoomCommand } from './matrix-company-channel-room'
 import type { MatrixCompanyFileSdkCommand } from './matrix-company-files'
+import type { MatrixCompanyPeopleRolesBridge } from './matrix-company-people-roles'
 import type { MatrixCompanyPresentation, MatrixCompanyProgressMarker } from './matrix-company-presentation'
 import type { MatrixCompanyPrivateCosRoomCommand } from './matrix-company-private-cos-room'
 import type { MatrixCompanyRoomCommand } from './matrix-company-room'
 import type { MatrixCompanyMessageSearchSdkCommand } from './matrix-company-search'
 import type { MatrixCompanyStoreBridge } from './matrix-company-store'
+import type { MatrixContactsBridge } from './matrix-contacts'
 import type { MatrixContinuityTarget } from './matrix-continuity'
 import type { MatrixDecryptionReason } from './matrix-decryption-reason'
 import type { MatrixDeviceIsolation } from './matrix-device-isolation'
@@ -2438,8 +2439,12 @@ export interface MatrixUiBridge {
    * The renderer validates every method before adopting it.
    */
   companyDesktop?: unknown
+  /** Team Space People & Roles v1 (`GET .../people-roles`, `PATCH .../people/{memberRef}/description`). */
+  companyPeopleRoles?: MatrixCompanyPeopleRolesBridge
   googleConnections?: MatrixGoogleConnectionBridge
   aliases?: MatrixAliasBridge
+  /** REQ-CONTACT-MANAGEMENT-01 (`atum.contacts/1`): personal contacts book. */
+  contacts?: MatrixContactsBridge
   /** MSG-SLICE-4 / MSG-SLICE-5: verified assistant owner attribution lookup. */
   agentAttribution?: MatrixAgentAttributionBridge
   /** MSG-SLICE-4: Friend's Bot warm outbound intro and guest contact management. */

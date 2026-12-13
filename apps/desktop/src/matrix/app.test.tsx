@@ -4486,6 +4486,71 @@ describe('isolated Matrix composition', () => {
     expect(window.document.querySelector('[data-matrix-company-workspace]')).toBeTruthy()
   })
 
+  // REQ-CONTACT-MANAGEMENT-01: People & roles lives only in Team Space. It is never offered on Chats, and an open
+  // directory closes the moment the person leaves Team Space, without coming back on return.
+  it('offers People & roles only inside Team Space and closes it when the person leaves for Chats', async () => {
+    const companyId = '00000000-0000-4000-8000-0000000c0636'
+    const command = vi.fn(async () => null)
+    const companies = companyWorkspaceWithChannel('!launch:test', () => 'active', companyId, 'admin')
+
+    const read = vi.fn(async (id: string) => ({
+      outcome: 'ok' as const,
+      data: {
+        schemaVersion: 1 as const,
+        companyId: id,
+        viewer: { memberRef: 'AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE', role: 'admin' as const },
+        snapshotDigest: 'b'.repeat(64),
+        people: [{
+          memberRef: 'AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE',
+          role: 'admin' as const,
+          channelLeadOf: [],
+          title: 'Operations Manager',
+          reportsTo: null,
+          descriptionRevision: 2
+        }]
+      }
+    }))
+
+    const companyPeopleRoles = { read, updateDescription: vi.fn(async () => ({ outcome: 'unavailable' as const })) }
+    const { emit } = fixture(undefined, 'en', workplacePages(), command, undefined, companies, undefined, { companyPeopleRoles })
+    const rail = () => screen.getByRole('navigation', { name: 'Main navigation' })
+    const directory = () => window.document.querySelector('[data-company-people-roles]')
+
+    emit({ ...controlsState, companyWorkspaceEnabled: true })
+    await screen.findByRole('button', { name: 'Account: owner' })
+    // Chats: no company is bound, nothing is read, nothing is offered.
+    expect(read).not.toHaveBeenCalled()
+    expect(screen.queryByRole('menuitem', { name: 'People & roles' })).toBeNull()
+
+    fireEvent.click(within(rail()).getByRole('button', { name: 'Team space' }))
+    await waitFor(() => expect(read).toHaveBeenCalledWith(companyId, { userId: '@owner:test', deviceId: 'DEVICE' }))
+    const trigger = await waitFor(() => {
+      const value = window.document.querySelector<HTMLElement>('[data-matrix-company-menu-trigger]')
+
+      expect(value).toBeTruthy()
+
+      return value!
+    })
+
+    await waitFor(() => {
+      fireEvent.keyDown(trigger, { key: 'Enter' })
+      expect(screen.getByRole('menuitem', { name: 'People & roles' })).toBeTruthy()
+    })
+    fireEvent.click(screen.getByRole('menuitem', { name: 'People & roles' }))
+    await waitFor(() => expect(directory()).toBeTruthy())
+    expect(within(directory() as HTMLElement).getByText('Operations Manager')).toBeTruthy()
+
+    // The modal hides the rail from assistive tech; a shortcut or notification still moves the window to Chats.
+    const hiddenRail = window.document.querySelector<HTMLElement>('nav[aria-label="Main navigation"]')!
+    fireEvent.click(hiddenRail.querySelector<HTMLElement>('button[aria-label="Chats"]')!)
+    await waitFor(() => expect(window.document.querySelector('[data-matrix-company-workspace]')).toBeNull())
+    expect(directory()).toBeNull()
+
+    fireEvent.click(within(rail()).getByRole('button', { name: 'Team space' }))
+    await waitFor(() => expect(window.document.querySelector('[data-matrix-company-workspace]')).toBeTruthy())
+    expect(directory()).toBeNull()
+  })
+
   // REQ-DESKTOP-SHELL-POLISH-ISOLATION-01 (owner 2026-12-10): "go to teamspace -> open a chat -> switch back to Chats
   // screen -> the teamspace chat is still open". Each screen restores its own last room, and Work isolates both.
   it('keeps each screen’s own room: Team Space -> Chats -> Team Space -> Work -> Chats', async () => {
@@ -20306,5 +20371,122 @@ describe('app bot composer nudge chips (atum.chat-chips/1)', () => {
     })
     expect(botChips).not.toHaveBeenCalled()
     expect(screen.queryByRole('group', { name: 'Suggested actions' })).toBeNull()
+  })
+})
+
+describe('Personal Contacts in the Chats roster (REQ-CONTACT-MANAGEMENT-01)', () => {
+  const contactsBridge = (list: NonNullable<MatrixUiBridge['contacts']>['list']) => ({
+    list: vi.fn(list),
+    read: vi.fn(async () => ({ outcome: 'unavailable' as const })),
+    save: vi.fn(async () => ({ outcome: 'unavailable' as const })),
+    update: vi.fn(async () => ({ outcome: 'unavailable' as const })),
+    remove: vi.fn(async () => ({ outcome: 'unavailable' as const }))
+  })
+
+  it('shows no Contacts entry while the platform flag is OFF', async () => {
+    const contacts = contactsBridge(async () => ({ outcome: 'not_found' as const }))
+    const { emit } = fixture(undefined, 'en', undefined, undefined, undefined, undefined, undefined, { contacts })
+    emit({ ...signedOut, state: 'ready', identity: { userId: '@owner:test', deviceId: 'D' } })
+    await screen.findByRole('button', { name: 'Account: owner' })
+
+    await waitFor(() => expect(contacts.list).toHaveBeenCalledWith({ userId: '@owner:test', deviceId: 'D' }))
+    expect(window.document.querySelector('[data-atum-personal-contacts]')).toBeNull()
+  })
+
+  it('puts Contacts beside New once the signed-in account’s book answers', async () => {
+    const contacts = contactsBridge(async () => ({ outcome: 'ok' as const, bookRevision: 0, contacts: [] }))
+    const { emit } = fixture(undefined, 'en', undefined, undefined, undefined, undefined, undefined, { contacts })
+    emit({ ...signedOut, state: 'ready', identity: { userId: '@owner:test', deviceId: 'D' } })
+
+    const entry = await waitFor(() => {
+      const found = window.document.querySelector<HTMLElement>('[data-atum-search-actions] [data-atum-personal-contacts]')
+      expect(found).not.toBeNull()
+      return found!
+    })
+    fireEvent.click(entry)
+
+    const dialog = await screen.findByRole('dialog', { name: 'Contacts' })
+    expect(within(dialog).getByText('No saved contacts yet')).toBeTruthy()
+  })
+
+  it('closes an open Contacts dialog when switching to Work and hides the button on a Store app', async () => {
+    const contacts = contactsBridge(async () => ({ outcome: 'ok' as const, bookRevision: 0, contacts: [] }))
+    const workState = {
+      view: 'ready' as const,
+      protons: 'ok' as const,
+      guest: { src: 'about:blank#work', partition: 'persist:atum-work-test' }
+    }
+    const work = {
+      getSurfaceMode: vi.fn(async () => null),
+      setSurfaceMode: vi.fn(async () => {}),
+      onSurfaceModeChanged: vi.fn(() => () => {}),
+      read: vi.fn(async () => workState),
+      subscribe: vi.fn((listener: (state: unknown) => void) => {
+        listener(workState)
+
+        return () => {}
+      }),
+      open: vi.fn(async () => {}),
+      retry: vi.fn(async () => {}),
+      readAgentPlans: vi.fn(async () => ({ published: true, plans: {}, selection: null }))
+    } as unknown as NonNullable<MatrixUiBridge['work']>
+    const app: AppDescriptor = {
+      app: 'moon',
+      app_id: '00000000-0000-4000-8000-11e594f48195',
+      app_version_id: '00000000-0000-4000-8000-e79acd97ac88',
+      name: { en: 'Moon' },
+      subtitle: null,
+      description: null,
+      icon: null,
+      accent: null,
+      affiliation: 'first_party',
+      verified: true,
+      verification: 'official',
+      availability: 'available',
+      roster_default: true,
+      roster_order: 0,
+      supported_modes: [],
+      matrix_room_context: 'addressed_only',
+      has_surface: true,
+      has_history: true,
+      link: { mode: 'external_account', state: 'never_linked' }
+    }
+    const { emit } = fixture(undefined, 'en', undefined, undefined, undefined, undefined, undefined, {
+      contacts,
+      work
+    })
+    emit({
+      ...signedOut,
+      state: 'ready',
+      identity: { userId: '@owner:test', deviceId: 'D' },
+      apps: { state: 'ready', apps: [app], connections: {} }
+    })
+
+    const entry = await waitFor(() => {
+      const found = window.document.querySelector<HTMLElement>('[data-atum-search-actions] [data-atum-personal-contacts]')
+      expect(found).not.toBeNull()
+      return found!
+    })
+    fireEvent.click(entry)
+    expect(await screen.findByRole('dialog', { name: 'Contacts' })).toBeTruthy()
+
+    // Switching to Work closes the open Contacts dialog immediately.
+    act(() => setWorkActive(true))
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Contacts' })).toBeNull())
+
+    // Returning to Chats restores Contacts; opening a Store app hides the button and closes any dialog.
+    act(() => setWorkActive(false))
+    await waitFor(() =>
+      expect(window.document.querySelector('[data-atum-search-actions] [data-atum-personal-contacts]')).not.toBeNull()
+    )
+
+    emit({
+      ...signedOut,
+      state: 'ready',
+      identity: { userId: '@owner:test', deviceId: 'D' },
+      apps: { state: 'ready', apps: [app], connections: {} },
+      destination: { kind: 'app', appId: app.app_id }
+    })
+    await waitFor(() => expect(window.document.querySelector('[data-atum-personal-contacts]')).toBeNull())
   })
 })

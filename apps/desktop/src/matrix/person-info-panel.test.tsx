@@ -10,6 +10,8 @@ import type {
   MatrixRoomSharedSection
 } from '../../shared/matrix-room-shared'
 
+import { createPersonalContactsStore } from './contacts/store'
+import { PersonalContactsProvider } from './contacts/use-personal-contacts'
 import {
   matrixConversationInfo,
   matrixRoomSharedRefreshed,
@@ -455,6 +457,53 @@ describe('the conversation info panel', () => {
     expect(screen.getByRole('button', { name: '3 members' })).toBeTruthy()
     expect(window.document.querySelector('[data-matrix-person-info-end="leave"]')).toBeTruthy()
     expect(window.document.querySelector('[data-matrix-person-info-block]')).toBeNull()
+  })
+
+  it('never offers Personal Contacts in a direct-marked room once a third member joins', async () => {
+    const threePersonDirect: MatrixRoom = {
+      ...linh,
+      id: '!direct-three:test',
+      participants: [
+        { userId: owner, membership: 'join' },
+        { userId: linhId, membership: 'join' },
+        { userId: '@cam:test', membership: 'join' }
+      ]
+    }
+    const snap = snapshotFor(threePersonDirect)
+    const store = createPersonalContactsStore({
+      getBridge: () => ({
+        list: vi.fn(async () => ({ outcome: 'ok' as const, bookRevision: 1, contacts: [] })),
+        read: vi.fn(async () => ({ outcome: 'unavailable' as const })),
+        save: vi.fn(async () => ({ outcome: 'unavailable' as const })),
+        update: vi.fn(async () => ({ outcome: 'unavailable' as const })),
+        remove: vi.fn(async () => ({ outcome: 'unavailable' as const }))
+      })
+    })
+
+    render(
+      <I18nProvider initialLocale="en">
+        <PersonalContactsProvider identity={{ userId: owner, deviceId: 'OWNER' }} store={store}>
+          <MatrixPersonInfoPanel
+            compact={false}
+            expanded={false}
+            fail={vi.fn()}
+            hidden={false}
+            info={{ kind: 'person', userId: linhId }}
+            motion={{ phase: 'open', rendered: true, finishExit: vi.fn() }}
+            onClose={vi.fn()}
+            onExpand={vi.fn()}
+            onPercentChange={vi.fn()}
+            percent={30}
+            room={threePersonDirect}
+            snapshot={snap}
+            windowControls={null}
+          />
+        </PersonalContactsProvider>
+      </I18nProvider>
+    )
+
+    await waitFor(() => expect(store.getState().hasAuthoritativeList).toBe(true))
+    expect(window.document.querySelector('[data-personal-contact-chat-info]')).toBeNull()
   })
 })
 

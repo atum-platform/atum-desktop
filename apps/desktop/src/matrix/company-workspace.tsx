@@ -73,6 +73,7 @@ import { companyDesktopAdapter, companyPrivateCosDesktopAdapter } from './compan
 import { MatrixCompanyFundingPanel } from './company-funding'
 import { CompanyMarketplace } from './company-marketplace'
 import { $companyMarketplaces, companySpaceTabIds, effectiveCompanySpaceTab, refreshCompanyMarketplace } from './company-marketplace-store'
+import { useTeamSpacePeopleRoles } from './company-people-roles/team-space-entry'
 import { CompanyProjectBrief } from './company-project-brief'
 import { MatrixCompanyProjectSourcesPanel } from './company-project-sources'
 import {
@@ -1849,6 +1850,16 @@ export function MatrixCompanyWorkspace({ accountKey, activeRoomId, activity: syn
 
   const nowSeconds = Math.floor(Date.now() / 1000)
   const roster = snapshot11 ? rosterMembers(snapshot11, adminSnapshot, locale) : []
+  // People & roles (REQ-CONTACT-MANAGEMENT-01) binds only to the Team Space company on screen, never another surface.
+  const peopleRolesCompany = selectedCompany && !leftCompanyIdsRef.current.has(selectedCompany.id) ? selectedCompany : undefined
+
+  const peopleRoles = useTeamSpacePeopleRoles({
+    companyId: peopleRolesCompany?.id,
+    authorityGeneration: peopleRolesCompany?.authorityGeneration,
+    roster,
+    channels: channelViews,
+    fallbackName: copy.someone
+  })
   const invitationRows = pendingInvitations(adminSnapshot, nowSeconds)
   const blocked = avatarUploadBusy || mutationPending || pendingLoading || Boolean(pendingError) || Boolean(retryMutation)
   const mutate = (mutation: Mutation) => runMutation(mutation, { inline: true })
@@ -3508,6 +3519,7 @@ export function MatrixCompanyWorkspace({ accountKey, activeRoomId, activity: syn
                 onSettings={() => openOverview('settings')}
                 onSwitch={companyId => selectCompany(companyId)}
                 onWallet={() => setWalletOpen(true)}
+                peopleRoles={peopleRoles.menuEntry}
                 side="top"
               >
                 {/* As a Mac sidebar's account switcher: the company's app tile, its name and an up-down chevron. */}
@@ -4088,6 +4100,8 @@ export function MatrixCompanyWorkspace({ accountKey, activeRoomId, activity: syn
         )}
         </div>
       </div>
+
+      {peopleRoles.dialog}
 
       {walletOpen && selectedCompanyId && (
         <CompanyWalletDrawer companyId={selectedCompanyId} onClose={() => setWalletOpen(false)} />
