@@ -20,3 +20,37 @@ account client only retries reads after refreshing an expired grant.
 Run `npx vitest run chat-memory electron/matrix/ui-preload.test.ts` from
 `apps/desktop` to exercise delayed replies, account and room changes,
 overlapping checks, error envelopes and strict mutation inputs.
+
+## Desktop UI (C1b)
+
+`src/matrix/chat-memory-ui.tsx` is a thin view over the store; all words come
+from `chat-memory-copy.ts`.
+
+- **Account binding.** `MatrixApp` calls `useChatMemoryAccount(identity)`.
+  Signing out or switching accounts resets the cache.
+- **Header control.** `ConversationHeaderActions` shows
+  `ChatMemoryHeaderControl` only in the owner's personal assistant rooms
+  (`room.assistant && isAssistantRoom`). It reads the room when the chat
+  opens, and every 3 s while the server is applying, resuming or removing the
+  knowledge-base copy. Without a bridge, or before the server has ever
+  described the room (for example a 404 on an older Shell), it renders
+  nothing. The "Memory paused" pill needs `showProtectedBadge`. Applying,
+  resuming, unenforced capability and unknown each get their own pill. The
+  one dialog holds the status, the knowledge-base line, the turn-on and
+  turn-off disclosures and "How this works".
+- **Threads.** A thread's composer shows the parent room's pill through
+  `ChatMemoryThreadStatus`, because threads share the room id.
+- **Composer.** `useChatMemorySendGuard(room.id)` runs before every text
+  send, edit and voice note. It holds the box while this device's toggle is
+  in flight, while turning on still waits for confirmation, and while a send
+  is being checked. Resuming does not hold the box, because protection ended
+  when turning off began. A protected send goes out only after the store's
+  fresh GET matches. If the GET does not match, the words go back in the box
+  and `ChatMemorySendGuardBanner` explains why. It then offers only explicit
+  choices: retry the check, send with memory paused at the newly observed
+  generation, pause again, send with memory on, or cancel. A choice applies
+  to one resubmission and is then forgotten. A room or account change clears
+  the banner, and a check that finishes after such a change is dropped.
+
+Verify with `npx vitest run chat-memory src/components/overlay-inventory.test.ts`
+and `npx vitest run src/matrix/app.test.tsx -t "per-chat memory pause"`.

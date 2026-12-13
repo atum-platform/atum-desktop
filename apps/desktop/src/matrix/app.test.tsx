@@ -7187,6 +7187,65 @@ describe('isolated Matrix composition', () => {
     ]
   }
 
+  // REQ-AGENT-INCOGNITO-01 (`atum.chat-memory/1`, Desktop C1b): the header shows a confirmed pause, and a
+  // protected send leaves the box only after a fresh single-room read matches (§9.2).
+  describe('per-chat memory pause', () => {
+    const paused = {
+      roomId: '!assistant:test',
+      eligible: true,
+      capability: { enforced: true },
+      state: 'excluded',
+      generation: 2,
+      enforcement: 'confirmed',
+      knowledgeBase: 'purged'
+    } as const
+
+    function chatMemoryFixture() {
+      const readRoom = vi.fn<NonNullable<MatrixUiBridge['chatMemory']>['readRoom']>(async () => ({ outcome: 'ok', room: paused }))
+
+      const chatMemory: NonNullable<MatrixUiBridge['chatMemory']> = {
+        list: vi.fn(async () => ({ outcome: 'ok' as const, revision: 0, rooms: [] })),
+        readRoom,
+        set: vi.fn(async () => ({ outcome: 'unknown' as const, reason: 'timeout' as const }))
+      }
+
+      const f = fixture(async () => cloudControls, 'en', undefined, undefined, undefined, undefined, undefined, { chatMemory })
+
+      return { ...f, readRoom }
+    }
+
+    it('releases a protected send after a fresh check matches', async () => {
+      const { bridge, readRoom } = chatMemoryFixture()
+      expect(await screen.findByRole('button', { name: 'Memory paused for this chat. Open details.' }, LAUNCH_OPENS)).toBeTruthy()
+      const reads = readRoom.mock.calls.length
+
+      fireEvent.change(await screen.findByRole('textbox', { name: COMPOSER }), { target: { value: 'Paused words' } })
+      fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+
+      await waitFor(() => expect(bridge.sendAssistant).toHaveBeenCalledWith('!assistant:test', 'Paused words', 'en', TXN))
+      expect(readRoom.mock.calls.length).toBe(reads + 1)
+    })
+
+    it('holds a protected send once turning off has begun, keeps the words, and sends only when chosen', async () => {
+      const { bridge, readRoom } = chatMemoryFixture()
+      await screen.findByRole('button', { name: 'Memory paused for this chat. Open details.' }, LAUNCH_OPENS)
+      readRoom.mockResolvedValue({ outcome: 'ok', room: { ...paused, state: 'resuming', generation: 3 } })
+
+      const composer = await screen.findByRole('textbox', { name: COMPOSER })
+      fireEvent.change(composer, { target: { value: 'Hold this one' } })
+      fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+
+      expect(await screen.findByText('Memory is turning back on')).toBeTruthy()
+      expect(screen.getByText('Your message wasn’t sent and is still in the composer.')).toBeTruthy()
+      expect((screen.getByRole('textbox', { name: COMPOSER }) as HTMLTextAreaElement).value).toBe('Hold this one')
+      expect(bridge.sendAssistant).not.toHaveBeenCalled()
+      expect(screen.queryByRole('button', { name: 'Memory paused for this chat. Open details.' })).toBeNull()
+
+      fireEvent.click(screen.getByRole('button', { name: 'Send with memory on' }))
+      await waitFor(() => expect(bridge.sendAssistant).toHaveBeenCalledWith('!assistant:test', 'Hold this one', 'en', TXN))
+    })
+  })
+
   it("asks a cloud assistant's unanswered message again through the message box, never in place on this Mac", async () => {
     const { emit, bridge } = fixture()
     emit(cloudControls)

@@ -274,6 +274,14 @@ import {
   matrixSendHasPendingEvent,
   matrixSendTimedOut
 } from './chat-error'
+import {
+  ChatMemoryComposerHoldNotice,
+  ChatMemoryHeaderControl,
+  ChatMemorySendGuardBanner,
+  ChatMemoryThreadStatus,
+  useChatMemoryAccount,
+  useChatMemorySendGuard
+} from './chat-memory-ui'
 import { MatrixChatSearch } from './chat-search'
 import { useChatSearchCopy } from './chat-search-copy'
 import { matrixChatTitle } from './chat-title'
@@ -3578,7 +3586,34 @@ function MatrixComposer({
 
   // Notes-to-self integration seam: a former winner or changed audience remains readable but
   // cannot receive another Atum send. The SDK repeats this check at the authority boundary.
-  const voiceNote = useMatrixVoiceNote(room.id, onSent)
+  // Per-chat memory pause (§9.2): a protected room's message is released only by a fresh server check.
+  const chatMemory = useChatMemorySendGuard(room.id)
+
+  /** Runs the memory guard before anything leaves the box. A held message's words go back in the box. */
+  const chatMemoryRelease = async (body: string): Promise<boolean> => {
+    const restore = () => {
+      if (body.trim() && !composer.current?.getState().text.trim()) {
+        composer.current?.setText(body)
+      }
+    }
+
+    // While a toggle runs on this device (or another send is being checked), nothing goes.
+    if (chatMemory.heldNow()) {
+      restore()
+
+      return false
+    }
+
+    const outcome = await chatMemory.check()
+
+    if (outcome === 'hold') {
+      restore()
+    }
+
+    return outcome === 'release'
+  }
+
+  const voiceNote = useMatrixVoiceNote(room.id, onSent, () => chatMemoryRelease(''))
 
   const humanVoiceRoom = matrixHumanVoiceRoom(room, [
     snapshot.assistant?.userId, ...(snapshot.agents ?? []).map(agent => agent.userId)
@@ -3831,6 +3866,10 @@ function MatrixComposer({
         roomMentionConfirmationRef.current = confirmation
         setRoomMentionConfirmation(confirmation)
       })
+    }
+
+    if (!(await chatMemoryRelease(body))) {
+      return false
     }
 
     setSending(true)
@@ -4336,6 +4375,11 @@ function MatrixComposer({
       return
     }
 
+    // An edit carries words into the room too: a protected room's edit waits for the same memory check.
+    if (!(await chatMemoryRelease(body))) {
+      return
+    }
+
     setSending(true)
 
     try {
@@ -4465,6 +4509,29 @@ function MatrixComposer({
       .finally(() => {
         retryingRef.current = false
       })
+  }
+
+  // The memory guard's choices send whatever the box (or a reviewed voice note) holds now, through the same
+  // path and the same guard. A choice that sends nothing is forgotten, never kept for a later message.
+  const resubmitHeld = () => {
+    if (voiceNote.state.kind === 'review') {
+      void voiceNote.send().finally(chatMemory.forgetChoice)
+
+      return
+    }
+
+    const text = composer.current?.getState().text ?? ''
+
+    if (sending || (!text.trim() && !hasSendableStaged)) {
+      chatMemory.forgetChoice()
+
+      return
+    }
+
+    composer.current?.setText('')
+    void (mode?.kind === 'edit' ? saveEdit(text, mode) : submitBox(text))
+      .catch(() => {})
+      .finally(chatMemory.forgetChoice)
   }
 
   // The transcript's Retry, Reply and Edit use this same box and path.
@@ -4824,6 +4891,9 @@ function MatrixComposer({
         data-matrix-kit-composer
         data-slot="composer-root"
       >
+        {threadRootId && <ChatMemoryThreadStatus roomId={room.id} />}
+        <ChatMemoryComposerHoldNotice hold={chatMemory.composerHold} />
+        <ChatMemorySendGuardBanner guard={chatMemory} onResubmit={resubmitHeld} />
         {snapshot.error === 'matrix_disk_full' && !threadRootId && (
           <div
             className="ak-notice ak-notice--warn mb-(--ak-s2) rounded-(--ak-r-xl)"
@@ -4944,7 +5014,8 @@ function MatrixComposer({
                     <MatrixVoiceStart start={() => void voiceNote.start()} />
                   )}
                   <MatrixSendButton
-                    disabled={disabled || paused || sending || (preparingMedia && attachEligible && !editingMessage)}
+                    disabled={disabled || paused || sending || chatMemory.composerHold !== null ||
+                      (preparingMedia && attachEligible && !editingMessage)}
                     editing={mode?.kind === 'edit'}
                     file={hasSendableStaged && mode?.kind !== 'edit'}
                     label={mode?.kind === 'edit' ? chat.saveEdit : copy.send}
@@ -7658,6 +7729,8 @@ function ConversationHeaderActions({
       {!companyChannel && search}
       {/* Human calls (MatrixRTC D3): nothing unless calls are on and D1 judged this room eligible. */}
       {!room.assistant && !companyChannel && !companyConversation && !privateCos && <CallHeaderControls roomId={room.id} />}
+      {/* Per-chat memory pause (REQ-AGENT-INCOGNITO-01): v1 covers the owner's personal assistant rooms only. */}
+      {eligible && <ChatMemoryHeaderControl roomId={room.id} />}
       {/* The header's right is the page's (Atum Kit): pins show while something is pinned (an
           open panel keeps its button), and threads while one has unread replies (they are always
           in "…" too). */}
@@ -8461,6 +8534,8 @@ export function MatrixApp({
   const nameOverrides = useStore($assistantNameOverrides)
   const snapshot = useMemo(() => withAssistantNames(received, nameOverrides), [received, nameOverrides])
   useEffect(() => settleAssistantNames(received), [received])
+  // Per-chat memory pause (`atum.chat-memory/1`): its cache is this account's alone; signing out drops it.
+  useChatMemoryAccount(snapshot.identity)
   const previousDraftIdentity = useRef(snapshot.identity)
   useEffect(() => {
     const previous = previousDraftIdentity.current
