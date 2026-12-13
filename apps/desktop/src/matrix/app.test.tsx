@@ -4764,6 +4764,99 @@ describe('isolated Matrix composition', () => {
     }
   })
 
+  // Sol R2 P1 (REQ-SPACE-WORK-SPLIT-01): overlapping Team Space restores (Team Space -> Work -> Team Space -> Work)
+  // carry distinct request identities so the first restore timing out cannot clear the second restore's suppression.
+  it('ignores an older Team Space restore failure when a newer superseded restore is still in flight', async () => {
+    const pendingSelects: Array<{ resolve: () => void; reject: (error: Error) => void }> = []
+    const command = vi.fn((cmd: { kind: string; roomId?: string | null }) => {
+      if (cmd.kind === 'select' && cmd.roomId === '!launch:test') {
+        return new Promise<null>((resolve, reject) => {
+          pendingSelects.push({ resolve: () => resolve(null), reject })
+        })
+      }
+
+      return Promise.resolve(null)
+    })
+    const companies = companyWorkspaceWithChannel('!launch:test')
+
+    const work = {
+      getSurfaceMode: vi.fn(async () => null),
+      setSurfaceMode: vi.fn(async () => {}),
+      onSurfaceModeChanged: vi.fn(() => () => {}),
+      read: vi.fn(async () => ({
+        view: 'ready' as const,
+        protons: 'ok' as const,
+        guest: { src: 'about:blank#work', partition: 'persist:atum-work-test' }
+      })),
+      subscribe: vi.fn(() => () => {}),
+      open: vi.fn(async () => {}),
+      retry: vi.fn(async () => {}),
+      readAgentPlans: vi.fn(async () => ({ published: true, plans: {}, selection: null }))
+    } as unknown as NonNullable<MatrixUiBridge['work']>
+
+    const { emit } = fixture(undefined, 'en', workplacePages(), command, undefined, companies, undefined, { work })
+    const assistant = controlsState.rooms[0]!
+    const linh: MatrixRoom = {
+      id: '!linh:test', name: 'Linh', membership: 'join', encrypted: true, direct: true,
+      participants: [{ userId: '@owner:test', membership: 'join' }, { userId: '@linh:test', membership: 'join' }]
+    }
+    const channel: MatrixRoom = {
+      id: '!launch:test', name: 'launch', membership: 'join', encrypted: false, roomType: MATRIX_COMPANY_CHANNEL_TYPE,
+      companyChannel: { companyId: 'company-a', channelId: '00000000-0000-4000-8000-676a3a34ff0f' }
+    }
+    const state = (roomId: string): MatrixSnapshot => ({
+      ...controlsState, companyWorkspaceEnabled: true, roomId, rooms: [assistant, linh, channel]
+    })
+    const mainRail = () => screen.getByRole('navigation', { name: 'Main navigation' })
+    const current = (name: string) => within(mainRail()).getByRole('button', { name }).getAttribute('aria-current')
+
+    try {
+      emit(state(linh.id))
+      await waitFor(() => expect(current('Chats')).toBe('page'))
+      await waitFor(() => expect(window.document.querySelector('[data-atum-work-host] webview')).toBeTruthy())
+      emit(state(channel.id))
+      await waitFor(() => expect(current('Team space')).toBe('page'))
+      fireEvent.click(within(mainRail()).getByRole('button', { name: 'Chats' }))
+      emit(state(linh.id))
+      await waitFor(() => expect(current('Chats')).toBe('page'))
+
+      // Team Space (#1) -> Work -> Team Space (#2) -> Work while both channel selects are in flight.
+      pendingSelects.length = 0
+      fireEvent.click(within(mainRail()).getByRole('button', { name: 'Team space' }))
+      await waitFor(() => expect(pendingSelects.length).toBeGreaterThanOrEqual(1))
+      const firstBatch = pendingSelects.splice(0)
+      fireEvent.click(within(mainRail()).getByRole('button', { name: 'Work' }))
+      await waitFor(() => expect(current('Work')).toBe('page'))
+
+      fireEvent.click(within(mainRail()).getByRole('button', { name: 'Team space' }))
+      await waitFor(() => expect(pendingSelects.length).toBeGreaterThanOrEqual(1))
+      const secondBatch = pendingSelects.splice(0)
+      fireEvent.click(within(mainRail()).getByRole('button', { name: 'Work' }))
+      await waitFor(() => expect(current('Work')).toBe('page'))
+
+      // Restore #1 rejects before #2 arrives; #2's arrival must still leave Personal Work on screen.
+      await act(async () => {
+        for (const pending of firstBatch) {
+          pending.reject(new Error('timeout'))
+        }
+
+        await Promise.resolve()
+      })
+      await act(async () => {
+        for (const pending of secondBatch) {
+          pending.resolve()
+        }
+
+        await Promise.resolve()
+      })
+      emit(state(channel.id))
+      await waitFor(() => expect(current('Work')).toBe('page'))
+      expect(window.document.querySelector('[data-matrix-company-workspace]')).toBeNull()
+    } finally {
+      act(() => resetWorkStoreForTests())
+    }
+  })
+
   // Sol R1 P1 #1: Team Space's restore is a select that lands later. Chats clicked before it lands wins: the late
   // arrival neither snaps the window back to Team Space nor leaves Team Space's room on Chats.
   it('lets a newer Chats click supersede a Team Space restore that lands late', async () => {

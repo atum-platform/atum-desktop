@@ -8715,8 +8715,10 @@ function MatrixAccountView({
   const homeEscapeRoomId = useRef<string | null>(null)
   // Team Space's restore of its own room is a select that lands later (selectTeamSpaceRoom). A newer screen choice
   // supersedes it: its late arrival neither takes the window back to Team Space nor stays on Chat (Sol R1 P1 #1).
-  const pendingTeamSpaceRestore = useRef<string | null>(null)
-  const supersededTeamSpaceRestore = useRef<string | null>(null)
+  // Each request carries a monotonic id so an older restore's rejection cannot clear a newer restore's suppression.
+  const teamSpaceRestoreSeq = useRef(0)
+  const pendingTeamSpaceRestore = useRef<{ id: number; roomId: string } | null>(null)
+  const supersededTeamSpaceRestore = useRef<{ id: number; roomId: string } | null>(null)
   const [driveActive, setDriveActive] = useState(false)
   const [driveDestination, setDriveDestination] = useState<MatrixDriveDestination>('recents')
   const [drivePreviewRequest, setDrivePreviewRequest] = useState<MatrixDrivePreviewRequest>()
@@ -9695,13 +9697,14 @@ function MatrixAccountView({
     const roomId = matrixTeamSpaceRoomToOpen(snapshot, activeCompanyId)
 
     if (roomId) {
-      pendingTeamSpaceRestore.current = roomId
+      const requestId = ++teamSpaceRestoreSeq.current
+      pendingTeamSpaceRestore.current = { id: requestId, roomId }
       void runMatrixCommand({ kind: 'select', roomId }).catch(error => {
-        if (pendingTeamSpaceRestore.current === roomId) {
+        if (pendingTeamSpaceRestore.current?.id === requestId) {
           pendingTeamSpaceRestore.current = null
         }
 
-        if (supersededTeamSpaceRestore.current === roomId) {
+        if (supersededTeamSpaceRestore.current?.id === requestId) {
           supersededTeamSpaceRestore.current = null
         }
 
@@ -9808,7 +9811,7 @@ function MatrixAccountView({
 
     // The first conversation picked at start is not a choice to leave Work, and neither is a Team Space restore that
     // was already superseded before it landed (REQ-SPACE-WORK-SPLIT-01).
-    if (previous && room?.id && previous !== room.id && room.id !== supersededTeamSpaceRestore.current) {
+    if (previous && room?.id && previous !== room.id && room.id !== supersededTeamSpaceRestore.current?.roomId) {
       setWorkActive(false)
     }
   }, [room?.id])
@@ -9977,8 +9980,8 @@ function MatrixAccountView({
     const pendingRestore = pendingTeamSpaceRestore.current
     pendingTeamSpaceRestore.current = null
 
-    if (destination !== 'workplace' && pendingRestore && room?.id !== pendingRestore) {
-      homeEscapeRoomId.current = pendingRestore
+    if (destination !== 'workplace' && pendingRestore && room?.id !== pendingRestore.roomId) {
+      homeEscapeRoomId.current = pendingRestore.roomId
       supersededTeamSpaceRestore.current = pendingRestore
     } else if (destination === 'workplace') {
       supersededTeamSpaceRestore.current = null
@@ -10011,11 +10014,11 @@ function MatrixAccountView({
       return
     }
 
-    if (room.id === pendingTeamSpaceRestore.current) {
+    if (room.id === pendingTeamSpaceRestore.current?.roomId) {
       pendingTeamSpaceRestore.current = null
     }
 
-    if (room.id === supersededTeamSpaceRestore.current) {
+    if (room.id === supersededTeamSpaceRestore.current?.roomId) {
       supersededTeamSpaceRestore.current = null
 
       if (railDestination === 'chat') {
