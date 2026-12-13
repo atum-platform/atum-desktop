@@ -176,6 +176,7 @@ import type { MatrixWindowFailureSource } from '../../shared/matrix-window-failu
 import { isOwnerPrivateAssistantRoom } from '../../shared/matrix-work-consent-ask'
 import { workRelayNoticePlan } from '../../shared/matrix-work-relay'
 import { DAILY_TURNS_DEFAULT, effectiveMode, roomBudget } from '../../shared/room-participation'
+import { CallExperienceHost, CallHeaderControls, CallJoinBanner } from '../calls'
 
 import { MATRIX_SNAPSHOT_UNAVAILABLE, MatrixAccountUnavailable, matrixAccountUnavailable } from './account-unavailable'
 import {
@@ -7638,6 +7639,8 @@ function ConversationHeaderActions({
   return (
     <>
       {!companyChannel && search}
+      {/* Human calls (MatrixRTC D3): nothing unless calls are on and D1 judged this room eligible. */}
+      {!room.assistant && !companyChannel && !companyConversation && !privateCos && <CallHeaderControls roomId={room.id} />}
       {/* The header's right is the page's (Atum Kit): pins show while something is pinned (an
           open panel keeps its button), and threads while one has unread replies (they are always
           in "…" too). */}
@@ -10611,6 +10614,9 @@ function MatrixAccountView({
   // The window's notice bands. They sit at the top of the main column, never above a sidebar.
   const statusStack = (
     <div className="mx-auto w-full max-w-[700px] shrink-0 px-10 empty:hidden" data-matrix-status-stack>
+      <CallJoinBanner
+        roomId={room && !room.assistant && !isCompanyRoom(room) && !isCompanyConversationRoom(room) ? room.id : undefined}
+      />
       {/* A new sign-in elsewhere is the title bar's attention item (agent-attention.ts),
           never a band here: a band pushes the page under it down. */}
       <ConversationRetryLine
@@ -10746,6 +10752,10 @@ function MatrixAccountView({
           undefined
         }
       >
+        <CallExperienceHost
+          currentRoomId={snapshot.roomId ?? undefined}
+          onOpenRoom={roomId => void runMatrixCommand({ kind: 'select', roomId }).catch(fail)}
+        />
         {/* The first stop for the keyboard: straight to the message box (launch night). */}
         {room && !founderDraftShown && conversationShellVisible && !driveActive && !appDestination && !workOnScreen && (
           <a
