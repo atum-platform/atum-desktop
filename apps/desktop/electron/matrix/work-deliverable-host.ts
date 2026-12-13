@@ -29,6 +29,10 @@ interface WorkDeliverableRunRecord {
   scope?: WorkDeliverableScope
   result?: WorkDeliverableResult
   status?: WorkDeliverableStatus
+  /** Once native placement starts, a replay may only resume that same placement. */
+  nativePlacement?: boolean
+  /** Snapshot of this run's replacement, independent of subsequent artifact revisions. */
+  receipt?: WorkDeliverablePlacementReceipt
   replaced?: boolean
   fallbackSibling?: boolean
 }
@@ -86,7 +90,7 @@ function getRunRecord(record: WorkDeliverableRecord, runId: string): WorkDeliver
 }
 
 function ensureRuns(record: WorkDeliverableRecord): Record<string, WorkDeliverableRunRecord> {
-  const runs: Record<string, WorkDeliverableRunRecord> = { ...(record.runs ?? {}) }
+  const runs: Record<string, WorkDeliverableRunRecord> = Object.assign(Object.create(null), record.runs)
 
   if (!Object.hasOwn(runs, record.runId)) {
     runs[record.runId] = {
@@ -139,7 +143,8 @@ function readRecordAndRun(
 
   const run = getRunRecord(raw, id.runId)
 
-  if (!run) {
+  if (!run || run.runId !== id.runId || (run.scope && (run.scope.artifactId !== id.artifactId ||
+      (run.scope.threadId !== undefined && run.scope.threadId !== id.threadId)))) {
     throw new Error('work_deliverable_identity_changed')
   }
 
@@ -311,90 +316,105 @@ export class WorkDeliverableHost {
             return status
           }
 
-          const validIntent = latestRecord.replaceIntent &&
-            isValidReplaceIntent(latestRecord.replaceIntent) &&
-            latestRecord.replaceIntent.runId === id.runId
-            ? latestRecord.replaceIntent
-            : undefined
-
-          // Replay of an already-completed conditional replacement verifies the live receipt idempotently.
-          if (latestRun.replaced && latestRun.status?.state === 'saved' && !validIntent &&
-              latestRecord.placementReceipt && isValidPlacementReceipt(latestRecord.placementReceipt)) {
-            const checked = await this.receiver.statusWithReceipt(
-              latestRun.scope, result, latestRecord.placementReceipt, signal, { replaced: true, threadId: id.threadId }
-            )
-
-            if (current()) {
-              if (checked.receipt) {
-                latestRecord = { ...latestRecord, placementReceipt: checked.receipt }
-              }
-
-              latestRun = { ...latestRun, result, status: checked.status }
-              latestRecord = withRunUpdated(latestRecord, latestRun)
-              writeFileDurably(file, JSON.stringify(latestRecord))
-            }
-
-            return checked.status
-          }
-
-          const validPriorReceipt = !latestRun.fallbackSibling &&
-            (latestRun.runId !== latestRecord.runId || Boolean(validIntent)) &&
-            latestRecord.placementReceipt &&
-            isValidPlacementReceipt(latestRecord.placementReceipt)
-            ? latestRecord.placementReceipt
-            : undefined
-
-          const persistReplaceIntent = (intent: WorkDeliverableReplaceIntent | undefined) => {
-            if (!current()) {return}
-
-            if (intent) {
-              latestRecord = { ...latestRecord, replaceIntent: intent }
-            } else {
-              const { replaceIntent: _removed, ...rest } = latestRecord
-              latestRecord = rest
-            }
-
-            writeFileDurably(file, JSON.stringify(latestRecord))
-          }
-
-          const persistPlacementReceipt = (receipt: WorkDeliverablePlacementReceipt) => {
-            if (!current()) {return}
-            latestRecord = { ...latestRecord, placementReceipt: receipt }
-            writeFileDurably(file, JSON.stringify(latestRecord))
-          }
-
-          const outcome = await this.receiver.receiveWithReceipt(latestRun.scope, result, signal, current, {
-            threadId: id.threadId,
-            runId: id.runId,
-            priorReceipt: validPriorReceipt,
-            replaceIntent: validIntent,
-            persistReplaceIntent,
-            persistPlacementReceipt
-          })
-
-          if (current()) {
-            latestRun = {
-              ...latestRun,
-              result,
-              status: outcome.status,
-              ...(outcome.replaced ? { replaced: true } : {}),
-              ...(outcome.fallbackSibling ? { fallbackSibling: true } : {})
-            }
-
-            if (outcome.receipt && (outcome.replaced || (!latestRecord.placementReceipt && !outcome.fallbackSibling))) {
-              latestRecord = { ...latestRecord, placementReceipt: outcome.receipt }
-            }
-
-            latestRecord = withRunUpdated(latestRecord, latestRun)
-            writeFileDurably(file, JSON.stringify(latestRecord))
-          }
-
-          return outcome.status
+          return this.receiveRun(file, latestRecord, latestRun, result, current, signal)
         }).catch(() => ({ state: 'retry' as const })).then(status => ({ type: 'work-deliverable-ack', artifactId, status }))
 
       default:
         return Promise.resolve(undefined)
     }
+  }
+
+  private async checkRun(
+    file: string, record: WorkDeliverableRecord, run: WorkDeliverableRunRecord, result: WorkDeliverableResult,
+    current: () => boolean, signal?: AbortSignal
+  ) {
+    const checked = await this.receiver!.statusWithReceipt(
+      run.scope!, result, run.receipt, signal, { replaced: run.replaced, threadId: record.threadId }
+    )
+
+    if (current() && checked.status.state === 'saved' && checked.receipt) {
+      const head = record.placementReceipt
+
+      const refresh = run.replaced && run.receipt?.awaitingLocalSync && head?.awaitingLocalSync &&
+        head.driveRevision.resourceId === checked.receipt.driveRevision.resourceId &&
+        head.driveRevision.etag === checked.receipt.driveRevision.etag
+
+      if (refresh || (!head && !run.fallbackSibling && !run.replaced && !record.replaceIntent)) {
+        const updated = withRunUpdated(
+          { ...record, placementReceipt: checked.receipt },
+          { ...run, status: checked.status, ...(run.replaced ? { receipt: checked.receipt } : {}) }
+        )
+
+        writeFileDurably(file, JSON.stringify(updated))
+      }
+    }
+
+    return checked
+  }
+
+  /** Settlement and status-driven recovery share the same serialized, durable state transitions. */
+  private async receiveRun(
+    file: string, record: WorkDeliverableRecord, run: WorkDeliverableRunRecord, result: WorkDeliverableResult,
+    current: () => boolean, signal?: AbortSignal
+  ): Promise<WorkDeliverableStatus> {
+    if (run.replaced) {
+      return (await this.checkRun(file, record, run, result, current, signal)).status
+    }
+
+    const intent = record.replaceIntent?.runId === run.runId ? record.replaceIntent : undefined
+    const otherPending = Boolean(record.replaceIntent && !intent)
+
+    const priorReceipt = !run.nativePlacement && !run.fallbackSibling &&
+      (run.runId !== record.runId || intent) && isValidPlacementReceipt(record.placementReceipt)
+      ? record.placementReceipt
+      : undefined
+
+    const persist = () => {
+      if (!current()) {throw new Error('work_deliverable_identity_changed')}
+      record = withRunUpdated(record, run)
+      writeFileDurably(file, JSON.stringify(record))
+    }
+
+    const outcome = await this.receiver!.receiveWithReceipt(run.scope!, result, signal, current, {
+      threadId: record.threadId,
+      runId: run.runId,
+      priorReceipt,
+      replaceIntent: intent,
+      // A different run may safely place a sibling, but cannot consume or supersede an unresolved intent.
+      persistReplaceIntent: otherPending ? undefined : next => {
+        record.replaceIntent = next
+        persist()
+      },
+      persistNativePlacement: sibling => {
+        if (run.nativePlacement) {return}
+
+        if (!otherPending) {delete record.replaceIntent}
+        run = { ...run, nativePlacement: true, fallbackSibling: Boolean(run.fallbackSibling || sibling || otherPending) }
+        persist()
+      },
+      persistPlacementReceipt: receipt => {
+        // The new head, completed run and removal of the pending intent must be one atomic write.
+        record.placementReceipt = receipt
+        delete record.replaceIntent
+        run = {
+          ...run, receipt, replaced: true,
+          status: { state: 'saved', artifactId: record.artifactId, name: receipt.name }
+        }
+        persist()
+      }
+    })
+
+    if (current() && !outcome.replaced) {
+      run = { ...run, status: outcome.status }
+
+      if (outcome.receipt && !record.placementReceipt && !run.fallbackSibling && !record.replaceIntent) {
+        record.placementReceipt = outcome.receipt
+      }
+
+      persist()
+    }
+
+    return outcome.status
   }
 
   status(owner: WorkDeliverableOwner, value: unknown): Promise<WorkDeliverableStatus | null> {
@@ -413,68 +433,12 @@ export class WorkDeliverableHost {
 
       const file = recordPath(owner, id.artifactId)
 
-      const validIntent = record.replaceIntent &&
-        isValidReplaceIntent(record.replaceIntent) &&
-        record.replaceIntent.runId === id.runId
-        ? record.replaceIntent
-        : undefined
-
-      if (validIntent) {
-        let latestRecord = record
-
-        const outcome = await this.receiver.receiveWithReceipt(run.scope, run.result, undefined, () => true, {
-          threadId: id.threadId,
-          runId: id.runId,
-          priorReceipt: record.placementReceipt && isValidPlacementReceipt(record.placementReceipt)
-            ? record.placementReceipt
-            : undefined,
-          replaceIntent: validIntent,
-          persistReplaceIntent: intent => {
-            if (intent) {
-              latestRecord = { ...latestRecord, replaceIntent: intent }
-            } else {
-              const { replaceIntent: _removed, ...rest } = latestRecord
-              latestRecord = rest
-            }
-
-            writeFileDurably(file, JSON.stringify(latestRecord))
-          },
-          persistPlacementReceipt: receipt => {
-            latestRecord = { ...latestRecord, placementReceipt: receipt }
-            writeFileDurably(file, JSON.stringify(latestRecord))
-          }
-        })
-
-        const nextRun: WorkDeliverableRunRecord = {
-          ...run,
-          status: outcome.status,
-          ...(outcome.replaced ? { replaced: true } : {}),
-          ...(outcome.fallbackSibling ? { fallbackSibling: true } : {})
-        }
-
-        if (outcome.receipt && (outcome.replaced || (!latestRecord.placementReceipt && !outcome.fallbackSibling))) {
-          latestRecord = { ...latestRecord, placementReceipt: outcome.receipt }
-        }
-
-        latestRecord = withRunUpdated(latestRecord, nextRun)
-        writeFileDurably(file, JSON.stringify(latestRecord))
-
-        return outcome.status
+      if (record.replaceIntent?.runId === id.runId ||
+          (run.fallbackSibling && !['saved', 'syncing'].includes(run.status?.state ?? ''))) {
+        return this.receiveRun(file, record, run, run.result, () => true)
       }
 
-      const checked = await this.receiver.statusWithReceipt(
-        run.scope, run.result, record.placementReceipt, undefined, { replaced: run.replaced, threadId: id.threadId }
-      )
-
-      if (checked.status.state === 'saved' && checked.receipt &&
-          ((!record.placementReceipt && !run.fallbackSibling) || run.replaced)) {
-        const updatedRecord = withRunUpdated(
-          { ...record, placementReceipt: checked.receipt },
-          { ...run, status: checked.status }
-        )
-
-        writeFileDurably(file, JSON.stringify(updatedRecord))
-      }
+      const checked = await this.checkRun(file, record, run, run.result, () => true)
 
       return checked.status.state === 'retry' && run.status?.state === 'no_room' ? run.status : checked.status
     }).catch(() => null)
@@ -516,7 +480,7 @@ export class WorkDeliverableHost {
       await this.receiver.openWithReceipt(
         loaded.run.scope,
         loaded.run.result,
-        loaded.record.placementReceipt,
+        loaded.run.receipt,
         current,
         preview,
         Boolean(loaded.run.replaced)

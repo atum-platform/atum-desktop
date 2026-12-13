@@ -548,6 +548,7 @@ def work_placement(cfg, drive, reply):
                 suffix = record['suffix']
                 try: payload = os.open(payload_name, READ, dir_fd=stage)
                 except FileNotFoundError:
+                    if stage_only: raise Changed()
                     # Rename consumed the staged inode. Absence or replacement is ambiguous.
                     check_target(target)
                     try: placed = hold(stack, os.open(placement['name'], READ, dir_fd=target))
@@ -573,6 +574,8 @@ def work_placement(cfg, drive, reply):
                 write_work_intent(stage, intent, {'scope':scope, 'facts':facts, 'placement':placement, 'suffix':index})
                 check_target(target)
                 if facts['size'] > remaining: raise OSError(errno.EDQUOT, 'no room')
+                # Keep the validated inode under the same durable intent for retries or a sibling.
+                if stage_only: return placement
                 try: exclusive_rename(stage, payload_name, target, candidate)
                 except OSError as error:
                     if error.errno not in (errno.EEXIST, errno.ENOTEMPTY): raise
@@ -605,15 +608,7 @@ def work_placement(cfg, drive, reply):
         remaining = cfg.get('remaining')
         if remaining is None:
             remaining = max(WORK_MAX_BYTES * 2, source_limit * 2)
-        if stage_only:
-            if is_design: raise Refused('unavailable')
-            prepare_source()
-            payload = hold(stack, os.open('payload', READ, dir_fd=stage))
-            facts = work_hash(payload, stage, 'payload', source_limit)
-            if facts['size'] > remaining: raise OSError(errno.EDQUOT, 'no room')
-            os.fsync(stage)
-            reply.update(state='completed', placement=dict(facts, name=parts[-1]))
-            return
+        if stage_only and is_design: raise Refused('unavailable')
         placed = place(parts[-1], '', prepare_source, remaining, source_limit)
         if placed is None: return
         if is_design:

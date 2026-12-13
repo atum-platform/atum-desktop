@@ -69,6 +69,8 @@ export interface WorkDeliverablePlacementReceipt {
   size: number
   contentSha256: string
   driveRevision: WorkDeliverableDriveRevision
+  /** Accepted remotely, but the synced inode has not been observed yet. */
+  awaitingLocalSync?: boolean
 }
 
 export type WorkDeliverableReplaceIntentState = 'prepared' | 'pending_reconcile'
@@ -129,6 +131,8 @@ export type WorkDeliverableConditionalReplaceResponse =
     }
 
 export interface WorkDeliverableReconcileFact {
+  /** Terminal result for the queried attempt, including any in-flight write and intervening versions. */
+  attemptOutcome?: 'not_committed' | 'committed'
   exists: boolean
   driveRevision?: WorkDeliverableDriveRevision
   size?: number
@@ -179,6 +183,7 @@ export interface WorkDeliverableDrive {
    */
   reconcileResource?(
     query: {
+      attemptId: string
       relativePath: string
       resourceId: string
       resource?: WorkDeliverableDriveResource
@@ -192,7 +197,8 @@ export interface WorkDeliverableReceiveOptions {
   runId?: string
   priorReceipt?: WorkDeliverablePlacementReceipt
   replaceIntent?: WorkDeliverableReplaceIntent
-  persistReplaceIntent?: (intent: WorkDeliverableReplaceIntent | undefined) => void
+  persistReplaceIntent?: (intent: WorkDeliverableReplaceIntent) => void
+  persistNativePlacement?: (sibling: boolean) => void
   persistPlacementReceipt?: (receipt: WorkDeliverablePlacementReceipt) => void
   beforeConditionalReplaceCommit?: (intent: WorkDeliverableReplaceIntent) => Promise<void> | void
 }
@@ -232,7 +238,7 @@ function isValidDriveRevision(value: unknown): value is WorkDeliverableDriveRevi
   if (!value || typeof value !== 'object') {return false}
   const { resourceId, etag, resource } = value as Partial<WorkDeliverableDriveRevision>
 
-  if (!isNonEmptyString(resourceId) || !isNonEmptyString(etag)) {return false}
+  if (!isNonEmptyString(resourceId) || !isNonEmptyString(etag) || etag.trim() === '*' || !etag.trim()) {return false}
 
   if (resource !== undefined) {
     if (!isValidDriveResource(resource) || formatDriveResourceId(resource) !== resourceId) {return false}
@@ -264,11 +270,12 @@ export function isValidPlacementReceipt(value: unknown): value is WorkDeliverabl
 
   if (!isValidTarget(candidate.target)) {return false}
 
-  if (!Array.isArray(candidate.folder) || !isValidDeliverablesFolder(candidate.folder)) {return false}
+  if (!Array.isArray(candidate.folder) || !candidate.folder.every(isNonEmptyString) || !isValidDeliverablesFolder(candidate.folder)) {return false}
 
   if (!isNonEmptyString(candidate.name) || !isNonEmptyString(candidate.relativePath)) {return false}
 
-  if (candidate.relativePath !== [...candidate.folder, candidate.name].join('/')) {return false}
+  if (candidate.name.includes('/') || !validMacDeliverablePath(candidate.relativePath) ||
+      candidate.relativePath !== [...candidate.folder, candidate.name].join('/')) {return false}
 
   if (!isSafeNonNegativeInt(candidate.dev) || !isSafeNonNegativeInt(candidate.ino) ||
       !isSafeNonNegativeInt(candidate.size) || candidate.size <= 0) {
@@ -544,71 +551,64 @@ export class WorkDeliverables {
     const priorReceipt = options?.priorReceipt
     const activeIntent = options?.replaceIntent
 
-    // Crash recovery or ambiguous-response reconciliation for an in-flight conditional replace.
-    if (activeIntent && isValidReplaceIntent(activeIntent) &&
-        activeIntent.artifactId === scope.artifactId &&
-        (!threadId || activeIntent.threadId === threadId) &&
-        (!options?.runId || activeIntent.runId === options.runId)) {
-      const reconciled = await this.reconcilePendingReplace(
-        scope, target, activeIntent, priorReceipt, signal, current, options
-      )
+    const place = async (sibling: boolean): Promise<WorkDeliverableReceiveOutcome> => {
+      // Commit the choice before native placement. Replay must never switch a sibling to a replace.
+      options?.persistNativePlacement?.(sibling)
+      const placed = await this.check(scope, result, 'work-place', signal, admitted, false, threadId)
 
-      if (reconciled.kind === 'done') {
-        return reconciled.outcome
-      }
-
-      if (reconciled.kind === 'fallback_sibling') {
-        const placed = await this.check(scope, result, 'work-place', signal, admitted, false, threadId, true)
-
-        return { status: placed.status, fallbackSibling: true }
-      }
-
-      // kind === 'retry_fresh': a `prepared` intent crashed before Drive saw the commit and Drive
-      // confirmed the resource is still at `expectedRevision`. Fall through to re-verify pre-checks.
+      return sibling
+        ? { status: placed.status, fallbackSibling: true }
+        : { status: placed.status, receipt: placed.placementReceipt }
     }
 
-    // Attempt conditional replacement ONLY if a prior receipt exists and the target explicitly
-    // reports conditional replacement capability ON. Never replace via local rename or in-place write.
-    const wantsConditionalReplace = Boolean(
-      priorReceipt &&
-      !isDesignDeliverableFormat(result.format) &&
-      this.drive.supportsConditionalReplace?.(target) === true &&
-      typeof this.drive.conditionalReplace === 'function'
+    if (activeIntent) {
+      if (!isValidReplaceIntent(activeIntent) || activeIntent.artifactId !== scope.artifactId ||
+          activeIntent.threadId !== threadId || activeIntent.runId !== options?.runId ||
+          (scope.threadId && scope.threadId !== threadId) || activeIntent.name.includes('/') ||
+          !validMacDeliverablePath(activeIntent.relativePath) ||
+          activeIntent.relativePath !== [...scope.folder, activeIntent.name].join('/')) {
+        return { status: { state: 'retry' } }
+      }
+
+      const reconciled = await this.reconcilePendingReplace(scope, target, activeIntent, signal, current, options)
+
+      if (reconciled.kind === 'done') {return reconciled.outcome}
+
+      if (reconciled.kind === 'fallback_sibling' || !priorReceipt ||
+          priorReceipt.relativePath !== activeIntent.relativePath ||
+          priorReceipt.contentSha256 !== activeIntent.expectedContentSha256 ||
+          priorReceipt.driveRevision.resourceId !== activeIntent.expectedRevision.resourceId ||
+          priorReceipt.driveRevision.etag !== activeIntent.expectedRevision.etag) {
+        return place(true)
+      }
+    }
+
+    // No write without durable recovery, explicit capability and an authoritative attempt lookup.
+    if (!priorReceipt) {return place(false)}
+
+    if (isDesignDeliverableFormat(result.format) || !options?.runId ||
+        !options.persistReplaceIntent || !options.persistPlacementReceipt || !options.persistNativePlacement ||
+        !this.drive.reconcileResource || !this.drive.conditionalReplace ||
+        this.drive.supportsConditionalReplace?.(target) !== true) {
+      return place(true)
+    }
+
+    const precheck = await this.verifyConditionalReplacePrechecks(
+      scope, result, target, priorReceipt, threadId, signal, current
     )
 
-    if (wantsConditionalReplace && priorReceipt) {
-      const precheck = await this.verifyConditionalReplacePrechecks(
-        scope, result, target, priorReceipt, threadId, signal, current
+    if (precheck.ok) {
+      return this.executeConditionalReplace(
+        scope, result, target, priorReceipt, precheck.resource, threadId!, options.runId,
+        signal, current, () => place(true), options
       )
-
-      if (precheck.ok) {
-        return this.executeConditionalReplace(
-          scope, result, target, priorReceipt, precheck.resource, threadId!, options?.runId ?? randomUUID(),
-          signal, current, admitted, options
-        )
-      }
-
-      if ('cancelled' in precheck && precheck.cancelled) {return { status: { state: 'cancelled' } }}
-
-      if ('changed' in precheck && precheck.changed) {return { status: { state: 'changed' } }}
-
-      // Any failed pre-check falls back cleanly to Desktop's unchanged exclusive `Name (2)` placement,
-      // leaving the original receipt untouched.
-      const fallback = await this.check(scope, result, 'work-place', signal, admitted, false, threadId)
-
-      return { status: fallback.status, fallbackSibling: true }
     }
 
-    // Default path (initial placement, capability OFF, missing/corrupt receipt, or design format):
-    // runs the unchanged exclusive rename placement (`Name.ext` or `Name (2).ext`).
-    const placed = await this.check(scope, result, 'work-place', signal, admitted, false, threadId)
+    if ('cancelled' in precheck && precheck.cancelled) {return { status: { state: 'cancelled' } }}
 
-    if (priorReceipt) {
-      // Do not overwrite an existing valid receipt when placing a sibling (e.g. capability OFF).
-      return { status: placed.status, fallbackSibling: true }
-    }
+    if ('changed' in precheck && precheck.changed) {return { status: { state: 'changed' } }}
 
-    return { status: placed.status, receipt: placed.placementReceipt }
+    return place(true)
   }
 
   async status(scope: WorkDeliverableScope, result: WorkDeliverableResult, signal?: AbortSignal): Promise<WorkDeliverableStatus> {
@@ -622,7 +622,11 @@ export class WorkDeliverables {
     signal?: AbortSignal,
     options?: { replaced?: boolean; threadId?: string }
   ): Promise<{ status: WorkDeliverableStatus; receipt?: WorkDeliverablePlacementReceipt }> {
-    if (options?.replaced && receipt && isValidPlacementReceipt(receipt)) {
+    if (options?.replaced) {
+      if (!receipt || !isValidPlacementReceipt(receipt) || receipt.threadId !== (options.threadId ?? scope.threadId)) {
+        return { status: { state: 'changed' } }
+      }
+
       const verified = await this.verifyReceiptLive(scope, receipt, signal)
 
       return { status: verified.status, receipt: verified.refreshedReceipt }
@@ -667,7 +671,9 @@ export class WorkDeliverables {
     preview = false,
     replaced = false
   ): Promise<void> {
-    if (replaced && !preview && receipt && isValidPlacementReceipt(receipt)) {
+    if (replaced) {
+      if (preview || !receipt || !isValidPlacementReceipt(receipt)) {throw new Error('work_deliverable_unavailable')}
+
       const verified = await this.verifyReceiptLive(scope, receipt, undefined, admitted)
 
       if (!verified.openIdentity || admitted?.() === false || !sameLiveTarget(this.drive.target(), verified.openIdentity.target)) {
@@ -700,7 +706,9 @@ export class WorkDeliverables {
     const current = () => admitted?.() !== false && sameLiveTarget(this.drive.target(), target)
     const workRecovery = scope.mainInstance !== mainInstance
 
-    if (!sameBinding(target, scope.target) || !sameBinding(target, receipt.target) ||
+    if (receipt.artifactId !== scope.artifactId || !receipt.threadId || receipt.threadId !== scope.threadId ||
+        !sameFolder(scope.folder, receipt.folder) ||
+        !sameBinding(target, scope.target) || !sameBinding(target, receipt.target) ||
         (!workRecovery && (target.ownerKey !== scope.target.ownerKey || target.ownerKey !== receipt.target.ownerKey))) {
       return { status: { state: 'changed' } }
     }
@@ -714,6 +722,10 @@ export class WorkDeliverables {
     const display = { artifactId: scope.artifactId, name: receipt.name }
 
     if (!local || local.sha256 !== receipt.contentSha256 || local.size !== receipt.size) {
+      return { status: receipt.awaitingLocalSync ? { state: 'syncing', ...display } : { state: 'changed' } }
+    }
+
+    if (!receipt.awaitingLocalSync && (local.dev !== receipt.dev || local.ino !== receipt.ino)) {
       return { status: { state: 'changed' } }
     }
 
@@ -734,7 +746,7 @@ export class WorkDeliverables {
 
     const refreshedReceipt: WorkDeliverablePlacementReceipt = {
       ...receipt,
-      target,
+      awaitingLocalSync: undefined,
       dev: local.dev,
       ino: local.ino
     }
@@ -763,7 +775,8 @@ export class WorkDeliverables {
       return { ok: false, reason: 'receipt_corrupt' }
     }
 
-    if (!isNonEmptyString(threadId) || priorReceipt.threadId !== threadId || priorReceipt.artifactId !== scope.artifactId) {
+    if (!isNonEmptyString(threadId) || scope.threadId !== threadId || priorReceipt.threadId !== threadId ||
+        priorReceipt.awaitingLocalSync || priorReceipt.artifactId !== scope.artifactId) {
       return { ok: false, reason: 'receipt_identity_mismatch' }
     }
 
@@ -812,6 +825,7 @@ export class WorkDeliverables {
     const liveRevision = entry ? buildDriveRevision(entry) : undefined
 
     if (!entry || !liveRevision || entry.size !== priorReceipt.size ||
+        (entry.contentSha256 !== undefined && entry.contentSha256 !== priorReceipt.contentSha256) ||
         liveRevision.resourceId !== priorReceipt.driveRevision.resourceId ||
         liveRevision.etag !== priorReceipt.driveRevision.etag) {
       return { ok: false, reason: 'drive_not_clean_at_receipt_revision' }
@@ -834,8 +848,8 @@ export class WorkDeliverables {
     runId: string,
     signal: AbortSignal | undefined,
     current: () => boolean,
-    admitted: (() => boolean) | undefined,
-    options: WorkDeliverableReceiveOptions | undefined
+    fallback: () => Promise<WorkDeliverableReceiveOutcome>,
+    options: WorkDeliverableReceiveOptions
   ): Promise<WorkDeliverableReceiveOutcome> {
     const workId = scope.placementId ?? scope.artifactId
     const formatPayload = result.format === 'docx' ? {} : { format: result.format as 'pptx' | 'xlsx' }
@@ -845,7 +859,7 @@ export class WorkDeliverables {
       mode: 'work-stage',
       home: this.home,
       target: liveTarget,
-      workRecovery: false,
+      workRecovery: scope.mainInstance !== mainInstance,
       remaining: this.drive.remaining(),
       work: {
         id: workId,
@@ -881,7 +895,8 @@ export class WorkDeliverables {
       true
     )
 
-    if (!payload?.bytes || payload.sha256 !== staged.sha256) {
+    if (!payload?.bytes || payload.sha256 !== staged.sha256 ||
+        (options.replaceIntent && staged.sha256 !== options.replaceIntent.newContentSha256)) {
       return { status: { state: 'retry' } }
     }
 
@@ -901,7 +916,7 @@ export class WorkDeliverables {
     }
 
     // Durably persist the intent BEFORE crossing the commit boundary.
-    options?.persistReplaceIntent?.(intent)
+    options.persistReplaceIntent!(intent)
 
     const beforeCommit = options?.beforeConditionalReplaceCommit ?? this.hooks?.beforeConditionalReplaceCommit
 
@@ -912,6 +927,12 @@ export class WorkDeliverables {
     if (signal?.aborted) {return { status: { state: 'cancelled' } }}
 
     if (!current()) {return { status: { state: 'changed' } }}
+
+    if (this.drive.supportsConditionalReplace?.(liveTarget) !== true) {return fallback()}
+
+    // A process death anywhere from here through receipt persistence is an ambiguous send.
+    const pending: WorkDeliverableReplaceIntent = { ...intent, state: 'pending_reconcile' }
+    options.persistReplaceIntent!(pending)
 
     let response: WorkDeliverableConditionalReplaceResponse
 
@@ -933,64 +954,28 @@ export class WorkDeliverables {
       response = { outcome: 'ambiguous', reason: 'transport_error' }
     }
 
-    if (response.outcome === 'accepted') {
-      if (!isValidDriveRevision(response.driveRevision)) {
-        // Malformed acceptance reply is ambiguous — reconcile against Drive instead of guessing.
-        const pending: WorkDeliverableReplaceIntent = { ...intent, state: 'pending_reconcile' }
-        options?.persistReplaceIntent?.(pending)
+    if (!current()) {return { status: { state: 'changed' } }}
 
-        const reconciled = await this.reconcilePendingReplace(
-          scope, liveTarget, pending, priorReceipt, signal, current, options
-        )
-
-        if (reconciled.kind === 'done') {return reconciled.outcome}
-        const fallback = await this.check(scope, result, 'work-place', signal, admitted, false, threadId)
-
-        return { status: fallback.status, fallbackSibling: true }
-      }
-
-      const updatedReceipt = await this.finalizeReplacedReceipt(
-        liveTarget, priorReceipt, intent, response.driveRevision, options, stagePayloadPath
-      )
-
-      return {
-        status: { state: 'saved', artifactId: scope.artifactId, name: priorReceipt.name },
-        receipt: updatedReceipt,
-        replaced: true
-      }
+    if (response.outcome === 'accepted' && isValidDriveRevision(response.driveRevision) &&
+        response.driveRevision.resourceId === intent.expectedRevision.resourceId &&
+        response.driveRevision.etag !== intent.expectedRevision.etag &&
+        (response.size === undefined || response.size === intent.newSize)) {
+      return this.finalizeReplacedReceipt(scope, liveTarget, intent, response.driveRevision, options)
     }
 
     if (response.outcome === 'precondition_failed' || response.outcome === 'rejected') {
-      // Definitive refusal (e.g. HTTP 412 because owner saved on Drive): nothing was replaced.
-      // Clear intent, leave original receipt UNCHANGED, and place via unchanged exclusive rename (`Name (2)`).
-      options?.persistReplaceIntent?.(undefined)
-      const fallback = await this.check(scope, result, 'work-place', signal, admitted, false, threadId)
-
-      return { status: fallback.status, fallbackSibling: true }
+      return fallback()
     }
 
-    // Ambiguous response after sending `If-Match`: durably mark `pending_reconcile` and reconcile.
-    const pending: WorkDeliverableReplaceIntent = { ...intent, state: 'pending_reconcile' }
-    options?.persistReplaceIntent?.(pending)
+    const reconciled = await this.reconcilePendingReplace(scope, liveTarget, pending, signal, current, options)
 
-    const reconciled = await this.reconcilePendingReplace(
-      scope, liveTarget, pending, priorReceipt, signal, current, options
-    )
-
-    if (reconciled.kind === 'done') {
-      return reconciled.outcome
-    }
-
-    const fallback = await this.check(scope, result, 'work-place', signal, admitted, false, threadId)
-
-    return { status: fallback.status, fallbackSibling: true }
+    return reconciled.kind === 'done' ? reconciled.outcome : fallback()
   }
 
   private async reconcilePendingReplace(
     scope: WorkDeliverableScope,
     liveTarget: NativeWorkDriveTarget,
     intent: WorkDeliverableReplaceIntent,
-    priorReceipt: WorkDeliverablePlacementReceipt | undefined,
     signal: AbortSignal | undefined,
     current: () => boolean,
     options: WorkDeliverableReceiveOptions | undefined
@@ -999,180 +984,96 @@ export class WorkDeliverables {
     | { kind: 'fallback_sibling' }
     | { kind: 'retry_fresh' }
   > {
-    const fact = await this.queryReconcileFact(liveTarget, scope.folder, intent, signal)
+    const retry = { kind: 'done', outcome: { status: { state: 'retry' } } } as const
 
-    if (signal?.aborted) {
-      return { kind: 'done', outcome: { status: { state: 'cancelled' } } }
-    }
+    // A local journal can lag an accepted request. Only Drive can rule out a late or superseded commit.
+    const fact = await this.drive.reconcileResource?.({
+      attemptId: intent.attemptId,
+      relativePath: intent.relativePath,
+      resourceId: intent.expectedRevision.resourceId,
+      resource: intent.expectedRevision.resource
+    }, signal).catch(() => null)
 
-    if (!current()) {
-      return { kind: 'done', outcome: { status: { state: 'changed' } } }
-    }
+    if (signal?.aborted) {return { kind: 'done', outcome: { status: { state: 'cancelled' } } }}
 
-    // Drive could not be reached to definitively confirm state — keep `pending_reconcile`, never fall back.
-    if (!fact) {
-      if (intent.state !== 'pending_reconcile') {
-        options?.persistReplaceIntent?.({ ...intent, state: 'pending_reconcile' })
-      }
+    if (!current()) {return { kind: 'done', outcome: { status: { state: 'changed' } } }}
 
-      return { kind: 'done', outcome: { status: { state: 'retry' } } }
-    }
+    if (!fact) {return retry}
 
-    const sameResource = fact.exists &&
-      Boolean(fact.driveRevision && isValidDriveRevision(fact.driveRevision)) &&
-      fact.driveRevision!.resourceId === intent.expectedRevision.resourceId
+    const revision = fact.driveRevision
 
-    const matchedByAttempt = Boolean(sameResource && fact.attemptId && fact.attemptId === intent.attemptId)
-    const revisionMoved = Boolean(sameResource && fact.driveRevision!.etag !== intent.expectedRevision.etag)
-    let matchedByHash = Boolean(revisionMoved && fact.contentSha256 === intent.newContentSha256)
+    const sameResource = fact.exists && isValidDriveRevision(revision) &&
+      revision.resourceId === intent.expectedRevision.resourceId
 
-    // If the server only returned a new ETag without contentSha256/attemptId, check if the clean local
-    // Drive mirror already reflects the exact new revision and content hash.
-    if (revisionMoved && !matchedByAttempt && !matchedByHash && !fact.contentSha256) {
-      const local = await inspectDriveFile(liveTarget.root, scope.folder, intent.name)
+    const moved = sameResource && revision.etag !== intent.expectedRevision.etag
+    const matchingAttempt = fact.attemptId === intent.attemptId
+    const matchingHash = fact.contentSha256 === intent.newContentSha256
 
-      if (local && local.sha256 === intent.newContentSha256 && local.size === intent.newSize) {
-        const manifest = await this.drive.manifestFor([intent.relativePath]).catch(() => null)
-        const clean = manifest?.root === liveTarget.root ? manifest.files.get(intent.relativePath) : null
-
-        if (clean?.etag === fact.driveRevision!.etag && clean.size === intent.newSize) {
-          matchedByHash = true
-        }
-      }
-    }
-
-    if (sameResource && (matchedByAttempt || matchedByHash)) {
-      const baseReceipt: WorkDeliverablePlacementReceipt = priorReceipt && isValidPlacementReceipt(priorReceipt)
-        ? priorReceipt
-        : {
-            artifactId: intent.artifactId,
-            threadId: intent.threadId,
-            target: liveTarget,
-            folder: [...scope.folder],
-            name: intent.name,
-            relativePath: intent.relativePath,
-            dev: 0,
-            ino: 0,
-            size: intent.newSize,
-            contentSha256: intent.expectedContentSha256,
-            driveRevision: intent.expectedRevision
-          }
-
-      const workId = scope.placementId ?? scope.artifactId
-      const stagePayloadPath = path.join(this.home, 'Atum', '.import', 'work-' + workId, 'payload')
-
-      const updatedReceipt = await this.finalizeReplacedReceipt(
-        liveTarget, baseReceipt, intent, fact.driveRevision!, options, stagePayloadPath
-      )
+    if (moved && (matchingAttempt || matchingHash)) {
+      if (fact.attemptOutcome === 'not_committed' || (fact.attemptId && !matchingAttempt) ||
+          (fact.contentSha256 !== undefined && !matchingHash) ||
+          (fact.size !== undefined && fact.size !== intent.newSize)) {return retry}
 
       return {
         kind: 'done',
-        outcome: {
-          status: { state: 'saved', artifactId: scope.artifactId, name: intent.name },
-          receipt: updatedReceipt,
-          replaced: true
-        }
+        outcome: await this.finalizeReplacedReceipt(scope, liveTarget, intent, revision, options)
       }
     }
 
-    // Drive definitively confirmed our commit did NOT land.
-    options?.persistReplaceIntent?.(undefined)
+    if (matchingAttempt || fact.attemptOutcome === 'committed') {return retry}
 
-    // If we crashed while `prepared` (before sending `If-Match`) and Drive confirms the resource
-    // is still at `expectedRevision`, cleanly re-verify pre-checks and attempt conditional replace.
-    if (intent.state === 'prepared' && sameResource && fact.driveRevision!.etag === intent.expectedRevision.etag) {
+    if (intent.state === 'prepared' && sameResource && !moved) {
       return { kind: 'retry_fresh' }
     }
 
-    // Resource either moved cleanly to another writer's revision, was deleted/moved, or stayed at
-    // expectedRevision after an ambiguous send: leave original receipt untouched and fall back to `Name (2)`.
-    return { kind: 'fallback_sibling' }
-  }
-
-  private async queryReconcileFact(
-    liveTarget: NativeWorkDriveTarget,
-    folder: readonly string[],
-    intent: WorkDeliverableReplaceIntent,
-    signal: AbortSignal | undefined
-  ): Promise<WorkDeliverableReconcileFact | null> {
-    if (typeof this.drive.reconcileResource === 'function') {
-      try {
-        return await this.drive.reconcileResource({
-          relativePath: intent.relativePath,
-          resourceId: intent.expectedRevision.resourceId,
-          resource: intent.expectedRevision.resource
-        }, signal)
-      } catch {
-        return null
-      }
+    // A different or unchanged current version alone cannot exclude a still-running request.
+    if (fact.attemptOutcome === 'not_committed' || (intent.state === 'prepared' && (moved || !fact.exists))) {
+      return { kind: 'fallback_sibling' }
     }
 
-    const manifest = await this.drive.manifestFor([intent.relativePath]).catch(() => null)
-
-    if (!manifest || manifest.root !== liveTarget.root) {return null}
-
-    const entry = manifest.files.get(intent.relativePath)
-
-    if (!entry) {return null}
-    const revision = buildDriveRevision(entry)
-
-    if (!revision) {return null}
-
-    let contentSha256 = entry.contentSha256
-
-    if (!contentSha256) {
-      const local = await inspectDriveFile(liveTarget.root, folder, intent.name)
-
-      if (local && local.size === entry.size) {
-        contentSha256 = local.sha256
-      }
-    }
-
-    return {
-      exists: true,
-      driveRevision: revision,
-      size: entry.size,
-      contentSha256,
-      attemptId: entry.attemptId
-    }
+    return retry
   }
 
   private async finalizeReplacedReceipt(
+    scope: WorkDeliverableScope,
     liveTarget: NativeWorkDriveTarget,
-    priorReceipt: WorkDeliverablePlacementReceipt,
     intent: WorkDeliverableReplaceIntent,
     newRevision: WorkDeliverableDriveRevision,
-    options: WorkDeliverableReceiveOptions | undefined,
-    stagePayloadPath: string
-  ): Promise<WorkDeliverablePlacementReceipt> {
-    const local = await inspectDriveFile(liveTarget.root, priorReceipt.folder, priorReceipt.name)
+    options: WorkDeliverableReceiveOptions | undefined
+  ): Promise<WorkDeliverableReceiveOutcome> {
+    const local = await inspectDriveFile(liveTarget.root, scope.folder, intent.name)
     const localMatched = local && local.sha256 === intent.newContentSha256 && local.size === intent.newSize
 
-    const updatedReceipt: WorkDeliverablePlacementReceipt = {
-      artifactId: priorReceipt.artifactId,
-      threadId: priorReceipt.threadId ?? intent.threadId,
+    const receipt: WorkDeliverablePlacementReceipt = {
+      artifactId: intent.artifactId,
+      threadId: intent.threadId,
       target: liveTarget,
-      folder: [...priorReceipt.folder],
-      name: priorReceipt.name,
-      relativePath: priorReceipt.relativePath,
-      dev: localMatched ? local.dev : priorReceipt.dev,
-      ino: localMatched ? local.ino : priorReceipt.ino,
+      folder: [...scope.folder],
+      name: intent.name,
+      relativePath: intent.relativePath,
+      dev: localMatched ? local.dev : 0,
+      ino: localMatched ? local.ino : 0,
+      ...(!localMatched ? { awaitingLocalSync: true } : {}),
       size: intent.newSize,
       contentSha256: intent.newContentSha256,
       driveRevision: newRevision
     }
 
-    options?.persistPlacementReceipt?.(updatedReceipt)
-    options?.persistReplaceIntent?.(undefined)
-    await unlink(stagePayloadPath).catch(() => {})
+    if (!options?.persistPlacementReceipt) {return { status: { state: 'retry' } }}
+    options.persistPlacementReceipt(receipt)
+    const workId = scope.placementId ?? scope.artifactId
+    await unlink(path.join(this.home, 'Atum', '.import', 'work-' + workId, 'payload')).catch(() => {})
 
-    return updatedReceipt
+    return {
+      status: { state: 'saved', artifactId: scope.artifactId, name: intent.name },
+      receipt,
+      replaced: true
+    }
   }
 
   private async check(
     scope: WorkDeliverableScope, result: WorkDeliverableResult, mode: 'work-place' | 'work-probe',
-    signal?: AbortSignal, admitted?: () => boolean, preview = false, threadId?: string,
-    recoverReplaceFallback = false
+    signal?: AbortSignal, admitted?: () => boolean, preview = false, threadId?: string
   ): Promise<{
     status: WorkDeliverableStatus
     receipt?: { relativePath: string; dev: number; ino: number; target: NativeWorkDriveTarget }
@@ -1202,7 +1103,7 @@ export class WorkDeliverables {
         : { format: result.format }
 
     const input: NativeDriveImportInput = {
-      mode, home: this.home, target, workRecovery: recoverReplaceFallback ? false : workRecovery, remaining: this.drive.remaining(),
+      mode, home: this.home, target, workRecovery, remaining: this.drive.remaining(),
       work: {
         id: scope.placementId ?? scope.artifactId, bindingKey: target.bindingKey, folder: scope.folder, folderIdentity: scope.folderIdentity,
         outputRoot: scope.outputRoot, outputIdentity: scope.outputIdentity, path: result.path.split('/'),

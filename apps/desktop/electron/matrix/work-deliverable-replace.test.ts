@@ -6,6 +6,7 @@ import path from 'node:path'
 
 import { afterEach, expect, it, vi } from 'vitest'
 
+import * as sessionFiles from '../work/session/files'
 import { workSessionPaths } from '../work/session/paths'
 
 import { executeNativeDriveImport, type NativeDriveImportInput, type NativeWorkDriveTarget } from './drive-import-native'
@@ -266,7 +267,7 @@ function createHarness(options: ConditionalDriveHarnessOptions = {}) {
   })
 
   const reconcileResourceSpy = vi.fn<
-    (query: { relativePath: string; resourceId: string; resource?: WorkDeliverableDriveResource }) => Promise<WorkDeliverableReconcileFact | null>
+    (query: { attemptId: string; relativePath: string; resourceId: string; resource?: WorkDeliverableDriveResource }) => Promise<WorkDeliverableReconcileFact | null>
   >(async query => {
     if (offline) {return null}
 
@@ -286,6 +287,9 @@ function createHarness(options: ConditionalDriveHarnessOptions = {}) {
 
     return {
       exists: true,
+      // The fake completes all requests synchronously and retains the complete version history.
+      attemptOutcome: tracked.file.versions.some(version => version.attemptId === query.attemptId)
+        ? 'committed' : 'not_committed',
       driveRevision: {
         resourceId: tracked.file.resourceId,
         etag: latest.etag,
@@ -978,4 +982,232 @@ native('recovers cleanly from a crash between durable intent and commit without 
     expect(h.readReceiptFile(artifactId).placementReceipt?.contentSha256).toBe(sha256(crashed.bytes))
     expect(h.readReceiptFile(artifactId).placementReceipt?.driveRevision.etag).toBe('"v2"')
   }
+})
+
+function revisions() {
+  const artifactId = randomUUID()
+  const run = (runId: string) => ({ threadId: 'thread-1', artifactId, runId })
+
+  return { first: run('v1'), second: run('v2'), third: run('v3'), artifactId }
+}
+
+native('persists pending before send and waits through incomplete or stale Drive observations', async () => {
+  const h = createHarness()
+  const host = h.makeHost()
+  const { first, second, artifactId } = revisions()
+  await h.pinAndSettle(host, first, 'first')
+  const original = h.readReceiptFile(artifactId).placementReceipt!
+  const send = h.conditionalReplaceSpy.getMockImplementation()!
+  let atSend: WorkDeliverableReplaceIntent | undefined
+  h.conditionalReplaceSpy.mockImplementationOnce(async request => {
+    atSend = h.readReceiptFile(artifactId).replaceIntent
+
+    return send(request)
+  })
+  h.setNextFault('drop_after_commit_throw')
+  h.reconcileResourceSpy.mockResolvedValueOnce({ exists: true })
+    .mockResolvedValueOnce({ exists: true, driveRevision: original.driveRevision })
+    .mockResolvedValueOnce({ exists: true, driveRevision: { ...original.driveRevision, etag: '"v2"' } })
+
+  const revised = await h.pinAndSettle(host, second, 'second')
+  expect(atSend?.state).toBe('pending_reconcile')
+  expect(revised.ack).toMatchObject({ status: { state: 'retry' } })
+  const restarted = h.makeHost()
+  expect(await restarted.status(h.owner, second)).toEqual({ state: 'retry' })
+  expect(await restarted.status(h.owner, second)).toEqual({ state: 'retry' })
+  expect(h.readReceiptFile(artifactId).replaceIntent).toEqual(atSend)
+  expect(await restarted.status(h.owner, second)).toMatchObject({ state: 'saved' })
+  expect(h.reconcileResourceSpy).toHaveBeenLastCalledWith(expect.objectContaining({ attemptId: atSend!.attemptId }), undefined)
+  expect(h.readReceiptFile(artifactId).placementReceipt?.contentSha256).toBe(sha256(revised.bytes))
+  expect(h.conditionalReplaceSpy).toHaveBeenCalledTimes(1)
+  expect(readdirSync(h.folder)).toEqual(['Memo.docx'])
+})
+
+native('keeps the pending run and its staged bytes when another run settles into the same output directory', async () => {
+  const h = createHarness()
+  const host = h.makeHost()
+  const { first, second, third, artifactId } = revisions()
+  const initial = await h.pinAndSettle(host, first, 'first')
+  h.setNextFault('drop_before_commit_return')
+  h.setReconcileOfflineCount(1)
+  const pending = await h.pinAndSettle(host, second, 'pending')
+  const intent = h.readReceiptFile(artifactId).replaceIntent!
+  expect(intent.state).toBe('pending_reconcile')
+  const later = await h.pinAndSettle(host, third, 'later')
+  expect(later.ack).toMatchObject({ status: { state: 'saved', name: 'Memo (2).docx' } })
+  expect(h.readReceiptFile(artifactId).replaceIntent).toEqual(intent)
+
+  const restarted = h.makeHost()
+
+  const [status, replay] = await Promise.all([
+    restarted.status(h.owner, second),
+    restarted.message(h.owner, { ...second, type: 'work-deliverable-settled', result: memoResult }, () => true, h.signal)
+  ])
+
+  expect(status).toMatchObject({ state: 'saved', name: 'Memo (3).docx' })
+  expect(replay).toMatchObject({ status })
+  expect(readFileSync(path.join(h.folder, 'Memo.docx'))).toEqual(initial.bytes)
+  expect(readFileSync(path.join(h.folder, 'Memo (2).docx'))).toEqual(later.bytes)
+  expect(readFileSync(path.join(h.folder, 'Memo (3).docx'))).toEqual(pending.bytes)
+  expect(h.conditionalReplaceSpy).toHaveBeenCalledTimes(1)
+  expect(h.readReceiptFile(artifactId).replaceIntent).toBeUndefined()
+})
+
+native('resumes prepared bytes across process restart even when the output has been removed', async () => {
+  const h = createHarness()
+  const host = h.makeHost()
+  const { first, second, artifactId } = revisions()
+  await h.pinAndSettle(host, first, 'first')
+  h.setBeforeCommitHook(() => {throw new Error('crash')})
+  const pending = await h.pinAndSettle(host, second, 'staged')
+  rmSync(path.join(pending.outputRoot, 'Memo.docx'))
+  const stored = h.readReceiptFile(artifactId)
+  stored.runs![second.runId].scope!.mainInstance = randomUUID()
+  writeFileSync(h.receiptFilePath(artifactId), JSON.stringify(stored))
+  h.setBeforeCommitHook(undefined)
+  expect(await h.makeHost().status(h.owner, second)).toMatchObject({ state: 'saved' })
+  expect(readFileSync(path.join(h.folder, 'Memo.docx'))).toEqual(pending.bytes)
+  expect(h.conditionalReplaceSpy).toHaveBeenCalledTimes(1)
+})
+
+native('does not rebind an older replacement to a later revision on status, open or repeated settlement', async () => {
+  const h = createHarness()
+  const host = h.makeHost()
+  const { first, second, third, artifactId } = revisions()
+  await h.pinAndSettle(host, first, 'first')
+  await h.pinAndSettle(host, second, 'second')
+  const latest = await h.pinAndSettle(host, third, 'third')
+  const restarted = h.makeHost()
+  expect(await restarted.status(h.owner, second)).toEqual({ state: 'changed' })
+  expect(await restarted.open(h.owner, second, () => true)).toBe(false)
+  expect(h.openSpy).not.toHaveBeenCalled()
+
+  for (let i = 0; i < 2; i++) {
+    const replay = await restarted.message(
+      h.owner, { ...second, type: 'work-deliverable-settled', result: memoResult }, () => true, h.signal
+    )
+
+    expect(replay).toMatchObject({ status: { state: 'changed' } })
+  }
+
+  expect(h.conditionalReplaceSpy).toHaveBeenCalledTimes(2)
+  expect(h.readReceiptFile(artifactId).placementReceipt?.contentSha256).toBe(sha256(latest.bytes))
+  expect(await restarted.open(h.owner, third, () => true)).toBe(true)
+  expect(readdirSync(h.folder)).toEqual(['Memo.docx'])
+})
+
+native('never promotes an owner replacement with identical bytes into a trusted inode during status', async () => {
+  const h = createHarness()
+  const host = h.makeHost()
+  const { first, second, third, artifactId } = revisions()
+  await h.pinAndSettle(host, first, 'first')
+  const revision = await h.pinAndSettle(host, second, 'second')
+  const receipt = h.readReceiptFile(artifactId).placementReceipt!
+  h.ownerSaveLocalUnsynced(receipt.relativePath, revision.bytes, false)
+  expect(await host.status(h.owner, second)).toEqual({ state: 'changed' })
+  expect(await host.open(h.owner, second, () => true)).toBe(false)
+  const next = await h.pinAndSettle(host, third, 'third')
+  expect(next.ack).toMatchObject({ status: { name: 'Memo (2).docx' } })
+  expect(h.conditionalReplaceSpy).toHaveBeenCalledTimes(1)
+  expect(h.readReceiptFile(artifactId).placementReceipt).toEqual(receipt)
+})
+
+native('rechecks the capability at commit and recovers the validated sibling after a refusal crash', async () => {
+  const h = createHarness()
+  const host = h.makeHost()
+  const { first, second, artifactId } = revisions()
+  await h.pinAndSettle(host, first, 'first')
+  const original = h.readReceiptFile(artifactId).placementReceipt
+  h.setBeforeCommitHook(() => {
+    h.setCapabilityOn(false)
+    h.executeNativeSpy.mockRejectedValueOnce(new Error('crash before exclusive placement'))
+  })
+  const pending = await h.pinAndSettle(host, second, 'second')
+  expect(pending.ack).toMatchObject({ status: { state: 'retry' } })
+  expect(h.readReceiptFile(artifactId).runs![second.runId].fallbackSibling).toBe(true)
+  h.setCapabilityOn(true)
+  rmSync(path.join(pending.outputRoot, 'Memo.docx'))
+  const restarted = h.makeHost()
+  expect(await restarted.status(h.owner, second)).toMatchObject({ state: 'saved', name: 'Memo (2).docx' })
+  expect(h.conditionalReplaceSpy).not.toHaveBeenCalled()
+  expect(h.readReceiptFile(artifactId).placementReceipt).toEqual(original)
+  expect(readFileSync(path.join(h.folder, 'Memo (2).docx'))).toEqual(pending.bytes)
+})
+
+native('a crash at intent removal cannot leave a completed replacement eligible for a second write', async () => {
+  const h = createHarness()
+  const host = h.makeHost()
+  const { first, second, artifactId } = revisions()
+  await h.pinAndSettle(host, first, 'first')
+  const write = sessionFiles.writeFileDurably
+
+  const spy = vi.spyOn(sessionFiles, 'writeFileDurably').mockImplementation((file, data) => {
+    write(file, data)
+    const stored = JSON.parse(data) as WorkDeliverableRecord
+
+    if (!stored.replaceIntent && stored.placementReceipt?.driveRevision.etag === '"v2"') {
+      throw new Error('crash immediately after atomic write')
+    }
+  })
+
+  try {
+    const interrupted = await h.pinAndSettle(host, second, 'second')
+    expect(interrupted.ack).toMatchObject({ status: { state: 'retry' } })
+  } finally {
+    spy.mockRestore()
+  }
+
+  const stored = h.readReceiptFile(artifactId)
+  expect(stored.replaceIntent).toBeUndefined()
+  expect(stored.runs![second.runId]).toMatchObject({
+    replaced: true, receipt: stored.placementReceipt, status: { state: 'saved' }
+  })
+
+  const replay = await h.makeHost().message(
+    h.owner, { ...second, type: 'work-deliverable-settled', result: memoResult }, () => true, h.signal
+  )
+
+  expect(replay).toMatchObject({ status: { state: 'saved' } })
+  expect(h.conditionalReplaceSpy).toHaveBeenCalledTimes(1)
+})
+
+native('does not trust a successful response for the wrong resource or ETag', async () => {
+  const h = createHarness()
+  const host = h.makeHost()
+  const { first, second, artifactId } = revisions()
+  await h.pinAndSettle(host, first, 'first')
+  const original = h.readReceiptFile(artifactId).placementReceipt
+  h.conditionalReplaceSpy.mockResolvedValueOnce({
+    outcome: 'accepted', driveRevision: { resourceId: 'unrelated', etag: '"v2"' }
+  })
+  h.setReconcileOfflineCount(1)
+  const pending = await h.pinAndSettle(host, second, 'second')
+  expect(pending.ack).toMatchObject({ status: { state: 'retry' } })
+  expect(h.readReceiptFile(artifactId).replaceIntent?.state).toBe('pending_reconcile')
+  expect(h.readReceiptFile(artifactId).placementReceipt).toEqual(original)
+  expect(readdirSync(h.folder)).toEqual(['Memo.docx'])
+  expect(await host.status(h.owner, second)).toMatchObject({ state: 'saved', name: 'Memo (2).docx' })
+  expect(h.readReceiptFile(artifactId).placementReceipt).toEqual(original)
+})
+
+native('a new run after a legacy record stays idempotent when it establishes the first durable receipt', async () => {
+  const h = createHarness()
+  const host = h.makeHost()
+  const { first, second, artifactId } = revisions()
+  await h.pinAndSettle(host, first, 'first')
+  const legacy = h.readReceiptFile(artifactId)
+  delete legacy.runs
+  delete legacy.placementReceipt
+  writeFileSync(h.receiptFilePath(artifactId), JSON.stringify(legacy))
+  const placed = await h.pinAndSettle(host, second, 'second')
+  expect(placed.ack).toMatchObject({ status: { name: 'Memo (2).docx' } })
+  expect(await host.status(h.owner, first)).toMatchObject({ state: 'saved', name: 'Memo.docx' })
+
+  const replay = await h.makeHost().message(
+    h.owner, { ...second, type: 'work-deliverable-settled', result: memoResult }, () => true, h.signal
+  )
+
+  expect(replay).toEqual(placed.ack)
+  expect(h.conditionalReplaceSpy).not.toHaveBeenCalled()
+  expect(h.readReceiptFile(artifactId).placementReceipt?.contentSha256).toBe(sha256(placed.bytes))
 })
