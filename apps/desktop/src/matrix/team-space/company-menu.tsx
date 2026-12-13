@@ -12,7 +12,7 @@ import {
   DropdownMenuTrigger
 } from '@/components/ui/dropdown-menu'
 import { useI18n } from '@/i18n'
-import { CreditCard, LayoutDashboard, LogOut, Mail, Plus, Settings } from '@/lib/icons'
+import { CreditCard, LayoutDashboard, LogOut, Mail, Plus, Settings, Users } from '@/lib/icons'
 import { useKeybindHint } from '@/lib/keybinds/use-keybind-hint'
 
 import { matrixCompanyBoardCopy } from '../../../shared/matrix-company-board-copy'
@@ -61,6 +61,11 @@ export interface CompanyMenuProps {
   onCreate(): void
   onLeave(): void
   onWallet(): void
+  /**
+   * People & roles (`REQ-CONTACT-MANAGEMENT-01`): present only while the Team Space company on screen has an
+   * authoritative People & roles roster; absent, the entry is not drawn.
+   */
+  peopleRoles?: { label: string; onOpen(): void }
   /** Where the menu opens: below its trigger, or above it from the left panel's foot. */
   side?: 'top' | 'bottom'
 }
@@ -122,13 +127,14 @@ export function CompanyMenu({
   onSettings,
   onSwitch,
   onWallet,
+  peopleRoles,
   side = 'bottom'
 }: CompanyMenuProps) {
   const { company, team } = useTeamSpaceCopy()
   const layout = useTeamSpaceLayoutCopy()
   const { locale } = useI18n()
   const board = matrixCompanyBoardCopy(locale)
-  const inCompany = allowed.overview || allowed.invite || allowed.settings || allowed.members
+  const inCompany = allowed.overview || allowed.invite || allowed.settings || allowed.members || Boolean(peopleRoles)
   const exits = allowed.create || allowed.leave
 
   return (
@@ -163,6 +169,12 @@ export function CompanyMenu({
           <DropdownMenuItem onSelect={onOverview}>
             <LayoutDashboard aria-hidden />
             {company.companyOverview}
+          </DropdownMenuItem>
+        )}
+        {peopleRoles && (
+          <DropdownMenuItem data-company-people-roles-entry onSelect={peopleRoles.onOpen}>
+            <Users aria-hidden />
+            {peopleRoles.label}
           </DropdownMenuItem>
         )}
         {allowed.wallet && (

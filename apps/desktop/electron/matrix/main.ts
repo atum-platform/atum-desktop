@@ -854,7 +854,12 @@ import {
   handleMatrixCompanyPending
 } from './main-company'
 import { handleMatrixCompanyDesktop } from './main-company-desktop'
+import {
+  handleMatrixCompanyPeopleRolesRead,
+  handleMatrixCompanyPeopleRolesUpdate
+} from './main-company-people-roles'
 import { handleMatrixCompanySearch, handleMatrixCompanySearchOpen, matrixCompanySearchTargets } from './main-company-search'
+import { handleMatrixContactsRequest } from './main-contacts'
 import {
   admitMatrixEnrollmentSetup,
   matrixEnrollmentAuthority,
@@ -23172,6 +23177,19 @@ async function start() {
         })
       }
 
+      if (request?.kind === 'contacts') {
+        return handleMatrixContactsRequest(request, {
+          event,
+          ui: ui?.webContents,
+          uiUrl: UI_URL,
+          closing,
+          available: () => Boolean(config.domain && state.identity && account.appScope()),
+          currentIdentity: () => state.identity,
+          request: (action, expectedIdentity) =>
+            account.contacts(action, AbortSignal.timeout(15_000), expectedIdentity)
+        })
+      }
+
       if (request?.kind === 'founder-contact') {
         return handleMatrixFounderContact({
           event,
@@ -23284,6 +23302,36 @@ async function start() {
                     : account.companyProjectBrain(value, AbortSignal.timeout(15_000))
           }
         )
+      }
+
+      if (request?.kind === 'company-people-roles-read') {
+        return handleMatrixCompanyPeopleRolesRead(request, {
+          event,
+          ui: ui?.webContents,
+          uiUrl: UI_URL,
+          enabled: config.companyWorkspace === true,
+          closing,
+          isClosing: () => closing,
+          available: () => Boolean(config.domain && state.identity && account.appScope()),
+          currentIdentity: () => state.identity,
+          read: (companyId, expectedIdentity) =>
+            account.companyPeopleRolesRead(companyId, AbortSignal.timeout(15_000), expectedIdentity)
+        })
+      }
+
+      if (request?.kind === 'company-people-roles-update') {
+        return handleMatrixCompanyPeopleRolesUpdate(request, {
+          event,
+          ui: ui?.webContents,
+          uiUrl: UI_URL,
+          enabled: config.companyWorkspace === true,
+          closing,
+          isClosing: () => closing,
+          available: () => Boolean(config.domain && state.identity && account.appScope()),
+          currentIdentity: () => state.identity,
+          updateDescription: (input, expectedIdentity) =>
+            account.companyPeopleRolesUpdateDescription(input, AbortSignal.timeout(15_000), expectedIdentity)
+        })
       }
 
       if (request?.kind === 'company-desktop') {

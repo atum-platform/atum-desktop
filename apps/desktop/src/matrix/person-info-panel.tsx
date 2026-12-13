@@ -32,12 +32,14 @@ import type { MatrixRoomSharedItem, MatrixRoomSharedSection } from '../../shared
 
 import { useChatCopy } from './chat-copy'
 import { matrixChatDate, matrixChatTitle } from './chat-title'
+import { PersonalContactChatInfoSection } from './contacts/entry-points'
 import { MatrixMembers } from './conversation-controls'
 import { useMatrixChatActions } from './conversation-menu'
 import { MatrixFileGlyph } from './file-glyph'
 import { openMatrixMarkdownLink } from './markdown-host'
 import { MatrixMemberAvatar } from './member-avatar'
 import { MatrixFileSave, matrixFileSize } from './message-actions'
+import { directPartner } from './people'
 import { useMatrixHandleContacts } from './person-handle-contacts'
 import { useMatrixPeople } from './person-handles'
 import { type MatrixPersonInfoCopy, matrixPersonInfoCopy } from './person-info-copy'
@@ -69,6 +71,8 @@ interface PanelProps {
   onExpand(value: boolean): void
   onPercentChange(value: number): void
   percent: number
+  /** Personal Chats surface is active; false on Work, Team Space, Drive, Store, or a Store app. */
+  personalContactsActive?: boolean
   /** The panel's px width to keep while it fits (Work's default until dragged), and where a drag reports it. */
   preferredWidth?: number
   onWidthChange?(width: number): void
@@ -95,6 +99,7 @@ function PersonInfoPanelFor({
   onExpand,
   onPercentChange,
   percent,
+  personalContactsActive = true,
   preferredWidth,
   onWidthChange,
   room,
@@ -138,7 +143,16 @@ function PersonInfoPanelFor({
             snapshot={snapshot}
           />
         ) : (
-          <InfoHome copy={copy} fail={fail} info={info} onSeeAll={setSection} room={room} snapshot={snapshot} threadPreview={threadPreview} />
+          <InfoHome
+            copy={copy}
+            fail={fail}
+            info={info}
+            onSeeAll={setSection}
+            personalContactsActive={personalContactsActive && !hidden}
+            room={room}
+            snapshot={snapshot}
+            threadPreview={threadPreview}
+          />
         )}
       </div>
     </AtumWorkspaceSurface>
@@ -150,6 +164,7 @@ function InfoHome({
   fail,
   info,
   onSeeAll,
+  personalContactsActive,
   room,
   snapshot,
   threadPreview
@@ -158,6 +173,7 @@ function InfoHome({
   fail(cause?: unknown): void
   info: MatrixConversationInfo
   onSeeAll(section: MatrixRoomSharedSection): void
+  personalContactsActive: boolean
   room: MatrixRoom
   snapshot: MatrixSnapshot
   threadPreview?: ReactNode
@@ -166,6 +182,8 @@ function InfoHome({
   const chat = useChatCopy()
   const chatActions = useMatrixChatActions(room, snapshot, fail)
   const { actions, blocked, confirm, dialogs, low, lowable, mute, ready, report, reportable, unblock } = chatActions
+  const personalContactUserId =
+    info.kind === 'person' && snapshot.identity?.userId ? directPartner(room, snapshot.identity.userId) : undefined
 
   return (
     <>
@@ -173,6 +191,15 @@ function InfoHome({
         <PersonIdentity room={room} snapshot={snapshot} userId={info.userId} />
       ) : (
         <GroupIdentity copy={copy} room={room} snapshot={snapshot} />
+      )}
+      {info.kind === 'person' && personalContactUserId && personalContactUserId === info.userId && (
+        <PersonalContactChatInfoSection
+          active={personalContactsActive}
+          name={personName(room, snapshot, info.userId)}
+          onOpenRoom={roomId => void runMatrixCommand({ kind: 'select', roomId }).catch(fail)}
+          snapshot={snapshot}
+          userId={personalContactUserId}
+        />
       )}
       {info.kind === 'person' && <SharedTeamSpaces copy={copy} snapshot={snapshot} userId={info.userId} />}
       <h3 className="ak-section">{copy.conversation}</h3>
@@ -271,6 +298,13 @@ function InfoHome({
       {dialogs}
     </>
   )
+}
+
+/** The name this chat knows the person by, offered as their contact name when saving them. */
+function personName(room: MatrixRoom, snapshot: MatrixSnapshot, userId: string | undefined): string | undefined {
+  const member = userId ? snapshot.members?.find(value => value.userId === userId)?.name?.trim() : undefined
+
+  return member || room.name.trim() || undefined
 }
 
 /** The person: their face, their name, their verified @handle, and their status when known. */
