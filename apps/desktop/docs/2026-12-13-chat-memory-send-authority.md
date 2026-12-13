@@ -52,5 +52,31 @@ from `chat-memory-copy.ts`.
   to one resubmission and is then forgotten. A room or account change clears
   the banner, and a check that finishes after such a change is dropped.
 
-Verify with `npx vitest run chat-memory src/components/overlay-inventory.test.ts`
-and `npx vitest run src/matrix/app.test.tsx -t "per-chat memory pause"`.
+## Send attempts and retries
+
+Each staged attachment, caption, edit and follow-up question is a separate
+message. The composer checks after file preparation or Drive readiness and
+before dispatch. A protected batch keeps its intended generation. One
+explicit unprotected choice covers only the next event. If an attachment
+was sent before the next check failed, it leaves the box and the unsent
+remainder stays. A pending toggle stops submission without scheduling an
+automatic send. Retrying an uncertain pause with no known generation
+refreshes status only.
+
+The held banner consumes its choice synchronously and passes it to that
+invocation. A second Enter cannot use a changed display state to bypass
+the banner. Changing the draft, target, staged files, recording or account
+invalidates stale actions. A discarded recording and a cancelled edit
+cannot be released by a late check. Header disclosures are scoped to the
+account and room.
+
+SDK pending events and interrupted turns retain their own retry identity.
+A transcript retry cannot substitute the current draft or attach staged
+files. The first-run greeting also checks the room at dispatch if protection
+is displayed.
+
+Verify from `apps/desktop` with `npx vitest run chat-memory
+src/components/overlay-inventory.test.ts src/matrix/app.test.tsx
+src/matrix/voice-note/`. The focused app cases use `-t "per-chat memory pause"`
+and cover delayed reads, file and caption boundaries, thread status,
+cancellation, retries and duplicate submission.

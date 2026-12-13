@@ -273,9 +273,15 @@ export function ChatMemoryHeaderControl({
   roomId: string
   store?: ChatMemoryStore
 }) {
+  const view = useChatMemoryRoomSync(roomId, true, store)
+
+  return <RoomControl key={JSON.stringify([view.accountKey, roomId])} store={store} view={view} />
+}
+
+function RoomControl({ store, view }: { store: ChatMemoryStore; view: ChatMemoryRoomView }) {
+  const { roomId } = view
   const copy = useChatMemoryCopy()
   const { locale } = useI18n()
-  const view = useChatMemoryRoomSync(roomId, true, store)
   const [dialog, setDialog] = useState<ChatMemoryDialogView | null>(null)
   const [submitting, setSubmitting] = useState(false)
   const request = useStore($chatMemoryDialogRequest)
@@ -291,12 +297,6 @@ export function ChatMemoryHeaderControl({
       }
     }
   }, [request, roomId])
-
-  // A different account never inherits this account's open dialog.
-  useEffect(() => {
-    setDialog(null)
-    setSubmitting(false)
-  }, [view.accountKey])
 
   const formatTime = useCallback(
     (ms: number) => {
@@ -638,37 +638,52 @@ export function useChatMemorySendGuard(roomId: string, store: ChatMemoryStore = 
   const gate = useChatMemoryProtectedSendGate(store, roomId)
   const { accountKey } = gate.room
   const [held, setHeld] = useState<ChatMemoryHeldSend | null>(null)
-  const intent = useRef<{ roomId: string; accountKey: string; intent: ChatMemorySendIntent } | null>(null)
+  const currentHold = useRef<ChatMemoryHeldSend | null>(null)
 
-  useEffect(() => {
+  const dismiss = useCallback(() => {
+    currentHold.current = null
     setHeld(null)
-    intent.current = null
-  }, [accountKey, roomId])
+  }, [])
+
+  useLayoutEffect(dismiss, [accountKey, dismiss, roomId])
 
   const composerHold = composerHoldOf(gate.room)
 
   /** Live (not render-time) hold: Enter can arrive before the re-render that disables Send. */
   const heldNow = useCallback(() => composerHoldOf(store.getRoomView(roomId)) !== null, [roomId, store])
 
-  const check = useCallback(async (): Promise<ChatMemoryCheckOutcome> => {
-    const pending = intent.current
-    intent.current = null
+  // A banner action is consumed synchronously. Pass its choice down the exact invocation,
+  // never leave authority in a ref for the next message to pick up.
+  const take = (expected: ChatMemoryHeldSend) => {
+    if (!gate.isCurrent() || currentHold.current !== expected || heldNow()) {
+      return false
+    }
 
-    const chosen = pending && pending.roomId === roomId && pending.accountKey === store.getState().accountKey
-      ? pending.intent
-      : null
+    dismiss()
 
-    if (chosen?.kind === 'unprotected') {
-      setHeld(null)
+    return true
+  }
 
+  const requiresCheck = () => Boolean(currentHold.current || gate.needsGate || store.needsProtectedSendGate(roomId))
+
+  const check = async (chosen?: ChatMemorySendIntent): Promise<ChatMemoryCheckOutcome> => {
+    if (!gate.isCurrent()) {
+      return 'stale'
+    }
+
+    // A negative GET can change the display cache to included. Enter and ordinary Send
+    // must not turn that cache update into consent to release the held draft.
+    if (currentHold.current || heldNow()) {
+      return 'hold'
+    }
+
+    if (chosen?.kind === 'unprotected' || (!chosen && !requiresCheck())) {
       return 'release'
     }
 
-    if (!chosen && !store.needsProtectedSendGate(roomId)) {
-      return 'release'
-    }
-
-    const decision = await gate.authorize(chosen ? { intendedGeneration: chosen.intendedGeneration } : undefined)
+    const room = gate.room.room
+    const intendedGeneration = chosen?.intendedGeneration ?? (room?.state === 'excluded' ? room.generation : undefined)
+    const decision = await gate.authorize({ intendedGeneration })
 
     if (decision.decision === 'release') {
       setHeld(null)
@@ -687,40 +702,24 @@ export function useChatMemorySendGuard(roomId: string, store: ChatMemoryStore = 
       reason = store.getRoomView(roomId).displayState === 'refused' ? 'capability_lost' : 'unknown'
     }
 
-    setHeld({
+    const next = {
       roomId,
       accountKey: store.getState().accountKey,
       reason,
       intendedGeneration: decision.intendedGeneration,
       freshRoom: decision.freshRoom,
       ...(decision.ineligibleReason ? { ineligibleReason: decision.ineligibleReason } : {})
-    })
+    }
+
+    currentHold.current = next
+    setHeld(next)
 
     return 'hold'
-  }, [gate, roomId, store])
-
-  /** Remember the owner's choice for this composer's next send. */
-  const choose = useCallback(
-    (next: ChatMemorySendIntent | null) => {
-      intent.current = next ? { roomId, accountKey: store.getState().accountKey, intent: next } : null
-      setHeld(null)
-    },
-    [roomId, store]
-  )
-
-  /** Drop an unused choice, so it can never ride along with a later, different message. */
-  const forgetChoice = useCallback(() => {
-    intent.current = null
-  }, [])
-
-  const dismiss = useCallback(() => {
-    intent.current = null
-    setHeld(null)
-  }, [])
+  }
 
   const visibleHeld = held && held.roomId === roomId && held.accountKey === accountKey ? held : null
 
-  return { view: gate.room, composerHold, heldNow, check, held: visibleHeld, choose, forgetChoice, dismiss }
+  return { view: gate.room, composerHold, heldNow, requiresCheck, check, held: visibleHeld, take, dismiss, isCurrent: gate.isCurrent }
 }
 
 export type ChatMemorySendGuard = ReturnType<typeof useChatMemorySendGuard>
@@ -799,11 +798,12 @@ function heldContent(
 export function ChatMemorySendGuardBanner({
   guard,
   onResubmit,
+  inComposer = true,
   store = chatMemoryStore
 }: {
   guard: ChatMemorySendGuard
-  /** Sends whatever the box holds now, through the same path as Send (and the same guard). */
-  onResubmit(): void
+  onResubmit(intent: ChatMemorySendIntent): void
+  inComposer?: boolean
   store?: ChatMemoryStore
 }) {
   const copy = useChatMemoryCopy()
@@ -816,6 +816,10 @@ export function ChatMemorySendGuardBanner({
   const content = heldContent(held, copy)
 
   const run = (action: HeldAction) => {
+    if (action !== 'cancel' && !guard.take(held)) {
+      return
+    }
+
     switch (action) {
       case 'cancel':
         guard.dismiss()
@@ -829,15 +833,13 @@ export function ChatMemorySendGuardBanner({
         return
 
       case 'sendUnpaused':
-        guard.choose({ kind: 'unprotected' })
-        onResubmit()
+        onResubmit({ kind: 'unprotected' })
 
         return
 
       case 'confirmPaused':
         if (held.freshRoom) {
-          guard.choose({ kind: 'protected', intendedGeneration: held.freshRoom.generation })
-          onResubmit()
+          onResubmit({ kind: 'protected', intendedGeneration: held.freshRoom.generation })
         }
 
         return
@@ -845,15 +847,14 @@ export function ChatMemorySendGuardBanner({
         const generation = held.intendedGeneration
 
         if (generation !== null) {
-          guard.choose({ kind: 'protected', intendedGeneration: generation })
-          onResubmit()
+          onResubmit({ kind: 'protected', intendedGeneration: generation })
 
           return
         }
 
-        // No generation was ever intended (the status was not known): read it again, then check as Send would.
-        guard.choose(null)
-        void store.refreshRoom(held.roomId).then(() => onResubmit())
+        // An uncertain ON has no produced generation. Refresh display only. Never
+        // chain an unguarded send (possibly in another room) to a display read.
+        void store.refreshRoom(held.roomId)
       }
     }
   }
@@ -876,7 +877,7 @@ export function ChatMemorySendGuardBanner({
       <span className="ak-notice-main">
         {content.title && <span className="ak-notice-title block">{content.title}</span>}
         <span className="ak-notice-body block">{content.body}</span>
-        <span className="ak-notice-body block">{copy.sendHeldDraftKeptNote}</span>
+        {inComposer && <span className="ak-notice-body block">{copy.sendHeldDraftKeptNote}</span>}
         <span className="ak-notice-actions mt-(--ak-s2) flex flex-wrap gap-(--ak-s2)">
           {content.actions.map((action, index) => (
             <button

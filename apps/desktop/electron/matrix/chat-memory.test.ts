@@ -205,6 +205,25 @@ describe('Electron per-chat memory HTTP client (atum.chat-memory/1)', () => {
     expect(await requestChatMemoryRoom(RESOURCE, GRANT, ROOM_ID, signal)).toEqual({ outcome: 'unknown', reason: 'malformed' })
   })
 
+  it.each([404, 501])('treats an older Shell status %i as an unknown room without logging or retrying', async status => {
+    const fetch = vi.fn().mockResolvedValueOnce(new Response(null, { status }))
+    vi.stubGlobal('fetch', fetch)
+    const error = vi.spyOn(console, 'error')
+    const warn = vi.spyOn(console, 'warn')
+
+    try {
+      expect(await requestChatMemoryRoom(RESOURCE, GRANT, ROOM_ID, AbortSignal.timeout(5_000))).toEqual({
+        outcome: 'unknown', reason: 'server_error'
+      })
+      expect(fetch).toHaveBeenCalledOnce()
+      expect(error).not.toHaveBeenCalled()
+      expect(warn).not.toHaveBeenCalled()
+    } finally {
+      error.mockRestore()
+      warn.mockRestore()
+    }
+  })
+
   it('classifies timeouts, network errors, 503/5xx, malformed JSON, and roomId mismatches as unknown (never "did not apply")', async () => {
     const signal = AbortSignal.timeout(5_000)
 

@@ -1080,6 +1080,7 @@ export function useChatMemoryProtectedSendGate(
 ): {
   room: ChatMemoryRoomView
   needsGate: boolean
+  isCurrent(): boolean
   authorize: (options?: {
     intendedGeneration?: number
     queuedBehindTurnOn?: boolean
@@ -1135,5 +1136,8 @@ export function useChatMemoryProtectedSendGate(
     [binding, displayedGeneration]
   )
 
-  return { room, needsGate, authorize }
+  const isCurrent = useCallback(() => active.current === binding &&
+    store.getState().scopeGeneration === binding.scopeGeneration, [binding, store])
+
+  return { room, needsGate, authorize, isCurrent }
 }

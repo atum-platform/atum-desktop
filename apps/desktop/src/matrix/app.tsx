@@ -278,6 +278,7 @@ import {
   ChatMemoryComposerHoldNotice,
   ChatMemoryHeaderControl,
   ChatMemorySendGuardBanner,
+  type ChatMemorySendIntent,
   ChatMemoryThreadStatus,
   useChatMemoryAccount,
   useChatMemorySendGuard
@@ -2036,7 +2037,7 @@ function MatrixEventMessageBubble({ row }: { row: MatrixEventMetadata }) {
         </span>
       )}
       {(message.failed || message.pending) && !local && (
-        <MatrixFailedSend failed={message.failed} key={message.id} offline={action?.offline} onRetry={retryFailed} />
+        <GuardedFailedSend failed={message.failed} key={message.id} offline={action?.offline} onRetry={retryFailed} roomId={action?.room.id ?? ''} />
       )}
       {local && <LocalTurnStatus local={local} />}
       {message.own && !local && settled && !message.redacted && (
@@ -2275,6 +2276,29 @@ function MatrixReplyQuote({
   )
 }
 
+/** A pending SDK event has its own identity and retry control, independent of the draft in the box. */
+function GuardedFailedSend({ failed, offline, onRetry, roomId }: {
+  failed: boolean
+  offline?: boolean
+  onRetry(): Promise<void>
+  roomId: string
+}) {
+  const guard = useChatMemorySendGuard(roomId)
+
+  const retry = async (intent?: ChatMemorySendIntent) => {
+    if (failed && ((!intent && !guard.requiresCheck()) || await guard.check(intent) === 'release')) {
+      await onRetry()
+    }
+  }
+
+  return (
+    <>
+      <MatrixFailedSend failed={failed} offline={offline} onRetry={retry} />
+      {failed && <ChatMemorySendGuardBanner guard={guard} inComposer={false} onResubmit={intent => void retry(intent).catch(() => {})} />}
+    </>
+  )
+}
+
 /** A local turn that failed, in plain words, and the one thing to do about it (only failures
  * speak here: while the agent works the chat shows it typing). */
 function LocalTurnStatus({ local }: { local: NonNullable<MatrixTranscriptEntry['local']> }) {
@@ -2282,17 +2306,20 @@ function LocalTurnStatus({ local }: { local: NonNullable<MatrixTranscriptEntry['
   const actions = useContext(ConversationActions)
   const [pending, setPending] = useState(false)
   const status = matrixTurnStatus(local.view, local.role, t.matrixShell)
+  const guard = useChatMemorySendGuard(local.view.roomId)
 
   if (!status) {
     return null
   }
 
-  const act = () => {
+  const act = (intent?: ChatMemorySendIntent) => {
     setPending(true)
+
+    const retry = () => window.atumMatrix.retryTurn(local.view.turnId)
 
     const request =
       status.action !== 'top_up'
-        ? window.atumMatrix.retryTurn(local.view.turnId)
+        ? !intent && !guard.requiresCheck() ? retry() : guard.check(intent).then(outcome => outcome === 'release' ? retry() : undefined)
         : actions?.topUp
           ? actions.topUp()
           : window.atumMatrix.openTopUp()
@@ -2307,9 +2334,10 @@ function LocalTurnStatus({ local }: { local: NonNullable<MatrixTranscriptEntry['
       role="status"
     >
       <span>{status.text}</span>
+      <ChatMemorySendGuardBanner guard={guard} inComposer={false} onResubmit={act} />
       {status.action === 'answer_here' && <MatrixTurnHandoffActions turnId={local.view.turnId} />}
       {status.action && status.action !== 'answer_here' && (
-        <Button disabled={pending} onClick={act} size="sm" variant="text">
+        <Button disabled={pending} onClick={() => act()} size="sm" variant="text">
           {status.action === 'top_up' ? matrixWalletCopy(locale).topUpMore : t.matrixShell.turnRetry}
         </Button>
       )}
@@ -2719,7 +2747,7 @@ function MatrixComposer({
   // Chosen, dropped or pasted files wait in the box as chips until Send; each goes first, as its own message.
   // `stagedRef` is the list as of now (several adds can land before a render); the state mirrors it.
   const [staged, setStagedState] = useState<readonly StagedAttachment[]>([])
-  const stagedRef = useRef<readonly StagedAttachment[]>([])
+  const stagedRef = useRef(staged)
   const stagedIds = useRef(0)
 
   const updateStaged = useCallback((next: (current: readonly StagedAttachment[]) => readonly StagedAttachment[]) => {
@@ -3589,31 +3617,86 @@ function MatrixComposer({
   // Per-chat memory pause (§9.2): a protected room's message is released only by a fresh server check.
   const chatMemory = useChatMemorySendGuard(room.id)
 
-  /** Runs the memory guard before anything leaves the box. A held message's words go back in the box. */
-  const chatMemoryRelease = async (body: string): Promise<boolean> => {
+  const heldDraft = useRef<{
+    body: string
+    mode: MatrixComposerMode | null
+    staged: readonly StagedAttachment[]
+    source: 'box' | 'retry' | 'voice'
+    drive: typeof driveSelection
+  } | null>(null)
+  const checkingDraft = useRef(false)
+
+  // The runtime empties the box on submit. Keep held words with their original draft,
+  // including an edit target, the remaining attachments or the reviewed voice note.
+  const chatMemoryRelease = async (
+    body: string,
+    intent?: ChatMemorySendIntent,
+    source: 'box' | 'retry' | 'voice' = 'box'
+  ): Promise<boolean> => {
+    if (!chatMemory.isCurrent()) {
+      return false
+    }
+
+    if (!intent && !chatMemory.requiresCheck()) {
+      return true
+    }
+
+    const startMode = modeRef.current
     const restore = () => {
-      if (body.trim() && !composer.current?.getState().text.trim()) {
+      if (body.trim() && !composer.current?.getState().text.trim() && modeRef.current === startMode) {
         composer.current?.setText(body)
       }
     }
 
-    // While a toggle runs on this device (or another send is being checked), nothing goes.
-    if (chatMemory.heldNow()) {
+    if (checkingDraft.current || chatMemory.heldNow() || (chatMemory.held && !intent)) {
       restore()
 
       return false
     }
 
-    const outcome = await chatMemory.check()
+    checkingDraft.current = true
+    const files = stagedRef.current
 
-    if (outcome === 'hold') {
-      restore()
+    try {
+      const outcome = await chatMemory.check(intent)
+
+      if (outcome === 'stale' || !chatMemory.isCurrent()) {
+        return false
+      }
+
+      if (modeRef.current !== startMode || files !== stagedRef.current || (hasTaskFiles && driveSelection !== $matrixDriveTaskSelection.get())) {
+        restore()
+        chatMemory.dismiss()
+
+        return false
+      }
+
+      if (outcome === 'hold') {
+        restore()
+        heldDraft.current = { body, mode: startMode, staged: files, source, drive: driveSelection }
+
+        return false
+      }
+
+      return true
+    } finally {
+      checkingDraft.current = false
     }
-
-    return outcome === 'release'
   }
 
-  const voiceNote = useMatrixVoiceNote(room.id, onSent, () => chatMemoryRelease(''))
+  const voiceNote = useMatrixVoiceNote(room.id, onSent, () => chatMemoryRelease('', undefined, 'voice'))
+
+  const { dismiss: dismissHeld } = chatMemory
+
+  useLayoutEffect(() => {
+    const draft = heldDraft.current
+
+    if (draft && (draft.mode !== mode || draft.staged !== staged || draft.drive !== driveSelection ||
+      (draft.source === 'voice') !== (voiceNote.state.kind === 'review'))) {
+      heldDraft.current = null
+      dismissHeld()
+    }
+  }, [dismissHeld, chatMemory.held, driveSelection, mode, staged, voiceNote.state.kind])
 
   const humanVoiceRoom = matrixHumanVoiceRoom(room, [
     snapshot.assistant?.userId, ...(snapshot.agents ?? []).map(agent => agent.userId)
@@ -3738,8 +3821,9 @@ function MatrixComposer({
     {
       task = true,
       reply,
-      botApiReply
-    }: { task?: boolean; reply?: MatrixMessage; botApiReply?: { appId: string; sourceEventId: string } } = {}
+      botApiReply,
+      intent
+    }: { task?: boolean; reply?: MatrixMessage; botApiReply?: { appId: string; sourceEventId: string }; intent?: ChatMemorySendIntent } = {}
   ): Promise<boolean> => {
     // Files go only where the box takes them now: never to an app recipient, nor the whole room on its way
     // to one. They stay staged for when the conversation takes files again.
@@ -3868,7 +3952,17 @@ function MatrixComposer({
       })
     }
 
-    if (!(await chatMemoryRelease(body))) {
+    // A file read and a Drive readiness probe can both outlive the displayed state.
+    // Gate each message at dispatch, retaining the original generation across the batch.
+    const driveTask = task && hasTaskFiles && !botApiReply
+    const deferredCheck = attachments.length > 0 || driveTask
+
+    if (deferredCheck ? chatMemory.heldNow() || !chatMemory.isCurrent() || (chatMemory.held && !intent)
+      : !(await chatMemoryRelease(body, intent, task ? 'box' : 'retry'))) {
+      if (deferredCheck && body.trim() && !composer.current?.getState().text.trim()) {
+        composer.current?.setText(body)
+      }
+
       return false
     }
 
@@ -3975,12 +4069,18 @@ function MatrixComposer({
           try {
             // The file's own transaction on every attempt: a Send after a failure retries the same
             // message (the SDK resends its kept event, Synapse deduplicates), never a second one.
+            const bytes = prepared?.bytes ?? new Uint8Array(await file.arrayBuffer())
+
+            if (!stagedRef.current.some(entry => entry.id === attachment.id) || !(await chatMemoryRelease(body, intent))) {
+              return false
+            }
+
             await runMatrixCommand({
               kind: 'attach',
               roomId: room.id,
               name: prepared?.name ?? file.name,
               contentType: prepared?.contentType ?? (file.type || 'application/octet-stream'),
-              bytes: prepared?.bytes ?? new Uint8Array(await file.arrayBuffer()),
+              bytes,
               ...(prepared?.media ? { media: prepared.media } : {}),
               matrixTransactionId: transactionId,
               ...(companyFiles && threadRootId ? { threadRootId, replyTo: reply?.id ?? threadRootId } : {})
@@ -3997,6 +4097,12 @@ function MatrixComposer({
 
           // Gone, so never sent twice: a later file's failure keeps only the ones still waiting.
           unstage(attachment.id)
+
+          // One override releases one event. Each remaining file and the caption
+          // still need their own authority at the intended generation.
+          if (intent?.kind === 'unprotected' && chatMemory.held?.intendedGeneration) {
+            intent = { kind: 'protected', intendedGeneration: chatMemory.held.intendedGeneration }
+          }
         }
 
         if (!body.trim()) {
@@ -4004,6 +4110,10 @@ function MatrixComposer({
 
           return true
         }
+      }
+
+      if (attachments.length > 0 && !driveTask && !(await chatMemoryRelease(body, intent))) {
+        return false
       }
 
       wordsStarted = true
@@ -4034,6 +4144,10 @@ function MatrixComposer({
           composer.current?.setText(body)
           fail()
 
+          return false
+        }
+
+        if (!(await chatMemoryRelease(body, intent))) {
           return false
         }
 
@@ -4344,7 +4458,7 @@ function MatrixComposer({
   // Saving an edit changes the message for everyone (`m.replace`); unchanged words change
   // nothing. In your assistant's chat your newest message is then asked again, as the next
   // turn: what the assistant already read and answered stays as it was (append-only).
-  const saveEdit = async (body: string, editing: Extract<MatrixComposerMode, { kind: 'edit' }>) => {
+  const saveEdit = async (body: string, editing: Extract<MatrixComposerMode, { kind: 'edit' }>, intent?: ChatMemorySendIntent) => {
     if (body.trim() === editing.message.body.trim()) {
       leaveEdit()
 
@@ -4376,7 +4490,7 @@ function MatrixComposer({
     }
 
     // An edit carries words into the room too: a protected room's edit waits for the same memory check.
-    if (!(await chatMemoryRelease(body))) {
+    if (!(await chatMemoryRelease(body, intent)) || modeRef.current !== editing) {
       return
     }
 
@@ -4399,8 +4513,15 @@ function MatrixComposer({
     leaveEdit()
     onSent?.()
 
-    if (editing.reask) {
-      await sendRef.current(body, [], { task: false }).catch(() => false)
+    if (editing.reask && chatMemory.isCurrent()) {
+      const originalRoom = chatMemory.view.room
+      const generation = chatMemory.held?.intendedGeneration ?? (originalRoom?.state === 'excluded' ? originalRoom.generation : null)
+
+      const reaskIntent = generation
+        ? { kind: 'protected' as const, intendedGeneration: generation }
+        : undefined
+
+      await sendRef.current(body, [], { task: false, intent: reaskIntent }).catch(() => false)
     }
   }
 
@@ -4424,7 +4545,7 @@ function MatrixComposer({
 
   // The box's words (the runtime has already emptied it) and its staged files go out. The reply
   // bar goes once its message went out; a failure keeps it, and the words go back in the box.
-  const submitBox = async (typed: string) => {
+  const submitBox = async (typed: string, intent?: ChatMemorySendIntent) => {
     const replying = mode?.kind === 'reply' ? mode.message : undefined
     const slash = teamSpaceBox && mode?.kind !== 'edit' && !hasSendableStaged ? parseTeamSpaceSlash(typed.trim()) : null
     setSlashNotice(null)
@@ -4481,7 +4602,7 @@ function MatrixComposer({
     // `//text` sends `/text` (Mattermost's escape).
     const body = slash?.kind === 'text' ? slash.body : typed
 
-    if (await sendMessage(body, staged, { reply: replying })) {
+    if (await sendMessage(body, staged, { reply: replying, intent })) {
       clearDraftText()
       setMentionCursor(0)
       setSelectedHumanMentions(new Set())
@@ -4511,27 +4632,41 @@ function MatrixComposer({
       })
   }
 
-  // The memory guard's choices send whatever the box (or a reviewed voice note) holds now, through the same
-  // path and the same guard. A choice that sends nothing is forgotten, never kept for a later message.
-  const resubmitHeld = () => {
-    if (voiceNote.state.kind === 'review') {
-      void voiceNote.send().finally(chatMemory.forgetChoice)
+  const resubmitHeld = (intent: ChatMemorySendIntent) => {
+    const draft = heldDraft.current
+    heldDraft.current = null
+
+    if (!draft || disabled || paused || sending || draft.mode !== modeRef.current || draft.staged !== stagedRef.current) {
+      return
+    }
+
+    if (draft.source === 'voice') {
+      if (voiceNote.state.kind === 'review' && voiceRoom) {
+        void voiceNote.send(voiceNote.state.provider, () => chatMemoryRelease('', intent, 'voice'))
+      }
 
       return
     }
 
     const text = composer.current?.getState().text ?? ''
 
-    if (sending || (!text.trim() && !hasSendableStaged)) {
-      chatMemory.forgetChoice()
+    // A transcript retry never includes the composer's staged files, Drive task or edit target.
+    if (draft.source === 'retry') {
+      if (text === draft.body && !mode) {
+        composer.current?.setText('')
+      }
+
+      void sendMessage(draft.body, [], { task: false, intent }).catch(() => {})
 
       return
     }
 
+    if (text !== draft.body || (!text.trim() && !hasSendableStaged)) {
+      return
+    }
+
     composer.current?.setText('')
-    void (mode?.kind === 'edit' ? saveEdit(text, mode) : submitBox(text))
-      .catch(() => {})
-      .finally(chatMemory.forgetChoice)
+    void (mode?.kind === 'edit' ? saveEdit(text, mode, intent) : submitBox(text, intent)).catch(() => {})
   }
 
   // The transcript's Retry, Reply and Edit use this same box and path.
@@ -4968,7 +5103,7 @@ function MatrixComposer({
           />
         )}
         {voiceNote.state.kind !== 'idle' && (
-          <ComposerSurface input={<MatrixVoiceLedge disabled={Boolean(disabled || paused || !voiceRoom)} voice={voiceNote} />} recipe="t3" />
+          <ComposerSurface input={<MatrixVoiceLedge disabled={Boolean(disabled || paused || !voiceRoom || chatMemory.composerHold || chatMemory.held)} voice={voiceNote} />} recipe="t3" />
         )}
         <ComposerSurface
           actions={
@@ -5014,7 +5149,7 @@ function MatrixComposer({
                     <MatrixVoiceStart start={() => void voiceNote.start()} />
                   )}
                   <MatrixSendButton
-                    disabled={disabled || paused || sending || chatMemory.composerHold !== null ||
+                    disabled={disabled || paused || sending || chatMemory.composerHold !== null || chatMemory.held !== null ||
                       (preparingMedia && attachEligible && !editingMessage)}
                     editing={mode?.kind === 'edit'}
                     file={hasSendableStaged && mode?.kind !== 'edit'}
@@ -5109,6 +5244,11 @@ function MatrixComposer({
                 }
               }}
               onChange={event => {
+                if (chatMemory.held) {
+                  heldDraft.current = null
+                  chatMemory.dismiss()
+                }
+
                 // Editing has its own server event. The normal draft and the IME/caret stay local
                 // until that edit ends, then the original composer draft returns unchanged.
                 const normalDraft = mode?.kind !== 'edit'
@@ -5222,8 +5362,9 @@ function MatrixComposer({
                   ? matrixAgentDeskText(locale).composerSteer(assistantName)
                   : composerPrompt)
               }
+              readOnly={chatMemory.composerHold === 'checking'}
               ref={input}
-              submitMode={paused ? 'none' : 'enter'}
+              submitMode={paused || chatMemory.composerHold || chatMemory.held ? 'none' : 'enter'}
             />
           }
           leading={withFormattingToggle(
@@ -6007,7 +6148,7 @@ function MatrixThreadDetail({
             contextMessages={[root, ...replies]}
             draftTarget={{ roomId: room.id, threadRootId: rootId }}
             fail={fail}
-            key={`${snapshot.identity?.userId ?? ''}:${room.id}:${rootId}`}
+            key={`${snapshot.identity?.userId ?? ''}:${snapshot.identity?.deviceId ?? ''}:${room.id}:${rootId}`}
             onSubscriptions={onSubscriptions}
             room={room}
             snapshot={snapshot}
@@ -6400,6 +6541,9 @@ function Conversation({
   const room = snapshot.rooms.find(value => value.id === snapshot.roomId)
   const appHistory = useAppBotHistory(snapshot, room)
   const selectedRoomId = room?.id
+  const greetingGuard = useChatMemorySendGuard(selectedRoomId ?? '')
+  const latestGreetingGuard = useRef(greetingGuard)
+  latestGreetingGuard.current = greetingGuard
   const historyReveal = useStore($matrixHistoryReveal)
   const forwarding = useMatrixForwarding(snapshot)
   const rosterSearchCopy = useRosterSearchCopy()
@@ -7002,8 +7146,29 @@ function Conversation({
     : window.atumMatrix.work ? 'cloud-plan' : 'nothing'
 
   // The route the composer uses for this room: the local turn on this Mac, else the ordinary Matrix send.
-  const sendGreeting = (body: string) =>
-    greetingLocal ? window.atumMatrix.sendTurn(room.id, body) : runMatrixCommand({ kind: 'send', roomId: room.id, body })
+  const sendGreeting = (body: string) => {
+    // FirstRunGreetingSender can wait for a model to become ready before invoking this callback.
+    const guard = latestGreetingGuard.current
+
+    const send = () => greetingLocal ? window.atumMatrix.sendTurn(room.id, body) : runMatrixCommand({ kind: 'send', roomId: room.id, body })
+
+    if (guard.view.roomId !== room.id) {
+      return Promise.reject(new Error('matrix_not_ready'))
+    }
+
+    if (!guard.requiresCheck()) {
+      return send()
+    }
+
+    return guard.check().then(async outcome => {
+      if (outcome !== 'release') {
+        guard.dismiss()
+        throw new Error('matrix_not_ready')
+      }
+
+      return send()
+    })
+  }
 
   const firstRunSkippedHere = Boolean(
     room.assistant &&

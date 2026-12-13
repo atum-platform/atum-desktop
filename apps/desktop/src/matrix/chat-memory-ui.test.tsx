@@ -24,6 +24,7 @@ import {
   ChatMemoryHeaderControl,
   chatMemoryPill,
   ChatMemorySendGuardBanner,
+  type ChatMemorySendIntent,
   ChatMemoryThreadStatus,
   resetChatMemoryDialogRequest,
   useChatMemorySendGuard
@@ -421,6 +422,22 @@ describe('ChatMemoryHeaderControl', () => {
     expect(findForbiddenChatMemoryTerms(info.textContent ?? '')).toEqual([])
   })
 
+  it('drops a disclosure on room change even when the next room is already cached', async () => {
+    const bridge = fakeBridge({ outcome: 'ok', room: onRoom() })
+    installBridge(bridge)
+    const store = storeWith(bridge)
+    const { rerender } = render(<ChatMemoryHeaderControl roomId={ROOM} store={store} />)
+    fireEvent.click(await screen.findByRole('button', { name: copy.badgeAccessibilityLabel }))
+    fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: new RegExp(copy.menuResumeAction) }))
+    expect(screen.getByRole('dialog', { name: copy.turnOffTitle })).toBeTruthy()
+    bridge.readRoom.mockResolvedValue({ outcome: 'ok', room: onRoom(3, { roomId: OTHER_ROOM }) })
+    await act(async () => { await store.refreshRoom(OTHER_ROOM) })
+    rerender(<ChatMemoryHeaderControl roomId={OTHER_ROOM} store={store} />)
+    await settle()
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(bridge.set).not.toHaveBeenCalled()
+  })
+
   it('closes its dialog on an account switch', async () => {
     const bridge = fakeBridge({ outcome: 'ok', room: onRoom() })
     installBridge(bridge)
@@ -466,12 +483,10 @@ function Composer({ onSend, roomId = ROOM, store }: { onSend(text: string): void
   const guard = useChatMemorySendGuard(roomId, store)
   const [draft, setDraft] = useState('the words')
 
-  const submit = async () => {
+  const submit = async (intent?: ChatMemorySendIntent) => {
     const text = draft
 
     if (!text.trim()) {
-      guard.forgetChoice()
-
       return
     }
 
@@ -483,8 +498,7 @@ function Composer({ onSend, roomId = ROOM, store }: { onSend(text: string): void
       return
     }
 
-    const outcome = await guard.check()
-    guard.forgetChoice()
+    const outcome = await guard.check(intent)
 
     if (outcome === 'release') {
       onSend(text)
@@ -500,7 +514,7 @@ function Composer({ onSend, roomId = ROOM, store }: { onSend(text: string): void
         send
       </button>
       <ChatMemoryComposerHoldNotice hold={guard.composerHold} />
-      <ChatMemorySendGuardBanner guard={guard} onResubmit={() => void submit()} store={store} />
+      <ChatMemorySendGuardBanner guard={guard} onResubmit={intent => void submit(intent)} store={store} />
     </>
   )
 }
@@ -621,6 +635,28 @@ describe('§9.2 held-send guard', () => {
     // The confirmation is checked again against a fresh read at the generation the owner just saw.
     expect(bridge.readRoom).toHaveBeenCalledOnce()
     expect(onSend).toHaveBeenCalledWith('the words')
+  })
+
+  it('never turns a retry of an uncertain pause into an unprotected send', async () => {
+    const { store, bridge, onSend } = await primed(offRoom())
+    bridge.set.mockResolvedValue({ outcome: 'unknown', reason: 'timeout' })
+    await act(async () => { await store.turnOn(ROOM) })
+    await send()
+    bridge.readRoom.mockResolvedValue({ outcome: 'ok', room: offRoom({ generation: 4 }) })
+    fireEvent.click(screen.getByRole('button', { name: copy.sendHeldActionRetryCheck }))
+    await settle()
+    expect(bridge.readRoom).toHaveBeenCalledOnce()
+    expect(onSend).not.toHaveBeenCalled()
+    expect(box().value).toBe('the words')
+  })
+
+  it('does not treat an ordinary second Send as confirmation of a newer pause', async () => {
+    const { bridge, onSend } = await primed(onRoom(2))
+    bridge.readRoom.mockResolvedValue({ outcome: 'ok', room: onRoom(5) })
+    await send()
+    await send()
+    expect(onSend).not.toHaveBeenCalled()
+    expect(screen.getByText(copy.sendHeldChangedPausedAgainTitle)).toBeTruthy()
   })
 
   it('holds on capability loss and releases on a retried check that matches again', async () => {

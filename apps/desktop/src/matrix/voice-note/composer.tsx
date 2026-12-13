@@ -30,6 +30,7 @@ export function useMatrixVoiceNote(roomId: string, onSent?: () => void, beforeSe
   const [state, setState] = useState<State>({ kind: 'idle' })
   const current = useRef<MatrixVoiceRecording | null>(null)
   const generation = useRef(0)
+  const checking = useRef(false)
 
   const discardRecording = useCallback(() => {
     generation.current++
@@ -114,16 +115,25 @@ export function useMatrixVoiceNote(roomId: string, onSent?: () => void, beforeSe
     current.current?.stop()
   }
 
-  const send = async (transcriptionProvider?: MatrixVoiceTranscriptionProvider) => {
-    if (state.kind !== 'review') {
-      return
-    }
-
-    if (beforeSend && !(await beforeSend().catch(() => false))) {
+  const send = async (transcriptionProvider?: MatrixVoiceTranscriptionProvider, check = beforeSend) => {
+    if (state.kind !== 'review' || checking.current) {
       return
     }
 
     const id = generation.current
+
+    if (check) {
+      checking.current = true
+
+      try {
+        if (!(await check().catch(() => false)) || id !== generation.current) {
+          return
+        }
+      } finally {
+        checking.current = false
+      }
+    }
+
     const { bytes, duration, waveform } = state.recording
     setState({ kind: 'sending', recording: state.recording })
 
@@ -174,6 +184,7 @@ export function useMatrixVoiceNote(roomId: string, onSent?: () => void, beforeSe
 
   const dismissConsent = () => {
     if (state.kind === 'review') {
+      generation.current++
       setState({ kind: 'review', recording: state.recording })
     }
   }
