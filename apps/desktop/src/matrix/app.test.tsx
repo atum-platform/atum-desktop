@@ -4694,6 +4694,76 @@ describe('isolated Matrix composition', () => {
     }
   })
 
+  // Sol R1 P1 (REQ-SPACE-WORK-SPLIT-01): a superseded Team Space restore landing after the user already clicked Work
+  // must not dismiss Work, even if an intervening sync snapshot of the previous Chats room arrived first; a subsequent
+  // real room switch still leaves Work normally.
+  it('keeps Personal Work on screen when a superseded Team Space restore lands late', async () => {
+    const command = vi.fn(async () => null)
+    const companies = companyWorkspaceWithChannel('!launch:test')
+
+    const work = {
+      getSurfaceMode: vi.fn(async () => null),
+      setSurfaceMode: vi.fn(async () => {}),
+      onSurfaceModeChanged: vi.fn(() => () => {}),
+      read: vi.fn(async () => ({
+        view: 'ready' as const,
+        protons: 'ok' as const,
+        guest: { src: 'about:blank#work', partition: 'persist:atum-work-test' }
+      })),
+      subscribe: vi.fn(() => () => {}),
+      open: vi.fn(async () => {}),
+      retry: vi.fn(async () => {}),
+      readAgentPlans: vi.fn(async () => ({ published: true, plans: {}, selection: null }))
+    } as unknown as NonNullable<MatrixUiBridge['work']>
+
+    const { emit } = fixture(undefined, 'en', workplacePages(), command, undefined, companies, undefined, { work })
+    const assistant = controlsState.rooms[0]!
+    const linh: MatrixRoom = {
+      id: '!linh:test', name: 'Linh', membership: 'join', encrypted: true, direct: true,
+      participants: [{ userId: '@owner:test', membership: 'join' }, { userId: '@linh:test', membership: 'join' }]
+    }
+    const channel: MatrixRoom = {
+      id: '!launch:test', name: 'launch', membership: 'join', encrypted: false, roomType: MATRIX_COMPANY_CHANNEL_TYPE,
+      companyChannel: { companyId: 'company-a', channelId: '00000000-0000-4000-8000-676a3a34ff0f' }
+    }
+    const state = (roomId: string): MatrixSnapshot => ({
+      ...controlsState, companyWorkspaceEnabled: true, roomId, rooms: [assistant, linh, channel]
+    })
+    const mainRail = () => screen.getByRole('navigation', { name: 'Main navigation' })
+    const current = (name: string) => within(mainRail()).getByRole('button', { name }).getAttribute('aria-current')
+
+    try {
+      // Prime both screens so Team Space remembers its channel, then return to Chats.
+      emit(state(linh.id))
+      await waitFor(() => expect(current('Chats')).toBe('page'))
+      await waitFor(() => expect(window.document.querySelector('[data-atum-work-host] webview')).toBeTruthy())
+      emit(state(channel.id))
+      await waitFor(() => expect(current('Team space')).toBe('page'))
+      fireEvent.click(within(mainRail()).getByRole('button', { name: 'Chats' }))
+      emit(state(linh.id))
+      await waitFor(() => expect(current('Chats')).toBe('page'))
+
+      // Click Team Space (dispatches select(channel.id)), then click Work before that selection lands.
+      command.mockClear()
+      fireEvent.click(within(mainRail()).getByRole('button', { name: 'Team space' }))
+      await waitFor(() => expect(command).toHaveBeenCalledWith({ kind: 'select', roomId: channel.id }))
+      fireEvent.click(within(mainRail()).getByRole('button', { name: 'Work' }))
+      await waitFor(() => expect(current('Work')).toBe('page'))
+
+      // An intervening sync of Chats' room plus the late Team Space channel arrival both leave Work on screen.
+      emit(state(linh.id))
+      emit(state(channel.id))
+      await waitFor(() => expect(current('Work')).toBe('page'))
+      expect(window.document.querySelector('[data-matrix-company-workspace]')).toBeNull()
+
+      // A subsequent real room switch (e.g. notification into Linh) still leaves Work cleanly.
+      emit(state(linh.id))
+      await waitFor(() => expect(current('Chats')).toBe('page'))
+    } finally {
+      act(() => resetWorkStoreForTests())
+    }
+  })
+
   // Sol R1 P1 #1: Team Space's restore is a select that lands later. Chats clicked before it lands wins: the late
   // arrival neither snaps the window back to Team Space nor leaves Team Space's room on Chats.
   it('lets a newer Chats click supersede a Team Space restore that lands late', async () => {

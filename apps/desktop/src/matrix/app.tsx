@@ -9701,6 +9701,10 @@ function MatrixAccountView({
           pendingTeamSpaceRestore.current = null
         }
 
+        if (supersededTeamSpaceRestore.current === roomId) {
+          supersededTeamSpaceRestore.current = null
+        }
+
         fail(error)
       })
     }
@@ -9802,8 +9806,9 @@ function MatrixAccountView({
     const previous = workRoomId.current
     workRoomId.current = room?.id
 
-    // The first conversation picked at start is not a choice to leave Work.
-    if (previous && room?.id && previous !== room.id) {
+    // The first conversation picked at start is not a choice to leave Work, and neither is a Team Space restore that
+    // was already superseded before it landed (REQ-SPACE-WORK-SPLIT-01).
+    if (previous && room?.id && previous !== room.id && room.id !== supersededTeamSpaceRestore.current) {
       setWorkActive(false)
     }
   }, [room?.id])
@@ -9975,6 +9980,8 @@ function MatrixAccountView({
     if (destination !== 'workplace' && pendingRestore && room?.id !== pendingRestore) {
       homeEscapeRoomId.current = pendingRestore
       supersededTeamSpaceRestore.current = pendingRestore
+    } else if (destination === 'workplace') {
+      supersededTeamSpaceRestore.current = null
     }
 
     setWorkActive(destination === 'work')
