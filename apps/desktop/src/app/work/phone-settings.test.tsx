@@ -654,8 +654,10 @@ describe('Phone access — projects: two separate owner acts', () => {
         <WorkPhoneSettings bridge={port} workView="ready" />
       </I18nProvider>
     )
-    const removeButtonsAfter = await screen.findAllByRole('button', { name: en.removePhoneAction })
-    fireEvent.click(removeButtonsAfter[1]!)
+    const removingBtnA = await screen.findByRole('button', { name: en.removePhoneRemovingAction })
+    expect(removingBtnA.hasAttribute('disabled')).toBe(true)
+    const removeBtnB = await screen.findByRole('button', { name: en.removePhoneAction })
+    fireEvent.click(removeBtnB)
     const dialogB = await screen.findByRole('dialog')
     expect(within(dialogB).getByText('Remove Backup iPhone?')).toBeTruthy()
 
@@ -727,6 +729,61 @@ describe('Phone access — projects: two separate owner acts', () => {
     fireEvent.click(within(dialog).getByRole('button', { name: en.removePhoneConfirmAction }))
     await waitFor(() => expect(screen.queryByText(en.paneTitle)).toBeNull())
     expect(port2.listPhones).toHaveBeenCalledTimes(1)
+  })
+
+  it('Sol R3 P1: drops pre-restart refresh/mutation snapshots and keeps in-flight Remove disabled after restart', async () => {
+    const port = bridge()
+    const view = show(port, 'ready')
+    await screen.findByText('Work iPhone')
+    expect(port.listPhones).toHaveBeenCalledTimes(1)
+
+    // Start Refresh AND Remove BEFORE Work restarts; both resolve AFTER restart while fresh post-restart status returns flag-OFF.
+    const staleRefreshStatus = deferred<WorkPhoneStatusSnapshot>()
+    const staleRemoval = deferred<WorkPhoneStatusSnapshot>()
+    const postRestartOffStatus = deferred<WorkPhoneStatusSnapshot>()
+    port.status
+      .mockImplementationOnce(() => staleRefreshStatus.promise)
+      .mockImplementationOnce(async () => bound())
+      .mockImplementationOnce(() => postRestartOffStatus.promise)
+    port.removePhone.mockImplementationOnce(() => staleRemoval.promise)
+
+    fireEvent.click(screen.getByRole('button', { name: en.refreshAction }))
+    fireEvent.click(screen.getByRole('button', { name: en.removePhoneAction }))
+    const dialog = await screen.findByRole('dialog')
+    fireEvent.click(within(dialog).getByRole('button', { name: en.removePhoneConfirmAction }))
+
+    // Restart Work (off -> ready).
+    view.rerender(
+      <I18nProvider configClient={null} initialLocale="en">
+        <WorkPhoneSettings bridge={port} workView="off" />
+      </I18nProvider>
+    )
+    view.rerender(
+      <I18nProvider configClient={null} initialLocale="en">
+        <WorkPhoneSettings bridge={port} workView="ready" />
+      </I18nProvider>
+    )
+
+    // Pre-restart Refresh and Removal resolve with old ready snapshots -> MUST NOT call listPhones() or overwrite post-restart status!
+    await act(async () => {
+      staleRefreshStatus.resolve(bound())
+      staleRemoval.resolve(bound())
+    })
+    expect(port.listPhones).toHaveBeenCalledTimes(1)
+
+    // Fresh post-restart status reports flag OFF -> pane hides cleanly with zero extra listPhones()!
+    await act(async () => {
+      postRestartOffStatus.resolve({
+        enabled: false,
+        managed: false,
+        bound: false,
+        pairedPhones: [],
+        projects: [],
+        statement: { active: false, grantCount: 0, classGen: 0 }
+      })
+    })
+    await waitFor(() => expect(screen.queryByText(en.paneTitle)).toBeNull())
+    expect(port.listPhones).toHaveBeenCalledTimes(1)
   })
 })
 

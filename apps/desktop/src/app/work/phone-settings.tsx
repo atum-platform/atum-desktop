@@ -77,6 +77,7 @@ export function WorkPhoneSettings({
   const [removing, setRemoving] = useState<string | null>(null)
   const [attesting, setAttesting] = useState<string | null>(null)
   const [switching, setSwitching] = useState<Record<string, boolean>>({})
+  const [removingPhones, setRemovingPhones] = useState<ReadonlySet<string>>(() => new Set())
   const [seenPersonal, setSeenPersonal] = useState<ReadonlySet<string>>(() => new Set())
   const [syncedViewGen, setSyncedViewGen] = useState(-1)
 
@@ -85,7 +86,7 @@ export function WorkPhoneSettings({
   const applied = useRef(0)
   const phonesIssued = useRef(0)
   const switchingRef = useRef(new Set<string>())
-  const removingPhonesRef = useRef(new Set<string>())
+  const removingFlightsRef = useRef(new Map<string, Promise<void>>())
   const snapshotRef = useRef<WorkPhoneStatusSnapshot | null>(null)
   const workViewRef = useRef(workView)
   const viewGenRef = useRef(0)
@@ -105,10 +106,10 @@ export function WorkPhoneSettings({
     }
   }, [])
 
-  /** Draw a status answer unless a newer one already landed. */
-  const apply = useCallback((next: WorkPhoneStatusSnapshot, token: number, forViewGen: number) => {
-    if (!mounted.current || token <= applied.current) {
-      return
+  /** Draw a status answer unless a newer one already landed or the Work view restarted mid-flight. */
+  const apply = useCallback((next: WorkPhoneStatusSnapshot, token: number, forViewGen: number): boolean => {
+    if (!mounted.current || token <= applied.current || forViewGen !== viewGenRef.current) {
+      return false
     }
 
     applied.current = token
@@ -125,6 +126,8 @@ export function WorkPhoneSettings({
 
       return new Set([...previous, ...personal])
     })
+
+    return true
   }, [])
 
   const readStatus = useCallback(async (): Promise<WorkPhoneStatusSnapshot | null> => {
@@ -137,12 +140,17 @@ export function WorkPhoneSettings({
 
     try {
       const next = await bridge.status()
+
+      if (forViewGen !== viewGenRef.current) {
+        return null
+      }
+
       apply(next, token, forViewGen)
 
       return mounted.current && applied.current === token ? next : snapshotRef.current
     } catch {
       // Before the first answer the pane stays undrawn (fail closed); after it, say the settings could not load.
-      if (mounted.current && token > applied.current && snapshotRef.current) {
+      if (mounted.current && forViewGen === viewGenRef.current && token > applied.current && snapshotRef.current) {
         setStatusFailed(true)
       }
 
@@ -150,9 +158,15 @@ export function WorkPhoneSettings({
     }
   }, [apply, bridge])
 
-  /** A mutation's snapshot is the newest truth: it wins over every read that started before it landed. */
+  /** A mutation's snapshot is the newest truth for its own Work view generation; pre-restart snapshots are dropped. */
   const applyMutation = useCallback(
-    (next: WorkPhoneStatusSnapshot) => apply(next, ++issued.current, viewGenRef.current),
+    (next: WorkPhoneStatusSnapshot, startedViewGen: number): boolean => {
+      if (startedViewGen !== viewGenRef.current) {
+        return false
+      }
+
+      return apply(next, ++issued.current, startedViewGen)
+    },
     [apply]
   )
 
@@ -244,6 +258,7 @@ export function WorkPhoneSettings({
       return
     }
 
+    const startedViewGen = viewGenRef.current
     setRefreshing(true)
     setNotice(null)
     setFailure(null)
@@ -251,7 +266,7 @@ export function WorkPhoneSettings({
     try {
       const latest = await readStatus()
 
-      if (mounted.current && canListFor(latest, workViewRef.current)) {
+      if (mounted.current && startedViewGen === viewGenRef.current && canListFor(latest, workViewRef.current)) {
         await loadPhones()
       }
     } finally {
@@ -305,6 +320,7 @@ export function WorkPhoneSettings({
   }
 
   const confirmPair = async (phone: WorkPhoneDirectoryPhone, choice: { decide: boolean; reply: boolean }) => {
+    const startedViewGen = viewGenRef.current
     const name = phoneName(phone, copy.pairModalPhonePickerLabel)
     let next: WorkPhoneStatusSnapshot
 
@@ -323,7 +339,9 @@ export function WorkPhoneSettings({
       throw failureFor(error, formatWorkPhoneCopy(copy.errorPairFailed, { phone: name }))
     }
 
-    applyMutation(next)
+    if (!applyMutation(next, startedViewGen)) {
+      return
+    }
 
     if (mounted.current) {
       setPair(null)
@@ -336,6 +354,7 @@ export function WorkPhoneSettings({
   }
 
   const saveAccess = async (phoneId: string, choice: { decide: boolean; reply: boolean }) => {
+    const startedViewGen = viewGenRef.current
     const name = nameOf(phoneId)
     let next: WorkPhoneStatusSnapshot
 
@@ -345,7 +364,9 @@ export function WorkPhoneSettings({
       throw failureFor(error, formatWorkPhoneCopy(copy.errorSaveAccessFailed, { phone: name }))
     }
 
-    applyMutation(next)
+    if (!applyMutation(next, startedViewGen)) {
+      return
+    }
 
     if (mounted.current) {
       setEditing(null)
@@ -357,35 +378,62 @@ export function WorkPhoneSettings({
     }
   }
 
-  const removePhone = async (phoneId: string) => {
-    if (removingPhonesRef.current.has(phoneId)) {
-      return
+  const removePhone = (phoneId: string): Promise<void> => {
+    const existing = removingFlightsRef.current.get(phoneId)
+
+    if (existing) {
+      return existing
     }
 
-    removingPhonesRef.current.add(phoneId)
+    const startedViewGen = viewGenRef.current
     const name = nameOf(phoneId)
-    let next: WorkPhoneStatusSnapshot
 
-    try {
-      next = await bridge.removePhone({ phoneId })
-    } catch (error) {
-      throw failureFor(error, formatWorkPhoneCopy(copy.errorRemovePhoneFailed, { phone: name }))
-    } finally {
-      removingPhonesRef.current.delete(phoneId)
-    }
+    setRemovingPhones(previous => new Set([...previous, phoneId]))
 
-    applyMutation(next)
+    const flight = (async () => {
+      let next: WorkPhoneStatusSnapshot
 
-    if (mounted.current) {
-      setNotice(formatWorkPhoneCopy(copy.phoneRemovedToast, { phone: name }))
+      try {
+        next = await bridge.removePhone({ phoneId })
+      } catch (error) {
+        throw failureFor(error, formatWorkPhoneCopy(copy.errorRemovePhoneFailed, { phone: name }))
+      } finally {
+        removingFlightsRef.current.delete(phoneId)
 
-      if (canListFor(next, workViewRef.current)) {
-        void loadPhones()
+        if (mounted.current) {
+          setRemovingPhones(previous => {
+            if (!previous.has(phoneId)) {
+              return previous
+            }
+
+            const updated = new Set(previous)
+            updated.delete(phoneId)
+
+            return updated
+          })
+        }
       }
-    }
+
+      if (!applyMutation(next, startedViewGen)) {
+        return
+      }
+
+      if (mounted.current) {
+        setNotice(formatWorkPhoneCopy(copy.phoneRemovedToast, { phone: name }))
+
+        if (canListFor(next, workViewRef.current)) {
+          void loadPhones()
+        }
+      }
+    })()
+
+    removingFlightsRef.current.set(phoneId, flight)
+
+    return flight
   }
 
   const attestProject = async (project: WorkPhoneProjectSummary) => {
+    const startedViewGen = viewGenRef.current
     let next: WorkPhoneStatusSnapshot
 
     try {
@@ -397,7 +445,9 @@ export function WorkPhoneSettings({
       })
     }
 
-    applyMutation(next)
+    if (!applyMutation(next, startedViewGen)) {
+      return
+    }
 
     if (mounted.current) {
       setAttesting(null)
@@ -422,6 +472,7 @@ export function WorkPhoneSettings({
       return
     }
 
+    const startedViewGen = viewGenRef.current
     switchingRef.current.add(project.projectId)
     setSwitching(previous => ({ ...previous, [project.projectId]: enabled }))
     setNotice(null)
@@ -429,7 +480,10 @@ export function WorkPhoneSettings({
 
     try {
       const next = await bridge.setProjectPhoneSwitch({ projectId: project.projectId, enabled })
-      applyMutation(next)
+
+      if (!applyMutation(next, startedViewGen)) {
+        return
+      }
 
       if (mounted.current) {
         setNotice(formatWorkPhoneCopy(enabled ? copy.projectSwitchOnToast : copy.projectSwitchOffToast, { project: project.title }))
@@ -559,8 +613,14 @@ export function WorkPhoneSettings({
                       <Button onClick={() => setEditing(phone.phoneId)} size="sm" type="button" variant="outline">
                         {copy.editPhoneAccessAction}
                       </Button>
-                      <Button onClick={() => setRemoving(phone.phoneId)} size="sm" type="button" variant="textDestructive">
-                        {copy.removePhoneAction}
+                      <Button
+                        disabled={removingPhones.has(phone.phoneId)}
+                        onClick={() => setRemoving(phone.phoneId)}
+                        size="sm"
+                        type="button"
+                        variant="textDestructive"
+                      >
+                        {removingPhones.has(phone.phoneId) ? copy.removePhoneRemovingAction : copy.removePhoneAction}
                       </Button>
                     </span>
                   }
@@ -642,7 +702,7 @@ export function WorkPhoneSettings({
             onClose={() => {
               const closingId = removing
 
-              if (closingId && !removingPhonesRef.current.has(closingId)) {
+              if (closingId && !removingFlightsRef.current.has(closingId)) {
                 setRemoving(current => (current === closingId ? null : current))
               }
             }}
