@@ -965,7 +965,7 @@ describe('Matrix UI preload bot-comms bridges (MSG-SLICE-4 & MSG-SLICE-5)', () =
     ])
   })
 
-  it('forwards only closed per-chat memory fields and strips owner/extra fields (T6.7)', async () => {
+  it('forwards only closed per-chat memory fields and rejects owner/extra fields (T6.7)', async () => {
     electron.invoke.mockClear()
     const chatMemory = bridge().chatMemory!
     const roomId = '!personal1:chat.example'
@@ -974,17 +974,13 @@ describe('Matrix UI preload bot-comms bridges (MSG-SLICE-4 & MSG-SLICE-5)', () =
 
     await chatMemory.list(identity)
     await chatMemory.readRoom(roomId, identity)
-    await chatMemory.set(
-      {
-        v: 1,
-        roomId,
-        excluded: true,
-        expectedGeneration: 0,
-        requestId,
-        owner: '00000000-0000-4000-8000-0000000000a1'
-      } as never,
-      identity
-    )
+    const input = { v: 1, roomId, excluded: true, expectedGeneration: 0, requestId } as const
+
+    for (const extra of [{ owner: 'forged' }, { extra: true }]) {
+      expect(await chatMemory.set({ ...input, ...extra }, identity)).toEqual({ outcome: 'invalid' })
+    }
+
+    await chatMemory.set(input, identity)
 
     expect(electron.invoke.mock.calls).toEqual([
       ['matrix:ui', { kind: 'chat-memory', op: 'list', identity: { userId: '@alice:test', deviceId: 'DEV_A' } }],

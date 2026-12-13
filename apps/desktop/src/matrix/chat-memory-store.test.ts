@@ -1,3 +1,4 @@
+import { act, renderHook } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 
 import type {
@@ -12,7 +13,8 @@ import type {
 import {
   createChatMemoryStore,
   makeChatMemoryAccountKey,
-  makeChatMemoryCacheKey
+  makeChatMemoryCacheKey,
+  useChatMemoryProtectedSendGate
 } from './chat-memory-store'
 
 const ACCOUNT_A = { userId: '@alice:chat.example', deviceId: 'DEV_A' }
@@ -86,6 +88,168 @@ function createFakeBridge(overrides: Partial<MatrixChatMemoryBridge> = {}) {
 }
 
 describe('Per-chat memory renderer store & §9.2 send-authority gate (T6.1–T6.13)', () => {
+  const paused = makeRoom({ state: 'excluded', generation: 1 })
+
+  it.each([
+    { outcome: 'ok', room: makeRoom({ state: 'resuming', generation: 2 }) },
+    { outcome: 'ok', room: makeRoom({ state: 'excluded', generation: 4 }) },
+    { outcome: 'ok', room: { ...paused, capability: { enforced: false } } },
+    { outcome: 'ineligible', reason: 'not_joined' },
+    { outcome: 'unknown', reason: 'timeout' }
+  ] satisfies ChatMemoryRoomReadResult[])('holds a delayed positive GET superseded by %j', async newer => {
+    const slow = deferred<ChatMemoryRoomReadResult>()
+
+    const readRoom = vi.fn<MatrixChatMemoryBridge['readRoom']>()
+      .mockReturnValueOnce(slow.promise)
+      .mockResolvedValueOnce(newer)
+
+    const store = createChatMemoryStore({ getBridge: () => createFakeBridge({ readRoom }).bridge })
+
+    store.bindAccount(ACCOUNT_A)
+    await store.turnOn(ROOM_A)
+    const pending = store.authorizeProtectedSend({ roomId: ROOM_A })
+
+    await store.refreshRoom(ROOM_A)
+    slow.resolve({ outcome: 'ok', room: paused })
+    expect((await pending).decision).toBe('hold')
+    expect(store.getRoomView(ROOM_A).showProtectedBadge).toBe(
+      newer.outcome === 'ok' && newer.room.generation === 4
+    )
+  })
+
+  it('holds across a completed OFF, including when its response was lost', async () => {
+    const slow = deferred<ChatMemoryRoomReadResult>()
+
+    const { bridge } = createFakeBridge({
+      readRoom: () => slow.promise,
+      set: async () => ({ outcome: 'unknown', reason: 'network' })
+    })
+
+    const store = createChatMemoryStore({ getBridge: () => bridge })
+
+    store.bindAccount(ACCOUNT_A)
+    const pending = store.authorizeProtectedSend({ roomId: ROOM_A, intendedGeneration: 1 })
+
+    await store.turnOff(ROOM_A, { expectedGeneration: 1 })
+    slow.resolve({ outcome: 'ok', room: paused })
+    expect((await pending).decision).toBe('hold')
+    expect(store.getRoomView(ROOM_A).displayState).toBe('unknown')
+    expect(store.getRoomView(ROOM_A).pendingRetry?.expectedGeneration).toBe(1)
+  })
+
+  it('holds the composer until both concurrent checks settle and isolates the other room', async () => {
+    const slow = deferred<ChatMemoryRoomReadResult>()
+
+    const readRoom = vi.fn<MatrixChatMemoryBridge['readRoom']>()
+      .mockReturnValueOnce(slow.promise)
+      .mockResolvedValueOnce({ outcome: 'ok', room: paused })
+
+    const store = createChatMemoryStore({ getBridge: () => createFakeBridge({ readRoom }).bridge })
+
+    store.bindAccount(ACCOUNT_A)
+    await store.turnOn(ROOM_A)
+    const pending = store.authorizeProtectedSend({ roomId: ROOM_A })
+
+    expect((await store.authorizeProtectedSend({ roomId: ROOM_A })).decision).toBe('release')
+    expect(readRoom).toHaveBeenCalledTimes(2)
+    expect(store.getRoomView(ROOM_A).composerHeld).toBe(true)
+    expect(store.getRoomView(ROOM_B).composerHeld).toBe(false)
+    slow.resolve({ outcome: 'ok', room: paused })
+    await pending
+    expect(store.getRoomView(ROOM_A).composerHeld).toBe(false)
+  })
+
+  it.each([
+    { outcome: 'ineligible', reason: 'not_joined' },
+    { outcome: 'not_owner_room' },
+    { outcome: 'unauthorized' }
+  ] satisfies ChatMemoryRoomReadResult[])('drops the badge on %j without a replacement Room', async failure => {
+    const { bridge } = createFakeBridge({ readRoom: async () => failure })
+    const store = createChatMemoryStore({ getBridge: () => bridge })
+
+    store.bindAccount(ACCOUNT_A)
+    await store.turnOn(ROOM_A)
+    expect((await store.authorizeProtectedSend({ roomId: ROOM_A })).decision).toBe('hold')
+    store.clearRoomError(ROOM_A)
+    expect(store.getRoomView(ROOM_A).showProtectedBadge).toBe(false)
+    expect(store.getRoomView(ROOM_A).displayState).toBe(failure.outcome === 'ineligible' ? 'ineligible' : 'unknown')
+    expect(store.needsProtectedSendGate(ROOM_A)).toBe(true)
+  })
+
+  it('removes a stale badge when PUT refuses enforcement or eligibility without a Room', async () => {
+    const set = vi.fn<MatrixChatMemoryBridge['set']>()
+      .mockResolvedValueOnce({ outcome: 'enforcement_unavailable' })
+      .mockResolvedValueOnce({ outcome: 'ineligible', reason: 'not_joined' })
+
+    const { bridge } = createFakeBridge({ readRoom: async () => ({ outcome: 'ok', room: paused }), set })
+    const store = createChatMemoryStore({ getBridge: () => bridge })
+
+    store.bindAccount(ACCOUNT_A)
+
+    for (const displayState of ['refused', 'ineligible']) {
+      await store.refreshRoom(ROOM_A)
+      expect(store.getRoomView(ROOM_A).showProtectedBadge).toBe(true)
+      await store.turnOn(ROOM_A)
+      expect(store.getRoomView(ROOM_A)).toMatchObject({ displayState, showProtectedBadge: false })
+    }
+  })
+
+  it('keeps a timed-out ON gated and hides the badge on a failed list refresh', async () => {
+    const { bridge } = createFakeBridge({
+      list: async () => ({ outcome: 'unknown', reason: 'network' }),
+      set: async () => ({ outcome: 'unknown', reason: 'timeout' }),
+      readRoom: async () => ({ outcome: 'ok', room: paused })
+    })
+
+    const store = createChatMemoryStore({ getBridge: () => bridge })
+
+    store.bindAccount(ACCOUNT_A)
+    await store.turnOn(ROOM_A)
+    expect(store.needsProtectedSendGate(ROOM_A)).toBe(true)
+    await store.refreshRoom(ROOM_A)
+    await store.loadAll()
+    expect(store.getRoomView(ROOM_A)).toMatchObject({ displayState: 'unknown', showProtectedBadge: false })
+  })
+
+  it('never projects a mismatched send GET into the requested room', async () => {
+    const { bridge } = createFakeBridge({ readRoom: async () => ({ outcome: 'ok', room: { ...paused, roomId: ROOM_B } }) })
+    const store = createChatMemoryStore({ getBridge: () => bridge })
+
+    store.bindAccount(ACCOUNT_A)
+    expect((await store.authorizeProtectedSend({ roomId: ROOM_A, intendedGeneration: 1 })).decision).toBe('hold')
+    expect(store.getRoomView(ROOM_A).room).toBeNull()
+    expect(store.getRoomView(ROOM_B).room).toBeNull()
+  })
+
+  it('invalidates a composer check on a room switch and rejects an old callback after account change', async () => {
+    const slow = deferred<ChatMemoryRoomReadResult>()
+    const { bridge } = createFakeBridge({ readRoom: () => slow.promise })
+    const store = createChatMemoryStore({ getBridge: () => bridge })
+
+    store.bindAccount(ACCOUNT_A)
+    await store.turnOn(ROOM_A)
+    const hook = renderHook(id => useChatMemoryProtectedSendGate(store, id), { initialProps: ROOM_A })
+    const authorize = hook.result.current.authorize
+    let pending!: ReturnType<typeof authorize>
+
+    act(() => { pending = authorize() })
+    hook.rerender(ROOM_B)
+    await act(async () => {
+      slow.resolve({ outcome: 'ok', room: paused })
+      expect((await pending).decision).toBe('hold')
+    })
+    expect(hook.result.current.room.room).toBeNull()
+    hook.rerender(ROOM_A)
+    const oldAccount = hook.result.current.authorize
+
+    await act(async () => {
+      store.bindAccount(ACCOUNT_B)
+      await store.turnOn(ROOM_A)
+      expect((await oldAccount()).decision).toBe('hold')
+    })
+    hook.unmount()
+  })
+
   it('T6.1: delayed OFF arrives after device B turned ON -> 409 generation_conflict keeps room excluded', async () => {
     const excludedGen3 = makeRoom({
       roomId: ROOM_A,

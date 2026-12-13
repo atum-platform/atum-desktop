@@ -94,28 +94,16 @@ async function sendChatMemoryFetch(
 }
 
 async function mapCommonErrorStatus(response: Response): Promise<ChatMemoryCommonFailure> {
-  if (response.status === 400) {
+  if (response.status === 400 || response.status === 401 || response.status === 403) {
     const data = await readJsonSafely(response, MAX_ERROR_BYTES)
     const parsed = parseChatMemoryErrorResponse(data)
-    const message = parsed?.error === 'invalid' ? parsed.message : undefined
+    const outcome = response.status === 400 ? 'invalid' : response.status === 401 ? 'unauthorized' : 'not_owner_room'
 
-    return { outcome: 'invalid', ...(message ? { message } : {}) }
-  }
+    if (parsed?.error !== outcome) {
+      return { outcome: 'unknown', reason: 'malformed' }
+    }
 
-  if (response.status === 401) {
-    const data = await readJsonSafely(response, MAX_ERROR_BYTES)
-    const parsed = parseChatMemoryErrorResponse(data)
-    const message = parsed?.error === 'unauthorized' ? parsed.message : undefined
-
-    return { outcome: 'unauthorized', ...(message ? { message } : {}) }
-  }
-
-  if (response.status === 403) {
-    const data = await readJsonSafely(response, MAX_ERROR_BYTES)
-    const parsed = parseChatMemoryErrorResponse(data)
-    const message = parsed?.error === 'not_owner_room' ? parsed.message : undefined
-
-    return { outcome: 'not_owner_room', ...(message ? { message } : {}) }
+    return { outcome, ...(parsed.message ? { message: parsed.message } : {}) }
   }
 
   if (response.status === 503) {

@@ -191,6 +191,20 @@ describe('Electron per-chat memory HTTP client (atum.chat-memory/1)', () => {
     })
   })
 
+  it.each([400, 401, 403])('treats malformed or mismatched %i envelopes as unknown', async status => {
+    const signal = AbortSignal.timeout(5_000)
+
+    const input: ChatMemoryPutRequest = {
+      v: 1, roomId: ROOM_ID, excluded: true, expectedGeneration: 0, requestId: REQUEST_ID
+    }
+
+    vi.stubGlobal('fetch', vi.fn()
+      .mockResolvedValueOnce(new Response('{', { status, headers: { 'content-type': 'application/json' } }))
+      .mockResolvedValueOnce(jsonResponse({ error: 'enforcement_unavailable' }, status)))
+    expect(await requestChatMemorySet(RESOURCE, GRANT, input, signal)).toEqual({ outcome: 'unknown', reason: 'malformed' })
+    expect(await requestChatMemoryRoom(RESOURCE, GRANT, ROOM_ID, signal)).toEqual({ outcome: 'unknown', reason: 'malformed' })
+  })
+
   it('classifies timeouts, network errors, 503/5xx, malformed JSON, and roomId mismatches as unknown (never "did not apply")', async () => {
     const signal = AbortSignal.timeout(5_000)
 

@@ -1,6 +1,6 @@
 import { useStore } from '@nanostores/react'
 import { atom, type ReadableAtom } from 'nanostores'
-import { useCallback, useMemo } from 'react'
+import { useCallback, useLayoutEffect, useMemo, useRef } from 'react'
 
 import {
   CHAT_MEMORY_VERSION,
@@ -80,7 +80,8 @@ export interface ChatMemoryRoomEntry {
   readonly inFlightToggle: ChatMemoryInFlightToggle | null
   /** Preserved after an `unknown` PUT outcome so retries replay the exact `requestId` + `expectedGeneration` (T6.2). */
   readonly pendingRetry: ChatMemoryPendingToggleIntent | null
-  readonly authorizingSend: boolean
+  readonly pendingSendChecks: number
+  readonly refusal: 'ineligible' | 'refused' | null
   readonly lastError: ChatMemoryStoreError | null
   readonly lastConflictRoom: ChatMemoryRoom | null
   readonly lastUpdatedAtMs: number | null
@@ -281,7 +282,8 @@ function makeEmptyEntry(accountKey: string, roomId: string): ChatMemoryRoomEntry
     appliedSeq: 0,
     inFlightToggle: null,
     pendingRetry: null,
-    authorizingSend: false,
+    pendingSendChecks: 0,
+    refusal: null,
     lastError: null,
     lastConflictRoom: null,
     lastUpdatedAtMs: null
@@ -296,12 +298,14 @@ export function projectChatMemoryRoomView(
   const room = entry?.room ?? null
   const inFlightToggle = entry?.inFlightToggle ?? null
   const statusUnknown = entry?.statusUnknown ?? false
-  const authorizingSend = entry?.authorizingSend ?? false
+  const authorizingSend = (entry?.pendingSendChecks ?? 0) > 0
 
   let displayState: ChatMemoryDisplayState
 
   if (inFlightToggle) {
     displayState = inFlightToggle.targetExcluded ? 'turning_on' : 'turning_off'
+  } else if (entry?.refusal) {
+    displayState = entry.refusal
   } else if (statusUnknown || !room) {
     displayState = 'unknown'
   } else {
@@ -311,7 +315,7 @@ export function projectChatMemoryRoomView(
   // §9.2 Badge rule: true ONLY when eligible && excluded && confirmed && capability.enforced,
   // and immediately false on turning_off (resuming), turning_on (applying), capability loss, or unknown.
   const showProtectedBadge =
-    !statusUnknown && inFlightToggle === null && room !== null && shouldShowMemoryPausedBadge(room)
+    displayState === 'on' && room !== null && shouldShowMemoryPausedBadge(room)
 
   const composerHeld = inFlightToggle !== null || authorizingSend
 
@@ -345,7 +349,7 @@ export function doesRoomViewNeedProtectedSendGate(
   }
 
   // Fail closed if the room was last known to be excluded (even while applying/refused/unknown).
-  return view.room?.state === 'excluded'
+  return view.room?.state === 'excluded' || view.pendingRetry?.targetExcluded === true
 }
 
 export function selectChatMemoryRoom(
@@ -402,6 +406,41 @@ function toStoreErrorFromCommon(
   return {
     code: failure.outcome,
     ...(failure.message ? { message: failure.message } : {})
+  }
+}
+
+/** Reconcile all read paths together. A refusal can lack a Room, so it must
+ * invalidate the previous badge independently of the dismissible error. */
+function reconcileRoom(
+  entry: ChatMemoryRoomEntry,
+  result: ChatMemoryRoomReadResult,
+  requestSeq: number,
+  timestamp: number
+): ChatMemoryRoomEntry {
+  const room = 'room' in result ? result.room : undefined
+
+  if (room && !shouldAdoptSnapshot(entry, room, requestSeq)) {
+    return entry
+  }
+
+  if (requestSeq < entry.appliedSeq && (!room || entry.statusUnknown || entry.refusal)) {
+    // Preserve the highest generation, but an older read cannot clear a later failure.
+    return room ? { ...entry, room } : entry
+  }
+
+  return {
+    ...entry,
+    ...(room ? { room } : {}),
+    statusUnknown: result.outcome !== 'ok' && result.outcome !== 'ineligible',
+    refusal: result.outcome === 'ineligible' ? 'ineligible' : null,
+    appliedSeq: Math.max(entry.appliedSeq, requestSeq),
+    lastError: result.outcome === 'ok' ? null : result.outcome === 'ineligible'
+      ? { code: 'ineligible', ineligibleReason: result.reason }
+      : toStoreErrorFromCommon(result),
+    lastUpdatedAtMs: timestamp,
+    ...(room && entry.pendingRetry && room.generation > entry.pendingRetry.expectedGeneration
+      ? { pendingRetry: null }
+      : {})
   }
 }
 
@@ -533,10 +572,6 @@ export function createChatMemoryStore(options: CreateChatMemoryStoreOptions = {}
 
     const bridge = resolveBridge()
 
-    if (!bridge) {
-      return { outcome: 'unknown', reason: 'unavailable' }
-    }
-
     const { scopeGeneration, accountKey } = initial
     const requestSeq = nextSeq()
 
@@ -545,7 +580,7 @@ export function createChatMemoryStore(options: CreateChatMemoryStoreOptions = {}
     let result: ChatMemoryListResult
 
     try {
-      result = await bridge.list(identity)
+      result = bridge ? await bridge.list(identity) : { outcome: 'unknown', reason: 'unavailable' }
     } catch {
       result = { outcome: 'unknown', reason: 'network' }
     }
@@ -564,20 +599,9 @@ export function createChatMemoryStore(options: CreateChatMemoryStoreOptions = {}
         const key = makeChatMemoryCacheKey(accountKey, room.roomId)
         const existing = nextEntries.get(key)
 
-        if (shouldAdoptSnapshot(existing, room, requestSeq)) {
-          const base = existing ?? makeEmptyEntry(accountKey, room.roomId)
+        const base = existing ?? makeEmptyEntry(accountKey, room.roomId)
 
-          nextEntries.set(key, {
-            ...base,
-            room,
-            statusUnknown: false,
-            appliedSeq: Math.max(base.appliedSeq, requestSeq),
-            lastUpdatedAtMs: timestamp,
-            ...(base.pendingRetry && room.generation > base.pendingRetry.expectedGeneration
-              ? { pendingRetry: null }
-              : {})
-          })
-        }
+        nextEntries.set(key, reconcileRoom(base, { outcome: 'ok', room }, requestSeq, timestamp))
       }
 
       const nextRevision =
@@ -595,13 +619,39 @@ export function createChatMemoryStore(options: CreateChatMemoryStoreOptions = {}
       return result
     }
 
+    const entries = new Map(current.entries)
+    const timestamp = now()
+
+    for (const [key, entry] of entries) {
+      entries.set(key, reconcileRoom(entry, result, requestSeq, timestamp))
+    }
+
     $state.set({
       ...current,
+      entries,
       loadingList: false,
       lastListError: toStoreErrorFromCommon(result)
     })
 
     return result
+  }
+
+  async function readSingleRoom(roomId: string, identity: ChatMemoryBridgeIdentity): Promise<ChatMemoryRoomReadResult> {
+    const bridge = resolveBridge()
+
+    if (!bridge) {
+      return { outcome: 'unknown', reason: 'unavailable' }
+    }
+
+    try {
+      const result = await bridge.readRoom(roomId, identity)
+
+      return 'room' in result && result.room && result.room.roomId !== roomId
+        ? { outcome: 'unknown', reason: 'malformed' }
+        : result
+    } catch {
+      return { outcome: 'unknown', reason: 'network' }
+    }
   }
 
   async function refreshRoom(roomId: string): Promise<ChatMemoryRoomReadResult> {
@@ -616,88 +666,15 @@ export function createChatMemoryStore(options: CreateChatMemoryStoreOptions = {}
       return { outcome: 'unauthorized' }
     }
 
-    const bridge = resolveBridge()
-
-    if (!bridge) {
-      return { outcome: 'unknown', reason: 'unavailable' }
-    }
-
     const { scopeGeneration, accountKey } = initial
     const requestSeq = nextSeq()
-
-    let result: ChatMemoryRoomReadResult
-
-    try {
-      result = await bridge.readRoom(roomId, identity)
-    } catch {
-      result = { outcome: 'unknown', reason: 'network' }
-    }
+    const result = await readSingleRoom(roomId, identity)
 
     if (!isCurrentScope(scopeGeneration, accountKey)) {
       return { outcome: 'unauthorized' }
     }
 
-    const timestamp = now()
-
-    if (result.outcome === 'ok') {
-      updateEntry(accountKey, roomId, existing => {
-        if (!shouldAdoptSnapshot(existing, result.room, requestSeq)) {
-          return existing
-        }
-
-        return {
-          ...existing,
-          room: result.room,
-          statusUnknown: false,
-          appliedSeq: Math.max(existing.appliedSeq, requestSeq),
-          lastError: null,
-          lastUpdatedAtMs: timestamp,
-          ...(existing.pendingRetry && result.room.generation > existing.pendingRetry.expectedGeneration
-            ? { pendingRetry: null }
-            : {})
-        }
-      })
-
-      return result
-    }
-
-    if (result.outcome === 'ineligible') {
-      updateEntry(accountKey, roomId, existing => {
-        const adopt = result.room ? shouldAdoptSnapshot(existing, result.room, requestSeq) : false
-
-        return {
-          ...existing,
-          ...(adopt && result.room ? { room: result.room, appliedSeq: Math.max(existing.appliedSeq, requestSeq) } : {}),
-          statusUnknown: false,
-          lastError: { code: 'ineligible', ineligibleReason: result.reason },
-          lastUpdatedAtMs: timestamp
-        }
-      })
-
-      return result
-    }
-
-    if (result.outcome === 'unknown') {
-      updateEntry(accountKey, roomId, existing => {
-        if (requestSeq < existing.appliedSeq) {
-          return existing
-        }
-
-        return {
-          ...existing,
-          statusUnknown: true,
-          lastError: toStoreErrorFromCommon(result),
-          lastUpdatedAtMs: timestamp
-        }
-      })
-
-      return result
-    }
-
-    updateEntry(accountKey, roomId, existing => ({
-      ...existing,
-      lastError: toStoreErrorFromCommon(result)
-    }))
+    updateEntry(accountKey, roomId, entry => reconcileRoom(entry, result, requestSeq, now()))
 
     return result
   }
@@ -719,15 +696,6 @@ export function createChatMemoryStore(options: CreateChatMemoryStoreOptions = {}
     }
 
     const bridge = resolveBridge()
-
-    if (!bridge) {
-      return {
-        outcome: 'unknown',
-        reason: 'unavailable',
-        requestId: generateRequestId(),
-        expectedGeneration: setOptions.expectedGeneration ?? 0
-      }
-    }
 
     const { scopeGeneration, accountKey } = initial
     const key = makeChatMemoryCacheKey(accountKey, roomId)
@@ -758,6 +726,7 @@ export function createChatMemoryStore(options: CreateChatMemoryStoreOptions = {}
 
     updateEntry(accountKey, roomId, entry => ({
       ...entry,
+      appliedSeq: requestSeq,
       inFlightToggle: {
         targetExcluded: excluded,
         requestId,
@@ -779,7 +748,11 @@ export function createChatMemoryStore(options: CreateChatMemoryStoreOptions = {}
     let result: ChatMemoryPutResult
 
     try {
-      result = await bridge.set(payload, identity)
+      result = bridge ? await bridge.set(payload, identity) : { outcome: 'unknown', reason: 'unavailable' }
+
+      if ('room' in result && result.room && result.room.roomId !== roomId) {
+        result = { outcome: 'unknown', reason: 'malformed' }
+      }
     } catch {
       result = { outcome: 'unknown', reason: 'network' }
     }
@@ -790,144 +763,57 @@ export function createChatMemoryStore(options: CreateChatMemoryStoreOptions = {}
 
     const timestamp = now()
 
-    if (result.outcome === 'ok') {
-      // Display cache update ONLY — this PUT response is NEVER send authority (T6.13).
-      updateEntry(accountKey, roomId, entry => {
-        const adopt = shouldAdoptSnapshot(entry, result.room, requestSeq)
+    // A mutation result supplies display state and the intended generation only.
+    // Even an idempotent replay can never authorize a send.
+    updateEntry(accountKey, roomId, entry => {
+      const settled = { ...entry, inFlightToggle: null, pendingRetry: null }
 
+      if (result.outcome === 'generation_conflict') {
         return {
-          ...entry,
-          ...(adopt
-            ? {
-                room: result.room,
-                statusUnknown: false,
-                appliedSeq: Math.max(entry.appliedSeq, requestSeq)
-              }
-            : {}),
-          inFlightToggle: null,
-          pendingRetry: null,
-          lastError: null,
-          lastConflictRoom: null,
-          lastUpdatedAtMs: timestamp
-        }
-      })
-
-      return {
-        outcome: 'ok',
-        room: result.room,
-        requestId,
-        producedGeneration: result.room.generation
-      }
-    }
-
-    if (result.outcome === 'generation_conflict') {
-      // T6.1: 409 carries the authoritative current Room; reconcile display cache monotonically.
-      updateEntry(accountKey, roomId, entry => {
-        const adopt = shouldAdoptSnapshot(entry, result.room, requestSeq)
-
-        return {
-          ...entry,
-          ...(adopt
-            ? {
-                room: result.room,
-                statusUnknown: false,
-                appliedSeq: Math.max(entry.appliedSeq, requestSeq)
-              }
-            : {}),
-          inFlightToggle: null,
-          pendingRetry: null,
+          ...reconcileRoom(settled, { outcome: 'ok', room: result.room }, requestSeq, timestamp),
           lastConflictRoom: result.room,
-          lastError: { code: 'generation_conflict' },
-          lastUpdatedAtMs: timestamp
+          lastError: { code: 'generation_conflict' }
         }
-      })
-
-      return {
-        outcome: 'generation_conflict',
-        room: result.room,
-        requestId
       }
-    }
 
-    if (result.outcome === 'enforcement_unavailable') {
-      updateEntry(accountKey, roomId, entry => ({
-        ...entry,
-        inFlightToggle: null,
-        pendingRetry: null,
-        lastError: {
-          code: 'enforcement_unavailable',
-          ...(result.message ? { message: result.message } : {})
-        },
-        lastUpdatedAtMs: timestamp
-      }))
-
-      return {
-        outcome: 'enforcement_unavailable',
-        ...(result.message ? { message: result.message } : {}),
-        requestId
-      }
-    }
-
-    if (result.outcome === 'ineligible') {
-      updateEntry(accountKey, roomId, entry => {
-        const adopt = result.room ? shouldAdoptSnapshot(entry, result.room, requestSeq) : false
-
+      if (result.outcome === 'enforcement_unavailable') {
         return {
-          ...entry,
-          ...(adopt && result.room
-            ? {
-                room: result.room,
-                statusUnknown: false,
-                appliedSeq: Math.max(entry.appliedSeq, requestSeq)
-              }
-            : {}),
-          inFlightToggle: null,
-          pendingRetry: null,
-          lastError: { code: 'ineligible', ineligibleReason: result.reason },
+          ...settled,
+          statusUnknown: false,
+          refusal: 'refused',
+          lastError: { code: 'enforcement_unavailable', ...(result.message ? { message: result.message } : {}) },
           lastUpdatedAtMs: timestamp
         }
-      })
-
-      return {
-        outcome: 'ineligible',
-        reason: result.reason,
-        ...(result.room ? { room: result.room } : {}),
-        requestId
       }
+
+      if (result.outcome === 'unknown') {
+        // A read dispatched during the PUT cannot prove whether the write committed.
+        return {
+          ...settled,
+          appliedSeq: nextSeq(),
+          statusUnknown: true,
+          refusal: null,
+          pendingRetry: { targetExcluded: excluded, requestId, expectedGeneration },
+          lastError: toStoreErrorFromCommon(result),
+          lastUpdatedAtMs: timestamp
+        }
+      }
+
+      return reconcileRoom(settled, result, requestSeq, timestamp)
+    })
+
+    if (result.outcome === 'ok') {
+      return { ...result, requestId, producedGeneration: result.room.generation }
+    }
+
+    if (result.outcome === 'generation_conflict' || result.outcome === 'ineligible' ||
+        result.outcome === 'enforcement_unavailable') {
+      return { ...result, requestId }
     }
 
     if (result.outcome === 'unknown') {
-      // §9.2 + T6.2: timeout / 5xx / network is honestly `unknown` (never "did not apply"),
-      // and preserves `{ targetExcluded, requestId, expectedGeneration }` for idempotent replay.
-      updateEntry(accountKey, roomId, entry => ({
-        ...entry,
-        statusUnknown: true,
-        inFlightToggle: null,
-        pendingRetry: {
-          targetExcluded: excluded,
-          requestId,
-          expectedGeneration
-        },
-        lastError: toStoreErrorFromCommon(result),
-        lastUpdatedAtMs: timestamp
-      }))
-
-      return {
-        outcome: 'unknown',
-        reason: result.reason,
-        ...(result.message ? { message: result.message } : {}),
-        requestId,
-        expectedGeneration
-      }
+      return { ...result, requestId, expectedGeneration }
     }
-
-    updateEntry(accountKey, roomId, entry => ({
-      ...entry,
-      inFlightToggle: null,
-      pendingRetry: null,
-      lastError: toStoreErrorFromCommon(result),
-      lastUpdatedAtMs: timestamp
-    }))
 
     if (result.outcome === 'not_owner_room') {
       return {
@@ -1033,124 +919,46 @@ export function createChatMemoryStore(options: CreateChatMemoryStoreOptions = {}
       }
     }
 
-    const bridge = resolveBridge()
-
-    if (!bridge) {
-      return {
-        decision: 'hold',
-        reason: 'unknown',
-        roomId,
-        intendedGeneration,
-        freshRoom: null
-      }
-    }
-
     const requestSeq = nextSeq()
 
     updateEntry(accountKey, roomId, entry => ({
       ...entry,
-      authorizingSend: true
+      pendingSendChecks: entry.pendingSendChecks + 1
     }))
 
-    // §9.2 Mandatory fresh single-room GET — NEVER cached, NEVER replayed PUT (T6.5, T6.13).
-    let result: ChatMemoryRoomReadResult
+    // Always use a dedicated, uncached single-room GET (T6.5, T6.13).
+    const result = await readSingleRoom(roomId, identity)
 
-    try {
-      result = await bridge.readRoom(roomId, identity)
-    } catch {
-      result = { outcome: 'unknown', reason: 'network' }
-    }
+    const hold = (reason: ProtectedSendHoldReason): AuthorizeProtectedSendDecision => ({
+      decision: 'hold',
+      reason,
+      roomId,
+      intendedGeneration,
+      freshRoom: null
+    })
 
-    // Re-check account & scope fence AFTER the fresh GET completes.
     if (!isCurrentScope(scopeGeneration, accountKey)) {
-      return {
-        decision: 'hold',
-        reason: 'account_changed',
-        roomId,
-        intendedGeneration,
-        freshRoom: null
-      }
+      return hold('account_changed')
     }
 
-    const afterState = $state.get()
-    const afterEntry = afterState.entries.get(key)
-    const timestamp = now()
-
-    // Clear authorizingSend flag.
+    // Publish the result and settle this check atomically. Another concurrent
+    // send must keep the composer held until its own request finishes.
     updateEntry(accountKey, roomId, entry => ({
-      ...entry,
-      authorizingSend: false
+      ...reconcileRoom(entry, result, requestSeq, now()),
+      pendingSendChecks: entry.pendingSendChecks - 1
     }))
 
-    // If a toggle started while the send check was in flight, hold immediately.
-    if (afterEntry?.inFlightToggle) {
-      return {
-        decision: 'hold',
-        reason: 'toggle_in_flight',
-        roomId,
-        intendedGeneration,
-        freshRoom: result.outcome === 'ok' ? result.room : null
-      }
+    if (!isCurrentScope(scopeGeneration, accountKey)) {
+      return hold('account_changed')
     }
 
-    if (result.outcome === 'unauthorized') {
-      updateEntry(accountKey, roomId, entry => ({
-        ...entry,
-        lastError: toStoreErrorFromCommon(result)
-      }))
+    const current = $state.get().entries.get(key)
 
-      return {
-        decision: 'hold',
-        reason: 'unauthorized',
-        roomId,
-        intendedGeneration,
-        freshRoom: null
-      }
-    }
-
-    if (result.outcome === 'not_owner_room') {
-      updateEntry(accountKey, roomId, entry => ({
-        ...entry,
-        lastError: toStoreErrorFromCommon(result)
-      }))
-
-      return {
-        decision: 'hold',
-        reason: 'not_owner_room',
-        roomId,
-        intendedGeneration,
-        freshRoom: null
-      }
-    }
-
-    if (result.outcome === 'invalid') {
-      return {
-        decision: 'hold',
-        reason: 'invalid_room',
-        roomId,
-        intendedGeneration,
-        freshRoom: null
-      }
+    if (current?.inFlightToggle) {
+      return hold('toggle_in_flight')
     }
 
     if (result.outcome === 'ineligible') {
-      updateEntry(accountKey, roomId, entry => {
-        const adopt = result.room ? shouldAdoptSnapshot(entry, result.room, requestSeq) : false
-
-        return {
-          ...entry,
-          ...(adopt && result.room
-            ? {
-                room: result.room,
-                appliedSeq: Math.max(entry.appliedSeq, requestSeq)
-              }
-            : {}),
-          statusUnknown: false,
-          lastError: { code: 'ineligible', ineligibleReason: result.reason },
-          lastUpdatedAtMs: timestamp
-        }
-      })
-
       return {
         decision: 'hold',
         reason: 'ineligible',
@@ -1161,49 +969,21 @@ export function createChatMemoryStore(options: CreateChatMemoryStoreOptions = {}
       }
     }
 
-    if (result.outcome === 'unknown') {
-      updateEntry(accountKey, roomId, entry => {
-        if (requestSeq < entry.appliedSeq) {
-          return entry
-        }
-
-        return {
-          ...entry,
-          statusUnknown: true,
-          lastError: toStoreErrorFromCommon(result),
-          lastUpdatedAtMs: timestamp
-        }
-      })
-
-      return {
-        decision: 'hold',
-        reason: 'unknown',
-        roomId,
-        intendedGeneration,
-        freshRoom: null
-      }
+    if (result.outcome !== 'ok') {
+      return hold(result.outcome === 'invalid' ? 'invalid_room' : result.outcome)
     }
 
-    // Fresh GET returned `200 Room`. Reconcile display cache monotonically first.
+    // A newer observation or an intervening toggle can veto this GET, never
+    // authorize it. In particular, a delayed positive GET may already be stale.
+    if (current?.appliedSeq !== requestSeq || current.room !== result.room) {
+      if (!current?.room || current.statusUnknown || current.refusal) {
+        return hold('unknown')
+      }
+
+      return hold(classifyHoldReason(roomId, intendedGeneration, current.room).reason)
+    }
+
     const freshRoom = result.room
-
-    updateEntry(accountKey, roomId, entry => {
-      if (!shouldAdoptSnapshot(entry, freshRoom, requestSeq)) {
-        return entry
-      }
-
-      return {
-        ...entry,
-        room: freshRoom,
-        statusUnknown: false,
-        appliedSeq: Math.max(entry.appliedSeq, requestSeq),
-        lastError: null,
-        lastUpdatedAtMs: timestamp,
-        ...(entry.pendingRetry && freshRoom.generation > entry.pendingRetry.expectedGeneration
-          ? { pendingRetry: null }
-          : {})
-      }
-    })
 
     // Evaluate all 6 §9.2 invariants strictly against the fresh single-room GET snapshot.
     const authorized =
@@ -1305,21 +1085,54 @@ export function useChatMemoryProtectedSendGate(
     queuedBehindTurnOn?: boolean
   }) => Promise<AuthorizeProtectedSendDecision>
 } {
-  const room = useChatMemoryRoom(store, roomId)
+  const state = useChatMemoryStoreState(store)
+  const room = useMemo(() => selectChatMemoryRoom(state, roomId), [state, roomId])
+  const needsGate = Boolean(roomId && doesRoomViewNeedProtectedSendGate(room))
+  const displayedGeneration = room.showProtectedBadge ? room.room?.generation : undefined
+  const { scopeGeneration } = state
+  const binding = useMemo(() => ({ store, roomId, scopeGeneration }), [store, roomId, scopeGeneration])
+  const active = useRef<typeof binding | null>(null)
 
-  const needsGate = useMemo(
-    () => Boolean(roomId && doesRoomViewNeedProtectedSendGate(room, false)),
-    [room, roomId]
-  )
+  // A composer can change rooms or unmount while its GET is pending. Even a
+  // switch away and back must invalidate the previous invocation.
+  useLayoutEffect(() => {
+    active.current = binding
+
+    return () => { active.current = null }
+  }, [binding])
 
   const authorize = useCallback(
-    (options?: { intendedGeneration?: number; queuedBehindTurnOn?: boolean }) =>
-      store.authorizeProtectedSend({
-        roomId: roomId ?? '',
-        ...(options?.intendedGeneration !== undefined ? { intendedGeneration: options.intendedGeneration } : {}),
-        ...(options?.queuedBehindTurnOn !== undefined ? { queuedBehindTurnOn: options.queuedBehindTurnOn } : {})
-      }),
-    [roomId, store]
+    async (options?: { intendedGeneration?: number; queuedBehindTurnOn?: boolean }): Promise<AuthorizeProtectedSendDecision> => {
+      const intendedGeneration = options?.intendedGeneration ??
+        (options?.queuedBehindTurnOn ? undefined : displayedGeneration)
+
+      const stale = (): AuthorizeProtectedSendDecision | null => {
+        const accountChanged = binding.store.getState().scopeGeneration !== binding.scopeGeneration
+
+        return !accountChanged && active.current === binding ? null : {
+          decision: 'hold',
+          reason: accountChanged ? 'account_changed' : 'invalid_room',
+          roomId: binding.roomId ?? '',
+          intendedGeneration: intendedGeneration ?? null,
+          freshRoom: null
+        }
+      }
+
+      const invalid = stale()
+
+      if (invalid) {
+        return invalid
+      }
+
+      const decision = await binding.store.authorizeProtectedSend({
+        roomId: binding.roomId ?? '',
+        intendedGeneration,
+        queuedBehindTurnOn: options?.queuedBehindTurnOn
+      })
+
+      return stale() ?? decision
+    },
+    [binding, displayedGeneration]
   )
 
   return { room, needsGate, authorize }

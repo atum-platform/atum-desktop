@@ -379,22 +379,20 @@ const bridge: MatrixUiBridge = {
         roomId,
         ...(identity ? { identity: { userId: identity.userId, deviceId: identity.deviceId } } : {})
       }),
-    set: (input, identity) =>
-      ipcRenderer.invoke(channel.ui, {
+    set: (input, identity) => {
+      // Reject malformed mutations before projection can turn them into valid requests.
+      if (!input || typeof input !== 'object' ||
+          Object.keys(input).some(key => !['v', 'roomId', 'excluded', 'expectedGeneration', 'requestId'].includes(key))) {
+        return Promise.resolve({ outcome: 'invalid' })
+      }
+
+      return ipcRenderer.invoke(channel.ui, {
         kind: 'chat-memory',
         op: 'set',
-        input:
-          input && typeof input === 'object'
-            ? {
-                v: input.v,
-                roomId: input.roomId,
-                excluded: input.excluded,
-                expectedGeneration: input.expectedGeneration,
-                requestId: input.requestId
-              }
-            : input,
+        input,
         ...(identity ? { identity: { userId: identity.userId, deviceId: identity.deviceId } } : {})
       })
+    }
   },
   contacts: {
     list: identity =>
