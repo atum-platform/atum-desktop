@@ -481,6 +481,7 @@ def write_work_intent(stage, intent, record):
 def work_placement(cfg, drive, reply):
     work = cfg['work']
     probe = cfg['mode'] == 'work-probe'
+    stage_only = cfg['mode'] == 'work-stage'
     folder, parts = work_folder(work['folder']), work_parts(work['path'])
     if 'design' in work and 'format' in work:
         raise Refused('unavailable')
@@ -604,6 +605,15 @@ def work_placement(cfg, drive, reply):
         remaining = cfg.get('remaining')
         if remaining is None:
             remaining = max(WORK_MAX_BYTES * 2, source_limit * 2)
+        if stage_only:
+            if is_design: raise Refused('unavailable')
+            prepare_source()
+            payload = hold(stack, os.open('payload', READ, dir_fd=stage))
+            facts = work_hash(payload, stage, 'payload', source_limit)
+            if facts['size'] > remaining: raise OSError(errno.EDQUOT, 'no room')
+            os.fsync(stage)
+            reply.update(state='completed', placement=dict(facts, name=parts[-1]))
+            return
         placed = place(parts[-1], '', prepare_source, remaining, source_limit)
         if placed is None: return
         if is_design:
