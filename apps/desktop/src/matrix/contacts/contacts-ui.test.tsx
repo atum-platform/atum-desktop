@@ -409,6 +409,13 @@ describe('saving someone', () => {
     expect(read).toHaveBeenCalledWith(principal, view.identity)
     expect(listBlocks).toHaveBeenCalledWith(principal, view.identity)
     expect(bridge.save).not.toHaveBeenCalled()
+
+    cleanup()
+    window.atumMatrix = { ...window.atumMatrix, assistantReach: { read } } as unknown as MatrixUiBridge
+    renderLiveDialog(store, { view: 'save', matrixUser: linhId, name: 'Linh Trần' }, view)
+    await waitFor(() => expect(read).toHaveBeenCalledTimes(2))
+    await act(async () => {})
+    expect(screen.queryByText('Linh Trần will be able to message your assistant.')).toBeNull()
   })
 
   it('suppresses save reach disclosure when the person is persistently blocked, and fails closed on 503/unavailable', async () => {

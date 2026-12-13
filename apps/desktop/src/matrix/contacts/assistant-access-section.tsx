@@ -116,7 +116,7 @@ export function PersonAssistantAccessSection({
     )
   }
 
-  if (blocks.view.status === 'loading' || blocks.view.status === 'hidden') {
+  if (blocks.view.status !== 'ready') {
     return null
   }
 
@@ -190,7 +190,13 @@ function PersonBlockControl({
   userId: string
 }) {
   const [dialog, setDialog] = useState<'block' | 'unblock' | null>(null)
-  const [done, setDone] = useState<string | null>(null)
+  const [done, setDone] = useState<'blocked' | 'unblocked' | null>(null)
+
+  useLayoutEffect(() => {
+    if (done && (done === 'blocked') !== blocked) {
+      setDone(null)
+    }
+  }, [blocked, done])
 
   return (
     <>
@@ -225,15 +231,16 @@ function PersonBlockControl({
       )}
       {done && (
         <p className="px-3 py-1 [font:var(--ak-t-callout)] text-(--ak-ink-3)" data-person-assistant-block-done role="status">
-          {done}
+          {formatReachCopy(done === 'blocked' ? copy.blockSuccessToast : copy.unblockSuccessToast, name)}
         </p>
       )}
       {dialog === 'block' && (
         <BlockFromAssistantDialog
           assistantId={assistantId}
+          blocked={blocked}
           copy={copy}
           name={name}
-          onBlocked={all => setDone(all ? null : formatReachCopy(copy.blockSuccessToast, name))}
+          onBlocked={all => setDone(all ? null : 'blocked')}
           onClose={() => setDialog(null)}
           snapshot={snapshot}
           userId={userId}
@@ -242,11 +249,11 @@ function PersonBlockControl({
       {dialog === 'unblock' && (
         <UnblockFromAssistantDialog
           assistantId={assistantId}
-          blockAllAssistants={blockedAllAssistants}
+          blockAllAssistants={blocked ? blockedAllAssistants : undefined}
           copy={copy}
           name={name}
           onClose={() => setDialog(null)}
-          onUnblocked={() => setDone(formatReachCopy(copy.unblockSuccessToast, name))}
+          onUnblocked={() => setDone('unblocked')}
           snapshot={snapshot}
           userId={userId}
         />
@@ -257,6 +264,7 @@ function PersonBlockControl({
 
 function BlockFromAssistantDialog({
   assistantId,
+  blocked,
   copy,
   name,
   onBlocked,
@@ -265,6 +273,7 @@ function BlockFromAssistantDialog({
   userId
 }: {
   assistantId: string
+  blocked: boolean
   copy: ContactsDiscoveryReachCopy
   name: string
   onBlocked(all: boolean): void
@@ -288,8 +297,14 @@ function BlockFromAssistantDialog({
     }
   }, [])
 
+  useLayoutEffect(() => {
+    if (blocked && !pending) {
+      onClose()
+    }
+  }, [blocked, pending, onClose])
+
   const submit = async () => {
-    if (pending) {
+    if (pending || blocked) {
       return
     }
 
@@ -369,7 +384,7 @@ export function UnblockFromAssistantDialog({
   userId
 }: {
   assistantId: string
-  blockAllAssistants: boolean
+  blockAllAssistants: boolean | undefined
   copy: ContactsDiscoveryReachCopy
   name: string
   onClose(): void
@@ -393,10 +408,17 @@ export function UnblockFromAssistantDialog({
     }
   }, [])
 
+  // A sibling card can remove the target. Allow our own pending receipt to finish first.
+  useLayoutEffect(() => {
+    if (blockAllAssistants === undefined && !pending) {
+      onClose()
+    }
+  }, [blockAllAssistants, pending, onClose])
+
   const unblockAll = blockAllAssistants || stillBlockedAll
 
   const submit = async () => {
-    if (pending) {
+    if (pending || blockAllAssistants === undefined) {
       return
     }
 

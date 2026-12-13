@@ -199,6 +199,17 @@ export interface MatrixIdentity {
   deviceId: string
 }
 
+/** Closed account fence shared by preload and main. */
+export function isMatrixIdentityFence(value: unknown): value is MatrixIdentity {
+  return (
+    value !== null && typeof value === 'object' && !Array.isArray(value) &&
+    Object.keys(value).every(key => key === 'userId' || key === 'deviceId') &&
+    'userId' in value && typeof value.userId === 'string' && value.userId.length <= 1024 &&
+    /^@[^:\s]+:[^\s]+$/.test(value.userId) &&
+    'deviceId' in value && typeof value.deviceId === 'string' && value.deviceId.length > 0 && value.deviceId.length <= 255
+  )
+}
+
 export interface MatrixRoom {
   id: string
   name: string

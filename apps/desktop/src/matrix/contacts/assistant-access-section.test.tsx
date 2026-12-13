@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react'
 import type { ReactNode } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -15,6 +15,7 @@ import type {
   MatrixAssistantReachBridge
 } from '../../../shared/matrix-assistant-reach'
 import type { PersonalContact } from '../../../shared/matrix-contacts'
+import { blockFromAssistant, unblockFromAssistant, useAssistantReachBlocks } from '../assistant-reach-store'
 import { contactsDiscoveryReachCopy, formatReachCopy } from '../contacts-discovery-reach-copy'
 
 import { assistantAccessStatus, PersonAssistantAccessSection } from './assistant-access-section'
@@ -394,6 +395,90 @@ describe('person card assistant access (D2)', () => {
     render(wrap(<PersonAssistantAccessSection contact={contact()} name="Bình" snapshot={snapshot('@owner3:test')} userId={binh} />))
     expect(await screen.findByText(copy.personCardBlockAssistantAction)).toBeTruthy()
     expect(screen.queryByText(copy.personCardReachBlockedBadge)).toBeNull()
+  })
+
+  it('does not infer access when the bridge cannot list blocks', async () => {
+    window.atumMatrix = { assistantReach: { read: bridge.read } } as unknown as MatrixUiBridge
+    const view = render(wrap(<PersonAssistantAccessSection contact={contact({ origin: 'manual' })} name="Bình" snapshot={snapshot()} userId={binh} />))
+    await act(async () => {})
+    expect(view.container.innerHTML).toBe('')
+  })
+
+  it('does not replay a receipt into a reopened card or allow competing writes for the same visitor', async () => {
+    let finish!: (result: AssistantReachUnblockResult) => void
+    bridge.listBlocks.mockResolvedValue({ ok: true, blocks: [blockEntry()] })
+    bridge.unblock.mockImplementationOnce(() => new Promise(resolve => (finish = resolve)))
+    const card = wrap(<PersonAssistantAccessSection contact={contact({ origin: 'manual' })} name="Bình" snapshot={snapshot()} userId={binh} />)
+    const first = render(card)
+    fireEvent.click(await screen.findByText(copy.personCardUnblockAction))
+    const confirm = await screen.findByRole('button', { name: copy.unblockConfirmAction })
+    fireEvent.click(confirm)
+    fireEvent.click(confirm)
+    expect(bridge.unblock).toHaveBeenCalledTimes(1)
+    expect(screen.getByText(copy.personCardReachBlockedBadge)).toBeTruthy()
+    first.unmount()
+    render(card)
+    expect(await screen.findByText(copy.personCardReachBlockedBadge)).toBeTruthy()
+    const result = await blockFromAssistant(snapshot(), { assistantId, visitorMxid: binh, blockAllAssistants: true }, () => owner + '|DEV')
+    expect(result).toEqual({ ok: false, code: 'conflict' })
+    expect(bridge.block).not.toHaveBeenCalled()
+
+    bridge.listBlocks.mockResolvedValueOnce({ ok: true, blocks: [] })
+    await act(async () => finish({
+      ok: true,
+      receipt: { blocked: false, unblocked: true, visitorMxid: binh, blockedAllAssistants: false, clearedRows: 1 }
+    }))
+    expect(bridge.listBlocks).toHaveBeenCalledTimes(3)
+    expect(await screen.findByText(copy.personCardReachAllowedBadge)).toBeTruthy()
+    expect(screen.queryByText(formatReachCopy(copy.unblockSuccessToast, 'Bình'))).toBeNull()
+  })
+
+  it('ignores a stale refresh and a late global unblock after the account changes', async () => {
+    let finish!: (result: AssistantReachUnblockResult) => void
+    bridge.listBlocks.mockResolvedValue({ ok: true, blocks: [blockEntry()] })
+    bridge.unblock.mockImplementationOnce(() => new Promise(resolve => (finish = resolve)))
+    const view = renderHook(user => useAssistantReachBlocks(snapshot(user), assistantId), { initialProps: owner })
+    await waitFor(() => expect(view.result.current.view.status).toBe('ready'))
+    const staleRefresh = view.result.current.refresh
+    const pending = unblockFromAssistant(snapshot(), { assistantId, visitorMxid: binh, unblockAllAssistants: true }, () => owner + '|DEV')
+    view.rerender('@other:test')
+    await waitFor(() => expect(view.result.current.view.status).toBe('ready'))
+    await act(async () => {
+      staleRefresh()
+      finish({
+        ok: true,
+        receipt: { blocked: false, unblocked: true, visitorMxid: binh, blockedAllAssistants: false, clearedRows: 1 }
+      })
+      await pending
+    })
+    expect(bridge.listBlocks).toHaveBeenCalledTimes(2)
+    expect(view.result.current.view).toEqual({ status: 'ready', blocks: [blockEntry()] })
+  })
+
+  it.each([true, false])('ignores a stale list during a global write (blocking = %s) and retains other visitors', async blocking => {
+    const global = blockEntry({ blockAllAssistants: true })
+    const other = blockEntry({ visitorMxid: '@ana:test', visitorPrincipal: '2b3c4d5e-6f7a-4b8c-9d0e-f1a2b3c4d5e6' })
+    const before = blocking ? [] : [global]
+    const after = blocking ? [global, other] : [other]
+    let finish!: (result: AssistantReachBlocksResult) => void
+    bridge.listBlocks.mockResolvedValueOnce({ ok: true, blocks: before })
+      .mockImplementationOnce(() => new Promise(resolve => (finish = resolve)))
+      .mockResolvedValueOnce({ ok: true, blocks: after })
+    bridge.block.mockResolvedValueOnce({ ok: true, receipt: { visitorMxid: binh, blockAllAssistants: true } })
+    const first = renderHook(() => useAssistantReachBlocks(snapshot(), assistantId))
+    await waitFor(() => expect(first.result.current.view.status).toBe('ready'))
+    const second = renderHook(() => useAssistantReachBlocks(snapshot(), otherAssistantId))
+    const account = () => owner + '|DEV'
+
+    await act(async () => {
+      if (blocking) {
+        await blockFromAssistant(snapshot(), { assistantId, visitorMxid: binh, blockAllAssistants: true }, account)
+      } else {
+        await unblockFromAssistant(snapshot(), { assistantId, visitorMxid: binh, unblockAllAssistants: true }, account)
+      }
+    })
+    await act(async () => finish({ ok: true, blocks: before }))
+    expect(second.result.current.view).toEqual({ status: 'ready', blocks: after })
   })
 
   it('never offers itself for the owner or one of their assistants', async () => {

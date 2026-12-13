@@ -34,7 +34,6 @@ export type AssistantReachAudienceMode = (typeof ASSISTANT_REACH_AUDIENCE_MODES)
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const MXID_RE = /^@[^\s,]{1,255}:[^\s,]{1,255}$/
 const BOT_MXID_RE = /^@(?:agent|app)-/i
-const ISO_TIMESTAMP_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})$/i
 
 /** The assistant's audience policy, normalized. `supported` is false while Shell hides the reach fields. */
 export interface AssistantReachPolicy {
@@ -233,10 +232,6 @@ export function decodeAssistantReachPolicy(value: unknown): AssistantReachPolicy
   }
 }
 
-function isIsoTimestamp(value: unknown): value is string {
-  return typeof value === 'string' && ISO_TIMESTAMP_RE.test(value) && Number.isFinite(Date.parse(value))
-}
-
 /** Shell's block reply: `{blocked: true, visitorMxid, blockAllAssistants, roomsRevoked, roomsTotal}`. */
 export function decodeAssistantReachBlockReceipt(
   value: unknown,
@@ -269,7 +264,8 @@ export function decodeAssistantReachBlocksResponse(value: unknown): AssistantRea
       typeof item.visitorPrincipal !== 'string' ||
       !UUID_RE.test(item.visitorPrincipal) ||
       typeof item.blockAllAssistants !== 'boolean' ||
-      !isIsoTimestamp(item.blockedAt)
+      typeof item.blockedAt !== 'string' ||
+      !item.blockedAt.length
     ) {
       return null
     }
@@ -291,7 +287,8 @@ export function decodeAssistantReachBlocksResponse(value: unknown): AssistantRea
  */
 export function decodeAssistantReachUnblockResponse(
   value: unknown,
-  expectedVisitorMxid?: string
+  expectedVisitorMxid: string,
+  unblockAllAssistants = false
 ): AssistantReachUnblockResponse | null {
   if (
     !isPlainObject(value) ||
@@ -300,11 +297,12 @@ export function decodeAssistantReachUnblockResponse(
     value.unblocked !== !value.blocked ||
     typeof value.blockedAllAssistants !== 'boolean' ||
     (value.blockedAllAssistants && !value.blocked) ||
+    (unblockAllAssistants && value.blocked) ||
     typeof value.clearedRows !== 'number' ||
     !Number.isSafeInteger(value.clearedRows) ||
     value.clearedRows < 0 ||
     !isValidAssistantReachVisitorMxid(value.visitorMxid) ||
-    (expectedVisitorMxid !== undefined && value.visitorMxid !== expectedVisitorMxid)
+    value.visitorMxid !== expectedVisitorMxid
   ) {
     return null
   }
