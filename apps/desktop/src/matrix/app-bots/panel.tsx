@@ -163,7 +163,7 @@ export function AppBotPanel({
     directIntake: app.intake_profile !== undefined
   })
 
-  const manage = useAppManage({ app, bridge, hidden, screen: manageScreen, setupMounted, snapshot })
+  const manage = useAppManage({ app, bridge, hidden, locale, screen: manageScreen, setupMounted, snapshot })
 
   // Connect, Reconnect, Agree again: the panel's existing hand-off to the chat (its Connect button's).
   const handOffToChat = () => {

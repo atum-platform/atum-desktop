@@ -11,7 +11,8 @@
 
 import { appBotGuestState, type AppBotStatus } from '../../../shared/app-bot-status'
 import { appBotDisclosureVersion, type AppDescriptor } from '../../../shared/app-catalog'
-import { APP_INTAKE_DIRECT_PROFILE } from '../../../shared/app-intake'
+import { APP_INTAKE_DIRECT_PROFILE, type AppBotIntakeSetup, type AppBotIntakeTarget } from '../../../shared/app-intake'
+import type { MatrixSnapshot } from '../../../shared/matrix'
 
 type SetupApp = Pick<AppDescriptor, 'app' | 'bot' | 'has_history' | 'intake_profile' | 'link'>
 
@@ -50,6 +51,39 @@ export function appBotSetupUpdateOnly(app: Pick<SetupApp, 'app' | 'bot' | 'has_h
   )
 }
 
+/**
+ * The scoped target of the card's direct-intake setup read (`botIntakeSetup`): this app version,
+ * this owner and device, this room. The panel reads the same target the card does, so both observe
+ * one prerequisite (slice 5 R1, P1-2).
+ */
+export function appBotIntakeTarget(
+  app: Pick<AppDescriptor, 'app_version_id' | 'intake_profile'>,
+  locale: string,
+  snapshot: Pick<MatrixSnapshot, 'identity' | 'roomId'>
+): AppBotIntakeTarget {
+  const owner = snapshot.identity
+
+  return {
+    appVersionId: app.app_version_id,
+    profile: app.intake_profile ?? null,
+    locale,
+    ...(owner?.userId && owner.deviceId ? { owner: { userId: owner.userId, deviceId: owner.deviceId } } : {}),
+    ...(snapshot.roomId ? { roomId: snapshot.roomId } : {})
+  }
+}
+
+/** A direct-intake setup answer the card can act on, or null for anything else. */
+export function parseAppBotIntakeSetup(value: unknown): AppBotIntakeSetup | null {
+  const state = value && typeof value === 'object' ? (value as { state?: unknown }).state : undefined
+  const linkKey = value && typeof value === 'object' ? (value as { linkKey?: unknown }).linkKey : undefined
+
+  if (state === 'connect' || state === 'waiting') {
+    return { state }
+  }
+
+  return state === 'ready' && typeof linkKey === 'string' ? { state, linkKey } : null
+}
+
 /** Which of the card's two steps the person can reach in the chat right now. */
 export interface AppBotSetupReach {
   /** The card offers to connect the account (directly, or after agreeing to the disclosure). */
@@ -68,13 +102,21 @@ export const NO_SETUP_REACH: AppBotSetupReach = { connect: false, consent: false
 export function appBotSetupReach({
   app,
   status,
-  mounted
+  mounted,
+  directSetup
 }: {
   app: SetupApp
   status: AppBotStatus
   mounted: boolean
+  /**
+   * The card's direct-intake setup read. A direct-intake card reads it together with the status
+   * and shows nothing until both arrive, and it draws Connect only for `connect` (R1, P1-2).
+   */
+  directSetup?: AppBotIntakeSetup | null
 }): AppBotSetupReach {
-  if (!mounted || !app.bot) {
+  const directIntake = app.intake_profile === APP_INTAKE_DIRECT_PROFILE
+
+  if (!mounted || !app.bot || (directIntake && !directSetup)) {
     return NO_SETUP_REACH
   }
 
@@ -93,6 +135,7 @@ export function appBotSetupReach({
     connect:
       app.link.mode === 'external_account' &&
       status.link.state !== 'linked' &&
+      (!directIntake || directSetup?.state === 'connect') &&
       (!guest || guestState === 'ready')
   }
 }

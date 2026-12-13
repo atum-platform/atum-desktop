@@ -655,6 +655,9 @@ describe('slice 5: Connect, Reconnect and Agree again hand off to the chat (plan
 
   it('reaches the direct-intake app’s card even in a Bot API room, as the chat does', async () => {
     reads({ consent: 'required', link: 'never_linked' })
+    // The card reads its scoped intake setup with the status (R1 P1-2); the panel reads the same.
+    const botIntakeSetup = vi.fn(async () => ({ state: 'connect' }))
+    Object.assign((window.atumMatrix as unknown as Reads).apps, { botIntakeSetup })
     const onBackToChat = vi.fn()
     const app = withLink('never_linked', { transport_mode: 'bot_api' }, { intake_profile: 'atum.app-intake-direct/1' })
     render(handOffFrame({ app, botApiRoom: true, onBackToChat }))
@@ -662,6 +665,7 @@ describe('slice 5: Connect, Reconnect and Agree again hand off to the chat (plan
     const account = await openScreen(/^Atum connection: Not connected through Atum$/u, 'account')
     fireEvent.click(await within(account).findByRole('button', { name: 'Connect' }))
     expect(onBackToChat).toHaveBeenCalledTimes(1)
+    expect(botIntakeSetup).toHaveBeenCalledWith(app.app_id, expect.objectContaining({ appVersionId: app.app_version_id, profile: 'atum.app-intake-direct/1' }))
   })
 
   it('offers Agree again while withdrawn and hands off to the chat', async () => {

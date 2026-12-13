@@ -7,7 +7,15 @@ import type { AppBotStatus } from '../../../shared/app-bot-status'
 import type { AppDescriptor } from '../../../shared/app-catalog'
 import { APP_INTAKE_DIRECT_PROFILE } from '../../../shared/app-intake'
 
-import { appBotSetupGuest, appBotSetupMounted, appBotSetupReach, appBotSetupUpdateOnly, NO_SETUP_REACH } from './setup-reach'
+import {
+  appBotIntakeTarget,
+  appBotSetupGuest,
+  appBotSetupMounted,
+  appBotSetupReach,
+  appBotSetupUpdateOnly,
+  NO_SETUP_REACH,
+  parseAppBotIntakeSetup
+} from './setup-reach'
 
 // Account-settings plan §4.4 (slice 5). Every app here is unheard of: the reach is read from its
 // declarations and the bot status only.
@@ -109,10 +117,45 @@ describe('what the mounted card offers', () => {
     expect(appBotSetupReach({ app: unknownIntake, status: status('required'), mounted: true })).toEqual(NO_SETUP_REACH)
   })
 
-  it('runs the direct intake profile like any other card', () => {
+  it('runs the direct intake profile only with its setup read, and connects only where it says connect (R1 P1-2)', () => {
     const direct = app({ intake: APP_INTAKE_DIRECT_PROFILE })
     expect(appBotSetupUpdateOnly(direct, false)).toBe(false)
-    expect(appBotSetupReach({ app: direct, status: status('required'), mounted: true })).toEqual({ connect: true, consent: true })
+    // The card waits on both reads together: without the setup answer it shows nothing.
+    expect(appBotSetupReach({ app: direct, status: status('required'), mounted: true })).toEqual(NO_SETUP_REACH)
+    expect(appBotSetupReach({ app: direct, status: status('required'), mounted: true, directSetup: null })).toEqual(NO_SETUP_REACH)
+    expect(
+      appBotSetupReach({ app: direct, status: status('required'), mounted: true, directSetup: { state: 'connect' } })
+    ).toEqual({ connect: true, consent: true })
+    expect(
+      appBotSetupReach({ app: direct, status: status('revoked'), mounted: true, directSetup: { state: 'waiting' } })
+    ).toEqual({ connect: false, consent: true })
+    expect(
+      appBotSetupReach({ app: direct, status: status('accepted'), mounted: true, directSetup: { state: 'waiting' } })
+    ).toEqual(NO_SETUP_REACH)
+    expect(
+      appBotSetupReach({ app: direct, status: status('accepted'), mounted: true, directSetup: { state: 'connect' } })
+    ).toEqual({ connect: true, consent: false })
+    // A setup read never changes what a card without direct intake offers.
+    expect(appBotSetupReach({ app: app(), status: status('accepted', 'unlinked'), mounted: true, directSetup: { state: 'waiting' } })).toEqual({
+      connect: true,
+      consent: false
+    })
+  })
+
+  it('reads the direct setup at the card’s own scoped target', () => {
+    const snapshot = { identity: { userId: '@owner:test', deviceId: 'OWNER' }, roomId: '!dm:test' }
+    expect(appBotIntakeTarget({ app_version_id: 'v1', intake_profile: APP_INTAKE_DIRECT_PROFILE }, 'vi', snapshot)).toEqual({
+      appVersionId: 'v1', profile: APP_INTAKE_DIRECT_PROFILE, locale: 'vi',
+      owner: { userId: '@owner:test', deviceId: 'OWNER' }, roomId: '!dm:test'
+    })
+    expect(appBotIntakeTarget({ app_version_id: 'v1' }, 'en', { identity: null, roomId: null })).toEqual({
+      appVersionId: 'v1', profile: null, locale: 'en'
+    })
+    expect(parseAppBotIntakeSetup({ state: 'connect' })).toEqual({ state: 'connect' })
+    expect(parseAppBotIntakeSetup({ state: 'ready', linkKey: 'k' })).toEqual({ state: 'ready', linkKey: 'k' })
+    expect(parseAppBotIntakeSetup({ state: 'ready' })).toBeNull()
+    expect(parseAppBotIntakeSetup({ state: 'done' })).toBeNull()
+    expect(parseAppBotIntakeSetup(undefined)).toBeNull()
   })
 
   it('checks a guest-enabled card per action: agree while the guest chat waits, connect once it is ready', () => {

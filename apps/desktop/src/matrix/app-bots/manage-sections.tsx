@@ -7,6 +7,7 @@ import { ChevronRight, ExternalLink } from '@/lib/icons'
 
 import { type AppBotStatus, parseAppBotStatus } from '../../../shared/app-bot-status'
 import { APP_ABOUT_LINK_FIELDS, type AppAboutLinkField, type AppDescriptor, appLocalizedCopy } from '../../../shared/app-catalog'
+import { APP_INTAKE_DIRECT_PROFILE, type AppBotIntakeSetup } from '../../../shared/app-intake'
 import { appPublicUrlHost, isAppPublicUrl } from '../../../shared/app-public-url'
 import type { MatrixAppMenu, MatrixSnapshot } from '../../../shared/matrix'
 import {
@@ -38,7 +39,8 @@ import {
   type WithdrawRecord
 } from './account-state'
 import type { ManageWords } from './panel-copy'
-import { type AppBotSetupReach, appBotSetupReach, NO_SETUP_REACH } from './setup-reach'
+import { appBotIntakeTarget, type AppBotSetupReach, appBotSetupReach, NO_SETUP_REACH, parseAppBotIntakeSetup } from './setup-reach'
+import { appBotSetupScope, requestAppBotSetupRefresh } from './setup-refresh'
 
 /** The Atum-owned screens a home row opens inside the panel. */
 export type ManageScreen = 'account' | 'permissions' | 'about'
@@ -98,6 +100,7 @@ export function useAppManage({
   app,
   bridge,
   hidden,
+  locale = 'en',
   screen = null,
   setupMounted = false,
   snapshot
@@ -105,6 +108,8 @@ export function useAppManage({
   app: AppDescriptor
   bridge: AppsBridge | undefined
   hidden: boolean
+  /** The locale the chat's setup card reads its direct-intake setup in. */
+  locale?: string
   /** The management screen open now: a dialog never outlives the screen it opened on. */
   screen?: ManageScreen | null
   /** The chat mounts its setup card for this app (`appBotSetupMounted`, §4.4). */
@@ -163,6 +168,14 @@ export function useAppManage({
 
     return remembered ? { ...remembered, announce: false, observedAfter: false } : undefined
   })
+
+  // The direct-intake card reads its setup together with the status and offers nothing until both
+  // land (R1, P1-2): the panel observes the same scoped read, under the same reconciliation.
+  const directIntake = app.intake_profile === APP_INTAKE_DIRECT_PROFILE
+  const readsSetup = setupMounted && directIntake && Boolean(app.bot) && Boolean(bridge?.botIntakeSetup)
+  const [setup, setSetup] = useState<LiveRead<AppBotIntakeSetup> | null>(() => (readsSetup ? { status: 'loading' } : null))
+  const intakeTarget = useRef(appBotIntakeTarget(app, locale, snapshot))
+  intakeTarget.current = appBotIntakeTarget(app, locale, snapshot)
 
   const [withdraw, setWithdraw] = useState<WithdrawRecord | undefined>()
   const [busy, setBusy] = useState<'disconnect' | 'withdraw' | null>(null)
@@ -253,9 +266,39 @@ export function useAppManage({
         setDisconnect(previous => (previous ? { ...previous, observedAfter: true } : previous))
       }
 
+      if (readsSetup && bridge?.botIntakeSetup) {
+        const read = bridge.botIntakeSetup
+        const target = intakeTarget.current
+        setSetup(previous => ({ status: 'loading', ...cachedOf(previous) }))
+
+        reads.push(
+          (async () => {
+            let value: AppBotIntakeSetup | null = null
+
+            try {
+              value = parseAppBotIntakeSetup(await read(app.app_id, target))
+            } catch {
+              value = null
+            }
+
+            if (!current(captured, mine)) {
+              return
+            }
+
+            if (!value) {
+              setSetup(previous => ({ status: 'failed', ...cachedOf(previous) }))
+
+              return
+            }
+
+            setSetup({ status: 'ok', value, round: mine })
+          })()
+        )
+      }
+
       await Promise.all(reads)
     },
-    [app.app_id, hasBot, bridge, current, readsConnection]
+    [app.app_id, hasBot, bridge, current, readsConnection, readsSetup]
   )
 
   // What changes the answer: the binding, the catalog's facts for this app, and the link flow
@@ -401,10 +444,24 @@ export function useAppManage({
 
   // What the chat's setup card can do (§4.4): known unreachable when the card is not mounted or the
   // status cannot be read; unknown (nothing drawn yet) while the status read is under way.
+  // A direct-intake card also waits on its setup read: unknown while it is under way, known
+  // unreachable when it fails or cannot be made, and Connect only where the card draws it (P1-2).
+  const setupReach = (value: AppBotStatus): AppBotSetupReach | null => {
+    if (!directIntake) {
+      return appBotSetupReach({ app, status: value, mounted: true })
+    }
+
+    if (setup?.status === 'ok') {
+      return appBotSetupReach({ app, status: value, mounted: true, directSetup: setup.value })
+    }
+
+    return setup?.status === 'loading' ? null : NO_SETUP_REACH
+  }
+
   const reach: AppBotSetupReach | null = !setupMounted || !bridge
     ? NO_SETUP_REACH
     : status?.status === 'ok'
-      ? appBotSetupReach({ app, status: status.value, mounted: true })
+      ? setupReach(status.value)
       : status?.status === 'failed' || !status
         ? NO_SETUP_REACH
         : null
@@ -449,6 +506,8 @@ export function useAppManage({
     },
     checkAgain: () => void reconcile(bindingRef.current),
     handOff: () => {
+      // The chat's card for this exact owner, room and app version reads again from the start (P1-1).
+      requestAppBotSetupRefresh(appBotSetupScope(app, snapshot))
       setDisconnect(previous => {
         if (!previous) {
           return previous

@@ -30,7 +30,8 @@ import type { MatrixSnapshot } from '../../../shared/matrix'
 import { appOnboardingCopy, appOnboardingTerms } from '../../../shared/matrix-app-onboarding-copy'
 import { matrixDisplayMode } from '../../../shared/matrix-display-preferences'
 
-import { appBotSetupGuest, appBotSetupUpdateOnly } from './setup-reach'
+import { appBotIntakeTarget, appBotSetupGuest, appBotSetupUpdateOnly } from './setup-reach'
+import { appBotSetupScope, useAppBotSetupRefresh } from './setup-refresh'
 import { AppStartDialog } from './start-dialog'
 
 function parseBotStatus(value: unknown): AppBotStatus {
@@ -353,11 +354,14 @@ function AppBotSetup({ app, snapshot, onReadyChange }: AppBotSetupCardProps) {
   const ownerUserId = snapshot.identity?.userId
   const ownerDeviceId = snapshot.identity?.deviceId
   const roomId = snapshot.roomId
-  const intakeTarget = useMemo(() => ({
-    appVersionId: app.app_version_id, profile: app.intake_profile ?? null, locale,
-    ...(ownerUserId && ownerDeviceId ? { owner: { userId: ownerUserId, deviceId: ownerDeviceId } } : {}),
-    ...(roomId ? { roomId } : {})
-  }), [app.app_version_id, app.intake_profile, locale, ownerUserId, ownerDeviceId, roomId])
+  const intakeTarget = useMemo(() => appBotIntakeTarget(
+    { app_version_id: app.app_version_id, intake_profile: app.intake_profile }, locale,
+    { identity: ownerUserId && ownerDeviceId ? { userId: ownerUserId, deviceId: ownerDeviceId } : null, roomId }
+  ), [app.app_version_id, app.intake_profile, locale, ownerUserId, ownerDeviceId, roomId])
+
+  // The panel handed off to this card (Connect, Reconnect, Agree again): consent or the link
+  // changed there without changing anything this card reads by, so read again from the start.
+  const handOff = useAppBotSetupRefresh(appBotSetupScope(app, snapshot))
 
   const readStatus = useCallback(async () => {
     if (!bridge) {
@@ -616,7 +620,7 @@ function AppBotSetup({ app, snapshot, onReadyChange }: AppBotSetupCardProps) {
       statusRead.current += 1
       latestStatusRead.current = undefined
     }
-  }, [applyStatus, botAvailable, bridge, linkReset, onReadyChange, readStatus, snapshot.state])
+  }, [applyStatus, botAvailable, bridge, handOff, linkReset, onReadyChange, readStatus, snapshot.state])
 
   const consentAccepted =
     status?.consent.state === 'accepted' && status.consent.disclosure_version === shownDisclosureVersion
