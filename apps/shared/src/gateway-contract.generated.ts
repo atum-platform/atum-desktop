@@ -128,7 +128,7 @@ export interface MemoryRespondResult {
 export interface PeopleFactsRespondParams {
   session_id: string
   request_id: string
-  turn_id?: string | null
+  turn_id: string
   result: string
 }
 export interface PeopleFactsRespondResult {

@@ -27405,16 +27405,8 @@
             "type": "string"
           },
           "turn_id": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "title": "Turn Id"
+            "title": "Turn Id",
+            "type": "string"
           },
           "result": {
             "title": "Result",
@@ -27424,6 +27416,7 @@
         "required": [
           "session_id",
           "request_id",
+          "turn_id",
           "result"
         ],
         "title": "PeopleFactsRespondParams",

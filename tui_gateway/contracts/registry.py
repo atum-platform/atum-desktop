@@ -25,6 +25,7 @@ class MethodContract:
     params: type[Params]
     result: type[Result]
     doc: str = ""
+    redact_errors: bool = False
 
 
 @dataclass(frozen=True)
@@ -60,8 +61,15 @@ def _declare(table: dict, entry) -> None:
     table[entry.name] = entry
 
 
-def method(name: str, *, params: type[Params], result: type[Result], doc: str = "") -> MethodContract:
-    entry = MethodContract(name, params, result, doc)
+def method(
+    name: str,
+    *,
+    params: type[Params],
+    result: type[Result],
+    doc: str = "",
+    redact_errors: bool = False,
+) -> MethodContract:
+    entry = MethodContract(name, params, result, doc, redact_errors=redact_errors)
     _declare(METHODS, entry)
     return entry
 
@@ -96,10 +104,25 @@ class ContractViolation(AssertionError):
     """A result or payload the gateway produced does not match its declared contract."""
 
 
-def _report(kind: str, name: str, exc: ValidationError) -> None:
+def _format_validation_error(exc: ValidationError, *, redact_values: bool) -> str:
+    if not redact_values:
+        return str(exc)
+    parts: list[str] = []
+    for err in exc.errors(include_input=False, include_url=False):
+        loc = ".".join(str(p) for p in err.get("loc", ())) or "params"
+        err_type = err.get("type") or "validation_error"
+        msg = err.get("msg") or "invalid"
+        parts.append(f"{loc} ({err_type}): {msg}")
+    return "; ".join(parts) or "validation failed"
+
+
+def _report(kind: str, name: str, exc: ValidationError, *, redact_values: bool = False) -> None:
+    detail = _format_validation_error(exc, redact_values=redact_values)
     if STRICT:
-        raise ContractViolation(f"{kind} {name!r} violates its contract: {exc}") from exc
-    logger.error("%s %r violates its wire contract: %s", kind, name, exc)
+        if redact_values:
+            raise ContractViolation(f"{kind} {name!r} violates its contract: {detail}") from None
+        raise ContractViolation(f"{kind} {name!r} violates its contract: {detail}") from exc
+    logger.error("%s %r violates its wire contract: %s", kind, name, detail)
 
 
 def validate_params(contract: MethodContract | ServerRequestContract, params: dict) -> tuple[dict | None, str | None]:
@@ -142,14 +165,24 @@ def check_params_accepted(contract: MethodContract | ServerRequestContract, para
     try:
         contract.params.model_validate(params)
     except ValidationError as exc:
-        _report("params accepted by", contract.name, exc)
+        _report(
+            "params accepted by",
+            contract.name,
+            exc,
+            redact_values=bool(getattr(contract, "redact_errors", False)),
+        )
 
 
 def check_result(contract: MethodContract | ServerRequestContract, result: dict) -> None:
     try:
         contract.result.model_validate(result)
     except ValidationError as exc:
-        _report("result of", contract.name, exc)
+        _report(
+            "result of",
+            contract.name,
+            exc,
+            redact_values=bool(getattr(contract, "redact_errors", False)),
+        )
 
 
 def check_payload(name: str, payload: dict | None) -> None:

@@ -106,7 +106,13 @@ class GatewayPeopleFactsBridge:
             return ""
         request_id = "people-facts-" + str(uuid.uuid4())
         event = threading.Event()
-        slot: dict[str, Any] = {"event": event, "turn_id": self.turn_id, "result": None}
+        deadline = time.monotonic() + self.timeout_seconds
+        slot: dict[str, Any] = {
+            "event": event,
+            "turn_id": self.turn_id,
+            "deadline": deadline,
+            "result": None,
+        }
         with self.lock:
             if self.closed:
                 return ""
@@ -119,15 +125,19 @@ class GatewayPeopleFactsBridge:
                 return ""
             if emitted is False:
                 return ""
-            deadline = time.monotonic() + self.timeout_seconds
-            while not event.wait(0.02):
-                if (
-                    time.monotonic() >= deadline
-                    or not self.live()
-                    or (cancel_event is not None and cancel_event.is_set())
-                ):
+            while True:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0.0:
                     return ""
-            if not self.live() or (cancel_event is not None and cancel_event.is_set()):
+                if event.wait(min(0.02, remaining)):
+                    break
+                if not self.live() or (cancel_event is not None and cancel_event.is_set()):
+                    return ""
+            if (
+                time.monotonic() > deadline
+                or not self.live()
+                or (cancel_event is not None and cancel_event.is_set())
+            ):
                 return ""
             result = slot.get("result")
             if not isinstance(result, dict) or result.get("ok") is not True:
@@ -148,7 +158,7 @@ class GatewayPeopleFactsBridge:
             or len(raw.encode("utf-8")) > PEOPLE_FACTS_MAX_BYTES
         ):
             return False
-        if turn_id is not None and turn_id != self.turn_id:
+        if not isinstance(turn_id, str) or not turn_id or turn_id != self.turn_id:
             return False
         try:
             value = json.loads(raw)
@@ -171,7 +181,12 @@ class GatewayPeopleFactsBridge:
             if self.closed:
                 return False
             slot = self.pending.get(request_id)
-            if slot is None or slot["turn_id"] != self.turn_id or slot["event"].is_set():
+            if (
+                slot is None
+                or slot["turn_id"] != self.turn_id
+                or slot["event"].is_set()
+                or time.monotonic() > slot["deadline"]
+            ):
                 return False
             slot["result"] = value
             slot["event"].set()

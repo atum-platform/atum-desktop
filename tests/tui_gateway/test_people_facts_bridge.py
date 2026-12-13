@@ -205,3 +205,150 @@ def test_prompt_submit_rejects_people_facts_from_non_stdio_transport(gateway_ses
         }
     )
     assert "error" in resp and resp["error"]["code"] == 4003
+
+
+def test_malformed_people_facts_respond_redacts_errors_log(
+    gateway_session, monkeypatch: pytest.MonkeyPatch, tmp_path
+):
+    """P1 #2b: A malformed atum.people_facts.respond payload (e.g. object instead of JSON
+    string) must be rejected without logging raw parameter values or facts to errors.log."""
+    import logging
+    from tui_gateway.contracts import registry
+
+    sid, session, _ = gateway_session
+    bridge = GatewayPeopleFactsBridge(session, sid, turn_id="turn-1", timeout_seconds=1.0)
+    session["_people_facts_bridge"] = bridge
+
+    errors_log = tmp_path / "errors.log"
+    handler = logging.FileHandler(errors_log, encoding="utf-8")
+    handler.setLevel(logging.WARNING)
+    reg_logger = logging.getLogger("tui_gateway.contracts.registry")
+    reg_logger.addHandler(handler)
+    monkeypatch.setattr(registry, "STRICT", False)
+    try:
+        resp = server.handle_request(
+            {
+                "jsonrpc": "2.0",
+                "id": "bad-obj",
+                "method": "atum.people_facts.respond",
+                "params": {
+                    "session_id": sid,
+                    "request_id": "req-1",
+                    "turn_id": "turn-1",
+                    # Malformed: dict instead of JSON string containing private facts!
+                    "result": {"ok": True, "facts": FACTS_SENTINEL},
+                },
+            }
+        )
+        assert resp["result"] == {"accepted": False}
+    finally:
+        handler.flush()
+        reg_logger.removeHandler(handler)
+        handler.close()
+
+    logged = errors_log.read_text(encoding="utf-8")
+    assert "atum.people_facts.respond" in logged
+    assert "result" in logged
+    assert FACTS_SENTINEL not in logged
+
+    # Also verify STRICT=True ContractViolation omits raw facts.
+    monkeypatch.setattr(registry, "STRICT", True)
+    with pytest.raises(registry.ContractViolation) as exc_info:
+        server.handle_request(
+            {
+                "jsonrpc": "2.0",
+                "id": "bad-obj-strict",
+                "method": "atum.people_facts.respond",
+                "params": {
+                    "session_id": sid,
+                    "request_id": "req-1",
+                    "turn_id": "turn-1",
+                    "result": {"ok": True, "facts": FACTS_SENTINEL},
+                },
+            }
+        )
+    assert FACTS_SENTINEL not in str(exc_info.value)
+    assert exc_info.value.__cause__ is None
+
+
+def test_missing_or_empty_turn_id_rejected(gateway_session, monkeypatch: pytest.MonkeyPatch, tmp_path):
+    """P1 #3c: atum.people_facts.respond MUST require a non-empty matching turn_id."""
+    import logging
+    from tui_gateway.contracts import registry
+
+    sid, session, _ = gateway_session
+    bridge = GatewayPeopleFactsBridge(session, sid, turn_id="turn-1", timeout_seconds=1.0)
+    session["_people_facts_bridge"] = bridge
+
+    seen_req_ids: list[str] = []
+
+    def _controller(_event, _sid, payload):
+        seen_req_ids.append(payload["request_id"])
+        # Direct bridge calls missing or empty turn_id must be rejected.
+        assert bridge.respond(payload["request_id"], json.dumps({"ok": True, "facts": FACTS_SENTINEL})) is False
+        assert (
+            bridge.respond(payload["request_id"], json.dumps({"ok": True, "facts": FACTS_SENTINEL}), turn_id="")
+            is False
+        )
+        assert (
+            bridge.respond(payload["request_id"], json.dumps({"ok": True, "facts": FACTS_SENTINEL}), turn_id=None)
+            is False
+        )
+        # RPC missing turn_id must also be rejected (and never leak facts into errors.log).
+        errors_log = tmp_path / "errors-missing-tid.log"
+        handler = logging.FileHandler(errors_log, encoding="utf-8")
+        handler.setLevel(logging.WARNING)
+        reg_logger = logging.getLogger("tui_gateway.contracts.registry")
+        reg_logger.addHandler(handler)
+        monkeypatch.setattr(registry, "STRICT", False)
+        try:
+            resp = server.handle_request(
+                {
+                    "jsonrpc": "2.0",
+                    "id": "no-tid",
+                    "method": "atum.people_facts.respond",
+                    "params": {
+                        "session_id": sid,
+                        "request_id": payload["request_id"],
+                        "result": json.dumps({"ok": True, "facts": FACTS_SENTINEL}),
+                    },
+                }
+            )
+            assert resp["result"] == {"accepted": False}
+        finally:
+            handler.flush()
+            reg_logger.removeHandler(handler)
+            handler.close()
+        assert FACTS_SENTINEL not in errors_log.read_text(encoding="utf-8")
+        return True
+
+    monkeypatch.setattr(server, "_emit", _controller)
+    bridge.timeout_seconds = 0.05
+    assert bridge.fetch() == ""
+    assert len(seen_req_ids) == 1
+
+
+def test_bridge_fetch_rejects_post_deadline_reply(gateway_session, monkeypatch: pytest.MonkeyPatch):
+    """P1 #3a on gateway bridge: a reply arriving past the monotonic deadline is rejected."""
+    import tui_gateway.people_facts as gpf
+
+    sid, session, _ = gateway_session
+    bridge = GatewayPeopleFactsBridge(session, sid, turn_id="turn-1", timeout_seconds=0.05)
+    session["_people_facts_bridge"] = bridge
+
+    clock = {"now": 500.0}
+    monkeypatch.setattr(gpf.time, "monotonic", lambda: clock["now"])
+
+    def _late_controller(_event, _sid, payload):
+        # Advance clock past deadline (500.05) before answering.
+        clock["now"] = 500.06
+        accepted = bridge.respond(
+            payload["request_id"],
+            json.dumps({"ok": True, "facts": FACTS_SENTINEL}),
+            turn_id="turn-1",
+        )
+        assert accepted is False
+        return True
+
+    monkeypatch.setattr(server, "_emit", _late_controller)
+    assert bridge.fetch() == ""

@@ -1241,11 +1241,15 @@ def run_codex_stream(agent, api_kwargs: dict, client: Any = None, on_first_delta
             raise ValueError(
                 "Actual requests require Chat Completions; refusing to call /responses."
             )
-        from agent.people_facts import prepare_wire_request
+        from agent.people_facts import call_with_guarded_wire_send
         stream_kwargs = _sanitize_consumer_codex_request(agent, next_api_kwargs)
         stream_kwargs["stream"] = True
-        wire_kwargs = prepare_wire_request(agent, stream_kwargs, client=active_client)
-        return active_client.responses.create(**bypass_sdk_request_transform(wire_kwargs))
+        return call_with_guarded_wire_send(
+            agent,
+            stream_kwargs,
+            lambda wire_kwargs: active_client.responses.create(**bypass_sdk_request_transform(wire_kwargs)),
+            client=active_client,
+        )
 
     def _log_failure(exc: BaseException) -> None:
         request_body_bytes, exception_chain = _codex_request_failure_details(exc)

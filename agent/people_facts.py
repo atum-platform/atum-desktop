@@ -13,10 +13,13 @@ turn. When (and only when) a provider is registered:
    checkpoints, managed Relay request intercepts, and the ATOF ``events.jsonl``
    sink.
 3. ONLY inside the final provider callback or stream factory,
-   ``prepare_wire_request`` resolves the registered provider once per turn
-   (bounded wait, cached in turn-local state, cleared unconditionally on turn
-   end) and substitutes the active marker on an isolated local deep copy (or
-   strips it when absent/empty/errored/timed out/non-isolated).
+   ``guarded_wire_send`` / ``call_with_guarded_wire_send`` resolves the
+   registered provider once per turn (strictly bounded wait, cached in
+   turn-local state, invalidated immediately on cancellation/abort or turn end),
+   substitutes the active marker on an isolated local deep copy, suppresses SDK
+   DEBUG logging and redacts any active-thread log records for the duration of
+   the send, and scrubs attached outgoing request bodies from any raised SDK
+   exception or returned stream/response object.
 4. Auxiliary / summary / compression / non-isolated call sites strip any stray
    marker on an isolated local copy so a raw marker never reaches any provider.
 """
@@ -27,6 +30,7 @@ import contextlib
 import contextvars
 import copy
 import inspect
+import json
 import logging
 import re
 import secrets
@@ -54,11 +58,15 @@ _PASSTHROUGH_TOP_LEVEL_KEYS = frozenset({"timeout", "http_client"})
 # Responses (Codex), and AWS Bedrock Converse content lists.
 _TEXT_BLOCK_TYPES = frozenset({"text", "input_text", "output_text"})
 
+# SDK / HTTP transport logger prefixes whose DEBUG logs serialize wire requests.
+_WIRE_SDK_LOGGER_PREFIXES = ("anthropic", "openai", "httpx", "httpcore", "botocore", "urllib3")
+
 
 @dataclass
 class _ProviderBinding:
     provider: Callable[..., Any]
     timeout_seconds: float
+    is_active: Callable[[], bool] | None = None
     token: object = field(default_factory=object)
 
 
@@ -68,6 +76,7 @@ class _TurnState:
     marker: str
     provider: Callable[..., Any] | None
     timeout_seconds: float
+    is_active: Callable[[], bool] | None = None
     resolve_lock: threading.Lock = field(default_factory=threading.Lock)
     cancel_event: threading.Event = field(default_factory=threading.Event)
     resolved: bool = False
@@ -78,6 +87,213 @@ class _TurnState:
 _LOCK = threading.Lock()
 _PROVIDERS: dict[int, list[_ProviderBinding]] = {}
 _ACTIVE_TURNS: dict[int, _TurnState] = {}
+
+# Thread-scoped wire-send log guard (installed lazily once on logging.Logger.handle).
+_WIRE_LOG_FACTS: dict[int, list[str]] = {}
+_LOGGER_HANDLE_LOCK = threading.Lock()
+_LOGGER_HANDLE_INSTALLED = False
+_ORIG_LOGGER_HANDLE: Callable[[logging.Logger, logging.LogRecord], None] | None = None
+
+
+def _is_wire_sdk_logger(name: str) -> bool:
+    for prefix in _WIRE_SDK_LOGGER_PREFIXES:
+        if name == prefix or name.startswith(prefix + "."):
+            return True
+    return False
+
+
+def _redaction_needles(facts_list: list[str]) -> list[str]:
+    needles: list[str] = []
+    seen: set[str] = set()
+    for facts in facts_list:
+        if not facts:
+            continue
+        candidates = [facts]
+        try:
+            escaped_json = json.dumps(facts)[1:-1]
+            if escaped_json:
+                candidates.append(escaped_json)
+        except Exception:
+            pass
+        escaped_repr = repr(facts)[1:-1]
+        if escaped_repr:
+            candidates.append(escaped_repr)
+        for line in facts.splitlines():
+            stripped = line.strip()
+            if len(stripped) >= 4:
+                candidates.append(stripped)
+        for item in candidates:
+            if item and item not in seen:
+                seen.add(item)
+                needles.append(item)
+    needles.sort(key=len, reverse=True)
+    return needles
+
+
+def _guarded_logger_handle(self: logging.Logger, record: logging.LogRecord) -> None:
+    active_facts = _WIRE_LOG_FACTS.get(threading.get_ident())
+    orig = _ORIG_LOGGER_HANDLE
+    if not active_facts:
+        if orig is not None:
+            orig(self, record)
+        return
+    if record.levelno <= logging.DEBUG and _is_wire_sdk_logger(self.name):
+        return
+    if record.exc_info and isinstance(record.exc_info, tuple) and len(record.exc_info) >= 2:
+        exc_val = record.exc_info[1]
+        if isinstance(exc_val, BaseException):
+            scrub_wire_object(exc_val)
+    try:
+        message = record.getMessage()
+    except Exception:
+        message = ""
+    if message:
+        needles = _redaction_needles(active_facts)
+        redacted = message
+        changed = False
+        for needle in needles:
+            if needle in redacted:
+                redacted = redacted.replace(needle, "[REDACTED]")
+                changed = True
+        if changed:
+            record.msg = redacted
+            record.args = ()
+    if orig is not None:
+        orig(self, record)
+
+
+def _ensure_wire_log_guard_installed() -> None:
+    global _LOGGER_HANDLE_INSTALLED, _ORIG_LOGGER_HANDLE
+    if _LOGGER_HANDLE_INSTALLED:
+        return
+    with _LOGGER_HANDLE_LOCK:
+        if _LOGGER_HANDLE_INSTALLED:
+            return
+        _ORIG_LOGGER_HANDLE = logging.Logger.handle
+        logging.Logger.handle = _guarded_logger_handle  # type: ignore[assignment]
+        _LOGGER_HANDLE_INSTALLED = True
+
+
+def _push_wire_log_guard(facts_block: str) -> None:
+    _ensure_wire_log_guard_installed()
+    tid = threading.get_ident()
+    with _LOGGER_HANDLE_LOCK:
+        _WIRE_LOG_FACTS.setdefault(tid, []).append(facts_block)
+
+
+def _pop_wire_log_guard() -> None:
+    tid = threading.get_ident()
+    with _LOGGER_HANDLE_LOCK:
+        stack = _WIRE_LOG_FACTS.get(tid)
+        if stack:
+            stack.pop()
+            if not stack:
+                _WIRE_LOG_FACTS.pop(tid, None)
+
+
+def _scrub_httpx_request(req: Any) -> None:
+    if req is None:
+        return
+    with contextlib.suppress(Exception):
+        if hasattr(req, "_content"):
+            req._content = b""
+    with contextlib.suppress(Exception):
+        if hasattr(req, "stream"):
+            try:
+                import httpx
+
+                req.stream = httpx.ByteStream(b"")
+            except Exception:
+                stream_obj = getattr(req, "stream", None)
+                if stream_obj is not None and hasattr(stream_obj, "_stream"):
+                    stream_obj._stream = b""
+                else:
+                    req.stream = None
+    for attr in ("body", "data", "json"):
+        with contextlib.suppress(Exception):
+            if hasattr(req, attr):
+                val = getattr(req, attr)
+                if isinstance(val, bytes):
+                    setattr(req, attr, b"")
+                elif isinstance(val, str):
+                    setattr(req, attr, "")
+                elif isinstance(val, dict):
+                    setattr(req, attr, {})
+
+
+def _scrub_final_request_options(opts: Any) -> None:
+    if opts is None:
+        return
+    if not (hasattr(opts, "json_data") or hasattr(opts, "extra_json")):
+        return
+    for attr in ("json_data", "extra_json", "content"):
+        with contextlib.suppress(Exception):
+            if hasattr(opts, attr):
+                object.__setattr__(opts, attr, None)
+
+
+def scrub_wire_object(obj: Any) -> None:
+    """Scrub outgoing request bodies from SDK exceptions, httpx objects, and stream wrappers.
+
+    Preserves HTTP status codes, headers, URLs, methods, error messages, and retryability
+    metadata while guaranteeing no outgoing substituted facts remain attached to exceptions
+    or live stream objects returned across middleware/error-hook boundaries.
+    """
+    if obj is None:
+        return
+    visited: set[int] = set()
+    stack: list[Any] = [obj]
+    steps = 0
+    while stack and steps < 128:
+        cur = stack.pop()
+        if cur is None:
+            continue
+        oid = id(cur)
+        if oid in visited:
+            continue
+        visited.add(oid)
+        steps += 1
+
+        # 1. Request-shaped objects (httpx.Request or duck-typed request)
+        if hasattr(cur, "_content") and hasattr(cur, "stream") and hasattr(cur, "method"):
+            _scrub_httpx_request(cur)
+            continue
+
+        # 2. SDK FinalRequestOptions holding json_data / extra_json / content
+        if hasattr(cur, "json_data") or hasattr(cur, "extra_json"):
+            _scrub_final_request_options(cur)
+
+        # 3. Response-shaped objects (httpx.Response -> _request / next_request / history)
+        for attr in ("_request", "request", "next_request"):
+            with contextlib.suppress(Exception):
+                attached = getattr(cur, attr, None)
+                if attached is not None:
+                    if isinstance(attached, dict):
+                        with contextlib.suppress(Exception):
+                            setattr(cur, attr, None)
+                    else:
+                        _scrub_httpx_request(attached)
+                        stack.append(attached)
+        with contextlib.suppress(Exception):
+            history = getattr(cur, "history", None)
+            if isinstance(history, (list, tuple)):
+                stack.extend(history)
+
+        # 4. Exceptions & stream wrappers
+        for attr in ("response", "_response", "_raw_response", "_raw_stream", "_options", "_stream"):
+            with contextlib.suppress(Exception):
+                child = getattr(cur, attr, None)
+                if child is not None:
+                    stack.append(child)
+
+        if isinstance(cur, BaseException):
+            if cur.__cause__ is not None:
+                stack.append(cur.__cause__)
+            if cur.__context__ is not None:
+                stack.append(cur.__context__)
+            nested = getattr(cur, "exceptions", None)
+            if isinstance(nested, (list, tuple)):
+                stack.extend(nested)
 
 
 def _clamp_timeout(timeout_seconds: float | None) -> float:
@@ -96,17 +312,29 @@ def _new_marker() -> str:
     return f"{PEOPLE_FACTS_MARKER_PREFIX}{secrets.token_hex(16)}{PEOPLE_FACTS_MARKER_SUFFIX}"
 
 
-def _lookup_provider_locked(agent: Any) -> tuple[Callable[..., Any], float] | None:
+def _infer_is_active(
+    provider: Callable[..., Any],
+    is_active: Callable[[], bool] | None,
+) -> Callable[[], bool] | None:
+    if callable(is_active):
+        return is_active
+    owner = getattr(provider, "__self__", None)
+    live = getattr(owner, "live", None)
+    return live if callable(live) else None
+
+
+def _lookup_provider_locked(agent: Any) -> tuple[Callable[..., Any], float, Callable[[], bool] | None] | None:
     if agent is None:
         return None
     stack = _PROVIDERS.get(id(agent))
     if stack:
         top = stack[-1]
-        return top.provider, top.timeout_seconds
+        return top.provider, top.timeout_seconds, top.is_active
     attr = getattr(agent, "_people_facts_provider", None)
     if callable(attr):
         timeout = _clamp_timeout(getattr(agent, "_people_facts_timeout_seconds", None))
-        return attr, timeout
+        is_active = _infer_is_active(attr, getattr(agent, "_people_facts_is_active", None))
+        return attr, timeout, is_active
     return None
 
 
@@ -115,11 +343,16 @@ def register_people_facts_provider(
     provider: Callable[..., Any],
     *,
     timeout_seconds: float = PEOPLE_FACTS_DEFAULT_TIMEOUT_SECONDS,
+    is_active: Callable[[], bool] | None = None,
 ) -> object:
     """Register a people-facts provider callable for ``agent``; returns an opaque token."""
     if agent is None or not callable(provider):
         raise ValueError("agent and callable provider are required")
-    binding = _ProviderBinding(provider=provider, timeout_seconds=_clamp_timeout(timeout_seconds))
+    binding = _ProviderBinding(
+        provider=provider,
+        timeout_seconds=_clamp_timeout(timeout_seconds),
+        is_active=_infer_is_active(provider, is_active),
+    )
     with _LOCK:
         _PROVIDERS.setdefault(id(agent), []).append(binding)
     return binding.token
@@ -150,9 +383,12 @@ def bind_people_facts_provider(
     provider: Callable[..., Any],
     *,
     timeout_seconds: float = PEOPLE_FACTS_DEFAULT_TIMEOUT_SECONDS,
+    is_active: Callable[[], bool] | None = None,
 ) -> Iterator[None]:
     """Bind ``provider`` for ``agent`` for the duration of the context, clearing all turn state on exit."""
-    token = register_people_facts_provider(agent, provider, timeout_seconds=timeout_seconds)
+    token = register_people_facts_provider(
+        agent, provider, timeout_seconds=timeout_seconds, is_active=is_active
+    )
     try:
         yield
     finally:
@@ -175,6 +411,24 @@ def _close_state(state: _TurnState | None) -> None:
     state.cancel_event.set()
     state.cached_block = ""
     state.provider = None
+    state.is_active = None
+
+
+def _safe_is_active(predicate: Callable[[], bool] | None) -> bool:
+    if predicate is None:
+        return True
+    try:
+        return bool(predicate())
+    except Exception:
+        return False
+
+
+def _state_is_cancelled(agent: Any, state: _TurnState) -> bool:
+    if state.closed or state.cancel_event.is_set() or getattr(agent, "_interrupt_requested", False):
+        return True
+    if not _safe_is_active(state.is_active):
+        return True
+    return False
 
 
 def begin_people_facts_turn(agent: Any) -> str | None:
@@ -187,12 +441,13 @@ def begin_people_facts_turn(agent: Any) -> str | None:
         found = _lookup_provider_locked(agent)
         if found is None:
             return None
-        provider, timeout_seconds = found
+        provider, timeout_seconds, is_active = found
         state = _TurnState(
             agent_id=agent_id,
             marker=_new_marker(),
             provider=provider,
             timeout_seconds=timeout_seconds,
+            is_active=is_active,
         )
         _ACTIVE_TURNS[agent_id] = state
         return state.marker
@@ -219,12 +474,13 @@ def get_turn_marker(agent: Any) -> str | None:
         found = _lookup_provider_locked(agent)
         if found is None:
             return None
-        provider, timeout_seconds = found
+        provider, timeout_seconds, is_active = found
         state = _TurnState(
             agent_id=agent_id,
             marker=_new_marker(),
             provider=provider,
             timeout_seconds=timeout_seconds,
+            is_active=is_active,
         )
         _ACTIVE_TURNS[agent_id] = state
         return state.marker
@@ -388,11 +644,13 @@ def _normalize_facts_block(raw: Any) -> str:
 
 
 def _resolve_turn_facts(agent: Any, state: _TurnState) -> str:
-    """Resolve the turn's people-facts block at most once per turn with a bounded wait."""
-    if state.closed or getattr(agent, "_interrupt_requested", False):
+    """Resolve the turn's people-facts block at most once per turn with a strict bounded wait."""
+    if _state_is_cancelled(agent, state):
+        _close_state(state)
         return ""
     with state.resolve_lock:
-        if state.closed or getattr(agent, "_interrupt_requested", False):
+        if _state_is_cancelled(agent, state):
+            _close_state(state)
             return ""
         if state.resolved:
             return state.cached_block
@@ -415,24 +673,30 @@ def _resolve_turn_facts(agent: Any, state: _TurnState) -> str:
             finally:
                 done.set()
 
+        deadline = time.monotonic() + state.timeout_seconds
         thread = threading.Thread(target=_worker, name="people-facts-fetch", daemon=True)
         thread.start()
-        deadline = time.monotonic() + state.timeout_seconds
-        while not done.wait(0.02):
-            if (
-                state.closed
-                or state.cancel_event.is_set()
-                or getattr(agent, "_interrupt_requested", False)
-            ):
-                state.cancel_event.set()
-                return ""
-            if time.monotonic() >= deadline:
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0.0:
                 state.cancel_event.set()
                 state.resolved = True
                 state.cached_block = ""
                 return ""
+            if done.wait(min(0.02, remaining)):
+                break
+            if _state_is_cancelled(agent, state):
+                _close_state(state)
+                return ""
 
-        if state.closed or state.cancel_event.is_set() or getattr(agent, "_interrupt_requested", False):
+        # Strict post-completion checks: reject callbacks finishing past deadline or after cancel.
+        if time.monotonic() > deadline:
+            state.cancel_event.set()
+            state.resolved = True
+            state.cached_block = ""
+            return ""
+        if _state_is_cancelled(agent, state):
+            _close_state(state)
             return ""
         block = _normalize_facts_block(outcome.get("value"))
         state.cached_block = block
@@ -492,28 +756,17 @@ def _strip_best_effort(value: Any, *, top_level: bool = True) -> Any:
     return value
 
 
-def prepare_wire_request(
+def _prepare_wire_request_with_facts(
     agent: Any,
     request: dict[str, Any],
     *,
     client: Any = None,
     allow_facts: bool = True,
-) -> dict[str, Any]:
-    """Build an isolated local wire copy for the final provider call / stream factory.
-
-    - If no marker appears anywhere in ``request``, returns ``request`` unchanged
-      without calling any provider.
-    - If isolation cannot be guaranteed, ``allow_facts`` is False, or the active
-      turn's marker is missing from ``request``, omits facts and strips any stray
-      markers on an isolated copy.
-    - Otherwise resolves the turn's people-facts provider (once per turn, bounded
-      wait) and substitutes the active marker on a freshly cloned local copy that
-      never shares containers with ``request``.
-    """
+) -> tuple[dict[str, Any], str]:
     if not isinstance(request, dict):
-        return request
+        return request, ""
     if not contains_people_facts_marker(request):
-        return request
+        return request, ""
 
     state: _TurnState | None = None
     if allow_facts and _can_isolate_for_agent(agent, client):
@@ -523,7 +776,11 @@ def prepare_wire_request(
                 state = candidate
 
     if state is None or not contains_people_facts_marker(request, state.marker):
-        return strip_people_facts_markers(request)
+        return strip_people_facts_markers(request), ""
+
+    if _state_is_cancelled(agent, state):
+        _close_state(state)
+        return strip_people_facts_markers(request), ""
 
     # Verify full container isolation BEFORE resolving or substituting facts: if the
     # request carries non-deepcopyable payload objects, omit facts and strip markers.
@@ -531,17 +788,79 @@ def prepare_wire_request(
         _clone_and_rewrite(request, state.marker, None, top_level=True)
     except _IsolationFailed:
         logger.debug("people-facts isolation unavailable for wire payload; omitting facts")
-        return strip_people_facts_markers(request)
+        return strip_people_facts_markers(request), ""
 
     facts_block = _resolve_turn_facts(agent, state)
-    if state.closed or getattr(agent, "_interrupt_requested", False):
+    if _state_is_cancelled(agent, state):
+        _close_state(state)
         facts_block = ""
 
     try:
-        return _clone_and_rewrite(request, state.marker, facts_block or None, top_level=True)
+        wire = _clone_and_rewrite(request, state.marker, facts_block or None, top_level=True)
+        return wire, facts_block
     except _IsolationFailed:
         logger.debug("people-facts isolation failed during substitution; omitting facts")
-        return strip_people_facts_markers(request)
+        return strip_people_facts_markers(request), ""
+
+
+def prepare_wire_request(
+    agent: Any,
+    request: dict[str, Any],
+    *,
+    client: Any = None,
+    allow_facts: bool = True,
+) -> dict[str, Any]:
+    """Build an isolated local wire copy for the final provider call / stream factory."""
+    wire, _ = _prepare_wire_request_with_facts(agent, request, client=client, allow_facts=allow_facts)
+    return wire
+
+
+@contextlib.contextmanager
+def guarded_wire_send(
+    agent: Any,
+    request: dict[str, Any],
+    *,
+    client: Any = None,
+    allow_facts: bool = True,
+) -> Iterator[dict[str, Any]]:
+    """Context manager for innermost provider sends carrying substituted people-facts.
+
+    1. Builds the isolated local wire copy (omitting/stripping if cancelled, expired,
+       missing marker, or non-isolated).
+    2. Suppresses SDK DEBUG logging and redacts active-thread log records while the
+       substituted payload is in flight.
+    3. Scrubs any attached outgoing request objects from raised SDK exceptions before
+       re-raising so execution middleware, error hooks, and dumps never see facts.
+    """
+    wire_kwargs, active_facts = _prepare_wire_request_with_facts(
+        agent, request, client=client, allow_facts=allow_facts
+    )
+    if not active_facts:
+        yield wire_kwargs
+        return
+    _push_wire_log_guard(active_facts)
+    try:
+        yield wire_kwargs
+    except BaseException as exc:
+        scrub_wire_object(exc)
+        raise
+    finally:
+        _pop_wire_log_guard()
+
+
+def call_with_guarded_wire_send(
+    agent: Any,
+    request: dict[str, Any],
+    invoke: Callable[[dict[str, Any]], Any],
+    *,
+    client: Any = None,
+    allow_facts: bool = True,
+) -> Any:
+    """Invoke the innermost provider send under ``guarded_wire_send`` and scrub the returned handle."""
+    with guarded_wire_send(agent, request, client=client, allow_facts=allow_facts) as wire_kwargs:
+        result = invoke(wire_kwargs)
+        scrub_wire_object(result)
+        return result
 
 
 __all__ = [
@@ -552,12 +871,15 @@ __all__ = [
     "append_turn_marker_to_message",
     "begin_people_facts_turn",
     "bind_people_facts_provider",
+    "call_with_guarded_wire_send",
     "contains_people_facts_marker",
     "end_people_facts_turn",
     "get_turn_marker",
+    "guarded_wire_send",
     "has_people_facts_provider",
     "prepare_wire_request",
     "register_people_facts_provider",
+    "scrub_wire_object",
     "strip_people_facts_markers",
     "unregister_people_facts_provider",
 ]

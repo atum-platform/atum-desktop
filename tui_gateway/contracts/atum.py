@@ -201,7 +201,7 @@ for _kind in ("retrieve", "current", "invalidate"):
 class PeopleFactsRespondParams(Params):
     session_id: str
     request_id: str
-    turn_id: str | None = None
+    turn_id: str
     result: str
 
 
@@ -214,4 +214,5 @@ method(
     params=PeopleFactsRespondParams,
     result=PeopleFactsRespondResult,
     doc="Answer a turn-bound atum.people_facts.request event with a closed result.",
+    redact_errors=True,
 )

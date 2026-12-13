@@ -1266,6 +1266,7 @@ def _run_prompt_submit(
                     st.agent,
                     people_facts_bridge.fetch,
                     timeout_seconds=people_facts_bridge.timeout_seconds,
+                    is_active=people_facts_bridge.live,
                 ):
                     _invoke_agent(
                         sid, session, st, prompt, run_message, streamer, images, display_kind,

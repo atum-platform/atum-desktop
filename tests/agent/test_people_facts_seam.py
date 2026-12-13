@@ -1374,3 +1374,387 @@ def test_stream_failure_logs_and_direct_5xx_unmask_retry_stay_isolated(
         assert FACTS_SENTINEL in s and MARKER_PREFIX not in s
     assert FACTS_SENTINEL not in caplog.text
 
+
+# ── 5. Sol R1 regression tests (P1 #1, P1 #2a, P1 #3a, P1 #3b) ─────────────────────────────────
+
+
+def test_provider_api_status_error_scrubs_request_body_from_middleware_hooks_and_dumps(
+    isolated_home, monkeypatch: pytest.MonkeyPatch
+):
+    """P1 #1: An opaque HTTP 400 from real OpenAI / Anthropic SDKs over offline MockTransport
+    must NOT retain substituted facts on exc.request / exc.response.request when observed by
+    execution middleware, api_request_error hooks, or error dumps."""
+    import anthropic
+    import httpx
+    import openai
+
+    from agent.chat_completion_helpers import _StreamingCall, _dispatch_nonstreaming_api_request
+    from hermes_cli import lifecycle, middleware
+
+    home, db, _ = isolated_home
+    monkeypatch.setattr("agent.relay_llm.execute", lambda req, cb, **_kw: cb(req))
+
+    # A. Full OpenAI SDK non-streaming turn through execution middleware + error hook + dump
+    agent = _make_full_agent(home, db, streaming=False)
+    agent._api_max_retries = 1
+
+    wire_bodies_seen: list[bytes] = []
+
+    def _openai_400_transport(request: httpx.Request) -> httpx.Response:
+        wire_bodies_seen.append(request.content)
+        return httpx.Response(
+            400,
+            request=request,
+            json={"error": {"message": "opaque bad request", "type": "invalid_request_error"}},
+        )
+
+    real_openai_client = openai.OpenAI(
+        api_key="stub-key",
+        base_url="http://127.0.0.1:45678/v1",
+        http_client=httpx.Client(transport=httpx.MockTransport(_openai_400_transport)),
+        max_retries=0,
+    )
+    monkeypatch.setattr(agent, "_create_request_openai_client", lambda **_kw: real_openai_client)
+    monkeypatch.setattr(agent, "_close_request_openai_client", lambda *_a, **_kw: None)
+
+    mw_exceptions: list[BaseException] = []
+    error_hook_args: list[str] = []
+
+    def _exec_mw(payload, fn, **_kw):
+        try:
+            return fn(payload)
+        except BaseException as exc:
+            mw_exceptions.append(exc)
+            raise
+
+    monkeypatch.setattr(middleware, "run_llm_execution_middleware", _exec_mw)
+    monkeypatch.setattr(lifecycle, "has_hook", lambda name: name == "api_request_error")
+    monkeypatch.setattr(
+        lifecycle,
+        "invoke_hook",
+        lambda name, **kw: (
+            error_hook_args.append(json.dumps(kw, default=str)) if name == "api_request_error" else None,
+            [],
+        )[1],
+    )
+
+    try:
+        with pf.bind_people_facts_provider(agent, lambda: FACTS_BLOCK):
+            result = agent.run_conversation("Ask about Binh", task_id="p1-1-openai")
+    finally:
+        real_openai_client.close()
+
+    assert result["completed"] is False
+    # Wire transport received the substituted facts (never marker).
+    assert len(wire_bodies_seen) == 1
+    assert FACTS_SENTINEL.encode() in wire_bodies_seen[0]
+    assert MARKER_PREFIX.encode() not in wire_bodies_seen[0]
+    # Execution middleware saw the real BadRequestError with status_code=400 preserved,
+    # and ZERO trace of FACTS_SENTINEL on exc.request or exc.response.request.
+    assert len(mw_exceptions) == 1
+    exc = mw_exceptions[0]
+    assert isinstance(exc, openai.BadRequestError)
+    assert exc.status_code == 400
+    assert FACTS_SENTINEL.encode() not in (exc.request.content or b"")
+    assert FACTS_SENTINEL.encode() not in (exc.response.request.content or b"")
+    assert FACTS_SENTINEL not in repr(exc)
+    assert FACTS_SENTINEL not in repr(vars(exc.request))
+    # Error hooks & disk dumps also contain zero facts.
+    assert error_hook_args and all(FACTS_SENTINEL not in s for s in error_hook_args)
+    for path in home.rglob("*"):
+        if path.is_file():
+            assert FACTS_SENTINEL.encode() not in path.read_bytes(), f"leaked in {path}"
+
+    # B. Real Anthropic SDK streaming + non-streaming HTTP 400 scrub check
+    ant_wire_bodies: list[bytes] = []
+
+    def _ant_400_transport(request: httpx.Request) -> httpx.Response:
+        ant_wire_bodies.append(request.content)
+        return httpx.Response(
+            400,
+            request=request,
+            json={"type": "error", "error": {"type": "invalid_request_error", "message": "opaque ant 400"}},
+        )
+
+    real_ant_client = anthropic.Anthropic(
+        api_key="stub-key",
+        base_url="http://127.0.0.1:45678",
+        http_client=httpx.Client(transport=httpx.MockTransport(_ant_400_transport)),
+        max_retries=0,
+    )
+    ant_agent = SimpleNamespace(
+        session_id="ant-400",
+        provider="anthropic",
+        model="claude-stub",
+        base_url="http://127.0.0.1:45678",
+        api_mode="anthropic_messages",
+        log_prefix="",
+        _interrupt_requested=False,
+        _disable_streaming=False,
+        _active_stream_writer_token=None,
+        _stream_diag_init=lambda: {"chunks": 0, "bytes": 0, "first_chunk_at": None},
+        _stream_diag_capture_response=lambda *_a, **_kw: None,
+        _touch_activity=lambda *_a, **_kw: None,
+        _fire_stream_delta=lambda *_a, **_kw: None,
+        _fire_reasoning_delta=lambda *_a, **_kw: None,
+        _fire_tool_gen_started=lambda *_a, **_kw: None,
+        _has_stream_consumers=lambda: True,
+        _anthropic_messages_create=lambda kw, client=None: client.messages.create(**kw),
+    )
+    try:
+        with pf.bind_people_facts_provider(ant_agent, lambda: FACTS_BLOCK):
+            marker = pf.begin_people_facts_turn(ant_agent)
+            ant_req = {
+                "model": "claude-stub",
+                "max_tokens": 64,
+                "messages": [{"role": "user", "content": f"About Binh\n\n{marker}"}],
+            }
+            with pytest.raises(anthropic.BadRequestError) as ns_exc:
+                _dispatch_nonstreaming_api_request(
+                    ant_agent, copy.deepcopy(ant_req), make_client=lambda *_a, **_kw: real_ant_client
+                )
+            assert ns_exc.value.status_code == 400
+            assert FACTS_SENTINEL.encode() not in (ns_exc.value.request.content or b"")
+            assert FACTS_SENTINEL.encode() not in (ns_exc.value.response.request.content or b"")
+
+            sc = _StreamingCall(ant_agent, copy.deepcopy(ant_req), on_first_delta=None)
+            with pytest.raises(anthropic.BadRequestError) as st_exc:
+                sc._call_anthropic(real_ant_client)
+            assert st_exc.value.status_code == 400
+            assert FACTS_SENTINEL.encode() not in (st_exc.value.request.content or b"")
+            assert FACTS_SENTINEL.encode() not in (st_exc.value.response.request.content or b"")
+    finally:
+        real_ant_client.close()
+    assert len(ant_wire_bodies) == 2
+    assert all(FACTS_SENTINEL.encode() in b and MARKER_PREFIX.encode() not in b for b in ant_wire_bodies)
+
+
+def test_sdk_debug_logging_never_writes_substituted_facts_to_agent_log(tmp_path: Path):
+    """P1 #2a: Even with DEBUG logging enabled on anthropic/openai/httpx/httpcore writing
+    to agent.log, substituted people-facts NEVER reach disk."""
+    import anthropic
+    import httpx
+    import openai
+
+    from agent.chat_completion_helpers import _StreamingCall, _dispatch_nonstreaming_api_request
+
+    agent_log = tmp_path / "agent.log"
+    handler = logging.FileHandler(agent_log, encoding="utf-8")
+    handler.setLevel(logging.DEBUG)
+    root = logging.getLogger()
+    sdk_names = ("anthropic", "anthropic._base_client", "openai", "openai._base_client", "httpx", "httpcore")
+    prev_root_level = root.level
+    prev_levels = {n: logging.getLogger(n).level for n in sdk_names}
+    root.setLevel(logging.DEBUG)
+    root.addHandler(handler)
+    for n in sdk_names:
+        logging.getLogger(n).setLevel(logging.DEBUG)
+
+    ant_wire: list[bytes] = []
+    oai_wire: list[bytes] = []
+
+    def _ant_transport(request: httpx.Request) -> httpx.Response:
+        ant_wire.append(request.content)
+        body = request.content.decode("utf-8", errors="replace")
+        if '"stream":true' in body or '"stream": true' in body:
+            sse = (
+                'event: message_start\ndata: {"type":"message_start","message":{"id":"m1","type":"message",'
+                '"role":"assistant","content":[],"model":"claude-stub","stop_reason":null,"stop_sequence":null,'
+                '"usage":{"input_tokens":5,"output_tokens":1}}}\n\n'
+                'event: content_block_start\ndata: {"type":"content_block_start","index":0,'
+                '"content_block":{"type":"text","text":""}}\n\n'
+                'event: content_block_delta\ndata: {"type":"content_block_delta","index":0,'
+                '"delta":{"type":"text_delta","text":"Hi"}}\n\n'
+                'event: content_block_stop\ndata: {"type":"content_block_stop","index":0}\n\n'
+                'event: message_delta\ndata: {"type":"message_delta","delta":{"stop_reason":"end_turn",'
+                '"stop_sequence":null},"usage":{"output_tokens":2}}\n\n'
+                'event: message_stop\ndata: {"type":"message_stop"}\n\n'
+            )
+            return httpx.Response(200, request=request, headers={"content-type": "text/event-stream"}, content=sse.encode())
+        return httpx.Response(
+            200,
+            request=request,
+            json={
+                "id": "m2",
+                "type": "message",
+                "role": "assistant",
+                "model": "claude-stub",
+                "content": [{"type": "text", "text": "Hi"}],
+                "stop_reason": "end_turn",
+                "usage": {"input_tokens": 5, "output_tokens": 2},
+            },
+        )
+
+    def _oai_transport(request: httpx.Request) -> httpx.Response:
+        oai_wire.append(request.content)
+        return httpx.Response(
+            200,
+            request=request,
+            json={
+                "id": "c1",
+                "object": "chat.completion",
+                "created": 1,
+                "model": "stub-model",
+                "choices": [{"index": 0, "message": {"role": "assistant", "content": "Hi"}, "finish_reason": "stop"}],
+                "usage": {"prompt_tokens": 5, "completion_tokens": 2, "total_tokens": 7},
+            },
+        )
+
+    ant_client = anthropic.Anthropic(
+        api_key="stub-key",
+        base_url="http://127.0.0.1:45678",
+        http_client=httpx.Client(transport=httpx.MockTransport(_ant_transport)),
+        max_retries=0,
+    )
+    oai_client = openai.OpenAI(
+        api_key="stub-key",
+        base_url="http://127.0.0.1:45678/v1",
+        http_client=httpx.Client(transport=httpx.MockTransport(_oai_transport)),
+        max_retries=0,
+    )
+    try:
+        ant_agent = SimpleNamespace(
+            session_id="dbg-ant",
+            provider="anthropic",
+            model="claude-stub",
+            base_url="http://127.0.0.1:45678",
+            api_mode="anthropic_messages",
+            log_prefix="",
+            _interrupt_requested=False,
+            _disable_streaming=False,
+            _active_stream_writer_token=None,
+            _stream_diag_init=lambda: {"chunks": 0, "bytes": 0, "first_chunk_at": None},
+            _stream_diag_capture_response=lambda *_a, **_kw: None,
+            _touch_activity=lambda *_a, **_kw: None,
+            _fire_stream_delta=lambda *_a, **_kw: None,
+            _fire_reasoning_delta=lambda *_a, **_kw: None,
+            _fire_tool_gen_started=lambda *_a, **_kw: None,
+            _has_stream_consumers=lambda: True,
+            _anthropic_messages_create=lambda kw, client=None: client.messages.create(**kw),
+        )
+        with pf.bind_people_facts_provider(ant_agent, lambda: FACTS_BLOCK):
+            marker = pf.begin_people_facts_turn(ant_agent)
+            req = {
+                "model": "claude-stub",
+                "max_tokens": 64,
+                "messages": [{"role": "user", "content": f"About Binh\n\n{marker}"}],
+            }
+            _dispatch_nonstreaming_api_request(
+                ant_agent, copy.deepcopy(req), make_client=lambda *_a, **_kw: ant_client
+            )
+            sc = _StreamingCall(ant_agent, copy.deepcopy(req), on_first_delta=None)
+            sc._call_anthropic(ant_client)
+
+        oai_agent = SimpleNamespace(
+            session_id="dbg-oai",
+            provider="custom",
+            model="stub-model",
+            base_url="http://127.0.0.1:45678/v1",
+            api_mode="chat_completions",
+            _interrupt_requested=False,
+        )
+        with pf.bind_people_facts_provider(oai_agent, lambda: FACTS_BLOCK):
+            marker = pf.begin_people_facts_turn(oai_agent)
+            req = {
+                "model": "stub-model",
+                "messages": [{"role": "user", "content": f"About Binh\n\n{marker}"}],
+            }
+            _dispatch_nonstreaming_api_request(
+                oai_agent, copy.deepcopy(req), make_client=lambda *_a, **_kw: oai_client
+            )
+    finally:
+        ant_client.close()
+        oai_client.close()
+        handler.flush()
+        root.removeHandler(handler)
+        handler.close()
+        root.setLevel(prev_root_level)
+        for n, lvl in prev_levels.items():
+            logging.getLogger(n).setLevel(lvl)
+
+    assert len(ant_wire) == 2 and all(FACTS_SENTINEL.encode() in b for b in ant_wire)
+    assert len(oai_wire) == 1 and FACTS_SENTINEL.encode() in oai_wire[0]
+    log_text = agent_log.read_text(encoding="utf-8")
+    assert FACTS_SENTINEL not in log_text
+
+
+def test_post_deadline_callback_returns_empty_and_caches_empty(monkeypatch: pytest.MonkeyPatch):
+    """P1 #3a: A callback completing after the monotonic deadline must return empty facts
+    and cache empty for the turn (never supply stale/late facts)."""
+    agent = _make_stub_agent_for_build()
+    clock = {"now": 100.0}
+
+    def _fake_monotonic():
+        return clock["now"]
+
+    def _late_provider():
+        # Advances the monotonic clock past the 0.05s deadline just before returning.
+        clock["now"] = 100.06
+        return FACTS_BLOCK
+
+    monkeypatch.setattr(pf.time, "monotonic", _fake_monotonic)
+    with pf.bind_people_facts_provider(agent, _late_provider, timeout_seconds=0.05):
+        marker = pf.begin_people_facts_turn(agent)
+        req = {"model": "m", "messages": [{"role": "user", "content": f"Hi\n\n{marker}"}]}
+        wire1 = pf.prepare_wire_request(agent, req)
+        wire2 = pf.prepare_wire_request(agent, req)
+        assert wire1["messages"][0]["content"] == "Hi"
+        assert wire2["messages"][0]["content"] == "Hi"
+        assert FACTS_SENTINEL not in json.dumps(wire1)
+        assert FACTS_SENTINEL not in json.dumps(wire2)
+
+
+def test_cancelled_turn_latch_invalidates_cached_facts_on_subsequent_send(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    """P1 #3b: Once the gateway cancellation latch flips after send #1 populated the cache,
+    send #2 in the same turn must receive NO facts (marker stripped, cache invalidated)."""
+    from tui_gateway import server
+    from tui_gateway.people_facts import GatewayPeopleFactsBridge
+
+    agent = _make_stub_agent_for_build()
+    agent._interrupt_requested = False
+    session = {
+        "running": True,
+        "active_turn_id": "turn-cancel-test",
+        "history_lock": threading.Lock(),
+        "agent": agent,
+        "_closing": False,
+        "_turn_cancel_requested": False,
+    }
+    monkeypatch.setattr(server, "_sessions", {"sid-cancel": session})
+    bridge = GatewayPeopleFactsBridge(session, "sid-cancel", turn_id="turn-cancel-test", timeout_seconds=1.0)
+
+    def _reply(_event, _sid, payload):
+        assert bridge.respond(
+            payload["request_id"],
+            json.dumps({"ok": True, "facts": FACTS_BLOCK}),
+            turn_id="turn-cancel-test",
+        )
+        return True
+
+    monkeypatch.setattr(server, "_emit", _reply)
+
+    with pf.bind_people_facts_provider(agent, bridge.fetch, is_active=bridge.live):
+        marker = pf.begin_people_facts_turn(agent)
+        req = {"model": "m", "messages": [{"role": "user", "content": f"Hi\n\n{marker}"}]}
+
+        # Send #1 resolves & caches FACTS_BLOCK.
+        wire1 = pf.prepare_wire_request(agent, req)
+        assert FACTS_SENTINEL in wire1["messages"][0]["content"]
+        assert MARKER_PREFIX not in wire1["messages"][0]["content"]
+
+        # Gateway sets cancellation latch (even before agent._interrupt_requested flips).
+        session["_turn_cancel_requested"] = True
+
+        # Send #2 MUST NOT reuse cached facts; marker is stripped cleanly.
+        wire2 = pf.prepare_wire_request(agent, req)
+        assert wire2["messages"][0]["content"] == "Hi"
+        assert FACTS_SENTINEL not in json.dumps(wire2)
+        assert MARKER_PREFIX not in json.dumps(wire2)
+
+        # Even if the latch were cleared later, the invalidated cache stays cleared.
+        session["_turn_cancel_requested"] = False
+        wire3 = pf.prepare_wire_request(agent, req)
+        assert wire3["messages"][0]["content"] == "Hi"
+        assert FACTS_SENTINEL not in json.dumps(wire3)
