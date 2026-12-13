@@ -7,7 +7,7 @@ import { cn } from '@/lib/utils'
 import type { CallCopy, CallSettingsPane } from './copy'
 import { CallDeviceMenu } from './device-menu'
 import { PhoneDownIcon, ScreenShareIcon, VideoIcon, VideoOffIcon } from './icons'
-import { type ActiveCallView, type CallExperienceSource, type CallParticipantView } from './model'
+import { type ActiveCallView, type CallExperienceSource, type CallNotice, type CallParticipantView } from './model'
 import { CallAvatar, CallClock, CallControl, CallNoticeCard } from './parts'
 
 interface CallViewProps {
@@ -209,9 +209,10 @@ export function CallStage({
   call,
   copy,
   onMinimize,
+  onRetryTimeout,
   source,
   timedOut
-}: CallViewProps & { onMinimize(): void; timedOut: boolean }) {
+}: CallViewProps & { onMinimize(): void; onRetryTimeout?(notice: CallNotice): void; timedOut: boolean }) {
   const callee = call.callee ?? call.participants.find(participant => !participant.self)
   const live = call.kind === 'connected' || call.kind === 'waiting_for_keys' || call.kind === 'reconnecting'
 
@@ -255,6 +256,7 @@ export function CallStage({
             copy={copy}
             notice={{ roomId: call.roomId, kind: 'connect_timed_out', intent: call.intent }}
             onDismiss={() => source.hangUp(call.roomId)}
+            onRetry={onRetryTimeout}
             room={undefined}
             source={source}
           />
@@ -323,9 +325,15 @@ export function CallMiniView({
   copy,
   elsewhere,
   onExpand,
+  onRetryTimeout,
   source,
   timedOut
-}: CallViewProps & { elsewhere: boolean; onExpand(): void; timedOut: boolean }) {
+}: CallViewProps & {
+  elsewhere: boolean
+  onExpand(): void
+  onRetryTimeout?(notice: CallNotice): void
+  timedOut: boolean
+}) {
   const face = call.callee ?? call.participants.find(participant => !participant.self)
 
   return (
@@ -356,13 +364,19 @@ export function CallMiniView({
         <div className="flex justify-end gap-2">
           <Button
             className="bg-white/15 text-white hover:bg-white/25"
-            onClick={() =>
-              source.retry({
+            onClick={() => {
+              const notice: CallNotice = {
                 roomId: call.roomId,
                 kind: timedOut ? 'connect_timed_out' : 'encryption_error',
                 intent: call.intent
-              })
-            }
+              }
+
+              if (timedOut && onRetryTimeout) {
+                onRetryTimeout(notice)
+              } else {
+                source.retry(notice)
+              }
+            }}
             size="sm"
             variant="secondary"
           >

@@ -124,6 +124,7 @@ export function CallNoticeCard({
   copy,
   notice,
   onDismiss,
+  onRetry,
   room,
   source
 }: {
@@ -132,6 +133,8 @@ export function CallNoticeCard({
   notice: CallNotice
   /** Replaces `source.dismiss()` (the connect deadline's Close cancels the attempt). */
   onDismiss?: () => void
+  /** Replaces `source.retry(notice)` (the connect deadline's Retry arms a fresh attempt window). */
+  onRetry?: (notice: CallNotice) => void
   /** The notice room's current view, which gates "Turn on calls". */
   room: CallRoomView | undefined
   source: CallExperienceSource
@@ -161,7 +164,12 @@ export function CallNoticeCard({
             switch (action) {
               case 'retry':
                 return (
-                  <Button key={action} onClick={() => source.retry(notice)} size="sm" variant="secondary">
+                  <Button
+                    key={action}
+                    onClick={() => (onRetry ? onRetry(notice) : source.retry(notice))}
+                    size="sm"
+                    variant="secondary"
+                  >
                     {copy.retry}
                   </Button>
                 )

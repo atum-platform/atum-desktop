@@ -3,26 +3,104 @@ import { useEffect, useRef, useState } from 'react'
 import { CallMiniView, CallStage } from './call-view'
 import { useCallExperience } from './context'
 import { useCallCopy } from './copy'
-import { CALL_CONNECT_TIMEOUT_MS, callRoomEligible } from './model'
+import {
+  type ActiveCallView,
+  CALL_CONNECT_TIMEOUT_MS,
+  type CallExperienceSnapshot,
+  type CallExperienceSource,
+  type CallNotice,
+  callRoomEligible
+} from './model'
 import { CallNoticeCard, useElapsed } from './parts'
 import { CallRingPanel } from './ring-panel'
+
+function eligibleConnectingCall(snapshot: CallExperienceSnapshot | undefined) {
+  const call = snapshot?.call
+
+  return call && call.kind === 'connecting' && callRoomEligible(snapshot.rooms[call.roomId]) ? call : undefined
+}
 
 /**
  * §5.1 connect deadline: one per connect attempt, timed from when the host first sees `connecting`
  * for that call (ringing time never counts), and kept above the full/mini switch so changing views
- * never restarts it. A new attempt starts when the call leaves `connecting` and comes back to it.
+ * never restarts it. Subscribing to `source` distinguishes successive attempts in the same room
+ * even when the source clears the old call and publishes a new `connecting` snapshot inside the
+ * same React event, or replaces `connecting` directly on Retry.
  */
-function useConnectAttemptTimedOut(connectingRoomId: string | undefined) {
-  const [attempt, setAttempt] = useState<{ roomId: string; startedAt: number }>()
+function useConnectAttemptTimedOut(
+  source: CallExperienceSource | undefined,
+  call: ActiveCallView | undefined
+): { armRetry(): void; timedOut: boolean } {
+  const [epoch, setEpoch] = useState(0)
+  const [attempt, setAttempt] = useState<{
+    epoch: number
+    roomId: string
+    source: CallExperienceSource
+    startedAt: number
+  }>()
+  const pendingRetryRef = useRef<{ call: ActiveCallView; roomId: string } | undefined>(undefined)
+
+  useEffect(() => {
+    pendingRetryRef.current = undefined
+
+    if (!source) {
+      return undefined
+    }
+
+    let prevRoomId = eligibleConnectingCall(source.getSnapshot())?.roomId
+
+    return source.subscribe(() => {
+      const nextCall = eligibleConnectingCall(source.getSnapshot())
+      const nextRoomId = nextCall?.roomId
+      const pending = pendingRetryRef.current
+
+      if (nextRoomId !== prevRoomId) {
+        if (prevRoomId !== undefined) {
+          setEpoch(count => count + 1)
+        }
+
+        pendingRetryRef.current = undefined
+        prevRoomId = nextRoomId
+
+        return
+      }
+
+      if (pending && nextCall && nextRoomId === pending.roomId && nextCall !== pending.call) {
+        pendingRetryRef.current = undefined
+        setEpoch(count => count + 1)
+      }
+    })
+  }, [source])
+
+  const connectingRoomId = call?.kind === 'connecting' ? call.roomId : undefined
 
   // Derived state, set during render, so the first `connecting` frame already has its start.
-  if (attempt?.roomId !== connectingRoomId) {
-    setAttempt(connectingRoomId ? { roomId: connectingRoomId, startedAt: Date.now() } : undefined)
+  if (
+    !source ||
+    !connectingRoomId ||
+    attempt?.source !== source ||
+    attempt?.roomId !== connectingRoomId ||
+    attempt?.epoch !== epoch
+  ) {
+    const nextAttempt =
+      source && connectingRoomId ? { epoch, roomId: connectingRoomId, source, startedAt: Date.now() } : undefined
+
+    if (attempt !== nextAttempt) {
+      setAttempt(nextAttempt)
+    }
   }
 
   const elapsed = useElapsed(attempt?.startedAt)
+  const armRetry = () => {
+    if (call?.kind === 'connecting') {
+      pendingRetryRef.current = { call, roomId: call.roomId }
+    }
+  }
 
-  return elapsed !== undefined && elapsed >= CALL_CONNECT_TIMEOUT_MS
+  return {
+    armRetry,
+    timedOut: elapsed !== undefined && elapsed >= CALL_CONNECT_TIMEOUT_MS
+  }
 }
 
 /**
@@ -53,7 +131,8 @@ export function CallExperienceHost({
   const callRoom = snapshot?.call?.roomId
   const call = snapshot?.call && callRoomEligible(snapshot.rooms[snapshot.call.roomId]) ? snapshot.call : undefined
   const ring = snapshot?.ring && callRoomEligible(snapshot.rooms[snapshot.ring.roomId]) ? snapshot.ring : undefined
-  const timedOut = useConnectAttemptTimedOut(call?.kind === 'connecting' ? call.roomId : undefined)
+  const source = calls?.source
+  const { armRetry, timedOut } = useConnectAttemptTimedOut(source, call)
   const hungUp = useRef<string>(undefined)
 
   // A new call opens full; Minimize lasts for that call only.
@@ -61,7 +140,6 @@ export function CallExperienceHost({
 
   // A call whose room stopped being eligible is ended once, never kept running without controls.
   const orphaned = callRoom !== undefined && !call ? callRoom : undefined
-  const source = calls?.source
 
   useEffect(() => {
     if (orphaned && source && hungUp.current !== orphaned) {
@@ -80,6 +158,11 @@ export function CallExperienceHost({
   const elsewhere = Boolean(call && call.roomId !== currentRoomId)
   const full = Boolean(call && !minimized && !elsewhere)
 
+  const retryConnectTimeout = (timeoutNotice: CallNotice) => {
+    armRetry()
+    calls.source.retry(timeoutNotice)
+  }
+
   return (
     <div className="pointer-events-none fixed inset-0 z-40" data-call-host>
       {call && full && (
@@ -88,6 +171,7 @@ export function CallExperienceHost({
             call={call}
             copy={copy}
             onMinimize={() => setMinimized(true)}
+            onRetryTimeout={retryConnectTimeout}
             source={calls.source}
             timedOut={timedOut}
           />
@@ -106,6 +190,7 @@ export function CallExperienceHost({
                 onOpenRoom?.(call.roomId)
               }
             }}
+            onRetryTimeout={retryConnectTimeout}
             source={calls.source}
             timedOut={timedOut}
           />

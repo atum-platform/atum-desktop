@@ -191,6 +191,182 @@ describe('Sol R1 P1 #3: one 20 s deadline per connect attempt', () => {
     expect(screen.queryByText(en.connectTimedOut)).toBeNull()
   })
 
+  it('starts a fresh 20 s deadline when Retry clears and republishes connecting in the same React event', () => {
+    vi.useFakeTimers({ now: 1_000_000 })
+    const listeners = new Set<() => void>()
+    let snapshot: CallExperienceSnapshot = {
+      rooms: { [ROOM]: eligibleRoom },
+      call: activeCall({ kind: 'connecting', participants: [] })
+    }
+    const publish = (next: CallExperienceSnapshot) => {
+      snapshot = next
+      listeners.forEach(listener => listener())
+    }
+    const retrySpy = vi.fn(() => {
+      // Same-event clear + new connecting attempt in the same room (Sol R2 P1 #3).
+      publish({ rooms: { [ROOM]: eligibleRoom } })
+      publish({
+        rooms: { [ROOM]: eligibleRoom },
+        call: activeCall({ kind: 'connecting', participants: [] })
+      })
+    })
+    const source: CallExperienceSource = {
+      subscribe: listener => {
+        listeners.add(listener)
+
+        return () => void listeners.delete(listener)
+      },
+      getSnapshot: () => snapshot,
+      start: vi.fn(),
+      accept: vi.fn(),
+      decline: vi.fn(),
+      hangUp: vi.fn(),
+      turnOnCalls: vi.fn(),
+      retry: retrySpy,
+      dismiss: vi.fn(),
+      setMicrophone: vi.fn(),
+      setCamera: vi.fn(),
+      selectDevice: vi.fn(),
+      openSystemSettings: vi.fn()
+    }
+
+    renderCalls(<CallExperienceHost currentRoomId={ROOM} />, { source })
+
+    act(() => vi.advanceTimersByTime(20_000))
+    expect(screen.getByText(en.connectTimedOut)).toBeTruthy()
+
+    fireEvent.click(screen.getByRole('button', { name: en.retry }))
+    expect(retrySpy).toHaveBeenCalledExactlyOnceWith({ roomId: ROOM, kind: 'connect_timed_out', intent: 'audio' })
+    expect(screen.queryByText(en.connectTimedOut)).toBeNull()
+    expect(screen.getByText(en.connecting)).toBeTruthy()
+
+    act(() => vi.advanceTimersByTime(19_000))
+    expect(screen.queryByText(en.connectTimedOut)).toBeNull()
+
+    act(() => vi.advanceTimersByTime(1_000))
+    expect(screen.getByText(en.connectTimedOut)).toBeTruthy()
+  })
+
+  it('starts a fresh 20 s deadline when the source clears and republishes connecting inside one batched update', () => {
+    vi.useFakeTimers({ now: 1_000_000 })
+    const listeners = new Set<() => void>()
+    let snapshot: CallExperienceSnapshot = {
+      rooms: { [ROOM]: eligibleRoom },
+      call: activeCall({ kind: 'connecting', participants: [] })
+    }
+    const publish = (next: CallExperienceSnapshot) => {
+      snapshot = next
+      listeners.forEach(listener => listener())
+    }
+    const source: CallExperienceSource = {
+      subscribe: listener => {
+        listeners.add(listener)
+
+        return () => void listeners.delete(listener)
+      },
+      getSnapshot: () => snapshot,
+      start: vi.fn(),
+      accept: vi.fn(),
+      decline: vi.fn(),
+      hangUp: vi.fn(),
+      turnOnCalls: vi.fn(),
+      retry: vi.fn(),
+      dismiss: vi.fn(),
+      setMicrophone: vi.fn(),
+      setCamera: vi.fn(),
+      selectDevice: vi.fn(),
+      openSystemSettings: vi.fn()
+    }
+
+    renderCalls(<CallExperienceHost currentRoomId={ROOM} />, { source })
+
+    act(() => vi.advanceTimersByTime(20_000))
+    expect(screen.getByText(en.connectTimedOut)).toBeTruthy()
+
+    act(() => {
+      publish({ rooms: { [ROOM]: eligibleRoom } })
+      publish({
+        rooms: { [ROOM]: eligibleRoom },
+        call: activeCall({ kind: 'connecting', participants: [] })
+      })
+    })
+    expect(screen.queryByText(en.connectTimedOut)).toBeNull()
+    expect(screen.getByText(en.connecting)).toBeTruthy()
+
+    act(() => vi.advanceTimersByTime(19_000))
+    expect(screen.queryByText(en.connectTimedOut)).toBeNull()
+
+    act(() => vi.advanceTimersByTime(1_000))
+    expect(screen.getByText(en.connectTimedOut)).toBeTruthy()
+  })
+
+  it('starts a fresh 20 s deadline on direct same-room Retry from the mini view without an intermediate clear', () => {
+    vi.useFakeTimers({ now: 1_000_000 })
+    const listeners = new Set<() => void>()
+    let snapshot: CallExperienceSnapshot = {
+      rooms: { [ROOM]: eligibleRoom },
+      call: activeCall({ kind: 'connecting', participants: [] })
+    }
+    const publish = (next: CallExperienceSnapshot) => {
+      snapshot = next
+      listeners.forEach(listener => listener())
+    }
+    const source: CallExperienceSource = {
+      subscribe: listener => {
+        listeners.add(listener)
+
+        return () => void listeners.delete(listener)
+      },
+      getSnapshot: () => snapshot,
+      start: vi.fn(),
+      accept: vi.fn(),
+      decline: vi.fn(),
+      hangUp: vi.fn(),
+      turnOnCalls: vi.fn(),
+      retry: vi.fn(() => {
+        publish({
+          rooms: { [ROOM]: eligibleRoom },
+          call: activeCall({ kind: 'connecting', participants: [] })
+        })
+      }),
+      dismiss: vi.fn(),
+      setMicrophone: vi.fn(),
+      setCamera: vi.fn(),
+      selectDevice: vi.fn(),
+      openSystemSettings: vi.fn()
+    }
+
+    const { container } = renderCalls(<CallExperienceHost currentRoomId={OTHER_ROOM} />, { source })
+    expect(layer(container, 'mini')).not.toBeNull()
+
+    act(() => vi.advanceTimersByTime(20_000))
+    expect(screen.getByText(en.connectTimedOut)).toBeTruthy()
+
+    fireEvent.click(screen.getByRole('button', { name: en.retry }))
+    expect(screen.queryByText(en.connectTimedOut)).toBeNull()
+    expect(screen.getByText(en.connecting)).toBeTruthy()
+
+    act(() => vi.advanceTimersByTime(19_000))
+    expect(screen.queryByText(en.connectTimedOut)).toBeNull()
+
+    act(() => vi.advanceTimersByTime(1_000))
+    expect(screen.getByText(en.connectTimedOut)).toBeTruthy()
+  })
+
+  it('keeps the original 20 s deadline when mid-attempt state (such as mute) updates during connecting', () => {
+    vi.useFakeTimers({ now: 1_000_000 })
+    const { set, source } = fakeCallSource({
+      call: activeCall({ kind: 'connecting', microphone: true, participants: [] })
+    })
+    renderCalls(<CallExperienceHost currentRoomId={ROOM} />, { source })
+
+    act(() => vi.advanceTimersByTime(12_000))
+    set({ call: activeCall({ kind: 'connecting', microphone: false, participants: [] }) })
+
+    act(() => vi.advanceTimersByTime(8_000))
+    expect(screen.getByText(en.connectTimedOut)).toBeTruthy()
+  })
+
   it('(c) calls a class-instance source’s prototype methods with their own `this`', () => {
     vi.useFakeTimers({ now: 1_000_000 })
 
