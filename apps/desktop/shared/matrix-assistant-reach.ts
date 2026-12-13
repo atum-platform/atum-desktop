@@ -1,0 +1,322 @@
+/**
+ * D2 (`REQ-AGENT-DEFAULT-REACHABILITY-01`, Track 2A): "Let saved contacts message my assistant".
+ *
+ * Desktop half of Platform #1220 (Contacts W2, migration 0643), matched 1:1:
+ *
+ * - `GET  /api/matrix/v1/agents/:assistantId/access-policy` reads the assistant's audience policy. With
+ *   `ATUM_MATRIX_CONTACT_REACH_ENABLED` on, it carries `contactsReach`, `contactMonthlyMicroUsd`,
+ *   `contactsMonthlyBudgetMicroUsd`, `contactsAllocatedMicroUsd` and `contactsSpendMicroUsd`. With it off,
+ *   Shell strips those five keys (legacy shape), so this client reports `supported: false`.
+ * - `PUT  /api/matrix/v1/agents/:assistantId/access-policy` with `{expectedRevision, audienceMode, contactsReach?,
+ *   contactMonthlyMicroUsd?, contactsMonthlyBudgetMicroUsd?}`. `only_me` with `contactsReach: true` is refused,
+ *   so turning reach on from `only_me` moves the audience to `friends` (saved contacts and allowed friends).
+ * - `POST /api/matrix/v1/agents/:assistantId/contacts/block` with `{visitorMxid, blockAllAssistants, leaveRoom}`.
+ *   The database block is authoritative; Matrix leave is best effort. #1220 ships no unblock route for this
+ *   receipt, so Desktop offers none.
+ *
+ * Dark-ship: an older Shell (`404`), a switched-off Shell (`503` `matrix_503`), or a policy read without the
+ * reach fields all fail closed to "not offered", never to a guessed "Off".
+ */
+
+/** Owner decision OD-6: US$0.50 per contact, US$10 a month in total (micro-USD). */
+export const ASSISTANT_REACH_DEFAULT_CONTACT_MONTHLY_MICRO_USD = 500_000
+export const ASSISTANT_REACH_DEFAULT_MONTHLY_BUDGET_MICRO_USD = 10_000_000
+/** Shell's accepted ranges (`matrix-strangers.ts`, 0643 checks). */
+export const ASSISTANT_REACH_CONTACT_MONTHLY_MICRO_USD_MAX = 10_000_000
+export const ASSISTANT_REACH_MONTHLY_BUDGET_MICRO_USD_MAX = 50_000_000
+
+export const ASSISTANT_REACH_AUDIENCE_MODES = ['only_me', 'friends', 'anyone_requests', 'anyone_front_desk'] as const
+export type AssistantReachAudienceMode = (typeof ASSISTANT_REACH_AUDIENCE_MODES)[number]
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+const MXID_RE = /^@[^\s,]{1,255}:[^\s,]{1,255}$/
+const BOT_MXID_RE = /^@(?:agent|app)-/i
+
+/** The assistant's audience policy, normalized. `supported` is false while Shell hides the reach fields. */
+export interface AssistantReachPolicy {
+  revision: number
+  audienceMode: AssistantReachAudienceMode
+  supported: boolean
+  /** Effective reach: the owner's switch and an audience other than `only_me` (plan §6.1). */
+  contactsReach: boolean
+  contactMonthlyMicroUsd: number
+  contactsMonthlyBudgetMicroUsd: number
+  contactsAllocatedMicroUsd: number
+  contactsSpendMicroUsd: number
+  fundingReady: boolean | null
+}
+
+export interface AssistantReachUpdateInput {
+  assistantId: string
+  expectedRevision: number
+  audienceMode: AssistantReachAudienceMode
+  contactsReach: boolean
+  contactMonthlyMicroUsd?: number
+  contactsMonthlyBudgetMicroUsd?: number
+}
+
+export interface AssistantReachBlockInput {
+  assistantId: string
+  visitorMxid: string
+  blockAllAssistants: boolean
+}
+
+export interface AssistantReachBlockReceipt {
+  visitorMxid: string
+  blockAllAssistants: boolean
+}
+
+export type AssistantReachErrorCode =
+  | 'invalid'
+  | 'authentication'
+  | 'denied'
+  /** Older Shell without the route. */
+  | 'unsupported'
+  /** Shell answered `matrix_503`: the feature is switched off or the assistant is not open for it. */
+  | 'disabled'
+  | 'conflict'
+  | 'funding_required'
+  | 'payment_selection_required'
+  | 'assistant_not_ready'
+  | 'budget_below_allocated'
+  | 'rate_limited'
+  | 'unavailable'
+
+export interface AssistantReachFailure {
+  ok: false
+  code: AssistantReachErrorCode
+  /** `budget_below_allocated` only: what is already reserved this month. */
+  allocatedMicroUsd?: number
+  retryAfterSeconds?: number
+}
+
+export type AssistantReachReadResult = { ok: true; policy: AssistantReachPolicy } | AssistantReachFailure
+export type AssistantReachUpdateResult = { ok: true; policy: AssistantReachPolicy } | AssistantReachFailure
+export type AssistantReachBlockResult = { ok: true; receipt: AssistantReachBlockReceipt } | AssistantReachFailure
+
+export interface AssistantReachBridgeIdentity {
+  userId: string
+  deviceId: string
+}
+
+export interface MatrixAssistantReachBridge {
+  read(assistantId: string, identity?: AssistantReachBridgeIdentity): Promise<AssistantReachReadResult>
+  update(input: AssistantReachUpdateInput, identity?: AssistantReachBridgeIdentity): Promise<AssistantReachUpdateResult>
+  block(input: AssistantReachBlockInput, identity?: AssistantReachBridgeIdentity): Promise<AssistantReachBlockResult>
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+}
+
+function isMicro(value: unknown, max: number): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 && value <= max
+}
+
+export function isAssistantReachAudienceMode(value: unknown): value is AssistantReachAudienceMode {
+  return typeof value === 'string' && (ASSISTANT_REACH_AUDIENCE_MODES as readonly string[]).includes(value)
+}
+
+export function isValidAssistantReachAssistantId(value: unknown): value is string {
+  return typeof value === 'string' && UUID_RE.test(value)
+}
+
+/** A person's MXID (never an assistant or app, never the owner). */
+export function isValidAssistantReachVisitorMxid(value: unknown, ownerMxid?: string): value is string {
+  return (
+    typeof value === 'string' &&
+    new TextEncoder().encode(value).length <= 255 &&
+    MXID_RE.test(value) &&
+    !BOT_MXID_RE.test(value) &&
+    value !== ownerMxid
+  )
+}
+
+const REACH_KEYS = [
+  'contactsReach',
+  'contactMonthlyMicroUsd',
+  'contactsMonthlyBudgetMicroUsd',
+  'contactsAllocatedMicroUsd',
+  'contactsSpendMicroUsd'
+] as const
+
+/**
+ * The policy body, read or written. Extra keys are tolerated (the stranger fields belong to D3). The five
+ * reach keys must be all present and well-formed, or all absent (`supported: false`); a half shape is refused.
+ */
+export function decodeAssistantReachPolicy(value: unknown): AssistantReachPolicy | null {
+  if (!isPlainObject(value)) {
+    return null
+  }
+
+  if (
+    typeof value.revision !== 'number' ||
+    !Number.isSafeInteger(value.revision) ||
+    value.revision < 0 ||
+    !isAssistantReachAudienceMode(value.audienceMode)
+  ) {
+    return null
+  }
+
+  const fundingReady = typeof value.fundingReady === 'boolean' ? value.fundingReady : null
+  const present = REACH_KEYS.filter(key => Object.hasOwn(value, key))
+
+  if (present.length === 0) {
+    return {
+      revision: value.revision,
+      audienceMode: value.audienceMode,
+      supported: false,
+      contactsReach: false,
+      contactMonthlyMicroUsd: ASSISTANT_REACH_DEFAULT_CONTACT_MONTHLY_MICRO_USD,
+      contactsMonthlyBudgetMicroUsd: ASSISTANT_REACH_DEFAULT_MONTHLY_BUDGET_MICRO_USD,
+      contactsAllocatedMicroUsd: 0,
+      contactsSpendMicroUsd: 0,
+      fundingReady
+    }
+  }
+
+  if (
+    present.length !== REACH_KEYS.length ||
+    typeof value.contactsReach !== 'boolean' ||
+    !isMicro(value.contactMonthlyMicroUsd, ASSISTANT_REACH_CONTACT_MONTHLY_MICRO_USD_MAX) ||
+    !isMicro(value.contactsMonthlyBudgetMicroUsd, ASSISTANT_REACH_MONTHLY_BUDGET_MICRO_USD_MAX) ||
+    !isMicro(value.contactsAllocatedMicroUsd, Number.MAX_SAFE_INTEGER) ||
+    !isMicro(value.contactsSpendMicroUsd, Number.MAX_SAFE_INTEGER)
+  ) {
+    return null
+  }
+
+  return {
+    revision: value.revision,
+    audienceMode: value.audienceMode,
+    supported: true,
+    contactsReach: value.contactsReach && value.audienceMode !== 'only_me',
+    // An unconfigured policy reads 0; the OD-6 defaults are what the first opt-in writes.
+    contactMonthlyMicroUsd: value.contactMonthlyMicroUsd || ASSISTANT_REACH_DEFAULT_CONTACT_MONTHLY_MICRO_USD,
+    contactsMonthlyBudgetMicroUsd: value.contactsMonthlyBudgetMicroUsd || ASSISTANT_REACH_DEFAULT_MONTHLY_BUDGET_MICRO_USD,
+    contactsAllocatedMicroUsd: value.contactsAllocatedMicroUsd,
+    contactsSpendMicroUsd: value.contactsSpendMicroUsd,
+    fundingReady
+  }
+}
+
+/** Shell's block reply: `{blocked: true, visitorMxid, blockAllAssistants, roomsRevoked, roomsTotal}`. */
+export function decodeAssistantReachBlockReceipt(
+  value: unknown,
+  input: Pick<AssistantReachBlockInput, 'visitorMxid' | 'blockAllAssistants'>
+): AssistantReachBlockReceipt | null {
+  if (
+    !isPlainObject(value) ||
+    value.blocked !== true ||
+    value.visitorMxid !== input.visitorMxid ||
+    value.blockAllAssistants !== input.blockAllAssistants
+  ) {
+    return null
+  }
+
+  return { visitorMxid: input.visitorMxid, blockAllAssistants: input.blockAllAssistants }
+}
+
+/** The renderer's input, validated by the same rules main applies before any request leaves the Mac. */
+export function parseAssistantReachUpdateInput(value: unknown): AssistantReachUpdateInput | null {
+  if (!isPlainObject(value)) {
+    return null
+  }
+
+  const allowed = [
+    'assistantId',
+    'expectedRevision',
+    'audienceMode',
+    'contactsReach',
+    'contactMonthlyMicroUsd',
+    'contactsMonthlyBudgetMicroUsd'
+  ]
+
+  if (Object.keys(value).some(key => !allowed.includes(key))) {
+    return null
+  }
+
+  if (
+    !isValidAssistantReachAssistantId(value.assistantId) ||
+    typeof value.expectedRevision !== 'number' ||
+    !Number.isSafeInteger(value.expectedRevision) ||
+    value.expectedRevision < 0 ||
+    !isAssistantReachAudienceMode(value.audienceMode) ||
+    typeof value.contactsReach !== 'boolean'
+  ) {
+    return null
+  }
+
+  const rawCap = value.contactMonthlyMicroUsd
+  const rawBudget = value.contactsMonthlyBudgetMicroUsd
+
+  if (rawCap !== undefined && !isMicro(rawCap, ASSISTANT_REACH_CONTACT_MONTHLY_MICRO_USD_MAX)) {
+    return null
+  }
+
+  if (rawBudget !== undefined && !isMicro(rawBudget, ASSISTANT_REACH_MONTHLY_BUDGET_MICRO_USD_MAX)) {
+    return null
+  }
+
+  const cap = rawCap as number | undefined
+  const budget = rawBudget as number | undefined
+
+  if (value.contactsReach) {
+    if (value.audienceMode === 'only_me') {
+      return null
+    }
+
+    if (cap !== undefined && cap < 1) {
+      return null
+    }
+
+    if (cap !== undefined && budget !== undefined && budget < cap) {
+      return null
+    }
+  }
+
+  return {
+    assistantId: value.assistantId,
+    expectedRevision: value.expectedRevision,
+    audienceMode: value.audienceMode,
+    contactsReach: value.contactsReach,
+    ...(cap !== undefined ? { contactMonthlyMicroUsd: cap } : {}),
+    ...(budget !== undefined ? { contactsMonthlyBudgetMicroUsd: budget } : {})
+  }
+}
+
+export function parseAssistantReachBlockInput(value: unknown, ownerMxid?: string): AssistantReachBlockInput | null {
+  if (
+    !isPlainObject(value) ||
+    Object.keys(value).some(key => !['assistantId', 'visitorMxid', 'blockAllAssistants'].includes(key)) ||
+    !isValidAssistantReachAssistantId(value.assistantId) ||
+    !isValidAssistantReachVisitorMxid(value.visitorMxid, ownerMxid) ||
+    typeof value.blockAllAssistants !== 'boolean'
+  ) {
+    return null
+  }
+
+  return { assistantId: value.assistantId, visitorMxid: value.visitorMxid, blockAllAssistants: value.blockAllAssistants }
+}
+
+/** `US$0.50`, `US$10`: the locked copy's own currency form. */
+export function formatAssistantReachMicroUsd(micro: number): string {
+  const cents = Math.round(micro / 10_000)
+  const whole = Math.floor(cents / 100)
+  const rest = cents % 100
+
+  return rest === 0 ? `US$${whole}` : `US$${whole}.${String(rest).padStart(2, '0')}`
+}
+
+/** `"0.50"` → 500000; nothing for an unreadable or out-of-range amount. */
+export function parseAssistantReachDollars(text: string, max: number): number | undefined {
+  const trimmed = text.trim().replace(/^US\$|^\$/u, '')
+
+  if (!/^\d{1,3}(?:\.\d{1,2})?$/u.test(trimmed)) {
+    return undefined
+  }
+
+  const micro = Math.round(Number(trimmed) * 1_000_000)
+
+  return micro >= 1 && micro <= max ? micro : undefined
+}

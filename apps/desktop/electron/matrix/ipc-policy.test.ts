@@ -13,6 +13,7 @@ import {
   matrixOpenLink,
   matrixPdfBelowTitlebar,
   matrixSaveDialogFilename,
+  parseMatrixAssistantReachIpc,
   parseMatrixCommand,
   parseMatrixNewSignInDismiss,
   parseMatrixNotificationHint,
@@ -1608,6 +1609,52 @@ describe('invite privacy command and notification hint boundary', () => {
       { kind: 'send', roomId: '!r:test', body: 'Yes', roomMention: true, botApiReply: { appId, sourceEventId: '$rich-1' } }
     ]) {
       expect(() => parseMatrixCommand(bad)).toThrow('matrix_command_invalid')
+    }
+  })
+})
+
+describe('assistant reach IPC envelope (D2, #1220)', () => {
+  const assistantId = '0b6f5c9b-1c2d-4e5f-8a9b-0c1d2e3f4a5b'
+  const identity = { userId: '@owner:test', deviceId: 'DEV' }
+
+  it('accepts read, update and block with only their closed fields', () => {
+    expect(parseMatrixAssistantReachIpc({ kind: 'assistant-reach', op: 'read', assistantId, identity })).toEqual({
+      op: 'read',
+      assistantId,
+      identity
+    })
+    expect(
+      parseMatrixAssistantReachIpc({
+        kind: 'assistant-reach',
+        op: 'update',
+        input: { assistantId, expectedRevision: 2, audienceMode: 'friends', contactsReach: true, contactMonthlyMicroUsd: 500_000 }
+      })
+    ).toEqual({
+      op: 'update',
+      input: { assistantId, expectedRevision: 2, audienceMode: 'friends', contactsReach: true, contactMonthlyMicroUsd: 500_000 }
+    })
+    expect(
+      parseMatrixAssistantReachIpc({
+        kind: 'assistant-reach',
+        op: 'block',
+        input: { assistantId, visitorMxid: '@binh:test', blockAllAssistants: true },
+        identity
+      })
+    ).toEqual({ op: 'block', input: { assistantId, visitorMxid: '@binh:test', blockAllAssistants: true }, identity })
+  })
+
+  it('refuses an unblock op (no #1220 route), stray keys, a self-block and reach on only_me', () => {
+    const refused = [
+      { kind: 'assistant-reach', op: 'unblock', input: { assistantId, visitorMxid: '@binh:test' } },
+      { kind: 'assistant-reach', op: 'read', assistantId, url: 'https://evil.test' },
+      { kind: 'assistant-reach', op: 'read', assistantId: 'not-a-uuid' },
+      { kind: 'assistant-reach', op: 'block', input: { assistantId, visitorMxid: '@owner:test', blockAllAssistants: false }, identity },
+      { kind: 'assistant-reach', op: 'update', input: { assistantId, expectedRevision: 2, audienceMode: 'only_me', contactsReach: true } },
+      { kind: 'guest-list', op: 'read', assistantId }
+    ]
+
+    for (const value of refused) {
+      expect(() => parseMatrixAssistantReachIpc(value)).toThrow('matrix_command_invalid')
     }
   })
 })

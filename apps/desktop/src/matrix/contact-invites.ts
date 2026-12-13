@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from 'react'
 import type { MatrixSnapshot } from '../../shared/matrix'
 import type { MatrixAliasBridge } from '../../shared/matrix-aliases'
 
+import { recordContactInviteAccepted } from './contact-invite-accepted-notice'
 import { directRoomWith } from './people'
 import type { PersonInviteOutcome } from './person-search'
 import type { MatrixInviteJoinRequest } from './team-space/invite-join'
@@ -88,9 +89,22 @@ export function useContactInviteAccept({
     }
 
     asked.current = serial
+    const startedAt = Date.now()
     void acceptContactInvite(bridge, token).then(outcome => {
       if (outcome.state === 'accepted') {
         const { onAccepted, snapshot } = latest.current
+        const identity = snapshot.identity
+
+        // D0: the opened chat says what accepting did (contact-invite-accepted-notice.tsx).
+        if (identity?.userId && identity.deviceId) {
+          recordContactInviteAccepted({
+            userId: identity.userId,
+            deviceId: identity.deviceId,
+            inviter: outcome.inviterMatrixUser,
+            startedAt
+          })
+        }
+
         onAccepted(outcome.inviterMatrixUser, directRoomWith(snapshot, outcome.inviterMatrixUser)?.id)
       }
 

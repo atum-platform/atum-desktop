@@ -54,6 +54,12 @@ import type {
 import type { MatrixVerifiedAgentAttribution } from '../../shared/matrix-agent-attribution'
 import type { MatrixAliasChange, MatrixAliasRequest } from '../../shared/matrix-aliases'
 import { isCanonicalMatrixRoomId } from '../../shared/matrix-app-bot-dm'
+import type {
+  AssistantReachBlockInput,
+  AssistantReachBlockReceipt,
+  AssistantReachPolicy,
+  AssistantReachUpdateInput
+} from '../../shared/matrix-assistant-reach'
 import type { MatrixCompanyMutation, MatrixCompanyNativeFamily, MatrixCompanyRequest } from '../../shared/matrix-company'
 import type { MatrixCompanyIntentJournal, MatrixCompanyNativeContext } from '../../shared/matrix-company-ai'
 import { MatrixCompanyNativeError, parseMatrixCompanyAIRequest } from '../../shared/matrix-company-ai'
@@ -133,6 +139,12 @@ import {
   readMatrixAgentRoutines
 } from './agent-routines'
 import { MatrixAliasError, parseMatrixAliasRequest, requestMatrixAlias } from './aliases'
+import {
+  AssistantReachError,
+  requestAssistantContactBlock,
+  requestAssistantReachRead,
+  requestAssistantReachUpdate
+} from './assistant-reach'
 import { authorizeNative, type NativeGrant } from './authorization'
 import {
   readMatrixBackgroundSweepSetting,
@@ -4258,6 +4270,60 @@ export class MatrixAccount {
       },
       (resource, grant, owner) =>
         requestMatrixGuestSet(resource, grant, input, signal, { ownerMxid: owner.userId })
+    )
+  }
+
+  /** D2 (#1220): one owned assistant's access policy, with the contacts-reach fields when Shell offers them. */
+  async assistantReachRead(
+    assistantId: string,
+    signal: AbortSignal,
+    expectedIdentity?: MatrixIdentity
+  ): Promise<AssistantReachPolicy> {
+    return this.runBotCommsDomain(
+      signal,
+      expectedIdentity,
+      {
+        authentication: () => new AssistantReachError('authentication'),
+        cancelled: () => new AssistantReachError('cancelled'),
+        isAuthentication: error => error instanceof AssistantReachError && error.code === 'authentication'
+      },
+      (resource, grant) => requestAssistantReachRead(resource, grant, assistantId, signal)
+    )
+  }
+
+  /** D2 (#1220): the owner's explicit reach switch and monthly ceilings. Never sent without an owner action. */
+  async assistantReachUpdate(
+    input: AssistantReachUpdateInput,
+    signal: AbortSignal,
+    expectedIdentity?: MatrixIdentity
+  ): Promise<AssistantReachPolicy> {
+    return this.runBotCommsDomain(
+      signal,
+      expectedIdentity,
+      {
+        authentication: () => new AssistantReachError('authentication'),
+        cancelled: () => new AssistantReachError('cancelled'),
+        isAuthentication: error => error instanceof AssistantReachError && error.code === 'authentication'
+      },
+      (resource, grant) => requestAssistantReachUpdate(resource, grant, input, signal)
+    )
+  }
+
+  /** D2 (#1220): block one person from this assistant (or all of the owner's). */
+  async assistantReachBlock(
+    input: AssistantReachBlockInput,
+    signal: AbortSignal,
+    expectedIdentity?: MatrixIdentity
+  ): Promise<AssistantReachBlockReceipt> {
+    return this.runBotCommsDomain(
+      signal,
+      expectedIdentity,
+      {
+        authentication: () => new AssistantReachError('authentication'),
+        cancelled: () => new AssistantReachError('cancelled'),
+        isAuthentication: error => error instanceof AssistantReachError && error.code === 'authentication'
+      },
+      (resource, grant, owner) => requestAssistantContactBlock(resource, grant, input, signal, { ownerMxid: owner.userId })
     )
   }
 

@@ -343,6 +343,7 @@ import {
   type ComposerPlusKind,
   ComposerPlusMenu
 } from './composer-plus'
+import { ContactInviteAcceptedNotice } from './contact-invite-accepted-notice'
 import { useContactInviteAccept } from './contact-invites'
 import { PersonalContactsButton } from './contacts/entry-points'
 import { PersonalContactsProvider } from './contacts/use-personal-contacts'
@@ -4805,6 +4806,13 @@ function MatrixComposer({
         enabled={!room.assistant && room.membership === 'join' && snapshot.state === 'ready'}
         roomId={room.id}
       />
+      {!threadRootId && (
+        <ContactInviteAcceptedNotice
+          onOpenRoom={roomId => void runMatrixCommand({ kind: 'select', roomId }).catch(() => {})}
+          room={room}
+          snapshot={snapshot}
+        />
+      )}
       {(cloudStop.refused || cloudStop.stopped) && (
         <NoticeBand
           className="mx-auto mb-2 w-[min(42rem,calc(100%-2rem))]"

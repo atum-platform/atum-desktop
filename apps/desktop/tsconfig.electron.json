@@ -127,6 +127,7 @@
     "shared/matrix-aliases.ts",
     "shared/matrix-contacts.ts",
     "shared/matrix-agent-attribution.ts",
+    "shared/matrix-assistant-reach.ts",
     "shared/matrix-guest-intro.ts",
     "shared/matrix-invite-privacy.ts",
     "shared/matrix-peer-bots.ts",

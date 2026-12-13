@@ -965,3 +965,56 @@ describe('Matrix UI preload bot-comms bridges (MSG-SLICE-4 & MSG-SLICE-5)', () =
     ])
   })
 })
+
+describe('Matrix UI preload assistant reach bridge (D2, #1220)', () => {
+  it('forwards only closed fields and the userId+deviceId fence', async () => {
+    electron.invoke.mockClear()
+
+    const assistantId = '00000000-0000-4000-8000-aaaaaaaa1111'
+
+    const identity = { userId: '@alice:test', deviceId: 'DEV_A', accessToken: 'leak' } as unknown as {
+      userId: string
+      deviceId: string
+    }
+
+    await bridge().assistantReach!.read(assistantId, identity)
+    await bridge().assistantReach!.update(
+      {
+        assistantId,
+        expectedRevision: 3,
+        audienceMode: 'friends',
+        contactsReach: true,
+        contactMonthlyMicroUsd: 500_000,
+        publicBio: 'leak'
+      } as never,
+      identity
+    )
+    await bridge().assistantReach!.block(
+      { assistantId, visitorMxid: '@bob:test', blockAllAssistants: false, leaveRoom: false } as never,
+      identity
+    )
+
+    const fence = { userId: '@alice:test', deviceId: 'DEV_A' }
+    expect(electron.invoke.mock.calls).toEqual([
+      ['matrix:ui', { kind: 'assistant-reach', op: 'read', assistantId, identity: fence }],
+      [
+        'matrix:ui',
+        {
+          kind: 'assistant-reach',
+          op: 'update',
+          input: { assistantId, expectedRevision: 3, audienceMode: 'friends', contactsReach: true, contactMonthlyMicroUsd: 500_000 },
+          identity: fence
+        }
+      ],
+      [
+        'matrix:ui',
+        {
+          kind: 'assistant-reach',
+          op: 'block',
+          input: { assistantId, visitorMxid: '@bob:test', blockAllAssistants: false },
+          identity: fence
+        }
+      ]
+    ])
+  })
+})
