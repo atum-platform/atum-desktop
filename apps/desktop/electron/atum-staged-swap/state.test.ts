@@ -19,6 +19,7 @@ import {
   type LaunchFacts,
   parseJournal,
   parseProcesses,
+  requiredStageBytes,
   safeArchivePath,
   safeArchivePaths,
   sameSigningTeam,
@@ -69,7 +70,12 @@ describe('staging trust', () => {
   })
 
   it('reserves expanded app, rollback, ZIP and working room, and needs gktool', () => {
+    const needed = requiredStageBytes(eligible.bundleBytes, eligible.zipBytes)
+
+    expect(needed).toBe(2 * eligible.bundleBytes + eligible.zipBytes + 512 * 1024 ** 2)
     expect(ineligible(eligible)).toBeNull()
+    expect(ineligible({ ...eligible, freeBytes: needed })).toBeNull()
+    expect(ineligible({ ...eligible, freeBytes: needed - 1 })).toBe('disk')
     expect(ineligible({ ...eligible, freeBytes: 2 * eligible.bundleBytes + eligible.zipBytes })).toBe('disk')
     expect(ineligible({ ...eligible, freeBytes: Number.NaN })).toBe('disk')
     expect(ineligible({ ...eligible, writable: false })).toBe('permissions')

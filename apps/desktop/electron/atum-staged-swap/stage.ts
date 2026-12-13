@@ -7,6 +7,8 @@ import { promisify } from 'node:util'
 
 import semver from 'semver'
 
+import { formatUpdateRequiredGb } from '../../shared/atum-update-flow'
+
 import { cleanStaleStages, removeAtBackgroundPriority, retireBackup } from './cleanup'
 import { rawFs, rawFsPromises } from './raw-fs'
 import {
@@ -20,6 +22,7 @@ import {
   parseProcesses,
   PINNED_REQUIREMENT,
   type ProcessRow,
+  requiredStageBytes,
   safeArchivePath,
   safeArchivePaths,
   sameSigningTeam,
@@ -625,6 +628,13 @@ export class StagedSwap {
       bundleBytes: size,
       zipBytes: archive.size
     })
+
+    if (reason === 'disk' && Number.isFinite(size) && size > 0 && Number.isFinite(archive.size) && archive.size >= 0) {
+      const requiredBytes = requiredStageBytes(size, archive.size)
+      const gb = formatUpdateRequiredGb(requiredBytes)
+
+      throw Object.assign(new Error(`Staged swap ineligible: disk (needs ${gb} GB free)`), { requiredBytes })
+    }
 
     if (reason) {throw new Error(`Staged swap ineligible: ${reason}`)}
 

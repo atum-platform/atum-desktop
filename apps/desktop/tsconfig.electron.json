@@ -152,6 +152,8 @@
     "shared/matrix-native-mac-copy.ts",
     "shared/matrix-permissions.ts",
     "shared/matrix-agent-desk.ts",
+    "shared/matrix-transient-lines.ts",
+    "shared/matrix-agent-computer.ts",
     "shared/matrix-agent-screen.ts",
     "shared/matrix-agent-screen-copy.ts",
     "src/matrix/agent-screen/transport.ts",

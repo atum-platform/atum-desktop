@@ -24,9 +24,8 @@ import {
   type MatrixUiBridge
 } from '../../shared/matrix'
 import { matrixActionCopy } from '../../shared/matrix-action-copy'
-import { matrixAgentDeskText } from '../../shared/matrix-agent-desk-copy'
+import { computerCopy } from '../../shared/matrix-agent-computer-copy'
 import type { MatrixAgentScreenBridge } from '../../shared/matrix-agent-screen'
-import { matrixAgentScreenText } from '../../shared/matrix-agent-screen-copy'
 import type { MatrixAssistantCardsBridge } from '../../shared/matrix-assistant-card'
 import { MATRIX_ASSISTANT_ROOM_TYPE } from '../../shared/matrix-assistant-room'
 import { defaultMatrixCheckInSettings, emptyMatrixCheckInLedger } from '../../shared/matrix-check-ins'
@@ -3409,11 +3408,59 @@ describe('isolated Matrix composition', () => {
     )
   })
 
+  it('offers Watch without a browser and follows the next exact owner event only while Computer stays open', async () => {
+    const { emit, bridge } = fixture()
+    const watch = vi.fn(async () => true)
+    const close = vi.fn()
+
+    bridge.agentComputer = {
+      watch, close, subscribe: () => () => {}, read: async () => ({ state: 'waiting' })
+    }
+
+    const rooms = controlsState.rooms.map(each => ({ ...each, agentPrincipal: 'cloud-t' }))
+
+    const agents: MatrixAgentView[] = [{
+      principal: 'cloud-t', userId: '@atum:test', ready: true, isDefault: false, atumModel: true,
+      hermes: 'ready', answering: 'cloud'
+    }]
+
+    const state = { ...controlsState, rooms, agents, typing: ['@atum:test'] }
+    emit(state)
+    const button = await screen.findByRole('button', { name: computerCopy.en.watchLabel })
+    expect(button.textContent).toBe(computerCopy.en.watch)
+    expect(watch).not.toHaveBeenCalled()
+    fireEvent.click(button)
+    await screen.findByText(computerCopy.en.waiting)
+    expect(watch).toHaveBeenLastCalledWith(expect.any(String), {
+      roomId: state.roomId, agentPrincipal: 'cloud-t', eventId: '$request', threadId: ''
+    })
+    const next = { ...state, messages: [...state.messages, { ...state.messages[0]!, id: '$next' }] }
+    emit(next)
+    await waitFor(() => expect(watch).toHaveBeenLastCalledWith(expect.any(String), expect.objectContaining({ eventId: '$next' })))
+    expect(close).toHaveBeenCalled()
+    close.mockClear()
+    emit({ ...next, rooms: rooms.map(each => ({
+      ...each, agentPrincipal: undefined,
+      participants: [...each.participants!, { userId: '@third:test', membership: 'join' }]
+    })) })
+    await screen.findByText(computerCopy.en.unavailable)
+    expect(close).toHaveBeenCalledOnce()
+    expect(screen.queryByRole('button', { name: computerCopy.en.watchLabel })).toBeNull()
+    const tab = screen.getAllByRole('tab').find(el => el.textContent?.includes(computerCopy.en.computer))!
+    fireEvent.click(within(tab.parentElement!).getByRole('button', { name: /close/i }))
+    await waitFor(() => expect(screen.queryByText(computerCopy.en.unavailable)).toBeNull())
+    watch.mockClear()
+    emit({ ...next, messages: [...next.messages, { ...state.messages[0]!, id: '$later' }] })
+    await screen.findByRole('button', { name: computerCopy.en.watchLabel })
+    expect(watch).not.toHaveBeenCalled()
+    emit({ ...next, rooms: rooms.map(each => ({ ...each, membersPartial: true as const })) })
+    await waitFor(() => expect(screen.queryByRole('button', { name: computerCopy.en.watchLabel })).toBeNull())
+  })
+
   // Owner 12-07 (REQ-BOT-SCREEN-ON-DEMAND-01): the agent's Screen never opens by itself; Watch opens it on demand.
   it('never auto-opens the agent Screen while it works; Watch opens it, and a closed Screen stays closed next turn', async () => {
     const { emit, bridge } = fixture()
-    const watch = matrixAgentDeskText('en').watch
-    const screenCopy = matrixAgentScreenText('en')
+    const watch = computerCopy.en.watchLabel
 
     const request = vi.fn(async (input: Parameters<MatrixAgentScreenBridge['request']>[0]) =>
       input.request.op === 'status'
@@ -3422,7 +3469,7 @@ describe('isolated Matrix composition', () => {
     )
 
     bridge.agentScreen = { request, connect: vi.fn(), send: vi.fn(), acknowledge: vi.fn(), disconnect: vi.fn(), subscribe: vi.fn(() => () => {}) } as unknown as MatrixAgentScreenBridge
-    const screenTab = () => screen.queryAllByRole('tab').find(tab => tab.textContent?.includes(screenCopy.tab))
+    const screenTab = () => screen.queryAllByRole('tab').find(tab => tab.textContent?.includes(computerCopy.en.computer))
 
     const agents: MatrixAgentView[] = [
       { principal: 'cloud-t', userId: '@atum:test', ready: false, isDefault: false, atumModel: true, hermes: 'unavailable', answering: 'cloud' }
@@ -4546,6 +4593,265 @@ describe('isolated Matrix composition', () => {
       await waitFor(() => selected(linh.id))
       expect(window.document.querySelector('[data-matrix-company-workspace]')).toBeNull()
       expect(screen.queryByRole('textbox', { name: /Message (Mai|#launch)/ })).toBeNull()
+    } finally {
+      act(() => resetWorkStoreForTests())
+    }
+  })
+
+  // REQ-SPACE-WORK-SPLIT-01: Personal Work is its own screen. A Team Space room left selected under it never re-arms Team
+  // Space (its company shortcuts, its read attention), and nothing behind Work, personal or company, is read.
+  it('keeps Team Space and the chat behind Personal Work: no company shortcuts, no reading, across fresh snapshots', async () => {
+    const command = vi.fn(async () => null)
+    const companies = companyWorkspaceWithChannel('!launch:test')
+
+    const work = {
+      getSurfaceMode: vi.fn(async () => null),
+      setSurfaceMode: vi.fn(async () => {}),
+      onSurfaceModeChanged: vi.fn(() => () => {}),
+      read: vi.fn(async () => ({
+        view: 'ready' as const,
+        protons: 'ok' as const,
+        guest: { src: 'about:blank#work', partition: 'persist:atum-work-test' }
+      })),
+      subscribe: vi.fn(() => () => {}),
+      open: vi.fn(async () => {}),
+      retry: vi.fn(async () => {}),
+      readAgentPlans: vi.fn(async () => ({ published: true, plans: {}, selection: null }))
+    } as unknown as NonNullable<MatrixUiBridge['work']>
+
+    const { emit, bridge } = fixture(undefined, 'en', workplacePages(), command, undefined, companies, undefined, { work })
+    vi.spyOn(window.document, 'hasFocus').mockImplementation(() => true)
+    const attend = vi.fn<NonNullable<MatrixUiBridge['attend']>>(async () => null)
+    bridge.attend = attend
+    const assistant = controlsState.rooms[0]!
+
+    const linh: MatrixRoom = {
+      id: '!linh:test',
+      name: 'Linh',
+      membership: 'join',
+      encrypted: true,
+      direct: true,
+      participants: [
+        { userId: '@owner:test', membership: 'join' },
+        { userId: '@linh:test', membership: 'join' }
+      ]
+    }
+
+    const channel: MatrixRoom = {
+      id: '!launch:test',
+      name: 'launch',
+      membership: 'join',
+      encrypted: false,
+      roomType: MATRIX_COMPANY_CHANNEL_TYPE,
+      companyChannel: { companyId: 'company-a', channelId: '00000000-0000-4000-8000-676a3a34ff0f' }
+    }
+
+    const state = (roomId: string): MatrixSnapshot => ({
+      ...controlsState,
+      companyWorkspaceEnabled: true,
+      roomId,
+      rooms: [assistant, linh, channel]
+    })
+
+    const mainRail = () => screen.getByRole('navigation', { name: 'Main navigation' })
+    const current = (name: string) => within(mainRail()).getByRole('button', { name }).getAttribute('aria-current')
+    const chord = (code: string, key: string) => fireEvent.keyDown(window, { key, code, metaKey: true, altKey: true })
+    $teamSpaceIntent.set(undefined)
+
+    try {
+      // A personal chat on Chats is read; Work covers it, and it is read no more.
+      emit(state(linh.id))
+      await waitFor(() => expect(current('Chats')).toBe('page'))
+      await waitFor(() => expect(attend).toHaveBeenLastCalledWith(linh.id))
+      await waitFor(() => expect(window.document.querySelector('[data-atum-work-host] webview')).toBeTruthy())
+      fireEvent.click(within(mainRail()).getByRole('button', { name: 'Work' }))
+      await waitFor(() => expect(current('Work')).toBe('page'))
+      await waitFor(() => expect(attend).toHaveBeenLastCalledWith(null))
+
+      // Team Space's channel on screen is read; going to Work leaves it selected underneath.
+      fireEvent.click(within(mainRail()).getByRole('button', { name: 'Team space' }))
+      emit(state(channel.id))
+      await waitFor(() => expect(current('Team space')).toBe('page'))
+      await waitFor(() => expect(window.document.querySelector('[data-matrix-company-workspace]')).toBeTruthy())
+      fireEvent.click(within(mainRail()).getByRole('button', { name: 'Work' }))
+      await waitFor(() => expect(current('Work')).toBe('page'))
+
+      // Fresh snapshots of the same selection (sync, a message) keep Work alone on screen.
+      emit(state(channel.id))
+      emit({ ...state(channel.id), rooms: [assistant, linh, { ...channel, unread: true }] })
+      await waitFor(() => expect(attend).toHaveBeenLastCalledWith(null))
+      expect(current('Work')).toBe('page')
+      expect(window.document.querySelector('[data-matrix-company-workspace]')).toBeNull()
+      expect(attend).not.toHaveBeenLastCalledWith(channel.id)
+
+      // Team Space's company shortcuts stand down on Work.
+      chord('ArrowDown', 'ArrowDown')
+      chord('Digit1', '1')
+      expect($teamSpaceIntent.get()).toBeUndefined()
+      expect(current('Work')).toBe('page')
+    } finally {
+      act(() => resetWorkStoreForTests())
+    }
+  })
+
+  // Sol R1 P1 (REQ-SPACE-WORK-SPLIT-01): a superseded Team Space restore landing after the user already clicked Work
+  // must not dismiss Work, even if an intervening sync snapshot of the previous Chats room arrived first; a subsequent
+  // real room switch still leaves Work normally.
+  it('keeps Personal Work on screen when a superseded Team Space restore lands late', async () => {
+    const command = vi.fn(async () => null)
+    const companies = companyWorkspaceWithChannel('!launch:test')
+
+    const work = {
+      getSurfaceMode: vi.fn(async () => null),
+      setSurfaceMode: vi.fn(async () => {}),
+      onSurfaceModeChanged: vi.fn(() => () => {}),
+      read: vi.fn(async () => ({
+        view: 'ready' as const,
+        protons: 'ok' as const,
+        guest: { src: 'about:blank#work', partition: 'persist:atum-work-test' }
+      })),
+      subscribe: vi.fn(() => () => {}),
+      open: vi.fn(async () => {}),
+      retry: vi.fn(async () => {}),
+      readAgentPlans: vi.fn(async () => ({ published: true, plans: {}, selection: null }))
+    } as unknown as NonNullable<MatrixUiBridge['work']>
+
+    const { emit } = fixture(undefined, 'en', workplacePages(), command, undefined, companies, undefined, { work })
+    const assistant = controlsState.rooms[0]!
+    const linh: MatrixRoom = {
+      id: '!linh:test', name: 'Linh', membership: 'join', encrypted: true, direct: true,
+      participants: [{ userId: '@owner:test', membership: 'join' }, { userId: '@linh:test', membership: 'join' }]
+    }
+    const channel: MatrixRoom = {
+      id: '!launch:test', name: 'launch', membership: 'join', encrypted: false, roomType: MATRIX_COMPANY_CHANNEL_TYPE,
+      companyChannel: { companyId: 'company-a', channelId: '00000000-0000-4000-8000-676a3a34ff0f' }
+    }
+    const state = (roomId: string): MatrixSnapshot => ({
+      ...controlsState, companyWorkspaceEnabled: true, roomId, rooms: [assistant, linh, channel]
+    })
+    const mainRail = () => screen.getByRole('navigation', { name: 'Main navigation' })
+    const current = (name: string) => within(mainRail()).getByRole('button', { name }).getAttribute('aria-current')
+
+    try {
+      // Prime both screens so Team Space remembers its channel, then return to Chats.
+      emit(state(linh.id))
+      await waitFor(() => expect(current('Chats')).toBe('page'))
+      await waitFor(() => expect(window.document.querySelector('[data-atum-work-host] webview')).toBeTruthy())
+      emit(state(channel.id))
+      await waitFor(() => expect(current('Team space')).toBe('page'))
+      fireEvent.click(within(mainRail()).getByRole('button', { name: 'Chats' }))
+      emit(state(linh.id))
+      await waitFor(() => expect(current('Chats')).toBe('page'))
+
+      // Click Team Space (dispatches select(channel.id)), then click Work before that selection lands.
+      command.mockClear()
+      fireEvent.click(within(mainRail()).getByRole('button', { name: 'Team space' }))
+      await waitFor(() => expect(command).toHaveBeenCalledWith({ kind: 'select', roomId: channel.id }))
+      fireEvent.click(within(mainRail()).getByRole('button', { name: 'Work' }))
+      await waitFor(() => expect(current('Work')).toBe('page'))
+
+      // An intervening sync of Chats' room plus the late Team Space channel arrival both leave Work on screen.
+      emit(state(linh.id))
+      emit(state(channel.id))
+      await waitFor(() => expect(current('Work')).toBe('page'))
+      expect(window.document.querySelector('[data-matrix-company-workspace]')).toBeNull()
+
+      // A subsequent real room switch (e.g. notification into Linh) still leaves Work cleanly.
+      emit(state(linh.id))
+      await waitFor(() => expect(current('Chats')).toBe('page'))
+    } finally {
+      act(() => resetWorkStoreForTests())
+    }
+  })
+
+  // Sol R2 P1 (REQ-SPACE-WORK-SPLIT-01): overlapping Team Space restores (Team Space -> Work -> Team Space -> Work)
+  // carry distinct request identities so the first restore timing out cannot clear the second restore's suppression.
+  it('ignores an older Team Space restore failure when a newer superseded restore is still in flight', async () => {
+    const pendingSelects: Array<{ resolve: () => void; reject: (error: Error) => void }> = []
+    const command = vi.fn((cmd: { kind: string; roomId?: string | null }) => {
+      if (cmd.kind === 'select' && cmd.roomId === '!launch:test') {
+        return new Promise<null>((resolve, reject) => {
+          pendingSelects.push({ resolve: () => resolve(null), reject })
+        })
+      }
+
+      return Promise.resolve(null)
+    })
+    const companies = companyWorkspaceWithChannel('!launch:test')
+
+    const work = {
+      getSurfaceMode: vi.fn(async () => null),
+      setSurfaceMode: vi.fn(async () => {}),
+      onSurfaceModeChanged: vi.fn(() => () => {}),
+      read: vi.fn(async () => ({
+        view: 'ready' as const,
+        protons: 'ok' as const,
+        guest: { src: 'about:blank#work', partition: 'persist:atum-work-test' }
+      })),
+      subscribe: vi.fn(() => () => {}),
+      open: vi.fn(async () => {}),
+      retry: vi.fn(async () => {}),
+      readAgentPlans: vi.fn(async () => ({ published: true, plans: {}, selection: null }))
+    } as unknown as NonNullable<MatrixUiBridge['work']>
+
+    const { emit } = fixture(undefined, 'en', workplacePages(), command, undefined, companies, undefined, { work })
+    const assistant = controlsState.rooms[0]!
+    const linh: MatrixRoom = {
+      id: '!linh:test', name: 'Linh', membership: 'join', encrypted: true, direct: true,
+      participants: [{ userId: '@owner:test', membership: 'join' }, { userId: '@linh:test', membership: 'join' }]
+    }
+    const channel: MatrixRoom = {
+      id: '!launch:test', name: 'launch', membership: 'join', encrypted: false, roomType: MATRIX_COMPANY_CHANNEL_TYPE,
+      companyChannel: { companyId: 'company-a', channelId: '00000000-0000-4000-8000-676a3a34ff0f' }
+    }
+    const state = (roomId: string): MatrixSnapshot => ({
+      ...controlsState, companyWorkspaceEnabled: true, roomId, rooms: [assistant, linh, channel]
+    })
+    const mainRail = () => screen.getByRole('navigation', { name: 'Main navigation' })
+    const current = (name: string) => within(mainRail()).getByRole('button', { name }).getAttribute('aria-current')
+
+    try {
+      emit(state(linh.id))
+      await waitFor(() => expect(current('Chats')).toBe('page'))
+      await waitFor(() => expect(window.document.querySelector('[data-atum-work-host] webview')).toBeTruthy())
+      emit(state(channel.id))
+      await waitFor(() => expect(current('Team space')).toBe('page'))
+      fireEvent.click(within(mainRail()).getByRole('button', { name: 'Chats' }))
+      emit(state(linh.id))
+      await waitFor(() => expect(current('Chats')).toBe('page'))
+
+      // Team Space (#1) -> Work -> Team Space (#2) -> Work while both channel selects are in flight.
+      pendingSelects.length = 0
+      fireEvent.click(within(mainRail()).getByRole('button', { name: 'Team space' }))
+      await waitFor(() => expect(pendingSelects.length).toBeGreaterThanOrEqual(1))
+      const firstBatch = pendingSelects.splice(0)
+      fireEvent.click(within(mainRail()).getByRole('button', { name: 'Work' }))
+      await waitFor(() => expect(current('Work')).toBe('page'))
+
+      fireEvent.click(within(mainRail()).getByRole('button', { name: 'Team space' }))
+      await waitFor(() => expect(pendingSelects.length).toBeGreaterThanOrEqual(1))
+      const secondBatch = pendingSelects.splice(0)
+      fireEvent.click(within(mainRail()).getByRole('button', { name: 'Work' }))
+      await waitFor(() => expect(current('Work')).toBe('page'))
+
+      // Restore #1 rejects before #2 arrives; #2's arrival must still leave Personal Work on screen.
+      await act(async () => {
+        for (const pending of firstBatch) {
+          pending.reject(new Error('timeout'))
+        }
+
+        await Promise.resolve()
+      })
+      await act(async () => {
+        for (const pending of secondBatch) {
+          pending.resolve()
+        }
+
+        await Promise.resolve()
+      })
+      emit(state(channel.id))
+      await waitFor(() => expect(current('Work')).toBe('page'))
+      expect(window.document.querySelector('[data-matrix-company-workspace]')).toBeNull()
     } finally {
       act(() => resetWorkStoreForTests())
     }

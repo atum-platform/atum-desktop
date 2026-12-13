@@ -16,6 +16,10 @@ import remarkParse from 'remark-parse'
 import { unified } from 'unified'
 import { visitParents } from 'unist-util-visit-parents'
 
+import { withinPersonHtmlLimit } from './limits'
+
+export { MATRIX_RICH_PERSON_MAX_BYTES } from './limits'
+
 export type MatrixRichMode = 'person' | 'bot'
 
 export type MatrixRichMark = 'strong' | 'em' | 'underline' | 'strike' | 'sup' | 'sub'
@@ -56,8 +60,6 @@ export interface MatrixRichDocument {
   spoilers: number
 }
 
-/** People's formatted bodies: iOS's bound, in UTF-8 bytes. */
-export const MATRIX_RICH_PERSON_MAX_BYTES = 65_536
 /** A Bot API formatted body: the platform's 16,384 UTF-16 units. */
 export const MATRIX_RICH_BOT_MAX_UTF16 = 16_384
 export const MATRIX_RICH_MAX_TAGS = 8_192
@@ -162,9 +164,7 @@ function withinSize(html: string, mode: MatrixRichMode): boolean {
     return html.length <= MATRIX_RICH_BOT_MAX_UTF16
   }
 
-  // A UTF-16 unit is at most 3 UTF-8 bytes: skip the encode for anything clearly inside.
-  return html.length * 3 <= MATRIX_RICH_PERSON_MAX_BYTES ||
-    new TextEncoder().encode(html).length <= MATRIX_RICH_PERSON_MAX_BYTES
+  return withinPersonHtmlLimit(html)
 }
 
 /** A cheap tag count before the tree parser; markup inside comments does not count. */

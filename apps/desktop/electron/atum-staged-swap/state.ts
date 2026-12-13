@@ -23,6 +23,11 @@ export interface StageEligibility {
   zipBytes: number
 }
 
+/** Expanded app, rollback copy, the ZIP itself and working room. */
+export function requiredStageBytes(bundleBytes: number, zipBytes: number): number {
+  return 2 * bundleBytes + zipBytes + 512 * 1024 ** 2
+}
+
 export function ineligible(facts: StageEligibility): string | null {
   if (!facts.enabled) {return 'disabled'}
 
@@ -41,7 +46,7 @@ export function ineligible(facts: StageEligibility): string | null {
   if (!sizes.every(Number.isFinite) || facts.bundleBytes <= 0 || facts.zipBytes < 0) {return 'disk'}
 
   // Expanded app, rollback copy, the ZIP itself and working room.
-  if (facts.freeBytes < 2 * facts.bundleBytes + facts.zipBytes + 512 * 1024 ** 2) {return 'disk'}
+  if (facts.freeBytes < requiredStageBytes(facts.bundleBytes, facts.zipBytes)) {return 'disk'}
 
   return null
 }

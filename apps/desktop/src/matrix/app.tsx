@@ -121,6 +121,8 @@ import {
 } from '../../shared/matrix'
 import { matrixActionCopy } from '../../shared/matrix-action-copy'
 import { matrixAgentNeedsLocalSetup, matrixAssistantReplySettingsShown } from '../../shared/matrix-agent-actions'
+import { computerRoom } from '../../shared/matrix-agent-computer'
+import { computerCopy } from '../../shared/matrix-agent-computer-copy'
 import { matrixAgentDeskText } from '../../shared/matrix-agent-desk-copy'
 import { matrixAgentStatusText } from '../../shared/matrix-agent-status-copy'
 import { appChatCopy } from '../../shared/matrix-app-chat-copy'
@@ -7293,7 +7295,8 @@ function Conversation({
                       participants={typingParticipants}
                       showSenders={showTypingSenders}
                       typing={Boolean(agentTyping)}
-                      watchLabel={matrixAgentDeskText(locale).watch}
+                      watchAccessibleLabel={computerCopy[locale].watchLabel}
+                      watchLabel={computerCopy[locale].watch}
                     />
                   ) : undefined
                 )}
@@ -8685,7 +8688,7 @@ function MatrixAccountView({
   const [workspaceTabs, setWorkspaceTabs] = useState({ scope: '', count: 0 })
   const [documentRequest, setDocumentRequest] = useState(0)
   const [deskRequest, setDeskRequest] = useState(0)
-  const [screenRequest, setScreenRequest] = useState<number | undefined>()
+  const [screenRequest, setScreenRequest] = useState<{ scope: string; serial: number }>()
   const [browserRequest, setBrowserRequest] = useState<{ id: string; url: string; scope: string }>()
   // First run: pick the best plan this Mac already has while the launch screen shows (owner 2026-11-27).
   useFirstRunAutoPick(snapshot)
@@ -8712,8 +8715,10 @@ function MatrixAccountView({
   const homeEscapeRoomId = useRef<string | null>(null)
   // Team Space's restore of its own room is a select that lands later (selectTeamSpaceRoom). A newer screen choice
   // supersedes it: its late arrival neither takes the window back to Team Space nor stays on Chat (Sol R1 P1 #1).
-  const pendingTeamSpaceRestore = useRef<string | null>(null)
-  const supersededTeamSpaceRestore = useRef<string | null>(null)
+  // Each request carries a monotonic id so an older restore's rejection cannot clear a newer restore's suppression.
+  const teamSpaceRestoreSeq = useRef(0)
+  const pendingTeamSpaceRestore = useRef<{ id: number; roomId: string } | null>(null)
+  const supersededTeamSpaceRestore = useRef<{ id: number; roomId: string } | null>(null)
   const [driveActive, setDriveActive] = useState(false)
   const [driveDestination, setDriveDestination] = useState<MatrixDriveDestination>('recents')
   const [drivePreviewRequest, setDrivePreviewRequest] = useState<MatrixDrivePreviewRequest>()
@@ -9313,6 +9318,9 @@ function MatrixAccountView({
 
   const currentWorkbenchScope = matrixWorkbenchScope(snapshot)
   const workspaceOpen = workspaceScope === currentWorkspaceScope
+  // Self-work slice A: Work, right below Chats, while main reports it for this account on this Mac. Personal Work is its
+  // own screen (REQ-SPACE-WORK-SPLIT-01): while it is on screen no chat or Team Space room is, whatever stays selected.
+  const workOnScreen = workActive && workOnRail(work)
   const workspaceTabCount = workspaceTabs.scope === currentWorkspaceScope ? workspaceTabs.count : 0
   const appPanelDrawer = useAppPanelCramped(Boolean(roomBot) && !compact, sidebarShowing)
   // The workbench's drawer: a compact window, or an app panel that cannot fit 360 px beside the chat.
@@ -9328,6 +9336,8 @@ function MatrixAccountView({
     roomId: founderDraftShown ? null : (room?.id ?? null),
     onScreen:
       !founderDraftShown &&
+      // Work covers the transcript: nothing behind it is read, a company channel's or a personal chat's.
+      !workOnScreen &&
       (companyChannelBound || companyNotesSelfBound
         ? teamSpaceChannelOpen && teamSpaceTranscriptVisible
         : !workplaceActive) &&
@@ -9599,13 +9609,13 @@ function MatrixAccountView({
 
   // Watch on the working line of an agent's own chat (cloud or relay mode alike).
   const screenAgent = !conversationInfo ? matrixAgentDeskAgent(snapshot, room) : undefined
-  const deskEligible = Boolean(screenAgent)
+  const deskEligible = Boolean(screenAgent && computerRoom(room, snapshot.identity?.userId, screenAgent))
 
   const screenTransport = agentScreenTransport()
   const screenActivity = room && deskEligible ? roomAgentActivity(snapshot, room.id) : undefined
   const screenOwner = snapshot.identity
 
-  const screenScope = room && screenAgent && screenOwner
+  const screenScope = room && screenAgent && screenOwner && deskEligible
     ? JSON.stringify([screenOwner.userId, screenOwner.deviceId, room.id, screenAgent.principal])
     : undefined
 
@@ -9630,10 +9640,11 @@ function MatrixAccountView({
   const screenShown = screenStatus.available
   const screenRunning = screenStatus.running || agentScreenNativeRunning(screenActivity)
 
-  // The agent's Screen opens only on demand, from Watch (owner 12-07: no auto-open on a run or browser step).
+  // Only a click opens Computer. A delayed request must never open a different room.
   const watchDesk = () => {
+    if (!screenScope) {return}
     openWorkspace('workbench')
-    setScreenRequest(value => (value ?? 0) + 1)
+    setScreenRequest(value => ({ scope: screenScope, serial: (value?.serial ?? 0) + 1 }))
   }
 
   const openThreads = (rootId?: string) => {
@@ -9686,10 +9697,15 @@ function MatrixAccountView({
     const roomId = matrixTeamSpaceRoomToOpen(snapshot, activeCompanyId)
 
     if (roomId) {
-      pendingTeamSpaceRestore.current = roomId
+      const requestId = ++teamSpaceRestoreSeq.current
+      pendingTeamSpaceRestore.current = { id: requestId, roomId }
       void runMatrixCommand({ kind: 'select', roomId }).catch(error => {
-        if (pendingTeamSpaceRestore.current === roomId) {
+        if (pendingTeamSpaceRestore.current?.id === requestId) {
           pendingTeamSpaceRestore.current = null
+        }
+
+        if (supersededTeamSpaceRestore.current?.id === requestId) {
+          supersededTeamSpaceRestore.current = null
         }
 
         fail(error)
@@ -9764,10 +9780,9 @@ function MatrixAccountView({
   }
 
   const workplaceOnRail = railSurfaceState('teamSpace', surfaces) === 'on'
-  // Workplace as the rail's place (not a page opened from Settings, which is a side trip).
-  const workplaceOnScreen = workplaceActive && workplaceOnRail && !settingsTrip
-  // Self-work slice A: Work, right below Chats, while main reports it for this account on this Mac.
-  const workOnScreen = workActive && workOnRail(work)
+  // Workplace as the rail's place (not a page opened from Settings, which is a side trip). Never under Work: Team Space's
+  // shortcuts, palette channels and ⌘N stand down on the Personal Work screen (REQ-SPACE-WORK-SPLIT-01).
+  const workplaceOnScreen = workplaceActive && workplaceOnRail && !settingsTrip && !workOnScreen
   // The chat's side panel belongs to the chat (REQ-DESKTOP-SHELL-POLISH-ISOLATION-01): on Work it stays mounted, so
   // its tabs survive, but is never shown — docked, compact drawer or expanded — never covers the Work view, and its
   // keyboard (Escape) and native views stand down. Coming back to the chat shows it again.
@@ -9794,8 +9809,9 @@ function MatrixAccountView({
     const previous = workRoomId.current
     workRoomId.current = room?.id
 
-    // The first conversation picked at start is not a choice to leave Work.
-    if (previous && room?.id && previous !== room.id) {
+    // The first conversation picked at start is not a choice to leave Work, and neither is a Team Space restore that
+    // was already superseded before it landed (REQ-SPACE-WORK-SPLIT-01).
+    if (previous && room?.id && previous !== room.id && room.id !== supersededTeamSpaceRestore.current?.roomId) {
       setWorkActive(false)
     }
   }, [room?.id])
@@ -9903,11 +9919,12 @@ function MatrixAccountView({
 
     // A notification or deep link into a validated company room enters Team
     // Space. Clicking Home marks this exact room as an intentional escape until
-    // the personal-room selection arrives, so it cannot bounce back or leak.
-    if (homeEscapeRoomId.current !== room.id && !settingsTrip && !driveActive && !appDestination) {
+    // the personal-room selection arrives, so it cannot bounce back or leak. Work keeps its screen: a Team Space room
+    // left selected never re-arms Team Space under it (REQ-SPACE-WORK-SPLIT-01); leaving Work re-runs this.
+    if (homeEscapeRoomId.current !== room.id && !settingsTrip && !driveActive && !appDestination && !workOnScreen) {
       setWorkplaceActive(true)
     }
-  }, [appDestination, driveActive, room, settingsTrip, teamSpaceSelected])
+  }, [appDestination, driveActive, room, settingsTrip, teamSpaceSelected, workOnScreen])
 
   // The other way (REQ-DESKTOP-SHELL-POLISH-ISOLATION-01): a personal chat selected while Team Space is on screen (a
   // notification, a link, the palette) is Chat's, so the window goes to Chat rather than leave Team Space on its home
@@ -9963,9 +9980,11 @@ function MatrixAccountView({
     const pendingRestore = pendingTeamSpaceRestore.current
     pendingTeamSpaceRestore.current = null
 
-    if (destination !== 'workplace' && pendingRestore && room?.id !== pendingRestore) {
-      homeEscapeRoomId.current = pendingRestore
+    if (destination !== 'workplace' && pendingRestore && room?.id !== pendingRestore.roomId) {
+      homeEscapeRoomId.current = pendingRestore.roomId
       supersededTeamSpaceRestore.current = pendingRestore
+    } else if (destination === 'workplace') {
+      supersededTeamSpaceRestore.current = null
     }
 
     setWorkActive(destination === 'work')
@@ -9995,11 +10014,11 @@ function MatrixAccountView({
       return
     }
 
-    if (room.id === pendingTeamSpaceRestore.current) {
+    if (room.id === pendingTeamSpaceRestore.current?.roomId) {
       pendingTeamSpaceRestore.current = null
     }
 
-    if (room.id === supersededTeamSpaceRestore.current) {
+    if (room.id === supersededTeamSpaceRestore.current?.roomId) {
       supersededTeamSpaceRestore.current = null
 
       if (railDestination === 'chat') {
@@ -10568,7 +10587,7 @@ function MatrixAccountView({
           setPinnedRoomId(null)
           setThreadView(next)
         }}
-        onWatchDesk={screenShown && screenRunning && deskEligible ? watchDesk : undefined}
+        onWatchDesk={deskEligible && (window.atumMatrix.agentComputer || (screenShown && screenRunning)) ? watchDesk : undefined}
         pinsOpen={pinsOpen}
         settled={settled}
         snapshot={roomView}
@@ -11484,13 +11503,13 @@ function MatrixAccountView({
                 setDriveActive(true)
               }}
               onPercentChange={setWorkspacePercent}
-              onScreenRequestConsumed={serial => setScreenRequest(current => (current === serial ? undefined : current))}
+              onScreenRequestConsumed={serial => setScreenRequest(current => (current?.serial === serial ? undefined : current))}
               onTabCountChange={reportWorkspaceTabs}
               onWidthChange={setSidePanelWidth}
               percent={workspacePercent}
               preferredWidth={sidePanelWidth}
-              screenRequest={screenRequest}
-              screenTransport={screenShown ? screenTransport ?? undefined : undefined}
+              screenRequest={screenRequest && screenRequest.scope === screenScope ? screenRequest.serial : undefined}
+              screenTransport={deskEligible && screenShown && screenRunning ? screenTransport ?? undefined : undefined}
               snapshot={snapshot}
               terminalRequest={terminalRequest}
               windowControls={

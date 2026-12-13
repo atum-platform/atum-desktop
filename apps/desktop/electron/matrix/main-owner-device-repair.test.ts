@@ -64,6 +64,7 @@ function mainCode(name: string, context: Record<string, unknown>, ipc = false, h
   }).outputText
   const sandbox = {
     // Optional Mac service and roster cache are absent unless a fixture supplies them.
+    agentComputer: undefined,
     nativeMacSsh: undefined,
     rosterSnapshotCache: undefined,
     ...context,

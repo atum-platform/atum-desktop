@@ -5,7 +5,7 @@ import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/compone
 import { Switch } from '@/components/ui/switch'
 import type { Locale } from '@/i18n'
 
-import type { AtumUpdateChannel, AtumUpdateStatus } from '../../../shared/atum-update-flow'
+import { type AtumUpdateChannel, type AtumUpdateStatus, formatUpdateRequiredGb } from '../../../shared/atum-update-flow'
 import type { MatrixRestartOpenWork } from '../../../shared/matrix-desktop-services'
 import { installFailureText, restartOpenWorkText, restartWarningsCopy } from '../../../shared/restart-warnings-copy'
 import { SettingsRow } from '../settings-row'
@@ -42,7 +42,7 @@ export interface SoftwareUpdateProps {
 
 function updateFailureMessage(status: AtumUpdateStatus, text: ReturnType<typeof updateCopy>, installCause: string | null): string {
   if (status.error?.code === 'disk_space' && Number.isFinite(status.error.requiredBytes) && status.error.requiredBytes! > 0) {
-    return text.diskSpaceNeeded((Math.ceil(status.error.requiredBytes! / 1e8) / 10).toFixed(1))
+    return text.diskSpaceNeeded(formatUpdateRequiredGb(status.error.requiredBytes!))
   }
 
   // A second failure points at the full download, and keeps the known cause beside it (Sol R1 P2).

@@ -307,6 +307,15 @@ it('projects an ordinary human reply without treating it as an agent result', ()
   expect(reply).not.toHaveProperty('resultFor')
 })
 
+it('preserves the exact root for a flattened owner DM without moving the message to a thread panel', () => {
+  const message = matrixMessage(event({
+    msgtype: 'm.text', body: 'Question',
+    'm.relates_to': { rel_type: 'm.thread', event_id: '$root', 'm.in_reply_to': { event_id: '$previous' } }
+  }), '@owner:test', new Set())
+  expect(message).toMatchObject({ own: true, inThread: true, flatThreadRootId: '$root' })
+  expect(message).not.toHaveProperty('thread')
+})
+
 it('projects a Team Space thread root separately from its flat reply target', () => {
   const reply = matrixMessage(
     event({

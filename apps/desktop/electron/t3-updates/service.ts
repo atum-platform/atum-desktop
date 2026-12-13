@@ -8,7 +8,13 @@ import * as ManagedRuntime from 'effect/ManagedRuntime'
 import * as Option from 'effect/Option'
 import * as Scope from 'effect/Scope'
 
-import type { AtumUpdateChannel, AtumUpdateStatus } from '../../shared/atum-update-flow'
+import {
+  type AtumUpdateChannel,
+  type AtumUpdateFailure,
+  type AtumUpdateFailureStage,
+  type AtumUpdateStatus,
+  parseDiskSpaceUpdateError
+} from '../../shared/atum-update-flow'
 import * as DesktopState from '../../vendor/t3-updates/apps/desktop/src/app/DesktopState'
 import { ElectronUpdater } from '../../vendor/t3-updates/apps/desktop/src/electron/ElectronUpdater'
 import * as Policy from '../../vendor/t3-updates/apps/desktop/src/updates/DesktopUpdatePolicy'
@@ -38,6 +44,21 @@ import type { DesktopUpdateSettings } from './settings-contract'
 
 const wireChannel = (channel: unknown): DesktopUpdateChannel => channel === 'beta' ? 'nightly' : 'latest'
 const savedChannel = (channel: DesktopUpdateChannel): AtumUpdateChannel => channel === 'nightly' ? 'beta' : 'latest'
+
+function classifyUpdateError(stage: AtumUpdateFailureStage, message: string): AtumUpdateFailure {
+  const disk = parseDiskSpaceUpdateError(message)
+
+  if (disk) {
+    return {
+      stage,
+      code: 'disk_space',
+      message,
+      ...(disk.requiredBytes !== undefined ? { requiredBytes: disk.requiredBytes } : {})
+    }
+  }
+
+  return { stage, code: 'failed', message }
+}
 
 interface Options {
   version: string
@@ -187,11 +208,13 @@ export function createAtumUpdates(options: Options) {
 
       const mappedState = state.status === 'disabled'
         ? 'unavailable'
-        : state.status === 'up-to-date' || state.status === 'available'
-          ? 'idle'
-          : state.status === 'downloading' && state.downloadPercent !== null && state.downloadPercent >= 100
-            ? 'preparing'
-            : state.status
+        : state.status === 'available' && state.errorContext === 'download'
+          ? 'error'
+          : state.status === 'up-to-date' || state.status === 'available'
+            ? 'idle'
+            : state.status === 'downloading' && state.downloadPercent !== null && state.downloadPercent >= 100
+              ? 'preparing'
+              : state.status
 
       return {
         armed: state.enabled, packaged: options.packaged, channel: savedChannel(state.channel),
@@ -200,7 +223,7 @@ export function createAtumUpdates(options: Options) {
         checkedAt: state.checkedAt ? Date.parse(state.checkedAt) : null,
         progress: state.downloadPercent,
         notes: state.releaseNotes[0]?.items ?? [],
-        error: state.errorContext && state.message ? { stage: state.errorContext, code: 'failed', message: state.message } : null,
+        error: state.errorContext && state.message ? classifyUpdateError(state.errorContext, state.message) : null,
         requiredBelow: null
       }
     },
@@ -325,6 +348,10 @@ export function createAtumUpdates(options: Options) {
         lastAutoOffer = null
         loggedBreakerKey = null
         options.changed()
+      } else if (state.status === 'available' && state.errorContext === 'download') {
+        // Settings "Try again" calls checkNow(): a failed download keeps status='available', which
+        // updates.check() treats as already offered. Re-run download (which refreshes the feed first).
+        return (await run(updates => updates.download))?.accepted ?? false
       }
 
       const checked = (await run(updates => updates.check('manual')))?.checked ?? false
