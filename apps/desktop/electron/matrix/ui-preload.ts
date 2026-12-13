@@ -539,7 +539,36 @@ const bridge: MatrixUiBridge = {
             ? { assistantId: input.assistantId, visitorMxid: input.visitorMxid, blockAllAssistants: input.blockAllAssistants }
             : input,
         ...(identity ? { identity: { userId: identity.userId, deviceId: identity.deviceId } } : {})
+      }),
+    listBlocks: (assistantId, identity) =>
+      ipcRenderer.invoke(channel.ui, {
+        kind: 'assistant-reach',
+        op: 'list-blocks',
+        assistantId,
+        ...(identity ? { identity: { userId: identity.userId, deviceId: identity.deviceId } } : {})
+      }),
+    unblock: (input, identity) => {
+      // Reject malformed or extra-key unblock payloads before projection can strip stray fields.
+      if (
+        !input ||
+        typeof input !== 'object' ||
+        Array.isArray(input) ||
+        Object.keys(input).some(key => !['assistantId', 'visitorMxid', 'unblockAllAssistants'].includes(key))
+      ) {
+        return Promise.resolve({ ok: false, code: 'invalid' as const })
+      }
+
+      return ipcRenderer.invoke(channel.ui, {
+        kind: 'assistant-reach',
+        op: 'unblock',
+        input: {
+          assistantId: input.assistantId,
+          visitorMxid: input.visitorMxid,
+          ...(input.unblockAllAssistants !== undefined ? { unblockAllAssistants: input.unblockAllAssistants } : {})
+        },
+        ...(identity ? { identity: { userId: identity.userId, deviceId: identity.deviceId } } : {})
       })
+    }
   },
   peerBots: {
     request: (input, identity) =>

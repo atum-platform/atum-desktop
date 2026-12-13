@@ -1007,7 +1007,7 @@ describe('Matrix UI preload bot-comms bridges (MSG-SLICE-4 & MSG-SLICE-5)', () =
   })
 })
 
-describe('Matrix UI preload assistant reach bridge (D2, #1220)', () => {
+describe('Matrix UI preload assistant reach bridge (D2, #1220 & #1229)', () => {
   it('forwards only closed fields and the userId+deviceId fence', async () => {
     electron.invoke.mockClear()
 
@@ -1034,6 +1034,12 @@ describe('Matrix UI preload assistant reach bridge (D2, #1220)', () => {
       { assistantId, visitorMxid: '@bob:test', blockAllAssistants: false, leaveRoom: false } as never,
       identity
     )
+    await bridge().assistantReach!.listBlocks(assistantId, identity)
+    await bridge().assistantReach!.unblock({ assistantId, visitorMxid: '@bob:test' }, identity)
+    await bridge().assistantReach!.unblock(
+      { assistantId, visitorMxid: '@bob:test', unblockAllAssistants: true },
+      identity
+    )
 
     const fence = { userId: '@alice:test', deviceId: 'DEV_A' }
     expect(electron.invoke.mock.calls).toEqual([
@@ -1055,7 +1061,47 @@ describe('Matrix UI preload assistant reach bridge (D2, #1220)', () => {
           input: { assistantId, visitorMxid: '@bob:test', blockAllAssistants: false },
           identity: fence
         }
+      ],
+      ['matrix:ui', { kind: 'assistant-reach', op: 'list-blocks', assistantId, identity: fence }],
+      [
+        'matrix:ui',
+        {
+          kind: 'assistant-reach',
+          op: 'unblock',
+          input: { assistantId, visitorMxid: '@bob:test' },
+          identity: fence
+        }
+      ],
+      [
+        'matrix:ui',
+        {
+          kind: 'assistant-reach',
+          op: 'unblock',
+          input: { assistantId, visitorMxid: '@bob:test', unblockAllAssistants: true },
+          identity: fence
+        }
       ]
     ])
+  })
+
+  it('rejects unknown keys and non-object unblock payloads before invoking IPC', async () => {
+    electron.invoke.mockClear()
+
+    const assistantId = '00000000-0000-4000-8000-aaaaaaaa1111'
+    const identity = { userId: '@alice:test', deviceId: 'DEV_A' }
+
+    const rejected = [
+      { assistantId, visitorMxid: '@bob:test', leaveRoom: false },
+      { assistantId, visitorMxid: '@bob:test', blockAllAssistants: true },
+      { assistantId, visitorMxid: '@bob:test', unblockAllAssistants: false, extra: 1 },
+      null,
+      ['@bob:test']
+    ]
+
+    for (const payload of rejected) {
+      expect(await bridge().assistantReach!.unblock(payload as never, identity)).toEqual({ ok: false, code: 'invalid' })
+    }
+
+    expect(electron.invoke).not.toHaveBeenCalled()
   })
 })

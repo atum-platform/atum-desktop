@@ -18,7 +18,7 @@ import {
   type PersonalContactTextFieldKind,
   sanitizeContactAlias
 } from '../../../shared/matrix-contacts'
-import { reachAgentPrincipal, useAssistantReach, useAssistantReachBlocked } from '../assistant-reach-store'
+import { reachAgentPrincipal, useAssistantReach, useAssistantReachBlockEntry } from '../assistant-reach-store'
 import { useMatrixAvatarFace } from '../avatar-face'
 import { formatReachCopy, useContactsDiscoveryReachCopy } from '../contacts-discovery-reach-copy'
 import { useCreationAction } from '../creation-action'
@@ -836,7 +836,16 @@ function ContactEditor({
   const reachCopy = useContactsDiscoveryReachCopy()
   const assistantId = contact ? undefined : reachAgentPrincipal(primaryAgent(snapshot))
   const { view: reach } = useAssistantReach(snapshot, assistantId)
-  const blocked = useAssistantReachBlocked(snapshot, assistantId, matrixUser)
+  const { view: blocks, entry: blockEntry } = useAssistantReachBlockEntry(snapshot, assistantId, matrixUser)
+  const blocked = Boolean(blockEntry)
+  const reachLoading =
+    reach.status === 'loading' || (reach.status === 'ready' && reach.policy.contactsReach && blocks.status === 'loading')
+  const reachBlocksError = reach.status === 'ready' && reach.policy.contactsReach && blocks.status === 'error'
+  const showReachDisclosure =
+    reach.status === 'ready' &&
+    reach.policy.contactsReach &&
+    (blocks.status === 'ready' || blocks.status === 'idle') &&
+    !blocked
   const [errors, setErrors] = useState<FieldErrors>({})
   const [busy, setBusy] = useState(false)
   const [bookConflict, setBookConflict] = useState(false)
@@ -916,7 +925,7 @@ function ContactEditor({
   }
 
   const submit = async () => {
-    if (busy || refreshingBook || bookConflict || reach.status === 'loading') {
+    if (busy || refreshingBook || bookConflict || reachLoading) {
       return
     }
 
@@ -1066,12 +1075,12 @@ function ContactEditor({
       }}
     >
       <ViewHeader description={copy.privateHint} title={title} />
-      {reach.status === 'ready' && reach.policy.contactsReach && !blocked && (
+      {showReachDisclosure && (
         <NoticeBand data-contact-save-reach role="status" tone="notice">
           <span>{formatReachCopy(reachCopy.saveScreenReachDisclosure, initial.alias || matrixUser)}</span>
         </NoticeBand>
       )}
-      {reach.status === 'error' && (
+      {(reach.status === 'error' || reachBlocksError) && (
         <NoticeBand role="alert" tone="failure">
           <span>{reachCopy.reachReadErrorBanner}</span>
         </NoticeBand>
@@ -1177,7 +1186,7 @@ function ContactEditor({
         <Button data-personal-contact-cancel disabled={busy || refreshingBook} onClick={onCancel} type="button" variant="ghost">
           {copy.cancelAction}
         </Button>
-        <Button data-personal-contact-submit disabled={busy || refreshingBook || bookConflict || reach.status === 'loading'} type="submit">
+        <Button data-personal-contact-submit disabled={busy || refreshingBook || bookConflict || reachLoading} type="submit">
           {busy && <Spinner className="size-3.5 animate-spin" />}
           {copy.doneAction}
         </Button>

@@ -11,8 +11,11 @@
  *   contactMonthlyMicroUsd?, contactsMonthlyBudgetMicroUsd?}`. `only_me` with `contactsReach: true` is refused,
  *   so turning reach on from `only_me` moves the audience to `friends` (saved contacts and allowed friends).
  * - `POST /api/matrix/v1/agents/:assistantId/contacts/block` with `{visitorMxid, blockAllAssistants, leaveRoom}`.
- *   The database block is authoritative; Matrix leave is best effort. #1220 ships no unblock route for this
- *   receipt, so Desktop offers none.
+ *   The database block is authoritative; Matrix leave is best effort.
+ * - `GET  /api/matrix/v1/agents/:assistantId/contacts/blocks` (Platform #1229, migration 0645) returns active
+ *   per-assistant and global (`blockAllAssistants`) blocks for this assistant.
+ * - `POST /api/matrix/v1/agents/:assistantId/contacts/unblock` (Platform #1229, migration 0645) with
+ *   `{visitorMxid, unblockAllAssistants?}` returns the authoritative post-unblock block status.
  *
  * Dark-ship: an older Shell (`404`), a switched-off Shell (`503` `matrix_503`), or a policy read without the
  * reach fields all fail closed to "not offered", never to a guessed "Off".
@@ -31,6 +34,7 @@ export type AssistantReachAudienceMode = (typeof ASSISTANT_REACH_AUDIENCE_MODES)
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const MXID_RE = /^@[^\s,]{1,255}:[^\s,]{1,255}$/
 const BOT_MXID_RE = /^@(?:agent|app)-/i
+const ISO_TIMESTAMP_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})$/i
 
 /** The assistant's audience policy, normalized. `supported` is false while Shell hides the reach fields. */
 export interface AssistantReachPolicy {
@@ -66,6 +70,31 @@ export interface AssistantReachBlockReceipt {
   blockAllAssistants: boolean
 }
 
+export interface AssistantReachBlockEntry {
+  visitorMxid: string
+  visitorPrincipal: string
+  blockAllAssistants: boolean
+  blockedAt: string
+}
+
+export interface AssistantReachBlocksResponse {
+  blocks: AssistantReachBlockEntry[]
+}
+
+export interface AssistantReachUnblockInput {
+  assistantId: string
+  visitorMxid: string
+  unblockAllAssistants?: boolean
+}
+
+export interface AssistantReachUnblockResponse {
+  blocked: boolean
+  unblocked: boolean
+  visitorMxid: string
+  blockedAllAssistants: boolean
+  clearedRows: number
+}
+
 export type AssistantReachErrorCode =
   | 'invalid'
   | 'authentication'
@@ -93,6 +122,8 @@ export interface AssistantReachFailure {
 export type AssistantReachReadResult = { ok: true; policy: AssistantReachPolicy } | AssistantReachFailure
 export type AssistantReachUpdateResult = { ok: true; policy: AssistantReachPolicy } | AssistantReachFailure
 export type AssistantReachBlockResult = { ok: true; receipt: AssistantReachBlockReceipt } | AssistantReachFailure
+export type AssistantReachBlocksResult = { ok: true; blocks: AssistantReachBlockEntry[] } | AssistantReachFailure
+export type AssistantReachUnblockResult = { ok: true; receipt: AssistantReachUnblockResponse } | AssistantReachFailure
 
 export interface AssistantReachBridgeIdentity {
   userId: string
@@ -103,6 +134,8 @@ export interface MatrixAssistantReachBridge {
   read(assistantId: string, identity?: AssistantReachBridgeIdentity): Promise<AssistantReachReadResult>
   update(input: AssistantReachUpdateInput, identity?: AssistantReachBridgeIdentity): Promise<AssistantReachUpdateResult>
   block(input: AssistantReachBlockInput, identity?: AssistantReachBridgeIdentity): Promise<AssistantReachBlockResult>
+  listBlocks(assistantId: string, identity?: AssistantReachBridgeIdentity): Promise<AssistantReachBlocksResult>
+  unblock(input: AssistantReachUnblockInput, identity?: AssistantReachBridgeIdentity): Promise<AssistantReachUnblockResult>
 }
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -200,6 +233,10 @@ export function decodeAssistantReachPolicy(value: unknown): AssistantReachPolicy
   }
 }
 
+function isIsoTimestamp(value: unknown): value is string {
+  return typeof value === 'string' && ISO_TIMESTAMP_RE.test(value) && Number.isFinite(Date.parse(value))
+}
+
 /** Shell's block reply: `{blocked: true, visitorMxid, blockAllAssistants, roomsRevoked, roomsTotal}`. */
 export function decodeAssistantReachBlockReceipt(
   value: unknown,
@@ -215,6 +252,70 @@ export function decodeAssistantReachBlockReceipt(
   }
 
   return { visitorMxid: input.visitorMxid, blockAllAssistants: input.blockAllAssistants }
+}
+
+/** Platform #1229 `GET .../contacts/blocks` reply: fail-closed if any entry violates its wire invariants. */
+export function decodeAssistantReachBlocksResponse(value: unknown): AssistantReachBlocksResponse | null {
+  if (!isPlainObject(value) || !Array.isArray(value.blocks)) {
+    return null
+  }
+
+  const blocks: AssistantReachBlockEntry[] = []
+
+  for (const item of value.blocks) {
+    if (
+      !isPlainObject(item) ||
+      !isValidAssistantReachVisitorMxid(item.visitorMxid) ||
+      typeof item.visitorPrincipal !== 'string' ||
+      !UUID_RE.test(item.visitorPrincipal) ||
+      typeof item.blockAllAssistants !== 'boolean' ||
+      !isIsoTimestamp(item.blockedAt)
+    ) {
+      return null
+    }
+
+    blocks.push({
+      visitorMxid: item.visitorMxid,
+      visitorPrincipal: item.visitorPrincipal,
+      blockAllAssistants: item.blockAllAssistants,
+      blockedAt: item.blockedAt
+    })
+  }
+
+  return { blocks }
+}
+
+/**
+ * Platform #1229 `POST .../contacts/unblock` reply: enforces `unblocked === !blocked`,
+ * `blockedAllAssistants => blocked`, safe integer `clearedRows >= 0`, and matching `visitorMxid`.
+ */
+export function decodeAssistantReachUnblockResponse(
+  value: unknown,
+  expectedVisitorMxid?: string
+): AssistantReachUnblockResponse | null {
+  if (
+    !isPlainObject(value) ||
+    typeof value.blocked !== 'boolean' ||
+    typeof value.unblocked !== 'boolean' ||
+    value.unblocked !== !value.blocked ||
+    typeof value.blockedAllAssistants !== 'boolean' ||
+    (value.blockedAllAssistants && !value.blocked) ||
+    typeof value.clearedRows !== 'number' ||
+    !Number.isSafeInteger(value.clearedRows) ||
+    value.clearedRows < 0 ||
+    !isValidAssistantReachVisitorMxid(value.visitorMxid) ||
+    (expectedVisitorMxid !== undefined && value.visitorMxid !== expectedVisitorMxid)
+  ) {
+    return null
+  }
+
+  return {
+    blocked: value.blocked,
+    unblocked: value.unblocked,
+    visitorMxid: value.visitorMxid,
+    blockedAllAssistants: value.blockedAllAssistants,
+    clearedRows: value.clearedRows
+  }
 }
 
 /** The renderer's input, validated by the same rules main applies before any request leaves the Mac. */
@@ -297,6 +398,28 @@ export function parseAssistantReachBlockInput(value: unknown, ownerMxid?: string
   }
 
   return { assistantId: value.assistantId, visitorMxid: value.visitorMxid, blockAllAssistants: value.blockAllAssistants }
+}
+
+/** Platform #1229 unblock input: strict allowed keys only (`assistantId`, `visitorMxid`, optional boolean `unblockAllAssistants`). */
+export function parseAssistantReachUnblockInput(
+  value: unknown,
+  ownerMxid?: string
+): AssistantReachUnblockInput | null {
+  if (
+    !isPlainObject(value) ||
+    Object.keys(value).some(key => !['assistantId', 'visitorMxid', 'unblockAllAssistants'].includes(key)) ||
+    !isValidAssistantReachAssistantId(value.assistantId) ||
+    !isValidAssistantReachVisitorMxid(value.visitorMxid, ownerMxid) ||
+    (value.unblockAllAssistants !== undefined && typeof value.unblockAllAssistants !== 'boolean')
+  ) {
+    return null
+  }
+
+  return {
+    assistantId: value.assistantId,
+    visitorMxid: value.visitorMxid,
+    ...(typeof value.unblockAllAssistants === 'boolean' ? { unblockAllAssistants: value.unblockAllAssistants } : {})
+  }
 }
 
 /** `US$0.50`, `US$10`: the locked copy's own currency form. */

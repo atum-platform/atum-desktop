@@ -1658,13 +1658,18 @@ describe('invite privacy command and notification hint boundary', () => {
   })
 })
 
-describe('assistant reach IPC envelope (D2, #1220)', () => {
+describe('assistant reach IPC envelope (D2, #1220 & #1229)', () => {
   const assistantId = '0b6f5c9b-1c2d-4e5f-8a9b-0c1d2e3f4a5b'
   const identity = { userId: '@owner:test', deviceId: 'DEV' }
 
-  it('accepts read, update and block with only their closed fields', () => {
+  it('accepts read, update, block, list-blocks and unblock with only their closed fields', () => {
     expect(parseMatrixAssistantReachIpc({ kind: 'assistant-reach', op: 'read', assistantId, identity })).toEqual({
       op: 'read',
+      assistantId,
+      identity
+    })
+    expect(parseMatrixAssistantReachIpc({ kind: 'assistant-reach', op: 'list-blocks', assistantId, identity })).toEqual({
+      op: 'list-blocks',
       assistantId,
       identity
     })
@@ -1686,14 +1691,56 @@ describe('assistant reach IPC envelope (D2, #1220)', () => {
         identity
       })
     ).toEqual({ op: 'block', input: { assistantId, visitorMxid: '@binh:test', blockAllAssistants: true }, identity })
+    expect(
+      parseMatrixAssistantReachIpc({
+        kind: 'assistant-reach',
+        op: 'unblock',
+        input: { assistantId, visitorMxid: '@binh:test' },
+        identity
+      })
+    ).toEqual({ op: 'unblock', input: { assistantId, visitorMxid: '@binh:test' }, identity })
+    expect(
+      parseMatrixAssistantReachIpc({
+        kind: 'assistant-reach',
+        op: 'unblock',
+        input: { assistantId, visitorMxid: '@binh:test', unblockAllAssistants: true },
+        identity
+      })
+    ).toEqual({
+      op: 'unblock',
+      input: { assistantId, visitorMxid: '@binh:test', unblockAllAssistants: true },
+      identity
+    })
   })
 
-  it('refuses an unblock op (no #1220 route), stray keys, a self-block and reach on only_me', () => {
+  it('refuses unknown ops, stray keys, invalid unblock payloads, self-block/unblock and reach on only_me', () => {
     const refused = [
-      { kind: 'assistant-reach', op: 'unblock', input: { assistantId, visitorMxid: '@binh:test' } },
+      { kind: 'assistant-reach', op: 'delete-blocks', input: { assistantId, visitorMxid: '@binh:test' } },
       { kind: 'assistant-reach', op: 'read', assistantId, url: 'https://evil.test' },
       { kind: 'assistant-reach', op: 'read', assistantId: 'not-a-uuid' },
+      { kind: 'assistant-reach', op: 'list-blocks', assistantId: 'not-a-uuid' },
+      { kind: 'assistant-reach', op: 'list-blocks', assistantId, extra: 1 },
       { kind: 'assistant-reach', op: 'block', input: { assistantId, visitorMxid: '@owner:test', blockAllAssistants: false }, identity },
+      { kind: 'assistant-reach', op: 'unblock', input: { assistantId, visitorMxid: '@owner:test' }, identity },
+      {
+        kind: 'assistant-reach',
+        op: 'unblock',
+        input: { assistantId, visitorMxid: '@binh:test', unblockAllAssistants: 'true' },
+        identity
+      },
+      {
+        kind: 'assistant-reach',
+        op: 'unblock',
+        input: { assistantId, visitorMxid: '@binh:test', leaveRoom: false },
+        identity
+      },
+      {
+        kind: 'assistant-reach',
+        op: 'unblock',
+        input: { assistantId, visitorMxid: '@binh:test' },
+        identity,
+        stray: true
+      },
       { kind: 'assistant-reach', op: 'update', input: { assistantId, expectedRevision: 2, audienceMode: 'only_me', contactsReach: true } },
       { kind: 'guest-list', op: 'read', assistantId }
     ]

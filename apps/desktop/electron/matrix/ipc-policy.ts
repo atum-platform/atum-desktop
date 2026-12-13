@@ -28,9 +28,11 @@ import {
 } from '../../shared/matrix'
 import {
   type AssistantReachBlockInput,
+  type AssistantReachUnblockInput,
   type AssistantReachUpdateInput,
   isValidAssistantReachAssistantId,
   parseAssistantReachBlockInput,
+  parseAssistantReachUnblockInput,
   parseAssistantReachUpdateInput
 } from '../../shared/matrix-assistant-reach'
 import { isValidChatMemoryRoomId, parseChatMemoryPutRequest } from '../../shared/matrix-chat-memory'
@@ -1435,28 +1437,30 @@ export type MatrixAssistantReachIpcRequest =
   | { op: 'read'; assistantId: string; identity?: MatrixIdentity }
   | { op: 'update'; input: AssistantReachUpdateInput; identity?: MatrixIdentity }
   | { op: 'block'; input: AssistantReachBlockInput; identity?: MatrixIdentity }
+  | { op: 'list-blocks'; assistantId: string; identity?: MatrixIdentity }
+  | { op: 'unblock'; input: AssistantReachUnblockInput; identity?: MatrixIdentity }
 
 /**
- * Closed IPC envelope validator for `kind: 'assistant-reach'` (D2, #1220): `read` one assistant's policy,
- * `update` its contacts-reach switch and ceilings, or `block` one person from it. The visitor is never the
- * caller's own account nor an assistant or app.
+ * Closed IPC envelope validator for `kind: 'assistant-reach'` (D2, #1220 & #1229): `read` one assistant's
+ * policy, `update` its contacts-reach switch and ceilings, `list-blocks` for persistent block status, or
+ * `block`/`unblock` one person. The visitor is never the caller's own account nor an assistant or app.
  */
 export function parseMatrixAssistantReachIpc(value: unknown): MatrixAssistantReachIpcRequest {
   if (!isPlainRecord(value) || value.kind !== 'assistant-reach') {
     throw new Error('matrix_command_invalid')
   }
 
-  if (value.op === 'read') {
+  if (value.op === 'read' || value.op === 'list-blocks') {
     if (!hasOnlyKeys(value, ['kind', 'op', 'assistantId', 'identity']) || !isValidAssistantReachAssistantId(value.assistantId)) {
       throw new Error('matrix_command_invalid')
     }
 
     const identity = parseMatrixOptionalIdentity(value.identity)
 
-    return { op: 'read', assistantId: value.assistantId, ...(identity ? { identity } : {}) }
+    return { op: value.op, assistantId: value.assistantId, ...(identity ? { identity } : {}) }
   }
 
-  if (value.op !== 'update' && value.op !== 'block') {
+  if (value.op !== 'update' && value.op !== 'block' && value.op !== 'unblock') {
     throw new Error('matrix_command_invalid')
   }
 
@@ -1476,13 +1480,23 @@ export function parseMatrixAssistantReachIpc(value: unknown): MatrixAssistantRea
     return { op: 'update', input, ...(identity ? { identity } : {}) }
   }
 
-  const input = parseAssistantReachBlockInput(value.input, identity?.userId)
+  if (value.op === 'block') {
+    const input = parseAssistantReachBlockInput(value.input, identity?.userId)
+
+    if (!input) {
+      throw new Error('matrix_command_invalid')
+    }
+
+    return { op: 'block', input, ...(identity ? { identity } : {}) }
+  }
+
+  const input = parseAssistantReachUnblockInput(value.input, identity?.userId)
 
   if (!input) {
     throw new Error('matrix_command_invalid')
   }
 
-  return { op: 'block', input, ...(identity ? { identity } : {}) }
+  return { op: 'unblock', input, ...(identity ? { identity } : {}) }
 }
 
 /** Closed IPC envelope validator for `kind: 'peer-bots'`. */

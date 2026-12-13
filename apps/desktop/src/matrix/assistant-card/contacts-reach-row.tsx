@@ -16,13 +16,21 @@ import {
   formatAssistantReachMicroUsd,
   parseAssistantReachDollars
 } from '../../../shared/matrix-assistant-reach'
-import { reachAgentPrincipal, useAssistantReach, type UseAssistantReach } from '../assistant-reach-store'
+import {
+  assistantReachAccountKey,
+  reachAgentPrincipal,
+  useAssistantReach,
+  type UseAssistantReach,
+  useAssistantReachBlocks
+} from '../assistant-reach-store'
 import {
   type ContactsDiscoveryReachCopy,
   formatReachCopy,
   useContactsDiscoveryReachCopy
 } from '../contacts-discovery-reach-copy'
+import { UnblockFromAssistantDialog } from '../contacts/assistant-access-section'
 import { usePersonalContactsCopy } from '../contacts/copy'
+import { knownPeople } from '../people'
 
 import { RowGlyph } from './row-glyph'
 
@@ -35,7 +43,8 @@ import { RowGlyph } from './row-glyph'
  * A failed read shows the locked read-error banner, never "Off"; a Shell without reach shows nothing.
  */
 export function ContactsReachRow({ agent, snapshot }: { agent: MatrixAgentView; snapshot: MatrixSnapshot }) {
-  const reach = useAssistantReach(snapshot, reachAgentPrincipal(agent))
+  const assistantId = reachAgentPrincipal(agent)
+  const reach = useAssistantReach(snapshot, assistantId)
   const copy = useContactsDiscoveryReachCopy()
   const [open, setOpen] = useState(false)
   const view = reach.view
@@ -78,7 +87,14 @@ export function ContactsReachRow({ agent, snapshot }: { agent: MatrixAgentView; 
       </button>
       {open && (
         <div className="space-y-2 px-3.5 pb-3" data-contacts-reach-panel={view.status}>
-          <ReachPanel copy={copy} policy={view.policy} reach={reach} snapshot={snapshot} />
+          <ReachPanel
+            assistantId={assistantId}
+            copy={copy}
+            key={JSON.stringify([assistantReachAccountKey(snapshot), assistantId ?? ''])}
+            policy={view.policy}
+            reach={reach}
+            snapshot={snapshot}
+          />
         </div>
       )}
     </>
@@ -108,24 +124,41 @@ function failureText(copy: ContactsDiscoveryReachCopy, failure: AssistantReachFa
 
 type Pending = 'on' | 'off' | 'limits' | null
 
+function displayNameFor(snapshot: MatrixSnapshot, visitorMxid: string): string {
+  const known = knownPeople(snapshot).find(person => person.userId === visitorMxid)?.name?.trim()
+
+  if (known) {
+    return known
+  }
+
+  const member = (snapshot.members ?? []).find(entry => entry.userId === visitorMxid)?.name?.trim()
+
+  return member || visitorMxid
+}
+
 function ReachPanel({
+  assistantId,
   copy,
   policy,
   reach,
   snapshot
 }: {
+  assistantId: string | undefined
   copy: ContactsDiscoveryReachCopy
   policy: AssistantReachPolicy
   reach: UseAssistantReach
   snapshot: MatrixSnapshot
 }) {
   const contacts = usePersonalContactsCopy()
+  const blocks = useAssistantReachBlocks(snapshot, assistantId)
   const [confirm, setConfirm] = useState<'on' | 'off' | null>(null)
   const [pending, setPending] = useState<Pending>(null)
   const [failure, setFailure] = useState<string | null>(null)
   const [capText, setCapText] = useState(() => dollars(policy.contactMonthlyMicroUsd))
   const [budgetText, setBudgetText] = useState(() => dollars(policy.contactsMonthlyBudgetMicroUsd))
   const [limitsError, setLimitsError] = useState<string | null>(null)
+  const [unblockTarget, setUnblockTarget] = useState<{ visitorMxid: string; name: string; blockAllAssistants: boolean } | null>(null)
+  const [unblockDone, setUnblockDone] = useState<string | null>(null)
   const mounted = useRef(true)
   const ready = snapshot.state === 'ready'
 
@@ -195,6 +228,11 @@ function ReachPanel({
     setLimitsError(null)
     void write('limits', true, { cap: nextCap, budget: nextBudget })
   }
+
+  const activeUnblockEntry =
+    unblockTarget && blocks.view.status === 'ready'
+      ? blocks.view.blocks.find(entry => entry.visitorMxid === unblockTarget.visitorMxid)
+      : undefined
 
   return (
     <div className="space-y-2" data-contacts-reach-state={policy.contactsReach ? 'on' : 'off'}>
@@ -286,6 +324,78 @@ function ReachPanel({
             {pending === 'limits' ? copy.reachSavingAction : copy.reachSaveChangesAction}
           </Button>
         </form>
+      )}
+      {blocks.view.status === 'error' && (
+        <NoticeBand data-contacts-reach-blocks-error role="alert" tone="failure">
+          <span>{copy.reachReadErrorBanner}</span>
+        </NoticeBand>
+      )}
+      {blocks.view.status === 'ready' && blocks.view.blocks.length > 0 && (
+        <div className="space-y-1.5 pt-1" data-contacts-reach-blocks>
+          <p className="text-(length:--atum-t-caption) font-medium text-(--atum-ink-muted)">
+            {copy.personCardReachBlockedBadge}
+          </p>
+          <ul className="space-y-1">
+            {blocks.view.blocks.map(entry => {
+              const label = displayNameFor(snapshot, entry.visitorMxid)
+
+              return (
+                <li
+                  className="flex items-center gap-2 rounded-(--atum-r-row) px-2 py-1"
+                  data-contacts-reach-block-row={entry.visitorMxid}
+                  data-contacts-reach-block-scope={entry.blockAllAssistants ? 'all' : 'assistant'}
+                  key={entry.visitorMxid}
+                >
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate text-(length:--atum-t-control) text-(--atum-ink)">{label}</span>
+                    {entry.blockAllAssistants && (
+                      <span
+                        className="block truncate text-(length:--atum-t-caption) text-(--atum-ink-muted)"
+                        data-contacts-reach-block-all
+                      >
+                        {formatReachCopy(copy.blockAllSuccessToast, label)}
+                      </span>
+                    )}
+                  </span>
+                  <Button
+                    data-contacts-reach-unblock={entry.visitorMxid}
+                    disabled={!ready}
+                    onClick={() => {
+                      setUnblockDone(null)
+                      setUnblockTarget({
+                        visitorMxid: entry.visitorMxid,
+                        name: label,
+                        blockAllAssistants: entry.blockAllAssistants
+                      })
+                    }}
+                    size="sm"
+                    type="button"
+                    variant="secondary"
+                  >
+                    {copy.personCardUnblockAction}
+                  </Button>
+                </li>
+              )
+            })}
+          </ul>
+        </div>
+      )}
+      {unblockDone && (
+        <p className="text-(length:--atum-t-caption) text-(--atum-ink-muted)" data-contacts-reach-unblock-done role="status">
+          {unblockDone}
+        </p>
+      )}
+      {unblockTarget && assistantId && (
+        <UnblockFromAssistantDialog
+          assistantId={assistantId}
+          blockAllAssistants={activeUnblockEntry?.blockAllAssistants ?? unblockTarget.blockAllAssistants}
+          copy={copy}
+          name={unblockTarget.name}
+          onClose={() => setUnblockTarget(null)}
+          onUnblocked={() => setUnblockDone(formatReachCopy(copy.unblockSuccessToast, unblockTarget.name))}
+          snapshot={snapshot}
+          userId={unblockTarget.visitorMxid}
+        />
       )}
       {confirm === 'on' && (
         <Dialog onOpenChange={next => !next && pending === null && setConfirm(null)} open>
