@@ -76,7 +76,7 @@ export function WorkPhoneSettings({
   const [editing, setEditing] = useState<string | null>(null)
   const [removing, setRemoving] = useState<string | null>(null)
   const [attesting, setAttesting] = useState<string | null>(null)
-  const [switching, setSwitching] = useState<Record<string, boolean>>({})
+  const [switching, setSwitching] = useState<Record<string, { enabled: boolean; viewGen: number }>>({})
   const [removingPhones, setRemovingPhones] = useState<ReadonlySet<string>>(() => new Set())
   const [seenPersonal, setSeenPersonal] = useState<ReadonlySet<string>>(() => new Set())
   const [syncedViewGen, setSyncedViewGen] = useState(-1)
@@ -160,12 +160,31 @@ export function WorkPhoneSettings({
 
   /** A mutation's snapshot is the newest truth for its own Work view generation; pre-restart snapshots are dropped. */
   const applyMutation = useCallback(
-    (next: WorkPhoneStatusSnapshot, startedViewGen: number): boolean => {
-      if (startedViewGen !== viewGenRef.current) {
+    (next: WorkPhoneStatusSnapshot, startedViewGen: number, phoneId?: string): boolean => {
+      if (!apply(next, ++issued.current, startedViewGen)) {
         return false
       }
 
-      return apply(next, ++issued.current, startedViewGen)
+      // Pair, edit and remove return the saved grants. Never offer the old grants for a second edit
+      // while the directory reload is pending or if it fails.
+      if (phoneId) {
+        const saved = next.pairedPhones.find(item => item.phoneId === phoneId)
+        setPhones(previous => previous?.map(phone => {
+          if (phone.phoneId !== phoneId) {
+            return phone
+          }
+
+          const grants = saved?.phoneEpoch === phone.phoneEpoch ? saved : undefined
+
+          return {
+            ...phone,
+            paired: Boolean(grants?.read),
+            grants: { read: Boolean(grants?.read), reply: Boolean(grants?.reply), decide: Boolean(grants?.decide) }
+          }
+        }) ?? null)
+      }
+
+      return true
     },
     [apply]
   )
@@ -217,8 +236,11 @@ export function WorkPhoneSettings({
     return Boolean(next && paneState(next, view, undefined) === 'ready')
   }, [])
 
-  const state: WorkPhonePaneState = snapshot ? paneState(snapshot, workView, blocked) : 'hidden'
   const statusFreshForView = syncedViewGen === currentViewGen
+  const reportedState = snapshot ? paneState(snapshot, workView, blocked) : 'hidden'
+  // A restart can go straight to starting without an intervening off view. Retire the previous
+  // view's dialogs and project controls until this view has its own status.
+  const state: WorkPhonePaneState = !statusFreshForView && reportedState === 'ready' ? 'workNotReady' : reportedState
   // The phone list is asked for only after status has answered for the current Work view and reports ready: never when OFF or stale across a restart.
   const canList = statusFreshForView && canListFor(snapshot, workView)
 
@@ -298,13 +320,17 @@ export function WorkPhoneSettings({
 
   /** A mutation failed: map it to one locked sentence, and re-read when the ground moved under it. */
   const failureFor = (error: unknown, fallback: string, extra?: Parameters<typeof actionErrorMessage>[3]): Error => {
+    if (!mounted.current || currentViewGen !== viewGenRef.current) {
+      return new Error(copy.errorStateChangedNotice)
+    }
+
     const kind: WorkPhoneErrorKind = workPhoneErrorKind(error)
 
     if (kind === 'managed' || kind === 'disabled') {
       void readStatus()
     } else if (kind === 'stateChanged' || kind === 'folderChanged') {
       void readStatus().then(latest => {
-        if (mounted.current && canListFor(latest, workViewRef.current)) {
+        if (mounted.current && currentViewGen === viewGenRef.current && canListFor(latest, workViewRef.current)) {
           void loadPhones()
         }
       })
@@ -339,7 +365,7 @@ export function WorkPhoneSettings({
       throw failureFor(error, formatWorkPhoneCopy(copy.errorPairFailed, { phone: name }))
     }
 
-    if (!applyMutation(next, startedViewGen)) {
+    if (!applyMutation(next, startedViewGen, phone.phoneId)) {
       return
     }
 
@@ -364,7 +390,7 @@ export function WorkPhoneSettings({
       throw failureFor(error, formatWorkPhoneCopy(copy.errorSaveAccessFailed, { phone: name }))
     }
 
-    if (!applyMutation(next, startedViewGen)) {
+    if (!applyMutation(next, startedViewGen, phoneId)) {
       return
     }
 
@@ -414,7 +440,7 @@ export function WorkPhoneSettings({
         }
       }
 
-      if (!applyMutation(next, startedViewGen)) {
+      if (!applyMutation(next, startedViewGen, phoneId)) {
         return
       }
 
@@ -474,7 +500,7 @@ export function WorkPhoneSettings({
 
     const startedViewGen = viewGenRef.current
     switchingRef.current.add(project.projectId)
-    setSwitching(previous => ({ ...previous, [project.projectId]: enabled }))
+    setSwitching(previous => ({ ...previous, [project.projectId]: { enabled, viewGen: startedViewGen } }))
     setNotice(null)
     setFailure(null)
 
@@ -489,7 +515,7 @@ export function WorkPhoneSettings({
         setNotice(formatWorkPhoneCopy(enabled ? copy.projectSwitchOnToast : copy.projectSwitchOffToast, { project: project.title }))
       }
     } catch (error) {
-      if (mounted.current) {
+      if (mounted.current && startedViewGen === viewGenRef.current) {
         setFailure(
           failureFor(error, formatWorkPhoneCopy(copy.errorProjectSwitchFailed, { project: project.title }), {
             folderChanged: formatWorkPhoneCopy(copy.errorProjectFolderChanged, { project: project.title })
@@ -669,9 +695,10 @@ export function WorkPhoneSettings({
                 key={project.projectId}
                 onAttest={() => setAttesting(project.projectId)}
                 onSwitch={enabled => void setProjectSwitch(project, enabled)}
-                pending={switching[project.projectId]}
+                pending={switching[project.projectId]?.viewGen === currentViewGen ? switching[project.projectId]?.enabled : undefined}
                 project={project}
                 seenPersonal={seenPersonal}
+                switching={switching[project.projectId] !== undefined}
               />
             ))}
           </SettingsSection>
@@ -785,7 +812,8 @@ function ProjectRow({
   onSwitch,
   pending,
   project,
-  seenPersonal
+  seenPersonal,
+  switching
 }: {
   copy: WorkPhoneSettingsCopy
   onAttest(): void
@@ -793,6 +821,7 @@ function ProjectRow({
   pending: boolean | undefined
   project: WorkPhoneProjectSummary
   seenPersonal: ReadonlySet<string>
+  switching: boolean
 }) {
   const hintId = useId()
   const badge = projectBadge(project, seenPersonal)
@@ -814,7 +843,7 @@ function ProjectRow({
             aria-label={formatWorkPhoneCopy(copy.projectSwitchAccessibilityLabel, { project: project.title })}
             checked={checked}
             data-work-phone-project-switch={project.projectId}
-            disabled={!personal || pending !== undefined}
+            disabled={!personal || switching}
             onCheckedChange={onSwitch}
           />
           {!personal && (

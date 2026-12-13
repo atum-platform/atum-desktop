@@ -50,6 +50,13 @@ The bridge is the existing `window.atumMatrix.workPhone` (`MatrixWorkPhoneBridge
   is dropped; a mutation's answer beats every earlier read); only the latest phone list is drawn; nothing is drawn after
   unmount; dialogs refuse a second submit while one is in flight and drop results after close; each project switch
   allows one request at a time. Error codes are mapped to locked sentences; no code or exception text is ever shown.
+- **Restart recovery.** A Work view change retires the old dialogs and project controls until the next status arrives,
+  including when Work goes directly from ready to starting. Late failures from the old view cannot issue recovery
+  reads or display an error in the new view. A pending project switch stays locked until it settles, but its optimistic
+  value only appears in the view that requested it.
+- **Saved access.** Pair, edit and remove immediately update the affected directory row from the returned status,
+  matching the phone and its epoch. If the subsequent directory read is slow or fails, reopening Edit access cannot
+  resubmit a permission the owner just removed.
 
 ## Deferred (known, not in this slice)
 
@@ -69,3 +76,7 @@ The bridge is the existing `window.atumMatrix.workPhone` (`MatrixWorkPhoneBridge
 blocked states, pairing payload and code, edit, remove, Act 1 never flips Act 2, Act 2, folder changed, stale-answer
 drop, unmount, error mapping), plus the existing Work settings, overlay inventory, settings revamp, `electron/work/phone`
 and `main-work` suites.
+
+The review regressions reproduce a stale Reply grant after a rate-limited reload and a pairing dialog surviving a
+direct restart. They also check removal with a failed reload, stale pairing and switch failures, and the switch
+value and lock during recovery.

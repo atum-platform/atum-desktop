@@ -349,8 +349,31 @@ describe('Phone access — phones', () => {
     expect(await screen.findByText('Updated access for Lan’s iPhone.')).toBeTruthy()
   })
 
+  it('keeps saved grants in the next edit even if the directory refresh fails', async () => {
+    const port = bridge()
+    const saved = bound()
+    saved.pairedPhones[0]!.reply = false
+    port.updatePhoneGrants.mockResolvedValue(saved)
+    show(port)
+
+    fireEvent.click(await screen.findByRole('button', { name: en.editPhoneAccessAction }))
+    const dialog = await screen.findByRole('dialog')
+    fireEvent.click(within(dialog).getByRole('checkbox', { name: 'Allow Reply for Lan’s iPhone' }))
+    port.listPhones.mockRejectedValueOnce(remote('device_services_429'))
+    fireEvent.click(within(dialog).getByRole('button', { name: en.editAccessSaveAction }))
+
+    await screen.findByText(en.errorRateLimited)
+    fireEvent.click(screen.getByRole('button', { name: en.editPhoneAccessAction }))
+    const reopened = await screen.findByRole('dialog')
+    expect(within(reopened).getByRole('checkbox', { name: 'Allow Reply for Lan’s iPhone' }).getAttribute('data-state')).toBe('unchecked')
+    fireEvent.click(within(reopened).getByRole('checkbox', { name: 'Allow Approve for Lan’s iPhone' }))
+    fireEvent.click(within(reopened).getByRole('button', { name: en.editAccessSaveAction }))
+    expect(port.updatePhoneGrants).toHaveBeenLastCalledWith({ phoneId: PAIRED_ID, reply: false, decide: true })
+  })
+
   it('removes a phone only after its own confirmation', async () => {
     const port = bridge()
+    port.removePhone.mockResolvedValue(bound({ pairedPhones: [] }))
     show(port)
 
     fireEvent.click(await screen.findByRole('button', { name: en.removePhoneAction }))
@@ -358,10 +381,14 @@ describe('Phone access — phones', () => {
 
     expect(within(dialog).getByText('Remove Lan’s iPhone?')).toBeTruthy()
     expect(port.removePhone).not.toHaveBeenCalled()
+    port.listPhones.mockRejectedValueOnce(remote('device_services_429'))
     fireEvent.click(within(dialog).getByRole('button', { name: en.removePhoneConfirmAction }))
 
     await waitFor(() => expect(port.removePhone).toHaveBeenCalledWith({ phoneId: PAIRED_ID }))
     expect(await screen.findByText('Removed access for Lan’s iPhone.')).toBeTruthy()
+    await screen.findByText(en.errorRateLimited)
+    expect(document.querySelector('[data-work-phone-paired]')).toBeNull()
+    expect(document.querySelector(`[data-work-phone-ready="${PAIRED_ID}"]`)).not.toBeNull()
   })
 })
 
@@ -729,6 +756,64 @@ describe('Phone access — projects: two separate owner acts', () => {
     fireEvent.click(within(dialog).getByRole('button', { name: en.removePhoneConfirmAction }))
     await waitFor(() => expect(screen.queryByText(en.paneTitle)).toBeNull())
     expect(port2.listPhones).toHaveBeenCalledTimes(1)
+  })
+
+  it('retires old controls and ignores late switch errors while the new Work view waits for status', async () => {
+    const port = bridge()
+    const view = show(port)
+    await screen.findByText('Work iPhone')
+    const pending = deferred<WorkPhoneStatusSnapshot>()
+    port.setProjectPhoneSwitch.mockImplementationOnce(() => pending.promise)
+    fireEvent.click(screen.getByRole('switch', { name: 'Allow Side project on paired phones' }))
+    fireEvent.click(screen.getByRole('button', { name: en.setUpPhoneAction }))
+    await screen.findByRole('dialog')
+
+    const fresh = deferred<WorkPhoneStatusSnapshot>()
+    port.status.mockImplementationOnce(() => fresh.promise)
+    view.rerender(
+      <I18nProvider configClient={null} initialLocale="en">
+        <WorkPhoneSettings bridge={port} workView="starting" />
+      </I18nProvider>
+    )
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(document.querySelector('[data-work-phone-projects]')).toBeNull()
+    expect(port.listPhones).toHaveBeenCalledTimes(1)
+
+    await act(async () => fresh.resolve(bound()))
+    await screen.findByText('Work iPhone')
+    expect(screen.queryByRole('dialog')).toBeNull()
+    const toggle = screen.getByRole('switch', { name: 'Allow Side project on paired phones' })
+    expect(toggle.getAttribute('data-state')).toBe('unchecked')
+    expect(toggle.hasAttribute('disabled')).toBe(true)
+
+    await act(async () => pending.reject(remote('work_phone_project_not_personal')))
+    expect(toggle.hasAttribute('disabled')).toBe(false)
+    expect(port.status).toHaveBeenCalledTimes(2)
+    expect(port.listPhones).toHaveBeenCalledTimes(2)
+    expect(screen.queryByRole('alert')).toBeNull()
+  })
+
+  it('does not let a stale pairing failure start a new status or directory read after restart', async () => {
+    const port = bridge()
+    const view = show(port)
+    const pending = deferred<WorkPhoneStatusSnapshot>()
+    port.confirmPhone.mockImplementationOnce(() => pending.promise)
+    fireEvent.click(await screen.findByRole('button', { name: en.setUpPhoneAction }))
+    fireEvent.click(await screen.findByRole('button', { name: en.pairModalConfirmAction }))
+    expect(port.confirmPhone).toHaveBeenCalledTimes(1)
+
+    const fresh = deferred<WorkPhoneStatusSnapshot>()
+    port.status.mockImplementationOnce(() => fresh.promise)
+    view.rerender(
+      <I18nProvider configClient={null} initialLocale="en">
+        <WorkPhoneSettings bridge={port} workView="starting" />
+      </I18nProvider>
+    )
+    await act(async () => pending.reject(remote('work_phone_key_rotated')))
+    expect(port.status).toHaveBeenCalledTimes(2)
+    expect(port.listPhones).toHaveBeenCalledTimes(1)
+    await act(async () => fresh.resolve(OFF))
+    expect(pane()).toBeNull()
   })
 
   it('Sol R3 P1: drops pre-restart refresh/mutation snapshots and keeps in-flight Remove disabled after restart', async () => {
