@@ -38,6 +38,8 @@ export {
   type PhoneProjectSwitchRow,
   type SignedWorkProjectAttestation,
   signWorkProjectAttestation,
+  WORK_PHONE_SWITCHES_STORE_KEY,
+  WORK_PHONE_WORKSPACE_SECRET_STORE_KEY,
   WorkPhoneClassificationStore,
   type WorkPhoneClassificationStoreOptions,
   type WorkProjectAttestationPayload,
@@ -46,6 +48,13 @@ export {
   type WorkProjectClassificationRecord
 } from './classification'
 export {
+  eraseAccountWorkPhoneActions,
+  eraseAccountWorkPhoneData,
+  type WorkPhoneActionsEraseResult,
+  type WorkPhoneEraseReport
+} from './erase'
+export {
+  WORK_PHONE_GRANTS_STORE_KEY,
   type WorkPhoneDirectoryEntry,
   type WorkPhoneGrantBinding,
   type WorkPhoneGrantRow,
@@ -69,6 +78,16 @@ export {
   WorkPhoneHostStatementController,
   type WorkPhoneHostStatementControllerOptions
 } from './host-statement'
+export {
+  type ActiveOwnerSessionRegistration,
+  clearOwnerViewSessionOnDoor,
+  extractOwnerSessionId,
+  type OwnerSessionBinding,
+  type OwnerSessionRegisterStatus,
+  postOwnerViewSession,
+  readOwnerViewSessionId,
+  WorkPhoneOwnerSessionRegistrar
+} from './owner-session'
 export {
   BASE64URL_RE,
   computeWorkPhonePairingCode,
@@ -113,3 +132,12 @@ export {
   type WorkPhoneSignedDomain,
   workPhoneSortedJson
 } from './protocol'
+export {
+  isWorkPhoneManagedMac,
+  type LocalWorkProject,
+  readLocalWorkProjects,
+  type WorkPhonePlatformOperation,
+  WorkPhoneRuntime,
+  type WorkPhoneRuntimeBinding,
+  type WorkPhoneRuntimeOptions
+} from './runtime'

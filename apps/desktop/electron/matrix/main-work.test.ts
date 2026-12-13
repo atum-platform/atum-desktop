@@ -1,13 +1,26 @@
-import { createHash } from 'node:crypto'
+import { createHash, sign as cryptoSign, generateKeyPairSync } from 'node:crypto'
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import { setTimeout as delay } from 'node:timers/promises'
 
 import type { IpcMainInvokeEvent } from 'electron'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { MATRIX_WORK_IPC, type MatrixWorkProjection, WORK_STARTUP_PLAN_READY_WAIT_MS, type WorkAttentionSnapshot, type WorkBootstrapUpdatedEvent, type WorkSidebarSnapshot, type WorkSurfaceModeSnapshot } from '../../shared/matrix-work'
+import { MATRIX_WORK_PHONE_IPC, type WorkPhoneDirectoryPhone, type WorkPhoneStatusSnapshot } from '../../shared/matrix-work-phone'
+import {
+  environmentKeyIdFromPem,
+  normalizeEnvironmentPublicKeyPem,
+  WORK_PHONE_ASSERTION_TYP,
+  WORK_PHONE_DOOR_PREFIX,
+  WORK_PHONE_GRANTS_STORE_KEY,
+  WORK_PHONE_SWITCHES_STORE_KEY,
+  WORK_PHONE_WORKSPACE_SECRET_STORE_KEY,
+  workPhoneKeyId,
+  workPhoneKeyIdFromB64u
+} from '../work/phone'
 import { type OpenOwnerView, type OwnerViewPort, WorkSession, workSessionPaths } from '../work/session'
 import { WorkHost } from '../work/sidecar/host'
 import * as sidecarProcess from '../work/sidecar/process'
@@ -1971,5 +1984,595 @@ describe('createMatrixWork', () => {
       lastProbe.mockRestore()
       refreshMcp.mockRestore()
     }
+  })
+
+  describe('RD-7 Mobile Work main-process lifecycle wiring (Slice 2)', () => {
+    const PHONE_ID = '67000000-0000-4000-8000-0000000000f1'
+    const ENV_ID = '67000000-0000-4000-8000-0000000000e1'
+    const JTI_ID = '67000000-0000-4000-8000-0000000000b9'
+    const OWNER_ID = '67000000-0000-4000-8000-0000000000a1'
+    const DEVICE_ID = '67000000-0000-4000-8000-0000000000d1'
+    const PLATFORM_ORIGIN = 'https://api.example.test'
+
+    function createPhoneCrypto() {
+      const macId = generateKeyPairSync('ec', { namedCurve: 'prime256v1' })
+      const macApp = generateKeyPairSync('ec', { namedCurve: 'prime256v1' })
+      const macIdDer = macId.publicKey.export({ type: 'spki', format: 'der' })
+      const macAppDer = macApp.publicKey.export({ type: 'spki', format: 'der' })
+      const phoneId = generateKeyPairSync('ec', { namedCurve: 'prime256v1' })
+      const phoneApp = generateKeyPairSync('ec', { namedCurve: 'prime256v1' })
+      const phoneIdSpki = phoneId.publicKey.export({ type: 'spki', format: 'der' }).toString('base64url')
+      const phoneAppSpki = phoneApp.publicKey.export({ type: 'spki', format: 'der' }).toString('base64url')
+      const envKey = generateKeyPairSync('ed25519')
+      const envPem = normalizeEnvironmentPublicKeyPem(envKey.publicKey.export({ type: 'spki', format: 'pem' }).toString())
+      const jwksKey = generateKeyPairSync('ed25519')
+      const jwksJwk = jwksKey.publicKey.export({ format: 'jwk' }) as { x: string }
+      const jwksKid = 'mw-phone-kid-1'
+
+      return {
+        signer: {
+          publicKeys: async () => ({
+            identity: { kid: workPhoneKeyId(macIdDer), spki: macIdDer.toString('base64url') },
+            approval: { kid: workPhoneKeyId(macAppDer), spki: macAppDer.toString('base64url') }
+          }),
+          signIdentity: async (bytes: Uint8Array) => ({
+            kid: workPhoneKeyId(macIdDer),
+            sig: cryptoSign('sha256', bytes, { key: macId.privateKey, dsaEncoding: 'ieee-p1363' }).toString('base64url')
+          }),
+          signEnrollment: async (bytes: Uint8Array) => ({
+            kid: workPhoneKeyId(macAppDer),
+            sig: cryptoSign('sha256', bytes, { key: macApp.privateKey, dsaEncoding: 'ieee-p1363' }).toString('base64url')
+          }),
+          approve: async (bytes: Uint8Array) => ({
+            kid: workPhoneKeyId(macAppDer),
+            sig: cryptoSign('sha256', bytes, { key: macApp.privateKey, dsaEncoding: 'ieee-p1363' }).toString('base64url')
+          })
+        },
+        phoneIdSpki,
+        phoneAppSpki,
+        phoneIdKid: workPhoneKeyIdFromB64u(phoneIdSpki)!,
+        identity: {
+          environmentId: ENV_ID,
+          environmentKeyPem: envPem,
+          environmentKeyId: environmentKeyIdFromPem(envPem)
+        },
+        countersign: async (_child: unknown, digestHex: string) =>
+          cryptoSign(null, Buffer.from(digestHex, 'hex'), envKey.privateKey).toString('base64url'),
+        jwksDoc: { keys: [{ kty: 'OKP', crv: 'Ed25519', x: jwksJwk.x, kid: jwksKid, alg: 'EdDSA', use: 'sig' }] },
+        signAssertion: (claims: Record<string, unknown>) => {
+          const headerB64 = Buffer.from(
+            JSON.stringify({ alg: 'EdDSA', typ: WORK_PHONE_ASSERTION_TYP, kid: jwksKid }),
+            'utf8'
+          ).toString('base64url')
+          const payloadB64 = Buffer.from(JSON.stringify(claims), 'utf8').toString('base64url')
+          const sig = cryptoSign(null, Buffer.from(`${headerB64}.${payloadB64}`, 'ascii'), jwksKey.privateKey).toString('base64url')
+
+          return `${headerB64}.${payloadB64}.${sig}`
+        }
+      }
+    }
+
+    const phoneIpc = (payload: unknown) =>
+      handlers.get(MATRIX_WORK_PHONE_IPC.request)!({} as IpcMainInvokeEvent, payload)
+
+    it.each([
+      { label: 'default OFF', enabled: false, managed: false, expectedError: 'work_phone_disabled' },
+      { label: 'managed Mac (C2)', enabled: true, managed: true, expectedError: 'work_phone_managed_restricted' }
+    ])('keeps door env unset, connector phone routes closed (404), zero host_set RPCs, and IPC fail-closed when $label', async ({ enabled, managed, expectedError }) => {
+      const fx = createPhoneCrypto()
+      const platformOps: string[] = []
+      const realFetch = globalThis.fetch
+
+      const mockFetch = vi.fn<typeof fetch>(async (input, init) => {
+        const url = String(input)
+
+        if (url.startsWith('http://127.0.0.1:34310/api/connect/link-state')) {
+          return Response.json({ linked: true, linkableHere: false, tunnelHostname: 'mac-off.example.test' })
+        }
+
+        if (url.startsWith('http://127.0.0.1:')) {
+          return realFetch(input, init)
+        }
+
+        const body = init?.body ? (JSON.parse(String(init.body)) as { operation?: string }) : {}
+        if (body.operation) {
+          platformOps.push(body.operation)
+        }
+
+        return Response.json({ ok: true })
+      })
+
+      const { work, deps } = build({
+        deviceSigner: () => fx.signer,
+        workPhoneEnabled: () => enabled,
+        workPhoneManaged: () => managed,
+        workPhoneFetch: mockFetch,
+        workPhoneReadIdentity: async () => fx.identity,
+        workPhoneCountersign: fx.countersign
+      }, true)
+
+      const accountRoot = join(deps.userData, 'work-accounts', 'a'.repeat(32))
+      const paths = workSessionPaths({ root: accountRoot })
+      let capturedEnv: Record<string, string> | undefined
+      let liveIncarnation: WorkIncarnation | undefined
+
+      vi.spyOn(WorkHost.prototype, 'current').mockImplementation(() => liveIncarnation)
+      vi.spyOn(WorkHost.prototype, 'start').mockImplementation(async function (this: unknown) {
+        const options = (this as {
+          options: {
+            prepare?(signal: AbortSignal): Promise<void>
+            gatewayEnvironment(): Record<string, string>
+            ready?(): void
+          }
+        }).options
+        await options.prepare?.(new AbortController().signal)
+        capturedEnv = options.gatewayEnvironment()
+        liveIncarnation = {
+          id: 'phone-off-incarnation',
+          accountKey: 'a'.repeat(64),
+          generation: 1,
+          origin: 'http://127.0.0.1:34310',
+          home: paths.home,
+          pid: 501,
+          exited: new Promise(() => {}),
+          takePairingUrl: () => undefined,
+          desktopBootstrapToken: () => 'loopback-off-token'
+        }
+        options.ready?.()
+
+        return liveIncarnation
+      })
+      vi.spyOn(WorkT3McpPublication.prototype, 'refresh').mockResolvedValue(undefined)
+      vi.spyOn(modelDefault, 'watchWorkModelDefault').mockReturnValue({ ready: Promise.resolve(), refresh: new Promise(() => {}) })
+      vi.stubGlobal('fetch', mockFetch)
+
+      try {
+        await work.activate()
+        await vi.waitFor(() => expect(capturedEnv).toBeDefined())
+
+        expect(capturedEnv!.ATUM_WORK_PHONE_DOOR).toBeUndefined()
+        const connectorOrigin = new URL(capturedEnv!.ATUM_WORK_CONNECTOR_URL!).origin
+        const token = capturedEnv!.ATUM_WORK_CONNECTOR_TOKEN!
+
+        const admitRes = await realFetch(`${connectorOrigin}/phone-admission`, {
+          headers: {
+            authorization: `Bearer ${token}`,
+            'x-atum-work-phone-assertion': 'a.b.c',
+            'x-atum-work-phone-method': 'GET',
+            'x-atum-work-phone-path': '/atum/phone/v1/threads'
+          }
+        })
+        expect(admitRes.status).toBe(404)
+
+        const scopeRes = await realFetch(`${connectorOrigin}/phone-scope?after=0&wait=0`, {
+          headers: { authorization: `Bearer ${token}` }
+        })
+        expect(scopeRes.status).toBe(404)
+
+        const status = (await phoneIpc({ kind: 'status' })) as WorkPhoneStatusSnapshot
+        expect(status).toEqual({
+          enabled: false,
+          managed,
+          bound: false,
+          pairedPhones: [],
+          projects: [],
+          statement: { active: false, grantCount: 0, classGen: 0 }
+        })
+        await expect(phoneIpc({ kind: 'listPhones' })).rejects.toThrow(expectedError)
+
+        await work.quit()
+        expect(platformOps.filter(op => op.startsWith('work_phone_') || op.startsWith('work_project_'))).toEqual([])
+      } finally {
+        vi.unstubAllGlobals()
+      }
+    })
+
+    it('wires enabled Personal Mac end-to-end: door env, real ConnectorHttp routes, HostStatement, IPC, owner-session, all 6 lifecycle clears, shared link, and S10 erase', async () => {
+      const fx = createPhoneCrypto()
+      const realFetch = globalThis.fetch
+      const platformCalls: { op: string; body: Record<string, unknown> }[] = []
+      const doorCalls: { method: string; url: string; body: unknown }[] = []
+      let blockHostClear = false
+      let releaseHostClear: (() => void) | undefined
+      let classGen = 0
+      const classifications: Record<string, unknown>[] = []
+      let activeScope: { accountKey: string; generation: number } | null = { accountKey: 'a'.repeat(64), generation: 1 }
+
+      const mockFetch = vi.fn<typeof fetch>(async (input, init) => {
+        const url = String(input)
+        const method = (init?.method ?? 'GET').toUpperCase()
+
+        if (url === `${PLATFORM_ORIGIN}/api/work/phone/jwks`) {
+          return Response.json(fx.jwksDoc)
+        }
+
+        if (url.startsWith('http://127.0.0.1:34311/api/connect/link-state')) {
+          return Response.json({ linked: true, linkableHere: false, tunnelHostname: 'mac-on.work-tunnel.atum.test' })
+        }
+
+        if (url.startsWith(`http://127.0.0.1:34311${WORK_PHONE_DOOR_PREFIX}/local/owner-session`)) {
+          doorCalls.push({ method, url, body: init?.body ? JSON.parse(String(init.body)) : null })
+
+          return Response.json({ ok: true })
+        }
+
+        if (url.startsWith('http://127.0.0.1:')) {
+          return realFetch(input, init)
+        }
+
+        const body = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : {}
+        const op = String(body.operation ?? '')
+        if (op) {
+          platformCalls.push({ op, body })
+        }
+
+        if (op === 'work_phone_directory_read') {
+          return Response.json({
+            phones: [
+              {
+                phoneId: PHONE_ID,
+                displayName: 'Personal iPhone',
+                identityKey: fx.phoneIdSpki,
+                approvalKey: fx.phoneAppSpki,
+                epoch: 1,
+                state: 'active'
+              }
+            ]
+          })
+        }
+
+        if (op === 'work_project_classifications_read') {
+          return Response.json({ generation: classGen, records: classifications })
+        }
+
+        if (op === 'work_project_classify') {
+          const att = body.attestation as {
+            deviceServiceId: string
+            environmentId: string
+            projectId: string
+            workspaceDigest: string
+          }
+          classGen += 1
+          const rec = {
+            deviceServiceId: att.deviceServiceId,
+            environmentId: att.environmentId,
+            projectId: att.projectId,
+            workspaceDigest: att.workspaceDigest,
+            classification: 'personal',
+            basis: 'owner_attested',
+            generation: classGen,
+            attestedAt: new Date().toISOString(),
+            updatedAt: new Date().toISOString()
+          }
+          classifications.push(rec)
+
+          return Response.json({ record: rec })
+        }
+
+        if (op === 'work_phone_host_clear' && blockHostClear) {
+          await new Promise<void>(resolve => { releaseHostClear = resolve })
+        }
+
+        return Response.json({ ok: true })
+      })
+
+      const { work, deps } = build({
+        scope: () => activeScope,
+        deviceSigner: () => fx.signer,
+        workPhoneEnabled: () => true,
+        workPhoneManaged: () => false,
+        workPhoneFetch: mockFetch,
+        workPhoneReadIdentity: async () => fx.identity,
+        workPhoneCountersign: fx.countersign,
+        workPhoneListProjects: () => [
+          { projectId: 'proj-one', title: 'Project One', canonicalWorkspaceRoot: '/tmp/proj-one' }
+        ]
+      }, true)
+
+      const accountRoot = join(deps.userData, 'work-accounts', 'a'.repeat(32))
+      const paths = workSessionPaths({ root: accountRoot })
+      let capturedEnv: Record<string, string> | undefined
+      let liveIncarnation: WorkIncarnation | undefined
+      let exitChild!: () => void
+
+      vi.spyOn(WorkHost.prototype, 'current').mockImplementation(() => liveIncarnation)
+      vi.spyOn(WorkHost.prototype, 'start').mockImplementation(async function (this: unknown) {
+        const options = (this as {
+          options: {
+            prepare?(signal: AbortSignal): Promise<void>
+            gatewayEnvironment(): Record<string, string>
+            ready?(): void
+          }
+        }).options
+        await options.prepare?.(new AbortController().signal)
+        capturedEnv = options.gatewayEnvironment()
+        liveIncarnation = {
+          id: 'phone-on-incarnation',
+          accountKey: 'a'.repeat(64),
+          generation: 1,
+          origin: 'http://127.0.0.1:34311',
+          home: paths.home,
+          pid: 502,
+          exited: new Promise<void>(resolve => { exitChild = resolve }),
+          takePairingUrl: () => undefined,
+          desktopBootstrapToken: () => 'loopback-on-token'
+        }
+        options.ready?.()
+
+        return liveIncarnation
+      })
+      vi.spyOn(WorkT3McpPublication.prototype, 'refresh').mockResolvedValue(undefined)
+      vi.spyOn(modelDefault, 'watchWorkModelDefault').mockReturnValue({ ready: Promise.resolve(), refresh: new Promise(() => {}) })
+      vi.stubGlobal('fetch', mockFetch)
+
+      try {
+        await work.activate()
+        await vi.waitFor(() => expect(capturedEnv).toBeDefined())
+        await vi.waitFor(() => expect(platformCalls.some(c => c.op === 'work_phone_host_set')).toBe(true))
+
+        // 1. ATUM_WORK_PHONE_DOOR=1 passed in sidecar env.
+        expect(capturedEnv!.ATUM_WORK_PHONE_DOOR).toBe('1')
+        const connectorOrigin = new URL(capturedEnv!.ATUM_WORK_CONNECTOR_URL!).origin
+        const connectorToken = capturedEnv!.ATUM_WORK_CONNECTOR_TOKEN!
+
+        // 2. IPC: listPhones -> confirmPhone -> attestPersonalProject -> setProjectPhoneSwitch.
+        const listed = (await phoneIpc({ kind: 'listPhones' })) as WorkPhoneDirectoryPhone[]
+        expect(listed).toHaveLength(1)
+        expect(listed[0]!.pairingCode).toMatch(/^[0-9]{6}$/u)
+
+        const afterPair = (await phoneIpc({ kind: 'confirmPhone', phoneId: PHONE_ID, reply: true, decide: false })) as WorkPhoneStatusSnapshot
+        expect(afterPair.pairedPhones).toHaveLength(1)
+        const grantGen = afterPair.pairedPhones[0]!.generation
+
+        await phoneIpc({ kind: 'attestPersonalProject', projectId: 'proj-one' })
+        const afterSwitch = (await phoneIpc({ kind: 'setProjectPhoneSwitch', projectId: 'proj-one', enabled: true })) as WorkPhoneStatusSnapshot
+        expect(afterSwitch.projects[0]).toMatchObject({ projectId: 'proj-one', classification: 'personal', phoneEnabled: true, inScope: true })
+
+        // 3. Real ConnectorHttp /phone-admission succeeds with EdDSA assertion.
+        const nowSec = Math.floor(Date.now() / 1_000)
+        const assertion = fx.signAssertion({
+          iss: PLATFORM_ORIGIN,
+          aud: `atum-work-phone:${DEVICE_ID}`,
+          sub: OWNER_ID,
+          iat: nowSec,
+          exp: nowSec + 60,
+          jti: JTI_ID,
+          space: 'personal',
+          purpose: 'read',
+          mac: { id: DEVICE_ID, epoch: 1, route: 1 },
+          env: ENV_ID,
+          phone: { id: PHONE_ID, epoch: 1 },
+          cnf: { jkt: fx.phoneIdKid },
+          grant_gen: grantGen,
+          cls_gen: 1
+        })
+        const admitRes = await realFetch(`${connectorOrigin}/phone-admission`, {
+          headers: {
+            authorization: `Bearer ${connectorToken}`,
+            'x-atum-work-phone-assertion': assertion,
+            'x-atum-work-phone-method': 'GET',
+            'x-atum-work-phone-path': '/atum/phone/v1/threads'
+          }
+        })
+        expect(admitRes.status).toBe(200)
+        expect(await admitRes.json()).toMatchObject({
+          owner: OWNER_ID,
+          phoneId: PHONE_ID,
+          projectIds: ['proj-one'],
+          granted: { reply: true, decide: false }
+        })
+
+        // 4. Owner-view pairing registers session ID via POST /atum/phone/v1/local/owner-session.
+        const fakeView = {
+          close: vi.fn(),
+          onClosed: vi.fn(),
+          sessionId: vi.fn(async () => 'owner-view-sess-42')
+        } as unknown as OwnerViewPort
+        vi.spyOn(WorkSession.prototype, 'openOwnerView').mockResolvedValue({
+          state: 'paired',
+          incarnation: liveIncarnation!,
+          view: fakeView
+        })
+        await handlers.get(MATRIX_WORK_IPC.request)!({} as IpcMainInvokeEvent, { kind: 'open' })
+        await vi.waitFor(() =>
+          expect(doorCalls.some(c => c.method === 'POST' && (c.body as { sessionId?: string })?.sessionId === 'owner-view-sess-42')).toBe(true)
+        )
+
+        // 5. Synchronous clear BEFORE slow work_phone_host_clear on unlink + device_revoke.
+        blockHostClear = true
+        const unlinkPromise = work.notifyPhoneUnlink()
+        // Synchronously before releaseHostClear: statement is already inactive and grants wiped!
+        expect(((await phoneIpc({ kind: 'status' })) as WorkPhoneStatusSnapshot).statement.active).toBe(false)
+        expect(((await phoneIpc({ kind: 'status' })) as WorkPhoneStatusSnapshot).pairedPhones).toEqual([])
+        await vi.waitFor(() => expect(releaseHostClear).toBeDefined())
+        releaseHostClear!()
+        releaseHostClear = undefined
+        blockHostClear = false
+        await unlinkPromise
+        expect(platformCalls.some(c => c.op === 'work_phone_host_clear')).toBe(true)
+
+        // Re-pair and test device_revoke synchronous clear.
+        await phoneIpc({ kind: 'confirmPhone', phoneId: PHONE_ID, reply: false, decide: false })
+        expect(((await phoneIpc({ kind: 'status' })) as WorkPhoneStatusSnapshot).statement.active).toBe(true)
+
+        blockHostClear = true
+        const revokePromise = work.revokeT3Mcp(DEVICE_ID)
+        expect(((await phoneIpc({ kind: 'status' })) as WorkPhoneStatusSnapshot).statement.active).toBe(false)
+        await vi.waitFor(() => expect(releaseHostClear).toBeDefined())
+        releaseHostClear!()
+        releaseHostClear = undefined
+        blockHostClear = false
+        await revokePromise
+
+        // 6. S10 account deletion wipes secret store keys AND atum_phone_actions SQLite rows.
+        mkdirSync(paths.userdata, { recursive: true })
+        const db = new DatabaseSync(paths.database)
+        db.exec(`
+          CREATE TABLE atum_phone_actions (key TEXT PRIMARY KEY, kind TEXT, outcome TEXT);
+          INSERT INTO atum_phone_actions VALUES ('p1:reply:1', 'reply', '{"state":"started"}');
+        `)
+        db.close()
+
+        const store = createKeychainSecretStore({
+          account: { root: accountRoot },
+          safeStorage: deps.safeStorage,
+          onFailure: () => {}
+        })
+        store.set(WORK_PHONE_GRANTS_STORE_KEY, '{"version":1}')
+        store.set(WORK_PHONE_SWITCHES_STORE_KEY, '{"version":1}')
+        store.set(WORK_PHONE_WORKSPACE_SECRET_STORE_KEY, 'secret-hmac-key')
+
+        const eraseReport = await work.eraseAccount({ accountKey: 'a'.repeat(64), deviceServiceId: DEVICE_ID })
+        expect(eraseReport).toMatchObject({
+          accountKey: 'a'.repeat(64),
+          grantsErased: true,
+          classificationErased: true,
+          databasePresent: true,
+          tablePresent: true,
+          actionsDeleted: 1
+        })
+        expect(store.get(WORK_PHONE_GRANTS_STORE_KEY)).toBeUndefined()
+        expect(store.get(WORK_PHONE_SWITCHES_STORE_KEY)).toBeUndefined()
+        expect(store.get(WORK_PHONE_WORKSPACE_SECRET_STORE_KEY)).toBeUndefined()
+
+        const verifyDb = new DatabaseSync(paths.database, { readOnly: true })
+        expect((verifyDb.prepare('SELECT COUNT(*) AS n FROM atum_phone_actions').get() as { n: number }).n).toBe(0)
+        verifyDb.close()
+
+        exitChild()
+        activeScope = null
+        await work.quit()
+      } finally {
+        vi.unstubAllGlobals()
+      }
+    })
+
+    it.each(['sign_out', 'account_switch', 'work_off', 'teardown'] as const)(
+      'clears HostStatement synchronously BEFORE slow work_phone_host_clear on %s through createMatrixWork',
+      async reason => {
+        const fx = createPhoneCrypto()
+        const realFetch = globalThis.fetch
+        const clearedDevices: string[] = []
+        let releaseClear: (() => void) | undefined
+        let blockClear = false
+        let activeScope: { accountKey: string; generation: number } | null = { accountKey: 'a'.repeat(64), generation: 1 }
+
+        const mockFetch = vi.fn<typeof fetch>(async (input, init) => {
+          const url = String(input)
+
+          if (url.startsWith('http://127.0.0.1:34312/api/connect/link-state')) {
+            return Response.json({ linked: true, linkableHere: false, tunnelHostname: 'mac-lc.work-tunnel.atum.test' })
+          }
+
+          if (url.startsWith('http://127.0.0.1:')) {
+            return realFetch(input, init)
+          }
+
+          const body = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : {}
+          const op = String(body.operation ?? '')
+
+          if (op === 'work_phone_directory_read') {
+            return Response.json({ phones: [] })
+          }
+
+          if (op === 'work_project_classifications_read') {
+            return Response.json({ generation: 0, records: [] })
+          }
+
+          if (op === 'work_phone_host_clear') {
+            clearedDevices.push(String(body.deviceServiceId ?? ''))
+
+            if (blockClear) {
+              await new Promise<void>(resolve => { releaseClear = resolve })
+            }
+          }
+
+          return Response.json({ ok: true })
+        })
+
+        const { work, deps } = build({
+          scope: () => activeScope,
+          deviceSigner: () => fx.signer,
+          workPhoneEnabled: () => true,
+          workPhoneManaged: () => false,
+          workPhoneFetch: mockFetch,
+          workPhoneReadIdentity: async () => fx.identity,
+          workPhoneCountersign: fx.countersign
+        }, true)
+
+        const accountRoot = join(deps.userData, 'work-accounts', 'a'.repeat(32))
+        const paths = workSessionPaths({ root: accountRoot })
+        let liveIncarnation: WorkIncarnation | undefined
+
+        vi.spyOn(WorkHost.prototype, 'current').mockImplementation(() => liveIncarnation)
+        vi.spyOn(WorkHost.prototype, 'start').mockImplementation(async function (this: unknown) {
+          const options = (this as {
+            options: {
+              prepare?(signal: AbortSignal): Promise<void>
+              gatewayEnvironment(): Record<string, string>
+              ready?(): void
+            }
+          }).options
+          await options.prepare?.(new AbortController().signal)
+          options.gatewayEnvironment()
+          liveIncarnation = {
+            id: `phone-lc-${reason}`,
+            accountKey: 'a'.repeat(64),
+            generation: 1,
+            origin: 'http://127.0.0.1:34312',
+            home: paths.home,
+            pid: 510,
+            exited: new Promise(() => {}),
+            takePairingUrl: () => undefined,
+            desktopBootstrapToken: () => 'loopback-lc-token'
+          }
+          options.ready?.()
+
+          return liveIncarnation
+        })
+        vi.spyOn(WorkHost.prototype, 'stop').mockResolvedValue(undefined)
+        vi.spyOn(WorkT3McpPublication.prototype, 'refresh').mockResolvedValue(undefined)
+        vi.spyOn(WorkT3McpPublication.prototype, 'clear').mockResolvedValue(undefined)
+        vi.spyOn(modelDefault, 'watchWorkModelDefault').mockReturnValue({ ready: Promise.resolve(), refresh: new Promise(() => {}) })
+        vi.stubGlobal('fetch', mockFetch)
+
+        try {
+          await work.activate()
+          await vi.waitFor(async () => {
+            const st = (await phoneIpc({ kind: 'status' })) as WorkPhoneStatusSnapshot
+            expect(st.statement.active).toBe(true)
+          })
+
+          blockClear = true
+          let opPromise: Promise<unknown>
+
+          if (reason === 'sign_out') {
+            opPromise = work.retire()
+          } else if (reason === 'account_switch') {
+            activeScope = { accountKey: 'b'.repeat(64), generation: 2 }
+            opPromise = work.activate()
+          } else if (reason === 'work_off') {
+            opPromise = handlers.get(MATRIX_WORK_IPC.request)!({} as IpcMainInvokeEvent, { kind: 'setWork', on: false })
+          } else {
+            opPromise = work.quit()
+          }
+
+          // Synchronously BEFORE releaseClear resolves: statement is already inactive!
+          const immediatelyAfter = (await phoneIpc({ kind: 'status' })) as WorkPhoneStatusSnapshot
+          expect(immediatelyAfter.statement.active, reason).toBe(false)
+
+          await vi.waitFor(() => expect(releaseClear).toBeDefined())
+          releaseClear!()
+          await opPromise
+
+          expect(clearedDevices, reason).toContain(DEVICE_ID)
+        } finally {
+          blockClear = false
+          releaseClear?.()
+          vi.unstubAllGlobals()
+          await work.quit().catch(() => undefined)
+        }
+      }
+    )
   })
 })

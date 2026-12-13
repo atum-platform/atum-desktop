@@ -11,7 +11,8 @@ import {
   type WorkPhonePurpose
 } from './protocol'
 
-const GRANTS_STORE_KEY = 'work-phone-grants-v1'
+export const WORK_PHONE_GRANTS_STORE_KEY = 'work-phone-grants-v1' as const
+const GRANTS_STORE_KEY = WORK_PHONE_GRANTS_STORE_KEY
 
 const PURPOSE_ORDER: Readonly<Record<WorkPhonePurpose, number>> = {
   read: 0,

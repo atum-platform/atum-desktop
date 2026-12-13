@@ -22230,6 +22230,7 @@ async function start() {
       },
       deviceEnrollmentEpoch: () => deviceIdentity?.enrollment()?.enrollmentEpoch,
       localDeviceServiceId: () => deviceIdentity?.enrollment()?.deviceServiceId,
+      deviceSigner: () => deviceIdentity?.identitySigner() ?? null,
       deviceServicesEndpoint: () => `${domain.resource}/device-services`,
       bearer: options => {
         let retried = false

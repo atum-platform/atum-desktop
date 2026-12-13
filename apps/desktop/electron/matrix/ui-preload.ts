@@ -71,6 +71,7 @@ import {
   type WorkHostSettingsTarget,
   type WorkSettingsTripEnded
 } from '../../shared/matrix-work'
+import { MATRIX_WORK_PHONE_IPC } from '../../shared/matrix-work-phone'
 
 const invoke = (kind: string) => ipcRenderer.invoke(channel.ui, { kind })
 
@@ -259,6 +260,40 @@ const bridge: MatrixUiBridge = {
 
       return () => ipcRenderer.removeListener(MATRIX_WORK_IPC.bootstrapUpdated, receive)
     }
+  },
+  workPhone: {
+    status: () => ipcRenderer.invoke(MATRIX_WORK_PHONE_IPC.request, { kind: 'status' }),
+    listPhones: () => ipcRenderer.invoke(MATRIX_WORK_PHONE_IPC.request, { kind: 'listPhones' }),
+    confirmPhone: input =>
+      ipcRenderer.invoke(MATRIX_WORK_PHONE_IPC.request, {
+        kind: 'confirmPhone',
+        phoneId: input.phoneId,
+        reply: input.reply,
+        decide: input.decide
+      }),
+    updatePhoneGrants: input =>
+      ipcRenderer.invoke(MATRIX_WORK_PHONE_IPC.request, {
+        kind: 'updatePhoneGrants',
+        phoneId: input.phoneId,
+        reply: input.reply,
+        decide: input.decide
+      }),
+    removePhone: input =>
+      ipcRenderer.invoke(MATRIX_WORK_PHONE_IPC.request, {
+        kind: 'removePhone',
+        phoneId: input.phoneId
+      }),
+    attestPersonalProject: input =>
+      ipcRenderer.invoke(MATRIX_WORK_PHONE_IPC.request, {
+        kind: 'attestPersonalProject',
+        projectId: input.projectId
+      }),
+    setProjectPhoneSwitch: input =>
+      ipcRenderer.invoke(MATRIX_WORK_PHONE_IPC.request, {
+        kind: 'setProjectPhoneSwitch',
+        projectId: input.projectId,
+        enabled: input.enabled
+      })
   },
   companies: {
     pending: () => ipcRenderer.invoke(channel.ui, { kind: 'company-pending' }),

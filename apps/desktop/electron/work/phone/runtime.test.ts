@@ -1,0 +1,840 @@
+import { sign as cryptoSign, generateKeyPairSync } from 'node:crypto'
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
+
+import { afterEach, describe, expect, it, vi } from 'vitest'
+
+import { parseMatrixWorkPhoneRequest } from '../../../shared/matrix-work-phone'
+import type { DeviceSigner } from '../../matrix/device/device-key'
+import { ConnectorHttp } from '../connector/http'
+import type { ConnectorService } from '../connector/service'
+import { workSessionPaths } from '../session/paths'
+import { WorkManagedLinkOwner } from '../sidecar/managed-link'
+import type { SecretStore } from '../sidecar/t3-mcp-session'
+
+import {
+  WORK_PHONE_SWITCHES_STORE_KEY,
+  WORK_PHONE_WORKSPACE_SECRET_STORE_KEY
+} from './classification'
+import { eraseAccountWorkPhoneActions } from './erase'
+import { WORK_PHONE_GRANTS_STORE_KEY } from './grant-store'
+import type { DoorLocalIdentity, HostStatementLifecycleReason } from './host-statement'
+import {
+  computeWorkPhonePairingCode,
+  environmentKeyIdFromPem,
+  normalizeEnvironmentPublicKeyPem,
+  WORK_PHONE_ASSERTION_TYP,
+  WORK_PHONE_DOOR_PREFIX,
+  workPhoneKeyId,
+  workPhoneKeyIdFromB64u
+} from './protocol'
+import {
+  isWorkPhoneManagedMac,
+  type LocalWorkProject,
+  readLocalWorkProjects,
+  type WorkPhonePlatformOperation,
+  WorkPhoneRuntime,
+  type WorkPhoneRuntimeBinding
+} from './runtime'
+
+const OWNER_ID = '67000000-0000-4000-8000-0000000000a1'
+const DEVICE_ID = '67000000-0000-4000-8000-0000000000d1'
+const ENV_ID = '67000000-0000-4000-8000-0000000000e1'
+const PHONE_ID = '67000000-0000-4000-8000-0000000000f1'
+const PHONE_ID_2 = '67000000-0000-4000-8000-0000000000f2'
+const JTI_ID = '67000000-0000-4000-8000-0000000000b9'
+const PLATFORM_ORIGIN = 'https://api.atum.test'
+const ACCOUNT_KEY = 'a'.repeat(64)
+
+function createMemorySecretStore(): SecretStore & { map: Map<string, string> } {
+  const map = new Map<string, string>()
+
+  return {
+    map,
+    get: key => map.get(key),
+    set: (key, value) => void map.set(key, value),
+    delete: key => void map.delete(key)
+  }
+}
+
+function createCryptoHarness() {
+  const macId = generateKeyPairSync('ec', { namedCurve: 'prime256v1' })
+  const macApp = generateKeyPairSync('ec', { namedCurve: 'prime256v1' })
+  const macIdDer = macId.publicKey.export({ type: 'spki', format: 'der' })
+  const macAppDer = macApp.publicKey.export({ type: 'spki', format: 'der' })
+  const macIdSpki = macIdDer.toString('base64url')
+  const macAppSpki = macAppDer.toString('base64url')
+
+  const phoneId = generateKeyPairSync('ec', { namedCurve: 'prime256v1' })
+  const phoneApp = generateKeyPairSync('ec', { namedCurve: 'prime256v1' })
+  const phoneIdSpki = phoneId.publicKey.export({ type: 'spki', format: 'der' }).toString('base64url')
+  const phoneAppSpki = phoneApp.publicKey.export({ type: 'spki', format: 'der' }).toString('base64url')
+  const phoneIdKid = workPhoneKeyIdFromB64u(phoneIdSpki)!
+
+  const envKey = generateKeyPairSync('ed25519')
+  const envPem = normalizeEnvironmentPublicKeyPem(envKey.publicKey.export({ type: 'spki', format: 'pem' }).toString())
+  const envKeyId = environmentKeyIdFromPem(envPem)
+
+  const jwksKey = generateKeyPairSync('ed25519')
+  const jwksPublicJwk = jwksKey.publicKey.export({ format: 'jwk' }) as { x: string }
+  const jwksKid = 'phone-assertion-kid-1'
+
+  const signer: DeviceSigner = {
+    publicKeys: async () => ({
+      identity: { kid: workPhoneKeyId(macIdDer), spki: macIdSpki },
+      approval: { kid: workPhoneKeyId(macAppDer), spki: macAppSpki }
+    }),
+    signIdentity: async bytes => ({
+      kid: workPhoneKeyId(macIdDer),
+      sig: cryptoSign('sha256', bytes, { key: macId.privateKey, dsaEncoding: 'ieee-p1363' }).toString('base64url')
+    }),
+    signEnrollment: async bytes => ({
+      kid: workPhoneKeyId(macAppDer),
+      sig: cryptoSign('sha256', bytes, { key: macApp.privateKey, dsaEncoding: 'ieee-p1363' }).toString('base64url')
+    }),
+    approve: async bytes => ({
+      kid: workPhoneKeyId(macAppDer),
+      sig: cryptoSign('sha256', bytes, { key: macApp.privateKey, dsaEncoding: 'ieee-p1363' }).toString('base64url')
+    })
+  }
+
+  const identity: DoorLocalIdentity = {
+    environmentId: ENV_ID,
+    environmentKeyPem: envPem,
+    environmentKeyId: envKeyId
+  }
+
+  const countersign = async (_child: unknown, digestHex: string): Promise<string> =>
+    cryptoSign(null, Buffer.from(digestHex, 'hex'), envKey.privateKey).toString('base64url')
+
+  const signAssertion = (claims: Record<string, unknown>): string => {
+    const headerB64 = Buffer.from(
+      JSON.stringify({ alg: 'EdDSA', typ: WORK_PHONE_ASSERTION_TYP, kid: jwksKid }),
+      'utf8'
+    ).toString('base64url')
+    const payloadB64 = Buffer.from(JSON.stringify(claims), 'utf8').toString('base64url')
+    const sig = cryptoSign(null, Buffer.from(`${headerB64}.${payloadB64}`, 'ascii'), jwksKey.privateKey).toString('base64url')
+
+    return `${headerB64}.${payloadB64}.${sig}`
+  }
+
+  return {
+    signer,
+    macIdSpki,
+    phoneIdSpki,
+    phoneAppSpki,
+    phoneIdKid,
+    identity,
+    countersign,
+    jwksDoc: {
+      keys: [{ kty: 'OKP', crv: 'Ed25519', x: jwksPublicJwk.x, kid: jwksKid, alg: 'EdDSA', use: 'sig' }]
+    },
+    signAssertion
+  }
+}
+
+describe('parseMatrixWorkPhoneRequest', () => {
+  it('validates all 7 closed request kinds and rejects malformed or extra-key payloads', () => {
+    expect(parseMatrixWorkPhoneRequest({ kind: 'status' })).toEqual({ kind: 'status' })
+    expect(parseMatrixWorkPhoneRequest({ kind: 'listPhones' })).toEqual({ kind: 'listPhones' })
+    expect(parseMatrixWorkPhoneRequest({ kind: 'confirmPhone', phoneId: PHONE_ID, reply: true, decide: false })).toEqual({
+      kind: 'confirmPhone',
+      phoneId: PHONE_ID,
+      reply: true,
+      decide: false
+    })
+    expect(parseMatrixWorkPhoneRequest({ kind: 'updatePhoneGrants', phoneId: PHONE_ID, reply: false, decide: true })).toEqual({
+      kind: 'updatePhoneGrants',
+      phoneId: PHONE_ID,
+      reply: false,
+      decide: true
+    })
+    expect(parseMatrixWorkPhoneRequest({ kind: 'removePhone', phoneId: PHONE_ID })).toEqual({
+      kind: 'removePhone',
+      phoneId: PHONE_ID
+    })
+    expect(parseMatrixWorkPhoneRequest({ kind: 'attestPersonalProject', projectId: 'proj-alpha' })).toEqual({
+      kind: 'attestPersonalProject',
+      projectId: 'proj-alpha'
+    })
+    expect(parseMatrixWorkPhoneRequest({ kind: 'setProjectPhoneSwitch', projectId: 'proj-alpha', enabled: true })).toEqual({
+      kind: 'setProjectPhoneSwitch',
+      projectId: 'proj-alpha',
+      enabled: true
+    })
+
+    // Rejections
+    expect(parseMatrixWorkPhoneRequest(null)).toBeNull()
+    expect(parseMatrixWorkPhoneRequest({ kind: 'status', extra: 1 })).toBeNull()
+    expect(parseMatrixWorkPhoneRequest({ kind: 'confirmPhone', phoneId: 'NOT-A-UUID', reply: true, decide: false })).toBeNull()
+    expect(parseMatrixWorkPhoneRequest({ kind: 'confirmPhone', phoneId: PHONE_ID, reply: 'yes', decide: false })).toBeNull()
+    expect(parseMatrixWorkPhoneRequest({ kind: 'attestPersonalProject', projectId: '../escape' })).toBeNull()
+    expect(parseMatrixWorkPhoneRequest({ kind: 'setProjectPhoneSwitch', projectId: 'proj-alpha', enabled: 1 })).toBeNull()
+    expect(parseMatrixWorkPhoneRequest({ kind: 'unknown' })).toBeNull()
+  })
+})
+
+describe('isWorkPhoneManagedMac', () => {
+  it('detects administrator managed policy from env var or macOS policy paths', () => {
+    expect(isWorkPhoneManagedMac({ env: {}, platform: 'darwin', exists: () => false })).toBe(false)
+    expect(
+      isWorkPhoneManagedMac({
+        env: { T3CODE_MANAGED_SETTINGS_PATH: '/etc/t3/managed.json' },
+        platform: 'darwin',
+        exists: () => false
+      })
+    ).toBe(true)
+    expect(
+      isWorkPhoneManagedMac({
+        env: {},
+        platform: 'darwin',
+        exists: p => p.includes('managed-settings.json')
+      })
+    ).toBe(true)
+  })
+})
+
+describe('WorkPhoneRuntime', () => {
+  const roots: string[] = []
+  const connectors: ConnectorHttp[] = []
+
+  afterEach(async () => {
+    for (const c of connectors.splice(0)) {
+      await c.close().catch(() => undefined)
+    }
+
+    for (const root of roots.splice(0)) {
+      rmSync(root, { force: true, recursive: true })
+    }
+
+    vi.restoreAllMocks()
+  })
+
+  function createHarness(overrides: {
+    enabled?: boolean
+    managed?: boolean
+    projects?: LocalWorkProject[]
+    ownerSessionStatus?: number
+    platformOverride?: (op: WorkPhonePlatformOperation, body: Record<string, unknown>) => Promise<unknown>
+  } = {}) {
+    const root = mkdtempSync(join(tmpdir(), 'wpr-'))
+    roots.push(root)
+    const fx = createCryptoHarness()
+    const secretStore = createMemorySecretStore()
+    const managedLink = new WorkManagedLinkOwner()
+    const rpcCalls: { op: WorkPhonePlatformOperation; body: Record<string, unknown> }[] = []
+    const doorRequests: { method: string; url: string; auth: string | null; body: unknown }[] = []
+
+    let enabled = overrides.enabled ?? true
+    let managed = overrides.managed ?? false
+    let nowMs = 1_797_140_000_000
+    let classGenCounter = 0
+    const platformClassifications: Record<string, unknown>[] = []
+    let directoryPhones: Record<string, unknown>[] = [
+      {
+        phoneId: PHONE_ID,
+        displayName: 'Owner iPhone',
+        identityKey: fx.phoneIdSpki,
+        approvalKey: fx.phoneAppSpki,
+        epoch: 1,
+        state: 'active'
+      }
+    ]
+    let currentProjects: LocalWorkProject[] = overrides.projects ?? [
+      { projectId: 'proj-alpha', title: 'Alpha', canonicalWorkspaceRoot: join(root, 'alpha') }
+    ]
+
+    let binding: WorkPhoneRuntimeBinding | undefined = {
+      accountKey: ACCOUNT_KEY,
+      accountGeneration: 1,
+      root,
+      owner: OWNER_ID,
+      deviceServiceId: DEVICE_ID,
+      enrollmentEpoch: 3,
+      routeEpoch: 7,
+      verifiedChild: {
+        id: 'child-1',
+        origin: 'http://127.0.0.1:41001',
+        connectorToken: 'connector-secret-1'
+      },
+      enrollmentActive: true,
+      managed
+    }
+
+    const customFetch: typeof fetch = vi.fn(async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+      const method = (init?.method ?? 'GET').toUpperCase()
+      const headers = new Headers(init?.headers)
+
+      if (url === `${PLATFORM_ORIGIN}/api/work/phone/jwks`) {
+        return new Response(JSON.stringify(fx.jwksDoc), { status: 200, headers: { 'content-type': 'application/json' } })
+      }
+
+      if (url.endsWith('/api/connect/link-state')) {
+        return new Response(
+          JSON.stringify({ linked: true, linkRevoked: false, tunnelHostname: 'mac-a.work-tunnel.atum.test' }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        )
+      }
+
+      if (url.endsWith('/api/auth/session')) {
+        return new Response(
+          JSON.stringify({ authenticated: true, sessionId: 'owner-sess-123' }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        )
+      }
+
+      if (url.includes(`${WORK_PHONE_DOOR_PREFIX}/local/owner-session`)) {
+        const parsedBody = typeof init?.body === 'string' ? JSON.parse(init.body) : null
+        doorRequests.push({ method, url, auth: headers.get('authorization'), body: parsedBody })
+
+        return new Response(JSON.stringify({ ok: true }), {
+          status: overrides.ownerSessionStatus ?? 200,
+          headers: { 'content-type': 'application/json' }
+        })
+      }
+
+      return new Response('not found', { status: 404 })
+    })
+
+    const runtime = new WorkPhoneRuntime({
+      isEnabled: () => enabled,
+      isManaged: () => managed,
+      getBinding: () => (binding ? { ...binding, managed } : undefined),
+      platformOrigin: () => PLATFORM_ORIGIN,
+      deviceSigner: () => fx.signer,
+      managedLink,
+      secretStore: () => secretStore,
+      ownerFetchFor: () => customFetch,
+      callPlatform: async (op, body) => {
+        rpcCalls.push({ op, body })
+
+        if (overrides.platformOverride) {
+          return overrides.platformOverride(op, body)
+        }
+
+        if (op === 'work_phone_directory_read') {
+          return { phones: directoryPhones }
+        }
+
+        if (op === 'work_project_classifications_read') {
+          return { generation: classGenCounter, records: platformClassifications }
+        }
+
+        if (op === 'work_project_classify') {
+          const att = body.attestation as {
+            deviceServiceId: string
+            environmentId: string
+            projectId: string
+            workspaceDigest: string
+          }
+          classGenCounter += 1
+          const record = {
+            deviceServiceId: att.deviceServiceId,
+            environmentId: att.environmentId,
+            projectId: att.projectId,
+            workspaceDigest: att.workspaceDigest,
+            classification: 'personal',
+            basis: 'owner_attested',
+            generation: classGenCounter,
+            attestedAt: new Date(nowMs).toISOString(),
+            updatedAt: new Date(nowMs).toISOString()
+          }
+          platformClassifications.push(record)
+
+          return { record }
+        }
+
+        return { ok: true }
+      },
+      readIdentity: async () => fx.identity,
+      countersign: fx.countersign,
+      listProjects: () => currentProjects,
+      fetch: customFetch,
+      now: () => nowMs
+    })
+
+    return {
+      root,
+      fx,
+      runtime,
+      secretStore,
+      managedLink,
+      rpcCalls,
+      doorRequests,
+      setEnabled: (v: boolean) => { enabled = v },
+      setManaged: (v: boolean) => { managed = v },
+      setBinding: (next: WorkPhoneRuntimeBinding | undefined) => { binding = next },
+      setDirectory: (phones: Record<string, unknown>[]) => { directoryPhones = phones },
+      setProjects: (next: LocalWorkProject[]) => { currentProjects = next },
+      advanceNow: (ms: number) => { nowMs += ms },
+      nowMs: () => nowMs
+    }
+  }
+
+  it('stays completely off by default: no door env, no connector handlers, zero RPCs, IPC fails closed', async () => {
+    const h = createHarness({ enabled: false })
+
+    expect(h.runtime.isActive()).toBe(false)
+    expect(h.runtime.sidecarEnvironment()).toEqual({})
+    expect(h.runtime.connectorHandlers()).toBeUndefined()
+    expect(await h.runtime.start()).toBeUndefined()
+    expect(h.rpcCalls).toEqual([])
+    expect(h.runtime.status()).toEqual({
+      enabled: false,
+      managed: false,
+      bound: false,
+      pairedPhones: [],
+      projects: [],
+      statement: { active: false, grantCount: 0, classGen: 0 }
+    })
+
+    await expect(h.runtime.listPhones()).rejects.toThrow('work_phone_disabled')
+    await expect(h.runtime.confirmPhone({ phoneId: PHONE_ID, reply: false, decide: false })).rejects.toThrow('work_phone_disabled')
+    await expect(h.runtime.attestPersonalProject({ projectId: 'proj-alpha' })).rejects.toThrow('work_phone_disabled')
+    await expect(h.runtime.setProjectPhoneSwitch({ projectId: 'proj-alpha', enabled: true })).rejects.toThrow('work_phone_disabled')
+    expect(h.rpcCalls).toEqual([])
+  })
+
+  it('fails closed on managed Macs (C2) even when ATUM_WORK_PHONE_ENABLED is true', async () => {
+    const h = createHarness({ enabled: true, managed: true })
+
+    expect(h.runtime.isActive()).toBe(false)
+    expect(h.runtime.sidecarEnvironment()).toEqual({})
+    expect(h.runtime.connectorHandlers()).toBeUndefined()
+    expect(await h.runtime.start()).toBeUndefined()
+    expect(h.rpcCalls).toEqual([])
+    expect(h.runtime.status()).toEqual({
+      enabled: false,
+      managed: true,
+      bound: false,
+      pairedPhones: [],
+      projects: [],
+      statement: { active: false, grantCount: 0, classGen: 0 }
+    })
+
+    await expect(h.runtime.listPhones()).rejects.toThrow('work_phone_managed_restricted')
+    await expect(h.runtime.confirmPhone({ phoneId: PHONE_ID, reply: true, decide: false })).rejects.toThrow('work_phone_managed_restricted')
+    await expect(h.runtime.attestPersonalProject({ projectId: 'proj-alpha' })).rejects.toThrow('work_phone_managed_restricted')
+    await expect(h.runtime.setProjectPhoneSwitch({ projectId: 'proj-alpha', enabled: true })).rejects.toThrow('work_phone_managed_restricted')
+    expect(h.rpcCalls).toEqual([])
+  })
+
+  it('drives pairing, attestation, separate phone switch, live ConnectorHttp admission & scope wakeups', async () => {
+    const h = createHarness({ enabled: true, managed: false })
+
+    expect(h.runtime.sidecarEnvironment()).toEqual({ ATUM_WORK_PHONE_DOOR: '1' })
+    const handlers = h.runtime.connectorHandlers()
+    expect(handlers).toBeDefined()
+
+    const connectorSecret = 'connector-secret-1'
+    const fakeService = { ask: vi.fn(), cancel: vi.fn() } as unknown as ConnectorService
+    const http = new ConnectorHttp(fakeService, connectorSecret, undefined, undefined, handlers)
+    connectors.push(http)
+    const askUrl = await http.start()
+    const connectorOrigin = new URL(askUrl).origin
+
+    // 1. Start runtime: publishes initial HostStatement and holds `'phone'` on shared WorkManagedLinkOwner.
+    const stmt = await h.runtime.start()
+    expect(stmt).toBeDefined()
+    expect(h.managedLink.isHeld(ACCOUNT_KEY, 'phone')).toBe(true)
+    expect(h.rpcCalls.map(c => c.op)).toContain('work_phone_host_set')
+
+    // 2. listPhones returns exact 6-digit pairing code and leaks no raw SPKIs.
+    const phones = await h.runtime.listPhones()
+    const expectedCode = computeWorkPhonePairingCode({
+      phoneIdentitySpki: h.fx.phoneIdSpki,
+      phoneApprovalSpki: h.fx.phoneAppSpki,
+      macIdentitySpki: h.fx.macIdSpki,
+      deviceServiceId: DEVICE_ID,
+      enrollmentEpoch: 3
+    }).code
+
+    expect(phones).toEqual([
+      {
+        phoneId: PHONE_ID,
+        displayName: 'Owner iPhone',
+        phoneEpoch: 1,
+        state: 'active',
+        pairingCode: expectedCode,
+        paired: false,
+        grants: { read: false, reply: false, decide: false }
+      }
+    ])
+    expect(JSON.stringify(phones)).not.toContain(h.fx.phoneIdSpki)
+    expect(JSON.stringify(phones)).not.toContain(h.fx.phoneAppSpki)
+
+    // 3. confirmPhone grants read + reply and immediately renews HostStatement.
+    const afterConfirm = await h.runtime.confirmPhone({ phoneId: PHONE_ID, reply: true, decide: false })
+    expect(afterConfirm.pairedPhones).toHaveLength(1)
+    expect(afterConfirm.pairedPhones[0]).toMatchObject({
+      phoneId: PHONE_ID,
+      read: true,
+      reply: true,
+      decide: false
+    })
+    const grantGen = afterConfirm.pairedPhones[0]!.generation
+    expect(h.runtime.hostStatement.current()?.statement.grants).toEqual([
+      { phoneId: PHONE_ID, phoneEpoch: 1, purpose: 'read', generation: grantGen },
+      { phoneId: PHONE_ID, phoneEpoch: 1, purpose: 'reply', generation: grantGen }
+    ])
+
+    // 4. Cannot enable phone switch BEFORE personal attestation (separate owner acts §4 & §7.4).
+    await expect(h.runtime.setProjectPhoneSwitch({ projectId: 'proj-alpha', enabled: true })).rejects.toThrow(
+      'work_phone_project_not_personal'
+    )
+
+    // 5. Attest personal project -> updates classification cache & classGen, leaves phone switch OFF.
+    const afterAttest = await h.runtime.attestPersonalProject({ projectId: 'proj-alpha' })
+    expect(afterAttest.projects).toEqual([
+      {
+        projectId: 'proj-alpha',
+        title: 'Alpha',
+        classification: 'personal',
+        basis: 'owner_attested',
+        phoneEnabled: false,
+        inScope: false
+      }
+    ])
+    expect(afterAttest.statement.classGen).toBe(1)
+
+    // 6. Start a /phone-scope long-poll BEFORE toggling phone switch -> toggling wakes it immediately!
+    const scopeBefore = h.runtime.scopeHub.generation()
+    const scopePoll = fetch(`${connectorOrigin}/phone-scope?after=${scopeBefore}&wait=5`, {
+      headers: { authorization: `Bearer ${connectorSecret}` }
+    })
+
+    const afterSwitch = await h.runtime.setProjectPhoneSwitch({ projectId: 'proj-alpha', enabled: true })
+    expect(afterSwitch.projects[0]).toMatchObject({ phoneEnabled: true, inScope: true })
+
+    const scopeRes = await scopePoll
+    expect(scopeRes.status).toBe(200)
+    const scopeBody = (await scopeRes.json()) as { scope: number; changed: boolean }
+    expect(scopeBody.changed).toBe(true)
+    expect(scopeBody.scope).toBeGreaterThan(scopeBefore)
+
+    // 7. Live GET /phone-admission succeeds with verified EdDSA assertion and returns personalScope!
+    const nowSec = Math.floor(h.nowMs() / 1_000)
+    const jwt = h.fx.signAssertion({
+      iss: PLATFORM_ORIGIN,
+      aud: `atum-work-phone:${DEVICE_ID}`,
+      sub: OWNER_ID,
+      iat: nowSec,
+      exp: nowSec + 60,
+      jti: JTI_ID,
+      space: 'personal',
+      purpose: 'read',
+      mac: { id: DEVICE_ID, epoch: 3, route: 7 },
+      env: ENV_ID,
+      phone: { id: PHONE_ID, epoch: 1 },
+      cnf: { jkt: h.fx.phoneIdKid },
+      grant_gen: grantGen,
+      cls_gen: 1
+    })
+
+    const admitRes = await fetch(`${connectorOrigin}/phone-admission`, {
+      headers: {
+        authorization: `Bearer ${connectorSecret}`,
+        'x-atum-work-phone-assertion': jwt,
+        'x-atum-work-phone-method': 'GET',
+        'x-atum-work-phone-path': '/atum/phone/v1/threads'
+      }
+    })
+    expect(admitRes.status).toBe(200)
+    const admitted = (await admitRes.json()) as {
+      owner: string
+      phoneId: string
+      projectIds: string[]
+      granted: { reply: boolean; decide: boolean }
+    }
+    expect(admitted.owner).toBe(OWNER_ID)
+    expect(admitted.phoneId).toBe(PHONE_ID)
+    expect(admitted.projectIds).toEqual(['proj-alpha'])
+    expect(admitted.granted).toEqual({ reply: true, decide: false })
+
+    // 8. Directory reconciliation on renewal deletes revoked phones (§7.2).
+    h.setDirectory([
+      {
+        phoneId: PHONE_ID,
+        displayName: 'Owner iPhone',
+        identityKey: h.fx.phoneIdSpki,
+        approvalKey: h.fx.phoneAppSpki,
+        epoch: 1,
+        state: 'revoked'
+      }
+    ])
+    await h.runtime.notifyChanged('grants')
+    expect(h.runtime.status().pairedPhones).toEqual([])
+  })
+
+  it('registers owner-view session (§6.7 A-7), handles 404 fail-safely, clears on exit, and refuses mid-flight switches', async () => {
+    const h = createHarness({ enabled: true, managed: false })
+    let triggerExit!: () => void
+    const exited = new Promise<void>(resolve => { triggerExit = resolve })
+
+    const result = await h.runtime.registerOwnerViewSession({
+      accountKey: ACCOUNT_KEY,
+      accountGeneration: 1,
+      childId: 'child-1',
+      workOrigin: 'http://127.0.0.1:41001',
+      exited,
+      viewSessionId: async () => 'sess-owner-view-1'
+    })
+
+    expect(result).toBe('registered')
+    expect(h.runtime.currentOwnerViewSession()).toEqual({
+      accountKey: ACCOUNT_KEY,
+      accountGeneration: 1,
+      childId: 'child-1',
+      sessionId: 'sess-owner-view-1'
+    })
+    expect(h.doorRequests).toHaveLength(1)
+    expect(h.doorRequests[0]).toMatchObject({
+      method: 'POST',
+      auth: 'Bearer connector-secret-1',
+      body: { sessionId: 'sess-owner-view-1' }
+    })
+
+    // Child exit clears tracked owner session immediately.
+    triggerExit()
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(h.runtime.currentOwnerViewSession()).toBeUndefined()
+
+    // Mid-flight account/child switch: aborts before POST and never stamps.
+    const aborted = await h.runtime.registerOwnerViewSession({
+      accountKey: ACCOUNT_KEY,
+      accountGeneration: 1,
+      childId: 'child-1',
+      workOrigin: 'http://127.0.0.1:41001',
+      viewSessionId: async () => {
+        h.setBinding(undefined)
+
+        return 'sess-stale-switch'
+      }
+    })
+    expect(aborted).toBe('aborted')
+    expect(h.doorRequests).toHaveLength(1)
+
+    // Older Work build returning 404 is fail-safe ('unsupported', no throw).
+    const h404 = createHarness({ enabled: true, managed: false, ownerSessionStatus: 404 })
+    const res404 = await h404.runtime.registerOwnerViewSession({
+      accountKey: ACCOUNT_KEY,
+      accountGeneration: 1,
+      childId: 'child-1',
+      workOrigin: 'http://127.0.0.1:41001',
+      viewSessionId: async () => 'sess-older-work'
+    })
+    expect(res404).toBe('unsupported')
+    expect(h404.runtime.currentOwnerViewSession()).toBeUndefined()
+  })
+
+  it('clears synchronously BEFORE slow remote clear on all 6 §7.1 lifecycle reasons and shares WorkManagedLinkOwner with MCP', async () => {
+    const reasons: readonly HostStatementLifecycleReason[] = [
+      'sign_out',
+      'account_switch',
+      'work_off',
+      'teardown',
+      'unlink',
+      'device_revoke'
+    ]
+
+    for (const reason of reasons) {
+      let releaseClear!: () => void
+      const clearBlocked = new Promise<void>(resolve => { releaseClear = resolve })
+      const h = createHarness({
+        enabled: true,
+        managed: false,
+        platformOverride: async (op, body) => {
+          if (op === 'work_phone_directory_read') {
+            return {
+              phones: [
+                {
+                  phoneId: PHONE_ID,
+                  displayName: 'Owner iPhone',
+                  identityKey: h.fx.phoneIdSpki,
+                  approvalKey: h.fx.phoneAppSpki,
+                  epoch: 1,
+                  state: 'active'
+                }
+              ]
+            }
+          }
+
+          if (op === 'work_project_classifications_read') {
+            return { generation: 0, records: [] }
+          }
+
+          if (op === 'work_phone_host_clear') {
+            await clearBlocked
+
+            return { ok: true, cleared: body.deviceServiceId }
+          }
+
+          return { ok: true }
+        }
+      })
+
+      await h.runtime.start()
+      await h.runtime.confirmPhone({ phoneId: PHONE_ID, reply: false, decide: false })
+      await h.runtime.registerOwnerViewSession({
+        accountKey: ACCOUNT_KEY,
+        accountGeneration: 1,
+        childId: 'child-1',
+        workOrigin: 'http://127.0.0.1:41001',
+        viewSessionId: async () => 'sess-active'
+      })
+
+      // Also hold `'mcp'` on the shared WorkManagedLinkOwner to verify releasing `'phone'` does NOT drop `'mcp'`.
+      const linkNoHolders = vi.fn()
+      await h.managedLink.hold('mcp', {
+        accountKey: ACCOUNT_KEY,
+        store: h.secretStore,
+        workOrigin: 'http://127.0.0.1:41001',
+        ownerFetch: async () =>
+          new Response(JSON.stringify({ linked: true, linkRevoked: false, tunnelHostname: 'mac-a.work-tunnel.atum.test' }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' }
+          }),
+        assertion: async () => 'unused',
+        current: () => true,
+        signal: new AbortController().signal
+      })
+      expect(h.managedLink.holders(ACCOUNT_KEY)).toEqual(['mcp', 'phone'])
+
+      const scopeBefore = h.runtime.scopeHub.generation()
+
+      // Invoke clearForLifecycle without awaiting slow remote clear.
+      const clearPromise = h.runtime.clearForLifecycle(reason, { onNoLinkHolders: linkNoHolders })
+
+      // Synchronously BEFORE slow remote clear completes:
+      expect(h.runtime.hostStatement.current(), reason).toBeUndefined()
+      expect(h.runtime.currentOwnerViewSession(), reason).toBeUndefined()
+      expect(h.runtime.scopeHub.generation(), reason).toBeGreaterThan(scopeBefore)
+
+      if (reason === 'work_off' || reason === 'teardown') {
+        expect(h.runtime.status().pairedPhones, reason).toHaveLength(1)
+      } else {
+        expect(h.runtime.status().pairedPhones, reason).toHaveLength(0)
+      }
+
+      releaseClear()
+      await clearPromise
+
+      expect(h.rpcCalls.some(c => c.op === 'work_phone_host_clear'), reason).toBe(true)
+      expect(h.managedLink.holders(ACCOUNT_KEY), reason).toEqual(['mcp'])
+      expect(linkNoHolders, reason).not.toHaveBeenCalled()
+    }
+  })
+
+  it('S10 account deletion wipes grants, classification cache, switches, HMAC secret, statement, session, and atum_phone_actions SQLite rows', async () => {
+    const h = createHarness({ enabled: true, managed: false })
+    await h.runtime.start()
+    await h.runtime.confirmPhone({ phoneId: PHONE_ID, reply: true, decide: true })
+    await h.runtime.attestPersonalProject({ projectId: 'proj-alpha' })
+    await h.runtime.setProjectPhoneSwitch({ projectId: 'proj-alpha', enabled: true })
+    await h.runtime.registerOwnerViewSession({
+      accountKey: ACCOUNT_KEY,
+      accountGeneration: 1,
+      childId: 'child-1',
+      workOrigin: 'http://127.0.0.1:41001',
+      viewSessionId: async () => 'sess-delete-me'
+    })
+
+    // Populate Work SQLite DB with atum_phone_actions rows and an unrelated table.
+    const paths = workSessionPaths({ root: h.root })
+    mkdirSync(paths.userdata, { recursive: true })
+    const db = new DatabaseSync(paths.database)
+    db.exec(`
+      CREATE TABLE atum_phone_actions (key TEXT PRIMARY KEY, kind TEXT, outcome TEXT);
+      INSERT INTO atum_phone_actions VALUES ('p1:reply:m1', 'reply', '{"state":"queued"}');
+      INSERT INTO atum_phone_actions VALUES ('p1:decision:d1', 'decision', '{"decision":"allow_once"}');
+      CREATE TABLE unrelated_table (id TEXT PRIMARY KEY);
+      INSERT INTO unrelated_table VALUES ('keep-me');
+    `)
+    db.close()
+
+    expect(h.secretStore.get(WORK_PHONE_GRANTS_STORE_KEY)).toBeDefined()
+    expect(h.secretStore.get(WORK_PHONE_SWITCHES_STORE_KEY)).toBeDefined()
+    expect(h.secretStore.get(WORK_PHONE_WORKSPACE_SECRET_STORE_KEY)).toBeDefined()
+
+    const report = await h.runtime.eraseAccount({
+      accountKey: ACCOUNT_KEY,
+      root: h.root,
+      deviceServiceId: DEVICE_ID
+    })
+
+    expect(report).toEqual({
+      accountKey: ACCOUNT_KEY,
+      grantsErased: true,
+      classificationErased: true,
+      databasePresent: true,
+      tablePresent: true,
+      actionsDeleted: 2
+    })
+    expect(h.secretStore.get(WORK_PHONE_GRANTS_STORE_KEY)).toBeUndefined()
+    expect(h.secretStore.get(WORK_PHONE_SWITCHES_STORE_KEY)).toBeUndefined()
+    expect(h.secretStore.get(WORK_PHONE_WORKSPACE_SECRET_STORE_KEY)).toBeUndefined()
+    expect(h.runtime.hostStatement.current()).toBeUndefined()
+    expect(h.runtime.currentOwnerViewSession()).toBeUndefined()
+
+    const verifyDb = new DatabaseSync(paths.database, { readOnly: true })
+    try {
+      const remaining = verifyDb.prepare('SELECT COUNT(*) AS n FROM atum_phone_actions').get() as { n: number }
+      const unrelated = verifyDb.prepare('SELECT COUNT(*) AS n FROM unrelated_table').get() as { n: number }
+      expect(remaining.n).toBe(0)
+      expect(unrelated.n).toBe(1)
+    } finally {
+      verifyDb.close()
+    }
+
+    // Safe no-op when DB or table does not exist yet.
+    const emptyDir = mkdtempSync(join(tmpdir(), 'wpr-empty-'))
+    roots.push(emptyDir)
+    expect(eraseAccountWorkPhoneActions(join(emptyDir, 'missing.sqlite'))).toEqual({
+      databasePresent: false,
+      tablePresent: false,
+      deletedRows: 0
+    })
+
+    const noTableDbPath = join(emptyDir, 'no-table.sqlite')
+    const noTableDb = new DatabaseSync(noTableDbPath)
+    noTableDb.exec('CREATE TABLE other (id TEXT PRIMARY KEY)')
+    noTableDb.close()
+    expect(eraseAccountWorkPhoneActions(noTableDbPath)).toEqual({
+      databasePresent: true,
+      tablePresent: false,
+      deletedRows: 0
+    })
+  })
+
+  it('readLocalWorkProjects excludes deleted and scratch projects and returns non-deleted normal projects', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'wpr-proj-'))
+    roots.push(dir)
+    const dbPath = join(dir, 'statev2.sqlite')
+    const db = new DatabaseSync(dbPath)
+    db.exec(`
+      CREATE TABLE orchestration_v2_projection_projects (
+        project_id TEXT PRIMARY KEY,
+        title TEXT,
+        workspace_root TEXT,
+        deleted_at TEXT,
+        payload_json TEXT
+      );
+      INSERT INTO orchestration_v2_projection_projects VALUES ('proj-1', 'Repo One', '/tmp/repo-one', NULL, '{}');
+      INSERT INTO orchestration_v2_projection_projects VALUES ('proj-del', 'Deleted', '/tmp/del', '2026-12-01T00:00:00Z', '{}');
+      INSERT INTO orchestration_v2_projection_projects VALUES ('proj-scratch', 'Scratch', '/tmp/scratch', NULL, '{"isScratch":true}');
+    `)
+    db.close()
+
+    const projects = readLocalWorkProjects(dbPath)
+    expect(projects).toHaveLength(1)
+    expect(projects[0]).toMatchObject({ projectId: 'proj-1', title: 'Repo One' })
+    expect(readLocalWorkProjects(join(dir, 'missing.sqlite'))).toEqual([])
+
+    // Unused UUID constant check keeps PHONE_ID_2 available if needed
+    expect(PHONE_ID_2).toMatch(/^[0-9a-f-]+$/u)
+  })
+})

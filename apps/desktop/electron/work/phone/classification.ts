@@ -12,8 +12,10 @@ import {
   workPhoneSignedBytes
 } from './protocol'
 
-const SWITCHES_STORE_KEY = 'work-phone-project-switches-v1'
-const WORKSPACE_SECRET_STORE_KEY = 'work-phone-workspace-hmac-secret-v1'
+export const WORK_PHONE_SWITCHES_STORE_KEY = 'work-phone-project-switches-v1' as const
+export const WORK_PHONE_WORKSPACE_SECRET_STORE_KEY = 'work-phone-workspace-hmac-secret-v1' as const
+const SWITCHES_STORE_KEY = WORK_PHONE_SWITCHES_STORE_KEY
+const WORKSPACE_SECRET_STORE_KEY = WORK_PHONE_WORKSPACE_SECRET_STORE_KEY
 const OPAQUE_PROJECT_ID_RE = /^[A-Za-z0-9:._-]{1,256}$/u
 
 export interface WorkProjectClassificationEvalInput {
