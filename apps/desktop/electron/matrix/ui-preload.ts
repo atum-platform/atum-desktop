@@ -365,6 +365,37 @@ const bridge: MatrixUiBridge = {
       void Promise.resolve(ipcRenderer.invoke(channel.ui, { kind: 'aliasDiagnostic', value: line })).catch(() => {})
     }
   },
+  chatMemory: {
+    list: identity =>
+      ipcRenderer.invoke(channel.ui, {
+        kind: 'chat-memory',
+        op: 'list',
+        ...(identity ? { identity: { userId: identity.userId, deviceId: identity.deviceId } } : {})
+      }),
+    readRoom: (roomId, identity) =>
+      ipcRenderer.invoke(channel.ui, {
+        kind: 'chat-memory',
+        op: 'readRoom',
+        roomId,
+        ...(identity ? { identity: { userId: identity.userId, deviceId: identity.deviceId } } : {})
+      }),
+    set: (input, identity) =>
+      ipcRenderer.invoke(channel.ui, {
+        kind: 'chat-memory',
+        op: 'set',
+        input:
+          input && typeof input === 'object'
+            ? {
+                v: input.v,
+                roomId: input.roomId,
+                excluded: input.excluded,
+                expectedGeneration: input.expectedGeneration,
+                requestId: input.requestId
+              }
+            : input,
+        ...(identity ? { identity: { userId: identity.userId, deviceId: identity.deviceId } } : {})
+      })
+  },
   contacts: {
     list: identity =>
       ipcRenderer.invoke(channel.ui, {

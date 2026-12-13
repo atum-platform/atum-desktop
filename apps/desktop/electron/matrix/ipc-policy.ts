@@ -26,6 +26,7 @@ import {
   type MatrixSignInMethod,
   type MatrixTurnReply
 } from '../../shared/matrix'
+import { isValidChatMemoryRoomId, parseChatMemoryPutRequest } from '../../shared/matrix-chat-memory'
 import { matrixCheckInChange, matrixCheckInFeedbackChange } from '../../shared/matrix-check-ins'
 import {
   isValidCompanyPeopleRolesCompanyId,
@@ -73,6 +74,7 @@ import { parseMatrixShelfModel } from '../../shared/matrix-shelf-models'
 import { parseTeamSpaceSidebarChange } from '../../shared/matrix-team-space-sidebar'
 
 import { parseMatrixAgentAttributionRequest } from './agent-attribution'
+import type { MatrixChatMemoryAction } from './chat-memory'
 import type { MatrixContactsAction } from './contacts'
 import {
   parseMatrixGuestIntroRequest,
@@ -1552,6 +1554,50 @@ export function parseMatrixContactsIpc(value: unknown): {
     }
 
     return { action: { op: 'remove', contactId: value.contactId, input }, ...(identity ? { identity } : {}) }
+  }
+
+  throw new Error('matrix_command_invalid')
+}
+
+/** Closed IPC envelope validator for `kind: 'chat-memory'` (`atum.chat-memory/1`). */
+export function parseMatrixChatMemoryIpc(value: unknown): {
+  action: MatrixChatMemoryAction
+  identity?: MatrixIdentity
+} {
+  if (!isPlainRecord(value) || value.kind !== 'chat-memory' || typeof value.op !== 'string') {
+    throw new Error('matrix_command_invalid')
+  }
+
+  const identity = parseMatrixOptionalIdentity(value.identity)
+
+  if (value.op === 'list') {
+    if (!hasOnlyKeys(value, ['kind', 'op', 'identity'])) {
+      throw new Error('matrix_command_invalid')
+    }
+
+    return { action: { op: 'list' }, ...(identity ? { identity } : {}) }
+  }
+
+  if (value.op === 'readRoom') {
+    if (!hasOnlyKeys(value, ['kind', 'op', 'roomId', 'identity']) || !isValidChatMemoryRoomId(value.roomId)) {
+      throw new Error('matrix_command_invalid')
+    }
+
+    return { action: { op: 'readRoom', roomId: value.roomId }, ...(identity ? { identity } : {}) }
+  }
+
+  if (value.op === 'set') {
+    if (!hasOnlyKeys(value, ['kind', 'op', 'input', 'identity'])) {
+      throw new Error('matrix_command_invalid')
+    }
+
+    const input = parseChatMemoryPutRequest(value.input)
+
+    if (!input) {
+      throw new Error('matrix_command_invalid')
+    }
+
+    return { action: { op: 'set', input }, ...(identity ? { identity } : {}) }
   }
 
   throw new Error('matrix_command_invalid')

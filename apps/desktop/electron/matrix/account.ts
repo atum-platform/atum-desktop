@@ -138,6 +138,11 @@ import {
   readMatrixBackgroundSweepSetting,
   writeMatrixBackgroundSweepSetting
 } from './background-sweep-settings'
+import {
+  type MatrixChatMemoryAction,
+  type MatrixChatMemoryResult,
+  requestChatMemory
+} from './chat-memory'
 import { isMatrixCompanyMutation, MatrixCompanyError, parseMatrixCompanyRequest, requestMatrixCompany } from './company'
 import { requestMatrixCompanyAI } from './company-ai'
 import { requestMatrixCompanyBoard } from './company-board'
@@ -4380,6 +4385,107 @@ export class MatrixAccount {
     }
 
     return isLive() ? result : { outcome: 'unavailable' }
+  }
+
+  /** REQ-AGENT-INCOGNITO-01 (`atum.chat-memory/1`): account-fenced per-chat memory operations. */
+  async chatMemory(
+    action: MatrixChatMemoryAction,
+    signal: AbortSignal,
+    expectedIdentity?: MatrixIdentity
+  ): Promise<MatrixChatMemoryResult> {
+    if (signal.aborted) {
+      return { outcome: 'unknown', reason: 'timeout' }
+    }
+
+    const scope = this.appScope()
+    const resource = this.config.domain?.resource
+
+    if (!scope || !resource) {
+      return { outcome: 'unauthorized' }
+    }
+
+    let owner: AccountRecord
+
+    try {
+      owner = this.domainOwner()
+    } catch {
+      return { outcome: 'unauthorized' }
+    }
+
+    if (
+      expectedIdentity &&
+      (owner.userId !== expectedIdentity.userId || owner.deviceId !== expectedIdentity.deviceId)
+    ) {
+      return { outcome: 'unauthorized' }
+    }
+
+    let grant: DomainGrant
+
+    try {
+      grant = await this.agentGrant()
+    } catch (error) {
+      return error instanceof Error && error.message === 'matrix_domain_signed_out'
+        ? { outcome: 'unauthorized' }
+        : { outcome: 'unknown', reason: 'unavailable' }
+    }
+
+    const isLive = (): boolean => {
+      if (signal.aborted) {
+        return false
+      }
+
+      const currentScope = this.appScope()
+      let currentOwner: AccountRecord
+
+      try {
+        currentOwner = this.domainOwner()
+      } catch {
+        return false
+      }
+
+      return Boolean(
+        currentScope &&
+          currentScope.accountKey === scope.accountKey &&
+          currentScope.generation === scope.generation &&
+          currentOwner.userId === owner.userId &&
+          currentOwner.deviceId === owner.deviceId &&
+          currentOwner.storageKey === owner.storageKey &&
+          this.domainGrant(currentOwner)?.sessionId === grant.sessionId
+      )
+    }
+
+    if (!isLive()) {
+      return { outcome: 'unknown', reason: 'unavailable' }
+    }
+
+    let result = await requestChatMemory(resource, grant, action, signal)
+
+    // Only idempotent GET reads may refresh and retry once on 401; never silently
+    // re-issue PUT toggles behind the renderer store's retry & conflict fence.
+    const isRead = action.op === 'list' || action.op === 'readRoom'
+
+    if (result.outcome === 'unauthorized' && isRead) {
+      if (!isLive()) {
+        return { outcome: 'unknown', reason: 'unavailable' }
+      }
+
+      try {
+        const current = this.requireDomainGrant()
+        grant = current.accessToken === grant.accessToken ? await this.refreshDomain() : current
+      } catch (error) {
+        return error instanceof Error && error.message === 'matrix_domain_signed_out'
+          ? { outcome: 'unauthorized' }
+          : { outcome: 'unknown', reason: 'unavailable' }
+      }
+
+      if (!isLive()) {
+        return { outcome: 'unknown', reason: 'unavailable' }
+      }
+
+      result = await requestChatMemory(resource, grant, action, signal)
+    }
+
+    return isLive() ? result : { outcome: 'unknown', reason: 'unavailable' }
   }
 
   private companyJournalKey(): string {

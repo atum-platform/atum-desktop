@@ -964,4 +964,49 @@ describe('Matrix UI preload bot-comms bridges (MSG-SLICE-4 & MSG-SLICE-5)', () =
       ]
     ])
   })
+
+  it('forwards only closed per-chat memory fields and strips owner/extra fields (T6.7)', async () => {
+    electron.invoke.mockClear()
+    const chatMemory = bridge().chatMemory!
+    const roomId = '!personal1:chat.example'
+    const requestId = '11111111-1111-4111-8111-1111111111aa'
+    const identity = { userId: '@alice:test', deviceId: 'DEV_A' }
+
+    await chatMemory.list(identity)
+    await chatMemory.readRoom(roomId, identity)
+    await chatMemory.set(
+      {
+        v: 1,
+        roomId,
+        excluded: true,
+        expectedGeneration: 0,
+        requestId,
+        owner: '00000000-0000-4000-8000-0000000000a1'
+      } as never,
+      identity
+    )
+
+    expect(electron.invoke.mock.calls).toEqual([
+      ['matrix:ui', { kind: 'chat-memory', op: 'list', identity: { userId: '@alice:test', deviceId: 'DEV_A' } }],
+      [
+        'matrix:ui',
+        { kind: 'chat-memory', op: 'readRoom', roomId, identity: { userId: '@alice:test', deviceId: 'DEV_A' } }
+      ],
+      [
+        'matrix:ui',
+        {
+          kind: 'chat-memory',
+          op: 'set',
+          input: {
+            v: 1,
+            roomId,
+            excluded: true,
+            expectedGeneration: 0,
+            requestId
+          },
+          identity: { userId: '@alice:test', deviceId: 'DEV_A' }
+        }
+      ]
+    ])
+  })
 })

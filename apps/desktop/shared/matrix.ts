@@ -48,6 +48,7 @@ import type {
 } from './matrix-apps'
 import type { MatrixAssistantCardsBridge } from './matrix-assistant-card'
 import type { MatrixAwarenessBridge, MatrixAwarenessControlCommand } from './matrix-awareness-controls'
+import type { MatrixChatMemoryBridge } from './matrix-chat-memory'
 import type {
   MatrixCheckInChange,
   MatrixCheckInFeedbackChange,
@@ -2446,6 +2447,8 @@ export interface MatrixUiBridge {
   companyPeopleRoles?: MatrixCompanyPeopleRolesBridge
   googleConnections?: MatrixGoogleConnectionBridge
   aliases?: MatrixAliasBridge
+  /** REQ-AGENT-INCOGNITO-01 (`atum.chat-memory/1`): per-chat memory pause control and §9.2 send authority. */
+  chatMemory?: MatrixChatMemoryBridge
   /** REQ-CONTACT-MANAGEMENT-01 (`atum.contacts/1`): personal contacts book. */
   contacts?: MatrixContactsBridge
   /** MSG-SLICE-4 / MSG-SLICE-5: verified assistant owner attribution lookup. */
