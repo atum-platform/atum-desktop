@@ -117,7 +117,20 @@
     "packages/device-protocol/fixtures/device-service-v1.2/fixtures/hashes.vectors.json": "6ff0c3c0c9110271bfc1ed3eacc1a7ab04950a851ea50d1bef98d042fc54d2c5",
     "scripts/public_guard.py": "ac0fb251203d8c0db19ba98b02e2069734b8bf396a552d719dc4527d00ac6c01",
     "scripts/test_public_guard.py": "b11a8041522dc9acd327ec2a4ea55fcc74f0f1c3b1fd0ffe462e67a2bcfcd88d",
-    "apps/desktop/third-party/licenses/app/cua-cursor-theme-NOTICES.txt": "179aa9ab848e27652cecb51707a05bc8e36327ba0f198a0eff322e2fdd13a447"
+    "apps/desktop/third-party/licenses/app/cua-cursor-theme-NOTICES.txt": "179aa9ab848e27652cecb51707a05bc8e36327ba0f198a0eff322e2fdd13a447",
+    "apps/desktop/shared/__fixtures__/look-pack-v1.3/fixtures/legacy.published.json": "21c9d7251fb762a5dcc72ec74f166cb851f4de149b13b81290e85a87688549f0",
+    "apps/desktop/shared/__fixtures__/look-pack-v1.3/fixtures/no-art.published.json": "c4416104cc35ec939da4ff34a21e94efba3bb2ef2cdcbc3722ab95a75ea91c35",
+    "apps/desktop/shared/__fixtures__/look-pack-v1.3/fixtures/page-base.published.json": "af140dbd57b0775bd382f7165131eec08d96f7c87080b48fba7323598dcfb6c3",
+    "apps/desktop/shared/__fixtures__/contacts-v1/fixtures/conflict.book.current.json": "b38f381f11361dd47c98fce97e0550d2b49837605c85e0b724c5a86b57812359",
+    "apps/desktop/shared/__fixtures__/contacts-v1/fixtures/conflict.contact.current.json": "46309f65b5cc3e0d880717841ff3614bc2686894ec69ab715d70ad19ed568e43",
+    "apps/desktop/shared/__fixtures__/contacts-v1/fixtures/list.ok.populated.json": "afda13d5fdd04447b6c31415a53ff185494fd80d52c62726a031255755f6d704",
+    "apps/desktop/shared/__fixtures__/contacts-v1/fixtures/list.response.leaked-handle.reject.json": "22a9ce9f236476ba6d84cb132d177974547e6fef6259f4ff7869dc348139030e",
+    "apps/desktop/shared/__fixtures__/contacts-v1/fixtures/list.response.leaked-principal.reject.json": "f348ca74e7008f3d6a128c4dec225d6d3f4eed88c01b1a1feec2b7c4dd62a6a6",
+    "apps/desktop/shared/__fixtures__/contacts-v1/fixtures/read.ok.json": "58dc3c87af8bf718adae70e85bdcd511e52ca2cb3b8cd8de3d1af747306bec6b",
+    "apps/desktop/shared/__fixtures__/contacts-v1/fixtures/remove.response.json": "40f3e24aa3f032f0f0f4aa9fde4c77ce9a8f49f6c06f95933fffc657737c8b56",
+    "apps/desktop/shared/__fixtures__/contacts-v1/fixtures/save.request.replay-key.reject.json": "a6aad2d5c4d76216a11551be3360da1c6783c49fc9db23eb5315c187bf6f8eb6",
+    "apps/desktop/shared/__fixtures__/contacts-v1/fixtures/save.response.json": "47137b81673a7f310a24dc0a6ad2dc489e8be974cf179766f2b977efb27cc835",
+    "apps/desktop/shared/__fixtures__/contacts-v1/fixtures/update.response.json": "58dc3c87af8bf718adae70e85bdcd511e52ca2cb3b8cd8de3d1af747306bec6b"
   },
   "denied_regexes": [
     "(?:^|/)scripts/releases/(?!versioning\\.py$|commit_build\\.py$)"
