@@ -838,6 +838,18 @@ export function MatrixWorkbench({
               }
             ]
           : []),
+        // An app room's panel is its pinned root tab on the left: new browser/document tabs
+        // open to its right instead of pushing the app tab away. Close panel is its way out.
+        ...(botApp
+          ? [
+              {
+                id: 'launcher',
+                title: botApp.bot?.display_name ?? t.atum.workspace.launcherTab,
+                icon: <World aria-hidden className="size-3.5" />,
+                pinned: true
+              }
+            ]
+          : []),
         // The agent's Computer, beside its own tab.
         ...(screenOpen
           ? [{ id: 'screen', title: computerCopy[locale].computer, icon: <ScreenIcon aria-hidden className="size-3.5" /> }]
@@ -854,15 +866,12 @@ export function MatrixWorkbench({
           title: tab.title,
           icon: <World aria-hidden className="size-3.5" />
         })),
-        // An app room's panel keeps its tab whichever tab is selected (it stays mounted, hidden,
-        // behind the others): clicking it returns to the app page. Close panel is its way out.
-        ...(selected === 'launcher' || botApp
+        ...(selected === 'launcher' && !botApp
           ? [
               {
                 id: 'launcher',
-                title: botApp?.bot?.display_name ?? t.atum.workspace.launcherTab,
-                icon: <World aria-hidden className="size-3.5" />,
-                ...(botApp ? { pinned: true } : {})
+                title: t.atum.workspace.launcherTab,
+                icon: <World aria-hidden className="size-3.5" />
               }
             ]
           : [])

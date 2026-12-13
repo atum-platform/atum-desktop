@@ -102,6 +102,7 @@ export function groundStyle(
     '--atum-ink-soft': inks.ink_soft,
     '--atum-ink-muted': inks.ink_muted,
     '--atum-ink-faint': inks.ink_faint,
+    '--atum-accent': inks.ink,
     '--atum-line': inks.line,
     '--look-scrim': derived?.scrim ?? ground.base,
     '--look-band-ink': ground.tone === 'dark' ? '#FFFFFFFF' : '#151515FF'
