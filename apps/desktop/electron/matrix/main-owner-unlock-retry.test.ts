@@ -4,6 +4,11 @@ import { runInNewContext } from 'node:vm'
 import ts from 'typescript'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import { MatrixSdkHost } from '../../src/matrix/sdk-host-queue'
+
+import type { MatrixOwnerRecoveryPort } from './owner-recovery'
+import { MatrixSecurityQueue } from './security-queue'
+
 // Sol R1 P1 #5: snapshots are deduplicated and typing skips them (M-C2), so a failed silent unlock
 // must retry on its own clock. These run the real main.ts functions against stand-ins.
 const source = ts.createSourceFile(
@@ -13,7 +18,7 @@ const source = ts.createSourceFile(
   true
 )
 
-const HELPERS = ['unlockOwner', 'clearOwnerUnlockRetry', 'resetOwnerUnlockRetry', 'ownerUnlockDue', 'ownerIdentityChanges']
+const HELPERS = ['unlockOwner', 'clearOwnerUnlockRetry', 'resetOwnerUnlockRetry', 'ownerUnlockDue', 'ownerIdentityChanges', 'ownerRecoveryPort']
 
 function helpers(context: object) {
   const declarations: string[] = []
@@ -40,6 +45,7 @@ function helpers(context: object) {
     unlockOwner(reason: string): Promise<unknown>
     resetOwnerUnlockRetry(quitting?: boolean): void
     ownerUnlockDue(host: unknown, view: unknown): boolean
+    ownerRecoveryPort(host: unknown, current: () => void): MatrixOwnerRecoveryPort
   }
 }
 
@@ -92,6 +98,41 @@ afterEach(() => {
 })
 
 describe('silent unlock retry (M-C2, Sol R1 P1 #5)', () => {
+  it('holds a timed-out setup in the security queue until the SDK actually finishes', async () => {
+    vi.useFakeTimers()
+    let replyId = ''
+    const queue = new MatrixSdkHost(id => {replyId = id}, () => {})
+    const securityQueue = new MatrixSecurityQueue()
+    const host = { queue, identity: { userId: '@owner:test', deviceId: 'DEV' } }
+
+    const port = helpers({
+      ownerBinding: () => ({ issuer: 'https://auth.test', subject: 'subject', userId: host.identity.userId }),
+      ownerKeys: {}, securityQueue
+    }).ownerRecoveryPort(host, () => {})
+
+    const result = securityQueue.run(() => port.command({ kind: 'ownerRecoverySetup', key: 'synthetic', id: 'id' }))
+    const failed = expect(result).rejects.toThrow('matrix_operation_timeout')
+
+    await vi.advanceTimersByTimeAsync(120_001)
+    expect(securityQueue.pending).toBe(1)
+    queue.result(replyId, true, 'id')
+    await failed
+    expect(securityQueue.pending).toBe(0)
+    expect(securityQueue.failures).toBe(1)
+  })
+
+  it('checks for an interrupted setup after sync even before a default exists, then waits for a change', () => {
+    const f = harness()
+    const host = f.hosts.get('human')
+    const empty = { state: 'ready', security: { storage: 'absent' } }
+
+    expect(f.ownerUnlockDue(host, { state: 'ready', security: {} })).toBe(false)
+    expect(f.ownerUnlockDue(host, empty)).toBe(true)
+    f.vars.ownerUnlock = { host, result: { state: 'no_recovery' }, identity: 0 }
+    expect(f.ownerUnlockDue(host, empty)).toBe(false)
+    expect(f.ownerUnlockDue(host, f.vars.state)).toBe(true)
+  })
+
   it('retries a transient failure 30 s later with no further snapshot', async () => {
     vi.useFakeTimers()
     const f = harness()

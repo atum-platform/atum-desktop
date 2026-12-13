@@ -146,7 +146,7 @@ describe('the OpenRouter shelf in the model picker', () => {
 
     fireEvent.click(rail(card, RAIL)!)
     expect(rowIds(card)).toEqual([OPUS_ROUTE, GLM_ROUTE])
-    expect(row(card, OPUS_ROUTE).textContent).toContain('Claude Opus 5.5')
+    expect(row(card, OPUS_ROUTE).textContent).toMatch(/^Opus 5\.5/u)
     // The maker's mark names the maker; the price follows the name on the same line.
     expect(row(card, OPUS_ROUTE).querySelector('[data-matrix-model-shelf-price]')?.textContent).toBe('162,000 / 810,000 Protons')
     expect(row(card, OPUS_ROUTE).querySelector('svg')).toBeTruthy()

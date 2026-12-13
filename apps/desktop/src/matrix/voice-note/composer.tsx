@@ -46,6 +46,7 @@ export function useMatrixVoiceNote(roomId: string, onSent?: () => void) {
   const start = async () => {
     const id = ++generation.current
     setState({ kind: 'starting' })
+    let consented = false
 
     try {
       if (!await window.atumMatrix.voice?.microphone(roomId, 'voiceNote')) {
@@ -55,6 +56,8 @@ export function useMatrixVoiceNote(roomId: string, onSent?: () => void) {
 
         return
       }
+
+      consented = true
 
       if (id !== generation.current) {
         return
@@ -96,6 +99,11 @@ export function useMatrixVoiceNote(roomId: string, onSent?: () => void) {
             ? copy.microphoneDenied
             : copy.recordFailed
         })
+      }
+    } finally {
+      // The capture this consent opened has ended (or never began): tell main it is released.
+      if (consented) {
+        void Promise.resolve(window.atumMatrix.voice?.microphone(roomId, 'release')).catch(() => {})
       }
     }
   }

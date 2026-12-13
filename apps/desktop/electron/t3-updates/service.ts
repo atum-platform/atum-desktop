@@ -8,13 +8,20 @@ import * as ManagedRuntime from 'effect/ManagedRuntime'
 import * as Option from 'effect/Option'
 import * as Scope from 'effect/Scope'
 
-import type { AtumUpdateChannel, AtumUpdateStatus } from '../../shared/atum-update-flow'
+import {
+  type AtumUpdateChannel,
+  type AtumUpdateFailure,
+  type AtumUpdateFailureStage,
+  type AtumUpdateStatus,
+  parseDiskSpaceUpdateError
+} from '../../shared/atum-update-flow'
 import * as DesktopState from '../../vendor/t3-updates/apps/desktop/src/app/DesktopState'
 import { ElectronUpdater } from '../../vendor/t3-updates/apps/desktop/src/electron/ElectronUpdater'
 import * as Policy from '../../vendor/t3-updates/apps/desktop/src/updates/DesktopUpdatePolicy'
 import * as Updates from '../../vendor/t3-updates/apps/desktop/src/updates/DesktopUpdates'
 import { createInitialDesktopUpdateState } from '../../vendor/t3-updates/apps/desktop/src/updates/updateMachine'
 import type { DesktopRuntimeInfo, DesktopUpdateChannel, DesktopUpdateState } from '../../vendor/t3-updates/packages/contracts/src/desktopUpdates'
+import { RESTART_REFUSAL } from '../atum-staged-swap/restart-refusal'
 import {
   clearInstallFailure,
   hasJournal,
@@ -37,6 +44,21 @@ import type { DesktopUpdateSettings } from './settings-contract'
 
 const wireChannel = (channel: unknown): DesktopUpdateChannel => channel === 'beta' ? 'nightly' : 'latest'
 const savedChannel = (channel: DesktopUpdateChannel): AtumUpdateChannel => channel === 'nightly' ? 'beta' : 'latest'
+
+function classifyUpdateError(stage: AtumUpdateFailureStage, message: string): AtumUpdateFailure {
+  const disk = parseDiskSpaceUpdateError(message)
+
+  if (disk) {
+    return {
+      stage,
+      code: 'disk_space',
+      message,
+      ...(disk.requiredBytes !== undefined ? { requiredBytes: disk.requiredBytes } : {})
+    }
+  }
+
+  return { stage, code: 'failed', message }
+}
 
 interface Options {
   version: string
@@ -72,6 +94,8 @@ export function createAtumUpdates(options: Options) {
   let manualRetryVersion: string | null = null
   let loggedBreakerKey: string | null = null
   let started: Promise<boolean> | undefined
+  /** The last install was stopped by Later (`update_restart_cancelled`): its failure is not an install error. */
+  let installCancelled = false
   let runtime: { stop: () => Promise<void>; run: <A, E>(effect: Effect.Effect<A,E,Updates.DesktopUpdates>) => Promise<A> } | undefined
 
   const run = <A, E>(operation: (updates: Updates.DesktopUpdates['Service']) => Effect.Effect<A,E>) =>
@@ -109,7 +133,14 @@ export function createAtumUpdates(options: Options) {
     }
   }
 
-  const publish = (next: DesktopUpdateState) => {
+  const publish = (published: DesktopUpdateState) => {
+    // Later is the person's choice, not a failed install: whether admission or the final write check stopped it, the
+    // update stays ready with nothing to report, never the updater's generic quit-and-install error (Sol R2 P2).
+    const cancelled = published.errorContext === 'install' &&
+      (installCancelled || published.message === RESTART_REFUSAL.cancelled)
+    const next = cancelled ? { ...published, message: null, errorContext: null } : published
+
+    if (published.errorContext === 'install') {installCancelled = false}
     const stageLost = state.downloadedVersion !== null && next.downloadedVersion === null
     state = next
     options.changed()
@@ -145,6 +176,15 @@ export function createAtumUpdates(options: Options) {
 
   return {
     state: () => effectiveState(),
+    /**
+     * Why the update this launch couldn't install, when the quit before it was not clean: the step main.ts recorded
+     * (`update_shutdown_unclean step=<cause>`, runtime-drain.ts `matrixShutdownCause`). Null for any other failure.
+     */
+    installFailureCause(): string | null {
+      const breaker = activeInstallFailure(state)
+
+      return breaker ? /^update_shutdown_unclean step=([a-z_]{1,32})$/u.exec(breaker.reason)?.[1] ?? null : null
+    },
     status(): AtumUpdateStatus {
       const breaker = activeInstallFailure(state)
 
@@ -168,11 +208,13 @@ export function createAtumUpdates(options: Options) {
 
       const mappedState = state.status === 'disabled'
         ? 'unavailable'
-        : state.status === 'up-to-date' || state.status === 'available'
-          ? 'idle'
-          : state.status === 'downloading' && state.downloadPercent !== null && state.downloadPercent >= 100
-            ? 'preparing'
-            : state.status
+        : state.status === 'available' && state.errorContext === 'download'
+          ? 'error'
+          : state.status === 'up-to-date' || state.status === 'available'
+            ? 'idle'
+            : state.status === 'downloading' && state.downloadPercent !== null && state.downloadPercent >= 100
+              ? 'preparing'
+              : state.status
 
       return {
         armed: state.enabled, packaged: options.packaged, channel: savedChannel(state.channel),
@@ -181,7 +223,7 @@ export function createAtumUpdates(options: Options) {
         checkedAt: state.checkedAt ? Date.parse(state.checkedAt) : null,
         progress: state.downloadPercent,
         notes: state.releaseNotes[0]?.items ?? [],
-        error: state.errorContext && state.message ? { stage: state.errorContext, code: 'failed', message: state.message } : null,
+        error: state.errorContext && state.message ? classifyUpdateError(state.errorContext, state.message) : null,
         requiredBelow: null
       }
     },
@@ -211,6 +253,10 @@ export function createAtumUpdates(options: Options) {
         try {
           const mac = createMacUpdatePort({
             ...options.native,
+            install: () => options.native.install().catch((error: unknown) => {
+              installCancelled = error instanceof Error && error.message === RESTART_REFUSAL.cancelled
+              throw error
+            }),
             log: options.log,
             checkedOffer: version => {offer = version ? { version, channel: state.channel } : null}
           })
@@ -302,6 +348,10 @@ export function createAtumUpdates(options: Options) {
         lastAutoOffer = null
         loggedBreakerKey = null
         options.changed()
+      } else if (state.status === 'available' && state.errorContext === 'download') {
+        // Settings "Try again" calls checkNow(): a failed download keeps status='available', which
+        // updates.check() treats as already offered. Re-run download (which refreshes the feed first).
+        return (await run(updates => updates.download))?.accepted ?? false
       }
 
       const checked = (await run(updates => updates.check('manual')))?.checked ?? false

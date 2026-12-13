@@ -1,7 +1,7 @@
 /* Why macOS asks, in this language (scripts/matrix-usage-descriptions.mjs is the source). */
-"NSMicrophoneUsageDescription" = "讓你可以用語音和助理對話。";
+"NSMicrophoneUsageDescription" = "讓你可以用語音和助理對話，也可以和他人進行語音或視訊通話。";
 "NSAudioCaptureUsageDescription" = "僅在你請助理錄製 Mac 上正在播放的聲音時使用。";
-"NSCameraUsageDescription" = "僅在你請助理用相機拍照或錄影時使用。";
+"NSCameraUsageDescription" = "在你進行視訊通話，或請助理用相機拍照或錄影時使用。";
 "NSBluetoothAlwaysUsageDescription" = "僅在你請助理使用藍牙裝置時使用。";
 "NSBluetoothPeripheralUsageDescription" = "僅在你請助理使用藍牙裝置時使用。";
 "NSAppleEventsUsageDescription" = "讓助理在你需要時，在你選擇的 App（如 Word 或備忘錄）中工作。";

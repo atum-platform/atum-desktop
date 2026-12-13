@@ -296,6 +296,7 @@ it('purges pending cache on corrupt archive failures, preserves it on disk/ident
   expect(isCorruptArchiveError(new Error('unzip failed (exit 9): End-of-central-directory signature not found'))).toBe(true)
   expect(isCorruptArchiveError(new Error('Archive must contain exactly one app'))).toBe(true)
   expect(isCorruptArchiveError(new Error('Staged swap ineligible: disk'))).toBe(false)
+  expect(isCorruptArchiveError(new Error('Staged swap ineligible: disk (needs 5.1 GB free)'))).toBe(false)
   expect(isCorruptArchiveError(new Error('Staged app is not notarized'))).toBe(false)
   expect(isCorruptArchiveError(new Error('Command failed: /usr/bin/ditto: No space left on device'))).toBe(false)
 
@@ -588,6 +589,70 @@ it('breaks restart loops after a failed install, surfaces actionable error state
   }
 })
 
+it('Later stops an install without an install error, at admission or at the final write check (Sol R2 P2)', async () => {
+  const admit = vi.fn(async () => null as string | null)
+  const { service, install, dispose } = await fixture(vi.fn(async () => {}), admit)
+
+  try {
+    expect(await service.start()).toBe(true)
+    await service.checkNow()
+    await vi.waitFor(() => expect(service.state().status).toBe('downloaded'))
+
+    // Later during admission's wait: refused with the cancel code.
+    admit.mockResolvedValueOnce('update_restart_cancelled')
+    expect(await service.restart('1.1.0')).toBe(false)
+    expect(service.state()).toMatchObject({ status: 'downloaded', errorContext: null, message: null })
+    expect(service.status().error).toBeNull()
+
+    // Later during the final write check, after quitAndInstall began: the updater's generic error never shows.
+    install.mockRejectedValueOnce(new Error('update_restart_cancelled'))
+    expect(await service.restart('1.1.0')).toBe(false)
+    expect(service.state()).toMatchObject({ status: 'downloaded', errorContext: null, message: null })
+    expect(service.status().error).toBeNull()
+
+    // Any other install failure still says so.
+    install.mockRejectedValueOnce(new Error('update_restart_security_timeout'))
+    expect(await service.restart('1.1.0')).toBe(false)
+    expect(service.state().errorContext).toBe('install')
+  } finally {
+    await dispose()
+  }
+})
+
+it('names an unclean shutdown as the cause on the next launch, and a Retry clears it on the way back to Restart', async () => {
+  const stageDir = await mkdtemp(path.join(tmpdir(), 'atum-cause-'))
+  // What main.ts records when the quit before the swap was not clean (runtime-drain.ts matrixShutdownCause).
+  recordInstallFailure(stageDir, '1.0.0', '1.1.0', 'update_shutdown_unclean step=work')
+  const prepare = vi.fn(async () => {})
+  const first = await fixture(prepare, undefined, { stageRoot: stageDir, offeredVersion: '1.1.0' })
+
+  try {
+    expect(await first.service.start()).toBe(true)
+    expect(first.service.installFailureCause()).toBe('work')
+
+    // Retry (the breaker's manual retry) re-verifies the update; once it is downloaded the window restarts to it.
+    expect(await first.service.checkNow()).toBe(true)
+    await vi.waitFor(() => expect(first.service.state().status).toBe('downloaded'))
+    expect(first.service.installFailureCause()).toBeNull()
+  } finally {
+    await first.dispose()
+    await rm(stageDir, { recursive: true, force: true })
+  }
+
+  // Any other install failure keeps its generic words: only a recorded shutdown step is named.
+  const otherDir = await mkdtemp(path.join(tmpdir(), 'atum-cause-'))
+  recordInstallFailure(otherDir, '1.0.0', '1.1.0', 'Old bundle processes still running: AtumDriveEngine (pid=42 ppid=1)')
+  const second = await fixture(vi.fn(async () => {}), undefined, { stageRoot: otherDir, offeredVersion: '1.1.0' })
+
+  try {
+    expect(await second.service.start()).toBe(true)
+    expect(second.service.installFailureCause()).toBeNull()
+  } finally {
+    await second.dispose()
+    await rm(otherDir, { recursive: true, force: true })
+  }
+})
+
 it('preserves install-failure attempts across unconfirmed replacement startups so two consecutive rollbacks escalate to manual_download', async () => {
   const home = await realpath(await mkdtemp(path.join(tmpdir(), 'atum-rollback-escalation-')))
   const id = 'com.atum.matrix-candidate'
@@ -728,5 +793,61 @@ it('preserves install-failure attempts across unconfirmed replacement startups s
     expect(readInstallFailure(root)).toBeNull()
   } finally {
     await rm(home, { recursive: true, force: true })
+  }
+})
+
+it('classifies staged-swap disk-space failures into code=disk_space with requiredBytes, surfaces status=error, and retries cleanly once space is freed', async () => {
+  let failDisk = true
+  const prepare = vi.fn(async () => {
+    if (failDisk) {
+      throw Object.assign(new Error('Staged swap ineligible: disk (needs 5.1 GB free)'), { requiredBytes: 5_080_000_000 })
+    }
+  })
+  const { service, dispose } = await fixture(prepare)
+
+  try {
+    expect(await service.start()).toBe(true)
+    await service.checkNow()
+    await vi.waitFor(() => expect(service.state().errorContext).toBe('download'))
+
+    expect(service.state().message).toContain('Staged swap ineligible: disk (needs 5.1 GB free)')
+    expect(service.status()).toMatchObject({
+      state: 'error',
+      version: '1.1.0',
+      error: {
+        stage: 'download',
+        code: 'disk_space',
+        requiredBytes: 5_100_000_000
+      }
+    })
+
+    // Once space is freed, retrying via Settings' checkNow() re-runs staging and reaches downloaded.
+    failDisk = false
+    expect(await service.checkNow()).toBe(true)
+    await vi.waitFor(() => expect(service.state().status).toBe('downloaded'))
+    expect(service.status()).toMatchObject({ state: 'downloaded', error: null })
+    expect(prepare).toHaveBeenCalledTimes(2)
+  } finally {
+    await dispose()
+  }
+
+  // Fallback disk-space errors without a GB figure (bare staged-swap disk, ENOSPC) still classify as disk_space.
+  for (const [errorFactory, expectedBytes] of [
+    [() => new Error('Staged swap ineligible: disk'), undefined],
+    [() => new Error('Insufficient free space: needs 5.4 GB free'), 5_400_000_000],
+    [() => Object.assign(new Error('ENOSPC: no space left on device, write'), { code: 'ENOSPC' }), undefined]
+  ] as const) {
+    const run = await fixture(async () => {throw errorFactory()})
+
+    try {
+      expect(await run.service.start()).toBe(true)
+      await run.service.checkNow()
+      await vi.waitFor(() => expect(run.service.state().errorContext).toBe('download'))
+      expect(run.service.status().state).toBe('error')
+      expect(run.service.status().error?.code).toBe('disk_space')
+      expect(run.service.status().error?.requiredBytes).toBe(expectedBytes)
+    } finally {
+      await run.dispose()
+    }
   }
 })

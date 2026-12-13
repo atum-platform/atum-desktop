@@ -541,7 +541,7 @@ describe('the assistant card’s model rows', () => {
 
     fireEvent.click(chatGptRail)
     await waitFor(() =>
-      expect(modelRow(card, matrixModelRouteId('openai-codex', 'gpt-5.6-luna')).textContent).toContain('GPT-5.6 Luna')
+      expect(modelRow(card, matrixModelRouteId('openai-codex', 'gpt-5.6-luna')).textContent).toContain('5.6 Luna')
     )
     fireEvent.click(modelRow(card, matrixModelRouteId('openai-codex', 'gpt-5.6-luna')))
     await waitFor(() =>

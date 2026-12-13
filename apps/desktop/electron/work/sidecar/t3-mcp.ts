@@ -1,6 +1,5 @@
 import { setTimeout as delay } from 'node:timers/promises'
 
-import { ensureConnectMcpUrl } from '../surface/connect-endpoint'
 import { listLoopbackWorkSessionIds } from '../surface/provider-config'
 
 import {
@@ -9,15 +8,12 @@ import {
   type ForwardGrantAudience,
   type ForwardGrantsCustody
 } from './forward-grants'
+import { WorkManagedLinkOwner } from './managed-link'
 import { issueT3McpSession, type SecretStore, type SessionIdSource } from './t3-mcp-session'
 
 const RENEW_BEFORE_MS = 7 * 86_400_000
 const SESSION_LABEL = 'Atum Work'
 const STORE_KEY = 't3-mcp-publication'
-const LINK_KEY = 't3-mcp-desktop-link'
-const INITIAL_LINK_RETRY_DELAYS_MS = [1_000, 2_000, 5_000]
-const FIRST_LINK_RETRY_MS = 2 * 60_000
-const MAX_LINK_RETRY_MS = 30 * 60_000
 const TUNNEL_RETRY_DELAYS_MS = [500, 1_000, 2_000]
 const TUNNEL_UNAVAILABLE = new Set([502, 503, 504, 530])
 export const WORK_T3_MCP_SET_TIMEOUT_MS = 15_000
@@ -68,6 +64,7 @@ interface PublicationTarget extends Custody {
 interface ClearOptions {
   shell?: { deviceServiceId: string; call: DeviceCall }
   revokedDeviceServiceId?: string
+  onNoLinkHolders?: () => Promise<void> | void
 }
 
 export class T3McpWithdrawalError extends Error {
@@ -97,11 +94,23 @@ export class WorkT3McpPublication {
   private readonly queued = new Map<string, { target: PublicationTarget; done: Promise<void> }>()
   private clearing?: Promise<void>
   private checked?: { accountKey: string; workOrigin: string }
-  private linkRetry?: { accountKey: string; delay: number; at: number }
   private probeEpoch = 0
   private lastProbe?: { deviceServiceId: string; ok: boolean; rttMs?: number; at: number; epoch: number }
+  private readonly managedLink: WorkManagedLinkOwner
 
-  constructor(private readonly request: typeof fetch = fetch, private readonly now: () => number = Date.now) {}
+  constructor(
+    private readonly request: typeof fetch = fetch,
+    private readonly now: () => number = Date.now,
+    managedLink?: WorkManagedLinkOwner,
+    private readonly onNoLinkHolders?: (accountKey: string) => Promise<void> | void
+  ) {
+    this.managedLink = managedLink ?? new WorkManagedLinkOwner(request, now, onNoLinkHolders)
+  }
+
+  /** Shared managed-link owner so MCP publication and phone access coordinate link custody (§7.1). */
+  linkOwner(): WorkManagedLinkOwner {
+    return this.managedLink
+  }
 
   /** Monotonic epoch incremented on sleep/wake/network/stop resets so pre-reset probes can never qualify as fresh. */
   currentProbeEpoch(): number {
@@ -158,16 +167,13 @@ export class WorkT3McpPublication {
   }
 
   allowConnectLink(accountKey: string, store: SecretStore): void {
-    store.delete(LINK_KEY)
-    if (this.linkRetry?.accountKey === accountKey) {this.linkRetry = undefined}
+    this.managedLink.allowConnectLink(accountKey, store)
   }
 
   /** Immediately clear transient link retry cooldown, abort pre-wake refresh, and advance probe epoch. */
   resetBackoff(accountKey?: string): void {
     this.probeEpoch += 1
-    if (!accountKey || this.linkRetry?.accountKey === accountKey) {
-      this.linkRetry = undefined
-    }
+    this.managedLink.resetBackoff(accountKey)
     this.lastProbe = undefined
     if (!accountKey || this.checked?.accountKey === accountKey) {
       this.checked = undefined
@@ -313,50 +319,28 @@ export class WorkT3McpPublication {
     }
 
     const checked = () => this.checked?.accountKey === accountKey && this.checked.workOrigin === workOrigin
-    const retry = this.linkRetry?.accountKey === accountKey ? this.linkRetry : undefined
-    let attemptedLink = false
-    const connectMcpUrl = () => ensureConnectMcpUrl({
-      origin: workOrigin, ownerFetch: target.ownerFetch, relayFetch: this.request,
-      assertion: target.assertion, signal, current,
-      canLink: () => {
-        attemptedLink = !store.get(LINK_KEY) && (!retry || this.now() >= retry.at)
-
-        return attemptedLink
-      },
-      rememberLink: () => store.set(LINK_KEY, 'linked'),
+    const linkEndpoint = await this.managedLink.hold('mcp', {
+      accountKey,
+      store,
+      workOrigin,
+      ownerFetch: target.ownerFetch,
+      assertion: target.assertion,
+      signal,
+      current,
       disconnect: async () => {
         if (!current()) {return}
 
         if (state.published || state.pending) {
-          await this.withdraw(target, { shell })
+          await this.withdraw(target, { shell }, false, false)
           state = {}
         } else if (!checked()) {
           // An interrupted mint may have left a native session before a record could be written.
-          await this.withdraw(target)
+          await this.withdraw(target, {}, false, false)
         }
         this.checked = { accountKey, workOrigin }
       }
     })
-
-    let connectUrl: string | undefined
-    const initialLinkWaits = retry ? [] : INITIAL_LINK_RETRY_DELAYS_MS
-    for (const wait of [...initialLinkWaits, undefined]) {
-      try {
-        connectUrl = await connectMcpUrl()
-        break
-      } catch (error) {
-        if (!attemptedLink || !current() || store.get(LINK_KEY)) {throw error}
-        if (wait === undefined) {
-          const cooldown = retry ? Math.min(retry.delay * 2, MAX_LINK_RETRY_MS) : FIRST_LINK_RETRY_MS
-          this.linkRetry = { accountKey, delay: cooldown, at: this.now() + cooldown }
-          throw error
-        }
-        await delay(wait, undefined, { signal })
-        if (!current()) {return}
-      }
-    }
-
-    if (attemptedLink || connectUrl) {this.linkRetry = undefined}
+    const connectUrl = linkEndpoint?.mcpUrl
     if (!current()) {return}
 
     if (!checked()) {
@@ -608,7 +592,12 @@ export class WorkT3McpPublication {
     this.lastProbe = undefined
   }
 
-  private async withdraw(target: Custody, options: ClearOptions = {}, grantsRevoked = false): Promise<void> {
+  private async withdraw(
+    target: Custody,
+    options: ClearOptions = {},
+    grantsRevoked = false,
+    releaseManagedLink = true
+  ): Promise<void> {
     const { shell, revokedDeviceServiceId } = options
 
     // If the keychain is locked, the native session list can still identify the relay sessions by label.
@@ -658,6 +647,15 @@ export class WorkT3McpPublication {
     if (remote.status === 'rejected') {failures.push('t3_mcp_shell_clear_failed')}
     if (failures.length) {throw new T3McpWithdrawalError(failures)}
 
+    if (releaseManagedLink) {
+      const onNoHolders =
+        options.onNoLinkHolders ??
+        (this.onNoLinkHolders ? () => this.onNoLinkHolders!(target.accountKey) : undefined)
+      await this.managedLink.release('mcp', {
+        accountKey: target.accountKey,
+        ...(onNoHolders ? { onNoHolders } : {})
+      })
+    }
     target.store.delete(STORE_KEY)
   }
 

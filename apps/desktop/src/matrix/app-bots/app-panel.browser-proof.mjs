@@ -1,7 +1,7 @@
 /* global document, window */
-// Real-Chromium screenshots and checks for the app side panel (restored home, 2026-11-07:
-// identity, then the pages as one column of Kit capsules centred on the panel; a page opens under
-// Atum's bar) and its look pack.
+// Real-Chromium screenshots and checks for the app side panel (home, 2026-12-12: the identity
+// centred on the declared ground, then the pages as one grouped raised list with their shortcuts;
+// a page opens under Atum's bar) and its look pack.
 //
 //   npm exec vite -- --host 127.0.0.1 --port 5199          (from apps/desktop)
 //   node src/matrix/app-bots/app-panel.browser-proof.mjs http://127.0.0.1:5199 <out-dir> [label] [--check]
@@ -13,7 +13,7 @@
 // app that is not connected. Chromium cannot mount the Electron guest, so the proof drives the
 // view bridge's state events the way main does and the content area shows the host's own surface.
 // Look-pack art is served from the playground's files in place of the `atum-look:` scheme. Pass
-// --check to assert the look, the centred vertical column, titles, Back and states.
+// --check to assert the look, the grouped list under the centred identity, titles, Back and states.
 import assert from 'node:assert/strict'
 import { mkdirSync } from 'node:fs'
 import path from 'node:path'
@@ -180,8 +180,11 @@ try {
           tone: node.getAttribute('data-atum-look-tone'),
           base: window.getComputedStyle(node).getPropertyValue('--look-base').trim(),
           buttons: buttons.map(rect => ({ x: rect.x, y: rect.y, width: rect.width, height: rect.height })),
-          capsules: [...node.querySelectorAll('[data-app-bot-functions] button')].every(button =>
-            button.classList.contains('ak-btn')
+          grouped: [...node.querySelectorAll('[data-app-bot-functions] button')].every(
+            button => button.parentElement?.parentElement?.matches('[data-app-panel-list]') && !button.classList.contains('ak-btn')
+          ),
+          identity: (rect => rect && { x: rect.x, width: rect.width, bottom: rect.bottom })(
+            node.querySelector('[data-app-panel-identity]')?.getBoundingClientRect()
           ),
           center: { x: box.x + box.width / 2, y: box.y + box.height / 2 },
           connect: Boolean(node.querySelector('[data-app-panel-connect]')),
@@ -193,7 +196,7 @@ try {
       assert.equal(home.look, each.look, `${each.name}: look`)
       assert.equal(home.tone, each.tone ?? null, `${each.name}: tone`)
       assert.equal(home.buttons.length, each.pages, `${each.name}: pages`)
-      assert.equal(home.capsules, true, `${each.name}: Kit capsules`)
+      assert.equal(home.grouped, true, `${each.name}: one grouped list of rows`)
       assert.equal(home.navigation, 0, `${each.name}: no persistent navigation`)
       assert.equal(home.connect, Boolean(each.connect), `${each.name}: Connect`)
       assert.equal(home.slugInMarkup, false, `${each.name}: no app-specific hooks`)
@@ -206,7 +209,6 @@ try {
 
       if (home.buttons.length) {
         const first = home.buttons[0]
-        const last = home.buttons.at(-1)
 
         for (const [index, rect] of home.buttons.entries()) {
           assert.equal(Math.round(rect.x), Math.round(first.x), `${each.name}: one column`)
@@ -218,8 +220,12 @@ try {
         }
 
         assert.ok(Math.abs(first.x + first.width / 2 - home.center.x) <= 1, `${each.name}: centred across`)
-        // The column centres on the panel; the identity above it may pull it a little low.
-        assert.ok(Math.abs((first.y + last.y + last.height) / 2 - home.center.y) <= 24, `${each.name}: centred down`)
+        // The identity is centred above the list, and the rows follow it.
+        assert.ok(
+          Math.abs(home.identity.x + home.identity.width / 2 - home.center.x) <= 1,
+          `${each.name}: identity centred across`
+        )
+        assert.ok(first.y > home.identity.bottom, `${each.name}: list under the identity`)
       }
     }
 

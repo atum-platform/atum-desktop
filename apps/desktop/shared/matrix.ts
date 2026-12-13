@@ -1,10 +1,3 @@
-import type {
-  BotApiMatrixMetadata,
-  BotApiMatrixPhotoMetadata,
-  BotApiPhotoMimeType
-} from './bot-api-protocol'
-import type { BotApiRichRenderModel } from './bot-api-rich'
-
 import type { ConversationMarker, ConversationWrite } from './agent-conversation/types'
 import type { MatrixConversationView } from './agent-conversation/view'
 import type { MatrixRoutinesBridge } from './agent-routines'
@@ -12,6 +5,7 @@ import type { AgentTaskBinding, AgentTaskMessage, AgentTaskOwnedAgent, AgentTask
 import type { AppDescriptor } from './app-catalog'
 import type { MatrixAppHistoryPage } from './app-history'
 import type { AppBotIntakeSetup, AppBotIntakeTarget, AppIntakeDraft } from './app-intake'
+import type { AppManageRoles } from './app-manage'
 import type { AppPanelPages } from './app-panel'
 import type { AppShortcutState, AppShortcutVisibility } from './app-shortcuts'
 import type { AppViewBridge } from './app-view/ipc'
@@ -25,6 +19,12 @@ import type {
 import type { MatrixBackgroundSweepBridge } from './background-sweep'
 import type { AppBotChatChipsDismissResult, AppBotChatChipsResponse, AppStarterChip } from './bot-api-chips'
 import type {
+  BotApiMatrixMetadata,
+  BotApiMatrixPhotoMetadata,
+  BotApiPhotoMimeType
+} from './bot-api-protocol'
+import type { BotApiRichRenderModel } from './bot-api-rich'
+import type {
   ConsumerBrowserNotice,
   ConsumerBrowserPopup,
   ConsumerBrowserPrepareInput,
@@ -34,11 +34,18 @@ import type { DesktopLocale } from './desktop-locale'
 import type { MatrixExecutionPolicyBridge, MatrixExecutionPolicyView } from './execution-policy'
 import type { LookPackPublished, LookRoomAccountData } from './look-pack'
 import type { MatrixAgentAttributionBridge } from './matrix-agent-attribution'
+import type { MatrixAgentComputerBridge } from './matrix-agent-computer'
 import type { MatrixAgentDeskBridge } from './matrix-agent-desk'
 import type { MatrixAgentScreenBridge } from './matrix-agent-screen'
 import type { MatrixAgentSourcesBridge } from './matrix-agent-sources'
 import type { MatrixAliasBridge } from './matrix-aliases'
-import type { MatrixAppConnectionState } from './matrix-apps'
+import type {
+  MatrixAppConnection,
+  MatrixAppConnectionState,
+  MatrixAppDisconnectResult,
+  MatrixAppManageTarget,
+  MatrixAppNotSent
+} from './matrix-apps'
 import type { MatrixAssistantCardsBridge } from './matrix-assistant-card'
 import type { MatrixAwarenessBridge, MatrixAwarenessControlCommand } from './matrix-awareness-controls'
 import type {
@@ -56,11 +63,13 @@ import type { MatrixCompanyActivityItem } from './matrix-company-activity'
 import type { MatrixCompanyAISdkCommand } from './matrix-company-ai-sdk'
 import type { MatrixCompanyChannelRoomCommand } from './matrix-company-channel-room'
 import type { MatrixCompanyFileSdkCommand } from './matrix-company-files'
+import type { MatrixCompanyPeopleRolesBridge } from './matrix-company-people-roles'
 import type { MatrixCompanyPresentation, MatrixCompanyProgressMarker } from './matrix-company-presentation'
 import type { MatrixCompanyPrivateCosRoomCommand } from './matrix-company-private-cos-room'
 import type { MatrixCompanyRoomCommand } from './matrix-company-room'
 import type { MatrixCompanyMessageSearchSdkCommand } from './matrix-company-search'
 import type { MatrixCompanyStoreBridge } from './matrix-company-store'
+import type { MatrixContactsBridge } from './matrix-contacts'
 import type { MatrixContinuityTarget } from './matrix-continuity'
 import type { MatrixDecryptionReason } from './matrix-decryption-reason'
 import type { MatrixDeviceIsolation } from './matrix-device-isolation'
@@ -152,6 +161,7 @@ import type { MatrixWindowAppearance, MatrixWindowFacts, MatrixWindowMode } from
 import type { MatrixWindowFailureDiagnostic } from './matrix-window-failure'
 import type { MatrixWorkBridge } from './matrix-work'
 import type { WorkConsentRequiredAsk } from './matrix-work-consent-ask'
+import type { MatrixWorkPhoneBridge } from './matrix-work-phone'
 import type { WorkRelayTurnChrome } from './matrix-work-relay'
 import type { MatrixWebPreviewOffer } from './matrix-workbench-preview'
 import type { GroupRecentTarget } from './room-participation/recent'
@@ -169,6 +179,10 @@ export interface MatrixAppWorkspace {
 export interface MatrixAppMenu {
   pages?: AppPanelPages['pages']
   defaultPage?: string
+  /** Negotiated `atum.app-manage/1` roles (ids of `routes`); never among the Pages, opened signed only. */
+  manage?: AppManageRoles
+  /** The validated manifest declares a signed `atum.app-launch/2` profile (consent-gated pages, 0630). */
+  launchV2?: boolean
   app: AppDescriptor
   routes: Array<{ id: string; label: { vi: string; en: string }; icon: string; session: 'none' | 'required' }>
   /** Declared composer functions, including actions absent from the page menu. */
@@ -574,6 +588,8 @@ export interface MatrixMessage {
   threadRootId?: string
   /** Carries a standard `m.thread` relation even when flattened into a non-threaded DM timeline. */
   inThread?: true
+  /** Exact m.thread root when a private DM is flattened for display. */
+  flatThreadRootId?: string
   /** An `m.notice`: automated status, such as the assistant saying it held a reply. Never an
    * answer: it marks nothing answered and carries no answer actions. */
   notice?: boolean
@@ -2406,6 +2422,7 @@ export interface MatrixSubscriptionsBridge {
 
 export interface MatrixUiBridge {
   agentScreen?: MatrixAgentScreenBridge
+  agentComputer?: MatrixAgentComputerBridge
   /** Closed renderer failure diagnostics written by main to main.log; never message text or ids. */
   windowFailureDiagnostic?(value: MatrixWindowFailureDiagnostic): void
   awareness?: MatrixAwarenessBridge
@@ -2416,6 +2433,8 @@ export interface MatrixUiBridge {
   drive?: MatrixDriveBridge
   /** Self-work slice A: the owner's Work view and "Assistants can start work here" (shared/matrix-work.ts). */
   work?: MatrixWorkBridge
+  /** RD-7 Mobile Work v1 phone access & project classification settings bridge (shared/matrix-work-phone.ts). */
+  workPhone?: MatrixWorkPhoneBridge
   companies?: MatrixCompanyBridge
   /**
    * Release B Company Desktop adapter (`src/matrix/company-desktop-adapter.ts`),
@@ -2423,8 +2442,12 @@ export interface MatrixUiBridge {
    * The renderer validates every method before adopting it.
    */
   companyDesktop?: unknown
+  /** Team Space People & Roles v1 (`GET .../people-roles`, `PATCH .../people/{memberRef}/description`). */
+  companyPeopleRoles?: MatrixCompanyPeopleRolesBridge
   googleConnections?: MatrixGoogleConnectionBridge
   aliases?: MatrixAliasBridge
+  /** REQ-CONTACT-MANAGEMENT-01 (`atum.contacts/1`): personal contacts book. */
+  contacts?: MatrixContactsBridge
   /** MSG-SLICE-4 / MSG-SLICE-5: verified assistant owner attribution lookup. */
   agentAttribution?: MatrixAgentAttributionBridge
   /** MSG-SLICE-4: Friend's Bot warm outbound intro and guest contact management. */
@@ -2480,12 +2503,23 @@ export interface MatrixUiBridge {
     refresh(): Promise<void>
     menu(appId: string): Promise<MatrixAppMenu>
     history(appId: string, cursor?: string | null): Promise<MatrixAppHistoryPage>
-    /** `autoConfirm` (begin only): the setup card's flow confirms on the gated browser return. */
+    /**
+     * `autoConfirm` (begin only): the setup card's flow confirms on the gated browser return.
+     * Disconnect answers with its separate facts (`MatrixAppDisconnectResult`); a throw is an
+     * unknown outcome, never "nothing changed". `expect` (disconnect only) is the dialog's
+     * binding: main answers `not_sent` and sends nothing when its own state no longer matches.
+     * Every other action answers nothing.
+     */
     connection(
       appId: string,
       action: 'read' | 'begin' | 'confirm' | 'cancel' | 'disconnect',
-      options?: { autoConfirm?: true }
-    ): Promise<void>
+      options?: { autoConfirm?: true; expect?: MatrixAppManageTarget }
+    ): Promise<MatrixAppDisconnectResult | MatrixAppNotSent | void>
+    /**
+     * The Atum connection as the platform reads it now (`GET …/connection`), with no side effect:
+     * unlike `connection(…, 'read')` it settles nothing, closes no page and touches no flow.
+     */
+    connectionStatus?(appId: string): Promise<MatrixAppConnection>
     chat(appId: string, locale?: string): Promise<string | null>
     group(appId: string, name: string, locale?: string): Promise<string | null>
     /** Native pins the published bot device before this ordinary Matrix invite. */
@@ -2493,7 +2527,12 @@ export interface MatrixUiBridge {
     withdraw(appId: string): Promise<void>
     botStatus(appId: string): Promise<unknown>
     botConsent(appId: string, disclosureVersion: number, locale: string): Promise<unknown>
-    botRevoke(appId: string): Promise<unknown>
+    /**
+     * `expect`: the dialog's binding; main answers `not_sent` and sends nothing on a mismatch.
+     * With `expect` the answer is `MatrixAppWithdrawResult` (consent and this Mac's clean-up kept
+     * apart); without it, the consent answer itself, and a clean-up failure is thrown.
+     */
+    botRevoke(appId: string, expect?: MatrixAppManageTarget): Promise<unknown>
     botOutcome(appId: string, roomId: string, eventId: string): Promise<unknown>
     /** `atum.chat-chips/1` composer nudge chips for this owner's canonical DM with the app's bot. */
     botChips(appId: string, roomId: string): Promise<AppBotChatChipsResponse>
@@ -2529,6 +2568,8 @@ export interface MatrixUiBridge {
   setWindowAppearance?(appearance: MatrixWindowAppearance): Promise<void>
   /** A fixed main-owned close request; it grants no new file or window authority. */
   onDocumentClose?(prepare: (updating?: boolean) => Promise<void>): () => void
+  /** The quit a document checkpoint was for did not happen: release the editor's input lock. */
+  onDocumentCloseReleased?(release: () => void): () => void
   snapshot(): Promise<MatrixSnapshot>
   /** Google by default; the browser opens at the chosen way in (sign-in.tsx). `language`: the
    * one chosen on the first screen (first-language.tsx), reported as the owner's language at

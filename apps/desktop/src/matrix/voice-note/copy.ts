@@ -54,6 +54,7 @@ const transcriptionProviderNames: Record<MatrixVoiceTranscriptionProvider, strin
   mistral: 'Mistral',
   nous: 'External speech provider',
   openai: 'OpenAI',
+  openrouter: 'OpenRouter',
   xai: 'xAI'
 }
 

@@ -624,6 +624,20 @@ describe('Matrix app resource authority', () => {
     expect(fetcher.mock.calls[1]?.[1]?.headers).not.toHaveProperty('Atum-App-Panel-Profile')
     expect(fetcher.mock.calls[1]?.[1]?.headers).not.toHaveProperty('X-Atum-Look-Pack')
   })
+  it('negotiates atum.app-manage/1 beside app-panel only on the manifest read', async () => {
+    const { account } = fixture()
+    const fetcher = vi.fn(async (_url: string, _init: RequestInit) => Response.json({}))
+    vi.stubGlobal('fetch', fetcher)
+    await account.appRequest({ app: 'river', action: 'manifest' })
+    expect(fetcher.mock.calls[0]?.[1]?.headers).toMatchObject({
+      'Atum-App-Manage-Profile': 'atum.app-manage/1',
+      'Atum-App-Panel-Profile': 'atum.app-panel/1'
+    })
+    await account.appRequest({ app: 'river', action: 'launch' })
+    expect(fetcher.mock.calls[1]?.[1]?.headers).not.toHaveProperty('Atum-App-Manage-Profile')
+    await account.appRequest({ app: 'river', action: 'connection' })
+    expect(fetcher.mock.calls[2]?.[1]?.headers).not.toHaveProperty('Atum-App-Manage-Profile')
+  })
   it('negotiates atum.chat-chips/1 only on the manifest read', async () => {
     const { account } = fixture()
     const fetcher = vi.fn(async (_url: string, _init: RequestInit) => Response.json({}))
@@ -5113,4 +5127,23 @@ describe('provider-owned intake v1', () => {
       expect(fetcher).toHaveBeenCalledExactlyOnceWith('https://api.test/apps', expect.objectContaining({ method: 'GET' }))
     }
   )
+
+  it('Sol R3 P1 #4: persistentAccountKey() keeps returning the stored owner key even after domain revocation or signingOut', () => {
+    const { account, store, read } = fixture()
+    const expected = account.persistentAccountKey()
+    expect(expected).toMatch(/^[a-f0-9]{64}$/)
+
+    // Domain grant revoked (refused): domainOwner() with default flags throws, but persistentAccountKey() still resolves.
+    const revokedRecord = read()
+    revokedRecord.domain = undefined
+    store.setItem('matrix-account', JSON.stringify(revokedRecord))
+    ;(account as unknown as { domainRevoked: boolean }).domainRevoked = true
+    expect(account.persistentAccountKey()).toBe(expected)
+
+    // Signing out: persistentAccountKey() still resolves for explicit local account-wipe cleanup.
+    const signingOutRecord = read()
+    signingOutRecord.signingOut = true
+    store.setItem('matrix-account', JSON.stringify(signingOutRecord))
+    expect(account.persistentAccountKey()).toBe(expected)
+  })
 })

@@ -36,6 +36,7 @@ import { matrixProfileMxc } from '../../shared/matrix-profile'
 
 import { APP_BOT_DM_MARKER, appBotDmMarker, appBotDmUsable } from './app-bot-dm'
 import { listedDirect } from './assistant-room'
+import { matrixCallsFor } from './calls'
 import { privateCosPresentationBinding } from './company-presentation-binding'
 import { matrixInvitationSender } from './ignore'
 import { matrixMarkedUnread } from './message-commands'
@@ -653,7 +654,7 @@ export async function createConversation(
   const kind = conversationKind(input, assistant, appGroup)
   const encrypted = roomEncrypted(kind)
 
-  return client.createRoom({
+  const created = await client.createRoom({
     // No explicit DM name: the SDK derives the other participant for each side.
     ...(input.direct ? {} : { name: input.name }),
     invite,
@@ -683,6 +684,14 @@ export async function createConversation(
       ...(input.initialState ?? [])
     ]
   })
+
+  // Calls (REQ-CALLS-VIDEO-MATRIX-RTC-01 §3.2): a new human room has calls turned on once by its
+  // creator, through the guard's conditional write. A no-op while calls are off; never fails creation.
+  if (kind === 'direct' || kind === 'group') {
+    await matrixCallsFor(client)?.roomCreated(created.room_id, invite)
+  }
+
+  return created
 }
 
 /** m.direct is a presentation hint, not a second roster or permission grant. */

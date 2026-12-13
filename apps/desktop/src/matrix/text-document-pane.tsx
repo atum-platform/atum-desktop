@@ -610,6 +610,15 @@ export function MatrixTextDocumentPane({ name, lease, enabled = true, onDetachRe
       setSaveError('MATRIX_TEXT_DOCUMENT_ACTION_FAILED')
     }
 
+    // The quit this checkpoint was for was refused (a restart warning, then Later): the checkpoint stands, and input
+    // resumes (Sol R1 P2).
+    prepare.release = () => {
+      if (!aliveRef.current) { return }
+
+      detachInProgressRef.current = false
+      setDetaching(false)
+    }
+
     return prepare
   }, [prepareForDetach])
 

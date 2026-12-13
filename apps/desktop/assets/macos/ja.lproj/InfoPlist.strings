@@ -1,7 +1,7 @@
 /* Why macOS asks, in this language (scripts/matrix-usage-descriptions.mjs is the source). */
-"NSMicrophoneUsageDescription" = "音声でアシスタントと話せるようにします。";
+"NSMicrophoneUsageDescription" = "音声でアシスタントと話したり、相手と音声通話やビデオ通話をしたりできるようにします。";
 "NSAudioCaptureUsageDescription" = "Mac で再生中の音声の録音をアシスタントに頼んだときだけ使います。";
-"NSCameraUsageDescription" = "カメラでの写真やビデオの撮影をアシスタントに頼んだときだけ使います。";
+"NSCameraUsageDescription" = "ビデオ通話をするとき、またはカメラでの写真やビデオの撮影をアシスタントに頼んだときに使います。";
 "NSBluetoothAlwaysUsageDescription" = "Bluetooth 機器での作業をアシスタントに頼んだときだけ使います。";
 "NSBluetoothPeripheralUsageDescription" = "Bluetooth 機器での作業をアシスタントに頼んだときだけ使います。";
 "NSAppleEventsUsageDescription" = "頼んだときに、Word やメモなど選んだアプリでアシスタントが作業できるようにします。";

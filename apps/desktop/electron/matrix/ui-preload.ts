@@ -24,6 +24,7 @@ import {
   type MatrixCommand,
   type MatrixUiBridge
 } from '../../shared/matrix'
+import { MATRIX_AGENT_COMPUTER_IPC } from '../../shared/matrix-agent-computer'
 import { type AgentScreenStreamEvent, MATRIX_AGENT_SCREEN_IPC } from '../../shared/matrix-agent-screen'
 import { MATRIX_AGENT_SOURCES_IPC } from '../../shared/matrix-agent-sources'
 import { MATRIX_CLIPBOARD_IPC } from '../../shared/matrix-clipboard'
@@ -70,10 +71,25 @@ import {
   type WorkHostSettingsTarget,
   type WorkSettingsTripEnded
 } from '../../shared/matrix-work'
+import { MATRIX_WORK_PHONE_IPC } from '../../shared/matrix-work-phone'
 
 const invoke = (kind: string) => ipcRenderer.invoke(channel.ui, { kind })
 
 const bridge: MatrixUiBridge = {
+  agentComputer: {
+    watch: (id, target) => ipcRenderer.invoke(MATRIX_AGENT_COMPUTER_IPC.watch, id, target),
+    read: id => ipcRenderer.invoke(MATRIX_AGENT_COMPUTER_IPC.read, id),
+    close: id => ipcRenderer.send(MATRIX_AGENT_COMPUTER_IPC.close, id),
+    subscribe: (id, change) => {
+      const listener = (_event: Electron.IpcRendererEvent, streamId: string, clear: boolean) => {
+        if (streamId === id) {change(clear)}
+      }
+
+      ipcRenderer.on(MATRIX_AGENT_COMPUTER_IPC.change, listener)
+
+      return () => ipcRenderer.removeListener(MATRIX_AGENT_COMPUTER_IPC.change, listener)
+    }
+  },
   agentScreen: {
     request: input => ipcRenderer.invoke(MATRIX_AGENT_SCREEN_IPC.request, input),
     connect: (ticket, id) => ipcRenderer.invoke(MATRIX_AGENT_SCREEN_IPC.stream, ticket, id),
@@ -245,6 +261,45 @@ const bridge: MatrixUiBridge = {
       return () => ipcRenderer.removeListener(MATRIX_WORK_IPC.bootstrapUpdated, receive)
     }
   },
+  workPhone: {
+    status: () => ipcRenderer.invoke(MATRIX_WORK_PHONE_IPC.request, { kind: 'status' }),
+    listPhones: () => ipcRenderer.invoke(MATRIX_WORK_PHONE_IPC.request, { kind: 'listPhones' }),
+    confirmPhone: input =>
+      ipcRenderer.invoke(MATRIX_WORK_PHONE_IPC.request, {
+        kind: 'confirmPhone',
+        phoneId: input.phoneId,
+        phoneEpoch: input.phoneEpoch,
+        identityKey: input.identityKey,
+        approvalKey: input.approvalKey,
+        ...(input.enrollmentEpoch !== undefined ? { enrollmentEpoch: input.enrollmentEpoch } : {}),
+        ...(input.pairingCode !== undefined ? { pairingCode: input.pairingCode } : {}),
+        reply: input.reply,
+        decide: input.decide
+      }),
+    updatePhoneGrants: input =>
+      ipcRenderer.invoke(MATRIX_WORK_PHONE_IPC.request, {
+        kind: 'updatePhoneGrants',
+        phoneId: input.phoneId,
+        reply: input.reply,
+        decide: input.decide
+      }),
+    removePhone: input =>
+      ipcRenderer.invoke(MATRIX_WORK_PHONE_IPC.request, {
+        kind: 'removePhone',
+        phoneId: input.phoneId
+      }),
+    attestPersonalProject: input =>
+      ipcRenderer.invoke(MATRIX_WORK_PHONE_IPC.request, {
+        kind: 'attestPersonalProject',
+        projectId: input.projectId
+      }),
+    setProjectPhoneSwitch: input =>
+      ipcRenderer.invoke(MATRIX_WORK_PHONE_IPC.request, {
+        kind: 'setProjectPhoneSwitch',
+        projectId: input.projectId,
+        enabled: input.enabled
+      })
+  },
   companies: {
     pending: () => ipcRenderer.invoke(channel.ui, { kind: 'company-pending' }),
     request: companyRequest => ipcRenderer.invoke(channel.ui, { kind: 'company', companyRequest }),
@@ -271,6 +326,26 @@ const bridge: MatrixUiBridge = {
   },
   companyDesktop: createMatrixCompanyDesktopBridge(request =>
     ipcRenderer.invoke(channel.ui, { kind: 'company-desktop', companyDesktop: request as MatrixCompanyDesktopRequest })),
+  companyPeopleRoles: {
+    read: (companyId, identity) =>
+      ipcRenderer.invoke(channel.ui, {
+        kind: 'company-people-roles-read',
+        companyId,
+        ...(identity ? { identity: { userId: identity.userId, deviceId: identity.deviceId } } : {})
+      }),
+    updateDescription: (input, identity) =>
+      ipcRenderer.invoke(channel.ui, {
+        kind: 'company-people-roles-update',
+        input: {
+          companyId: input.companyId,
+          memberRef: input.memberRef,
+          expectedRevision: input.expectedRevision,
+          ...(input.title !== undefined ? { title: input.title } : {}),
+          ...(input.reportsTo !== undefined ? { reportsTo: input.reportsTo } : {})
+        },
+        ...(identity ? { identity: { userId: identity.userId, deviceId: identity.deviceId } } : {})
+      })
+  },
   googleConnections: {
     status: context => ipcRenderer.invoke(MATRIX_GOOGLE_CONNECTION_IPC, { kind: 'status', ...(context ? { context } : {}) }),
     connect: (grant, context) =>
@@ -289,6 +364,76 @@ const bridge: MatrixUiBridge = {
     diagnostic: line => {
       void Promise.resolve(ipcRenderer.invoke(channel.ui, { kind: 'aliasDiagnostic', value: line })).catch(() => {})
     }
+  },
+  contacts: {
+    list: identity =>
+      ipcRenderer.invoke(channel.ui, {
+        kind: 'contacts',
+        op: 'list',
+        ...(identity ? { identity: { userId: identity.userId, deviceId: identity.deviceId } } : {})
+      }),
+    read: (contactId, identity) =>
+      ipcRenderer.invoke(channel.ui, {
+        kind: 'contacts',
+        op: 'read',
+        contactId,
+        ...(identity ? { identity: { userId: identity.userId, deviceId: identity.deviceId } } : {})
+      }),
+    save: (input, identity) =>
+      ipcRenderer.invoke(channel.ui, {
+        kind: 'contacts',
+        op: 'save',
+        input:
+          input && typeof input === 'object'
+            ? {
+                schemaVersion: input.schemaVersion,
+                expectedBookRevision: input.expectedBookRevision,
+                subject:
+                  input.subject && typeof input.subject === 'object'
+                    ? { matrixUser: input.subject.matrixUser }
+                    : input.subject,
+                ...(Object.hasOwn(input, 'alias') && input.alias !== undefined ? { alias: input.alias } : {}),
+                ...(Object.hasOwn(input, 'relationship') && input.relationship !== undefined
+                  ? { relationship: input.relationship }
+                  : {}),
+                ...(Object.hasOwn(input, 'note') && input.note !== undefined ? { note: input.note } : {})
+              }
+            : input,
+        ...(identity ? { identity: { userId: identity.userId, deviceId: identity.deviceId } } : {})
+      }),
+    update: (contactId, input, identity) =>
+      ipcRenderer.invoke(channel.ui, {
+        kind: 'contacts',
+        op: 'update',
+        contactId,
+        input:
+          input && typeof input === 'object'
+            ? {
+                schemaVersion: input.schemaVersion,
+                expectedRevision: input.expectedRevision,
+                ...(Object.hasOwn(input, 'alias') && input.alias !== undefined ? { alias: input.alias } : {}),
+                ...(Object.hasOwn(input, 'relationship') && input.relationship !== undefined
+                  ? { relationship: input.relationship }
+                  : {}),
+                ...(Object.hasOwn(input, 'note') && input.note !== undefined ? { note: input.note } : {})
+              }
+            : input,
+        ...(identity ? { identity: { userId: identity.userId, deviceId: identity.deviceId } } : {})
+      }),
+    remove: (contactId, input, identity) =>
+      ipcRenderer.invoke(channel.ui, {
+        kind: 'contacts',
+        op: 'remove',
+        contactId,
+        input:
+          input && typeof input === 'object'
+            ? {
+                schemaVersion: input.schemaVersion,
+                expectedRevision: input.expectedRevision
+              }
+            : input,
+        ...(identity ? { identity: { userId: identity.userId, deviceId: identity.deviceId } } : {})
+      })
   },
   agentAttribution: {
     lookup: (mxids, identity) =>
@@ -632,15 +777,18 @@ const bridge: MatrixUiBridge = {
         kind: 'appConnection',
         appId,
         action,
-        ...(options?.autoConfirm === true ? { autoConfirm: true } : {})
+        ...(options?.autoConfirm === true ? { autoConfirm: true } : {}),
+        // The management dialog's binding: main refuses (`not_sent`) when its state differs.
+        ...(options?.expect ? { expect: options.expect } : {})
       }),
+    connectionStatus: appId => ipcRenderer.invoke(channel.ui, { kind: 'appConnectionStatus', appId }),
     chat: (appId, locale) => ipcRenderer.invoke(channel.ui, { kind: 'appChat', appId, locale }),
     group: (appId, name, locale) => ipcRenderer.invoke(channel.ui, { kind: 'appGroup', appId, name, locale }),
     botInvite: (appId, roomId) => ipcRenderer.invoke(channel.ui, { kind: 'appBotInvite', appId, roomId }),
     withdraw: appId => ipcRenderer.invoke(channel.ui, { kind: 'appWithdraw', appId }),
     botStatus: appId => ipcRenderer.invoke(channel.ui, { kind: 'appBotStatus', appId }),
     botConsent: (appId, disclosureVersion, locale) => ipcRenderer.invoke(channel.ui, { kind: 'appBotConsent', appId, disclosureVersion, locale }),
-    botRevoke: appId => ipcRenderer.invoke(channel.ui, { kind: 'appBotRevoke', appId }),
+    botRevoke: (appId, expect) => ipcRenderer.invoke(channel.ui, { kind: 'appBotRevoke', appId, ...(expect ? { expect } : {}) }),
     botOutcome: (appId, roomId, eventId) => ipcRenderer.invoke(channel.ui, { kind: 'appBotOutcome', appId, roomId, eventId }),
     botApiMedia: input => ipcRenderer.invoke(channel.ui, { kind: 'appBotMedia', ...input }),
     botChips: (appId, roomId) => ipcRenderer.invoke(channel.ui, { kind: 'appBotChips', appId, roomId }),
@@ -721,6 +869,13 @@ const bridge: MatrixUiBridge = {
     ipcRenderer.on(MATRIX_WINDOW_CHANNELS.prepareDocumentClose, receive)
 
     return () => ipcRenderer.removeListener(MATRIX_WINDOW_CHANNELS.prepareDocumentClose, receive)
+  },
+  onDocumentCloseReleased: release => {
+    const receive = () => release()
+
+    ipcRenderer.on(MATRIX_WINDOW_CHANNELS.documentCloseReleased, receive)
+
+    return () => ipcRenderer.removeListener(MATRIX_WINDOW_CHANNELS.documentCloseReleased, receive)
   },
   setWindowAppearance: appearance => ipcRenderer.invoke(MATRIX_WINDOW_CHANNELS.setAppearance, appearance),
   setWindowMode: async mode => {

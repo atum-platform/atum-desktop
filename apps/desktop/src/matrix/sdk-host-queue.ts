@@ -56,8 +56,14 @@ export class MatrixSdkHost {
       resolve: (value: unknown) => void
       reject: (error: Error) => void
       timer: ReturnType<typeof setTimeout>
+      settled?: (ok: boolean) => void
     }
   >()
+  /**
+   * Commands whose wait here timed out while the SDK may still be running them, kept only when the caller asked to hear
+   * how they end (`settled`): their reply still settles them (docs/restart-refusal-honest-1212.md §4h).
+   */
+  private lingering = new Map<string, (ok: boolean) => void>()
   private closed = false
   private stopping?: Promise<void>
 
@@ -71,15 +77,24 @@ export class MatrixSdkHost {
     return !this.closed && (this.pending.size > 0 || Boolean(this.stopping))
   }
 
-  command(value: unknown, timeoutMs = MATRIX_SDK_COMMAND_TIMEOUT_MS): Promise<unknown> {
+  /**
+   * `settled`, when given, is called exactly once with how the command really ended in the SDK: true when it succeeded,
+   * false when it failed, was never sent, or its outcome can no longer be known (the queue closed: the SDK window was
+   * destroyed or its process died). Unlike the returned promise, it is not cut short by `timeoutMs`: a reply that comes
+   * after the wait timed out still settles it. The security queue holds a write until then (security-queue.ts
+   * `securityCommand`).
+   */
+  command(value: unknown, timeoutMs = MATRIX_SDK_COMMAND_TIMEOUT_MS, settled?: (ok: boolean) => void): Promise<unknown> {
     if (this.closed || this.stopping) {
+      settled?.(false)
+
       return Promise.reject(new Error('matrix_sdk_stopped'))
     }
 
-    return this.request(value, timeoutMs)
+    return this.request(value, timeoutMs, settled)
   }
 
-  private request(value: unknown, timeoutMs: number): Promise<unknown> {
+  private request(value: unknown, timeoutMs: number, settled?: (ok: boolean) => void): Promise<unknown> {
     return new Promise((resolve, reject) => {
       let id: string
 
@@ -88,6 +103,7 @@ export class MatrixSdkHost {
       } catch {
         // A browser offers Web Crypto's ids only in a secure context. The command fails;
         // it never throws at its caller.
+        settled?.(false)
         reject(new Error(MATRIX_SDK_FAILED))
 
         return
@@ -95,10 +111,14 @@ export class MatrixSdkHost {
 
       const timer = setTimeout(() => {
         this.pending.delete(id)
+
+        // The wait ends here; the command may still be running in the SDK (Sol P1, §4h).
+        if (settled) {this.lingering.set(id, settled)}
+
         reject(new Error('matrix_operation_timeout'))
       }, timeoutMs)
 
-      this.pending.set(id, { resolve, reject, timer })
+      this.pending.set(id, { resolve, reject, timer, settled })
 
       try {
         this.send(id, value)
@@ -112,6 +132,12 @@ export class MatrixSdkHost {
     const request = this.pending.get(id)
 
     if (!request) {
+      // A reply after the wait timed out: nobody waits for its value, but it says how the command ended.
+      const late = this.lingering.get(id)
+
+      this.lingering.delete(id)
+      late?.(ok)
+
       return
     }
 
@@ -124,6 +150,8 @@ export class MatrixSdkHost {
       // Only a closed code survives; the value came from another process.
       request.reject(matrixSdkCommandError(value))
     }
+
+    request.settled?.(ok)
   }
 
   stop(): Promise<void> {
@@ -148,9 +176,15 @@ export class MatrixSdkHost {
     for (const request of this.pending.values()) {
       clearTimeout(request.timer)
       request.reject(new Error('matrix_sdk_stopped'))
+      request.settled?.(false)
     }
 
     this.pending.clear()
+
+    // The SDK is gone with these still unanswered: how they ended can no longer be known, so they count as failed.
+    for (const late of this.lingering.values()) {late(false)}
+
+    this.lingering.clear()
     this.destroy()
   }
 }

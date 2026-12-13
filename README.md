@@ -8,6 +8,9 @@ See LICENSE, NOTICE, LICENSES/ and THIRD-PARTY.json. This is source-visible,
 not an open-source licence.
 This repository contains the published source for Atum Desktop.
 
+The packaged Mac app requires an Apple silicon Mac running macOS Ventura 13.5
+or later. See the [desktop build guide](apps/desktop/docs/canonical-build.md).
+
 Desktop checks: from the root install dependencies with `npm ci --ignore-scripts`,
 then `npm run typecheck --workspace apps/desktop`. Run focused tests with
 `npm exec --workspace apps/desktop -- vitest run --project electron shared/matrix-assistant-name.test.ts shared/app-bot-status.test.ts`.

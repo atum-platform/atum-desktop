@@ -1,7 +1,11 @@
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
+
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 import { I18nProvider } from '@/i18n'
+import { formatCombo, IS_MAC } from '@/lib/keybinds/combo'
 import { resetAppViewOverlayForTests } from '@/store/app-view-overlay'
 
 import moonLookFixture from '../../../shared/__fixtures__/look-pack-v1/fixtures/moon.published.json'
@@ -205,19 +209,74 @@ it('says the app is unavailable when its bot pauses while a menu is held', async
 
 const panelNode = () => window.document.querySelector<HTMLElement>('[data-app-bot-panel]')!
 
-it('lays every app out the same: identity, then its declared pages as one centred column', async () => {
-  render(frame())
-  expect(screen.getByRole('heading', { name: 'Moon' })).toBeTruthy()
+it('lays every app out the same: centred identity, then its declared pages as one grouped list', async () => {
+  render(frame(false, { ...app, subtitle: { en: 'Anything at all' }, verification: 'official' }))
+  const identity = window.document.querySelector<HTMLElement>('[data-app-panel-identity]')!
+  // The identity: the icon, the name with its verified seal beside it, and the subtitle under it.
+  expect(within(identity).getByRole('heading', { name: 'Moon' })).toBeTruthy()
+  expect(within(identity).getByRole('img', { name: 'Official Atum app' })).toBeTruthy()
+  expect(within(identity).getByText('Anything at all').tagName).toBe('P')
+  expect(identity.firstElementChild?.classList.contains('app-panel-avatar')).toBe(true)
+  expect(identity.firstElementChild?.childElementCount).toBe(1)
   const pages = screen.getByRole('region', { name: 'Open in Moon' })
   expect(await within(pages).findByRole('button', { name: 'Readings' })).toBeTruthy()
+  expect(identity.compareDocumentPosition(pages) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
   // Home is the panel: no page opens until one is chosen, and there is no persistent navigation.
   expect(open).not.toHaveBeenCalled()
   expect(screen.queryByRole('navigation')).toBeNull()
-  // Every page is a Kit capsule.
-  expect(within(pages).getByRole('button', { name: 'Readings' }).classList.contains('ak-btn')).toBe(true)
+  // The pages are rows of one list: leading glyph, then the name, never a free-standing capsule.
+  const list = within(pages).getByRole('list')
+  const rows = within(list).getAllByRole('listitem')
+  expect(rows).toHaveLength(1)
+  const row = within(rows[0]!).getByRole('button', { name: 'Readings' })
+  expect(row.classList.contains('ak-btn')).toBe(false)
+  expect([...row.children].map(child => child.classList[child.classList.length - 1] ?? child.tagName)).toEqual([
+    'app-panel-page-glyph',
+    'app-panel-page-label',
+    'app-panel-page-shortcut'
+  ])
   // No look declared: the default Kit panel, no ground or app colour on it.
   expect(panelNode().dataset.atumLook).toBeUndefined()
   expect(panelNode().getAttribute('style')).toBeNull()
+})
+
+it('hints each page’s real shortcut and takes that shortcut from the keyboard', async () => {
+  const routes = Array.from({ length: 10 }, (_, index) => ({
+    id: `page-${index + 1}`, label: { en: `Page ${index + 1}`, vi: `Trang ${index + 1}` }, icon: 'sparkles', session: 'none' as const
+  }))
+
+  menu.mockResolvedValue({ app, routes: [approvedMenu.routes[0]!, ...routes] })
+  render(frame())
+  const pages = screen.getByRole('region', { name: 'Open in Moon' })
+  const second = await within(pages).findByRole('button', { name: 'Page 2' })
+  const rows = within(pages).getAllByRole('button')
+  const modifier = IS_MAC ? 'Meta' : 'Control'
+
+  // The first nine carry the chord the panel answers, shown in the platform's own notation.
+  expect(rows).toHaveLength(10)
+  rows.slice(0, 9).forEach((row, index) => {
+    expect(row.getAttribute('aria-keyshortcuts')).toBe(`${modifier}+${index + 1}`)
+    expect(row.querySelector('[data-app-panel-shortcut]')?.textContent).toBe(formatCombo(`mod+${index + 1}`))
+  })
+  // The tenth has no chord, so it shows none.
+  expect(rows[9]!.hasAttribute('aria-keyshortcuts')).toBe(false)
+  expect(rows[9]!.querySelector('[data-app-panel-shortcut]')).toBeNull()
+
+  // The hinted chord opens that page, from the home it is shown on.
+  fireEvent.keyDown(second, { key: '2', [IS_MAC ? 'metaKey' : 'ctrlKey']: true })
+  await waitFor(() => expect(open).toHaveBeenCalledWith(expect.objectContaining({ route_id: 'page-2' })))
+  expect(screen.getByRole('heading', { name: 'Page 2' })).toBeTruthy()
+})
+
+it('keeps the home scrolling as one column and names no app in its styles', () => {
+  const css = readFileSync(resolve(process.cwd(), 'src/matrix/app-bots/panel.css'), 'utf8').replace(/\s+/gu, ' ')
+
+  expect(css).toMatch(/\.app-panel-home \{[^}]*flex-direction: column;[^}]*overflow-y: auto;/u)
+  // The list is the Kit's neutral raised material by default; a declared ground only sets its tile tint.
+  expect(css).toMatch(/\.app-panel-list \{[^}]*background: var\(--ak-raised\);[^}]*box-shadow: var\(--ak-shadow-1\);/u)
+  expect(css).toMatch(/\[data-atum-look-tone='light'\] \.app-panel-list \{ background: var\(--look-tile, #ffffff\);/u)
+  expect(css).not.toMatch(/\b(moon|andy|skinexa|river|zephyr|orchid)\b/iu)
+  expect(css).not.toMatch(/#d8612f/iu)
 })
 
 it('dresses the panel in the declared look pack and nothing app-specific', async () => {
@@ -281,6 +340,8 @@ it('shows quiet placeholder capsules while the pages load', () => {
   expect(screen.getByRole('status').textContent).toBe('Loading apps…')
   expect(window.document.querySelectorAll('[data-app-panel-loading] .ak-skeleton')).toHaveLength(4)
   expect(window.document.querySelector('[data-app-panel-loading]')?.getAttribute('aria-busy')).toBe('true')
+  // The placeholders hold the shape of the grouped list the pages will fill.
+  expect(window.document.querySelector('[data-app-panel-loading]')?.classList.contains('app-panel-list')).toBe(true)
 })
 
 it('offers Connect as the one primary action, in the accent its pack declares', () => {
@@ -335,7 +396,8 @@ it('takes declared pages in their declared order and glyphs, and keeps undeclare
   await waitFor(() => expect(open).toHaveBeenCalledWith({ app: 'moon', fresh: true, panelNavigation: true, route_id: 'top-up', locale: 'en', background: expect.stringMatching(/^#[0-9a-f]{6}$/) }))
   fireEvent.click(screen.getByRole('button', { name: 'Back' }))
   const pages = screen.getByRole('region', { name: 'Open in Moon' })
-  expect(within(pages).getAllByRole('button').map(button => button.textContent)).toEqual(['Tarot', 'Readings'])
+  expect(within(pages).getAllByRole('button').map(button => button.querySelector('.app-panel-page-label')?.textContent))
+    .toEqual(['Tarot', 'Readings'])
   expect(pages.querySelector('.atum-icon-article')).toBeTruthy()
 })
 

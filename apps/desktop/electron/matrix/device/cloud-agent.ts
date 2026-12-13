@@ -1385,6 +1385,14 @@ export class MacDeviceIdentity {
     return this.device?.enrollment.current() ?? null
   }
 
+  /** Main-only Mac identity signer (`DeviceSigner`) while this Mac has an active enrollment. */
+  identitySigner(): DeviceSigner | null {
+    const device = this.device
+    const record = device?.enrollment.current()
+
+    return device && record?.state === 'active' ? device.keys : null
+  }
+
   /**
    * This Mac's signing handle as an `atum.agent-home/2.1` executor (agent-home-placement/executor-auth.ts):
    * the active enrollment's `deviceServiceId`, its epoch and its identity key. The platform pins exactly

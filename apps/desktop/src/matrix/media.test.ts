@@ -10,6 +10,18 @@ import { boundedMatrixFetch, downloadMatrixAttachment } from './media'
 
 beforeAll(() => initAsync())
 
+it('never lets SDK backup creation delete a version that appeared after the absence check', async () => {
+  const fetcher = vi.fn(async () => new Response('{}'))
+  const request = boundedMatrixFetch(fetcher)
+  const url = 'https://matrix.test/prefix/_matrix/client/v3/room_keys/version/1'
+
+  await expect(request(url, { method: 'DELETE' })).rejects.toThrow('matrix_recovery_exists')
+  await expect(request(new Request(url, { method: 'DELETE' }))).rejects.toThrow('matrix_recovery_exists')
+  expect(fetcher).not.toHaveBeenCalled()
+  await request(url)
+  expect(fetcher).toHaveBeenCalledOnce()
+})
+
 describe('one download path for an encrypted file and, in a room without encryption, a plain one', () => {
   const bytes = new TextEncoder().encode('Atum file fixture')
 

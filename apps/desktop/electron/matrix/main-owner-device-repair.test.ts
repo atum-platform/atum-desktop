@@ -64,6 +64,7 @@ function mainCode(name: string, context: Record<string, unknown>, ipc = false, h
   }).outputText
   const sandbox = {
     // Optional Mac service and roster cache are absent unless a fixture supplies them.
+    agentComputer: undefined,
     nativeMacSsh: undefined,
     rosterSnapshotCache: undefined,
     ...context,
@@ -129,7 +130,11 @@ function ipcFixture() {
     sessionChecks: { released: vi.fn() },
     desktopServices: undefined,
     publish: vi.fn(),
-    reconcileDeviceControl: vi.fn(async () => {})
+    reconcileDeviceControl: vi.fn(async () => {}),
+    // MatrixRTC D4: sign-out holds call admission and every operation's finally releases it.
+    callWindow: { hold: vi.fn(), releaseHold: vi.fn() },
+    // Sign-out drops every held assistant capture.
+    assistantMic: { reset: vi.fn() }
   }
   const invoke = mainCode('ui', context, true)
   const event = { sender: ui.webContents, senderFrame: ui.webContents.mainFrame }
@@ -372,6 +377,7 @@ describe('main app chat open, while its room is on its way', () => {
       ...f.account,
       // The signed-in account's local storage scope, as the real account reports it.
       appScope: () => ({ accountKey: 'test-account', generation: 1 }),
+      persistentAccountKey: () => 'test-account',
       // The platform has no room verifier route yet (404): the local rule opens the chat.
       appBotStart: vi.fn(async () => ({ status: 404 })),
       // Sign-out, as the account does it: the SDK is stopped first, then the device is cleared.
@@ -419,6 +425,7 @@ describe('main app chat open, while its room is on its way', () => {
         sandbox().state = next
       }),
       // Work's retirement (route cut, stops settled) comes first in main's sign-out; this test has no Work.
+      work: undefined,
       retireWork: async () => {},
       // Sign-out, as main does it: the human host stops (every pending command fails), the window moves on.
       stopSdk: async () => {
@@ -594,6 +601,13 @@ describe('main app chat open, while its room is on its way', () => {
 
     // Not refused as a pending operation: the open holds nothing.
     await expect(f.invoke(f.event, { kind: 'signOut' })).resolves.toBeUndefined()
+    // MatrixRTC D4: call admission closed at sign-out entry and released when the operation ends.
+    expect(f.context.callWindow.hold).toHaveBeenCalledWith('signing_out')
+    expect(f.context.callWindow.releaseHold).toHaveBeenCalledWith('signing_out')
+    expect(f.context.assistantMic.reset).toHaveBeenCalledOnce()
+    expect(f.context.callWindow.hold.mock.invocationCallOrder[0]).toBeLessThan(
+      f.context.rosterSnapshotCache.clear.mock.invocationCallOrder[0]
+    )
     expect(f.context.rosterSnapshotCache.clear).toHaveBeenCalledOnce()
     // A pending silent-unlock retry is cancelled with the sign-out (M-C2).
     expect(f.context.resetOwnerUnlockRetry).toHaveBeenCalledOnce()

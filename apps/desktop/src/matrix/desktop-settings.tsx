@@ -111,13 +111,18 @@ export function MatrixUpdateSettings() {
     <SettingsSection data-matrix-desktop-services title={settings.updates}>
       <SoftwareUpdate
         busy={status.busy}
+        cancelRestart={() => window.atumDesktopServices!.cancelRestart?.() ?? false}
         checkNow={() => window.atumDesktopServices!.checkUpdates()}
         currentVersion={status.version}
+        installFailureCause={status.installFailureCause}
         interrupts={status.interruptible}
         locale={locale}
         openDownload={() => window.atumMatrix.openLink(ATUM_LINKS.download).then(() => true)}
+        openWork={status.restartOpenWork}
         refusal={status.restartRefusal}
-        restart={() => window.atumDesktopServices!.restart(status.update.version ?? undefined)}
+        restart={anyway =>
+          window.atumDesktopServices!.restart(status.update.version ?? undefined, anyway ? { anyway: true } : undefined)}
+        securityBusy={status.securityBusy}
         setChannel={channel => window.atumDesktopServices!.setUpdateChannel(channel)}
         status={status.update}
       />
@@ -337,7 +342,8 @@ export function MatrixUpdateFooter() {
   const bridge = window.atumDesktopServices
 
   const actions = useMemo(() => bridge?.downloadUpdate ? {
-    checkUpdates: bridge.checkUpdates, downloadUpdate: bridge.downloadUpdate, restart: bridge.restart
+    checkUpdates: bridge.checkUpdates, downloadUpdate: bridge.downloadUpdate, restart: bridge.restart,
+    cancelRestart: bridge.cancelRestart
   } : null, [bridge])
   // Background AI plan updates fold into this same pill; there is no second update control (REQ-PROVIDER-AUTO-UPDATE-01).
   const providerUpdates = useProviderUpdates(window.atumMatrix?.work)
@@ -350,13 +356,17 @@ export function MatrixUpdateFooter() {
   return (
     <SidebarUpdatePill
       bridge={actions}
+      busy={status.busy}
+      installFailureCause={status.installFailureCause}
       interrupts={status.interruptible}
       locale={locale}
       openAiPlans={() => requestMatrixSettings('aiPlans')}
       openReleaseHistory={() => void window.atumMatrix.openLink(UPDATE_RELEASE_HISTORY)}
+      openWork={status.restartOpenWork}
       plans={plans}
       plansQueued={plansQueued}
       refusal={status.restartRefusal}
+      securityBusy={status.securityBusy}
       state={status.desktopUpdate}
     />
   )

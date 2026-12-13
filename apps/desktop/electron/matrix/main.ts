@@ -12,6 +12,7 @@ import {
   dialog,
   ipcMain,
   Menu,
+  MessageChannelMain,
   nativeImage,
   nativeTheme,
   net,
@@ -137,6 +138,7 @@ import { matrixAgentStatusText, matrixCheckingLine } from '../../shared/matrix-a
 import { appBotTurnRefusal } from '../../shared/matrix-app-bot-failure'
 import { appChatCopy } from '../../shared/matrix-app-chat-copy'
 import { matrixApprovalCopy } from '../../shared/matrix-approval-copy'
+import type { MatrixAppManageTarget } from '../../shared/matrix-apps'
 import { checkAssistantName, isAssistantNameLocked } from '../../shared/matrix-assistant-name'
 import { isAssistantRoom, MATRIX_ASSISTANT_ROOM_TYPE, usableAgentRoom } from '../../shared/matrix-assistant-room'
 import { matrixAuxiliaryConfirmationCopy } from '../../shared/matrix-auxiliary-copy'
@@ -235,7 +237,7 @@ import type {
   MatrixProviderOAuthSession,
   MatrixProviderWriteResult
 } from '../../shared/matrix-provider-settings'
-import { matrixHumanVoiceRoom } from '../../shared/matrix-rich-content'
+import { MATRIX_VOICE_MAX_MS, matrixHumanVoiceRoom } from '../../shared/matrix-rich-content'
 import { type MatrixRosterMessagePage, matrixRosterSearchRooms } from '../../shared/matrix-roster-search'
 import { matrixRuntimeConfirmationCopy } from '../../shared/matrix-runtime-copy'
 import type {
@@ -266,7 +268,7 @@ import type { MatrixHermesTerminalEvent, TerminalReadOptions } from '../../share
 import { matrixToolSettingsConfirmationCopy } from '../../shared/matrix-tool-settings-copy'
 import { MATRIX_FIND_TURN, matrixCronTransaction, matrixTurnContent } from '../../shared/matrix-turn'
 import { MatrixTurnVoice } from '../../shared/matrix-turn-voice'
-import { MATRIX_VOICE_IPC } from '../../shared/matrix-voice'
+import { MATRIX_VOICE_IPC, MATRIX_VOICE_MAX_RECORDING_SECONDS } from '../../shared/matrix-voice'
 import { matrixVoiceSettingsConfirmationCopy } from '../../shared/matrix-voice-settings-copy'
 import { MATRIX_WINDOW_CHANNELS } from '../../shared/matrix-window'
 import { formatMatrixWindowFailureDiagnostic } from '../../shared/matrix-window-failure'
@@ -286,10 +288,20 @@ import { confirmHealthyStart } from '../atum-staged-swap/cleanup'
 import { finishStartup } from '../atum-staged-swap/first-launch'
 import { recoverAtStartup } from '../atum-staged-swap/recovery'
 import {
+  admitRestart,
+  type AfterDrainCause,
+  type BoundRestart,
+  prepareUpdateRestart,
   RESTART_REFUSAL,
+  type RestartBinding,
+  type RestartOpenWork,
+  RestartOpenWorkError,
   type RestartPreparePhase,
   restartRefusalCode,
   restartRefusalLine,
+  type RestartWrites,
+  securityAfterDrain,
+  settleRestart,
   updateRestartGate
 } from '../atum-staged-swap/restart-refusal'
 import { StagedSwap } from '../atum-staged-swap/stage'
@@ -305,7 +317,7 @@ import { createNativeAppWindows, nativeAppPresentation, nativeWordAutomationAllo
 import { NativeAppsController } from '../native-apps'
 import { quickenNativeTooltips } from '../native-tooltip-delay'
 import { ownedBackgroundChildren } from '../owned-background-children'
-import { createAtumKeepAwake } from '../power-save'
+import { createAtumKeepAwake, createKeepAwake } from '../power-save'
 import { reportBackendExit, reportChildProcessGone, reportRendererGone } from '../process-exit-reports'
 import { readUpdateBounds, restoredUpdateBounds, saveUpdateBounds, type UpdateHandoffBounds } from '../update-handoff'
 import { saveUserSelectedFile } from '../user-selected-file-save'
@@ -343,6 +355,7 @@ import {
   type MatrixAgentChatsBinding,
   requestBoundMatrixAgentChats
 } from './agent-chats'
+import { registerMatrixAgentComputerIpc } from './agent-computer'
 import { MatrixAgentContent } from './agent-content'
 import {
   MatrixAgentDefinitionError,
@@ -441,15 +454,16 @@ import { connectAppRoom, createAppConversation } from './app-conversation'
 import { AppIconDiskCache } from './app-icon'
 import { applyMatrixAppIdentity } from './app-identity'
 import { appBotStatusLogLine, appLinkLogLine, type AppLinkOutcome, appMenuFailedLogLine } from './app-link-log'
+import { appManageTarget, appManageTargetHolds } from './app-manage-target'
 import {
   closeMatrixDevToolsInShippedBuild,
   createMatrixAppMenu,
   MATRIX_MENU_WEBSITE,
   matrixAppMenuLocale,
   matrixRemoteControlSwitches,
+  matrixRestartRefusedMessage,
   matrixUpdateCheckMessage
 } from './app-menu'
-import { matrixUpdateCheckCopy } from './app-menu-copy'
 import { createMatrixApps } from './app-workspace'
 import { MatrixAssistantCards, registerMatrixAssistantCardsIpc } from './assistant-card'
 import { matrixAssistantNameEntries, MatrixAssistantNameSync } from './assistant-name-sync'
@@ -519,6 +533,17 @@ import { MatrixBackgroundVerifications, MatrixLaunchSummary } from './background
 import { appBotPhotoForRenderer } from './bot-api-media'
 import { createBrowserImport } from './browser-import/compose'
 import { registerBrowserImportIpc } from './browser-import/ipc'
+import {
+  AssistantMicGate,
+  bindMatrixMediaPermissions,
+  compiledSfuOrigins,
+  MATRIX_CALL_WINDOW_IPC,
+  MatrixCallWindowPolicy,
+  matrixMediaPurpose,
+  matrixWindowCsp,
+  RTC_PROOF_BUILD_MARKER,
+  rtcDevOrProofBuild
+} from './call-permissions'
 import { carryCustody, ChatGptCarry, requestChatGptCarry } from './chatgpt-carry'
 import {
   FileChatGptTrainingRevokeJournal,
@@ -841,7 +866,12 @@ import {
   handleMatrixCompanyPending
 } from './main-company'
 import { handleMatrixCompanyDesktop } from './main-company-desktop'
+import {
+  handleMatrixCompanyPeopleRolesRead,
+  handleMatrixCompanyPeopleRolesUpdate
+} from './main-company-people-roles'
 import { handleMatrixCompanySearch, handleMatrixCompanySearchOpen, matrixCompanySearchTargets } from './main-company-search'
+import { handleMatrixContactsRequest } from './main-contacts'
 import {
   admitMatrixEnrollmentSetup,
   matrixEnrollmentAuthority,
@@ -907,7 +937,7 @@ import {
 } from './owner-keys'
 import { createOwnerReaderTrustPoller, prepareOwnerReaderControls } from './owner-reader-poll'
 import { compareCurrentOwnerReader, crossSignCurrentOwnerReader } from './owner-reader-trust'
-import { ensureMatrixOwnerRecovery } from './owner-recovery'
+import { ensureMatrixOwnerRecovery, type MatrixOwnerRecoveryPort, resumeMatrixOwnerRecovery } from './owner-recovery'
 import { matrixMayAskOtherDevices, type MatrixOwnerUnlock, unlockMatrixOwner } from './owner-unlock'
 import { isMatrixAuxiliaryRequest, MatrixPagesAuxiliaryScope } from './pages-auxiliary'
 import { forwardMatrixPagesRequest, readMatrixPagesMedia, selectMatrixPagesAgent } from './pages-bridge'
@@ -977,7 +1007,12 @@ import { recoverMatrixResult } from './result-recovery'
 import { MatrixRetiredAgentRooms } from './retired-agent-rooms'
 import { MatrixRosterRecovery, type MatrixRosterScope, refreshMatrixRosterOnWake } from './roster-recovery'
 import { MatrixRosterSnapshotCache } from './roster-snapshot-cache'
-import { drainMatrixRuntimes, MATRIX_RUNTIME_DRAIN_TIMEOUT_MS, matrixShutdownClean } from './runtime-drain'
+import {
+  drainMatrixRuntimes,
+  MATRIX_RUNTIME_DRAIN_TIMEOUT_MS,
+  matrixShutdownCause,
+  type MatrixTeardownStep
+} from './runtime-drain'
 import { matrixRuntimeFailureCode, selectMatrixHermesRuntime, selectMatrixLocalBrainProcess } from './runtime-selection'
 import {
   appHostDisposition,
@@ -993,6 +1028,7 @@ import {
   stopSdkWithApps
 } from './sdk-host'
 import { MatrixSdkRendererRecovery } from './sdk-renderer-recovery'
+import { MatrixSecurityQueue, SECURITY_DEFERRED, securityCommand } from './security-queue'
 import { formatMatrixSendDiagnostic } from './send-failure-log'
 import {
   matrixChatTokenRefused,
@@ -1031,7 +1067,7 @@ import { matrixRoomLogHash, MatrixUndecryptableLog } from './undecryptable-log'
 import { MatrixUnverifiedDevices } from './unverified-devices'
 import { MatrixVideoGenerationConsent, requestMatrixVideoConsent } from './video-generation-consent'
 import { parseMatrixVoiceRequest } from './voice'
-import { bindMatrixVoice, matrixVoiceFramePermission, type MatrixVoiceSource } from './voice-binding'
+import { bindMatrixVoice, type MatrixVoiceSource } from './voice-binding'
 import { MatrixWalletController, matrixWalletCursor } from './wallet'
 import { installMatrixWindow, matrixWindowOptions } from './window'
 import { MatrixFrontPolicy, type MatrixFrontReason } from './window-focus'
@@ -1165,6 +1201,8 @@ function openSignInBrowser(url: string, options?: Electron.OpenExternalOptions):
 }
 
 let microphoneConsent: (() => boolean) | undefined
+// MatrixRTC D4: the room whose assistant capture the current consent opened.
+let microphoneConsentRoom: string | undefined
 const messageLinks = new MatrixMessageLinkBroker()
 const inviteLinks = new MatrixInviteLinkBroker()
 let revealStartupLink = false
@@ -1301,24 +1339,19 @@ const trustedAgents = new WeakMap<Host, Host>()
 const backgroundVerifications = new MatrixBackgroundVerifications(line => console.warn(line))
 /** The launch's one log line in place of anything on screen (background-verification.ts). */
 const launchSummary = new MatrixLaunchSummary(line => console.warn(line))
-let securityWork: Promise<unknown> = Promise.resolve()
-let securityPending = 0
 let isolationPolicy: MatrixDeviceIsolationPolicy | undefined
+/**
+ * Every security write, counted, so a Restart waits on it and never cuts it off; failures are counted for the Restart
+ * waiting on one. Once an update quit begins, new security work waits for the next launch (security-queue.ts).
+ */
+const securityQueue = new MatrixSecurityQueue(() => {
+  if (isolationPolicy) {
+    publish(state)
+  }
+})
 
 function serializeSecurity<T>(work: () => Promise<T>): Promise<T> {
-  securityPending++
-
-  const next = securityWork.then(work, work).finally(() => {
-    securityPending--
-
-    if (isolationPolicy) {
-      publish(state)
-    }
-  })
-
-  securityWork = next.catch(() => {})
-
-  return next
+  return securityQueue.run(work)
 }
 
 /** The person's recovery key on this Mac (owner-keys.ts): kept for the person, not for one
@@ -1454,9 +1487,10 @@ function retainOwnerKey(identity: MatrixIdentity, key: string, options: MatrixOw
 /** What the person's window may know of the kept key (never the key): whether this Mac keeps
  * one, and whether it was made quietly and not written down. Read from the vault once per
  * account device and change: publish runs on every sync and must not decrypt each time. */
-let recoveryCustody: { owner: string; kept: boolean; custody?: 'device' } | undefined
+type OwnerCustody = { kept: boolean; custody?: 'device'; pendingRecovery?: true }
+let recoveryCustody: (OwnerCustody & { owner: string }) | undefined
 
-function ownerRecoveryCustody(identity: MatrixIdentity | null | undefined): { kept: boolean; custody?: 'device' } {
+function ownerRecoveryCustody(identity: MatrixIdentity | null | undefined): OwnerCustody {
   if (!identity || !account) {
     return { kept: false }
   }
@@ -1464,18 +1498,18 @@ function ownerRecoveryCustody(identity: MatrixIdentity | null | undefined): { ke
   const owner = `${identity.userId}\n${identity.deviceId}`
 
   if (recoveryCustody?.owner !== owner) {
-    let kept: MatrixOwnerKey | undefined
-
     try {
-      kept = keptOwnerKey(identity)
+      const kept = keptOwnerKey(identity)
+      const binding = ownerBinding(identity)
+      const pending = !kept && binding && ownerKeys?.pending(binding, identity.deviceId) !== undefined
+      recoveryCustody = { owner, kept: Boolean(kept), ...(kept?.custody ? { custody: kept.custody } : {}),
+        ...(pending ? { pendingRecovery: true } : {}) }
     } catch {
-      kept = undefined
+      recoveryCustody = { owner, kept: false }
     }
-
-    recoveryCustody = { owner, kept: Boolean(kept), ...(kept?.custody ? { custody: kept.custody } : {}) }
   }
 
-  return { kept: recoveryCustody.kept, ...(recoveryCustody.custody ? { custody: recoveryCustody.custody } : {}) }
+  return recoveryCustody
 }
 
 function setOwnerRecoveryCustody(identity: MatrixIdentity, kept?: MatrixOwnerKey) {
@@ -1498,6 +1532,7 @@ function securityView(
   const {
     custody: _previous,
     kept: _kept,
+    pendingRecovery: _pendingRecovery,
     keyStale: _stale,
     unverifiedDevices: _unverified,
     verification: shown,
@@ -1529,6 +1564,7 @@ function securityView(
     ...facts,
     ...(icloud ? { icloud } : {}),
     ...(custody.kept ? { kept: true as const } : {}),
+    ...(custody.pendingRecovery ? { pendingRecovery: true as const } : {}),
     ...(custody.custody ? { custody: custody.custody } : {}),
     ...(keyStale ? { keyStale: true as const } : {}),
     ...(approval ? { approval } : {})
@@ -1749,6 +1785,61 @@ let deviceNamed: Host | undefined
 /** This Mac's model, read once when first needed (device-name.ts). */
 let macModel: Promise<string | undefined> | undefined
 
+/** Called only inside serializeSecurity, both on first use and after a restart. */
+function ownerRecoveryPort(host: Host, assertCurrent: () => void): MatrixOwnerRecoveryPort {
+  const { identity } = host
+  const binding = ownerBinding(identity)
+  const keys = ownerKeys
+
+  if (!binding || !keys) {throw new Error('matrix_recovery_stale')}
+
+  const current = () => {
+    assertCurrent()
+    const owner = account.identity()
+    const now = ownerBinding(identity)
+
+    if (closing || hosts.get('human') !== host || ownerKeys !== keys ||
+        owner?.userId !== identity.userId || owner.deviceId !== identity.deviceId ||
+        now?.issuer !== binding.issuer || now.subject !== binding.subject) {
+      throw new Error('matrix_recovery_stale')
+    }
+  }
+
+  return {
+    assertCurrent: current,
+    remembered: () => keptOwnerKey(identity)?.key,
+    storage: () => state.security?.storage,
+    pending: () => keys.pending(binding, identity.deviceId),
+    previous: id => keys.previousForRestore(binding, identity.deviceId, id),
+    stage: made => {
+      if (securityQueue.quitting) {throw new Error(SECURITY_DEFERRED)}
+
+      // Migration tolerates an unreadable legacy record. Creation must not.
+      if (account.recoveryKey(identity)) {throw new Error('matrix_recovery_kept')}
+      keys.stage(binding, identity.deviceId, made)
+      recoveryCustody = undefined
+      publish(state)
+    },
+    command: value => {
+      if (value.kind !== 'ownerRecoverySetup' && value.kind !== 'ownerRestore') {return host.queue.command(value, 120_000)}
+
+      if (securityQueue.quitting) {throw new Error(SECURITY_DEFERRED)}
+
+      // A timeout ends the IPC wait, but the SDK may still be publishing. Hold the queue
+      // until its actual reply or host teardown, then retry against the durable key.
+      let done!: () => void
+      const settled = new Promise<void>(resolve => {done = resolve})
+
+      return host.queue.command(value, 120_000, done).finally(() => settled)
+    },
+    remember: (key, keyId) => {
+      retainOwnerKey(identity, key, { source: 'created', custody: 'device', keyId })
+      ownerKeyChanged()
+      publish(state)
+    }
+  }
+}
+
 /** One silent unlock, inside serializeSecurity (never nested in another one). */
 async function unlockOwnerNow(humanHost: Host, assertCurrent: () => void): Promise<MatrixOwnerUnlock> {
   // The identity this device verified was replaced since the last unlock (reset from another
@@ -1765,6 +1856,7 @@ async function unlockOwnerNow(humanHost: Host, assertCurrent: () => void): Promi
   const identity = humanHost.identity
 
   const result = await unlockMatrixOwner({
+    resume: status => resumeMatrixOwnerRecovery(ownerRecoveryPort(humanHost, assertCurrent), status),
     status: async () => {
       const status = (await humanHost.queue.command({ kind: 'ownerStatus' }, 60_000)) as MatrixOwnerStatus
       observeOwnDevice(identity, status?.ownKey)
@@ -1903,9 +1995,10 @@ function ownerIdentityChanges(humanHost: Host): number {
 function ownerUnlockDue(host: Host, view: Pick<MatrixSnapshot, 'state' | 'security'>): boolean {
   return (
     view.state === 'ready' &&
-    view.security?.storage === 'present' &&
+    view.security?.storage !== undefined &&
     (ownerUnlock?.host !== host ||
       ownerUnlock.result.state === 'unknown' ||
+      (ownerUnlock.result.state === 'no_recovery' && view.security.storage === 'present') ||
       (ownerUnlock.result.state === 'unlocked' && ownerUnlock.identity !== ownerIdentityChanges(host))) &&
     !ownerUnlockRunning &&
     Date.now() >= ownerUnlockRetryAt
@@ -2006,7 +2099,12 @@ const deviceApproval = new MatrixDeviceApproval({
   command: (value, timeoutMs) => {
     const humanHost = hosts.get('human')
 
-    return humanHost ? humanHost.queue.command(value, timeoutMs) : Promise.reject(new Error('matrix_not_ready'))
+    // The cross-signing write after a comparison goes through the security queue, counted and deferred while an update
+    // quit runs; the comparison and the key exchange around it do not (security-queue.ts `securityCommand`, Sol R3 P1 #1).
+    // It stays counted until the SDK says how it ended, not until this 30 s wait runs out (§4h).
+    return humanHost
+      ? securityCommand(securityQueue, value.kind, settled => humanHost.queue.command(value, timeoutMs, settled))
+      : Promise.reject(new Error('matrix_not_ready'))
   },
   grantable: () => {
     const humanHost = hosts.get('human')
@@ -2133,6 +2231,7 @@ let account: MatrixAccount
 const teamSpaceWave2 = teamSpaceWave2CapabilityCache(() =>
   account.teamSpaceWave2('capabilities', teamSpaceWave2Routes.capabilities(), AbortSignal.timeout(15_000)))
 
+let agentComputer: ReturnType<typeof registerMatrixAgentComputerIpc> | undefined
 let stopAgentScreen: (() => void) | undefined
 let lastAgentScreenScope: string | undefined
 
@@ -2140,6 +2239,14 @@ function agentScreenScope(): string | undefined {
   const scope = !closing && account?.appScope()
 
   return scope ? JSON.stringify([scope.accountKey, scope.generation]) : undefined
+}
+
+/** The hub resolves this native grant to the device and independently checks the owner principal. */
+async function readAgentDisplayOwner() {
+  const { principal: ownerPrincipal } = await account.readDomain(false)
+  const { userId, deviceId, accessToken } = account.sdkConfiguration()
+
+  return { ownerPrincipal, userId, deviceId, accessToken }
 }
 
 /** The root encrypted credential file; subscription keys take an account-scoped view of it. */
@@ -2281,7 +2388,15 @@ let desktopServices: MatrixDesktopServices | undefined
 /** Restart-to-update continuity: the progress window, the saved place, and what the last Restart left. */
 let stagedRecoveryFailed = false
 let previousUpdateBounds: UpdateHandoffBounds | null = null
-let updateShutdownSafe = false
+/** Why the update quit was not clean (runtime-drain.ts `matrixShutdownCause`), or null when it was. */
+let updateShutdownCause: string | null = 'not_drained'
+/** The teardown step still running, for a quit that hit its deadline before teardown settled (`not_drained`). */
+let updateTeardownPending: (() => string) | undefined
+/**
+ * A security write still running, or failed, at the check after the drain (Sol R2 P1 #1), or the account the attempt was
+ * bound to no longer active (Sol R3 P1 #3): the install is skipped.
+ */
+let updateSecurityCause: AfterDrainCause | null = null
 let updateDraining = false
 let matrixApps: ReturnType<typeof createMatrixApps> | undefined
 /** Self-work slice A: the Work page, its server and the assistants' route, for the signed-in account (main-work.ts). */
@@ -2294,9 +2409,15 @@ let outcomeStore: EncryptedStore
 let pendingMatrixDrafts: PendingMatrixDrafts | undefined
 let documents: MatrixRoomDocuments
 const documentClose = new MatrixDocumentClose()
-let pendingUpdateSwap: { currentOwner: () => boolean; prepare: (phase: (next: RestartPreparePhase) => void) => Promise<void>; run: () => Promise<void>; refused: (code: string) => void } | null = null
-/** The coded cause of the last refused update-restart preparation, for `pendingUpdateSwap.refused`. */
-let updateRefusalCode: string = RESTART_REFUSAL.documentUnsaved
+
+let pendingUpdateSwap: (BoundRestart & {
+  prepare: (phase: (next: RestartPreparePhase) => void) => Promise<void>
+  run: () => Promise<void>
+  refused: (code: string, open?: readonly RestartOpenWork[]) => void
+}) | null = null
+
+/** The last refused update-restart preparation, for `pendingUpdateSwap.refused`: its code and any open work it named. */
+let updateRefusal: { code: string; open?: readonly RestartOpenWork[] } = { code: 'unexpected_error' }
 /** Drive tasks between their first check and their last file grant: a restart interrupts them (`interruptible`). */
 let driveTasksInFlight = 0
 
@@ -4471,6 +4592,21 @@ function petScopeToken() {
 }
 
 /**
+ * Main's own live binding for a panel management command on `appId` (app-manage-target.ts): the
+ * account generation the renderer sees as `petScope`, the signed-in device, the open room and the
+ * app version in the current catalog. Null while any of them is unknown, which matches nothing.
+ */
+function liveManageTarget(appId: string): MatrixAppManageTarget | null {
+  const scope = petScopeToken()
+  const identity = state.identity
+  const version = matrixApps?.snapshot().apps.find(app => app.app_id === appId)?.app_version_id
+
+  return scope && identity && version
+    ? { scope, userId: identity.userId, deviceId: identity.deviceId, roomId: state.roomId, appVersionId: version }
+    : null
+}
+
+/**
  * The signed-in person's platform principal (`/me`), kept per pet scope. A pet read is portable
  * (account.ts `agentPet`: no executor enrollment needed), but its scope took the owner from this
  * Mac's executor enrollment for the agent, so a Mac without a matching one (a cloud agent made on
@@ -5481,7 +5617,7 @@ function isolationBusy(): boolean {
   return Boolean(
     anyOperation() ||
     domainOperation ||
-    securityPending ||
+    securityQueue.pending ||
     closing ||
     isolationPolicy?.changing ||
     state.security?.recovery === 'working' ||
@@ -5491,22 +5627,54 @@ function isolationBusy(): boolean {
 }
 
 /**
- * The only local state that holds an update restart (restart-refusal.ts `updateRestartGate`): an account write in flight,
- * or a browser download. Agent runs, waiting turns, runs on other Macs, message sends and verifications do not: they
- * are drained, resumed or re-sent across the restart, as T3 Code's own updater assumes.
+ * The only local state that holds an update restart (restart-refusal.ts `updateRestartGate`): an account or security
+ * write in flight, never bypassed by Restart anyway. A sign-in waits within the attempt's one deadline; a security write
+ * waits until it finishes, up to a minute, and a failure is named (`waitForRestartWrites`). Agent runs, waiting turns,
+ * runs on other Macs, message sends and verifications do not hold it: they are drained, resumed or re-sent across the
+ * restart, as T3 Code's own updater assumes. Open work is a warning with Restart anyway (`prepareUpdateRestart`).
  */
 function updateRestartRefusal(): string | null {
   return updateRestartGate({
-    accountWrite: Boolean(
-      (operation && !appOperation) || profileSelection || lifecycle?.busy || domainOperation || securityPending ||
-      isolationPolicy?.changing || state.security?.recovery === 'working'
-    ),
-    browserDownloads: matrixConsumerBrowser.hasActiveDownloads(),
+    accountWrite: Boolean((operation && !appOperation) || profileSelection || lifecycle?.busy || domainOperation),
+    securityWrite: Boolean(securityQueue.pending || isolationPolicy?.changing || state.security?.recovery === 'working'),
     agents: allAgents().map(each => ({
       invocation: each.invocation, operation: each.operation, executionPending: each.localTurns?.executionPending
     })),
     verification: state.security?.verification?.state
   })
+}
+
+/** The recovery step's state at the last read, so a `working` → `failed` change counts as a failed security write. */
+let restartRecoverySeen: MatrixSecurity['recovery'] | undefined
+
+/** What a waiting Restart reads each poll (restart-refusal.ts `waitForRestartWrites`). */
+function restartWrites(): RestartWrites {
+  const recovery = state.security?.recovery
+
+  if (restartRecoverySeen === 'working' && recovery === 'failed') {securityQueue.failed()}
+  restartRecoverySeen = recovery
+
+  return { gate: updateRestartRefusal(), failures: securityQueue.failures }
+}
+
+/**
+ * A Restart request's binding, taken at the press (Sol R2 P1 #3), before the updater refreshes its feed or waits on
+ * another update action: the account active now, and the security failures so far. Revalidated at admission and after
+ * every wait (restart-refusal.ts `settleRestart`).
+ */
+function restartBinding(): RestartBinding {
+  const scope = account?.appScope()
+  const identity = state.identity
+
+  return {
+    currentOwner: () => {
+      const active = account?.appScope()
+
+      return active?.accountKey === scope?.accountKey && active?.generation === scope?.generation &&
+        identity?.userId === state.identity?.userId && identity?.deviceId === state.identity?.deviceId
+    },
+    failuresBefore: restartWrites().failures
+  }
 }
 
 function isolationView(): MatrixSnapshot['deviceIsolation'] {
@@ -6562,7 +6730,12 @@ const appMenu = createMatrixAppMenu({
   packaged: app.isPackaged,
   updates: app.isPackaged && process.platform === 'darwin' && process.arch === 'arm64',
   checkForUpdates: locale => void checkForUpdatesFromMenu(locale),
-  website: () => void shell.openExternal(MATRIX_MENU_WEBSITE)
+  website: () => void shell.openExternal(MATRIX_MENU_WEBSITE),
+  // MatrixRTC D4: Hide (⌘H) ends a call before the app hides; macOS app-hide has no Electron event.
+  hide: () => {
+    callWindow.hold('hidden')
+    app.hide()
+  }
 })
 
 /**
@@ -6664,6 +6837,64 @@ const atumKeepAwake = createAtumKeepAwake(powerSaveBlocker, {
     }
   }
 })
+
+// MatrixRTC D4: assistant microphone sessions, bounded by the longest assistant recording.
+const assistantMic = new AssistantMicGate(Math.max(MATRIX_VOICE_MAX_RECORDING_SECONDS * 1000, MATRIX_VOICE_MAX_MS) + 10_000)
+
+// MatrixRTC D4 (plan §3.8, §3.9): calls are off until the SDK window reports an eligible session.
+const callWindow = new MatrixCallWindowPolicy({
+  allowlist: compiledSfuOrigins(
+    rtcDevOrProofBuild({
+      isPackaged: app.isPackaged,
+      proofMarker: existsSync(path.join(assets, RTC_PROOF_BUILD_MARKER)),
+      proofFlag: process.env.ATUM_RTC_PROOF,
+      server: config.server
+    })
+  ),
+  keepAwake: createKeepAwake(powerSaveBlocker, 'prevent-display-sleep'),
+  createChannel: () => new MessageChannelMain(),
+  sdk: () => hosts.get('human')?.window.webContents,
+  ui: () => ui?.webContents,
+  assistantMicBusy: () => assistantMic.busy(),
+  log: line => console.warn(line)
+})
+
+// A document's CSP changes only by reloading it. Readiness drops before the reload starts.
+function refreshUiCallCsp() {
+  const window = ui
+
+  if (!closing && window && !window.isDestroyed() && callWindow.uiCspStale()) {
+    callWindow.navigationStarted(window.webContents, 'ui_reloaded')
+    window.webContents.reload()
+  }
+}
+
+/** Tracks each Matrix window's main document; a reload, crash or close takes the active call down. */
+function watchCallWindow(contents: Electron.WebContents, reloaded: 'ui_reloaded' | 'sdk_reloaded') {
+  // A UI document that goes away takes its assistant captures with it.
+  const gone = () => reloaded === 'ui_reloaded' && assistantMic.reset()
+
+  contents.on('did-start-navigation', details => {
+    if (details.isMainFrame && !details.isSameDocument) {
+      callWindow.navigationStarted(contents, reloaded)
+      gone()
+    }
+  })
+  contents.on('did-fail-load', (_event, _code, _description, _url, isMainFrame) => {
+    if (isMainFrame) {
+      callWindow.navigationFailed(contents, reloaded)
+    }
+  })
+  contents.on('did-finish-load', () => callWindow.documentLoaded(contents, reloaded === 'ui_reloaded' ? 'ui' : 'sdk'))
+  contents.on('render-process-gone', () => {
+    callWindow.release(contents, reloaded)
+    gone()
+  })
+  contents.on('destroyed', () => {
+    callWindow.release(contents, reloaded === 'ui_reloaded' ? 'ui_closed' : 'sdk_closed')
+    gone()
+  })
+}
 
 function matrixKeepAwakePath(): string {
   return path.join(app.getPath('userData'), 'keep-awake.json')
@@ -8056,6 +8287,8 @@ function publish(next: MatrixSnapshot) {
     officialAccounts: official?.accounts,
     founder: matrixFounderView(official, next.founderChat, next.identity?.userId)
   }
+  // Revoke even when a room or device changes without any further tool frames.
+  agentComputer?.reconcile()
   cachedRoster = cachedRosterView(state, explicitDomainRevoked)
 
   if (!state.identity && !closing && account) {
@@ -9023,7 +9256,8 @@ async function checkOwnerReaderTrust(): Promise<boolean> {
         return pending
       }
 
-      await crossSignCurrentOwnerReader({ owner, current })
+      // In the security queue (Sol R2 P1 #1): counted, so a Restart waits on it, and deferred once an update quit began.
+      await serializeSecurity(() => crossSignCurrentOwnerReader({ owner, current }))
       signedOwnerReaders.add(key)
     }
 
@@ -9238,20 +9472,12 @@ function ensureAgentTrust(
     } else if (unlocked.state === 'needs_key') {
       throw new Error('matrix_owner_recovery_required')
     } else {
+      // Never start a new recovery write during an update quit.
+      if (securityQueue.quitting) {throw new Error(SECURITY_DEFERRED)}
+
       // A first Mac's account has no recovery yet: it is made and kept here now, so the first
       // hello never waits on it (owner-recovery.ts); the person writes it down later.
-      ownerKey = await ensureMatrixOwnerRecovery({
-        remembered: () => keptOwnerKey(humanHost!.identity)?.key,
-        storage: () => state.security?.storage,
-        command: value => humanHost!.queue.command(value, 120_000),
-        remember: key => {
-          retainOwnerKey(humanHost!.identity, key, { source: 'created', custody: 'device' })
-          ownerKeyChanged()
-          console.warn('[Matrix] recovery key made and kept on this Mac')
-          publish(state)
-        },
-        assertCurrent
-      })
+      ownerKey = await ensureMatrixOwnerRecovery(ownerRecoveryPort(humanHost!, assertCurrent))
 
       if (!ownerKey) {
         throw new Error('matrix_owner_recovery_required')
@@ -11699,6 +11925,13 @@ async function stopHost(role: MatrixHostRole) {
   }
 
   if (role === 'human') {
+    // Sign-out or a human host stop: calls go off for the session and the UI drops its SFU origins.
+    callWindow.end('sign_out')
+
+    if (callWindow.setEnabled(false)) {
+      refreshUiCallCsp()
+    }
+
     humanPrepared = false
     resetDeviceControlReadyChecks()
     documents?.reset()
@@ -11862,28 +12095,20 @@ async function lockWindow(window: BrowserWindow, url: string, host: 'ui' | 'sdk'
   }
 
   // UI guests are validated by the existing consumer-browser controller. The
-  // hidden SDK window never gains a guest capability.
-  const mediaAllowed = (
-    contents: Electron.WebContents | null,
-    permission: string,
-    details: { isMainFrame?: boolean; requestingUrl?: string; mediaTypes?: unknown; mediaType?: unknown }
-  ) =>
-    matrixVoiceFramePermission({
-      trustedContents: host === 'ui' && contents === ui?.webContents && contents === window.webContents,
-      currentConsent:
-        Boolean(microphoneConsent?.()) &&
-        (process.platform !== 'darwin' || systemPreferences.getMediaAccessStatus('microphone') === 'granted'),
-      permission,
-      uiUrl: UI_URL,
-      details
-    })
-
-  window.webContents.session.setPermissionRequestHandler((contents, permission, callback, details) =>
-    callback(mediaAllowed(contents, permission, details))
-  )
-  window.webContents.session.setPermissionCheckHandler((contents, permission, _origin, details) =>
-    mediaAllowed(contents, permission, details)
-  )
+  // hidden SDK window never gains a guest capability. One media purpose at a time (call-permissions.ts).
+  bindMatrixMediaPermissions(window.webContents.session, {
+    uiUrl: UI_URL,
+    trusted: contents => host === 'ui' && contents === ui?.webContents && contents === window.webContents,
+    purpose: () =>
+      host === 'ui'
+        ? matrixMediaPurpose({
+            callActive: callWindow.callActive(),
+            assistantConsent:
+              Boolean(microphoneConsent?.()) &&
+              (process.platform !== 'darwin' || systemPreferences.getMediaAccessStatus('microphone') === 'granted')
+          })
+        : 'none'
+  })
 
   if (!(await window.webContents.session.protocol.isProtocolHandled('atum-matrix'))) {
     window.webContents.session.protocol.handle('atum-matrix', async request => {
@@ -11900,12 +12125,17 @@ async function lockWindow(window: BrowserWindow, url: string, host: 'ui' | 'sdk'
         return new Response(null, { status: 404 })
       }
 
+      // Captured before the fetch: a response for an older UI navigation can never commit.
+      const callSources = host === 'ui' ? callWindow.uiConnectSources() : []
+      const uiNavigation = callWindow.uiNavigation()
       const response = await net.fetch(pathToFileURL(target).href)
       const headers = new Headers(response.headers)
-      headers.set(
-        'Content-Security-Policy',
-        `default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: atum-look:; font-src 'self' data:; media-src ${host === 'ui' ? 'data: blob:' : "'none'"}; connect-src ${host === 'sdk' ? `'self' ${new URL(config.server).origin}` : "'none'"}; worker-src 'self' blob:; base-uri 'none'; form-action 'none'; frame-src 'none'`
-      )
+
+      if (host === 'ui' && target.endsWith('.html')) {
+        callWindow.uiDocumentServed(callSources.join(' '), uiNavigation)
+      }
+
+      headers.set('Content-Security-Policy', matrixWindowCsp(host, new URL(config.server).origin, callSources))
 
       if (target.endsWith('.wasm')) {
         headers.set('Content-Type', 'application/wasm')
@@ -12121,6 +12351,10 @@ async function startHost(role: MatrixHostRole, options: { preserveRuntime?: bool
     host.queue.close()
 
     return
+  }
+
+  if (role === 'human') {
+    watchCallWindow(target.webContents, 'sdk_reloaded')
   }
 
   target.webContents.on('render-process-gone', (_event, details) => {
@@ -18411,6 +18645,9 @@ function endChatSession(): Promise<void> {
     resetDeviceControlReadyChecks()
     deviceControlOwner = undefined
     matrixDeviceStopFence?.('sign_out')
+    // RD-7 §7.1: synchronously fence Work phone admission & clear statement BEFORE awaiting SSH disconnect.
+    work?.beginSignOut(deviceIdentity?.enrollment()?.deviceServiceId)
+    agentComputer?.stop()
     await nativeMacSsh?.disconnect().catch(() => console.warn('[Device] native SSH revoke pending after session end'))
     const workDevice = deviceIdentity?.enrollment()?.deviceServiceId
     deviceIdentity?.signOut('sign_out')
@@ -18598,12 +18835,19 @@ async function checkForUpdatesFromMenu(locale: DesktopLocale) {
   const choice =
     ui && !ui.isDestroyed() ? await dialog.showMessageBox(ui, options) : await dialog.showMessageBox(options)
 
-  if (answer.restart && choice.response === 0 && !await services.restart(status.update.version ?? undefined) && !closing) {
-    // Never a silent no-op: the sidebar's update dialog names the cause (copy.ts `restartRefusal`).
-    const copy = matrixUpdateCheckCopy(locale)
-    const refused = { type: 'info' as const, message: copy.refused, buttons: [copy.ok] }
+  const version = status.update.version ?? undefined
 
-    await (ui && !ui.isDestroyed() ? dialog.showMessageBox(ui, refused) : dialog.showMessageBox(refused))
+  if (answer.restart && choice.response === 0 && !await services.restart(version) && !closing) {
+    // Never a silent no-op: a warning offers Restart anyway, a write Try again; any other refusal points at the sidebar.
+    const after = services.status()
+    const refusedAnswer = matrixRestartRefusedMessage({ locale, refusal: after.restartRefusal, openWork: after.restartOpenWork })
+    const refused = { type: 'info' as const, message: refusedAnswer.message, buttons: refusedAnswer.buttons, defaultId: 0, cancelId: refusedAnswer.buttons.length - 1 }
+    const second = await (ui && !ui.isDestroyed() ? dialog.showMessageBox(ui, refused) : dialog.showMessageBox(refused))
+
+    // Restart anyway for open work; Try again after a sign-in or security write, which is never overridden.
+    if ((refusedAnswer.anyway || refusedAnswer.retry) && second.response === 0 && !closing) {
+      void services.restart(version, refusedAnswer.anyway)
+    }
   }
 }
 
@@ -18670,7 +18914,8 @@ async function start() {
     updateJournal.toVersion === app.getVersion() && !markerExists(handoffDirectory, 'shown') ? updateJournal : undefined
   const plannedWork = unconfirmedSwap?.work !== undefined ? unconfirmedSwap : undefined
 
-  let admittedUpdateOwner: (() => boolean) | undefined
+  /** The admitted restart, bound to its request and the account it started on (restart-refusal.ts `BoundRestart`). */
+  let admittedUpdate: BoundRestart | undefined
   desktopServices = new MatrixDesktopServices({
     configPath: path.join(process.resourcesPath, 'atum-desktop-services.json'),
     applicationIdentifier: 'com.atum.matrix-candidate',
@@ -18682,12 +18927,14 @@ async function start() {
     supported: process.platform === 'darwin' && process.arch === 'arm64' && !stagedRecoveryFailed,
     resources: process.resourcesPath,
     currentChannel: appUpdaterReleaseChannel(process.resourcesPath),
-    // Only an account write in flight (seconds) holds an update restart; runs resume across it (updateRestartRefusal).
-    busy: () => updateRestartRefusal() === RESTART_REFUSAL.accountBusy,
+    // Only a sign-in or security write in flight holds an update restart; runs resume across it (updateRestartRefusal).
+    busy: () => updateRestartRefusal() !== null,
+    securityBusy: () => updateRestartRefusal() === RESTART_REFUSAL.securityBusy,
     // Not a refusal: the window shows T3 Code's "running tasks will be interrupted" before Restart.
     interruptible: () => driveTasksInFlight > 0 || allAgents().some(each => Boolean(each.invocation?.roomId)),
-    admit: async expectedVersion => {
-      admittedUpdateOwner = undefined
+    restartBinding,
+    admit: async (expectedVersion, attempt) => {
+      admittedUpdate = undefined
       // A refusal is a code: main.log names it and the window says it (copy.ts `restartRefusal`).
       const refuse = (code: string) => {
         console.warn(restartRefusalLine('admit', new Error(code)))
@@ -18697,12 +18944,17 @@ async function start() {
 
       if (!signedStageEnabled()) {return refuse(RESTART_REFUSAL.unavailable)}
 
-      const gate = updateRestartRefusal()
+      // Bound at the press (desktop-services.ts `restart`, Sol R2 P1 #3) to the account then active: one that changed
+      // while the updater refreshed its feed or waited on another action refuses here, never silently adopted. An
+      // install no request owns is bound now.
+      const bound: BoundRestart = { attempt, ...attempt.binding ?? restartBinding() }
+
+      // A sign-in or security write in flight holds Restart, Restart anyway or not ("Finishing security setup…",
+      // status `securityBusy`); it restarts by itself when the write is done, or names a failure (restart-refusal.ts).
+      // Every bound counts from the press; the owner is checked before and after every wait (`admitRestart`).
+      const gate = await admitRestart(bound, restartWrites)
 
       if (gate) {return refuse(gate)}
-
-      const scope = account?.appScope()
-      const identity = state.identity
 
       try {
         await stage.assertPrepared(expectedVersion)
@@ -18710,53 +18962,56 @@ async function start() {
         return 'stage-lost'
       }
 
-      const currentOwner = () => {
-        const active = account?.appScope()
-
-        return active?.accountKey === scope?.accountKey && active?.generation === scope?.generation &&
-          identity?.userId === state.identity?.userId && identity?.deviceId === state.identity?.deviceId
-      }
-
-      if (!currentOwner()) {return refuse(RESTART_REFUSAL.ownerChanged)}
-
-      const recheck = updateRestartRefusal()
+      const recheck = await settleRestart(bound, restartWrites)
 
       if (recheck) {return refuse(recheck)}
 
-      admittedUpdateOwner = currentOwner
+      admittedUpdate = bound
 
       return null
     },
     native: {
       stage,
       install: () => new Promise<void>((resolve, reject) => {
-        const currentOwner = admittedUpdateOwner
-        admittedUpdateOwner = undefined
+        const admitted = admittedUpdate
+        admittedUpdate = undefined
 
-        if (pendingUpdateSwap || closing || !currentOwner?.()) {
+        if (pendingUpdateSwap || closing || !admitted?.currentOwner()) {
           reject(new Error('Restart is no longer available. Try again.'))
 
           return
         }
 
-        updateShutdownSafe = false
+        updateShutdownCause = 'not_drained'
+        updateTeardownPending = undefined
+        updateSecurityCause = null
+        // The update quit begins: no new security work starts until the next launch, or until this quit is refused
+        // (Sol R2 P1 #1). Writes already running finish and are waited on (`prepare`, and again after the drain).
+        securityQueue.beginUpdateQuit()
         let workUpdate: StagedWorkUpdate | null = null
         pendingUpdateSwap = {
-          currentOwner,
+          ...admitted,
           async prepare(phase) {
-            // Coded so main.log and the window both name the cause (restart-refusal.ts, copy.ts `restartRefusal`).
-            phase('local_work')
-
-            if (state.terminals?.some(terminal => terminal.open)) {throw new Error(RESTART_REFUSAL.terminalOpen)}
-
-            if (!await matrixConsumerBrowser.canRestartForUpdate()) {throw new Error(RESTART_REFUSAL.browserBusy)}
-
-            phase('work')
-            workUpdate = await work?.prepareUpdate(stage.preparedResources()) ?? null
+            // Open work is a warning, named all at once, with Restart anyway (restart-refusal.ts
+            // `prepareUpdateRestart`); Work's own refusals still refuse. main.log and the window both name the cause.
+            workUpdate = await prepareUpdateRestart({
+              saveDocuments: () => prepareDocumentClose(true),
+              terminals: () => state.terminals?.filter(terminal => terminal.open).length ?? 0,
+              downloads: () => matrixConsumerBrowser.activeDownloads(),
+              // Pages and input only: downloads are counted on their own, and both are named (Sol R1 P2).
+              browserIdle: () => matrixConsumerBrowser.canRestartForUpdate({ ignoreDownloads: true }),
+              prepareWork: async allowTerminal => await work?.prepareUpdate(stage.preparedResources(), allowTerminal) ?? null
+            }, admitted.attempt.anyway, phase)
           },
           async run() {
             try {
-              if (!updateShutdownSafe) {throw new Error('Local services did not finish shutting down.')}
+              // Coded, so the next launch says why the update didn't install and offers Retry (t3-updates/service.ts
+              // `installFailureCause`). The swap mechanics are unchanged.
+              // A quit that hit its deadline names the step still running rather than `not_drained` (Sol R1 P2).
+              const cause = updateSecurityCause ??
+                (updateShutdownCause === 'not_drained' ? updateTeardownPending?.() ?? updateShutdownCause : updateShutdownCause)
+
+              if (cause) {throw new Error(`update_shutdown_unclean step=${cause}`)}
 
               if (ui && !ui.isDestroyed() && !ui.isFullScreen()) {
                 saveUpdateBounds(handoffDirectory, ui.getNormalBounds())
@@ -18781,10 +19036,13 @@ async function start() {
               app.exit(0)
             }
           },
-          refused: code => {
+          refused: (code, open) => {
+            // This quit is not happening: the security work it held back runs now.
+            securityQueue.endUpdateQuit()
             work?.cancelPreparedUpdate()
-            // The updater logs this as the install failure's cause; the window reads the same code from status.
-            desktopServices?.restartRefused(code)
+            // The updater logs this as the install failure's cause; the window reads the same code (and the open work
+            // it names, for Restart anyway) from status.
+            desktopServices?.restartRefused(code, open)
             reject(new Error(code))
           }
         }
@@ -20390,6 +20648,32 @@ async function start() {
       }
     })
   )
+  agentComputer = registerMatrixAgentComputerIpc(ipcMain, {
+    assertSender: event => requireMatrixCaller(event, ui?.webContents, UI_URL),
+    scope: agentScreenScope,
+    snapshot: () => state,
+    device: () => account.identity(),
+    placement: ({ roomId, agentPrincipal }) => {
+      const agent = agentOfRoom(roomId)
+
+      if (!agent || agent.closed || agent.agentPrincipal !== agentPrincipal || isActivelyMovingAgent(agent)) {return}
+
+      return { cloudRoute: isCloudOnlyAgent(agent) || isCloudAgent(agent), role: cloudAgentMacRole(agent) }
+    },
+    credentials: async () => {
+      const host = hosts.get('human')
+      const owner = account.identity()
+
+      if (!config.domain || operation || sessionEnding || !host || !owner ||
+          host.identity.userId !== owner.userId || host.identity.deviceId !== owner.deviceId) {
+        throw new Error('matrix_not_ready')
+      }
+
+      // Like Screen this is a read. The controller independently checks its owner-DM record.
+      // A turn admission would also exclude the platform's verified untyped signup room.
+      return readAgentDisplayOwner()
+    }
+  })
   stopAgentScreen = registerMatrixAgentScreenIpc(ipcMain, {
     assertSender: event => requireMatrixCaller(event, ui?.webContents, UI_URL),
     scope: agentScreenScope,
@@ -20403,12 +20687,7 @@ async function start() {
         !room.assistant || !isAssistantRoom(room, identity.userId, agent.userId)
       ) {return undefined}
 
-      // As with S1 source-authority, use the native owner's own Matrix/MAS grant.
-      // The hub resolves the token to this Matrix device and checks the owner principal itself.
-      const { principal: ownerPrincipal } = await account.readDomain(false)
-      const { userId, deviceId, accessToken } = account.sdkConfiguration()
-
-      return { ownerPrincipal, userId, deviceId, accessToken }
+      return readAgentDisplayOwner()
     },
     matrixDevice: () => account.sdkConfiguration(),
     continue: async ({ roomId, request }, transactionId) => {
@@ -20800,7 +21079,37 @@ async function start() {
   })
   ipcMain.handle(MATRIX_VOICE_IPC.microphone, async (event, roomId: unknown, mode: unknown) => {
     requireMatrixCaller(event, ui?.webContents, UI_URL)
+
+    // MatrixRTC D4: the renderer's capture in this room ended. Only that room's hold is released,
+    // and consent goes only when the consented room holds no capture any more.
+    if (mode === 'release') {
+      assistantMic.release(roomId)
+
+      if (microphoneConsentRoom === roomId && !assistantMic.held(roomId)) {
+        microphoneConsent = undefined
+      }
+
+      return false
+    }
+
     microphoneConsent = undefined
+
+    // MatrixRTC D4: the assistant never captures during a call (one media purpose at a time).
+    if (callWindow.callActive()) {
+      return false
+    }
+
+    // While this request is in flight a call cannot start (AssistantMicGate).
+    const requestDone = assistantMic.request()
+
+    try {
+      return await requestMicrophoneConsent(roomId, mode)
+    } finally {
+      requestDone()
+    }
+  })
+
+  async function requestMicrophoneConsent(roomId: unknown, mode: unknown) {
     const owner = hosts.get('human')
 
     const voiceNoteCurrent = () =>
@@ -20818,13 +21127,68 @@ async function start() {
 
     const granted = process.platform !== 'darwin' || (await systemPreferences.askForMediaAccess('microphone'))
 
-    if (!granted || !isCurrent()) {
+    if (!granted || !isCurrent() || callWindow.callActive()) {
       return false
     }
 
     microphoneConsent = isCurrent
+    microphoneConsentRoom = String(roomId)
+    assistantMic.granted(String(roomId))
 
     return true
+  }
+
+  // MatrixRTC D4: only the human SDK window reports eligibility and transports; only the UI window
+  // starts a call, in a room the person has joined. Neither path touches assistant consent.
+  const requireCallSdk = (event: Electron.IpcMainInvokeEvent) => {
+    if (requireHost(event)[0] !== 'human') {
+      throw new Error('matrix_ipc_denied')
+    }
+  }
+
+  ipcMain.handle(MATRIX_CALL_WINDOW_IPC.policy, (event, enabled: unknown) => {
+    requireCallSdk(event)
+
+    if (callWindow.setEnabled(enabled === true)) {
+      refreshUiCallCsp()
+    }
+
+    return callWindow.enabled()
+  })
+  ipcMain.handle(MATRIX_CALL_WINDOW_IPC.transport, (event, url: unknown) => {
+    requireCallSdk(event)
+    const admitted = callWindow.admitTransport(url)
+
+    if (!admitted) {
+      refreshUiCallCsp()
+    }
+
+    return admitted
+  })
+  ipcMain.handle(MATRIX_CALL_WINDOW_IPC.begin, (event, roomId: unknown) => {
+    requireMatrixCaller(event, ui?.webContents, UI_URL)
+
+    if (state.state !== 'ready' || !state.rooms.some(room => room.id === roomId && room.membership === 'join')) {
+      return 'not_joined'
+    }
+
+    const admission = callWindow.start(roomId)
+
+    // A call revokes assistant consent: after the call the assistant asks again.
+    if (admission === 'started') {
+      microphoneConsent = undefined
+    }
+
+    return admission
+  })
+  ipcMain.handle(MATRIX_CALL_WINDOW_IPC.end, event => {
+    if (event.sender === ui?.webContents) {
+      requireMatrixCaller(event, ui.webContents, UI_URL)
+    } else {
+      requireCallSdk(event)
+    }
+
+    callWindow.end('hangup')
   })
 
   const nativeHelper = path.join(assets, 'atum-app-window').replace('app.asar/', 'app.asar.unpacked/')
@@ -21813,6 +22177,8 @@ async function start() {
       lookAssets,
       // The setup card's link confirms by itself only while this fresh read shows consent.
       botStatus: slug => account.appBotRequest(slug, 'read'),
+      // Withdraw consent; `current` is the management dialog's binding, re-checked at dispatch.
+      botRevoke: (slug, current) => account.appBotRequest(slug, 'revoke', undefined, { current }),
       // A catalog that could not be read is read again in the background (app-workspace.ts).
       schedule: (run, ms) => {
         const timer = setTimeout(run, ms)
@@ -22036,6 +22402,7 @@ async function start() {
       },
       deviceEnrollmentEpoch: () => deviceIdentity?.enrollment()?.enrollmentEpoch,
       localDeviceServiceId: () => deviceIdentity?.enrollment()?.deviceServiceId,
+      deviceSigner: () => deviceIdentity?.identitySigner() ?? null,
       deviceServicesEndpoint: () => `${domain.resource}/device-services`,
       bearer: options => {
         let retried = false
@@ -22298,6 +22665,12 @@ async function start() {
   })
 
   await lockWindow(ui, UI_URL, 'ui')
+  watchCallWindow(ui.webContents, 'ui_reloaded')
+  // Closing or hiding the window ends a call at once: no camera behind a hidden window.
+  ui.on('close', () => callWindow.end('ui_closed'))
+  ui.on('hide', () => callWindow.hold('hidden'))
+  ui.on('show', () => callWindow.releaseHold('hidden'))
+  ui.on('focus', () => callWindow.releaseHold('hidden'))
   ipcMain.on(MATRIX_WINDOW_CHANNELS.documentCloseReady, (event, id: unknown, ok: unknown) => {
     try {
       requireMatrixCaller(event, ui?.webContents, UI_URL)
@@ -22709,7 +23082,7 @@ async function start() {
         // The person's device unlocks by itself once its account's recovery is known
         // (owner-unlock.ts): after the first sync, after a new sign-in, after a key arrives, and
         // again when the identity it verified was replaced while it runs (the reset shows now).
-        if (snapshot.state === 'ready' && snapshot.security?.storage === 'present' && ownerUnlockDue(host, snapshot)) {
+        if (ownerUnlockDue(host, snapshot)) {
           void unlockOwner('sync')
         }
 
@@ -22817,6 +23190,8 @@ async function start() {
         action?: unknown
         /** `appConnection` begin only: the setup card's flow confirms on the gated return. */
         autoConfirm?: unknown
+        /** `appConnection` disconnect and `appBotRevoke`: the management dialog's binding. */
+        expect?: unknown
         command?: unknown
         deviceId?: unknown
         roomId?: string
@@ -22981,6 +23356,19 @@ async function start() {
         })
       }
 
+      if (request?.kind === 'contacts') {
+        return handleMatrixContactsRequest(request, {
+          event,
+          ui: ui?.webContents,
+          uiUrl: UI_URL,
+          closing,
+          available: () => Boolean(config.domain && state.identity && account.appScope()),
+          currentIdentity: () => state.identity,
+          request: (action, expectedIdentity) =>
+            account.contacts(action, AbortSignal.timeout(15_000), expectedIdentity)
+        })
+      }
+
       if (request?.kind === 'founder-contact') {
         return handleMatrixFounderContact({
           event,
@@ -23093,6 +23481,36 @@ async function start() {
                     : account.companyProjectBrain(value, AbortSignal.timeout(15_000))
           }
         )
+      }
+
+      if (request?.kind === 'company-people-roles-read') {
+        return handleMatrixCompanyPeopleRolesRead(request, {
+          event,
+          ui: ui?.webContents,
+          uiUrl: UI_URL,
+          enabled: config.companyWorkspace === true,
+          closing,
+          isClosing: () => closing,
+          available: () => Boolean(config.domain && state.identity && account.appScope()),
+          currentIdentity: () => state.identity,
+          read: (companyId, expectedIdentity) =>
+            account.companyPeopleRolesRead(companyId, AbortSignal.timeout(15_000), expectedIdentity)
+        })
+      }
+
+      if (request?.kind === 'company-people-roles-update') {
+        return handleMatrixCompanyPeopleRolesUpdate(request, {
+          event,
+          ui: ui?.webContents,
+          uiUrl: UI_URL,
+          enabled: config.companyWorkspace === true,
+          closing,
+          isClosing: () => closing,
+          available: () => Boolean(config.domain && state.identity && account.appScope()),
+          currentIdentity: () => state.identity,
+          updateDescription: (input, expectedIdentity) =>
+            account.companyPeopleRolesUpdateDescription(input, AbortSignal.timeout(15_000), expectedIdentity)
+        })
       }
 
       if (request?.kind === 'company-desktop') {
@@ -24029,21 +24447,21 @@ async function start() {
           }
 
           if (request.kind === 'appBotRevoke') {
-            // The setup card's link flow confirms by itself only while consent stands
-            // (app-connection.ts gate): withdrawing consent ends any flow still open.
-            await matrixApps.connection(id, 'cancel').catch(() => {})
+            // The panel's Withdraw names what its dialog showed (review R1 P1-5): main compares
+            // that with its own live state before anything is sent, and again at dispatch.
+            const target = request.expect === undefined ? undefined : appManageTarget(request.expect)
 
-            // Revocation is a per-app cleanup: withdraw the platform consent and clear
-            // this account's app-view partition, including any guest browser session.
-            const scope = account.appScope()
-            const revoked = account.appBotRequest(descriptor.app, 'revoke')
+            if (target === null) {
+              throw new Error('matrix_command_invalid')
+            }
 
-            const [result] = await Promise.all([
-              revoked,
-              ...(scope ? [appViews.revokeApp({ ...scope, app: descriptor.app })] : [])
-            ])
-
-            return result
+            // Revocation is a per-app cleanup run by the workspace: it ends any open link flow
+            // (that flow confirms by itself only while consent stands), withdraws the platform
+            // consent, clears this account's app-view partition (guest browser session included)
+            // only once the DELETE passes its dispatch check, drops older status reads and reads
+            // the catalog again after the revoke. With a binding the answer keeps the consent and
+            // the clean-up apart (`MatrixAppWithdrawResult`, review R2).
+            return await matrixApps.revokeBot(id, target ? () => !closing && appManageTargetHolds(target, liveManageTarget(id)) : undefined)
           }
 
           if (request.kind === 'appBotConsent') {
@@ -24656,7 +25074,7 @@ async function start() {
         })
       }
 
-      if (['appsRefresh', 'appMenu', 'appHistory', 'appConnection'].includes(request?.kind ?? '')) {
+      if (['appsRefresh', 'appMenu', 'appHistory', 'appConnection', 'appConnectionStatus'].includes(request?.kind ?? '')) {
         // Connect and its later steps say in main.log why they did not start (app-link-log.ts).
         const linkSlug =
           request.kind === 'appConnection' && typeof request.appId === 'string'
@@ -24723,21 +25141,40 @@ async function start() {
             return await matrixApps.history(request.appId, typeof cursor === 'string' ? cursor : null)
           }
 
+          if (request.kind === 'appConnectionStatus') {
+            // Display only: the platform's connection read, with no settle and no flow change.
+            return await matrixApps.connectionStatus(request.appId)
+          }
+
+          const target = request.expect === undefined ? undefined : appManageTarget(request.expect)
+
           if (
             !['read', 'begin', 'confirm', 'cancel', 'disconnect'].includes(String(request.action)) ||
-            (request.autoConfirm !== undefined && (request.autoConfirm !== true || request.action !== 'begin'))
+            (request.autoConfirm !== undefined && (request.autoConfirm !== true || request.action !== 'begin')) ||
+            target === null ||
+            (target !== undefined && request.action !== 'disconnect')
           ) {
             refuse('refused_invalid')
             throw new Error('matrix_app_invalid')
           }
 
-          await matrixApps.connection(
-            request.appId,
+          const appId = request.appId
+
+          // Disconnect answers with its four separate facts (unlink, receipt, proxy and local
+          // cleanup) so the panel shows only what was confirmed, or `not_sent` when the dialog's
+          // binding no longer matches main's live state (checked before any side effect and again
+          // at dispatch). Every other action answers nothing.
+          const outcome = await matrixApps.connection(
+            appId,
             request.action as 'read' | 'begin' | 'confirm' | 'cancel' | 'disconnect',
-            request.autoConfirm === true ? { autoConfirm: true } : undefined
+            request.autoConfirm === true
+              ? { autoConfirm: true }
+              : target
+                ? { current: () => !closing && appManageTargetHolds(target, liveManageTarget(appId)) }
+                : undefined
           )
 
-          return
+          return request.action === 'disconnect' ? outcome : undefined
         } catch (error) {
           refuse(error instanceof AppSurfaceError ? 'refused_app' : 'failed')
 
@@ -27491,7 +27928,8 @@ async function start() {
           requireMatrixDisplayIdentity(input.identity, state.identity)
           requireMatrixDisplayIdentity(input.identity, account.identity())
 
-          if (!isolationPolicy || isolationBusy() || sdkBusy) {
+          // Not once an update quit began: a rebuild stops and restarts the SDK (Sol R2 P1 #1).
+          if (!isolationPolicy || isolationBusy() || sdkBusy || securityQueue.quitting) {
             throw new Error('matrix_device_isolation_pending')
           }
 
@@ -27535,6 +27973,9 @@ async function start() {
 
             return null
           } catch {
+            // A failed rebuild clears `changing`: counted, so a Restart waiting on it names the failure and does not
+            // restart by itself (Sol R2 P1 #2).
+            securityQueue.failed()
             publish({ ...state, state: 'error', error: 'matrix_device_isolation_unavailable', canSend: false })
             throw new Error('matrix_device_isolation_unavailable')
           } finally {
@@ -27719,6 +28160,10 @@ async function start() {
           return serializeSecurity(async () => {
             if (!owner || closing || hosts.get('human') !== owner) {
               throw new Error('matrix_recovery_stale')
+            }
+
+            if (input.kind === 'recoverySetUp' && ownerRecoveryPort(owner, () => {}).pending()) {
+              throw new Error('matrix_recovery_pending')
             }
 
             const key = await owner.queue.command({ kind: 'ownerRecovery', command: input }, 120_000)
@@ -27985,6 +28430,9 @@ async function start() {
           }
 
           case 'signOut': {
+            // MatrixRTC D4: close call admission and end the call before anything below awaits.
+            callWindow.hold('signing_out')
+            assistantMic.reset()
             // The saved roster goes first: a sign-out that fails later is retried, never left readable.
             rosterSnapshotCache?.clear()
             resetOwnerUnlockRetry()
@@ -27994,10 +28442,18 @@ async function start() {
             // WS-4: a local Stop already ran above the operation lock; now that sign-out is really
             // happening, fence with sign_out FIRST, synchronously, before any await (account epoch bump).
             matrixDeviceStopFence?.('sign_out')
+            // RD-7 §7.1: synchronously fence Work phone admission, clear active statement & grants, and
+            // bump scope hub BEFORE awaiting SSH disconnect.
+            // Fall back to `persistentAccountKey()` so explicit local wipe (S10 §8.2) still runs even
+            // when the Atum domain grant was revoked and `appScope()` returns `null`.
+            const signOutAccountKey = account.appScope()?.accountKey ?? account.persistentAccountKey() ?? undefined
+            const preSignOutWorkDevice = deviceIdentity?.enrollment()?.deviceServiceId
+            work?.beginSignOut(preSignOutWorkDevice)
+            agentComputer?.stop()
             // S1 WS-3b: the device fence comes first and is synchronous: the account epoch moves on
             // and the hub connection closes with a signed Stop (WS-4's stop.ts joins it here).
             await nativeMacSsh?.disconnect()
-            const workDevice = deviceIdentity?.enrollment()?.deviceServiceId
+            const workDevice = deviceIdentity?.enrollment()?.deviceServiceId ?? preSignOutWorkDevice
             deviceIdentity?.signOut('sign_out')
             const workRetirement = retireWork(workDevice)
             await ownPresence.offline()
@@ -28093,6 +28549,16 @@ async function start() {
             // Work first, while its server still runs: the assistants' route is cut and what they started is
             // stopped before the account is revoked. A slow server must not hold the sign-out for ever.
             await workRetirement
+            // RD-7 S10 (§8.2): explicit local account wipe ("forget recovery key / remove account from this Mac")
+            // erases per-account phone grants, switches, workspace HMAC secret, and `atum_phone_actions` rows.
+            // Note: Settings › Account › Delete Account (`src/matrix/legal-settings.tsx`) currently opens a
+            // `mailto:` support draft with no in-app server-confirmed deletion endpoint yet; any future
+            // server-confirmed account-deletion handler must also invoke `work?.eraseAccount(...)`.
+            if (request.forgetKey === true && signOutAccountKey) {
+              await work?.eraseAccount({ accountKey: signOutAccountKey, deviceServiceId: workDevice }).catch(() => {
+                console.warn('[Matrix] work_phone_erase_failed')
+              })
+            }
             await account.signOut(async (identity, agentIdentity, others) => {
               await stopSdk()
 
@@ -28169,8 +28635,15 @@ async function start() {
         if (request.kind === 'signOut') {
           // Vault read/write can fail before closeDevice is reached. Local SDK
           // access still closes; never let its next snapshot undo pending logout.
+          const fallbackAccountKey = account.appScope()?.accountKey ?? account.persistentAccountKey() ?? undefined
+          const fallbackWorkDevice = deviceIdentity?.enrollment()?.deviceServiceId
           rosterSnapshotCache?.clear()
-          await retireWork()
+          await retireWork(fallbackWorkDevice)
+          if (request.forgetKey === true && fallbackAccountKey) {
+            await work?.eraseAccount({ accountKey: fallbackAccountKey, deviceServiceId: fallbackWorkDevice }).catch(() => {
+              console.warn('[Matrix] work_phone_erase_failed')
+            })
+          }
           await stopSdk()
           await forgetAgents()
         }
@@ -28214,6 +28687,7 @@ async function start() {
         throw new Error('matrix_operation_failed')
       } finally {
         operation = false
+        callWindow.releaseHold('signing_out')
         sessionChecks.released()
         desktopServices?.refreshBusy()
       }
@@ -28382,6 +28856,8 @@ if (stagedRecovery === 'exiting') {
   // sets `closing`: a launch the person or macOS ends is not a failure (startup-end.ts).
   const quitRequested = trackMatrixQuit(app)
   app.on('before-quit', () => {
+    // MatrixRTC D4: the first quit entry closes call admission and ends the call synchronously.
+    callWindow.hold('quitting')
     workspaceStartup?.stop()
     rosterSnapshotCache?.flush()
   })
@@ -28389,6 +28865,7 @@ if (stagedRecovery === 'exiting') {
     'before-quit',
     createMatrixQuitHandler(
       async () => {
+        callWindow.hold('quitting')
         // Before any await: no silent-unlock retry may fire, or re-arm, during the quit drain.
         resetOwnerUnlockRetry(true)
         // Presence is network best effort; it must not gate local credential saves.
@@ -28422,6 +28899,22 @@ if (stagedRecovery === 'exiting') {
           console.warn('[Matrix] quit drain timed out; checkpointing admitted turns before teardown')
         }
 
+        // After the drain, before the SDK stops (Sol R2 P1 #1): every security write again. New ones have waited since
+        // the quit began (security-queue.ts); one still running is waited on within what is left of the attempt's
+        // one-minute ceiling. Past it, or failed, the update is not installed: the old build relaunches and names the
+        // cause with Try again. The same when the account the attempt was bound to changed during the drain (a
+        // session revocation; Sol R3 P1 #3): `owner`, "the active account changed". Reaching that needs a write that started before the quit and outlived the final check
+        // too, which the final check refuses; it is the backstop, not the path (docs/restart-refusal-honest-1212.md §4f).
+        const draining = pendingUpdateSwap
+
+        if (draining) {
+          const started = performance.now()
+          updateTeardownPending = () => 'security'
+          updateSecurityCause = await securityAfterDrain(draining, restartWrites)
+          updateTeardownPending = undefined
+          console.warn(`[updates] restart phase=security ms=${Math.round(performance.now() - started)} clean=${updateSecurityCause === null}${updateSecurityCause ? ` cause=${updateSecurityCause}` : ''}`)
+        }
+
         // Drive first: once `closing` is set its owner reads as signed out, and a quit must not
         // withdraw Drive's sign-in the way a sign-out does (drive.ts dispose).
         const timedStop = async (phase: string, stop: () => unknown) => {
@@ -28433,6 +28926,7 @@ if (stagedRecovery === 'exiting') {
         const driveStop = timedStop('drive', () => drive?.dispose())
         closing = true
         resetOwnerUnlockRetry()
+        agentComputer?.stop()
         // Quitting is not a revocation: Work's gate closes without a cutoff, then its server stops.
         const workStop = timedStop('work', () => work?.quit())
         ownPresence.stop()
@@ -28467,18 +28961,29 @@ if (stagedRecovery === 'exiting') {
 
         // Credential/SDK shutdown starts beside lease release, never behind it.
         try {
-          const results = await Promise.allSettled([
-            release, clearNativeApps, brainStop, driveStop, deviceStop, workStop, ...jobs,
-            timedStop('sdk', () => account ? account.close(stopSdk) : stopSdk()),
-            matrixConsumerBrowser.releaseConsumerPartitions()
-          ])
+          const steps = [
+            ['lease', release], ['apps', clearNativeApps], ['brain', brainStop], ['drive', driveStop],
+            ['device', deviceStop], ['work', workStop], ...jobs.map(job => ['jobs', job] as const),
+            ['sdk', timedStop('sdk', () => account ? account.close(stopSdk) : stopSdk())],
+            ['browser', matrixConsumerBrowser.releaseConsumerPartitions()]
+          ] as const satisfies readonly (readonly [MatrixTeardownStep, unknown])[]
+
+          const settled = steps.map(() => false)
+
+          // Until every step settles, a quit deadline names the first one still running (`run`).
+          updateTeardownPending = () => steps.find((_, index) => !settled[index])?.[0] ?? 'turn'
+
+          const results = await Promise.allSettled(steps.map(async ([, step], index) => {
+            try {return await step} finally {settled[index] = true}
+          }))
 
           // Judged after the abort and teardown: a turn that crossed the drain deadline and then settled does not
-          // cancel the update when every service stopped cleanly (runtime-drain.ts `matrixShutdownClean`).
-          updateShutdownSafe = await matrixShutdownClean(drained, results)
+          // cancel the update when every service stopped cleanly. An unclean one is named (runtime-drain.ts
+          // `matrixShutdownCause`), so the next launch can say why the update didn't install.
+          updateShutdownCause = await matrixShutdownCause(drained, steps.map(([name], index) => [name, results[index]] as const))
 
-          if (pendingUpdateSwap && !updateShutdownSafe) {
-            console.warn(`[updates] restart phase=shutdown clean=false drain_timed_out=${drained.timedOut}`)
+          if (pendingUpdateSwap && updateShutdownCause) {
+            console.warn(`[updates] restart phase=shutdown clean=false cause=${updateShutdownCause} drain_timed_out=${drained.timedOut}`)
           }
         } finally {
           matrixConsumerBrowser.dispose()
@@ -28490,7 +28995,11 @@ if (stagedRecovery === 'exiting') {
         pendingUpdateSwap = null
 
         if (!success) {
-          swap?.refused(updateRefusalCode)
+          // The checkpoint may have locked an open editor for the quit that is not happening now.
+          if (ui && !ui.isDestroyed()) {ui.webContents.send(MATRIX_WINDOW_CHANNELS.documentCloseReleased)}
+          swap?.refused(updateRefusal.code, updateRefusal.open)
+          // MatrixRTC D4: the app stays open for a retry, so calls are admitted again.
+          callWindow.releaseHold('quitting')
 
           return 'retry'
         }
@@ -28510,21 +29019,26 @@ if (stagedRecovery === 'exiting') {
           const swap = pendingUpdateSwap
           let phase: RestartPreparePhase = 'document'
 
+          updateRefusal = { code: 'unexpected_error' }
+
           try {
-            await prepareDocumentClose(Boolean(pendingUpdateSwap))
-            await pendingUpdateSwap?.prepare(next => {phase = next})
+            // An update restart checkpoints documents inside its own preparation, where a failure is a warning.
+            if (swap) {await swap.prepare(next => {phase = next})} else {await prepareDocumentClose(false)}
 
             phase = 'recheck'
 
-            if (pendingUpdateSwap && !pendingUpdateSwap.currentOwner()) {throw new Error(RESTART_REFUSAL.ownerChanged)}
-
-            const recheck = pendingUpdateSwap && updateRestartRefusal()
+            // Never over a sign-in or security write, Restart anyway or not, within the attempt's one deadline; then the
+            // owner it started on, after the wait (Sol R1 P1 #1-#3).
+            const recheck = swap && await settleRestart(swap, restartWrites)
 
             if (recheck) {throw new Error(recheck)}
           } catch (error) {
             // The quit handler only learns that preparation failed; record which check refused, as a code.
             if (swap) {
-              updateRefusalCode = restartRefusalCode(phase, error)
+              updateRefusal = {
+                code: restartRefusalCode(error),
+                ...(error instanceof RestartOpenWorkError ? { open: error.open } : {})
+              }
               console.warn(restartRefusalLine(phase, error))
             }
 
@@ -28538,6 +29052,7 @@ if (stagedRecovery === 'exiting') {
         forceCleanup: () => {
           closing = true
           resetOwnerUnlockRetry()
+          agentComputer?.stop()
           localBrain?.killNow()
           ownedBackgroundChildren.killNow()
         }

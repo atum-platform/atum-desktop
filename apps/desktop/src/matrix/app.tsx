@@ -91,7 +91,6 @@ import {
   Messages,
   MoreHorizontal,
   Pencil,
-  Settings,
   UserPlus,
   X
 } from '@/lib/icons'
@@ -122,6 +121,8 @@ import {
 } from '../../shared/matrix'
 import { matrixActionCopy } from '../../shared/matrix-action-copy'
 import { matrixAgentNeedsLocalSetup, matrixAssistantReplySettingsShown } from '../../shared/matrix-agent-actions'
+import { computerRoom } from '../../shared/matrix-agent-computer'
+import { computerCopy } from '../../shared/matrix-agent-computer-copy'
 import { matrixAgentDeskText } from '../../shared/matrix-agent-desk-copy'
 import { matrixAgentStatusText } from '../../shared/matrix-agent-status-copy'
 import { appChatCopy } from '../../shared/matrix-app-chat-copy'
@@ -176,6 +177,7 @@ import type { MatrixWindowFailureSource } from '../../shared/matrix-window-failu
 import { isOwnerPrivateAssistantRoom } from '../../shared/matrix-work-consent-ask'
 import { workRelayNoticePlan } from '../../shared/matrix-work-relay'
 import { DAILY_TURNS_DEFAULT, effectiveMode, roomBudget } from '../../shared/room-participation'
+import { CallExperienceHost, CallHeaderControls, CallJoinBanner } from '../calls'
 
 import { MATRIX_SNAPSHOT_UNAVAILABLE, MatrixAccountUnavailable, matrixAccountUnavailable } from './account-unavailable'
 import {
@@ -222,6 +224,7 @@ import {
 import { appPanelCramped } from './app-bots/panel-width'
 import type { AppBotRouteRequest } from './app-bots/route-request'
 import { AppBotSetupCard } from './app-bots/setup-card'
+import { appBotSetupMounted } from './app-bots/setup-reach'
 import { useAppBotComposerActions } from './app-bots/use-composer-actions'
 import { useAppBotHistory } from './app-bots/use-history'
 import { useOpenApp } from './app-bots/use-open-app'
@@ -306,6 +309,7 @@ import {
   isCompanyRoom,
   neighbouringCompanyChannel
 } from './company-chrome'
+import { adoptCompanyPeopleRolesBridge, CompanyPeopleRolesProvider } from './company-people-roles/context'
 import { companyChannelPresentationBinding, privateCosPresentationBinding } from './company-presentation-binding'
 import {
   COMPANY_CHANNEL_BINDING_MAX_AGE_MS,
@@ -340,6 +344,8 @@ import {
   ComposerPlusMenu
 } from './composer-plus'
 import { useContactInviteAccept } from './contact-invites'
+import { PersonalContactsButton } from './contacts/entry-points'
+import { PersonalContactsProvider } from './contacts/use-personal-contacts'
 import { ConversationMembership, MatrixMembers, MatrixMembersButton } from './conversation-controls'
 import { useConversationCopy } from './conversation-copy'
 import { conversationMainInstead, resolveProjectedConversation } from './conversation-marker'
@@ -486,7 +492,7 @@ import {
   pendingOutgoingEchoes,
   settleOutgoingEcho
 } from './outgoing-echo'
-import { MatrixPanelSearch, MatrixPanelSearchRow } from './panel-search'
+import { MatrixPanelSearch, MatrixPanelSearchRow, MatrixScreenPreferencesButton } from './panel-search'
 import { MatrixPeerIdentityPanel } from './peer-identity-panel'
 import { directRoomWith } from './people'
 import { useMatrixHandleContacts } from './person-handle-contacts'
@@ -649,7 +655,7 @@ import { parseTeamSpaceSlash, runTeamSpaceSlash, teamSpaceSlashActions, teamSpac
 import { slashCommandsCopy } from './team-space/slash-commands-copy'
 import { useCompanyChannelFacts } from './team-space/use-channel-facts'
 import { MatrixTerminalOffers } from './terminal'
-import { prepareMatrixDocumentClose, runMatrixCommand } from './text-document-actions'
+import { prepareMatrixDocumentClose, releaseMatrixDocumentClose, runMatrixCommand } from './text-document-actions'
 import { matrixThreadCopy } from './thread-copy'
 import { loadTimelineHistoryPage, MATRIX_TIMELINE_SEARCH_PAGES, waitForTimelineProjection } from './timeline-history'
 import { followTranscriptEnd } from './transcript-follow'
@@ -666,7 +672,7 @@ import { useShellShortcuts } from './use-shell-shortcuts'
 import { MatrixDirectAssistantAttribution } from './verified-assistant'
 import { useVideoConsentAsk } from './video-consent-ask'
 import { VideoConsentCard } from './video-consent-card'
-import { MatrixVoiceDictation, useMatrixReadAloud } from './voice'
+import { useMatrixReadAloud } from './voice'
 import { MatrixVoiceLedge, MatrixVoiceStart, useMatrixVoiceNote } from './voice-note/composer'
 import { matrixWalletCopy } from './wallet-copy'
 import { useMatrixWalletHistory } from './wallet-ui'
@@ -4684,7 +4690,7 @@ function MatrixComposer({
     <AssistantRuntimeProvider runtime={runtime}>
       <MatrixComposerRuntimeRef initialText={initialDraft || undefined} target={composer} />
       <MatrixStoreDraftSeed roomId={threadRootId ? `${room.id}#${threadRootId}` : room.id} />
-      {recipientApp?.bot && (!botApiRoom || directIntakeApp?.app_id === recipient) && (
+      {recipientApp?.bot && appBotSetupMounted({ hasBot: true, botApiRoom, directIntake: directIntakeApp?.app_id === recipient }) && (
         <AppBotSetupCard
           app={recipientApp}
           onReadyChange={onBotSetupReady}
@@ -4897,14 +4903,6 @@ function MatrixComposer({
         <ComposerSurface
           actions={
             <>
-              {room.assistant && window.atumMatrix.voice && (
-                <MatrixVoiceDictation
-                  disabled={disabled || paused || Boolean(recipient)}
-                  fail={fail}
-                  key={`${snapshot.identity?.userId}:${snapshot.identity?.deviceId}:${room.id}`}
-                  roomId={room.id}
-                />
-              )}
               {cloudStop.shown ? (
                 <button
                   aria-busy={cloudStop.stopping || undefined}
@@ -4934,9 +4932,14 @@ function MatrixComposer({
                 </button>
               ) : (
                 <>
-                  {/* Voice notes sit beside Send, never in its place (owner 2026-11-29). */}
+                  {/* The composer's one mic: a voice note, recorded, reviewed and sent from the ledge above. It sits
+                      beside Send, never in its place (owner 2026-11-29), and stays there while words are typed, which
+                      wait in the hidden box until the note is sent or discarded. Speech to text is the OS keyboard's
+                      own dictation in the box; the separate dictation mic is retired (owner 2026-12-12). Only rooms
+                      that take voice notes show it, so a local Mac assistant (whose voice notes are refused) has no
+                      dead mic. */}
                   {!disabled && !paused && !sending && !attachClosed && !teamSpaceBox &&
-                    !threadRootId && !recipient && !directBotId && !mode && !hasStaged && !draftText.trim() &&
+                    !threadRootId && !recipient && !directBotId && !mode && !hasStaged &&
                     voiceRoom && window.atumMatrix.voice && (
                     <MatrixVoiceStart start={() => void voiceNote.start()} />
                   )}
@@ -7273,6 +7276,7 @@ function Conversation({
                     <p className="self-center justify-self-center text-(--atum-ink-muted)">{copy.empty}</p>
                   )
                 }
+                hasEarlierAppHistory={Boolean(appHistory.hasMore && appHistory.nextCursor)}
                 // A channel's history opens on its intro once nothing older is left to load.
                 leading={
                   firstRunHere || firstRunSkippedHere ? firstRunCard : companyChannel && snapshot.historyStart && snapshot.roomId === room.id ? (
@@ -7296,7 +7300,8 @@ function Conversation({
                       participants={typingParticipants}
                       showSenders={showTypingSenders}
                       typing={Boolean(agentTyping)}
-                      watchLabel={matrixAgentDeskText(locale).watch}
+                      watchAccessibleLabel={computerCopy[locale].watchLabel}
+                      watchLabel={computerCopy[locale].watch}
                     />
                   ) : undefined
                 )}
@@ -7581,6 +7586,7 @@ function ConversationHeaderActions({
   cloudOnly,
   currentLook,
   fail,
+  lookPickerRequest,
   onLookPreview,
   onPins,
   onPreview,
@@ -7594,6 +7600,8 @@ function ConversationHeaderActions({
   cloudOnly: boolean
   currentLook: LookRoomAccountData
   fail(cause?: unknown): void
+  /** Bumped by the app panel's Background row for this chat: opens this header's own picker. */
+  lookPickerRequest?: number
   onLookPreview(look: LookRoomAccountData): void
   onPins?: () => void
   onPreview(): void
@@ -7610,6 +7618,16 @@ function ConversationHeaderActions({
   const [members, setMembers] = useState(false)
   const [replySettings, setReplySettings] = useState(false)
   const [lookPicker, setLookPicker] = useState(false)
+  // A request made before this header mounted (another chat) is never replayed here.
+  const handledLookRequest = useRef(lookPickerRequest)
+
+  useEffect(() => {
+    if (lookPickerRequest !== undefined && lookPickerRequest !== handledLookRequest.current) {
+      handledLookRequest.current = lookPickerRequest
+      setLookPicker(true)
+    }
+  }, [lookPickerRequest])
+
   const roomChannel = useCompanyChannelFacts(teamSpaceAccountKey(snapshot.identity), room).channel
 
   if (!room || room.membership !== 'join') {
@@ -7638,6 +7656,8 @@ function ConversationHeaderActions({
   return (
     <>
       {!companyChannel && search}
+      {/* Human calls (MatrixRTC D3): nothing unless calls are on and D1 judged this room eligible. */}
+      {!room.assistant && !companyChannel && !companyConversation && !privateCos && <CallHeaderControls roomId={room.id} />}
       {/* The header's right is the page's (Atum Kit): pins show while something is pinned (an
           open panel keeps its button), and threads while one has unread replies (they are always
           in "…" too). */}
@@ -7875,6 +7895,7 @@ function MatrixRoster({
   onToggle,
   newMessageRef,
   openRef,
+  personalContactsActive = true,
   snapshot,
   titleBarAction
 }: {
@@ -7902,6 +7923,8 @@ function MatrixRoster({
   openRef?: MutableRefObject<((fresh?: boolean, agentId?: string, roomId?: string) => Promise<void>) | null>
   /** ⌘N and the palette's New message open the same start sheet as the roster's "+". */
   newMessageRef?: MutableRefObject<(() => void) | null>
+  /** Personal Chats surface is active; false on Work, Team Space, Drive, Store, or a Store app. */
+  personalContactsActive?: boolean
   snapshot: MatrixSnapshot
   /** The title bar's bell, while this column leads the window's row. */
   titleBarAction?: ReactNode
@@ -8225,18 +8248,36 @@ function MatrixRoster({
           label={t.atum.roster.search}
           onValueChange={setQuery}
           placeholder={searchScope === 'device' ? searchCopy.privatePlaceholder : t.atum.roster.searchPlaceholder}
+          searchFilter={
+            <MatrixRosterFilterButton
+              available={rosterFilters}
+              onSearchScopeChange={changeSearchScope}
+              onValueChange={filter => {
+                if (snapshot.identity?.userId) {
+                  rememberMatrixRosterFilter(snapshot.identity.userId, filter)
+                }
+              }}
+              searchScope={searchScope}
+              value={rosterFilter}
+            />
+          }
           value={query}
         />
-        <MatrixRosterFilterButton
-          available={rosterFilters}
-          onSearchScopeChange={changeSearchScope}
-          onValueChange={filter => {
-            if (snapshot.identity?.userId) {
-              rememberMatrixRosterFilter(snapshot.identity.userId, filter)
-            }
+        {/* Chat preferences: Settings › Screens › Chat, left of the plus (owner 2026-12-12). */}
+        {onOpenSettings && (
+          <MatrixScreenPreferencesButton data-atum-roster-settings label={t.atum.nav.settings} onOpen={onOpenSettings} />
+        )}
+        {/* Personal Contacts beside New (parity §6); nothing at all while the feature is off or outside Personal Chats. */}
+        <PersonalContactsButton
+          active={personalContactsActive}
+          disabled={snapshot.state !== 'ready'}
+          onConversationCreated={onConversationCreated}
+          onOpenRoom={roomId => {
+            onNavigate()
+            closeDrawer()
+            void runMatrixCommand({ kind: 'select', roomId }).catch(fail)
           }}
-          searchScope={searchScope}
-          value={rosterFilter}
+          snapshot={snapshot}
         />
         <MatrixStartChatButton
           canFindPeople={Boolean(snapshot.domainEnabled && window.atumMatrix?.aliases)}
@@ -8351,9 +8392,10 @@ function MatrixRoster({
           {coverage.filter(Boolean).join(' · ')}
         </p>}
       </div>
-      {/* The left panel's foot (layout r2 E, owner 2026-11-24): Add friends, then the gear. */}
-      <div className="atum-panel-foot" data-atum-roster-foot>
-        {snapshot.domainEnabled && window.atumMatrix?.aliases ? (
+      {/* The left panel's foot (layout r2 E, owner 2026-11-24): Add friends. Chat preferences moved to the search row
+          (owner 2026-12-12), so the foot shows only when there is a friend to add. */}
+      {snapshot.domainEnabled && window.atumMatrix?.aliases && (
+        <div className="atum-panel-foot" data-atum-roster-foot>
           <button
             className="atum-panel-foot-action"
             disabled={snapshot.state !== 'ready'}
@@ -8363,23 +8405,8 @@ function MatrixRoster({
             <UserPlus aria-hidden className="size-4" />
             {createCopy.addFriendTitle}
           </button>
-        ) : (
-          <span className="flex-1" />
-        )}
-        {onOpenSettings && (
-          <Tip label={t.atum.nav.settings}>
-            <button
-              aria-label={t.atum.nav.settings}
-              className="ak-iconbtn ak-iconbtn--sm"
-              data-atum-roster-settings
-              onClick={onOpenSettings}
-              type="button"
-            >
-              <Settings aria-hidden className="ak-icon" />
-            </button>
-          </Tip>
-        )}
-      </div>
+        </div>
+      )}
       {compact && <span className="sr-only">{copy.title}</span>}
     </aside>
   )
@@ -8547,19 +8574,34 @@ export function MatrixApp({
   // Preserve user-visible identity, state and recovery behavior across connection changes.
   useMatrixAgentHandleBackfill(snapshot)
 
+  // Team Space People & roles: one store per window, bound to this account; Team Space binds the company.
+  const [peopleRolesBridge] = useState(() => adoptCompanyPeopleRolesBridge(window.atumMatrix?.companyPeopleRoles))
+  const peopleRolesUserId = snapshot.identity?.userId
+  const peopleRolesDeviceId = snapshot.identity?.deviceId
+
+  const peopleRolesOwner = useMemo(
+    () => (peopleRolesUserId && peopleRolesDeviceId ? { userId: peopleRolesUserId, deviceId: peopleRolesDeviceId } : null),
+    [peopleRolesDeviceId, peopleRolesUserId]
+  )
+
   return (
     <MatrixLanguageProvider snapshot={snapshot}>
-      {children}
-      <MatrixAppearance preference={snapshot.identity ? snapshot.displayPreferences?.appearance.value : 'system'} />
-      <MatrixAccountView
-        cloudOnly={cloudOnly}
-        facts={facts}
-        key={JSON.stringify(snapshot.identity)}
-        settled={receivedSnapshot}
-        snapshot={snapshot}
-        startupActive={startupActive}
-      />
-      {startupActive && <MatrixStartupScreen onDone={finishStartup} snapshot={snapshot} />}
+      <CompanyPeopleRolesProvider bridge={peopleRolesBridge} owner={peopleRolesOwner}>
+        {children}
+        <MatrixAppearance preference={snapshot.identity ? snapshot.displayPreferences?.appearance.value : 'system'} />
+        {/* One Personal Contacts store for the window, rebound on every account switch or sign-out. */}
+        <PersonalContactsProvider identity={snapshot.identity}>
+          <MatrixAccountView
+            cloudOnly={cloudOnly}
+            facts={facts}
+            key={JSON.stringify(snapshot.identity)}
+            settled={receivedSnapshot}
+            snapshot={snapshot}
+            startupActive={startupActive}
+          />
+        </PersonalContactsProvider>
+        {startupActive && <MatrixStartupScreen onDone={finishStartup} snapshot={snapshot} />}
+      </CompanyPeopleRolesProvider>
     </MatrixLanguageProvider>
   )
 }
@@ -8696,7 +8738,7 @@ function MatrixAccountView({
   const [workspaceTabs, setWorkspaceTabs] = useState({ scope: '', count: 0 })
   const [documentRequest, setDocumentRequest] = useState(0)
   const [deskRequest, setDeskRequest] = useState(0)
-  const [screenRequest, setScreenRequest] = useState<number | undefined>()
+  const [screenRequest, setScreenRequest] = useState<{ scope: string; serial: number }>()
   const [browserRequest, setBrowserRequest] = useState<{ id: string; url: string; scope: string }>()
   // First run: pick the best plan this Mac already has while the launch screen shows (owner 2026-11-27).
   useFirstRunAutoPick(snapshot)
@@ -8723,9 +8765,13 @@ function MatrixAccountView({
   const homeEscapeRoomId = useRef<string | null>(null)
   // Team Space's restore of its own room is a select that lands later (selectTeamSpaceRoom). A newer screen choice
   // supersedes it: its late arrival neither takes the window back to Team Space nor stays on Chat (Sol R1 P1 #1).
-  const pendingTeamSpaceRestore = useRef<string | null>(null)
-  const supersededTeamSpaceRestore = useRef<string | null>(null)
+  // Each request carries a monotonic id so an older restore's rejection cannot clear a newer restore's suppression.
+  const teamSpaceRestoreSeq = useRef(0)
+  const pendingTeamSpaceRestore = useRef<{ id: number; roomId: string } | null>(null)
+  const supersededTeamSpaceRestore = useRef<{ id: number; roomId: string } | null>(null)
   const [driveActive, setDriveActive] = useState(false)
+  // The app panel's Background row asks the open chat's header to show its own picker (slice 4).
+  const [panelLookRequest, setPanelLookRequest] = useState<{ roomId: string; serial: number }>()
   const [driveDestination, setDriveDestination] = useState<MatrixDriveDestination>('recents')
   const [drivePreviewRequest, setDrivePreviewRequest] = useState<MatrixDrivePreviewRequest>()
   // Workplace opens on its list, or straight on a page (the model picker's Advanced options).
@@ -9098,6 +9144,7 @@ function MatrixAccountView({
 
     if (updating) {checkpointBrowserForUpdate()}
   }), [])
+  useEffect(() => window.atumMatrix.onDocumentCloseReleased?.(releaseMatrixDocumentClose), [])
   useEffect(() => {
     if (paletteBlocked) {
       setPaletteOpen(false)
@@ -9323,6 +9370,9 @@ function MatrixAccountView({
 
   const currentWorkbenchScope = matrixWorkbenchScope(snapshot)
   const workspaceOpen = workspaceScope === currentWorkspaceScope
+  // Self-work slice A: Work, right below Chats, while main reports it for this account on this Mac. Personal Work is its
+  // own screen (REQ-SPACE-WORK-SPLIT-01): while it is on screen no chat or Team Space room is, whatever stays selected.
+  const workOnScreen = workActive && workOnRail(work)
   const workspaceTabCount = workspaceTabs.scope === currentWorkspaceScope ? workspaceTabs.count : 0
   const appPanelDrawer = useAppPanelCramped(Boolean(roomBot) && !compact, sidebarShowing)
   // The workbench's drawer: a compact window, or an app panel that cannot fit 360 px beside the chat.
@@ -9338,6 +9388,8 @@ function MatrixAccountView({
     roomId: founderDraftShown ? null : (room?.id ?? null),
     onScreen:
       !founderDraftShown &&
+      // Work covers the transcript: nothing behind it is read, a company channel's or a personal chat's.
+      !workOnScreen &&
       (companyChannelBound || companyNotesSelfBound
         ? teamSpaceChannelOpen && teamSpaceTranscriptVisible
         : !workplaceActive) &&
@@ -9609,13 +9661,13 @@ function MatrixAccountView({
 
   // Watch on the working line of an agent's own chat (cloud or relay mode alike).
   const screenAgent = !conversationInfo ? matrixAgentDeskAgent(snapshot, room) : undefined
-  const deskEligible = Boolean(screenAgent)
+  const deskEligible = Boolean(screenAgent && computerRoom(room, snapshot.identity?.userId, screenAgent))
 
   const screenTransport = agentScreenTransport()
   const screenActivity = room && deskEligible ? roomAgentActivity(snapshot, room.id) : undefined
   const screenOwner = snapshot.identity
 
-  const screenScope = room && screenAgent && screenOwner
+  const screenScope = room && screenAgent && screenOwner && deskEligible
     ? JSON.stringify([screenOwner.userId, screenOwner.deviceId, room.id, screenAgent.principal])
     : undefined
 
@@ -9640,10 +9692,11 @@ function MatrixAccountView({
   const screenShown = screenStatus.available
   const screenRunning = screenStatus.running || agentScreenNativeRunning(screenActivity)
 
-  // The agent's Screen opens only on demand, from Watch (owner 12-07: no auto-open on a run or browser step).
+  // Only a click opens Computer. A delayed request must never open a different room.
   const watchDesk = () => {
+    if (!screenScope) {return}
     openWorkspace('workbench')
-    setScreenRequest(value => (value ?? 0) + 1)
+    setScreenRequest(value => ({ scope: screenScope, serial: (value?.serial ?? 0) + 1 }))
   }
 
   const openThreads = (rootId?: string) => {
@@ -9696,10 +9749,15 @@ function MatrixAccountView({
     const roomId = matrixTeamSpaceRoomToOpen(snapshot, activeCompanyId)
 
     if (roomId) {
-      pendingTeamSpaceRestore.current = roomId
+      const requestId = ++teamSpaceRestoreSeq.current
+      pendingTeamSpaceRestore.current = { id: requestId, roomId }
       void runMatrixCommand({ kind: 'select', roomId }).catch(error => {
-        if (pendingTeamSpaceRestore.current === roomId) {
+        if (pendingTeamSpaceRestore.current?.id === requestId) {
           pendingTeamSpaceRestore.current = null
+        }
+
+        if (supersededTeamSpaceRestore.current?.id === requestId) {
+          supersededTeamSpaceRestore.current = null
         }
 
         fail(error)
@@ -9774,10 +9832,9 @@ function MatrixAccountView({
   }
 
   const workplaceOnRail = railSurfaceState('teamSpace', surfaces) === 'on'
-  // Workplace as the rail's place (not a page opened from Settings, which is a side trip).
-  const workplaceOnScreen = workplaceActive && workplaceOnRail && !settingsTrip
-  // Self-work slice A: Work, right below Chats, while main reports it for this account on this Mac.
-  const workOnScreen = workActive && workOnRail(work)
+  // Workplace as the rail's place (not a page opened from Settings, which is a side trip). Never under Work: Team Space's
+  // shortcuts, palette channels and ⌘N stand down on the Personal Work screen (REQ-SPACE-WORK-SPLIT-01).
+  const workplaceOnScreen = workplaceActive && workplaceOnRail && !settingsTrip && !workOnScreen
   // The chat's side panel belongs to the chat (REQ-DESKTOP-SHELL-POLISH-ISOLATION-01): on Work it stays mounted, so
   // its tabs survive, but is never shown — docked, compact drawer or expanded — never covers the Work view, and its
   // keyboard (Escape) and native views stand down. Coming back to the chat shows it again.
@@ -9796,6 +9853,11 @@ function MatrixAccountView({
           ? 'discover'
           : 'chat'
 
+  // The chat actually on screen, for the call layer (MatrixRTC D3): none while Work, Drive, Discover or Team Space
+  // is, though `snapshot.roomId` keeps the chat behind them. Only then does a call show full over its chat.
+  const visibleChatRoomId =
+    railDestination === 'chat' && conversationShellVisible && !appDestination ? room?.id : undefined
+
   const workRoomId = useRef(room?.id)
 
   // Opening another conversation from anywhere (the palette, a notification) leaves Work for it; Work going
@@ -9804,8 +9866,9 @@ function MatrixAccountView({
     const previous = workRoomId.current
     workRoomId.current = room?.id
 
-    // The first conversation picked at start is not a choice to leave Work.
-    if (previous && room?.id && previous !== room.id) {
+    // The first conversation picked at start is not a choice to leave Work, and neither is a Team Space restore that
+    // was already superseded before it landed (REQ-SPACE-WORK-SPLIT-01).
+    if (previous && room?.id && previous !== room.id && room.id !== supersededTeamSpaceRestore.current?.roomId) {
       setWorkActive(false)
     }
   }, [room?.id])
@@ -9865,6 +9928,10 @@ function MatrixAccountView({
     ? teamSpaceChannelOpen && teamSpaceTranscriptVisible
     : conversationShellVisible
 
+  // The open chat's header (and so its background picker) is on screen: the same rule that mounts it.
+  const conversationHeaderShown =
+    conversationShellVisible && teamSpaceChannelHeaded && !founderDraftShown && !driveActive && !appDestination
+
   // The title bar names an assistant's own chat: the cloud or Mac icon follows its name, one icon
   // (agent-home-control.tsx MatrixAgentTitlePlace). It is the D1 popover's trigger while a Mac home or
   // a move needs it, and otherwise a plain icon the name's button is described by.
@@ -9913,11 +9980,12 @@ function MatrixAccountView({
 
     // A notification or deep link into a validated company room enters Team
     // Space. Clicking Home marks this exact room as an intentional escape until
-    // the personal-room selection arrives, so it cannot bounce back or leak.
-    if (homeEscapeRoomId.current !== room.id && !settingsTrip && !driveActive && !appDestination) {
+    // the personal-room selection arrives, so it cannot bounce back or leak. Work keeps its screen: a Team Space room
+    // left selected never re-arms Team Space under it (REQ-SPACE-WORK-SPLIT-01); leaving Work re-runs this.
+    if (homeEscapeRoomId.current !== room.id && !settingsTrip && !driveActive && !appDestination && !workOnScreen) {
       setWorkplaceActive(true)
     }
-  }, [appDestination, driveActive, room, settingsTrip, teamSpaceSelected])
+  }, [appDestination, driveActive, room, settingsTrip, teamSpaceSelected, workOnScreen])
 
   // The other way (REQ-DESKTOP-SHELL-POLISH-ISOLATION-01): a personal chat selected while Team Space is on screen (a
   // notification, a link, the palette) is Chat's, so the window goes to Chat rather than leave Team Space on its home
@@ -9973,9 +10041,11 @@ function MatrixAccountView({
     const pendingRestore = pendingTeamSpaceRestore.current
     pendingTeamSpaceRestore.current = null
 
-    if (destination !== 'workplace' && pendingRestore && room?.id !== pendingRestore) {
-      homeEscapeRoomId.current = pendingRestore
+    if (destination !== 'workplace' && pendingRestore && room?.id !== pendingRestore.roomId) {
+      homeEscapeRoomId.current = pendingRestore.roomId
       supersededTeamSpaceRestore.current = pendingRestore
+    } else if (destination === 'workplace') {
+      supersededTeamSpaceRestore.current = null
     }
 
     setWorkActive(destination === 'work')
@@ -10005,11 +10075,11 @@ function MatrixAccountView({
       return
     }
 
-    if (room.id === pendingTeamSpaceRestore.current) {
+    if (room.id === pendingTeamSpaceRestore.current?.roomId) {
       pendingTeamSpaceRestore.current = null
     }
 
-    if (room.id === supersededTeamSpaceRestore.current) {
+    if (room.id === supersededTeamSpaceRestore.current?.roomId) {
       supersededTeamSpaceRestore.current = null
 
       if (railDestination === 'chat') {
@@ -10410,6 +10480,9 @@ function MatrixAccountView({
   ) : undefined
 
 
+  const personalContactsActive =
+    !workplaceActive && !driveActive && !storeOpen && !workOnScreen && !appDestination
+
   const conversationRoster = (
     <MatrixRoster
       assistantOpening={assistantOpening}
@@ -10447,6 +10520,7 @@ function MatrixAccountView({
       onSearchThread={(roomId, rootId) => setThreadView({ roomId, rootId, filter: 'recent' })}
       onToggle={toggle}
       openRef={rosterOpen}
+      personalContactsActive={personalContactsActive}
       snapshot={snapshot}
       titleBarAction={titleBarLeads ? null : <MatrixNavArrows />}
     />
@@ -10578,7 +10652,7 @@ function MatrixAccountView({
           setPinnedRoomId(null)
           setThreadView(next)
         }}
-        onWatchDesk={screenShown && screenRunning && deskEligible ? watchDesk : undefined}
+        onWatchDesk={deskEligible && (window.atumMatrix.agentComputer || (screenShown && screenRunning)) ? watchDesk : undefined}
         pinsOpen={pinsOpen}
         settled={settled}
         snapshot={roomView}
@@ -10610,6 +10684,9 @@ function MatrixAccountView({
   // The window's notice bands. They sit at the top of the main column, never above a sidebar.
   const statusStack = (
     <div className="mx-auto w-full max-w-[700px] shrink-0 px-10 empty:hidden" data-matrix-status-stack>
+      <CallJoinBanner
+        roomId={room && !room.assistant && !isCompanyRoom(room) && !isCompanyConversationRoom(room) ? room.id : undefined}
+      />
       {/* A new sign-in elsewhere is the title bar's attention item (agent-attention.ts),
           never a band here: a band pushes the page under it down. */}
       <ConversationRetryLine
@@ -10745,6 +10822,11 @@ function MatrixAccountView({
           undefined
         }
       >
+        <CallExperienceHost
+          currentRoomId={visibleChatRoomId}
+          // Return to call: back to Chats from any screen, on the call's own chat.
+          onOpenRoom={roomId => goToNav({ screen: 'chat', roomId })}
+        />
         {/* The first stop for the keyboard: straight to the message box (launch night). */}
         {room && !founderDraftShown && conversationShellVisible && !driveActive && !appDestination && !workOnScreen && (
           <a
@@ -10816,6 +10898,7 @@ function MatrixAccountView({
                         currentLook={conversationLook?.selection ?? { v: 1, background: { kind: 'default' } }}
                         fail={fail}
                         key={`conversation:${room.id}`}
+                        lookPickerRequest={panelLookRequest?.roomId === room.id ? panelLookRequest.serial : undefined}
                         onLookPreview={look => setLookPreview({ roomId: room.id, look })}
                         onPins={snapshot.pinnedMessages ? togglePinnedMessages : undefined}
                         onPreview={revealDocument}
@@ -11439,6 +11522,7 @@ function MatrixAccountView({
                   onPercentChange={setWorkspacePercent}
                   onWidthChange={setSidePanelWidth}
                   percent={workspacePercent}
+                  personalContactsActive={personalContactsActive}
                   preferredWidth={sidePanelWidth}
                   room={room}
                   snapshot={snapshot}
@@ -11485,6 +11569,13 @@ function MatrixAccountView({
               }
               onBrowserUpdateRestored={restoreBrowserWorkspace}
               onClose={closeWorkspace}
+              onConversationBackground={
+                // Only where the chat header (and so its picker) is on screen for this chat.
+                conversationHeaderShown && room
+                  ? () => setPanelLookRequest(previous => ({ roomId: room.id, serial: (previous?.serial ?? 0) + 1 }))
+                  : undefined
+              }
+              onConversationFail={fail}
               onDriveRequestClose={() => setDrivePreviewRequest(undefined)}
               onExpand={setWorkspaceExpanded}
               onOpenDrive={() => {
@@ -11494,13 +11585,13 @@ function MatrixAccountView({
                 setDriveActive(true)
               }}
               onPercentChange={setWorkspacePercent}
-              onScreenRequestConsumed={serial => setScreenRequest(current => (current === serial ? undefined : current))}
+              onScreenRequestConsumed={serial => setScreenRequest(current => (current?.serial === serial ? undefined : current))}
               onTabCountChange={reportWorkspaceTabs}
               onWidthChange={setSidePanelWidth}
               percent={workspacePercent}
               preferredWidth={sidePanelWidth}
-              screenRequest={screenRequest}
-              screenTransport={screenShown ? screenTransport ?? undefined : undefined}
+              screenRequest={screenRequest && screenRequest.scope === screenScope ? screenRequest.serial : undefined}
+              screenTransport={deskEligible && screenShown && screenRunning ? screenTransport ?? undefined : undefined}
               snapshot={snapshot}
               terminalRequest={terminalRequest}
               windowControls={

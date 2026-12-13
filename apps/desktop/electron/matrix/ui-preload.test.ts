@@ -180,6 +180,26 @@ describe('Matrix UI preload app-bot intake', () => {
 
     expect(electron.invoke.mock.calls).toEqual([['matrix:ui', { kind: 'appBotMedia', ...input }]])
   })
+
+  // Review R1 P1-5: the management dialog's binding crosses IPC with Disconnect and Withdraw.
+  it('carries the dialog binding with Disconnect and Withdraw, and reads the connection on its own kind', async () => {
+    electron.invoke.mockClear()
+    const appId = '00000000-0000-4000-8000-11e594f48195'
+    const expect_ = { scope: 'acct:1', userId: '@o:test', deviceId: 'D', roomId: '!r:test', appVersionId: 'v1' }
+    const apps = bridge().apps!
+
+    await apps.connection(appId, 'disconnect', { expect: expect_ })
+    await apps.botRevoke(appId, expect_)
+    await apps.botRevoke(appId)
+    await apps.connectionStatus!(appId)
+
+    expect(electron.invoke.mock.calls).toEqual([
+      ['matrix:ui', { kind: 'appConnection', appId, action: 'disconnect', expect: expect_ }],
+      ['matrix:ui', { kind: 'appBotRevoke', appId, expect: expect_ }],
+      ['matrix:ui', { kind: 'appBotRevoke', appId }],
+      ['matrix:ui', { kind: 'appConnectionStatus', appId }]
+    ])
+  })
 })
 
 describe('Matrix UI preload consumer browser bridge', () => {
@@ -803,6 +823,145 @@ describe('Matrix UI preload bot-comms bridges (MSG-SLICE-4 & MSG-SLICE-5)', () =
       ['matrix:work:request', { kind: 'readAccountConsent' }],
       ['matrix:work:request', { kind: 'setAccountConsent', input: { alsoWhenScheduled: true, resumePlan: 'opencode-go' } }],
       ['matrix:work:request', { kind: 'revokeAccountConsent' }]
+    ])
+  })
+
+  it('forwards Team Space People & Roles requests on closed envelopes and strips extra renderer fields', async () => {
+    electron.invoke.mockClear()
+    const companyPeopleRoles = bridge().companyPeopleRoles!
+    const companyId = '11111111-1111-4111-8111-1111111111aa'
+    const memberRef = 'A'.repeat(43)
+    const managerRef = 'B'.repeat(43)
+
+    await companyPeopleRoles.read(companyId, { userId: '@alice:test', deviceId: 'DEV_A', extra: 'forged' } as never)
+    await companyPeopleRoles.updateDescription(
+      {
+        companyId,
+        memberRef,
+        expectedRevision: 2,
+        title: 'Engineering Manager',
+        reportsTo: managerRef,
+        role: 'owner',
+        url: 'https://evil.test'
+      } as never,
+      { userId: '@alice:test', deviceId: 'DEV_A' }
+    )
+
+    expect(electron.invoke.mock.calls).toEqual([
+      [
+        'matrix:ui',
+        {
+          kind: 'company-people-roles-read',
+          companyId,
+          identity: { userId: '@alice:test', deviceId: 'DEV_A' }
+        }
+      ],
+      [
+        'matrix:ui',
+        {
+          kind: 'company-people-roles-update',
+          input: {
+            companyId,
+            memberRef,
+            expectedRevision: 2,
+            title: 'Engineering Manager',
+            reportsTo: managerRef
+          },
+          identity: { userId: '@alice:test', deviceId: 'DEV_A' }
+        }
+      ]
+    ])
+  })
+
+  it('forwards personal contacts requests with closed fields only and strips extra renderer fields', async () => {
+    electron.invoke.mockClear()
+    const contacts = bridge().contacts!
+    const contactId = '0b6f5c9b-1c2d-4e5f-8a9b-0c1d2e3f4a5b'
+    const identity = { userId: '@alice:test', deviceId: 'DEV_A', accessToken: 'leak' } as unknown as {
+      userId: string
+      deviceId: string
+    }
+
+    await contacts.list(identity)
+    await contacts.read(contactId, identity)
+    await contacts.save(
+      {
+        schemaVersion: 1,
+        expectedBookRevision: 0,
+        subject: { matrixUser: '@binh:test', state: 'active' } as never,
+        alias: 'B\u00ecnh',
+        requestId: 'forbidden-replay',
+        owner: 'forged'
+      } as never,
+      identity
+    )
+    await contacts.update(
+      contactId,
+      {
+        schemaVersion: 1,
+        expectedRevision: 1,
+        note: null,
+        principal: 'leaked'
+      } as never,
+      identity
+    )
+    await contacts.remove(
+      contactId,
+      {
+        schemaVersion: 1,
+        expectedRevision: 2,
+        ownerPrincipal: 'forged'
+      } as never,
+      identity
+    )
+
+    expect(electron.invoke.mock.calls).toEqual([
+      ['matrix:ui', { kind: 'contacts', op: 'list', identity: { userId: '@alice:test', deviceId: 'DEV_A' } }],
+      [
+        'matrix:ui',
+        { kind: 'contacts', op: 'read', contactId, identity: { userId: '@alice:test', deviceId: 'DEV_A' } }
+      ],
+      [
+        'matrix:ui',
+        {
+          kind: 'contacts',
+          op: 'save',
+          input: {
+            schemaVersion: 1,
+            expectedBookRevision: 0,
+            subject: { matrixUser: '@binh:test' },
+            alias: 'B\u00ecnh'
+          },
+          identity: { userId: '@alice:test', deviceId: 'DEV_A' }
+        }
+      ],
+      [
+        'matrix:ui',
+        {
+          kind: 'contacts',
+          op: 'update',
+          contactId,
+          input: {
+            schemaVersion: 1,
+            expectedRevision: 1,
+            note: null
+          },
+          identity: { userId: '@alice:test', deviceId: 'DEV_A' }
+        }
+      ],
+      [
+        'matrix:ui',
+        {
+          kind: 'contacts',
+          op: 'remove',
+          contactId,
+          input: {
+            schemaVersion: 1,
+            expectedRevision: 2
+          },
+          identity: { userId: '@alice:test', deviceId: 'DEV_A' }
+        }
+      ]
     ])
   })
 })

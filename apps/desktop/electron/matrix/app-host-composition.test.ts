@@ -631,9 +631,10 @@ describe('generic native app host seam', () => {
     await f.views.open({ app: 'river', route_id: 'library' })
     await vi.waitFor(() => expect(f.guests[0].loaded).toHaveLength(1))
     f.setFailure('disconnect')
-    await f.apps.connection(appId, 'disconnect')
+    // A failed POST is an unknown outcome; the read after it is only the observed state (R3-B3).
+    await expect(f.apps.connection(appId, 'disconnect')).resolves.toMatchObject({ unlink: 'unknown', proxyCleanup: 'unknown' })
     expect(f.guests[0].isDestroyed()).toBe(true)
-    expect(f.apps.snapshot().connections.river).toMatchObject({ phase: 'failed', error: 'unavailable' })
+    expect(f.apps.snapshot().connections.river).toMatchObject({ phase: 'idle' })
     await f.apps.connection(appId, 'read')
     await f.apps.refresh()
     expect(f.restored.at(-1)).toEqual([])

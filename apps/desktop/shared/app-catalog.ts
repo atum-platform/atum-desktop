@@ -4,6 +4,7 @@
  * mode selects only the direct-room send path; rendering an app does not grant
  * the renderer permission to launch or connect it.
  */
+import { appPublicUrlHost, isAppPublicUrl } from './app-public-url'
 import { APP_UUID } from './app-shortcuts'
 import { decodeLookPack, type LookPackPublished } from './look-pack'
 import { parseVerificationTier, type VerificationTier } from './verification'
@@ -102,6 +103,59 @@ export interface AppDescriptor {
   bot?: AppBotDescriptor | null
   /** Reviewed presentation data. Absent on current catalog v1 and while L1 is not deployed. */
   look?: LookPackPublished | null
+  /**
+   * The app's declared About links (atum-app-catalog v1.2, `presentation.about`). Each is present
+   * only when declared and valid: a URL outside `AppPublicUrlSchema` is dropped on its own, never
+   * failing the catalog, and absent fields leave the descriptor exactly as before.
+   */
+  developer_name?: string
+  website_url?: string
+  privacy_url?: string
+  terms_url?: string
+  support_url?: string
+}
+
+/** The About fields an app may declare (catalog v1.2), in the order the About screen draws them. */
+export const APP_ABOUT_LINK_FIELDS = ['website_url', 'privacy_url', 'terms_url', 'support_url'] as const
+export type AppAboutLinkField = (typeof APP_ABOUT_LINK_FIELDS)[number]
+export type AppAbout = Pick<AppDescriptor, 'developer_name' | AppAboutLinkField>
+
+/**
+ * Decode the optional About fields from one raw descriptor. Presentation only: a bad value is
+ * dropped by itself (an invalid URL is never drawn or opened), and nothing here can invalidate the
+ * descriptor around it.
+ */
+export function parseAppAbout(candidate: Record<string, unknown>): AppAbout {
+  const about: AppAbout = {}
+  const developer = typeof candidate.developer_name === 'string' ? candidate.developer_name.trim() : ''
+
+  if (developer && developer.length <= 120) {
+    about.developer_name = developer
+  }
+
+  for (const field of APP_ABOUT_LINK_FIELDS) {
+    if (isAppPublicUrl(candidate[field])) {
+      about[field] = candidate[field]
+    }
+  }
+
+  return about
+}
+
+/**
+ * Whether the panel has an About section for this app: exactly what the About screen would draw,
+ * a description in `locale` (or its English fallback), the developer or a valid public link. A
+ * description only in another language never opens an empty screen.
+ */
+export function appAboutShown(
+  app: Pick<AppDescriptor, 'description' | 'developer_name' | AppAboutLinkField>,
+  locale: string
+): boolean {
+  return Boolean(
+    appLocalizedCopy(app.description, locale).trim() ||
+      app.developer_name?.trim() ||
+      APP_ABOUT_LINK_FIELDS.some(field => appPublicUrlHost(app[field]) !== null)
+  )
 }
 
 export interface AppCatalog {
@@ -447,7 +501,8 @@ export function parseAppDescriptor(value: unknown): AppDescriptor {
     has_history: candidate.has_history === true,
     link: parsedLink,
     bot: parsedBot,
-    ...(candidate.look === undefined ? {} : { look: parsedLook })
+    ...(candidate.look === undefined ? {} : { look: parsedLook }),
+    ...parseAppAbout(candidate)
   }
 }
 
@@ -551,7 +606,12 @@ function parseAppDescriptorV2(value: unknown): AppDescriptor {
     has_history: chat.linking === 'required',
     link: parsedLink,
     bot: parsedBot,
-    ...(candidate.look === undefined ? {} : { look: parsedLook })
+    ...(candidate.look === undefined ? {} : { look: parsedLook }),
+    developer_name: candidate.developer_name,
+    website_url: candidate.website_url,
+    privacy_url: candidate.privacy_url,
+    terms_url: candidate.terms_url,
+    support_url: candidate.support_url
   })
 
   return parsedLook?.publisher.kind === 'app' && parsedLook.publisher.app_id !== descriptor.app_id

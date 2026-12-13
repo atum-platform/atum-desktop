@@ -19,6 +19,30 @@ export interface OwnerWebContentsLike {
   navigationHistory: { clear(): void }
 }
 
+const SAFE_SESSION_ID_RE = /^[A-Za-z0-9:._-]{1,256}$/u
+
+function parseAuthenticatedSessionId(body: unknown): string | undefined {
+  if (!body || typeof body !== 'object' || (body as { authenticated?: unknown }).authenticated !== true) {
+    return undefined
+  }
+
+  const record = body as {
+    sessionId?: unknown
+    session?: { id?: unknown; sessionId?: unknown }
+  }
+
+  const candidate =
+    typeof record.sessionId === 'string'
+      ? record.sessionId
+      : typeof record.session?.sessionId === 'string'
+        ? record.session.sessionId
+        : typeof record.session?.id === 'string'
+          ? record.session.id
+          : undefined
+
+  return candidate && SAFE_SESSION_ID_RE.test(candidate) ? candidate : undefined
+}
+
 /**
  * The real owner-view port over an Electron WebContents and the account's
  * `persist:atum-work-<key>` session. "Signed in" is read by main itself with
@@ -30,6 +54,7 @@ export function createElectronOwnerView(input: {
   origin: string
 }): OwnerViewPort {
   const { contents, session, origin } = input
+  let lastSessionId: string | undefined
 
   return {
     contents,
@@ -71,9 +96,46 @@ export function createElectronOwnerView(input: {
       try {
         const response = await session.fetch(`${origin}/api/auth/session`, { credentials: 'include', redirect: 'error', signal })
 
-        return response.ok && (await response.json() as { authenticated?: boolean })?.authenticated === true
-      } catch {
+        if (!response.ok) {
+          lastSessionId = undefined
+
+          return false
+        }
+
+        const body = (await response.json()) as { authenticated?: unknown }
+
+        if (body?.authenticated === true) {
+          lastSessionId = parseAuthenticatedSessionId(body)
+
+          return true
+        }
+
+        lastSessionId = undefined
+
         return false
+      } catch {
+        lastSessionId = undefined
+
+        return false
+      }
+    },
+    sessionId: async signal => {
+      if (lastSessionId) {
+        return lastSessionId
+      }
+
+      try {
+        const response = await session.fetch(`${origin}/api/auth/session`, { credentials: 'include', redirect: 'error', signal })
+
+        if (!response.ok) {
+          return undefined
+        }
+
+        lastSessionId = parseAuthenticatedSessionId(await response.json())
+
+        return lastSessionId
+      } catch {
+        return undefined
       }
     },
     clearHistory: () => {
@@ -82,9 +144,12 @@ export function createElectronOwnerView(input: {
       }
     },
     clearPartition: async scope => {
+      lastSessionId = undefined
       await clearWorkPartition(session, scope)
     },
     close: () => {
+      lastSessionId = undefined
+
       if (!contents.isDestroyed()) {
         contents.close()
       }

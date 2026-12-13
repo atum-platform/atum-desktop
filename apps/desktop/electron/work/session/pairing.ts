@@ -22,6 +22,8 @@ export interface OwnerViewPort {
   hasSessionCookie(): Promise<boolean>
   /** True when `/api/auth/session` answers `authenticated` with that partition's cookies. */
   signedIn(signal?: AbortSignal): Promise<boolean>
+  /** Authenticated owner session ID from `/api/auth/session` (§6.7 A-7), when reported by the Work server. */
+  sessionId?(signal?: AbortSignal): Promise<string | undefined>
   /** Drop the initial navigation history. */
   clearHistory(): void
   /** Wipe cookies and storage of the partition (`credentials` keeps `localStorage`; `all` clears everything). */

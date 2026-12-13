@@ -1,7 +1,11 @@
 import { randomBytes } from 'node:crypto'
 import { createServer, type IncomingMessage, type Server } from 'node:http'
 
-import type { MatrixAppConnection, MatrixAppConnectionState } from '../../shared/matrix-apps'
+import type {
+  MatrixAppConnection,
+  MatrixAppConnectionState,
+  MatrixAppDisconnectResult
+} from '../../shared/matrix-apps'
 
 import { type AppLinkAuthorize, appLinkLogLine, type AppLinkOutcome, type AppLinkStep } from './app-link-log'
 
@@ -16,7 +20,16 @@ const RETURN_PAGE_TAP = 'Atum: đã nhận. Quay lại Atum để hoàn tất k�
 type AppConnectionAction = 'connection' | 'connect' | 'confirm' | 'disconnect'
 
 export interface AppConnectionDependencies {
-  request: (slug: string, action: AppConnectionAction, body?: unknown) => Promise<unknown>
+  /**
+   * `current` (disconnect only) is checked again by the account right before the request leaves
+   * this Mac; when it no longer holds the request throws `app_surface_cancelled` unsent.
+   */
+  request: (
+    slug: string,
+    action: AppConnectionAction,
+    body?: unknown,
+    options?: { current: () => boolean }
+  ) => Promise<unknown>
   /** Legacy/test fallback. Production opens the app-bound sheet below. */
   openExternal: (url: string) => Promise<void> | void
   /** Open the approved authorization page without exposing its URL to the renderer. */
@@ -63,13 +76,20 @@ export interface AppConnectionBeginOptions {
   autoConfirm?: boolean
 }
 
+/** The server-side facts of one disconnect; the workspace adds this Mac's own cleanup. */
+export type AppConnectionDisconnectOutcome = Pick<MatrixAppDisconnectResult, 'unlink' | 'proxyCleanup' | 'connection'>
+
 export interface AppConnection {
   snapshot(): Readonly<Record<string, MatrixAppConnectionState>>
   read(slug: string): Promise<void>
   begin(slug: string, options?: AppConnectionBeginOptions): Promise<void>
   confirm(slug: string): Promise<void>
   cancel(slug: string): void
-  disconnect(slug: string): Promise<void>
+  /**
+   * Null when the account no longer owns the helper or a newer operation superseded this one;
+   * `not_sent` when `current` no longer held at dispatch, so nothing left this Mac.
+   */
+  disconnect(slug: string, options?: { current: () => boolean }): Promise<AppConnectionDisconnectOutcome | 'not_sent' | null>
   dispose(): void
 }
 
@@ -80,6 +100,12 @@ interface Attempt {
   /** Started by the setup card: the gated return confirms without a tap. */
   readonly autoConfirm: boolean
   readonly startedAt: number
+  /**
+   * A Disconnect holds the slot until its own answer and read are in. `cancel` (Connect's cancel,
+   * and the workspace's invalidation when a catalog reads the unlink) never takes that evidence
+   * from its caller; only a newer begin, a dispose or a lost owner supersede it.
+   */
+  readonly disconnect?: true
   server?: Server
   timer?: ReturnType<typeof setTimeout>
   cancelled: boolean
@@ -171,8 +197,9 @@ export function createAppConnection(deps: AppConnectionDependencies): AppConnect
   const current = (slot: Slot, attempt: Attempt) => owns() && slot.attempt === attempt && !attempt.cancelled
 
   // A read or disconnect holds the slot like an attempt, but never accepts a return.
-  const operationFor = (slug: string): Attempt => ({
+  const operationFor = (slug: string, disconnect = false): Attempt => ({
     slug,
+    ...(disconnect ? { disconnect: true as const } : {}),
     path: '',
     sequence: ++sequence,
     autoConfirm: false,
@@ -794,7 +821,9 @@ export function createAppConnection(deps: AppConnectionDependencies): AppConnect
   const cancel = (slug: string) => {
     const slot = slots.get(slug)
 
-    if (!slot?.attempt) {
+    // Cancel ends a Connect flow. A Disconnect already sent cannot be called back, and its answer
+    // belongs to the person who confirmed it (review R1 P1-3): it is left to finish.
+    if (!slot?.attempt || slot.attempt.disconnect) {
       return
     }
 
@@ -802,9 +831,12 @@ export function createAppConnection(deps: AppConnectionDependencies): AppConnect
     report(slug, 'cancel', 'cancelled')
   }
 
-  const disconnect = async (slug: string) => {
+  const disconnect = async (
+    slug: string,
+    options?: { current: () => boolean }
+  ): Promise<AppConnectionDisconnectOutcome | 'not_sent' | null> => {
     if (!validSlug(slug)) {
-      return
+      return null
     }
 
     const slot = slotFor(slug)
@@ -814,40 +846,66 @@ export function createAppConnection(deps: AppConnectionDependencies): AppConnect
         stop(slot, slot.attempt, undefined, false)
       }
 
-      return
+      return null
     }
 
     if (slot.attempt) {
       stop(slot, slot.attempt)
     }
 
+    const before = slot.state
     publish(slot, { phase: 'opening', ...(slot.state.connection ? { connection: slot.state.connection } : {}) })
-    const operation = operationFor(slug)
+    const operation = operationFor(slug, true)
     slot.attempt = operation
 
+    // The POST answer is kept, not discarded: it is the only evidence of the unlink and of the
+    // executor-session drain. A failed or unreadable answer is `unknown`, never "nothing changed".
+    let posted: Pick<AppConnectionDisconnectOutcome, 'unlink' | 'proxyCleanup'>
+
     try {
-      await deps.request(slug, 'disconnect')
+      posted = disconnectAnswer(
+        await (options ? deps.request(slug, 'disconnect', undefined, options) : deps.request(slug, 'disconnect'))
+      )
+    } catch (error) {
+      // Refused before it left this Mac (the dialog's binding no longer held): nothing changed.
+      if (errorCode(error) === 'app_surface_cancelled') {
+        if (current(slot, operation)) {
+          stop(slot, operation, before.phase === 'idle' ? before : { phase: 'idle', ...(before.connection ? { connection: before.connection } : {}) })
+        } else if (!owns()) {
+          stop(slot, operation, undefined, false)
+        }
 
-      if (!current(slot, operation)) {
-        stop(slot, operation, undefined, false)
-
-        return
+        return 'not_sent'
       }
 
-      const connection = await readConnection(slug)
-
-      if (!current(slot, operation)) {
-        stop(slot, operation, undefined, false)
-
-        return
-      }
-
-      stop(slot, operation, { phase: 'idle', connection })
-    } catch {
-      if (current(slot, operation)) {
-        fail(slot, operation)
-      }
+      posted = { unlink: 'unknown', proxyCleanup: 'unknown' }
     }
+
+    if (!current(slot, operation)) {
+      stop(slot, operation, undefined, false)
+
+      return null
+    }
+
+    // Read in every case: the observed state after the attempt, whatever the POST said.
+    let connection: MatrixAppConnection | null = null
+
+    try {
+      connection = await readConnection(slug)
+    } catch {
+      connection = null
+    }
+
+    if (!current(slot, operation)) {
+      stop(slot, operation, undefined, false)
+
+      return null
+    }
+
+    // After a disconnect attempt the link held before it is no longer a fact to keep showing.
+    stop(slot, operation, connection ? { phase: 'idle', connection } : { phase: 'failed', error: 'unavailable' })
+
+    return { ...posted, connection }
   }
 
   return {
@@ -966,7 +1024,31 @@ export function isLinkReturnUrl(value: string): boolean {
   }
 }
 
-function connectionFrom(value: unknown): MatrixAppConnection | null {
+function errorCode(error: unknown): unknown {
+  return typeof error === 'object' && error !== null ? (error as { code?: unknown }).code : undefined
+}
+
+/** The disconnect POST's own answer (`{ state, proxyCleanup? }`), read strictly. */
+function disconnectAnswer(value: unknown): Pick<AppConnectionDisconnectOutcome, 'unlink' | 'proxyCleanup'> {
+  if (!record(value) || (value.state !== 'unlinked' && value.state !== 'never_linked')) {
+    return { unlink: 'unknown', proxyCleanup: 'unknown' }
+  }
+
+  const drain = value.proxyCleanup
+
+  return {
+    unlink: value.state,
+    proxyCleanup:
+      drain === undefined
+        ? 'not_reported'
+        : drain === 'complete' || drain === 'pending' || drain === 'unconfirmed'
+          ? drain
+          : 'unknown'
+  }
+}
+
+/** The connection endpoint's body, read strictly; null when it is not one. */
+export function connectionFrom(value: unknown): MatrixAppConnection | null {
   if (!record(value) || !record(value.connection)) {
     return null
   }

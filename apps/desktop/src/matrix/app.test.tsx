@@ -24,9 +24,8 @@ import {
   type MatrixUiBridge
 } from '../../shared/matrix'
 import { matrixActionCopy } from '../../shared/matrix-action-copy'
-import { matrixAgentDeskText } from '../../shared/matrix-agent-desk-copy'
+import { computerCopy } from '../../shared/matrix-agent-computer-copy'
 import type { MatrixAgentScreenBridge } from '../../shared/matrix-agent-screen'
-import { matrixAgentScreenText } from '../../shared/matrix-agent-screen-copy'
 import type { MatrixAssistantCardsBridge } from '../../shared/matrix-assistant-card'
 import { MATRIX_ASSISTANT_ROOM_TYPE } from '../../shared/matrix-assistant-room'
 import { defaultMatrixCheckInSettings, emptyMatrixCheckInLedger } from '../../shared/matrix-check-ins'
@@ -46,6 +45,8 @@ import { MATRIX_NOTES_SELF_ROOM_TYPE } from '../../shared/matrix-notes-self'
 import type { MatrixPagesBridge } from '../../shared/matrix-pages'
 import type { MatrixPermissionsSnapshot } from '../../shared/matrix-permissions'
 import type { MatrixWorkProjection } from '../../shared/matrix-work'
+import { CallExperienceProvider, type CallExperienceSource } from '../calls'
+import { activeCall, eligibleRoom, fakeCallSource } from '../calls/calls-ui.test-support'
 
 import { $agentPlans, agentPlansKey, beginAgentPlansRead, settleAgentPlansRead } from './agent-plans-store'
 import { MatrixApp } from './app'
@@ -87,6 +88,8 @@ import { runMatrixCommand } from './text-document-actions'
 
 /** A chat's composer is named for who you write to ("Message Atum"); a thread's keeps the plain prompt. */
 const COMPOSER = /^Message /
+/** A call source for the fixture's window (MatrixRTC D3); calls are off when unset, as in production. */
+let fixtureCalls: CallExperienceSource | undefined
 const THREAD_COMPOSER = 'Reply'
 /** An ordinary message's own composer transaction (`MATRIX_COMPOSER_SEND_TXN`). */
 const TXN = expect.stringMatching(/^atum-m-[A-Za-z0-9-]{8,57}$/)
@@ -1309,7 +1312,15 @@ function fixture(
 
   window.atumMatrix = bridge
 
-  const view = render(<MatrixApp cloudOnly={cloudOnly} />)
+  const view = render(
+    fixtureCalls ? (
+      <CallExperienceProvider source={fixtureCalls}>
+        <MatrixApp cloudOnly={cloudOnly} />
+      </CallExperienceProvider>
+    ) : (
+      <MatrixApp cloudOnly={cloudOnly} />
+    )
+  )
 
   return { bridge, view, unsubscribe, emit: (state: MatrixSnapshot) => act(() => listener?.(projectLocale(state))) }
 }
@@ -2673,7 +2684,7 @@ describe('isolated Matrix composition', () => {
     expect(screen.queryByRole('dialog', { name: 'Command palette' })).toBeNull()
   })
 
-  it('mounts voice only for the selected eligible assistant and routes dictation to that room', async () => {
+  it('gives a local Mac assistant no mic (no dead dictation or voice-note control) and keeps read aloud', async () => {
     const { bridge, emit } = fixture()
     await screen.findByRole('button', { name: 'Continue with Google' })
 
@@ -2708,24 +2719,29 @@ describe('isolated Matrix composition', () => {
       }
     ]
     emit(state)
-    const voice = await screen.findByRole('button', { name: /dictation/i })
+    await screen.findByRole('textbox', { name: COMPOSER })
     // Read aloud is an item in the answer's "…" menu, not a button of its own.
     expect(screen.queryByRole('button', { name: /read aloud/i })).toBeNull()
-    const answerMenu = window.document.querySelector<HTMLElement>('[data-matrix-answer-menu]')!
+    const answerMenu = await waitFor(() => window.document.querySelector<HTMLElement>('[data-matrix-answer-menu]')!)
     fireEvent.keyDown(answerMenu, { key: 'Enter' })
     expect(screen.getByRole('menuitem', { name: /read aloud/i })).toBeTruthy()
     fireEvent.click(screen.getByRole('menuitem', { name: /read aloud/i }))
     await waitFor(() => expect(bridge.voice!.speak).toHaveBeenCalledWith('!main:test', 'A complete reply'))
-    fireEvent.click(voice)
-    await waitFor(() => expect(settings).toHaveBeenCalledExactlyOnceWith('!main:test'))
+    // The separate dictation mic is retired, and this Mac's assistant refuses voice notes (main.ts): no mic at all,
+    // so nothing records here and nothing is transcribed silently into the box. OS keyboard dictation still types.
+    expect(screen.queryByRole('button', { name: /dictation/i })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Record voice note' })).toBeNull()
+    expect(window.document.querySelector('[data-matrix-voice-dictation]')).toBeNull()
+    expect(screen.getByRole('button', { name: 'Send' })).toBeTruthy()
+    expect(settings).not.toHaveBeenCalled()
     expect(microphone).not.toHaveBeenCalled()
+    expect(bridge.voice!.transcribe).not.toHaveBeenCalled()
     expect(bridge.sendTurn).not.toHaveBeenCalled()
     emit({ ...state, roomId: '!human:test', messages: [] })
-    await waitFor(() => expect(screen.queryByRole('button', { name: /dictation/i })).toBeNull())
-    expect(window.document.querySelector('[data-matrix-answer-menu]')).toBeNull()
+    await waitFor(() => expect(window.document.querySelector('[data-matrix-answer-menu]')).toBeNull())
   })
 
-  it('offers the voice-note send slot in an empty people composer and restores Send for a draft', async () => {
+  it('offers the one voice-note mic beside Send in a people composer, with or without a draft', async () => {
     const { bridge, emit } = fixture()
     await screen.findByRole('button', { name: 'Continue with Google' })
 
@@ -2751,14 +2767,21 @@ describe('isolated Matrix composition', () => {
     expect(send.className).toContain('atum-composer-send')
     expect(voiceStart.className).not.toContain('atum-composer-send')
     expect(voiceStart.hasAttribute('data-matrix-voice-note-start')).toBe(true)
+    // Words in the box keep the mic beside Send (T3's one composer mic), and Send stays the usable round button.
     fireEvent.change(composer, { target: { value: 'Draft' } })
-    expect(await screen.findByRole('button', { name: 'Send' })).toBeTruthy()
-    expect(screen.queryByRole('button', { name: 'Record voice note' })).toBeNull()
-    fireEvent.change(composer, { target: { value: '' } })
-    fireEvent.click(await screen.findByRole('button', { name: 'Record voice note' }))
+    const draftSend = await screen.findByRole('button', { name: 'Send' })
+    expect(draftSend.hasAttribute('disabled')).toBe(false)
+    expect(draftSend.className).toContain('atum-composer-send')
+    const draftMic = screen.getByRole('button', { name: 'Record voice note' })
+    expect(screen.getAllByRole('button', { name: /voice note|dictation/i })).toEqual([draftMic])
+    fireEvent.click(draftMic)
     await screen.findByText('Allow microphone access in System Settings, then try again.')
     expect(microphone).toHaveBeenCalledExactlyOnceWith('!human:test', 'voiceNote')
     expect(bridge.voice.transcribe).not.toHaveBeenCalled()
+    // Discarding the attempt brings the box back with the draft untouched.
+    fireEvent.click(screen.getByRole('button', { name: 'Discard voice note' }))
+    expect((await screen.findByRole('textbox', { name: COMPOSER }) as HTMLTextAreaElement).value).toBe('Draft')
+    expect(screen.getByRole('button', { name: 'Send' }).hasAttribute('disabled')).toBe(false)
   })
 
   it('uses the actual account language projection rather than the signed-out machine choice', async () => {
@@ -3316,6 +3339,50 @@ describe('isolated Matrix composition', () => {
     expect(window.document.querySelector('[data-matrix-launch-notice]')).toBeNull()
   })
 
+  it('gives a cloud assistant one voice-note mic beside a usable Send, and Stop while it answers', async () => {
+    const { emit, bridge } = fixture()
+    bridge.cloudAgent = vi.fn(async () => ({ state: 'stop_requested' as const })) as unknown as MatrixUiBridge['cloudAgent']
+    const microphone = vi.fn(async () => false)
+    bridge.voice = { settings: vi.fn(), microphone, transcribe: vi.fn(), speak: vi.fn() }
+
+    const cloud = {
+      ...controlsState,
+      rooms: controlsState.rooms.map(each => ({ ...each, agentPrincipal: 'cloud-t' })),
+      agents: [
+        {
+          principal: 'cloud-t',
+          userId: '@atum:test',
+          ready: false,
+          isDefault: false,
+          atumModel: true,
+          hermes: 'unavailable' as const,
+          answering: 'cloud' as const
+        }
+      ]
+    }
+
+    emit(cloud)
+    const composer = await screen.findByRole('textbox', { name: COMPOSER })
+    fireEvent.change(composer, { target: { value: 'Draft for the cloud' } })
+    const mic = await screen.findByRole('button', { name: 'Record voice note' })
+    expect(screen.getAllByRole('button', { name: /voice note|dictation/i })).toEqual([mic])
+    expect(screen.getByRole('button', { name: 'Send' }).hasAttribute('disabled')).toBe(false)
+    fireEvent.click(mic)
+    await waitFor(() => expect(microphone).toHaveBeenCalledExactlyOnceWith('!assistant:test', 'voiceNote'))
+    expect(bridge.voice.transcribe).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: 'Discard voice note' }))
+    expect((await screen.findByRole('textbox', { name: COMPOSER }) as HTMLTextAreaElement).value).toBe('Draft for the cloud')
+
+    // While the cloud answers, Stop takes Send's place; the mic steps aside rather than competing with it.
+    emit({
+      ...cloud,
+      messages: [{ ...controlsState.messages[0]!, id: '$cloud-ask', body: 'Plan the trip', timestamp: Date.now() }],
+      typing: ['@atum:test']
+    })
+    expect(await screen.findByRole('button', { name: 'Stop' })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Record voice note' })).toBeNull()
+  })
+
   it('stops a running cloud reply with the owner event the turn answers', async () => {
     const { emit, bridge } = fixture()
     const cloudAgent = vi.fn(async () => ({ state: 'stop_requested' as const }))
@@ -3353,11 +3420,59 @@ describe('isolated Matrix composition', () => {
     )
   })
 
+  it('offers Watch without a browser and follows the next exact owner event only while Computer stays open', async () => {
+    const { emit, bridge } = fixture()
+    const watch = vi.fn(async () => true)
+    const close = vi.fn()
+
+    bridge.agentComputer = {
+      watch, close, subscribe: () => () => {}, read: async () => ({ state: 'waiting' })
+    }
+
+    const rooms = controlsState.rooms.map(each => ({ ...each, agentPrincipal: 'cloud-t' }))
+
+    const agents: MatrixAgentView[] = [{
+      principal: 'cloud-t', userId: '@atum:test', ready: true, isDefault: false, atumModel: true,
+      hermes: 'ready', answering: 'cloud'
+    }]
+
+    const state = { ...controlsState, rooms, agents, typing: ['@atum:test'] }
+    emit(state)
+    const button = await screen.findByRole('button', { name: computerCopy.en.watchLabel })
+    expect(button.textContent).toBe(computerCopy.en.watch)
+    expect(watch).not.toHaveBeenCalled()
+    fireEvent.click(button)
+    await screen.findByText(computerCopy.en.waiting)
+    expect(watch).toHaveBeenLastCalledWith(expect.any(String), {
+      roomId: state.roomId, agentPrincipal: 'cloud-t', eventId: '$request', threadId: ''
+    })
+    const next = { ...state, messages: [...state.messages, { ...state.messages[0]!, id: '$next' }] }
+    emit(next)
+    await waitFor(() => expect(watch).toHaveBeenLastCalledWith(expect.any(String), expect.objectContaining({ eventId: '$next' })))
+    expect(close).toHaveBeenCalled()
+    close.mockClear()
+    emit({ ...next, rooms: rooms.map(each => ({
+      ...each, agentPrincipal: undefined,
+      participants: [...each.participants!, { userId: '@third:test', membership: 'join' }]
+    })) })
+    await screen.findByText(computerCopy.en.unavailable)
+    expect(close).toHaveBeenCalledOnce()
+    expect(screen.queryByRole('button', { name: computerCopy.en.watchLabel })).toBeNull()
+    const tab = screen.getAllByRole('tab').find(el => el.textContent?.includes(computerCopy.en.computer))!
+    fireEvent.click(within(tab.parentElement!).getByRole('button', { name: /close/i }))
+    await waitFor(() => expect(screen.queryByText(computerCopy.en.unavailable)).toBeNull())
+    watch.mockClear()
+    emit({ ...next, messages: [...next.messages, { ...state.messages[0]!, id: '$later' }] })
+    await screen.findByRole('button', { name: computerCopy.en.watchLabel })
+    expect(watch).not.toHaveBeenCalled()
+    emit({ ...next, rooms: rooms.map(each => ({ ...each, membersPartial: true as const })) })
+    await waitFor(() => expect(screen.queryByRole('button', { name: computerCopy.en.watchLabel })).toBeNull())
+  })
+
   // Owner 12-07 (REQ-BOT-SCREEN-ON-DEMAND-01): the agent's Screen never opens by itself; Watch opens it on demand.
   it('never auto-opens the agent Screen while it works; Watch opens it, and a closed Screen stays closed next turn', async () => {
     const { emit, bridge } = fixture()
-    const watch = matrixAgentDeskText('en').watch
-    const screenCopy = matrixAgentScreenText('en')
+    const watch = computerCopy.en.watchLabel
 
     const request = vi.fn(async (input: Parameters<MatrixAgentScreenBridge['request']>[0]) =>
       input.request.op === 'status'
@@ -3366,7 +3481,7 @@ describe('isolated Matrix composition', () => {
     )
 
     bridge.agentScreen = { request, connect: vi.fn(), send: vi.fn(), acknowledge: vi.fn(), disconnect: vi.fn(), subscribe: vi.fn(() => () => {}) } as unknown as MatrixAgentScreenBridge
-    const screenTab = () => screen.queryAllByRole('tab').find(tab => tab.textContent?.includes(screenCopy.tab))
+    const screenTab = () => screen.queryAllByRole('tab').find(tab => tab.textContent?.includes(computerCopy.en.computer))
 
     const agents: MatrixAgentView[] = [
       { principal: 'cloud-t', userId: '@atum:test', ready: false, isDefault: false, atumModel: true, hermes: 'unavailable', answering: 'cloud' }
@@ -4383,6 +4498,71 @@ describe('isolated Matrix composition', () => {
     expect(window.document.querySelector('[data-matrix-company-workspace]')).toBeTruthy()
   })
 
+  // REQ-CONTACT-MANAGEMENT-01: People & roles lives only in Team Space. It is never offered on Chats, and an open
+  // directory closes the moment the person leaves Team Space, without coming back on return.
+  it('offers People & roles only inside Team Space and closes it when the person leaves for Chats', async () => {
+    const companyId = '00000000-0000-4000-8000-0000000c0636'
+    const command = vi.fn(async () => null)
+    const companies = companyWorkspaceWithChannel('!launch:test', () => 'active', companyId, 'admin')
+
+    const read = vi.fn(async (id: string) => ({
+      outcome: 'ok' as const,
+      data: {
+        schemaVersion: 1 as const,
+        companyId: id,
+        viewer: { memberRef: 'AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE', role: 'admin' as const },
+        snapshotDigest: 'b'.repeat(64),
+        people: [{
+          memberRef: 'AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE',
+          role: 'admin' as const,
+          channelLeadOf: [],
+          title: 'Operations Manager',
+          reportsTo: null,
+          descriptionRevision: 2
+        }]
+      }
+    }))
+
+    const companyPeopleRoles = { read, updateDescription: vi.fn(async () => ({ outcome: 'unavailable' as const })) }
+    const { emit } = fixture(undefined, 'en', workplacePages(), command, undefined, companies, undefined, { companyPeopleRoles })
+    const rail = () => screen.getByRole('navigation', { name: 'Main navigation' })
+    const directory = () => window.document.querySelector('[data-company-people-roles]')
+
+    emit({ ...controlsState, companyWorkspaceEnabled: true })
+    await screen.findByRole('button', { name: 'Account: owner' })
+    // Chats: no company is bound, nothing is read, nothing is offered.
+    expect(read).not.toHaveBeenCalled()
+    expect(screen.queryByRole('menuitem', { name: 'People & roles' })).toBeNull()
+
+    fireEvent.click(within(rail()).getByRole('button', { name: 'Team space' }))
+    await waitFor(() => expect(read).toHaveBeenCalledWith(companyId, { userId: '@owner:test', deviceId: 'DEVICE' }))
+    const trigger = await waitFor(() => {
+      const value = window.document.querySelector<HTMLElement>('[data-matrix-company-menu-trigger]')
+
+      expect(value).toBeTruthy()
+
+      return value!
+    })
+
+    await waitFor(() => {
+      fireEvent.keyDown(trigger, { key: 'Enter' })
+      expect(screen.getByRole('menuitem', { name: 'People & roles' })).toBeTruthy()
+    })
+    fireEvent.click(screen.getByRole('menuitem', { name: 'People & roles' }))
+    await waitFor(() => expect(directory()).toBeTruthy())
+    expect(within(directory() as HTMLElement).getByText('Operations Manager')).toBeTruthy()
+
+    // The modal hides the rail from assistive tech; a shortcut or notification still moves the window to Chats.
+    const hiddenRail = window.document.querySelector<HTMLElement>('nav[aria-label="Main navigation"]')!
+    fireEvent.click(hiddenRail.querySelector<HTMLElement>('button[aria-label="Chats"]')!)
+    await waitFor(() => expect(window.document.querySelector('[data-matrix-company-workspace]')).toBeNull())
+    expect(directory()).toBeNull()
+
+    fireEvent.click(within(rail()).getByRole('button', { name: 'Team space' }))
+    await waitFor(() => expect(window.document.querySelector('[data-matrix-company-workspace]')).toBeTruthy())
+    expect(directory()).toBeNull()
+  })
+
   // REQ-DESKTOP-SHELL-POLISH-ISOLATION-01 (owner 2026-12-10): "go to teamspace -> open a chat -> switch back to Chats
   // screen -> the teamspace chat is still open". Each screen restores its own last room, and Work isolates both.
   it('keeps each screen’s own room: Team Space -> Chats -> Team Space -> Work -> Chats', async () => {
@@ -4490,6 +4670,265 @@ describe('isolated Matrix composition', () => {
       await waitFor(() => selected(linh.id))
       expect(window.document.querySelector('[data-matrix-company-workspace]')).toBeNull()
       expect(screen.queryByRole('textbox', { name: /Message (Mai|#launch)/ })).toBeNull()
+    } finally {
+      act(() => resetWorkStoreForTests())
+    }
+  })
+
+  // REQ-SPACE-WORK-SPLIT-01: Personal Work is its own screen. A Team Space room left selected under it never re-arms Team
+  // Space (its company shortcuts, its read attention), and nothing behind Work, personal or company, is read.
+  it('keeps Team Space and the chat behind Personal Work: no company shortcuts, no reading, across fresh snapshots', async () => {
+    const command = vi.fn(async () => null)
+    const companies = companyWorkspaceWithChannel('!launch:test')
+
+    const work = {
+      getSurfaceMode: vi.fn(async () => null),
+      setSurfaceMode: vi.fn(async () => {}),
+      onSurfaceModeChanged: vi.fn(() => () => {}),
+      read: vi.fn(async () => ({
+        view: 'ready' as const,
+        protons: 'ok' as const,
+        guest: { src: 'about:blank#work', partition: 'persist:atum-work-test' }
+      })),
+      subscribe: vi.fn(() => () => {}),
+      open: vi.fn(async () => {}),
+      retry: vi.fn(async () => {}),
+      readAgentPlans: vi.fn(async () => ({ published: true, plans: {}, selection: null }))
+    } as unknown as NonNullable<MatrixUiBridge['work']>
+
+    const { emit, bridge } = fixture(undefined, 'en', workplacePages(), command, undefined, companies, undefined, { work })
+    vi.spyOn(window.document, 'hasFocus').mockImplementation(() => true)
+    const attend = vi.fn<NonNullable<MatrixUiBridge['attend']>>(async () => null)
+    bridge.attend = attend
+    const assistant = controlsState.rooms[0]!
+
+    const linh: MatrixRoom = {
+      id: '!linh:test',
+      name: 'Linh',
+      membership: 'join',
+      encrypted: true,
+      direct: true,
+      participants: [
+        { userId: '@owner:test', membership: 'join' },
+        { userId: '@linh:test', membership: 'join' }
+      ]
+    }
+
+    const channel: MatrixRoom = {
+      id: '!launch:test',
+      name: 'launch',
+      membership: 'join',
+      encrypted: false,
+      roomType: MATRIX_COMPANY_CHANNEL_TYPE,
+      companyChannel: { companyId: 'company-a', channelId: '00000000-0000-4000-8000-676a3a34ff0f' }
+    }
+
+    const state = (roomId: string): MatrixSnapshot => ({
+      ...controlsState,
+      companyWorkspaceEnabled: true,
+      roomId,
+      rooms: [assistant, linh, channel]
+    })
+
+    const mainRail = () => screen.getByRole('navigation', { name: 'Main navigation' })
+    const current = (name: string) => within(mainRail()).getByRole('button', { name }).getAttribute('aria-current')
+    const chord = (code: string, key: string) => fireEvent.keyDown(window, { key, code, metaKey: true, altKey: true })
+    $teamSpaceIntent.set(undefined)
+
+    try {
+      // A personal chat on Chats is read; Work covers it, and it is read no more.
+      emit(state(linh.id))
+      await waitFor(() => expect(current('Chats')).toBe('page'))
+      await waitFor(() => expect(attend).toHaveBeenLastCalledWith(linh.id))
+      await waitFor(() => expect(window.document.querySelector('[data-atum-work-host] webview')).toBeTruthy())
+      fireEvent.click(within(mainRail()).getByRole('button', { name: 'Work' }))
+      await waitFor(() => expect(current('Work')).toBe('page'))
+      await waitFor(() => expect(attend).toHaveBeenLastCalledWith(null))
+
+      // Team Space's channel on screen is read; going to Work leaves it selected underneath.
+      fireEvent.click(within(mainRail()).getByRole('button', { name: 'Team space' }))
+      emit(state(channel.id))
+      await waitFor(() => expect(current('Team space')).toBe('page'))
+      await waitFor(() => expect(window.document.querySelector('[data-matrix-company-workspace]')).toBeTruthy())
+      fireEvent.click(within(mainRail()).getByRole('button', { name: 'Work' }))
+      await waitFor(() => expect(current('Work')).toBe('page'))
+
+      // Fresh snapshots of the same selection (sync, a message) keep Work alone on screen.
+      emit(state(channel.id))
+      emit({ ...state(channel.id), rooms: [assistant, linh, { ...channel, unread: true }] })
+      await waitFor(() => expect(attend).toHaveBeenLastCalledWith(null))
+      expect(current('Work')).toBe('page')
+      expect(window.document.querySelector('[data-matrix-company-workspace]')).toBeNull()
+      expect(attend).not.toHaveBeenLastCalledWith(channel.id)
+
+      // Team Space's company shortcuts stand down on Work.
+      chord('ArrowDown', 'ArrowDown')
+      chord('Digit1', '1')
+      expect($teamSpaceIntent.get()).toBeUndefined()
+      expect(current('Work')).toBe('page')
+    } finally {
+      act(() => resetWorkStoreForTests())
+    }
+  })
+
+  // Sol R1 P1 (REQ-SPACE-WORK-SPLIT-01): a superseded Team Space restore landing after the user already clicked Work
+  // must not dismiss Work, even if an intervening sync snapshot of the previous Chats room arrived first; a subsequent
+  // real room switch still leaves Work normally.
+  it('keeps Personal Work on screen when a superseded Team Space restore lands late', async () => {
+    const command = vi.fn(async () => null)
+    const companies = companyWorkspaceWithChannel('!launch:test')
+
+    const work = {
+      getSurfaceMode: vi.fn(async () => null),
+      setSurfaceMode: vi.fn(async () => {}),
+      onSurfaceModeChanged: vi.fn(() => () => {}),
+      read: vi.fn(async () => ({
+        view: 'ready' as const,
+        protons: 'ok' as const,
+        guest: { src: 'about:blank#work', partition: 'persist:atum-work-test' }
+      })),
+      subscribe: vi.fn(() => () => {}),
+      open: vi.fn(async () => {}),
+      retry: vi.fn(async () => {}),
+      readAgentPlans: vi.fn(async () => ({ published: true, plans: {}, selection: null }))
+    } as unknown as NonNullable<MatrixUiBridge['work']>
+
+    const { emit } = fixture(undefined, 'en', workplacePages(), command, undefined, companies, undefined, { work })
+    const assistant = controlsState.rooms[0]!
+    const linh: MatrixRoom = {
+      id: '!linh:test', name: 'Linh', membership: 'join', encrypted: true, direct: true,
+      participants: [{ userId: '@owner:test', membership: 'join' }, { userId: '@linh:test', membership: 'join' }]
+    }
+    const channel: MatrixRoom = {
+      id: '!launch:test', name: 'launch', membership: 'join', encrypted: false, roomType: MATRIX_COMPANY_CHANNEL_TYPE,
+      companyChannel: { companyId: 'company-a', channelId: '00000000-0000-4000-8000-676a3a34ff0f' }
+    }
+    const state = (roomId: string): MatrixSnapshot => ({
+      ...controlsState, companyWorkspaceEnabled: true, roomId, rooms: [assistant, linh, channel]
+    })
+    const mainRail = () => screen.getByRole('navigation', { name: 'Main navigation' })
+    const current = (name: string) => within(mainRail()).getByRole('button', { name }).getAttribute('aria-current')
+
+    try {
+      // Prime both screens so Team Space remembers its channel, then return to Chats.
+      emit(state(linh.id))
+      await waitFor(() => expect(current('Chats')).toBe('page'))
+      await waitFor(() => expect(window.document.querySelector('[data-atum-work-host] webview')).toBeTruthy())
+      emit(state(channel.id))
+      await waitFor(() => expect(current('Team space')).toBe('page'))
+      fireEvent.click(within(mainRail()).getByRole('button', { name: 'Chats' }))
+      emit(state(linh.id))
+      await waitFor(() => expect(current('Chats')).toBe('page'))
+
+      // Click Team Space (dispatches select(channel.id)), then click Work before that selection lands.
+      command.mockClear()
+      fireEvent.click(within(mainRail()).getByRole('button', { name: 'Team space' }))
+      await waitFor(() => expect(command).toHaveBeenCalledWith({ kind: 'select', roomId: channel.id }))
+      fireEvent.click(within(mainRail()).getByRole('button', { name: 'Work' }))
+      await waitFor(() => expect(current('Work')).toBe('page'))
+
+      // An intervening sync of Chats' room plus the late Team Space channel arrival both leave Work on screen.
+      emit(state(linh.id))
+      emit(state(channel.id))
+      await waitFor(() => expect(current('Work')).toBe('page'))
+      expect(window.document.querySelector('[data-matrix-company-workspace]')).toBeNull()
+
+      // A subsequent real room switch (e.g. notification into Linh) still leaves Work cleanly.
+      emit(state(linh.id))
+      await waitFor(() => expect(current('Chats')).toBe('page'))
+    } finally {
+      act(() => resetWorkStoreForTests())
+    }
+  })
+
+  // Sol R2 P1 (REQ-SPACE-WORK-SPLIT-01): overlapping Team Space restores (Team Space -> Work -> Team Space -> Work)
+  // carry distinct request identities so the first restore timing out cannot clear the second restore's suppression.
+  it('ignores an older Team Space restore failure when a newer superseded restore is still in flight', async () => {
+    const pendingSelects: Array<{ resolve: () => void; reject: (error: Error) => void }> = []
+    const command = vi.fn((cmd: { kind: string; roomId?: string | null }) => {
+      if (cmd.kind === 'select' && cmd.roomId === '!launch:test') {
+        return new Promise<null>((resolve, reject) => {
+          pendingSelects.push({ resolve: () => resolve(null), reject })
+        })
+      }
+
+      return Promise.resolve(null)
+    })
+    const companies = companyWorkspaceWithChannel('!launch:test')
+
+    const work = {
+      getSurfaceMode: vi.fn(async () => null),
+      setSurfaceMode: vi.fn(async () => {}),
+      onSurfaceModeChanged: vi.fn(() => () => {}),
+      read: vi.fn(async () => ({
+        view: 'ready' as const,
+        protons: 'ok' as const,
+        guest: { src: 'about:blank#work', partition: 'persist:atum-work-test' }
+      })),
+      subscribe: vi.fn(() => () => {}),
+      open: vi.fn(async () => {}),
+      retry: vi.fn(async () => {}),
+      readAgentPlans: vi.fn(async () => ({ published: true, plans: {}, selection: null }))
+    } as unknown as NonNullable<MatrixUiBridge['work']>
+
+    const { emit } = fixture(undefined, 'en', workplacePages(), command, undefined, companies, undefined, { work })
+    const assistant = controlsState.rooms[0]!
+    const linh: MatrixRoom = {
+      id: '!linh:test', name: 'Linh', membership: 'join', encrypted: true, direct: true,
+      participants: [{ userId: '@owner:test', membership: 'join' }, { userId: '@linh:test', membership: 'join' }]
+    }
+    const channel: MatrixRoom = {
+      id: '!launch:test', name: 'launch', membership: 'join', encrypted: false, roomType: MATRIX_COMPANY_CHANNEL_TYPE,
+      companyChannel: { companyId: 'company-a', channelId: '00000000-0000-4000-8000-676a3a34ff0f' }
+    }
+    const state = (roomId: string): MatrixSnapshot => ({
+      ...controlsState, companyWorkspaceEnabled: true, roomId, rooms: [assistant, linh, channel]
+    })
+    const mainRail = () => screen.getByRole('navigation', { name: 'Main navigation' })
+    const current = (name: string) => within(mainRail()).getByRole('button', { name }).getAttribute('aria-current')
+
+    try {
+      emit(state(linh.id))
+      await waitFor(() => expect(current('Chats')).toBe('page'))
+      await waitFor(() => expect(window.document.querySelector('[data-atum-work-host] webview')).toBeTruthy())
+      emit(state(channel.id))
+      await waitFor(() => expect(current('Team space')).toBe('page'))
+      fireEvent.click(within(mainRail()).getByRole('button', { name: 'Chats' }))
+      emit(state(linh.id))
+      await waitFor(() => expect(current('Chats')).toBe('page'))
+
+      // Team Space (#1) -> Work -> Team Space (#2) -> Work while both channel selects are in flight.
+      pendingSelects.length = 0
+      fireEvent.click(within(mainRail()).getByRole('button', { name: 'Team space' }))
+      await waitFor(() => expect(pendingSelects.length).toBeGreaterThanOrEqual(1))
+      const firstBatch = pendingSelects.splice(0)
+      fireEvent.click(within(mainRail()).getByRole('button', { name: 'Work' }))
+      await waitFor(() => expect(current('Work')).toBe('page'))
+
+      fireEvent.click(within(mainRail()).getByRole('button', { name: 'Team space' }))
+      await waitFor(() => expect(pendingSelects.length).toBeGreaterThanOrEqual(1))
+      const secondBatch = pendingSelects.splice(0)
+      fireEvent.click(within(mainRail()).getByRole('button', { name: 'Work' }))
+      await waitFor(() => expect(current('Work')).toBe('page'))
+
+      // Restore #1 rejects before #2 arrives; #2's arrival must still leave Personal Work on screen.
+      await act(async () => {
+        for (const pending of firstBatch) {
+          pending.reject(new Error('timeout'))
+        }
+
+        await Promise.resolve()
+      })
+      await act(async () => {
+        for (const pending of secondBatch) {
+          pending.resolve()
+        }
+
+        await Promise.resolve()
+      })
+      emit(state(channel.id))
+      await waitFor(() => expect(current('Work')).toBe('page'))
+      expect(window.document.querySelector('[data-matrix-company-workspace]')).toBeNull()
     } finally {
       act(() => resetWorkStoreForTests())
     }
@@ -8079,6 +8518,62 @@ describe('isolated Matrix composition', () => {
         endWorkSettingsTrip()
         resetWorkStoreForTests()
       })
+    }
+  })
+
+  it('shrinks a call to its mini view on Work, and Return to call comes back to the call’s chat (Sol R1 P1 #2)', async () => {
+    const ready: MatrixWorkProjection = { view: 'ready', protons: 'ok' }
+
+    const work = {
+      subscribe: vi.fn(() => () => {}),
+      read: vi.fn(async () => ready),
+      open: vi.fn(async () => {}),
+      retry: vi.fn(async () => {}),
+      getSurfaceMode: vi.fn(async () => null),
+      onSurfaceModeChanged: vi.fn(() => () => {}),
+      setSurfaceMode: vi.fn(async () => {}),
+      openPlanConnect: vi.fn(async () => {}),
+      setWork: vi.fn(async () => {}),
+      openSettings: vi.fn(async () => {}),
+      leaveSettings: vi.fn(async () => true)
+    }
+
+    const state: MatrixSnapshot = {
+      ...signedOut,
+      state: 'ready',
+      identity: { userId: '@owner:test', deviceId: 'DEVICE' },
+      roomId: '!human:test',
+      rooms: [{ id: '!human:test', name: 'Morgan', membership: 'join', encrypted: true, direct: true }]
+    }
+
+    fixtureCalls = fakeCallSource({
+      rooms: { '!human:test': eligibleRoom },
+      call: activeCall({ roomId: '!human:test', roomName: 'Morgan' })
+    }).source
+
+    const layer = (name: string) => document.querySelector(`[data-call-layer="${name}"]`)
+
+    try {
+      fixture(async () => state, 'en', undefined, undefined, undefined, undefined, undefined, {
+        work: work as unknown as NonNullable<MatrixUiBridge['work']>
+      })
+
+      await screen.findByRole('textbox', { name: COMPOSER })
+      await waitFor(() => expect($work.get()).toBeTruthy())
+      expect(layer('full')).not.toBeNull()
+
+      // Work keeps the chat's room selected behind it; the call still leaves the screen to Work.
+      act(() => setWorkActive(true))
+      await waitFor(() => expect(layer('mini')).not.toBeNull())
+      expect(layer('full')).toBeNull()
+
+      fireEvent.click(screen.getByRole('button', { name: 'Return to call' }))
+      await waitFor(() => expect($workActive.get()).toBe(false))
+      await waitFor(() => expect(layer('full')).not.toBeNull())
+      expect(layer('mini')).toBeNull()
+    } finally {
+      fixtureCalls = undefined
+      act(() => resetWorkStoreForTests())
     }
   })
 
@@ -18391,6 +18886,114 @@ describe('the rail goes where it is clicked, the first time', () => {
     expect(place('Chats')).toBe('page')
   })
 
+  // Owner 2026-12-12: each screen's own preferences wear sliders, left of the plus on the search row (Search →
+  // sliders → +); the gear is the account's global Settings alone, and no screen keeps a second preferences button.
+  it('puts each screen’s sliders preferences left of its plus and keeps the gear for global Settings', async () => {
+    const friend = { id: '!friend:test', name: 'Friend', membership: 'join' as const, direct: true, encrypted: true,
+      favourite: true, unreadNotifications: 2 }
+    // A Drive this Mac can browse and write to, so its plus has New and Upload.
+    const drive = {
+      ...readyDrive(),
+      read: vi.fn(async () => ({ state: 'ready', revision: 3, rows: [], canGoBack: false, truncated: false, canBrowseLocally: true,
+        folderId: 'root-folder' })),
+      create: vi.fn(),
+      upload: vi.fn()
+    } as unknown as MatrixDriveBridge
+    const { sync } = await launch({
+      drive, pages: workplacePages(), companies: companyWorkspaceWithChannel('!channel:test'),
+      snapshot: { companyWorkspaceEnabled: true, rooms: [assistantRoom, friend] }
+    })
+    const sheet = () => window.document.querySelector<HTMLElement>('[data-matrix-settings]')!
+    const close = () => {
+      fireEvent.keyDown(window.document, { key: 'Escape' })
+      expect(sheet().hidden).toBe(true)
+    }
+    const icon = (control: Element) => [...control.querySelector('svg')!.classList].find(name => name.startsWith('atum-icon-') && name !== 'atum-icon-fill')
+    const go = async (name: string) => {
+      fireEvent.click(within(rail()).getByRole('button', { name }))
+      await settle()
+      sync()
+      await settle()
+    }
+    /** The screen's search row, its one preferences button, and that nothing else on its panel opens preferences. */
+    const preferences = (panel: HTMLElement, label: string) => {
+      const row = panel.querySelector<HTMLElement>('[data-atum-panel-search-row], [data-matrix-company-sidebar-search] > div')!
+      const button = within(row).getByRole('button', { name: label })
+      expect(icon(button)).toBe('atum-icon-sliders-horizontal')
+      expect(panel.querySelectorAll('[data-atum-screen-preferences]')).toHaveLength(1)
+      expect(panel.querySelector('.atum-icon-gear')).toBeNull()
+
+      return { row, button }
+    }
+    const order = (row: HTMLElement) => [...row.querySelectorAll('input, button')]
+      .filter(control => !control.closest('[data-atum-panel-search]') || control.tagName === 'INPUT')
+      .map(control => control.tagName === 'INPUT' ? 'search' : control.hasAttribute('data-atum-screen-preferences') ? 'sliders'
+        : control.hasAttribute('data-atum-create-menu') ? 'plus' : control.hasAttribute('data-atum-roster-filter') ? 'filter' : '?')
+
+    // Chats: Search (with Filter) → sliders → +. The filter stays its own menu with Unread and Favourites.
+    const chats = window.document.querySelector<HTMLElement>('[data-atum-roster]:not([data-matrix-drive-sidebar]):not([data-matrix-store-sidebar])')!
+    const chat = preferences(chats, 'Settings')
+    expect(order(chat.row)).toEqual(['search', 'sliders', 'plus'])
+    expect(chats.querySelector('[data-atum-roster-foot] [data-atum-roster-settings]')).toBeNull()
+    const filter = within(chat.row.querySelector<HTMLElement>('[data-atum-panel-search]')!).getByRole('button', { name: 'Filter' })
+    expect(icon(filter)).toBe('atum-icon-funnel-simple')
+    fireEvent.pointerDown(filter, { button: 0 })
+    const filters = await screen.findByRole('menu')
+    expect(within(filters).getByRole('menuitemradio', { name: /Unread/ })).toBeTruthy()
+    expect(within(filters).getByRole('menuitemradio', { name: /Favourites/ })).toBeTruthy()
+    expect(sheet().hidden).toBe(true)
+    fireEvent.keyDown(filters, { key: 'Escape' })
+    await waitFor(() => expect(screen.queryByRole('menu')).toBeNull())
+    fireEvent.click(chat.button)
+    expect(within(sheet()).getByRole('heading', { name: 'Chat', level: 2 })).toBeTruthy()
+    close()
+
+    // The avatar's Settings keeps the gear and opens General.
+    fireEvent.pointerDown(screen.getByRole('button', { name: /^Account: / }), { button: 0 })
+    const global = await screen.findByRole('menuitem', { name: /Settings/ })
+    expect(icon(global)).toBe('atum-icon-gear')
+    fireEvent.click(global)
+    expect(within(sheet()).getByRole('heading', { name: 'General', level: 2 })).toBeTruthy()
+    close()
+
+    // Drive: Search → sliders → +, storage alone in the foot.
+    await go('Atum Drive')
+    const drivePanel = window.document.querySelector<HTMLElement>('[data-matrix-drive-sidebar]')!
+    const drivePrefs = await waitFor(() => {
+      const found = preferences(drivePanel, 'Settings')
+      expect(order(found.row)).toEqual(['search', 'sliders', 'plus'])
+
+      return found
+    })
+    fireEvent.click(drivePrefs.button)
+    expect(within(sheet()).getByRole('heading', { name: 'Drive', level: 2 })).toBeTruthy()
+    close()
+
+    // Discover: Search → sliders (it has no plus).
+    await go('Discover')
+    const storePanel = window.document.querySelector<HTMLElement>('[data-matrix-store-sidebar]')!
+    const store = preferences(storePanel, 'Settings')
+    expect(order(store.row)).toEqual(['search', 'sliders'])
+    fireEvent.click(store.button)
+    expect(within(sheet()).getByRole('heading', { name: 'Discover', level: 2 })).toBeTruthy()
+    close()
+
+    // Team Space: Search → sliders → +; the foot keeps the company switcher and Add people.
+    await go('Team space')
+    const teamPanel = await waitFor(() => {
+      const panel = window.document.querySelector<HTMLElement>('[data-matrix-company-sidebar]')
+      expect(panel?.querySelector('[data-team-space-settings]')).toBeTruthy()
+
+      return panel!
+    })
+    const team = preferences(teamPanel, 'Settings')
+    expect(order(team.row)).toEqual(['search', 'sliders', 'plus'])
+    expect(teamPanel.querySelector('[data-team-space-foot] [data-team-space-settings]')).toBeNull()
+    fireEvent.click(team.button)
+    expect(within(sheet()).getByRole('heading', { name: 'Team Space', level: 2 })).toBeTruthy()
+    close()
+  })
+
   it.each([false, true])('returns to the last Chat from every rail screen (retained room: %s)', async retainRoom => {
     const personalRoom = { id: '!friend:test', name: 'Friend', membership: 'join' as const, direct: true, encrypted: true }
 
@@ -19836,5 +20439,122 @@ describe('app bot composer nudge chips (atum.chat-chips/1)', () => {
     })
     expect(botChips).not.toHaveBeenCalled()
     expect(screen.queryByRole('group', { name: 'Suggested actions' })).toBeNull()
+  })
+})
+
+describe('Personal Contacts in the Chats roster (REQ-CONTACT-MANAGEMENT-01)', () => {
+  const contactsBridge = (list: NonNullable<MatrixUiBridge['contacts']>['list']) => ({
+    list: vi.fn(list),
+    read: vi.fn(async () => ({ outcome: 'unavailable' as const })),
+    save: vi.fn(async () => ({ outcome: 'unavailable' as const })),
+    update: vi.fn(async () => ({ outcome: 'unavailable' as const })),
+    remove: vi.fn(async () => ({ outcome: 'unavailable' as const }))
+  })
+
+  it('shows no Contacts entry while the platform flag is OFF', async () => {
+    const contacts = contactsBridge(async () => ({ outcome: 'not_found' as const }))
+    const { emit } = fixture(undefined, 'en', undefined, undefined, undefined, undefined, undefined, { contacts })
+    emit({ ...signedOut, state: 'ready', identity: { userId: '@owner:test', deviceId: 'D' } })
+    await screen.findByRole('button', { name: 'Account: owner' })
+
+    await waitFor(() => expect(contacts.list).toHaveBeenCalledWith({ userId: '@owner:test', deviceId: 'D' }))
+    expect(window.document.querySelector('[data-atum-personal-contacts]')).toBeNull()
+  })
+
+  it('puts Contacts beside New once the signed-in account’s book answers', async () => {
+    const contacts = contactsBridge(async () => ({ outcome: 'ok' as const, bookRevision: 0, contacts: [] }))
+    const { emit } = fixture(undefined, 'en', undefined, undefined, undefined, undefined, undefined, { contacts })
+    emit({ ...signedOut, state: 'ready', identity: { userId: '@owner:test', deviceId: 'D' } })
+
+    const entry = await waitFor(() => {
+      const found = window.document.querySelector<HTMLElement>('[data-atum-search-actions] [data-atum-personal-contacts]')
+      expect(found).not.toBeNull()
+      return found!
+    })
+    fireEvent.click(entry)
+
+    const dialog = await screen.findByRole('dialog', { name: 'Contacts' })
+    expect(within(dialog).getByText('No saved contacts yet')).toBeTruthy()
+  })
+
+  it('closes an open Contacts dialog when switching to Work and hides the button on a Store app', async () => {
+    const contacts = contactsBridge(async () => ({ outcome: 'ok' as const, bookRevision: 0, contacts: [] }))
+    const workState = {
+      view: 'ready' as const,
+      protons: 'ok' as const,
+      guest: { src: 'about:blank#work', partition: 'persist:atum-work-test' }
+    }
+    const work = {
+      getSurfaceMode: vi.fn(async () => null),
+      setSurfaceMode: vi.fn(async () => {}),
+      onSurfaceModeChanged: vi.fn(() => () => {}),
+      read: vi.fn(async () => workState),
+      subscribe: vi.fn((listener: (state: unknown) => void) => {
+        listener(workState)
+
+        return () => {}
+      }),
+      open: vi.fn(async () => {}),
+      retry: vi.fn(async () => {}),
+      readAgentPlans: vi.fn(async () => ({ published: true, plans: {}, selection: null }))
+    } as unknown as NonNullable<MatrixUiBridge['work']>
+    const app: AppDescriptor = {
+      app: 'moon',
+      app_id: '00000000-0000-4000-8000-11e594f48195',
+      app_version_id: '00000000-0000-4000-8000-e79acd97ac88',
+      name: { en: 'Moon' },
+      subtitle: null,
+      description: null,
+      icon: null,
+      accent: null,
+      affiliation: 'first_party',
+      verified: true,
+      verification: 'official',
+      availability: 'available',
+      roster_default: true,
+      roster_order: 0,
+      supported_modes: [],
+      matrix_room_context: 'addressed_only',
+      has_surface: true,
+      has_history: true,
+      link: { mode: 'external_account', state: 'never_linked' }
+    }
+    const { emit } = fixture(undefined, 'en', undefined, undefined, undefined, undefined, undefined, {
+      contacts,
+      work
+    })
+    emit({
+      ...signedOut,
+      state: 'ready',
+      identity: { userId: '@owner:test', deviceId: 'D' },
+      apps: { state: 'ready', apps: [app], connections: {} }
+    })
+
+    const entry = await waitFor(() => {
+      const found = window.document.querySelector<HTMLElement>('[data-atum-search-actions] [data-atum-personal-contacts]')
+      expect(found).not.toBeNull()
+      return found!
+    })
+    fireEvent.click(entry)
+    expect(await screen.findByRole('dialog', { name: 'Contacts' })).toBeTruthy()
+
+    // Switching to Work closes the open Contacts dialog immediately.
+    act(() => setWorkActive(true))
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Contacts' })).toBeNull())
+
+    // Returning to Chats restores Contacts; opening a Store app hides the button and closes any dialog.
+    act(() => setWorkActive(false))
+    await waitFor(() =>
+      expect(window.document.querySelector('[data-atum-search-actions] [data-atum-personal-contacts]')).not.toBeNull()
+    )
+
+    emit({
+      ...signedOut,
+      state: 'ready',
+      identity: { userId: '@owner:test', deviceId: 'D' },
+      apps: { state: 'ready', apps: [app], connections: {} },
+      destination: { kind: 'app', appId: app.app_id }
+    })
+    await waitFor(() => expect(window.document.querySelector('[data-atum-personal-contacts]')).toBeNull())
   })
 })

@@ -5,6 +5,7 @@ import { promisify } from 'node:util'
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import { rawFsPromises } from './raw-fs'
 import { recoverStagedSwap } from './recovery'
 import {
   runStageCommand,
@@ -15,7 +16,7 @@ import {
   stripQuarantineStream,
   verifyArchivePathsStream
 } from './stage'
-import { describeSnapshotDiff, snapshotMatches } from './state'
+import { describeSnapshotDiff, requiredStageBytes, snapshotMatches } from './state'
 import { markStarted, markStockOnly, readInstallFailure, readJournal, readLaunchFailure, recordLaunchFailure, stageRoot } from './store'
 import { fakeSystem, type FakeSystem, temporaryRoots, writeBundle, writeZip } from './test-fixtures'
 import type { WaiterOptions } from './waiter'
@@ -123,6 +124,53 @@ describe.skipIf(process.platform !== 'darwin')('prepare', () => {
 
     await expect(w.swap.prepare(await writeZip(w.home, '1.0.1'), '1.0.1')).rejects.toThrow('gktool')
     expect(await fs.readdir(w.root)).not.toEqual(expect.arrayContaining([expect.stringMatching(/^update-/u)]))
+  })
+
+  it('reports the rounded GB requirement and requiredBytes when disk space is below the staged-swap threshold', async () => {
+    const bundleKb = 2_000_000
+    const bundleBytes = bundleKb * 1024
+    const baseSystem = fakeSystem()
+    const w = await world({
+      tools: {
+        run: async (executable, args) => {
+          if (path.basename(executable) === 'du') {
+            return { stdout: `${bundleKb}\t${args[1]}\n`, stderr: '' }
+          }
+
+          return baseSystem.run(executable, args)
+        }
+      }
+    })
+    const zip = await writeZip(w.home, '1.0.1')
+    const zipSize = (await fs.stat(zip)).size
+    const expectedRequired = requiredStageBytes(bundleBytes, zipSize)
+    const expectedGb = (Math.ceil(expectedRequired / 1e8) / 10).toFixed(1)
+
+    const statfsSpy = vi.spyOn(rawFsPromises, 'statfs').mockResolvedValueOnce({
+      type: 0,
+      bsize: 4096,
+      blocks: 1_000_000,
+      bfree: 100_000,
+      bavail: 100_000,
+      files: 1_000,
+      ffree: 500
+    })
+
+    try {
+      let caught: unknown
+
+      try {
+        await w.swap.prepare(zip, '1.0.1')
+      } catch (error) {
+        caught = error
+      }
+
+      expect(caught).toBeInstanceOf(Error)
+      expect((caught as Error).message).toBe(`Staged swap ineligible: disk (needs ${expectedGb} GB free)`)
+      expect((caught as Error & { requiredBytes?: number }).requiredBytes).toBe(expectedRequired)
+    } finally {
+      statfsSpy.mockRestore()
+    }
   })
 
   it('does not stay disabled for ever behind an orphaned rollback copy', async () => {

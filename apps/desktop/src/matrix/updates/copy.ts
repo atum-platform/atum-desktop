@@ -1,30 +1,27 @@
 import type { Locale } from '@/i18n'
 
 import type { AtumUpdateState } from '../../../shared/atum-update-flow'
+import { restartWarningsCopy } from '../../../shared/restart-warnings-copy'
 
 /** What refused an update restart, read from main's coded cause (restart-refusal.ts, Work's `work_*` codes). */
 export type RestartRefusalKind =
-  | 'terminal'
-  | 'browser'
-  | 'download'
   | 'account'
-  | 'document'
+  | 'securityFailed'
+  | 'securityTimeout'
+  | 'expired'
   | 'owner'
-  | 'workTerminal'
   | 'workBusy'
   | 'workPair'
   | 'unavailable'
 
 const REFUSAL_KIND: Record<string, RestartRefusalKind> = {
-  update_restart_terminal_open: 'terminal',
-  update_restart_browser_busy: 'browser',
-  update_restart_browser_download: 'download',
   update_restart_account_busy: 'account',
-  update_restart_document_unsaved: 'document',
+  update_restart_security_failed: 'securityFailed',
+  update_restart_security_timeout: 'securityTimeout',
+  update_restart_expired: 'expired',
   update_restart_owner_changed: 'owner',
   update_restart_unavailable: 'unavailable',
   work_update_owner_changed: 'owner',
-  work_update_terminal_active: 'workTerminal',
   work_update_owner_busy: 'workBusy',
   work_update_recovery_in_progress: 'workBusy',
   // The staged Work runtime cannot take over from the running one (work/session/update.ts workPinSwapRefusal and
@@ -75,8 +72,6 @@ export interface UpdateCopy {
   restart: string
   /** The rail after a Restart came back on the previous version (the update was rolled back); one click retries. */
   rolledBack: string
-  /** An account write in flight: the only local state that holds an update restart (main.ts updateRestartRefusal). */
-  restartBusy: string
   /** T3 Code's own restart warning (desktopUpdate.logic.ts), shown only while something a restart interrupts is running. */
   restartInterrupts: string
   /** A refused restart, by its cause (`restartRefusalKind`): never "finish current work". */
@@ -123,16 +118,13 @@ const en: UpdateCopy = {
   versionReady: version => `Atum ${version} is ready`,
   restart: 'Restart',
   rolledBack: 'Still on previous version. Click to retry.',
-  restartBusy: 'Atum is finishing a sign-in or security step. Try again in a moment.',
   restartInterrupts: 'Any running tasks will be interrupted. Make sure you’re ready before continuing.',
   restartRefusal: {
-    terminal: 'A terminal is still open. Close it, then restart.',
-    browser: 'A browser tab in Atum is still loading or has unsaved input. Finish there, then restart.',
-    download: 'A download in Atum is still running. Restart when it finishes.',
-    account: 'Atum is finishing a sign-in or security step. Try again in a moment.',
-    document: 'An open document couldn’t be saved. Save or close it, then restart.',
+    account: restartWarningsCopy('en').accountBusy,
+    securityFailed: restartWarningsCopy('en').securityFailed,
+    securityTimeout: restartWarningsCopy('en').securityTimeout,
+    expired: restartWarningsCopy('en').restartExpired,
     owner: 'The active account changed. Check for updates, then restart.',
-    workTerminal: 'A terminal in Work is still running. Close it, then restart.',
     workBusy: 'Work is still starting. Try again in a moment.',
     workPair: 'This update isn’t compatible with your current version of Work. Check for updates to look for a newer version.',
     unavailable: 'Restart to update isn’t available on this Mac right now. Download Atum to update.'
@@ -182,16 +174,13 @@ const copy: Record<Locale, UpdateCopy> = {
     versionReady: version => `Atum ${version} đã sẵn sàng`,
     restart: 'Khởi động lại',
     rolledBack: 'Vẫn ở phiên bản trước. Nhấp để thử lại.',
-    restartBusy: 'Atum đang hoàn tất một bước đăng nhập hoặc bảo mật. Hãy thử lại sau giây lát.',
     restartInterrupts: 'Mọi tác vụ đang chạy sẽ bị gián đoạn. Hãy chắc chắn bạn đã sẵn sàng trước khi tiếp tục.',
     restartRefusal: {
-      terminal: 'Một cửa sổ dòng lệnh vẫn đang mở. Hãy đóng trước khi khởi động lại.',
-      browser: 'Một tab trình duyệt trong Atum đang tải hoặc có nội dung chưa lưu. Hãy hoàn tất ở đó rồi khởi động lại.',
-      download: 'Một tệp vẫn đang tải xuống trong Atum. Hãy khởi động lại khi tải xong.',
-      account: 'Atum đang hoàn tất một bước đăng nhập hoặc bảo mật. Hãy thử lại sau giây lát.',
-      document: 'Chưa lưu được một tài liệu đang mở. Hãy lưu hoặc đóng trước khi khởi động lại.',
+      account: restartWarningsCopy('vi').accountBusy,
+      securityFailed: restartWarningsCopy('vi').securityFailed,
+      securityTimeout: restartWarningsCopy('vi').securityTimeout,
+      expired: restartWarningsCopy('vi').restartExpired,
       owner: 'Tài khoản đang dùng đã thay đổi. Hãy kiểm tra bản cập nhật rồi khởi động lại.',
-      workTerminal: 'Một cửa sổ dòng lệnh trong Work vẫn đang chạy. Hãy đóng trước khi khởi động lại.',
       workBusy: 'Work vẫn đang khởi động. Hãy thử lại sau giây lát.',
       workPair: 'Bản cập nhật này không tương thích với phiên bản Work hiện tại. Hãy kiểm tra bản cập nhật để tìm phiên bản mới hơn.',
       unavailable: 'Hiện chưa thể khởi động lại để cập nhật trên máy Mac này. Hãy tải Atum để cập nhật.'
@@ -241,16 +230,13 @@ const copy: Record<Locale, UpdateCopy> = {
     versionReady: version => `Atum ${version} の準備ができました`,
     restart: '再起動',
     rolledBack: '前のバージョンのままです。クリックで再試行できます。',
-    restartBusy: 'Atum はサインインまたはセキュリティの手順を完了しています。少し待ってから、もう一度お試しください。',
     restartInterrupts: '実行中のタスクはすべて中断されます。準備ができてから続行してください。',
     restartRefusal: {
-      terminal: 'ターミナルが開いたままです。閉じてから再起動してください。',
-      browser: 'Atum のブラウザでページを読み込み中か、未保存の入力があります。そちらを終えてから再起動してください。',
-      download: 'Atum でダウンロードが進行中です。完了してから再起動してください。',
-      account: 'Atum はサインインまたはセキュリティの手順を完了しています。少し待ってから、もう一度お試しください。',
-      document: '開いている書類を保存できませんでした。保存するか閉じてから再起動してください。',
+      account: restartWarningsCopy('ja').accountBusy,
+      securityFailed: restartWarningsCopy('ja').securityFailed,
+      securityTimeout: restartWarningsCopy('ja').securityTimeout,
+      expired: restartWarningsCopy('ja').restartExpired,
       owner: '使用中のアカウントが変わりました。アップデートを確認してから再起動してください。',
-      workTerminal: 'Work のターミナルが実行中です。閉じてから再起動してください。',
       workBusy: 'Work を起動中です。少し待ってから、もう一度お試しください。',
       workPair: 'このアップデートでは実行中の Work を置き換えられません。アップデートを確認して修正版を入手してください。',
       unavailable: 'この Mac では今、再起動してアップデートできません。Atum をダウンロードしてアップデートしてください。'
@@ -295,16 +281,13 @@ const copy: Record<Locale, UpdateCopy> = {
     versionReady: version => `Atum ${version} 已准备好`,
     restart: '重启',
     rolledBack: '仍为原版本。点击重试。',
-    restartBusy: 'Atum 正在完成登录或安全步骤。请稍后重试。',
     restartInterrupts: '所有正在运行的任务都将被中断。请确认已准备好再继续。',
     restartRefusal: {
-      terminal: '仍有终端处于打开状态。请先关闭，再重启。',
-      browser: 'Atum 浏览器中有页面正在加载或有未保存的输入。请先在那里完成，再重启。',
-      download: 'Atum 中仍有下载在进行。下载完成后再重启。',
-      account: 'Atum 正在完成登录或安全步骤。请稍后重试。',
-      document: '无法保存一个打开的文档。请先保存或关闭它，再重启。',
+      account: restartWarningsCopy('zh').accountBusy,
+      securityFailed: restartWarningsCopy('zh').securityFailed,
+      securityTimeout: restartWarningsCopy('zh').securityTimeout,
+      expired: restartWarningsCopy('zh').restartExpired,
       owner: '当前账户已更改。请检查更新后再重启。',
-      workTerminal: 'Work 中仍有终端在运行。请先关闭，再重启。',
       workBusy: 'Work 仍在启动。请稍后重试。',
       workPair: '此更新无法替换你正在运行的 Work 版本。请检查更新以获取修复版本。',
       unavailable: '此 Mac 目前无法重启以更新。请下载 Atum 进行更新。'
@@ -349,16 +332,13 @@ const copy: Record<Locale, UpdateCopy> = {
     versionReady: version => `Atum ${version} 已準備好`,
     restart: '重新啟動',
     rolledBack: '仍為原版本。點選重試。',
-    restartBusy: 'Atum 正在完成登入或安全步驟。請稍後再試一次。',
     restartInterrupts: '所有正在執行的任務都將被中斷。請確認已準備好再繼續。',
     restartRefusal: {
-      terminal: '仍有終端機處於開啟狀態。請先關閉，再重新啟動。',
-      browser: 'Atum 瀏覽器中有頁面正在載入或有未儲存的輸入。請先在那裡完成，再重新啟動。',
-      download: 'Atum 中仍有下載在進行。下載完成後再重新啟動。',
-      account: 'Atum 正在完成登入或安全步驟。請稍後再試一次。',
-      document: '無法儲存一個開啟的文件。請先儲存或關閉它，再重新啟動。',
+      account: restartWarningsCopy('zh-hant').accountBusy,
+      securityFailed: restartWarningsCopy('zh-hant').securityFailed,
+      securityTimeout: restartWarningsCopy('zh-hant').securityTimeout,
+      expired: restartWarningsCopy('zh-hant').restartExpired,
       owner: '目前帳號已變更。請檢查更新後再重新啟動。',
-      workTerminal: 'Work 中仍有終端機在執行。請先關閉，再重新啟動。',
       workBusy: 'Work 仍在啟動。請稍後再試一次。',
       workPair: '此更新無法取代你正在執行的 Work 版本。請檢查更新以取得修正版本。',
       unavailable: '這台 Mac 目前無法重新啟動以更新。請下載 Atum 進行更新。'

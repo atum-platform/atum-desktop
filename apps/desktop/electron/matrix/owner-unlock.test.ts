@@ -44,6 +44,22 @@ const kept = (patch: Partial<MatrixOwnerKey> = {}): MatrixOwnerKey => ({
 })
 
 describe('this Mac unlocking the person’s messages and assistants by itself', () => {
+  it('resumes only after sync, before first-Mac creation, restore or cloud adoption', async () => {
+    const resume = vi.fn(async () => KEY)
+    await unlockMatrixOwner({ ...port({ status: { storage: undefined } }).port, resume })
+    expect(resume).not.toHaveBeenCalled()
+
+    for (const storage of ['present', 'absent'] as const) {
+      const { port: sdk } = port({ status: { storage }, icloud: CLOUD })
+      expect(await unlockMatrixOwner({ ...sdk, resume })).toMatchObject({ state: 'unlocked', key: KEY })
+      const conflict = await unlockMatrixOwner({ ...sdk, resume: async () => null })
+      expect(conflict).toMatchObject({ state: 'needs_key', reason: 'stale' })
+      expect(matrixMayAskOtherDevices(conflict)).toBe(false)
+      expect(sdk.icloud).not.toHaveBeenCalled()
+      expect(sdk.restore).not.toHaveBeenCalled()
+    }
+  })
+
   it('never guesses before the first sync, and leaves a first Mac to make its key', async () => {
     expect(await unlockMatrixOwner(port({ status: { storage: undefined } }).port)).toEqual({ state: 'unknown' })
     expect(await unlockMatrixOwner(port({ status: { storage: 'absent' } }).port)).toEqual({ state: 'no_recovery' })

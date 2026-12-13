@@ -297,12 +297,12 @@ export function MatrixSignOutConfirm({
       <p className="text-(length:--atum-t-body) leading-(--atum-lh-body) text-(--atum-ink-muted)">
         {planBody(copy, plan)}
       </p>
-      {plan.kept && (
+      {(plan.kept || snapshot.security?.pendingRecovery) && (
         <ForgetKey
           checked={forget}
           copy={copy}
           disabled={pending}
-          icloud={snapshot.security?.icloud === 'on'}
+          icloud={plan.kept && snapshot.security?.icloud === 'on'}
           onChange={setForget}
         />
       )}
@@ -383,13 +383,13 @@ export function MatrixSignOutDialog({
           <DialogTitle>{copy.title}</DialogTitle>
           <DialogDescription>{planBody(copy, plan)}</DialogDescription>
         </DialogHeader>
-        {plan.kept && (
+        {(plan.kept || snapshot.security?.pendingRecovery) && (
           <div className="mt-4">
             <ForgetKey
               checked={forget}
               copy={copy}
               disabled={pending}
-              icloud={snapshot.security?.icloud === 'on'}
+              icloud={plan.kept && snapshot.security?.icloud === 'on'}
               onChange={setForget}
             />
           </div>

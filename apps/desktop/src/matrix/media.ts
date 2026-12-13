@@ -107,6 +107,14 @@ export function boundedMatrixFetch(
 ): typeof fetch {
   return async (input, init) => {
     const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url)
+    // SDK resetKeyBackup deletes versions it finds after our absence check. Desktop
+    // never authorizes deleting an existing backup, even if another Mac just made it.
+    const method = init?.method ?? (typeof input === 'object' && 'method' in input ? input.method : 'GET')
+
+    if (method.toUpperCase() === 'DELETE' && /\/_matrix\/client\/[^/]+\/room_keys\/version\//.test(url.pathname)) {
+      throw new Error('matrix_recovery_exists')
+    }
+
     // A homeserver may be mounted below a configured path prefix. Thumbnails (the info panel's
     // pictures) get the smaller thumbnail cap; downloads the file cap.
     const thumbnail = url.pathname.includes('/_matrix/client/v1/media/thumbnail/')

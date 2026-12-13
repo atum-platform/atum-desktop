@@ -30,10 +30,11 @@ import {
   RefreshCw,
   X
 } from '@/lib/icons'
-import { formatCombo, isEditableTarget } from '@/lib/keybinds/combo'
+import { formatCombo, IS_MAC, isEditableTarget } from '@/lib/keybinds/combo'
 import { cn } from '@/lib/utils'
 
-import { type AppDescriptor, appLocalizedCopy } from '../../../shared/app-catalog'
+import { appAboutShown, type AppDescriptor, appLocalizedCopy } from '../../../shared/app-catalog'
+import { appManageRouteIds } from '../../../shared/app-manage'
 import type { AppViewState } from '../../../shared/app-view/ipc'
 import { requiresPlatformConnection } from '../../../shared/app-view/protocol'
 import type { MatrixAppMenu, MatrixSnapshot } from '../../../shared/matrix'
@@ -41,9 +42,21 @@ import { matrixDisplayMode } from '../../../shared/matrix-display-preferences'
 import { appVerificationTier } from '../../../shared/verification'
 import { useAppCopy } from '../app-copy'
 
-import { panelCopy } from './panel-copy'
+import { AppConversationSection, type AppPanelConversation } from './conversation-section'
+import {
+  AppAboutScreen,
+  AppAccountScreen,
+  AppManageHome,
+  AppPermissionsScreen,
+  type ManageRouteRow,
+  type ManageScreen,
+  useAppManage,
+  useManageFocus
+} from './manage-sections'
+import { manageCopy, panelCopy } from './panel-copy'
 import { resolveAppPanelLook } from './panel-look'
 import type { AppBotRouteRequest } from './route-request'
+import { appBotSetupMounted } from './setup-reach'
 
 type Route = MatrixAppMenu['routes'][number]
 
@@ -63,10 +76,14 @@ export interface AppPanelHostChrome {
 }
 
 /** Preserve user-visible identity, state and recovery behavior across connection changes. */
+/** What the person selected: an ordinary page, or an Account or Settings role page (signed only). */
+type PagePurpose = 'page' | 'manage'
+
 export function AppBotPanel({
   app,
   botApiRoom,
   chrome,
+  conversation,
   hidden,
   obstructed = false,
   onBackToChat,
@@ -79,6 +96,8 @@ export function AppBotPanel({
   botApiRoom: boolean
   /** Present while the panel is the workbench's sole tab: one merged host row. */
   chrome?: AppPanelHostChrome
+  /** The app chat's room and its existing handlers: the Conversation section (slice 4). */
+  conversation?: AppPanelConversation
   hidden: boolean
   /** Temporary occlusion (modal/drawer scrim/compact entrance): detaches native view without destroying it. */
   obstructed?: boolean
@@ -90,16 +109,21 @@ export function AppBotPanel({
   const { locale } = useI18n()
   const copy = useAppCopy()
   const words = panelCopy[locale] ?? panelCopy.en
+  const manageWords = manageCopy[locale] ?? manageCopy.en
   const bridge = window.atumMatrix.apps
   const systemDark = useMediaQuery('(prefers-color-scheme: dark)')
   const outerAppearance = matrixDisplayMode(snapshot.displayPreferences?.appearance.value, systemDark)
   const [menu, setMenu] = useState<MatrixAppMenu | null>(null)
   const [failed, setFailed] = useState(false)
   const [attempt, setAttempt] = useState(0)
-  const [page, setPage] = useState<{ routeId: string | null; revision: number; fresh: boolean }>({
+  // `purpose` belongs to the person's selection, not to the latest menu: an Account or Settings
+  // row opens `manage` and keeps it through menu refreshes (the frozen contract may omit a role
+  // while its route stays), retries and visibility changes until a new selection replaces it.
+  const [page, setPage] = useState<{ routeId: string | null; revision: number; fresh: boolean; purpose: PagePurpose }>({
     routeId: null,
     revision: 0,
-    fresh: false
+    fresh: false,
+    purpose: 'page'
   })
   const selected = page.routeId
   // A bot message's route button may carry a start parameter for the page it opens; it belongs to
@@ -108,6 +132,10 @@ export function AppBotPanel({
   const [navigation, setNavigation] = useState<AppViewState | null>(null)
   const [loading, setLoading] = useState(false)
   const [openedInBrowser, setOpenedInBrowser] = useState(false)
+  // The Atum-owned Account or Permissions screen open over the home, if any (plan §6).
+  const [manageScreen, setManageScreen] = useState<ManageScreen | null>(null)
+  const manageTitle = useRef<HTMLHeadingElement>(null)
+  const panelRoot = useRef<HTMLDivElement>(null)
   // `default_page` opens once per panel, on the first menu; Back to the pages never re-triggers it.
   const defaultConsidered = useRef(false)
   // Read inside the effect without making the menu itself a dependency (that would re-read).
@@ -126,12 +154,30 @@ export function AppBotPanel({
   const name = app.bot?.display_name ?? appLocalizedCopy(app.name, locale, app.app)
   const subtitle = appLocalizedCopy(app.subtitle, locale)
 
+  // The chat's setup card runs Connect and agreement (§4.4); the panel only hands off to it, and
+  // only where the chat mounts it (the same predicate as `app.tsx`). The panel's app is the bot of
+  // this exact direct room, so an app declaring an intake is the chat's direct-intake app.
+  const setupMounted = appBotSetupMounted({
+    hasBot: Boolean(app.bot),
+    botApiRoom,
+    directIntake: app.intake_profile !== undefined
+  })
+
+  const manage = useAppManage({ app, bridge, hidden, locale, screen: manageScreen, setupMounted, snapshot })
+
+  // Connect, Reconnect, Agree again: the panel's existing hand-off to the chat (its Connect button's).
+  const handOffToChat = () => {
+    manage.handOff()
+    onBackToChat()
+  }
+  useManageFocus(manageScreen, manageTitle, panelRoot)
+
   useEffect(() => {
     let live = true
 
     if (!menuAllowed) {
       setMenu(null)
-      setPage(prev => ({ routeId: null, revision: prev.revision, fresh: false }))
+      setPage(prev => ({ routeId: null, revision: prev.revision, fresh: false, purpose: 'page' }))
       setStartParam(undefined)
 
       return
@@ -171,6 +217,12 @@ export function AppBotPanel({
 
         setFailed(false)
         setMenu(value)
+        // A page that a fresh menu names as a role becomes signed-only (stricter, never looser);
+        // a menu that omits a role never downgrades a management selection.
+        const roleIds = appManageRouteIds(value.manage)
+        setPage(prev =>
+          prev.routeId !== null && prev.purpose !== 'manage' && roleIds.has(prev.routeId) ? { ...prev, purpose: 'manage' } : prev
+        )
       },
       () => {
         if (live) {
@@ -205,6 +257,10 @@ export function AppBotPanel({
   // main for an explicit request, but do not offer a second "Chat" destination beside the chat
   // the person is already using. The id comes from the catalog; the renderer never infers a URL.
   // Declared `atum.app-panel/1` pages give the order and glyphs; without them, the menu's routes.
+  // The app's own account and settings pages (`atum.app-manage/1` roles) live under Account and
+  // Settings instead, so they are never Pages, never duplicated and never take a ⌘1–9 shortcut.
+  const manageIds = useMemo(() => appManageRouteIds(menu?.manage), [menu?.manage])
+
   const routes = useMemo(() => {
     const declared: Route[] = menu?.pages
       ? menu.pages.flatMap(page => {
@@ -214,8 +270,8 @@ export function AppBotPanel({
         })
       : (menu?.routes ?? [])
 
-    return declared.filter(route => route.id !== app.bot?.open_route_id)
-  }, [app.bot?.open_route_id, menu])
+    return declared.filter(route => route.id !== app.bot?.open_route_id && !manageIds.has(route.id))
+  }, [app.bot?.open_route_id, manageIds, menu])
 
   const launchable = useMemo(
     () =>
@@ -224,6 +280,8 @@ export function AppBotPanel({
   )
 
   const currentRoute = launchable.find(route => route.id === selected)
+  // A role's page opens signed only (R3-A2): main never takes the plain-page fallback for it.
+  const managePurpose = currentRoute && page.purpose === 'manage' ? ('manage' as const) : undefined
 
   // The launched page's declared appearance (look-pack v1.3), else the app's, else the legacy look.
   // Synchronous from the cached look: a page switch or Back home restyles on the same frame, and the
@@ -237,16 +295,18 @@ export function AppBotPanel({
   // outside the card's Kit theme) carry the same theme. The merged host row stays the window's.
   const menuTheme = !chrome && look.appearance ? `ak-${look.appearance} app-panel-menu` : undefined
 
-  const choose = useCallback((id: string) => {
-    setPage(prev => ({ routeId: id, revision: prev.revision + 1, fresh: false }))
+  const choose = useCallback((id: string, purpose: PagePurpose = 'page') => {
+    setManageScreen(null)
+    setPage(prev => ({ routeId: id, revision: prev.revision + 1, fresh: false, purpose }))
     setNavigation(null)
     setStartParam(undefined)
   }, [])
 
   const goHome = () => {
+    setManageScreen(null)
     setNavigation(null)
     setStartParam(undefined)
-    setPage(prev => ({ routeId: null, revision: prev.revision, fresh: false }))
+    setPage(prev => ({ routeId: null, revision: prev.revision, fresh: false, purpose: 'page' }))
   }
 
   // Back walks the page's own history first; at a page's root it returns to the app's pages.
@@ -276,8 +336,12 @@ export function AppBotPanel({
     }
   }
 
+  const matched = navigation?.matchedRouteId
+  const externalBlocked = Boolean(managePurpose) || (typeof matched === 'string' && manageIds.has(matched))
+
   const openInBrowser = () => {
-    if (!navigation || !bridge?.view.external) {
+    // R3-A2: an Account or Settings page is the app's own, opened signed in the panel only.
+    if (!navigation || !bridge?.view.external || externalBlocked) {
       return
     }
 
@@ -300,7 +364,6 @@ export function AppBotPanel({
 
   // A URL match retitles the bar only onto a page this panel shows (or the open one): an app
   // whose chat route sits at "/" must not retitle every undeclared sub-page with the chat's name.
-  const matched = navigation?.matchedRouteId
   const activeId = matched && (matched === selected || routes.some(route => route.id === matched)) ? matched : selected
   const shownRoute = launchable.find(route => route.id === activeId) ?? currentRoute
 
@@ -324,6 +387,8 @@ export function AppBotPanel({
     if (
       !target ||
       selected !== null ||
+      // An explicit management screen opened before the menu arrived wins over the default page.
+      manageScreen !== null ||
       request?.appId === app.app_id ||
       !ready ||
       !linked ||
@@ -333,7 +398,7 @@ export function AppBotPanel({
     }
 
     choose(target)
-  }, [app.app_id, choose, linked, menu, ready, request?.appId, routes, selected])
+  }, [app.app_id, choose, linked, manageScreen, menu, ready, request?.appId, routes, selected])
 
   useEffect(() => {
     if (
@@ -348,13 +413,15 @@ export function AppBotPanel({
     }
 
     setNavigation(null)
+    setManageScreen(null)
     setStartParam(request.startParam)
     // Keep `<AtumAppView>` mounted so main reuses the 1 visible container for `{account, generation, app}`
     // while still executing a fresh signed launch for the requested route/start_param.
     setPage(prev => ({
       routeId: request.routeId,
       revision: prev.revision + 1,
-      fresh: false
+      fresh: false,
+      purpose: appManageRouteIds(menu.manage).has(request.routeId) ? 'manage' : 'page'
     }))
     onRequestConsumed?.(request.serial)
   }, [app.app_id, launchable, menu, menuAllowed, onRequestConsumed, ready, request])
@@ -384,7 +451,33 @@ export function AppBotPanel({
 
   // Atum's one bar: Back/Forward, the app and its page (a page switcher), Focus, More, Close. Its progress line runs
   // along its bottom edge, above the native view's bounds.
-  const bar = (chrome || (bridge && currentRoute)) ? (
+  // An Atum-owned screen sits under the same bar, with the same Back to the app's home.
+  const onManageScreen = Boolean(manageScreen && !(bridge && currentRoute))
+
+  const manageScreenTitle =
+    manageScreen === 'account'
+      ? manageWords.account.title
+      : manageScreen === 'about'
+        ? manageWords.about.title
+        : manageWords.settings.permissionsTitle
+
+  // A role row follows the page rule (no new authority): closed while the app needs the Atum
+  // connection and this is not a Bot API room, with the reason drawn under it.
+  const roleRow = (id: string | undefined): ManageRouteRow | undefined => {
+    const route = id ? menu?.routes.find(candidate => candidate.id === id) : undefined
+
+    return route
+      ? { route, gated: route.session === 'required' && !linked && !botApiRoom, onOpen: () => choose(route.id, 'manage') }
+      : undefined
+  }
+
+  const roles = menu?.manage
+    ? { account: roleRow(menu.manage.accountRouteId), settings: roleRow(menu.manage.settingsRouteId) }
+    : undefined
+
+  const openLink = window.atumMatrix?.openLink ? (url: string) => window.atumMatrix.openLink(url) : undefined
+
+  const bar = (chrome || (bridge && currentRoute) || onManageScreen) ? (
     <header
       className={cn('app-panel-bar', chrome && 'app-panel-bar--host')}
       data-app-panel-bar
@@ -449,6 +542,26 @@ export function AppBotPanel({
             )}
           </h2>
         </>
+      ) : onManageScreen ? (
+        <>
+          <Tip label={words.back}>
+            <button
+              aria-label={words.back}
+              className="ak-iconbtn ak-iconbtn--sm"
+              data-app-panel-manage-back
+              onClick={goHome}
+              type="button"
+            >
+              <ChevronLeft aria-hidden className="ak-icon" />
+            </button>
+          </Tip>
+          <h2 className="app-panel-title" data-app-panel-manage-title ref={manageTitle} tabIndex={-1}>
+            <span className="app-panel-switch">
+              <AppCatalogAvatar app={app} className="size-5 text-[0.5625rem]" locale={locale} tile />
+              <span className="truncate">{manageScreenTitle}</span>
+            </span>
+          </h2>
+        </>
       ) : null}
       <span aria-hidden className="app-panel-bar-spacer" />
       {openedInBrowser && (
@@ -490,14 +603,17 @@ export function AppBotPanel({
               <span className="flex-1">{words.reload}</span>
               <DropdownMenuShortcut>{formatCombo('mod+r')}</DropdownMenuShortcut>
             </DropdownMenuItem>
-            <DropdownMenuItem
-              data-app-panel-external
-              disabled={!navigation || !bridge.view.external}
-              onSelect={openInBrowser}
-            >
-              <ExternalLink aria-hidden />
-              <span className="flex-1">{words.openInBrowser}</span>
-            </DropdownMenuItem>
+            {/* An Account or Settings page never leaves the panel (R3-A2); main refuses it too. */}
+            {!externalBlocked && (
+              <DropdownMenuItem
+                data-app-panel-external
+                disabled={!navigation || !bridge.view.external}
+                onSelect={openInBrowser}
+              >
+                <ExternalLink aria-hidden />
+                <span className="flex-1">{words.openInBrowser}</span>
+              </DropdownMenuItem>
+            )}
             {routes.length > 1 && (
               <DropdownMenuItem data-app-panel-pages onSelect={goHome}>
                 <ChevronLeft aria-hidden />
@@ -568,92 +684,143 @@ export function AppBotPanel({
                 hidden={false}
                 key={`${app.app}:${app.app_version_id}`}
                 linkRecovery={
-                  app.link.mode === 'none' ? { label: words.linkLabel, message: words.linkMessage(name) } : undefined
+                  managePurpose
+                    ? { label: words.linkLabel, message: manageWords.routeNeedsConnection(name) }
+                    : app.link.mode === 'none'
+                      ? { label: words.linkLabel, message: words.linkMessage(name) }
+                      : undefined
                 }
                 navigationRevision={page.revision}
                 obstructed={obstructed}
                 onConnect={onBackToChat}
                 onLoadingChange={setLoading}
                 onNavigation={onNavigation}
-                panelPresentation={{ failed: words.failed, offline: words.offline, slow: words.slow, retry: words.retry }}
+                panelPresentation={
+                  managePurpose
+                    ? {
+                        failed: manageWords.rowUnavailable,
+                        failedRetry: manageWords.account.retry,
+                        offline: words.offline,
+                        slow: words.slow,
+                        retry: words.retry
+                      }
+                    : { failed: words.failed, offline: words.offline, slow: words.slow, retry: words.retry }
+                }
+                purpose={managePurpose}
                 routeId={currentRoute.id}
                 startParam={startParam}
               />
             </div>
           )}
         </>
+      ) : manageScreen === 'account' ? (
+        <AppAccountScreen app={app} appName={name} manage={manage} onHandOff={handOffToChat} words={manageWords} />
+      ) : manageScreen === 'permissions' ? (
+        <AppPermissionsScreen
+          appName={name}
+          launchV2={menu?.launchV2}
+          manage={manage}
+          onHandOff={handOffToChat}
+          words={manageWords}
+        />
+      ) : manageScreen === 'about' ? (
+        <AppAboutScreen app={app} locale={locale} openLink={openLink} words={manageWords} />
       ) : (
-        <div className="app-panel-home">
+        <div className="app-panel-home" ref={panelRoot}>
+          {/* The app's identity, centred on the panel's ground: its icon, its name and seal, its subtitle. */}
           <header className="app-panel-identity" data-app-panel-identity>
-            <span className="ak-appicon-frame shrink-0">
-              <AppCatalogAvatar app={app} className="size-14 text-[1.375rem]" locale={locale} tile />
+            <span className="ak-appicon-frame app-panel-avatar">
+              <AppCatalogAvatar app={app} className="size-18 text-[1.75rem]" locale={locale} tile />
             </span>
-            <div className="min-w-0">
-              <div className="flex min-w-0 items-center gap-1">
-                <h2 className="truncate [font:var(--ak-t-title)]" data-app-catalog-name>
-                  {name}
-                </h2>
-                <VerifiedMark subject="app" tier={appVerificationTier(app)} />
-              </div>
-              {subtitle && <p className="truncate text-(--ak-ink-2) [font:var(--ak-t-callout)]">{subtitle}</p>}
+            <div className="app-panel-name">
+              <h2 className="app-panel-name-text" data-app-catalog-name>
+                {name}
+              </h2>
+              <VerifiedMark size="md" subject="app" tier={appVerificationTier(app)} />
             </div>
+            {subtitle && <p className="app-panel-subtitle">{subtitle}</p>}
           </header>
 
-          {/* The pages: one column of capsules, centred on the panel. */}
+          {/* The pages: one grouped, raised list under the identity, each row its glyph, its name and its shortcut. */}
           <section aria-label={words.openIn(name)} className="app-panel-pages" data-app-panel-pages>
-            <div className="app-panel-page-list">
-              {!menuAllowed ? (
-                // One action, nothing else: the connect card itself lives in the chat.
-                <button
-                  className="ak-btn ak-btn--lg ak-btn--primary app-panel-primary"
-                  data-app-panel-connect
-                  onClick={onBackToChat}
-                  type="button"
-                >
-                  {copy.connect}
-                </button>
-              ) : !ready || (!menu && failed) ? (
-                <NoticeBand role="status" tone="notice">
-                  {copy.unavailable}
-                  {ready && (
-                    <Button onClick={() => setAttempt(value => value + 1)} size="sm" variant="text">
-                      {copy.retry}
-                    </Button>
-                  )}
-                </NoticeBand>
-              ) : !menu ? (
-                <div aria-busy className="contents" data-app-panel-loading>
-                  <span className="sr-only" role="status">
-                    {copy.loading}
+            {!menuAllowed ? (
+              // One action, nothing else: the connect card itself lives in the chat.
+              <button
+                className="ak-btn ak-btn--lg ak-btn--primary app-panel-primary"
+                data-app-panel-connect
+                onClick={onBackToChat}
+                type="button"
+              >
+                {copy.connect}
+              </button>
+            ) : !ready || (!menu && failed) ? (
+              <NoticeBand role="status" tone="notice">
+                {copy.unavailable}
+                {ready && (
+                  <Button onClick={() => setAttempt(value => value + 1)} size="sm" variant="text">
+                    {copy.retry}
+                  </Button>
+                )}
+              </NoticeBand>
+            ) : !menu ? (
+              <div aria-busy className="app-panel-list" data-app-panel-loading>
+                <span className="sr-only" role="status">
+                  {copy.loading}
+                </span>
+                {[0, 1, 2, 3].map(index => (
+                  <span aria-hidden className="app-panel-page app-panel-page--placeholder" key={index}>
+                    <span className="ak-skeleton app-panel-page-skeleton" />
                   </span>
-                  {[0, 1, 2, 3].map(index => (
-                    <span aria-hidden className="ak-skeleton app-panel-page-skeleton" key={index} />
-                  ))}
-                </div>
-              ) : routes.length === 0 ? (
-                <p className="text-center text-(--ak-ink-3) [font:var(--ak-t-callout)]">{words.noScreens}</p>
-              ) : (
-                <div className="contents" data-app-bot-functions>
-                  {routes.map(route => {
-                    const Icon = appSurfaceIcon(route.icon)
+                ))}
+              </div>
+            ) : routes.length === 0 ? (
+              <p className="app-panel-empty">{words.noScreens}</p>
+            ) : (
+              <ul className="app-panel-list" data-app-bot-functions data-app-panel-list role="list">
+                {routes.map((route, index) => {
+                  const Icon = appSurfaceIcon(route.icon)
+                  // The hint is the shortcut onPanelKeyDown takes: ⌘/Ctrl with the page's place, for the first nine.
+                  const shortcut = index < 9 ? index + 1 : null
 
-                    return (
+                  return (
+                    <li key={route.id}>
                       <button
-                        className="ak-btn ak-btn--lg app-panel-page"
+                        aria-keyshortcuts={shortcut ? `${IS_MAC ? 'Meta' : 'Control'}+${shortcut}` : undefined}
+                        className="app-panel-page"
+                        data-app-panel-page-route={route.id}
                         disabled={route.session === 'required' && !linked && !botApiRoom}
-                        key={route.id}
                         onClick={() => choose(route.id)}
                         type="button"
                       >
-                        <Icon aria-hidden className="ak-icon" />
+                        <Icon aria-hidden className="ak-icon app-panel-page-glyph" />
                         <span className="app-panel-page-label">{routeLabel(route)}</span>
+                        {shortcut && (
+                          <kbd aria-hidden className="app-panel-page-shortcut" data-app-panel-shortcut>
+                            {formatCombo(`mod+${shortcut}`)}
+                          </kbd>
+                        )}
                       </button>
-                    )
-                  })}
-                </div>
-              )}
-            </div>
+                    </li>
+                  )
+                })}
+              </ul>
+            )}
           </section>
+
+          {/* Atum's own sections, the same for every app: what it declares and what the live reads say. */}
+          <AppManageHome
+            about={appAboutShown(app, locale)}
+            appName={name}
+            conversation={
+              conversation ? (
+                <AppConversationSection conversation={conversation} snapshot={snapshot} words={manageWords} />
+              ) : undefined
+            }
+            manage={manage}
+            onOpen={setManageScreen}
+            roles={roles}
+            words={manageWords}
+          />
         </div>
       )}
     </>

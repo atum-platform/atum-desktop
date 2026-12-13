@@ -42,6 +42,7 @@ export function MatrixNotificationLevelMenu({
   useEffect(() => setPending(undefined), [roomId, rootId, value])
 
   const current = pending ?? value
+
   const disabled = pending !== undefined || snapshot.state !== 'ready' ||
     !snapshot.identity || !snapshot.notificationPolicy?.writable
 
@@ -84,22 +85,16 @@ export function MatrixNotificationLevelMenu({
   )
 }
 
-export function MatrixRoomNotificationMenu({
-  fail,
-  room,
-  snapshot
-}: {
-  fail(cause?: unknown): void
-  room: MatrixRoom
-  snapshot: MatrixSnapshot
-}) {
-  const { locale } = useI18n()
-  const copy = matrixNotificationCopy(locale)
+/**
+ * A room's own notification level (its Matrix push rule): what is chosen now, and how to change it.
+ * One source for every place that offers it (the chat's "…" menu, the app panel's Conversation
+ * section), so both read and write the same rule the same way.
+ */
+export function useRoomNotificationMode(room: MatrixRoom, snapshot: MatrixSnapshot, fail: (cause?: unknown) => void) {
   const [saving, setSaving] = useState(false)
   const mode = room.notificationMode?.mode ?? 'inherit'
   const legacy = snapshot.notificationPolicy?.channelOverrides[room.id]
-  const selected = mode === 'inherit' && (legacy === 'mentions' || legacy === 'nothing') ? legacy : mode
-  const defaultLevel = room.notificationMode?.defaultLevel
+  const selected: MatrixNotificationOverride = mode === 'inherit' && (legacy === 'mentions' || legacy === 'nothing') ? legacy : mode
   const disabled = saving || snapshot.state !== 'ready'
 
   const save = (next: MatrixNotificationOverride) => {
@@ -113,37 +108,70 @@ export function MatrixRoomNotificationMenu({
       .finally(() => setSaving(false))
   }
 
+  return { selected, disabled, save }
+}
+
+/** The room's levels as one radio group, each with its hint, inside any dropdown that hosts it. */
+export function MatrixRoomNotificationLevels({
+  mode,
+  room
+}: {
+  mode: ReturnType<typeof useRoomNotificationMode>
+  room: MatrixRoom
+}) {
+  const { locale } = useI18n()
+  const copy = matrixNotificationCopy(locale)
+  const defaultLevel = room.notificationMode?.defaultLevel
+
+  return (
+    <DropdownMenuRadioGroup value={mode.selected}>
+      {LEVELS.map(level => {
+        const hint = level === 'inherit'
+          ? defaultLevel && copy.roomModes[defaultLevel]
+          : level === 'mentions' && room.encrypted
+            ? copy.encryptedMentionsHelp
+            : copy.roomModeHelp[level]
+
+        return (
+          <DropdownMenuRadioItem
+            aria-description={hint || undefined}
+            aria-label={copy.roomModes[level]}
+            key={level}
+            onSelect={() => mode.save(level)}
+            value={level}
+          >
+            <span>
+              {copy.roomModes[level]}
+              {hint && <span className="block text-xs text-muted-foreground">{hint}</span>}
+            </span>
+          </DropdownMenuRadioItem>
+        )
+      })}
+    </DropdownMenuRadioGroup>
+  )
+}
+
+export function MatrixRoomNotificationMenu({
+  fail,
+  room,
+  snapshot
+}: {
+  fail(cause?: unknown): void
+  room: MatrixRoom
+  snapshot: MatrixSnapshot
+}) {
+  const { locale } = useI18n()
+  const copy = matrixNotificationCopy(locale)
+  const mode = useRoomNotificationMode(room, snapshot, fail)
+
   return (
     <DropdownMenuSub>
-      <DropdownMenuSubTrigger disabled={disabled}>
+      <DropdownMenuSubTrigger disabled={mode.disabled}>
         <Bell aria-hidden />
         {copy.notifications}
       </DropdownMenuSubTrigger>
       <DropdownMenuSubContent className="min-w-48">
-        <DropdownMenuRadioGroup value={selected}>
-          {LEVELS.map(level => {
-            const hint = level === 'inherit'
-              ? defaultLevel && copy.roomModes[defaultLevel]
-              : level === 'mentions' && room.encrypted
-                ? copy.encryptedMentionsHelp
-                : copy.roomModeHelp[level]
-
-            return (
-              <DropdownMenuRadioItem
-                aria-description={hint || undefined}
-                aria-label={copy.roomModes[level]}
-                key={level}
-                onSelect={() => save(level)}
-                value={level}
-              >
-                <span>
-                  {copy.roomModes[level]}
-                  {hint && <span className="block text-xs text-muted-foreground">{hint}</span>}
-                </span>
-              </DropdownMenuRadioItem>
-            )
-          })}
-        </DropdownMenuRadioGroup>
+        <MatrixRoomNotificationLevels mode={mode} room={room} />
       </DropdownMenuSubContent>
     </DropdownMenuSub>
   )
