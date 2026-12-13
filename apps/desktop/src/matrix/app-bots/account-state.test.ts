@@ -328,12 +328,12 @@ describe('the chat permission rows (plan §4.5, §4.3)', () => {
     expect(permissionView({ ...quiet, app: app(), status: ok(value) })).toMatchObject({ state, withdrawOffered: offered })
   })
 
-  it('shows a Bot API app’s permission without the Withdraw action until 0630 is verified live', () => {
-    expect(BOT_API_WITHDRAW_ENFORCED).toBe(false)
+  it('offers Withdraw for a Bot API app once 0630 is live in production', () => {
+    expect(BOT_API_WITHDRAW_ENFORCED).toBe(true)
     expect(permissionView({ ...quiet, app: app(undefined, { transport_mode: 'bot_api' }), status: ok(status('accepted')) })).toMatchObject({
       state: 'allowed',
       transport: 'bot_api',
-      withdrawOffered: false
+      withdrawOffered: true
     })
   })
 
@@ -382,9 +382,10 @@ describe('no per-app branching', () => {
 })
 
 describe('R3-A3: the v2 withdrawal sentence', () => {
-  it('is never shown while the Bot API switch is off (0630 not yet confirmed live)', () => {
-    expect(BOT_API_WITHDRAW_ENFORCED).toBe(false)
-    expect(withdrawnV2Shown({ transport: 'bot_api', launchV2: true })).toBe(false)
+  it('is enabled by default once 0630 is live, and never shown when enforced is false', () => {
+    expect(BOT_API_WITHDRAW_ENFORCED).toBe(true)
+    expect(withdrawnV2Shown({ transport: 'bot_api', launchV2: true })).toBe(true)
+    expect(withdrawnV2Shown({ transport: 'bot_api', launchV2: true, enforced: false })).toBe(false)
   })
 
   it.each([
@@ -393,7 +394,7 @@ describe('R3-A3: the v2 withdrawal sentence', () => {
     ['a v1 Bot API launch', 'bot_api', false, false],
     ['a legacy-turn app', 'legacy_turn', true, false]
   ] as const)('with the switch on, %s -> %s', (_label, transport, launchV2, shown) => {
-    expect(withdrawnV2Shown({ transport, launchV2, enforced: true })).toBe(shown)
+    expect(withdrawnV2Shown({ transport, launchV2 })).toBe(shown)
   })
 })
 
