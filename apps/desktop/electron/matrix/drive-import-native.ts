@@ -31,7 +31,7 @@ export interface NativeWorkPlacement {
 }
 
 export interface NativeDriveImportInput {
-  mode: 'plan' | 'run' | 'cleanup' | 'work-place' | 'work-probe' | 'drop-place'
+  mode: 'plan' | 'run' | 'cleanup' | 'work-place' | 'work-probe' | 'work-stage' | 'drop-place'
   home: string
   target?: NativeDriveImportTarget
   sources?: readonly string[]
@@ -704,7 +704,7 @@ try:
     if cfg['mode'] == 'cleanup':
         cleanup(cfg)
         reply['state'] = 'completed'
-    elif cfg['mode'] in ('work-place', 'work-probe'):
+    elif cfg['mode'] in ('work-place', 'work-probe', 'work-stage'):
         drive = bound_target(cfg)
         work_placement(cfg, drive, reply)
     elif cfg['mode'] == 'drop-place':
@@ -723,7 +723,7 @@ except Changed: reply['state'] = 'changed'
 except Refused as error: reply.update({'state':'refused','reason':error.reason})
 except OSError as error:
     if error.errno in (errno.ENOSPC,errno.EDQUOT): reply['state'] = 'no_room'
-    elif cfg.get('mode') in ('work-place', 'work-probe', 'drop-place') and error.errno in (errno.ELOOP,errno.ENOTDIR):
+    elif cfg.get('mode') in ('work-place', 'work-probe', 'work-stage', 'drop-place') and error.errno in (errno.ELOOP,errno.ENOTDIR):
         reply['state'] = 'refused'
     else: reply['state'] = 'unavailable'
 except: reply['state'] = 'unavailable'
