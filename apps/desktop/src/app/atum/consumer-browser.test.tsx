@@ -1,9 +1,13 @@
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
+
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { I18nProvider } from '@/i18n'
 
 import { AtumConsumerBrowser, type ConsumerBrowserBridge, consumerBrowserTabTitle, createConsumerBrowserTab } from './consumer-browser'
+import { shellRamps } from './kit-shell.test.helpers'
 
 afterEach(() => {
   cleanup()
@@ -155,6 +159,82 @@ describe('Atum consumer browser chrome', () => {
 
     expect(onUpdate).not.toHaveBeenCalled()
     expect(bridge.release).toHaveBeenCalledWith(tab.partition)
+  })
+})
+
+describe('Atum consumer browser page canvas (dark-mode readability)', () => {
+  const bridge = (): ConsumerBrowserBridge => ({
+    onPopup: vi.fn(() => () => undefined),
+    onNotice: vi.fn(() => () => undefined),
+    prepare: vi.fn(async ({ url }) => ({ url })),
+    release: vi.fn(async () => ({ ok: true }))
+  })
+
+  it('mounts the webview on an opaque light canvas, never the translucent card or the dark page ground', async () => {
+    globalThis.window.hermesDesktop = {} as never
+    render(
+      <div className="dark">
+        <div className="atum-shell">
+          <I18nProvider configClient={null} initialLocale="en">
+            <AtumConsumerBrowser
+              browser={bridge()}
+              onOpenTab={vi.fn()}
+              onUpdate={vi.fn()}
+              tab={createConsumerBrowserTab('https://skinexa.ai')}
+            />
+          </I18nProvider>
+        </div>
+      </div>
+    )
+
+    const webview = await waitFor(() => {
+      const node = window.document.querySelector('webview')
+      expect(node).toBeTruthy()
+
+      return node as HTMLElement
+    })
+
+    const classes = webview.className.split(/\s+/u)
+    // An unstyled page has a transparent guest canvas and black default ink:
+    // the element itself must paint the opaque light ground behind it.
+    expect(classes).toContain('bg-(--atum-web-canvas)')
+    expect(classes).toContain('[color-scheme:light]')
+    expect(classes).not.toContain('bg-(--atum-card)')
+    expect(classes).not.toContain('bg-(--atum-browser-page)')
+  })
+
+  it('keeps the blocked/error overlay on the themed page ground with legible ink', async () => {
+    globalThis.window.hermesDesktop = {} as never
+    render(
+      <div className="dark">
+        <div className="atum-shell">
+          <I18nProvider configClient={null} initialLocale="en">
+            <AtumConsumerBrowser
+              browser={bridge()}
+              onOpenTab={vi.fn()}
+              onUpdate={vi.fn()}
+              tab={{ ...createConsumerBrowserTab('https://example.com'), status: 'error' }}
+            />
+          </I18nProvider>
+        </div>
+      </div>
+    )
+
+    const heading = await screen.findByRole('heading', { level: 3 })
+    const overlay = heading.closest('.absolute') as HTMLElement
+
+    expect(heading.className).toContain('text-(--atum-ink)')
+    expect(overlay.className.split(/\s+/u)).toContain('bg-(--atum-browser-page)')
+    expect(overlay.className).not.toContain('--atum-web-canvas')
+  })
+
+  it('declares the web canvas once as opaque white, shared by both ramps', () => {
+    const styles = readFileSync(resolve(__dirname, '../../styles.css'), 'utf8')
+    const { dark, light } = shellRamps(styles)
+
+    expect(light).toMatch(/^\s*--atum-web-canvas:\s*#ffffff;/mu)
+    // Ramp-shared by design: a dark override would recreate black-on-dark.
+    expect(dark).not.toContain('--atum-web-canvas:')
   })
 })
 

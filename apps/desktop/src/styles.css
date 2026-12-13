@@ -2016,6 +2016,9 @@ body:has(.atum-shell) [data-slot='notification-region'] {
   );
   /* The browser webview ground: white in light, bg-high in dark (mock 2e). */
   --atum-browser-page: #ffffff;
+  /* The web page canvas itself, ramp-shared by design: a site that paints no background gets
+     black-on-white like Chrome or Safari in either Atum tone; a dark site still paints its own. */
+  --atum-web-canvas: #ffffff;
   /* Files grid glyphs (mock 1a): neutral greys, a white page. */
   --atum-folder-tab: #c9cdd3;
   --atum-folder-body: linear-gradient(180deg, #dee1e6, #ccd0d6);
