@@ -900,10 +900,15 @@ export class WorkPhoneRuntime {
 
   // ------------------------------------------------------------------ Settings IPC Surface (Slice 2/3)
 
-  /** Safe, non-secret status summary for Settings UI. Always fails closed when OFF or managed. */
+  /**
+   * Safe, non-secret status summary for Settings UI. Always fails closed when OFF or managed.
+   *
+   * `managed` is reported only while the feature flag is ON: with the flag OFF the Settings pane must draw no phone
+   * chrome at all (not even the managed-Mac card), so `{ enabled: false, managed: false }` is the one flag-OFF shape.
+   */
   status(): WorkPhoneStatusSnapshot {
     const flagOn = this.isEnabledFn()
-    const managed = this.isManagedFn()
+    const managed = flagOn && this.isManagedFn()
 
     if (!flagOn || managed) {
       return {

@@ -657,6 +657,21 @@ describe('WorkPhoneRuntime', () => {
     expect(h.rpcCalls).toEqual([])
   })
 
+  it('reports the one flag-OFF status shape on a managed Mac, so Settings draws no phone chrome at all', async () => {
+    const h = createHarness({ enabled: false, managed: true })
+
+    expect(h.runtime.status()).toEqual({
+      enabled: false,
+      managed: false,
+      bound: false,
+      pairedPhones: [],
+      projects: [],
+      statement: { active: false, grantCount: 0, classGen: 0 }
+    })
+    await expect(h.runtime.listPhones()).rejects.toThrow('work_phone_disabled')
+    expect(h.rpcCalls).toEqual([])
+  })
+
   it('fails closed on managed Macs (C2) even when ATUM_WORK_PHONE_ENABLED is true', async () => {
     const h = createHarness({ enabled: true, managed: true })
 
