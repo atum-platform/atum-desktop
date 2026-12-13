@@ -1,13 +1,19 @@
 import {
   type AssistantReachBlockInput,
   type AssistantReachBlockReceipt,
+  type AssistantReachBlocksResponse,
   type AssistantReachErrorCode,
   type AssistantReachPolicy,
+  type AssistantReachUnblockInput,
+  type AssistantReachUnblockResponse,
   type AssistantReachUpdateInput,
   decodeAssistantReachBlockReceipt,
+  decodeAssistantReachBlocksResponse,
   decodeAssistantReachPolicy,
+  decodeAssistantReachUnblockResponse,
   isValidAssistantReachAssistantId,
   parseAssistantReachBlockInput,
+  parseAssistantReachUnblockInput,
   parseAssistantReachUpdateInput
 } from '../../shared/matrix-assistant-reach'
 
@@ -32,6 +38,7 @@ export class AssistantReachError extends Error {
 }
 
 const MAX_POLICY_BYTES = 32_768
+const MAX_BLOCKS_BYTES = 262_144
 const MAX_RECEIPT_BYTES = 4_096
 const MAX_ERROR_BYTES = 2_048
 const RETRY_AFTER_MAX_SECONDS = 86_400
@@ -283,6 +290,75 @@ export async function requestAssistantContactBlock(
   )
 
   // Only a matching positive receipt is a block (Shell's own rule); anything else is not reported as done.
+  if (!receipt) {
+    throw new AssistantReachError('unavailable')
+  }
+
+  return receipt
+}
+
+/** `GET ${resource}/agents/${assistantId}/contacts/blocks` (Platform #1229). */
+export async function requestAssistantContactBlocks(
+  resource: string,
+  grant: Pick<NativeGrant, 'accessToken'>,
+  assistantId: string,
+  signal: AbortSignal
+): Promise<AssistantReachBlocksResponse> {
+  if (!isValidAssistantReachAssistantId(assistantId)) {
+    throw new AssistantReachError('invalid')
+  }
+
+  const decoded = decodeAssistantReachBlocksResponse(
+    await send(
+      `${resource}/agents/${encodeURIComponent(assistantId)}/contacts/blocks`,
+      { method: 'GET' },
+      grant,
+      signal,
+      MAX_BLOCKS_BYTES
+    )
+  )
+
+  if (!decoded) {
+    throw new AssistantReachError('unavailable')
+  }
+
+  return decoded
+}
+
+/**
+ * `POST ${resource}/agents/${assistantId}/contacts/unblock` (Platform #1229) with strict allowed keys ONLY:
+ * `{visitorMxid, unblockAllAssistants?}`. Returns the authoritative post-unblock status from Shell.
+ */
+export async function requestAssistantContactUnblock(
+  resource: string,
+  grant: Pick<NativeGrant, 'accessToken'>,
+  value: AssistantReachUnblockInput,
+  signal: AbortSignal,
+  options?: { ownerMxid?: string }
+): Promise<AssistantReachUnblockResponse> {
+  const input = parseAssistantReachUnblockInput(value, options?.ownerMxid)
+
+  if (!input) {
+    throw new AssistantReachError('invalid')
+  }
+
+  const body = JSON.stringify({
+    visitorMxid: input.visitorMxid,
+    ...(input.unblockAllAssistants !== undefined ? { unblockAllAssistants: input.unblockAllAssistants } : {})
+  })
+
+  const receipt = decodeAssistantReachUnblockResponse(
+    await send(
+      `${resource}/agents/${encodeURIComponent(input.assistantId)}/contacts/unblock`,
+      { method: 'POST', body },
+      grant,
+      signal,
+      MAX_RECEIPT_BYTES
+    ),
+    input.visitorMxid,
+    input.unblockAllAssistants
+  )
+
   if (!receipt) {
     throw new AssistantReachError('unavailable')
   }

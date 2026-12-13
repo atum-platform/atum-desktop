@@ -6,8 +6,11 @@ import { I18nProvider } from '@/i18n'
 
 import type { MatrixAgentView, MatrixSnapshot, MatrixUiBridge } from '../../../shared/matrix'
 import {
+  type AssistantReachBlockEntry,
+  type AssistantReachBlocksResult,
   type AssistantReachPolicy,
   type AssistantReachReadResult,
+  type AssistantReachUnblockResult,
   type AssistantReachUpdateResult,
   type MatrixAssistantReachBridge
 } from '../../../shared/matrix-assistant-reach'
@@ -17,10 +20,29 @@ import { ContactsReachRow } from './contacts-reach-row'
 
 const copy = contactsDiscoveryReachCopy('en')
 const assistantId = '0b6f5c9b-1c2d-4e5f-8a9b-0c1d2e3f4a5b'
+const visitorPrincipal = '1a2b3c4d-5e6f-4a7b-8c9d-a0b1c2d3e4f5'
+const binh = '@binh:test'
 const agent = { assistantId: '6e6d919b-a274-4b68-843c-cdb4cda7409e', principal: assistantId, userId: '@agent-0123456789abcdef0123:test', isDefault: true } as MatrixAgentView
 
 function snapshot(userId = '@owner:test'): MatrixSnapshot {
-  return { state: 'ready', identity: { userId, deviceId: 'DEV' }, rooms: [], messages: [], members: [], error: null } as unknown as MatrixSnapshot
+  return {
+    state: 'ready',
+    identity: { userId, deviceId: 'DEV' },
+    rooms: [],
+    messages: [],
+    members: [{ userId: binh, name: 'Bình' }],
+    error: null
+  } as unknown as MatrixSnapshot
+}
+
+function blockEntry(patch: Partial<AssistantReachBlockEntry> = {}): AssistantReachBlockEntry {
+  return {
+    visitorMxid: binh,
+    visitorPrincipal,
+    blockAllAssistants: false,
+    blockedAt: '2026-12-14T01:00:00Z',
+    ...patch
+  }
 }
 
 function policy(patch: Partial<AssistantReachPolicy> = {}): AssistantReachPolicy {
@@ -42,13 +64,22 @@ let bridge: {
   read: ReturnType<typeof vi.fn<MatrixAssistantReachBridge['read']>>
   update: ReturnType<typeof vi.fn<MatrixAssistantReachBridge['update']>>
   block: ReturnType<typeof vi.fn<MatrixAssistantReachBridge['block']>>
+  listBlocks: ReturnType<typeof vi.fn<MatrixAssistantReachBridge['listBlocks']>>
+  unblock: ReturnType<typeof vi.fn<MatrixAssistantReachBridge['unblock']>>
 }
 
 beforeEach(() => {
   bridge = {
     read: vi.fn(async (): Promise<AssistantReachReadResult> => ({ ok: true, policy: policy() })),
     update: vi.fn(async (): Promise<AssistantReachUpdateResult> => ({ ok: false, code: 'unavailable' })),
-    block: vi.fn(async () => ({ ok: false, code: 'unavailable' }) as const)
+    block: vi.fn(async () => ({ ok: false, code: 'unavailable' }) as const),
+    listBlocks: vi.fn(async (): Promise<AssistantReachBlocksResult> => ({ ok: true, blocks: [] })),
+    unblock: vi.fn(
+      async (): Promise<AssistantReachUnblockResult> => ({
+        ok: true,
+        receipt: { blocked: false, unblocked: true, visitorMxid: binh, blockedAllAssistants: false, clearedRows: 1 }
+      })
+    )
   }
   window.atumMatrix = { assistantReach: bridge } as unknown as MatrixUiBridge
 })
@@ -219,5 +250,81 @@ describe('ContactsReachRow (D2)', () => {
     await act(async () => resolveFirst({ ok: true, policy: policy({ audienceMode: 'friends', contactsReach: true }) }))
     expect(await screen.findByText(copy.reachReadErrorBanner)).toBeTruthy()
     expect(view.container.querySelector('[data-contacts-reach-toggle]')).toBeNull()
+  })
+
+  it('hydrates persistent blocks in ReachPanel, distinguishes global blocks, and unblocks honestly', async () => {
+    bridge.listBlocks.mockResolvedValue({
+      ok: true,
+      blocks: [
+        blockEntry({ visitorMxid: binh, blockAllAssistants: false }),
+        blockEntry({
+          visitorMxid: '@ana:test',
+          visitorPrincipal: '2b3c4d5e-6f7a-4b8c-9d0e-f1a2b3c4d5e6',
+          blockAllAssistants: true
+        })
+      ]
+    })
+    bridge.unblock
+      .mockResolvedValueOnce({
+        ok: true,
+        receipt: { blocked: true, unblocked: false, visitorMxid: binh, blockedAllAssistants: true, clearedRows: 1 }
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        receipt: { blocked: false, unblocked: true, visitorMxid: binh, blockedAllAssistants: false, clearedRows: 1 }
+      })
+
+    const { container } = render(wrap(<ContactsReachRow agent={agent} snapshot={snapshot()} />))
+    await openRow()
+
+    expect(await screen.findByText(copy.personCardReachBlockedBadge)).toBeTruthy()
+    expect(container.querySelector(`[data-contacts-reach-block-row="${binh}"][data-contacts-reach-block-scope="assistant"]`)).not.toBeNull()
+    expect(container.querySelector('[data-contacts-reach-block-row="@ana:test"][data-contacts-reach-block-scope="all"]')).not.toBeNull()
+    expect(screen.getByText(formatReachCopy(copy.blockAllSuccessToast, '@ana:test'))).toBeTruthy()
+
+    // Honest read-back on Bình keeps Bình blocked with global scope until confirmed with unblockAllAssistants: true
+    fireEvent.click(container.querySelector(`[data-contacts-reach-unblock="${binh}"]`)!)
+    fireEvent.click(await screen.findByRole('button', { name: copy.unblockConfirmAction }))
+    await waitFor(() => expect(bridge.unblock).toHaveBeenCalledTimes(1))
+    expect(bridge.unblock.mock.calls[0][0]).toEqual({ assistantId, visitorMxid: binh, unblockAllAssistants: false })
+    expect(container.querySelector(`[data-contacts-reach-block-row="${binh}"][data-contacts-reach-block-scope="all"]`)).not.toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { name: copy.unblockConfirmAction }))
+    await waitFor(() => expect(bridge.unblock).toHaveBeenCalledTimes(2))
+    expect(bridge.unblock.mock.calls[1][0]).toEqual({ assistantId, visitorMxid: binh, unblockAllAssistants: true })
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(container.querySelector(`[data-contacts-reach-block-row="${binh}"]`)).toBeNull()
+    expect(screen.getByText(formatReachCopy(copy.unblockSuccessToast, 'Bình'))).toBeTruthy()
+  })
+
+  it('shows one global row when both scopes apply and hides the list and dialog on a disabled write', async () => {
+    bridge.listBlocks.mockResolvedValueOnce({ ok: true, blocks: [blockEntry(), blockEntry({ blockAllAssistants: true })] })
+    bridge.unblock.mockResolvedValueOnce({ ok: false, code: 'disabled' })
+    const { container } = render(wrap(<ContactsReachRow agent={agent} snapshot={snapshot()} />))
+    await openRow()
+    const button = await screen.findByText(copy.personCardUnblockAction)
+    expect(container.querySelector('[data-contacts-reach-block-scope="all"]')).toBeTruthy()
+    fireEvent.click(button)
+    fireEvent.click(await screen.findByRole('button', { name: copy.unblockConfirmAction }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(bridge.unblock.mock.calls[0][0].unblockAllAssistants).toBe(true)
+    expect(container.querySelector('[data-contacts-reach-blocks]')).toBeNull()
+    expect(container.querySelector('[data-contacts-reach-unblock-done]')).toBeNull()
+  })
+
+  it('hides the blocked list cleanly on 503 disabled and shows the locked banner on listBlocks error', async () => {
+    bridge.listBlocks.mockResolvedValueOnce({ ok: false, code: 'disabled' })
+    const first = render(wrap(<ContactsReachRow agent={agent} snapshot={snapshot()} />))
+    await openRow()
+    await waitFor(() => expect(bridge.listBlocks).toHaveBeenCalledTimes(1))
+    await act(async () => {})
+    expect(first.container.querySelector('[data-contacts-reach-blocks]')).toBeNull()
+    expect(first.container.querySelector('[data-contacts-reach-blocks-error]')).toBeNull()
+
+    cleanup()
+    bridge.listBlocks.mockResolvedValueOnce({ ok: false, code: 'unavailable' })
+    render(wrap(<ContactsReachRow agent={agent} snapshot={snapshot()} />))
+    await openRow()
+    expect(await screen.findByText(copy.reachReadErrorBanner)).toBeTruthy()
   })
 })

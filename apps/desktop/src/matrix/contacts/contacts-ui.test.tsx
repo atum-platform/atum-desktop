@@ -394,7 +394,8 @@ describe('saving someone', () => {
     const { bridge, store } = await readyStore([])
     const principal = 'b49abe59-81ab-4f2d-9aa1-d8067ec9ef15'
     const read = vi.fn(async () => ({ ok: true, policy: { supported: true, contactsReach: true } }))
-    window.atumMatrix = { ...window.atumMatrix, assistantReach: { read } } as unknown as MatrixUiBridge
+    const listBlocks = vi.fn(async () => ({ ok: true, blocks: [] }))
+    window.atumMatrix = { ...window.atumMatrix, assistantReach: { read, listBlocks } } as unknown as MatrixUiBridge
 
     const view = snapshot({
       agents: [{
@@ -406,7 +407,61 @@ describe('saving someone', () => {
     renderLiveDialog(store, { view: 'save', matrixUser: linhId, name: 'Linh Trần' }, view)
     expect(await screen.findByText('Linh Trần will be able to message your assistant.')).toBeTruthy()
     expect(read).toHaveBeenCalledWith(principal, view.identity)
+    expect(listBlocks).toHaveBeenCalledWith(principal, view.identity)
     expect(bridge.save).not.toHaveBeenCalled()
+
+    cleanup()
+    window.atumMatrix = { ...window.atumMatrix, assistantReach: { read } } as unknown as MatrixUiBridge
+    renderLiveDialog(store, { view: 'save', matrixUser: linhId, name: 'Linh Trần' }, view)
+    await waitFor(() => expect(read).toHaveBeenCalledTimes(2))
+    await act(async () => {})
+    expect(screen.queryByText('Linh Trần will be able to message your assistant.')).toBeNull()
+  })
+
+  it('suppresses save reach disclosure when the person is persistently blocked, and fails closed on 503/unavailable', async () => {
+    const { store } = await readyStore([])
+    const principal = 'b49abe59-81ab-4f2d-9aa1-d8067ec9ef15'
+    const read = vi.fn(async () => ({ ok: true, policy: { supported: true, contactsReach: true } }))
+    const listBlocks = vi.fn(async () => ({
+      ok: true,
+      blocks: [
+        {
+          visitorMxid: linhId,
+          visitorPrincipal: '1a2b3c4d-5e6f-4a7b-8c9d-a0b1c2d3e4f5',
+          blockAllAssistants: true,
+          blockedAt: '2026-12-14T01:00:00Z'
+        }
+      ]
+    }))
+    window.atumMatrix = { ...window.atumMatrix, assistantReach: { read, listBlocks } } as unknown as MatrixUiBridge
+
+    const view = snapshot({
+      agents: [{
+        principal, assistantId: '6e6d919b-a274-4b68-843c-cdb4cda7409e', userId: atumId, isDefault: true,
+        ready: true, hermes: 'ready', atumModel: true
+      }]
+    })
+
+    renderLiveDialog(store, { view: 'save', matrixUser: linhId, name: 'Linh Trần' }, view)
+    await waitFor(() => expect(listBlocks).toHaveBeenCalledWith(principal, view.identity))
+    await act(async () => {})
+    expect(screen.queryByText('Linh Trần will be able to message your assistant.')).toBeNull()
+    expect(document.querySelector('[data-contact-save-reach]')).toBeNull()
+
+    cleanup()
+    listBlocks.mockResolvedValueOnce({ ok: false, code: 'disabled' } as never)
+    renderLiveDialog(store, { view: 'save', matrixUser: linhId, name: 'Linh Trần' }, view)
+    await waitFor(() => expect(listBlocks).toHaveBeenCalledTimes(2))
+    await act(async () => {})
+    expect(document.querySelector('[data-contact-save-reach]')).toBeNull()
+
+    cleanup()
+    listBlocks.mockResolvedValueOnce({ ok: false, code: 'unavailable' } as never)
+    renderLiveDialog(store, { view: 'save', matrixUser: linhId, name: 'Linh Trần' }, view)
+    expect(
+      await screen.findByText('Couldn’t load assistant reachability settings. Check your connection and refresh.')
+    ).toBeTruthy()
+    expect(document.querySelector('[data-contact-save-reach]')).toBeNull()
   })
 
   it('finds a person already talked to, prefills their name, fills a suggestion, and saves', async () => {

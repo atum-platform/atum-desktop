@@ -3,7 +3,7 @@
 Requests: `REQ-CONTACTS-AUTO-SIGNUP-01` (Track 1A) and `REQ-AGENT-DEFAULT-REACHABILITY-01` (Track 2A).
 Plan: `plan-contacts-discovery-and-reachability-v1-20261213` Rev 3 (§4.6, §6.1–§6.9, §10, §13.1–§13.2).
 Copy: `copy-contacts-discovery-reach-v1-20261213` (W4 lock, 196 keys × 5 locales).
-Platform wire: #1220 (Contacts W2, migration 0643, read at `0797073fb`).
+Platform wire includes #1220 (migration 0643 at `0797073fb`) and #1229 (migration 0645 at `fb4e8af98`).
 
 State: built, not live. Everything is dark-shipped: nothing is drawn until Shell answers with the reach
 fields (`ATUM_MATRIX_CONTACT_REACH_ENABLED`), and the D0 notice only says what the account's own
@@ -50,13 +50,15 @@ inviter, for the account that accepted.
 
 ## D2 — assistant reachability
 
-Wire, matched 1:1 to #1220 (`shared/matrix-assistant-reach.ts`, `electron/matrix/assistant-reach.ts`):
+The shared decoders and native client implement the following Shell calls.
 
 | Call | Route | Body |
 | --- | --- | --- |
 | read | `GET /api/matrix/v1/agents/:assistantId/access-policy` | none |
 | update | `PUT /api/matrix/v1/agents/:assistantId/access-policy` | `{expectedRevision, audienceMode, contactsReach, contactMonthlyMicroUsd?, contactsMonthlyBudgetMicroUsd?}` |
 | block | `POST /api/matrix/v1/agents/:assistantId/contacts/block` | `{visitorMxid, blockAllAssistants, leaveRoom: true}` |
+| list-blocks | `GET /api/matrix/v1/agents/:assistantId/contacts/blocks` | none |
+| unblock | `POST /api/matrix/v1/agents/:assistantId/contacts/unblock` | `{visitorMxid, unblockAllAssistants?}` |
 
 - The path parameter named `assistantId` takes the **agent principal UUID**. Platform
   `matrix-authority.ts` passes it to `matrix-strangers.ts` unchanged. Migration 0643 looks it up as
@@ -64,7 +66,7 @@ Wire, matched 1:1 to #1220 (`shared/matrix-assistant-reach.ts`, `electron/matrix
   indicates that this account has an authorized record. Tests use different UUIDs for the two fields.
 - The limit fields round-trip six decimal places, preserving sub-cent amounts when another limit changes.
 - Bearer only, no cookies, no redirects, no query string; bodies are rebuilt in main from validated fields.
-- IPC: `kind: 'assistant-reach'`, `op: 'read' | 'update' | 'block'`, closed envelope, `userId`+`deviceId`
+- IPC: `kind: 'assistant-reach'`, `op: 'read' | 'update' | 'block' | 'list-blocks' | 'unblock'`, closed envelope, `userId`+`deviceId`
   fence (`ipc-policy.ts`, `main-assistant-reach.ts`, `ui-preload.ts` `assistantReach`).
 - Dark-ship: `404/405/501` → `unsupported`; bare `503 matrix_503` → `disabled`; a policy without the five reach
   keys → `supported: false`. All three draw nothing. Any other failed read shows the locked
@@ -90,18 +92,27 @@ Owner surfaces:
   **Block from assistant** with "Also block from all of my assistants", via the native `Dialog`.
   Without contact provenance, an enabled policy alone cannot confirm eligibility. The card keeps
   Block available and omits the positive badge. An all-assistants receipt applies across primary changes.
-- New contact saves wait for the primary policy read and show the locked disclosure when reach is on.
+- New contact saves show the locked disclosure only after the policy and block list confirm access.
   An unavailable read displays the locked error and leaves contact saving available.
 
-Stale-flight guards: reads and writes are fenced by account, assistant and a generation, so a late answer
-for a previous account or an older request never lands; dialogs say nothing after unmount, a chat change,
-or an account switch. Blocks are remembered per account in memory only.
+### Persistent blocks and unblock, 2026-12-14
+
+The person and assistant cards share the Shell list for each signed-in account, device and assistant.
+The last subscriber leaving drops that list. Reopening fetches it again. When 0645 returns both local
+and global rows for a visitor, the cards show one global entry. A local unblock can leave a global
+block active. In that case the dialog requires another confirmation to clear all assistants. Only a
+confirmed unblocked receipt shows success. A global unblock reporting any residual block is invalid.
+
+The renderer allows one pending write per account and visitor. A successful receipt updates affected
+ready lists. A concurrent refresh or remount triggers a fresh read so an older response cannot erase
+other visitors or restore stale state. Disabled routes hide block controls and suppress access claims.
+
+Local verification covered 294 tests across 18 suites, including overlapping reads, account changes,
+duplicate submissions, disabled writes, both cards, locked copy and the overlay inventory. The desktop
+client boundary passed. No rollout changes were made.
 
 ## Decisions and known limits
 
-- **No Unblock.** #1220 ships `POST …/contacts/block` only; there is no unblock route for that receipt and
-  no read of block state. Desktop offers no Unblock, and "Blocked from your assistant" reflects a block
-  confirmed in this window. Needs a Platform route (and a block read) before the Unblock copy can be used.
 - **"Block contact"** (block the person from you and your assistants) is not wired: it is a different
   action (Matrix ignore plus all assistants) with its own copy; the existing chat Block stays as is.
 - Visitor-facing refusal copy (3C) and the visitor "Message their assistant" start belong with the
