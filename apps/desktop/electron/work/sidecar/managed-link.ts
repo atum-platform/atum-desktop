@@ -52,6 +52,7 @@ export class WorkManagedLinkOwner {
   private readonly pendingByAccount = new Map<string, Map<ManagedLinkConsumer, number>>()
   private readonly accountEpoch = new Map<string, number>()
   private readonly consumerReleaseEpoch = new Map<string, number>()
+  private readonly consumerHoldEpoch = new Map<string, number>()
   private readonly deferredCleanupByAccount = new Map<string, () => Promise<void> | void>()
   private linkRetry?: { accountKey: string; delay: number; at: number }
 
@@ -73,6 +74,7 @@ export class WorkManagedLinkOwner {
     const { accountKey, store, workOrigin, ownerFetch, assertion, signal, current } = target
     const startAccountEpoch = this.getAccountEpoch(accountKey)
     const startConsumerEpoch = this.getConsumerReleaseEpoch(accountKey, consumer)
+    const startHoldEpoch = this.getConsumerHoldEpoch(accountKey, consumer)
     const retry = this.linkRetry?.accountKey === accountKey ? this.linkRetry : undefined
     let attemptedLink = false
     let acquired = false
@@ -134,14 +136,14 @@ export class WorkManagedLinkOwner {
         this.linkRetry = undefined
       }
 
-      if (
-        !connectUrl ||
-        !current() ||
-        signal.aborted ||
+      const released =
         this.getAccountEpoch(accountKey) !== startAccountEpoch ||
         this.getConsumerReleaseEpoch(accountKey, consumer) !== startConsumerEpoch
-      ) {
-        if (!connectUrl) {
+      const supersededByNewerHold =
+        this.getConsumerHoldEpoch(accountKey, consumer) !== startHoldEpoch
+
+      if (!connectUrl || !current() || signal.aborted || released) {
+        if (!connectUrl && current() && !signal.aborted && !released && !supersededByNewerHold) {
           this.removeHolder(accountKey, consumer)
         }
 
@@ -149,6 +151,7 @@ export class WorkManagedLinkOwner {
       }
 
       this.addHolder(accountKey, consumer)
+      this.bumpConsumerHoldEpoch(accountKey, consumer)
       this.deferredCleanupByAccount.delete(accountKey)
       acquired = true
       const parsed = new URL(connectUrl)
@@ -436,5 +439,14 @@ export class WorkManagedLinkOwner {
   private bumpConsumerReleaseEpoch(accountKey: string, consumer: ManagedLinkConsumer): void {
     const key = this.consumerKey(accountKey, consumer)
     this.consumerReleaseEpoch.set(key, (this.consumerReleaseEpoch.get(key) ?? 0) + 1)
+  }
+
+  private getConsumerHoldEpoch(accountKey: string, consumer: ManagedLinkConsumer): number {
+    return this.consumerHoldEpoch.get(this.consumerKey(accountKey, consumer)) ?? 0
+  }
+
+  private bumpConsumerHoldEpoch(accountKey: string, consumer: ManagedLinkConsumer): void {
+    const key = this.consumerKey(accountKey, consumer)
+    this.consumerHoldEpoch.set(key, (this.consumerHoldEpoch.get(key) ?? 0) + 1)
   }
 }

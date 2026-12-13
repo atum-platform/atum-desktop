@@ -646,4 +646,117 @@ describe('§7.1 factored managed-link ownership (MCP + Phone)', () => {
     expect(await lateHold).toBeUndefined()
     expect(linkOwner.isHeld('acct-a')).toBe(false)
   })
+
+  it('never lets a stale hold() returning no URL erase a newer phone hold after release() or releaseAll()', async () => {
+    const store = memorySecretStore()
+    store.set('t3-mcp-desktop-link', 'linked')
+    const defaultNoHolders = vi.fn()
+    const linkOwner = new WorkManagedLinkOwner(fetch, () => 1_797_140_000_000, defaultNoHolders)
+    const mcpPub = new WorkT3McpPublication(fetch, () => 1_797_140_000_000, linkOwner)
+
+    const linkedFetch = (async () =>
+      new Response(
+        JSON.stringify({
+          linked: true,
+          linkRevoked: false,
+          managedTunnelActive: true,
+          tunnelHostname: 'mac-a.work-tunnel.atum.test'
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } }
+      )) as typeof fetch
+
+    const unlinkedResponse = () =>
+      new Response(
+        JSON.stringify({
+          linked: false,
+          linkRevoked: false,
+          managedTunnelActive: false,
+          tunnelHostname: null
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } }
+      )
+
+    const baseTarget = {
+      accountKey: 'acct-a',
+      store,
+      workOrigin: 'http://127.0.0.1:41234',
+      ownerFetch: linkedFetch,
+      assertion: async () => 'unused-already-linked',
+      current: () => true,
+      signal: new AbortController().signal
+    }
+
+    // Path 1: stale phone hold -> release('phone') -> newer phone hold succeeds -> stale hold returns no URL.
+    let resolveStale1!: (res: Response) => void
+    const staleFetch1 = vi.fn(
+      () =>
+        new Promise<Response>(resolve => {
+          resolveStale1 = resolve
+        })
+    ) as unknown as typeof fetch
+
+    const staleHold1 = linkOwner.hold('phone', { ...baseTarget, ownerFetch: staleFetch1 })
+    await linkOwner.release('phone', { accountKey: 'acct-a' })
+    defaultNoHolders.mockClear()
+
+    // MCP + fresh phone both hold the link now.
+    await linkOwner.hold('mcp', baseTarget)
+    const freshPhone1 = await linkOwner.hold('phone', baseTarget)
+    expect(freshPhone1?.tunnelOrigin).toBe('https://mac-a.work-tunnel.atum.test')
+    expect(linkOwner.holders('acct-a')).toEqual(['mcp', 'phone'])
+
+    // Stale hold resolves unlinked -> MUST NOT remove the newer phone hold!
+    resolveStale1(unlinkedResponse())
+    expect(await staleHold1).toBeUndefined()
+    expect(linkOwner.holders('acct-a')).toEqual(['mcp', 'phone'])
+
+    // MCP withdraws -> final cleanup MUST NOT run while newer phone hold is active!
+    const mcpCleanup1 = vi.fn()
+    await mcpPub.clear(
+      {
+        accountKey: 'acct-a',
+        store,
+        auth: { sessionIds: async () => [], revokeSession: async () => undefined }
+      },
+      { onNoLinkHolders: mcpCleanup1 }
+    )
+    expect(linkOwner.holders('acct-a')).toEqual(['phone'])
+    expect(mcpCleanup1).not.toHaveBeenCalled()
+    expect(defaultNoHolders).not.toHaveBeenCalled()
+
+    // Path 2: stale phone hold -> releaseAll() -> newer phone hold succeeds -> stale hold returns no URL.
+    let resolveStale2!: (res: Response) => void
+    const staleFetch2 = vi.fn(
+      () =>
+        new Promise<Response>(resolve => {
+          resolveStale2 = resolve
+        })
+    ) as unknown as typeof fetch
+
+    const staleHold2 = linkOwner.hold('phone', { ...baseTarget, ownerFetch: staleFetch2 })
+    await linkOwner.releaseAll('acct-a')
+    defaultNoHolders.mockClear()
+
+    await linkOwner.hold('mcp', baseTarget)
+    const freshPhone2 = await linkOwner.hold('phone', baseTarget)
+    expect(freshPhone2?.tunnelOrigin).toBe('https://mac-a.work-tunnel.atum.test')
+    expect(linkOwner.holders('acct-a')).toEqual(['mcp', 'phone'])
+
+    resolveStale2(unlinkedResponse())
+    expect(await staleHold2).toBeUndefined()
+    expect(linkOwner.holders('acct-a')).toEqual(['mcp', 'phone'])
+
+    const mcpCleanup2 = vi.fn()
+    await mcpPub.clear(
+      {
+        accountKey: 'acct-a',
+        store,
+        auth: { sessionIds: async () => [], revokeSession: async () => undefined }
+      },
+      { onNoLinkHolders: mcpCleanup2 }
+    )
+    expect(linkOwner.holders('acct-a')).toEqual(['phone'])
+    expect(mcpCleanup2).not.toHaveBeenCalled()
+    expect(defaultNoHolders).not.toHaveBeenCalled()
+  })
 })
