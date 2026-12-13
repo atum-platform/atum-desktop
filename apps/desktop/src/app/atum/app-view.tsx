@@ -122,6 +122,7 @@ export function AtumAppView({
   linkRecovery,
   routeId,
   startParam,
+  purpose,
   onNavigation,
   onLoadingChange,
   background,
@@ -143,13 +144,15 @@ export function AtumAppView({
   routeId: string
   /** A Bot API route button's opaque start parameter; main decides whether it may be used. */
   startParam?: string
+  /** `manage`: an Account or Settings row's page, which main opens through a signed launch only. */
+  purpose?: 'manage'
   onNavigation?: (state: AppViewState) => void
   /** The page is opening or reloading; the panel draws its progress line above the native view. */
   onLoadingChange?: (loading: boolean) => void
   /** The app's declared page ground (`#rrggbb`); else the host element's own ground. */
   background?: string
   /** Inside the app side panel: host-drawn states (one glyph, one line, one action) with its copy. */
-  panelPresentation?: { failed: string; offline: string; slow?: string; retry?: string }
+  panelPresentation?: { failed: string; offline: string; slow?: string; retry?: string; failedRetry?: string }
 }) {
   const { locale, t } = useI18n()
   // Presentation read at open time only: a theme or language change never reopens a page.
@@ -280,6 +283,12 @@ export function AtumAppView({
     let active = true
     let opened: string | null = reusingView
     let stateReceived = false
+    // Main starts navigating a cold-created view before its open reply returns, so a typed state
+    // (a session-free or connection refusal from a cached manifest) can arrive while this opening
+    // has not adopted the view id yet. Hold the latest lifecycle state per view id until the reply
+    // arrives, then replay only the adopted view's; a superseded opening (`active` false) drops it.
+    let replied = false
+    const early = new Map<string, AppViewState>()
 
     if (reusingView) {
       setPhase({ kind: 'open', viewId: reusingView, state: 'launching' })
@@ -288,7 +297,20 @@ export function AtumAppView({
     }
 
     const stopState = bridge.onState(state => {
-      if (!active || state.viewId !== opened) {
+      if (!active) {
+        return
+      }
+
+      if (state.viewId !== opened) {
+        if (!replied && state.notice === undefined) {
+          const held = early.get(state.viewId)
+
+          // A destroyed event never erases a typed refusal held for the same view.
+          if (!(state.status === 'destroyed' && held?.status === 'error')) {
+            early.set(state.viewId, state)
+          }
+        }
+
         return
       }
 
@@ -358,6 +380,7 @@ export function AtumAppView({
         route_id: routeId,
         ...(panelPresentation ? { panelNavigation: true } : {}),
         ...(startParam ? { start_param: startParam } : {}),
+        ...(purpose ? { purpose } : {}),
         background: ground,
         locale: presentation.current.locale,
         // Every explicit reopen (Try again, Retry, back online, or panel Reload while pending/error)
@@ -365,6 +388,10 @@ export function AtumAppView({
         ...(requestFresh ? { fresh: true } : {})
       })
       .then(result => {
+        replied = true
+        const pending = 'viewId' in result ? early.get(result.viewId) : undefined
+        early.clear()
+
         if (!active) {
           if ('viewId' in result) {
             void release(result.viewId, outcome, bridge)
@@ -413,9 +440,29 @@ export function AtumAppView({
           setPhase({ kind: 'open', viewId: result.viewId, state: 'launching' })
         }
 
+        // Replay the state main emitted before this reply (a refusal must never stay "opening").
+        if (pending) {
+          if (pending.status === 'destroyed') {
+            setPhase({ kind: 'open', viewId: result.viewId, state: 'destroyed' })
+          } else {
+            stateReceived = true
+            navigationCallback.current?.(pending)
+            setPhase({
+              kind: 'open',
+              viewId: result.viewId,
+              state: pending.status,
+              error: pending.error,
+              retryAfterMs: pending.retryAfterMs
+            })
+          }
+        }
+
         return result.viewId
       })
       .catch(() => {
+        replied = true
+        early.clear()
+
         if (active) {
           if (reusingView && adoptedView.current === reusingView && adoptedBridge.current === bridge) {
             adoptedView.current = null
@@ -436,7 +483,7 @@ export function AtumAppView({
       active = false
       stopState()
     }
-  }, [app, attempt, bridge, fresh, navigationRevision, panelHidden, panelPresentation, routeId, startParam])
+  }, [app, attempt, bridge, fresh, navigationRevision, panelHidden, panelPresentation, purpose, routeId, startParam])
 
   const report = useCallback(() => {
     const node = hostRef.current
@@ -705,7 +752,7 @@ export function AtumAppView({
               </button>
             ) : viewId || reopenToRecover ? (
               <button className="ak-btn ak-btn--sm" onClick={retry} type="button">
-                {t.atum.appView.retry}
+                {panelCopy.failedRetry ?? t.atum.appView.retry}
               </button>
             ) : null}
           </div>

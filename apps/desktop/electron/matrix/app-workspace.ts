@@ -7,8 +7,10 @@ import {
   parseAppDescriptor
 } from '../../shared/app-catalog'
 import { type MatrixAppHistoryPage, parseMatrixAppHistoryPage } from '../../shared/app-history'
+import { decodeAppManage } from '../../shared/app-manage'
 import { decodeAppPanel } from '../../shared/app-panel'
 import {
+  APP_LAUNCH_V2_PROFILE,
   type AppManifestResponse,
   AppSurfaceError,
   parseAppLaunchIssue,
@@ -507,6 +509,8 @@ export function createMatrixApps(deps: {
 
         // The sibling has no independent version: it belongs only to this validated response.
         surface.panel = decodeAppPanel(raw.app_panel, manifest.routes, app.bot?.open_route_id, deps.log)
+        // Negotiated `atum.app-manage/1` roles: optional, and never able to fail the manifest or its pages.
+        surface.manage = decodeAppManage(raw.app_manage, manifest.routes, app.bot?.open_route_id, deps.log)
         // Negotiated `atum.chat-chips/1` starter chips: optional, and never able to fail the manifest.
         surface.starterChips = decodeAppStarterChips(
           (raw.manifest as Record<string, unknown> | undefined)?.starter_chips,
@@ -1127,6 +1131,8 @@ export function createMatrixApps(deps: {
       return {
         app: result.app,
         ...(result.surface.panel ?? {}),
+        ...(result.surface.manage ? { manage: { ...result.surface.manage } } : {}),
+        ...(result.surface.manifest.launch?.profile === APP_LAUNCH_V2_PROFILE ? { launchV2: true } : {}),
         ...(result.surface.starterChips ? { starterChips: structuredClone(result.surface.starterChips) } : {}),
         routes: result.surface.manifest.routes
           .filter(route => route.placements.includes('menu'))

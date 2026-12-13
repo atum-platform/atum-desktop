@@ -26,6 +26,24 @@ import type { MatrixAppConnection, MatrixAppDisconnectResult } from '../../../sh
 export const BOT_API_WITHDRAW_ENFORCED = false
 
 /**
+ * R3-A3: the sentence that new pages stop opening after a withdrawal (`manage.permission.withdrawn.v2`)
+ * is true only for a consent-gated v2 launch once 0630 is live. It needs a validated manifest that
+ * declares `atum.app-launch/2` and the same switch as the Bot API Withdraw action; an unknown or v1
+ * profile keeps the neutral wording.
+ */
+export function withdrawnV2Shown({
+  transport,
+  launchV2,
+  enforced = BOT_API_WITHDRAW_ENFORCED
+}: {
+  transport: 'legacy_turn' | 'bot_api'
+  launchV2: boolean | undefined
+  enforced?: boolean
+}): boolean {
+  return enforced && transport === 'bot_api' && launchV2 === true
+}
+
+/**
  * One live read the panel made: in flight, answered, or failed (keeping the last answer it had).
  * `round` names the reconciliation an answer came from: two answers are compared only when they
  * came from the same one (review R1 P1-1).

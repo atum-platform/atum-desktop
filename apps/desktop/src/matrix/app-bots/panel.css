@@ -334,6 +334,57 @@
   flex-wrap: wrap;
 }
 
+/* A management page row closed until the Atum connection exists: the reason sits under it. */
+.app-panel-manage-gate {
+  margin: 0;
+  padding: 0 var(--ak-s4) var(--ak-s3) calc(var(--ak-s4) + 21px + 14px);
+  color: var(--ak-ink-2);
+  font: var(--ak-t-callout);
+  overflow-wrap: anywhere;
+}
+
+/* A label that may say more than a page name (the pin limit): it wraps rather than widening the row. */
+.app-panel-page-label--wrap {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+/* About: the description on its own card, then the declared rows. Each link row ends in its host,
+   which wraps under the label on a narrow panel instead of pushing the row wider. */
+.app-panel-manage-screen[data-app-panel-manage-screen='about'] {
+  gap: var(--ak-s4);
+}
+
+.app-panel-about-description {
+  margin: 0;
+  padding: var(--ak-s4);
+  color: var(--ak-ink);
+  font: var(--ak-t-callout);
+  overflow-wrap: anywhere;
+  white-space: pre-line;
+}
+
+.app-panel-about-list {
+  width: min(100%, 28rem);
+  flex-shrink: 0;
+}
+
+.app-panel-about-list > li + li > .app-panel-page::before {
+  left: var(--ak-s4);
+}
+
+div.app-panel-about-row {
+  cursor: default;
+}
+
+div.app-panel-about-row:hover {
+  background: transparent;
+}
+
+.app-panel-about-host {
+  overflow-wrap: anywhere;
+}
+
 /* Atum's one bar over an app page: Back/Forward, the app and its page (a page switcher), More.
    While the panel is the workbench's only tab it is also the column's host row (Focus, Close,
    the window controls when the panel owns the frame) and there is no tab strip above it. */

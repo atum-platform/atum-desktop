@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs'
+
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { ACME, botAppWire } from '../../shared/app-catalog.test-support'
@@ -2313,4 +2315,52 @@ it.each([
 
   expect(menu.routes.map(route => route.id)).toEqual(['open'])
   expect(menu.starterChips?.map(chip => chip.id)).toEqual(expected)
+})
+
+describe('atum.app-manage/1 over the real L2 wire bytes (atum-platform #1196)', () => {
+  const fixtures = new URL('../../shared/__fixtures__/', import.meta.url)
+  const bytes = (name: string) => JSON.parse(readFileSync(new URL(name, fixtures), 'utf8')) as Record<string, unknown>
+  const wireCatalog = bytes('app-catalog-v1.2/wire/desktop-catalog-about.json')
+  const appOf = (slug: string) => (wireCatalog.apps as Array<{ app: string; app_id: string }>).find(app => app.app === slug)!
+
+  it.each([
+    ['desktop-manifest-manage', 'wiremanaged', { accountRouteId: 'account', settingsRouteId: 'settings' }, undefined],
+    ['desktop-manifest-no-manage-header', 'wiremanaged', undefined, undefined],
+    ['desktop-manifest-dropped-session-free', 'wiresessionfree', { accountRouteId: 'account' }, undefined],
+    ['desktop-manifest-bot-api-v1-dropped', 'wirebotv1', undefined, undefined],
+    ['desktop-manifest-bot-api-v2-manage', 'wirebotv2', { accountRouteId: 'account', settingsRouteId: 'settings' }, true]
+  ] as const)('%s: carries the roles it received and keeps every page route', async (name, slug, manage, launchV2) => {
+    const manifest = bytes(`app-manage-v1/wire/${name}.json`)
+    const log = vi.fn()
+    const f = fixture(resource => (resource.action === 'manifest' ? manifest : wireCatalog), { log })
+
+    await f.apps.refresh()
+    const menu = await f.apps.menu(appOf(slug).app_id)
+    const routeIds = ((manifest.manifest as { routes: Array<{ id: string; placements: string[] }> }).routes)
+      .filter(route => route.placements.includes('menu'))
+      .map(route => route.id)
+
+    expect(menu.manage).toEqual(manage)
+    expect(menu.launchV2).toBe(launchV2)
+    // The menu still lists every menu route; the panel, not the bridge, takes roles out of Pages.
+    expect(menu.routes.map(route => route.id)).toEqual(routeIds)
+    expect(log.mock.calls.some(([line]) => line === 'app_manage ignored reason=invalid')).toBe(false)
+
+    // Main's own surface carries the same roles, so the launch controller can refuse a plain page.
+    const surface = await f.apps.surfaces.manifest(slug)
+    expect(surface.manage ?? undefined).toEqual(manage)
+  })
+
+  it('ignores an invalid sibling without failing the manifest or its pages', async () => {
+    const manifest = { ...bytes('app-manage-v1/wire/desktop-manifest-manage.json'), app_manage: bytes('app-manage-v1/session-free-route.json') }
+    const log = vi.fn()
+    const f = fixture(resource => (resource.action === 'manifest' ? manifest : wireCatalog), { log })
+
+    await f.apps.refresh()
+    const menu = await f.apps.menu(appOf('wiremanaged').app_id)
+
+    expect(menu.manage).toBeUndefined()
+    expect(menu.pages).toEqual([{ routeId: 'home', glyph: 'house' }])
+    expect(log).toHaveBeenCalledWith('app_manage ignored reason=invalid')
+  })
 })

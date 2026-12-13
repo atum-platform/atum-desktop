@@ -25,6 +25,7 @@
 import { randomBytes, randomUUID } from 'node:crypto'
 import path from 'node:path'
 
+import { appManageRouteIds } from '../../shared/app-manage'
 import {
   APP_VIEW_IPC,
   type AppViewBounds,
@@ -509,6 +510,16 @@ interface ViewRecord {
   /** A Bot API route button's start parameter, fragment-only on a validated v2 launch URL. */
   startParam: string | null
   /**
+   * `manage`: the panel's Account or Settings row opened this route (plan R3-A2), or a manifest this
+   * view read named it as a role. It is opened only through a signed `surfaces.launch`: never the
+   * plain-page fallback, never a session-free route, never handed to the system browser. Latched:
+   * once a route of this view is classified as management, a later manifest that omits the role
+   * (allowed by the frozen contract) never downgrades it while the view keeps that route.
+   */
+  purpose: 'page' | 'manage'
+  /** Route ids any manifest this view read named as management roles; never offered externally. */
+  manageRouteIds: Set<string>
+  /**
    * The person's most recent native input on this exact guest and document while it was shown.
    * Cleared whenever the view hides, detaches, navigates to a new document, relaunches or closes,
    * and consumed by the first download it authorizes.
@@ -677,6 +688,7 @@ export function createAppViewController(deps: AppViewControllerDeps): AppViewCon
       routeId: string
       startParam: string | null
       panelNavigation: boolean
+      purpose: 'page' | 'manage'
       promise: Promise<AppViewOpenResult>
       token: object
     }
@@ -2344,9 +2356,29 @@ export function createAppViewController(deps: AppViewControllerDeps): AppViewCon
 
     let target: string
 
+    // A management open, asked for by the panel or named as a role by this same manifest, is
+    // signed or nothing (R3-A2): no plain page, for a never-linked or linked v1 app or a v2 app.
+    for (const id of appManageRouteIds(manifest.manage)) {
+      record.manageRouteIds.add(id)
+    }
+
+    const manageOpen = record.purpose === 'manage' || record.manageRouteIds.has(record.routeId)
+
+    if (manageOpen) {
+      record.purpose = 'manage'
+    }
+
+    if (manageOpen && route.session !== 'required') {
+      emit(record, { status: 'error', error: 'route_session_not_required' }, guard)
+      settleOpenFailed(record, 'route_session_not_required')
+
+      return
+    }
+
     if (route.session === 'none') {
       target = `${manifest.web_origin}${route.path}`
     } else if (
+      !manageOpen &&
       !record.reused &&
       manifest.manifest.launch?.profile === 'atum.app-launch/1' &&
       manifest.manifest.link?.state !== 'linked' &&
@@ -2678,6 +2710,12 @@ export function createAppViewController(deps: AppViewControllerDeps): AppViewCon
       throw new Error('route_unknown')
     }
 
+    if (input?.purpose !== undefined && input.purpose !== 'manage') {
+      throw new Error('route_unknown')
+    }
+
+    const purpose: 'page' | 'manage' = input?.purpose === 'manage' ? 'manage' : 'page'
+
     ensureHostBound(host)
     const account = currentAccount()
     const partition = appViewPartition(account.accountKey, app)
@@ -2721,11 +2759,15 @@ export function createAppViewController(deps: AppViewControllerDeps): AppViewCon
           /* guest may have no active load */
         }
 
+        // A retry or menu refresh of the same route never downgrades a latched management view;
+        // a different route is a new selection and takes the purpose it was asked with.
+        const keepManage = record.purpose === 'manage' && record.routeId === routeId
         record.reused = true
         record.attachmentId += 1
         record.routeId = routeId
         record.startParam = startParam
         record.panelNavigation = panelNavigation
+        record.purpose = keepManage || record.manageRouteIds.has(routeId) ? 'manage' : purpose
 
         if (presentation.background) {
           record.background = presentation.background
@@ -2754,7 +2796,8 @@ export function createAppViewController(deps: AppViewControllerDeps): AppViewCon
       !fresh &&
       inFlight.routeId === routeId &&
       inFlight.startParam === startParam &&
-      inFlight.panelNavigation === panelNavigation
+      inFlight.panelNavigation === panelNavigation &&
+      inFlight.purpose === purpose
     ) {
       return inFlight.promise
     }
@@ -2771,7 +2814,8 @@ export function createAppViewController(deps: AppViewControllerDeps): AppViewCon
       startParam,
       presentation,
       claimed,
-      startedAt
+      startedAt,
+      purpose
     ).finally(() => {
       if (claimed()) {
         openings.delete(key)
@@ -2785,6 +2829,7 @@ export function createAppViewController(deps: AppViewControllerDeps): AppViewCon
       routeId,
       startParam,
       panelNavigation,
+      purpose,
       promise: opening,
       token
     })
@@ -2801,7 +2846,8 @@ export function createAppViewController(deps: AppViewControllerDeps): AppViewCon
     startParam: string | null = null,
     presentation: { background: string | null; languages: string | null } = { background: null, languages: null },
     claimed: () => boolean = () => true,
-    startedAt: number = now()
+    startedAt: number = now(),
+    purpose: 'page' | 'manage' = 'page'
   ): Promise<AppViewOpenResult> => {
     const surfaces = deps.surfaces()
 
@@ -2834,6 +2880,8 @@ export function createAppViewController(deps: AppViewControllerDeps): AppViewCon
     if (!manifest.manifest.routes.some(route => route.id === routeId)) {
       throw new Error('route_unknown')
     }
+
+    const manageRouteIds = appManageRouteIds(manifest.manage)
 
     await configureSession(
       partition,
@@ -2955,6 +3003,8 @@ export function createAppViewController(deps: AppViewControllerDeps): AppViewCon
         settled: false
       },
       startParam,
+      purpose: purpose === 'manage' || manageRouteIds.has(routeId) ? 'manage' : 'page',
+      manageRouteIds,
       gesture: null
     }
 
@@ -3028,7 +3078,29 @@ export function createAppViewController(deps: AppViewControllerDeps): AppViewCon
       record.lastActiveAt = now()
       const current = record.view.webContents.getURL?.()
       const match = current ? matchAppPanelRoute(current, record.webOrigin, record.routes) : null
+      const tiedIds = current ? matchAppPanelRouteIds(current, record.webOrigin, record.routes) : []
       const route = record.routes.find(entry => entry.id === (match?.id ?? record.routeId))
+      const destinationPath = route ? normalizeAppPanelPath(route.path, record.webOrigin) : null
+      const destinationSharesManagePath =
+        destinationPath !== null &&
+        record.routes.some(
+          entry =>
+            record.manageRouteIds.has(entry.id) && normalizeAppPanelPath(entry.path, record.webOrigin) === destinationPath
+        )
+
+      // R3-A2: the app's own account or settings page opens signed and in the panel only. The
+      // view's effective purpose, every role a manifest declared, every tied longest-path match on
+      // the live URL, and equal-path destination sharing are checked here so an ordinary route
+      // sharing a management role's URL cannot send that URL out to the system browser.
+      if (
+        record.purpose === 'manage' ||
+        record.manageRouteIds.has(record.routeId) ||
+        (route !== undefined && record.manageRouteIds.has(route.id)) ||
+        tiedIds.some(id => record.manageRouteIds.has(id)) ||
+        destinationSharesManagePath
+      ) {
+        throw new Error('navigation_blocked')
+      }
 
       if (!route) {
         return
@@ -3313,6 +3385,41 @@ export function createAppViewController(deps: AppViewControllerDeps): AppViewCon
   }
 
   return controller
+}
+
+function normalizeAppPanelPath(path: string, origin: string): string | null {
+  try {
+    return new URL(path, origin).pathname.replace(/\/$/, '') || '/'
+  } catch {
+    return null
+  }
+}
+
+/** All route IDs tied at the longest whole-segment match for `raw` on `origin`. */
+function matchAppPanelRouteIds(raw: string, origin: string, routes: { id: string; path: string }[]): string[] {
+  try {
+    const url = new URL(raw)
+
+    if (url.origin !== origin) {
+      return []
+    }
+
+    const path = url.pathname.replace(/\/$/, '') || '/'
+    const matches = routes
+      .map(route => ({ id: route.id, path: new URL(route.path, origin).pathname.replace(/\/$/, '') || '/' }))
+      .filter(route => path === route.path || route.path === '/' || path.startsWith(`${route.path}/`))
+      .sort((a, b) => b.path.length - a.path.length)
+
+    if (!matches[0]) {
+      return []
+    }
+
+    const bestLength = matches[0].path.length
+
+    return matches.filter(route => route.path.length === bestLength).map(route => route.id)
+  } catch {
+    return []
+  }
 }
 
 /** Longest whole-segment match. URLs and paths stay in main. */

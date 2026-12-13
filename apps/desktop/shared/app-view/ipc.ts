@@ -42,6 +42,12 @@ export interface AppViewOpenInput {
   /** The person's explicit retry: main starts a distinct opening (and view) instead of joining an
    * in-flight or live one, so a superseded renderer callback can never close the retry's view. */
   fresh?: boolean
+  /**
+   * `manage`: the panel's Account or Settings row opening the app's own account or settings page
+   * (`atum.app-manage/1`, plan R3-A2). Main then requires a signed launch: it never takes the
+   * plain-page fallback or a session-free route for it. Absent: an ordinary page, unchanged.
+   */
+  purpose?: 'manage'
 }
 
 export interface AppViewOpenResult {
