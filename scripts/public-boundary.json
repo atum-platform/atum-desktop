@@ -97,6 +97,9 @@
   ],
   "max_blob_bytes": 10485760,
   "reviewed_blobs": {
+    "apps/desktop/shared/__fixtures__/look-pack-v1.3/fixtures/legacy.published.json": "21c9d7251fb762a5dcc72ec74f166cb851f4de149b13b81290e85a87688549f0",
+    "apps/desktop/shared/__fixtures__/look-pack-v1.3/fixtures/no-art.published.json": "c4416104cc35ec939da4ff34a21e94efba3bb2ef2cdcbc3722ab95a75ea91c35",
+    "apps/desktop/shared/__fixtures__/look-pack-v1.3/fixtures/page-base.published.json": "af140dbd57b0775bd382f7165131eec08d96f7c87080b48fba7323598dcfb6c3",
     "packages/mobile-design-exports/dist/Localizable.xcstrings": "58c6280d1febabdc201a099916a4671114113c74b54a7b427b46bd442bc66022",
     "apps/desktop/electron/matrix/source-gates-v2.test.ts": "847523a5eea79662834da4c5768fbb6f61180e2b5afb85b9942228c7af2adf2e",
     "packages/device-protocol/fixtures/device-fleet/fixtures/update-legacy.json": "cdaefb5b1c2229ed792b4edbd5c635a2f0833483647fca53c666d077396949b6",

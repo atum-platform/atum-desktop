@@ -60,7 +60,8 @@ Copy (all five locales) is the Neon-locked set, verbatim, in `app-bots/panel-cop
 - **Zero white flash.** `open` always carries an opaque `background` (`#rrggbb` only: the look
   pack's `panel.page_base`, else the host element's ground if opaque, else the nearest opaque
   theme token, else `APP_VIEW_FALLBACK_GROUND` light `#ffffff` / dark `#141416`; a translucent
-  `--atum-card` is skipped). Main calls `view.setBackgroundColor` before the first load. A view
+  `--atum-card` is skipped; a look-pack v1.3 `panel_appearance` picks the page base for the
+  launched route's appearance, see `docs/app-panel-appearance-1212.md`). Main calls `view.setBackgroundColor` before the first load. A view
   attaches only once its current navigation's main frame finished loading (`did-finish-load` →
   `painted`; `dom-ready` alone no longer reveals it), never
   for an errored record, and only while `isCurrent` (account key, generation, partition not

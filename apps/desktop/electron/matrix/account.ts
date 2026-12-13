@@ -2891,7 +2891,8 @@ export class MatrixAccount {
               [APP_PANEL_NEGOTIATION_HEADER]: APP_PANEL_PROFILE,
               // An older Shell ignores it: the manifest and its pages stay exactly as before.
               [APP_MANAGE_NEGOTIATION_HEADER]: APP_MANAGE_PROFILE,
-              [APP_CHIPS_NEGOTIATION_HEADER]: APP_CHIPS_NEGOTIATION_VALUE
+              [APP_CHIPS_NEGOTIATION_HEADER]: APP_CHIPS_NEGOTIATION_VALUE,
+              [LOOK_PACK_NEGOTIATION_HEADER]: LOOK_PACK_NEGOTIATION_VALUE
             }
           : {}),
         ...(resource.action === 'manifest' && options?.nativeIntake

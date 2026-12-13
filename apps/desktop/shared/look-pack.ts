@@ -94,9 +94,23 @@ export interface LookPackPublished {
     background: { light: LookPackGround; dark: LookPackGround | null } | null
     derived: { light?: LookPackDerivedGround; dark?: LookPackDerivedGround }
   } | null
+  /** look-pack v1.3 (additive): how Atum dresses its own chrome around the app's panel pages.
+   * Absent or malformed keeps the legacy look; see `decodePanelAppearance`. */
+  panel_appearance?: LookPackPanelAppearance
   start_card: { band: LookPackGround | null } | null
   regions: Record<string, never>
   derived: { light?: LookPackDerivedGround; dark?: LookPackDerivedGround }
+}
+
+/** `light` dresses Atum's chrome in its light theme (dark ink), `dark` in its dark theme (light
+ * ink), `automatic` follows the outer Atum appearance. */
+export type LookPanelAppearanceMode = 'light' | 'dark' | 'automatic'
+
+/** look-pack v1.3 `panel_appearance`, top-level sibling of `panel`. Both members optional. */
+export interface LookPackPanelAppearance {
+  default?: LookPanelAppearanceMode
+  /** Exact route id to mode. Null prototype: a route id is never looked up on Object.prototype. */
+  routes?: Readonly<Record<string, LookPanelAppearanceMode>>
 }
 
 export type LookRoomAccountData =
@@ -467,10 +481,68 @@ export function decodeLookPack(value: unknown): LookPackPublished | null {
     accent,
     chat,
     ...(raw.panel === undefined ? {} : { panel: decodePanel(raw.panel) }),
+    // Only an app's own pack chooses its panel's appearance; a gallery pack never does.
+    ...(decodedPublisher.kind === 'app' ? withPanelAppearance(raw.panel_appearance) : {}),
     start_card: startCard,
     regions: {},
     derived
   }
+}
+
+const APPEARANCE_MODES = new Set<string>(['light', 'dark', 'automatic'])
+const APPEARANCE_ROUTE_ID = /^[a-z][a-z0-9_-]{0,63}$/u
+/** Two placements of 32 parent routes, each with at most one iOS variant (look-pack v1.3). */
+const APPEARANCE_ROUTES_MAX = 128
+
+export function isPanelAppearanceMode(value: unknown): value is LookPanelAppearanceMode {
+  return typeof value === 'string' && APPEARANCE_MODES.has(value)
+}
+
+function appearanceMode(value: unknown): LookPanelAppearanceMode | undefined {
+  return isPanelAppearanceMode(value) ? value : undefined
+}
+
+/**
+ * look-pack v1.3 `panel_appearance` (atum-platform spec/look-pack/v1.3, packages/protocol
+ * decodePanelAppearance). Consumer-lenient like the rest of this reader: a bad route value is
+ * dropped (that route inherits the default), a bad default is dropped (routes still apply), an
+ * oversized route map is dropped whole, and anything that is not an object, or leaves nothing
+ * valid, is no declaration at all, so the panel keeps its legacy look. Additive members are stripped.
+ */
+export function decodePanelAppearance(value: unknown): LookPackPanelAppearance | undefined {
+  const raw = record(value)
+
+  if (!raw) {
+    return undefined
+  }
+
+  const fallback = appearanceMode(raw.default)
+  const routesRaw = record(raw.routes)
+  const routes: Record<string, LookPanelAppearanceMode> = Object.create(null)
+  let count = 0
+  const entries = Object.entries(routesRaw ?? {})
+
+  // An oversized map is malformed as a whole: its routes are ignored, a valid default still applies.
+  for (const [routeId, mode] of entries.length > APPEARANCE_ROUTES_MAX ? [] : entries) {
+    const decoded = appearanceMode(mode)
+
+    if (decoded && APPEARANCE_ROUTE_ID.test(routeId)) {
+      routes[routeId] = decoded
+      count += 1
+    }
+  }
+
+  if (!fallback && count === 0) {
+    return undefined
+  }
+
+  return { ...(fallback ? { default: fallback } : {}), ...(count ? { routes: Object.freeze(routes) } : {}) }
+}
+
+function withPanelAppearance(value: unknown): Pick<LookPackPublished, 'panel_appearance'> {
+  const decoded = decodePanelAppearance(value)
+
+  return decoded ? { panel_appearance: decoded } : {}
 }
 
 function decodePanel(value: unknown): LookPackPublished['panel'] {
