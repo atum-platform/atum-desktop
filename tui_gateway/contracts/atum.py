@@ -196,3 +196,22 @@ class MemoryRespondResult(Result):
 for _kind in ("retrieve", "current", "invalidate"):
     method(f"atum.memory.{_kind}.respond", params=MemoryRespondParams, result=MemoryRespondResult,
            doc="Answer a controller-bound managed memory event with a closed result.")
+
+
+class PeopleFactsRespondParams(Params):
+    session_id: str
+    request_id: str
+    turn_id: str | None = None
+    result: str
+
+
+class PeopleFactsRespondResult(Result):
+    accepted: bool
+
+
+method(
+    "atum.people_facts.respond",
+    params=PeopleFactsRespondParams,
+    result=PeopleFactsRespondResult,
+    doc="Answer a turn-bound atum.people_facts.request event with a closed result.",
+)

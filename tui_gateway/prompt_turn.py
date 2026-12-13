@@ -1172,7 +1172,7 @@ def _run_prompt_submit(
     terminal_callback: Callable[[dict[str, Any]], None] | None = None,
     turn_author: dict | None = None, report_ownership_refusal: bool = True,
     surface_context: dict | None = None, submission_receipt: dict | None = None,
-    resume_request: bool = False) -> bool:
+    resume_request: bool = False, people_facts: bool = False) -> bool:
     # Keep these local because focused seam tests rebind this function with a
     # deliberately minimal globals dictionary.
     import contextlib
@@ -1239,6 +1239,7 @@ def _run_prompt_submit(
         goal_followup = None
         pet_buffer = getattr(st.agent, "_pet_intent_buffer", None)
         pet_callback = pet_token = None
+        people_facts_bridge = None
         try:
             from tui_gateway.pet_intents import PetIntentBuffer
             if isinstance(pet_buffer, PetIntentBuffer):
@@ -1255,9 +1256,24 @@ def _run_prompt_submit(
                     st.receipt_committed = True
                 return
             prompt, run_message, cols, streamer = prepared
-            _invoke_agent(
-                sid, session, st, prompt, run_message, streamer, images, display_kind,
-                display_metadata, turn_author, text)
+            if people_facts:
+                from agent.people_facts import bind_people_facts_provider
+                from tui_gateway.people_facts import GatewayPeopleFactsBridge
+
+                people_facts_bridge = GatewayPeopleFactsBridge(session, sid, turn_id=turn_id)
+                session["_people_facts_bridge"] = people_facts_bridge
+                with bind_people_facts_provider(
+                    st.agent,
+                    people_facts_bridge.fetch,
+                    timeout_seconds=people_facts_bridge.timeout_seconds,
+                ):
+                    _invoke_agent(
+                        sid, session, st, prompt, run_message, streamer, images, display_kind,
+                        display_metadata, turn_author, text)
+            else:
+                _invoke_agent(
+                    sid, session, st, prompt, run_message, streamer, images, display_kind,
+                    display_metadata, turn_author, text)
             status_note = _absorb_turn_result(
                 sid, session, st, text, display_kind, display_metadata)
             payload, raw, status = _complete_turn_payload(session, st, status_note, cols)
@@ -1280,6 +1296,10 @@ def _run_prompt_submit(
         except Exception as e:
             _recover_turn_exception(sid, session, st, e)
         finally:
+            if people_facts_bridge is not None:
+                people_facts_bridge.close()
+                if session.get("_people_facts_bridge") is people_facts_bridge:
+                    session.pop("_people_facts_bridge", None)
             with contextlib.suppress(Exception):
                 _settle_atum_steer_tickets(session, st.agent)
             if pet_callback is not None:

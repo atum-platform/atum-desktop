@@ -125,6 +125,15 @@ export interface MemoryRespondParams {
 export interface MemoryRespondResult {
   accepted: boolean
 }
+export interface PeopleFactsRespondParams {
+  session_id: string
+  request_id: string
+  turn_id?: string | null
+  result: string
+}
+export interface PeopleFactsRespondResult {
+  accepted: boolean
+}
 /** Any method the desktop may route to a named profile (``requestGatewayForProfile`` adds ``profile``). */
 export interface ProfileParams {
   profile?: string | null
@@ -2987,6 +2996,7 @@ export interface PromptSubmitParams {
   surface?: string | null
   voice_context?: string | null
   voice_turn?: boolean | null
+  people_facts?: boolean | null
   chat_id?: string | null
   submission_id?: string | null
   surface_context?: unknown | null
@@ -6471,6 +6481,10 @@ export interface ManagedMemoryRequestPayload {
   request_id: string
   request?: unknown
 }
+export interface PeopleFactsRequestPayload {
+  request_id: string
+  turn_id: string
+}
 export type ConnectorErrorReason = 'INVALID_PARAMS' | 'NOT_OWNER' | 'UNSUPPORTED_RUNTIME' | 'CONNECTOR_REQUEST_FAILED' | 'INVALID_CONNECTOR_RESPONSE' | 'UNKNOWN_TARGET' | 'LINK_STILL_VALID' | 'REISSUE_REFUSED' | 'UNKNOWN_OPERATION' | 'INVALID_ANSWER' | 'NEEDS_NOUS_AUTH' | 'CONNECTOR_NOT_FOUND' | 'TOOLS_UNAVAILABLE' | 'CONNECTORS_UNAVAILABLE' | 'CATALOG_UNAVAILABLE' | 'ACCOUNTS_UNAVAILABLE' | 'CONNECTION_NOT_FOUND' | 'POLICY_UNAVAILABLE' | 'POLICY_CONFLICT' | 'FORBIDDEN_SCOPE' | 'ORG_REQUIRED' | 'ORG_ACCESS_DENIED' | 'INVALID_POLICY' | 'ALIAS_TAKEN'
 
 // ── Client→server methods ──
@@ -6493,6 +6507,8 @@ export interface RpcMethods {
   'atum.memory.invalidate.respond': { params: MemoryRespondParams; result: MemoryRespondResult }
   /** Answer a controller-bound managed memory event with a closed result. */
   'atum.memory.retrieve.respond': { params: MemoryRespondParams; result: MemoryRespondResult }
+  /** Answer a turn-bound atum.people_facts.request event with a closed result. */
+  'atum.people_facts.respond': { params: PeopleFactsRespondParams; result: PeopleFactsRespondResult }
   /** Enable/disable auto top-up with its threshold and reload amount (billing:manage). */
   'billing.auto_reload': { params: BillingAutoReloadParams; result: BillingMutationResult }
   /** Start a one-off top-up charge (billing:manage, idempotent). */
@@ -7039,6 +7055,7 @@ export const RPC_METHODS = [
   'atum.memory.current.respond',
   'atum.memory.invalidate.respond',
   'atum.memory.retrieve.respond',
+  'atum.people_facts.respond',
   'billing.auto_reload',
   'billing.charge',
   'billing.charge_status',
@@ -7558,6 +7575,8 @@ export interface BackendGatewayEventMap {
   'atum.memory.invalidate.request': ManagedMemoryRequestPayload
   /** Ask the trusted cloud controller for bound memory authority or retrieval. */
   'atum.memory.retrieve.request': ManagedMemoryRequestPayload
+  /** Ask the trusted controller for turn-scoped people facts at the first model request. */
+  'atum.people_facts.request': PeopleFactsRequestPayload
   /** A /background side agent finished. */
   'background.complete': SideAgentCompletePayload
   /** Device-flow URL + code for the billing scope step-up; the client opens the browser. */
@@ -7723,6 +7742,7 @@ export const GATEWAY_EVENT_TYPES = [
   'atum.memory.current.request',
   'atum.memory.invalidate.request',
   'atum.memory.retrieve.request',
+  'atum.people_facts.request',
   'background.complete',
   'billing.step_up.verification',
   'bot_relay.outbox.pending',

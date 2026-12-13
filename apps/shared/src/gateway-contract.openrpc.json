@@ -169,6 +169,24 @@
       }
     },
     {
+      "name": "atum.people_facts.respond",
+      "summary": "Answer a turn-bound atum.people_facts.request event with a closed result.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/PeopleFactsRespondParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/PeopleFactsRespondResult"
+        }
+      }
+    },
+    {
       "name": "billing.auto_reload",
       "summary": "Enable/disable auto top-up with its threshold and reload amount (billing:manage).",
       "params": [
@@ -27356,6 +27374,75 @@
         "title": "PendingApproval",
         "type": "object"
       },
+      "PeopleFactsRequestPayload": {
+        "additionalProperties": false,
+        "properties": {
+          "request_id": {
+            "title": "Request Id",
+            "type": "string"
+          },
+          "turn_id": {
+            "title": "Turn Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "request_id",
+          "turn_id"
+        ],
+        "title": "PeopleFactsRequestPayload",
+        "type": "object"
+      },
+      "PeopleFactsRespondParams": {
+        "additionalProperties": false,
+        "properties": {
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "request_id": {
+            "title": "Request Id",
+            "type": "string"
+          },
+          "turn_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Turn Id"
+          },
+          "result": {
+            "title": "Result",
+            "type": "string"
+          }
+        },
+        "required": [
+          "session_id",
+          "request_id",
+          "result"
+        ],
+        "title": "PeopleFactsRespondParams",
+        "type": "object"
+      },
+      "PeopleFactsRespondResult": {
+        "additionalProperties": false,
+        "properties": {
+          "accepted": {
+            "title": "Accepted",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "accepted"
+        ],
+        "title": "PeopleFactsRespondResult",
+        "type": "object"
+      },
       "PersistedTurn": {
         "additionalProperties": false,
         "description": "Committed SQLite row addresses for the agent's current-turn suffix. Missing ids are\nunproven, never negative acknowledgements. ``complete`` permits retiring the whole local\nturn only when the original turn boundary, every row and final body are still accounted\nfor; compaction, redirects and partial writes conservatively leave it false. Row ids are\nscoped to the owning profile's store, as in ``SessionMessage.row_id``.",
@@ -34710,6 +34797,18 @@
             ],
             "default": null,
             "title": "Voice Turn"
+          },
+          "people_facts": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "People Facts"
           },
           "chat_id": {
             "anyOf": [
@@ -52376,6 +52475,18 @@
           "name": "payload",
           "schema": {
             "$ref": "#/components/schemas/ManagedMemoryRequestPayload"
+          }
+        }
+      ]
+    },
+    {
+      "name": "atum.people_facts.request",
+      "summary": "Ask the trusted controller for turn-scoped people facts at the first model request.",
+      "params": [
+        {
+          "name": "payload",
+          "schema": {
+            "$ref": "#/components/schemas/PeopleFactsRequestPayload"
           }
         }
       ]

@@ -765,32 +765,43 @@ def _dispatch_nonstreaming_api_request(agent, api_kwargs: dict, *, make_client):
     so callers can register it with their abort/close machinery; bedrock / MoA
     manage their own clients. Interrupt/abort/close semantics stay in callers.
     """
+    from agent.people_facts import prepare_wire_request, strip_people_facts_markers
+
     if agent.api_mode == "codex_responses":
+        # Keep the inert marker intact here; run_codex_stream runs Relay and
+        # substitutes/strips on an isolated copy inside _open_codex_stream.
         return agent._run_codex_stream(api_kwargs, client=make_client("codex_stream_request"),
             on_first_delta=getattr(agent, "_codex_on_first_delta", None))
     if agent.api_mode == "anthropic_messages":
         # Request-local client so the stale/interrupt watchdog aborts sockets
         # from the stranger thread while the worker owns the SDK close (#67142).
         request_client = make_client("anthropic_messages_request", kind="anthropic_messages")
-        return agent._anthropic_messages_create(api_kwargs, client=request_client)
+        wire_kwargs = prepare_wire_request(agent, api_kwargs, client=request_client)
+        return agent._anthropic_messages_create(wire_kwargs, client=request_client)
     if agent.api_mode == "bedrock_converse":
-        return _bedrock_converse_call(api_kwargs, stream=False)
+        wire_kwargs = prepare_wire_request(agent, api_kwargs)
+        return _bedrock_converse_call(wire_kwargs, stream=False)
     if agent.provider == "moa":
         # MoA is a virtual provider backed by the in-process MoAClient facade — never
         # rebuild a request-local client from the virtual metadata. After a client
         # replacement agent.client may be a native OpenAI client while provider stays
         # "moa": pop the MoA-internal key ONLY then (the facade consumes it; stripping
         # it there forces a duplicate fan-out). Only the facade exposes ``prepare()`` (#78382).
+        # Isolation cannot be guaranteed across MoA traces and auxiliary fan-out, so
+        # omit facts and strip any stray marker on an isolated copy.
+        wire_kwargs = strip_people_facts_markers(api_kwargs)
         _completions = getattr(getattr(agent.client, "chat", None), "completions", None)
         if not callable(getattr(_completions, "prepare", None)):
-            api_kwargs.pop("_moa_prepared_request", None)
-        return agent.client.chat.completions.create(**api_kwargs)
+            wire_kwargs = dict(wire_kwargs)
+            wire_kwargs.pop("_moa_prepared_request", None)
+        return agent.client.chat.completions.create(**wire_kwargs)
     request_client = make_client("chat_completion_request")
+    wire_kwargs = prepare_wire_request(agent, api_kwargs, client=request_client)
     # #93650: keep the bulk wire-format payload out of the SDK's GIL-holding
     # request transform. No-op unless this really is the OpenAI SDK, so the
     # MoA facade above and the suite's stand-in clients are unaffected.
-    api_kwargs = bypass_chat_sdk_request_transform(api_kwargs, request_client)
-    return _chat_completion_capturing_headers(agent, request_client, api_kwargs)
+    wire_kwargs = bypass_chat_sdk_request_transform(wire_kwargs, request_client)
+    return _chat_completion_capturing_headers(agent, request_client, wire_kwargs)
 
 
 
@@ -2201,7 +2212,8 @@ def _iteration_summary_api_messages(agent, messages: list) -> list:
     # rows still share nested dicts with history, so clone first like the main path does.
     api_messages = [_clone_message_for_send(m) for m in api_messages]
     _sanitize_messages_surrogates(api_messages)
-    return api_messages
+    from agent.people_facts import strip_people_facts_markers
+    return strip_people_facts_markers(api_messages)
 
 
 def _managed_summary_call(agent, api_request_id: str, request, callback, *, retry_count: int):
@@ -2585,7 +2597,9 @@ class _BedrockStream:
         return _on
 
     def _open_stream(self, next_api_kwargs: dict[str, Any]):
-        return _bedrock_converse_call(dict(next_api_kwargs), stream=True, on_stream_denied=self._fall_back_to_converse)
+        from agent.people_facts import prepare_wire_request
+        wire_kwargs = prepare_wire_request(self.agent, dict(next_api_kwargs))
+        return _bedrock_converse_call(wire_kwargs, stream=True, on_stream_denied=self._fall_back_to_converse)
 
     def _fall_back_to_converse(self, client, final_kwargs: dict, exc: Exception):
         # InvokeModel-only IAM policies cannot stream; fall back inside the same Relay
@@ -2969,8 +2983,10 @@ class _StreamingCall(StreamingWaitMonitor):
         self.agent._touch_activity("waiting for provider response (streaming)")
         # #93650: as above — the streaming path carries the same bulk
         # messages/tools payload and pays the same client-side walk.
-        stream_kwargs = bypass_chat_sdk_request_transform(stream_kwargs, request_client)
-        return request_client.chat.completions.create(**stream_kwargs)
+        from agent.people_facts import prepare_wire_request
+        wire_kwargs = prepare_wire_request(self.agent, stream_kwargs, client=request_client)
+        wire_kwargs = bypass_chat_sdk_request_transform(wire_kwargs, request_client)
+        return request_client.chat.completions.create(**wire_kwargs)
 
     def _chat_stream_created(self, raw_stream: Any) -> None:
         response = self._attempt_stream_response = getattr(raw_stream, "response", None)
@@ -3419,9 +3435,11 @@ class _StreamingCall(StreamingWaitMonitor):
         accumulator = relay_llm.AnthropicStreamAccumulator()
 
         def _open_anthropic_stream(next_api_kwargs: dict[str, Any]):
+            from agent.people_facts import prepare_wire_request
             final_kwargs = dict(next_api_kwargs)
             sanitize_anthropic_kwargs(final_kwargs, log_prefix=getattr(self.agent, "log_prefix", ""))
-            manager = request_client.messages.stream(**final_kwargs)
+            wire_kwargs = prepare_wire_request(self.agent, final_kwargs, client=request_client)
+            manager = request_client.messages.stream(**wire_kwargs)
             _stream_context["manager"] = manager
             return normalize_stream_usage(manager.__enter__())
 
