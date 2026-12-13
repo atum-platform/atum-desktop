@@ -825,4 +825,51 @@ describe('Matrix UI preload bot-comms bridges (MSG-SLICE-4 & MSG-SLICE-5)', () =
       ['matrix:work:request', { kind: 'revokeAccountConsent' }]
     ])
   })
+
+  it('forwards Team Space People & Roles requests on closed envelopes and strips extra renderer fields', async () => {
+    electron.invoke.mockClear()
+    const companyPeopleRoles = bridge().companyPeopleRoles!
+    const companyId = '11111111-1111-4111-8111-1111111111aa'
+    const memberRef = 'A'.repeat(43)
+    const managerRef = 'B'.repeat(43)
+
+    await companyPeopleRoles.read(companyId, { userId: '@alice:test', deviceId: 'DEV_A', extra: 'forged' } as never)
+    await companyPeopleRoles.updateDescription(
+      {
+        companyId,
+        memberRef,
+        expectedRevision: 2,
+        title: 'Engineering Manager',
+        reportsTo: managerRef,
+        role: 'owner',
+        url: 'https://evil.test'
+      } as never,
+      { userId: '@alice:test', deviceId: 'DEV_A' }
+    )
+
+    expect(electron.invoke.mock.calls).toEqual([
+      [
+        'matrix:ui',
+        {
+          kind: 'company-people-roles-read',
+          companyId,
+          identity: { userId: '@alice:test', deviceId: 'DEV_A' }
+        }
+      ],
+      [
+        'matrix:ui',
+        {
+          kind: 'company-people-roles-update',
+          input: {
+            companyId,
+            memberRef,
+            expectedRevision: 2,
+            title: 'Engineering Manager',
+            reportsTo: managerRef
+          },
+          identity: { userId: '@alice:test', deviceId: 'DEV_A' }
+        }
+      ]
+    ])
+  })
 })

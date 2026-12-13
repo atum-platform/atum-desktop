@@ -27,6 +27,11 @@ import {
   type MatrixTurnReply
 } from '../../shared/matrix'
 import { matrixCheckInChange, matrixCheckInFeedbackChange } from '../../shared/matrix-check-ins'
+import {
+  isValidCompanyPeopleRolesCompanyId,
+  type MatrixCompanyMemberDescriptionUpdateInput,
+  parseMatrixCompanyMemberDescriptionUpdateInput
+} from '../../shared/matrix-company-people-roles'
 import { matrixDisplayPreferenceChange } from '../../shared/matrix-display-preferences'
 import { MATRIX_DRAFT_TEXT_MAX_BYTES } from '../../shared/matrix-drafts'
 import type { MatrixGuestIntroRequest, MatrixGuestSetRequest } from '../../shared/matrix-guest-intro'
@@ -1421,6 +1426,48 @@ export function parseMatrixPeerBotIpc(value: unknown): {
 
   const identity = parseMatrixOptionalIdentity(value.identity)
   const input = parseMatrixPeerBotRequest(value.input, identity ? { ownerMxid: identity.userId } : undefined)
+
+  return { input, ...(identity ? { identity } : {}) }
+}
+
+/** Closed IPC envelope validator for `kind: 'company-people-roles-read'`. */
+export function parseMatrixCompanyPeopleRolesReadIpc(value: unknown): {
+  companyId: string
+  identity?: MatrixIdentity
+} {
+  if (
+    !isPlainRecord(value) ||
+    value.kind !== 'company-people-roles-read' ||
+    !hasOnlyKeys(value, ['kind', 'companyId', 'identity']) ||
+    !isValidCompanyPeopleRolesCompanyId(value.companyId)
+  ) {
+    throw new Error('matrix_command_invalid')
+  }
+
+  const identity = parseMatrixOptionalIdentity(value.identity)
+
+  return { companyId: value.companyId, ...(identity ? { identity } : {}) }
+}
+
+/** Closed IPC envelope validator for `kind: 'company-people-roles-update'`. */
+export function parseMatrixCompanyPeopleRolesUpdateIpc(value: unknown): {
+  input: MatrixCompanyMemberDescriptionUpdateInput
+  identity?: MatrixIdentity
+} {
+  if (
+    !isPlainRecord(value) ||
+    value.kind !== 'company-people-roles-update' ||
+    !hasOnlyKeys(value, ['kind', 'input', 'identity'])
+  ) {
+    throw new Error('matrix_command_invalid')
+  }
+
+  const identity = parseMatrixOptionalIdentity(value.identity)
+  const input = parseMatrixCompanyMemberDescriptionUpdateInput(value.input)
+
+  if (!input) {
+    throw new Error('matrix_command_invalid')
+  }
 
   return { input, ...(identity ? { identity } : {}) }
 }

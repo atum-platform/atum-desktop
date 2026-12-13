@@ -58,6 +58,13 @@ import type { MatrixCompanyIntentJournal, MatrixCompanyNativeContext } from '../
 import { MatrixCompanyNativeError, parseMatrixCompanyAIRequest } from '../../shared/matrix-company-ai'
 import { parseMatrixCompanyBoardNegotiatedRequest } from '../../shared/matrix-company-board-negotiated'
 import { parseMatrixCompanyFundingRequest } from '../../shared/matrix-company-funding'
+import {
+  isValidCompanyPeopleRolesCompanyId,
+  type MatrixCompanyMemberDescriptionPatchResult,
+  type MatrixCompanyMemberDescriptionUpdateInput,
+  type MatrixCompanyPeopleRolesReadResult,
+  parseMatrixCompanyMemberDescriptionUpdateInput
+} from '../../shared/matrix-company-people-roles'
 import { parseMatrixCompanyPrivateCosRequest } from '../../shared/matrix-company-private-cos'
 import { parseMatrixCompanyBrainRequest } from '../../shared/matrix-company-project-brain'
 import { isDefinitiveCompanyRefusal } from '../../shared/matrix-company-team-space'
@@ -148,6 +155,10 @@ import {
   requestMatrixCompanyFileV2
 } from './company-files-v2'
 import { requestMatrixCompanyFunding } from './company-funding'
+import {
+  requestCompanyMemberDescriptionPatch,
+  requestCompanyPeopleRoles
+} from './company-people-roles'
 import { requestMatrixCompanyPrivateCos } from './company-private-cos'
 import { requestMatrixCompanyBrain } from './company-project-brain'
 import { requestTeamSpaceWave2, type TeamSpaceWave2Route } from './company-team-space-wave2'
@@ -4519,6 +4530,214 @@ export class MatrixAccount {
     const parsed = parseMatrixCompanyBrainRequest(input)
 
     return this.companyNative('project-brain', parsed.companyId, context => requestMatrixCompanyBrain(context, parsed), signal)
+  }
+
+  /**
+   * Team Space People & Roles v1 read (`GET /api/matrix/v1/companies/{companyId}/people-roles`).
+   * Fenced by account generation, `userId`+`deviceId`, `storageKey`, and domain session.
+   * Performs a single 401 token refresh + retry because GET is idempotent.
+   */
+  async companyPeopleRolesRead(
+    companyId: string,
+    signal: AbortSignal,
+    expectedIdentity?: MatrixIdentity
+  ): Promise<MatrixCompanyPeopleRolesReadResult> {
+    if (!isValidCompanyPeopleRolesCompanyId(companyId)) {
+      return { outcome: 'invalid' }
+    }
+
+    if (signal.aborted) {
+      return { outcome: 'unavailable' }
+    }
+
+    const generation = this.generation
+    const scope = this.appScope()
+    const resource = this.config.domain?.resource
+
+    if (!scope || !resource) {
+      return { outcome: 'unauthenticated' }
+    }
+
+    let owner: AccountRecord
+
+    try {
+      owner = this.domainOwner()
+    } catch {
+      return { outcome: 'unauthenticated' }
+    }
+
+    if (
+      expectedIdentity &&
+      (owner.userId !== expectedIdentity.userId || owner.deviceId !== expectedIdentity.deviceId)
+    ) {
+      return { outcome: 'unauthenticated' }
+    }
+
+    let grant: DomainGrant
+
+    try {
+      grant = await this.agentGrant()
+    } catch (error) {
+      return {
+        outcome: error instanceof Error && error.message === 'matrix_domain_signed_out'
+          ? 'unauthenticated'
+          : 'unavailable'
+      }
+    }
+
+    const isLive = (): boolean => {
+      if (signal.aborted || generation !== this.generation) {
+        return false
+      }
+
+      const currentScope = this.appScope()
+      let currentOwner: AccountRecord
+
+      try {
+        currentOwner = this.domainOwner()
+      } catch {
+        return false
+      }
+
+      return Boolean(
+        currentScope &&
+          currentScope.accountKey === scope.accountKey &&
+          currentScope.generation === scope.generation &&
+          currentOwner.userId === owner.userId &&
+          currentOwner.deviceId === owner.deviceId &&
+          currentOwner.storageKey === owner.storageKey &&
+          this.domainGrant(currentOwner)?.sessionId === grant.sessionId
+      )
+    }
+
+    if (!isLive()) {
+      return { outcome: 'unavailable' }
+    }
+
+    let result = await requestCompanyPeopleRoles(resource, grant, companyId, signal)
+
+    if (!isLive()) {
+      return { outcome: 'unavailable' }
+    }
+
+    if (result.outcome === 'unauthenticated') {
+      try {
+        const current = this.requireDomainGrant()
+
+        grant = current.accessToken === grant.accessToken ? await this.refreshDomain() : current
+      } catch (error) {
+        return {
+          outcome: error instanceof Error && error.message === 'matrix_domain_signed_out'
+            ? 'unauthenticated'
+            : 'unavailable'
+        }
+      }
+
+      if (!isLive()) {
+        return { outcome: 'unavailable' }
+      }
+
+      result = await requestCompanyPeopleRoles(resource, grant, companyId, signal)
+
+      if (!isLive()) {
+        return { outcome: 'unavailable' }
+      }
+    }
+
+    return result
+  }
+
+  /**
+   * Team Space People & Roles v1 descriptive update (`PATCH .../people/{memberRef}/description`).
+   * Fenced by account generation, `userId`+`deviceId`, `storageKey`, and domain session.
+   * Never refreshes or retries on 401 — returns `{ outcome: 'unauthenticated' }` directly.
+   */
+  async companyPeopleRolesUpdateDescription(
+    input: MatrixCompanyMemberDescriptionUpdateInput,
+    signal: AbortSignal,
+    expectedIdentity?: MatrixIdentity
+  ): Promise<MatrixCompanyMemberDescriptionPatchResult> {
+    const parsed = parseMatrixCompanyMemberDescriptionUpdateInput(input)
+
+    if (!parsed) {
+      return { outcome: 'invalid' }
+    }
+
+    if (signal.aborted) {
+      return { outcome: 'unavailable' }
+    }
+
+    const generation = this.generation
+    const scope = this.appScope()
+    const resource = this.config.domain?.resource
+
+    if (!scope || !resource) {
+      return { outcome: 'unauthenticated' }
+    }
+
+    let owner: AccountRecord
+
+    try {
+      owner = this.domainOwner()
+    } catch {
+      return { outcome: 'unauthenticated' }
+    }
+
+    if (
+      expectedIdentity &&
+      (owner.userId !== expectedIdentity.userId || owner.deviceId !== expectedIdentity.deviceId)
+    ) {
+      return { outcome: 'unauthenticated' }
+    }
+
+    let grant: DomainGrant
+
+    try {
+      grant = await this.agentGrant()
+    } catch (error) {
+      return {
+        outcome: error instanceof Error && error.message === 'matrix_domain_signed_out'
+          ? 'unauthenticated'
+          : 'unavailable'
+      }
+    }
+
+    const isLive = (): boolean => {
+      if (signal.aborted || generation !== this.generation) {
+        return false
+      }
+
+      const currentScope = this.appScope()
+      let currentOwner: AccountRecord
+
+      try {
+        currentOwner = this.domainOwner()
+      } catch {
+        return false
+      }
+
+      return Boolean(
+        currentScope &&
+          currentScope.accountKey === scope.accountKey &&
+          currentScope.generation === scope.generation &&
+          currentOwner.userId === owner.userId &&
+          currentOwner.deviceId === owner.deviceId &&
+          currentOwner.storageKey === owner.storageKey &&
+          this.domainGrant(currentOwner)?.sessionId === grant.sessionId
+      )
+    }
+
+    if (!isLive()) {
+      return { outcome: 'unavailable' }
+    }
+
+    const result = await requestCompanyMemberDescriptionPatch(resource, grant, parsed, signal)
+
+    if (!isLive()) {
+      return { outcome: 'unavailable' }
+    }
+
+    return result
   }
 
   private companyFileJournalKey(): string {

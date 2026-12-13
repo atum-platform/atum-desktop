@@ -286,6 +286,26 @@ const bridge: MatrixUiBridge = {
   },
   companyDesktop: createMatrixCompanyDesktopBridge(request =>
     ipcRenderer.invoke(channel.ui, { kind: 'company-desktop', companyDesktop: request as MatrixCompanyDesktopRequest })),
+  companyPeopleRoles: {
+    read: (companyId, identity) =>
+      ipcRenderer.invoke(channel.ui, {
+        kind: 'company-people-roles-read',
+        companyId,
+        ...(identity ? { identity: { userId: identity.userId, deviceId: identity.deviceId } } : {})
+      }),
+    updateDescription: (input, identity) =>
+      ipcRenderer.invoke(channel.ui, {
+        kind: 'company-people-roles-update',
+        input: {
+          companyId: input.companyId,
+          memberRef: input.memberRef,
+          expectedRevision: input.expectedRevision,
+          ...(input.title !== undefined ? { title: input.title } : {}),
+          ...(input.reportsTo !== undefined ? { reportsTo: input.reportsTo } : {})
+        },
+        ...(identity ? { identity: { userId: identity.userId, deviceId: identity.deviceId } } : {})
+      })
+  },
   googleConnections: {
     status: context => ipcRenderer.invoke(MATRIX_GOOGLE_CONNECTION_IPC, { kind: 'status', ...(context ? { context } : {}) }),
     connect: (grant, context) =>
