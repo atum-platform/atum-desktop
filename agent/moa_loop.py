@@ -764,6 +764,8 @@ def _reference_messages(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
     ends on a ``user`` turn (Anthropic treats a trailing assistant turn as prefill)
     by APPENDING a synthetic request. The aggregator always gets the full transcript.
     """
+    from agent.people_facts import strip_people_facts_markers
+    messages = strip_people_facts_markers(messages)
     rendered: list[dict[str, Any]] = []
     last_user_content: str | None = None
     for msg in messages:
@@ -1192,12 +1194,13 @@ class MoAChatCompletions:
 
     def _call_prepared_aggregator(self, prepared: dict[str, Any], api_kwargs: dict[str, Any]) -> Any:
         """Send an already prepared MoA aggregator request exactly once."""
+        from agent.people_facts import strip_people_facts_markers
         aggregator = prepared["aggregator"]
         if aggregator.get("provider") == "moa":
             raise RuntimeError("MoA aggregator cannot be another MoA preset")
         agg_runtime = _slot_runtime(aggregator)
         agg_messages, tools = self._plan_aggregator_cache(
-            prepared["messages"], api_kwargs.get("tools"), prepared.get("guidance"), agg_runtime
+            strip_people_facts_markers(prepared["messages"]), api_kwargs.get("tools"), prepared.get("guidance"), agg_runtime
         )
         trace = self._pending_trace
         if trace is not None:

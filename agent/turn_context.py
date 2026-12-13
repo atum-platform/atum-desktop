@@ -1287,10 +1287,17 @@ def build_api_messages(
     replayed verbatim."""
     from agent.agent_runtime_helpers import fill_empty_non_final_wire_payload
     from agent.conversation_loop import _clone_message_for_send
+    from agent.people_facts import append_turn_marker_to_message, get_turn_marker
     from agent.replay_cleanup import canonicalize_replay_history
 
     has_current = isinstance(current_turn_user_idx, int) and 0 <= current_turn_user_idx < len(messages)
     current_turn_message = messages[current_turn_user_idx] if has_current else None
+    people_facts_marker = (
+        None
+        if (moa_config or getattr(agent, "provider", None) == "moa"
+            or getattr(agent, "api_mode", None) == "codex_app_server")
+        else get_turn_marker(agent)
+    )
 
     # Replay consumers canonicalize the persisted prefix on read; the request copy must
     # carry the same bytes or a resume diverges mid-prefix. Only the rows BEFORE this
@@ -1333,6 +1340,11 @@ def build_api_messages(
                 )
                 if _composed is not None:
                     api_msg["content"] = _composed
+            if people_facts_marker:
+                # Inert per-turn marker on this wire copy ONLY (never stamped into
+                # api_content, messages, or ephemeral_system_prompt). Replaced or
+                # stripped on an isolated copy inside the final provider callback.
+                append_turn_marker_to_message(api_msg, people_facts_marker)
         elif (
             isinstance(_api_content, str) and _api_content
             and msg.get("role") in ("user", "assistant")

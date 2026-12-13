@@ -740,8 +740,9 @@ def run_codex_app_server_turn(agent, *, user_message: str, original_user_message
     try:
         _start_codex_thread(agent)
         wire_model = _codex_wire_model(agent, getattr(agent, "_codex_session_model_provider", None))
+        from agent.people_facts import strip_people_facts_markers
         turn = agent._codex_session.run_turn(
-            user_input=user_message,
+            user_input=strip_people_facts_markers(user_message),
             model=wire_model, reasoning_effort=_codex_turn_effort(agent, wire_model),
             service_tier=_codex_turn_service_tier(agent))
     except Exception as exc:
@@ -1240,9 +1241,15 @@ def run_codex_stream(agent, api_kwargs: dict, client: Any = None, on_first_delta
             raise ValueError(
                 "Actual requests require Chat Completions; refusing to call /responses."
             )
+        from agent.people_facts import call_with_guarded_wire_send
         stream_kwargs = _sanitize_consumer_codex_request(agent, next_api_kwargs)
         stream_kwargs["stream"] = True
-        return active_client.responses.create(**bypass_sdk_request_transform(stream_kwargs))
+        return call_with_guarded_wire_send(
+            agent,
+            stream_kwargs,
+            lambda wire_kwargs: active_client.responses.create(**bypass_sdk_request_transform(wire_kwargs)),
+            client=active_client,
+        )
 
     def _log_failure(exc: BaseException) -> None:
         request_body_bytes, exception_chain = _codex_request_failure_details(exc)
