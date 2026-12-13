@@ -28667,8 +28667,8 @@ if (stagedRecovery === 'exiting') {
 
         const driveStop = timedStop('drive', () => drive?.dispose())
         closing = true
-        agentComputer?.stop()
         resetOwnerUnlockRetry()
+        agentComputer?.stop()
         // Quitting is not a revocation: Work's gate closes without a cutoff, then its server stops.
         const workStop = timedStop('work', () => work?.quit())
         ownPresence.stop()
@@ -28791,8 +28791,8 @@ if (stagedRecovery === 'exiting') {
         log: line => console.warn(line),
         forceCleanup: () => {
           closing = true
-          agentComputer?.stop()
           resetOwnerUnlockRetry()
+          agentComputer?.stop()
           localBrain?.killNow()
           ownedBackgroundChildren.killNow()
         }
