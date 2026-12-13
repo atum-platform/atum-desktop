@@ -730,13 +730,13 @@ describe('the T3-layout conversation model picker', () => {
     expect(card.textContent).not.toMatch(/Nguy|Nhật|Thái|Thuc/)
   })
 
-  it('searches the selected family live', async () => {
+  it('searches across eligible families live', async () => {
     picker(ROOM, { managed: false, connected: CHATGPT, bridge: plan() })
     const card = await open('Model: ChatGPT · GPT-5.6 Luna')
     await waitFor(() => expect(rows(card)).toHaveLength(3))
 
     fireEvent.change(search(card), { target: { value: 'sol' } })
-    expect(rowIds(card)).toEqual([SOL_ROUTE])
+    expect(rowIds(card)).toEqual([NHAT_THUC_ROUTE, SOL_ROUTE])
     fireEvent.change(search(card), { target: { value: 'khong co' } })
     expect(rows(card)).toHaveLength(0)
     expect(within(card).getByText('No models match this search.')).toBeTruthy()
@@ -1066,8 +1066,9 @@ describe('the T3-layout conversation model picker', () => {
     const card = await open('Model: ChatGPT · GPT-5.6 Luna · High')
     await waitFor(() => expect(rows(card)).toHaveLength(3))
 
-    row(card, GPT6_ROUTE).focus()
-    fireEvent.keyDown(row(card, GPT6_ROUTE), { key: 'ArrowRight' })
+    // On the selected row, right goes straight to its levels: nothing is picked or written.
+    row(card, CHATGPT_ROUTE).focus()
+    fireEvent.keyDown(row(card, CHATGPT_ROUTE), { key: 'ArrowRight' })
     const high = card.querySelector<HTMLElement>('[data-effort-level="High"]')!
     expect(window.document.activeElement).toBe(high)
 
@@ -1079,6 +1080,32 @@ describe('the T3-layout conversation model picker', () => {
     expect(window.document.activeElement).toBe(search(card))
   })
 
+  it('right on another row picks it first, then moves to that model’s levels (T3’s right arrow)', async () => {
+    const bridge = plan()
+    const view = picker({ ...ROOM, effort: 'high' }, { managed: false, connected: CHATGPT, bridge })
+    const card = await open('Model: ChatGPT · GPT-5.6 Luna · High')
+    await waitFor(() => expect(rows(card)).toHaveLength(3))
+
+    // Arrowing onto a row only highlights it: nothing is picked and the column keeps the selected model's levels.
+    fireEvent.keyDown(search(card), { key: 'ArrowDown' })
+    fireEvent.keyDown(search(card), { key: 'ArrowDown' })
+    expect(bridge.selectModelRoute).not.toHaveBeenCalled()
+
+    row(card, GPT6_ROUTE).focus()
+    fireEvent.keyDown(row(card, GPT6_ROUTE), { key: 'ArrowRight' })
+    await waitFor(() => expect(bridge.selectModelRoute).toHaveBeenCalledWith(ROOM.id, GPT6_ROUTE, 'agent_default'))
+    expect(bridge.selectModelRoute).toHaveBeenCalledTimes(1)
+    // The column shows the picked model's levels at once, before sync confirms the pick.
+    await waitFor(() =>
+      expect(card.querySelector('[data-matrix-model-effort-model]')?.textContent).toBe('gpt-6-luna')
+    )
+    // Sync confirms the pick; its levels unlock and take focus.
+    view.rerender(undefined, { connected: { provider: 'openai-codex', model: 'gpt-6-luna' } })
+    await waitFor(() =>
+      expect(window.document.activeElement?.closest('[data-matrix-model-effort-column]')).toBeTruthy()
+    )
+  })
+
   it('starts a search when the person types on the opened card', async () => {
     picker(ROOM, { managed: false, connected: CHATGPT, bridge: plan() })
     const card = await open('Model: ChatGPT · GPT-5.6 Luna')
@@ -1088,7 +1115,7 @@ describe('the T3-layout conversation model picker', () => {
     fireEvent.keyDown(card, { key: 's' })
     expect((search(card) as HTMLInputElement).value).toBe('s')
     expect(window.document.activeElement).toBe(search(card))
-    expect(rowIds(card)).toEqual([SOL_ROUTE])
+    expect(rowIds(card)).toEqual([NHAT_THUC_ROUTE, SOL_ROUTE])
   })
 
   it('keeps the current name and Connect affordance on an older build without a native catalog', async () => {
@@ -1278,7 +1305,7 @@ describe('the thinking column only where a level can be chosen', () => {
     fireEvent.click(chip)
     const card = await screen.findByRole('dialog')
 
-    expect(card.querySelector('[data-matrix-model-effort-model]')?.textContent).toBe('GPT-5.6 Luna')
+    expect(card.querySelector('[data-matrix-model-effort-model]')?.textContent).toBe('5.6 Luna')
     expect(screen.queryByText(/Nhật Thực/u)).toBeNull()
   })
 
@@ -1407,8 +1434,8 @@ describe('account subscriptions in the model picker', () => {
     fireEvent.click(chatGptRail)
     expect(rowIds(card)).toEqual([CHATGPT_ROUTE, SOL_ROUTE])
     expect(rows(card).map(each => each.querySelector('kbd')?.textContent)).toEqual(['⌘1', '⌘2'])
-    expect(row(card, CHATGPT_ROUTE).textContent).toContain('GPT-5.6 Luna')
-    expect(row(card, SOL_ROUTE).textContent).toContain('GPT-6 Sol')
+    expect(row(card, CHATGPT_ROUTE).textContent).toMatch(/^5\.6 Luna/u)
+    expect(row(card, SOL_ROUTE).textContent).toMatch(/^6 Sol/u)
     expect(within(card).queryByText('Plan')).toBeNull()
 
     fireEvent.click(openCodeRail)
@@ -1439,7 +1466,7 @@ describe('account subscriptions in the model picker', () => {
     expect(within(card).queryByText(/Use your ChatGPT|Connect OpenCode|Open ChatGPT in Settings|Reconnect/)).toBeNull()
   })
 
-  it('stars models across providers, keeps each row’s provider mark in Favorites, and searches within a provider', async () => {
+  it('stars models across providers, keeps each row’s provider mark in Favorites, and searches across providers', async () => {
     const subscriptions = subscriptionsBridge({ chatgpt: ['gpt-5.6-luna', 'gpt-6-sol'] })
 
     const selectModelRoute = vi.fn(async (_roomId: string, routeId: string) => ({
@@ -1463,12 +1490,15 @@ describe('account subscriptions in the model picker', () => {
     expect(row(card, SOL_ROUTE).querySelector('svg')).toBeTruthy()
     expect(row(card, NHAT_THUC_ROUTE).querySelector('[data-model-row-subtitle]')).toBeTruthy()
 
-    // Search stays inside the selected provider.
+    // Search reaches all eligible models from Favorites or another provider.
+    fireEvent.change(search(card), { target: { value: 'gpt-5.6-luna' } })
+    expect(rowIds(card)).toEqual([CHATGPT_ROUTE])
+    fireEvent.change(search(card), { target: { value: '' } })
     fireEvent.click(rail(card, 'openai-codex'))
     fireEvent.change(search(card), { target: { value: 'sol' } })
-    expect(rowIds(card)).toEqual([SOL_ROUTE])
+    expect(rowIds(card)).toEqual([NHAT_THUC_ROUTE, SOL_ROUTE])
     fireEvent.change(search(card), { target: { value: 'Nhật' } })
-    expect(rowIds(card)).toEqual([])
+    expect(rowIds(card)).toEqual([NHAT_THUC_ROUTE])
 
     fireEvent.change(search(card), { target: { value: '' } })
     fireEvent.click(row(card, SOL_ROUTE))
@@ -1547,7 +1577,7 @@ describe('account subscriptions in the model picker', () => {
     expect(disabledRow(chatgpt)).toBe(false)
     // The logo names the provider, so the row is the model's name alone (the provider stays in its
     // accessible name).
-    expect(chatgpt.textContent).toContain('GPT-5.6 Luna')
+    expect(chatgpt.textContent).toMatch(/^5\.6 Luna/u)
     expect(chatgpt.querySelector('.sr-only')?.textContent).toContain('ChatGPT')
     expect(rows(card).some(each => each.textContent?.includes('OpenCode Go'))).toBe(false)
   })
@@ -2573,6 +2603,32 @@ describe('account subscriptions in the model picker', () => {
     }
   }
 
+  it('blocks picks until a pending plan effort settles', async () => {
+    const agentPrincipal = '00000000-0000-4000-8000-bd7662a5eeb4'
+    const { bridge, writeSubscription, command } = cloudPlanBridge(subscriptionsBridge({ chatgpt: ['gpt-6-sol'] }))
+    const write = deferred<{ status: 'saved' }>()
+    writeSubscription.mockReturnValueOnce(write.promise)
+    picker(ROOM, { agentPrincipal, bridge, cloud: true, local: true, managed: true, cloudChoice: {
+      offered: ['nguyet-thuc', 'nhat-thuc'], current: 'nguyet-thuc',
+      subscription: { source: 'chatgpt_plan', model: 'gpt-6-sol', effort: 'medium', displayName: 'GPT-6 Sol' },
+      subscriptionState: 'connected'
+    } })
+    const card = await open(/^Model: GPT-6 Sol/)
+    await waitFor(() => expect(row(card, SOL_ROUTE)).toBeTruthy())
+    fireEvent.click(rail(card, 'atum'))
+    const levels = within(card).getByRole('radiogroup', { name: 'Thinking: GPT-6 Sol' })
+
+    fireEvent.click(within(levels).getByRole('radio', { name: /High/ }))
+    expect(writeSubscription).toHaveBeenCalledOnce()
+    fireEvent.keyDown(card, { key: '1', metaKey: true })
+    fireEvent.click(row(card, NGUYET_THUC_ROUTE))
+    expect(command).not.toHaveBeenCalled()
+    write.resolve({ status: 'saved' })
+    await waitFor(() => expect(within(levels).getByRole('radio', { name: /High/ }).hasAttribute('disabled')).toBe(false))
+    fireEvent.click(row(card, NGUYET_THUC_ROUTE))
+    await waitFor(() => expect(command).toHaveBeenCalledTimes(1))
+  })
+
   it('gives the cloud ChatGPT model a thinking column and saves a level with the same plan choice', async () => {
     const agentPrincipal = '00000000-0000-4000-8000-bd7662a5eeb4'
     const { bridge, writeSubscription, command } = cloudPlanBridge(subscriptionsBridge({ chatgpt: ['gpt-6-sol'] }))
@@ -2601,9 +2657,10 @@ describe('account subscriptions in the model picker', () => {
       expect(within(levels).getByRole('radio', { checked: true }).textContent).toContain('High')
     )
 
-    // The column belongs to the current model's own list: Atum's list must not show GPT-6 Sol's levels.
+    // The column belongs to the selected model, whatever list is showing (T3's docked column): Atum's list keeps
+    // GPT-6 Sol's levels, so the card never changes size between rail tabs.
     fireEvent.click(rail(card, 'atum'))
-    expect(within(card).queryByRole('radiogroup', { name: /^Thinking:/ })).toBeNull()
+    expect(within(card).getByRole('radiogroup', { name: 'Thinking: GPT-6 Sol' })).toBeTruthy()
     fireEvent.click(rail(card, 'openai-codex'))
     expect(within(card).getByRole('radiogroup', { name: 'Thinking: GPT-6 Sol' })).toBeTruthy()
   })
@@ -3392,7 +3449,7 @@ describe('the agent picker as Work’s: Macs on plan rows and the plan’s think
     const card = await openOn(chip)
     const column = card.querySelector<HTMLElement>('[data-matrix-model-effort-column]')!
 
-    expect(column.querySelector('[data-matrix-model-effort-model]')?.textContent).toBe('GPT-6 Sol')
+    expect(column.querySelector('[data-matrix-model-effort-model]')?.textContent).toBe('6 Sol')
     expect(column.querySelector('[data-effort-level="Low"]')?.getAttribute('aria-checked')).toBe('true')
 
     fireEvent.click(column.querySelector<HTMLElement>('[data-effort-level="High"]')!)
@@ -3563,7 +3620,8 @@ describe('Slice 2 Desktop 0 ms SWR first paint, fresh-cache deduplication, push 
     // Frame 0 (0 ms): durable SWR face paints immediately with zero pulsing skeleton!
     const chip = screen.getByRole('button', { name: 'Model: Claude Opus 5.5 · High' })
     expect(chip.querySelector('[data-matrix-model-loading]')).toBeNull()
-    expect(chip.textContent).toBe('Claude Opus 5.5 · High')
+    // Beside Claude's mark the chip reads T3's short name; its accessible name keeps the full one.
+    expect(chip.textContent).toBe('Opus 5.5 · High')
 
     // Background live bootstrap resolves and seamlessly reconciles.
     await act(async () => {
@@ -3807,7 +3865,8 @@ describe('Slice 2 Desktop 0 ms SWR first paint, fresh-cache deduplication, push 
     // face MUST stay rendered instead of being displaced by GPT-6 Luna!
     await waitFor(() => expect(readAgentPlans).toHaveBeenCalledTimes(1))
     const chip = screen.getByRole('button', { name: 'Model: Claude Opus 5.5 · High' })
-    expect(chip.textContent).toBe('Claude Opus 5.5 · High')
+    // Beside Claude's mark the chip reads T3's short name; its accessible name keeps the full one.
+    expect(chip.textContent).toBe('Opus 5.5 · High')
     expect(chip.querySelector('[data-matrix-model-loading]')).toBeNull()
 
     // Popover still surfaces the explicit error/retry banner.
@@ -3890,7 +3949,7 @@ describe('REQ-COLD-BOOT-RELAY-MODEL-ERROR-P0: a relay plan is never an error bef
       })
       const readAgentPlans = vi.fn(async () => UNPUBLISHED)
       await coldBoot(readAgentPlans)
-      expect(chip().textContent).toBe('Claude Sonnet 5.5')
+      expect(chip().textContent).toBe('Sonnet 5.5')
 
       // The attempt settles and published: main's projection drops `publicationPending` and bumps the revision.
       readAgentPlans.mockResolvedValue(PUBLISHED)
@@ -4026,7 +4085,7 @@ describe('REQ-COLD-BOOT-RELAY-MODEL-ERROR-P0: a relay plan is never an error bef
       await settleWith(readAgentPlans, next as () => Promise<WorkAgentPlans>)
       expect(readAgentPlans.mock.calls.length).toBeGreaterThan(reads)
       expectNoWarning()
-      expect(chip().textContent).toBe('Claude Sonnet 5.5')
+      expect(chip().textContent).toBe('Sonnet 5.5')
     } finally {
       vi.useRealTimers()
     }

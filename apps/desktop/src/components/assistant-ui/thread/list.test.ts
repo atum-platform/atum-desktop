@@ -9,9 +9,7 @@ import {
   messageRevealBudget,
   parseMessageSignature,
   serializeMessageSignature,
-  transcriptPagePrepended,
-  transcriptPrependAnchor,
-  transcriptScrollTop
+  transcriptPagePrepended
 } from './list'
 
 const signature = (rows: [string, string, number][]) =>
@@ -140,14 +138,8 @@ describe('messageRevealBudget', () => {
   })
 })
 
+// Row anchoring runs against the real lifecycle in list.lifecycle.test.tsx.
 describe('transcript prepend anchoring', () => {
-  it('keeps the same content under the viewport when an older page is prepended', () => {
-    const anchor = transcriptPrependAnchor(1_200, 20)
-
-    expect(anchor).toBe(1_180)
-    expect(transcriptScrollTop(1_500, anchor)).toBe(320)
-  })
-
   it('recognizes a prepend without mistaking a live append for the page', () => {
     const previous = new Set(['$oldest', '$next'])
 

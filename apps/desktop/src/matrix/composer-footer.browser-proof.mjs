@@ -1,7 +1,7 @@
 /* global document, getComputedStyle */
 // Real Chromium proof that the shared composer footer (packages/atum-kit/src/composer, T3 Code's row) never overlaps
-// at narrow widths, and that dictation's notice never pushes the model chip or the mic out of it
-// (docs/chats-composer-graft-1212.md).
+// at narrow widths, and that the composer's one mic (a voice note; the dictation mic is retired) and the model chip stay
+// reachable with an empty box and with a draft (docs/chats-composer-graft-1212.md, docs/chats-picker-voice-parity-1212.md).
 //
 //   npx vite --host 127.0.0.1 --port 5231      # from apps/desktop, then:
 //   node src/matrix/composer-footer.browser-proof.mjs http://127.0.0.1:5231 [output-dir] [scenario]
@@ -9,11 +9,11 @@
 // Needs `playwright-core` and a system Chrome (CHROME=/path overrides the macOS default).
 //
 // For each appearance (light, dark), locale (en, and vi, the longest) and window width (280, 400, 700 px) it opens
-// the playground's assistant chat with dictation offered but speech-to-text off (`?voice=stt-off`) and:
-// 1. checks that every visible control in the footer row sits inside the row and that no two of them overlap;
-// 2. clicks the mic, so the "set up speech-to-text" notice shows, and checks that the notice is outside the row,
-//    that the row still passes (1), and that the model chip and the mic are inside the clipped composer and are the
-//    topmost element at their centre (clickable);
+// the playground's chat with the voice bridge present (`?voice=stt-off`: nothing records, transcribes or speaks) and:
+// 1. checks that every visible control in the footer row sits inside the row and that no two of them overlap, that no
+//    retired dictation mic is drawn, and that the model chip and the voice-note mic (where the room takes voice notes;
+//    a local Mac assistant has none) are inside the clipped composer and the topmost element at their centre;
+// 2. types a draft and checks (1) again, so the mic stays beside a usable Send;
 // 3. opens the model picker from the keyboard (focus the chip, Enter), closes it with Escape and checks that focus is
 //    back on the chip; then opens it with a mouse click and closes it again.
 // Exits non-zero on a miss and writes captures per case plus report.json.
@@ -29,7 +29,8 @@ const scenario = process.argv[4] ?? 'chat-model-picker'
 const WIDTHS = [280, 400, 700]
 const LOCALES = ['en', 'vi']
 const CHIP = '[data-matrix-model-picker]'
-const MIC = '[data-matrix-voice-dictation] button'
+const MIC = '[data-matrix-voice-note-start]'
+const RETIRED_DICTATION = '[data-matrix-voice-dictation]'
 const PICKER_OPEN = '[role="dialog"][data-state="open"]'
 mkdirSync(output, { recursive: true })
 
@@ -82,7 +83,7 @@ const measureFooter = footer =>
     }
 
     const mark = row.querySelector('[data-chat-provider-model-picker-icon]')
-    const notice = document.querySelector('[data-matrix-voice-notice]')
+    const send = row.querySelector('.atum-composer-send')
 
     return {
       row: { left: box.left, right: box.right, width: box.width },
@@ -91,11 +92,12 @@ const measureFooter = footer =>
       chipLabel: row.querySelector('[data-chat-provider-model-picker-label]')?.textContent ?? null,
       chip: reach(selectors.chip),
       mic: reach(selectors.mic),
-      notice: notice ? { text: notice.textContent, inRow: row.contains(notice) } : null,
+      dictation: Boolean(document.querySelector(selectors.dictation)),
+      sendEnabled: send ? !send.disabled : null,
       controls,
       documentOverflow: document.documentElement.scrollWidth - document.documentElement.clientWidth
     }
-  }, { chip: CHIP, mic: MIC })
+  }, { chip: CHIP, mic: MIC, dictation: RETIRED_DICTATION })
 
 /** Controls outside the row, overlapping controls, a scrolling row, or an unreachable chip or mic. */
 function rowProblems(measured) {
@@ -123,11 +125,16 @@ function rowProblems(measured) {
     problems.push(`the row scrolls by ${measured.scrollOverflow}px`)
   }
 
+  if (measured.dictation) {
+    problems.push('the retired dictation mic is drawn')
+  }
+
   for (const name of ['chip', 'mic']) {
     const reach = measured[name]
 
     if (!reach.found) {
-      problems.push(`no ${name}`)
+      // A room that does not take voice notes (a local Mac assistant) has no mic at all: never a dead one.
+      if (name === 'chip') {problems.push('no chip')}
     } else if (!reach.insideSurface) {
       problems.push(`the ${name} is clipped by the composer`)
     } else if (!reach.topmost) {
@@ -166,9 +173,7 @@ try {
         const footer = page.locator('[data-matrix-kit-composer] [data-slot="composer-footer"]').first()
         await footer.waitFor({ timeout: 120_000 })
         const chip = footer.locator(CHIP).first()
-        const mic = footer.locator(MIC).first()
         await chip.waitFor({ timeout: 30_000 })
-        await mic.waitFor({ timeout: 30_000 })
         await page.waitForTimeout(800)
 
         const label = `${colorScheme}-${lang}-${width}`
@@ -180,32 +185,23 @@ try {
         problems.push(...rowProblems(rest).map(problem => `at rest: ${problem}`))
         await surface.screenshot({ path: path.join(output, `${label}-composer.png`) })
 
-        // 2. The dictation notice.
-        await mic.click()
-        await page.locator('[data-matrix-voice-notice]').first().waitFor({ timeout: 10_000 })
+        // 2. A draft in the box: the mic stays beside Send, and Send is usable.
+        const box = page.locator('[data-matrix-kit-composer] textarea, [data-matrix-kit-composer] [contenteditable="true"]').first()
+        await box.fill('A draft beside the mic')
         await page.waitForTimeout(300)
-        const noticed = await measureFooter(footer)
-        problems.push(...rowProblems(noticed).map(problem => `with the notice: ${problem}`))
+        const drafted = await measureFooter(footer)
+        problems.push(...rowProblems(drafted).map(problem => `with a draft: ${problem}`))
 
-        if (!noticed.notice) {
-          problems.push('no notice after the mic click')
-        } else if (noticed.notice.inRow) {
-          problems.push('the notice is inside the footer row')
+        if (drafted.sendEnabled === false) {
+          problems.push('Send is disabled with a draft')
         }
 
-        await surface.screenshot({ path: path.join(output, `${label}-notice.png`) })
-        await page.screenshot({ path: path.join(output, `${label}-window.png`) })
-
-        // 2b. The mic still answers a real click with the notice showing (it re-reads settings and keeps the notice).
-        // A control pushed out of the composer fails Playwright's actionability check rather than this script.
-        const clicked = await mic.click({ timeout: 5_000 }).then(() => true, () => false)
-        await page.waitForTimeout(300)
-
-        if (!clicked) {
-          problems.push('the mic cannot be clicked with the notice showing')
-        } else if (!(await page.locator('[data-matrix-voice-notice]').count())) {
-          problems.push('the mic did not answer a second click')
+        if (rest.mic.found && !drafted.mic.found) {
+          problems.push('the mic left with a draft')
         }
+
+        await surface.screenshot({ path: path.join(output, `${label}-draft.png`) })
+        await box.fill('')
 
         // 3. The picker from the keyboard, Escape back to the chip, then a mouse click.
         await chip.focus({ timeout: 5_000 }).catch(() => problems.push('the chip cannot take focus'))
@@ -234,7 +230,7 @@ try {
           await page.keyboard.press('Escape')
         }
 
-        report.push({ label, rest, noticed, keyboardOpened, focusBack, clickOpened, problems })
+        report.push({ label, rest, drafted, keyboardOpened, focusBack, clickOpened, problems })
 
         if (problems.length) {
           misses.push(`${label}: ${problems.join('; ')}`)
@@ -251,6 +247,6 @@ try {
 
 assert.deepEqual(misses, [], misses.join('\n'))
 console.log(
-  `composer footer: no overlap, notice above the row, chip and mic reachable, picker opens by keyboard and click ` +
+  `composer footer: no overlap, no dictation mic, chip and voice-note mic reachable with and without a draft, picker opens by keyboard and click ` +
   `at ${WIDTHS.join('/')} px, ${LOCALES.join('/')}, light and dark (${output})`
 )

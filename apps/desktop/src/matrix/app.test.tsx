@@ -2673,7 +2673,7 @@ describe('isolated Matrix composition', () => {
     expect(screen.queryByRole('dialog', { name: 'Command palette' })).toBeNull()
   })
 
-  it('mounts voice only for the selected eligible assistant and routes dictation to that room', async () => {
+  it('gives a local Mac assistant no mic (no dead dictation or voice-note control) and keeps read aloud', async () => {
     const { bridge, emit } = fixture()
     await screen.findByRole('button', { name: 'Continue with Google' })
 
@@ -2708,24 +2708,29 @@ describe('isolated Matrix composition', () => {
       }
     ]
     emit(state)
-    const voice = await screen.findByRole('button', { name: /dictation/i })
+    await screen.findByRole('textbox', { name: COMPOSER })
     // Read aloud is an item in the answer's "…" menu, not a button of its own.
     expect(screen.queryByRole('button', { name: /read aloud/i })).toBeNull()
-    const answerMenu = window.document.querySelector<HTMLElement>('[data-matrix-answer-menu]')!
+    const answerMenu = await waitFor(() => window.document.querySelector<HTMLElement>('[data-matrix-answer-menu]')!)
     fireEvent.keyDown(answerMenu, { key: 'Enter' })
     expect(screen.getByRole('menuitem', { name: /read aloud/i })).toBeTruthy()
     fireEvent.click(screen.getByRole('menuitem', { name: /read aloud/i }))
     await waitFor(() => expect(bridge.voice!.speak).toHaveBeenCalledWith('!main:test', 'A complete reply'))
-    fireEvent.click(voice)
-    await waitFor(() => expect(settings).toHaveBeenCalledExactlyOnceWith('!main:test'))
+    // The separate dictation mic is retired, and this Mac's assistant refuses voice notes (main.ts): no mic at all,
+    // so nothing records here and nothing is transcribed silently into the box. OS keyboard dictation still types.
+    expect(screen.queryByRole('button', { name: /dictation/i })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Record voice note' })).toBeNull()
+    expect(window.document.querySelector('[data-matrix-voice-dictation]')).toBeNull()
+    expect(screen.getByRole('button', { name: 'Send' })).toBeTruthy()
+    expect(settings).not.toHaveBeenCalled()
     expect(microphone).not.toHaveBeenCalled()
+    expect(bridge.voice!.transcribe).not.toHaveBeenCalled()
     expect(bridge.sendTurn).not.toHaveBeenCalled()
     emit({ ...state, roomId: '!human:test', messages: [] })
-    await waitFor(() => expect(screen.queryByRole('button', { name: /dictation/i })).toBeNull())
-    expect(window.document.querySelector('[data-matrix-answer-menu]')).toBeNull()
+    await waitFor(() => expect(window.document.querySelector('[data-matrix-answer-menu]')).toBeNull())
   })
 
-  it('offers the voice-note send slot in an empty people composer and restores Send for a draft', async () => {
+  it('offers the one voice-note mic beside Send in a people composer, with or without a draft', async () => {
     const { bridge, emit } = fixture()
     await screen.findByRole('button', { name: 'Continue with Google' })
 
@@ -2751,14 +2756,21 @@ describe('isolated Matrix composition', () => {
     expect(send.className).toContain('atum-composer-send')
     expect(voiceStart.className).not.toContain('atum-composer-send')
     expect(voiceStart.hasAttribute('data-matrix-voice-note-start')).toBe(true)
+    // Words in the box keep the mic beside Send (T3's one composer mic), and Send stays the usable round button.
     fireEvent.change(composer, { target: { value: 'Draft' } })
-    expect(await screen.findByRole('button', { name: 'Send' })).toBeTruthy()
-    expect(screen.queryByRole('button', { name: 'Record voice note' })).toBeNull()
-    fireEvent.change(composer, { target: { value: '' } })
-    fireEvent.click(await screen.findByRole('button', { name: 'Record voice note' }))
+    const draftSend = await screen.findByRole('button', { name: 'Send' })
+    expect(draftSend.hasAttribute('disabled')).toBe(false)
+    expect(draftSend.className).toContain('atum-composer-send')
+    const draftMic = screen.getByRole('button', { name: 'Record voice note' })
+    expect(screen.getAllByRole('button', { name: /voice note|dictation/i })).toEqual([draftMic])
+    fireEvent.click(draftMic)
     await screen.findByText('Allow microphone access in System Settings, then try again.')
     expect(microphone).toHaveBeenCalledExactlyOnceWith('!human:test', 'voiceNote')
     expect(bridge.voice.transcribe).not.toHaveBeenCalled()
+    // Discarding the attempt brings the box back with the draft untouched.
+    fireEvent.click(screen.getByRole('button', { name: 'Discard voice note' }))
+    expect((await screen.findByRole('textbox', { name: COMPOSER }) as HTMLTextAreaElement).value).toBe('Draft')
+    expect(screen.getByRole('button', { name: 'Send' }).hasAttribute('disabled')).toBe(false)
   })
 
   it('uses the actual account language projection rather than the signed-out machine choice', async () => {
@@ -3314,6 +3326,50 @@ describe('isolated Matrix composition', () => {
     expect(bridge.sendTurn).not.toHaveBeenCalled()
     expect(await screen.findByText('Answer in the cloud')).toBeTruthy()
     expect(window.document.querySelector('[data-matrix-launch-notice]')).toBeNull()
+  })
+
+  it('gives a cloud assistant one voice-note mic beside a usable Send, and Stop while it answers', async () => {
+    const { emit, bridge } = fixture()
+    bridge.cloudAgent = vi.fn(async () => ({ state: 'stop_requested' as const })) as unknown as MatrixUiBridge['cloudAgent']
+    const microphone = vi.fn(async () => false)
+    bridge.voice = { settings: vi.fn(), microphone, transcribe: vi.fn(), speak: vi.fn() }
+
+    const cloud = {
+      ...controlsState,
+      rooms: controlsState.rooms.map(each => ({ ...each, agentPrincipal: 'cloud-t' })),
+      agents: [
+        {
+          principal: 'cloud-t',
+          userId: '@atum:test',
+          ready: false,
+          isDefault: false,
+          atumModel: true,
+          hermes: 'unavailable' as const,
+          answering: 'cloud' as const
+        }
+      ]
+    }
+
+    emit(cloud)
+    const composer = await screen.findByRole('textbox', { name: COMPOSER })
+    fireEvent.change(composer, { target: { value: 'Draft for the cloud' } })
+    const mic = await screen.findByRole('button', { name: 'Record voice note' })
+    expect(screen.getAllByRole('button', { name: /voice note|dictation/i })).toEqual([mic])
+    expect(screen.getByRole('button', { name: 'Send' }).hasAttribute('disabled')).toBe(false)
+    fireEvent.click(mic)
+    await waitFor(() => expect(microphone).toHaveBeenCalledExactlyOnceWith('!assistant:test', 'voiceNote'))
+    expect(bridge.voice.transcribe).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: 'Discard voice note' }))
+    expect((await screen.findByRole('textbox', { name: COMPOSER }) as HTMLTextAreaElement).value).toBe('Draft for the cloud')
+
+    // While the cloud answers, Stop takes Send's place; the mic steps aside rather than competing with it.
+    emit({
+      ...cloud,
+      messages: [{ ...controlsState.messages[0]!, id: '$cloud-ask', body: 'Plan the trip', timestamp: Date.now() }],
+      typing: ['@atum:test']
+    })
+    expect(await screen.findByRole('button', { name: 'Stop' })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Record voice note' })).toBeNull()
   })
 
   it('stops a running cloud reply with the owner event the turn answers', async () => {
