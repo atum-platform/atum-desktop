@@ -32,6 +32,23 @@ def _memory_respond(rid, params):
     return _ok(rid, {"accepted": bool(accepted)})
 
 
+@method("atum.people_facts.respond")
+def _people_facts_respond(rid, params):
+    sid = params.get("session_id")
+    with _sessions_lock:
+        session = _sessions.get(sid)
+    transport = current_transport() or _stdio_transport
+    if (not session or session.get("transport") is not transport or transport is not _stdio_transport):
+        return _err(rid, 4003, "people_facts_binding_invalid")
+    bridge = session.get("_people_facts_bridge")
+    accepted = bridge is not None and bridge.respond(
+        params.get("request_id"),
+        params.get("result"),
+        turn_id=params.get("turn_id"),
+    )
+    return _ok(rid, {"accepted": bool(accepted)})
+
+
 @method("runtime.quiesce")
 def _runtime_quiesce(rid, params: dict) -> dict:
     """Wait briefly for post-turn review so an exported home includes what the turn learned."""

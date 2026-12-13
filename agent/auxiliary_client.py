@@ -1574,9 +1574,12 @@ class _CodexCompletionsAdapter:
         try:
             guard.start()
             from agent.codex_runtime import _consume_codex_event_stream
+            from agent.people_facts import strip_people_facts_markers
             from agent.sdk_transform_bypass import bypass_sdk_request_transform
             # Keep bulk wire payload out of the SDK's GIL-holding request transform.
-            stream_kwargs = bypass_sdk_request_transform({**resp_kwargs, "stream": True})
+            stream_kwargs = bypass_sdk_request_transform(
+                strip_people_facts_markers({**resp_kwargs, "stream": True})
+            )
             event_stream = self._client.responses.create(**stream_kwargs)
             guard.adopt_stream(event_stream)
             # The timer may fire while responses.create() is blocked; if the cancelled attempt
@@ -1792,9 +1795,10 @@ class _AnthropicCompletionsAdapter:
                 if not isinstance(existing, dict):
                     existing = {}
                 anthropic_kwargs["extra_body"] = {**existing, **passthrough}
+        from agent.people_facts import strip_people_facts_markers
         response = create_anthropic_message(
             self._client,
-            anthropic_kwargs,
+            strip_people_facts_markers(anthropic_kwargs),
             # Record provider-response timing every event, but tick forward progress only for
             # substantive payloads so keepalives can't hold a stalled summary open. None keeps
             # the fast get_final_message path.
@@ -2721,9 +2725,12 @@ def _relay_sync_stream(
     from agent.auxiliary_wire import prepare_chat_messages, relay_chat_metadata
 
     kwargs = prepare_chat_messages(client, kwargs)
+    from agent.people_facts import strip_people_facts_markers
     # The bypass runs inside the provider callback, AFTER Relay has seen (and possibly
     # rewritten) the real conversation; applying it to `kwargs` would hand Relay an empty one.
-    create = lambda request: client.chat.completions.create(**bypass_chat_sdk_request_transform(request, client))
+    create = lambda request: client.chat.completions.create(
+        **bypass_chat_sdk_request_transform(strip_people_facts_markers(request), client)
+    )
     route = _relay_auxiliary_metadata(provider=provider, api_mode=api_mode)
     if route is None:
         return create(kwargs)
@@ -7159,7 +7166,8 @@ def _create_with_progress_once(
     ``force_stream``, where a stream-only provider rejects the plain call by definition, so the original
     error is surfaced to the normal recovery chains instead.
     """
-    kwargs = bypass_chat_sdk_request_transform(kwargs, client)
+    from agent.people_facts import strip_people_facts_markers
+    kwargs = bypass_chat_sdk_request_transform(strip_people_facts_markers(kwargs), client)
     _notify_aux_dispatch()
     # Dispatch alone is not forward progress: a 401/retry/fallback dispatch must not
     # reset the compression inactivity fence, or a zero-output attempt runs to the
@@ -7376,7 +7384,8 @@ async def _aggregate_chat_stream_async(
 
 async def _acreate_with_stream(client: Any, kwargs: dict[str, Any], task: Optional[str] = None) -> Any:
     """Async create() for stream-only providers: ``stream=True`` + aggregate the async chunks."""
-    stream_kwargs, model, total_ceiling = _stream_request_plan(kwargs, client)
+    from agent.people_facts import strip_people_facts_markers
+    stream_kwargs, model, total_ceiling = _stream_request_plan(strip_people_facts_markers(kwargs), client)
     chunks = await client.chat.completions.create(**stream_kwargs)
     if hasattr(chunks, "choices"):  # shims may hand back a complete response despite stream=True
         return chunks
@@ -7393,7 +7402,8 @@ async def _acreate_with_progress(
 ) -> Any:
     """Async :func:`_create_with_progress`: stream + re-aggregate (ticking the hook per substantive
     chunk) when a progress hook is active or the provider is stream-only; plain create otherwise."""
-    kwargs = bypass_chat_sdk_request_transform(kwargs, client)
+    from agent.people_facts import strip_people_facts_markers
+    kwargs = bypass_chat_sdk_request_transform(strip_people_facts_markers(kwargs), client)
     _notify_aux_dispatch()
     # Same contract as the sync twin (#114938): dispatch alone is not progress.
     if (not _aux_progress_active() and not force_stream) or _async_client_streams_internally(client):
@@ -8233,7 +8243,8 @@ def _call_llm_impl(
         if task == "moa_aggregator" and isinstance(client, CodexAuxiliaryClient):
             # Responses-shim clients consume the stream internally and return a completed
             # object Relay's managed stream would iterate; the MoA facade wraps it as one chunk.
-            return client.chat.completions.create(**kwargs)
+            from agent.people_facts import strip_people_facts_markers
+            return client.chat.completions.create(**strip_people_facts_markers(kwargs))
         return _relay_sync_stream(client, kwargs, provider=request_provider, api_mode=req.resolved_api_mode)
 
     def _primary(**validate_kw: Any) -> Any:

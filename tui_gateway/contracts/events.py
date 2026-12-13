@@ -978,3 +978,15 @@ class ManagedMemoryRequestPayload(Payload):
 for _memory_kind in ('retrieve', 'current', 'invalidate'):
     event(f'atum.memory.{_memory_kind}.request', ManagedMemoryRequestPayload,
           doc='Ask the trusted cloud controller for bound memory authority or retrieval.')
+
+
+class PeopleFactsRequestPayload(Payload):
+    request_id: str
+    turn_id: str
+
+
+event(
+    "atum.people_facts.request",
+    PeopleFactsRequestPayload,
+    doc="Ask the trusted controller for turn-scoped people facts at the first model request.",
+)

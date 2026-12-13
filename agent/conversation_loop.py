@@ -2011,6 +2011,7 @@ def run_conversation(
     ``{turn_id, current_turn_user_idx}`` pair is stamped beside the exact ``messages`` it
     addresses, after every history rewrite including post-turn micro-compaction.
     """
+    from agent.people_facts import begin_people_facts_turn, end_people_facts_turn
     from agent.turn_context import export_current_turn_boundary
     from agent.voice_turn_route import end_voice_turn_route
     from tools.vision_tools_history_budget import native_turn_images
@@ -2018,6 +2019,7 @@ def run_conversation(
     # Steer / redirect / interrupt set this mid-turn; the result reports whether the turn ran untouched.
     agent._turn_user_intervened = False
     agent._allowance_wait_notice_sent = False
+    begin_people_facts_turn(agent)
     # Images attached natively to this user turn stay visible to vision_analyze for the turn, so
     # it does not embed the same pixels a second time into the same request (#76411).
     with native_turn_images(user_message):
@@ -2041,6 +2043,7 @@ def run_conversation(
                 persist_api_content=persist_api_content,
             )
         finally:
+            end_people_facts_turn(agent)
             end_voice_turn_route(agent)
     result = export_current_turn_boundary(agent, result, user_message)
     if isinstance(result, dict):

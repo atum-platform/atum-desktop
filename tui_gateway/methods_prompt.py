@@ -658,7 +658,7 @@ def _persist_session_row_for_submit(rid, session, text=None, display_kind=None):
 
 def _run_after_agent_ready(
     rid, sid, session, text, display_kind, display_metadata, hosted_terminal_callback, turn_author=None,
-    surface_context=None, submission_receipt=None, resume_request=False,
+    surface_context=None, submission_receipt=None, resume_request=False, people_facts=False,
 ):
     """Turn thread body: patient wait for a deferred build (a slow build must not eat the
     accepted in-flight message), then run."""
@@ -687,11 +687,12 @@ def _run_after_agent_ready(
                 if session.get("_turn_cancel_requested")
                 else "Session no longer running before the agent was ready")})
             return
+    extra_kwargs = {"people_facts": True} if people_facts else {}
     _run_prompt_submit(
         rid, sid, session, text, display_kind=display_kind, display_metadata=display_metadata,
         terminal_callback=hosted_terminal_callback, turn_author=turn_author,
         surface_context=surface_context, submission_receipt=submission_receipt,
-        resume_request=resume_request)
+        resume_request=resume_request, **extra_kwargs)
 
 
 _TRUNCATION_PARAMS = (
@@ -828,6 +829,13 @@ def _(rid, params: dict) -> dict:
     session, err = _sess_nowait(params, rid)
     if err:
         return err
+    from tui_gateway.people_facts import admission as _people_facts_admission
+    try:
+        people_facts_enabled = _people_facts_admission(
+            params, session, current_transport() or _stdio_transport, _stdio_transport
+        )
+    except ValueError:
+        return _err(rid, 4003, "people_facts_binding_invalid")
     chat_id = params.get("chat_id")
     if chat_id is not None:
         if (not isinstance(chat_id, str) or not chat_id or len(chat_id) > 1024
@@ -1015,7 +1023,7 @@ def _(rid, params: dict) -> dict:
     run_thread = threading.Thread(
         target=lambda: _run_after_agent_ready(
             rid, sid, session, text, display_kind, display_metadata, hosted_terminal_callback, turn_author,
-            capture, receipt_handle, False),
+            capture, receipt_handle, False, people_facts_enabled),
         daemon=True)
     # Handle lets session.interrupt tell a live turn from a stuck `running` flag.
     session["_run_thread"] = run_thread
