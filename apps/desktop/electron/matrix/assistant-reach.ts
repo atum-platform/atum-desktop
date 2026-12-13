@@ -355,7 +355,8 @@ export async function requestAssistantContactUnblock(
       signal,
       MAX_RECEIPT_BYTES
     ),
-    input.visitorMxid
+    input.visitorMxid,
+    input.unblockAllAssistants
   )
 
   if (!receipt) {

@@ -157,8 +157,8 @@ function ReachPanel({
   const [capText, setCapText] = useState(() => dollars(policy.contactMonthlyMicroUsd))
   const [budgetText, setBudgetText] = useState(() => dollars(policy.contactsMonthlyBudgetMicroUsd))
   const [limitsError, setLimitsError] = useState<string | null>(null)
-  const [unblockTarget, setUnblockTarget] = useState<{ visitorMxid: string; name: string; blockAllAssistants: boolean } | null>(null)
-  const [unblockDone, setUnblockDone] = useState<string | null>(null)
+  const [unblockTarget, setUnblockTarget] = useState<{ visitorMxid: string; name: string } | null>(null)
+  const [unblockDone, setUnblockDone] = useState<{ visitorMxid: string; name: string } | null>(null)
   const mounted = useRef(true)
   const ready = snapshot.state === 'ready'
 
@@ -233,6 +233,15 @@ function ReachPanel({
     unblockTarget && blocks.view.status === 'ready'
       ? blocks.view.blocks.find(entry => entry.visitorMxid === unblockTarget.visitorMxid)
       : undefined
+
+  useEffect(() => {
+    if (blocks.view.status !== 'ready') {
+      setUnblockTarget(null)
+      setUnblockDone(null)
+    } else if (unblockDone && blocks.view.blocks.some(entry => entry.visitorMxid === unblockDone.visitorMxid)) {
+      setUnblockDone(null)
+    }
+  }, [blocks.view, unblockDone])
 
   return (
     <div className="space-y-2" data-contacts-reach-state={policy.contactsReach ? 'on' : 'off'}>
@@ -362,11 +371,7 @@ function ReachPanel({
                     disabled={!ready}
                     onClick={() => {
                       setUnblockDone(null)
-                      setUnblockTarget({
-                        visitorMxid: entry.visitorMxid,
-                        name: label,
-                        blockAllAssistants: entry.blockAllAssistants
-                      })
+                      setUnblockTarget({ visitorMxid: entry.visitorMxid, name: label })
                     }}
                     size="sm"
                     type="button"
@@ -382,17 +387,17 @@ function ReachPanel({
       )}
       {unblockDone && (
         <p className="text-(length:--atum-t-caption) text-(--atum-ink-muted)" data-contacts-reach-unblock-done role="status">
-          {unblockDone}
+          {formatReachCopy(copy.unblockSuccessToast, unblockDone.name)}
         </p>
       )}
-      {unblockTarget && assistantId && (
+      {unblockTarget && assistantId && blocks.view.status === 'ready' && (
         <UnblockFromAssistantDialog
           assistantId={assistantId}
-          blockAllAssistants={activeUnblockEntry?.blockAllAssistants ?? unblockTarget.blockAllAssistants}
+          blockAllAssistants={activeUnblockEntry?.blockAllAssistants}
           copy={copy}
           name={unblockTarget.name}
           onClose={() => setUnblockTarget(null)}
-          onUnblocked={() => setUnblockDone(formatReachCopy(copy.unblockSuccessToast, unblockTarget.name))}
+          onUnblocked={() => setUnblockDone(unblockTarget)}
           snapshot={snapshot}
           userId={unblockTarget.visitorMxid}
         />

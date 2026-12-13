@@ -844,7 +844,7 @@ function ContactEditor({
   const showReachDisclosure =
     reach.status === 'ready' &&
     reach.policy.contactsReach &&
-    (blocks.status === 'ready' || blocks.status === 'idle') &&
+    blocks.status === 'ready' &&
     !blocked
   const [errors, setErrors] = useState<FieldErrors>({})
   const [busy, setBusy] = useState(false)

@@ -297,6 +297,21 @@ describe('ContactsReachRow (D2)', () => {
     expect(screen.getByText(formatReachCopy(copy.unblockSuccessToast, 'Bình'))).toBeTruthy()
   })
 
+  it('shows one global row when both scopes apply and hides the list and dialog on a disabled write', async () => {
+    bridge.listBlocks.mockResolvedValueOnce({ ok: true, blocks: [blockEntry(), blockEntry({ blockAllAssistants: true })] })
+    bridge.unblock.mockResolvedValueOnce({ ok: false, code: 'disabled' })
+    const { container } = render(wrap(<ContactsReachRow agent={agent} snapshot={snapshot()} />))
+    await openRow()
+    const button = await screen.findByText(copy.personCardUnblockAction)
+    expect(container.querySelector('[data-contacts-reach-block-scope="all"]')).toBeTruthy()
+    fireEvent.click(button)
+    fireEvent.click(await screen.findByRole('button', { name: copy.unblockConfirmAction }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(bridge.unblock.mock.calls[0][0].unblockAllAssistants).toBe(true)
+    expect(container.querySelector('[data-contacts-reach-blocks]')).toBeNull()
+    expect(container.querySelector('[data-contacts-reach-unblock-done]')).toBeNull()
+  })
+
   it('hides the blocked list cleanly on 503 disabled and shows the locked banner on listBlocks error', async () => {
     bridge.listBlocks.mockResolvedValueOnce({ ok: false, code: 'disabled' })
     const first = render(wrap(<ContactsReachRow agent={agent} snapshot={snapshot()} />))

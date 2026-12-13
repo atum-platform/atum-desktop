@@ -20,6 +20,7 @@ import { APP_VIEW_IPC, type AppViewState } from '../../shared/app-view/ipc'
 import { CONSUMER_BROWSER_IPC, type ConsumerBrowserNotice, type ConsumerBrowserPopup } from '../../shared/browser/ipc'
 import {
   MATRIX_CHANNELS as channel,
+  isMatrixIdentityFence,
   type MatrixCloudAgentRequest,
   type MatrixCommand,
   type MatrixUiBridge
@@ -27,6 +28,7 @@ import {
 import { MATRIX_AGENT_COMPUTER_IPC } from '../../shared/matrix-agent-computer'
 import { type AgentScreenStreamEvent, MATRIX_AGENT_SCREEN_IPC } from '../../shared/matrix-agent-screen'
 import { MATRIX_AGENT_SOURCES_IPC } from '../../shared/matrix-agent-sources'
+import { isValidAssistantReachAssistantId, parseAssistantReachUnblockInput } from '../../shared/matrix-assistant-reach'
 import { MATRIX_CLIPBOARD_IPC } from '../../shared/matrix-clipboard'
 import type { MatrixCompanyDesktopRequest } from '../../shared/matrix-company-desktop'
 import { MATRIX_DRIVE_IPC, type MatrixDriveView } from '../../shared/matrix-drive'
@@ -540,32 +542,29 @@ const bridge: MatrixUiBridge = {
             : input,
         ...(identity ? { identity: { userId: identity.userId, deviceId: identity.deviceId } } : {})
       }),
-    listBlocks: (assistantId, identity) =>
-      ipcRenderer.invoke(channel.ui, {
+    listBlocks: (assistantId, identity) => {
+      if (!isValidAssistantReachAssistantId(assistantId) || (identity !== undefined && !isMatrixIdentityFence(identity))) {
+        return Promise.resolve({ ok: false, code: 'invalid' as const })
+      }
+
+      return ipcRenderer.invoke(channel.ui, {
         kind: 'assistant-reach',
         op: 'list-blocks',
         assistantId,
         ...(identity ? { identity: { userId: identity.userId, deviceId: identity.deviceId } } : {})
-      }),
-    unblock: (input, identity) => {
-      // Reject malformed or extra-key unblock payloads before projection can strip stray fields.
-      if (
-        !input ||
-        typeof input !== 'object' ||
-        Array.isArray(input) ||
-        Object.keys(input).some(key => !['assistantId', 'visitorMxid', 'unblockAllAssistants'].includes(key))
-      ) {
+      })
+    },
+    unblock: (value, identity) => {
+      const input = parseAssistantReachUnblockInput(value, identity?.userId)
+
+      if (!input || (identity !== undefined && !isMatrixIdentityFence(identity))) {
         return Promise.resolve({ ok: false, code: 'invalid' as const })
       }
 
       return ipcRenderer.invoke(channel.ui, {
         kind: 'assistant-reach',
         op: 'unblock',
-        input: {
-          assistantId: input.assistantId,
-          visitorMxid: input.visitorMxid,
-          ...(input.unblockAllAssistants !== undefined ? { unblockAllAssistants: input.unblockAllAssistants } : {})
-        },
+        input,
         ...(identity ? { identity: { userId: identity.userId, deviceId: identity.deviceId } } : {})
       })
     }

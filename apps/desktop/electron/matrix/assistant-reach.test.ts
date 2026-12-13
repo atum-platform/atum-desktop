@@ -232,9 +232,11 @@ describe('assistant reach wire (shared)', () => {
     ).toBeNull()
     expect(
       decodeAssistantReachBlocksResponse({
-        blocks: [{ ...valid.blocks[0], blockedAt: 'not-a-timestamp' }]
+        blocks: [{ ...valid.blocks[0], blockedAt: 42 }]
       })
     ).toBeNull()
+    const opaque = { blocks: [{ ...valid.blocks[0], blockedAt: '2026-12-14 01:23:45+00' }] }
+    expect(decodeAssistantReachBlocksResponse(opaque)).toEqual(opaque)
     expect(
       decodeAssistantReachBlocksResponse({
         blocks: [{ ...valid.blocks[0], blockAllAssistants: 'true' }]
@@ -600,6 +602,20 @@ describe('assistant reach native client (#1220 routes)', () => {
     })
 
     // Malformed envelope (violates blockedAllAssistants => blocked) fails closed
+    for (const blockedAllAssistants of [true, false]) {
+      mockFetch(json({ blocked: true, unblocked: false, visitorMxid: BINH, blockedAllAssistants, clearedRows: 0 }))
+      expect(
+        await codeOf(
+          requestAssistantContactUnblock(
+            RESOURCE,
+            GRANT,
+            { assistantId: AGENT, visitorMxid: BINH, unblockAllAssistants: true },
+            new AbortController().signal
+          )
+        )
+      ).toBe('unavailable')
+    }
+
     mockFetch(json({ blocked: false, unblocked: true, visitorMxid: BINH, blockedAllAssistants: true, clearedRows: 1 }))
     expect(
       await codeOf(

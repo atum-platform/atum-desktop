@@ -1034,14 +1034,14 @@ describe('Matrix UI preload assistant reach bridge (D2, #1220 & #1229)', () => {
       { assistantId, visitorMxid: '@bob:test', blockAllAssistants: false, leaveRoom: false } as never,
       identity
     )
-    await bridge().assistantReach!.listBlocks(assistantId, identity)
-    await bridge().assistantReach!.unblock({ assistantId, visitorMxid: '@bob:test' }, identity)
+    const fence = { userId: '@alice:test', deviceId: 'DEV_A' }
+    await bridge().assistantReach!.listBlocks(assistantId, fence)
+    await bridge().assistantReach!.unblock({ assistantId, visitorMxid: '@bob:test' }, fence)
     await bridge().assistantReach!.unblock(
       { assistantId, visitorMxid: '@bob:test', unblockAllAssistants: true },
-      identity
+      fence
     )
 
-    const fence = { userId: '@alice:test', deviceId: 'DEV_A' }
     expect(electron.invoke.mock.calls).toEqual([
       ['matrix:ui', { kind: 'assistant-reach', op: 'read', assistantId, identity: fence }],
       [
@@ -1084,7 +1084,7 @@ describe('Matrix UI preload assistant reach bridge (D2, #1220 & #1229)', () => {
     ])
   })
 
-  it('rejects unknown keys and non-object unblock payloads before invoking IPC', async () => {
+  it('rejects malformed block reads, identities and unblock payloads before invoking IPC', async () => {
     electron.invoke.mockClear()
 
     const assistantId = '00000000-0000-4000-8000-aaaaaaaa1111'
@@ -1092,6 +1092,10 @@ describe('Matrix UI preload assistant reach bridge (D2, #1220 & #1229)', () => {
 
     const rejected = [
       { assistantId, visitorMxid: '@bob:test', leaveRoom: false },
+      { assistantId, visitorMxid: '@bob:test', unblockAllAssistants: 'false' },
+      { assistantId, visitorMxid: null },
+      { assistantId, visitorMxid: identity.userId },
+      { assistantId: 1, visitorMxid: '@bob:test' },
       { assistantId, visitorMxid: '@bob:test', blockAllAssistants: true },
       { assistantId, visitorMxid: '@bob:test', unblockAllAssistants: false, extra: 1 },
       null,
@@ -1100,6 +1104,13 @@ describe('Matrix UI preload assistant reach bridge (D2, #1220 & #1229)', () => {
 
     for (const payload of rejected) {
       expect(await bridge().assistantReach!.unblock(payload as never, identity)).toEqual({ ok: false, code: 'invalid' })
+    }
+
+    const invalid = { ok: false, code: 'invalid' }
+    expect(await bridge().assistantReach!.listBlocks('bad', identity)).toEqual(invalid)
+    for (const bad of [null, false, { ...identity, extra: 1 }, { ...identity, deviceId: 1 }]) {
+      expect(await bridge().assistantReach!.listBlocks(assistantId, bad as never)).toEqual(invalid)
+      expect(await bridge().assistantReach!.unblock({ assistantId, visitorMxid: '@bob:test' }, bad as never)).toEqual(invalid)
     }
 
     expect(electron.invoke).not.toHaveBeenCalled()

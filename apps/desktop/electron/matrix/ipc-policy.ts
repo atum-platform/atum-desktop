@@ -4,6 +4,7 @@ import { ATUM_MAILBOXES } from '../../shared/atum-company'
 import { parseLookRoomAccountData } from '../../shared/look-pack'
 import {
   isMatrixComposerSendTransactionId,
+  isMatrixIdentityFence,
   MATRIX_CHAT_TITLE_MAX,
   MATRIX_COMPANY_THREADS_MORE_ROOMS_MAX,
   MATRIX_COMPOSER_ATTACH_TXN,
@@ -1345,16 +1346,7 @@ export function parseMatrixOptionalIdentity(value: unknown): MatrixIdentity | un
     return undefined
   }
 
-  if (
-    !isPlainRecord(value) ||
-    !hasOnlyKeys(value, ['userId', 'deviceId']) ||
-    typeof value.userId !== 'string' ||
-    value.userId.length > 1024 ||
-    !/^@[^:\s]+:[^\s]+$/.test(value.userId) ||
-    typeof value.deviceId !== 'string' ||
-    !value.deviceId.length ||
-    value.deviceId.length > 255
-  ) {
+  if (!isMatrixIdentityFence(value)) {
     throw new Error('matrix_command_invalid')
   }
 
