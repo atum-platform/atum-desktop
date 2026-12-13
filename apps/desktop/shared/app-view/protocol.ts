@@ -1,3 +1,4 @@
+import type { AppManageRoles } from '../app-manage'
 import type { AppPanelPages } from '../app-panel'
 /**
  * Server-authored app-view contract shared by native authority adapters.
@@ -80,6 +81,8 @@ export interface AppManifest {
 
 export interface AppManifestResponse {
   panel?: AppPanelPages | null
+  /** Negotiated `atum.app-manage/1` roles: the app's own account and settings pages (signed only). */
+  manage?: AppManageRoles | null
   /** Negotiated `atum.chat-chips/1` static starter chips, decoded beside the manifest. */
   starterChips?: AppStarterChip[] | null
   manifest: AppManifest

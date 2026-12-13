@@ -17,6 +17,7 @@ import {
   mergeDisconnect,
   permissionView,
   unknownDisconnect,
+  withdrawnV2Shown,
   withdrawOutcome
 } from './account-state'
 
@@ -377,5 +378,21 @@ describe('no per-app branching', () => {
     const manage = copy.slice(copy.indexOf('export interface ManageWords'))
 
     expect(manage).not.toMatch(/\b(moon|andy|skinexa|river|zephyr|orchid|demoza|acme)\b/iu)
+  })
+})
+
+describe('R3-A3: the v2 withdrawal sentence', () => {
+  it('is never shown while the Bot API switch is off (0630 not yet confirmed live)', () => {
+    expect(BOT_API_WITHDRAW_ENFORCED).toBe(false)
+    expect(withdrawnV2Shown({ transport: 'bot_api', launchV2: true })).toBe(false)
+  })
+
+  it.each([
+    ['a confirmed v2 Bot API launch', 'bot_api', true, true],
+    ['an unknown profile (no manifest read)', 'bot_api', undefined, false],
+    ['a v1 Bot API launch', 'bot_api', false, false],
+    ['a legacy-turn app', 'legacy_turn', true, false]
+  ] as const)('with the switch on, %s -> %s', (_label, transport, launchV2, shown) => {
+    expect(withdrawnV2Shown({ transport, launchV2, enforced: true })).toBe(shown)
   })
 })

@@ -33,7 +33,8 @@ import {
 import { formatCombo, IS_MAC, isEditableTarget } from '@/lib/keybinds/combo'
 import { cn } from '@/lib/utils'
 
-import { type AppDescriptor, appLocalizedCopy } from '../../../shared/app-catalog'
+import { appAboutShown, type AppDescriptor, appLocalizedCopy } from '../../../shared/app-catalog'
+import { appManageRouteIds } from '../../../shared/app-manage'
 import type { AppViewState } from '../../../shared/app-view/ipc'
 import { requiresPlatformConnection } from '../../../shared/app-view/protocol'
 import type { MatrixAppMenu, MatrixSnapshot } from '../../../shared/matrix'
@@ -41,10 +42,13 @@ import { matrixDisplayMode } from '../../../shared/matrix-display-preferences'
 import { appVerificationTier } from '../../../shared/verification'
 import { useAppCopy } from '../app-copy'
 
+import { AppConversationSection, type AppPanelConversation } from './conversation-section'
 import {
+  AppAboutScreen,
   AppAccountScreen,
   AppManageHome,
   AppPermissionsScreen,
+  type ManageRouteRow,
   type ManageScreen,
   useAppManage,
   useManageFocus
@@ -71,10 +75,14 @@ export interface AppPanelHostChrome {
 }
 
 /** Preserve user-visible identity, state and recovery behavior across connection changes. */
+/** What the person selected: an ordinary page, or an Account or Settings role page (signed only). */
+type PagePurpose = 'page' | 'manage'
+
 export function AppBotPanel({
   app,
   botApiRoom,
   chrome,
+  conversation,
   hidden,
   obstructed = false,
   onBackToChat,
@@ -87,6 +95,8 @@ export function AppBotPanel({
   botApiRoom: boolean
   /** Present while the panel is the workbench's sole tab: one merged host row. */
   chrome?: AppPanelHostChrome
+  /** The app chat's room and its existing handlers: the Conversation section (slice 4). */
+  conversation?: AppPanelConversation
   hidden: boolean
   /** Temporary occlusion (modal/drawer scrim/compact entrance): detaches native view without destroying it. */
   obstructed?: boolean
@@ -105,10 +115,14 @@ export function AppBotPanel({
   const [menu, setMenu] = useState<MatrixAppMenu | null>(null)
   const [failed, setFailed] = useState(false)
   const [attempt, setAttempt] = useState(0)
-  const [page, setPage] = useState<{ routeId: string | null; revision: number; fresh: boolean }>({
+  // `purpose` belongs to the person's selection, not to the latest menu: an Account or Settings
+  // row opens `manage` and keeps it through menu refreshes (the frozen contract may omit a role
+  // while its route stays), retries and visibility changes until a new selection replaces it.
+  const [page, setPage] = useState<{ routeId: string | null; revision: number; fresh: boolean; purpose: PagePurpose }>({
     routeId: null,
     revision: 0,
-    fresh: false
+    fresh: false,
+    purpose: 'page'
   })
   const selected = page.routeId
   // A bot message's route button may carry a start parameter for the page it opens; it belongs to
@@ -146,7 +160,7 @@ export function AppBotPanel({
 
     if (!menuAllowed) {
       setMenu(null)
-      setPage(prev => ({ routeId: null, revision: prev.revision, fresh: false }))
+      setPage(prev => ({ routeId: null, revision: prev.revision, fresh: false, purpose: 'page' }))
       setStartParam(undefined)
 
       return
@@ -186,6 +200,12 @@ export function AppBotPanel({
 
         setFailed(false)
         setMenu(value)
+        // A page that a fresh menu names as a role becomes signed-only (stricter, never looser);
+        // a menu that omits a role never downgrades a management selection.
+        const roleIds = appManageRouteIds(value.manage)
+        setPage(prev =>
+          prev.routeId !== null && prev.purpose !== 'manage' && roleIds.has(prev.routeId) ? { ...prev, purpose: 'manage' } : prev
+        )
       },
       () => {
         if (live) {
@@ -220,6 +240,10 @@ export function AppBotPanel({
   // main for an explicit request, but do not offer a second "Chat" destination beside the chat
   // the person is already using. The id comes from the catalog; the renderer never infers a URL.
   // Declared `atum.app-panel/1` pages give the order and glyphs; without them, the menu's routes.
+  // The app's own account and settings pages (`atum.app-manage/1` roles) live under Account and
+  // Settings instead, so they are never Pages, never duplicated and never take a ⌘1–9 shortcut.
+  const manageIds = useMemo(() => appManageRouteIds(menu?.manage), [menu?.manage])
+
   const routes = useMemo(() => {
     const declared: Route[] = menu?.pages
       ? menu.pages.flatMap(page => {
@@ -229,8 +253,8 @@ export function AppBotPanel({
         })
       : (menu?.routes ?? [])
 
-    return declared.filter(route => route.id !== app.bot?.open_route_id)
-  }, [app.bot?.open_route_id, menu])
+    return declared.filter(route => route.id !== app.bot?.open_route_id && !manageIds.has(route.id))
+  }, [app.bot?.open_route_id, manageIds, menu])
 
   const launchable = useMemo(
     () =>
@@ -239,10 +263,12 @@ export function AppBotPanel({
   )
 
   const currentRoute = launchable.find(route => route.id === selected)
+  // A role's page opens signed only (R3-A2): main never takes the plain-page fallback for it.
+  const managePurpose = currentRoute && page.purpose === 'manage' ? ('manage' as const) : undefined
 
-  const choose = useCallback((id: string) => {
+  const choose = useCallback((id: string, purpose: PagePurpose = 'page') => {
     setManageScreen(null)
-    setPage(prev => ({ routeId: id, revision: prev.revision + 1, fresh: false }))
+    setPage(prev => ({ routeId: id, revision: prev.revision + 1, fresh: false, purpose }))
     setNavigation(null)
     setStartParam(undefined)
   }, [])
@@ -251,7 +277,7 @@ export function AppBotPanel({
     setManageScreen(null)
     setNavigation(null)
     setStartParam(undefined)
-    setPage(prev => ({ routeId: null, revision: prev.revision, fresh: false }))
+    setPage(prev => ({ routeId: null, revision: prev.revision, fresh: false, purpose: 'page' }))
   }
 
   // Back walks the page's own history first; at a page's root it returns to the app's pages.
@@ -281,8 +307,12 @@ export function AppBotPanel({
     }
   }
 
+  const matched = navigation?.matchedRouteId
+  const externalBlocked = Boolean(managePurpose) || (typeof matched === 'string' && manageIds.has(matched))
+
   const openInBrowser = () => {
-    if (!navigation || !bridge?.view.external) {
+    // R3-A2: an Account or Settings page is the app's own, opened signed in the panel only.
+    if (!navigation || !bridge?.view.external || externalBlocked) {
       return
     }
 
@@ -305,7 +335,6 @@ export function AppBotPanel({
 
   // A URL match retitles the bar only onto a page this panel shows (or the open one): an app
   // whose chat route sits at "/" must not retitle every undeclared sub-page with the chat's name.
-  const matched = navigation?.matchedRouteId
   const activeId = matched && (matched === selected || routes.some(route => route.id === matched)) ? matched : selected
   const shownRoute = launchable.find(route => route.id === activeId) ?? currentRoute
 
@@ -362,7 +391,8 @@ export function AppBotPanel({
     setPage(prev => ({
       routeId: request.routeId,
       revision: prev.revision + 1,
-      fresh: false
+      fresh: false,
+      purpose: appManageRouteIds(menu.manage).has(request.routeId) ? 'manage' : 'page'
     }))
     onRequestConsumed?.(request.serial)
   }, [app.app_id, launchable, menu, menuAllowed, onRequestConsumed, ready, request])
@@ -394,7 +424,29 @@ export function AppBotPanel({
   // along its bottom edge, above the native view's bounds.
   // An Atum-owned screen sits under the same bar, with the same Back to the app's home.
   const onManageScreen = Boolean(manageScreen && !(bridge && currentRoute))
-  const manageScreenTitle = manageScreen === 'account' ? manageWords.account.title : manageWords.settings.permissionsTitle
+
+  const manageScreenTitle =
+    manageScreen === 'account'
+      ? manageWords.account.title
+      : manageScreen === 'about'
+        ? manageWords.about.title
+        : manageWords.settings.permissionsTitle
+
+  // A role row follows the page rule (no new authority): closed while the app needs the Atum
+  // connection and this is not a Bot API room, with the reason drawn under it.
+  const roleRow = (id: string | undefined): ManageRouteRow | undefined => {
+    const route = id ? menu?.routes.find(candidate => candidate.id === id) : undefined
+
+    return route
+      ? { route, gated: route.session === 'required' && !linked && !botApiRoom, onOpen: () => choose(route.id, 'manage') }
+      : undefined
+  }
+
+  const roles = menu?.manage
+    ? { account: roleRow(menu.manage.accountRouteId), settings: roleRow(menu.manage.settingsRouteId) }
+    : undefined
+
+  const openLink = window.atumMatrix?.openLink ? (url: string) => window.atumMatrix.openLink(url) : undefined
 
   const bar = (chrome || (bridge && currentRoute) || onManageScreen) ? (
     <header
@@ -522,14 +574,17 @@ export function AppBotPanel({
               <span className="flex-1">{words.reload}</span>
               <DropdownMenuShortcut>{formatCombo('mod+r')}</DropdownMenuShortcut>
             </DropdownMenuItem>
-            <DropdownMenuItem
-              data-app-panel-external
-              disabled={!navigation || !bridge.view.external}
-              onSelect={openInBrowser}
-            >
-              <ExternalLink aria-hidden />
-              <span className="flex-1">{words.openInBrowser}</span>
-            </DropdownMenuItem>
+            {/* An Account or Settings page never leaves the panel (R3-A2); main refuses it too. */}
+            {!externalBlocked && (
+              <DropdownMenuItem
+                data-app-panel-external
+                disabled={!navigation || !bridge.view.external}
+                onSelect={openInBrowser}
+              >
+                <ExternalLink aria-hidden />
+                <span className="flex-1">{words.openInBrowser}</span>
+              </DropdownMenuItem>
+            )}
             {routes.length > 1 && (
               <DropdownMenuItem data-app-panel-pages onSelect={goHome}>
                 <ChevronLeft aria-hidden />
@@ -590,14 +645,29 @@ export function AppBotPanel({
                 hidden={false}
                 key={`${app.app}:${app.app_version_id}`}
                 linkRecovery={
-                  app.link.mode === 'none' ? { label: words.linkLabel, message: words.linkMessage(name) } : undefined
+                  managePurpose
+                    ? { label: words.linkLabel, message: manageWords.routeNeedsConnection(name) }
+                    : app.link.mode === 'none'
+                      ? { label: words.linkLabel, message: words.linkMessage(name) }
+                      : undefined
                 }
                 navigationRevision={page.revision}
                 obstructed={obstructed}
                 onConnect={onBackToChat}
                 onLoadingChange={setLoading}
                 onNavigation={onNavigation}
-                panelPresentation={{ failed: words.failed, offline: words.offline, slow: words.slow, retry: words.retry }}
+                panelPresentation={
+                  managePurpose
+                    ? {
+                        failed: manageWords.rowUnavailable,
+                        failedRetry: manageWords.account.retry,
+                        offline: words.offline,
+                        slow: words.slow,
+                        retry: words.retry
+                      }
+                    : { failed: words.failed, offline: words.offline, slow: words.slow, retry: words.retry }
+                }
+                purpose={managePurpose}
                 routeId={currentRoute.id}
                 startParam={startParam}
               />
@@ -607,7 +677,9 @@ export function AppBotPanel({
       ) : manageScreen === 'account' ? (
         <AppAccountScreen app={app} appName={name} manage={manage} words={manageWords} />
       ) : manageScreen === 'permissions' ? (
-        <AppPermissionsScreen appName={name} manage={manage} words={manageWords} />
+        <AppPermissionsScreen appName={name} launchV2={menu?.launchV2} manage={manage} words={manageWords} />
+      ) : manageScreen === 'about' ? (
+        <AppAboutScreen app={app} locale={locale} openLink={openLink} words={manageWords} />
       ) : (
         <div className="app-panel-home" ref={panelRoot}>
           {/* The app's identity, centred on the panel's ground: its icon, its name and seal, its subtitle. */}
@@ -691,7 +763,19 @@ export function AppBotPanel({
           </section>
 
           {/* Atum's own sections, the same for every app: what it declares and what the live reads say. */}
-          <AppManageHome manage={manage} onOpen={setManageScreen} words={manageWords} />
+          <AppManageHome
+            about={appAboutShown(app, locale)}
+            appName={name}
+            conversation={
+              conversation ? (
+                <AppConversationSection conversation={conversation} snapshot={snapshot} words={manageWords} />
+              ) : undefined
+            }
+            manage={manage}
+            onOpen={setManageScreen}
+            roles={roles}
+            words={manageWords}
+          />
         </div>
       )}
     </>
