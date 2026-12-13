@@ -603,6 +603,131 @@ describe('Phone access — projects: two separate owner acts', () => {
     expect(screen.getByText(en.projectStatusRestricted)).toBeTruthy()
     expect(port.setProjectPhoneSwitch).not.toHaveBeenCalled()
   })
+
+  it('Sol R2 P1 #3: pending removal of Phone A across a Work restart does not schedule a stale close timer onto Phone B’s dialog', async () => {
+    const SECOND_PAIRED_ID = 'c3d4e5f6-3333-4333-8333-c3d4e5f6a7b8'
+    const twoPairedStatus = bound({
+      pairedPhones: [
+        { phoneId: PAIRED_ID, displayName: 'Lan’s iPhone', phoneEpoch: 1, read: true, reply: true, decide: false, generation: 1, pairedAt: Date.UTC(2026, 11, 1) },
+        { phoneId: SECOND_PAIRED_ID, displayName: 'Backup iPhone', phoneEpoch: 1, read: true, reply: false, decide: false, generation: 1, pairedAt: Date.UTC(2026, 11, 2) }
+      ]
+    })
+    const twoPairedDir: WorkPhoneDirectoryPhone[] = [
+      directory()[0]!,
+      {
+        phoneId: SECOND_PAIRED_ID,
+        displayName: 'Backup iPhone',
+        phoneEpoch: 1,
+        identityKey: KEY_C,
+        approvalKey: KEY_A,
+        enrollmentEpoch: 3,
+        state: 'active',
+        pairingCode: '222222',
+        paired: true,
+        grants: { read: true, reply: false, decide: false }
+      }
+    ]
+    const pendingRemovalA = deferred<WorkPhoneStatusSnapshot>()
+    const port = bridge(twoPairedStatus)
+    port.listPhones.mockResolvedValue(twoPairedDir)
+    port.removePhone.mockImplementationOnce(() => pendingRemovalA.promise)
+
+    const view = show(port, 'ready')
+    const removeButtons = await screen.findAllByRole('button', { name: en.removePhoneAction })
+    fireEvent.click(removeButtons[0]!)
+    const dialogA = await screen.findByRole('dialog')
+    expect(within(dialogA).getByText('Remove Lan’s iPhone?')).toBeTruthy()
+    fireEvent.click(within(dialogA).getByRole('button', { name: en.removePhoneConfirmAction }))
+    expect(port.removePhone).toHaveBeenCalledWith({ phoneId: PAIRED_ID })
+
+    // Work turns off and returns while Phone A's removal is still pending -> dialog unmounts cleanly.
+    view.rerender(
+      <I18nProvider configClient={null} initialLocale="en">
+        <WorkPhoneSettings bridge={port} workView="off" />
+      </I18nProvider>
+    )
+    expect(await screen.findByText(en.workOffTitle)).toBeTruthy()
+    expect(screen.queryByRole('dialog')).toBeNull()
+
+    view.rerender(
+      <I18nProvider configClient={null} initialLocale="en">
+        <WorkPhoneSettings bridge={port} workView="ready" />
+      </I18nProvider>
+    )
+    const removeButtonsAfter = await screen.findAllByRole('button', { name: en.removePhoneAction })
+    fireEvent.click(removeButtonsAfter[1]!)
+    const dialogB = await screen.findByRole('dialog')
+    expect(within(dialogB).getByText('Remove Backup iPhone?')).toBeTruthy()
+
+    // Now Phone A's stale removal resolves -> must NOT schedule ConfirmDialog's 600ms close timer onto Phone B!
+    await act(async () => {
+      pendingRemovalA.resolve(twoPairedStatus)
+    })
+    await new Promise(resolve => setTimeout(resolve, 750))
+    const stillOpenDialogB = screen.getByRole('dialog')
+    expect(within(stillOpenDialogB).getByText('Remove Backup iPhone?')).toBeTruthy()
+  })
+
+  it('Sol R2 P1 #1/#2: waits for fresh status across a Work restart before calling listPhones() and skips listPhones() if removal returns flag-OFF', async () => {
+    const port = bridge()
+    const view = show(port, 'ready')
+    await screen.findByText('Work iPhone')
+    expect(port.listPhones).toHaveBeenCalledTimes(1)
+
+    // 1. Restart with delayed status replies where the fresh status reports flag OFF -> zero extra listPhones()!
+    const delayedOff = deferred<WorkPhoneStatusSnapshot>()
+    const delayedReady = deferred<WorkPhoneStatusSnapshot>()
+    port.status
+      .mockImplementationOnce(() => delayedOff.promise)
+      .mockImplementationOnce(() => delayedReady.promise)
+
+    view.rerender(
+      <I18nProvider configClient={null} initialLocale="en">
+        <WorkPhoneSettings bridge={port} workView="off" />
+      </I18nProvider>
+    )
+    view.rerender(
+      <I18nProvider configClient={null} initialLocale="en">
+        <WorkPhoneSettings bridge={port} workView="ready" />
+      </I18nProvider>
+    )
+    expect(port.listPhones).toHaveBeenCalledTimes(1)
+
+    await act(async () => {
+      delayedOff.resolve(bound())
+      delayedReady.resolve({
+        enabled: false,
+        managed: false,
+        bound: false,
+        pairedPhones: [],
+        projects: [],
+        statement: { active: false, grantCount: 0, classGen: 0 }
+      })
+    })
+    await waitFor(() => expect(screen.queryByText(en.paneTitle)).toBeNull())
+    expect(port.listPhones).toHaveBeenCalledTimes(1)
+
+    // 2. Removal returning flag-OFF status must NOT trigger listPhones()!
+    const port2 = bridge()
+    port2.removePhone.mockResolvedValueOnce({
+      enabled: false,
+      managed: false,
+      bound: false,
+      pairedPhones: [],
+      projects: [],
+      statement: { active: false, grantCount: 0, classGen: 0 }
+    })
+    view.unmount()
+    show(port2, 'ready')
+    await screen.findByText('Work iPhone')
+    expect(port2.listPhones).toHaveBeenCalledTimes(1)
+
+    fireEvent.click(screen.getByRole('button', { name: en.removePhoneAction }))
+    const dialog = await screen.findByRole('dialog')
+    fireEvent.click(within(dialog).getByRole('button', { name: en.removePhoneConfirmAction }))
+    await waitFor(() => expect(screen.queryByText(en.paneTitle)).toBeNull())
+    expect(port2.listPhones).toHaveBeenCalledTimes(1)
+  })
 })
 
 describe('workPhoneErrorKind', () => {
