@@ -13,6 +13,7 @@ import {
   matrixOpenLink,
   matrixPdfBelowTitlebar,
   matrixSaveDialogFilename,
+  parseMatrixChatMemoryIpc,
   parseMatrixCommand,
   parseMatrixNewSignInDismiss,
   parseMatrixNotificationHint,
@@ -1608,6 +1609,50 @@ describe('invite privacy command and notification hint boundary', () => {
       { kind: 'send', roomId: '!r:test', body: 'Yes', roomMention: true, botApiReply: { appId, sourceEventId: '$rich-1' } }
     ]) {
       expect(() => parseMatrixCommand(bad)).toThrow('matrix_command_invalid')
+    }
+  })
+
+  it('validates per-chat memory IPC envelopes strictly and rejects owner, aliases, and extra fields (T6.7)', () => {
+    const roomId = '!personal1:chat.example'
+    const requestId = '11111111-1111-4111-8111-1111111111aa'
+    const identity = { userId: '@alice:test', deviceId: 'DEV_A' }
+
+    expect(parseMatrixChatMemoryIpc({ kind: 'chat-memory', op: 'list', identity })).toEqual({
+      action: { op: 'list' },
+      identity
+    })
+    expect(parseMatrixChatMemoryIpc({ kind: 'chat-memory', op: 'readRoom', roomId, identity })).toEqual({
+      action: { op: 'readRoom', roomId },
+      identity
+    })
+    expect(
+      parseMatrixChatMemoryIpc({
+        kind: 'chat-memory',
+        op: 'set',
+        input: { v: 1, roomId, excluded: true, expectedGeneration: 0, requestId },
+        identity
+      })
+    ).toEqual({
+      action: { op: 'set', input: { v: 1, roomId, excluded: true, expectedGeneration: 0, requestId } },
+      identity
+    })
+
+    for (const bad of [
+      { kind: 'chat-memory', op: 'list', extra: true },
+      { kind: 'chat-memory', op: 'readRoom', roomId: '#alias:chat.example' },
+      {
+        kind: 'chat-memory',
+        op: 'set',
+        input: { v: 1, roomId, excluded: true, expectedGeneration: 0, requestId, owner: 'forged' }
+      },
+      {
+        kind: 'chat-memory',
+        op: 'set',
+        input: { v: 1, roomId, excluded: true, expectedGeneration: 0, requestId: '11111111-1111-4111-8111-11111111111A' }
+      },
+      { kind: 'chat-memory', op: 'delete' }
+    ]) {
+      expect(() => parseMatrixChatMemoryIpc(bad)).toThrow('matrix_command_invalid')
     }
   })
 })

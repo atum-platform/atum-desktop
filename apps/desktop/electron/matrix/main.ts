@@ -860,6 +860,7 @@ import {
   handleMatrixGuestSetRequest,
   handleMatrixPeerBotRequest
 } from './main-bot-comms'
+import { handleMatrixChatMemoryRequest } from './main-chat-memory'
 import {
   handleMatrixCompanyCommand,
   handleMatrixCompanyNativeCommand,
@@ -23353,6 +23354,19 @@ async function start() {
               AbortSignal.timeout(input.action === 'list' ? 15_000 : 25_000),
               expectedIdentity
             )
+        })
+      }
+
+      if (request?.kind === 'chat-memory') {
+        return handleMatrixChatMemoryRequest(request, {
+          event,
+          ui: ui?.webContents,
+          uiUrl: UI_URL,
+          closing,
+          available: () => Boolean(config.domain && state.identity && account.appScope()),
+          currentIdentity: () => state.identity,
+          request: (action, expectedIdentity) =>
+            account.chatMemory(action, AbortSignal.timeout(15_000), expectedIdentity)
         })
       }
 
