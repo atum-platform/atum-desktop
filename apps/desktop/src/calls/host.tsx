@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 
+import { AppViewOverlayHold } from '@/store/use-app-view-overlay'
+
 import { CallMiniView, CallStage } from './call-view'
 import { useCallExperience } from './context'
 import { useCallCopy } from './copy'
@@ -157,6 +159,7 @@ export function CallExperienceHost({
   const { notice } = snapshot
   const elsewhere = Boolean(call && call.roomId !== currentRoomId)
   const full = Boolean(call && !minimized && !elsewhere)
+  const hasOverlay = Boolean(call || ring || notice)
 
   const retryConnectTimeout = (timeoutNotice: CallNotice) => {
     armRetry()
@@ -165,6 +168,7 @@ export function CallExperienceHost({
 
   return (
     <div className="pointer-events-none fixed inset-0 z-40" data-call-host>
+      {hasOverlay && <AppViewOverlayHold />}
       {call && full && (
         <div className="pointer-events-auto absolute inset-3 top-12" data-call-layer="full">
           <CallStage
