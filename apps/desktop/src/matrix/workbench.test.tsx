@@ -847,12 +847,15 @@ it('merges the app panel into one host row while it is the only tab, and restore
   await waitFor(() => expect(document.querySelector('[data-atum-workspace-tabbar]')).toBeTruthy())
   expect(document.querySelector('[data-app-panel-host-bar]')).toBeNull()
 
-  // Sol R1 P1 #4: with the document tab selected, the app's tab stays in the strip and brings
-  // the app page back.
+  // Sol R1 P1 #4: with the document tab selected, the app's tab stays pinned first on the left
+  // and brings the app page back without being pushed right by opened tabs.
   const documentTab = await screen.findByRole('tab', { name: state.linkedDocument!.name })
   fireEvent.click(documentTab)
   await waitFor(() => expect(documentTab.getAttribute('aria-selected')).toBe('true'))
+  const tabs = screen.getAllByRole('tab')
   const appTab = screen.getByRole('tab', { name: 'Orchid' })
+  expect(tabs[0]).toBe(appTab)
+  expect(tabs[1]).toBe(documentTab)
   expect(appTab.getAttribute('aria-selected')).toBe('false')
   expect(document.querySelector('[data-app-bot-panel]')!.closest('[hidden]')).not.toBeNull()
   fireEvent.click(appTab)

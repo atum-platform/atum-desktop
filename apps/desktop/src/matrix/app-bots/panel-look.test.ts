@@ -32,6 +32,7 @@ it('paints the declared panel ground, art and accent on the panel', () => {
   expect(look.style['--look-l1-image']).toBe(`url("${lookAssetUrl(layer.asset.variants.find(v => v.mime === 'image/svg+xml')!.sha256)}")`)
   expect(look.style['--look-l1-opacity']).toBe(layer.opacity)
   expect(look.style['--atum-ink']).toBe(moon.panel!.derived.light!.ink)
+  expect(look.style['--atum-accent']).toBe(moon.panel!.derived.light!.ink)
   expect(look.style['--look-tile']).toBeUndefined()
   expect(look.accent).toBe(moon.accent!.light)
   expect(look.style['--look-accent']).toBe(moon.accent!.light)
