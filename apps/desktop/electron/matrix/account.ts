@@ -2748,12 +2748,12 @@ export class MatrixAccount {
   }
 
   /**
-   * Account key for the currently stored owner even when the Atum domain grant is absent or revoked,
-   * so explicit local account-wipe cleanup (RD-7 S10 §8.2) still targets the right Work home.
+   * Account key for the currently stored owner even when the Atum domain grant is absent, revoked,
+   * or signing out, so explicit local account-wipe cleanup (RD-7 S10 §8.2) still targets the right Work home.
    */
   persistentAccountKey(): string | null {
     try {
-      return this.accountKey(this.domainOwner())
+      return this.accountKey(this.domainOwner(true, true))
     } catch {
       return null
     }

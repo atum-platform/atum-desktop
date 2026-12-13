@@ -13,6 +13,8 @@ import { MATRIX_WORK_PHONE_IPC, type WorkPhoneDirectoryPhone, type WorkPhoneStat
 import {
   environmentKeyIdFromPem,
   normalizeEnvironmentPublicKeyPem,
+  readPendingWorkPhoneErase,
+  recordPendingWorkPhoneErase,
   WORK_PHONE_ASSERTION_TYP,
   WORK_PHONE_DOOR_PREFIX,
   WORK_PHONE_GRANTS_STORE_KEY,
@@ -2996,6 +2998,212 @@ describe('createMatrixWork', () => {
           expect(capturedLinkOwner!.holders('a'.repeat(64))).toEqual([])
           expect(releasedAccounts).toEqual(['a'.repeat(64)])
         })
+      } finally {
+        vi.unstubAllGlobals()
+        await work.quit().catch(() => undefined)
+      }
+    })
+
+    it('Sol R3 P1 #2: pairs the owner session when headless Work returns 401 on POST /api/connect/unlink and logs managed_link_unlink_failed on error', async () => {
+      const fx = createPhoneCrypto()
+      const realFetch = globalThis.fetch
+      const logs: string[] = []
+      let ownerPaired = false
+      let forceUnlinkError = false
+      let unlinkAttempts = 0
+      const linkState = { linked: true, linkRevoked: false, linkableHere: false, tunnelHostname: 'mac-headless.work-tunnel.atum.test' }
+
+      const partitionFetch = vi.fn<typeof fetch>(async (input, init) => {
+        const url = String(input)
+
+        if (url === 'http://127.0.0.1:34318/api/connect/unlink' && init?.method === 'POST') {
+          unlinkAttempts += 1
+
+          if (forceUnlinkError) {
+            return new Response(null, { status: 500 })
+          }
+
+          if (!ownerPaired) {
+            return new Response(null, { status: 401 })
+          }
+
+          return Response.json({ ok: true })
+        }
+
+        if (url.startsWith('http://127.0.0.1:34318/api/connect/link-state')) {
+          return Response.json(linkState)
+        }
+
+        return realFetch(input, init)
+      })
+
+      const mockFetch = vi.fn<typeof fetch>(async (input, init) => {
+        const url = String(input)
+
+        if (url.startsWith('http://127.0.0.1:34318/api/connect/link-state')) {
+          return Response.json(linkState)
+        }
+
+        if (url.startsWith('http://127.0.0.1:')) {
+          return realFetch(input, init)
+        }
+
+        const body = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : {}
+        const op = String(body.operation ?? '')
+
+        if (op === 'work_phone_directory_read') {
+          return Response.json({ phones: [] })
+        }
+
+        if (op === 'work_project_classifications_read') {
+          return Response.json({ generation: 0, records: [] })
+        }
+
+        return Response.json({ ok: true })
+      })
+
+      const { work, deps } = build({
+        deviceSigner: () => fx.signer,
+        workPhoneEnabled: () => true,
+        workPhoneManaged: () => false,
+        workPhoneFetch: mockFetch,
+        workPhoneReadIdentity: async () => fx.identity,
+        workPhoneCountersign: fx.countersign,
+        log: line => { logs.push(line) },
+        sessionFromPartition: () => ({
+          fetch: partitionFetch,
+          clearStorageData: async () => {},
+          clearCache: async () => {},
+          clearAuthCache: async () => {}
+        }) as never
+      }, true)
+
+      const accountRoot = join(deps.userData, 'work-accounts', 'a'.repeat(32))
+      const paths = workSessionPaths({ root: accountRoot })
+      let liveIncarnation: WorkIncarnation | undefined
+      let capturedLinkOwner: ReturnType<WorkT3McpPublication['linkOwner']> | undefined
+      const fakeView = { close: vi.fn(), onClosed: vi.fn() } as unknown as OwnerViewPort
+
+      const openOwnerSpy = vi.spyOn(WorkSession.prototype, 'openOwnerView').mockImplementation(async () => {
+        ownerPaired = true
+
+        return { state: 'paired', incarnation: liveIncarnation!, view: fakeView }
+      })
+      vi.spyOn(WorkT3McpPublication.prototype, 'refresh').mockImplementation(async function (this: WorkT3McpPublication) {
+        capturedLinkOwner = this.linkOwner()
+      })
+      vi.spyOn(WorkHost.prototype, 'current').mockImplementation(() => liveIncarnation)
+      vi.spyOn(WorkHost.prototype, 'start').mockImplementation(async function (this: unknown) {
+        const options = (this as {
+          options: {
+            prepare?(signal: AbortSignal): Promise<void>
+            gatewayEnvironment(): Record<string, string>
+            ready?(): void
+          }
+        }).options
+        await options.prepare?.(new AbortController().signal)
+        options.gatewayEnvironment()
+        liveIncarnation = {
+          id: 'phone-headless-unlink',
+          accountKey: 'a'.repeat(64),
+          generation: 1,
+          origin: 'http://127.0.0.1:34318',
+          home: paths.home,
+          pid: 518,
+          exited: new Promise(() => {}),
+          takePairingUrl: () => undefined,
+          desktopBootstrapToken: () => 'loopback-link-token'
+        }
+        options.ready?.()
+
+        return liveIncarnation
+      })
+      vi.spyOn(WorkHost.prototype, 'stop').mockResolvedValue(undefined)
+      vi.spyOn(modelDefault, 'watchWorkModelDefault').mockReturnValue({ ready: Promise.resolve(), refresh: new Promise(() => {}) })
+      vi.stubGlobal('fetch', mockFetch)
+
+      try {
+        await work.activate()
+        await vi.waitFor(() => {
+          expect(capturedLinkOwner?.holders('a'.repeat(64))).toEqual(['phone'])
+        })
+        expect(openOwnerSpy).toHaveBeenCalledTimes(0)
+
+        // Cold headless child: first POST /api/connect/unlink gets 401 -> pairs owner view -> retries 200.
+        await capturedLinkOwner!.release('phone', { accountKey: 'a'.repeat(64) })
+        expect(openOwnerSpy).toHaveBeenCalledTimes(1)
+        expect(unlinkAttempts).toBe(2)
+        expect(logs).toContain('[atum-work] managed_link_released')
+        expect(logs).not.toContain('[atum-work] managed_link_unlink_failed')
+
+        // Failed unlink logs managed_link_unlink_failed instead of managed_link_released.
+        logs.length = 0
+        forceUnlinkError = true
+        await capturedLinkOwner!.releaseAll('a'.repeat(64))
+        expect(logs).toContain('[atum-work] managed_link_unlink_failed')
+        expect(logs).not.toContain('[atum-work] managed_link_released')
+      } finally {
+        vi.unstubAllGlobals()
+        await work.quit().catch(() => undefined)
+      }
+    })
+
+    it('Sol R3 P1 #4: activate() drains a pending S10 erase marker left under another account home in workRoot', async () => {
+      const fx = createPhoneCrypto()
+      const otherAccountKey = 'b'.repeat(64)
+      const erasedOps: Array<{ op: string; deviceId?: unknown }> = []
+
+      const mockFetch = vi.fn<typeof fetch>(async (_input, init) => {
+        const body = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : {}
+        erasedOps.push({ op: String(body.operation ?? ''), deviceId: body.device_service_id })
+
+        return Response.json({ ok: true })
+      })
+
+      const { work, deps } = build({
+        deviceSigner: () => fx.signer,
+        workPhoneEnabled: () => false,
+        workPhoneManaged: () => false,
+        workPhoneFetch: mockFetch
+      }, true)
+
+      const otherRoot = join(deps.userData, 'work-accounts', otherAccountKey.slice(0, 32))
+      const otherPaths = workSessionPaths({ root: otherRoot })
+      mkdirSync(otherPaths.userdata, { recursive: true })
+      const otherDb = new DatabaseSync(otherPaths.database)
+      otherDb.exec(
+        'CREATE TABLE atum_phone_actions (id TEXT PRIMARY KEY); INSERT INTO atum_phone_actions (id) VALUES (\'act-other-1\');'
+      )
+      otherDb.close()
+      const otherStore = createKeychainSecretStore({
+        account: { root: otherRoot },
+        safeStorage: deps.safeStorage,
+        onFailure: () => {}
+      })
+      otherStore.set(WORK_PHONE_GRANTS_STORE_KEY, JSON.stringify({ grants: [{ phoneId: PHONE_ID }] }))
+      otherStore.set(WORK_PHONE_SWITCHES_STORE_KEY, JSON.stringify({ switches: [] }))
+      otherStore.set(WORK_PHONE_WORKSPACE_SECRET_STORE_KEY, 'secret-other-account')
+      recordPendingWorkPhoneErase(otherRoot, otherAccountKey, 'device-other-account')
+      expect(readPendingWorkPhoneErase(otherRoot)).toBeDefined()
+
+      vi.spyOn(WorkHost.prototype, 'start').mockResolvedValue(undefined as never)
+      vi.spyOn(WorkHost.prototype, 'stop').mockResolvedValue(undefined)
+      vi.stubGlobal('fetch', mockFetch)
+
+      try {
+        // Account A activates -> scans accountsDir and drains Account B's pending S10 wipe marker
+        // (clearing Account B's local secrets + SQLite atum_phone_actions without crossing platform auth).
+        await work.activate()
+
+        expect(readPendingWorkPhoneErase(otherRoot)).toBeUndefined()
+        expect(otherStore.get(WORK_PHONE_GRANTS_STORE_KEY)).toBeUndefined()
+        expect(otherStore.get(WORK_PHONE_SWITCHES_STORE_KEY)).toBeUndefined()
+        expect(otherStore.get(WORK_PHONE_WORKSPACE_SECRET_STORE_KEY)).toBeUndefined()
+        const verifyDb = new DatabaseSync(otherPaths.database)
+        const remaining = verifyDb.prepare('SELECT COUNT(*) AS count FROM atum_phone_actions').get() as { count: number }
+        verifyDb.close()
+        expect(remaining.count).toBe(0)
+        expect(erasedOps).toEqual([])
       } finally {
         vi.unstubAllGlobals()
         await work.quit().catch(() => undefined)

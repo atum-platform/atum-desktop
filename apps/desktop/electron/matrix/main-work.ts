@@ -614,21 +614,30 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
     async accountKey => {
       const running = host.current()
       const activeAccountKey = account()?.key ?? lifecycle.boundAccount()?.key
+      let nativeDisconnected = true
 
       if (running && activeAccountKey === accountKey) {
         const ownerLoopback = ownerFetchFor(accountKey, running)
         const loopbackFetch = createWorkLoopbackFetch(
           running.origin,
           ownerLoopback.fetch,
-          ownerLoopback.bootstrapToken
+          ownerLoopback.bootstrapToken,
+          undefined,
+          async () => {
+            // Headless Work 0.1.31+ homes skip mounting the hidden owner view on boot. Pair the owner
+            // session once when a cookie-authenticated `POST /api/connect/unlink` requires it.
+            if (host.current() === running && nativeOwner !== running && !deps.closing() && !workStopping) {
+              await surface.open({ retryUnavailable: true })
+            }
+          }
         )
 
-        await managedLink
+        nativeDisconnected = await managedLink
           .disconnectNativeTunnel({
             origin: running.origin,
             ownerFetch: loopbackFetch
           })
-          .catch(() => undefined)
+          .catch(() => false)
       }
 
       managedLink.resetBackoff(accountKey)
@@ -637,7 +646,7 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
         clearAcknowledgedHeartbeat()
       }
 
-      deps.log('[atum-work] managed_link_released')
+      deps.log(nativeDisconnected ? '[atum-work] managed_link_released' : '[atum-work] managed_link_unlink_failed')
 
       return deps.onWorkManagedLinkReleased?.(accountKey)
     },
@@ -2127,21 +2136,43 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
         }
       }
 
-      if (currentScope) {
-        const pendingErase = readPendingWorkPhoneErase(rootFor(currentScope.accountKey))
+      // Drain ANY pending S10 work-phone wipe across all account homes under `accountsDir`
+      // (even when a different account signs in after an earlier wipe failed).
+      const pendingRoots = new Set<string>()
 
-        if (pendingErase) {
-          await phoneRuntime
-            .eraseAccount({
-              accountKey: pendingErase.accountKey,
-              root: rootFor(pendingErase.accountKey),
-              deviceServiceId: pendingErase.deviceServiceId
-            })
-            .then(() => {
-              clearPendingWorkPhoneErase(rootFor(pendingErase.accountKey))
-            })
-            .catch(() => undefined)
+      if (currentScope) {
+        pendingRoots.add(rootFor(currentScope.accountKey))
+      }
+
+      try {
+        if (existsSync(accountsDir)) {
+          for (const entry of readdirSync(accountsDir, { withFileTypes: true })) {
+            if (entry.isDirectory()) {
+              pendingRoots.add(join(accountsDir, entry.name))
+            }
+          }
         }
+      } catch {
+        // Best-effort directory scan; current account root was already added above.
+      }
+
+      for (const candidateRoot of pendingRoots) {
+        const pendingErase = readPendingWorkPhoneErase(candidateRoot)
+
+        if (!pendingErase) {
+          continue
+        }
+
+        await phoneRuntime
+          .eraseAccount({
+            accountKey: pendingErase.accountKey,
+            root: candidateRoot,
+            deviceServiceId: pendingErase.deviceServiceId
+          })
+          .then(() => {
+            clearPendingWorkPhoneErase(candidateRoot)
+          })
+          .catch(() => undefined)
       }
 
       await resolveOwnerShared()

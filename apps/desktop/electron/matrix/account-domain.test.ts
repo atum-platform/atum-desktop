@@ -5126,4 +5126,23 @@ describe('provider-owned intake v1', () => {
       expect(fetcher).toHaveBeenCalledExactlyOnceWith('https://api.test/apps', expect.objectContaining({ method: 'GET' }))
     }
   )
+
+  it('Sol R3 P1 #4: persistentAccountKey() keeps returning the stored owner key even after domain revocation or signingOut', () => {
+    const { account, store, read } = fixture()
+    const expected = account.persistentAccountKey()
+    expect(expected).toMatch(/^[a-f0-9]{64}$/)
+
+    // Domain grant revoked (refused): domainOwner() with default flags throws, but persistentAccountKey() still resolves.
+    const revokedRecord = read()
+    revokedRecord.domain = undefined
+    store.setItem('matrix-account', JSON.stringify(revokedRecord))
+    ;(account as unknown as { domainRevoked: boolean }).domainRevoked = true
+    expect(account.persistentAccountKey()).toBe(expected)
+
+    // Signing out: persistentAccountKey() still resolves for explicit local account-wipe cleanup.
+    const signingOutRecord = read()
+    signingOutRecord.signingOut = true
+    store.setItem('matrix-account', JSON.stringify(signingOutRecord))
+    expect(account.persistentAccountKey()).toBe(expected)
+  })
 })

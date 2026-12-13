@@ -26,6 +26,7 @@ import {
 } from './erase'
 import { WORK_PHONE_GRANTS_STORE_KEY } from './grant-store'
 import type { DoorLocalIdentity, HostStatementLifecycleReason } from './host-statement'
+import { WorkPhoneOwnerSessionRegistrar } from './owner-session'
 import {
   computeWorkPhonePairingCode,
   environmentKeyIdFromPem,
@@ -1900,5 +1901,108 @@ describe('WorkPhoneRuntime', () => {
     } finally {
       rmSync(root, { recursive: true, force: true })
     }
+  })
+
+  it('Sol R3 P1 #5: serializes stale owner-session DELETE strictly before replacement POST for the same (sessionId, childId)', async () => {
+    const events: string[] = []
+    let registeredOnDoor: { sessionId: string; childId?: string } | undefined
+    let releaseSlowPost!: () => void
+    let slowPostSeen!: () => void
+    const slowPostStarted = new Promise<void>(resolve => { slowPostSeen = resolve })
+    let postIndex = 0
+
+    const mockFetch = vi.fn<typeof fetch>(async (_input, init) => {
+      const method = (init?.method ?? 'GET').toUpperCase()
+      const body = init?.body ? (JSON.parse(String(init.body)) as { sessionId?: string; childId?: string }) : {}
+
+      if (method === 'POST') {
+        const idx = ++postIndex
+        events.push(`POST#${idx}:start:${body.sessionId}`)
+
+        if (idx === 1) {
+          // Simulate an uncertain-commit POST whose server side commits before the client sees abort/response.
+          registeredOnDoor = { sessionId: body.sessionId! }
+          slowPostSeen()
+          await new Promise<void>(resolve => { releaseSlowPost = resolve })
+          events.push(`POST#${idx}:end:${body.sessionId}`)
+
+          return new Response(null, { status: 204 })
+        }
+
+        registeredOnDoor = { sessionId: body.sessionId! }
+        events.push(`POST#${idx}:end:${body.sessionId}`)
+
+        return new Response(null, { status: 204 })
+      }
+
+      if (method === 'DELETE') {
+        events.push(`DELETE:start:${body.sessionId}:${body.childId}`)
+        await Promise.resolve()
+
+        if (registeredOnDoor?.sessionId === body.sessionId) {
+          registeredOnDoor = undefined
+        }
+
+        events.push(`DELETE:end:${body.sessionId}:${body.childId}`)
+
+        return new Response(null, { status: 204 })
+      }
+
+      return new Response(null, { status: 404 })
+    })
+
+    const registrar = new WorkPhoneOwnerSessionRegistrar({ fetch: mockFetch })
+    const binding = {
+      accountKey: ACCOUNT_KEY,
+      accountGeneration: 1,
+      owner: OWNER_ID,
+      childId: 'child-same',
+      workOrigin: 'http://127.0.0.1:41075',
+      connectorToken: 'tok-same'
+    }
+
+    // 1. Slow POST(sess-reused, child-same) superseded by a fresh register(sess-reused, child-same).
+    const first = registrar.register({
+      binding,
+      isCurrent: () => true,
+      readSessionId: async () => 'sess-reused'
+    })
+    await slowPostStarted
+
+    const second = registrar.register({
+      binding,
+      isCurrent: () => true,
+      readSessionId: async () => 'sess-reused'
+    })
+    releaseSlowPost()
+
+    expect(await first).toBe('aborted')
+    expect(await second).toBe('registered')
+    expect(registrar.current()).toMatchObject({ childId: 'child-same', sessionId: 'sess-reused' })
+    expect(registeredOnDoor).toEqual({ sessionId: 'sess-reused' })
+
+    const post2Start = events.indexOf('POST#2:start:sess-reused')
+    const lastDeleteEndBeforePost2 = events.lastIndexOf('DELETE:end:sess-reused:child-same')
+    expect(post2Start).toBeGreaterThan(-1)
+    expect(lastDeleteEndBeforePost2).toBeGreaterThan(-1)
+    expect(lastDeleteEndBeforePost2).toBeLessThan(post2Start)
+
+    // 2. clear() followed immediately by register(sess-reused, child-same) must also serialize DELETE before POST#3.
+    const clearing = registrar.clear()
+    const third = registrar.register({
+      binding,
+      isCurrent: () => true,
+      readSessionId: async () => 'sess-reused'
+    })
+    await clearing
+    expect(await third).toBe('registered')
+    expect(registrar.current()).toMatchObject({ childId: 'child-same', sessionId: 'sess-reused' })
+    expect(registeredOnDoor).toEqual({ sessionId: 'sess-reused' })
+
+    const post3Start = events.indexOf('POST#3:start:sess-reused')
+    const finalDeleteEnd = events.lastIndexOf('DELETE:end:sess-reused:child-same')
+    expect(post3Start).toBeGreaterThan(-1)
+    expect(finalDeleteEnd).toBeGreaterThan(post2Start)
+    expect(finalDeleteEnd).toBeLessThan(post3Start)
   })
 })

@@ -242,9 +242,20 @@ export class WorkPhoneOwnerSessionRegistrar {
   private readonly attempted = new Set<AttemptedOwnerSession>()
   private epoch = 0
   private inFlight?: { abort: AbortController; accountKey: string }
+  private doorChain: Promise<void> = Promise.resolve()
 
   constructor(options: { fetch?: typeof fetch } = {}) {
     this.request = options.fetch ?? fetch
+  }
+
+  private enqueueDoor<T>(fn: () => Promise<T>): Promise<T> {
+    const run = this.doorChain.then(fn, fn)
+    this.doorChain = run.then(
+      () => undefined,
+      () => undefined
+    )
+
+    return run
   }
 
   current(): ActiveOwnerSessionRegistration | undefined {
@@ -279,7 +290,8 @@ export class WorkPhoneOwnerSessionRegistrar {
     }
 
     this.inFlight?.abort.abort()
-    // Drain any prior uncertain-commit attempts before starting a fresh registration.
+    // Serialize any prior uncertain-commit DELETEs strictly ahead of the replacement POST so
+    // a stale cleanup can NEVER delete a fresh registration that reuses the same `(sessionId, childId)`.
     const staleAttempts = [...this.attempted].filter(
       existing => existing.accountKey === binding.accountKey
     )
@@ -289,13 +301,15 @@ export class WorkPhoneOwnerSessionRegistrar {
 
       if (!stale.suppressRemoteClear && !stale.clearedByLifecycle) {
         stale.clearedByLifecycle = true
-        void clearOwnerViewSessionOnDoor({
-          workOrigin: stale.workOrigin,
-          connectorToken: stale.connectorToken,
-          sessionId: stale.sessionId,
-          childId: stale.childId,
-          fetch: this.request
-        })
+        void this.enqueueDoor(() =>
+          clearOwnerViewSessionOnDoor({
+            workOrigin: stale.workOrigin,
+            connectorToken: stale.connectorToken,
+            sessionId: stale.sessionId,
+            childId: stale.childId,
+            fetch: this.request
+          })
+        )
       }
     }
 
@@ -319,88 +333,106 @@ export class WorkPhoneOwnerSessionRegistrar {
         return 'failed'
       }
 
-      // Record the attempt BEFORE awaiting HTTP so an abort, timeout, or lost response
-      // (uncertain commit) still triggers conditional `{ sessionId, childId }` cleanup.
-      const attempt: AttemptedOwnerSession = {
-        ...binding,
-        sessionId,
-        clearedByLifecycle: false,
-        suppressRemoteClear: false
-      }
-      this.attempted.add(attempt)
+      return await this.enqueueDoor(async () => {
+        if (!stillValid()) {
+          return 'aborted'
+        }
 
-      if (exited) {
-        void exited.then(() => {
+        // Record the attempt BEFORE awaiting HTTP so an abort, timeout, or lost response
+        // (uncertain commit) still triggers conditional `{ sessionId, childId }` cleanup.
+        const attempt: AttemptedOwnerSession = {
+          ...binding,
+          sessionId,
+          clearedByLifecycle: false,
+          suppressRemoteClear: false
+        }
+        this.attempted.add(attempt)
+
+        if (exited) {
+          void exited.then(() => {
+            this.attempted.delete(attempt)
+            attempt.suppressRemoteClear = true
+          })
+        }
+
+        const status = await postOwnerViewSession({
+          workOrigin: binding.workOrigin,
+          connectorToken: binding.connectorToken,
+          sessionId,
+          fetch: this.request,
+          signal: combinedSignal
+        })
+
+        if (status === 'unsupported') {
           this.attempted.delete(attempt)
-          attempt.suppressRemoteClear = true
-        })
-      }
 
-      const status = await postOwnerViewSession({
-        workOrigin: binding.workOrigin,
-        connectorToken: binding.connectorToken,
-        sessionId,
-        fetch: this.request,
-        signal: combinedSignal
-      })
-
-      if (status === 'unsupported') {
-        this.attempted.delete(attempt)
-
-        return stillValid() ? 'unsupported' : 'aborted'
-      }
-
-      if (!stillValid()) {
-        this.attempted.delete(attempt)
-
-        if (!attempt.suppressRemoteClear && (!attempt.clearedByLifecycle || status === 'registered')) {
-          // Uncertain commit (failed/aborted) or acknowledged commit after binding/epoch moved on:
-          // send conditional best-effort DELETE scoped strictly to this `{ sessionId, childId }`.
-          void clearOwnerViewSessionOnDoor({
-            workOrigin: attempt.workOrigin,
-            connectorToken: attempt.connectorToken,
-            sessionId: attempt.sessionId,
-            childId: attempt.childId,
-            fetch: this.request
-          })
+          return stillValid() ? 'unsupported' : 'aborted'
         }
 
-        return 'aborted'
-      }
+        if (!stillValid()) {
+          this.attempted.delete(attempt)
 
-      if (status !== 'registered') {
-        // Uncertain commit (e.g. network timeout / lost response while binding still active):
-        // immediately issue conditional best-effort DELETE scoped strictly to `{ sessionId, childId }`
-        // so the door never retains an unacknowledged registration.
-        this.attempted.delete(attempt)
+          if (!attempt.suppressRemoteClear && (!attempt.clearedByLifecycle || status === 'registered')) {
+            // Uncertain commit (failed/aborted) or acknowledged commit after binding/epoch moved on:
+            // await conditional best-effort DELETE inside the serialized door queue so it finishes
+            // STRICTLY BEFORE any subsequent replacement POST.
+            attempt.clearedByLifecycle = true
 
-        if (!attempt.suppressRemoteClear && !attempt.clearedByLifecycle) {
-          attempt.clearedByLifecycle = true
-          await clearOwnerViewSessionOnDoor({
-            workOrigin: attempt.workOrigin,
-            connectorToken: attempt.connectorToken,
-            sessionId: attempt.sessionId,
-            childId: attempt.childId,
-            fetch: this.request
-          })
-        }
+            if (this.active && sessionIdentityKey(this.active) === sessionIdentityKey(attempt)) {
+              this.active = undefined
+            }
 
-        return status
-      }
-
-      this.attempted.delete(attempt)
-      const tracked: TrackedOwnerSession = { ...binding, sessionId }
-      this.active = tracked
-
-      if (exited) {
-        void exited.then(() => {
-          if (this.active === tracked) {
-            this.active = undefined
+            await clearOwnerViewSessionOnDoor({
+              workOrigin: attempt.workOrigin,
+              connectorToken: attempt.connectorToken,
+              sessionId: attempt.sessionId,
+              childId: attempt.childId,
+              fetch: this.request
+            })
           }
-        })
-      }
 
-      return 'registered'
+          return 'aborted'
+        }
+
+        if (status !== 'registered') {
+          // Uncertain commit (e.g. network timeout / lost response while binding still active):
+          // immediately issue conditional best-effort DELETE scoped strictly to `{ sessionId, childId }`
+          // so the door never retains an unacknowledged registration.
+          this.attempted.delete(attempt)
+
+          if (!attempt.suppressRemoteClear && !attempt.clearedByLifecycle) {
+            attempt.clearedByLifecycle = true
+
+            if (this.active && sessionIdentityKey(this.active) === sessionIdentityKey(attempt)) {
+              this.active = undefined
+            }
+
+            await clearOwnerViewSessionOnDoor({
+              workOrigin: attempt.workOrigin,
+              connectorToken: attempt.connectorToken,
+              sessionId: attempt.sessionId,
+              childId: attempt.childId,
+              fetch: this.request
+            })
+          }
+
+          return status
+        }
+
+        this.attempted.delete(attempt)
+        const tracked: TrackedOwnerSession = { ...binding, sessionId }
+        this.active = tracked
+
+        if (exited) {
+          void exited.then(() => {
+            if (this.active === tracked) {
+              this.active = undefined
+            }
+          })
+        }
+
+        return 'registered'
+      })
     } finally {
       if (this.inFlight === flight) {
         this.inFlight = undefined
@@ -448,16 +480,20 @@ export class WorkPhoneOwnerSessionRegistrar {
       return Promise.resolve()
     }
 
-    return Promise.all(
-      [...toClear.values()].map(entry =>
-        clearOwnerViewSessionOnDoor({
-          workOrigin: entry.workOrigin,
-          connectorToken: entry.connectorToken,
-          sessionId: entry.sessionId,
-          childId: entry.childId,
-          fetch: this.request
-        })
+    const entries = [...toClear.values()]
+
+    return this.enqueueDoor(async () => {
+      await Promise.all(
+        entries.map(entry =>
+          clearOwnerViewSessionOnDoor({
+            workOrigin: entry.workOrigin,
+            connectorToken: entry.connectorToken,
+            sessionId: entry.sessionId,
+            childId: entry.childId,
+            fetch: this.request
+          })
+        )
       )
-    ).then(() => undefined)
+    })
   }
 }
