@@ -135,38 +135,61 @@ export async function postOwnerViewSession(input: {
 
 /**
  * Best-effort clear of the registered owner-view session on the Work phone door over loopback (§6.7 A-7).
+ * Scoped conditionally to `{ sessionId, childId }` when supplied so trailing cleanup of an aborted or
+ * superseded attempt can never clear a newer session or child's registration.
  * Never throws; tolerates 404 on older Work builds or an already-exited child.
  */
 export async function clearOwnerViewSessionOnDoor(input: {
   workOrigin: string
   connectorToken: string
+  sessionId?: string
+  childId?: string
   fetch?: typeof fetch
   signal?: AbortSignal
 }): Promise<void> {
-  const { workOrigin, connectorToken, signal } = input
+  const { workOrigin, connectorToken, sessionId, childId, signal } = input
   const request = input.fetch ?? fetch
 
   if (!LOOPBACK_ORIGIN_RE.test(workOrigin) || !connectorToken) {
     return
   }
 
+  const url = new URL(`${workOrigin}${WORK_PHONE_DOOR_PREFIX}/local/owner-session`)
+
+  if (sessionId) {
+    url.searchParams.set('sessionId', sessionId)
+  }
+
+  if (childId) {
+    url.searchParams.set('childId', childId)
+  }
+
+  const scopePayload =
+    sessionId || childId
+      ? {
+          ...(sessionId ? { sessionId } : {}),
+          ...(childId ? { childId } : {})
+        }
+      : undefined
   const timeoutSignal = signal ? withLoopbackTimeout(signal, 3_000) : AbortSignal.timeout(3_000)
 
   try {
-    const response = await request(`${workOrigin}${WORK_PHONE_DOOR_PREFIX}/local/owner-session`, {
+    const response = await request(url.href, {
       method: 'DELETE',
       credentials: 'omit',
       redirect: 'error',
       headers: {
-        authorization: `Bearer ${connectorToken}`
+        authorization: `Bearer ${connectorToken}`,
+        ...(scopePayload ? { 'content-type': 'application/json' } : {})
       },
+      ...(scopePayload ? { body: JSON.stringify(scopePayload) } : {}),
       signal: timeoutSignal
     })
 
     await response.body?.cancel().catch(() => undefined)
 
     if (response.status === 405) {
-      const fallback = await request(`${workOrigin}${WORK_PHONE_DOOR_PREFIX}/local/owner-session`, {
+      const fallback = await request(url.href, {
         method: 'POST',
         credentials: 'omit',
         redirect: 'error',
@@ -174,7 +197,11 @@ export async function clearOwnerViewSessionOnDoor(input: {
           authorization: `Bearer ${connectorToken}`,
           'content-type': 'application/json'
         },
-        body: JSON.stringify({ sessionId: null }),
+        body: JSON.stringify({
+          sessionId: null,
+          ...(sessionId ? { expectedSessionId: sessionId } : {}),
+          ...(childId ? { childId } : {})
+        }),
         signal: AbortSignal.timeout(3_000)
       })
 
@@ -189,19 +216,32 @@ interface TrackedOwnerSession extends OwnerSessionBinding {
   sessionId: string
 }
 
+interface AttemptedOwnerSession extends TrackedOwnerSession {
+  clearedByLifecycle: boolean
+  suppressRemoteClear: boolean
+}
+
+function sessionIdentityKey(entry: Pick<TrackedOwnerSession, 'workOrigin' | 'connectorToken' | 'childId' | 'sessionId'>): string {
+  return JSON.stringify([entry.workOrigin, entry.connectorToken, entry.childId, entry.sessionId])
+}
+
 /**
  * Tracks and coordinates Desktop's §6.7 A-7 owner-view session registration with the verified Work child.
  *
  * Invariants:
  * - Never stamps or registers if the bound account or verified child changed mid-flight.
- * - If binding changes while POST is in flight, immediately clears the stale registration on the old child.
+ * - Tracks attempted / in-flight POST registrations BEFORE awaiting HTTP responses so uncertain commits
+ *   (abort, timeout, lost response) still trigger conditional `{ sessionId, childId }` DELETE cleanup.
+ * - Trailing cleanup is always scoped to the exact `{ sessionId, childId }` so it can never delete a
+ *   newer session or child's registration.
  * - Synchronously clears tracked registration on child exit, account switch, sign-out, Work off, or revocation.
  */
 export class WorkPhoneOwnerSessionRegistrar {
   private readonly request: typeof fetch
   private active?: TrackedOwnerSession
+  private readonly attempted = new Set<AttemptedOwnerSession>()
   private epoch = 0
-  private inFlightAbort?: AbortController
+  private inFlight?: { abort: AbortController; accountKey: string }
 
   constructor(options: { fetch?: typeof fetch } = {}) {
     this.request = options.fetch ?? fetch
@@ -238,9 +278,10 @@ export class WorkPhoneOwnerSessionRegistrar {
       return 'aborted'
     }
 
-    this.inFlightAbort?.abort()
+    this.inFlight?.abort.abort()
     const abort = new AbortController()
-    this.inFlightAbort = abort
+    const flight = { abort, accountKey: binding.accountKey }
+    this.inFlight = flight
     const myEpoch = ++this.epoch
     const combinedSignal = signal ? AbortSignal.any([signal, abort.signal]) : abort.signal
 
@@ -258,6 +299,23 @@ export class WorkPhoneOwnerSessionRegistrar {
         return 'failed'
       }
 
+      // Record the attempt BEFORE awaiting HTTP so an abort, timeout, or lost response
+      // (uncertain commit) still triggers conditional `{ sessionId, childId }` cleanup.
+      const attempt: AttemptedOwnerSession = {
+        ...binding,
+        sessionId,
+        clearedByLifecycle: false,
+        suppressRemoteClear: false
+      }
+      this.attempted.add(attempt)
+
+      if (exited) {
+        void exited.then(() => {
+          this.attempted.delete(attempt)
+          attempt.suppressRemoteClear = true
+        })
+      }
+
       const status = await postOwnerViewSession({
         workOrigin: binding.workOrigin,
         connectorToken: binding.connectorToken,
@@ -266,12 +324,23 @@ export class WorkPhoneOwnerSessionRegistrar {
         signal: combinedSignal
       })
 
+      if (status === 'unsupported') {
+        this.attempted.delete(attempt)
+
+        return stillValid() ? 'unsupported' : 'aborted'
+      }
+
       if (!stillValid()) {
-        if (status === 'registered') {
-          // Account or child changed while POST was in flight: best-effort clear on the old child immediately.
+        this.attempted.delete(attempt)
+
+        if (!attempt.suppressRemoteClear && (!attempt.clearedByLifecycle || status === 'registered')) {
+          // Uncertain commit (failed/aborted) or acknowledged commit after binding/epoch moved on:
+          // send conditional best-effort DELETE scoped strictly to this `{ sessionId, childId }`.
           void clearOwnerViewSessionOnDoor({
-            workOrigin: binding.workOrigin,
-            connectorToken: binding.connectorToken,
+            workOrigin: attempt.workOrigin,
+            connectorToken: attempt.connectorToken,
+            sessionId: attempt.sessionId,
+            childId: attempt.childId,
             fetch: this.request
           })
         }
@@ -280,9 +349,12 @@ export class WorkPhoneOwnerSessionRegistrar {
       }
 
       if (status !== 'registered') {
+        // Uncertain commit (e.g. network timeout / lost response while binding still active):
+        // leave `attempt` in `this.attempted` so subsequent lifecycle `clear()` cleans it up conditionally.
         return status
       }
 
+      this.attempted.delete(attempt)
       const tracked: TrackedOwnerSession = { ...binding, sessionId }
       this.active = tracked
 
@@ -296,31 +368,62 @@ export class WorkPhoneOwnerSessionRegistrar {
 
       return 'registered'
     } finally {
-      if (this.inFlightAbort === abort) {
-        this.inFlightAbort = undefined
+      if (this.inFlight === flight) {
+        this.inFlight = undefined
       }
     }
   }
 
   /**
    * Synchronously drop tracked owner-session registration and abort any in-flight registration,
-   * then issue a best-effort clear on the previously registered child's door.
+   * then issue conditional best-effort `{ sessionId, childId }` DELETEs for any acknowledged or
+   * attempted/in-flight (uncertain commit) registrations.
    */
-  clear(options: { clearRemote?: boolean } = {}): Promise<void> {
-    this.epoch += 1
-    this.inFlightAbort?.abort()
-    this.inFlightAbort = undefined
-    const previous = this.active
-    this.active = undefined
+  clear(options: { clearRemote?: boolean; accountKey?: string } = {}): Promise<void> {
+    const filterAccount = options.accountKey
+    const matchesAccount = (accountKey: string): boolean => !filterAccount || accountKey === filterAccount
+    const toClear = new Map<string, TrackedOwnerSession>()
 
-    if (!previous || options.clearRemote === false) {
+    if (!filterAccount || this.inFlight?.accountKey === filterAccount) {
+      this.epoch += 1
+      this.inFlight?.abort.abort()
+      this.inFlight = undefined
+    }
+
+    if (this.active && matchesAccount(this.active.accountKey)) {
+      toClear.set(sessionIdentityKey(this.active), this.active)
+      this.active = undefined
+    }
+
+    for (const attempt of [...this.attempted]) {
+      if (!matchesAccount(attempt.accountKey)) {
+        continue
+      }
+
+      this.attempted.delete(attempt)
+
+      if (options.clearRemote === false) {
+        attempt.suppressRemoteClear = true
+      } else {
+        attempt.clearedByLifecycle = true
+        toClear.set(sessionIdentityKey(attempt), attempt)
+      }
+    }
+
+    if (toClear.size === 0 || options.clearRemote === false) {
       return Promise.resolve()
     }
 
-    return clearOwnerViewSessionOnDoor({
-      workOrigin: previous.workOrigin,
-      connectorToken: previous.connectorToken,
-      fetch: this.request
-    })
+    return Promise.all(
+      [...toClear.values()].map(entry =>
+        clearOwnerViewSessionOnDoor({
+          workOrigin: entry.workOrigin,
+          connectorToken: entry.connectorToken,
+          sessionId: entry.sessionId,
+          childId: entry.childId,
+          fetch: this.request
+        })
+      )
+    ).then(() => undefined)
   }
 }

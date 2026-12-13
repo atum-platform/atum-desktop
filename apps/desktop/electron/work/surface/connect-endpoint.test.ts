@@ -68,8 +68,9 @@ function fixture() {
 }
 
 it('links an unlinked Work instance through native T3 endpoints and then reads its assigned hostname', async () => {
-  const { options, records, assertion, link, rememberLink } = fixture()
+  const { options, records, assertion, disconnect, link, rememberLink } = fixture()
   expect(await ensureConnectMcpUrl(options)).toBe('https://mac.example.test/mcp')
+  expect(disconnect).not.toHaveBeenCalled()
   expect(assertion).toHaveBeenCalledTimes(2)
   expect(rememberLink).toHaveBeenCalledOnce()
   expect(records.map(row => row.url)).toEqual([
@@ -155,11 +156,18 @@ it('stops polling a pending tunnel when the account leaves', async () => {
   }
 })
 
-it('withdraws publication when native Connect marks the link revoked', async () => {
-  const { options, state, disconnect, assertion } = fixture()
+it('withdraws publication when native Connect marks the link revoked or previously-linked home transitions to unlinked', async () => {
+  const { options, state, disconnect, assertion, rememberLink } = fixture()
   Object.assign(state, { linked: true, linkRevoked: true, tunnelHostname: 'mac.example.test' })
   expect(await ensureConnectMcpUrl(options)).toBeUndefined()
-  expect(disconnect).toHaveBeenCalledOnce()
+  expect(disconnect).toHaveBeenCalledExactlyOnceWith('revoked')
+  expect(assertion).not.toHaveBeenCalled()
+
+  disconnect.mockClear()
+  rememberLink()
+  Object.assign(state, { linked: false, linkRevoked: false, linkableHere: true, tunnelHostname: undefined })
+  expect(await ensureConnectMcpUrl(options)).toBeUndefined()
+  expect(disconnect).toHaveBeenCalledExactlyOnceWith('unlinked')
   expect(assertion).not.toHaveBeenCalled()
 })
 

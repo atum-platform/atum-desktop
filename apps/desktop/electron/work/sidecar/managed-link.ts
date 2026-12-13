@@ -1,6 +1,6 @@
 import { setTimeout as delay } from 'node:timers/promises'
 
-import { ensureConnectMcpUrl } from '../surface/connect-endpoint'
+import { type ConnectDisconnectReason, ensureConnectMcpUrl } from '../surface/connect-endpoint'
 import { withLoopbackTimeout } from '../surface/provider-config'
 
 import type { SecretStore } from './t3-mcp-session'
@@ -31,7 +31,7 @@ export interface ManagedLinkAcquireTarget {
   assertion(): Promise<string>
   current(): boolean
   signal: AbortSignal
-  disconnect?(): Promise<void>
+  disconnect?(reason?: ConnectDisconnectReason): Promise<void>
 }
 
 export interface ManagedLinkReleaseOptions {
@@ -59,7 +59,12 @@ export class WorkManagedLinkOwner {
   constructor(
     private readonly request: typeof fetch = fetch,
     private readonly now: () => number = Date.now,
-    private readonly defaultOnNoHolders?: (accountKey: string) => Promise<void> | void
+    private readonly defaultOnNoHolders?: (accountKey: string) => Promise<void> | void,
+    private readonly onUnlinked?: (
+      accountKey: string,
+      reason: ConnectDisconnectReason,
+      observer: ManagedLinkConsumer
+    ) => Promise<void> | void
   ) {}
 
   /** Register `consumer` as holding the managed link and ensure/read the tunnel endpoint. */
@@ -76,6 +81,7 @@ export class WorkManagedLinkOwner {
     const startConsumerEpoch = this.getConsumerReleaseEpoch(accountKey, consumer)
     const startHoldEpoch = this.getConsumerHoldEpoch(accountKey, consumer)
     const retry = this.linkRetry?.accountKey === accountKey ? this.linkRetry : undefined
+    const previouslyLinked = Boolean(store.get(MANAGED_LINK_STORE_KEY)) || this.isHeld(accountKey)
     let attemptedLink = false
     let acquired = false
 
@@ -96,12 +102,26 @@ export class WorkManagedLinkOwner {
             return attemptedLink
           },
           rememberLink: () => store.set(MANAGED_LINK_STORE_KEY, 'linked'),
-          disconnect: async () => {
+          disconnect: async (reason = 'unlinked') => {
             if (!current()) {
               return
             }
 
-            await target.disconnect?.()
+            const isRealUnlink =
+              reason === 'revoked' ||
+              previouslyLinked ||
+              Boolean(store.get(MANAGED_LINK_STORE_KEY)) ||
+              this.isHeld(accountKey)
+
+            if (consumer === 'mcp' || isRealUnlink) {
+              await target.disconnect?.(reason)
+            }
+
+            if (isRealUnlink) {
+              await Promise.resolve()
+                .then(() => this.onUnlinked?.(accountKey, reason, consumer))
+                .catch(() => undefined)
+            }
           }
         })
 
@@ -144,7 +164,12 @@ export class WorkManagedLinkOwner {
 
       if (!connectUrl || !current() || signal.aborted || released) {
         if (!connectUrl && current() && !signal.aborted && !released && !supersededByNewerHold) {
+          const hadHolder = this.isHeld(accountKey, consumer)
           this.removeHolder(accountKey, consumer)
+
+          if (hadHolder && this.defaultOnNoHolders && !this.deferredCleanupByAccount.has(accountKey)) {
+            this.deferredCleanupByAccount.set(accountKey, () => this.defaultOnNoHolders!(accountKey))
+          }
         }
 
         return undefined

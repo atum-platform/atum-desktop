@@ -135,7 +135,10 @@ export {
 export {
   isWorkPhoneManagedMac,
   type LocalWorkProject,
+  MACOS_MANAGED_PREFERENCES_PATH,
+  managedPolicyFilePath,
   readLocalWorkProjects,
+  WORK_PHONE_MANAGED_POLICY_ENV,
   type WorkPhonePlatformOperation,
   WorkPhoneRuntime,
   type WorkPhoneRuntimeBinding,

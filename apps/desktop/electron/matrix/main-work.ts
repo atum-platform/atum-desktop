@@ -30,6 +30,7 @@ import { ConnectorService } from '../work/connector/service'
 import type { ShellMcpOptions } from '../work/connector/shell-mcp'
 import {
   type DoorLocalIdentity,
+  isWorkPhoneManagedMac,
   type LocalWorkProject,
   type WorkPhoneEraseReport,
   WorkPhoneRuntime
@@ -45,6 +46,7 @@ import { createWorkCompileCache } from '../work/sidecar/compile-cache'
 import type { WorkDesktopUpdateHandler } from '../work/sidecar/desktop-control'
 import { ForwardGrantsStore } from '../work/sidecar/forward-grants'
 import { type WorkAccess, workDisabledMarker, WorkHost } from '../work/sidecar/host'
+import { WorkManagedLinkOwner } from '../work/sidecar/managed-link'
 import { workHasAttachedTerminal, type WorkIncarnation } from '../work/sidecar/process'
 import { createKeychainSecretStore } from '../work/sidecar/secret-store'
 import { T3McpWithdrawalError, WorkT3McpPublication } from '../work/sidecar/t3-mcp'
@@ -164,6 +166,8 @@ export interface MatrixWorkDeps {
     digestSha256Hex: string,
     signal: AbortSignal
   ): Promise<string>
+  /** Optional observer notified when the last shared managed-link holder (`mcp` and `phone`) releases. */
+  onWorkManagedLinkReleased?(accountKey: string): Promise<void> | void
   /** The platform's `device-services` endpoint: `${resource}/device-services`. */
   deviceServicesEndpoint(): string | undefined
   /** The signed-in owner's current domain bearer (pass `{ forceRefresh: true, refused }` after HTTP 401). */
@@ -238,6 +242,12 @@ export interface MatrixWork {
   resumeUpdate(): Promise<void>
   /** The window may have become ready, or the account may have changed. Idempotent. */
   activate(): Promise<void>
+  /**
+   * Synchronous pre-sign-out fence for RD-7 Mobile Work (§7.1): immediately drops phone binding,
+   * clears active host statement & grants, bumps scope hub, and starts host-clear BEFORE any async
+   * sign-out step (such as SSH disconnect) runs.
+   */
+  beginSignOut(deviceServiceId?: string): void
   /** Sign-out, a session the server ended, an account switch: tear everything of this account down. */
   retire(deviceServiceId?: string): Promise<void>
   revokeT3Mcp(deviceServiceId: string): Promise<void>
@@ -595,7 +605,37 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
     }
   }
 
-  const t3Mcp = new WorkT3McpPublication()
+  const managedLink = new WorkManagedLinkOwner(
+    (input, init) => (deps.workPhoneFetch ?? globalThis.fetch)(input, init),
+    Date.now,
+    accountKey => {
+      managedLink.resetBackoff(accountKey)
+
+      if (account()?.key === accountKey) {
+        clearAcknowledgedHeartbeat()
+      }
+
+      deps.log('[atum-work] managed_link_released')
+
+      return deps.onWorkManagedLinkReleased?.(accountKey)
+    },
+    (accountKey, _reason, observer) => {
+      // Real native unlink or linkRevoked observed by MCP: propagate to RD-7 phone immediately (§7.1).
+      if (observer !== 'phone') {
+        void phoneRuntime
+          .clearForLifecycle('unlink', {
+            deviceServiceId: deps.deviceServiceId(),
+            accountKey
+          })
+          .catch(() => undefined)
+      }
+    }
+  )
+  const t3Mcp = new WorkT3McpPublication(
+    (input, init) => globalThis.fetch(input, init),
+    Date.now,
+    managedLink
+  )
   let mcpTimer: ReturnType<typeof setInterval> | undefined
   let heartbeatTimer: ReturnType<typeof setInterval> | undefined
   let sleeping = false
@@ -1338,6 +1378,14 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
 
   let phoneClearBearer: Promise<string | undefined> | undefined
   let retiringSignOut = false
+  let signOutFence:
+    | {
+        accountKey?: string
+        generation?: number
+        bearer?: Promise<string | undefined>
+        done: Promise<void>
+      }
+    | undefined
   let activeAccountSwitchClear: { key: string; generation: number; done: Promise<void> } | undefined
 
   const phoneRuntime = new WorkPhoneRuntime({
@@ -1348,11 +1396,20 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
       const deviceServiceId = deps.deviceServiceId()
       const enrollmentEpoch = deps.deviceEnrollmentEpoch()
       const running = host.current()
+      const fencedForSignOut = Boolean(
+        retiringSignOut ||
+        (signOutFence &&
+          (!signOutFence.accountKey ||
+            (active &&
+              signOutFence.accountKey === active.key &&
+              (signOutFence.generation === undefined || signOutFence.generation === active.generation))))
+      )
 
       if (
         !active ||
         !deviceServiceId ||
         !enrollmentEpoch ||
+        fencedForSignOut ||
         revokedDevices.has(deviceServiceId) ||
         workStopping ||
         deps.closing() ||
@@ -1387,7 +1444,7 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
             }
           : {}),
         enrollmentActive: true,
-        managed: deps.workPhoneManaged?.() ?? false
+        managed: deps.workPhoneManaged ? deps.workPhoneManaged() : isWorkPhoneManagedMac()
       }
     },
     platformOrigin: () => {
@@ -1418,7 +1475,15 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
       return createWorkLoopbackFetch(
         workOrigin,
         partitionFetch,
-        matchingRunning && hasVerifiedBootstrapAuth(matchingRunning) ? matchingRunning.desktopBootstrapToken : undefined
+        matchingRunning && hasVerifiedBootstrapAuth(matchingRunning) ? matchingRunning.desktopBootstrapToken : undefined,
+        deps.workPhoneFetch ?? fetch,
+        matchingRunning
+          ? async () => {
+              if (host.current() === matchingRunning && nativeOwner !== matchingRunning && !deps.closing() && !workStopping) {
+                await surface.open({ retryUnavailable: true })
+              }
+            }
+          : undefined
       )
     },
     connectAssertion: deps.connectAssertion,
@@ -1653,6 +1718,11 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
       case 'confirmPhone':
         return phoneRuntime.confirmPhone({
           phoneId: request.phoneId,
+          phoneEpoch: request.phoneEpoch,
+          identityKey: request.identityKey,
+          approvalKey: request.approvalKey,
+          ...(request.enrollmentEpoch !== undefined ? { enrollmentEpoch: request.enrollmentEpoch } : {}),
+          ...(request.pairingCode !== undefined ? { pairingCode: request.pairingCode } : {}),
           reply: request.reply,
           decide: request.decide
         })
@@ -1959,6 +2029,36 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
     log: line => deps.log(line)
   })
 
+  const fencePhoneForSignOut = (deviceServiceId = deps.deviceServiceId()): Promise<void> => {
+    const scope = deps.scope() ?? owner
+
+    if (
+      signOutFence &&
+      signOutFence.accountKey === scope?.accountKey &&
+      signOutFence.generation === scope?.generation
+    ) {
+      return signOutFence.done
+    }
+
+    const retireBearer = phoneRuntime.isActive() && scope ? deps.bearer().catch(() => undefined) : undefined
+    phoneClearBearer = retireBearer
+    const targetDevice = deviceServiceId && !revokedDevices.has(deviceServiceId) ? deviceServiceId : undefined
+    const fence = {
+      accountKey: scope?.accountKey,
+      generation: scope?.generation,
+      bearer: retireBearer,
+      done: Promise.resolve()
+    }
+    // Fence getBinding() synchronously BEFORE clearForLifecycle so admission fails closed immediately.
+    signOutFence = fence
+    fence.done = phoneRuntime.clearForLifecycle('sign_out', {
+      deviceServiceId: targetDevice,
+      accountKey: scope?.accountKey
+    })
+
+    return fence.done
+  }
+
   return {
     allowGuestAttach: guestHost.allowAttach,
     hasRuntime: () => process.platform === 'darwin' && process.arch === 'arm64' && runtimeStaged(),
@@ -1982,6 +2082,14 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
       const currentScope = deps.scope()
 
       if (
+        signOutFence &&
+        currentScope &&
+        (signOutFence.accountKey !== currentScope.accountKey || signOutFence.generation !== currentScope.generation)
+      ) {
+        signOutFence = undefined
+      }
+
+      if (
         boundBefore &&
         (!currentScope || boundBefore.key !== currentScope.accountKey || boundBefore.generation !== currentScope.generation)
       ) {
@@ -2003,16 +2111,15 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
 
       if (deps.firstRunNeedsWork?.()) {surface.startForFirstRun()}
     },
+    beginSignOut: (deviceServiceId = deps.deviceServiceId()) => {
+      void fencePhoneForSignOut(deviceServiceId)
+    },
     retire: async (deviceServiceId = deps.deviceServiceId()) => {
       deps.onWorkEnabledChanged?.(false)
       const scope = deps.scope() ?? owner
-      const retireBearer = phoneRuntime.isActive() && scope ? deps.bearer().catch(() => undefined) : undefined
-      phoneClearBearer = retireBearer
+      const phoneClear = fencePhoneForSignOut(deviceServiceId)
+      const currentFence = signOutFence
       retiringSignOut = true
-      const phoneClear = phoneRuntime.clearForLifecycle('sign_out', {
-        deviceServiceId: deviceServiceId && !revokedDevices.has(deviceServiceId) ? deviceServiceId : undefined,
-        accountKey: scope?.accountKey
-      })
       stopProviderUpdates()
       stopT3Mcp()
       modelKeys.forget()
@@ -2029,7 +2136,10 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
         await phoneClear
       } finally {
         retiringSignOut = false
-        if (phoneClearBearer === retireBearer) {
+        if (signOutFence === currentFence) {
+          signOutFence = undefined
+        }
+        if (phoneClearBearer === currentFence?.bearer) {
           phoneClearBearer = undefined
         }
       }
@@ -2074,6 +2184,7 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
         ? deps.bearer().catch(() => undefined)
         : undefined
       phoneClearBearer = quitBearer
+      signOutFence = undefined
       const phoneDispose = phoneRuntime.dispose()
       stopProviderUpdates()
       stopT3Mcp()

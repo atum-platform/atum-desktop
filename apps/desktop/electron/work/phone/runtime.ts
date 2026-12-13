@@ -1,4 +1,5 @@
-import { existsSync, realpathSync } from 'node:fs'
+import { existsSync, realpathSync, statSync } from 'node:fs'
+import { userInfo } from 'node:os'
 import { basename, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 
@@ -62,11 +63,46 @@ import {
 } from './protocol'
 
 const OPAQUE_PROJECT_ID_RE = /^[A-Za-z0-9:._-]{1,256}$/u
-const MANAGED_POLICY_PATHS_MAC = [
-  '/Library/Application Support/T3Code/managed-settings.json',
-  '/Library/Application Support/t3code/managed-settings.json',
-  '/Library/Application Support/T3 Code/managed-settings.json'
-] as const
+const SAFE_USERNAME_RE = /^[A-Za-z0-9._-]+$/u
+
+/** Explicit test/override env hook that forces C2 managed-policy fail-closed mode. */
+export const WORK_PHONE_MANAGED_POLICY_ENV = 'ATUM_WORK_PHONE_MANAGED_POLICY' as const
+
+/** System-wide macOS configuration profile managed preferences plist deployed by MDM (matches Work `managedPolicyFile.ts`). */
+export const MACOS_MANAGED_PREFERENCES_PATH =
+  '/Library/Managed Preferences/com.t3tools.t3code.plist' as const
+
+/** System managed policy JSON file path by platform (matches Work `managedPolicyFile.ts`). */
+export function managedPolicyFilePath(platform: NodeJS.Platform): string {
+  switch (platform) {
+    case 'darwin':
+      return '/Library/Application Support/T3Code/policy.json'
+    case 'win32':
+      return 'C:\\Program Files\\T3Code\\policy.json'
+    default:
+      return '/etc/t3code/policy.json'
+  }
+}
+
+function currentOsUsername(env: Readonly<Record<string, string | undefined>>): string | undefined {
+  const fromEnv = env.USER?.trim() || env.LOGNAME?.trim()
+
+  if (fromEnv && SAFE_USERNAME_RE.test(fromEnv) && fromEnv !== '.' && fromEnv !== '..') {
+    return fromEnv
+  }
+
+  try {
+    const name = userInfo().username.trim()
+
+    if (name && SAFE_USERNAME_RE.test(name) && name !== '.' && name !== '..') {
+      return name
+    }
+  } catch {
+    // Ignore userInfo failures (e.g. sandboxed UID without /etc/passwd entry).
+  }
+
+  return undefined
+}
 
 const GRANT_CLEARING_REASONS = new Set<HostStatementLifecycleReason>([
   'sign_out',
@@ -137,27 +173,63 @@ export interface WorkPhoneRuntimeOptions {
 }
 
 /**
- * Detect whether this Mac is under a Work administrator managed policy (§4 C2).
+ * Detect whether this machine is under a Work administrator managed policy (§4 C2).
+ *
+ * Matches Work's real managed policy sources (`packages/shared/src/managedPolicyFile.ts`):
+ * - Platform policy file:
+ *   - `darwin`: `/Library/Application Support/T3Code/policy.json`
+ *   - `win32`: `C:\Program Files\T3Code\policy.json`
+ *   - `linux`/default: `/etc/t3code/policy.json`
+ * - macOS configuration profile managed preferences:
+ *   - `/Library/Managed Preferences/com.t3tools.t3code.plist`
+ *   - `/Library/Managed Preferences/<username>/com.t3tools.t3code.plist` (when username is known)
+ *
+ * Fail-closed: if ANY candidate exists OR cannot be verified due to any error other than
+ * `ENOENT` / `ENOTDIR` (e.g., `EACCES` / `EPERM`), returns `true` (`managed = true`).
  * Under any managed policy, RD-7 stays completely unmounted and fails closed.
  */
 export function isWorkPhoneManagedMac(options: {
   env?: Readonly<Record<string, string | undefined>>
   platform?: NodeJS.Platform
-  exists?: (path: string) => boolean
+  username?: string | null
+  stat?: (path: string) => unknown
 } = {}): boolean {
   const env = options.env ?? process.env
   const platform = options.platform ?? process.platform
-  const exists = options.exists ?? existsSync
+  const stat = options.stat ?? statSync
 
-  if (env.T3CODE_MANAGED_SETTINGS_PATH && env.T3CODE_MANAGED_SETTINGS_PATH.trim().length > 0) {
+  const envOverride = env[WORK_PHONE_MANAGED_POLICY_ENV]?.trim().toLowerCase()
+
+  if (envOverride === '1' || envOverride === 'true') {
     return true
   }
 
+  const candidates: string[] = [managedPolicyFilePath(platform)]
+
   if (platform === 'darwin') {
-    for (const candidate of MANAGED_POLICY_PATHS_MAC) {
-      if (exists(candidate)) {
-        return true
+    candidates.push(MACOS_MANAGED_PREFERENCES_PATH)
+
+    const rawUser = options.username === undefined ? currentOsUsername(env) : options.username?.trim()
+
+    if (rawUser && SAFE_USERNAME_RE.test(rawUser) && rawUser !== '.' && rawUser !== '..') {
+      candidates.push(`/Library/Managed Preferences/${rawUser}/com.t3tools.t3code.plist`)
+    }
+  }
+
+  for (const candidate of candidates) {
+    try {
+      stat(candidate)
+
+      return true
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException | null)?.code
+
+      if (code === 'ENOENT' || code === 'ENOTDIR') {
+        continue
       }
+
+      // Fail closed on any permission/stat error other than ENOENT/ENOTDIR.
+      return true
     }
   }
 
@@ -462,8 +534,8 @@ export class WorkPhoneRuntime {
   readonly hostStatement: WorkPhoneHostStatementController
 
   private jwksCache?: { origin: string; cache: WorkPhoneJwksCache }
-  private grantStore?: { root: string; store: WorkPhoneGrantStore }
-  private classificationStore?: { root: string; store: WorkPhoneClassificationStore }
+  private grantStore?: { accountKey: string; root: string; store: WorkPhoneGrantStore }
+  private classificationStore?: { accountKey: string; root: string; store: WorkPhoneClassificationStore }
   private activeDoorIdentity?: {
     accountKey: string
     accountGeneration: number
@@ -536,9 +608,9 @@ export class WorkPhoneRuntime {
       readEndpoint: (child, signal) => this.readManagedEndpoint(child, signal),
       beforeRenew: (identity, signal) => this.reconcileBeforeRenew(identity, signal),
       grants: identity => this.statementGrantsFor(identity),
-      classGen: () => this.classificationStore?.store.classGen ?? 0,
+      classGen: () => this.currentClassificationGen(),
       callPlatform: (op, body) => this.options.callPlatform(op, body),
-      onImmediateClear: reason => this.handleImmediateClear(reason),
+      onImmediateClear: (reason, accountKey) => this.handleImmediateClear(reason, accountKey),
       onStateChanged: reason => {
         this.scopeHub.bump(reason)
         this.options.onStateChanged?.()
@@ -580,7 +652,7 @@ export class WorkPhoneRuntime {
       resolveKey: (kid, signal) => this.resolveJwksKey(kid, signal),
       getBinding: () => this.currentAdmissionBinding(),
       grantStore: () => this.currentMatchingGrantStore(),
-      getClassificationGen: () => this.classificationStore?.store.classGen ?? 0,
+      getClassificationGen: () => this.currentClassificationGen(),
       refreshClassifications: signal => this.refreshClassificationsFromPlatform(signal),
       personalScope: () => this.computeCurrentPersonalScope(),
       scopeHub: this.scopeHub,
@@ -761,6 +833,10 @@ export class WorkPhoneRuntime {
    * Explicit S10 local account-deletion cleanup (§8.2).
    * Erases grants, classification cache, phone switches, workspace HMAC secret, active statement,
    * owner-view session registration, and `atum_phone_actions` rows from the account's Work SQLite store.
+   *
+   * Each cached store (`grantStore`, `classificationStore`) and active runtime handle is checked
+   * independently against the exact target `accountKey` so erasing Account B can NEVER touch
+   * Account A's cached switches, grants, or HMAC secret.
    */
   async eraseAccount(account: {
     accountKey: string
@@ -774,23 +850,43 @@ export class WorkPhoneRuntime {
       root: account.root,
       store,
       clearActiveRuntime: async () => {
-        const activeBinding = this.options.getBinding()
-        const isCurrentAccount =
-          activeBinding?.accountKey === account.accountKey ||
-          this.activeDoorIdentity?.accountKey === account.accountKey ||
-          this.grantStore?.root === account.root ||
-          this.classificationStore?.root === account.root
-
-        if (isCurrentAccount) {
-          this.grantStore?.store.erase()
+        if (
+          this.grantStore &&
+          (this.grantStore.accountKey === account.accountKey || this.grantStore.root === account.root)
+        ) {
+          this.grantStore.store.erase()
           this.grantStore = undefined
-          this.classificationStore?.store.erase()
+        }
+
+        if (
+          this.classificationStore &&
+          (this.classificationStore.accountKey === account.accountKey || this.classificationStore.root === account.root)
+        ) {
+          this.classificationStore.store.erase()
           this.classificationStore = undefined
+        }
+
+        const activeBinding = this.options.getBinding()
+        const activeStatement = this.hostStatement.current()
+        const matchesActiveBinding = activeBinding?.accountKey === account.accountKey
+        const matchesDoor = this.activeDoorIdentity?.accountKey === account.accountKey
+        const matchesOwnerSession = this.ownerSession.current()?.accountKey === account.accountKey
+        const matchesStatementDevice = Boolean(
+          account.deviceServiceId && activeStatement?.statement.deviceServiceId === account.deviceServiceId
+        )
+
+        if (matchesActiveBinding || matchesDoor) {
           this.phoneNames.clear()
+        }
+
+        if (matchesActiveBinding || matchesDoor || matchesOwnerSession || matchesStatementDevice) {
           await this.clearForLifecycle('sign_out', {
             accountKey: account.accountKey,
             deviceServiceId: account.deviceServiceId
           })
+        } else {
+          await this.ownerSession.clear({ accountKey: account.accountKey })
+          await this.options.managedLink.release('phone', { accountKey: account.accountKey }).catch(() => undefined)
         }
       }
     })
@@ -855,7 +951,7 @@ export class WorkPhoneRuntime {
         active: Boolean(stmt),
         ...(stmt ? { issuedAt: stmt.statement.issuedAt, expiresAt: stmt.statement.expiresAt } : {}),
         grantCount: stmt?.statement.grants.length ?? 0,
-        classGen: this.classificationStore?.store.classGen ?? 0
+        classGen: this.currentClassificationGen(binding)
       }
     }
   }
@@ -928,6 +1024,9 @@ export class WorkPhoneRuntime {
         phoneId: entry.phoneId,
         displayName: entry.displayName ?? entry.phoneId,
         phoneEpoch: entry.epoch,
+        identityKey: entry.identityKey,
+        approvalKey: entry.approvalKey,
+        enrollmentEpoch: binding.enrollmentEpoch,
         state,
         pairingCode,
         paired: Boolean(readRow),
@@ -940,13 +1039,41 @@ export class WorkPhoneRuntime {
     })
   }
 
-  /** Confirm pairing a phone after code comparison, writing read + optional reply/decide grants (§7.2). */
+  /**
+   * Confirm pairing a phone after code comparison, writing read + optional reply/decide grants (§7.2).
+   *
+   * Re-fetches the live Platform phone directory and rejects without writing any grant rows if
+   * `phoneEpoch`, `identityKey`, `approvalKey`, or `enrollmentEpoch` / `pairingCode` rotated
+   * between `listPhones()` and `confirmPhone()`.
+   */
   async confirmPhone(input: WorkPhoneConfirmInput): Promise<WorkPhoneStatusSnapshot> {
     const binding = this.requireActiveBound()
+    const signer = this.options.deviceSigner()
+
+    if (!signer) {
+      throw new Error('work_phone_signer_unavailable')
+    }
+
+    if (
+      !Number.isSafeInteger(input.phoneEpoch) ||
+      input.phoneEpoch < 1 ||
+      !isValidP256SpkiB64u(input.identityKey) ||
+      !isValidP256SpkiB64u(input.approvalKey)
+    ) {
+      throw new Error('work_phone_confirm_invalid')
+    }
+
+    if (input.enrollmentEpoch !== undefined && input.enrollmentEpoch !== binding.enrollmentEpoch) {
+      throw new Error('work_phone_pairing_code_stale')
+    }
+
     const identity = await this.ensureDoorIdentity(binding)
-    const rawDirectory = await this.options.callPlatform('work_phone_directory_read', {
-      deviceServiceId: binding.deviceServiceId
-    })
+    const [rawDirectory, macKeys] = await Promise.all([
+      this.options.callPlatform('work_phone_directory_read', {
+        deviceServiceId: binding.deviceServiceId
+      }),
+      signer.publicKeys()
+    ])
 
     this.assertSameAccountBinding(binding)
 
@@ -964,6 +1091,30 @@ export class WorkPhoneRuntime {
 
     if (entry.state !== 'active') {
       throw new Error('work_phone_revoked')
+    }
+
+    if (
+      entry.epoch !== input.phoneEpoch ||
+      entry.identityKey !== input.identityKey ||
+      entry.approvalKey !== input.approvalKey
+    ) {
+      throw new Error('work_phone_key_rotated')
+    }
+
+    if (!isValidP256SpkiB64u(entry.identityKey) || !isValidP256SpkiB64u(entry.approvalKey)) {
+      throw new Error('work_phone_directory_invalid')
+    }
+
+    const recomputedCode = computeWorkPhonePairingCode({
+      phoneIdentitySpki: entry.identityKey,
+      phoneApprovalSpki: entry.approvalKey,
+      macIdentitySpki: macKeys.identity.spki,
+      deviceServiceId: binding.deviceServiceId,
+      enrollmentEpoch: binding.enrollmentEpoch
+    }).code
+
+    if (input.pairingCode !== undefined && input.pairingCode !== recomputedCode) {
+      throw new Error('work_phone_pairing_code_stale')
     }
 
     if (entry.displayName) {
@@ -1265,11 +1416,31 @@ export class WorkPhoneRuntime {
   private currentMatchingGrantStore(): WorkPhoneGrantStore | undefined {
     const binding = this.options.getBinding()
 
-    if (!binding || !this.grantStore || this.grantStore.root !== binding.root) {
+    if (
+      !binding ||
+      !this.grantStore ||
+      this.grantStore.accountKey !== binding.accountKey ||
+      this.grantStore.root !== binding.root
+    ) {
       return undefined
     }
 
     return this.grantStore.store
+  }
+
+  private currentClassificationGen(explicitBinding?: WorkPhoneRuntimeBinding): number {
+    const binding = explicitBinding ?? this.options.getBinding()
+
+    if (
+      !binding ||
+      !this.classificationStore ||
+      this.classificationStore.accountKey !== binding.accountKey ||
+      this.classificationStore.root !== binding.root
+    ) {
+      return 0
+    }
+
+    return this.classificationStore.store.classGen
   }
 
   private ensureStores(
@@ -1285,8 +1456,13 @@ export class WorkPhoneRuntime {
       environmentKeyId: identity.environmentKeyId
     }
 
-    if (!this.grantStore || this.grantStore.root !== binding.root) {
+    if (
+      !this.grantStore ||
+      this.grantStore.accountKey !== binding.accountKey ||
+      this.grantStore.root !== binding.root
+    ) {
       this.grantStore = {
+        accountKey: binding.accountKey,
         root: binding.root,
         store: new WorkPhoneGrantStore({
           store,
@@ -1309,8 +1485,13 @@ export class WorkPhoneRuntime {
       environmentId: identity.environmentId
     }
 
-    if (!this.classificationStore || this.classificationStore.root !== binding.root) {
+    if (
+      !this.classificationStore ||
+      this.classificationStore.accountKey !== binding.accountKey ||
+      this.classificationStore.root !== binding.root
+    ) {
       this.classificationStore = {
+        accountKey: binding.accountKey,
         root: binding.root,
         store: new WorkPhoneClassificationStore({
           store,
@@ -1588,6 +1769,7 @@ export class WorkPhoneRuntime {
       binding.managed ||
       !door ||
       !cls ||
+      cls.accountKey !== binding.accountKey ||
       cls.root !== binding.root ||
       door.accountKey !== binding.accountKey ||
       door.accountGeneration !== binding.accountGeneration
@@ -1616,13 +1798,20 @@ export class WorkPhoneRuntime {
     return grantStore.statementGrants()
   }
 
-  private handleImmediateClear(reason: HostStatementLifecycleReason): void {
-    this.activeDoorIdentity = undefined
-    this.lastRouteEpoch = undefined
-    void this.ownerSession.clear()
+  private handleImmediateClear(reason: HostStatementLifecycleReason, accountKey?: string): void {
+    if (!accountKey || this.activeDoorIdentity?.accountKey === accountKey) {
+      this.activeDoorIdentity = undefined
+      this.lastRouteEpoch = undefined
+    }
 
-    if (GRANT_CLEARING_REASONS.has(reason)) {
-      this.grantStore?.store.clearAll()
+    void this.ownerSession.clear(accountKey ? { accountKey } : undefined)
+
+    if (
+      GRANT_CLEARING_REASONS.has(reason) &&
+      this.grantStore &&
+      (!accountKey || this.grantStore.accountKey === accountKey)
+    ) {
+      this.grantStore.store.clearAll()
     }
   }
 
@@ -1666,7 +1855,10 @@ export class WorkPhoneRuntime {
   }
 
   private buildPairedPhoneSummaries(binding: WorkPhoneRuntimeBinding): WorkPhonePairedPhone[] {
-    const grantStore = this.grantStore?.root === binding.root ? this.grantStore.store : undefined
+    const grantStore =
+      this.grantStore?.accountKey === binding.accountKey && this.grantStore.root === binding.root
+        ? this.grantStore.store
+        : undefined
 
     if (!grantStore) {
       return []
@@ -1710,7 +1902,10 @@ export class WorkPhoneRuntime {
 
   private buildProjectSummaries(binding: WorkPhoneRuntimeBinding): WorkPhoneProjectSummary[] {
     const localProjects = this.listLocalProjects(binding.root)
-    const cls = this.classificationStore?.root === binding.root ? this.classificationStore.store : undefined
+    const cls =
+      this.classificationStore?.accountKey === binding.accountKey && this.classificationStore.root === binding.root
+        ? this.classificationStore.store
+        : undefined
 
     if (!cls) {
       return localProjects.map(project => ({

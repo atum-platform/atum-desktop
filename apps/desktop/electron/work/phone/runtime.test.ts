@@ -33,7 +33,10 @@ import {
 import {
   isWorkPhoneManagedMac,
   type LocalWorkProject,
+  MACOS_MANAGED_PREFERENCES_PATH,
+  managedPolicyFilePath,
   readLocalWorkProjects,
+  WORK_PHONE_MANAGED_POLICY_ENV,
   type WorkPhonePlatformOperation,
   WorkPhoneRuntime,
   type WorkPhoneRuntimeBinding
@@ -137,13 +140,52 @@ function createCryptoHarness() {
 
 describe('parseMatrixWorkPhoneRequest', () => {
   it('validates all 7 closed request kinds and rejects malformed or extra-key payloads', () => {
+    const sampleSpki = 'MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA'
+    const sampleAppSpki = 'MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB'
+
     expect(parseMatrixWorkPhoneRequest({ kind: 'status' })).toEqual({ kind: 'status' })
     expect(parseMatrixWorkPhoneRequest({ kind: 'listPhones' })).toEqual({ kind: 'listPhones' })
-    expect(parseMatrixWorkPhoneRequest({ kind: 'confirmPhone', phoneId: PHONE_ID, reply: true, decide: false })).toEqual({
+    expect(
+      parseMatrixWorkPhoneRequest({
+        kind: 'confirmPhone',
+        phoneId: PHONE_ID,
+        phoneEpoch: 1,
+        identityKey: sampleSpki,
+        approvalKey: sampleAppSpki,
+        reply: true,
+        decide: false
+      })
+    ).toEqual({
       kind: 'confirmPhone',
       phoneId: PHONE_ID,
+      phoneEpoch: 1,
+      identityKey: sampleSpki,
+      approvalKey: sampleAppSpki,
       reply: true,
       decide: false
+    })
+    expect(
+      parseMatrixWorkPhoneRequest({
+        kind: 'confirmPhone',
+        phoneId: PHONE_ID,
+        phoneEpoch: 2,
+        identityKey: sampleSpki,
+        approvalKey: sampleAppSpki,
+        enrollmentEpoch: 3,
+        pairingCode: '042918',
+        reply: false,
+        decide: true
+      })
+    ).toEqual({
+      kind: 'confirmPhone',
+      phoneId: PHONE_ID,
+      phoneEpoch: 2,
+      identityKey: sampleSpki,
+      approvalKey: sampleAppSpki,
+      enrollmentEpoch: 3,
+      pairingCode: '042918',
+      reply: false,
+      decide: true
     })
     expect(parseMatrixWorkPhoneRequest({ kind: 'updatePhoneGrants', phoneId: PHONE_ID, reply: false, decide: true })).toEqual({
       kind: 'updatePhoneGrants',
@@ -168,8 +210,65 @@ describe('parseMatrixWorkPhoneRequest', () => {
     // Rejections
     expect(parseMatrixWorkPhoneRequest(null)).toBeNull()
     expect(parseMatrixWorkPhoneRequest({ kind: 'status', extra: 1 })).toBeNull()
-    expect(parseMatrixWorkPhoneRequest({ kind: 'confirmPhone', phoneId: 'NOT-A-UUID', reply: true, decide: false })).toBeNull()
-    expect(parseMatrixWorkPhoneRequest({ kind: 'confirmPhone', phoneId: PHONE_ID, reply: 'yes', decide: false })).toBeNull()
+    // Missing key-epoch binding fields on confirmPhone must be rejected.
+    expect(parseMatrixWorkPhoneRequest({ kind: 'confirmPhone', phoneId: PHONE_ID, reply: true, decide: false })).toBeNull()
+    expect(
+      parseMatrixWorkPhoneRequest({
+        kind: 'confirmPhone',
+        phoneId: PHONE_ID,
+        phoneEpoch: 0,
+        identityKey: sampleSpki,
+        approvalKey: sampleAppSpki,
+        reply: true,
+        decide: false
+      })
+    ).toBeNull()
+    expect(
+      parseMatrixWorkPhoneRequest({
+        kind: 'confirmPhone',
+        phoneId: 'NOT-A-UUID',
+        phoneEpoch: 1,
+        identityKey: sampleSpki,
+        approvalKey: sampleAppSpki,
+        reply: true,
+        decide: false
+      })
+    ).toBeNull()
+    expect(
+      parseMatrixWorkPhoneRequest({
+        kind: 'confirmPhone',
+        phoneId: PHONE_ID,
+        phoneEpoch: 1,
+        identityKey: sampleSpki,
+        approvalKey: sampleAppSpki,
+        reply: 'yes',
+        decide: false
+      })
+    ).toBeNull()
+    expect(
+      parseMatrixWorkPhoneRequest({
+        kind: 'confirmPhone',
+        phoneId: PHONE_ID,
+        phoneEpoch: 1,
+        identityKey: sampleSpki,
+        approvalKey: sampleAppSpki,
+        pairingCode: '12345',
+        reply: true,
+        decide: false
+      })
+    ).toBeNull()
+    expect(
+      parseMatrixWorkPhoneRequest({
+        kind: 'confirmPhone',
+        phoneId: PHONE_ID,
+        phoneEpoch: 1,
+        identityKey: sampleSpki,
+        approvalKey: sampleAppSpki,
+        extra: true,
+        reply: true,
+        decide: false
+      })
+    ).toBeNull()
     expect(parseMatrixWorkPhoneRequest({ kind: 'attestPersonalProject', projectId: '../escape' })).toBeNull()
     expect(parseMatrixWorkPhoneRequest({ kind: 'setProjectPhoneSwitch', projectId: 'proj-alpha', enabled: 1 })).toBeNull()
     expect(parseMatrixWorkPhoneRequest({ kind: 'unknown' })).toBeNull()
@@ -177,20 +276,165 @@ describe('parseMatrixWorkPhoneRequest', () => {
 })
 
 describe('isWorkPhoneManagedMac', () => {
-  it('detects administrator managed policy from env var or macOS policy paths', () => {
-    expect(isWorkPhoneManagedMac({ env: {}, platform: 'darwin', exists: () => false })).toBe(false)
-    expect(
-      isWorkPhoneManagedMac({
-        env: { T3CODE_MANAGED_SETTINGS_PATH: '/etc/t3/managed.json' },
-        platform: 'darwin',
-        exists: () => false
-      })
-    ).toBe(true)
+  const enoent = (path: string) => {
+    const err = new Error(`ENOENT: ${path}`) as NodeJS.ErrnoException
+    err.code = 'ENOENT'
+
+    return err
+  }
+
+  const eacces = (path: string) => {
+    const err = new Error(`EACCES: ${path}`) as NodeJS.ErrnoException
+    err.code = 'EACCES'
+
+    return err
+  }
+
+  it('matches Work real managed policy files and macOS managed preferences plists and fails closed on stat errors', () => {
+    expect(managedPolicyFilePath('darwin')).toBe('/Library/Application Support/T3Code/policy.json')
+    expect(managedPolicyFilePath('win32')).toBe('C:\\Program Files\\T3Code\\policy.json')
+    expect(managedPolicyFilePath('linux')).toBe('/etc/t3code/policy.json')
+    expect(MACOS_MANAGED_PREFERENCES_PATH).toBe('/Library/Managed Preferences/com.t3tools.t3code.plist')
+
+    // All missing (ENOENT) -> unmanaged
     expect(
       isWorkPhoneManagedMac({
         env: {},
         platform: 'darwin',
-        exists: p => p.includes('managed-settings.json')
+        username: 'alice',
+        stat: p => {
+          throw enoent(p)
+        }
+      })
+    ).toBe(false)
+
+    // Explicit test override env hook -> managed
+    expect(
+      isWorkPhoneManagedMac({
+        env: { [WORK_PHONE_MANAGED_POLICY_ENV]: '1' },
+        platform: 'darwin',
+        username: 'alice',
+        stat: p => {
+          throw enoent(p)
+        }
+      })
+    ).toBe(true)
+
+    // Nonexistent legacy managed-settings.json is NOT a policy source
+    expect(
+      isWorkPhoneManagedMac({
+        env: {},
+        platform: 'darwin',
+        username: 'alice',
+        stat: p => {
+          if (p.includes('managed-settings.json')) {
+            return {}
+          }
+          throw enoent(p)
+        }
+      })
+    ).toBe(false)
+
+    // Real darwin policy.json -> managed
+    expect(
+      isWorkPhoneManagedMac({
+        env: {},
+        platform: 'darwin',
+        username: 'alice',
+        stat: p => {
+          if (p === '/Library/Application Support/T3Code/policy.json') {
+            return {}
+          }
+          throw enoent(p)
+        }
+      })
+    ).toBe(true)
+
+    // Real win32 policy.json -> managed
+    expect(
+      isWorkPhoneManagedMac({
+        env: {},
+        platform: 'win32',
+        stat: p => {
+          if (p === 'C:\\Program Files\\T3Code\\policy.json') {
+            return {}
+          }
+          throw enoent(p)
+        }
+      })
+    ).toBe(true)
+
+    // Real linux policy.json -> managed
+    expect(
+      isWorkPhoneManagedMac({
+        env: {},
+        platform: 'linux',
+        stat: p => {
+          if (p === '/etc/t3code/policy.json') {
+            return {}
+          }
+          throw enoent(p)
+        }
+      })
+    ).toBe(true)
+
+    // Real macOS system managed preferences plist -> managed
+    expect(
+      isWorkPhoneManagedMac({
+        env: {},
+        platform: 'darwin',
+        username: 'alice',
+        stat: p => {
+          if (p === '/Library/Managed Preferences/com.t3tools.t3code.plist') {
+            return {}
+          }
+          throw enoent(p)
+        }
+      })
+    ).toBe(true)
+
+    // Real macOS per-user managed preferences plist -> managed
+    expect(
+      isWorkPhoneManagedMac({
+        env: {},
+        platform: 'darwin',
+        username: 'alice',
+        stat: p => {
+          if (p === '/Library/Managed Preferences/alice/com.t3tools.t3code.plist') {
+            return {}
+          }
+          throw enoent(p)
+        }
+      })
+    ).toBe(true)
+
+    // Permission / unreadable stat error (EACCES) -> fail closed as managed = true
+    expect(
+      isWorkPhoneManagedMac({
+        env: {},
+        platform: 'darwin',
+        username: 'alice',
+        stat: p => {
+          if (p === '/Library/Managed Preferences/com.t3tools.t3code.plist') {
+            throw eacces(p)
+          }
+          throw enoent(p)
+        }
+      })
+    ).toBe(true)
+
+    // Unexpected non-ENOENT error on policy.json -> fail closed as managed = true
+    expect(
+      isWorkPhoneManagedMac({
+        env: {},
+        platform: 'darwin',
+        username: 'alice',
+        stat: p => {
+          if (p === '/Library/Application Support/T3Code/policy.json') {
+            throw new Error('disk io error')
+          }
+          throw enoent(p)
+        }
       })
     ).toBe(true)
   })
@@ -392,7 +636,16 @@ describe('WorkPhoneRuntime', () => {
     })
 
     await expect(h.runtime.listPhones()).rejects.toThrow('work_phone_disabled')
-    await expect(h.runtime.confirmPhone({ phoneId: PHONE_ID, reply: false, decide: false })).rejects.toThrow('work_phone_disabled')
+    await expect(
+      h.runtime.confirmPhone({
+        phoneId: PHONE_ID,
+        phoneEpoch: 1,
+        identityKey: h.fx.phoneIdSpki,
+        approvalKey: h.fx.phoneAppSpki,
+        reply: false,
+        decide: false
+      })
+    ).rejects.toThrow('work_phone_disabled')
     await expect(h.runtime.attestPersonalProject({ projectId: 'proj-alpha' })).rejects.toThrow('work_phone_disabled')
     await expect(h.runtime.setProjectPhoneSwitch({ projectId: 'proj-alpha', enabled: true })).rejects.toThrow('work_phone_disabled')
     expect(h.rpcCalls).toEqual([])
@@ -416,7 +669,16 @@ describe('WorkPhoneRuntime', () => {
     })
 
     await expect(h.runtime.listPhones()).rejects.toThrow('work_phone_managed_restricted')
-    await expect(h.runtime.confirmPhone({ phoneId: PHONE_ID, reply: true, decide: false })).rejects.toThrow('work_phone_managed_restricted')
+    await expect(
+      h.runtime.confirmPhone({
+        phoneId: PHONE_ID,
+        phoneEpoch: 1,
+        identityKey: h.fx.phoneIdSpki,
+        approvalKey: h.fx.phoneAppSpki,
+        reply: true,
+        decide: false
+      })
+    ).rejects.toThrow('work_phone_managed_restricted')
     await expect(h.runtime.attestPersonalProject({ projectId: 'proj-alpha' })).rejects.toThrow('work_phone_managed_restricted')
     await expect(h.runtime.setProjectPhoneSwitch({ projectId: 'proj-alpha', enabled: true })).rejects.toThrow('work_phone_managed_restricted')
     expect(h.rpcCalls).toEqual([])
@@ -442,7 +704,7 @@ describe('WorkPhoneRuntime', () => {
     expect(h.managedLink.isHeld(ACCOUNT_KEY, 'phone')).toBe(true)
     expect(h.rpcCalls.map(c => c.op)).toContain('work_phone_host_set')
 
-    // 2. listPhones returns exact 6-digit pairing code and leaks no raw SPKIs.
+    // 2. listPhones returns exact 6-digit pairing code and key-epoch binding facts for confirmPhone.
     const phones = await h.runtime.listPhones()
     const expectedCode = computeWorkPhonePairingCode({
       phoneIdentitySpki: h.fx.phoneIdSpki,
@@ -457,17 +719,27 @@ describe('WorkPhoneRuntime', () => {
         phoneId: PHONE_ID,
         displayName: 'Owner iPhone',
         phoneEpoch: 1,
+        identityKey: h.fx.phoneIdSpki,
+        approvalKey: h.fx.phoneAppSpki,
+        enrollmentEpoch: 3,
         state: 'active',
         pairingCode: expectedCode,
         paired: false,
         grants: { read: false, reply: false, decide: false }
       }
     ])
-    expect(JSON.stringify(phones)).not.toContain(h.fx.phoneIdSpki)
-    expect(JSON.stringify(phones)).not.toContain(h.fx.phoneAppSpki)
 
-    // 3. confirmPhone grants read + reply and immediately renews HostStatement.
-    const afterConfirm = await h.runtime.confirmPhone({ phoneId: PHONE_ID, reply: true, decide: false })
+    // 3. confirmPhone grants read + reply when (phoneEpoch, identityKey, approvalKey) match live directory.
+    const afterConfirm = await h.runtime.confirmPhone({
+      phoneId: PHONE_ID,
+      phoneEpoch: phones[0]!.phoneEpoch,
+      identityKey: phones[0]!.identityKey,
+      approvalKey: phones[0]!.approvalKey,
+      enrollmentEpoch: phones[0]!.enrollmentEpoch,
+      pairingCode: phones[0]!.pairingCode!,
+      reply: true,
+      decide: false
+    })
     expect(afterConfirm.pairedPhones).toHaveLength(1)
     expect(afterConfirm.pairedPhones[0]).toMatchObject({
       phoneId: PHONE_ID,
@@ -678,7 +950,14 @@ describe('WorkPhoneRuntime', () => {
       })
 
       await h.runtime.start()
-      await h.runtime.confirmPhone({ phoneId: PHONE_ID, reply: false, decide: false })
+      await h.runtime.confirmPhone({
+        phoneId: PHONE_ID,
+        phoneEpoch: 1,
+        identityKey: h.fx.phoneIdSpki,
+        approvalKey: h.fx.phoneAppSpki,
+        reply: false,
+        decide: false
+      })
       await h.runtime.registerOwnerViewSession({
         accountKey: ACCOUNT_KEY,
         accountGeneration: 1,
@@ -732,7 +1011,14 @@ describe('WorkPhoneRuntime', () => {
   it('S10 account deletion wipes grants, classification cache, switches, HMAC secret, statement, session, and atum_phone_actions SQLite rows', async () => {
     const h = createHarness({ enabled: true, managed: false })
     await h.runtime.start()
-    await h.runtime.confirmPhone({ phoneId: PHONE_ID, reply: true, decide: true })
+    await h.runtime.confirmPhone({
+      phoneId: PHONE_ID,
+      phoneEpoch: 1,
+      identityKey: h.fx.phoneIdSpki,
+      approvalKey: h.fx.phoneAppSpki,
+      reply: true,
+      decide: true
+    })
     await h.runtime.attestPersonalProject({ projectId: 'proj-alpha' })
     await h.runtime.setProjectPhoneSwitch({ projectId: 'proj-alpha', enabled: true })
     await h.runtime.registerOwnerViewSession({
@@ -836,5 +1122,573 @@ describe('WorkPhoneRuntime', () => {
 
     // Unused UUID constant check keeps PHONE_ID_2 available if needed
     expect(PHONE_ID_2).toMatch(/^[0-9a-f-]+$/u)
+  })
+
+  it('P1 #2: phone-only startup acquires managed link from fresh linked:false home without aborting, and real unlink clears lifecycle', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'wpr-phone-only-'))
+    roots.push(root)
+    const fx = createCryptoHarness()
+    const secretStore = createMemorySecretStore()
+    const noHoldersCalls: string[] = []
+    const linkState = {
+      linked: false,
+      linkRevoked: false,
+      linkableHere: true,
+      managedTunnelActive: false,
+      tunnelHostname: undefined as string | undefined
+    }
+    const rpcOps: string[] = []
+    const RELAY = 'https://relay.atumplatform.com'
+
+    const mockFetch: typeof fetch = vi.fn(async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+
+      if (url.endsWith('/api/connect/link-state')) {
+        return Response.json(linkState)
+      }
+
+      if (url.endsWith('/.well-known/t3/environment')) {
+        return Response.json({ environmentId: ENV_ID })
+      }
+
+      if (url === `${RELAY}/v1/client/environment-link-challenges`) {
+        return Response.json({ challenge: 'phone-only-challenge' })
+      }
+
+      if (url.endsWith('/api/connect/link-proof')) {
+        return Response.json('phone-only-proof')
+      }
+
+      if (url === `${RELAY}/v1/client/environment-links`) {
+        return Response.json({
+          ok: true,
+          environmentId: ENV_ID,
+          relayIssuer: RELAY,
+          cloudUserId: OWNER_ID,
+          environmentCredential: 'env-cred',
+          cloudMintPublicKey: 'mint-pub',
+          endpoint: { providerKind: 'cloudflare_tunnel' },
+          endpointRuntime: { providerKind: 'cloudflare_tunnel', connectorToken: 'cf-token' }
+        })
+      }
+
+      if (url.endsWith('/api/connect/relay-config')) {
+        Object.assign(linkState, {
+          linked: true,
+          managedTunnelActive: true,
+          tunnelHostname: 'phone-only.work-tunnel.atum.test'
+        })
+
+        return Response.json({ ok: true })
+      }
+
+      return new Response('unexpected: ' + url + ' ' + String(init?.method ?? 'GET'), { status: 404 })
+    })
+
+    const managedLink = new WorkManagedLinkOwner(mockFetch, Date.now, accountKey => {
+      noHoldersCalls.push(accountKey)
+    })
+
+    const runtime = new WorkPhoneRuntime({
+      isEnabled: () => true,
+      isManaged: () => false,
+      getBinding: () => ({
+        accountKey: ACCOUNT_KEY,
+        accountGeneration: 1,
+        root,
+        owner: OWNER_ID,
+        deviceServiceId: DEVICE_ID,
+        enrollmentEpoch: 3,
+        routeEpoch: 7,
+        verifiedChild: {
+          id: 'child-phone-only',
+          origin: 'http://127.0.0.1:41055',
+          connectorToken: 'connector-phone-only'
+        },
+        enrollmentActive: true,
+        managed: false
+      }),
+      platformOrigin: () => PLATFORM_ORIGIN,
+      deviceSigner: () => fx.signer,
+      managedLink,
+      secretStore: () => secretStore,
+      ownerFetchFor: () => mockFetch,
+      connectAssertion: async () => 'connect-assertion-jwt',
+      callPlatform: async op => {
+        rpcOps.push(op)
+        if (op === 'work_phone_directory_read') {
+          return {
+            phones: [
+              {
+                phoneId: PHONE_ID,
+                displayName: 'Phone Only iPhone',
+                identityKey: fx.phoneIdSpki,
+                approvalKey: fx.phoneAppSpki,
+                epoch: 1,
+                state: 'active'
+              }
+            ]
+          }
+        }
+        if (op === 'work_project_classifications_read') {
+          return { generation: 0, records: [] }
+        }
+
+        return { ok: true }
+      },
+      readIdentity: async () => fx.identity,
+      countersign: fx.countersign,
+      listProjects: () => [],
+      fetch: mockFetch
+    })
+
+    // 1. Phone-only startup on a fresh linked:false home establishes link without self-aborting.
+    const stmt = await runtime.start()
+    expect(stmt).toBeDefined()
+    expect(stmt!.statement.endpoint).toBe('https://phone-only.work-tunnel.atum.test')
+    expect(managedLink.holders(ACCOUNT_KEY)).toEqual(['phone'])
+    expect(rpcOps).toContain('work_phone_host_set')
+    expect(noHoldersCalls).toEqual([])
+
+    // Pair a phone so we can verify real unlink wipes grants.
+    await runtime.confirmPhone({
+      phoneId: PHONE_ID,
+      phoneEpoch: 1,
+      identityKey: fx.phoneIdSpki,
+      approvalKey: fx.phoneAppSpki,
+      reply: true,
+      decide: false
+    })
+    expect(runtime.status().pairedPhones).toHaveLength(1)
+
+    // 2. Real native unlink (previously-linked home transitions to linked:false) invokes clearForLifecycle('unlink')
+    //    and runs last-holder cleanup once phone is the sole holder and releases.
+    linkState.linked = false
+    linkState.tunnelHostname = undefined
+    await runtime.notifyChanged('endpoint')
+
+    await vi.waitFor(() => {
+      expect(runtime.hostStatement.current()).toBeUndefined()
+      expect(runtime.status().pairedPhones).toEqual([])
+      expect(rpcOps).toContain('work_phone_host_clear')
+      expect(noHoldersCalls).toEqual([ACCOUNT_KEY])
+    })
+  })
+
+  it('P1 #4: eraseAccount(B) wipes only Account B and leaves Account A cached classification switches, HMAC secret, and grants 100% intact', async () => {
+    const rootA = mkdtempSync(join(tmpdir(), 'wpr-acct-a-'))
+    const rootB = mkdtempSync(join(tmpdir(), 'wpr-acct-b-'))
+    roots.push(rootA, rootB)
+
+    const ACCOUNT_A = 'a'.repeat(64)
+    const ACCOUNT_B = 'b'.repeat(64)
+    const OWNER_B = '67000000-0000-4000-8000-0000000000a2'
+    const DEVICE_B = '67000000-0000-4000-8000-0000000000d2'
+
+    const fx = createCryptoHarness()
+    const storeA = createMemorySecretStore()
+    const storeB = createMemorySecretStore()
+    const managedLink = new WorkManagedLinkOwner()
+    let classGen = 0
+    const classificationsA: Record<string, unknown>[] = []
+
+    const bindingA: WorkPhoneRuntimeBinding = {
+      accountKey: ACCOUNT_A,
+      accountGeneration: 1,
+      root: rootA,
+      owner: OWNER_ID,
+      deviceServiceId: DEVICE_ID,
+      enrollmentEpoch: 3,
+      routeEpoch: 7,
+      verifiedChild: { id: 'child-a', origin: 'http://127.0.0.1:41061', connectorToken: 'tok-a' },
+      enrollmentActive: true,
+      managed: false
+    }
+    const bindingB: WorkPhoneRuntimeBinding = {
+      accountKey: ACCOUNT_B,
+      accountGeneration: 2,
+      root: rootB,
+      owner: OWNER_B,
+      deviceServiceId: DEVICE_B,
+      enrollmentEpoch: 1,
+      routeEpoch: 1,
+      verifiedChild: { id: 'child-b', origin: 'http://127.0.0.1:41062', connectorToken: 'tok-b' },
+      enrollmentActive: true,
+      managed: false
+    }
+    let currentBinding: WorkPhoneRuntimeBinding = bindingA
+
+    const mockFetch: typeof fetch = vi.fn(async input => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+      if (url.endsWith('/api/connect/link-state')) {
+        return Response.json({ linked: true, linkRevoked: false, tunnelHostname: 'mac-ab.work-tunnel.atum.test' })
+      }
+
+      return Response.json({ ok: true })
+    })
+
+    const runtime = new WorkPhoneRuntime({
+      isEnabled: () => true,
+      isManaged: () => false,
+      getBinding: () => currentBinding,
+      platformOrigin: () => PLATFORM_ORIGIN,
+      deviceSigner: () => fx.signer,
+      managedLink,
+      secretStore: acct => (acct.key === ACCOUNT_A ? storeA : storeB),
+      ownerFetchFor: () => mockFetch,
+      callPlatform: async (op, body) => {
+        if (op === 'work_phone_directory_read') {
+          return {
+            phones: [
+              {
+                phoneId: PHONE_ID,
+                displayName: 'Account A Phone',
+                identityKey: fx.phoneIdSpki,
+                approvalKey: fx.phoneAppSpki,
+                epoch: 1,
+                state: 'active'
+              }
+            ]
+          }
+        }
+        if (op === 'work_project_classifications_read') {
+          return { generation: classGen, records: classificationsA }
+        }
+        if (op === 'work_project_classify') {
+          const att = body.attestation as {
+            deviceServiceId: string
+            environmentId: string
+            projectId: string
+            workspaceDigest: string
+          }
+          classGen += 1
+          const record = {
+            deviceServiceId: att.deviceServiceId,
+            environmentId: att.environmentId,
+            projectId: att.projectId,
+            workspaceDigest: att.workspaceDigest,
+            classification: 'personal',
+            basis: 'owner_attested',
+            generation: classGen,
+            attestedAt: new Date().toISOString(),
+            updatedAt: new Date().toISOString()
+          }
+          classificationsA.push(record)
+
+          return { record }
+        }
+
+        return { ok: true }
+      },
+      readIdentity: async () => fx.identity,
+      countersign: fx.countersign,
+      listProjects: () => [{ projectId: 'proj-a', title: 'Project A', canonicalWorkspaceRoot: join(rootA, 'proj-a') }],
+      fetch: mockFetch
+    })
+
+    // 1. Account A populates grantStore + classificationStore (switches + workspace HMAC secret).
+    await runtime.start()
+    await runtime.confirmPhone({
+      phoneId: PHONE_ID,
+      phoneEpoch: 1,
+      identityKey: fx.phoneIdSpki,
+      approvalKey: fx.phoneAppSpki,
+      reply: true,
+      decide: false
+    })
+    await runtime.attestPersonalProject({ projectId: 'proj-a' })
+    await runtime.setProjectPhoneSwitch({ projectId: 'proj-a', enabled: true })
+
+    const grantsSnapshotA = storeA.get(WORK_PHONE_GRANTS_STORE_KEY)
+    const switchesSnapshotA = storeA.get(WORK_PHONE_SWITCHES_STORE_KEY)
+    const hmacSnapshotA = storeA.get(WORK_PHONE_WORKSPACE_SECRET_STORE_KEY)
+    expect(grantsSnapshotA).toBeDefined()
+    expect(switchesSnapshotA).toBeDefined()
+    expect(hmacSnapshotA).toBeDefined()
+
+    // Seed Account B's on-disk stores + SQLite atum_phone_actions.
+    storeB.set(WORK_PHONE_GRANTS_STORE_KEY, '{"version":1,"b":true}')
+    storeB.set(WORK_PHONE_SWITCHES_STORE_KEY, '{"version":1,"b":true}')
+    storeB.set(WORK_PHONE_WORKSPACE_SECRET_STORE_KEY, 'secret-b-hmac')
+    const pathsB = workSessionPaths({ root: rootB })
+    mkdirSync(pathsB.userdata, { recursive: true })
+    const dbB = new DatabaseSync(pathsB.database)
+    dbB.exec(`
+      CREATE TABLE atum_phone_actions (key TEXT PRIMARY KEY, kind TEXT, outcome TEXT);
+      INSERT INTO atum_phone_actions VALUES ('b:reply:1', 'reply', '{"state":"done"}');
+    `)
+    dbB.close()
+
+    // 2. Account B becomes the active binding while runtime still holds Account A's cached stores!
+    currentBinding = bindingB
+    const reportB = await runtime.eraseAccount({
+      accountKey: ACCOUNT_B,
+      root: rootB,
+      deviceServiceId: DEVICE_B
+    })
+
+    // 3. Account B is wiped cleanly.
+    expect(reportB).toMatchObject({ accountKey: ACCOUNT_B, grantsErased: true, classificationErased: true, actionsDeleted: 1 })
+    expect(storeB.get(WORK_PHONE_GRANTS_STORE_KEY)).toBeUndefined()
+    expect(storeB.get(WORK_PHONE_SWITCHES_STORE_KEY)).toBeUndefined()
+    expect(storeB.get(WORK_PHONE_WORKSPACE_SECRET_STORE_KEY)).toBeUndefined()
+
+    // 4. Account A's cached switches, workspace HMAC secret, and grants remain 100% intact!
+    expect(storeA.get(WORK_PHONE_GRANTS_STORE_KEY)).toBe(grantsSnapshotA)
+    expect(storeA.get(WORK_PHONE_SWITCHES_STORE_KEY)).toBe(switchesSnapshotA)
+    expect(storeA.get(WORK_PHONE_WORKSPACE_SECRET_STORE_KEY)).toBe(hmacSnapshotA)
+
+    currentBinding = bindingA
+    const statusA = runtime.status()
+    expect(statusA.pairedPhones).toHaveLength(1)
+    expect(statusA.projects[0]).toMatchObject({ projectId: 'proj-a', classification: 'personal', phoneEnabled: true, inScope: true })
+  })
+
+  it('P1 #5: uncertain-commit in-flight or lost-response owner-session POST still sends conditional scoped DELETE without disturbing newer session', async () => {
+    const requests: { method: string; url: string; body: unknown }[] = []
+    let blockFirstPost = true
+    let failNextPost = false
+    let firstPostSignal: AbortSignal | undefined
+    let releaseFirstPost: (() => void) | undefined
+
+    const mockFetch: typeof fetch = vi.fn(async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+      const method = (init?.method ?? 'GET').toUpperCase()
+      const parsedBody = typeof init?.body === 'string' ? JSON.parse(init.body) : null
+      requests.push({ method, url, body: parsedBody })
+
+      if (method === 'POST' && blockFirstPost) {
+        blockFirstPost = false
+        firstPostSignal = init?.signal ?? undefined
+
+        return new Promise<Response>((resolve, reject) => {
+          releaseFirstPost = () => resolve(Response.json({ ok: true }))
+          firstPostSignal?.addEventListener('abort', () => reject(firstPostSignal?.reason ?? new Error('aborted')), {
+            once: true
+          })
+        })
+      }
+
+      if (method === 'POST' && failNextPost) {
+        failNextPost = false
+        throw new TypeError('lost response after commit')
+      }
+
+      return Response.json({ ok: true })
+    })
+
+    const root = mkdtempSync(join(tmpdir(), 'wpr-owner-sess-'))
+    roots.push(root)
+    const fx = createCryptoHarness()
+    let activeChild = { id: 'child-1', origin: 'http://127.0.0.1:41071', connectorToken: 'tok-1' }
+
+    const runtime = new WorkPhoneRuntime({
+      isEnabled: () => true,
+      isManaged: () => false,
+      getBinding: () => ({
+        accountKey: ACCOUNT_KEY,
+        accountGeneration: 1,
+        root,
+        owner: OWNER_ID,
+        deviceServiceId: DEVICE_ID,
+        enrollmentEpoch: 3,
+        routeEpoch: 7,
+        verifiedChild: activeChild,
+        enrollmentActive: true,
+        managed: false
+      }),
+      platformOrigin: () => PLATFORM_ORIGIN,
+      deviceSigner: () => fx.signer,
+      managedLink: new WorkManagedLinkOwner(),
+      secretStore: () => createMemorySecretStore(),
+      ownerFetchFor: () => mockFetch,
+      callPlatform: async () => ({ ok: true }),
+      readIdentity: async () => fx.identity,
+      countersign: fx.countersign,
+      fetch: mockFetch
+    })
+
+    // (a) Abort an in-flight POST via clearOwnerViewSession -> sends conditional DELETE scoped to sess-in-flight-1 & child-1.
+    const inFlight = runtime.registerOwnerViewSession({
+      accountKey: ACCOUNT_KEY,
+      accountGeneration: 1,
+      childId: 'child-1',
+      workOrigin: 'http://127.0.0.1:41071',
+      viewSessionId: async () => 'sess-in-flight-1'
+    })
+    await vi.waitFor(() => expect(firstPostSignal).toBeDefined())
+    await runtime.clearOwnerViewSession()
+    expect(await inFlight).toBe('aborted')
+    releaseFirstPost?.()
+
+    const firstDeletes = requests.filter(r => r.method === 'DELETE')
+    expect(firstDeletes).toHaveLength(1)
+    expect(firstDeletes[0]!.url).toContain('sessionId=sess-in-flight-1')
+    expect(firstDeletes[0]!.url).toContain('childId=child-1')
+    expect(firstDeletes[0]!.body).toEqual({ sessionId: 'sess-in-flight-1', childId: 'child-1' })
+
+    // (b) Lost-response POST (uncertain commit) still triggers conditional DELETE on subsequent clear.
+    requests.length = 0
+    failNextPost = true
+    const lost = await runtime.registerOwnerViewSession({
+      accountKey: ACCOUNT_KEY,
+      accountGeneration: 1,
+      childId: 'child-1',
+      workOrigin: 'http://127.0.0.1:41071',
+      viewSessionId: async () => 'sess-lost-2'
+    })
+    expect(lost).toBe('failed')
+    expect(runtime.currentOwnerViewSession()).toBeUndefined()
+    await runtime.clearOwnerViewSession()
+
+    const lostDeletes = requests.filter(r => r.method === 'DELETE')
+    expect(lostDeletes).toHaveLength(1)
+    expect(lostDeletes[0]!.url).toContain('sessionId=sess-lost-2')
+    expect(lostDeletes[0]!.url).toContain('childId=child-1')
+    expect(lostDeletes[0]!.body).toEqual({ sessionId: 'sess-lost-2', childId: 'child-1' })
+
+    // (c) Superseding an in-flight POST with a newer session on child-2 sends conditional DELETE ONLY for old session/child.
+    requests.length = 0
+    blockFirstPost = true
+    firstPostSignal = undefined
+    const oldRegister = runtime.registerOwnerViewSession({
+      accountKey: ACCOUNT_KEY,
+      accountGeneration: 1,
+      childId: 'child-1',
+      workOrigin: 'http://127.0.0.1:41071',
+      viewSessionId: async () => 'sess-old-3'
+    })
+    await vi.waitFor(() => expect(firstPostSignal).toBeDefined())
+
+    activeChild = { id: 'child-2', origin: 'http://127.0.0.1:41072', connectorToken: 'tok-2' }
+    const newRegister = await runtime.registerOwnerViewSession({
+      accountKey: ACCOUNT_KEY,
+      accountGeneration: 1,
+      childId: 'child-2',
+      workOrigin: 'http://127.0.0.1:41072',
+      viewSessionId: async () => 'sess-new-4'
+    })
+    expect(await oldRegister).toBe('aborted')
+    expect(newRegister).toBe('registered')
+    expect(runtime.currentOwnerViewSession()).toMatchObject({ childId: 'child-2', sessionId: 'sess-new-4' })
+
+    await vi.waitFor(() => {
+      const scopedDeletes = requests.filter(r => r.method === 'DELETE')
+      expect(scopedDeletes).toHaveLength(1)
+      expect(scopedDeletes[0]!.url).toContain('http://127.0.0.1:41071')
+      expect(scopedDeletes[0]!.url).toContain('sessionId=sess-old-3')
+      expect(scopedDeletes[0]!.url).toContain('childId=child-1')
+      expect(scopedDeletes[0]!.body).toEqual({ sessionId: 'sess-old-3', childId: 'child-1' })
+    })
+  })
+
+  it('P1 #6: confirmPhone rejects and writes ZERO grant rows if phoneEpoch, identityKey, approvalKey, or enrollmentEpoch rotated since listPhones', async () => {
+    const h = createHarness({ enabled: true, managed: false })
+    await h.runtime.start()
+
+    const listed = await h.runtime.listPhones()
+    expect(listed).toHaveLength(1)
+    const displayed = listed[0]!
+
+    const altIdSpki = generateKeyPairSync('ec', { namedCurve: 'prime256v1' })
+      .publicKey.export({ type: 'spki', format: 'der' })
+      .toString('base64url')
+    const altAppSpki = generateKeyPairSync('ec', { namedCurve: 'prime256v1' })
+      .publicKey.export({ type: 'spki', format: 'der' })
+      .toString('base64url')
+
+    // Case 1: Platform rotated phoneEpoch between listPhones and confirmPhone.
+    h.setDirectory([
+      {
+        phoneId: PHONE_ID,
+        displayName: 'Owner iPhone',
+        identityKey: displayed.identityKey,
+        approvalKey: displayed.approvalKey,
+        epoch: displayed.phoneEpoch + 1,
+        state: 'active'
+      }
+    ])
+    await expect(
+      h.runtime.confirmPhone({
+        phoneId: displayed.phoneId,
+        phoneEpoch: displayed.phoneEpoch,
+        identityKey: displayed.identityKey,
+        approvalKey: displayed.approvalKey,
+        reply: true,
+        decide: false
+      })
+    ).rejects.toThrow('work_phone_key_rotated')
+    expect(h.runtime.status().pairedPhones).toEqual([])
+    expect(h.secretStore.get(WORK_PHONE_GRANTS_STORE_KEY)).toBeUndefined()
+
+    // Case 2: Platform rotated identityKey between listPhones and confirmPhone.
+    h.setDirectory([
+      {
+        phoneId: PHONE_ID,
+        displayName: 'Owner iPhone',
+        identityKey: altIdSpki,
+        approvalKey: displayed.approvalKey,
+        epoch: displayed.phoneEpoch,
+        state: 'active'
+      }
+    ])
+    await expect(
+      h.runtime.confirmPhone({
+        phoneId: displayed.phoneId,
+        phoneEpoch: displayed.phoneEpoch,
+        identityKey: displayed.identityKey,
+        approvalKey: displayed.approvalKey,
+        reply: true,
+        decide: false
+      })
+    ).rejects.toThrow('work_phone_key_rotated')
+    expect(h.runtime.status().pairedPhones).toEqual([])
+
+    // Case 3: Platform rotated approvalKey between listPhones and confirmPhone.
+    h.setDirectory([
+      {
+        phoneId: PHONE_ID,
+        displayName: 'Owner iPhone',
+        identityKey: displayed.identityKey,
+        approvalKey: altAppSpki,
+        epoch: displayed.phoneEpoch,
+        state: 'active'
+      }
+    ])
+    await expect(
+      h.runtime.confirmPhone({
+        phoneId: PHONE_ID,
+        phoneEpoch: displayed.phoneEpoch,
+        identityKey: displayed.identityKey,
+        approvalKey: displayed.approvalKey,
+        reply: true,
+        decide: false
+      })
+    ).rejects.toThrow('work_phone_key_rotated')
+    expect(h.runtime.status().pairedPhones).toEqual([])
+
+    // Case 4: Matching live directory succeeds and writes grants.
+    h.setDirectory([
+      {
+        phoneId: PHONE_ID,
+        displayName: 'Owner iPhone',
+        identityKey: displayed.identityKey,
+        approvalKey: displayed.approvalKey,
+        epoch: displayed.phoneEpoch,
+        state: 'active'
+      }
+    ])
+    const confirmed = await h.runtime.confirmPhone({
+      phoneId: displayed.phoneId,
+      phoneEpoch: displayed.phoneEpoch,
+      identityKey: displayed.identityKey,
+      approvalKey: displayed.approvalKey,
+      enrollmentEpoch: displayed.enrollmentEpoch,
+      pairingCode: displayed.pairingCode!,
+      reply: true,
+      decide: false
+    })
+    expect(confirmed.pairedPhones).toHaveLength(1)
+    expect(confirmed.pairedPhones[0]).toMatchObject({ phoneId: PHONE_ID, phoneEpoch: 1, read: true, reply: true, decide: false })
   })
 })

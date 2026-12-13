@@ -268,6 +268,11 @@ const bridge: MatrixUiBridge = {
       ipcRenderer.invoke(MATRIX_WORK_PHONE_IPC.request, {
         kind: 'confirmPhone',
         phoneId: input.phoneId,
+        phoneEpoch: input.phoneEpoch,
+        identityKey: input.identityKey,
+        approvalKey: input.approvalKey,
+        ...(input.enrollmentEpoch !== undefined ? { enrollmentEpoch: input.enrollmentEpoch } : {}),
+        ...(input.pairingCode !== undefined ? { pairingCode: input.pairingCode } : {}),
         reply: input.reply,
         decide: input.decide
       }),

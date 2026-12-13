@@ -18560,6 +18560,8 @@ function endChatSession(): Promise<void> {
     resetDeviceControlReadyChecks()
     deviceControlOwner = undefined
     matrixDeviceStopFence?.('sign_out')
+    // RD-7 §7.1: synchronously fence Work phone admission & clear statement BEFORE awaiting SSH disconnect.
+    work?.beginSignOut(deviceIdentity?.enrollment()?.deviceServiceId)
     agentComputer?.stop()
     await nativeMacSsh?.disconnect().catch(() => console.warn('[Device] native SSH revoke pending after session end'))
     const workDevice = deviceIdentity?.enrollment()?.deviceServiceId
@@ -28261,11 +28263,16 @@ async function start() {
             // WS-4: a local Stop already ran above the operation lock; now that sign-out is really
             // happening, fence with sign_out FIRST, synchronously, before any await (account epoch bump).
             matrixDeviceStopFence?.('sign_out')
+            // RD-7 §7.1: synchronously fence Work phone admission, clear active statement & grants, and
+            // bump scope hub BEFORE awaiting SSH disconnect.
+            const signOutAccountKey = account.appScope()?.accountKey
+            const preSignOutWorkDevice = deviceIdentity?.enrollment()?.deviceServiceId
+            work?.beginSignOut(preSignOutWorkDevice)
             agentComputer?.stop()
             // S1 WS-3b: the device fence comes first and is synchronous: the account epoch moves on
             // and the hub connection closes with a signed Stop (WS-4's stop.ts joins it here).
             await nativeMacSsh?.disconnect()
-            const workDevice = deviceIdentity?.enrollment()?.deviceServiceId
+            const workDevice = deviceIdentity?.enrollment()?.deviceServiceId ?? preSignOutWorkDevice
             deviceIdentity?.signOut('sign_out')
             const workRetirement = retireWork(workDevice)
             await ownPresence.offline()
@@ -28361,6 +28368,16 @@ async function start() {
             // Work first, while its server still runs: the assistants' route is cut and what they started is
             // stopped before the account is revoked. A slow server must not hold the sign-out for ever.
             await workRetirement
+            // RD-7 S10 (§8.2): explicit local account wipe ("forget recovery key / remove account from this Mac")
+            // erases per-account phone grants, switches, workspace HMAC secret, and `atum_phone_actions` rows.
+            // Note: Settings › Account › Delete Account (`src/matrix/legal-settings.tsx`) currently opens a
+            // `mailto:` support draft with no in-app server-confirmed deletion endpoint yet; any future
+            // server-confirmed account-deletion handler must also invoke `work?.eraseAccount(...)`.
+            if (request.forgetKey === true && signOutAccountKey) {
+              await work?.eraseAccount({ accountKey: signOutAccountKey, deviceServiceId: workDevice }).catch(() => {
+                console.warn('[Matrix] work_phone_erase_failed')
+              })
+            }
             await account.signOut(async (identity, agentIdentity, others) => {
               await stopSdk()
 
@@ -28437,8 +28454,15 @@ async function start() {
         if (request.kind === 'signOut') {
           // Vault read/write can fail before closeDevice is reached. Local SDK
           // access still closes; never let its next snapshot undo pending logout.
+          const fallbackAccountKey = account.appScope()?.accountKey
+          const fallbackWorkDevice = deviceIdentity?.enrollment()?.deviceServiceId
           rosterSnapshotCache?.clear()
-          await retireWork()
+          await retireWork(fallbackWorkDevice)
+          if (request.forgetKey === true && fallbackAccountKey) {
+            await work?.eraseAccount({ accountKey: fallbackAccountKey, deviceServiceId: fallbackWorkDevice }).catch(() => {
+              console.warn('[Matrix] work_phone_erase_failed')
+            })
+          }
           await stopSdk()
           await forgetAgents()
         }

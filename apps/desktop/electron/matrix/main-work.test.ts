@@ -2320,7 +2320,17 @@ describe('createMatrixWork', () => {
         expect(listed).toHaveLength(1)
         expect(listed[0]!.pairingCode).toMatch(/^[0-9]{6}$/u)
 
-        const afterPair = (await phoneIpc({ kind: 'confirmPhone', phoneId: PHONE_ID, reply: true, decide: false })) as WorkPhoneStatusSnapshot
+        const afterPair = (await phoneIpc({
+          kind: 'confirmPhone',
+          phoneId: PHONE_ID,
+          phoneEpoch: listed[0]!.phoneEpoch,
+          identityKey: listed[0]!.identityKey,
+          approvalKey: listed[0]!.approvalKey,
+          enrollmentEpoch: listed[0]!.enrollmentEpoch,
+          pairingCode: listed[0]!.pairingCode!,
+          reply: true,
+          decide: false
+        })) as WorkPhoneStatusSnapshot
         expect(afterPair.pairedPhones).toHaveLength(1)
         const grantGen = afterPair.pairedPhones[0]!.generation
 
@@ -2392,7 +2402,15 @@ describe('createMatrixWork', () => {
         expect(platformCalls.some(c => c.op === 'work_phone_host_clear')).toBe(true)
 
         // Re-pair and test device_revoke synchronous clear.
-        await phoneIpc({ kind: 'confirmPhone', phoneId: PHONE_ID, reply: false, decide: false })
+        await phoneIpc({
+          kind: 'confirmPhone',
+          phoneId: PHONE_ID,
+          phoneEpoch: listed[0]!.phoneEpoch,
+          identityKey: listed[0]!.identityKey,
+          approvalKey: listed[0]!.approvalKey,
+          reply: false,
+          decide: false
+        })
         expect(((await phoneIpc({ kind: 'status' })) as WorkPhoneStatusSnapshot).statement.active).toBe(true)
 
         blockHostClear = true
@@ -2574,5 +2592,414 @@ describe('createMatrixWork', () => {
         }
       }
     )
+
+    it('P1 #3: beginSignOut synchronously fences phone admission, clears statement, and bumps scope BEFORE async SSH teardown settles', async () => {
+      const fx = createPhoneCrypto()
+      const realFetch = globalThis.fetch
+      let releaseHostClear: (() => void) | undefined
+      let blockHostClear = false
+      const activeScope: { accountKey: string; generation: number } | null = { accountKey: 'a'.repeat(64), generation: 1 }
+
+      const mockFetch = vi.fn<typeof fetch>(async (input, init) => {
+        const url = String(input)
+
+        if (url === `${PLATFORM_ORIGIN}/api/work/phone/jwks`) {
+          return Response.json(fx.jwksDoc)
+        }
+
+        if (url.startsWith('http://127.0.0.1:34313/api/connect/link-state')) {
+          return Response.json({ linked: true, linkableHere: false, tunnelHostname: 'mac-so.work-tunnel.atum.test' })
+        }
+
+        if (url.startsWith('http://127.0.0.1:')) {
+          return realFetch(input, init)
+        }
+
+        const body = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : {}
+        const op = String(body.operation ?? '')
+
+        if (op === 'work_phone_directory_read') {
+          return Response.json({
+            phones: [
+              {
+                phoneId: PHONE_ID,
+                displayName: 'SignOut Phone',
+                identityKey: fx.phoneIdSpki,
+                approvalKey: fx.phoneAppSpki,
+                epoch: 1,
+                state: 'active'
+              }
+            ]
+          })
+        }
+
+        if (op === 'work_project_classifications_read') {
+          return Response.json({ generation: 0, records: [] })
+        }
+
+        if (op === 'work_phone_host_clear' && blockHostClear) {
+          await new Promise<void>(resolve => { releaseHostClear = resolve })
+        }
+
+        return Response.json({ ok: true })
+      })
+
+      const { work, deps } = build({
+        scope: () => activeScope,
+        deviceSigner: () => fx.signer,
+        workPhoneEnabled: () => true,
+        workPhoneManaged: () => false,
+        workPhoneFetch: mockFetch,
+        workPhoneReadIdentity: async () => fx.identity,
+        workPhoneCountersign: fx.countersign
+      }, true)
+
+      const accountRoot = join(deps.userData, 'work-accounts', 'a'.repeat(32))
+      const paths = workSessionPaths({ root: accountRoot })
+      let capturedEnv: Record<string, string> | undefined
+      let liveIncarnation: WorkIncarnation | undefined
+
+      vi.spyOn(WorkHost.prototype, 'current').mockImplementation(() => liveIncarnation)
+      vi.spyOn(WorkHost.prototype, 'start').mockImplementation(async function (this: unknown) {
+        const options = (this as {
+          options: {
+            prepare?(signal: AbortSignal): Promise<void>
+            gatewayEnvironment(): Record<string, string>
+            ready?(): void
+          }
+        }).options
+        await options.prepare?.(new AbortController().signal)
+        capturedEnv = options.gatewayEnvironment()
+        liveIncarnation = {
+          id: 'phone-signout-fence',
+          accountKey: 'a'.repeat(64),
+          generation: 1,
+          origin: 'http://127.0.0.1:34313',
+          home: paths.home,
+          pid: 513,
+          exited: new Promise(() => {}),
+          takePairingUrl: () => undefined,
+          desktopBootstrapToken: () => 'loopback-so-token'
+        }
+        options.ready?.()
+
+        return liveIncarnation
+      })
+      vi.spyOn(WorkHost.prototype, 'stop').mockResolvedValue(undefined)
+      vi.spyOn(WorkT3McpPublication.prototype, 'refresh').mockResolvedValue(undefined)
+      vi.spyOn(WorkT3McpPublication.prototype, 'clear').mockResolvedValue(undefined)
+      vi.spyOn(modelDefault, 'watchWorkModelDefault').mockReturnValue({ ready: Promise.resolve(), refresh: new Promise(() => {}) })
+      vi.stubGlobal('fetch', mockFetch)
+
+      try {
+        await work.activate()
+        await vi.waitFor(async () => {
+          const st = (await phoneIpc({ kind: 'status' })) as WorkPhoneStatusSnapshot
+          expect(st.statement.active).toBe(true)
+        })
+
+        const listed = (await phoneIpc({ kind: 'listPhones' })) as WorkPhoneDirectoryPhone[]
+        const paired = (await phoneIpc({
+          kind: 'confirmPhone',
+          phoneId: PHONE_ID,
+          phoneEpoch: listed[0]!.phoneEpoch,
+          identityKey: listed[0]!.identityKey,
+          approvalKey: listed[0]!.approvalKey,
+          reply: true,
+          decide: false
+        })) as WorkPhoneStatusSnapshot
+        const grantGen = paired.pairedPhones[0]!.generation
+
+        const connectorOrigin = new URL(capturedEnv!.ATUM_WORK_CONNECTOR_URL!).origin
+        const connectorToken = capturedEnv!.ATUM_WORK_CONNECTOR_TOKEN!
+
+        // Verify admission succeeds BEFORE sign-out begins.
+        const nowSec = Math.floor(Date.now() / 1_000)
+        const makeAssertion = (jti: string) =>
+          fx.signAssertion({
+            iss: PLATFORM_ORIGIN,
+            aud: `atum-work-phone:${DEVICE_ID}`,
+            sub: OWNER_ID,
+            iat: nowSec,
+            exp: nowSec + 60,
+            jti,
+            space: 'personal',
+            purpose: 'read',
+            mac: { id: DEVICE_ID, epoch: 1, route: 1 },
+            env: ENV_ID,
+            phone: { id: PHONE_ID, epoch: 1 },
+            cnf: { jkt: fx.phoneIdKid },
+            grant_gen: grantGen,
+            cls_gen: 0
+          })
+
+        const beforeAdmit = await realFetch(`${connectorOrigin}/phone-admission`, {
+          headers: {
+            authorization: `Bearer ${connectorToken}`,
+            'x-atum-work-phone-assertion': makeAssertion('67000000-0000-4000-8000-0000000000c1'),
+            'x-atum-work-phone-method': 'GET',
+            'x-atum-work-phone-path': '/atum/phone/v1/threads'
+          }
+        })
+        expect(beforeAdmit.status).toBe(200)
+
+        // Read current scope generation and open a long-poll BEFORE beginSignOut.
+        const scopeSnap = (await (
+          await realFetch(`${connectorOrigin}/phone-scope?after=0&wait=0`, {
+            headers: { authorization: `Bearer ${connectorToken}` }
+          })
+        ).json()) as { scope: number }
+        const scopePoll = realFetch(`${connectorOrigin}/phone-scope?after=${scopeSnap.scope}&wait=5`, {
+          headers: { authorization: `Bearer ${connectorToken}` }
+        })
+
+        // Simulate main.ts signOut: call work.beginSignOut() synchronously BEFORE awaiting slow SSH teardown!
+        blockHostClear = true
+        let finishSshDisconnect!: () => void
+        const sshDisconnect = new Promise<void>(resolve => { finishSshDisconnect = resolve })
+
+        work.beginSignOut(DEVICE_ID)
+
+        // BEFORE sshDisconnect settles AND BEFORE work.retire() is called:
+        // 1. Active statement is immediately cleared and binding is immediately fenced.
+        const fencedStatus = (await phoneIpc({ kind: 'status' })) as WorkPhoneStatusSnapshot
+        expect(fencedStatus.bound).toBe(false)
+        expect(fencedStatus.statement.active).toBe(false)
+        expect(fencedStatus.pairedPhones).toEqual([])
+
+        // 2. Scope generation already bumped and woke the waiting long-poll!
+        const scopeRes = await scopePoll
+        expect(scopeRes.status).toBe(200)
+        const wokeBody = (await scopeRes.json()) as { scope: number; changed: boolean }
+        expect(wokeBody.changed).toBe(true)
+        expect(wokeBody.scope).toBeGreaterThan(scopeSnap.scope)
+
+        // 3. Phone admission fails closed immediately while SSH teardown is still pending!
+        const duringSshAdmit = await realFetch(`${connectorOrigin}/phone-admission`, {
+          headers: {
+            authorization: `Bearer ${connectorToken}`,
+            'x-atum-work-phone-assertion': makeAssertion('67000000-0000-4000-8000-0000000000c2'),
+            'x-atum-work-phone-method': 'GET',
+            'x-atum-work-phone-path': '/atum/phone/v1/threads'
+          }
+        })
+        expect(duringSshAdmit.status).toBe(403)
+
+        // Now settle async SSH teardown and complete work.retire().
+        finishSshDisconnect()
+        await sshDisconnect
+        const retiring = work.retire(DEVICE_ID)
+        await vi.waitFor(() => expect(releaseHostClear).toBeDefined())
+        releaseHostClear!()
+        await retiring
+      } finally {
+        blockHostClear = false
+        releaseHostClear?.()
+        vi.unstubAllGlobals()
+        await work.quit().catch(() => undefined)
+      }
+    })
+
+    it('P1 #2: wires shared WorkManagedLinkOwner last-holder cleanup (only after both MCP & Phone release) and propagates MCP linkRevoked unlink to Phone', async () => {
+      const fx = createPhoneCrypto()
+      const realFetch = globalThis.fetch
+      const releasedAccounts: string[] = []
+      const linkState = { linked: true, linkRevoked: false, linkableHere: false, tunnelHostname: 'mac-link.work-tunnel.atum.test' }
+
+      const mockFetch = vi.fn<typeof fetch>(async (input, init) => {
+        const url = String(input)
+
+        if (url.startsWith('http://127.0.0.1:34314/api/connect/link-state')) {
+          return Response.json(linkState)
+        }
+
+        if (url.startsWith('http://127.0.0.1:')) {
+          return realFetch(input, init)
+        }
+
+        const body = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : {}
+        const op = String(body.operation ?? '')
+
+        if (op === 'work_phone_directory_read') {
+          return Response.json({
+            phones: [
+              {
+                phoneId: PHONE_ID,
+                displayName: 'Shared Link Phone',
+                identityKey: fx.phoneIdSpki,
+                approvalKey: fx.phoneAppSpki,
+                epoch: 1,
+                state: 'active'
+              }
+            ]
+          })
+        }
+
+        if (op === 'work_project_classifications_read') {
+          return Response.json({ generation: 0, records: [] })
+        }
+
+        return Response.json({ ok: true })
+      })
+
+      const { work, deps } = build({
+        deviceSigner: () => fx.signer,
+        workPhoneEnabled: () => true,
+        workPhoneManaged: () => false,
+        workPhoneFetch: mockFetch,
+        workPhoneReadIdentity: async () => fx.identity,
+        workPhoneCountersign: fx.countersign,
+        onWorkManagedLinkReleased: accountKey => {
+          releasedAccounts.push(accountKey)
+        }
+      }, true)
+
+      const accountRoot = join(deps.userData, 'work-accounts', 'a'.repeat(32))
+      const paths = workSessionPaths({ root: accountRoot })
+      let liveIncarnation: WorkIncarnation | undefined
+      let capturedLinkOwner: ReturnType<WorkT3McpPublication['linkOwner']> | undefined
+
+      vi.spyOn(WorkT3McpPublication.prototype, 'refresh').mockImplementation(async function (
+        this: WorkT3McpPublication,
+        target
+      ) {
+        capturedLinkOwner = this.linkOwner()
+        await capturedLinkOwner.hold('mcp', {
+          accountKey: target.accountKey,
+          store: target.store,
+          workOrigin: target.workOrigin,
+          ownerFetch: mockFetch,
+          assertion: target.assertion,
+          current: target.current,
+          signal: new AbortController().signal
+        })
+      })
+      vi.spyOn(WorkT3McpPublication.prototype, 'clear').mockImplementation(async function (
+        this: WorkT3McpPublication,
+        target
+      ) {
+        await this.linkOwner().release('mcp', { accountKey: target.accountKey })
+      })
+      vi.spyOn(WorkHost.prototype, 'current').mockImplementation(() => liveIncarnation)
+      vi.spyOn(WorkHost.prototype, 'start').mockImplementation(async function (this: unknown) {
+        const options = (this as {
+          options: {
+            prepare?(signal: AbortSignal): Promise<void>
+            gatewayEnvironment(): Record<string, string>
+            ready?(): void
+          }
+        }).options
+        await options.prepare?.(new AbortController().signal)
+        options.gatewayEnvironment()
+        liveIncarnation = {
+          id: 'phone-shared-link',
+          accountKey: 'a'.repeat(64),
+          generation: 1,
+          origin: 'http://127.0.0.1:34314',
+          home: paths.home,
+          pid: 514,
+          exited: new Promise(() => {}),
+          takePairingUrl: () => undefined,
+          desktopBootstrapToken: () => 'loopback-link-token'
+        }
+        options.ready?.()
+
+        return liveIncarnation
+      })
+      vi.spyOn(WorkHost.prototype, 'stop').mockResolvedValue(undefined)
+      vi.spyOn(modelDefault, 'watchWorkModelDefault').mockReturnValue({ ready: Promise.resolve(), refresh: new Promise(() => {}) })
+      vi.stubGlobal('fetch', mockFetch)
+
+      try {
+        await work.activate()
+        await vi.waitFor(() => {
+          expect(capturedLinkOwner?.holders('a'.repeat(64))).toEqual(['mcp', 'phone'])
+        })
+
+        const listed = (await phoneIpc({ kind: 'listPhones' })) as WorkPhoneDirectoryPhone[]
+        await phoneIpc({
+          kind: 'confirmPhone',
+          phoneId: PHONE_ID,
+          phoneEpoch: listed[0]!.phoneEpoch,
+          identityKey: listed[0]!.identityKey,
+          approvalKey: listed[0]!.approvalKey,
+          reply: false,
+          decide: false
+        })
+        expect(((await phoneIpc({ kind: 'status' })) as WorkPhoneStatusSnapshot).pairedPhones).toHaveLength(1)
+
+        // 1. Shared WorkManagedLinkOwner last-holder cleanup runs ONLY after BOTH MCP and Phone release.
+        await capturedLinkOwner!.release('mcp', { accountKey: 'a'.repeat(64) })
+        expect(capturedLinkOwner!.holders('a'.repeat(64))).toEqual(['phone'])
+        expect(releasedAccounts).toEqual([])
+
+        // Re-acquire MCP so both hold, then release Phone alone -> still held by MCP, no cleanup yet.
+        await capturedLinkOwner!.hold('mcp', {
+          accountKey: 'a'.repeat(64),
+          store: createKeychainSecretStore({ account: { root: accountRoot }, safeStorage: deps.safeStorage, onFailure: () => {} }),
+          workOrigin: 'http://127.0.0.1:34314',
+          ownerFetch: mockFetch,
+          assertion: async () => 'unused',
+          current: () => true,
+          signal: new AbortController().signal
+        })
+        expect(capturedLinkOwner!.holders('a'.repeat(64))).toEqual(['mcp', 'phone'])
+
+        await work.notifyPhoneUnlink()
+        expect(capturedLinkOwner!.holders('a'.repeat(64))).toEqual(['mcp'])
+        expect(releasedAccounts).toEqual([])
+
+        // Now release MCP (last remaining holder) -> defaultOnNoHolders fires ONCE.
+        await capturedLinkOwner!.release('mcp', { accountKey: 'a'.repeat(64) })
+        expect(capturedLinkOwner!.holders('a'.repeat(64))).toEqual([])
+        expect(releasedAccounts).toEqual(['a'.repeat(64)])
+
+        // 2. Re-pair Phone + re-hold MCP, then MCP observes linkRevoked === true -> propagates unlink to Phone
+        //    (clears active statement & wipes grants) and triggers last-holder cleanup once both drop.
+        releasedAccounts.length = 0
+        await phoneIpc({
+          kind: 'confirmPhone',
+          phoneId: PHONE_ID,
+          phoneEpoch: listed[0]!.phoneEpoch,
+          identityKey: listed[0]!.identityKey,
+          approvalKey: listed[0]!.approvalKey,
+          reply: false,
+          decide: false
+        })
+        await capturedLinkOwner!.hold('mcp', {
+          accountKey: 'a'.repeat(64),
+          store: createKeychainSecretStore({ account: { root: accountRoot }, safeStorage: deps.safeStorage, onFailure: () => {} }),
+          workOrigin: 'http://127.0.0.1:34314',
+          ownerFetch: mockFetch,
+          assertion: async () => 'unused',
+          current: () => true,
+          signal: new AbortController().signal
+        })
+        expect(capturedLinkOwner!.holders('a'.repeat(64))).toEqual(['mcp', 'phone'])
+        expect(((await phoneIpc({ kind: 'status' })) as WorkPhoneStatusSnapshot).pairedPhones).toHaveLength(1)
+
+        linkState.linkRevoked = true
+        await capturedLinkOwner!.hold('mcp', {
+          accountKey: 'a'.repeat(64),
+          store: createKeychainSecretStore({ account: { root: accountRoot }, safeStorage: deps.safeStorage, onFailure: () => {} }),
+          workOrigin: 'http://127.0.0.1:34314',
+          ownerFetch: mockFetch,
+          assertion: async () => 'unused',
+          current: () => true,
+          signal: new AbortController().signal
+        })
+
+        await vi.waitFor(async () => {
+          const st = (await phoneIpc({ kind: 'status' })) as WorkPhoneStatusSnapshot
+          expect(st.statement.active).toBe(false)
+          expect(st.pairedPhones).toEqual([])
+          expect(capturedLinkOwner!.holders('a'.repeat(64))).toEqual([])
+          expect(releasedAccounts).toEqual(['a'.repeat(64)])
+        })
+      } finally {
+        vi.unstubAllGlobals()
+        await work.quit().catch(() => undefined)
+      }
+    })
   })
 })

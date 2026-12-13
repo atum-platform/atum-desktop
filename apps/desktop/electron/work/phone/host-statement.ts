@@ -363,7 +363,7 @@ export interface WorkPhoneHostStatementControllerOptions {
   /** Platform device-services RPC (`work_phone_host_set` / `work_phone_host_clear`). */
   callPlatform(operation: 'work_phone_host_set' | 'work_phone_host_clear', body: Record<string, unknown>): Promise<unknown>
   /** Optional hook run synchronously on lifecycle clear BEFORE any slow async step. */
-  onImmediateClear?(reason: HostStatementLifecycleReason): void
+  onImmediateClear?(reason: HostStatementLifecycleReason, accountKey?: string): void
   /** Called whenever active statement state changes (issued, renewed, cleared) to bump scope hub. */
   onStateChanged?(reason: 'statement_state'): void
   /** Called on renewal/start before reading grants (e.g. to refresh classification cache and phone directory). */
@@ -605,7 +605,7 @@ export class WorkPhoneHostStatementController {
     this.inFlightAbort?.abort()
     this.inFlightAbort = undefined
     this.active = undefined
-    this.options.onImmediateClear?.(reason)
+    this.options.onImmediateClear?.(reason, accountKey)
     this.options.onStateChanged?.('statement_state')
 
     // 2. Slow async cleanup: serialize remote `work_phone_host_clear` behind any active
