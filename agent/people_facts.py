@@ -944,7 +944,10 @@ def call_with_guarded_wire_send(
     ``traceback.clear_frames`` clears all ``f_locals`` containing ``FinalRequestOptions``
     or substituted request dicts, while this frame holds only the clean marker-only ``request``.
     """
+    had_active_facts = False
+
     def _run_guarded() -> Any:
+        nonlocal had_active_facts
         wire_kwargs: Any = None
         active_facts = ""
         wire_kwargs, active_facts = _prepare_wire_request_with_facts(
@@ -952,6 +955,7 @@ def call_with_guarded_wire_send(
         )
         if not active_facts:
             return invoke(wire_kwargs)
+        had_active_facts = True
         _push_wire_log_guard(active_facts)
         try:
             result = invoke(wire_kwargs)
@@ -965,7 +969,8 @@ def call_with_guarded_wire_send(
     try:
         return _run_guarded()
     except BaseException as exc:
-        _scrub_exception_and_tracebacks(exc)
+        if had_active_facts:
+            _scrub_exception_and_tracebacks(exc)
         raise
 
 

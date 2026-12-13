@@ -2169,3 +2169,21 @@ def test_build_api_messages_rebuild_does_not_reopen_timed_out_lookup_in_same_tur
         pf.end_people_facts_turn(agent)
     finally:
         pf.unregister_people_facts_provider(agent, token)
+
+
+def test_call_with_guarded_wire_send_preserves_request_body_on_exception_when_no_facts_active():
+    """Without substituted people-facts, SDK error request bodies stay intact for diagnostics (#97548)."""
+    import httpx
+    from openai import APIConnectionError
+
+    agent = SimpleNamespace()
+    body = b'{"model":"gpt-5-codex","input":"' + b"x" * (64 * 1024) + b'"}'
+    req = httpx.Request("POST", "https://api.example.com/backend-api/codex/responses", content=body)
+
+    def _raise_conn(_wire_kwargs: dict):
+        raise APIConnectionError(request=req)
+
+    with pytest.raises(APIConnectionError) as exc_info:
+        pf.call_with_guarded_wire_send(agent, {"model": "gpt-5-codex", "input": "hello"}, _raise_conn)
+
+    assert exc_info.value.request.content == body
