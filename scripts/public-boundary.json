@@ -130,7 +130,23 @@
     "apps/desktop/shared/__fixtures__/contacts-v1/fixtures/remove.response.json": "40f3e24aa3f032f0f0f4aa9fde4c77ce9a8f49f6c06f95933fffc657737c8b56",
     "apps/desktop/shared/__fixtures__/contacts-v1/fixtures/save.request.replay-key.reject.json": "a6aad2d5c4d76216a11551be3360da1c6783c49fc9db23eb5315c187bf6f8eb6",
     "apps/desktop/shared/__fixtures__/contacts-v1/fixtures/save.response.json": "47137b81673a7f310a24dc0a6ad2dc489e8be974cf179766f2b977efb27cc835",
-    "apps/desktop/shared/__fixtures__/contacts-v1/fixtures/update.response.json": "58dc3c87af8bf718adae70e85bdcd511e52ca2cb3b8cd8de3d1af747306bec6b"
+    "apps/desktop/shared/__fixtures__/contacts-v1/fixtures/update.response.json": "58dc3c87af8bf718adae70e85bdcd511e52ca2cb3b8cd8de3d1af747306bec6b",
+    "apps/desktop/shared/__fixtures__/app-catalog-v1.2/public-urls.json": "ad0e49c91292b35fd8b2e70820de42ccc0db56f9384bb67e29e3ca01292252a3",
+    "apps/desktop/shared/__fixtures__/app-catalog-v1.2/signed.invalid-about-url.response.json": "e8450b237f0eb18d012d1b973e30d543be4f7262253beeca87935c16f36bd42f",
+    "apps/desktop/shared/__fixtures__/app-catalog-v1.2/signed.with-about.response.json": "0380b26c3f0019a9a1470e37d8c2c95eaec06b4949718fd549102b672f289aa4",
+    "apps/desktop/shared/__fixtures__/app-catalog-v1.2/signed.without-about.response.json": "58aa7ff7a840ba29f98b4ca866256d5f96005aa0978470d9cf24465eb5eafcf7",
+    "apps/desktop/shared/__fixtures__/app-catalog-v1.2/wire/desktop-catalog-about.json": "b6e635c8a671caff6b6c10a169ed323228d8c5186a1d62277feb63825f59dea7",
+    "apps/desktop/shared/__fixtures__/app-catalog-v1.2/wire/ios-catalog-about.json": "b6e635c8a671caff6b6c10a169ed323228d8c5186a1d62277feb63825f59dea7",
+    "apps/desktop/shared/__fixtures__/app-manage-v1/wire/desktop-manifest-bot-api-v1-dropped.json": "f2f967ee1123a7f40c19afaf9f52f40ce034e6071d87aed7879fabd743880732",
+    "apps/desktop/shared/__fixtures__/app-manage-v1/wire/desktop-manifest-bot-api-v2-manage.json": "164866a29e872cd75ae23f86bce225cb1542f814bb8639714cffc5ae672a044b",
+    "apps/desktop/shared/__fixtures__/app-manage-v1/wire/desktop-manifest-dropped-session-free.json": "06d2cb2b84a431e972ff79eb9dcf342229d74b520e1d163c0bcf239a80e284e2",
+    "apps/desktop/shared/__fixtures__/app-manage-v1/wire/desktop-manifest-manage.json": "f57ff4e2689f6aa5dc2ee072e2f5d11d25cf0c40740d07ddb05f9efce4156295",
+    "apps/desktop/shared/__fixtures__/app-manage-v1/wire/desktop-manifest-no-manage-header.json": "c9f46e92ae7f4c441b6649fa6ebf4a985e098605f0df1fc994b8859b726b6be5",
+    "apps/desktop/shared/__fixtures__/app-manage-v1/wire/ios-manifest-bot-api-v1-dropped.json": "cb6536aafcea3319948b41129867b3384f4d9ce2e3b2511eacfb3af7d6739546",
+    "apps/desktop/shared/__fixtures__/app-manage-v1/wire/ios-manifest-bot-api-v2-manage.json": "e09cb7491ae1895b901772802dbd4483bce735935f8d96623578dba84e686728",
+    "apps/desktop/shared/__fixtures__/app-manage-v1/wire/ios-manifest-dropped-unlisted.json": "9c9fb4cbc3db011d63328483567e2de7a9a6a51a5a6afe20b794c7a10bf66cc7",
+    "apps/desktop/shared/__fixtures__/app-manage-v1/wire/ios-manifest-manage-without-review.json": "e6735fd757116b92b961bd45c47c021f7d81f9f0b4dc178b87c6e194808ca6c0",
+    "apps/desktop/shared/__fixtures__/app-manage-v1/wire/ios-manifest-review-manage.json": "d3e8fa2e05fbe96ee2fafa95ce46ac060b4a20e195f0418139a1c4876b089ac1"
   },
   "denied_regexes": [
     "(?:^|/)scripts/releases/(?!versioning\\.py$|commit_build\\.py$)"
