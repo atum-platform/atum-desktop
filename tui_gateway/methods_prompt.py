@@ -658,7 +658,7 @@ def _persist_session_row_for_submit(rid, session, text=None, display_kind=None):
 
 def _run_after_agent_ready(
     rid, sid, session, text, display_kind, display_metadata, hosted_terminal_callback, turn_author=None,
-    surface_context=None, submission_receipt=None, resume_request=False, *, people_facts=False,
+    surface_context=None, submission_receipt=None, resume_request=False, people_facts=False,
 ):
     """Turn thread body: patient wait for a deferred build (a slow build must not eat the
     accepted in-flight message), then run."""
@@ -687,11 +687,12 @@ def _run_after_agent_ready(
                 if session.get("_turn_cancel_requested")
                 else "Session no longer running before the agent was ready")})
             return
+    extra_kwargs = {"people_facts": True} if people_facts else {}
     _run_prompt_submit(
         rid, sid, session, text, display_kind=display_kind, display_metadata=display_metadata,
         terminal_callback=hosted_terminal_callback, turn_author=turn_author,
         surface_context=surface_context, submission_receipt=submission_receipt,
-        resume_request=resume_request, people_facts=people_facts)
+        resume_request=resume_request, **extra_kwargs)
 
 
 _TRUNCATION_PARAMS = (
@@ -1022,7 +1023,7 @@ def _(rid, params: dict) -> dict:
     run_thread = threading.Thread(
         target=lambda: _run_after_agent_ready(
             rid, sid, session, text, display_kind, display_metadata, hosted_terminal_callback, turn_author,
-            capture, receipt_handle, False, people_facts=people_facts_enabled),
+            capture, receipt_handle, False, people_facts_enabled),
         daemon=True)
     # Handle lets session.interrupt tell a live turn from a stuck `running` flag.
     session["_run_thread"] = run_thread
