@@ -36,6 +36,7 @@ import re
 import secrets
 import threading
 import time
+import traceback
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from typing import Any
@@ -263,6 +264,11 @@ def scrub_wire_object(obj: Any) -> None:
         if hasattr(cur, "json_data") or hasattr(cur, "extra_json"):
             _scrub_final_request_options(cur)
 
+        # 2b. Anthropic MessageStreamManager closure holding wire_kwargs
+        if hasattr(cur, "_MessageStreamManager__api_request"):
+            with contextlib.suppress(Exception):
+                object.__setattr__(cur, "_MessageStreamManager__api_request", None)
+
         # 3. Response-shaped objects (httpx.Response -> _request / next_request / history)
         for attr in ("_request", "request", "next_request"):
             with contextlib.suppress(Exception):
@@ -280,7 +286,7 @@ def scrub_wire_object(obj: Any) -> None:
                 stack.extend(history)
 
         # 4. Exceptions & stream wrappers
-        for attr in ("response", "_response", "_raw_response", "_raw_stream", "_options", "_stream"):
+        for attr in ("response", "_response", "_raw_response", "_raw_stream", "_options", "_stream", "_inner"):
             with contextlib.suppress(Exception):
                 child = getattr(cur, attr, None)
                 if child is not None:
@@ -294,6 +300,55 @@ def scrub_wire_object(obj: Any) -> None:
             nested = getattr(cur, "exceptions", None)
             if isinstance(nested, (list, tuple)):
                 stack.extend(nested)
+
+
+def _looks_like_wire_object(val: Any) -> bool:
+    if val is None or isinstance(val, (str, bytes, int, float, bool)):
+        return False
+    return (
+        hasattr(val, "json_data")
+        or hasattr(val, "extra_json")
+        or (hasattr(val, "_content") and hasattr(val, "stream") and hasattr(val, "method"))
+        or hasattr(val, "_request")
+        or hasattr(val, "_MessageStreamManager__api_request")
+    )
+
+
+def _scrub_exception_and_tracebacks(exc: BaseException) -> None:
+    """Scrub wire objects on ``exc`` (and chained causes/contexts/groups) AND clear SDK traceback locals.
+
+    Preserves exception type, HTTP status, headers, error text, retry classification, and
+    stack file/line frames while ensuring no unwound SDK frame retains ``FinalRequestOptions``
+    or substituted request dicts in ``tb_frame.f_locals``.
+    """
+    scrub_wire_object(exc)
+    visited: set[int] = set()
+    stack: list[BaseException] = [exc]
+    while stack:
+        cur = stack.pop()
+        if id(cur) in visited:
+            continue
+        visited.add(id(cur))
+        tb = cur.__traceback__
+        cursor = tb
+        while cursor is not None:
+            with contextlib.suppress(Exception):
+                for val in list(cursor.tb_frame.f_locals.values()):
+                    if _looks_like_wire_object(val):
+                        scrub_wire_object(val)
+            cursor = cursor.tb_next
+        if tb is not None:
+            with contextlib.suppress(Exception):
+                traceback.clear_frames(tb)
+        if cur.__cause__ is not None:
+            stack.append(cur.__cause__)
+        if cur.__context__ is not None:
+            stack.append(cur.__context__)
+        nested = getattr(cur, "exceptions", None)
+        if isinstance(nested, (list, tuple)):
+            for item in nested:
+                if isinstance(item, BaseException):
+                    stack.append(item)
 
 
 def _clamp_timeout(timeout_seconds: float | None) -> float:
@@ -449,6 +504,10 @@ def begin_people_facts_turn(agent: Any) -> str | None:
             timeout_seconds=timeout_seconds,
             is_active=is_active,
         )
+        if _state_is_cancelled(agent, state):
+            _close_state(state)
+            _ACTIVE_TURNS[agent_id] = state
+            return None
         _ACTIVE_TURNS[agent_id] = state
         return state.marker
 
@@ -463,13 +522,24 @@ def end_people_facts_turn(agent: Any) -> None:
 
 
 def get_turn_marker(agent: Any) -> str | None:
-    """Return this turn's inert marker if a people-facts provider is registered, else ``None``."""
+    """Return this turn's inert marker if a live, non-exhausted provider state exists, else ``None``.
+
+    Once a turn's state has been created, a resolved-empty, timed-out, errored, or cancelled
+    state stays latched for the remainder of that turn (until ``end_people_facts_turn`` or
+    ``begin_people_facts_turn``) so subsequent ``build_api_messages`` rebuilds in the same
+    turn never mint a fresh marker or reopen a failed/timed-out lookup.
+    """
     if agent is None:
         return None
     agent_id = id(agent)
     with _LOCK:
         state = _ACTIVE_TURNS.get(agent_id)
-        if state is not None and not state.closed:
+        if state is not None:
+            if state.closed or _state_is_cancelled(agent, state):
+                _close_state(state)
+                return None
+            if state.resolved and not state.cached_block:
+                return None
             return state.marker
         found = _lookup_provider_locked(agent)
         if found is None:
@@ -482,6 +552,10 @@ def get_turn_marker(agent: Any) -> str | None:
             timeout_seconds=timeout_seconds,
             is_active=is_active,
         )
+        if _state_is_cancelled(agent, state):
+            _close_state(state)
+            _ACTIVE_TURNS[agent_id] = state
+            return None
         _ACTIVE_TURNS[agent_id] = state
         return state.marker
 
@@ -682,6 +756,7 @@ def _resolve_turn_facts(agent: Any, state: _TurnState) -> str:
                 state.cancel_event.set()
                 state.resolved = True
                 state.cached_block = ""
+                state.provider = None
                 return ""
             if done.wait(min(0.02, remaining)):
                 break
@@ -694,6 +769,7 @@ def _resolve_turn_facts(agent: Any, state: _TurnState) -> str:
             state.cancel_event.set()
             state.resolved = True
             state.cached_block = ""
+            state.provider = None
             return ""
         if _state_is_cancelled(agent, state):
             _close_state(state)
@@ -701,6 +777,7 @@ def _resolve_turn_facts(agent: Any, state: _TurnState) -> str:
         block = _normalize_facts_block(outcome.get("value"))
         state.cached_block = block
         state.resolved = True
+        state.provider = None
         return block
 
 
@@ -842,9 +919,13 @@ def guarded_wire_send(
     try:
         yield wire_kwargs
     except BaseException as exc:
-        scrub_wire_object(exc)
+        wire_kwargs = None  # type: ignore[assignment]
+        active_facts = ""
+        _scrub_exception_and_tracebacks(exc)
         raise
     finally:
+        wire_kwargs = None  # type: ignore[assignment]
+        active_facts = ""
         _pop_wire_log_guard()
 
 
@@ -856,11 +937,36 @@ def call_with_guarded_wire_send(
     client: Any = None,
     allow_facts: bool = True,
 ) -> Any:
-    """Invoke the innermost provider send under ``guarded_wire_send`` and scrub the returned handle."""
-    with guarded_wire_send(agent, request, client=client, allow_facts=allow_facts) as wire_kwargs:
-        result = invoke(wire_kwargs)
-        scrub_wire_object(result)
-        return result
+    """Invoke the innermost provider send under ``guarded_wire_send`` and scrub the returned handle.
+
+    Runs the substituted-payload call inside a nested frame so that when an exception is
+    caught here, the nested frame and every SDK frame beneath it are already unwound and
+    ``traceback.clear_frames`` clears all ``f_locals`` containing ``FinalRequestOptions``
+    or substituted request dicts, while this frame holds only the clean marker-only ``request``.
+    """
+    def _run_guarded() -> Any:
+        wire_kwargs: Any = None
+        active_facts = ""
+        wire_kwargs, active_facts = _prepare_wire_request_with_facts(
+            agent, request, client=client, allow_facts=allow_facts
+        )
+        if not active_facts:
+            return invoke(wire_kwargs)
+        _push_wire_log_guard(active_facts)
+        try:
+            result = invoke(wire_kwargs)
+            scrub_wire_object(result)
+            return result
+        finally:
+            wire_kwargs = None
+            active_facts = ""
+            _pop_wire_log_guard()
+
+    try:
+        return _run_guarded()
+    except BaseException as exc:
+        _scrub_exception_and_tracebacks(exc)
+        raise
 
 
 __all__ = [

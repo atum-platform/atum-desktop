@@ -1758,3 +1758,414 @@ def test_cancelled_turn_latch_invalidates_cached_facts_on_subsequent_send(
         wire3 = pf.prepare_wire_request(agent, req)
         assert wire3["messages"][0]["content"] == "Hi"
         assert FACTS_SENTINEL not in json.dumps(wire3)
+
+
+# ── 6. Sol R2 regression tests (P1 #1 traceback f_locals, P1 #2 rebuild after timeout) ─────────
+
+
+def _assert_no_facts_in_exception_or_traceback(exc: BaseException, sentinel: str) -> None:
+    """Walk exc, __cause__, __context__, and EVERY non-test traceback frame's f_locals."""
+    seen: set[int] = set()
+    stack: list[BaseException] = [exc]
+    while stack:
+        cur = stack.pop()
+        if id(cur) in seen:
+            continue
+        seen.add(id(cur))
+        assert sentinel not in repr(cur)
+        req = getattr(cur, "request", None)
+        if req is not None:
+            assert sentinel.encode() not in (getattr(req, "content", b"") or b"")
+            assert sentinel.encode() not in (getattr(req, "_content", b"") or b"")
+        resp = getattr(cur, "response", None)
+        if resp is not None:
+            rreq = getattr(resp, "request", None)
+            if rreq is not None:
+                assert sentinel.encode() not in (getattr(rreq, "content", b"") or b"")
+                assert sentinel.encode() not in (getattr(rreq, "_content", b"") or b"")
+        tb = cur.__traceback__
+        while tb is not None:
+            filename = tb.tb_frame.f_code.co_filename
+            if "test_people_facts_seam.py" not in filename:
+                for key, val in list(tb.tb_frame.f_locals.items()):
+                    assert sentinel not in repr(val), (
+                        f"sentinel leaked in traceback frame {filename}:{tb.tb_lineno} "
+                        f"({tb.tb_frame.f_code.co_name}) local {key!r}"
+                    )
+                    for attr in ("json_data", "extra_json", "content", "_content"):
+                        attr_val = getattr(val, attr, None)
+                        if attr_val is not None:
+                            assert sentinel not in repr(attr_val), (
+                                f"sentinel leaked via {key}.{attr} in {tb.tb_frame.f_code.co_name}"
+                            )
+            tb = tb.tb_next
+        if cur.__cause__ is not None:
+            stack.append(cur.__cause__)
+        if cur.__context__ is not None:
+            stack.append(cur.__context__)
+        nested = getattr(cur, "exceptions", None)
+        if isinstance(nested, (list, tuple)):
+            for item in nested:
+                if isinstance(item, BaseException):
+                    stack.append(item)
+
+
+def test_sdk_exception_traceback_locals_contain_zero_facts_for_execution_middleware(
+    isolated_home, monkeypatch: pytest.MonkeyPatch
+):
+    """Sol R2 P1 #1: Offline HTTP 400s from pinned OpenAI (non-stream, stream, Codex Responses)
+    and Anthropic (non-stream, stream) SDKs must leave ZERO facts in exc.__traceback__ f_locals
+    (including FinalRequestOptions) when observed by execution middleware, while preserving
+    status code, headers, error message, and retry classification."""
+    import anthropic
+    import httpx
+    import openai
+
+    from agent.chat_completion_helpers import _StreamingCall, _dispatch_nonstreaming_api_request
+    from agent.codex_runtime import run_codex_stream
+    from agent.error_classifier import classify_api_error
+    from hermes_cli import middleware
+
+    home, db, _ = isolated_home
+    monkeypatch.setattr("agent.relay_llm.execute", lambda req, cb, **_kw: cb(req))
+
+    # 1 & 2. Real OpenAI Chat Completions (non-streaming AND streaming) through execution middleware
+    for streaming in (False, True):
+        agent = _make_full_agent(home, db, streaming=streaming)
+        agent._api_max_retries = 1
+        agent._has_stream_consumers = lambda: streaming
+        wire_bodies: list[bytes] = []
+
+        def _oai_400(request: httpx.Request, _bodies=wire_bodies) -> httpx.Response:
+            _bodies.append(request.content)
+            return httpx.Response(
+                400,
+                request=request,
+                headers={"x-request-id": "req-oai-400"},
+                json={"error": {"message": "opaque openai 400", "type": "invalid_request_error"}},
+            )
+
+        oai_client = openai.OpenAI(
+            api_key="stub-key",
+            base_url="http://127.0.0.1:45678/v1",
+            http_client=httpx.Client(transport=httpx.MockTransport(_oai_400)),
+            max_retries=0,
+        )
+        monkeypatch.setattr(agent, "_create_request_openai_client", lambda _c=oai_client, **_kw: _c)
+        monkeypatch.setattr(agent, "_close_request_openai_client", lambda *_a, **_kw: None)
+
+        caught_in_mw: list[BaseException] = []
+
+        def _mw(payload, fn, _caught=caught_in_mw, **_kw):
+            try:
+                return fn(payload)
+            except BaseException as exc:
+                _caught.append(exc)
+                raise
+
+        monkeypatch.setattr(middleware, "run_llm_execution_middleware", _mw)
+        try:
+            with pf.bind_people_facts_provider(agent, lambda: FACTS_BLOCK):
+                result = agent.run_conversation("Ask about Binh", task_id=f"r2-oai-{streaming}")
+        finally:
+            oai_client.close()
+
+        assert result["completed"] is False
+        assert wire_bodies and FACTS_SENTINEL.encode() in wire_bodies[0]
+        assert MARKER_PREFIX.encode() not in wire_bodies[0]
+        assert len(caught_in_mw) == 1
+        exc = caught_in_mw[0]
+        assert isinstance(exc, openai.BadRequestError)
+        assert exc.status_code == 400
+        assert exc.response.headers.get("x-request-id") == "req-oai-400"
+        assert "opaque openai 400" in str(exc)
+        assert classify_api_error(exc).retryable is False
+        # Stack file/line frames remain intact for diagnostics while locals are cleared.
+        assert exc.__traceback__ is not None and exc.__traceback__.tb_next is not None
+        _assert_no_facts_in_exception_or_traceback(exc, FACTS_SENTINEL)
+
+    # 3. Real OpenAI Codex Responses HTTP 400 through run_codex_stream
+    codex_wire: list[bytes] = []
+
+    def _codex_400(request: httpx.Request) -> httpx.Response:
+        codex_wire.append(request.content)
+        return httpx.Response(
+            400,
+            request=request,
+            headers={"x-request-id": "req-codex-400"},
+            json={"error": {"message": "opaque codex 400", "type": "invalid_request_error"}},
+        )
+
+    codex_client = openai.OpenAI(
+        api_key="stub-key",
+        base_url="http://127.0.0.1:45678/v1",
+        http_client=httpx.Client(transport=httpx.MockTransport(_codex_400)),
+        max_retries=0,
+    )
+    codex_agent = SimpleNamespace(
+        session_id="r2-codex",
+        provider="openai-codex",
+        model="gpt-5-codex",
+        base_url="http://127.0.0.1:45678/v1",
+        api_mode="codex_responses",
+        _interrupt_requested=False,
+        _is_codex_backend=lambda: False,
+        _client_log_context=lambda: "ctx",
+        _touch_activity=lambda *_a, **_kw: None,
+        _fire_stream_delta=lambda *_a, **_kw: None,
+        _fire_reasoning_delta=lambda *_a, **_kw: None,
+        _active_codex_stream_request_token=None,
+        _active_stream_writer_token=None,
+        _current_api_request_id="r2-codex-req",
+    )
+    try:
+        with pf.bind_people_facts_provider(codex_agent, lambda: FACTS_BLOCK):
+            marker = pf.begin_people_facts_turn(codex_agent)
+            codex_req = {
+                "model": "gpt-5-codex",
+                "instructions": "Base",
+                "input": [
+                    {
+                        "type": "message",
+                        "role": "user",
+                        "content": [{"type": "input_text", "text": f"Who is Binh?\n\n{marker}"}],
+                    }
+                ],
+            }
+            with pytest.raises(openai.BadRequestError) as codex_exc:
+                run_codex_stream(codex_agent, codex_req, client=codex_client)
+            assert codex_exc.value.status_code == 400
+            assert codex_exc.value.response.headers.get("x-request-id") == "req-codex-400"
+            assert classify_api_error(codex_exc.value).retryable is False
+            _assert_no_facts_in_exception_or_traceback(codex_exc.value, FACTS_SENTINEL)
+    finally:
+        codex_client.close()
+    assert len(codex_wire) == 1 and FACTS_SENTINEL.encode() in codex_wire[0]
+
+    # 4 & 5. Real Anthropic Messages (non-streaming AND streaming) HTTP 400
+    ant_wire: list[bytes] = []
+
+    def _ant_400(request: httpx.Request) -> httpx.Response:
+        ant_wire.append(request.content)
+        return httpx.Response(
+            400,
+            request=request,
+            headers={"request-id": "req-ant-400"},
+            json={"type": "error", "error": {"type": "invalid_request_error", "message": "opaque ant 400"}},
+        )
+
+    ant_client = anthropic.Anthropic(
+        api_key="stub-key",
+        base_url="http://127.0.0.1:45678",
+        http_client=httpx.Client(transport=httpx.MockTransport(_ant_400)),
+        max_retries=0,
+    )
+    ant_agent = SimpleNamespace(
+        session_id="r2-ant",
+        provider="anthropic",
+        model="claude-stub",
+        base_url="http://127.0.0.1:45678",
+        api_mode="anthropic_messages",
+        log_prefix="",
+        _interrupt_requested=False,
+        _disable_streaming=False,
+        _active_stream_writer_token=None,
+        _stream_diag_init=lambda: {"chunks": 0, "bytes": 0, "first_chunk_at": None},
+        _stream_diag_capture_response=lambda *_a, **_kw: None,
+        _touch_activity=lambda *_a, **_kw: None,
+        _fire_stream_delta=lambda *_a, **_kw: None,
+        _fire_reasoning_delta=lambda *_a, **_kw: None,
+        _fire_tool_gen_started=lambda *_a, **_kw: None,
+        _has_stream_consumers=lambda: True,
+        _anthropic_messages_create=lambda kw, client=None: client.messages.create(**kw),
+    )
+    try:
+        with pf.bind_people_facts_provider(ant_agent, lambda: FACTS_BLOCK):
+            marker = pf.begin_people_facts_turn(ant_agent)
+            ant_req = {
+                "model": "claude-stub",
+                "max_tokens": 64,
+                "messages": [{"role": "user", "content": f"About Binh\n\n{marker}"}],
+            }
+            with pytest.raises(anthropic.BadRequestError) as ant_ns_exc:
+                _dispatch_nonstreaming_api_request(
+                    ant_agent, copy.deepcopy(ant_req), make_client=lambda *_a, **_kw: ant_client
+                )
+            assert ant_ns_exc.value.status_code == 400
+            assert ant_ns_exc.value.response.headers.get("request-id") == "req-ant-400"
+            assert classify_api_error(ant_ns_exc.value).retryable is False
+            _assert_no_facts_in_exception_or_traceback(ant_ns_exc.value, FACTS_SENTINEL)
+
+            sc = _StreamingCall(ant_agent, copy.deepcopy(ant_req), on_first_delta=None)
+            with pytest.raises(anthropic.BadRequestError) as ant_st_exc:
+                sc._call_anthropic(ant_client)
+            assert ant_st_exc.value.status_code == 400
+            assert ant_st_exc.value.response.headers.get("request-id") == "req-ant-400"
+            assert classify_api_error(ant_st_exc.value).retryable is False
+            _assert_no_facts_in_exception_or_traceback(ant_st_exc.value, FACTS_SENTINEL)
+    finally:
+        ant_client.close()
+    assert len(ant_wire) == 2 and all(FACTS_SENTINEL.encode() in b for b in ant_wire)
+
+    # 6. Live returned streams (OpenAI Stream + Anthropic MessageStream & MessageStreamManager)
+    # must have zero substituted facts on _options, response.request, _inner, or manager closure.
+    live_oai_sse = (
+        b'data: {"id":"c-live","object":"chat.completion.chunk","created":1,"model":"stub-model",'
+        b'"choices":[{"index":0,"delta":{"role":"assistant","content":"ok"},"finish_reason":"stop"}]}\n\n'
+        b"data: [DONE]\n\n"
+    )
+    live_ant_sse = (
+        b'event: message_start\ndata: {"type":"message_start","message":{"id":"m-live","type":"message",'
+        b'"role":"assistant","content":[],"model":"claude-stub","stop_reason":null,"stop_sequence":null,'
+        b'"usage":{"input_tokens":5,"output_tokens":1}}}\n\n'
+        b'event: message_stop\ndata: {"type":"message_stop"}\n\n'
+    )
+    live_oai_client = openai.OpenAI(
+        api_key="stub-key",
+        base_url="http://127.0.0.1:45678/v1",
+        http_client=httpx.Client(
+            transport=httpx.MockTransport(
+                lambda req: httpx.Response(
+                    200, request=req, headers={"content-type": "text/event-stream"}, content=live_oai_sse
+                )
+            )
+        ),
+        max_retries=0,
+    )
+    live_ant_client = anthropic.Anthropic(
+        api_key="stub-key",
+        base_url="http://127.0.0.1:45678",
+        http_client=httpx.Client(
+            transport=httpx.MockTransport(
+                lambda req: httpx.Response(
+                    200, request=req, headers={"content-type": "text/event-stream"}, content=live_ant_sse
+                )
+            )
+        ),
+        max_retries=0,
+    )
+    try:
+        from agent.anthropic_adapter import normalize_stream_usage
+
+        live_agent = SimpleNamespace(_interrupt_requested=False)
+        with pf.bind_people_facts_provider(live_agent, lambda: FACTS_BLOCK):
+            m = pf.begin_people_facts_turn(live_agent)
+            oai_stream = pf.call_with_guarded_wire_send(
+                live_agent,
+                {"model": "stub-model", "stream": True, "messages": [{"role": "user", "content": f"Hi\n\n{m}"}]},
+                lambda wk: live_oai_client.chat.completions.create(**wk),
+                client=live_oai_client,
+            )
+            assert FACTS_SENTINEL not in repr(getattr(oai_stream, "_options", None))
+            assert FACTS_SENTINEL.encode() not in (oai_stream.response.request.content or b"")
+            oai_stream.close()
+
+            ant_holder: dict[str, Any] = {}
+
+            def _open_live_ant(wk: dict[str, Any]):
+                mgr = live_ant_client.messages.stream(**wk)
+                ant_holder["manager"] = mgr
+                try:
+                    return normalize_stream_usage(mgr.__enter__())
+                finally:
+                    pf.scrub_wire_object(mgr)
+
+            ant_stream = pf.call_with_guarded_wire_send(
+                live_agent,
+                {"model": "claude-stub", "max_tokens": 32, "messages": [{"role": "user", "content": f"Hi\n\n{m}"}]},
+                _open_live_ant,
+                client=live_ant_client,
+            )
+            mgr = ant_holder["manager"]
+            assert getattr(mgr, "_MessageStreamManager__api_request", None) is None
+            inner = getattr(getattr(ant_stream, "_raw_stream", None), "_inner", None)
+            assert inner is not None
+            assert FACTS_SENTINEL not in repr(getattr(inner, "_options", None))
+            assert FACTS_SENTINEL.encode() not in (inner.response.request.content or b"")
+            mgr.__exit__(None, None, None)
+    finally:
+        live_oai_client.close()
+        live_ant_client.close()
+
+
+def test_build_api_messages_rebuild_does_not_reopen_timed_out_lookup_in_same_turn(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """Sol R2 P1 #2: After a callback finishes 1 ms past its deadline, calling
+    build_api_messages again in the SAME turn must NOT mint a reopening marker or
+    invoke the provider a second time. A fresh turn starts clean and invokes it once."""
+    agent = _make_stub_agent_for_build()
+    clock = {"now": 200.0}
+    calls = 0
+
+    def _provider():
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            # First call finishes 1 ms past the 0.05s deadline.
+            clock["now"] = 200.051
+        return FACTS_BLOCK
+
+    monkeypatch.setattr(pf.time, "monotonic", lambda: clock["now"])
+    messages = [{"role": "user", "content": "Who is Binh?"}]
+
+    token = pf.register_people_facts_provider(agent, _provider, timeout_seconds=0.05)
+    try:
+        # Turn 1, request 1: times out by 1 ms -> empty facts, marker stripped.
+        m1 = pf.begin_people_facts_turn(agent)
+        assert m1 is not None
+        api_msgs_1, _ = build_api_messages(
+            agent,
+            messages,
+            current_turn_user_idx=0,
+            ext_prefetch_cache=None,
+            plugin_user_context=None,
+            moa_config=None,
+            active_system_prompt="",
+        )
+        assert pf.contains_people_facts_marker(api_msgs_1, m1)
+        wire_1 = pf.prepare_wire_request(agent, {"model": "m", "messages": api_msgs_1})
+        assert calls == 1
+        assert wire_1["messages"][0]["content"] == "Who is Binh?"
+        assert FACTS_SENTINEL not in json.dumps(wire_1)
+        assert MARKER_PREFIX not in json.dumps(wire_1)
+
+        # Turn 1, request 2 (rebuild via build_api_messages in the SAME turn):
+        # Provider is now fast and would return FACTS_BLOCK, but MUST NOT be called again!
+        api_msgs_2, _ = build_api_messages(
+            agent,
+            messages,
+            current_turn_user_idx=0,
+            ext_prefetch_cache=None,
+            plugin_user_context=None,
+            moa_config=None,
+            active_system_prompt="",
+        )
+        assert not pf.contains_people_facts_marker(api_msgs_2)
+        wire_2 = pf.prepare_wire_request(agent, {"model": "m", "messages": api_msgs_2})
+        assert calls == 1
+        assert wire_2["messages"][0]["content"] == "Who is Binh?"
+        assert FACTS_SENTINEL not in json.dumps(wire_2)
+        assert MARKER_PREFIX not in json.dumps(wire_2)
+
+        # End Turn 1, begin Turn 2: fresh unresolved state invokes provider cleanly once.
+        pf.end_people_facts_turn(agent)
+        m2 = pf.begin_people_facts_turn(agent)
+        assert m2 is not None and m2 != m1
+        api_msgs_3, _ = build_api_messages(
+            agent,
+            messages,
+            current_turn_user_idx=0,
+            ext_prefetch_cache=None,
+            plugin_user_context=None,
+            moa_config=None,
+            active_system_prompt="",
+        )
+        assert pf.contains_people_facts_marker(api_msgs_3, m2)
+        wire_3 = pf.prepare_wire_request(agent, {"model": "m", "messages": api_msgs_3})
+        assert calls == 2
+        assert FACTS_SENTINEL in wire_3["messages"][0]["content"]
+        assert MARKER_PREFIX not in wire_3["messages"][0]["content"]
+        pf.end_people_facts_turn(agent)
+    finally:
+        pf.unregister_people_facts_provider(agent, token)

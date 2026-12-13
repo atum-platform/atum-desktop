@@ -3457,15 +3457,22 @@ class _StreamingCall(StreamingWaitMonitor):
         accumulator = relay_llm.AnthropicStreamAccumulator()
 
         def _open_anthropic_stream(next_api_kwargs: dict[str, Any]):
-            from agent.people_facts import guarded_wire_send, scrub_wire_object
+            from agent.people_facts import call_with_guarded_wire_send, scrub_wire_object
             final_kwargs = dict(next_api_kwargs)
             sanitize_anthropic_kwargs(final_kwargs, log_prefix=getattr(self.agent, "log_prefix", ""))
-            with guarded_wire_send(self.agent, final_kwargs, client=request_client) as wire_kwargs:
+
+            def _start_anthropic_stream(wire_kwargs: dict[str, Any]):
                 manager = request_client.messages.stream(**wire_kwargs)
                 _stream_context["manager"] = manager
-                raw_stream = normalize_stream_usage(manager.__enter__())
-                scrub_wire_object(raw_stream)
+                try:
+                    raw_stream = normalize_stream_usage(manager.__enter__())
+                finally:
+                    scrub_wire_object(manager)
                 return raw_stream
+
+            return call_with_guarded_wire_send(
+                self.agent, final_kwargs, _start_anthropic_stream, client=request_client
+            )
 
         def _anthropic_stream_created(raw_stream: Any) -> None:
             _stream_context["stream"] = raw_stream
