@@ -560,4 +560,262 @@ describe('createCompanyPeopleRolesStore (company-scoped Team Space cache fence)'
     expect(storeA.getState().people).toEqual([])
     expect(storeB.getState().people).toHaveLength(2)
   })
+
+  it('fences pending PATCH ok and 409 conflict results across 403/404 access eviction (Sol R1 P1 #1)', async () => {
+    for (const eviction of [
+      { outcome: 'denied' as const, status: 'denied' as const, error: 'denied' as const },
+      { outcome: 'not_found' as const, status: 'disabled' as const, error: 'not_found' as const }
+    ]) {
+      const read = vi.fn<MatrixCompanyPeopleRolesBridge['read']>()
+      const updateDescription = vi.fn<MatrixCompanyPeopleRolesBridge['updateDescription']>()
+      const store = createCompanyPeopleRolesStore({ bridge: { read, updateDescription } })
+
+      store.setScope(OWNER_1, COMPANY_A, 1)
+      read.mockResolvedValueOnce({ outcome: 'ok', data: sampleResponse() })
+      await store.load()
+
+      const patchOk = deferred<MatrixCompanyMemberDescriptionPatchResult>()
+      const patchConflict = deferred<MatrixCompanyMemberDescriptionPatchResult>()
+
+      updateDescription.mockReturnValueOnce(patchOk.promise)
+      updateDescription.mockReturnValueOnce(patchConflict.promise)
+
+      const pOk = store.updateDescription({
+        memberRef: MEMBER_A,
+        expectedRevision: 2,
+        title: 'Staff Engineer'
+      })
+      const pConflict = store.updateDescription({
+        memberRef: MEMBER_B,
+        expectedRevision: 1,
+        title: 'CEO'
+      })
+
+      expect(store.getState().savingMemberRefs).toEqual([MEMBER_A, MEMBER_B])
+
+      const genBeforeEviction = store.getState().generation
+
+      read.mockResolvedValueOnce({ outcome: eviction.outcome })
+      expect(await store.load()).toEqual({ outcome: eviction.outcome })
+      expect(store.getState()).toMatchObject({
+        generation: genBeforeEviction + 1,
+        status: eviction.status,
+        lastError: eviction.error,
+        people: [],
+        viewer: null,
+        snapshotDigest: null,
+        savingMemberRefs: []
+      })
+
+      // Delayed pre-eviction PATCHes must return unavailable and must NOT touch state or clear lastError.
+      patchOk.resolve({
+        outcome: 'ok',
+        companyId: COMPANY_A,
+        description: {
+          memberRef: MEMBER_A,
+          title: 'Staff Engineer',
+          reportsTo: MEMBER_B,
+          descriptionRevision: 3
+        }
+      })
+      patchConflict.resolve({
+        outcome: 'conflict',
+        scope: 'description',
+        current: {
+          memberRef: MEMBER_B,
+          title: 'Secret Title',
+          reportsTo: null,
+          descriptionRevision: 9
+        }
+      })
+
+      expect(await pOk).toEqual({ outcome: 'unavailable' })
+      expect(await pConflict).toEqual({ outcome: 'unavailable' })
+      expect(store.getState()).toMatchObject({
+        status: eviction.status,
+        lastError: eviction.error,
+        people: [],
+        savingMemberRefs: []
+      })
+    }
+  })
+
+  it('evicts immediately when an earlier concurrent GET in the same epoch returns 403/404 after a newer GET succeeded (Sol R1 P1 #2)', async () => {
+    for (const eviction of [
+      { outcome: 'denied' as const, status: 'denied' as const, error: 'denied' as const },
+      { outcome: 'not_found' as const, status: 'disabled' as const, error: 'not_found' as const }
+    ]) {
+      const read1 = deferred<MatrixCompanyPeopleRolesReadResult>()
+      const read2 = deferred<MatrixCompanyPeopleRolesReadResult>()
+      const read = vi.fn<MatrixCompanyPeopleRolesBridge['read']>()
+      const updateDescription = vi.fn<MatrixCompanyPeopleRolesBridge['updateDescription']>()
+      const store = createCompanyPeopleRolesStore({ bridge: { read, updateDescription } })
+
+      store.setScope(OWNER_1, COMPANY_A, 1)
+      read.mockReturnValueOnce(read1.promise)
+      read.mockReturnValueOnce(read2.promise)
+
+      const p1 = store.load()
+      const p2 = store.load()
+
+      // Newer GET resolves first with 200 ok.
+      read2.resolve({ outcome: 'ok', data: sampleResponse() })
+      expect((await p2).outcome).toBe('ok')
+      expect(store.getState().status).toBe('ready')
+      expect(store.getState().people).toHaveLength(2)
+
+      // Earlier GET in the SAME authority epoch returns 403/404 -> MUST evict immediately.
+      read1.resolve({ outcome: eviction.outcome })
+      expect(await p1).toEqual({ outcome: eviction.outcome })
+      expect(store.getState()).toMatchObject({
+        status: eviction.status,
+        lastError: eviction.error,
+        loading: false,
+        people: [],
+        viewer: null,
+        snapshotDigest: null
+      })
+    }
+
+    // Contrast: a delayed 403 from an OLDER authorityGeneration epoch must NOT evict the newer epoch's roster.
+    const oldRead = deferred<MatrixCompanyPeopleRolesReadResult>()
+    const newRead = deferred<MatrixCompanyPeopleRolesReadResult>()
+    const read = vi.fn<MatrixCompanyPeopleRolesBridge['read']>()
+    const store = createCompanyPeopleRolesStore({ bridge: { read, updateDescription: vi.fn() } })
+
+    store.setScope(OWNER_1, COMPANY_A, 1)
+    read.mockReturnValueOnce(oldRead.promise)
+    const pOld = store.load()
+
+    read.mockReturnValueOnce(newRead.promise)
+    const pNew = store.invalidateForAuthorityGeneration(COMPANY_A, 2)
+
+    newRead.resolve({ outcome: 'ok', data: sampleResponse({ snapshotDigest: DIGEST_2 }) })
+    expect((await pNew)?.outcome).toBe('ok')
+
+    oldRead.resolve({ outcome: 'denied' })
+    expect(await pOld).toEqual({ outcome: 'unavailable' })
+    expect(store.getState()).toMatchObject({
+      status: 'ready',
+      snapshotDigest: DIGEST_2,
+      lastError: null
+    })
+  })
+
+  it('preserves a PATCH descriptionRevision applied before the first roster load when the delayed first GET arrives (Sol R1 P2)', async () => {
+    const firstRead = deferred<MatrixCompanyPeopleRolesReadResult>()
+    const read = vi.fn<MatrixCompanyPeopleRolesBridge['read']>()
+    const updateDescription = vi.fn<MatrixCompanyPeopleRolesBridge['updateDescription']>()
+    const store = createCompanyPeopleRolesStore({ bridge: { read, updateDescription } })
+
+    store.setScope(OWNER_1, COMPANY_A, 1)
+    read.mockReturnValueOnce(firstRead.promise)
+    const pLoad = store.load()
+
+    // Edit completes before the first GET has populated `people`.
+    updateDescription.mockResolvedValueOnce({
+      outcome: 'ok',
+      companyId: COMPANY_A,
+      description: {
+        memberRef: MEMBER_A,
+        title: 'Founding Engineer',
+        reportsTo: MEMBER_B,
+        descriptionRevision: 1
+      }
+    })
+    updateDescription.mockResolvedValueOnce({
+      outcome: 'conflict',
+      scope: 'description',
+      current: {
+        memberRef: MEMBER_B,
+        title: 'Executive Chair',
+        reportsTo: null,
+        descriptionRevision: 3
+      }
+    })
+
+    expect(
+      (
+        await store.updateDescription({
+          memberRef: MEMBER_A,
+          expectedRevision: 0,
+          title: 'Founding Engineer',
+          reportsTo: MEMBER_B
+        })
+      ).outcome
+    ).toBe('ok')
+    expect(
+      (
+        await store.updateDescription({
+          memberRef: MEMBER_B,
+          expectedRevision: 0,
+          title: 'Founder'
+        })
+      ).outcome
+    ).toBe('conflict')
+
+    // Delayed first GET arrives with stale descriptionRevision 0 for both members.
+    firstRead.resolve({
+      outcome: 'ok',
+      data: sampleResponse({
+        people: [
+          {
+            memberRef: MEMBER_A,
+            role: 'admin',
+            channelLeadOf: [{ channelId: CHANNEL_ID, revision: 1 }],
+            title: null,
+            reportsTo: null,
+            descriptionRevision: 0
+          },
+          {
+            memberRef: MEMBER_B,
+            role: 'owner',
+            channelLeadOf: [],
+            title: 'Old Title',
+            reportsTo: null,
+            descriptionRevision: 0
+          }
+        ]
+      })
+    })
+    const loadResult = await pLoad
+
+    expect(loadResult.outcome).toBe('ok')
+    expect(store.getState().people.find(p => p.memberRef === MEMBER_A)).toMatchObject({
+      role: 'admin',
+      title: 'Founding Engineer',
+      reportsTo: MEMBER_B,
+      descriptionRevision: 1
+    })
+    expect(store.getState().people.find(p => p.memberRef === MEMBER_B)).toMatchObject({
+      role: 'owner',
+      title: 'Executive Chair',
+      reportsTo: null,
+      descriptionRevision: 3
+    })
+
+    // Access eviction wipes buffered known descriptions so a subsequent reload adopts fresh server state cleanly.
+    read.mockResolvedValueOnce({ outcome: 'denied' })
+    await store.load()
+    read.mockResolvedValueOnce({
+      outcome: 'ok',
+      data: sampleResponse({
+        people: [
+          {
+            memberRef: MEMBER_A,
+            role: 'member',
+            channelLeadOf: [],
+            title: 'Fresh Title',
+            reportsTo: null,
+            descriptionRevision: 0
+          }
+        ]
+      })
+    })
+    await store.load()
+    expect(store.getState().people.find(p => p.memberRef === MEMBER_A)).toMatchObject({
+      title: 'Fresh Title',
+      descriptionRevision: 0
+    })
+  })
 })

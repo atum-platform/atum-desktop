@@ -97,18 +97,31 @@ function emptyState(
   }
 }
 
+function recordKnownDescription(
+  knownDescriptions: Map<string, CompanyMemberDescription>,
+  description: CompanyMemberDescription
+): void {
+  const existing = knownDescriptions.get(description.memberRef)
+
+  if (!existing || description.descriptionRevision > existing.descriptionRevision) {
+    knownDescriptions.set(description.memberRef, description)
+  }
+}
+
 function mergeMonotonicRead(
   existingPeople: readonly CompanyPersonRoleEntry[],
+  knownDescriptions: Map<string, CompanyMemberDescription>,
   incoming: CompanyPeopleRolesResponse
 ): CompanyPeopleRolesResponse {
-  if (existingPeople.length === 0) {
-    return incoming
-  }
-
-  const byMemberRef = new Map<string, CompanyPersonRoleEntry>()
+  const byMemberRef = new Map<string, CompanyMemberDescription>(knownDescriptions)
 
   for (const person of existingPeople) {
-    byMemberRef.set(person.memberRef, person)
+    recordKnownDescription(byMemberRef, {
+      memberRef: person.memberRef,
+      title: person.title,
+      reportsTo: person.reportsTo,
+      descriptionRevision: person.descriptionRevision
+    })
   }
 
   let preservedNewer = false
@@ -125,6 +138,13 @@ function mergeMonotonicRead(
         descriptionRevision: existing.descriptionRevision
       }
     }
+
+    recordKnownDescription(knownDescriptions, {
+      memberRef: person.memberRef,
+      title: person.title,
+      reportsTo: person.reportsTo,
+      descriptionRevision: person.descriptionRevision
+    })
 
     return person
   })
@@ -183,6 +203,7 @@ export function createCompanyPeopleRolesStore(deps: CompanyPeopleRolesStoreDeps)
   let latestAppliedReadSeq = 0
   const inFlightReads = new Set<number>()
   const savingCounts = new Map<string, number>()
+  const knownDescriptions = new Map<string, CompanyMemberDescription>()
 
   function resetScope(
     owner: CompanyPeopleRolesStoreOwner | null,
@@ -195,6 +216,7 @@ export function createCompanyPeopleRolesStore(deps: CompanyPeopleRolesStoreDeps)
     latestAppliedReadSeq = 0
     inFlightReads.clear()
     savingCounts.clear()
+    knownDescriptions.clear()
     $state.set(emptyState(owner, companyId, nextGeneration, authorityGeneration))
   }
 
@@ -212,14 +234,18 @@ export function createCompanyPeopleRolesStore(deps: CompanyPeopleRolesStoreDeps)
     )
   }
 
-  function evictActiveScope(status: 'denied' | 'disabled', error: 'denied' | 'not_found'): void {
+  function evictActiveScope(status: 'denied' | 'disabled', error: 'denied' | 'not_found'): number {
     const current = $state.get()
+    const nextGeneration = current.generation + 1
 
     readEpoch += 1
+    latestAppliedReadSeq = 0
     inFlightReads.clear()
     savingCounts.clear()
+    knownDescriptions.clear()
     $state.set({
       ...current,
+      generation: nextGeneration,
       status,
       stale: false,
       loading: false,
@@ -230,6 +256,8 @@ export function createCompanyPeopleRolesStore(deps: CompanyPeopleRolesStoreDeps)
       lastError: error,
       retryAfterSeconds: null
     })
+
+    return nextGeneration
   }
 
   function setScope(
@@ -369,16 +397,45 @@ export function createCompanyPeopleRolesStore(deps: CompanyPeopleRolesStoreDeps)
     inFlightReads.delete(readSeq)
     const stillLoading = inFlightReads.size > 0
 
-    // Drop responses from an invalidated read epoch or an older GET overtaken by a newer GET.
-    if (capturedReadEpoch !== readEpoch || readSeq < latestAppliedReadSeq) {
+    // Drop responses from an invalidated read epoch (e.g., authorityGeneration advanced).
+    if (capturedReadEpoch !== readEpoch) {
       const current = $state.get()
 
       if (current.loading !== stillLoading) {
         $state.set({ ...current, loading: stillLoading })
       }
 
-      if (!isCurrentScope(capturedOwner, capturedCompanyId, capturedGeneration)) {
+      return { outcome: 'unavailable' }
+    }
+
+    // Definitive refusals within the current epoch MUST evict immediately even if a newer
+    // concurrent GET already resolved in the same epoch.
+    if (result.outcome === 'denied') {
+      const evictedGeneration = evictActiveScope('denied', 'denied')
+
+      if (!isCurrentScope(capturedOwner, capturedCompanyId, evictedGeneration)) {
         return { outcome: 'unavailable' }
+      }
+
+      return result
+    }
+
+    if (result.outcome === 'not_found') {
+      const evictedGeneration = evictActiveScope('disabled', 'not_found')
+
+      if (!isCurrentScope(capturedOwner, capturedCompanyId, evictedGeneration)) {
+        return { outcome: 'unavailable' }
+      }
+
+      return result
+    }
+
+    // Drop older non-evicting GET responses overtaken by a newer GET in the same epoch.
+    if (readSeq < latestAppliedReadSeq) {
+      const current = $state.get()
+
+      if (current.loading !== stillLoading) {
+        $state.set({ ...current, loading: stillLoading })
       }
 
       return { outcome: 'unavailable' }
@@ -390,7 +447,7 @@ export function createCompanyPeopleRolesStore(deps: CompanyPeopleRolesStoreDeps)
       } else {
         latestAppliedReadSeq = readSeq
         const current = $state.get()
-        const merged = mergeMonotonicRead(current.people, result.data)
+        const merged = mergeMonotonicRead(current.people, knownDescriptions, result.data)
 
         $state.set({
           ...current,
@@ -412,26 +469,6 @@ export function createCompanyPeopleRolesStore(deps: CompanyPeopleRolesStoreDeps)
 
         return { outcome: 'ok', data: merged }
       }
-    }
-
-    if (result.outcome === 'denied') {
-      evictActiveScope('denied', 'denied')
-
-      if (!isCurrentScope(capturedOwner, capturedCompanyId, capturedGeneration)) {
-        return { outcome: 'unavailable' }
-      }
-
-      return result
-    }
-
-    if (result.outcome === 'not_found') {
-      evictActiveScope('disabled', 'not_found')
-
-      if (!isCurrentScope(capturedOwner, capturedCompanyId, capturedGeneration)) {
-        return { outcome: 'unavailable' }
-      }
-
-      return result
     }
 
     const current = $state.get()
@@ -540,6 +577,8 @@ export function createCompanyPeopleRolesStore(deps: CompanyPeopleRolesStoreDeps)
       }
 
       const current = $state.get()
+
+      recordKnownDescription(knownDescriptions, result.description)
       const nextPeople = applyMonotonicDescription(current.people, result.description)
 
       $state.set({
@@ -574,6 +613,8 @@ export function createCompanyPeopleRolesStore(deps: CompanyPeopleRolesStoreDeps)
       }
 
       const current = $state.get()
+
+      recordKnownDescription(knownDescriptions, result.current)
       const nextPeople = applyMonotonicDescription(current.people, result.current)
 
       $state.set({
@@ -592,9 +633,9 @@ export function createCompanyPeopleRolesStore(deps: CompanyPeopleRolesStoreDeps)
     }
 
     if (result.outcome === 'denied') {
-      evictActiveScope('denied', 'denied')
+      const evictedGeneration = evictActiveScope('denied', 'denied')
 
-      if (!isCurrentScope(capturedOwner, capturedCompanyId, capturedGeneration)) {
+      if (!isCurrentScope(capturedOwner, capturedCompanyId, evictedGeneration)) {
         return { outcome: 'unavailable' }
       }
 
@@ -602,9 +643,9 @@ export function createCompanyPeopleRolesStore(deps: CompanyPeopleRolesStoreDeps)
     }
 
     if (result.outcome === 'not_found') {
-      evictActiveScope('disabled', 'not_found')
+      const evictedGeneration = evictActiveScope('disabled', 'not_found')
 
-      if (!isCurrentScope(capturedOwner, capturedCompanyId, capturedGeneration)) {
+      if (!isCurrentScope(capturedOwner, capturedCompanyId, evictedGeneration)) {
         return { outcome: 'unavailable' }
       }
 
