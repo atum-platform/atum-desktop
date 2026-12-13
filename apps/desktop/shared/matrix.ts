@@ -161,6 +161,7 @@ import type { MatrixWindowAppearance, MatrixWindowFacts, MatrixWindowMode } from
 import type { MatrixWindowFailureDiagnostic } from './matrix-window-failure'
 import type { MatrixWorkBridge } from './matrix-work'
 import type { WorkConsentRequiredAsk } from './matrix-work-consent-ask'
+import type { MatrixWorkPhoneBridge } from './matrix-work-phone'
 import type { WorkRelayTurnChrome } from './matrix-work-relay'
 import type { MatrixWebPreviewOffer } from './matrix-workbench-preview'
 import type { GroupRecentTarget } from './room-participation/recent'
@@ -2432,6 +2433,8 @@ export interface MatrixUiBridge {
   drive?: MatrixDriveBridge
   /** Self-work slice A: the owner's Work view and "Assistants can start work here" (shared/matrix-work.ts). */
   work?: MatrixWorkBridge
+  /** RD-7 Mobile Work v1 phone access & project classification settings bridge (shared/matrix-work-phone.ts). */
+  workPhone?: MatrixWorkPhoneBridge
   companies?: MatrixCompanyBridge
   /**
    * Release B Company Desktop adapter (`src/matrix/company-desktop-adapter.ts`),

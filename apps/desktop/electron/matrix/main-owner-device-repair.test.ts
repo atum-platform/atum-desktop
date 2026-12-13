@@ -377,6 +377,7 @@ describe('main app chat open, while its room is on its way', () => {
       ...f.account,
       // The signed-in account's local storage scope, as the real account reports it.
       appScope: () => ({ accountKey: 'test-account', generation: 1 }),
+      persistentAccountKey: () => 'test-account',
       // The platform has no room verifier route yet (404): the local rule opens the chat.
       appBotStart: vi.fn(async () => ({ status: 404 })),
       // Sign-out, as the account does it: the SDK is stopped first, then the device is cleared.
@@ -424,6 +425,7 @@ describe('main app chat open, while its room is on its way', () => {
         sandbox().state = next
       }),
       // Work's retirement (route cut, stops settled) comes first in main's sign-out; this test has no Work.
+      work: undefined,
       retireWork: async () => {},
       // Sign-out, as main does it: the human host stops (every pending command fails), the window moves on.
       stopSdk: async () => {

@@ -5,6 +5,8 @@ import { withLoopbackTimeout } from './provider-config'
 const RELAY = 'https://relay.atumplatform.com'
 const LINK_FEATURES = { managedTunnelsEnabled: true, notificationsEnabled: false, liveActivitiesEnabled: false }
 
+export type ConnectDisconnectReason = 'revoked' | 'unlinked'
+
 interface ConnectOptions {
   origin: string
   ownerFetch: typeof fetch
@@ -12,7 +14,7 @@ interface ConnectOptions {
   assertion(): Promise<string>
   current(): boolean
   signal: AbortSignal
-  disconnect(): Promise<void>
+  disconnect(reason?: ConnectDisconnectReason): Promise<void>
   canLink(): boolean
   rememberLink(): void
 }
@@ -48,15 +50,20 @@ export async function ensureConnectMcpUrl(options: ConnectOptions): Promise<stri
   let state = await readState()
 
   if (state.linkRevoked === true) {
-    await options.disconnect()
+    await options.disconnect('revoked')
 
     return undefined
   }
 
   if (state.linked === false) {
-    await options.disconnect()
+    // Distinguish a fresh unlinked home that is about to establish its managed link from an
+    // unlinked/revoked home that cannot or will not re-link (so consumers like Phone do not
+    // abort their own initial link acquisition before setup even starts).
+    if (state.linkableHere === false || !options.canLink()) {
+      await options.disconnect('unlinked')
 
-    if (state.linkableHere === false || !options.canLink()) {return undefined}
+      return undefined
+    }
 
     const relay = async (path: string, payload: object, timeout: number) => {
       if (!current()) {throw new Error('work_account_changed')}
@@ -115,7 +122,7 @@ export async function ensureConnectMcpUrl(options: ConnectOptions): Promise<stri
   }
 
   if (state.linkRevoked === true) {
-    await options.disconnect()
+    await options.disconnect('revoked')
     return undefined
   }
 

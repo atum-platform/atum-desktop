@@ -243,6 +243,9 @@ async function startProcess(options: WorkProcessOptions, { continuation, trial }
         : {}),
       ...(credentials.ATUM_WORK_MAC_ID
         ? { ATUM_WORK_MAC_ID: credentials.ATUM_WORK_MAC_ID }
+        : {}),
+      ...(credentials.ATUM_WORK_PHONE_DOOR === '1'
+        ? { ATUM_WORK_PHONE_DOOR: '1' }
         : {})
 
     },

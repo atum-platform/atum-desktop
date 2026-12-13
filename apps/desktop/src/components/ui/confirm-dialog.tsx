@@ -62,12 +62,25 @@ export function ConfirmDialog({
   const resolvedDoneLabel = doneLabel ?? t.common.done
   const resolvedCancelLabel = cancelLabel ?? t.common.cancel
 
-  // The done beat closes after a short delay; a dialog unmounted before then must not call back.
+  // The done beat closes after a short delay; a dialog unmounted or reopened before then must not call back.
   const closeTimer = useRef<number | undefined>(undefined)
-
-  useEffect(() => () => window.clearTimeout(closeTimer.current), [])
+  const mountedRef = useRef(true)
+  const openRunRef = useRef(0)
 
   useEffect(() => {
+    mountedRef.current = true
+
+    return () => {
+      mountedRef.current = false
+      openRunRef.current += 1
+      window.clearTimeout(closeTimer.current)
+    }
+  }, [])
+
+  useEffect(() => {
+    openRunRef.current += 1
+    window.clearTimeout(closeTimer.current)
+
     if (open) {
       setStatus('idle')
       setError(null)
@@ -79,14 +92,22 @@ export function ConfirmDialog({
       return
     }
 
+    const runId = openRunRef.current
+    const stillCurrent = () => mountedRef.current && openRunRef.current === runId
+
     setError(null)
 
     if (dismissOnConfirm) {
       try {
         await onConfirm()
-        onClose()
+
+        if (stillCurrent()) {
+          onClose()
+        }
       } catch (err) {
-        setError(err instanceof Error ? err.message : t.errors.genericFailure)
+        if (stillCurrent()) {
+          setError(err instanceof Error ? err.message : t.errors.genericFailure)
+        }
       }
 
       return
@@ -96,12 +117,23 @@ export function ConfirmDialog({
 
     try {
       await onConfirm()
+
+      if (!stillCurrent()) {
+        return
+      }
+
       setStatus('done')
       window.clearTimeout(closeTimer.current)
-      closeTimer.current = window.setTimeout(onClose, 600)
+      closeTimer.current = window.setTimeout(() => {
+        if (stillCurrent()) {
+          onClose()
+        }
+      }, 600)
     } catch (err) {
-      setStatus('idle')
-      setError(err instanceof Error ? err.message : t.errors.genericFailure)
+      if (stillCurrent()) {
+        setStatus('idle')
+        setError(err instanceof Error ? err.message : t.errors.genericFailure)
+      }
     }
   }
 
