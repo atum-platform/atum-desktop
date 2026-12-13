@@ -332,4 +332,105 @@ describe('§4 personal classification & personalScope()', () => {
     expect(verifyWorkPhoneDeviceSignature(keys.identity.spki, bytes, signed.signature)).toBe(true)
     expect(signed.attestation.attestation).toBe('owner_personal')
   })
+
+  it('rejects stale classification snapshots and single-record upserts so older personal rows cannot reopen a restricted project', () => {
+    const store = memorySecretStore()
+    const onChanged = vi.fn()
+
+    const cls = new WorkPhoneClassificationStore({
+      store,
+      binding: { accountKey: 'acct-a', owner: OWNER_A, deviceServiceId: DEVICE_A, environmentId: ENV_A },
+      onChanged
+    })
+
+    const digest = cls.workspaceDigestForRoot('/workspace/project-guarded')
+    const liveProjects = [{ projectId: 'proj_guarded', workspaceDigest: digest }]
+
+    // Initially personal at gen 12 with phone switch ON -> admitted.
+    expect(
+      cls.setPlatformClassifications(
+        [makeRecord({ projectId: 'proj_guarded', workspaceDigest: digest, generation: 12 })],
+        12
+      )
+    ).toBe(true)
+    cls.setPhoneSwitch('proj_guarded', digest, true)
+    expect(cls.personalScope(liveProjects)).toEqual(['proj_guarded'])
+
+    // Organization restricts project at gen 15 -> removed from personalScope, switch stays on locally.
+    expect(
+      cls.upsertPlatformRecord(
+        makeRecord({
+          projectId: 'proj_guarded',
+          workspaceDigest: digest,
+          classification: 'restricted',
+          basis: 'company_host',
+          generation: 15,
+          attestedAt: null
+        })
+      )
+    ).toBe(true)
+    expect(cls.classGen).toBe(15)
+    expect(cls.personalScope(liveProjects)).toEqual([])
+    onChanged.mockClear()
+
+    // 1. Delayed full snapshot at gen 12 must be rejected.
+    expect(
+      cls.setPlatformClassifications(
+        [makeRecord({ projectId: 'proj_guarded', workspaceDigest: digest, generation: 12 })],
+        12
+      )
+    ).toBe(false)
+    expect(cls.classGen).toBe(15)
+    expect(cls.personalScope(liveProjects)).toEqual([])
+
+    // 2. Delayed single-record upsert at gen 12 must be rejected without mutating restriction or classGen.
+    expect(
+      cls.upsertPlatformRecord(
+        makeRecord({ projectId: 'proj_guarded', workspaceDigest: digest, generation: 12 })
+      )
+    ).toBe(false)
+    expect(cls.classGen).toBe(15)
+    expect(cls.personalScope(liveProjects)).toEqual([])
+
+    // 3. Same-generation conflicting upsert or snapshot must be rejected.
+    expect(
+      cls.upsertPlatformRecord(
+        makeRecord({ projectId: 'proj_guarded', workspaceDigest: digest, generation: 15 })
+      )
+    ).toBe(false)
+    expect(
+      cls.setPlatformClassifications(
+        [makeRecord({ projectId: 'proj_guarded', workspaceDigest: digest, generation: 15 })],
+        15
+      )
+    ).toBe(false)
+    expect(cls.setPlatformClassifications([], 15)).toBe(false)
+
+    // 4. Higher snapshot generation containing a regressed row generation must also be rejected.
+    expect(
+      cls.setPlatformClassifications(
+        [makeRecord({ projectId: 'proj_guarded', workspaceDigest: digest, generation: 12 })],
+        16
+      )
+    ).toBe(false)
+    expect(cls.classGen).toBe(15)
+    expect(cls.personalScope(liveProjects)).toEqual([])
+    expect(onChanged).not.toHaveBeenCalled()
+
+    // 5. Strictly newer valid record at gen 16 is accepted and advances classGen.
+    expect(
+      cls.upsertPlatformRecord(
+        makeRecord({
+          projectId: 'proj_guarded',
+          workspaceDigest: digest,
+          classification: 'company',
+          basis: 'company_claim',
+          generation: 16,
+          attestedAt: null
+        })
+      )
+    ).toBe(true)
+    expect(cls.classGen).toBe(16)
+    expect(onChanged).toHaveBeenCalledTimes(1)
+  })
 })

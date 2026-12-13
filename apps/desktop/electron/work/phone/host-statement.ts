@@ -387,9 +387,12 @@ export class WorkPhoneHostStatementController {
   private readonly request: typeof fetch
   private active?: SignedWorkPhoneHostStatement
   private stateEpoch = 0
+  private clearEpoch = 0
+  private lastClearedDeviceServiceId?: string
   private renewTimer?: ReturnType<typeof setInterval>
   private inFlightAbort?: AbortController
   private inFlightPublish?: Promise<SignedWorkPhoneHostStatement | undefined>
+  private platformRpcChain: Promise<void> = Promise.resolve()
   private started = false
 
   constructor(private readonly options: WorkPhoneHostStatementControllerOptions) {
@@ -442,10 +445,25 @@ export class WorkPhoneHostStatementController {
     const before = this.options.getBinding()
 
     if (!isEligibleForHostStatement(before)) {
-      if (this.active) {
+      if (this.active || this.inFlightAbort) {
+        const prevDeviceId = this.active?.statement.deviceServiceId
         this.active = undefined
-        this.stateEpoch += 1
+        const clearEpoch = ++this.stateEpoch
+        this.clearEpoch = clearEpoch
+        this.lastClearedDeviceServiceId =
+          prevDeviceId && isLowercaseUuid(prevDeviceId) ? prevDeviceId : undefined
+        this.inFlightAbort?.abort()
+        this.inFlightAbort = undefined
         this.options.onStateChanged?.('statement_state')
+
+        if (this.lastClearedDeviceServiceId) {
+          const deviceServiceId = this.lastClearedDeviceServiceId
+          await this.enqueuePlatformRpc(async () => {
+            await Promise.resolve()
+              .then(() => this.options.callPlatform('work_phone_host_clear', { deviceServiceId }))
+              .catch(() => undefined)
+          })
+        }
       }
 
       return undefined
@@ -504,22 +522,49 @@ export class WorkPhoneHostStatementController {
         environmentSig: signed.environmentSig
       }
 
-      await this.options.callPlatform('work_phone_host_set', payload)
+      return this.enqueuePlatformRpc(async () => {
+        if (
+          abort.signal.aborted ||
+          this.stateEpoch !== publishEpoch ||
+          !sameHostStatementBinding(before, this.options.getBinding())
+        ) {
+          return undefined
+        }
 
-      if (abort.signal.aborted || this.stateEpoch !== publishEpoch || !sameHostStatementBinding(before, this.options.getBinding())) {
-        // A clear or binding change superseded this publish while `work_phone_host_set` was in flight:
-        // issue a trailing best-effort clear so Platform does not keep a stale statement.
-        void this.options
-          .callPlatform('work_phone_host_clear', { deviceServiceId: before.deviceServiceId })
-          .catch(() => undefined)
+        await this.options.callPlatform('work_phone_host_set', payload)
+
+        const currentBinding = this.options.getBinding()
+        const bindingUnchanged = sameHostStatementBinding(before, currentBinding)
+
+        if (!abort.signal.aborted && this.stateEpoch === publishEpoch && bindingUnchanged) {
+          this.active = signed
+          this.options.onStateChanged?.('statement_state')
+
+          return signed
+        }
+
+        // If a newer publishNow() superseded this one for the same eligible device, do NOT
+        // clear Platform: the newer publish is serialized right behind this slot and will
+        // overwrite the statement cleanly.
+        // If clearForLifecycle() already queued a clear for this device, do NOT duplicate it.
+        const clearQueuedForSameDevice =
+          this.clearEpoch >= publishEpoch && this.lastClearedDeviceServiceId === before.deviceServiceId
+        const newerPublishForSameDevice =
+          this.clearEpoch < publishEpoch &&
+          this.stateEpoch > publishEpoch &&
+          isEligibleForHostStatement(currentBinding) &&
+          currentBinding.deviceServiceId === before.deviceServiceId
+
+        if (!clearQueuedForSameDevice && !newerPublishForSameDevice) {
+          await Promise.resolve()
+            .then(() =>
+              this.options.callPlatform('work_phone_host_clear', { deviceServiceId: before.deviceServiceId })
+            )
+            .catch(() => undefined)
+        }
 
         return undefined
-      }
-
-      this.active = signed
-      this.options.onStateChanged?.('statement_state')
-
-      return signed
+      })
     }
 
     const promise = run().finally(() => {
@@ -553,25 +598,34 @@ export class WorkPhoneHostStatementController {
     //    drop active statement, run immediate local clear hook, and bump scope hub.
     this.started = false
     this.stopRenewTimer()
-    this.stateEpoch += 1
+    const clearEpoch = ++this.stateEpoch
+    this.clearEpoch = clearEpoch
+    this.lastClearedDeviceServiceId =
+      deviceServiceId && isLowercaseUuid(deviceServiceId) ? deviceServiceId : undefined
     this.inFlightAbort?.abort()
     this.inFlightAbort = undefined
     this.active = undefined
     this.options.onImmediateClear?.(reason)
     this.options.onStateChanged?.('statement_state')
 
-    // 2. Slow async cleanup: wait for aborted publish to settle, call remote `work_phone_host_clear`,
-    //    and release the `phone` hold on `WorkManagedLinkOwner` (releasing the link only if MCP is not holding it).
-    await this.inFlightPublish?.catch(() => undefined)
-
+    // 2. Slow async cleanup: serialize remote `work_phone_host_clear` behind any active
+    //    `work_phone_host_set` RPC (and ahead of any future `start()`/`publishNow()`), wait for
+    //    the aborted publish to settle, and release the `phone` hold on `WorkManagedLinkOwner`
+    //    (releasing the link only if MCP is not holding or acquiring it).
     const tasks: Promise<unknown>[] = []
 
     if (deviceServiceId && isLowercaseUuid(deviceServiceId)) {
       tasks.push(
-        Promise.resolve()
-          .then(() => this.options.callPlatform('work_phone_host_clear', { deviceServiceId }))
-          .catch(() => undefined)
+        this.enqueuePlatformRpc(async () => {
+          await Promise.resolve()
+            .then(() => this.options.callPlatform('work_phone_host_clear', { deviceServiceId }))
+            .catch(() => undefined)
+        })
       )
+    }
+
+    if (this.inFlightPublish) {
+      tasks.push(this.inFlightPublish.catch(() => undefined))
     }
 
     if (this.options.managedLink && accountKey) {
@@ -586,6 +640,16 @@ export class WorkPhoneHostStatementController {
     }
 
     await Promise.allSettled(tasks)
+  }
+
+  private enqueuePlatformRpc<T>(fn: () => Promise<T>): Promise<T> {
+    const run = this.platformRpcChain.then(fn, fn)
+    this.platformRpcChain = run.then(
+      () => undefined,
+      () => undefined
+    )
+
+    return run
   }
 
   private ensureRenewTimer(): void {

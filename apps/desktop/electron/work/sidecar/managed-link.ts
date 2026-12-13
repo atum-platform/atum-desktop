@@ -49,11 +49,16 @@ export interface ManagedLinkReleaseOptions {
  */
 export class WorkManagedLinkOwner {
   private readonly holdersByAccount = new Map<string, Set<ManagedLinkConsumer>>()
+  private readonly pendingByAccount = new Map<string, Map<ManagedLinkConsumer, number>>()
+  private readonly accountEpoch = new Map<string, number>()
+  private readonly consumerReleaseEpoch = new Map<string, number>()
+  private readonly deferredCleanupByAccount = new Map<string, () => Promise<void> | void>()
   private linkRetry?: { accountKey: string; delay: number; at: number }
 
   constructor(
     private readonly request: typeof fetch = fetch,
-    private readonly now: () => number = Date.now
+    private readonly now: () => number = Date.now,
+    private readonly defaultOnNoHolders?: (accountKey: string) => Promise<void> | void
   ) {}
 
   /** Register `consumer` as holding the managed link and ensure/read the tunnel endpoint. */
@@ -66,102 +71,176 @@ export class WorkManagedLinkOwner {
     }
 
     const { accountKey, store, workOrigin, ownerFetch, assertion, signal, current } = target
+    const startAccountEpoch = this.getAccountEpoch(accountKey)
+    const startConsumerEpoch = this.getConsumerReleaseEpoch(accountKey, consumer)
     const retry = this.linkRetry?.accountKey === accountKey ? this.linkRetry : undefined
     let attemptedLink = false
+    let acquired = false
 
-    const ensureUrl = () =>
-      ensureConnectMcpUrl({
-        origin: workOrigin,
-        ownerFetch,
-        relayFetch: this.request,
-        assertion,
-        signal,
-        current,
-        canLink: () => {
-          attemptedLink = !store.get(MANAGED_LINK_STORE_KEY) && (!retry || this.now() >= retry.at)
+    this.incrementPending(accountKey, consumer)
 
-          return attemptedLink
-        },
-        rememberLink: () => store.set(MANAGED_LINK_STORE_KEY, 'linked'),
-        disconnect: async () => {
-          if (!current()) {
-            return
+    try {
+      const ensureUrl = () =>
+        ensureConnectMcpUrl({
+          origin: workOrigin,
+          ownerFetch,
+          relayFetch: this.request,
+          assertion,
+          signal,
+          current,
+          canLink: () => {
+            attemptedLink = !store.get(MANAGED_LINK_STORE_KEY) && (!retry || this.now() >= retry.at)
+
+            return attemptedLink
+          },
+          rememberLink: () => store.set(MANAGED_LINK_STORE_KEY, 'linked'),
+          disconnect: async () => {
+            if (!current()) {
+              return
+            }
+
+            await target.disconnect?.()
+          }
+        })
+
+      let connectUrl: string | undefined
+      const initialLinkWaits = retry ? [] : INITIAL_LINK_RETRY_DELAYS_MS
+
+      for (const wait of [...initialLinkWaits, undefined]) {
+        try {
+          connectUrl = await ensureUrl()
+
+          break
+        } catch (error) {
+          if (!attemptedLink || !current() || store.get(MANAGED_LINK_STORE_KEY)) {
+            throw error
           }
 
-          await target.disconnect?.()
-        }
-      })
+          if (wait === undefined) {
+            const cooldown = retry ? Math.min(retry.delay * 2, MAX_LINK_RETRY_MS) : FIRST_LINK_RETRY_MS
+            this.linkRetry = { accountKey, delay: cooldown, at: this.now() + cooldown }
+            throw error
+          }
 
-    let connectUrl: string | undefined
-    const initialLinkWaits = retry ? [] : INITIAL_LINK_RETRY_DELAYS_MS
+          await delay(wait, undefined, { signal })
 
-    for (const wait of [...initialLinkWaits, undefined]) {
-      try {
-        connectUrl = await ensureUrl()
-
-        break
-      } catch (error) {
-        if (!attemptedLink || !current() || store.get(MANAGED_LINK_STORE_KEY)) {
-          throw error
-        }
-
-        if (wait === undefined) {
-          const cooldown = retry ? Math.min(retry.delay * 2, MAX_LINK_RETRY_MS) : FIRST_LINK_RETRY_MS
-          this.linkRetry = { accountKey, delay: cooldown, at: this.now() + cooldown }
-          throw error
-        }
-
-        await delay(wait, undefined, { signal })
-
-        if (!current()) {
-          return undefined
+          if (!current()) {
+            return undefined
+          }
         }
       }
-    }
 
-    if (attemptedLink || connectUrl) {
-      this.linkRetry = undefined
-    }
+      if (attemptedLink || connectUrl) {
+        this.linkRetry = undefined
+      }
 
-    if (!connectUrl || !current()) {
-      return undefined
-    }
+      if (
+        !connectUrl ||
+        !current() ||
+        signal.aborted ||
+        this.getAccountEpoch(accountKey) !== startAccountEpoch ||
+        this.getConsumerReleaseEpoch(accountKey, consumer) !== startConsumerEpoch
+      ) {
+        if (!connectUrl) {
+          this.removeHolder(accountKey, consumer)
+        }
 
-    this.addHolder(accountKey, consumer)
-    const parsed = new URL(connectUrl)
+        return undefined
+      }
 
-    return {
-      tunnelOrigin: parsed.origin,
-      mcpUrl: parsed.href
+      this.addHolder(accountKey, consumer)
+      this.deferredCleanupByAccount.delete(accountKey)
+      acquired = true
+      const parsed = new URL(connectUrl)
+
+      return {
+        tunnelOrigin: parsed.origin,
+        mcpUrl: parsed.href
+      }
+    } finally {
+      this.decrementPending(accountKey, consumer)
+
+      if (!acquired && !this.hasAnyHolderOrPending(accountKey)) {
+        const deferred = this.deferredCleanupByAccount.get(accountKey)
+
+        if (deferred) {
+          this.deferredCleanupByAccount.delete(accountKey)
+          await Promise.resolve()
+            .then(() => deferred())
+            .catch(() => undefined)
+        }
+      }
     }
   }
 
   /**
    * Release `consumer`'s hold on the managed link for `accountKey`.
-   * Returns `true` (and runs `onNoHolders`) ONLY when no other consumer still holds the link.
+   * Returns `true` (and runs `onNoHolders`) ONLY when no other consumer still holds or is
+   * actively acquiring the link. If another consumer has an in-flight acquisition, cleanup is
+   * deferred and runs only if that acquisition fails to establish a hold.
    */
   async release(consumer: ManagedLinkConsumer, options: ManagedLinkReleaseOptions): Promise<boolean> {
-    const holders = this.holdersByAccount.get(options.accountKey)
+    const { accountKey } = options
+    this.bumpConsumerReleaseEpoch(accountKey, consumer)
+
+    const holders = this.holdersByAccount.get(accountKey)
 
     if (holders) {
       holders.delete(consumer)
 
-      if (holders.size > 0) {
-        return false
+      if (holders.size === 0) {
+        this.holdersByAccount.delete(accountKey)
       }
-
-      this.holdersByAccount.delete(options.accountKey)
     }
 
-    await options.onNoHolders?.()
+    const cleanup =
+      options.onNoHolders ??
+      (this.defaultOnNoHolders ? () => this.defaultOnNoHolders!(accountKey) : undefined)
+
+    if (this.hasOtherHolder(accountKey, consumer)) {
+      return false
+    }
+
+    if (this.hasOtherPending(accountKey, consumer)) {
+      if (cleanup) {
+        this.deferredCleanupByAccount.set(accountKey, cleanup)
+      }
+
+      return false
+    }
+
+    const finalCleanup = cleanup ?? this.deferredCleanupByAccount.get(accountKey)
+    this.deferredCleanupByAccount.delete(accountKey)
+    await finalCleanup?.()
 
     return true
   }
 
   /** Force-release all holders for an account (e.g. sign-out, unlink, device revoke, Work off). */
   async releaseAll(accountKey: string, onRelease?: () => Promise<void> | void): Promise<void> {
+    this.bumpAccountEpoch(accountKey)
     this.holdersByAccount.delete(accountKey)
-    await onRelease?.()
+    const deferred = this.deferredCleanupByAccount.get(accountKey)
+    this.deferredCleanupByAccount.delete(accountKey)
+    const cleanup =
+      onRelease ??
+      deferred ??
+      (this.defaultOnNoHolders ? () => this.defaultOnNoHolders!(accountKey) : undefined)
+    await cleanup?.()
+  }
+
+  isPending(accountKey: string, consumer?: ManagedLinkConsumer): boolean {
+    const pending = this.pendingByAccount.get(accountKey)
+
+    if (!pending || pending.size === 0) {
+      return false
+    }
+
+    if (consumer) {
+      return (pending.get(consumer) ?? 0) > 0
+    }
+
+    return true
   }
 
   isHeld(accountKey: string, consumer?: ManagedLinkConsumer): boolean {
@@ -247,5 +326,115 @@ export class WorkManagedLinkOwner {
     }
 
     set.add(consumer)
+  }
+
+  private removeHolder(accountKey: string, consumer: ManagedLinkConsumer): void {
+    const holders = this.holdersByAccount.get(accountKey)
+
+    if (!holders) {
+      return
+    }
+
+    holders.delete(consumer)
+
+    if (holders.size === 0) {
+      this.holdersByAccount.delete(accountKey)
+    }
+  }
+
+  private incrementPending(accountKey: string, consumer: ManagedLinkConsumer): void {
+    let map = this.pendingByAccount.get(accountKey)
+
+    if (!map) {
+      map = new Map<ManagedLinkConsumer, number>()
+      this.pendingByAccount.set(accountKey, map)
+    }
+
+    map.set(consumer, (map.get(consumer) ?? 0) + 1)
+  }
+
+  private decrementPending(accountKey: string, consumer: ManagedLinkConsumer): void {
+    const map = this.pendingByAccount.get(accountKey)
+
+    if (!map) {
+      return
+    }
+
+    const next = (map.get(consumer) ?? 0) - 1
+
+    if (next <= 0) {
+      map.delete(consumer)
+    } else {
+      map.set(consumer, next)
+    }
+
+    if (map.size === 0) {
+      this.pendingByAccount.delete(accountKey)
+    }
+  }
+
+  private hasOtherHolder(accountKey: string, consumer: ManagedLinkConsumer): boolean {
+    const holders = this.holdersByAccount.get(accountKey)
+
+    if (!holders) {
+      return false
+    }
+
+    for (const active of holders) {
+      if (active !== consumer) {
+        return true
+      }
+    }
+
+    return false
+  }
+
+  private hasOtherPending(accountKey: string, consumer: ManagedLinkConsumer): boolean {
+    const pending = this.pendingByAccount.get(accountKey)
+
+    if (!pending) {
+      return false
+    }
+
+    for (const [other, count] of pending.entries()) {
+      if (other !== consumer && count > 0) {
+        return true
+      }
+    }
+
+    return false
+  }
+
+  private hasAnyHolderOrPending(accountKey: string): boolean {
+    const holders = this.holdersByAccount.get(accountKey)
+
+    if (holders && holders.size > 0) {
+      return true
+    }
+
+    const pending = this.pendingByAccount.get(accountKey)
+
+    return Boolean(pending && pending.size > 0)
+  }
+
+  private getAccountEpoch(accountKey: string): number {
+    return this.accountEpoch.get(accountKey) ?? 0
+  }
+
+  private bumpAccountEpoch(accountKey: string): void {
+    this.accountEpoch.set(accountKey, this.getAccountEpoch(accountKey) + 1)
+  }
+
+  private consumerKey(accountKey: string, consumer: ManagedLinkConsumer): string {
+    return `${accountKey}\0${consumer}`
+  }
+
+  private getConsumerReleaseEpoch(accountKey: string, consumer: ManagedLinkConsumer): number {
+    return this.consumerReleaseEpoch.get(this.consumerKey(accountKey, consumer)) ?? 0
+  }
+
+  private bumpConsumerReleaseEpoch(accountKey: string, consumer: ManagedLinkConsumer): void {
+    const key = this.consumerKey(accountKey, consumer)
+    this.consumerReleaseEpoch.set(key, (this.consumerReleaseEpoch.get(key) ?? 0) + 1)
   }
 }

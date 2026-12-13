@@ -64,6 +64,7 @@ interface PublicationTarget extends Custody {
 interface ClearOptions {
   shell?: { deviceServiceId: string; call: DeviceCall }
   revokedDeviceServiceId?: string
+  onNoLinkHolders?: () => Promise<void> | void
 }
 
 export class T3McpWithdrawalError extends Error {
@@ -100,9 +101,10 @@ export class WorkT3McpPublication {
   constructor(
     private readonly request: typeof fetch = fetch,
     private readonly now: () => number = Date.now,
-    managedLink?: WorkManagedLinkOwner
+    managedLink?: WorkManagedLinkOwner,
+    private readonly onNoLinkHolders?: (accountKey: string) => Promise<void> | void
   ) {
-    this.managedLink = managedLink ?? new WorkManagedLinkOwner(request, now)
+    this.managedLink = managedLink ?? new WorkManagedLinkOwner(request, now, onNoLinkHolders)
   }
 
   /** Shared managed-link owner so MCP publication and phone access coordinate link custody (§7.1). */
@@ -329,11 +331,11 @@ export class WorkT3McpPublication {
         if (!current()) {return}
 
         if (state.published || state.pending) {
-          await this.withdraw(target, { shell })
+          await this.withdraw(target, { shell }, false, false)
           state = {}
         } else if (!checked()) {
           // An interrupted mint may have left a native session before a record could be written.
-          await this.withdraw(target)
+          await this.withdraw(target, {}, false, false)
         }
         this.checked = { accountKey, workOrigin }
       }
@@ -590,7 +592,12 @@ export class WorkT3McpPublication {
     this.lastProbe = undefined
   }
 
-  private async withdraw(target: Custody, options: ClearOptions = {}, grantsRevoked = false): Promise<void> {
+  private async withdraw(
+    target: Custody,
+    options: ClearOptions = {},
+    grantsRevoked = false,
+    releaseManagedLink = true
+  ): Promise<void> {
     const { shell, revokedDeviceServiceId } = options
 
     // If the keychain is locked, the native session list can still identify the relay sessions by label.
@@ -640,7 +647,15 @@ export class WorkT3McpPublication {
     if (remote.status === 'rejected') {failures.push('t3_mcp_shell_clear_failed')}
     if (failures.length) {throw new T3McpWithdrawalError(failures)}
 
-    await this.managedLink.release('mcp', { accountKey: target.accountKey })
+    if (releaseManagedLink) {
+      const onNoHolders =
+        options.onNoLinkHolders ??
+        (this.onNoLinkHolders ? () => this.onNoLinkHolders!(target.accountKey) : undefined)
+      await this.managedLink.release('mcp', {
+        accountKey: target.accountKey,
+        ...(onNoHolders ? { onNoHolders } : {})
+      })
+    }
     target.store.delete(STORE_KEY)
   }
 

@@ -326,6 +326,117 @@ describe('§7.1 HostStatement issuance, signatures, renewal & lifecycle clearing
       expect(remoteOps).toContain('work_phone_host_clear')
     }
   })
+
+  it('serializes overlapping HostStatement renewals so an earlier host_set never clears a newer statement', async () => {
+    const fx = createCryptoFixtures()
+    let classGen = 12
+    let platformStatement: { classGen: number } | undefined
+    const platformOps: string[] = []
+    let releaseFirstSet!: () => void
+    const firstSetGate = new Promise<void>(resolve => {
+      releaseFirstSet = resolve
+    })
+    let firstSetEntered!: () => void
+    const firstSetInFlight = new Promise<void>(resolve => {
+      firstSetEntered = resolve
+    })
+
+    const controller = new WorkPhoneHostStatementController({
+      isEnabled: () => true,
+      getBinding: () => activeBinding(),
+      signer: fx.signer,
+      readIdentity: async () => fx.identity,
+      readEndpoint: async () => 'https://mac-a.work-tunnel.atum.test',
+      countersign: fx.countersign,
+      grants: () => [{ phoneId: PHONE_ID, phoneEpoch: 1, purpose: 'read', generation: 4 }],
+      classGen: () => classGen,
+      callPlatform: async (op, body) => {
+        if (op === 'work_phone_host_set') {
+          const stmt = body.statement as { classGen: number }
+          platformOps.push(`set:${stmt.classGen}`)
+
+          if (stmt.classGen === 12) {
+            firstSetEntered()
+            await firstSetGate
+          }
+
+          platformStatement = { classGen: stmt.classGen }
+        } else {
+          platformOps.push('clear')
+          platformStatement = undefined
+        }
+      }
+    })
+
+    // Start v1 (classGen 12) and wait until its host_set is in flight.
+    const firstPublish = controller.start()
+    await firstSetInFlight
+
+    // Trigger v2 (classGen 13) while v1's host_set is still in flight.
+    classGen = 13
+    const secondPublish = controller.notifyChanged('classification')
+
+    // Let v1 settle; serialized queue ensures v2 runs strictly after v1 with zero host_clear.
+    releaseFirstSet()
+    const [res1, res2] = await Promise.all([firstPublish, secondPublish])
+
+    expect(res1).toBeUndefined()
+    expect(res2?.statement.classGen).toBe(13)
+    expect(controller.current()?.statement.classGen).toBe(13)
+    expect(platformStatement).toEqual({ classGen: 13 })
+    expect(platformOps).toEqual(['set:12', 'set:13'])
+
+    // Now test clearForLifecycle while another host_set is in flight: Platform clear runs strictly AFTER set.
+    let releaseThirdSet!: () => void
+    const thirdSetGate = new Promise<void>(resolve => {
+      releaseThirdSet = resolve
+    })
+    let thirdSetEntered!: () => void
+    const thirdSetInFlight = new Promise<void>(resolve => {
+      thirdSetEntered = resolve
+    })
+    let thirdActive = true
+
+    const clearOps: string[] = []
+    let clearPlatformState: { classGen: number } | undefined
+
+    const controller2 = new WorkPhoneHostStatementController({
+      isEnabled: () => true,
+      getBinding: () => (thirdActive ? activeBinding() : undefined),
+      signer: fx.signer,
+      readIdentity: async () => fx.identity,
+      readEndpoint: async () => 'https://mac-a.work-tunnel.atum.test',
+      countersign: fx.countersign,
+      grants: () => [],
+      classGen: () => 20,
+      callPlatform: async (op, body) => {
+        if (op === 'work_phone_host_set') {
+          const stmt = body.statement as { classGen: number }
+          clearOps.push(`set:${stmt.classGen}`)
+          thirdSetEntered()
+          await thirdSetGate
+          clearPlatformState = { classGen: stmt.classGen }
+        } else {
+          clearOps.push('clear')
+          clearPlatformState = undefined
+        }
+      }
+    })
+
+    const pub3 = controller2.start()
+    await thirdSetInFlight
+
+    thirdActive = false
+    const clearing = controller2.clearForLifecycle('sign_out', { deviceServiceId: DEVICE_ID })
+    expect(controller2.current()).toBeUndefined()
+
+    releaseThirdSet()
+    await Promise.all([pub3, clearing])
+
+    expect(clearOps).toEqual(['set:20', 'clear'])
+    expect(clearPlatformState).toBeUndefined()
+    expect(controller2.current()).toBeUndefined()
+  })
 })
 
 describe('§7.1 factored managed-link ownership (MCP + Phone)', () => {
@@ -390,5 +501,149 @@ describe('§7.1 factored managed-link ownership (MCP + Phone)', () => {
     })
     // Phone still holds the link even after MCP withdrew!
     expect(linkOwner.holders('acct-a')).toEqual(['phone'])
+  })
+
+  it('defers final cleanup while phone acquisition is pending, cancels it if phone succeeds, and runs it if phone fails or MCP withdraws alone', async () => {
+    const store = memorySecretStore()
+    const defaultNoHolders = vi.fn()
+    const linkOwner = new WorkManagedLinkOwner(fetch, () => 1_797_140_000_000, defaultNoHolders)
+    const mcpPub = new WorkT3McpPublication(fetch, () => 1_797_140_000_000, linkOwner)
+
+    const immediateLinkedFetch = (async () =>
+      new Response(
+        JSON.stringify({
+          linked: true,
+          linkRevoked: false,
+          managedTunnelActive: true,
+          tunnelHostname: 'mac-a.work-tunnel.atum.test'
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } }
+      )) as typeof fetch
+
+    const baseTarget = {
+      accountKey: 'acct-a',
+      store,
+      workOrigin: 'http://127.0.0.1:41234',
+      ownerFetch: immediateLinkedFetch,
+      assertion: async () => 'unused-already-linked',
+      current: () => true,
+      signal: new AbortController().signal
+    }
+
+    // Scenario A: MCP holds link; phone starts hold() and awaits link-state; MCP withdraws with cleanup callback.
+    await linkOwner.hold('mcp', baseTarget)
+
+    let resolvePhoneFetch!: (res: Response) => void
+    const blockedPhoneFetch = vi.fn(
+      () =>
+        new Promise<Response>(resolve => {
+          resolvePhoneFetch = resolve
+        })
+    ) as unknown as typeof fetch
+
+    const phoneHoldPromise = linkOwner.hold('phone', { ...baseTarget, ownerFetch: blockedPhoneFetch })
+    expect(linkOwner.isPending('acct-a', 'phone')).toBe(true)
+
+    const mcpCleanup = vi.fn()
+    await mcpPub.clear(
+      {
+        accountKey: 'acct-a',
+        store,
+        auth: { sessionIds: async () => [], revokeSession: async () => undefined }
+      },
+      { onNoLinkHolders: mcpCleanup }
+    )
+
+    // Cleanup MUST NOT run while phone acquisition is pending!
+    expect(mcpCleanup).not.toHaveBeenCalled()
+    expect(defaultNoHolders).not.toHaveBeenCalled()
+
+    // Phone acquisition succeeds -> becomes sole holder, deferred MCP cleanup is cancelled.
+    resolvePhoneFetch(
+      new Response(
+        JSON.stringify({
+          linked: true,
+          linkRevoked: false,
+          managedTunnelActive: true,
+          tunnelHostname: 'mac-a.work-tunnel.atum.test'
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } }
+      )
+    )
+    const phoneEndpoint = await phoneHoldPromise
+    expect(phoneEndpoint?.tunnelOrigin).toBe('https://mac-a.work-tunnel.atum.test')
+    expect(linkOwner.holders('acct-a')).toEqual(['phone'])
+    expect(mcpCleanup).not.toHaveBeenCalled()
+
+    // Releasing phone now triggers owner-level default cleanup once.
+    expect(await linkOwner.release('phone', { accountKey: 'acct-a' })).toBe(true)
+    expect(defaultNoHolders).toHaveBeenCalledTimes(1)
+    expect(defaultNoHolders).toHaveBeenCalledWith('acct-a')
+
+    // Scenario B: MCP holds link; phone starts hold(); MCP withdraws (deferred); phone acquisition fails -> deferred cleanup runs!
+    await linkOwner.hold('mcp', baseTarget)
+
+    let rejectPhoneFetch!: (error: Error) => void
+    const failingPhoneFetch = vi.fn(
+      () =>
+        new Promise<Response>((_resolve, reject) => {
+          rejectPhoneFetch = reject
+        })
+    ) as unknown as typeof fetch
+
+    const failingPhoneHold = linkOwner.hold('phone', { ...baseTarget, ownerFetch: failingPhoneFetch })
+    const deferredCleanup = vi.fn()
+    await mcpPub.clear(
+      {
+        accountKey: 'acct-a',
+        store,
+        auth: { sessionIds: async () => [], revokeSession: async () => undefined }
+      },
+      { onNoLinkHolders: deferredCleanup }
+    )
+    expect(deferredCleanup).not.toHaveBeenCalled()
+
+    rejectPhoneFetch(new Error('link_state_failed'))
+    await expect(failingPhoneHold).rejects.toThrow('link_state_failed')
+    expect(linkOwner.isHeld('acct-a')).toBe(false)
+    expect(deferredCleanup).toHaveBeenCalledTimes(1)
+
+    // Scenario C: MCP alone holds link and withdraws with no per-call callback -> owner default cleanup runs.
+    await linkOwner.hold('mcp', baseTarget)
+    await mcpPub.clear({
+      accountKey: 'acct-a',
+      store,
+      auth: { sessionIds: async () => [], revokeSession: async () => undefined }
+    })
+    expect(linkOwner.isHeld('acct-a')).toBe(false)
+    expect(defaultNoHolders).toHaveBeenCalledTimes(2)
+
+    // Scenario D: releaseAll() during in-flight phone hold() prevents phone from becoming a holder on late resolution.
+    let resolveLatePhone!: (res: Response) => void
+    const latePhoneFetch = vi.fn(
+      () =>
+        new Promise<Response>(resolve => {
+          resolveLatePhone = resolve
+        })
+    ) as unknown as typeof fetch
+
+    const lateHold = linkOwner.hold('phone', { ...baseTarget, ownerFetch: latePhoneFetch })
+    const releaseAllCleanup = vi.fn()
+    await linkOwner.releaseAll('acct-a', releaseAllCleanup)
+    expect(releaseAllCleanup).toHaveBeenCalledTimes(1)
+
+    resolveLatePhone(
+      new Response(
+        JSON.stringify({
+          linked: true,
+          linkRevoked: false,
+          managedTunnelActive: true,
+          tunnelHostname: 'mac-a.work-tunnel.atum.test'
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } }
+      )
+    )
+    expect(await lateHold).toBeUndefined()
+    expect(linkOwner.isHeld('acct-a')).toBe(false)
   })
 })

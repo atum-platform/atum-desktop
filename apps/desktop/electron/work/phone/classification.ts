@@ -477,29 +477,59 @@ export class WorkPhoneClassificationStore {
       throw new RangeError('invalid_classification_generation')
     }
 
+    // Reject stale snapshots whose generation trails the current monotonic cache generation.
+    if (generation < this.classGenValue) {
+      return false
+    }
+
     const nextMap = new Map<string, WorkProjectClassificationRecord>()
+    let effectiveGeneration = generation
 
     for (const record of records) {
       if (
         record.owner !== this.bindingValue.owner ||
         record.deviceServiceId !== this.bindingValue.deviceServiceId ||
         record.environmentId !== this.bindingValue.environmentId ||
+        !Number.isSafeInteger(record.generation) ||
+        record.generation < 0 ||
         !isValidClassificationPair(record.classification, record.basis)
       ) {
         continue
       }
 
+      if (record.generation > effectiveGeneration) {
+        effectiveGeneration = record.generation
+      }
+
       const existing = nextMap.get(record.projectId)
 
-      if (!existing || record.generation >= existing.generation) {
+      if (!existing || record.generation > existing.generation) {
         nextMap.set(record.projectId, { ...record })
       }
     }
 
-    const changed =
-      this.classGenValue !== generation || !this.sameRecordMap(this.recordsByProject, nextMap)
+    // Reject any snapshot that regresses a cached project record's generation, or a same-generation
+    // snapshot that drops or contradicts already-cached records.
+    for (const [projectId, existing] of this.recordsByProject.entries()) {
+      const candidate = nextMap.get(projectId)
 
-    this.classGenValue = generation
+      if (effectiveGeneration === this.classGenValue) {
+        if (!candidate || candidate.generation < existing.generation) {
+          return false
+        }
+
+        if (candidate.generation === existing.generation && !this.sameRecord(existing, candidate)) {
+          return false
+        }
+      } else if (candidate && candidate.generation < existing.generation) {
+        return false
+      }
+    }
+
+    const changed =
+      this.classGenValue !== effectiveGeneration || !this.sameRecordMap(this.recordsByProject, nextMap)
+
+    this.classGenValue = effectiveGeneration
     this.recordsByProject = nextMap
 
     if (changed) {
@@ -515,8 +545,22 @@ export class WorkPhoneClassificationStore {
       record.owner !== this.bindingValue.owner ||
       record.deviceServiceId !== this.bindingValue.deviceServiceId ||
       record.environmentId !== this.bindingValue.environmentId ||
+      !Number.isSafeInteger(record.generation) ||
+      record.generation < 0 ||
       !isValidClassificationPair(record.classification, record.basis)
     ) {
+      return false
+    }
+
+    // Reject stale single-record responses that trail the current cache generation or cannot
+    // strictly advance an existing project's cached generation.
+    if (record.generation < this.classGenValue) {
+      return false
+    }
+
+    const existing = this.recordsByProject.get(record.projectId)
+
+    if (existing && record.generation <= existing.generation) {
       return false
     }
 
@@ -689,6 +733,18 @@ export class WorkPhoneClassificationStore {
     this.store.set(SWITCHES_STORE_KEY, JSON.stringify(payload))
   }
 
+  private sameRecord(a: WorkProjectClassificationRecord, b: WorkProjectClassificationRecord): boolean {
+    return (
+      a.owner === b.owner &&
+      a.deviceServiceId === b.deviceServiceId &&
+      a.environmentId === b.environmentId &&
+      a.workspaceDigest === b.workspaceDigest &&
+      a.classification === b.classification &&
+      a.basis === b.basis &&
+      a.generation === b.generation
+    )
+  }
+
   private sameRecordMap(
     left: ReadonlyMap<string, WorkProjectClassificationRecord>,
     right: ReadonlyMap<string, WorkProjectClassificationRecord>
@@ -700,16 +756,7 @@ export class WorkPhoneClassificationStore {
     for (const [key, a] of left.entries()) {
       const b = right.get(key)
 
-      if (
-        !b ||
-        a.owner !== b.owner ||
-        a.deviceServiceId !== b.deviceServiceId ||
-        a.environmentId !== b.environmentId ||
-        a.workspaceDigest !== b.workspaceDigest ||
-        a.classification !== b.classification ||
-        a.basis !== b.basis ||
-        a.generation !== b.generation
-      ) {
+      if (!b || !this.sameRecord(a, b)) {
         return false
       }
     }
