@@ -84,7 +84,10 @@ export function WorkPhoneSettings({
   const applied = useRef(0)
   const phonesIssued = useRef(0)
   const switchingRef = useRef(new Set<string>())
+  const removingRef = useRef(false)
   const snapshotRef = useRef<WorkPhoneStatusSnapshot | null>(null)
+  const workViewRef = useRef(workView)
+  workViewRef.current = workView
 
   useEffect(() => {
     mounted.current = true
@@ -115,20 +118,25 @@ export function WorkPhoneSettings({
     })
   }, [])
 
-  const readStatus = useCallback(async () => {
+  const readStatus = useCallback(async (): Promise<WorkPhoneStatusSnapshot | null> => {
     if (!bridge) {
-      return
+      return null
     }
 
     const token = ++issued.current
 
     try {
-      apply(await bridge.status(), token)
+      const next = await bridge.status()
+      apply(next, token)
+
+      return mounted.current && applied.current === token ? next : snapshotRef.current
     } catch {
       // Before the first answer the pane stays undrawn (fail closed); after it, say the settings could not load.
       if (mounted.current && token > applied.current && snapshotRef.current) {
         setStatusFailed(true)
       }
+
+      return null
     }
   }, [apply, bridge])
 
@@ -178,17 +186,38 @@ export function WorkPhoneSettings({
     }
   }, [bridge, copy, readStatus])
 
+  const canListFor = useCallback((next: WorkPhoneStatusSnapshot | null, view: MatrixWorkViewState): boolean => {
+    return Boolean(next && paneState(next, view, undefined) === 'ready')
+  }, [])
+
   const state: WorkPhonePaneState = snapshot ? paneState(snapshot, workView, blocked) : 'hidden'
-  // The phone list is asked for only while the pane can show it (or is retrying a blocked read): never when OFF.
-  const canList = Boolean(snapshot?.enabled && snapshot.bound && workView !== 'off' && (state === 'ready' || blocked))
+  // The phone list is asked for only while the pane is ready (or retrying a transient blocked read while host is ready): never when OFF.
+  const canList = canListFor(snapshot, workView)
 
   useEffect(() => {
     void readStatus()
-    const refresh = () => void readStatus()
-    window.addEventListener('focus', refresh)
+    const onFocus = () => void readStatus()
+    window.addEventListener('focus', onFocus)
 
-    return () => window.removeEventListener('focus', refresh)
-  }, [readStatus])
+    return () => window.removeEventListener('focus', onFocus)
+  }, [readStatus, workView])
+
+  useEffect(() => {
+    if (state !== 'ready') {
+      // Never retain open dialogs across Work off/restart or blocked transitions (prevents cached codes from reopening).
+      setPair(null)
+      setEditing(null)
+      setRemoving(null)
+      setAttesting(null)
+    }
+
+    if (!canList) {
+      phonesIssued.current += 1
+      setPhones(null)
+      setPhonesError(null)
+      setBlocked(undefined)
+    }
+  }, [canList, state])
 
   useEffect(() => {
     if (canList && phones === null && !blocked) {
@@ -206,9 +235,9 @@ export function WorkPhoneSettings({
     setFailure(null)
 
     try {
-      await readStatus()
+      const latest = await readStatus()
 
-      if (canList) {
+      if (mounted.current && canListFor(latest, workViewRef.current)) {
         await loadPhones()
       }
     } finally {
@@ -242,9 +271,14 @@ export function WorkPhoneSettings({
   const failureFor = (error: unknown, fallback: string, extra?: Parameters<typeof actionErrorMessage>[3]): Error => {
     const kind: WorkPhoneErrorKind = workPhoneErrorKind(error)
 
-    if (kind === 'stateChanged' || kind === 'managed' || kind === 'disabled' || kind === 'folderChanged') {
+    if (kind === 'managed' || kind === 'disabled') {
       void readStatus()
-      void loadPhones()
+    } else if (kind === 'stateChanged' || kind === 'folderChanged') {
+      void readStatus().then(latest => {
+        if (mounted.current && canListFor(latest, workViewRef.current)) {
+          void loadPhones()
+        }
+      })
     }
 
     return new Error(actionErrorMessage(copy, kind, fallback, extra))
@@ -304,6 +338,11 @@ export function WorkPhoneSettings({
   }
 
   const removePhone = async (phoneId: string) => {
+    if (removingRef.current) {
+      return
+    }
+
+    removingRef.current = true
     const name = nameOf(phoneId)
     let next: WorkPhoneStatusSnapshot
 
@@ -311,6 +350,8 @@ export function WorkPhoneSettings({
       next = await bridge.removePhone({ phoneId })
     } catch (error) {
       throw failureFor(error, formatWorkPhoneCopy(copy.errorRemovePhoneFailed, { phone: name }))
+    } finally {
+      removingRef.current = false
     }
 
     applyMutation(next)
@@ -337,7 +378,18 @@ export function WorkPhoneSettings({
 
     if (mounted.current) {
       setAttesting(null)
-      setNotice(formatWorkPhoneCopy(copy.projectConfirmedToast, { project: project.title }))
+      const updated = next.projects.find(item => item.projectId === project.projectId)
+
+      if (updated && isConfirmedPersonal(updated)) {
+        setFailure(null)
+        setNotice(formatWorkPhoneCopy(copy.projectConfirmedToast, { project: project.title }))
+      } else if (updated && (updated.classification === 'restricted' || updated.classification === 'company')) {
+        setNotice(null)
+        setFailure(formatWorkPhoneCopy(copy.errorAttestRestricted, { project: project.title }))
+      } else {
+        setNotice(null)
+        setFailure(formatWorkPhoneCopy(copy.errorAttestFailed, { project: project.title }))
+      }
     }
   }
 
@@ -563,8 +615,11 @@ export function WorkPhoneSettings({
             confirmLabel={copy.removePhoneConfirmAction}
             description={removing ? formatWorkPhoneCopy(copy.removePhoneConfirmBody, { phone: nameOf(removing) }) : undefined}
             destructive
-            dismissOnConfirm
-            onClose={() => setRemoving(null)}
+            onClose={() => {
+              if (!removingRef.current) {
+                setRemoving(null)
+              }
+            }}
             onConfirm={() => (removing ? removePhone(removing) : undefined)}
             open={removing !== null}
             title={removing ? formatWorkPhoneCopy(copy.removePhoneConfirmTitle, { phone: nameOf(removing) }) : ''}

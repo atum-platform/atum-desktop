@@ -482,6 +482,127 @@ describe('Phone access — projects: two separate owner acts', () => {
     expect(errors).not.toHaveBeenCalled()
     errors.mockRestore()
   })
+
+  it('Sol R1 P1 #1: re-reads status when Work transitions off -> ready and drops open pairing dialogs & cached codes across Work restart', async () => {
+    let currentStatus = bound({ bound: false, statement: { active: false, grantCount: 0, classGen: 0 } })
+    let dirCall = 0
+    const port = bridge()
+    port.status.mockImplementation(async () => currentStatus)
+    port.listPhones.mockImplementation(async () => {
+      dirCall += 1
+
+      return directory().map(item =>
+        item.phoneId === READY_ID ? { ...item, pairingCode: dirCall === 1 ? '042819' : '991122' } : item
+      )
+    })
+
+    const view = show(port, 'off')
+    expect(await screen.findByText(en.workOffTitle)).toBeTruthy()
+    expect(port.listPhones).not.toHaveBeenCalled()
+
+    // Turning Work on transitions straight into ready without manual refresh or window focus.
+    currentStatus = bound()
+    view.rerender(
+      <I18nProvider configClient={null} initialLocale="en">
+        <WorkPhoneSettings bridge={port} workView="ready" />
+      </I18nProvider>
+    )
+    expect(await screen.findByText('Work iPhone')).toBeTruthy()
+
+    // Open pairing modal showing code 042819, then turn Work off and back on -> modal must NOT reopen with cached code.
+    fireEvent.click(screen.getByRole('button', { name: en.setUpPhoneAction }))
+    const dialog = await screen.findByRole('dialog')
+    expect(within(dialog).getByLabelText('Six-digit pairing code 0 4 2 8 1 9')).toBeTruthy()
+
+    view.rerender(
+      <I18nProvider configClient={null} initialLocale="en">
+        <WorkPhoneSettings bridge={port} workView="off" />
+      </I18nProvider>
+    )
+    expect(await screen.findByText(en.workOffTitle)).toBeTruthy()
+    expect(screen.queryByRole('dialog')).toBeNull()
+
+    view.rerender(
+      <I18nProvider configClient={null} initialLocale="en">
+        <WorkPhoneSettings bridge={port} workView="ready" />
+      </I18nProvider>
+    )
+    expect(await screen.findByText('Work iPhone')).toBeTruthy()
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(port.listPhones).toHaveBeenCalledTimes(2)
+  })
+
+  it('Sol R1 P1 #2: Refresh does not call listPhones() when refreshed status reports the flag is OFF', async () => {
+    const port = bridge()
+    show(port)
+
+    await screen.findByText('Work iPhone')
+    expect(port.listPhones).toHaveBeenCalledTimes(1)
+
+    port.status.mockResolvedValueOnce({
+      enabled: false,
+      managed: false,
+      bound: false,
+      pairedPhones: [],
+      projects: [],
+      statement: { active: false, grantCount: 0, classGen: 0 }
+    })
+
+    fireEvent.click(screen.getByRole('button', { name: en.refreshAction }))
+    await waitFor(() => expect(screen.queryByText(en.paneTitle)).toBeNull())
+    expect(port.listPhones).toHaveBeenCalledTimes(1)
+  })
+
+  it('Sol R1 P1 #3: phone removal blocks duplicate clicks and blocks cancel while in flight', async () => {
+    const pending = deferred<WorkPhoneStatusSnapshot>()
+    const port = bridge()
+    port.removePhone.mockImplementation(() => pending.promise)
+    show(port)
+
+    fireEvent.click(await screen.findByRole('button', { name: en.removePhoneAction }))
+    const dialog = await screen.findByRole('dialog')
+    const confirmBtn = within(dialog).getByRole('button', { name: en.removePhoneConfirmAction })
+    const cancelBtn = within(dialog).getByRole('button', { name: en.cancelAction })
+
+    fireEvent.click(confirmBtn)
+    fireEvent.click(confirmBtn)
+    expect(port.removePhone).toHaveBeenCalledTimes(1)
+    expect(cancelBtn.hasAttribute('disabled')).toBe(true)
+
+    fireEvent.click(cancelBtn)
+    expect(screen.getByRole('dialog')).toBeTruthy()
+
+    await act(async () => pending.resolve(bound({ pairedPhones: [] })))
+    expect(await screen.findByText('Removed access for Lan’s iPhone.')).toBeTruthy()
+  })
+
+  it('Sol R1 P1 #4: Act 1 shows restricted alert instead of a false personal-confirmation toast when Platform returns restricted', async () => {
+    const port = bridge()
+    port.attestPersonalProject.mockResolvedValueOnce(
+      bound({
+        projects: [
+          project({ projectId: 'proj-new', title: 'Garden notes', classification: 'restricted', basis: 'company_claim' }),
+          project({ projectId: 'proj-mine', title: 'Side project', classification: 'personal', basis: 'owner_attested' })
+        ]
+      })
+    )
+    show(port)
+
+    fireEvent.click(await screen.findByRole('button', { name: en.projectConfirmPersonalAction }))
+    const dialog = await screen.findByRole('dialog')
+    fireEvent.click(within(dialog).getByRole('checkbox', { name: 'I confirm Garden notes is my personal project.' }))
+    fireEvent.click(within(dialog).getByRole('button', { name: en.attestModalConfirmAction }))
+
+    await waitFor(() => expect(port.attestPersonalProject).toHaveBeenCalledWith({ projectId: 'proj-new' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+
+    expect(screen.queryByText(/Confirmed Garden notes as a personal project/u)).toBeNull()
+    expect((await screen.findByRole('alert')).textContent).toContain(
+      'Garden notes can’t be confirmed as personal because of an organization restriction.'
+    )
+    expect(screen.getByText(en.projectStatusRestricted)).toBeTruthy()
+    expect(port.setProjectPhoneSwitch).not.toHaveBeenCalled()
+  })
 })
 
 describe('workPhoneErrorKind', () => {
