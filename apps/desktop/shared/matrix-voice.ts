@@ -30,7 +30,8 @@ export type MatrixVoiceOperation =
 export type MatrixVoiceRequest = MatrixVoiceOperation & { roomId: string }
 
 export interface MatrixVoiceBridge {
-  microphone(roomId: string, mode?: 'voiceNote'): Promise<boolean>
+  /** `release`: the capture a granted consent opened has ended (main may admit a call again). */
+  microphone(roomId: string, mode?: 'voiceNote' | 'release'): Promise<boolean>
   settings(roomId: string): Promise<MatrixVoiceSettings>
   transcribe(roomId: string, dataUrl: string, mimeType: string): Promise<string>
   speak(roomId: string, text: string): Promise<MatrixVoiceAudio>

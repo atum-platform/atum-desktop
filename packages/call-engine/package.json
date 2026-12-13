@@ -1,0 +1,24 @@
+{
+  "name": "@atum/call-engine",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "MatrixRTC call media engine (REQ-CALLS-VIDEO-MATRIX-RTC-01, slice D2): livekit-client room, per-participant frame keys, identity agreement, devices and reconnect. No Matrix runtime code.",
+  "main": "src/index.ts",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc -p . --noEmit",
+    "lint": "eslint src test",
+    "test": "vitest run --cache=false",
+    "check": "npm run typecheck && npm run lint && npm run test"
+  },
+  "dependencies": {
+    "livekit-client": "2.26.2"
+  },
+  "devDependencies": {
+    "typescript": "^6.0.3",
+    "vitest": "^4.1.5"
+  }
+}

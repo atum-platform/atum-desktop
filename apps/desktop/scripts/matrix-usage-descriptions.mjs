@@ -29,11 +29,11 @@ import { isMain } from './utils.mjs'
 /** Every sentence, by Info.plist key, in each language Atum localizes for macOS. */
 export const MATRIX_USAGE_DESCRIPTIONS = {
   NSMicrophoneUsageDescription: {
-    vi: 'Để bạn nói chuyện với trợ lý bằng giọng nói.',
-    en: 'So you can talk to your assistant by voice.',
-    ja: '音声でアシスタントと話せるようにします。',
-    zh_CN: '让你可以用语音和助手对话。',
-    zh_TW: '讓你可以用語音和助理對話。'
+    vi: 'Để bạn nói chuyện với trợ lý bằng giọng nói, và gọi thoại hay gọi video với mọi người.',
+    en: 'So you can talk to your assistant by voice, and make voice and video calls with people.',
+    ja: '音声でアシスタントと話したり、相手と音声通話やビデオ通話をしたりできるようにします。',
+    zh_CN: '让你可以用语音和助手对话，也可以和他人进行语音或视频通话。',
+    zh_TW: '讓你可以用語音和助理對話，也可以和他人進行語音或視訊通話。'
   },
   NSAudioCaptureUsageDescription: {
     vi: 'Chỉ khi bạn nhờ trợ lý ghi lại âm thanh đang phát trên máy Mac.',
@@ -43,11 +43,11 @@ export const MATRIX_USAGE_DESCRIPTIONS = {
     zh_TW: '僅在你請助理錄製 Mac 上正在播放的聲音時使用。'
   },
   NSCameraUsageDescription: {
-    vi: 'Chỉ khi bạn nhờ trợ lý chụp ảnh hoặc quay video bằng camera.',
-    en: 'Only when you ask your assistant to take a photo or video with the camera.',
-    ja: 'カメラでの写真やビデオの撮影をアシスタントに頼んだときだけ使います。',
-    zh_CN: '仅在你请助手用相机拍照或录像时使用。',
-    zh_TW: '僅在你請助理用相機拍照或錄影時使用。'
+    vi: 'Khi bạn gọi video, hoặc khi bạn nhờ trợ lý chụp ảnh hay quay video bằng camera.',
+    en: 'When you make a video call, or ask your assistant to take a photo or video with the camera.',
+    ja: 'ビデオ通話をするとき、またはカメラでの写真やビデオの撮影をアシスタントに頼んだときに使います。',
+    zh_CN: '在你进行视频通话，或请助手用相机拍照或录像时使用。',
+    zh_TW: '在你進行視訊通話，或請助理用相機拍照或錄影時使用。'
   },
   NSBluetoothAlwaysUsageDescription: {
     vi: 'Chỉ khi bạn nhờ trợ lý làm việc với một thiết bị Bluetooth.',
