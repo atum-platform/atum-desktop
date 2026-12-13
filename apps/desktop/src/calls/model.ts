@@ -83,7 +83,11 @@ export interface ActiveCallView {
   roomName: string
   intent: CallIntent
   kind: CallViewKind
-  /** When the current phase began (ringing out, or connected), for the elapsed clock. */
+  /**
+   * When the current phase began (ringing out, or connected), for the elapsed clock. The 20 s
+   * connect deadline does not read it: the host times each connect attempt from when it first sees
+   * `connecting`, so ringing time never counts against it.
+   */
   since?: number
   /** Ringing out: who is being called. */
   callee?: CallPerson
@@ -202,11 +206,24 @@ export interface CallNoticeContent {
 const isEndReason = (reason: unknown): reason is CallEndReason =>
   typeof reason === 'string' && reason in END_REASON_COPY
 
-/** The words and actions of a notice; `undefined` when §5.1 draws nothing for it. */
+/** `D1` says this room may call now. Every call surface fails closed on anything else. */
+export const callRoomEligible = (room: CallRoomView | undefined) => room?.availability === null
+
+/** This person may still turn calls on here, by the room's current state (not the notice's). */
+export const callRoomMayTurnOn = (room: CallRoomView | undefined) =>
+  room?.availability?.kind === 'calls_off' && room.availability.reason === 'can_turn_on'
+
+/**
+ * The words and actions of a notice; `undefined` when §5.1 draws nothing for it. `room` is the
+ * room's current view: an action that turns calls on is offered only while the person still may.
+ */
 export function callNoticeContent(
   copy: CallCopy,
-  notice: Pick<CallNotice, 'kind' | 'reason'>
+  notice: Pick<CallNotice, 'kind' | 'reason'>,
+  room: CallRoomView | undefined
 ): CallNoticeContent | undefined {
+  const mayTurnOn = callRoomMayTurnOn(room)
+
   const alert = (message: string, ...actions: CallNoticeAction[]): CallNoticeContent => ({
     message,
     tone: 'alert',
@@ -225,7 +242,9 @@ export function callNoticeContent(
       return alert(copy.callsNotEnabledForAccount)
 
     case 'calls_off':
-      return notice.reason === 'can_turn_on' ? alert(copy.callsOffTitle, 'turn_on') : alert(copy.callsOffTitle)
+      return notice.reason === 'can_turn_on' && mayTurnOn
+        ? alert(copy.callsOffTitle, 'turn_on')
+        : alert(copy.callsOffTitle)
 
     case 'incoming_unvalidated':
       return { message: copy.incomingUnvalidatedNotification, tone: 'status', actions: ['dismiss'] }
@@ -261,7 +280,9 @@ export function callNoticeContent(
     case 'turn_on_failed':
       return notice.reason === 'restricted'
         ? alert(copy.turnOnFailedRestricted)
-        : alert(copy.turnOnFailedConflict, 'retry')
+        : mayTurnOn
+          ? alert(copy.turnOnFailedConflict, 'retry')
+          : alert(copy.turnOnFailedConflict)
 
     case 'sfu_unreachable':
       return alert(copy.sfuUnreachable, 'retry')

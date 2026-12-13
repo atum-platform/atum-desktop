@@ -1,4 +1,4 @@
-import { createContext, type ReactNode, useContext, useSyncExternalStore } from 'react'
+import { createContext, type ReactNode, useCallback, useContext, useSyncExternalStore } from 'react'
 
 import type { CallExperienceSnapshot, CallExperienceSource } from './model'
 
@@ -20,17 +20,19 @@ export function CallExperienceProvider({
 }
 
 const EMPTY: CallExperienceSnapshot = Object.freeze({ rooms: Object.freeze({}) })
-const noSubscription = () => () => undefined
-const emptySnapshot = () => EMPTY
 
 /** The source and its current snapshot, or `undefined` while calls are off. */
 export function useCallExperience(): { source: CallExperienceSource; snapshot: CallExperienceSnapshot } | undefined {
   const source = useContext(CallExperienceContext)
 
-  const snapshot = useSyncExternalStore(
-    source ? source.subscribe : noSubscription,
-    source ? source.getSnapshot : emptySnapshot
+  // Called as methods, never detached: a source may be a class instance with prototype methods.
+  const subscribe = useCallback(
+    (listener: () => void) => (source ? source.subscribe(listener) : () => undefined),
+    [source]
   )
+
+  const getSnapshot = useCallback(() => (source ? source.getSnapshot() : EMPTY), [source])
+  const snapshot = useSyncExternalStore(subscribe, getSnapshot)
 
   return source ? { source, snapshot } : undefined
 }

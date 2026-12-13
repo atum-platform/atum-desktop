@@ -59,6 +59,28 @@ An error is never an empty call: every drawn surface carries its words (asserted
 - **Inline glyphs.** Adding Phosphor glyphs means editing and rebuilding `packages/atum-kit`; the
   five call glyphs stay local to `src/calls/icons.tsx` until the Kit carries them.
 
+## Sol R1 fixes (HOLD on `8d5fc21c`, three P1s)
+
+1. **Fail closed on current eligibility.** The host draws a ring or a call only while `D1` says its
+   room may call now (`callRoomEligible`). When the room stops being eligible (not eligible, calls
+   turned off, or no longer described), the ring panel and call controls go at once and a call this
+   device is in is hung up once, never left running without controls. A notice's "Turn on calls"
+   and a failed turn-on's Retry show only while the room's *current* view still allows turning calls
+   on (`callRoomMayTurnOn`), not the notice's stale reason.
+2. **Full view only over the chat on screen.** `app.tsx` passes the chat actually visible
+   (`railDestination === 'chat'`, conversation shell visible, no app destination), not
+   `snapshot.roomId`, which stays set behind Work, Drive, Discover and Team Space. Return to call
+   goes through the window's own navigation (`goToNav({ screen: 'chat', roomId })`), leaving any
+   screen for the call's chat.
+3. **One connect deadline per attempt.** The host times each attempt from the first frame it sees
+   `connecting` (ringing time and a carried-over `since` never count) and hands `timedOut` to both
+   views, so Minimize, Expand or opening another chat never restarts it. No `source` object is
+   spread or detached any more: the timed-out card takes `onDismiss`, and `useCallExperience` calls
+   `subscribe`/`getSnapshot` as methods, so a class-instance source works.
+
+Regression tests: `src/calls/call-guards.test.tsx` (13 of its 15 tests fail on `8d5fc21c`) and the
+Work test in `src/matrix/app.test.tsx` (fails on `8d5fc21c`).
+
 ## Deferred (next slice: the call source adapter)
 
 The adapter that builds a `CallExperienceSource` from the windows is not part of this change. It
@@ -71,7 +93,8 @@ is mounted and calls stay off.
 
 ## Verification (local)
 
-- `vitest run --project ui src/calls/`: 3 files, 110 tests (every §5.1 row in `vi` and `en`, all
+- After the Sol R1 fixes: `vitest run --project ui src/calls/ src/matrix/app.test.tsx`: 5 files, 716
+  tests. Before them: `vitest run --project ui src/calls/`: 3 files, 110 tests (every §5.1 row in `vi` and `en`, all
   five locales complete and NFC, ineligible rooms, actions, device menus, mini view, ring,
   connect deadline, `assistant_mic_active`, timeline outcomes).
 - `vitest run --project ui src/matrix/app.test.tsx` after the mount points.

@@ -6,7 +6,13 @@ import { AlertTriangle } from '@/lib/icons'
 import { cn } from '@/lib/utils'
 
 import { type CallCopy, formatCallDuration } from './copy'
-import { type CallExperienceSource, type CallNotice, callNoticeContent, type CallPerson } from './model'
+import {
+  type CallExperienceSource,
+  type CallNotice,
+  callNoticeContent,
+  type CallPerson,
+  type CallRoomView
+} from './model'
 
 /** A person's face, or their initials on a calm tile. Never blank. */
 export function CallAvatar({ className, person }: { className?: string; person: CallPerson }) {
@@ -36,6 +42,10 @@ export function useElapsed(since: number | undefined, now: () => number = Date.n
   const [at, setAt] = useState(now)
 
   useEffect(() => {
+    if (since === undefined) {
+      return undefined
+    }
+
     setAt(now())
     const timer = setInterval(() => setAt(now()), 1000)
 
@@ -113,14 +123,20 @@ export function CallNoticeCard({
   className,
   copy,
   notice,
+  onDismiss,
+  room,
   source
 }: {
   className?: string
   copy: CallCopy
   notice: CallNotice
+  /** Replaces `source.dismiss()` (the connect deadline's Close cancels the attempt). */
+  onDismiss?: () => void
+  /** The notice room's current view, which gates "Turn on calls". */
+  room: CallRoomView | undefined
   source: CallExperienceSource
 }) {
-  const content = callNoticeContent(copy, notice)
+  const content = callNoticeContent(copy, notice, room)
 
   if (!content) {
     return null
@@ -171,7 +187,12 @@ export function CallNoticeCard({
 
               default:
                 return (
-                  <Button key={action} onClick={() => source.dismiss()} size="sm" variant="text">
+                  <Button
+                    key={action}
+                    onClick={() => (onDismiss ? onDismiss() : source.dismiss())}
+                    size="sm"
+                    variant="text"
+                  >
                     {copy.dismiss}
                   </Button>
                 )

@@ -46,6 +46,8 @@ import { MATRIX_NOTES_SELF_ROOM_TYPE } from '../../shared/matrix-notes-self'
 import type { MatrixPagesBridge } from '../../shared/matrix-pages'
 import type { MatrixPermissionsSnapshot } from '../../shared/matrix-permissions'
 import type { MatrixWorkProjection } from '../../shared/matrix-work'
+import { CallExperienceProvider, type CallExperienceSource } from '../calls'
+import { activeCall, eligibleRoom, fakeCallSource } from '../calls/calls-ui.test-support'
 
 import { $agentPlans, agentPlansKey, beginAgentPlansRead, settleAgentPlansRead } from './agent-plans-store'
 import { MatrixApp } from './app'
@@ -87,6 +89,8 @@ import { runMatrixCommand } from './text-document-actions'
 
 /** A chat's composer is named for who you write to ("Message Atum"); a thread's keeps the plain prompt. */
 const COMPOSER = /^Message /
+/** A call source for the fixture's window (MatrixRTC D3); calls are off when unset, as in production. */
+let fixtureCalls: CallExperienceSource | undefined
 const THREAD_COMPOSER = 'Reply'
 /** An ordinary message's own composer transaction (`MATRIX_COMPOSER_SEND_TXN`). */
 const TXN = expect.stringMatching(/^atum-m-[A-Za-z0-9-]{8,57}$/)
@@ -1309,7 +1313,15 @@ function fixture(
 
   window.atumMatrix = bridge
 
-  const view = render(<MatrixApp cloudOnly={cloudOnly} />)
+  const view = render(
+    fixtureCalls ? (
+      <CallExperienceProvider source={fixtureCalls}>
+        <MatrixApp cloudOnly={cloudOnly} />
+      </CallExperienceProvider>
+    ) : (
+      <MatrixApp cloudOnly={cloudOnly} />
+    )
+  )
 
   return { bridge, view, unsubscribe, emit: (state: MatrixSnapshot) => act(() => listener?.(projectLocale(state))) }
 }
@@ -8079,6 +8091,62 @@ describe('isolated Matrix composition', () => {
         endWorkSettingsTrip()
         resetWorkStoreForTests()
       })
+    }
+  })
+
+  it('shrinks a call to its mini view on Work, and Return to call comes back to the call’s chat (Sol R1 P1 #2)', async () => {
+    const ready: MatrixWorkProjection = { view: 'ready', protons: 'ok' }
+
+    const work = {
+      subscribe: vi.fn(() => () => {}),
+      read: vi.fn(async () => ready),
+      open: vi.fn(async () => {}),
+      retry: vi.fn(async () => {}),
+      getSurfaceMode: vi.fn(async () => null),
+      onSurfaceModeChanged: vi.fn(() => () => {}),
+      setSurfaceMode: vi.fn(async () => {}),
+      openPlanConnect: vi.fn(async () => {}),
+      setWork: vi.fn(async () => {}),
+      openSettings: vi.fn(async () => {}),
+      leaveSettings: vi.fn(async () => true)
+    }
+
+    const state: MatrixSnapshot = {
+      ...signedOut,
+      state: 'ready',
+      identity: { userId: '@owner:test', deviceId: 'DEVICE' },
+      roomId: '!human:test',
+      rooms: [{ id: '!human:test', name: 'Morgan', membership: 'join', encrypted: true, direct: true }]
+    }
+
+    fixtureCalls = fakeCallSource({
+      rooms: { '!human:test': eligibleRoom },
+      call: activeCall({ roomId: '!human:test', roomName: 'Morgan' })
+    }).source
+
+    const layer = (name: string) => document.querySelector(`[data-call-layer="${name}"]`)
+
+    try {
+      fixture(async () => state, 'en', undefined, undefined, undefined, undefined, undefined, {
+        work: work as unknown as NonNullable<MatrixUiBridge['work']>
+      })
+
+      await screen.findByRole('textbox', { name: COMPOSER })
+      await waitFor(() => expect($work.get()).toBeTruthy())
+      expect(layer('full')).not.toBeNull()
+
+      // Work keeps the chat's room selected behind it; the call still leaves the screen to Work.
+      act(() => setWorkActive(true))
+      await waitFor(() => expect(layer('mini')).not.toBeNull())
+      expect(layer('full')).toBeNull()
+
+      fireEvent.click(screen.getByRole('button', { name: 'Return to call' }))
+      await waitFor(() => expect($workActive.get()).toBe(false))
+      await waitFor(() => expect(layer('full')).not.toBeNull())
+      expect(layer('mini')).toBeNull()
+    } finally {
+      fixtureCalls = undefined
+      act(() => resetWorkStoreForTests())
     }
   })
 

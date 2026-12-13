@@ -404,7 +404,11 @@ describe('single microphone (D4)', () => {
   })
 
   it('offers "Turn on calls" from the calls-off notice', () => {
-    const { source } = fakeCallSource({ notice: { roomId: ROOM, kind: 'calls_off', reason: 'can_turn_on' } })
+    const { source } = fakeCallSource({
+      rooms: { [ROOM]: { availability: { kind: 'calls_off', reason: 'can_turn_on' } } },
+      notice: { roomId: ROOM, kind: 'calls_off', reason: 'can_turn_on' }
+    })
+
     renderCalls(<CallExperienceHost currentRoomId={ROOM} />, { source })
 
     fireEvent.click(screen.getByRole('button', { name: en.turnOnCalls }))

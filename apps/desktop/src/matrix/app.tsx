@@ -9800,6 +9800,11 @@ function MatrixAccountView({
           ? 'discover'
           : 'chat'
 
+  // The chat actually on screen, for the call layer (MatrixRTC D3): none while Work, Drive, Discover or Team Space
+  // is, though `snapshot.roomId` keeps the chat behind them. Only then does a call show full over its chat.
+  const visibleChatRoomId =
+    railDestination === 'chat' && conversationShellVisible && !appDestination ? room?.id : undefined
+
   const workRoomId = useRef(room?.id)
 
   // Opening another conversation from anywhere (the palette, a notification) leaves Work for it; Work going
@@ -10753,8 +10758,9 @@ function MatrixAccountView({
         }
       >
         <CallExperienceHost
-          currentRoomId={snapshot.roomId ?? undefined}
-          onOpenRoom={roomId => void runMatrixCommand({ kind: 'select', roomId }).catch(fail)}
+          currentRoomId={visibleChatRoomId}
+          // Return to call: back to Chats from any screen, on the call's own chat.
+          onOpenRoom={roomId => goToNav({ screen: 'chat', roomId })}
         />
         {/* The first stop for the keyboard: straight to the message box (launch night). */}
         {room && !founderDraftShown && conversationShellVisible && !driveActive && !appDestination && !workOnScreen && (

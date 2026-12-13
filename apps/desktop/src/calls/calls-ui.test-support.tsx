@@ -62,9 +62,15 @@ export function incomingRing(overrides: Partial<CallRing> = {}): CallRing {
   }
 }
 
+/** Both test rooms eligible: the snapshot a fixture gets unless it describes its rooms itself. */
+export const eligibleRooms = (): CallExperienceSnapshot['rooms'] => ({
+  [ROOM]: eligibleRoom,
+  [OTHER_ROOM]: eligibleRoom
+})
+
 /** A `CallExperienceSource` over a settable snapshot, with every action a spy. */
 export function fakeCallSource(initial: Partial<CallExperienceSnapshot> = {}) {
-  let snapshot: CallExperienceSnapshot = { rooms: {}, ...initial }
+  let snapshot: CallExperienceSnapshot = { rooms: eligibleRooms(), ...initial }
   const listeners = new Set<() => void>()
 
   const source = {
@@ -90,7 +96,7 @@ export function fakeCallSource(initial: Partial<CallExperienceSnapshot> = {}) {
 
   const set = (next: Partial<CallExperienceSnapshot>) =>
     act(() => {
-      snapshot = { rooms: {}, ...next }
+      snapshot = { rooms: eligibleRooms(), ...next }
       listeners.forEach(listener => listener())
     })
 

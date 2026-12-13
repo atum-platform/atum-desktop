@@ -88,7 +88,10 @@ const SCENARIOS: Record<CallStateKind, Scenario> = {
     hidden: copy => [copy.accept, copy.incomingVoiceCall]
   },
   busy: {
-    snapshot: { rooms: { [ROOM]: eligibleRoom }, call: activeCall({ roomId: OTHER_ROOM, roomName: 'Hà' }) },
+    snapshot: {
+      rooms: { [ROOM]: eligibleRoom, [OTHER_ROOM]: eligibleRoom },
+      call: activeCall({ roomId: OTHER_ROOM, roomName: 'Hà' })
+    },
     timeline: { intent: 'video', outcome: 'missed' },
     shows: copy => [copy.timelineMissedVideoCall],
     hidden: copy => [copy.accept, copy.incomingVideoCall]
@@ -160,7 +163,10 @@ const SCENARIOS: Record<CallStateKind, Scenario> = {
     buttons: copy => [copy.retry]
   },
   turn_on_failed: {
-    snapshot: notice('turn_on_failed', 'conflict'),
+    snapshot: {
+      rooms: { [ROOM]: { availability: { kind: 'calls_off', reason: 'can_turn_on' } } },
+      notice: { roomId: ROOM, kind: 'turn_on_failed', reason: 'conflict' }
+    },
     shows: copy => [copy.turnOnFailedConflict],
     buttons: copy => [copy.retry]
   },

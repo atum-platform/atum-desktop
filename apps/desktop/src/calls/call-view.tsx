@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef } from 'react'
 
 import { Button } from '@/components/ui/button'
 import { Lock, Maximize, Mic, MicOff, Minimize, Volume2 } from '@/lib/icons'
@@ -7,26 +7,13 @@ import { cn } from '@/lib/utils'
 import type { CallCopy, CallSettingsPane } from './copy'
 import { CallDeviceMenu } from './device-menu'
 import { PhoneDownIcon, ScreenShareIcon, VideoIcon, VideoOffIcon } from './icons'
-import {
-  type ActiveCallView,
-  CALL_CONNECT_TIMEOUT_MS,
-  type CallExperienceSource,
-  type CallParticipantView
-} from './model'
-import { CallAvatar, CallClock, CallControl, CallNoticeCard, useElapsed } from './parts'
+import { type ActiveCallView, type CallExperienceSource, type CallParticipantView } from './model'
+import { CallAvatar, CallClock, CallControl, CallNoticeCard } from './parts'
 
 interface CallViewProps {
   call: ActiveCallView
   copy: CallCopy
   source: CallExperienceSource
-}
-
-/** §5.1: a connect still pending after 20 s is shown as failed, with retry. */
-export function useConnectTimedOut(call: ActiveCallView) {
-  const [mountedAt] = useState(Date.now)
-  const elapsed = useElapsed(call.kind === 'connecting' ? (call.since ?? mountedAt) : undefined)
-
-  return elapsed !== undefined && elapsed >= CALL_CONNECT_TIMEOUT_MS
 }
 
 const remoteCount = (call: ActiveCallView) => call.participants.filter(participant => !participant.self).length
@@ -218,8 +205,13 @@ function CallSpinner() {
 }
 
 /** The call's own stage: tiles, the controls and every in-call state of §5.1. */
-export function CallStage({ call, copy, onMinimize, source }: CallViewProps & { onMinimize(): void }) {
-  const timedOut = useConnectTimedOut(call)
+export function CallStage({
+  call,
+  copy,
+  onMinimize,
+  source,
+  timedOut
+}: CallViewProps & { onMinimize(): void; timedOut: boolean }) {
   const callee = call.callee ?? call.participants.find(participant => !participant.self)
   const live = call.kind === 'connected' || call.kind === 'waiting_for_keys' || call.kind === 'reconnecting'
 
@@ -262,7 +254,9 @@ export function CallStage({ call, copy, onMinimize, source }: CallViewProps & { 
           <CallNoticeCard
             copy={copy}
             notice={{ roomId: call.roomId, kind: 'connect_timed_out', intent: call.intent }}
-            source={{ ...source, dismiss: () => source.hangUp(call.roomId) }}
+            onDismiss={() => source.hangUp(call.roomId)}
+            room={undefined}
+            source={source}
           />
         ) : call.kind === 'encryption_error' ? (
           <div
@@ -329,9 +323,9 @@ export function CallMiniView({
   copy,
   elsewhere,
   onExpand,
-  source
-}: CallViewProps & { elsewhere: boolean; onExpand(): void }) {
-  const timedOut = useConnectTimedOut(call)
+  source,
+  timedOut
+}: CallViewProps & { elsewhere: boolean; onExpand(): void; timedOut: boolean }) {
   const face = call.callee ?? call.participants.find(participant => !participant.self)
 
   return (
