@@ -859,6 +859,7 @@ import {
   handleMatrixCompanyPeopleRolesUpdate
 } from './main-company-people-roles'
 import { handleMatrixCompanySearch, handleMatrixCompanySearchOpen, matrixCompanySearchTargets } from './main-company-search'
+import { handleMatrixContactsRequest } from './main-contacts'
 import {
   admitMatrixEnrollmentSetup,
   matrixEnrollmentAuthority,
@@ -23173,6 +23174,19 @@ async function start() {
               AbortSignal.timeout(input.action === 'list' ? 15_000 : 25_000),
               expectedIdentity
             )
+        })
+      }
+
+      if (request?.kind === 'contacts') {
+        return handleMatrixContactsRequest(request, {
+          event,
+          ui: ui?.webContents,
+          uiUrl: UI_URL,
+          closing,
+          available: () => Boolean(config.domain && state.identity && account.appScope()),
+          currentIdentity: () => state.identity,
+          request: (action, expectedIdentity) =>
+            account.contacts(action, AbortSignal.timeout(15_000), expectedIdentity)
         })
       }
 

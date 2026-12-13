@@ -342,6 +342,8 @@ import {
   ComposerPlusMenu
 } from './composer-plus'
 import { useContactInviteAccept } from './contact-invites'
+import { PersonalContactsButton } from './contacts/entry-points'
+import { PersonalContactsProvider } from './contacts/use-personal-contacts'
 import { ConversationMembership, MatrixMembers, MatrixMembersButton } from './conversation-controls'
 import { useConversationCopy } from './conversation-copy'
 import { conversationMainInstead, resolveProjectedConversation } from './conversation-marker'
@@ -7876,6 +7878,7 @@ function MatrixRoster({
   onToggle,
   newMessageRef,
   openRef,
+  personalContactsActive = true,
   snapshot,
   titleBarAction
 }: {
@@ -7903,6 +7906,8 @@ function MatrixRoster({
   openRef?: MutableRefObject<((fresh?: boolean, agentId?: string, roomId?: string) => Promise<void>) | null>
   /** ⌘N and the palette's New message open the same start sheet as the roster's "+". */
   newMessageRef?: MutableRefObject<(() => void) | null>
+  /** Personal Chats surface is active; false on Work, Team Space, Drive, Store, or a Store app. */
+  personalContactsActive?: boolean
   snapshot: MatrixSnapshot
   /** The title bar's bell, while this column leads the window's row. */
   titleBarAction?: ReactNode
@@ -8245,6 +8250,18 @@ function MatrixRoster({
         {onOpenSettings && (
           <MatrixScreenPreferencesButton data-atum-roster-settings label={t.atum.nav.settings} onOpen={onOpenSettings} />
         )}
+        {/* Personal Contacts beside New (parity §6); nothing at all while the feature is off or outside Personal Chats. */}
+        <PersonalContactsButton
+          active={personalContactsActive}
+          disabled={snapshot.state !== 'ready'}
+          onConversationCreated={onConversationCreated}
+          onOpenRoom={roomId => {
+            onNavigate()
+            closeDrawer()
+            void runMatrixCommand({ kind: 'select', roomId }).catch(fail)
+          }}
+          snapshot={snapshot}
+        />
         <MatrixStartChatButton
           canFindPeople={Boolean(snapshot.domainEnabled && window.atumMatrix?.aliases)}
           disabled={snapshot.state !== 'ready'}
@@ -8555,14 +8572,17 @@ export function MatrixApp({
       <CompanyPeopleRolesProvider bridge={peopleRolesBridge} owner={peopleRolesOwner}>
         {children}
         <MatrixAppearance preference={snapshot.identity ? snapshot.displayPreferences?.appearance.value : 'system'} />
-        <MatrixAccountView
-          cloudOnly={cloudOnly}
-          facts={facts}
-          key={JSON.stringify(snapshot.identity)}
-          settled={receivedSnapshot}
-          snapshot={snapshot}
-          startupActive={startupActive}
-        />
+        {/* One Personal Contacts store for the window, rebound on every account switch or sign-out. */}
+        <PersonalContactsProvider identity={snapshot.identity}>
+          <MatrixAccountView
+            cloudOnly={cloudOnly}
+            facts={facts}
+            key={JSON.stringify(snapshot.identity)}
+            settled={receivedSnapshot}
+            snapshot={snapshot}
+            startupActive={startupActive}
+          />
+        </PersonalContactsProvider>
         {startupActive && <MatrixStartupScreen onDone={finishStartup} snapshot={snapshot} />}
       </CompanyPeopleRolesProvider>
     </MatrixLanguageProvider>
@@ -10432,6 +10452,9 @@ function MatrixAccountView({
   ) : undefined
 
 
+  const personalContactsActive =
+    !workplaceActive && !driveActive && !storeOpen && !workOnScreen && !appDestination
+
   const conversationRoster = (
     <MatrixRoster
       assistantOpening={assistantOpening}
@@ -10469,6 +10492,7 @@ function MatrixAccountView({
       onSearchThread={(roomId, rootId) => setThreadView({ roomId, rootId, filter: 'recent' })}
       onToggle={toggle}
       openRef={rosterOpen}
+      personalContactsActive={personalContactsActive}
       snapshot={snapshot}
       titleBarAction={titleBarLeads ? null : <MatrixNavArrows />}
     />
@@ -11461,6 +11485,7 @@ function MatrixAccountView({
                   onPercentChange={setWorkspacePercent}
                   onWidthChange={setSidePanelWidth}
                   percent={workspacePercent}
+                  personalContactsActive={personalContactsActive}
                   preferredWidth={sidePanelWidth}
                   room={room}
                   snapshot={snapshot}

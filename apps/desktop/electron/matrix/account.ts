@@ -163,6 +163,11 @@ import { requestMatrixCompanyPrivateCos } from './company-private-cos'
 import { requestMatrixCompanyBrain } from './company-project-brain'
 import { requestTeamSpaceWave2, type TeamSpaceWave2Route } from './company-team-space-wave2'
 import { type MatrixConfig, matrixConfigurationKey } from './config'
+import {
+  type MatrixContactsAction,
+  type MatrixContactsResult,
+  requestPersonalContacts
+} from './contacts'
 import type { MatrixDiskReserve } from './disk-reserve'
 import { ensureDomainAssistant, ownerLanguageReport, readDomainIdentity, readDomainJson } from './domain'
 import type { NativeCloudFileGrant } from './drive-task'
@@ -4255,6 +4260,108 @@ export class MatrixAccount {
       (resource, grant, owner) =>
         requestMatrixPeerBots(resource, grant, input, signal, { ownerMxid: owner.userId })
     )
+  }
+
+  /** REQ-CONTACT-MANAGEMENT-01 (`atum.contacts/1`): account-fenced personal contacts operations. */
+  async contacts(
+    action: MatrixContactsAction,
+    signal: AbortSignal,
+    expectedIdentity?: MatrixIdentity
+  ): Promise<MatrixContactsResult> {
+    if (signal.aborted) {
+      return { outcome: 'unavailable' }
+    }
+
+    const scope = this.appScope()
+    const resource = this.config.domain?.resource
+
+    if (!scope || !resource) {
+      return { outcome: 'unauthenticated' }
+    }
+
+    let owner: AccountRecord
+
+    try {
+      owner = this.domainOwner()
+    } catch {
+      return { outcome: 'unauthenticated' }
+    }
+
+    if (
+      expectedIdentity &&
+      (owner.userId !== expectedIdentity.userId || owner.deviceId !== expectedIdentity.deviceId)
+    ) {
+      return { outcome: 'unauthenticated' }
+    }
+
+    let grant: DomainGrant
+
+    try {
+      grant = await this.agentGrant()
+    } catch (error) {
+      return {
+        outcome: error instanceof Error && error.message === 'matrix_domain_signed_out' ? 'unauthenticated' : 'unavailable'
+      }
+    }
+
+    const isLive = (): boolean => {
+      if (signal.aborted) {
+        return false
+      }
+
+      const currentScope = this.appScope()
+      let currentOwner: AccountRecord
+
+      try {
+        currentOwner = this.domainOwner()
+      } catch {
+        return false
+      }
+
+      return Boolean(
+        currentScope &&
+          currentScope.accountKey === scope.accountKey &&
+          currentScope.generation === scope.generation &&
+          currentOwner.userId === owner.userId &&
+          currentOwner.deviceId === owner.deviceId &&
+          currentOwner.storageKey === owner.storageKey &&
+          this.domainGrant(currentOwner)?.sessionId === grant.sessionId
+      )
+    }
+
+    if (!isLive()) {
+      return { outcome: 'unavailable' }
+    }
+
+    let result = await requestPersonalContacts(resource, grant, action, signal)
+
+    // Only idempotent GET reads may refresh and retry once on 401; never silently
+    // re-issue POST/PATCH/DELETE mutations behind the store's retry & conflict fence.
+    const isRead = action.op === 'list' || action.op === 'read'
+
+    if (result.outcome === 'unauthenticated' && isRead) {
+      if (!isLive()) {
+        return { outcome: 'unavailable' }
+      }
+
+      try {
+        const current = this.requireDomainGrant()
+        grant = current.accessToken === grant.accessToken ? await this.refreshDomain() : current
+      } catch (error) {
+        return {
+          outcome:
+            error instanceof Error && error.message === 'matrix_domain_signed_out' ? 'unauthenticated' : 'unavailable'
+        }
+      }
+
+      if (!isLive()) {
+        return { outcome: 'unavailable' }
+      }
+
+      result = await requestPersonalContacts(resource, grant, action, signal)
+    }
+
+    return isLive() ? result : { outcome: 'unavailable' }
   }
 
   private companyJournalKey(): string {

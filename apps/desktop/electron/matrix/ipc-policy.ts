@@ -32,6 +32,12 @@ import {
   type MatrixCompanyMemberDescriptionUpdateInput,
   parseMatrixCompanyMemberDescriptionUpdateInput
 } from '../../shared/matrix-company-people-roles'
+import {
+  isValidPersonalContactId,
+  parsePersonalContactRemoveRequest,
+  parsePersonalContactSaveRequest,
+  parsePersonalContactUpdateRequest
+} from '../../shared/matrix-contacts'
 import { matrixDisplayPreferenceChange } from '../../shared/matrix-display-preferences'
 import { MATRIX_DRAFT_TEXT_MAX_BYTES } from '../../shared/matrix-drafts'
 import type { MatrixGuestIntroRequest, MatrixGuestSetRequest } from '../../shared/matrix-guest-intro'
@@ -67,6 +73,7 @@ import { parseMatrixShelfModel } from '../../shared/matrix-shelf-models'
 import { parseTeamSpaceSidebarChange } from '../../shared/matrix-team-space-sidebar'
 
 import { parseMatrixAgentAttributionRequest } from './agent-attribution'
+import type { MatrixContactsAction } from './contacts'
 import {
   parseMatrixGuestIntroRequest,
   parseMatrixGuestListRequest,
@@ -1470,4 +1477,82 @@ export function parseMatrixCompanyPeopleRolesUpdateIpc(value: unknown): {
   }
 
   return { input, ...(identity ? { identity } : {}) }
+}
+
+/** Closed IPC envelope validator for `kind: 'contacts'` (`atum.contacts/1`). */
+export function parseMatrixContactsIpc(value: unknown): {
+  action: MatrixContactsAction
+  identity?: MatrixIdentity
+} {
+  if (!isPlainRecord(value) || value.kind !== 'contacts' || typeof value.op !== 'string') {
+    throw new Error('matrix_command_invalid')
+  }
+
+  const identity = parseMatrixOptionalIdentity(value.identity)
+
+  if (value.op === 'list') {
+    if (!hasOnlyKeys(value, ['kind', 'op', 'identity'])) {
+      throw new Error('matrix_command_invalid')
+    }
+
+    return { action: { op: 'list' }, ...(identity ? { identity } : {}) }
+  }
+
+  if (value.op === 'read') {
+    if (!hasOnlyKeys(value, ['kind', 'op', 'contactId', 'identity']) || !isValidPersonalContactId(value.contactId)) {
+      throw new Error('matrix_command_invalid')
+    }
+
+    return { action: { op: 'read', contactId: value.contactId }, ...(identity ? { identity } : {}) }
+  }
+
+  if (value.op === 'save') {
+    if (!hasOnlyKeys(value, ['kind', 'op', 'input', 'identity'])) {
+      throw new Error('matrix_command_invalid')
+    }
+
+    const input = parsePersonalContactSaveRequest(value.input)
+
+    if (!input) {
+      throw new Error('matrix_command_invalid')
+    }
+
+    return { action: { op: 'save', input }, ...(identity ? { identity } : {}) }
+  }
+
+  if (value.op === 'update') {
+    if (
+      !hasOnlyKeys(value, ['kind', 'op', 'contactId', 'input', 'identity']) ||
+      !isValidPersonalContactId(value.contactId)
+    ) {
+      throw new Error('matrix_command_invalid')
+    }
+
+    const input = parsePersonalContactUpdateRequest(value.input)
+
+    if (!input) {
+      throw new Error('matrix_command_invalid')
+    }
+
+    return { action: { op: 'update', contactId: value.contactId, input }, ...(identity ? { identity } : {}) }
+  }
+
+  if (value.op === 'remove') {
+    if (
+      !hasOnlyKeys(value, ['kind', 'op', 'contactId', 'input', 'identity']) ||
+      !isValidPersonalContactId(value.contactId)
+    ) {
+      throw new Error('matrix_command_invalid')
+    }
+
+    const input = parsePersonalContactRemoveRequest(value.input)
+
+    if (!input) {
+      throw new Error('matrix_command_invalid')
+    }
+
+    return { action: { op: 'remove', contactId: value.contactId, input }, ...(identity ? { identity } : {}) }
+  }
+
+  throw new Error('matrix_command_invalid')
 }

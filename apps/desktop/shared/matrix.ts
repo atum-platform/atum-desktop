@@ -68,6 +68,7 @@ import type { MatrixCompanyPrivateCosRoomCommand } from './matrix-company-privat
 import type { MatrixCompanyRoomCommand } from './matrix-company-room'
 import type { MatrixCompanyMessageSearchSdkCommand } from './matrix-company-search'
 import type { MatrixCompanyStoreBridge } from './matrix-company-store'
+import type { MatrixContactsBridge } from './matrix-contacts'
 import type { MatrixContinuityTarget } from './matrix-continuity'
 import type { MatrixDecryptionReason } from './matrix-decryption-reason'
 import type { MatrixDeviceIsolation } from './matrix-device-isolation'
@@ -2437,6 +2438,8 @@ export interface MatrixUiBridge {
   companyPeopleRoles?: MatrixCompanyPeopleRolesBridge
   googleConnections?: MatrixGoogleConnectionBridge
   aliases?: MatrixAliasBridge
+  /** REQ-CONTACT-MANAGEMENT-01 (`atum.contacts/1`): personal contacts book. */
+  contacts?: MatrixContactsBridge
   /** MSG-SLICE-4 / MSG-SLICE-5: verified assistant owner attribution lookup. */
   agentAttribution?: MatrixAgentAttributionBridge
   /** MSG-SLICE-4: Friend's Bot warm outbound intro and guest contact management. */

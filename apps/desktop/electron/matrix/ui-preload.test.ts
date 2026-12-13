@@ -872,4 +872,96 @@ describe('Matrix UI preload bot-comms bridges (MSG-SLICE-4 & MSG-SLICE-5)', () =
       ]
     ])
   })
+
+  it('forwards personal contacts requests with closed fields only and strips extra renderer fields', async () => {
+    electron.invoke.mockClear()
+    const contacts = bridge().contacts!
+    const contactId = '0b6f5c9b-1c2d-4e5f-8a9b-0c1d2e3f4a5b'
+    const identity = { userId: '@alice:test', deviceId: 'DEV_A', accessToken: 'leak' } as unknown as {
+      userId: string
+      deviceId: string
+    }
+
+    await contacts.list(identity)
+    await contacts.read(contactId, identity)
+    await contacts.save(
+      {
+        schemaVersion: 1,
+        expectedBookRevision: 0,
+        subject: { matrixUser: '@binh:test', state: 'active' } as never,
+        alias: 'B\u00ecnh',
+        requestId: 'forbidden-replay',
+        owner: 'forged'
+      } as never,
+      identity
+    )
+    await contacts.update(
+      contactId,
+      {
+        schemaVersion: 1,
+        expectedRevision: 1,
+        note: null,
+        principal: 'leaked'
+      } as never,
+      identity
+    )
+    await contacts.remove(
+      contactId,
+      {
+        schemaVersion: 1,
+        expectedRevision: 2,
+        ownerPrincipal: 'forged'
+      } as never,
+      identity
+    )
+
+    expect(electron.invoke.mock.calls).toEqual([
+      ['matrix:ui', { kind: 'contacts', op: 'list', identity: { userId: '@alice:test', deviceId: 'DEV_A' } }],
+      [
+        'matrix:ui',
+        { kind: 'contacts', op: 'read', contactId, identity: { userId: '@alice:test', deviceId: 'DEV_A' } }
+      ],
+      [
+        'matrix:ui',
+        {
+          kind: 'contacts',
+          op: 'save',
+          input: {
+            schemaVersion: 1,
+            expectedBookRevision: 0,
+            subject: { matrixUser: '@binh:test' },
+            alias: 'B\u00ecnh'
+          },
+          identity: { userId: '@alice:test', deviceId: 'DEV_A' }
+        }
+      ],
+      [
+        'matrix:ui',
+        {
+          kind: 'contacts',
+          op: 'update',
+          contactId,
+          input: {
+            schemaVersion: 1,
+            expectedRevision: 1,
+            note: null
+          },
+          identity: { userId: '@alice:test', deviceId: 'DEV_A' }
+        }
+      ],
+      [
+        'matrix:ui',
+        {
+          kind: 'contacts',
+          op: 'remove',
+          contactId,
+          input: {
+            schemaVersion: 1,
+            expectedRevision: 2
+          },
+          identity: { userId: '@alice:test', deviceId: 'DEV_A' }
+        }
+      ]
+    ])
+  })
 })

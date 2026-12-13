@@ -325,6 +325,76 @@ const bridge: MatrixUiBridge = {
       void Promise.resolve(ipcRenderer.invoke(channel.ui, { kind: 'aliasDiagnostic', value: line })).catch(() => {})
     }
   },
+  contacts: {
+    list: identity =>
+      ipcRenderer.invoke(channel.ui, {
+        kind: 'contacts',
+        op: 'list',
+        ...(identity ? { identity: { userId: identity.userId, deviceId: identity.deviceId } } : {})
+      }),
+    read: (contactId, identity) =>
+      ipcRenderer.invoke(channel.ui, {
+        kind: 'contacts',
+        op: 'read',
+        contactId,
+        ...(identity ? { identity: { userId: identity.userId, deviceId: identity.deviceId } } : {})
+      }),
+    save: (input, identity) =>
+      ipcRenderer.invoke(channel.ui, {
+        kind: 'contacts',
+        op: 'save',
+        input:
+          input && typeof input === 'object'
+            ? {
+                schemaVersion: input.schemaVersion,
+                expectedBookRevision: input.expectedBookRevision,
+                subject:
+                  input.subject && typeof input.subject === 'object'
+                    ? { matrixUser: input.subject.matrixUser }
+                    : input.subject,
+                ...(Object.hasOwn(input, 'alias') && input.alias !== undefined ? { alias: input.alias } : {}),
+                ...(Object.hasOwn(input, 'relationship') && input.relationship !== undefined
+                  ? { relationship: input.relationship }
+                  : {}),
+                ...(Object.hasOwn(input, 'note') && input.note !== undefined ? { note: input.note } : {})
+              }
+            : input,
+        ...(identity ? { identity: { userId: identity.userId, deviceId: identity.deviceId } } : {})
+      }),
+    update: (contactId, input, identity) =>
+      ipcRenderer.invoke(channel.ui, {
+        kind: 'contacts',
+        op: 'update',
+        contactId,
+        input:
+          input && typeof input === 'object'
+            ? {
+                schemaVersion: input.schemaVersion,
+                expectedRevision: input.expectedRevision,
+                ...(Object.hasOwn(input, 'alias') && input.alias !== undefined ? { alias: input.alias } : {}),
+                ...(Object.hasOwn(input, 'relationship') && input.relationship !== undefined
+                  ? { relationship: input.relationship }
+                  : {}),
+                ...(Object.hasOwn(input, 'note') && input.note !== undefined ? { note: input.note } : {})
+              }
+            : input,
+        ...(identity ? { identity: { userId: identity.userId, deviceId: identity.deviceId } } : {})
+      }),
+    remove: (contactId, input, identity) =>
+      ipcRenderer.invoke(channel.ui, {
+        kind: 'contacts',
+        op: 'remove',
+        contactId,
+        input:
+          input && typeof input === 'object'
+            ? {
+                schemaVersion: input.schemaVersion,
+                expectedRevision: input.expectedRevision
+              }
+            : input,
+        ...(identity ? { identity: { userId: identity.userId, deviceId: identity.deviceId } } : {})
+      })
+  },
   agentAttribution: {
     lookup: (mxids, identity) =>
       ipcRenderer.invoke(channel.ui, {
