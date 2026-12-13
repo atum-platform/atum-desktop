@@ -1,0 +1,588 @@
+import { useEffect, useMemo, useRef, useState } from 'react'
+
+import { Button } from '@/components/ui/button'
+import { Dialog, DialogContent } from '@/components/ui/dialog'
+import { EmptyState } from '@/components/ui/empty-state'
+import { NoticeBand } from '@/components/ui/error-state'
+import { Input } from '@/components/ui/input'
+import { useI18n } from '@/i18n'
+import { cn } from '@/lib/utils'
+
+import type { CompanyPersonRole } from '../../../shared/matrix-company-people-roles'
+import { focusDialogField, MatrixDialogHeader } from '../dialog-header'
+import { MatrixTeammateAvatar } from '../member-avatar'
+import type { CompanyPeopleRolesStore, CompanyPeopleRolesStoreState } from '../team-space/people-roles-store'
+
+import { type CompanyPeopleRolesCopy, useCompanyPeopleRolesCopy } from './copy'
+import {
+  buildPeopleRolesRows,
+  canEditPeopleRoles,
+  checkPeopleRolesDraft,
+  checkPeopleRolesTitle,
+  filterPeopleRolesRows,
+  leadSummary,
+  loadFailedBody,
+  peopleCountLine,
+  type PeopleRolesEditorBase,
+  type PeopleRolesEditorDraft,
+  type PeopleRolesEditorError,
+  type PeopleRolesFilter,
+  type PeopleRolesProfile,
+  type PeopleRolesRow,
+  reportsLine,
+  resolvePeopleRolesSave,
+  roleLabel
+} from './model'
+
+export interface CompanyPeopleRolesDialogProps {
+  open: boolean
+  onClose(): void
+  state: CompanyPeopleRolesStoreState
+  store: Pick<CompanyPeopleRolesStore, 'load' | 'updateDescription'>
+  /** Team Space profiles by member reference, from the roster the workspace already read. */
+  profiles: ReadonlyMap<string, PeopleRolesProfile>
+  /** Team Space channel names by channel id, for the "Leads #channel" line. */
+  channelNames: ReadonlyMap<string, string>
+  /** The generic name for a member without profile facts. */
+  fallbackName: string
+}
+
+/**
+ * Team Space People & roles: everyone's server-authorized role and channel leads, and the descriptive job title and
+ * reporting line beside them. Owners and admins edit the descriptive fields in place; nobody edits a role here.
+ */
+export function CompanyPeopleRolesDialog({ channelNames, fallbackName, onClose, open, profiles, state, store }: CompanyPeopleRolesDialogProps) {
+  const copy = useCompanyPeopleRolesCopy()
+  const { locale } = useI18n()
+  const [editing, setEditing] = useState<string | null>(null)
+
+  const rows = useMemo(
+    () => buildPeopleRolesRows({ people: state.people, viewer: state.viewer, profiles, channelNames, fallbackName, locale }),
+    [channelNames, fallbackName, locale, profiles, state.people, state.viewer]
+  )
+
+  // Losing edit rights (a fresh roster says so) puts the editor away.
+  const canEdit = canEditPeopleRoles(state.viewer)
+
+  useEffect(() => {
+    if (!open || !canEdit) {
+      setEditing(null)
+    }
+  }, [canEdit, open])
+
+  // A 403 or 404 evicts the roster: the directory and any editor close at once, whatever is on screen.
+  const evicted = state.status === 'denied' || state.status === 'disabled'
+
+  useEffect(() => {
+    if (open && evicted) {
+      onClose()
+    }
+  }, [evicted, onClose, open])
+
+  const editingKnown = editing !== null && canEdit
+
+  return (
+    <Dialog onOpenChange={next => !next && onClose()} open={open && !evicted}>
+      <DialogContent
+        aria-describedby={undefined}
+        className="atum-sheet max-w-lg"
+        data-company-people-roles
+        onOpenAutoFocus={focusDialogField}
+        showCloseButton={false}
+      >
+        {editingKnown ? (
+          <PeopleRolesEditor
+            copy={copy}
+            key={editing}
+            memberRef={editing}
+            onDone={() => setEditing(null)}
+            onEvicted={onClose}
+            rows={rows}
+            state={state}
+            store={store}
+          />
+        ) : (
+          <PeopleRolesDirectory copy={copy} locale={locale} onEdit={setEditing} rows={rows} state={state} store={store} />
+        )}
+      </DialogContent>
+    </Dialog>
+  )
+}
+
+function RolePill({ copy, role }: { copy: CompanyPeopleRolesCopy; role: CompanyPersonRole }) {
+  return (
+    <span
+      className={cn(
+        'rounded-full border px-2 py-0.5 text-xs',
+        role === 'owner'
+          ? 'border-(--atum-ink-faint) bg-(--atum-surface-2) font-medium text-(--atum-ink)'
+          : 'border-(--atum-line) text-(--atum-ink-muted)'
+      )}
+      data-people-roles-role={role}
+    >
+      {roleLabel(role, copy)}
+    </span>
+  )
+}
+
+function Pill({ children, data }: { children: string; data: string }) {
+  return (
+    <span className="rounded-full border border-(--atum-line) px-2 py-0.5 text-xs text-(--atum-ink-muted)" {...{ [data]: '' }}>
+      {children}
+    </span>
+  )
+}
+
+function PeopleRolesDirectory({
+  copy,
+  locale,
+  onEdit,
+  rows,
+  state,
+  store
+}: {
+  copy: CompanyPeopleRolesCopy
+  locale: string
+  onEdit(memberRef: string): void
+  rows: readonly PeopleRolesRow[]
+  state: CompanyPeopleRolesStoreState
+  store: Pick<CompanyPeopleRolesStore, 'load'>
+}) {
+  const [query, setQuery] = useState('')
+  const [filter, setFilter] = useState<PeopleRolesFilter>('all')
+  const shown = useMemo(() => filterPeopleRolesRows(rows, filter, query, copy, locale), [copy, filter, locale, query, rows])
+  const canEdit = canEditPeopleRoles(state.viewer)
+  const hasRoster = state.snapshotDigest !== null
+  const refresh = () => void store.load()
+
+  const filters: ReadonlyArray<{ id: PeopleRolesFilter; label: string }> = [
+    { id: 'all', label: copy.filterAll },
+    { id: 'admins', label: copy.filterAdmins },
+    { id: 'leads', label: copy.filterChannelLeads }
+  ]
+
+  let body
+
+  if (!hasRoster && state.status === 'error') {
+    body = (
+      <div className="grid justify-items-center gap-3 py-8 text-center" data-people-roles-load-failed role="alert">
+        <div className="ak-state-title">{copy.loadFailedTitle}</div>
+        <div className="ak-state-body">{loadFailedBody(state.lastError, copy)}</div>
+        <Button disabled={state.loading} onClick={refresh} size="sm" variant="secondary">
+          {copy.retryAction}
+        </Button>
+      </div>
+    )
+  } else if (!hasRoster) {
+    body = (
+      <p className="py-8 text-center text-sm text-(--atum-ink-muted)" data-people-roles-loading role="status">
+        {copy.loading}
+      </p>
+    )
+  } else if (rows.length === 0) {
+    body = <EmptyState className="min-h-32" description={copy.emptyBody} title={copy.emptyTitle} />
+  } else if (shown.length === 0) {
+    body = query.trim()
+      ? <EmptyState className="min-h-32" description={copy.searchEmptyBody} title={copy.searchEmptyTitle} />
+      : <EmptyState className="min-h-32" description={copy.filterEmptyBody} title={copy.filterEmptyTitle} />
+  } else {
+    body = (
+      <ul aria-label={copy.title} className="grid gap-3" data-people-roles-list>
+        {shown.map(row => (
+          <PeopleRolesMemberRow canEdit={canEdit} copy={copy} key={row.memberRef} onEdit={() => onEdit(row.memberRef)} row={row} />
+        ))}
+      </ul>
+    )
+  }
+
+  return (
+    <div className="grid gap-3" data-company-people-roles-directory>
+      <MatrixDialogHeader description={copy.subtitle} title={copy.title} />
+      {state.stale && hasRoster && (
+        <NoticeBand data-people-roles-stale role="status" tone="notice">
+          <span className="flex flex-wrap items-center gap-2">
+            {copy.staleBanner}
+            <Button disabled={state.loading} onClick={refresh} size="sm" variant="text">
+              {copy.refreshAction}
+            </Button>
+          </span>
+        </NoticeBand>
+      )}
+      {hasRoster && (
+        <>
+          <div className="flex items-center gap-2">
+            <Input
+              aria-label={copy.searchPlaceholder}
+              className="min-w-0 flex-1"
+              onChange={event => setQuery(event.target.value)}
+              placeholder={copy.searchPlaceholder}
+              type="search"
+              value={query}
+            />
+            {!state.stale && (
+              <Button data-people-roles-refresh disabled={state.loading} onClick={refresh} size="sm" variant="secondary">
+                {copy.refreshAction}
+              </Button>
+            )}
+          </div>
+          <div className="flex flex-wrap items-center gap-1.5" role="group">
+            {filters.map(item => (
+              <button
+                aria-pressed={filter === item.id}
+                className={cn(
+                  'rounded-full border px-2.5 py-0.5 text-xs',
+                  filter === item.id
+                    ? 'border-(--atum-ink-faint) bg-(--atum-surface-2) font-medium text-(--atum-ink)'
+                    : 'border-(--atum-line) text-(--atum-ink-muted)'
+                )}
+                data-people-roles-filter={item.id}
+                key={item.id}
+                onClick={() => setFilter(item.id)}
+                type="button"
+              >
+                {item.label}
+              </button>
+            ))}
+            <span className="ms-auto text-xs text-(--atum-ink-muted)" data-people-roles-count>
+              {peopleCountLine(shown.length, rows.length, copy)}
+            </span>
+          </div>
+          {!canEdit && (
+            <p className="text-xs text-(--atum-ink-muted)" data-people-roles-read-only>
+              {copy.readOnlyHint}
+            </p>
+          )}
+        </>
+      )}
+      <div className="max-h-[60vh] overflow-y-auto">{body}</div>
+    </div>
+  )
+}
+
+function PeopleRolesMemberRow({ canEdit, copy, onEdit, row }: {
+  canEdit: boolean
+  copy: CompanyPeopleRolesCopy
+  onEdit(): void
+  row: PeopleRolesRow
+}) {
+  const leads = leadSummary(row, copy)
+
+  return (
+    <li className="flex items-start gap-3 text-sm text-(--atum-ink)" data-people-roles-member={row.memberRef}>
+      <MatrixTeammateAvatar
+        className="size-8 shrink-0 text-xs"
+        name={row.name}
+        person={{ memberRef: row.memberRef, displayName: row.displayName, handle: row.handle }}
+      />
+      <span className="grid min-w-0 flex-1 gap-0.5">
+        <span className="flex flex-wrap items-center gap-1.5">
+          <span className="truncate font-medium" data-people-roles-name>{row.name}</span>
+          {row.self && <Pill data="data-people-roles-you">{copy.youBadge}</Pill>}
+          <RolePill copy={copy} role={row.role} />
+          {row.channelLeadOf.length > 0 && <Pill data="data-people-roles-lead">{copy.channelLeadBadge}</Pill>}
+        </span>
+        {leads && <span className="text-xs text-(--atum-ink-muted)" data-people-roles-leads>{leads}</span>}
+        <span className={cn('text-xs', row.title ? 'text-(--atum-ink)' : 'text-(--atum-ink-muted)')} data-people-roles-title>
+          {row.title ?? copy.noTitleSet}
+        </span>
+        <span className="text-xs text-(--atum-ink-muted)" data-people-roles-reports>{reportsLine(row, copy)}</span>
+      </span>
+      {canEdit && (
+        <Button
+          aria-label={`${copy.editRoleDetailsAction}: ${row.name}`}
+          data-people-roles-edit
+          onClick={onEdit}
+          size="sm"
+          variant="text"
+        >
+          {copy.editAction}
+        </Button>
+      )}
+    </li>
+  )
+}
+
+function baseOf(row: PeopleRolesRow): PeopleRolesEditorBase {
+  return { title: row.title, reportsTo: row.reportsTo, descriptionRevision: row.descriptionRevision }
+}
+
+function draftOf(base: PeopleRolesEditorBase): PeopleRolesEditorDraft {
+  return { title: base.title ?? '', reportsTo: base.reportsTo }
+}
+
+function PeopleRolesEditor({
+  copy,
+  memberRef,
+  onDone,
+  onEvicted,
+  rows,
+  state,
+  store
+}: {
+  copy: CompanyPeopleRolesCopy
+  memberRef: string
+  onDone(): void
+  onEvicted(): void
+  rows: readonly PeopleRolesRow[]
+  state: CompanyPeopleRolesStoreState
+  store: Pick<CompanyPeopleRolesStore, 'updateDescription'>
+}) {
+  const { locale } = useI18n()
+  const row = rows.find(item => item.memberRef === memberRef)
+  const [base, setBase] = useState<PeopleRolesEditorBase | null>(() => (row ? baseOf(row) : null))
+  const [draft, setDraft] = useState<PeopleRolesEditorDraft>(() => (row ? draftOf(baseOf(row)) : { title: '', reportsTo: null }))
+  const [error, setError] = useState<PeopleRolesEditorError | null>(null)
+  /** Someone saved first: their version, waiting for the person to keep their own changes or use it. */
+  const [conflict, setConflict] = useState<PeopleRolesEditorBase | null>(null)
+  const [busy, setBusy] = useState(false)
+  const [picking, setPicking] = useState(false)
+  const [pickerQuery, setPickerQuery] = useState('')
+  const live = useRef(true)
+  const generation = useRef(state.generation)
+
+  useEffect(() => {
+    live.current = true
+
+    return () => {
+      live.current = false
+    }
+  }, [])
+
+  const saving = busy || state.savingMemberRefs.includes(memberRef)
+  const titleCheck = checkPeopleRolesTitle(draft.title)
+  const titleError = titleCheck.ok ? null : titleCheck.error
+  const gone = !row || !base
+
+  const managerName = draft.reportsTo
+    ? rows.find(item => item.memberRef === draft.reportsTo)?.name ?? null
+    : null
+
+  // Everyone else in this Team Space; a person never reports to themselves.
+  const candidates = useMemo(() => {
+    const needle = pickerQuery.trim().normalize('NFKC').toLocaleLowerCase(locale)
+
+    return rows.filter(item => item.memberRef !== memberRef && (!needle ||
+      [item.name, item.handle ? `@${item.handle}` : '', item.title ?? '']
+        .some(value => value && value.normalize('NFKC').toLocaleLowerCase(locale).includes(needle))))
+  }, [locale, memberRef, pickerQuery, rows])
+
+  const save = async () => {
+    if (saving || conflict || !row || !base) {
+      return
+    }
+
+    const check = checkPeopleRolesDraft(memberRef, base, draft)
+
+    if (!check.ok) {
+      setError(check.error)
+
+      return
+    }
+
+    setBusy(true)
+    setError(null)
+    const result = await store.updateDescription({ memberRef, expectedRevision: base.descriptionRevision, ...check.patch })
+
+    if (!live.current) {
+      return
+    }
+
+    setBusy(false)
+    const resolution = resolvePeopleRolesSave(result, check.patch)
+
+    if (resolution.kind === 'saved') {
+      onDone()
+    } else if (resolution.kind === 'conflict') {
+      setConflict(resolution.base)
+      setPicking(false)
+      setError(null)
+    } else if (resolution.kind === 'evicted') {
+      onEvicted()
+    } else {
+      setError(resolution.error)
+    }
+  }
+
+  if (generation.current !== state.generation) {
+    return null
+  }
+
+  const shownError = gone ? 'errorMemberNotFound' : error
+
+  return (
+    <form
+      className="grid gap-4"
+      data-company-people-roles-editor
+      noValidate
+      onSubmit={event => {
+        event.preventDefault()
+        void save()
+      }}
+    >
+      <MatrixDialogHeader description={row?.name} title={copy.editorTitle} />
+      {row && (
+        <div className="grid gap-1" data-people-roles-membership>
+          <span className="text-xs font-medium text-(--atum-ink-muted)">{copy.membershipRoleLabel}</span>
+          <span className="flex items-center gap-2">
+            <RolePill copy={copy} role={row.role} />
+          </span>
+          <span className="text-xs text-(--atum-ink-muted)">{copy.membershipRoleReadOnlyNote}</span>
+        </div>
+      )}
+      <p className="text-xs text-(--atum-ink-muted)" data-people-roles-descriptive-hint>{copy.descriptiveOnlyHint}</p>
+
+      <div className="grid gap-1.5">
+        <label className="text-xs font-medium text-(--atum-ink-muted)" htmlFor="people-roles-title">{copy.titleLabel}</label>
+        <div className="flex items-center gap-2">
+          <Input
+            aria-invalid={titleError ? true : undefined}
+            className="min-w-0 flex-1"
+            disabled={saving || gone}
+            id="people-roles-title"
+            onChange={event => {
+              setDraft(current => ({ ...current, title: event.target.value }))
+              setError(null)
+            }}
+            placeholder={copy.titlePlaceholder}
+            value={draft.title}
+          />
+          {draft.title !== '' && (
+            <Button
+              disabled={saving || gone}
+              onClick={() => {
+                setDraft(current => ({ ...current, title: '' }))
+                setError(null)
+              }}
+              size="sm"
+              type="button"
+              variant="text"
+            >
+              {copy.clearFieldAction}
+            </Button>
+          )}
+        </div>
+        <span className="text-xs text-(--atum-ink-muted)">{copy.titleHelper}</span>
+        {titleError && (
+          <span className="text-xs text-(--atum-danger)" data-people-roles-title-error>{copy[titleError]}</span>
+        )}
+      </div>
+
+      <div className="grid gap-1.5" data-people-roles-reports-to>
+        <span className="text-xs font-medium text-(--atum-ink-muted)">{copy.reportsToLabel}</span>
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="min-w-0 flex-1 truncate text-sm" data-people-roles-manager>
+            {draft.reportsTo ? managerName ?? copy.noManagerSet : copy.reportsToNoneOption}
+          </span>
+          <Button disabled={saving || gone} onClick={() => setPicking(value => !value)} size="sm" type="button" variant="secondary">
+            {draft.reportsTo ? copy.reportsToChangeAction : copy.reportsToSelectAction}
+          </Button>
+          {draft.reportsTo && (
+            <Button
+              disabled={saving || gone}
+              onClick={() => {
+                setDraft(current => ({ ...current, reportsTo: null }))
+                setPicking(false)
+                setError(null)
+              }}
+              size="sm"
+              type="button"
+              variant="text"
+            >
+              {copy.removeManagerAction}
+            </Button>
+          )}
+        </div>
+        <span className="text-xs text-(--atum-ink-muted)">{copy.reportsToHelper}</span>
+        {picking && !gone && (
+          <div className="grid gap-2 rounded-md border border-(--atum-line) p-2" data-people-roles-picker>
+            <span className="text-xs font-medium">{copy.reportsToPickerTitle}</span>
+            <Input
+              aria-label={copy.reportsToPickerSearchPlaceholder}
+              onChange={event => setPickerQuery(event.target.value)}
+              placeholder={copy.reportsToPickerSearchPlaceholder}
+              type="search"
+              value={pickerQuery}
+            />
+            <ul aria-label={copy.reportsToPickerTitle} className="grid max-h-48 gap-1 overflow-y-auto" role="listbox">
+              <li
+                aria-selected={draft.reportsTo === null}
+                className="cursor-pointer rounded px-2 py-1 text-sm hover:bg-(--atum-surface-2)"
+                data-people-roles-picker-none
+                onClick={() => {
+                  setDraft(current => ({ ...current, reportsTo: null }))
+                  setPicking(false)
+                  setError(null)
+                }}
+                role="option"
+              >
+                {copy.reportsToNoneOption}
+              </li>
+              {candidates.map(item => (
+                <li
+                  aria-selected={draft.reportsTo === item.memberRef}
+                  className="flex cursor-pointer items-center gap-2 rounded px-2 py-1 text-sm hover:bg-(--atum-surface-2)"
+                  data-people-roles-picker-option={item.memberRef}
+                  key={item.memberRef}
+                  onClick={() => {
+                    setDraft(current => ({ ...current, reportsTo: item.memberRef }))
+                    setPicking(false)
+                    setError(null)
+                  }}
+                  role="option"
+                >
+                  <span className="truncate">{item.name}</span>
+                  {item.title && <span className="truncate text-xs text-(--atum-ink-muted)">{item.title}</span>}
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+      </div>
+
+      {conflict && !gone && (
+        <div className="grid gap-2" data-people-roles-conflict>
+          <NoticeBand role="alert" tone="notice">{copy.errorConflictUpdated}</NoticeBand>
+          <div className="flex flex-wrap justify-end gap-2">
+            <Button
+              onClick={() => {
+                // Their revision, our words: the next save is checked against what is on the server now.
+                setBase(conflict)
+                setConflict(null)
+              }}
+              size="sm"
+              type="button"
+              variant="secondary"
+            >
+              {copy.conflictKeepMyChangesAction}
+            </Button>
+            <Button
+              onClick={() => {
+                setBase(conflict)
+                setDraft(draftOf(conflict))
+                setConflict(null)
+              }}
+              size="sm"
+              type="button"
+              variant="secondary"
+            >
+              {copy.conflictUseLatestAction}
+            </Button>
+          </div>
+        </div>
+      )}
+
+      {shownError && !(titleError && shownError === titleError) && (
+        <NoticeBand data-people-roles-editor-error role="alert">{copy[shownError]}</NoticeBand>
+      )}
+
+      <div className="flex justify-end gap-2">
+        <Button disabled={busy} onClick={onDone} type="button" variant="secondary">
+          {copy.cancelAction}
+        </Button>
+        <Button data-people-roles-save disabled={saving || gone || Boolean(conflict)} type="submit">
+          {saving ? copy.savingAction : copy.saveAction}
+        </Button>
+      </div>
+    </form>
+  )
+}

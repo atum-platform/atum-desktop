@@ -307,6 +307,7 @@ import {
   isCompanyRoom,
   neighbouringCompanyChannel
 } from './company-chrome'
+import { adoptCompanyPeopleRolesBridge, CompanyPeopleRolesProvider } from './company-people-roles/context'
 import { companyChannelPresentationBinding, privateCosPresentationBinding } from './company-presentation-binding'
 import {
   COMPANY_CHANNEL_BINDING_MAX_AGE_MS,
@@ -8539,19 +8540,31 @@ export function MatrixApp({
   // Preserve user-visible identity, state and recovery behavior across connection changes.
   useMatrixAgentHandleBackfill(snapshot)
 
+  // Team Space People & roles: one store per window, bound to this account; Team Space binds the company.
+  const [peopleRolesBridge] = useState(() => adoptCompanyPeopleRolesBridge(window.atumMatrix?.companyPeopleRoles))
+  const peopleRolesUserId = snapshot.identity?.userId
+  const peopleRolesDeviceId = snapshot.identity?.deviceId
+
+  const peopleRolesOwner = useMemo(
+    () => (peopleRolesUserId && peopleRolesDeviceId ? { userId: peopleRolesUserId, deviceId: peopleRolesDeviceId } : null),
+    [peopleRolesDeviceId, peopleRolesUserId]
+  )
+
   return (
     <MatrixLanguageProvider snapshot={snapshot}>
-      {children}
-      <MatrixAppearance preference={snapshot.identity ? snapshot.displayPreferences?.appearance.value : 'system'} />
-      <MatrixAccountView
-        cloudOnly={cloudOnly}
-        facts={facts}
-        key={JSON.stringify(snapshot.identity)}
-        settled={receivedSnapshot}
-        snapshot={snapshot}
-        startupActive={startupActive}
-      />
-      {startupActive && <MatrixStartupScreen onDone={finishStartup} snapshot={snapshot} />}
+      <CompanyPeopleRolesProvider bridge={peopleRolesBridge} owner={peopleRolesOwner}>
+        {children}
+        <MatrixAppearance preference={snapshot.identity ? snapshot.displayPreferences?.appearance.value : 'system'} />
+        <MatrixAccountView
+          cloudOnly={cloudOnly}
+          facts={facts}
+          key={JSON.stringify(snapshot.identity)}
+          settled={receivedSnapshot}
+          snapshot={snapshot}
+          startupActive={startupActive}
+        />
+        {startupActive && <MatrixStartupScreen onDone={finishStartup} snapshot={snapshot} />}
+      </CompanyPeopleRolesProvider>
     </MatrixLanguageProvider>
   )
 }
