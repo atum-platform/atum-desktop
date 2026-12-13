@@ -1,4 +1,5 @@
-import { existsSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 
 import { workSessionPaths } from '../session/paths'
@@ -9,6 +10,70 @@ import {
   WORK_PHONE_WORKSPACE_SECRET_STORE_KEY
 } from './classification'
 import { WORK_PHONE_GRANTS_STORE_KEY } from './grant-store'
+
+const PENDING_ERASE_FILE = 'work-phone-erase-pending.json'
+
+export interface PendingWorkPhoneEraseRecord {
+  accountKey: string
+  deviceServiceId?: string
+  requestedAt: number
+}
+
+function pendingErasePath(root: string): string {
+  return join(root, PENDING_ERASE_FILE)
+}
+
+/** Durably mark an account for S10 phone-data erasure so a failed wipe is retried until it completes. */
+export function recordPendingWorkPhoneErase(
+  root: string,
+  accountKey: string,
+  deviceServiceId?: string
+): void {
+  mkdirSync(root, { recursive: true, mode: 0o700 })
+  const record: PendingWorkPhoneEraseRecord = {
+    accountKey,
+    ...(deviceServiceId ? { deviceServiceId } : {}),
+    requestedAt: Date.now()
+  }
+
+  writeFileSync(pendingErasePath(root), JSON.stringify(record), { mode: 0o600 })
+}
+
+/** Read a pending S10 phone-data erasure record for a Work home root, if present. */
+export function readPendingWorkPhoneErase(root: string): PendingWorkPhoneEraseRecord | undefined {
+  const path = pendingErasePath(root)
+
+  if (!existsSync(path)) {
+    return undefined
+  }
+
+  try {
+    const parsed = JSON.parse(readFileSync(path, 'utf8')) as {
+      accountKey?: unknown
+      deviceServiceId?: unknown
+      requestedAt?: unknown
+    }
+
+    if (typeof parsed.accountKey !== 'string' || parsed.accountKey.length === 0) {
+      return undefined
+    }
+
+    return {
+      accountKey: parsed.accountKey,
+      ...(typeof parsed.deviceServiceId === 'string' && parsed.deviceServiceId.length > 0
+        ? { deviceServiceId: parsed.deviceServiceId }
+        : {}),
+      requestedAt: typeof parsed.requestedAt === 'number' ? parsed.requestedAt : 0
+    }
+  } catch {
+    return undefined
+  }
+}
+
+/** Remove the pending S10 erasure marker ONLY after erasure has fully completed. */
+export function clearPendingWorkPhoneErase(root: string): void {
+  rmSync(pendingErasePath(root), { force: true })
+}
 
 export interface WorkPhoneActionsEraseResult {
   databasePresent: boolean

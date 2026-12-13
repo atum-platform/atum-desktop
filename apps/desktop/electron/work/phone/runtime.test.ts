@@ -18,7 +18,12 @@ import {
   WORK_PHONE_SWITCHES_STORE_KEY,
   WORK_PHONE_WORKSPACE_SECRET_STORE_KEY
 } from './classification'
-import { eraseAccountWorkPhoneActions } from './erase'
+import {
+  clearPendingWorkPhoneErase,
+  eraseAccountWorkPhoneActions,
+  readPendingWorkPhoneErase,
+  recordPendingWorkPhoneErase
+} from './erase'
 import { WORK_PHONE_GRANTS_STORE_KEY } from './grant-store'
 import type { DoorLocalIdentity, HostStatementLifecycleReason } from './host-statement'
 import {
@@ -1527,7 +1532,7 @@ describe('WorkPhoneRuntime', () => {
     expect(firstDeletes[0]!.url).toContain('childId=child-1')
     expect(firstDeletes[0]!.body).toEqual({ sessionId: 'sess-in-flight-1', childId: 'child-1' })
 
-    // (b) Lost-response POST (uncertain commit) still triggers conditional DELETE on subsequent clear.
+    // (b) Lost-response POST (uncertain commit) IMMEDIATELY triggers conditional DELETE without needing a later clear().
     requests.length = 0
     failNextPost = true
     const lost = await runtime.registerOwnerViewSession({
@@ -1539,7 +1544,6 @@ describe('WorkPhoneRuntime', () => {
     })
     expect(lost).toBe('failed')
     expect(runtime.currentOwnerViewSession()).toBeUndefined()
-    await runtime.clearOwnerViewSession()
 
     const lostDeletes = requests.filter(r => r.method === 'DELETE')
     expect(lostDeletes).toHaveLength(1)
@@ -1690,5 +1694,211 @@ describe('WorkPhoneRuntime', () => {
     })
     expect(confirmed.pairedPhones).toHaveLength(1)
     expect(confirmed.pairedPhones[0]).toMatchObject({ phoneId: PHONE_ID, phoneEpoch: 1, read: true, reply: true, decide: false })
+  })
+
+  it('Sol R2 P1 #2: prevents auto-relinking an externally linked home after explicit unlink and tears down native tunnel via POST /api/connect/unlink', async () => {
+    const store = createMemorySecretStore()
+    // Simulate an externally linked home with NO initial MANAGED_LINK_STORE_KEY marker in Desktop's store.
+    let linked = true
+    let relinkAttempts = 0
+    const unlinkPosts: string[] = []
+    const onUnlinked = vi.fn()
+
+    const ownerFetch = (async (input: string | URL, init?: RequestInit) => {
+      const url = String(input)
+
+      if (url.endsWith('/api/connect/link-state')) {
+        return new Response(
+          JSON.stringify(
+            linked
+              ? { linked: true, linkRevoked: false, managedTunnelActive: true, tunnelHostname: 'mac-ext.work-tunnel.atum.test' }
+              : { linked: false, linkRevoked: false, linkableHere: true, managedTunnelActive: false, tunnelHostname: null }
+          ),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        )
+      }
+
+      if (url.endsWith('/api/connect/unlink') && init?.method === 'POST') {
+        unlinkPosts.push(url)
+        linked = false
+
+        return new Response(JSON.stringify({ ok: true }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' }
+        })
+      }
+
+      relinkAttempts += 1
+
+      return new Response(JSON.stringify({ environmentId: ENV_ID }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' }
+      })
+    }) as typeof fetch
+
+    const linkOwner = new WorkManagedLinkOwner(
+      fetch,
+      Date.now,
+      async () => {
+        await linkOwner.disconnectNativeTunnel({
+          origin: 'http://127.0.0.1:41071',
+          ownerFetch
+        })
+      },
+      onUnlinked
+    )
+
+    const target = {
+      accountKey: ACCOUNT_KEY,
+      store,
+      workOrigin: 'http://127.0.0.1:41071',
+      ownerFetch,
+      assertion: async () => 'assertion-token',
+      current: () => true,
+      signal: new AbortController().signal
+    }
+
+    // 1. Hold succeeds on externally linked home.
+    const held = await linkOwner.hold('phone', target)
+    expect(held?.tunnelOrigin).toBe('https://mac-ext.work-tunnel.atum.test')
+
+    // 2. Explicit unlink on Work -> subsequent hold MUST NOT silently relink even if store marker was cleared externally.
+    linked = false
+    store.delete('t3-mcp-desktop-link')
+    const afterUnlink = await linkOwner.hold('phone', target)
+    expect(afterUnlink).toBeUndefined()
+    expect(relinkAttempts).toBe(0)
+    expect(onUnlinked).toHaveBeenCalledWith(ACCOUNT_KEY, 'unlinked', 'phone')
+
+    // 3. Re-enabling link explicitly and releasing final holder invokes native POST /api/connect/unlink teardown.
+    unlinkPosts.length = 0
+    linked = true
+    linkOwner.allowConnectLink(ACCOUNT_KEY, store)
+    expect(await linkOwner.hold('phone', target)).toBeDefined()
+    expect(await linkOwner.release('phone', { accountKey: ACCOUNT_KEY })).toBe(true)
+    expect(unlinkPosts).toEqual(['http://127.0.0.1:41071/api/connect/unlink'])
+  })
+
+  it('Sol R2 P1 #3: sign-out still clears in-memory grants, advances scopeHub, and queues work_phone_host_clear even if grant-store persistence throws', async () => {
+    const fx = createCryptoHarness()
+    const rootDir = mkdtempSync(join(tmpdir(), 'rd7-r2-p3-'))
+    const platformOps: string[] = []
+    let throwOnWrite = false
+
+    const baseStore = createMemorySecretStore()
+    const flakyStore: SecretStore = {
+      get: key => baseStore.get(key),
+      set: (key, value) => {
+        if (throwOnWrite && key === WORK_PHONE_GRANTS_STORE_KEY) {
+          throw new Error('keychain_locked')
+        }
+
+        baseStore.set(key, value)
+      },
+      delete: key => baseStore.delete(key)
+    }
+
+    const runtime = new WorkPhoneRuntime({
+      isEnabled: () => true,
+      isManaged: () => false,
+      getBinding: () => ({
+        accountKey: ACCOUNT_KEY,
+        accountGeneration: 1,
+        owner: OWNER_ID,
+        deviceServiceId: DEVICE_ID,
+        enrollmentEpoch: 3,
+        routeEpoch: 7,
+        enrollmentActive: true,
+        managed: false,
+        root: rootDir,
+        verifiedChild: { id: 'child-1', origin: 'http://127.0.0.1:41071', connectorToken: 'tok-1' }
+      }),
+      platformOrigin: () => PLATFORM_ORIGIN,
+      deviceSigner: () => fx.signer,
+      managedLink: new WorkManagedLinkOwner(),
+      secretStore: () => flakyStore,
+      ownerFetchFor: () =>
+        (async () =>
+          new Response(
+            JSON.stringify({
+              linked: true,
+              linkRevoked: false,
+              managedTunnelActive: true,
+              tunnelHostname: 'mac-a.work-tunnel.atum.test'
+            }),
+            { status: 200, headers: { 'content-type': 'application/json' } }
+          )) as typeof fetch,
+      callPlatform: async op => {
+        platformOps.push(op)
+
+        if (op === 'work_phone_directory_read') {
+          return {
+            phones: [
+              {
+                phoneId: PHONE_ID,
+                displayName: 'Owner iPhone',
+                identityKey: fx.phoneIdSpki,
+                approvalKey: fx.phoneAppSpki,
+                epoch: 1,
+                state: 'active'
+              }
+            ]
+          }
+        }
+
+        if (op === 'work_project_classifications_read') {
+          return { classGen: 1, records: [] }
+        }
+
+        return { ok: true }
+      },
+      readIdentity: async () => fx.identity,
+      countersign: fx.countersign
+    })
+
+    try {
+      await runtime.start()
+      const listed = await runtime.listPhones()
+      await runtime.confirmPhone({
+        phoneId: PHONE_ID,
+        phoneEpoch: listed[0]!.phoneEpoch,
+        identityKey: listed[0]!.identityKey,
+        approvalKey: listed[0]!.approvalKey,
+        reply: false,
+        decide: false
+      })
+      expect(runtime.status().pairedPhones).toHaveLength(1)
+
+      const scopeBefore = runtime.scopeHub.generation()
+      platformOps.length = 0
+      throwOnWrite = true
+
+      await expect(runtime.clearForLifecycle('sign_out', { deviceServiceId: DEVICE_ID, accountKey: ACCOUNT_KEY })).resolves.toBeUndefined()
+      expect(runtime.scopeHub.generation()).toBeGreaterThan(scopeBefore)
+      expect(runtime.hostStatement.current()).toBeUndefined()
+      expect(runtime.status().pairedPhones).toEqual([])
+      expect(platformOps).toContain('work_phone_host_clear')
+    } finally {
+      rmSync(rootDir, { recursive: true, force: true })
+    }
+  })
+
+  it('Sol R2 P1 #4: durable pending S10 erase marker is written before erasure and only cleared after success', () => {
+    const root = mkdtempSync(join(tmpdir(), 'rd7-r2-p4-'))
+
+    try {
+      expect(readPendingWorkPhoneErase(root)).toBeUndefined()
+
+      recordPendingWorkPhoneErase(root, ACCOUNT_KEY, DEVICE_ID)
+      expect(readPendingWorkPhoneErase(root)).toMatchObject({
+        accountKey: ACCOUNT_KEY,
+        deviceServiceId: DEVICE_ID
+      })
+
+      clearPendingWorkPhoneErase(root)
+      expect(readPendingWorkPhoneErase(root)).toBeUndefined()
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
   })
 })

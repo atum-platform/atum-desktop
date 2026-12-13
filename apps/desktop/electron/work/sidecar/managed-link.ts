@@ -50,6 +50,7 @@ export interface ManagedLinkReleaseOptions {
 export class WorkManagedLinkOwner {
   private readonly holdersByAccount = new Map<string, Set<ManagedLinkConsumer>>()
   private readonly pendingByAccount = new Map<string, Map<ManagedLinkConsumer, number>>()
+  private readonly everLinkedByAccount = new Set<string>()
   private readonly accountEpoch = new Map<string, number>()
   private readonly consumerReleaseEpoch = new Map<string, number>()
   private readonly consumerHoldEpoch = new Map<string, number>()
@@ -81,7 +82,10 @@ export class WorkManagedLinkOwner {
     const startConsumerEpoch = this.getConsumerReleaseEpoch(accountKey, consumer)
     const startHoldEpoch = this.getConsumerHoldEpoch(accountKey, consumer)
     const retry = this.linkRetry?.accountKey === accountKey ? this.linkRetry : undefined
-    const previouslyLinked = Boolean(store.get(MANAGED_LINK_STORE_KEY)) || this.isHeld(accountKey)
+    const previouslyLinked =
+      Boolean(store.get(MANAGED_LINK_STORE_KEY)) ||
+      this.isHeld(accountKey) ||
+      this.everLinkedByAccount.has(accountKey)
     let attemptedLink = false
     let acquired = false
 
@@ -97,11 +101,19 @@ export class WorkManagedLinkOwner {
           signal,
           current,
           canLink: () => {
-            attemptedLink = !store.get(MANAGED_LINK_STORE_KEY) && (!retry || this.now() >= retry.at)
+            attemptedLink =
+              !previouslyLinked &&
+              !store.get(MANAGED_LINK_STORE_KEY) &&
+              !this.isHeld(accountKey) &&
+              !this.everLinkedByAccount.has(accountKey) &&
+              (!retry || this.now() >= retry.at)
 
             return attemptedLink
           },
-          rememberLink: () => store.set(MANAGED_LINK_STORE_KEY, 'linked'),
+          rememberLink: () => {
+            this.everLinkedByAccount.add(accountKey)
+            store.set(MANAGED_LINK_STORE_KEY, 'linked')
+          },
           disconnect: async (reason = 'unlinked') => {
             if (!current()) {
               return
@@ -111,7 +123,8 @@ export class WorkManagedLinkOwner {
               reason === 'revoked' ||
               previouslyLinked ||
               Boolean(store.get(MANAGED_LINK_STORE_KEY)) ||
-              this.isHeld(accountKey)
+              this.isHeld(accountKey) ||
+              this.everLinkedByAccount.has(accountKey)
 
             if (consumer === 'mcp' || isRealUnlink) {
               await target.disconnect?.(reason)
@@ -176,6 +189,16 @@ export class WorkManagedLinkOwner {
       }
 
       this.addHolder(accountKey, consumer)
+      this.everLinkedByAccount.add(accountKey)
+
+      if (!store.get(MANAGED_LINK_STORE_KEY)) {
+        try {
+          store.set(MANAGED_LINK_STORE_KEY, 'linked')
+        } catch {
+          // Best-effort marker write for externally linked homes.
+        }
+      }
+
       this.bumpConsumerHoldEpoch(accountKey, consumer)
       this.deferredCleanupByAccount.delete(accountKey)
       acquired = true
@@ -288,10 +311,44 @@ export class WorkManagedLinkOwner {
   }
 
   allowConnectLink(accountKey: string, store: SecretStore): void {
+    this.everLinkedByAccount.delete(accountKey)
     store.delete(MANAGED_LINK_STORE_KEY)
 
     if (this.linkRetry?.accountKey === accountKey) {
       this.linkRetry = undefined
+    }
+  }
+
+  /**
+   * Request native Connect tunnel teardown on Work (`POST {origin}/api/connect/unlink`)
+   * when no consumer (`mcp` or `phone`) still holds the managed link.
+   */
+  async disconnectNativeTunnel(input: {
+    origin: string
+    ownerFetch: typeof fetch
+    signal?: AbortSignal
+  }): Promise<boolean> {
+    const { origin, ownerFetch } = input
+
+    if (!LOOPBACK_ORIGIN_RE.test(origin) || input.signal?.aborted) {
+      return false
+    }
+
+    const signal = input.signal ?? new AbortController().signal
+
+    try {
+      const response = await ownerFetch(`${origin}/api/connect/unlink`, {
+        method: 'POST',
+        credentials: 'include',
+        redirect: 'error',
+        signal: withLoopbackTimeout(signal, 5_000)
+      })
+
+      await response.body?.cancel().catch(() => undefined)
+
+      return response.ok
+    } catch {
+      return false
     }
   }
 

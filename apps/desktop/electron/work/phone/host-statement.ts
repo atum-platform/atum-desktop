@@ -605,8 +605,18 @@ export class WorkPhoneHostStatementController {
     this.inFlightAbort?.abort()
     this.inFlightAbort = undefined
     this.active = undefined
-    this.options.onImmediateClear?.(reason, accountKey)
-    this.options.onStateChanged?.('statement_state')
+
+    try {
+      this.options.onImmediateClear?.(reason, accountKey)
+    } catch {
+      // Persistence failure while clearing local grants must NEVER skip scope bump or remote clear.
+    }
+
+    try {
+      this.options.onStateChanged?.('statement_state')
+    } catch {
+      // Never prevent remote work_phone_host_clear or link release if a listener throws.
+    }
 
     // 2. Slow async cleanup: serialize remote `work_phone_host_clear` behind any active
     //    `work_phone_host_set` RPC (and ahead of any future `start()`/`publishNow()`), wait for

@@ -28265,7 +28265,9 @@ async function start() {
             matrixDeviceStopFence?.('sign_out')
             // RD-7 §7.1: synchronously fence Work phone admission, clear active statement & grants, and
             // bump scope hub BEFORE awaiting SSH disconnect.
-            const signOutAccountKey = account.appScope()?.accountKey
+            // Fall back to `persistentAccountKey()` so explicit local wipe (S10 §8.2) still runs even
+            // when the Atum domain grant was revoked and `appScope()` returns `null`.
+            const signOutAccountKey = account.appScope()?.accountKey ?? account.persistentAccountKey() ?? undefined
             const preSignOutWorkDevice = deviceIdentity?.enrollment()?.deviceServiceId
             work?.beginSignOut(preSignOutWorkDevice)
             agentComputer?.stop()
@@ -28454,7 +28456,7 @@ async function start() {
         if (request.kind === 'signOut') {
           // Vault read/write can fail before closeDevice is reached. Local SDK
           // access still closes; never let its next snapshot undo pending logout.
-          const fallbackAccountKey = account.appScope()?.accountKey
+          const fallbackAccountKey = account.appScope()?.accountKey ?? account.persistentAccountKey() ?? undefined
           const fallbackWorkDevice = deviceIdentity?.enrollment()?.deviceServiceId
           rosterSnapshotCache?.clear()
           await retireWork(fallbackWorkDevice)

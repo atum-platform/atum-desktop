@@ -1811,7 +1811,11 @@ export class WorkPhoneRuntime {
       this.grantStore &&
       (!accountKey || this.grantStore.accountKey === accountKey)
     ) {
-      this.grantStore.store.clearAll()
+      try {
+        this.grantStore.store.clearAll()
+      } catch {
+        // In-memory grant rows are already cleared and scope bumped; never abort lifecycle clear on a keychain write failure.
+      }
     }
   }
 

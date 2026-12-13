@@ -48,8 +48,12 @@ export {
   type WorkProjectClassificationRecord
 } from './classification'
 export {
+  clearPendingWorkPhoneErase,
   eraseAccountWorkPhoneActions,
   eraseAccountWorkPhoneData,
+  type PendingWorkPhoneEraseRecord,
+  readPendingWorkPhoneErase,
+  recordPendingWorkPhoneErase,
   type WorkPhoneActionsEraseResult,
   type WorkPhoneEraseReport
 } from './erase'

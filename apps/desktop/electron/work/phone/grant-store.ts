@@ -427,8 +427,12 @@ export class WorkPhoneGrantStore {
 
     this.rowsByKey.clear()
     this.generationValue += 1
-    this.persist()
-    this.onChanged?.('grants')
+
+    try {
+      this.persist()
+    } finally {
+      this.onChanged?.('grants')
+    }
 
     return true
   }

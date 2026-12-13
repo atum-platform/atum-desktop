@@ -29,9 +29,12 @@ import { matrixConnector, type OwnerSdkHost } from '../work/connector/matrix'
 import { ConnectorService } from '../work/connector/service'
 import type { ShellMcpOptions } from '../work/connector/shell-mcp'
 import {
+  clearPendingWorkPhoneErase,
   type DoorLocalIdentity,
   isWorkPhoneManagedMac,
   type LocalWorkProject,
+  readPendingWorkPhoneErase,
+  recordPendingWorkPhoneErase,
   type WorkPhoneEraseReport,
   WorkPhoneRuntime
 } from '../work/phone'
@@ -608,7 +611,26 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
   const managedLink = new WorkManagedLinkOwner(
     (input, init) => (deps.workPhoneFetch ?? globalThis.fetch)(input, init),
     Date.now,
-    accountKey => {
+    async accountKey => {
+      const running = host.current()
+      const activeAccountKey = account()?.key ?? lifecycle.boundAccount()?.key
+
+      if (running && activeAccountKey === accountKey) {
+        const ownerLoopback = ownerFetchFor(accountKey, running)
+        const loopbackFetch = createWorkLoopbackFetch(
+          running.origin,
+          ownerLoopback.fetch,
+          ownerLoopback.bootstrapToken
+        )
+
+        await managedLink
+          .disconnectNativeTunnel({
+            origin: running.origin,
+            ownerFetch: loopbackFetch
+          })
+          .catch(() => undefined)
+      }
+
       managedLink.resetBackoff(accountKey)
 
       if (account()?.key === accountKey) {
@@ -2105,6 +2127,23 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
         }
       }
 
+      if (currentScope) {
+        const pendingErase = readPendingWorkPhoneErase(rootFor(currentScope.accountKey))
+
+        if (pendingErase) {
+          await phoneRuntime
+            .eraseAccount({
+              accountKey: pendingErase.accountKey,
+              root: rootFor(pendingErase.accountKey),
+              deviceServiceId: pendingErase.deviceServiceId
+            })
+            .then(() => {
+              clearPendingWorkPhoneErase(rootFor(pendingErase.accountKey))
+            })
+            .catch(() => undefined)
+        }
+      }
+
       await resolveOwnerShared()
 
       await lifecycle.activate()
@@ -2112,7 +2151,7 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
       if (deps.firstRunNeedsWork?.()) {surface.startForFirstRun()}
     },
     beginSignOut: (deviceServiceId = deps.deviceServiceId()) => {
-      void fencePhoneForSignOut(deviceServiceId)
+      void fencePhoneForSignOut(deviceServiceId).catch(() => undefined)
     },
     retire: async (deviceServiceId = deps.deviceServiceId()) => {
       deps.onWorkEnabledChanged?.(false)
@@ -2198,12 +2237,19 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
       await Promise.all([compileCache.stop(), lifecycle.quit(), phoneDispose])
       phoneClearBearer = undefined
     },
-    eraseAccount: target =>
-      phoneRuntime.eraseAccount({
+    eraseAccount: async target => {
+      const root = rootFor(target.accountKey)
+      recordPendingWorkPhoneErase(root, target.accountKey, target.deviceServiceId)
+
+      const report = await phoneRuntime.eraseAccount({
         accountKey: target.accountKey,
-        root: rootFor(target.accountKey),
+        root,
         deviceServiceId: target.deviceServiceId
-      }),
+      })
+      clearPendingWorkPhoneErase(root)
+
+      return report
+    },
     notifyPhoneUnlink: () =>
       phoneRuntime.clearForLifecycle('unlink', {
         deviceServiceId: deps.deviceServiceId(),

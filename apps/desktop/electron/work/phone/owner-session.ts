@@ -279,6 +279,26 @@ export class WorkPhoneOwnerSessionRegistrar {
     }
 
     this.inFlight?.abort.abort()
+    // Drain any prior uncertain-commit attempts before starting a fresh registration.
+    const staleAttempts = [...this.attempted].filter(
+      existing => existing.accountKey === binding.accountKey
+    )
+
+    for (const stale of staleAttempts) {
+      this.attempted.delete(stale)
+
+      if (!stale.suppressRemoteClear && !stale.clearedByLifecycle) {
+        stale.clearedByLifecycle = true
+        void clearOwnerViewSessionOnDoor({
+          workOrigin: stale.workOrigin,
+          connectorToken: stale.connectorToken,
+          sessionId: stale.sessionId,
+          childId: stale.childId,
+          fetch: this.request
+        })
+      }
+    }
+
     const abort = new AbortController()
     const flight = { abort, accountKey: binding.accountKey }
     this.inFlight = flight
@@ -350,7 +370,21 @@ export class WorkPhoneOwnerSessionRegistrar {
 
       if (status !== 'registered') {
         // Uncertain commit (e.g. network timeout / lost response while binding still active):
-        // leave `attempt` in `this.attempted` so subsequent lifecycle `clear()` cleans it up conditionally.
+        // immediately issue conditional best-effort DELETE scoped strictly to `{ sessionId, childId }`
+        // so the door never retains an unacknowledged registration.
+        this.attempted.delete(attempt)
+
+        if (!attempt.suppressRemoteClear && !attempt.clearedByLifecycle) {
+          attempt.clearedByLifecycle = true
+          await clearOwnerViewSessionOnDoor({
+            workOrigin: attempt.workOrigin,
+            connectorToken: attempt.connectorToken,
+            sessionId: attempt.sessionId,
+            childId: attempt.childId,
+            fetch: this.request
+          })
+        }
+
         return status
       }
 
