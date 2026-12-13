@@ -57,7 +57,10 @@ import { isCanonicalMatrixRoomId } from '../../shared/matrix-app-bot-dm'
 import type {
   AssistantReachBlockInput,
   AssistantReachBlockReceipt,
+  AssistantReachBlocksResponse,
   AssistantReachPolicy,
+  AssistantReachUnblockInput,
+  AssistantReachUnblockResponse,
   AssistantReachUpdateInput
 } from '../../shared/matrix-assistant-reach'
 import type { MatrixCompanyMutation, MatrixCompanyNativeFamily, MatrixCompanyRequest } from '../../shared/matrix-company'
@@ -142,6 +145,8 @@ import { MatrixAliasError, parseMatrixAliasRequest, requestMatrixAlias } from '.
 import {
   AssistantReachError,
   requestAssistantContactBlock,
+  requestAssistantContactBlocks,
+  requestAssistantContactUnblock,
   requestAssistantReachRead,
   requestAssistantReachUpdate
 } from './assistant-reach'
@@ -4330,6 +4335,42 @@ export class MatrixAccount {
         isAuthentication: error => error instanceof AssistantReachError && error.code === 'authentication'
       },
       (resource, grant, owner) => requestAssistantContactBlock(resource, grant, input, signal, { ownerMxid: owner.userId })
+    )
+  }
+
+  /** D2 (#1229): list active per-assistant and global contact blocks for one owned assistant. */
+  async assistantReachListBlocks(
+    assistantId: string,
+    signal: AbortSignal,
+    expectedIdentity?: MatrixIdentity
+  ): Promise<AssistantReachBlocksResponse> {
+    return this.runBotCommsDomain(
+      signal,
+      expectedIdentity,
+      {
+        authentication: () => new AssistantReachError('authentication'),
+        cancelled: () => new AssistantReachError('cancelled'),
+        isAuthentication: error => error instanceof AssistantReachError && error.code === 'authentication'
+      },
+      (resource, grant) => requestAssistantContactBlocks(resource, grant, assistantId, signal)
+    )
+  }
+
+  /** D2 (#1229): unblock one person from this assistant (or across all of the owner's assistants). */
+  async assistantReachUnblock(
+    input: AssistantReachUnblockInput,
+    signal: AbortSignal,
+    expectedIdentity?: MatrixIdentity
+  ): Promise<AssistantReachUnblockResponse> {
+    return this.runBotCommsDomain(
+      signal,
+      expectedIdentity,
+      {
+        authentication: () => new AssistantReachError('authentication'),
+        cancelled: () => new AssistantReachError('cancelled'),
+        isAuthentication: error => error instanceof AssistantReachError && error.code === 'authentication'
+      },
+      (resource, grant, owner) => requestAssistantContactUnblock(resource, grant, input, signal, { ownerMxid: owner.userId })
     )
   }
 

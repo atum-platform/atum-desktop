@@ -3,27 +3,34 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   ASSISTANT_REACH_DEFAULT_CONTACT_MONTHLY_MICRO_USD,
   ASSISTANT_REACH_DEFAULT_MONTHLY_BUDGET_MICRO_USD,
+  decodeAssistantReachBlocksResponse,
   decodeAssistantReachPolicy,
+  decodeAssistantReachUnblockResponse,
   formatAssistantReachMicroUsd,
   parseAssistantReachBlockInput,
   parseAssistantReachDollars,
+  parseAssistantReachUnblockInput,
   parseAssistantReachUpdateInput
 } from '../../shared/matrix-assistant-reach'
 
 import {
   AssistantReachError,
   requestAssistantContactBlock,
+  requestAssistantContactBlocks,
+  requestAssistantContactUnblock,
   requestAssistantReachRead,
   requestAssistantReachUpdate
 } from './assistant-reach'
 import { handleAssistantReachRequest } from './main-assistant-reach'
 
-// Platform #1220 (Contacts W2, 0643) wire, matched 1:1: GET/PUT …/agents/:id/access-policy and
-// POST …/agents/:id/contacts/block. Bearer only; Shell strips the reach keys while its switch is off.
+// Platform #1220 (Contacts W2, 0643) & #1229 (0645) wire, matched 1:1: GET/PUT …/agents/:id/access-policy,
+// POST …/agents/:id/contacts/block, GET …/agents/:id/contacts/blocks, and POST …/agents/:id/contacts/unblock.
+// Bearer only; Shell strips the reach keys and answers 503 while its switch is off.
 
 const RESOURCE = 'https://api.test/api/matrix/v1'
 const GRANT = { accessToken: 'mas-human-bearer-token' }
 const AGENT = '0b6f5c9b-1c2d-4e5f-8a9b-0c1d2e3f4a5b'
+const VISITOR_PRINCIPAL = '1a2b3c4d-5e6f-4a7b-8c9d-a0b1c2d3e4f5'
 const OWNER = '@owner:test'
 const BINH = '@binh:test'
 
@@ -146,6 +153,166 @@ describe('assistant reach wire (shared)', () => {
     ).toBeNull()
     expect(parseAssistantReachBlockInput({ assistantId: AGENT, visitorMxid: '@app-x:test', blockAllAssistants: false })).toBeNull()
     expect(parseAssistantReachBlockInput({ assistantId: AGENT, visitorMxid: BINH })).toBeNull()
+  })
+
+  it('validates unblock inputs strictly: only allowed keys, optional boolean unblockAllAssistants, person MXID', () => {
+    expect(parseAssistantReachUnblockInput({ assistantId: AGENT, visitorMxid: BINH }, OWNER)).toEqual({
+      assistantId: AGENT,
+      visitorMxid: BINH
+    })
+    expect(
+      parseAssistantReachUnblockInput({ assistantId: AGENT, visitorMxid: BINH, unblockAllAssistants: false }, OWNER)
+    ).toEqual({
+      assistantId: AGENT,
+      visitorMxid: BINH,
+      unblockAllAssistants: false
+    })
+    expect(
+      parseAssistantReachUnblockInput({ assistantId: AGENT, visitorMxid: BINH, unblockAllAssistants: true }, OWNER)
+    ).toEqual({
+      assistantId: AGENT,
+      visitorMxid: BINH,
+      unblockAllAssistants: true
+    })
+    expect(
+      parseAssistantReachUnblockInput(
+        { assistantId: AGENT, visitorMxid: BINH, unblockAllAssistants: true, leaveRoom: false },
+        OWNER
+      )
+    ).toBeNull()
+    expect(
+      parseAssistantReachUnblockInput({ assistantId: AGENT, visitorMxid: BINH, blockAllAssistants: true }, OWNER)
+    ).toBeNull()
+    expect(
+      parseAssistantReachUnblockInput({ assistantId: AGENT, visitorMxid: BINH, unblockAllAssistants: 'true' }, OWNER)
+    ).toBeNull()
+    expect(
+      parseAssistantReachUnblockInput({ assistantId: AGENT, visitorMxid: BINH, unblockAllAssistants: null }, OWNER)
+    ).toBeNull()
+    expect(parseAssistantReachUnblockInput({ assistantId: AGENT, visitorMxid: OWNER }, OWNER)).toBeNull()
+    expect(
+      parseAssistantReachUnblockInput({ assistantId: AGENT, visitorMxid: '@agent-0123456789abcdef0123:test' })
+    ).toBeNull()
+    expect(parseAssistantReachUnblockInput({ assistantId: AGENT, visitorMxid: '@app-x:test' })).toBeNull()
+    expect(parseAssistantReachUnblockInput({ assistantId: 'bad-id', visitorMxid: BINH })).toBeNull()
+  })
+
+  it('decodes #1229 blocks response and rejects malformed entries fail-closed', () => {
+    const valid = {
+      blocks: [
+        {
+          visitorMxid: BINH,
+          visitorPrincipal: VISITOR_PRINCIPAL,
+          blockAllAssistants: false,
+          blockedAt: '2026-12-14T01:23:45.678Z'
+        },
+        {
+          visitorMxid: '@ana:test',
+          visitorPrincipal: '2b3c4d5e-6f7a-4b8c-9d0e-f1a2b3c4d5e6',
+          blockAllAssistants: true,
+          blockedAt: '2026-12-14T02:00:00+00:00'
+        }
+      ]
+    }
+    expect(decodeAssistantReachBlocksResponse(valid)).toEqual(valid)
+    expect(decodeAssistantReachBlocksResponse({ blocks: [] })).toEqual({ blocks: [] })
+
+    expect(decodeAssistantReachBlocksResponse(null)).toBeNull()
+    expect(decodeAssistantReachBlocksResponse({})).toBeNull()
+    expect(decodeAssistantReachBlocksResponse({ blocks: 'nope' })).toBeNull()
+    expect(
+      decodeAssistantReachBlocksResponse({
+        blocks: [{ ...valid.blocks[0], visitorPrincipal: 'not-a-uuid' }]
+      })
+    ).toBeNull()
+    expect(
+      decodeAssistantReachBlocksResponse({
+        blocks: [{ ...valid.blocks[0], blockedAt: '' }]
+      })
+    ).toBeNull()
+    expect(
+      decodeAssistantReachBlocksResponse({
+        blocks: [{ ...valid.blocks[0], blockedAt: 'not-a-timestamp' }]
+      })
+    ).toBeNull()
+    expect(
+      decodeAssistantReachBlocksResponse({
+        blocks: [{ ...valid.blocks[0], blockAllAssistants: 'true' }]
+      })
+    ).toBeNull()
+    expect(
+      decodeAssistantReachBlocksResponse({
+        blocks: [{ ...valid.blocks[0], visitorMxid: '@agent-0123456789abcdef0123:test' }]
+      })
+    ).toBeNull()
+  })
+
+  it('decodes #1229 unblock response and enforces all wire invariants', () => {
+    expect(
+      decodeAssistantReachUnblockResponse(
+        { blocked: false, unblocked: true, visitorMxid: BINH, blockedAllAssistants: false, clearedRows: 1 },
+        BINH
+      )
+    ).toEqual({ blocked: false, unblocked: true, visitorMxid: BINH, blockedAllAssistants: false, clearedRows: 1 })
+    expect(
+      decodeAssistantReachUnblockResponse(
+        { blocked: true, unblocked: false, visitorMxid: BINH, blockedAllAssistants: true, clearedRows: 0 },
+        BINH
+      )
+    ).toEqual({ blocked: true, unblocked: false, visitorMxid: BINH, blockedAllAssistants: true, clearedRows: 0 })
+
+    // Invariant: unblocked === !blocked
+    expect(
+      decodeAssistantReachUnblockResponse(
+        { blocked: false, unblocked: false, visitorMxid: BINH, blockedAllAssistants: false, clearedRows: 1 },
+        BINH
+      )
+    ).toBeNull()
+    expect(
+      decodeAssistantReachUnblockResponse(
+        { blocked: true, unblocked: true, visitorMxid: BINH, blockedAllAssistants: false, clearedRows: 1 },
+        BINH
+      )
+    ).toBeNull()
+    // Invariant: blockedAllAssistants => blocked
+    expect(
+      decodeAssistantReachUnblockResponse(
+        { blocked: false, unblocked: true, visitorMxid: BINH, blockedAllAssistants: true, clearedRows: 1 },
+        BINH
+      )
+    ).toBeNull()
+    // Invariant: clearedRows is safe integer >= 0
+    expect(
+      decodeAssistantReachUnblockResponse(
+        { blocked: false, unblocked: true, visitorMxid: BINH, blockedAllAssistants: false, clearedRows: -1 },
+        BINH
+      )
+    ).toBeNull()
+    expect(
+      decodeAssistantReachUnblockResponse(
+        { blocked: false, unblocked: true, visitorMxid: BINH, blockedAllAssistants: false, clearedRows: 1.5 },
+        BINH
+      )
+    ).toBeNull()
+    expect(
+      decodeAssistantReachUnblockResponse(
+        {
+          blocked: false,
+          unblocked: true,
+          visitorMxid: BINH,
+          blockedAllAssistants: false,
+          clearedRows: Number.MAX_SAFE_INTEGER + 1
+        },
+        BINH
+      )
+    ).toBeNull()
+    // Mismatched visitorMxid
+    expect(
+      decodeAssistantReachUnblockResponse(
+        { blocked: false, unblocked: true, visitorMxid: '@other:test', blockedAllAssistants: false, clearedRows: 1 },
+        BINH
+      )
+    ).toBeNull()
   })
 
   it('formats and parses the locked US$ amounts', () => {
@@ -334,6 +501,146 @@ describe('assistant reach native client (#1220 routes)', () => {
     expect(fetchMock).not.toHaveBeenCalled()
   })
 
+  it('GETs persisted blocks with a clean bearer request and fails closed on 503/404/malformed', async () => {
+    const entry = {
+      visitorMxid: BINH,
+      visitorPrincipal: VISITOR_PRINCIPAL,
+      blockAllAssistants: true,
+      blockedAt: '2026-12-14T01:00:00Z'
+    }
+    const fetchMock = mockFetch(json({ blocks: [entry] }))
+    const response = await requestAssistantContactBlocks(RESOURCE, GRANT, AGENT, new AbortController().signal)
+
+    expect(response).toEqual({ blocks: [entry] })
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    expect(fetchMock.mock.calls[0][0]).toBe(`${RESOURCE}/agents/${AGENT}/contacts/blocks`)
+    assertClean(fetchMock.mock.calls[0][1], 'GET')
+    expect(fetchMock.mock.calls[0][1]?.body).toBeUndefined()
+
+    mockFetch(json({ error: 'matrix_503' }, 503))
+    expect(await codeOf(requestAssistantContactBlocks(RESOURCE, GRANT, AGENT, new AbortController().signal))).toBe('disabled')
+
+    mockFetch(new Response('', { status: 404 }))
+    expect(await codeOf(requestAssistantContactBlocks(RESOURCE, GRANT, AGENT, new AbortController().signal))).toBe('unsupported')
+
+    mockFetch(json({ blocks: [{ ...entry, visitorPrincipal: 'invalid-uuid' }] }))
+    expect(await codeOf(requestAssistantContactBlocks(RESOURCE, GRANT, AGENT, new AbortController().signal))).toBe('unavailable')
+
+    mockFetch(json({ error: 'matrix_403' }, 403))
+    expect(await codeOf(requestAssistantContactBlocks(RESOURCE, GRANT, AGENT, new AbortController().signal))).toBe('denied')
+  })
+
+  it('POSTs unblock with strict keys, handles global vs per-assistant honest read-back, and rejects malformed envelopes', async () => {
+    // Omitted unblockAllAssistants sends only visitorMxid
+    let fetchMock = mockFetch(
+      json({ blocked: false, unblocked: true, visitorMxid: BINH, blockedAllAssistants: false, clearedRows: 1 })
+    )
+    const perAssistant = await requestAssistantContactUnblock(
+      RESOURCE,
+      GRANT,
+      { assistantId: AGENT, visitorMxid: BINH },
+      new AbortController().signal,
+      { ownerMxid: OWNER }
+    )
+    expect(perAssistant).toEqual({
+      blocked: false,
+      unblocked: true,
+      visitorMxid: BINH,
+      blockedAllAssistants: false,
+      clearedRows: 1
+    })
+    expect(fetchMock.mock.calls[0][0]).toBe(`${RESOURCE}/agents/${AGENT}/contacts/unblock`)
+    assertClean(fetchMock.mock.calls[0][1], 'POST')
+    expect(JSON.parse(String(fetchMock.mock.calls[0][1]?.body))).toEqual({ visitorMxid: BINH })
+
+    // Honest read-back: per-assistant unblock when a global blockAllAssistants row remains active
+    fetchMock = mockFetch(
+      json({ blocked: true, unblocked: false, visitorMxid: BINH, blockedAllAssistants: true, clearedRows: 1 })
+    )
+    const stillGlobal = await requestAssistantContactUnblock(
+      RESOURCE,
+      GRANT,
+      { assistantId: AGENT, visitorMxid: BINH, unblockAllAssistants: false },
+      new AbortController().signal,
+      { ownerMxid: OWNER }
+    )
+    expect(stillGlobal).toEqual({
+      blocked: true,
+      unblocked: false,
+      visitorMxid: BINH,
+      blockedAllAssistants: true,
+      clearedRows: 1
+    })
+    expect(JSON.parse(String(fetchMock.mock.calls[0][1]?.body))).toEqual({
+      visitorMxid: BINH,
+      unblockAllAssistants: false
+    })
+
+    // Global unblock clears both per-assistant and global blocks
+    fetchMock = mockFetch(
+      json({ blocked: false, unblocked: true, visitorMxid: BINH, blockedAllAssistants: false, clearedRows: 2 })
+    )
+    const clearedGlobal = await requestAssistantContactUnblock(
+      RESOURCE,
+      GRANT,
+      { assistantId: AGENT, visitorMxid: BINH, unblockAllAssistants: true },
+      new AbortController().signal,
+      { ownerMxid: OWNER }
+    )
+    expect(clearedGlobal).toEqual({
+      blocked: false,
+      unblocked: true,
+      visitorMxid: BINH,
+      blockedAllAssistants: false,
+      clearedRows: 2
+    })
+    expect(JSON.parse(String(fetchMock.mock.calls[0][1]?.body))).toEqual({
+      visitorMxid: BINH,
+      unblockAllAssistants: true
+    })
+
+    // Malformed envelope (violates blockedAllAssistants => blocked) fails closed
+    mockFetch(json({ blocked: false, unblocked: true, visitorMxid: BINH, blockedAllAssistants: true, clearedRows: 1 }))
+    expect(
+      await codeOf(
+        requestAssistantContactUnblock(
+          RESOURCE,
+          GRANT,
+          { assistantId: AGENT, visitorMxid: BINH, unblockAllAssistants: true },
+          new AbortController().signal
+        )
+      )
+    ).toBe('unavailable')
+
+    // 503 switch-off fails closed as disabled
+    mockFetch(json({ error: 'matrix_503' }, 503))
+    expect(
+      await codeOf(
+        requestAssistantContactUnblock(
+          RESOURCE,
+          GRANT,
+          { assistantId: AGENT, visitorMxid: BINH, unblockAllAssistants: false },
+          new AbortController().signal
+        )
+      )
+    ).toBe('disabled')
+
+    // Never unblocks the owner themselves or sends stray keys
+    fetchMock = mockFetch(json({}))
+    expect(
+      await codeOf(
+        requestAssistantContactUnblock(
+          RESOURCE,
+          GRANT,
+          { assistantId: AGENT, visitorMxid: OWNER },
+          new AbortController().signal,
+          { ownerMxid: OWNER }
+        )
+      )
+    ).toBe('invalid')
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+
   it('reports an aborted request as cancelled', async () => {
     const controller = new AbortController()
     vi.stubGlobal(
@@ -363,6 +670,23 @@ describe('assistant reach IPC handler', () => {
       read: vi.fn(async () => decodeAssistantReachPolicy(REACH_POLICY)!),
       update: vi.fn(async () => decodeAssistantReachPolicy(REACH_POLICY)!),
       block: vi.fn(async () => ({ visitorMxid: BINH, blockAllAssistants: false })),
+      listBlocks: vi.fn(async () => ({
+        blocks: [
+          {
+            visitorMxid: BINH,
+            visitorPrincipal: VISITOR_PRINCIPAL,
+            blockAllAssistants: false,
+            blockedAt: '2026-12-14T01:00:00Z'
+          }
+        ]
+      })),
+      unblock: vi.fn(async () => ({
+        blocked: false,
+        unblocked: true,
+        visitorMxid: BINH,
+        blockedAllAssistants: false,
+        clearedRows: 1
+      })),
       ...patch
     } as unknown as Parameters<typeof handleAssistantReachRequest>[1]
   }
@@ -392,14 +716,50 @@ describe('assistant reach IPC handler', () => {
         ctx
       )
     ).toEqual({ ok: true, receipt: { visitorMxid: BINH, blockAllAssistants: false } })
+    expect(
+      await handleAssistantReachRequest({ kind: 'assistant-reach', op: 'list-blocks', assistantId: AGENT, identity }, ctx)
+    ).toEqual({
+      ok: true,
+      blocks: [
+        {
+          visitorMxid: BINH,
+          visitorPrincipal: VISITOR_PRINCIPAL,
+          blockAllAssistants: false,
+          blockedAt: '2026-12-14T01:00:00Z'
+        }
+      ]
+    })
+    expect(
+      await handleAssistantReachRequest(
+        {
+          kind: 'assistant-reach',
+          op: 'unblock',
+          input: { assistantId: AGENT, visitorMxid: BINH, unblockAllAssistants: true },
+          identity
+        },
+        ctx
+      )
+    ).toEqual({
+      ok: true,
+      receipt: { blocked: false, unblocked: true, visitorMxid: BINH, blockedAllAssistants: false, clearedRows: 1 }
+    })
   })
 
-  it('refuses stray keys, unknown ops, self-blocks and another account, without calling out', async () => {
+  it('refuses stray keys, unknown ops, self-blocks/self-unblocks and another account, without calling out', async () => {
     const ctx = context()
 
     const invalid = [
       { kind: 'assistant-reach', op: 'read', assistantId: AGENT, token: 'x' },
+      { kind: 'assistant-reach', op: 'list-blocks', assistantId: AGENT, extra: true },
+      { kind: 'assistant-reach', op: 'delete-blocks', input: {} },
       { kind: 'assistant-reach', op: 'unblock', input: {} },
+      {
+        kind: 'assistant-reach',
+        op: 'unblock',
+        input: { assistantId: AGENT, visitorMxid: BINH, unblockAllAssistants: true, extra: 1 },
+        identity
+      },
+      { kind: 'assistant-reach', op: 'unblock', input: { assistantId: AGENT, visitorMxid: OWNER }, identity },
       { kind: 'assistant-reach', op: 'block', input: { assistantId: AGENT, visitorMxid: OWNER, blockAllAssistants: false }, identity },
       { kind: 'assistant-reach', op: 'update', input: { assistantId: AGENT, expectedRevision: 1, audienceMode: 'only_me', contactsReach: true } }
     ]
@@ -417,6 +777,8 @@ describe('assistant reach IPC handler', () => {
     expect(ctx.read).not.toHaveBeenCalled()
     expect(ctx.block).not.toHaveBeenCalled()
     expect(ctx.update).not.toHaveBeenCalled()
+    expect(ctx.listBlocks).not.toHaveBeenCalled()
+    expect(ctx.unblock).not.toHaveBeenCalled()
   })
 
   it('answers unavailable while closing, and maps native errors', async () => {

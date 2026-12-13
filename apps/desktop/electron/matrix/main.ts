@@ -23354,7 +23354,11 @@ async function start() {
           update: (input, expectedIdentity) =>
             account.assistantReachUpdate(input, AbortSignal.timeout(15_000), expectedIdentity),
           block: (input, expectedIdentity) =>
-            account.assistantReachBlock(input, AbortSignal.timeout(20_000), expectedIdentity)
+            account.assistantReachBlock(input, AbortSignal.timeout(20_000), expectedIdentity),
+          listBlocks: (assistantId, expectedIdentity) =>
+            account.assistantReachListBlocks(assistantId, AbortSignal.timeout(15_000), expectedIdentity),
+          unblock: (input, expectedIdentity) =>
+            account.assistantReachUnblock(input, AbortSignal.timeout(20_000), expectedIdentity)
         })
       }
 

@@ -3,9 +3,14 @@ import type {
   AssistantReachBlockInput,
   AssistantReachBlockReceipt,
   AssistantReachBlockResult,
+  AssistantReachBlocksResponse,
+  AssistantReachBlocksResult,
   AssistantReachFailure,
   AssistantReachPolicy,
   AssistantReachReadResult,
+  AssistantReachUnblockInput,
+  AssistantReachUnblockResponse,
+  AssistantReachUnblockResult,
   AssistantReachUpdateInput,
   AssistantReachUpdateResult
 } from '../../shared/matrix-assistant-reach'
@@ -28,6 +33,8 @@ export interface AssistantReachIpcContext {
   read(assistantId: string, expectedIdentity?: MatrixIdentity): Promise<AssistantReachPolicy>
   update(input: AssistantReachUpdateInput, expectedIdentity?: MatrixIdentity): Promise<AssistantReachPolicy>
   block(input: AssistantReachBlockInput, expectedIdentity?: MatrixIdentity): Promise<AssistantReachBlockReceipt>
+  listBlocks(assistantId: string, expectedIdentity?: MatrixIdentity): Promise<AssistantReachBlocksResponse>
+  unblock(input: AssistantReachUnblockInput, expectedIdentity?: MatrixIdentity): Promise<AssistantReachUnblockResponse>
 }
 
 function failure(error: unknown): AssistantReachFailure {
@@ -52,7 +59,13 @@ function failure(error: unknown): AssistantReachFailure {
 export async function handleAssistantReachRequest(
   rawRequest: unknown,
   context: AssistantReachIpcContext
-): Promise<AssistantReachReadResult | AssistantReachUpdateResult | AssistantReachBlockResult> {
+): Promise<
+  | AssistantReachReadResult
+  | AssistantReachUpdateResult
+  | AssistantReachBlockResult
+  | AssistantReachBlocksResult
+  | AssistantReachUnblockResult
+> {
   requireMatrixCaller(context.event, context.ui, context.uiUrl)
 
   if (context.closing) {
@@ -80,7 +93,17 @@ export async function handleAssistantReachRequest(
       return { ok: true, policy: await context.update(parsed.input, parsed.identity) }
     }
 
-    return { ok: true, receipt: await context.block(parsed.input, parsed.identity) }
+    if (parsed.op === 'block') {
+      return { ok: true, receipt: await context.block(parsed.input, parsed.identity) }
+    }
+
+    if (parsed.op === 'list-blocks') {
+      const response = await context.listBlocks(parsed.assistantId, parsed.identity)
+
+      return { ok: true, blocks: response.blocks }
+    }
+
+    return { ok: true, receipt: await context.unblock(parsed.input, parsed.identity) }
   } catch (error) {
     return failure(error)
   }

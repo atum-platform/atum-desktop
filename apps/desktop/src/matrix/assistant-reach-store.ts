@@ -4,9 +4,12 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 
 import type { MatrixAgentView, MatrixSnapshot } from '../../shared/matrix'
 import {
+  type AssistantReachBlockEntry,
   type AssistantReachBlockResult,
   type AssistantReachFailure,
   type AssistantReachPolicy,
+  type AssistantReachUnblockInput,
+  type AssistantReachUnblockResult,
   type AssistantReachUpdateInput,
   type AssistantReachUpdateResult,
   isValidAssistantReachAssistantId,
@@ -14,7 +17,7 @@ import {
 } from '../../shared/matrix-assistant-reach'
 
 /**
- * D2 renderer state for one owned assistant's contacts reach (Platform #1220).
+ * D2 renderer state for one owned assistant's contacts reach (Platform #1220 & #1229).
  *
  * - `hidden`: this build or Shell does not offer reach (`404`, `matrix_503`, or a policy without the reach
  *   fields). Nothing is drawn; the owner never sees a guessed "Off".
@@ -29,6 +32,13 @@ export type AssistantReachView =
   | { status: 'hidden' }
   | { status: 'error' }
   | { status: 'ready'; policy: AssistantReachPolicy }
+
+export type AssistantReachBlocksView =
+  | { status: 'idle' }
+  | { status: 'loading' }
+  | { status: 'hidden' }
+  | { status: 'error' }
+  | { status: 'ready'; blocks: readonly AssistantReachBlockEntry[] }
 
 function reachBridge(): MatrixAssistantReachBridge | undefined {
   try {
@@ -146,23 +156,264 @@ export function useAssistantReach(snapshot: MatrixSnapshot, assistantId: string 
   return { view, refresh: load, update }
 }
 
-/**
- * Blocks made in this window, per account, for the person card's badge. #1220 offers no read of block
- * state, so only a block confirmed by the server in this session is shown; it is memory only.
- */
-const $blocked = atom<{ account: string; keys: ReadonlySet<string> }>({ account: '', keys: new Set() })
+interface BlocksScopeState {
+  status: 'loading' | 'ready' | 'hidden' | 'error'
+  blocks: readonly AssistantReachBlockEntry[]
+  serial: number
+}
 
-function blockKey(assistantId: string, visitorMxid: string): string {
-  return `${assistantId}|${visitorMxid}`
+interface BlocksStoreState {
+  account: string
+  scopes: Readonly<Record<string, BlocksScopeState>>
+}
+
+/**
+ * Persistent block status hydrated from `GET /agents/:assistantId/contacts/blocks` (#1229), fenced per
+ * account + assistant + generation. Scopes clear when their last live subscriber unmounts so reloads and
+ * re-opens always hydrate fresh from Shell.
+ */
+const $blocks = atom<BlocksStoreState>({ account: '', scopes: {} })
+const activeBlockSubscribers = new Map<string, number>()
+let nextBlocksSerial = 0
+
+function blocksScopeToView(scope: BlocksScopeState): AssistantReachBlocksView {
+  return scope.status === 'ready' ? { status: 'ready', blocks: scope.blocks } : { status: scope.status }
+}
+
+function loadAssistantReachBlocks(
+  account: string,
+  assistantId: string,
+  identity: { userId: string; deviceId: string }
+): void {
+  const bridge = reachBridge()
+
+  if (!bridge || typeof bridge.listBlocks !== 'function') {
+    return
+  }
+
+  const serial = ++nextBlocksSerial
+  const previous = $blocks.get()
+  const scopes = previous.account === account ? { ...previous.scopes } : {}
+  scopes[assistantId] = { status: 'loading', blocks: [], serial }
+  $blocks.set({ account, scopes })
+
+  void bridge
+    .listBlocks(assistantId, identity)
+    .catch((): AssistantReachFailure => ({ ok: false, code: 'unavailable' }))
+    .then(result => {
+      const current = $blocks.get()
+      const scope = current.scopes[assistantId]
+
+      // Stale account, assistant unmounted, or a newer load/mutation superseded this response: drop it.
+      if (current.account !== account || !scope || scope.serial !== serial) {
+        return
+      }
+
+      const nextScope: BlocksScopeState = result.ok
+        ? { status: 'ready', blocks: result.blocks, serial }
+        : { status: assistantReachReadOutcome(result), blocks: [], serial }
+
+      $blocks.set({
+        account,
+        scopes: { ...current.scopes, [assistantId]: nextScope }
+      })
+    })
+}
+
+function upsertBlockEntry(
+  entries: readonly AssistantReachBlockEntry[],
+  visitorMxid: string,
+  blockAllAssistants: boolean
+): AssistantReachBlockEntry[] {
+  const existing = entries.find(entry => entry.visitorMxid === visitorMxid)
+  const next: AssistantReachBlockEntry = {
+    visitorMxid,
+    visitorPrincipal: existing?.visitorPrincipal ?? '',
+    blockAllAssistants,
+    blockedAt: existing?.blockedAt ?? new Date().toISOString()
+  }
+
+  return existing
+    ? entries.map(entry => (entry.visitorMxid === visitorMxid ? next : entry))
+    : [...entries, next]
+}
+
+function reconcileBlockedEntry(
+  account: string,
+  assistantId: string,
+  visitorMxid: string,
+  blockAllAssistants: boolean
+): void {
+  const previous = $blocks.get()
+  const scopes = previous.account === account ? { ...previous.scopes } : {}
+  const serial = ++nextBlocksSerial
+  const target = scopes[assistantId]
+
+  if (target) {
+    scopes[assistantId] = {
+      status: 'ready',
+      blocks: upsertBlockEntry(target.blocks, visitorMxid, blockAllAssistants),
+      serial
+    }
+  } else if (activeBlockSubscribers.has(`${account}|${assistantId}`)) {
+    scopes[assistantId] = {
+      status: 'ready',
+      blocks: upsertBlockEntry([], visitorMxid, blockAllAssistants),
+      serial
+    }
+  }
+
+  if (blockAllAssistants) {
+    for (const [id, scope] of Object.entries(scopes)) {
+      if (id !== assistantId && scope.status === 'ready') {
+        scopes[id] = {
+          status: 'ready',
+          blocks: upsertBlockEntry(scope.blocks, visitorMxid, true),
+          serial: ++nextBlocksSerial
+        }
+      }
+    }
+  }
+
+  $blocks.set({ account, scopes })
+}
+
+function reconcileUnblockedEntry(
+  account: string,
+  assistantId: string,
+  visitorMxid: string,
+  clearAllAssistants: boolean
+): void {
+  const previous = $blocks.get()
+
+  if (previous.account !== account) {
+    return
+  }
+
+  const scopes = { ...previous.scopes }
+  const target = scopes[assistantId]
+  const wasGlobal = target?.blocks.some(entry => entry.visitorMxid === visitorMxid && entry.blockAllAssistants) ?? false
+
+  if (target) {
+    scopes[assistantId] = {
+      status: 'ready',
+      blocks: target.blocks.filter(entry => entry.visitorMxid !== visitorMxid),
+      serial: ++nextBlocksSerial
+    }
+  }
+
+  if (clearAllAssistants || wasGlobal) {
+    for (const [id, scope] of Object.entries(scopes)) {
+      if (id !== assistantId && scope.status === 'ready') {
+        scopes[id] = {
+          status: 'ready',
+          blocks: scope.blocks.filter(entry => entry.visitorMxid !== visitorMxid),
+          serial: ++nextBlocksSerial
+        }
+      }
+    }
+  }
+
+  $blocks.set({ account, scopes })
+}
+
+export interface UseAssistantReachBlocks {
+  view: AssistantReachBlocksView
+  refresh(): void
+}
+
+export function useAssistantReachBlocks(
+  snapshot: MatrixSnapshot,
+  assistantId: string | undefined
+): UseAssistantReachBlocks {
+  const store = useStore($blocks)
+  const identity = identityOf(snapshot)
+  const valid = isValidAssistantReachAssistantId(assistantId) ? assistantId : undefined
+  const account = identity ? `${identity.userId}|${identity.deviceId}` : ''
+  const hasListBlocks = typeof reachBridge()?.listBlocks === 'function'
+  const key = account && valid && hasListBlocks ? `${account}|${valid}` : ''
+  const latest = useRef({ account, identity, valid })
+  latest.current = { account, identity, valid }
+
+  useEffect(() => {
+    if (!key || !identity || !valid) {
+      if ($blocks.get().account && $blocks.get().account !== account) {
+        $blocks.set({ account, scopes: {} })
+      }
+
+      return
+    }
+
+    const nextCount = (activeBlockSubscribers.get(key) ?? 0) + 1
+    activeBlockSubscribers.set(key, nextCount)
+    const current = $blocks.get()
+
+    if (nextCount === 1 || current.account !== account || !current.scopes[valid]) {
+      loadAssistantReachBlocks(account, valid, identity)
+    }
+
+    return () => {
+      const remaining = (activeBlockSubscribers.get(key) ?? 1) - 1
+
+      if (remaining > 0) {
+        activeBlockSubscribers.set(key, remaining)
+
+        return
+      }
+
+      activeBlockSubscribers.delete(key)
+      const state = $blocks.get()
+
+      if (state.account === account && Object.hasOwn(state.scopes, valid)) {
+        const scopes = { ...state.scopes }
+        delete scopes[valid]
+        $blocks.set({ account, scopes })
+      }
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [key, account])
+
+  const refresh = useCallback(() => {
+    const { account: whoKey, identity: who, valid: id } = latest.current
+
+    if (!whoKey || !who || !id) {
+      return
+    }
+
+    loadAssistantReachBlocks(whoKey, id, who)
+  }, [])
+
+  const view: AssistantReachBlocksView =
+    !key || !valid
+      ? { status: 'idle' }
+      : store.account === account && store.scopes[valid]
+        ? blocksScopeToView(store.scopes[valid])
+        : { status: 'loading' }
+
+  return { view, refresh }
+}
+
+export interface UseAssistantReachBlockEntry {
+  view: AssistantReachBlocksView
+  entry: AssistantReachBlockEntry | undefined
+  refresh(): void
+}
+
+export function useAssistantReachBlockEntry(
+  snapshot: MatrixSnapshot,
+  assistantId: string | undefined,
+  visitorMxid: string
+): UseAssistantReachBlockEntry {
+  const { view, refresh } = useAssistantReachBlocks(snapshot, assistantId)
+  const entry = view.status === 'ready' ? view.blocks.find(item => item.visitorMxid === visitorMxid) : undefined
+
+  return { view, entry, refresh }
 }
 
 export function useAssistantReachBlocked(snapshot: MatrixSnapshot, assistantId: string | undefined, visitorMxid: string): boolean {
-  const blocked = useStore($blocked)
-  const identity = identityOf(snapshot)
-  const account = identity ? `${identity.userId}|${identity.deviceId}` : ''
+  const { entry } = useAssistantReachBlockEntry(snapshot, assistantId, visitorMxid)
 
-  return Boolean(assistantId && blocked.account === account &&
-    (blocked.keys.has(blockKey(assistantId, visitorMxid)) || blocked.keys.has(blockKey('*', visitorMxid))))
+  return Boolean(entry)
 }
 
 /**
@@ -191,10 +442,48 @@ export async function blockFromAssistant(
   }
 
   if (result.ok && currentAccount() === account) {
-    const previous = $blocked.get()
-    const keys = new Set(previous.account === account ? previous.keys : [])
-    keys.add(blockKey(result.receipt.blockAllAssistants ? '*' : input.assistantId, input.visitorMxid))
-    $blocked.set({ account, keys })
+    reconcileBlockedEntry(account, input.assistantId, result.receipt.visitorMxid, result.receipt.blockAllAssistants)
+  }
+
+  return result
+}
+
+/**
+ * One unblock from the person card or assistant card (#1229). Never applies an optimistic unblocked state:
+ * reconciles strictly from the server's honest `{blocked, unblocked, blockedAllAssistants}` read-back.
+ */
+export async function unblockFromAssistant(
+  snapshot: MatrixSnapshot,
+  input: AssistantReachUnblockInput,
+  currentAccount: () => string
+): Promise<AssistantReachUnblockResult> {
+  const identity = identityOf(snapshot)
+  const bridge = reachBridge()
+
+  if (!identity || !bridge) {
+    return { ok: false, code: 'authentication' }
+  }
+
+  if (typeof bridge.unblock !== 'function') {
+    return { ok: false, code: 'unsupported' }
+  }
+
+  const account = `${identity.userId}|${identity.deviceId}`
+  let result: AssistantReachUnblockResult
+
+  try {
+    result = await bridge.unblock(input, identity)
+  } catch {
+    result = { ok: false, code: 'unavailable' }
+  }
+
+  if (result.ok && currentAccount() === account) {
+    if (result.receipt.blocked) {
+      // Server honestly reported a remaining block (e.g. active global blockAllAssistants): keep blocked!
+      reconcileBlockedEntry(account, input.assistantId, result.receipt.visitorMxid, result.receipt.blockedAllAssistants)
+    } else {
+      reconcileUnblockedEntry(account, input.assistantId, result.receipt.visitorMxid, input.unblockAllAssistants === true)
+    }
   }
 
   return result
