@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 
 import { LOCALE_OPTIONS } from '@/i18n'
 
-import { mobileChatCopy, mobileScreensCopy } from './mobile-copy'
+import { mobileChatCopy, mobilePhoneCopy, mobileScreensCopy } from './mobile-copy'
 
 /** Every sentence a copy table can produce, each function called with samples. */
 function sentences(value: unknown): string[] {
@@ -115,5 +115,22 @@ describe('the iPhone screens copy', () => {
 
   it.each(LOCALES)('keeps the amount on the Get button in %s', locale => {
     expect(mobileScreensCopy[locale].store.getFor('4,000')).toContain('4,000')
+  })
+})
+
+describe('the iPhone microphone usage copy', () => {
+  const APPROVED_MICROPHONE_USAGE: Record<(typeof LOCALES)[number], string> = {
+    en: 'Atum uses your microphone to record voice notes and capture voice audio.',
+    vi: 'Atum sử dụng micro của bạn để ghi lại ghi chú thoại và thu âm giọng nói.',
+    ja: 'Atumは、ボイスメモの録音と音声の収録にマイクを使用します。',
+    zh: 'Atum 使用您的麦克风录制语音笔记和收录语音音频。',
+    'zh-hant': 'Atum 使用您的麥克風錄製語音筆記與收錄語音音訊。'
+  }
+
+  it.each(LOCALES)('matches the locked voice-note & voice-audio wording in %s', locale => {
+    const value = mobilePhoneCopy[locale].microphoneUsage
+
+    expect(value).toBe(APPROVED_MICROPHONE_USAGE[locale])
+    expect(value).toBe(value.normalize('NFC'))
   })
 })

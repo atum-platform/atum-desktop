@@ -12,7 +12,8 @@
   "files": [
     "**/*",
     "!**/*.map",
-    "!node_modules{,/**/*}"
+    "!node_modules{,/**/*}",
+    "!matrix-rtc-proof-build.json"
   ],
   "npmRebuild": false,
   "forceCodeSigning": true,
@@ -37,9 +38,9 @@
     "extendInfo": {
       "CFBundleDisplayName": "Atum Matrix Candidate",
       "LSHasLocalizedDisplayName": true,
-      "NSMicrophoneUsageDescription": "Để bạn nói chuyện với trợ lý bằng giọng nói.\nSo you can talk to your assistant by voice.",
+      "NSMicrophoneUsageDescription": "Để bạn nói chuyện với trợ lý bằng giọng nói, và gọi thoại hay gọi video với mọi người.\nSo you can talk to your assistant by voice, and make voice and video calls with people.",
       "NSAudioCaptureUsageDescription": "Chỉ khi bạn nhờ trợ lý ghi lại âm thanh đang phát trên máy Mac.\nOnly when you ask your assistant to record sound playing on your Mac.",
-      "NSCameraUsageDescription": "Chỉ khi bạn nhờ trợ lý chụp ảnh hoặc quay video bằng camera.\nOnly when you ask your assistant to take a photo or video with the camera.",
+      "NSCameraUsageDescription": "Khi bạn gọi video, hoặc khi bạn nhờ trợ lý chụp ảnh hay quay video bằng camera.\nWhen you make a video call, or ask your assistant to take a photo or video with the camera.",
       "NSBluetoothAlwaysUsageDescription": "Chỉ khi bạn nhờ trợ lý làm việc với một thiết bị Bluetooth.\nOnly when you ask your assistant to work with a Bluetooth device.",
       "NSBluetoothPeripheralUsageDescription": "Chỉ khi bạn nhờ trợ lý làm việc với một thiết bị Bluetooth.\nOnly when you ask your assistant to work with a Bluetooth device.",
       "NSAppleEventsUsageDescription": "Để trợ lý làm việc trong ứng dụng bạn chọn, như Word hay Ghi chú, khi bạn nhờ.\nSo your assistant can work in an app you choose, such as Word or Notes, when you ask.",

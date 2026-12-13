@@ -56,6 +56,7 @@ import {
 import { manageCopy, panelCopy } from './panel-copy'
 import { resolveAppPanelLook } from './panel-look'
 import type { AppBotRouteRequest } from './route-request'
+import { appBotSetupMounted } from './setup-reach'
 
 type Route = MatrixAppMenu['routes'][number]
 
@@ -152,7 +153,23 @@ export function AppBotPanel({
   const menuAllowed = linked || botApiRoom
   const name = app.bot?.display_name ?? appLocalizedCopy(app.name, locale, app.app)
   const subtitle = appLocalizedCopy(app.subtitle, locale)
-  const manage = useAppManage({ app, bridge, hidden, screen: manageScreen, snapshot })
+
+  // The chat's setup card runs Connect and agreement (§4.4); the panel only hands off to it, and
+  // only where the chat mounts it (the same predicate as `app.tsx`). The panel's app is the bot of
+  // this exact direct room, so an app declaring an intake is the chat's direct-intake app.
+  const setupMounted = appBotSetupMounted({
+    hasBot: Boolean(app.bot),
+    botApiRoom,
+    directIntake: app.intake_profile !== undefined
+  })
+
+  const manage = useAppManage({ app, bridge, hidden, locale, screen: manageScreen, setupMounted, snapshot })
+
+  // Connect, Reconnect, Agree again: the panel's existing hand-off to the chat (its Connect button's).
+  const handOffToChat = () => {
+    manage.handOff()
+    onBackToChat()
+  }
   useManageFocus(manageScreen, manageTitle, panelRoot)
 
   useEffect(() => {
@@ -675,9 +692,15 @@ export function AppBotPanel({
           )}
         </>
       ) : manageScreen === 'account' ? (
-        <AppAccountScreen app={app} appName={name} manage={manage} words={manageWords} />
+        <AppAccountScreen app={app} appName={name} manage={manage} onHandOff={handOffToChat} words={manageWords} />
       ) : manageScreen === 'permissions' ? (
-        <AppPermissionsScreen appName={name} launchV2={menu?.launchV2} manage={manage} words={manageWords} />
+        <AppPermissionsScreen
+          appName={name}
+          launchV2={menu?.launchV2}
+          manage={manage}
+          onHandOff={handOffToChat}
+          words={manageWords}
+        />
       ) : manageScreen === 'about' ? (
         <AppAboutScreen app={app} locale={locale} openLink={openLink} words={manageWords} />
       ) : (

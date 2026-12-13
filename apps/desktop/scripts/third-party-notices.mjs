@@ -521,6 +521,20 @@ export function readAppCatalog({ catalogFile = APP_CATALOG, licensesRoot = LICEN
     }
   }
 
+  // Licence texts for npm packages that ship none of their own and whose licence names a copyright
+  // holder (so no standard text can stand in), keyed `name@version`, each bound to the licence the
+  // package declares when the text was recorded.
+  for (const [key, entry] of Object.entries(catalog.npmLicenseFiles ?? {})) {
+    const at = key.lastIndexOf('@')
+
+    if (at < 1 || !PACKAGE_NAME.test(key.slice(0, at)) || !key.slice(at + 1)) {
+      throw invalid(`app_catalog_npm_license_files:${key}`)
+    }
+
+    text(entry?.license, `app_catalog_npm_license_declared:${key}`)
+    existingLicenseFiles(entry.files, licensesRoot, `app_catalog_npm_license_missing:${key}`, { required: true })
+  }
+
   for (const rust of catalog.rust ?? []) {
     if (typeof rust?.package !== 'string' || !PACKAGE_NAME.test(rust.package)) {
       throw invalid(`app_catalog_rust:${rust?.package}`)
@@ -827,7 +841,13 @@ function packageLicenseFiles(directory) {
  * installed node_modules. Platform packages that are not installed are optional dependencies for
  * another OS and are skipped; any other missing, mismatched or unexplained package refuses.
  */
-export function collectNpmPackages({ repoRoot = REPO_ROOT, workspace = 'apps/desktop', bundled = [], licenseChoices = {} } = {}) {
+export function collectNpmPackages({
+  repoRoot = REPO_ROOT,
+  workspace = 'apps/desktop',
+  bundled = [],
+  licenseChoices = {},
+  licenseTexts = {}
+} = {}) {
   const lock = readJson(path.join(repoRoot, 'package-lock.json'), 'lock_unreadable')
   const packages = lock.packages ?? {}
   const selected = productionClosure(lock, workspace)
@@ -893,8 +913,16 @@ export function collectNpmPackages({ repoRoot = REPO_ROOT, workspace = 'apps/des
     }
 
     // A package without a licence file of its own can rely only on a standard text that names no
-    // copyright holder (MIT, Apache-2.0, ...); an ISC or BSD package without one refuses.
-    const standardTexts = licenseFiles.length ? [] : standardTextsFor(license)
+    // copyright holder (MIT, Apache-2.0, ...), or on the licence text the app catalog records for
+    // exactly that version and declared licence (npmLicenseFiles); an ISC or BSD package with
+    // neither refuses.
+    const supplied = licenseFiles.length ? undefined : licenseTexts[key]
+
+    if (supplied && supplied.license !== declaredLicense) {
+      throw invalid(`package_license_text_mismatch:${key}:${declaredLicense}`)
+    }
+
+    const standardTexts = licenseFiles.length ? [] : (supplied?.files ?? standardTextsFor(license))
 
     if (!licenseFiles.length && !standardTexts.length) {
       throw invalid(`package_license_text_missing:${key}:${license}`)
@@ -1352,7 +1380,7 @@ export function renderThirdPartyNotices({
       push(
         '\n',
         wrap(
-          `${author}The package ships no licence file. Its package.json declares the ${group.item.license} licence, whose standard text is ${group.item.standardTexts.join(' and ')} (appended below)${group.item.repository ? `; source: ${group.item.repository}` : ''}.`
+          `${author}The package ships no licence file. Its package.json declares the ${group.item.license} licence, whose licence text is ${group.item.standardTexts.join(' and ')} (appended below)${group.item.repository ? `; source: ${group.item.repository}` : ''}.`
         ),
         '\n'
       )
@@ -1511,7 +1539,13 @@ export function writeThirdPartyNotices({
   const frameworkItems = listAppFrameworks(frameworksRoot)
   const frameworks = mapAppFrameworks(app, frameworkItems)
   const bundles = presentBundles(app, bundlesRoot)
-  const npm = collectNpmPackages({ repoRoot, workspace, bundled, licenseChoices: app.npmLicenseChoices ?? {} })
+  const npm = collectNpmPackages({
+    repoRoot,
+    workspace,
+    bundled,
+    licenseChoices: app.npmLicenseChoices ?? {},
+    licenseTexts: app.npmLicenseFiles ?? {}
+  })
   const rust = rustNotices(app, npm)
   const electronSources = electronNoticeSources({ electronVersion, requireFrom })
 

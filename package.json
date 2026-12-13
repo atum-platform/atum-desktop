@@ -9,6 +9,7 @@
     "packages/atum-kit",
     "packages/browser-client",
     "packages/device-protocol",
+    "packages/call-engine",
     "ui-tui",
     "ui-tui/packages/*",
     "web",

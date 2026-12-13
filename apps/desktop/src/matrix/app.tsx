@@ -177,6 +177,7 @@ import type { MatrixWindowFailureSource } from '../../shared/matrix-window-failu
 import { isOwnerPrivateAssistantRoom } from '../../shared/matrix-work-consent-ask'
 import { workRelayNoticePlan } from '../../shared/matrix-work-relay'
 import { DAILY_TURNS_DEFAULT, effectiveMode, roomBudget } from '../../shared/room-participation'
+import { CallExperienceHost, CallHeaderControls, CallJoinBanner } from '../calls'
 
 import { MATRIX_SNAPSHOT_UNAVAILABLE, MatrixAccountUnavailable, matrixAccountUnavailable } from './account-unavailable'
 import {
@@ -223,6 +224,7 @@ import {
 import { appPanelCramped } from './app-bots/panel-width'
 import type { AppBotRouteRequest } from './app-bots/route-request'
 import { AppBotSetupCard } from './app-bots/setup-card'
+import { appBotSetupMounted } from './app-bots/setup-reach'
 import { useAppBotComposerActions } from './app-bots/use-composer-actions'
 import { useAppBotHistory } from './app-bots/use-history'
 import { useOpenApp } from './app-bots/use-open-app'
@@ -4688,7 +4690,7 @@ function MatrixComposer({
     <AssistantRuntimeProvider runtime={runtime}>
       <MatrixComposerRuntimeRef initialText={initialDraft || undefined} target={composer} />
       <MatrixStoreDraftSeed roomId={threadRootId ? `${room.id}#${threadRootId}` : room.id} />
-      {recipientApp?.bot && (!botApiRoom || directIntakeApp?.app_id === recipient) && (
+      {recipientApp?.bot && appBotSetupMounted({ hasBot: true, botApiRoom, directIntake: directIntakeApp?.app_id === recipient }) && (
         <AppBotSetupCard
           app={recipientApp}
           onReadyChange={onBotSetupReady}
@@ -7654,6 +7656,8 @@ function ConversationHeaderActions({
   return (
     <>
       {!companyChannel && search}
+      {/* Human calls (MatrixRTC D3): nothing unless calls are on and D1 judged this room eligible. */}
+      {!room.assistant && !companyChannel && !companyConversation && !privateCos && <CallHeaderControls roomId={room.id} />}
       {/* The header's right is the page's (Atum Kit): pins show while something is pinned (an
           open panel keeps its button), and threads while one has unread replies (they are always
           in "…" too). */}
@@ -9849,6 +9853,11 @@ function MatrixAccountView({
           ? 'discover'
           : 'chat'
 
+  // The chat actually on screen, for the call layer (MatrixRTC D3): none while Work, Drive, Discover or Team Space
+  // is, though `snapshot.roomId` keeps the chat behind them. Only then does a call show full over its chat.
+  const visibleChatRoomId =
+    railDestination === 'chat' && conversationShellVisible && !appDestination ? room?.id : undefined
+
   const workRoomId = useRef(room?.id)
 
   // Opening another conversation from anywhere (the palette, a notification) leaves Work for it; Work going
@@ -10675,6 +10684,9 @@ function MatrixAccountView({
   // The window's notice bands. They sit at the top of the main column, never above a sidebar.
   const statusStack = (
     <div className="mx-auto w-full max-w-[700px] shrink-0 px-10 empty:hidden" data-matrix-status-stack>
+      <CallJoinBanner
+        roomId={room && !room.assistant && !isCompanyRoom(room) && !isCompanyConversationRoom(room) ? room.id : undefined}
+      />
       {/* A new sign-in elsewhere is the title bar's attention item (agent-attention.ts),
           never a band here: a band pushes the page under it down. */}
       <ConversationRetryLine
@@ -10810,6 +10822,11 @@ function MatrixAccountView({
           undefined
         }
       >
+        <CallExperienceHost
+          currentRoomId={visibleChatRoomId}
+          // Return to call: back to Chats from any screen, on the call's own chat.
+          onOpenRoom={roomId => goToNav({ screen: 'chat', roomId })}
+        />
         {/* The first stop for the keyboard: straight to the message box (launch night). */}
         {room && !founderDraftShown && conversationShellVisible && !driveActive && !appDestination && !workOnScreen && (
           <a

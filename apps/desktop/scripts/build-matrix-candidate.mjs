@@ -212,3 +212,8 @@ writeFileSync(
 )
 writeFileSync(path.join(out, BUNDLED_PACKAGES_FILE), JSON.stringify(bundledPackages.packages(), null, 2))
 writeFileSync(path.join(out, 'matrix-build-stamp.json'), JSON.stringify(stamp))
+// MatrixRTC proof builds only (call-permissions.ts RTC_PROOF_BUILD_MARKER). The release builder
+// excludes this file and the ship-artifact audit refuses any artifact that carries it.
+if (process.env.ATUM_RTC_PROOF_BUILD === '1') {
+  writeFileSync(path.join(out, 'matrix-rtc-proof-build.json'), JSON.stringify({ rtcProof: true }))
+}

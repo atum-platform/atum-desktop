@@ -17,6 +17,8 @@ import { appBotGuestReady, type AppBotStatus } from '../../../shared/app-bot-sta
 import { appBotDisclosureVersion, type AppDescriptor } from '../../../shared/app-catalog'
 import type { MatrixAppConnection, MatrixAppDisconnectResult } from '../../../shared/matrix-apps'
 
+import type { AppBotSetupReach } from './setup-reach'
+
 /**
  * Plan §4.3: for a Bot API app, withdrawing the chat permission is honest only once the platform
  * refuses signed pages after withdrawal (migration 0630). Until the coordinator verifies 0630 live
@@ -79,6 +81,11 @@ export interface WithdrawRecord {
    * R2). Absent when main did not report it (the outcome itself is unknown).
    */
   localCleanup?: 'complete' | 'unconfirmed'
+  /**
+   * False once the person agreed again (or reconnected) in the chat from this panel: the action's
+   * line belongs to its moment and a later state is read fresh, never explained by it. Absent: true.
+   */
+  announce?: boolean
 }
 
 export type AccountStateKey =
@@ -113,6 +120,12 @@ export type AccountView =
        * here (review R1 P1-2): a new Disconnect goes only through the linked-state confirmation.
        */
       recheck: boolean
+      /**
+       * Slice 5 (§4.4): Connect (never linked) or Reconnect (ended), only in a confirmed, fresh,
+       * not-linked state. `reachable` false draws the "can't connect from here" line, never a
+       * disabled button. Null while it is not offered, or while the flow's reach is still being read.
+       */
+      connect: { action: 'connect' | 'reconnect'; reachable: boolean } | null
     }
 
 /** Only the work actually confirmed is described (R3-B2). */
@@ -136,6 +149,11 @@ export type PermissionView =
       outcome: 'done' | 'notDone' | null
       /** This Mac's clean-up after a Withdraw, when it was not confirmed. Never cleared by a read. */
       cleanup: 'pending' | null
+      /**
+       * Slice 5 (§4.4): Agree again, only in a confirmed, fresh not-given or withdrawn state.
+       * `reachable` false draws the "can't allow from here" line, never a disabled button.
+       */
+      agreeAgain: { reachable: boolean } | null
     }
 
 /** The Account section is the Atum connection: only for apps that declare one. */
@@ -288,10 +306,12 @@ export interface AccountInputs {
   record: DisconnectRecord | undefined
   /** A Disconnect is running now. */
   busy: boolean
+  /** What the chat's setup card can do now (§4.4); null or absent while it cannot be told. */
+  reach?: AppBotSetupReach | null
 }
 
 /** Plan §4.5, Atum connection rows. Disconnect is offered only in the three `linked` rows. */
-export function accountView({ app, status, connection, record, busy }: AccountInputs): AccountView {
+export function accountView({ app, status, connection, record, busy, reach = null }: AccountInputs): AccountView {
   if (!accountSectionShown(app)) {
     return { kind: 'hidden' }
   }
@@ -375,7 +395,12 @@ export function accountView({ app, status, connection, record, busy }: AccountIn
     receipt,
     outcome,
     cleanup,
-    recheck: !stale && ((cleanup === 'pending' && !linked) || receipt !== null)
+    recheck: !stale && ((cleanup === 'pending' && !linked) || receipt !== null),
+    // Never in a linked, stale or unknown state (those return above or are excluded here).
+    connect:
+      linked || stale || !reach
+        ? null
+        : { action: link.state === 'unlinked' ? 'reconnect' : 'connect', reachable: reach.connect }
   }
 }
 
@@ -384,10 +409,12 @@ export interface PermissionInputs {
   status: LiveRead<AppBotStatus> | null
   record: WithdrawRecord | undefined
   busy: boolean
+  /** What the chat's setup card can do now (§4.4); null or absent while it cannot be told. */
+  reach?: AppBotSetupReach | null
 }
 
 /** Plan §4.5, chat permission rows. Withdraw is offered only while accepted, subject to §4.3. */
-export function permissionView({ app, status, record, busy }: PermissionInputs): PermissionView {
+export function permissionView({ app, status, record, busy, reach = null }: PermissionInputs): PermissionView {
   if (!settingsSectionShown(app)) {
     return { kind: 'hidden' }
   }
@@ -405,21 +432,22 @@ export function permissionView({ app, status, record, busy }: PermissionInputs):
   }
 
   if (!status || status.status === 'loading') {
-    return status?.cached ? permissionState(app, status.cached, true, record) : { kind: 'loading' }
+    return status?.cached ? permissionState(app, status.cached, true, record, null) : { kind: 'loading' }
   }
 
   if (status.status === 'failed') {
-    return status.cached ? permissionState(app, status.cached, true, record) : { kind: 'cantCheck', cleanup }
+    return status.cached ? permissionState(app, status.cached, true, record, null) : { kind: 'cantCheck', cleanup }
   }
 
-  return permissionState(app, status.value, false, record)
+  return permissionState(app, status.value, false, record, reach)
 }
 
 function permissionState(
   app: Pick<AppDescriptor, 'app' | 'bot' | 'has_history'>,
   status: AppBotStatus,
   stale: boolean,
-  record: WithdrawRecord | undefined
+  record: WithdrawRecord | undefined,
+  reach: AppBotSetupReach | null
 ): PermissionView {
   const current = appBotDisclosureVersion(app)
   const transport = transportOf(app)
@@ -444,8 +472,20 @@ function permissionState(
     transport,
     guest: app.bot?.guest_enabled === true,
     disclosureVersion: status.consent.disclosure_version,
-    outcome: !record ? null : record.outcome === 'confirmed' ? 'done' : allowed ? 'notDone' : null,
-    cleanup: record?.localCleanup === 'unconfirmed' ? 'pending' : null
+    // A confirmed withdrawal is "done" only while the permission still reads as withdrawn: an
+    // allowed read after it is a later agreement, never the withdrawal's result.
+    outcome:
+      !record || record.announce === false
+        ? null
+        : record.outcome === 'confirmed'
+          ? allowed
+            ? null
+            : 'done'
+          : allowed
+            ? 'notDone'
+            : null,
+    cleanup: record?.localCleanup === 'unconfirmed' ? 'pending' : null,
+    agreeAgain: allowed || stale || !reach ? null : { reachable: reach.consent }
   }
 }
 
