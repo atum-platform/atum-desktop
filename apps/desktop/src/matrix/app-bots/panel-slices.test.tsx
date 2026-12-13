@@ -539,3 +539,222 @@ describe('copy and narrow-panel hygiene', () => {
     expect(rule('.app-panel-manage-value')).toContain('overflow-wrap: anywhere')
   })
 })
+
+describe('slice 5: Connect, Reconnect and Agree again hand off to the chat (plan §4.4)', () => {
+  type Reads = { apps: Record<string, unknown> }
+
+  const reads = ({
+    consent = 'accepted',
+    link = 'never_linked',
+    fail = false
+  }: { consent?: 'accepted' | 'required' | 'revoked'; link?: 'linked' | 'never_linked' | 'unlinked'; fail?: boolean } = {}) => {
+    Object.assign((window.atumMatrix as unknown as Reads).apps, {
+      botStatus: vi.fn(async () => {
+        if (fail) {
+          throw new Error('offline')
+        }
+
+        return {
+          profile: 'atum.app-bot-status/1',
+          consent: { state: consent, disclosure_version: 1 },
+          link: { state: link, ready: link === 'linked', available: true }
+        }
+      }),
+      connectionStatus: vi.fn(async () => {
+        if (fail) {
+          throw new Error('offline')
+        }
+
+        return { state: link, connectionRequired: true, available: true, readiness: link === 'linked' ? 'ready' : 'not_linked' }
+      })
+    })
+  }
+
+  const withLink = (state: AppDescriptor['link']['state'], bot: Partial<NonNullable<AppDescriptor['bot']>> = {}, more: Partial<AppDescriptor> = {}): AppDescriptor => ({
+    ...zed,
+    ...more,
+    link: { mode: 'external_account', state },
+    bot: { ...zed.bot!, ...bot }
+  })
+
+  const handOffFrame = ({
+    app,
+    botApiRoom = false,
+    hidden = false,
+    locale = 'en',
+    onBackToChat
+  }: { app: AppDescriptor; botApiRoom?: boolean; hidden?: boolean; locale?: 'en' | 'vi'; onBackToChat(): void }) => (
+    <I18nProvider configClient={null} initialLocale={locale}>
+      <AppBotPanel app={app} botApiRoom={botApiRoom} hidden={hidden} onBackToChat={onBackToChat}
+        snapshot={{ ...baseSnapshot, apps: { ...baseSnapshot.apps!, apps: [app] } }} />
+    </I18nProvider>
+  )
+
+  const openScreen = async (row: RegExp, kind: 'account' | 'permissions') => {
+    fireEvent.click(await screen.findByRole('button', { name: row }))
+
+    return waitFor(() => {
+      const node = window.document.querySelector<HTMLElement>(`[data-app-panel-manage-screen="${kind}"]`)
+
+      if (!node) {
+        throw new Error('no screen yet')
+      }
+
+      return node
+    })
+  }
+
+  it('offers Connect while never linked, with the hand-off line, and hands off to the chat’s setup card', async () => {
+    reads({ consent: 'required', link: 'never_linked' })
+    const onBackToChat = vi.fn()
+    render(handOffFrame({ app: withLink('never_linked'), onBackToChat }))
+
+    const account = await openScreen(/^Atum connection: Not connected$/u, 'account')
+    const connect = await within(account).findByRole('button', { name: 'Connect' })
+    const note = within(account).getByText('Continue connecting Zed in the chat.')
+    expect(connect.getAttribute('aria-describedby')).toBe(note.id)
+    expect(within(account).queryByText('You can’t connect Zed from here right now.')).toBeNull()
+
+    fireEvent.click(connect)
+    expect(onBackToChat).toHaveBeenCalledTimes(1)
+    // No second flow: the panel neither links nor agrees by itself.
+    expect(command).not.toHaveBeenCalled()
+  })
+
+  it('offers Reconnect once disconnected', async () => {
+    reads({ consent: 'accepted', link: 'unlinked' })
+    const onBackToChat = vi.fn()
+    render(handOffFrame({ app: withLink('unlinked'), onBackToChat }))
+
+    const account = await openScreen(/^Atum connection: Disconnected$/u, 'account')
+    fireEvent.click(await within(account).findByRole('button', { name: 'Reconnect' }))
+    expect(onBackToChat).toHaveBeenCalledTimes(1)
+    expect(within(account).queryByRole('button', { name: 'Connect' })).toBeNull()
+  })
+
+  it('draws the unavailable line, never a disabled button, in an ordinary Bot API room, keeping the app’s own sign-in line', async () => {
+    reads({ consent: 'revoked', link: 'never_linked' })
+    const onBackToChat = vi.fn()
+    const app = withLink('never_linked', { transport_mode: 'bot_api' })
+    render(handOffFrame({ app, botApiRoom: true, onBackToChat }))
+
+    const account = await openScreen(/^Atum connection: Not connected through Atum$/u, 'account')
+    expect(await within(account).findByText('You can’t connect Zed from here right now.')).toBeTruthy()
+    expect(within(account).getByText('Zed may still recognise you through its own sign-in.')).toBeTruthy()
+    expect(within(account).queryByRole('button', { name: 'Connect' })).toBeNull()
+    expect(within(account).queryByText('Continue connecting Zed in the chat.')).toBeNull()
+    expect(account.querySelectorAll('button:disabled')).toHaveLength(0)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Back' }))
+    const permissions = await openScreen(/^Permissions: Withdrawn$/u, 'permissions')
+    expect(await within(permissions).findByText('You can’t allow Zed’s chat permission from here right now.')).toBeTruthy()
+    expect(within(permissions).queryByRole('button', { name: 'Agree again' })).toBeNull()
+    expect(permissions.querySelectorAll('button:disabled')).toHaveLength(0)
+    expect(onBackToChat).not.toHaveBeenCalled()
+  })
+
+  it('reaches the direct-intake app’s card even in a Bot API room, as the chat does', async () => {
+    reads({ consent: 'required', link: 'never_linked' })
+    // The card reads its scoped intake setup with the status (R1 P1-2); the panel reads the same.
+    const botIntakeSetup = vi.fn(async () => ({ state: 'connect' }))
+    Object.assign((window.atumMatrix as unknown as Reads).apps, { botIntakeSetup })
+    const onBackToChat = vi.fn()
+    const app = withLink('never_linked', { transport_mode: 'bot_api' }, { intake_profile: 'atum.app-intake-direct/1' })
+    render(handOffFrame({ app, botApiRoom: true, onBackToChat }))
+
+    const account = await openScreen(/^Atum connection: Not connected through Atum$/u, 'account')
+    fireEvent.click(await within(account).findByRole('button', { name: 'Connect' }))
+    expect(onBackToChat).toHaveBeenCalledTimes(1)
+    expect(botIntakeSetup).toHaveBeenCalledWith(app.app_id, expect.objectContaining({ appVersionId: app.app_version_id, profile: 'atum.app-intake-direct/1' }))
+  })
+
+  it('offers Agree again while withdrawn and hands off to the chat', async () => {
+    reads({ consent: 'revoked', link: 'linked' })
+    const onBackToChat = vi.fn()
+    render(handOffFrame({ app: withLink('linked'), onBackToChat }))
+
+    const permissions = await openScreen(/^Permissions: Withdrawn$/u, 'permissions')
+    fireEvent.click(await within(permissions).findByRole('button', { name: 'Agree again' }))
+    expect(onBackToChat).toHaveBeenCalledTimes(1)
+    expect(within(permissions).queryByRole('button', { name: 'Withdraw permission' })).toBeNull()
+  })
+
+  it('offers neither while connected and allowed, nor when nothing can be checked', async () => {
+    reads({ consent: 'accepted', link: 'linked' })
+    const onBackToChat = vi.fn()
+    const { unmount } = render(handOffFrame({ app: withLink('linked'), onBackToChat }))
+
+    let account = await openScreen(/^Atum connection: Connected$/u, 'account')
+    expect(within(account).queryByRole('button', { name: /^(Connect|Reconnect)$/u })).toBeNull()
+    expect(account.querySelector('[data-app-panel-handoff],[data-app-panel-manage-line="connect-unavailable"]')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Back' }))
+    const permissions = await openScreen(/^Permissions: Allowed$/u, 'permissions')
+    expect(permissions.querySelector('[data-app-panel-handoff],[data-app-panel-manage-line="agree-unavailable"]')).toBeNull()
+    unmount()
+
+    reads({ fail: true })
+    render(handOffFrame({ app: withLink('never_linked'), onBackToChat }))
+    account = await openScreen(/^Atum connection: Can’t check right now$/u, 'account')
+    expect(account.querySelector('[data-app-panel-handoff],[data-app-panel-manage-line="connect-unavailable"]')).toBeNull()
+  })
+
+  it('reads fresh on return after the hand-off: the new state, and no Connect', async () => {
+    reads({ consent: 'required', link: 'never_linked' })
+    const onBackToChat = vi.fn()
+    const view = render(handOffFrame({ app: withLink('never_linked'), onBackToChat }))
+
+    const account = await openScreen(/^Atum connection: Not connected$/u, 'account')
+    fireEvent.click(await within(account).findByRole('button', { name: 'Connect' }))
+    view.rerender(handOffFrame({ app: withLink('never_linked'), hidden: true, onBackToChat }))
+
+    // The chat's card agreed and connected meanwhile.
+    reads({ consent: 'accepted', link: 'linked' })
+    view.rerender(handOffFrame({ app: withLink('linked'), onBackToChat }))
+
+    await waitFor(() =>
+      expect(window.document.querySelector('[data-app-panel-manage-screen="account"] [data-app-panel-manage-value]')?.textContent).toBe('Connected')
+    )
+    expect(screen.queryByRole('button', { name: 'Connect' })).toBeNull()
+    expect(window.document.querySelector('[data-app-panel-handoff]')).toBeNull()
+  })
+
+  it('reads the locked Vietnamese words', async () => {
+    reads({ consent: 'required', link: 'never_linked' })
+    render(handOffFrame({ app: withLink('never_linked'), locale: 'vi', onBackToChat: vi.fn() }))
+
+    const account = await openScreen(/^Kết nối Atum: Chưa kết nối$/u, 'account')
+    expect(await within(account).findByRole('button', { name: 'Kết nối' })).toBeTruthy()
+    expect(within(account).getByText('Tiếp tục kết nối Zed trong trò chuyện.')).toBeTruthy()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Quay lại' }))
+    const permissions = await openScreen(/^Quyền: Chưa cho phép$/u, 'permissions')
+    expect(await within(permissions).findByRole('button', { name: 'Đồng ý lại' })).toBeTruthy()
+  })
+
+  it('stacks the hand-off line under its button and lets both wrap at 280 px', () => {
+    const css = readFileSync(resolve(process.cwd(), 'src/matrix/app-bots/panel.css'), 'utf8').replace(/\s+/gu, ' ')
+
+    const rule = (selector: string) => {
+      const start = css.indexOf(`${selector} {`)
+
+      return start < 0 ? '' : css.slice(start, css.indexOf('}', start))
+    }
+
+    expect(rule('.app-panel-manage-actions--handoff')).toContain('flex-direction: column')
+    expect(rule('.app-panel-manage-action')).toContain('white-space: normal')
+    expect(rule('.app-panel-manage-action')).toContain('max-width: 100%')
+    expect(css).toMatch(/\.app-panel-manage-line, \.app-panel-manage-outcome \{[^}]*overflow-wrap: anywhere/u)
+  })
+
+  it('has the six locked keys verbatim in English and Vietnamese', () => {
+    const { en, vi } = manageCopy
+    expect([en.account.connect, en.account.reconnect, en.settings.consent.agreeAgain]).toEqual(['Connect', 'Reconnect', 'Agree again'])
+    expect(en.account.connectUnavailable('X')).toBe('You can’t connect X from here right now.')
+    expect(en.account.connectInChat('X')).toBe('Continue connecting X in the chat.')
+    expect(en.settings.consent.agreeUnavailable('X')).toBe('You can’t allow X’s chat permission from here right now.')
+    expect([vi.account.connect, vi.account.reconnect, vi.settings.consent.agreeAgain]).toEqual(['Kết nối', 'Kết nối lại', 'Đồng ý lại'])
+    expect(vi.account.connectUnavailable('X')).toBe('Hiện không thể kết nối X từ đây.')
+    expect(vi.account.connectInChat('X')).toBe('Tiếp tục kết nối X trong trò chuyện.')
+    expect(vi.settings.consent.agreeUnavailable('X')).toBe('Hiện không thể cho phép quyền trò chuyện của X từ đây.')
+  })
+})

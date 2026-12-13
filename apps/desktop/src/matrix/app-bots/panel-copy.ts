@@ -201,6 +201,14 @@ export interface ManageWords {
     staleNotice: string
     retry: string
     checkAgain: string
+    /** appManage.account.connect: never linked, and the chat's Connect flow is reachable (slice 5). */
+    connect: string
+    /** appManage.account.reconnect: disconnected, and the chat's Connect flow is reachable (slice 5). */
+    reconnect: string
+    /** appManage.account.connectUnavailable: drawn instead of a disabled button (§4.4). */
+    connectUnavailable: (app: string) => string
+    /** appManage.account.connectInChat: the hand-off line beside Connect or Reconnect. */
+    connectInChat: (app: string) => string
     disconnect: {
       action: string
       confirmTitle: (app: string) => string
@@ -238,6 +246,10 @@ export interface ManageWords {
         guest: (app: string) => string
       }
       disclosureVersion: (version: number) => string
+      /** appManage.settings.consent.agreeAgain: not given or withdrawn, and the chat's consent flow is reachable. */
+      agreeAgain: string
+      /** appManage.settings.consent.agreeUnavailable: drawn instead of a disabled button (§4.4). */
+      agreeUnavailable: (app: string) => string
       withdraw: {
         action: string
         confirmTitle: (app: string) => string
@@ -303,6 +315,10 @@ const manageEn: ManageWords = {
     staleNotice: 'This may be out of date.',
     retry: 'Try again',
     checkAgain: 'Check again',
+    connect: 'Connect',
+    reconnect: 'Reconnect',
+    connectUnavailable: app => `You can’t connect ${app} from here right now.`,
+    connectInChat: app => `Continue connecting ${app} in the chat.`,
     disconnect: {
       action: 'Disconnect',
       confirmTitle: app => `Disconnect ${app}?`,
@@ -334,6 +350,8 @@ const manageEn: ManageWords = {
         guest: app => `It also lets you use ${app} as a guest.`
       },
       disclosureVersion: version => `Agreement version ${version}`,
+      agreeAgain: 'Agree again',
+      agreeUnavailable: app => `You can’t allow ${app}’s chat permission from here right now.`,
       withdraw: {
         action: 'Withdraw permission',
         confirmTitle: app => `Withdraw ${app}’s chat permission?`,
@@ -395,6 +413,10 @@ const manageVi: ManageWords = {
     staleNotice: 'Thông tin này có thể đã cũ.',
     retry: 'Thử lại',
     checkAgain: 'Kiểm tra lại',
+    connect: 'Kết nối',
+    reconnect: 'Kết nối lại',
+    connectUnavailable: app => `Hiện không thể kết nối ${app} từ đây.`,
+    connectInChat: app => `Tiếp tục kết nối ${app} trong trò chuyện.`,
     disconnect: {
       action: 'Ngắt kết nối',
       confirmTitle: app => `Ngắt kết nối ${app}?`,
@@ -427,6 +449,8 @@ const manageVi: ManageWords = {
         guest: app => `Quyền này cũng cho phép bạn dùng ${app} với tư cách khách.`
       },
       disclosureVersion: version => `Phiên bản thỏa thuận ${version}`,
+      agreeAgain: 'Đồng ý lại',
+      agreeUnavailable: app => `Hiện không thể cho phép quyền trò chuyện của ${app} từ đây.`,
       withdraw: {
         action: 'Rút lại quyền',
         confirmTitle: app => `Rút lại quyền trò chuyện của ${app}?`,
