@@ -13,7 +13,6 @@ import { ChevronRight, Lock, Messages } from '@/lib/icons'
 import type { MatrixAgentView, MatrixRoom, MatrixSnapshot } from '../../../shared/matrix'
 import {
   isValidPeerBotAgentMxid,
-  isValidPeerBotAssistantId,
   isValidPeerBotDailyTurns,
   isValidPeerBotHumanMxid,
   type MatrixPeerBotErrorCode,
@@ -24,6 +23,7 @@ import {
   PEER_BOT_SCOPE_MAX
 } from '../../../shared/matrix-peer-bots'
 import { useMatrixAgentAttribution } from '../agent-attribution-store'
+import { agentRuntimePrincipal } from '../agent-runtime-principal'
 import { type BotCommsCopy, useBotCommsCopy } from '../bot-comms-copy'
 import {
   $matrixPeerBots,
@@ -79,7 +79,8 @@ export function PeerBotsRow({
   snapshot: MatrixSnapshot
 }) {
   const copy = useBotCommsCopy()
-  const peer = useMatrixPeerBots(snapshot, agent.assistantId)
+  const agentPrincipal = agentRuntimePrincipal(agent)
+  const peer = useMatrixPeerBots(snapshot, agentPrincipal)
   const [open, setOpen] = useState(false)
   const wasOpenedRef = useRef(false)
   const status = peer.list.status
@@ -88,7 +89,7 @@ export function PeerBotsRow({
 
   useEffect(() => {
     wasOpenedRef.current = false
-  }, [agent.assistantId])
+  }, [agentPrincipal])
 
   const value =
     status === 'disabled'
@@ -793,11 +794,11 @@ export function usePeerBotInviteDiscovery(
   const eligible = attributionEligible(snapshot, inviterId)
   const domainEnabled = snapshot.domainEnabled !== false
 
-  const assistantIds = (snapshot.agents ?? [])
-    .map(agent => agent.assistantId)
-    .filter((id): id is string => isValidPeerBotAssistantId(id))
+  const agentPrincipals = (snapshot.agents ?? [])
+    .map(agent => agentRuntimePrincipal(agent))
+    .filter((id): id is string => Boolean(id))
 
-  const idsKey = assistantIds.join(',')
+  const idsKey = agentPrincipals.join(',')
 
   useEffect(() => {
     if (ownerUserId) {
@@ -923,7 +924,7 @@ function PendingPeerBotInviteCard({
 }) {
   const peer = useMatrixPeerBots(snapshot, assistantId, undefined, { revalidateOnMount: false })
   const [dialog, setDialog] = useState<'accept' | 'decline'>()
-  const agent = (snapshot.agents ?? []).find(each => each.assistantId === assistantId)
+  const agent = (snapshot.agents ?? []).find(each => each.principal === assistantId)
   const assistantName = agent?.name?.trim() || copy.yourAssistant
   const owner = peerOwnerName(snapshot, peerRoom)
   const busy = peer.roomActions[peerRoom.room]?.status === 'submitting'
