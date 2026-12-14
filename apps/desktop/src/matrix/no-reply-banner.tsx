@@ -46,6 +46,20 @@ const COPY: Record<Locale, NoReplyCopy> = {
   }
 }
 
+/** Shared by the room's unanswered queue and the composer's exact accepted event. The caller
+ * checks the sender and matches the notice to its question. */
+export function matrixAgentReplyKind(message: MatrixMessage): 'answer' | 'notice' | undefined {
+  if (message.own || message.pending || message.failed || message.redacted || message.decryptionFailed) {
+    return undefined
+  }
+
+  if (message.notice) {
+    return !message.progress && (message.replyTo || message.turn) ? 'notice' : undefined
+  }
+
+  return message.interim ? undefined : 'answer'
+}
+
 /** The oldest owner message after the latest real agent answer. A notice answers only the exact
  * owner event/turn it names; unrelated status notices answer nothing. */
 export function matrixUnansweredOwnerMessage(
@@ -66,31 +80,15 @@ export function matrixUnansweredOwnerMessage(
       ) {
         unanswered.push(message)
       }
-    } else if (
-      agentUserIds.has(message.sender) &&
-      !message.pending &&
-      !message.failed &&
-      !message.redacted &&
-      !message.decryptionFailed &&
-      !message.notice &&
-      // An interim remark (agent-turns/1.4) is the agent talking mid-turn, never the answer.
-      !message.interim
-    ) {
-      unanswered = []
-    } else if (
-      agentUserIds.has(message.sender) &&
-      message.notice &&
-      // The progress line (agent-turns/1.3) is never an answer: it must not stop the banner.
-      !message.progress &&
-      !message.pending &&
-      !message.failed &&
-      !message.redacted &&
-      !message.decryptionFailed &&
-      (message.replyTo || message.turn)
-    ) {
-      unanswered = unanswered.filter(
-        owner => !(message.replyTo && owner.id === message.replyTo) && !(message.turn && owner.turn === message.turn)
-      )
+    } else if (agentUserIds.has(message.sender)) {
+      const kind = matrixAgentReplyKind(message)
+      if (kind === 'answer') {
+        unanswered = []
+      } else if (kind === 'notice') {
+        unanswered = unanswered.filter(
+          owner => !(message.replyTo && owner.id === message.replyTo) && !(message.turn && owner.turn === message.turn)
+        )
+      }
     }
   }
 

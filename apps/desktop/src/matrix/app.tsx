@@ -354,6 +354,7 @@ import {
   type ComposerPlusKind,
   ComposerPlusMenu
 } from './composer-plus'
+import { type MatrixComposerSend, useMatrixComposerTurnHold } from './composer-turn-hold'
 import { ContactInviteAcceptedNotice } from './contact-invite-accepted-notice'
 import { useContactInviteAccept } from './contact-invites'
 import { PersonalContactsButton } from './contacts/entry-points'
@@ -2733,6 +2734,7 @@ function MatrixComposer({
       : undefined
 
   const [sending, setSending] = useState(false)
+  const [acceptedTurn, setAcceptedTurn] = useState<MatrixComposerSend | null>(null)
   // Chosen, dropped or pasted files wait in the box as chips until Send; each goes first, as its own message.
   // `stagedRef` is the list as of now (several adds can land before a render); the state mirrors it.
   const [staged, setStagedState] = useState<readonly StagedAttachment[]>([])
@@ -3673,7 +3675,17 @@ function MatrixComposer({
     }
   }
 
-  const voiceNote = useMatrixVoiceNote(room.id, onSent, () => chatMemoryRelease('', undefined, 'voice'))
+  // The event ID distinguishes a fast answer from a send that has not reached the timeline yet.
+  const acceptTurn = (eventId: unknown) => {
+    if (cloudAssistant && roomAgent && !threadRootId && typeof eventId === 'string' && chatMemory.isCurrent()) {
+      setAcceptedTurn({ eventId, agent: roomAgent.userId, at: Date.now() })
+    }
+  }
+
+  const voiceNote = useMatrixVoiceNote(room.id, eventId => {
+    acceptTurn(eventId)
+    onSent?.()
+  }, () => chatMemoryRelease('', undefined, 'voice'))
 
   const { dismiss: dismissHeld } = chatMemory
 
@@ -4064,7 +4076,7 @@ function MatrixComposer({
               return false
             }
 
-            await runMatrixCommand({
+            const attached = await runMatrixCommand({
               kind: 'attach',
               roomId: room.id,
               name: prepared?.name ?? file.name,
@@ -4074,6 +4086,7 @@ function MatrixComposer({
               matrixTransactionId: transactionId,
               ...(companyFiles && threadRootId ? { threadRootId, replyTo: reply?.id ?? threadRootId } : {})
             })
+            acceptTurn(attached)
           } catch (error) {
             // The SDK kept this file's message, failed, with its own Try now: it leaves the box, so it
             // has one way to be retried. The files after it and the words stay.
@@ -4155,6 +4168,10 @@ function MatrixComposer({
           fail()
 
           return false
+        }
+
+        if (sent.state === 'sent') {
+          acceptTurn(sent.eventId)
         }
 
         clearMatrixDriveTaskSelectionsIfCurrent(driveSelection)
@@ -4252,6 +4269,9 @@ function MatrixComposer({
         const sent = matrixTxnSend
           ? await window.atumMatrix.sendAssistant(room.id, body, locale, transactionId)
           : await window.atumMatrix.sendAssistant(room.id, body, locale)
+        if (sent.result.state === 'published') {
+          acceptTurn(sent.eventId)
+        }
         setResult(sent.result)
 
         if (echo) {
@@ -4276,7 +4296,7 @@ function MatrixComposer({
           throw new Error(MATRIX_TOO_MANY_MENTIONS)
         }
 
-        await runMatrixCommand({
+        const sent = await runMatrixCommand({
           kind: 'send',
           roomId: room.id,
           body,
@@ -4286,6 +4306,7 @@ function MatrixComposer({
           ...(roomMention ? { roomMention: true } : {}),
           transactionId
         })
+        acceptTurn(sent)
       }
 
       timedOutSendTxnRef.current = null
@@ -4487,30 +4508,29 @@ function MatrixComposer({
 
     try {
       await runMatrixCommand({ kind: 'edit', roomId: room.id, eventId: editing.message.id, body })
+
+      // Keep sending true across the re-ask's asynchronous memory check. Clearing it when the
+      // edit alone lands would briefly bring the mic back as soon as the edit bar closes.
+      if (modeRef.current !== editing || !chatMemory.isCurrent()) {return}
+
+      leaveEdit()
+      onSent?.()
+
+      if (editing.reask) {
+        const originalRoom = chatMemory.view.room
+        const generation = chatMemory.held?.intendedGeneration ?? (originalRoom?.state === 'excluded' ? originalRoom.generation : null)
+
+        const reaskIntent = generation
+          ? { kind: 'protected' as const, intendedGeneration: generation }
+          : undefined
+
+        await sendRef.current(body, [], { task: false, intent: reaskIntent }).catch(() => false)
+      }
     } catch (error) {
       if (modeRef.current === editing) {composer.current?.setText(body)}
       fail(error)
-
-      return
     } finally {
       setSending(false)
-    }
-
-    // Cancel or switching messages transfers the box back to another draft.
-    if (modeRef.current !== editing) {return}
-
-    leaveEdit()
-    onSent?.()
-
-    if (editing.reask && chatMemory.isCurrent()) {
-      const originalRoom = chatMemory.view.room
-      const generation = chatMemory.held?.intendedGeneration ?? (originalRoom?.state === 'excluded' ? originalRoom.generation : null)
-
-      const reaskIntent = generation
-        ? { kind: 'protected' as const, intendedGeneration: generation }
-        : undefined
-
-      await sendRef.current(body, [], { task: false, intent: reaskIntent }).catch(() => false)
     }
   }
 
@@ -4855,6 +4875,17 @@ function MatrixComposer({
 
   const cloudStopTarget = cloudStop.target
 
+  // One agent turn, one mic step-aside: held from the accepted send until Stop takes Send's slot, and across
+  // a Stop that lapses while the question is still open, so the mic never flashes in the gaps (owner 2026-12-14).
+  const turnHeld = useMatrixComposerTurnHold({
+    agent: cloudAssistant && !threadRootId ? roomAgent?.userId : undefined,
+    sent: acceptedTurn,
+    messages: snapshot.messages,
+    dismissedEvents: cloudStop.dismissedEvents,
+    live: cloudStop.shown || Boolean(running),
+    awaiting: cloudStop.awaiting
+  })
+
   // An archived channel has no box: the banner stands in its place, says why, and offers the way back to those
   // who may restore it. (The thread panel's box is this same component, so it closes with the channel.)
   if (channelArchived && composerChannel.channel) {
@@ -5138,8 +5169,9 @@ function MatrixComposer({
                       wait in the hidden box until the note is sent or discarded. Speech to text is the OS keyboard's
                       own dictation in the box; the separate dictation mic is retired (owner 2026-12-12). Only rooms
                       that take voice notes show it, so a local Mac assistant (whose voice notes are refused) has no
-                      dead mic. */}
-                  {!disabled && !paused && !sending && !attachClosed && !teamSpaceBox &&
+                      dead mic. It also stays aside for the whole agent turn its message started, never flashing
+                      back between the send and the agent's first word (owner 2026-12-14). */}
+                  {!disabled && !paused && !sending && !turnHeld && !attachClosed && !teamSpaceBox &&
                     !threadRootId && !recipient && !directBotId && !mode && !hasStaged &&
                     voiceRoom && window.atumMatrix.voice && (
                     <MatrixVoiceStart start={() => void voiceNote.start()} />

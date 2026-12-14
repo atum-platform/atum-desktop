@@ -166,7 +166,7 @@ describe('what the Stop control says after an owner Stop', () => {
       initialProps: { messages: [question], room, snapshot: { ...snapshot, messages: [question] }, working: true } as Parameters<typeof useMatrixCloudStop>[0]
     })
 
-    expect(view.result.current).toMatchObject({ shown: true, ready: true, target: '$active' })
+    expect(view.result.current).toMatchObject({ shown: true, ready: true, target: '$active', awaiting: true })
 
     const request = deferred()
     press(view, request)
@@ -182,7 +182,7 @@ describe('what the Stop control says after an owner Stop', () => {
     }
 
     view.rerender({ messages: [question, settled], room, snapshot: { ...snapshot, messages: [question, settled] }, working: false })
-    expect(view.result.current).toMatchObject({ shown: false, stopping: false, refused: false, dismissedEvents: ['$active'] })
+    expect(view.result.current).toMatchObject({ shown: false, stopping: false, refused: false, dismissedEvents: ['$active'], awaiting: false })
   })
 
   it('settles at once when the host answers nothing_running, without a banner', async () => {
