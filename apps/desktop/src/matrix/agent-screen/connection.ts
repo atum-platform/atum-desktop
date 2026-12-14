@@ -111,11 +111,14 @@ export function agentScreenReduce(state: AgentScreenState, event: AgentScreenEve
         // A successful handshake followed by an immediate refusal is still a retry.
         const stable = state.conn === 'live' && event.at - state.dialedAt >= RAPID_RECONNECT_MS
         const authRetries = stable ? 1 : state.authRetries + 1
+        // Dropping sessionId means this viewer no longer owns an active control session;
+        // preserve holder='human' if set so the pane exposes force-release instead of dead-ending.
+        const status = state.status ? { ...state.status, viewerHasControl: false } : null
 
         // Expired MAS token: clear the old session and auto-reconnect with a fresh token/session.
         return authRetries <= MAX_AUTH_RETRIES
-          ? { ...state, sessionId: undefined, conn: 'idle', mode: 'watch', authRetries, problem: null }
-          : { ...state, sessionId: undefined, conn: 'error', mode: 'watch', authRetries, problem: 'stream_lost' }
+          ? { ...state, status, sessionId: undefined, conn: 'idle', mode: 'watch', authRetries, problem: null }
+          : { ...state, status, sessionId: undefined, conn: 'error', mode: 'watch', authRetries, problem: 'stream_lost' }
       }
       if (event.code === CLOSE_CONTROL_TAKEN) {
         const rapidEvictions = event.at - state.dialedAt < RAPID_RECONNECT_MS ? state.rapidEvictions + 1 : 1

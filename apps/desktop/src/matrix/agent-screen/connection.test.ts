@@ -104,4 +104,18 @@ describe('screen connection', () => {
     expect(state).toMatchObject({ conn: 'error', authRetries: 3, problem: 'stream_lost' })
     expect(agentScreenReduce(state, { type: 'attach', manual: true }).authRetries).toBe(0)
   })
+
+  it('clears viewerHasControl while preserving holder=human on 4401 so force-release remains reachable', () => {
+    let state = agentScreenReduce(minted('control'), { type: 'connected' })
+    for (let i = 0; i < 3; i++) {
+      state = agentScreenReduce(state, { type: 'disconnected', code: 4401, clean: false, at: 100 + i * 10 })
+    }
+    expect(state).toMatchObject({
+      conn: 'error',
+      sessionId: undefined,
+      status: { running: true, holder: 'human', viewerHasControl: false },
+      problem: 'stream_lost'
+    })
+    expect(agentScreenPhase(state)).toBe('other')
+  })
 })

@@ -405,4 +405,66 @@ describe('Computer private owner activity', () => {
     expect(f.read()).toEqual({ state: 'disconnected' })
     f.service.stop()
   })
+
+  it('clears the handshake timeout on open so an idle activity socket stays alive until a turn arrives', async () => {
+    vi.useFakeTimers()
+    try {
+      const f = setup()
+      const socket = await f.open()
+
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(f.read()).toEqual({ state: 'waiting' })
+      expect(socket.close).not.toHaveBeenCalled()
+
+      socket.reply(turn)
+      socket.reply(running)
+      expect(f.read()).toEqual({ state: 'running', command: running.command })
+      f.service.stop()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('still disconnects after 27s when the activity socket never opens', async () => {
+    vi.useFakeTimers()
+    try {
+      const f = setup()
+      const stalled = new Socket()
+      f.dial.mockImplementationOnce(() => stalled as unknown as WebSocket)
+      expect(f.watch(f.event, id, target)).toBe(true)
+      await Promise.resolve()
+
+      await vi.advanceTimersByTimeAsync(26_999)
+      expect(f.read()).toEqual({ state: 'waiting' })
+      expect(stalled.close).not.toHaveBeenCalled()
+
+      await vi.advanceTimersByTimeAsync(1)
+      expect(f.read()).toEqual({ state: 'disconnected' })
+      expect(stalled.close).toHaveBeenCalledOnce()
+      f.service.stop()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it.each([1006, 1008, 1011, 1012, 1013])(
+    'transitions to disconnected on transient close code %i and fetches fresh credentials on re-watch',
+    async code => {
+      const f = setup()
+      const first = await f.open()
+      first.reply(turn)
+      first.reply(running)
+      expect(f.read()).toEqual({ state: 'running', command: running.command })
+
+      first.dispatchEvent(Object.assign(new Event('close'), { code, wasClean: false }))
+      expect(f.read()).toEqual({ state: 'disconnected' })
+
+      const second = await f.open(target, 'eeeeeeee-aaaa-4bbb-8ccc-abcdef123456')
+      expect(f.credentials).toHaveBeenCalledTimes(2)
+      second.reply(turn)
+      second.reply(completed)
+      expect(f.read('eeeeeeee-aaaa-4bbb-8ccc-abcdef123456').state).toBe('complete')
+      f.service.stop()
+    }
+  )
 })

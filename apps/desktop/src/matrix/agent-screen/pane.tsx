@@ -462,8 +462,10 @@ export function MatrixAgentScreenPane({
     try {
       await polling.current
       if (current !== generation.current) {return}
-      const result = force ? await transport.forceRelease(target, status.controlRevision) :
-        continuation ? await transport.handback(target, continuation) : await transport.release(target, control)
+      const revision = (stateRef.current.status ?? status).controlRevision
+      const result = force ? await transport.forceRelease(target, revision) :
+        continuation ? await transport.handback(target, continuation) :
+          await transport.release(target, { ...control, expectedControlRevision: revision })
       if (current !== generation.current) {return}
       if (result.released) {
         released = true
@@ -491,7 +493,9 @@ export function MatrixAgentScreenPane({
     }
   }
 
-  if (!handbackRetry && (state.problem === 'owner_only' || state.problem === 'unavailable')) {
+  const humanHoldsControl = state.status?.holder === 'human'
+
+  if (!handbackRetry && (state.problem === 'owner_only' || (state.problem === 'unavailable' && !humanHoldsControl))) {
     return (
       <div className="atum-screen atum-screen--state" data-agent-screen="problem">
         <div className="ak-state" role="status">
@@ -504,7 +508,7 @@ export function MatrixAgentScreenPane({
     )
   }
 
-  if (!handbackRetry && state.status && !state.status.running && state.conn !== 'attaching' && state.conn !== 'live') {
+  if (!handbackRetry && !humanHoldsControl && state.status && !state.status.running && state.conn !== 'attaching' && state.conn !== 'live') {
     return (
       <div className="atum-screen atum-screen--state" data-agent-screen="idle">
         <div className="ak-state" role="status">
@@ -551,6 +555,10 @@ export function MatrixAgentScreenPane({
   const attaching = state.conn === 'attaching'
   const busy = state.taking || state.handingBack
   const expandLabel = expanded ? copy.collapse : copy.expand
+  const ownsControl = Boolean(state.status?.viewerHasControl && state.sessionId)
+  const showHandBack = ownsControl || Boolean(handbackRetry)
+  const showForceRelease = !showHandBack && humanHoldsControl
+  const handBackLabel = handbackRetry || currentAsk ? copy.handBackContinue : copy.handBack
 
   return (
     <div className="atum-screen" data-agent-screen={waitingForYou ? 'waiting' : phase}>
@@ -571,7 +579,7 @@ export function MatrixAgentScreenPane({
           {chip}
         </span>
         <span className="flex-1" />
-        {phase === 'control' || phase === 'handing_back' || handbackRetry ? (
+        {showHandBack ? (
           <button
             className="ak-btn ak-btn--sm ak-btn--primary"
             data-agent-screen-hand-back
@@ -579,11 +587,11 @@ export function MatrixAgentScreenPane({
             onClick={() => void handBack(false)}
             type="button"
           >
-            {handbackRetry || currentAsk ? copy.handBackContinue : copy.handBack}
+            {handBackLabel}
           </button>
         ) : (
           <>
-            {phase === 'other' && (
+            {showForceRelease && (
               <Tip label={copy.handBackForceHint}>
                 <button
                   className="ak-btn ak-btn--sm"
@@ -661,10 +669,35 @@ export function MatrixAgentScreenPane({
         {state.conn === 'error' && (
           <div className="atum-screen-overlay atum-screen-overlay--solid">
             <div className="ak-state" role="alert">
-              <p className="ak-state-title">{state.problem === 'control_moved' ? copy.controlMoved : copy.streamLost}</p>
-              <button className="ak-btn ak-btn--sm" data-agent-screen-retry onClick={() => void attach(true)} type="button">
-                {copy.reconnect}
-              </button>
+              <p className="ak-state-title">
+                {state.problem === 'control_moved'
+                  ? copy.controlMoved
+                  : state.problem === 'unavailable'
+                    ? copy.unavailable
+                    : copy.streamLost}
+              </p>
+              <div className="atum-screen-actions">
+                {(showHandBack || showForceRelease) && (
+                  <button
+                    className="ak-btn ak-btn--sm ak-btn--primary"
+                    data-agent-screen-overlay-hand-back={showHandBack ? 'release' : 'force'}
+                    disabled={busy}
+                    onClick={() => void handBack(!showHandBack)}
+                    type="button"
+                  >
+                    {showHandBack ? handBackLabel : copy.handBackForce}
+                  </button>
+                )}
+                <button
+                  className="ak-btn ak-btn--sm"
+                  data-agent-screen-retry
+                  disabled={busy}
+                  onClick={() => void attach(true)}
+                  type="button"
+                >
+                  {copy.reconnect}
+                </button>
+              </div>
             </div>
           </div>
         )}

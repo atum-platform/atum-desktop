@@ -327,7 +327,8 @@ describe('agent screen pane', () => {
     await takeControl()
     fireEvent.click(screen.getByRole('button', { name: copy.handBackContinue }))
     await screen.findByText(copy.streamLost)
-    fireEvent.click(screen.getByRole('button', { name: copy.handBackContinue }))
+    expect(document.querySelector('[data-agent-screen-hand-back]')?.textContent).toBe(copy.handBackContinue)
+    fireEvent.click(document.querySelector('[data-agent-screen-overlay-hand-back="release"]')!)
     await waitFor(() => expect(handback).toHaveBeenCalledTimes(2))
     expect(handback.mock.calls[1]).toEqual(handback.mock.calls[0])
   })
@@ -455,5 +456,76 @@ describe('agent screen pane', () => {
     await waitFor(() => expect(observe).toHaveBeenCalledTimes(2))
     expect(observe).toHaveBeenNthCalledWith(2, binding, undefined)
     await waitFor(() => expect(rfbMocks.instances).toHaveLength(2))
+  })
+
+  it('exposes Hand back in both top bar and error overlay when the RFB stream drops during human control', async () => {
+    const transport = mockAgentScreenTransport()
+    const channels: ReturnType<typeof liveChannel>[] = []
+    transport.connect = () => {
+      const ch = liveChannel()
+      channels.push(ch)
+
+      return ch
+    }
+    const release = vi.spyOn(transport, 'release')
+
+    show(transport)
+    await waitFor(() => expect(rfbMocks.instances).toHaveLength(1))
+    await takeControl()
+    const controlChannel = channels.at(-1)!
+
+    // Drop the RFB stream uncleanly while this device holds control.
+    act(() => {
+      controlChannel.readyState = 3
+      controlChannel.onclose?.({ code: 1006, wasClean: false })
+    })
+
+    await screen.findByText(copy.streamLost)
+    expect(document.querySelector('[data-agent-screen-hand-back]')?.textContent).toBe(copy.handBack)
+    const overlayHandBack = document.querySelector('[data-agent-screen-overlay-hand-back="release"]') as HTMLButtonElement
+    expect(overlayHandBack?.textContent).toBe(copy.handBack)
+    expect(document.querySelector('[data-agent-screen-retry]')?.textContent).toBe(copy.reconnect)
+
+    // Clicking Hand back from the error overlay releases human_has_control and recovers to Watch mode.
+    fireEvent.click(overlayHandBack)
+    await waitFor(() => expect(release).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(chip()).toBe(copy.agentUsing('Luna')))
+    expect(screen.queryByText(copy.streamLost)).toBeNull()
+  })
+
+  it('exposes force release in both top bar and error overlay when the stream drops with an external or abandoned human lease', async () => {
+    const transport = mockAgentScreenTransport()
+    const { viewer } = await transport.observe(binding)
+    await transport.acquire(binding, { sessionId: viewer.sessionId, expectedControlRevision: 0 })
+    const channels: ReturnType<typeof liveChannel>[] = []
+    transport.connect = () => {
+      const ch = liveChannel()
+      channels.push(ch)
+
+      return ch
+    }
+    const forceRelease = vi.spyOn(transport, 'forceRelease')
+
+    show(transport)
+    await waitFor(() => expect(chip()).toBe(copy.elsewhere))
+    await waitFor(() => expect(channels).toHaveLength(1))
+
+    // Drop the RFB stream while another/abandoned human session holds control.
+    act(() => {
+      channels[0]!.readyState = 3
+      channels[0]!.onclose?.({ code: 1006, wasClean: false })
+    })
+
+    await screen.findByText(copy.streamLost)
+    expect(document.querySelector('[data-agent-screen-force]')?.textContent).toBe(copy.handBackForce)
+    const overlayForce = document.querySelector('[data-agent-screen-overlay-hand-back="force"]') as HTMLButtonElement
+    expect(overlayForce?.textContent).toBe(copy.handBackForce)
+    expect(document.querySelector('[data-agent-screen-retry]')?.textContent).toBe(copy.reconnect)
+
+    // Clicking Hand back (force) from the overlay clears human_has_control and re-attaches in Watch mode.
+    fireEvent.click(overlayForce)
+    await waitFor(() => expect(forceRelease).toHaveBeenCalledExactlyOnceWith(binding, 1))
+    await waitFor(() => expect(chip()).toBe(copy.agentUsing('Luna')))
+    expect(screen.queryByText(copy.streamLost)).toBeNull()
   })
 })

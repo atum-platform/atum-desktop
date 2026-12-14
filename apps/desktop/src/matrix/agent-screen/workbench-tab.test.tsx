@@ -6,6 +6,7 @@ import { I18nProvider } from '@/i18n'
 import type { MatrixAgentView, MatrixRoom, MatrixSnapshot } from '../../../shared/matrix'
 import { computerCopy } from '../../../shared/matrix-agent-computer-copy'
 import { matrixAgentScreenText } from '../../../shared/matrix-agent-screen-copy'
+import { MATRIX_ASSISTANT_ROOM_TYPE } from '../../../shared/matrix-assistant-room'
 import { MatrixWorkbench } from '../workbench'
 
 import { mockAgentScreenTransport } from './mock-transport'
@@ -206,5 +207,77 @@ describe('the Screen tab', () => {
 
     await waitFor(() => expect(screenTab()?.getAttribute('aria-selected')).toBe('true'))
     expect(await screen.findByRole('button', { name: copy.startComputer })).toBeTruthy()
+  })
+
+  it('defaults the Computer tab to Browser even when screenRunning is false and mounts Terminal lazily', async () => {
+    const watch = vi.fn(async () => true)
+    const close = vi.fn()
+    Object.assign(window.atumMatrix, {
+      agentComputer: {
+        watch,
+        close,
+        subscribe: () => () => {},
+        read: async () => ({ state: 'waiting' as const })
+      }
+    })
+    const transport = mockAgentScreenTransport({ running: false })
+    const snapshotWithAsk: MatrixSnapshot = {
+      ...snapshot,
+      rooms: [{
+        ...lunaRoom,
+        roomType: MATRIX_ASSISTANT_ROOM_TYPE,
+        participants: [
+          { userId: '@owner:test', membership: 'join' },
+          { userId: '@luna:test', membership: 'join' }
+        ]
+      }],
+      messages: [{
+        id: '$ask-1',
+        sender: '@owner:test',
+        body: 'Check this',
+        own: true,
+        timestamp: 1,
+        encrypted: true,
+        pending: false,
+        failed: false,
+        attachment: false,
+        decryptionFailed: false
+      }]
+    }
+
+    render(
+      <I18nProvider configClient={null} initialLocale="en">
+        <MatrixWorkbench
+          compact={false}
+          expanded={false}
+          hidden={false}
+          motion={{ phase: 'open', rendered: true, finishExit() {} }}
+          obstructed={false}
+          onClose={() => {}}
+          onExpand={() => {}}
+          onPercentChange={() => {}}
+          percent={50}
+          screenRequest={1}
+          screenRunning={false}
+          screenTransport={transport}
+          snapshot={snapshotWithAsk}
+          windowControls={null}
+        />
+      </I18nProvider>
+    )
+
+    await waitFor(() => expect(screenTab()?.getAttribute('aria-selected')).toBe('true'))
+    expect(screen.getByRole('button', { name: computerCopy.en.browser }).getAttribute('aria-pressed')).toBe('true')
+    expect(await screen.findByRole('button', { name: copy.startComputer })).toBeTruthy()
+    expect(watch).not.toHaveBeenCalled()
+
+    // Only clicking Terminal mounts ComputerTerminal and dials watch().
+    fireEvent.click(screen.getByRole('button', { name: computerCopy.en.terminal }))
+    expect(await screen.findByText(computerCopy.en.waiting)).toBeTruthy()
+    await waitFor(() => expect(watch).toHaveBeenCalledOnce())
+
+    // Switching back to Browser closes the terminal activity socket.
+    fireEvent.click(screen.getByRole('button', { name: computerCopy.en.browser }))
+    expect(close).toHaveBeenCalledOnce()
   })
 })

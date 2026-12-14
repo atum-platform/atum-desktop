@@ -684,13 +684,15 @@ export function MatrixWorkbench({
         ...current,
         screenBinding,
         screenTakeSerial: screenTakeRequest,
-        ...(screenPreferBrowser || screenTakeRequest ? { screenBrowserSerial: (current.screenBrowserSerial ?? 0) + 1 } : {}),
+        ...(screenPreferBrowser || screenTakeRequest || effectiveScreenTransport
+          ? { screenBrowserSerial: (current.screenBrowserSerial ?? 0) + 1 }
+          : {}),
         selected: 'screen'
       }))
     }
 
     onScreenRequestConsumed?.(screenRequest)
-  }, [onScreenRequestConsumed, screenBinding, screenPreferBrowser, screenRequest, screenTakeRequest, updateScopedTabState])
+  }, [effectiveScreenTransport, onScreenRequestConsumed, screenBinding, screenPreferBrowser, screenRequest, screenTakeRequest, updateScopedTabState])
 
   const screenTabActive = screenOpen && selected === 'screen' && !hidden
 
@@ -1000,7 +1002,6 @@ export function MatrixWorkbench({
               key={`${scope}:${deskAgent.principal}`}
               name={deskName}
               onExpand={onExpand}
-              preferBrowser={Boolean(screenRunning || scopedTabState.screenTakeSerial || scopedTabState.screenBrowserSerial)}
               takeRequest={scopedTabState.screenTakeSerial}
               target={computerTarget(snapshot, deskAgent)}
               transport={effectiveScreenTransport}

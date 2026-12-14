@@ -142,6 +142,7 @@ export function registerMatrixAgentComputerIpc(main: IpcMain, options: ComputerO
       current = undefined
       stage = unavailable
       clearTimeout(timer)
+      timer = undefined
       sender.off('destroyed', stop)
       sender.off('render-process-gone', stop)
       sender.off('did-start-navigation', navigate)
@@ -167,11 +168,13 @@ export function registerMatrixAgentComputerIpc(main: IpcMain, options: ComputerO
     const disconnect = () => {
       if (!live()) {return}
       clearTimeout(timer)
+      timer = undefined
       stage = { state: 'disconnected' }
       socket?.close()
       notify(true)
     }
 
+    // Handshake timeout only: cleared once the socket opens and sends the activity bind frame.
     timer = setTimeout(disconnect, 27_000)
     void options.credentials(target).then(grant => {
       if (!live()) {return}
@@ -194,6 +197,8 @@ export function registerMatrixAgentComputerIpc(main: IpcMain, options: ComputerO
             agentPrincipal: target.agentPrincipal, deviceId: grant.deviceId, roomId: target.roomId,
             threadId: target.threadId, ownerEventId: target.eventId
           }))
+          clearTimeout(timer)
+          timer = undefined
         } catch {disconnect()}
       }, { once: true })
       stream.addEventListener('error', disconnect, { once: true })
@@ -211,6 +216,7 @@ export function registerMatrixAgentComputerIpc(main: IpcMain, options: ComputerO
 
           const value = frame.parse(JSON.parse(message.data))
           clearTimeout(timer)
+          timer = undefined
 
           if (value.op === 'unavailable') {
             bound = false

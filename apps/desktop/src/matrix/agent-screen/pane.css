@@ -106,6 +106,14 @@
   pointer-events: auto;
 }
 
+.atum-screen-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: var(--ak-s2);
+}
+
 /* Subtle floating transition pill over the still-visible canvas while handing back. */
 .atum-screen-pill {
   position: absolute;
