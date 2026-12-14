@@ -226,7 +226,8 @@ export function MatrixWorkbench({
   onScreenRequestConsumed?(serial: number): void
   /** Reports whether the Screen tab is currently open and visible to the user. */
   onScreenActiveChange?(active: boolean): void
-  screenTransport?: AgentScreenTransport
+  /** null revokes the transport. An omitted value can bridge a transient parent update. */
+  screenTransport?: AgentScreenTransport | null
   browserRequest?: { id: string; url: string; scope: string }
   terminalRequest?: { id: string; scope: string; serial: number }
   driveRequest?: MatrixDrivePreviewRequest
@@ -282,7 +283,7 @@ export function MatrixWorkbench({
   const candidateScreenBinding = deskAgent && room ? JSON.stringify([deskAgent.principal, deskAgent.userId]) : undefined
   const effectiveScreenTransport =
     screenTransport ??
-    (retainedScreenTransport?.scope === scope && retainedScreenTransport.binding === candidateScreenBinding
+    (screenTransport !== null && retainedScreenTransport?.scope === scope && retainedScreenTransport.binding === candidateScreenBinding
       ? retainedScreenTransport.transport
       : undefined)
   const screenBinding =
@@ -386,10 +387,12 @@ export function MatrixWorkbench({
   const screenOpen = Boolean(scopedTabState.screenBinding)
 
   useEffect(() => {
-    if (screenOpen && screenTransport && scopedTabState.screenBinding) {
+    if (!screenOpen || screenTransport === null || candidateScreenBinding !== scopedTabState.screenBinding) {
+      setRetainedScreenTransport(null)
+    } else if (screenTransport && scopedTabState.screenBinding) {
       setRetainedScreenTransport({ scope, binding: scopedTabState.screenBinding, transport: screenTransport })
     }
-  }, [scope, screenOpen, screenTransport, scopedTabState.screenBinding])
+  }, [scope, screenOpen, screenTransport, scopedTabState.screenBinding, candidateScreenBinding])
   const browserTabs = scopedTabState.browsers
   const recents = recentState.scopeKey === recentScopeKey ? recentState.entries : []
   const scopeReady = Boolean(snapshot.identity && snapshot.roomId)
@@ -680,8 +683,8 @@ export function MatrixWorkbench({
       updateScopedTabState(current => ({
         ...current,
         screenBinding,
-        ...(screenTakeRequest ? { screenTakeSerial: screenTakeRequest } : {}),
-        ...(screenPreferBrowser ? { screenBrowserSerial: screenRequest } : {}),
+        screenTakeSerial: screenTakeRequest,
+        ...(screenPreferBrowser || screenTakeRequest ? { screenBrowserSerial: (current.screenBrowserSerial ?? 0) + 1 } : {}),
         selected: 'screen'
       }))
     }
@@ -690,6 +693,13 @@ export function MatrixWorkbench({
   }, [onScreenRequestConsumed, screenBinding, screenPreferBrowser, screenRequest, screenTakeRequest, updateScopedTabState])
 
   const screenTabActive = screenOpen && selected === 'screen' && !hidden
+
+  // A fresh mount after revocation or a binding change must never replay a prior Take control.
+  useEffect(() => {
+    if (scopedTabState.screenTakeSerial && (!effectiveScreenTransport || screenBinding !== scopedTabState.screenBinding)) {
+      updateScopedTabState(current => ({ ...current, screenTakeSerial: undefined }))
+    }
+  }, [effectiveScreenTransport, screenBinding, scopedTabState.screenBinding, scopedTabState.screenTakeSerial, updateScopedTabState])
 
   useEffect(() => {
     onScreenActiveChange?.(screenTabActive)
@@ -985,10 +995,7 @@ export function MatrixWorkbench({
               askEventId={agentScreenAskEvent(snapshot.messages, deskAgent.userId)}
               binding={{ agentPrincipal: deskAgent.principal, roomId: room.id }}
               bridge={computer}
-              browserFocusRequest={
-                scopedTabState.screenBrowserSerial ??
-                (screenRunning || scopedTabState.screenTakeSerial ? (screenRequest ?? scopedTabState.screenTakeSerial) : undefined)
-              }
+              browserFocusRequest={scopedTabState.screenBrowserSerial}
               expanded={expanded}
               key={`${scope}:${deskAgent.principal}`}
               name={deskName}

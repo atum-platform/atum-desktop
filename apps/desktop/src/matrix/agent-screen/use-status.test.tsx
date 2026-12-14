@@ -96,6 +96,19 @@ describe('cloud screen signal', () => {
     expect(result.current).toEqual({ available: true, running: false })
   })
 
+  it('requires fresh proof when returning through a room without a screen', async () => {
+    const transport = mockAgentScreenTransport()
+    const { result, rerender } = renderHook(({ scope }: { scope?: string }) =>
+      useAgentScreenStatus(transport, scope, '!private:example.test', 'agent', undefined),
+    { initialProps: { scope: 'first' } as { scope?: string } })
+    await waitFor(() => expect(result.current.available).toBe(true))
+    rerender({})
+    vi.spyOn(transport, 'status').mockRejectedValueOnce(new AgentScreenError('unavailable'))
+    rerender({ scope: 'first' })
+    await act(async () => {})
+    expect(result.current).toEqual({ available: false, running: false })
+  })
+
   it('latches availability for a proven room scope across transient errors and run changes, clearing only on forbidden or room change', async () => {
     const transport = mockAgentScreenTransport({ running: true })
     const status = vi.spyOn(transport, 'status')

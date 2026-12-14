@@ -73,7 +73,7 @@ afterEach(() => {
 
 function panel(
   screenRequest?: number,
-  screenTransport?: AgentScreenTransport,
+  screenTransport?: AgentScreenTransport | null,
   onScreenRequestConsumed?: (serial: number) => void,
   options?: { expanded?: boolean; onExpand?: (value: boolean) => void; screenRunning?: boolean }
 ) {
@@ -172,6 +172,11 @@ describe('the Screen tab', () => {
     view.rerender(panel(undefined, undefined))
     expect(screenTab()?.getAttribute('aria-selected')).toBe('true')
     expect(document.querySelector('[data-agent-screen-chip]')?.textContent).toBe(copy.agentUsing('Luna'))
+
+    // An explicit revocation must remove the stream even though a transient omission did not.
+    view.rerender(panel(undefined, null))
+    expect(document.querySelector('[data-agent-screen-canvas]')).toBeNull()
+    expect(document.querySelector('[data-agent-desk-open-computer]')).toBeNull()
   })
 
   it('wires the Screen toolbar Expand/Collapse toggle to MatrixWorkbench onExpand', async () => {

@@ -68,6 +68,12 @@ export function useAgentScreenStatus(
   const [probe, setProbe] = useState<ScreenProbe | null>(null)
   const refusedScope = useRef<string | undefined>(undefined)
 
+  // Retire the proof even when the next room has no screen or its probe never finishes.
+  useEffect(() => {
+    refusedScope.current = undefined
+    setProbe(null)
+  }, [transport, scope, roomId, agentPrincipal])
+
   useEffect(() => {
     if (!transport || !scope || !roomId || !agentPrincipal) {return}
     if (refusedScope.current === scope) {return}

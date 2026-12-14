@@ -61,6 +61,8 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup()
+  vi.unstubAllGlobals()
+  vi.restoreAllMocks()
   vi.useRealTimers()
 })
 
@@ -162,6 +164,7 @@ describe('agent screen pane', () => {
   })
 
   it('gates SetDesktopSize to control mode and keeps the live RFB socket open for 0ms in-place handback', async () => {
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 800, 600))
     const transport = mockAgentScreenTransport()
     const channels: ReturnType<typeof liveChannel>[] = []
     transport.connect = () => {
@@ -209,6 +212,62 @@ describe('agent screen pane', () => {
     expect(agentScreenAllowsRemoteResize(600, AGENT_SCREEN_MIN_RESIZE_HEIGHT - 1)).toBe(false)
     expect(agentScreenAllowsRemoteResize(AGENT_SCREEN_MIN_RESIZE_WIDTH, AGENT_SCREEN_MIN_RESIZE_HEIGHT)).toBe(true)
     expect(agentScreenAllowsRemoteResize(1024, 768)).toBe(true)
+  })
+
+  it('tracks the replacement canvas after idle start and never resizes a hidden desktop', async () => {
+    let resize!: () => void
+    const disconnect = vi.fn()
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(callback: (entries: ResizeObserverEntry[]) => void) { resize = () => callback([]) }
+      observe() {}
+      disconnect = disconnect
+    })
+    const rect = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 800, 600))
+    const transport = mockAgentScreenTransport({ running: false })
+    const observe = transport.observe
+    transport.observe = (...args) => {
+      transport.setRunning(true)
+
+      return observe(...args)
+    }
+    transport.connect = liveChannel
+    const view = show(transport)
+    fireEvent.click(await screen.findByRole('button', { name: copy.startComputer }))
+    await waitFor(() => expect(rfbMocks.instances).toHaveLength(1))
+    await takeControl()
+    const client = rfbMocks.instances.at(-1)!
+    expect(client.resizeSession).toBe(true)
+    rect.mockReturnValue(new DOMRect())
+    resize()
+    expect(client.resizeSession).toBe(false)
+    disconnect.mockClear()
+    view.unmount()
+    expect(disconnect).toHaveBeenCalled()
+  })
+
+  it('reattaches only once in watch mode if the channel closes during release', async () => {
+    const transport = mockAgentScreenTransport()
+    transport.connect = liveChannel
+    const observe = vi.spyOn(transport, 'observe')
+    const release = transport.release
+    let finish!: () => void
+    transport.release = (...args) => new Promise(resolve => {
+      finish = () => void release(...args).then(resolve)
+    })
+    show(transport)
+    await waitFor(() => expect(rfbMocks.instances).toHaveLength(1))
+    await takeControl()
+    const channel = rfbMocks.instances.at(-1)!.channel
+    fireEvent.click(screen.getByRole('button', { name: copy.handBack }))
+    await waitFor(() => expect(finish).toBeDefined())
+    act(() => {
+      channel.readyState = 3
+      channel.onclose?.({ code: 1006, wasClean: false })
+    })
+    await act(async () => finish())
+    await waitFor(() => expect(rfbMocks.instances).toHaveLength(3))
+    expect(rfbMocks.instances.at(-1)).toMatchObject({ viewOnly: true, resizeSession: false })
+    expect(observe).toHaveBeenCalledTimes(2)
   })
 
   it('queues a Take control click that lands while initial observe is in flight and promotes straight to acquire', async () => {
@@ -359,6 +418,17 @@ describe('agent screen pane', () => {
     fireEvent.click(screen.getByRole('button', { name: copy.startComputer }))
     await waitFor(() => expect(chip()).toBe(copy.agentUsing('Luna')))
     expect(observe).toHaveBeenCalledOnce()
+  })
+
+  it('stays idle without redialing if Start computer returns before the browser is ready', async () => {
+    const transport = mockAgentScreenTransport({ running: false })
+    const observe = vi.spyOn(transport, 'observe')
+    transport.connect = vi.fn(liveChannel)
+    show(transport)
+    fireEvent.click(await screen.findByRole('button', { name: copy.startComputer }))
+    expect(await screen.findByRole('button', { name: copy.startComputer })).toBeTruthy()
+    expect(observe).toHaveBeenCalledOnce()
+    expect(transport.connect).not.toHaveBeenCalled()
   })
 
   it('auto-reconnects with a fresh session after a 4401 auth-expired stream close', async () => {

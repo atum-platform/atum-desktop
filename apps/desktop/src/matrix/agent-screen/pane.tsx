@@ -123,7 +123,7 @@ export function MatrixAgentScreenPane({
   const canvasHost = useRef<HTMLDivElement | null>(null)
   const rfb = useRef<RFB | null>(null)
   const socket = useRef<AgentScreenChannel | null>(null)
-  const pasteCleanup = useRef<(() => void) | null>(null)
+  const clientCleanup = useRef<(() => void) | null>(null)
   const generation = useRef(0)
   const polling = useRef<Promise<void> | null>(null)
   const pollTimer = useRef<number | null>(null)
@@ -137,7 +137,7 @@ export function MatrixAgentScreenPane({
     !state.status || !state.status.running || state.conn !== 'live' || state.handingBack || state.taking
   const activeTransitionRef = useRef(activeTransition)
   activeTransitionRef.current = activeTransition
-  const inControl = agentScreenInputEnabled(state)
+  const inControl = active && agentScreenInputEnabled(state)
   const inControlRef = useRef(inControl)
   inControlRef.current = inControl
   const { agentPrincipal, roomId } = binding
@@ -146,8 +146,6 @@ export function MatrixAgentScreenPane({
     const node = canvasHost.current
     if (!node) {return false}
     const rect = node.getBoundingClientRect()
-    // Unmeasured test DOM (jsdom returns 0x0) still lets control-mode resizeSession toggle cleanly.
-    if (rect.width === 0 && rect.height === 0) {return true}
 
     return agentScreenAllowsRemoteResize(rect.width, rect.height)
   }, [])
@@ -165,8 +163,8 @@ export function MatrixAgentScreenPane({
     rfb.current?.disconnect()
     rfb.current = null
     socket.current = null
-    pasteCleanup.current?.()
-    pasteCleanup.current = null
+    clientCleanup.current?.()
+    clientCleanup.current = null
   }, [])
 
   const refreshRef = useRef<() => void>(() => {})
@@ -217,6 +215,7 @@ export function MatrixAgentScreenPane({
         if (current !== generation.current) {return}
         const problem = problemOf(error)
         if (problem === 'owner_only') {
+          detach()
           backoffDelay.current = Infinity
         } else {
           const base = activeTransitionRef.current ? AGENT_SCREEN_ACTIVE_POLL_MS : AGENT_SCREEN_STATUS_POLL_MS
@@ -296,6 +295,11 @@ export function MatrixAgentScreenPane({
 
       const [grant, { default: Rfb }] = await Promise.all([resolveGrant(), rfbPromise])
       if (!grant || current !== generation.current || !canvasHost.current) {return}
+      if (!grant.status.running) {
+        dispatch({ type: 'session_expired', status: grant.status })
+
+        return
+      }
 
       dispatch({ type: 'minted', sessionId: grant.viewer.sessionId, mode: grant.viewer.mode, status: grant.status, at: Date.now() })
 
@@ -307,7 +311,28 @@ export function MatrixAgentScreenPane({
       }
 
       socket.current = channel
-      const client = new Rfb(canvasHost.current, channel, { shared: true })
+      const targetNode = canvasHost.current
+      // Observe this canvas before noVNC registers its own resize handler. Pause native
+      // SetDesktopSize while dragging and let noVNC request the final, measured size once.
+      let timer: number | undefined
+      const observer = typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver(() => {
+        const client = rfb.current
+        if (current !== generation.current || !client || client.viewOnly) {return}
+        window.clearTimeout(timer)
+        client.resizeSession = false
+        if (!hostAllowsResize()) {return}
+        timer = window.setTimeout(() => {
+          if (client === rfb.current && !client.viewOnly && inControlRef.current && hostAllowsResize()) {
+            client.resizeSession = true
+          }
+        }, AGENT_SCREEN_RESIZE_DEBOUNCE_MS)
+      })
+      clientCleanup.current = () => {
+        window.clearTimeout(timer)
+        observer?.disconnect()
+      }
+      const client = new Rfb(targetNode, channel, { shared: true })
+      observer?.observe(targetNode)
       // RfcClientFilter gates SetDesktopSize (type 251) to the human control lease holder so
       // Watch-mode resizes never shift coordinates under computer_use. Always start in Watch mode.
       client.scaleViewport = true
@@ -325,14 +350,15 @@ export function MatrixAgentScreenPane({
       channel.onclose = event => {
         rfbClose?.(event)
         if (current !== generation.current) {return}
+        clientCleanup.current?.()
+        clientCleanup.current = null
         rfb.current = null
         socket.current = null
         dispatch({ type: 'disconnected', code: event.code, clean: event.wasClean, at: Date.now() })
-        if (!stateRef.current.handingBack) {refresh()}
+        if (!stateRef.current.handingBack && event.code !== 4401) {refresh()}
       }
       rfb.current = client
 
-      const targetNode = canvasHost.current
       const paste = (event: ClipboardEvent) => {
         const text = event.clipboardData?.getData('text')
         if (!client.viewOnly && text && new TextEncoder().encode(text).byteLength <= MAX_PASTE_CUT_TEXT) {
@@ -341,9 +367,16 @@ export function MatrixAgentScreenPane({
         }
       }
       targetNode.addEventListener('paste', paste)
-      pasteCleanup.current = () => targetNode.removeEventListener('paste', paste)
+      const stopResize = clientCleanup.current
+      clientCleanup.current = () => {
+        stopResize()
+        targetNode.removeEventListener('paste', paste)
+      }
     } catch (error) {
-      if (current === generation.current) {dispatch({ type: 'failed', problem: problemOf(error) })}
+      if (current === generation.current) {
+        if (socket.current) {detach()}
+        dispatch({ type: 'failed', problem: problemOf(error) })
+      }
     } finally {
       operating.current = false
       if (pendingTake.current && current === generation.current && activeRef.current) {
@@ -351,15 +384,17 @@ export function MatrixAgentScreenPane({
         void attach(true, true)
       }
     }
-  }, [agentPrincipal, detach, refresh, roomId, transport])
+  }, [agentPrincipal, detach, hostAllowsResize, refresh, roomId, transport])
 
   // Unmount closes the stream cleanly. Only the explicit handback operation can send a message.
   useEffect(() => () => {
+    activeRef.current = false
     clearPollTimer()
     detach(true)
   }, [clearPollTimer, detach])
 
   useEffect(() => {
+    activeRef.current = active
     if (!active) {
       clearPollTimer()
 
@@ -376,9 +411,9 @@ export function MatrixAgentScreenPane({
 
   // Tighten or relax the poll cadence as transitions start or settle into steady-state live.
   useEffect(() => {
-    if (!active || polling.current || backoffDelay.current !== 0 || pollTimer.current === null) {return}
+    if (!active || polling.current || backoffDelay.current !== 0) {return}
     schedulePoll()
-  }, [active, activeTransition, schedulePoll])
+  }, [active, activeTransition, state.conn, state.handingBack, schedulePoll])
 
   useEffect(() => {
     if (state.status?.running === false && state.conn !== 'attaching') {detach()}
@@ -389,10 +424,10 @@ export function MatrixAgentScreenPane({
 
   // 1-click "Take control" from chat: queue or acquire as soon as the screen is running.
   useEffect(() => {
-    if (!takeRequest || takeRequest === handledTakeRequest.current) {return}
+    if (!active || !takeRequest || takeRequest === handledTakeRequest.current) {return}
     handledTakeRequest.current = takeRequest
     if (phase === 'control' || phase === 'handing_back') {return}
-    if (active && stateRef.current.status?.running) {
+    if (stateRef.current.status?.running) {
       void attach(true, true)
     } else {
       pendingTake.current = true
@@ -405,50 +440,7 @@ export function MatrixAgentScreenPane({
     rfb.current.viewOnly = !inControl
     rfb.current.resizeSession = inControl && hostAllowsResize()
     if (inControl) {rfb.current.focus()}
-  }, [hostAllowsResize, inControl])
-
-  // Debounce panel drag/expand resizes and disable SetDesktopSize if the stage becomes too tiny.
-  useEffect(() => {
-    const node = canvasHost.current
-    if (!node || typeof ResizeObserver === 'undefined') {return}
-    let timer: number | null = null
-
-    const observer = new ResizeObserver(entries => {
-      const rect = entries[0]?.contentRect
-      const width = rect?.width ?? node.getBoundingClientRect().width
-      const height = rect?.height ?? node.getBoundingClientRect().height
-
-      if (timer !== null) {
-        window.clearTimeout(timer)
-        timer = null
-      }
-
-      if (!rfb.current || !inControlRef.current) {return}
-
-      const measured = width > 0 || height > 0
-      const allows = measured ? agentScreenAllowsRemoteResize(width, height) : true
-
-      if (!allows) {
-        rfb.current.resizeSession = false
-
-        return
-      }
-
-      timer = window.setTimeout(() => {
-        timer = null
-        if (rfb.current && inControlRef.current) {
-          rfb.current.resizeSession = true
-        }
-      }, AGENT_SCREEN_RESIZE_DEBOUNCE_MS)
-    })
-
-    observer.observe(node)
-
-    return () => {
-      if (timer !== null) {window.clearTimeout(timer)}
-      observer.disconnect()
-    }
-  }, [])
+  }, [hostAllowsResize, inControl, state.dialedAt])
 
   const handBack = async (force: boolean) => {
     const { sessionId, status } = stateRef.current
@@ -456,6 +448,7 @@ export function MatrixAgentScreenPane({
     const target = { agentPrincipal, roomId }
     const control = { sessionId: sessionId ?? '', expectedControlRevision: status.controlRevision }
     const continuation = force ? null : handbackRetry ?? (currentAsk ? { ...control, askEventId: currentAsk } : null)
+    const current = generation.current
     operating.current = true
     pendingTake.current = false
     dispatch({ type: 'hand_back' })
@@ -468,8 +461,10 @@ export function MatrixAgentScreenPane({
     let released = false
     try {
       await polling.current
+      if (current !== generation.current) {return}
       const result = force ? await transport.forceRelease(target, status.controlRevision) :
         continuation ? await transport.handback(target, continuation) : await transport.release(target, control)
+      if (current !== generation.current) {return}
       if (result.released) {
         released = true
         setHandbackRetry(null)
@@ -492,7 +487,7 @@ export function MatrixAgentScreenPane({
       dispatch({ type: 'failed', problem: continuation ? 'stream_lost' : problemOf(error) })
     } finally {
       operating.current = false
-      if (!released) {refresh()}
+      if (!released && current === generation.current) {refresh()}
     }
   }
 

@@ -3518,6 +3518,9 @@ describe('isolated Matrix composition', () => {
 
   it('offers 1-click Take control in chat when the agent waits on the screen, and never unmounts the Screen tab after Hand Back even on transient status failure', async () => {
     const { emit, bridge } = fixture()
+    bridge.agentComputer = {
+      watch: vi.fn(async () => true), close: vi.fn(), subscribe: () => () => {}, read: async () => ({ state: 'waiting' })
+    }
     const screenCopy = matrixAgentScreenText('en')
     let holder: string | undefined
     let controlRevision = 0
@@ -3646,6 +3649,16 @@ describe('isolated Matrix composition', () => {
     await waitFor(() => expect(failNextStatus).toBe(false))
     expect(screenTab()?.getAttribute('aria-selected')).toBe('true')
     expect(document.querySelector('[data-agent-screen-chip]')?.textContent).toBe(screenCopy.agentUsing('Raymond'))
+
+    // The same mounted pane must honor the next explicit request after the first was consumed.
+    fireEvent.click(screen.getByRole('button', { name: computerCopy.en.terminal }))
+    fireEvent.click(screen.getAllByRole('tab').find(tab => tab.textContent?.includes('Raymond'))!)
+    emit({ ...controlsState, rooms, agents, messages: [...controlsState.messages, { ...agentAsk, id: '$second-ask' }], typing: [] })
+    await waitFor(() => expect(document.querySelector('[data-matrix-agent-screen-prompt="waiting"]')).toBeTruthy())
+    fireEvent.click(document.querySelector('[data-matrix-agent-screen-prompt-action]')!)
+    await waitFor(() => expect(controlRevision).toBe(3))
+    expect(screen.getByRole('button', { name: computerCopy.en.browser }).getAttribute('aria-pressed')).toBe('true')
+    expect(screenTab()?.getAttribute('aria-selected')).toBe('true')
   })
 
   it('says plainly when a cloud Stop is refused, and leaves the chat usable', async () => {

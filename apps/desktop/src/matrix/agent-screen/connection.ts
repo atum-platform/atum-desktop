@@ -18,7 +18,7 @@ import type { AgentScreenStatus } from './transport'
 
 const CLOSE_CONTROL_TAKEN = 4000
 const CLOSE_AUTH_EXPIRED = 4401
-const EVICTION_WINDOW_MS = 10_000
+const RAPID_RECONNECT_MS = 10_000
 const MAX_RAPID_EVICTIONS = 3
 const MAX_AUTH_RETRIES = 2
 
@@ -102,13 +102,15 @@ export function agentScreenReduce(state: AgentScreenState, event: AgentScreenEve
     case 'minted':
       return { ...state, status: event.status, sessionId: event.sessionId, mode: event.mode, taking: false, dialedAt: event.at }
     case 'connected':
-      return state.conn === 'attaching' ? { ...state, conn: 'live', evicted: false, authRetries: 0 } : state
+      return state.conn === 'attaching' ? { ...state, conn: 'live', evicted: false } : state
     case 'disconnected': {
       if (state.handingBack) {
         return { ...state, conn: 'idle', mode: 'watch' }
       }
       if (event.code === CLOSE_AUTH_EXPIRED) {
-        const authRetries = state.authRetries + 1
+        // A successful handshake followed by an immediate refusal is still a retry.
+        const stable = state.conn === 'live' && event.at - state.dialedAt >= RAPID_RECONNECT_MS
+        const authRetries = stable ? 1 : state.authRetries + 1
 
         // Expired MAS token: clear the old session and auto-reconnect with a fresh token/session.
         return authRetries <= MAX_AUTH_RETRIES
@@ -116,7 +118,7 @@ export function agentScreenReduce(state: AgentScreenState, event: AgentScreenEve
           : { ...state, sessionId: undefined, conn: 'error', mode: 'watch', authRetries, problem: 'stream_lost' }
       }
       if (event.code === CLOSE_CONTROL_TAKEN) {
-        const rapidEvictions = event.at - state.dialedAt < EVICTION_WINDOW_MS ? state.rapidEvictions + 1 : 1
+        const rapidEvictions = event.at - state.dialedAt < RAPID_RECONNECT_MS ? state.rapidEvictions + 1 : 1
         const status = state.status && { ...state.status, holder: 'human' as const, viewerHasControl: false }
 
         return rapidEvictions > MAX_RAPID_EVICTIONS

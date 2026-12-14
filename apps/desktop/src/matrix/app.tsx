@@ -9027,6 +9027,7 @@ function MatrixAccountView({
   const [documentRequest, setDocumentRequest] = useState(0)
   const [deskRequest, setDeskRequest] = useState(0)
   const [screenRequest, setScreenRequest] = useState<{ scope: string; serial: number; take?: boolean; browser?: boolean }>()
+  const screenRequestSerial = useRef(0)
   const [screenTabActive, setScreenTabActive] = useState(false)
   const [browserRequest, setBrowserRequest] = useState<{ id: string; url: string; scope: string }>()
   // First run: pick the best plan this Mac already has while the launch screen shows (owner 2026-11-27).
@@ -9986,20 +9987,20 @@ function MatrixAccountView({
   const watchDesk = () => {
     if (!screenScope) {return}
     openWorkspace('workbench')
-    setScreenRequest(value => ({ scope: screenScope, serial: (value?.serial ?? 0) + 1 }))
+    setScreenRequest({ scope: screenScope, serial: ++screenRequestSerial.current, browser: screenRunning })
   }
 
   const takeOverScreen = () => {
     if (!screenScope) {return}
     openWorkspace('workbench')
-    setScreenRequest(value => ({ scope: screenScope, serial: (value?.serial ?? 0) + 1, take: true, browser: true }))
+    setScreenRequest({ scope: screenScope, serial: ++screenRequestSerial.current, take: true, browser: true })
   }
 
   const openAgentComputer = () => {
     if (!screenScope) {return}
     setPanelFocus(undefined)
     openWorkspace('workbench')
-    setScreenRequest(value => ({ scope: screenScope, serial: (value?.serial ?? 0) + 1, browser: true }))
+    setScreenRequest({ scope: screenScope, serial: ++screenRequestSerial.current, browser: true })
   }
 
   const openThreads = (rootId?: string) => {
@@ -11913,7 +11914,7 @@ function MatrixAccountView({
               screenTakeRequest={
                 screenRequest && screenRequest.scope === screenScope && screenRequest.take ? screenRequest.serial : undefined
               }
-              screenTransport={deskEligible && screenShown ? screenTransport ?? undefined : undefined}
+              screenTransport={deskEligible && screenShown ? screenTransport : null}
               snapshot={snapshot}
               terminalRequest={terminalRequest}
               windowControls={

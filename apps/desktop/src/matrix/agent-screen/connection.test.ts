@@ -92,4 +92,16 @@ describe('screen connection', () => {
     state = agentScreenReduce(state, { type: 'disconnected', code: 4401, clean: false, at: 300 })
     expect(state).toMatchObject({ conn: 'error', sessionId: undefined, authRetries: 3, problem: 'stream_lost' })
   })
+
+  it('bounds rapid 4401 reconnects even when every RFB handshake briefly succeeds', () => {
+    let state = AGENT_SCREEN_INITIAL
+    for (let i = 0; i < 3; i++) {
+      state = agentScreenReduce(state, { type: 'attach', manual: false })
+      state = agentScreenReduce(state, { type: 'minted', mode: 'watch', sessionId: String(i), status: agent, at: i * 1000 })
+      state = agentScreenReduce(state, { type: 'connected' })
+      state = agentScreenReduce(state, { type: 'disconnected', code: 4401, clean: false, at: i * 1000 + 100 })
+    }
+    expect(state).toMatchObject({ conn: 'error', authRetries: 3, problem: 'stream_lost' })
+    expect(agentScreenReduce(state, { type: 'attach', manual: true }).authRetries).toBe(0)
+  })
 })

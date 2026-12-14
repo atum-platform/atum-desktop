@@ -205,6 +205,29 @@ describe('owner screen bridge and transport', () => {
     expect(await pending).toEqual(statusResult)
   })
 
+  it('reads the RPC token at open, rotates the actual refused token once, and stops on a second 4401', async () => {
+    const { bridge, matrixDevice, refreshToken, sockets } = setup()
+    matrixDevice.mockReturnValueOnce({ userId, deviceId, accessToken: 'rotated' })
+      .mockReturnValue({ userId, deviceId, accessToken: 'refreshed' })
+    refreshToken.mockResolvedValueOnce('refreshed')
+    const pending = bridge.request({ roomId, request: { op: 'status', agentPrincipal } })
+    for (const [index, token] of ['rotated', 'refreshed'].entries()) {
+      await vi.waitFor(() => expect(sockets[index]?.send).toHaveBeenCalledOnce())
+      expect(JSON.parse(sockets[index]!.send.mock.calls[0]![0]).accessToken).toBe(token)
+      sockets[index]!.dispatchEvent(new CloseEvent('close', { code: 4401 }))
+    }
+    expect(await pending).toHaveProperty('error')
+    expect(refreshToken).toHaveBeenCalledExactlyOnceWith('rotated')
+    expect(sockets).toHaveLength(2)
+  })
+
+  it('sends nothing if the device changes while the RPC socket is dialing', async () => {
+    const { bridge, matrixDevice, sockets } = setup()
+    matrixDevice.mockReturnValueOnce({ userId, deviceId: 'OTHER', accessToken })
+    expect(await bridge.request({ roomId, request: { op: 'status', agentPrincipal } })).toEqual({ error: 'forbidden' })
+    expect(sockets[0]!.send).not.toHaveBeenCalled()
+  })
+
   it('pulls the freshest access token at stream socket open and refreshes on 4401 stream close', async () => {
     const { bridge, matrixDevice, refreshToken, respond, sockets, stop } = setup()
     const open = freshOpen()
