@@ -322,6 +322,8 @@ describe('atum.voice-transcript/1 frozen contract vectors', () => {
 
       const winner = selectWinningVoiceTranscript(candidates, { targetEventId: '$audio_voice_001' })
       expect(winner?.eventId).toBe('$transcript_retry_ready')
+      const { type: _type, ...missingType } = candidates[0]!
+      expect(selectWinningVoiceTranscript([missingType])).toBeNull()
       expect(winner?.payload).toEqual({ v: 1, status: 'ready', text: 'Confirmed for Tuesday.' })
       expect(candidates.filter(c => isVoiceTranscriptNoticeContent(c.content)).map(c => c.event_id)).toEqual([
         '$transcript_retry_ready',

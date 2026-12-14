@@ -3,7 +3,6 @@ import { EventType, M_POLL_START, type MatrixEvent, MsgType, RelationType, type 
 import { MATRIX_ROOM_PREVIEW_MAX, type MatrixRoomPreview } from '../../shared/matrix'
 import { matrixCompanyPresentationClaimed } from '../../shared/matrix-company-presentation'
 import { matrixProgressMarker } from '../../shared/matrix-progress-marker'
-import { isVoiceTranscriptNoticeContent } from '../../shared/matrix-voice-transcript'
 import { isWorkLearningProtocolEvent } from '../../shared/work-question'
 
 import { matrixMentionScanText } from './matrix-mentions'
@@ -11,6 +10,7 @@ import { companyPresentationOf, removedWorkingLine, shownContent } from './messa
 import { isOpaqueMatrixId, matrixPersonName } from './person-name'
 import { matrixPollStart } from './poll/model'
 import { matrixRoomTimelineEvents } from './threads'
+import { isVoiceTranscriptEvent } from './voice-transcript-events'
 
 /**
  * What a chat's row in the chat list says about it (launch night, Element's room list): the
@@ -98,22 +98,11 @@ function isHiddenWorkLearningEvent(event: MatrixEvent): boolean {
   )
 }
 
-function isHiddenVoiceTranscriptEvent(event: MatrixEvent): boolean {
-  if (event.isDecryptionFailure() || event.isRedacted() || event.localRedactionEvent()) {
-    return false
-  }
-
-  return (
-    isVoiceTranscriptNoticeContent(event.getOriginalContent()) ||
-    isVoiceTranscriptNoticeContent(event.getContent())
-  )
-}
-
 /** An event a person sees as a message: a room message, a sticker, or one not decrypted (yet,
  * or once deleted, when an encrypted event no longer says what it was). Decrypted, an event
  * is what it says it is: a reaction or a call event is never a message. */
 function messageLike(event: MatrixEvent): boolean {
-  if (isHiddenWorkLearningEvent(event) || isHiddenVoiceTranscriptEvent(event)) {
+  if (isHiddenWorkLearningEvent(event) || isVoiceTranscriptEvent(event)) {
     return false
   }
 
@@ -386,7 +375,7 @@ export function matrixMutedDirectMentions(
     const sender = event.getSender()
 
     if (!sender || sender === ownUserId || ignored.has(sender) || event.getType() !== EventType.RoomMessage ||
-      isHiddenWorkLearningEvent(event) || isHiddenVoiceTranscriptEvent(event) || event.isRelation(RelationType.Replace) || event.isRedacted()) {
+      isHiddenWorkLearningEvent(event) || isVoiceTranscriptEvent(event) || event.isRelation(RelationType.Replace) || event.isRedacted()) {
       continue
     }
 

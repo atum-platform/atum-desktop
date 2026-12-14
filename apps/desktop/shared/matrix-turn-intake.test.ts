@@ -182,7 +182,14 @@ describe("a reply's own words", () => {
           'io.atum.voice_transcript': { v: 1, status: 'ready', text: 'Hello' }
         }
       })
-    ).toEqual({ turn: false, reason: 'relation' })
+    ).toEqual({ turn: false, reason: 'marker' })
+
+    expect(matrixTurnIntake({
+      type: 'm.room.message',
+      redacted: false,
+      wireRelation: { rel_type: 'm.thread', event_id: '$root' },
+      content: { msgtype: 'm.text', body: 'Hidden', 'io.atum.voice_transcript': null }
+    })).toEqual({ turn: false, reason: 'marker' })
 
     // Future v2 or malformed `m.text` without relation still fail-closed via `io.atum.voice_transcript`
     expect(

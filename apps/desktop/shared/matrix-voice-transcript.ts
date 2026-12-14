@@ -314,18 +314,12 @@ export function parseVoiceTranscriptContent(content: unknown): ParsedMatrixVoice
 }
 
 /** Strictly parses a Matrix event envelope against `atum.voice-transcript/1`. */
-export function parseVoiceTranscriptEvent(
-  event: unknown,
-  options?: { allowOmittedType?: boolean }
-): ParsedMatrixVoiceTranscriptEvent | null {
+export function parseVoiceTranscriptEvent(event: unknown): ParsedMatrixVoiceTranscriptEvent | null {
   if (!isRecord(event) || hasForbiddenFieldDeep(event)) {
     return null
   }
 
-  const hasType = Object.hasOwn(event, 'type')
-  const eventType = hasType ? event.type : options?.allowOmittedType ? MATRIX_VOICE_TRANSCRIPT_EVENT_TYPE : undefined
-
-  if (eventType !== MATRIX_VOICE_TRANSCRIPT_EVENT_TYPE) {
+  if (own(event, 'type') !== MATRIX_VOICE_TRANSCRIPT_EVENT_TYPE) {
     return null
   }
 
@@ -414,7 +408,7 @@ export function selectWinningVoiceTranscript(
   let winner: ParsedMatrixVoiceTranscriptEvent | null = null
 
   for (const raw of candidates) {
-    const parsed = parseVoiceTranscriptEvent(raw, { allowOmittedType: true })
+    const parsed = parseVoiceTranscriptEvent(raw)
 
     if (!parsed) {
       continue
@@ -437,7 +431,7 @@ export function indexWinningVoiceTranscripts(candidates: Iterable<unknown>): Map
   const winners = new Map<string, ParsedMatrixVoiceTranscriptEvent>()
 
   for (const raw of candidates) {
-    const parsed = parseVoiceTranscriptEvent(raw, { allowOmittedType: true })
+    const parsed = parseVoiceTranscriptEvent(raw)
 
     if (!parsed) {
       continue

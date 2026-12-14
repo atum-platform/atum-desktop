@@ -162,16 +162,14 @@ export function isRetryablePendingBubbleEvent(event: MatrixEvent, ownUserId: str
     return false
   }
 
-  if (event.isRelation(RelationType.Replace)) {
+  if (event.isRelation(RelationType.Replace) || isVoiceTranscriptNoticeContent(event.getOriginalContent())) {
     return false
   }
 
   const eventType = event.getType()
 
   if (eventType === EventType.RoomMessage) {
-    const original = event.getOriginalContent()
-
-    return !isWorkLearningProtocolEvent(original) && !isVoiceTranscriptNoticeContent(original)
+    return !isWorkLearningProtocolEvent(event.getOriginalContent())
   }
 
   if (eventType === EventType.Sticker || (eventType !== undefined && M_POLL_START.matches(eventType))) {

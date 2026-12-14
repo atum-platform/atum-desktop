@@ -3,7 +3,6 @@ import {
   type MatrixClient,
   type MatrixEvent,
   MsgType,
-  NotificationCountType,
   Preset,
   RelationType,
   type Room
@@ -54,6 +53,7 @@ import { roomPredecessor, roomSuccessor } from './room-upgrade'
 import { teamSpaceAccountKey, teamSpaceKey } from './team-space/keys'
 import { $companyPrivateCos } from './team-space/private-cos-store'
 import { matrixContiguousTimelineEvents, matrixRoomTimelineEvents } from './threads'
+import { visibleNotificationCounts } from './voice-transcript-events'
 
 declare module 'matrix-js-sdk' {
   interface RoomAccountDataEvents {
@@ -344,6 +344,7 @@ export function conversationRoom(
   // compatibility timeline once so thread enumeration is not repeated for every row field.
   const timeline = room.getLiveTimeline()
   const timelineEvents = matrixRoomTimelineEvents(room, timeline, matrixContiguousTimelineEvents(timeline), roster?.directRooms)
+  const counts = visibleNotificationCounts(room, own, timelineEvents, roster?.projectEvent)
 
   const successor = roomSuccessor(client, room)
   const predecessor = roomPredecessor(client, room)
@@ -378,12 +379,12 @@ export function conversationRoom(
     appGroup,
     legacyAppBotMoved: legacyAppBotMoved(room),
     // The server's counts, threads included (the SDK keeps a thread's apart once threads are on).
-    unreadNotifications: room.getUnreadNotificationCount(NotificationCountType.Total),
+    unreadNotifications: counts.unreadNotifications,
     // A muted Team Space room has no server highlight count (Matrix's mute silences everything); its
     // direct mentions still badge, as in a Mattermost muted channel.
     highlights: (companyChannel || companyConversation) && notificationMode?.mode === 'nothing' && own
       ? matrixMutedDirectMentions(room, own, ignored, timelineEvents, roster?.projectEvent)
-      : room.getUnreadNotificationCount(NotificationCountType.Highlight),
+      : counts.highlights,
     ...(companyChannel && own && canMentionMatrixRoom(room, own) ? { canMentionRoom: true } : {}),
     unread: own ? matrixRoomUnread(room, own, ignored, timelineEvents, roster?.projectEvent) : false,
     favourite: Object.hasOwn(room.tags, 'm.favourite'),

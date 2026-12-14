@@ -2,6 +2,7 @@ import { type MatrixEvent, RelationType, type Room } from 'matrix-js-sdk'
 
 import { canMentionMatrixRoom } from './conversations'
 import { shownContent } from './message'
+import { isVoiceTranscriptEvent } from './voice-transcript-events'
 
 export type MatrixAttentionKind = 'mention' | 'thread_reply'
 
@@ -22,6 +23,7 @@ export function matrixEventThreadRoot(event: MatrixEvent): string | undefined {
 
 /** The Activity inbox and notification gate share this exact intentional-mention rule. */
 export function matrixEventMentionsViewer(event: MatrixEvent, room: Room, userId: string): boolean {
+  if (isVoiceTranscriptEvent(event)) {return false}
   const mentions = record(shownContent(event).content['m.mentions'])
   const direct = Array.isArray(mentions?.user_ids) && mentions.user_ids.includes(userId)
   const sender = event.getSender()
@@ -37,6 +39,7 @@ export function matrixEventAttentionKind(
   room: Room,
   userId: string
 ): MatrixAttentionKind | undefined {
+  if (isVoiceTranscriptEvent(event)) {return undefined}
   if (matrixEventMentionsViewer(event, room, userId)) {
     return 'mention'
   }

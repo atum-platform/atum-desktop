@@ -1594,6 +1594,40 @@ describe('voice transcript sidecar projection (atum.voice-transcript/1)', () => 
   const testRoom = (roomId = '!room:test') =>
     new Room(roomId, createClient({ baseUrl: 'https://test.invalid', userId: '@owner:test' }), '@owner:test')
 
+  it('ignores carrier edits on an ordinary message, including a marker inside m.new_content', () => {
+    const message = new MatrixEvent({
+      type: EventType.RoomMessage, sender: '@owner:test', event_id: '$text',
+      content: { body: 'Original', msgtype: 'm.text' }
+    })
+    const marker = { 'io.atum.voice_transcript': null }
+    for (const nested of [false, true]) {
+      message.makeReplaced(new MatrixEvent({
+        type: EventType.RoomMessage, sender: '@owner:test', event_id: '$edit',
+        content: {
+          ...(!nested ? marker : {}),
+          'm.relates_to': { rel_type: 'm.replace', event_id: '$text' },
+          'm.new_content': { body: 'Hidden', msgtype: 'm.text', ...(nested ? marker : {}) }
+        }
+      }))
+      expect(matrixMessage(message, '@owner:test', new Set())?.body).toBe('Original')
+    }
+  })
+
+  it('rejects a thread or foreign target and forbidden metadata outside the content', () => {
+    const room = testRoom()
+    const audio = voiceAudio('$audio')
+    const thread = voiceAudio('$audio')
+    thread.getOriginalContent()['m.relates_to'] = { rel_type: 'm.thread', event_id: '$root' }
+    const valid = transcriptNotice('$valid', '$audio', { v: 1, status: 'ready', text: 'Visible' }, 10)
+    const invalid = transcriptNotice('$bad', '$audio', { v: 1, status: 'failed' }, 20)
+    invalid.event.unsigned = { extra: { formatted_body: 'forbidden' } }
+    const map = indexMatrixVoiceTranscripts(room, new Set(), { events: [audio, valid, invalid] })
+    expect(map.get('$audio')?.eventId).toBe('$valid')
+    for (const target of [thread, voiceAudio('$audio', '!elsewhere:test')]) {
+      expect(matrixMessage(target, '@owner:test', new Set(), room, false, true, false, map)?.voiceTranscript).toBeUndefined()
+    }
+  })
+
   it('attaches winning transcript to m.audio across out-of-order arrival, retries, and tie-breakers', async () => {
     const room = testRoom()
     // Transcript arrives BEFORE the m.audio event in the timeline (out-of-order), plus retry & tie-break.
@@ -1617,6 +1651,16 @@ describe('voice transcript sidecar projection (atum.voice-transcript/1)', () => 
     for (const sidecar of [earlyFailed, tieZ, tieA, ignoredV2]) {
       expect(matrixMessage(sidecar, '@owner:test', new Set(), room, false, true)).toBeNull()
     }
+  })
+
+  it('folds an SDK reference even when the carrier is outside the loaded timeline', async () => {
+    const room = testRoom()
+    const audio = voiceAudio('$audio')
+    await room.addLiveEvents([audio], { addToState: false })
+    const notice = transcriptNotice('$indexed', '$audio', { v: 1, status: 'ready', text: 'From relations' }, 1010)
+    room.relations.aggregateChildEvent(notice)
+    expect(room.getLiveTimeline().getEvents()).not.toContain(notice)
+    expect(indexMatrixVoiceTranscripts(room, new Set()).get('$audio')?.eventId).toBe('$indexed')
   })
 
   it('resolves late-decrypted audio and transcript events via projectEvent pass without relations index', async () => {

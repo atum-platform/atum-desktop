@@ -83,6 +83,12 @@ export function matrixTurnIntake(event: MatrixTurnIntakeEvent): MatrixTurnIntake
     return { turn: false, reason: 'redacted' }
   }
 
+  // The cloud listener also admits the 'thread' result to send an explanatory notice.
+  // A carrier must never reach that path, even with a malformed or wire-only relation.
+  if (isVoiceTranscriptNoticeContent(event.content)) {
+    return { turn: false, reason: 'marker' }
+  }
+
   // The relation an encrypted event shows the server, else the one inside it. Either one
   // being something other than a plain reply refuses the event: a client cannot hide an
   // edit or a thread inside the ciphertext behind a harmless clear-text relation.
@@ -136,7 +142,7 @@ export function matrixTurnIntake(event: MatrixTurnIntakeEvent): MatrixTurnIntake
   }
 
   // A local-path question already ran on the Mac that sent it (the fence, invocation.ts).
-  if (event.content[MATRIX_TURN_KEY] !== undefined || isVoiceTranscriptNoticeContent(event.content)) {
+  if (event.content[MATRIX_TURN_KEY] !== undefined) {
     return { turn: false, reason: 'marker' }
   }
 

@@ -2749,6 +2749,24 @@ describe('isolated Matrix composition', () => {
     await waitFor(() => expect(window.document.querySelector('[data-matrix-answer-menu]')).toBeNull())
   })
 
+  it('shows a late plain-audio transcript on the original file card without enabling downloads', async () => {
+    const { emit } = fixture()
+    await screen.findByRole('button', { name: 'Continue with Google' })
+    const state = promotedMainSnapshot()
+    const audio = {
+      id: '$plain-audio', sender: '@peer:test', body: 'memo.m4a', timestamp: 1000, own: false,
+      encrypted: true, decryptionFailed: false, pending: false, failed: false, attachment: false
+    }
+    emit({ ...state, messages: [audio] })
+    await screen.findByText('memo.m4a')
+    emit({ ...state, messages: [{
+      ...audio, voiceTranscript: { status: 'ready', text: '**Literal**', eventId: '$notice', originServerTs: 1010 }
+    }] })
+    const card = (await screen.findByText('**Literal**')).closest('[data-matrix-file-card]')
+    expect(card?.textContent).toContain('memo.m4a')
+    expect(card?.querySelectorAll('button')).toHaveLength(1)
+  })
+
   it('offers the one voice-note mic beside Send in a people composer, with or without a draft', async () => {
     const { bridge, emit } = fixture()
     await screen.findByRole('button', { name: 'Continue with Google' })

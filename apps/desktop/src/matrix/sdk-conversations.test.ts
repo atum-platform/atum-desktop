@@ -153,6 +153,46 @@ it('projects one missing-key display retry through the actual SDK without changi
   }
 })
 
+it('folds late-decrypted audio and its reference into one live row without another selection', async () => {
+  vi.useFakeTimers()
+  try {
+    const f = await fixture()
+    const selected = f.client.getRoom('!first:test')!
+    const encrypted = (id: string, sender: string, ts: number) => {
+      const event = new MatrixEvent({
+        type: EventType.RoomMessageEncrypted, event_id: id, room_id: selected.roomId, sender,
+        origin_server_ts: ts, content: { algorithm: 'm.megolm.v1.aes-sha2', ciphertext: id }
+      })
+      vi.spyOn(event, 'isDecryptionFailure').mockReturnValue(true)
+      vi.spyOn(event, 'decryptionFailureReason', 'get').mockReturnValue(DecryptionFailureCode.MEGOLM_UNKNOWN_INBOUND_SESSION_ID)
+      return event
+    }
+    const audio = encrypted('$audio', alice, 1000)
+    const notice = encrypted('$notice', bob, 1010)
+    await selected.addLiveEvents([audio, notice], { addToState: true })
+    vi.spyOn(f.client, 'decryptEventIfNeeded').mockImplementation(retry =>
+      retry.getId() === '$audio'
+        ? decryptReportFixture(retry, EventType.RoomMessage, 'memo.m4a', { msgtype: 'm.audio' })
+        : decryptReportFixture(retry, EventType.RoomMessage, 'Hidden', {
+            msgtype: 'm.notice',
+            'm.relates_to': { rel_type: 'm.reference', event_id: '$audio' },
+            'io.atum.voice_transcript': { v: 1, status: 'ready', text: 'Recovered' }
+          })
+    )
+    await f.sdk.command({ kind: 'select', roomId: selected.roomId })
+    await vi.advanceTimersByTimeAsync(MATRIX_TIMELINE_KEY_RETRY_MS + 40)
+    expect(f.latest().messages.filter(message => ['$audio', '$notice'].includes(message.id))).toMatchObject([
+      { id: '$audio', own: true, voiceTranscript: { status: 'ready', text: 'Recovered' } }
+    ])
+    expect(f.latest().rooms.find(room => room.id === selected.roomId)).toMatchObject({
+      unread: false, preview: { kind: 'audio', at: 1000 }
+    })
+    await f.sdk.stop()
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
 async function groupRecentFixture() {
   const f = await fixture()
 

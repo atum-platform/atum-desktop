@@ -1145,7 +1145,9 @@ function MatrixEventMessageBubble({ row }: { row: MatrixEventMetadata }) {
 
   const ready = Boolean(action?.composer?.ready)
   const assistantChat = Boolean(action?.room.assistant && action.assistantEligible)
-  const text = botApi?.photo || message.attachment || message.redacted ? '' : message.body
+  // Plain m.audio lacks the voice marker and is deliberately not a downloadable attachment.
+  const transcript = message.voiceTranscript?.status !== 'empty' ? message.voiceTranscript : undefined
+  const text = botApi?.photo || message.attachment || transcript || message.redacted ? '' : message.body
 
   // Matrix's own features act on a message the server has (never a local echo, a local turn
   // still on its way, an unreadable or a deleted message), in a chat you are in, encrypted or
@@ -1674,15 +1676,13 @@ function MatrixEventMessageBubble({ row }: { row: MatrixEventMetadata }) {
               />
               {bubbleMeta && <div className="flex justify-end" data-matrix-meta-after>{bubbleMeta}</div>}
             </>
-          ) : message.attachment && !message.decryptionFailed ? (
+          ) : (message.attachment || transcript) && !message.decryptionFailed ? (
             <MatrixFileCard
               action={
-                settled ? <MatrixFileSave name={message.body} onSave={() => eventCommand('download')} /> : undefined
+                settled && message.attachment ? <MatrixFileSave name={message.body} onSave={() => eventCommand('download')} /> : undefined
               }
               footer={
-                message.voiceTranscript && message.voiceTranscript.status !== 'empty' ? (
-                  <MatrixVoiceTranscriptInline key={message.voiceTranscript.eventId} transcript={message.voiceTranscript} />
-                ) : undefined
+                transcript ? <MatrixVoiceTranscriptInline key={transcript.eventId} transcript={transcript} /> : undefined
               }
               meta={bubbleMeta}
               name={message.body}

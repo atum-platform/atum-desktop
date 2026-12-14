@@ -1,4 +1,4 @@
-import { createClient, EventType, MatrixEvent, Room } from 'matrix-js-sdk'
+import { createClient, EventType, MatrixEvent, NotificationCountType, Room } from 'matrix-js-sdk'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { requireMatrixSessionChoice } from '../../electron/matrix/model-session'
@@ -66,6 +66,31 @@ function createdState(create: { mock: { calls: unknown[][] } }, call: number) {
 afterEach(() => vi.restoreAllMocks())
 
 describe('Matrix-owned conversations', () => {
+  it('discounts only unread transcript pushes, including projected late decrypts, from SDK counters', async () => {
+    const { client, room } = fixture()
+    const incoming = (id: string, content: Record<string, unknown>, type: string = EventType.RoomMessage) =>
+      new MatrixEvent({ type, room_id: room.roomId, sender: bob, event_id: id, origin_server_ts: 10, content })
+    const raw = incoming('$late', { ciphertext: 'pending' }, EventType.RoomMessageEncrypted)
+    vi.spyOn(raw, 'isDecryptionFailure').mockReturnValue(true)
+    const carrier = incoming('$late', {
+      msgtype: 'm.text', body: 'Hidden', 'm.mentions': { user_ids: [alice] }, 'io.atum.voice_transcript': null
+    })
+    const silent = incoming('$silent', { msgtype: 'm.notice', body: 'Silent', 'io.atum.voice_transcript': { v: 2 } })
+    await room.addLiveEvents([raw, silent], { addToState: false })
+    raw.setPushDetails({ notify: true, tweaks: { highlight: true } })
+    silent.setPushDetails({ notify: false, tweaks: { highlight: false } })
+    room.setUnreadNotificationCount(NotificationCountType.Total, 1)
+    room.setUnreadNotificationCount(NotificationCountType.Highlight, 1)
+    const roster = { projectEvent: (event: MatrixEvent) => event === raw ? carrier : event }
+    expect(conversationRoom(client, room, roster)).toMatchObject({ unread: false, unreadNotifications: 0, highlights: 0 })
+    await room.addLiveEvents([incoming('$visible', { msgtype: 'm.text', body: 'Keep me' })], { addToState: false })
+    room.setUnreadNotificationCount(NotificationCountType.Total, 2)
+    room.setUnreadNotificationCount(NotificationCountType.Highlight, 2)
+    expect(conversationRoom(client, room, roster)).toMatchObject({
+      unread: true, unreadNotifications: 1, highlights: 1, preview: { text: 'Keep me' }
+    })
+  })
+
   it('projects dialogue for the untyped managed signup shape without declaring partial history empty', async () => {
     const { client, room, state } = fixture({ encrypted: false })
     room.currentState.setStateEvents([

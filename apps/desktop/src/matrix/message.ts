@@ -55,6 +55,7 @@ import { matrixReplyRoot } from './reply-relation'
 import { matrixRichMedia } from './rich-media'
 import { withinPersonHtmlLimit } from './rich-text/limits'
 import { parseCompanyBoardLink } from './team-space/board-link-target'
+import { isVoiceTranscriptEvent } from './voice-transcript-events'
 
 /** People named on one reaction's tip, at most. */
 const REACTION_SENDERS_MAX = 20
@@ -234,7 +235,9 @@ function usableReplacement(replacement: MatrixEvent | undefined, event: MatrixEv
     replacement.isDecryptionFailure() ||
     replacement.isRedacted() ||
     replacement.status === EventStatus.CANCELLED ||
-    replacement.getType() !== EventType.RoomMessage
+    replacement.getType() !== EventType.RoomMessage ||
+    isVoiceTranscriptEvent(replacement) ||
+    isVoiceTranscriptNoticeContent(replacement.getOriginalContent()['m.new_content'])
   ) {
     return false
   }
@@ -524,22 +527,17 @@ function voiceTranscriptEnvelope(
 
   const original = event.getOriginalContent()
 
-  if (!isVoiceTranscriptNoticeContent(original)) {
+  if (!isVoiceTranscriptNoticeContent(original) || event.isRelation(RelationType.Replace) || event.isRelation(RelationType.Thread)) {
     return undefined
   }
 
+  // Preserve extra envelope fields for the contract's recursive forbidden-key check.
+  // Use the original decrypted content, never the SDK's effective (edited) content.
   const stateKey = event.getStateKey()
-  const rawStateKey = Object.hasOwn(event.event ?? {}, 'state_key')
-    ? (event.event as { state_key?: unknown }).state_key
-    : undefined
-
   return {
+    ...event.event,
     type: event.getType(),
-    event_id: event.getId(),
-    origin_server_ts: event.getTs(),
-    ...(eventRoomId !== undefined ? { room_id: eventRoomId } : {}),
-    ...(sender !== undefined ? { sender } : {}),
-    ...(stateKey !== undefined || rawStateKey !== undefined ? { state_key: stateKey ?? rawStateKey } : {}),
+    ...(stateKey !== undefined ? { state_key: stateKey } : {}),
     content: original
   }
 }
@@ -724,7 +722,7 @@ export function matrixMessage(
 
   // An edit is not a message of its own: it changes the one it replaces (below), as a
   // reaction decorates one. Neither ever shows as a bubble, even unreadable.
-  if (event.isRelation(RelationType.Replace)) {
+  if (event.isRelation(RelationType.Replace) || isVoiceTranscriptEvent(event)) {
     return null
   }
 
@@ -769,13 +767,6 @@ export function matrixMessage(
   // Markers and relations come from the message as first sent; only what it shows follows
   // its sender's latest edit.
   const original = event.getOriginalContent()
-
-  // Fail-closed suppression (`atum.voice-transcript/1`): any event whose content carries
-  // own key `io.atum.voice_transcript` (valid, malformed, or future v > 1) never renders
-  // as a standalone chat bubble.
-  if (!failed && isVoiceTranscriptNoticeContent(original)) {
-    return null
-  }
 
   if (!failed && eventType === EventType.RoomMessage && isWorkLearningProtocolEvent(original)) {
     return null
@@ -855,6 +846,11 @@ export function matrixMessage(
     !failed &&
     eventType === EventType.RoomMessage &&
     original.msgtype === MsgType.Audio &&
+    !event.isState() &&
+    (!room || event.getRoomId() === room.roomId) &&
+    relation?.rel_type !== RelationType.Thread &&
+    record(original['m.relates_to'])?.rel_type !== RelationType.Thread &&
+    (!event.threadRootId || event.isThreadRoot) &&
     id.startsWith('$')
       ? voiceTranscripts
         ? voiceTranscripts.get(id)
