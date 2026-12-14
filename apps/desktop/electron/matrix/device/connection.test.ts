@@ -176,6 +176,7 @@ function harness(
     log?: string[]
     refreshRegistration?: () => Promise<void>
     hello?: () => DeviceHelloFacts
+    random?: () => number
   } = {}
 ) {
   const hub = controller()
@@ -254,7 +255,7 @@ function harness(
         capabilities: { terminal: true, files: true, computer: { available: true } }
       })),
     sink,
-    random: () => 0.5,
+    random: options.random ?? (() => 0.5),
     setTimer: (callback, ms) => {
       const timer = { ms, at: clock + ms, callback, cleared: false }
       timers.push(timer)
@@ -347,6 +348,7 @@ function harness(
     timers,
     due,
     advance,
+    elapsed: () => clock,
     connection,
     enrollment,
     frames,
@@ -1430,10 +1432,11 @@ describe('legacy Hello fallback on 4400 schema rejection', () => {
     return { connectionId, challenge, hello }
   }
 
-  it('downgrades cleanly for a strict legacy 1.1 hub rejecting sources, workspaceProtocol, and chatGptRelayMaxBytes', async () => {
+  it.each(['cold start', 'rollback'])('reaches a strict legacy hub within 15s on %s at maximum jitter', async scenario => {
     const sources = { messages: 'ready', browser: 'off', location: 'off', folders: 'off' } as const
 
     const h = harness({
+      random: () => 1 - Number.EPSILON,
       hello: () => ({
         sourceProtocol: 1,
         sources,
@@ -1445,9 +1448,18 @@ describe('legacy Hello fallback on 4400 schema rejection', () => {
     })
 
     h.connection.start()
-    h.sockets[0]!.open()
+    if (scenario === 'rollback') {
+      await h.handshake(h.sockets[0]!)
+      h.connection.suspend()
+      h.connection.resume()
+      // The first redial can race the replacement hub binding its socket.
+      h.sockets.at(-1)!.onerror?.({})
+      h.advance(h.due()[0]!.ms)
+    }
+    let socket = h.sockets.at(-1)!
+    socket.open()
     await settle()
-    expect(h.sockets[0]!.last('Hello')!.body).toMatchObject({
+    expect(socket.last('Hello')!.body).toMatchObject({
       sourceProtocol: 1,
       sources,
       workspaceProtocol: 1,
@@ -1455,14 +1467,13 @@ describe('legacy Hello fallback on 4400 schema rejection', () => {
     })
 
     // Strict 1.1 hub rejects any Hello containing unknown extension fields with 4400.
-    let socket = h.sockets[0]!
-
     while (Object.keys(socket.last('Hello')!.body).some(key => !legacyKeys.includes(key))) {
       socket = await rejectAndRedial(h)
     }
 
-    expect(h.sockets).toHaveLength(4)
+    expect(h.sockets).toHaveLength(scenario === 'rollback' ? 6 : 4)
     const { hello } = await completeHandshakeOnOpenSocket(h, socket)
+    expect(h.elapsed()).toBeLessThan(15_000)
     expect(Object.keys(hello.body).sort()).toEqual(legacyKeys)
     expect(hello.body.sourceProtocol).toBeUndefined()
     expect(hello.body.sources).toBeUndefined()
