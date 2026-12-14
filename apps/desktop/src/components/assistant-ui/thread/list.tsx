@@ -31,12 +31,28 @@ import { MessageRenderBoundary } from '../message-render-boundary'
 
 type ThreadMessageComponents = ComponentProps<typeof ThreadPrimitive.MessageByIndex>['components']
 
-export type MessageGroup = { id: string; weight: number } & (
+/**
+ * `id` is the group's first message ID (search reveal, anchors and history paging match on it).
+ * `key` is its React identity when it differs from `id`: a message that changes ID while staying the
+ * same message (an outgoing echo becoming the SDK's pending event, then the server's) keeps one key,
+ * so its turn is never unmounted and remounted.
+ */
+export type MessageGroup = { id: string; key?: string; weight: number } & (
   | { index: number; kind: 'standalone' }
   | { indices: number[]; kind: 'turn' }
 )
 
-export type MessageSignatureRow = readonly [index: number, id: string, role: string, weight: number]
+export type MessageSignatureRow =
+  | readonly [index: number, id: string, role: string, weight: number]
+  | readonly [index: number, id: string, role: string, weight: number, renderKey: string]
+
+/** A message's stable render identity, when the host gives one (`metadata.custom.renderKey`). */
+export function messageRenderKey(message: { metadata?: unknown }): string | undefined {
+  const custom = (message.metadata as { custom?: { renderKey?: unknown } } | undefined)?.custom
+  const key = custom?.renderKey
+
+  return typeof key === 'string' && key ? key : undefined
+}
 
 /** Deterministic primitive tuples keep arbitrary message IDs separate from role and weight. */
 export function serializeMessageSignature(rows: readonly MessageSignatureRow[]): string {
@@ -49,11 +65,12 @@ export function parseMessageSignature(signature: string) {
     return []
   }
 
-  return (JSON.parse(signature) as MessageSignatureRow[]).map(([index, id, role, weight]) => ({
+  return (JSON.parse(signature) as MessageSignatureRow[]).map(([index, id, role, weight, renderKey]) => ({
     id,
     index: Number(index),
     role,
-    weight: Number(weight) || 1
+    weight: Number(weight) || 1,
+    ...(typeof renderKey === 'string' && renderKey ? { renderKey } : {})
   }))
 }
 
@@ -103,15 +120,45 @@ export function buildGroups(signature: string): MessageGroup[] {
   const messages = parseMessageSignature(signature)
 
   const groups: MessageGroup[] = []
+  // Every React key in the list, so a render key can never collide with another group's key (a
+  // retried transaction, or a raw ID that happens to spell one): the later group keeps its own ID.
+  const used = new Set<string>()
+
+  const keyed = (id: string, renderKey: string | undefined, index: number): { key?: string } => {
+    if (renderKey && renderKey !== id && !used.has(renderKey)) {
+      used.add(renderKey)
+
+      return { key: renderKey }
+    }
+
+    if (!used.has(id)) {
+      used.add(id)
+
+      return {}
+    }
+
+    const fallback = `${id}\u0000${index}`
+    used.add(fallback)
+
+    return { key: fallback }
+  }
 
   for (let i = 0; i < messages.length; i++) {
     const message = messages[i]
 
     if (message.role !== 'user') {
-      groups.push({ id: message.id, index: message.index, kind: 'standalone', weight: message.weight })
+      groups.push({
+        id: message.id,
+        ...keyed(message.id, message.renderKey, message.index),
+        index: message.index,
+        kind: 'standalone',
+        weight: message.weight
+      })
 
       continue
     }
+
+    const key = keyed(message.id, message.renderKey, message.index)
 
     const indices = [message.index]
     let weight = message.weight
@@ -121,7 +168,7 @@ export function buildGroups(signature: string): MessageGroup[] {
       indices.push(messages[i].index)
     }
 
-    groups.push({ id: message.id, indices, kind: 'turn', weight })
+    groups.push({ id: message.id, ...key, indices, kind: 'turn', weight })
   }
 
   return groups
@@ -239,9 +286,12 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
 }) => {
   const messageSignature = useAuiState(s =>
     serializeMessageSignature(
-      s.thread.messages.map(
-        (message, index) => [index, message.id, message.role, message.content?.length ?? 1] as const
-      )
+      s.thread.messages.map((message, index): MessageSignatureRow => {
+        const renderKey = messageRenderKey(message)
+        const weight = message.content?.length ?? 1
+
+        return renderKey ? [index, message.id, message.role, weight, renderKey] : [index, message.id, message.role, weight]
+      })
     )
   )
 
@@ -669,7 +719,7 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
                     '[contain-intrinsic-size:auto_37.5rem] [content-visibility:auto]'
                 )}
                 data-transcript-row=""
-                key={group.id}
+                key={group.key ?? group.id}
               >
                 <MessageRenderBoundary resetKey={messageSignature}>
                   {group.kind === 'turn' ? (
@@ -677,9 +727,15 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
                       className="composer-human-ai-pair-container relative flex min-w-0 flex-col gap-(--conversation-turn-gap)"
                       data-slot="aui_turn-pair"
                     >
-                      {group.indices.map(index => (
-                        <ThreadPrimitive.MessageByIndex components={components} index={index} key={index} />
-                      ))}
+                      {/* A full history window can evict its oldest event on sync. Keep the turn's
+                          outgoing bubble mounted even if both its index and its event ID change. */}
+                      {group.indices.map((index, offset) =>
+                        offset === 0 && group.key ? (
+                          <ThreadPrimitive.Unstable_MessageById components={components} key="owner" messageId={group.id} />
+                        ) : (
+                          <ThreadPrimitive.MessageByIndex components={components} index={index} key={index} />
+                        )
+                      )}
                     </div>
                   ) : (
                     <ThreadPrimitive.MessageByIndex components={components} index={group.index} />

@@ -19,6 +19,7 @@ import {
   type MatrixAgentView,
   type MatrixAppMenu,
   type MatrixHermesPrompt,
+  type MatrixMessage,
   type MatrixRoom,
   type MatrixSnapshot,
   type MatrixUiBridge
@@ -51,6 +52,7 @@ import { activeCall, eligibleRoom, fakeCallSource } from '../calls/calls-ui.test
 
 import { $agentPlans, agentPlansKey, beginAgentPlansRead, settleAgentPlansRead } from './agent-plans-store'
 import { MatrixApp } from './app'
+import { parseBotApiMessage } from './app-bots/bot-api'
 import { $assistantCard, $assistantNameOverrides, openAssistantCard } from './assistant-card'
 import { ATUM_LINKS } from './atum-links'
 import { matrixChatCopy } from './chat-copy'
@@ -18726,6 +18728,64 @@ describe("Home's chat (launch night, second wave)", () => {
       expect(ids('See you at 8')).toEqual(['$mine'])
     })
 
+    it('keeps one row and one Seen slot from Send through the pending and synced events: no remount, no height jump', async () => {
+      let sent!: (eventId: string) => void
+
+      const command = vi.fn<MatrixUiBridge['command']>(async input =>
+        input.kind === 'send' ? new Promise(resolve => (sent = resolve)) : null
+      )
+
+      const { emit } = await openChat(groupChat([hi]), command)
+      const words = 'Lunch at noon?'
+
+      typeAndSend(words)
+      await waitFor(() => expect(rows(words)).toHaveLength(1))
+      const before = rows(words)[0]!
+      const turn = before.closest('[data-transcript-row]')!
+      expect(before.dataset.matrixMessageId).toMatch(/^echo-/)
+      // Your newest message holds the Seen line's place from Send, empty and hidden from screen readers.
+      const slot = before.querySelector<HTMLElement>('[data-matrix-seen-slot]')!
+      expect(slot.getAttribute('aria-hidden')).toBe('true')
+      expect(slot.className).toContain('h-4')
+      expect(before.querySelector('[data-matrix-seen]')).toBeNull()
+      const [request] = sends(command)
+      const transactionId = request!.transactionId!
+
+      // The SDK's own pending event takes over: the same node, now naming the pending event.
+      const pendingId = '~!group:test:m1'
+      emit(groupChat([hi, message(pendingId, { body: words, timestamp: Date.now(), pending: true, transactionId })]))
+      await waitFor(() => expect(ids(words)).toEqual([pendingId]))
+      expect(rows(words)[0]).toBe(before)
+      expect(before.querySelector('[data-matrix-seen-slot]')).toBe(slot)
+
+      // The server's event takes over: still the same node and slot, named by the real event ID.
+      emit(groupChat([hi, message('$lunch', { body: words, timestamp: Date.now(), sent: true, transactionId })]))
+      await waitFor(() => expect(ids(words)).toEqual(['$lunch']))
+      await act(async () => sent('$lunch'))
+      expect(rows(words)[0]).toBe(before)
+      expect(before.closest('[data-transcript-row]')).toBe(turn)
+      expect(before.querySelector('[data-matrix-seen-slot]')).toBe(slot)
+      expect(before.querySelector('[data-matrix-seen]')).toBeNull()
+
+      // A reader's receipt fills the reserved slot in place: the faces appear, nothing below moves.
+      emit(groupChat([hi, message('$lunch', { body: words, timestamp: Date.now(), sent: true, transactionId, readBy: [linh.userId] })]))
+      await waitFor(() => expect(before.querySelector('[data-matrix-seen]')).toBeTruthy())
+      expect(rows(words)[0]).toBe(before)
+      expect(before.querySelector('[data-matrix-seen-slot]')).toBe(slot)
+      expect(slot.hasAttribute('aria-hidden')).toBe(false)
+      expect(slot.className).toContain('h-4')
+      expect(slot.querySelector('[data-matrix-seen]')?.getAttribute('aria-label')).toBe('Seen by 1')
+
+      // A reaction can also push an older event out of the SDK's bounded room window.
+      emit(groupChat([message('$lunch', {
+        body: words, timestamp: Date.now(), sent: true, transactionId, readBy: [linh.userId],
+        reactions: [{ key: '👍', count: 1, own: false, senders: [linh.userId] }]
+      })]))
+      await screen.findByRole('button', { name: '👍 1' })
+      expect(rows(words)[0]).toBe(before)
+      expect(before.querySelector('[data-matrix-seen-slot]')).toBe(slot)
+    })
+
     it('never pairs two identical messages by their words: each waits for its own transaction, with no ghost', async () => {
       let count = 0
       const command = vi.fn<MatrixUiBridge['command']>(async input => (input.kind === 'send' ? `$sent-${++count}` : null))
@@ -18982,6 +19042,11 @@ describe("Home's chat (launch night, second wave)", () => {
       const transcript = () => panel.querySelector<HTMLElement>('[data-matrix-thread-transcript]')!
       await waitFor(() => expect(within(transcript()).getByText('Agreed').closest<HTMLElement>('[data-matrix-message-id]')!
         .dataset.matrixMessageId).toMatch(/^echo-/))
+
+      const bubble = rows('Agreed')[0]!
+      const slot = bubble.querySelector('[data-matrix-seen-slot]')
+
+      expect(slot).toBeTruthy()
       // Never in the channel's own transcript.
       expect(rows('Agreed').filter(found => !found.closest('[data-matrix-thread-transcript]'))).toHaveLength(0)
 
@@ -18991,6 +19056,15 @@ describe("Home's chat (launch night, second wave)", () => {
 
       emit(groupChat([decision], { threads: thread([reply, mine]) }))
       await waitFor(() => expect(ids('Agreed')).toEqual(['~reply']))
+      expect(rows('Agreed')[0]).toBe(bubble)
+
+      // The thread window loses its oldest reply as the pending event joins the synced tail.
+      const synced = { ...mine, id: '$reply', pending: false, sent: true as const }
+
+      emit(groupChat([decision], { threads: thread([synced]) }))
+      await waitFor(() => expect(ids('Agreed')).toEqual(['$reply']))
+      expect(rows('Agreed')[0]).toBe(bubble)
+      expect(bubble.querySelector('[data-matrix-seen-slot]')).toBe(slot)
     })
 
     it('hands off a cloud-assistant send to the SDK pending row via transactionId with zero double-message blip (REQ-CHAT-DOUBLE-ECHO-BLIP-01)', async () => {
@@ -19282,6 +19356,20 @@ describe("Home's chat (launch night, second wave)", () => {
       expect(root('$g1').querySelector('[data-matrix-bubble-meta] svg')).toBeNull()
       expect(root('$g2').querySelector('[data-matrix-seen]')).toBeNull()
       expect(root('$g2').querySelector('[data-matrix-bubble-meta] svg')).toBeNull()
+    })
+
+    it('reserves the Seen line only under your newest message: older ones stay compact', async () => {
+      await openChat(groupChat([message('$g1', { sent: true, readBy: [linh.userId] }), message('$g2', { sent: true }), message('$g3', { sent: true })]))
+
+      // An older read message keeps its faces, without a reserved slot; an older unread one has nothing.
+      expect(root('$g1').querySelector('[data-matrix-seen]')).toBeTruthy()
+      expect(root('$g1').querySelector('[data-matrix-seen-slot]')).toBeNull()
+      expect(root('$g2').querySelector('[data-matrix-seen-slot], [data-matrix-seen]')).toBeNull()
+      // The newest: an empty reserved line, invisible to screen readers.
+      const slot = root('$g3').querySelector('[data-matrix-seen-slot]')!
+      expect(slot.getAttribute('aria-hidden')).toBe('true')
+      expect(slot.textContent).toBe('')
+      expect(root('$g3').querySelector('[data-matrix-seen]')).toBeNull()
     })
 
     // Preserve user-visible identity, state and recovery behavior across connection changes.
@@ -21119,8 +21207,7 @@ describe('app bot composer nudge chips (atum.chat-chips/1)', () => {
     dismissible: true
   }
 
-  function chipsFixture(encrypted: boolean) {
-    const command = vi.fn(async () => null)
+  function chipsFixture(encrypted: boolean, command = vi.fn<MatrixUiBridge['command']>(async () => null)) {
     const f = fixture(undefined, 'en', undefined, command)
     const botChips = vi.fn(async () => ({ profile: 'atum.chat-chips/1' as const, revision: 1, cleared: false, chips: [replyChip] }))
     const botChipsDismiss = vi.fn(async () => ({ kind: 'dismissed' as const, revision: 2 }))
@@ -21157,7 +21244,7 @@ describe('app bot composer nudge chips (atum.chat-chips/1)', () => {
     return { f, command, botChips, botChipsDismiss, room }
   }
 
-  function emitDm(f: ReturnType<typeof fixture>, room: MatrixRoom) {
+  function emitDm(f: ReturnType<typeof fixture>, room: MatrixRoom, messages: MatrixMessage[] = []) {
     return f.emit({
       ...signedOut,
       state: 'ready',
@@ -21169,7 +21256,7 @@ describe('app bot composer nudge chips (atum.chat-chips/1)', () => {
         { userId: '@owner:test', name: 'Owner', membership: 'join', canRemove: false },
         { userId: zephyr.bot!.user_id, name: 'Zephyr', membership: 'join', canRemove: false }
       ],
-      messages: [],
+      messages,
       typing: []
     })
   }
@@ -21188,6 +21275,72 @@ describe('app bot composer nudge chips (atum.chat-chips/1)', () => {
     expect(command).not.toHaveBeenCalledWith(expect.objectContaining({ kind: 'send' }))
     // A non-empty draft: the strip steps aside.
     await waitFor(() => expect(screen.queryByRole('group', { name: 'Suggested actions' })).toBeNull())
+  })
+
+  it('keeps the strip mounted through a send in flight (no dock-height blip), and a tap waits the send out', async () => {
+    let sent!: (eventId: string) => void
+    const kinds: string[] = []
+
+    const { f, command, room } = chipsFixture(
+      false,
+      vi.fn<MatrixUiBridge['command']>(async input => {
+        kinds.push(input.kind)
+
+        return input.kind === 'send' ? new Promise(resolve => (sent = resolve)) : null
+      })
+    )
+
+    // The bot's latest answer offers one inline reply: tapping it sends with the box empty.
+    const botId = '33333333-3333-4333-8333-3333333333aa'
+
+    const content = {
+      msgtype: 'm.text',
+      body: 'Pick one',
+      'io.atum.bot_api': { version: 'io.atum.bot_api/1', bot_id: botId, public_message_id: 7 },
+      'io.atum.bot_api.rich': {
+        version: 'io.atum.bot_api.rich/1',
+        bot_id: botId,
+        public_message_id: 7,
+        keyboard: [[{ kind: 'reply', label: 'Yes please', text: 'Yes please' }]]
+      }
+    }
+
+    const botAnswer: MatrixMessage = {
+      id: '$pick',
+      sender: zephyr.bot!.user_id,
+      body: 'Pick one',
+      timestamp: 1,
+      own: false,
+      encrypted: false,
+      decryptionFailed: false,
+      pending: false,
+      failed: false,
+      attachment: false,
+      botApi: parseBotApiMessage({ sender: zephyr.bot!.user_id, own: false, content, formattedBody: undefined, richContent: content })
+    }
+
+    await screen.findByRole('button', { name: 'Continue with Google' })
+    await emitDm(f, room, [botAnswer])
+    const strip = await screen.findByRole('group', { name: 'Suggested actions' })
+    const box = screen.getByRole('textbox', { name: COMPOSER }) as HTMLTextAreaElement
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Yes please' }))
+    await waitFor(() => expect(kinds).toContain('send'))
+    expect(command).toHaveBeenCalledWith(expect.objectContaining({ kind: 'send', body: 'Yes please' }))
+
+    // In flight: the strip is the same node, still there.
+    expect(screen.getByRole('group', { name: 'Suggested actions' })).toBe(strip)
+
+    // A tap mid-send does nothing (it could race the send in flight).
+    fireEvent.click(within(strip).getByRole('button', { name: 'Daily check-in' }))
+    expect(box.value).toBe('')
+
+    await act(async () => sent('$yes'))
+    // Settled: never unmounted and remounted, and a tap fills the box again.
+    expect(screen.getByRole('group', { name: 'Suggested actions' })).toBe(strip)
+    expect(kinds.filter(kind => kind === 'send')).toHaveLength(1)
+    fireEvent.click(within(strip).getByRole('button', { name: 'Daily check-in' }))
+    await waitFor(() => expect(box.value).toBe('Run my daily check-in'))
   })
 
   it('hides a dismissed chip at once and confirms it against the read revision', async () => {

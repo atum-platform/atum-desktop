@@ -15,25 +15,35 @@ const SEEN_AVATARS = 3
  * agent's face is the acknowledgement. This is the only read signal a message carries (owner
  * 2026-11-19: the bubble's Sent/Seen ticks said the same thing twice): a message nobody has read
  * yet shows just its time. Display only: an assistant's receipt never says what its turn is doing.
+ *
+ * `reserve` (your newest message, bubble layout): the line keeps its height before anyone has read
+ * the message, empty and hidden from screen readers, so a receipt arriving later fills the same
+ * place instead of pushing the transcript up (iOS's reserved Seen slot). Older messages stay compact.
  */
 export function MatrixSendState({
   agents,
   assistantChat,
   members,
   message,
-  people
+  people,
+  reserve = false
 }: {
   agents?: readonly MatrixAgentView[]
   assistantChat: boolean
   members?: readonly MatrixMember[]
   message: MatrixMessage
   people: MatrixPeopleContext
+  reserve?: boolean
 }) {
   const chat = useChatCopy()
   const readers = message.readBy ?? []
+  // One line of the avatars' own height, whether or not anyone has read it yet.
+  const slot = reserve ? ' h-4 shrink-0' : ''
 
   if (!readers.length) {
-    return null
+    return reserve ? (
+      <span aria-hidden="true" className={`inline-flex items-center gap-1 text-xs${slot}`} data-matrix-seen-slot="" />
+    ) : null
   }
 
   const shown = readers.slice(0, SEEN_AVATARS)
@@ -41,7 +51,10 @@ export function MatrixSendState({
   const names = readers.map(reader => matrixPersonLine(reader, people)).join(', ')
 
   return (
-    <span className="inline-flex items-center gap-1 text-xs text-(--atum-ink-faint)">
+    <span
+      className={`inline-flex items-center gap-1 text-xs text-(--atum-ink-faint)${slot}`}
+      data-matrix-seen-slot={reserve ? '' : undefined}
+    >
       <Tip label={names}>
         <span
           aria-label={assistantChat ? chat.seen : chat.seenBy(readers.length)}
