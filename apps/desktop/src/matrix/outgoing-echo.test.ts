@@ -7,6 +7,7 @@ import {
   addOutgoingEcho,
   dropOutgoingEchoes,
   type MatrixEchoPlace,
+  matrixMessageRenderKey,
   type MatrixOutgoingEcho,
   pendingOutgoingEchoes,
   settleOutgoingEcho
@@ -140,5 +141,37 @@ describe('your message shows the moment you press Send', () => {
 
     dropOutgoingEchoes([id])
     expect($outgoingEchoes.get()).toEqual([])
+  })
+})
+
+describe('one render identity from Send to the server row', () => {
+  const txn = 'atum-m-0123456789abcdef'
+
+  it('names the echo, the pending SDK event and the synced event alike by the composer transaction', () => {
+    const id = echo('Hi', { transactionId: txn })
+    const echoMessage = pending().pending[0]!
+
+    expect(echoMessage.id).toBe(id)
+    expect(matrixMessageRenderKey(echoMessage, $outgoingEchoes.get())).toBe(`txn:${txn}`)
+    expect(matrixMessageRenderKey(own('~!room:test:m1', 'Hi', 5_001, { pending: true, transactionId: txn }))).toBe(`txn:${txn}`)
+    expect(matrixMessageRenderKey(own('$evt1', 'Hi', 5_002, { transactionId: txn }))).toBe(`txn:${txn}`)
+  })
+
+  it('names a local turn by its turn, from the settled echo through its own event', () => {
+    const turn = '3f2b8c1e-6d0a-4f43-9d1e-2a4c8f0e7b11'
+    const id = echo('Plan my week')
+    settleOutgoingEcho(id, { turnId: turn })
+    const echoMessage = pending().pending[0]!
+
+    expect(matrixMessageRenderKey(echoMessage, $outgoingEchoes.get())).toBe(`turn:${turn}`)
+    expect(matrixMessageRenderKey(own(`local-q-${turn}`, 'Plan my week', 5_001, { turn }))).toBe(`turn:${turn}`)
+    // Main's question event carries its own fixed transaction as well: the turn still names it.
+    expect(matrixMessageRenderKey(own('$q', 'Plan my week', 5_002, { turn, transactionId: `atum-q-${turn}` }))).toBe(`turn:${turn}`)
+  })
+
+  it('keeps the event ID for other people, and for a message with no transaction or turn', () => {
+    expect(matrixMessageRenderKey(own('$theirs', 'Yo', 1, { own: false, transactionId: txn }))).toBeUndefined()
+    expect(matrixMessageRenderKey(own('$reloaded', 'Old', 1))).toBeUndefined()
+    expect(matrixMessageRenderKey(own('$other-device', 'Hi', 1, { transactionId: 'm1700000000.1' }))).toBe('txn:m1700000000.1')
   })
 })
