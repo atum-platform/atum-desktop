@@ -137,7 +137,6 @@ describe('Vietnamese-first P0 copy', () => {
     expect(vi.atum.empty.chips).toEqual({
       summarize: 'Tóm tắt tài liệu này giúp mình.',
       openFile: 'Mở một tệp trên máy',
-      moon: 'Mở Moon xem lá số',
       today: 'Hôm nay mình nên tập trung vào việc gì?'
     })
     expect(vi.atum.workspace.title).toBe('Bảng làm việc')
@@ -211,7 +210,7 @@ describe('Atum namespace coverage across every locale', () => {
     expect(Object.keys(catalog.atum).sort()).toEqual(Object.keys(en.atum).sort())
     expect(typeof catalog.atum.roster.unread(3)).toBe('string')
     expect(typeof catalog.atum.roster.results(3)).toBe('string')
-    expect(Object.keys(catalog.atum.empty.chips)).toHaveLength(4)
+    expect(Object.keys(catalog.atum.empty.chips)).toHaveLength(3)
     expect(catalog.atum.workspace.title.length).toBeGreaterThan(0)
     expect(catalog.dm.signInStorage.length).toBeGreaterThan(0)
     expect(catalog.dm.signInPlatform.length).toBeGreaterThan(0)

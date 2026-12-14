@@ -962,13 +962,12 @@ export interface Translations {
       checkPurchase: string
     }
     empty: {
-      /** Starter chips: summarize/today insert their prompt; openFile and
-       *  moon are typed navigation actions — the local assistant has no tools
-       *  to perform them from text. */
+      /** Starter chips: summarize/today insert their prompt; openFile is a
+       *  typed navigation action — the local assistant has no tools to
+       *  perform it from text. */
       chips: {
         summarize: string
         openFile: string
-        moon: string
         today: string
       }
     }

@@ -904,7 +904,6 @@ export const en: Translations = {
       chips: {
         summarize: 'Summarize this document for me.',
         openFile: 'Open a file on this Mac',
-        moon: 'Take me to Moon',
         today: 'What should I focus on today?'
       }
     },

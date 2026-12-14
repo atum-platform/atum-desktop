@@ -2543,6 +2543,35 @@ describe('isolated Matrix composition', () => {
       roomId: null
     })
 
+    it('names the catalog bot in group notices and keeps an unknown notice body as ordinary text', async () => {
+      const f = fixture()
+      await screen.findByRole('button', { name: 'Continue with Google' })
+      const app = moon({ display_name: '  Luna Pro  ' })
+      const room: MatrixRoom = { id: '!group:test', name: 'Group', membership: 'join', encrypted: false }
+      const message = {
+        sender: app.bot!.user_id, body: 'Original notice', notice: true, timestamp: 1,
+        own: false, encrypted: false, decryptionFailed: false, pending: false, failed: false, attachment: false
+      }
+      const notice = { appId: app.app_id, kind: 'notice' as const, authenticated: true as const }
+      f.emit({
+        ...ready(app), roomId: room.id, rooms: [room],
+        members: [{ userId: message.sender, name: 'Room alias', membership: 'join', canRemove: false }],
+        messages: [
+          { ...message, id: '$leaving', appBot: { ...notice, code: 'direct_only_leaving', action: null } },
+          { ...message, id: '$declined', timestamp: 2, appBot: {
+            ...notice, code: 'groups_unavailable', action: { kind: 'open_bot_dm', app: app.app }
+          } },
+          // No evidence is attached for unrecognized codes.
+          { ...message, id: '$future', timestamp: 3, body: 'Future notice body' }
+        ]
+      })
+
+      expect(await screen.findByText('Luna Pro only chats one-on-one, so Luna Pro is leaving this chat. You can message Luna Pro privately anytime.')).toBeTruthy()
+      expect(screen.getByText('Luna Pro only chats one-on-one. Open a private chat with Luna Pro.')).toBeTruthy()
+      expect(screen.getByText('Future notice body').closest('[data-matrix-notice]')).toBeNull()
+      expect(screen.queryByText('Original notice')).toBeNull()
+    })
+
     it.each([
       ['matrix_app_bot_paused', 'Moon is paused for now. Try again later.'],
       ['matrix_app_bot_starting', 'Moon is starting up. Try again in a few minutes.'],
