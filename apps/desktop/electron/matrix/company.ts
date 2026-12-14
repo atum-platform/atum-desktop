@@ -24,9 +24,14 @@ import type {
   MatrixCompanyRequest,
   MatrixCompanySnapshot,
   MatrixCompanySnapshot11,
+  MatrixCompanySnapshot112,
   MatrixCompanyValue,
   MatrixCompanyWallet
 } from '../../shared/matrix-company'
+import {
+  decodeCompanyWorkspaceCreateBotResult,
+  parseCompanyWorkspaceCreateBotInput
+} from '../../shared/matrix-company-bot-profile'
 import { matrixCompanyFileRef } from '../../shared/matrix-company-files'
 import {
   isTeamSpaceAction,
@@ -173,10 +178,22 @@ export function parseMatrixCompanyRequest(v: unknown): MatrixCompanyRequest {
 
       return { action: 'funding', companyId: v.companyId, requestId: v.requestId, enabled: v.enabled, taskLimit: v.taskLimit as number }
 
-    case 'create':
-      if (!keys(v, ['action', 'requestId', 'displayName']) || !uuid(v.requestId) || !name(v.displayName)) { invalid() }
+    case 'create': {
+      const hasBot = v.bot !== undefined
+      const expected = hasBot ? ['action', 'requestId', 'displayName', 'bot'] : ['action', 'requestId', 'displayName']
 
-      return { action: 'create', requestId: v.requestId, displayName: v.displayName }
+      if (!keys(v, expected) || !uuid(v.requestId) || !name(v.displayName)) { invalid() }
+
+      if (!hasBot) {
+        return { action: 'create', requestId: v.requestId, displayName: v.displayName }
+      }
+
+      const bot = parseCompanyWorkspaceCreateBotInput(v.bot)
+
+      if (!bot) { invalid() }
+
+      return { action: 'create', requestId: v.requestId, displayName: v.displayName, bot }
+    }
 
     case 'accept':
       if (!keys(v, ['action', 'companyId', 'requestId', 'invitationId']) || !uuid(v.companyId) ||
@@ -511,6 +528,20 @@ function snapshot11(v: Record<string, unknown>, companyId?: string): MatrixCompa
   return { schemaVersion: 2, company: current, members, projects, defaultChannelId: v.defaultChannelId as string | null }
 }
 
+function snapshot112(v: Record<string, unknown>): MatrixCompanySnapshot112 {
+  if (!keys(v, ['schemaVersion', 'company', 'members', 'projects', 'defaultChannelId', 'bot']) || v.schemaVersion !== 2) {
+    invalid()
+  }
+
+  const { bot: rawBot, ...baseRecord } = v
+  const base = snapshot11(baseRecord)
+  const bot = decodeCompanyWorkspaceCreateBotResult(rawBot)
+
+  if (!bot) { invalid() }
+
+  return { ...base, bot }
+}
+
 function channel11(v: unknown, companyId: string, channelId?: string): MatrixCompanyChannel11 {
   if (!object(v) || (v.systemKey !== undefined && v.systemKey !== 'default')) { invalid() }
   const hasSystemKey = v.systemKey !== undefined
@@ -596,7 +627,7 @@ function parseCompanyResponse11(v: Record<string, unknown>, input: MatrixCompany
 
   if (input.action === 'leave') { return leave11(v, input) }
 
-  if (input.action === 'create') { return snapshot11(v) }
+  if (input.action === 'create') { return Object.hasOwn(v, 'bot') ? snapshot112(v) : snapshot11(v) }
 
   if (input.action === 'invite' || input.action === 'accept') { return snapshot11(v, input.companyId) }
 
@@ -726,10 +757,16 @@ function legacyRoute(input: LegacyCompanyRequest): CompanyRoute {
             return rest
           })()
 
-  // Only leave reselects 1.11 for its additive named refusal. Every other legacy route stays on
-  // 1.1; successful leave bytes remain the same schemaVersion 2 answer.
-  return { method: isMatrixCompanyRead(input.action) ? 'GET' : 'POST', path,
-    wire: input.action === 'leave' ? '1.11' : '1.1', body }
+  // Create with optional `bot` selects 1.12 strictly on POST /companies; leave selects 1.11 for its
+  // additive named refusal. Every other legacy route stays on 1.1 (including create without `bot`).
+  const wire =
+    input.action === 'create' && input.bot !== undefined
+      ? '1.12'
+      : input.action === 'leave'
+        ? '1.11'
+        : '1.1'
+
+  return { method: isMatrixCompanyRead(input.action) ? 'GET' : 'POST', path, wire, body }
 }
 
 /** Leave selects 1.11, earlier actions keep 1.1, and every Team Space action carries its own family's. */

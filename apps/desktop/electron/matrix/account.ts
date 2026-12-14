@@ -67,6 +67,18 @@ import type { MatrixCompanyMutation, MatrixCompanyNativeFamily, MatrixCompanyReq
 import type { MatrixCompanyIntentJournal, MatrixCompanyNativeContext } from '../../shared/matrix-company-ai'
 import { MatrixCompanyNativeError, parseMatrixCompanyAIRequest } from '../../shared/matrix-company-ai'
 import { parseMatrixCompanyBoardNegotiatedRequest } from '../../shared/matrix-company-board-negotiated'
+import {
+  isValidCompanyBotHandleCheckQuery,
+  isValidCompanyBotUuid,
+  type MatrixCompanyBotHandleCheckResult,
+  type MatrixCompanyBotHandleSetInput,
+  type MatrixCompanyBotHandleSetResult,
+  type MatrixCompanyBotProfileReadResult,
+  type MatrixCompanyBotProfileUpdateInput,
+  type MatrixCompanyBotProfileWriteResult,
+  parseMatrixCompanyBotHandleSetInput,
+  parseMatrixCompanyBotProfileUpdateInput
+} from '../../shared/matrix-company-bot-profile'
 import { parseMatrixCompanyFundingRequest } from '../../shared/matrix-company-funding'
 import {
   isValidCompanyPeopleRolesCompanyId,
@@ -164,6 +176,12 @@ import { isMatrixCompanyMutation, MatrixCompanyError, parseMatrixCompanyRequest,
 import { requestMatrixCompanyAI } from './company-ai'
 import { requestMatrixCompanyBoard } from './company-board'
 import { requestTeamSpaceBoardWaveA } from './company-board-wave-a'
+import {
+  requestCompanyBotHandleCheck,
+  requestCompanyBotHandleSet,
+  requestCompanyBotProfileRead,
+  requestCompanyBotProfileWrite
+} from './company-bot-profile'
 import {
   MatrixCompanyFileError,
   type MatrixCompanyFileRequest,
@@ -5071,6 +5089,421 @@ export class MatrixAccount {
     }
 
     const result = await requestCompanyMemberDescriptionPatch(resource, grant, parsed, signal)
+
+    if (!isLive()) {
+      return { outcome: 'unavailable' }
+    }
+
+    return result
+  }
+
+  /**
+   * Canonical company bot profile read (`GET /api/matrix/v1/companies/{companyId}/bot-profile`).
+   * Fenced by account generation, `userId`+`deviceId`, `storageKey`, and domain session.
+   */
+  async companyBotProfileRead(
+    companyId: string,
+    signal: AbortSignal,
+    expectedIdentity?: MatrixIdentity
+  ): Promise<MatrixCompanyBotProfileReadResult> {
+    if (!isValidCompanyBotUuid(companyId)) {
+      return { outcome: 'invalid' }
+    }
+
+    if (signal.aborted) {
+      return { outcome: 'unavailable' }
+    }
+
+    const generation = this.generation
+    const scope = this.appScope()
+    const resource = this.config.domain?.resource
+
+    if (!scope || !resource) {
+      return { outcome: 'unauthenticated' }
+    }
+
+    let owner: AccountRecord
+
+    try {
+      owner = this.domainOwner()
+    } catch {
+      return { outcome: 'unauthenticated' }
+    }
+
+    if (
+      expectedIdentity &&
+      (owner.userId !== expectedIdentity.userId || owner.deviceId !== expectedIdentity.deviceId)
+    ) {
+      return { outcome: 'unauthenticated' }
+    }
+
+    let grant: DomainGrant
+
+    try {
+      grant = await this.agentGrant()
+    } catch (error) {
+      return {
+        outcome: error instanceof Error && error.message === 'matrix_domain_signed_out'
+          ? 'unauthenticated'
+          : 'unavailable'
+      }
+    }
+
+    const isLive = (): boolean => {
+      if (signal.aborted || generation !== this.generation) {
+        return false
+      }
+
+      const currentScope = this.appScope()
+      let currentOwner: AccountRecord
+
+      try {
+        currentOwner = this.domainOwner()
+      } catch {
+        return false
+      }
+
+      return Boolean(
+        currentScope &&
+          currentScope.accountKey === scope.accountKey &&
+          currentScope.generation === scope.generation &&
+          currentOwner.userId === owner.userId &&
+          currentOwner.deviceId === owner.deviceId &&
+          currentOwner.storageKey === owner.storageKey &&
+          this.domainGrant(currentOwner)?.sessionId === grant.sessionId
+      )
+    }
+
+    if (!isLive()) {
+      return { outcome: 'unavailable' }
+    }
+
+    let result = await requestCompanyBotProfileRead(resource, grant, companyId, signal)
+
+    if (!isLive()) {
+      return { outcome: 'unavailable' }
+    }
+
+    if (result.outcome === 'unauthenticated') {
+      try {
+        const current = this.requireDomainGrant()
+
+        grant = current.accessToken === grant.accessToken ? await this.refreshDomain() : current
+      } catch (error) {
+        return {
+          outcome: error instanceof Error && error.message === 'matrix_domain_signed_out'
+            ? 'unauthenticated'
+            : 'unavailable'
+        }
+      }
+
+      if (!isLive()) {
+        return { outcome: 'unavailable' }
+      }
+
+      result = await requestCompanyBotProfileRead(resource, grant, companyId, signal)
+
+      if (!isLive()) {
+        return { outcome: 'unavailable' }
+      }
+    }
+
+    return result
+  }
+
+  /**
+   * Canonical company bot profile owner write (`POST /api/matrix/v1/companies/{companyId}/bot-profile`).
+   * Enforces `mxc://` homeserver match and CAS `expectedProfileRevision`; never blindly retries on 401.
+   */
+  async companyBotProfileUpdate(
+    input: MatrixCompanyBotProfileUpdateInput,
+    signal: AbortSignal,
+    expectedIdentity?: MatrixIdentity
+  ): Promise<MatrixCompanyBotProfileWriteResult> {
+    if (signal.aborted) {
+      return { outcome: 'unavailable' }
+    }
+
+    const generation = this.generation
+    const scope = this.appScope()
+    const resource = this.config.domain?.resource
+
+    if (!scope || !resource) {
+      return { outcome: 'unauthenticated' }
+    }
+
+    let owner: AccountRecord
+
+    try {
+      owner = this.domainOwner()
+    } catch {
+      return { outcome: 'unauthenticated' }
+    }
+
+    if (
+      expectedIdentity &&
+      (owner.userId !== expectedIdentity.userId || owner.deviceId !== expectedIdentity.deviceId)
+    ) {
+      return { outcome: 'unauthenticated' }
+    }
+
+    const colon = owner.userId.indexOf(':')
+    const homeserverName = colon > 1 ? owner.userId.slice(colon + 1) : null
+    const parsed = parseMatrixCompanyBotProfileUpdateInput(input, homeserverName)
+
+    if (!parsed) {
+      return { outcome: 'invalid' }
+    }
+
+    let grant: DomainGrant
+
+    try {
+      grant = await this.agentGrant()
+    } catch (error) {
+      return {
+        outcome: error instanceof Error && error.message === 'matrix_domain_signed_out'
+          ? 'unauthenticated'
+          : 'unavailable'
+      }
+    }
+
+    const isLive = (): boolean => {
+      if (signal.aborted || generation !== this.generation) {
+        return false
+      }
+
+      const currentScope = this.appScope()
+      let currentOwner: AccountRecord
+
+      try {
+        currentOwner = this.domainOwner()
+      } catch {
+        return false
+      }
+
+      return Boolean(
+        currentScope &&
+          currentScope.accountKey === scope.accountKey &&
+          currentScope.generation === scope.generation &&
+          currentOwner.userId === owner.userId &&
+          currentOwner.deviceId === owner.deviceId &&
+          currentOwner.storageKey === owner.storageKey &&
+          this.domainGrant(currentOwner)?.sessionId === grant.sessionId
+      )
+    }
+
+    if (!isLive()) {
+      return { outcome: 'unavailable' }
+    }
+
+    const result = await requestCompanyBotProfileWrite(resource, grant, parsed, signal, { homeserverName })
+
+    if (!isLive()) {
+      return { outcome: 'unavailable' }
+    }
+
+    return result
+  }
+
+  /**
+   * Owner-only advisory handle availability check
+   * (`GET /api/matrix/v1/companies/{companyId}/bot-profile/handle/check?handle=...`).
+   */
+  async companyBotHandleCheck(
+    companyId: string,
+    handle: string,
+    signal: AbortSignal,
+    expectedIdentity?: MatrixIdentity
+  ): Promise<MatrixCompanyBotHandleCheckResult> {
+    if (!isValidCompanyBotUuid(companyId) || !isValidCompanyBotHandleCheckQuery(handle)) {
+      return { outcome: 'invalid' }
+    }
+
+    if (signal.aborted) {
+      return { outcome: 'unavailable' }
+    }
+
+    const generation = this.generation
+    const scope = this.appScope()
+    const resource = this.config.domain?.resource
+
+    if (!scope || !resource) {
+      return { outcome: 'unauthenticated' }
+    }
+
+    let owner: AccountRecord
+
+    try {
+      owner = this.domainOwner()
+    } catch {
+      return { outcome: 'unauthenticated' }
+    }
+
+    if (
+      expectedIdentity &&
+      (owner.userId !== expectedIdentity.userId || owner.deviceId !== expectedIdentity.deviceId)
+    ) {
+      return { outcome: 'unauthenticated' }
+    }
+
+    let grant: DomainGrant
+
+    try {
+      grant = await this.agentGrant()
+    } catch (error) {
+      return {
+        outcome: error instanceof Error && error.message === 'matrix_domain_signed_out'
+          ? 'unauthenticated'
+          : 'unavailable'
+      }
+    }
+
+    const isLive = (): boolean => {
+      if (signal.aborted || generation !== this.generation) {
+        return false
+      }
+
+      const currentScope = this.appScope()
+      let currentOwner: AccountRecord
+
+      try {
+        currentOwner = this.domainOwner()
+      } catch {
+        return false
+      }
+
+      return Boolean(
+        currentScope &&
+          currentScope.accountKey === scope.accountKey &&
+          currentScope.generation === scope.generation &&
+          currentOwner.userId === owner.userId &&
+          currentOwner.deviceId === owner.deviceId &&
+          currentOwner.storageKey === owner.storageKey &&
+          this.domainGrant(currentOwner)?.sessionId === grant.sessionId
+      )
+    }
+
+    if (!isLive()) {
+      return { outcome: 'unavailable' }
+    }
+
+    let result = await requestCompanyBotHandleCheck(resource, grant, companyId, handle, signal)
+
+    if (!isLive()) {
+      return { outcome: 'unavailable' }
+    }
+
+    if (result.outcome === 'unauthenticated') {
+      try {
+        const current = this.requireDomainGrant()
+
+        grant = current.accessToken === grant.accessToken ? await this.refreshDomain() : current
+      } catch (error) {
+        return {
+          outcome: error instanceof Error && error.message === 'matrix_domain_signed_out'
+            ? 'unauthenticated'
+            : 'unavailable'
+        }
+      }
+
+      if (!isLive()) {
+        return { outcome: 'unavailable' }
+      }
+
+      result = await requestCompanyBotHandleCheck(resource, grant, companyId, handle, signal)
+
+      if (!isLive()) {
+        return { outcome: 'unavailable' }
+      }
+    }
+
+    return result
+  }
+
+  /**
+   * Owner-only `@*_bot` handle assignment, rename, or pending company hold
+   * (`POST /api/matrix/v1/companies/{companyId}/bot-profile/handle`).
+   */
+  async companyBotHandleSet(
+    input: MatrixCompanyBotHandleSetInput,
+    signal: AbortSignal,
+    expectedIdentity?: MatrixIdentity
+  ): Promise<MatrixCompanyBotHandleSetResult> {
+    const parsed = parseMatrixCompanyBotHandleSetInput(input)
+
+    if (!parsed) {
+      return { outcome: 'invalid' }
+    }
+
+    if (signal.aborted) {
+      return { outcome: 'unavailable' }
+    }
+
+    const generation = this.generation
+    const scope = this.appScope()
+    const resource = this.config.domain?.resource
+
+    if (!scope || !resource) {
+      return { outcome: 'unauthenticated' }
+    }
+
+    let owner: AccountRecord
+
+    try {
+      owner = this.domainOwner()
+    } catch {
+      return { outcome: 'unauthenticated' }
+    }
+
+    if (
+      expectedIdentity &&
+      (owner.userId !== expectedIdentity.userId || owner.deviceId !== expectedIdentity.deviceId)
+    ) {
+      return { outcome: 'unauthenticated' }
+    }
+
+    let grant: DomainGrant
+
+    try {
+      grant = await this.agentGrant()
+    } catch (error) {
+      return {
+        outcome: error instanceof Error && error.message === 'matrix_domain_signed_out'
+          ? 'unauthenticated'
+          : 'unavailable'
+      }
+    }
+
+    const isLive = (): boolean => {
+      if (signal.aborted || generation !== this.generation) {
+        return false
+      }
+
+      const currentScope = this.appScope()
+      let currentOwner: AccountRecord
+
+      try {
+        currentOwner = this.domainOwner()
+      } catch {
+        return false
+      }
+
+      return Boolean(
+        currentScope &&
+          currentScope.accountKey === scope.accountKey &&
+          currentScope.generation === scope.generation &&
+          currentOwner.userId === owner.userId &&
+          currentOwner.deviceId === owner.deviceId &&
+          currentOwner.storageKey === owner.storageKey &&
+          this.domainGrant(currentOwner)?.sessionId === grant.sessionId
+      )
+    }
+
+    if (!isLive()) {
+      return { outcome: 'unavailable' }
+    }
+
+    const result = await requestCompanyBotHandleSet(resource, grant, parsed, signal)
 
     if (!isLive()) {
       return { outcome: 'unavailable' }

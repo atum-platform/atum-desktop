@@ -582,6 +582,7 @@ import {
 import { matrixSharedCodexHere } from './codex-accounts'
 import { openMatrixCompanyBoardAttachment } from './company-board-attachment'
 import { handleTeamSpaceBoardWaveA } from './company-board-wave-a'
+import { readCompanyBotPresetPhoto } from './company-bot-presets'
 import { CompanyConversationConfirmations } from './company-conversation-confirmations'
 import { readCompanyChannelDirectory } from './company-directory'
 import { resolveCompanyFileAuthorityV2 } from './company-file-authority-v2'
@@ -867,6 +868,14 @@ import {
   handleMatrixCompanyNativeCommand,
   handleMatrixCompanyPending
 } from './main-company'
+import {
+  handleMatrixCompanyBotAvatarFileUpload,
+  handleMatrixCompanyBotHandleCheck,
+  handleMatrixCompanyBotHandleSet,
+  handleMatrixCompanyBotPresetAvatarUpload,
+  handleMatrixCompanyBotProfileRead,
+  handleMatrixCompanyBotProfileUpdate
+} from './main-company-bot-profile'
 import { handleMatrixCompanyDesktop } from './main-company-desktop'
 import {
   handleMatrixCompanyPeopleRolesRead,
@@ -23585,6 +23594,95 @@ async function start() {
           currentIdentity: () => state.identity,
           updateDescription: (input, expectedIdentity) =>
             account.companyPeopleRolesUpdateDescription(input, AbortSignal.timeout(15_000), expectedIdentity)
+        })
+      }
+
+      if (request?.kind === 'company-bot-profile-read') {
+        return handleMatrixCompanyBotProfileRead(request, {
+          event,
+          ui: ui?.webContents,
+          uiUrl: UI_URL,
+          enabled: config.companyWorkspace === true,
+          closing,
+          isClosing: () => closing,
+          available: () => Boolean(config.domain && state.identity && account.appScope()),
+          currentIdentity: () => state.identity,
+          read: (companyId, expectedIdentity) =>
+            account.companyBotProfileRead(companyId, AbortSignal.timeout(15_000), expectedIdentity)
+        })
+      }
+
+      if (request?.kind === 'company-bot-profile-update') {
+        return handleMatrixCompanyBotProfileUpdate(request, {
+          event,
+          ui: ui?.webContents,
+          uiUrl: UI_URL,
+          enabled: config.companyWorkspace === true,
+          closing,
+          isClosing: () => closing,
+          available: () => Boolean(config.domain && state.identity && account.appScope()),
+          currentIdentity: () => state.identity,
+          update: (input, expectedIdentity) =>
+            account.companyBotProfileUpdate(input, AbortSignal.timeout(15_000), expectedIdentity)
+        })
+      }
+
+      if (request?.kind === 'company-bot-handle-check') {
+        return handleMatrixCompanyBotHandleCheck(request, {
+          event,
+          ui: ui?.webContents,
+          uiUrl: UI_URL,
+          enabled: config.companyWorkspace === true,
+          closing,
+          isClosing: () => closing,
+          available: () => Boolean(config.domain && state.identity && account.appScope()),
+          currentIdentity: () => state.identity,
+          check: (companyId, handle, expectedIdentity) =>
+            account.companyBotHandleCheck(companyId, handle, AbortSignal.timeout(15_000), expectedIdentity)
+        })
+      }
+
+      if (request?.kind === 'company-bot-handle-set') {
+        return handleMatrixCompanyBotHandleSet(request, {
+          event,
+          ui: ui?.webContents,
+          uiUrl: UI_URL,
+          enabled: config.companyWorkspace === true,
+          closing,
+          isClosing: () => closing,
+          available: () => Boolean(config.domain && state.identity && account.appScope()),
+          currentIdentity: () => state.identity,
+          set: (input, expectedIdentity) =>
+            account.companyBotHandleSet(input, AbortSignal.timeout(15_000), expectedIdentity)
+        })
+      }
+
+      if (request?.kind === 'company-bot-preset-avatar-upload') {
+        return handleMatrixCompanyBotPresetAvatarUpload(request, {
+          event,
+          ui: ui?.webContents,
+          uiUrl: UI_URL,
+          enabled: config.companyWorkspace === true,
+          closing,
+          isClosing: () => closing,
+          available: () => Boolean(state.identity && account.appScope()),
+          currentIdentity: () => state.identity,
+          readPresetPhoto: presetId => readCompanyBotPresetPhoto(presetId),
+          uploadAvatar: photo => command({ kind: 'companyAvatarUpload', photo }, 60_000)
+        })
+      }
+
+      if (request?.kind === 'company-bot-avatar-file-upload') {
+        return handleMatrixCompanyBotAvatarFileUpload(request, {
+          event,
+          ui: ui?.webContents,
+          uiUrl: UI_URL,
+          enabled: config.companyWorkspace === true,
+          closing,
+          isClosing: () => closing,
+          available: () => Boolean(state.identity && account.appScope()),
+          currentIdentity: () => state.identity,
+          uploadAvatar: photo => command({ kind: 'companyAvatarUpload', photo }, 60_000)
         })
       }
 

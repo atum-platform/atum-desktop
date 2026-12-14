@@ -1,0 +1,8 @@
+{
+  "contract": "atum.company-workspace/1.12",
+  "repository": "https://github.com/atum-platform/atum-platform.git",
+  "commit": "f9831ef2f",
+  "path": "spec/company-workspace/v1.12",
+  "sha256": "e97510afccb147fb837c6452a2d22533f2f677e34f9b2f9bb52d3601e4f6480a",
+  "publicationStatus": "sanitised public pack; synthetic all-digit UUID tails normalised for public guard"
+}

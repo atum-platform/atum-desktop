@@ -348,6 +348,69 @@ const bridge: MatrixUiBridge = {
         ...(identity ? { identity: { userId: identity.userId, deviceId: identity.deviceId } } : {})
       })
   },
+  companyBotProfile: {
+    readCompanyBotProfile: (companyId, identity) =>
+      ipcRenderer.invoke(channel.ui, {
+        kind: 'company-bot-profile-read',
+        companyId,
+        ...(identity ? { identity: { userId: identity.userId, deviceId: identity.deviceId } } : {})
+      }),
+    updateCompanyBotProfile: (companyId, payload, identity) =>
+      ipcRenderer.invoke(channel.ui, {
+        kind: 'company-bot-profile-update',
+        input:
+          payload && typeof payload === 'object'
+            ? {
+                companyId,
+                requestId: payload.requestId,
+                expectedProfileRevision: payload.expectedProfileRevision,
+                ...(payload.expectedDefinitionRevision !== undefined
+                  ? { expectedDefinitionRevision: payload.expectedDefinitionRevision }
+                  : {}),
+                ...(payload.displayName !== undefined ? { displayName: payload.displayName } : {}),
+                ...(Object.hasOwn(payload, 'avatarMxc') && payload.avatarMxc !== undefined
+                  ? { avatarMxc: payload.avatarMxc }
+                  : {}),
+                ...(payload.definition !== undefined ? { definition: payload.definition } : {})
+              }
+            : payload,
+        ...(identity ? { identity: { userId: identity.userId, deviceId: identity.deviceId } } : {})
+      }),
+    checkCompanyBotHandle: (companyId, handle, identity) =>
+      ipcRenderer.invoke(channel.ui, {
+        kind: 'company-bot-handle-check',
+        companyId,
+        handle,
+        ...(identity ? { identity: { userId: identity.userId, deviceId: identity.deviceId } } : {})
+      }),
+    setCompanyBotHandle: (companyId, handle, requestId, identity) =>
+      ipcRenderer.invoke(channel.ui, {
+        kind: 'company-bot-handle-set',
+        input: {
+          companyId,
+          requestId: requestId ?? globalThis.crypto.randomUUID(),
+          handle
+        },
+        ...(identity ? { identity: { userId: identity.userId, deviceId: identity.deviceId } } : {})
+      }),
+    uploadCompanyBotPresetAvatar: (companyId, presetId, identity) =>
+      ipcRenderer.invoke(channel.ui, {
+        kind: 'company-bot-preset-avatar-upload',
+        companyId,
+        presetId,
+        ...(identity ? { identity: { userId: identity.userId, deviceId: identity.deviceId } } : {})
+      }),
+    uploadCompanyBotAvatarFile: (companyId, photo, identity) =>
+      ipcRenderer.invoke(channel.ui, {
+        kind: 'company-bot-avatar-file-upload',
+        companyId,
+        photo:
+          photo && typeof photo === 'object'
+            ? { type: photo.type, bytes: photo.bytes }
+            : photo,
+        ...(identity ? { identity: { userId: identity.userId, deviceId: identity.deviceId } } : {})
+      })
+  },
   googleConnections: {
     status: context => ipcRenderer.invoke(MATRIX_GOOGLE_CONNECTION_IPC, { kind: 'status', ...(context ? { context } : {}) }),
     connect: (grant, context) =>

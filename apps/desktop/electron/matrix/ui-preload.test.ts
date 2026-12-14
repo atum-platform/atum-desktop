@@ -1115,4 +1115,79 @@ describe('Matrix UI preload assistant reach bridge (D2, #1220 & #1229)', () => {
 
     expect(electron.invoke).not.toHaveBeenCalled()
   })
+
+  it('exposes the closed companyBotProfile bridge and strips stray authority fields', async () => {
+    electron.invoke.mockClear()
+
+    const companyId = 'd6e07954-be2e-42d0-bcda-7b9efe7e02ce'
+    const requestId = '11111111-1111-4111-8111-1111111111aa'
+    const identity = { userId: '@owner:atumplatform.com', deviceId: 'DEV_A' }
+    const jpegBytes = new Uint8Array([0xff, 0xd8, 0xff, 0xe0])
+
+    await bridge().companyBotProfile!.readCompanyBotProfile(companyId, identity)
+    await bridge().companyBotProfile!.updateCompanyBotProfile(
+      companyId,
+      {
+        requestId,
+        expectedProfileRevision: 2,
+        displayName: 'Evelyn',
+        avatarMxc: 'mxc://atumplatform.com/EvelynPortrait01',
+        actor: 'spoofed'
+      } as never,
+      identity
+    )
+    await bridge().companyBotProfile!.checkCompanyBotHandle(companyId, '@evelyn_bot', identity)
+    await bridge().companyBotProfile!.setCompanyBotHandle(companyId, '@evelyn_bot', requestId, identity)
+    await bridge().companyBotProfile!.uploadCompanyBotPresetAvatar(companyId, 'preset-01-evelyn', identity)
+    await bridge().companyBotProfile!.uploadCompanyBotAvatarFile(
+      companyId,
+      { type: 'image/jpeg', bytes: jpegBytes, extra: true } as never,
+      identity
+    )
+
+    expect(electron.invoke.mock.calls).toEqual([
+      ['matrix:ui', { kind: 'company-bot-profile-read', companyId, identity }],
+      [
+        'matrix:ui',
+        {
+          kind: 'company-bot-profile-update',
+          input: {
+            companyId,
+            requestId,
+            expectedProfileRevision: 2,
+            displayName: 'Evelyn',
+            avatarMxc: 'mxc://atumplatform.com/EvelynPortrait01'
+          },
+          identity
+        }
+      ],
+      ['matrix:ui', { kind: 'company-bot-handle-check', companyId, handle: '@evelyn_bot', identity }],
+      [
+        'matrix:ui',
+        {
+          kind: 'company-bot-handle-set',
+          input: { companyId, requestId, handle: '@evelyn_bot' },
+          identity
+        }
+      ],
+      [
+        'matrix:ui',
+        {
+          kind: 'company-bot-preset-avatar-upload',
+          companyId,
+          presetId: 'preset-01-evelyn',
+          identity
+        }
+      ],
+      [
+        'matrix:ui',
+        {
+          kind: 'company-bot-avatar-file-upload',
+          companyId,
+          photo: { type: 'image/jpeg', bytes: jpegBytes },
+          identity
+        }
+      ]
+    ])
+  })
 })

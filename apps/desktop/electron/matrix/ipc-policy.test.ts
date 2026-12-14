@@ -16,6 +16,12 @@ import {
   parseMatrixAssistantReachIpc,
   parseMatrixChatMemoryIpc,
   parseMatrixCommand,
+  parseMatrixCompanyBotAvatarFileUploadIpc,
+  parseMatrixCompanyBotHandleCheckIpc,
+  parseMatrixCompanyBotHandleSetIpc,
+  parseMatrixCompanyBotPresetAvatarUploadIpc,
+  parseMatrixCompanyBotProfileReadIpc,
+  parseMatrixCompanyBotProfileUpdateIpc,
   parseMatrixNewSignInDismiss,
   parseMatrixNotificationHint,
   parseMatrixSignInMethod,
@@ -1748,5 +1754,148 @@ describe('assistant reach IPC envelope (D2, #1220 & #1229)', () => {
     for (const value of refused) {
       expect(() => parseMatrixAssistantReachIpc(value)).toThrow('matrix_command_invalid')
     }
+  })
+})
+
+describe('company-bot-profile IPC policy', () => {
+  const companyId = 'd6e07954-be2e-42d0-bcda-7b9efe7e02ce'
+  const requestId = '11111111-1111-4111-8111-1111111111aa'
+  const identity = { userId: '@owner:atumplatform.com', deviceId: 'DEV_A' }
+  const jpegBytes = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10])
+
+  it('accepts valid read, update, handle-check, handle-set, preset-upload, and file-upload envelopes', () => {
+    expect(parseMatrixCompanyBotProfileReadIpc({ kind: 'company-bot-profile-read', companyId, identity })).toEqual({
+      companyId,
+      identity
+    })
+
+    expect(
+      parseMatrixCompanyBotProfileUpdateIpc(
+        {
+          kind: 'company-bot-profile-update',
+          input: {
+            companyId,
+            requestId,
+            expectedProfileRevision: 3,
+            displayName: 'Evelyn',
+            avatarMxc: 'mxc://atumplatform.com/EvelynPortrait01'
+          },
+          identity
+        },
+        'atumplatform.com'
+      )
+    ).toEqual({
+      input: {
+        companyId,
+        requestId,
+        expectedProfileRevision: 3,
+        displayName: 'Evelyn',
+        avatarMxc: 'mxc://atumplatform.com/EvelynPortrait01'
+      },
+      identity
+    })
+
+    expect(
+      parseMatrixCompanyBotHandleCheckIpc({
+        kind: 'company-bot-handle-check',
+        companyId,
+        handle: '@evelyn_bot',
+        identity
+      })
+    ).toEqual({ companyId, handle: '@evelyn_bot', identity })
+
+    expect(
+      parseMatrixCompanyBotHandleSetIpc({
+        kind: 'company-bot-handle-set',
+        input: { companyId, requestId, handle: '@evelyn_bot' },
+        identity
+      })
+    ).toEqual({ input: { companyId, requestId, handle: '@evelyn_bot' }, identity })
+
+    expect(
+      parseMatrixCompanyBotPresetAvatarUploadIpc({
+        kind: 'company-bot-preset-avatar-upload',
+        companyId,
+        presetId: 'preset-01-evelyn',
+        identity
+      })
+    ).toEqual({ companyId, presetId: 'preset-01-evelyn', identity })
+
+    expect(
+      parseMatrixCompanyBotAvatarFileUploadIpc({
+        kind: 'company-bot-avatar-file-upload',
+        companyId,
+        photo: { type: 'image/jpeg', bytes: jpegBytes },
+        identity
+      })
+    ).toEqual({ companyId, photo: { type: 'image/jpeg', bytes: jpegBytes }, identity })
+  })
+
+  it('rejects HTTPS avatars, foreign homeservers, actor spoofing, bad handles, and unknown presetIds', () => {
+    expect(() =>
+      parseMatrixCompanyBotProfileUpdateIpc(
+        {
+          kind: 'company-bot-profile-update',
+          input: {
+            companyId,
+            requestId,
+            expectedProfileRevision: 1,
+            avatarMxc: 'https://storage.example/avatar.png'
+          }
+        },
+        'atumplatform.com'
+      )
+    ).toThrow('matrix_command_invalid')
+
+    expect(() =>
+      parseMatrixCompanyBotProfileUpdateIpc(
+        {
+          kind: 'company-bot-profile-update',
+          input: {
+            companyId,
+            requestId,
+            expectedProfileRevision: 1,
+            avatarMxc: 'mxc://other.example/Avatar01'
+          }
+        },
+        'atumplatform.com'
+      )
+    ).toThrow('matrix_command_invalid')
+
+    expect(() =>
+      parseMatrixCompanyBotProfileUpdateIpc({
+        kind: 'company-bot-profile-update',
+        input: {
+          companyId,
+          requestId,
+          expectedProfileRevision: 1,
+          displayName: 'Evelyn',
+          actor: requestId
+        }
+      })
+    ).toThrow('matrix_command_invalid')
+
+    expect(() =>
+      parseMatrixCompanyBotHandleSetIpc({
+        kind: 'company-bot-handle-set',
+        input: { companyId, requestId, handle: 'evelyn' }
+      })
+    ).toThrow('matrix_command_invalid')
+
+    expect(() =>
+      parseMatrixCompanyBotPresetAvatarUploadIpc({
+        kind: 'company-bot-preset-avatar-upload',
+        companyId,
+        presetId: '../secret'
+      })
+    ).toThrow('matrix_command_invalid')
+
+    expect(() =>
+      parseMatrixCompanyBotAvatarFileUploadIpc({
+        kind: 'company-bot-avatar-file-upload',
+        companyId,
+        photo: { type: 'image/jpeg', bytes: new Uint8Array([0x00, 0x01, 0x02]) }
+      })
+    ).toThrow('matrix_command_invalid')
   })
 })
