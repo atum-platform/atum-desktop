@@ -51,11 +51,14 @@ describe('Shell host desk read', () => {
     expect(fetcher).toHaveBeenCalledTimes(1)
   })
 
-  it.each([401, 403, 409, 429, 503])('reduces refusal %s to a short safe error', async status => {
+  it.each([
+    [401, 'matrix_s1_authentication'], [403, 'forbidden'], [409, 'matrix_host_desk_invalid'],
+    [429, 'rate_limited'], [503, 'matrix_host_desk_refused']
+  ] as const)('reduces refusal %s to a short safe error', async (status, code) => {
     const fetcher = vi.fn(async () => Response.json({ error: 'private\n'.repeat(50) }, { status }))
     await expect(
       requestHostDesk('https://shell.test/api/matrix/v1', 'synthetic-token', agent, { read: 'memory' }, signal, fetcher)
-    ).rejects.toThrow(status === 401 ? 'matrix_s1_authentication' : 'matrix_host_desk_refused')
+    ).rejects.toThrow(code)
   })
 
   it('refuses a reply for another read, a stray field, or a path outside its roots', async () => {
