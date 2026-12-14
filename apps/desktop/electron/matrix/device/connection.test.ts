@@ -1331,11 +1331,16 @@ it.each([1006, 1011, 4401, 4403, undefined])('keeps Hello extensions after a non
   h.connection.start(); h.sockets[0]!.open(); await settle()
   h.sockets[0]!.onclose?.({ code }); h.advance(1000); await settle()
   const socket = h.sockets.at(-1)!; socket.open(); await settle()
-  expect(socket.last('Hello')!.body).toMatchObject({ sourceProtocol: 1, workspaceProtocol: 1, sources })
+  expect(socket.last('Hello')!.body).toMatchObject({
+    sourceProtocol: 1,
+    workspaceProtocol: 1,
+    sources,
+    chatGptRelayMaxBytes: DEVICE_CONNECTION.maxFrameBytes
+  })
   h.connection.stop()
 })
 
-it('drops sources first on 4400, then workspace, and reprobes when facts change or the fallback expires', async () => {
+it('drops sources first on 4400, then workspace, then chatGptRelayMaxBytes, and reprobes on change or expiry', async () => {
   let appVersion = '0.20.44'
   const sources = { messages: 'off', browser: 'off', location: 'off', folders: 'off' } as const
 
@@ -1343,6 +1348,12 @@ it('drops sources first on 4400, then workspace, and reprobes when facts change 
     appVersion, capabilities: { terminal: true, files: true, computer: { available: true } } }) })
 
   h.connection.start(); h.sockets[0]!.open(); await settle()
+  expect(h.sockets[0]!.last('Hello')!.body).toMatchObject({
+    sourceProtocol: 1,
+    sources,
+    workspaceProtocol: 1,
+    chatGptRelayMaxBytes: DEVICE_CONNECTION.maxFrameBytes
+  })
 
   async function reject() {
     h.sockets.at(-1)!.onclose?.({ code: 4400 })
@@ -1356,17 +1367,192 @@ it('drops sources first on 4400, then workspace, and reprobes when facts change 
   const first = await reject()
   expect(first.sourceProtocol).toBeUndefined(); expect(first.sources).toBeUndefined()
   expect(first.workspaceProtocol).toBe(1)
+  expect(first.chatGptRelayMaxBytes).toBe(DEVICE_CONNECTION.maxFrameBytes)
   const second = await reject()
-  expect(second.sourceProtocol).toBeUndefined(); expect(second.workspaceProtocol).toBeUndefined()
+  expect(second.sourceProtocol).toBeUndefined(); expect(second.sources).toBeUndefined()
+  expect(second.workspaceProtocol).toBeUndefined()
+  expect(second.chatGptRelayMaxBytes).toBe(DEVICE_CONNECTION.maxFrameBytes)
+  const third = await reject()
+  expect(third.sourceProtocol).toBeUndefined(); expect(third.sources).toBeUndefined()
+  expect(third.workspaceProtocol).toBeUndefined(); expect(third.chatGptRelayMaxBytes).toBeUndefined()
   appVersion = '0.20.45'
   h.connection.suspend(); h.connection.resume(); await settle()
   h.sockets.at(-1)!.open(); await settle()
-  expect(h.sockets.at(-1)!.last('Hello')!.body).toMatchObject({ sourceProtocol: 1, workspaceProtocol: 1 })
+  expect(h.sockets.at(-1)!.last('Hello')!.body).toMatchObject({
+    sourceProtocol: 1,
+    workspaceProtocol: 1,
+    chatGptRelayMaxBytes: DEVICE_CONNECTION.maxFrameBytes
+  })
   await reject()
   h.connection.suspend(); h.advance(300_001); h.connection.resume(); await settle()
   h.sockets.at(-1)!.open(); await settle()
-  expect(h.sockets.at(-1)!.last('Hello')!.body).toMatchObject({ sourceProtocol: 1, workspaceProtocol: 1 })
+  expect(h.sockets.at(-1)!.last('Hello')!.body).toMatchObject({
+    sourceProtocol: 1,
+    workspaceProtocol: 1,
+    chatGptRelayMaxBytes: DEVICE_CONNECTION.maxFrameBytes
+  })
   h.connection.stop()
+})
+
+describe('legacy Hello fallback on 4400 schema rejection', () => {
+  const legacyKeys = Object.keys(fixture('hello.frame.json').body).sort()
+
+  async function rejectAndRedial(h: ReturnType<typeof harness>) {
+    h.sockets.at(-1)!.onclose?.({ code: 4400 })
+    const retry = h.due().find(t => t.ms >= 1000 && t.ms <= 30_000)!
+    h.advance(retry.ms)
+    await settle()
+    const socket = h.sockets.at(-1)!
+    socket.open()
+    await settle()
+
+    return socket
+  }
+
+  async function completeHandshakeOnOpenSocket(h: ReturnType<typeof harness>, socket: FakeSocket) {
+    const hello = socket.last('Hello')!
+    const connectionId = randomUUID()
+    const challenge = b64u(randomBytes(32))
+    socket.deliver(
+      envelope(h.hub, 'Challenge', {
+        connectionId,
+        challenge,
+        helloHash: deviceMessageHash('Hello', hello.body),
+        issuedAt: 1
+      })
+    )
+    await settle()
+    socket.deliver(envelope(h.hub, 'Ready', { connectionId, connectionEpoch: 12, heartbeatMs: 5000, serverTime: 2 }))
+    await settle()
+    socket.deliver(envelope(h.hub, 'StatusQuery', { commandIds: [] }))
+    await settle()
+
+    return { connectionId, challenge, hello }
+  }
+
+  it('downgrades cleanly for a strict legacy 1.1 hub rejecting sources, workspaceProtocol, and chatGptRelayMaxBytes', async () => {
+    const sources = { messages: 'ready', browser: 'off', location: 'off', folders: 'off' } as const
+
+    const h = harness({
+      hello: () => ({
+        sourceProtocol: 1,
+        sources,
+        workspaceProtocol: 1,
+        policyVersion: 1,
+        appVersion: '0.20.79',
+        capabilities: { terminal: true, files: true, computer: { available: true } }
+      })
+    })
+
+    h.connection.start()
+    h.sockets[0]!.open()
+    await settle()
+    expect(h.sockets[0]!.last('Hello')!.body).toMatchObject({
+      sourceProtocol: 1,
+      sources,
+      workspaceProtocol: 1,
+      chatGptRelayMaxBytes: DEVICE_CONNECTION.maxFrameBytes
+    })
+
+    // Strict 1.1 hub rejects any Hello containing unknown extension fields with 4400.
+    let socket = h.sockets[0]!
+
+    while (Object.keys(socket.last('Hello')!.body).some(key => !legacyKeys.includes(key))) {
+      socket = await rejectAndRedial(h)
+    }
+
+    expect(h.sockets).toHaveLength(4)
+    const { hello } = await completeHandshakeOnOpenSocket(h, socket)
+    expect(Object.keys(hello.body).sort()).toEqual(legacyKeys)
+    expect(hello.body.sourceProtocol).toBeUndefined()
+    expect(hello.body.sources).toBeUndefined()
+    expect(hello.body.workspaceProtocol).toBeUndefined()
+    expect(hello.body.chatGptRelayMaxBytes).toBeUndefined()
+    expect(
+      verifyDeviceSignature(h.signer.identity.public.spki, deviceSignedBytes('Hello', hello.body), hello.sig)
+    ).toBe(true)
+    expect(h.connection.state()).toBe('status_exchanged')
+    expect(h.connection.session()).not.toBeNull()
+    h.connection.stop()
+  })
+
+  it('drops chatGptRelayMaxBytes on 4400 when neither sources nor workspaceProtocol were offered', async () => {
+    const h = harness()
+    h.connection.start()
+    h.sockets[0]!.open()
+    await settle()
+    const initial = h.sockets[0]!.last('Hello')!.body
+    expect(initial.sourceProtocol).toBeUndefined()
+    expect(initial.workspaceProtocol).toBeUndefined()
+    expect(initial.chatGptRelayMaxBytes).toBe(DEVICE_CONNECTION.maxFrameBytes)
+
+    const retrySocket = await rejectAndRedial(h)
+    const { hello } = await completeHandshakeOnOpenSocket(h, retrySocket)
+    expect(h.sockets).toHaveLength(2)
+    expect(Object.keys(hello.body).sort()).toEqual(legacyKeys)
+    expect(hello.body.chatGptRelayMaxBytes).toBeUndefined()
+    expect(
+      verifyDeviceSignature(h.signer.identity.public.spki, deviceSignedBytes('Hello', hello.body), hello.sig)
+    ).toBe(true)
+    expect(h.connection.state()).toBe('status_exchanged')
+    expect(h.connection.session()).not.toBeNull()
+    h.connection.stop()
+  })
+
+  it('keeps chatGptRelayMaxBytes for an intermediate hub that rejects sources but accepts workspaceProtocol and chatGptRelayMaxBytes', async () => {
+    const sources = { messages: 'off', browser: 'off', location: 'off', folders: 'off' } as const
+
+    const h = harness({
+      hello: () => ({
+        sourceProtocol: 1,
+        sources,
+        workspaceProtocol: 1,
+        policyVersion: 1,
+        appVersion: '0.20.79',
+        capabilities: { terminal: true, files: true, computer: { available: true } }
+      })
+    })
+
+    h.connection.start()
+    h.sockets[0]!.open()
+    await settle()
+
+    const retrySocket = await rejectAndRedial(h)
+    const { hello } = await completeHandshakeOnOpenSocket(h, retrySocket)
+    expect(hello.body.sourceProtocol).toBeUndefined()
+    expect(hello.body.sources).toBeUndefined()
+    expect(hello.body.workspaceProtocol).toBe(1)
+    expect(hello.body.chatGptRelayMaxBytes).toBe(DEVICE_CONNECTION.maxFrameBytes)
+    expect(h.connection.state()).toBe('status_exchanged')
+    h.connection.stop()
+  })
+
+  it('still sends chatGptRelayMaxBytes on the initial Hello for a normal modern hub', async () => {
+    const sources = { messages: 'ready', browser: 'ready', location: 'off', folders: 'off' } as const
+
+    const h = harness({
+      hello: () => ({
+        sourceProtocol: 1,
+        sources,
+        workspaceProtocol: 1,
+        policyVersion: 1,
+        appVersion: '0.20.79',
+        capabilities: { terminal: true, files: true, computer: { available: true } }
+      })
+    })
+
+    h.connection.start()
+    const { hello } = await h.handshake(h.sockets[0]!)
+    expect(h.sockets).toHaveLength(1)
+    expect(hello.body).toMatchObject({
+      sourceProtocol: 1,
+      sources,
+      workspaceProtocol: 1,
+      chatGptRelayMaxBytes: DEVICE_CONNECTION.maxFrameBytes
+    })
+    expect(h.connection.state()).toBe('status_exchanged')
+    h.connection.stop()
+  })
 })
 
 

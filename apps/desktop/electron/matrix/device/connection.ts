@@ -451,6 +451,7 @@ export interface DeviceConnectionDeps {
 interface Attempt {
   sourceOffered?: boolean
   workspaceOffered?: boolean
+  chatGptRelayOffered?: boolean
   /** What this Mac said it can do in this attempt's Hello (`helloFactsKey`). */
   factsKey?: string
   socket: DeviceSocket
@@ -465,7 +466,7 @@ export class DeviceConnection {
   private registrationRefreshUsed = false
   private rejectedRegistration?: string
   private refreshingRegistration = false
-  private helloFallback?: { factsKey: string; until: number; source: boolean; workspace: boolean }
+  private helloFallback?: { factsKey: string; until: number; source: boolean; workspace: boolean; chatGptRelay: boolean }
   private current?: Attempt
   private connectionState: DeviceConnectionState = 'closed'
   private wanted = false
@@ -892,9 +893,30 @@ export class DeviceConnection {
       if (this.current === attempt) {
         // Only an explicit schema rejection can identify an incompatible Hello.
         if (socketCloseCode(event) === 'close_4400' && this.connectionState === 'hello_sent' &&
-          (attempt.sourceOffered || attempt.workspaceOffered) && attempt.factsKey) {
-          this.helloFallback = { factsKey: attempt.factsKey, until: this.monotonic() + 300_000,
-            source: true, workspace: !attempt.sourceOffered }
+          (attempt.sourceOffered || attempt.workspaceOffered || attempt.chatGptRelayOffered) && attempt.factsKey) {
+          this.helloFallback = attempt.sourceOffered
+            ? {
+                factsKey: attempt.factsKey,
+                until: this.monotonic() + 300_000,
+                source: true,
+                workspace: Boolean(this.helloFallback?.workspace),
+                chatGptRelay: Boolean(this.helloFallback?.chatGptRelay)
+              }
+            : attempt.workspaceOffered
+              ? {
+                  factsKey: attempt.factsKey,
+                  until: this.monotonic() + 300_000,
+                  source: true,
+                  workspace: true,
+                  chatGptRelay: Boolean(this.helloFallback?.chatGptRelay)
+                }
+              : {
+                  factsKey: attempt.factsKey,
+                  until: this.monotonic() + 300_000,
+                  source: true,
+                  workspace: true,
+                  chatGptRelay: true
+                }
           this.timer('helloFallback', 300_000, () => { this.helloFallback = undefined })
         }
 
@@ -977,9 +999,10 @@ export class DeviceConnection {
 
     attempt.workspaceOffered = facts.workspaceProtocol === 1 && !this.helloFallback?.workspace
     attempt.sourceOffered = facts.sourceProtocol === 1 && Boolean(helloSourceStatus(facts)) && !this.helloFallback?.source
+    attempt.chatGptRelayOffered = !this.helloFallback?.chatGptRelay
 
     const body = {
-      chatGptRelayMaxBytes: DEVICE_CONNECTION.maxFrameBytes,
+      ...(attempt.chatGptRelayOffered ? { chatGptRelayMaxBytes: DEVICE_CONNECTION.maxFrameBytes } : {}),
       ...(attempt.workspaceOffered && facts.workspaceProtocol === 1 ? { workspaceProtocol: 1 as const } : {}),
       ...(attempt.sourceOffered ? { sourceProtocol: 1 as const, sources: facts.sources } : {}),
       deviceServiceId: attempt.record.deviceServiceId,
