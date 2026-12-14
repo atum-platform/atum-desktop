@@ -605,6 +605,24 @@ describe('self-healing Restart dialog reactivity (REQ-DESKTOP-UPDATER-RESTART-P0
     expect(bridge.restart).toHaveBeenLastCalledWith('1.2.0')
   })
 
+  it('Later cancels a queued dialog retry even when its download succeeds afterward', async () => {
+    const { bridge, update } = renderPill()
+    let finish!: (ok: boolean) => void
+
+    bridge.downloadUpdate.mockImplementationOnce(() => new Promise(resolve => {finish = resolve}))
+    fireEvent.click(screen.getByRole('button', { name: 'Update ready — restart to install' }))
+    const dialog = within(screen.getByRole('dialog'))
+
+    update({ status: 'available', availableVersion: '1.1.0', errorContext: 'download', message: 'offline' })
+    fireEvent.click(dialog.getByRole('button', { name: 'Try again' }))
+    update({ status: 'downloading', availableVersion: '1.1.0', downloadPercent: 30 })
+    fireEvent.click(dialog.getByRole('button', { name: 'Later' }))
+    update({ status: 'downloaded', downloadedVersion: '1.1.0' })
+    await act(async () => {finish(true)})
+    expect(bridge.restart).not.toHaveBeenCalled()
+    expect(screen.queryByRole('dialog')).toBeNull()
+  })
+
   it('offers an enabled Try again action (never a dead disabled Restart) when self-healing hits a genuine download/verification error', async () => {
     let finishRestart!: (ok: boolean) => void
     const { bridge, update } = renderPill()

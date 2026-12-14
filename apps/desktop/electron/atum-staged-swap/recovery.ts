@@ -277,6 +277,8 @@ async function recoverUnderLock(
     // where the prepared-stage record points, so a retry re-verifies them (fresh seal + codesign + spctl, stage.ts
     // tryReusePreparedStage) instead of unpacking the archive again. Anything else keeps the `.failed-` name and is
     // swept with the next stage.
+    // Caches can evict the empty extraction directory independently of the signed backup.
+    await rawFsPromises.mkdir(path.dirname(journal.next), { recursive: true, mode: 0o700 })
     keptForRetry = await canKeepForRetry(options.home, root, journal)
     swapSync(journal.target, journal.backup, keptForRetry ? journal.next : `${journal.next}.failed-${now()}`)
 

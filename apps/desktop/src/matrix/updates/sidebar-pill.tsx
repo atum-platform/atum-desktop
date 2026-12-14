@@ -108,13 +108,13 @@ export function SidebarUpdatePill({
         const handledByDownloadState = stateStatusRef.current === 'downloading' ||
           (stateStatusRef.current !== 'downloaded' && stateErrorContextRef.current === 'download')
 
-        if (!cancelledRef.current && !handledByDownloadState) {
+        if (!cancelledRef.current && !handledByDownloadState && stateStatusRef.current === 'downloaded') {
           setRefused(true)
         }
         setPending(false)
       }
     } catch {
-      setFailure(copy.restartFailed)
+      if (!cancelledRef.current && stateStatusRef.current === 'downloaded') {setFailure(copy.restartFailed)}
       setPending(false)
     }
   }
@@ -123,7 +123,7 @@ export function SidebarUpdatePill({
   // or security write is never overridden: once it failed or outlasted its wait, the one button is Try again.
   const openWorkText = refused && openWork && openWork.length > 0 ? restartOpenWorkText(locale, openWork) : null
   const refusalKind = refused && !openWorkText ? restartRefusalKind(refusal) : null
-  const failureText = openWorkText ?? (refused ? restartRefusalText(copy, refusal) : failure)
+  const failureText = state.errorContext === 'download' ? null : openWorkText ?? (refused ? restartRefusalText(copy, refusal) : failure)
   const anyway = openWorkText !== null
   const retryWrite = refusalKind === 'account' || refusalKind === 'securityFailed' || refusalKind === 'securityTimeout' ||
     refusalKind === 'expired'
@@ -196,7 +196,13 @@ export function SidebarUpdatePill({
   // Retry restarts to update: once the retried version is downloaded and verified again, Restart runs from the dialog,
   // after T3's warning when something running would be interrupted.
   useEffect(() => {
-    if (!retryVersion || state.status !== 'downloaded' || state.downloadedVersion !== retryVersion) {return}
+    if (!retryVersion || pending) {return}
+    if (state.errorContext === 'download') {
+      setRetryVersion(null)
+
+      return
+    }
+    if (state.status !== 'downloaded' || state.downloadedVersion !== retryVersion || cancelledRef.current) {return}
 
     setRetryVersion(null)
     setConfirmedVersion(retryVersion)
@@ -204,7 +210,7 @@ export function SidebarUpdatePill({
 
     if (!interrupts) {void restart(retryVersion)}
     // eslint-disable-next-line react-hooks/exhaustive-deps -- runs once per retried version reaching `downloaded`
-  }, [retryVersion, state.status, state.downloadedVersion])
+  }, [retryVersion, state.status, state.downloadedVersion, state.errorContext, pending])
 
   const preparing = state.status === 'downloading' && state.downloadPercent !== null && state.downloadPercent >= 100
   const selfHealing = state.status === 'downloading' || (pending && state.status === 'available')
@@ -249,7 +255,10 @@ export function SidebarUpdatePill({
     setFailure(null)
     setRefused(false)
 
-    if (rolledBack) {setRetryVersion(state.notAppliedVersion ?? null)}
+    if (rolledBack) {
+      cancelledRef.current = false
+      setRetryVersion(state.notAppliedVersion ?? null)
+    }
 
     if (action === 'install') {
       setConfirmedVersion(state.downloadedVersion)
@@ -272,7 +281,7 @@ export function SidebarUpdatePill({
   }
 
   const ready = Boolean(confirmedVersion) && confirmedVersion === state.downloadedVersion && !restarting
-  const canRetryDownload = !ready && (action === 'download' || errorContext === 'download' || state.status === 'error')
+  const canRetryDownload = !ready && !state.downloadedVersion && state.enabled
   const dialogFailureText = failureText ?? (!ready ? downloadErrorText : null)
 
   const restartNow = () => {
@@ -282,6 +291,7 @@ export function SidebarUpdatePill({
   const retryDownloadFromDialog = async () => {
     setFailure(null)
     setRefused(false)
+    cancelledRef.current = false
     const targetVersion = state.availableVersion ?? confirmedVersion
 
     if (targetVersion) {setRetryVersion(targetVersion)}
@@ -300,7 +310,10 @@ export function SidebarUpdatePill({
   }
 
   // Once a restart is already in flight, dismissing the dialog still leaves the rail pill spinning.
-  const close = () => setConfirming(false)
+  const close = () => {
+    setRetryVersion(null)
+    setConfirming(false)
+  }
 
   // Later while Restart waits on a security write: it stops waiting and does not restart.
   const stopWaiting = () => {

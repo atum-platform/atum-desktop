@@ -21,7 +21,7 @@ import * as DesktopState from '../../vendor/t3-updates/apps/desktop/src/app/Desk
 import { ElectronUpdater } from '../../vendor/t3-updates/apps/desktop/src/electron/ElectronUpdater'
 import * as Policy from '../../vendor/t3-updates/apps/desktop/src/updates/DesktopUpdatePolicy'
 import * as Updates from '../../vendor/t3-updates/apps/desktop/src/updates/DesktopUpdates'
-import { createInitialDesktopUpdateState } from '../../vendor/t3-updates/apps/desktop/src/updates/updateMachine'
+import { createInitialDesktopUpdateState, reduceDesktopUpdateStateOnDownloadFailure } from '../../vendor/t3-updates/apps/desktop/src/updates/updateMachine'
 import type { DesktopRuntimeInfo, DesktopUpdateChannel, DesktopUpdateState } from '../../vendor/t3-updates/packages/contracts/src/desktopUpdates'
 import { RESTART_REFUSAL } from '../atum-staged-swap/restart-refusal'
 import {
@@ -32,7 +32,7 @@ import {
   readAnyInstallFailure
 } from '../atum-staged-swap/store'
 
-import { createMacUpdatePort, type MacUpdateControls } from './mac'
+import { createMacUpdatePort, type RestartRecovery } from './mac'
 import {
   DesktopAppSettings,
   DesktopBackendPool,
@@ -72,6 +72,8 @@ function classifyUpdateError(stage: AtumUpdateFailureStage, message: string): At
 
 interface ActiveRestartRecovery {
   cancelled: boolean
+  recovery?: RestartRecovery
+  failure?: string
   readonly onCancel: Promise<void>
   cancel: () => void
 }
@@ -86,6 +88,7 @@ function createRestartRecovery(): ActiveRestartRecovery {
     cancel() {
       if (this.cancelled) {return}
       this.cancelled = true
+      if (this.recovery) {this.recovery.cancelled = true}
       resolveCancel()
     }
   }
@@ -100,7 +103,7 @@ interface Options {
   userData: string
   currentChannel: AtumUpdateChannel | null
   settings: DesktopUpdateSettings
-  native: Omit<Parameters<typeof createMacUpdatePort>[0], 'checkedOffer' | 'onControls'>
+  native: Omit<Parameters<typeof createMacUpdatePort>[0], 'checkedOffer' | 'recovery'>
   admit: (expectedVersion: string) => Promise<string | null>
   /** Called once self-healing finishes re-staging/re-downloading so the final admission gets a fresh wait deadline. */
   onSelfHealReady?: () => void
@@ -136,16 +139,7 @@ export function createAtumUpdates(options: Options) {
   let started: Promise<boolean> | undefined
   /** The last install was stopped by Later (`update_restart_cancelled`): its failure is not an install error. */
   let installCancelled = false
-  let macControls: MacUpdateControls | undefined
   let activeRestartRecovery: ActiveRestartRecovery | null = null
-  let lastAdmitRefusal: string | null = null
-  let selfHealAttempted = false
-  /** True while a Restart click is transparently recovering a vanished staging dir. */
-  let selfHealing = false
-  /** True during local re-staging so the UI stays calmly on Preparing (100%) with no 0% or transitional error flash. */
-  let selfHealingLocal = false
-  /** True while handing off from stage-missing (or corrupt local zip) into re-stage/re-download. */
-  let selfHealingPendingDownload = false
   let runtime: { stop: () => Promise<void>; run: <A, E>(effect: Effect.Effect<A,E,Updates.DesktopUpdates>) => Promise<A> } | undefined
 
   const run = <A, E>(operation: (updates: Updates.DesktopUpdates['Service']) => Effect.Effect<A,E>) =>
@@ -167,27 +161,11 @@ export function createAtumUpdates(options: Options) {
   }
 
   const effectiveState = (): DesktopUpdateState => {
-    if (selfHealing) {
-      if (selfHealingLocal && state.status !== 'downloaded') {
-        return {
-          ...state,
-          status: 'downloading',
-          downloadPercent: 100,
-          message: null,
-          errorContext: null,
-          canRetry: false
-        }
-      }
-      if (selfHealingPendingDownload && state.status === 'available') {
-        return {
-          ...state,
-          status: 'downloading',
-          downloadPercent: 100,
-          message: null,
-          errorContext: null,
-          canRetry: false
-        }
-      }
+    const recovery = activeRestartRecovery?.recovery
+
+    if (recovery && !recovery.downloading && !recovery.cancelled && !state.errorContext &&
+      (state.status === 'available' || state.status === 'downloading')) {
+      return { ...state, status: 'downloading', downloadPercent: 100, message: null, canRetry: false }
     }
 
     const breaker = activeInstallFailure(state)
@@ -214,17 +192,16 @@ export function createAtumUpdates(options: Options) {
     const next = cancelled ? { ...published, message: null, errorContext: null } : published
 
     if (published.errorContext === 'install') {installCancelled = false}
-    if (selfHealingPendingDownload && (next.status === 'downloading' || next.status === 'downloaded')) {
-      selfHealingPendingDownload = false
-    }
     const stageLost = state.downloadedVersion !== null && next.downloadedVersion === null
-    state = next
+    const failure = activeRestartRecovery?.failure
+
+    state = stageLost && failure ? reduceDesktopUpdateStateOnDownloadFailure(next, failure) : next
     options.changed()
 
     const key = next.availableVersion && `${next.channel}:${next.availableVersion}`
     if (next.availableVersion === null || stageLost) {lastAutoOffer = null}
     // While self-healing owns recovery for a Restart click, do not queue a competing background auto-download.
-    if (selfHealing) {return}
+    if (activeRestartRecovery) {return}
     if (next.status === 'available' && next.errorContext === null && key && key !== lastAutoOffer) {
       const breaker = activeInstallFailure(next)
 
@@ -334,11 +311,18 @@ export function createAtumUpdates(options: Options) {
         try {
           const mac = createMacUpdatePort({
             ...options.native,
-            install: () => options.native.install().catch((error: unknown) => {
-              installCancelled = error instanceof Error && error.message === RESTART_REFUSAL.cancelled
-              throw error
-            }),
-            onControls: controls => {macControls = controls},
+            install: async () => {
+              if (activeRestartRecovery?.cancelled) {
+                installCancelled = true
+                throw new Error(RESTART_REFUSAL.cancelled)
+              }
+
+              return options.native.install().catch((error: unknown) => {
+                installCancelled = error instanceof Error && error.message === RESTART_REFUSAL.cancelled
+                throw error
+              })
+            },
+            recovery: () => activeRestartRecovery?.recovery,
             log: options.log,
             checkedOffer: version => {offer = version ? { version, channel: state.channel } : null}
           })
@@ -374,15 +358,20 @@ export function createAtumUpdates(options: Options) {
                 try: async () => {
                   const refusal = await options.admit(version)
 
-                  lastAdmitRefusal = refusal
-                  if (
-                    (refusal === 'stage-missing' || refusal === 'stage-lost') &&
-                    activeRestartRecovery &&
-                    !activeRestartRecovery.cancelled &&
-                    !selfHealAttempted
-                  ) {
-                    selfHealing = true
-                    selfHealingPendingDownload = true
+                  const request = activeRestartRecovery
+
+                  if (request?.cancelled && refusal === null) {return RESTART_REFUSAL.cancelled}
+                  if (request && (refusal === 'stage-missing' || refusal === 'stage-tampered')) {
+                    if (refusal === 'stage-tampered') {
+                      request.failure = 'The verified update changed before restart.'
+                    } else if (request.recovery) {
+                      request.failure = 'The staged update is no longer available.'
+                    } else if (!request.cancelled) {
+                      request.recovery = { version, cancelled: false, downloading: false }
+                    }
+
+                    // The pinned updater drops its ready state and keeps the offer for a serialized download.
+                    return 'stage-lost'
                   }
 
                   return refusal
@@ -445,9 +434,8 @@ export function createAtumUpdates(options: Options) {
         lastAutoOffer = null
         loggedBreakerKey = null
         options.changed()
-      } else if (state.status === 'available' && state.errorContext === 'download') {
-        // Settings "Try again" calls checkNow(): a failed download keeps status='available', which
-        // updates.check() treats as already offered. Re-run download (which refreshes the feed first).
+      } else if (state.status === 'available') {
+        // A failure or Later can leave the offer without a transfer. A check alone would ignore that same offer.
         return (await run(updates => updates.download))?.accepted ?? false
       }
 
@@ -486,161 +474,40 @@ export function createAtumUpdates(options: Options) {
     cancelRestart() {
       if (!activeRestartRecovery) {return false}
       activeRestartRecovery.cancel()
-      macControls?.clearLocalRestage()
 
       return true
     },
     async restart(expectedVersion = state.downloadedVersion) {
-      if (!expectedVersion || expectedVersion !== state.downloadedVersion) {return false}
+      if (activeRestartRecovery || !expectedVersion || expectedVersion !== state.downloadedVersion) {return false}
 
-      const recovery = createRestartRecovery()
+      const request = createRestartRecovery()
 
-      activeRestartRecovery = recovery
-      lastAdmitRefusal = null
-      selfHealAttempted = false
-
-      const clearSelfHealVisuals = (notify: boolean) => {
-        const hadOverlay = selfHealingLocal || selfHealingPendingDownload
-
-        selfHealingLocal = false
-        selfHealingPendingDownload = false
-        if (notify && hadOverlay) {options.changed()}
-      }
+      activeRestartRecovery = request
 
       try {
         const result = await run(updates => updates.installPrepared(expectedVersion))
 
         if (result?.accepted && !result.failed) {return true}
+        if (!request.recovery || request.cancelled) {return false}
 
-        const missingStage = lastAdmitRefusal === 'stage-missing' || lastAdmitRefusal === 'stage-lost'
+        const target = request.recovery.version
+        const download = run(updates => updates.download)
 
-        if (!missingStage || recovery.cancelled) {
-          selfHealing = false
-          clearSelfHealVisuals(true)
+        if (!download) {return false}
+        // Later withdraws consent immediately. An already-running transfer may finish in the background.
+        const completed = await Promise.race([download.then(value => value.completed), request.onCancel])
 
+        if (!completed || request.cancelled || state.status !== 'downloaded' || state.downloadedVersion !== target) {
           return false
         }
 
-        // Bounded transparent self-healing: at most 1 local re-stage + 1 fresh re-download per Restart click.
-        selfHealAttempted = true
-        selfHealing = true
-        selfHealingPendingDownload = true
-
-        const targetVersion = state.availableVersion ?? expectedVersion
-        let healedVersion: string | null = null
-        let needFreshDownload = true
-
-        // Step 1 (attempt 1 of 1): fast local re-stage from pending/*.zip with zero network.
-        const localZip = macControls ? await macControls.findLocalArchive(targetVersion) : null
-
-        if (recovery.cancelled) {
-          selfHealing = false
-          clearSelfHealVisuals(true)
-
-          return false
-        }
-
-        if (localZip && macControls) {
-          selfHealingLocal = true
-          macControls.armLocalRestage(targetVersion, localZip)
-          const localPromise = run(updates => updates.downloadWithoutRefresh)
-
-          if (localPromise) {
-            void localPromise.finally(() => {
-              if (recovery.cancelled) {
-                selfHealing = false
-                clearSelfHealVisuals(true)
-              }
-            }).catch(() => undefined)
-            const localResult = await Promise.race([
-              localPromise.then(value => ({ kind: 'done' as const, value })),
-              recovery.onCancel.then(() => ({ kind: 'cancelled' as const }))
-            ])
-
-            if (localResult.kind === 'cancelled' || recovery.cancelled) {
-              clearSelfHealVisuals(true)
-
-              return false
-            }
-
-            if (localResult.value?.completed && state.status === 'downloaded' && state.downloadedVersion) {
-              healedVersion = state.downloadedVersion
-              needFreshDownload = false
-              selfHealingLocal = false
-              selfHealingPendingDownload = false
-            } else if (!macControls.consumeLocalArchiveUnusable()) {
-              // Unrecoverable failure (disk space, permissions, verification failure): surface honestly without re-downloading.
-              selfHealing = false
-              clearSelfHealVisuals(true)
-
-              return false
-            } else {
-              // Local archive was missing/corrupt/mismatched: fall through to 1 fresh re-download without flashing error.
-              selfHealingLocal = false
-              selfHealingPendingDownload = true
-            }
-          }
-        }
-
-        // Step 2 (attempt 1 of 1): local archive missing or corrupt -> transparent fresh re-download.
-        if (needFreshDownload) {
-          options.log(`[updates] staged bundle missing and local archive unavailable; transparently re-downloading ${targetVersion}`)
-          const downloadPromise = run(updates => updates.download)
-
-          if (!downloadPromise) {
-            selfHealing = false
-            clearSelfHealVisuals(true)
-
-            return false
-          }
-
-          void downloadPromise.finally(() => {
-            if (recovery.cancelled) {
-              selfHealing = false
-              clearSelfHealVisuals(true)
-            }
-          }).catch(() => undefined)
-
-          const dlResult = await Promise.race([
-            downloadPromise.then(value => ({ kind: 'done' as const, value })),
-            recovery.onCancel.then(() => ({ kind: 'cancelled' as const }))
-          ])
-
-          if (dlResult.kind === 'cancelled' || recovery.cancelled) {
-            clearSelfHealVisuals(true)
-
-            return false
-          }
-
-          if (!dlResult.value?.completed || state.status !== 'downloaded' || !state.downloadedVersion) {
-            selfHealing = false
-            clearSelfHealVisuals(true)
-
-            return false
-          }
-
-          healedVersion = state.downloadedVersion
-        }
-
-        selfHealing = false
-        clearSelfHealVisuals(false)
-
-        if (!healedVersion || recovery.cancelled) {return false}
-
-        // Step 3: Verification passed — automatically finish Restart & swap without a second click.
         options.onSelfHealReady?.()
-        lastAdmitRefusal = null
-        const finalResult = await run(updates => updates.installPrepared(healedVersion, { skipRefresh: true }))
+        const finalResult = await run(updates => updates.installPrepared(target))
 
         return Boolean(finalResult?.accepted && !finalResult.failed)
       } finally {
-        if (activeRestartRecovery === recovery) {
-          activeRestartRecovery = null
-        }
-        if (!recovery.cancelled) {
-          selfHealing = false
-          clearSelfHealVisuals(false)
-        }
+        activeRestartRecovery = null
+        if (request.recovery && state.status !== 'downloaded') {options.changed()}
       }
     }
   }

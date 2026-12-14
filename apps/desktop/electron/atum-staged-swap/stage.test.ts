@@ -505,9 +505,11 @@ describe.skipIf(process.platform !== 'darwin')('install', () => {
   async function prepared(options: Parameters<typeof world>[0] = {}) {
     const w = await world(options)
 
-    await w.swap.prepare(await writeZip(w.home, '1.0.1'), '1.0.1')
+    const zip = await writeZip(w.home, '1.0.1')
 
-    return w
+    await w.swap.prepare(zip, '1.0.1')
+
+    return { ...w, zip }
   }
 
   it('swaps in the staged app, keeps the old one as the backup and journals it', async () => {
@@ -530,7 +532,7 @@ describe.skipIf(process.platform !== 'darwin')('install', () => {
 
   it('after a rollback, a retry re-verifies the bundle that failed to launch instead of unpacking the archive again', async () => {
     const w = await prepared()
-    const zip = await writeZip(w.home, '1.0.1')
+    const zip = w.zip
     const backup = path.join(w.root, 'previous.app')
 
     await w.swap.install({ relaunch: true })
@@ -840,6 +842,30 @@ describe.skipIf(process.platform !== 'darwin')('install', () => {
     const w = await world()
 
     await expect(w.swap.install({ relaunch: true })).rejects.toThrow('tamper')
+  })
+
+  it('requires a genuinely absent bundle even when the seal reports a pathless ENOENT', async () => {
+    const w = await prepared({ tools: {
+      seal: async () => {throw Object.assign(new Error('File vanished during seal'), { code: 'ENOENT' })}
+    } })
+
+    await expect(w.swap.assertPrepared('1.0.1')).rejects.toBeInstanceOf(StageTamperedError)
+    expect(w.swap.ready).toBe(false)
+    expect(readPreparedStage(w.home, w.root)).toBeNull()
+  })
+
+  it('rejects a replaced bundle root and treats a deleted inner file as tamper', async () => {
+    const w = await prepared()
+    const bundle = readPreparedStage(w.home, w.root)!.bundle
+
+    await fs.rm(bundle, { recursive: true })
+    await fs.symlink(path.join(w.home, 'absent'), bundle)
+    await expect(w.swap.assertPrepared('1.0.1')).rejects.toBeInstanceOf(StageTamperedError)
+    const second = await prepared()
+
+    await fs.unlink(path.join(second.swap.preparedResources(), 'runtime.py'))
+    await expect(second.swap.assertPrepared('1.0.1')).rejects.toBeInstanceOf(StageTamperedError)
+    expect(second.swap.ready).toBe(false)
   })
 
   it('distinguishes missing staged directory (ENOENT -> StageMissingError) from real tamper (StageTamperedError, fail closed)', async () => {

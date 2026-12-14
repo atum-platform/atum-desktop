@@ -200,6 +200,7 @@ export function SoftwareUpdate({
     previousStateRef.current = status.state
 
     if (
+      status.state === 'error' ||
       status.state === 'downloading' ||
       status.state === 'preparing' ||
       status.state === 'restarting' ||
@@ -317,7 +318,7 @@ export function SoftwareUpdate({
           </Button>
         </div>
       )}
-      {restartFailed ? (
+      {restartFailed && canRestart ? (
         <div className="atum-settings-item-note" data-update-refusal={openWorkText ? 'open_work' : undefined}>
           <p role="status">{openWorkText ?? restartRefusalText(text, refusal)}</p>
           {anyway && canRestart && !pendingRestart && (

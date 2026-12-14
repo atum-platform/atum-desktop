@@ -19029,7 +19029,7 @@ async function start() {
           return 'stage-tampered'
         }
 
-        return 'stage-lost'
+        return refuse(RESTART_REFUSAL.unavailable)
       }
 
       const recheck = await settleRestart(bound, restartWrites)

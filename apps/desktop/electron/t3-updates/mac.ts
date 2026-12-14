@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import type { EventEmitter } from 'node:events'
 import path from 'node:path'
 
@@ -11,7 +12,7 @@ import {
   ElectronUpdaterDownloadUpdateError,
   ElectronUpdaterQuitAndInstallError
 } from '../../vendor/t3-updates/apps/desktop/src/electron/ElectronUpdater'
-import { rawFsPromises } from '../atum-staged-swap/raw-fs'
+import { rawFs, rawFsPromises } from '../atum-staged-swap/raw-fs'
 import type { StagedSwap } from '../atum-staged-swap/stage'
 
 const PREPARING_PROGRESS = Symbol('atum-preparing-progress')
@@ -167,15 +168,10 @@ async function purgePendingUpdateCache(
   }
 }
 
-export interface MacUpdateControls {
-  /** Locate a valid local `pending/*.zip` archive for `expectedVersion` (zero network). */
-  findLocalArchive(expectedVersion: string): Promise<string | null>
-  /** Arm the next `downloadUpdate` call to re-stage directly from `zipPath` without touching the network. */
-  armLocalRestage(expectedVersion: string, zipPath: string): void
-  /** Clear any armed local re-stage (e.g., on cancellation). */
-  clearLocalRestage(): void
-  /** True if the previous local re-stage failed because the local archive was missing/corrupt/mismatched and a fresh download should run. */
-  consumeLocalArchiveUnusable(): boolean
+export interface RestartRecovery {
+  version: string
+  cancelled: boolean
+  downloading: boolean
 }
 
 function isMissingFileError(error: unknown): boolean {
@@ -185,49 +181,39 @@ function isMissingFileError(error: unknown): boolean {
   return code === 'ENOENT' || code === 'ENOTDIR'
 }
 
-async function isRegularContainedFile(filePath: string, expectedDirReal?: string): Promise<boolean> {
+/** A cached path may have been redirected since electron-updater verified the transfer. */
+async function validatePendingZip(updater: MacUpdater, file: string): Promise<boolean> {
+  const helper = await resolveDownloadHelper(updater)
+
+  if (!helper?.cacheDir) {return false}
+  const pending = path.join(helper.cacheDir, 'pending')
+
+  if (path.dirname(file) !== pending || !file.endsWith('.zip')) {throw new Error('Invalid update archive path')}
   try {
-    const stat = await rawFsPromises.lstat(filePath)
+    for (const directory of [helper.cacheDir, pending]) {
+      if (!(await rawFsPromises.lstat(directory)).isDirectory()) {throw new Error('Invalid update cache directory')}
+    }
+    const stat = await rawFsPromises.lstat(file)
+    const parent = await rawFsPromises.realpath(pending)
 
-    if (stat.isSymbolicLink() || !stat.isFile()) {return false}
-
-    const fileReal = await rawFsPromises.realpath(filePath)
-
-    if (expectedDirReal && (path.dirname(fileReal) !== expectedDirReal || path.basename(fileReal) !== path.basename(filePath))) {
-      return false
+    if (!stat.isFile() || stat.nlink !== 1 || await rawFsPromises.realpath(file) !== path.join(parent, path.basename(file))) {
+      throw new Error('Invalid update archive path')
     }
 
     return true
-  } catch {
-    return false
+  } catch (error) {
+    if (isMissingFileError(error)) {return false}
+    throw error
   }
 }
 
-async function resolvePendingZipFromDisk(updater: MacUpdater): Promise<string | null> {
-  const resolved = await resolveValidatedCacheDir(updater)
+async function archiveMatches(file: string, sha512: string): Promise<boolean> {
+  const digest = createHash('sha512')
+  const handle = await rawFsPromises.open(file, rawFs.constants.O_RDONLY | rawFs.constants.O_NOFOLLOW)
 
-  if (!resolved) {return null}
+  for await (const bytes of handle.createReadStream()) {digest.update(bytes)}
 
-  const pendingDir = path.join(resolved.cacheDir, 'pending')
-  const pendingReal = await resolveRealDirectory(pendingDir)
-
-  if (!pendingReal || pendingReal !== path.join(resolved.cacheDirReal, 'pending')) {return null}
-
-  try {
-    const infoRaw = await rawFsPromises.readFile(path.join(pendingReal, 'update-info.json'), 'utf8')
-    const info = JSON.parse(infoRaw) as { fileName?: unknown }
-
-    if (typeof info.fileName !== 'string' || !info.fileName.endsWith('.zip') ||
-      info.fileName.includes('/') || info.fileName.includes('\\') || info.fileName.includes('..')) {
-      return null
-    }
-
-    const candidate = path.join(pendingReal, info.fileName)
-
-    return await isRegularContainedFile(candidate, pendingReal) ? candidate : null
-  } catch {
-    return null
-  }
+  return digest.digest(/^[a-f0-9]{128}$/iu.test(sha512) ? 'hex' : 'base64') === sha512
 }
 
 /** Stock Mac transfer and cache handling, with the Squirrel proxy seam replaced. */
@@ -236,7 +222,7 @@ export function createMacUpdatePort(options: {
   install: () => Promise<void>
   developmentConfigPath?: string
   checkedOffer: (version: string | null) => void
-  onControls?: (controls: MacUpdateControls) => void
+  recovery?: () => RestartRecovery | undefined
   log?: (line: string) => void
 }) {
   // The npm package declares this implementation method private. It is invoked by
@@ -254,9 +240,8 @@ export function createMacUpdatePort(options: {
   void removeStaleDifferentialCache(updater, undefined, options.log)
 
   const events = updater as unknown as EventEmitter
-  let lastDownloaded: { version: string; downloadedFile: string } | null = null
-  let armedLocalRestage: { version: string; zipPath: string; fromDiskMetadata: boolean } | null = null
-  let localArchiveUnusable = false
+  let lastDownloaded: { version: string; downloadedFile: string; sha512?: string } | null = null
+  let recoveringVersion: string | undefined
 
   const emitPreparing = () => {
     events.emit('download-progress', {
@@ -268,36 +253,16 @@ export function createMacUpdatePort(options: {
     })
   }
 
-  options.onControls?.({
-    async findLocalArchive(expectedVersion: string): Promise<string | null> {
-      if (lastDownloaded && lastDownloaded.version === expectedVersion && await isRegularContainedFile(lastDownloaded.downloadedFile)) {
-        return lastDownloaded.downloadedFile
-      }
-
-      return await resolvePendingZipFromDisk(updater)
-    },
-    armLocalRestage(expectedVersion: string, zipPath: string): void {
-      localArchiveUnusable = false
-      const fromDiskMetadata = !(lastDownloaded && lastDownloaded.version === expectedVersion && lastDownloaded.downloadedFile === zipPath)
-
-      armedLocalRestage = { version: expectedVersion, zipPath, fromDiskMetadata }
-    },
-    clearLocalRestage(): void {
-      armedLocalRestage = null
-    },
-    consumeLocalArchiveUnusable(): boolean {
-      const result = localArchiveUnusable
-
-      localArchiveUnusable = false
-
-      return result
-    }
-  })
-
   Object.defineProperty(updater, 'updateDownloaded', {
-    value: async (_zipFileInfo: unknown, event: UpdateDownloadedEvent) => {
+    value: async (zipFileInfo: { info?: { sha512?: string } }, event: UpdateDownloadedEvent) => {
+      if (recoveringVersion && event.version !== recoveringVersion) {
+        throw new Error('The requested update is no longer available.')
+      }
       // Cached ZIPs emit zero HTTP download-progress events; immediately signal 100% so the UI shows Preparing.
       emitPreparing()
+      if (await resolveDownloadHelper(updater) && !await validatePendingZip(updater, event.downloadedFile)) {
+        throw new Error('The pending update archive is missing.')
+      }
       await removeStaleDifferentialCache(updater, event.downloadedFile, options.log)
       try {
         await options.stage.prepare(event.downloadedFile, event.version)
@@ -307,7 +272,7 @@ export function createMacUpdatePort(options: {
         }
         throw error
       }
-      lastDownloaded = { version: event.version, downloadedFile: event.downloadedFile }
+      lastDownloaded = { version: event.version, downloadedFile: event.downloadedFile, sha512: zipFileInfo.info?.sha512 }
       events.emit('update-downloaded', event)
     }
   })
@@ -315,41 +280,54 @@ export function createMacUpdatePort(options: {
   events.on('error', () => undefined)
 
   const performDownloadOrLocalRestage = async (): Promise<void> => {
-    const local = armedLocalRestage
+    const recovery = options.recovery?.()
 
-    armedLocalRestage = null
-    localArchiveUnusable = false
-
-    if (!local) {
+    if (!recovery) {
       await updater.downloadUpdate()
 
       return
     }
 
-    // Re-stage directly from the local pending/*.zip archive with zero network traffic.
-    emitPreparing()
-    options.log?.(`[updates] transparently re-staging ${local.version} from local archive ${path.basename(local.zipPath)}`)
+    // A ready state always came through updateDownloaded in this process. Never select
+    // a different file named by writable update-info.json. The stage verifies the
+    // exact version, signing identity, notarization and seal again before publishing.
+    const local = lastDownloaded
 
-    try {
-      await options.stage.prepare(local.zipPath, local.version)
-    } catch (error) {
-      const corrupt = isCorruptArchiveError(error)
-      const missing = isMissingFileError(error)
-      const wrongDiskZip = local.fromDiskMetadata && error instanceof Error &&
-        /Staged app identity or hardened runtime mismatch|Staged version must increase/u.test(error.message)
+    if (local?.version === recovery.version && await validatePendingZip(updater, local.downloadedFile)) {
+      emitPreparing()
+      const file = local.downloadedFile
 
-      if (corrupt) {
-        await purgePendingUpdateCache(updater, local.zipPath, options.log)
+      try {
+        // electron-updater checks only existence for an in-process cache hit.
+        if (local.sha512 && !await archiveMatches(file, local.sha512)) {
+          throw new Error('Update archive checksum mismatch')
+        }
+        await options.stage.prepare(file, recovery.version)
+        events.emit('update-downloaded', { version: recovery.version, downloadedFile: file })
+
+        return
+      } catch (error) {
+        const missing = isMissingFileError(error) && (error as NodeJS.ErrnoException).path === file
+        const corrupt = isCorruptArchiveError(error) || (error instanceof Error && error.message === 'Update archive checksum mismatch')
+
+        if (!missing && !corrupt) {throw error}
+        if (corrupt) {
+          await purgePendingUpdateCache(updater, file, options.log)
+          if (await validatePendingZip(updater, file)) {throw error}
+        }
       }
-      if (corrupt || missing || wrongDiskZip) {
-        if (lastDownloaded?.downloadedFile === local.zipPath) {lastDownloaded = null}
-        localArchiveUnusable = true
-      }
-      throw error
     }
 
-    lastDownloaded = { version: local.version, downloadedFile: local.zipPath }
-    events.emit('update-downloaded', { version: local.version, downloadedFile: local.zipPath })
+    // One ordinary transfer under the same reservation. Restart already refreshed the feed.
+    if (recovery.cancelled) {throw new Error('Update download cancelled')}
+    recovery.downloading = true
+    recoveringVersion = recovery.version
+    lastDownloaded = null
+    try {
+      await updater.downloadUpdate()
+    } finally {
+      recoveringVersion = undefined
+    }
   }
 
   return ElectronUpdater.of({
@@ -364,7 +342,8 @@ export function createMacUpdatePort(options: {
     setAllowDowngrade: () => Effect.sync(() => {updater.allowDowngrade = false}),
     setFullChangelog: value => Effect.sync(() => {updater.fullChangelog = value}),
     setDisableDifferentialDownload: () => Effect.sync(() => {updater.disableDifferentialDownload = true}),
-    checkForUpdates: Effect.suspend(() => Effect.tryPromise({
+    // Both the recovery download and its final admission stay on the offer checked at Restart.
+    checkForUpdates: Effect.suspend(() => options.recovery?.() ? Effect.void : Effect.tryPromise({
       try: () => updater.checkForUpdates(),
       catch: cause => new ElectronUpdaterCheckForUpdatesError({ channel: updater.channel, cause })
     }).pipe(Effect.asVoid)),

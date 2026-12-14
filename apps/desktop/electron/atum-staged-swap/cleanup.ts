@@ -6,6 +6,8 @@ import { isUpdateDirectory, type Journal } from './state'
 import {
   clearInstallFailure,
   clearLaunchFailure,
+  clearLegacyMarkers,
+  hasJournal,
   legacyStageRoot,
   markerExists,
   markShown,
@@ -15,6 +17,7 @@ import {
   readPreparedStage,
   removeJournal,
   removePreparedStage,
+  safeStageDirectory,
   stageRoots
 } from './store'
 
@@ -41,13 +44,18 @@ export async function cleanStaleStages(options: {
   id: string
   remove?: Remove
   keepDirectory?: string | null
+  legacyOnly?: boolean
 }): Promise<string[]> {
   const remove = options.remove ?? removeAtBackgroundPriority
   const legacyRoot = legacyStageRoot(options.home, options.id)
   const doomed: string[] = []
 
   for (const root of stageRoots(options.home, options.id)) {
+    if ((options.legacyOnly && root !== legacyRoot) || !safeStageDirectory(options.home, root)) {continue}
     const journal = readJournal(options.home, root)
+
+    // An unreadable or redirected journal is not proof the rollback copy is orphaned.
+    if (!journal && hasJournal(root)) {continue}
     const backup = path.join(root, 'previous.app')
     const backupExists = await exists(backup)
     const keep = new Set<string>()
@@ -154,11 +162,19 @@ export function confirmHealthyStart(
   const active = readActiveJournal(options.home, options.id)
   const journal = active?.journal ?? null
 
-  if (options.hidden && !journal) {return null}
-  markShown(options.handoffDirectory)
+  // A backup or unrelated copy cannot mark a failed replacement healthy.
+  if (journal && journal.target !== options.bundle) {return null}
+
+  // A manual upgrade may leave gigabytes in Caches with no journal. Never sweep a new download in progress.
+  if (options.version && !options.bundle.startsWith(`${legacyStageRoot(options.home, options.id)}/`)) {
+    void cleanStaleStages({ ...options, legacyOnly: true }).catch(() => undefined)
+  }
+  if (!options.hidden || journal) {markShown(options.handoffDirectory)}
 
   // Proven healthy: clear launch/install failure state in both the current and legacy roots (0.20.78 -> 0.20.79 transition).
   for (const root of stageRoots(options.home, options.id)) {
+    if (!safeStageDirectory(options.home, root)) {continue}
+    if (options.version) {clearLegacyMarkers(root, options.version)}
     clearLaunchFailure(root)
 
     const failure = readInstallFailure(root)
@@ -171,5 +187,5 @@ export function confirmHealthyStart(
     }
   }
 
-  return scheduleRetireBackup(options)
+  return options.hidden && !journal ? null : scheduleRetireBackup(options)
 }

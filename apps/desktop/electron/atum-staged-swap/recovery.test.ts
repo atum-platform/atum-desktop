@@ -18,6 +18,7 @@ import {
   legacyStageRoot,
   markShown,
   markStarted,
+  markStockOnly,
   readActiveJournal,
   readAnyInstallFailure,
   readInstallFailure,
@@ -479,10 +480,17 @@ describe('legacy 0.20.78 -> 0.20.79 Caches transition safety', () => {
     await fs.writeFile(path.join(target, 'Contents', 'version'), '0.20.79')
     await fs.mkdir(path.join(backup, 'Contents'), { recursive: true })
     await fs.writeFile(path.join(backup, 'Contents', 'version'), '0.20.78')
-    await fs.mkdir(nextDir, { recursive: true })
+    // The empty update directory has already been evicted. Only the journal and backup remain.
     await fs.mkdir(handoffDirectory, { recursive: true })
     writeJournal(legacyRoot, { v: 2, target, backup, next, fromVersion: '0.20.78', toVersion: '0.20.79', relaunch: true })
     recordLaunchFailure(legacyRoot, '0.20.79', 'work:work_update_rolled_back')
+    const primary = stageRoot(home, ID)
+
+    // A journal written before an interrupted rename must not hide the live rollback.
+    writeJournal(primary, {
+      v: 2, target, backup: path.join(primary, 'previous.app'), next: path.join(primary, 'update-abc123', 'Atum.app'),
+      fromVersion: '0.20.79', toVersion: '0.20.80', relaunch: true
+    })
 
     expect(readActiveJournal(home, ID)).toMatchObject({ root: legacyRoot, journal: { fromVersion: '0.20.78', toVersion: '0.20.79' } })
 
@@ -504,7 +512,7 @@ describe('legacy 0.20.78 -> 0.20.79 Caches transition safety', () => {
     expect(await fs.readFile(path.join(target, 'Contents', 'version'), 'utf8')).toBe('0.20.78')
     expect(opened).toEqual([target])
     expect(exited).toEqual([true])
-    expect(readActiveJournal(home, ID)).toBeNull()
+    expect(readJournal(home, legacyRoot)).toBeNull()
     expect(isStockOnlyInRoots(stageRoots(home, ID), '0.20.79')).toBe(true)
     expect(readAnyInstallFailure(stageRoots(home, ID))).toMatchObject({
       fromVersion: '0.20.78',
@@ -541,12 +549,17 @@ describe('legacy 0.20.78 -> 0.20.79 Caches transition safety', () => {
     })
     recordInstallFailure(legacyRoot, '0.20.78', '0.20.79', 'prior failure')
     writeFailureNotice(legacyRoot, '0.20.78', '0.20.79')
+    markStockOnly(legacyRoot, '0.20.79', 'old failure')
+    recordLaunchFailure(legacyRoot, '0.20.79', 'work:old')
 
     clearTimeout(confirmHealthyStart({
       home, id: ID, bundle: target, handoffDirectory, version: '0.20.79', log: () => {}
     }) ?? undefined)
 
     expect(readInstallFailure(legacyRoot)).toBeNull()
+    expect(isStockOnly(legacyRoot, '0.20.79')).toBe(false)
+    expect(await fs.readdir(legacyRoot)).not.toContain('notice.json')
+    expect(await fs.readdir(legacyRoot)).not.toContain('launch-failure.json')
     expect(await retireBackup({
       home,
       id: ID,
@@ -564,6 +577,38 @@ describe('legacy 0.20.78 -> 0.20.79 Caches transition safety', () => {
     expect(readPreparedStage(home, legacyRoot)).toBeNull()
     await expect(fs.stat(backup)).rejects.toThrow()
     await expect(fs.stat(nextDir)).rejects.toThrow()
+  })
+
+  it('sweeps an orphaned cache on healthy startup without waiting for another download', async () => {
+    const w = await world({ journal: false, backup: false })
+    const legacy = legacyStageRoot(w.home, ID)
+    const orphan = path.join(legacy, 'update-abc123')
+    let removed!: (paths: string[]) => void
+    const done = new Promise<string[]>(resolve => {removed = resolve})
+
+    await fs.mkdir(orphan, { recursive: true })
+    const timer = confirmHealthyStart({
+      ...w, id: ID, bundle: w.target, version: '0.20.79', log: () => {},
+      remove: async (...paths) => {removed(paths); return true}
+    })
+
+    clearTimeout(timer ?? undefined)
+    expect(await done).toEqual([orphan])
+  })
+
+  it('never follows a redirected staging root or discards a rollback with an unsafe journal path', async () => {
+    const w = await world()
+    const legacy = legacyStageRoot(w.home, ID)
+    const external = await roots.make()
+
+    await fs.mkdir(path.join(external, 'update-xyz123'))
+    await fs.mkdir(path.dirname(legacy), { recursive: true })
+    await fs.symlink(external, legacy)
+    await fs.rmdir(path.dirname(w.next))
+    await fs.symlink(external, path.dirname(w.next))
+    expect(readActiveJournal(w.home, ID)).toBeNull()
+    expect(await cleanStaleStages({ home: w.home, id: ID, remove: async () => true })).toEqual([])
+    expect(await w.text(w.backup)).toBe('old')
   })
 
   it('cleans stale legacy update-* dirs and prepared.json once no legacy journal is active, while protecting an active legacy journal', async () => {

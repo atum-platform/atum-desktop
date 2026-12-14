@@ -44,6 +44,7 @@ import {
   readPreparedStage,
   removeJournal,
   removePreparedStage,
+  safeStageDirectory,
   stageRoot,
   writeJournal,
   writePreparedStage
@@ -78,17 +79,23 @@ export class StageTamperedError extends Error {
 }
 
 /** True only when the staged bundle root or one of its ancestor directories vanished (never an in-bundle symlink/file error). */
-function isMissingBundleError(error: unknown, bundle: string): boolean {
+function isMissingBundleError(error: unknown, bundle: string, home: string): boolean {
   if (!error || typeof error !== 'object') {return false}
   const err = error as NodeJS.ErrnoException
 
   if (err.code !== 'ENOENT' && err.code !== 'ENOTDIR') {return false}
-  if (typeof err.path !== 'string' || err.path.length === 0) {return true}
+  // A seal walk can lose an inner file, or realpath can encounter a dangling link.
+  // Only an independently absent bundle, with no redirected ancestors, permits recovery.
+  if (!safeStageDirectory(home, bundle)) {return false}
+  try {
+    rawFs.lstatSync(bundle)
 
-  const normalizedBundle = path.resolve(bundle)
-  const normalizedPath = path.resolve(err.path)
+    return false
+  } catch (cause) {
+    const code = (cause as NodeJS.ErrnoException).code
 
-  return normalizedPath === normalizedBundle || normalizedBundle.startsWith(`${normalizedPath}${path.sep}`)
+    return code === 'ENOENT' || code === 'ENOTDIR'
+  }
 }
 
 const execute = promisify(execFile)
@@ -735,6 +742,7 @@ export class StagedSwap {
     this.seal = null
     this.recheck = null
     this.stagedVersion = version
+    if (!safeStageDirectory(this.options.home, this.root)) {throw new Error('Invalid staging directory')}
     await rawFsPromises.mkdir(this.root, { recursive: true, mode: 0o700 })
 
     const cached = readPreparedStage(this.options.home, this.root)
@@ -902,12 +910,14 @@ export class StagedSwap {
 
   /** Remove the prepared copy (a tamper or a switch-off). Never touches a rollback copy. */
   async abandon(): Promise<void> {
-    removePreparedStage(this.root)
-    if (!this.bundle) {return}
-    const directory = path.dirname(this.bundle)
+    const bundle = this.bundle
 
     this.bundle = null
     this.seal = null
+    if (!safeStageDirectory(this.options.home, this.root)) {return}
+    try {removePreparedStage(this.root)} catch { /* Never mask the failed seal. */ }
+    if (!bundle) {return}
+    const directory = path.dirname(bundle)
 
     if (path.dirname(directory) === this.root) {await this.cleanupDirectory(directory)}
   }
@@ -925,11 +935,8 @@ export class StagedSwap {
   }
 
   async recheckPrepared(expectedVersion: string): Promise<RecheckOutcome> {
-    if (!this.options.enabled()) {
+    if (!this.options.enabled() || !this.ready || expectedVersion !== this.stagedVersion) {
       throw new Error('The verified update is no longer available.')
-    }
-    if (!this.ready || expectedVersion !== this.stagedVersion) {
-      return { ok: false, reason: 'missing', error: new StageMissingError('The verified update is no longer staged.') }
     }
     this.recheck = null
     this.beginRestart()
@@ -943,12 +950,10 @@ export class StagedSwap {
     if (outcome.ok) {return}
 
     if (outcome.reason === 'missing') {
-      removePreparedStage(this.root)
       this.bundle = null
       this.seal = null
-      throw outcome.error instanceof StageMissingError
-        ? outcome.error
-        : new StageMissingError('The staged update directory is missing.', { cause: outcome.error })
+      try {removePreparedStage(this.root)} catch { /* A missing stage does not need its cache record. */ }
+      throw new StageMissingError('The staged update directory is missing.', { cause: outcome.error })
     }
 
     // Actual tamper / snapshot mismatch: fail closed and abandon the tampered copy immediately.
@@ -969,6 +974,7 @@ export class StagedSwap {
       const seal = this.seal
 
       this.recheck = this.timed('recheck', async (): Promise<RecheckOutcome> => {
+        if (!safeStageDirectory(this.options.home, bundle)) {throw new Error('Invalid staging directory')}
         const current = await this.tools.seal(bundle)
         const matched = snapshotMatches(seal, current)
 
@@ -982,7 +988,7 @@ export class StagedSwap {
 
         return { ok: true }
       }).catch((error: unknown): RecheckOutcome => {
-        const missing = isMissingBundleError(error, bundle)
+        const missing = isMissingBundleError(error, bundle, this.options.home)
 
         this.options.log(`[updates] stage recheck failed reason=${missing ? 'missing' : 'tampered'}: ${formatStageError(error)}`)
 
@@ -1029,6 +1035,7 @@ export class StagedSwap {
     // satisfy the launcher; then the journal, written atomically; then the launcher itself, before any slow wait,
     // so Restart can never close Atum with nothing left to reopen it (re-review F2).
     try {
+      if (!safeStageDirectory(this.options.home, bundle)) {throw new StageTamperedError()}
       clearMarkers(handoffDirectory)
       // A new attempt starts with no cause: a retry never inherits the previous attempt's reason.
       clearLaunchFailure(this.root)
@@ -1053,6 +1060,7 @@ export class StagedSwap {
         throw new StageTamperedError('Staged tamper snapshot changed', { cause: recheckOutcome.error })
       }
       await this.waitForBundleProcesses()
+      if (!safeStageDirectory(this.options.home, bundle)) {throw new StageTamperedError()}
     } catch (error) {
       this.dropJournal()
       throw error
@@ -1100,6 +1108,7 @@ export class StagedSwap {
   }
 
   private dropJournal(): void {
+    if (!safeStageDirectory(this.options.home, this.root)) {return}
     try {removeJournal(this.root)} catch { /* A stale journal is harmless: launch recovery drops it. */ }
   }
 }

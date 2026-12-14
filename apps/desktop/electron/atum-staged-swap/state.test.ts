@@ -289,6 +289,12 @@ describe('journal', () => {
     expect(root).toBe(path.join(home, 'Library', 'Application Support', 'id', 'staged-swap'))
     expect(legacyRoot).toBe(path.join(home, 'Library', 'Caches', 'id', 'staged-swap'))
     expect(stageRoots(home, 'id')).toEqual([root, legacyRoot])
+    expect(() => stageRoot(home, '../escape')).toThrow()
+    const other = path.join(home, 'Documents', 'id', 'staged-swap')
+
+    expect(parseJournal({
+      ...valid, backup: path.join(other, 'previous.app'), next: path.join(other, 'update-abc123', 'Atum.app')
+    }, home, other)).toBeNull()
   })
 
   it('accepts only paths this updater could have written in both current and legacy roots', () => {

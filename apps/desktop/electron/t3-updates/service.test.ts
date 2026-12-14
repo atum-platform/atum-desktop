@@ -1,5 +1,6 @@
+import { createHash } from 'node:crypto'
 import { EventEmitter } from 'node:events'
-import { mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 
@@ -8,6 +9,7 @@ import { expect, it, vi } from 'vitest'
 
 import { confirmHealthyStart } from '../atum-staged-swap/cleanup'
 import { recoverStagedSwap } from '../atum-staged-swap/recovery'
+import { admitRestart, RESTART_REFUSAL } from '../atum-staged-swap/restart-refusal'
 import {
   clearMarkers,
   legacyStageRoot,
@@ -17,6 +19,7 @@ import {
   stageRoot,
   writeJournal
 } from '../atum-staged-swap/store'
+import { MatrixDesktopServices } from '../matrix/desktop-services'
 
 import { isCorruptArchiveError } from './mac'
 import { createAtumUpdates } from './service'
@@ -24,6 +27,7 @@ import { DesktopObservability, formatObservabilityLine } from './services'
 import { workDesktopUpdateHandler } from './work-handoff'
 
 interface MockDownloadBehavior {
+  sha512?: string
   emitHttpProgress?: number | null
   downloadedFile?: string
   cacheDir?: string
@@ -102,7 +106,7 @@ vi.mock('electron-updater', () => ({
       }
       const version = mockControl.behavior.offeredVersion ?? '1.1.0'
       const prepare = Reflect.get(this, 'updateDownloaded') as (zip: object, event: object) => Promise<void>
-      await prepare({}, { version, downloadedFile: mockControl.behavior.downloadedFile ?? '/tmp/update.zip' })
+      await prepare({ info: { sha512: mockControl.behavior.sha512 } }, { version, downloadedFile: mockControl.behavior.downloadedFile ?? '/tmp/update.zip' })
     }
   }
 }))
@@ -308,6 +312,7 @@ it('transitions cached ZIP downloads immediately to 100% / preparing and clamps 
     await vi.waitFor(() => {
       observedPercents.push(second.service.state().downloadPercent)
       expect(second.service.state().downloadPercent).toBe(100)
+      expect(finishSecond).toBeTypeOf('function')
     })
     // Before updateDownloaded emitted synthetic 100%, raw HTTP 100 was clamped to 99.
     expect(second.logs.some(line => line.includes('download progress') && line.includes('percent=99'))).toBe(true)
@@ -927,6 +932,183 @@ it('self-heals Restart directly from local pending/*.zip with zero network downl
   }
 })
 
+it.each(['redirect', 'digest'] as const)('revalidates the original pending path and digest during recovery (%s)', async kind => {
+  const cacheDir = await mkdtemp(path.join(tmpdir(), 'atum-recheck-'))
+  const pending = path.join(cacheDir, 'pending')
+  const file = path.join(pending, 'Atum.zip')
+
+  await mkdir(pending)
+  await writeFile(file, 'original')
+  const prepare = vi.fn(async () => {})
+  const admit = vi.fn(async () => null as string | null)
+  const { service, install, dispose } = await fixture(prepare, admit, {
+    cacheDir, downloadedFile: file, sha512: createHash('sha512').update('original').digest('base64')
+  })
+
+  try {
+    await service.start()
+    await service.checkNow()
+    await vi.waitFor(() => expect(service.state().status).toBe('downloaded'))
+    const before = mockControl.downloads
+
+    admit.mockResolvedValueOnce('stage-missing')
+    if (kind === 'redirect') {
+      const other = path.join(cacheDir, 'other')
+
+      await rename(pending, other)
+      await symlink(other, pending)
+      expect(await service.restart()).toBe(false)
+      expect(prepare).toHaveBeenCalledOnce()
+      expect(mockControl.downloads).toBe(before)
+      expect(install).not.toHaveBeenCalled()
+      expect(await readFile(file, 'utf8')).toBe('original')
+    } else {
+      await writeFile(file, 'stale')
+      mockControl.behavior.downloadUpdateImpl = async updater => {
+        await expect(stat(file)).rejects.toMatchObject({ code: 'ENOENT' })
+        await writeFile(file, 'original')
+        await Reflect.get(updater, 'updateDownloaded')({}, { version: '1.1.0', downloadedFile: file })
+      }
+      expect(await service.restart()).toBe(true)
+      expect(mockControl.downloads).toBe(before + 1)
+      expect(prepare).toHaveBeenCalledTimes(2)
+      expect(install).toHaveBeenCalledOnce()
+    }
+  } finally {
+    await dispose()
+    await rm(cacheDir, { recursive: true, force: true })
+  }
+})
+
+it('rejects a stale transfer before staging it and leaves an explicit retry', async () => {
+  const prepare = vi.fn(async () => {})
+  const admit = vi.fn(async () => null as string | null)
+  const { service, install, dispose } = await fixture(prepare, admit)
+
+  try {
+    await service.start()
+    await service.checkNow()
+    await vi.waitFor(() => expect(service.state().status).toBe('downloaded'))
+    admit.mockResolvedValueOnce('stage-missing')
+    mockControl.behavior.downloadUpdateImpl = async updater => {
+      await Reflect.get(updater, 'updateDownloaded')({}, { version: '1.0.5', downloadedFile: 'old.zip' })
+    }
+    expect(await service.restart()).toBe(false)
+    expect(service.state()).toMatchObject({ errorContext: 'download', canRetry: true })
+    expect(prepare).toHaveBeenCalledOnce()
+    expect(install).not.toHaveBeenCalled()
+  } finally {
+    await dispose()
+  }
+})
+
+it.skipIf(process.platform !== 'darwin').each(['healthy', 'owner', 'security'] as const)(
+  'renews the deadline after three minutes without replacing the press-time binding (%s)', async outcome => {
+    const userData = await mkdtemp(path.join(tmpdir(), 'atum-restart-clock-'))
+    const configPath = path.join(userData, 'services.json')
+
+    await writeFile(configPath, JSON.stringify({ schemaVersion: 1, updateFeedUrl: 'https://updates.example.com/mac/' }))
+    let elapsed = 0
+    const realNow = performance.now.bind(performance)
+    const clock = vi.spyOn(performance, 'now').mockImplementation(() => realNow() + elapsed)
+    const install = vi.fn(async () => {})
+    const restartBinding = vi.fn(() => ({ currentOwner: () => !elapsed || outcome !== 'owner', failuresBefore: 0 }))
+    let admissions = 0
+
+    mockControl.behavior = { downloadedFile: '/tmp/nonexistent-update.zip' }
+    const services = new MatrixDesktopServices({
+      configPath, userData, version: '1.0.0', revision: 'test', packaged: true, supported: true, resources: userData,
+      currentChannel: 'latest', busy: () => false, changed: () => {}, log: () => {}, restartBinding,
+      updateSettings: {
+        migrate: async () => ({ applied: null, channel: 'latest' }), getChannel: async () => 'latest', setChannel: async () => {}
+      },
+      native: { stage: { prepare: async () => {
+        if (admissions === 1) {elapsed += 180_000}
+      } }, install },
+      admit: async (_, attempt) => {
+        admissions++
+        const refusal = await admitRestart({ attempt, ...attempt.binding! }, () => ({
+          gate: null, failures: elapsed && outcome === 'security' ? 1 : 0
+        }))
+
+        return refusal ?? (admissions === 1 ? 'stage-missing' : null)
+      }
+    })
+
+    try {
+      expect(await services.start()).toBe(true)
+      await services.checkUpdates()
+      await vi.waitFor(() => expect(services.status().update.state).toBe('downloaded'))
+      expect(await services.restart('1.1.0')).toBe(outcome === 'healthy')
+      expect(restartBinding).toHaveBeenCalledOnce()
+      expect(admissions).toBe(2)
+      expect(install).toHaveBeenCalledTimes(outcome === 'healthy' ? 1 : 0)
+      expect(services.status().restartRefusal).toBe(outcome === 'healthy' ? null :
+        outcome === 'owner' ? RESTART_REFUSAL.ownerChanged : RESTART_REFUSAL.securityFailed)
+    } finally {
+      clock.mockRestore()
+      services.endSession(true)
+      await rm(userData, { recursive: true, force: true })
+    }
+  }
+)
+
+it('Later during a fresh transfer keeps the verified result without restarting', async () => {
+  let release!: () => void
+  const admit = vi.fn(async () => null as string | null)
+  const { service, install, dispose } = await fixture(async () => {}, admit)
+
+  try {
+    await service.start()
+    await service.checkNow()
+    await vi.waitFor(() => expect(service.state().status).toBe('downloaded'))
+    admit.mockResolvedValueOnce('stage-missing')
+    mockControl.behavior.downloadUpdateImpl = async updater => {
+      updater.emit('download-progress', { percent: 40 })
+      await new Promise<void>(resolve => {release = resolve})
+      await Reflect.get(updater, 'updateDownloaded')({}, { version: '1.1.0', downloadedFile: 'fresh.zip' })
+    }
+    const pending = service.restart()
+
+    await vi.waitFor(() => expect(service.status().progress).toBe(40))
+    expect(service.cancelRestart()).toBe(true)
+    expect(await pending).toBe(false)
+    release()
+    await vi.waitFor(() => expect(service.status().state).toBe('downloaded'))
+    expect(admit).toHaveBeenCalledOnce()
+    expect(install).not.toHaveBeenCalled()
+  } finally {
+    release?.()
+    await dispose()
+  }
+})
+
+it('Later wins while final recovery admission is outstanding', async () => {
+  let release!: () => void
+  const admit = vi.fn(async () => null as string | null)
+  const { service, install, dispose } = await fixture(async () => {}, admit)
+
+  try {
+    await service.start()
+    await service.checkNow()
+    await vi.waitFor(() => expect(service.state().status).toBe('downloaded'))
+    admit.mockResolvedValueOnce('stage-missing').mockImplementationOnce(() => new Promise(resolve => {
+      release = () => resolve(null)
+    }))
+    const pending = service.restart()
+
+    await vi.waitFor(() => expect(admit).toHaveBeenCalledTimes(2))
+    expect(service.cancelRestart()).toBe(true)
+    release()
+    expect(await pending).toBe(false)
+    expect(service.status()).toMatchObject({ state: 'downloaded', error: null })
+    expect(install).not.toHaveBeenCalled()
+  } finally {
+    release?.()
+    await dispose()
+  }
+})
+
 it('falls back to 1 fresh re-download when local pending/*.zip is corrupt during self-healing Restart', async () => {
   const cacheDir = await mkdtemp(path.join(tmpdir(), 'atum-self-heal-corrupt-'))
   const pendingZip = path.join(cacheDir, 'pending', 'Atum-1.1.0.zip')
@@ -957,6 +1139,11 @@ it('falls back to 1 fresh re-download when local pending/*.zip is corrupt during
 
     const downloadsBefore = mockControl.downloads
 
+    mockControl.behavior.downloadUpdateImpl = async updater => {
+      await expect(stat(pendingZip)).rejects.toMatchObject({ code: 'ENOENT' })
+      await writeFile(pendingZip, 'fresh-zip')
+      await Reflect.get(updater, 'updateDownloaded')({}, { version: '1.1.0', downloadedFile: pendingZip })
+    }
     observedStatuses.length = 0
     admit.mockResolvedValueOnce('stage-missing')
 
@@ -1139,6 +1326,8 @@ it('fails closed on real tamper (stage-tampered) and bounds recovery on ENOSPC, 
       expect(await service.restart('1.1.0')).toBe(false)
       expect(prepare).toHaveBeenCalledTimes(2)
       expect(admit).toHaveBeenCalledTimes(2)
+      expect(service.state()).toMatchObject({ status: 'available', errorContext: 'download', canRetry: true })
+      expect(service.status().state).toBe('error')
       expect(install).not.toHaveBeenCalled()
     } finally {
       await dispose()

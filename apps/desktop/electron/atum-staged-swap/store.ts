@@ -18,17 +18,42 @@ const {
   writeSync
 } = rawFs
 
+function stagingPath(home: string, parent: 'Application Support' | 'Caches', id: string): string {
+  if (!/^[a-zA-Z0-9][a-zA-Z0-9.-]*$/u.test(id)) {throw new Error('Invalid staging identifier')}
+
+  return path.join(home, 'Library', parent, id, 'staged-swap')
+}
+
 /** Everything the staged swap keeps on disk outside the bundles themselves (non-purgeable Application Support). */
-export const stageRoot = (home: string, id: string) => path.join(home, 'Library', 'Application Support', id, 'staged-swap')
+export const stageRoot = (home: string, id: string) => stagingPath(home, 'Application Support', id)
 
 /** Legacy purgeable Caches root used by builds <= 0.20.78; checked during upgrade transition and cleanup. */
-export const legacyStageRoot = (home: string, id: string) => path.join(home, 'Library', 'Caches', id, 'staged-swap')
+export const legacyStageRoot = (home: string, id: string) => stagingPath(home, 'Caches', id)
 
 /** Current non-volatile root first, followed by the legacy Caches root for 0.20.78 -> 0.20.79 transition safety. */
 export const stageRoots = (home: string, id: string): readonly [string, string] => [
   stageRoot(home, id),
   legacyStageRoot(home, id)
 ]
+
+/** Existing path components below the trusted home must be real directories, including during cleanup. */
+export function safeStageDirectory(home: string, directory: string): boolean {
+  const relative = path.relative(home, directory)
+
+  if (relative.startsWith('..') || path.isAbsolute(relative)) {return false}
+  let current = home
+
+  for (const name of relative.split(path.sep)) {
+    current = path.join(current, name)
+    try {
+      if (!rawFs.lstatSync(current).isDirectory()) {return false}
+    } catch (error) {
+      return (error as NodeJS.ErrnoException).code === 'ENOENT'
+    }
+  }
+
+  return true
+}
 
 const JOURNAL = 'journal.json'
 const STOCK_ONLY = 'stock-only.json'
@@ -61,7 +86,13 @@ export function writeJournal(root: string, journal: Journal): void {
 }
 
 export function readJournal(home: string, root: string): Journal | null {
-  return parseJournal(readJson(path.join(root, JOURNAL)), home, root)
+  if (!safeStageDirectory(home, root)) {return null}
+  const journal = parseJournal(readJson(path.join(root, JOURNAL)), home, root)
+
+  if (!journal || !safeStageDirectory(home, journal.backup) || !safeStageDirectory(home, journal.next)) {return null}
+  const targetBase = path.dirname(journal.target) === '/Applications' ? '/' : home
+
+  return safeStageDirectory(targetBase, journal.target) ? journal : null
 }
 
 export interface ActiveJournal {
@@ -71,13 +102,17 @@ export interface ActiveJournal {
 
 /** Check the current non-volatile root first, then the legacy Caches root for an in-flight 0.20.78 -> 0.20.79 swap. */
 export function readActiveJournal(home: string, id: string): ActiveJournal | null {
+  let stale: ActiveJournal | null = null
+
   for (const root of stageRoots(home, id)) {
     const journal = readJournal(home, root)
 
-    if (journal) {return { root, journal }}
+    if (!journal) {continue}
+    if (existsSync(journal.backup)) {return { root, journal }}
+    stale ??= { root, journal }
   }
 
-  return null
+  return stale
 }
 
 export function hasJournal(root: string): boolean {
@@ -258,6 +293,14 @@ export function markStockOnly(root: string, version: string, reason: string): vo
     mkdirSync(root, { recursive: true, mode: 0o700 })
     writeFileAtomicSync(path.join(root, STOCK_ONLY), JSON.stringify({ version, reason, at: Date.now() }))
   } catch { /* Best effort; the next failure marks it again. */ }
+}
+
+/** The T3 updater has no stock Squirrel fallback. Retire its old marker only after a healthy launch. */
+export function clearLegacyMarkers(root: string, runningVersion: string): void {
+  try {
+    consumeFailureNotice(root, runningVersion)
+    rmSync(path.join(root, STOCK_ONLY), { force: true })
+  } catch { /* Old diagnostics must never interrupt confirmation. */ }
 }
 
 export function isStockOnly(root: string, version: string): boolean {
