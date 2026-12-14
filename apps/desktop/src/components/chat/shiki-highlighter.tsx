@@ -51,6 +51,19 @@ const MAX_HIGHLIGHT_CHARS = 150_000
 const MAX_HIGHLIGHT_LINES = 3_000
 const CHUNK_LINES = 200
 const EST_LINE_PX = 16
+const PLAIN_TEXT_LANGUAGES = new Set([
+  '',
+  'ascii',
+  'diagram',
+  'log',
+  'plain',
+  'plaintext',
+  'text',
+  'tree',
+  'tsv',
+  'txt',
+  'unknown'
+])
 
 export function exceedsHighlightBudget(code: string): boolean {
   if (code.length > MAX_HIGHLIGHT_CHARS) {
@@ -122,21 +135,23 @@ export const SyntaxHighlighter: FC<HermesSyntaxHighlighterProps> = ({
   defer = false
 }) => {
   const { t } = useI18n()
-  const trimmed = (code ?? '').replace(/^\n+/, '').trimEnd()
+  // Markdown appends one final line ending to block code. All remaining
+  // whitespace belongs to the sample, including leading blank lines.
+  const content = (code ?? '').replace(/\r?\n$/, '')
 
   // Streaming may hand us empty/incomplete fences — render nothing rather
   // than a transient empty card.
-  if (!trimmed.trim()) {
+  if (!content.trim()) {
     return null
   }
 
-  if (isLikelyProseCodeBlock(language, trimmed)) {
-    return <div className="aui-prose-fence whitespace-pre-wrap wrap-anywhere text-foreground">{trimmed}</div>
+  if (isLikelyProseCodeBlock(language, content)) {
+    return <div className="aui-prose-fence whitespace-pre-wrap wrap-anywhere text-foreground">{content}</div>
   }
 
   const cleanLanguage = sanitizeLanguageTag(language || '')
   const label = cleanLanguage && cleanLanguage !== 'unknown' ? cleanLanguage : ''
-  const plain = defer || exceedsHighlightBudget(trimmed)
+  const plain = defer || PLAIN_TEXT_LANGUAGES.has(cleanLanguage) || exceedsHighlightBudget(content)
 
   return (
     <CodeCard data-streaming={defer ? 'true' : undefined}>
@@ -152,14 +167,14 @@ export const SyntaxHighlighter: FC<HermesSyntaxHighlighterProps> = ({
           iconClassName="size-2.5"
           label={t.assistant.tool.copyCode}
           showLabel={false}
-          text={trimmed}
+          text={content}
         />
       </CodeCardHeader>
       <CodeCardBody>
         <ExpandableBlock>
-          <Pre className="aui-shiki m-0 overflow-hidden bg-transparent p-0">
+          <Pre className="aui-shiki not-prose m-0 overflow-x-auto bg-transparent p-0">
             {plain ? (
-              <PlainCode code={trimmed} />
+              <PlainCode code={content} />
             ) : (
               <ShikiHighlighter
                 addDefaultStyles={false}
@@ -171,7 +186,7 @@ export const SyntaxHighlighter: FC<HermesSyntaxHighlighterProps> = ({
                 showLanguage={false}
                 theme={SHIKI_THEME}
               >
-                {trimmed}
+                {content}
               </ShikiHighlighter>
             )}
           </Pre>
