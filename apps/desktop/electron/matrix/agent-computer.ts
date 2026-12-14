@@ -174,7 +174,7 @@ export function registerMatrixAgentComputerIpc(main: IpcMain, options: ComputerO
       notify(true)
     }
 
-    // Handshake timeout only: cleared once the socket opens and sends the activity bind frame.
+    // Opening the socket only sends the request. Wait for the hub's turn or unavailable reply.
     timer = setTimeout(disconnect, 27_000)
     void options.credentials(target).then(grant => {
       if (!live()) {return}
@@ -197,8 +197,6 @@ export function registerMatrixAgentComputerIpc(main: IpcMain, options: ComputerO
             agentPrincipal: target.agentPrincipal, deviceId: grant.deviceId, roomId: target.roomId,
             threadId: target.threadId, ownerEventId: target.eventId
           }))
-          clearTimeout(timer)
-          timer = undefined
         } catch {disconnect()}
       }, { once: true })
       stream.addEventListener('error', disconnect, { once: true })
@@ -215,8 +213,10 @@ export function registerMatrixAgentComputerIpc(main: IpcMain, options: ComputerO
           }
 
           const value = frame.parse(JSON.parse(message.data))
-          clearTimeout(timer)
-          timer = undefined
+          if (value.op !== 'terminal') {
+            clearTimeout(timer)
+            timer = undefined
+          }
 
           if (value.op === 'unavailable') {
             bound = false

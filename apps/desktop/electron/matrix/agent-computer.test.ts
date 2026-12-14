@@ -406,17 +406,37 @@ describe('Computer private owner activity', () => {
     f.service.stop()
   })
 
-  it('clears the handshake timeout on open so an idle activity socket stays alive until a turn arrives', async () => {
+  it.each(['silent', 'pre-bind tool'])('times out an open activity socket without a bind reply (%s)', async kind => {
+    vi.useFakeTimers()
+    try {
+      const f = setup()
+      const socket = await f.open()
+      expect(socket.send).toHaveBeenCalledOnce()
+      if (kind === 'pre-bind tool') {socket.reply(running)}
+      await vi.advanceTimersByTimeAsync(26_999)
+      expect(f.read()).toEqual({ state: 'waiting' })
+      await vi.advanceTimersByTimeAsync(1)
+      expect(socket.close).toHaveBeenCalledOnce()
+      socket.reply(turn)
+      expect(f.read()).toEqual({ state: 'disconnected' })
+      f.service.stop()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it.each(['turn', 'unavailable'])('keeps an idle activity socket alive after %s', async reply => {
     vi.useFakeTimers()
     try {
       const f = setup()
       const socket = await f.open()
 
-      await vi.advanceTimersByTimeAsync(60_000)
-      expect(f.read()).toEqual({ state: 'waiting' })
+      socket.reply(reply === 'turn' ? turn : { op: 'unavailable' })
+      await vi.advanceTimersByTimeAsync(600_000)
+      expect(f.read()).toEqual({ state: reply === 'turn' ? 'waiting' : 'unavailable' })
       expect(socket.close).not.toHaveBeenCalled()
 
-      socket.reply(turn)
+      if (reply === 'unavailable') {socket.reply(turn)}
       socket.reply(running)
       expect(f.read()).toEqual({ state: 'running', command: running.command })
       f.service.stop()

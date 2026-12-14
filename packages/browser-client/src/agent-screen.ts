@@ -586,7 +586,9 @@ export class AgentScreenController {
         if (this.rfb === client && code !== 4408) this.rfb = null
         this.detach()
         this.dispatch({ type: 'disconnected', code, clean, at: Date.now() })
-        this.refresh()
+        // As on desktop, let the reducer retry 4401 with a fresh session. A status RPC
+        // would occupy the same per-agent slot and delay each retry until it settles.
+        if (code !== 4401) this.refresh()
       }
       const setup = setTimeout(() => end(4408, false), this.options.setupMs ?? DEADLINE_MS)
       client.addEventListener('connect', () => {

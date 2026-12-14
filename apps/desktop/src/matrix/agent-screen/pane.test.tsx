@@ -361,6 +361,18 @@ describe('agent screen pane', () => {
     expect(handback).not.toHaveBeenCalled()
   })
 
+  it('releases an abandoned human lease even when the browser has stopped', async () => {
+    const transport = mockAgentScreenTransport()
+    const { viewer } = await transport.observe(binding)
+    await transport.acquire(binding, { sessionId: viewer.sessionId, expectedControlRevision: 0 })
+    transport.setRunning(false)
+    const forceRelease = vi.spyOn(transport, 'forceRelease')
+    show(transport)
+    fireEvent.click(await screen.findByRole('button', { name: copy.handBackForce }))
+    expect(await screen.findByText(copy.idle('Luna'))).toBeTruthy()
+    expect(forceRelease).toHaveBeenCalledExactlyOnceWith(binding, 1)
+  })
+
   it('shows a refusal to non-owners', async () => {
     show(mockAgentScreenTransport({ owner: false }))
     expect(await screen.findByText(copy.ownerOnly)).toBeTruthy()
@@ -456,6 +468,56 @@ describe('agent screen pane', () => {
     await waitFor(() => expect(observe).toHaveBeenCalledTimes(2))
     expect(observe).toHaveBeenNthCalledWith(2, binding, undefined)
     await waitFor(() => expect(rfbMocks.instances).toHaveLength(2))
+  })
+
+  it.each(['exhausted', 'forbidden', 'unavailable'] as const)('keeps force release reachable after 4401 recovery is %s', async failure => {
+    const transport = mockAgentScreenTransport()
+    transport.connect = liveChannel
+    const forceRelease = vi.spyOn(transport, 'forceRelease')
+    const handback = vi.spyOn(transport, 'handback')
+    show(transport, '$login-ask')
+    await takeControl()
+    if (failure !== 'exhausted') {
+      vi.spyOn(transport, 'observe').mockRejectedValueOnce(new AgentScreenError(failure))
+    }
+    for (let i = 0; i < (failure === 'exhausted' ? 3 : 1); i++) {
+      const channel = rfbMocks.instances.at(-1)!.channel
+      await act(async () => {
+        channel.readyState = 3
+        channel.onclose?.({ code: 4401, wasClean: false })
+      })
+    }
+    expect(document.querySelector('[data-agent-screen-force]')?.textContent).toBe(copy.handBackForce)
+    expect(document.querySelector('[data-agent-screen-retry]')?.textContent).toBe(copy.reconnect)
+    const force = document.querySelector('[data-agent-screen-overlay-hand-back="force"]')!
+    expect(force?.textContent).toBe(copy.handBackForce)
+    fireEvent.click(force)
+    await waitFor(() => expect(chip()).toBe(copy.agentWaiting('Luna')))
+    expect(forceRelease).toHaveBeenCalledExactlyOnceWith(binding, 1)
+    expect(handback).not.toHaveBeenCalled()
+  })
+
+  it('honors a force release clicked while the fresh watch session is still opening', async () => {
+    const transport = mockAgentScreenTransport()
+    transport.connect = liveChannel
+    const forceRelease = vi.spyOn(transport, 'forceRelease')
+    show(transport)
+    await takeControl()
+    const observe = transport.observe
+    let finish!: () => void
+    vi.spyOn(transport, 'observe').mockImplementationOnce((...args) => new Promise(resolve => {
+      finish = () => resolve(observe(...args))
+    }))
+    const channel = rfbMocks.instances.at(-1)!.channel
+    await act(async () => {
+      channel.readyState = 3
+      channel.onclose?.({ code: 4401, wasClean: false })
+    })
+    fireEvent.click(screen.getByRole('button', { name: copy.handBackForce }))
+    expect(forceRelease).not.toHaveBeenCalled()
+    await act(async () => finish())
+    expect(forceRelease).toHaveBeenCalledExactlyOnceWith(binding, 1)
+    expect(chip()).toBe(copy.agentUsing('Luna'))
   })
 
   it('exposes Hand back in both top bar and error overlay when the RFB stream drops during human control', async () => {

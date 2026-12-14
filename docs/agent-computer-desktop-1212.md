@@ -12,9 +12,19 @@ A running browser remains available through the existing Screen viewer and its c
 
 - The main process resolves the room agent and effective placement for the watch and rechecks on snapshot publication, frame delivery and native read. It verifies the owner window and main frame, account generation, Matrix user and device, current room, joined private pair with full membership, role, principal and exact owner event and thread. The managed signup room additionally requires the current roster's precise room ID. Company and app rooms are excluded. Pending, redacted, unproven and history-focused messages cannot select a prior command.
 - Each cloud watch uses one JSON socket at the existing device hub's /v1/activity path. Native credentials accompany the first frame only. The request includes the Matrix device ID, both principals, room, explicit thread (empty on the main timeline) and owner event ID. The controller independently authorizes the owner and room. Screen tickets and browser control do not enter this stream.
-- Only a turn control for the requested event establishes a stamp. It contains a lowercase SHA-256 instance fingerprint, decimal authority epoch, admission ID and positive execution generation. A tool must match the whole stamp and advance the sequence. A gap clears the stage until another proved turn control. Disconnection clears content and manual reconnect backs off. A replacement event requires a fresh socket.
+- Only a turn control for the requested event establishes a stamp. It contains a lowercase SHA-256 instance fingerprint, decimal authority epoch, admission ID and positive execution generation. A tool must match the whole stamp and advance the sequence. A gap clears the stage until another proved turn control. Disconnection clears content. A replacement event requires a fresh socket.
 - The one-step native buffer is memory-only. Command and output are independently capped at 64 KiB UTF-8. Changes notify the window without content and a fresh bound read fetches the step. Closing, navigation, renderer loss, sign-out, account or binding changes and quit discard the buffer. The stage is never registered as a terminal reader or posted into Matrix. The regular Hermes activity projection omits terminal and execute_code context, which can contain the full command. Other tool previews retain their bounds.
 - The host must force Hermes redaction before the text leaves the sandbox. Desktop accepts only the closed activity schema. It cannot establish whether a producer has actually redacted arbitrary strings. The tunnel is not end-to-end encrypted.
+
+## Computer tab reliability review, 2026-12-14
+
+Computer defaults to Browser when display transport is available. Selecting Terminal starts the activity watch. Returning to Browser, including through Open computer or Take control, closes it. Without display transport, Computer opens Terminal directly.
+
+The activity handshake must receive a turn or unavailable response within 27 seconds. Socket open and early tool frames leave that deadline in place. After the reply there is no idle timeout. Disconnected watches retry after 1.5, 3, 6 and then 12 seconds per attempt. Reconnect, window focus and online events retry immediately.
+
+Desktop and browser-client share the display reducer. A 4401 drops the session and permits two automatic watch retries without an intervening status request. Repeated refusals stop at an enabled Reconnect. Desktop keeps release controls available for a known human holder even if the new watch fails. Hand back during an in-flight reconnect waits for the controller slot and uses the lease revision visible at the click. The controller still checks ownership and revision. Force release sends no chat continuation.
+
+Local review covered the activity deadline, idle sockets, browser selection, retry limits and disconnected handback with simulated display sessions. The browser-client check passed, including its proof tests and build. Installed-app and production acceptance remain open.
 
 ## Local verification and remaining evidence
 

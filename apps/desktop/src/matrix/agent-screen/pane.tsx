@@ -130,6 +130,7 @@ export function MatrixAgentScreenPane({
   const backoffDelay = useRef(0)
   const operating = useRef(false)
   const pendingTake = useRef(false)
+  const pendingHandBack = useRef<(() => void) | null>(null)
   const handledTakeRequest = useRef<number | undefined>(undefined)
   const activeRef = useRef(active)
   activeRef.current = active
@@ -379,7 +380,11 @@ export function MatrixAgentScreenPane({
       }
     } finally {
       operating.current = false
-      if (pendingTake.current && current === generation.current && activeRef.current) {
+      const release = pendingHandBack.current
+      pendingHandBack.current = null
+      if (release && current === generation.current) {
+        release()
+      } else if (pendingTake.current && current === generation.current && activeRef.current) {
         pendingTake.current = false
         void attach(true, true)
       }
@@ -416,7 +421,7 @@ export function MatrixAgentScreenPane({
   }, [active, activeTransition, state.conn, state.handingBack, schedulePoll])
 
   useEffect(() => {
-    if (state.status?.running === false && state.conn !== 'attaching') {detach()}
+    if (state.status?.running === false && state.conn !== 'attaching' && !state.handingBack) {detach()}
     if (active && state.status?.running && state.conn === 'idle' && !state.handingBack) {
       void attach(false)
     }
@@ -442,9 +447,20 @@ export function MatrixAgentScreenPane({
     if (inControl) {rfb.current.focus()}
   }, [hostAllowsResize, inControl, state.dialedAt])
 
-  const handBack = async (force: boolean) => {
-    const { sessionId, status } = stateRef.current
-    if (!status || (!sessionId && !force && !handbackRetry) || operating.current) {return}
+  const handBack = async (force: boolean, snapshot = stateRef.current) => {
+    const { sessionId, status } = snapshot
+    if (!status || (!sessionId && !force && !handbackRetry)) {return}
+    if (operating.current) {
+      // A reconnect uses the controller's only RPC slot. Preserve the click and its lease
+      // revision until that operation finishes, without targeting a replacement holder.
+      if (snapshot.conn === 'attaching' && !snapshot.handingBack && !snapshot.taking) {
+        pendingHandBack.current = () => void handBack(force, snapshot)
+        pendingTake.current = false
+        dispatch({ type: 'hand_back' })
+      }
+
+      return
+    }
     const target = { agentPrincipal, roomId }
     const control = { sessionId: sessionId ?? '', expectedControlRevision: status.controlRevision }
     const continuation = force ? null : handbackRetry ?? (currentAsk ? { ...control, askEventId: currentAsk } : null)
@@ -462,10 +478,8 @@ export function MatrixAgentScreenPane({
     try {
       await polling.current
       if (current !== generation.current) {return}
-      const revision = (stateRef.current.status ?? status).controlRevision
-      const result = force ? await transport.forceRelease(target, revision) :
-        continuation ? await transport.handback(target, continuation) :
-          await transport.release(target, { ...control, expectedControlRevision: revision })
+      const result = force ? await transport.forceRelease(target, status.controlRevision) :
+        continuation ? await transport.handback(target, continuation) : await transport.release(target, control)
       if (current !== generation.current) {return}
       if (result.released) {
         released = true
@@ -495,7 +509,7 @@ export function MatrixAgentScreenPane({
 
   const humanHoldsControl = state.status?.holder === 'human'
 
-  if (!handbackRetry && (state.problem === 'owner_only' || (state.problem === 'unavailable' && !humanHoldsControl))) {
+  if (!handbackRetry && !humanHoldsControl && (state.problem === 'owner_only' || state.problem === 'unavailable')) {
     return (
       <div className="atum-screen atum-screen--state" data-agent-screen="problem">
         <div className="ak-state" role="status">
@@ -556,7 +570,7 @@ export function MatrixAgentScreenPane({
   const busy = state.taking || state.handingBack
   const expandLabel = expanded ? copy.collapse : copy.expand
   const ownsControl = Boolean(state.status?.viewerHasControl && state.sessionId)
-  const showHandBack = ownsControl || Boolean(handbackRetry)
+  const showHandBack = ownsControl || Boolean(handbackRetry && !humanHoldsControl)
   const showForceRelease = !showHandBack && humanHoldsControl
   const handBackLabel = handbackRetry || currentAsk ? copy.handBackContinue : copy.handBack
 
@@ -670,11 +684,9 @@ export function MatrixAgentScreenPane({
           <div className="atum-screen-overlay atum-screen-overlay--solid">
             <div className="ak-state" role="alert">
               <p className="ak-state-title">
-                {state.problem === 'control_moved'
-                  ? copy.controlMoved
-                  : state.problem === 'unavailable'
-                    ? copy.unavailable
-                    : copy.streamLost}
+                {state.problem === 'owner_only' ? copy.ownerOnly :
+                  state.problem === 'control_moved' ? copy.controlMoved :
+                    state.problem === 'unavailable' ? copy.unavailable : copy.streamLost}
               </p>
               <div className="atum-screen-actions">
                 {(showHandBack || showForceRelease) && (
