@@ -10517,6 +10517,8 @@ describe('isolated Matrix composition', () => {
     // nothing in the rail can start a command.
     expect(view.container.querySelector('[data-atum-nav-discover]')).toBeNull()
     expect(screen.queryByRole('button', { name: 'The store isn’t available right now' })).toBeNull()
+    // Nor do the chats end in a Discover row that leads nowhere (REQ-CHATS-DISCOVER-FOOTER-01).
+    expect(view.container.querySelector('[data-atum-roster-discover]')).toBeNull()
 
     fireEvent.click(screen.getByRole('button', { name: 'Chats' }))
     expect(bridge.command).not.toHaveBeenCalled()
@@ -10590,8 +10592,10 @@ describe('isolated Matrix composition', () => {
       apps: { state: 'ready', apps: [], connections: {} }
     })
 
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Discover' }).getAttribute('aria-current')).toBe('page'))
-    expect(screen.getByRole('button', { name: 'Chats' }).getAttribute('aria-current')).toBeNull()
+    // The rail's places: the chats' own Discover row (REQ-CHATS-DISCOVER-FOOTER-01) is not one.
+    const rail = () => screen.getByRole('navigation', { name: 'Main navigation' })
+    await waitFor(() => expect(within(rail()).getByRole('button', { name: 'Discover' }).getAttribute('aria-current')).toBe('page'))
+    expect(within(rail()).getByRole('button', { name: 'Chats' }).getAttribute('aria-current')).toBeNull()
   })
 
   it('retries a pending assistant room, then uses the one permitted first-contact route', async () => {
@@ -19632,6 +19636,26 @@ describe('the rail goes where it is clicked, the first time', () => {
     await waitFor(() => expect(command).toHaveBeenCalledWith({ kind: 'select', roomId: assistantRoom.id }))
     await settle()
     expect(place('Chats')).toBe('page')
+  })
+
+  // REQ-CHATS-DISCOVER-FOOTER-01 (owner 2026-12-14): the chats end in Discover, as the Assistants end in New assistant,
+  // and it goes where the rail's Discover goes.
+  it('opens Discover from the last row of the chats, as the rail does', async () => {
+    const { command } = await launch()
+
+    const roster = window.document.querySelector<HTMLElement>('[data-matrix-roster-conversations]')!
+    const discover = within(roster).getByRole('button', { name: 'Discover' })
+    const rows = [...roster.querySelectorAll('[data-roster-row], [data-matrix-room]')]
+    expect(rows.at(-1)).toBe(discover)
+    expect(discover.closest('[data-atum-chats-foot]')).toBeTruthy()
+
+    fireEvent.click(discover)
+    await waitFor(() => expect(command).toHaveBeenCalledWith({ kind: 'discoverApps' }))
+    await settle()
+
+    expect(command).not.toHaveBeenCalledWith(expect.objectContaining({ kind: 'select' }))
+    expect(place('Discover')).toBe('page')
+    expect(place('Chats')).toBeNull()
   })
 
   // Owner 2026-12-14: every screen's search row holds only Search (its filter inside) and the plus; each screen's own
