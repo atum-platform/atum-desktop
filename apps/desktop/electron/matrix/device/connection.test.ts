@@ -7,6 +7,7 @@ import { describe, expect, it, vi } from 'vitest'
 
 import { DEVICE_HUB_MAX_PAYLOAD_BYTES, parseFrame } from '../../../../../packages/device-protocol/messages'
 import { decodeMigrationChunk } from '../../../../../packages/device-protocol/migration-chunk'
+import { matrixRosterAgentAnswersInCloud } from '../cloud-agent-placement'
 
 import {
   DEVICE_CONNECTION,
@@ -176,6 +177,7 @@ function harness(
     log?: string[]
     refreshRegistration?: () => Promise<void>
     hello?: () => DeviceHelloFacts
+    enabled?: () => boolean | undefined
   } = {}
 ) {
   const hub = controller()
@@ -231,6 +233,7 @@ function harness(
 
   const connection = new DeviceConnection({
     url: DEVICE_HUB_URL,
+    enabled: options.enabled,
     socket: url => {
       const socket = new FakeSocket(url)
       sockets.push(socket)
@@ -1436,4 +1439,36 @@ it('tries a changed registration once after refresh, then requires explicit repa
   h.connection.repair()
   expect(h.sockets).toHaveLength(3)
   h.connection.stop()
+})
+
+it('dials for an S2-only cloud roster, waits while the roster is unknown, and stops when no cloud-answering agent remains', async () => {
+  type RosterRow = { status: 'active' | 'retired'; answering?: 'local' | 'cloud'; runtime?: 'hermes' }
+  let roster: RosterRow[] | undefined = undefined
+  const enabled = () => (roster === undefined ? undefined : roster.some(row => row.status === 'active' && matrixRosterAgentAnswersInCloud(row)))
+
+  const h = harness({ enabled })
+
+  // Unknown roster waits without dialing.
+  h.connection.start()
+  expect(h.sockets).toHaveLength(0)
+
+  // S2-only roster (runtime: 'hermes') dials and completes the handshake.
+  roster = [{ status: 'active', runtime: 'hermes', answering: 'local' }]
+  h.connection.start()
+  expect(h.sockets).toHaveLength(1)
+  await h.handshake(h.sockets[0]!)
+  expect(h.connection.state()).toBe('status_exchanged')
+
+  // Roster becoming unknown again waits without closing the live link.
+  roster = undefined
+  h.connection.start()
+  expect(h.connection.state()).toBe('status_exchanged')
+  expect(h.sockets).toHaveLength(1)
+
+  // Known roster with zero cloud-answering agents stops the link and does not redial.
+  roster = [{ status: 'active', answering: 'local' }, { status: 'retired', runtime: 'hermes' }]
+  h.connection.start()
+  expect(h.connection.state()).toBe('closed')
+  h.connection.resume()
+  expect(h.sockets).toHaveLength(1)
 })

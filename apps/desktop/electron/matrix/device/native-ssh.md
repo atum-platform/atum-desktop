@@ -6,6 +6,21 @@ with `ssh_prepare` / `ssh_enroll` and reconciles validated ed25519 agent keys in
 one scoped `authorized_keys` block every minute while the app runs. Bytes outside
 the block survive rotation and revoke. SSH directory/file modes are 700/600.
 
+On S2 accounts, both this Native SSH link and the Device Hub WebSocket link
+(`DeviceConnection` / `DeviceService` over `wss://devices.atumplatform.com/v1`)
+run independently alongside each other whenever the authenticated roster has an
+active cloud-answering agent (including `runtime: 'hermes'`). Native SSH carries
+shell (`terminal`) and Work plan delegation, while the Device Hub link carries
+structured file tools, GUI `computer_use` (through `GuiBroker`, menu-bar Stop,
+and audit), `device_send_file`, and hub fleet presence without surfacing legacy
+S1 hub repair banners. The per-Mac “Assistants can use this Mac” switch controls
+both links. Disconnect fences work immediately and prevents automatic hub
+redial, including after restart. Connect rechecks the current roster. A failed
+SSH health check alone does not disable the hub. On wake, main rechecks
+the roster after clearing the sleep state so a refresh during sleep cannot
+strand the link. The roster, enrollment, native SSH and Settings tests cover
+the off switch, saved choice, reconnect and wake ordering.
+
 ## Tunnel packaging and ownership
 
 Both Matrix packaging configurations run `scripts/stage-cloudflared.mjs` before

@@ -2984,6 +2984,33 @@ function deviceLocale(): string | undefined {
   return state.displayPreferences?.language?.value
 }
 
+/** The per-Mac switch gates both transports. SSH health itself never gates the hub. */
+function deviceHubEnabled(): boolean | undefined {
+  return nativeMacSsh?.isPaused() ? false : controllerHubWanted()
+}
+
+function resumeMacAccess(): void {
+  nativeMacSsh?.wake()
+  deviceIdentity?.resume()
+  // A roster refresh during sleep may have cleared the connection's previous dial intent.
+  deviceIdentity?.connection()?.start()
+}
+
+async function setMacAccessConnected(connected: boolean): Promise<void> {
+  if (connected) {
+    await nativeMacSsh!.start(true)
+    deviceIdentity?.connection()?.start()
+
+    return
+  }
+
+  // Disconnect marks the account paused synchronously. Fence even work left by a dropped socket.
+  const cleanup = nativeMacSsh!.disconnect({ accountConnection: true })
+  matrixDeviceStopFence?.('local_stop')
+  deviceIdentity?.connection()?.stop('stop')
+  await cleanup
+}
+
 function createDeviceIdentity(): MacDeviceIdentity {
   const helper =
     process.platform === 'darwin'
@@ -3000,6 +3027,7 @@ function createDeviceIdentity(): MacDeviceIdentity {
     // local tunnel fallback) may dial it instead (connection.ts deviceHubUrl).
     hubUrl: deviceHubUrl(process.env.ATUM_DEVICE_HUB_URL),
     hubRequired: controllerHubRequired,
+    hubWanted: deviceHubEnabled,
     call: async (resource, signal) => {
       const localDevice = deviceIdentity?.enrollment()?.deviceServiceId
       const result = await s1Call(resource, signal)
@@ -12740,6 +12768,16 @@ function controllerHubRequired(): boolean | undefined {
   return hireRoster.roster.some(row => row.status === 'active' && row.runtime !== 'hermes')
 }
 
+/** Any active cloud-answering agent (including S2 Hermes) uses the device hub link. Unknown waits. */
+function controllerHubWanted(): boolean | undefined {
+  const scope = account?.appScope()
+
+  if (!scope || !hireRoster || hireRoster.scope.accountKey !== scope.accountKey ||
+    hireRoster.scope.generation !== scope.generation) {return undefined}
+
+  return hireRoster.roster.some(row => row.status === 'active' && matrixRosterAgentAnswersInCloud(row))
+}
+
 /** Unknown (undefined) until a roster is read for the signed-in account and generation. */
 function hireTargetLive(assistantId: string): boolean | undefined {
   return matrixScopedHireTargetLive(hireRoster, account.appScope(), assistantId)
@@ -19308,7 +19346,7 @@ async function start() {
           break
 
         case 'connect':
-          await nativeMacSsh!.start(true)
+          await setMacAccessConnected(true)
 
           break
 
@@ -19318,7 +19356,7 @@ async function start() {
           break
 
         case 'disconnect':
-          await nativeMacSsh!.disconnect({ accountConnection: true })
+          await setMacAccessConnected(false)
 
           break
 
@@ -19388,9 +19426,8 @@ async function start() {
   })
   powerMonitor.on('resume', () => {
     desktopServices?.resumed()
-    deviceIdentity?.resume()
+    resumeMacAccess()
     work?.wake()
-    nativeMacSsh?.wake()
     modelBootstrap?.invalidate()
     s1Reads.invalidate()
     executionPolicies?.invalidateCapabilities()
@@ -19408,9 +19445,8 @@ async function start() {
   })
   powerMonitor.on('unlock-screen', () => {
     desktopServices?.resumed()
-    deviceIdentity?.resume()
+    resumeMacAccess()
     work?.wake()
-    nativeMacSsh?.wake()
     modelBootstrap?.invalidate()
     s1Reads.invalidate()
     executionPolicies?.invalidateCapabilities()

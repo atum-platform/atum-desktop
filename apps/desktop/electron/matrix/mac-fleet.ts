@@ -41,7 +41,8 @@ export function isFleetPresenceOnline(
  * Determines whether this Mac (`here`) is currently connected.
  * - Legacy S1 (`hubRequired !== false`): strictly requires the legacy S1 controller hub `status_exchanged` connection.
  * - S2 (`hubRequired === false`): requires an active enrollment plus at least one live S2 liveness signal
- *   (server-verified fresh presence, last acknowledged Work heartbeat `'online'`, or healthy local Native SSH).
+ *   (server-verified fresh presence, last acknowledged Work heartbeat `'online'`, healthy local Native SSH,
+ *   or a live controller hub `status_exchanged` connection).
  */
 export function isThisMacConnected(input: LocalMacConnectivityInput): boolean {
   if (input.hubRequired !== false) {
@@ -63,7 +64,12 @@ export function isThisMacConnected(input: LocalMacConnectivityInput): boolean {
     return false
   }
 
-  return isFleetPresenceOnline(row?.presence, now) || input.workHeartbeatOnline || input.nativeSshHealthy
+  return (
+    isFleetPresenceOnline(row?.presence, now) ||
+    input.workHeartbeatOnline ||
+    input.nativeSshHealthy ||
+    input.legacyConnected
+  )
 }
 
 /** Owner registry is the only source of OTHER Macs' facts; this Mac owns its current permissions. */

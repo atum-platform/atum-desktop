@@ -5,6 +5,7 @@ import ts from 'typescript'
 import { describe, expect, it, vi } from 'vitest'
 
 import { matrixAssistantSetupRosterRetry, matrixAssistantSetupRunsLocally } from './assistant-setup'
+import { matrixRosterAgentAnswersInCloud } from './cloud-agent-placement'
 
 // Run main's real setup ordering with only account/host I/O replaced.
 const source = ts.createSourceFile('main.ts', readFileSync(new URL('./main.ts', import.meta.url), 'utf8'), ts.ScriptTarget.Latest, true)
@@ -257,4 +258,84 @@ it('requires the hub only for authenticated legacy roster agents, including mixe
   expect(required()).toBe(true)
   context.hireRoster = { scope: { ...scope, generation: 0 }, roster: [{ status: 'active' }] }
   expect(required()).toBeUndefined()
+})
+
+it('wants the device hub whenever any active roster agent answers in the cloud, including S2 Hermes', () => {
+  const scope = { accountKey: 'owner', generation: 1 }
+  const context = { account: { appScope: () => scope }, hireRoster: undefined as unknown, matrixRosterAgentAnswersInCloud }
+  const wanted = mainFunction('controllerHubWanted', context)
+  const required = mainFunction('controllerHubRequired', context)
+
+  // Unknown roster waits rather than stopping or dialing.
+  expect(wanted()).toBeUndefined()
+
+  // S2-only account dials the hub while keeping legacy repair off (`controllerHubRequired` stays false).
+  context.hireRoster = { scope, roster: [{ status: 'active', runtime: 'hermes', answering: 'local' }] }
+  expect(wanted()).toBe(true)
+  expect(required()).toBe(false)
+
+  // S1 cloud agent also dials the hub.
+  context.hireRoster = { scope, roster: [{ status: 'active', answering: 'cloud' }] }
+  expect(wanted()).toBe(true)
+
+  // Known roster with no active cloud-answering agents stops dialing.
+  context.hireRoster = {
+    scope,
+    roster: [
+      { status: 'active', answering: 'local' },
+      { status: 'retired', runtime: 'hermes' }
+    ]
+  }
+  expect(wanted()).toBe(false)
+
+  // Neither a stale generation nor another account can start a connection.
+  for (const stale of [{ ...scope, generation: 0 }, { ...scope, accountKey: 'other' }]) {
+    context.hireRoster = { scope: stale, roster: [{ status: 'active', runtime: 'hermes' }] }
+    expect(wanted()).toBeUndefined()
+  }
+})
+
+it('reevaluates a roster that arrived during sleep after waking both transports', () => {
+  const calls: string[] = []
+  const context = {
+    nativeMacSsh: { wake: () => calls.push('wake') },
+    deviceIdentity: {
+      resume: () => calls.push('resume'),
+      connection: () => ({ start: () => calls.push('start') })
+    }
+  }
+  mainFunction('resumeMacAccess', context)()
+  expect(calls).toEqual(['wake', 'resume', 'start'])
+})
+
+it('fences the hub before SSH cleanup settles and rechecks placement only after explicit Connect', async () => {
+  let paused = false
+  let finish!: () => void
+  const cleanup = new Promise<void>(resolve => { finish = resolve })
+  const connection = { start: vi.fn(), stop: vi.fn() }
+  const context = {
+    controllerHubWanted: () => true,
+    deviceIdentity: { connection: () => connection },
+    matrixDeviceStopFence: vi.fn(),
+    nativeMacSsh: {
+      isPaused: () => paused,
+      disconnect: vi.fn(() => { paused = true; return cleanup }),
+      start: vi.fn(async (explicit: boolean) => { if (explicit) {paused = false} })
+    }
+  }
+  const enabled = mainFunction('deviceHubEnabled', context)
+  const setConnected = mainFunction('setMacAccessConnected', context)
+  expect(enabled()).toBe(true)
+  const pending = setConnected(false)
+  expect(context.nativeMacSsh.disconnect).toHaveBeenCalledWith({ accountConnection: true })
+  expect(context.matrixDeviceStopFence).toHaveBeenCalledWith('local_stop')
+  expect(connection.stop).toHaveBeenCalledWith('stop')
+  expect(enabled()).toBe(false)
+  finish()
+  await pending
+  expect(enabled()).toBe(false)
+  await setConnected(true)
+  expect(context.nativeMacSsh.start).toHaveBeenCalledWith(true)
+  expect(connection.start).toHaveBeenCalledOnce()
+  expect(enabled()).toBe(true)
 })
