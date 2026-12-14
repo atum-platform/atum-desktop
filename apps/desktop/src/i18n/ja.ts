@@ -549,7 +549,6 @@ export const ja = defineLocale({
       chips: {
         summarize: 'この文書を要約して。',
         openFile: 'この Mac のファイルを開く',
-        moon: 'Moon を開く',
         today: '今日は何に集中すべき？'
       }
     },

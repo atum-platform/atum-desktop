@@ -534,7 +534,6 @@ export const zhHant = defineLocale({
       chips: {
         summarize: '幫我摘要這份文件。',
         openFile: '開啟這台 Mac 上的檔案',
-        moon: '開啟 Moon 看星盤',
         today: '我今天該專注什麼？'
       }
     },

@@ -122,6 +122,33 @@ describe('guest recovery belongs to the guest-enabled bot that sent it, not to a
     expect(appBotOutcomeText('en', 'guest_limit_reached', 'demoza')).toMatch(/Connect your Demoza account/u)
     expect(appBotOutcomeText('vi', 'needs_setup', 'moon')).toContain('Moon')
   })
+
+  it('names the app that sent a group or departure notice, never a fixed one, in every locale', () => {
+    const codes = ['now_group', 'needs_intake', 'andy_group_declined', 'andy_leaving', 'direct_only_leaving', 'groups_unavailable']
+    for (const locale of ['en', 'vi', 'ja', 'zh', 'zh-hant']) {
+      const noTurn = appBotOutcomeText(locale, 'no_turn', 'acme')
+      for (const code of codes) {
+        const text = appBotOutcomeText(locale, code, 'acme')
+        expect(text, `${locale} ${code}`).toContain('Acme')
+        expect(text, `${locale} ${code}`).not.toBe(noTurn)
+        expect(text, `${locale} ${code}`).not.toMatch(/Moon|Andy|birth|chart|lá số|sinh|生年月日|出生|チャート|星盘|星盤/u)
+      }
+      // The frozen v1 code and the generic one read the same.
+      expect(appBotOutcomeText(locale, 'andy_leaving', 'acme')).toBe(appBotOutcomeText(locale, 'direct_only_leaving', 'acme'))
+    }
+  })
+
+  it('keeps catalog spelling and falls back to the localized name or slug for actionless outcomes', () => {
+    const app = { app: 'the-space', name: { en: '  lowercase  ', vi: '   ' } }
+    expect(appBotOutcomeText('en', 'groups_unavailable', 'other', app)).toMatch(/^lowercase only/)
+    expect(appBotOutcomeText('vi', 'groups_unavailable', undefined, app)).toMatch(/^The Space chỉ/)
+  })
+
+  it('reads a code it does not know as the no-answer notice, never as that code', () => {
+    for (const code of ['future_notice', '__proto__', 'constructor', 'toString']) {
+      expect(appBotOutcomeText('en', code, 'acme')).toBe(appBotOutcomeText('en', 'no_turn', 'acme'))
+    }
+  })
 })
 
 describe('a decoder reads what gives authority and ignores the rest', () => {

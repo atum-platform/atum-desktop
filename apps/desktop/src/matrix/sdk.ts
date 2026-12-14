@@ -491,7 +491,8 @@ const APP_BOT_NOTICE_CODES = new Set([
   'andy_group_declined',
   'joined',
   'now_group',
-  'andy_leaving'
+  'andy_leaving',
+  'direct_only_leaving'
 ])
 
 function record(value: unknown): value is Record<string, unknown> {
