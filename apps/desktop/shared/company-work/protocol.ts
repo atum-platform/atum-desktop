@@ -738,6 +738,8 @@ const grantTokenSchema = z.string().length(43).regex(COMPANY_WORK_GRANT_TOKEN_RE
 const rfc3339Schema = z.string().regex(COMPANY_WORK_RFC3339_RE).refine(s => utcTimestamp.safeParse(s).success)
 const httpsOriginSchema = z.string().regex(COMPANY_WORK_HTTPS_ORIGIN_RE).refine(isHttpsOrigin)
 const opaqueIdSchema = z.string().regex(COMPANY_WORK_OPAQUE_ID_RE)
+const viewTokenSchema = z.string().regex(COMPANY_WORK_VIEW_TOKEN_RE)
+const cursorTokenSchema = z.string().regex(COMPANY_WORK_CURSOR_TOKEN_RE)
 const pemPublicKeySchema = z.string().min(64).max(4096).regex(COMPANY_WORK_PEM_PUBLIC_KEY_RE)
 const jwtCompactSchema = z.string().regex(COMPANY_WORK_JWT_COMPACT_RE)
 const nonceSchema = z.string().regex(COMPANY_WORK_NONCE_RE)
@@ -2295,3 +2297,620 @@ export const CompanyWorkJwksResponseSchema = z.strictObject({
   keys: z.array(CompanyWorkJwksKeySchema).min(1).max(8)
 })
 export type CompanyWorkJwksResponse = z.infer<typeof CompanyWorkJwksResponseSchema>
+
+// ---------------------------------------------------------------------------
+// Platform Teammate Routes & Company Door Wire Schemas (spec/company-work/v1)
+// ---------------------------------------------------------------------------
+
+const utf8Decoder = new TextDecoder('utf-8', { fatal: true })
+
+/**
+ * Structural JWT claims decoder for `atum-company-work+jwt` read assertions and action tickets.
+ * Never authenticates a caller by itself; signature verification happens on Platform/Door.
+ */
+export function decodeCompanyWorkJwtClaims(
+  token: string
+): CompanyWorkReadAssertionClaims | CompanyWorkTicketClaims | null {
+  if (typeof token !== 'string' || !COMPANY_WORK_JWT_COMPACT_RE.test(token)) {
+    return null
+  }
+
+  try {
+    const [headerPart, payloadPart] = token.split('.')
+
+    if (!headerPart || !payloadPart) {
+      return null
+    }
+
+    const headerBytes = companyWorkDecodeBase64Url(headerPart)
+    const payloadBytes = companyWorkDecodeBase64Url(payloadPart)
+
+    if (!headerBytes || !payloadBytes) {
+      return null
+    }
+
+    const header = JSON.parse(utf8Decoder.decode(headerBytes)) as unknown
+
+    if (!CompanyWorkJwtHeaderSchema.safeParse(header).success) {
+      return null
+    }
+
+    const claims = JSON.parse(utf8Decoder.decode(payloadBytes)) as { purpose?: unknown }
+    const parsed =
+      claims.purpose === 'read'
+        ? CompanyWorkReadAssertionClaimsSchema.safeParse(claims)
+        : CompanyWorkTicketClaimsSchema.safeParse(claims)
+
+    return parsed.success ? parsed.data : null
+  } catch {
+    return null
+  }
+}
+
+function mintMatches(v: { assertion: string; expiresAt: number }): boolean {
+  const claims = decodeCompanyWorkJwtClaims(v.assertion)
+
+  return claims?.purpose === 'read' && claims.exp === v.expiresAt
+}
+
+function issuedTicketMatches(v: {
+  ticket: string
+  ticketId: string
+  actionId: string
+  digest: string
+  kind: string
+  expiresAt: number
+  stampedAt: string
+}): boolean {
+  const claims = decodeCompanyWorkJwtClaims(v.ticket)
+
+  return (
+    claims !== null &&
+    claims.purpose !== 'read' &&
+    claims.purpose === v.kind &&
+    claims.act.ticket === v.ticketId &&
+    claims.act.actionId === v.actionId &&
+    claims.act.digest === v.digest &&
+    claims.exp === v.expiresAt &&
+    claims.stampedAt === v.stampedAt
+  )
+}
+
+function doorTicketMatches(v: {
+  ticket: string
+  action: CompanyWorkReplyAction | CompanyWorkDenyAction | CompanyWorkStopAction
+}): boolean {
+  const claims = decodeCompanyWorkJwtClaims(v.ticket)
+  const action = v.action
+  const kind = 'messageId' in action ? 'Reply' : 'run' in action ? 'Stop' : 'Deny'
+
+  return (
+    claims !== null &&
+    claims.purpose === kind &&
+    claims.act.actionId === action.actionId &&
+    matchesCanonicalDigest(claims.act.digest, action, kind) &&
+    claims.company === action.company &&
+    claims.env === action.env &&
+    claims.cgen === action.cgen &&
+    claims.inc === action.inc &&
+    claims.client.id === action.client.id &&
+    claims.client.epoch === action.client.epoch &&
+    claims.client.jkt === action.client.jkt &&
+    claims.host.id === action.host.id &&
+    claims.host.epoch === action.host.epoch &&
+    claims.host.link === action.host.link &&
+    claims.designation.id === action.designation.id &&
+    claims.designation.epoch === action.designation.epoch &&
+    claims.designation.agen === action.designation.agen
+  )
+}
+
+function replyTextMatches(v: { text: string; action: { textSha256: string } }): boolean {
+  try {
+    assertUnicodeScalars(v.text)
+  } catch {
+    return false
+  }
+
+  const bytes = utf8Encoder.encode(v.text)
+
+  return bytes.length <= COMPANY_WORK_LIMITS.replyTextMaxUtf8Bytes && companyWorkSha256Hex(bytes) === v.action.textSha256
+}
+
+export const CompanyWorkSpendSummarySchema = z.strictObject({
+  state: CompanyWorkSpendStateSchema,
+  fundingEnabled: z.boolean(),
+  payerStopped: z.boolean()
+})
+export type CompanyWorkSpendSummary = z.infer<typeof CompanyWorkSpendSummarySchema>
+
+export const CompanyWorkHostCardSchema = z.strictObject({
+  designationId: uuidSchema,
+  designationEpoch: positiveInt,
+  agen: safeInt,
+  homeId: uuidSchema,
+  companyProjectId: uuidSchema,
+  projectName: z.string().min(1).max(256),
+  state: CompanyWorkDesignationStateSchema,
+  suspendReason: CompanyWorkSuspendReasonSchema.nullable(),
+  eraseAuthorized: z.boolean(),
+  memberAuthority: CompanyWorkAuthoritySchema,
+  lastSyncAt: rfc3339Schema.nullable(),
+  online: z.boolean(),
+  endpoint: httpsOriginSchema.nullable()
+})
+export type CompanyWorkHostCard = z.infer<typeof CompanyWorkHostCardSchema>
+
+function summaryVisible(value: {
+  callerRole: string
+  spend?: unknown
+  projectAccess: string
+  host?: CompanyWorkHostCard | null
+  callerAuthority?: string | null
+  workEnabled: boolean
+}): boolean {
+  if (value.callerRole === 'member' && value.spend !== null && value.spend !== undefined) {
+    return false
+  }
+
+  if (value.projectAccess === 'none_for_you' && value.host !== null && value.host !== undefined) {
+    return false
+  }
+
+  if (value.callerAuthority === null || value.callerAuthority === undefined) {
+    return true
+  }
+
+  return (
+    value.workEnabled &&
+    value.host?.state === 'active' &&
+    value.callerAuthority === (value.callerRole === 'member' ? value.host.memberAuthority : 'approve')
+  )
+}
+
+export const CompanyWorkSummaryResponseSchema = z
+  .strictObject({
+    companyId: uuidSchema,
+    contract: z.literal(COMPANY_WORK_CONTRACT),
+    workEnabled: z.boolean(),
+    allowOnce: z.literal(false),
+    callerRole: CompanyWorkRoleSchema,
+    callerAuthority: CompanyWorkAuthoritySchema.nullable(),
+    projectAccess: z.enum(['on_project', 'none_for_you']),
+    spend: CompanyWorkSpendSummarySchema.nullable(),
+    host: CompanyWorkHostCardSchema.nullable()
+  })
+  .refine(summaryVisible, 'host, authority or spend is outside caller scope')
+export type CompanyWorkSummaryResponse = z.infer<typeof CompanyWorkSummaryResponseSchema>
+
+export const CompanyWorkMintBodySchema = z.strictObject({
+  company: uuidSchema,
+  designation: uuidSchema,
+  client: z.strictObject({
+    id: uuidSchema,
+    epoch: positiveInt
+  }),
+  iat: safeInt,
+  nonce: nonceSchema
+})
+export type CompanyWorkMintBody = z.infer<typeof CompanyWorkMintBodySchema>
+
+export const CompanyWorkMintRequestSchema = z.strictObject({
+  body: CompanyWorkMintBodySchema,
+  sig: p256SigSchema
+})
+export type CompanyWorkMintRequest = z.infer<typeof CompanyWorkMintRequestSchema>
+
+export const CompanyWorkMintResponseSchema = z
+  .strictObject({
+    assertion: jwtCompactSchema,
+    expiresAt: safeInt,
+    endpoint: httpsOriginSchema
+  })
+  .refine(mintMatches, 'invalid company read assertion')
+export type CompanyWorkMintResponse = z.infer<typeof CompanyWorkMintResponseSchema>
+
+export const CompanyWorkTicketIssueRequestSchema = z.union([
+  z.strictObject({
+    kind: z.literal('Reply'),
+    action: CompanyWorkReplyActionSchema,
+    sig: p256SigSchema
+  }),
+  z.strictObject({
+    kind: z.literal('Deny'),
+    action: CompanyWorkDenyActionSchema,
+    sig: p256SigSchema
+  }),
+  z.strictObject({
+    kind: z.literal('Stop'),
+    action: CompanyWorkStopActionSchema,
+    sig: p256SigSchema
+  })
+])
+export type CompanyWorkTicketIssueRequest = z.infer<typeof CompanyWorkTicketIssueRequestSchema>
+
+export const CompanyWorkTicketIssueResponseSchema = z
+  .strictObject({
+    ticket: jwtCompactSchema,
+    ticketId: uuidSchema,
+    actionId: uuidSchema,
+    kind: CompanyWorkEnabledActionKindSchema,
+    digest: sha256Schema,
+    expiresAt: safeInt,
+    stampedAt: rfc3339Schema,
+    endpoint: httpsOriginSchema
+  })
+  .refine(issuedTicketMatches, 'inconsistent issued ticket')
+export type CompanyWorkTicketIssueResponse = z.infer<typeof CompanyWorkTicketIssueResponseSchema>
+
+export const CompanyWorkPlatformSimpleRefusalCodeSchema = z.enum([
+  'capability_off',
+  'contract_unsupported',
+  'not_member',
+  'no_project',
+  'authority_denied',
+  'kind_not_enabled',
+  'host_unknown',
+  'host_suspended',
+  'host_released',
+  'host_unavailable',
+  'device_not_registered',
+  'bad_signature',
+  'bad_host_proof',
+  'stale_binding',
+  'resume_conflict',
+  'erase_authorized',
+  'cleanup_required',
+  'cleanup_superseded',
+  'grant_superseded',
+  'funding_unavailable',
+  'payer_stopped',
+  'daily_limit',
+  'ticket_void',
+  'ticket_expired',
+  'idempotency_conflict',
+  'rate_limited',
+  'unavailable'
+])
+
+export const CompanyWorkPlatformErrorResponseSchema = z.union([
+  CompanyWorkPersonalFloorRefusalResponseSchema,
+  z.strictObject({ error: CompanyWorkPlatformSimpleRefusalCodeSchema })
+])
+export type CompanyWorkPlatformErrorResponse = z.infer<typeof CompanyWorkPlatformErrorResponseSchema>
+
+export const CompanyWorkActorStampSchema = z.strictObject({
+  ref: memberRefSchema.nullable(),
+  role: CompanyWorkRoleSchema,
+  authority: CompanyWorkAuthoritySchema,
+  via: CompanyWorkClientKindSchema,
+  ticket: uuidSchema,
+  stampedAt: rfc3339Schema
+})
+export type CompanyWorkActorStamp = z.infer<typeof CompanyWorkActorStampSchema>
+
+export const CompanyWorkWireResolverSchema = z.union([
+  z.strictObject({ ref: memberRefSchema.nullable(), role: CompanyWorkRoleSchema }),
+  z.strictObject({ via: z.literal('host_local') }),
+  z.literal('unknown')
+])
+export type CompanyWorkWireResolver = z.infer<typeof CompanyWorkWireResolverSchema>
+
+export const CompanyWorkStatusResponseSchema = z.strictObject({
+  contract: z.literal(COMPANY_WORK_CONTRACT),
+  company: uuidSchema,
+  designation: CompanyWorkDesignationRefSchema,
+  env: uuidSchema,
+  view: viewTokenSchema,
+  authority: CompanyWorkAuthoritySchema,
+  allowOnce: z.literal(false),
+  serverTime: safeInt
+})
+export type CompanyWorkStatusResponse = z.infer<typeof CompanyWorkStatusResponseSchema>
+
+export const CompanyWorkRowDiffSchema = z.strictObject({
+  files: safeInt,
+  additions: safeInt,
+  deletions: safeInt
+})
+
+export const CompanyWorkRowPendingSchema = z.strictObject({
+  id: opaqueIdSchema,
+  kind: z.enum(['approval', 'question']),
+  createdAt: rfc3339Schema
+})
+
+export const CompanyWorkRowSchema = z.union([
+  z.strictObject({
+    id: opaqueIdSchema,
+    title: z.string().max(512),
+    project: z.string().min(1).max(256),
+    branch: z.string().min(1).max(256).nullable(),
+    state: z.literal('needs_you'),
+    steps: safeInt,
+    elapsedMs: safeInt,
+    updatedAt: rfc3339Schema,
+    diff: CompanyWorkRowDiffSchema.nullable(),
+    pending: CompanyWorkRowPendingSchema,
+    pendingCount: positiveInt
+  }),
+  z.strictObject({
+    id: opaqueIdSchema,
+    title: z.string().max(512),
+    project: z.string().min(1).max(256),
+    branch: z.string().min(1).max(256).nullable(),
+    state: z.enum(['running', 'failed', 'idle']),
+    steps: safeInt,
+    elapsedMs: safeInt,
+    updatedAt: rfc3339Schema,
+    diff: CompanyWorkRowDiffSchema.nullable(),
+    pending: z.null(),
+    pendingCount: z.literal(0)
+  })
+])
+export type CompanyWorkRow = z.infer<typeof CompanyWorkRowSchema>
+
+export const CompanyWorkThreadsFirstPageResponseSchema = z.strictObject({
+  view: viewTokenSchema,
+  counts: z.strictObject({
+    needs_you: safeInt,
+    running: safeInt,
+    recent: safeInt
+  }),
+  threads: z.array(CompanyWorkRowSchema).max(COMPANY_WORK_LIMITS.listPageSize),
+  next: cursorTokenSchema.nullable()
+})
+export type CompanyWorkThreadsFirstPageResponse = z.infer<typeof CompanyWorkThreadsFirstPageResponseSchema>
+
+export const CompanyWorkThreadsNextPageResponseSchema = z.strictObject({
+  view: viewTokenSchema,
+  threads: z.array(CompanyWorkRowSchema).max(COMPANY_WORK_LIMITS.listPageSize),
+  next: cursorTokenSchema.nullable()
+})
+export type CompanyWorkThreadsNextPageResponse = z.infer<typeof CompanyWorkThreadsNextPageResponseSchema>
+
+export const CompanyWorkMessageItemSchema = z.union([
+  z.strictObject({
+    id: opaqueIdSchema,
+    at: rfc3339Schema,
+    type: z.literal('message'),
+    role: z.enum(['owner', 'assistant']),
+    text: z.string().max(65_536)
+  }),
+  z.strictObject({
+    id: opaqueIdSchema,
+    at: rfc3339Schema,
+    type: z.literal('message'),
+    role: z.literal('member'),
+    actor: CompanyWorkActorStampSchema,
+    text: z.string().max(65_536)
+  })
+])
+
+export const CompanyWorkQueuedReplyItemSchema = z.strictObject({
+  id: opaqueIdSchema,
+  at: rfc3339Schema,
+  type: z.literal('queued_reply'),
+  state: z.enum(['queued', 'withdrawn']),
+  actor: CompanyWorkActorStampSchema,
+  text: z.string().max(16_384)
+})
+
+export const CompanyWorkWorkItemSchema = z.strictObject({
+  id: opaqueIdSchema,
+  at: rfc3339Schema,
+  type: z.literal('work'),
+  kind: z.enum(['command', 'file_change', 'file_read', 'search', 'tool', 'plan', 'subagent', 'other']),
+  status: z.enum(['running', 'done', 'failed'])
+})
+
+export const CompanyWorkRequestItemSchema = z.union([
+  z.strictObject({
+    id: opaqueIdSchema,
+    at: rfc3339Schema,
+    type: z.literal('request'),
+    kind: z.literal('approval'),
+    status: z.literal('pending'),
+    decision: z.null(),
+    resolver: z.null(),
+    delivery: z.null(),
+    remote: z.strictObject({
+      allow: z.literal(false),
+      deny: z.literal(true),
+      answer: z.literal(false),
+      reason: z.literal('review_on_host')
+    })
+  }),
+  z.strictObject({
+    id: opaqueIdSchema,
+    at: rfc3339Schema,
+    type: z.literal('request'),
+    kind: z.literal('approval'),
+    status: z.literal('pending'),
+    decision: z.null(),
+    resolver: z.null(),
+    delivery: z.null(),
+    remote: z.strictObject({
+      allow: z.literal(false),
+      deny: z.literal(false),
+      answer: z.literal(false),
+      reason: z.literal('not_granted')
+    })
+  }),
+  z.strictObject({
+    id: opaqueIdSchema,
+    at: rfc3339Schema,
+    type: z.literal('request'),
+    kind: z.literal('question'),
+    status: z.literal('pending'),
+    decision: z.null(),
+    resolver: z.null(),
+    delivery: z.null(),
+    remote: z.strictObject({
+      allow: z.literal(false),
+      deny: z.literal(false),
+      answer: z.literal(false),
+      reason: z.literal('review_on_host')
+    })
+  }),
+  z.strictObject({
+    id: opaqueIdSchema,
+    at: rfc3339Schema,
+    type: z.literal('request'),
+    kind: z.enum(['approval', 'question']),
+    status: z.enum(['resolved', 'expired', 'cancelled']),
+    decision: z.enum(['allow_once', 'deny', 'other']).nullable(),
+    resolver: CompanyWorkWireResolverSchema.nullable(),
+    delivery: z.enum(['pending', 'delivered', 'failed', 'unknown']).nullable(),
+    remote: z.strictObject({
+      allow: z.literal(false),
+      deny: z.literal(false),
+      answer: z.literal(false),
+      reason: z.null()
+    })
+  })
+])
+
+export const CompanyWorkItemSchema = z.union([
+  CompanyWorkMessageItemSchema,
+  CompanyWorkQueuedReplyItemSchema,
+  CompanyWorkWorkItemSchema,
+  CompanyWorkRequestItemSchema
+])
+export type CompanyWorkItem = z.infer<typeof CompanyWorkItemSchema>
+
+export const CompanyWorkThreadDetailResponseSchema = z.strictObject({
+  view: viewTokenSchema,
+  companyBinding: z.strictObject({
+    designation: uuidSchema,
+    homeId: uuidSchema
+  }),
+  row: CompanyWorkRowSchema,
+  activeRunId: opaqueIdSchema.nullable(),
+  items: z.array(CompanyWorkItemSchema).max(200),
+  older: cursorTokenSchema.nullable(),
+  events: cursorTokenSchema
+})
+export type CompanyWorkThreadDetailResponse = z.infer<typeof CompanyWorkThreadDetailResponseSchema>
+
+export const CompanyWorkDiffResponseSchema = z
+  .strictObject({
+    thread: opaqueIdSchema,
+    ordinal: positiveInt,
+    view: viewTokenSchema,
+    byteLength: z.number().int().min(0).max(COMPANY_WORK_LIMITS.diffMaxBytes),
+    files: z
+      .array(
+        z.strictObject({
+          path: z.string().min(1).max(1024),
+          additions: safeInt,
+          deletions: safeInt
+        })
+      )
+      .max(512),
+    diffText: z.string().max(COMPANY_WORK_LIMITS.diffMaxBytes)
+  })
+  .refine(v => utf8Encoder.encode(v.diffText).length === v.byteLength, 'incorrect UTF-8 diff length')
+export type CompanyWorkDiffResponse = z.infer<typeof CompanyWorkDiffResponseSchema>
+
+export const CompanyWorkAcceptedPrunedUnknownResponseSchema = z.strictObject({
+  outcome: z.literal('unknown'),
+  committed: z.literal(true),
+  reason: z.literal('events_pruned')
+})
+
+export const CompanyWorkDoorReplyRequestSchema = z
+  .strictObject({
+    ticket: jwtCompactSchema,
+    action: CompanyWorkReplyActionSchema,
+    sig: p256SigSchema,
+    text: z.string().min(1).max(COMPANY_WORK_LIMITS.replyTextMaxUtf8Bytes)
+  })
+  .refine(doorTicketMatches, 'ticket does not match reply')
+  .refine(replyTextMatches, 'reply bytes do not match action or exceed the UTF-8 limit')
+export type CompanyWorkDoorReplyRequest = z.infer<typeof CompanyWorkDoorReplyRequestSchema>
+
+export const CompanyWorkDoorReplyResponseSchema = z.union([
+  z.strictObject({
+    recorded: z.strictObject({
+      state: z.enum(['started', 'queued']),
+      messageId: uuidSchema,
+      runId: opaqueIdSchema,
+      at: rfc3339Schema
+    })
+  }),
+  CompanyWorkAcceptedPrunedUnknownResponseSchema
+])
+export type CompanyWorkDoorReplyResponse = z.infer<typeof CompanyWorkDoorReplyResponseSchema>
+
+export const CompanyWorkDoorDenyRequestSchema = z
+  .strictObject({
+    ticket: jwtCompactSchema,
+    action: CompanyWorkDenyActionSchema,
+    sig: p256SigSchema
+  })
+  .refine(doorTicketMatches, 'ticket does not match action')
+export type CompanyWorkDoorDenyRequest = z.infer<typeof CompanyWorkDoorDenyRequestSchema>
+
+export const CompanyWorkDoorDenyResponseSchema = z.union([
+  z.strictObject({
+    recorded: z.strictObject({
+      decision: z.literal('deny'),
+      request: opaqueIdSchema,
+      at: rfc3339Schema
+    }),
+    delivery: z.literal('pending')
+  }),
+  CompanyWorkAcceptedPrunedUnknownResponseSchema
+])
+export type CompanyWorkDoorDenyResponse = z.infer<typeof CompanyWorkDoorDenyResponseSchema>
+
+export const CompanyWorkDoorStopRequestSchema = z
+  .strictObject({
+    ticket: jwtCompactSchema,
+    action: CompanyWorkStopActionSchema,
+    sig: p256SigSchema
+  })
+  .refine(doorTicketMatches, 'ticket does not match action')
+export type CompanyWorkDoorStopRequest = z.infer<typeof CompanyWorkDoorStopRequestSchema>
+
+export const CompanyWorkDoorStopResponseSchema = z.union([
+  z.strictObject({
+    recorded: z.strictObject({
+      run: opaqueIdSchema,
+      stopped: z.literal(true),
+      at: rfc3339Schema
+    })
+  }),
+  CompanyWorkAcceptedPrunedUnknownResponseSchema
+])
+export type CompanyWorkDoorStopResponse = z.infer<typeof CompanyWorkDoorStopResponseSchema>
+
+export const CompanyWorkDoorAlreadyResolvedErrorSchema = z.strictObject({
+  error: z.literal('already_resolved'),
+  decision: z.enum(['allow_once', 'deny', 'other']),
+  resolver: CompanyWorkWireResolverSchema
+})
+
+export const CompanyWorkDoorSimpleRefusalCodeSchema = z.enum([
+  'authority_changed',
+  'authority_unavailable',
+  'not_available',
+  'cursor_stale',
+  'view_changed',
+  'visibility_unavailable',
+  'run_changed',
+  'queue_full',
+  'bad_signature',
+  'idempotency_conflict',
+  'body_too_large',
+  'contract_unsupported',
+  'diff_forbidden',
+  'unavailable'
+])
+
+export const CompanyWorkDoorErrorResponseSchema = z.union([
+  CompanyWorkDoorAlreadyResolvedErrorSchema,
+  z.strictObject({ error: CompanyWorkDoorSimpleRefusalCodeSchema })
+])
+export type CompanyWorkDoorErrorResponse = z.infer<typeof CompanyWorkDoorErrorResponseSchema>

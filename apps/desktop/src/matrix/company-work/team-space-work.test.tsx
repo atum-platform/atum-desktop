@@ -7,7 +7,7 @@ import { companyWorkCopy } from '../company-work-copy'
 import { CHANNEL_IDS, channelRoom, COMPANY_ID, platform, renderTeamSpace, resetTeamSpace, TestResizeObserver } from '../team-space/test-support'
 
 import { $companyWorkHosts } from './store'
-import { custody, fakeBridge, flagOffSnapshot, hostSnapshot } from './test-support'
+import { custody, fakeBridge, fakeTeammateBridge, flagOffSnapshot, hostSnapshot, PROJECT } from './test-support'
 
 vi.stubGlobal('ResizeObserver', TestResizeObserver)
 
@@ -100,5 +100,88 @@ describe('Team Space › Work is default OFF', () => {
     expect(within(pane).getByText(en.hostModeCleanupPendingTitle)).toBeTruthy()
     // Owners and admins finish the erase; nothing here is a remote approval.
     expect(within(pane).queryByRole('button', { name: /allow|answer/iu })).toBeNull()
+  })
+
+  it('stays 100% invisible with zero teammate or designationTarget calls when rollout is OFF even with bridges exposed', async () => {
+    const teammate = fakeTeammateBridge()
+    const designationTarget = vi.fn(async () => ({
+      workProjectId: 'proj-atlas',
+      workspaceDigest: 'a'.repeat(64),
+      rootDigest: 'b'.repeat(64)
+    }))
+    const bridge = fakeBridge(flagOffSnapshot(), { teammate, designationTarget })
+    restore = install(bridge)
+    patchCompanySpacePreferences(companySpaceScope('account-a', COMPANY_ID), { tab: 'work' })
+    renderTeamSpace(platform({ channels: [general] }), { rooms: [channelRoom(general.id, general.name)] })
+
+    await waitFor(() => expect(bridge.hostStatus).toHaveBeenCalledWith(COMPANY_ID))
+    expect(await tabs()).toEqual(['Chat', 'Board'])
+    expect(screen.queryByRole('tab', { name: en.navTitle })).toBeNull()
+    expect(document.querySelector('[data-company-work-pane]')).toBeNull()
+    expect(teammate.summary).not.toHaveBeenCalled()
+    expect(teammate.roster).not.toHaveBeenCalled()
+    expect(teammate.threads).not.toHaveBeenCalled()
+    expect(designationTarget).not.toHaveBeenCalled()
+  })
+
+  it('makes zero teammate calls during rollout-OFF custody recovery even when teammate bridge is present', async () => {
+    const teammate = fakeTeammateBridge()
+    const pendingOff = {
+      ...flagOffSnapshot(),
+      hostMode: 'cleanup_pending' as const,
+      custody: { ...custody('erasing'), company: COMPANY_ID },
+      cleanup: { status: 'erase_required' as const, pendingTransition: 4, pendingKind: 'erase' as const, hasPendingJournal: false }
+    }
+    const bridge = fakeBridge(pendingOff, { teammate })
+    restore = install(bridge)
+    renderTeamSpace(platform({ channels: [general] }), { rooms: [channelRoom(general.id, general.name)] })
+
+    const work = await screen.findByRole('tab', { name: en.navTitle })
+    fireEvent.click(work)
+    expect(await screen.findByText(en.hostModeCleanupPendingTitle)).toBeTruthy()
+    expect(teammate.summary).not.toHaveBeenCalled()
+    expect(teammate.roster).not.toHaveBeenCalled()
+    expect(teammate.threads).not.toHaveBeenCalled()
+  })
+
+  it('wires teammate bridge and designationTarget cleanly into Work pane when entitled', async () => {
+    const teammate = fakeTeammateBridge()
+    const target = {
+      workProjectId: 'proj-atlas',
+      workspaceDigest: 'a'.repeat(64),
+      rootDigest: 'b'.repeat(64)
+    }
+    const designationTarget = vi.fn(async () => target)
+    const bridge = fakeBridge(hostSnapshot(), { teammate, designationTarget })
+    restore = install(bridge)
+    const withProject = platform({
+      channels: [general],
+      mutations: {
+        read: () => ({
+          ok: true,
+          value: {
+            schemaVersion: 2,
+            defaultChannelId: CHANNEL_IDS.general,
+            company: { id: COMPANY_ID, displayName: 'Atum Studio', role: 'admin', authorityGeneration: 1 },
+            members: [],
+            projects: [{ id: PROJECT, displayName: 'Atlas', memberRefs: [], collaboration: 'not_provisioned' }]
+          }
+        })
+      }
+    })
+    renderTeamSpace(withProject, { rooms: [channelRoom(general.id, general.name)] })
+
+    const work = await screen.findByRole('tab', { name: en.navTitle })
+    expect(await tabs()).toEqual(['Chat', 'Board', en.navTitle])
+    fireEvent.click(work)
+
+    expect(await screen.findByText(en.hostCardTeammateDisclosure)).toBeTruthy()
+    expect(await screen.findByText('Fix settlement race')).toBeTruthy()
+    expect(teammate.summary).toHaveBeenCalledWith(COMPANY_ID)
+    expect(teammate.roster).toHaveBeenCalledWith(COMPANY_ID)
+    expect(teammate.threads).toHaveBeenCalledWith(COMPANY_ID)
+    // Admin sees Designate button because designationTarget is wired, and zero Allow once / Answer controls.
+    expect(await screen.findByRole('button', { name: en.designateAction })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: /allow|answer/iu })).toBeNull()
   })
 })

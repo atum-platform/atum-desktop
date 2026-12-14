@@ -1,6 +1,10 @@
 import { type Mock, vi } from 'vitest'
 
-import type { CompanyWorkHostSnapshot, MatrixCompanyWorkBridge } from '../../../shared/company-work/ipc'
+import type {
+  CompanyWorkHostSnapshot,
+  MatrixCompanyWorkBridge,
+  MatrixCompanyWorkTeammateBridge
+} from '../../../shared/company-work/ipc'
 
 import type {
   CompanyWorkTeammateSource,
@@ -63,7 +67,48 @@ export function activeDesignation(): NonNullable<CompanyWorkHostSnapshot['design
   }
 }
 
-export function fakeBridge(snapshot: CompanyWorkHostSnapshot = flagOffSnapshot()): Mocked<MatrixCompanyWorkBridge> {
+type HostOnlyBridge = Omit<MatrixCompanyWorkBridge, 'teammate' | 'designationTarget'>
+
+export type FakeCompanyWorkBridge = Mocked<HostOnlyBridge> & {
+  teammate?: Mocked<MatrixCompanyWorkTeammateBridge>
+  designationTarget?: Mock<NonNullable<MatrixCompanyWorkBridge['designationTarget']>>
+}
+
+export function fakeTeammateBridge(
+  overrides: Partial<MatrixCompanyWorkTeammateBridge> = {}
+): Mocked<MatrixCompanyWorkTeammateBridge> {
+  const bridge: Mocked<MatrixCompanyWorkTeammateBridge> = {
+    summary: vi.fn(async () => ({ ok: true as const, value: summary() })),
+    roster: vi.fn(async () => ({ ok: true as const, value: { names: { [BOB]: 'Bình' } } })),
+    threads: vi.fn(async () => ({ ok: true as const, value: [row()] })),
+    thread: vi.fn(async () => ({ ok: true as const, value: detail() })),
+    diff: vi.fn(async () => ({
+      ok: true as const,
+      value: {
+        byteLength: 52,
+        files: [{ path: 'src/settlement.ts', additions: 2, deletions: 1 }],
+        diffText: '--- a/src/settlement.ts\n+++ b/src/settlement.ts\n+ok\n'
+      }
+    })),
+    reply: vi.fn(async () => ({ ok: true as const, value: { state: 'queued' as const, position: 2 } })),
+    deny: vi.fn(async () => ({ ok: true as const, value: { delivery: 'pending' as const } })),
+    stop: vi.fn(async () => ({ ok: true as const, value: { stopped: true } }))
+  }
+
+  for (const [key, override] of Object.entries(overrides) as Array<[keyof MatrixCompanyWorkTeammateBridge, (...args: never[]) => unknown]>) {
+    bridge[key] = vi.fn(override) as never
+  }
+
+  return bridge
+}
+
+export function fakeBridge(
+  snapshot: CompanyWorkHostSnapshot = flagOffSnapshot(),
+  extras: {
+    teammate?: Mocked<MatrixCompanyWorkTeammateBridge>
+    designationTarget?: Mock<NonNullable<MatrixCompanyWorkBridge['designationTarget']>>
+  } = {}
+): FakeCompanyWorkBridge {
   const floor = { routeEpoch: 7, minimumAcceptanceEpoch: 8, acceptance: 'none' as const, cutoffPending: false, companyHost: false, drainRequired: false, freshAcceptanceRequired: false }
 
   return {
@@ -77,7 +122,9 @@ export function fakeBridge(snapshot: CompanyWorkHostSnapshot = flagOffSnapshot()
     readPersonalFloor: vi.fn(async () => floor),
     drainPersonalFloor: vi.fn(async () => floor),
     acceptPersonalFloor: vi.fn(async () => ({ ...floor, acceptance: 'current' as const })),
-    onHostChanged: vi.fn(() => () => {})
+    onHostChanged: vi.fn(() => () => {}),
+    ...(extras.teammate ? { teammate: extras.teammate } : {}),
+    ...(extras.designationTarget ? { designationTarget: extras.designationTarget } : {})
   }
 }
 

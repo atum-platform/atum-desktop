@@ -2406,3 +2406,72 @@ it('paints durable companies immediately while a cold-start live directory is pe
   expect(document.querySelector('[data-matrix-company-directory-refreshing]')).toBeTruthy()
   expect(screen.queryByText('Atum is unreachable. Try again shortly.')).toBeNull()
 })
+
+it('keeps Company Work default OFF (no Work tab, zero teammate or designationTarget calls) when flag/capability is off', async () => {
+  const companyId = 'c1111111-1111-4111-8111-1111111111ab'
+  const holder = window as unknown as { atumMatrix?: Record<string, unknown> }
+  const previous = holder.atumMatrix
+  const teammate = {
+    summary: vi.fn(async () => ({ ok: false as const, code: 'capability_off' as const })),
+    roster: vi.fn(async () => ({ ok: true as const, value: { names: null } })),
+    threads: vi.fn(async () => ({ ok: false as const, code: 'capability_off' as const })),
+    thread: vi.fn(async () => ({ ok: false as const, code: 'capability_off' as const })),
+    diff: vi.fn(async () => ({ ok: false as const, code: 'capability_off' as const })),
+    reply: vi.fn(async () => ({ ok: false as const, code: 'capability_off' as const })),
+    deny: vi.fn(async () => ({ ok: false as const, code: 'capability_off' as const })),
+    stop: vi.fn(async () => ({ ok: false as const, code: 'capability_off' as const }))
+  }
+  const designationTarget = vi.fn(async () => null)
+  const hostStatus = vi.fn(async () => ({
+    capability: { capable: false, entitled: false, enabled: false, allowOnce: false as const },
+    hostMode: 'not_designated' as const,
+    custody: { present: false, corrupt: false },
+    designation: null,
+    cleanup: { status: 'none' as const, pendingTransition: null, pendingKind: null, hasPendingJournal: false },
+    personalFloor: null,
+    allowOnce: false as const
+  }))
+  holder.atumMatrix = {
+    ...(previous ?? {}),
+    companyWork: {
+      hostStatus,
+      designateHost: vi.fn(),
+      resumeHost: vi.fn(),
+      sealHost: vi.fn(),
+      syncHost: vi.fn(),
+      cleanupStatus: vi.fn(),
+      executeCleanup: vi.fn(),
+      readPersonalFloor: vi.fn(),
+      drainPersonalFloor: vi.fn(),
+      acceptPersonalFloor: vi.fn(),
+      onHostChanged: vi.fn(() => () => {}),
+      teammate,
+      designationTarget
+    }
+  }
+  onTestFinished(() => {
+    holder.atumMatrix = previous
+  })
+
+  const company = { id: companyId, displayName: 'Default Off Co', role: 'admin' as const, authorityGeneration: 1 }
+  const bridge: MatrixCompanyBridge = {
+    pending: noPending,
+    request: vi.fn(async input => {
+      if (input.action === 'list') { return { ok: true as const, value: directory([company]) } }
+      if (input.action === 'read') { return { ok: true as const, value: snapshot(company.id, company.displayName, 'admin') } }
+      if (input.action === 'list-channels') { return { ok: true as const, value: channelDirectory(company.id, ['general']) } }
+      return { ok: false as const, error: 'missing' as const }
+    })
+  }
+
+  renderWorkspace({ bridge })
+  await openCompany('Default Off Co')
+  await waitFor(() => expect(hostStatus).toHaveBeenCalledWith(companyId))
+
+  expect(screen.queryByRole('tab', { name: 'Work' })).toBeNull()
+  expect(document.querySelector('[data-company-work-pane]')).toBeNull()
+  expect(teammate.summary).not.toHaveBeenCalled()
+  expect(teammate.roster).not.toHaveBeenCalled()
+  expect(teammate.threads).not.toHaveBeenCalled()
+  expect(designationTarget).not.toHaveBeenCalled()
+})

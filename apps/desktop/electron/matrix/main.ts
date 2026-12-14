@@ -22436,6 +22436,36 @@ async function start() {
       companyWorkRunCeilingMicroProtons: () => readCompanyWorkRunCeilingMicroProtons(),
       companyWorkSystemPolicy: () => readCompanyWorkSystemPolicy(),
       companyWorkLaunchRuntime: startCompanyWorkRuntime,
+      companyWorkReadRoster: async companyId => {
+        try {
+          const snapshot = await account.company({ action: 'read', companyId }, AbortSignal.timeout(15_000))
+
+          if (!snapshot || !('members' in snapshot) || snapshot.schemaVersion !== 2) {
+            return null
+          }
+
+          const names: Record<string, string> = {}
+          let viewerRef: string | null = null
+
+          for (const member of snapshot.members) {
+            if (member.self) {
+              viewerRef = member.memberRef
+            }
+
+            if (member.state !== 'removed') {
+              const label = member.displayName?.trim() || (member.handle ? `@${member.handle.replace(/^@/u, '')}` : '')
+
+              if (label) {
+                names[member.memberRef] = label
+              }
+            }
+          }
+
+          return { viewerRef, names }
+        } catch {
+          return null
+        }
+      },
       shellMcp: {
         resource: domain.resource,
         matrixToken: () => account.sdkConfiguration().accessToken,

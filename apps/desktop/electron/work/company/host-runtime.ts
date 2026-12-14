@@ -9,7 +9,7 @@ import type {
   CompanyWorkHostSnapshot,
   CompanyWorkPersonalFloorSummary,
   CompanyWorkResumeInput,
-  MatrixCompanyWorkRequest
+  MatrixCompanyWorkHostRequest
 } from '../../../shared/company-work/ipc'
 import {
   COMPANY_WORK_CONTRACT,
@@ -1261,7 +1261,7 @@ export class CompanyWorkHostRuntime {
    * Strictly fail-closed when capability is off for designation/resume/sync; explicitly allows
    * status, local seal, cleanup operations, and Personal floor recovery (§9.5, §10.2, R4-2).
    */
-  async handleIpcRequest(request: MatrixCompanyWorkRequest): Promise<unknown> {
+  async handleIpcRequest(request: MatrixCompanyWorkHostRequest): Promise<unknown> {
     switch (request.kind) {
       case 'hostStatus':
         await this.ensureCapabilitiesLoaded(true)

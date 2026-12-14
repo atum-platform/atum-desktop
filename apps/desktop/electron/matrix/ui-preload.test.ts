@@ -1115,4 +1115,40 @@ describe('Matrix UI preload assistant reach bridge (D2, #1220 & #1229)', () => {
 
     expect(electron.invoke).not.toHaveBeenCalled()
   })
+
+  it('exposes companyWork.teammate (read, Reply, Deny, Stop only; G-ACP HOLD) and designationTarget over IPC', async () => {
+    electron.invoke.mockClear()
+    const cw = bridge().companyWork!
+    const companyId = 'c1111111-1111-4111-8111-a11111111111'
+    const projectId = 'c2222222-2222-4222-8222-a22222222222'
+    const reqId = 'c3333333-3333-4333-8333-a33333333333'
+
+    expect(cw.teammate).toBeDefined()
+    expect(cw.designationTarget).toBeDefined()
+    // Binding Gate G-ACP HOLD: allowOnce and answer must never exist on preload bridge.
+    expect('allowOnce' in cw.teammate!).toBe(false)
+    expect('answer' in cw.teammate!).toBe(false)
+
+    await cw.designationTarget!(companyId, projectId)
+    await cw.teammate!.summary(companyId)
+    await cw.teammate!.roster(companyId)
+    await cw.teammate!.threads(companyId)
+    await cw.teammate!.thread(companyId, 'thr_1')
+    await cw.teammate!.diff(companyId, 'thr_1', 2)
+    await cw.teammate!.reply(companyId, 'thr_1', 'hello', reqId)
+    await cw.teammate!.deny(companyId, 'thr_1', 'req_1', reqId)
+    await cw.teammate!.stop(companyId, 'thr_1', 'run_1', reqId)
+
+    expect(electron.invoke.mock.calls).toEqual([
+      ['matrix:company-work:request', { kind: 'designationTarget', companyId, companyProjectId: projectId }],
+      ['matrix:company-work:request', { kind: 'teammateSummary', companyId }],
+      ['matrix:company-work:request', { kind: 'teammateRoster', companyId }],
+      ['matrix:company-work:request', { kind: 'teammateThreads', companyId }],
+      ['matrix:company-work:request', { kind: 'teammateThread', companyId, threadId: 'thr_1' }],
+      ['matrix:company-work:request', { kind: 'teammateDiff', companyId, threadId: 'thr_1', turn: 2 }],
+      ['matrix:company-work:request', { kind: 'teammateReply', companyId, threadId: 'thr_1', text: 'hello', clientRequestId: reqId }],
+      ['matrix:company-work:request', { kind: 'teammateDeny', companyId, threadId: 'thr_1', requestId: 'req_1', clientRequestId: reqId }],
+      ['matrix:company-work:request', { kind: 'teammateStop', companyId, threadId: 'thr_1', runId: 'run_1', clientRequestId: reqId }]
+    ])
+  })
 })

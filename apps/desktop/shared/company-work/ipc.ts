@@ -1,12 +1,15 @@
 import {
+  COMPANY_WORK_CURSOR_TOKEN_RE,
   COMPANY_WORK_CUSTODY_ATTESTATION,
   COMPANY_WORK_OPAQUE_ID_RE,
   COMPANY_WORK_SHA256_HEX_RE,
+  type CompanyWorkAuthority,
   type CompanyWorkCapabilityDecision,
   type CompanyWorkCleanupKind,
   type CompanyWorkCleanupStatus,
   type CompanyWorkDesignationState,
   type CompanyWorkFundingState,
+  type CompanyWorkRole,
   type CompanyWorkSuspendReason,
   isCompanyWorkUuid
 } from './protocol'
@@ -115,7 +118,199 @@ export interface CompanyWorkCleanupExecuteInput {
   cleanupKind: CompanyWorkCleanupKind
 }
 
-export type MatrixCompanyWorkRequest =
+/** The Work project on this Mac a designation binds, resolved by the main process (never typed or read by renderer). */
+export interface CompanyWorkDesignationTarget {
+  workProjectId: string
+  workspaceDigest: string
+  rootDigest: string
+}
+
+// ---------------------------------------------------------------------------
+// Teammate IPC DTOs (D1-teammate, G-ACP HOLD: read, Reply, Deny, Stop only)
+// ---------------------------------------------------------------------------
+
+export type CompanyWorkHostCardState =
+  | 'ready'
+  | 'suspended_work_off'
+  | 'suspended_needs_admin'
+  | 'released'
+  | 'erase_authorized'
+  | 'lost'
+  | 'offline'
+  | 'needs_update'
+  | 'unavailable'
+
+export interface CompanyWorkTeammateHost {
+  state: CompanyWorkHostCardState
+  /** Only project members receive the project name (README §2). */
+  projectName: string | null
+  hostName: string | null
+  custodianName: string | null
+  /** Already localized relative or short timestamp / RFC 3339 sync timestamp. */
+  lastSeen: string | null
+}
+
+export interface CompanyWorkTeammateSummary {
+  workEnabled: boolean
+  callerRole: CompanyWorkRole
+  callerAuthority: CompanyWorkAuthority | null
+  projectAccess: 'on_project' | 'none_for_you'
+  host: CompanyWorkTeammateHost | null
+  /** The caller's own member reference, so their lines read as "You". */
+  viewerRef: string | null
+}
+
+export type CompanyWorkThreadState = 'needs_you' | 'running' | 'failed' | 'idle' | 'completed' | 'stopped'
+
+export interface CompanyWorkThreadRow {
+  id: string
+  title: string
+  project: string
+  branch: string | null
+  state: CompanyWorkThreadState
+  steps: number
+  elapsedMs: number
+  updatedAt: string
+  diff: { files: number; additions: number; deletions: number } | null
+  pendingCount: number
+}
+
+export interface CompanyWorkActor {
+  /** `null` once the member was erased: render Former member, never a guess. */
+  ref: string | null
+  role: CompanyWorkRole
+}
+
+export type CompanyWorkResolver = CompanyWorkActor | { via: 'host_local' } | 'unknown' | null
+
+export interface CompanyWorkRequestEvidence {
+  command?: string
+  cwd?: string
+  details?: string
+}
+
+export type CompanyWorkThreadItem =
+  | { id: string; at: string; type: 'message'; role: 'owner' | 'assistant'; text: string }
+  | { id: string; at: string; type: 'message'; role: 'member'; actor: CompanyWorkActor; text: string }
+  | { id: string; at: string; type: 'queued_reply'; state: 'queued' | 'withdrawn'; actor: CompanyWorkActor; text: string; position?: number }
+  | {
+      id: string
+      at: string
+      type: 'work'
+      kind: 'command' | 'file_change' | 'file_read' | 'search' | 'tool' | 'plan' | 'subagent' | 'other'
+      status: 'running' | 'done' | 'failed'
+      ordinal?: number
+    }
+  | {
+      id: string
+      at: string
+      type: 'request'
+      kind: 'approval' | 'question'
+      status: 'pending' | 'resolved' | 'expired' | 'cancelled'
+      decision: 'allow_once' | 'deny' | 'other' | null
+      resolver: CompanyWorkResolver
+      delivery: 'pending' | 'delivered' | 'failed' | 'unknown' | null
+      remote: { allow: false; deny: boolean; answer: false; reason: 'review_on_host' | 'not_granted' | null } | null
+      evidence?: CompanyWorkRequestEvidence
+    }
+
+export type CompanyWorkRequestItem = Extract<CompanyWorkThreadItem, { type: 'request' }>
+
+export interface CompanyWorkThreadDetail {
+  row: CompanyWorkThreadRow
+  activeRunId: string | null
+  items: readonly CompanyWorkThreadItem[]
+  /** More history exists before `items` (the Door returned an `older` page). */
+  partial: boolean
+  /** Turns with a diff the viewer may open, newest last. */
+  diffTurns: readonly number[]
+}
+
+export interface CompanyWorkDiff {
+  byteLength: number
+  files: ReadonlyArray<{ path: string; additions: number; deletions: number }>
+  diffText: string
+}
+
+export type CompanyWorkReplyResult =
+  | { state: 'started' }
+  | { state: 'queued'; position: number }
+  | { state: 'unknown' }
+
+export type CompanyWorkDenyResult = { delivery: 'pending' | 'delivered' | 'failed' | 'unknown' }
+
+export type CompanyWorkStopResult = { stopped: boolean }
+
+/** Every refusal a teammate call can end with, from the Door, Platform or this device. */
+export type CompanyWorkTeammateErrorCode =
+  | 'capability_off'
+  | 'host_unknown'
+  | 'not_member'
+  | 'no_project'
+  | 'authority_denied'
+  | 'authority_changed'
+  | 'authority_unavailable'
+  | 'device_not_registered'
+  | 'contract_unsupported'
+  | 'offline'
+  | 'host_unavailable'
+  | 'unavailable'
+  | 'not_available'
+  | 'visibility_unavailable'
+  | 'view_changed'
+  | 'cursor_stale'
+  | 'queue_full'
+  | 'rate_limited'
+  | 'funding_unavailable'
+  | 'daily_limit'
+  | 'payer_stopped'
+  | 'run_changed'
+  | 'already_resolved'
+  | 'diff_forbidden'
+  | 'body_too_large'
+  | 'session_expired'
+  | 'conflict'
+
+export interface CompanyWorkTeammateIpcRoster {
+  /** `null` while member names could not be read: render Unknown member, never Former member. */
+  names: Readonly<Record<string, string>> | null
+}
+
+export type CompanyWorkTeammateResult<T> =
+  | { ok: true; value: T }
+  | { ok: false; code: CompanyWorkTeammateErrorCode }
+
+/**
+ * v1 Teammate preload bridge (`window.atumMatrix.companyWork.teammate`).
+ * G-ACP HOLD: strictly exposes read, Reply, Deny, and Stop ONLY (never AllowOnce or Answer).
+ */
+export interface MatrixCompanyWorkTeammateBridge {
+  summary(companyId: string): Promise<CompanyWorkTeammateResult<CompanyWorkTeammateSummary>>
+  roster(companyId: string): Promise<CompanyWorkTeammateResult<CompanyWorkTeammateIpcRoster>>
+  threads(companyId: string): Promise<CompanyWorkTeammateResult<readonly CompanyWorkThreadRow[]>>
+  thread(companyId: string, threadId: string, cursor?: string): Promise<CompanyWorkTeammateResult<CompanyWorkThreadDetail>>
+  diff(companyId: string, threadId: string, turn: number): Promise<CompanyWorkTeammateResult<CompanyWorkDiff>>
+  reply(
+    companyId: string,
+    threadId: string,
+    text: string,
+    clientRequestId: string
+  ): Promise<CompanyWorkTeammateResult<CompanyWorkReplyResult>>
+  deny(
+    companyId: string,
+    threadId: string,
+    requestId: string,
+    clientRequestId: string
+  ): Promise<CompanyWorkTeammateResult<CompanyWorkDenyResult>>
+  stop(
+    companyId: string,
+    threadId: string,
+    runId: string,
+    clientRequestId: string
+  ): Promise<CompanyWorkTeammateResult<CompanyWorkStopResult>>
+}
+
+export type MatrixCompanyWorkHostRequest =
   | { kind: 'hostStatus'; companyId?: string }
   | ({ kind: 'designateHost' } & CompanyWorkDesignateInput)
   | ({ kind: 'resumeHost' } & CompanyWorkResumeInput)
@@ -126,6 +321,27 @@ export type MatrixCompanyWorkRequest =
   | { kind: 'readPersonalFloor' }
   | { kind: 'drainPersonalFloor' }
   | { kind: 'acceptPersonalFloor' }
+
+export type MatrixCompanyWorkDesignationTargetRequest = {
+  kind: 'designationTarget'
+  companyId: string
+  companyProjectId: string
+}
+
+export type MatrixCompanyWorkTeammateRequest =
+  | { kind: 'teammateSummary'; companyId: string }
+  | { kind: 'teammateRoster'; companyId: string }
+  | { kind: 'teammateThreads'; companyId: string }
+  | { kind: 'teammateThread'; companyId: string; threadId: string; cursor?: string }
+  | { kind: 'teammateDiff'; companyId: string; threadId: string; turn: number }
+  | { kind: 'teammateReply'; companyId: string; threadId: string; text: string; clientRequestId: string }
+  | { kind: 'teammateDeny'; companyId: string; threadId: string; requestId: string; clientRequestId: string }
+  | { kind: 'teammateStop'; companyId: string; threadId: string; runId: string; clientRequestId: string }
+
+export type MatrixCompanyWorkRequest =
+  | MatrixCompanyWorkHostRequest
+  | MatrixCompanyWorkDesignationTargetRequest
+  | MatrixCompanyWorkTeammateRequest
 
 export interface MatrixCompanyWorkBridge {
   hostStatus(companyId?: string): Promise<CompanyWorkHostSnapshot>
@@ -139,6 +355,10 @@ export interface MatrixCompanyWorkBridge {
   drainPersonalFloor(): Promise<CompanyWorkPersonalFloorSummary>
   acceptPersonalFloor(): Promise<CompanyWorkPersonalFloorSummary>
   onHostChanged(listener: (snapshot: CompanyWorkHostSnapshot) => void): () => void
+  /** Teammate read / Reply / Deny / Stop bridge (v1 G-ACP HOLD; rollout default OFF). */
+  teammate?: MatrixCompanyWorkTeammateBridge
+  /** Resolve this Mac's eligible Work project + digests for designation/resume (rollout default OFF). */
+  designationTarget?(companyId: string, companyProjectId: string): Promise<CompanyWorkDesignationTarget | null>
 }
 
 const SEAL_REASONS = new Set(['release', 'work_off', 'custodian_lost', 'company_closed'])
@@ -162,6 +382,46 @@ const RESUME_KEYS = new Set([
   'custodyAttestation'
 ])
 const CLEANUP_EXEC_KEYS = new Set(['kind', 'homeId', 'designation', 'transition', 'cleanupKind'])
+const DESIGNATION_TARGET_KEYS = new Set(['kind', 'companyId', 'companyProjectId'])
+const TEAMMATE_COMPANY_KEYS = new Set(['kind', 'companyId'])
+const TEAMMATE_THREAD_KEYS = new Set(['kind', 'companyId', 'threadId', 'cursor'])
+const TEAMMATE_DIFF_KEYS = new Set(['kind', 'companyId', 'threadId', 'turn'])
+const TEAMMATE_REPLY_KEYS = new Set(['kind', 'companyId', 'threadId', 'text', 'clientRequestId'])
+const TEAMMATE_DENY_KEYS = new Set(['kind', 'companyId', 'threadId', 'requestId', 'clientRequestId'])
+const TEAMMATE_STOP_KEYS = new Set(['kind', 'companyId', 'threadId', 'runId', 'clientRequestId'])
+const RESERVED_G_ACP_IPC_KINDS = new Set([
+  'allowOnce',
+  'allow_once',
+  'AllowOnce',
+  'teammateAllowOnce',
+  'answer',
+  'Answer',
+  'teammateAnswer',
+  'teammateQuestionAnswer'
+])
+const MAX_IPC_REPLY_CHARS = 65_536
+
+/**
+ * Detect any IPC payload attempting reserved Binding Gate G-ACP kinds (`AllowOnce`, `Answer`)
+ * so main process can explicitly fail closed with `403 kind_not_enabled`.
+ */
+export function isReservedCompanyWorkIpcAttempt(value: unknown): boolean {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    return false
+  }
+
+  const row = value as Record<string, unknown>
+
+  for (const field of ['kind', 'actionKind', 'decision', 'purpose'] as const) {
+    const raw = row[field]
+
+    if (typeof raw === 'string' && RESERVED_G_ACP_IPC_KINDS.has(raw)) {
+      return true
+    }
+  }
+
+  return false
+}
 
 /** Strict fail-closed parser for `MATRIX_COMPANY_WORK_IPC.request` payloads. */
 export function parseMatrixCompanyWorkRequest(value: unknown): MatrixCompanyWorkRequest | null {
@@ -312,6 +572,172 @@ export function parseMatrixCompanyWorkRequest(value: unknown): MatrixCompanyWork
         designation: row.designation,
         transition: row.transition,
         cleanupKind: row.cleanupKind
+      }
+    }
+
+    case 'designationTarget': {
+      if (keys.length !== DESIGNATION_TARGET_KEYS.size || !keys.every(k => DESIGNATION_TARGET_KEYS.has(k))) {
+        return null
+      }
+
+      if (!isCompanyWorkUuid(row.companyId) || !isCompanyWorkUuid(row.companyProjectId)) {
+        return null
+      }
+
+      return {
+        kind: 'designationTarget',
+        companyId: row.companyId,
+        companyProjectId: row.companyProjectId
+      }
+    }
+
+    case 'teammateSummary':
+    case 'teammateRoster':
+    case 'teammateThreads': {
+      if (keys.length !== TEAMMATE_COMPANY_KEYS.size || !keys.every(k => TEAMMATE_COMPANY_KEYS.has(k))) {
+        return null
+      }
+
+      if (!isCompanyWorkUuid(row.companyId)) {
+        return null
+      }
+
+      return {
+        kind: row.kind,
+        companyId: row.companyId
+      }
+    }
+
+    case 'teammateThread': {
+      if (!keys.every(k => TEAMMATE_THREAD_KEYS.has(k)) || !keys.includes('companyId') || !keys.includes('threadId')) {
+        return null
+      }
+
+      if (
+        !isCompanyWorkUuid(row.companyId) ||
+        typeof row.threadId !== 'string' ||
+        !COMPANY_WORK_OPAQUE_ID_RE.test(row.threadId)
+      ) {
+        return null
+      }
+
+      if (row.cursor !== undefined) {
+        if (typeof row.cursor !== 'string' || !COMPANY_WORK_CURSOR_TOKEN_RE.test(row.cursor)) {
+          return null
+        }
+
+        return {
+          kind: 'teammateThread',
+          companyId: row.companyId,
+          threadId: row.threadId,
+          cursor: row.cursor
+        }
+      }
+
+      return {
+        kind: 'teammateThread',
+        companyId: row.companyId,
+        threadId: row.threadId
+      }
+    }
+
+    case 'teammateDiff': {
+      if (keys.length !== TEAMMATE_DIFF_KEYS.size || !keys.every(k => TEAMMATE_DIFF_KEYS.has(k))) {
+        return null
+      }
+
+      if (
+        !isCompanyWorkUuid(row.companyId) ||
+        typeof row.threadId !== 'string' ||
+        !COMPANY_WORK_OPAQUE_ID_RE.test(row.threadId) ||
+        typeof row.turn !== 'number' ||
+        !Number.isSafeInteger(row.turn) ||
+        row.turn < 1
+      ) {
+        return null
+      }
+
+      return {
+        kind: 'teammateDiff',
+        companyId: row.companyId,
+        threadId: row.threadId,
+        turn: row.turn
+      }
+    }
+
+    case 'teammateReply': {
+      if (keys.length !== TEAMMATE_REPLY_KEYS.size || !keys.every(k => TEAMMATE_REPLY_KEYS.has(k))) {
+        return null
+      }
+
+      if (
+        !isCompanyWorkUuid(row.companyId) ||
+        typeof row.threadId !== 'string' ||
+        !COMPANY_WORK_OPAQUE_ID_RE.test(row.threadId) ||
+        typeof row.text !== 'string' ||
+        row.text.length === 0 ||
+        row.text.length > MAX_IPC_REPLY_CHARS ||
+        !isCompanyWorkUuid(row.clientRequestId)
+      ) {
+        return null
+      }
+
+      return {
+        kind: 'teammateReply',
+        companyId: row.companyId,
+        threadId: row.threadId,
+        text: row.text,
+        clientRequestId: row.clientRequestId
+      }
+    }
+
+    case 'teammateDeny': {
+      if (keys.length !== TEAMMATE_DENY_KEYS.size || !keys.every(k => TEAMMATE_DENY_KEYS.has(k))) {
+        return null
+      }
+
+      if (
+        !isCompanyWorkUuid(row.companyId) ||
+        typeof row.threadId !== 'string' ||
+        !COMPANY_WORK_OPAQUE_ID_RE.test(row.threadId) ||
+        typeof row.requestId !== 'string' ||
+        !COMPANY_WORK_OPAQUE_ID_RE.test(row.requestId) ||
+        !isCompanyWorkUuid(row.clientRequestId)
+      ) {
+        return null
+      }
+
+      return {
+        kind: 'teammateDeny',
+        companyId: row.companyId,
+        threadId: row.threadId,
+        requestId: row.requestId,
+        clientRequestId: row.clientRequestId
+      }
+    }
+
+    case 'teammateStop': {
+      if (keys.length !== TEAMMATE_STOP_KEYS.size || !keys.every(k => TEAMMATE_STOP_KEYS.has(k))) {
+        return null
+      }
+
+      if (
+        !isCompanyWorkUuid(row.companyId) ||
+        typeof row.threadId !== 'string' ||
+        !COMPANY_WORK_OPAQUE_ID_RE.test(row.threadId) ||
+        typeof row.runId !== 'string' ||
+        !COMPANY_WORK_OPAQUE_ID_RE.test(row.runId) ||
+        !isCompanyWorkUuid(row.clientRequestId)
+      ) {
+        return null
+      }
+
+      return {
+        kind: 'teammateStop',
+        companyId: row.companyId,
+        threadId: row.threadId,
+        runId: row.runId,
+        clientRequestId: row.clientRequestId
       }
     }
 

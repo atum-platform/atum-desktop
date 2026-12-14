@@ -12,19 +12,19 @@ import {
   DialogTitle
 } from '@/components/ui/dialog'
 
-import type { CompanyWorkHostMode, CompanyWorkHostSnapshot, MatrixCompanyWorkBridge } from '../../../shared/company-work/ipc'
+import type {
+  CompanyWorkDesignationTarget,
+  CompanyWorkHostMode,
+  CompanyWorkHostSnapshot,
+  MatrixCompanyWorkBridge
+} from '../../../shared/company-work/ipc'
 import { COMPANY_WORK_CUSTODY_ATTESTATION } from '../../../shared/company-work/protocol'
 import { type CompanyWorkCopy, companyWorkFormat } from '../company-work-copy'
 
 import { companyWorkCustodyHere, hostModeText, personalFloorNeedsAcceptance } from './model'
 import { WorkCard, WorkNotice } from './parts'
 
-/** The Work project on this Mac a designation binds, resolved by the host (never typed by a person). */
-export interface CompanyWorkDesignationTarget {
-  workProjectId: string
-  workspaceDigest: string
-  rootDigest: string
-}
+export type { CompanyWorkDesignationTarget }
 
 export type CompanyWorkDesignationTargetResolver = (companyProjectId: string) => Promise<CompanyWorkDesignationTarget | null>
 

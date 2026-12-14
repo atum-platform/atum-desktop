@@ -21,19 +21,20 @@ false and no custody, and Team Space then renders exactly as Phase 1.
 2. Personal Work still owes the drain or fresh acceptance after an erase, and the host reports `erased` or the company is entitled.
 3. The company is entitled and either a teammate source is wired, or an owner or admin has a designation target.
 
-In production today only 1 and 2 can hold. This is intentional; see the gaps below.
+## Phase 2 `D1-teammate` Bridge (wired, strictly default OFF / `BUILT-NOT-LIVE`)
 
-## Known gaps (owner-visible; BUILT-NOT-LIVE)
+Both `D1-pane` runtime gaps are now wired end-to-end across main process, preload, and renderer while preserving 100% default-OFF Phase 1 invisibility:
 
-- **No teammate bridge yet.** D1-host exposes only host-side IPC. Thread reads, the signed read assertion, Door
-  calls and the signed Reply, Deny and Stop actions have no main-process path. The pane is written against
-  `CompanyWorkTeammateSource`, whose shapes mirror the frozen Door and summary schemas. The workspace passes no
-  source, so members see no Work tab. The next wave needs a `companyWork.teammate` bridge implementing that
-  interface, then passes it in `company-workspace.tsx`.
-- **No designation target yet.** `designateHost` and `resumeHost` need `workProjectId`, `workspaceDigest` and
-  `rootDigest` from this Mac's Work project. No IPC supplies them, and the renderer cannot import Personal Work
-  to compute them. Designate and Resume are therefore hidden until a host IPC resolves
-  `CompanyWorkDesignationTargetResolver`.
+| Area | Files | Notes |
+|---|---|---|
+| Wire schemas & IPC | `apps/desktop/shared/company-work/protocol.ts`, `apps/desktop/shared/company-work/ipc.ts` | Mirrors frozen `spec/company-work/v1` Platform teammate & Door wire schemas (`summary`, `assertion`, `tickets`, `threads`, `thread_detail`, `diff`, `reply`, `deny`, `stop`) and strict IPC request parsers. Binding Gate `G-ACP` (`HOLD AllowOnce`): `allowOnce` and `answer` do not exist on the bridge or IPC and fail closed (`403 kind_not_enabled`). |
+| Teammate client | `apps/desktop/electron/work/company/teammate-client.ts`, `apps/desktop/electron/work/company/ipc.ts` | Checks `ATUM_COMPANY_WORK_ENABLED` and `Atum-Company-Work: 1` capability before any network call (`capability_off` when off). Mints short-lived signed read assertions (`MintRequest`), queries Door `/atum/company/v1/*`, enforces the 1 MiB diff cap (`body_too_large`), issues signed `Reply` / `Deny` / `Stop` tickets with `clientRequestId` idempotency, maps all Platform/Door/network refusals to `CompanyWorkTeammateErrorCode`, and falls back to `{ names: null }` (`Unknown member`) on roster lookup errors. |
+| Designation target | `apps/desktop/electron/work/company/designation-target.ts` | Main-process resolver returning `{ workProjectId, workspaceDigest, rootDigest }` from verified custody/pending sync context (for resume) or eligible local Work SQLite projects (for first designation) without importing Personal Work modules or exposing raw paths. Returns `null` when rollout is off, Mac is unenrolled, custody conflicts, or no local project exists. |
+| Preload & workspace | `apps/desktop/electron/matrix/ui-preload.ts`, `apps/desktop/electron/matrix/main-work.ts`, `apps/desktop/electron/matrix/main.ts`, `apps/desktop/src/matrix/company-work/bridge-source.ts`, `apps/desktop/src/matrix/company-workspace.tsx` | Exposes `window.atumMatrix.companyWork.teammate` and `window.atumMatrix.companyWork.designationTarget`, wraps IPC results into `CompanyWorkTeammateError` / `CompanyWorkTeammateSource` + `CompanyWorkDesignationTargetResolver`, and passes them to `CompanyWorkPane` ONLY when `snapshot.capability.entitled` holds. |
+
+## Remaining scope (`BUILT-NOT-LIVE`)
+
+- **Rollout remains strictly default OFF** (`ATUM_COMPANY_WORK_ENABLED` unset or missing `Atum-Company-Work: 1` capability keeps Team Space 100% identical to Phase 1 with zero teammate calls) until Platform `P2`, `Work 0.1.43`, and live E2E proof land.
 - **Platform admin controls are not drawn.** Turning Company Work on or off, authorizing an erase, declaring a host lost,
   spend, and member authority have locked copy (sections 6 and 2C) but no IPC. No button is rendered for them.
 

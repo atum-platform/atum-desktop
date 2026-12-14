@@ -362,6 +362,67 @@ const bridge: MatrixUiBridge = {
       return () => {
         ipcRenderer.removeListener(MATRIX_COMPANY_WORK_IPC.changed, receive)
       }
+    },
+    designationTarget: (companyId, companyProjectId) =>
+      ipcRenderer.invoke(MATRIX_COMPANY_WORK_IPC.request, {
+        kind: 'designationTarget',
+        companyId,
+        companyProjectId
+      }),
+    teammate: {
+      summary: companyId =>
+        ipcRenderer.invoke(MATRIX_COMPANY_WORK_IPC.request, {
+          kind: 'teammateSummary',
+          companyId
+        }),
+      roster: companyId =>
+        ipcRenderer.invoke(MATRIX_COMPANY_WORK_IPC.request, {
+          kind: 'teammateRoster',
+          companyId
+        }),
+      threads: companyId =>
+        ipcRenderer.invoke(MATRIX_COMPANY_WORK_IPC.request, {
+          kind: 'teammateThreads',
+          companyId
+        }),
+      thread: (companyId, threadId, cursor) =>
+        ipcRenderer.invoke(MATRIX_COMPANY_WORK_IPC.request, {
+          kind: 'teammateThread',
+          companyId,
+          threadId,
+          ...(cursor !== undefined ? { cursor } : {})
+        }),
+      diff: (companyId, threadId, turn) =>
+        ipcRenderer.invoke(MATRIX_COMPANY_WORK_IPC.request, {
+          kind: 'teammateDiff',
+          companyId,
+          threadId,
+          turn
+        }),
+      reply: (companyId, threadId, text, clientRequestId) =>
+        ipcRenderer.invoke(MATRIX_COMPANY_WORK_IPC.request, {
+          kind: 'teammateReply',
+          companyId,
+          threadId,
+          text,
+          clientRequestId
+        }),
+      deny: (companyId, threadId, requestId, clientRequestId) =>
+        ipcRenderer.invoke(MATRIX_COMPANY_WORK_IPC.request, {
+          kind: 'teammateDeny',
+          companyId,
+          threadId,
+          requestId,
+          clientRequestId
+        }),
+      stop: (companyId, threadId, runId, clientRequestId) =>
+        ipcRenderer.invoke(MATRIX_COMPANY_WORK_IPC.request, {
+          kind: 'teammateStop',
+          companyId,
+          threadId,
+          runId,
+          clientRequestId
+        })
     }
   },
   companies: {

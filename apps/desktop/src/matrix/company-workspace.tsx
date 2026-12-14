@@ -86,9 +86,13 @@ import {
 } from './company-space-store'
 import { CompanySpaceTabs } from './company-space-tabs'
 import { CompanyWalletDrawer } from './company-wallet'
+import {
+  createCompanyWorkDesignationTargetResolver,
+  createCompanyWorkTeammateSource
+} from './company-work/bridge-source'
 import { CompanyWorkPane } from './company-work/company-work-pane'
 import { companyWorkTabVisible } from './company-work/model'
-import { refreshCompanyWorkHost, useCompanyWorkHost } from './company-work/store'
+import { companyWorkBridge, refreshCompanyWorkHost, useCompanyWorkHost } from './company-work/store'
 import { MatrixPanelSearch, MatrixScreenPreferencesButton } from './panel-search'
 import { MatrixPlusMenu, type MatrixPlusMenuItem, usePlusMenuCopy } from './plus-menu'
 import { $matrixRightPanel, setMatrixRightPanel } from './right-panel'
@@ -1769,16 +1773,17 @@ export function MatrixCompanyWorkspace({ accountKey, activeRoomId, activity: syn
   const activeCompanyScope = companySpaceScope(accountKey, selectedCompanyId ?? 'none')
   const companyMarketplaces = useStore($companyMarketplaces)
 
-  // Team Space › Work (Company Work, Phase 2 D1-pane): this Mac's host state for the company on screen.
-  // Without the D1-host bridge, with the flag off or with nothing that works here, there is no Work page.
+  // Team Space › Work (Company Work, Phase 2 D1-pane + D1-teammate): this Mac's host state and teammate bridge.
+  // Without the bridge, with ATUM_COMPANY_WORK_ENABLED unset, or without Atum-Company-Work: 1 entitlement,
+  // snapshot.capability.entitled is false and Team Space renders 100% identically to Phase 1 (zero teammate calls).
+  const workBridge = companyWorkBridge()
   const companyWorkHost = useCompanyWorkHost(activeCompanyScope, selectedCompanyId)
   const companyWorkTab = Boolean(selectedCompanyId) && companyWorkTabVisible({
     snapshot: companyWorkHost,
     companyId: selectedCompanyId ?? '',
     manages: selectedCompany?.role === 'admin',
-    // No teammate bridge or designation target ships with D1-host yet; see company-work/teammate.ts.
-    teammateAvailable: false,
-    designationAvailable: false
+    teammateAvailable: Boolean(workBridge?.teammate),
+    designationAvailable: Boolean(workBridge?.designationTarget)
   })
 
   const activeCompanyTab = effectiveCompanySpaceTab(
@@ -2149,6 +2154,22 @@ export function MatrixCompanyWorkspace({ accountKey, activeRoomId, activity: syn
       : undefined
 
   const selfMemberRef = roster.find(row => row.self)?.memberRef
+  const companyWorkEntitled = Boolean(companyWorkHost?.capability.entitled)
+  const teammateBridge = workBridge?.teammate
+  const companyWorkTeammateSource = useMemo(
+    () =>
+      companyWorkEntitled && selectedCompanyId && teammateBridge
+        ? createCompanyWorkTeammateSource(teammateBridge, selectedCompanyId, { viewerRef: selfMemberRef ?? null })
+        : undefined,
+    [companyWorkEntitled, selectedCompanyId, selfMemberRef, teammateBridge]
+  )
+  const companyWorkDesignationTarget = useMemo(
+    () =>
+      companyWorkEntitled && selectedCompanyId
+        ? createCompanyWorkDesignationTargetResolver(workBridge, selectedCompanyId)
+        : undefined,
+    [companyWorkEntitled, selectedCompanyId, workBridge]
+  )
 
   const sidebarNeedle = sidebarQuery.trim().toLocaleLowerCase(locale)
 
@@ -4106,10 +4127,12 @@ export function MatrixCompanyWorkspace({ accountKey, activeRoomId, activity: syn
             <CompanyWorkPane
               companyId={selectedCompanyId}
               companyName={companyTitle}
+              designationTarget={companyWorkDesignationTarget}
               manages={viewerRole !== undefined && viewerRole !== 'member'}
               onRefresh={() => void refreshCompanyWorkHost(activeCompanyScope, selectedCompanyId, { cleanup: true })}
               projects={(visibleSnapshot?.projects ?? []).map(project => ({ id: project.id, displayName: project.displayName }))}
               snapshot={companyWorkHost}
+              teammate={companyWorkTeammateSource}
             />
           </div>
         )}
