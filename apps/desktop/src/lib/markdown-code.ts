@@ -17,7 +17,7 @@ const PREFORMATTED_FENCE_LANGUAGES = new Set([
 ])
 
 const PREFORMATTED_DIAGRAM_RE =
-  /[\u2500-\u257F\u2580-\u259F\u25A0-\u25FF\u2190-\u21FF]|^\s*\|(?:\s|$)|\|\s*$|\s\|\s|\+[-=]{2,}\+|(?:<--+|-->+|<->|<==+|==>+|(?:\s|^)->(?:\s|$)|(?:\s|^)<-(?:\s|$))/m
+  /[\u2500-\u257F\u2580-\u259F\u25A0-\u25FF\u2190-\u21FF]|^[ \t]*\|(?:\s|$)|\|[ \t]*$|\s\|\s|\+[-=]{2,}\+|(?:<--+|-->+|<->|<==+|==>+|(?:\s|^)->(?:\s|$)|(?:\s|^)<-(?:\s|$))/m
 const INDENTED_PREFORMATTED_LINE_RE = /^[ \t]{2,}(?![-*+]\s)\S/m
 const TABULAR_COLUMNS_RE = /\S {2,}\S/
 
@@ -275,14 +275,14 @@ function proseLineCount(body: string): number {
 const CODE_SIGNAL_RE = [
   /(^|\s)(const|let|var|function|class|import|export|return|if|for|while|switch)\b/gim,
   /=>|==|===|!=|!==|\{|\}|;|<\/?[a-z][^>]*>/gi,
-  /^\s*(#include|SELECT|INSERT|UPDATE|DELETE|CREATE|DROP)\b/gim
+  /^[ \t]*(#include|SELECT|INSERT|UPDATE|DELETE|CREATE|DROP)\b/gim
 ]
 
 function codeSignalCount(body: string): number {
   return CODE_SIGNAL_RE.reduce((total, pattern) => total + (body.match(pattern)?.length ?? 0), 0)
 }
 
-export function hasPreformattedSignals(body: string): boolean {
+function hasPreformattedSignals(body: string): boolean {
   return (
     PREFORMATTED_DIAGRAM_RE.test(body) || INDENTED_PREFORMATTED_LINE_RE.test(body) || TABULAR_COLUMNS_RE.test(body)
   )
@@ -293,13 +293,13 @@ function codeSignals(body: string): CodeSignals {
   const markdownSignals = (trimmed.match(/\*\*[^*]+\*\*/g) || []).length + (trimmed.match(/`[^`\n]+`/g) || []).length
 
   return {
-    bulletLines: (trimmed.match(/^\s*[-*]\s+\S+/gm) || []).length,
+    bulletLines: (trimmed.match(/^[ \t]*[-*+][ \t]+\S+/gm) || []).length,
     codeSignals: codeSignalCount(trimmed),
     hasMarkdown: markdownSignals > 0,
     hasPreformatted: hasPreformattedSignals(body),
     proseLines: proseLineCount(trimmed),
     trimmed,
-    urlLines: (trimmed.match(/^\s*https?:\/\/\S+\s*$/gim) || []).length
+    urlLines: (trimmed.match(/^[ \t]*https?:\/\/\S+[ \t\r]*$/gim) || []).length
   }
 }
 
@@ -314,7 +314,7 @@ export function isLikelyProseFence(info: string, body: string, options?: ProseFe
     return true
   }
 
-  if (!hasInfoTail && PREFORMATTED_FENCE_LANGUAGES.has(language)) {
+  if (!hasInfoTail && (language || options?.closed)) {
     return false
   }
 
@@ -336,12 +336,12 @@ export function isLikelyProseFence(info: string, body: string, options?: ProseFe
     return false
   }
 
-  if (options?.closed || signals.hasPreformatted) {
+  if (signals.hasPreformatted) {
     return false
   }
 
   return (
-    (signals.bulletLines >= 2 && signals.hasMarkdown && signals.codeSignals <= 2) ||
+    (signals.bulletLines >= 1 && signals.codeSignals <= 2) ||
     (signals.proseLines >= 3 && signals.codeSignals === 0)
   )
 }
@@ -349,7 +349,9 @@ export function isLikelyProseFence(info: string, body: string, options?: ProseFe
 export function isLikelyProseCodeBlock(language: string | undefined, code: string | undefined): boolean {
   const cleanLanguage = sanitizeLanguageTag(language || '')
 
-  if (PREFORMATTED_FENCE_LANGUAGES.has(cleanLanguage)) {
+  // Dangling bare prose is handled before parsing. The renderer receives
+  // no closure metadata, so a second guess here would undo closed fences.
+  if (!cleanLanguage || PREFORMATTED_FENCE_LANGUAGES.has(cleanLanguage) || COMMON_CODE_LANGUAGES.has(cleanLanguage)) {
     return false
   }
 
@@ -359,13 +361,9 @@ export function isLikelyProseCodeBlock(language: string | undefined, code: strin
     return false
   }
 
-  if (!cleanLanguage) {
-    return signals.bulletLines >= 2 && signals.hasMarkdown && signals.codeSignals <= 2
-  }
-
   if (signals.bulletLines >= 1 && (signals.hasMarkdown || signals.proseLines >= 2)) {
     return true
   }
 
-  return !COMMON_CODE_LANGUAGES.has(cleanLanguage) && signals.proseLines >= 2 && signals.codeSignals <= 1
+  return signals.proseLines >= 2 && signals.codeSignals <= 1
 }

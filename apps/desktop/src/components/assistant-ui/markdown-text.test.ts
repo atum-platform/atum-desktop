@@ -3,6 +3,31 @@ import { describe, expect, it } from 'vitest'
 import { preprocessMarkdown } from '@/lib/markdown-preprocess'
 
 describe('preprocessMarkdown', () => {
+  it.each(['text', 'txt', 'plain', 'plaintext', 'ascii', 'diagram', 'tree', 'csv', 'tsv', 'log', 'md', 'markdown'])(
+    'protects closed and streaming %s fences from prose cleanup',
+    tag => {
+      const input = ['```' + tag, '  items[0]     $5  ', '    |', '  keep `` here'].join('\r\n')
+
+      expect(preprocessMarkdown(input)).toBe(input)
+      expect(preprocessMarkdown(input + '\r\n```\r\nAfter[2]')).toBe(input + '\r\n```\r\nAfter')
+    }
+  )
+
+  it.each(['~~~~', '````'])('keeps nested and adjacent fences separate with %s', marker => {
+    const sample = [marker + 'md', '```text', '  items[0]   $5', '```', marker].join('\n')
+    const math = '```math\nx^2\n```'
+    const input = sample + '\n\n' + math + '\n\n```text\n  next[1]  $7'
+
+    expect(preprocessMarkdown(input)).toBe(input)
+    expect(preprocessMarkdown('```text\n```\n' + input)).toBe(input)
+  })
+
+  it('preserves URL samples in explicitly tagged blocks', () => {
+    const input = '```text\nhttps://example.com/\n```'
+
+    expect(preprocessMarkdown(input)).toBe(input)
+  })
+
   it('strips inline accidental triple-backtick starts', () => {
     const input = [
       'Working as intended.',
@@ -48,6 +73,22 @@ describe('preprocessMarkdown', () => {
     expect(output).not.toContain('http://localhost:8812/')
   })
 
+  it('keeps the next valid diagram after a malformed preview block', () => {
+    const diagram = '```text\n    A     B\n       |\n```'
+    const input = ['``` http://localhost:8812/', '- **Zoom**', '```', '', diagram].join('\n')
+    const output = preprocessMarkdown(input)
+
+    expect(output).not.toContain('localhost')
+    expect(output.trim()).toBe('- **Zoom**\n\n' + diagram)
+  })
+
+  it.each(['math', 'ts', 'python', 'bash'])('keeps %s code literal through streaming and closure', tag => {
+    const input = ['```' + tag, '    x[0] = "$5"', '    y = x[0]'].join('\n')
+
+    expect(preprocessMarkdown(input)).toBe(input)
+    expect(preprocessMarkdown(input + '\n```')).toBe(input + '\n```')
+  })
+
   it('demotes prose sentence masquerading as fence info', () => {
     const input = ['```Heads up - a bunny got added', '- Pure white (`#ffffff`)', '- Ambient dropped to 0.18'].join(
       '\n'
@@ -84,6 +125,16 @@ describe('preprocessMarkdown', () => {
 
     expect(output).not.toContain('```')
     expect(output).toContain('- Pure white (`#ffffff`)')
+  })
+
+  it('still rescues a dangling bare list without inline formatting', () => {
+    expect(preprocessMarkdown('```\n- First detail\n- Second detail')).toBe('- First detail\n- Second detail')
+  })
+
+  it('keeps literal backticks and math inside the active fence and resumes cleanup after it', () => {
+    const block = ['````text', '```python', 'print("$5")', '```', '`````'].join('\n')
+
+    expect(preprocessMarkdown(block + '\n\nPrice $5[1]')).toBe(block + '\n\nPrice \\$5')
   })
 
   it('autolinks raw urls in prose', () => {
