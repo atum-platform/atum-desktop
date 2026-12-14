@@ -61,7 +61,9 @@ import type {
   AssistantReachPolicy,
   AssistantReachUnblockInput,
   AssistantReachUnblockResponse,
-  AssistantReachUpdateInput
+  AssistantReachUpdateInput,
+  ContactAssistantStart,
+  ContactAssistantStartInput
 } from '../../shared/matrix-assistant-reach'
 import type { MatrixCompanyMutation, MatrixCompanyNativeFamily, MatrixCompanyRequest } from '../../shared/matrix-company'
 import type { MatrixCompanyIntentJournal, MatrixCompanyNativeContext } from '../../shared/matrix-company-ai'
@@ -161,7 +163,8 @@ import {
   requestAssistantContactBlocks,
   requestAssistantContactUnblock,
   requestAssistantReachRead,
-  requestAssistantReachUpdate
+  requestAssistantReachUpdate,
+  requestContactAssistantStart
 } from './assistant-reach'
 import { authorizeNative, type NativeGrant } from './authorization'
 import {
@@ -4390,6 +4393,24 @@ export class MatrixAccount {
         isAuthentication: error => error instanceof AssistantReachError && error.code === 'authentication'
       },
       (resource, grant, owner) => requestAssistantContactUnblock(resource, grant, input, signal, { ownerMxid: owner.userId })
+    )
+  }
+
+  /** REQ-CONTACTS-MESSAGE-ASSISTANT-01: open (or reopen) a chat with a saved contact's assistant. */
+  async assistantReachStartContactAssistant(
+    input: ContactAssistantStartInput,
+    signal: AbortSignal,
+    expectedIdentity?: MatrixIdentity
+  ): Promise<ContactAssistantStart> {
+    return this.runBotCommsDomain(
+      signal,
+      expectedIdentity,
+      {
+        authentication: () => new AssistantReachError('authentication'),
+        cancelled: () => new AssistantReachError('cancelled'),
+        isAuthentication: error => error instanceof AssistantReachError && error.code === 'authentication'
+      },
+      (resource, grant, owner) => requestContactAssistantStart(resource, grant, input, signal, { ownerMxid: owner.userId })
     )
   }
 

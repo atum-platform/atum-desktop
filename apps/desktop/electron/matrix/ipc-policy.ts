@@ -31,10 +31,12 @@ import {
   type AssistantReachBlockInput,
   type AssistantReachUnblockInput,
   type AssistantReachUpdateInput,
+  type ContactAssistantStartInput,
   isValidAssistantReachAssistantId,
   parseAssistantReachBlockInput,
   parseAssistantReachUnblockInput,
-  parseAssistantReachUpdateInput
+  parseAssistantReachUpdateInput,
+  parseContactAssistantStartInput
 } from '../../shared/matrix-assistant-reach'
 import { isValidChatMemoryRoomId, parseChatMemoryPutRequest } from '../../shared/matrix-chat-memory'
 import { matrixCheckInChange, matrixCheckInFeedbackChange } from '../../shared/matrix-check-ins'
@@ -1443,11 +1445,13 @@ export type MatrixAssistantReachIpcRequest =
   | { op: 'block'; input: AssistantReachBlockInput; identity?: MatrixIdentity }
   | { op: 'list-blocks'; assistantId: string; identity?: MatrixIdentity }
   | { op: 'unblock'; input: AssistantReachUnblockInput; identity?: MatrixIdentity }
+  | { op: 'start-contact-assistant'; input: ContactAssistantStartInput; identity?: MatrixIdentity }
 
 /**
  * Closed IPC envelope validator for `kind: 'assistant-reach'` (D2, #1220 & #1229): `read` one assistant's
  * policy, `update` its contacts-reach switch and ceilings, `list-blocks` for persistent block status, or
- * `block`/`unblock` one person. The visitor is never the caller's own account nor an assistant or app.
+ * `block`/`unblock` one person, or `start-contact-assistant` to message a saved contact's assistant. The visitor
+ * (or contact) is never the caller's own account nor an assistant or app.
  */
 export function parseMatrixAssistantReachIpc(value: unknown): MatrixAssistantReachIpcRequest {
   if (!isPlainRecord(value) || value.kind !== 'assistant-reach') {
@@ -1464,7 +1468,7 @@ export function parseMatrixAssistantReachIpc(value: unknown): MatrixAssistantRea
     return { op: value.op, assistantId: value.assistantId, ...(identity ? { identity } : {}) }
   }
 
-  if (value.op !== 'update' && value.op !== 'block' && value.op !== 'unblock') {
+  if (value.op !== 'update' && value.op !== 'block' && value.op !== 'unblock' && value.op !== 'start-contact-assistant') {
     throw new Error('matrix_command_invalid')
   }
 
@@ -1492,6 +1496,16 @@ export function parseMatrixAssistantReachIpc(value: unknown): MatrixAssistantRea
     }
 
     return { op: 'block', input, ...(identity ? { identity } : {}) }
+  }
+
+  if (value.op === 'start-contact-assistant') {
+    const input = parseContactAssistantStartInput(value.input, identity?.userId)
+
+    if (!input) {
+      throw new Error('matrix_command_invalid')
+    }
+
+    return { op: 'start-contact-assistant', input, ...(identity ? { identity } : {}) }
   }
 
   const input = parseAssistantReachUnblockInput(value.input, identity?.userId)

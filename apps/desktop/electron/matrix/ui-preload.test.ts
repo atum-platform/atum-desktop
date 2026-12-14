@@ -1190,4 +1190,35 @@ describe('Matrix UI preload assistant reach bridge (D2, #1220 & #1229)', () => {
       ]
     ])
   })
+
+  it('sends start-contact-assistant as a closed {ownerMxid} envelope, and refuses self, bots and stray keys locally', async () => {
+    electron.invoke.mockClear()
+
+    const fence = { userId: '@alice:test', deviceId: 'DEV_A' }
+
+    await bridge().assistantReach!.startContactAssistant!({ ownerMxid: '@bob:test' }, fence)
+    expect(electron.invoke.mock.calls).toEqual([
+      ['matrix:ui', { kind: 'assistant-reach', op: 'start-contact-assistant', input: { ownerMxid: '@bob:test' }, identity: fence }]
+    ])
+
+    electron.invoke.mockClear()
+    const invalid = { ok: false, code: 'invalid' }
+
+    for (const input of [
+      { ownerMxid: '@alice:test' },
+      { ownerMxid: '@agent-x:test' },
+      { ownerMxid: '@app-x:test' },
+      { ownerMxid: '@bob:test', introNote: 'hello' },
+      { ownerMxid: 42 },
+      null
+    ]) {
+      expect(await bridge().assistantReach!.startContactAssistant!(input as never, fence)).toEqual(invalid)
+    }
+
+    for (const bad of [null, { ...fence, accessToken: 'leak' }, { ...fence, deviceId: 1 }]) {
+      expect(await bridge().assistantReach!.startContactAssistant!({ ownerMxid: '@bob:test' }, bad as never)).toEqual(invalid)
+    }
+
+    expect(electron.invoke).not.toHaveBeenCalled()
+  })
 })

@@ -9,7 +9,7 @@ import { ErrorState, NoticeBand } from '@/components/ui/error-state'
 import { Input } from '@/components/ui/input'
 import { Textarea } from '@/components/ui/textarea'
 import { useI18n } from '@/i18n'
-import { ChevronLeft, MessageCircle, Pencil, Spinner, Trash2, UserPlus } from '@/lib/icons'
+import { ChevronLeft, MessageCircle, Pencil, Sparkles, Spinner, Trash2, UserPlus } from '@/lib/icons'
 import { cn } from '@/lib/utils'
 
 import type { MatrixSnapshot } from '../../../shared/matrix'
@@ -32,6 +32,7 @@ import { primaryAgent } from '../room-agent'
 import { useRosterCreateCopy } from '../roster-create-copy'
 import { runMatrixCommand } from '../text-document-actions'
 
+import { canMessageContactAssistant, type UseContactAssistantChat, useContactAssistantChat } from './contact-assistant'
 import {
   formatContactsCount,
   PERSONAL_CONTACT_RELATIONSHIP_PRESETS,
@@ -189,6 +190,11 @@ function ContactsBody({
   const [operating, setOperating] = useState(0)
   const { present, rows, known } = useContactPresentations(snapshot, state.contacts)
   const messaging = useCreationAction()
+  const reachCopy = useContactsDiscoveryReachCopy()
+  const assistantChat = useContactAssistantChat(snapshot, reachCopy, roomId => {
+    onOpenChange(false)
+    onOpenRoom(roomId)
+  })
   const live = useRef(true)
 
   useEffect(() => {
@@ -201,6 +207,7 @@ function ContactsBody({
 
   const go = (next: View, nextNotice: Notice | null = null) => {
     messaging.clearFailure()
+    assistantChat.reset()
     setView(next)
     setNotice(nextNotice)
   }
@@ -248,6 +255,7 @@ function ContactsBody({
   useEffect(() => {
     if (vanished) {
       messaging.clearFailure()
+      assistantChat.reset()
       setView({ kind: 'list' })
       setNotice({ text: copy.errorConflictRemoved, tone: 'notice' })
     }
@@ -337,6 +345,9 @@ function ContactsBody({
 
   return (
     <ContactCard
+      assistantChat={canMessageContactAssistant(snapshot, view.matrixUser) ? assistantChat : undefined}
+      assistantLabel={reachCopy.visitorMessageAssistantAction}
+      assistantPendingLabel={reachCopy.visitorStartingChat}
       copy={copy}
       messageFailed={messaging.failed ? rosterCopy.startFailed : null}
       messagePending={messaging.pending}
@@ -635,6 +646,9 @@ function FindPerson({
 }
 
 function ContactCard({
+  assistantChat,
+  assistantLabel,
+  assistantPendingLabel,
   copy,
   messageFailed,
   messagePending,
@@ -648,6 +662,10 @@ function ContactCard({
   store,
   track
 }: {
+  /** "Message their assistant", when this person can be offered it; absent hides the action. */
+  assistantChat?: UseContactAssistantChat
+  assistantLabel: string
+  assistantPendingLabel: string
   copy: PersonalContactsCopy
   messageFailed: string | null
   messagePending: boolean
@@ -667,6 +685,14 @@ function ContactCard({
   const { contact } = row
   const id = contact.subject.matrixUser
   const unavailable = contact.subject.state === 'unavailable'
+  const assistant = unavailable ? undefined : assistantChat
+
+  const messageButton = !unavailable && (
+    <Button data-personal-contact-message disabled={messagePending} onClick={onMessage} size="sm" type="button">
+      <MessageCircle aria-hidden />
+      {copy.messageAction}
+    </Button>
+  )
 
   const remove = async () => {
     if (removingRef.current) {
@@ -750,13 +776,41 @@ function ContactCard({
           {messageFailed}
         </NoticeBand>
       )}
-      <div className="flex flex-wrap items-center gap-2">
-        {!unavailable && (
-          <Button data-personal-contact-message disabled={messagePending} onClick={onMessage} size="sm" type="button">
-            <MessageCircle aria-hidden />
-            {copy.messageAction}
+      {assistant?.notice && (
+        <NoticeBand
+          data-personal-contact-assistant-notice
+          role={assistant.notice.tone === 'failure' ? 'alert' : 'status'}
+          tone={assistant.notice.tone}
+        >
+          {assistant.notice.text}
+        </NoticeBand>
+      )}
+      {/* Both ways to reach the person get their own row, so a long assistant label never squeezes Edit and Remove. */}
+      {assistant && (
+        <div className="flex flex-wrap items-center gap-2" data-personal-contact-conversation-actions>
+          {messageButton}
+          {/* aria-disabled, not disabled, while it runs: keyboard focus stays on the button, and the hook ignores a second press. */}
+          <Button
+            aria-busy={assistant.pending || undefined}
+            aria-disabled={assistant.pending || undefined}
+            className="aria-disabled:cursor-default aria-disabled:opacity-50"
+            data-personal-contact-message-assistant
+            onClick={() => assistant.start(id)}
+            size="sm"
+            type="button"
+            variant="secondary"
+          >
+            {assistant.pending ? (
+              <Spinner aria-hidden className="animate-spin motion-reduce:animate-none" />
+            ) : (
+              <Sparkles aria-hidden />
+            )}
+            {assistant.pending ? assistantPendingLabel : assistantLabel}
           </Button>
-        )}
+        </div>
+      )}
+      <div className="flex flex-wrap items-center gap-2">
+        {!assistant && messageButton}
         <Button data-personal-contact-edit onClick={onEdit} size="sm" type="button" variant="secondary">
           <Pencil aria-hidden />
           {copy.editAction}
