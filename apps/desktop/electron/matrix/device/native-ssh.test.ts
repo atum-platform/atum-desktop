@@ -7,7 +7,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { requestS1 } from './cloud-agent'
 import type { DeviceEnrollmentRecord } from './enrollment'
-import { managedKeys, NativeMacSsh, type NativeSshSystem } from './native-ssh'
+import { managedKeys, NATIVE_SSH_HEARTBEAT_INTERVAL_MS, NATIVE_SSH_HEARTBEAT_UNSUPPORTED_BACKOFF_MS, NativeMacSsh, type NativeSshSystem } from './native-ssh'
 import { createNativeSshSystem } from './native-ssh-system'
 
 const packFixture = (name: string) =>
@@ -89,7 +89,8 @@ function fixture(settings = mockSettings(), initialToken: string | null = null, 
     stop: vi.fn(async () => {}),
     keys: vi.fn(async keys => {
       disk = managedKeys(disk, keys)
-    })
+    }),
+    tunnelRunning: vi.fn(async () => true)
   }
 
   const http = vi.fn(async (_url: any, init: any) => {
@@ -112,7 +113,11 @@ function fixture(settings = mockSettings(), initialToken: string | null = null, 
           epoch: record.enrollmentEpoch
         }
       },
-      ssh_revoke: revoked
+      ssh_revoke: revoked,
+      ssh_heartbeat: {
+        ok: true,
+        recordedAt: Date.now()
+      }
     }[body.operation as string]
 
     return Response.json(answer)
@@ -184,7 +189,7 @@ it.each(['NM', 'Nm_User-01', 'owner', '_service', 'N' + 'm'.repeat(31)])(
     const restarted = fixture(settings, first.saved())
     vi.mocked(restarted.system.ready).mockResolvedValue({ remoteLogin: true, user, hostKey: enrollment.hostKey })
     await restarted.service.refresh()
-    expect(requests(restarted).map(row => row.operation)).toEqual(['ssh_authorized_keys', 'ssh_enroll'])
+    expect(requests(restarted).map(row => row.operation)).toEqual(['ssh_authorized_keys', 'ssh_enroll', 'ssh_heartbeat'])
     expect(requests(restarted).find(row => row.operation === 'ssh_enroll')).toEqual({ ...enrollment, host, user })
     expect(restarted.system.saveToken).not.toHaveBeenCalled()
   }
@@ -237,7 +242,7 @@ it('retries authenticated prepare after relaunch with a legacy token and a trans
     expect(f.system.start).not.toHaveBeenCalled()
     await vi.advanceTimersByTimeAsync(60_000)
     expect(f.service.status().status).toBe('needs_full_disk_access_hint')
-    expect(requests(f).map(row => row.operation)).toEqual(['ssh_prepare', 'ssh_prepare', 'ssh_authorized_keys', 'ssh_enroll'])
+    expect(requests(f).map(row => row.operation)).toEqual(['ssh_prepare', 'ssh_prepare', 'ssh_authorized_keys', 'ssh_enroll', 'ssh_heartbeat'])
     expect(f.log).toHaveBeenCalledWith('native-ssh setup registered and tunnel job started')
   } finally {
     await f.service.disconnect()
@@ -641,12 +646,12 @@ it('prepares under the active device when the token or cached metadata was repla
   await first.service.refresh()
   const replaced = fixture(settings, 'different-test-credential')
   await replaced.service.refresh()
-  expect(requests(replaced).map(row => row.operation)).toEqual(['ssh_prepare', 'ssh_authorized_keys', 'ssh_enroll'])
+  expect(requests(replaced).map(row => row.operation)).toEqual(['ssh_prepare', 'ssh_authorized_keys', 'ssh_enroll', 'ssh_heartbeat'])
   expect(replaced.service.status().status).toBe('needs_full_disk_access_hint')
   settings.setItem(routeKey, '{')
   const corrupt = fixture(settings, first.saved())
   await corrupt.service.refresh()
-  expect(requests(corrupt).map(row => row.operation)).toEqual(['ssh_prepare', 'ssh_authorized_keys', 'ssh_enroll'])
+  expect(requests(corrupt).map(row => row.operation)).toEqual(['ssh_prepare', 'ssh_authorized_keys', 'ssh_enroll', 'ssh_heartbeat'])
   expect(corrupt.service.status().status).toBe('needs_full_disk_access_hint')
 })
 
@@ -942,5 +947,144 @@ describe('tunnel readiness notification and launchctl bootstrap retry', () => {
 
     await expect(failingSystem.start(enrollment.deviceServiceId)).rejects.toThrow('tunnel_bootstrap_failed')
     expect(alwaysFailRun.mock.calls.filter((call: any[]) => call[1]?.[0] === 'bootstrap')).toHaveLength(3)
+  })
+})
+
+describe('ssh_heartbeat liveness, lifecycle transitions, and quiet pre-0647 fallback', () => {
+  it('emits verified online heartbeats every 30 s, skips when port 22 or tunnel is down, and handles suspend/wake/quit/disconnect', async () => {
+    vi.useFakeTimers()
+    const f = fixture()
+    const heartbeats = () => requests(f).filter(row => row.operation === 'ssh_heartbeat')
+
+    try {
+      expect(f.service.isHealthy(enrollment.deviceServiceId)).toBe(false)
+      await f.service.start()
+      expect(f.service.isHealthy(enrollment.deviceServiceId)).toBe(true)
+      expect(f.service.isHealthy('00000000-0000-4000-8000-ffffffffffff')).toBe(false)
+      expect(heartbeats()).toEqual([
+        {
+          operation: 'ssh_heartbeat',
+          deviceServiceId: enrollment.deviceServiceId,
+          enrollmentEpoch: enrollment.enrollmentEpoch,
+          tunnelState: 'online'
+        }
+      ])
+
+      // Periodic 30 s beat emits online when both localhost:22 and launchd tunnel verify healthy.
+      await vi.advanceTimersByTimeAsync(NATIVE_SSH_HEARTBEAT_INTERVAL_MS)
+      expect(heartbeats()).toHaveLength(2)
+
+      // When launchd tunnel is NOT running, periodic beat skips emitting online.
+      vi.mocked(f.system.tunnelRunning!).mockResolvedValueOnce(false)
+      await vi.advanceTimersByTimeAsync(NATIVE_SSH_HEARTBEAT_INTERVAL_MS)
+      expect(heartbeats()).toHaveLength(2)
+
+      // When Remote Login (localhost:22) is off, periodic beat skips emitting online.
+      vi.mocked(f.system.ready).mockResolvedValueOnce({ remoteLogin: false, user: enrollment.user, hostKey: '' })
+      await vi.advanceTimersByTimeAsync(NATIVE_SSH_HEARTBEAT_INTERVAL_MS)
+      expect(heartbeats()).toHaveLength(2)
+
+      // Suspend emits sleeping, marks isHealthy false, and pauses periodic online heartbeats while asleep.
+      f.service.suspend()
+      expect(f.service.isHealthy(enrollment.deviceServiceId)).toBe(false)
+      await Promise.resolve()
+      await Promise.resolve()
+      expect(heartbeats().at(-1)?.tunnelState).toBe('sleeping')
+      const countWhileAsleep = heartbeats().length
+      await vi.advanceTimersByTimeAsync(NATIVE_SSH_HEARTBEAT_INTERVAL_MS)
+      expect(heartbeats()).toHaveLength(countWhileAsleep)
+
+      // Wake emits immediate verified online heartbeat.
+      f.service.wake()
+      expect(f.service.isHealthy(enrollment.deviceServiceId)).toBe(true)
+      await vi.waitFor(() => expect(heartbeats().at(-1)?.tunnelState).toBe('online'))
+
+      // Quit stops timers and emits offline without revoking keys or stopping launchd tunnel.
+      const stopCallsBeforeQuit = vi.mocked(f.system.stop).mock.calls.length
+      await f.service.quit()
+      expect(heartbeats().at(-1)?.tunnelState).toBe('offline')
+      expect(vi.mocked(f.system.stop).mock.calls.length).toBe(stopCallsBeforeQuit)
+      const countAfterQuit = heartbeats().length
+      await vi.advanceTimersByTimeAsync(NATIVE_SSH_HEARTBEAT_INTERVAL_MS * 2)
+      expect(heartbeats()).toHaveLength(countAfterQuit)
+    } finally {
+      await f.service.disconnect()
+      vi.useRealTimers()
+    }
+  })
+
+  it('emits offline heartbeat on disconnect and suppresses health status', async () => {
+    const f = fixture()
+    await f.service.start()
+    expect(f.service.isHealthy(enrollment.deviceServiceId)).toBe(true)
+
+    await f.service.disconnect()
+    expect(f.service.isHealthy(enrollment.deviceServiceId)).toBe(false)
+    const heartbeats = requests(f).filter(row => row.operation === 'ssh_heartbeat')
+    expect(heartbeats.map(row => row.tunnelState)).toEqual(['online', 'offline'])
+  })
+
+  it('treats pre-0647 HTTP 400 on ssh_heartbeat as a quiet no-op with 5-minute backoff and zero error-state flip', async () => {
+    vi.useFakeTimers()
+    const f = fixture()
+    let rejectWith400 = true
+    const original = f.http.getMockImplementation()!
+
+    f.http.mockImplementation(async (url, init) => {
+      if (JSON.parse(init.body).operation === 'ssh_heartbeat' && rejectWith400) {
+        return Response.json({ error: 'invalid' }, { status: 400 })
+      }
+
+      return original(url, init)
+    })
+
+    try {
+      await f.service.start()
+      // NativeMacSsh remains healthy, never flipping to error.
+      expect(f.service.status().status).toBe('needs_full_disk_access_hint')
+      expect(f.service.isHealthy(enrollment.deviceServiceId)).toBe(true)
+      expect(requests(f).filter(row => row.operation === 'ssh_heartbeat')).toHaveLength(1)
+      expect(f.log.mock.calls.filter(([line]) => String(line).includes('heartbeat unsupported'))).toHaveLength(1)
+
+      // Silent during the 5-minute backoff window: zero extra HTTP 400 spam and zero extra logs.
+      await vi.advanceTimersByTimeAsync(NATIVE_SSH_HEARTBEAT_INTERVAL_MS * 3)
+      expect(requests(f).filter(row => row.operation === 'ssh_heartbeat')).toHaveLength(1)
+      expect(f.log.mock.calls.filter(([line]) => String(line).includes('heartbeat unsupported'))).toHaveLength(1)
+      expect(f.service.status().status).toBe('needs_full_disk_access_hint')
+
+      // Once Platform 0647 rolls out and the 5-minute backoff expires, heartbeats resume cleanly.
+      rejectWith400 = false
+      await vi.advanceTimersByTimeAsync(NATIVE_SSH_HEARTBEAT_UNSUPPORTED_BACKOFF_MS)
+      expect(requests(f).filter(row => row.operation === 'ssh_heartbeat').length).toBeGreaterThanOrEqual(2)
+      expect(f.service.status().status).toBe('needs_full_disk_access_hint')
+    } finally {
+      await f.service.disconnect()
+      vi.useRealTimers()
+    }
+  })
+
+  it('verifies launchd job running state in createNativeSshSystem().tunnelRunning()', async () => {
+    const home = await mkdtemp(path.join(tmpdir(), 'atum-native-ssh-tunnel-check-'))
+    homes.push(home)
+
+    const runningSystem = createNativeSshSystem({
+      home,
+      run: vi.fn(async () => ({ stdout: 'gui/501/com.atum.desktop.native-ssh = {\n\tstate = running\n\tpid = 4242\n}\n', stderr: '' })) as any
+    })
+    expect(await runningSystem.tunnelRunning!()).toBe(true)
+
+    const waitingSystem = createNativeSshSystem({
+      home,
+      run: vi.fn(async () => ({ stdout: 'gui/501/com.atum.desktop.native-ssh = {\n\tstate = waiting\n}\n', stderr: '' })) as any
+    })
+    expect(await waitingSystem.tunnelRunning!()).toBe(false)
+
+    const unloadedSystem = createNativeSshSystem({
+      home,
+      run: vi.fn(async () => {
+        throw Object.assign(new Error('Could not find service'), { code: 113 })
+      }) as any
+    })
+    expect(await unloadedSystem.tunnelRunning!()).toBe(false)
   })
 })

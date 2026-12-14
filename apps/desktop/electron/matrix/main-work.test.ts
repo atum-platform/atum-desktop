@@ -1045,9 +1045,11 @@ describe('createMatrixWork', () => {
       await new Promise(resolve => setTimeout(resolve, 20))
       expect(heartbeats.some(row => row.tunnelState === 'online')).toBe(false)
 
-      // (a1) Suspend emits `sleeping`.
+      // (a1) Suspend emits `sleeping` and clears isHeartbeatOnline.
+      expect(work.isHeartbeatOnline(deps.deviceServiceId())).toBe(false)
       work.suspend()
       await vi.waitFor(() => expect(heartbeats.at(-1)?.tunnelState).toBe('sleeping'))
+      expect(work.isHeartbeatOnline(deps.deviceServiceId())).toBe(false)
 
       // (a2) Wake with MISSING probe (tunnel refresh did not verify probe) MUST NOT emit `online`!
       probeOutcomeOnRefresh = undefined
@@ -1056,17 +1058,21 @@ describe('createMatrixWork', () => {
       expect(resetBackoff).toHaveBeenCalled()
       expect(bootstrapEvents.some(event => event.reason === 'wake')).toBe(true)
       expect(heartbeats.some(row => row.tunnelState === 'online')).toBe(false)
+      expect(work.isHeartbeatOnline(deps.deviceServiceId())).toBe(false)
 
       // (a3) Wake with FAILED probe MUST NOT emit `online` (emits `degraded` only).
       probeOutcomeOnRefresh = { ok: false }
       work.wake()
       await vi.waitFor(() => expect(heartbeats.at(-1)?.tunnelState).toBe('degraded'))
       expect(heartbeats.some(row => row.tunnelState === 'online')).toBe(false)
+      expect(work.isHeartbeatOnline(deps.deviceServiceId())).toBe(false)
 
       // (b) Wake with fresh PASSING probe DOES emit `online` (with RTT) once refresh completes!
       probeOutcomeOnRefresh = { ok: true, rttMs: 42 }
       work.wake()
       await vi.waitFor(() => expect(heartbeats.at(-1)?.tunnelState).toBe('online'))
+      expect(work.isHeartbeatOnline(deps.deviceServiceId())).toBe(true)
+      expect(work.isHeartbeatOnline('00000000-0000-4000-8000-ffffffffffff')).toBe(false)
       expect(heartbeats.at(-1)).toMatchObject({
         tunnelState: 'online',
         deviceServiceId: deps.deviceServiceId(),
@@ -1083,8 +1089,10 @@ describe('createMatrixWork', () => {
       await vi.waitFor(() => expect(releaseSlowOnline).toBeDefined())
 
       work.suspend()
+      expect(work.isHeartbeatOnline(deps.deviceServiceId())).toBe(false)
       releaseSlowOnline?.()
       await vi.waitFor(() => expect(heartbeats.at(-1)?.tunnelState).toBe('sleeping'))
+      expect(work.isHeartbeatOnline(deps.deviceServiceId())).toBe(false)
       // Confirm the ordering of the tail writes: the in-flight online completed BEFORE sleeping was sent.
       expect(heartbeats.slice(-2).map(row => row.tunnelState)).toEqual(['online', 'sleeping'])
       expect(refreshMcp).toHaveBeenCalled()

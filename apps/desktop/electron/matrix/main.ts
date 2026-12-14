@@ -832,7 +832,7 @@ import { MatrixLocalBrain } from './local-brain'
 import { type MatrixLocalTurn, MatrixLocalTurns, matrixTurnPrompt, matrixTurnQuestion } from './local-turn'
 import { fileLoginStartupMemory, MatrixLoginStartup, registerMatrixLoginStartupIpc } from './login-startup'
 import { LookAssetDiskCache, MatrixLookAssets } from './look-asset'
-import { projectMacFleet } from './mac-fleet'
+import { isThisMacConnected, projectMacFleet } from './mac-fleet'
 import { assertMacJobDeliveryHome, completeMacJobDelivery, drainMacJobs, settleMacJobDelivery } from './mac-job-delivery'
 import { macJobAuthority, MacJobLifecycle } from './mac-job-lifecycle'
 import { runMacJobs } from './mac-job-runner'
@@ -19262,7 +19262,7 @@ async function start() {
       enrollment: () => deviceIdentity?.enrollment() ?? null,
       setPlanFactsEnabled: async (deviceServiceId, enabled) => work?.setMacPlanFactsEnabled(deviceServiceId, enabled),
       onTunnelReady: deviceServiceId => work?.tunnelReady(deviceServiceId),
-      call: request => s1Call({ kind: 'native-ssh', request }, AbortSignal.timeout(20_000)),
+      call: request => s1Call({ kind: 'native-ssh', request }, AbortSignal.timeout(request.operation === 'ssh_heartbeat' ? 10_000 : 20_000)),
       system: createNativeSshSystem(),
       settings: outcomeStore
     })
@@ -19354,6 +19354,7 @@ async function start() {
     void ownPresence.away()
     desktopServices?.inactive()
     work?.suspend()
+    nativeMacSsh?.suspend()
     // Stop admitting work before the device connection's epoch is fenced. An active v2 term
     // becomes yielding and keeps its exact signal until that turn settles or its original deadline.
     void drainMatrixRuntimes(allAgents(), { holdOperations: false, reason: 'unavailable' })
@@ -19364,6 +19365,7 @@ async function start() {
     desktopServices?.resumed()
     deviceIdentity?.resume()
     work?.wake()
+    nativeMacSsh?.wake()
     modelBootstrap?.invalidate()
     s1Reads.invalidate()
     executionPolicies?.invalidateCapabilities()
@@ -19383,6 +19385,7 @@ async function start() {
     desktopServices?.resumed()
     deviceIdentity?.resume()
     work?.wake()
+    nativeMacSsh?.wake()
     modelBootstrap?.invalidate()
     s1Reads.invalidate()
     executionPolicies?.invalidateCapabilities()
@@ -20879,6 +20882,7 @@ async function start() {
 
         if (online) {
           work?.networkOnline()
+          nativeMacSsh?.networkOnline()
           modelBootstrap?.invalidate()
           s1Reads.invalidate()
           executionPolicies?.invalidateCapabilities()
@@ -21257,16 +21261,28 @@ async function start() {
       macs: async () => {
         const rows = await deviceRegistryTransport(s1Call).list(AbortSignal.timeout(3_000)).catch(() => null)
         const enrollment = deviceIdentity?.enrollment()
+        const hubRequired = controllerHubRequired()
+        const fleetOptions = { legacySourcesRequired: hubRequired !== false }
+        const now = Date.now()
 
-        if (process.platform !== 'darwin') {return rows ? projectMacFleet(rows, undefined) : []}
+        if (process.platform !== 'darwin') {return rows ? projectMacFleet(rows, undefined, now, fleetOptions) : []}
         const presence = deviceIdentity?.presence()
-        const connected = presence?.state === 'enrolled' && presence.connection === 'status_exchanged'
+        const legacyConnected = presence?.state === 'enrolled' && presence.connection === 'status_exchanged'
+        const connected = isThisMacConnected({
+          hubRequired,
+          enrollment,
+          legacyConnected,
+          rows,
+          workHeartbeatOnline: Boolean(enrollment?.deviceServiceId && work?.isHeartbeatOnline(enrollment.deviceServiceId)),
+          nativeSshHealthy: Boolean(enrollment?.deviceServiceId && nativeMacSsh?.isHealthy(enrollment.deviceServiceId)),
+          now
+        })
         const sources = nativeMacSourceStatus(macSourcesConsentStore().read(), accountSourceFacts().fullDisk, macLocationAccessStatus())
 
         const here = { id: enrollment?.deviceServiceId ?? macSourcesConsentStore().installationId(), name: macComputerName(), thisMac: true,
           state: !connected ? 'not_connected' as const : Object.values(sources).includes('needs_permission') ? 'needs_permission' as const : 'ready' as const, sources }
 
-        return rows ? projectMacFleet(rows, here) : [here]
+        return rows ? projectMacFleet(rows, here, now, fleetOptions) : [here]
       },
       // R1 supplies verified legacy-writer evidence. Never infer it from a gate change.
       heldOff: gate => sourceGateSync?.heldOff(gate) ?? [],
@@ -28965,6 +28981,7 @@ if (stagedRecovery === 'exiting') {
         agentComputer?.stop()
         // Quitting is not a revocation: Work's gate closes without a cutoff, then its server stops.
         const workStop = timedStop('work', () => work?.quit())
+        void nativeMacSsh?.quit()
         ownPresence.stop()
         backgroundSweeps?.stop()
         agentHome?.service.stop()

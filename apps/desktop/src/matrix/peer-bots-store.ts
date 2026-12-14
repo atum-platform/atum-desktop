@@ -1,6 +1,6 @@
 import { useStore } from '@nanostores/react'
 import { atom } from 'nanostores'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import type { MatrixIdentity, MatrixSnapshot } from '../../shared/matrix'
 import {
@@ -22,6 +22,11 @@ import {
 } from '../../shared/matrix-peer-bots'
 
 import { $matrixHandleDirectoryEnabled, $matrixHandles, matrixHandleAccount } from './person-handles'
+import {
+  isTransientReadError,
+  TRANSIENT_READ_RETRY_DELAYS_MS,
+  TRANSIENT_REVALIDATE_DEBOUNCE_MS
+} from './transient-retry'
 
 /**
  * MSG-SLICE-5: account-generation-fenced renderer store for Cross-Owner Bot-to-Bot rooms.
@@ -1103,6 +1108,16 @@ export function useMatrixPeerBots(
   const ownerDeviceId = snapshot.identity?.deviceId ?? ''
   const domainEnabled = snapshot.domainEnabled !== false
   const revalidateOnMount = options?.revalidateOnMount !== false
+  const retryStepRef = useRef(0)
+  const retryTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  const lastRevalidateAtRef = useRef(0)
+
+  const clearRetryTimer = useCallback(() => {
+    if (retryTimerRef.current !== undefined) {
+      clearTimeout(retryTimerRef.current)
+      retryTimerRef.current = undefined
+    }
+  }, [])
 
   useEffect(() => {
     if (ownerUserId) {
@@ -1111,6 +1126,14 @@ export function useMatrixPeerBots(
       bindMatrixPeerBotsOwner(null)
     }
   }, [ownerDeviceId, ownerUserId, snapshot.state])
+
+  const ownerBound = Boolean(
+    assistantId &&
+    ownerUserId &&
+    domainEnabled &&
+    storeState.owner === ownerUserId &&
+    storeState.deviceId === ownerDeviceId
+  )
 
   const slice = useMemo<AssistantPeerBotsSlice>(() => {
     if (
@@ -1126,32 +1149,118 @@ export function useMatrixPeerBots(
   }, [assistantId, ownerDeviceId, ownerUserId, storeState])
 
   useEffect(() => {
-    if (
-      !assistantId ||
-      !ownerUserId ||
-      !domainEnabled ||
-      storeState.owner !== ownerUserId ||
-      storeState.deviceId !== ownerDeviceId
-    ) {
+    clearRetryTimer()
+    retryStepRef.current = 0
+    lastRevalidateAtRef.current = 0
+
+    if (!ownerBound || !assistantId) {
       return
     }
 
+    const currentList = sliceFor($matrixPeerBots.get(), assistantId).list
+
     if (revalidateOnMount) {
+      if (currentList.status === 'error' && !isTransientReadError(currentList.code)) {
+        return
+      }
+
       void loadMatrixPeerBots(assistantId, bridge, { background: true })
-    } else if (sliceFor($matrixPeerBots.get(), assistantId).list.status === 'idle') {
+    } else if (
+      currentList.status === 'idle' ||
+      (currentList.status === 'error' && isTransientReadError(currentList.code))
+    ) {
       void loadMatrixPeerBots(assistantId, bridge)
     }
-  }, [
-    assistantId,
-    bridge,
-    domainEnabled,
-    ownerDeviceId,
-    ownerUserId,
-    revalidateOnMount,
-    storeState.deviceId,
-    storeState.generation,
-    storeState.owner
-  ])
+  }, [assistantId, bridge, clearRetryTimer, ownerBound, revalidateOnMount, storeState.generation])
+
+  // Bounded automatic backoff retry on transient errors.
+  useEffect(() => {
+    clearRetryTimer()
+
+    if (!ownerBound || !assistantId) {
+      return
+    }
+
+    if (slice.list.status === 'ready' || slice.list.status === 'disabled') {
+      retryStepRef.current = 0
+
+      return
+    }
+
+    if (slice.list.status !== 'error' || !isTransientReadError(slice.list.code)) {
+      return
+    }
+
+    const delay = TRANSIENT_READ_RETRY_DELAYS_MS[retryStepRef.current]
+
+    if (delay === undefined) {
+      return
+    }
+
+    const expectedGeneration = storeState.generation
+    const timer = setTimeout(() => {
+      retryTimerRef.current = undefined
+
+      if ($matrixPeerBots.get().generation !== expectedGeneration) {
+        return
+      }
+
+      retryStepRef.current += 1
+      void loadMatrixPeerBots(assistantId, bridge)
+    }, delay)
+
+    retryTimerRef.current = timer
+
+    return () => {
+      clearTimeout(timer)
+
+      if (retryTimerRef.current === timer) {
+        retryTimerRef.current = undefined
+      }
+    }
+  }, [assistantId, bridge, clearRetryTimer, ownerBound, slice.list, storeState.generation])
+
+  // Revalidate on window focus / online when currently in a transient error state.
+  useEffect(() => {
+    if (!ownerBound || !assistantId || typeof window === 'undefined') {
+      return
+    }
+
+    const expectedGeneration = storeState.generation
+
+    const revalidate = () => {
+      const current = $matrixPeerBots.get()
+
+      if (current.generation !== expectedGeneration) {
+        return
+      }
+
+      const currentList = sliceFor(current, assistantId).list
+
+      if (currentList.status !== 'error' || !isTransientReadError(currentList.code)) {
+        return
+      }
+
+      const now = Date.now()
+
+      if (now - lastRevalidateAtRef.current < TRANSIENT_REVALIDATE_DEBOUNCE_MS) {
+        return
+      }
+
+      lastRevalidateAtRef.current = now
+      clearRetryTimer()
+      retryStepRef.current = 0
+      void loadMatrixPeerBots(assistantId, bridge)
+    }
+
+    window.addEventListener('focus', revalidate)
+    window.addEventListener('online', revalidate)
+
+    return () => {
+      window.removeEventListener('focus', revalidate)
+      window.removeEventListener('online', revalidate)
+    }
+  }, [assistantId, bridge, clearRetryTimer, ownerBound, storeState.generation])
 
   const rooms = useMemo<readonly MatrixPeerBotRoom[]>(() => {
     return existingRoomsOf(slice.list) ?? []
@@ -1177,9 +1286,12 @@ export function useMatrixPeerBots(
         return Promise.resolve({ ok: false, code: 'invalid' })
       }
 
+      clearRetryTimer()
+      retryStepRef.current = 0
+
       return loadMatrixPeerBots(assistantId, bridge, reloadOptions)
     },
-    [assistantId, bridge]
+    [assistantId, bridge, clearRetryTimer]
   )
 
   const propose = useCallback(

@@ -340,6 +340,20 @@ export function createNativeSshSystem(options: NativeSshSystemOptions = {}): Nat
       if (results.some(result => result.status === 'rejected')) {
         throw new Error('native_ssh_cleanup_pending')
       }
+    },
+    async tunnelRunning() {
+      try {
+        const output = await command('/bin/launchctl', ['print', `${domain}/${LABEL}`])
+        const stateMatch = /^\s*state\s*=\s*(.+)$/im.exec(output)
+
+        if (stateMatch) {
+          return stateMatch[1].trim().toLowerCase() === 'running'
+        }
+
+        return true
+      } catch {
+        return false
+      }
     }
   }
 }

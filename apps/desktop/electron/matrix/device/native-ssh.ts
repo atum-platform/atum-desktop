@@ -7,6 +7,10 @@ import { type DeviceEnrollmentRecord, DeviceRegistryError } from './enrollment'
 
 export const REMOTE_LOGIN_SETTINGS =
   'x-apple.systempreferences:com.apple.Sharing-Settings.extension?Services_RemoteLogin'
+/** Periodic `ssh_heartbeat` cadence while awake and tunnel is healthy (well inside Platform 90 s online window). */
+export const NATIVE_SSH_HEARTBEAT_INTERVAL_MS = 30_000
+/** Quiet backoff window when an older Shell returns HTTP 400 for `ssh_heartbeat` (pre-0647). */
+export const NATIVE_SSH_HEARTBEAT_UNSUPPORTED_BACKOFF_MS = 5 * 60_000
 export type {
   MatrixNativeSshStatus as NativeSshStatus,
   MatrixNativeSshView as NativeSshView
@@ -24,6 +28,12 @@ export type NativeSshRequest =
   | { operation: 'ssh_revoke'; deviceServiceId: string }
   | { operation: 'ssh_authorized_keys'; deviceServiceId: string; enrollmentEpoch: number }
   | { operation: 'ssh_authorized_keys' }
+  | {
+      operation: 'ssh_heartbeat'
+      deviceServiceId: string
+      enrollmentEpoch: number
+      tunnelState: 'online' | 'sleeping' | 'offline'
+    }
 export interface NativeSshSystem {
   ready(): Promise<{ remoteLogin: boolean; user: string; hostKey: string }>
   enableRemoteLogin(): Promise<void>
@@ -33,6 +43,8 @@ export interface NativeSshSystem {
   start(id: string): Promise<void>
   stop(): Promise<void>
   keys(keys: string[]): Promise<void>
+  /** Verifies that the launchd cloudflared tunnel job is loaded and running. */
+  tunnelRunning?(): Promise<boolean>
 }
 
 export function sshPublicKey(value: unknown): value is string {
@@ -164,6 +176,13 @@ export class NativeMacSsh {
   private view: NativeSshView = { status: 'tunnel_down', settingsUrl: REMOTE_LOGIN_SETTINGS }
   private chain: Promise<unknown> = Promise.resolve()
   private timer?: ReturnType<typeof setInterval>
+  private heartbeatTimer?: ReturnType<typeof setInterval>
+  private heartbeatSeq = 0
+  private heartbeatChain: Promise<void> = Promise.resolve()
+  private lastOnlineHeartbeatAt = 0
+  private sleeping = false
+  private heartbeatUnsupportedUntil = 0
+  private heartbeatUnsupportedLogged = false
   private id?: string
   private routeKey?: string
   private enrolled?: string
@@ -202,6 +221,135 @@ export class NativeMacSsh {
       status: ['connected', 'set_up'].includes(this.view.status) && !acknowledged ? 'needs_full_disk_access_hint' : this.view.status
     }
   }
+  /** True when this Mac has an active enrollment, is awake and connected, and native SSH setup is healthy. */
+  isHealthy(deviceServiceId?: string): boolean {
+    const record = this.deps.enrollment()
+    this.syncAccountScope(record)
+
+    if (this.disconnected || this.sleeping || !record || record.state !== 'active') {
+      return false
+    }
+
+    if (deviceServiceId && record.deviceServiceId !== deviceServiceId) {
+      return false
+    }
+
+    if (this.id !== record.deviceServiceId) {
+      return false
+    }
+
+    const current = this.status().status
+
+    return current === 'connected' || current === 'set_up' || current === 'needs_full_disk_access_hint'
+  }
+  private stopTimers(): void {
+    clearInterval(this.timer)
+    this.timer = undefined
+    clearInterval(this.heartbeatTimer)
+    this.heartbeatTimer = undefined
+  }
+  private sendHeartbeat(
+    tunnelState: 'online' | 'sleeping' | 'offline',
+    options?: {
+      record?: DeviceEnrollmentRecord | null
+      remoteLoginVerified?: boolean
+      periodic?: boolean
+    }
+  ): Promise<void> {
+    if (
+      tunnelState === 'online' &&
+      options?.periodic &&
+      Date.now() - this.lastOnlineHeartbeatAt < NATIVE_SSH_HEARTBEAT_INTERVAL_MS / 2
+    ) {
+      return Promise.resolve()
+    }
+
+    const seq = ++this.heartbeatSeq
+
+    const run = async (): Promise<void> => {
+      if (seq !== this.heartbeatSeq) {
+        return
+      }
+
+      if (Date.now() < this.heartbeatUnsupportedUntil) {
+        return
+      }
+
+      const record = options?.record ?? this.deps.enrollment()
+
+      if (!record || record.state !== 'active') {
+        return
+      }
+
+      if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(record.deviceServiceId)) {
+        return
+      }
+
+      if (tunnelState === 'online') {
+        if (this.disconnected || this.sleeping) {
+          return
+        }
+
+        if (!['connected', 'set_up'].includes(this.view.status) || this.id !== record.deviceServiceId) {
+          return
+        }
+
+        const [remoteLoginOk, tunnelOk] = await Promise.all([
+          options?.remoteLoginVerified
+            ? Promise.resolve(true)
+            : this.deps.system.ready().then(
+                ready => ready.remoteLogin,
+                () => false
+              ),
+          this.deps.system.tunnelRunning
+            ? this.deps.system.tunnelRunning().catch(() => false)
+            : Promise.resolve(true)
+        ])
+
+        if (seq !== this.heartbeatSeq || this.disconnected || this.sleeping || !remoteLoginOk || !tunnelOk) {
+          return
+        }
+
+        const currentRecord = this.deps.enrollment()
+
+        if (
+          !currentRecord ||
+          currentRecord.state !== 'active' ||
+          currentRecord.deviceServiceId !== record.deviceServiceId ||
+          currentRecord.enrollmentEpoch !== record.enrollmentEpoch ||
+          !['connected', 'set_up'].includes(this.view.status)
+        ) {
+          return
+        }
+      }
+
+      try {
+        await this.deps.call({
+          operation: 'ssh_heartbeat',
+          deviceServiceId: record.deviceServiceId,
+          enrollmentEpoch: record.enrollmentEpoch,
+          tunnelState
+        })
+        this.heartbeatUnsupportedUntil = 0
+        this.heartbeatUnsupportedLogged = false
+        this.lastOnlineHeartbeatAt = tunnelState === 'online' ? Date.now() : 0
+      } catch (error) {
+        if (error instanceof DeviceRegistryError && error.status === 400) {
+          this.heartbeatUnsupportedUntil = Date.now() + NATIVE_SSH_HEARTBEAT_UNSUPPORTED_BACKOFF_MS
+
+          if (!this.heartbeatUnsupportedLogged) {
+            this.heartbeatUnsupportedLogged = true
+            this.log('native-ssh heartbeat unsupported by server (HTTP 400); backing off quietly')
+          }
+        }
+        // Best-effort heartbeat: never flip NativeMacSsh into an error state or throw.
+      }
+    }
+
+    this.heartbeatChain = this.heartbeatChain.catch(() => undefined).then(run)
+
+    return this.heartbeatChain
+  }
   private serial<T>(fn: () => Promise<T>): Promise<T> {
     const result = this.chain.then(fn)
     this.chain = result.catch(() => undefined)
@@ -220,8 +368,13 @@ export class NativeMacSsh {
 
       this.accountScope = scope
       this.disconnected = saved === 'off' || saved === 'cleanup_pending'
+      this.heartbeatUnsupportedUntil = 0
+      this.heartbeatUnsupportedLogged = false
+      this.lastOnlineHeartbeatAt = 0
+      this.heartbeatSeq += 1
 
       if (this.disconnected) {
+        this.stopTimers()
         this.log(`native-ssh setup paused: ${saved === 'off' ? 'disconnected_in_settings' : 'native_ssh_cleanup_pending'}`)
       }
 
@@ -260,6 +413,9 @@ export class NativeMacSsh {
         }
 
         this.disconnected = false
+        this.sleeping = false
+        this.heartbeatUnsupportedUntil = 0
+        this.heartbeatUnsupportedLogged = false
       }
 
       if (!this.disconnected) {
@@ -267,10 +423,72 @@ export class NativeMacSsh {
           void this.refresh()
         }, 60_000)
         this.timer.unref?.()
+        this.heartbeatTimer ??= setInterval(() => {
+          void this.sendHeartbeat('online', { periodic: true })
+        }, NATIVE_SSH_HEARTBEAT_INTERVAL_MS)
+        this.heartbeatTimer.unref?.()
       }
     })
 
     return this.refresh()
+  }
+  /** `powerMonitor` suspend: pause online heartbeats and emit best-effort `ssh_heartbeat(sleeping)`. */
+  suspend(): void {
+    this.sleeping = true
+    this.lastOnlineHeartbeatAt = 0
+    const record = this.deps.enrollment()
+
+    if (
+      !this.disconnected &&
+      record?.state === 'active' &&
+      ['connected', 'set_up'].includes(this.view.status) &&
+      this.id === record.deviceServiceId
+    ) {
+      void this.sendHeartbeat('sleeping', { record })
+    }
+  }
+  /** `powerMonitor` resume/unlock-screen: clear sleep state and emit immediate verified `'online'` heartbeat when healthy. */
+  wake(): void {
+    const wasSleeping = this.sleeping
+    this.sleeping = false
+
+    if (this.disconnected) {
+      return
+    }
+
+    if (wasSleeping || ['connected', 'set_up'].includes(this.view.status)) {
+      void this.sendHeartbeat('online')
+    }
+  }
+  /** Network transitioned online: emit immediate verified `'online'` heartbeat when awake and healthy. */
+  networkOnline(): void {
+    if (this.sleeping || this.disconnected) {
+      return
+    }
+
+    if (['connected', 'set_up'].includes(this.view.status)) {
+      void this.sendHeartbeat('online')
+    }
+  }
+  /** App quit: stop timers and emit best-effort `ssh_heartbeat(offline)` without revoking SSH setup. */
+  quit(): Promise<void> {
+    const record = this.deps.enrollment()
+    const active = Boolean(
+      !this.disconnected &&
+      record?.state === 'active' &&
+      ['connected', 'set_up'].includes(this.view.status) &&
+      this.id === record.deviceServiceId
+    )
+
+    this.stopTimers()
+    this.lastOnlineHeartbeatAt = 0
+    this.heartbeatSeq += 1
+
+    if (!active || !record) {
+      return Promise.resolve()
+    }
+
+    return this.sendHeartbeat('offline', { record })
   }
   /** Only an explicit UI action may invoke the macOS administrator prompt. */
   enableRemoteLogin(): Promise<void> {
@@ -305,6 +523,8 @@ export class NativeMacSsh {
     return `native-ssh:full-disk-access-hint:${record.deviceServiceId}:${record.enrollmentEpoch}`
   }
   refresh(): Promise<void> {
+    let immediateHeartbeat: DeviceEnrollmentRecord | undefined
+
     return this.serial(async () => {
       let step: SetupStep = 'prepare'
 
@@ -461,6 +681,10 @@ export class NativeMacSsh {
           } catch {
             // Best-effort liveness notification; never fail tunnel setup.
           }
+
+          if (!this.sleeping && !this.disconnected) {
+            immediateHeartbeat = record
+          }
         }
       } catch (error) {
         // Never propagate HTTP/process errors: they may contain credentials.
@@ -488,6 +712,10 @@ export class NativeMacSsh {
           code,
           settingsUrl: REMOTE_LOGIN_SETTINGS
         }
+      }
+    }).then(async () => {
+      if (immediateHeartbeat) {
+        await this.sendHeartbeat('online', { record: immediateHeartbeat, remoteLoginVerified: true })
       }
     })
   }
@@ -526,13 +754,22 @@ export class NativeMacSsh {
     }
   }
   disconnect({ accountConnection = false } = {}): Promise<void> {
+    let offlineRecord: DeviceEnrollmentRecord | undefined
+
     return this.serial(async () => {
       const record = this.deps.enrollment()
 
       this.syncAccountScope(record)
+      const hadActive = !this.disconnected && (['connected', 'set_up'].includes(this.view.status) || Boolean(this.id))
+
+      if (hadActive && record?.state === 'active') {
+        offlineRecord = record
+      }
+
       this.disconnected = true
-      clearInterval(this.timer)
-      this.timer = undefined
+      this.stopTimers()
+      this.lastOnlineHeartbeatAt = 0
+      this.heartbeatSeq += 1
       this.id ??= record?.deviceServiceId
 
       try {
@@ -564,6 +801,10 @@ export class NativeMacSsh {
       } catch {
         this.view = this.cleanupPendingView()
         throw new Error('native_ssh_cleanup_pending')
+      }
+    }).finally(() => {
+      if (offlineRecord) {
+        return this.sendHeartbeat('offline', { record: offlineRecord })
       }
     })
   }

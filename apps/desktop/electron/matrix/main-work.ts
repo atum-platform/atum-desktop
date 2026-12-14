@@ -264,6 +264,8 @@ export interface MatrixWork {
   networkOnline(): void
   /** Native SSH tunnel transitioned to ready/recovered: reset backoff, re-probe & refresh liveness immediately. */
   tunnelReady(deviceServiceId?: string): void
+  /** True when this Mac's active Work heartbeat was last acknowledged `'online'` while awake and not stopping. */
+  isHeartbeatOnline(deviceServiceId?: string): boolean
   /** App quit: not a revocation. */
   quit(): Promise<void>
   /** Explicit S10 local account-deletion cleanup for RD-7 phone data (§8.2; independent of `work/session/reset.ts`). */
@@ -2336,6 +2338,15 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
       if (phoneRuntime.isActive() && phoneRuntime.hostStatement.current()) {
         void phoneRuntime.notifyChanged('endpoint').catch(() => undefined)
       }
+    },
+    isHeartbeatOnline: (deviceServiceId = deps.deviceServiceId()): boolean => {
+      if (sleeping || workStopping || deps.closing()) {return false}
+      const active = account()
+
+      if (!active || !deviceServiceId || revokedDevices.has(deviceServiceId)) {return false}
+      const heartbeatKey = JSON.stringify([active.key, active.generation, deviceServiceId])
+
+      return lastAcknowledgedHeartbeat?.key === heartbeatKey && lastAcknowledgedHeartbeat.state === 'online'
     },
     async setMacPlanFactsEnabled(deviceServiceId, enabled) {
       const bound = account()

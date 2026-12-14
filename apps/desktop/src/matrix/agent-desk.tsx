@@ -1,6 +1,6 @@
 import './agent-desk.css'
 
-import { type FormEvent, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { type FormEvent, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 
 import { AtumAtom } from '@/components/brand/atum-atom'
 import { NoticeBand } from '@/components/ui/error-state'
@@ -36,6 +36,11 @@ import { roomAgentActivity } from './room-agent'
 import { matrixRosterAgentName } from './roster-model'
 import { settingsIndexCopy } from './settings-index-copy'
 import { runMatrixCommand } from './text-document-actions'
+import {
+  isTransientReadError,
+  TRANSIENT_READ_RETRY_DELAYS_MS,
+  TRANSIENT_REVALIDATE_DEBOUNCE_MS
+} from './transient-retry'
 import type { MatrixCloudStop } from './use-cloud-stop'
 import { useMatrixWorkbenchCopy } from './workbench-copy'
 
@@ -567,6 +572,26 @@ function useOwnFiles(active: boolean, agent: MatrixAgentView) {
   const [view, setView] = useState<MatrixHostDeskFiles>()
   const [read, setRead] = useState<'loading' | 'ready' | 'failed'>('loading')
   const [attempt, setAttempt] = useState(0)
+  const retryStepRef = useRef(0)
+  const retryTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  const retryableFailureRef = useRef(false)
+  const inFlightRef = useRef(false)
+  const readRef = useRef<'loading' | 'ready' | 'failed'>('loading')
+  const lastRevalidateAtRef = useRef(0)
+
+  const clearRetryTimer = useCallback(() => {
+    if (retryTimerRef.current !== undefined) {
+      clearTimeout(retryTimerRef.current)
+      retryTimerRef.current = undefined
+    }
+  }, [])
+
+  useEffect(() => {
+    clearRetryTimer()
+    retryStepRef.current = 0
+    retryableFailureRef.current = false
+    lastRevalidateAtRef.current = 0
+  }, [active, agent.principal, agent.runtime, clearRetryTimer, desk, path])
 
   useEffect(() => {
     if (!active || !desk || agent.runtime !== 'hermes') {
@@ -574,38 +599,113 @@ function useOwnFiles(active: boolean, agent: MatrixAgentView) {
     }
 
     let current = true
+    clearRetryTimer()
+    inFlightRef.current = true
+    readRef.current = 'loading'
     setRead('loading')
     void desk
       .read(agent.principal, path === undefined ? { read: 'files' as const } : { read: 'files' as const, path })
       .then(
         next => {
-          if (current) {
-            setView(next)
-            setRead('ready')
+          if (!current) {
+            return
           }
-        },
-        () => {
-          if (current) {
-            setRead('failed')
 
-            if (path === undefined) {
-              setView(undefined)
-            }
+          inFlightRef.current = false
+          retryStepRef.current = 0
+          retryableFailureRef.current = false
+          readRef.current = 'ready'
+          setView(next)
+          setRead('ready')
+        },
+        (error: unknown) => {
+          if (!current) {
+            return
+          }
+
+          inFlightRef.current = false
+          readRef.current = 'failed'
+          setRead('failed')
+
+          if (path === undefined) {
+            setView(undefined)
+          }
+
+          const transient = isTransientReadError(error)
+          retryableFailureRef.current = transient
+
+          if (!transient) {
+            return
+          }
+
+          const delay = TRANSIENT_READ_RETRY_DELAYS_MS[retryStepRef.current]
+
+          if (delay !== undefined) {
+            retryTimerRef.current = setTimeout(() => {
+              retryTimerRef.current = undefined
+
+              if (!current) {
+                return
+              }
+
+              retryStepRef.current += 1
+              setAttempt(each => each + 1)
+            }, delay)
           }
         }
       )
 
     return () => {
       current = false
+      inFlightRef.current = false
+      clearRetryTimer()
     }
-  }, [active, agent.principal, agent.runtime, attempt, desk, path])
+  }, [active, agent.principal, agent.runtime, attempt, clearRetryTimer, desk, path])
+
+  useEffect(() => {
+    if (!active || !desk || agent.runtime !== 'hermes') {
+      return
+    }
+
+    const revalidate = () => {
+      if (readRef.current !== 'failed' || !retryableFailureRef.current || inFlightRef.current) {
+        return
+      }
+
+      const now = Date.now()
+
+      if (now - lastRevalidateAtRef.current < TRANSIENT_REVALIDATE_DEBOUNCE_MS) {
+        return
+      }
+
+      lastRevalidateAtRef.current = now
+      clearRetryTimer()
+      retryStepRef.current = 0
+      setAttempt(each => each + 1)
+    }
+
+    window.addEventListener('focus', revalidate)
+    window.addEventListener('online', revalidate)
+
+    return () => {
+      window.removeEventListener('focus', revalidate)
+      window.removeEventListener('online', revalidate)
+    }
+  }, [active, agent.principal, agent.runtime, clearRetryTimer, desk])
+
+  const reload = useCallback(() => {
+    clearRetryTimer()
+    retryStepRef.current = 0
+    retryableFailureRef.current = false
+    setAttempt(each => each + 1)
+  }, [clearRetryTimer])
 
   return {
     path,
     setPath,
     view: view && (view.rows.length || path !== undefined) ? view : undefined,
     read,
-    reload: () => setAttempt(each => each + 1),
+    reload,
     /** Its computer's files can be read (a native Hermes cloud agent). */
     hosted: Boolean(desk?.read && agent.runtime === 'hermes')
   }
@@ -702,7 +802,26 @@ function useAgentSchedule(active: boolean, agent: MatrixAgentView) {
   const [read, setRead] = useState<'loading' | 'ready' | 'failed'>('loading')
   const [attempt, setAttempt] = useState(0)
   const live = useRef(true)
-  const reload = () => setAttempt(each => each + 1)
+  const retryStepRef = useRef(0)
+  const retryTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  const retryableFailureRef = useRef(false)
+  const inFlightRef = useRef(false)
+  const readRef = useRef<'loading' | 'ready' | 'failed'>('loading')
+  const lastRevalidateAtRef = useRef(0)
+
+  const clearRetryTimer = useCallback(() => {
+    if (retryTimerRef.current !== undefined) {
+      clearTimeout(retryTimerRef.current)
+      retryTimerRef.current = undefined
+    }
+  }, [])
+
+  const reload = useCallback(() => {
+    clearRetryTimer()
+    retryStepRef.current = 0
+    retryableFailureRef.current = false
+    setAttempt(each => each + 1)
+  }, [clearRetryTimer])
 
   useEffect(() => {
     live.current = true
@@ -713,20 +832,74 @@ function useAgentSchedule(active: boolean, agent: MatrixAgentView) {
   }, [])
 
   useEffect(() => {
+    clearRetryTimer()
+    retryStepRef.current = 0
+    retryableFailureRef.current = false
+    lastRevalidateAtRef.current = 0
+  }, [active, agent.principal, agent.runtime, clearRetryTimer, desk])
+
+  useEffect(() => {
     if (!active || !desk || agent.runtime !== 'hermes') {
       return
     }
 
-    const refresh = () => setAttempt(each => each + 1)
+    const onRoutinesChanged = () => {
+      clearRetryTimer()
+      retryStepRef.current = 0
+      setAttempt(each => each + 1)
+    }
 
-    window.addEventListener('focus', refresh)
-    window.addEventListener('matrix-native-routines-changed', refresh)
+    const onFocus = () => {
+      if (inFlightRef.current) {
+        return
+      }
+
+      if (readRef.current === 'failed') {
+        if (!retryableFailureRef.current) {
+          return
+        }
+
+        const now = Date.now()
+
+        if (now - lastRevalidateAtRef.current < TRANSIENT_REVALIDATE_DEBOUNCE_MS) {
+          return
+        }
+
+        lastRevalidateAtRef.current = now
+      }
+
+      clearRetryTimer()
+      retryStepRef.current = 0
+      setAttempt(each => each + 1)
+    }
+
+    const onOnline = () => {
+      if (readRef.current !== 'failed' || !retryableFailureRef.current || inFlightRef.current) {
+        return
+      }
+
+      const now = Date.now()
+
+      if (now - lastRevalidateAtRef.current < TRANSIENT_REVALIDATE_DEBOUNCE_MS) {
+        return
+      }
+
+      lastRevalidateAtRef.current = now
+      clearRetryTimer()
+      retryStepRef.current = 0
+      setAttempt(each => each + 1)
+    }
+
+    window.addEventListener('focus', onFocus)
+    window.addEventListener('online', onOnline)
+    window.addEventListener('matrix-native-routines-changed', onRoutinesChanged)
 
     return () => {
-      window.removeEventListener('focus', refresh)
-      window.removeEventListener('matrix-native-routines-changed', refresh)
+      window.removeEventListener('focus', onFocus)
+      window.removeEventListener('online', onOnline)
+      window.removeEventListener('matrix-native-routines-changed', onRoutinesChanged)
     }
-  }, [active, agent.runtime, desk])
+  }, [active, agent.principal, agent.runtime, clearRetryTimer, desk])
 
   useEffect(() => {
     if (!active || !desk || agent.runtime !== 'hermes') {
@@ -734,21 +907,62 @@ function useAgentSchedule(active: boolean, agent: MatrixAgentView) {
     }
 
     let current = true
+    clearRetryTimer()
+    inFlightRef.current = true
+    readRef.current = 'loading'
     setRead('loading')
     void desk.read(agent.principal, { read: 'schedule', summary: true }).then(
       next => {
-        if (current) {
-          setSnapshot(next)
-          setRead('ready')
+        if (!current) {
+          return
         }
+
+        inFlightRef.current = false
+        retryStepRef.current = 0
+        retryableFailureRef.current = false
+        readRef.current = 'ready'
+        setSnapshot(next)
+        setRead('ready')
       },
-      () => current && setRead('failed')
+      (error: unknown) => {
+        if (!current) {
+          return
+        }
+
+        inFlightRef.current = false
+        readRef.current = 'failed'
+        setRead('failed')
+
+        const transient = isTransientReadError(error)
+        retryableFailureRef.current = transient
+
+        if (!transient) {
+          return
+        }
+
+        const delay = TRANSIENT_READ_RETRY_DELAYS_MS[retryStepRef.current]
+
+        if (delay !== undefined) {
+          retryTimerRef.current = setTimeout(() => {
+            retryTimerRef.current = undefined
+
+            if (!current) {
+              return
+            }
+
+            retryStepRef.current += 1
+            setAttempt(each => each + 1)
+          }, delay)
+        }
+      }
     )
 
     return () => {
       current = false
+      inFlightRef.current = false
+      clearRetryTimer()
     }
-  }, [active, agent.principal, agent.runtime, attempt, desk])
+  }, [active, agent.principal, agent.runtime, attempt, clearRetryTimer, desk])
 
   const control = (request: MatrixHostAgentControl) => {
     const send = desk?.control
