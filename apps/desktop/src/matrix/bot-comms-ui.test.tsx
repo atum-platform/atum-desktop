@@ -386,6 +386,77 @@ describe('Safe Invite Preview', () => {
     expect(screen.getByRole('button', { name: 'Accept invitation' })).toBeTruthy()
   })
 
+  it('drops cached invite consent when the roster record disappears and discovers the replacement principal', async () => {
+    const replacement = { ...lan, name: 'Mai', principal: '00000000-0000-4000-8000-eeeeeeee5555' }
+    const request = vi.fn<MatrixPeerBotBridge['request']>().mockResolvedValue({
+      ok: true,
+      value: { kind: 'list', rooms: [pendingIncoming] }
+    })
+    bridges({ peerBots: { request } })
+    const preview = (agents: MatrixAgentView[]) => (
+      <I18nProvider configClient={null} initialLocale="en">
+        <ConversationMembership room={invite} snapshot={baseSnapshot({ agents })} />
+      </I18nProvider>
+    )
+
+    const view = render(preview([lan]))
+    fireEvent.click(await screen.findByRole('button', { name: 'Review & accept' }))
+    expect(await screen.findByRole('dialog', { name: 'Accept bot-to-bot chat' })).toBeTruthy()
+
+    view.rerender(preview([{ ...lan, assistantId: undefined }]))
+    expect(view.container.querySelector('[data-peer-bot-invite]')).toBeNull()
+    expect(screen.queryByRole('dialog', { name: 'Accept bot-to-bot chat' })).toBeNull()
+    expect(request).toHaveBeenCalledTimes(1)
+
+    view.rerender(preview([replacement]))
+    expect(await screen.findByText('Bob would like their assistant to chat with Mai.')).toBeTruthy()
+    expect(request).toHaveBeenLastCalledWith({ action: 'list', assistantId: replacement.principal }, expect.anything())
+
+    fireEvent.click(screen.getByRole('button', { name: 'Review & accept' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Accept bot-to-bot chat' })
+    request.mockClear()
+      .mockResolvedValueOnce({
+        ok: true,
+        value: { kind: 'accept', room: { ...pendingIncoming, state: 'active', myState: 'active' } }
+      })
+      .mockResolvedValue({ ok: true, value: { kind: 'list', rooms: [] } })
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Accept' }))
+    await waitFor(() =>
+      expect(request).toHaveBeenCalledWith({ action: 'list', assistantId: replacement.principal }, expect.anything())
+    )
+    expect(request).toHaveBeenCalledWith(
+      expect.objectContaining({ action: 'accept', assistantId: replacement.principal }), expect.anything()
+    )
+    expect(request).not.toHaveBeenCalledWith(expect.objectContaining({ assistantId: AGENT_PRINCIPAL }), expect.anything())
+  })
+
+  it('requires fresh consent when an unassigned invite switches between two cached assistants', async () => {
+    const mai = {
+      ...lan,
+      name: 'Mai',
+      assistantId: '00000000-0000-4000-8000-bbbbbbbb2222',
+      principal: '00000000-0000-4000-8000-eeeeeeee5555'
+    }
+    const request = vi.fn<MatrixPeerBotBridge['request']>().mockResolvedValue({
+      ok: true,
+      value: { kind: 'list', rooms: [pendingIncoming] }
+    })
+    bridges({ peerBots: { request } })
+    const view = show(<ConversationMembership room={invite} snapshot={baseSnapshot({ agents: [lan, mai] })} />)
+    expect(await screen.findByText('Bob would like their assistant to chat with Lan.')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Review & accept' }))
+    expect(await screen.findByRole('dialog', { name: 'Accept bot-to-bot chat' })).toBeTruthy()
+
+    view.rerender(
+      <I18nProvider configClient={null} initialLocale="en">
+        <ConversationMembership room={invite} snapshot={baseSnapshot({ agents: [mai] })} />
+      </I18nProvider>
+    )
+    expect(await screen.findByText('Bob would like their assistant to chat with Mai.')).toBeTruthy()
+    expect(screen.queryByRole('dialog', { name: 'Accept bot-to-bot chat' })).toBeNull()
+    expect(request.mock.calls.every(([input]) => input.action === 'list')).toBe(true)
+  })
+
   it('revalidates after an earlier empty list load and surfaces a newly arriving peer-bot proposal', async () => {
     const request = vi
       .fn<MatrixPeerBotBridge['request']>()

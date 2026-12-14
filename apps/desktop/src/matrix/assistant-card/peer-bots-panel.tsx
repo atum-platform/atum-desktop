@@ -27,12 +27,12 @@ import { agentRuntimePrincipal } from '../agent-runtime-principal'
 import { type BotCommsCopy, useBotCommsCopy } from '../bot-comms-copy'
 import {
   $matrixPeerBots,
-  bindMatrixPeerBotsOwner,
   findPendingPeerBotInvite,
   loadMatrixPeerBots,
   useMatrixPeerBots,
   type UseMatrixPeerBotsResult,
   usePeerBotProposalDraft,
+  usePeerBotRoster,
   usePendingPeerBotInvite
 } from '../peer-bots-store'
 import { attributionEligible, verifiedAssistantLabel, VerifiedAssistantPill } from '../verified-assistant'
@@ -794,19 +794,7 @@ export function usePeerBotInviteDiscovery(
   const eligible = attributionEligible(snapshot, inviterId)
   const domainEnabled = snapshot.domainEnabled !== false
 
-  const agentPrincipals = (snapshot.agents ?? [])
-    .map(agent => agentRuntimePrincipal(agent))
-    .filter((id): id is string => Boolean(id))
-
-  const idsKey = agentPrincipals.join(',')
-
-  useEffect(() => {
-    if (ownerUserId) {
-      bindMatrixPeerBotsOwner({ userId: ownerUserId, deviceId: ownerDeviceId })
-    } else if (snapshot.state === 'signed_out') {
-      bindMatrixPeerBotsOwner(null)
-    }
-  }, [ownerDeviceId, ownerUserId, snapshot.state])
+  const idsKey = usePeerBotRoster(snapshot)
 
   useEffect(() => {
     if (
@@ -839,7 +827,7 @@ export function usePeerBotInviteDiscovery(
       if (nextState.generation !== generation) {
         cancelled = true
         clearRetryTimer()
-      } else if (roomId && findPendingPeerBotInvite(roomId)) {
+      } else if (roomId && findPendingPeerBotInvite(roomId, ids, nextState)) {
         clearRetryTimer()
       }
     })
@@ -849,7 +837,7 @@ export function usePeerBotInviteDiscovery(
         return
       }
 
-      if (attempt > 0 && roomId && findPendingPeerBotInvite(roomId)) {
+      if (attempt > 0 && roomId && findPendingPeerBotInvite(roomId, ids)) {
         return
       }
 
@@ -859,7 +847,7 @@ export function usePeerBotInviteDiscovery(
         return
       }
 
-      if (!roomId || findPendingPeerBotInvite(roomId)) {
+      if (!roomId || findPendingPeerBotInvite(roomId, ids)) {
         return
       }
 
@@ -908,7 +896,15 @@ export function PendingPeerBotInviteBanner({ room, snapshot }: { room: MatrixRoo
     return null
   }
 
-  return <PendingPeerBotInviteCard assistantId={match.assistantId} copy={copy} peerRoom={match.room} snapshot={snapshot} />
+  return (
+    <PendingPeerBotInviteCard
+      assistantId={match.assistantId}
+      copy={copy}
+      key={JSON.stringify([snapshot.identity?.userId, snapshot.identity?.deviceId, match.assistantId, room.id])}
+      peerRoom={match.room}
+      snapshot={snapshot}
+    />
+  )
 }
 
 function PendingPeerBotInviteCard({
