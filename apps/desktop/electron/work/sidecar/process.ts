@@ -144,6 +144,7 @@ export interface CompanyWorkLaunchConfigInput {
   resources: string
   companyId: string
   companyProjectId: string
+  workProjectId: string
   designationId: string
   designationEpoch: number
   homeId: string
@@ -171,15 +172,24 @@ export function buildCompanyWorkStartConfig(input: CompanyWorkLaunchConfigInput)
   const python = join(input.resources, 'runtime', 'python', 'bin', 'python3.14')
   const environment = companyWorkRuntimeEnvironment(input.companyHomeRoot, input.resources, input.shellPath ?? '')
   const managedModel = { instanceId: ATUM_WORK_PROVIDER, model: ATUM_WORK_MODEL }
+  const provider = workProvider(python, profile)
+  const gateway = {
+    ...environment,
+    ATUM_MANAGED_MODEL_BASE_URL: input.companyProxyBaseUrl,
+    ATUM_MANAGED_MODEL_PROXY_TOKEN: input.companyProxyKey,
+    ATUM_MANAGED_MODEL_DEFAULT: ATUM_WORK_DEFAULT_ALIAS,
+    HERMES_HOME: profile
+  }
 
   return {
     lock: join(input.companyHomeRoot, 'sidecar.lock'),
+    profileSource: join(input.resources, 'runtime', 'hermes-agent', 'acp_adapter', 'profiles'),
     settingsPath: join(home, 'userdata', 'settings.json'),
     settings: {
       ...WORK_REQUIRED_SERVER_SETTINGS,
       defaultModelSelection: managedModel,
       textGenerationModelSelection: managedModel,
-      providerInstances: { [ATUM_WORK_PROVIDER]: workProvider(python, profile) }
+      providerInstances: { [ATUM_WORK_PROVIDER]: provider }
     },
     planProviderDefaults: {},
     companyMode: {
@@ -195,23 +205,27 @@ export function buildCompanyWorkStartConfig(input: CompanyWorkLaunchConfigInput)
     },
     managedModelAlias: ATUM_WORK_DEFAULT_ALIAS,
     managedProvider: ATUM_WORK_PROVIDER,
-    gateway: {
-      ...environment,
-      OPENAI_BASE_URL: input.companyProxyBaseUrl,
-      OPENAI_API_KEY: input.companyProxyKey,
-      ATUM_MANAGED_MODEL_DEFAULT: ATUM_WORK_DEFAULT_ALIAS,
-      HERMES_HOME: profile
-    },
-    connectorToken: input.companyConnectorToken,
+    gateway,
     executable: join(input.resources, 'work-runtime', 't3'),
     environment: {
       ...environment,
-      ATUM_COMPANY_WORK_MODE: '1',
+      ATUM_COMPANY_MODE: '1',
+      ATUM_COMPANY_ID: input.companyId,
+      ATUM_COMPANY_DESIGNATION_ID: input.designationId,
+      ATUM_COMPANY_DESIGNATION_EPOCH: String(input.designationEpoch),
+      ATUM_COMPANY_HOME_ID: input.homeId,
+      ATUM_COMPANY_WORK_PROJECT_ID: input.workProjectId,
+      ATUM_COMPANY_WORKSPACE_ROOT: cwd,
+      ATUM_COMPANY_PROFILE_JSON: JSON.stringify(input.companyProfile),
+      ATUM_COMPANY_PROFILE_DIGEST: input.companyProfileDigest,
+      ATUM_COMPANY_LAUNCH_COMMAND_PATH: provider.config.commandPath,
+      ATUM_COMPANY_LAUNCH_COMMAND_ARGS_JSON: JSON.stringify(provider.config.commandArgs),
+      ATUM_COMPANY_LAUNCH_ENV_JSON: JSON.stringify(gateway),
       ATUM_COMPANY_WORK_DOOR: input.mountDoor ? '1' : '0',
-      ATUM_COMPANY_WORK_CONNECTOR_URL: input.companyConnectorUrl,
-      ATUM_COMPANY_WORK_DESIGNATION_ID: input.designationId,
-      ATUM_COMPANY_WORK_HOME_ID: input.homeId,
-      ATUM_COMPANY_WORK_PROFILE_DIGEST: input.companyProfileDigest
+      ...(input.mountDoor ? {
+        ATUM_COMPANY_CONNECTOR_URL: input.companyConnectorUrl,
+        ATUM_COMPANY_CONNECTOR_TOKEN: input.companyConnectorToken
+      } : {})
     },
     cwd
   }

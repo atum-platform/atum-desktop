@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, unlinkSync } from 'node:fs'
+import { chmodSync, lstatSync, mkdirSync, readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 
@@ -10,7 +10,7 @@ import {
   companyWorkHomeDirSlug,
   companyWorkSha256Hex
 } from '../../../shared/company-work/protocol'
-import { writeFileDurably } from '../session/files'
+import { removeDurably, writeFileDurably } from '../session/files'
 
 /**
  * Persistent Company Work custody lock, home path derivation, Personal exclusion,
@@ -68,20 +68,20 @@ export function companyWorkHomePath(homeDir: string, homeId: string): string {
 
 /**
  * Fail-closed check for whether a company custody lock exists in this OS account.
- * Returns `true` if `custody.json` exists OR if stat fails with any error other than `ENOENT`/`ENOTDIR`
+ * Returns `true` if `custody.json` exists OR if stat fails with any error other than `ENOENT`
  * (e.g. `EACCES`), ensuring Personal Work is never admitted when custody state is uncertain.
  */
 export function hasCompanyCustodyLock(homeDir: string = homedir()): boolean {
   const path = companyWorkCustodyLockPath(homeDir)
 
   try {
-    statSync(path)
+    lstatSync(path)
 
     return true
   } catch (error) {
     const code = (error as NodeJS.ErrnoException | null)?.code
 
-    if (code === 'ENOENT' || code === 'ENOTDIR') {
+    if (code === 'ENOENT') {
       return false
     }
 
@@ -97,21 +97,14 @@ export function hasCompanyCustodyLock(homeDir: string = homedir()): boolean {
 export function readCompanyCustodyLock(homeDir: string = homedir()): CompanyWorkCustodyReadResult {
   const path = companyWorkCustodyLockPath(homeDir)
 
-  if (!existsSync(path)) {
-    try {
-      statSync(path)
-    } catch (error) {
-      const code = (error as NodeJS.ErrnoException | null)?.code
-
-      if (code === 'ENOENT' || code === 'ENOTDIR') {
-        return { status: 'absent' }
-      }
-
-      return { status: 'corrupt', reason: `stat_${code ?? 'error'}` }
-    }
+  if (!hasCompanyCustodyLock(homeDir)) {
+    return { status: 'absent' }
   }
 
   try {
+    if (!lstatSync(path).isFile()) {
+      return { status: 'corrupt', reason: 'not_regular_file' }
+    }
     const raw = readFileSync(path, 'utf8')
     const parsedJson = JSON.parse(raw) as unknown
     const parsed = CompanyWorkCustodyLockSchema.safeParse(parsedJson)
@@ -162,55 +155,33 @@ export function removeCompanyCustodyLockAfterConfirmedErase(
 
   const current = readCompanyCustodyLock(homeDir)
 
-  if (current.status === 'present' && current.lock.homeId !== confirmation.homeId) {
+  if (current.status === 'corrupt' || (current.status === 'present' && current.lock.homeId !== confirmation.homeId)) {
     throw new Error('company_work_custody_home_mismatch')
   }
 
-  const filePath = companyWorkCustodyLockPath(homeDir)
-
-  try {
-    unlinkSync(filePath)
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException | null)?.code !== 'ENOENT') {
-      throw error
-    }
-  }
+  removeDurably(companyWorkCustodyLockPath(homeDir))
 }
 
 // ---------------------------------------------------------------------------
 // Mandatory Company Profile & Digest Check (§4.3 P0-6)
 // ---------------------------------------------------------------------------
 
-export interface CompanyWorkManagedProfile {
-  schemaVersion: 1
-  organization: true
-  maxRuntimeMode: 'approval-required'
-  webhookTasks: false
-  browserCookieImport: false
-  previewTunnel: false
-  allowedDrivers: readonly ['acpRegistry']
-}
-
-export const COMPANY_WORK_MANDATORY_PROFILE: Readonly<CompanyWorkManagedProfile> = Object.freeze({
+// Work decodes the native ManagedPolicyDocument with excess fields rejected.
+export const COMPANY_WORK_MANDATORY_PROFILE = Object.freeze({
   schemaVersion: 1,
-  organization: true,
-  maxRuntimeMode: 'approval-required',
-  webhookTasks: false,
-  browserCookieImport: false,
-  previewTunnel: false,
-  allowedDrivers: Object.freeze(['acpRegistry'] as const)
-})
-
-export function buildCompanyWorkProfile(): CompanyWorkManagedProfile {
-  return {
-    schemaVersion: 1,
-    organization: true,
+  organization: 'Atum Company Work',
+  limits: Object.freeze({
     maxRuntimeMode: 'approval-required',
     webhookTasks: false,
     browserCookieImport: false,
     previewTunnel: false,
-    allowedDrivers: ['acpRegistry']
-  }
+    providers: Object.freeze({ allowedDrivers: Object.freeze(['acpRegistry'] as const) })
+  })
+})
+export type CompanyWorkManagedProfile = typeof COMPANY_WORK_MANDATORY_PROFILE
+
+export function buildCompanyWorkProfile(): CompanyWorkManagedProfile {
+  return COMPANY_WORK_MANDATORY_PROFILE
 }
 
 /** Deterministic SHA-256 hex digest of the canonical company profile JSON. */

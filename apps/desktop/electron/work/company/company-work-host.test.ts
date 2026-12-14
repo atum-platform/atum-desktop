@@ -219,6 +219,7 @@ describe('D1-host: Custody lock, Personal exclusion & Company profile', () => {
         resources: '/tmp/resources',
         companyId: COMPANY_ID,
         companyProjectId: PROJECT_ID,
+        workProjectId: 'proj_company_01',
         designationId: DESIGNATION_ID,
         designationEpoch: 1,
         homeId: HOME_ID,
@@ -233,7 +234,18 @@ describe('D1-host: Custody lock, Personal exclusion & Company profile', () => {
 
       expect(config.planProviderDefaults).toEqual({})
       expect((config.environment as Record<string, string>).ATUM_WORK_PHONE_DOOR).toBeUndefined()
-      expect((config.environment as Record<string, string>).ATUM_COMPANY_WORK_MODE).toBe('1')
+      const launch = config.environment as Record<string, string>
+      expect(launch.ATUM_COMPANY_MODE).toBe('1')
+      expect(launch.ATUM_COMPANY_WORK_PROJECT_ID).toBe('proj_company_01')
+      expect(launch.ATUM_COMPANY_CONNECTOR_TOKEN).toBe('company-connector-only')
+      expect(JSON.parse(launch.ATUM_COMPANY_PROFILE_JSON)).toMatchObject({
+        organization: expect.any(String),
+        limits: { maxRuntimeMode: 'approval-required', providers: { allowedDrivers: ['acpRegistry'] } }
+      })
+      expect(JSON.parse(launch.ATUM_COMPANY_LAUNCH_ENV_JSON)).toMatchObject({
+        ATUM_MANAGED_MODEL_PROXY_TOKEN: 'company-local-proxy-only'
+      })
+      expect(config.profileSource).toBe('/tmp/resources/runtime/hermes-agent/acp_adapter/profiles')
       expect(validateSystemPolicyForCompanyWork({ connectEnabled: false })).toEqual({
         allowed: false,
         reason: 'policy_forbids_connect'
@@ -295,6 +307,7 @@ describe('D1-host: Connector endpoints (/company-admission, /company-scope, /com
 
     const getContext = () => ({
       issuer: ISSUER,
+      homeId: HOME_ID,
       company: COMPANY_ID,
       hostDeviceServiceId: HOST_DEVICE_ID,
       hostEnrollmentEpoch: 3,
@@ -336,6 +349,7 @@ describe('D1-host: Connector endpoints (/company-admission, /company-scope, /com
 
     const handlers = createCompanyWorkConnectorHandlers({
       isEnabled: () => true,
+      runCeilingMicroProtons: () => 500_000,
       getContext,
       jwks,
       scopeHub,
@@ -421,6 +435,8 @@ describe('D1-host: Connector endpoints (/company-admission, /company-scope, /com
         body: JSON.stringify({ assertion: makeReadJwt() })
       })
       expect(admitOk.status).toBe(200)
+      expect((await fetch(`${baseUrl}/company-admission`, { headers: authHeaders })).status).toBe(404)
+      expect((await fetch(`${baseUrl}/company-scope?after=1&after=2`, { headers: authHeaders })).status).toBe(400)
       const admitBody = (await admitOk.json()) as { admitted: boolean; authority: string }
       expect(admitBody.admitted).toBe(true)
       expect(admitBody.authority).toBe('reply')
@@ -638,32 +654,38 @@ describe('D1-host: Connector endpoints (/company-admission, /company-scope, /com
       platformNowSec = 1797200010
 
       // 5. /company-run-open: overlapping retries serialized by per-run mutex, highest grantGeneration retained
-      const [open1, open2] = await Promise.all([
-        fetch(`${baseUrl}/company-run-open`, {
+      const open = () => fetch(`${baseUrl}/company-run-open`, {
           method: 'POST',
           headers: authHeaders,
           body: JSON.stringify({
-            thread: 'thr_company_01',
-            run: 'run_cw_01',
-            origin: { kind: 'host_local' },
-            ceilingMicroProtons: 500_000
+            designation: DESIGNATION_ID,
+            designationEpoch: 2,
+            homeId: HOME_ID,
+            threadId: 'thr_company_01',
+            runId: 'run_cw_01',
+            origin: { kind: 'host_local' }
           })
-        }),
-        fetch(`${baseUrl}/company-run-open`, {
-          method: 'POST',
-          headers: authHeaders,
-          body: JSON.stringify({
-            thread: 'thr_company_01',
-            run: 'run_cw_01',
-            origin: { kind: 'host_local' },
-            ceilingMicroProtons: 500_000
-          })
-        })
-      ])
+      })
+      const [open1, open2] = await Promise.all([open(), open()])
       expect(open1.status).toBe(200)
       expect(open2.status).toBe(200)
+      expect(await open1.json()).toEqual({
+        allowed: true, reservationId: 'cf111111-1111-4111-8111-a11111111111', grantGeneration: 1
+      })
       expect(maxConcurrentRunOpens).toBe(1)
       expect(runGrants.peekGrant(DESIGNATION_ID, 'run_cw_01')?.grantGeneration).toBe(2)
+      const refresh = () => runGrants.reissueAfterSuperseded(DESIGNATION_ID, 'run_cw_01', 2)
+      const refreshed = await Promise.all([refresh(), refresh()])
+      expect(refreshed.map(g => g?.grantGeneration)).toEqual([3, 3])
+      expect(runOpenCalls).toBe(3)
+      const queue = () => runGrants.openRun({
+        thread: 'thr_company_01', run: 'run_cw_01', origin: { kind: 'host_local' }, ceilingMicroProtons: 500_000
+      })
+      const queued = Promise.allSettled([queue(), queue()])
+      runGrants.dropAllGrants()
+      expect((await queued).every(r => r.status === 'rejected')).toBe(true)
+      expect(runOpenCalls).toBe(3)
+      expect(runGrants.peekGrant(DESIGNATION_ID, 'run_cw_01')).toBeUndefined()
     } finally {
       await server.close()
     }
@@ -749,7 +771,7 @@ describe('D1-host: Company Model Proxy (zero bearer, grant_superseded single ret
         headers: {
           authorization: `Bearer ${proxy.localProxyKey}`,
           'content-type': 'application/json',
-          'x-atum-work-session-id': 'acp-sess-1',
+          'x-atum-session-id': 'acp-sess-1',
           cookie: 'session=should-be-stripped',
           'x-atum-principal': 'should-be-stripped'
         },
@@ -971,6 +993,8 @@ describe('D1-host: Personal floor read (R4-2) & 7 -> 8 drain-then-accept recover
     expect(controller.canOpenPersonalWork()).toBe(false)
 
     // Complete fresh owner acceptance at epoch 8:
+    await expect(controller.completeFreshAcceptance(HOST_DEVICE_ID, {})).rejects.toThrow('work_floor_enrollment_required')
+    expect(controller.canOpenPersonalWork()).toBe(false)
     const enrolled = await controller.completeFreshAcceptance(HOST_DEVICE_ID, {
       enrollWithFreshAcceptance: async ({ routeEpoch }) => {
         order.push(`enroll:${routeEpoch}`)
@@ -1009,6 +1033,50 @@ describe('D1-host: Personal floor read (R4-2) & 7 -> 8 drain-then-accept recover
 })
 
 describe('D1-host: CompanyWorkHostRuntime capability fail-closed, designation, sync, seal & unseal', () => {
+  it('retains accepted custody and the home if acquiring the first link fails', async () => {
+    const homeDir = makeTempDir('atum-cw-link-')
+    const hostKey = createSoftwareDeviceSigner()
+    const envAuth = createEd25519Authority()
+    const runtime = new CompanyWorkHostRuntime({
+      homeDir,
+      isEnabled: () => true,
+      platformOrigin: () => ISSUER,
+      deviceIdentity: () => ({ deviceServiceId: HOST_DEVICE_ID, enrollmentEpoch: 3 }),
+      deviceSigner: () => hostKey.signer,
+      capabilities: () => ({
+        schemaVersion: 1,
+        companies: { [COMPANY_ID]: { contract: COMPANY_WORK_CONTRACT, entitled: true, enabled: true, allowOnce: false } }
+      }),
+      readLocalEnvironment: async ({ expectedProfileDigest }) => ({
+        environmentId: ENV_ID, environmentKeyPem: envAuth.pem, reportedProfileDigest: expectedProfileDigest
+      }),
+      callPlatform: async (_, body) => ({
+        designation: {
+          id: DESIGNATION_ID, epoch: 1, agen: 1, homeId: (body.request as { homeId: string }).homeId,
+          company: COMPANY_ID, companyProject: PROJECT_ID, state: 'active', memberAuthority: 'reply'
+        },
+        resumed: false, recordedAt: '2026-12-14T01:00:00Z'
+      }),
+      acquireCompanyLink: async () => { throw new Error('link_down') }
+    })
+
+    try {
+      await expect(runtime.designateFirst({
+        company: COMPANY_ID, companyProject: PROJECT_ID, workProjectId: 'proj_company_01',
+        workspaceDigest: WORKSPACE_DIGEST, rootDigest: ROOT_DIGEST,
+        custodyAttestation: COMPANY_WORK_CUSTODY_ATTESTATION
+      })).rejects.toThrow('link_down')
+      const custody = readCompanyCustodyLock(homeDir)
+      expect(custody).toMatchObject({ status: 'present', lock: { state: 'sealed', designation: DESIGNATION_ID } })
+      if (custody.status === 'present') {
+        expect(existsSync(companyWorkHomePath(homeDir, custody.lock.homeId))).toBe(true)
+      }
+      expect(runtime.companyConnectorUrl).toBeUndefined()
+    } finally {
+      await runtime.dispose()
+    }
+  })
+
   it('fails closed when capability is OFF, allows rollout-exempt cleanup & floor reads, and handles full designate -> sync -> seal -> unseal flow when ON', async () => {
     const homeDir = makeTempDir('atum-cw-runtime-')
     const accountRoot = makeTempDir('atum-cw-acct-')
@@ -1191,6 +1259,13 @@ describe('D1-host: CompanyWorkHostRuntime capability fail-closed, designation, s
       expect(runtime.snapshot().hostMode).toBe('active')
       expect(runtime.snapshot().designation?.epoch).toBe(2)
       expect(runtime.companyConnectorUrl).toMatch(/^http:\/\/127\.0\.0\.1:/u)
+      const scope = await runtime.connectorHandlers.waitScope(0, 0)
+      expect(scope.changed).toBe(true)
+      const delayedSync = expect(runtime.syncNow()).rejects.toThrow('host_suspended')
+      await runtime.seal()
+      await delayedSync
+      expect(runtime.companyConnectorUrl).toBeUndefined()
+      expect(runtime.snapshot().hostMode).toBe('sealed')
     } finally {
       await runtime.dispose()
       vi.restoreAllMocks()
@@ -1473,6 +1548,15 @@ describe('D1-host: CompanyWorkHostRuntime capability fail-closed, designation, s
     expect(listCleanupJournals(homeDir)[0]?.state).toBe('erasing')
 
     // Next startup recovers cleanly, deletes ONLY companyHome, submits signed receipt, removes custody lock:
+    const wrongClaimant = new CompanyWorkCleanupController({
+      homeDir,
+      sealLocalRuntime: async () => undefined,
+      claimantSigner: () => claimantKey.signer,
+      claimantDevice: () => ({ deviceServiceId: HOST_DEVICE_ID, enrollmentEpoch: 2 }),
+      callPlatform
+    })
+    expect(await wrongClaimant.recoverPendingJournals()).toMatchObject([{ outcome: 'deferred' }])
+    expect(existsSync(companyHome)).toBe(true)
     const recoveryCtrl = new CompanyWorkCleanupController({
       homeDir,
       sealLocalRuntime: async () => undefined,

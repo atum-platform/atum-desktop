@@ -22,10 +22,13 @@ const isPersonalProxyFile = rel =>
   rel === 'apps/desktop/electron/matrix/managed-model.ts'
 
 const isCompanyWorkFile = rel =>
+  rel.startsWith('apps/desktop/src/matrix/company-work/') ||
+  rel === 'apps/desktop/src/matrix/company-work.tsx' ||
   rel.startsWith('apps/desktop/electron/work/company/') ||
   rel.startsWith('apps/desktop/shared/company-work/')
 
 const isTeamSpaceUiFile = rel =>
+  rel === 'apps/desktop/src/matrix/team-space-sidebar.tsx' ||
   rel === 'apps/desktop/src/matrix/company-workspace.tsx' ||
   rel.startsWith('apps/desktop/src/matrix/company-workspace/') ||
   rel.startsWith('apps/desktop/src/matrix/team-space/')
@@ -35,7 +38,7 @@ function checkSpaceWorkIsolation(importerRel, targetRel) {
   const importerIsTest = /\.(?:test|spec)\.[cm]?[jt]sx?$/u.test(importerRel)
   if (importerIsTest) return null
 
-  if (isPersonalWorkFile(importerRel)) {
+  if (isPersonalWorkFile(importerRel) || isPersonalProxyFile(importerRel)) {
     if (isCompanyWorkFile(targetRel) || isTeamSpaceUiFile(targetRel)) {
       return `personal-work -> company-work isolation violation: ${importerRel} imports ${targetRel}`
     }

@@ -1502,6 +1502,10 @@ export function evaluateCompanyWorkMatrixAction(
   caller: CompanyWorkCallerProfile,
   action: CompanyWorkMatrixAction
 ): CompanyWorkActionVerdict {
+  if (action === 'allow_once' || action === 'answer_question') {
+    return { allowed: false, reason: 'kind_not_enabled' }
+  }
+
   if (
     caller.principalKind !== 'human' ||
     !caller.humanActive ||
@@ -1534,10 +1538,6 @@ export function evaluateCompanyWorkMatrixAction(
     }
 
     return { allowed: true, effectiveAuthority: null }
-  }
-
-  if (action === 'allow_once' || action === 'answer_question') {
-    return { allowed: false, reason: 'kind_not_enabled' }
   }
 
   if (action === 'host_only_controls') {

@@ -420,10 +420,14 @@ def main():
             path = Path(spec["gateway"]["HERMES_HOME"]) / "config.yaml"
             path.write_text(yaml.safe_dump(owner), encoding="utf-8")
             path.chmod(0o600)
-            instances = work_provider_instances(
-                settings.get("providerInstances", {}), spec["planProviderDefaults"],
-                spec["settings"]["providerInstances"],
-            )
+            if spec.get("companyMode", {}).get("enabled"):
+                # Company homes have no personal defaults or saved provider instances.
+                instances = {"atum-managed": spec["settings"]["providerInstances"]["atum-managed"]}
+            else:
+                instances = work_provider_instances(
+                    settings.get("providerInstances", {}), spec["planProviderDefaults"],
+                    spec["settings"]["providerInstances"],
+                )
             continuation = spec.pop('continuation', False)
             settings.update(spec["settings"])
             if spec.get('trial') and not continuation:

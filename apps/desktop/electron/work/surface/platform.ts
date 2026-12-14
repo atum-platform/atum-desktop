@@ -43,6 +43,7 @@ export interface DeviceServicePlatformOptions {
   bearer(request?: DeviceServiceBearerRequest): Promise<string>
   /** Optional `Atum-Work-Floor: 1` negotiation for versioned Personal floor refusals (§4.4). */
   negotiateWorkFloor?: boolean
+  onWorkFloorRefusal?(minimumAcceptanceEpoch: number): void
   fetch?: typeof fetch
 }
 
@@ -65,7 +66,7 @@ export function deviceServiceCall(options: DeviceServicePlatformOptions) {
           'content-type': 'application/json',
           authorization: `Bearer ${bearer}`,
           ...(nativePlanOperations.has(operation) ? { 'x-atum-work-opencode-go': '1' } : {}),
-          ...(options.negotiateWorkFloor ? { 'Atum-Work-Floor': '1' } : {}),
+          ...(options.negotiateWorkFloor && operation !== 'work_t3_mcp_clear' ? { 'Atum-Work-Floor': '1' } : {}),
           ...(operation === 'work_selection_read' || operation === 'work_selection_set'
             ? { 'x-atum-work-selection-effort': '2', 'x-atum-work-selection-device': '1' } : {})
         },
@@ -94,7 +95,10 @@ export function deviceServiceCall(options: DeviceServicePlatformOptions) {
             details?: { reason?: unknown; minimumAcceptanceEpoch?: unknown } | null
           }
 
-          if (
+          if (operation.startsWith('company_work_') && response.status === 409 &&
+              (payload?.error === 'cleanup_superseded' || payload?.details?.reason === 'cleanup_superseded')) {
+            code = 'cleanup_superseded'
+          } else if (
             payload &&
             typeof payload === 'object' &&
             response.status === 403 &&
@@ -128,6 +132,9 @@ export function deviceServiceCall(options: DeviceServicePlatformOptions) {
         }
       }
 
+      if (minimumAcceptanceEpoch !== undefined && operation !== 'work_floor_read') {
+        options.onWorkFloorRefusal?.(minimumAcceptanceEpoch)
+      }
       throw Object.assign(new Error(`device_services_${response.status}`), {
         status: response.status,
         ...(code ? { code } : {}),

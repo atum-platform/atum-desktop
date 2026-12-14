@@ -4,8 +4,7 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
-  rmSync,
-  unlinkSync
+  rmSync
 } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
@@ -27,7 +26,7 @@ import {
   isCompanyWorkUuid
 } from '../../../shared/company-work/protocol'
 import type { DeviceSigner } from '../../matrix/device/device-key'
-import { writeFileDurably } from '../session/files'
+import { removeDurably, writeFileDurably } from '../session/files'
 
 import {
   randomCompanyWorkNonce,
@@ -142,7 +141,14 @@ export function listCleanupJournals(homeDir: string = homedir()): CompanyWorkCle
 
   const results: CompanyWorkCleanupJournal[] = []
 
-  for (const name of readdirSync(dir)) {
+  let names: string[]
+  try {
+    names = readdirSync(dir)
+  } catch {
+    // An unavailable directory leaves custody in place. Retry on the next activation.
+    return []
+  }
+  for (const name of names) {
     if (!CLEANUP_JOURNAL_FILE_RE.test(name)) {
       continue
     }
@@ -152,7 +158,7 @@ export function listCleanupJournals(homeDir: string = homedir()): CompanyWorkCle
         JSON.parse(readFileSync(join(dir, name), 'utf8'))
       )
 
-      if (parsed.success) {
+      if (parsed.success && name === basename(companyWorkCleanupJournalPath(homeDir, parsed.data.claimId))) {
         results.push(parsed.data)
       }
     } catch {
@@ -164,15 +170,7 @@ export function listCleanupJournals(homeDir: string = homedir()): CompanyWorkCle
 }
 
 export function removeCleanupJournal(homeDir: string, claimId: string): void {
-  const filePath = companyWorkCleanupJournalPath(homeDir, claimId)
-
-  try {
-    unlinkSync(filePath)
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException | null)?.code !== 'ENOENT') {
-      throw error
-    }
-  }
+  removeDurably(companyWorkCleanupJournalPath(homeDir, claimId))
 }
 
 /**
@@ -335,6 +333,11 @@ export class CompanyWorkCleanupController {
       throw Object.assign(new Error('device_not_registered'), { status: 403, code: 'device_not_registered' })
     }
 
+    const custody = readCompanyCustodyLock(this.homeDir)
+    if (custody.status !== 'present' || custody.lock.homeId !== input.homeId ||
+        custody.lock.designation !== input.designation) {
+      throw new Error('company_work_custody_home_mismatch')
+    }
     // Always seal runtime before claiming cleanup.
     await this.sealLocally()
 
@@ -441,6 +444,16 @@ export class CompanyWorkCleanupController {
   > {
     let journal = initialJournal
 
+    const claimant = this.options.claimantDevice()
+    if (claimant?.deviceServiceId !== journal.claimantDeviceServiceId ||
+        claimant.enrollmentEpoch !== journal.claimantEnrollmentEpoch) {
+      throw new Error('company_work_cleanup_claimant_mismatch')
+    }
+    const signer = this.options.claimantSigner()
+    if (!journal.signedReceipt && !signer) {
+      throw new Error('device_not_registered')
+    }
+
     // Always ensure runtime is stopped before doing any erase or seal work.
     await this.options.sealLocalRuntime()
 
@@ -452,9 +465,11 @@ export class CompanyWorkCleanupController {
       if (journal.state === 'claimed' || journal.state === 'erasing') {
         const custody = readCompanyCustodyLock(this.homeDir)
 
-        if (custody.status === 'present' && custody.lock.homeId === journal.homeId) {
-          writeCompanyCustodyLock({ ...custody.lock, state: 'erasing' }, this.homeDir)
+        if (custody.status !== 'present' || custody.lock.homeId !== journal.homeId ||
+            custody.lock.designation !== journal.designation) {
+          throw new Error('company_work_custody_home_mismatch')
         }
+        writeCompanyCustodyLock({ ...custody.lock, state: 'erasing' }, this.homeDir)
 
         const digest = computeCompanyHomeSummaryDigest(this.homeDir, journal.homeId, 'erase')
 
@@ -466,8 +481,6 @@ export class CompanyWorkCleanupController {
         this.options.onJournalTransition?.('erasing', journal)
 
         deleteAuthorizedCompanyHomeDir(this.homeDir, journal.homeId, journal)
-
-        const signer = this.options.claimantSigner()
 
         if (!signer) {
           throw Object.assign(new Error('device_not_registered'), {
@@ -500,8 +513,6 @@ export class CompanyWorkCleanupController {
       }
     } else if (!journal.signedReceipt) {
       // Seal claim: NEVER deletes home; produces a signed seal receipt.
-      const signer = this.options.claimantSigner()
-
       if (!signer) {
         throw Object.assign(new Error('device_not_registered'), {
           status: 403,
@@ -546,6 +557,7 @@ export class CompanyWorkCleanupController {
         !parsedReceipt.success ||
         parsedReceipt.data.claimId !== journal.claimId ||
         parsedReceipt.data.homeId !== journal.homeId ||
+        parsedReceipt.data.designation !== journal.designation ||
         parsedReceipt.data.transition !== journal.transition ||
         parsedReceipt.data.kind !== journal.kind
       ) {

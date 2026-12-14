@@ -344,7 +344,7 @@ export class WorkHost {
           this.backendToken = undefined
           this.options.revokeCredentials()
         },
-        current: () => sameAccount(account, this.options.account())
+        current: () => sameAccount(account, this.options.account()) && !this.companyCustodyLocked() && !this.companyBinding
       })
     }
     const incarnation = await this.binding.process.start(input)
@@ -420,6 +420,9 @@ export class WorkHost {
     }
 
     if (enabled) {
+      if (this.companyCustodyLocked() || this.companyBinding) {
+        throw new Error(COMPANY_WORK_CUSTODY_LOCKED_ERROR)
+      }
       try {
         unlinkSync(disabledMarker(account))
       } catch (error) {

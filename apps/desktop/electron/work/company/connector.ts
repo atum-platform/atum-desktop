@@ -42,7 +42,7 @@ import {
 
 /**
  * Localhost-bound Company Work connector endpoints (§4.5, §6.1, §6.3, §6.4, §7.3, §12):
- * - `GET` / `POST /company-admission`
+ * - `POST /company-admission`
  * - `GET /company-scope?after=<n>[&wait=<0..25>]`
  * - `POST /company-redeem`
  * - `POST /company-run-open`
@@ -71,7 +71,6 @@ interface ScopeWaiter {
  */
 export class CompanyWorkScopeHub {
   private generationValue = 1
-  private closed = false
   private readonly waiters = new Set<ScopeWaiter>()
 
   generation(): number {
@@ -99,10 +98,6 @@ export class CompanyWorkScopeHub {
   ): Promise<{ scope: number; changed: boolean }> {
     if (!Number.isSafeInteger(after) || after < 0) {
       return Promise.reject(new TypeError('invalid_scope_after'))
-    }
-
-    if (this.closed) {
-      return Promise.resolve({ scope: this.generationValue, changed: false })
     }
 
     if (this.generationValue > after) {
@@ -147,11 +142,7 @@ export class CompanyWorkScopeHub {
   }
 
   close(): void {
-    if (this.closed) {
-      return
-    }
-
-    this.closed = true
+    // Wake the retired connector's waiters. A later signed sync reuses this hub.
     this.generationValue += 1
     const current = this.generationValue
 
@@ -290,6 +281,7 @@ export interface CompanyWorkHostContext {
   environmentId: string
   designationId: string
   designationEpoch: number
+  homeId?: string
   agen: number
   state: 'active' | 'suspended' | 'released' | 'abandoned' | 'erased'
   /** Age of last successful sync in seconds, or null if never synced. */
@@ -392,7 +384,6 @@ export class CompanyWorkRunGrantManager {
   private readonly terminalRuns = new Map<string, 'closing' | 'settled' | 'superseded'>()
   private readonly lastInputs = new Map<string, CompanyRunOpenInput>()
   private readonly mutexTail = new Map<string, Promise<unknown>>()
-  private readonly inFlightCount = new Map<string, number>()
   private epochGeneration = 0
 
   constructor(private readonly options: CompanyWorkRunGrantManagerOptions) {}
@@ -412,10 +403,8 @@ export class CompanyWorkRunGrantManager {
   /** Return current grant for `run`, waiting on any in-flight run-open mutex first (§7.3). */
   async waitForGrant(designationId: string, run: string): Promise<ActiveCompanyRunGrant | null> {
     const k = this.key(designationId, run)
-    const pending = this.mutexTail.get(k)
-
-    if (pending) {
-      await pending.catch(() => undefined)
+    while (this.mutexTail.has(k)) {
+      await this.mutexTail.get(k)
     }
 
     if (this.terminalRuns.has(k)) {
@@ -447,23 +436,22 @@ export class CompanyWorkRunGrantManager {
 
     const k = this.key(ctx.designationId, input.run)
     const prev = this.mutexTail.get(k) ?? Promise.resolve()
-    this.inFlightCount.set(k, (this.inFlightCount.get(k) ?? 0) + 1)
+    const generation = this.epochGeneration
+    const runPromise = prev.then(() => {
+      const current = this.options.getContext()
 
-    const runPromise = prev
-      .catch(() => undefined)
-      .then(() => this.executeOpenRun(input))
+      if (generation !== this.epochGeneration || current?.designationId !== ctx.designationId ||
+          current.designationEpoch !== ctx.designationEpoch || this.terminalRuns.has(k)) {
+        throw Object.assign(new Error('host_suspended'), { status: 403, code: 'host_suspended' })
+      }
 
-    const tracked = runPromise.finally(() => {
-      const remaining = (this.inFlightCount.get(k) ?? 1) - 1
+      return this.executeOpenRun(input)
+    })
 
-      if (remaining <= 0) {
-        this.inFlightCount.delete(k)
-
-        if (this.mutexTail.get(k) === tracked) {
-          this.mutexTail.delete(k)
-        }
-      } else {
-        this.inFlightCount.set(k, remaining)
+    // Only the caller receives the rejection. The queue tail must always settle successfully.
+    const tracked = runPromise.catch(() => undefined).finally(() => {
+      if (this.mutexTail.get(k) === tracked) {
+        this.mutexTail.delete(k)
       }
     })
 
@@ -482,10 +470,20 @@ export class CompanyWorkRunGrantManager {
     supersededGeneration: number
   ): Promise<ActiveCompanyRunGrant | null> {
     const k = this.key(designationId, run)
+    // Join an already queued refresh instead of invalidating its replacement grant.
+    if (this.mutexTail.has(k)) {
+      const pending = await this.waitForGrant(designationId, run)
+
+      return pending && pending.grantGeneration > supersededGeneration ? pending : null
+    }
+
     const existing = this.grants.get(k)
 
-    // Another concurrent caller already refreshed past `supersededGeneration`.
-    if (existing && existing.grantGeneration > supersededGeneration) {
+    if (!existing || this.terminalRuns.has(k)) {
+      return null
+    }
+
+    if (existing.grantGeneration > supersededGeneration) {
       return existing
     }
 
@@ -562,7 +560,6 @@ export class CompanyWorkRunGrantManager {
     }
 
     const k = this.key(ctx.designationId, input.run)
-    this.lastInputs.set(k, input)
 
     const bodyWithoutProof = {
       thread: input.thread,
@@ -582,6 +579,10 @@ export class CompanyWorkRunGrantManager {
       iat: this.options.nowSeconds?.()
     })
 
+    if (this.epochGeneration !== startEpochGen || this.terminalRuns.has(k)) {
+      throw new Error('host_suspended')
+    }
+
     const raw = await this.options.callPlatform('company_work_run_open', {
       ...bodyWithoutProof,
       hostProof
@@ -593,9 +594,8 @@ export class CompanyWorkRunGrantManager {
       throw Object.assign(new Error('unavailable'), { status: 503, code: 'unavailable' })
     }
 
-    if (this.epochGeneration !== startEpochGen) {
-      // Sealed or dropped while in-flight: do not retain grant!
-      return parsed.data
+    if (this.epochGeneration !== startEpochGen || this.terminalRuns.has(k)) {
+      throw new Error('host_suspended')
     }
 
     if (parsed.data.state !== 'open') {
@@ -608,6 +608,7 @@ export class CompanyWorkRunGrantManager {
     const existing = this.grants.get(k)
 
     if (!existing || parsed.data.grantGeneration >= existing.grantGeneration) {
+      this.lastInputs.set(k, input)
       this.grants.set(k, {
         designationId: ctx.designationId,
         designationEpoch: ctx.designationEpoch,
@@ -674,7 +675,7 @@ export type CompanyRedeemResult =
     }
 
 export type CompanyRunOpenEndpointResult =
-  | { ok: true; answer: CompanyWorkRunOpenResponse }
+  | { ok: true; answer: { allowed: true; reservationId: string; grantGeneration: number } }
   | { ok: false; status: number; error: string }
 
 export interface CompanyWorkConnectorHandlers {
@@ -692,6 +693,8 @@ export interface CompanyWorkConnectorHandlers {
 
 export interface CreateCompanyWorkConnectorHandlersOptions {
   isEnabled?(): boolean
+  /** W1a supplies the binding and origin. Only the host knows the company task limit. */
+  runCeilingMicroProtons?(): number | undefined
   getContext(): CompanyWorkHostContext | undefined
   jwks: CompanyWorkJwksCache
   scopeHub: CompanyWorkScopeHub
@@ -820,6 +823,10 @@ export function createCompanyWorkConnectorHandlers(
           lastSyncAgeSeconds: currentCtx.lastSyncAgeSeconds
         })
 
+      ctx = options.getContext()
+      if (!ctx || ctx.state !== 'active') {
+        return { ok: false, status: 503, error: 'authority_unavailable' }
+      }
       let check = evaluate(ctx)
 
       // §6.1: Higher designation.epoch or agen makes the host sync ONCE and compare again.
@@ -872,10 +879,6 @@ export function createCompanyWorkConnectorHandlers(
     },
 
     async redeem(input, signal) {
-      if (!isEnabled()) {
-        return { ok: false, status: 403, error: 'capability_off' }
-      }
-
       // Gate G-ACP HOLD: strictly refuse AllowOnce and Answer with 403 kind_not_enabled.
       if (input.kind === 'AllowOnce' || input.kind === 'Answer') {
         return {
@@ -883,6 +886,10 @@ export function createCompanyWorkConnectorHandlers(
           status: COMPANY_WORK_G_ACP_DECISION.refusalStatus,
           error: COMPANY_WORK_G_ACP_DECISION.refusalCode
         }
+      }
+
+      if (!isEnabled()) {
+        return { ok: false, status: 403, error: 'capability_off' }
       }
 
       if (input.kind !== 'Reply' && input.kind !== 'Deny' && input.kind !== 'Stop') {
@@ -896,7 +903,7 @@ export function createCompanyWorkConnectorHandlers(
       }
 
       const recover = input.recover === true
-      const ctx = options.getContext()
+      let ctx = options.getContext()
 
       if (!ctx) {
         return { ok: false, status: 503, error: 'authority_unavailable' }
@@ -921,6 +928,11 @@ export function createCompanyWorkConnectorHandlers(
       }
 
       const claims = verifiedJwt.claims
+      ctx = options.getContext()
+      if (!ctx || ctx.state !== 'active' || ctx.lastSyncAgeSeconds === null ||
+          ctx.lastSyncAgeSeconds > COMPANY_WORK_LIMITS.hostSyncFreshnessMaxSeconds) {
+        return { ok: false, status: 503, error: 'authority_unavailable' }
+      }
 
       if (claims.purpose !== kind) {
         return { ok: false, status: 400, error: 'bad_signature' }
@@ -1082,7 +1094,24 @@ export function createCompanyWorkConnectorHandlers(
         return { ok: false, status: 400, error: 'bad_signature' }
       }
 
-      const body = rawInput as Record<string, unknown>
+      const gate = rawInput as Record<string, unknown>
+      const ctx = options.getContext()
+
+      if (!ctx?.homeId || gate.homeId !== ctx.homeId || gate.designation !== ctx.designationId ||
+          gate.designationEpoch !== ctx.designationEpoch) {
+        return { ok: false, status: 409, error: 'stale_binding' }
+      }
+
+      const origin = gate.origin as { kind?: unknown; ticket?: unknown } | null
+      const body = {
+        thread: gate.threadId,
+        run: gate.runId,
+        origin: origin?.kind === 'ticket' ? { kind: 'ticket', ticketId: origin.ticket } : origin,
+        ceilingMicroProtons: options.runCeilingMicroProtons?.()
+      }
+      if (body.ceilingMicroProtons === undefined) {
+        return { ok: false, status: 402, error: 'company_payer_unavailable' }
+      }
       const originParsed = CompanyWorkRunOriginSchema.safeParse(body.origin)
 
       if (
@@ -1108,7 +1137,13 @@ export function createCompanyWorkConnectorHandlers(
           ceilingMicroProtons: body.ceilingMicroProtons
         })
 
-        return { ok: true, answer }
+        if (answer.state !== 'open') {
+          return { ok: false, status: 402, error: 'company_payer_unavailable' }
+        }
+
+        return { ok: true, answer: {
+          allowed: true, reservationId: answer.reservationId, grantGeneration: answer.grantGeneration
+        } }
       } catch (error) {
         const refusal = extractPlatformRefusal(error)
 
@@ -1169,8 +1204,7 @@ export class CompanyConnectorHttp {
         return
       }
 
-      const parsedUrl = new URL(req.url ?? '/', 'http://127.0.0.1')
-      const pathname = parsedUrl.pathname
+      const target = req.url ?? ''
 
       const readJsonBody = async (): Promise<{ ok: true; value: unknown } | { ok: false; status: number; error: string }> => {
         const chunks: Buffer[] = []
@@ -1194,11 +1228,8 @@ export class CompanyConnectorHttp {
         }
       }
 
-      if (pathname === '/company-admission' && (req.method === 'GET' || req.method === 'POST')) {
-        let assertion =
-          singleHeader(req.headers['x-atum-company-work-assertion']) ??
-          parsedUrl.searchParams.get('assertion') ??
-          ''
+      if (target === '/company-admission' && req.method === 'POST') {
+        let assertion = singleHeader(req.headers['x-atum-company-work-assertion']) ?? ''
 
         if (!assertion && req.method === 'POST') {
           const parsedBody = await readJsonBody()
@@ -1245,17 +1276,18 @@ export class CompanyConnectorHttp {
         return
       }
 
-      if (pathname === '/company-scope' && req.method === 'GET') {
+      if (target.startsWith('/company-scope?') && req.method === 'GET') {
         if (!this.handlers.isEnabled()) {
           reply(403, { error: 'capability_off' })
 
           return
         }
 
-        const afterParam = parsedUrl.searchParams.get('after')
-        const waitParam = parsedUrl.searchParams.get('wait')
+        const params = new URLSearchParams(target.slice(target.indexOf('?') + 1))
+        const afterParam = params.get('after')
+        const waitParam = params.get('wait')
 
-        if (afterParam === null || !/^[0-9]{1,16}$/u.test(afterParam)) {
+        if (params.size !== (waitParam === null ? 1 : 2) || afterParam === null || !/^[0-9]{1,16}$/u.test(afterParam)) {
           reply(400, { error: 'invalid_request' })
 
           return
@@ -1305,7 +1337,7 @@ export class CompanyConnectorHttp {
         return
       }
 
-      if (pathname === '/company-redeem' && req.method === 'POST') {
+      if (target === '/company-redeem' && req.method === 'POST') {
         const parsedBody = await readJsonBody()
 
         if ('error' in parsedBody) {
@@ -1344,7 +1376,7 @@ export class CompanyConnectorHttp {
         return
       }
 
-      if (pathname === '/company-run-open' && req.method === 'POST') {
+      if (target === '/company-run-open' && req.method === 'POST') {
         const parsedBody = await readJsonBody()
 
         if ('error' in parsedBody) {

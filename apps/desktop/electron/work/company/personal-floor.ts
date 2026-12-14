@@ -152,12 +152,9 @@ export class PersonalFloorRecoveryController {
 
     const belowFloor =
       s.minimumAcceptanceEpoch !== null && s.routeEpoch < s.minimumAcceptanceEpoch
-    const drainRequired =
-      !s.companyHost &&
-      (s.cutoffPending || belowFloor) &&
-      (s.minimumAcceptanceEpoch === null ||
-        s.drainedBelowEpoch === null ||
-        s.drainedBelowEpoch < s.minimumAcceptanceEpoch)
+    const drainRequired = !s.companyHost && (s.cutoffPending || belowFloor ||
+      (s.minimumAcceptanceEpoch !== null && s.acceptance !== 'current' &&
+        (s.drainedBelowEpoch ?? 0) < s.minimumAcceptanceEpoch))
     const freshAcceptanceRequired =
       !s.companyHost &&
       s.minimumAcceptanceEpoch !== null &&
@@ -349,18 +346,26 @@ export class PersonalFloorRecoveryController {
 
     const minEpoch = s.minimumAcceptanceEpoch
 
-    if (minEpoch !== null && (s.drainedBelowEpoch === null || s.drainedBelowEpoch < minEpoch)) {
+    if (s.cutoffPending || (minEpoch !== null && (s.drainedBelowEpoch === null || s.drainedBelowEpoch < minEpoch))) {
       throw new Error('work_floor_drain_required')
+    }
+
+    if (!hooks.enrollWithFreshAcceptance) {
+      throw new Error('work_floor_enrollment_required')
     }
 
     const targetEpoch = minEpoch !== null ? Math.max(s.routeEpoch, minEpoch) : s.routeEpoch
     const acceptedAtMs = this.now()
 
-    await hooks.enrollWithFreshAcceptance?.({
+    await hooks.enrollWithFreshAcceptance({
       deviceServiceId,
       routeEpoch: targetEpoch,
       acceptedAtMs
     })
+
+    if (this.state !== s) {
+      throw new Error('work_floor_changed')
+    }
 
     this.state = {
       ...s,

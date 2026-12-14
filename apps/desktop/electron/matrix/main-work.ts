@@ -170,6 +170,8 @@ export interface MatrixWorkDeps {
   companyWorkFetch?: typeof fetch
   /** Gateway origin for the dedicated company model proxy (never uses personal bearer). */
   companyWorkGatewayOrigin?(): string | undefined
+  companyWorkRunCeilingMicroProtons?(): number | undefined
+  companyWorkMemberErased?(memberRef: string): Promise<void> | void
   /** Optional local company environment identity reader (testing / child startup seam). */
   companyWorkReadLocalEnvironment?(input: {
     homeId: string
@@ -927,6 +929,19 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
     explicitBearer?: Promise<string | undefined>
   ): DeviceServicePlatformOptions => ({
     endpoint,
+    negotiateWorkFloor: true,
+    onWorkFloorRefusal: minimumAcceptanceEpoch => {
+      const active = deps.scope()
+      if (active?.accountKey !== scope.accountKey || active.generation !== scope.generation) {return}
+      const bound = account()
+      const device = deps.deviceServiceId()
+      if (!bound || !device) {return}
+      companyWorkRuntime.observePersonalFloorRefusal(minimumAcceptanceEpoch, currentRouteEpochFor(bound, device))
+      stopT3Mcp()
+      modelKeys.forget()
+      void host.stop().catch(() => deps.log('[atum-work] floor_stop_failed'))
+      void companyWorkRuntime.readPersonalFloor().catch(() => deps.log('[atum-work] floor_read_failed'))
+    },
     bearer: async request => {
       if (explicitBearer && !request?.forceRefresh) {
         if (current?.() === false) {
@@ -1177,9 +1192,11 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
 
   const compileCache = createWorkCompileCache(deps.resources, deps.userData)
   const viewStateRecovery = new WorkViewStateRecovery({ userData: deps.userData })
+  let preparingCompanyHost = false
   const host = new WorkHost({
     canStart: () => !updatePrepared,
-    isCompanyCustodyLocked: () => hasCompanyCustodyLock(deps.home),
+    isCompanyCustodyLocked: () => preparingCompanyHost || hasCompanyCustodyLock(deps.home) ||
+      companyWorkRuntime.personalFloorBlocked(),
     desktopUpdate: deps.desktopUpdate,
     ready: () => {
       if (workStopping || deps.closing()) {return}
@@ -1788,6 +1805,8 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
       }
     },
     gatewayOrigin: deps.companyWorkGatewayOrigin,
+    runCeilingMicroProtons: deps.companyWorkRunCeilingMicroProtons,
+    onMemberErased: deps.companyWorkMemberErased,
     deviceIdentity: () => {
       const deviceServiceId = deps.deviceServiceId()
       const enrollmentEpoch = deps.deviceEnrollmentEpoch()
@@ -1841,6 +1860,24 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
       throw new Error('matrix_company_work_request_invalid')
     }
 
+    if (request.kind === 'designateHost' || request.kind === 'resumeHost') {
+      if (!companyWorkRuntime.isHostCapable(request.company)) {
+        throw new Error('capability_off')
+      }
+      if (preparingCompanyHost) {
+        throw new Error('host_unavailable')
+      }
+      preparingCompanyHost = true
+      try {
+        stopT3Mcp()
+        modelKeys.forget()
+        closeConnector()
+        await host.stop()
+        return await companyWorkRuntime.handleIpcRequest(request)
+      } finally {
+        preparingCompanyHost = false
+      }
+    }
     return companyWorkRuntime.handleIpcRequest(request)
   })
 
@@ -2238,6 +2275,7 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
         (!currentScope || boundBefore.key !== currentScope.accountKey || boundBefore.generation !== currentScope.generation)
       ) {
         // Synchronously clear active phone statement/grants/session BEFORE any async owner lookup on account switch (§7.1).
+        const retireCompany = companyWorkRuntime.retireAccount()
         const done = phoneRuntime.clearForLifecycle('account_switch', {
           deviceServiceId: deps.deviceServiceId(),
           accountKey: boundBefore.key
@@ -2247,6 +2285,7 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
           generation: boundBefore.generation,
           done
         }
+        await retireCompany
       }
 
       // Drain ANY pending S10 work-phone wipe across all account homes under `accountsDir`
@@ -2290,14 +2329,24 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
 
       await resolveOwnerShared()
 
+      if (account() && sameScope(currentScope)) {
+        await companyWorkRuntime.recoverCleanupOnStartup()
+        await companyWorkRuntime.readPersonalFloor().catch(error => {
+          // Unit 2 may not yet be installed. Keep the last known floor across missing routes.
+          if (error?.status !== 404 && error?.status !== 400) {deps.log('[atum-work] floor_read_failed')}
+        })
+      }
+
       await lifecycle.activate()
 
       if (deps.firstRunNeedsWork?.()) {surface.startForFirstRun()}
     },
     beginSignOut: (deviceServiceId = deps.deviceServiceId()) => {
+      void companyWorkRuntime.retireAccount().catch(() => deps.log('[atum-company-work] seal_failed'))
       void fencePhoneForSignOut(deviceServiceId).catch(() => undefined)
     },
     retire: async (deviceServiceId = deps.deviceServiceId()) => {
+      const retireCompany = companyWorkRuntime.retireAccount()
       deps.onWorkEnabledChanged?.(false)
       const scope = deps.scope() ?? owner
       const phoneClear = fencePhoneForSignOut(deviceServiceId)
@@ -2316,7 +2365,7 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
           )
         }
 
-        await phoneClear
+        await Promise.all([phoneClear, retireCompany])
       } finally {
         retiringSignOut = false
         if (signOutFence === currentFence) {
@@ -2343,6 +2392,7 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
         accountKey: bound?.key
       })
       const revoke = Promise.all([
+        companyWorkRuntime.retireAccount(),
         phoneClear,
         Promise.resolve().then(() => bound ? clearT3Mcp(bound, undefined, deviceServiceId) : undefined)
       ]).then(() => undefined)

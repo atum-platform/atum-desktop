@@ -50,9 +50,10 @@ export function resolveCompanySessionActiveRun(
     return undefined
   }
 
-  const db = new DatabaseSync(dbPath, { readOnly: true })
+  let db: DatabaseSync | undefined
 
   try {
+    db = new DatabaseSync(dbPath, { readOnly: true })
     const matches = db
       .prepare(
         `
@@ -80,7 +81,7 @@ export function resolveCompanySessionActiveRun(
   } catch {
     return undefined
   } finally {
-    db.close()
+    db?.close()
   }
 }
 
@@ -195,9 +196,7 @@ export class CompanyWorkModelProxy {
       return
     }
 
-    const parsedUrl = new URL(req.url ?? '/', 'http://127.0.0.1')
-
-    if (req.method !== 'POST' || parsedUrl.pathname !== '/v1/chat/completions') {
+    if (req.method !== 'POST' || req.url !== '/v1/chat/completions') {
       replyJson(404, { error: 'unavailable' })
 
       return
@@ -238,6 +237,7 @@ export class CompanyWorkModelProxy {
 
     // Identify the unique active run for this company home (§7.3).
     const sessionId =
+      singleHeader(req.headers['x-atum-session-id']) ??
       singleHeader(req.headers['x-atum-work-session-id']) ??
       singleHeader(req.headers['x-session-id']) ??
       ''
@@ -264,7 +264,7 @@ export class CompanyWorkModelProxy {
     // Wait on the per-run mutex while a run-open is in flight (§7.3).
     let grant = await this.options.runGrants.waitForGrant(designationId, resolvedRun.runId)
 
-    if (!grant) {
+    if (!grant || grant.thread !== resolvedRun.threadId || this.options.designationId() !== designationId || !this.server) {
       replyJson(402, { error: 'company_payer_unavailable', reason: 'no_active_run_grant' })
 
       return
@@ -276,7 +276,7 @@ export class CompanyWorkModelProxy {
 
     const abort = new AbortController()
     const onClose = () => abort.abort()
-    req.once('close', onClose)
+    res.once('close', onClose)
     this.inflight.add(abort)
 
     try {
@@ -351,7 +351,7 @@ export class CompanyWorkModelProxy {
         replyJson(503, { error: 'company_payer_unavailable', reason: 'gateway_unreachable' })
       }
     } finally {
-      req.removeListener('close', onClose)
+      res.removeListener('close', onClose)
       this.inflight.delete(abort)
     }
   }
@@ -367,6 +367,6 @@ function isGrantSupersededResponse(rawText: string): boolean {
 
     return parsed.error === 'grant_superseded' || parsed.code === 'grant_superseded'
   } catch {
-    return rawText.includes('grant_superseded')
+    return rawText.trim() === 'grant_superseded'
   }
 }
