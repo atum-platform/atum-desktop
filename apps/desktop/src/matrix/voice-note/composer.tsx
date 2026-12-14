@@ -25,7 +25,7 @@ type State =
   | { kind: 'review' | 'sending'; recording: RecordingResult; error?: string; provider?: MatrixVoiceTranscriptionProvider }
 
 /** `beforeSend` (per-chat memory pause, §9.2) may hold a reviewed note: it stays in review, unsent. */
-export function useMatrixVoiceNote(roomId: string, onSent?: () => void, beforeSend?: () => Promise<boolean>) {
+export function useMatrixVoiceNote(roomId: string, onSent?: (eventId: string) => void, beforeSend?: () => Promise<boolean>) {
   const copy = matrixVoiceNoteCopy(useI18n().locale)
   const [state, setState] = useState<State>({ kind: 'idle' })
   const current = useRef<MatrixVoiceRecording | null>(null)
@@ -170,8 +170,8 @@ export function useMatrixVoiceNote(roomId: string, onSent?: () => void, beforeSe
           throw new Error('matrix_voice_send_incomplete')
         }
 
+        onSent?.(result)
         setState({ kind: 'idle' })
-        onSent?.()
       }
     } catch {
       if (id === generation.current) {
