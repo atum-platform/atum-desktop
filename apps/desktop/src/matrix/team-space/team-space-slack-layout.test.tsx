@@ -511,7 +511,14 @@ describe('Team Space’s Slack layout reaches the bot DM and the company “You�
       expect(row.className).not.toContain('items-end')
       expect(row.querySelector('[data-matrix-bubble-column]')).toBeNull()
       expect(row.querySelector('.flex-row-reverse')).toBeNull()
+      // A row's options are one bare "…" at its end, level with its first line: never a floating bar.
+      expect(row.querySelector('[data-matrix-message-toolbar]')).toBeNull()
     }
+
+    const more = ownRow.querySelector<HTMLElement>('[data-matrix-message-more]')!
+    expect(more.dataset.matrixMessageMore).toBe('start')
+    expect(more.previousElementSibling!.className).toContain('flex-1')
+    expect(within(more).getAllByRole('button')).toHaveLength(1)
 
     expect(ownRow.querySelector('[data-team-space-sender]')?.textContent).toContain('Minh')
 
@@ -540,6 +547,8 @@ describe('Team Space’s Slack layout reaches the bot DM and the company “You�
     expect(SLACK_CSS).toContain("[data-team-space-layout] [data-slot='aui_user-message-root'] { align-items: stretch; }")
     expect(SLACK_CSS).toContain("[data-team-space-layout] [data-slot='composer-root'] { width: calc(100% - 2.5rem + 10px);")
     expect(SLACK_CSS).toContain('[data-team-space-layout] { --composer-width: 100%;')
+    expect(SLACK_CSS).toContain('[data-team-space-layout] [data-matrix-message-id] [data-matrix-message-more] { margin-block-start: -0.1875rem;')
+    expect(SLACK_CSS).not.toContain('data-matrix-message-toolbar')
   })
 
   // REQ-DESKTOP-SHELL-POLISH-ISOLATION-01 (owner 2026-12-10): beside the open channel overview the main card's
