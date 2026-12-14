@@ -124,6 +124,7 @@ import { matrixAgentNeedsLocalSetup, matrixAssistantReplySettingsShown } from '.
 import { computerRoom } from '../../shared/matrix-agent-computer'
 import { computerCopy } from '../../shared/matrix-agent-computer-copy'
 import { matrixAgentDeskText } from '../../shared/matrix-agent-desk-copy'
+import { matrixAgentScreenText } from '../../shared/matrix-agent-screen-copy'
 import { matrixAgentStatusText } from '../../shared/matrix-agent-status-copy'
 import { appChatCopy } from '../../shared/matrix-app-chat-copy'
 import {
@@ -193,7 +194,7 @@ import { bindAgentPlansAccount } from './agent-plans-store'
 import { NewAssistantButton } from './agent-roster'
 import { agentScreenNativeRunning } from './agent-screen/native-running'
 import { agentScreenTransport } from './agent-screen/transport'
-import { useAgentScreenStatus } from './agent-screen/use-status'
+import { agentScreenAskEvent, useAgentScreenStatus } from './agent-screen/use-status'
 import { authorizedBotApi, authorizedBotApiRich, botApiAppForMessage, isBotApiRoom, safeBotApiButtonUrl } from './app-bots/bot-api'
 import { type BotApiRichContext, MatrixBotApiRich } from './app-bots/bot-api-rich'
 import { MatrixBotApiKeyboard, MatrixBotApiText, openBotApiButtonLink } from './app-bots/bot-api-text'
@@ -241,7 +242,7 @@ import {
   withAssistantNames
 } from './assistant-card'
 import { useAssistantCardCopy } from './assistant-card/copy'
-import { MatrixAssistantInfoPanel, matrixAssistantPanelRoom } from './assistant-info-panel'
+import { matrixAssistantPanelRoom } from './assistant-info-panel'
 import { matrixComposerHint, useAttentionCopy } from './attention-copy'
 import {
   MatrixAttentionAnnouncer,
@@ -6478,6 +6479,7 @@ function Conversation({
   onSubscriptions,
   onPreview,
   onWatchDesk,
+  screenPrompt,
   onRestoreMessages,
   onReviewDevices,
   onCheckInSettings,
@@ -6507,6 +6509,12 @@ function Conversation({
   onPreview: () => void
   /** The working line's Watch: opens the side panel on the agent's own tab (absent: no Watch). */
   onWatchDesk?: () => void
+  /** 1-click chat entry when the agent's cloud browser is running or waiting for user takeover. */
+  screenPrompt?: {
+    waiting: boolean
+    onOpen: () => void
+    onTakeControl: () => void
+  }
   onRestoreMessages?: () => void
   onReviewDevices?: (thisMac: boolean) => void
   /** The default assistant's card, where check-ins (and its pet) are changed. */
@@ -7543,6 +7551,38 @@ function Conversation({
           {!companyChannel && !companyConversation && !notesSelfKnownRoom && (
             <HermesPrompts fail={fail} placement="inline" snapshot={snapshot} />
           )}
+          {!companyChannel &&
+            !companyConversation &&
+            !notesSelfKnownRoom &&
+            screenPrompt &&
+            (screenPrompt.waiting || (!agentTyping && !workingLine)) && (() => {
+              const screenCopy = matrixAgentScreenText(locale)
+
+              return (
+                <div
+                  className="mx-auto flex w-full max-w-(--composer-width) items-center gap-(--ak-s2) rounded-(--ak-r-lg) border border-(--ak-line) bg-(--ak-fill-quiet) px-(--ak-s3) py-(--ak-s2)"
+                  data-matrix-agent-screen-prompt={screenPrompt.waiting ? 'waiting' : 'running'}
+                  role="status"
+                >
+                  <span
+                    aria-hidden
+                    className="ak-dot atum-screen-dot"
+                    data-waiting={screenPrompt.waiting || undefined}
+                  />
+                  <span className="min-w-0 flex-1 truncate [font:var(--ak-t-callout)] font-medium text-(--ak-ink)">
+                    {screenPrompt.waiting ? screenCopy.agentWaiting(assistantName) : screenCopy.agentUsing(assistantName)}
+                  </span>
+                  <button
+                    className={screenPrompt.waiting ? 'ak-btn ak-btn--sm ak-btn--primary shrink-0' : 'ak-btn ak-btn--sm shrink-0'}
+                    data-matrix-agent-screen-prompt-action
+                    onClick={screenPrompt.waiting ? screenPrompt.onTakeControl : screenPrompt.onOpen}
+                    type="button"
+                  >
+                    {screenPrompt.waiting ? screenCopy.takeOver : screenCopy.openScreen}
+                  </button>
+                </div>
+              )
+            })()}
           {defaultAssistantChat && room.membership === 'join' && (
             <MatrixCheckInsNotice
               // The first mention waits until the assistant is up, has spoken in this chat, and first-run onboarding has settled.
@@ -8444,6 +8484,9 @@ function MatrixRoster({
     snapshot.state
   ])
 
+  // People can be found by @name here (the alias directory is reachable): New's Add contacts and the foot's.
+  const canAddContacts = Boolean(snapshot.domainEnabled && window.atumMatrix?.aliases)
+
   return (
     <aside
       className="atum-sidebar relative flex h-full w-(--atum-l-roster) shrink-0 flex-col overflow-hidden [-webkit-app-region:no-drag]"
@@ -8483,24 +8526,9 @@ function MatrixRoster({
           }
           value={query}
         />
-        {/* Chat preferences: Settings › Screens › Chat, left of the plus (owner 2026-12-12). */}
-        {onOpenSettings && (
-          <MatrixScreenPreferencesButton data-atum-roster-settings label={t.atum.nav.settings} onOpen={onOpenSettings} />
-        )}
-        {/* Personal Contacts beside New (parity §6); nothing at all while the feature is off or outside Personal Chats. */}
-        <PersonalContactsButton
-          active={personalContactsActive}
-          disabled={snapshot.state !== 'ready'}
-          onConversationCreated={onConversationCreated}
-          onOpenRoom={roomId => {
-            onNavigate()
-            closeDrawer()
-            void runMatrixCommand({ kind: 'select', roomId }).catch(fail)
-          }}
-          snapshot={snapshot}
-        />
+        {/* Search (its filter inside) and New, nothing else: the other controls sit in the foot (owner 2026-12-14). */}
         <MatrixStartChatButton
-          canFindPeople={Boolean(snapshot.domainEnabled && window.atumMatrix?.aliases)}
+          canFindPeople={canAddContacts}
           disabled={snapshot.state !== 'ready'}
           onCreate={kind => setCreating({ kind })}
         />
@@ -8612,19 +8640,40 @@ function MatrixRoster({
           {coverage.filter(Boolean).join(' · ')}
         </p>}
       </div>
-      {/* The left panel's foot (layout r2 E, owner 2026-11-24): Add friends. Chat preferences moved to the search row
-          (owner 2026-12-12), so the foot shows only when there is a friend to add. */}
-      {snapshot.domainEnabled && window.atumMatrix?.aliases && (
+      {/* The left panel's foot (layout r2 E; owner 2026-12-14): Contacts and Add contacts as icons on the left, Chat
+          preferences (Settings › Screens › Chat) anchored bottom-right. Contacts renders nothing while the feature is
+          off or outside Personal Chats. */}
+      {(onOpenSettings || personalContactsActive || canAddContacts) && (
         <div className="atum-panel-foot" data-atum-roster-foot>
-          <button
-            className="atum-panel-foot-action"
+          <PersonalContactsButton
+            active={personalContactsActive}
             disabled={snapshot.state !== 'ready'}
-            onClick={() => setCreating({ kind: 'friend' })}
-            type="button"
-          >
-            <UserPlus aria-hidden className="size-4" />
-            {createCopy.addFriendTitle}
-          </button>
+            onConversationCreated={onConversationCreated}
+            onOpenRoom={roomId => {
+              onNavigate()
+              closeDrawer()
+              void runMatrixCommand({ kind: 'select', roomId }).catch(fail)
+            }}
+            snapshot={snapshot}
+          />
+          {canAddContacts && (
+            <Tip label={createCopy.addFriendTitle}>
+              <button
+                aria-label={createCopy.addFriendTitle}
+                className="ak-iconbtn shrink-0 disabled:opacity-45"
+                data-atum-roster-add-contacts=""
+                data-icon-only
+                disabled={snapshot.state !== 'ready'}
+                onClick={() => setCreating({ kind: 'friend' })}
+                type="button"
+              >
+                <UserPlus aria-hidden className="ak-icon" />
+              </button>
+            </Tip>
+          )}
+          {onOpenSettings && (
+            <MatrixScreenPreferencesButton data-atum-roster-settings label={t.atum.nav.settings} onOpen={onOpenSettings} />
+          )}
         </div>
       )}
       {compact && <span className="sr-only">{copy.title}</span>}
@@ -8959,8 +9008,15 @@ function MatrixAccountView({
   const restoreWorkspaceFocus = useRef(false)
   const [workspaceTabs, setWorkspaceTabs] = useState({ scope: '', count: 0 })
   const [documentRequest, setDocumentRequest] = useState(0)
-  const [deskRequest, setDeskRequest] = useState(0)
-  const [screenRequest, setScreenRequest] = useState<{ scope: string; serial: number }>()
+  const [deskRequest, setDeskRequest] = useState<{
+    serial: number
+    scope: string
+    principal: string
+    focus?: 'name' | 'routines'
+  }>()
+  const [screenRequest, setScreenRequest] = useState<{ scope: string; serial: number; take?: boolean; browser?: boolean }>()
+  const screenRequestSerial = useRef(0)
+  const [screenTabActive, setScreenTabActive] = useState(false)
   const [browserRequest, setBrowserRequest] = useState<{ id: string; url: string; scope: string }>()
   // First run: pick the best plan this Mac already has while the launch screen shows (owner 2026-11-27).
   useFirstRunAutoPick(snapshot)
@@ -9719,20 +9775,25 @@ function MatrixAccountView({
   const conversationInfo =
     !founderDraftShown && !driveActive && !appDestination ? matrixConversationInfo(room, snapshot) : null
 
-  // An assistant's own chat: its neutral panel is the assistant's card (layout r2 §2). What the
-  // chat opened (a document, the desk) still lives in the workbench, which the toggle reopens
-  // while it holds tabs; `conversationInfo` stays null so the desk keeps working as before.
+  // An assistant's own chat always opens on the pinned card, keeping its other tabs beside it.
   const assistantInfo =
     !conversationInfo && !founderDraftShown && !driveActive && !appDestination
       ? matrixAgentDeskAgent(snapshot, room)
       : undefined
 
-  const panelOpensInfo = Boolean(conversationInfo || (assistantInfo && workspaceTabCount === 0))
+  const panelOpensInfo = Boolean(conversationInfo || assistantInfo)
+
+  // An assistant's chat panel is its workbench, on the agent's own pinned tab (owner 2026-12-14: one
+  // agent panel, never a second card view), so the tab strip and its + new tab are always there.
+  const requestDesk = (principal: string, focus?: 'name' | 'routines') =>
+    setDeskRequest(previous => ({ serial: (previous?.serial ?? 0) + 1, scope: currentWorkbenchScope, principal, ...(focus ? { focus } : {}) }))
 
   const openSidePanel = () => {
     if (panelOpensInfo) {
       setMatrixRightPanel('chat', true)
     }
+
+    if (assistantInfo) {requestDesk(assistantInfo.principal)}
 
     openWorkspace(panelOpensInfo ? 'info' : 'workbench')
   }
@@ -9740,6 +9801,23 @@ function MatrixAccountView({
   const infoShown = Boolean(
     workspaceOpen && workspaceKind === 'info' && (conversationInfo || assistantInfo) && room
   )
+
+  // Only a person's or group's info is a panel of its own; an assistant's is the workbench's agent tab.
+  const personInfoShown = infoShown && Boolean(conversationInfo)
+  const agentRequest = infoShown && deskRequest?.scope === currentWorkbenchScope && deskRequest.principal === assistantInfo?.principal
+    ? deskRequest : undefined
+
+  // A later mount (including a return from Work) must not re-enter Rename or reopen Routines.
+  useEffect(() => {
+    if (deskRequest?.focus && (!agentRequest || workOnScreen)) {
+      setDeskRequest(current => current === deskRequest ? { ...deskRequest, focus: undefined } : current)
+    }
+  }, [agentRequest, deskRequest, workOnScreen])
+
+  const closeSidePanel = () => {
+    if (infoShown || assistantInfo) {setMatrixRightPanel('chat', false)}
+    closeWorkspace()
+  }
 
   // A card panel belongs to its chat: on Drive, Store or Team Space (no card to show) it goes rather
   // than leave the chat's workbench standing beside that screen. Coming back opens it again (below).
@@ -9769,6 +9847,8 @@ function MatrixAccountView({
     chatPanelScope.current = scope
 
     if (scope && chatPanelWanted && !compact && !workspaceOpen && window.innerWidth >= MATRIX_RIGHT_PANEL_MIN_WINDOW) {
+      if (assistantInfo) {requestDesk(assistantInfo.principal)}
+
       setWorkspaceKind('info')
       setWorkspaceScope(scope)
       setWorkspaceExpanded(false)
@@ -9792,8 +9872,6 @@ function MatrixAccountView({
     fromRoomId?: string
     focus?: 'name' | 'routines'
   }>()
-
-  const [panelFocus, setPanelFocus] = useState<{ principal: string; focus: 'name' | 'routines' }>()
 
   useEffect(() => {
     if (assistantCardTarget?.kind !== 'agent' || !cardPanelRoom) {
@@ -9846,7 +9924,7 @@ function MatrixAccountView({
     setWorkActive(false)
     setDrawerOpen(false)
     setMatrixRightPanel('chat', true)
-    setPanelFocus(panelRequest.focus ? { principal: panelRequest.principal, focus: panelRequest.focus } : undefined)
+    requestDesk(panelRequest.principal, panelRequest.focus)
     openWorkspace('info')
     // eslint-disable-next-line react-hooks/exhaustive-deps -- opens once the requested chat is on screen.
   }, [panelRequest, room?.id, snapshot.agents])
@@ -9912,12 +9990,20 @@ function MatrixAccountView({
   const screenStatus = useAgentScreenStatus(screenTransport, screenScope, room?.id, screenAgent?.principal, screenRun)
   const screenShown = screenStatus.available
   const screenRunning = screenStatus.running || agentScreenNativeRunning(screenActivity)
+  const screenAskId = screenAgent && deskEligible ? agentScreenAskEvent(snapshot.messages, screenAgent.userId) : undefined
+  const screenWaiting = Boolean(screenAskId || screenWorkingLine?.progress?.phase === 'waiting')
 
   // Only a click opens Computer. A delayed request must never open a different room.
   const watchDesk = () => {
     if (!screenScope) {return}
     openWorkspace('workbench')
-    setScreenRequest(value => ({ scope: screenScope, serial: (value?.serial ?? 0) + 1 }))
+    setScreenRequest({ scope: screenScope, serial: ++screenRequestSerial.current, browser: screenRunning })
+  }
+
+  const takeOverScreen = () => {
+    if (!screenScope) {return}
+    openWorkspace('workbench')
+    setScreenRequest({ scope: screenScope, serial: ++screenRequestSerial.current, take: true, browser: true })
   }
 
   const openThreads = (rootId?: string) => {
@@ -10442,7 +10528,7 @@ function MatrixAccountView({
     },
     'view.toggleSidebar': toggle,
     'view.toggleRightSidebar': () =>
-      pinsOpen ? setPinnedRoomId(null) : currentThreadView ? setThreadView(null) : workspaceOpen ? closeWorkspace() : openSidePanel(),
+      pinsOpen ? setPinnedRoomId(null) : currentThreadView ? setThreadView(null) : workspaceOpen ? closeSidePanel() : openSidePanel(),
     'session.focusSearch': focusRosterSearch,
     ...(workplaceOnScreen && snapshot.state === 'ready'
       ? {
@@ -10875,6 +10961,11 @@ function MatrixAccountView({
         }}
         onWatchDesk={deskEligible && (window.atumMatrix.agentComputer || (screenShown && screenRunning)) ? watchDesk : undefined}
         pinsOpen={pinsOpen}
+        screenPrompt={
+          deskEligible && screenShown && screenRunning && !screenTabActive
+            ? { waiting: screenWaiting, onOpen: watchDesk, onTakeControl: takeOverScreen }
+            : undefined
+        }
         settled={settled}
         snapshot={roomView}
         threadView={currentThreadView}
@@ -11697,36 +11788,6 @@ function MatrixAccountView({
           sidebarShowing={sidebarShowing && !workplaceOnScreen && !workOnScreen}
           workspace={motion => (
             <>
-              {chatInfoShown && assistantInfo && !conversationInfo && room && (
-                <MatrixAssistantInfoPanel
-                  agent={assistantInfo}
-                  compact={compact}
-                  expanded={workspaceExpanded}
-                  {...(panelFocus?.principal === assistantInfo.principal ? { focus: panelFocus.focus } : {})}
-                  motion={motion}
-                  onClose={() => {
-                    setPanelFocus(undefined)
-                    setMatrixRightPanel('chat', false)
-                    closeWorkspace()
-                  }}
-                  onExpand={setWorkspaceExpanded}
-                  onPercentChange={setWorkspacePercent}
-                  onWidthChange={setSidePanelWidth}
-                  percent={workspacePercent}
-                  preferredWidth={sidePanelWidth}
-                  room={room}
-                  snapshot={roomView}
-                  windowControls={
-                    compact || !sidebarShowing ? (
-                      <AtumWindowControlsSurface
-                        onToggleSidebar={toggle}
-                        reserveLights={!facts.isFullscreen && Boolean(facts.windowButtonPosition)}
-                        sidebarLabel={sidebarToggleLabel}
-                      />
-                    ) : null
-                  }
-                />
-              )}
               {chatInfoShown && conversationInfo && room && (
                 <MatrixPersonInfoPanel
                   compact={compact}
@@ -11762,14 +11823,14 @@ function MatrixAccountView({
                 />
               )}
             <MatrixWorkbench
+              {...(agentRequest ? { deskRequest: agentRequest.serial, agentFocus: agentRequest.focus } : {})}
               appRouteRequest={appRouteRequest}
               browserRequest={browserRequest}
               compact={workbenchCompact}
-              deskRequest={deskRequest}
               documentRequest={documentRequest}
               driveRequest={drivePreviewRequest}
               expanded={workspaceExpanded}
-              hidden={!chatWorkspaceShown || infoShown}
+              hidden={!chatWorkspaceShown || personInfoShown}
               motion={motion}
               obstructed={drawerOpen || overlaid || anyAgentPrompts(snapshot)}
               onAppRouteRequestConsumed={serial =>
@@ -11789,7 +11850,7 @@ function MatrixAccountView({
                   : undefined
               }
               onBrowserUpdateRestored={restoreBrowserWorkspace}
-              onClose={closeWorkspace}
+              onClose={closeSidePanel}
               onConversationBackground={
                 // Only where the chat header (and so its picker) is on screen for this chat.
                 conversationHeaderShown && room
@@ -11806,13 +11867,21 @@ function MatrixAccountView({
                 setDriveActive(true)
               }}
               onPercentChange={setWorkspacePercent}
+              onScreenActiveChange={setScreenTabActive}
               onScreenRequestConsumed={serial => setScreenRequest(current => (current?.serial === serial ? undefined : current))}
               onTabCountChange={reportWorkspaceTabs}
               onWidthChange={setSidePanelWidth}
               percent={workspacePercent}
               preferredWidth={sidePanelWidth}
+              screenPreferBrowser={
+                Boolean(screenRequest && screenRequest.scope === screenScope && screenRequest.browser)
+              }
               screenRequest={screenRequest && screenRequest.scope === screenScope ? screenRequest.serial : undefined}
-              screenTransport={deskEligible && screenShown && screenRunning ? screenTransport ?? undefined : undefined}
+              screenRunning={screenRunning}
+              screenTakeRequest={
+                screenRequest && screenRequest.scope === screenScope && screenRequest.take ? screenRequest.serial : undefined
+              }
+              screenTransport={deskEligible && screenShown ? screenTransport : null}
               snapshot={snapshot}
               terminalRequest={terminalRequest}
               windowControls={

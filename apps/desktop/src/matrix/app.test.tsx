@@ -26,6 +26,7 @@ import {
 import { matrixActionCopy } from '../../shared/matrix-action-copy'
 import { computerCopy } from '../../shared/matrix-agent-computer-copy'
 import type { MatrixAgentScreenBridge } from '../../shared/matrix-agent-screen'
+import { matrixAgentScreenText } from '../../shared/matrix-agent-screen-copy'
 import type { MatrixAssistantCardsBridge } from '../../shared/matrix-assistant-card'
 import { MATRIX_ASSISTANT_ROOM_TYPE } from '../../shared/matrix-assistant-room'
 import { defaultMatrixCheckInSettings, emptyMatrixCheckInLedger } from '../../shared/matrix-check-ins'
@@ -3522,6 +3523,151 @@ describe('isolated Matrix composition', () => {
     await waitFor(() => expect(screenTab()?.getAttribute('aria-selected')).toBe('true'))
   })
 
+  it('offers 1-click Take control in chat when the agent waits on the screen, and never unmounts the Screen tab after Hand Back even on transient status failure', async () => {
+    const { emit, bridge } = fixture()
+    bridge.agentComputer = {
+      watch: vi.fn(async () => true), close: vi.fn(), subscribe: () => () => {}, read: async () => ({ state: 'waiting' })
+    }
+    const screenCopy = matrixAgentScreenText('en')
+    let holder: string | undefined
+    let controlRevision = 0
+    let failNextStatus = false
+
+    const request = vi.fn(async (input: Parameters<MatrixAgentScreenBridge['request']>[0]) => {
+      const req = input.request
+      if (req.op === 'status') {
+        if (failNextStatus) {
+          failNextStatus = false
+
+          return { error: 'unavailable' as const }
+        }
+
+        return {
+          running: true,
+          holder: holder ? ('human' as const) : ('agent' as const),
+          controlRevision,
+          viewerHasControl: Boolean(holder && holder === req.sessionId)
+        }
+      }
+
+      if (req.op === 'open') {
+        const sessionId = req.sessionId ?? 'session-1'
+        if (req.mode === 'control') {
+          if (holder !== sessionId) {controlRevision += 1}
+          holder = sessionId
+        }
+
+        return {
+          viewer: {
+            ticket: 'T'.repeat(43),
+            sessionId,
+            mode: req.mode,
+            binding: { ownerUserId: '@owner:test', agentPrincipal: req.agentPrincipal, computerId: 'fixture' },
+            viewerDeviceId: 'DEVICE',
+            issuedAt: 0,
+            expiresAt: 30_000
+          },
+          status: {
+            running: true,
+            holder: holder ? ('human' as const) : ('agent' as const),
+            controlRevision,
+            viewerHasControl: Boolean(holder && holder === sessionId)
+          }
+        }
+      }
+
+      if (req.op === 'handback') {
+        holder = undefined
+        controlRevision += 1
+
+        return {
+          released: true as const,
+          status: { running: true, holder: 'agent' as const, controlRevision, viewerHasControl: false },
+          continuation: { askEventId: req.askEventId, roomId: input.roomId, transactionId: 'R'.repeat(43) }
+        }
+      }
+
+      return { error: 'unavailable' as const }
+    })
+
+    bridge.agentScreen = {
+      request,
+      connect: vi.fn(async () => true),
+      send: vi.fn(),
+      acknowledge: vi.fn(),
+      disconnect: vi.fn(),
+      subscribe: vi.fn((_id, listener) => {
+        queueMicrotask(() => listener({ kind: 'open' }))
+
+        return () => {}
+      })
+    } as unknown as MatrixAgentScreenBridge
+
+    const screenTab = () => screen.queryAllByRole('tab').find(tab => tab.textContent?.includes(computerCopy.en.computer))
+    const agents: MatrixAgentView[] = [
+      { principal: 'cloud-t', userId: '@atum:test', name: 'Raymond', ready: true, isDefault: false, atumModel: true, hermes: 'ready', answering: 'cloud' }
+    ]
+    const rooms = controlsState.rooms.map(each => ({ ...each, agentPrincipal: 'cloud-t' }))
+    const agentAsk = {
+      ...controlsState.messages[0]!,
+      id: '$takeover-ask',
+      sender: '@atum:test',
+      body: 'Please finish signing in.',
+      timestamp: Date.now(),
+      own: false
+    }
+
+    // Agent paused and asked the owner to take control (no typing indicator): 1-click chat prompt appears without auto-opening Screen.
+    emit({ ...controlsState, rooms, agents, messages: [...controlsState.messages, agentAsk], typing: [] })
+    const takeBtn = await screen.findByRole('button', { name: screenCopy.takeOver })
+    expect(document.querySelector('[data-matrix-agent-screen-prompt="waiting"]')).toBeTruthy()
+    expect(screenTab()).toBeUndefined()
+
+    // 1-click Take control from chat opens the Screen tab directly and acquires control.
+    fireEvent.click(takeBtn)
+    await waitFor(() => expect(screenTab()?.getAttribute('aria-selected')).toBe('true'))
+    const handBackBtn = await screen.findByRole('button', { name: screenCopy.handBackContinue })
+    expect(document.querySelector('[data-matrix-agent-screen-prompt]')).toBeNull()
+
+    // Hand back & continue: even if the continuation turn's status probe hits a transient error, the Screen tab stays open!
+    fireEvent.click(handBackBtn)
+    await waitFor(() => expect(document.querySelector('[data-agent-screen-chip]')?.textContent).toBe(screenCopy.agentUsing('Raymond')))
+
+    failNextStatus = true
+    emit({
+      ...controlsState,
+      rooms,
+      agents,
+      messages: [
+        ...controlsState.messages,
+        agentAsk,
+        {
+          ...controlsState.messages[0]!,
+          id: '$continue-turn',
+          sender: '@owner:test',
+          body: screenCopy.continueMessage,
+          timestamp: Date.now() + 1,
+          own: true
+        }
+      ],
+      typing: ['@atum:test']
+    })
+
+    await waitFor(() => expect(failNextStatus).toBe(false))
+    expect(screenTab()?.getAttribute('aria-selected')).toBe('true')
+    expect(document.querySelector('[data-agent-screen-chip]')?.textContent).toBe(screenCopy.agentUsing('Raymond'))
+
+    // The same mounted pane must honor the next explicit request after the first was consumed.
+    fireEvent.click(screen.getByRole('button', { name: computerCopy.en.terminal }))
+    fireEvent.click(screen.getAllByRole('tab').find(tab => tab.textContent?.includes('Raymond'))!)
+    emit({ ...controlsState, rooms, agents, messages: [...controlsState.messages, { ...agentAsk, id: '$second-ask' }], typing: [] })
+    await waitFor(() => expect(document.querySelector('[data-matrix-agent-screen-prompt="waiting"]')).toBeTruthy())
+    fireEvent.click(document.querySelector('[data-matrix-agent-screen-prompt-action]')!)
+    await waitFor(() => expect(controlRevision).toBe(3))
+    expect(screen.getByRole('button', { name: computerCopy.en.browser }).getAttribute('aria-pressed')).toBe('true')
+    expect(screenTab()?.getAttribute('aria-selected')).toBe('true')
+  })
+
   it('says plainly when a cloud Stop is refused, and leaves the chat usable', async () => {
     const { emit, bridge } = fixture()
 
@@ -5832,6 +5978,11 @@ describe('isolated Matrix composition', () => {
     expect(panel.querySelector('[data-assistant-card-message]')).toBeNull()
     // The primary is never retired, here or in the sheet: no Delete row.
     expect(panel.querySelector('[data-assistant-card-delete]')).toBeNull()
+    // Owner 2026-12-14: one agent panel, in the side panel's tab strip with + beside the agent's tab.
+    expect(window.document.querySelectorAll('[data-matrix-assistant-info]')).toHaveLength(1)
+    const strip = () => window.document.querySelector<HTMLElement>('[data-atum-workspace-tabbar]')!
+    expect(within(strip()).getAllByRole('tab')[0]?.getAttribute('aria-selected')).toBe('true')
+    expect(strip().querySelector('[data-atum-workspace-add]')).toBeTruthy()
 
     fireEvent.click(screen.getByRole('button', { name: 'Close workspace' }))
     await waitFor(() => expect(window.document.querySelector('[data-matrix-assistant-info]')).toBeNull())
@@ -5839,6 +5990,63 @@ describe('isolated Matrix composition', () => {
 
     fireEvent.click(await screen.findByRole('button', { name: 'Show right panel' }))
     await waitFor(() => expect(window.document.querySelector('[data-matrix-assistant-info="main-a"]')).toBeTruthy())
+    expect(strip().querySelector('[data-atum-workspace-add]')).toBeTruthy()
+
+    // + opens a new tab beside the agent's; its tab brings the same one panel back.
+    fireEvent.click(strip().querySelector<HTMLElement>('[data-atum-workspace-add]')!)
+    await waitFor(() => expect(within(strip()).getAllByRole('tab')).toHaveLength(2))
+    expect(within(strip()).getAllByRole('tab')[1]?.getAttribute('aria-selected')).toBe('true')
+    fireEvent.click(within(strip()).getAllByRole('tab')[0]!)
+    await waitFor(() => expect(within(strip()).getAllByRole('tab')[0]?.getAttribute('aria-selected')).toBe('true'))
+    expect(window.document.querySelectorAll('[data-matrix-assistant-info="main-a"]')).toHaveLength(1)
+  })
+
+  it('opens on the agent beside a linked document and honours each repeated field request from other tabs', async () => {
+    setMatrixRightPanel('chat', true)
+    const { emit, bridge } = fixture()
+    Object.assign(bridge, {
+      assistants: { read: async (principal: string) => ({
+        ok: true, card: { principal, displayName: 'Ari', isDefault: true, skills: [], soul: '', identityRevision: 1, definitionRevision: 1 }
+      }) },
+      routines: { read: async () => ({ ok: true, snapshot: { routines: [], legacyState: 'clear' } }) }
+    })
+    emit({
+      ...controlsState,
+      linkedDocument: { name: 'notes.txt', state: 'linked', revision: '1' },
+      rooms: controlsState.rooms.map(each => ({ ...each, agentPrincipal: 'main-a' })),
+      agents: [
+        { principal: 'main-a', name: 'Ari', userId: '@atum:test', ready: true, isDefault: true, atumModel: true, hermes: 'ready', answering: 'cloud' }
+      ]
+    } as MatrixSnapshot)
+
+    const agent = () => screen.getByRole('tab', { name: 'Ari' })
+    const documentTab = () => screen.getByRole('tab', { name: 'notes.txt' })
+    const request = (focus: 'name' | 'routines') => act(() => openAssistantCard({ kind: 'agent', principal: 'main-a', focus }))
+    await waitFor(() => expect(agent().getAttribute('aria-selected')).toBe('true'))
+    for (const modifier of [{ metaKey: true }, { ctrlKey: true }]) {
+      fireEvent.click(documentTab())
+      fireEvent.keyDown(window, { key: 't', ...modifier })
+      expect(screen.getByRole('tab', { name: 'New tab' }).getAttribute('aria-selected')).toBe('true')
+      request('name')
+      await waitFor(() => expect(window.document.activeElement?.matches('.atum-card-header input')).toBe(true))
+      fireEvent.keyDown(window.document.activeElement!, { key: 'Escape' })
+    }
+    for (let index = 0; index < 2; index++) {
+      fireEvent.click(documentTab())
+      request('routines')
+      await waitFor(() => expect(window.document.querySelector('[data-routines-panel]')).toBeTruthy())
+      expect(agent().getAttribute('aria-selected')).toBe('true')
+      fireEvent.click(window.document.querySelector('[data-assistant-card-routines]')!)
+      expect(window.document.querySelector('[data-routines-panel]')).toBeNull()
+    }
+
+    fireEvent.click(documentTab())
+    fireEvent.click(screen.getByRole('button', { name: 'Close workspace' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Show right panel' }))
+    await waitFor(() => expect(agent().getAttribute('aria-selected')).toBe('true'))
+    expect(documentTab().getAttribute('aria-selected')).toBe('false')
+    expect(window.document.querySelector('[data-routines-panel]')).toBeNull()
+    expect(JSON.parse(window.localStorage.getItem('io.atum.rightPanel') ?? '{}').chat).toBe(true)
   })
 
   // Owner 2026-11-26: the panel kept the card but lost the desk's controls, said "Lives on", and the
@@ -19174,9 +19382,10 @@ describe('the rail goes where it is clicked, the first time', () => {
     expect(place('Chats')).toBe('page')
   })
 
-  // Owner 2026-12-12: each screen's own preferences wear sliders, left of the plus on the search row (Search →
-  // sliders → +); the gear is the account's global Settings alone, and no screen keeps a second preferences button.
-  it('puts each screen’s sliders preferences left of its plus and keeps the gear for global Settings', async () => {
+  // Owner 2026-12-14: every screen's search row holds only Search (its filter inside) and the plus; each screen's own
+  // preferences wear sliders, anchored bottom-right in the left panel's foot after its secondary actions. The gear is
+  // the account's global Settings alone, and no screen keeps a second preferences button.
+  it('keeps every search row to Search and +, and anchors each screen’s sliders bottom-right in its foot', async () => {
     const friend = { id: '!friend:test', name: 'Friend', membership: 'join' as const, direct: true, encrypted: true,
       favourite: true, unreadNotifications: 2 }
     // A Drive this Mac can browse and write to, so its plus has New and Upload.
@@ -19203,26 +19412,44 @@ describe('the rail goes where it is clicked, the first time', () => {
       sync()
       await settle()
     }
-    /** The screen's search row, its one preferences button, and that nothing else on its panel opens preferences. */
+    /**
+     * The screen's search row and foot, its one preferences button (last in the foot, pushed to its right edge), and
+     * that nothing else on its panel opens preferences.
+     */
     const preferences = (panel: HTMLElement, label: string) => {
       const row = panel.querySelector<HTMLElement>('[data-atum-panel-search-row], [data-matrix-company-sidebar-search] > div')!
-      const button = within(row).getByRole('button', { name: label })
+      const foot = panel.querySelector<HTMLElement>('.atum-panel-foot')!
+      expect(row.querySelector('[data-atum-screen-preferences]')).toBeNull()
+      expect(row.querySelector('[data-atum-personal-contacts]')).toBeNull()
+      const button = within(foot).getByRole('button', { name: label })
       expect(icon(button)).toBe('atum-icon-sliders-horizontal')
+      // Kit's unlayered .ak-iconbtn resets margin to zero, so a plain utility loses the cascade.
+      expect(button.classList.contains('ms-auto!')).toBe(true)
       expect(panel.querySelectorAll('[data-atum-screen-preferences]')).toHaveLength(1)
       expect(panel.querySelector('.atum-icon-gear')).toBeNull()
 
-      return { row, button }
+      return { row, foot, button }
     }
     const order = (row: HTMLElement) => [...row.querySelectorAll('input, button')]
       .filter(control => !control.closest('[data-atum-panel-search]') || control.tagName === 'INPUT')
       .map(control => control.tagName === 'INPUT' ? 'search' : control.hasAttribute('data-atum-screen-preferences') ? 'sliders'
         : control.hasAttribute('data-atum-create-menu') ? 'plus' : control.hasAttribute('data-atum-roster-filter') ? 'filter' : '?')
+    const footOrder = (foot: HTMLElement) => [...foot.querySelectorAll('button')]
+      .map(control => control.hasAttribute('data-atum-screen-preferences') ? 'sliders'
+        : control.hasAttribute('data-atum-personal-contacts') ? 'contacts'
+          : control.hasAttribute('data-atum-roster-add-contacts') ? 'add contacts'
+            : control.hasAttribute('data-matrix-store-topup') ? 'top up'
+              : control.hasAttribute('data-matrix-company-menu-trigger') ? 'company'
+                : control.hasAttribute('data-team-space-invite-teammates') ? 'add people' : '?')
 
-    // Chats: Search (with Filter) → sliders → +. The filter stays its own menu with Unread and Favourites.
+    // Chats: Search (with Filter) → +; the foot's secondary actions (Contacts, Add contacts; neither reachable in this
+    // fixture) on the left and the sliders bottom-right. The filter stays its own menu with Unread and Favourites.
     const chats = window.document.querySelector<HTMLElement>('[data-atum-roster]:not([data-matrix-drive-sidebar]):not([data-matrix-store-sidebar])')!
     const chat = preferences(chats, 'Settings')
-    expect(order(chat.row)).toEqual(['search', 'sliders', 'plus'])
-    expect(chats.querySelector('[data-atum-roster-foot] [data-atum-roster-settings]')).toBeNull()
+    expect(order(chat.row)).toEqual(['search', 'plus'])
+    expect(chat.foot.hasAttribute('data-atum-roster-foot')).toBe(true)
+    expect(chat.button.hasAttribute('data-atum-roster-settings')).toBe(true)
+    expect(footOrder(chat.foot)).toEqual(['sliders'])
     const filter = within(chat.row.querySelector<HTMLElement>('[data-atum-panel-search]')!).getByRole('button', { name: 'Filter' })
     expect(icon(filter)).toBe('atum-icon-funnel-simple')
     fireEvent.pointerDown(filter, { button: 0 })
@@ -19244,29 +19471,35 @@ describe('the rail goes where it is clicked, the first time', () => {
     expect(within(sheet()).getByRole('heading', { name: 'General', level: 2 })).toBeTruthy()
     close()
 
-    // Drive: Search → sliders → +, storage alone in the foot.
+    // Drive: Search → +; the foot has storage on the left and the sliders bottom-right.
     await go('Atum Drive')
     const drivePanel = window.document.querySelector<HTMLElement>('[data-matrix-drive-sidebar]')!
     const drivePrefs = await waitFor(() => {
       const found = preferences(drivePanel, 'Settings')
-      expect(order(found.row)).toEqual(['search', 'sliders', 'plus'])
+      expect(order(found.row)).toEqual(['search', 'plus'])
 
       return found
     })
+    expect(drivePrefs.foot.hasAttribute('data-matrix-drive-foot')).toBe(true)
+    expect(drivePrefs.button.hasAttribute('data-matrix-drive-settings')).toBe(true)
+    expect(footOrder(drivePrefs.foot)).toEqual(['sliders'])
     fireEvent.click(drivePrefs.button)
     expect(within(sheet()).getByRole('heading', { name: 'Drive', level: 2 })).toBeTruthy()
     close()
 
-    // Discover: Search → sliders (it has no plus).
+    // Discover: Search alone (it has no plus); the foot has Top up on the left and the sliders bottom-right.
     await go('Discover')
     const storePanel = window.document.querySelector<HTMLElement>('[data-matrix-store-sidebar]')!
     const store = preferences(storePanel, 'Settings')
-    expect(order(store.row)).toEqual(['search', 'sliders'])
+    expect(order(store.row)).toEqual(['search'])
+    expect(store.foot.hasAttribute('data-matrix-store-foot')).toBe(true)
+    expect(store.button.hasAttribute('data-matrix-store-settings')).toBe(true)
+    expect(footOrder(store.foot).at(-1)).toBe('sliders')
     fireEvent.click(store.button)
     expect(within(sheet()).getByRole('heading', { name: 'Discover', level: 2 })).toBeTruthy()
     close()
 
-    // Team Space: Search → sliders → +; the foot keeps the company switcher and Add people.
+    // Team Space: Search → +; the foot keeps the company switcher and Add people, then the sliders bottom-right.
     await go('Team space')
     const teamPanel = await waitFor(() => {
       const panel = window.document.querySelector<HTMLElement>('[data-matrix-company-sidebar]')
@@ -19275,8 +19508,11 @@ describe('the rail goes where it is clicked, the first time', () => {
       return panel!
     })
     const team = preferences(teamPanel, 'Settings')
-    expect(order(team.row)).toEqual(['search', 'sliders', 'plus'])
-    expect(teamPanel.querySelector('[data-team-space-foot] [data-team-space-settings]')).toBeNull()
+    expect(order(team.row)).toEqual(['search', 'plus'])
+    expect(team.foot.hasAttribute('data-team-space-foot')).toBe(true)
+    expect(team.button.hasAttribute('data-team-space-settings')).toBe(true)
+    expect(footOrder(team.foot)[0]).toBe('company')
+    expect(footOrder(team.foot).at(-1)).toBe('sliders')
     fireEvent.click(team.button)
     expect(within(sheet()).getByRole('heading', { name: 'Team Space', level: 2 })).toBeTruthy()
     close()
@@ -20749,20 +20985,46 @@ describe('Personal Contacts in the Chats roster (REQ-CONTACT-MANAGEMENT-01)', ()
     expect(window.document.querySelector('[data-atum-personal-contacts]')).toBeNull()
   })
 
-  it('puts Contacts beside New once the signed-in account’s book answers', async () => {
+  // Owner 2026-12-14: the Contacts book sits leftmost in the roster's foot; the search row keeps only Search and New.
+  it('puts Contacts leftmost in the roster’s foot once the signed-in account’s book answers', async () => {
     const contacts = contactsBridge(async () => ({ outcome: 'ok' as const, bookRevision: 0, contacts: [] }))
     const { emit } = fixture(undefined, 'en', undefined, undefined, undefined, undefined, undefined, { contacts })
     emit({ ...signedOut, state: 'ready', identity: { userId: '@owner:test', deviceId: 'D' } })
 
     const entry = await waitFor(() => {
-      const found = window.document.querySelector<HTMLElement>('[data-atum-search-actions] [data-atum-personal-contacts]')
+      const found = window.document.querySelector<HTMLElement>('[data-atum-roster-foot] [data-atum-personal-contacts]')
       expect(found).not.toBeNull()
       return found!
     })
+    expect(window.document.querySelector('[data-atum-search-actions] [data-atum-personal-contacts]')).toBeNull()
+    expect(entry.closest('[data-atum-roster-foot]')!.querySelector('button')).toBe(entry)
     fireEvent.click(entry)
 
     const dialog = await screen.findByRole('dialog', { name: 'Contacts' })
     expect(within(dialog).getByText('No saved contacts yet')).toBeTruthy()
+  })
+
+  // Owner 2026-12-14: Contacts and Add contacts are icons on the foot's left; the Chat sliders stay bottom-right.
+  it('lays the roster foot out as Contacts, Add contacts, then the sliders anchored bottom-right', async () => {
+    const contacts = contactsBridge(async () => ({ outcome: 'ok' as const, bookRevision: 0, contacts: [] }))
+    const aliases = { request: vi.fn(async () => ({ ok: false })) } as unknown as NonNullable<MatrixUiBridge['aliases']>
+    const { emit } = fixture(undefined, 'en', undefined, undefined, undefined, undefined, undefined, { aliases, contacts })
+    emit({ ...signedOut, state: 'ready', domainEnabled: true, identity: { userId: '@owner:test', deviceId: 'D' } })
+
+    const foot = await waitFor(() => {
+      const found = window.document.querySelector<HTMLElement>('[data-atum-roster-foot]')
+      expect(found?.querySelector('[data-atum-personal-contacts]')).toBeTruthy()
+      return found!
+    })
+    const kinds = [...foot.querySelectorAll('button')].map(button => button.hasAttribute('data-atum-personal-contacts') ? 'contacts'
+      : button.hasAttribute('data-atum-roster-add-contacts') ? 'add contacts'
+        : button.hasAttribute('data-atum-screen-preferences') ? 'sliders' : '?')
+    expect(kinds).toEqual(['contacts', 'add contacts', 'sliders'])
+    const searchRow = window.document.querySelector<HTMLElement>('[data-atum-search-actions]')!
+    expect(searchRow.querySelector('[data-atum-roster-add-contacts], [data-atum-screen-preferences], [data-atum-personal-contacts]')).toBeNull()
+
+    fireEvent.click(within(foot).getByRole('button', { name: 'Add contacts' }))
+    expect(await screen.findByRole('dialog', { name: 'Add contacts' })).toBeTruthy()
   })
 
   it('closes an open Contacts dialog when switching to Work and hides the button on a Store app', async () => {
@@ -20819,7 +21081,7 @@ describe('Personal Contacts in the Chats roster (REQ-CONTACT-MANAGEMENT-01)', ()
     })
 
     const entry = await waitFor(() => {
-      const found = window.document.querySelector<HTMLElement>('[data-atum-search-actions] [data-atum-personal-contacts]')
+      const found = window.document.querySelector<HTMLElement>('[data-atum-roster-foot] [data-atum-personal-contacts]')
       expect(found).not.toBeNull()
       return found!
     })
@@ -20833,7 +21095,7 @@ describe('Personal Contacts in the Chats roster (REQ-CONTACT-MANAGEMENT-01)', ()
     // Returning to Chats restores Contacts; opening a Store app hides the button and closes any dialog.
     act(() => setWorkActive(false))
     await waitFor(() =>
-      expect(window.document.querySelector('[data-atum-search-actions] [data-atum-personal-contacts]')).not.toBeNull()
+      expect(window.document.querySelector('[data-atum-roster-foot] [data-atum-personal-contacts]')).not.toBeNull()
     )
 
     emit({

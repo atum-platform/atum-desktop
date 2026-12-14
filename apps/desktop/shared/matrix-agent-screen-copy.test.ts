@@ -26,7 +26,14 @@ describe('agent screen copy', () => {
     for (const locale of DESKTOP_LOCALES) {
       const copy = matrixAgentScreenText(locale)
 
-      for (const line of [copy.agentUsing('Luna'), copy.watchLine('Luna'), copy.controlLine('Luna'), copy.idle('Luna')]) {
+      for (const line of [
+        copy.agentUsing('Luna'),
+        copy.agentWaiting('Luna'),
+        copy.watchLine('Luna'),
+        copy.waitingLine('Luna'),
+        copy.controlLine('Luna'),
+        copy.idle('Luna')
+      ]) {
         expect(line).toContain('Luna')
       }
 
@@ -44,7 +51,13 @@ describe('agent screen copy', () => {
     for (const locale of DESKTOP_LOCALES) {
       const copy = matrixAgentScreenText(locale)
 
-      for (const line of [copy.watchLine('Luna'), copy.controlLine('Luna'), copy.handBackForceHint, copy.controlMoved]) {
+      for (const line of [
+        copy.watchLine('Luna'),
+        copy.waitingLine('Luna'),
+        copy.controlLine('Luna'),
+        copy.handBackForceHint,
+        copy.controlMoved
+      ]) {
         expect([...line].length).toBeLessThanOrEqual(80)
       }
     }

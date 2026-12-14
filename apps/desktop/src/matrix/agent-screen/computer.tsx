@@ -1,6 +1,6 @@
 import '@xterm/xterm/css/xterm.css'
 
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 
 import { useI18n } from '@/i18n'
 
@@ -10,30 +10,50 @@ import type { ComputerStage, ComputerTarget, MatrixAgentComputerBridge } from '.
 import { computerCopy } from '../../../shared/matrix-agent-computer-copy'
 
 import { MatrixAgentScreenPane, type MatrixAgentScreenPaneProps } from './pane'
-import { AGENT_SCREEN_STATUS_POLL_MS, agentScreenStatusBackoff } from './use-status'
+
+export const COMPUTER_TERMINAL_RECONNECT_BACKOFF_MS = [1_500, 3_000, 6_000, 12_000] as const
+const STABLE_CONNECTION_MS = 30_000
 
 type Props = Omit<MatrixAgentScreenPaneProps, 'transport'> & {
   agent: MatrixAgentView
   bridge?: MatrixAgentComputerBridge
+  /** Bumped when an explicit chat action requests the Browser subview. */
+  browserFocusRequest?: number
   transport?: MatrixAgentScreenPaneProps['transport']
   target?: ComputerTarget
 }
 
-export function MatrixAgentComputerPane({ agent, bridge, transport, target, ...screen }: Props) {
+export function MatrixAgentComputerPane({
+  agent,
+  bridge,
+  browserFocusRequest,
+  transport,
+  target,
+  ...screen
+}: Props) {
   const { locale } = useI18n()
   const copy = computerCopy[locale]
-  const [browser, setBrowser] = useState(!bridge)
-  const showBrowser = Boolean(transport && browser)
+  const [terminalSelected, setTerminalSelected] = useState(false)
+  const handledBrowserFocus = useRef<number | undefined>(undefined)
+
+  useEffect(() => {
+    if (!browserFocusRequest || browserFocusRequest === handledBrowserFocus.current) {return}
+    handledBrowserFocus.current = browserFocusRequest
+    setTerminalSelected(false)
+  }, [browserFocusRequest])
+
+  // Always default to Browser whenever transport exists; only switch to Terminal on explicit click.
+  const showBrowser = Boolean(transport) && !terminalSelected
   const cloud = matrixAgentAnswersInCloud(agent)
 
   return <div className="atum-screen" data-matrix-agent-computer>
     {bridge && transport && <div className="atum-screen-bar">
       <button aria-pressed={!showBrowser} className="ak-btn ak-btn--plain ak-btn--sm"
-        onClick={() => setBrowser(false)} type="button">{copy.terminal}</button>
+        onClick={() => setTerminalSelected(true)} type="button">{copy.terminal}</button>
       <button aria-pressed={showBrowser} className="ak-btn ak-btn--plain ak-btn--sm"
-        onClick={() => setBrowser(true)} type="button">{copy.browser}</button>
+        onClick={() => setTerminalSelected(false)} type="button">{copy.browser}</button>
     </div>}
-    {bridge && <div className={showBrowser ? 'hidden' : 'flex min-h-0 flex-1 flex-col'}>
+    {bridge && !showBrowser && <div className="flex min-h-0 flex-1 flex-col">
       {target ? <ComputerTerminal bridge={bridge}
         key={JSON.stringify([target.eventId, target.threadId, agent.userId, agent.answering, agent.macRole])}
         target={target} /> :
@@ -50,13 +70,21 @@ function ComputerTerminal({ bridge, target }: { bridge: MatrixAgentComputerBridg
   const copy = computerCopy[locale]
   const [stage, setStage] = useState<ComputerStage>({ state: 'waiting' })
   const [attempt, setAttempt] = useState(0)
-  const [canRetry, setCanRetry] = useState(false)
+  const backoffStep = useRef(0)
+  const attemptStartedAt = useRef(Date.now())
   const { roomId, threadId, eventId, agentPrincipal } = target
+
+  const reconnectNow = useCallback(() => {
+    backoffStep.current = 0
+    setStage({ state: 'waiting' })
+    setAttempt(value => value + 1)
+  }, [])
 
   useEffect(() => {
     const id = crypto.randomUUID()
     let alive = true
     let version = 0
+    attemptStartedAt.current = Date.now()
 
     const read = (clear = false) => {
       if (!alive) {return}
@@ -64,7 +92,9 @@ function ComputerTerminal({ bridge, target }: { bridge: MatrixAgentComputerBridg
 
       if (clear) {setStage({ state: 'unavailable' })}
       void bridge.read(id).then(value => {
-        if (alive && revision === version) {setStage(value)}
+        if (!alive || revision !== version) {return}
+        if (value.state === 'running' || value.state === 'complete') {backoffStep.current = 0}
+        setStage(value)
       }, () => {
         if (alive && revision === version) {setStage({ state: 'disconnected' })}
       })
@@ -88,23 +118,33 @@ function ComputerTerminal({ bridge, target }: { bridge: MatrixAgentComputerBridg
 
   useEffect(() => {
     if (stage.state !== 'disconnected') {return}
+    if (Date.now() - attemptStartedAt.current >= STABLE_CONNECTION_MS) {
+      backoffStep.current = 0
+    }
 
-    const delay = attempt === 0 ? AGENT_SCREEN_STATUS_POLL_MS :
-      agentScreenStatusBackoff(AGENT_SCREEN_STATUS_POLL_MS * 2 ** (attempt - 1))
+    const index = Math.min(backoffStep.current, COMPUTER_TERMINAL_RECONNECT_BACKOFF_MS.length - 1)
+    const delay = COMPUTER_TERMINAL_RECONNECT_BACKOFF_MS[index]!
 
-    const timer = setTimeout(() => setCanRetry(true), delay)
+    const timer = window.setTimeout(() => {
+      backoffStep.current = Math.min(backoffStep.current + 1, COMPUTER_TERMINAL_RECONNECT_BACKOFF_MS.length - 1)
+      setStage({ state: 'waiting' })
+      setAttempt(value => value + 1)
+    }, delay)
 
-    return () => clearTimeout(timer)
-  }, [attempt, stage.state])
+    window.addEventListener('focus', reconnectNow)
+    window.addEventListener('online', reconnectNow)
+
+    return () => {
+      window.clearTimeout(timer)
+      window.removeEventListener('focus', reconnectNow)
+      window.removeEventListener('online', reconnectNow)
+    }
+  }, [reconnectNow, stage.state])
 
   if (stage.state === 'disconnected') {
     return <div className="atum-screen atum-screen--state">
       <p className="atum-screen-line" role="status">{copy.unavailable}</p>
-      <button className="ak-btn ak-btn--plain ak-btn--sm" disabled={!canRetry} onClick={() => {
-        setStage({ state: 'waiting' })
-        setCanRetry(false)
-        setAttempt(value => value + 1)
-      }} type="button">{copy.reconnect}</button>
+      <button className="ak-btn ak-btn--plain ak-btn--sm" onClick={reconnectNow} type="button">{copy.reconnect}</button>
     </div>
   }
 

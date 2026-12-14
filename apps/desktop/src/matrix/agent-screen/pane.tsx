@@ -1,19 +1,20 @@
 /**
  * The agent's Screen: a live view of the agent's own cloud browser in the side panel, with Take
- * over and Hand back and continue (plan 2026-11-28 "Agent browser the owner can watch and take
- * over", step S4; owner decisions D2-D4).
+ * control and Hand back & continue (plan 2026-11-28 "Agent browser the owner can watch and take
+ * over", step S4; owner decisions D2-D4; REQ-AGENT-BROWSER-TAKEOVER-01).
  *
- * Adapted from upstream Hermes Desktop's Bot Screen pane (`apps/desktop/src/plugins/hermes-bots/
+ * Adapted from upstream Hermes Desktop's Bot Screen (`apps/desktop/src/plugins/hermes-bots/
  * screen-pane.tsx`, NousResearch/hermes-agent at 266360dd, Copyright (c) 2026 Nous Research, MIT;
  * the full notice is in connection.ts and third-party/licenses/app/hermes-desktop-bot-screen-
  * LICENSE.txt). Kept from upstream: the server owns the lease and this pane paints a cache of it;
  * the RFB stream uses a raw channel handed to noVNC (MPL-2.0, unmodified dependency); `viewOnly` is
  * presentation only, because the server drops input from anyone but the lease holder; the noVNC
- * client loads before dialing; a 4000 eviction re-attaches in watch mode; closing the tab hands
+ * client preloads in parallel; a 4000 eviction re-attaches in watch mode; closing the tab hands
  * back with a clean close; paste goes through only while in control. Changed for Atum: Atum Kit,
- * one transport seam (`transport.ts`), the state in a tested reducer (`connection.ts`), no install,
- * start or image-switch flows (the managed cloud computer owns its screen), and one explicit "Hand
- * back and continue" whose message is sent once, only after the server confirms the release.
+ * one transport seam (`transport.ts`), the state in a tested reducer (`connection.ts`), 0ms
+ * in-place handback when the server keeps the downgraded RFB stream open, lease-gated RFB
+ * `SetDesktopSize` with minimum-size guard & debounce, Expand/Collapse panel control, and one
+ * explicit "Hand back & continue" whose message is sent once, only after the server confirms.
  */
 import './pane.css'
 
@@ -22,6 +23,7 @@ import { useCallback, useEffect, useReducer, useRef, useState } from 'react'
 
 import { Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
+import { ArrowsDiagonal, ArrowsDiagonalMinimize } from '@/lib/icons'
 import { phosphorIcon } from '@/lib/phosphor-icon'
 
 import { matrixAgentScreenText } from '../../../shared/matrix-agent-screen-copy'
@@ -40,13 +42,38 @@ import {
   AgentScreenError,
   type AgentScreenTransport
 } from './transport'
-import { AGENT_SCREEN_STATUS_POLL_MS, agentScreenStatusBackoff } from './use-status'
+import { AGENT_SCREEN_ACTIVE_POLL_MS, AGENT_SCREEN_STATUS_POLL_MS, agentScreenStatusBackoff } from './use-status'
 
 const ReconnectIcon = phosphorIcon('arrows-clockwise')
 const MonitorIcon = phosphorIcon('monitor')
 
 /** The native RFB filter closes the socket on a ClientCutText over this; never send one. */
 const MAX_PASTE_CUT_TEXT = 256 * 1024
+
+/** Minimum stage dimensions for RFB SetDesktopSize; narrower stages scale proportionally instead. */
+export const AGENT_SCREEN_MIN_RESIZE_WIDTH = 420
+export const AGENT_SCREEN_MIN_RESIZE_HEIGHT = 320
+export const AGENT_SCREEN_RESIZE_DEBOUNCE_MS = 180
+
+export function agentScreenAllowsRemoteResize(width: number, height: number): boolean {
+  if (width <= 0 || height <= 0) {return false}
+
+  return width >= AGENT_SCREEN_MIN_RESIZE_WIDTH && height >= AGENT_SCREEN_MIN_RESIZE_HEIGHT
+}
+
+let rfbModule: Promise<{ default: typeof RFB }> | null = null
+
+/** Preload `@novnc/novnc` once and share it across status/observe/acquire waterfalls. */
+export function loadAgentScreenRfb(): Promise<{ default: typeof RFB }> {
+  if (!rfbModule) {
+    rfbModule = import('@novnc/novnc').catch(error => {
+      rfbModule = null
+      throw error
+    })
+  }
+
+  return rfbModule
+}
 
 function problemOf(error: unknown): AgentScreenProblem {
   if (error instanceof AgentScreenError) {
@@ -65,27 +92,71 @@ export interface MatrixAgentScreenPaneProps {
   active: boolean
   /** The current agent ask in this private room, when one can be identified. */
   askEventId?: string
+  /** Whether the enclosing side panel is expanded to full frame. */
+  expanded?: boolean
+  /** Toggles expanding/collapsing the enclosing side panel. */
+  onExpand?: (value: boolean) => void
+  /** Bumped by a 1-click "Take control" action from chat to acquire immediately on open. */
+  takeRequest?: number
 }
 
-export function MatrixAgentScreenPane({ active, askEventId, binding, name, transport }: MatrixAgentScreenPaneProps) {
+export function MatrixAgentScreenPane({
+  active,
+  askEventId,
+  binding,
+  expanded,
+  name,
+  onExpand,
+  takeRequest,
+  transport
+}: MatrixAgentScreenPaneProps) {
   const { locale } = useI18n()
   const copy = matrixAgentScreenText(locale)
   const [state, dispatch] = useReducer(agentScreenReduce, AGENT_SCREEN_INITIAL)
   const [refusedAsk, setRefusedAsk] = useState<string>()
+  const [answeredAsk, setAnsweredAsk] = useState<string>()
   const [handbackRetry, setHandbackRetry] = useState<(AgentScreenControl & { askEventId: string }) | null>(null)
   const stateRef = useRef(state)
   stateRef.current = state
   const phase = agentScreenPhase(state)
-  const currentAsk = askEventId !== refusedAsk ? askEventId : undefined
+  const currentAsk = askEventId && askEventId !== refusedAsk && askEventId !== answeredAsk ? askEventId : undefined
   const canvasHost = useRef<HTMLDivElement | null>(null)
   const rfb = useRef<RFB | null>(null)
   const socket = useRef<AgentScreenChannel | null>(null)
-  const pasteCleanup = useRef<(() => void) | null>(null)
+  const clientCleanup = useRef<(() => void) | null>(null)
   const generation = useRef(0)
   const polling = useRef<Promise<void> | null>(null)
-  const nextPoll = useRef({ at: 0, delay: AGENT_SCREEN_STATUS_POLL_MS })
+  const pollTimer = useRef<number | null>(null)
+  const backoffDelay = useRef(0)
   const operating = useRef(false)
+  const pendingTake = useRef(false)
+  const pendingHandBack = useRef<(() => void) | null>(null)
+  const handledTakeRequest = useRef<number | undefined>(undefined)
+  const activeRef = useRef(active)
+  activeRef.current = active
+  const activeTransition =
+    !state.status || !state.status.running || state.conn !== 'live' || state.handingBack || state.taking
+  const activeTransitionRef = useRef(activeTransition)
+  activeTransitionRef.current = activeTransition
+  const inControl = active && agentScreenInputEnabled(state)
+  const inControlRef = useRef(inControl)
+  inControlRef.current = inControl
   const { agentPrincipal, roomId } = binding
+
+  const hostAllowsResize = useCallback((): boolean => {
+    const node = canvasHost.current
+    if (!node) {return false}
+    const rect = node.getBoundingClientRect()
+
+    return agentScreenAllowsRemoteResize(rect.width, rect.height)
+  }, [])
+
+  const clearPollTimer = useCallback(() => {
+    if (pollTimer.current !== null) {
+      window.clearTimeout(pollTimer.current)
+      pollTimer.current = null
+    }
+  }, [])
 
   const detach = useCallback((handBack = false) => {
     generation.current += 1
@@ -93,12 +164,26 @@ export function MatrixAgentScreenPane({ active, askEventId, binding, name, trans
     rfb.current?.disconnect()
     rfb.current = null
     socket.current = null
-    pasteCleanup.current?.()
-    pasteCleanup.current = null
+    clientCleanup.current?.()
+    clientCleanup.current = null
   }, [])
+
+  const refreshRef = useRef<() => void>(() => {})
+
+  const schedulePoll = useCallback(() => {
+    clearPollTimer()
+    if (!activeRef.current || backoffDelay.current === Infinity) {return}
+    const base = activeTransitionRef.current ? AGENT_SCREEN_ACTIVE_POLL_MS : AGENT_SCREEN_STATUS_POLL_MS
+    const delay = backoffDelay.current > 0 ? backoffDelay.current : base
+    pollTimer.current = window.setTimeout(() => {
+      pollTimer.current = null
+      refreshRef.current()
+    }, delay)
+  }, [clearPollTimer])
 
   const refresh = useCallback(() => {
     if (operating.current || polling.current) {return}
+    clearPollTimer()
     const current = generation.current
     const sessionId = stateRef.current.sessionId
     const target = { agentPrincipal, roomId }
@@ -115,7 +200,7 @@ export function MatrixAgentScreenPane({ active, askEventId, binding, name, trans
           // A controller restart can retire the session while the owner still has access.
           status = await transport.status(target)
           if (current === generation.current && !operating.current) {
-            nextPoll.current = { at: 0, delay: AGENT_SCREEN_STATUS_POLL_MS }
+            backoffDelay.current = 0
             detach()
             dispatch({ type: 'session_expired', status })
           }
@@ -124,14 +209,19 @@ export function MatrixAgentScreenPane({ active, askEventId, binding, name, trans
         }
 
         if (current === generation.current) {
-          nextPoll.current = { at: 0, delay: AGENT_SCREEN_STATUS_POLL_MS }
+          backoffDelay.current = 0
           dispatch({ type: 'status', status })
         }
       } catch (error) {
         if (current !== generation.current) {return}
         const problem = problemOf(error)
-        const delay = agentScreenStatusBackoff(nextPoll.current.delay)
-        nextPoll.current = { at: problem === 'owner_only' ? Infinity : Date.now() + delay, delay }
+        if (problem === 'owner_only') {
+          detach()
+          backoffDelay.current = Infinity
+        } else {
+          const base = activeTransitionRef.current ? AGENT_SCREEN_ACTIVE_POLL_MS : AGENT_SCREEN_STATUS_POLL_MS
+          backoffDelay.current = agentScreenStatusBackoff(backoffDelay.current || base)
+        }
         // A concurrent caller can temporarily occupy the controller. Keep the last good screen.
         if (!stateRef.current.status || problem === 'owner_only') {
           dispatch({ type: 'failed', problem })
@@ -139,31 +229,80 @@ export function MatrixAgentScreenPane({ active, askEventId, binding, name, trans
       }
     }
 
-    polling.current = poll().finally(() => {polling.current = null})
-  }, [agentPrincipal, detach, roomId, transport])
+    polling.current = poll().finally(() => {
+      polling.current = null
+      schedulePoll()
+    })
+  }, [agentPrincipal, clearPollTimer, detach, roomId, schedulePoll, transport])
+
+  refreshRef.current = refresh
 
   const attach = useCallback(async (manual: boolean, take = false) => {
-    if (operating.current) {return}
+    if (operating.current) {
+      // Never drop a Take control click that lands while initial attach is in flight.
+      if (take) {
+        pendingTake.current = true
+        dispatch({ type: 'take' })
+      }
+
+      return
+    }
     operating.current = true
+    const wantTake = take || pendingTake.current
+    pendingTake.current = false
     detach()
     const current = generation.current
     dispatch({ type: 'attach', manual })
-    if (take) {dispatch({ type: 'take' })}
+    if (wantTake) {dispatch({ type: 'take' })}
 
     try {
-      await polling.current
-      if (current !== generation.current) {return}
-      const { sessionId, status, evicted } = stateRef.current
-      const target = { agentPrincipal, roomId }
-      const grant = sessionId && status && (take || (status.viewerHasControl && !evicted))
-        ? await transport.acquire(target, { sessionId, expectedControlRevision: status.controlRevision })
-        : await transport.observe(target, sessionId)
+      // Preload noVNC in parallel with status/observe/acquire instead of waiting serially.
+      const rfbPromise = loadAgentScreenRfb()
+      const resolveGrant = async () => {
+        await polling.current
+        if (current !== generation.current) {return null}
+        const { sessionId, status, evicted } = stateRef.current
+        const target = { agentPrincipal, roomId }
+        const shouldAcquire = wantTake || pendingTake.current || Boolean(status?.viewerHasControl && !evicted)
 
-      if (current !== generation.current) {return}
+        if (shouldAcquire) {
+          pendingTake.current = false
+          if (sessionId && status) {
+            return transport.acquire(target, { sessionId, expectedControlRevision: status.controlRevision })
+          }
+          const observed = await transport.observe(target, sessionId)
+          if (current !== generation.current) {return null}
+
+          return transport.acquire(target, {
+            sessionId: observed.viewer.sessionId,
+            expectedControlRevision: observed.status.controlRevision
+          })
+        }
+
+        const observed = await transport.observe(target, sessionId)
+        if (current !== generation.current) {return null}
+        // Promote straight to control if the user clicked Take control while observe() was in flight.
+        if (pendingTake.current) {
+          pendingTake.current = false
+
+          return transport.acquire(target, {
+            sessionId: observed.viewer.sessionId,
+            expectedControlRevision: observed.status.controlRevision
+          })
+        }
+
+        return observed
+      }
+
+      const [grant, { default: Rfb }] = await Promise.all([resolveGrant(), rfbPromise])
+      if (!grant || current !== generation.current || !canvasHost.current) {return}
+      if (!grant.status.running) {
+        dispatch({ type: 'session_expired', status: grant.status })
+
+        return
+      }
 
       dispatch({ type: 'minted', sessionId: grant.viewer.sessionId, mode: grant.viewer.mode, status: grant.status, at: Date.now() })
-      const { default: Rfb } = await import('@novnc/novnc')
-      if (current !== generation.current || !canvasHost.current) {return}
 
       const channel = transport.connect(grant.viewer.ticket)
       if (!channel) {
@@ -173,7 +312,30 @@ export function MatrixAgentScreenPane({ active, askEventId, binding, name, trans
       }
 
       socket.current = channel
-      const client = new Rfb(canvasHost.current, channel, { shared: true })
+      const targetNode = canvasHost.current
+      // Observe this canvas before noVNC registers its own resize handler. Pause native
+      // SetDesktopSize while dragging and let noVNC request the final, measured size once.
+      let timer: number | undefined
+      const observer = typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver(() => {
+        const client = rfb.current
+        if (current !== generation.current || !client || client.viewOnly) {return}
+        window.clearTimeout(timer)
+        client.resizeSession = false
+        if (!hostAllowsResize()) {return}
+        timer = window.setTimeout(() => {
+          if (client === rfb.current && !client.viewOnly && inControlRef.current && hostAllowsResize()) {
+            client.resizeSession = true
+          }
+        }, AGENT_SCREEN_RESIZE_DEBOUNCE_MS)
+      })
+      clientCleanup.current = () => {
+        window.clearTimeout(timer)
+        observer?.disconnect()
+      }
+      const client = new Rfb(targetNode, channel, { shared: true })
+      observer?.observe(targetNode)
+      // RfcClientFilter gates SetDesktopSize (type 251) to the human control lease holder so
+      // Watch-mode resizes never shift coordinates under computer_use. Always start in Watch mode.
       client.scaleViewport = true
       client.resizeSession = false
       client.focusOnClick = true
@@ -189,13 +351,15 @@ export function MatrixAgentScreenPane({ active, askEventId, binding, name, trans
       channel.onclose = event => {
         rfbClose?.(event)
         if (current !== generation.current) {return}
+        clientCleanup.current?.()
+        clientCleanup.current = null
         rfb.current = null
+        socket.current = null
         dispatch({ type: 'disconnected', code: event.code, clean: event.wasClean, at: Date.now() })
-        refresh()
+        if (!stateRef.current.handingBack && event.code !== 4401) {refresh()}
       }
       rfb.current = client
 
-      const targetNode = canvasHost.current
       const paste = (event: ClipboardEvent) => {
         const text = event.clipboardData?.getData('text')
         if (!client.viewOnly && text && new TextEncoder().encode(text).byteLength <= MAX_PASTE_CUT_TEXT) {
@@ -204,61 +368,131 @@ export function MatrixAgentScreenPane({ active, askEventId, binding, name, trans
         }
       }
       targetNode.addEventListener('paste', paste)
-      pasteCleanup.current = () => targetNode.removeEventListener('paste', paste)
+      const stopResize = clientCleanup.current
+      clientCleanup.current = () => {
+        stopResize()
+        targetNode.removeEventListener('paste', paste)
+      }
     } catch (error) {
-      if (current === generation.current) {dispatch({ type: 'failed', problem: problemOf(error) })}
+      if (current === generation.current) {
+        if (socket.current) {detach()}
+        dispatch({ type: 'failed', problem: problemOf(error) })
+      }
     } finally {
       operating.current = false
+      const release = pendingHandBack.current
+      pendingHandBack.current = null
+      if (release && current === generation.current) {
+        release()
+      } else if (pendingTake.current && current === generation.current && activeRef.current) {
+        pendingTake.current = false
+        void attach(true, true)
+      }
     }
-  }, [agentPrincipal, detach, refresh, roomId, transport])
+  }, [agentPrincipal, detach, hostAllowsResize, refresh, roomId, transport])
 
   // Unmount closes the stream cleanly. Only the explicit handback operation can send a message.
-  useEffect(() => () => detach(true), [detach])
+  useEffect(() => () => {
+    activeRef.current = false
+    clearPollTimer()
+    detach(true)
+  }, [clearPollTimer, detach])
 
   useEffect(() => {
-    if (!active) {return}
+    activeRef.current = active
+    if (!active) {
+      clearPollTimer()
 
-    nextPoll.current = { at: 0, delay: AGENT_SCREEN_STATUS_POLL_MS }
-    refresh()
-    const timer = window.setInterval(() => {
-      if (Date.now() >= nextPoll.current.at) {refresh()}
-    }, AGENT_SCREEN_STATUS_POLL_MS)
-
-    return () => window.clearInterval(timer)
-  }, [active, refresh])
-
-  useEffect(() => {
-    if (state.status?.running === false) {detach()}
-    if (active && state.status?.running && state.conn === 'idle') {void attach(false)}
-  }, [active, attach, detach, state.conn, state.status?.running])
-
-  const inControl = agentScreenInputEnabled(state)
-  useEffect(() => {
-    if (rfb.current) {
-      rfb.current.viewOnly = !inControl
-      if (inControl) {rfb.current.focus()}
+      return
     }
-  }, [inControl])
 
-  const handBack = async (force: boolean) => {
-    const { sessionId, status } = stateRef.current
-    if (!status || (!sessionId && !force && !handbackRetry) || operating.current) {return}
+    // Warm the noVNC chunk immediately in parallel with the initial status probe.
+    void loadAgentScreenRfb().catch(() => {})
+    backoffDelay.current = 0
+    refresh()
+
+    return () => clearPollTimer()
+  }, [active, clearPollTimer, refresh])
+
+  // Tighten or relax the poll cadence as transitions start or settle into steady-state live.
+  useEffect(() => {
+    if (!active || polling.current || backoffDelay.current !== 0) {return}
+    schedulePoll()
+  }, [active, activeTransition, state.conn, state.handingBack, schedulePoll])
+
+  useEffect(() => {
+    if (state.status?.running === false && state.conn !== 'attaching' && !state.handingBack) {detach()}
+    if (active && state.status?.running && state.conn === 'idle' && !state.handingBack) {
+      void attach(false)
+    }
+  }, [active, attach, detach, state.conn, state.handingBack, state.status?.running])
+
+  // 1-click "Take control" from chat: queue or acquire as soon as the screen is running.
+  useEffect(() => {
+    if (!active || !takeRequest || takeRequest === handledTakeRequest.current) {return}
+    handledTakeRequest.current = takeRequest
+    if (phase === 'control' || phase === 'handing_back') {return}
+    if (stateRef.current.status?.running) {
+      void attach(true, true)
+    } else {
+      pendingTake.current = true
+    }
+  }, [active, attach, phase, takeRequest])
+
+  // Toggle RFB input and SetDesktopSize together when the human lease activates or releases.
+  useEffect(() => {
+    if (!rfb.current) {return}
+    rfb.current.viewOnly = !inControl
+    rfb.current.resizeSession = inControl && hostAllowsResize()
+    if (inControl) {rfb.current.focus()}
+  }, [hostAllowsResize, inControl, state.dialedAt])
+
+  const handBack = async (force: boolean, snapshot = stateRef.current) => {
+    const { sessionId, status } = snapshot
+    if (!status || (!sessionId && !force && !handbackRetry)) {return}
+    if (operating.current) {
+      // A reconnect uses the controller's only RPC slot. Preserve the click and its lease
+      // revision until that operation finishes, without targeting a replacement holder.
+      if (snapshot.conn === 'attaching' && !snapshot.handingBack && !snapshot.taking) {
+        pendingHandBack.current = () => void handBack(force, snapshot)
+        pendingTake.current = false
+        dispatch({ type: 'hand_back' })
+      }
+
+      return
+    }
     const target = { agentPrincipal, roomId }
     const control = { sessionId: sessionId ?? '', expectedControlRevision: status.controlRevision }
     const continuation = force ? null : handbackRetry ?? (currentAsk ? { ...control, askEventId: currentAsk } : null)
+    const current = generation.current
     operating.current = true
+    pendingTake.current = false
     dispatch({ type: 'hand_back' })
-    if (rfb.current) {rfb.current.viewOnly = true}
+    if (rfb.current) {
+      rfb.current.viewOnly = true
+      rfb.current.resizeSession = false
+    }
     if (continuation) {setHandbackRetry(continuation)}
 
+    let released = false
     try {
       await polling.current
+      if (current !== generation.current) {return}
       const result = force ? await transport.forceRelease(target, status.controlRevision) :
         continuation ? await transport.handback(target, continuation) : await transport.release(target, control)
+      if (current !== generation.current) {return}
       if (result.released) {
+        released = true
         setHandbackRetry(null)
-        detach()
-        dispatch({ type: 'handed_back', status: result.status })
+        if (continuation) {setAnsweredAsk(continuation.askEventId)}
+        // Platform keeps the existing RFB WebSocket open and downgrades it to view-only in place:
+        // retain the live stream & canvas for 0ms, zero-flash handback whenever still connected.
+        const keepLive =
+          result.status.running &&
+          stateRef.current.conn === 'live' &&
+          (!socket.current || socket.current.readyState === 1)
+        if (!keepLive) {detach()}
+        dispatch({ type: 'handed_back', status: result.status, keepLive })
       }
     } catch (error) {
       // A lost handback response or failed Matrix send can be retried with the same journal key.
@@ -269,11 +503,13 @@ export function MatrixAgentScreenPane({ active, askEventId, binding, name, trans
       dispatch({ type: 'failed', problem: continuation ? 'stream_lost' : problemOf(error) })
     } finally {
       operating.current = false
-      refresh()
+      if (!released && current === generation.current) {refresh()}
     }
   }
 
-  if (!handbackRetry && (state.problem === 'owner_only' || state.problem === 'unavailable')) {
+  const humanHoldsControl = state.status?.holder === 'human'
+
+  if (!handbackRetry && !humanHoldsControl && (state.problem === 'owner_only' || state.problem === 'unavailable')) {
     return (
       <div className="atum-screen atum-screen--state" data-agent-screen="problem">
         <div className="ak-state" role="status">
@@ -286,7 +522,7 @@ export function MatrixAgentScreenPane({ active, askEventId, binding, name, trans
     )
   }
 
-  if (!handbackRetry && state.status && !state.status.running) {
+  if (!handbackRetry && !humanHoldsControl && state.status && !state.status.running && state.conn !== 'attaching' && state.conn !== 'live') {
     return (
       <div className="atum-screen atum-screen--state" data-agent-screen="idle">
         <div className="ak-state" role="status">
@@ -294,10 +530,20 @@ export function MatrixAgentScreenPane({ active, askEventId, binding, name, trans
             <MonitorIcon aria-hidden className="ak-icon" />
           </span>
           <p className="ak-state-body">{copy.idle(name)}</p>
+          <button
+            className="ak-btn ak-btn--sm ak-btn--primary"
+            data-agent-screen-start
+            onClick={() => void attach(true)}
+            type="button"
+          >
+            {copy.startComputer}
+          </button>
         </div>
       </div>
     )
   }
+
+  const waitingForYou = phase === 'watch' && Boolean(currentAsk)
 
   const chip =
     phase === 'control'
@@ -306,28 +552,48 @@ export function MatrixAgentScreenPane({ active, askEventId, binding, name, trans
         ? copy.handingBack
         : phase === 'other'
           ? copy.elsewhere
-          : copy.agentUsing(name)
+          : waitingForYou
+            ? copy.agentWaiting(name)
+            : copy.agentUsing(name)
 
   const line = state.evicted
     ? copy.controlMoved
     : phase === 'other'
       ? copy.handBackForceHint
-      : phase === 'watch'
-        ? copy.watchLine(name)
-        : copy.controlLine(name)
+      : waitingForYou
+        ? copy.waitingLine(name)
+        : phase === 'watch'
+          ? copy.watchLine(name)
+          : copy.controlLine(name)
 
   const attaching = state.conn === 'attaching'
   const busy = state.taking || state.handingBack
+  const expandLabel = expanded ? copy.collapse : copy.expand
+  const ownsControl = Boolean(state.status?.viewerHasControl && state.sessionId)
+  const showHandBack = ownsControl || Boolean(handbackRetry && !humanHoldsControl)
+  const showForceRelease = !showHandBack && humanHoldsControl
+  const handBackLabel = handbackRetry || currentAsk ? copy.handBackContinue : copy.handBack
 
   return (
-    <div className="atum-screen" data-agent-screen={phase}>
+    <div className="atum-screen" data-agent-screen={waitingForYou ? 'waiting' : phase}>
       <div className="atum-screen-bar">
-        <span className="atum-screen-chip" data-agent-screen-chip role="status">
-          <span aria-hidden className="ak-dot atum-screen-dot" data-on={inControl || undefined} />
+        <span
+          className="atum-screen-chip"
+          data-agent-screen-chip
+          data-control={inControl || undefined}
+          data-waiting={waitingForYou || undefined}
+          role="status"
+        >
+          <span
+            aria-hidden
+            className="ak-dot atum-screen-dot"
+            data-on={inControl || undefined}
+            data-waiting={waitingForYou || undefined}
+          />
           {chip}
         </span>
         <span className="flex-1" />
-        {phase === 'control' || phase === 'handing_back' || handbackRetry ? (
+        {showHandBack ? (
           <button
             className="ak-btn ak-btn--sm ak-btn--primary"
             data-agent-screen-hand-back
@@ -335,11 +601,11 @@ export function MatrixAgentScreenPane({ active, askEventId, binding, name, trans
             onClick={() => void handBack(false)}
             type="button"
           >
-            {handbackRetry || currentAsk ? copy.handBackContinue : copy.handBack}
+            {handBackLabel}
           </button>
         ) : (
           <>
-            {phase === 'other' && (
+            {showForceRelease && (
               <Tip label={copy.handBackForceHint}>
                 <button
                   className="ak-btn ak-btn--sm"
@@ -355,13 +621,31 @@ export function MatrixAgentScreenPane({ active, askEventId, binding, name, trans
             <button
               className="ak-btn ak-btn--sm ak-btn--primary"
               data-agent-screen-take-over
-              disabled={busy || attaching || !state.sessionId}
+              disabled={busy || !state.status?.running}
               onClick={() => void attach(true, true)}
               type="button"
             >
               {copy.takeOver}
             </button>
           </>
+        )}
+        {onExpand && (
+          <Tip label={expandLabel}>
+            <button
+              aria-label={expandLabel}
+              aria-pressed={Boolean(expanded)}
+              className="ak-iconbtn ak-iconbtn--sm"
+              data-agent-screen-expand
+              onClick={() => onExpand(!expanded)}
+              type="button"
+            >
+              {expanded ? (
+                <ArrowsDiagonalMinimize aria-hidden className="ak-icon ak-icon--sm" />
+              ) : (
+                <ArrowsDiagonal aria-hidden className="ak-icon ak-icon--sm" />
+              )}
+            </button>
+          </Tip>
         )}
         <Tip label={copy.reconnect}>
           <button
@@ -376,11 +660,21 @@ export function MatrixAgentScreenPane({ active, askEventId, binding, name, trans
           </button>
         </Tip>
       </div>
-      <div className="atum-screen-stage" data-control={inControl || undefined}>
+      <div
+        className="atum-screen-stage"
+        data-control={inControl || undefined}
+        data-waiting={waitingForYou || undefined}
+      >
         {/* data-terminal: the app's type-to-focus and bare-key shortcuts leave these keys alone.
             data-remote-screen: ⌘W belongs to the remote screen, not a local tab. */}
         <div className="atum-screen-canvas" data-agent-screen-canvas data-remote-screen="" data-terminal="" ref={canvasHost} />
-        {(attaching || !state.status) && state.conn !== 'error' && (
+        {phase === 'handing_back' && state.conn !== 'error' && (
+          <div className="atum-screen-pill" data-agent-screen-transition role="status">
+            <span aria-hidden className="ak-spinner" />
+            {copy.handingBack}
+          </div>
+        )}
+        {(attaching || !state.status) && state.conn !== 'error' && phase !== 'handing_back' && (
           <div className="atum-screen-overlay" role="status">
             <span aria-hidden className="ak-spinner" />
             {copy.connecting}
@@ -389,10 +683,33 @@ export function MatrixAgentScreenPane({ active, askEventId, binding, name, trans
         {state.conn === 'error' && (
           <div className="atum-screen-overlay atum-screen-overlay--solid">
             <div className="ak-state" role="alert">
-              <p className="ak-state-title">{state.problem === 'control_moved' ? copy.controlMoved : copy.streamLost}</p>
-              <button className="ak-btn ak-btn--sm" data-agent-screen-retry onClick={() => void attach(true)} type="button">
-                {copy.reconnect}
-              </button>
+              <p className="ak-state-title">
+                {state.problem === 'owner_only' ? copy.ownerOnly :
+                  state.problem === 'control_moved' ? copy.controlMoved :
+                    state.problem === 'unavailable' ? copy.unavailable : copy.streamLost}
+              </p>
+              <div className="atum-screen-actions">
+                {(showHandBack || showForceRelease) && (
+                  <button
+                    className="ak-btn ak-btn--sm ak-btn--primary"
+                    data-agent-screen-overlay-hand-back={showHandBack ? 'release' : 'force'}
+                    disabled={busy}
+                    onClick={() => void handBack(!showHandBack)}
+                    type="button"
+                  >
+                    {showHandBack ? handBackLabel : copy.handBackForce}
+                  </button>
+                )}
+                <button
+                  className="ak-btn ak-btn--sm"
+                  data-agent-screen-retry
+                  disabled={busy}
+                  onClick={() => void attach(true)}
+                  type="button"
+                >
+                  {copy.reconnect}
+                </button>
+              </div>
             </div>
           </div>
         )}

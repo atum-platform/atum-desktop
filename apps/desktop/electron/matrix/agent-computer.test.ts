@@ -405,4 +405,86 @@ describe('Computer private owner activity', () => {
     expect(f.read()).toEqual({ state: 'disconnected' })
     f.service.stop()
   })
+
+  it.each(['silent', 'pre-bind tool'])('times out an open activity socket without a bind reply (%s)', async kind => {
+    vi.useFakeTimers()
+    try {
+      const f = setup()
+      const socket = await f.open()
+      expect(socket.send).toHaveBeenCalledOnce()
+      if (kind === 'pre-bind tool') {socket.reply(running)}
+      await vi.advanceTimersByTimeAsync(26_999)
+      expect(f.read()).toEqual({ state: 'waiting' })
+      await vi.advanceTimersByTimeAsync(1)
+      expect(socket.close).toHaveBeenCalledOnce()
+      socket.reply(turn)
+      expect(f.read()).toEqual({ state: 'disconnected' })
+      f.service.stop()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it.each(['turn', 'unavailable'])('keeps an idle activity socket alive after %s', async reply => {
+    vi.useFakeTimers()
+    try {
+      const f = setup()
+      const socket = await f.open()
+
+      socket.reply(reply === 'turn' ? turn : { op: 'unavailable' })
+      await vi.advanceTimersByTimeAsync(600_000)
+      expect(f.read()).toEqual({ state: reply === 'turn' ? 'waiting' : 'unavailable' })
+      expect(socket.close).not.toHaveBeenCalled()
+
+      if (reply === 'unavailable') {socket.reply(turn)}
+      socket.reply(running)
+      expect(f.read()).toEqual({ state: 'running', command: running.command })
+      f.service.stop()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('still disconnects after 27s when the activity socket never opens', async () => {
+    vi.useFakeTimers()
+    try {
+      const f = setup()
+      const stalled = new Socket()
+      f.dial.mockImplementationOnce(() => stalled as unknown as WebSocket)
+      expect(f.watch(f.event, id, target)).toBe(true)
+      await Promise.resolve()
+
+      await vi.advanceTimersByTimeAsync(26_999)
+      expect(f.read()).toEqual({ state: 'waiting' })
+      expect(stalled.close).not.toHaveBeenCalled()
+
+      await vi.advanceTimersByTimeAsync(1)
+      expect(f.read()).toEqual({ state: 'disconnected' })
+      expect(stalled.close).toHaveBeenCalledOnce()
+      f.service.stop()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it.each([1006, 1008, 1011, 1012, 1013])(
+    'transitions to disconnected on transient close code %i and fetches fresh credentials on re-watch',
+    async code => {
+      const f = setup()
+      const first = await f.open()
+      first.reply(turn)
+      first.reply(running)
+      expect(f.read()).toEqual({ state: 'running', command: running.command })
+
+      first.dispatchEvent(Object.assign(new Event('close'), { code, wasClean: false }))
+      expect(f.read()).toEqual({ state: 'disconnected' })
+
+      const second = await f.open(target, 'eeeeeeee-aaaa-4bbb-8ccc-abcdef123456')
+      expect(f.credentials).toHaveBeenCalledTimes(2)
+      second.reply(turn)
+      second.reply(completed)
+      expect(f.read('eeeeeeee-aaaa-4bbb-8ccc-abcdef123456').state).toBe('complete')
+      f.service.stop()
+    }
+  )
 })

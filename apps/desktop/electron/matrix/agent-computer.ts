@@ -142,6 +142,7 @@ export function registerMatrixAgentComputerIpc(main: IpcMain, options: ComputerO
       current = undefined
       stage = unavailable
       clearTimeout(timer)
+      timer = undefined
       sender.off('destroyed', stop)
       sender.off('render-process-gone', stop)
       sender.off('did-start-navigation', navigate)
@@ -167,11 +168,13 @@ export function registerMatrixAgentComputerIpc(main: IpcMain, options: ComputerO
     const disconnect = () => {
       if (!live()) {return}
       clearTimeout(timer)
+      timer = undefined
       stage = { state: 'disconnected' }
       socket?.close()
       notify(true)
     }
 
+    // Opening the socket only sends the request. Wait for the hub's turn or unavailable reply.
     timer = setTimeout(disconnect, 27_000)
     void options.credentials(target).then(grant => {
       if (!live()) {return}
@@ -210,7 +213,10 @@ export function registerMatrixAgentComputerIpc(main: IpcMain, options: ComputerO
           }
 
           const value = frame.parse(JSON.parse(message.data))
-          clearTimeout(timer)
+          if (value.op !== 'terminal') {
+            clearTimeout(timer)
+            timer = undefined
+          }
 
           if (value.op === 'unavailable') {
             bound = false

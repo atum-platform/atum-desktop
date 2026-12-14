@@ -3501,8 +3501,8 @@ export function MatrixCompanyWorkspace({ accountKey, activeRoomId, activity: syn
       />
       <TeamSpaceSidebar compactFull={compact && compactPane === 'sidebar'}
         footer={
-          // The left panel's foot (layout r2 E, owner 2026-11-24): the company switcher (it opens upward),
-          // Add people. Team Space preferences sit on the search row, left of the plus (owner 2026-12-12).
+          // The left panel's foot (layout r2 E, owner 2026-11-24): the company switcher (it opens upward), Activity,
+          // Add people, then Team Space preferences anchored bottom-right (owner 2026-12-14).
           <div className="atum-panel-foot" data-matrix-company-title data-team-space-foot>
             {orderedCompanies.length > 0 ? (
               <CompanyMenu
@@ -3558,6 +3558,10 @@ export function MatrixCompanyWorkspace({ accountKey, activeRoomId, activity: syn
                 </button>
               </Tip>
             )}
+            {selectedCompanyId && (
+              <MatrixScreenPreferencesButton data-team-space-settings label={plusCopy.settings}
+                onOpen={() => requestMatrixSettings('teamSpace')} />
+            )}
           </div>
         }
         hidden={compact && compactPane === 'content'} label={copy.channels} resizeLabel={copy.resizeSidebar}
@@ -3577,12 +3581,8 @@ export function MatrixCompanyWorkspace({ accountKey, activeRoomId, activity: syn
             onValueChange={setSidebarQuery}
             value={sidebarQuery}
           />
-          {/* Team Space preferences, left of the plus (owner 2026-12-12). */}
-          {selectedCompanyId && (
-            <MatrixScreenPreferencesButton data-team-space-settings label={plusCopy.settings}
-              onOpen={() => requestMatrixSettings('teamSpace')} />
-          )}
-          {/* New, as a plus menu (layout r2 §4): only what this person can make here; rightmost. */}
+          {/* New, as a plus menu (layout r2 §4): only what this person can make here; rightmost. Search and New are the
+              row's only controls (owner 2026-12-14). */}
           <MatrixPlusMenu
             disabled={mutationPending}
             items={teamSpacePlusItems}

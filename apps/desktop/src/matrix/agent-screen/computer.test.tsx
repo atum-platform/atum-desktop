@@ -10,7 +10,7 @@ import { computerCopy } from '../../../shared/matrix-agent-computer-copy'
 import { matrixAgentScreenText } from '../../../shared/matrix-agent-screen-copy'
 import { useMatrixTerminalRead } from '../terminal'
 
-import { MatrixAgentComputerPane } from './computer'
+import { COMPUTER_TERMINAL_RECONNECT_BACKOFF_MS, MatrixAgentComputerPane } from './computer'
 import { mockAgentScreenTransport } from './mock-transport'
 import type { AgentScreenTransport } from './transport'
 
@@ -45,6 +45,7 @@ beforeEach(() => {
 })
 afterEach(() => {
   cleanup()
+  vi.useRealTimers()
   vi.unstubAllGlobals()
   Reflect.deleteProperty(window, 'atumMatrix')
 })
@@ -62,7 +63,17 @@ function setup() {
     }
   }
 
-  function View({ id, request, transport }: { id: string; request?: string; transport?: AgentScreenTransport }) {
+  function View({
+    browserFocusRequest,
+    id,
+    request,
+    transport
+  }: {
+    browserFocusRequest?: number
+    id: string
+    request?: string
+    transport?: AgentScreenTransport
+  }) {
     useMatrixTerminalRead({
       state: 'ready', identity: { userId: '@owner:test', deviceId: 'DEVICE' },
       rooms: [], messages: [], roomId: binding.roomId, error: null,
@@ -70,7 +81,8 @@ function setup() {
     }, 'scope', null, true)
 
     return <I18nProvider configClient={null} initialLocale="en">
-      <MatrixAgentComputerPane active agent={agent} binding={binding} bridge={bridge} name="Luna"
+      <MatrixAgentComputerPane active agent={agent} binding={binding} bridge={bridge}
+        browserFocusRequest={browserFocusRequest} name="Luna"
         target={{ ...binding, eventId: id, threadId: '' }} transport={transport} />
     </I18nProvider>
   }
@@ -123,19 +135,115 @@ describe('Computer pane', () => {
     expect(xterm.write).not.toHaveBeenCalled()
   })
 
-  it('leaves browser takeover and hand-back reachable in the same tab', async () => {
+  it('defaults to Browser with lazy Terminal mounting, and leaves takeover and hand-back reachable in the same tab', async () => {
     const f = setup()
     const transport = mockAgentScreenTransport()
     render(<f.View id="$one" transport={transport} />)
-    fireEvent.click(screen.getByRole('button', { name: copy.browser }))
+
+    // Browser is selected by default and ComputerTerminal does NOT dial /v1/activity until clicked.
+    expect(screen.getByRole('button', { name: copy.browser }).getAttribute('aria-pressed')).toBe('true')
+    expect(screen.getByRole('button', { name: copy.terminal }).getAttribute('aria-pressed')).toBe('false')
+    expect(f.bridge.watch).not.toHaveBeenCalled()
+
     const browser = matrixAgentScreenText('en')
     const take = await screen.findByRole('button', { name: browser.takeOver })
     await waitFor(() => expect((take as HTMLButtonElement).disabled).toBe(false))
     fireEvent.click(take)
     await screen.findByRole('button', { name: browser.handBack })
+    expect(f.bridge.watch).not.toHaveBeenCalled()
+
+    // Explicit click on Terminal lazily mounts ComputerTerminal and dials watch().
     fireEvent.click(screen.getByRole('button', { name: copy.terminal }))
-    expect(screen.getByText(copy.waiting)).toBeTruthy()
-    expect(f.bridge.watch).toHaveBeenCalledOnce()
+    expect(await screen.findByText(copy.waiting)).toBeTruthy()
+    await waitFor(() => expect(f.bridge.watch).toHaveBeenCalledOnce())
+
+    // Returning to Browser unmounts ComputerTerminal and closes its activity socket.
+    fireEvent.click(screen.getByRole('button', { name: copy.browser }))
+    expect(f.bridge.close).toHaveBeenCalledOnce()
+    expect(screen.queryByText(copy.waiting)).toBeNull()
+  })
+
+  it('switches to Browser automatically when transport arrives unless the user explicitly chose Terminal', async () => {
+    const f = setup()
+    const transport = mockAgentScreenTransport()
+    const view = render(<f.View id="$one" />)
+    await waitFor(() => expect(f.bridge.watch).toHaveBeenCalledTimes(1))
+
+    // Transport becomes available before the user ever clicked Terminal -> show Browser and close Terminal.
+    view.rerender(<f.View id="$one" transport={transport} />)
+    expect(screen.getByRole('button', { name: copy.browser }).getAttribute('aria-pressed')).toBe('true')
+    expect(f.bridge.close).toHaveBeenCalledTimes(1)
+    await screen.findByRole('button', { name: matrixAgentScreenText('en').takeOver })
+
+    // User explicitly selects Terminal -> stays on Terminal across rerenders until Browser or browserFocusRequest.
+    fireEvent.click(screen.getByRole('button', { name: copy.terminal }))
+    await waitFor(() => expect(f.bridge.watch).toHaveBeenCalledTimes(2))
+    view.rerender(<f.View id="$one" transport={transport} />)
+    expect(screen.getByRole('button', { name: copy.terminal }).getAttribute('aria-pressed')).toBe('true')
+
+    view.rerender(<f.View browserFocusRequest={1} id="$one" transport={transport} />)
+    expect(screen.getByRole('button', { name: copy.browser }).getAttribute('aria-pressed')).toBe('true')
+    expect(f.bridge.close).toHaveBeenCalledTimes(2)
+    await screen.findByRole('button', { name: matrixAgentScreenText('en').takeOver })
+  })
+
+  it('auto-reconnects disconnected Terminal with bounded backoff, immediate Reconnect reset, and focus/online recovery', async () => {
+    vi.useFakeTimers()
+    const f = setup()
+    f.read.mockResolvedValue({ state: 'disconnected' })
+
+    const view = render(<f.View id="$one" />)
+    await act(async () => {})
+    expect(f.bridge.watch).toHaveBeenCalledTimes(1)
+
+    // Reconnect button is immediately clickable (never disabled during backoff).
+    const reconnect = screen.getByRole('button', { name: copy.reconnect }) as HTMLButtonElement
+    expect(reconnect.disabled).toBe(false)
+
+    // Bounded exponential backoff: 1500 -> 3000 -> 6000 -> 12000 -> 12000 ms.
+    const expectedDelays = [...COMPUTER_TERMINAL_RECONNECT_BACKOFF_MS, COMPUTER_TERMINAL_RECONNECT_BACKOFF_MS.at(-1)!]
+    let calls = 1
+    for (const delay of expectedDelays) {
+      await act(async () => vi.advanceTimersByTimeAsync(delay - 1))
+      expect(f.bridge.watch).toHaveBeenCalledTimes(calls)
+      await act(async () => vi.advanceTimersByTimeAsync(1))
+      calls += 1
+      expect(f.bridge.watch).toHaveBeenCalledTimes(calls)
+    }
+
+    // Manual Reconnect reconnects immediately and resets backoff back to 1500 ms.
+    fireEvent.click(screen.getByRole('button', { name: copy.reconnect }))
+    await act(async () => {})
+    calls += 1
+    expect(f.bridge.watch).toHaveBeenCalledTimes(calls)
+
+    await act(async () => vi.advanceTimersByTimeAsync(COMPUTER_TERMINAL_RECONNECT_BACKOFF_MS[0] - 1))
+    expect(f.bridge.watch).toHaveBeenCalledTimes(calls)
+    await act(async () => vi.advanceTimersByTimeAsync(1))
+    calls += 1
+    expect(f.bridge.watch).toHaveBeenCalledTimes(calls)
+
+    // Window focus and online events trigger immediate reconnect when disconnected.
+    await act(async () => {
+      window.dispatchEvent(new Event('focus'))
+    })
+    calls += 1
+    expect(f.bridge.watch).toHaveBeenCalledTimes(calls)
+
+    await act(async () => {
+      window.dispatchEvent(new Event('online'))
+    })
+    calls += 1
+    expect(f.bridge.watch).toHaveBeenCalledTimes(calls)
+
+    // Unmount cleans up all timers and focus/online listeners.
+    view.unmount()
+    await act(async () => {
+      window.dispatchEvent(new Event('focus'))
+      window.dispatchEvent(new Event('online'))
+      await vi.advanceTimersByTimeAsync(60_000)
+    })
+    expect(f.bridge.watch).toHaveBeenCalledTimes(calls)
   })
 
   it('includes each locked string in every desktop locale', () => {
