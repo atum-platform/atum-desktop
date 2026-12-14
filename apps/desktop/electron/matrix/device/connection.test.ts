@@ -7,6 +7,7 @@ import { describe, expect, it, vi } from 'vitest'
 
 import { DEVICE_HUB_MAX_PAYLOAD_BYTES, parseFrame } from '../../../../../packages/device-protocol/messages'
 import { decodeMigrationChunk } from '../../../../../packages/device-protocol/migration-chunk'
+import { matrixRosterAgentAnswersInCloud } from '../cloud-agent-placement'
 
 import {
   DEVICE_CONNECTION,
@@ -176,6 +177,8 @@ function harness(
     log?: string[]
     refreshRegistration?: () => Promise<void>
     hello?: () => DeviceHelloFacts
+    enabled?: () => boolean | undefined
+    random?: () => number
   } = {}
 ) {
   const hub = controller()
@@ -231,6 +234,7 @@ function harness(
 
   const connection = new DeviceConnection({
     url: DEVICE_HUB_URL,
+    enabled: options.enabled,
     socket: url => {
       const socket = new FakeSocket(url)
       sockets.push(socket)
@@ -254,7 +258,7 @@ function harness(
         capabilities: { terminal: true, files: true, computer: { available: true } }
       })),
     sink,
-    random: () => 0.5,
+    random: options.random ?? (() => 0.5),
     setTimer: (callback, ms) => {
       const timer = { ms, at: clock + ms, callback, cleared: false }
       timers.push(timer)
@@ -347,6 +351,7 @@ function harness(
     timers,
     due,
     advance,
+    elapsed: () => clock,
     connection,
     enrollment,
     frames,
@@ -1331,11 +1336,16 @@ it.each([1006, 1011, 4401, 4403, undefined])('keeps Hello extensions after a non
   h.connection.start(); h.sockets[0]!.open(); await settle()
   h.sockets[0]!.onclose?.({ code }); h.advance(1000); await settle()
   const socket = h.sockets.at(-1)!; socket.open(); await settle()
-  expect(socket.last('Hello')!.body).toMatchObject({ sourceProtocol: 1, workspaceProtocol: 1, sources })
+  expect(socket.last('Hello')!.body).toMatchObject({
+    sourceProtocol: 1,
+    workspaceProtocol: 1,
+    sources,
+    chatGptRelayMaxBytes: DEVICE_CONNECTION.maxFrameBytes
+  })
   h.connection.stop()
 })
 
-it('drops sources first on 4400, then workspace, and reprobes when facts change or the fallback expires', async () => {
+it('drops sources first on 4400, then workspace, then chatGptRelayMaxBytes, and reprobes on change or expiry', async () => {
   let appVersion = '0.20.44'
   const sources = { messages: 'off', browser: 'off', location: 'off', folders: 'off' } as const
 
@@ -1343,6 +1353,12 @@ it('drops sources first on 4400, then workspace, and reprobes when facts change 
     appVersion, capabilities: { terminal: true, files: true, computer: { available: true } } }) })
 
   h.connection.start(); h.sockets[0]!.open(); await settle()
+  expect(h.sockets[0]!.last('Hello')!.body).toMatchObject({
+    sourceProtocol: 1,
+    sources,
+    workspaceProtocol: 1,
+    chatGptRelayMaxBytes: DEVICE_CONNECTION.maxFrameBytes
+  })
 
   async function reject() {
     h.sockets.at(-1)!.onclose?.({ code: 4400 })
@@ -1356,17 +1372,201 @@ it('drops sources first on 4400, then workspace, and reprobes when facts change 
   const first = await reject()
   expect(first.sourceProtocol).toBeUndefined(); expect(first.sources).toBeUndefined()
   expect(first.workspaceProtocol).toBe(1)
+  expect(first.chatGptRelayMaxBytes).toBe(DEVICE_CONNECTION.maxFrameBytes)
   const second = await reject()
-  expect(second.sourceProtocol).toBeUndefined(); expect(second.workspaceProtocol).toBeUndefined()
+  expect(second.sourceProtocol).toBeUndefined(); expect(second.sources).toBeUndefined()
+  expect(second.workspaceProtocol).toBeUndefined()
+  expect(second.chatGptRelayMaxBytes).toBe(DEVICE_CONNECTION.maxFrameBytes)
+  const third = await reject()
+  expect(third.sourceProtocol).toBeUndefined(); expect(third.sources).toBeUndefined()
+  expect(third.workspaceProtocol).toBeUndefined(); expect(third.chatGptRelayMaxBytes).toBeUndefined()
   appVersion = '0.20.45'
   h.connection.suspend(); h.connection.resume(); await settle()
   h.sockets.at(-1)!.open(); await settle()
-  expect(h.sockets.at(-1)!.last('Hello')!.body).toMatchObject({ sourceProtocol: 1, workspaceProtocol: 1 })
+  expect(h.sockets.at(-1)!.last('Hello')!.body).toMatchObject({
+    sourceProtocol: 1,
+    workspaceProtocol: 1,
+    chatGptRelayMaxBytes: DEVICE_CONNECTION.maxFrameBytes
+  })
   await reject()
   h.connection.suspend(); h.advance(300_001); h.connection.resume(); await settle()
   h.sockets.at(-1)!.open(); await settle()
-  expect(h.sockets.at(-1)!.last('Hello')!.body).toMatchObject({ sourceProtocol: 1, workspaceProtocol: 1 })
+  expect(h.sockets.at(-1)!.last('Hello')!.body).toMatchObject({
+    sourceProtocol: 1,
+    workspaceProtocol: 1,
+    chatGptRelayMaxBytes: DEVICE_CONNECTION.maxFrameBytes
+  })
   h.connection.stop()
+})
+
+describe('legacy Hello fallback on 4400 schema rejection', () => {
+  const legacyKeys = Object.keys(fixture('hello.frame.json').body).sort()
+
+  async function rejectAndRedial(h: ReturnType<typeof harness>) {
+    h.sockets.at(-1)!.onclose?.({ code: 4400 })
+    const retry = h.due().find(t => t.ms >= 1000 && t.ms <= 30_000)!
+    h.advance(retry.ms)
+    await settle()
+    const socket = h.sockets.at(-1)!
+    socket.open()
+    await settle()
+
+    return socket
+  }
+
+  async function completeHandshakeOnOpenSocket(h: ReturnType<typeof harness>, socket: FakeSocket) {
+    const hello = socket.last('Hello')!
+    const connectionId = randomUUID()
+    const challenge = b64u(randomBytes(32))
+    socket.deliver(
+      envelope(h.hub, 'Challenge', {
+        connectionId,
+        challenge,
+        helloHash: deviceMessageHash('Hello', hello.body),
+        issuedAt: 1
+      })
+    )
+    await settle()
+    socket.deliver(envelope(h.hub, 'Ready', { connectionId, connectionEpoch: 12, heartbeatMs: 5000, serverTime: 2 }))
+    await settle()
+    socket.deliver(envelope(h.hub, 'StatusQuery', { commandIds: [] }))
+    await settle()
+
+    return { connectionId, challenge, hello }
+  }
+
+  it.each(['cold start', 'rollback'])('reaches a strict legacy hub within 15s on %s at maximum jitter', async scenario => {
+    const sources = { messages: 'ready', browser: 'off', location: 'off', folders: 'off' } as const
+
+    const h = harness({
+      random: () => 1 - Number.EPSILON,
+      hello: () => ({
+        sourceProtocol: 1,
+        sources,
+        workspaceProtocol: 1,
+        policyVersion: 1,
+        appVersion: '0.20.79',
+        capabilities: { terminal: true, files: true, computer: { available: true } }
+      })
+    })
+
+    h.connection.start()
+    if (scenario === 'rollback') {
+      await h.handshake(h.sockets[0]!)
+      h.connection.suspend()
+      h.connection.resume()
+      // The first redial can race the replacement hub binding its socket.
+      h.sockets.at(-1)!.onerror?.({})
+      h.advance(h.due()[0]!.ms)
+    }
+    let socket = h.sockets.at(-1)!
+    socket.open()
+    await settle()
+    expect(socket.last('Hello')!.body).toMatchObject({
+      sourceProtocol: 1,
+      sources,
+      workspaceProtocol: 1,
+      chatGptRelayMaxBytes: DEVICE_CONNECTION.maxFrameBytes
+    })
+
+    // Strict 1.1 hub rejects any Hello containing unknown extension fields with 4400.
+    while (Object.keys(socket.last('Hello')!.body).some(key => !legacyKeys.includes(key))) {
+      socket = await rejectAndRedial(h)
+    }
+
+    expect(h.sockets).toHaveLength(scenario === 'rollback' ? 6 : 4)
+    const { hello } = await completeHandshakeOnOpenSocket(h, socket)
+    expect(h.elapsed()).toBeLessThan(15_000)
+    expect(Object.keys(hello.body).sort()).toEqual(legacyKeys)
+    expect(hello.body.sourceProtocol).toBeUndefined()
+    expect(hello.body.sources).toBeUndefined()
+    expect(hello.body.workspaceProtocol).toBeUndefined()
+    expect(hello.body.chatGptRelayMaxBytes).toBeUndefined()
+    expect(
+      verifyDeviceSignature(h.signer.identity.public.spki, deviceSignedBytes('Hello', hello.body), hello.sig)
+    ).toBe(true)
+    expect(h.connection.state()).toBe('status_exchanged')
+    expect(h.connection.session()).not.toBeNull()
+    h.connection.stop()
+  })
+
+  it('drops chatGptRelayMaxBytes on 4400 when neither sources nor workspaceProtocol were offered', async () => {
+    const h = harness()
+    h.connection.start()
+    h.sockets[0]!.open()
+    await settle()
+    const initial = h.sockets[0]!.last('Hello')!.body
+    expect(initial.sourceProtocol).toBeUndefined()
+    expect(initial.workspaceProtocol).toBeUndefined()
+    expect(initial.chatGptRelayMaxBytes).toBe(DEVICE_CONNECTION.maxFrameBytes)
+
+    const retrySocket = await rejectAndRedial(h)
+    const { hello } = await completeHandshakeOnOpenSocket(h, retrySocket)
+    expect(h.sockets).toHaveLength(2)
+    expect(Object.keys(hello.body).sort()).toEqual(legacyKeys)
+    expect(hello.body.chatGptRelayMaxBytes).toBeUndefined()
+    expect(
+      verifyDeviceSignature(h.signer.identity.public.spki, deviceSignedBytes('Hello', hello.body), hello.sig)
+    ).toBe(true)
+    expect(h.connection.state()).toBe('status_exchanged')
+    expect(h.connection.session()).not.toBeNull()
+    h.connection.stop()
+  })
+
+  it('keeps chatGptRelayMaxBytes for an intermediate hub that rejects sources but accepts workspaceProtocol and chatGptRelayMaxBytes', async () => {
+    const sources = { messages: 'off', browser: 'off', location: 'off', folders: 'off' } as const
+
+    const h = harness({
+      hello: () => ({
+        sourceProtocol: 1,
+        sources,
+        workspaceProtocol: 1,
+        policyVersion: 1,
+        appVersion: '0.20.79',
+        capabilities: { terminal: true, files: true, computer: { available: true } }
+      })
+    })
+
+    h.connection.start()
+    h.sockets[0]!.open()
+    await settle()
+
+    const retrySocket = await rejectAndRedial(h)
+    const { hello } = await completeHandshakeOnOpenSocket(h, retrySocket)
+    expect(hello.body.sourceProtocol).toBeUndefined()
+    expect(hello.body.sources).toBeUndefined()
+    expect(hello.body.workspaceProtocol).toBe(1)
+    expect(hello.body.chatGptRelayMaxBytes).toBe(DEVICE_CONNECTION.maxFrameBytes)
+    expect(h.connection.state()).toBe('status_exchanged')
+    h.connection.stop()
+  })
+
+  it('still sends chatGptRelayMaxBytes on the initial Hello for a normal modern hub', async () => {
+    const sources = { messages: 'ready', browser: 'ready', location: 'off', folders: 'off' } as const
+
+    const h = harness({
+      hello: () => ({
+        sourceProtocol: 1,
+        sources,
+        workspaceProtocol: 1,
+        policyVersion: 1,
+        appVersion: '0.20.79',
+        capabilities: { terminal: true, files: true, computer: { available: true } }
+      })
+    })
+
+    h.connection.start()
+    const { hello } = await h.handshake(h.sockets[0]!)
+    expect(h.sockets).toHaveLength(1)
+    expect(hello.body).toMatchObject({
+      sourceProtocol: 1,
+      sources,
+      workspaceProtocol: 1,
+      chatGptRelayMaxBytes: DEVICE_CONNECTION.maxFrameBytes
+    })
+    expect(h.connection.state()).toBe('status_exchanged')
+    h.connection.stop()
+  })
 })
 
 
@@ -1436,4 +1636,36 @@ it('tries a changed registration once after refresh, then requires explicit repa
   h.connection.repair()
   expect(h.sockets).toHaveLength(3)
   h.connection.stop()
+})
+
+it('dials for an S2-only cloud roster, waits while the roster is unknown, and stops when no cloud-answering agent remains', async () => {
+  type RosterRow = { status: 'active' | 'retired'; answering?: 'local' | 'cloud'; runtime?: 'hermes' }
+  let roster: RosterRow[] | undefined = undefined
+  const enabled = () => (roster === undefined ? undefined : roster.some(row => row.status === 'active' && matrixRosterAgentAnswersInCloud(row)))
+
+  const h = harness({ enabled })
+
+  // Unknown roster waits without dialing.
+  h.connection.start()
+  expect(h.sockets).toHaveLength(0)
+
+  // S2-only roster (runtime: 'hermes') dials and completes the handshake.
+  roster = [{ status: 'active', runtime: 'hermes', answering: 'local' }]
+  h.connection.start()
+  expect(h.sockets).toHaveLength(1)
+  await h.handshake(h.sockets[0]!)
+  expect(h.connection.state()).toBe('status_exchanged')
+
+  // Roster becoming unknown again waits without closing the live link.
+  roster = undefined
+  h.connection.start()
+  expect(h.connection.state()).toBe('status_exchanged')
+  expect(h.sockets).toHaveLength(1)
+
+  // Known roster with zero cloud-answering agents stops the link and does not redial.
+  roster = [{ status: 'active', answering: 'local' }, { status: 'retired', runtime: 'hermes' }]
+  h.connection.start()
+  expect(h.connection.state()).toBe('closed')
+  h.connection.resume()
+  expect(h.sockets).toHaveLength(1)
 })

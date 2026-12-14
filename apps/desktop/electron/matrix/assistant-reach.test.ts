@@ -6,11 +6,13 @@ import {
   decodeAssistantReachBlocksResponse,
   decodeAssistantReachPolicy,
   decodeAssistantReachUnblockResponse,
+  decodeContactAssistantStart,
   formatAssistantReachMicroUsd,
   parseAssistantReachBlockInput,
   parseAssistantReachDollars,
   parseAssistantReachUnblockInput,
-  parseAssistantReachUpdateInput
+  parseAssistantReachUpdateInput,
+  parseContactAssistantStartInput
 } from '../../shared/matrix-assistant-reach'
 
 import {
@@ -19,7 +21,8 @@ import {
   requestAssistantContactBlocks,
   requestAssistantContactUnblock,
   requestAssistantReachRead,
-  requestAssistantReachUpdate
+  requestAssistantReachUpdate,
+  requestContactAssistantStart
 } from './assistant-reach'
 import { handleAssistantReachRequest } from './main-assistant-reach'
 
@@ -33,6 +36,7 @@ const AGENT = '0b6f5c9b-1c2d-4e5f-8a9b-0c1d2e3f4a5b'
 const VISITOR_PRINCIPAL = '1a2b3c4d-5e6f-4a7b-8c9d-a0b1c2d3e4f5'
 const OWNER = '@owner:test'
 const BINH = '@binh:test'
+const START_ROOM = '!assistant-chat:test'
 
 const LEGACY_POLICY = {
   audienceMode: 'only_me',
@@ -670,6 +674,130 @@ describe('assistant reach native client (#1220 routes)', () => {
   })
 })
 
+describe('contact assistant start (POST /public-agents/start, REQ-CONTACTS-MESSAGE-ASSISTANT-01)', () => {
+  afterEach(() => vi.unstubAllGlobals())
+
+  const OK = {
+    room: START_ROOM,
+    state: 'active',
+    sessionId: null,
+    attribution: { ownerMxid: BINH, ownerDisplayName: 'Bình', assistantDisplayName: 'Atum', kind: 'assistant' },
+    reused: false
+  }
+
+  it('validates the closed input: a person, never the caller, an assistant or an app, nothing else', () => {
+    expect(parseContactAssistantStartInput({ ownerMxid: BINH }, OWNER)).toEqual({ ownerMxid: BINH })
+
+    for (const value of [
+      { ownerMxid: OWNER },
+      { ownerMxid: '@agent-abc:test' },
+      { ownerMxid: '@APP-moon:test' },
+      { ownerMxid: 'binh:test' },
+      { ownerMxid: BINH, introNote: 'hi' },
+      { handle: 'binh' },
+      null,
+      [BINH]
+    ]) {
+      expect(parseContactAssistantStartInput(value, OWNER)).toBeNull()
+    }
+  })
+
+  it('decodes the 200 body: reused/state/attribution read, extra keys ignored, a foreign attribution refused', () => {
+    expect(decodeContactAssistantStart(OK, BINH)).toEqual({
+      room: START_ROOM,
+      state: 'active',
+      reused: false,
+      attribution: { ownerMxid: BINH, ownerDisplayName: 'Bình', assistantDisplayName: 'Atum' }
+    })
+    expect(decodeContactAssistantStart({ ...OK, state: 'preparing', reused: true, futureKey: { a: 1 } }, BINH)).toEqual({
+      room: START_ROOM,
+      state: 'preparing',
+      reused: true,
+      attribution: { ownerMxid: BINH, ownerDisplayName: 'Bình', assistantDisplayName: 'Atum' }
+    })
+    expect(decodeContactAssistantStart({ room: START_ROOM }, BINH)).toEqual({ room: START_ROOM })
+    expect(decodeContactAssistantStart({ room: START_ROOM, state: 'queued', reused: 'yes' }, BINH)).toEqual({ room: START_ROOM })
+
+    for (const value of [
+      { ...OK, room: '#alias:test' },
+      { ...OK, room: '!nodomain' },
+      { ...OK, room: 42 },
+      { ...OK, attribution: { ...OK.attribution, ownerMxid: '@someone-else:test' } },
+      { ...OK, attribution: 'binh' },
+      null,
+      [OK]
+    ]) {
+      expect(decodeContactAssistantStart(value, BINH)).toBeNull()
+    }
+  })
+
+  it('POSTs exactly {ownerMxid} with a clean bearer request', async () => {
+    const fetchMock = mockFetch(json(OK))
+    const start = await requestContactAssistantStart(RESOURCE, GRANT, { ownerMxid: BINH }, new AbortController().signal, {
+      ownerMxid: OWNER
+    })
+
+    expect(start).toMatchObject({ room: START_ROOM, state: 'active', reused: false })
+    const [url, init] = fetchMock.mock.calls[0]!
+    expect(url).toBe(`${RESOURCE}/public-agents/start`)
+    assertClean(init, 'POST')
+    expect(JSON.parse(String(init?.body))).toEqual({ ownerMxid: BINH })
+  })
+
+  it('reports a reused chat and a preparing one', async () => {
+    mockFetch(json({ ...OK, reused: true, state: 'preparing' }))
+    expect(
+      await requestContactAssistantStart(RESOURCE, GRANT, { ownerMxid: BINH }, new AbortController().signal)
+    ).toMatchObject({ reused: true, state: 'preparing' })
+  })
+
+  it('never calls out for the caller, an assistant, an app, or a stray key', async () => {
+    const fetchMock = mockFetch(json(OK))
+
+    for (const input of [{ ownerMxid: OWNER }, { ownerMxid: '@agent-1:test' }, { ownerMxid: '@app-1:test' }, { ownerMxid: BINH, introNote: 'x' }]) {
+      expect(
+        await codeOf(requestContactAssistantStart(RESOURCE, GRANT, input as never, new AbortController().signal, { ownerMxid: OWNER }))
+      ).toBe('invalid')
+    }
+
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+
+  it('maps 403 (any reason) and 404 to refusals, 429 with Retry-After, 401 and 503 to transient', async () => {
+    const cases: Array<[Response, string, number?]> = [
+      [json({ error: 'matrix_403', details: { reason: 'friends_only' } }, 403), 'denied'],
+      [json({ error: 'matrix_403', details: { reason: 'invite_denied' } }, 403), 'denied'],
+      [json({ error: 'matrix_403', details: { reason: 'blocked' } }, 403), 'denied'],
+      [json({ error: 'matrix_404' }, 404), 'unsupported'],
+      [json({ error: 'matrix_429', details: { reason: 'rate_limited' } }, 429, { 'Retry-After': '120' }), 'rate_limited', 120],
+      [json({ error: 'matrix_401' }, 401), 'authentication'],
+      [json({ error: 'matrix_503' }, 503), 'disabled'],
+      [json({ error: 'matrix_503', details: { reason: 'x' } }, 503), 'unavailable'],
+      [json({ room: 'not-a-room' }), 'unavailable']
+    ]
+
+    for (const [response, code, after] of cases) {
+      mockFetch(response)
+
+      try {
+        await requestContactAssistantStart(RESOURCE, GRANT, { ownerMxid: BINH }, new AbortController().signal)
+        expect.unreachable()
+      } catch (error) {
+        expect(error).toBeInstanceOf(AssistantReachError)
+        expect((error as AssistantReachError).code).toBe(code)
+        expect((error as AssistantReachError).retryAfterSeconds).toBe(after)
+      }
+    }
+  })
+
+  it('reports a network failure as unavailable', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => Promise.reject(new TypeError('offline'))))
+    expect(await codeOf(requestContactAssistantStart(RESOURCE, GRANT, { ownerMxid: BINH }, new AbortController().signal))).toBe(
+      'unavailable'
+    )
+  })
+})
+
 describe('assistant reach IPC handler', () => {
   const mainFrame = { url: 'app://ui/index.html' }
   const ui = { mainFrame }
@@ -703,6 +831,7 @@ describe('assistant reach IPC handler', () => {
         blockedAllAssistants: false,
         clearedRows: 1
       })),
+      startContactAssistant: vi.fn(async () => ({ room: START_ROOM, state: 'active' as const, reused: false })),
       ...patch
     } as unknown as Parameters<typeof handleAssistantReachRequest>[1]
   }
@@ -795,6 +924,50 @@ describe('assistant reach IPC handler', () => {
     expect(ctx.update).not.toHaveBeenCalled()
     expect(ctx.listBlocks).not.toHaveBeenCalled()
     expect(ctx.unblock).not.toHaveBeenCalled()
+  })
+
+  it('starts a contact assistant chat through a closed envelope, never for oneself or another account', async () => {
+    const ctx = context()
+
+    expect(
+      await handleAssistantReachRequest(
+        { kind: 'assistant-reach', op: 'start-contact-assistant', input: { ownerMxid: BINH }, identity },
+        ctx
+      )
+    ).toEqual({ ok: true, start: { room: START_ROOM, state: 'active', reused: false } })
+    expect(ctx.startContactAssistant).toHaveBeenCalledWith({ ownerMxid: BINH }, identity)
+
+    expect(
+      await handleAssistantReachRequest(
+        { kind: 'assistant-reach', op: 'start-contact-assistant', input: { ownerMxid: OWNER }, identity },
+        ctx
+      )
+    ).toEqual({ ok: false, code: 'invalid' })
+    expect(
+      await handleAssistantReachRequest(
+        {
+          kind: 'assistant-reach',
+          op: 'start-contact-assistant',
+          input: { ownerMxid: BINH },
+          identity: { userId: '@other:test', deviceId: 'DEV' }
+        },
+        ctx
+      )
+    ).toEqual({ ok: false, code: 'authentication' })
+    expect(ctx.startContactAssistant).toHaveBeenCalledTimes(1)
+
+    expect(
+      await handleAssistantReachRequest(
+        { kind: 'assistant-reach', op: 'start-contact-assistant', input: { ownerMxid: BINH }, identity },
+        context({ startContactAssistant: vi.fn(async () => Promise.reject(new AssistantReachError('rate_limited', 60))) })
+      )
+    ).toEqual({ ok: false, code: 'rate_limited', retryAfterSeconds: 60 })
+    expect(
+      await handleAssistantReachRequest(
+        { kind: 'assistant-reach', op: 'start-contact-assistant', input: { ownerMxid: BINH }, identity },
+        context({ startContactAssistant: vi.fn(async () => Promise.reject(new AssistantReachError('denied'))) })
+      )
+    ).toEqual({ ok: false, code: 'denied' })
   })
 
   it('answers unavailable while closing, and maps native errors', async () => {

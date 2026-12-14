@@ -1,7 +1,7 @@
 import { build as bundle } from 'esbuild'
 import { build as renderer } from 'vite'
 import { matrixPetCompositionEvidence } from './matrix-pet-composition.mjs'
-import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { copyFileSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { execFileSync } from 'node:child_process'
 import path from 'node:path'
@@ -124,6 +124,12 @@ await renderer({
   plugins: [bundledPackages.plugin(), matrixPetCompositionEvidence(root)],
   build: { outDir: out, emptyOutDir: false, rolldownOptions: { input: path.join(root, 'matrix-pet.html') } }
 })
+// Main reads the same optimized JPEGs by preset ID when uploading a saved bot portrait.
+const portraits = path.join(root, 'src/assets/company-bot-presets')
+mkdirSync(path.join(out, 'company-bots'), { recursive: true })
+for (const file of readdirSync(portraits).filter(name => name.endsWith('.jpg'))) {
+  copyFileSync(path.join(portraits, file), path.join(out, 'company-bots', file))
+}
 execFileSync(process.execPath, [path.join(root, 'scripts/renderer-brand.mjs'), out], { stdio: 'inherit' })
 for (const name of ['main', 'ui-preload', 'sdk-preload', 'pages-preload', 'app-panel-preload', 'pet-overlay-preload', 'work-preload']) {
   const outfile = path.join(out, name === 'pet-overlay-preload' ? 'matrix-pet-preload.js' : `matrix-${name}.${name === 'main' ? 'mjs' : 'js'}`)

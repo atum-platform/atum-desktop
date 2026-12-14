@@ -159,6 +159,8 @@ describe('company workspace 1.1', () => {
     const dialog = await screen.findByRole('dialog', { name: 'Công ty mới' })
     fireEvent.change(within(dialog).getByLabelText('Tên công ty'), { target: { value: 'Atum Studio' } })
     fireEvent.click(within(dialog).getByRole('button', { name: 'Tiếp' }))
+    // The optional company bot step comes first.
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Bỏ qua' }))
     fireEvent.click(within(dialog).getByRole('button', { name: 'Bỏ qua' }))
     fireEvent.click(within(dialog).getByRole('button', { name: 'Bỏ qua' }))
     fireEvent.click(within(dialog).getByRole('button', { name: 'Bỏ qua' }))

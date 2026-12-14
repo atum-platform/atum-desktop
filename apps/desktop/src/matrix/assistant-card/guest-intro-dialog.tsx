@@ -19,6 +19,7 @@ import {
   isValidGuestMonthlyMicroUsd,
   type MatrixGuestContact
 } from '../../../shared/matrix-guest-intro'
+import { agentRuntimePrincipal } from '../agent-runtime-principal'
 import { type BotCommsCopy, formatMicroUsd, useBotCommsCopy } from '../bot-comms-copy'
 import { useMatrixGuestIntro, type UseMatrixGuestIntroResult } from '../guest-intro-store'
 import { matrixPersonName } from '../person-name'
@@ -67,7 +68,8 @@ export function GuestIntroRow({
   snapshot: MatrixSnapshot
 }) {
   const copy = useBotCommsCopy()
-  const guests = useMatrixGuestIntro(snapshot, agent.assistantId)
+  const agentPrincipal = agentRuntimePrincipal(agent)
+  const guests = useMatrixGuestIntro(snapshot, agentPrincipal)
   const [open, setOpen] = useState(false)
   const [dialogOpen, setDialogOpen] = useState(false)
   const status = guests.list.status

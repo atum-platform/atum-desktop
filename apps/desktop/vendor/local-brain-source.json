@@ -6,8 +6,8 @@
   "note": "Public retained-source integrity only. Historical producer commit, binary archive locks and acceptance authority stay private. No binary/release acceptance is implied.",
   "files": {
     "README.md": {
-      "sha256": "f54e690698536a7d68fe38ccc8bcaf3728b1619a9e79ff606125cfa0838f72be",
-      "bytes": 11659
+      "sha256": "b89a7e45d8518f6609172cc4cc82c171abe9665b942b442f3e40ca69b7486002",
+      "bytes": 11796
     },
     "contract/awareness-v1/PINNED-SHA256": {
       "sha256": "61e79fd22ecd5a5d43ee2daae9bfcd113685dd212bee568ccd279970459103f6",
@@ -290,8 +290,8 @@
       "bytes": 833
     },
     "pin.json": {
-      "sha256": "47e93dc4ca2c272a885ee8eb477064de0d31c54438210a489b60d0f639bdc257",
-      "bytes": 1031
+      "sha256": "b46f21151aeb30ec9cf9935497d05003639087b28d6797393b7df67bae1aa230",
+      "bytes": 1035
     },
     "scripts/build-tarball.mjs": {
       "sha256": "3aa6331f1a506742717a1847f8b4a36f33d51714b2715e11e8939a7fa06d9346",
@@ -318,8 +318,8 @@
       "bytes": 9970
     },
     "src/gbrain.mjs": {
-      "sha256": "26d27ac0f84db01cd54d5036f4d90f8fdee09046403f4f7e3e711975c47998c4",
-      "bytes": 11431
+      "sha256": "2630715017385b03c070cdbb4533d4357d4a79842db8b7eebc7a73432f86af6d",
+      "bytes": 14318
     },
     "src/jsonrpc.mjs": {
       "sha256": "f451a10a375f413095f7bb45170acfa83e784233b81f21bde1ee5c43b7f71111",
@@ -350,8 +350,8 @@
       "bytes": 3259
     },
     "src/service.mjs": {
-      "sha256": "72b1bf174ff291b53447bf980f8c56f450cdd3d55bc843b59c2d6a256c660e43",
-      "bytes": 48399
+      "sha256": "cff4b3ec0ef2b9ffcf7fc1b55eb84e85f513d7e6cc555c8aef0da78d386c98a5",
+      "bytes": 50037
     },
     "src/state.mjs": {
       "sha256": "1e61df72974f660a7454a10a15e92f8d6551a620200f22da8c496b61277f4800",
@@ -370,20 +370,20 @@
       "bytes": 3283
     },
     "test/durability.test.mjs": {
-      "sha256": "a8efa3f3187cdc4a4461899b06f9c16278c09752fc67b831dd934a2e83145771",
-      "bytes": 9202
+      "sha256": "db95236581597a4a0c07e57471e904e00acca768f87a709a6761485b6abba6b2",
+      "bytes": 18848
     },
     "test/fixtures/corpus.mjs": {
       "sha256": "e726ab6e54b1c8c706f36d70465673bcdb660bb9c83dafe7879e2fe49f595699",
       "bytes": 6149
     },
     "test/helpers.mjs": {
-      "sha256": "ce3a27646ad54182af5bd53c913b1b90189ba8fb538d128476ce612fea0e02a4",
-      "bytes": 3344
+      "sha256": "7318df5d9492d1b58758fb636aeee9ac063f6014502dfbf236cf64511147ab08",
+      "bytes": 3663
     },
     "test/local-brain.integration.test.mjs": {
-      "sha256": "c96ba30c92209dcab856279a4bb6f3c516aa0a8a6a5d42e6ac9f9e43251ea284",
-      "bytes": 32916
+      "sha256": "bedc4a2e40c9ce9ebf2851483b396f7efdd9290fe4fd18fd73861668d5dfdb8a",
+      "bytes": 34739
     },
     "test/state.test.mjs": {
       "sha256": "4bbe843f8cc9ea75a42264823da780d61ced332537821dd0d5bdef1cf1438688",

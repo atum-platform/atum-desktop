@@ -10548,6 +10548,8 @@ describe('isolated Matrix composition', () => {
     // nothing in the rail can start a command.
     expect(view.container.querySelector('[data-atum-nav-discover]')).toBeNull()
     expect(screen.queryByRole('button', { name: 'The store isn’t available right now' })).toBeNull()
+    // Nor do the chats end in a Discover row that leads nowhere (REQ-CHATS-DISCOVER-FOOTER-01).
+    expect(view.container.querySelector('[data-atum-roster-discover]')).toBeNull()
 
     fireEvent.click(screen.getByRole('button', { name: 'Chats' }))
     expect(bridge.command).not.toHaveBeenCalled()
@@ -10621,8 +10623,10 @@ describe('isolated Matrix composition', () => {
       apps: { state: 'ready', apps: [], connections: {} }
     })
 
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Discover' }).getAttribute('aria-current')).toBe('page'))
-    expect(screen.getByRole('button', { name: 'Chats' }).getAttribute('aria-current')).toBeNull()
+    // The rail's places: the chats' own Discover row (REQ-CHATS-DISCOVER-FOOTER-01) is not one.
+    const rail = () => screen.getByRole('navigation', { name: 'Main navigation' })
+    await waitFor(() => expect(within(rail()).getByRole('button', { name: 'Discover' }).getAttribute('aria-current')).toBe('page'))
+    expect(within(rail()).getByRole('button', { name: 'Chats' }).getAttribute('aria-current')).toBeNull()
   })
 
   it('retries a pending assistant room, then uses the one permitted first-contact route', async () => {
@@ -19751,6 +19755,40 @@ describe('the rail goes where it is clicked, the first time', () => {
     expect(place('Chats')).toBe('page')
   })
 
+  // REQ-CHATS-DISCOVER-FOOTER-01 (owner 2026-12-14): the chats end in Discover, as the Assistants end in New assistant,
+  // and it goes where the rail's Discover goes.
+  it('opens Discover from the last row of the chats, as the rail does', async () => {
+    const { command } = await launch()
+
+    const roster = window.document.querySelector<HTMLElement>('[data-matrix-roster-conversations]')!
+    const discover = within(roster).getByRole('button', { name: 'Discover' })
+    const rows = [...roster.querySelectorAll('[data-roster-row], [data-matrix-room]')]
+    expect(rows.at(-1)).toBe(discover)
+    expect(discover.closest('[data-atum-chats-foot]')).toBeTruthy()
+
+    fireEvent.click(discover)
+    await waitFor(() => expect(command).toHaveBeenCalledWith({ kind: 'discoverApps' }))
+    await settle()
+
+    expect(command).not.toHaveBeenCalledWith(expect.objectContaining({ kind: 'select' }))
+    expect(place('Discover')).toBe('page')
+    expect(place('Chats')).toBeNull()
+  })
+
+  it('hides the Discover row when the workspace is gone even if the rail retains its last good state', async () => {
+    const drive = readyDrive()
+    const { emit, view } = await launch({ drive })
+    const row = () => view.container.querySelector('[data-atum-roster-discover]')
+    expect(row()).toBeTruthy()
+
+    // A failed Drive read leaves the previous surface projection in place. Navigation still needs live apps.
+    vi.mocked(drive.read).mockRejectedValue(new Error('offline'))
+    emit({ ...restored, apps: undefined })
+    await settle()
+    expect(view.container.querySelector('[data-atum-nav-discover]')?.getAttribute('data-surface-state')).toBe('on')
+    expect(row()).toBeNull()
+  })
+
   // Owner 2026-12-14: every screen's search row holds only Search (its filter inside) and the plus; each screen's own
   // preferences wear sliders, anchored bottom-right in the left panel's foot after its secondary actions. The gear is
   // the account's global Settings alone, and no screen keeps a second preferences button.
@@ -20868,7 +20906,7 @@ describe('Company AI honesty and Turn into task in a company channel', () => {
     })
 
     expect(working.querySelector('[data-matrix-progress-line]')?.textContent).toBe('Đang đọc bảng công việc.')
-    expect(working.getAttribute('aria-label')).toBe('Chief of Staff đang soạn tin…')
+    expect(working.getAttribute('aria-label')).toBe('Trợ lý Alpha đang soạn tin…')
     expect(view.container.querySelector('[data-matrix-message-id="$remark"]')).toBeTruthy()
 
     // A later message of the agent (another task's final, a Stop line) never clears this turn's line.
@@ -21007,7 +21045,7 @@ describe('Company AI honesty and Turn into task in a company channel', () => {
       return found!
     })
 
-    fireEvent.click(within(row).getByRole('button', { name: 'Private Chief of Staff' }))
+    fireEvent.click(within(row).getByRole('button', { name: 'Alpha Assistant' }))
     await waitFor(() => expect(command).toHaveBeenCalledWith({ kind: 'select', roomId: PRIVATE_ROOM }))
 
     emit({
@@ -21016,11 +21054,11 @@ describe('Company AI honesty and Turn into task in a company channel', () => {
       messages: [message('$greeting', 'Hi, I’m your Chief of Staff at Alpha.', { sender: COS })]
     })
 
-    const composer = await screen.findByRole('textbox', { name: 'Message Private Chief of Staff' })
+    const composer = await screen.findByRole('textbox', { name: 'Message Alpha Assistant' })
     await screen.findByText('Hi, I’m your Chief of Staff at Alpha.')
 
     const header = view.container.querySelector<HTMLElement>('[data-matrix-header-identity]')!
-    await waitFor(() => expect(header.querySelector('[data-matrix-private-cos-title]')?.textContent).toBe('Private Chief of Staff'))
+    await waitFor(() => expect(header.querySelector('[data-matrix-private-cos-title]')?.textContent).toBe('Alpha Assistant'))
     expect(header.querySelector('[data-matrix-private-cos-face]')).toBeTruthy()
     expect(header.textContent).not.toMatch(/Raymond|Chat ·/)
     expect(header.querySelector('[data-matrix-header-card]')).toBeNull()
@@ -21050,7 +21088,7 @@ describe('Company AI honesty and Turn into task in a company channel', () => {
         : room),
       messages: [message('$greeting', 'Hi, I’m your Chief of Staff at Alpha.', { sender: COS })]
     })
-    await screen.findByRole('textbox', { name: 'Message Private Chief of Staff' })
+    await screen.findByRole('textbox', { name: 'Message Alpha Assistant' })
     expect(view.container.querySelector('[data-matrix-header-identity]')!.textContent).not.toMatch(/Raymond|Chat ·/)
     expect(screen.queryByText(/not connected to your current assistant/)).toBeNull()
   })

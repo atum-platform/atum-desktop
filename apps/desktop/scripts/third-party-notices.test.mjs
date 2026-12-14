@@ -32,6 +32,7 @@ import {
   NOTICE_INVENTORY_FILE,
   NOTICE_INVENTORY_SCHEMA,
   npmSourceOffer,
+  presentBundles,
   productionClosure,
   readAppCatalog,
   readEngineCatalog,
@@ -398,6 +399,19 @@ describe('the app catalog', () => {
       ['Electron Framework.framework', 'Atum Helper (GPU).app', 'Atum Helper.app'],
       ['Squirrel.framework']
     ])
+  })
+
+  it('accepts the vendored local brain and publishes the same GBrain revision in both catalogs', () => {
+    const vendor = path.join(desktopRoot, 'vendor')
+    const { gbrain } = JSON.parse(readFileSync(path.join(vendor, 'local-brain/pin.json'), 'utf8'))
+    const inventory = JSON.parse(readFileSync(path.resolve(desktopRoot, '../../THIRD-PARTY.json'), 'utf8'))
+    const brain = presentBundles(readAppCatalog(), vendor).find(bundle => bundle.id === 'local-brain')
+
+    expect(brain.components).toContainEqual(expect.objectContaining({
+      version: gbrain.tag,
+      source: `${gbrain.upstream}/tree/${gbrain.commit}`
+    }))
+    expect(inventory.catalogs['app-components.json'].bundles).toContainEqual(brain)
   })
 
   it('in the repository names licence texts that exist and the Electron the app is packaged with', () => {

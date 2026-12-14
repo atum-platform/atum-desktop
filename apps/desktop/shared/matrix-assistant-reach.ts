@@ -17,6 +17,11 @@
  * - `POST /api/matrix/v1/agents/:assistantId/contacts/unblock` (Platform #1229, migration 0645) with
  *   `{visitorMxid, unblockAllAssistants?}` returns the authoritative post-unblock block status.
  *
+ * - `POST /api/matrix/v1/public-agents/start` with exactly `{ownerMxid}` (REQ-CONTACTS-MESSAGE-ASSISTANT-01): the
+ *   initiator side. It opens (or reuses) a chat with a saved contact's assistant and answers
+ *   `{room, state, sessionId, attribution, reused}`. Every refusal (`403`/`404`) reads the same to the caller, so the
+ *   renderer never learns whether that person saved them, turned reach off, or blocked them.
+ *
  * Dark-ship: an older Shell (`404`), a switched-off Shell (`503` `matrix_503`), or a policy read without the
  * reach fields all fail closed to "not offered", never to a guessed "Off".
  */
@@ -124,6 +129,27 @@ export type AssistantReachBlockResult = { ok: true; receipt: AssistantReachBlock
 export type AssistantReachBlocksResult = { ok: true; blocks: AssistantReachBlockEntry[] } | AssistantReachFailure
 export type AssistantReachUnblockResult = { ok: true; receipt: AssistantReachUnblockResponse } | AssistantReachFailure
 
+/** `POST /public-agents/start` input: only the contact (a person, never oneself, an assistant or an app). */
+export interface ContactAssistantStartInput {
+  ownerMxid: string
+}
+
+export interface ContactAssistantStart {
+  /** The chat with that person's assistant. */
+  room: string
+  /** `preparing` while their assistant is still getting ready; absent when Shell sent a value this build does not know. */
+  state?: 'active' | 'preparing'
+  /** True when an earlier chat with the same assistant was reopened. */
+  reused?: boolean
+  attribution?: {
+    ownerMxid: string
+    ownerDisplayName?: string
+    assistantDisplayName?: string
+  }
+}
+
+export type ContactAssistantStartResult = { ok: true; start: ContactAssistantStart } | AssistantReachFailure
+
 export interface AssistantReachBridgeIdentity {
   userId: string
   deviceId: string
@@ -135,6 +161,11 @@ export interface MatrixAssistantReachBridge {
   block(input: AssistantReachBlockInput, identity?: AssistantReachBridgeIdentity): Promise<AssistantReachBlockResult>
   listBlocks(assistantId: string, identity?: AssistantReachBridgeIdentity): Promise<AssistantReachBlocksResult>
   unblock(input: AssistantReachUnblockInput, identity?: AssistantReachBridgeIdentity): Promise<AssistantReachUnblockResult>
+  /** Optional so an older preload (or a test double) without it hides the action instead of failing. */
+  startContactAssistant?(
+    input: ContactAssistantStartInput,
+    identity?: AssistantReachBridgeIdentity
+  ): Promise<ContactAssistantStartResult>
 }
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -417,6 +448,59 @@ export function parseAssistantReachUnblockInput(
     assistantId: value.assistantId,
     visitorMxid: value.visitorMxid,
     ...(typeof value.unblockAllAssistants === 'boolean' ? { unblockAllAssistants: value.unblockAllAssistants } : {})
+  }
+}
+
+const ROOM_ID_RE = /^![^\s:]{1,255}:[^\s]{1,255}$/
+
+/** `{ownerMxid}` and nothing else; a person who is not the caller (Shell's own `isHumanMxid` plus self). */
+export function parseContactAssistantStartInput(value: unknown, callerMxid?: string): ContactAssistantStartInput | null {
+  if (
+    !isPlainObject(value) ||
+    Object.keys(value).some(key => key !== 'ownerMxid') ||
+    !isValidAssistantReachVisitorMxid(value.ownerMxid, callerMxid)
+  ) {
+    return null
+  }
+
+  return { ownerMxid: value.ownerMxid }
+}
+
+function displayName(value: unknown): string | undefined {
+  return typeof value === 'string' && value.trim() && value.length <= 1024 ? value.trim() : undefined
+}
+
+/**
+ * Shell's `200` for `POST /public-agents/start`. The room is required and must be a room ID; `state`, `reused`
+ * and `attribution` are read when well-formed, and extra keys (including `sessionId`) are ignored. An attribution
+ * naming someone other than the person asked about is refused: that chat is not the one the owner chose.
+ */
+export function decodeContactAssistantStart(value: unknown, ownerMxid: string): ContactAssistantStart | null {
+  if (!isPlainObject(value) || typeof value.room !== 'string' || !ROOM_ID_RE.test(value.room)) {
+    return null
+  }
+
+  let attribution: ContactAssistantStart['attribution']
+
+  if (value.attribution !== undefined && value.attribution !== null) {
+    if (!isPlainObject(value.attribution) || value.attribution.ownerMxid !== ownerMxid) {
+      return null
+    }
+
+    const owner = displayName(value.attribution.ownerDisplayName)
+    const assistant = displayName(value.attribution.assistantDisplayName)
+    attribution = {
+      ownerMxid,
+      ...(owner ? { ownerDisplayName: owner } : {}),
+      ...(assistant ? { assistantDisplayName: assistant } : {})
+    }
+  }
+
+  return {
+    room: value.room,
+    ...(value.state === 'active' || value.state === 'preparing' ? { state: value.state } : {}),
+    ...(typeof value.reused === 'boolean' ? { reused: value.reused } : {}),
+    ...(attribution ? { attribution } : {})
   }
 }
 

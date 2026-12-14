@@ -194,7 +194,7 @@ export function TeamSpaceChannelOverview({
         <p className={purpose ? 'text-(--atum-ink)' : 'text-(--atum-ink-muted)'}>{purpose || copy.noPurpose}</p>
         {chief && (
           <section>
-            <h3 className="atum-neutral-panel-label">{board.chiefOfStaff}</h3>
+            <h3 className="atum-neutral-panel-label" data-team-space-chief-name>{chief.name}</h3>
             <div className="atum-neutral-panel-card flex items-center gap-3">
               <span aria-hidden className="atum-avatar grid size-8 shrink-0 place-items-center bg-(--atum-sunk) text-xs font-semibold">
                 {chief.name.slice(0, 1).toUpperCase()}

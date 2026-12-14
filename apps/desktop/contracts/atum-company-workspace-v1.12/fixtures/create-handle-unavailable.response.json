@@ -1,0 +1,29 @@
+{
+  "schemaVersion": 2,
+  "company": {
+    "id": "d6e07954-be2e-42d0-bcda-7b9efe7e02ce",
+    "displayName": "SKINEXA",
+    "role": "admin",
+    "authorityGeneration": 1
+  },
+  "members": [
+    {
+      "memberRef": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+      "role": "admin",
+      "state": "active",
+      "self": true,
+      "handle": "minh",
+      "displayName": "Minh"
+    }
+  ],
+  "projects": [],
+  "defaultChannelId": "33333333-3333-4333-8333-3333333333cc",
+  "bot": {
+    "displayName": "Evelyn",
+    "isNamed": true,
+    "handle": null,
+    "handleStatus": "unavailable",
+    "avatarMxc": null,
+    "profileRevision": 1
+  }
+}

@@ -61,12 +61,27 @@ import type {
   AssistantReachPolicy,
   AssistantReachUnblockInput,
   AssistantReachUnblockResponse,
-  AssistantReachUpdateInput
+  AssistantReachUpdateInput,
+  ContactAssistantStart,
+  ContactAssistantStartInput
 } from '../../shared/matrix-assistant-reach'
 import type { MatrixCompanyMutation, MatrixCompanyNativeFamily, MatrixCompanyRequest } from '../../shared/matrix-company'
 import type { MatrixCompanyIntentJournal, MatrixCompanyNativeContext } from '../../shared/matrix-company-ai'
 import { MatrixCompanyNativeError, parseMatrixCompanyAIRequest } from '../../shared/matrix-company-ai'
 import { parseMatrixCompanyBoardNegotiatedRequest } from '../../shared/matrix-company-board-negotiated'
+import {
+  companyBotHomeserver,
+  isValidCompanyBotHandleCheckQuery,
+  isValidCompanyBotUuid,
+  type MatrixCompanyBotHandleCheckResult,
+  type MatrixCompanyBotHandleSetInput,
+  type MatrixCompanyBotHandleSetResult,
+  type MatrixCompanyBotProfileReadResult,
+  type MatrixCompanyBotProfileUpdateInput,
+  type MatrixCompanyBotProfileWriteResult,
+  parseMatrixCompanyBotHandleSetInput,
+  parseMatrixCompanyBotProfileUpdateInput
+} from '../../shared/matrix-company-bot-profile'
 import { parseMatrixCompanyFundingRequest } from '../../shared/matrix-company-funding'
 import {
   isValidCompanyPeopleRolesCompanyId,
@@ -148,7 +163,8 @@ import {
   requestAssistantContactBlocks,
   requestAssistantContactUnblock,
   requestAssistantReachRead,
-  requestAssistantReachUpdate
+  requestAssistantReachUpdate,
+  requestContactAssistantStart
 } from './assistant-reach'
 import { authorizeNative, type NativeGrant } from './authorization'
 import {
@@ -164,6 +180,12 @@ import { isMatrixCompanyMutation, MatrixCompanyError, parseMatrixCompanyRequest,
 import { requestMatrixCompanyAI } from './company-ai'
 import { requestMatrixCompanyBoard } from './company-board'
 import { requestTeamSpaceBoardWaveA } from './company-board-wave-a'
+import {
+  requestCompanyBotHandleCheck,
+  requestCompanyBotHandleSet,
+  requestCompanyBotProfileRead,
+  requestCompanyBotProfileWrite
+} from './company-bot-profile'
 import {
   MatrixCompanyFileError,
   type MatrixCompanyFileRequest,
@@ -4374,6 +4396,24 @@ export class MatrixAccount {
     )
   }
 
+  /** REQ-CONTACTS-MESSAGE-ASSISTANT-01: open (or reopen) a chat with a saved contact's assistant. */
+  async assistantReachStartContactAssistant(
+    input: ContactAssistantStartInput,
+    signal: AbortSignal,
+    expectedIdentity?: MatrixIdentity
+  ): Promise<ContactAssistantStart> {
+    return this.runBotCommsDomain(
+      signal,
+      expectedIdentity,
+      {
+        authentication: () => new AssistantReachError('authentication'),
+        cancelled: () => new AssistantReachError('cancelled'),
+        isAuthentication: error => error instanceof AssistantReachError && error.code === 'authentication'
+      },
+      (resource, grant, owner) => requestContactAssistantStart(resource, grant, input, signal, { ownerMxid: owner.userId })
+    )
+  }
+
   /** MSG-SLICE-5: list, propose, accept, or revoke cross-owner peer-bot rooms. */
   async peerBots(
     input: MatrixPeerBotRequest,
@@ -4637,10 +4677,10 @@ export class MatrixAccount {
   }
 
   async company(input: MatrixCompanyRequest, signal: AbortSignal) {
-    input = parseMatrixCompanyRequest(input)
     signal.throwIfAborted()
     const generation = this.generation
     const owner = this.domainOwner()
+    input = parseMatrixCompanyRequest(input, companyBotHomeserver(owner))
     const mutation = isMatrixCompanyMutation(input)
     const journalKey = this.companyJournalKey()
 
@@ -5077,6 +5117,85 @@ export class MatrixAccount {
     }
 
     return result
+  }
+
+  /** Reuse the account/device/session fences. Only reads may refresh and replay on 401. */
+  private async companyBotRequest<T extends { outcome: string }>(
+    signal: AbortSignal,
+    expectedIdentity: MatrixIdentity | undefined,
+    read: boolean,
+    send: (resource: string, grant: NativeGrant, owner: AccountRecord) => Promise<T>
+  ): Promise<T | { outcome: 'unauthenticated' | 'unavailable' }> {
+    const authentication = () => new MatrixCompanyError('authentication')
+    const isAuthentication = (error: unknown) => error instanceof MatrixCompanyError && error.code === 'authentication'
+
+    try {
+      return await this.runBotCommsDomain(signal, expectedIdentity, {
+        authentication,
+        cancelled: () => new MatrixCompanyError('cancelled'),
+        isAuthentication
+      }, async (resource, grant, owner) => {
+        const result = await send(resource, grant, owner)
+
+        if (read && result.outcome === 'unauthenticated') {throw authentication()}
+
+        return result
+      })
+    } catch (error) {
+      return { outcome: isAuthentication(error) || (error instanceof Error && error.message === 'matrix_domain_signed_out')
+        ? 'unauthenticated' : 'unavailable' }
+    }
+  }
+
+  async companyBotProfileRead(
+    companyId: string,
+    signal: AbortSignal,
+    expectedIdentity?: MatrixIdentity
+  ): Promise<MatrixCompanyBotProfileReadResult> {
+    if (!isValidCompanyBotUuid(companyId)) {return { outcome: 'invalid' }}
+
+    return this.companyBotRequest(signal, expectedIdentity, true, (resource, grant) =>
+      requestCompanyBotProfileRead(resource, grant, companyId, signal))
+  }
+
+  async companyBotProfileUpdate(
+    input: MatrixCompanyBotProfileUpdateInput,
+    signal: AbortSignal,
+    expectedIdentity?: MatrixIdentity
+  ): Promise<MatrixCompanyBotProfileWriteResult> {
+    const parsed = parseMatrixCompanyBotProfileUpdateInput(input, companyBotHomeserver(this.identity()))
+
+    if (!parsed) {
+      return { outcome: 'invalid' }
+    }
+
+    return this.companyBotRequest(signal, expectedIdentity, false, (resource, grant, owner) =>
+      requestCompanyBotProfileWrite(resource, grant, parsed, signal, { homeserverName: companyBotHomeserver(owner) }))
+  }
+
+  async companyBotHandleCheck(
+    companyId: string,
+    handle: string,
+    signal: AbortSignal,
+    expectedIdentity?: MatrixIdentity
+  ): Promise<MatrixCompanyBotHandleCheckResult> {
+    if (!isValidCompanyBotUuid(companyId) || !isValidCompanyBotHandleCheckQuery(handle)) {return { outcome: 'invalid' }}
+
+    return this.companyBotRequest(signal, expectedIdentity, true, (resource, grant) =>
+      requestCompanyBotHandleCheck(resource, grant, companyId, handle, signal))
+  }
+
+  async companyBotHandleSet(
+    input: MatrixCompanyBotHandleSetInput,
+    signal: AbortSignal,
+    expectedIdentity?: MatrixIdentity
+  ): Promise<MatrixCompanyBotHandleSetResult> {
+    const parsed = parseMatrixCompanyBotHandleSetInput(input)
+
+    if (!parsed) {return { outcome: 'invalid' }}
+
+    return this.companyBotRequest(signal, expectedIdentity, false, (resource, grant) =>
+      requestCompanyBotHandleSet(resource, grant, parsed, signal))
   }
 
   private companyFileJournalKey(): string {

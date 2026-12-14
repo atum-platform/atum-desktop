@@ -9,6 +9,7 @@ import { argsHash, deviceMessageHash } from './canonical'
 import type { DeviceExecutor, DeviceExecutorContext, ProgressOrReceipt, VerifiedExecute } from './contracts'
 import type { StandingGrant } from './grants-store'
 import { DeviceLedger, type LedgerStore } from './ledger'
+import { servedAgentUsers } from './served-agents'
 import {
   boundedResultData,
   type DeviceInboundFrameFacts,
@@ -248,6 +249,38 @@ describe('DeviceService: grants', () => {
     })
     expect(h.indicator.grantActive).toHaveBeenCalledWith(body.grantId, AGENT)
     expect(h.service.liveGrantIds()).toEqual([body.grantId])
+  })
+
+  it('admits a TurnGrant and Execute for an S2 runtime: hermes agent of this owner', async () => {
+    const hermesRosterAgent = {
+      status: 'active' as const,
+      runtime: 'hermes' as const,
+      userId: '@hermes-s2-001:atumplatform.com',
+      closed: false
+    }
+
+    const h = harness({
+      identity: () => ({
+        ownerUserId: OWNER,
+        signedIn: true,
+        localScopes: ['terminal', 'files', 'computer', 'send_file'],
+        cloudAgents: servedAgentUsers([hermesRosterAgent])
+      })
+    })
+
+    const grantBody = h.grantBody(hermesRosterAgent.userId, { originKind: 'other', originAssertionHash: null })
+    const [ack] = await h.service.frame(h.frame('TurnGrant', grantBody), h.session)
+
+    expect(ack).toEqual({
+      type: 'GrantAck',
+      body: { grantId: grantBody.grantId, accepted: true, effectiveScopes: ['terminal', 'files', 'computer', 'send_file'] }
+    })
+    expect(h.indicator.grantActive).toHaveBeenCalledWith(grantBody.grantId, hermesRosterAgent.userId)
+
+    const execBody = h.executeBody(grantBody.grantId, 1, 'computer_use', { action: 'screenshot' })
+    expect(await h.service.frame(h.frame('Execute', execBody), h.session)).toEqual([])
+    await until(() => h.receipts().length === 1)
+    expect(h.receipts()[0]).toMatchObject({ commandId: execBody.commandId, state: 'completed' })
   })
 
   it('refuses a grant for another owner, an unpinned key, or a signed-out Mac', async () => {

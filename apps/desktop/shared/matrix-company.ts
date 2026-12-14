@@ -1,5 +1,9 @@
 import type { MatrixCompanyAIRequest, MatrixCompanyAIValue, MatrixCompanyNativeErrorCode } from './matrix-company-ai'
 import type { MatrixCompanyBoardRequest, MatrixCompanyBoardValue } from './matrix-company-board'
+import type {
+  CompanyWorkspaceCreateBotInput,
+  CompanyWorkspaceCreateBotResult
+} from './matrix-company-bot-profile'
 import type { MatrixCompanyFileRef } from './matrix-company-files'
 import type { MatrixCompanyFundingRequest, MatrixCompanyFundingValue } from './matrix-company-funding'
 import type { MatrixCompanyBrainRequest, MatrixCompanyBrainValue } from './matrix-company-project-brain'
@@ -84,6 +88,11 @@ export interface MatrixCompanySnapshot11 {
   members: MatrixCompanyMember11[]
   projects: MatrixCompanyProject11[]
   defaultChannelId: string | null
+}
+
+/** 1.12 create response: 1.1 snapshot plus canonical company bot creation state. */
+export interface MatrixCompanySnapshot112 extends MatrixCompanySnapshot11 {
+  bot: CompanyWorkspaceCreateBotResult
 }
 
 export interface MatrixCompanyChannel {
@@ -241,7 +250,7 @@ export interface MatrixCompanyWallet {
 }
 
 export type MatrixCompanyValue = MatrixCompanyDirectory | MatrixCompanyDirectory11
-  | MatrixCompanySnapshot | MatrixCompanySnapshot11 | MatrixCompanyWallet
+  | MatrixCompanySnapshot | MatrixCompanySnapshot11 | MatrixCompanySnapshot112 | MatrixCompanyWallet
   | MatrixCompanyChannelDirectory | MatrixCompanyChannelDirectory11
   | MatrixCompanyChannelSnapshot | MatrixCompanyChannelSnapshot11 | MatrixCompanyProjectSources
   | MatrixCompanyProjectReaderStatus | MatrixCompanyRemoval11 | MatrixCompanyLeave11 | TeamSpaceValue
@@ -250,7 +259,7 @@ export type MatrixCompanyRequest =
   | { action: 'list' }
   | { action: 'read'; companyId: string }
   | { action: 'wallet'; companyId: string }
-  | { action: 'create'; requestId: string; displayName: string }
+  | { action: 'create'; requestId: string; displayName: string; bot?: CompanyWorkspaceCreateBotInput }
   | { action: 'accept'; companyId: string; requestId: string; invitationId: string }
   /** 1.1 only: the native layer refuses this before a v1 server sees it. */
   | { action: 'invite'; companyId: string; requestId: string; memberHandle: string; role: 'admin' | 'member' }
