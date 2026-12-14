@@ -18541,6 +18541,15 @@ describe("Home's chat (launch night, second wave)", () => {
       expect(slot.hasAttribute('aria-hidden')).toBe(false)
       expect(slot.className).toContain('h-4')
       expect(slot.querySelector('[data-matrix-seen]')?.getAttribute('aria-label')).toBe('Seen by 1')
+
+      // A reaction can also push an older event out of the SDK's bounded room window.
+      emit(groupChat([message('$lunch', {
+        body: words, timestamp: Date.now(), sent: true, transactionId, readBy: [linh.userId],
+        reactions: [{ key: '👍', count: 1, own: false, senders: [linh.userId] }]
+      })]))
+      await screen.findByRole('button', { name: '👍 1' })
+      expect(rows(words)[0]).toBe(before)
+      expect(before.querySelector('[data-matrix-seen-slot]')).toBe(slot)
     })
 
     it('never pairs two identical messages by their words: each waits for its own transaction, with no ghost', async () => {
@@ -18799,6 +18808,11 @@ describe("Home's chat (launch night, second wave)", () => {
       const transcript = () => panel.querySelector<HTMLElement>('[data-matrix-thread-transcript]')!
       await waitFor(() => expect(within(transcript()).getByText('Agreed').closest<HTMLElement>('[data-matrix-message-id]')!
         .dataset.matrixMessageId).toMatch(/^echo-/))
+
+      const bubble = rows('Agreed')[0]!
+      const slot = bubble.querySelector('[data-matrix-seen-slot]')
+
+      expect(slot).toBeTruthy()
       // Never in the channel's own transcript.
       expect(rows('Agreed').filter(found => !found.closest('[data-matrix-thread-transcript]'))).toHaveLength(0)
 
@@ -18808,6 +18822,15 @@ describe("Home's chat (launch night, second wave)", () => {
 
       emit(groupChat([decision], { threads: thread([reply, mine]) }))
       await waitFor(() => expect(ids('Agreed')).toEqual(['~reply']))
+      expect(rows('Agreed')[0]).toBe(bubble)
+
+      // The thread window loses its oldest reply as the pending event joins the synced tail.
+      const synced = { ...mine, id: '$reply', pending: false, sent: true as const }
+
+      emit(groupChat([decision], { threads: thread([synced]) }))
+      await waitFor(() => expect(ids('Agreed')).toEqual(['$reply']))
+      expect(rows('Agreed')[0]).toBe(bubble)
+      expect(bubble.querySelector('[data-matrix-seen-slot]')).toBe(slot)
     })
 
     it('hands off a cloud-assistant send to the SDK pending row via transactionId with zero double-message blip (REQ-CHAT-DOUBLE-ECHO-BLIP-01)', async () => {

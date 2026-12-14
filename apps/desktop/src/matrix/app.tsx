@@ -1754,7 +1754,9 @@ function MatrixEventMessageBubble({ row }: { row: MatrixEventMetadata }) {
                   senderName={name && name !== message.sender && !name.startsWith('@') ? name : undefined}
                 />
               ) : message.own && !flat ? (
-                <MessagePrimitive.Parts />
+                // This projection is one plain string. A nested Parts subscriber can still query
+                // the retired echo ID during sync. Keep the paragraph used by the time spacer.
+                <p className="whitespace-pre-line">{message.body}</p>
               ) : status ? (
                 <p className="text-sm text-(--atum-ink-muted)" data-company-ai-status={companyStatus} data-matrix-notice>
                   {companyStatus ? (

@@ -23,11 +23,18 @@ send.
   paging). React uses the new `MessageGroup.key`. A duplicate render key (a
   retried transaction, or a raw ID that spells one) falls back to the
   message's own ID, so keys stay unique.
-- Messages inside a turn stay keyed by thread index. `MessageByIndex` must
-  not be reused across an index change: assistant-ui's index-keyed resources
-  then throw (`useClientLookup` out of bounds, a double unmount). An echo,
-  its pending event and its synced event keep the same index on an ordinary
-  send.
+- The SDK appends detached pending events outside its room and thread
+  history limits. On sync, the event enters the window and can displace
+  the oldest event. The outgoing bubble used to remount at its new index
+  even though its turn survived. For a keyed turn, assistant-ui's
+  `ThreadPrimitive.Unstable_MessageById` now follows the current real ID
+  under a constant child key. Replies and ordinary turns retain their
+  existing index subscriptions.
+- The owner's plain bubble renders its single text string in a paragraph
+  with the same line breaks and timestamp spacer. This avoids a nested
+  `MessagePrimitive.Parts` subscription looking up the retired echo ID
+  during the change. Keep the window and composer tests when upgrading
+  assistant-ui because the ID primitive is experimental.
 
 ## 2. A reserved Seen line
 
@@ -55,12 +62,13 @@ hid the strip through the not-yet-cleared draft.
 
 ## Verification
 
-- `list.anti-blip.test.tsx` uses a real DOM. It checks for the same DOM node
-  through echo → `~` → `$`, and that keys are never duplicated. It fails when
-  the old `group.id` key is restored.
+- `list.anti-blip.test.tsx` checks DOM identity through echo → `~` → `$`,
+  window rollover, history prepend and reply append. The rollover test
+  reproduced a remount with the index-keyed child and passed after the fix.
 - `app.test.tsx` sends from the real composer: echo → pending → synced →
   read receipt. It checks the same row and the same Seen slot node, and that
-  older messages stay compact.
+  older messages stay compact. A reaction and a thread reply also exercise
+  eviction of an older event while the same bubble and slot stay mounted.
 - The chip strip test drives a send from a bot inline reply. It checks the
   same strip node while the send is in flight and after it settles, and that
   a tap mid-send does nothing. It fails with the old gate.

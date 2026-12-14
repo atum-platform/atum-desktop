@@ -727,9 +727,15 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
                       className="composer-human-ai-pair-container relative flex min-w-0 flex-col gap-(--conversation-turn-gap)"
                       data-slot="aui_turn-pair"
                     >
-                      {group.indices.map(index => (
-                        <ThreadPrimitive.MessageByIndex components={components} index={index} key={index} />
-                      ))}
+                      {/* A full history window can evict its oldest event on sync. Keep the turn's
+                          outgoing bubble mounted even if both its index and its event ID change. */}
+                      {group.indices.map((index, offset) =>
+                        offset === 0 && group.key ? (
+                          <ThreadPrimitive.Unstable_MessageById components={components} key="owner" messageId={group.id} />
+                        ) : (
+                          <ThreadPrimitive.MessageByIndex components={components} index={index} key={index} />
+                        )
+                      )}
                     </div>
                   ) : (
                     <ThreadPrimitive.MessageByIndex components={components} index={group.index} />

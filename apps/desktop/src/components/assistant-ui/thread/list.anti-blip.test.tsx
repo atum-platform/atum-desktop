@@ -114,6 +114,34 @@ describe('ThreadMessageList: outgoing message identity', () => {
     expect(turnRow(container, '$reply')).toBe(beforeRow)
   })
 
+  it('keeps the bubble when sync drops the oldest event from a full history window', async () => {
+    const txn = 'txn:atum-m-windowed'
+    const { container } = render(<Harness initial={[answer('$old'), answer('$prior'), own('echo-1', txn)]} />)
+    await flush()
+    const bubble = container.querySelector('[data-id="echo-1"]')!
+    const turn = turnRow(container, 'echo-1')
+
+    // Detached pending events sit outside the SDK window. Their server copies count against it.
+    await update(() => [answer('$old'), answer('$prior'), own('~pending', txn)])
+    await flush()
+    expect(container.querySelector('[data-id="~pending"]')).toBe(bubble)
+    await update(() => [answer('$prior'), own('$sent', txn)])
+    await flush()
+    expect(turnRow(container, '$sent')).toBe(turn)
+    expect(container.querySelector('[data-id="$sent"]')).toBe(bubble)
+
+    await update(messages => [answer('$older'), ...messages, answer('$reply')])
+    await flush()
+    expect(container.querySelector('[data-id="$sent"]')).toBe(bubble)
+    expect(turnRow(container, '$reply')).toBe(turn)
+    expect(unmounts).not.toContain('echo-1')
+
+    await update(() => [])
+    await flush()
+    expect(unmounts.filter(id => id === 'echo-1')).toHaveLength(1)
+    expect(container.querySelector('[data-transcript-row]')).toBeNull()
+  })
+
   it('falls back to the event ID without a render key, and never renders a duplicate key', async () => {
     const errors = vi.spyOn(console, 'error').mockImplementation(() => {})
 
