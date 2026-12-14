@@ -33,6 +33,8 @@ export interface MatrixCloudStop {
   refused: boolean
   /** Owner question events already released by Stop in this room, so stale banners stay quiet. */
   dismissedEvents: readonly string[]
+  /** A cloud chat's owner question still waits on its answer (Stop-released questions excluded). */
+  awaiting: boolean
   stop(): void
 }
 
@@ -363,6 +365,7 @@ export function useMatrixCloudStop({
     stopped,
     refused,
     dismissedEvents,
+    awaiting: Boolean(unanswered),
     stop
   }
 }

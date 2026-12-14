@@ -353,6 +353,7 @@ import {
   type ComposerPlusKind,
   ComposerPlusMenu
 } from './composer-plus'
+import { useMatrixComposerTurnHold } from './composer-turn-hold'
 import { ContactInviteAcceptedNotice } from './contact-invite-accepted-notice'
 import { useContactInviteAccept } from './contact-invites'
 import { PersonalContactsButton } from './contacts/entry-points'
@@ -2726,6 +2727,9 @@ function MatrixComposer({
       : undefined
 
   const [sending, setSending] = useState(false)
+  // When this box's last message (or voice note) was accepted: an agent's turn begins a moment later, and the
+  // mic stays out of the way across that gap (`useMatrixComposerTurnHold`).
+  const [turnSentAt, setTurnSentAt] = useState<number | null>(null)
   // Chosen, dropped or pasted files wait in the box as chips until Send; each goes first, as its own message.
   // `stagedRef` is the list as of now (several adds can land before a render); the state mirrors it.
   const [staged, setStagedState] = useState<readonly StagedAttachment[]>([])
@@ -3666,7 +3670,10 @@ function MatrixComposer({
     }
   }
 
-  const voiceNote = useMatrixVoiceNote(room.id, onSent, () => chatMemoryRelease('', undefined, 'voice'))
+  const voiceNote = useMatrixVoiceNote(room.id, () => {
+    setTurnSentAt(Date.now())
+    onSent?.()
+  }, () => chatMemoryRelease('', undefined, 'voice'))
 
   const { dismiss: dismissHeld } = chatMemory
 
@@ -4088,6 +4095,7 @@ function MatrixComposer({
         }
 
         if (!body.trim()) {
+          setTurnSentAt(Date.now())
           onSent?.()
 
           return true
@@ -4282,6 +4290,7 @@ function MatrixComposer({
       }
 
       timedOutSendTxnRef.current = null
+      setTurnSentAt(Date.now())
       onSent?.()
 
       return true
@@ -4848,6 +4857,15 @@ function MatrixComposer({
 
   const cloudStopTarget = cloudStop.target
 
+  // One agent turn, one mic step-aside: held from the accepted send until Stop takes Send's slot, and across
+  // a Stop that lapses while the question is still open, so the mic never flashes in the gaps (owner 2026-12-14).
+  const turnHeld = useMatrixComposerTurnHold({
+    agent: cloudAssistant,
+    sentAt: turnSentAt,
+    live: cloudStop.shown || Boolean(running),
+    awaiting: cloudStop.awaiting
+  })
+
   // An archived channel has no box: the banner stands in its place, says why, and offers the way back to those
   // who may restore it. (The thread panel's box is this same component, so it closes with the channel.)
   if (channelArchived && composerChannel.channel) {
@@ -5131,8 +5149,9 @@ function MatrixComposer({
                       wait in the hidden box until the note is sent or discarded. Speech to text is the OS keyboard's
                       own dictation in the box; the separate dictation mic is retired (owner 2026-12-12). Only rooms
                       that take voice notes show it, so a local Mac assistant (whose voice notes are refused) has no
-                      dead mic. */}
-                  {!disabled && !paused && !sending && !attachClosed && !teamSpaceBox &&
+                      dead mic. It also stays aside for the whole agent turn its message started, never flashing
+                      back between the send and the agent's first word (owner 2026-12-14). */}
+                  {!disabled && !paused && !sending && !turnHeld && !attachClosed && !teamSpaceBox &&
                     !threadRootId && !recipient && !directBotId && !mode && !hasStaged &&
                     voiceRoom && window.atumMatrix.voice && (
                     <MatrixVoiceStart start={() => void voiceNote.start()} />

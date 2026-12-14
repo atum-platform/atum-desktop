@@ -1069,6 +1069,7 @@ describe('round 4: pause and routines', () => {
       refused: false,
       stopped: false,
       dismissedEvents: [],
+      awaiting: false,
       stop() {}
     }
     const screenCopy = matrixAgentScreenText('en')

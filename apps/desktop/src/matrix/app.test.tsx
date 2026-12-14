@@ -3409,6 +3409,84 @@ describe('isolated Matrix composition', () => {
     expect(screen.queryByRole('button', { name: 'Record voice note' })).toBeNull()
   })
 
+  // Owner 2026-12-14: "the old mic button shows up and disappears repeatedly when agent starts answering".
+  // `sending` cleared at the server's acceptance, before the agent's first typing, so the mic came back for
+  // that gap and Stop took it away again. One turn now steps the mic aside exactly once.
+  it('keeps the cloud mic aside for one whole agent turn: no flash between Send, Stop, typing lapses and the answer', async () => {
+    const { emit, bridge } = fixture()
+    bridge.cloudAgent = vi.fn(async () => ({ state: 'stop_requested' as const })) as unknown as MatrixUiBridge['cloudAgent']
+    bridge.voice = { settings: vi.fn(), microphone: vi.fn(async () => false), transcribe: vi.fn(), speak: vi.fn() }
+    let accept!: (sent: { eventId: string; result: { state: 'published' } }) => void
+    bridge.sendAssistant = vi.fn(
+      () => new Promise<{ eventId: string; result: { state: 'published' } }>(resolve => (accept = resolve))
+    )
+    const sentAt = Date.now()
+    const earlier = [
+      { ...controlsState.messages[0]!, timestamp: sentAt - 10 },
+      { ...controlsState.messages[0]!, id: '$earlier-answer', sender: '@atum:test', own: false, body: 'Earlier answer', timestamp: sentAt - 5 }
+    ]
+    const question = { ...controlsState.messages[0]!, id: '$cloud-ask', body: 'Plan the trip', timestamp: sentAt }
+
+    const interim = {
+      ...question,
+      id: '$cloud-interim',
+      sender: '@atum:test',
+      own: false,
+      body: 'Checking flights first.',
+      timestamp: sentAt + 1,
+      interim: true as const
+    }
+
+    const answer = { ...question, id: '$cloud-answer', sender: '@atum:test', own: false, body: 'Here is the plan.', timestamp: sentAt + 2 }
+
+    const cloud: MatrixSnapshot = {
+      ...controlsState,
+      rooms: controlsState.rooms.map(each => ({ ...each, agentPrincipal: 'cloud-t' })),
+      messages: earlier,
+      agents: [
+        { principal: 'cloud-t', userId: '@atum:test', ready: false, isDefault: false, atumModel: true, hermes: 'unavailable', answering: 'cloud' }
+      ]
+    }
+
+    emit(cloud)
+    const composer = await screen.findByRole('textbox', { name: COMPOSER })
+    expect(await screen.findByRole('button', { name: 'Record voice note' })).toBeTruthy()
+    const mic: boolean[] = []
+    const look = () => mic.push(screen.queryByRole('button', { name: 'Record voice note' }) !== null)
+
+    fireEvent.change(composer, { target: { value: 'Plan the trip' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    await waitFor(() => expect(bridge.sendAssistant).toHaveBeenCalledOnce())
+    look()
+
+    // The server accepts the message; the agent has not begun yet.
+    await act(async () => accept({ eventId: '$cloud-ask', result: { state: 'published' } }))
+    await waitFor(() => expect((screen.getByRole('textbox', { name: COMPOSER }) as HTMLTextAreaElement).value).toBe(''))
+    look()
+    emit({ ...cloud, messages: [...earlier, question] })
+    look()
+
+    // Typing begins: Stop takes Send's slot.
+    emit({ ...cloud, messages: [...earlier, question], typing: ['@atum:test'] })
+    expect(await screen.findByRole('button', { name: 'Stop' })).toBeTruthy()
+    look()
+    // Typing lapses between deliveries and renews, around an interim remark.
+    emit({ ...cloud, messages: [...earlier, question], typing: [] })
+    look()
+    emit({ ...cloud, messages: [...earlier, question, interim], typing: ['@atum:test'] })
+    expect(await screen.findByText('Checking flights first.')).toBeTruthy()
+    look()
+    emit({ ...cloud, messages: [...earlier, question, interim], typing: [] })
+    look()
+    expect(screen.getByRole('button', { name: 'Stop' })).toBeTruthy()
+
+    // The answer lands: Send and the mic come back, once.
+    emit({ ...cloud, messages: [...earlier, question, interim, answer], typing: [] })
+    expect(await screen.findByRole('button', { name: 'Record voice note' })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Stop' })).toBeNull()
+    expect(mic).toEqual([false, false, false, false, false, false, false])
+  })
+
   it('stops a running cloud reply with the owner event the turn answers', async () => {
     const { emit, bridge } = fixture()
     const cloudAgent = vi.fn(async () => ({ state: 'stop_requested' as const }))
