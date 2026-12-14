@@ -1,3 +1,6 @@
+import { type AppDescriptor, appLocalizedCopy } from '../../../shared/app-catalog'
+import { appChatCopy } from '../../../shared/matrix-app-chat-copy'
+
 export type AppBotOutcomeState = 'none' | 'pending' | 'answered' | 'undeliverable' | 'notice'
 
 export interface AppBotOutcome {
@@ -159,10 +162,21 @@ function appNameOf(app: string): string {
 }
 
 /** Private outcomes are translated for the viewer, never from untrusted notice body text. */
-export function appBotOutcomeText(locale: string | undefined, code: string | null, app: string): string {
+export function appBotOutcomeText(
+  locale: string | undefined,
+  code: string | null,
+  app?: string,
+  descriptor?: Pick<AppDescriptor, 'app' | 'bot' | 'name'>
+): string {
   const language: AppBotLocale = locale === 'vi' || locale === 'ja' || locale === 'zh' || locale === 'zh-hant' ? locale : 'en'
-  const name = appNameOf(app)
-  return outcomeCopy[language][code ?? 'no_turn']?.(name) ?? outcomeCopy[language].no_turn(name)
+  // A catalog name is already display copy, even when it looks like a lower-case slug.
+  const name = descriptor?.bot?.display_name?.trim() ||
+    appLocalizedCopy(descriptor?.name ?? null, language).trim() ||
+    appNameOf(descriptor?.app?.trim() || app?.trim() || '') ||
+    appChatCopy(language).botFallbackName
+  const copy = outcomeCopy[language]
+
+  return code && Object.hasOwn(copy, code) ? copy[code](name) : copy.no_turn(name)
 }
 
 /** The bot an outcome is read for: its app's catalog slug, and whether the catalog calls it guest-enabled. */

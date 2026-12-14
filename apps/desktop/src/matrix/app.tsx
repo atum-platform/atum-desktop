@@ -1748,7 +1748,8 @@ function MatrixEventMessageBubble({ row }: { row: MatrixEventMetadata }) {
                         message.appBot?.code ?? null,
                         message.appBot?.action && 'app' in message.appBot.action
                           ? message.appBot.action.app
-                          : (name ?? 'Atum')
+                          : undefined,
+                        botApp
                       )
                     : message.cloudStatus?.code === 'failed'
                       ? // A failed turn is platform state: show Atum's neutral words, not the
@@ -1988,7 +1989,8 @@ function MatrixEventMessageBubble({ row }: { row: MatrixEventMetadata }) {
               appBotOutcome.outcome.code,
               appBotOutcome.outcome.action && 'app' in appBotOutcome.outcome.action
                 ? appBotOutcome.outcome.action.app
-                : 'Atum'
+                : undefined,
+              action?.appBots?.find(app => app.app_id === appBotOutcome.appId)
             )}
           </span>
           {appBotOutcome.outcome.action?.kind === 'open_setup' && (
@@ -4892,8 +4894,8 @@ function MatrixComposer({
             {appBotOutcomeText(
               locale,
               botOutcome.code,
-              recipientBot?.display_name ??
-                (botOutcome.action && 'app' in botOutcome.action ? botOutcome.action.app : 'Atum')
+              botOutcome.action && 'app' in botOutcome.action ? botOutcome.action.app : undefined,
+              snapshot.apps?.apps.find(app => app.app_id === appResult?.appId)
             )}
           </span>
           {botOutcome.action?.kind === 'open_setup' && (

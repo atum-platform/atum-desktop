@@ -4167,9 +4167,14 @@ describe('a bot’s buttons in the person’s plain chat', () => {
 
       // An unknown code yields no authenticated notice, so the chat shows the event's own body as
       // ordinary text instead of translating a code this Atum cannot read.
-      for (const code of ['direct_only_joining', 'future_notice', '']) {
-        fetchEvent.mockResolvedValueOnce(acmeNotice(code, null) as never)
+      for (const code of ['direct_only_joining', 'future_notice', '__proto__', '']) {
+        const raw = acmeNotice(code, null)
+        fetchEvent.mockResolvedValueOnce(raw as never)
         await expect(f.sdk.command(acmeEvidence(false))).resolves.toBeNull()
+        const event = new MatrixEvent(raw)
+        const message = matrixMessage(event, owner, new Set(), f.client.getRoom(raw.room_id)!, false, true)
+        expect(message?.body).toBe(raw.content.body)
+        expect(message?.appBot).toBeUndefined()
       }
     })
 

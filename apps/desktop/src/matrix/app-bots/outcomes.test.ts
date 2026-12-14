@@ -138,8 +138,16 @@ describe('guest recovery belongs to the guest-enabled bot that sent it, not to a
     }
   })
 
+  it('keeps catalog spelling and falls back to the localized name or slug for actionless outcomes', () => {
+    const app = { app: 'the-space', name: { en: '  lowercase  ', vi: '   ' } }
+    expect(appBotOutcomeText('en', 'groups_unavailable', 'other', app)).toMatch(/^lowercase only/)
+    expect(appBotOutcomeText('vi', 'groups_unavailable', undefined, app)).toMatch(/^The Space chỉ/)
+  })
+
   it('reads a code it does not know as the no-answer notice, never as that code', () => {
-    expect(appBotOutcomeText('en', 'future_notice', 'acme')).toBe(appBotOutcomeText('en', 'no_turn', 'acme'))
+    for (const code of ['future_notice', '__proto__', 'constructor', 'toString']) {
+      expect(appBotOutcomeText('en', code, 'acme')).toBe(appBotOutcomeText('en', 'no_turn', 'acme'))
+    }
   })
 })
 

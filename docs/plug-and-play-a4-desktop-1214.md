@@ -23,13 +23,18 @@ five-locale copy lock for A4/A5. The copy below is used verbatim from that lock.
 - **D-a3 / D-a4 — notice and note copy take the app's name.**
   - `src/matrix/app-bots/outcomes.ts`: `now_group` and `andy_group_declined` take `app`; `now_group`
     and `needs_intake` lose the Moon name and birth/chart wording; `andy_leaving` and
-    `direct_only_leaving` are added (previously both fell back to `no_turn`). The display name
-    fallback is the existing `appNameOf` (slug → title case).
+    `direct_only_leaving` are added (previously both fell back to `no_turn`). The three readers in
+    `src/matrix/app.tsx` now pass the sender's catalog entry or look up the specific result's app ID.
+    Notices prefer the trimmed bot display name, then the localized app name, then a title-cased
+    catalog or action slug. A missing name uses the existing localized `botFallbackName`.
+    This also keeps a room alias, the currently selected recipient, or Atum's own name from
+    replacing the app that issued a notice.
   - `src/matrix/mobile-copy.ts` (`appBot.notice`, export source for iOS): `now_group`,
     `andy_group_declined`, `andy_leaving` become `(app: string) => string`; `needs_intake` reworded;
     `groups_unavailable` and `direct_only_leaving` added.
   - `shared/matrix-app-chat-copy.ts`: `andyGroupNote` becomes `(app: string) => string` (no current
-    renderer consumer).
+    renderer consumer). The note and the six mobile notice formatters trim the argument and
+    use the same localized fallback for a missing or blank name. Each still takes one string.
   - Frozen v1 wire codes `andy_group_declined` and `andy_leaving` are unchanged.
 - **D-a5 — `chips.moon` deleted.** `rg` found no consumer outside `src/i18n/` and two tests
   (`vi-coverage.test.ts`, `intro-chips.test.tsx` fixture). Removed from `types.ts` and all five
@@ -54,7 +59,15 @@ export wave re-runs the producer over this tree and re-pins. Expected contract c
 
 Then re-pin `P/client/client-source.lock` in a platform follow-up (plan §A4).
 
-## Verification (2026-12-14, Node 24, from `apps/desktop`)
+## Review regressions (2026-12-14)
+
+The focused tests in `src/matrix/app.test.tsx` and `src/matrix/sdk-plain-rooms.test.ts` check
+catalog naming with and without an action and preservation of an unknown notice's body.
+`src/matrix/no-meta-notice-copy.test.ts` checks all 13 formatters in each of the five locales,
+including missing, empty, whitespace-only and padded names. The review fixes change the notice
+calls and a separate test block in two files also used by #382 and #383.
+
+## Original verification (7ccb34236, Node 24, from `apps/desktop`)
 
 - `vitest run shared/app-catalog shared/matrix-app-chat-copy src/matrix/app-bots src/matrix/mobile-copy.test.ts src/matrix/no-meta-notice-copy.test.ts src/matrix/vietnamese-copy-guard.test.tsx src/i18n src/components/chat/intro-chips.test.tsx src/matrix/sdk-plain-rooms.test.ts`:
   38 files, 792 tests passed.
