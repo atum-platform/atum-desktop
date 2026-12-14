@@ -1,10 +1,9 @@
 import './agent-desk.css'
 
-import { type FormEvent, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 
 import { AtumAtom } from '@/components/brand/atum-atom'
 import { NoticeBand } from '@/components/ui/error-state'
-import { Switch } from '@/components/ui/switch'
 import { useI18n } from '@/i18n'
 import { phosphorIcon } from '@/lib/phosphor-icon'
 
@@ -26,8 +25,6 @@ import {
   type MatrixProgressStep
 } from './agent-desk-model'
 import { useAssistantCardCopy } from './assistant-card/copy'
-import { ModelDestinationsRow } from './assistant-card/model-destinations-row'
-import { openAssistantCard } from './assistant-card/store'
 import { openMatrixYourMacs } from './connections-request'
 import { formatDriveSize } from './drive'
 import { HermesPrompt } from './hermes-prompts'
@@ -43,16 +40,10 @@ import {
   TRANSIENT_REVALIDATE_DEBOUNCE_MS
 } from './transient-retry'
 import type { MatrixCloudStop } from './use-cloud-stop'
-import { useMatrixWorkbenchCopy } from './workbench-copy'
 
 const ArrowLeftIcon = phosphorIcon('arrow-left')
-const BellIcon = phosphorIcon('bell')
-const CalendarIcon = phosphorIcon('calendar-blank')
 const CaretIcon = phosphorIcon('caret-right')
 const FolderIcon = phosphorIcon('folder-simple')
-const PauseIcon = phosphorIcon('pause')
-const SearchIcon = phosphorIcon('magnifying-glass')
-const SlidersIcon = phosphorIcon('sliders-horizontal')
 const CheckIcon = phosphorIcon('check')
 const DesktopIcon = phosphorIcon('desktop')
 const FileIcon = phosphorIcon('file')
@@ -536,38 +527,6 @@ function relativeWhen(at: number, locale: string): string {
 }
 
 /** The same address bar the new tab has: a page typed here opens as its own tab. */
-function AddressBar({ onOpen }: { onOpen(url: string): void }) {
-  const copy = useMatrixWorkbenchCopy()
-  const [address, setAddress] = useState('')
-
-  const submit = (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault()
-    const url = address.trim()
-
-    if (url) {
-      onOpen(url)
-    }
-  }
-
-  return (
-    <div className="shrink-0 px-(--ak-s6) pt-(--ak-s4)" data-matrix-new-tab-search>
-      <form className="ak-field ak-field--search" data-matrix-workbench-navigation onSubmit={submit}>
-        <SearchIcon aria-hidden className="ak-icon ak-icon--sm" />
-        <input
-          aria-label={copy.searchWeb}
-          onChange={event => setAddress(event.target.value)}
-          placeholder={copy.searchWeb}
-          value={address}
-        />
-      </form>
-    </div>
-  )
-}
-
-/**
- * Its own files on its cloud computer (`agentDesk.read`, the host desk route), one folder at a
- * time. Listing only, never contents. A refusal or a window without the route reads as none.
- */
 function useOwnFiles(active: boolean, agent: MatrixAgentView) {
   const desk = window.atumMatrix.agentDesk
   const [path, setPath] = useState<string>()
@@ -1002,66 +961,6 @@ function useAgentSchedule(active: boolean, agent: MatrixAgentView) {
   }
 }
 
-/** Its routines, soonest first, each with its own switch when the host can change it. */
-function Routines({ schedule }: { schedule: ReturnType<typeof useAgentSchedule> }) {
-  const { locale } = useI18n()
-  const copy = matrixAgentDeskText(locale)
-  const { jobs } = schedule
-
-  if (!schedule.hosted && !jobs?.length && !schedule.truncated) {
-    return null
-  }
-
-  const when = (iso: string | null) => {
-    if (!iso) {
-      return undefined
-    }
-
-    return copy.nextRun(
-      new Intl.DateTimeFormat(locale, { weekday: 'short', hour: 'numeric', minute: '2-digit' }).format(new Date(iso))
-    )
-  }
-
-  return (
-    <>
-      <div className="atum-desk-subhead">{copy.routines}</div>
-      <button className="ak-btn ak-btn--sm" disabled={schedule.pending} onClick={schedule.reload} type="button">
-        {copy.refresh}
-      </button>
-      {jobs?.map(job => {
-        const switchable = schedule.canControl && (LIVE.has(job.state) || job.state === 'paused')
-        const switchedOff = job.state === 'paused' && job.pausedReason === 'owner_routine_off'
-        // A switched-off routine already reads off on its own switch, so it adds nothing; every
-        // other paused row keeps the word it always had, whether its reason is known or not.
-        const next = switchedOff ? undefined : job.state === 'paused' ? copy.paused : when(job.nextRunAt)
-
-        return (
-          <div className="ak-row" data-agent-desk-routine={job.state} key={job.id} role="listitem">
-            <CalendarIcon aria-hidden className="ak-icon" />
-            <span className="ak-row-main">
-              <span className="truncate">{job.name}</span>
-              {next && <span className="ak-row-meta">{next}</span>}
-            </span>
-            {switchable && (
-              <Switch
-                aria-label={job.name}
-                checked={job.state !== 'paused'}
-                disabled={schedule.pending}
-                onCheckedChange={on => schedule.routine(job.id, on)}
-              />
-            )}
-          </div>
-        )
-      })}
-      {schedule.truncated && (
-        <p className="atum-desk-quiet" role="status">
-          {copy.moreRoutines(schedule.remaining)}
-        </p>
-      )}
-    </>
-  )
-}
-
 /**
  * This chat's own notifications switch (Matrix push rules through the `mute` command), optimistic:
  * it flips at once and returns to the room's state if main refuses. One implementation for the
@@ -1081,112 +980,9 @@ export function useMatrixRoomMute(room: Pick<MatrixRoom, 'id' | 'muted'>) {
 }
 
 /**
- * Controls: the agent's settings that are real somewhere already. Notifications are this chat's
- * own mute (Matrix push rules); the model is the one picker row the agent's card uses; Pause is
- * native cron through the host (it still answers you and starts nothing on its own, said in a
- * tooltip); your devices fold to one row. Rare ones sit behind one More: its routines, each with
- * a switch, and the agent's card for everything else.
- */
-function Controls({
-  active,
-  agent,
-  devices,
-  room,
-  snapshot,
-  stop
-}: {
-  active: boolean
-  agent: MatrixAgentView
-  devices: ReturnType<typeof matrixAgentDeskDevices>
-  room: MatrixRoom
-  snapshot: MatrixSnapshot
-  stop: MatrixAgentDeskStop
-}) {
-  const { locale } = useI18n()
-  const copy = matrixAgentDeskText(locale)
-  const { muted, toggle } = useMatrixRoomMute(room)
-  const [more, setMore] = useState(false)
-  const schedule = useAgentSchedule(active, agent)
-  const paused = matrixAgentDeskPaused(schedule.jobs, schedule.globallyPaused)
-
-  return (
-    <section aria-label={copy.controls} data-agent-desk-controls>
-      <h2 className="atum-launcher-heading">{copy.controls}</h2>
-      {agent.modelDestinations && (
-        <div className="atum-settings-group mt-2 atum-desk-model" data-agent-desk-model>
-          <ModelDestinationsRow
-            agent={agent}
-            cloudOnly
-            preferenceScope={`account:${snapshot.identity?.userId ?? 'signed-out'}`}
-          />
-        </div>
-      )}
-      <div className="ak-group mt-2" role="list">
-        {schedule.canControl && (
-          <label className="ak-row" data-agent-desk-pause={paused ? 'paused' : 'running'} role="listitem" title={copy.pauseHint}>
-            <PauseIcon aria-hidden className="ak-icon" />
-            <span className="ak-row-main">
-              <span className="truncate">{copy.pause}</span>
-            </span>
-            <Switch
-              aria-label={copy.pause}
-              checked={paused}
-              disabled={schedule.pending}
-              onCheckedChange={on => (on ? schedule.pause() : schedule.resume())}
-            />
-          </label>
-        )}
-        <label className="ak-row" role="listitem">
-          <BellIcon aria-hidden className="ak-icon" />
-          <span className="ak-row-main">
-            <span className="truncate">{copy.notifications}</span>
-          </span>
-          <Switch aria-label={copy.notifications} checked={!muted} onCheckedChange={toggle} />
-        </label>
-        <DevicesSection devices={devices} focus={false} stop={stop} />
-        <button
-          aria-expanded={more}
-          className="ak-row w-full text-left atum-desk-fold-row"
-          onClick={() => setMore(value => !value)}
-          type="button"
-        >
-          <SlidersIcon aria-hidden className="ak-icon" />
-          <span className="ak-row-main">
-            <span className="truncate">{copy.moreControls}</span>
-          </span>
-          <CaretIcon aria-hidden className="ak-icon ak-icon--sm atum-desk-caret" data-open={more || undefined} />
-        </button>
-        {more && (
-          <div className="atum-desk-fold-body" role="list">
-            <Routines schedule={schedule} />
-            <button
-              className="ak-row w-full text-left"
-              onClick={() => openAssistantCard({ kind: 'agent', principal: agent.principal })}
-              type="button"
-            >
-              <span className="ak-row-main">
-                <span className="truncate">{copy.allSettings}</span>
-              </span>
-              <CaretIcon aria-hidden className="ak-icon ak-icon--sm atum-desk-caret" />
-            </button>
-          </div>
-        )}
-      </div>
-      {schedule.problem && (
-        <p className="atum-desk-quiet" role="status">
-          {schedule.problem === 'stopped' ? copy.computerOff : copy.controlFailed}
-        </p>
-      )}
-    </section>
-  )
-}
-
-/**
- * The agent's own tab in its 1:1 chat's side panel (plan 2026-11-13, side panel r2, round 3).
- * Today's frame stays: the tab strip and the new tab's address bar and reading column; only the
- * content is the agent's. Now shows only while it works or waits; Files is an open list (what it
- * sent here, then its own files when the host shares them); Controls holds its real settings. No
- * money, no explanations, no second chat: steering is the composer.
+ * What the agent's one panel (assistant-info-panel.tsx `MatrixAgentPanel`, its pinned tab in its
+ * 1:1 chat's side panel) reads of its desk. No money, no explanations, no second chat: steering is
+ * the composer.
  */
 export interface MatrixAgentDeskInput {
   /** On screen: device and host reads run only then. */
@@ -1259,128 +1055,6 @@ function OpenComputerRow({
         <CaretIcon aria-hidden className="ak-icon ak-icon--sm atum-desk-caret" />
       </button>
     </div>
-  )
-}
-
-export function MatrixAgentDesk({
-  active,
-  agent,
-  browser,
-  cloudStop,
-  onOpenBrowser,
-  onOpenScreen,
-  room,
-  screenRunning,
-  snapshot
-}: MatrixAgentDeskInput & {
-  /** The window has its in-app browser: the address bar shows, as on the new tab. */
-  browser: boolean
-  onOpenBrowser(url: string): void
-  /** Persistent button to open the agent's cloud computer (available even when idle). */
-  onOpenScreen?: () => void
-  screenRunning?: boolean
-}) {
-  const { locale, t } = useI18n()
-  const copy = matrixAgentDeskText(locale)
-
-  const { name, now, devices, stop, deviceInUse, sent, steers } = useMatrixAgentDesk({
-    active,
-    agent,
-    cloudStop,
-    room,
-    snapshot
-  })
-
-  return (
-    <div className="flex h-full min-h-0 flex-col" data-agent-desk-frame>
-      {browser && <AddressBar onOpen={onOpenBrowser} />}
-      <div className="min-h-0 flex-1 overflow-y-auto">
-        <div
-          aria-label={copy.desk(name)}
-          className="atum-desk mx-auto flex max-w-[44rem] flex-col gap-8 px-6 pt-8 pb-8"
-          data-agent-desk
-          data-agent-desk-column
-          role="region"
-        >
-          <NowBlock name={name} now={now} steers={steers} stop={stop} />
-          <OpenComputerRow onOpenScreen={onOpenScreen} screenRunning={screenRunning} />
-          {deviceInUse && <DevicesSection devices={devices} focus stop={stop} />}
-          <FilesSection active={active} agent={agent} locale={locale} roomId={room.id} sent={sent} />
-          <Controls
-            active={active}
-            agent={agent}
-            devices={deviceInUse ? [] : devices}
-            room={room}
-            snapshot={snapshot}
-            stop={stop}
-          />
-          {(cloudStop.refused || cloudStop.stopped) && (
-            <NoticeBand role="status" tone="notice">
-              {cloudStop.stopped ? matrixAgentStatusText('stopped', locale) : t.cloud.stopRefused}
-            </NoticeBand>
-          )}
-        </div>
-      </div>
-    </div>
-  )
-}
-
-/** Files: what it sent in this chat, then its own files when the host shares them. */
-function FilesSection({
-  active,
-  agent,
-  always = false,
-  locale,
-  roomId,
-  sent
-}: {
-  active: boolean
-  agent: MatrixAgentView
-  /**
-   * The agent's panel (owner 2026-11-27: "agent card don't see pause and files"): a cloud agent whose
-   * computer can be read keeps its Files entry with nothing in it, saying so, or that the read failed.
-   */
-  always?: boolean
-  locale: ReturnType<typeof useI18n>['locale']
-  roomId: string
-  sent: MatrixMessage[]
-}) {
-  const copy = matrixAgentDeskText(locale)
-  const own = useOwnFiles(active, agent)
-  const empty = !sent.length && !own.view
-
-  if (empty && !(always && own.hosted)) {
-    return null
-  }
-
-  return (
-    <section aria-label={copy.files} data-agent-desk-files={empty ? own.read : ''}>
-      <h2 className="atum-launcher-heading">{copy.files}</h2>
-      {empty && own.read === 'ready' && <p className="atum-settings-row-help mt-2">{copy.noFiles}</p>}
-      {empty && own.read === 'failed' && (
-        <p className="atum-settings-row-help mt-2 flex items-center gap-2" role="status">
-          <span>{copy.filesUnavailable}</span>
-          <button className="ak-btn ak-btn--sm" data-agent-desk-files-retry onClick={own.reload} type="button">
-            {copy.tryAgain}
-          </button>
-        </p>
-      )}
-      {sent.length > 0 && (
-        <div className="ak-group mt-2" role="list" title={copy.sentHere}>
-          {sent.map(file => (
-            <SentFileRow
-              file={file}
-              key={file.id}
-              locale={locale}
-              roomId={roomId}
-              save={copy.save(file.body)}
-              saveShort={copy.saveShort}
-            />
-          ))}
-        </div>
-      )}
-      <OwnFiles own={own} />
-    </section>
   )
 }
 

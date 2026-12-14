@@ -5978,6 +5978,11 @@ describe('isolated Matrix composition', () => {
     expect(panel.querySelector('[data-assistant-card-message]')).toBeNull()
     // The primary is never retired, here or in the sheet: no Delete row.
     expect(panel.querySelector('[data-assistant-card-delete]')).toBeNull()
+    // Owner 2026-12-14: one agent panel, in the side panel's tab strip with + beside the agent's tab.
+    expect(window.document.querySelectorAll('[data-matrix-assistant-info]')).toHaveLength(1)
+    const strip = () => window.document.querySelector<HTMLElement>('[data-atum-workspace-tabbar]')!
+    expect(within(strip()).getAllByRole('tab')[0]?.getAttribute('aria-selected')).toBe('true')
+    expect(strip().querySelector('[data-atum-workspace-add]')).toBeTruthy()
 
     fireEvent.click(screen.getByRole('button', { name: 'Close workspace' }))
     await waitFor(() => expect(window.document.querySelector('[data-matrix-assistant-info]')).toBeNull())
@@ -5985,6 +5990,15 @@ describe('isolated Matrix composition', () => {
 
     fireEvent.click(await screen.findByRole('button', { name: 'Show right panel' }))
     await waitFor(() => expect(window.document.querySelector('[data-matrix-assistant-info="main-a"]')).toBeTruthy())
+    expect(strip().querySelector('[data-atum-workspace-add]')).toBeTruthy()
+
+    // + opens a new tab beside the agent's; its tab brings the same one panel back.
+    fireEvent.click(strip().querySelector<HTMLElement>('[data-atum-workspace-add]')!)
+    await waitFor(() => expect(within(strip()).getAllByRole('tab')).toHaveLength(2))
+    expect(within(strip()).getAllByRole('tab')[1]?.getAttribute('aria-selected')).toBe('true')
+    fireEvent.click(within(strip()).getAllByRole('tab')[0]!)
+    await waitFor(() => expect(within(strip()).getAllByRole('tab')[0]?.getAttribute('aria-selected')).toBe('true'))
+    expect(window.document.querySelectorAll('[data-matrix-assistant-info="main-a"]')).toHaveLength(1)
   })
 
   // Owner 2026-11-26: the panel kept the card but lost the desk's controls, said "Lives on", and the

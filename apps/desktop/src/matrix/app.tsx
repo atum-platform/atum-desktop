@@ -242,7 +242,7 @@ import {
   withAssistantNames
 } from './assistant-card'
 import { useAssistantCardCopy } from './assistant-card/copy'
-import { MatrixAssistantInfoPanel, matrixAssistantPanelRoom } from './assistant-info-panel'
+import { matrixAssistantPanelRoom } from './assistant-info-panel'
 import { matrixComposerHint, useAttentionCopy } from './attention-copy'
 import {
   MatrixAttentionAnnouncer,
@@ -9771,9 +9771,17 @@ function MatrixAccountView({
 
   const panelOpensInfo = Boolean(conversationInfo || (assistantInfo && workspaceTabCount === 0))
 
+  // An assistant's chat panel is its workbench, on the agent's own pinned tab (owner 2026-12-14: one
+  // agent panel, never a second card view), so the tab strip and its + new tab are always there.
+  const assistantPanel = Boolean(assistantInfo && !conversationInfo)
+
   const openSidePanel = () => {
     if (panelOpensInfo) {
       setMatrixRightPanel('chat', true)
+    }
+
+    if (panelOpensInfo && assistantPanel) {
+      setDeskRequest(value => value + 1)
     }
 
     openWorkspace(panelOpensInfo ? 'info' : 'workbench')
@@ -9782,6 +9790,9 @@ function MatrixAccountView({
   const infoShown = Boolean(
     workspaceOpen && workspaceKind === 'info' && (conversationInfo || assistantInfo) && room
   )
+
+  // Only a person's or group's info is a panel of its own; an assistant's is the workbench's agent tab.
+  const personInfoShown = infoShown && Boolean(conversationInfo)
 
   // A card panel belongs to its chat: on Drive, Store or Team Space (no card to show) it goes rather
   // than leave the chat's workbench standing beside that screen. Coming back opens it again (below).
@@ -9811,6 +9822,10 @@ function MatrixAccountView({
     chatPanelScope.current = scope
 
     if (scope && chatPanelWanted && !compact && !workspaceOpen && window.innerWidth >= MATRIX_RIGHT_PANEL_MIN_WINDOW) {
+      if (assistantPanel) {
+        setDeskRequest(value => value + 1)
+      }
+
       setWorkspaceKind('info')
       setWorkspaceScope(scope)
       setWorkspaceExpanded(false)
@@ -9889,6 +9904,7 @@ function MatrixAccountView({
     setDrawerOpen(false)
     setMatrixRightPanel('chat', true)
     setPanelFocus(panelRequest.focus ? { principal: panelRequest.principal, focus: panelRequest.focus } : undefined)
+    setDeskRequest(value => value + 1)
     openWorkspace('info')
     // eslint-disable-next-line react-hooks/exhaustive-deps -- opens once the requested chat is on screen.
   }, [panelRequest, room?.id, snapshot.agents])
@@ -9968,13 +9984,6 @@ function MatrixAccountView({
     if (!screenScope) {return}
     openWorkspace('workbench')
     setScreenRequest({ scope: screenScope, serial: ++screenRequestSerial.current, take: true, browser: true })
-  }
-
-  const openAgentComputer = () => {
-    if (!screenScope) {return}
-    setPanelFocus(undefined)
-    openWorkspace('workbench')
-    setScreenRequest({ scope: screenScope, serial: ++screenRequestSerial.current, browser: true })
   }
 
   const openThreads = (rootId?: string) => {
@@ -11759,43 +11768,6 @@ function MatrixAccountView({
           sidebarShowing={sidebarShowing && !workplaceOnScreen && !workOnScreen}
           workspace={motion => (
             <>
-              {chatInfoShown && assistantInfo && !conversationInfo && room && (
-                <MatrixAssistantInfoPanel
-                  agent={assistantInfo}
-                  compact={compact}
-                  expanded={workspaceExpanded}
-                  key={`${snapshot.petScope ?? ''}:${currentWorkbenchScope}:${assistantInfo.principal}`}
-                  {...(panelFocus?.principal === assistantInfo.principal ? { focus: panelFocus.focus } : {})}
-                  motion={motion}
-                  onClose={() => {
-                    setPanelFocus(undefined)
-                    setMatrixRightPanel('chat', false)
-                    closeWorkspace()
-                  }}
-                  onExpand={setWorkspaceExpanded}
-                  onOpenScreen={
-                    deskEligible && screenShown && screenAgent?.principal === assistantInfo.principal
-                      ? openAgentComputer
-                      : undefined
-                  }
-                  onPercentChange={setWorkspacePercent}
-                  onWidthChange={setSidePanelWidth}
-                  percent={workspacePercent}
-                  preferredWidth={sidePanelWidth}
-                  room={room}
-                  screenRunning={screenRunning}
-                  snapshot={roomView}
-                  windowControls={
-                    compact || !sidebarShowing ? (
-                      <AtumWindowControlsSurface
-                        onToggleSidebar={toggle}
-                        reserveLights={!facts.isFullscreen && Boolean(facts.windowButtonPosition)}
-                        sidebarLabel={sidebarToggleLabel}
-                      />
-                    ) : null
-                  }
-                />
-              )}
               {chatInfoShown && conversationInfo && room && (
                 <MatrixPersonInfoPanel
                   compact={compact}
@@ -11831,6 +11803,7 @@ function MatrixAccountView({
                 />
               )}
             <MatrixWorkbench
+              {...(assistantInfo && panelFocus?.principal === assistantInfo.principal ? { agentFocus: panelFocus.focus } : {})}
               appRouteRequest={appRouteRequest}
               browserRequest={browserRequest}
               compact={workbenchCompact}
@@ -11838,7 +11811,7 @@ function MatrixAccountView({
               documentRequest={documentRequest}
               driveRequest={drivePreviewRequest}
               expanded={workspaceExpanded}
-              hidden={!chatWorkspaceShown || infoShown}
+              hidden={!chatWorkspaceShown || personInfoShown}
               motion={motion}
               obstructed={drawerOpen || overlaid || anyAgentPrompts(snapshot)}
               onAppRouteRequestConsumed={serial =>
@@ -11858,7 +11831,15 @@ function MatrixAccountView({
                   : undefined
               }
               onBrowserUpdateRestored={restoreBrowserWorkspace}
-              onClose={closeWorkspace}
+              onClose={() => {
+                // Closing the assistant's own panel is closing the chat's right panel: remembered, as for a person.
+                if (infoShown && assistantPanel) {
+                  setPanelFocus(undefined)
+                  setMatrixRightPanel('chat', false)
+                }
+
+                closeWorkspace()
+              }}
               onConversationBackground={
                 // Only where the chat header (and so its picker) is on screen for this chat.
                 conversationHeaderShown && room

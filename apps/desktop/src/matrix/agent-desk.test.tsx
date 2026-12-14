@@ -440,18 +440,23 @@ describe('the agent tab', () => {
     expect(deviceStop).not.toHaveBeenCalled()
   })
 
-  it('folds the devices at rest into one row that opens to their state words, with no Stop', async () => {
+  it('folds the devices at rest into the card’s one Your devices row that opens to their state words, with no Stop', async () => {
     reachMacs([studio, macBook])
     render(panel(base()))
     const desk = screen.getByRole('region', { name: en.desk('Luna') })
 
-    const toggle = await waitFor(() => within(desk).getByRole('button', { name: new RegExp(en.devices) }))
-    expect(toggle.getAttribute('aria-expanded')).toBe('false')
+    const row = await waitFor(() => {
+      const found = desk.querySelector<HTMLElement>('[data-assistant-card-devices]')
+      expect(found?.textContent).toContain('2')
+
+      return found!
+    })
+
     expect(desk.querySelector('[data-agent-desk-device]')).toBeNull()
-    fireEvent.click(toggle)
+    fireEvent.click(row)
 
     const rows = await waitFor(() => {
-      const found = desk.querySelectorAll('[data-agent-desk-device]')
+      const found = document.querySelectorAll('[data-assistant-card-devices-popover] [data-agent-desk-device]')
       expect(found).toHaveLength(2)
 
       return found
@@ -459,7 +464,7 @@ describe('the agent tab', () => {
 
     expect(rows[0]?.textContent).toContain('MacBook Pro')
     expect(rows[1]?.getAttribute('data-agent-desk-device')).toBe('offline')
-    expect(within(desk).queryByRole('button', { name: en.stop })).toBeNull()
+    expect(document.querySelector('[data-assistant-card-devices-popover] [data-agent-desk-device-stop]')).toBeNull()
   })
 
   it('says it in Vietnamese', () => {
@@ -687,14 +692,8 @@ describe('Watch', () => {
   })
 })
 
-/** Round 3 (owner): today's browser frame, an open Files list, and the agent's controls. */
-describe('round 3: frame, files and controls', () => {
-  const hermes: MatrixAgentView = {
-    ...luna,
-    runtime: 'hermes',
-    modelDestinations: { profile: 'atum.model-choice/1.3', choices: [], here: undefined } as never
-  }
-
+/** Round 3, unified (owner 2026-12-14): one agent panel in the tab strip, its Files list, and its controls. */
+describe('round 3: one panel, files and controls', () => {
   const hermesBase = (): MatrixSnapshot => ({ ...base(), agents: [{ ...luna, runtime: 'hermes' }] })
 
   function deskBridge(answers: Partial<Record<'files' | 'schedule' | 'memory', unknown>>) {
@@ -713,14 +712,48 @@ describe('round 3: frame, files and controls', () => {
     return read
   }
 
-  it('keeps the new tab’s address bar on the agent’s tab, in the new tab’s frame', () => {
+  // Owner 2026-12-14: "two views / two agent cards? Should unify", and the + belongs in the titlebar.
+  it('is one agent panel: the card with Now and Files, no address bar, no Controls fold, no More bounce', async () => {
+    Object.assign(window.atumMatrix, { consumerBrowser: { prepare: vi.fn(), subscribe: vi.fn(() => () => {}) } })
+    render(panel(hermesBase()))
+    expect(screen.getAllByRole('region', { name: en.desk('Luna') })).toHaveLength(1)
+    const desk = screen.getByRole('region', { name: en.desk('Luna') })
+    expect(desk.getAttribute('data-matrix-assistant-info')).toBe('agent-luna')
+    expect(desk.querySelectorAll('.atum-card-body[data-placement="panel"]')).toHaveLength(1)
+    // The sheet's chrome stays out of the panel: no Done, no Message.
+    expect(desk.querySelector('[data-assistant-card-done]')).toBeNull()
+    expect(desk.querySelector('[data-assistant-card-message]')).toBeNull()
+    // The browser's address bar lives on the new tab (+), not here; no half-card with a More to the full one.
+    expect(desk.querySelector('[data-matrix-new-tab-search]')).toBeNull()
+    expect(desk.querySelector('[data-agent-desk-controls]')).toBeNull()
+    expect(desk.querySelector('.atum-desk-fold-row')).toBeNull()
+    expect(within(desk).queryByRole('button', { name: en.allSettings })).toBeNull()
+    await act(async () => {})
+    // Every control once.
+    expect(within(desk).getAllByRole('switch', { name: en.notifications })).toHaveLength(1)
+    expect(desk.querySelectorAll('[data-assistant-card-notifications]')).toHaveLength(1)
+  })
+
+  it('keeps + in the panel’s titlebar beside the agent’s tab, opens the new tab with it, and comes back to the same panel', () => {
     Object.assign(window.atumMatrix, { consumerBrowser: { prepare: vi.fn(), subscribe: vi.fn(() => () => {}) } })
     render(panel(hermesBase()))
     const desk = screen.getByRole('region', { name: en.desk('Luna') })
-    const frame = desk.closest<HTMLElement>('[data-agent-desk-frame]')!
-    expect(frame.querySelector('[data-matrix-new-tab-search]')).toBeTruthy()
-    // The content sits in the new tab's own reading column, not a second layout.
-    expect(frame.querySelector('[data-agent-desk-column]')?.className).toContain('max-w-[44rem]')
+    const tablist = screen.getByRole('tablist')
+    const add = within(tablist).getByRole('button', { name: 'Open a new workspace tab' })
+    expect(screen.getAllByRole('tab')).toHaveLength(1)
+
+    fireEvent.click(add)
+    const tabs = screen.getAllByRole('tab')
+    expect(tabs).toHaveLength(2)
+    expect(tabs[1]?.getAttribute('aria-selected')).toBe('true')
+    expect(document.querySelector('[data-matrix-new-tab-search]')).toBeTruthy()
+    // + stays in the strip on the new tab too.
+    expect(within(tablist).getByRole('button', { name: 'Open a new workspace tab' })).toBeTruthy()
+
+    fireEvent.click(tabs[0]!)
+    expect(screen.getAllByRole('tab')[0]?.getAttribute('aria-selected')).toBe('true')
+    // The same panel, kept mounted: never a second card view.
+    expect(screen.getByRole('region', { name: en.desk('Luna') })).toBe(desk)
   })
 
   it('lists its own files from its computer only when the host sends some, and opens a folder in place', async () => {
@@ -743,25 +776,31 @@ describe('round 3: frame, files and controls', () => {
     render(panel(hermesBase()))
     const desk = screen.getByRole('region', { name: en.desk('Luna') })
 
-    const own = await waitFor(() => {
-      const found = desk.querySelector<HTMLElement>('[data-agent-desk-own-files]')
+    const files = await waitFor(() => {
+      const found = desk.querySelector<HTMLElement>('[data-agent-card-files]')
       expect(found).toBeTruthy()
 
       return found!
     })
 
     expect(read).toHaveBeenCalledWith('agent-luna', { read: 'files' })
-    expect(within(own).getByText(en.onItsComputer)).toBeTruthy()
-    expect(within(own).getByText('notes.md')).toBeTruthy()
+    expect(within(files).getAllByText(en.onItsComputer).length).toBeGreaterThan(0)
+    expect(within(files).getByText('notes.md')).toBeTruthy()
 
     await act(async () => {
-      fireEvent.click(within(own).getByRole('button', { name: 'reports' }))
+      fireEvent.click(within(files).getByRole('button', { name: 'reports' }))
     })
 
     expect(read).toHaveBeenCalledWith('agent-luna', { read: 'files', path: 'home/reports' })
-    await waitFor(() => expect(within(own).getByText('Q4.pdf')).toBeTruthy())
+    const own = await waitFor(() => {
+      const found = desk.querySelector<HTMLElement>('[data-agent-desk-own-files]')
+      expect(found && within(found).queryByText('Q4.pdf')).toBeTruthy()
+
+      return found!
+    })
+
     fireEvent.click(within(own).getByRole('button', { name: en.back }))
-    await waitFor(() => expect(within(own).getByText('notes.md')).toBeTruthy())
+    await waitFor(() => expect(within(desk.querySelector<HTMLElement>('[data-agent-desk-own-files]')!).getByText('notes.md')).toBeTruthy())
   })
 
   it('shows nothing of its computer when the host refuses or has no files', async () => {
@@ -781,10 +820,8 @@ describe('round 3: frame, files and controls', () => {
     const command = window.atumMatrix.command as ReturnType<typeof vi.fn>
     render(panel(hermesBase()))
     const desk = screen.getByRole('region', { name: en.desk('Luna') })
-    const controls = desk.querySelector<HTMLElement>('[data-agent-desk-controls]')!
-    expect(within(controls).getByRole('heading', { name: en.controls })).toBeTruthy()
-
-    const notifications = within(controls).getByRole('switch', { name: en.notifications })
+    const row = desk.querySelector<HTMLElement>('[data-assistant-card-notifications]')!
+    const notifications = within(row).getByRole('switch', { name: en.notifications })
     expect(notifications.getAttribute('aria-checked')).toBe('true')
 
     await act(async () => {
@@ -792,51 +829,6 @@ describe('round 3: frame, files and controls', () => {
     })
 
     expect(command).toHaveBeenCalledWith({ kind: 'mute', roomId: ROOM, muted: true })
-  })
-
-  it('reuses the one model picker row when the agent has a model choice', () => {
-    render(panel({ ...hermesBase(), agents: [hermes] }))
-    const controls = document.querySelector<HTMLElement>('[data-agent-desk-controls]')!
-    expect(controls.querySelector('[data-agent-desk-model]')).toBeTruthy()
-  })
-
-  it('keeps rare controls behind one More: its routines as the host reads them, and the agent’s card', async () => {
-    deskBridge({
-      schedule: {
-        read: 'schedule',
-        observedAt: 1,
-        jobs: [
-          {
-            id: 'brief',
-            name: 'Morning brief',
-            kind: 'cron',
-            display: 'Every day at 08:00',
-            timezone: 'Asia/Ho_Chi_Minh',
-            state: 'scheduled',
-            nextRunAt: '2026-11-14T01:00:00Z',
-            lastRunAt: null,
-            lastStatus: null,
-            expr: '0 8 * * *',
-            minutes: null,
-            runAt: null
-          }
-        ],
-        truncated: false
-      }
-    })
-
-    render(panel(hermesBase()))
-    const controls = document.querySelector<HTMLElement>('[data-agent-desk-controls]')!
-    const more = within(controls).getByRole('button', { name: en.moreControls })
-    expect(more.getAttribute('aria-expanded')).toBe('false')
-    expect(within(controls).queryByText('Morning brief')).toBeNull()
-
-    await act(async () => {
-      fireEvent.click(more)
-    })
-
-    await waitFor(() => expect(within(controls).getByText('Morning brief')).toBeTruthy())
-    expect(within(controls).getByRole('button', { name: en.allSettings })).toBeTruthy()
   })
 })
 
@@ -877,17 +869,7 @@ describe('round 4: pause and routines', () => {
   }
 
   const pauseSwitch = () =>
-    within(document.querySelector<HTMLElement>('[data-agent-desk-controls]')!).getByRole('switch', { name: en.pause })
-
-  async function openMore(controls: HTMLElement, label = en.moreControls) {
-    await act(async () => {
-      fireEvent.click(within(controls).getByRole('button', { name: label }))
-    })
-  }
-
-  async function routineRow(controls: HTMLElement, name: string) {
-    return (await waitFor(() => within(controls).getByText(name))).closest<HTMLElement>('[data-agent-desk-routine]')!
-  }
+    within(document.querySelector<HTMLElement>('[data-assistant-card-pause]')!).getByRole('switch', { name: en.pause })
 
   it('offers one Pause switch once its schedule is known, with the meaning as a tooltip only', async () => {
     const jobs = [job('brief', 'Morning brief', 'scheduled')]
@@ -926,9 +908,6 @@ describe('round 4: pause and routines', () => {
 
     expect(control).toHaveBeenCalledWith('agent-luna', { action: 'resume' })
     expect(pauseSwitch().getAttribute('aria-checked')).toBe('false')
-    const controls = document.querySelector<HTMLElement>('[data-agent-desk-controls]')!
-    await openMore(controls)
-    expect(within(controls).getByRole('switch', { name: 'Off by owner' }).getAttribute('aria-checked')).toBe('false')
   })
 
   it('rolls back honestly when the change fails, and says so in one quiet line', async () => {
@@ -964,105 +943,13 @@ describe('round 4: pause and routines', () => {
     expect(screen.queryByText(en.controlFailed)).toBeNull()
   })
 
-  it('has no Pause switch while its schedule cannot be read', async () => {
+  it('keeps Pause waiting, with Try again, while its schedule cannot be read', async () => {
     bridge(undefined, async () => ({ action: 'pause', changed: 0 }))
     render(panel(hermesBase()))
-    await act(async () => {})
-    const controls = document.querySelector<HTMLElement>('[data-agent-desk-controls]')!
-    expect(within(controls).queryByRole('switch', { name: en.pause })).toBeNull()
-  })
-
-  it('reads back each routine switch from the host', async () => {
-    const jobs = [job('brief', 'Morning brief', 'scheduled'), job('sweep', 'Follow-up sweep', 'paused')]
-    const control = bridge(jobs, async request => {
-      const { action } = request as { action: string }
-      if (action === 'routine_off') {
-        jobs[0] = job('brief', 'Morning brief', 'paused', 'owner_routine_off')
-      } else {
-        jobs[1] = job('sweep', 'Follow-up sweep', 'scheduled')
-      }
-
-      return { action, changed: 1 }
-    })
-
-    render(panel(hermesBase()))
-    const controls = document.querySelector<HTMLElement>('[data-agent-desk-controls]')!
-    await waitFor(() => pauseSwitch())
-
-    await act(async () => {
-      fireEvent.click(within(controls).getByRole('button', { name: en.moreControls }))
-    })
-
-    const brief = await waitFor(() => within(controls).getByRole('switch', { name: 'Morning brief' }))
-    const sweep = within(controls).getByRole('switch', { name: 'Follow-up sweep' })
-    expect(brief.getAttribute('aria-checked')).toBe('true')
-    expect(sweep.getAttribute('aria-checked')).toBe('false')
-
-    await act(async () => {
-      fireEvent.click(brief)
-    })
-
-    expect(control).toHaveBeenCalledWith('agent-luna', { action: 'routine_off', job: 'brief' })
-    expect(within(controls).getByRole('switch', { name: 'Morning brief' }).getAttribute('aria-checked')).toBe('false')
-
-    await act(async () => {
-      fireEvent.click(within(controls).getByRole('switch', { name: 'Follow-up sweep' }))
-    })
-
-    expect(control).toHaveBeenCalledWith('agent-luna', { action: 'routine_on', job: 'sweep' })
-  })
-
-  it('says one quiet Paused on the row the owner paused, in its own words in every locale', async () => {
-    for (const locale of ['vi', 'en', 'ja', 'zh', 'zh-hant'] as const) {
-      const copy = matrixAgentDeskCopy[locale]
-      bridge([job('sweep', 'Follow-up sweep', 'paused', 'owner_pause')], async () => ({ action: 'pause', changed: 1 }))
-      render(panel(hermesBase(), locale))
-      const controls = document.querySelector<HTMLElement>('[data-agent-desk-controls]')!
-      await waitFor(() => within(controls).getByRole('switch', { name: copy.pause }))
-      await openMore(controls, copy.moreControls)
-      const row = await routineRow(controls, 'Follow-up sweep')
-      // One existing word on the row's own quiet line: no new element, nothing denser.
-      expect(within(row).getByText(copy.paused)).toBeTruthy()
-      cleanup()
-    }
-  })
-
-  it('adds no word to a routine switched off one by one, because its own switch says it', async () => {
-    bridge(
-      [job('sweep', 'Follow-up sweep', 'paused', 'owner_routine_off')],
-      async () => ({ action: 'pause', changed: 1 })
-    )
-
-    render(panel(hermesBase()))
-    const controls = document.querySelector<HTMLElement>('[data-agent-desk-controls]')!
-    await waitFor(() => pauseSwitch())
-    await openMore(controls)
-
-    const row = await routineRow(controls, 'Follow-up sweep')
-    expect(within(row).getByRole('switch', { name: 'Follow-up sweep' }).getAttribute('aria-checked')).toBe('false')
-    expect(row.textContent).toBe('Follow-up sweep')
-  })
-
-  it('keeps today’s Paused word when the reason is absent, null, or one this build does not know', async () => {
-    bridge(
-      [
-        job('note', 'Weekly note', 'paused'),
-        job('quiet', 'Quiet hours', 'paused', null),
-        job('digest', 'Daily digest', 'paused', 'Paused by our team while we check the source.')
-      ],
-      async () => ({ action: 'pause', changed: 1 })
-    )
-
-    render(panel(hermesBase()))
-    const controls = document.querySelector<HTMLElement>('[data-agent-desk-controls]')!
-    await waitFor(() => pauseSwitch())
-    await openMore(controls)
-
-    for (const name of ['Weekly note', 'Quiet hours', 'Daily digest']) {
-      const row = await routineRow(controls, name)
-      // Safe to land before the platform sends a reason at all.
-      expect(within(row).getByText(en.paused)).toBeTruthy()
-    }
+    await waitFor(() => expect(document.querySelector('[data-assistant-card-pause="failed"]')).toBeTruthy())
+    expect(pauseSwitch().hasAttribute('disabled')).toBe(true)
+    expect(screen.getByText(en.scheduleUnavailable)).toBeTruthy()
+    expect(document.querySelector('[data-assistant-card-pause-retry]')).toBeTruthy()
   })
 
   it('retries once after the shared cooldown when the host is busy, then reads the host state', async () => {
@@ -1100,12 +987,10 @@ describe('round 4: pause and routines', () => {
     vi.useRealTimers()
   })
 
-  it('finds agent-created jobs on focus and explicit refresh and shows the overflow count', async () => {
-    const visible = Array.from({ length: 32 }, (_, index) => job(String(index), `Job ${index}`, 'scheduled'))
+  it('finds agent-created jobs on focus: Pause waits with nothing scheduled, then switches', async () => {
     const readSchedule = vi.fn()
       .mockResolvedValueOnce({ read: 'schedule', observedAt: 1, jobs: [], truncated: false, remaining: 0 })
-      .mockResolvedValueOnce({ read: 'schedule', observedAt: 2, jobs: [job('agent', 'Agent added this', 'scheduled')], truncated: false })
-      .mockResolvedValueOnce({ read: 'schedule', observedAt: 3, jobs: visible, truncated: true, remaining: 3 })
+      .mockResolvedValue({ read: 'schedule', observedAt: 2, jobs: [job('agent', 'Agent added this', 'scheduled')], truncated: false })
     const read = vi.fn(async (_principal: string, request: { read: string }) => {
       if (request.read === 'schedule') {
         return readSchedule()
@@ -1116,15 +1001,11 @@ describe('round 4: pause and routines', () => {
     Object.assign(window.atumMatrix, { agentDesk: { read, control: vi.fn() } })
 
     render(panel(hermesBase()))
-    const controls = document.querySelector<HTMLElement>('[data-agent-desk-controls]')!
-    await openMore(controls)
-    expect(screen.queryByText('Agent added this')).toBeNull()
+    await waitFor(() => expect(document.querySelector('[data-assistant-card-pause="empty"]')).toBeTruthy())
+    expect(pauseSwitch().hasAttribute('disabled')).toBe(true)
     await act(async () => window.dispatchEvent(new Event('focus')))
-    expect(screen.getByText('Agent added this')).toBeTruthy()
-
-    await act(async () => fireEvent.click(screen.getByRole('button', { name: en.refresh })))
-    expect(screen.getByText('Job 31')).toBeTruthy()
-    expect(screen.getByText('+3 more')).toBeTruthy()
+    await waitFor(() => expect(document.querySelector('[data-assistant-card-pause="running"]')).toBeTruthy())
+    expect(pauseSwitch().hasAttribute('disabled')).toBe(false)
     expect(read).toHaveBeenLastCalledWith('agent-luna', { read: 'schedule', summary: true })
   })
 
