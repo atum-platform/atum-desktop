@@ -348,10 +348,44 @@ class TestSkipReasonDefenseInDepth:
             "plugin id does not match install directory"
         )
 
-    @pytest.mark.parametrize("bad_id", ["", ".", "..", "a/b", "a\\b", "{evil}"])
+    @pytest.mark.parametrize("bad_id", ["", " ", ".", "..", "a/b", "a\\b", "{evil}", "a\nb", "a\0b"])
     def test_rejects_invalid_plugin_ids(self, bad_id):
-        plugin = {"name": bad_id, "_plugin_id": bad_id, "source": "user"}
-        assert wsd._plugin_api_mount_skip_reason(plugin, {bad_id}, set()) == "invalid plugin id"
+        plugin = {"name": "example", "_plugin_id": bad_id, "source": "user"}
+        assert wsd._plugin_api_mount_skip_reason(plugin, {"example", bad_id}, set()) == "invalid plugin id"
+
+    def test_display_name_alone_is_not_an_install_id(self):
+        plugin = {"name": "example", "source": "user"}
+        assert wsd._plugin_api_mount_skip_reason(plugin, {"example"}, set()) == "invalid plugin id"
+
+    @pytest.mark.parametrize("path", ["", "example", "example/assets", "other/../example/dashboard"])
+    def test_invalid_dashboard_directory_is_refused(self, path):
+        plugin = {"_plugin_id": "example", "_dir": path, "source": "user"}
+        assert wsd._plugin_api_mount_skip_reason(plugin, {"example"}, set()) is not None
+
+    @pytest.mark.parametrize("linked", ["install", "dashboard"])
+    def test_linked_directories_are_skipped_on_scan_and_on_cached_use(self, tmp_path, linked):
+        root = tmp_path / "plugins"
+        dashboard, _ = _write_dashboard_plugin(root, "example", {"name": "Example"})
+        bundled = tmp_path / "bundled"
+        _write_dashboard_plugin(bundled, "example", {"label": "Bundled"})
+        roots = [(root, "user"), (bundled, "bundled")]
+        cached, = wsd._discover_dashboard_plugins(roots)
+        assert cached["source"] == "user"
+        directory = dashboard if linked == "dashboard" else dashboard.parent
+        moved = directory.rename(tmp_path / "moved")
+        try:
+            directory.symlink_to(moved, target_is_directory=True)
+        except OSError as exc:
+            pytest.skip(f"Directory symlinks unavailable: {exc}")
+
+        assert wsd._plugin_api_mount_skip_reason(cached, {"example"}, set()) == "linked dashboard plugin directory"
+        found, = wsd._discover_dashboard_plugins(roots)
+        assert (found["name"], found["source"], found["label"]) == ("example", "bundled", "Bundled")
+
+        root_alias = tmp_path / "root-alias"
+        root_alias.symlink_to(bundled, target_is_directory=True)
+        regular, = wsd._discover_dashboard_plugins([(root_alias, "user")])
+        assert wsd._plugin_api_mount_skip_reason(regular, {"example"}, set()) is None
 
     def test_rejects_unknown_source_fail_closed(self):
         plugin = {"name": "plug", "_plugin_id": "plug", "source": "unknown"}

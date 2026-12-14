@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from hermes_cli.config import cfg_get, get_process_hermes_home
+from pm.filesystem import is_junction
 from utils import env_var_enabled
 
 # Serve assets with explicit MIME types: the host's map (on Windows the
@@ -525,10 +526,16 @@ def _is_valid_plugin_id(plugin_id: Any) -> bool:
     """True when ``plugin_id`` is a safe single-segment canonical plugin identifier."""
     return (
         isinstance(plugin_id, str)
-        and bool(plugin_id)
-        and plugin_id not in (".", "..")
+        and bool(plugin_id.strip())
+        and plugin_id.isprintable()
+        and plugin_id != "." and ".." not in plugin_id
         and not any(c in plugin_id for c in "/\\{}")
     )
+
+
+def _linked_dashboard_dir(dashboard_dir: Path) -> bool:
+    """Check the two identity-bearing directories, leaving profile root aliases intact."""
+    return any(p.is_symlink() or is_junction(p) for p in (dashboard_dir.parent, dashboard_dir))
 
 
 def _canonical_plugin_id(plugin: dict[str, Any]) -> str:
@@ -537,19 +544,17 @@ def _canonical_plugin_id(plugin: dict[str, Any]) -> str:
     Prefers the discovery-recorded ``_plugin_id`` (``child.name``), then derives the
     install directory name from ``_dir`` (``<plugins_root>/<child.name>/dashboard``) as
     defence-in-depth against synthetic or tampered entries carrying an untrusted manifest
-    ``name``. Falls back to ``name`` only for metadata-only dicts that carry neither
-    ``_plugin_id`` nor ``_dir`` (e.g. unknown-name refusal probes).
+    ``name``. A display name alone never supplies an identity.
     """
-    raw_id = plugin.get("_plugin_id")
-    if isinstance(raw_id, str) and raw_id:
-        return raw_id
+    if "_plugin_id" in plugin:
+        raw_id = plugin["_plugin_id"]
+        return raw_id if isinstance(raw_id, str) else ""
     raw_dir = plugin.get("_dir")
     if isinstance(raw_dir, (str, Path)) and str(raw_dir):
         dash_dir = Path(raw_dir)
         if dash_dir.name == "dashboard" and dash_dir.parent.name:
             return dash_dir.parent.name
-    raw_name = plugin.get("name", "")
-    return raw_name if isinstance(raw_name, str) else ""
+    return ""
 
 
 def _dashboard_plugin_entry(data: dict[str, Any], name: str, dashboard_dir: Path, source: str) -> dict[str, Any]:
@@ -621,7 +626,7 @@ def _discover_dashboard_plugins(search_dirs: Optional[list] = None) -> list:
         for child in children:
             manifest_file = child / "dashboard" / "manifest.json"
             try:
-                if not child.is_dir() or not manifest_file.exists():
+                if not child.is_dir() or _linked_dashboard_dir(manifest_file.parent) or not manifest_file.exists():
                     continue
                 plugin_id = child.name
                 if not _is_valid_plugin_id(plugin_id):
@@ -878,10 +883,15 @@ def _plugin_api_mount_skip_reason(plugin: dict[str, Any], enabled_set: set, disa
     if not _is_valid_plugin_id(plugin_id):
         return "invalid plugin id"
     raw_dir = plugin.get("_dir")
-    if isinstance(raw_dir, (str, Path)) and str(raw_dir):
+    if "_dir" in plugin:
+        if not isinstance(raw_dir, (str, Path)) or not raw_dir:
+            return "invalid dashboard directory"
         dash_dir = Path(raw_dir)
-        if dash_dir.name == "dashboard" and dash_dir.parent.name and dash_dir.parent.name != plugin_id:
+        if dash_dir.name != "dashboard" or dash_dir.parent.name != plugin_id or ".." in dash_dir.parts:
             return "plugin id does not match install directory"
+        # A cached entry can outlive a directory replacement.
+        if _linked_dashboard_dir(dash_dir):
+            return "linked dashboard plugin directory"
     if source not in ("user", "bundled", "project"):
         return "untrusted plugin source"
     if source in ("user", "bundled") and plugin_id in disabled_set:
