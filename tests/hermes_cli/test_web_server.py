@@ -76,7 +76,9 @@ def _install_example_plugin(_isolate_hermes_home):
 
     user_plugins_dir = get_hermes_home() / "plugins"
     user_plugins_dir.mkdir(parents=True, exist_ok=True)
-    dst = user_plugins_dir / "example-dashboard"
+    # Install under the canonical plugin ID ``example`` (matching plugins.enabled and
+    # /api/plugins/example/* — GHSA-rfch-f32v-386j keys gating and routing by dir name).
+    dst = user_plugins_dir / "example"
     if dst.exists():
         shutil.rmtree(dst)
     shutil.copytree(_EXAMPLE_PLUGIN_FIXTURE, dst)

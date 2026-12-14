@@ -104,7 +104,8 @@ def profile_dashboard_plugins(home: Path, force_rescan: bool = False) -> list:
 
 
 def _named(plugins: list, name: str) -> Optional[dict]:
-    return next((p for p in plugins if p.get("name") == name), None)
+    from hermes_cli.web_server_dashboard import _canonical_plugin_id
+    return next((p for p in plugins if _canonical_plugin_id(p) == name), None)
 
 
 def rescanned_plugin(home: Path, name: str) -> Optional[dict]:
@@ -156,8 +157,9 @@ def _runs_in_process(plugin: Optional[dict]) -> bool:
     """Whether a secondary profile's entry may use this process's router: only its bundled copy,
     and only when that router runs that very file (a launch-profile user plugin can shadow the
     bundled name, or a disabled one hide it)."""
+    from hermes_cli.web_server_dashboard import _canonical_plugin_id
     return (plugin is not None and plugin.get("source") == "bundled"
-            and _in_process_api_file(plugin["name"]) == plugin_api_path(plugin))
+            and _in_process_api_file(_canonical_plugin_id(plugin)) == plugin_api_path(plugin))
 
 
 def secondary_plugin(name: str) -> Optional[dict]:
