@@ -38,7 +38,11 @@ export const COMPACT_AFTER_MS = 12 * 60 * 60 * 1000; // physical purge well insi
 const COMPACT_CHECK_MS = 10 * 60 * 1000;
 
 const unavailable = (message) => new JsonRpcError(ERRORS.unavailable, message);
-const notFound = (error) => error instanceof GbrainToolError && /not[_ ]found|does not exist|no page/i.test(`${error.code} ${error.message}`);
+// GBrain also reports unknown sources as not_found. Never turn an unreadable
+// live window into an empty one during compaction, or clear a pending purge.
+const pageNotFound = (error) => error instanceof GbrainToolError && (
+  error.code === 'page_not_found' || (error.code === 'not_found' && /^Page not found\b/i.test(error.detail?.message))
+);
 
 export class LocalBrain {
   paths;
@@ -171,7 +175,7 @@ export class LocalBrain {
   }
 
   #onGbrainExit(exit) {
-    if (this.#stopping || this.status === 'maintenance') return;
+    if (this.#stopping || this.status !== 'ready') return;
     this.#log(`gbrain exited unexpectedly (${JSON.stringify(exit)})`);
     this.#scheduleRestart();
   }
@@ -194,8 +198,9 @@ export class LocalBrain {
     const delay = 500 * 2 ** (this.#restartTimes.length - 1);
     setTimeout(() => {
       this.#exclusive(async () => {
-        if (this.#stopping || this.#gbrain?.running) return;
-        await this.#startGbrain();
+        if (this.#stopping || this.status !== 'degraded') return;
+        // The last restart may have opened the engine but failed to replay a purge.
+        if (!this.#gbrain?.running) await this.#startGbrain();
         await this.#replayGate();
         this.status = 'ready';
         this.#log('gbrain restarted; replay gate passed');
@@ -207,10 +212,12 @@ export class LocalBrain {
   }
 
   /** After a backup or a compaction stopped the engine: start it again, or recover. */
-  async #resumeEngine() {
+  async #resumeEngine({ replay = false } = {}) {
     try {
       await this.#startGbrain();
+      const result = replay ? await this.#replayGate() : null;
       this.status = 'ready';
+      return result;
     } catch (error) {
       this.#log(`gbrain did not start after maintenance: ${error.message}`);
       this.#scheduleRestart();
@@ -239,6 +246,23 @@ export class LocalBrain {
 
   #engine = (tool, args, options) => this.#call(tool, args, options);
 
+  /**
+   * Trusted-local CLI operation routed through the running `gbrain serve` over its
+   * local persistence socket (e.g. `delete_page({ purge: true })`, which GBrain
+   * v0.60.843.0 restricts to the trusted local CLI).
+   */
+  async #callLocalCli(tool, args, options) {
+    if (!this.#gbrain?.running) throw unavailable(`gbrain is not running (${tool})`);
+    try {
+      return await this.#gbrain.callLocalCli(tool, args, options);
+    } catch (error) {
+      if (error instanceof GbrainToolError && error.code !== 'unavailable' && error.code !== 'owner_unavailable') throw error;
+      throw unavailable(`gbrain ${tool} failed: ${error.message}`);
+    }
+  }
+
+  #localCli = (tool, args, options) => this.#callLocalCli(tool, args, options);
+
   #requestId(kind, slug) {
     this.#writeSerial += 1;
     return uuidFromHash(`${kind}\u0000${slug}\u0000${this.#ledger.seq}\u0000${this.#writeSerial}\u0000${process.pid}\u0000${this.#now()}`);
@@ -252,17 +276,33 @@ export class LocalBrain {
       const page = await from('get_page', { slug });
       return new Map(parseWindow(String(page?.compiled_truth ?? '')).filter((segment) => segment.complete).map((segment) => [segment.id, segment.text]));
     } catch (error) {
-      if (notFound(error)) return new Map();
+      if (pageNotFound(error)) return new Map();
       throw error;
     }
   }
 
-  async #deletePage(slug, into) {
+  /**
+   * Hard-purge a window page via trusted-local CLI `delete_page({ purge: true })`, routed
+   * through the owning `gbrain serve` persistence socket (GBrain v0.60.843.0 refuses both
+   * `purge_deleted_pages` and `delete_page({ purge: true })` over MCP). Leaves zero
+   * soft-deleted tombstone rows behind.
+   */
+  async #deletePage(slug, deleteCli = this.#localCli) {
     try {
-      await into('delete_page', { slug, force: true, request_id: this.#requestId('delete', slug) });
+      const result = await deleteCli('delete_page', {
+        slug,
+        force: true,
+        purge: true,
+        request_id: this.#requestId('delete', slug),
+      });
+      if (result?.status !== 'purged' || result.slug !== slug || result.purge_held || result.error || result.isError) {
+        throw unavailable(`gbrain delete_page did not confirm purge for ${slug}`);
+      }
       return true;
     } catch (error) {
-      if (notFound(error)) return false;
+      // The pin reads tombstones too. Only a missing page makes replay a no-op.
+      // A missing source, owner or file must leave the ledger entry pending.
+      if (pageNotFound(error)) return false;
       throw error;
     }
   }
@@ -271,10 +311,12 @@ export class LocalBrain {
    * Make a window's page hold exactly its live messages at their current revisions: each
    * one's text staged in memory, or its segment as GBrain holds it now (`from`); written
    * to `into` (the live engine, or a compaction's new datastore). With no one left, the
-   * page is deleted. Returns { deleted, lost, written }: `lost` are live members whose
-   * text neither place has (a restore or a crash lost it), left out of the page.
+   * page is hard-purged via `purgeInto` unless `deleteEmpty` is false (a fresh compaction
+   * datastore has no prior page to remove). Returns { deleted, lost, written }: `lost` are
+   * live members whose text neither place has (a restore or a crash lost it), left out of
+   * the page.
    */
-  async #settle(slug, { into = this.#engine, from = this.#engine } = {}) {
+  async #settle(slug, { into = this.#engine, from = this.#engine, purgeInto = this.#localCli, deleteEmpty = true } = {}) {
     const window = this.state.windows.get(slug);
     const members = window
       ? [...window.members.keys()].map((key) => this.state.objects.get(key)).filter((obj) => obj?.slug === slug)
@@ -297,7 +339,7 @@ export class LocalBrain {
       .filter((obj) => texts.has(obj.objectKey))
       .sort((a, b) => a.eventTime - b.eventTime || (a.objectKey < b.objectKey ? -1 : 1));
     if (kept.length === 0) {
-      const deleted = await this.#deletePage(slug, into);
+      const deleted = deleteEmpty ? await this.#deletePage(slug, purgeInto) : false;
       return { deleted, lost, written: false };
     }
     const content = windowPage({
@@ -359,7 +401,6 @@ export class LocalBrain {
    */
   async #flush() {
     const failed = new Set();
-    let deleted = false;
     const windows = [...this.#dirty];
     this.#dirty.clear();
     for (const slug of windows) {
@@ -368,7 +409,6 @@ export class LocalBrain {
       this.#planner.close(slug);
       try {
         const result = await this.#settle(slug);
-        deleted ||= result.deleted;
         if (result.lost.length > 0) this.#ledger.append({ type: 'reindex', objectKeys: result.lost }, { now: this.#now });
         for (const waiter of waiters) waiter.resolve(waiter.value);
       } catch (error) {
@@ -382,7 +422,6 @@ export class LocalBrain {
         this.#staged.delete(slug);
       }
     }
-    if (deleted) await this.#call('purge_deleted_pages', { older_than_hours: 0 });
     if (this.#ingestsSinceWatermark >= WATERMARK_EVERY && failed.size === 0) await this.#writeWatermark();
     return failed;
   }
@@ -447,17 +486,14 @@ export class LocalBrain {
     for (const [ref, slugs] of this.state.pendingPurges) refs.set(ref, slugs);
     const lost = new Set();
     const settled = new Set();
-    let deleted = false;
     for (const slugs of refs.values()) {
       for (const slug of slugs) {
         if (settled.has(slug)) continue;
         settled.add(slug);
         const result = await this.#settle(slug);
-        deleted ||= result.deleted;
         for (const key of result.lost) lost.add(key);
       }
     }
-    if (deleted) await this.#call('purge_deleted_pages', { older_than_hours: 0 });
     for (const ref of refs.keys()) {
       if (this.state.pendingPurges.has(ref)) this.#ledger.append({ type: 'purged', ref, slugs: this.state.pendingPurges.get(ref) }, { now: this.#now });
     }
@@ -483,9 +519,7 @@ export class LocalBrain {
     if (lost.size > 0) {
       this.#ledger.append({ type: 'reindex', objectKeys: [...lost] }, { now: this.#now });
       // A window may still hold an older revision of a lost message: rewrite it without.
-      let staleDeleted = false;
-      for (const slug of stale) staleDeleted = (await this.#settle(slug)).deleted || staleDeleted;
-      if (staleDeleted) await this.#call('purge_deleted_pages', { older_than_hours: 0 });
+      for (const slug of stale) await this.#settle(slug);
     }
     await this.#writeWatermark();
     return { watermark, replayedRefs: refs.size, purgedSlugs: settled.size, lostPages: lost.size };
@@ -700,6 +734,7 @@ export class LocalBrain {
     const next = layout(this.paths.root, { gbrainDir: NEXT_DIR });
     let builder = null;
     const into = (tool, args) => builder.call(tool, args);
+    const purgeInto = (tool, args) => builder.callLocalCli(tool, args);
     let copied = 0;
     const missing = new Set();
     try {
@@ -710,7 +745,7 @@ export class LocalBrain {
       // 1. Every window as of `throughSeq`, beside normal work.
       for (const slug of [...this.state.windows.keys()]) {
         if (this.#stopping) throw new Error('the service is stopping');
-        const result = await this.#settle(slug, { into });
+        const result = await this.#settle(slug, { into, deleteEmpty: false });
         if (result.written) copied += 1;
         for (const key of result.lost) missing.add(key);
       }
@@ -731,17 +766,15 @@ export class LocalBrain {
           if (obj?.slug) delta.add(obj.slug);
         }
         const lost = [];
-        let deleted = false;
         for (const slug of delta) {
-          const result = await this.#settle(slug, { into });
-          deleted ||= result.deleted;
+          const result = await this.#settle(slug, { into, purgeInto });
           lost.push(...result.lost);
         }
-        if (deleted) await builder.call('purge_deleted_pages', { older_than_hours: 0 });
         // Messages neither datastore holds are recorded as lost, so the reader re-sends them.
         if (lost.length > 0) this.#ledger.append({ type: 'reindex', objectKeys: lost }, { now: this.#now });
         await builder.stop();
         this.status = 'maintenance';
+        let replay;
         const retired = join(this.paths.root, `gbrain-retired-${process.pid}-${Date.now()}`);
         try {
           await this.#gbrain.stop();
@@ -758,12 +791,11 @@ export class LocalBrain {
           await provision({ binary: this.#binary, paths: this.paths, tag: this.#tag }); // points GBrain at the moved datastore
           await rm(retired, { recursive: true, force: true });
         } finally {
-          await this.#resumeEngine();
+          // Keep maintenance status until withdrawals since the snapshot replay.
+          // A failed replay leaves the engine degraded and retries the gate.
+          replay = await this.#resumeEngine({ replay: true });
         }
         this.#ledger.append({ type: 'compacted', throughSeq, pages: copied }, { now: this.#now });
-        // Withdrawals, redactions and edits recorded during the copy are after the new
-        // datastore's watermark: the gate applies them before anything is served.
-        const replay = await this.#replayGate();
         return {
           pages: copied,
           delta: delta.size,
