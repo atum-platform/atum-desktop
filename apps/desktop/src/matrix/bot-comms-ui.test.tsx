@@ -35,6 +35,7 @@ import { MatrixDirectAssistantAttribution, verifiedAssistantLabel } from './veri
 
 const OWNER = '@minh:atum.test'
 const ASSISTANT_ID = '00000000-0000-4000-8000-aaaaaaaa1111'
+const AGENT_PRINCIPAL = '00000000-0000-4000-8000-dddddddd4444'
 const FRIEND_AGENT = '@agent-0123456789abcdef0123:atum.test'
 const SPOOF_AGENT = '@agent-fedcba9876543210fedc:atum.test'
 const BOB = '@bob:atum.test'
@@ -47,7 +48,7 @@ const bobsAssistant: MatrixVerifiedAgentAttribution = {
 }
 
 const lan: MatrixAgentView = {
-  principal: 'agent-lan',
+  principal: AGENT_PRINCIPAL,
   userId: '@agent-aaaaaaaaaaaaaaaaaaaa:atum.test',
   name: 'Lan',
   isDefault: false,
@@ -370,12 +371,90 @@ describe('Safe Invite Preview', () => {
 
     await waitFor(() =>
       expect(request).toHaveBeenCalledWith(
-        { action: 'accept', assistantId: ASSISTANT_ID, roomId: '!peer:atum.test', dailyTurns: 20, scope: null },
+        { action: 'list', assistantId: AGENT_PRINCIPAL },
         expect.anything()
       )
     )
+    await waitFor(() =>
+      expect(request).toHaveBeenCalledWith(
+        { action: 'accept', assistantId: AGENT_PRINCIPAL, roomId: '!peer:atum.test', dailyTurns: 20, scope: null },
+        expect.anything()
+      )
+    )
+    expect(request).not.toHaveBeenCalledWith(expect.objectContaining({ assistantId: ASSISTANT_ID }), expect.anything())
     // The Matrix invitation's own answers are untouched.
     expect(screen.getByRole('button', { name: 'Accept invitation' })).toBeTruthy()
+  })
+
+  it('drops cached invite consent when the roster record disappears and discovers the replacement principal', async () => {
+    const replacement = { ...lan, name: 'Mai', principal: '00000000-0000-4000-8000-eeeeeeee5555' }
+    const request = vi.fn<MatrixPeerBotBridge['request']>().mockResolvedValue({
+      ok: true,
+      value: { kind: 'list', rooms: [pendingIncoming] }
+    })
+    bridges({ peerBots: { request } })
+    const preview = (agents: MatrixAgentView[]) => (
+      <I18nProvider configClient={null} initialLocale="en">
+        <ConversationMembership room={invite} snapshot={baseSnapshot({ agents })} />
+      </I18nProvider>
+    )
+
+    const view = render(preview([lan]))
+    fireEvent.click(await screen.findByRole('button', { name: 'Review & accept' }))
+    expect(await screen.findByRole('dialog', { name: 'Accept bot-to-bot chat' })).toBeTruthy()
+
+    view.rerender(preview([{ ...lan, assistantId: undefined }]))
+    expect(view.container.querySelector('[data-peer-bot-invite]')).toBeNull()
+    expect(screen.queryByRole('dialog', { name: 'Accept bot-to-bot chat' })).toBeNull()
+    expect(request).toHaveBeenCalledTimes(1)
+
+    view.rerender(preview([replacement]))
+    expect(await screen.findByText('Bob would like their assistant to chat with Mai.')).toBeTruthy()
+    expect(request).toHaveBeenLastCalledWith({ action: 'list', assistantId: replacement.principal }, expect.anything())
+
+    fireEvent.click(screen.getByRole('button', { name: 'Review & accept' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Accept bot-to-bot chat' })
+    request.mockClear()
+      .mockResolvedValueOnce({
+        ok: true,
+        value: { kind: 'accept', room: { ...pendingIncoming, state: 'active', myState: 'active' } }
+      })
+      .mockResolvedValue({ ok: true, value: { kind: 'list', rooms: [] } })
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Accept' }))
+    await waitFor(() =>
+      expect(request).toHaveBeenCalledWith({ action: 'list', assistantId: replacement.principal }, expect.anything())
+    )
+    expect(request).toHaveBeenCalledWith(
+      expect.objectContaining({ action: 'accept', assistantId: replacement.principal }), expect.anything()
+    )
+    expect(request).not.toHaveBeenCalledWith(expect.objectContaining({ assistantId: AGENT_PRINCIPAL }), expect.anything())
+  })
+
+  it('requires fresh consent when an unassigned invite switches between two cached assistants', async () => {
+    const mai = {
+      ...lan,
+      name: 'Mai',
+      assistantId: '00000000-0000-4000-8000-bbbbbbbb2222',
+      principal: '00000000-0000-4000-8000-eeeeeeee5555'
+    }
+    const request = vi.fn<MatrixPeerBotBridge['request']>().mockResolvedValue({
+      ok: true,
+      value: { kind: 'list', rooms: [pendingIncoming] }
+    })
+    bridges({ peerBots: { request } })
+    const view = show(<ConversationMembership room={invite} snapshot={baseSnapshot({ agents: [lan, mai] })} />)
+    expect(await screen.findByText('Bob would like their assistant to chat with Lan.')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Review & accept' }))
+    expect(await screen.findByRole('dialog', { name: 'Accept bot-to-bot chat' })).toBeTruthy()
+
+    view.rerender(
+      <I18nProvider configClient={null} initialLocale="en">
+        <ConversationMembership room={invite} snapshot={baseSnapshot({ agents: [mai] })} />
+      </I18nProvider>
+    )
+    expect(await screen.findByText('Bob would like their assistant to chat with Mai.')).toBeTruthy()
+    expect(screen.queryByRole('dialog', { name: 'Accept bot-to-bot chat' })).toBeNull()
+    expect(request.mock.calls.every(([input]) => input.action === 'list')).toBe(true)
   })
 
   it('revalidates after an earlier empty list load and surfaces a newly arriving peer-bot proposal', async () => {
@@ -526,6 +605,33 @@ describe('Safe Invite Preview', () => {
     } finally {
       vi.useRealTimers()
     }
+  })
+
+  it('skips peer-bot invite discovery for agents with missing/invalid assistantId or non-UUID principal', async () => {
+    const request = vi.fn<MatrixPeerBotBridge['request']>(async () => ({
+      ok: true,
+      value: { kind: 'list', rooms: [] }
+    }))
+
+    bridges({ peerBots: { request } })
+
+    const ungatedSnapshot = baseSnapshot({
+      agents: [
+        { ...lan, assistantId: undefined },
+        { ...lan, principal: '00000000-0000-4000-8000-eeeeeeee5555', assistantId: 'not-a-uuid' },
+        { ...lan, principal: 'local-only-principal', assistantId: ASSISTANT_ID }
+      ]
+    })
+
+    const view = show(<ConversationMembership room={invite} snapshot={ungatedSnapshot} />)
+
+    await act(async () => {
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    expect(request).not.toHaveBeenCalled()
+    expect(view.container.querySelector('[data-peer-bot-invite]')).toBeNull()
   })
 })
 
@@ -711,7 +817,7 @@ describe('Guests & introductions', () => {
   const contact: MatrixGuestContact = {
     id: '00000000-0000-4000-8000-bbbbbbbb2222',
     owner: '00000000-0000-4000-8000-cccccccc3333',
-    agent: ASSISTANT_ID,
+    agent: AGENT_PRINCIPAL,
     mxid: BOB,
     room: '!guest:atum.test',
     enabled: true,
@@ -772,10 +878,12 @@ describe('Guests & introductions', () => {
     fireEvent.click(screen.getByRole('switch', { name: 'Let Bob chat with this assistant' }))
     await waitFor(() =>
       expect(bridge.set).toHaveBeenCalledWith(
-        { assistantId: ASSISTANT_ID, mxid: BOB, room: contact.room, enabled: false, monthlyMicroUsd: 5_000_000 },
+        { assistantId: AGENT_PRINCIPAL, mxid: BOB, room: contact.room, enabled: false, monthlyMicroUsd: 5_000_000 },
         expect.anything()
       )
     )
+    expect(list).toHaveBeenCalledWith(AGENT_PRINCIPAL, expect.anything())
+    expect(list).not.toHaveBeenCalledWith(ASSISTANT_ID, expect.anything())
   })
 
   it('discloses the $10/mo owner-pays cap and previews the server’s first line without sending it', async () => {
@@ -807,11 +915,31 @@ describe('Guests & introductions', () => {
 
     await waitFor(() =>
       expect(bridge.send).toHaveBeenCalledWith(
-        { assistantId: ASSISTANT_ID, mxid: BOB, monthlyMicroUsd: 2_000_000, introMessage: 'See you Friday!' },
+        { assistantId: AGENT_PRINCIPAL, mxid: BOB, monthlyMicroUsd: 2_000_000, introMessage: 'See you Friday!' },
         expect.anything()
       )
     )
+    expect(bridge.send).not.toHaveBeenCalledWith(expect.objectContaining({ assistantId: ASSISTANT_ID }), expect.anything())
     expect(await within(dialog).findByText('Introduction sent to Bob.')).toBeTruthy()
+  })
+
+  it('stays gated and makes no bridge calls when agent.assistantId or agent.principal is invalid', async () => {
+    const bridge = guestBridge()
+    bridges({ guestIntro: bridge })
+
+    const noAssistantId = show(<GuestIntroRow agent={{ ...lan, assistantId: undefined }} name="Lan" snapshot={baseSnapshot()} />)
+    const badAssistantId = show(<GuestIntroRow agent={{ ...lan, assistantId: 'not-a-uuid' }} name="Lan" snapshot={baseSnapshot()} />)
+    const badPrincipal = show(<GuestIntroRow agent={{ ...lan, principal: 'agent-lan' }} name="Lan" snapshot={baseSnapshot()} />)
+
+    await act(async () => {
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    expect(bridge.list).not.toHaveBeenCalled()
+    expect(noAssistantId.container.querySelector('[data-guests-value="idle"]')).toBeTruthy()
+    expect(badAssistantId.container.querySelector('[data-guests-value="idle"]')).toBeTruthy()
+    expect(badPrincipal.container.querySelector('[data-guests-value="idle"]')).toBeTruthy()
   })
 
   it.each([
@@ -954,10 +1082,35 @@ describe('Bot-to-bot chats', () => {
 
     await waitFor(() =>
       expect(request).toHaveBeenCalledWith(
-        { action: 'revoke', assistantId: ASSISTANT_ID, roomId: '!active:atum.test', leaveRoom: true },
+        { action: 'revoke', assistantId: AGENT_PRINCIPAL, roomId: '!active:atum.test', leaveRoom: true },
         expect.anything()
       )
     )
+    expect(request).toHaveBeenCalledWith({ action: 'list', assistantId: AGENT_PRINCIPAL }, expect.anything())
+    expect(request).not.toHaveBeenCalledWith(expect.objectContaining({ assistantId: ASSISTANT_ID }), expect.anything())
+  })
+
+  it('stays gated and makes no bridge calls when agent.assistantId or agent.principal is invalid', async () => {
+    const request = vi.fn<MatrixPeerBotBridge['request']>(async () => ({
+      ok: true,
+      value: { kind: 'list', rooms: [] }
+    }))
+
+    bridges({ peerBots: { request } })
+
+    const noAssistantId = show(<PeerBotsRow agent={{ ...lan, assistantId: undefined }} name="Lan" snapshot={baseSnapshot()} />)
+    const badAssistantId = show(<PeerBotsRow agent={{ ...lan, assistantId: 'not-a-uuid' }} name="Lan" snapshot={baseSnapshot()} />)
+    const badPrincipal = show(<PeerBotsRow agent={{ ...lan, principal: 'agent-lan' }} name="Lan" snapshot={baseSnapshot()} />)
+
+    await act(async () => {
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    expect(request).not.toHaveBeenCalled()
+    expect(noAssistantId.container.querySelector('[data-peer-bots-value="idle"]')).toBeTruthy()
+    expect(badAssistantId.container.querySelector('[data-peer-bots-value="idle"]')).toBeTruthy()
+    expect(badPrincipal.container.querySelector('[data-peer-bots-value="idle"]')).toBeTruthy()
   })
 
   it('revalidates when reopened instead of serving a frozen empty cache, and keeps cached rooms visible while refreshing', async () => {
