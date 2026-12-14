@@ -151,6 +151,7 @@ import {
   matrixCheckInStopRequested
 } from '../../shared/matrix-check-ins'
 import { matrixMaintenanceConfirmationCopy } from '../../shared/matrix-command-center-ops-copy'
+import { companyBotHomeserver } from '../../shared/matrix-company-bot-profile'
 import { isTeamSpaceRoom, MATRIX_COMPANY_CHANNEL_TYPE } from '../../shared/matrix-company-channel-room'
 import type { MatrixCompanyFileRef, MatrixCompanyFileRefV2 } from '../../shared/matrix-company-files'
 import { isTrustedPayOSUrl } from '../../shared/matrix-company-funding'
@@ -23532,6 +23533,7 @@ async function start() {
 
       if (request?.kind === 'company') {
         return handleMatrixCompanyCommand(request.companyRequest, {
+          homeserverName: companyBotHomeserver(state.identity),
           event,
           ui: ui?.webContents,
           uiUrl: UI_URL,

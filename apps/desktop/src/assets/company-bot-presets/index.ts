@@ -8,14 +8,14 @@ import {
 } from '../../../shared/matrix-company-bot-presets'
 import { matrixProfilePhoto } from '../../../shared/matrix-profile'
 
-import preset01Evelyn from './preset-01-evelyn.jpg'
-import preset02Mark from './preset-02-mark.jpg'
-import preset03Linh from './preset-03-linh.jpg'
-import preset04David from './preset-04-david.jpg'
-import preset05Claire from './preset-05-claire.jpg'
-import preset06Kenji from './preset-06-kenji.jpg'
-import preset07Priya from './preset-07-priya.jpg'
-import preset08Mateo from './preset-08-mateo.jpg'
+import preset01Evelyn from './preset-01-evelyn.jpg?inline'
+import preset02Mark from './preset-02-mark.jpg?inline'
+import preset03Linh from './preset-03-linh.jpg?inline'
+import preset04David from './preset-04-david.jpg?inline'
+import preset05Claire from './preset-05-claire.jpg?inline'
+import preset06Kenji from './preset-06-kenji.jpg?inline'
+import preset07Priya from './preset-07-priya.jpg?inline'
+import preset08Mateo from './preset-08-mateo.jpg?inline'
 
 export interface CompanyBotPresetAsset extends CompanyBotPresetDescriptor {
   readonly url: string
@@ -98,18 +98,14 @@ export function defaultCompanyBotPresetAsset(companyId: string): CompanyBotPrese
  * Returns validated `{ type: 'image/jpeg', bytes }` ready for Matrix media upload
  * (`mxc://` only — never submits the bundled asset URL to `bot-profile`).
  */
-export async function readBundledCompanyBotPresetPhoto(
-  id: CompanyBotPresetId,
-  fetcher: typeof fetch = fetch
-): Promise<MatrixCompanyAvatarPhoto> {
+export function readBundledCompanyBotPresetPhoto(id: CompanyBotPresetId): MatrixCompanyAvatarPhoto {
+  // The Matrix UI permits data images but cannot fetch assets (connect-src 'none').
   const asset = companyBotPresetAsset(id)
-  const response = await fetcher(asset.url)
+  const prefix = 'data:image/jpeg;base64,'
 
-  if (!response.ok) {
-    throw new Error('matrix_company_bot_preset_unavailable')
-  }
+  if (!asset.url.startsWith(prefix)) {throw new Error('matrix_company_bot_preset_unavailable')}
 
-  const bytes = new Uint8Array(await response.arrayBuffer())
+  const bytes = Uint8Array.from(atob(asset.url.slice(prefix.length)), ch => ch.charCodeAt(0))
   const validated = matrixProfilePhoto({ type: asset.mimeType, bytes })
 
   return { type: validated.type, bytes: validated.bytes }

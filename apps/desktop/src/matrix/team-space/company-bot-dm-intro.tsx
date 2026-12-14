@@ -22,7 +22,7 @@ export function CompanyBotDmIntro({ accountKey, companyId }: CompanyBotDmIntroPr
 
   return (
     <section aria-label={bot.name} className="grid min-w-0 justify-items-start gap-2" data-company-bot-dm-intro>
-      <CompanyBotAvatar agentUserId={bot.agentUserId} avatarMxc={bot.avatarMxc} className="size-16" companyId={companyId} name={bot.name} />
+      <CompanyBotAvatar agentUserId={bot.agentUserId} avatarMxc={bot.avatarMxc} className="size-16" companyId={companyId} localPortrait={bot.localPortrait} name={bot.name} />
       <div className="grid min-w-0 gap-0.5">
         <h2 className="flex min-w-0 max-w-full flex-wrap items-baseline gap-x-2 text-(--ak-ink) [font:var(--ak-t-title)]">
           <span className="min-w-0 break-words" data-company-bot-dm-intro-name>{bot.name}</span>

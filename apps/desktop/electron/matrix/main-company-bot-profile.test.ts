@@ -131,6 +131,22 @@ describe('main-company-bot-profile IPC handlers and preset byte reader', () => {
     expect(updateSpy).not.toHaveBeenCalled()
   })
 
+  it('discards a late answer on account switch even when the caller omitted its optional identity', async () => {
+    let active = IDENTITY
+    const result = await handleMatrixCompanyBotHandleCheck(
+      { kind: 'company-bot-handle-check', companyId: COMPANY_ID, handle: 'evelyn_bot' },
+      {
+        ...makeCaller(), enabled: true, closing: false, available: () => true, currentIdentity: () => active,
+        check: async () => {
+          active = { ...IDENTITY, deviceId: 'OTHER' }
+
+          return { outcome: 'ok', check: { schemaVersion: 1, handle: 'evelyn_bot', available: true, code: null } }
+        }
+      }
+    )
+    expect(result).toEqual({ outcome: 'unavailable' })
+  })
+
   it('enforces caller verification, identity fence, and closed IPC validation across read/check/set', async () => {
     const caller = makeCaller()
 

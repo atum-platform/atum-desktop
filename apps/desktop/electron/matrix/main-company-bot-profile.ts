@@ -2,6 +2,7 @@ import type { MatrixIdentity } from '../../shared/matrix'
 import type { MatrixCompanyAvatarPhoto } from '../../shared/matrix-company'
 import type { CompanyBotPresetId } from '../../shared/matrix-company-bot-presets'
 import {
+  companyBotHomeserver,
   isValidCompanyBotMxcForHomeserver,
   type MatrixCompanyBotAvatarUploadResult,
   type MatrixCompanyBotHandleCheckResult,
@@ -42,18 +43,6 @@ function isClosed(context: MatrixCompanyBotProfileIpcContext): boolean {
   return context.closing || context.isClosing?.() === true
 }
 
-function homeserverNameFromIdentity(identity: MatrixIdentity | null | undefined): string | null {
-  const userId = identity?.userId
-
-  if (!userId || !userId.startsWith('@')) {
-    return null
-  }
-
-  const colon = userId.indexOf(':')
-
-  return colon > 1 ? userId.slice(colon + 1) : null
-}
-
 /** Closed IPC branch for `kind: 'company-bot-profile-read'`. */
 export async function handleMatrixCompanyBotProfileRead(
   rawRequest: unknown,
@@ -75,14 +64,16 @@ export async function handleMatrixCompanyBotProfileRead(
     return { outcome: 'invalid' }
   }
 
-  if (!context.available() || !matchesMatrixIdentity(parsed.identity, context.currentIdentity())) {
+  const currentIdentity = context.currentIdentity()
+
+  if (!context.available() || !currentIdentity || !matchesMatrixIdentity(parsed.identity, currentIdentity)) {
     return { outcome: 'unauthenticated' }
   }
 
   try {
-    const result = await context.read(parsed.companyId, parsed.identity)
+    const result = await context.read(parsed.companyId, currentIdentity)
 
-    if (isClosed(context) || !matchesMatrixIdentity(parsed.identity, context.currentIdentity())) {
+    if (isClosed(context) || !matchesMatrixIdentity(currentIdentity, context.currentIdentity())) {
       return { outcome: 'unavailable' }
     }
 
@@ -111,19 +102,21 @@ export async function handleMatrixCompanyBotProfileUpdate(
   let parsed: { input: MatrixCompanyBotProfileUpdateInput; identity?: MatrixIdentity }
 
   try {
-    parsed = parseMatrixCompanyBotProfileUpdateIpc(rawRequest, homeserverNameFromIdentity(context.currentIdentity()))
+    parsed = parseMatrixCompanyBotProfileUpdateIpc(rawRequest, companyBotHomeserver(context.currentIdentity()))
   } catch {
     return { outcome: 'invalid' }
   }
 
-  if (!context.available() || !matchesMatrixIdentity(parsed.identity, context.currentIdentity())) {
+  const currentIdentity = context.currentIdentity()
+
+  if (!context.available() || !currentIdentity || !matchesMatrixIdentity(parsed.identity, currentIdentity)) {
     return { outcome: 'unauthenticated' }
   }
 
   try {
-    const result = await context.update(parsed.input, parsed.identity)
+    const result = await context.update(parsed.input, currentIdentity)
 
-    if (isClosed(context) || !matchesMatrixIdentity(parsed.identity, context.currentIdentity())) {
+    if (isClosed(context) || !matchesMatrixIdentity(currentIdentity, context.currentIdentity())) {
       return { outcome: 'unavailable' }
     }
 
@@ -158,14 +151,16 @@ export async function handleMatrixCompanyBotHandleCheck(
     return { outcome: 'invalid' }
   }
 
-  if (!context.available() || !matchesMatrixIdentity(parsed.identity, context.currentIdentity())) {
+  const currentIdentity = context.currentIdentity()
+
+  if (!context.available() || !currentIdentity || !matchesMatrixIdentity(parsed.identity, currentIdentity)) {
     return { outcome: 'unauthenticated' }
   }
 
   try {
-    const result = await context.check(parsed.companyId, parsed.handle, parsed.identity)
+    const result = await context.check(parsed.companyId, parsed.handle, currentIdentity)
 
-    if (isClosed(context) || !matchesMatrixIdentity(parsed.identity, context.currentIdentity())) {
+    if (isClosed(context) || !matchesMatrixIdentity(currentIdentity, context.currentIdentity())) {
       return { outcome: 'unavailable' }
     }
 
@@ -199,14 +194,16 @@ export async function handleMatrixCompanyBotHandleSet(
     return { outcome: 'invalid' }
   }
 
-  if (!context.available() || !matchesMatrixIdentity(parsed.identity, context.currentIdentity())) {
+  const currentIdentity = context.currentIdentity()
+
+  if (!context.available() || !currentIdentity || !matchesMatrixIdentity(parsed.identity, currentIdentity)) {
     return { outcome: 'unauthenticated' }
   }
 
   try {
-    const result = await context.set(parsed.input, parsed.identity)
+    const result = await context.set(parsed.input, currentIdentity)
 
-    if (isClosed(context) || !matchesMatrixIdentity(parsed.identity, context.currentIdentity())) {
+    if (isClosed(context) || !matchesMatrixIdentity(currentIdentity, context.currentIdentity())) {
       return { outcome: 'unavailable' }
     }
 
@@ -244,7 +241,7 @@ export async function handleMatrixCompanyBotPresetAvatarUpload(
 
   const currentIdentity = context.currentIdentity()
 
-  if (!context.available() || !matchesMatrixIdentity(parsed.identity, currentIdentity)) {
+  if (!context.available() || !currentIdentity || !matchesMatrixIdentity(parsed.identity, currentIdentity)) {
     return { outcome: 'unauthenticated' }
   }
 
@@ -252,11 +249,11 @@ export async function handleMatrixCompanyBotPresetAvatarUpload(
     const photo = context.readPresetPhoto(parsed.presetId)
     const uploaded = await context.uploadAvatar(photo)
 
-    if (isClosed(context) || !matchesMatrixIdentity(parsed.identity, context.currentIdentity())) {
+    if (isClosed(context) || !matchesMatrixIdentity(currentIdentity, context.currentIdentity())) {
       return { outcome: 'unavailable' }
     }
 
-    const homeserver = homeserverNameFromIdentity(currentIdentity)
+    const homeserver = companyBotHomeserver(currentIdentity)
 
     if (!isValidCompanyBotMxcForHomeserver(uploaded, homeserver)) {
       return { outcome: 'unavailable' }
@@ -295,18 +292,18 @@ export async function handleMatrixCompanyBotAvatarFileUpload(
 
   const currentIdentity = context.currentIdentity()
 
-  if (!context.available() || !matchesMatrixIdentity(parsed.identity, currentIdentity)) {
+  if (!context.available() || !currentIdentity || !matchesMatrixIdentity(parsed.identity, currentIdentity)) {
     return { outcome: 'unauthenticated' }
   }
 
   try {
     const uploaded = await context.uploadAvatar(parsed.photo)
 
-    if (isClosed(context) || !matchesMatrixIdentity(parsed.identity, context.currentIdentity())) {
+    if (isClosed(context) || !matchesMatrixIdentity(currentIdentity, context.currentIdentity())) {
       return { outcome: 'unavailable' }
     }
 
-    const homeserver = homeserverNameFromIdentity(currentIdentity)
+    const homeserver = companyBotHomeserver(currentIdentity)
 
     if (!isValidCompanyBotMxcForHomeserver(uploaded, homeserver)) {
       return { outcome: 'unavailable' }

@@ -15,7 +15,16 @@ import { $teamSpaceSettingsOpen } from '../settings-requests'
 
 import { CompanyBotDmIntro } from './company-bot-dm-intro'
 import { CompanyBotSettings } from './company-bot-settings'
-import { $companyBots, clearCompanyBots, companyBotIdentity, putCompanyBotProfile } from './company-bot-store'
+import {
+  $companyBots,
+  bindCompanyBotAccount,
+  clearCompanyBots,
+  companyBotIdentity,
+  companyBotLocalPortrait,
+  loadCompanyBotProfile,
+  putCompanyBotProfile,
+  rememberCompanyBotPortrait
+} from './company-bot-store'
 import { CompanyCreateDialog } from './company-create-dialog'
 import { $companyDirectories } from './directory-store'
 import type { MutationOutcome, TeamSpaceMutate } from './outcome'
@@ -24,11 +33,6 @@ vi.mock('../assistant-card/photo', async importOriginal => ({
   ...(await importOriginal<Record<string, unknown>>()),
   prepareBitmapPhoto: vi.fn(async () => ({ type: 'image/webp' as const, bytes: new Uint8Array([0x52, 0x49, 0x46, 0x46]) })),
   photoPreviewUrl: vi.fn(() => 'blob:company-bot-photo')
-}))
-
-vi.mock('../../assets/company-bot-presets', async importOriginal => ({
-  ...(await importOriginal<Record<string, unknown>>()),
-  readBundledCompanyBotPresetPhoto: vi.fn(async () => ({ type: 'image/jpeg' as const, bytes: new Uint8Array([0xff, 0xd8, 0xff]) }))
 }))
 
 const COMPANY = '5b1e2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d'
@@ -109,6 +113,33 @@ describe('company bot store', () => {
     expect(companyBotIdentity('signed-out')).toBeUndefined()
   })
 
+  it('retires owner reads and local portraits across switches, including a return to the same account', async () => {
+    const bridge = fakeBridge(() => owner())
+    const other = '@other:atum.example:DEVICEB'
+    bindCompanyBotAccount(ACCOUNT)
+    rememberCompanyBotPortrait(ACCOUNT, MXC, 'local')
+    expect(companyBotLocalPortrait(other, MXC)).toBeUndefined()
+    const pending = loadCompanyBotProfile(ACCOUNT, COMPANY, { bridge })
+    bindCompanyBotAccount(other)
+    bindCompanyBotAccount(ACCOUNT)
+    await pending
+    await loadCompanyBotProfile('signed-out', COMPANY, { bridge })
+    expect(bridge.readCompanyBotProfile).toHaveBeenCalledTimes(1)
+    expect($companyBots.get()).toEqual({})
+    expect(companyBotLocalPortrait(ACCOUNT, MXC)).toBeUndefined()
+  })
+
+  it('never restores an older read over a save or retains owner instructions after access is denied', async () => {
+    const bridge = fakeBridge(() => owner())
+    const pending = loadCompanyBotProfile(ACCOUNT, COMPANY, { bridge })
+    putCompanyBotProfile(ACCOUNT, owner({ profileRevision: 6 }))
+    await pending
+    expect($companyBots.get()[`${ACCOUNT}\n${COMPANY}`]?.profile?.profileRevision).toBe(6)
+    bridge.readCompanyBotProfile.mockResolvedValueOnce({ outcome: 'denied' })
+    await loadCompanyBotProfile(ACCOUNT, COMPANY, { bridge, force: true })
+    expect($companyBots.get()[`${ACCOUNT}\n${COMPANY}`]).toEqual({ status: 'error', outcome: 'denied' })
+  })
+
   it('keeps each account’s profile apart: another account never sees it', () => {
     putCompanyBotProfile(ACCOUNT, owner())
     const other = '@other:atum.example:DEVICEB'
@@ -150,7 +181,8 @@ describe('Company bot settings — owner', () => {
 
   it('on a revision conflict keeps the owner’s edits, reloads, and retries on the new revision', async () => {
     let revision = 4
-    const bridge = fakeBridge(() => owner({ profileRevision: revision, displayName: 'Evelyn (renamed elsewhere)' }))
+    const bridge = fakeBridge(() => owner({ profileRevision: revision,
+      definition: { ...owner().definition, soul: `Instructions from revision ${revision}` } }))
     bridge.updateCompanyBotProfile.mockImplementationOnce(async () => ({ outcome: 'revision_conflict' }) as never)
     mount(<CompanyBotSettings accountKey={ACCOUNT} bridge={bridge} companyId={COMPANY} />)
 
@@ -171,7 +203,34 @@ describe('Company bot settings — owner', () => {
     expect(first).toMatchObject({ expectedProfileRevision: 4, displayName: 'Ava' })
     expect(second).toMatchObject({ expectedProfileRevision: 7, displayName: 'Ava' })
     expect(second.requestId).not.toBe(first.requestId)
+    expect(second).not.toHaveProperty('definition')
+    expect(second).not.toHaveProperty('expectedDefinitionRevision')
     expect(await screen.findByText('Bot profile saved.')).toBeTruthy()
+  })
+
+  it('edits instructions with a default name and never retries against a failed refresh', async () => {
+    const bridge = fakeBridge(() => owner({ customDisplayName: null, isNamed: false }))
+    bridge.updateCompanyBotProfile.mockResolvedValueOnce({ outcome: 'revision_conflict' })
+    mount(<CompanyBotSettings accountKey={ACCOUNT} bridge={bridge} companyId={COMPANY} />)
+    fireEvent.change(await screen.findByLabelText('Instructions'), { target: { value: 'New instructions' } })
+    fireEvent.click(section().querySelector('[data-company-bot-save]')!)
+    const retry = await screen.findByRole('button', { name: 'Reload and retry' })
+    bridge.readCompanyBotProfile.mockResolvedValueOnce({ outcome: 'unavailable' })
+    fireEvent.click(retry)
+    await screen.findByRole('button', { name: 'Reload and retry' })
+    expect(bridge.updateCompanyBotProfile).toHaveBeenCalledTimes(1)
+    expect(bridge.updateCompanyBotProfile.mock.calls[0]![1]).not.toHaveProperty('displayName')
+    expect((screen.getByLabelText('Instructions') as HTMLTextAreaElement).value).toBe('New instructions')
+  })
+
+  it('rejects a foreign homeserver before committing an uploaded portrait', async () => {
+    const bridge = fakeBridge(() => owner())
+    bridge.uploadCompanyBotPresetAvatar.mockResolvedValueOnce({ outcome: 'ok', avatarMxc: 'mxc://foreign.example/portrait' })
+    mount(<CompanyBotSettings accountKey={ACCOUNT} bridge={bridge} companyId={COMPANY} />)
+    fireEvent.click(await screen.findByRole('radio', { name: 'Linh' }))
+    fireEvent.click(section().querySelector('[data-company-bot-save]')!)
+    await screen.findByText(matrixCompanyBotCopy('en').portraitHttpsRejected)
+    expect(bridge.updateCompanyBotProfile).not.toHaveBeenCalled()
   })
 
   it('picks one of the 8 preset portraits and commits only its uploaded mxc:// URI', async () => {
@@ -271,6 +330,31 @@ describe('Company bot settings — owner', () => {
     expect(bridge.setCompanyBotHandle).toHaveBeenCalledWith(COMPANY, 'ava_bot', expect.stringMatching(/^[0-9a-f-]{36}$/u), expect.anything())
   })
 
+  it('ignores a stale availability answer and never replays a lost handle write for a new candidate', async () => {
+    const bridge = fakeBridge(() => owner())
+    let resolveFirst!: (answer: Awaited<ReturnType<Bridge['checkCompanyBotHandle']>>) => void
+    bridge.checkCompanyBotHandle.mockImplementationOnce(() => new Promise(resolve => { resolveFirst = resolve }))
+    bridge.setCompanyBotHandle.mockResolvedValueOnce({ outcome: 'unavailable' })
+    mount(<CompanyBotSettings accountKey={ACCOUNT} bridge={bridge} companyId={COMPANY} />)
+    const input = await screen.findByLabelText('Handle (optional)')
+    fireEvent.change(input, { target: { value: 'old_bot' } })
+    await waitFor(() => expect(bridge.checkCompanyBotHandle).toHaveBeenCalledTimes(1))
+    fireEvent.change(input, { target: { value: 'new_bot' } })
+    await screen.findByText('@new_bot is available.')
+    await act(async () => resolveFirst({ outcome: 'ok',
+      check: { schemaVersion: 1, handle: 'old_bot', available: false, code: 'alias_unavailable' } }))
+    expect(screen.getByText('@new_bot is available.')).toBeTruthy()
+    fireEvent.click(section().querySelector('[data-company-bot-handle-save]')!)
+    await screen.findByText(matrixCompanyBotCopy('en').unavailableError)
+    fireEvent.change(input, { target: { value: 'next_bot' } })
+    await screen.findByText('@next_bot is available.')
+    fireEvent.click(section().querySelector('[data-company-bot-handle-save]')!)
+    await waitFor(() => expect(bridge.setCompanyBotHandle).toHaveBeenCalledTimes(2))
+    const [first, second] = bridge.setCompanyBotHandle.mock.calls
+    expect(second![2]).not.toBe(first![2])
+    expect($companyBots.get()[`${ACCOUNT}\n${COMPANY}`]?.profile?.handle).toBe('next_bot')
+  })
+
   it('shows a pending company hold on the current handle', async () => {
     const bridge = fakeBridge(() => owner({ handleState: 'pending' }))
     mount(<CompanyBotSettings accountKey={ACCOUNT} bridge={bridge} companyId={COMPANY} />)
@@ -290,6 +374,15 @@ describe('Company bot settings — owner', () => {
 })
 
 describe('Company bot settings — members', () => {
+  it('rechecks a cached owner before exposing the editor after an ownership transfer', async () => {
+    putCompanyBotProfile(ACCOUNT, owner())
+    const bridge = fakeBridge(() => member())
+    mount(<CompanyBotSettings accountKey={ACCOUNT} bridge={bridge} companyId={COMPANY} />)
+    expect(screen.queryByLabelText('Instructions')).toBeNull()
+    await screen.findByText('Owner managed')
+    expect($companyBots.get()[`${ACCOUNT}\n${COMPANY}`]?.profile).not.toHaveProperty('definition')
+  })
+
   it('shows the named bot read-only and never renders instructions or edit controls', async () => {
     const bridge = fakeBridge(() => member({ handleState: 'pending' }))
     mount(<CompanyBotSettings accountKey={ACCOUNT} bridge={bridge} companyId={COMPANY} />)
@@ -344,7 +437,7 @@ describe('Create Team Space with a named bot (Atum-Company-Wire 1.12)', () => {
     const uploadAvatar = vi.fn(async () => MXC)
     const onClose = vi.fn()
     const onCreated = vi.fn()
-    mount(<CompanyCreateDialog blocked={false} mutate={mutate} onClose={onClose} onCreated={onCreated} open uploadAvatar={uploadAvatar} />)
+    mount(<CompanyCreateDialog accountKey={ACCOUNT} blocked={false} mutate={mutate} onClose={onClose} onCreated={onCreated} open uploadAvatar={uploadAvatar} />)
 
     const dialog = await toBotStep()
     expect(within(dialog).getByText('Everyone in Skinexa will see this name and portrait. You can change it anytime in settings.')).toBeTruthy()
@@ -371,7 +464,7 @@ describe('Create Team Space with a named bot (Atum-Company-Wire 1.12)', () => {
 
   it('keeps the 1.1 request when the bot step is skipped', async () => {
     const mutate = vi.fn<TeamSpaceMutate>(async () => created())
-    mount(<CompanyCreateDialog blocked={false} mutate={mutate} onClose={vi.fn()} onCreated={vi.fn()} open />)
+    mount(<CompanyCreateDialog accountKey={ACCOUNT} blocked={false} mutate={mutate} onClose={vi.fn()} onCreated={vi.fn()} open />)
 
     const dialog = await toBotStep()
     fireEvent.click(within(dialog).getByRole('button', { name: 'Skip' }))
@@ -383,31 +476,27 @@ describe('Create Team Space with a named bot (Atum-Company-Wire 1.12)', () => {
     expect(mutate.mock.calls[0]![0]).not.toHaveProperty('bot')
   })
 
-  it('creates the workspace anyway when the handle is taken, and says so', async () => {
+  it('completes setup when the handle is taken and leaves the notice to the workspace', async () => {
     const mutate = vi.fn<TeamSpaceMutate>(async () => created({ displayName: 'Evelyn', isNamed: true, handle: null,
       handleStatus: 'unavailable', avatarMxc: null, profileRevision: 1 }))
 
     const onClose = vi.fn()
     const onCreated = vi.fn()
-    mount(<CompanyCreateDialog blocked={false} mutate={mutate} onClose={onClose} onCreated={onCreated} open />)
+    mount(<CompanyCreateDialog accountKey={ACCOUNT} blocked={false} mutate={mutate} onClose={onClose} onCreated={onCreated} open />)
 
     const dialog = await toBotStep()
     fireEvent.change(within(dialog).getByLabelText('Bot name'), { target: { value: 'Evelyn' } })
     fireEvent.change(within(dialog).getByLabelText('Handle (optional)'), { target: { value: 'evelyn_bot' } })
     finishFrom(dialog)
 
-    expect(await screen.findByText('Your workspace is ready, but @evelyn_bot wasn\'t available. You can pick another handle in bot settings.')).toBeTruthy()
-    expect(onCreated).toHaveBeenCalledWith(expect.objectContaining({ companyId: COMPANY }))
-    expect(onClose).not.toHaveBeenCalled()
-    // The notice's own primary action (the header keeps its close control too).
-    fireEvent.click(screen.getAllByRole('button', { name: 'Close' }).at(-1)!)
+    await waitFor(() => expect(onCreated).toHaveBeenCalledWith(expect.objectContaining({ companyId: COMPANY })))
     expect(onClose).toHaveBeenCalled()
   })
 
   it('still creates the workspace when the portrait upload fails, without an avatar', async () => {
     const mutate = vi.fn<TeamSpaceMutate>(async () => created())
     const uploadAvatar = vi.fn(async () => { throw new Error('offline') })
-    mount(<CompanyCreateDialog blocked={false} mutate={mutate} onClose={vi.fn()} onCreated={vi.fn()} open uploadAvatar={uploadAvatar} />)
+    mount(<CompanyCreateDialog accountKey={ACCOUNT} blocked={false} mutate={mutate} onClose={vi.fn()} onCreated={vi.fn()} open uploadAvatar={uploadAvatar} />)
 
     const dialog = await toBotStep()
     fireEvent.change(within(dialog).getByLabelText('Bot name'), { target: { value: 'Evelyn' } })

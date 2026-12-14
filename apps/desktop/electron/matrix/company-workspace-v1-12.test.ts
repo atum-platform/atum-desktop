@@ -44,6 +44,7 @@ describe('company-workspace v1.12 additive create-with-bot contract', () => {
     })
     expect(() => parseMatrixCompanyRequest({ action: 'create', ...badHandle })).toThrow('matrix_company_invalid')
     expect(() => parseMatrixCompanyRequest({ action: 'create', ...httpsAvatar })).toThrow('matrix_company_invalid')
+    expect(() => parseMatrixCompanyRequest({ action: 'create', ...withBot }, 'elsewhere.example')).toThrow('matrix_company_invalid')
   })
 
   it('emits Atum-Company-Wire: 1.12 ONLY on POST /companies with bot, keeping 1.1 when bot is omitted or on non-create routes', () => {
@@ -77,6 +78,10 @@ describe('company-workspace v1.12 additive create-with-bot contract', () => {
     const invalidStatusRes = readFixture('create-invalid-handle-status.reject.json')
 
     expect(parseMatrixCompanyResponse(withBotRes, withBotReq)).toEqual(withBotRes)
+    const legacy = parseMatrixCompanyRequest({ action: 'create', ...readFixture('create-without-bot.request.json') })
+    expect(() => parseMatrixCompanyResponse(withBotRes, legacy)).toThrow('matrix_company_invalid')
+    const { bot: _bot, ...withoutBot } = withBotRes
+    expect(() => parseMatrixCompanyResponse(withoutBot, withBotReq)).toThrow('matrix_company_invalid')
     expect(parseMatrixCompanyResponse(defaultBotRes, withBotReq)).toEqual(defaultBotRes)
 
     const parsedUnavailable = parseMatrixCompanyResponse(unavailableRes, withBotReq)

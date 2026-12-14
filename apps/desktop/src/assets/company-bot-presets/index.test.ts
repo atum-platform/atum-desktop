@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, it } from 'vitest'
 
 import {
   COMPANY_BOT_PRESET_MANIFEST,
@@ -35,16 +35,11 @@ describe('bundled company bot preset portrait assets', () => {
     expect(defaultCompanyBotPresetAsset('d6e07954-be2e-42d0-bcda-7b9efe7e02ce').id).toBe('preset-05-claire')
   })
 
-  it('reads deterministic validated photo bytes for Matrix mxc:// upload', async () => {
-    const asset = companyBotPresetAsset('preset-01-evelyn')
-    const diskBytes = readFileSync(resolve(here, asset.file))
-    const fetcher = vi.fn<typeof fetch>(async () => new Response(diskBytes, { status: 200 }))
-
-    const photo = await readBundledCompanyBotPresetPhoto('preset-01-evelyn', fetcher)
-
-    expect(fetcher).toHaveBeenCalledWith(asset.url)
-    expect(photo.type).toBe('image/jpeg')
-    expect(photo.bytes.byteLength).toBe(diskBytes.byteLength)
-    expect([...photo.bytes.slice(0, 3)]).toEqual([0xff, 0xd8, 0xff])
+  it('decodes the inlined portraits byte-for-byte without renderer fetch', () => {
+    for (const asset of COMPANY_BOT_PRESET_MANIFEST.presets) {
+      const photo = readBundledCompanyBotPresetPhoto(asset.id)
+      expect(photo.type).toBe('image/jpeg')
+      expect(Buffer.from(photo.bytes).equals(readFileSync(resolve(here, asset.file)))).toBe(true)
+    }
   })
 })

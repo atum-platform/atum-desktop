@@ -329,11 +329,11 @@ export function ConversationSections({
               describedBy={!(openingPrivateCos && chiefRetry) && !chiefLine && privateCosTyping ? privateCosTypingId : undefined}
               disabled={!chiefAction || openingPrivateCos || Boolean(privateCos?.loading)}
               icon={companyBot ? (
-                <CompanyBotAvatar
-                  agentUserId={bot.agentUserId}
+                <CompanyBotAvatar agentUserId={bot.agentUserId}
                   avatarMxc={bot.avatarMxc}
                   className="size-5 text-[0.625rem] leading-none"
                   companyId={companyBot.companyId}
+                  localPortrait={bot.localPortrait}
                   name={privateCosLabel}
                 />
               ) : (

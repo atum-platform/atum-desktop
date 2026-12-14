@@ -5,11 +5,11 @@ import { cn } from '@/lib/utils'
 
 import type { MatrixCompanyBotCopy } from '../../../shared/matrix-company-bot-copy'
 import type { CompanyBotPresetId } from '../../../shared/matrix-company-bot-presets'
-import { isValidCompanyBotMxc } from '../../../shared/matrix-company-bot-profile'
+import { companyBotHomeserver, isValidCompanyBotMxcForHomeserver } from '../../../shared/matrix-company-bot-profile'
 import { COMPANY_BOT_PRESET_MANIFEST, companyBotPresetAsset } from '../../assets/company-bot-presets'
 import { photoCrop, photoPreviewUrl, prepareBitmapPhoto, type PreparedPhoto } from '../assistant-card/photo'
 
-import { rememberCompanyBotPortrait } from './company-bot-store'
+import { companyBotIdentity, rememberCompanyBotPortrait } from './company-bot-store'
 
 /** What the owner picked for the bot's portrait, before it is uploaded to Matrix media. */
 export type CompanyBotPortraitChoice =
@@ -45,6 +45,7 @@ export class CompanyBotPortraitNotMxcError extends Error {
  * URI is ever committed. `undefined` keeps the current portrait; `null` clears it.
  */
 export async function uploadCompanyBotPortrait(
+  accountKey: string,
   choice: CompanyBotPortraitChoice,
   upload: CompanyBotPortraitUpload
 ): Promise<string | null | undefined> {
@@ -55,8 +56,10 @@ export async function uploadCompanyBotPortrait(
 
   if (mxc === null) {throw new Error('matrix_company_bot_portrait_unavailable')}
 
-  if (!isValidCompanyBotMxc(mxc)) {throw new CompanyBotPortraitNotMxcError()}
-  rememberCompanyBotPortrait(mxc, companyBotPortraitPreview(choice)!)
+  if (!isValidCompanyBotMxcForHomeserver(mxc, companyBotHomeserver(companyBotIdentity(accountKey)))) {
+    throw new CompanyBotPortraitNotMxcError()
+  }
+  rememberCompanyBotPortrait(accountKey, mxc, companyBotPortraitPreview(choice)!)
 
   return mxc
 }

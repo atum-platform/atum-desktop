@@ -152,6 +152,36 @@ describe('the company menu', () => {
     expect(screen.getByRole('menuitemradio', { name: /^Delta Works · / }).getAttribute('aria-checked')).toBe('true')
   })
 
+  it('keeps the unavailable bot handle notice after selecting the newly created company', async () => {
+    const source: Platform = platform({
+      companies: [ATUM], canCreate: true,
+      mutations: {
+        create: () => {
+          source.state.companies.push(BETA)
+
+          return { ok: true, value: { schemaVersion: 2, defaultChannelId: CHANNEL_IDS.general, projects: [], members: [],
+            company: { ...BETA, role: 'admin', authorityGeneration: 1 },
+            bot: { displayName: 'Evelyn', isNamed: true, handle: null, handleStatus: 'unavailable', avatarMxc: null, profileRevision: 1 } } }
+        }
+      }
+    })
+    await ready(source)
+    openMenu()
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Add company' }))
+    const dialog = await screen.findByRole('dialog', { name: 'New company' })
+    fireEvent.change(within(dialog).getByLabelText('Company name'), { target: { value: BETA.displayName } })
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Next' }))
+    fireEvent.change(within(dialog).getByLabelText('Handle (optional)'), { target: { value: '@evelyn_bot' } })
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Next' }))
+    for (let step = 0; step < 3; step++) {fireEvent.click(within(dialog).getByRole('button', { name: 'Skip' }))}
+
+    await waitFor(() => expect(companyHeading()?.textContent).toBe(BETA.displayName))
+    expect(screen.getByText("Your workspace is ready, but @evelyn_bot wasn't available. You can pick another handle in bot settings.")).toBeTruthy()
+    fireEvent.click(screen.getAllByRole('button', { name: 'Close' }).at(-1)!)
+    expect(document.querySelector('[data-company-create-bot-notice]')).toBeNull()
+    expect(source.calls('create')).toHaveLength(1)
+  })
+
   it('says why a company could not be made, in its dialog', async () => {
     const source = platform({ companies: [ATUM], canCreate: true, mutations: {
       create: () => ({ ok: false, error: 'denied', reason: 'company_creation_closed' })

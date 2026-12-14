@@ -492,6 +492,7 @@ export function MatrixCompanyWorkspace({ accountKey, activeRoomId, activity: syn
   const [leavePending, setLeavePending] = useState(false)
   const [convergeNotice, setConvergeNotice] = useState(false)
   const [createCompanyOpen, setCreateCompanyOpen] = useState(false)
+  const [botCollision, setBotCollision] = useState<{ accountKey: string; companyId: string; handle: string }>()
   const [walletOpen, setWalletOpen] = useState(false)
   // Which opening of the invite dialog this is: a link's one-time text belongs to one company in one opening.
   const [inviteInstance, setInviteInstance] = useState(0)
@@ -1130,6 +1131,7 @@ export function MatrixCompanyWorkspace({ accountKey, activeRoomId, activity: syn
     setDialog(undefined)
     setMutationReason(undefined)
     setCreateCompanyOpen(false)
+    setBotCollision(undefined)
     setWalletOpen(false)
     setReplayedLinkIds(new Set())
     setOverviewSection(undefined)
@@ -1249,6 +1251,7 @@ export function MatrixCompanyWorkspace({ accountKey, activeRoomId, activity: syn
   useEffect(() => {
     if (dialogCompanyRef.current !== selectedCompanyId) {
       dialogCompanyRef.current = selectedCompanyId
+      setBotCollision(current => current?.companyId === selectedCompanyId ? current : undefined)
       closeCompanyDialogs()
     }
   }, [closeCompanyDialogs, selectedCompanyId])
@@ -1453,7 +1456,7 @@ export function MatrixCompanyWorkspace({ accountKey, activeRoomId, activity: syn
    * workspace banner. An unclear outcome always reaches the banner, whose Retry replays the same request.
    */
   const runMutation = async (mutation: Mutation, options: { inline?: boolean } = {}): Promise<MutationOutcome | undefined> => {
-    if (mutationPending || pendingLoading || pendingError) {return undefined}
+    if (!inScope(scopeRef.current) || mutationPending || pendingLoading || pendingError) {return undefined}
 
     // A dialog opened under one standing can outlive it (a demotion, a hand-over, a policy change), and the control that
     // opened it sends on its old closure. So every change is checked against the standing held *now*, as it is sent. A
@@ -1642,6 +1645,12 @@ export function MatrixCompanyWorkspace({ accountKey, activeRoomId, activity: syn
       if (isSnapshot(result.value) && selectionStillCurrent) {
         const companyId = result.value.company.id
         const isProjectResult = mutation.action === 'create-project'
+
+        // Selection closes the original wizard. Keep the notice with the new company, including journal retries.
+        if (mutation.action === 'create' && mutation.bot?.handle && 'bot' in result.value &&
+          result.value.bot.handle === null && result.value.bot.handleStatus === 'unavailable') {
+          setBotCollision({ accountKey, companyId, handle: mutation.bot.handle.replace(/^@/u, '') })
+        }
 
         if (!isProjectResult || selectedCompanyIdRef.current === mutation.companyId) {
           selectedCompanyIdRef.current = companyId
@@ -4300,11 +4309,16 @@ export function MatrixCompanyWorkspace({ accountKey, activeRoomId, activity: syn
         </ModalScrim>
       )}
 
-      <CompanyCreateDialog blocked={blocked} mutate={mutate} onClose={() => setCreateCompanyOpen(false)}
+      <CompanyCreateDialog accountKey={accountKey} blocked={blocked} key={accountKey} mutate={mutate}
+        onClose={() => {
+          setCreateCompanyOpen(false)
+          if (botCollision) {setBotCollision(undefined)}
+        }}
         onCreated={setup => {
           setSetupAvatarUploadError(false)
           setPendingCompanySetup(setup)
-        }} onJoinInviteLink={openMatrixInviteJoinPaste} open={createCompanyOpen}
+        }}
+        onJoinInviteLink={openMatrixInviteJoinPaste} open={createCompanyOpen} unavailableHandle={botCollision?.accountKey === accountKey && botCollision.companyId === selectedCompanyId ? botCollision.handle : undefined}
         {...(bridge.uploadAvatar ? { uploadAvatar: bridge.uploadAvatar.bind(bridge) } : {})} />
 
       {profile.conversations && visibleSnapshot && conversationDialog && (

@@ -85,12 +85,16 @@ function CompanyBotSettingsPane({ accountKey, bridge: injected, companyId }: Com
   const { copy, row } = bot
   const profile = row?.profile
   const bridge = injected ?? companyBotBridge()
+  // A cached owner may have handed over the workspace since the sidebar read it.
+  const [checkingOwner, setCheckingOwner] = useState(Boolean(bridge && profile?.canEdit))
 
   useEffect(() => {
-    if (injected) {void loadCompanyBotProfile(accountKey, companyId, { bridge: injected })}
-  }, [accountKey, companyId, injected])
+    if (!bridge) {return}
+    const force = $companyBots.get()[teamSpaceKey(accountKey, companyId)]?.status !== 'loading'
+    void loadCompanyBotProfile(accountKey, companyId, { bridge, force, revalidate: true }).then(() => setCheckingOwner(false))
+  }, [accountKey, companyId, bridge])
 
-  if (!profile) {
+  if (!profile || checkingOwner) {
     return (
       <section className="grid gap-3" data-company-bot-settings data-company-bot-settings-state={row?.status ?? 'loading'}>
         {row?.status === 'error' ? (
@@ -121,8 +125,8 @@ function ProfileHeader({ bot, previewUrl, profile }: { bot: Bot; previewUrl?: st
 
   return (
     <div className="flex min-w-0 items-center gap-3" data-company-bot-profile-header>
-      <CompanyBotAvatar agentUserId={profile.agentUserId} avatarMxc={profile.avatarMxc} className="size-14 shrink-0"
-        companyId={profile.companyId} name={bot.name} {...(previewUrl ? { previewUrl } : {})} />
+      <CompanyBotAvatar agentUserId={profile.agentUserId} avatarMxc={profile.avatarMxc} className="size-14 shrink-0" companyId={profile.companyId}
+        localPortrait={bot.localPortrait} name={bot.name} {...(previewUrl ? { previewUrl } : {})} />
       <div className="grid min-w-0 gap-0.5">
         <div className="flex min-w-0 flex-wrap items-center gap-2">
           <h3 className="min-w-0 truncate text-(length:--atum-t-title) font-semibold text-(--atum-ink)" data-company-bot-name>{bot.name}</h3>
@@ -168,16 +172,10 @@ function ReadOnlyProfile({ bot, profile }: { bot: Bot; profile: CompanyBotProfil
 }
 
 interface Draft {
-  name: string
-  soul: string
+  name?: string
+  soul?: string
   portrait: CompanyBotPortraitChoice
 }
-
-const draftFrom = (profile: CompanyBotProfileViewOwner): Draft => ({
-  name: profile.customDisplayName ?? '',
-  soul: profile.definition.soul,
-  portrait: KEEP_PORTRAIT
-})
 
 type SaveState =
   | { kind: 'idle' }
@@ -196,11 +194,10 @@ function OwnerEditor({ accountKey, bot, bridge, profile }: {
   const nameId = useId()
   const soulId = useId()
   const soulHintId = useId()
-  const [draft, setDraft] = useState<Draft>(() => draftFrom(profile))
+  const [draft, setDraft] = useState<Draft>({ portrait: KEEP_PORTRAIT })
   const [save, setSave] = useState<SaveState>({ kind: 'idle' })
-  const baseRevision = useRef(profile.profileRevision)
   const uploaded = useRef<{ choice: CompanyBotPortraitChoice; mxc: string | null | undefined } | undefined>(undefined)
-  const pendingRequest = useRef<string | undefined>(undefined)
+  const pendingRequest = useRef<{ id: string; revision: number } | undefined>(undefined)
   const alive = useRef(true)
   const key = teamSpaceKey(accountKey, profile.companyId)
   const identity = companyBotIdentity(accountKey)
@@ -214,27 +211,18 @@ function OwnerEditor({ accountKey, bot, bridge, profile }: {
   // A changed draft is a different write: it never replays an earlier request's ID.
   useEffect(() => { pendingRequest.current = undefined }, [draft])
 
-  const nameChanged = draft.name.trim() !== (profile.customDisplayName ?? '')
-  const soulChanged = draft.soul !== profile.definition.soul
-  const portraitChanged = draft.portrait.kind !== 'keep'
-  const dirty = nameChanged || soulChanged || portraitChanged
-  const trimmedName = draft.name.trim()
-  const nameValid = trimmedName.length >= 1 && trimmedName.length <= COMPANY_BOT_DISPLAY_NAME_MAX
-
-  // Another device's save (or our own reload) moves the revision: an untouched draft follows it; edits stay.
-  useEffect(() => {
-    if (profile.profileRevision === baseRevision.current) {return}
-    baseRevision.current = profile.profileRevision
-
-    if (!dirty) {setDraft(draftFrom(profile))}
-    // Only the revision moves the base; the draft is read at that moment.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [profile.profileRevision])
+  // Keep only fields the owner changed. A newer read supplies every untouched field.
+  const trimmedName = draft.name?.trim()
+  const nameChanged = trimmedName !== undefined && trimmedName !== (profile.customDisplayName ?? '')
+  const soulChanged = draft.soul !== undefined && draft.soul !== profile.definition.soul
+  const dirty = nameChanged || soulChanged || draft.portrait.kind !== 'keep'
+  const nameValid = !nameChanged || (trimmedName.length >= 1 && trimmedName.length <= COMPANY_BOT_DISPLAY_NAME_MAX)
 
   const submit = async (current: CompanyBotProfileViewOwner) => {
-    const name = draft.name.trim()
-    const changedName = name !== (current.customDisplayName ?? '')
-    const changedSoul = draft.soul !== current.definition.soul
+    const name = draft.name?.trim()
+    const changedName = name !== undefined && name !== (current.customDisplayName ?? '')
+    const soul = draft.soul
+    const changedSoul = soul !== undefined && soul !== current.definition.soul
 
     setSave({ kind: 'saving' })
     let avatarMxc: string | null | undefined
@@ -242,7 +230,7 @@ function OwnerEditor({ accountKey, bot, bridge, profile }: {
     try {
       avatarMxc = uploaded.current?.choice === draft.portrait
         ? uploaded.current.mxc
-        : await uploadCompanyBotPortrait(draft.portrait, {
+        : await uploadCompanyBotPortrait(accountKey, draft.portrait, {
             preset: async id => {
               const result = await bridge.uploadCompanyBotPresetAvatar(current.companyId, id, identity)
 
@@ -263,22 +251,27 @@ function OwnerEditor({ accountKey, bot, bridge, profile }: {
       return
     }
 
+    if (!alive.current) {return}
+
     if (!changedName && !changedSoul && avatarMxc === undefined) {
+      setDraft({ portrait: KEEP_PORTRAIT })
       setSave({ kind: 'idle' })
 
       return
     }
 
     // An answer that never came back is replayed with the same request; a changed draft is a new request.
-    pendingRequest.current ??= globalThis.crypto.randomUUID()
+    if (pendingRequest.current?.revision !== current.profileRevision) {
+      pendingRequest.current = { id: globalThis.crypto.randomUUID(), revision: current.profileRevision }
+    }
 
     const payload: MatrixCompanyBotProfileUpdatePayload = {
-      requestId: pendingRequest.current,
+      requestId: pendingRequest.current.id,
       expectedProfileRevision: current.profileRevision,
       ...(changedName && name ? { displayName: name } : {}),
       ...(avatarMxc !== undefined ? { avatarMxc } : {}),
       ...(changedSoul
-        ? { expectedDefinitionRevision: current.definitionRevision, definition: { ...current.definition, soul: draft.soul } }
+        ? { expectedDefinitionRevision: current.definitionRevision, definition: { ...current.definition, soul } }
         : {})
     }
 
@@ -290,9 +283,8 @@ function OwnerEditor({ accountKey, bot, bridge, profile }: {
     if (result.outcome === 'ok') {
       pendingRequest.current = undefined
       uploaded.current = undefined
-      baseRevision.current = result.profile.profileRevision
       putCompanyBotProfile(accountKey, result.profile)
-      setDraft(draftFrom(result.profile))
+      setDraft({ portrait: KEEP_PORTRAIT })
       setSave({ kind: 'saved' })
 
       return
@@ -301,6 +293,12 @@ function OwnerEditor({ accountKey, bot, bridge, profile }: {
     const outcome: CompanyBotProfileErrorOutcome = result.outcome
 
     if (outcome !== 'unavailable') {pendingRequest.current = undefined}
+
+    if (outcome === 'denied' || outcome === 'unauthenticated' || outcome === 'not_found') {
+      $companyBots.setKey(key, { status: 'error', outcome })
+
+      return
+    }
 
     setSave(outcome === 'revision_conflict' || outcome === 'conflict'
       ? { kind: 'conflict' }
@@ -313,17 +311,16 @@ function OwnerEditor({ accountKey, bot, bridge, profile }: {
     await loadCompanyBotProfile(accountKey, profile.companyId, { force: true, bridge })
 
     if (!alive.current) {return}
-    const fresh = $companyBots.get()[key]?.profile
+    const refreshed = $companyBots.get()[key]
 
-    if (!fresh || !fresh.canEdit) {
-      setSave({ kind: 'error', text: copy.unavailableError })
+    if (refreshed?.status !== 'ready' || !refreshed.profile.canEdit) {
+      setSave({ kind: 'conflict' })
 
       return
     }
 
     // The reload only moved the base: the owner's edits are what gets saved again.
-    baseRevision.current = fresh.profileRevision
-    await submit(fresh)
+    await submit(refreshed.profile)
   }
 
   const busy = save.kind === 'saving'
@@ -335,21 +332,21 @@ function OwnerEditor({ accountKey, bot, bridge, profile }: {
       <form className="grid gap-4" onSubmit={event => {
         event.preventDefault()
 
-        if (dirty && nameValid && !busy) {void submit(profile)}
+        if (dirty && nameValid && !busy && save.kind !== 'conflict') {void submit(profile)}
       }}>
         <label className="grid gap-1 text-sm" htmlFor={nameId}>
           <span className="text-(--atum-ink-muted)">{copy.createNameLabel}</span>
           <Input data-company-bot-name-input disabled={busy} id={nameId} maxLength={COMPANY_BOT_DISPLAY_NAME_MAX}
-            onChange={event => setDraft(value => ({ ...value, name: event.target.value }))}
-            placeholder={profile.displayName || copy.createNamePlaceholder} value={draft.name} />
+            onChange={event => setDraft(value => ({ ...value, name: event.target.value === (profile.customDisplayName ?? '') ? undefined : event.target.value }))}
+            placeholder={profile.displayName || copy.createNamePlaceholder} value={draft.name ?? profile.customDisplayName ?? ''} />
         </label>
         <CompanyBotPortraitPicker copy={copy} disabled={busy} onChange={portrait => setDraft(value => ({ ...value, portrait }))}
           removable={Boolean(profile.avatarMxc)} value={draft.portrait} />
         <div className="grid gap-1 text-sm">
           <label className="text-(--atum-ink-muted)" htmlFor={soulId}>{copy.instructionsLabel}</label>
           <Textarea aria-describedby={soulHintId} className="min-h-28" data-company-bot-instructions disabled={busy} id={soulId}
-            onChange={event => setDraft(value => ({ ...value, soul: event.target.value }))}
-            placeholder={copy.instructionsPlaceholder} spellCheck value={draft.soul} />
+            onChange={event => setDraft(value => ({ ...value, soul: event.target.value === profile.definition.soul ? undefined : event.target.value }))}
+            placeholder={copy.instructionsPlaceholder} spellCheck value={draft.soul ?? profile.definition.soul} />
           <span className="text-(length:--atum-t-caption) text-(--atum-ink-muted)" id={soulHintId}>{copy.instructionsOwnerOnlyHint}</span>
         </div>
         <ModelLine copy={copy} profile={profile} />
@@ -357,7 +354,7 @@ function OwnerEditor({ accountKey, bot, bridge, profile }: {
           <div className="grid justify-items-start gap-2 rounded-(--atum-r-card) bg-(--atum-ink)/4 p-3" data-company-bot-conflict role="alert">
             <p className="text-sm font-semibold text-(--atum-ink)">{copy.revisionConflictTitle}</p>
             <p className="text-sm text-(--atum-ink-muted)">{copy.revisionConflictBody}</p>
-            <Button data-company-bot-conflict-retry onClick={() => void reloadAndRetry()} size="sm" type="button" variant="secondary">
+            <Button data-company-bot-conflict-retry disabled={!nameValid} onClick={() => void reloadAndRetry()} size="sm" type="button" variant="secondary">
               {copy.revisionConflictRetry}
             </Button>
           </div>
@@ -365,7 +362,7 @@ function OwnerEditor({ accountKey, bot, bridge, profile }: {
         {save.kind === 'error' && <p className="text-sm text-destructive" data-company-bot-save-error role="alert">{save.text}</p>}
         {save.kind === 'saved' && !dirty && <p className="text-sm text-(--atum-ink-muted)" data-company-bot-saved role="status">{copy.savedNotice}</p>}
         <div>
-          <Button data-company-bot-save disabled={!dirty || !nameValid || busy} type="submit">
+          <Button data-company-bot-save disabled={!dirty || !nameValid || busy || save.kind === 'conflict'} type="submit">
             {busy ? copy.savingAction : copy.saveAction}
           </Button>
         </div>
@@ -492,13 +489,13 @@ function HandleEditor({ accountKey, bot, bridge, profile }: {
         })
     }, COMPANY_BOT_HANDLE_CHECK_DEBOUNCE_MS)
 
-    return () => clearTimeout(timer)
+    return () => { sequence.current += 1; clearTimeout(timer) }
     // `local` is derived from `value`; identity from the account key.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [value, profile.handle, profile.companyId, bridge])
 
   const submit = async () => {
-    if (!candidate || save.kind === 'saving') {return}
+    if (!candidate || blocked || check.kind === 'checking' || save.kind === 'saving' || save.kind === 'cooldown') {return}
 
     setSave({ kind: 'saving' })
     requestId.current ??= globalThis.crypto.randomUUID()
@@ -509,6 +506,16 @@ function HandleEditor({ accountKey, bot, bridge, profile }: {
     if (result.outcome === 'ok') {
       requestId.current = undefined
       const handle = result.handle.handle
+      const cached = $companyBots.get()[teamSpaceKey(accountKey, profile.companyId)]?.profile
+
+      if (!cached?.canEdit) {return}
+
+      if (result.handle.profileRevision === cached.profileRevision + 1) {
+        putCompanyBotProfile(accountKey, {
+          ...cached, handle, handleState: result.handle.state === 'assigned' ? 'assigned' : 'pending',
+          profileRevision: result.handle.profileRevision
+        })
+      }
       setSave(result.handle.state === 'assigned' ? { kind: 'assigned', handle } : { kind: 'pending', handle })
       setValue(`@${handle}`)
       void loadCompanyBotProfile(accountKey, profile.companyId, { force: true, bridge })
@@ -517,6 +524,12 @@ function HandleEditor({ accountKey, bot, bridge, profile }: {
     }
 
     if (result.outcome !== 'unavailable') {requestId.current = undefined}
+
+    if (result.outcome === 'denied' || result.outcome === 'unauthenticated' || result.outcome === 'not_found') {
+      $companyBots.setKey(teamSpaceKey(accountKey, profile.companyId), { status: 'error', outcome: result.outcome })
+
+      return
+    }
 
     if (result.outcome === 'rename_too_soon') {
       const seconds = Math.max(1, 'retryAfterSeconds' in result && result.retryAfterSeconds ? result.retryAfterSeconds : DAY_SECONDS)
@@ -549,6 +562,7 @@ function HandleEditor({ accountKey, bot, bridge, profile }: {
         <span className="text-(--atum-ink-muted)">{copy.createHandleLabel}</span>
         <Input aria-describedby={helpId} autoCapitalize="off" data-company-bot-handle-input disabled={save.kind === 'saving'}
           id={inputId} maxLength={33} onChange={event => {
+            requestId.current = undefined
             setValue(event.target.value)
             setSave(current => current.kind === 'cooldown' ? current : { kind: 'idle' })
           }} placeholder={copy.createHandlePlaceholder} spellCheck={false} value={value} />

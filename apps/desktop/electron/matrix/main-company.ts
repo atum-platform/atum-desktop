@@ -17,6 +17,7 @@ export interface MatrixCompanyCommandContext {
   ui: Parameters<typeof requireMatrixCaller>[1]
   uiUrl: string
   enabled: boolean
+  homeserverName?: string | null
   fundingEnabled?: boolean
   projectSourcesEnabled?: boolean
   projectReaderEnabled?: boolean
@@ -38,7 +39,7 @@ export async function handleMatrixCompanyCommand(input: unknown, context: Matrix
   }
 
   try {
-    const request = parseMatrixCompanyRequest(input)
+    const request = parseMatrixCompanyRequest(input, context.homeserverName ?? null)
 
     if ((request.action === 'wallet' || request.action === 'funding') && !context.fundingEnabled) {
       return { ok: false, error: 'unavailable' }

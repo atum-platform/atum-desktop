@@ -1832,6 +1832,10 @@ describe('company-bot-profile IPC policy', () => {
   })
 
   it('rejects HTTPS avatars, foreign homeservers, actor spoofing, bad handles, and unknown presetIds', () => {
+    expect(() => parseMatrixCompanyBotHandleCheckIpc({
+      kind: 'company-bot-handle-check', companyId, handle: '@evelyn'
+    })).toThrow('matrix_command_invalid')
+
     expect(() =>
       parseMatrixCompanyBotProfileUpdateIpc(
         {

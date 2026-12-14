@@ -56,7 +56,7 @@ export function PrivateCosFaceFor({ accountKey, className, room }: {
     : room.companyPrivateCos?.membershipIncarnation ?? room.id
 
   if (companyId) {
-    return <CompanyBotAvatar agentUserId={bot.agentUserId} avatarMxc={bot.avatarMxc} className={className} companyId={companyId} name={bot.name} />
+    return <CompanyBotAvatar agentUserId={bot.agentUserId} avatarMxc={bot.avatarMxc} className={className} companyId={companyId} localPortrait={bot.localPortrait} name={bot.name} />
   }
 
   return <CompanyAIAvatar className={className} name={bot.name} principal={principal} />

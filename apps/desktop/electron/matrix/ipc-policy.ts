@@ -41,6 +41,7 @@ import { matrixCheckInChange, matrixCheckInFeedbackChange } from '../../shared/m
 import type { MatrixCompanyAvatarPhoto } from '../../shared/matrix-company'
 import { type CompanyBotPresetId, isCompanyBotPresetId } from '../../shared/matrix-company-bot-presets'
 import {
+  companyBotHomeserver,
   isValidCompanyBotHandleCheckQuery,
   isValidCompanyBotUuid,
   type MatrixCompanyBotHandleSetInput,
@@ -1595,7 +1596,8 @@ export function parseMatrixCompanyBotProfileUpdateIpc(
   }
 
   const identity = parseMatrixOptionalIdentity(value.identity)
-  const input = parseMatrixCompanyBotProfileUpdateInput(value.input, homeserverName)
+  const input = parseMatrixCompanyBotProfileUpdateInput(value.input,
+    homeserverName === undefined ? companyBotHomeserver(identity) : homeserverName)
 
   if (!input) {
     throw new Error('matrix_command_invalid')

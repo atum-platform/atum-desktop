@@ -25,6 +25,14 @@ All user-facing strings come verbatim from `shared/matrix-company-bot-copy.ts` (
 - The mention menu (`company-ai-mention.tsx`) still inserts the legacy text mention; the pill-bound mention is a
   separate wave and was left untouched.
 
+## D2 review fixes (2026-12-14)
+
+- The renderer inlines the eight JPEGs through Vite and decodes the upload bytes locally. This keeps the Matrix window’s existing image and connection policies intact. The desktop build also stages the same JPEGs under `company-bots` for the main-process preset reader.
+- The account layer reuses `runBotCommsDomain` for identity, generation and session checks. Only reads may refresh and replay. Create and edit validate the media server against the signed-in Matrix identity before sending. A bot create requires the 1.12 response. The new workspace owns the collision notice so selecting it does not dismiss the message.
+- Account changes retire cached reads and portraits. Settings rechecks ownership before displaying cached instructions. Loss of access drops the owner view. An older read cannot replace a newer write.
+- The editor keeps only fields the owner changed. An unnamed bot can receive instructions or a portrait independently. A conflict retry needs a successful read and a fresh request ID. Changed handle candidates also receive fresh IDs, and pending holds update the shared profile revision.
+- Focused renderer, IPC, account and contract tests cover these failures, including the workspace selection change and byte-for-byte JPEG decoding. Final verification covers the broader app suites, desktop typecheck, changed-file lint and public guard. Packaging and live service verification remain outside this local review.
+
 ## Verification
 
 `src/matrix/team-space/company-bot.test.tsx` (owner edit + CAS conflict, member read-only, handle check / pending /

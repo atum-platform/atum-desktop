@@ -99,7 +99,7 @@ export function isMatrixCompanyMutation(input: MatrixCompanyRequest): input is M
 function invalid(): never { throw new MatrixCompanyError('invalid') }
 
 /** Closed IPC vocabulary: no URL, token, actor, owner or payer from the renderer. */
-export function parseMatrixCompanyRequest(v: unknown): MatrixCompanyRequest {
+export function parseMatrixCompanyRequest(v: unknown, homeserverName?: string | null): MatrixCompanyRequest {
   if (!object(v)) { invalid() }
 
   // Team Space C1/C2 (1.2 / 1.3 / 1.4): strict zod schemas, one closed vocabulary.
@@ -188,7 +188,7 @@ export function parseMatrixCompanyRequest(v: unknown): MatrixCompanyRequest {
         return { action: 'create', requestId: v.requestId, displayName: v.displayName }
       }
 
-      const bot = parseCompanyWorkspaceCreateBotInput(v.bot)
+      const bot = parseCompanyWorkspaceCreateBotInput(v.bot, homeserverName)
 
       if (!bot) { invalid() }
 
@@ -627,7 +627,7 @@ function parseCompanyResponse11(v: Record<string, unknown>, input: MatrixCompany
 
   if (input.action === 'leave') { return leave11(v, input) }
 
-  if (input.action === 'create') { return Object.hasOwn(v, 'bot') ? snapshot112(v) : snapshot11(v) }
+  if (input.action === 'create') { return snapshot11(v) }
 
   if (input.action === 'invite' || input.action === 'accept') { return snapshot11(v, input.companyId) }
 
@@ -642,6 +642,8 @@ export function parseMatrixCompanyResponse(v: unknown, input: MatrixCompanyReque
   if (isTeamSpaceAction(input.action)) { return parseTeamSpaceResponse(input as TeamSpaceRequest, v, headers) ?? invalid() }
 
   if (input.action === 'project-reader') { return projectReaderStatus(v, input.companyId, input.projectId) }
+
+  if (input.action === 'create' && input.bot !== undefined) { return snapshot112(v) }
 
   if (v.schemaVersion === 2) { return parseCompanyResponse11(v, input) }
 

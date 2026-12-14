@@ -3,8 +3,6 @@ import { AtumAssistantAvatar } from '@/app/atum/assistant-avatar'
 import { defaultCompanyBotPresetAsset } from '../../assets/company-bot-presets'
 import { MatrixMemberAvatar } from '../member-avatar'
 
-import { companyBotLocalPortrait } from './company-bot-store'
-
 export interface CompanyBotAvatarProps {
   className: string
   companyId: string
@@ -13,6 +11,7 @@ export interface CompanyBotAvatarProps {
   agentUserId: string | null
   /** A portrait chosen in this editor and not saved yet. */
   previewUrl?: string
+  localPortrait?: string | undefined
 }
 
 /**
@@ -20,8 +19,8 @@ export interface CompanyBotAvatarProps {
  * existing member-avatar media path); one this window uploaded paints from its local bytes; a bot with no portrait
  * wears the company's deterministic preset (`parseInt(companyId[0..8], 16) mod 8`), the same one on every client.
  */
-export function CompanyBotAvatar({ agentUserId, avatarMxc, className, companyId, name, previewUrl }: CompanyBotAvatarProps) {
-  const local = previewUrl ?? companyBotLocalPortrait(avatarMxc)
+export function CompanyBotAvatar({ agentUserId, avatarMxc, className, companyId, localPortrait, name, previewUrl }: CompanyBotAvatarProps) {
+  const local = previewUrl ?? localPortrait
 
   if (!local && avatarMxc && agentUserId) {
     return (

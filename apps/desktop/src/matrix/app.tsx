@@ -609,7 +609,7 @@ import {
 import { ChannelIntroFor } from './team-space/channel-intro'
 import { $companyChannels } from './team-space/channels-store'
 import { CompanyBotDmIntro } from './team-space/company-bot-dm-intro'
-import { useCompanyBotLabel, useCompanyBotName } from './team-space/company-bot-store'
+import { bindCompanyBotAccount, useCompanyBotLabel, useCompanyBotName } from './team-space/company-bot-store'
 import {
   ConversationFaceFor,
   ConversationMenu,
@@ -8781,6 +8781,7 @@ export function MatrixApp({
       if (live) {
         if (next.identity || next.state === 'signed_out') {
           activateTeamSpaceCacheAccount(next.identity ? teamSpaceAccountKey(next.identity) : null)
+          bindCompanyBotAccount(next.identity ? teamSpaceAccountKey(next.identity) : null)
         }
 
         // Mac-plan views belong to one signed-in session: a new account, signing out, or signing in
@@ -8812,6 +8813,7 @@ export function MatrixApp({
         if (live && !received) {
           if (next.identity || next.state === 'signed_out') {
             activateTeamSpaceCacheAccount(next.identity ? teamSpaceAccountKey(next.identity) : null)
+            bindCompanyBotAccount(next.identity ? teamSpaceAccountKey(next.identity) : null)
           }
 
           bindMatrixHandleOwnerFromSnapshot(next)

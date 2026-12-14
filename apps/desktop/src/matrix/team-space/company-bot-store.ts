@@ -12,6 +12,7 @@ import type {
   MatrixCompanyBotProfileBridge
 } from '../../../shared/matrix-company-bot-profile'
 
+import { $companyAdmin } from './admin-store'
 import { $companyDirectories } from './directory-store'
 import { teamSpaceKey } from './keys'
 
@@ -31,6 +32,13 @@ export const $companyBots = map<Record<string, CompanyBotRow>>({})
 const localPortraits = new Map<string, string>()
 const reads = new Map<string, Promise<void>>()
 let generation = 0
+let activeAccount: string | null | undefined
+
+export function bindCompanyBotAccount(accountKey: string | null): void {
+  if (accountKey === activeAccount) {return}
+  clearCompanyBots()
+  activeAccount = accountKey
+}
 
 export function companyBotBridge(): MatrixCompanyBotProfileBridge | undefined {
   return typeof window === 'undefined' ? undefined : window.atumMatrix?.companyBotProfile
@@ -48,55 +56,82 @@ export function companyBotIdentity(accountKey: string): MatrixIdentity | undefin
   return { userId: accountKey.slice(0, split), deviceId: accountKey.slice(split + 1) } as MatrixIdentity
 }
 
-export function rememberCompanyBotPortrait(avatarMxc: string, localUrl: string): void {
-  localPortraits.set(avatarMxc, localUrl)
+export function rememberCompanyBotPortrait(accountKey: string, avatarMxc: string, localUrl: string): void {
+  if (activeAccount !== undefined && activeAccount !== accountKey) {return}
+  localPortraits.set(teamSpaceKey(accountKey, avatarMxc), localUrl)
 }
 
-export function companyBotLocalPortrait(avatarMxc: string | null | undefined): string | undefined {
-  return avatarMxc ? localPortraits.get(avatarMxc) : undefined
+export function companyBotLocalPortrait(accountKey: string, avatarMxc: string | null | undefined): string | undefined {
+  return avatarMxc ? localPortraits.get(teamSpaceKey(accountKey, avatarMxc)) : undefined
+}
+
+function visibleProfile(key: string, profile: CompanyBotProfileView): CompanyBotProfileView {
+  const admin = $companyAdmin.get()[key]
+  const role = admin?.snapshot?.company.role
+
+  if (profile.canEdit && (admin?.error === 'denied' || admin?.error === 'missing' || (role && role !== 'owner'))) {
+    const { definition: _private, ...member } = profile
+
+    return { ...member, canEdit: false }
+  }
+
+  return profile
 }
 
 /** A write's answer is the new canonical view: every surface for this account and company repaints from it. */
 export function putCompanyBotProfile(accountKey: string, profile: CompanyBotProfileView): void {
-  $companyBots.setKey(teamSpaceKey(accountKey, profile.companyId), { status: 'ready', profile })
+  const key = teamSpaceKey(accountKey, profile.companyId)
+  if (activeAccount !== undefined && activeAccount !== accountKey) {return}
+  const previous = $companyBots.get()[key]?.profile
+
+  if (profile.canEdit && previous && (!previous.canEdit || profile.profileRevision < previous.profileRevision)) {return}
+  reads.delete(key)
+  $companyBots.setKey(key, { status: 'ready', profile: visibleProfile(key, profile) })
 }
 
 /** Reads the profile once per account and company; `force` re-reads (retry, conflict reload, after a handle write). */
 export function loadCompanyBotProfile(
   accountKey: string,
   companyId: string,
-  options: { force?: boolean; bridge?: MatrixCompanyBotProfileBridge } = {}
+  options: { force?: boolean; revalidate?: boolean; bridge?: MatrixCompanyBotProfileBridge } = {}
 ): Promise<void> {
   const key = teamSpaceKey(accountKey, companyId)
   const bridge = options.bridge ?? companyBotBridge()
 
-  if (!bridge) {return Promise.resolve()}
+  const identity = companyBotIdentity(accountKey)
+
+  if (!bridge || !identity || (activeAccount !== undefined && accountKey !== activeAccount)) {return Promise.resolve()}
 
   const inFlight = reads.get(key)
 
   if (inFlight && !options.force) {return inFlight}
 
-  const current = $companyBots.get()[key]
+  const current = options.revalidate ? undefined : $companyBots.get()[key]
 
   if (current?.status === 'ready' && !options.force) {return Promise.resolve()}
 
   const fence = generation
   $companyBots.setKey(key, { status: 'loading', ...(current?.profile ? { profile: current.profile } : {}) })
 
-  const identity = companyBotIdentity(accountKey)
-
   const read = bridge.readCompanyBotProfile(companyId, identity)
     .catch(() => ({ outcome: 'unavailable' as const }))
     .then(result => {
       if (fence !== generation || reads.get(key) !== read) {return}
       const previous = $companyBots.get()[key]?.profile
+      if (result.outcome === 'ok' && result.profile.companyId === companyId && previous &&
+        result.profile.profileRevision < previous.profileRevision && result.profile.canEdit === previous.canEdit) {
+        $companyBots.setKey(key, { status: 'ready', profile: previous })
+
+        return
+      }
+      const transient = result.outcome === 'unavailable' || result.outcome === 'rate_limited'
 
       $companyBots.setKey(key, result.outcome === 'ok' && result.profile.companyId === companyId
-        ? { status: 'ready', profile: result.profile }
+        ? { status: 'ready', profile: visibleProfile(key, result.profile) }
         : {
             status: 'error',
             outcome: result.outcome === 'ok' ? 'invalid' : result.outcome,
-            ...(previous ? { profile: previous } : {})
+            ...(transient && previous ? { profile: previous } : {})
           })
     })
     .finally(() => {
@@ -110,6 +145,7 @@ export function loadCompanyBotProfile(
 
 /** Drops every row (sign-out, tests) and fences reads still in flight. */
 export function clearCompanyBots(): void {
+  activeAccount = undefined
   generation += 1
   reads.clear()
   localPortraits.clear()
@@ -119,6 +155,7 @@ export function clearCompanyBots(): void {
 export interface CompanyBotIdentityView {
   /** The effective name members see: the canonical profile's, else the company default, else the plain fallback. */
   name: string
+  localPortrait: string | undefined
   handle: string | null
   handlePending: boolean
   avatarMxc: string | null
@@ -150,7 +187,12 @@ export function useCompanyBot(accountKey: string, companyId: string | undefined)
   const { locale } = useI18n()
   const copy = matrixCompanyBotCopy(locale)
   const key = companyId ? teamSpaceKey(accountKey, companyId) : ''
-  const row = useStore($companyBots, { keys: [key] })[key]
+  const cached = useStore($companyBots, { keys: [key] })[key]
+  const admin = useStore($companyAdmin, { keys: [key] })[key]
+  const role = admin?.snapshot?.company.role
+  const lost = admin?.error === 'denied' || admin?.error === 'missing'
+  const revoked = Boolean(cached?.profile?.canEdit && (lost || (role && role !== 'owner')))
+  const row = revoked ? undefined : cached
   const directories = useStore($companyDirectories, { keys: [accountKey] })
 
   const companyName = companyId
@@ -158,12 +200,19 @@ export function useCompanyBot(accountKey: string, companyId: string | undefined)
     : undefined
 
   useEffect(() => {
-    if (companyId) {void loadCompanyBotProfile(accountKey, companyId)}
-  }, [accountKey, companyId])
+    if (!companyId) {return}
+
+    if (revoked) {
+      reads.delete(key)
+      $companyBots.setKey(key, { status: 'error', outcome: 'denied' })
+    }
+    if (!lost) {void loadCompanyBotProfile(accountKey, companyId)}
+  }, [accountKey, companyId, key, lost, revoked])
 
   const profile = row?.profile
 
   return {
+    localPortrait: companyBotLocalPortrait(accountKey, profile?.avatarMxc),
     name: profile?.displayName.trim() || companyBotFallbackName(copy, companyName),
     handle: profile && profile.handleState !== 'unset' ? profile.handle : null,
     handlePending: profile?.handleState === 'pending',

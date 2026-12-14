@@ -179,18 +179,6 @@ function isNonEmptyBoundedString(value: unknown, min: number, max: number): valu
   return typeof value === 'string' && value.length >= min && value.length <= max
 }
 
-function hasControlChar(value: string): boolean {
-  for (const ch of value) {
-    const cp = ch.codePointAt(0)!
-
-    if (cp <= 0x1f || cp === 0x7f) {
-      return true
-    }
-  }
-
-  return false
-}
-
 /* ------------------------------------------------------------------ Primitives */
 
 export function isValidCompanyBotUuid(value: unknown): value is string {
@@ -203,6 +191,14 @@ export function isValidCompanyBotRevision(value: unknown): value is number {
 
 export function isValidCompanyBotMxc(value: unknown): value is string {
   return typeof value === 'string' && value.length <= COMPANY_BOT_MXC_MAX && MXC_RE.test(value)
+}
+
+/** Matrix server name, including an explicit port when present. */
+export function companyBotHomeserver(identity: Pick<MatrixIdentity, 'userId'> | null | undefined): string | null {
+  const userId = identity?.userId
+  const colon = userId?.indexOf(':') ?? -1
+
+  return userId?.startsWith('@') && colon > 1 ? userId.slice(colon + 1) || null : null
 }
 
 /**
@@ -230,7 +226,9 @@ export function isValidCompanyBotMxcForHomeserver(value: unknown, homeserverName
     return false
   }
 
-  if (homeserverName !== undefined && homeserverName !== null && homeserverName.trim().length > 0) {
+  if (homeserverName === null) {return false}
+
+  if (homeserverName !== undefined) {
     return server.toLowerCase() === homeserverName.trim().toLowerCase()
   }
 
@@ -265,19 +263,8 @@ export function normalizeCompanyBotHandleInput(value: unknown): string | null {
   return isValidCompanyBotHandle(normalized) ? normalized : null
 }
 
-/**
- * Advisory handle-check query string validation: allows user-typed candidate strings
- * (including ones without `_bot` so the server can return `alias_bot_suffix_required`
- * or `alias_invalid`) while bounding length and rejecting control characters.
- */
-export function isValidCompanyBotHandleCheckQuery(value: unknown): value is string {
-  return (
-    typeof value === 'string' &&
-    value.trim().length >= 1 &&
-    value.length <= COMPANY_BOT_HANDLE_INPUT_MAX &&
-    !hasControlChar(value)
-  )
-}
+/** Check and assignment use the same candidate grammar. */
+export const isValidCompanyBotHandleCheckQuery = isValidCompanyBotHandleInput
 
 /* ------------------------------------------------------------------ Types */
 

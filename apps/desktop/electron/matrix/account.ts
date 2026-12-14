@@ -68,6 +68,7 @@ import type { MatrixCompanyIntentJournal, MatrixCompanyNativeContext } from '../
 import { MatrixCompanyNativeError, parseMatrixCompanyAIRequest } from '../../shared/matrix-company-ai'
 import { parseMatrixCompanyBoardNegotiatedRequest } from '../../shared/matrix-company-board-negotiated'
 import {
+  companyBotHomeserver,
   isValidCompanyBotHandleCheckQuery,
   isValidCompanyBotUuid,
   type MatrixCompanyBotHandleCheckResult,
@@ -4655,10 +4656,10 @@ export class MatrixAccount {
   }
 
   async company(input: MatrixCompanyRequest, signal: AbortSignal) {
-    input = parseMatrixCompanyRequest(input)
     signal.throwIfAborted()
     const generation = this.generation
     const owner = this.domainOwner()
+    input = parseMatrixCompanyRequest(input, companyBotHomeserver(owner))
     const mutation = isMatrixCompanyMutation(input)
     const journalKey = this.companyJournalKey()
 
@@ -5097,333 +5098,72 @@ export class MatrixAccount {
     return result
   }
 
-  /**
-   * Canonical company bot profile read (`GET /api/matrix/v1/companies/{companyId}/bot-profile`).
-   * Fenced by account generation, `userId`+`deviceId`, `storageKey`, and domain session.
-   */
+  /** Reuse the account/device/session fences. Only reads may refresh and replay on 401. */
+  private async companyBotRequest<T extends { outcome: string }>(
+    signal: AbortSignal,
+    expectedIdentity: MatrixIdentity | undefined,
+    read: boolean,
+    send: (resource: string, grant: NativeGrant, owner: AccountRecord) => Promise<T>
+  ): Promise<T | { outcome: 'unauthenticated' | 'unavailable' }> {
+    const authentication = () => new MatrixCompanyError('authentication')
+    const isAuthentication = (error: unknown) => error instanceof MatrixCompanyError && error.code === 'authentication'
+
+    try {
+      return await this.runBotCommsDomain(signal, expectedIdentity, {
+        authentication,
+        cancelled: () => new MatrixCompanyError('cancelled'),
+        isAuthentication
+      }, async (resource, grant, owner) => {
+        const result = await send(resource, grant, owner)
+
+        if (read && result.outcome === 'unauthenticated') {throw authentication()}
+
+        return result
+      })
+    } catch (error) {
+      return { outcome: isAuthentication(error) || (error instanceof Error && error.message === 'matrix_domain_signed_out')
+        ? 'unauthenticated' : 'unavailable' }
+    }
+  }
+
   async companyBotProfileRead(
     companyId: string,
     signal: AbortSignal,
     expectedIdentity?: MatrixIdentity
   ): Promise<MatrixCompanyBotProfileReadResult> {
-    if (!isValidCompanyBotUuid(companyId)) {
-      return { outcome: 'invalid' }
-    }
+    if (!isValidCompanyBotUuid(companyId)) {return { outcome: 'invalid' }}
 
-    if (signal.aborted) {
-      return { outcome: 'unavailable' }
-    }
-
-    const generation = this.generation
-    const scope = this.appScope()
-    const resource = this.config.domain?.resource
-
-    if (!scope || !resource) {
-      return { outcome: 'unauthenticated' }
-    }
-
-    let owner: AccountRecord
-
-    try {
-      owner = this.domainOwner()
-    } catch {
-      return { outcome: 'unauthenticated' }
-    }
-
-    if (
-      expectedIdentity &&
-      (owner.userId !== expectedIdentity.userId || owner.deviceId !== expectedIdentity.deviceId)
-    ) {
-      return { outcome: 'unauthenticated' }
-    }
-
-    let grant: DomainGrant
-
-    try {
-      grant = await this.agentGrant()
-    } catch (error) {
-      return {
-        outcome: error instanceof Error && error.message === 'matrix_domain_signed_out'
-          ? 'unauthenticated'
-          : 'unavailable'
-      }
-    }
-
-    const isLive = (): boolean => {
-      if (signal.aborted || generation !== this.generation) {
-        return false
-      }
-
-      const currentScope = this.appScope()
-      let currentOwner: AccountRecord
-
-      try {
-        currentOwner = this.domainOwner()
-      } catch {
-        return false
-      }
-
-      return Boolean(
-        currentScope &&
-          currentScope.accountKey === scope.accountKey &&
-          currentScope.generation === scope.generation &&
-          currentOwner.userId === owner.userId &&
-          currentOwner.deviceId === owner.deviceId &&
-          currentOwner.storageKey === owner.storageKey &&
-          this.domainGrant(currentOwner)?.sessionId === grant.sessionId
-      )
-    }
-
-    if (!isLive()) {
-      return { outcome: 'unavailable' }
-    }
-
-    let result = await requestCompanyBotProfileRead(resource, grant, companyId, signal)
-
-    if (!isLive()) {
-      return { outcome: 'unavailable' }
-    }
-
-    if (result.outcome === 'unauthenticated') {
-      try {
-        const current = this.requireDomainGrant()
-
-        grant = current.accessToken === grant.accessToken ? await this.refreshDomain() : current
-      } catch (error) {
-        return {
-          outcome: error instanceof Error && error.message === 'matrix_domain_signed_out'
-            ? 'unauthenticated'
-            : 'unavailable'
-        }
-      }
-
-      if (!isLive()) {
-        return { outcome: 'unavailable' }
-      }
-
-      result = await requestCompanyBotProfileRead(resource, grant, companyId, signal)
-
-      if (!isLive()) {
-        return { outcome: 'unavailable' }
-      }
-    }
-
-    return result
+    return this.companyBotRequest(signal, expectedIdentity, true, (resource, grant) =>
+      requestCompanyBotProfileRead(resource, grant, companyId, signal))
   }
 
-  /**
-   * Canonical company bot profile owner write (`POST /api/matrix/v1/companies/{companyId}/bot-profile`).
-   * Enforces `mxc://` homeserver match and CAS `expectedProfileRevision`; never blindly retries on 401.
-   */
   async companyBotProfileUpdate(
     input: MatrixCompanyBotProfileUpdateInput,
     signal: AbortSignal,
     expectedIdentity?: MatrixIdentity
   ): Promise<MatrixCompanyBotProfileWriteResult> {
-    if (signal.aborted) {
-      return { outcome: 'unavailable' }
-    }
-
-    const generation = this.generation
-    const scope = this.appScope()
-    const resource = this.config.domain?.resource
-
-    if (!scope || !resource) {
-      return { outcome: 'unauthenticated' }
-    }
-
-    let owner: AccountRecord
-
-    try {
-      owner = this.domainOwner()
-    } catch {
-      return { outcome: 'unauthenticated' }
-    }
-
-    if (
-      expectedIdentity &&
-      (owner.userId !== expectedIdentity.userId || owner.deviceId !== expectedIdentity.deviceId)
-    ) {
-      return { outcome: 'unauthenticated' }
-    }
-
-    const colon = owner.userId.indexOf(':')
-    const homeserverName = colon > 1 ? owner.userId.slice(colon + 1) : null
-    const parsed = parseMatrixCompanyBotProfileUpdateInput(input, homeserverName)
+    const parsed = parseMatrixCompanyBotProfileUpdateInput(input, companyBotHomeserver(this.identity()))
 
     if (!parsed) {
       return { outcome: 'invalid' }
     }
 
-    let grant: DomainGrant
-
-    try {
-      grant = await this.agentGrant()
-    } catch (error) {
-      return {
-        outcome: error instanceof Error && error.message === 'matrix_domain_signed_out'
-          ? 'unauthenticated'
-          : 'unavailable'
-      }
-    }
-
-    const isLive = (): boolean => {
-      if (signal.aborted || generation !== this.generation) {
-        return false
-      }
-
-      const currentScope = this.appScope()
-      let currentOwner: AccountRecord
-
-      try {
-        currentOwner = this.domainOwner()
-      } catch {
-        return false
-      }
-
-      return Boolean(
-        currentScope &&
-          currentScope.accountKey === scope.accountKey &&
-          currentScope.generation === scope.generation &&
-          currentOwner.userId === owner.userId &&
-          currentOwner.deviceId === owner.deviceId &&
-          currentOwner.storageKey === owner.storageKey &&
-          this.domainGrant(currentOwner)?.sessionId === grant.sessionId
-      )
-    }
-
-    if (!isLive()) {
-      return { outcome: 'unavailable' }
-    }
-
-    const result = await requestCompanyBotProfileWrite(resource, grant, parsed, signal, { homeserverName })
-
-    if (!isLive()) {
-      return { outcome: 'unavailable' }
-    }
-
-    return result
+    return this.companyBotRequest(signal, expectedIdentity, false, (resource, grant, owner) =>
+      requestCompanyBotProfileWrite(resource, grant, parsed, signal, { homeserverName: companyBotHomeserver(owner) }))
   }
 
-  /**
-   * Owner-only advisory handle availability check
-   * (`GET /api/matrix/v1/companies/{companyId}/bot-profile/handle/check?handle=...`).
-   */
   async companyBotHandleCheck(
     companyId: string,
     handle: string,
     signal: AbortSignal,
     expectedIdentity?: MatrixIdentity
   ): Promise<MatrixCompanyBotHandleCheckResult> {
-    if (!isValidCompanyBotUuid(companyId) || !isValidCompanyBotHandleCheckQuery(handle)) {
-      return { outcome: 'invalid' }
-    }
+    if (!isValidCompanyBotUuid(companyId) || !isValidCompanyBotHandleCheckQuery(handle)) {return { outcome: 'invalid' }}
 
-    if (signal.aborted) {
-      return { outcome: 'unavailable' }
-    }
-
-    const generation = this.generation
-    const scope = this.appScope()
-    const resource = this.config.domain?.resource
-
-    if (!scope || !resource) {
-      return { outcome: 'unauthenticated' }
-    }
-
-    let owner: AccountRecord
-
-    try {
-      owner = this.domainOwner()
-    } catch {
-      return { outcome: 'unauthenticated' }
-    }
-
-    if (
-      expectedIdentity &&
-      (owner.userId !== expectedIdentity.userId || owner.deviceId !== expectedIdentity.deviceId)
-    ) {
-      return { outcome: 'unauthenticated' }
-    }
-
-    let grant: DomainGrant
-
-    try {
-      grant = await this.agentGrant()
-    } catch (error) {
-      return {
-        outcome: error instanceof Error && error.message === 'matrix_domain_signed_out'
-          ? 'unauthenticated'
-          : 'unavailable'
-      }
-    }
-
-    const isLive = (): boolean => {
-      if (signal.aborted || generation !== this.generation) {
-        return false
-      }
-
-      const currentScope = this.appScope()
-      let currentOwner: AccountRecord
-
-      try {
-        currentOwner = this.domainOwner()
-      } catch {
-        return false
-      }
-
-      return Boolean(
-        currentScope &&
-          currentScope.accountKey === scope.accountKey &&
-          currentScope.generation === scope.generation &&
-          currentOwner.userId === owner.userId &&
-          currentOwner.deviceId === owner.deviceId &&
-          currentOwner.storageKey === owner.storageKey &&
-          this.domainGrant(currentOwner)?.sessionId === grant.sessionId
-      )
-    }
-
-    if (!isLive()) {
-      return { outcome: 'unavailable' }
-    }
-
-    let result = await requestCompanyBotHandleCheck(resource, grant, companyId, handle, signal)
-
-    if (!isLive()) {
-      return { outcome: 'unavailable' }
-    }
-
-    if (result.outcome === 'unauthenticated') {
-      try {
-        const current = this.requireDomainGrant()
-
-        grant = current.accessToken === grant.accessToken ? await this.refreshDomain() : current
-      } catch (error) {
-        return {
-          outcome: error instanceof Error && error.message === 'matrix_domain_signed_out'
-            ? 'unauthenticated'
-            : 'unavailable'
-        }
-      }
-
-      if (!isLive()) {
-        return { outcome: 'unavailable' }
-      }
-
-      result = await requestCompanyBotHandleCheck(resource, grant, companyId, handle, signal)
-
-      if (!isLive()) {
-        return { outcome: 'unavailable' }
-      }
-    }
-
-    return result
+    return this.companyBotRequest(signal, expectedIdentity, true, (resource, grant) =>
+      requestCompanyBotHandleCheck(resource, grant, companyId, handle, signal))
   }
 
-  /**
-   * Owner-only `@*_bot` handle assignment, rename, or pending company hold
-   * (`POST /api/matrix/v1/companies/{companyId}/bot-profile/handle`).
-   */
   async companyBotHandleSet(
     input: MatrixCompanyBotHandleSetInput,
     signal: AbortSignal,
@@ -5431,85 +5171,10 @@ export class MatrixAccount {
   ): Promise<MatrixCompanyBotHandleSetResult> {
     const parsed = parseMatrixCompanyBotHandleSetInput(input)
 
-    if (!parsed) {
-      return { outcome: 'invalid' }
-    }
+    if (!parsed) {return { outcome: 'invalid' }}
 
-    if (signal.aborted) {
-      return { outcome: 'unavailable' }
-    }
-
-    const generation = this.generation
-    const scope = this.appScope()
-    const resource = this.config.domain?.resource
-
-    if (!scope || !resource) {
-      return { outcome: 'unauthenticated' }
-    }
-
-    let owner: AccountRecord
-
-    try {
-      owner = this.domainOwner()
-    } catch {
-      return { outcome: 'unauthenticated' }
-    }
-
-    if (
-      expectedIdentity &&
-      (owner.userId !== expectedIdentity.userId || owner.deviceId !== expectedIdentity.deviceId)
-    ) {
-      return { outcome: 'unauthenticated' }
-    }
-
-    let grant: DomainGrant
-
-    try {
-      grant = await this.agentGrant()
-    } catch (error) {
-      return {
-        outcome: error instanceof Error && error.message === 'matrix_domain_signed_out'
-          ? 'unauthenticated'
-          : 'unavailable'
-      }
-    }
-
-    const isLive = (): boolean => {
-      if (signal.aborted || generation !== this.generation) {
-        return false
-      }
-
-      const currentScope = this.appScope()
-      let currentOwner: AccountRecord
-
-      try {
-        currentOwner = this.domainOwner()
-      } catch {
-        return false
-      }
-
-      return Boolean(
-        currentScope &&
-          currentScope.accountKey === scope.accountKey &&
-          currentScope.generation === scope.generation &&
-          currentOwner.userId === owner.userId &&
-          currentOwner.deviceId === owner.deviceId &&
-          currentOwner.storageKey === owner.storageKey &&
-          this.domainGrant(currentOwner)?.sessionId === grant.sessionId
-      )
-    }
-
-    if (!isLive()) {
-      return { outcome: 'unavailable' }
-    }
-
-    const result = await requestCompanyBotHandleSet(resource, grant, parsed, signal)
-
-    if (!isLive()) {
-      return { outcome: 'unavailable' }
-    }
-
-    return result
+    return this.companyBotRequest(signal, expectedIdentity, false, (resource, grant) =>
+      requestCompanyBotHandleSet(resource, grant, parsed, signal))
   }
 
   private companyFileJournalKey(): string {

@@ -1,4 +1,4 @@
-import { type ChangeEvent, type FormEvent, useEffect, useId, useState } from 'react'
+import { type ChangeEvent, type FormEvent, useEffect, useId, useRef, useState } from 'react'
 
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogFooter } from '@/components/ui/dialog'
@@ -37,6 +37,8 @@ export interface CompanyCreationSetup {
 }
 
 export interface CompanyCreateDialogProps {
+  accountKey: string
+  unavailableHandle?: string
   open: boolean
   onClose(): void
   onCreated(setup: CompanyCreationSetup): void
@@ -70,7 +72,7 @@ function botHandleInput(value: string): { handle?: string; problem?: 'suffix' | 
  * optional invitations. The bot travels on the one create request (`Atum-Company-Wire: 1.12`) only when the owner
  * named any of it; a handle someone else holds never fails creation: the company is made and the dialog says so.
  */
-export function CompanyCreateDialog({ blocked, mutate, onClose, onCreated, onJoinInviteLink, open, uploadAvatar }: CompanyCreateDialogProps) {
+export function CompanyCreateDialog({ accountKey, blocked, mutate, onClose, onCreated, onJoinInviteLink, open, unavailableHandle, uploadAvatar }: CompanyCreateDialogProps) {
   const { company, locale, team } = useTeamSpaceCopy()
   const layout = useTeamSpaceLayoutCopy()
   const bot = matrixCompanyBotCopy(locale)
@@ -83,7 +85,7 @@ export function CompanyCreateDialog({ blocked, mutate, onClose, onCreated, onJoi
   const [botName, setBotName] = useState('')
   const [botHandle, setBotHandle] = useState('')
   const [botPortrait, setBotPortrait] = useState<CompanyBotPortraitChoice>(KEEP_PORTRAIT)
-  const [handleNotice, setHandleNotice] = useState<string>()
+  const opening = useRef(0)
   const [logo, setLogo] = useState<PreparedPhoto>()
   const [logoPreview, setLogoPreview] = useState<string>()
   const [logoBusy, setLogoBusy] = useState(false)
@@ -100,7 +102,6 @@ export function CompanyCreateDialog({ blocked, mutate, onClose, onCreated, onJoi
       setBotName('')
       setBotHandle('')
       setBotPortrait(KEEP_PORTRAIT)
-      setHandleNotice(undefined)
       setLogo(undefined)
       setLogoBusy(false)
       setLogoFailed(false)
@@ -109,7 +110,8 @@ export function CompanyCreateDialog({ blocked, mutate, onClose, onCreated, onJoi
       setBusy(false)
       setError(undefined)
     }
-  }, [open])
+    return () => { opening.current += 1 }
+  }, [open, accountKey])
 
   const displayName = name.trim()
   const handleInput = botHandleInput(botHandle)
@@ -149,8 +151,8 @@ export function CompanyCreateDialog({ blocked, mutate, onClose, onCreated, onJoi
 
       if (upload) {
         // A failed portrait upload never blocks creation: the bot starts on its default portrait and settings retries.
-        avatarMxc = await uploadCompanyBotPortrait(botPortrait, {
-          preset: async id => matrixProfileMxc(await upload(await readBundledCompanyBotPresetPhoto(id))),
+        avatarMxc = await uploadCompanyBotPortrait(accountKey, botPortrait, {
+          preset: async id => matrixProfileMxc(await upload(readBundledCompanyBotPresetPhoto(id))),
           photo: async photo => matrixProfileMxc(await upload(photo))
         }).then(value => value ?? undefined, () => undefined)
       }
@@ -171,7 +173,10 @@ export function CompanyCreateDialog({ blocked, mutate, onClose, onCreated, onJoi
     setBusy(true)
     setError(undefined)
 
+    const ticket = opening.current
     const botRequest = await botInput()
+
+    if (ticket !== opening.current) {return}
 
     const outcome = await mutate({
       action: 'create',
@@ -195,15 +200,6 @@ export function CompanyCreateDialog({ blocked, mutate, onClose, onCreated, onJoi
           inviteHandles: handles(invites),
           ...(logo ? { logo } : {})
         })
-
-        const created = 'bot' in outcome.value ? outcome.value.bot : undefined
-
-        // Made, but the handle was taken: say so, and the owner picks another in the bot's settings later.
-        if (botRequest?.handle && created && created.handle === null && created.handleStatus === 'unavailable') {
-          setHandleNotice(bot.createHandleUnavailableNotice(botRequest.handle))
-
-          return
-        }
 
         onClose()
       }
@@ -255,13 +251,13 @@ export function CompanyCreateDialog({ blocked, mutate, onClose, onCreated, onJoi
   const body = [company.emptyBody, bot.createStepHelper(displayName), layout.logoBody, layout.descriptionBody, layout.inviteBody][step]!
   const portraitPreview = companyBotPortraitPreview(botPortrait)
 
-  if (handleNotice) {
+  if (unavailableHandle) {
     return (
-      <Dialog onOpenChange={nextOpen => !nextOpen && onClose()} open={open}>
+      <Dialog onOpenChange={nextOpen => !nextOpen && onClose()} open>
         <DialogContent aria-describedby={undefined} className="atum-sheet max-w-md" data-company-create-bot-notice
           data-matrix-company-create showCloseButton={false}>
           <MatrixDialogHeader title={company.newCompany} />
-          <p className="text-sm text-(--atum-ink)" role="status">{handleNotice}</p>
+          <p className="text-sm text-(--atum-ink)" role="status">{bot.createHandleUnavailableNotice(unavailableHandle)}</p>
           <DialogFooter>
             <Button onClick={onClose} type="button">{company.close}</Button>
           </DialogFooter>
