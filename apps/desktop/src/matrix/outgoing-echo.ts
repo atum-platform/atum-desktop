@@ -1,6 +1,6 @@
 import { atom } from 'nanostores'
 
-import type { MatrixMessage } from '../../shared/matrix'
+import { isMatrixComposerSendTransactionId, type MatrixMessage } from '../../shared/matrix'
 
 /**
  * Your message, on screen the moment you press Send: a pending placeholder in this window that
@@ -112,4 +112,35 @@ export function pendingOutgoingEchoes(
   }
 
   return { pending, gone }
+}
+
+/**
+ * The one identity your message keeps on screen from Send to the server's row, so the transcript
+ * keeps the same DOM node through echo → SDK pending event (`~…`) → synced event (`$…`): the
+ * composer's own transaction (`atum-m-…`) when it has one, else its local turn, else any other own
+ * transaction. Render identity only: `message.id` stays the Matrix event ID for every command,
+ * receipt, reply, selection and search. Nothing for other people's messages, or for a message with
+ * neither (a reload from another device), which keeps its event ID.
+ */
+export function matrixMessageRenderKey(
+  message: MatrixMessage,
+  echoes: readonly MatrixOutgoingEcho[] = []
+): string | undefined {
+  if (!message.own) {
+    return undefined
+  }
+
+  const echo = echoes.find(candidate => candidate.id === message.id)
+  const transactionId = echo ? echo.transactionId : message.transactionId
+  const turn = echo ? echo.turnId : message.turn
+
+  if (transactionId && isMatrixComposerSendTransactionId(transactionId)) {
+    return `txn:${transactionId}`
+  }
+
+  if (turn) {
+    return `turn:${turn}`
+  }
+
+  return transactionId ? `txn:${transactionId}` : undefined
 }
