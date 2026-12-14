@@ -96,6 +96,38 @@ describe('buildGroups', () => {
   })
 })
 
+describe('buildGroups render keys', () => {
+  it('keys a group by its render key while keeping the message ID as its id', () => {
+    const encoded = serializeMessageSignature([
+      [0, '~!room:m1', 'user', 1, 'txn:atum-m-abc'],
+      [1, '$a', 'assistant', 2],
+      [2, '$plain', 'user', 1]
+    ])
+
+    expect(parseMessageSignature(encoded)[0]).toEqual({ id: '~!room:m1', index: 0, renderKey: 'txn:atum-m-abc', role: 'user', weight: 1 })
+    expect(buildGroups(encoded)).toEqual([
+      { id: '~!room:m1', indices: [0, 1], key: 'txn:atum-m-abc', kind: 'turn', weight: 3 },
+      { id: '$plain', indices: [2], kind: 'turn', weight: 1 }
+    ])
+  })
+
+  it('never hands out one key twice: a repeated render key or a colliding ID keeps its own', () => {
+    const groups = buildGroups(
+      serializeMessageSignature([
+        [0, '$a', 'user', 1, 'txn:dup'],
+        [1, '$b', 'user', 1, 'txn:dup'],
+        [2, 'txn:dup', 'user', 1],
+        [3, '$s', 'user', 1, '$a']
+      ])
+    )
+
+    expect(groups.map(group => group.id)).toEqual(['$a', '$b', 'txn:dup', '$s'])
+    const keys = groups.map(group => group.key ?? group.id)
+    expect(new Set(keys).size).toBe(keys.length)
+    expect(keys.slice(0, 2)).toEqual(['txn:dup', '$b'])
+  })
+})
+
 describe('firstVisibleGroupIndex', () => {
   const group = (id: string, weight: number): MessageGroup => ({ id, index: 0, kind: 'standalone', weight })
 

@@ -501,6 +501,8 @@ import {
   $outgoingEchoes,
   addOutgoingEcho,
   dropOutgoingEchoes,
+  matrixMessageRenderKey,
+  type MatrixOutgoingEcho,
   pendingOutgoingEchoes,
   settleOutgoingEcho
 } from './outgoing-echo'
@@ -810,6 +812,9 @@ const ConversationActions = createContext<{
   /** Your newest message: nothing under it says "Sent" any more, but the composer keeps its
    * starter prompts only until you have written once. */
   latestOwnId?: string
+  /** The same message by its render identity (`renderKey`, else its ID): matched against a row's own
+   * key, so the reserved Seen slot stays put while the transcript store catches up with an ID change. */
+  latestOwnKey?: string
   /** First loaded unread message in a Team Space room. */
   firstUnreadId?: string
   /** Opens the one multi-target forward dialog owned by this transcript. */
@@ -931,6 +936,9 @@ interface MatrixEventMetadata {
   answered?: boolean
   threadReplies?: number
   appBotOutcome?: AppBotMessageOutcome
+  /** Render identity only (`matrixMessageRenderKey`): keeps your message's row mounted while its
+   * ID moves from echo to pending to synced event. Never an event ID for commands. */
+  renderKey?: string
 }
 
 type MatrixRowMetadata =
@@ -1459,6 +1467,19 @@ function MatrixEventMessageBubble({ row }: { row: MatrixEventMetadata }) {
   // 2026-11-19), so a message nobody has read yet reads as any messaging app's does. Team Space
   // keeps Slack's header and gutter times.
   const sending = Boolean(message.own && message.pending && !local)
+
+  // Your newest message keeps one Seen line's height from Send until a receipt fills it, so a
+  // reader arriving never moves the transcript. Bubble layout only; Team Space stays as it was.
+  const seenSlot = Boolean(
+    message.own &&
+      !local &&
+      !flat &&
+      !message.redacted &&
+      !message.failed &&
+      !message.decryptionFailed &&
+      (row.renderKey ?? message.id) === action?.latestOwnKey
+  )
+
   const editedLabel = mobileChatCopy[locale].edited
 
   const bubbleMeta = !flat && time && (timeEligible || (sending && !status)) ? (
@@ -1737,7 +1758,9 @@ function MatrixEventMessageBubble({ row }: { row: MatrixEventMetadata }) {
                   senderName={name && name !== message.sender && !name.startsWith('@') ? name : undefined}
                 />
               ) : message.own && !flat ? (
-                <MessagePrimitive.Parts />
+                // This projection is one plain string. A nested Parts subscriber can still query
+                // the retired echo ID during sync. Keep the paragraph used by the time spacer.
+                <p className="whitespace-pre-line">{message.body}</p>
               ) : status ? (
                 <p className="text-sm text-(--atum-ink-muted)" data-company-ai-status={companyStatus} data-matrix-notice>
                   {companyStatus ? (
@@ -2061,13 +2084,14 @@ function MatrixEventMessageBubble({ row }: { row: MatrixEventMetadata }) {
         <GuardedFailedSend failed={message.failed} key={message.id} offline={action?.offline} onRetry={retryFailed} roomId={action?.room.id ?? ''} />
       )}
       {local && <LocalTurnStatus local={local} />}
-      {message.own && !local && settled && !message.redacted && (
+      {message.own && !local && !message.redacted && (settled || seenSlot) && (
         <MatrixSendState
           agents={action?.agents}
           assistantChat={Boolean(action?.room.assistant)}
           members={action?.members}
           message={message}
           people={people}
+          reserve={seenSlot}
         />
       )}
       {result && (
@@ -3574,10 +3598,11 @@ function MatrixComposer({
   const taskBlocked = hasTaskFiles && taskStatus !== 'ready'
 
   // Encrypted or plain (0.20): agent rooms pass isAssistantRoom (encrypted or plainAgent), people
-  // chats and groups send either way.
-  const closedForRoom = hasTaskFiles
+  // chats and groups send either way. `inFlight`: a send of this box is still going (the box closes
+  // for it; the chips strip above it does not, see `chipsIdle`).
+  const closedForRoomWhen = (inFlight: boolean) => hasTaskFiles
     ? blocked ||
-      sending ||
+      inFlight ||
       snapshot.state !== 'ready' ||
       room.membership !== 'join' ||
       snapshot.canSend === false ||
@@ -3586,13 +3611,13 @@ function MatrixComposer({
       !isAssistantRoom(room, snapshot.identity?.userId, snapshot.assistant?.userId)
     : localPath
       ? blocked ||
-        sending ||
+        inFlight ||
         room.membership !== 'join' ||
         snapshot.canSend === false ||
         taskBlocked ||
         !isAssistantRoom(room, snapshot.identity?.userId, snapshot.assistant?.userId)
       : blocked ||
-        sending ||
+        inFlight ||
         snapshot.state !== 'ready' ||
         room.membership !== 'join' ||
         snapshot.canSend === false ||
@@ -3706,8 +3731,11 @@ function MatrixComposer({
 
   const voiceRoom = humanVoiceRoom || cloudAssistant
 
-  const disabled = channelArchived || channelUnknown || closedForRoom ||
+  const disabledWhen = (inFlight: boolean) =>
+    channelArchived || channelUnknown || closedForRoomWhen(inFlight) ||
     (room.roomType === MATRIX_NOTES_SELF_ROOM_TYPE && !notesSelfRoom)
+
+  const disabled = disabledWhen(sending)
 
   // Where the box takes no files, the `+` keeps its Files entry greyed and says why (never a silent upload an app
   // cannot read: a legacy app's chat is text only, `appBotGroupMessageError` refuses any attachment; a Bot API app's
@@ -4727,9 +4755,10 @@ function MatrixComposer({
   beginEditRef.current = beginEdit
   const ready = !disabled && !paused && !sending
 
-  // The strip steps aside while the person does anything else in the box.
+  // The strip steps aside while the person does anything else in the box. A send in flight is not
+  // one of those: the strip stays put through Enter (no dock-height blip), and a tap waits it out.
   const chipsIdle = chipsEligible && chatChipsComposerIdle({
-    composerReady: ready && room.membership === 'join',
+    composerReady: !disabledWhen(false) && !paused && room.membership === 'join',
     mode: Boolean(mode),
     voice: voiceNote.state.kind !== 'idle',
     draft: draftText,
@@ -4748,7 +4777,8 @@ function MatrixComposer({
   // A tap fills the box (a reply is never sent for the person), opens a declared route in the
   // chat's app panel, or opens a safe HTTPS link in the browser.
   const tapChatChip = (tap: ChatChipTap) => {
-    if (!composerApp) {
+    // Never during a send in flight: the box is mid-send, so a tap could race it.
+    if (!composerApp || sending) {
       return
     }
 
@@ -5707,13 +5737,25 @@ function useStableCompanyBinding(
   return useMemo(() => (key ? (JSON.parse(key) as MatrixCompanyPresentationBinding) : undefined), [key])
 }
 
-function threadTranscriptMessages(root: MatrixMessage, replies: readonly MatrixMessage[]) {
+/** A thread's newest own message, by ID and by render identity (`MatrixConversationActions.latestOwnKey`). */
+function threadLatestOwn(messages: ReturnType<typeof threadTranscriptMessages>) {
+  const custom = messages.findLast(message => message.metadata.custom.matrix.own)?.metadata.custom
+
+  return custom ? { latestOwnId: custom.matrix.id, latestOwnKey: custom.renderKey ?? custom.matrix.id } : {}
+}
+
+function threadTranscriptMessages(
+  root: MatrixMessage,
+  replies: readonly MatrixMessage[],
+  echoes: readonly MatrixOutgoingEcho[] = []
+) {
   const source = new Map([root, ...replies].map(message => [message.id, message]))
 
   return [root, ...replies].map((message, index, messages) => {
     const previous = messages[index - 1]
     const next = messages[index + 1]
     const replied = message.replyTo ? source.get(message.replyTo) : undefined
+    const renderKey = matrixMessageRenderKey(message, echoes)
 
     return {
       id: message.id,
@@ -5723,6 +5765,7 @@ function threadTranscriptMessages(root: MatrixMessage, replies: readonly MatrixM
       metadata: {
         custom: {
           matrix: message,
+          ...(renderKey ? { renderKey } : {}),
           consecutiveReply: Boolean(previous && message.replyTo === previous.id),
           runStart: matrixRunBreak(previous, message),
           runEnd: !next || matrixRunBreak(message, next),
@@ -5923,7 +5966,7 @@ function MatrixThreadDetail({
       messages: threadTranscriptMessages(root, [
         ...visible.filter(message => !isMatrixTransientLine(message, lineAgents)),
         ...echoes.pending
-      ]),
+      ], outgoing),
       workingLine: companyPresentation
         ? matrixLiveWorkingLine(visible, lineAgents, companyPresentation.agentUserId)
         : undefined,
@@ -6124,9 +6167,7 @@ function MatrixThreadDetail({
                   : undefined
               },
               composer: threadComposer,
-              latestOwnId: [...messages]
-                .reverse()
-                .find(message => (message.metadata.custom.matrix as MatrixMessage).own)?.id,
+              ...threadLatestOwn(messages),
               forward: forwarding.open,
               pinnedMessages: isTeamSpaceRoom(room) ? undefined : snapshot.pinnedMessages,
               threadRootId: rootId
@@ -6893,7 +6934,7 @@ function Conversation({
     return ids
   }, [dismissedStopEvents, snapshot.localTurns, snapshot.messages])
 
-  const { messages, latestAnswerId, latestOwnId, matchedEchoes, unansweredMessage, workingLine, unfoldedMessages } = useMemo(() => {
+  const { messages, latestAnswerId, latestOwnId, latestOwnKey, matchedEchoes, unansweredMessage, workingLine, unfoldedMessages } = useMemo(() => {
     const sources = new Map(snapshot.messages.map(message => [message.id, message]))
     const agents = new Set(agentKey.split('\n').filter(Boolean))
     // The company agent's lines are read like a personal agent's; it never becomes an answerer here.
@@ -6947,6 +6988,7 @@ function Conversation({
     let lastQuestion: MatrixMessage | undefined
     let latest: string | undefined
     let latestOwn: string | undefined
+    let latestOwnRender: string | undefined
 
     const projected = entries.map(({ message, local }, index) => {
       const previous = entries[index - 1]?.message
@@ -6956,11 +6998,14 @@ function Conversation({
       const replied = message.replyTo ? sources.get(message.replyTo) : undefined
       const question = answer ? (replied?.own ? replied : lastQuestion) : undefined
 
+      const renderKey = matrixMessageRenderKey(message, outgoing)
+
       if (message.own) {
         lastQuestion = message
 
         if (!message.redacted) {
           latestOwn = message.id
+          latestOwnRender = renderKey ?? message.id
         }
       }
 
@@ -6976,6 +7021,7 @@ function Conversation({
         metadata: {
           custom: {
             matrix: message,
+            ...(renderKey ? { renderKey } : {}),
             consecutiveReply: index > 0 && message.replyTo === entries[index - 1].message.id,
             // The read marker's line starts a new run, as a day line does.
             runStart: matrixRunBreak(previous, message, firstUnreadId),
@@ -7022,6 +7068,7 @@ function Conversation({
       messages: combined,
       latestAnswerId: latest,
       latestOwnId: latestOwn,
+      latestOwnKey: latestOwnRender,
       matchedEchoes: echoes.gone,
       workingLine: line,
       // Before the fold: the Work consent card reads the agent's `work_consent_required` notices.
@@ -7481,6 +7528,7 @@ function Conversation({
               firstRunGreetingReplyId: defaultAssistantChat ? snapshot.firstRunGreetingReplyId : undefined,
               firstRunConnections: defaultAssistantChat ? firstRunConnectionsFacts : undefined,
               latestOwnId,
+              latestOwnKey,
               firstUnreadId,
               forward: forwarding.open,
               restoreMessages: onRestoreMessages,
