@@ -42,6 +42,20 @@ const DISK_SPACE_ERROR_PATTERN =
   /Staged swap ineligible:\s*disk\b|Insufficient free space|\bENOSPC\b|no space left on device/iu
 
 const DISK_SPACE_GB_PATTERN = /\bneeds\s+(\d+(?:\.\d+)?)\s*GB\s+free\b/iu
+const VERIFICATION_ERROR_PATTERN =
+  /changed before restart|changed during verification|tamper|not notarized|identity or hardened runtime|signature verification|sha512|checksum/iu
+const TRANSPORT_ERROR_PATTERN =
+  /\b(?:ENOTFOUND|ECONNREFUSED|ECONNRESET|ETIMEDOUT|EAI_AGAIN|ERR_INTERNET_DISCONNECTED|ERR_NETWORK|ERR_CONNECTION|network|offline)\b/iu
+
+/** True when an updater failure message describes a signature, checksum, notarization, or tamper mismatch. */
+export function isUpdateVerificationErrorMessage(message: string | null | undefined): boolean {
+  return Boolean(message && VERIFICATION_ERROR_PATTERN.test(message))
+}
+
+/** True when an updater failure message describes a network or connectivity failure. */
+export function isUpdateTransportErrorMessage(message: string | null | undefined): boolean {
+  return Boolean(message && TRANSPORT_ERROR_PATTERN.test(message))
+}
 
 /** Format a required byte count rounded up to 0.1 GB so freeing the stated amount satisfies the check. */
 export function formatUpdateRequiredGb(requiredBytes: number): string {

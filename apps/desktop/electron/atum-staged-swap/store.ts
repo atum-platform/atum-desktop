@@ -18,8 +18,42 @@ const {
   writeSync
 } = rawFs
 
-/** Everything the staged swap keeps on disk outside the bundles themselves. */
-export const stageRoot = (home: string, id: string) => path.join(home, 'Library', 'Caches', id, 'staged-swap')
+function stagingPath(home: string, parent: 'Application Support' | 'Caches', id: string): string {
+  if (!/^[a-zA-Z0-9][a-zA-Z0-9.-]*$/u.test(id)) {throw new Error('Invalid staging identifier')}
+
+  return path.join(home, 'Library', parent, id, 'staged-swap')
+}
+
+/** Everything the staged swap keeps on disk outside the bundles themselves (non-purgeable Application Support). */
+export const stageRoot = (home: string, id: string) => stagingPath(home, 'Application Support', id)
+
+/** Legacy purgeable Caches root used by builds <= 0.20.78; checked during upgrade transition and cleanup. */
+export const legacyStageRoot = (home: string, id: string) => stagingPath(home, 'Caches', id)
+
+/** Current non-volatile root first, followed by the legacy Caches root for 0.20.78 -> 0.20.79 transition safety. */
+export const stageRoots = (home: string, id: string): readonly [string, string] => [
+  stageRoot(home, id),
+  legacyStageRoot(home, id)
+]
+
+/** Existing path components below the trusted home must be real directories, including during cleanup. */
+export function safeStageDirectory(home: string, directory: string): boolean {
+  const relative = path.relative(home, directory)
+
+  if (relative.startsWith('..') || path.isAbsolute(relative)) {return false}
+  let current = home
+
+  for (const name of relative.split(path.sep)) {
+    current = path.join(current, name)
+    try {
+      if (!rawFs.lstatSync(current).isDirectory()) {return false}
+    } catch (error) {
+      return (error as NodeJS.ErrnoException).code === 'ENOENT'
+    }
+  }
+
+  return true
+}
 
 const JOURNAL = 'journal.json'
 const STOCK_ONLY = 'stock-only.json'
@@ -52,7 +86,33 @@ export function writeJournal(root: string, journal: Journal): void {
 }
 
 export function readJournal(home: string, root: string): Journal | null {
-  return parseJournal(readJson(path.join(root, JOURNAL)), home, root)
+  if (!safeStageDirectory(home, root)) {return null}
+  const journal = parseJournal(readJson(path.join(root, JOURNAL)), home, root)
+
+  if (!journal || !safeStageDirectory(home, journal.backup) || !safeStageDirectory(home, journal.next)) {return null}
+  const targetBase = path.dirname(journal.target) === '/Applications' ? '/' : home
+
+  return safeStageDirectory(targetBase, journal.target) ? journal : null
+}
+
+export interface ActiveJournal {
+  root: string
+  journal: Journal
+}
+
+/** Check the current non-volatile root first, then the legacy Caches root for an in-flight 0.20.78 -> 0.20.79 swap. */
+export function readActiveJournal(home: string, id: string): ActiveJournal | null {
+  let stale: ActiveJournal | null = null
+
+  for (const root of stageRoots(home, id)) {
+    const journal = readJournal(home, root)
+
+    if (!journal) {continue}
+    if (existsSync(journal.backup)) {return { root, journal }}
+    stale ??= { root, journal }
+  }
+
+  return stale
 }
 
 export function hasJournal(root: string): boolean {
@@ -162,6 +222,25 @@ export function clearInstallFailure(root: string): void {
   rmSync(path.join(root, INSTALL_FAILURE), { force: true })
 }
 
+/** Read the newest install-failure record across the current and legacy staging roots. */
+export function readAnyInstallFailure(roots: readonly string[]): InstallFailureRecord | null {
+  let latest: InstallFailureRecord | null = null
+
+  for (const root of roots) {
+    const record = readInstallFailure(root)
+
+    if (record && (!latest || record.at > latest.at)) {
+      latest = record
+    }
+  }
+
+  return latest
+}
+
+export function clearInstallFailureInRoots(roots: readonly string[]): void {
+  for (const root of roots) {clearInstallFailure(root)}
+}
+
 const LAUNCH_FAILURE = 'launch-failure.json'
 /** Codes only (`work:work_update_owner_unavailable reason=device_unenrolled waited_ms=90000`): never a message that
  * could carry a path or a secret. */
@@ -216,8 +295,20 @@ export function markStockOnly(root: string, version: string, reason: string): vo
   } catch { /* Best effort; the next failure marks it again. */ }
 }
 
+/** The T3 updater has no stock Squirrel fallback. Retire its old marker only after a healthy launch. */
+export function clearLegacyMarkers(root: string, runningVersion: string): void {
+  try {
+    consumeFailureNotice(root, runningVersion)
+    rmSync(path.join(root, STOCK_ONLY), { force: true })
+  } catch { /* Old diagnostics must never interrupt confirmation. */ }
+}
+
 export function isStockOnly(root: string, version: string): boolean {
   return (readJson(path.join(root, STOCK_ONLY)) as { version?: unknown } | null)?.version === version
+}
+
+export function isStockOnlyInRoots(roots: readonly string[], version: string): boolean {
+  return roots.some(root => isStockOnly(root, version))
 }
 
 /** "The update did not finish", shown once. Written by the instance that survived a failed update. */
@@ -237,6 +328,17 @@ export function consumeFailureNotice(root: string, runningVersion: string): bool
   rmSync(file, { force: true })
 
   return notice.fromVersion === runningVersion
+}
+
+/** Consume any pending failure notice across current and legacy staging roots. */
+export function consumeFailureNoticeInRoots(roots: readonly string[], runningVersion: string): boolean {
+  let matched = false
+
+  for (const root of roots) {
+    if (consumeFailureNotice(root, runningVersion)) {matched = true}
+  }
+
+  return matched
 }
 
 /** Liveness signal for the waiter: written once the new version owns the instance lock. The file holds the pid and

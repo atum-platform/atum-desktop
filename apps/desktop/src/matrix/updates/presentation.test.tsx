@@ -419,4 +419,108 @@ describe('SoftwareUpdate', () => {
     expect(progress).toBeTruthy()
     expect(progress?.getAttribute('value')).toBeNull()
   })
+
+  it('shows self-healing progress with Later cancel and clears stale restartFailed across preparing -> downloading -> downloaded', async () => {
+    let resolveRestart!: (ok: boolean) => void
+    const restart = vi.fn(() => new Promise<boolean>(resolve => {resolveRestart = resolve}))
+    const cancelRestart = vi.fn(async () => true)
+    const checkNow = vi.fn(async () => true)
+    const openDownload = vi.fn(async () => true)
+    const setChannel = vi.fn(async () => true)
+
+    const { container, rerender } = settings({
+      restart,
+      cancelRestart,
+      checkNow,
+      openDownload,
+      setChannel,
+      status: status('downloaded', { version: '1.1.0' })
+    })
+
+    const renderWith = (next: AtumUpdateStatus) => rerender(
+      <SoftwareUpdate
+        busy={false}
+        cancelRestart={cancelRestart}
+        checkNow={checkNow}
+        currentVersion="1.0.0"
+        locale="en"
+        openDownload={openDownload}
+        restart={restart}
+        setChannel={setChannel}
+        status={next}
+      />
+    )
+
+    // 1. Trigger a refusal first so restartFailed becomes true.
+    fireEvent.click(screen.getByRole('button', { name: 'Restart to update' }))
+    await waitFor(() => expect(restart).toHaveBeenCalledTimes(1))
+    await act(async () => {resolveRestart(false)})
+    expect(screen.getByText('The update could not restart Atum. Please try again.')).toBeTruthy()
+
+    // 2. Click Restart again; self-healing transitions through preparing -> downloading (42%) -> downloaded.
+    restart.mockImplementationOnce(() => new Promise<boolean>(resolve => {resolveRestart = resolve}))
+    fireEvent.click(screen.getByRole('button', { name: 'Restart to update' }))
+    await waitFor(() => expect(restart).toHaveBeenCalledTimes(2))
+
+    renderWith(status('preparing', { version: '1.1.0', progress: 100 }))
+    expect(container.querySelector('[data-update-status]')?.textContent).toBe('Preparing update…')
+    expect(container.querySelector('[data-update-refusal]')).toBeNull()
+    expect(screen.getByRole('button', { name: 'Later' })).toBeTruthy()
+
+    renderWith(status('downloading', { version: '1.1.0', progress: 42 }))
+    expect(container.querySelector('[data-update-status]')?.textContent).toBe('Downloading update… 42%')
+    expect(container.querySelector('[data-update-refusal]')).toBeNull()
+
+    // Cancel via Later during self-healing stops cleanly with no refusal text.
+    fireEvent.click(screen.getByRole('button', { name: 'Later' }))
+    await waitFor(() => expect(cancelRestart).toHaveBeenCalledOnce())
+    await act(async () => {resolveRestart(false)})
+
+    renderWith(status('downloaded', { version: '1.1.0', progress: 100 }))
+    expect(container.querySelector('[data-update-refusal]')).toBeNull()
+    const readyButton = screen.getByRole('button', { name: 'Restart to update' }) as HTMLButtonElement
+
+    expect(readyButton.disabled).toBe(false)
+  })
+
+  it('does not show duplicate generic restartFailed when self-healing ends in a mapped error state', async () => {
+    let resolveRestart!: (ok: boolean) => void
+    const restart = vi.fn(() => new Promise<boolean>(resolve => {resolveRestart = resolve}))
+    const checkNow = vi.fn(async () => true)
+    const openDownload = vi.fn(async () => true)
+    const setChannel = vi.fn(async () => true)
+
+    const { container, rerender } = settings({
+      restart,
+      checkNow,
+      openDownload,
+      setChannel,
+      status: status('downloaded', { version: '1.1.0' })
+    })
+
+    fireEvent.click(screen.getByRole('button', { name: 'Restart to update' }))
+    await waitFor(() => expect(restart).toHaveBeenCalledOnce())
+    rerender(
+      <SoftwareUpdate
+        busy={false}
+        checkNow={checkNow}
+        currentVersion="1.0.0"
+        locale="en"
+        openDownload={openDownload}
+        restart={restart}
+        setChannel={setChannel}
+        status={status('error', {
+          version: '1.1.0',
+          error: { code: 'hash_mismatch', message: 'The verified update changed before restart.', stage: 'download' }
+        })}
+      />
+    )
+    await act(async () => {resolveRestart(false)})
+
+    expect(container.querySelector('[data-update-status]')?.textContent).toContain('The downloaded update could not be verified.')
+    expect(container.querySelector('[data-update-refusal]')).toBeNull()
+    const retryButton = screen.getByRole('button', { name: 'Try again' }) as HTMLButtonElement
+
+    expect(retryButton.disabled).toBe(false)
+  })
 })

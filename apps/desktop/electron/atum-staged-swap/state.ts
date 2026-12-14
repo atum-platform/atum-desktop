@@ -199,6 +199,12 @@ export const isUpdateDirectory = (name: string) => UPDATE_DIRECTORY.test(name)
 
 /** A journal is data from a user-writable folder: every path in it must be one we could have written. */
 export function parseJournal(raw: unknown, home: string, root: string): Journal | null {
+  const id = path.basename(path.dirname(root))
+
+  if (!/^[a-zA-Z0-9][a-zA-Z0-9.-]*$/u.test(id) ||
+    !['Application Support', 'Caches'].some(parent => path.join(home, 'Library', parent, id, 'staged-swap') === root)) {
+    return null
+  }
   if (!raw || typeof raw !== 'object') {return null}
   const value = raw as Record<string, unknown>
   const { target, backup, next, fromVersion, toVersion, relaunch } = value
