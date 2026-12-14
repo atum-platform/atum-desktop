@@ -6,9 +6,9 @@ import { stripPreviewTargets } from '@/lib/preview-targets'
 const REASONING_BLOCK_RE = /<(think|thinking|reasoning|scratchpad|analysis)>[\s\S]*?<\/\1>\s*/gi
 const PREVIEW_MARKER_RE = /\[Preview:[^\]]+\]\(#preview[:/][^)]+\)/gi
 
-const FENCE_LINE_RE = /^([ \t]*)(`{3,}|~{3,})([^\n]*)$/
-const EMPTY_FENCE_BLOCK_RE = /(^|\n)[ \t]*(?:`{3,}|~{3,})[^\n]*\n[ \t]*(?:`{3,}|~{3,})[ \t]*(?=\n|$)/g
-const CODE_FENCE_SPLIT_RE = /((?:```|~~~)[\s\S]*?(?:```|~~~))/g
+// A list marker may introduce a fence, but cannot close it. Quote markers
+// belong to the container and must stay on the original source lines.
+const FENCE_LINE_RE = /^([ \t]*(?:>[ \t]*)*)((?:[-+*]|\d{1,9}[.)])[ \t]+)?(`{3,}|~{3,})([^\n]*)$/
 const INLINE_CODE_SPLIT_RE = /(`[^`\n]+`)/g
 const LATEX_DISPLAY_OPEN_LINE_RE = /^([ \t]*(?:>[ \t]*)*(?:(?:[-+*]|\d+[.)])[ \t]+)?[ \t]*)\\{1,2}\[[ \t]*\r?$/
 const LATEX_DISPLAY_CLOSE_LINE_RE = /^([ \t]*(?:>[ \t]*)*(?:(?:[-+*]|\d+[.)])[ \t]+)?[ \t]*)\\{1,2}\][ \t]*\r?$/
@@ -35,102 +35,15 @@ const CITATION_MARKER_RE = /(?<=[\p{L}\p{N})\].,!?:;"'”’])\[(?:\d+(?:\s*,\s*
 const PROVIDER_CONTROL_BLOCK_RE = /\uE200(?:cite|navlist)[\s\S]{0,4096}?\uE201/gu
 const PROVIDER_CONTROL_DELIMITER_RE = /[\uE200-\uE206]/gu
 
-/**
- * Returns true when `body` contains a line that's exactly `marker` (modulo
- * leading/trailing horizontal whitespace) — i.e. an unambiguous close fence
- * for an opening fence with the same marker.
- *
- * Implemented with string comparisons (not RegExp) so that input-derived
- * `marker` values can never bleed into a regex pattern. This matters for
- * CodeQL's `js/incomplete-hostname-regexp` dataflow, which would otherwise
- * trace test-fixture URLs from the input through `marker` into the regex
- * source, even though `marker` is captured by `(`{3,}|~{3,})` and can only
- * ever be backticks or tildes.
- */
-function hasCloseFenceLine(body: string, marker: string): boolean {
-  const lines = body.split('\n')
-
-  // Original regex required `\n` immediately before the close fence, so the
-  // first line of `body` (which has no preceding newline within `body`)
-  // cannot itself be the close fence.
-  for (let i = 1; i < lines.length; i += 1) {
-    const line = lines[i]
-    let lo = 0
-    let hi = line.length
-
-    while (lo < hi && (line[lo] === ' ' || line[lo] === '\t')) {
-      lo += 1
-    }
-
-    while (hi > lo && (line[hi - 1] === ' ' || line[hi - 1] === '\t')) {
-      hi -= 1
-    }
-
-    if (line.slice(lo, hi) === marker) {
-      return true
-    }
-  }
-
-  return false
-}
-
 function scrubBacktickNoise(text: string): string {
-  const balancedFenceRe = /(^|\n)([ \t]*)(`{3,}|~{3,})([^\n]*)\n([\s\S]*?)\n[ \t]*\3[ \t]*(?=\n|$)/g
-  const protectedRanges: { end: number; start: number }[] = []
-  let match: RegExpExecArray | null
-
-  while ((match = balancedFenceRe.exec(text)) !== null) {
-    const start = match.index + match[1].length
-
-    protectedRanges.push({ end: balancedFenceRe.lastIndex, start })
-  }
-
-  const danglingCodeFenceRe = /(^|\n)[ \t]*(`{3,}|~{3,})([a-z0-9][a-z0-9+#-]{0,15})[ \t]*\n([\s\S]*)$/gi
-
-  while ((match = danglingCodeFenceRe.exec(text)) !== null) {
-    const start = match.index + match[1].length
-    const marker = match[2] || '```'
-    const info = match[3] || ''
-    const body = match[4] || ''
-
-    if (!hasCloseFenceLine(body, marker) && sanitizeLanguageTag(info) && !isLikelyProseFence(info, body)) {
-      protectedRanges.push({ end: text.length, start })
-
-      break
-    }
-  }
-
-  protectedRanges.sort((a, b) => a.start - b.start)
-
-  const fenceNoiseRe = /`{3,}/g
-  let out = ''
-  let cursor = 0
-
-  for (const range of protectedRanges) {
-    out += text.slice(cursor, range.start).replace(fenceNoiseRe, '')
-    out += text.slice(range.start, range.end)
-    cursor = range.end
-  }
-
-  out += text.slice(cursor).replace(fenceNoiseRe, '')
+  let out = text.replace(/`{3,}/g, '')
 
   for (let pass = 0; pass < 2; pass += 1) {
-    // Match EXACTLY 2 backticks (not part of a longer run) on each side.
-    // Without the lookbehind/lookahead, two adjacent triple-backtick
-    // fences with only whitespace between them get spliced together —
-    // e.g. ```bash\n...\n```\n\n```latex matches the regex's
-    // last-2-of-bash-close + \n\n + first-2-of-latex-open and the
-    // surrounding fence markers collapse into a single longer block,
-    // which the markdown parser then treats as ONE giant code block.
     out = out.replace(/(?<!`)``(?!`)\s*(?<!`)``(?!`)/g, '')
     out = out.replace(/(^|[^`])``(?=\s|[.,;:!?)\]'"\u2014\u2013-]|$)/g, '$1')
   }
 
   return out
-}
-
-function stripEmptyFenceBlocks(text: string): string {
-  return text.replace(EMPTY_FENCE_BLOCK_RE, '$1')
 }
 
 function isUrlOnlyBlock(lines: string[]): boolean {
@@ -335,174 +248,135 @@ function extend(out: string[], lines: string[]) {
   }
 }
 
-function pushProseFence(out: string[], indent: string, info: string, lines: string[]) {
-  if (info) {
-    out.push(`${indent}${info}`.trimEnd())
-  }
+// Split before removing backtick noise or applying prose rewrites. In
+// particular, two adjacent delimiters can be a closer and the next opener,
+// or literal Markdown inside a longer fence. Only the active opener knows.
+function splitMarkdownFenceSegments(text: string): { isFence: boolean; text: string }[] {
+  const lines = text.split('\n')
+  const segments: { isFence: boolean; text: string }[] = []
+  let proseLines: string[] = []
 
-  extend(out, lines)
-}
-
-function findClosingFence(lines: string[], start: number, marker: string): number {
-  for (let cursor = start + 1; cursor < lines.length; cursor += 1) {
-    const closeMatch = (lines[cursor] || '').match(FENCE_LINE_RE)
-
-    if (!closeMatch) {
-      continue
-    }
-
-    const closeMarker = closeMatch[2] || ''
-    const closeInfo = (closeMatch[3] || '').trim()
-
-    if (!closeInfo && closeMarker[0] === marker[0] && closeMarker.length >= marker.length) {
-      return cursor
+  const flushProse = () => {
+    if (proseLines.length > 0) {
+      segments.push({ isFence: false, text: proseLines.join('\n') })
+      proseLines = []
     }
   }
 
-  return -1
-}
-
-// Languages that should be routed to the math (KaTeX) renderer instead of
-// being shown as a syntax-highlighted code block.
-//
-// We deliberately recognize ONLY `math` here, not `latex` or `tex`.
-// Reasoning: GitHub-style markdown uses ` ```math ` to mean "render as
-// math" and ` ```latex `/` ```tex ` to mean "show LaTeX/TeX source code"
-// (syntax highlighted). Conflating the two breaks code blocks where a
-// user is *discussing* LaTeX rather than embedding it (e.g.,
-// ```latex\n\begin{equation}\n  E = mc^2\n\end{equation}``` shown as a
-// teaching example). Anyone who wants math rendered should use ```math.
-const MATH_FENCE_LANGUAGES = new Set(['math'])
-
-function isMathFence(language: string): boolean {
-  return MATH_FENCE_LANGUAGES.has(language.toLowerCase())
-}
-
-function normalizeFenceBlocks(text: string): string {
-  const sourceLines = text.split('\n')
-  const out: string[] = []
-  let index = 0
-
-  while (index < sourceLines.length) {
-    const line = sourceLines[index] || ''
+  for (let index = 0; index < lines.length; index += 1) {
+    const line = lines[index]
     const match = line.match(FENCE_LINE_RE)
 
     if (!match) {
-      out.push(line)
-      index += 1
+      proseLines.push(line)
 
       continue
     }
 
-    const indent = match[1] || ''
-    const marker = match[2] || '```'
-    const infoRaw = (match[3] || '').trim()
-    const languageToken = infoRaw.split(/\s+/, 1)[0] || ''
-    const language = sanitizeLanguageTag(languageToken)
-    const openerValid = !infoRaw || Boolean(language)
+    const [, prefix, list = '', marker, raw] = match
+    const info = raw.trim()
+    const language = sanitizeLanguageTag(info)
 
-    if (!openerValid) {
-      out.push(`${indent}${infoRaw}`.trimEnd())
-      index += 1
+    if (marker[0] === '`' && info.includes('`')) {
+      proseLines.push(prefix + list + raw)
 
       continue
     }
 
-    const closeIndex = findClosingFence(sourceLines, index, marker)
-    const bodyLines = sourceLines.slice(index + 1, closeIndex === -1 ? sourceLines.length : closeIndex)
-    const body = bodyLines.join('\n')
+    const invalidInfo = Boolean(info && !language)
+    const quoteDepth = prefix.split('>').length - 1
+    let end = index + 1
+    let closed = false
 
-    if (closeIndex !== -1 && !body.trim()) {
-      index = closeIndex + 1
+    for (; end < lines.length; end += 1) {
+      const candidate = lines[end]
 
-      continue
-    }
+      if (quoteDepth) {
+        const container = candidate.match(/^[ \t]*(?:>[ \t]*)*/)?.[0] ?? ''
 
-    if (closeIndex !== -1 && LOCAL_PREVIEW_ONLY_RE.test(body.trim())) {
-      index = closeIndex + 1
+        if (container.split('>').length - 1 < quoteDepth) {
+          break
+        }
+      }
 
-      continue
-    }
+      const close = candidate.match(FENCE_LINE_RE)
 
-    if (closeIndex !== -1 && isUrlOnlyBlock(bodyLines)) {
-      extend(out, bodyLines)
-      index = closeIndex + 1
-
-      continue
-    }
-
-    if (closeIndex === -1) {
-      if (!body.trim()) {
-        index += 1
-
+      if (!close) {
         continue
       }
 
-      if (isLikelyProseFence(infoRaw, body)) {
-        pushProseFence(out, indent, infoRaw, bodyLines)
-      } else if (isMathFence(language)) {
-        // Streaming math fence — rewrite the language tag to "math".
-        // remark-math + rehype-katex pick up ```math fenced blocks via
-        // the language-math class on the resulting <code> element. We
-        // keep the fence intact (instead of converting to $$..$$) so
-        // any literal `$$` characters in the body don't collide with
-        // an outer math wrapper. No close emitted yet — streaming.
-        out.push(`${indent}${marker}math`)
-        extend(out, bodyLines)
-      } else {
-        out.push(`${indent}${marker}${language}`)
-        extend(out, bodyLines)
+      // A malformed URL opener must not consume the next named block.
+      if (invalidInfo && close[4].trim()) {
+        break
       }
 
-      break
+      if (
+        !close[2] &&
+        !close[4].trim() &&
+        close[3][0] === marker[0] &&
+        close[3].length >= marker.length &&
+        close[1].split('>').length - 1 === quoteDepth
+      ) {
+        closed = true
+        break
+      }
     }
 
-    if (isLikelyProseFence(infoRaw, body)) {
-      pushProseFence(out, indent, infoRaw, bodyLines)
-      index = closeIndex + 1
+    const bodyLines = lines.slice(index + 1, end)
+    const body = bodyLines.join('\n')
+    index = closed ? end : end - 1
+
+    if (invalidInfo || isLikelyProseFence(info, body, { closed })) {
+      if (info) {
+        proseLines.push(prefix + list + info)
+      }
+      extend(proseLines, bodyLines)
 
       continue
     }
 
-    if (isMathFence(language)) {
-      // Closed math fence — rewrite the language tag to "math" so
-      // rehype-katex's language-math class detection picks it up.
-      // Body stays untouched (no $$..$$ rewrite) so authors can write
-      // arbitrary LaTeX including `$$display$$` markers without them
-      // colliding with our wrapper. Without this rewrite the block
-      // would render as a syntax-highlighted "latex" code listing.
-      out.push(`${indent}${marker}math`)
-      extend(out, bodyLines)
-      out.push(`${indent}${marker}`)
-      index = closeIndex + 1
+    if (!body.trim()) {
+      continue
+    }
+
+    // A standalone preview link in a bare fence is a known malformed
+    // response. Named fences can legitimately contain literal URL samples.
+    if (!info && closed && LOCAL_PREVIEW_ONLY_RE.test(body.trim())) {
+      continue
+    }
+
+    if (!info && closed && isUrlOnlyBlock(bodyLines)) {
+      extend(proseLines, bodyLines)
 
       continue
     }
 
-    out.push(`${indent}${marker}${language}`)
-    extend(out, bodyLines)
-    out.push(`${indent}${marker}`)
-    index = closeIndex + 1
+    flushProse()
+    // Keep the actual closer (including its indentation and container).
+    // Normalizing the language also routes `math` through remark-math.
+    const opener = prefix + list + marker + language + (line.endsWith('\r') ? '\r' : '')
+    const closer = closed ? '\n' + lines[end] : ''
+    segments.push({ isFence: true, text: opener + '\n' + body + closer })
   }
 
-  return out.join('\n')
+  flushProse()
+
+  return segments
 }
 
 export function preprocessMarkdown(text: string): string {
   const cleaned = text.replace(REASONING_BLOCK_RE, '').replace(PREVIEW_MARKER_RE, '')
-  const scrubbed = scrubBacktickNoise(cleaned)
-  const normalizedFences = normalizeFenceBlocks(scrubbed)
-  const strippedEmptyFences = stripEmptyFenceBlocks(normalizedFences)
 
-  return strippedEmptyFences
-    .split(CODE_FENCE_SPLIT_RE)
-    .map(part => {
-      // Fence blocks pass through untouched.
-      if (/^(?:```|~~~)/.test(part)) {
-        return part
+  return splitMarkdownFenceSegments(cleaned)
+    .map(segment => {
+      // Closed and streaming fence blocks pass through untouched.
+      if (segment.isFence) {
+        return segment.text
       }
 
-      // Whitespace-only segments (e.g. the `\n\n` between two adjacent
+      const part = scrubBacktickNoise(segment.text)
+
+      // Whitespace-only segments (e.g. the blank line between two adjacent
       // fences) must NOT go through stripPreviewTargets — its internal
       // .trim() would collapse them to '' and glue the surrounding
       // fences together, producing things like ``````math which the
@@ -526,6 +400,5 @@ export function preprocessMarkdown(text: string): string {
 
       return leading + transformed + trailing
     })
-    .join('')
-    .replace(/[ \t]+\n/g, '\n')
+    .join('\n')
 }
