@@ -557,14 +557,19 @@ it('withdraw unknown + a read still accepted: “couldn’t confirm”, and With
   expect(screen.getByRole('button', { name: 'Withdraw permission' })).toBeTruthy()
 })
 
-it('shows a Bot API app’s permission without Withdraw, and never says messages stop', async () => {
+it('offers Withdraw for a Bot API app once 0630 is live, keeps the dialog neutral, and never says messages stop', async () => {
   const descriptor = { ...app, bot: { ...app.bot!, transport_mode: 'bot_api' as const } }
   render(frame(descriptor, baseSnapshot, true))
   await openPermissions()
 
   expect(await screen.findByText('Allowed')).toBeTruthy()
   expect(screen.getByText('Messages you send in the chat reach Zed whether or not this is allowed.')).toBeTruthy()
-  expect(screen.queryByRole('button', { name: 'Withdraw permission' })).toBeNull()
+  const withdrawBtn = screen.getByRole('button', { name: 'Withdraw permission' })
+  expect(withdrawBtn).toBeTruthy()
+  fireEvent.click(withdrawBtn)
+  const dialog = await screen.findByRole('dialog')
+  expect(dialog.textContent).toContain('Messages you send in the chat still reach Zed.')
+  expect(dialog.textContent).not.toContain('won’t open new pages')
 })
 
 it('sends nothing when the account, room or app changes between the dialog and Confirm', async () => {

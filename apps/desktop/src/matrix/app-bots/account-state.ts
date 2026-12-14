@@ -20,12 +20,11 @@ import type { MatrixAppConnection, MatrixAppDisconnectResult } from '../../../sh
 import type { AppBotSetupReach } from './setup-reach'
 
 /**
- * Plan §4.3: for a Bot API app, withdrawing the chat permission is honest only once the platform
- * refuses signed pages after withdrawal (migration 0630). Until the coordinator verifies 0630 live
- * in production, Bot API apps show their permission state without the Withdraw action. This is the
- * one predicate to flip; it reads the declared transport, never an app's identity.
+ * Plan §4.3: for a Bot API app, withdrawing the chat permission is honest once the platform
+ * refuses signed v2 pages after withdrawal (migration 0630, live in production as of 2026-12-13).
+ * This predicate reads the declared transport, never an app's identity.
  */
-export const BOT_API_WITHDRAW_ENFORCED = false
+export const BOT_API_WITHDRAW_ENFORCED = true
 
 /**
  * R3-A3: the sentence that new pages stop opening after a withdrawal (`manage.permission.withdrawn.v2`)
