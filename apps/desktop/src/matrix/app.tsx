@@ -8484,6 +8484,9 @@ function MatrixRoster({
     snapshot.state
   ])
 
+  // People can be found by @name here (the alias directory is reachable): New's Add contacts and the foot's.
+  const canAddContacts = Boolean(snapshot.domainEnabled && window.atumMatrix?.aliases)
+
   return (
     <aside
       className="atum-sidebar relative flex h-full w-(--atum-l-roster) shrink-0 flex-col overflow-hidden [-webkit-app-region:no-drag]"
@@ -8523,24 +8526,9 @@ function MatrixRoster({
           }
           value={query}
         />
-        {/* Chat preferences: Settings › Screens › Chat, left of the plus (owner 2026-12-12). */}
-        {onOpenSettings && (
-          <MatrixScreenPreferencesButton data-atum-roster-settings label={t.atum.nav.settings} onOpen={onOpenSettings} />
-        )}
-        {/* Personal Contacts beside New (parity §6); nothing at all while the feature is off or outside Personal Chats. */}
-        <PersonalContactsButton
-          active={personalContactsActive}
-          disabled={snapshot.state !== 'ready'}
-          onConversationCreated={onConversationCreated}
-          onOpenRoom={roomId => {
-            onNavigate()
-            closeDrawer()
-            void runMatrixCommand({ kind: 'select', roomId }).catch(fail)
-          }}
-          snapshot={snapshot}
-        />
+        {/* Search (its filter inside) and New, nothing else: the other controls sit in the foot (owner 2026-12-14). */}
         <MatrixStartChatButton
-          canFindPeople={Boolean(snapshot.domainEnabled && window.atumMatrix?.aliases)}
+          canFindPeople={canAddContacts}
           disabled={snapshot.state !== 'ready'}
           onCreate={kind => setCreating({ kind })}
         />
@@ -8652,19 +8640,40 @@ function MatrixRoster({
           {coverage.filter(Boolean).join(' · ')}
         </p>}
       </div>
-      {/* The left panel's foot (layout r2 E, owner 2026-11-24): Add friends. Chat preferences moved to the search row
-          (owner 2026-12-12), so the foot shows only when there is a friend to add. */}
-      {snapshot.domainEnabled && window.atumMatrix?.aliases && (
+      {/* The left panel's foot (layout r2 E; owner 2026-12-14): Contacts and Add contacts as icons on the left, Chat
+          preferences (Settings › Screens › Chat) anchored bottom-right. Contacts renders nothing while the feature is
+          off or outside Personal Chats. */}
+      {(onOpenSettings || personalContactsActive || canAddContacts) && (
         <div className="atum-panel-foot" data-atum-roster-foot>
-          <button
-            className="atum-panel-foot-action"
+          <PersonalContactsButton
+            active={personalContactsActive}
             disabled={snapshot.state !== 'ready'}
-            onClick={() => setCreating({ kind: 'friend' })}
-            type="button"
-          >
-            <UserPlus aria-hidden className="size-4" />
-            {createCopy.addFriendTitle}
-          </button>
+            onConversationCreated={onConversationCreated}
+            onOpenRoom={roomId => {
+              onNavigate()
+              closeDrawer()
+              void runMatrixCommand({ kind: 'select', roomId }).catch(fail)
+            }}
+            snapshot={snapshot}
+          />
+          {canAddContacts && (
+            <Tip label={createCopy.addFriendTitle}>
+              <button
+                aria-label={createCopy.addFriendTitle}
+                className="ak-iconbtn shrink-0 disabled:opacity-45"
+                data-atum-roster-add-contacts=""
+                data-icon-only
+                disabled={snapshot.state !== 'ready'}
+                onClick={() => setCreating({ kind: 'friend' })}
+                type="button"
+              >
+                <UserPlus aria-hidden className="ak-icon" />
+              </button>
+            </Tip>
+          )}
+          {onOpenSettings && (
+            <MatrixScreenPreferencesButton data-atum-roster-settings label={t.atum.nav.settings} onOpen={onOpenSettings} />
+          )}
         </div>
       )}
       {compact && <span className="sr-only">{copy.title}</span>}

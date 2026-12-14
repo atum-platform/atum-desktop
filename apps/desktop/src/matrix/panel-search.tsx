@@ -75,7 +75,10 @@ export function MatrixPanelSearch({
   )
 }
 
-/** Zone D's row: the search, then the screen's quick buttons (its plus), on the panel's 8 px gutter. */
+/**
+ * Zone D's row: the search (its filter inside the field) and the screen's plus, nothing else, on the panel's 8 px
+ * gutter. Every other screen control sits in the panel's foot (owner 2026-12-14).
+ */
 export function MatrixPanelSearchRow({ children, className, ...props }: ComponentProps<'div'> & { children: ReactNode }) {
   return (
     <div className={cn('flex shrink-0 items-center gap-1.5 px-2 pt-1 pb-2', className)} data-atum-panel-search-row="" {...props}>
@@ -85,9 +88,9 @@ export function MatrixPanelSearchRow({ children, className, ...props }: Componen
 }
 
 /**
- * A screen's own preferences (Settings › Screens › this screen) in zone D's row: after the search field,
- * immediately left of the screen's plus, which stays rightmost (owner 2026-12-12). It wears sliders; the gear is the
- * account's global Settings alone (the rail's avatar menu and ⌘,).
+ * A screen's own preferences (Settings › Screens › this screen), anchored bottom-right in every screen's left panel
+ * foot (`.atum-panel-foot`), after the foot's secondary actions (owner 2026-12-14; it sat on the search row from
+ * 2026-12-12). It wears sliders; the gear is the account's global Settings alone (the rail's avatar menu and ⌘,).
  */
 export function MatrixScreenPreferencesButton({ label, onOpen, ...props }: Omit<ComponentProps<'button'>, 'aria-label' | 'children' | 'className' | 'onClick' | 'type'> & {
   label: string
@@ -97,7 +100,7 @@ export function MatrixScreenPreferencesButton({ label, onOpen, ...props }: Omit<
     <Tip label={label}>
       <button
         aria-label={label}
-        className="ak-iconbtn shrink-0 disabled:opacity-45"
+        className="ak-iconbtn ms-auto shrink-0 disabled:opacity-45"
         data-atum-screen-preferences=""
         data-icon-only
         onClick={onOpen}

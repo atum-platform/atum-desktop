@@ -269,8 +269,8 @@ export function MatrixDriveSidebar({
         <span className="flex-1" />
         {titleBarAction}
       </div>
-      {/* D: Drive's search (it lists matches in the page), Drive preferences, then New, rightmost (layout r2 D, §4;
-          owner 2026-12-12). */}
+      {/* D: Drive's search (it lists matches in the page), then New, rightmost (layout r2 D, §4); Drive preferences
+          sit in the foot (owner 2026-12-14). */}
       <MatrixPanelSearchRow data-matrix-drive-search-row>
         <MatrixPanelSearch
           data-matrix-drive-search
@@ -278,9 +278,6 @@ export function MatrixDriveSidebar({
           onValueChange={next => $matrixDriveQuery.set(next)}
           value={query}
         />
-        {onOpenSettings && (
-          <MatrixScreenPreferencesButton data-matrix-drive-settings label={plus.settings} onOpen={onOpenSettings} />
-        )}
         <MatrixPlusMenu items={plusItems} label={plus.newMenu} screen="drive" />
       </MatrixPanelSearchRow>
       {/* Finder's sidebar on the roster panel itself: Recents, the Drive's own folders as Favorites
@@ -313,11 +310,11 @@ export function MatrixDriveSidebar({
           })}
         </div>
       </nav>
-      {/* The left panel's foot (layout r2 E, owner 2026-11-24): storage. Drive preferences moved to the search row
-          (owner 2026-12-12), so the foot shows only with storage to show. */}
-      {quota && quota.total > 0 && (
+      {/* The left panel's foot (layout r2 E; owner 2026-12-14): storage on the left, Drive preferences (Settings ›
+          Screens › Drive) anchored bottom-right. */}
+      {((quota && quota.total > 0) || onOpenSettings) && (
         <div className="atum-panel-foot" data-matrix-drive-foot>
-          <div className="flex min-w-0 flex-1 flex-col gap-1 px-2" data-matrix-drive-storage={quota.state}>
+          {quota && quota.total > 0 && <div className="flex min-w-0 flex-1 flex-col gap-1 px-2" data-matrix-drive-storage={quota.state}>
             <span className="truncate text-xs text-(--atum-ink-muted)">
               {plus.storage(formatDriveSize(quota.used, locale, quota.total), formatDriveSize(quota.total, locale))}
             </span>
@@ -333,7 +330,10 @@ export function MatrixDriveSidebar({
                 style={{ width: `${Math.min(100, Math.max(2, (quota.used / quota.total) * 100))}%` }}
               />
             </span>
-          </div>
+          </div>}
+          {onOpenSettings && (
+            <MatrixScreenPreferencesButton data-matrix-drive-settings label={plus.settings} onOpen={onOpenSettings} />
+          )}
         </div>
       )}
     </aside>

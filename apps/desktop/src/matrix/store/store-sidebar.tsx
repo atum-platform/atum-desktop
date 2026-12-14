@@ -149,13 +149,10 @@ export function MatrixStoreSidebar({
         <span className="flex-1" />
         {titleBarAction}
       </div>
+      {/* Search alone: no plus, you create nothing in the Store (layout r2 §5, owner 2026-11-24); Discover preferences
+          sit in the foot (owner 2026-12-14). */}
       <MatrixPanelSearchRow>
         <MatrixPanelSearch label={copy.search} onValueChange={onQueryChange} type="search" value={query} />
-        {/* Discover preferences (owner 2026-12-12). No plus here: you create nothing in the Store (layout r2 §5,
-            owner 2026-11-24). */}
-        {onOpenSettings && (
-          <MatrixScreenPreferencesButton data-matrix-store-settings label={foot.settings} onOpen={onOpenSettings} />
-        )}
       </MatrixPanelSearchRow>
       {/* Atum Kit Store board: the shelves sit on the roster panel itself, a hairline between rows,
           never inside a card of their own. */}
@@ -165,14 +162,19 @@ export function MatrixStoreSidebar({
         {shelfRow(STORE_SIDEBAR_YOURS)}
       </nav>
       <span className="flex-1" />
-      {/* The left panel's foot (layout r2 E, owner 2026-11-24): Top up. Never the balance: it shows inside the top-up.
-          Discover preferences moved to the search row (owner 2026-12-12). */}
-      {onTopUp && (
+      {/* The left panel's foot (layout r2 E; owner 2026-12-14): Top up on the left (never the balance: it shows inside
+          the top-up), Discover preferences (Settings › Screens › Discover) anchored bottom-right. */}
+      {(onTopUp || onOpenSettings) && (
         <div className="atum-panel-foot" data-matrix-store-foot>
-          <button className="atum-panel-foot-action" data-matrix-store-topup onClick={onTopUp} type="button">
-            <ProtonMark />
-            {foot.topUp}
-          </button>
+          {onTopUp && (
+            <button className="atum-panel-foot-action" data-matrix-store-topup onClick={onTopUp} type="button">
+              <ProtonMark />
+              {foot.topUp}
+            </button>
+          )}
+          {onOpenSettings && (
+            <MatrixScreenPreferencesButton data-matrix-store-settings label={foot.settings} onOpen={onOpenSettings} />
+          )}
         </div>
       )}
     </aside>
