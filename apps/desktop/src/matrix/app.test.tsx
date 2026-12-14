@@ -92,6 +92,13 @@ const COMPOSER = /^Message /
 /** A call source for the fixture's window (MatrixRTC D3); calls are off when unset, as in production. */
 let fixtureCalls: CallExperienceSource | undefined
 const THREAD_COMPOSER = 'Reply'
+
+/** A message's options open from its "…" beside the bubble: there is no bar of buttons on hover. */
+function chooseMessageOption(message: HTMLElement, name: string) {
+  fireEvent.keyDown(message.querySelector<HTMLElement>('[data-matrix-message-more] button')!, { key: 'Enter' })
+  fireEvent.click(screen.getByRole('menuitem', { name }))
+}
+
 /** An ordinary message's own composer transaction (`MATRIX_COMPOSER_SEND_TXN`). */
 const TXN = expect.stringMatching(/^atum-m-[A-Za-z0-9-]{8,57}$/)
 
@@ -1927,7 +1934,7 @@ describe('isolated Matrix composition', () => {
     f.emit({ ...state, messages: [answer] })
     await waitFor(() => expect(window.document.querySelector('[data-matrix-message-id="$moon-answer"]')).toBeTruthy())
     const message = window.document.querySelector<HTMLElement>('[data-matrix-message-id="$moon-answer"]')!
-    fireEvent.click(within(message).getByRole('button', { name: 'Reply' }))
+    chooseMessageOption(message, 'Reply')
     await waitFor(() =>
       expect(window.document.querySelector('[data-matrix-composer-context="reply"]')?.textContent).toContain('Moon')
     )
@@ -1950,7 +1957,7 @@ describe('isolated Matrix composition', () => {
     f.emit({ ...state, messages: [answer, human] })
     await waitFor(() => expect(window.document.querySelector('[data-matrix-message-id="$linh-question"]')).toBeTruthy())
     const humanMessage = window.document.querySelector<HTMLElement>('[data-matrix-message-id="$linh-question"]')!
-    fireEvent.click(within(humanMessage).getByRole('button', { name: 'Reply' }))
+    chooseMessageOption(humanMessage, 'Reply')
     fireEvent.change(composer, { target: { value: '@Moon what do you think?' } })
     expect(await screen.findByText("Moon won't see the message you're replying to.")).toBeTruthy()
     expect(screen.getByRole('button', { name: 'Ask Moon about this' })).toBeTruthy()
@@ -1966,7 +1973,7 @@ describe('isolated Matrix composition', () => {
       )
     )
 
-    fireEvent.click(within(humanMessage).getByRole('button', { name: 'Reply' }))
+    chooseMessageOption(humanMessage, 'Reply')
     fireEvent.change(composer, { target: { value: '@Moon use this context' } })
     fireEvent.click(await screen.findByRole('button', { name: 'Ask Moon about this' }))
     expect(await screen.findByText(/Moon will see this quoted message/)).toBeTruthy()
@@ -7723,7 +7730,7 @@ describe('isolated Matrix composition', () => {
     const line = await screen.findByText(matrixActionCopy.en.replyQuoteUnreadable)
     expect(line.closest('[data-matrix-notice]')).toBeTruthy()
     // Status, not an answer: no toolbar offers to ask the held reply again without its quote.
-    expect(line.closest('[data-matrix-message-id]')!.querySelector('[data-matrix-message-toolbar]')).toBeNull()
+    expect(line.closest('[data-matrix-message-id]')!.querySelector('[data-matrix-message-more]')).toBeNull()
 
     // The held reply is still unanswered: Retry runs it in place, where its quote is read again.
     openMessageActions()
@@ -7791,7 +7798,7 @@ describe('isolated Matrix composition', () => {
     expect(view.container.querySelector('[data-matrix-answer-actions]')).toBeNull()
 
     const toolbar = view.container.querySelector<HTMLElement>(
-      '[data-matrix-message-id="$answer"] [data-matrix-message-toolbar]'
+      '[data-matrix-message-id="$answer"] [data-matrix-message-more]'
     )!
 
     expect(within(toolbar).queryByRole('button', { name: 'Copy' })).toBeNull()
@@ -10801,7 +10808,7 @@ describe('isolated Matrix composition', () => {
     const row = interim.closest<HTMLElement>('[data-matrix-message-id="$interim"]')!
     expect(row.querySelector('.matrix-chat-bubble')).toBeTruthy()
     // An interim remark is not the answer: no toolbar (reply, retry, read aloud) offers itself on it.
-    expect(row.querySelector('[data-matrix-message-toolbar]')).toBeNull()
+    expect(row.querySelector('[data-matrix-message-more]')).toBeNull()
     expect(view.container.querySelector('[data-matrix-agent-typing]')).toBeNull()
   })
 
@@ -14811,15 +14818,15 @@ describe("Home's chat (launch night, second wave)", () => {
     expect(root('$f').querySelector('[data-matrix-file-card] [data-matrix-bubble-meta] time')).toBeTruthy()
   })
 
-  const answerToolbar = (container: HTMLElement) =>
-    container.querySelector<HTMLElement>('[data-matrix-message-id="$a"] [data-matrix-message-toolbar]')!
+  const answerMore = (container: HTMLElement) =>
+    container.querySelector<HTMLElement>('[data-matrix-message-id="$a"] [data-matrix-message-more]')!
 
   const openAnswerMenu = (container: HTMLElement) =>
-    fireEvent.keyDown(answerToolbar(container).querySelector('[data-matrix-answer-menu]')!, { key: 'Enter' })
+    fireEvent.keyDown(answerMore(container).querySelector('[data-matrix-answer-menu]')!, { key: 'Enter' })
 
-  it('draws an answer like a normal chat message: no row under it, the toolbar on hover (owner 11-18)', async () => {
+  it('draws an answer like a normal chat message: no row under it, only a "…" beside it (owner 12-14)', async () => {
     const { view } = await openChat()
-    const toolbar = answerToolbar(view.container)
+    const more = answerMore(view.container)
     const answer = view.container.querySelector<HTMLElement>('[data-matrix-message-id="$a"]')!
 
     expect(view.container.querySelector('[data-matrix-answer-actions]')).toBeNull()
@@ -14828,13 +14835,24 @@ describe("Home's chat (launch night, second wave)", () => {
     // Its time sits inside its bubble, bottom right, as a person's does (Telegram, owner 11-18).
     expect(answer.querySelector('.matrix-chat-bubble > [data-matrix-bubble-meta] time')).toBeTruthy()
     expect(answer.querySelector('[data-matrix-run-time]')).toBeNull()
-    expect(toolbar.dataset.matrixMessageToolbar).toBe('corner')
-    expect(toolbar.classList.contains('opacity-0')).toBe(true)
-    expect(toolbar.classList.contains('group-hover/message:opacity-100')).toBe(true)
-    expect(toolbar.classList.contains('focus-within:opacity-100')).toBe(true)
-    expect(within(toolbar).getByRole('button', { name: 'Reply' }).tabIndex).toBe(0)
-    expect(within(toolbar).queryByRole('button', { name: 'Retry' })).toBeNull()
-    expect(within(toolbar).queryByRole('button', { name: 'Copy' })).toBeNull()
+    // Beside the bubble, at its first line, always there: no hover-only bar of buttons.
+    expect(more.dataset.matrixMessageMore).toBe('start')
+    expect(more.parentElement!.querySelector(':scope > [data-matrix-bubble-column]')).toBeTruthy()
+    expect(answer.querySelector('[data-matrix-message-toolbar]')).toBeNull()
+    expect(more.classList.contains('opacity-0')).toBe(false)
+    expect(more.classList.contains('pointer-events-none')).toBe(false)
+    expect(within(more).getAllByRole('button')).toHaveLength(1)
+    expect(more.querySelector<HTMLElement>('[data-matrix-answer-menu]')!.tabIndex).toBe(0)
+    expect(within(answer).queryByRole('button', { name: 'Reply' })).toBeNull()
+    // Your own bubble has the same bare "…" beside it, level with its middle.
+    const own = view.container.querySelector<HTMLElement>('[data-matrix-message-id="$q"] [data-matrix-message-more]')!
+    expect(own.dataset.matrixMessageMore).toBe('center')
+    expect(own.parentElement!.querySelector(':scope > [data-matrix-bubble-column]')).toBeTruthy()
+    expect(within(own).getAllByRole('button')).toHaveLength(1)
+    // Reply, Forward and the rest are in the "…".
+    openAnswerMenu(view.container)
+    expect(screen.getByRole('menuitem', { name: 'Reply' })).toBeTruthy()
+    expect(screen.getByRole('menuitem', { name: 'Copy' })).toBeTruthy()
   })
 
   it("asks an answer's question again and copies it from the answer's menu", async () => {
@@ -16182,9 +16200,22 @@ describe("Home's chat (launch night, second wave)", () => {
     )
 
     const row = (id: string) => view.container.querySelector<HTMLElement>(`[data-matrix-message-id="${id}"]`)!
-    await waitFor(() => expect(row('$photo').querySelector('[data-matrix-forward]')).not.toBeNull())
+
+    // Forward lives in each message's "…".
+    const forwardOffered = async (id: string) => {
+      fireEvent.keyDown(row(id).querySelector<HTMLElement>('[data-matrix-message-more] button')!, { key: 'Enter' })
+      const menu = await screen.findByRole('menu')
+      const offered = menu.querySelector('[data-matrix-forward-item]') !== null
+      fireEvent.keyDown(menu, { key: 'Escape' })
+      await waitFor(() => expect(screen.queryByRole('menu')).toBeNull())
+
+      return offered
+    }
+
+    await waitFor(() => expect(row('$photo').querySelector('[data-matrix-message-more] button')).not.toBeNull())
+    expect(await forwardOffered('$photo')).toBe(true)
     expect(within(row('$video')).getByRole('button', { name: 'Play video' })).toBeTruthy()
-    expect(row('$video').querySelector('[data-matrix-forward]')).toBeNull()
+    expect(await forwardOffered('$video')).toBe(false)
   })
 
   it('stages anything else from the Photos picker as an ordinary file, unprepared', async () => {
@@ -17996,10 +18027,10 @@ describe("Home's chat (launch night, second wave)", () => {
       await openChat(groupChat([decision], { threads }))
 
       expect(screen.queryByRole('button', { name: 'Open threads' })).toBeNull()
-      const starters = within(root('$decision')).getAllByRole('button', { name: 'Reply in thread' })
-      expect(starters).toHaveLength(1)
+      // Reply in thread lives in the message's "…", not on a bar beside it.
+      expect(within(root('$decision')).queryByRole('button', { name: 'Reply in thread' })).toBeNull()
       expect(root('$response')).toBeNull()
-      fireEvent.click(starters[0]!)
+      chooseMessageOption(root('$decision'), 'Reply in thread')
       fireEvent.click(await screen.findByRole('button', { name: 'Close threads' }))
 
       fireEvent.click(within(root('$decision')).getByRole('button', { name: /^1 reply, Last reply / }))
@@ -18018,7 +18049,9 @@ describe("Home's chat (launch night, second wave)", () => {
 
     it('leaves the thread action out of an assistant DM', async () => {
       await openChat(ready)
-      expect(screen.queryByRole('button', { name: 'Reply in thread' })).toBeNull()
+      fireEvent.keyDown(root('$a').querySelector<HTMLElement>('[data-matrix-message-more] button')!, { key: 'Enter' })
+      expect(await screen.findByRole('menuitem', { name: 'Reply' })).toBeTruthy()
+      expect(screen.queryByRole('menuitem', { name: 'Reply in thread' })).toBeNull()
     })
 
     it('opens a human group pin in read-only mode after demotion', async () => {
@@ -18077,11 +18110,12 @@ describe("Home's chat (launch night, second wave)", () => {
         })
       )
 
-      // The quick reactions, from the message's own toolbar.
-      fireEvent.click(within(root('$g1')).getByRole('button', { name: 'React' }))
+      // The quick reactions, from the message's "…" (no React button beside the bubble).
+      expect(within(root('$g1')).queryByRole('button', { name: 'React' })).toBeNull()
+      fireEvent.keyDown(root('$g1').querySelector<HTMLElement>('[data-matrix-message-more] button')!, { key: 'Enter' })
       const picker = await screen.findByRole('group', { name: 'React' })
-      expect(within(picker).getByRole('button', { name: 'React with 👍' }).getAttribute('aria-pressed')).toBe('true')
-      fireEvent.click(within(picker).getByRole('button', { name: 'React with 😂' }))
+      expect(within(picker).getByRole('menuitemcheckbox', { name: 'React with 👍' }).getAttribute('aria-checked')).toBe('true')
+      fireEvent.click(within(picker).getByRole('menuitemcheckbox', { name: 'React with 😂' }))
       await waitFor(() =>
         expect(command).toHaveBeenCalledWith({
           kind: 'react',
@@ -18102,14 +18136,14 @@ describe("Home's chat (launch night, second wave)", () => {
       )
       const box = () => screen.getByRole('textbox', { name: COMPOSER }) as HTMLTextAreaElement
 
-      fireEvent.click(within(root('$g1')).getByRole('button', { name: 'Reply' }))
+      chooseMessageOption(root('$g1'), 'Reply')
       const bar = () => window.document.querySelector<HTMLElement>('[data-matrix-composer-context="reply"]')
       expect(within(bar()!).getByText('Replying to Linh')).toBeTruthy()
       expect(within(bar()!).getByText('Thoughts by Friday?')).toBeTruthy()
       fireEvent.keyDown(box(), { key: 'Escape' })
       expect(bar()).toBeNull()
 
-      fireEvent.click(within(root('$g1')).getByRole('button', { name: 'Reply' }))
+      chooseMessageOption(root('$g1'), 'Reply')
       fireEvent.change(box(), { target: { value: 'Love it' } })
       fireEvent.click(screen.getByRole('button', { name: 'Send' }))
       await waitFor(() =>
@@ -18118,16 +18152,15 @@ describe("Home's chat (launch night, second wave)", () => {
       await waitFor(() => expect(bar()).toBeNull())
 
       // × ends a reply too.
-      fireEvent.click(within(root('$g1')).getByRole('button', { name: 'Reply' }))
+      chooseMessageOption(root('$g1'), 'Reply')
       fireEvent.click(within(bar()!).getByRole('button', { name: 'Cancel reply' }))
       expect(bar()).toBeNull()
     })
 
     it("replies to your assistant's answer with the answer's words as context", async () => {
       const { bridge } = await openChat()
-      const actions = root('$a').querySelector<HTMLElement>('[data-matrix-message-toolbar]')!
 
-      fireEvent.click(within(actions).getByRole('button', { name: 'Reply' }))
+      chooseMessageOption(root('$a'), 'Reply')
       expect(screen.getByText('Replying to Atum')).toBeTruthy()
       fireEvent.change(screen.getByRole('textbox', { name: COMPOSER }), {
         target: { value: 'Make it two days' }
@@ -18273,8 +18306,13 @@ describe("Home's chat (launch night, second wave)", () => {
 
     it('offers react, report, edit and delete on plain messages in a plain group', async () => {
       await openChat(plainGroup(false))
-      expect(within(root('$g1')).getByRole('button', { name: 'React' })).toBeTruthy()
+      // Someone else's bubble: one bare "…" beside it, in the bubble's own row.
+      const more = root('$g1').querySelector<HTMLElement>('[data-matrix-message-more]')!
+      expect(more.dataset.matrixMessageMore).toBe('center')
+      expect(more.previousElementSibling!.hasAttribute('data-matrix-bubble-column')).toBe(true)
       fireEvent.keyDown(root('$g1').querySelector<HTMLButtonElement>('[data-matrix-report-message]')!, { key: 'Enter' })
+      expect(screen.getByRole('group', { name: 'React' })).toBeTruthy()
+      expect(screen.getByRole('menuitem', { name: 'Reply' })).toBeTruthy()
       expect(screen.getByRole('menuitem', { name: 'Report' })).toBeTruthy()
       fireEvent.keyDown(screen.getByRole('menuitem', { name: 'Report' }), { key: 'Escape' })
       fireEvent.keyDown(root('$g5').querySelector<HTMLButtonElement>('[data-matrix-message-actions]')!, {
@@ -18286,13 +18324,14 @@ describe("Home's chat (launch night, second wave)", () => {
 
     it('offers no react, report or edit on a plaintext message in an encrypted group', async () => {
       await openChat(plainGroup(true))
-      expect(within(root('$g1')).queryByRole('button', { name: 'React' })).toBeNull()
+      expect(root('$g1').querySelector('[data-matrix-message-more]')).toBeNull()
       expect(root('$g1').querySelector('[data-matrix-report-message]')).toBeNull()
-      expect(within(root('$g5')).queryByRole('button', { name: 'React' })).toBeNull()
-      // The own message keeps only Copy: no Edit, no Delete.
+      // The own message keeps only Copy: no reactions, no Reply, no Edit, no Delete.
       fireEvent.keyDown(root('$g5').querySelector<HTMLButtonElement>('[data-matrix-message-actions]')!, {
         key: 'Enter'
       })
+      expect(screen.queryByRole('group', { name: 'React' })).toBeNull()
+      expect(screen.queryByRole('menuitem', { name: 'Reply' })).toBeNull()
       expect(screen.queryByRole('menuitem', { name: 'Edit' })).toBeNull()
       expect(screen.queryByRole('menuitem', { name: 'Delete' })).toBeNull()
     })
@@ -18308,8 +18347,7 @@ describe("Home's chat (launch night, second wave)", () => {
       )
 
       expect(within(root('$d')).getByText('Message deleted')).toBeTruthy()
-      expect(within(root('$d')).queryByRole('button', { name: 'React' })).toBeNull()
-      expect(within(root('$d')).queryByRole('button', { name: 'Reply' })).toBeNull()
+      expect(root('$d').querySelector('[data-matrix-message-more]')).toBeNull()
       expect(within(root('$e')).getByText('edited')).toBeTruthy()
       const quote = root('$t').querySelector<HTMLElement>('[data-matrix-reply-quote]')!
       expect(within(quote).getByText(/In a thread/)).toBeTruthy()
