@@ -131,13 +131,15 @@ export function CompanyWorkHostPanel({
 
     try {
       // Drain at the old floor first; acceptance only ever follows a completed drain (§4.4, R4-2).
-      const drained = floor?.drainRequired ? await bridge.drainPersonalFloor() : floor
+      const drained = await bridge.drainPersonalFloor()
 
-      if (drained?.drainRequired) {
+      if (!drained || drained.drainRequired !== false || drained.companyHost !== false ||
+          drained.cutoffPending !== false || drained.routeEpoch === null ||
+          drained.minimumAcceptanceEpoch === null || drained.routeEpoch < drained.minimumAcceptanceEpoch) {
         throw new Error('drain_incomplete')
       }
 
-      await bridge.acceptPersonalFloor()
+      if (drained.freshAcceptanceRequired) {await bridge.acceptPersonalFloor()}
       onRefresh()
     } catch (error) {
       setNotice({ text: hostErrorText(copy, error), tone: 'alert' })
@@ -198,7 +200,7 @@ export function CompanyWorkHostPanel({
         )}
       </div>
 
-      {designationTarget && (dialog === 'designate' || dialog === 'resume') && (
+      {designationTarget && ((dialog === 'designate' && canDesignate) || (dialog === 'resume' && canResume)) && (
         <CustodyDialog
           companyName={companyName}
           copy={copy}

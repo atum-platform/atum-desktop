@@ -357,11 +357,13 @@ describe('CompanyWorkTeammateClient + IPC + DesignationTarget (D1-teammate)', ()
   it('completes end-to-end Shell + Door flow: summary, roster, signed read assertion, threads, detail, diff, Reply, Deny, Stop', async () => {
     const { signer, idSpkiB64u, idKid, idJwk } = createSoftwareDeviceSigner()
     const issuer = createEd25519Issuer()
-    const nowMs = Date.UTC(2026, 11, 14, 1, 0, 0)
+    let nowMs = Date.UTC(2026, 11, 14, 1, 0, 0)
     const nowSec = Math.floor(nowMs / 1000)
 
     let mintCalls = 0
     const seenTicketIds: string[] = []
+    const seenDigests: string[] = []
+    let mismatch = false
     const seenDoorActions: Array<{ path: string; actionId: string }> = []
     let seenCursorQuery: string | null = null
     let bearerRefreshCount = 0
@@ -423,6 +425,7 @@ describe('CompanyWorkTeammateClient + IPC + DesignationTarget (D1-teammate)', ()
         const ticketId = randomUUID()
         const actionId = String(parsed.action.actionId)
         seenTicketIds.push(actionId)
+        seenDigests.push(actionBytes.sha256)
         const stampedAt = '2026-12-14T01:00:05Z'
         const exp = nowSec + COMPANY_WORK_LIMITS.ticketLifetimeSeconds
         const ticket = issuer.signJwt({
@@ -472,8 +475,17 @@ describe('CompanyWorkTeammateClient + IPC + DesignationTarget (D1-teammate)', ()
       if (req.method === 'GET' && req.url === `${COMPANY_WORK_DOOR_PREFIX}/threads?group=needs_you`) {
         sendJson(res, 200, {
           view: 'view:1:2:3',
-          counts: { needs_you: 1, running: 1, recent: 0 },
+          counts: { needs_you: 31, running: 1, recent: 0 },
           threads: [makeWireRow()],
+          next: SAMPLE_CURSOR
+        })
+        return
+      }
+
+      if (req.method === 'GET' && req.url === `${COMPANY_WORK_DOOR_PREFIX}/threads?group=needs_you&cursor=${SAMPLE_CURSOR}`) {
+        sendJson(res, 200, {
+          view: 'view:1:2:3',
+          threads: [makeWireRow({ id: 'thr_older' })],
           next: null
         })
 
@@ -500,14 +512,15 @@ describe('CompanyWorkTeammateClient + IPC + DesignationTarget (D1-teammate)', ()
       }
 
       if (req.method === 'GET' && req.url === `${COMPANY_WORK_DOOR_PREFIX}/threads/${THREAD_ID}`) {
-        sendJson(res, 200, makeWireThreadDetail())
+        sendJson(res, 200, mismatch ? makeWireThreadDetail({ row: makeWireRow({ id: 'other' }) }) : makeWireThreadDetail())
 
         return
       }
 
       if (req.method === 'GET' && req.url?.startsWith(`${COMPANY_WORK_DOOR_PREFIX}/threads/${THREAD_ID}/history?cursor=`)) {
         seenCursorQuery = new URL(req.url, 'http://127.0.0.1').searchParams.get('cursor')
-        sendJson(res, 200, makeWireThreadDetail({ older: null }))
+        const { view, items } = makeWireThreadDetail()
+        sendJson(res, 200, { view, items, older: null })
 
         return
       }
@@ -534,7 +547,7 @@ describe('CompanyWorkTeammateClient + IPC + DesignationTarget (D1-teammate)', ()
         sendJson(res, 200, {
           recorded: {
             state: 'queued',
-            messageId: body.action.messageId,
+            messageId: mismatch ? randomUUID() : body.action.messageId,
             runId: RUN_ID,
             at: '2026-12-14T01:00:06Z'
           }
@@ -548,7 +561,7 @@ describe('CompanyWorkTeammateClient + IPC + DesignationTarget (D1-teammate)', ()
         expect(body.action.request).toBe(REQUEST_ID)
         seenDoorActions.push({ path: req.url, actionId: body.action.actionId })
         sendJson(res, 200, {
-          recorded: { decision: 'deny', request: REQUEST_ID, at: '2026-12-14T01:00:07Z' },
+          recorded: { decision: 'deny', request: mismatch ? 'other' : REQUEST_ID, at: '2026-12-14T01:00:07Z' },
           delivery: 'pending'
         })
 
@@ -560,7 +573,7 @@ describe('CompanyWorkTeammateClient + IPC + DesignationTarget (D1-teammate)', ()
         expect(body.action.run).toBe(RUN_ID)
         seenDoorActions.push({ path: req.url, actionId: body.action.actionId })
         sendJson(res, 200, {
-          recorded: { run: RUN_ID, stopped: true, at: '2026-12-14T01:00:08Z' }
+          recorded: { run: mismatch ? 'other' : RUN_ID, stopped: true, at: '2026-12-14T01:00:08Z' }
         })
 
         return
@@ -626,7 +639,7 @@ describe('CompanyWorkTeammateClient + IPC + DesignationTarget (D1-teammate)', ()
     const list = await client.threads(COMPANY_ID)
     expect(list.ok).toBe(true)
     if (list.ok) {
-      expect(list.value.map(r => r.id)).toEqual([THREAD_ID, 'thr_company_02'])
+      expect(list.value.map(r => r.id)).toEqual([THREAD_ID, 'thr_older', 'thr_company_02'])
     }
     expect(mintCalls).toBe(1)
 
@@ -677,6 +690,24 @@ describe('CompanyWorkTeammateClient + IPC + DesignationTarget (D1-teammate)', ()
     expect(seenDoorActions.map(a => a.actionId)).toEqual([replyReqId, denyReqId, stopReqId])
     expect(mintCalls).toBe(1)
 
+    // Same logical actions several seconds later must produce identical signing bytes.
+    nowMs += 5_000
+    expect((await client.reply(COMPANY_ID, THREAD_ID, 'Please re-run tests.', replyReqId)).ok).toBe(true)
+    expect((await client.deny(COMPANY_ID, THREAD_ID, REQUEST_ID, denyReqId)).ok).toBe(true)
+    expect((await client.stop(COMPANY_ID, THREAD_ID, RUN_ID, stopReqId)).ok).toBe(true)
+    expect(seenDigests.slice(3)).toEqual(seenDigests.slice(0, 3))
+    expect(await client.reply(COMPANY_ID, THREAD_ID, 'Changed text', replyReqId)).toEqual({ ok: false, code: 'conflict' })
+    expect(seenTicketIds).toHaveLength(6)
+
+    mismatch = true
+    expect(await client.thread(COMPANY_ID, THREAD_ID)).toEqual({ ok: false, code: 'view_changed' })
+    expect((await client.reply(COMPANY_ID, THREAD_ID, 'Reply', randomUUID())).ok).toBe(false)
+    expect((await client.deny(COMPANY_ID, THREAD_ID, REQUEST_ID, randomUUID())).ok).toBe(false)
+    expect((await client.stop(COMPANY_ID, THREAD_ID, RUN_ID, randomUUID())).ok).toBe(false)
+    client.reset()
+    expect((await client.threads(COMPANY_ID)).ok).toBe(true)
+    expect(mintCalls).toBe(2)
+
     // 7. G-ACP HOLD: AllowOnce and Answer do not exist on client.
     expect('allowOnce' in client).toBe(false)
     expect('answer' in client).toBe(false)
@@ -688,7 +719,7 @@ describe('CompanyWorkTeammateClient + IPC + DesignationTarget (D1-teammate)', ()
     const nowMs = Date.UTC(2026, 11, 14, 1, 0, 0)
     const nowSec = Math.floor(nowMs / 1000)
 
-    let diffMode: '413' | 'oversized_json' = '413'
+    let diffMode: '413' | 'oversized_json' | 'raw' = '413'
 
     const shellServer = await startHttpServer((req, res) => {
       if (req.url === `/api/matrix/v1/companies/${COMPANY_ID}/work`) {
@@ -733,6 +764,12 @@ describe('CompanyWorkTeammateClient + IPC + DesignationTarget (D1-teammate)', ()
           return
         }
 
+        if (diffMode === 'raw') {
+          res.write(' '.repeat(COMPANY_WORK_LIMITS.diffMaxBytes))
+          res.end(JSON.stringify({ thread: THREAD_ID, ordinal: 1, view: 'view:1:2:3', byteLength: 1, files: [], diffText: 'x' }))
+          return
+        }
+
         const big = 'x'.repeat(COMPANY_WORK_LIMITS.diffMaxBytes + 1)
         sendJson(res, 200, {
           thread: THREAD_ID,
@@ -767,12 +804,56 @@ describe('CompanyWorkTeammateClient + IPC + DesignationTarget (D1-teammate)', ()
 
     diffMode = 'oversized_json'
     expect(await client.diff(COMPANY_ID, THREAD_ID, 1)).toEqual({ ok: false, code: 'body_too_large' })
+    diffMode = 'raw'
+    expect(await client.diff(COMPANY_ID, THREAD_ID, 1)).toEqual({ ok: false, code: 'body_too_large' })
 
     // Reply > 16 KiB UTF-8 rejected before network calls.
     expect(await client.reply(COMPANY_ID, THREAD_ID, 'a'.repeat(16_385), randomUUID())).toEqual({
       ok: false,
       code: 'body_too_large'
     })
+  })
+
+  it('discards late roster results on reset and never retries an old 401 under the next account', async () => {
+    let scope: string | undefined = 'account-a'
+    let finishRoster!: () => void
+    let finishResponse!: () => void
+    const lookup = vi.fn().mockImplementationOnce(async () => {
+      await new Promise<void>(resolve => { finishRoster = resolve })
+      return { viewerRef: MEMBER_REF, names: { [MEMBER_REF]: 'Alice' } }
+    }).mockResolvedValue(null)
+    const bearer = vi.fn(async () => 'test')
+    const send = vi.fn<typeof fetch>().mockImplementationOnce(async () => {
+      await new Promise<void>(resolve => { finishResponse = resolve })
+      return new Response(null, { status: 401 })
+    })
+      .mockImplementation(async () => Response.json(makeWireSummary()))
+    const client = new CompanyWorkTeammateClient({
+      accountScope: () => scope,
+      isEnabled: () => true,
+      capabilityFor: () => ({ capable: true, entitled: true, enabled: true, allowOnce: false }),
+      platformResourceUrl: () => PLATFORM_ORIGIN,
+      deviceIdentity: () => undefined,
+      deviceSigner: () => null,
+      readCompanyRoster: lookup,
+      bearer,
+      fetch: send
+    })
+    const pendingRoster = client.roster(COMPANY_ID)
+    await vi.waitFor(() => expect(lookup).toHaveBeenCalledOnce())
+    client.reset()
+    finishRoster()
+    expect(await pendingRoster).toEqual({ ok: false, code: 'session_expired' })
+    const pendingSummary = client.summary(COMPANY_ID)
+    await vi.waitFor(() => expect(send).toHaveBeenCalledOnce())
+    scope = 'account-b'
+    finishResponse()
+    expect(await pendingSummary).toEqual({ ok: false, code: 'session_expired' })
+    expect(bearer).toHaveBeenCalledOnce()
+    expect(await client.summary(COMPANY_ID)).toMatchObject({ ok: true, value: { viewerRef: null } })
+    scope = undefined
+    expect(await client.summary(COMPANY_ID)).toEqual({ ok: false, code: 'session_expired' })
+    expect(send).toHaveBeenCalledTimes(2)
   })
 
   it('returns { names: null } on roster errors (never failing to Former member) and fails closed on invalid wire schemas', async () => {
@@ -992,6 +1073,16 @@ describe('CompanyWorkTeammateClient + IPC + DesignationTarget (D1-teammate)', ()
       PROJECT_ID
     )
     expect(target2).toEqual(target1)
+    const enabled = { ...baseOpts, isEnabled: () => true }
+    expect(await resolveCompanyWorkDesignationTarget({
+      ...enabled, env: { ATUM_COMPANY_WORK_PROJECT_ID: 'missing' }
+    }, COMPANY_ID, PROJECT_ID)).toBeNull()
+    expect(await resolveCompanyWorkDesignationTarget({
+      ...enabled, env: {}, listProjects: () => [...localProjects, { ...localProjects[0]!, projectId: 'proj-other' }]
+    }, COMPANY_ID, PROJECT_ID)).toBeNull()
+    expect(await resolveCompanyWorkDesignationTarget({
+      ...enabled, listProjects: () => { throw new Error(workspaceDir) }
+    }, COMPANY_ID, PROJECT_ID)).toBeNull()
 
     // 5. Resume returns the exact persisted signed sync-context digests; conflicting company returns null!
     const envPair = generateKeyPairSync('ed25519')
@@ -1049,5 +1140,9 @@ describe('CompanyWorkTeammateClient + IPC + DesignationTarget (D1-teammate)', ()
     expect(
       await resolveCompanyWorkDesignationTarget({ ...baseOpts, isEnabled: () => true }, OTHER_COMPANY_ID, PROJECT_ID)
     ).toBeNull()
+    writeCompanyCustodyLock({
+      company: COMPANY_ID, companyProject: PROJECT_ID, designation: DESIGNATION_ID, homeId: randomUUID(), state: 'sealed'
+    }, homeDir)
+    expect(await resolveCompanyWorkDesignationTarget(enabled, COMPANY_ID, PROJECT_ID)).toBeNull()
   })
 })

@@ -98,10 +98,6 @@ export function CompanyWorkTeammatePane({
     return <WorkState data-company-work-entry="work_off" state={entryStateText(copy, 'work_off', manages)} />
   }
 
-  if (!value.host) {
-    return <WorkState data-company-work-entry="no_host" state={entryStateText(copy, 'no_host', manages)} />
-  }
-
   if (value.projectAccess === 'none_for_you') {
     return (
       <div className="grid gap-2" data-company-work-entry="not_member">
@@ -109,6 +105,10 @@ export function CompanyWorkTeammatePane({
         <WorkState state={entryStateText(copy, 'not_member', manages)} />
       </div>
     )
+  }
+
+  if (!value.host) {
+    return <WorkState data-company-work-entry="no_host" state={entryStateText(copy, 'no_host', manages)} />
   }
 
   return <ProjectWork copy={copy} host={value.host} roster={roster} source={source} summary={value} />
@@ -474,7 +474,8 @@ function ThreadDetail({
           }
 
           try {
-            await source.stop(threadId, activeRunId)
+            const result = await source.stop(threadId, activeRunId)
+            if (!result.stopped) {throw new Error(copy.stopRunError)}
           } catch (error) {
             const code = teammateErrorCode(error)
 

@@ -1,7 +1,7 @@
 import { createHmac, randomBytes } from 'node:crypto'
-import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { basename, dirname, join, resolve } from 'node:path'
+import { basename, dirname, isAbsolute, join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 
 import type { CompanyWorkDesignationTarget } from '../../../shared/company-work/ipc'
@@ -72,20 +72,15 @@ function canonicalizeLocalWorkspaceRoot(rawRoot: string): string | null {
     return null
   }
 
-  const trimmed = rawRoot.trim()
-
-  if (trimmed.length === 0 || trimmed.includes('\0')) {
+  if (!isAbsolute(rawRoot) || rawRoot.includes('\0')) {
     return null
   }
 
   try {
-    return realpathSync(trimmed)
+    const root = realpathSync(rawRoot)
+    return statSync(root).isDirectory() ? root : null
   } catch {
-    try {
-      return resolve(trimmed)
-    } catch {
-      return null
-    }
+    return null
   }
 }
 
@@ -265,6 +260,15 @@ export async function resolveCompanyWorkDesignationTarget(
   companyId: string,
   companyProjectId: string
 ): Promise<CompanyWorkDesignationTarget | null> {
+  // Never serialize filesystem or key-store error messages through Electron.
+  return resolveLocalTarget(options, companyId, companyProjectId).catch(() => null)
+}
+
+async function resolveLocalTarget(
+  options: CompanyWorkDesignationTargetResolverOptions,
+  companyId: string,
+  companyProjectId: string
+): Promise<CompanyWorkDesignationTarget | null> {
   const isFlagEnabled = options.isEnabled ?? (() => isCompanyWorkEnabled())
 
   if (!isFlagEnabled() || !isCompanyWorkUuid(companyId) || !isCompanyWorkUuid(companyProjectId)) {
@@ -306,6 +310,9 @@ export async function resolveCompanyWorkDesignationTarget(
     if (
       syncCtx.status === 'verified' &&
       syncCtx.context.company === companyId &&
+      syncCtx.context.homeId === custody.lock.homeId &&
+      syncCtx.context.designationId === custody.lock.designation &&
+      syncCtx.context.state !== 'abandoned' && syncCtx.context.state !== 'erased' &&
       syncCtx.context.companyProject === companyProjectId
     ) {
       return {
@@ -360,12 +367,12 @@ export async function resolveCompanyWorkDesignationTarget(
 
   const env = options.env ?? process.env
   const preferredProjectId = env.ATUM_COMPANY_WORK_PROJECT_ID?.trim()
-  const selected =
-    projects.find(project => project.projectId === companyProjectId) ??
-    (preferredProjectId ? projects.find(project => project.projectId === preferredProjectId) : undefined) ??
-    projects[0]
+  // Never guess among unrelated roots or substitute a missing configured project.
+  const selected = preferredProjectId
+    ? projects.find(project => project.projectId === preferredProjectId)
+    : projects.find(project => project.projectId === companyProjectId) ?? (projects.length === 1 ? projects[0] : undefined)
 
-  if (!selected) {
+  if (!selected || !COMPANY_WORK_OPAQUE_ID_RE.test(selected.projectId)) {
     return null
   }
 

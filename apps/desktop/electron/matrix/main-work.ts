@@ -1999,6 +1999,11 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
   }
 
   const companyWorkTeammateClient = new CompanyWorkTeammateClient({
+    accountScope: () => {
+      const scope = deps.scope()
+      if (!scope || deps.closing() || signOutFence || retiringSignOut) {return undefined}
+      return JSON.stringify([scope.accountKey, scope.generation, deps.deviceServiceId(), deps.deviceEnrollmentEpoch()])
+    },
     isEnabled: deps.companyWorkEnabled,
     capabilityFor: async companyId => {
       await companyWorkRuntime.ensureCapabilitiesLoaded()

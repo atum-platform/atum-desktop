@@ -8,7 +8,7 @@ import { type CompanyWorkCopy, companyWorkFormat } from '../company-work-copy'
 
 import { COMPANY_WORK_DIFF_MAX_BYTES, utf8ByteLength } from './model'
 import { WorkNotice } from './parts'
-import type { CompanyWorkDiff } from './teammate'
+import { type CompanyWorkDiff, teammateErrorCode } from './teammate'
 
 type DiffState =
   | { kind: 'loading' }
@@ -49,9 +49,9 @@ export function CompanyWorkDiffView({
         const tooLarge = diff.byteLength > COMPANY_WORK_DIFF_MAX_BYTES || utf8ByteLength(diff.diffText) > COMPANY_WORK_DIFF_MAX_BYTES
         setState(tooLarge ? { kind: 'too_large' } : { kind: 'ready', diff })
       },
-      () => {
+      error => {
         if (current) {
-          setState({ kind: 'error' })
+          setState({ kind: teammateErrorCode(error) === 'body_too_large' ? 'too_large' : 'error' })
         }
       }
     )

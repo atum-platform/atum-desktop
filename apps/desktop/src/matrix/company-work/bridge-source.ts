@@ -62,6 +62,24 @@ export function createCompanyWorkTeammateSource(
   options: CompanyWorkTeammateSourceOptions = {}
 ): CompanyWorkTeammateSource {
   const nextRequestId = options.generateRequestId ?? (() => globalThis.crypto.randomUUID())
+  const pending = new Map<string, string>()
+
+  // A lost response may already have committed. Reuse the logical action ID
+  // on retry, but let an intentional repeat after a receipt start a new action.
+  async function mutate<T>(key: string, call: (id: string) => Promise<CompanyWorkTeammateResult<T>>): Promise<T> {
+    const id = pending.get(key) ?? nextRequestId()
+    pending.set(key, id)
+    try {
+      const value = await invokeTeammate(() => call(id))
+      pending.delete(key)
+      return value
+    } catch (error) {
+      if (error instanceof CompanyWorkTeammateError && !['offline', 'unavailable', 'authority_unavailable'].includes(error.code)) {
+        pending.delete(key)
+      }
+      throw error
+    }
+  }
 
   return {
     async summary() {
@@ -102,15 +120,15 @@ export function createCompanyWorkTeammateSource(
     },
 
     reply(threadId: string, text: string) {
-      return invokeTeammate(() => bridge.reply(companyId, threadId, text, nextRequestId()))
+      return mutate(JSON.stringify(['reply', threadId, text]), id => bridge.reply(companyId, threadId, text, id))
     },
 
     stop(threadId: string, runId: string) {
-      return invokeTeammate(() => bridge.stop(companyId, threadId, runId, nextRequestId()))
+      return mutate(JSON.stringify(['stop', threadId, runId]), id => bridge.stop(companyId, threadId, runId, id))
     },
 
     deny(threadId: string, requestId: string) {
-      return invokeTeammate(() => bridge.deny(companyId, threadId, requestId, nextRequestId()))
+      return mutate(JSON.stringify(['deny', threadId, requestId]), id => bridge.deny(companyId, threadId, requestId, id))
     }
   }
 }

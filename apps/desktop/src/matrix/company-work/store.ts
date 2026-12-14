@@ -105,7 +105,11 @@ export function useCompanyWorkHost(scope: string, companyId: string | undefined)
       void refreshCompanyWorkHost(scope, companyId)
     })
 
-    return unsubscribe
+    return () => {
+      unsubscribe()
+      readSerials.set(scope, (readSerials.get(scope) ?? 0) + 1)
+      publishCompanyWorkHost(scope, companyId, null)
+    }
   }, [scope, companyId])
 
   return entry && entry.companyId === companyId ? entry.snapshot : undefined

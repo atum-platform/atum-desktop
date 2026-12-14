@@ -1305,6 +1305,9 @@ export class CompanyWorkHostRuntime {
         if (result.outcome === 'confirmed' && result.response.kind === 'erase' && result.response.custodyReleased) {
           this.active = null
           this.hostMode = 'erased'
+          // The pre-erase floor still says companyHost. Refresh the exempt
+          // owner floor so fresh acceptance is reachable without a restart.
+          await this.readPersonalFloor().catch(() => undefined)
         }
 
         this.emitChanged()

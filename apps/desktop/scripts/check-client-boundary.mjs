@@ -87,7 +87,10 @@ const enqueue = file => {
 
 const visited = new Set()
 const failures = []
-const options = {moduleResolution: ts.ModuleResolutionKind.Bundler, allowJs: true, resolveJsonModule: true}
+const options = {
+  moduleResolution: ts.ModuleResolutionKind.Bundler, allowJs: true, resolveJsonModule: true,
+  paths: {'@/*': [path.join(root, 'apps/desktop/src/*')]}
+}
 while (pending.length) {
   const file = path.resolve(pending.pop())
   if (visited.has(file)) continue
@@ -111,7 +114,9 @@ while (pending.length) {
       }
       if (value.startsWith('.') && value.includes('packages/')) enqueue(path.resolve(path.dirname(file), value.split('*')[0]))
       // Follow resolved workspace imports, including package aliases and transitive dependencies.
-      if (ts.isImportDeclaration(node.parent) || ts.isExportDeclaration(node.parent) || ts.isCallExpression(node.parent) && (node.parent.expression.kind === ts.SyntaxKind.ImportKeyword || node.parent.expression.getText(source) === 'require')) {
+      if (ts.isImportDeclaration(node.parent) || ts.isExportDeclaration(node.parent) ||
+          ts.isLiteralTypeNode(node.parent) && ts.isImportTypeNode(node.parent.parent) ||
+          ts.isCallExpression(node.parent) && (node.parent.expression.kind === ts.SyntaxKind.ImportKeyword || node.parent.expression.getText(source) === 'require')) {
         const workspace = workspaceRoots.find(item => value === item.name || value.startsWith(item.name + '/'))
         if (workspace) enqueue(workspace.directory)
         const resolved = ts.resolveModuleName(value, file, options, ts.sys).resolvedModule?.resolvedFileName

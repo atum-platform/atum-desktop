@@ -51,7 +51,10 @@ import {
   type CompanyWorkStopAction,
   CompanyWorkSummaryResponseSchema,
   CompanyWorkThreadDetailResponseSchema,
+  CompanyWorkThreadHistoryResponseSchema,
+  type CompanyWorkThreadsFirstPageResponse,
   CompanyWorkThreadsFirstPageResponseSchema,
+  CompanyWorkThreadsNextPageResponseSchema,
   CompanyWorkTicketIssueRequestSchema,
   CompanyWorkTicketIssueResponseSchema,
   decodeCompanyWorkJwtClaims,
@@ -72,8 +75,7 @@ import { randomCompanyWorkNonce, verifyCompanyWorkDeviceSignature } from './cryp
  */
 
 const ASSERTION_SAFETY_WINDOW_SECONDS = 5
-const DIFF_RESPONSE_ENVELOPE_OVERHEAD_BYTES = 262_144
-const MAX_DIFF_HTTP_BODY_BYTES = COMPANY_WORK_LIMITS.diffMaxBytes + DIFF_RESPONSE_ENVELOPE_OVERHEAD_BYTES
+const MAX_DOOR_BODY_BYTES = COMPANY_WORK_LIMITS.diffMaxBytes + 262_144
 const DEFAULT_HTTP_TIMEOUT_MS = 15_000
 const utf8Encoder = new TextEncoder()
 
@@ -83,6 +85,8 @@ export interface CompanyWorkRosterLookup {
 }
 
 export interface CompanyWorkTeammateClientOptions {
+  /** Account key and generation, unavailable during sign-out and shutdown. */
+  accountScope?(): string | undefined
   /** Feature flag gate (defaults to `isCompanyWorkEnabled()`, strictly OFF by default). */
   isEnabled?(): boolean
   /**
@@ -117,6 +121,7 @@ interface CachedAssertion {
 
 interface CachedCompanyMeta {
   designationId: string | null
+  homeId: string | null
   viewerRef: string | null
 }
 
@@ -415,6 +420,44 @@ async function readBoundedText(
 }
 
 export class CompanyWorkTeammateClient {
+  private session?: CompanyWorkTeammateSession
+
+  constructor(private readonly options: CompanyWorkTeammateClientOptions) {}
+
+  reset(): void {
+    this.session?.abort.abort()
+    this.session = undefined
+  }
+
+  // Retired operations can only reference their own maps. Fence both I/O and
+  // delivery, including roster readers and fetch implementations that ignore abort.
+  private async run<T>(call: (session: CompanyWorkTeammateSession) => Promise<CompanyWorkTeammateResult<T>>) {
+    const scope = this.options.accountScope ? this.options.accountScope() : 'local'
+    if (scope !== this.session?.scope) {this.reset()}
+    if (!scope) {return err<T>('session_expired')}
+    const session = this.session ??= new CompanyWorkTeammateSession(this.options, scope)
+    try {
+      const result = await call(session)
+
+      return session.current() ? result : err<T>('session_expired')
+    } catch {
+      return err<T>(session.current() ? 'unavailable' : 'session_expired')
+    }
+  }
+
+  summary = (...args: Parameters<CompanyWorkTeammateSession['summary']>) => this.run(s => s.summary(...args))
+  roster = (...args: Parameters<CompanyWorkTeammateSession['roster']>) => this.run(s => s.roster(...args))
+  threads = (...args: Parameters<CompanyWorkTeammateSession['threads']>) => this.run(s => s.threads(...args))
+  thread = (...args: Parameters<CompanyWorkTeammateSession['thread']>) => this.run(s => s.thread(...args))
+  diff = (...args: Parameters<CompanyWorkTeammateSession['diff']>) => this.run(s => s.diff(...args))
+  reply = (...args: Parameters<CompanyWorkTeammateSession['reply']>) => this.run(s => s.reply(...args))
+  deny = (...args: Parameters<CompanyWorkTeammateSession['deny']>) => this.run(s => s.deny(...args))
+  stop = (...args: Parameters<CompanyWorkTeammateSession['stop']>) => this.run(s => s.stop(...args))
+}
+
+class CompanyWorkTeammateSession {
+  readonly abort = new AbortController()
+  private readonly actions = new Map<string, { iat: number; digest: string }>()
   private readonly isFlagEnabled: () => boolean
   private readonly fetchImpl: typeof fetch
   private readonly now: () => number
@@ -424,7 +467,7 @@ export class CompanyWorkTeammateClient {
   private readonly assertionCache = new Map<string, CachedAssertion>()
   private readonly companyMeta = new Map<string, CachedCompanyMeta>()
 
-  constructor(private readonly options: CompanyWorkTeammateClientOptions) {
+  constructor(private readonly options: CompanyWorkTeammateClientOptions, readonly scope: string) {
     this.isFlagEnabled = options.isEnabled ?? (() => isCompanyWorkEnabled())
     this.fetchImpl = options.fetch ?? fetch
     this.now = options.now ?? Date.now
@@ -433,10 +476,8 @@ export class CompanyWorkTeammateClient {
     this.timeoutMs = options.timeoutMs ?? DEFAULT_HTTP_TIMEOUT_MS
   }
 
-  /** Clear all per-account cached assertions, host metadata, and viewer refs (called on account switch/sign-out). */
-  reset(): void {
-    this.assertionCache.clear()
-    this.companyMeta.clear()
+  current(): boolean {
+    return !this.abort.signal.aborted && (!this.options.accountScope || this.options.accountScope() === this.scope)
   }
 
   async summary(companyId: string): Promise<CompanyWorkTeammateResult<CompanyWorkTeammateSummary>> {
@@ -456,7 +497,7 @@ export class CompanyWorkTeammateClient {
     const cachedMeta = this.companyMeta.get(companyId)
     let viewerRef = cachedMeta?.viewerRef ?? this.assertionCache.get(companyId)?.claims.sub ?? null
 
-    if (!viewerRef && this.options.readCompanyRoster) {
+    if (!viewerRef && this.current() && this.options.readCompanyRoster) {
       const rosterLookup = await this.options.readCompanyRoster(companyId).catch(() => null)
 
       if (rosterLookup?.viewerRef) {
@@ -466,12 +507,13 @@ export class CompanyWorkTeammateClient {
 
     const nextDesignationId = wire.host?.designationId ?? null
 
-    if (cachedMeta?.designationId && cachedMeta.designationId !== nextDesignationId) {
+    if (cachedMeta?.designationId !== nextDesignationId || !wire.workEnabled || wire.callerAuthority === null) {
       this.assertionCache.delete(companyId)
     }
 
     this.companyMeta.set(companyId, {
       designationId: nextDesignationId,
+      homeId: wire.host?.homeId ?? null,
       viewerRef
     })
 
@@ -502,7 +544,7 @@ export class CompanyWorkTeammateClient {
 
     const cap = await this.options.capabilityFor(companyId)
 
-    if (!cap.entitled) {
+    if (!cap.entitled || !this.current()) {
       return ok({ names: null })
     }
 
@@ -529,6 +571,7 @@ export class CompanyWorkTeammateClient {
         const existing = this.companyMeta.get(companyId)
         this.companyMeta.set(companyId, {
           designationId: existing?.designationId ?? null,
+          homeId: existing?.homeId ?? null,
           viewerRef: lookup.viewerRef
         })
       }
@@ -548,22 +591,6 @@ export class CompanyWorkTeammateClient {
     }
 
     return this.withDoorAssertion(companyId, async minted => {
-      const firstRes = await this.doorJsonRequest(
-        minted,
-        'GET',
-        `${COMPANY_WORK_DOOR_PREFIX}/threads?group=needs_you`
-      )
-
-      if (isErr(firstRes)) {
-        return firstRes
-      }
-
-      const firstPage = CompanyWorkThreadsFirstPageResponseSchema.safeParse(firstRes.value)
-
-      if (!firstPage.success) {
-        return err('unavailable')
-      }
-
       const seen = new Set<string>()
       const rows: CompanyWorkThreadRow[] = []
 
@@ -576,24 +603,11 @@ export class CompanyWorkTeammateClient {
         }
       }
 
-      collect(firstPage.data.threads)
-
-      const extraGroups: Array<'running' | 'recent'> = []
-
-      if (firstPage.data.counts.running > 0) {
-        extraGroups.push('running')
-      }
-
-      if (firstPage.data.counts.recent > 0) {
-        extraGroups.push('recent')
-      }
-
-      for (const group of extraGroups) {
-        const groupRes = await this.doorJsonRequest(
-          minted,
-          'GET',
-          `${COMPANY_WORK_DOOR_PREFIX}/threads?group=${group}`
-        )
+      let first: CompanyWorkThreadsFirstPageResponse | undefined
+      for (const group of ['needs_you', 'running', 'recent'] as const) {
+        if (first?.counts[group] === 0) {continue}
+        const path = `${COMPANY_WORK_DOOR_PREFIX}/threads?group=${group}`
+        const groupRes = await this.doorJsonRequest(minted, 'GET', path)
 
         if (isErr(groupRes)) {
           return groupRes
@@ -605,7 +619,26 @@ export class CompanyWorkTeammateClient {
           return err('unavailable')
         }
 
+        first ??= parsed.data
+        if (parsed.data.view !== first.view) {return err('view_changed')}
         collect(parsed.data.threads)
+
+        // The pane has a single list. Follow Door cursors within the original
+        // view so a project with more than 30 threads does not lose older work.
+        let next = parsed.data.next
+        const cursors = new Set<string>()
+        const pages = Math.ceil(parsed.data.counts[group] / COMPANY_WORK_LIMITS.listPageSize)
+        while (next) {
+          if (cursors.has(next) || cursors.size >= pages) {return err('cursor_stale')}
+          cursors.add(next)
+          const result = await this.doorJsonRequest(minted, 'GET', `${path}&cursor=${encodeURIComponent(next)}`)
+          if (isErr(result)) {return result}
+          const page = CompanyWorkThreadsNextPageResponseSchema.safeParse(result.value)
+          if (!page.success) {return err('unavailable')}
+          if (page.data.view !== first.view) {return err('view_changed')}
+          collect(page.data.threads)
+          next = page.data.next
+        }
       }
 
       return ok(rows)
@@ -631,9 +664,7 @@ export class CompanyWorkTeammateClient {
       return err('cursor_stale')
     }
 
-    const path = cursor
-      ? `${COMPANY_WORK_DOOR_PREFIX}/threads/${encodeURIComponent(threadId)}/history?cursor=${encodeURIComponent(cursor)}`
-      : `${COMPANY_WORK_DOOR_PREFIX}/threads/${encodeURIComponent(threadId)}`
+    const path = `${COMPANY_WORK_DOOR_PREFIX}/threads/${encodeURIComponent(threadId)}`
 
     return this.withDoorAssertion(companyId, async minted => {
       const res = await this.doorJsonRequest(minted, 'GET', path)
@@ -648,13 +679,29 @@ export class CompanyWorkTeammateClient {
         return err('unavailable')
       }
 
-      if (parsed.data.companyBinding.designation !== minted.claims.designation.id) {
+      if (
+        parsed.data.row.id !== threadId ||
+        parsed.data.companyBinding.designation !== minted.claims.designation.id ||
+        parsed.data.companyBinding.homeId !== this.companyMeta.get(companyId)?.homeId
+      ) {
         return err('view_changed')
+      }
+
+      // History pages omit the binding and row. Use only a current detail
+      // for this thread and reject a page from any other view.
+      let page = parsed.data as Pick<typeof parsed.data, 'items' | 'older'>
+      if (cursor) {
+        const history = await this.doorJsonRequest(minted, 'GET', `${path}/history?cursor=${encodeURIComponent(cursor)}`)
+        if (isErr(history)) {return history}
+        const older = CompanyWorkThreadHistoryResponseSchema.safeParse(history.value)
+        if (!older.success) {return err('unavailable')}
+        if (older.data.view !== parsed.data.view) {return err('view_changed')}
+        page = older.data
       }
 
       let queuedPosition = 0
       let assistantTurns = 0
-      const items: CompanyWorkThreadItem[] = parsed.data.items.map(item => {
+      const items: CompanyWorkThreadItem[] = page.items.map(item => {
         switch (item.type) {
           case 'message':
             if (item.role === 'member') {
@@ -737,7 +784,7 @@ export class CompanyWorkTeammateClient {
         row: mapThreadRow(parsed.data.row),
         activeRunId: parsed.data.activeRunId,
         items,
-        partial: parsed.data.older !== null,
+        partial: page.older !== null,
         diffTurns
       })
     })
@@ -762,7 +809,7 @@ export class CompanyWorkTeammateClient {
 
     return this.withDoorAssertion(companyId, async minted => {
       const res = await this.doorJsonRequest(minted, 'GET', path, {
-        maxBodyBytes: MAX_DIFF_HTTP_BODY_BYTES
+        maxBodyBytes: COMPANY_WORK_LIMITS.diffMaxBytes
       })
 
       if (isErr(res)) {
@@ -866,6 +913,7 @@ export class CompanyWorkTeammateClient {
             return ok({ state: 'unknown' })
           }
 
+          if (parsed.data.recorded.messageId !== action.messageId) {return err('unavailable')}
           if (parsed.data.recorded.state === 'started') {
             return ok({ state: 'started' })
           }
@@ -939,6 +987,7 @@ export class CompanyWorkTeammateClient {
             return ok({ delivery: 'unknown' })
           }
 
+          if (parsed.data.recorded.request !== requestId) {return err('unavailable')}
           return ok({ delivery: parsed.data.delivery })
         }
       }
@@ -1003,9 +1052,10 @@ export class CompanyWorkTeammateClient {
           }
 
           if ('outcome' in parsed.data) {
-            return ok({ stopped: true })
+            return ok({ stopped: false })
           }
 
+          if (parsed.data.recorded.run !== runId) {return err('unavailable')}
           return ok({ stopped: parsed.data.recorded.stopped })
         }
       }
@@ -1030,6 +1080,7 @@ export class CompanyWorkTeammateClient {
 
     const cap = await this.options.capabilityFor(companyId)
 
+    if (!this.current()) {return err('session_expired')}
     if (scope === 'summary') {
       return cap.entitled ? { ok: true } : err('capability_off')
     }
@@ -1074,7 +1125,15 @@ export class CompanyWorkTeammateClient {
       return minted
     }
 
-    const iat = Math.floor(this.now() / 1000)
+    // iat and exp are part of the idempotency digest. Keep the original
+    // timestamps for the ticket lifetime, without retaining any reply text.
+    const now = Math.floor(this.now() / 1000)
+    const previous = this.actions.get(clientRequestId)
+    if (previous && now >= previous.iat + COMPANY_WORK_LIMITS.ticketLifetimeSeconds) {return err('conflict')}
+    for (const [id, action] of this.actions) {
+      if (now >= action.iat + COMPANY_WORK_LIMITS.ticketLifetimeSeconds) {this.actions.delete(id)}
+    }
+    const iat = previous?.iat ?? now
     const exp = iat + COMPANY_WORK_LIMITS.ticketLifetimeSeconds
     const built = build(minted.value.claims, iat, exp)
     const actionBytes = companyWorkActionBytes(kind, built.action as never)
@@ -1082,6 +1141,8 @@ export class CompanyWorkTeammateClient {
     if (!actionBytes.enabled) {
       throw Object.assign(new Error('kind_not_enabled'), { status: 403, code: 'kind_not_enabled' })
     }
+    if (previous && previous.digest !== actionBytes.sha256) {return err('conflict')}
+    this.actions.set(clientRequestId, { iat, digest: actionBytes.sha256 })
 
     let sig: string
 
@@ -1135,6 +1196,9 @@ export class CompanyWorkTeammateClient {
       return err('unavailable')
     }
 
+    const ticket = decodeCompanyWorkJwtClaims(issued.data.ticket)
+    if (!ticket || ticket.sub !== minted.value.claims.sub || ticket.client.kind !== 'desktop' ||
+        issued.data.endpoint !== minted.value.endpoint) {return err('unavailable')}
     const doorBody = built.buildDoorBody(issued.data.ticket, sig)
 
     if (!doorBody) {
@@ -1195,7 +1259,9 @@ export class CompanyWorkTeammateClient {
 
     const nowSec = Math.floor(this.now() / 1000)
 
-    if (nowSec >= cached.expiresAt - ASSERTION_SAFETY_WINDOW_SECONDS) {
+    const device = this.options.deviceIdentity()
+    if (nowSec >= cached.expiresAt - ASSERTION_SAFETY_WINDOW_SECONDS ||
+        cached.claims.client.id !== device?.deviceServiceId || cached.claims.client.epoch !== device.enrollmentEpoch) {
       this.assertionCache.delete(companyId)
 
       return null
@@ -1208,6 +1274,7 @@ export class CompanyWorkTeammateClient {
     companyId: string,
     forceRefresh: boolean
   ): Promise<CompanyWorkTeammateResult<CachedAssertion>> {
+    if (!this.current()) {return err('session_expired')}
     if (!forceRefresh) {
       const cached = this.getValidCachedAssertion(companyId)
 
@@ -1248,6 +1315,7 @@ export class CompanyWorkTeammateClient {
       const existing = this.companyMeta.get(companyId)
       this.companyMeta.set(companyId, {
         designationId,
+        homeId: wireSummary.value.host.homeId,
         viewerRef: existing?.viewerRef ?? null
       })
     }
@@ -1264,11 +1332,13 @@ export class CompanyWorkTeammateClient {
     })
 
     const signedBytes = companyWorkSignedBytes('MintRequest', mintBody)
+    let identityKeyId: string
     let sig: string
 
     try {
       const [keys, signed] = await Promise.all([signer.publicKeys(), signer.signIdentity(signedBytes)])
 
+      identityKeyId = companyWorkKeyIdFromB64u(keys.identity.spki)
       if (!verifyCompanyWorkDeviceSignature(keys.identity.spki, signedBytes, signed.sig)) {
         return err('unavailable')
       }
@@ -1296,10 +1366,16 @@ export class CompanyWorkTeammateClient {
     }
 
     const claims = decodeCompanyWorkJwtClaims(parsed.data.assertion)
+    const now = Math.floor(this.now() / 1000)
+    const existing = this.companyMeta.get(companyId)
 
     if (
       !claims ||
       claims.purpose !== 'read' ||
+      claims.exp <= now || claims.iat > now + COMPANY_WORK_LIMITS.readIatFutureSkewMaxSeconds ||
+      claims.client.kind !== 'desktop' || claims.client.jkt !== identityKeyId ||
+      existing?.designationId !== designationId ||
+      (existing.viewerRef !== null && claims.sub !== existing.viewerRef) ||
       claims.company !== companyId ||
       claims.designation.id !== designationId ||
       claims.client.id !== device.deviceServiceId ||
@@ -1316,10 +1392,10 @@ export class CompanyWorkTeammateClient {
       endpoint: parsed.data.endpoint
     }
     this.assertionCache.set(companyId, cached)
-    const existing = this.companyMeta.get(companyId)
     this.companyMeta.set(companyId, {
       designationId,
-      viewerRef: claims.sub ?? existing?.viewerRef ?? null
+      homeId: existing.homeId,
+      viewerRef: claims.sub
     })
 
     return ok(cached)
@@ -1346,6 +1422,7 @@ export class CompanyWorkTeammateClient {
     relativePath: string,
     body?: unknown
   ): Promise<CompanyWorkTeammateResult<unknown>> {
+    if (!this.current()) {return err('session_expired')}
     const base = this.options.platformResourceUrl()?.replace(/\/+$/u, '')
 
     if (!base) {
@@ -1365,7 +1442,7 @@ export class CompanyWorkTeammateClient {
           ...(body !== undefined ? { 'content-type': 'application/json' } : {})
         },
         ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
-        signal: AbortSignal.timeout(this.timeoutMs)
+        signal: AbortSignal.any([this.abort.signal, AbortSignal.timeout(this.timeoutMs)])
       })
 
     let token: string
@@ -1379,6 +1456,7 @@ export class CompanyWorkTeammateClient {
     let response: Response
 
     try {
+      if (!this.current()) {return err('session_expired')}
       response = await send(token)
     } catch {
       return err('offline')
@@ -1388,7 +1466,9 @@ export class CompanyWorkTeammateClient {
       await response.body?.cancel().catch(() => undefined)
 
       try {
+        if (!this.current()) {return err('session_expired')}
         const refreshed = await this.options.bearer({ forceRefresh: true, refused: token })
+        if (!this.current()) {return err('session_expired')}
         response = await send(refreshed)
       } catch {
         return err('session_expired')
@@ -1423,6 +1503,7 @@ export class CompanyWorkTeammateClient {
     path: string,
     options?: { body?: unknown; maxBodyBytes?: number }
   ): Promise<CompanyWorkTeammateResult<unknown>> {
+    if (!this.current()) {return err('session_expired')}
     const url = `${minted.endpoint.replace(/\/+$/u, '')}${path}`
 
     let response: Response
@@ -1439,14 +1520,17 @@ export class CompanyWorkTeammateClient {
           ...(options?.body !== undefined ? { 'content-type': 'application/json' } : {})
         },
         ...(options?.body !== undefined ? { body: JSON.stringify(options.body) } : {}),
-        signal: AbortSignal.timeout(this.timeoutMs)
+        signal: AbortSignal.any([this.abort.signal, AbortSignal.timeout(this.timeoutMs)])
       })
     } catch {
       return err('offline')
     }
 
+    const bounded = await readBoundedText(response, options?.maxBodyBytes ?? MAX_DOOR_BODY_BYTES)
+    if (isErr(bounded)) {return err(bounded.code)}
+
     if (!response.ok) {
-      const errorText = await response.text().catch(() => '')
+      const errorText = bounded.text
       let parsedErr: unknown = null
 
       if (errorText.trim().length > 0) {
@@ -1458,12 +1542,6 @@ export class CompanyWorkTeammateClient {
       }
 
       return err(mapDoorRefusalToTeammateError(response.status, parsedErr))
-    }
-
-    const bounded = await readBoundedText(response, options?.maxBodyBytes ?? MAX_DIFF_HTTP_BODY_BYTES)
-
-    if (isErr(bounded)) {
-      return err(bounded.code)
     }
 
     try {

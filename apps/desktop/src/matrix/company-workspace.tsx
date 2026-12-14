@@ -2161,7 +2161,7 @@ export function MatrixCompanyWorkspace({ accountKey, activeRoomId, activity: syn
       companyWorkEntitled && selectedCompanyId && teammateBridge
         ? createCompanyWorkTeammateSource(teammateBridge, selectedCompanyId, { viewerRef: selfMemberRef ?? null })
         : undefined,
-    [companyWorkEntitled, selectedCompanyId, selfMemberRef, teammateBridge]
+    [activeCompanyScope, companyWorkEntitled, selectedCompanyId, selfMemberRef, teammateBridge]
   )
   const companyWorkDesignationTarget = useMemo(
     () =>
@@ -4128,6 +4128,7 @@ export function MatrixCompanyWorkspace({ accountKey, activeRoomId, activity: syn
               companyId={selectedCompanyId}
               companyName={companyTitle}
               designationTarget={companyWorkDesignationTarget}
+              key={activeCompanyScope}
               manages={viewerRole !== undefined && viewerRole !== 'member'}
               onRefresh={() => void refreshCompanyWorkHost(activeCompanyScope, selectedCompanyId, { cleanup: true })}
               projects={(visibleSnapshot?.projects ?? []).map(project => ({ id: project.id, displayName: project.displayName }))}

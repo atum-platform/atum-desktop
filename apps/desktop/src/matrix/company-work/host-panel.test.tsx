@@ -185,6 +185,15 @@ describe('Company Work host panel', () => {
     expect(onRefresh).toHaveBeenCalled()
   })
 
+  it('rechecks even a previously drained floor and refuses a new cutoff', async () => {
+    const floor = { routeEpoch: 8, minimumAcceptanceEpoch: 8, acceptance: 'none' as const, cutoffPending: false, companyHost: false, drainRequired: false, freshAcceptanceRequired: true }
+    const { bridge } = pane(hostSnapshot({ hostMode: 'erased', personalFloor: floor }))
+    bridge.drainPersonalFloor.mockResolvedValue({ ...floor, cutoffPending: true })
+    fireEvent.click(screen.getByRole('button', { name: en.personalWorkReacceptAction }))
+    await waitFor(() => expect(bridge.drainPersonalFloor).toHaveBeenCalledOnce())
+    expect(bridge.acceptPersonalFloor).not.toHaveBeenCalled()
+  })
+
   it('never accepts the Personal floor when the drain is still owed', async () => {
     const snapshot = hostSnapshot({
       hostMode: 'erased',

@@ -32,6 +32,23 @@ function makeTeammateBridge(
 }
 
 describe('company-work renderer bridge adapter (bridge-source)', () => {
+  it('retries uncertain mutations with the same IDs and assigns a new ID after success', async () => {
+    const bridge = makeTeammateBridge()
+    let seq = 0
+    const source = createCompanyWorkTeammateSource(bridge, COMPANY, { generateRequestId: () => String(++seq) })
+    vi.mocked(bridge.reply).mockRejectedValueOnce(new Error('connection lost'))
+    vi.mocked(bridge.stop).mockResolvedValueOnce({ ok: false, code: 'offline' })
+    vi.mocked(bridge.deny).mockResolvedValueOnce({ ok: false, code: 'unavailable' })
+    for (const call of [() => source.reply('thread', 'Text'), () => source.stop('thread', 'run'), () => source.deny('thread', 'request')]) {
+      await expect(call()).rejects.toBeInstanceOf(CompanyWorkTeammateError)
+      await call()
+    }
+    await source.reply('thread', 'Text')
+    expect(vi.mocked(bridge.reply).mock.calls.map(args => args[3])).toEqual(['1', '1', '4'])
+    expect(vi.mocked(bridge.stop).mock.calls.map(args => args[3])).toEqual(['2', '2'])
+    expect(vi.mocked(bridge.deny).mock.calls.map(args => args[3])).toEqual(['3', '3'])
+  })
+
   it('wraps IPC teammate calls cleanly, fills fallback viewerRef, converts roster map, and passes clientRequestId', async () => {
     const bridge = makeTeammateBridge()
     let seq = 0

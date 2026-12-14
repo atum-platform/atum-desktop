@@ -2793,6 +2793,10 @@ export const CompanyWorkThreadDetailResponseSchema = z.strictObject({
 })
 export type CompanyWorkThreadDetailResponse = z.infer<typeof CompanyWorkThreadDetailResponseSchema>
 
+export const CompanyWorkThreadHistoryResponseSchema = CompanyWorkThreadDetailResponseSchema.pick({
+  view: true, items: true, older: true
+})
+
 export const CompanyWorkDiffResponseSchema = z
   .strictObject({
     thread: opaqueIdSchema,

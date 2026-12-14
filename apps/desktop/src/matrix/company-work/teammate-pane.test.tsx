@@ -53,7 +53,7 @@ describe('Company Work teammate pane', () => {
   it.each([
     ['Work off', summary({ workEnabled: false }), en.entryWorkOffTitle],
     ['no host', summary({ host: null }), en.entryNoHostTitle],
-    ['not on this project', summary({ projectAccess: 'none_for_you' }), en.projectNotMemberTitle]
+    ['not on this project', summary({ projectAccess: 'none_for_you', host: null, callerAuthority: null }), en.projectNotMemberTitle]
   ])('draws the %s entry state', async (_name, value, title) => {
     pane(fakeSource({ summary: async () => value }))
     expect(await screen.findByText(title)).toBeTruthy()
@@ -136,6 +136,8 @@ describe('Company Work teammate pane', () => {
     expect(within(thread).queryByRole('button', { name: en.requestDenyAction })).toBeNull()
     expect(within(thread).queryByRole('button', { name: en.stopRunAction })).toBeNull()
     expect(within(thread).getAllByText(en.requestReadOnlyBadge).length).toBeGreaterThan(0)
+    const approval = thread.querySelector('[data-company-work-request="approval"]') as HTMLElement
+    expect(within(approval).getByText(en.requestReviewOnHostBadge)).toBeTruthy()
     const composer = within(thread).getByPlaceholderText(en.composerReadOnlyPlaceholder) as HTMLTextAreaElement
     expect(composer.disabled).toBe(true)
   })

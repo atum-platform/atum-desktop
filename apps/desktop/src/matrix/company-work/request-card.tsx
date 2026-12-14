@@ -46,6 +46,9 @@ export function CompanyWorkRequestCard({ authority, copy, onDeny, request, roste
       <div className="flex flex-wrap items-center gap-2">
         <span className="text-sm font-medium text-(--atum-ink)">{view.title}</span>
         {view.badge && <Badge data-company-work-request-badge variant="muted">{view.badge}</Badge>}
+        {request.kind === 'approval' && request.status === 'pending' && view.badge !== copy.requestReviewOnHostBadge && (
+          <Badge variant="muted">{copy.requestReviewOnHostBadge}</Badge>
+        )}
       </div>
 
       {evidence && (evidence.command || evidence.cwd || evidence.details) && (
