@@ -5,6 +5,7 @@ import ts from 'typescript'
 import { describe, expect, it, vi } from 'vitest'
 
 import { matrixAssistantSetupRosterRetry, matrixAssistantSetupRunsLocally } from './assistant-setup'
+import { matrixRosterAgentAnswersInCloud } from './cloud-agent-placement'
 
 // Run main's real setup ordering with only account/host I/O replaced.
 const source = ts.createSourceFile('main.ts', readFileSync(new URL('./main.ts', import.meta.url), 'utf8'), ts.ScriptTarget.Latest, true)
@@ -257,4 +258,37 @@ it('requires the hub only for authenticated legacy roster agents, including mixe
   expect(required()).toBe(true)
   context.hireRoster = { scope: { ...scope, generation: 0 }, roster: [{ status: 'active' }] }
   expect(required()).toBeUndefined()
+})
+
+it('wants the device hub whenever any active roster agent answers in the cloud, including S2 Hermes', () => {
+  const scope = { accountKey: 'owner', generation: 1 }
+  const context = { account: { appScope: () => scope }, hireRoster: undefined as unknown, matrixRosterAgentAnswersInCloud }
+  const wanted = mainFunction('controllerHubWanted', context)
+  const required = mainFunction('controllerHubRequired', context)
+
+  // Unknown roster waits rather than stopping or dialing.
+  expect(wanted()).toBeUndefined()
+
+  // S2-only account dials the hub while keeping legacy repair off (`controllerHubRequired` stays false).
+  context.hireRoster = { scope, roster: [{ status: 'active', runtime: 'hermes', answering: 'local' }] }
+  expect(wanted()).toBe(true)
+  expect(required()).toBe(false)
+
+  // S1 cloud agent also dials the hub.
+  context.hireRoster = { scope, roster: [{ status: 'active', answering: 'cloud' }] }
+  expect(wanted()).toBe(true)
+
+  // Known roster with no active cloud-answering agents stops dialing.
+  context.hireRoster = {
+    scope,
+    roster: [
+      { status: 'active', answering: 'local' },
+      { status: 'retired', runtime: 'hermes' }
+    ]
+  }
+  expect(wanted()).toBe(false)
+
+  // Stale generation returns unknown.
+  context.hireRoster = { scope: { ...scope, generation: 0 }, roster: [{ status: 'active', runtime: 'hermes' }] }
+  expect(wanted()).toBeUndefined()
 })

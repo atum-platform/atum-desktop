@@ -103,13 +103,13 @@ describe('S2 fleet projection, clock-skew tolerance, and thisMac liveness', () =
       rows: null, workHeartbeatOnline: false, nativeSshHealthy: false, now
     })).toBe(true)
 
-    // S2 (`hubRequired: false`): requires active enrollment + any of the 3 live S2 signals.
+    // S2 (`hubRequired: false`): requires active enrollment + any of the 4 live S2 signals (including hub `legacyConnected`).
     expect(isThisMacConnected({
-      hubRequired: false, enrollment: null, legacyConnected: false,
+      hubRequired: false, enrollment: null, legacyConnected: true,
       rows: [freshRow], workHeartbeatOnline: true, nativeSshHealthy: true, now
     })).toBe(false)
     expect(isThisMacConnected({
-      hubRequired: false, enrollment: { deviceServiceId: 'mac-here', state: 'revoked' }, legacyConnected: false,
+      hubRequired: false, enrollment: { deviceServiceId: 'mac-here', state: 'revoked' }, legacyConnected: true,
       rows: [freshRow], workHeartbeatOnline: true, nativeSshHealthy: true, now
     })).toBe(false)
     expect(isThisMacConnected({
@@ -124,6 +124,16 @@ describe('S2 fleet projection, clock-skew tolerance, and thisMac liveness', () =
       hubRequired: false, enrollment: activeEnrollment, legacyConnected: false,
       rows: null, workHeartbeatOnline: false, nativeSshHealthy: true, now
     })).toBe(true)
+    expect(isThisMacConnected({
+      hubRequired: false, enrollment: activeEnrollment, legacyConnected: true,
+      rows: [staleRow], workHeartbeatOnline: false, nativeSshHealthy: false, now
+    })).toBe(true)
+    expect(isThisMacConnected({
+      hubRequired: false, enrollment: activeEnrollment, legacyConnected: true,
+      rows: null, workHeartbeatOnline: false, nativeSshHealthy: false, now
+    })).toBe(true)
+    expect(isThisMacConnected({ ...live, legacyConnected: true, disconnected: true })).toBe(false)
+    expect(isThisMacConnected({ ...live, legacyConnected: true, rows: [{ ...freshRow, state: 'revoked' }] })).toBe(false)
     expect(isThisMacConnected({
       hubRequired: false, enrollment: activeEnrollment, legacyConnected: false,
       rows: [staleRow], workHeartbeatOnline: false, nativeSshHealthy: false, now

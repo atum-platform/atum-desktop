@@ -2990,6 +2990,7 @@ function createDeviceIdentity(): MacDeviceIdentity {
     // local tunnel fallback) may dial it instead (connection.ts deviceHubUrl).
     hubUrl: deviceHubUrl(process.env.ATUM_DEVICE_HUB_URL),
     hubRequired: controllerHubRequired,
+    hubWanted: controllerHubWanted,
     call: async (resource, signal) => {
       const localDevice = deviceIdentity?.enrollment()?.deviceServiceId
       const result = await s1Call(resource, signal)
@@ -12728,6 +12729,16 @@ function controllerHubRequired(): boolean | undefined {
     hireRoster.scope.generation !== scope.generation) {return undefined}
 
   return hireRoster.roster.some(row => row.status === 'active' && row.runtime !== 'hermes')
+}
+
+/** Any active cloud-answering agent (including S2 Hermes) uses the device hub link. Unknown waits. */
+function controllerHubWanted(): boolean | undefined {
+  const scope = account?.appScope()
+
+  if (!scope || !hireRoster || hireRoster.scope.accountKey !== scope.accountKey ||
+    hireRoster.scope.generation !== scope.generation) {return undefined}
+
+  return hireRoster.roster.some(row => row.status === 'active' && matrixRosterAgentAnswersInCloud(row))
 }
 
 /** Unknown (undefined) until a roster is read for the signed-in account and generation. */
