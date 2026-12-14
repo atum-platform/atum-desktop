@@ -17,7 +17,7 @@ import {
 import { MATRIX_TRANSIENT_REDACTION_REASON, matrixHideEndedTransientLines } from '../../shared/matrix-transient-lines'
 import { WORK_ANSWER_KEY, WORK_LEARNING_MSGTYPE, WORK_REQUEST_KEY } from '../../shared/work-question'
 
-import { matrixMessage } from './message'
+import { indexMatrixVoiceTranscripts, matrixMessage } from './message'
 
 const turn = '00000000-0000-4000-8000-31f949766961'
 
@@ -1536,5 +1536,244 @@ describe('people’s Matrix HTML (REQ-RICH-TEXT-AND-LINK-PREVIEWS-01)', () => {
 
     original.makeReplaced(edit({ msgtype: 'm.text', body: 'plain edit' }))
     expect(matrixMessage(original, '@owner:test', new Set())).not.toHaveProperty('formattedBody')
+  })
+})
+
+describe('voice transcript sidecar projection (atum.voice-transcript/1)', () => {
+  const voiceAudio = (eventId: string, roomId = '!room:test', ts = 1000) =>
+    new MatrixEvent({
+      type: EventType.RoomMessage,
+      room_id: roomId,
+      event_id: eventId,
+      sender: '@owner:test',
+      origin_server_ts: ts,
+      content: {
+        msgtype: 'm.audio',
+        body: 'voice.ogg',
+        url: 'mxc://test/voice-1',
+        info: { mimetype: 'audio/ogg', duration: 2400 },
+        'org.matrix.msc3245.voice': {},
+        'org.matrix.msc1767.audio': { duration: 2400, waveform: [100, 300, 200] }
+      }
+    })
+
+  const transcriptNotice = (
+    eventId: string,
+    targetId: string,
+    payload: Record<string, unknown> | null,
+    ts: number,
+    options?: { roomId?: string; sender?: string; msgtype?: string }
+  ) =>
+    new MatrixEvent({
+      type: EventType.RoomMessage,
+      room_id: options?.roomId ?? '!room:test',
+      event_id: eventId,
+      sender: options?.sender ?? '@assistant:test',
+      origin_server_ts: ts,
+      content: {
+        msgtype: options?.msgtype ?? 'm.notice',
+        body: 'Voice transcript fallback',
+        'm.relates_to': { rel_type: 'm.reference', event_id: targetId },
+        'io.atum.voice_transcript': payload
+      }
+    })
+
+  it('suppresses valid, malformed, and future-v2 voice transcript carriers as standalone bubbles', () => {
+    const valid = transcriptNotice('$vt-ok', '$aud-1', { v: 1, status: 'ready', text: 'Hello' }, 1001)
+    const futureV2 = transcriptNotice('$vt-v2', '$aud-1', { v: 2, status: 'ready', text: 'Future' }, 1002)
+    const malformed = transcriptNotice('$vt-bad', '$aud-1', { v: 1, status: 'failed', text: 'forbidden' }, 1003, {
+      msgtype: 'm.text'
+    })
+    const nullPayload = transcriptNotice('$vt-null', '$aud-1', null, 1004)
+
+    for (const candidate of [valid, futureV2, malformed, nullPayload]) {
+      expect(matrixMessage(candidate, '@owner:test', new Set())).toBeNull()
+    }
+  })
+
+  const testRoom = (roomId = '!room:test') =>
+    new Room(roomId, createClient({ baseUrl: 'https://test.invalid', userId: '@owner:test' }), '@owner:test')
+
+  it('ignores carrier edits on an ordinary message, including a marker inside m.new_content', () => {
+    const message = new MatrixEvent({
+      type: EventType.RoomMessage, sender: '@owner:test', event_id: '$text',
+      content: { body: 'Original', msgtype: 'm.text' }
+    })
+    const marker = { 'io.atum.voice_transcript': null }
+    for (const nested of [false, true]) {
+      message.makeReplaced(new MatrixEvent({
+        type: EventType.RoomMessage, sender: '@owner:test', event_id: '$edit',
+        content: {
+          ...(!nested ? marker : {}),
+          'm.relates_to': { rel_type: 'm.replace', event_id: '$text' },
+          'm.new_content': { body: 'Hidden', msgtype: 'm.text', ...(nested ? marker : {}) }
+        }
+      }))
+      expect(matrixMessage(message, '@owner:test', new Set())?.body).toBe('Original')
+    }
+  })
+
+  it('rejects a thread or foreign target and forbidden metadata outside the content', () => {
+    const room = testRoom()
+    const audio = voiceAudio('$audio')
+    const thread = voiceAudio('$audio')
+    thread.getOriginalContent()['m.relates_to'] = { rel_type: 'm.thread', event_id: '$root' }
+    const valid = transcriptNotice('$valid', '$audio', { v: 1, status: 'ready', text: 'Visible' }, 10)
+    const invalid = transcriptNotice('$bad', '$audio', { v: 1, status: 'failed' }, 20)
+    invalid.event.unsigned = { extra: { formatted_body: 'forbidden' } }
+    const map = indexMatrixVoiceTranscripts(room, new Set(), { events: [audio, valid, invalid] })
+    expect(map.get('$audio')?.eventId).toBe('$valid')
+    for (const target of [thread, voiceAudio('$audio', '!elsewhere:test')]) {
+      expect(matrixMessage(target, '@owner:test', new Set(), room, false, true, false, map)?.voiceTranscript).toBeUndefined()
+    }
+  })
+
+  it('attaches winning transcript to m.audio across out-of-order arrival, retries, and tie-breakers', async () => {
+    const room = testRoom()
+    // Transcript arrives BEFORE the m.audio event in the timeline (out-of-order), plus retry & tie-break.
+    const earlyFailed = transcriptNotice('$vt-failed', '$aud-1', { v: 1, status: 'failed' }, 1010)
+    const audio = voiceAudio('$aud-1', '!room:test', 1000)
+    const tieZ = transcriptNotice('$vt-Z', '$aud-1', { v: 1, status: 'ready', text: 'Upper Z' }, 1020)
+    const tieA = transcriptNotice('$vt-a', '$aud-1', { v: 1, status: 'ready', text: 'Lower a wins' }, 1020)
+    const ignoredV2 = transcriptNotice('$vt-v2', '$aud-1', { v: 2, status: 'ready', text: 'Future v2' }, 1099)
+
+    await room.addLiveEvents([earlyFailed, audio, tieZ, tieA, ignoredV2], { addToState: false })
+
+    const projected = matrixMessage(audio, '@owner:test', new Set(), room, false, true)
+    expect(projected?.voiceTranscript).toEqual({
+      status: 'ready',
+      text: 'Lower a wins',
+      eventId: '$vt-a',
+      originServerTs: 1020
+    })
+
+    // None of the sidecar notices project as standalone bubbles.
+    for (const sidecar of [earlyFailed, tieZ, tieA, ignoredV2]) {
+      expect(matrixMessage(sidecar, '@owner:test', new Set(), room, false, true)).toBeNull()
+    }
+  })
+
+  it('folds an SDK reference even when the carrier is outside the loaded timeline', async () => {
+    const room = testRoom()
+    const audio = voiceAudio('$audio')
+    await room.addLiveEvents([audio], { addToState: false })
+    const notice = transcriptNotice('$indexed', '$audio', { v: 1, status: 'ready', text: 'From relations' }, 1010)
+    room.relations.aggregateChildEvent(notice)
+    expect(room.getLiveTimeline().getEvents()).not.toContain(notice)
+    expect(indexMatrixVoiceTranscripts(room, new Set()).get('$audio')?.eventId).toBe('$indexed')
+  })
+
+  it('resolves late-decrypted audio and transcript events via projectEvent pass without relations index', async () => {
+    const room = testRoom()
+    // Simulate both events initially stuck as undecryptable m.room.encrypted in the timeline.
+    const rawAudio = new MatrixEvent({
+      type: EventType.RoomMessageEncrypted,
+      room_id: '!room:test',
+      event_id: '$enc-aud-1',
+      sender: '@owner:test',
+      origin_server_ts: 2000,
+      content: { algorithm: 'm.megolm.v1.aes-sha2', ciphertext: 'cipher-audio' }
+    })
+    vi.spyOn(rawAudio, 'isDecryptionFailure').mockReturnValue(true)
+
+    const rawNotice = new MatrixEvent({
+      type: EventType.RoomMessageEncrypted,
+      room_id: '!room:test',
+      event_id: '$enc-vt-1',
+      sender: '@assistant:test',
+      origin_server_ts: 2005,
+      content: { algorithm: 'm.megolm.v1.aes-sha2', ciphertext: 'cipher-vt' }
+    })
+    vi.spyOn(rawNotice, 'isDecryptionFailure').mockReturnValue(true)
+
+    await room.addLiveEvents([rawAudio, rawNotice], { addToState: false })
+
+    // Before decryption: no transcript indexed, audio is undecryptable.
+    const beforeMap = indexMatrixVoiceTranscripts(room, new Set())
+    expect(beforeMap.size).toBe(0)
+
+    // Late-decryption replacements (as keyRetry.project produces after key arrival).
+    const decryptedAudio = voiceAudio('$enc-aud-1', '!room:test', 2000)
+    const decryptedNotice = transcriptNotice(
+      '$enc-vt-1',
+      '$enc-aud-1',
+      { v: 1, status: 'ready', text: 'Decrypted late transcript' },
+      2005
+    )
+    const projectEvent = (ev: MatrixEvent) =>
+      ev === rawAudio ? decryptedAudio : ev === rawNotice ? decryptedNotice : ev
+
+    const afterMap = indexMatrixVoiceTranscripts(room, new Set(), {
+      events: [rawAudio, rawNotice],
+      projectEvent
+    })
+
+    expect(matrixMessage(projectEvent(rawNotice), '@owner:test', new Set(), room, false, true, false, afterMap)).toBeNull()
+    expect(
+      matrixMessage(projectEvent(rawAudio), '@owner:test', new Set(), room, false, true, false, afterMap)?.voiceTranscript
+    ).toEqual({
+      status: 'ready',
+      text: 'Decrypted late transcript',
+      eventId: '$enc-vt-1',
+      originServerTs: 2005
+    })
+  })
+
+  it('enforces same-room and m.audio-only scope safety (ignores non-audio, redacted, missing, and cross-room)', async () => {
+    const room = testRoom()
+    const plainText = new MatrixEvent({
+      type: EventType.RoomMessage,
+      room_id: '!room:test',
+      event_id: '$text-1',
+      sender: '@owner:test',
+      origin_server_ts: 3000,
+      content: { msgtype: 'm.text', body: 'Not audio' }
+    })
+    const plainAudio = new MatrixEvent({
+      type: EventType.RoomMessage,
+      room_id: '!room:test',
+      event_id: '$plain-aud-1',
+      sender: '@owner:test',
+      origin_server_ts: 3001,
+      content: { msgtype: 'm.audio', body: 'memo.m4a', url: 'mxc://test/memo' }
+    })
+    const redactedAudio = voiceAudio('$redacted-aud-1', '!room:test', 3002)
+    redactedAudio.makeRedacted(
+      new MatrixEvent({
+        type: EventType.RoomRedaction,
+        room_id: '!room:test',
+        event_id: '$red-1',
+        sender: '@owner:test',
+        redacts: '$redacted-aud-1',
+        content: {}
+      }),
+      room
+    )
+
+    const forText = transcriptNotice('$vt-text', '$text-1', { v: 1, status: 'ready', text: 'Should not attach' }, 3010)
+    const forPlainAudio = transcriptNotice('$vt-plain', '$plain-aud-1', { v: 1, status: 'ready', text: 'Plain audio ok' }, 3011)
+    const forRedacted = transcriptNotice('$vt-redacted', '$redacted-aud-1', { v: 1, status: 'ready', text: 'Deleted target' }, 3012)
+    const forMissing = transcriptNotice('$vt-orphan', '$missing-audio', { v: 1, status: 'ready', text: 'Orphan target' }, 3013)
+    const crossRoom = transcriptNotice('$vt-other-room', '$plain-aud-1', { v: 1, status: 'ready', text: 'Wrong room' }, 9999, {
+      roomId: '!other-room:test'
+    })
+
+    await room.addLiveEvents([plainText, plainAudio, redactedAudio, forText, forPlainAudio, forRedacted, forMissing], {
+      addToState: false
+    })
+
+    const map = indexMatrixVoiceTranscripts(room, new Set(), {
+      events: [plainText, plainAudio, redactedAudio, forText, forPlainAudio, forRedacted, forMissing, crossRoom]
+    })
+
+    expect(matrixMessage(plainText, '@owner:test', new Set(), room, false, true, false, map)?.voiceTranscript).toBeUndefined()
+    expect(matrixMessage(plainAudio, '@owner:test', new Set(), room, false, true, false, map)?.voiceTranscript).toEqual({
+      status: 'ready',
+      text: 'Plain audio ok',
+      eventId: '$vt-plain',
+      originServerTs: 3011
+    })
+    expect(matrixMessage(redactedAudio, '@owner:test', new Set(), room, false, true, false, map)?.voiceTranscript).toBeUndefined()
+    expect(matrixMessage(forMissing, '@owner:test', new Set(), room, false, true, false, map)).toBeNull()
   })
 })

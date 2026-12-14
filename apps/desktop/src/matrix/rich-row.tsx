@@ -15,6 +15,7 @@ import { MatrixPollRow } from './poll/row'
 import { type RichContentCopy, useRichContentCopy } from './rich-content-copy'
 import { runMatrixCommand } from './text-document-actions'
 import { MatrixVoicePlayer, voiceTime } from './voice-note/player'
+import { MatrixVoiceTranscriptInline } from './voice-note/transcript'
 
 async function loadMedia(roomId: string, eventId: string, mime: string) {
   const bytes = await runMatrixCommand({ kind: 'download', roomId, eventId, inline: true })
@@ -519,13 +520,21 @@ export function MatrixRichRow({ message, room, save }: { message: MatrixMessage;
 
     case 'voice':
       return (
-        <div className={`flex w-72 max-w-full items-center gap-1 ${message.own ? 'composer-human-message' : 'matrix-chat-bubble'}`}>
-          <MatrixVoicePlayer
-            duration={rich.duration}
-            load={() => loadMedia(roomId, message.id, rich.mimeType)}
-            waveform={rich.waveform}
-          />
-          {save && <MatrixFileSave name={message.body} onSave={save} />}
+        <div
+          className={`flex w-72 max-w-full flex-col ${message.own ? 'composer-human-message' : 'matrix-chat-bubble'}`}
+          data-matrix-voice-bubble
+        >
+          <div className="flex items-center gap-1">
+            <MatrixVoicePlayer
+              duration={rich.duration}
+              load={() => loadMedia(roomId, message.id, rich.mimeType)}
+              waveform={rich.waveform}
+            />
+            {save && <MatrixFileSave name={message.body} onSave={save} />}
+          </div>
+          {message.voiceTranscript && (
+            <MatrixVoiceTranscriptInline key={message.voiceTranscript.eventId} transcript={message.voiceTranscript} />
+          )}
         </div>
       )
 

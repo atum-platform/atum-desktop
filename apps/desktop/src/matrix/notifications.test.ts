@@ -612,3 +612,59 @@ it('rejects server-bundled edits from another sender, wrong target, encrypted ed
 
   watcher.stop()
 })
+
+it('suppresses voice transcript sidecars (valid, future v2, malformed, and late-decrypted) from notifications and preview bodies', () => {
+  const f = fixture()
+  const prefs: MatrixDisplayPreferences = {
+    appearance: { value: 'system', writable: true },
+    textSize: { value: 100, writable: true },
+    language: { value: 'en', writable: true },
+    notifications: { value: true, writable: true },
+    sound: { value: true, writable: true },
+    notificationPreviews: { value: true, writable: true }
+  }
+
+  const valid = f.event('$vt-valid', {}, {
+    msgtype: 'm.notice',
+    body: 'Voice transcript: Hi there',
+    'm.relates_to': { rel_type: 'm.reference', event_id: '$aud-1' },
+    'io.atum.voice_transcript': { v: 1, status: 'ready', text: 'Hi there' }
+  })
+  const futureV2 = f.event('$vt-v2', {}, {
+    msgtype: 'm.notice',
+    body: 'Future transcript',
+    'm.relates_to': { rel_type: 'm.reference', event_id: '$aud-1' },
+    'io.atum.voice_transcript': { v: 2, status: 'ready', text: 'Future' }
+  })
+  const malformedText = f.event('$vt-malformed', {}, {
+    msgtype: 'm.text',
+    body: 'Should never alert',
+    'io.atum.voice_transcript': null
+  })
+
+  for (const sidecar of [valid, futureV2, malformedText]) {
+    expect(buildMatrixNotificationPreviewBody(sidecar, { displayPreferences: prefs, room: f.room })).toBeUndefined()
+    f.timeline(sidecar)
+  }
+
+  // Late-decrypted voice transcript notice must also stay suppressed when Decrypted fires.
+  const late = f.event('$vt-late', { type: EventType.RoomMessageEncrypted }, { ciphertext: 'abc' })
+  vi.spyOn(late, 'isDecryptionFailure').mockReturnValueOnce(true).mockReturnValue(false)
+  f.timeline(late)
+  vi.spyOn(late, 'getType').mockReturnValue(EventType.RoomMessage)
+  vi.spyOn(late, 'getOriginalContent').mockReturnValue({
+    msgtype: 'm.notice',
+    body: 'Voice transcript: Late',
+    'm.relates_to': { rel_type: 'm.reference', event_id: '$aud-1' },
+    'io.atum.voice_transcript': { v: 1, status: 'ready', text: 'Late' }
+  })
+  vi.spyOn(late, 'getContent').mockReturnValue({
+    msgtype: 'm.notice',
+    body: 'Voice transcript: Late',
+    'm.relates_to': { rel_type: 'm.reference', event_id: '$aud-1' },
+    'io.atum.voice_transcript': { v: 1, status: 'ready', text: 'Late' }
+  })
+  f.client.emit(MatrixEventEvent.Decrypted, late)
+
+  expect(f.offer).not.toHaveBeenCalled()
+})

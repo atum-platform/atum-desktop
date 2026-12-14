@@ -143,6 +143,8 @@
     "shared/matrix-send-failure.ts",
     "shared/matrix-device-trust.ts",
     "shared/matrix-voice.ts",
+    "shared/matrix-voice-transcript.ts",
+    "shared/matrix-voice-transcript-copy.ts",
     "shared/matrix-rich-content.ts",
     "shared/matrix-voice-settings.ts",
     "shared/matrix-voice-settings-copy.ts",

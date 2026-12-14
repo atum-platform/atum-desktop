@@ -22,6 +22,7 @@ import {
   sanitizeMatrixSendErrcode,
   sanitizeMatrixSendHttpStatus
 } from '../../shared/matrix-send-failure'
+import { isVoiceTranscriptNoticeContent } from '../../shared/matrix-voice-transcript'
 import { isWorkLearningProtocolEvent } from '../../shared/work-question'
 
 /**
@@ -161,7 +162,7 @@ export function isRetryablePendingBubbleEvent(event: MatrixEvent, ownUserId: str
     return false
   }
 
-  if (event.isRelation(RelationType.Replace)) {
+  if (event.isRelation(RelationType.Replace) || isVoiceTranscriptNoticeContent(event.getOriginalContent())) {
     return false
   }
 

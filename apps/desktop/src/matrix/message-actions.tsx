@@ -739,11 +739,13 @@ export function matrixFileSize(bytes: number, locale: string): string {
 /** A file: its name and size on a card, and Save (received) or Remove (staged). */
 export function MatrixFileCard({
   action,
+  footer,
   meta,
   name,
   size
 }: {
   action?: ReactNode
+  footer?: ReactNode
   /** The message's time (and your tick), on the size line's far end, as Telegram draws a file. */
   meta?: ReactNode
   name: string
@@ -751,11 +753,8 @@ export function MatrixFileCard({
 }) {
   const { locale } = useI18n()
 
-  return (
-    <div
-      className="atum-file-card flex max-w-80 min-w-56 items-center gap-2.5 py-2 ps-2.5 pe-1.5"
-      data-matrix-file-card
-    >
+  const row = (
+    <>
       <span className="grid size-8 shrink-0 place-items-center rounded-(--ak-r-md) bg-(--ak-sunk,var(--atum-sunk)) text-(--atum-ink-muted)">
         <File aria-hidden className="size-4" />
       </span>
@@ -769,6 +768,27 @@ export function MatrixFileCard({
         )}
       </span>
       {action}
+    </>
+  )
+
+  if (footer) {
+    return (
+      <div
+        className="atum-file-card flex max-w-80 min-w-56 flex-col py-2 ps-2.5 pe-2.5"
+        data-matrix-file-card
+      >
+        <div className="flex items-center gap-2.5">{row}</div>
+        {footer}
+      </div>
+    )
+  }
+
+  return (
+    <div
+      className="atum-file-card flex max-w-80 min-w-56 items-center gap-2.5 py-2 ps-2.5 pe-1.5"
+      data-matrix-file-card
+    >
+      {row}
     </div>
   )
 }

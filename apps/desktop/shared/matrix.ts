@@ -158,6 +158,7 @@ import type {
   MatrixVideoConsentStatus
 } from './matrix-video-consent'
 import type { MatrixVoiceBridge } from './matrix-voice'
+import type { MatrixVoiceTranscript } from './matrix-voice-transcript'
 import type { MatrixWalletBridge, MatrixWalletState } from './matrix-wallet'
 import type { MatrixWindowAppearance, MatrixWindowFacts, MatrixWindowMode } from './matrix-window'
 import type { MatrixWindowFailureDiagnostic } from './matrix-window-failure'
@@ -550,6 +551,9 @@ export interface MatrixMessage {
   transactionId?: string
   attachment: boolean
   rich?: MatrixRichMessage
+  /** Winning `atum.voice-transcript/1` sidecar notice attached to an `m.audio` message.
+   * Display only; plain text (never Markdown or HTML). */
+  voiceTranscript?: MatrixVoiceTranscript
   /** Strict company-Drive reference; display/routing hint only, native re-reads the event. */
   companyFile?: true
   /** The file's size from its own event, when it says (display only). */
