@@ -382,10 +382,10 @@ export function conversationRoom(
     // A muted Team Space room has no server highlight count (Matrix's mute silences everything); its
     // direct mentions still badge, as in a Mattermost muted channel.
     highlights: (companyChannel || companyConversation) && notificationMode?.mode === 'nothing' && own
-      ? matrixMutedDirectMentions(room, own, ignored, timelineEvents)
+      ? matrixMutedDirectMentions(room, own, ignored, timelineEvents, roster?.projectEvent)
       : room.getUnreadNotificationCount(NotificationCountType.Highlight),
     ...(companyChannel && own && canMentionMatrixRoom(room, own) ? { canMentionRoom: true } : {}),
-    unread: own ? matrixRoomUnread(room, own, ignored, timelineEvents) : false,
+    unread: own ? matrixRoomUnread(room, own, ignored, timelineEvents, roster?.projectEvent) : false,
     favourite: Object.hasOwn(room.tags, 'm.favourite'),
     favouriteOrder: typeof order === 'number' && Number.isFinite(order) && order >= 0 && order <= 1 ? order : undefined,
     ...(Object.hasOwn(room.tags, 'm.lowpriority') ? { lowPriority: true } : {}),

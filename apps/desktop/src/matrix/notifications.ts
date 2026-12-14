@@ -22,6 +22,7 @@ import {
 import type { MatrixDisplayPreferences } from '../../shared/matrix-display-preferences'
 import type { MatrixNotificationPolicyContent } from '../../shared/matrix-notification-policy'
 import { sanitizeMatrixNotificationText } from '../../shared/matrix-notification-text'
+import { isVoiceTranscriptNoticeContent } from '../../shared/matrix-voice-transcript'
 
 import { isOfficialAppBotUser } from './app-bots/bot-api'
 import { matrixEventAttentionKind, matrixEventThreadRoot } from './attention'
@@ -138,12 +139,20 @@ export function buildMatrixNotificationPreviewBody(
   }
 
   // Validate any replacement (including server-bundled edits) before reading effective content.
+  if (
+    isVoiceTranscriptNoticeContent(event.getOriginalContent()) ||
+    isVoiceTranscriptNoticeContent(event.getContent())
+  ) {
+    return undefined
+  }
+
   const { content: rawContent } = shownContent(event, options.room)
 
   if (
     !rawContent ||
     typeof rawContent !== 'object' ||
     Array.isArray(rawContent) ||
+    isVoiceTranscriptNoticeContent(rawContent) ||
     'ciphertext' in rawContent ||
     'algorithm' in rawContent ||
     'session_id' in rawContent ||
@@ -280,6 +289,17 @@ export function watchMatrixNotifications(
     // Edits are not new messages. Replies and genuine threads still may notify,
     // according to the user's SDK push rules.
     if (event.getContent()['m.relates_to']?.rel_type === 'm.replace') {
+      candidates.delete(event)
+
+      return
+    }
+
+    // Voice transcript sidecar notices (`atum.voice-transcript/1`) are fail-closed
+    // suppressed from desktop notifications regardless of version or payload validity.
+    if (
+      isVoiceTranscriptNoticeContent(event.getOriginalContent()) ||
+      isVoiceTranscriptNoticeContent(event.getContent())
+    ) {
       candidates.delete(event)
 
       return

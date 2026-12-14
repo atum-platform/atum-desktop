@@ -237,7 +237,7 @@ import { matrixLinkPreviews } from './link-preview-media'
 import { boundedMatrixFetch, downloadMatrixAttachment } from './media'
 import { matrixMemberAvatars } from './member-avatar-media'
 import { matrixMembershipLines } from './membership-lines'
-import { matrixMessage, parseMatrixBotApiEvent, shownContent } from './message'
+import { indexMatrixVoiceTranscripts, matrixMessage, parseMatrixBotApiEvent, shownContent } from './message'
 import {
   editMatrixMessage,
   markMatrixRoomUnread,
@@ -1821,7 +1821,13 @@ export async function startMatrixSdk(
     rememberPreview(room.roomId)
   }
 
-  const message = (event: MatrixEvent, ignored: ReadonlySet<string>, room: Room, groupThreads = false): MatrixMessage | null =>
+  const message = (
+    event: MatrixEvent,
+    ignored: ReadonlySet<string>,
+    room: Room,
+    groupThreads = false,
+    voiceTranscripts?: ReadonlyMap<string, NonNullable<MatrixMessage['voiceTranscript']>>
+  ): MatrixMessage | null =>
     matrixMessage(
       keyRetry.project(event),
       client.getUserId(),
@@ -1829,7 +1835,8 @@ export async function startMatrixSdk(
       room,
       false,
       plainConfirmed(room),
-      groupThreads
+      groupThreads,
+      voiceTranscripts
     )
 
   // Company inbox room caches keep one stable projector across publishes. The explicit revision
@@ -2250,7 +2257,7 @@ export async function startMatrixSdk(
     }
 
     let readers: ReturnType<typeof publicReaderLookup> | undefined
-    const rawEntries: Array<{ message: MatrixMessage; eventIds: string[] }> =
+    const roomTimelineEvents =
       room && history
         ? matrixRoomTimelineEvents(
             room,
@@ -2259,9 +2266,19 @@ export async function startMatrixSdk(
             visibleHistory,
             roster.directRooms
           )
+        : []
+    const roomVoiceTranscripts = room
+      ? indexMatrixVoiceTranscripts(room, ignored, {
+          events: roomTimelineEvents,
+          projectEvent: event => keyRetry.project(event)
+        })
+      : undefined
+    const rawEntries: Array<{ message: MatrixMessage; eventIds: string[] }> =
+      room && history
+        ? roomTimelineEvents
             .concat(focus ? [] : pending)
             .flatMap(event => {
-              const projected = message(event, ignored, room, threadKind === 'group')
+              const projected = message(event, ignored, room, threadKind === 'group', roomVoiceTranscripts)
               if (!projected || projected.thread === true) {
                 return []
               }
@@ -2270,7 +2287,12 @@ export async function startMatrixSdk(
                 ? { ...projected, readBy: (readers ??= publicReaderLookup(room))(projected.id) }
                 : { ...projected, readBy: [] }
 
-              return [{ message: withReadBy, eventIds: messageContributingEventIds(event, room) }]
+              const contributingIds = messageContributingEventIds(event, room)
+              if (projected.voiceTranscript?.eventId && !contributingIds.includes(projected.voiceTranscript.eventId)) {
+                contributingIds.push(projected.voiceTranscript.eventId)
+              }
+
+              return [{ message: withReadBy, eventIds: contributingIds }]
             })
         : []
     const rawMessages: MatrixMessage[] = rawEntries.map(entry => entry.message)

@@ -1,5 +1,6 @@
-import { matrixAttachmentMsgtype, MATRIX_TURN_QUOTE_MAX, matrixRoomTextTooLong } from './matrix'
+import { MATRIX_TURN_QUOTE_MAX, matrixAttachmentMsgtype, matrixRoomTextTooLong } from './matrix'
 import { MATRIX_TURN_KEY } from './matrix-turn'
+import { isVoiceTranscriptNoticeContent } from './matrix-voice-transcript'
 
 /**
  * What may start an assistant's turn in its room (the agent-room contract,
@@ -135,7 +136,7 @@ export function matrixTurnIntake(event: MatrixTurnIntakeEvent): MatrixTurnIntake
   }
 
   // A local-path question already ran on the Mac that sent it (the fence, invocation.ts).
-  if (event.content[MATRIX_TURN_KEY] !== undefined) {
+  if (event.content[MATRIX_TURN_KEY] !== undefined || isVoiceTranscriptNoticeContent(event.content)) {
     return { turn: false, reason: 'marker' }
   }
 

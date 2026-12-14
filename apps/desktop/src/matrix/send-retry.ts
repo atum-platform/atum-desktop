@@ -22,6 +22,7 @@ import {
   sanitizeMatrixSendErrcode,
   sanitizeMatrixSendHttpStatus
 } from '../../shared/matrix-send-failure'
+import { isVoiceTranscriptNoticeContent } from '../../shared/matrix-voice-transcript'
 import { isWorkLearningProtocolEvent } from '../../shared/work-question'
 
 /**
@@ -168,7 +169,9 @@ export function isRetryablePendingBubbleEvent(event: MatrixEvent, ownUserId: str
   const eventType = event.getType()
 
   if (eventType === EventType.RoomMessage) {
-    return !isWorkLearningProtocolEvent(event.getOriginalContent())
+    const original = event.getOriginalContent()
+
+    return !isWorkLearningProtocolEvent(original) && !isVoiceTranscriptNoticeContent(original)
   }
 
   if (eventType === EventType.Sticker || (eventType !== undefined && M_POLL_START.matches(eventType))) {

@@ -168,4 +168,45 @@ describe("a reply's own words", () => {
     )
     expect(matrixReplyWords('> <not a user> hi\n\nok')).toBe('> <not a user> hi\n\nok')
   })
+
+  it('refuses voice transcript sidecar notices (valid, future v2, and malformed m.text carriers)', () => {
+    // Valid v1 voice transcript sidecar (`m.notice` + `m.reference`)
+    expect(
+      matrixTurnIntake({
+        type: 'm.room.message',
+        redacted: false,
+        content: {
+          msgtype: 'm.notice',
+          body: 'Voice transcript: Hello',
+          'm.relates_to': { rel_type: 'm.reference', event_id: '$audio_1' },
+          'io.atum.voice_transcript': { v: 1, status: 'ready', text: 'Hello' }
+        }
+      })
+    ).toEqual({ turn: false, reason: 'relation' })
+
+    // Future v2 or malformed `m.text` without relation still fail-closed via `io.atum.voice_transcript`
+    expect(
+      matrixTurnIntake({
+        type: 'm.room.message',
+        redacted: false,
+        content: {
+          msgtype: 'm.text',
+          body: 'Voice transcript fallback',
+          'io.atum.voice_transcript': { v: 2, status: 'ready', text: 'Future v2' }
+        }
+      })
+    ).toEqual({ turn: false, reason: 'marker' })
+
+    expect(
+      matrixTurnIntake({
+        type: 'm.room.message',
+        redacted: false,
+        content: {
+          msgtype: 'm.text',
+          body: 'Corrupt transcript',
+          'io.atum.voice_transcript': null
+        }
+      })
+    ).toEqual({ turn: false, reason: 'marker' })
+  })
 })

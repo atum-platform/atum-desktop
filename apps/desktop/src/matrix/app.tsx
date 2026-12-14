@@ -684,6 +684,7 @@ import { useVideoConsentAsk } from './video-consent-ask'
 import { VideoConsentCard } from './video-consent-card'
 import { useMatrixReadAloud } from './voice'
 import { MatrixVoiceLedge, MatrixVoiceStart, useMatrixVoiceNote } from './voice-note/composer'
+import { MatrixVoiceTranscriptInline } from './voice-note/transcript'
 import { matrixWalletCopy } from './wallet-copy'
 import { useMatrixWalletHistory } from './wallet-ui'
 import { MatrixWebPreviewOfferCard } from './web-preview-offer'
@@ -1677,6 +1678,11 @@ function MatrixEventMessageBubble({ row }: { row: MatrixEventMetadata }) {
             <MatrixFileCard
               action={
                 settled ? <MatrixFileSave name={message.body} onSave={() => eventCommand('download')} /> : undefined
+              }
+              footer={
+                message.voiceTranscript && message.voiceTranscript.status !== 'empty' ? (
+                  <MatrixVoiceTranscriptInline key={message.voiceTranscript.eventId} transcript={message.voiceTranscript} />
+                ) : undefined
               }
               meta={bubbleMeta}
               name={message.body}
