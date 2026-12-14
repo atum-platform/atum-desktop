@@ -12,14 +12,26 @@ import { cleanStaleStages, confirmHealthyStart, retireBackup } from './cleanup'
 import { recoverAtStartup, recoverStagedSwap } from './recovery'
 import {
   consumeFailureNotice,
+  consumeFailureNoticeInRoots,
   isStockOnly,
+  isStockOnlyInRoots,
+  legacyStageRoot,
   markShown,
   markStarted,
+  readActiveJournal,
+  readAnyInstallFailure,
+  readInstallFailure,
   readJournal,
+  readPreparedStage,
+  recordInstallFailure,
+  recordLaunchFailure,
   stagedSwapEnabled,
   stageRoot,
+  stageRoots,
+  writeFailureNotice,
   writeFileAtomicSync,
-  writeJournal
+  writeJournal,
+  writePreparedStage
 } from './store'
 import { temporaryRoots } from './test-fixtures'
 import { selectedWorkUpdate, stagedWorkSelection, workHomesReadCurrentPin } from './work-selection'
@@ -450,5 +462,149 @@ describe('start-up result (re-review F5)', () => {
       open: async () => {}, verify: async () => {}, terminate: async () => {}
     })).toBe('exiting')
     expect(exits).toEqual(['exit'])
+  })
+})
+
+describe('legacy 0.20.78 -> 0.20.79 Caches transition safety', () => {
+  it('honors and rolls back an in-flight journal written by 0.20.78 in legacyStageRoot', async () => {
+    const home = await roots.make()
+    const target = path.join(home, 'Applications', 'Atum.app')
+    const legacyRoot = legacyStageRoot(home, ID)
+    const backup = path.join(legacyRoot, 'previous.app')
+    const nextDir = path.join(legacyRoot, 'update-leg078')
+    const next = path.join(nextDir, 'Atum.app')
+    const handoffDirectory = path.join(home, 'userdata', 'update-handoff')
+
+    await fs.mkdir(path.join(target, 'Contents'), { recursive: true })
+    await fs.writeFile(path.join(target, 'Contents', 'version'), '0.20.79')
+    await fs.mkdir(path.join(backup, 'Contents'), { recursive: true })
+    await fs.writeFile(path.join(backup, 'Contents', 'version'), '0.20.78')
+    await fs.mkdir(nextDir, { recursive: true })
+    await fs.mkdir(handoffDirectory, { recursive: true })
+    writeJournal(legacyRoot, { v: 2, target, backup, next, fromVersion: '0.20.78', toVersion: '0.20.79', relaunch: true })
+    recordLaunchFailure(legacyRoot, '0.20.79', 'work:work_update_rolled_back')
+
+    expect(readActiveJournal(home, ID)).toMatchObject({ root: legacyRoot, journal: { fromVersion: '0.20.78', toVersion: '0.20.79' } })
+
+    const opened: string[] = []
+    const exited: boolean[] = []
+
+    expect(await recoverStagedSwap({
+      home,
+      id: ID,
+      bundle: backup,
+      handoffDirectory,
+      open: async bundle => {opened.push(bundle)},
+      verify: async () => {},
+      terminate: async () => {},
+      exit: () => {exited.push(true)},
+      log: () => {}
+    })).toBe(true)
+
+    expect(await fs.readFile(path.join(target, 'Contents', 'version'), 'utf8')).toBe('0.20.78')
+    expect(opened).toEqual([target])
+    expect(exited).toEqual([true])
+    expect(readActiveJournal(home, ID)).toBeNull()
+    expect(isStockOnlyInRoots(stageRoots(home, ID), '0.20.79')).toBe(true)
+    expect(readAnyInstallFailure(stageRoots(home, ID))).toMatchObject({
+      fromVersion: '0.20.78',
+      toVersion: '0.20.79',
+      attempts: 1
+    })
+    expect(readAnyInstallFailure(stageRoots(home, ID))?.reason).toContain('work:work_update_rolled_back')
+    expect(consumeFailureNoticeInRoots(stageRoots(home, ID), '0.20.78')).toBe(true)
+    expect(consumeFailureNoticeInRoots(stageRoots(home, ID), '0.20.78')).toBe(false)
+  })
+
+  it('retires a healthy 0.20.78 -> 0.20.79 backup in legacyStageRoot and clears legacy failure/prepared files', async () => {
+    const home = await roots.make()
+    const target = path.join(home, 'Applications', 'Atum.app')
+    const legacyRoot = legacyStageRoot(home, ID)
+    const backup = path.join(legacyRoot, 'previous.app')
+    const nextDir = path.join(legacyRoot, 'update-leg079')
+    const next = path.join(nextDir, 'Atum.app')
+    const handoffDirectory = path.join(home, 'userdata', 'update-handoff')
+
+    await fs.mkdir(target, { recursive: true })
+    await fs.mkdir(backup, { recursive: true })
+    await fs.mkdir(nextDir, { recursive: true })
+    await fs.mkdir(handoffDirectory, { recursive: true })
+    writeJournal(legacyRoot, { v: 2, target, backup, next, fromVersion: '0.20.78', toVersion: '0.20.79', relaunch: true })
+    writePreparedStage(legacyRoot, {
+      v: 2,
+      version: '0.20.79',
+      target,
+      bundle: next,
+      zipSize: 1234,
+      zipSha256: 'a'.repeat(64),
+      at: Date.now()
+    })
+    recordInstallFailure(legacyRoot, '0.20.78', '0.20.79', 'prior failure')
+    writeFailureNotice(legacyRoot, '0.20.78', '0.20.79')
+
+    clearTimeout(confirmHealthyStart({
+      home, id: ID, bundle: target, handoffDirectory, version: '0.20.79', log: () => {}
+    }) ?? undefined)
+
+    expect(readInstallFailure(legacyRoot)).toBeNull()
+    expect(await retireBackup({
+      home,
+      id: ID,
+      bundle: target,
+      handoffDirectory,
+      remove: async (...paths) => {
+        for (const p of paths) {await fs.rm(p, { recursive: true, force: true })}
+
+        return true
+      },
+      log: () => {}
+    })).toBe(true)
+
+    expect(readJournal(home, legacyRoot)).toBeNull()
+    expect(readPreparedStage(home, legacyRoot)).toBeNull()
+    await expect(fs.stat(backup)).rejects.toThrow()
+    await expect(fs.stat(nextDir)).rejects.toThrow()
+  })
+
+  it('cleans stale legacy update-* dirs and prepared.json once no legacy journal is active, while protecting an active legacy journal', async () => {
+    const home = await roots.make()
+    const target = path.join(home, 'Applications', 'Atum.app')
+    const legacyRoot = legacyStageRoot(home, ID)
+    const activeDir = path.join(legacyRoot, 'update-act111')
+    const staleDir = path.join(legacyRoot, 'update-old222')
+    const backup = path.join(legacyRoot, 'previous.app')
+
+    await fs.mkdir(target, { recursive: true })
+    await fs.mkdir(path.join(activeDir, 'Atum.app'), { recursive: true })
+    await fs.mkdir(path.join(staleDir, 'Atum.app'), { recursive: true })
+    await fs.mkdir(backup, { recursive: true })
+    writeJournal(legacyRoot, {
+      v: 2, target, backup, next: path.join(activeDir, 'Atum.app'), fromVersion: '0.20.78', toVersion: '0.20.79', relaunch: true
+    })
+    writePreparedStage(legacyRoot, {
+      v: 2, version: '0.20.79', target, bundle: path.join(activeDir, 'Atum.app'), zipSize: 100, zipSha256: 'b'.repeat(64), at: Date.now()
+    })
+
+    const remove = async (...paths: string[]) => {
+      for (const p of paths) {await fs.rm(p, { recursive: true, force: true })}
+
+      return true
+    }
+
+    // While the legacy journal is active, only the unreferenced stale dir is removed.
+    const firstDoomed = await cleanStaleStages({ home, id: ID, remove })
+
+    expect(firstDoomed).toEqual([staleDir])
+    await expect(fs.stat(activeDir)).resolves.toBeTruthy()
+    await expect(fs.stat(backup)).resolves.toBeTruthy()
+
+    // Once the legacy journal is gone, cleanStaleStages removes remaining legacy update-*, orphaned previous.app, and prepared.json.
+    await fs.rm(path.join(legacyRoot, 'journal.json'), { force: true })
+    const secondDoomed = await cleanStaleStages({ home, id: ID, remove })
+
+    expect(secondDoomed.sort()).toEqual([activeDir, backup].sort())
+    expect(readPreparedStage(home, legacyRoot)).toBeNull()
+    await expect(fs.stat(activeDir)).rejects.toThrow()
+    await expect(fs.stat(backup)).rejects.toThrow()
   })
 })

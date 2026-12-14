@@ -6,14 +6,16 @@ import { isUpdateDirectory, type Journal } from './state'
 import {
   clearInstallFailure,
   clearLaunchFailure,
+  legacyStageRoot,
   markerExists,
   markShown,
+  readActiveJournal,
   readInstallFailure,
   readJournal,
   readPreparedStage,
   removeJournal,
   removePreparedStage,
-  stageRoot
+  stageRoots
 } from './store'
 
 export type Remove = (...paths: string[]) => Promise<boolean>
@@ -40,29 +42,32 @@ export async function cleanStaleStages(options: {
   remove?: Remove
   keepDirectory?: string | null
 }): Promise<string[]> {
-  const root = stageRoot(options.home, options.id)
   const remove = options.remove ?? removeAtBackgroundPriority
-  const journal = readJournal(options.home, root)
-  const backup = path.join(root, 'previous.app')
-  const backupExists = await exists(backup)
-  const keep = new Set<string>()
-
-  if (journal && backupExists) {keep.add(path.dirname(journal.next))}
-  if (options.keepDirectory) {keep.add(options.keepDirectory)}
-
-  const prepared = readPreparedStage(options.home, root)
+  const legacyRoot = legacyStageRoot(options.home, options.id)
   const doomed: string[] = []
 
-  for (const name of await rawFsPromises.readdir(root).catch(() => [] as string[])) {
-    const directory = path.join(root, name)
+  for (const root of stageRoots(options.home, options.id)) {
+    const journal = readJournal(options.home, root)
+    const backup = path.join(root, 'previous.app')
+    const backupExists = await exists(backup)
+    const keep = new Set<string>()
 
-    if (isUpdateDirectory(name) && !keep.has(directory)) {doomed.push(directory)}
-  }
+    if (journal && backupExists) {keep.add(path.dirname(journal.next))}
+    if (options.keepDirectory) {keep.add(options.keepDirectory)}
 
-  if (backupExists && !journal) {doomed.push(backup)}
+    const prepared = readPreparedStage(options.home, root)
 
-  if (prepared && !keep.has(path.dirname(prepared.bundle))) {
-    removePreparedStage(root)
+    for (const name of await rawFsPromises.readdir(root).catch(() => [] as string[])) {
+      const directory = path.join(root, name)
+
+      if (isUpdateDirectory(name) && !keep.has(directory)) {doomed.push(directory)}
+    }
+
+    if (backupExists && !journal) {doomed.push(backup)}
+
+    if ((prepared && !keep.has(path.dirname(prepared.bundle))) || (root === legacyRoot && !journal)) {
+      removePreparedStage(root)
+    }
   }
 
   if (doomed.length) {await remove(...doomed)}
@@ -81,32 +86,45 @@ export async function retireBackup(options: {
   canRetire?(journal: Journal): boolean
   log: (line: string) => void
 }): Promise<boolean> {
-  const root = stageRoot(options.home, options.id)
-  const journal = readJournal(options.home, root)
+  if (!markerExists(options.handoffDirectory, 'shown')) {return false}
 
-  if (!journal || journal.target !== options.bundle || !markerExists(options.handoffDirectory, 'shown') || options.canRetire?.(journal) === false) {return false}
-
-  const directory = path.dirname(journal.next)
   const remove = options.remove ?? removeAtBackgroundPriority
+  const legacyRoot = legacyStageRoot(options.home, options.id)
+  let retired = false
 
-  for (const entry of [journal.backup, directory]) {
-    const stat = await rawFsPromises.lstat(entry).catch(() => null)
+  for (const root of stageRoots(options.home, options.id)) {
+    const journal = readJournal(options.home, root)
 
-    // Symlinks or paths that resolve elsewhere are never followed into a delete.
-    if (stat && (stat.isSymbolicLink() || await rawFsPromises.realpath(entry) !== entry)) {return false}
+    if (!journal || journal.target !== options.bundle || options.canRetire?.(journal) === false) {continue}
+
+    const directory = path.dirname(journal.next)
+    let safe = true
+
+    for (const entry of [journal.backup, directory]) {
+      const stat = await rawFsPromises.lstat(entry).catch(() => null)
+
+      // Symlinks or paths that resolve elsewhere are never followed into a delete.
+      if (stat && (stat.isSymbolicLink() || await rawFsPromises.realpath(entry) !== entry)) {
+        safe = false
+        break
+      }
+    }
+
+    if (!safe) {continue}
+
+    if (!await remove(journal.backup, directory)) {
+      // The journal stays, so the next launch and the next download try again; staging is not disabled by it.
+      options.log('[updates] stage backup cleanup failed; will retry')
+      continue
+    }
+
+    removeJournal(root)
+    if (root === legacyRoot) {removePreparedStage(legacyRoot)}
+    options.log('[updates] stage backup retired after healthy launch')
+    retired = true
   }
 
-  if (!await remove(journal.backup, directory)) {
-    // The journal stays, so the next launch and the next download try again; staging is not disabled by it.
-    options.log('[updates] stage backup cleanup failed; will retry')
-
-    return false
-  }
-
-  removeJournal(root)
-  options.log('[updates] stage backup retired after healthy launch')
-
-  return true
+  return retired
 }
 
 /** Retire ten minutes after the window appeared, off the launch path. */
@@ -133,21 +151,24 @@ export function confirmHealthyStart(
     version?: string
   }
 ): NodeJS.Timeout | null {
-  const root = stageRoot(options.home, options.id)
-  const journal = readJournal(options.home, root)
+  const active = readActiveJournal(options.home, options.id)
+  const journal = active?.journal ?? null
 
   if (options.hidden && !journal) {return null}
   markShown(options.handoffDirectory)
-  // Proven healthy: no earlier attempt's cause may be attributed to anything later.
-  clearLaunchFailure(root)
 
-  const failure = readInstallFailure(root)
+  // Proven healthy: clear launch/install failure state in both the current and legacy roots (0.20.78 -> 0.20.79 transition).
+  for (const root of stageRoots(options.home, options.id)) {
+    clearLaunchFailure(root)
 
-  if (failure && (
-    (options.version !== undefined && failure.fromVersion !== options.version) ||
-    (journal !== null && failure.fromVersion === journal.fromVersion && failure.toVersion === journal.toVersion)
-  )) {
-    clearInstallFailure(root)
+    const failure = readInstallFailure(root)
+
+    if (failure && (
+      (options.version !== undefined && failure.fromVersion !== options.version) ||
+      (journal !== null && failure.fromVersion === journal.fromVersion && failure.toVersion === journal.toVersion)
+    )) {
+      clearInstallFailure(root)
+    }
   }
 
   return scheduleRetireBackup(options)

@@ -39,6 +39,7 @@ import {
   appendProgress,
   clearLaunchFailure,
   clearMarkers,
+  legacyStageRoot,
   recordInstallFailure as persistInstallFailure,
   readPreparedStage,
   removeJournal,
@@ -49,7 +50,46 @@ import {
 } from './store'
 import { spawnWaiter, type WaiterOptions } from './waiter'
 
-export { stageRoot } from './store'
+export { legacyStageRoot, stageRoot } from './store'
+
+export type RecheckOutcome =
+  | { ok: true; reason?: undefined; error?: undefined }
+  | { ok: false; reason: 'missing'; error: unknown }
+  | { ok: false; reason: 'tampered'; error?: unknown }
+
+/** Raised when the staged bundle or directory vanished on disk (ENOENT/ENOTDIR) and can be re-staged safely. */
+export class StageMissingError extends Error {
+  readonly code = 'stage_missing' as const
+
+  constructor(message = 'The staged update directory is missing.', options?: { cause?: unknown }) {
+    super(message, options)
+    this.name = 'StageMissingError'
+  }
+}
+
+/** Raised when the staged bundle failed snapshot or integrity verification (must fail closed). */
+export class StageTamperedError extends Error {
+  readonly code = 'stage_tampered' as const
+
+  constructor(message = 'The verified update changed before restart.', options?: { cause?: unknown }) {
+    super(message, options)
+    this.name = 'StageTamperedError'
+  }
+}
+
+/** True only when the staged bundle root or one of its ancestor directories vanished (never an in-bundle symlink/file error). */
+function isMissingBundleError(error: unknown, bundle: string): boolean {
+  if (!error || typeof error !== 'object') {return false}
+  const err = error as NodeJS.ErrnoException
+
+  if (err.code !== 'ENOENT' && err.code !== 'ENOTDIR') {return false}
+  if (typeof err.path !== 'string' || err.path.length === 0) {return true}
+
+  const normalizedBundle = path.resolve(bundle)
+  const normalizedPath = path.resolve(err.path)
+
+  return normalizedPath === normalizedBundle || normalizedBundle.startsWith(`${normalizedPath}${path.sep}`)
+}
 
 const execute = promisify(execFile)
 
@@ -555,15 +595,17 @@ export class StagedSwap {
   /** True once the launcher exists: it will reopen the target (or the backup) whatever happens next. */
   waiterRunning = false
   readonly root: string
+  readonly legacyRoot: string
   private state: StageState = 'download'
   private bundle: string | null = null
   private seal: Snapshot | null = null
   private stagedVersion = ''
-  private recheck: Promise<boolean> | null = null
+  private recheck: Promise<RecheckOutcome> | null = null
   private readonly tools: StageTools
 
   constructor(private readonly options: StagedSwapOptions) {
     this.root = stageRoot(options.home, options.id)
+    this.legacyRoot = legacyStageRoot(options.home, options.id)
     const customRun = options.tools?.run
 
     this.tools = { ...realTools(customRun ?? runStageCommand, Boolean(customRun)), ...options.tools }
@@ -656,7 +698,7 @@ export class StagedSwap {
         return false
       }
 
-      // Never trust a cached seal from user-writable Caches: take a fresh content seal, run full pinned
+      // Never trust a cached seal from user-writable Application Support: take a fresh content seal, run full pinned
       // codesign + spctl verification, and confirm nothing changed during verification.
       const sealed = await this.timed('reuse-snapshot', () => snapshot(cached.bundle))
 
@@ -709,7 +751,8 @@ export class StagedSwap {
       handoffDirectory: this.options.handoffDirectory, canRetire: this.options.canRetireBackup, log: this.options.log
     }).catch(() => false)
 
-    if (await rawFsPromises.lstat(path.join(this.root, 'previous.app')).then(() => true, () => false)) {
+    if (await rawFsPromises.lstat(path.join(this.root, 'previous.app')).then(() => true, () => false) ||
+      await rawFsPromises.lstat(path.join(this.legacyRoot, 'previous.app')).then(() => true, () => false)) {
       throw new Error('Rollback copy still retained')
     }
 
@@ -881,14 +924,36 @@ export class StagedSwap {
     }
   }
 
-  async assertPrepared(expectedVersion: string): Promise<void> {
-    if (!this.options.enabled() || !this.ready || expectedVersion !== this.stagedVersion) {
+  async recheckPrepared(expectedVersion: string): Promise<RecheckOutcome> {
+    if (!this.options.enabled()) {
       throw new Error('The verified update is no longer available.')
+    }
+    if (!this.ready || expectedVersion !== this.stagedVersion) {
+      return { ok: false, reason: 'missing', error: new StageMissingError('The verified update is no longer staged.') }
     }
     this.recheck = null
     this.beginRestart()
 
-    if (!await this.recheck) {throw new Error('The verified update changed before restart.')}
+    return await this.recheck!
+  }
+
+  async assertPrepared(expectedVersion: string): Promise<void> {
+    const outcome = await this.recheckPrepared(expectedVersion)
+
+    if (outcome.ok) {return}
+
+    if (outcome.reason === 'missing') {
+      removePreparedStage(this.root)
+      this.bundle = null
+      this.seal = null
+      throw outcome.error instanceof StageMissingError
+        ? outcome.error
+        : new StageMissingError('The staged update directory is missing.', { cause: outcome.error })
+    }
+
+    // Actual tamper / snapshot mismatch: fail closed and abandon the tampered copy immediately.
+    await this.abandon()
+    throw new StageTamperedError('The verified update changed before restart.', { cause: outcome.error })
   }
 
   preparedResources(): string {
@@ -900,21 +965,28 @@ export class StagedSwap {
   /** Start the stat-walk at the click so it overlaps the teardown instead of following it. */
   beginRestart(): void {
     if (this.bundle && this.seal && !this.recheck) {
-      this.recheck = this.timed('recheck', async () => {
-        const current = await this.tools.seal(this.bundle!)
-        const matched = snapshotMatches(this.seal!, current)
+      const bundle = this.bundle
+      const seal = this.seal
+
+      this.recheck = this.timed('recheck', async (): Promise<RecheckOutcome> => {
+        const current = await this.tools.seal(bundle)
+        const matched = snapshotMatches(seal, current)
 
         if (!matched) {
-          const diff = describeSnapshotDiff(this.seal!, current)
+          const diff = describeSnapshotDiff(seal, current)
 
           this.options.log(`[updates] stage snapshot mismatch phase=recheck count=${diff.total} paths=${diff.sample.join(', ')}`)
+
+          return { ok: false, reason: 'tampered' }
         }
 
-        return matched
-      }).catch(error => {
-        this.options.log(`[updates] stage recheck failed: ${formatStageError(error)}`)
+        return { ok: true }
+      }).catch((error: unknown): RecheckOutcome => {
+        const missing = isMissingBundleError(error, bundle)
 
-        return false
+        this.options.log(`[updates] stage recheck failed reason=${missing ? 'missing' : 'tampered'}: ${formatStageError(error)}`)
+
+        return { ok: false, reason: missing ? 'missing' : 'tampered', error }
       })
     }
   }
@@ -972,7 +1044,14 @@ export class StagedSwap {
       this.waiterRunning = true
 
       // The installed app is still untouched; if this fails the launcher simply reopens it.
-      if (!await this.recheck) {throw new Error('Staged tamper snapshot changed')}
+      const recheckOutcome = await this.recheck
+
+      if (!recheckOutcome.ok) {
+        if (recheckOutcome.reason === 'missing') {
+          throw new StageMissingError('Staged bundle disappeared before swap', { cause: recheckOutcome.error })
+        }
+        throw new StageTamperedError('Staged tamper snapshot changed', { cause: recheckOutcome.error })
+      }
       await this.waitForBundleProcesses()
     } catch (error) {
       this.dropJournal()

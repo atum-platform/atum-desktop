@@ -217,9 +217,12 @@ export class DesktopUpdates extends Context.Service<
       options?: { readonly allowDowngrade?: boolean },
     ) => Effect.Effect<DesktopUpdateCheckResult>;
     readonly download: Effect.Effect<DesktopUpdateActionResult>;
+    /** Run download/staging without a preceding network check (used for local archive re-staging). */
+    readonly downloadWithoutRefresh: Effect.Effect<DesktopUpdateActionResult>;
     readonly install: Effect.Effect<DesktopUpdateActionResult>;
     readonly installPrepared: (
       expectedVersion: string,
+      options?: { readonly skipRefresh?: boolean },
     ) => Effect.Effect<DesktopPreparedUpdateInstallResult>;
   }
 >()("@t3tools/desktop/updates/DesktopUpdates") {}
@@ -931,9 +934,15 @@ export const make = Effect.gen(function* () {
         const deferReason = yield* pool.admit(target);
         if (deferReason !== null) {
           yield* updateState(
-            deferReason === "stage-lost"
+            deferReason === "stage-lost" || deferReason === "stage-missing"
               ? reduceDesktopUpdateStateOnDownloadLost
-              : (state) => reduceDesktopUpdateStateOnInstallFailure(state, deferReason),
+              : deferReason === "stage-tampered"
+                ? (state) =>
+                    reduceDesktopUpdateStateOnDownloadFailure(
+                      reduceDesktopUpdateStateOnDownloadLost(state),
+                      "The verified update changed before restart.",
+                    )
+                : (state) => reduceDesktopUpdateStateOnInstallFailure(state, deferReason),
           );
           yield* finishUpdateAction("install");
           return { accepted: true, completed: false, failed: true };
@@ -1008,6 +1017,7 @@ export const make = Effect.gen(function* () {
 
   const installWithExpectedVersion = Effect.fn("desktop.updates.install")(function* (
     expectedVersion?: string,
+    options?: { readonly skipRefresh?: boolean },
   ) {
     if (yield* Ref.get(desktopState.quitting)) {
       return {
@@ -1021,6 +1031,7 @@ export const make = Effect.gen(function* () {
     // A download can be hours old: a release published since replaces it before restarting.
     const retained = yield* Ref.get(updateStateRef);
     if (
+      !options?.skipRefresh &&
       retained.downloadedVersion !== null &&
       (expectedVersion === undefined || retained.downloadedVersion === expectedVersion) &&
       (yield* checkForUpdates(
@@ -1468,11 +1479,22 @@ export const make = Effect.gen(function* () {
         state: yield* Ref.get(updateStateRef),
       };
     }).pipe(Effect.withSpan("desktop.updates.download")),
+    downloadWithoutRefresh: Effect.gen(function* () {
+      const result = yield* downloadAvailableUpdate(false);
+      return {
+        accepted: result.accepted,
+        completed: result.completed,
+        state: yield* Ref.get(updateStateRef),
+      };
+    }).pipe(Effect.withSpan("desktop.updates.downloadWithoutRefresh")),
     install: installWithExpectedVersion().pipe(
       Effect.map(({ accepted, completed, state }) => ({ accepted, completed, state })),
     ),
-    installPrepared: Effect.fn("DesktopUpdates.installPrepared")(function (expectedVersion) {
-      return installWithExpectedVersion(expectedVersion);
+    installPrepared: Effect.fn("DesktopUpdates.installPrepared")(function (
+      expectedVersion,
+      options,
+    ) {
+      return installWithExpectedVersion(expectedVersion, options);
     }),
   });
 });

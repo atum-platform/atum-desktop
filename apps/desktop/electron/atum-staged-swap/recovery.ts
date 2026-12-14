@@ -19,6 +19,7 @@ import {
   clearLaunchFailure,
   markerExists,
   markStockOnly,
+  readActiveJournal,
   readJournal,
   readLaunchFailure,
   readPreparedStage,
@@ -130,10 +131,11 @@ function which(self: string, journal: Journal): LaunchFacts['self'] {
  * reopens it. The decision is taken again under the lock, because the first recovery may already have finished.
  */
 export async function recoverStagedSwap(options: RecoveryOptions): Promise<boolean> {
-  const root = stageRoot(options.home, options.id)
+  const active = readActiveJournal(options.home, options.id)
 
-  if (!readJournal(options.home, root)) {return false}
+  if (!active) {return false}
 
+  const root = active.root
   const alive = options.alive ?? defaultAlive
 
   const decide = async () => {
@@ -256,8 +258,11 @@ async function recoverUnderLock(
   // Why the new version gave up: its own record when it quit on purpose, otherwise what the markers show. Read only:
   // the record is cleared after the restore and its outcome are recorded, so an interruption keeps it.
   const startedPid = readStartedPid(options.handoffDirectory)
+  const primaryRoot = stageRoot(options.home, options.id)
+  const recordedCause = readLaunchFailure(root, journal.toVersion) ??
+    (root !== primaryRoot ? readLaunchFailure(primaryRoot, journal.toVersion) : null)
 
-  const cause = readLaunchFailure(root, journal.toVersion) ?? (
+  const cause = recordedCause ?? (
     decision === 'restore-missing-target' ? 'swap_interrupted' : startedPid === null ? 'did_not_start' : 'not_confirmed_healthy'
   )
 
@@ -285,6 +290,7 @@ async function recoverUnderLock(
   writeFailureNotice(root, journal.fromVersion, journal.toVersion)
   removeJournal(root)
   clearLaunchFailure(root)
+  if (root !== primaryRoot) {clearLaunchFailure(primaryRoot)}
   await open(journal.target)
   options.log(`[updates] stage restored previous bundle (${decision}) cause=${cause} kept_for_retry=${keptForRetry}`)
   options.exit()

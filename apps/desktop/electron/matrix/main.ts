@@ -305,10 +305,10 @@ import {
   settleRestart,
   updateRestartGate
 } from '../atum-staged-swap/restart-refusal'
-import { StagedSwap } from '../atum-staged-swap/stage'
+import { StagedSwap, StageMissingError, StageTamperedError } from '../atum-staged-swap/stage'
 import { ATUM_BUNDLE_ID as STAGED_APP_ID } from '../atum-staged-swap/state'
 import type { Journal, StagedWorkUpdate } from '../atum-staged-swap/state'
-import { markerExists, markStarted, readJournal, recordLaunchFailure, stagedSwapEnabled } from '../atum-staged-swap/store'
+import { markerExists, markStarted, readActiveJournal, recordLaunchFailure, stagedSwapEnabled } from '../atum-staged-swap/store'
 import { selectedWorkUpdate, stagedWorkSelection, workHomesReadCurrentPin } from '../atum-staged-swap/work-selection'
 import { readGoogleClient } from '../atum-utilities'
 import { createConsumerBrowserController } from '../consumer-browser/controller'
@@ -18966,7 +18966,9 @@ async function start() {
     log: line => console.warn(line)
   })
 
-  const updateJournal = app.isPackaged ? readJournal(app.getPath('home'), stage.root) : null
+  const activeUpdateJournal = app.isPackaged ? readActiveJournal(app.getPath('home'), STAGED_APP_ID) : null
+  const updateJournal = activeUpdateJournal?.journal ?? null
+  const updateJournalRoot = activeUpdateJournal?.root ?? stage.root
 
   // This process is the new version of a swap that has not proved itself yet (its first launch after an update).
   const unconfirmedSwap = updateJournal?.target === path.resolve(process.resourcesPath, '..', '..') &&
@@ -19017,7 +19019,16 @@ async function start() {
 
       try {
         await stage.assertPrepared(expectedVersion)
-      } catch {
+      } catch (error) {
+        if (error instanceof StageMissingError) {
+          return 'stage-missing'
+        }
+        if (error instanceof StageTamperedError) {
+          console.warn(restartRefusalLine('admit', error))
+
+          return 'stage-tampered'
+        }
+
         return 'stage-lost'
       }
 
@@ -22466,7 +22477,7 @@ async function start() {
       desktopUpdate: () => desktopServices?.workUpdatesAvailable() ? desktopServices.workUpdate : undefined,
       plannedUpdate: plannedWork && {
         work: plannedWork.work ?? null,
-        selection: plannedWork.work ? stagedWorkSelection({ home: app.getPath('home'), root: stage.root, original: plannedWork }) : undefined
+        selection: plannedWork.work ? stagedWorkSelection({ home: app.getPath('home'), root: updateJournalRoot, original: plannedWork }) : undefined
       },
       safeStorage,
       ui: () => ui,
@@ -29006,14 +29017,14 @@ async function start() {
       if (unconfirmedSwap) {console.warn(`[updates] first launch confirmed healthy version=${app.getVersion()} ms=${Math.round(process.uptime() * 1000)}`)}
     },
     rollBack: cause => {
-      if (unconfirmedSwap) {recordLaunchFailure(stage.root, unconfirmedSwap.toVersion, cause)}
+      if (unconfirmedSwap) {recordLaunchFailure(updateJournalRoot, unconfirmedSwap.toVersion, cause)}
       // A quit already under way (the person quit during the wait) needs no second one.
       if (!closing) {app.quit()}
     },
     unconfirmed: cause => {
       if (!unconfirmedSwap) {return}
       console.warn(`[updates] first launch not confirmed: ${cause}`)
-      recordLaunchFailure(stage.root, unconfirmedSwap.toVersion, cause)
+      recordLaunchFailure(updateJournalRoot, unconfirmedSwap.toVersion, cause)
     },
     log: line => console.warn(line)
   })

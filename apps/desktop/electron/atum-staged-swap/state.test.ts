@@ -29,6 +29,7 @@ import {
   transition,
   undoSwapSync
 } from './state'
+import { legacyStageRoot, stageRoot, stageRoots } from './store'
 import { temporaryRoots } from './test-fixtures'
 
 const execute = promisify(execFile)
@@ -276,15 +277,30 @@ describe('swap', () => {
 
 describe('journal', () => {
   const home = '/home/example'
-  const root = `${home}/Library/Caches/id/staged-swap`
+  const root = stageRoot(home, 'id')
+  const legacyRoot = legacyStageRoot(home, 'id')
 
   const valid = {
     v: 2, target: '/Applications/Atum.app', backup: `${root}/previous.app`, next: `${root}/update-abc123/Atum.app`,
     fromVersion: '1.0.0', toVersion: '1.0.1', relaunch: true
   }
 
-  it('accepts only paths this updater could have written', () => {
+  it('places stageRoot in non-purgeable Application Support and keeps legacyStageRoot in Caches', () => {
+    expect(root).toBe(path.join(home, 'Library', 'Application Support', 'id', 'staged-swap'))
+    expect(legacyRoot).toBe(path.join(home, 'Library', 'Caches', 'id', 'staged-swap'))
+    expect(stageRoots(home, 'id')).toEqual([root, legacyRoot])
+  })
+
+  it('accepts only paths this updater could have written in both current and legacy roots', () => {
     expect(parseJournal(valid, home, root)).toEqual(valid)
+    const legacyValid = {
+      ...valid,
+      backup: `${legacyRoot}/previous.app`,
+      next: `${legacyRoot}/update-abc123/Atum.app`
+    }
+
+    expect(parseJournal(legacyValid, home, legacyRoot)).toEqual(legacyValid)
+    expect(parseJournal(legacyValid, home, root)).toBeNull()
     expect(parseJournal({ ...valid, target: `${home}/Applications/Atum.app` }, home, root)).not.toBeNull()
     expect(parseJournal({ ...valid, target: '/tmp/Atum.app' }, home, root)).toBeNull()
     expect(parseJournal({ ...valid, target: '/Applications/sub/Atum.app' }, home, root)).toBeNull()

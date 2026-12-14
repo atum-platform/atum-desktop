@@ -513,3 +513,125 @@ describe('disk-space download failure surfaces localized requirement and keeps o
     expect(button.getAttribute('data-atum-update-glyph')).toBe('error')
   })
 })
+
+describe('self-healing Restart dialog reactivity (REQ-DESKTOP-UPDATER-RESTART-P0-01)', () => {
+  it('shows Preparing / Downloading progress with Later cancel across ready -> preparing -> downloading -> ready -> restarting, never flashing red error or disabled Restart', async () => {
+    let finishRestart!: (ok: boolean) => void
+    const { bridge, update } = renderPill()
+
+    bridge.restart.mockImplementationOnce(() => new Promise<boolean>(resolve => {finishRestart = resolve}))
+
+    fireEvent.click(screen.getByRole('button', { name: 'Update ready — restart to install' }))
+    const dialog = screen.getByRole('dialog')
+
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Restart' }))
+    expect(within(dialog).getByRole('status').textContent).toContain('Restarting Atum…')
+
+    // Staged dir vanished -> self-healing transitions to preparing (100%)
+    await act(async () => {
+      update({ status: 'downloading', availableVersion: '1.1.0', downloadedVersion: null, downloadPercent: 100 })
+    })
+    expect(within(dialog).getByRole('status').textContent).toContain('Preparing update…')
+    expect(within(dialog).queryByText('The update could not restart Atum. Please try again.')).toBeNull()
+    expect(within(dialog).queryByRole('button', { name: 'Restart' })).toBeNull()
+    expect(within(dialog).getByRole('button', { name: 'Later' })).toBeTruthy()
+
+    // Local archive missing -> falls back to fresh download with live percent
+    await act(async () => {
+      update({ status: 'downloading', availableVersion: '1.1.0', downloadedVersion: null, downloadPercent: 42 })
+    })
+    expect(within(dialog).getByRole('status').textContent).toContain('Downloading update… 42%')
+    expect(within(dialog).queryByText('The update could not restart Atum. Please try again.')).toBeNull()
+
+    // Verification passes -> returns to downloaded, still restarting automatically!
+    await act(async () => {
+      update({ status: 'downloaded', availableVersion: '1.1.0', downloadedVersion: '1.1.0', downloadPercent: 100 })
+    })
+    expect(within(dialog).getByRole('status').textContent).toContain('Restarting Atum…')
+    expect(within(dialog).queryByText('The update could not restart Atum. Please try again.')).toBeNull()
+
+    await act(async () => {finishRestart(true)})
+    expect(bridge.restart).toHaveBeenCalledExactlyOnceWith('1.1.0')
+  })
+
+  it('cancels self-healing cleanly when user clicks Later with no error flash', async () => {
+    let finishRestart!: (ok: boolean) => void
+    const { bridge, update } = renderPill()
+
+    bridge.restart.mockImplementationOnce(() => new Promise<boolean>(resolve => {finishRestart = resolve}))
+    fireEvent.click(screen.getByRole('button', { name: 'Update ready — restart to install' }))
+    const dialog = screen.getByRole('dialog')
+
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Restart' }))
+    await act(async () => {
+      update({ status: 'downloading', availableVersion: '1.1.0', downloadedVersion: null, downloadPercent: 100 })
+    })
+    await act(async () => {fireEvent.click(within(dialog).getByRole('button', { name: 'Later' }))})
+    expect(bridge.cancelRestart).toHaveBeenCalledOnce()
+
+    await act(async () => {finishRestart(false)})
+    expect(screen.queryByRole('dialog')).toBeNull()
+    await act(async () => {
+      update({ status: 'downloaded', availableVersion: '1.1.0', downloadedVersion: '1.1.0', downloadPercent: 100 })
+    })
+    expect(screen.getByRole('button').getAttribute('aria-label')).toBe('Update ready — restart to install')
+  })
+
+  it('clears stale failure text on transition to downloading/ready and never leaves [Restart] disabled when a newer version finishes', async () => {
+    const { bridge, update } = renderPill()
+
+    bridge.restart.mockResolvedValueOnce(false)
+    fireEvent.click(screen.getByRole('button', { name: 'Update ready — restart to install' }))
+    const dialog = screen.getByRole('dialog')
+
+    await act(async () => {fireEvent.click(within(dialog).getByRole('button', { name: 'Restart' }))})
+    expect(within(dialog).getByRole('status').textContent).toBe('The update could not restart Atum. Please try again.')
+
+    // Transition to preparing/downloading clears stale error.
+    await act(async () => {
+      update({ status: 'downloading', availableVersion: '1.2.0', downloadedVersion: null, downloadPercent: 100 })
+    })
+    expect(within(dialog).queryByText('The update could not restart Atum. Please try again.')).toBeNull()
+
+    // Newer version finishes downloading -> [Restart] is enabled and targets the synced version!
+    await act(async () => {
+      update({ status: 'downloaded', availableVersion: '1.2.0', downloadedVersion: '1.2.0', downloadPercent: 100 })
+    })
+    const restartButton = within(dialog).getByRole('button', { name: 'Restart' }) as HTMLButtonElement
+
+    expect(restartButton.disabled).toBe(false)
+    expect(within(dialog).queryByText('The update could not restart Atum. Please try again.')).toBeNull()
+    await act(async () => {fireEvent.click(restartButton)})
+    expect(bridge.restart).toHaveBeenLastCalledWith('1.2.0')
+  })
+
+  it('offers an enabled Try again action (never a dead disabled Restart) when self-healing hits a genuine download/verification error', async () => {
+    let finishRestart!: (ok: boolean) => void
+    const { bridge, update } = renderPill()
+
+    bridge.restart.mockImplementationOnce(() => new Promise<boolean>(resolve => {finishRestart = resolve}))
+    fireEvent.click(screen.getByRole('button', { name: 'Update ready — restart to install' }))
+    const dialog = screen.getByRole('dialog')
+
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Restart' }))
+    await act(async () => {
+      update({
+        status: 'available',
+        availableVersion: '1.1.0',
+        downloadedVersion: null,
+        errorContext: 'download',
+        canRetry: true,
+        message: 'The verified update changed before restart.'
+      })
+    })
+    await act(async () => {finishRestart(false)})
+
+    expect(within(dialog).getByRole('status').textContent).toBe('The downloaded update could not be verified.')
+    expect(within(dialog).queryByRole('button', { name: 'Restart' })).toBeNull()
+    const retryButton = within(dialog).getByRole('button', { name: 'Try again' }) as HTMLButtonElement
+
+    expect(retryButton.disabled).toBe(false)
+    await act(async () => {fireEvent.click(retryButton)})
+    expect(bridge.downloadUpdate).toHaveBeenCalledOnce()
+  })
+})

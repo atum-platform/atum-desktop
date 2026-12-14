@@ -18,8 +18,17 @@ const {
   writeSync
 } = rawFs
 
-/** Everything the staged swap keeps on disk outside the bundles themselves. */
-export const stageRoot = (home: string, id: string) => path.join(home, 'Library', 'Caches', id, 'staged-swap')
+/** Everything the staged swap keeps on disk outside the bundles themselves (non-purgeable Application Support). */
+export const stageRoot = (home: string, id: string) => path.join(home, 'Library', 'Application Support', id, 'staged-swap')
+
+/** Legacy purgeable Caches root used by builds <= 0.20.78; checked during upgrade transition and cleanup. */
+export const legacyStageRoot = (home: string, id: string) => path.join(home, 'Library', 'Caches', id, 'staged-swap')
+
+/** Current non-volatile root first, followed by the legacy Caches root for 0.20.78 -> 0.20.79 transition safety. */
+export const stageRoots = (home: string, id: string): readonly [string, string] => [
+  stageRoot(home, id),
+  legacyStageRoot(home, id)
+]
 
 const JOURNAL = 'journal.json'
 const STOCK_ONLY = 'stock-only.json'
@@ -53,6 +62,22 @@ export function writeJournal(root: string, journal: Journal): void {
 
 export function readJournal(home: string, root: string): Journal | null {
   return parseJournal(readJson(path.join(root, JOURNAL)), home, root)
+}
+
+export interface ActiveJournal {
+  root: string
+  journal: Journal
+}
+
+/** Check the current non-volatile root first, then the legacy Caches root for an in-flight 0.20.78 -> 0.20.79 swap. */
+export function readActiveJournal(home: string, id: string): ActiveJournal | null {
+  for (const root of stageRoots(home, id)) {
+    const journal = readJournal(home, root)
+
+    if (journal) {return { root, journal }}
+  }
+
+  return null
 }
 
 export function hasJournal(root: string): boolean {
@@ -162,6 +187,25 @@ export function clearInstallFailure(root: string): void {
   rmSync(path.join(root, INSTALL_FAILURE), { force: true })
 }
 
+/** Read the newest install-failure record across the current and legacy staging roots. */
+export function readAnyInstallFailure(roots: readonly string[]): InstallFailureRecord | null {
+  let latest: InstallFailureRecord | null = null
+
+  for (const root of roots) {
+    const record = readInstallFailure(root)
+
+    if (record && (!latest || record.at > latest.at)) {
+      latest = record
+    }
+  }
+
+  return latest
+}
+
+export function clearInstallFailureInRoots(roots: readonly string[]): void {
+  for (const root of roots) {clearInstallFailure(root)}
+}
+
 const LAUNCH_FAILURE = 'launch-failure.json'
 /** Codes only (`work:work_update_owner_unavailable reason=device_unenrolled waited_ms=90000`): never a message that
  * could carry a path or a secret. */
@@ -220,6 +264,10 @@ export function isStockOnly(root: string, version: string): boolean {
   return (readJson(path.join(root, STOCK_ONLY)) as { version?: unknown } | null)?.version === version
 }
 
+export function isStockOnlyInRoots(roots: readonly string[], version: string): boolean {
+  return roots.some(root => isStockOnly(root, version))
+}
+
 /** "The update did not finish", shown once. Written by the instance that survived a failed update. */
 export function writeFailureNotice(root: string, fromVersion: string, toVersion: string): void {
   try {
@@ -237,6 +285,17 @@ export function consumeFailureNotice(root: string, runningVersion: string): bool
   rmSync(file, { force: true })
 
   return notice.fromVersion === runningVersion
+}
+
+/** Consume any pending failure notice across current and legacy staging roots. */
+export function consumeFailureNoticeInRoots(roots: readonly string[], runningVersion: string): boolean {
+  let matched = false
+
+  for (const root of roots) {
+    if (consumeFailureNotice(root, runningVersion)) {matched = true}
+  }
+
+  return matched
 }
 
 /** Liveness signal for the waiter: written once the new version owns the instance lock. The file holds the pid and
