@@ -1,0 +1,8 @@
+{
+  "contract": "atum.company-bot-profile/1",
+  "repository": "https://github.com/atum-platform/atum-platform.git",
+  "commit": "f9831ef2f",
+  "path": "spec/company-bot-profile/v1",
+  "sha256": "c623843a4940d195981519477677b7134a14176a0015e0ee1c1ffeed4ac66146",
+  "publicationStatus": "sanitised public pack; synthetic all-digit UUID tails normalised for public guard"
+}

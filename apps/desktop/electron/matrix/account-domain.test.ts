@@ -4189,6 +4189,40 @@ describe('company authority account fence', () => {
 
   const json = (v: unknown) => new Response(JSON.stringify(v), { headers: { 'Content-Type': 'application/json' } })
 
+  it('rejects a foreign bot portrait before journaling or sending and never replays a bot write on 401', async () => {
+    const { account } = fixture()
+    const request = vi.fn(async () => new Response('', { status: 401 }))
+    vi.stubGlobal('fetch', request)
+    const avatarMxc = 'mxc://other.test/portrait'
+    const signal = AbortSignal.timeout(2000)
+    await expect(account.company({ action: 'create', requestId, displayName: 'Studio', bot: { avatarMxc } }, signal))
+      .rejects.toMatchObject({ code: 'invalid' })
+    expect(account.companyPending()).toBeNull()
+    const input = { companyId, requestId, expectedProfileRevision: 1, avatarMxc }
+    await expect(account.companyBotProfileUpdate(input, signal)).resolves.toEqual({ outcome: 'invalid' })
+    expect(request).not.toHaveBeenCalled()
+    await expect(account.companyBotProfileUpdate({ ...input, avatarMxc: 'mxc://test/photo' }, signal))
+      .resolves.toEqual({ outcome: 'unauthenticated' })
+    expect(request).toHaveBeenCalledTimes(1)
+    expect(oidc.refreshTokenGrant).not.toHaveBeenCalled()
+  })
+
+  it('rejects the wrong device and suppresses an in-flight bot check after cancellation', async () => {
+    const { account } = fixture()
+    const response = deferred<Response>()
+    const request = vi.fn(() => response.promise)
+    vi.stubGlobal('fetch', request)
+    const signal = AbortSignal.timeout(2000)
+    await expect(account.companyBotProfileRead(companyId, signal, { userId: '@alice:test', deviceId: 'B' }))
+      .resolves.toEqual({ outcome: 'unauthenticated' })
+    expect(request).not.toHaveBeenCalled()
+    const pending = account.companyBotHandleCheck(companyId, 'ava_bot', signal)
+    await vi.waitFor(() => expect(request).toHaveBeenCalledTimes(1))
+    account.cancel()
+    response.resolve(json({ schemaVersion: 1, handle: 'ava_bot', available: true, code: null }))
+    await expect(pending).resolves.toEqual({ outcome: 'unavailable' })
+  })
+
   it('keeps uncertain funding consent across restart and wallet reads, then retries only that intent', async () => {
     const f = fixture()
     const input = { action: 'funding' as const, companyId, requestId, enabled: true, taskLimit: 1000000 }

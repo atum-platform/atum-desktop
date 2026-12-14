@@ -12,7 +12,10 @@ import type {
   AssistantReachUnblockResponse,
   AssistantReachUnblockResult,
   AssistantReachUpdateInput,
-  AssistantReachUpdateResult
+  AssistantReachUpdateResult,
+  ContactAssistantStart,
+  ContactAssistantStartInput,
+  ContactAssistantStartResult
 } from '../../shared/matrix-assistant-reach'
 
 import { AssistantReachError } from './assistant-reach'
@@ -35,6 +38,7 @@ export interface AssistantReachIpcContext {
   block(input: AssistantReachBlockInput, expectedIdentity?: MatrixIdentity): Promise<AssistantReachBlockReceipt>
   listBlocks(assistantId: string, expectedIdentity?: MatrixIdentity): Promise<AssistantReachBlocksResponse>
   unblock(input: AssistantReachUnblockInput, expectedIdentity?: MatrixIdentity): Promise<AssistantReachUnblockResponse>
+  startContactAssistant(input: ContactAssistantStartInput, expectedIdentity?: MatrixIdentity): Promise<ContactAssistantStart>
 }
 
 function failure(error: unknown): AssistantReachFailure {
@@ -65,6 +69,7 @@ export async function handleAssistantReachRequest(
   | AssistantReachBlockResult
   | AssistantReachBlocksResult
   | AssistantReachUnblockResult
+  | ContactAssistantStartResult
 > {
   requireMatrixCaller(context.event, context.ui, context.uiUrl)
 
@@ -101,6 +106,10 @@ export async function handleAssistantReachRequest(
       const response = await context.listBlocks(parsed.assistantId, parsed.identity)
 
       return { ok: true, blocks: response.blocks }
+    }
+
+    if (parsed.op === 'start-contact-assistant') {
+      return { ok: true, start: await context.startContactAssistant(parsed.input, parsed.identity) }
     }
 
     return { ok: true, receipt: await context.unblock(parsed.input, parsed.identity) }

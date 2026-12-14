@@ -21,6 +21,7 @@ import {
   PEER_BOT_MAX_DEPTH_DEFAULT
 } from '../../shared/matrix-peer-bots'
 
+import { agentRuntimePrincipal } from './agent-runtime-principal'
 import { $matrixHandleDirectoryEnabled, $matrixHandles, matrixHandleAccount } from './person-handles'
 import {
   isTransientReadError,
@@ -101,6 +102,7 @@ let bridgeOverride: MatrixPeerBotBridge | undefined
 let uuidGenerator: () => string = () => globalThis.crypto.randomUUID()
 
 const inFlightLists = new Map<string, Promise<MatrixPeerBotResponse>>()
+let rosterPrincipals: ReadonlySet<string> | undefined
 let mutationEpoch = 0
 const inFlightProposes = new Set<string>()
 const inFlightRoomActions = new Set<string>()
@@ -134,6 +136,7 @@ export const $matrixPeerBots = atom<MatrixPeerBotsStoreState>({
 function resetStore(owner: string, deviceId: string, handleGeneration: number): number {
   generationCounter += 1
   handleGenerationSeen = handleGeneration
+  rosterPrincipals = undefined
   inFlightLists.clear()
   mutationEpoch = 0
   inFlightProposes.clear()
@@ -392,7 +395,8 @@ export async function loadMatrixPeerBots(
   const state = syncWithHandleAccount()
   const resolvedBridge = bridge ?? defaultBridge()
 
-  if (!isValidPeerBotAssistantId(assistantId)) {
+  // Post-mutation refreshes also visit cached siblings that may have left the roster.
+  if (!isValidPeerBotAssistantId(assistantId) || (rosterPrincipals && !rosterPrincipals.has(assistantId))) {
     return { ok: false, code: 'invalid' }
   }
 
@@ -931,25 +935,40 @@ export function resetMatrixPeerBotRoomActionState(assistantId: string, roomId: s
   })
 }
 
-/**
- * Looks up whether a Matrix invite room matches any loaded incoming `pending_peer`
- * peer-bot room for the active account generation (for Safe Invite Preview integration).
- */
+function peerBotPrincipals(snapshot: Pick<MatrixSnapshot, 'agents'>): string[] {
+  return (snapshot.agents ?? []).map(agentRuntimePrincipal).filter((id): id is string => Boolean(id))
+}
+
+export function usePeerBotRoster(snapshot: Pick<MatrixSnapshot, 'identity' | 'state' | 'agents'>): string {
+  const ownerUserId = snapshot.identity?.userId ?? ''
+  const ownerDeviceId = snapshot.identity?.deviceId ?? ''
+  const idsKey = snapshot.agents && peerBotPrincipals(snapshot).join(',')
+
+  useEffect(() => {
+    if (ownerUserId) {
+      bindMatrixPeerBotsOwner({ userId: ownerUserId, deviceId: ownerDeviceId })
+      rosterPrincipals = idsKey === undefined ? undefined : new Set(idsKey ? idsKey.split(',') : [])
+    } else if (snapshot.state === 'signed_out') {
+      bindMatrixPeerBotsOwner(null)
+    }
+  }, [idsKey, ownerDeviceId, ownerUserId, snapshot.state])
+
+  return idsKey ?? ''
+}
+
+// An unassigned invite can appear under multiple principals. The account cache can
+// outlive a roster record, so preview and its retries must search only eligible agents.
 export function findPendingPeerBotInvite(
-  roomId: string | undefined
+  roomId: string | undefined,
+  principals?: readonly string[],
+  state = syncWithHandleAccount()
 ): { assistantId: string; room: MatrixPeerBotRoom } | undefined {
-  if (!roomId) {
+  if (!roomId || !state.owner) {
     return undefined
   }
 
-  const state = syncWithHandleAccount()
-
-  if (!state.owner) {
-    return undefined
-  }
-
-  for (const [assistantId, slice] of Object.entries(state.byAssistant)) {
-    const rooms = existingRoomsOf(slice.list)
+  for (const assistantId of principals ?? rosterPrincipals ?? Object.keys(state.byAssistant)) {
+    const rooms = existingRoomsOf(sliceFor(state, assistantId).list)
 
     if (!rooms) {
       continue
@@ -1100,7 +1119,7 @@ export interface UseMatrixPeerBotsResult {
  * without flashing blank), and exposes grouped rooms + locked mutations.
  */
 export function useMatrixPeerBots(
-  snapshot: Pick<MatrixSnapshot, 'identity' | 'state'> & Partial<Pick<MatrixSnapshot, 'domainEnabled'>>,
+  snapshot: Pick<MatrixSnapshot, 'identity' | 'state' | 'agents'> & Partial<Pick<MatrixSnapshot, 'domainEnabled'>>,
   assistantId: string | undefined,
   bridge?: MatrixPeerBotBridge,
   options?: { revalidateOnMount?: boolean }
@@ -1124,13 +1143,7 @@ export function useMatrixPeerBots(
     }
   }, [])
 
-  useEffect(() => {
-    if (ownerUserId) {
-      bindMatrixPeerBotsOwner({ userId: ownerUserId, deviceId: ownerDeviceId })
-    } else if (snapshot.state === 'signed_out') {
-      bindMatrixPeerBotsOwner(null)
-    }
-  }, [ownerDeviceId, ownerUserId, snapshot.state])
+  usePeerBotRoster(snapshot)
 
   const ownerBound = Boolean(
     assistantId &&
@@ -1372,41 +1385,24 @@ export function useMatrixPeerBots(
 
 /** Reactive hook for Safe Invite Preview to detect a matching pending incoming peer-bot room. */
 export function usePendingPeerBotInvite(
-  snapshot: Pick<MatrixSnapshot, 'identity' | 'state'>,
+  snapshot: Pick<MatrixSnapshot, 'identity' | 'state' | 'agents' | 'domainEnabled'>,
   roomId: string | undefined
 ): { assistantId: string; room: MatrixPeerBotRoom } | undefined {
   const storeState = useStore($matrixPeerBots)
   const ownerUserId = snapshot.identity?.userId ?? ''
   const ownerDeviceId = snapshot.identity?.deviceId ?? ''
 
-  return useMemo(() => {
-    if (
-      !roomId ||
-      !ownerUserId ||
-      storeState.owner !== ownerUserId ||
-      storeState.deviceId !== ownerDeviceId
-    ) {
-      return undefined
-    }
-
-    for (const [assistantId, slice] of Object.entries(storeState.byAssistant)) {
-      const rooms = existingRoomsOf(slice.list)
-
-      if (!rooms) {
-        continue
-      }
-
-      const match = rooms.find(
-        item => item.room === roomId && item.role === 'peer' && item.state === 'pending_peer'
-      )
-
-      if (match) {
-        return { assistantId, room: match }
-      }
-    }
-
+  if (
+    snapshot.state === 'signed_out' ||
+    snapshot.domainEnabled === false ||
+    !ownerUserId ||
+    storeState.owner !== ownerUserId ||
+    storeState.deviceId !== ownerDeviceId
+  ) {
     return undefined
-  }, [ownerDeviceId, ownerUserId, roomId, storeState])
+  }
+
+  return findPendingPeerBotInvite(roomId, peerBotPrincipals(snapshot), storeState)
 }
 
 /** Test seam: wipes store state, in-flight locks, and optional bridge/UUID overrides. */

@@ -1,4 +1,4 @@
-// S3's local half against the real pinned GBrain (v0.59.20.0, PGLite 0.4.3): recall
+// S3's local half against the real pinned GBrain (v0.60.843.0, PGLite 0.4.3): recall
 // with citations, audience separation, withdrawal down to the datastore's bytes, restore
 // that replays withdrawals before serving, one owning process, and the fence.
 
@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import { after, before, describe, test } from 'node:test';
 import { startLocalBrain } from '../src/client.mjs';
 import { violations } from '../src/contract.mjs';
+import { gbrainCli } from '../src/gbrain.mjs';
 import { restoreBackup } from '../src/service.mjs';
 import { layout } from '../src/paths.mjs';
 import {
@@ -308,6 +309,11 @@ describe('withdrawal: recorded first, recall stops at once, bytes purged', { ski
     assert.ok(direct.value.some((hit) => hit.chunk_text?.includes('ship the trial on 15 October')), 'the live Drive text still is');
     const salary = await gbrainDirect(root, 'search', { query: CANARY_FINANCE });
     assert.ok(!salary.value.some((hit) => hit.chunk_text?.includes(CANARY_FINANCE)), 'the excluded group is purged from GBrain\'s index');
+    const allPages = await gbrainDirect(root, 'list_pages', { include_deleted: true, limit: 100 });
+    assert.ok(allPages.ok, allPages.message);
+    const listed = Array.isArray(allPages.value) ? allPages.value : allPages.value?.pages;
+    assert.ok(Array.isArray(listed) && listed.length > 0 && listed.length < 100, 'expected the complete nonempty fixture listing');
+    assert.deepEqual(listed.filter((page) => page.deleted_at), [], 'delete_page({ purge: true }) leaves zero soft-deleted tombstones');
     // Logical purge is not physical: GBrain keeps each write's request (with its text)
     // for 30 days, and PGLite keeps deleted rows in its files.
     const lingering = await filesHolding(root, 'launch to 15 October');
@@ -475,8 +481,26 @@ describe('one owning process per brain', { skip: needBinary }, () => {
   });
 
   test('GBrain refuses a second opener of the datastore while the service owns it', async () => {
-    const direct = await gbrainDirect(root, 'list_pages', {});
-    assert.equal(direct.ok, false, 'a second process must not open the live PGLite datastore');
+    // In GBrain v0.60.843.0 (garrytan/gbrain@dc6d6dab, `src/core/persistence/ipc.ts:40-43`,
+    // `src/core/persistence/local-client.ts:172-257`, `behavior-changes.d/cli_reads_through_live_pglite_serve.md`),
+    // `gbrain call list_pages` proxies read-only over the running owner's 0600 persistence socket
+    // instead of opening PGLite. Verify the single-owner PGLite kernel lock (`src/core/pglite-lock.ts:53-62`)
+    // directly with processes that MUST open PGLite exclusively:
+    // execFile keeps stdin open, drains both streams before settling and kills a
+    // status-only server on timeout. Neither a timeout nor a signal proves refusal.
+    const paths = layout(root);
+    const owner = (await brain.info()).gbrain.pid;
+    for (const args of [['serve', '--fail-fast'], ['init', '--migrate-only', '--json']]) {
+      await assert.rejects(
+        gbrainCli(binary, paths, args, { timeoutMs: 30_000, killSignal: 'SIGKILL' }),
+        (error) => Number.isInteger(error.code) && error.code > 0 && !error.signal && !error.killed
+          && /pglite_busy|live_serve|already open through `gbrain serve`/i.test(`${error.stdout} ${error.stderr}`),
+        `gbrain ${args.join(' ')} must report the live PGLite owner and exit nonzero`,
+      );
+      const info = await brain.info();
+      assert.equal(info.status, 'ready');
+      assert.equal(info.gbrain.pid, owner, 'the same process still owns the datastore');
+    }
   });
 
   test('a root inside a synced folder is refused', async () => {

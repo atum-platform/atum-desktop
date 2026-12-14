@@ -830,11 +830,14 @@ describe('disconnect leaves this Mac ready to connect from scratch', () => {
     expect(f.setPlanFactsEnabled).toHaveBeenCalledWith(enrollment.deviceServiceId, false)
 
     const restarted = fixture(f.settings)
+    // A cold-start hub dial can check the account switch before SSH setup starts.
+    expect(restarted.service.isPaused()).toBe(true)
     await restarted.service.start()
     expect(restarted.service.status().status).toBe('not_connected')
     expect(restarted.http).not.toHaveBeenCalled()
 
     await restarted.service.start(true)
+    expect(restarted.service.isPaused()).toBe(false)
     expect(restarted.service.status().status).toBe('needs_full_disk_access_hint')
     expect(restarted.setPlanFactsEnabled).toHaveBeenCalledWith(enrollment.deviceServiceId, true)
     await restarted.service.disconnect()

@@ -389,6 +389,7 @@ function identity(
     owner?: MacDeviceIdentityOptions['owner']
     helper?: string | null
     hubRequired?: () => boolean | undefined
+    hubWanted?: () => boolean | undefined
     directory?: string
     onEnrolled?: NonNullable<MacDeviceIdentityOptions['onEnrolled']>
   } = {}
@@ -414,6 +415,7 @@ function identity(
         : options.helper,
     hubUrl: 'wss://devices.atumplatform.com/v1',
     hubRequired: options.hubRequired,
+    hubWanted: options.hubWanted,
     call: da.call,
     owner:
       options.owner ??
@@ -1549,6 +1551,58 @@ it('keeps the legacy hub link while the roster is stale', async () => {
   connection?.start()
   expect(connection?.state()).toBe(before)
   expect(sockets).toHaveLength(1)
+})
+
+it('retains S2 controller pins while access is off and redials only once it is enabled', async () => {
+  let wanted: boolean | undefined
+  const { subject, sockets } = identity({ hubRequired: () => false, hubWanted: () => wanted })
+  await subject.activate()
+  const pins = subject.enrollment()!.pinnedControllerKeys
+  expect(pins.length).toBeGreaterThan(0)
+  expect(sockets).toHaveLength(0)
+  wanted = true
+  subject.connection()?.start()
+  expect(sockets).toHaveLength(1)
+  wanted = false
+  subject.connection()?.stop('stop')
+  await subject.activate()
+  subject.resume()
+  expect(sockets).toHaveLength(1)
+  expect(subject.enrollment()?.pinnedControllerKeys).toEqual(pins)
+  wanted = true
+  subject.connection()?.start()
+  expect(sockets).toHaveLength(2)
+  subject.signOut()
+})
+
+it('dials the hub for S2-only accounts when hubWanted is true while suppressing legacy repairRequired', async () => {
+  let wanted: boolean | undefined = true
+  const { subject, sockets } = identity({ hubRequired: () => false, hubWanted: () => wanted })
+  await subject.activate()
+  expect(subject.presence()).toMatchObject({ state: 'enrolled' })
+  expect(sockets).toHaveLength(1)
+  expect(subject.presence()).not.toHaveProperty('repairRequired', true)
+
+  // Even if the hub rejects auth twice (exhausting automatic refresh and setting needsRepair()), S2-only keeps repairRequired off (`hubRequired` is false).
+  sockets[0]!.onclose?.({ code: 4401 })
+  await settle()
+  expect(sockets).toHaveLength(2)
+  sockets[1]!.onclose?.({ code: 4401 })
+  await settle()
+  expect(subject.connection()?.needsRepair()).toBe(true)
+  expect(subject.presence()).toMatchObject({ state: 'enrolled' })
+  expect(subject.presence()).not.toHaveProperty('repairRequired', true)
+
+  // Unknown roster waits without tearing down; known roster with no cloud-answering agent stops.
+  const count = sockets.length
+  wanted = undefined
+  subject.connection()?.start()
+  expect(sockets).toHaveLength(count)
+  wanted = false
+  subject.connection()?.start()
+  expect(subject.connection()?.state()).toBe('closed')
+  subject.resume()
+  expect(sockets).toHaveLength(count)
 })
 
 describe('createCoalescedS1Call in-flight read coalescing (Wave 1C)', () => {

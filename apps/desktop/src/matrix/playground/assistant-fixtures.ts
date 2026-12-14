@@ -24,14 +24,52 @@ const SOULS: Record<string, { soul: string; skills: string[] }> = {
   }
 }
 
+const MANY_SKILL_NAMES = [
+  'web-search',
+  'gmail',
+  'google-calendar',
+  'google-drive',
+  'reminders',
+  'notes',
+  'github',
+  'slack',
+  'pdf-reader',
+  'spreadsheet-tools',
+  'image-editing',
+  'translation',
+  'weather',
+  'maps',
+  'news-digest',
+  'code-review',
+  'meeting-notes',
+  'expense-tracker',
+  'travel-planner',
+  'research-assistant'
+]
+
+/**
+ * `?skills=many`: the 122 installed skills of a real power user (REQ-AGENT-CARD-SKILLS-POPOVER-01),
+ * unsorted and with one name repeated, as an install can report them.
+ */
+export const PLAYGROUND_MANY_SKILLS: readonly string[] = [
+  ...Array.from({ length: 122 }, (_, at) => {
+    const name = MANY_SKILL_NAMES[at % MANY_SKILL_NAMES.length]!
+    const round = Math.floor(at / MANY_SKILL_NAMES.length)
+
+    return round ? `${name}-${round + 1}` : name
+  }).reverse(),
+  'gmail'
+]
+
 /**
  * The assistant card's records in the playground: one per assistant on the roster, kept in
- * memory, renamed into the snapshot as main would (`?card=offline` refuses every write).
+ * memory, renamed into the snapshot as main would (`?card=offline` refuses every write;
+ * `?skills=many` gives every assistant {@link PLAYGROUND_MANY_SKILLS}).
  */
 export function playgroundAssistants(
   snapshot: () => MatrixSnapshot,
   emit: (next: MatrixSnapshot) => void,
-  options: { offline?: boolean } = {}
+  options: { manySkills?: boolean; offline?: boolean } = {}
 ): MatrixAssistantCardsBridge {
   const cards = new Map<string, MatrixAssistantCard>()
 
@@ -53,7 +91,9 @@ export function playgroundAssistants(
         isDefault: agent.isDefault,
         soul: agent.isDefault ? primarySoul(agent.name ?? 'Atum') : (seed?.soul ?? ''),
         inherited: agent.isDefault,
-        skills: seed?.skills ?? (agent.isDefault ? ['web-search', 'reminders'] : []),
+        skills: options.manySkills
+          ? [...PLAYGROUND_MANY_SKILLS]
+          : (seed?.skills ?? (agent.isDefault ? ['web-search', 'reminders'] : [])),
         definitionRevision: 3,
         identityRevision: 2
       }

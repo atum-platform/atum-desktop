@@ -6,12 +6,16 @@ import { promisify } from 'node:util';
 import { gbrainEnvironment } from '../src/gbrain.mjs';
 import { layout } from '../src/paths.mjs';
 import { platformKey, readPin } from '../src/pin.mjs';
-import { cachedBinaryPath } from '../scripts/fetch-gbrain.mjs';
+import { cachedBinaryPath, verifyBinary } from '../scripts/fetch-gbrain.mjs';
 
 const run = promisify(execFile);
 
 export const pin = await readPin();
-export const binary = cachedBinaryPath(pin, platformKey());
+export const binary = process.env.LOCAL_BRAIN_BINARY || cachedBinaryPath(pin, platformKey());
+// Offline probes execute the override directly, before the service's own pin check.
+if (process.env.LOCAL_BRAIN_BINARY && !(await verifyBinary(binary, pin.gbrain.assets[platformKey()])).ok) {
+  throw new Error('LOCAL_BRAIN_BINARY must match the pinned GBrain asset');
+}
 export const haveBinary = existsSync(binary);
 // `pnpm test` skips the integration suite, saying so, when the binary isn't cached.
 // Ready/dispatch CI fetches the pinned Linux binary and runs `test:integration`,

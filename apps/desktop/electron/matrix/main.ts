@@ -151,6 +151,7 @@ import {
   matrixCheckInStopRequested
 } from '../../shared/matrix-check-ins'
 import { matrixMaintenanceConfirmationCopy } from '../../shared/matrix-command-center-ops-copy'
+import { companyBotHomeserver } from '../../shared/matrix-company-bot-profile'
 import { isTeamSpaceRoom, MATRIX_COMPANY_CHANNEL_TYPE } from '../../shared/matrix-company-channel-room'
 import type { MatrixCompanyFileRef, MatrixCompanyFileRefV2 } from '../../shared/matrix-company-files'
 import { isTrustedPayOSUrl } from '../../shared/matrix-company-funding'
@@ -582,6 +583,7 @@ import {
 import { matrixSharedCodexHere } from './codex-accounts'
 import { openMatrixCompanyBoardAttachment } from './company-board-attachment'
 import { handleTeamSpaceBoardWaveA } from './company-board-wave-a'
+import { readCompanyBotPresetPhoto } from './company-bot-presets'
 import { CompanyConversationConfirmations } from './company-conversation-confirmations'
 import { readCompanyChannelDirectory } from './company-directory'
 import { resolveCompanyFileAuthorityV2 } from './company-file-authority-v2'
@@ -867,6 +869,14 @@ import {
   handleMatrixCompanyNativeCommand,
   handleMatrixCompanyPending
 } from './main-company'
+import {
+  handleMatrixCompanyBotAvatarFileUpload,
+  handleMatrixCompanyBotHandleCheck,
+  handleMatrixCompanyBotHandleSet,
+  handleMatrixCompanyBotPresetAvatarUpload,
+  handleMatrixCompanyBotProfileRead,
+  handleMatrixCompanyBotProfileUpdate
+} from './main-company-bot-profile'
 import { handleMatrixCompanyDesktop } from './main-company-desktop'
 import {
   handleMatrixCompanyPeopleRolesRead,
@@ -2974,6 +2984,33 @@ function deviceLocale(): string | undefined {
   return state.displayPreferences?.language?.value
 }
 
+/** The per-Mac switch gates both transports. SSH health itself never gates the hub. */
+function deviceHubEnabled(): boolean | undefined {
+  return nativeMacSsh?.isPaused() ? false : controllerHubWanted()
+}
+
+function resumeMacAccess(): void {
+  nativeMacSsh?.wake()
+  deviceIdentity?.resume()
+  // A roster refresh during sleep may have cleared the connection's previous dial intent.
+  deviceIdentity?.connection()?.start()
+}
+
+async function setMacAccessConnected(connected: boolean): Promise<void> {
+  if (connected) {
+    await nativeMacSsh!.start(true)
+    deviceIdentity?.connection()?.start()
+
+    return
+  }
+
+  // Disconnect marks the account paused synchronously. Fence even work left by a dropped socket.
+  const cleanup = nativeMacSsh!.disconnect({ accountConnection: true })
+  matrixDeviceStopFence?.('local_stop')
+  deviceIdentity?.connection()?.stop('stop')
+  await cleanup
+}
+
 function createDeviceIdentity(): MacDeviceIdentity {
   const helper =
     process.platform === 'darwin'
@@ -2990,6 +3027,7 @@ function createDeviceIdentity(): MacDeviceIdentity {
     // local tunnel fallback) may dial it instead (connection.ts deviceHubUrl).
     hubUrl: deviceHubUrl(process.env.ATUM_DEVICE_HUB_URL),
     hubRequired: controllerHubRequired,
+    hubWanted: deviceHubEnabled,
     call: async (resource, signal) => {
       const localDevice = deviceIdentity?.enrollment()?.deviceServiceId
       const result = await s1Call(resource, signal)
@@ -12730,6 +12768,16 @@ function controllerHubRequired(): boolean | undefined {
   return hireRoster.roster.some(row => row.status === 'active' && row.runtime !== 'hermes')
 }
 
+/** Any active cloud-answering agent (including S2 Hermes) uses the device hub link. Unknown waits. */
+function controllerHubWanted(): boolean | undefined {
+  const scope = account?.appScope()
+
+  if (!scope || !hireRoster || hireRoster.scope.accountKey !== scope.accountKey ||
+    hireRoster.scope.generation !== scope.generation) {return undefined}
+
+  return hireRoster.roster.some(row => row.status === 'active' && matrixRosterAgentAnswersInCloud(row))
+}
+
 /** Unknown (undefined) until a roster is read for the signed-in account and generation. */
 function hireTargetLive(assistantId: string): boolean | undefined {
   return matrixScopedHireTargetLive(hireRoster, account.appScope(), assistantId)
@@ -19298,7 +19346,7 @@ async function start() {
           break
 
         case 'connect':
-          await nativeMacSsh!.start(true)
+          await setMacAccessConnected(true)
 
           break
 
@@ -19308,7 +19356,7 @@ async function start() {
           break
 
         case 'disconnect':
-          await nativeMacSsh!.disconnect({ accountConnection: true })
+          await setMacAccessConnected(false)
 
           break
 
@@ -19378,9 +19426,8 @@ async function start() {
   })
   powerMonitor.on('resume', () => {
     desktopServices?.resumed()
-    deviceIdentity?.resume()
+    resumeMacAccess()
     work?.wake()
-    nativeMacSsh?.wake()
     modelBootstrap?.invalidate()
     s1Reads.invalidate()
     executionPolicies?.invalidateCapabilities()
@@ -19398,9 +19445,8 @@ async function start() {
   })
   powerMonitor.on('unlock-screen', () => {
     desktopServices?.resumed()
-    deviceIdentity?.resume()
+    resumeMacAccess()
     work?.wake()
-    nativeMacSsh?.wake()
     modelBootstrap?.invalidate()
     s1Reads.invalidate()
     executionPolicies?.invalidateCapabilities()
@@ -23397,7 +23443,10 @@ async function start() {
           listBlocks: (assistantId, expectedIdentity) =>
             account.assistantReachListBlocks(assistantId, AbortSignal.timeout(15_000), expectedIdentity),
           unblock: (input, expectedIdentity) =>
-            account.assistantReachUnblock(input, AbortSignal.timeout(20_000), expectedIdentity)
+            account.assistantReachUnblock(input, AbortSignal.timeout(20_000), expectedIdentity),
+          // Shell makes the room and invites the caller before it answers.
+          startContactAssistant: (input, expectedIdentity) =>
+            account.assistantReachStartContactAssistant(input, AbortSignal.timeout(30_000), expectedIdentity)
         })
       }
 
@@ -23523,6 +23572,7 @@ async function start() {
 
       if (request?.kind === 'company') {
         return handleMatrixCompanyCommand(request.companyRequest, {
+          homeserverName: companyBotHomeserver(state.identity),
           event,
           ui: ui?.webContents,
           uiUrl: UI_URL,
@@ -23585,6 +23635,95 @@ async function start() {
           currentIdentity: () => state.identity,
           updateDescription: (input, expectedIdentity) =>
             account.companyPeopleRolesUpdateDescription(input, AbortSignal.timeout(15_000), expectedIdentity)
+        })
+      }
+
+      if (request?.kind === 'company-bot-profile-read') {
+        return handleMatrixCompanyBotProfileRead(request, {
+          event,
+          ui: ui?.webContents,
+          uiUrl: UI_URL,
+          enabled: config.companyWorkspace === true,
+          closing,
+          isClosing: () => closing,
+          available: () => Boolean(config.domain && state.identity && account.appScope()),
+          currentIdentity: () => state.identity,
+          read: (companyId, expectedIdentity) =>
+            account.companyBotProfileRead(companyId, AbortSignal.timeout(15_000), expectedIdentity)
+        })
+      }
+
+      if (request?.kind === 'company-bot-profile-update') {
+        return handleMatrixCompanyBotProfileUpdate(request, {
+          event,
+          ui: ui?.webContents,
+          uiUrl: UI_URL,
+          enabled: config.companyWorkspace === true,
+          closing,
+          isClosing: () => closing,
+          available: () => Boolean(config.domain && state.identity && account.appScope()),
+          currentIdentity: () => state.identity,
+          update: (input, expectedIdentity) =>
+            account.companyBotProfileUpdate(input, AbortSignal.timeout(15_000), expectedIdentity)
+        })
+      }
+
+      if (request?.kind === 'company-bot-handle-check') {
+        return handleMatrixCompanyBotHandleCheck(request, {
+          event,
+          ui: ui?.webContents,
+          uiUrl: UI_URL,
+          enabled: config.companyWorkspace === true,
+          closing,
+          isClosing: () => closing,
+          available: () => Boolean(config.domain && state.identity && account.appScope()),
+          currentIdentity: () => state.identity,
+          check: (companyId, handle, expectedIdentity) =>
+            account.companyBotHandleCheck(companyId, handle, AbortSignal.timeout(15_000), expectedIdentity)
+        })
+      }
+
+      if (request?.kind === 'company-bot-handle-set') {
+        return handleMatrixCompanyBotHandleSet(request, {
+          event,
+          ui: ui?.webContents,
+          uiUrl: UI_URL,
+          enabled: config.companyWorkspace === true,
+          closing,
+          isClosing: () => closing,
+          available: () => Boolean(config.domain && state.identity && account.appScope()),
+          currentIdentity: () => state.identity,
+          set: (input, expectedIdentity) =>
+            account.companyBotHandleSet(input, AbortSignal.timeout(15_000), expectedIdentity)
+        })
+      }
+
+      if (request?.kind === 'company-bot-preset-avatar-upload') {
+        return handleMatrixCompanyBotPresetAvatarUpload(request, {
+          event,
+          ui: ui?.webContents,
+          uiUrl: UI_URL,
+          enabled: config.companyWorkspace === true,
+          closing,
+          isClosing: () => closing,
+          available: () => Boolean(state.identity && account.appScope()),
+          currentIdentity: () => state.identity,
+          readPresetPhoto: presetId => readCompanyBotPresetPhoto(presetId),
+          uploadAvatar: photo => command({ kind: 'companyAvatarUpload', photo }, 60_000)
+        })
+      }
+
+      if (request?.kind === 'company-bot-avatar-file-upload') {
+        return handleMatrixCompanyBotAvatarFileUpload(request, {
+          event,
+          ui: ui?.webContents,
+          uiUrl: UI_URL,
+          enabled: config.companyWorkspace === true,
+          closing,
+          isClosing: () => closing,
+          available: () => Boolean(state.identity && account.appScope()),
+          currentIdentity: () => state.identity,
+          uploadAvatar: photo => command({ kind: 'companyAvatarUpload', photo }, 60_000)
         })
       }
 

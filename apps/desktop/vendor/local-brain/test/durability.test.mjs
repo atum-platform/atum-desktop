@@ -1,15 +1,17 @@
 // The ledger's durability, the owner lock, and where a brain may live.
 
 import assert from 'node:assert/strict';
-import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { Ledger, LedgerCorrupt, isPrefixLedger } from '../src/ledger.mjs';
 import { OwnerLockHeld, acquireOwnerLock, holderIsLive } from '../src/owner-lock.mjs';
 import { assertNotSynced, knownSyncRoots, layout, syncedFolderReason } from '../src/paths.mjs';
 import { recoverInterrupted } from '../src/recovery.mjs';
-import { backupEntries } from '../src/service.mjs';
-import { removeRoot, tempRoot } from './helpers.mjs';
+import { backupEntries, LocalBrain } from '../src/service.mjs';
+import { GbrainServer, GbrainToolError } from '../src/gbrain.mjs';
+import { corpus, withdrawal } from './fixtures/corpus.mjs';
+import { removeRoot, tempRoot, waitFor } from './helpers.mjs';
 
 test('an interrupted restore rolls back its sole old home and removes only operation leftovers', async () => {
   const root = tempRoot();
@@ -191,5 +193,198 @@ test('on macOS the engine runs where it can reach no network', { skip: process.p
     assert.equal(await fetchWith(inside.command, inside.args), 'refused', 'no IP connection is possible inside, not even to localhost');
   } finally {
     server.close();
+  }
+});
+
+function fakeGbrain(root) {
+  const paths = layout(root);
+  for (const dir of [paths.gbrainHome, paths.gbrainUserHome, paths.gbrainTmp]) mkdirSync(dir, { recursive: true });
+  const logFile = join(root, 'invocations.jsonl');
+  const fakeBin = join(root, 'fake-gbrain.sh');
+  const script = join(root, 'fake-gbrain.mjs');
+  writeFileSync(script, `
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { createInterface } from 'node:readline';
+const logFile = ${JSON.stringify(logFile)};
+const args = process.argv.slice(2);
+appendFileSync(logFile, JSON.stringify(args) + '\\n');
+if (args[0] === 'init') {
+  mkdirSync('.gbrain', { recursive: true });
+  mkdirSync('brain.pglite', { recursive: true });
+  writeFileSync('.gbrain/config.json', '{}');
+} else if (args[0] === 'config') {
+  process.exit(0);
+} else if (args[0] === 'serve') {
+  const rl = createInterface({ input: process.stdin });
+  rl.on('line', (line) => {
+    const msg = JSON.parse(line);
+    if (msg.method === 'initialize') {
+      process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: '2025-06-18', serverInfo: { name: 'fake-gbrain', version: '0.60.843' } } }) + '\\n');
+    } else if (msg.method === 'tools/call') {
+      process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { content: [{ type: 'text', text: JSON.stringify({ ok: true }) }] } }) + '\\n');
+    }
+  });
+  rl.on('close', () => process.exit(0));
+} else if (args[0] === 'call' && args[1] === 'delete_page') {
+  const payload = JSON.parse(args[2] ?? '{}');
+  if (process.env.HOME !== ${JSON.stringify(paths.gbrainUserHome)} || process.env.GBRAIN_HOME !== ${JSON.stringify(paths.gbrainHome)}
+    || process.env.TMPDIR !== ${JSON.stringify(paths.gbrainTmp + '/')} || process.env.PATH !== '/usr/bin:/bin:/usr/sbin:/sbin'
+    || process.env.XDG_CONFIG_HOME || process.env.LOCAL_BRAIN_TEST_SENTINEL) process.exit(3);
+  if (payload.slug === 'blocked') {
+    process.on('SIGTERM', () => {});
+    writeFileSync('blocked', String(process.pid));
+    await new Promise(resolve => setTimeout(resolve, 15_000));
+  }
+  if (existsSync('reply')) {
+    const { code, output } = JSON.parse(readFileSync('reply', 'utf8'));
+    process.exitCode = code;
+    process.stdout.write(output);
+  } else if (payload.slug === 'missing') {
+    process.stdout.write(JSON.stringify({ code: 'page_not_found', message: 'Page not found: missing' }) + '\\n');
+    process.exitCode = 1;
+  } else if (payload.purge !== true) {
+    process.stdout.write(JSON.stringify({ status: 'deleted', slug: payload.slug }) + '\\n');
+  } else {
+    process.stdout.write(JSON.stringify({ status: 'purged', slug: payload.slug }) + '\\n');
+  }
+} else {
+  process.exit(2);
+}
+`);
+  writeFileSync(fakeBin, `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(script)} "$@"\n`);
+  chmodSync(fakeBin, 0o755);
+  return { paths, fakeBin, logFile };
+}
+
+test('GbrainServer uses --fail-fast and routes callLocalCli through `gbrain call`', async () => {
+  const root = tempRoot('lb-fake-gbrain-');
+  const { paths, fakeBin, logFile } = fakeGbrain(root);
+  const server = new GbrainServer({ binary: fakeBin, paths });
+  try {
+    const starting = server.start({ timeoutMs: 10_000 });
+    await assert.rejects(server.callLocalCli('delete_page'), { code: 'unavailable' });
+    await starting;
+    const purged = await server.callLocalCli('delete_page', { slug: 'room/w1', force: true, purge: true, request_id: '00000000-0000-4000-8000-0000000000a1' });
+    assert.deepEqual(purged, { status: 'purged', slug: 'room/w1' });
+    await assert.rejects(
+      server.callLocalCli('delete_page', { slug: 'missing', force: true, purge: true, request_id: '00000000-0000-4000-8000-0000000000a2' }),
+      (error) => error instanceof GbrainToolError && error.code === 'page_not_found',
+    );
+    await assert.rejects(server.callLocalCli('delete_page', { slug: 'blocked' }, { timeoutMs: 100 }), { code: 'unavailable' });
+    const marker = join(paths.gbrainHome, 'blocked');
+    writeFileSync(marker, '');
+    const blocked = assert.rejects(server.callLocalCli('delete_page', { slug: 'blocked' }), { code: 'unavailable' });
+    assert.ok(await waitFor(() => Number(readFileSync(marker, 'utf8')) > 0, { timeoutMs: 5000 }));
+    const pid = Number(readFileSync(marker, 'utf8'));
+    process.kill(server.pid, 'SIGKILL');
+    await server.exited;
+    await blocked;
+    assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' }, 'the CLI child exited with its owner');
+    await assert.rejects(
+      server.callLocalCli('delete_page', { slug: 'room/w1', force: true, purge: true }),
+      (error) => error instanceof GbrainToolError && error.code === 'unavailable',
+    );
+    const invocations = readFileSync(logFile, 'utf8').trim().split('\n').map(JSON.parse);
+    assert.deepEqual(invocations[0], ['serve', '--fail-fast']);
+    assert.equal(invocations[1][0], 'call');
+    assert.equal(invocations[1][1], 'delete_page');
+    assert.equal(JSON.parse(invocations[1][2]).purge, true);
+  } finally {
+    await server.stop().catch(() => {});
+    removeRoot(root);
+  }
+});
+
+test('withdrawal stays pending until replay gets a confirmed purge or page absence', async () => {
+  const root = tempRoot('lb-purge-replay-');
+  const { paths, fakeBin } = fakeGbrain(root);
+  const open = () => new LocalBrain({ root, binary: fakeBin, tag: 'v0.60.843.0' });
+  const reply = (code, output) => writeFileSync(join(paths.gbrainHome, 'reply'), JSON.stringify({ code, output }));
+  let brain = open();
+  try {
+    await brain.start();
+    const message = corpus().financeCanary;
+    await brain.ingest(message);
+    reply(1, JSON.stringify({ code: 'not_found', message: 'Unknown source: default' }));
+    await brain.withdraw(withdrawal({ kind: 'source', source: message.source }, 'exclude'));
+    await brain.stop();
+    assert.equal(brain.state.pendingPurges.size, 1);
+    for (const output of [
+      '{"status":"purge_held","purged":true}',
+      '{"status":"purged","slug":"wrong"}',
+      'warning\n{"status":"purged"}',
+    ]) {
+      reply(0, output);
+      brain = open();
+      await assert.rejects(brain.start(), /did not confirm purge|invalid output/);
+      assert.equal(brain.state.pendingPurges.size, 1);
+    }
+    reply(1, JSON.stringify({ code: 'page_not_found', message: 'Page not found.' }));
+    brain = open();
+    await brain.start();
+    assert.equal(brain.state.pendingPurges.size, 0);
+    assert.equal(brain.status, 'ready');
+  } finally {
+    await brain.stop();
+    removeRoot(root);
+  }
+});
+
+test('a transient purge refusal during owner restart retries replay on the live engine', async () => {
+  const root = tempRoot('lb-restart-replay-');
+  const { paths, fakeBin } = fakeGbrain(root);
+  const reply = (code, output) => writeFileSync(join(paths.gbrainHome, 'reply'), JSON.stringify({ code, output }));
+  const logs = [];
+  const brain = new LocalBrain({ root, binary: fakeBin, tag: 'v0.60.843.0', log: line => logs.push(line) });
+  try {
+    await brain.start();
+    const message = corpus().financeCanary;
+    await brain.ingest(message);
+    reply(0, '{"status":"deleted","purge_held":true}');
+    await brain.withdraw(withdrawal({ kind: 'source', source: message.source }, 'exclude'));
+    assert.ok(await waitFor(() => logs.some(line => line.startsWith('purge deferred')), { timeoutMs: 5000 }));
+    process.kill(brain.info().gbrain.pid, 'SIGKILL');
+    assert.ok(await waitFor(() => logs.some(line => line.startsWith('gbrain restart failed')), { timeoutMs: 5000 }));
+    assert.equal(brain.status, 'degraded');
+    assert.equal(brain.info().pendingPurges, 1);
+    const restarted = brain.info().gbrain.pid;
+    reply(1, '{"code":"not_found","message":"Page not found."}');
+    assert.ok(await waitFor(() => brain.status === 'ready', { timeoutMs: 5000 }));
+    assert.equal(brain.info().gbrain.pid, restarted);
+    assert.equal(brain.info().pendingPurges, 0);
+  } finally {
+    await brain.stop();
+    removeRoot(root);
+  }
+});
+
+test('compaction purges the delta on the builder and gates the swapped engine on replay', async (t) => {
+  const root = tempRoot('lb-compact-replay-');
+  const { fakeBin } = fakeGbrain(root);
+  const brain = new LocalBrain({ root, binary: fakeBin, tag: 'v0.60.843.0' });
+  try {
+    await brain.start();
+    const original = brain.info().gbrain.pid;
+    const message = corpus().financeCanary;
+    await brain.ingest(message);
+    const calls = [];
+    t.mock.method(GbrainServer.prototype, 'callLocalCli', async function (tool, args) {
+      calls.push([this.pid, tool, args.slug, args.purge]);
+      if (this.pid === original) return { status: 'purged', slug: args.slug };
+      if (this.pid !== brain.info().gbrain.pid) throw new GbrainToolError(tool, 'page_not_found', 'Page not found.');
+      return { status: 'held', purge_held: true };
+    });
+    const copying = brain.compact();
+    await brain.withdraw(withdrawal({ kind: 'source', source: message.source }, 'exclude'));
+    await assert.rejects(copying, /did not confirm purge/);
+    assert.equal(brain.status, 'degraded');
+    assert.equal(calls.length, 3);
+    assert.equal(calls[0][0], original);
+    assert.equal(calls[2][0], brain.info().gbrain.pid);
+    assert.equal(new Set(calls.map(([pid]) => pid)).size, 3);
+    for (const [, tool, slug, purge] of calls) assert.deepEqual([tool, slug, purge], ['delete_page', calls[0][2], true]);
+  } finally {
+    await brain.stop();
+    removeRoot(root);
   }
 });

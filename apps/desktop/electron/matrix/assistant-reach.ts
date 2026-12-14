@@ -7,14 +7,18 @@ import {
   type AssistantReachUnblockInput,
   type AssistantReachUnblockResponse,
   type AssistantReachUpdateInput,
+  type ContactAssistantStart,
+  type ContactAssistantStartInput,
   decodeAssistantReachBlockReceipt,
   decodeAssistantReachBlocksResponse,
   decodeAssistantReachPolicy,
   decodeAssistantReachUnblockResponse,
+  decodeContactAssistantStart,
   isValidAssistantReachAssistantId,
   parseAssistantReachBlockInput,
   parseAssistantReachUnblockInput,
-  parseAssistantReachUpdateInput
+  parseAssistantReachUpdateInput,
+  parseContactAssistantStartInput
 } from '../../shared/matrix-assistant-reach'
 
 import type { NativeGrant } from './authorization'
@@ -364,4 +368,40 @@ export async function requestAssistantContactUnblock(
   }
 
   return receipt
+}
+
+/**
+ * `POST ${resource}/public-agents/start` with exactly `{ownerMxid}` (REQ-CONTACTS-MESSAGE-ASSISTANT-01): open or
+ * reuse a chat with a saved contact's assistant. Refused before any request for oneself, an assistant or an app.
+ * Shell's `403`/`404` stay `denied`/`unsupported` here; the renderer shows both with one neutral line.
+ */
+export async function requestContactAssistantStart(
+  resource: string,
+  grant: Pick<NativeGrant, 'accessToken'>,
+  value: ContactAssistantStartInput,
+  signal: AbortSignal,
+  options?: { ownerMxid?: string }
+): Promise<ContactAssistantStart> {
+  const input = parseContactAssistantStartInput(value, options?.ownerMxid)
+
+  if (!input) {
+    throw new AssistantReachError('invalid')
+  }
+
+  const start = decodeContactAssistantStart(
+    await send(
+      `${resource}/public-agents/start`,
+      { method: 'POST', body: JSON.stringify({ ownerMxid: input.ownerMxid }) },
+      grant,
+      signal,
+      MAX_RECEIPT_BYTES
+    ),
+    input.ownerMxid
+  )
+
+  if (!start) {
+    throw new AssistantReachError('unavailable')
+  }
+
+  return start
 }

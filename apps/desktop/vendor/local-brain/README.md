@@ -7,8 +7,9 @@ envelopes, the fence notice, withdrawals and corrections in; receipts and cited 
 out. Built by KS, supervised on the Mac by RT (G8-37·RT), shipped with the app by RL
 (G8-37·RL). S3's local half (G8-40) is proven against it.
 
-- **Pin:** GBrain `v0.59.20.0`, commit `a9c46ffb…`, release asset `gbrain-darwin-arm64`
-  (SHA-256 `3d76f213…d1ae3`, 145,975,794 bytes), which embeds PGLite `0.4.3` as that tag
+- **Pin:** GBrain `v0.60.843.0`, commit `dc6d6dab…`, release asset `gbrain-darwin-arm64`
+  (SHA-256 `26f978d7…b0670`, 304,591,970 bytes) and `gbrain-linux-x64`
+  (SHA-256 `09eaa317…ef93f`, 322,865,328 bytes), which embeds PGLite `0.4.3` as that tag
   pins it (`pin.json`). The binary is fetched into the git-ignored `.cache/` and
   verified byte for byte; it is never installed globally.
 - **Runtime:** Node 20.19 or later (Electron 40's Node with `ELECTRON_RUN_AS_NODE=1` in
@@ -80,7 +81,8 @@ Offline restore, with the service stopped: `node src/cli.mjs restore --root <roo
   controller can taint the session without a non-contract wrapper.
 - **Withdrawal.** The record is appended and fsynced, and the receipt returned; recall
   stops at once, because every served item is checked against it. The pages are then
-  deleted and purged in GBrain (`delete_page`, then `purge_deleted_pages`), next in line.
+  hard-purged in GBrain (`delete_page` with `purge: true` via the trusted local CLI
+  routed through the live owner's persistence socket), next in line.
   "Forget" and "delete" suppress for good (the object, and a watermark against backfill);
   account deletion is terminal (nothing is ingested again); excluding, leaving a room and
   revocation purge and stop ingestion until a newer policy epoch re-includes the source.
