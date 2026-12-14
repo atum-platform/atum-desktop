@@ -50,6 +50,7 @@ function setup() {
   const device = { userId, deviceId, accessToken }
   const credentials = vi.fn(async (): Promise<typeof device & { ownerPrincipal: string } | undefined> => ({ ownerPrincipal, ...device }))
   const matrixDevice = vi.fn(() => device)
+  const refreshToken = vi.fn(async (_refused: string): Promise<string | undefined> => undefined)
   const continuation = vi.fn(async (_input: unknown, _transactionId: string) => {})
   const sender = { isDestroyed: () => false, once: vi.fn(), off: vi.fn(), send: vi.fn() }
   const event = { sender }
@@ -59,6 +60,7 @@ function setup() {
     },
     credentials,
     matrixDevice,
+    refreshToken,
     continue: continuation,
     dial,
     scope: () => 'fixture-scope'
@@ -81,7 +83,7 @@ function setup() {
     socket.reply(result)
   }
 
-  return { bridge, continuation, credentials, dial, matrixDevice, request, respond, sender, sockets, stop }
+  return { bridge, continuation, credentials, dial, matrixDevice, refreshToken, request, respond, sender, sockets, stop }
 }
 
 function freshOpen() {
@@ -181,5 +183,47 @@ describe('owner screen bridge and transport', () => {
     expect(await bridge.request({ roomId, request: { ...status, accessToken } as never })).toEqual({ error: 'invalid_request' })
     await expect(request({ sender: {} }, { roomId, request: status })).rejects.toThrow('untrusted sender')
     expect(dial).not.toHaveBeenCalled()
+  })
+
+  it('refreshes an expired access token on 4401 and retries the Screen RPC seamlessly', async () => {
+    const { bridge, refreshToken, sockets } = setup()
+    const freshToken = 'fresh-mas-token-4401'
+    refreshToken.mockResolvedValueOnce(freshToken)
+
+    const pending = createAgentScreenTransport(bridge).status(binding, sessionId)
+    await vi.waitFor(() => expect(sockets[0]?.send).toHaveBeenCalledOnce())
+    expect(JSON.parse(sockets[0]!.send.mock.calls[0]![0]).accessToken).toBe(accessToken)
+
+    // Hub rejects the stale 5-minute MAS token with 4401.
+    sockets[0]!.dispatchEvent(new CloseEvent('close', { code: 4401, wasClean: false }))
+
+    // Main refreshes the token and retries with the fresh bearer token.
+    await vi.waitFor(() => expect(sockets[1]?.send).toHaveBeenCalledOnce())
+    expect(refreshToken).toHaveBeenCalledExactlyOnceWith(accessToken)
+    expect(JSON.parse(sockets[1]!.send.mock.calls[0]![0])).toEqual({ ...statusFrame, accessToken: freshToken })
+    sockets[1]!.reply(statusResult)
+    expect(await pending).toEqual(statusResult)
+  })
+
+  it('pulls the freshest access token at stream socket open and refreshes on 4401 stream close', async () => {
+    const { bridge, matrixDevice, refreshToken, respond, sockets, stop } = setup()
+    const open = freshOpen()
+    const observeReq = createAgentScreenTransport(bridge).observe(binding)
+    await respond(watchFrame, open)
+    await observeReq
+
+    const rotatedToken = 'rotated-token-at-open'
+    matrixDevice
+      .mockReturnValueOnce({ userId, deviceId, accessToken })
+      .mockReturnValueOnce({ userId, deviceId, accessToken: rotatedToken })
+
+    expect(await bridge.connect(ticket, id)).toBe(true)
+    const stream = sockets[1]!
+    await vi.waitFor(() => expect(stream.send).toHaveBeenCalledOnce())
+    expect(JSON.parse(stream.send.mock.calls[0]![0])).toEqual({ ...redeemFrame, accessToken: rotatedToken })
+
+    stream.dispatchEvent(new CloseEvent('close', { code: 4401, wasClean: false }))
+    expect(refreshToken).toHaveBeenCalledExactlyOnceWith(rotatedToken)
+    stop()
   })
 })

@@ -2251,6 +2251,15 @@ async function readAgentDisplayOwner() {
   return { ownerPrincipal, userId, deviceId, accessToken }
 }
 
+/** Rotates an expired 5-minute MAS access token once on 4401 without reusing a refused token. */
+async function refreshAgentDisplayToken(refused: string): Promise<string | undefined> {
+  const current = account.sdkConfiguration().accessToken
+  if (current !== refused) {return current}
+  const result = await account.confirmSession()
+
+  return result.ok ? result.accessToken : undefined
+}
+
 /** The root encrypted credential file; subscription keys take an account-scoped view of it. */
 let credentialStore: EncryptedStore | undefined
 let drive: MatrixDrive | undefined
@@ -20692,6 +20701,7 @@ async function start() {
       return readAgentDisplayOwner()
     },
     matrixDevice: () => account.sdkConfiguration(),
+    refreshToken: refreshAgentDisplayToken,
     continue: async ({ roomId, request }, transactionId) => {
       const host = hosts.get('human')
       const identity = account.identity()

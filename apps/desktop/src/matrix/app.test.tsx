@@ -26,6 +26,7 @@ import {
 import { matrixActionCopy } from '../../shared/matrix-action-copy'
 import { computerCopy } from '../../shared/matrix-agent-computer-copy'
 import type { MatrixAgentScreenBridge } from '../../shared/matrix-agent-screen'
+import { matrixAgentScreenText } from '../../shared/matrix-agent-screen-copy'
 import type { MatrixAssistantCardsBridge } from '../../shared/matrix-assistant-card'
 import { MATRIX_ASSISTANT_ROOM_TYPE } from '../../shared/matrix-assistant-room'
 import { defaultMatrixCheckInSettings, emptyMatrixCheckInLedger } from '../../shared/matrix-check-ins'
@@ -3513,6 +3514,138 @@ describe('isolated Matrix composition', () => {
 
     fireEvent.click(again)
     await waitFor(() => expect(screenTab()?.getAttribute('aria-selected')).toBe('true'))
+  })
+
+  it('offers 1-click Take control in chat when the agent waits on the screen, and never unmounts the Screen tab after Hand Back even on transient status failure', async () => {
+    const { emit, bridge } = fixture()
+    const screenCopy = matrixAgentScreenText('en')
+    let holder: string | undefined
+    let controlRevision = 0
+    let failNextStatus = false
+
+    const request = vi.fn(async (input: Parameters<MatrixAgentScreenBridge['request']>[0]) => {
+      const req = input.request
+      if (req.op === 'status') {
+        if (failNextStatus) {
+          failNextStatus = false
+
+          return { error: 'unavailable' as const }
+        }
+
+        return {
+          running: true,
+          holder: holder ? ('human' as const) : ('agent' as const),
+          controlRevision,
+          viewerHasControl: Boolean(holder && holder === req.sessionId)
+        }
+      }
+
+      if (req.op === 'open') {
+        const sessionId = req.sessionId ?? 'session-1'
+        if (req.mode === 'control') {
+          if (holder !== sessionId) {controlRevision += 1}
+          holder = sessionId
+        }
+
+        return {
+          viewer: {
+            ticket: 'T'.repeat(43),
+            sessionId,
+            mode: req.mode,
+            binding: { ownerUserId: '@owner:test', agentPrincipal: req.agentPrincipal, computerId: 'fixture' },
+            viewerDeviceId: 'DEVICE',
+            issuedAt: 0,
+            expiresAt: 30_000
+          },
+          status: {
+            running: true,
+            holder: holder ? ('human' as const) : ('agent' as const),
+            controlRevision,
+            viewerHasControl: Boolean(holder && holder === sessionId)
+          }
+        }
+      }
+
+      if (req.op === 'handback') {
+        holder = undefined
+        controlRevision += 1
+
+        return {
+          released: true as const,
+          status: { running: true, holder: 'agent' as const, controlRevision, viewerHasControl: false },
+          continuation: { askEventId: req.askEventId, roomId: input.roomId, transactionId: 'R'.repeat(43) }
+        }
+      }
+
+      return { error: 'unavailable' as const }
+    })
+
+    bridge.agentScreen = {
+      request,
+      connect: vi.fn(async () => true),
+      send: vi.fn(),
+      acknowledge: vi.fn(),
+      disconnect: vi.fn(),
+      subscribe: vi.fn((_id, listener) => {
+        queueMicrotask(() => listener({ kind: 'open' }))
+
+        return () => {}
+      })
+    } as unknown as MatrixAgentScreenBridge
+
+    const screenTab = () => screen.queryAllByRole('tab').find(tab => tab.textContent?.includes(computerCopy.en.computer))
+    const agents: MatrixAgentView[] = [
+      { principal: 'cloud-t', userId: '@atum:test', name: 'Raymond', ready: true, isDefault: false, atumModel: true, hermes: 'ready', answering: 'cloud' }
+    ]
+    const rooms = controlsState.rooms.map(each => ({ ...each, agentPrincipal: 'cloud-t' }))
+    const agentAsk = {
+      ...controlsState.messages[0]!,
+      id: '$takeover-ask',
+      sender: '@atum:test',
+      body: 'Please finish signing in.',
+      timestamp: Date.now(),
+      own: false
+    }
+
+    // Agent paused and asked the owner to take control (no typing indicator): 1-click chat prompt appears without auto-opening Screen.
+    emit({ ...controlsState, rooms, agents, messages: [...controlsState.messages, agentAsk], typing: [] })
+    const takeBtn = await screen.findByRole('button', { name: screenCopy.takeOver })
+    expect(document.querySelector('[data-matrix-agent-screen-prompt="waiting"]')).toBeTruthy()
+    expect(screenTab()).toBeUndefined()
+
+    // 1-click Take control from chat opens the Screen tab directly and acquires control.
+    fireEvent.click(takeBtn)
+    await waitFor(() => expect(screenTab()?.getAttribute('aria-selected')).toBe('true'))
+    const handBackBtn = await screen.findByRole('button', { name: screenCopy.handBackContinue })
+    expect(document.querySelector('[data-matrix-agent-screen-prompt]')).toBeNull()
+
+    // Hand back & continue: even if the continuation turn's status probe hits a transient error, the Screen tab stays open!
+    fireEvent.click(handBackBtn)
+    await waitFor(() => expect(document.querySelector('[data-agent-screen-chip]')?.textContent).toBe(screenCopy.agentUsing('Raymond')))
+
+    failNextStatus = true
+    emit({
+      ...controlsState,
+      rooms,
+      agents,
+      messages: [
+        ...controlsState.messages,
+        agentAsk,
+        {
+          ...controlsState.messages[0]!,
+          id: '$continue-turn',
+          sender: '@owner:test',
+          body: screenCopy.continueMessage,
+          timestamp: Date.now() + 1,
+          own: true
+        }
+      ],
+      typing: ['@atum:test']
+    })
+
+    await waitFor(() => expect(failNextStatus).toBe(false))
+    expect(screenTab()?.getAttribute('aria-selected')).toBe('true')
+    expect(document.querySelector('[data-agent-screen-chip]')?.textContent).toBe(screenCopy.agentUsing('Raymond'))
   })
 
   it('says plainly when a cloud Stop is refused, and leaves the chat usable', async () => {

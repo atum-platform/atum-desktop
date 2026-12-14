@@ -11,6 +11,7 @@ import { phosphorIcon } from '@/lib/phosphor-icon'
 import type { MatrixAgentView, MatrixMessage, MatrixRoom, MatrixSnapshot } from '../../shared/matrix'
 import type { MatrixHostAgentControl, MatrixHostDeskFiles, MatrixHostDeskSchedule } from '../../shared/matrix-agent-desk'
 import { matrixAgentDeskText } from '../../shared/matrix-agent-desk-copy'
+import { matrixAgentScreenText } from '../../shared/matrix-agent-screen-copy'
 import type { MatrixReachMac } from '../../shared/matrix-agent-sources'
 import { matrixAgentStatusText } from '../../shared/matrix-agent-status-copy'
 import { matrixKnowledgeSourcesCopy } from '../../shared/matrix-knowledge-sources-copy'
@@ -50,6 +51,7 @@ const SlidersIcon = phosphorIcon('sliders-horizontal')
 const CheckIcon = phosphorIcon('check')
 const DesktopIcon = phosphorIcon('desktop')
 const FileIcon = phosphorIcon('file')
+const MonitorIcon = phosphorIcon('monitor')
 const StopIcon = phosphorIcon('stop')
 
 /** The agent's face at the size a tab chip or the ask's mark wants. */
@@ -1034,18 +1036,56 @@ export function useMatrixAgentDesk({ active, agent, cloudStop, room, snapshot }:
 
 export type MatrixAgentDeskState = ReturnType<typeof useMatrixAgentDesk>
 
+function OpenComputerRow({
+  onOpenScreen,
+  screenRunning = false
+}: {
+  onOpenScreen?: () => void
+  screenRunning?: boolean
+}) {
+  const { locale } = useI18n()
+  const screenCopy = matrixAgentScreenText(locale)
+
+  if (!onOpenScreen) {
+    return null
+  }
+
+  return (
+    <div className="ak-group" data-agent-desk-computer>
+      <button
+        className="ak-row w-full text-left"
+        data-agent-desk-open-computer
+        onClick={onOpenScreen}
+        type="button"
+      >
+        <MonitorIcon aria-hidden className="ak-icon" />
+        <span className="ak-row-main">
+          <span className="truncate">{screenCopy.openComputer}</span>
+        </span>
+        {screenRunning && <span aria-hidden className="ak-dot atum-desk-mark" data-on />}
+        <CaretIcon aria-hidden className="ak-icon ak-icon--sm atum-desk-caret" />
+      </button>
+    </div>
+  )
+}
+
 export function MatrixAgentDesk({
   active,
   agent,
   browser,
   cloudStop,
   onOpenBrowser,
+  onOpenScreen,
   room,
+  screenRunning,
   snapshot
 }: MatrixAgentDeskInput & {
   /** The window has its in-app browser: the address bar shows, as on the new tab. */
   browser: boolean
   onOpenBrowser(url: string): void
+  /** Persistent button to open the agent's cloud computer (available even when idle). */
+  onOpenScreen?: () => void
+  screenRunning?: boolean
 }) {
   const { locale, t } = useI18n()
   const copy = matrixAgentDeskText(locale)
@@ -1070,6 +1110,7 @@ export function MatrixAgentDesk({
           role="region"
         >
           <NowBlock name={name} now={now} steers={steers} stop={stop} />
+          <OpenComputerRow onOpenScreen={onOpenScreen} screenRunning={screenRunning} />
           {deviceInUse && <DevicesSection devices={devices} focus stop={stop} />}
           <FilesSection active={active} agent={agent} locale={locale} roomId={room.id} sent={sent} />
           <Controls
@@ -1154,17 +1195,29 @@ function FilesSection({
  * The agent's panel (its card beside its chat) takes the desk's live parts as they are: Now only
  * while it works or waits (with the device in use under it), and Files only when there are some.
  */
-export function MatrixAgentDeskNowSection({ cloudStop, desk }: { cloudStop: MatrixCloudStop; desk: MatrixAgentDeskState }) {
+export function MatrixAgentDeskNowSection({
+  cloudStop,
+  desk,
+  onOpenScreen,
+  screenRunning
+}: {
+  cloudStop: MatrixCloudStop
+  desk: MatrixAgentDeskState
+  /** Persistent entry to open the agent's cloud computer, even while idle. */
+  onOpenScreen?: () => void
+  screenRunning?: boolean
+}) {
   const { locale, t } = useI18n()
   const notice = cloudStop.refused || cloudStop.stopped
 
-  if (desk.now.state === 'free' && !desk.deviceInUse && !notice) {
+  if (desk.now.state === 'free' && !desk.deviceInUse && !notice && !onOpenScreen) {
     return null
   }
 
   return (
     <div className="atum-desk atum-card-section flex flex-col gap-4" data-agent-panel-now>
       <NowBlock name={desk.name} now={desk.now} steers={desk.steers} stop={desk.stop} />
+      <OpenComputerRow onOpenScreen={onOpenScreen} screenRunning={screenRunning} />
       {desk.deviceInUse && <DevicesSection devices={desk.devices} focus stop={desk.stop} />}
       {notice && (
         <NoticeBand role="status" tone="notice">

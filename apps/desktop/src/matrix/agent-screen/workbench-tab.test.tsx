@@ -71,21 +71,27 @@ afterEach(() => {
   Reflect.deleteProperty(window, 'atumMatrix')
 })
 
-function panel(screenRequest?: number, screenTransport?: AgentScreenTransport, onScreenRequestConsumed?: (serial: number) => void) {
+function panel(
+  screenRequest?: number,
+  screenTransport?: AgentScreenTransport,
+  onScreenRequestConsumed?: (serial: number) => void,
+  options?: { expanded?: boolean; onExpand?: (value: boolean) => void; screenRunning?: boolean }
+) {
   return (
     <I18nProvider configClient={null} initialLocale="en">
       <MatrixWorkbench
         compact={false}
-        expanded={false}
+        expanded={options?.expanded ?? false}
         hidden={false}
         motion={{ phase: 'open', rendered: true, finishExit() {} }}
         obstructed={false}
         onClose={() => {}}
-        onExpand={() => {}}
+        onExpand={options?.onExpand ?? (() => {})}
         onPercentChange={() => {}}
         onScreenRequestConsumed={onScreenRequestConsumed}
         percent={50}
         screenRequest={screenRequest}
+        screenRunning={options?.screenRunning}
         screenTransport={screenTransport}
         snapshot={snapshot}
         windowControls={null}
@@ -148,5 +154,52 @@ describe('the Screen tab', () => {
 
     await waitFor(() => expect(screenTab()).toBeUndefined())
     expect(handback).not.toHaveBeenCalled()
+  })
+
+  it('keeps the Screen tab open in Watch mode after Hand Back even if screenTransport flickers undefined', async () => {
+    const transport = mockAgentScreenTransport()
+    const view = render(panel(1, transport))
+
+    const takeOver = await screen.findByRole('button', { name: copy.takeOver })
+    await waitFor(() => expect((takeOver as HTMLButtonElement).disabled).toBe(false))
+    fireEvent.click(takeOver)
+    const handBack = await screen.findByRole('button', { name: copy.handBack })
+
+    fireEvent.click(handBack)
+    await waitFor(() => expect(document.querySelector('[data-agent-screen-chip]')?.textContent).toBe(copy.agentUsing('Luna')))
+
+    // Simulate a transient parent status flicker dropping screenTransport: the open Screen tab must stay mounted.
+    view.rerender(panel(undefined, undefined))
+    expect(screenTab()?.getAttribute('aria-selected')).toBe('true')
+    expect(document.querySelector('[data-agent-screen-chip]')?.textContent).toBe(copy.agentUsing('Luna'))
+  })
+
+  it('wires the Screen toolbar Expand/Collapse toggle to MatrixWorkbench onExpand', async () => {
+    const transport = mockAgentScreenTransport()
+    const onExpand = vi.fn()
+    const view = render(panel(1, transport, undefined, { expanded: false, onExpand }))
+
+    const expand = await screen.findByRole('button', { name: copy.expand })
+    fireEvent.click(expand)
+    expect(onExpand).toHaveBeenCalledWith(true)
+
+    view.rerender(panel(1, transport, undefined, { expanded: true, onExpand }))
+    const collapse = await screen.findByRole('button', { name: copy.collapse })
+    expect(collapse.getAttribute('aria-pressed')).toBe('true')
+    fireEvent.click(collapse)
+    expect(onExpand).toHaveBeenCalledWith(false)
+  })
+
+  it('shows a persistent Open computer button on the Agent Desk even when idle, and opens the Screen tab on click', async () => {
+    const transport = mockAgentScreenTransport({ running: false })
+    render(panel(undefined, transport, undefined, { screenRunning: false }))
+
+    // Screen tab is NOT auto-opened, yet Open computer is persistently visible on the agent's desk.
+    expect(screenTab()).toBeUndefined()
+    const openComputer = screen.getByRole('button', { name: copy.openComputer })
+    fireEvent.click(openComputer)
+
+    await waitFor(() => expect(screenTab()?.getAttribute('aria-selected')).toBe('true'))
+    expect(await screen.findByRole('button', { name: copy.startComputer })).toBeTruthy()
   })
 })

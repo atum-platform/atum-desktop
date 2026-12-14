@@ -56,4 +56,40 @@ describe('screen connection', () => {
     const live = agentScreenReduce(minted('control'), { type: 'connected' })
     expect(agentScreenReduce(live, { type: 'status', status: agent })).toBe(live)
   })
+
+  it('keeps the live stream open in watch mode on 0ms in-place handback', () => {
+    const live = agentScreenReduce(minted('control'), { type: 'connected' })
+    const releasing = agentScreenReduce(live, { type: 'hand_back' })
+    expect(agentScreenPhase(releasing)).toBe('handing_back')
+    expect(agentScreenInputEnabled(releasing)).toBe(false)
+
+    const nextAgent = { running: true, holder: 'agent' as const, controlRevision: 2, viewerHasControl: false }
+    const handed = agentScreenReduce(releasing, { type: 'handed_back', status: nextAgent, keepLive: true })
+    expect(handed).toMatchObject({ conn: 'live', mode: 'watch', handingBack: false, status: nextAgent, problem: null })
+    expect(agentScreenPhase(handed)).toBe('watch')
+    expect(agentScreenInputEnabled(handed)).toBe(false)
+  })
+
+  it('falls back to idle when handback completes without a live stream or when disconnected mid-handback', () => {
+    const live = agentScreenReduce(minted('control'), { type: 'connected' })
+    const releasing = agentScreenReduce(live, { type: 'hand_back' })
+    const dropped = agentScreenReduce(releasing, { type: 'disconnected', code: 1006, clean: false, at: 200 })
+    expect(dropped).toMatchObject({ conn: 'idle', mode: 'watch', handingBack: true, problem: null })
+
+    const nextAgent = { running: true, holder: 'agent' as const, controlRevision: 2, viewerHasControl: false }
+    const handed = agentScreenReduce(dropped, { type: 'handed_back', status: nextAgent, keepLive: true })
+    expect(handed).toMatchObject({ conn: 'idle', mode: 'watch', handingBack: false, status: nextAgent })
+  })
+
+  it('clears the session and retries cleanly on 4401 auth-expired disconnect up to the retry limit', () => {
+    let state = agentScreenReduce(minted('watch'), { type: 'connected' })
+    state = agentScreenReduce(state, { type: 'disconnected', code: 4401, clean: false, at: 100 })
+    expect(state).toMatchObject({ conn: 'idle', sessionId: undefined, mode: 'watch', authRetries: 1, problem: null })
+
+    state = agentScreenReduce(state, { type: 'disconnected', code: 4401, clean: false, at: 200 })
+    expect(state).toMatchObject({ conn: 'idle', sessionId: undefined, mode: 'watch', authRetries: 2, problem: null })
+
+    state = agentScreenReduce(state, { type: 'disconnected', code: 4401, clean: false, at: 300 })
+    expect(state).toMatchObject({ conn: 'error', sessionId: undefined, authRetries: 3, problem: 'stream_lost' })
+  })
 })

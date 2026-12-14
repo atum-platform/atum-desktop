@@ -11,10 +11,11 @@ import type {
   MatrixSnapshot
 } from '../../shared/matrix'
 import { matrixAgentDeskCopy } from '../../shared/matrix-agent-desk-copy'
+import { matrixAgentScreenText } from '../../shared/matrix-agent-screen-copy'
 import type { MatrixReachMac } from '../../shared/matrix-agent-sources'
 import { matrixAgentStatusText } from '../../shared/matrix-agent-status-copy'
 
-import { MATRIX_AGENT_CONTROL_RETRY_MS } from './agent-desk'
+import { MATRIX_AGENT_CONTROL_RETRY_MS, MatrixAgentDeskNowSection, type MatrixAgentDeskState } from './agent-desk'
 import {
   matrixAgentDeskAgent,
   matrixAgentDeskDevices,
@@ -1137,5 +1138,48 @@ describe('round 4: pause and routines', () => {
     })
 
     await waitFor(() => expect(pauseSwitch().getAttribute('aria-checked')).toBe('true'))
+  })
+
+  it('renders a persistent Open computer button on the Agent Card even when idle and running is false', () => {
+    const onOpenScreen = vi.fn()
+    const idleDesk: MatrixAgentDeskState = {
+      name: 'Luna',
+      now: { state: 'free' },
+      devices: [],
+      stop: { available: false, disabled: false, stop() {} },
+      deviceInUse: false,
+      sent: [],
+      steers: false
+    }
+    const cloudStop = {
+      shown: false,
+      route: { kind: 'unavailable' as const },
+      ready: false,
+      requested: false,
+      stopping: false,
+      refused: false,
+      stopped: false,
+      dismissedEvents: [],
+      stop() {}
+    }
+    const screenCopy = matrixAgentScreenText('en')
+
+    const { rerender } = render(
+      <I18nProvider configClient={null} initialLocale="en">
+        <MatrixAgentDeskNowSection cloudStop={cloudStop} desk={idleDesk} onOpenScreen={onOpenScreen} screenRunning={false} />
+      </I18nProvider>
+    )
+
+    const button = screen.getByRole('button', { name: screenCopy.openComputer })
+    expect(button.querySelector('[data-on]')).toBeNull()
+    fireEvent.click(button)
+    expect(onOpenScreen).toHaveBeenCalledTimes(1)
+
+    rerender(
+      <I18nProvider configClient={null} initialLocale="en">
+        <MatrixAgentDeskNowSection cloudStop={cloudStop} desk={idleDesk} onOpenScreen={onOpenScreen} screenRunning />
+      </I18nProvider>
+    )
+    expect(screen.getByRole('button', { name: screenCopy.openComputer }).querySelector('[data-on]')).toBeTruthy()
   })
 })

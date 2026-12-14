@@ -6,6 +6,8 @@ import { type AgentScreenBinding, AgentScreenError, type AgentScreenStatus, type
 
 // The hub shares ten upgrades per minute with other requests from this IP.
 export const AGENT_SCREEN_STATUS_POLL_MS = 12_000
+// Brisk poll while the user actively opens Screen or transitions states (idle -> running, taking, handing back).
+export const AGENT_SCREEN_ACTIVE_POLL_MS = 2_500
 
 export function agentScreenStatusBackoff(delay: number): number {
   return Math.min(delay * 2, 60_000)
@@ -72,12 +74,30 @@ export function useAgentScreenStatus(
     refusedScope.current = undefined
 
     return watchAgentScreenStatus(transport, { roomId, agentPrincipal }, run !== undefined, (status, refused) => {
-      if (refused) {refusedScope.current = scope}
-      setProbe({
-        scope,
-        available: status !== null,
-        running: status?.running === true
-      })
+      if (refused) {
+        refusedScope.current = scope
+        setProbe({ scope, available: false, running: false })
+
+        return
+      }
+
+      if (status !== null) {
+        setProbe({
+          scope,
+          available: true,
+          running: status.running === true
+        })
+
+        return
+      }
+
+      // Once this room scope's screen is proven available, latch availability across transient
+      // errors so a brief status hiccup (e.g., right after Hand Back) never unmounts the tab.
+      setProbe(current =>
+        current?.scope === scope && current.available
+          ? current
+          : { scope, available: false, running: false }
+      )
     })
   }, [transport, scope, roomId, agentPrincipal, run])
 

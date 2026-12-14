@@ -54,12 +54,14 @@ interface PanelProps {
   motion: AtumShellFrameMotion
   onClose(): void
   onExpand(value: boolean): void
+  onOpenScreen?: () => void
   onPercentChange(value: number): void
   percent: number
   /** The panel's px width to keep while it fits (Work's default until dragged), and where a drag reports it. */
   preferredWidth?: number
   onWidthChange?(width: number): void
   room: MatrixRoom
+  screenRunning?: boolean
   snapshot: MatrixSnapshot
   windowControls: ReactNode
 }
@@ -79,11 +81,13 @@ export function MatrixAssistantInfoPanel({
   motion,
   onClose,
   onExpand,
+  onOpenScreen,
   onPercentChange,
   percent,
   preferredWidth,
   onWidthChange,
   room,
+  screenRunning,
   snapshot,
   windowControls
 }: PanelProps) {
@@ -145,7 +149,14 @@ export function MatrixAssistantInfoPanel({
           focusName={focus === 'name'}
           focusRoutines={focus === 'routines'}
           key={`${agent.principal}:${focus ?? ''}`}
-          lead={<MatrixAgentDeskNowSection cloudStop={cloudStop} desk={desk} />}
+          lead={
+            <MatrixAgentDeskNowSection
+              cloudStop={cloudStop}
+              desk={desk}
+              onOpenScreen={onOpenScreen}
+              screenRunning={screenRunning}
+            />
+          }
           onClose={onClose}
           onMessage={onClose}
           placement="panel"

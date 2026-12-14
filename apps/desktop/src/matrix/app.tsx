@@ -124,6 +124,7 @@ import { matrixAgentNeedsLocalSetup, matrixAssistantReplySettingsShown } from '.
 import { computerRoom } from '../../shared/matrix-agent-computer'
 import { computerCopy } from '../../shared/matrix-agent-computer-copy'
 import { matrixAgentDeskText } from '../../shared/matrix-agent-desk-copy'
+import { matrixAgentScreenText } from '../../shared/matrix-agent-screen-copy'
 import { matrixAgentStatusText } from '../../shared/matrix-agent-status-copy'
 import { appChatCopy } from '../../shared/matrix-app-chat-copy'
 import {
@@ -193,7 +194,7 @@ import { bindAgentPlansAccount } from './agent-plans-store'
 import { NewAssistantButton } from './agent-roster'
 import { agentScreenNativeRunning } from './agent-screen/native-running'
 import { agentScreenTransport } from './agent-screen/transport'
-import { useAgentScreenStatus } from './agent-screen/use-status'
+import { agentScreenAskEvent, useAgentScreenStatus } from './agent-screen/use-status'
 import { authorizedBotApi, authorizedBotApiRich, botApiAppForMessage, isBotApiRoom, safeBotApiButtonUrl } from './app-bots/bot-api'
 import { type BotApiRichContext, MatrixBotApiRich } from './app-bots/bot-api-rich'
 import { MatrixBotApiKeyboard, MatrixBotApiText, openBotApiButtonLink } from './app-bots/bot-api-text'
@@ -6504,6 +6505,7 @@ function Conversation({
   onSubscriptions,
   onPreview,
   onWatchDesk,
+  screenPrompt,
   onRestoreMessages,
   onReviewDevices,
   onCheckInSettings,
@@ -6533,6 +6535,12 @@ function Conversation({
   onPreview: () => void
   /** The working line's Watch: opens the side panel on the agent's own tab (absent: no Watch). */
   onWatchDesk?: () => void
+  /** 1-click chat entry when the agent's cloud browser is running or waiting for user takeover. */
+  screenPrompt?: {
+    waiting: boolean
+    onOpen: () => void
+    onTakeControl: () => void
+  }
   onRestoreMessages?: () => void
   onReviewDevices?: (thisMac: boolean) => void
   /** The default assistant's card, where check-ins (and its pet) are changed. */
@@ -7569,6 +7577,38 @@ function Conversation({
           {!companyChannel && !companyConversation && !notesSelfKnownRoom && (
             <HermesPrompts fail={fail} placement="inline" snapshot={snapshot} />
           )}
+          {!companyChannel &&
+            !companyConversation &&
+            !notesSelfKnownRoom &&
+            screenPrompt &&
+            (screenPrompt.waiting || (!agentTyping && !workingLine)) && (() => {
+              const screenCopy = matrixAgentScreenText(locale)
+
+              return (
+                <div
+                  className="mx-auto flex w-full max-w-(--composer-width) items-center gap-(--ak-s2) rounded-(--ak-r-lg) border border-(--ak-line) bg-(--ak-fill-quiet) px-(--ak-s3) py-(--ak-s2)"
+                  data-matrix-agent-screen-prompt={screenPrompt.waiting ? 'waiting' : 'running'}
+                  role="status"
+                >
+                  <span
+                    aria-hidden
+                    className="ak-dot atum-screen-dot"
+                    data-waiting={screenPrompt.waiting || undefined}
+                  />
+                  <span className="min-w-0 flex-1 truncate [font:var(--ak-t-callout)] font-medium text-(--ak-ink)">
+                    {screenPrompt.waiting ? screenCopy.agentWaiting(assistantName) : screenCopy.agentUsing(assistantName)}
+                  </span>
+                  <button
+                    className={screenPrompt.waiting ? 'ak-btn ak-btn--sm ak-btn--primary shrink-0' : 'ak-btn ak-btn--sm shrink-0'}
+                    data-matrix-agent-screen-prompt-action
+                    onClick={screenPrompt.waiting ? screenPrompt.onTakeControl : screenPrompt.onOpen}
+                    type="button"
+                  >
+                    {screenPrompt.waiting ? screenCopy.takeOver : screenCopy.openScreen}
+                  </button>
+                </div>
+              )
+            })()}
           {defaultAssistantChat && room.membership === 'join' && (
             <MatrixCheckInsNotice
               // The first mention waits until the assistant is up, has spoken in this chat, and first-run onboarding has settled.
@@ -8986,7 +9026,8 @@ function MatrixAccountView({
   const [workspaceTabs, setWorkspaceTabs] = useState({ scope: '', count: 0 })
   const [documentRequest, setDocumentRequest] = useState(0)
   const [deskRequest, setDeskRequest] = useState(0)
-  const [screenRequest, setScreenRequest] = useState<{ scope: string; serial: number }>()
+  const [screenRequest, setScreenRequest] = useState<{ scope: string; serial: number; take?: boolean; browser?: boolean }>()
+  const [screenTabActive, setScreenTabActive] = useState(false)
   const [browserRequest, setBrowserRequest] = useState<{ id: string; url: string; scope: string }>()
   // First run: pick the best plan this Mac already has while the launch screen shows (owner 2026-11-27).
   useFirstRunAutoPick(snapshot)
@@ -9938,12 +9979,27 @@ function MatrixAccountView({
   const screenStatus = useAgentScreenStatus(screenTransport, screenScope, room?.id, screenAgent?.principal, screenRun)
   const screenShown = screenStatus.available
   const screenRunning = screenStatus.running || agentScreenNativeRunning(screenActivity)
+  const screenAskId = screenAgent && deskEligible ? agentScreenAskEvent(snapshot.messages, screenAgent.userId) : undefined
+  const screenWaiting = Boolean(screenAskId || screenWorkingLine?.progress?.phase === 'waiting')
 
   // Only a click opens Computer. A delayed request must never open a different room.
   const watchDesk = () => {
     if (!screenScope) {return}
     openWorkspace('workbench')
     setScreenRequest(value => ({ scope: screenScope, serial: (value?.serial ?? 0) + 1 }))
+  }
+
+  const takeOverScreen = () => {
+    if (!screenScope) {return}
+    openWorkspace('workbench')
+    setScreenRequest(value => ({ scope: screenScope, serial: (value?.serial ?? 0) + 1, take: true, browser: true }))
+  }
+
+  const openAgentComputer = () => {
+    if (!screenScope) {return}
+    setPanelFocus(undefined)
+    openWorkspace('workbench')
+    setScreenRequest(value => ({ scope: screenScope, serial: (value?.serial ?? 0) + 1, browser: true }))
   }
 
   const openThreads = (rootId?: string) => {
@@ -10901,6 +10957,11 @@ function MatrixAccountView({
         }}
         onWatchDesk={deskEligible && (window.atumMatrix.agentComputer || (screenShown && screenRunning)) ? watchDesk : undefined}
         pinsOpen={pinsOpen}
+        screenPrompt={
+          deskEligible && screenShown && screenRunning && !screenTabActive
+            ? { waiting: screenWaiting, onOpen: watchDesk, onTakeControl: takeOverScreen }
+            : undefined
+        }
         settled={settled}
         snapshot={roomView}
         threadView={currentThreadView}
@@ -11736,11 +11797,17 @@ function MatrixAccountView({
                     closeWorkspace()
                   }}
                   onExpand={setWorkspaceExpanded}
+                  onOpenScreen={
+                    deskEligible && screenShown && screenAgent?.principal === assistantInfo.principal
+                      ? openAgentComputer
+                      : undefined
+                  }
                   onPercentChange={setWorkspacePercent}
                   onWidthChange={setSidePanelWidth}
                   percent={workspacePercent}
                   preferredWidth={sidePanelWidth}
                   room={room}
+                  screenRunning={screenRunning}
                   snapshot={roomView}
                   windowControls={
                     compact || !sidebarShowing ? (
@@ -11832,13 +11899,21 @@ function MatrixAccountView({
                 setDriveActive(true)
               }}
               onPercentChange={setWorkspacePercent}
+              onScreenActiveChange={setScreenTabActive}
               onScreenRequestConsumed={serial => setScreenRequest(current => (current?.serial === serial ? undefined : current))}
               onTabCountChange={reportWorkspaceTabs}
               onWidthChange={setSidePanelWidth}
               percent={workspacePercent}
               preferredWidth={sidePanelWidth}
+              screenPreferBrowser={
+                Boolean(screenRequest && screenRequest.scope === screenScope && screenRequest.browser)
+              }
               screenRequest={screenRequest && screenRequest.scope === screenScope ? screenRequest.serial : undefined}
-              screenTransport={deskEligible && screenShown && screenRunning ? screenTransport ?? undefined : undefined}
+              screenRunning={screenRunning}
+              screenTakeRequest={
+                screenRequest && screenRequest.scope === screenScope && screenRequest.take ? screenRequest.serial : undefined
+              }
+              screenTransport={deskEligible && screenShown ? screenTransport ?? undefined : undefined}
               snapshot={snapshot}
               terminalRequest={terminalRequest}
               windowControls={

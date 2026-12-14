@@ -15,14 +15,34 @@ import { AGENT_SCREEN_STATUS_POLL_MS, agentScreenStatusBackoff } from './use-sta
 type Props = Omit<MatrixAgentScreenPaneProps, 'transport'> & {
   agent: MatrixAgentView
   bridge?: MatrixAgentComputerBridge
+  /** Open directly on the cloud browser when the agent's browser is active. */
+  preferBrowser?: boolean
+  /** Bumped when an explicit chat action requests the Browser subview. */
+  browserFocusRequest?: number
   transport?: MatrixAgentScreenPaneProps['transport']
   target?: ComputerTarget
 }
 
-export function MatrixAgentComputerPane({ agent, bridge, transport, target, ...screen }: Props) {
+export function MatrixAgentComputerPane({
+  agent,
+  bridge,
+  browserFocusRequest,
+  preferBrowser = false,
+  transport,
+  target,
+  ...screen
+}: Props) {
   const { locale } = useI18n()
   const copy = computerCopy[locale]
-  const [browser, setBrowser] = useState(!bridge)
+  const [browser, setBrowser] = useState(() => !bridge || (Boolean(transport) && preferBrowser))
+  const handledBrowserFocus = useRef<number | undefined>(undefined)
+
+  useEffect(() => {
+    if (!browserFocusRequest || browserFocusRequest === handledBrowserFocus.current) {return}
+    handledBrowserFocus.current = browserFocusRequest
+    if (transport) {setBrowser(true)}
+  }, [browserFocusRequest, transport])
+
   const showBrowser = Boolean(transport && browser)
   const cloud = matrixAgentAnswersInCloud(agent)
 
