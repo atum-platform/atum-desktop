@@ -353,7 +353,7 @@ import {
   type ComposerPlusKind,
   ComposerPlusMenu
 } from './composer-plus'
-import { useMatrixComposerTurnHold } from './composer-turn-hold'
+import { type MatrixComposerSend, useMatrixComposerTurnHold } from './composer-turn-hold'
 import { ContactInviteAcceptedNotice } from './contact-invite-accepted-notice'
 import { useContactInviteAccept } from './contact-invites'
 import { PersonalContactsButton } from './contacts/entry-points'
@@ -2727,9 +2727,7 @@ function MatrixComposer({
       : undefined
 
   const [sending, setSending] = useState(false)
-  // When this box's last message (or voice note) was accepted: an agent's turn begins a moment later, and the
-  // mic stays out of the way across that gap (`useMatrixComposerTurnHold`).
-  const [turnSentAt, setTurnSentAt] = useState<number | null>(null)
+  const [acceptedTurn, setAcceptedTurn] = useState<MatrixComposerSend | null>(null)
   // Chosen, dropped or pasted files wait in the box as chips until Send; each goes first, as its own message.
   // `stagedRef` is the list as of now (several adds can land before a render); the state mirrors it.
   const [staged, setStagedState] = useState<readonly StagedAttachment[]>([])
@@ -3670,8 +3668,15 @@ function MatrixComposer({
     }
   }
 
-  const voiceNote = useMatrixVoiceNote(room.id, () => {
-    setTurnSentAt(Date.now())
+  // The event ID distinguishes a fast answer from a send that has not reached the timeline yet.
+  const acceptTurn = (eventId: unknown) => {
+    if (cloudAssistant && roomAgent && !threadRootId && typeof eventId === 'string' && chatMemory.isCurrent()) {
+      setAcceptedTurn({ eventId, agent: roomAgent.userId, at: Date.now() })
+    }
+  }
+
+  const voiceNote = useMatrixVoiceNote(room.id, eventId => {
+    acceptTurn(eventId)
     onSent?.()
   }, () => chatMemoryRelease('', undefined, 'voice'))
 
@@ -4064,7 +4069,7 @@ function MatrixComposer({
               return false
             }
 
-            await runMatrixCommand({
+            const attached = await runMatrixCommand({
               kind: 'attach',
               roomId: room.id,
               name: prepared?.name ?? file.name,
@@ -4074,6 +4079,7 @@ function MatrixComposer({
               matrixTransactionId: transactionId,
               ...(companyFiles && threadRootId ? { threadRootId, replyTo: reply?.id ?? threadRootId } : {})
             })
+            acceptTurn(attached)
           } catch (error) {
             // The SDK kept this file's message, failed, with its own Try now: it leaves the box, so it
             // has one way to be retried. The files after it and the words stay.
@@ -4095,7 +4101,6 @@ function MatrixComposer({
         }
 
         if (!body.trim()) {
-          setTurnSentAt(Date.now())
           onSent?.()
 
           return true
@@ -4156,6 +4161,10 @@ function MatrixComposer({
           fail()
 
           return false
+        }
+
+        if (sent.state === 'sent') {
+          acceptTurn(sent.eventId)
         }
 
         clearMatrixDriveTaskSelectionsIfCurrent(driveSelection)
@@ -4253,6 +4262,9 @@ function MatrixComposer({
         const sent = matrixTxnSend
           ? await window.atumMatrix.sendAssistant(room.id, body, locale, transactionId)
           : await window.atumMatrix.sendAssistant(room.id, body, locale)
+        if (sent.result.state === 'published') {
+          acceptTurn(sent.eventId)
+        }
         setResult(sent.result)
 
         if (echo) {
@@ -4277,7 +4289,7 @@ function MatrixComposer({
           throw new Error(MATRIX_TOO_MANY_MENTIONS)
         }
 
-        await runMatrixCommand({
+        const sent = await runMatrixCommand({
           kind: 'send',
           roomId: room.id,
           body,
@@ -4287,10 +4299,10 @@ function MatrixComposer({
           ...(roomMention ? { roomMention: true } : {}),
           transactionId
         })
+        acceptTurn(sent)
       }
 
       timedOutSendTxnRef.current = null
-      setTurnSentAt(Date.now())
       onSent?.()
 
       return true
@@ -4489,30 +4501,29 @@ function MatrixComposer({
 
     try {
       await runMatrixCommand({ kind: 'edit', roomId: room.id, eventId: editing.message.id, body })
+
+      // Keep sending true across the re-ask's asynchronous memory check. Clearing it when the
+      // edit alone lands would briefly bring the mic back as soon as the edit bar closes.
+      if (modeRef.current !== editing || !chatMemory.isCurrent()) {return}
+
+      leaveEdit()
+      onSent?.()
+
+      if (editing.reask) {
+        const originalRoom = chatMemory.view.room
+        const generation = chatMemory.held?.intendedGeneration ?? (originalRoom?.state === 'excluded' ? originalRoom.generation : null)
+
+        const reaskIntent = generation
+          ? { kind: 'protected' as const, intendedGeneration: generation }
+          : undefined
+
+        await sendRef.current(body, [], { task: false, intent: reaskIntent }).catch(() => false)
+      }
     } catch (error) {
       if (modeRef.current === editing) {composer.current?.setText(body)}
       fail(error)
-
-      return
     } finally {
       setSending(false)
-    }
-
-    // Cancel or switching messages transfers the box back to another draft.
-    if (modeRef.current !== editing) {return}
-
-    leaveEdit()
-    onSent?.()
-
-    if (editing.reask && chatMemory.isCurrent()) {
-      const originalRoom = chatMemory.view.room
-      const generation = chatMemory.held?.intendedGeneration ?? (originalRoom?.state === 'excluded' ? originalRoom.generation : null)
-
-      const reaskIntent = generation
-        ? { kind: 'protected' as const, intendedGeneration: generation }
-        : undefined
-
-      await sendRef.current(body, [], { task: false, intent: reaskIntent }).catch(() => false)
     }
   }
 
@@ -4860,8 +4871,10 @@ function MatrixComposer({
   // One agent turn, one mic step-aside: held from the accepted send until Stop takes Send's slot, and across
   // a Stop that lapses while the question is still open, so the mic never flashes in the gaps (owner 2026-12-14).
   const turnHeld = useMatrixComposerTurnHold({
-    agent: cloudAssistant,
-    sentAt: turnSentAt,
+    agent: cloudAssistant && !threadRootId ? roomAgent?.userId : undefined,
+    sent: acceptedTurn,
+    messages: snapshot.messages,
+    dismissedEvents: cloudStop.dismissedEvents,
     live: cloudStop.shown || Boolean(running),
     awaiting: cloudStop.awaiting
   })

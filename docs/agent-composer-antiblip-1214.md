@@ -31,14 +31,19 @@ This change fixes Desktop. Mobile is a separate client and needs its own fix.
 
 ## Fix
 
-- `apps/desktop/src/matrix/composer-turn-hold.ts` (`useMatrixComposerTurnHold`): a bounded hold that only the
-  composer's own **accepted** sends arm (the text, file-only and voice-note success paths set `turnSentAt`). It applies
-  only in a cloud agent's chat. It holds the mic aside until Stop (or the local run) takes Send's slot. It also bridges
-  a Stop that lapses while the question is still open. It lets go the moment the waiting question closes (answered,
-  failed or dismissed by Stop). A silent agent gives the mic back after `MATRIX_COMPOSER_TURN_HOLD_MS` (12 s), so the
-  mic never sticks. A failed send arms nothing, and a people chat holds nothing.
-- `useMatrixCloudStop` now also returns `awaiting`: an owner question in this cloud chat still waits on its answer.
-  This is the same `unanswered` value it already computed, with Stop-released questions excluded.
+- The main cloud composer records the Matrix event ID at acceptance, before clearing `sending` or closing the
+  voice ledge. Text, files, voice notes and confirmed Drive tasks use the existing bridge results. A plain edit
+  arms nothing. An edit that asks again stays busy through the second memory check. A failed send arms nothing.
+- `useMatrixComposerTurnHold` follows the accepted event through the gap before Stop and any lapse while the
+  question is open. A single room-wide boolean missed a question and answer delivered together, and could
+  release a follow-up on the previous turn's answer. The hook now checks the bound agent's actual reply,
+  addressed notice, settled progress, failed or redacted question and Stop dismissal. A direct reply can
+  arrive before the local echo. An unaddressed answer must follow the question in the timeline.
+- The hold records transitions only on commit. Its one timer expires after 12 seconds without live activity
+  and is cancelled on early release, live Stop or unmount. The room, owner and device keys isolate composers.
+  Threads and people chats do not arm it.
+- `useMatrixCloudStop` also returns `awaiting` for a Stop that lapses without a local send. A confirmed settled
+  marker closes that wait. Stop targeting, its latch, and the no-reply banner keep their existing semantics.
 - `matrixLatestAnswerFallback` skips interim remarks, as it already skipped working and switch lines.
 
 The owner rules still hold: the mic sits beside Send and never in its place (2026-11-29), and stays beside a usable
@@ -54,8 +59,9 @@ Run from `apps/desktop` with Node 24:
   acceptance, typing, lapses, renewals, interim, answer). The mic changes exactly `[true, false, true]`. The tests also
   cover the hard cap, the early release, an unaccepted send, a people chat, and the end of a turn.
 - `src/matrix/app.test.tsx` › "keeps the cloud mic aside for one whole agent turn…" runs the real composer through
-  send → accepted → typing → lapse → interim → answer. Without the fix it fails with
-  `[false, true, true, false, …]`: the mic pops back after acceptance.
+  send → accepted → typing → lapse → interim → answer. Removing the mic gate produced one unexpected DOM mount.
+  Additional cases cover batched sync, overlapping sends, edit re-ask, failed send, room and account switches,
+  voice, file-only sends, and Stop dismissal. The hook tests check timer cleanup and same-millisecond sends.
 - `shared/matrix-subscription-fallback.test.ts` › "keeps the last turn's state through the next turn's interim
   remarks…" fails without the interim skip.
 - These suites all pass: full `app.test.tsx`, `voice-note/**`, `cloud-stop`, `use-cloud-stop`, `model-picker*`,
