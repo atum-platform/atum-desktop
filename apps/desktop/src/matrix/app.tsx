@@ -471,11 +471,10 @@ import {
   MatrixFileSave,
   MatrixMessageContextMenu,
   MatrixMessageMenu,
+  MatrixMessageMore,
   type MatrixMessageReactAction,
   type MatrixMessageSavedAction,
-  MatrixMessageToolbar,
   MatrixReactionChips,
-  MatrixReactionPicker,
   MatrixSenderLine
 } from './message-actions'
 import { matrixRoomShowsSenders, matrixRunBreak } from './message-runs'
@@ -1029,7 +1028,6 @@ function MatrixEventMessageBubble({ row }: { row: MatrixEventMetadata }) {
 
   const position = useAuiState(state => state.message.index + 1)
   const { locale, t } = useI18n()
-  const threadCopy = matrixThreadCopy(locale)
   const [pending, setPending] = useState(false)
   const [result, setResult] = useState<MatrixInvocationResult | null>(null)
   const [reported, setReported] = useState(false)
@@ -1039,6 +1037,8 @@ function MatrixEventMessageBubble({ row }: { row: MatrixEventMetadata }) {
   const [toCardFailed, setToCardFailed] = useState(false)
   // "Turn into task" keeps the person here: the card it made is offered, never opened for them.
   const [toCardAdded, setToCardAdded] = useState<string>()
+  // An answer that could not be read aloud says so under it; its "…" (beside the bubble) owns the audio.
+  const [readAloudFailure, setReadAloudFailure] = useState<string>()
   const recovery = useResultRecovery(action?.room.id, message.id)
 
   const formats = action!.formats
@@ -1245,11 +1245,7 @@ function MatrixEventMessageBubble({ row }: { row: MatrixEventMetadata }) {
       .command({ kind: 'react', roomId: action.room.id, eventId: message.id, key, reacted })
       .catch(action.fail)
 
-  // The quick reactions open toward the column: from the answer row's start, from a toolbar's end.
-  const picker = (align: 'end' | 'start') =>
-    actionable ? <MatrixReactionPicker align={align} onReact={react} reactions={message.reactions} /> : undefined
-
-  // The same toggle inside the message's options (the "…" menu and the right-click menu alike):
+  // Reactions live in the message's options (the "…" menu and the right-click menu alike):
   // the native Matrix reaction command, only while the message can take one. Absent otherwise,
   // never a second write path.
   const reactAction: MatrixMessageReactAction | undefined = actionable
@@ -1365,7 +1361,9 @@ function MatrixEventMessageBubble({ row }: { row: MatrixEventMetadata }) {
         onForward={onForward}
         onMarkUnread={onMarkUnread}
         onPin={onPin}
+        onReply={onReply}
         onRetry={retryOwn}
+        onThread={onThread}
         pinned={pinned}
         pinning={pinning}
         react={reactAction}
@@ -1387,6 +1385,7 @@ function MatrixEventMessageBubble({ row }: { row: MatrixEventMetadata }) {
         onForward={onForward}
         onMarkUnread={onMarkUnread}
         onPin={onPin}
+        onReply={onReply}
         onReport={
           otherSender
             ? reason =>
@@ -1401,6 +1400,7 @@ function MatrixEventMessageBubble({ row }: { row: MatrixEventMetadata }) {
                   .then(() => setReported(true))
             : undefined
         }
+        onThread={onThread}
         pinned={pinned}
         pinning={pinning}
         react={reactAction}
@@ -1411,7 +1411,7 @@ function MatrixEventMessageBubble({ row }: { row: MatrixEventMetadata }) {
       />
     ) : undefined
 
-  // Your assistant's and other agents' answers get the same floating toolbar as any message.
+  // Your assistant's and other agents' answers get the same "…" as any message.
   // Notices, working lines and a check-in card are not answers.
   const answer = Boolean(
     agent && !status && !message.interim && action && settled && (text || message.attachment) && !(message.checkIn && ownAssistant)
@@ -1857,32 +1857,41 @@ function MatrixEventMessageBubble({ row }: { row: MatrixEventMetadata }) {
             </>
           )}
         </div>
-        {/* Your own message: React, Reply and the "…" beside the bubble, on hover or focus. */}
-        {message.own && !flat && (
-          <MatrixMessageToolbar
-            menu={ownMenu}
-            onForward={onForward}
-            onReply={onReply}
-            onThread={onThread}
-            placement="inline"
-            react={picker('end')}
-            threadLabel={threadCopy.replyInThread}
-          />
+        {/* The "…" beside the bubble (left of yours, right of theirs), level with its middle; at the
+            first line of an answer or a Team Space row. Always there, never a floating bar. */}
+        {answer && action ? (
+          <MatrixMessageMore align="start">
+            <MatrixAnswerMenu
+              fail={action.fail}
+              key={`${action.ownerUserId}:${action.ownerDeviceId}:${action.room.id}:${message.id}`}
+              link={stableMessageLink}
+              menuLabel={menuLabel}
+              messageId={message.id}
+              onForward={onForward}
+              onPin={onPin}
+              onReadAloudFailure={setReadAloudFailure}
+              onReply={onReply}
+              onRetry={ownAssistant && question?.body ? () => action.composer?.resend(question.body) : undefined}
+              onThread={onThread}
+              pinned={pinned}
+              pinning={pinning}
+              reactAction={reactAction}
+              readAloud={ownAssistant && Boolean(text)}
+              retryDisabled={!ready}
+              roomId={action.room.id}
+              saved={savedAction}
+              spoken={message.body}
+              text={text}
+            />
+          </MatrixMessageMore>
+        ) : (
+          !agent && (
+            <MatrixMessageMore align={flat ? 'start' : 'center'}>
+              {message.own ? ownMenu : reportMenu}
+            </MatrixMessageMore>
+          )
         )}
       </div>
-      {/* Someone else's message, or an answer: the same toolbar in its top corner. In Team Space
-          yours has it there too, as in Slack. */}
-      {(!message.own || flat) && !agent && (
-        <MatrixMessageToolbar
-          menu={message.own ? ownMenu : reportMenu}
-          onForward={onForward}
-          onReply={onReply}
-          onThread={onThread}
-          placement="corner"
-          react={picker('end')}
-          threadLabel={threadCopy.replyInThread}
-        />
-      )}
       {personEdited && !message.redacted && (flat || !bubbleMeta) && (
         <Tip label={editTime}>
           <span className={`text-xs text-(--atum-ink-faint) ${underText}`} data-matrix-edited tabIndex={editTime ? 0 : undefined}>
@@ -2083,30 +2092,10 @@ function MatrixEventMessageBubble({ row }: { row: MatrixEventMetadata }) {
         </p>
       )}
       <ResultRecoveryOutcome recovery={recovery} />
-      {answer && action && (
-        <MatrixAnswerToolbar
-          fail={action.fail}
-          key={`${action.ownerUserId}:${action.ownerDeviceId}:${action.room.id}:${message.id}`}
-          link={stableMessageLink}
-          menuLabel={menuLabel}
-          messageId={message.id}
-          onForward={onForward}
-            onPin={onPin}
-          onReply={onReply}
-          onRetry={ownAssistant && question?.body ? () => action.composer?.resend(question.body) : undefined}
-          onThread={onThread}
-            pinned={pinned}
-          pinning={pinning}
-          react={picker('end')}
-          reactAction={reactAction}
-          readAloud={ownAssistant && Boolean(text)}
-          retryDisabled={!ready}
-          roomId={action.room.id}
-          saved={savedAction}
-          spoken={message.body}
-          text={text}
-          threadLabel={threadCopy.replyInThread}
-        />
+      {answer && readAloudFailure && (
+        <NoticeBand role="status" tone="failure">
+          {readAloudFailure}
+        </NoticeBand>
       )}
       {flat && threadReplies !== undefined && threadReplies > 0 && <TeamSpaceRepliesDivider count={threadReplies} />}
     </MessagePrimitive.Root>
@@ -2115,31 +2104,29 @@ function MatrixEventMessageBubble({ row }: { row: MatrixEventMetadata }) {
   )
 }
 
-/** An answer's hover toolbar (React, Reply, Forward, "…"), the same as any message's: no row
- * under the bubble, as in a normal chat. Read-aloud state lives here because closing its menu
- * must not stop the audio. */
-function MatrixAnswerToolbar({
+/** An answer's "…", the same as any message's: no row under the bubble, as in a normal chat.
+ * Read-aloud state lives here because closing its menu must not stop the audio; a failure is said
+ * under the answer by the message (`onReadAloudFailure`). */
+function MatrixAnswerMenu({
   fail,
   link,
   menuLabel,
   messageId,
   onForward,
   onPin,
+  onReadAloudFailure,
   onReply,
   onRetry,
   onThread,
   pinned,
   pinning,
-  react,
   reactAction,
   readAloud,
   retryDisabled,
   roomId,
   saved,
   spoken,
-  text,
-  time,
-  threadLabel
+  text
 }: {
   fail(): void
   link?: string
@@ -2147,13 +2134,13 @@ function MatrixAnswerToolbar({
   messageId: string
   onForward?: () => void
   onPin?: () => void
+  onReadAloudFailure(label: string | undefined): void
   onReply?: () => void
   onRetry?: () => void
   onThread?: () => void
   pinned: boolean
   pinning: boolean
-  react?: ReactNode
-  /** The same toggle inside the answer's "…" menu; absent while the answer cannot take one. */
+  /** The quick reactions inside the answer's "…" menu; absent while the answer cannot take one. */
   reactAction?: MatrixMessageReactAction
   /** Your own assistant's answers can be read aloud; another agent's cannot. */
   readAloud: boolean
@@ -2162,58 +2149,45 @@ function MatrixAnswerToolbar({
   saved?: MatrixMessageSavedAction
   spoken: string
   text: string
-  /** A middle answer's own time, shown in the toolbar as a person's message shows it. */
-  time?: ReactNode
-  threadLabel: string
 }) {
   const reading = useMatrixReadAloud({ fail, messageId, roomId, text: spoken })
   const canRead = readAloud && reading.available
+  const failure = canRead && reading.failed ? reading.failedLabel : undefined
+
+  useEffect(() => {
+    onReadAloudFailure(failure)
+
+    return () => onReadAloudFailure(undefined)
+  }, [failure, onReadAloudFailure])
 
   return (
-    <>
-      <MatrixMessageToolbar
-        menu={
-          <MatrixMessageMenu
-            kind="answer"
-            label={menuLabel}
-            link={link}
-            onForward={onForward}
-            onPin={onPin}
-            onRetry={onRetry}
-            pinned={pinned}
-            pinning={pinning}
-            react={reactAction}
-            readAloud={
-              canRead
-                ? {
-                    Icon: reading.Icon,
-                    busy: reading.busy,
-                    label: reading.label,
-                    onSelect: reading.read,
-                    preparing: reading.preparing
-                  }
-                : undefined
+    <MatrixMessageMenu
+      kind="answer"
+      label={menuLabel}
+      link={link}
+      onForward={onForward}
+      onPin={onPin}
+      onReply={onReply}
+      onRetry={onRetry}
+      onThread={onThread}
+      pinned={pinned}
+      pinning={pinning}
+      react={reactAction}
+      readAloud={
+        canRead
+          ? {
+              Icon: reading.Icon,
+              busy: reading.busy,
+              label: reading.label,
+              onSelect: reading.read,
+              preparing: reading.preparing
             }
-            retryDisabled={retryDisabled}
-            saved={saved}
-            text={text}
-          />
-        }
-        onForward={onForward}
-        onReply={onReply}
-        onThread={onThread}
-        placement="corner"
-        react={react}
-        reading={canRead && reading.owned}
-        threadLabel={threadLabel}
-        time={time}
-      />
-      {canRead && reading.failed && (
-        <NoticeBand role="status" tone="failure">
-          {reading.failedLabel}
-        </NoticeBand>
-      )}
-    </>
+          : undefined
+      }
+      retryDisabled={retryDisabled}
+      saved={saved}
+      text={text}
+    />
   )
 }
 

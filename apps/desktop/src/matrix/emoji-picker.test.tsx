@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { I18nProvider } from '@/i18n'
 
 import { loadEmoji, searchEmoji, withSkinTone } from './emoji'
-import { MatrixReactionPicker } from './message-actions'
+import { MatrixMessageMenu } from './message-actions'
 
 // Radix measures the popover's anchor; jsdom has no layout.
 vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
@@ -41,14 +41,20 @@ describe('emoji data and search', () => {
 })
 
 describe('full reaction picker', () => {
+  // Opened from the reaction row inside a message's "…", anchored to the "…" itself.
   function show(onReact = vi.fn()) {
     render(
       <I18nProvider configClient={null} initialLocale="en">
-        <MatrixReactionPicker onReact={onReact} reactions={[{ key: '🎉', count: 1, own: true, senders: [] }]} />
+        <MatrixMessageMenu
+          kind="report"
+          label="Message actions"
+          react={{ onReact, reactions: [{ key: '🎉', count: 1, own: true, senders: [] }] }}
+          text="Lunch?"
+        />
       </I18nProvider>
     )
-    fireEvent.click(screen.getByRole('button', { name: 'React' }))
-    fireEvent.click(screen.getByRole('button', { name: 'More reactions' }))
+    fireEvent.keyDown(screen.getByRole('button', { name: 'Message actions' }), { key: 'Enter' })
+    fireEvent.click(screen.getByRole('menuitem', { name: 'More reactions' }))
 
     return onReact
   }

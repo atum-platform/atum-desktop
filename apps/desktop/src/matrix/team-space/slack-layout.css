@@ -32,10 +32,10 @@
   margin-block: 0;
 }
 
-/* Slack's message actions float over the row's top edge, at its end. */
-.atum-shell [data-team-space-layout] [data-matrix-message-id] > [data-matrix-message-toolbar='corner'] {
-  top: -1rem;
-  right: 1.25rem;
+/* A row's "…" sits at its end, level with the first line of the 15px/22px text. */
+.atum-shell [data-team-space-layout] [data-matrix-message-id] [data-matrix-message-more] {
+  margin-block-start: -0.1875rem;
+  margin-inline-start: 0.5rem;
 }
 
 /* The box: a plain bordered field the column's width (less Slack's 20px gutters), not a floating pill.
