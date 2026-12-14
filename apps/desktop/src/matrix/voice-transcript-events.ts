@@ -5,7 +5,7 @@ import { isVoiceTranscriptNoticeContent } from '../../shared/matrix-voice-transc
 /** An edit cannot remove the original marker. Local redactions mask getOriginalContent with {}. */
 export function isVoiceTranscriptEvent(event: MatrixEvent): boolean {
   return isVoiceTranscriptNoticeContent(event.getOriginalContent()) ||
-    Boolean(event.localRedactionEvent() && isVoiceTranscriptNoticeContent(event.getClearContent() ?? event.getWireContent()))
+    Boolean(event.localRedactionEvent?.() && isVoiceTranscriptNoticeContent(event.getClearContent?.() ?? event.getWireContent?.()))
 }
 
 /** SDK counts include thread notifications and can include malformed carriers (e.g. m.text
