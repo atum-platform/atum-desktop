@@ -312,6 +312,37 @@ describe('Agent Card & Desk transient auto-recovery', () => {
     blocked.unmount()
   })
 
+  it('keeps a single retry budget across inline bridge renders and stops on rejected policy errors', async () => {
+    const list = vi.fn<MatrixGuestIntroBridge['list']>().mockResolvedValue({ ok: false, code: 'unavailable' })
+    const request = vi.fn<MatrixPeerBotBridge['request']>().mockResolvedValue({ ok: false, code: 'unavailable' })
+    const mount = () => renderHook(() => ({
+      guests: useMatrixGuestIntro(readySnapshot(), ASSISTANT_ID, { list, send: vi.fn(), set: vi.fn() }),
+      peers: useMatrixPeerBots(readySnapshot(), ASSISTANT_ID, { request })
+    }))
+
+    const card = mount()
+    await flushMicrotasks()
+    for (const delay of TRANSIENT_READ_RETRY_DELAYS_MS) {await advance(delay)}
+    await advance(60_000)
+    expect(list).toHaveBeenCalledTimes(4)
+    expect(request).toHaveBeenCalledTimes(4)
+    card.unmount()
+
+    list.mockRejectedValue(new Error("Error invoking remote method 'matrix:command': Error: forbidden"))
+    request.mockRejectedValue(new Error('disabled'))
+    const reopened = mount()
+    await flushMicrotasks()
+    expect(reopened.result.current.guests.list).toMatchObject({ status: 'error', code: 'denied' })
+    expect(reopened.result.current.peers.list.status).toBe('disabled')
+    reopened.unmount()
+    const blocked = mount()
+    await flushMicrotasks()
+    await advance(60_000)
+    expect(list).toHaveBeenCalledTimes(5)
+    expect(request).toHaveBeenCalledTimes(5)
+    blocked.unmount()
+  })
+
   it('useMatrixGuestIntro: revalidates cached transient error on reopen, retries with [2s, 5s, 12s], recovers on focus/online, and cancels on generation switch', async () => {
     const list = vi
       .fn<MatrixGuestIntroBridge['list']>()

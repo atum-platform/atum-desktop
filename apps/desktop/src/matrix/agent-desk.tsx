@@ -854,40 +854,19 @@ function useAgentSchedule(active: boolean, agent: MatrixAgentView) {
         return
       }
 
-      if (readRef.current === 'failed') {
-        if (!retryableFailureRef.current) {
-          return
-        }
+      if (readRef.current === 'failed' && !retryableFailureRef.current) {return}
 
-        const now = Date.now()
+      const now = Date.now()
+      if (now - lastRevalidateAtRef.current < TRANSIENT_REVALIDATE_DEBOUNCE_MS) {return}
 
-        if (now - lastRevalidateAtRef.current < TRANSIENT_REVALIDATE_DEBOUNCE_MS) {
-          return
-        }
-
-        lastRevalidateAtRef.current = now
-      }
-
+      lastRevalidateAtRef.current = now
       clearRetryTimer()
       retryStepRef.current = 0
       setAttempt(each => each + 1)
     }
 
     const onOnline = () => {
-      if (readRef.current !== 'failed' || !retryableFailureRef.current || inFlightRef.current) {
-        return
-      }
-
-      const now = Date.now()
-
-      if (now - lastRevalidateAtRef.current < TRANSIENT_REVALIDATE_DEBOUNCE_MS) {
-        return
-      }
-
-      lastRevalidateAtRef.current = now
-      clearRetryTimer()
-      retryStepRef.current = 0
-      setAttempt(each => each + 1)
+      if (readRef.current === 'failed') {onFocus()}
     }
 
     window.addEventListener('focus', onFocus)

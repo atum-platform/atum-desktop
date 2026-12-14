@@ -11702,6 +11702,7 @@ function MatrixAccountView({
                   agent={assistantInfo}
                   compact={compact}
                   expanded={workspaceExpanded}
+                  key={`${snapshot.petScope ?? ''}:${currentWorkbenchScope}:${assistantInfo.principal}`}
                   {...(panelFocus?.principal === assistantInfo.principal ? { focus: panelFocus.focus } : {})}
                   motion={motion}
                   onClose={() => {

@@ -1,6 +1,6 @@
 import { useStore } from '@nanostores/react'
 import { atom } from 'nanostores'
-import { useCallback, useEffect, useMemo, useRef } from 'react'
+import { useCallback, useEffect, useEffectEvent, useMemo, useRef } from 'react'
 
 import type { MatrixIdentity, MatrixSnapshot } from '../../shared/matrix'
 import {
@@ -23,6 +23,7 @@ import {
 import { $matrixHandleDirectoryEnabled, $matrixHandles, matrixHandleAccount } from './person-handles'
 import {
   isTransientReadError,
+  listReadFailure,
   TRANSIENT_READ_RETRY_DELAYS_MS,
   TRANSIENT_REVALIDATE_DEBOUNCE_MS
 } from './transient-retry'
@@ -267,15 +268,16 @@ export async function loadMatrixGuestContacts(
 
       return result
     })
-    .catch((): MatrixGuestListResult => {
-      const fallback: MatrixGuestListResult = { ok: false, code: 'unavailable' }
+    .catch((error: unknown): MatrixGuestListResult => {
+      const code = listReadFailure(error)
+      const fallback: MatrixGuestListResult = { ok: false, code }
 
       if ($matrixGuestIntro.get().generation === generation) {
         updateSlice(generation, assistantId, slice => ({
           ...slice,
-          list: {
+          list: code === 'disabled' ? { status: 'disabled' } : {
             status: 'error',
-            code: 'unavailable',
+            code,
             ...(prevContacts ? { contacts: prevContacts } : {})
           }
         }))
@@ -557,6 +559,9 @@ export function useMatrixGuestIntro(
   const ownerUserId = snapshot.identity?.userId ?? ''
   const ownerDeviceId = snapshot.identity?.deviceId ?? ''
   const domainEnabled = snapshot.domainEnabled !== false
+  // An inline bridge object can change on every store render. Only a new card or
+  // generation starts a new retry budget. Use the latest bridge for each read.
+  const autoLoad = useEffectEvent((id: string) => loadMatrixGuestContacts(id, bridge))
   const retryStepRef = useRef(0)
   const retryTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const lastRevalidateAtRef = useRef(0)
@@ -613,9 +618,9 @@ export function useMatrixGuestIntro(
       currentList.status === 'idle' ||
       (currentList.status === 'error' && isTransientReadError(currentList.code))
     ) {
-      void loadMatrixGuestContacts(assistantId, bridge)
+      void autoLoad(assistantId)
     }
-  }, [assistantId, bridge, clearRetryTimer, ownerBound, storeState.generation])
+  }, [assistantId, clearRetryTimer, ownerBound, storeState.generation])
 
   // Bounded automatic backoff retry on transient errors.
   useEffect(() => {
@@ -645,12 +650,13 @@ export function useMatrixGuestIntro(
     const timer = setTimeout(() => {
       retryTimerRef.current = undefined
 
-      if ($matrixGuestIntro.get().generation !== expectedGeneration) {
+      const current = $matrixGuestIntro.get()
+      if (current.generation !== expectedGeneration || sliceFor(current, assistantId).list !== slice.list) {
         return
       }
 
       retryStepRef.current += 1
-      void loadMatrixGuestContacts(assistantId, bridge)
+      void autoLoad(assistantId)
     }, delay)
 
     retryTimerRef.current = timer
@@ -662,7 +668,7 @@ export function useMatrixGuestIntro(
         retryTimerRef.current = undefined
       }
     }
-  }, [assistantId, bridge, clearRetryTimer, ownerBound, slice.list, storeState.generation])
+  }, [assistantId, clearRetryTimer, ownerBound, slice.list, storeState.generation])
 
   // Revalidate on window focus / online when currently in a transient error state.
   useEffect(() => {
@@ -694,7 +700,7 @@ export function useMatrixGuestIntro(
       lastRevalidateAtRef.current = now
       clearRetryTimer()
       retryStepRef.current = 0
-      void loadMatrixGuestContacts(assistantId, bridge)
+      void autoLoad(assistantId)
     }
 
     window.addEventListener('focus', revalidate)
@@ -704,7 +710,7 @@ export function useMatrixGuestIntro(
       window.removeEventListener('focus', revalidate)
       window.removeEventListener('online', revalidate)
     }
-  }, [assistantId, bridge, clearRetryTimer, ownerBound, storeState.generation])
+  }, [assistantId, clearRetryTimer, ownerBound, storeState.generation])
 
   const contacts = useMemo<readonly MatrixGuestContact[]>(() => {
     if (slice.list.status === 'ready') {

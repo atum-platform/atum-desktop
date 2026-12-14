@@ -1,5 +1,5 @@
-import type { MacSourceStatus } from './messages'
 import { DEVICE_FLEET_PACK } from './contract-packs'
+import type { MacSourceStatus } from './messages'
 import { typeViolations } from './schema'
 
 /** Maximum forward clock skew tolerated when validating server-timestamped `lastSeenAt`. */
@@ -14,7 +14,7 @@ export interface FleetStatus {
   sources?: MacSourceStatus
 }
 export function fleetStatus(value: unknown, now = Date.now()): FleetStatus {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return {}
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {return {}}
   const row = value as Record<string, unknown>
   const p = row.presence as Record<string, unknown> | undefined
   const sources = row.sourceProtocol === 1 && !typeViolations(DEVICE_FLEET_PACK, 'sources', row.sources).length ? row.sources as MacSourceStatus : undefined

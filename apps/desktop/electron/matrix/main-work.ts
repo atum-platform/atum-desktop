@@ -4,6 +4,7 @@ import { join } from 'node:path'
 
 import type { BrowserWindow, IpcMain, IpcMainInvokeEvent, Session } from 'electron'
 
+import { FLEET_PRESENCE_ONLINE_WINDOW_MS } from '../../../../packages/device-protocol/fleet-status'
 import type { AtumPetBinding } from '../../shared/atum-account-preferences'
 import type { ProviderUpdatesSnapshot } from '../../shared/matrix-provider-updates'
 import type {
@@ -718,7 +719,7 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
   const bootstrapProbes = new WeakMap<WorkIncarnation, Promise<'supported' | 'unsupported' | 'unavailable'>>()
   let heartbeatSeq = 0
   let heartbeatChain: Promise<void> = Promise.resolve()
-  let lastAcknowledgedHeartbeat: { key: string; state: WorkLivenessState } | undefined
+  let lastAcknowledgedHeartbeat: { key: string; state: WorkLivenessState; at: number } | undefined
 
   const ensureBootstrapProbe = (running: WorkIncarnation): Promise<'supported' | 'unsupported' | 'unavailable'> => {
     const token = running.desktopBootstrapToken?.()
@@ -825,7 +826,7 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
       }
 
       const probeEpoch = t3Mcp.currentProbeEpoch()
-      const heartbeatKey = JSON.stringify([active.key, active.generation, deviceServiceId])
+      const heartbeatKey = JSON.stringify([active.key, active.generation, deviceServiceId, deps.deviceEnrollmentEpoch()])
       const wasOnline = lastAcknowledgedHeartbeat?.key === heartbeatKey && lastAcknowledgedHeartbeat.state === 'online'
       const isSuperseded = () => seq !== heartbeatSeq || t3Mcp.currentProbeEpoch() !== probeEpoch
 
@@ -851,7 +852,7 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
           return
         }
 
-        lastAcknowledgedHeartbeat = { key: heartbeatKey, state: tunnelState }
+        lastAcknowledgedHeartbeat = { key: heartbeatKey, state: tunnelState, at: Date.now() }
 
         if (tunnelState === 'online' && !wasOnline) {
           const currentActive = account()
@@ -2343,10 +2344,16 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
       if (sleeping || workStopping || deps.closing()) {return false}
       const active = account()
 
-      if (!active || !deviceServiceId || revokedDevices.has(deviceServiceId)) {return false}
-      const heartbeatKey = JSON.stringify([active.key, active.generation, deviceServiceId])
+      if (!active || !deviceServiceId || deviceServiceId !== deps.deviceServiceId() || revokedDevices.has(deviceServiceId)) {return false}
+      const heartbeatKey = JSON.stringify([active.key, active.generation, deviceServiceId, deps.deviceEnrollmentEpoch()])
 
-      return lastAcknowledgedHeartbeat?.key === heartbeatKey && lastAcknowledgedHeartbeat.state === 'online'
+      const probe = t3Mcp.lastTunnelProbe(deviceServiceId)
+      const now = Date.now()
+
+      return lastAcknowledgedHeartbeat?.key === heartbeatKey && lastAcknowledgedHeartbeat.state === 'online' &&
+        now - lastAcknowledgedHeartbeat.at < FLEET_PRESENCE_ONLINE_WINDOW_MS &&
+        probe?.ok === true && now - probe.at < FLEET_PRESENCE_ONLINE_WINDOW_MS &&
+        host.enabled() && Boolean(host.current()) && t3Mcp.isPublished(mcpStore(active), deviceServiceId)
     },
     async setMacPlanFactsEnabled(deviceServiceId, enabled) {
       const bound = account()

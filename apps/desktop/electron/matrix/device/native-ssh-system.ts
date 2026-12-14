@@ -344,13 +344,12 @@ export function createNativeSshSystem(options: NativeSshSystemOptions = {}): Nat
     async tunnelRunning() {
       try {
         const output = await command('/bin/launchctl', ['print', `${domain}/${LABEL}`])
-        const stateMatch = /^\s*state\s*=\s*(.+)$/im.exec(output)
+        // launchctl also prints nested coalitions with their own state. Only the
+        // job's first-level field is evidence, never a successful print alone.
+        const indent = /^[ \t]+(?=\S)/m.exec(output)?.[0]
+        const state = /^([ \t]+)state[ \t]*=[ \t]*([^\r\n]+)$/im.exec(output)
 
-        if (stateMatch) {
-          return stateMatch[1].trim().toLowerCase() === 'running'
-        }
-
-        return true
+        return Boolean(state && state[1] === indent && state[2].trim().toLowerCase() === 'running')
       } catch {
         return false
       }

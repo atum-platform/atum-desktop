@@ -1,6 +1,6 @@
 import { useStore } from '@nanostores/react'
 import { atom } from 'nanostores'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from 'react'
 
 import type { MatrixIdentity, MatrixSnapshot } from '../../shared/matrix'
 import {
@@ -24,6 +24,7 @@ import {
 import { $matrixHandleDirectoryEnabled, $matrixHandles, matrixHandleAccount } from './person-handles'
 import {
   isTransientReadError,
+  listReadFailure,
   TRANSIENT_READ_RETRY_DELAYS_MS,
   TRANSIENT_REVALIDATE_DEBOUNCE_MS
 } from './transient-retry'
@@ -478,8 +479,9 @@ export async function loadMatrixPeerBots(
 
       return result
     })
-    .catch((): MatrixPeerBotResponse => {
-      const fallback: MatrixPeerBotResponse = { ok: false, code: 'unavailable' }
+    .catch((error: unknown): MatrixPeerBotResponse => {
+      const code = listReadFailure(error)
+      const fallback: MatrixPeerBotResponse = { ok: false, code }
 
       if (
         $matrixPeerBots.get().generation === generation &&
@@ -488,9 +490,9 @@ export async function loadMatrixPeerBots(
       ) {
         updateSlice(generation, assistantId, slice => ({
           ...slice,
-          list: {
+          list: code === 'disabled' ? { status: 'disabled' } : {
             status: 'error',
-            code: 'unavailable',
+            code,
             ...(prevRooms ? { rooms: prevRooms, grouped: prevGrouped } : {})
           }
         }))
@@ -1108,6 +1110,9 @@ export function useMatrixPeerBots(
   const ownerDeviceId = snapshot.identity?.deviceId ?? ''
   const domainEnabled = snapshot.domainEnabled !== false
   const revalidateOnMount = options?.revalidateOnMount !== false
+  // An inline bridge object can change on every store render. Only a new card or
+  // generation starts a new retry budget. Use the latest bridge for each read.
+  const autoLoad = useEffectEvent((id: string, background = false) => loadMatrixPeerBots(id, bridge, { background }))
   const retryStepRef = useRef(0)
   const retryTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const lastRevalidateAtRef = useRef(0)
@@ -1160,18 +1165,18 @@ export function useMatrixPeerBots(
     const currentList = sliceFor($matrixPeerBots.get(), assistantId).list
 
     if (revalidateOnMount) {
-      if (currentList.status === 'error' && !isTransientReadError(currentList.code)) {
+      if (currentList.status === 'disabled' || (currentList.status === 'error' && !isTransientReadError(currentList.code))) {
         return
       }
 
-      void loadMatrixPeerBots(assistantId, bridge, { background: true })
+      void autoLoad(assistantId, true)
     } else if (
       currentList.status === 'idle' ||
       (currentList.status === 'error' && isTransientReadError(currentList.code))
     ) {
-      void loadMatrixPeerBots(assistantId, bridge)
+      void autoLoad(assistantId)
     }
-  }, [assistantId, bridge, clearRetryTimer, ownerBound, revalidateOnMount, storeState.generation])
+  }, [assistantId, clearRetryTimer, ownerBound, revalidateOnMount, storeState.generation])
 
   // Bounded automatic backoff retry on transient errors.
   useEffect(() => {
@@ -1201,12 +1206,13 @@ export function useMatrixPeerBots(
     const timer = setTimeout(() => {
       retryTimerRef.current = undefined
 
-      if ($matrixPeerBots.get().generation !== expectedGeneration) {
+      const current = $matrixPeerBots.get()
+      if (current.generation !== expectedGeneration || sliceFor(current, assistantId).list !== slice.list) {
         return
       }
 
       retryStepRef.current += 1
-      void loadMatrixPeerBots(assistantId, bridge)
+      void autoLoad(assistantId)
     }, delay)
 
     retryTimerRef.current = timer
@@ -1218,7 +1224,7 @@ export function useMatrixPeerBots(
         retryTimerRef.current = undefined
       }
     }
-  }, [assistantId, bridge, clearRetryTimer, ownerBound, slice.list, storeState.generation])
+  }, [assistantId, clearRetryTimer, ownerBound, slice.list, storeState.generation])
 
   // Revalidate on window focus / online when currently in a transient error state.
   useEffect(() => {
@@ -1250,7 +1256,7 @@ export function useMatrixPeerBots(
       lastRevalidateAtRef.current = now
       clearRetryTimer()
       retryStepRef.current = 0
-      void loadMatrixPeerBots(assistantId, bridge)
+      void autoLoad(assistantId)
     }
 
     window.addEventListener('focus', revalidate)
@@ -1260,7 +1266,7 @@ export function useMatrixPeerBots(
       window.removeEventListener('focus', revalidate)
       window.removeEventListener('online', revalidate)
     }
-  }, [assistantId, bridge, clearRetryTimer, ownerBound, storeState.generation])
+  }, [assistantId, clearRetryTimer, ownerBound, storeState.generation])
 
   const rooms = useMemo<readonly MatrixPeerBotRoom[]>(() => {
     return existingRoomsOf(slice.list) ?? []

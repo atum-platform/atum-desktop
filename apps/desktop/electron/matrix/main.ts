@@ -19260,6 +19260,12 @@ async function start() {
   if (process.platform === 'darwin') {
     nativeMacSsh = new NativeMacSsh({
       enrollment: () => deviceIdentity?.enrollment() ?? null,
+      ownerActive: record => {
+        const owner = account.identity()
+
+        return Boolean(net.isOnline() && owner && owner.userId === record.ownerUserId && owner.deviceId === record.matrixDeviceId &&
+          account.appScope() && !account.sessionEnded() && !account.signOutPending())
+      },
       setPlanFactsEnabled: async (deviceServiceId, enabled) => work?.setMacPlanFactsEnabled(deviceServiceId, enabled),
       onTunnelReady: deviceServiceId => work?.tunnelReady(deviceServiceId),
       call: request => s1Call({ kind: 'native-ssh', request }, AbortSignal.timeout(request.operation === 'ssh_heartbeat' ? 10_000 : 20_000)),
@@ -21259,7 +21265,11 @@ async function start() {
       gates: () => macSourceGates(macSourcesConsentStore().read()),
       facts: accountSourceFacts,
       macs: async () => {
+        const scope = account.appScope()
         const rows = await deviceRegistryTransport(s1Call).list(AbortSignal.timeout(3_000)).catch(() => null)
+        const current = account.appScope()
+        if (!scope || !current || scope.accountKey !== current.accountKey || scope.generation !== current.generation ||
+          closing || account.sessionEnded() || account.signOutPending()) {return []}
         const enrollment = deviceIdentity?.enrollment()
         const hubRequired = controllerHubRequired()
         const fleetOptions = { legacySourcesRequired: hubRequired !== false }
@@ -21267,10 +21277,13 @@ async function start() {
 
         if (process.platform !== 'darwin') {return rows ? projectMacFleet(rows, undefined, now, fleetOptions) : []}
         const presence = deviceIdentity?.presence()
+        const owner = account.identity()
         const legacyConnected = presence?.state === 'enrolled' && presence.connection === 'status_exchanged'
         const connected = isThisMacConnected({
           hubRequired,
           enrollment,
+          disconnected: !net.isOnline() || !owner || owner.userId !== enrollment?.ownerUserId || owner.deviceId !== enrollment?.matrixDeviceId ||
+            nativeMacSsh?.isPaused(),
           legacyConnected,
           rows,
           workHeartbeatOnline: Boolean(enrollment?.deviceServiceId && work?.isHeartbeatOnline(enrollment.deviceServiceId)),
@@ -28981,7 +28994,7 @@ if (stagedRecovery === 'exiting') {
         agentComputer?.stop()
         // Quitting is not a revocation: Work's gate closes without a cutoff, then its server stops.
         const workStop = timedStop('work', () => work?.quit())
-        void nativeMacSsh?.quit()
+        const sshStop = nativeMacSsh?.quit()
         ownPresence.stop()
         backgroundSweeps?.stop()
         agentHome?.service.stop()
@@ -29017,7 +29030,13 @@ if (stagedRecovery === 'exiting') {
           const steps = [
             ['lease', release], ['apps', clearNativeApps], ['brain', brainStop], ['drive', driveStop],
             ['device', deviceStop], ['work', workStop], ...jobs.map(job => ['jobs', job] as const),
-            ['sdk', timedStop('sdk', () => account ? account.close(stopSdk) : stopSdk())],
+            ['sdk', timedStop('sdk', async () => {
+              // account.close changes the generation. Give the final SSH write a bounded chance to finish first.
+              if (sshStop) {
+                await Promise.race([sshStop.catch(() => undefined), new Promise(resolve => setTimeout(resolve, 1_500).unref())])
+              }
+              return account ? account.close(stopSdk) : stopSdk()
+            })],
             ['browser', matrixConsumerBrowser.releaseConsumerPartitions()]
           ] as const satisfies readonly (readonly [MatrixTeardownStep, unknown])[]
 

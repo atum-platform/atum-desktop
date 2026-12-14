@@ -905,7 +905,7 @@ export function MatrixWorkbench({
               agent={deskAgent}
               browser={Boolean(matrixBrowser)}
               cloudStop={cloudStop}
-              key={`${scope}:${deskAgent.principal}`}
+              key={`${snapshot.petScope ?? ''}:${scope}:${deskAgent.principal}`}
               onOpenBrowser={openBrowser}
               room={room}
               snapshot={snapshot}

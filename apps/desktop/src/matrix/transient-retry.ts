@@ -6,13 +6,20 @@ export const TRANSIENT_REVALIDATE_DEBOUNCE_MS = 1_000
 
 const NON_RETRYABLE_ERROR_CODES = new Set([
   'authentication',
+  'conflict',
   'denied',
   'disabled',
   'forbidden',
   'invalid',
+  'invite_denied',
+  'matrix_domain_connection_required',
+  'matrix_domain_invalid',
   'matrix_host_desk_invalid',
   'matrix_s1_authentication',
+  'matrix_s1_cancelled',
   'rate_limited',
+  'room_audience_invalid',
+  'signed_out',
   'unauthorized'
 ])
 
@@ -22,7 +29,10 @@ const NON_RETRYABLE_ERROR_CODES = new Set([
  */
 export function extractReadErrorCode(error: unknown): string {
   if (typeof error === 'string') {
-    return error.trim().toLowerCase()
+    const trimmed = error.trim()
+    const ipcMatch = /:\s*(?:Error:\s*)?([a-z0-9_]+)$/i.exec(trimmed)
+
+    return (ipcMatch ? ipcMatch[1] : trimmed).toLowerCase()
   }
 
   if (error && typeof error === 'object') {
@@ -35,14 +45,20 @@ export function extractReadErrorCode(error: unknown): string {
     const message = (error as { message?: unknown }).message
 
     if (typeof message === 'string' && message.trim()) {
-      const trimmed = message.trim()
-      const ipcMatch = /:\s*(?:Error:\s*)?([a-z0-9_]+)$/i.exec(trimmed)
-
-      return (ipcMatch ? ipcMatch[1] : trimmed).toLowerCase()
+      return extractReadErrorCode(message)
     }
   }
 
   return ''
+}
+
+/** Keep rejected IPC reads within the list contracts without turning policy failures into outages. */
+export function listReadFailure(error: unknown): 'authentication' | 'denied' | 'disabled' | 'invalid' | 'rate_limited' | 'unavailable' {
+  const code = extractReadErrorCode(error)
+  if (code === 'disabled' || code === 'rate_limited' || code === 'invalid') {return code}
+  if (code === 'authentication' || code === 'matrix_s1_authentication' || code === 'unauthorized') {return 'authentication'}
+
+  return isTransientReadError(code) ? 'unavailable' : 'denied'
 }
 
 /**

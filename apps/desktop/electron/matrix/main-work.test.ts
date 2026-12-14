@@ -1073,6 +1073,10 @@ describe('createMatrixWork', () => {
       await vi.waitFor(() => expect(heartbeats.at(-1)?.tunnelState).toBe('online'))
       expect(work.isHeartbeatOnline(deps.deviceServiceId())).toBe(true)
       expect(work.isHeartbeatOnline('00000000-0000-4000-8000-ffffffffffff')).toBe(false)
+      probeState = { ok: true, at: Date.now() - 90_000 }
+      expect(work.isHeartbeatOnline(deps.deviceServiceId())).toBe(false)
+      probeState = { ok: false, at: Date.now() }
+      expect(work.isHeartbeatOnline(deps.deviceServiceId())).toBe(false)
       expect(heartbeats.at(-1)).toMatchObject({
         tunnelState: 'online',
         deviceServiceId: deps.deviceServiceId(),

@@ -46,6 +46,8 @@ describe('S2 fleet projection, clock-skew tolerance, and thisMac liveness', () =
     expect(isFleetPresenceOnline({ connected: true, lastSeenAt: now - (FLEET_PRESENCE_ONLINE_WINDOW_MS - 1) }, now)).toBe(true)
     expect(isFleetPresenceOnline({ connected: true, lastSeenAt: now - FLEET_PRESENCE_ONLINE_WINDOW_MS }, now)).toBe(false)
     expect(isFleetPresenceOnline({ connected: false, lastSeenAt: now }, now)).toBe(false)
+    expect(isFleetPresenceOnline({ connected: true, lastSeenAt: now + 0.5 }, now)).toBe(false)
+    expect(isFleetPresenceOnline({ connected: true, lastSeenAt: -1 }, 0)).toBe(false)
 
     const skewed = projectMacFleet(
       [row('skewed', { presence: { connected: true, lastSeenAt: now + 15_000 }, sourceProtocol: undefined, sources: undefined })],
@@ -80,6 +82,12 @@ describe('S2 fleet projection, clock-skew tolerance, and thisMac liveness', () =
     const activeEnrollment = { deviceServiceId: 'mac-here', state: 'active' as const }
     const freshRow = row('mac-here', { presence: { connected: true, lastSeenAt: now + 5_000 }, sourceProtocol: undefined, sources: undefined })
     const staleRow = row('mac-here', { presence: { connected: true, lastSeenAt: now - 120_000 }, sourceProtocol: undefined, sources: undefined })
+    const live = { hubRequired: false, enrollment: activeEnrollment, legacyConnected: false,
+      rows: [freshRow], workHeartbeatOnline: true, nativeSshHealthy: true, now }
+    expect(isThisMacConnected({ ...live, disconnected: true })).toBe(false)
+    expect(isThisMacConnected({ ...live, rows: [{ ...freshRow, state: 'revoked' }] })).toBe(false)
+    expect(isThisMacConnected({ ...live, enrollment: { ...activeEnrollment, enrollmentEpoch: 3 },
+      rows: [{ ...freshRow, enrollmentEpoch: 4 }] })).toBe(false)
 
     // Legacy S1 (`hubRequired: true` or `undefined`): strictly uses legacyConnected.
     expect(isThisMacConnected({

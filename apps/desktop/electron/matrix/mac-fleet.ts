@@ -14,7 +14,8 @@ export interface ProjectMacFleetOptions {
 export interface LocalMacConnectivityInput {
   /** `controllerHubRequired()` from main: `false` on S2-only accounts; `true` or `undefined` uses legacy S1 presence. */
   hubRequired: boolean | undefined
-  enrollment: Pick<DeviceEnrollmentRecord, 'deviceServiceId' | 'state'> | null | undefined
+  enrollment: (Pick<DeviceEnrollmentRecord, 'deviceServiceId' | 'state'> & Partial<Pick<DeviceEnrollmentRecord, 'enrollmentEpoch'>>) | null | undefined
+  disconnected?: boolean
   legacyConnected: boolean
   rows: readonly DeviceServiceRecord[] | null | undefined
   workHeartbeatOnline: boolean
@@ -29,6 +30,8 @@ export function isFleetPresenceOnline(
 ): boolean {
   return Boolean(
     presence?.connected === true &&
+    Number.isSafeInteger(presence.lastSeenAt) &&
+    presence.lastSeenAt >= 0 &&
     presence.lastSeenAt <= now + FLEET_PRESENCE_CLOCK_SKEW_MS &&
     now - presence.lastSeenAt < FLEET_PRESENCE_ONLINE_WINDOW_MS
   )
@@ -47,21 +50,20 @@ export function isThisMacConnected(input: LocalMacConnectivityInput): boolean {
 
   const { enrollment } = input
 
-  if (!enrollment || enrollment.state !== 'active') {
+  if (input.disconnected || !enrollment || enrollment.state !== 'active') {
     return false
   }
 
   const now = input.now ?? Date.now()
-  const rowOnline = Boolean(
-    input.rows?.some(
-      row =>
-        row.state === 'active' &&
-        row.deviceServiceId === enrollment.deviceServiceId &&
-        isFleetPresenceOnline(row.presence, now)
-    )
-  )
+  const row = input.rows?.find(item => item.deviceServiceId === enrollment.deviceServiceId)
 
-  return rowOnline || input.workHeartbeatOnline || input.nativeSshHealthy
+  // A successful registry read takes precedence over local hints after revocation or rotation.
+  if (input.rows && (!row || row.state !== 'active' ||
+    (enrollment.enrollmentEpoch !== undefined && row.enrollmentEpoch !== enrollment.enrollmentEpoch))) {
+    return false
+  }
+
+  return isFleetPresenceOnline(row?.presence, now) || input.workHeartbeatOnline || input.nativeSshHealthy
 }
 
 /** Owner registry is the only source of OTHER Macs' facts; this Mac owns its current permissions. */

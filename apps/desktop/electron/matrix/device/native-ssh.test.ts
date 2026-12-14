@@ -858,7 +858,7 @@ describe('disconnect leaves this Mac ready to connect from scratch', () => {
   it('keeps the reason when cleaning up is still pending, and can be retried', async () => {
     const f = fixture()
     await f.service.refresh()
-    f.http.mockRejectedValueOnce(new Error(secret))
+    f.http.mockResolvedValueOnce(Response.json({ ok: true })).mockRejectedValueOnce(new Error(secret))
     await expect(f.service.disconnect()).rejects.toThrow('native_ssh_cleanup_pending')
     expect(f.service.status()).toMatchObject({ status: 'error', reason: 'native_ssh_cleanup_pending', code: 'native_ssh_cleanup_pending' })
     await f.service.disconnect()
@@ -951,6 +951,63 @@ describe('tunnel readiness notification and launchctl bootstrap retry', () => {
 })
 
 describe('ssh_heartbeat liveness, lifecycle transitions, and quiet pre-0647 fallback', () => {
+  it('discards a setup read completed after the account switched', async () => {
+    const f = fixture()
+    const original = f.http.getMockImplementation()!
+    f.http.mockImplementation(async (url, init) => {
+      const result = await original(url, init)
+      if (JSON.parse(init.body).operation === 'ssh_authorized_keys') {
+        f.setEnrollment({ ...enrollment, state: 'active', matrixDeviceId: 'OTHER-MAC' })
+      }
+      return result
+    })
+    await f.service.refresh()
+    expect(f.system.keys).not.toHaveBeenCalled()
+    expect(f.system.start).not.toHaveBeenCalled()
+    expect(f.service.isHealthy()).toBe(false)
+    expect(requests(f).some(row => row.operation === 'ssh_heartbeat')).toBe(false)
+  })
+
+  it('drops a probe after enrollment rotation and never publishes a new epoch before setup', async () => {
+    const f = fixture()
+    await f.service.refresh()
+    let release!: (ok: boolean) => void
+    vi.mocked(f.system.tunnelRunning).mockImplementationOnce(() => new Promise(resolve => {release = resolve}))
+    f.service.networkOnline()
+    await vi.waitFor(() => expect(release).toBeDefined())
+    f.setEnrollment({ ...enrollment, state: 'active', enrollmentEpoch: enrollment.enrollmentEpoch + 1 })
+    expect(f.service.isHealthy()).toBe(false)
+    release(true)
+    f.service.wake()
+    await f.service.quit()
+    expect(requests(f).filter(row => row.operation === 'ssh_heartbeat')).toHaveLength(1)
+  })
+
+  it('fences in-flight probes synchronously on disconnect and sends offline before revoke', async () => {
+    const f = fixture()
+    await f.service.start()
+    let release!: (ok: boolean) => void
+    vi.mocked(f.system.tunnelRunning).mockImplementationOnce(() => new Promise(resolve => {release = resolve}))
+    f.service.wake()
+    await vi.waitFor(() => expect(release).toBeDefined())
+    const cleanup = f.service.disconnect({ accountConnection: true })
+    expect(f.service.isPaused()).toBe(true)
+    release(true)
+    await cleanup
+    expect(requests(f).filter(row => row.operation === 'ssh_heartbeat').map(row => row.tunnelState)).toEqual(['online', 'offline'])
+    expect(requests(f).at(-1)?.operation).toBe('ssh_revoke')
+  })
+
+  it('does not reuse the pre-enrollment Remote Login probe when setup takes time', async () => {
+    const f = fixture()
+    vi.mocked(f.system.ready)
+      .mockResolvedValueOnce({ remoteLogin: true, user: enrollment.user, hostKey: enrollment.hostKey })
+      .mockResolvedValueOnce({ remoteLogin: false, user: enrollment.user, hostKey: '' })
+    await f.service.refresh()
+    expect(f.service.isHealthy()).toBe(false)
+    expect(requests(f).some(row => row.operation === 'ssh_heartbeat')).toBe(false)
+  })
+
   it('emits verified online heartbeats every 30 s, skips when port 22 or tunnel is down, and handles suspend/wake/quit/disconnect', async () => {
     vi.useFakeTimers()
     const f = fixture()
@@ -978,6 +1035,7 @@ describe('ssh_heartbeat liveness, lifecycle transitions, and quiet pre-0647 fall
       vi.mocked(f.system.tunnelRunning!).mockResolvedValueOnce(false)
       await vi.advanceTimersByTimeAsync(NATIVE_SSH_HEARTBEAT_INTERVAL_MS)
       expect(heartbeats()).toHaveLength(2)
+      expect(f.service.isHealthy()).toBe(false)
 
       // When Remote Login (localhost:22) is off, periodic beat skips emitting online.
       vi.mocked(f.system.ready).mockResolvedValueOnce({ remoteLogin: false, user: enrollment.user, hostKey: '' })
@@ -996,13 +1054,18 @@ describe('ssh_heartbeat liveness, lifecycle transitions, and quiet pre-0647 fall
 
       // Wake emits immediate verified online heartbeat.
       f.service.wake()
-      expect(f.service.isHealthy(enrollment.deviceServiceId)).toBe(true)
+      expect(f.service.isHealthy(enrollment.deviceServiceId)).toBe(false)
       await vi.waitFor(() => expect(heartbeats().at(-1)?.tunnelState).toBe('online'))
+      expect(f.service.isHealthy(enrollment.deviceServiceId)).toBe(true)
 
       // Quit stops timers and emits offline without revoking keys or stopping launchd tunnel.
       const stopCallsBeforeQuit = vi.mocked(f.system.stop).mock.calls.length
       await f.service.quit()
       expect(heartbeats().at(-1)?.tunnelState).toBe('offline')
+      expect(f.service.isHealthy()).toBe(false)
+      f.service.networkOnline()
+      f.service.wake()
+      await f.service.start(true)
       expect(vi.mocked(f.system.stop).mock.calls.length).toBe(stopCallsBeforeQuit)
       const countAfterQuit = heartbeats().length
       await vi.advanceTimersByTimeAsync(NATIVE_SSH_HEARTBEAT_INTERVAL_MS * 2)
@@ -1022,6 +1085,7 @@ describe('ssh_heartbeat liveness, lifecycle transitions, and quiet pre-0647 fall
     expect(f.service.isHealthy(enrollment.deviceServiceId)).toBe(false)
     const heartbeats = requests(f).filter(row => row.operation === 'ssh_heartbeat')
     expect(heartbeats.map(row => row.tunnelState)).toEqual(['online', 'offline'])
+    expect(requests(f).slice(-2).map(row => row.operation)).toEqual(['ssh_heartbeat', 'ssh_revoke'])
   })
 
   it('treats pre-0647 HTTP 400 on ssh_heartbeat as a quiet no-op with 5-minute backoff and zero error-state flip', async () => {
@@ -1078,6 +1142,11 @@ describe('ssh_heartbeat liveness, lifecycle transitions, and quiet pre-0647 fall
       run: vi.fn(async () => ({ stdout: 'gui/501/com.atum.desktop.native-ssh = {\n\tstate = waiting\n}\n', stderr: '' })) as any
     })
     expect(await waitingSystem.tunnelRunning!()).toBe(false)
+
+    for (const stdout of ['', 'job = {\n\tpid = 123\n}', 'job = {\n\tcoalition = {\n\t\tstate = running\n\t}\n}']) {
+      const unknown = createNativeSshSystem({ home, run: vi.fn(async () => ({ stdout, stderr: '' })) as any })
+      expect(await unknown.tunnelRunning()).toBe(false)
+    }
 
     const unloadedSystem = createNativeSshSystem({
       home,
