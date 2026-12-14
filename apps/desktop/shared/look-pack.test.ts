@@ -123,3 +123,68 @@ it('decodes v1.2 chrome, ramps and opaque page bases and inventories chrome-only
   expect(lookPackAssets({ ...pack, chat: null, start_card: null })).toEqual(lookPackAssets(original))
   expect(decodeLookPack({ ...raw, panel: { ...raw.panel, page_base: { light: '#fff', dark: null } } })!.panel?.page_base).toBeNull()
 })
+
+describe('optional dark chat tokens (chat.tokens_dark)', () => {
+  const tokensDark = {
+    colors: {
+      foreground: '#F2F2F2',
+      background: '#0B1020',
+      owner_bubble: '#2A2F45',
+      app_bubble: '#1B2230',
+      bubble_foreground: '#F2F2F2',
+      border: '#3A4157'
+    },
+    radii: { owner_bubble: 'md', app_bubble: 'md', composer: 'lg' },
+    fonts: { ui: 'system-sans', body: 'system-serif' },
+    composer: { fill: '#20263A', ink: '#F2F2F2', action: '#D8612F', action_ink: '#FFFFFF' }
+  }
+
+  function moonWith(tokens_dark: unknown): Record<string, any> {
+    const raw = structuredClone(moonFixture) as unknown as Record<string, any>
+    raw.chat.tokens_dark = tokens_dark
+
+    return raw
+  }
+
+  it('decodes a valid tokens_dark beside the light tokens', () => {
+    const pack = decodeLookPack(moonWith(tokensDark))
+
+    expect(pack?.chat?.tokens_dark).toEqual(tokensDark)
+    expect(pack?.chat?.tokens).toEqual(decodeLookPack(moonFixture)?.chat?.tokens)
+    expect(pack?.chat?.background).toEqual(decodeLookPack(moonFixture)?.chat?.background)
+  })
+
+  it('omits a malformed tokens_dark and keeps the ground and light tokens', () => {
+    const legacy = decodeLookPack(moonFixture)!
+
+    const malformed = [
+      { ...tokensDark, colors: { ...tokensDark.colors, app_bubble: 'navy' } },
+      { ...tokensDark, radii: { ...tokensDark.radii, composer: 'blob' } },
+      { ...tokensDark, fonts: { ...tokensDark.fonts, body: 'future-font' } },
+      { ...tokensDark, composer: { ...tokensDark.composer, extra: '#000000' } },
+      { ...tokensDark, future: true },
+      'dark',
+      [],
+      42
+    ]
+
+    for (const value of malformed) {
+      const pack = decodeLookPack(moonWith(value))
+
+      expect(pack?.chat).not.toHaveProperty('tokens_dark')
+      expect(pack?.chat?.background).toEqual(legacy.chat?.background)
+      expect(pack?.chat?.tokens).toEqual(legacy.chat?.tokens)
+    }
+  })
+
+  it('omits an explicit null tokens_dark', () => {
+    expect(decodeLookPack(moonWith(null))?.chat).not.toHaveProperty('tokens_dark')
+  })
+
+  it('decodes a legacy pack exactly as before', () => {
+    const pack = decodeLookPack(moonFixture)
+
+    expect(pack?.chat).not.toHaveProperty('tokens_dark')
+    expect(Object.keys(pack!.chat!)).toEqual(['background', 'tokens'])
+  })
+})

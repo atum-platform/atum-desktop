@@ -1,13 +1,14 @@
 import { render } from '@testing-library/react'
-import { expect, it } from 'vitest'
+import { describe, expect, it } from 'vitest'
 
 import acmeSubmission from '../../../shared/__fixtures__/look-pack-v1/fixtures/acme.submission.json'
 import moonFixture from '../../../shared/__fixtures__/look-pack-v1/fixtures/moon.published.json'
 import type { AppDescriptor } from '../../../shared/app-catalog'
-import { decodeLookPack, type LookPackPublished } from '../../../shared/look-pack'
+import { decodeLookPack, type LookPackChatTokens, type LookPackPublished } from '../../../shared/look-pack'
 import type { MatrixRoom, MatrixSnapshot } from '../../../shared/matrix'
 
-import { chatGlassStyle, resolveConversationLook } from './resolve-look'
+import { bubbleRichTextLook } from './bubble-text-look'
+import { appearanceChatTokens, chatGlassStyle, resolveConversationLook, typingDotFloor } from './resolve-look'
 
 function publishedAcme(): LookPackPublished {
   return decodeLookPack({
@@ -226,4 +227,149 @@ it('gives the composer the phone’s glass over a ground: a light veil on a dark
   expect(dark['--look-glass']).toMatch(/^rgba\(255, 255, 255, 0\.\d+\)$/)
   expect(dark['--look-glass']).not.toBe('var(--ak-glass)')
   expect(light['--look-glass']).toBe('var(--ak-glass)')
+})
+
+describe('dark-appearance chat tokens (chat.tokens_dark)', () => {
+  const tokensDark: LookPackChatTokens = {
+    colors: {
+      foreground: '#F2F2F2',
+      background: '#0B1020',
+      owner_bubble: '#2A2F45',
+      app_bubble: '#1B2230',
+      // Dimmed to the 0.6 floor this ink falls under 3:1 against the bubble, so the dots stay solid.
+      bubble_foreground: '#6E7380',
+      border: '#3A4157'
+    },
+    radii: { owner_bubble: 'md', app_bubble: 'sm', composer: 'lg' },
+    fonts: { ui: 'system-sans', body: 'system-serif' },
+    composer: { fill: '#20263A', ink: '#F2F2F2', action: '#D8612F', action_ink: '#FFFFFF' }
+  }
+
+  const moonDark = decodeLookPack({
+    ...structuredClone(moonFixture),
+    chat: { ...structuredClone(moonFixture).chat, tokens_dark: tokensDark }
+  })!
+
+  const resolve = (look: LookPackPublished, appearance: 'light' | 'dark') =>
+    resolveConversationLook({ snapshot: snapshot([app('luna', look)]), room: directRoom('luna'), appearance })
+
+  it('decodes the fixture with dark tokens', () => {
+    expect(moonDark.chat?.tokens_dark).toEqual(tokensDark)
+  })
+
+  it('appearanceChatTokens: light never reads tokens_dark; dark prefers it and falls back to tokens', () => {
+    expect(appearanceChatTokens(moonDark, 'light')).toBe(moonDark.chat?.tokens)
+    expect(appearanceChatTokens(moonDark, 'dark')).toBe(moonDark.chat?.tokens_dark)
+    expect(appearanceChatTokens(moon, 'dark')).toBe(moon.chat?.tokens)
+    expect(appearanceChatTokens({ ...moon, chat: { ...moon.chat!, tokens_dark: null } }, 'dark')).toBe(
+      moon.chat?.tokens
+    )
+    expect(
+      appearanceChatTokens({ ...moon, chat: { background: null, tokens: null, tokens_dark: tokensDark } }, 'light')
+    ).toBeNull()
+    expect(appearanceChatTokens({ ...moon, chat: null }, 'dark')).toBeNull()
+    expect(appearanceChatTokens(null, 'dark')).toBeNull()
+    expect(appearanceChatTokens(undefined, 'light')).toBeNull()
+  })
+
+  it('uses the light tokens in light appearance, never tokens_dark', () => {
+    const resolved = resolve(moonDark, 'light')
+
+    expect(resolved.tokens).toBe(moonDark.chat?.tokens)
+    expect(resolved.style).toMatchObject({
+      '--ak-bubble-own': '#F7F6F2',
+      '--look-app-bubble': '#FFFFFF',
+      '--look-bubble-ink': '#151515',
+      '--look-bubble-border': '#DDDFE7',
+      '--look-typing-dot-floor': 0.6,
+      '--look-app-bubble-scheme': 'light',
+      '--look-owner-radius': 'var(--ak-r-xl)',
+      '--look-chip-radius': 'var(--ak-r-full)',
+      '--look-chip-neutral-fill': '#F7F6F2',
+      '--look-chip-neutral-ink': '#151515',
+      '--look-accent': '#D8612F'
+    })
+    const legacy = resolve(moon, 'light')
+    expect(resolved.tokens).toEqual(legacy.tokens)
+    expect(resolved.style).toEqual(legacy.style)
+  })
+
+  it('uses tokens_dark for bubbles, rich text, typing dots, radii, composer and chips in dark appearance', () => {
+    const resolved = resolve(moonDark, 'dark')
+
+    expect(resolved.tokens).toBe(moonDark.chat?.tokens_dark)
+    expect(resolved.tokens?.composer).toEqual(tokensDark.composer)
+    expect(resolved.tokens?.fonts).toEqual(tokensDark.fonts)
+    expect(resolved.hasIdentityColors).toBe(true)
+
+    const lightTyping = typingDotFloor(moon.chat!.tokens)
+    expect(lightTyping).toBe(0.6)
+
+    expect(resolved.style).toMatchObject({
+      '--ak-bubble-own': '#2A2F45',
+      '--ak-bubble-own-hover': '#2A2F45',
+      '--ak-on-bubble-own': '#6E7380',
+      '--atum-user-bubble': '#2A2F45',
+      '--atum-user-bubble-ink': '#6E7380',
+      '--look-app-bubble': '#1B2230',
+      '--look-bubble-ink': '#6E7380',
+      '--look-bubble-border': '#3A4157',
+      '--look-typing-dot-floor': typingDotFloor(tokensDark),
+      '--look-app-radius': 'var(--ak-r-sm)',
+      '--look-owner-radius': 'var(--ak-r-md)',
+      '--look-chip-radius': 'var(--ak-r-lg)',
+      '--look-chip-neutral-fill': '#20263A',
+      '--look-chip-neutral-ink': '#F2F2F2',
+      '--look-accent': '#D8612F'
+    })
+    expect(resolved.style['--look-typing-dot-floor']).toBe(1)
+
+    const appText = bubbleRichTextLook('#1B2230', '#6E7380', '#D8612F')
+    const ownerText = bubbleRichTextLook('#2A2F45', '#6E7380', '#D8612F')
+    expect(resolved.style).toMatchObject({
+      '--look-app-bubble-link': appText.link,
+      '--look-app-bubble-quote-bar': appText.quoteBar,
+      '--look-app-bubble-code-fill': appText.codeFill,
+      '--look-app-bubble-scheme': 'dark',
+      '--look-owner-bubble-link': ownerText.link,
+      '--look-owner-bubble-scheme': 'dark'
+    })
+    // The tail radii come from the light tokens only; dark tokens without tails clear them.
+    expect(resolved.style['--look-owner-radius-end']).toBeUndefined()
+    expect(resolved.style['--look-app-radius-start']).toBeUndefined()
+  })
+
+  it('falls back to the light tokens in dark appearance when tokens_dark is absent or null', () => {
+    for (const look of [moon, { ...moon, chat: { ...moon.chat!, tokens_dark: null } }]) {
+      const resolved = resolve(look, 'dark')
+
+      expect(resolved.tokens).toBe(moon.chat?.tokens)
+      expect(resolved.style).toMatchObject({
+        '--ak-bubble-own': '#F7F6F2',
+        '--look-app-bubble': '#FFFFFF',
+        '--look-bubble-ink': '#151515',
+        '--look-typing-dot-floor': 0.6,
+        '--look-app-bubble-scheme': 'light',
+        '--look-chip-radius': 'var(--ak-r-full)',
+        '--look-chip-neutral-fill': '#F7F6F2'
+      })
+    }
+  })
+
+  it('keeps a travelling background free of the identity pack’s dark tokens', () => {
+    const room: MatrixRoom = {
+      id: '!assistant:test',
+      name: 'Assistant',
+      membership: 'join',
+      encrypted: false,
+      assistant: true,
+      look: { v: 1, background: { kind: 'pack', pack_id: moonDark.pack_id } }
+    }
+
+    const resolved = resolveConversationLook({ snapshot: snapshot([app('luna', moonDark)]), room, appearance: 'dark' })
+
+    expect(resolved.pack?.pack_id).toBe(moonDark.pack_id)
+    expect(resolved.tokens).toBeNull()
+    expect(resolved.style['--look-app-bubble']).toBeUndefined()
+  })
 })
