@@ -875,7 +875,6 @@ export const zh = defineLocale({
       chips: {
         summarize: '帮我总结这份文档。',
         openFile: '打开这台 Mac 上的文件',
-        moon: '打开 Moon 看星盘',
         today: '我今天应该专注什么？'
       }
     },

@@ -683,7 +683,7 @@ const phoneChatEn = {
   appBot: {
     notice: {
       needs_setup: (app: string) => `${app} hasn’t answered because you haven’t started.`,
-      needs_intake: (app: string) => `${app} needs your birth date, time and place first.`,
+      needs_intake: (app: string) => `${app} needs a few details from you before answering.`,
       allowance_exhausted: (app: string) => `You’ve used all your messages with ${app}.`,
       unverified_sender: (app: string) => `${app} couldn’t read this. Please resend.`,
       link_pending: (app: string) => `${app} is finishing your account connection. Please send again in a minute.`,
@@ -697,10 +697,12 @@ const phoneChatEn = {
       unsupported_content: (app: string) => `${app} can only read text messages for now.`,
       message_too_long: (app: string) => `That message is too long for ${app}. Please split it and send it again.`,
       cannot_read: (app: string) => `${app} couldn’t read this message. Please update Atum and send it again.`,
-      andy_group_declined: 'Andy only chats one-on-one for now. You can message Andy here.',
+      andy_group_declined: (app: string) => `${app} only chats one-on-one for now. You can message ${app} here.`,
       joined: (app: string) => `${app} is here. Mention @${app} or reply to ${app} to ask. ${app} uses only that message and one message you choose to quote; each question counts against the asker’s own ${app} messages.`,
-      now_group: 'This is now a group. Moon answers only when mentioned or replied to, and uses no one’s chart or memory here.',
-      andy_leaving: 'Andy only chats one-on-one, so Andy is leaving this chat. You can message Andy privately anytime.'
+      now_group: (app: string) => `This is now a group. ${app} answers only when mentioned or replied to, and uses no one’s personal details or memory here.`,
+      andy_leaving: (app: string) => `${app} only chats one-on-one, so ${app} is leaving this chat. You can message ${app} privately anytime.`,
+      groups_unavailable: (app: string) => `${app} only chats one-on-one. Open a private chat with ${app}.`,
+      direct_only_leaving: (app: string) => `${app} only chats one-on-one, so ${app} is leaving this chat. You can message ${app} privately anytime.`
     },
       onboarding: {
         consent: (app: string) => `${app} will receive your name and the content you share in this conversation so it can answer you.`,
@@ -812,7 +814,7 @@ export const mobileChatCopy: Record<Locale, typeof phoneChatEn> = {
     appBot: {
       notice: {
         needs_setup: app => `${app} chưa trả lời vì bạn chưa bắt đầu.`,
-        needs_intake: app => `${app} cần ngày, giờ và nơi sinh của bạn trước khi trả lời.`,
+        needs_intake: app => `${app} cần thêm vài thông tin của bạn trước khi trả lời.`,
         allowance_exhausted: app => `Bạn đã dùng hết lượt nhắn với ${app}.`,
         unverified_sender: app => `${app} chưa đọc được tin nhắn này. Bạn gửi lại nhé.`,
         link_pending: app => `${app} đang hoàn tất kết nối tài khoản của bạn. Bạn gửi lại sau một phút nhé.`,
@@ -826,10 +828,12 @@ export const mobileChatCopy: Record<Locale, typeof phoneChatEn> = {
         unsupported_content: app => `${app} hiện chỉ đọc được tin nhắn chữ.`,
         message_too_long: app => `Tin nhắn dài quá để ${app} đọc. Bạn chia nhỏ rồi gửi lại nhé.`,
         cannot_read: app => `${app} chưa đọc được tin nhắn này. Bạn cập nhật Atum rồi gửi lại nhé.`,
-        andy_group_declined: 'Andy chỉ trò chuyện riêng nên chưa thể vào nhóm. Bạn cứ nhắn cho Andy ở đây nhé.',
+        andy_group_declined: app => `${app} chỉ trò chuyện riêng nên chưa thể vào nhóm. Bạn cứ nhắn cho ${app} ở đây nhé.`,
         joined: app => `${app} đã vào nhóm. Nhắc @${app} hoặc trả lời tin của ${app} để hỏi. ${app} chỉ dùng tin nhắn đó và một tin bạn chọn trích dẫn; mỗi câu hỏi tính vào lượt ${app} của chính người hỏi.`,
-        now_group: 'Đây giờ là nhóm. Moon chỉ trả lời khi được nhắc hoặc khi bạn trả lời tin của Moon, và không dùng lá số hay ký ức của ai ở đây.',
-        andy_leaving: 'Andy chỉ trò chuyện riêng nên sẽ rời cuộc trò chuyện này. Bạn có thể nhắn riêng cho Andy bất cứ lúc nào.'
+        now_group: app => `Đây giờ là nhóm. ${app} chỉ trả lời khi được nhắc hoặc khi bạn trả lời tin của ${app}, và không dùng thông tin cá nhân hay ký ức của ai ở đây.`,
+        andy_leaving: app => `${app} chỉ trò chuyện riêng nên sẽ rời cuộc trò chuyện này. Bạn có thể nhắn riêng cho ${app} bất cứ lúc nào.`,
+        groups_unavailable: app => `${app} chỉ trò chuyện riêng. Hãy mở chat riêng với ${app}.`,
+        direct_only_leaving: app => `${app} chỉ trò chuyện riêng nên sẽ rời cuộc trò chuyện này. Bạn có thể nhắn riêng cho ${app} bất cứ lúc nào.`
       },
       onboarding: {
         consent: (app: string) => `${app} sẽ nhận tên và nội dung bạn chia sẻ trong cuộc trò chuyện này để trả lời bạn.`,
@@ -938,7 +942,7 @@ export const mobileChatCopy: Record<Locale, typeof phoneChatEn> = {
     appBot: {
       notice: {
         needs_setup: app => `${app} はまだ回答していません。始めてください。`,
-        needs_intake: app => `${app} が回答するには生年月日、時刻、出生地が必要です。`,
+        needs_intake: app => `${app} が回答するには、いくつか情報の入力が必要です。`,
         allowance_exhausted: app => `${app}のメッセージを使い切りました。`,
         unverified_sender: app => `${app} はこのメッセージを読めませんでした。もう一度送信してください。`,
         link_pending: app => `${app} はアカウント接続を完了しています。1分後にもう一度送信してください。`,
@@ -952,10 +956,12 @@ export const mobileChatCopy: Record<Locale, typeof phoneChatEn> = {
         unsupported_content: app => `${app} は現在テキストメッセージだけを読めます。`,
         message_too_long: app => `このメッセージは${app}が読むには長すぎます。分けて送信してください。`,
         cannot_read: app => `${app} はこのメッセージを読めませんでした。Atumを更新してもう一度送信してください。`,
-        andy_group_declined: 'Andyは1対1のチャットのみ対応しています。ここでAndyにメッセージできます。',
+        andy_group_declined: app => `${app} は1対1のチャットのみ対応しています。ここで ${app} にメッセージできます。`,
         joined: app => `${app} が参加しました。@${app}へのメンションまたは${app}への返信で質問できます。${app} はそのメッセージと、あなたが選んだ引用1件だけを使います。`,
-        now_group: 'このチャットはグループになりました。MoonはメンションまたはMoonへの返信にだけ答え、ここでは誰のチャートや記憶も使いません。',
-        andy_leaving: 'Andyは1対1のチャットのみ対応しているため、このチャットを退出します。いつでもAndyに個別でメッセージできます。'
+        now_group: app => `このチャットはグループになりました。${app} はメンションまたは ${app} への返信にだけ答え、ここでは誰の個人情報や記憶も使いません。`,
+        andy_leaving: app => `${app} は1対1のチャットのみ対応しているため、このチャットを退出します。いつでも ${app} に個別でメッセージできます。`,
+        groups_unavailable: app => `${app} は1対1のチャットのみ対応しています。プライベートチャットを開いてください。`,
+        direct_only_leaving: app => `${app} は1対1のチャットのみ対応しているため、このチャットを退出します。いつでも ${app} に個別でメッセージできます。`
       },
       onboarding: {
         consent: (app: string) => `${app}は、あなたに回答するため、この会話で共有した名前と内容を受け取ります。`,
@@ -1063,7 +1069,7 @@ export const mobileChatCopy: Record<Locale, typeof phoneChatEn> = {
     appBot: {
       notice: {
         needs_setup: app => `${app} 尚未回答，因为你还没有开始。`,
-        needs_intake: app => `${app} 需要你的出生日期、时间和地点才能回答。`,
+        needs_intake: app => `${app} 需要你先提供一些信息才能回答。`,
         allowance_exhausted: app => `你已用完与 ${app} 的消息额度。`,
         unverified_sender: app => `${app} 无法读取这条消息。请重新发送。`,
         link_pending: app => `${app} 正在完成账户连接。请一分钟后再发送。`,
@@ -1077,10 +1083,12 @@ export const mobileChatCopy: Record<Locale, typeof phoneChatEn> = {
         unsupported_content: app => `${app} 目前只能读取文字消息。`,
         message_too_long: app => `这条消息太长，${app} 无法读取。请拆分后再发送。`,
         cannot_read: app => `${app} 无法读取这条消息。请更新 Atum 后再发送。`,
-        andy_group_declined: 'Andy 目前仅支持一对一聊天。您可以在这里私信 Andy。',
+        andy_group_declined: app => `${app} 目前仅支持一对一聊天。你可以在这里私信 ${app}。`,
         joined: app => `${app} 已加入群组。提及 @${app} 或回复 ${app} 即可提问。${app} 只使用该消息和您选择引用的一条消息。`,
-        now_group: '这里现在是群组。Moon 只会在被提及或收到回复时回答，并且不会使用任何人的星盘或记忆。',
-        andy_leaving: 'Andy 仅支持一对一聊天，因此将离开这个聊天。你可以随时私信 Andy。'
+        now_group: app => `这里现在是群组。${app} 只会在被提及或收到回复时回答，并且不会使用任何人的个人资料或记忆。`,
+        andy_leaving: app => `${app} 仅支持一对一聊天，因此将离开这个聊天。你可以随时私信 ${app}。`,
+        groups_unavailable: app => `${app} 仅支持一对一聊天。请打开私聊。`,
+        direct_only_leaving: app => `${app} 仅支持一对一聊天，因此将离开这个聊天。你可以随时私信 ${app}。`
       },
       onboarding: {
         consent: (app: string) => `${app} 会接收你的姓名和你在此对话中分享的内容，以便回复你。`,
@@ -1188,7 +1196,7 @@ export const mobileChatCopy: Record<Locale, typeof phoneChatEn> = {
     appBot: {
       notice: {
         needs_setup: app => `${app} 尚未回覆，因為你還沒有開始。`,
-        needs_intake: app => `${app} 需要你的出生日期、時間和地點才能回答。`,
+        needs_intake: app => `${app} 需要你先提供一些資料才能回答。`,
         allowance_exhausted: app => `你已用完與 ${app} 的訊息額度。`,
         unverified_sender: app => `${app} 無法讀取這則訊息。請重新傳送。`,
         link_pending: app => `${app} 正在完成帳戶連結。請一分鐘後再傳送。`,
@@ -1202,10 +1210,12 @@ export const mobileChatCopy: Record<Locale, typeof phoneChatEn> = {
         unsupported_content: app => `${app} 目前只能讀取文字訊息。`,
         message_too_long: app => `這則訊息太長，${app} 無法讀取。請拆分後再傳送。`,
         cannot_read: app => `${app} 無法讀取這則訊息。請更新 Atum 後再傳送。`,
-        andy_group_declined: 'Andy 目前只支援一對一聊天。您可以在這裡私訊 Andy。',
+        andy_group_declined: app => `${app} 目前只支援一對一聊天。你可以在這裡私訊 ${app}。`,
         joined: app => `${app} 已加入群組。提及 @${app} 或回覆 ${app} 即可提問。${app} 只使用該訊息和您選擇引用的一則訊息。`,
-        now_group: '這裡現在是群組。Moon 只會在被提及或收到回覆時回答，並且不會使用任何人的星盤或記憶。',
-        andy_leaving: 'Andy 只支援一對一聊天，因此將離開這個聊天。你可以隨時私訊 Andy。'
+        now_group: app => `這裡現在是群組。${app} 只會在被提及或收到回覆時回答，並且不會使用任何人的個人資料或記憶。`,
+        andy_leaving: app => `${app} 只支援一對一聊天，因此將離開這個聊天。你可以隨時私訊 ${app}。`,
+        groups_unavailable: app => `${app} 只支援一對一聊天。請開啟私人聊天。`,
+        direct_only_leaving: app => `${app} 只支援一對一聊天，因此將離開這個聊天。你可以隨時私訊 ${app}。`
       },
       onboarding: {
         consent: (app: string) => `${app} 會接收你的姓名和你在此對話中分享的內容，以便回覆你。`,

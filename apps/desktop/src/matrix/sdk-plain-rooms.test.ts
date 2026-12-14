@@ -4150,6 +4150,29 @@ describe('a bot’s buttons in the person’s plain chat', () => {
       }
     })
 
+    it('believes a direct-only app’s leaving notice, and leaves a notice code it does not know as ordinary text', async () => {
+      const f = await room()
+      const fetchEvent = vi.spyOn(f.client, 'fetchRoomEvent')
+
+      for (const code of ['direct_only_leaving', 'groups_unavailable', 'andy_leaving', 'andy_group_declined', 'now_group']) {
+        fetchEvent.mockResolvedValueOnce(acmeNotice(code, null) as never)
+        await expect(f.sdk.command(acmeEvidence(false))).resolves.toEqual({
+          appId: acme,
+          kind: 'notice',
+          authenticated: true,
+          code,
+          action: null
+        })
+      }
+
+      // An unknown code yields no authenticated notice, so the chat shows the event's own body as
+      // ordinary text instead of translating a code this Atum cannot read.
+      for (const code of ['direct_only_joining', 'future_notice', '']) {
+        fetchEvent.mockResolvedValueOnce(acmeNotice(code, null) as never)
+        await expect(f.sdk.command(acmeEvidence(false))).resolves.toBeNull()
+      }
+    })
+
     it('gives a guest-enabled bot the same recovery actions Demoza has, and no other bot', async () => {
       const f = await room()
       const fetchEvent = vi.spyOn(f.client, 'fetchRoomEvent')

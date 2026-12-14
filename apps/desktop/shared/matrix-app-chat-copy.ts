@@ -24,7 +24,7 @@ const en = {
   ,openBot: (app: string) => `Open ${app}`
   ,sharedMemoryHint: (app: string) => `${app} remembers both conversations.`
   ,addBot: (app: string) => `Add ${app} to the group`
-  ,andyGroupNote: 'Andy chats one-on-one only. You can message Andy privately.'
+  ,andyGroupNote: (app: string) => `${app} chats one-on-one only. You can message ${app} privately.`
   ,askAbout: (app: string) => `Ask ${app} about this`
   ,quotePreview: (app: string) => `${app} will see this quoted message.`
   ,plainReplyHint: (app: string) => `${app} won't see the message you're replying to.`
@@ -75,7 +75,7 @@ const vi: Copy = {
   ,openBot: app => `Mở ${app}`
   ,sharedMemoryHint: app => `${app} nhớ cả hai cuộc trò chuyện.`
   ,addBot: app => `Thêm ${app} vào nhóm`
-  ,andyGroupNote: 'Andy chỉ trò chuyện riêng. Bạn có thể nhắn riêng cho Andy.'
+  ,andyGroupNote: (app: string) => `${app} chỉ trò chuyện riêng. Bạn có thể nhắn riêng cho ${app}.`
   ,askAbout: app => `Hỏi ${app} về tin này`
   ,quotePreview: app => `${app} sẽ thấy tin nhắn được trích dẫn này.`
   ,plainReplyHint: app => `${app} sẽ không thấy tin bạn đang trả lời.`
@@ -122,7 +122,7 @@ const ja: Copy = {
   ,openBot: app => `${app} を開く`
   ,sharedMemoryHint: app => `${app} は両方の会話を覚えています。`
   ,addBot: app => `${app} をグループに追加`
-  ,andyGroupNote: 'Andy は1対1のチャットのみ対応しています。Andy に直接メッセージできます。'
+  ,andyGroupNote: (app: string) => `${app} は1対1のチャットのみ対応しています。${app} に直接メッセージできます。`
   ,askAbout: app => `このメッセージについて ${app} に聞く`
   ,quotePreview: app => `${app} はこの引用したメッセージを確認します。`
   ,plainReplyHint: app => `${app} には返信先のメッセージは表示されません。`
@@ -169,7 +169,7 @@ const zh: Copy = {
   ,openBot: app => `打开 ${app}`
   ,sharedMemoryHint: app => `${app} 会记住这两段对话。`
   ,addBot: app => `将 ${app} 添加到群组`
-  ,andyGroupNote: 'Andy 目前仅支持一对一聊天。你可以私信 Andy。'
+  ,andyGroupNote: (app: string) => `${app} 目前仅支持一对一聊天。你可以私信 ${app}。`
   ,askAbout: app => `向 ${app} 询问这条消息`
   ,quotePreview: app => `${app} 将看到这条引用的消息。`
   ,plainReplyHint: app => `${app} 不会看到您正在回复的消息。`
@@ -216,7 +216,7 @@ const hant: Copy = {
   ,openBot: app => `開啟 ${app}`
   ,sharedMemoryHint: app => `${app} 會記住這兩段對話。`
   ,addBot: app => `將 ${app} 加入群組`
-  ,andyGroupNote: 'Andy 目前只支援一對一聊天。你可以私訊 Andy。'
+  ,andyGroupNote: (app: string) => `${app} 目前只支援一對一聊天。你可以私訊 ${app}。`
   ,askAbout: app => `向 ${app} 詢問這則訊息`
   ,quotePreview: app => `${app} 將看到這則引用的訊息。`
   ,plainReplyHint: app => `${app} 不會看到您正在回覆的訊息。`
