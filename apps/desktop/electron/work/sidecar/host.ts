@@ -25,6 +25,10 @@ import {
 import { parseWorkPetWritePatch, workPetErrorHostState } from '../../../shared/matrix-work-pet'
 import type { WorkRelayApprovalTarget } from '../../../shared/matrix-work-relay'
 import { WORK_LEARNING_CHANNEL } from '../../../shared/work-question'
+import {
+  COMPANY_WORK_CUSTODY_LOCKED_ERROR,
+  hasCompanyCustodyLock
+} from '../company/custody'
 import { writeFileDurably } from '../session/files'
 import type { WorkSessionPaths } from '../session/paths'
 import type { PinHost } from '../session/update'
@@ -91,6 +95,8 @@ interface WorkHostOptions {
   ready?(): void
   desktopUpdate?: () => WorkDesktopUpdateHandler | undefined
   canStart?(): boolean
+  /** Override for Company Work custody lock check; defaults to reading `~/.atum/cw/custody.json`. */
+  isCompanyCustodyLocked?(): boolean
   prepare?(signal: AbortSignal): Promise<void>
   account(): Account | undefined
   gatewayEnvironment(): Record<string, string>
@@ -114,6 +120,23 @@ interface WorkBinding {
   account: Account
   process: WorkSidecar
   resources: string
+}
+
+/**
+ * Isolated Company Work binding stored beside the personal binding in `WorkHost` (§4.3, §12).
+ * Never shares account credentials, bearer tokens, or personal proxy tokens with `WorkBinding`.
+ */
+export interface CompanyWorkHostBinding {
+  company: string
+  companyProject: string
+  designationId: string
+  designationEpoch: number
+  homeId: string
+  homePath: string
+  profileDigest: string
+  origin?: string
+  pid?: number
+  stop(): Promise<void>
 }
 
 function sameAccount(a: Account, b?: Account): boolean {
@@ -222,6 +245,7 @@ export const WORK_SETTINGS_EXIT_REPROBE_MS = [250, 500, 1000, 2000, 4000, 8000] 
 
 export class WorkHost {
   private binding?: WorkBinding
+  private companyBinding?: CompanyWorkHostBinding
   private backendToken?: string
   private view?: WorkOwnerView
   private viewStartedAt = 0
@@ -237,11 +261,50 @@ export class WorkHost {
     return this.binding?.process.current()
   }
 
+  currentCompanyBinding(): CompanyWorkHostBinding | undefined {
+    return this.companyBinding
+  }
+
+  companyCustodyLocked(): boolean {
+    return this.options.isCompanyCustodyLocked ? this.options.isCompanyCustodyLocked() : hasCompanyCustodyLock()
+  }
+
+  /**
+   * Attach an isolated company-mode Work binding beside the personal slot.
+   * Refuses if a personal binding is still active (strict mutual exclusion, no silent merge).
+   */
+  attachCompanyBinding(binding: CompanyWorkHostBinding): void {
+    if (this.binding) {
+      throw new Error('work_personal_teardown_required')
+    }
+
+    if (this.companyBinding && this.companyBinding.homeId !== binding.homeId) {
+      throw new Error('work_company_teardown_required')
+    }
+
+    this.companyBinding = binding
+  }
+
+  async stopCompanyBinding(): Promise<void> {
+    const active = this.companyBinding
+    this.companyBinding = undefined
+
+    if (active) {
+      await active.stop()
+    }
+  }
+
   pendingStart(): boolean {
     return this.binding?.process.pendingStart() ?? false
   }
 
   async start(input: WorkStartOptions): Promise<WorkIncarnation> {
+    // §4.3 / §4.4 Personal exclusion: strictly refuse Personal Work while company custody lock exists
+    // or a company binding is attached, regardless of which Atum account is signed in.
+    if (this.companyCustodyLocked() || this.companyBinding) {
+      throw new Error(COMPANY_WORK_CUSTODY_LOCKED_ERROR)
+    }
+
     const account = this.options.account()
 
     if (!account || existsSync(disabledMarker(account)) || this.closing || this.options.canStart?.() === false || !supported()) {
@@ -338,8 +401,12 @@ export class WorkHost {
     return this.closing
   }
 
-  /** Whether Work may run for the signed-in account: false with no account, or while its Work-off marker exists (§8.5). */
+  /** Whether Personal Work may run for the signed-in account: false with no account, company custody lock, or Work-off marker (§4.3, §8.5). */
   enabled(): boolean {
+    if (this.companyCustodyLocked() || this.companyBinding) {
+      return false
+    }
+
     const account = this.options.account()
 
     return account !== undefined && !existsSync(disabledMarker(account))

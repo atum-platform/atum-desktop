@@ -30,6 +30,7 @@ import type {
   ConsumerBrowserPrepareInput,
   ConsumerBrowserPrepareResult
 } from './browser/ipc'
+import type { MatrixCompanyWorkBridge } from './company-work/ipc'
 import type { DesktopLocale } from './desktop-locale'
 import type { MatrixExecutionPolicyBridge, MatrixExecutionPolicyView } from './execution-policy'
 import type { LookPackPublished, LookRoomAccountData } from './look-pack'
@@ -2448,6 +2449,8 @@ export interface MatrixUiBridge {
   work?: MatrixWorkBridge
   /** RD-7 Mobile Work v1 phone access & project classification settings bridge (shared/matrix-work-phone.ts). */
   workPhone?: MatrixWorkPhoneBridge
+  /** REQ-SPACE-WORK-SPLIT-01 Phase 2 Company Work host & cleanup bridge (shared/company-work/ipc.ts). */
+  companyWork?: MatrixCompanyWorkBridge
   companies?: MatrixCompanyBridge
   /**
    * Release B Company Desktop adapter (`src/matrix/company-desktop-adapter.ts`),

@@ -5,7 +5,7 @@ import { withLoopbackTimeout } from '../surface/provider-config'
 
 import type { SecretStore } from './t3-mcp-session'
 
-export type ManagedLinkConsumer = 'mcp' | 'phone'
+export type ManagedLinkConsumer = 'mcp' | 'phone' | 'company'
 
 /** Retain the existing SecretStore key so already-linked Work homes keep their custody across upgrades. */
 export const MANAGED_LINK_STORE_KEY = 't3-mcp-desktop-link'

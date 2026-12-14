@@ -318,6 +318,7 @@
     "shared/atum-proton-rewards.ts",
     "shared/account-recovery.ts",
     "shared/atum-company.ts",
+    "shared/company-work/*.ts",
     "shared/app-view",
     "shared/atum-office",
     "shared/browser",

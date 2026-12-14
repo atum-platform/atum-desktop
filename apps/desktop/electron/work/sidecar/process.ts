@@ -115,6 +115,108 @@ export function workRuntimeEnvironment(root: string, resources: string, shellPat
   }
 }
 
+/**
+ * Isolated environment for a Company Work sidecar (§4.3 P0-6):
+ * - NEVER inherits `CODEX_HOME`, `CLAUDE_CONFIG_DIR`, or `XDG_*`.
+ * - NEVER contains personal proxy keys, account bearer tokens, or phone door flags.
+ */
+export function companyWorkRuntimeEnvironment(companyHomeRoot: string, resources: string, shellPath = ''): Record<string, string> {
+  const macPath = process.platform === 'darwin' ? [join(homedir(), '.local', 'bin'), '/opt/homebrew/bin', '/usr/local/bin'] : []
+
+  return {
+    HOME: homedir(),
+    TMPDIR: tmpdir(),
+    ...(process.env.USER ? { USER: process.env.USER } : {}),
+    ...(process.env.LOGNAME ? { LOGNAME: process.env.LOGNAME } : {}),
+    ...(process.env.SHELL ? { SHELL: process.env.SHELL } : {}),
+    PATH: [...new Set([join(resources, 'work-runtime'), ...shellPath.split(':'), ...macPath, '/usr/bin', '/bin', '/usr/sbin', '/sbin'].filter(Boolean))].join(':'),
+    PYTHONPATH: join(resources, 'runtime', 'hermes-agent'),
+    LANG: 'en_US.UTF-8',
+    NO_PROXY: 'localhost,127.0.0.1,::1',
+    T3CODE_HOME: join(companyHomeRoot, 'server'),
+    T3CODE_TELEMETRY_ENABLED: 'false',
+    OTEL_SDK_DISABLED: 'true'
+  }
+}
+
+export interface CompanyWorkLaunchConfigInput {
+  companyHomeRoot: string
+  resources: string
+  companyId: string
+  companyProjectId: string
+  designationId: string
+  designationEpoch: number
+  homeId: string
+  companyProfile: Record<string, unknown>
+  companyProfileDigest: string
+  companyProxyBaseUrl: string
+  companyProxyKey: string
+  companyConnectorUrl: string
+  companyConnectorToken: string
+  mountDoor: boolean
+  shellPath?: string
+}
+
+/**
+ * Build the verified child start payload for Company Work (§4.3 P0-6):
+ * - Single `atum-managed` ACP provider instance pointing ONLY at the dedicated company proxy.
+ * - `planProviderDefaults` is strictly empty (`{}`).
+ * - Carries the mandatory company profile and designation metadata.
+ * - Never includes account bearer, personal proxy token, or `ATUM_WORK_PHONE_DOOR`.
+ */
+export function buildCompanyWorkStartConfig(input: CompanyWorkLaunchConfigInput): Record<string, unknown> {
+  const home = join(input.companyHomeRoot, 'server')
+  const cwd = join(input.companyHomeRoot, 'workspace')
+  const profile = join(input.companyHomeRoot, 'company-agent')
+  const python = join(input.resources, 'runtime', 'python', 'bin', 'python3.14')
+  const environment = companyWorkRuntimeEnvironment(input.companyHomeRoot, input.resources, input.shellPath ?? '')
+  const managedModel = { instanceId: ATUM_WORK_PROVIDER, model: ATUM_WORK_MODEL }
+
+  return {
+    lock: join(input.companyHomeRoot, 'sidecar.lock'),
+    settingsPath: join(home, 'userdata', 'settings.json'),
+    settings: {
+      ...WORK_REQUIRED_SERVER_SETTINGS,
+      defaultModelSelection: managedModel,
+      textGenerationModelSelection: managedModel,
+      providerInstances: { [ATUM_WORK_PROVIDER]: workProvider(python, profile) }
+    },
+    planProviderDefaults: {},
+    companyMode: {
+      enabled: true,
+      company: input.companyId,
+      companyProject: input.companyProjectId,
+      designationId: input.designationId,
+      designationEpoch: input.designationEpoch,
+      homeId: input.homeId,
+      mountDoor: input.mountDoor,
+      profile: input.companyProfile,
+      profileDigest: input.companyProfileDigest
+    },
+    managedModelAlias: ATUM_WORK_DEFAULT_ALIAS,
+    managedProvider: ATUM_WORK_PROVIDER,
+    gateway: {
+      ...environment,
+      OPENAI_BASE_URL: input.companyProxyBaseUrl,
+      OPENAI_API_KEY: input.companyProxyKey,
+      ATUM_MANAGED_MODEL_DEFAULT: ATUM_WORK_DEFAULT_ALIAS,
+      HERMES_HOME: profile
+    },
+    connectorToken: input.companyConnectorToken,
+    executable: join(input.resources, 'work-runtime', 't3'),
+    environment: {
+      ...environment,
+      ATUM_COMPANY_WORK_MODE: '1',
+      ATUM_COMPANY_WORK_DOOR: input.mountDoor ? '1' : '0',
+      ATUM_COMPANY_WORK_CONNECTOR_URL: input.companyConnectorUrl,
+      ATUM_COMPANY_WORK_DESIGNATION_ID: input.designationId,
+      ATUM_COMPANY_WORK_HOME_ID: input.homeId,
+      ATUM_COMPANY_WORK_PROFILE_DIGEST: input.companyProfileDigest
+    },
+    cwd
+  }
+}
+
 export function workAuthoringEnvironment(resources: string): Record<string, string> {
   const python = join(resources, 'runtime', 'python', 'bin', 'python3.14')
   const authoring = join(resources, 'runtime', 'work-authoring')
