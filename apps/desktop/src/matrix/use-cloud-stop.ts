@@ -33,6 +33,8 @@ export interface MatrixCloudStop {
   refused: boolean
   /** Owner question events already released by Stop in this room, so stale banners stay quiet. */
   dismissedEvents: readonly string[]
+  /** The composer's question is still open. A settled line ends the mic hold, not the no-reply banner. */
+  awaiting: boolean
   stop(): void
 }
 
@@ -363,6 +365,7 @@ export function useMatrixCloudStop({
     stopped,
     refused,
     dismissedEvents,
+    awaiting: Boolean(unanswered && !matrixCloudStopSettled(messages, progressAgentId, unanswered.id)),
     stop
   }
 }

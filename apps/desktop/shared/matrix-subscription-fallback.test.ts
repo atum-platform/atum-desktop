@@ -160,6 +160,30 @@ describe('whether the agent’s latest reply fell back (the composer chip)', () 
 
     expect(matrixLatestAnswerFallback([{ id: '$a', sender: agent, own: false, answeredByFallback: fallback }], undefined)).toBeUndefined()
   })
+
+  // Owner 2026-12-14: the chip held steady while the agent answered; an interim remark is not the answer.
+  it('keeps the last turn’s state through the next turn’s interim remarks until its answer lands', () => {
+    const lastTurn = [
+      { id: '$q1', sender: '@owner:test', own: true },
+      { id: '$a1', sender: agent, own: false, answeredByFallback: fallback },
+      { id: '$q2', sender: '@owner:test', own: true }
+    ]
+
+    expect(matrixLatestAnswerFallback(lastTurn, agent)).toEqual(fallback)
+    expect(
+      matrixLatestAnswerFallback([...lastTurn, { id: '$i1', sender: agent, own: false, interim: true as const }], agent)
+    ).toEqual(fallback)
+    expect(
+      matrixLatestAnswerFallback(
+        [
+          ...lastTurn,
+          { id: '$i1', sender: agent, own: false, interim: true as const },
+          { id: '$a2', sender: agent, own: false }
+        ],
+        agent
+      )
+    ).toBeUndefined()
+  })
 })
 
 

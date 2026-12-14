@@ -56,6 +56,7 @@ import { parseBotApiMessage } from './app-bots/bot-api'
 import { $assistantCard, $assistantNameOverrides, openAssistantCard } from './assistant-card'
 import { ATUM_LINKS } from './atum-links'
 import { matrixChatCopy } from './chat-copy'
+import { chatMemoryStore } from './chat-memory-ui'
 import { matrixCheckInsCopy } from './check-ins-copy'
 import { companyPrivateCosRecipient } from './company-ai-sdk'
 import { $companyChannelOrder } from './company-chrome'
@@ -88,6 +89,7 @@ import { $matrixStoreHubRequest, $matrixStoreShelfRequest } from './store/top-up
 import { $teamSpaceIntent, type TeamSpaceHandOff } from './team-space/intents'
 import { clearCompanyPrivateCos } from './team-space/private-cos-store'
 import { runMatrixCommand } from './text-document-actions'
+import * as voiceRecording from './voice-note/recording'
 
 /** A chat's composer is named for who you write to ("Message Atum"); a thread's keeps the plain prompt. */
 const COMPOSER = /^Message /
@@ -3411,6 +3413,236 @@ describe('isolated Matrix composition', () => {
     expect(screen.queryByRole('button', { name: 'Record voice note' })).toBeNull()
   })
 
+  // Owner 2026-12-14: "the old mic button shows up and disappears repeatedly when agent starts answering".
+  // `sending` cleared at the server's acceptance, before the agent's first typing, so the mic came back for
+  // that gap and Stop took it away again. One turn now steps the mic aside exactly once.
+  it('keeps the cloud mic aside for one whole agent turn: no flash between Send, Stop, typing lapses and the answer', async () => {
+    const { emit, bridge } = fixture()
+    bridge.cloudAgent = vi.fn(async () => ({ state: 'stop_requested' as const })) as unknown as MatrixUiBridge['cloudAgent']
+    bridge.voice = { settings: vi.fn(), microphone: vi.fn(async () => false), transcribe: vi.fn(), speak: vi.fn() }
+    let accept!: (sent: { eventId: string; result: { state: 'published' } }) => void
+    bridge.sendAssistant = vi.fn(
+      () => new Promise<{ eventId: string; result: { state: 'published' } }>(resolve => (accept = resolve))
+    )
+    const sentAt = Date.now()
+    const earlier = [
+      { ...controlsState.messages[0]!, timestamp: sentAt - 10 },
+      { ...controlsState.messages[0]!, id: '$earlier-answer', sender: '@atum:test', own: false, body: 'Earlier answer', timestamp: sentAt - 5 }
+    ]
+    const question = { ...controlsState.messages[0]!, id: '$cloud-ask', body: 'Plan the trip', timestamp: sentAt }
+
+    const interim = {
+      ...question,
+      id: '$cloud-interim',
+      sender: '@atum:test',
+      own: false,
+      body: 'Checking flights first.',
+      timestamp: sentAt + 1,
+      interim: true as const
+    }
+
+    const answer = { ...question, id: '$cloud-answer', sender: '@atum:test', own: false, body: 'Here is the plan.', timestamp: sentAt + 2 }
+
+    const cloud: MatrixSnapshot = {
+      ...controlsState,
+      rooms: controlsState.rooms.map(each => ({ ...each, agentPrincipal: 'cloud-t' })),
+      messages: earlier,
+      agents: [
+        { principal: 'cloud-t', userId: '@atum:test', ready: false, isDefault: false, atumModel: true, hermes: 'unavailable', answering: 'cloud' }
+      ]
+    }
+
+    emit(cloud)
+    const composer = await screen.findByRole('textbox', { name: COMPOSER })
+    expect(await screen.findByRole('button', { name: 'Record voice note' })).toBeTruthy()
+    const mic: boolean[] = []
+    const look = () => mic.push(screen.queryByRole('button', { name: 'Record voice note' }) !== null)
+
+    fireEvent.change(composer, { target: { value: 'Plan the trip' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    await waitFor(() => expect(bridge.sendAssistant).toHaveBeenCalledOnce())
+    look()
+
+    // Record even a mount that disappears before act() returns.
+    const mounts: Node[] = []
+    const observer = new MutationObserver(records => {
+      for (const record of records) {
+        for (const node of record.addedNodes) {
+          if (node instanceof Element && (node.matches('[data-matrix-voice-note-start]') ||
+            node.querySelector('[data-matrix-voice-note-start]'))) {
+            mounts.push(node)
+          }
+        }
+      }
+    })
+    observer.observe(document.body, { childList: true, subtree: true })
+
+    // The server accepts the message; the agent has not begun yet.
+    await act(async () => accept({ eventId: '$cloud-ask', result: { state: 'published' } }))
+    await waitFor(() => expect((screen.getByRole('textbox', { name: COMPOSER }) as HTMLTextAreaElement).value).toBe(''))
+    look()
+    emit({ ...cloud, messages: [...earlier, question] })
+    look()
+
+    // Typing begins: Stop takes Send's slot.
+    emit({ ...cloud, messages: [...earlier, question], typing: ['@atum:test'] })
+    expect(await screen.findByRole('button', { name: 'Stop' })).toBeTruthy()
+    look()
+    // Typing lapses between deliveries and renews, around an interim remark.
+    emit({ ...cloud, messages: [...earlier, question], typing: [] })
+    look()
+    emit({ ...cloud, messages: [...earlier, question, interim], typing: ['@atum:test'] })
+    expect(await screen.findByText('Checking flights first.')).toBeTruthy()
+    look()
+    emit({ ...cloud, messages: [...earlier, question, interim], typing: [] })
+    look()
+    expect(screen.getByRole('button', { name: 'Stop' })).toBeTruthy()
+
+    // The answer lands: Send and the mic come back, once.
+    observer.disconnect()
+    expect(mounts).toHaveLength(0)
+    emit({ ...cloud, messages: [...earlier, question, interim, answer], typing: [] })
+    expect(await screen.findByRole('button', { name: 'Record voice note' })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Stop' })).toBeNull()
+    expect(mic).toEqual([false, false, false, false, false, false, false])
+  })
+
+  async function openCloudMic() {
+    const { emit, bridge } = fixture()
+    bridge.voice = { settings: vi.fn(), microphone: vi.fn(async () => true), transcribe: vi.fn(), speak: vi.fn() }
+    const cloud: MatrixSnapshot = {
+      ...controlsState,
+      rooms: controlsState.rooms.map(each => ({ ...each, agentPrincipal: 'cloud-t' })),
+      messages: [],
+      agents: [
+        { principal: 'cloud-t', userId: '@atum:test', ready: false, isDefault: false, atumModel: true, hermes: 'unavailable', answering: 'cloud' }
+      ]
+    }
+    const question = { ...controlsState.messages[0]!, id: '$sent', timestamp: Date.now() }
+    const answer = { ...question, id: '$answer', own: false, sender: '@atum:test', timestamp: question.timestamp + 1 }
+    const mic = () => screen.queryByRole('button', { name: 'Record voice note' })
+    const send = async (value: string) => {
+      fireEvent.change(screen.getByRole('textbox', { name: COMPOSER }), { target: { value } })
+      await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Send' })) })
+    }
+
+    emit(cloud)
+    await screen.findByRole('button', { name: 'Record voice note' })
+
+    return { bridge, emit, cloud, question, answer, mic, send }
+  }
+
+  it('releases the mic when the accepted question and its answer sync together', async () => {
+    const { emit, cloud, question, answer, mic, send } = await openCloudMic()
+    await send('Quick question')
+    expect(mic()).toBeNull()
+    emit({ ...cloud, messages: [question, answer] })
+    expect(mic()).toBeTruthy()
+  })
+
+  it('keeps the mic aside between saving an edit and the re-ask clearing its memory check', async () => {
+    const { bridge, emit, cloud, question, mic } = await openCloudMic()
+    emit({ ...cloud, messages: [{ ...question, id: '$original' }] })
+    let release!: () => void
+    const check = new Promise<void>(resolve => { release = resolve })
+    const authorize = vi.spyOn(chatMemoryStore, 'authorizeProtectedSend').mockImplementation(async ({ roomId }) => {
+      await check
+
+      return {
+        decision: 'release', accountKey: 'owner', roomId, generation: 1,
+        room: {
+          roomId, eligible: true, capability: { enforced: true }, state: 'excluded',
+          generation: 1, enforcement: 'confirmed', knowledgeBase: 'none'
+        }
+      }
+    })
+    vi.mocked(bridge.command).mockImplementation(async command => {
+      if (command.kind === 'edit') {
+        vi.spyOn(chatMemoryStore, 'needsProtectedSendGate').mockReturnValue(true)
+      }
+
+      return '$edit'
+    })
+    const box = screen.getByRole('textbox', { name: COMPOSER })
+    fireEvent.keyDown(box, { key: 'ArrowUp' })
+    await screen.findByRole('button', { name: 'Save' })
+    fireEvent.change(box, { target: { value: 'Changed question' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(authorize).toHaveBeenCalledOnce())
+    expect(bridge.sendAssistant).not.toHaveBeenCalled()
+    expect(mic()).toBeNull()
+    await act(async () => release())
+    expect(bridge.sendAssistant).toHaveBeenCalledOnce()
+    expect(mic()).toBeNull()
+  })
+
+  it('keeps the mic aside for a second send while only the first answer has synced', async () => {
+    const { bridge, emit, cloud, question, answer, mic, send } = await openCloudMic()
+    await send('First')
+    emit({ ...cloud, messages: [question] })
+    vi.mocked(bridge.sendAssistant).mockResolvedValueOnce({ eventId: '$next', result: { state: 'published' } })
+    await send('Second')
+    expect(bridge.sendAssistant).toHaveBeenCalledTimes(2)
+    emit({ ...cloud, messages: [question, answer] })
+    expect(mic()).toBeNull()
+    const next = { ...question, id: '$next', timestamp: answer.timestamp + 1 }
+    const notice = { ...answer, id: '$error', notice: true, replyTo: next.id, timestamp: next.timestamp + 1 }
+    emit({ ...cloud, messages: [question, answer, next, notice] })
+    expect(mic()).toBeTruthy()
+  })
+
+  it('leaves the mic usable after a rejected send and drops the hold on a room or account change', async () => {
+    const { bridge, emit, cloud, mic, send } = await openCloudMic()
+    vi.mocked(bridge.sendAssistant).mockRejectedValueOnce(new Error('matrix_send_failed'))
+    await send('Failed')
+    expect(bridge.sendAssistant).toHaveBeenCalledOnce()
+    expect(mic()).toBeTruthy()
+    await send('Accepted')
+    expect(mic()).toBeNull()
+    const other = { ...cloud.rooms[0]!, id: '!other:test' }
+    const switched = { ...cloud, rooms: [other], roomId: other.id }
+    emit(switched)
+    expect(mic()).toBeTruthy()
+    await send('Another')
+    expect(mic()).toBeNull()
+    emit({
+      ...switched,
+      identity: { userId: '@other:test', deviceId: 'OTHER' },
+      rooms: [{ ...other, participants: other.participants?.map(member =>
+        member.userId === '@owner:test' ? { ...member, userId: '@other:test' } : member) }]
+    })
+    expect(mic()).toBeTruthy()
+  })
+
+  it.each(['file', 'voice'])('holds the mic after an accepted %s alone and releases on a matching settled line', async kind => {
+    const { bridge, emit, cloud, mic, question, answer } = await openCloudMic()
+    vi.mocked(bridge.command).mockResolvedValue('$sent')
+    if (kind === 'file') {
+      const file = new File(['hello'], 'notes.txt')
+      Object.defineProperty(file, 'arrayBuffer', { value: async () => new TextEncoder().encode('hello').buffer })
+      fireEvent.change(screen.getByLabelText('Attach file (up to 20 MB)'), { target: { files: [file] } })
+      await waitFor(() => expect(document.querySelector('[data-matrix-staged-file]')).toBeTruthy())
+      fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    } else {
+      vi.stubGlobal('navigator', { userAgent: navigator.userAgent, mediaDevices: { getUserMedia: async () => ({}) } })
+      vi.spyOn(voiceRecording, 'startMatrixVoiceRecording').mockReturnValue({
+        cancel: vi.fn(), stop: vi.fn(), peaks: () => [],
+        result: Promise.resolve({ bytes: new Uint8Array([1]), duration: 1200, waveform: [32] })
+      })
+      fireEvent.click(mic()!)
+      fireEvent.click(await screen.findByRole('button', { name: 'Send voice note' }))
+    }
+    await waitFor(() => expect(bridge.command).toHaveBeenCalledWith(expect.objectContaining({ kind: 'attach' })))
+    await waitFor(() => expect(screen.getByRole('textbox', { name: COMPOSER })).toBeTruthy())
+    expect(document.querySelector('[data-matrix-staged-file]')).toBeNull()
+    expect(mic()).toBeNull()
+    emit({ ...cloud, messages: [{ ...question, attachment: true }, {
+      ...answer, notice: true, replyTo: question.id,
+      progress: { profile: 'atum.agent-turns/1.3', scope: 'owner_private', phase: 'settled', kind: 'settled', revision: 2 }
+    }] })
+    expect(mic()).toBeTruthy()
+  })
+
   it('stops a running cloud reply with the owner event the turn answers', async () => {
     const { emit, bridge } = fixture()
     const cloudAgent = vi.fn(async () => ({ state: 'stop_requested' as const }))
@@ -4046,6 +4278,7 @@ describe('isolated Matrix composition', () => {
 
     it('clears Stopping the moment S2 sends m.typing false and the settled progress edit', async () => {
       const { emit, bridge } = fixture()
+      bridge.voice = { settings: vi.fn(), microphone: vi.fn(), transcribe: vi.fn(), speak: vi.fn() }
       bridge.cloudAgent = vi.fn(async () => ({ state: 'stop_requested' as const })) as unknown as MatrixUiBridge['cloudAgent']
 
       emit(cloud)
@@ -4060,6 +4293,7 @@ describe('isolated Matrix composition', () => {
 
       emit({ ...cloud, typing: [], messages: [question, settled] })
       await waitFor(() => expect(screen.queryByRole('button', { name: /^Stop/u })).toBeNull())
+      expect(screen.getByRole('button', { name: 'Record voice note' })).toBeTruthy()
       expect(screen.queryByText(refusedCopy)).toBeNull()
       expect(screen.getByRole('button', { name: 'Send' })).toBeTruthy()
     })

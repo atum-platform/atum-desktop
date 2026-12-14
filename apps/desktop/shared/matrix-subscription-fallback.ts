@@ -238,11 +238,12 @@ export function matrixFoldSubscriptionFallbacks<T extends FoldLine>(
 /**
  * The fallback that answered the agent's latest reply, for the composer's chip: undefined once a
  * later reply came from the chosen plan. Reads the raw transcript (the notice follows its answer)
- * or a folded one (the answer carries `answeredByFallback`). Working lines and switch lines are not
- * replies and are skipped.
+ * or a folded one (the answer carries `answeredByFallback`). Working lines, switch lines and interim
+ * remarks (agent-turns/1.4) are not replies and are skipped: a turn's mid-answer remark must not
+ * flicker the chip's last-turn state off and back on before the turn's answer lands.
  */
 export function matrixLatestAnswerFallback(
-  messages: readonly (FoldLine & { progress?: unknown; transientRemoved?: unknown; redacted?: unknown })[],
+  messages: readonly (FoldLine & { progress?: unknown; transientRemoved?: unknown; redacted?: unknown; interim?: unknown })[],
   agent: string | undefined
 ): MatrixSubscriptionFallback | undefined {
   if (!agent) {
@@ -271,6 +272,7 @@ export function matrixLatestAnswerFallback(
       message.googleSwitch ||
       message.workConsentRequired ||
       message.progress ||
+      message.interim ||
       message.transientRemoved ||
       message.redacted
     ) {
