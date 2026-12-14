@@ -135,6 +135,7 @@ import {
   withoutPersonalAgent
 } from '../../shared/matrix-assistant-room'
 import { matrixCompanyBoardCopy } from '../../shared/matrix-company-board-copy'
+import { matrixCompanyBotCopy } from '../../shared/matrix-company-bot-copy'
 import {
   isCompanyConversationRoom,
   isTeamSpaceRoom,
@@ -607,6 +608,8 @@ import {
 } from './team-space/channel-chrome'
 import { ChannelIntroFor } from './team-space/channel-intro'
 import { $companyChannels } from './team-space/channels-store'
+import { CompanyBotDmIntro } from './team-space/company-bot-dm-intro'
+import { useCompanyBotLabel, useCompanyBotName } from './team-space/company-bot-store'
 import {
   ConversationFaceFor,
   ConversationMenu,
@@ -649,14 +652,13 @@ import {
   THREAD_SUMMARY_FACES_MAX
 } from './team-space/message-parts'
 import { PinnedMessageMarker, PinnedMessagesButton, PinnedMessagesPanel } from './team-space/pinned-panel'
-import { PrivateCosFaceFor, PrivateCosMenu, usePrivateCosName } from './team-space/private-cos-chrome'
+import { CompanyBotNameFor, PrivateCosFaceFor, PrivateCosMenu, usePrivateCosName } from './team-space/private-cos-chrome'
 import {
   $companyPrivateCos,
   companyPrivateCosBoundRoomId,
   companyPrivateCosRoom
 } from './team-space/private-cos-store'
 import { teamSpaceReplyActions } from './team-space/reply-target'
-import { teamSpaceRevampCopy } from './team-space/revamp-copy'
 import { useSavedMessagesCopy } from './team-space/saved-messages-copy'
 import { scheduleAttempts } from './team-space/scheduled-attempt'
 import { useScheduledPostsBridge } from './team-space/scheduled-availability'
@@ -2652,10 +2654,13 @@ function MatrixComposer({
     room.name?.trim() || copy.placeholder
   )
 
+  // The company bot's private chat names the bot as its owner named it (C-03 "Message {bot}").
+  const privateCosBotName = useCompanyBotName(teamSpaceAccountKey(snapshot.identity), room.companyPrivateCos?.companyId)
+
   const composerTarget = notesSelfRoom
     ? notesCopy.you
     : privateCos
-    ? teamSpaceRevampCopy(locale).privateChiefOfStaff
+    ? privateCosBotName
     : room.assistant
     ? assistantName
     : companyChannel
@@ -2666,6 +2671,8 @@ function MatrixComposer({
 
   const composerPrompt = threadRootId
     ? matrixThreadCopy(locale).reply
+    : privateCos
+      ? matrixCompanyBotCopy(locale).composerPlaceholder(privateCosBotName)
     : composerTarget
       ? copy.messageTo(composerTarget)
       : copy.placeholder
@@ -5856,7 +5863,7 @@ function MatrixThreadDetail({
     companyChannelPresentationBinding(room, companyAI, companyAIFresh)
   )
 
-  const companyName = companyAI?.agent.displayName ?? matrixCompanyBoardCopy(locale).chiefOfStaff
+  const companyName = useCompanyBotLabel(companyAIAccount, room.companyChannel?.companyId, companyAI?.agent.displayName)
   const companyTurns = companyTurnMemory(companyAIAccount)
 
   const admitted = useMemo(
@@ -6769,7 +6776,7 @@ function Conversation({
     privateCosPresentationBinding(privateCosRecords[privateCosRecordKey], room)
   )
 
-  const privateCosName = usePrivateCosName()
+  const privateCosName = usePrivateCosName(teamSpaceAccountKey(snapshot.identity), room?.companyPrivateCos?.companyId)
   const companyRoomView = Boolean(room?.companyChannel) || isCompanyPrivateCosClaim(room)
   const companyTurns = companyTurnMemory(teamSpaceAccountKey(snapshot.identity))
 
@@ -7099,6 +7106,13 @@ function Conversation({
   const companyAI = room?.companyChannel
     ? companyStatuses[companySpaceScope(teamSpaceAccountKey(snapshot.identity), room.companyChannel.companyId)]
     : undefined
+
+  // A company channel's empty state offers to ask the bot by its canonical name.
+  const channelBotName = useCompanyBotLabel(
+    teamSpaceAccountKey(snapshot.identity),
+    room?.companyChannel?.companyId,
+    companyAI?.agent.displayName
+  )
 
   if (!room) {
     return <EmptyState className="m-auto p-8" description={copy.noRoomHelp} title={copy.noRoom} />
@@ -7484,7 +7498,7 @@ function Conversation({
                   ) : companyChannel ? (
                     <CompanyChannelEmptyState
                       accountKey={teamSpaceAccountKey(snapshot.identity)}
-                      assistant={companyAI?.agent.displayName ?? matrixCompanyBoardCopy(locale).chiefOfStaff}
+                      assistant={channelBotName}
                       assistantEnabled={companyAI ? companyAIAvailability(companyAI) === 'ready' : false}
                       onAsk={prompt => composer?.edit(prompt)}
                       room={room}
@@ -7513,6 +7527,9 @@ function Conversation({
                 leading={
                   firstRunHere || firstRunSkippedHere ? firstRunCard : companyChannel && snapshot.historyStart && snapshot.roomId === room.id ? (
                     <ChannelIntroFor accountKey={teamSpaceAccountKey(snapshot.identity)} room={room} />
+                  ) : room.companyPrivateCos && isCompanyPrivateCosClaim(room) && snapshot.historyStart && snapshot.roomId === room.id ? (
+                    // The company bot's private chat opens on its client-drawn intro (C-05 – C-07), never a posted welcome.
+                    <CompanyBotDmIntro accountKey={teamSpaceAccountKey(snapshot.identity)} companyId={room.companyPrivateCos.companyId} />
                   ) : defaultAssistantChat && snapshot.historyStart && snapshot.roomId === room.id && !snapshot.firstRunGreetingReplyId ? (
                     // The primary assistant's Connections stay at the start of its chat once it has messages (owner 11-27).
                     <FirstRunConnections {...firstRunConnectionsFacts} />
@@ -11421,7 +11438,12 @@ function MatrixAccountView({
                                 notesSelfBound ? (
                                   matrixTeamSpaceCopy(locale).you
                                 ) : isCompanyPrivateCosClaim(room) ? (
-                                  <span data-matrix-private-cos-title>{teamSpaceRevampCopy(locale).privateChiefOfStaff}</span>
+                                  <span data-matrix-private-cos-title>
+                                    <CompanyBotNameFor
+                                      accountKey={teamSpaceAccountKey(snapshot.identity)}
+                                      companyId={room.companyPrivateCos?.companyId}
+                                    />
+                                  </span>
                                 ) : isCompanyConversationRoom(room) ? (
                                   <ConversationTitleFor
                                     accountKey={teamSpaceAccountKey(snapshot.identity)}

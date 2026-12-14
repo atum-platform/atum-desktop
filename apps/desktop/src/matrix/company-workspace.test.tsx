@@ -149,6 +149,8 @@ async function submitEmptyCompany(name: string) {
   const dialog = await screen.findByRole('dialog', { name: 'New company' })
   fireEvent.change(within(dialog).getByLabelText('Company name'), { target: { value: name } })
   fireEvent.click(within(dialog).getByRole('button', { name: 'Next' }))
+  // The optional company bot step, the logo, the description, then invitations (which finishes).
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Skip' }))
   fireEvent.click(within(dialog).getByRole('button', { name: 'Skip' }))
   fireEvent.click(within(dialog).getByRole('button', { name: 'Skip' }))
   fireEvent.click(within(dialog).getByRole('button', { name: 'Skip' }))
@@ -1739,7 +1741,7 @@ describe('private Chief of Staff locale retry', () => {
       </I18nProvider>
     )
 
-    fireEvent.click(await screen.findByRole('button', { name: 'Chief of Staff riêng' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Trợ lý Acme' }))
     await waitFor(() => expect(ensurePrivateCos).toHaveBeenCalledExactlyOnceWith(company.id, {
       schemaVersion: 1,
       requestId: expect.any(String),

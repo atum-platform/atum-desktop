@@ -58,6 +58,8 @@ async function ready(source: Platform, props: Parameters<typeof renderTeamSpace>
 async function finishCompanyDialog(dialog: HTMLElement, name: string) {
   fireEvent.change(within(dialog).getByLabelText('Company name'), { target: { value: name } })
   fireEvent.click(within(dialog).getByRole('button', { name: 'Next' }))
+  // The optional company bot step, the logo, the description, then invitations (which finishes).
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Skip' }))
   fireEvent.click(within(dialog).getByRole('button', { name: 'Skip' }))
   fireEvent.click(within(dialog).getByRole('button', { name: 'Skip' }))
   fireEvent.click(within(dialog).getByRole('button', { name: 'Skip' }))
@@ -186,6 +188,7 @@ describe('the company menu', () => {
     fireEvent.change(within(dialog).getByLabelText('Company name'), { target: { value: 'Delta Works' } })
     fireEvent.click(within(dialog).getByRole('button', { name: 'Next' }))
     fireEvent.click(within(dialog).getByRole('button', { name: 'Skip' }))
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Skip' }))
     fireEvent.change(within(dialog).getByPlaceholderText('What does this company do?'), {
       target: { value: 'Makes teamwork calmer.' }
     })
@@ -234,6 +237,8 @@ describe('the company menu', () => {
     const dialog = await screen.findByRole('dialog', { name: 'New company' })
     fireEvent.change(within(dialog).getByLabelText('Company name'), { target: { value: 'Delta Works' } })
     fireEvent.click(within(dialog).getByRole('button', { name: 'Next' }))
+    // The optional company bot step comes before the logo.
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Skip' }))
     fireEvent.change(dialog.querySelector('input[type="file"]')!, {
       target: { files: [new File([webp], 'logo.webp', { type: 'image/webp' })] }
     })

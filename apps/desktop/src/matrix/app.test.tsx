@@ -20517,7 +20517,7 @@ describe('Company AI honesty and Turn into task in a company channel', () => {
     })
 
     expect(working.querySelector('[data-matrix-progress-line]')?.textContent).toBe('Đang đọc bảng công việc.')
-    expect(working.getAttribute('aria-label')).toBe('Chief of Staff đang soạn tin…')
+    expect(working.getAttribute('aria-label')).toBe('Trợ lý Alpha đang soạn tin…')
     expect(view.container.querySelector('[data-matrix-message-id="$remark"]')).toBeTruthy()
 
     // A later message of the agent (another task's final, a Stop line) never clears this turn's line.
@@ -20656,7 +20656,7 @@ describe('Company AI honesty and Turn into task in a company channel', () => {
       return found!
     })
 
-    fireEvent.click(within(row).getByRole('button', { name: 'Private Chief of Staff' }))
+    fireEvent.click(within(row).getByRole('button', { name: 'Alpha Assistant' }))
     await waitFor(() => expect(command).toHaveBeenCalledWith({ kind: 'select', roomId: PRIVATE_ROOM }))
 
     emit({
@@ -20665,11 +20665,11 @@ describe('Company AI honesty and Turn into task in a company channel', () => {
       messages: [message('$greeting', 'Hi, I’m your Chief of Staff at Alpha.', { sender: COS })]
     })
 
-    const composer = await screen.findByRole('textbox', { name: 'Message Private Chief of Staff' })
+    const composer = await screen.findByRole('textbox', { name: 'Message Alpha Assistant' })
     await screen.findByText('Hi, I’m your Chief of Staff at Alpha.')
 
     const header = view.container.querySelector<HTMLElement>('[data-matrix-header-identity]')!
-    await waitFor(() => expect(header.querySelector('[data-matrix-private-cos-title]')?.textContent).toBe('Private Chief of Staff'))
+    await waitFor(() => expect(header.querySelector('[data-matrix-private-cos-title]')?.textContent).toBe('Alpha Assistant'))
     expect(header.querySelector('[data-matrix-private-cos-face]')).toBeTruthy()
     expect(header.textContent).not.toMatch(/Raymond|Chat ·/)
     expect(header.querySelector('[data-matrix-header-card]')).toBeNull()
@@ -20699,7 +20699,7 @@ describe('Company AI honesty and Turn into task in a company channel', () => {
         : room),
       messages: [message('$greeting', 'Hi, I’m your Chief of Staff at Alpha.', { sender: COS })]
     })
-    await screen.findByRole('textbox', { name: 'Message Private Chief of Staff' })
+    await screen.findByRole('textbox', { name: 'Message Alpha Assistant' })
     expect(view.container.querySelector('[data-matrix-header-identity]')!.textContent).not.toMatch(/Raymond|Chat ·/)
     expect(screen.queryByText(/not connected to your current assistant/)).toBeNull()
   })
