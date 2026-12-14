@@ -86,3 +86,50 @@ describe('links in a message someone sent', () => {
     expect(view.container.querySelector('a')).toBeNull()
   })
 })
+
+const OPERATING_FLOW_DIAGRAM = [
+  '           Founder (Local Resident)',
+  '                     |',
+  '      ┌──────────────┴──────────────┐',
+  '      ▼                             ▼',
+  '  Holding Co                    Operating Co',
+  '  (Equity)                      (Operations)'
+].join('\n')
+
+describe('preformatted plain-text and bare code blocks', () => {
+  it.each([
+    ['fenced text diagram', `Operating flow:\n\n\`\`\`text\n${OPERATING_FLOW_DIAGRAM}\n\`\`\``, false],
+    ['fenced plaintext diagram', `\`\`\`plaintext\n${OPERATING_FLOW_DIAGRAM}\n\`\`\``, false],
+    ['closed bare fence diagram', `\`\`\`\n${OPERATING_FLOW_DIAGRAM}\n\`\`\``, false],
+    ['streaming unclosed text diagram', `Operating flow:\n\n\`\`\`text\n${OPERATING_FLOW_DIAGRAM}`, true]
+  ])('renders %s inside a monospace CodeCard preserving exact whitespace', (_, markdown, isRunning) => {
+    const { view } = renderMessage(markdown, isRunning)
+
+    const codeCard = view.container.querySelector('[data-slot="code-card"]')
+    const codeEl = codeCard?.querySelector('pre code')
+
+    expect(codeCard).toBeTruthy()
+    expect(view.container.querySelector('.aui-prose-fence')).toBeNull()
+    expect(codeEl?.className).toContain('whitespace-pre')
+    expect(codeEl?.textContent).toBe(OPERATING_FLOW_DIAGRAM)
+    expect(view.container.textContent).not.toContain('text Founder')
+  })
+
+  it('keeps a multi-line plain text template inside a CodeCard', () => {
+    const template = [
+      'Subject: Invoice #1042',
+      'Attn: Alex Tran',
+      '100 Market Street, Suite 400',
+      'San Francisco, CA 94105'
+    ].join('\n')
+    const { view } = renderMessage(`\`\`\`text\n${template}\n\`\`\``)
+
+    const codeCard = view.container.querySelector('[data-slot="code-card"]')
+    const codeEl = codeCard?.querySelector('pre code')
+
+    expect(codeCard).toBeTruthy()
+    expect(view.container.querySelector('.aui-prose-fence')).toBeNull()
+    expect(codeEl?.className).toContain('whitespace-pre')
+    expect(codeEl?.textContent).toBe(template)
+  })
+})

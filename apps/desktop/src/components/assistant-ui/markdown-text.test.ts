@@ -317,4 +317,56 @@ describe('preprocessMarkdown', () => {
     expect(output).toContain('\\$5')
     expect(output).toContain('\\$10')
   })
+
+  it('preserves fenced text ASCII diagrams intact without prepending the language tag to prose', () => {
+    const diagram = [
+      '           Founder (Local Resident)',
+      '                     |',
+      '      ┌──────────────┴──────────────┐',
+      '      ▼                             ▼',
+      '  Holding Co                    Operating Co',
+      '  (Equity)                      (Operations)'
+    ].join('\n')
+    const input = ['Operating flow:', '', '```text', diagram, '```'].join('\n')
+
+    const output = preprocessMarkdown(input)
+
+    expect(output).toBe(input)
+    expect(output).toContain('```text\n' + diagram + '\n```')
+    expect(output).not.toContain('\ntext ')
+  })
+
+  it('preserves ASCII diagrams in closed bare fences, plaintext fences, and streaming fences', () => {
+    const diagram = [
+      '           Founder (Local Resident)',
+      '                     |',
+      '      ┌──────────────┴──────────────┐',
+      '      ▼                             ▼',
+      '  Holding Co                    Operating Co'
+    ].join('\n')
+
+    const bareClosed = ['```', diagram, '```'].join('\n')
+    const plaintextClosed = ['```plaintext', diagram, '```'].join('\n')
+    const streamingText = ['Operating flow:', '', '```text', diagram].join('\n')
+    const streamingBare = ['Operating flow:', '', '```', diagram].join('\n')
+
+    expect(preprocessMarkdown(bareClosed)).toBe(bareClosed)
+    expect(preprocessMarkdown(plaintextClosed)).toBe(plaintextClosed)
+    expect(preprocessMarkdown(streamingText)).toBe(streamingText)
+    expect(preprocessMarkdown(streamingBare)).toBe(streamingBare)
+  })
+
+  it('preserves multi-line plain text templates inside fenced text and closed bare blocks', () => {
+    const template = [
+      'Subject: Account confirmation',
+      'Hi Alex,',
+      'Your address is 100 Market Street, Suite 400.',
+      'Please reply to confirm.'
+    ].join('\n')
+    const textFence = ['```text', template, '```'].join('\n')
+    const bareClosedFence = ['```', template, '```'].join('\n')
+
+    expect(preprocessMarkdown(textFence)).toBe(textFence)
+    expect(preprocessMarkdown(bareClosedFence)).toBe(bareClosedFence)
+  })
 })

@@ -51,6 +51,19 @@ const MAX_HIGHLIGHT_CHARS = 150_000
 const MAX_HIGHLIGHT_LINES = 3_000
 const CHUNK_LINES = 200
 const EST_LINE_PX = 16
+const PLAIN_TEXT_LANGUAGES = new Set([
+  '',
+  'ascii',
+  'diagram',
+  'log',
+  'plain',
+  'plaintext',
+  'text',
+  'tree',
+  'tsv',
+  'txt',
+  'unknown'
+])
 
 export function exceedsHighlightBudget(code: string): boolean {
   if (code.length > MAX_HIGHLIGHT_CHARS) {
@@ -136,7 +149,7 @@ export const SyntaxHighlighter: FC<HermesSyntaxHighlighterProps> = ({
 
   const cleanLanguage = sanitizeLanguageTag(language || '')
   const label = cleanLanguage && cleanLanguage !== 'unknown' ? cleanLanguage : ''
-  const plain = defer || exceedsHighlightBudget(trimmed)
+  const plain = defer || PLAIN_TEXT_LANGUAGES.has(cleanLanguage) || exceedsHighlightBudget(trimmed)
 
   return (
     <CodeCard data-streaming={defer ? 'true' : undefined}>
@@ -157,7 +170,7 @@ export const SyntaxHighlighter: FC<HermesSyntaxHighlighterProps> = ({
       </CodeCardHeader>
       <CodeCardBody>
         <ExpandableBlock>
-          <Pre className="aui-shiki m-0 overflow-hidden bg-transparent p-0">
+          <Pre className="aui-shiki not-prose m-0 overflow-x-auto bg-transparent p-0">
             {plain ? (
               <PlainCode code={trimmed} />
             ) : (

@@ -1,6 +1,6 @@
 import { normalizeMathDelimiters } from '@assistant-ui/react-streamdown'
 
-import { isLikelyProseFence, sanitizeLanguageTag } from '@/lib/markdown-code'
+import { hasPreformattedSignals, isLikelyProseFence, sanitizeLanguageTag } from '@/lib/markdown-code'
 import { stripPreviewTargets } from '@/lib/preview-targets'
 
 const REASONING_BLOCK_RE = /<(think|thinking|reasoning|scratchpad|analysis)>[\s\S]*?<\/\1>\s*/gi
@@ -8,7 +8,6 @@ const PREVIEW_MARKER_RE = /\[Preview:[^\]]+\]\(#preview[:/][^)]+\)/gi
 
 const FENCE_LINE_RE = /^([ \t]*)(`{3,}|~{3,})([^\n]*)$/
 const EMPTY_FENCE_BLOCK_RE = /(^|\n)[ \t]*(?:`{3,}|~{3,})[^\n]*\n[ \t]*(?:`{3,}|~{3,})[ \t]*(?=\n|$)/g
-const CODE_FENCE_SPLIT_RE = /((?:```|~~~)[\s\S]*?(?:```|~~~))/g
 const INLINE_CODE_SPLIT_RE = /(`[^`\n]+`)/g
 const LATEX_DISPLAY_OPEN_LINE_RE = /^([ \t]*(?:>[ \t]*)*(?:(?:[-+*]|\d+[.)])[ \t]+)?[ \t]*)\\{1,2}\[[ \t]*\r?$/
 const LATEX_DISPLAY_CLOSE_LINE_RE = /^([ \t]*(?:>[ \t]*)*(?:(?:[-+*]|\d+[.)])[ \t]+)?[ \t]*)\\{1,2}\][ \t]*\r?$/
@@ -85,18 +84,20 @@ function scrubBacktickNoise(text: string): string {
     protectedRanges.push({ end: balancedFenceRe.lastIndex, start })
   }
 
-  const danglingCodeFenceRe = /(^|\n)[ \t]*(`{3,}|~{3,})([a-z0-9][a-z0-9+#-]{0,15})[ \t]*\n([\s\S]*)$/gi
+  const tailStart = protectedRanges.length ? protectedRanges[protectedRanges.length - 1].end : 0
+  const tail = text.slice(tailStart)
+  const danglingCodeFenceRe = /(^|\n)[ \t]*(`{3,}|~{3,})([a-z0-9][a-z0-9+#-]{0,15})?[ \t]*\n([\s\S]*)$/i
+  const danglingMatch = danglingCodeFenceRe.exec(tail)
 
-  while ((match = danglingCodeFenceRe.exec(text)) !== null) {
-    const start = match.index + match[1].length
-    const marker = match[2] || '```'
-    const info = match[3] || ''
-    const body = match[4] || ''
+  if (danglingMatch) {
+    const start = tailStart + danglingMatch.index + danglingMatch[1].length
+    const marker = danglingMatch[2] || '```'
+    const info = danglingMatch[3] || ''
+    const body = danglingMatch[4] || ''
+    const validTag = info ? Boolean(sanitizeLanguageTag(info)) : hasPreformattedSignals(body)
 
-    if (!hasCloseFenceLine(body, marker) && sanitizeLanguageTag(info) && !isLikelyProseFence(info, body)) {
+    if (!hasCloseFenceLine(body, marker) && validTag && !isLikelyProseFence(info, body, { closed: false })) {
       protectedRanges.push({ end: text.length, start })
-
-      break
     }
   }
 
@@ -335,8 +336,20 @@ function extend(out: string[], lines: string[]) {
   }
 }
 
+function isStandaloneLanguageTag(info: string): boolean {
+  const trimmed = info.trim()
+
+  if (!trimmed) {
+    return false
+  }
+
+  const first = trimmed.split(/\s+/, 1)[0] || ''
+
+  return trimmed === first && Boolean(sanitizeLanguageTag(first))
+}
+
 function pushProseFence(out: string[], indent: string, info: string, lines: string[]) {
-  if (info) {
+  if (info && !isStandaloneLanguageTag(info)) {
     out.push(`${indent}${info}`.trimEnd())
   }
 
@@ -438,7 +451,7 @@ function normalizeFenceBlocks(text: string): string {
         continue
       }
 
-      if (isLikelyProseFence(infoRaw, body)) {
+      if (isLikelyProseFence(infoRaw, body, { closed: false })) {
         pushProseFence(out, indent, infoRaw, bodyLines)
       } else if (isMathFence(language)) {
         // Streaming math fence — rewrite the language tag to "math".
@@ -457,7 +470,7 @@ function normalizeFenceBlocks(text: string): string {
       break
     }
 
-    if (isLikelyProseFence(infoRaw, body)) {
+    if (isLikelyProseFence(infoRaw, body, { closed: true })) {
       pushProseFence(out, indent, infoRaw, bodyLines)
       index = closeIndex + 1
 
@@ -488,21 +501,66 @@ function normalizeFenceBlocks(text: string): string {
   return out.join('\n')
 }
 
+function splitMarkdownFenceSegments(text: string): { isFence: boolean; text: string }[] {
+  const lines = text.split('\n')
+  const segments: { isFence: boolean; text: string }[] = []
+  let proseLines: string[] = []
+  let index = 0
+
+  const flushProse = () => {
+    if (proseLines.length > 0) {
+      segments.push({ isFence: false, text: proseLines.join('\n') })
+      proseLines = []
+    }
+  }
+
+  while (index < lines.length) {
+    const line = lines[index] || ''
+    const match = line.match(FENCE_LINE_RE)
+
+    if (!match) {
+      proseLines.push(line)
+      index += 1
+
+      continue
+    }
+
+    flushProse()
+
+    const marker = match[2] || '```'
+    const closeIndex = findClosingFence(lines, index, marker)
+
+    if (closeIndex === -1) {
+      segments.push({ isFence: true, text: lines.slice(index).join('\n') })
+
+      break
+    }
+
+    segments.push({ isFence: true, text: lines.slice(index, closeIndex + 1).join('\n') })
+    index = closeIndex + 1
+  }
+
+  flushProse()
+
+  return segments
+}
+
 export function preprocessMarkdown(text: string): string {
   const cleaned = text.replace(REASONING_BLOCK_RE, '').replace(PREVIEW_MARKER_RE, '')
   const scrubbed = scrubBacktickNoise(cleaned)
   const normalizedFences = normalizeFenceBlocks(scrubbed)
   const strippedEmptyFences = stripEmptyFenceBlocks(normalizedFences)
 
-  return strippedEmptyFences
-    .split(CODE_FENCE_SPLIT_RE)
-    .map(part => {
-      // Fence blocks pass through untouched.
-      if (/^(?:```|~~~)/.test(part)) {
-        return part
+  return splitMarkdownFenceSegments(strippedEmptyFences)
+    .map(segment => {
+      // Closed and streaming fence blocks pass through untouched.
+      if (segment.isFence) {
+        return segment.text
       }
 
-      // Whitespace-only segments (e.g. the `\n\n` between two adjacent
+      const part = segment.text
+
+      // Whitespace-only segments (e.g. the blank line between two adjacent
       // fences) must NOT go through stripPreviewTargets — its internal
       // .trim() would collapse them to '' and glue the surrounding
       // fences together, producing things like ``````math which the
@@ -526,6 +584,6 @@ export function preprocessMarkdown(text: string): string {
 
       return leading + transformed + trailing
     })
-    .join('')
+    .join('\n')
     .replace(/[ \t]+\n/g, '\n')
 }
