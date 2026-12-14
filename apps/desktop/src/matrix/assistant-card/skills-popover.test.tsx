@@ -65,6 +65,8 @@ describe("the assistant card's skills", () => {
     const list = window.document.querySelector<HTMLElement>('[data-assistant-card-skills-items]')!
     const rows = [...list.querySelectorAll('li')]
 
+    expect(list.tabIndex).toBe(0)
+    expect(list.getAttribute('aria-label')).toBe(trigger.getAttribute('aria-label'))
     expect(rows).toHaveLength(122)
     expect(rows[0]!.textContent).toBe('Code review')
     expect(rows.map(row => row.textContent)).toEqual(

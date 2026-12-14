@@ -23,6 +23,16 @@ height), and the list scrolled through slivers.
   case stay as separate rows.
 - No new copy.
 
+## Keyboard access
+
+In Chromium, Radix initially focused "Find more skills" and cycled Tab and Shift+Tab back to that button.
+Page Down and End left the list at the top, so keyboard users could only read the first few skills.
+The list now has a single tab stop and uses the trigger's localized label and count. Radix focuses the
+list on open, Chromium handles scrolling, Tab reaches the enabled action, and Escape returns to the trigger.
+The browser proof checks focus return, reopening with Enter, scrolling to the end and tabbing to the action.
+An additional 1024×360 check measured a 184px list with 28px rows. Page Down moved 161px and End reached
+3232px while the action stayed in place.
+
 ## Sibling audit
 
 `apps/desktop/src/matrix/**` was searched for a flex column with a max height that scrolls and holds truncated or

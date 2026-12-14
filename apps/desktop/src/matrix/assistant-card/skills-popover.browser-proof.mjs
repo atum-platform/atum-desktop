@@ -13,6 +13,7 @@
 //   - the list scrolls (its content is taller than the list) and a wheel scroll inside it moves the list,
 //     keeps the popover open and leaves the page behind where it was;
 //   - "Find more skills" stays inside the window, below the list, after scrolling to the end;
+//   - the keyboard can scroll the list, reach the action and return to the trigger;
 //   - the popover never runs off the window.
 // Writes a capture per scenario and exits non-zero on a miss.
 import { mkdirSync } from 'node:fs'
@@ -161,6 +162,24 @@ for (const scenario of scenarios) {
     `${name}: "Find more skills" is not pinned below the list inside the window`
   )
   await page.screenshot({ path: path.join(output, `${name}-end.png`) })
+
+  // Radix loops Tab inside the popover. Without a focusable list, only the action gets focus.
+  await page.keyboard.press('Escape')
+  await page.locator('[data-assistant-card-skills-list]').waitFor({ state: 'detached' })
+  await page.waitForFunction(() => document.activeElement?.hasAttribute('data-assistant-card-skills'))
+  await page.keyboard.press('Enter')
+  await page.waitForFunction(() => document.activeElement?.hasAttribute('data-assistant-card-skills-items'))
+  await page.keyboard.press('End')
+  await page.waitForFunction(() => {
+    const list = document.querySelector('[data-assistant-card-skills-items]')
+
+    return list && list.scrollTop > 0 && list.scrollTop + list.clientHeight >= list.scrollHeight - 1
+  })
+  await page.keyboard.press('Tab')
+  check(
+    await page.locator('[data-assistant-card-skills-list] button').evaluate(button => document.activeElement === button),
+    `${name}: Tab did not reach "Find more skills"`
+  )
 
   console.log(
     JSON.stringify({

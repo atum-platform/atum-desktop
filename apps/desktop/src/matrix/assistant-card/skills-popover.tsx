@@ -75,8 +75,10 @@ export function SkillsRow({
             max height, which squashed a 122-skill list into unreadable slivers. Rows keep their
             height and the list scrolls, without chaining the scroll to the page behind. */}
         <ul
+          aria-label={copy.skillsLabel(listed.length)}
           className="dt-portal-scrollbar max-h-64 min-h-0 overflow-y-auto overscroll-contain"
           data-assistant-card-skills-items
+          tabIndex={0}
         >
           {listed.map(skill => {
             const label = skillLabel(skill)
