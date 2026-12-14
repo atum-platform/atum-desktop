@@ -182,7 +182,7 @@ export class PersonalFloorRecoveryController {
       return true
     }
 
-    if (s.companyHost) {
+    if (s.companyHost || s.cutoffPending) {
       return false
     }
 
@@ -193,12 +193,33 @@ export class PersonalFloorRecoveryController {
     return s.acceptance === 'current' && s.routeEpoch >= s.minimumAcceptanceEpoch && !s.cutoffPending
   }
 
+  /** Erasing custody must never revive the pre-designation Personal acceptance. */
+  observeDesignation(deviceServiceId: string): void {
+    const previous = this.state?.deviceServiceId === deviceServiceId ? this.state : null
+    this.state = {
+      deviceServiceId,
+      routeEpoch: previous?.routeEpoch ?? 1,
+      minimumAcceptanceEpoch: previous?.minimumAcceptanceEpoch ?? null,
+      acceptance: 'none',
+      cutoffPending: true,
+      companyHost: true,
+      drainedBelowEpoch: null,
+      updatedAtMs: this.now()
+    }
+    this.persist(this.state)
+  }
+
   /**
    * Read the authoritative Personal floor from Platform (startup or after `409 fresh_acceptance_required`)
    * and persist it durably. Never lowers a stored `minimumAcceptanceEpoch`.
    */
   async refreshFloor(deviceServiceId: string): Promise<CompanyWorkFloorReadResponse> {
+    const before = this.state
     const reply = await readPersonalWorkFloor(this.options.callPlatform, deviceServiceId)
+    if (this.state !== before) {throw new Error('work_floor_changed')}
+    if (before?.deviceServiceId === deviceServiceId && before.companyHost && reply.minimumAcceptanceEpoch === null) {
+      throw new Error('work_floor_missing')
+    }
     const prevFloor =
       this.state?.deviceServiceId === deviceServiceId ? this.state.minimumAcceptanceEpoch : null
     const mergedFloor =
@@ -292,6 +313,7 @@ export class PersonalFloorRecoveryController {
     }
 
     const oldRouteEpoch = floor.routeEpoch
+    const draining = this.state
     let drained = false
 
     const needsDrain =
@@ -306,7 +328,9 @@ export class PersonalFloorRecoveryController {
     }
 
     const targetRouteEpoch = Math.max(oldRouteEpoch, minEpoch)
+    if (this.state !== draining) {throw new Error('work_floor_changed')}
     await hooks.setLocalRouteEpoch(targetRouteEpoch)
+    if (this.state !== draining) {throw new Error('work_floor_changed')}
 
     this.state = {
       deviceServiceId,
@@ -413,11 +437,11 @@ export function personalFloorStatePath(accountRoot: string): string {
 
 export const PersonalRouteStopReportSchema = z.strictObject({
   agentPrincipal: z.string().regex(COMPANY_WORK_UUID_RE),
-  requestId: z.string().min(1).max(256),
+  requestId: z.string().regex(/^[A-Za-z0-9_-]{22,64}$/u),
   routeEpochAtAdmit: z.number().int().min(1),
   agentGenerationAtAdmit: z.number().int().min(1),
-  scope: z.string().min(1).max(64),
-  outcome: z.string().min(1).max(64),
+  scope: z.enum(['agent', 'route']),
+  outcome: z.enum(['stopped', 'never_sent', 'nothing_started']),
   revocationId: z.number().int().min(1),
   settledAt: z.number().int().min(0)
 })
@@ -435,8 +459,9 @@ export const PersistedPersonalRouteJournalSchema = z.strictObject({
   routeEpoch: z.number().int().min(1).max(999_999_999),
   appliedSeq: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER),
   settledSeq: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER),
-  pendingSettlements: z.array(PersonalRouteStopReportSchema).max(512),
-  pendingCloses: z.array(PersonalRoutePendingCloseSchema).max(512),
+  pendingSettlements: z.array(PersonalRouteStopReportSchema),
+  pendingCloses: z.array(PersonalRoutePendingCloseSchema),
+  legacyOutboxId: z.number().int().nonnegative().optional(),
   updatedAtMs: z.number().int().min(0)
 })
 export type PersistedPersonalRouteJournal = z.infer<typeof PersistedPersonalRouteJournalSchema>
@@ -445,15 +470,13 @@ export function personalRouteJournalPath(accountRoot: string): string {
   return join(accountRoot, 'work', 'personal-route-journal.json')
 }
 
-function readLegacyRouteJournalSeed(accountRoot: string): {
-  routeEpoch: number
-  appliedSeq: number
-  settledSeq: number
-} {
+// The retired gate queued stop_report and mac_event atomically with the cutoff.
+// Import undelivered rows read-only. The cursor and queues share a durable write.
+function importLegacyOutbox(accountRoot: string, journal: PersistedPersonalRouteJournal): void {
   const dbPath = join(accountRoot, 'work', 'gate', 'ledger.sqlite')
 
   if (!existsSync(dbPath)) {
-    return { routeEpoch: 1, appliedSeq: 0, settledSeq: 0 }
+    return
   }
 
   let db: DatabaseSync | undefined
@@ -463,15 +486,29 @@ function readLegacyRouteJournalSeed(accountRoot: string): {
     const get = db.prepare('SELECT v FROM meta WHERE k = ?')
     const rawEpoch = Number((get.get('route_epoch') as { v?: unknown } | undefined)?.v)
     const rawApplied = Number((get.get('applied_seq') as { v?: unknown } | undefined)?.v)
-    const rawSettled = Number((get.get('settled_seq') as { v?: unknown } | undefined)?.v)
-
-    return {
-      routeEpoch: Number.isSafeInteger(rawEpoch) && rawEpoch >= 1 && rawEpoch <= 999_999_999 ? rawEpoch : 1,
-      appliedSeq: Number.isSafeInteger(rawApplied) && rawApplied >= 0 ? rawApplied : 0,
-      settledSeq: Number.isSafeInteger(rawSettled) && rawSettled >= 0 ? rawSettled : 0
+    if (Number.isSafeInteger(rawEpoch) && rawEpoch <= 999_999_999) {
+      journal.routeEpoch = Math.max(journal.routeEpoch, rawEpoch)
     }
-  } catch {
-    return { routeEpoch: 1, appliedSeq: 0, settledSeq: 0 }
+    if (Number.isSafeInteger(rawApplied)) {
+      journal.appliedSeq = Math.max(journal.appliedSeq, rawApplied)
+    }
+    if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='outbox'").get()) {return}
+
+    const rows = db.prepare(`SELECT id, kind, payload FROM outbox
+      WHERE id > ? AND delivered_at IS NULL AND kind IN ('stop_report', 'mac_event') ORDER BY id`)
+    for (const row of rows.iterate(journal.legacyOutboxId ?? 0)) {
+      const payload = JSON.parse(String(row.payload))
+      if (row.kind === 'stop_report') {
+        journal.pendingSettlements.push(PersonalRouteStopReportSchema.parse(payload))
+      } else if (payload.kind === 'agent_closed' || payload.kind === 'route_closed') {
+        journal.pendingCloses.push(PersonalRoutePendingCloseSchema.parse({
+          kind: payload.kind, at: payload.at,
+          ...(payload.kind === 'agent_closed'
+            ? { agentPrincipal: payload.agentPrincipal, agentGeneration: payload.agentGeneration } : {})
+        }))
+      }
+      journal.legacyOutboxId = Number(row.id)
+    }
   } finally {
     db?.close()
   }
@@ -504,7 +541,8 @@ export class PersonalRouteJournal {
   enqueueSettlement(report: PersonalRouteStopReport): void {
     const validated = PersonalRouteStopReportSchema.parse(report)
 
-    if (!this.state.pendingSettlements.some(item => item.requestId === validated.requestId)) {
+    if (!this.state.pendingSettlements.some(item => item.requestId === validated.requestId &&
+        item.agentPrincipal === validated.agentPrincipal)) {
       this.state = {
         ...this.state,
         pendingSettlements: [...this.state.pendingSettlements, validated],
@@ -535,11 +573,10 @@ export class PersonalRouteJournal {
     }
   }
 
-  clearSettledBatch(count: number, settledSeq: number): void {
+  clearSettledBatch(count: number): void {
     this.state = {
       ...this.state,
       pendingSettlements: this.state.pendingSettlements.slice(count),
-      settledSeq: Math.max(this.state.settledSeq, settledSeq),
       updatedAtMs: this.now()
     }
     this.persist()
@@ -578,33 +615,12 @@ export class PersonalRouteJournal {
   }
 
   private load(accountRoot: string): PersistedPersonalRouteJournal {
-    const seed = readLegacyRouteJournalSeed(accountRoot)
-
-    if (existsSync(this.filePath)) {
-      try {
-        const parsed = PersistedPersonalRouteJournalSchema.safeParse(JSON.parse(readFileSync(this.filePath, 'utf8')))
-
-        if (parsed.success) {
-          return {
-            ...parsed.data,
-            routeEpoch: Math.max(parsed.data.routeEpoch, seed.routeEpoch),
-            appliedSeq: Math.max(parsed.data.appliedSeq, seed.appliedSeq),
-            settledSeq: Math.max(parsed.data.settledSeq, seed.settledSeq)
-          }
-        }
-      } catch {
-        // Fall through to legacy seed.
-      }
-    }
-
-    return {
-      routeEpoch: seed.routeEpoch,
-      appliedSeq: seed.appliedSeq,
-      settledSeq: seed.settledSeq,
-      pendingSettlements: [],
-      pendingCloses: [],
-      updatedAtMs: this.now()
-    }
+    // A corrupt journal is not evidence that the outbox was empty.
+    const state = existsSync(this.filePath)
+      ? PersistedPersonalRouteJournalSchema.parse(JSON.parse(readFileSync(this.filePath, 'utf8')))
+      : { routeEpoch: 1, appliedSeq: 0, settledSeq: 0, pendingSettlements: [], pendingCloses: [], updatedAtMs: this.now() }
+    importLegacyOutbox(accountRoot, state)
+    return state
   }
 
   private persist(): void {
@@ -623,12 +639,18 @@ export type PersonalWorkRouteDrainOp =
 const SyncPageDrainSchema = z.object({
   deviceServiceId: z.string(),
   accountId: z.string(),
+  fromSeq: z.number().int().nonnegative(),
+  changes: z.array(z.object({
+    seq: z.number().int().positive(),
+    kind: z.enum(['agent_added', 'agent_removed', 'device_revoked'])
+  })),
   headSeq: z.number().int().min(0),
   hasMore: z.boolean()
 })
 
 const SyncAckDrainSchema = z.object({
   deviceServiceId: z.string(),
+  headSeq: z.number().int().nonnegative(),
   appliedSeq: z.number().int().min(0),
   settledSeq: z.number().int().min(0)
 })
@@ -720,11 +742,17 @@ export function createProductionPersonalFloorHooks(
           throw new Error('work_floor_sync_pull_invalid')
         }
 
-        journal.recordSyncApplied(parsedPage.data.headSeq)
-
-        if (!parsedPage.data.hasMore) {
-          break
+        const { fromSeq, headSeq, changes, hasMore } = parsedPage.data
+        let cursor = current.appliedSeq
+        if (fromSeq !== cursor || headSeq < cursor) {throw new Error('work_floor_sync_regression')}
+        for (const change of changes) {
+          if (change.seq <= cursor || change.seq > headSeq) {throw new Error('work_floor_sync_pull_invalid')}
+          cursor = change.seq
         }
+        if (hasMore && (cursor === fromSeq || cursor === headSeq)) {throw new Error('work_floor_sync_stalled')}
+        journal.recordSyncApplied(hasMore ? cursor : headSeq)
+        if (!hasMore) {break}
+        if (pageIndex === MAX_SYNC_PULL_DRAIN_PAGES - 1) {throw new Error('work_floor_sync_incomplete')}
       }
 
       // Step 2: Acknowledge cutoff at oldRouteEpoch (`work_sync_ack`).
@@ -740,7 +768,9 @@ export function createProductionPersonalFloorHooks(
         })
         const parsedAck = SyncAckDrainSchema.safeParse(rawAck)
 
-        if (!parsedAck.success || parsedAck.data.deviceServiceId !== deviceServiceId) {
+        if (!parsedAck.success || parsedAck.data.deviceServiceId !== deviceServiceId ||
+            parsedAck.data.appliedSeq !== current.appliedSeq || parsedAck.data.headSeq !== current.appliedSeq ||
+            parsedAck.data.settledSeq < current.settledSeq || parsedAck.data.settledSeq > current.appliedSeq) {
           throw new Error('work_floor_cutoff_ack_invalid')
         }
       }
@@ -772,8 +802,7 @@ export function createProductionPersonalFloorHooks(
           throw new Error('work_floor_settlements_invalid')
         }
 
-        const latestApplied = journal.snapshot().appliedSeq
-        journal.clearSettledBatch(batch.length, latestApplied)
+        journal.clearSettledBatch(batch.length)
         uploadedAnySettlements = true
       }
 
@@ -781,28 +810,34 @@ export function createProductionPersonalFloorHooks(
       const afterSettlements = journal.snapshot()
 
       if (uploadedAnySettlements || afterSettlements.settledSeq < afterSettlements.appliedSeq) {
-        journal.advanceSettledSeq(afterSettlements.appliedSeq)
-        const updated = journal.snapshot()
+        const updated = afterSettlements
         const rawAck = await options.callRoute('work_sync_ack', {
           deviceServiceId,
           accountId,
           appliedSeq: updated.appliedSeq,
-          settledSeq: updated.settledSeq,
+          settledSeq: updated.appliedSeq,
           routeEpoch: oldRouteEpoch,
           appliedAt: now()
         })
         const parsedAck = SyncAckDrainSchema.safeParse(rawAck)
 
-        if (!parsedAck.success || parsedAck.data.deviceServiceId !== deviceServiceId) {
+        if (!parsedAck.success || parsedAck.data.deviceServiceId !== deviceServiceId ||
+            parsedAck.data.appliedSeq !== updated.appliedSeq || parsedAck.data.headSeq !== updated.appliedSeq ||
+            parsedAck.data.settledSeq !== updated.appliedSeq) {
           throw new Error('work_floor_settled_ack_invalid')
         }
+        journal.advanceSettledSeq(updated.appliedSeq)
       }
 
       // Step 4: Report any pending agent closes and final `route_closed` at oldRouteEpoch (`work_mac_event`).
       const pendingCloses = journal.snapshot().pendingCloses
-      let reportedRouteClosed = false
+      let routeCloseAt = now()
 
       for (const closeEvent of pendingCloses) {
+        if (closeEvent.kind === 'route_closed') {
+          routeCloseAt = Math.max(routeCloseAt, closeEvent.at)
+          continue
+        }
         const rawEvent = await options.callRoute('work_mac_event', {
           deviceServiceId,
           accountId,
@@ -814,26 +849,24 @@ export function createProductionPersonalFloorHooks(
         })
         const parsedEvent = MacEventDrainSchema.safeParse(rawEvent)
 
-        if (!parsedEvent.success || parsedEvent.data.deviceServiceId !== deviceServiceId) {
+        if (!parsedEvent.success || parsedEvent.data.deviceServiceId !== deviceServiceId ||
+            parsedEvent.data.routeEpoch !== oldRouteEpoch) {
           throw new Error('work_floor_close_event_invalid')
-        }
-
-        if (closeEvent.kind === 'route_closed') {
-          reportedRouteClosed = true
         }
       }
 
-      if (!reportedRouteClosed) {
+      {
         const rawRouteClose = await options.callRoute('work_mac_event', {
           deviceServiceId,
           accountId,
           kind: 'route_closed',
           routeEpoch: oldRouteEpoch,
-          at: now()
+          at: routeCloseAt
         })
         const parsedRouteClose = MacEventDrainSchema.safeParse(rawRouteClose)
 
-        if (!parsedRouteClose.success || parsedRouteClose.data.deviceServiceId !== deviceServiceId) {
+        if (!parsedRouteClose.success || parsedRouteClose.data.deviceServiceId !== deviceServiceId ||
+            parsedRouteClose.data.routeEpoch !== oldRouteEpoch || parsedRouteClose.data.routeState !== 'closed') {
           throw new Error('work_floor_route_close_invalid')
         }
       }

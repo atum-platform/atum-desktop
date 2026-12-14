@@ -69,6 +69,7 @@ import {
   COMPANY_WORK_PROFILE_DIGEST_MISMATCH_ERROR,
   companyWorkHomePath,
   computeCompanyWorkProfileDigest,
+  hasCompanyCustodyLock,
   readAndVerifySignedCompanySyncContext,
   readCompanyCustodyLock,
   readPendingCompanyDesignate,
@@ -292,7 +293,7 @@ export class CompanyWorkHostRuntime {
     })
 
     this.connectorHandlers = createCompanyWorkConnectorHandlers({
-      isEnabled: () => this.isHostCapable(this.active?.company),
+      isEnabled: () => !this.disposed && this.hostMode === 'active' && this.isHostCapable(this.active?.company),
       runCeilingMicroProtons: options.runCeilingMicroProtons,
       getContext: () => this.hostContext(),
       jwks: this.jwksCache,
@@ -688,8 +689,6 @@ export class CompanyWorkHostRuntime {
         throw new Error('designate_invalid_reply')
       }
 
-      removePendingCompanyDesignate(this.homeDir)
-
       return await this.activateDesignation(parsedReply.data, {
         generation,
         homePath,
@@ -704,7 +703,7 @@ export class CompanyWorkHostRuntime {
       // §4.2: A refused first designation clears pending replay state and removes an empty unconfirmed home.
       // An uncertain response (network/5xx after submit) preserves pending-designate.json & home for replay.
       const status = (error as { status?: number } | null)?.status
-      if ((!submitted || (status && status >= 400 && status < 500)) &&
+      if (!replayingPending && (!submitted || (status && status >= 400 && status < 500)) &&
           readCompanyCustodyLock(this.homeDir).status === 'absent') {
         removePendingCompanyDesignate(this.homeDir)
         try {
@@ -865,8 +864,6 @@ export class CompanyWorkHostRuntime {
       throw new Error('designate_invalid_reply')
     }
 
-    removePendingCompanyDesignate(this.homeDir)
-
     return await this.activateDesignation(parsedReply.data, {
       generation,
       homePath,
@@ -980,7 +977,9 @@ export class CompanyWorkHostRuntime {
 
     const parsed = CompanyWorkHostStatementSetResponseSchema.safeParse(raw)
 
-    if (!parsed.success) {
+    if (!parsed.success || parsed.data.designationId !== a.id || parsed.data.designationEpoch !== a.epoch ||
+        parsed.data.deviceServiceId !== device.deviceServiceId || parsed.data.enrollmentEpoch !== device.enrollmentEpoch ||
+        parsed.data.environmentId !== a.environmentId) {
       throw new Error('host_statement_set_invalid_reply')
     }
 
@@ -1001,7 +1000,13 @@ export class CompanyWorkHostRuntime {
       return this.syncInFlight
     }
 
-    const run = this.executeSync().finally(() => {
+    const run = this.executeSync().catch(async error => {
+      // A failed link or statement on restart must not leave a mounted door behind.
+      if (this.hostMode !== 'active' && this.connectorServer && this.syncInFlight === run) {
+        await this.cleanup.sealLocally()
+      }
+      throw error
+    }).finally(() => {
       if (this.syncInFlight === run) {
         this.syncInFlight = undefined
       }
@@ -1209,7 +1214,7 @@ export class CompanyWorkHostRuntime {
    * Strictly exempt from company rollout flag (Amendment R4-2).
    */
   async acceptPersonalFloor(): Promise<CompanyWorkPersonalFloorSummary> {
-    if (readCompanyCustodyLock(this.homeDir).status !== 'absent') {
+    if (hasCompanyCustodyLock(this.homeDir)) {
       throw Object.assign(new Error('company_host'), { status: 403, code: 'company_host' })
     }
 
@@ -1260,6 +1265,7 @@ export class CompanyWorkHostRuntime {
     switch (request.kind) {
       case 'hostStatus':
         await this.ensureCapabilitiesLoaded(true)
+        if (this.connectorServer && !this.isHostCapable(this.active?.company)) {await this.seal('work_off')}
 
         return this.snapshot(request.companyId)
 
@@ -1385,12 +1391,13 @@ export class CompanyWorkHostRuntime {
     return controller
   }
 
-  private async persistSignedSyncContextBestEffort(): Promise<void> {
+  private async persistSignedSyncContextBestEffort(required = false): Promise<void> {
     const a = this.active
     const device = this.options.deviceIdentity()
     const signer = this.options.deviceSigner()
 
     if (!a || !device || !signer) {
+      if (required) {throw new Error('company_work_sync_context_unavailable')}
       return
     }
 
@@ -1422,8 +1429,9 @@ export class CompanyWorkHostRuntime {
         signer,
         this.homeDir
       )
-    } catch {
+    } catch (error) {
       this.options.log?.('[atum-company-work] sync_context_persist_failed')
+      if (required) {throw error}
     }
   }
 
@@ -1677,19 +1685,17 @@ export class CompanyWorkHostRuntime {
       profileDigest: string
     }
   ): Promise<CompanyWorkHostSnapshot> {
-    // The platform has committed. A failed link or statement must leave this home in custody.
-    if (reply.resumed) {
-      this.requireGeneration(local.generation)
-    }
-    const lock = writeCompanyCustodyLock({
+    // Pending designation already excludes Personal Work. Persist the signed context
+    // before replacing that recovery path with the committed custody lock.
+    this.requireGeneration(local.generation)
+    const lock = {
       company: reply.designation.company,
       companyProject: reply.designation.companyProject,
       designation: reply.designation.id,
       homeId: reply.designation.homeId,
-      state: 'sealed'
-    }, this.homeDir)
+      state: 'sealed' as const
+    }
     this.hostMode = 'sealed'
-    this.requireGeneration(local.generation)
     this.runGrants.dropAllGrants()
 
     const prevLinkEpoch = this.active?.homeId === reply.designation.homeId ? this.active.linkEpoch : 0
@@ -1719,15 +1725,22 @@ export class CompanyWorkHostRuntime {
       lastSyncAtMs: null,
       platformOffsetSec: 0
     }
-    await this.persistSignedSyncContextBestEffort()
-
     try {
+      // Keep the replay journal until both the custody lock and signed context are durable.
+      const device = this.options.deviceIdentity()
+      if (!device) {throw new Error('device_not_registered')}
+      this.personalFloorController()?.observeDesignation(device.deviceServiceId)
+      await this.persistSignedSyncContextBestEffort(true)
+      this.requireGeneration(local.generation)
+      writeCompanyCustodyLock(lock, this.homeDir)
+      removePendingCompanyDesignate(this.homeDir)
       await this.ensureConnectorAndProxyStarted()
       this.requireGeneration(local.generation)
       await this.ensureMountedCompanyChild(local.generation)
       this.requireGeneration(local.generation)
 
       const leased = await this.acquireOrRefreshCompanyLink(reply.designation.homeId, local.homePath)
+      this.requireGeneration(local.generation)
 
       if (leased) {
         endpoint = leased.endpoint
@@ -1759,6 +1772,7 @@ export class CompanyWorkHostRuntime {
 
     writeCompanyCustodyLock({ ...lock, state: 'active' }, this.homeDir)
     await this.persistSignedSyncContextBestEffort()
+    this.requireGeneration(local.generation)
     this.hostMode = 'active'
     this.startPeriodicTimers()
     this.scopeHub.bump('designation_epoch')
@@ -1830,13 +1844,19 @@ export class CompanyWorkHostRuntime {
   }
 
   private async executeSync(): Promise<CompanyWorkHostSyncResponse> {
-    const generation = this.generation
+    let generation = this.generation
+    await this.ensureCapabilitiesLoaded()
+    this.requireGeneration(generation)
     const a = this.active
     const device = this.options.deviceIdentity()
     const signer = this.options.deviceSigner()
 
     if (!a || !device || !signer) {
       throw Object.assign(new Error('host_unavailable'), { status: 503, code: 'host_unavailable' })
+    }
+    if (!this.isHostCapable(a.company) || !validateSystemPolicyForCompanyWork(this.options.systemPolicy?.()).allowed) {
+      await this.seal('work_off')
+      throw new Error('capability_off')
     }
 
     const bodyWithoutProof = {
@@ -1884,7 +1904,12 @@ export class CompanyWorkHostRuntime {
       }
 
       if (change.kind === 'member_erased' && change.seq > a.lastAppliedSeq) {
-        await this.applyMemberErasure(homePath, change.memberRef)
+        try {
+          await this.applyMemberErasure(homePath, change.memberRef)
+        } catch (error) {
+          if (this.generation === generation) {await this.seal('work_off')}
+          throw error
+        }
       }
     }
 
@@ -1892,8 +1917,13 @@ export class CompanyWorkHostRuntime {
     if (this.active !== a) {
       throw new Error('stale_binding')
     }
-    if (epochChanged) {
-      this.runGrants.dropAllGrants()
+    if (epochChanged && this.connectorServer) {
+      // A mounted child is bound to its launch epoch. Retire its reservations with
+      // the original proof context even when the intervening suspension was missed.
+      await this.stopActiveRuntimeResources('withdrawn', true)
+      generation += 1
+      this.requireGeneration(generation)
+      this.hostMode = 'sealed'
     }
     this.active = {
       ...a,
@@ -1908,6 +1938,7 @@ export class CompanyWorkHostRuntime {
       platformOffsetSec: reply.serverTime - localSec
     }
     await this.persistSignedSyncContextBestEffort()
+    this.requireGeneration(generation)
 
     if (reply.designation.state !== 'active') {
       // §9.3: Any state other than `active` seals immediately (drops grants, stops server/proxy/connector).
@@ -1946,6 +1977,7 @@ export class CompanyWorkHostRuntime {
 
       if (!this.active.endpoint || this.options.acquireCompanyLinkForChild) {
         const leased = await this.acquireOrRefreshCompanyLink(a.homeId, homePath)
+        this.requireGeneration(generation)
 
         if (leased) {
           const nextLinkEpoch = leased.newLink ? this.active.linkEpoch + 1 : this.active.linkEpoch
@@ -1971,6 +2003,7 @@ export class CompanyWorkHostRuntime {
         this.homeDir
       )
       await this.persistSignedSyncContextBestEffort()
+      this.requireGeneration(generation)
       this.hostMode = 'active'
       this.startPeriodicTimers()
     }
@@ -2129,7 +2162,9 @@ export class CompanyWorkHostRuntime {
     this.stopRunWatchTimer()
   }
 
-  private async stopActiveRuntimeResources(closeReason: CompanyWorkRunCloseReason = 'host_shutdown'): Promise<void> {
+  private async stopActiveRuntimeResources(
+    closeReason: CompanyWorkRunCloseReason = 'host_shutdown', duringSync = false
+  ): Promise<void> {
     // Capture active runs, unsettled tickets, and host context BEFORE dropping grants so
     // terminal closure & settlement still reach Platform cleanly (never leaving runs open).
     const ctx = this.hostContext()
@@ -2142,7 +2177,8 @@ export class CompanyWorkHostRuntime {
     )
 
     this.generation += 1
-    this.syncInFlight = undefined
+    if (!duringSync) {this.syncInFlight = undefined}
+    this.hostMode = 'sealed'
     this.stopTimers()
     this.runGrants.dropAllGrants()
 
@@ -2206,6 +2242,7 @@ export class CompanyWorkHostRuntime {
         : Promise.resolve()
 
     await Promise.all([
+      this.runGrants.drainPendingOpens(),
       proxy ? proxy.stop().catch(() => undefined) : Promise.resolve(),
       connector ? connector.close().catch(() => undefined) : Promise.resolve(),
       this.options.stopCompanySidecar?.().catch(() => undefined) ?? Promise.resolve(),

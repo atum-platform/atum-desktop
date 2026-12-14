@@ -84,8 +84,11 @@ export function companyWorkHomePath(homeDir: string, homeId: string): string {
  * (e.g. `EACCES`), ensuring Personal Work is never admitted when custody state is uncertain.
  */
 export function hasCompanyCustodyLock(homeDir: string = homedir()): boolean {
-  const path = companyWorkCustodyLockPath(homeDir)
+  return custodyFilePresent(companyWorkCustodyLockPath(homeDir)) ||
+    custodyFilePresent(companyWorkPendingDesignatePath(homeDir))
+}
 
+function custodyFilePresent(path: string): boolean {
   try {
     lstatSync(path)
 
@@ -109,7 +112,7 @@ export function hasCompanyCustodyLock(homeDir: string = homedir()): boolean {
 export function readCompanyCustodyLock(homeDir: string = homedir()): CompanyWorkCustodyReadResult {
   const path = companyWorkCustodyLockPath(homeDir)
 
-  if (!hasCompanyCustodyLock(homeDir)) {
+  if (!custodyFilePresent(path)) {
     return { status: 'absent' }
   }
 
@@ -361,17 +364,19 @@ export function companyWorkPendingDesignatePath(homeDir: string = homedir()): st
 export function readPendingCompanyDesignate(homeDir: string = homedir()): CompanyWorkPendingDesignate | null {
   const filePath = companyWorkPendingDesignatePath(homeDir)
 
+  if (!custodyFilePresent(filePath)) {return null}
   try {
     if (!lstatSync(filePath).isFile()) {
-      return null
+      throw new Error('pending_designation_invalid')
     }
 
     const parsed = CompanyWorkPendingDesignateSchema.safeParse(JSON.parse(readFileSync(filePath, 'utf8')))
 
-    return parsed.success ? parsed.data : null
+    if (parsed.success) {return parsed.data}
   } catch {
-    return null
+    // Never overwrite an unreadable, potentially committed designation.
   }
+  throw new Error('pending_designation_invalid')
 }
 
 export function writePendingCompanyDesignate(

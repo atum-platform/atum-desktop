@@ -1803,6 +1803,7 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
   })
 
   const launchCompanyWorkChild = deps.companyWorkLaunchRuntime ?? startCompanyWorkRuntime
+  let companyQuitPlatform: DeviceServicePlatformOptions | undefined
 
   const companyWorkRuntime = new CompanyWorkHostRuntime({
     isEnabled: deps.companyWorkEnabled,
@@ -1869,6 +1870,11 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
           })
         },
     callPlatform: async (operation, body) => {
+      // Electron tears down the account concurrently with Work. Use the captured
+      // owner scope only for the terminal reports already owed at quit.
+      if (companyQuitPlatform && (operation === 'company_work_run_close' || operation === 'company_work_ticket_settle')) {
+        return deviceServiceCall(companyQuitPlatform)(operation, body)
+      }
       const endpoint = deps.deviceServicesEndpoint()
 
       if (!endpoint) {
@@ -1992,6 +1998,11 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
       } finally {
         preparingCompanyHost = false
       }
+    }
+    if (request.kind === 'drainPersonalFloor' && companyWorkRuntime.personalFloorBlocked()) {
+      // A refusal can race the asynchronous Personal teardown. Never acknowledge
+      // a durable cutoff until the old host has actually stopped.
+      await host.stop()
     }
     return companyWorkRuntime.handleIpcRequest(request)
   })
@@ -2528,9 +2539,17 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
         (host.current() || t3Mcp.isPublished(mcpStore(bound), deviceServiceId))
       )
       // Snapshot the bearer synchronously before Electron's quit teardown closes the account and advances generation.
-      const quitBearer = hadLiveTunnel || phoneRuntime.hostStatement.current()
+      const companyEndpoint = companyWorkRuntime.mountedChild && deps.deviceServicesEndpoint()
+      const quitBearer = hadLiveTunnel || phoneRuntime.hostStatement.current() || companyEndpoint
         ? deps.bearer().catch(() => undefined)
         : undefined
+      if (companyEndpoint && scope && quitBearer) {
+        companyQuitPlatform = {
+          ...deviceOptions(companyEndpoint, scope, undefined, quitBearer),
+          negotiateWorkFloor: false,
+          ...(deps.companyWorkFetch ? { fetch: deps.companyWorkFetch } : {})
+        }
+      }
       phoneClearBearer = quitBearer
       signOutFence = undefined
       const phoneDispose = phoneRuntime.dispose()
@@ -2545,6 +2564,7 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
       modelKeys.forget()
 
       await Promise.all([compileCache.stop(), lifecycle.quit(), phoneDispose, companyWorkDispose])
+      companyQuitPlatform = undefined
       phoneClearBearer = undefined
     },
     eraseAccount: async target => {

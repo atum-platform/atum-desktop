@@ -236,13 +236,15 @@ export async function readCompanyChildIdentity(input: {
     throw new Error('company_work_environment_unavailable')
   }
 
-  const body = (await response.json()) as {
+  const body = (await response.json().catch(() => null)) as {
     environmentId?: unknown
     environmentKeyPem?: unknown
     environmentPublicKeyPem?: unknown
     reportedProfileDigest?: unknown
     profileDigest?: unknown
-  }
+  } | null
+
+  if (!body) {throw new Error('company_work_environment_invalid')}
 
   const rawPem = typeof body.environmentKeyPem === 'string'
     ? body.environmentKeyPem
@@ -302,7 +304,8 @@ export async function countersignCompanyChildDigest(input: {
     throw new Error('company_work_countersign_unavailable')
   }
 
-  const body = (await response.json()) as { environmentSig?: unknown; signature?: unknown }
+  const body = (await response.json().catch(() => null)) as { environmentSig?: unknown; signature?: unknown } | null
+  if (!body) {throw new Error('company_work_countersign_invalid')}
   const sig = typeof body.environmentSig === 'string'
     ? body.environmentSig
     : typeof body.signature === 'string'
@@ -351,7 +354,12 @@ export async function notifyCompanyChildMemberErased(input: {
     throw new Error('company_work_erasure_failed')
   }
 
-  await response.body?.cancel().catch(() => undefined)
+  // Unsupported routes can return the Work HTML shell with HTTP 200. Only an
+  // explicit acknowledgement permits advancing the durable erasure cursor.
+  if (response.status !== 204) {
+    const receipt = await response.json().catch(() => null) as { ok?: unknown } | null
+    if (receipt?.ok !== true) {throw new Error('company_work_erasure_failed')}
+  }
 }
 
 /**

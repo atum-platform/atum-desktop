@@ -354,6 +354,18 @@ export function extractPlatformRefusal(error: unknown): { status: number; code: 
 
 export type CompanyWorkRunCloseReason = 'completed' | 'stopped' | 'failed' | 'withdrawn' | 'host_shutdown'
 
+// A child exit leaves no caller to retry a temporary transport failure. Reuse
+// the same terminal fact and idempotency key, signing a fresh proof per attempt.
+async function reportTerminalFact<T>(send: () => Promise<T>): Promise<T> {
+  try {
+    return await send()
+  } catch (error) {
+    const status = (error as { status?: number } | null)?.status
+    if (!(error instanceof TypeError) && !(status !== undefined && status >= 500)) {throw error}
+    return send()
+  }
+}
+
 export interface ActiveCompanyRunGrant {
   designationId: string
   designationEpoch: number
@@ -432,6 +444,11 @@ export class CompanyWorkRunGrantManager {
     this.grants.clear()
     this.terminalRuns.clear()
     this.lastInputs.clear()
+  }
+
+  /** Wait for already-submitted reservations, including compensating closes after seal. */
+  async drainPendingOpens(): Promise<void> {
+    await Promise.all(this.mutexTail.values())
   }
 
   /** Return current grant for `run`, waiting on any in-flight run-open mutex first (§7.3). */
@@ -560,7 +577,7 @@ export class CompanyWorkRunGrantManager {
       throw Object.assign(new Error('host_unavailable'), { status: 503, code: 'host_unavailable' })
     }
 
-    const execute = (async (): Promise<CompanyWorkRunCloseResponse> => {
+    const execute = reportTerminalFact(async (): Promise<CompanyWorkRunCloseResponse> => {
       const bodyWithoutProof = { reservationId, reason }
       const hostProof = await buildAndSignHostProof({
         op: 'company_work_run_close',
@@ -594,7 +611,7 @@ export class CompanyWorkRunGrantManager {
       }
 
       return parsed.data
-    })().finally(() => {
+    }).finally(() => {
       if (this.closeInFlight.get(reservationId) === execute) {
         this.closeInFlight.delete(reservationId)
       }
@@ -669,6 +686,11 @@ export class CompanyWorkRunGrantManager {
     }
 
     if (this.epochGeneration !== startEpochGen || this.terminalRuns.has(k)) {
+      // Platform may have created a wallet hold while the child was being retired.
+      // Never publish the late grant, but discharge the hold using the original binding.
+      if (parsed.data.state === 'open') {
+        await this.closeRun(parsed.data.reservationId, 'host_shutdown', ctx)
+      }
       throw new Error('host_suspended')
     }
 
@@ -796,7 +818,7 @@ export class CompanyWorkTicketSettlementManager {
     const nowMs = this.options.nowMs?.() ?? Date.now()
     const hostReportedAt = options.hostReportedAt ?? new Date(nowMs).toISOString().replace(/\.\d{3}Z$/u, 'Z')
 
-    const run = (async (): Promise<CompanyWorkTicketSettleResponse> => {
+    const run = reportTerminalFact(async (): Promise<CompanyWorkTicketSettleResponse> => {
       const bodyWithoutProof = {
         ticketId,
         hostReportedOutcome,
@@ -827,7 +849,7 @@ export class CompanyWorkTicketSettlementManager {
       this.redeemed.delete(ticketId)
 
       return parsed.data
-    })().finally(() => {
+    }).finally(() => {
       if (this.inFlight.get(ticketId) === run) {
         this.inFlight.delete(ticketId)
       }
@@ -1290,7 +1312,17 @@ export function createCompanyWorkConnectorHandlers(
           return { ok: false, status: 503, error: 'authority_unavailable' }
         }
 
-        options.ticketSettlements?.recordRedeemedTicket(parsedReply.data.ticketId, kind)
+        if (parsedReply.data.outcome !== 'abandoned') {
+          options.ticketSettlements?.recordRedeemedTicket(parsedReply.data.ticketId, kind)
+          const current = options.getContext()
+          if (!isEnabled() || current?.state !== 'active' || current.designationId !== ctx.designationId ||
+              current.designationEpoch !== ctx.designationEpoch || current.linkEpoch !== ctx.linkEpoch) {
+            await options.ticketSettlements?.settleTicket(parsedReply.data.ticketId, 'not_executed', {
+              contextOverride: ctx
+            })
+            return { ok: false, status: 403, error: 'host_suspended' }
+          }
+        }
 
         return {
           ok: true,

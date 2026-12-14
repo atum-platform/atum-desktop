@@ -41,6 +41,7 @@ import {
   writeCompanyCustodyLock
 } from './custody'
 import { CompanyWorkHostRuntime } from './host-runtime'
+import { countersignCompanyChildDigest, notifyCompanyChildMemberErased, readCompanyChildIdentity } from './local-child'
 import { PersonalFloorRecoveryController, personalFloorStatePath } from './personal-floor'
 import {
   COMPANY_WORK_GATEWAY_CLASS_HEADER,
@@ -146,6 +147,18 @@ afterEach(() => {
 })
 
 describe('D1-host: Custody lock, Personal exclusion & Company profile', () => {
+  it('refuses the HTML shell returned for unsupported company child routes, including erasure', async () => {
+    const child = {
+      origin: 'http://127.0.0.1:12345', localToken: 'test-only',
+      fetch: async () => new Response('<!doctype html>', { headers: { 'content-type': 'text/html' } })
+    }
+    await expect(readCompanyChildIdentity(child)).rejects.toThrow('company_work_environment_invalid')
+    await expect(countersignCompanyChildDigest({ ...child, digestSha256Hex: WORKSPACE_DIGEST }))
+      .rejects.toThrow('company_work_countersign_invalid')
+    await expect(notifyCompanyChildMemberErased({ ...child, memberRef: MEMBER_REF }))
+      .rejects.toThrow('company_work_erasure_failed')
+  })
+
   it('writes 0600 custody lock, blocks Personal Work across accounts, and fails closed on corrupt lock', async () => {
     const homeDir = makeTempDir('atum-cw-custody-')
     expect(hasCompanyCustodyLock(homeDir)).toBe(false)
@@ -293,6 +306,8 @@ describe('D1-host: Connector endpoints (/company-admission, /company-scope, /com
     let activeRunOpenInFlight = 0
     let maxConcurrentRunOpens = 0
     let runOpenCalls = 0
+    const lateCloses: unknown[] = []
+    let onSubmitted: (() => void) | undefined
     const seenNonces = new Set<string>()
 
     const scopeHub = new CompanyWorkScopeHub()
@@ -326,6 +341,13 @@ describe('D1-host: Connector endpoints (/company-admission, /company-scope, /com
       signer: () => hostKey.signer,
       nowSeconds: () => platformNowSec,
       callPlatform: async (op, body) => {
+        if (op === 'company_work_run_close') {
+          lateCloses.push(body)
+          return {
+            reservationId: body.reservationId, state: 'closing', callDeadline: '2026-12-14T01:15:00Z',
+            chargedMicroProtons: null, releasedMicroProtons: null, settledAt: null
+          }
+        }
         expect(op).toBe('company_work_run_open')
         const proof = (body.hostProof as { proof: { nonce: string }; signature: string }).proof
         expect(seenNonces.has(proof.nonce)).toBe(false)
@@ -333,6 +355,7 @@ describe('D1-host: Connector endpoints (/company-admission, /company-scope, /com
         activeRunOpenInFlight += 1
         maxConcurrentRunOpens = Math.max(maxConcurrentRunOpens, activeRunOpenInFlight)
         runOpenCalls += 1
+        onSubmitted?.()
         await new Promise(resolve => setTimeout(resolve, 25))
         activeRunOpenInFlight -= 1
 
@@ -686,6 +709,16 @@ describe('D1-host: Connector endpoints (/company-admission, /company-scope, /com
       expect((await queued).every(r => r.status === 'rejected')).toBe(true)
       expect(runOpenCalls).toBe(3)
       expect(runGrants.peekGrant(DESIGNATION_ID, 'run_cw_01')).toBeUndefined()
+      const submitted = new Promise<void>(resolve => {onSubmitted = resolve})
+      const late = expect(queue()).rejects.toThrow('host_suspended')
+      await submitted
+      runGrants.dropAllGrants()
+      await runGrants.drainPendingOpens()
+      await late
+      expect(lateCloses).toMatchObject([{
+        reservationId: 'cf111111-1111-4111-8111-a11111111111', reason: 'host_shutdown'
+      }])
+      expect(runGrants.listOpenRuns()).toEqual([])
     } finally {
       await server.close()
     }

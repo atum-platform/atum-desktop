@@ -19,6 +19,7 @@ import { createServer, type IncomingMessage, type RequestListener, type Server }
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 
 import type { IpcMainInvokeEvent } from 'electron'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -481,6 +482,7 @@ describe.skipIf(!PYTHON_BIN)('Production createMatrixWork composition (Blockers 
     let flagEnabled = false
     let capabilityMode: 'off' | 'malformed' | 'allowOnceTrue' | 'enabled' = 'enabled'
     let failFirstDesignateUncertain = true
+    let failProbe = false
     let committedDesignateRequestId: string | null = null
     let committedHomeId: string | null = null
     let committedEnvKeyPem: string | null = null
@@ -555,9 +557,9 @@ describe.skipIf(!PYTHON_BIN)('Production createMatrixWork composition (Blockers 
           reply(200, {
             deviceServiceId: body.deviceServiceId,
             routeEpoch: 1,
-            minimumAcceptanceEpoch: null,
-            acceptance: 'current',
-            cutoffPending: false,
+            minimumAcceptanceEpoch: committedHomeId ? 2 : null,
+            acceptance: committedHomeId ? 'none' : 'current',
+            cutoffPending: Boolean(committedHomeId),
             companyHost: Boolean(committedHomeId)
           })
 
@@ -722,6 +724,9 @@ describe.skipIf(!PYTHON_BIN)('Production createMatrixWork composition (Blockers 
     const realFetch = globalThis.fetch
     const routedFetch: typeof fetch = async (input, init) => {
       const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+      if (failProbe && url.endsWith('/atum/company/v1/local/identity')) {
+        return new Response(null, { status: 503 })
+      }
 
       if (url === 'https://relay.atumplatform.com/v1/client/environment-link-challenges') {
         return Response.json({ challenge: 'prod-challenge-01' })
@@ -866,6 +871,17 @@ describe.skipIf(!PYTHON_BIN)('Production createMatrixWork composition (Blockers 
 
       expect(existsSync(companyWorkPendingDesignatePath(homeDir))).toBe(true)
       expect(readCompanyCustodyLock(homeDir).status).toBe('absent')
+      expect(work1.enabled()).toBe(false)
+      const pending = readFileSync(companyWorkPendingDesignatePath(homeDir), 'utf8')
+      failProbe = true
+      await expect(ipc({
+        kind: 'designateHost', company: COMPANY_ID, companyProject: PROJECT_ID,
+        workProjectId: 'proj_company_01', workspaceDigest: WORKSPACE_DIGEST, rootDigest: ROOT_DIGEST,
+        custodyAttestation: COMPANY_WORK_CUSTODY_ATTESTATION
+      })).rejects.toThrow('company_work_environment_unavailable')
+      failProbe = false
+      expect(work1.enabled()).toBe(false)
+      expect(readFileSync(companyWorkPendingDesignatePath(homeDir), 'utf8')).toBe(pending)
 
       // 5. Idempotent replay succeeds with the EXACT same requestId & homeId, mounts REAL child, acquires link, publishes HostStatement, writes custody + signed sync-context!
       const designated = await ipc<CompanyWorkHostSnapshot>({
@@ -967,6 +983,15 @@ describe.skipIf(!PYTHON_BIN)('Production createMatrixWork composition (Blockers 
       expect(reactivated.designation?.epoch).toBe(2)
       expect(statementCount).toBe(3)
 
+      // A missed suspension still retires the old child and its immutable launch epoch.
+      const priorLaunches = readFileSync(childLogFile, 'utf8').trim().split('\n').length
+      syncEpoch = 3
+      const advanced = await ipc<CompanyWorkHostSnapshot>({ kind: 'syncHost' })
+      expect(advanced.designation?.epoch).toBe(3)
+      expect(readFileSync(childLogFile, 'utf8').trim().split('\n')).toHaveLength(priorLaunches + 1)
+      capabilityMode = 'off'
+      expect((await ipc<CompanyWorkHostSnapshot>({ kind: 'hostStatus', companyId: COMPANY_ID })).hostMode).toBe('suspended')
+
       // 10. CONFIRMED ERASURE -> deletes ONLY company home, removes custody.json & sync-context.json!
       const homePath = companyWorkHomePath(homeDir, committedHomeId!)
       expect(existsSync(homePath)).toBe(true)
@@ -986,6 +1011,7 @@ describe.skipIf(!PYTHON_BIN)('Production createMatrixWork composition (Blockers 
       expect(existsSync(homePath)).toBe(false)
       expect(existsSync(companyWorkCustodyLockPath(homeDir))).toBe(false)
       expect(existsSync(companyWorkSyncContextPath(homeDir))).toBe(false)
+      expect(work2.enabled()).toBe(false)
     } finally {
       await work2.quit()
     }
@@ -1006,26 +1032,36 @@ describe.skipIf(!PYTHON_BIN)('Production createMatrixWork composition (Blockers 
     const workPreload = join(userData, 'matrix-work-preload.js')
     writeFileSync(workPreload, '// preload\n', 'utf8')
 
-    // Seed real PersonalRouteJournal with pending settlement + agent_closed at epoch 7
+    // Upgrade from the retired gate's actual SQLite outbox, without pre-seeding the JSON journal.
     const accountRoot = workAccountRoot(userData, ACCOUNT_KEY)
-    const journal = new PersonalRouteJournal(accountRoot)
-    journal.setRouteEpoch(7)
-    journal.enqueueSettlement({
+    const gate = join(accountRoot, 'work', 'gate')
+    mkdirSync(gate, { recursive: true })
+    const db = new DatabaseSync(join(gate, 'ledger.sqlite'))
+    db.exec(`CREATE TABLE meta (k TEXT PRIMARY KEY, v TEXT NOT NULL);
+      INSERT INTO meta VALUES ('route_epoch','7'), ('applied_seq','10');
+      CREATE TABLE outbox (id INTEGER PRIMARY KEY, kind TEXT, payload TEXT, delivered_at INTEGER);`)
+    const enqueue = db.prepare('INSERT INTO outbox(kind,payload) VALUES (?,?)')
+    enqueue.run('mac_event', JSON.stringify({ kind: 'route_closed', routeEpoch: 7, at: 1_797_200_000_000 }))
+    enqueue.run('stop_report', JSON.stringify({
       agentPrincipal: AGENT_PRINCIPAL,
-      requestId: 'req-floor-settle-01',
+      requestId: 'wdXerh_MNHDw2Y71qqqc08',
       routeEpochAtAdmit: 7,
       agentGenerationAtAdmit: 1,
-      scope: 'owner',
+      scope: 'route',
       outcome: 'stopped',
       revocationId: 11,
       settledAt: 1_797_200_000_000
-    })
-    journal.enqueueClose({
+    }))
+    enqueue.run('mac_event', JSON.stringify({
       kind: 'agent_closed',
+      routeEpoch: 7,
       agentPrincipal: AGENT_PRINCIPAL,
       agentGeneration: 1,
       at: 1_797_200_000_100
-    })
+    }))
+    db.close()
+    const pulled: number[] = []
+    let refuseClose = true
 
     const opLog: { op: string; routeEpoch?: number; kind?: string; hasWorkGrant?: boolean }[] = []
     let floorState = {
@@ -1052,6 +1088,8 @@ describe.skipIf(!PYTHON_BIN)('Production createMatrixWork composition (Blockers 
 
       if (op === 'work_sync_pull') {
         opLog.push({ op, routeEpoch: Number(body.routeEpoch) })
+        const fromSeq = Number(body.appliedSeq)
+        pulled.push(fromSeq)
 
         return Response.json({
           deviceServiceId: body.deviceServiceId,
@@ -1060,8 +1098,9 @@ describe.skipIf(!PYTHON_BIN)('Production createMatrixWork composition (Blockers 
           fromSeq: Number(body.appliedSeq),
           headSeq: 12,
           entitled: [],
-          changes: [],
-          hasMore: false
+          changes: fromSeq < 12 ? [{ seq: fromSeq + 1, kind: 'agent_removed', scope: 'this_mac',
+            agentPrincipal: AGENT_PRINCIPAL, at: Date.now() }] : [],
+          hasMore: fromSeq === 10
         })
       }
 
@@ -1079,6 +1118,7 @@ describe.skipIf(!PYTHON_BIN)('Production createMatrixWork composition (Blockers 
       if (op === 'work_mac_settlements') {
         opLog.push({ op, routeEpoch: Number(body.routeEpoch) })
         const reports = Array.isArray(body.reports) ? body.reports : []
+        expect(reports).toMatchObject([{ requestId: 'wdXerh_MNHDw2Y71qqqc08', scope: 'route' }])
 
         return Response.json({
           deviceServiceId: body.deviceServiceId,
@@ -1090,6 +1130,9 @@ describe.skipIf(!PYTHON_BIN)('Production createMatrixWork composition (Blockers 
       if (op === 'work_mac_event') {
         opLog.push({ op, routeEpoch: Number(body.routeEpoch), kind: String(body.kind) })
         if (body.kind === 'route_closed') {
+          if (refuseClose) {
+            return Response.json({ deviceServiceId: body.deviceServiceId, routeEpoch: 7, routeState: 'open' })
+          }
           floorState = { ...floorState, cutoffPending: false }
         }
 
@@ -1224,6 +1267,21 @@ describe.skipIf(!PYTHON_BIN)('Production createMatrixWork composition (Blockers 
 
       // 4. Execute real production drain at epoch 7 -> strict order: pull -> cutoff_ack -> settlements -> closes -> epoch advance!
       opLog.length = 0
+      await expect(ipc({ kind: 'drainPersonalFloor' })).rejects.toThrow('work_floor_route_close_invalid')
+      expect(new PersonalRouteJournal(accountRoot).routeEpoch()).toBe(7)
+      await expect(ipc({ kind: 'acceptPersonalFloor' })).rejects.toThrow('work_floor_drain_required')
+      expect(pulled).toEqual([10, 11])
+      expect(work.enabled()).toBe(false)
+      expect(opLog).toEqual([
+        { op: 'work_sync_pull', routeEpoch: 7 },
+        { op: 'work_sync_pull', routeEpoch: 7 },
+        { op: 'work_sync_ack', routeEpoch: 7 },
+        { op: 'work_mac_settlements', routeEpoch: 7 },
+        { op: 'work_sync_ack', routeEpoch: 7 },
+        { op: 'work_mac_event', routeEpoch: 7, kind: 'agent_closed' },
+        { op: 'work_mac_event', routeEpoch: 7, kind: 'route_closed' }
+      ])
+      refuseClose = false
       const afterDrain = await ipc<CompanyWorkPersonalFloorSummary>({ kind: 'drainPersonalFloor' })
       expect(afterDrain).toMatchObject({
         routeEpoch: 8,
@@ -1232,16 +1290,8 @@ describe.skipIf(!PYTHON_BIN)('Production createMatrixWork composition (Blockers 
         drainRequired: false,
         freshAcceptanceRequired: true
       })
-      // Personal Work STILL remains closed until fresh owner acceptance!
+      expect(opLog.filter(entry => entry.op === 'work_mac_settlements')).toHaveLength(1)
       expect(work.enabled()).toBe(false)
-      expect(opLog).toEqual([
-        { op: 'work_sync_pull', routeEpoch: 7 },
-        { op: 'work_sync_ack', routeEpoch: 7 },
-        { op: 'work_mac_settlements', routeEpoch: 7 },
-        { op: 'work_sync_ack', routeEpoch: 7 },
-        { op: 'work_mac_event', routeEpoch: 7, kind: 'agent_closed' },
-        { op: 'work_mac_event', routeEpoch: 7, kind: 'route_closed' }
-      ])
 
       // 5. Complete fresh owner acceptance at epoch 8 -> work_enroll WITH workGrant!
       const accepted = await ipc<CompanyWorkPersonalFloorSummary>({ kind: 'acceptPersonalFloor' })
@@ -1331,6 +1381,8 @@ describe.skipIf(!PYTHON_BIN)('Production createMatrixWork composition (Blockers 
     const settledTickets: { ticketId: string; hostReportedOutcome: string }[] = []
     const closedRuns: { reservationId: string; reason: string }[] = []
     const reservationByRun = new Map<string, string>()
+    let signedOut = false
+    let failedSettlement: { ticketId: unknown; at: unknown } | undefined
 
     const platform = await startLocalServer(async (req, res) => {
       const reply = (status: number, body: unknown) => {
@@ -1455,6 +1507,14 @@ describe.skipIf(!PYTHON_BIN)('Production createMatrixWork composition (Blockers 
             verifyCompanyWorkDeviceSignature(hostKey.spkiB64u, companyWorkHostProofBytes(hostProof.proof as never).bytes, hostProof.signature)
           ).toBe(true)
 
+          if (!failedSettlement) {
+            failedSettlement = { ticketId: body.ticketId, at: body.hostReportedAt }
+            reply(503, { error: 'unavailable' })
+            return
+          }
+          if (failedSettlement.ticketId === body.ticketId) {
+            expect(body.hostReportedAt).toBe(failedSettlement.at)
+          }
           settledTickets.push({
             ticketId: String(body.ticketId),
             hostReportedOutcome: String(body.hostReportedOutcome)
@@ -1571,7 +1631,7 @@ describe.skipIf(!PYTHON_BIN)('Production createMatrixWork composition (Blockers 
       sessionFromPartition: () => ({ clearStorageData: async () => {}, clearCache: async () => {}, clearAuthCache: async () => {} }) as never,
       model: { baseUrl: () => 'http://127.0.0.1:9/v1', probe: async () => ({ ok: true }) },
       wallet: async () => ({ balances: { available: WORK_MIN_AVAILABLE_MICRO_PROTONS } }),
-      scope: () => ({ accountKey: ACCOUNT_KEY, generation: 1 }),
+      scope: () => signedOut ? null : ({ accountKey: ACCOUNT_KEY, generation: 1 }),
       ownerPrincipal: () => OWNER_PRINCIPAL,
       deviceServiceId: () => HOST_DEVICE_ID,
       deviceEnrollmentEpoch: () => 3,
@@ -1826,11 +1886,30 @@ describe.skipIf(!PYTHON_BIN)('Production createMatrixWork composition (Blockers 
         expect(afterCrash.hostMode).toBe('suspended')
       })
 
+      // Launch again and prove both terminal reports survive concurrent Electron account teardown.
+      await ipc({ kind: 'syncHost' })
+      const last = JSON.parse(readFileSync(childLogFile, 'utf8').trim().split('\n').at(-1)!)
+      Object.assign(childEnv, await (await realFetch(`${last.origin}/test/env`)).json())
+      const ticketQuit = randomUUID()
+      expect((await callConnector('/company-redeem', await makeSignedReplyRedeemBody(ticketQuit, 'thr_5', 'quit'))).status).toBe(200)
+      const openQuit = await callConnector('/company-run-open', {
+        homeId, designation: DESIGNATION_ID, designationEpoch: 1, threadId: 'thr_5', runId: 'run_quit',
+        origin: { kind: 'ticket', ticket: ticketQuit }
+      })
+      expect(openQuit.status).toBe(200)
+      const quitting = work.quit()
+      signedOut = true
+      await quitting
+      expect(closedRuns.filter(row => row.reservationId === reservationByRun.get('run_quit')))
+        .toEqual([{ reservationId: reservationByRun.get('run_quit'), reason: 'host_shutdown' }])
+      expect(settledTickets.filter(row => row.ticketId === ticketQuit))
+        .toEqual([{ ticketId: ticketQuit, hostReportedOutcome: 'stopped' }])
+
       // Verify canonical JSON helper still deterministic alongside live tests
       expect(companyWorkCanonicalJson({ b: 1, a: 2 })).toBe('{"a":2,"b":1}')
       expect(computeCompanyWorkProfileDigest()).toMatch(/^[a-f0-9]{64}$/u)
     } finally {
-      await work.quit()
+      if (!signedOut) {await work.quit()}
     }
   }, 60_000)
 

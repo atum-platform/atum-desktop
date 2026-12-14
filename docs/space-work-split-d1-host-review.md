@@ -21,7 +21,7 @@ The desktop byte builders matched all 21 frozen vectors across 11 domains, inclu
 
 ## Integration blocker resolution appendix
 
-All three P1 integration blockers above are closed in production Desktop composition (with rollout kept strictly default OFF via `ATUM_COMPANY_WORK_ENABLED` + `Atum-Company-Work: 1`, `allowOnce: false`, `AllowOnce`/`Answer` refused `403 kind_not_enabled`, and zero UI changes under `apps/desktop/src/`):
+The Desktop composition below keeps rollout default OFF via `ATUM_COMPANY_WORK_ENABLED` + `Atum-Company-Work: 1`, `allowOnce: false`, and refuses `AllowOnce`/`Answer` with `403 kind_not_enabled`. The production child dependency remains open as described in Round 2.
 
 1. **Production `createMatrixWork` composition & restart recovery:**
    - **Production wiring:**
@@ -42,3 +42,14 @@ All three P1 integration blockers above are closed in production Desktop composi
      - `apps/desktop/electron/work/company/connector.ts` adds `CompanyWorkTicketSettlementManager`, idempotent per-reservation `CompanyWorkRunGrantManager.closeRun` / `closeRunByRunId`, and `/company-ticket-settle` + `/company-run-close` endpoints on `CompanyConnectorHttp`.
      - `apps/desktop/electron/work/company/host-runtime.ts` watches `<companyServerHome>/userdata/statev2.sqlite` (`orchestration_v2_projection_runs` via `readCompanyRunStatuses`) while runs are active, settles tickets and closes reservations on terminal status (`completed`/`stopped`/`failed`), and hooks `CompanyWorkRuntimeHandle.unexpectedExit` plus host seal/shutdown to close active reservations and settle unsettled tickets idempotently.
    - **Test proof:** `apps/desktop/electron/matrix/company-work-production.integration.test.ts` (Blocker 3) proves idempotent `company_work_ticket_settle` and `company_work_run_close` across normal completion, failure, stop/cancellation, and unexpected child crash/exit, while `apps/desktop/shared/company-work/protocol.test.ts` verifies all 21 frozen signing vectors across 11 domains.
+
+## Round 2 review of 9aa8a3bd
+
+- Pending designation excludes Personal Work through failed probes and replay. The signed context and custody lock must be durable before removing the pending request. Designation invalidates prior Personal acceptance, including after confirmed erasure. Capability withdrawal, erasure failure and a missed epoch transition retire the mounted child.
+- The Personal drain reads the retired gate's undelivered SQLite outbox rows without changing that database. Its durable journal includes the import cursor. Partial pages advance only through delivered changes. The drain verifies acknowledgements, uploads every settlement before advancing the settled cursor, reports agent closes first and requires a closed route at the old epoch. Failed closure leaves enrollment blocked.
+- Shutdown waits for late reservations and closes them using the original binding. Terminal reports retain the quitting owner's request context and retry a temporary failure with a fresh proof. Regression coverage includes concurrent account teardown and a temporary settlement refusal.
+- The focused suite passed 22 tests before commit. A separate read of the frozen packs verified 21 canonical byte strings, digests and signatures across 11 domains, including all six HostOps.
+
+### Remaining production dependency
+
+The integration test launches the real Python supervisor with a Node fixture in place of Work and a local Platform fixture. To reproduce the production mismatch, launch Work 0.1.41 with `startCompanyWorkRuntime`, a temporary home, the Desktop supervisor and `mountDoor: false`. The PID and listener verify, but `GET /atum/company/v1/local/identity` returns HTTP 200 with the HTML shell. Desktop rejects that response before designation. The available Work W1a revision `0856b0fc04` implements `/atum/company/v1/identity` in `companyRemoteSurface.ts` with a profile digest and no environment public key. It lacks the company-local signing and erasure endpoints. Keep rollout off until a compatible Work child supplies identity with the Ed25519 public key, digest countersigning and member-erasure acknowledgement. Repeat designation, restart and terminal accounting against that build and Platform before enabling inference.
