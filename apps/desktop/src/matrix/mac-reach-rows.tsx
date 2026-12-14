@@ -175,8 +175,11 @@ export function MatrixYourMacsSection({
         const line = matrixMacRowLine(mac, copy, locale, now)
         const action = line.action
         const pane = action?.kind === 'settings' && permissions ? action.pane : undefined
-        // One focus per row: this Mac's own fix comes first, then native reach.
-        const reach = mac.thisMac && !action ? matrixNativeMacLine(native, matrixNativeMacCopy[locale]) : null
+        // Generic Retry cannot undo an explicit disconnect or finish its pending cleanup.
+        const disconnected = native.view?.status === 'not_connected' || native.view?.reason === 'native_ssh_cleanup_pending'
+        const reach = mac.thisMac && (!action || (action.kind === 'retry' && disconnected))
+          ? matrixNativeMacLine(native, matrixNativeMacCopy[locale])
+          : null
 
         const reset = reach?.reset ?? (mac.thisMac && !action && native.view?.status === 'needs_full_disk_access_hint'
           ? { label: nativeWords.disconnect, run: 'disconnect' as const }

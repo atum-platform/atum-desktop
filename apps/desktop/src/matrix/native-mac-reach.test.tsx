@@ -160,6 +160,13 @@ describe("this Mac's native reach in Your Macs", () => {
     await waitFor(() => expect(within(thisRow()).getByRole('switch', { name: 'Assistants can use this Mac' })).toBeTruthy())
   })
 
+  it('keeps explicit Connect reachable after the fleet reflects the saved disconnect', async () => {
+    const { ssh, value } = bridge({ status: view('not_connected'), connect: view('connected') })
+    renderMacs(value, [{ ...THIS_MAC, state: 'not_connected' }])
+    fireEvent.click(await within(thisRow()).findByRole('button', { name: words.connect }))
+    await waitFor(() => expect(ssh).toHaveBeenCalledWith('connect'))
+  })
+
   it('shows Try again working while it retries, and the new reason afterwards', async () => {
     const ssh = vi.fn(async (action: string) =>
       action === 'status' ? view('error') : new Promise<MatrixNativeSshView>(() => undefined)

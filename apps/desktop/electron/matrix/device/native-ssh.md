@@ -13,7 +13,13 @@ active cloud-answering agent (including `runtime: 'hermes'`). Native SSH carries
 shell (`terminal`) and Work plan delegation, while the Device Hub link carries
 structured file tools, GUI `computer_use` (through `GuiBroker`, menu-bar Stop,
 and audit), `device_send_file`, and hub fleet presence without surfacing legacy
-S1 hub repair banners.
+S1 hub repair banners. The per-Mac “Assistants can use this Mac” switch controls
+both links. Disconnect fences work immediately and prevents automatic hub
+redial, including after restart. Connect rechecks the current roster. A failed
+SSH health check alone does not disable the hub. On wake, main rechecks
+the roster after clearing the sleep state so a refresh during sleep cannot
+strand the link. The roster, enrollment, native SSH and Settings tests cover
+the off switch, saved choice, reconnect and wake ordering.
 
 ## Tunnel packaging and ownership
 

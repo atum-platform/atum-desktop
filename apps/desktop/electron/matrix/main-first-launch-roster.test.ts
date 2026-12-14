@@ -288,7 +288,54 @@ it('wants the device hub whenever any active roster agent answers in the cloud, 
   }
   expect(wanted()).toBe(false)
 
-  // Stale generation returns unknown.
-  context.hireRoster = { scope: { ...scope, generation: 0 }, roster: [{ status: 'active', runtime: 'hermes' }] }
-  expect(wanted()).toBeUndefined()
+  // Neither a stale generation nor another account can start a connection.
+  for (const stale of [{ ...scope, generation: 0 }, { ...scope, accountKey: 'other' }]) {
+    context.hireRoster = { scope: stale, roster: [{ status: 'active', runtime: 'hermes' }] }
+    expect(wanted()).toBeUndefined()
+  }
+})
+
+it('reevaluates a roster that arrived during sleep after waking both transports', () => {
+  const calls: string[] = []
+  const context = {
+    nativeMacSsh: { wake: () => calls.push('wake') },
+    deviceIdentity: {
+      resume: () => calls.push('resume'),
+      connection: () => ({ start: () => calls.push('start') })
+    }
+  }
+  mainFunction('resumeMacAccess', context)()
+  expect(calls).toEqual(['wake', 'resume', 'start'])
+})
+
+it('fences the hub before SSH cleanup settles and rechecks placement only after explicit Connect', async () => {
+  let paused = false
+  let finish!: () => void
+  const cleanup = new Promise<void>(resolve => { finish = resolve })
+  const connection = { start: vi.fn(), stop: vi.fn() }
+  const context = {
+    controllerHubWanted: () => true,
+    deviceIdentity: { connection: () => connection },
+    matrixDeviceStopFence: vi.fn(),
+    nativeMacSsh: {
+      isPaused: () => paused,
+      disconnect: vi.fn(() => { paused = true; return cleanup }),
+      start: vi.fn(async (explicit: boolean) => { if (explicit) {paused = false} })
+    }
+  }
+  const enabled = mainFunction('deviceHubEnabled', context)
+  const setConnected = mainFunction('setMacAccessConnected', context)
+  expect(enabled()).toBe(true)
+  const pending = setConnected(false)
+  expect(context.nativeMacSsh.disconnect).toHaveBeenCalledWith({ accountConnection: true })
+  expect(context.matrixDeviceStopFence).toHaveBeenCalledWith('local_stop')
+  expect(connection.stop).toHaveBeenCalledWith('stop')
+  expect(enabled()).toBe(false)
+  finish()
+  await pending
+  expect(enabled()).toBe(false)
+  await setConnected(true)
+  expect(context.nativeMacSsh.start).toHaveBeenCalledWith(true)
+  expect(connection.start).toHaveBeenCalledOnce()
+  expect(enabled()).toBe(true)
 })

@@ -1553,6 +1553,28 @@ it('keeps the legacy hub link while the roster is stale', async () => {
   expect(sockets).toHaveLength(1)
 })
 
+it('retains S2 controller pins while access is off and redials only once it is enabled', async () => {
+  let wanted: boolean | undefined
+  const { subject, sockets } = identity({ hubRequired: () => false, hubWanted: () => wanted })
+  await subject.activate()
+  const pins = subject.enrollment()!.pinnedControllerKeys
+  expect(pins.length).toBeGreaterThan(0)
+  expect(sockets).toHaveLength(0)
+  wanted = true
+  subject.connection()?.start()
+  expect(sockets).toHaveLength(1)
+  wanted = false
+  subject.connection()?.stop('stop')
+  await subject.activate()
+  subject.resume()
+  expect(sockets).toHaveLength(1)
+  expect(subject.enrollment()?.pinnedControllerKeys).toEqual(pins)
+  wanted = true
+  subject.connection()?.start()
+  expect(sockets).toHaveLength(2)
+  subject.signOut()
+})
+
 it('dials the hub for S2-only accounts when hubWanted is true while suppressing legacy repairRequired', async () => {
   let wanted: boolean | undefined = true
   const { subject, sockets } = identity({ hubRequired: () => false, hubWanted: () => wanted })
