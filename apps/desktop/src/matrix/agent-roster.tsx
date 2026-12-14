@@ -56,6 +56,7 @@ import {
 } from './listing-hire'
 import { assistantPersona } from './people'
 import { useRosterCreateCopy } from './roster-create-copy'
+import { RosterFootButton } from './roster-foot-button'
 import { runMatrixCommand } from './text-document-actions'
 
 /** What an agent's row says about it, when not simply ready. One agent's trouble shows on its
@@ -124,26 +125,14 @@ export function NewAssistantButton({ disabled, onClick }: { disabled?: boolean; 
   const copy = useRosterCreateCopy()
 
   return (
-    <div className="atum-row flex h-12 items-center" data-atum-agents-foot>
-      <button
-        className="group flex min-w-0 flex-1 items-center gap-2.5 self-stretch rounded-[inherit] ps-2 pe-2 text-left text-(--atum-ink-muted) hover:text-(--atum-ink) focus-visible:text-(--atum-ink) disabled:opacity-45 disabled:hover:text-(--atum-ink-muted)"
-        data-atum-create-agent
-        data-roster-row
-        disabled={disabled}
-        onClick={onClick}
-        type="button"
-      >
-        <span
-          aria-hidden
-          className="grid size-7 shrink-0 place-items-center rounded-full border border-dashed border-(--atum-line-strong) group-hover:border-(--atum-ink-faint) group-focus-visible:border-(--atum-ink-faint)"
-        >
-          <Plus className="size-3.5" strokeWidth={1.8} />
-        </span>
-        <span className="min-w-0 flex-1 truncate text-(length:--atum-t-ui) leading-(--atum-lh-ui) font-medium">
-          {copy.newAssistant}
-        </span>
-      </button>
-    </div>
+    <RosterFootButton
+      data-atum-create-agent
+      disabled={disabled}
+      foot="data-atum-agents-foot"
+      icon={<Plus className="size-3.5" strokeWidth={1.8} />}
+      label={copy.newAssistant}
+      onClick={onClick}
+    />
   )
 }
 

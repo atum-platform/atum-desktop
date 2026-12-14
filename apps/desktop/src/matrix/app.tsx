@@ -574,6 +574,7 @@ import {
   rememberMatrixRosterFilter
 } from './roster-filter'
 import { MatrixRosterFilterButton } from './roster-filter-button'
+import { DiscoverRosterButton } from './roster-foot-button'
 import { type MatrixRosterHit, MatrixRosterMessageResults, useRosterSearchCopy } from './roster-message-results'
 import { matrixPrimaryAgentName, matrixRosterAgentName, type MatrixRosterProjection, projectMatrixRoster } from './roster-model'
 import { matrixAgentConversationRoom } from './roster-preview'
@@ -8205,6 +8206,7 @@ function MatrixRoster({
   onAppInfo,
   onEditAgent,
   onNavigate,
+  onOpenDiscover,
   onOpenSettings,
   onSearchThread,
   onToggle,
@@ -8230,6 +8232,9 @@ function MatrixRoster({
   onAppInfo?(app: AppDescriptor): void
   onEditAgent?(agent: MatrixAgentView, focus?: 'name'): void
   onNavigate(): void
+  /** The chats' last row, Discover (REQ-CHATS-DISCOVER-FOOTER-01): the rail's own Discover. Absent while that place
+   * is not open to the person (coming soon, update required or hidden), so the row never leads somewhere closed. */
+  onOpenDiscover?(): void
   /** The foot's gear (layout r2 E: Chat = Add friends + ⚙). */
   onOpenSettings?(): void
   onSearchThread(roomId: string, threadRootId: string): void
@@ -8690,7 +8695,14 @@ function MatrixRoster({
           openingApp={openingApp}
           query={searchScope === 'plain' ? query : ''}
           snapshot={snapshot}
-        />}
+        >
+          {/* Discover is the last row of the chats, as New assistant is of the Assistants (owner, 2026-12-14); like
+              it, the row stands down while searching or filtering. */}
+          {onOpenDiscover && <DiscoverRosterButton onClick={() => {
+            closeDrawer()
+            onOpenDiscover()
+          }} />}
+        </MatrixRosterConversations>}
         {activeSearch && !globalSearching && <p aria-live="polite" className="px-2 py-1 text-xs text-(--atum-ink-muted)">
           {coverage.filter(Boolean).join(' · ')}
         </p>}
@@ -10844,6 +10856,9 @@ function MatrixAccountView({
   ) : undefined
 
 
+  // The rail can retain a cached state. changeDestination also needs a live app workspace.
+  const discoverOpenable = Boolean(snapshot.apps) && ['on', 'needs_setup'].includes(railSurfaceState('discover', surfaces))
+
   const personalContactsActive =
     !workplaceActive && !driveActive && !storeOpen && !workOnScreen && !appDestination
 
@@ -10876,6 +10891,7 @@ function MatrixAccountView({
         setWorkplaceActive(false)
         setDriveActive(false)
       }}
+      onOpenDiscover={discoverOpenable ? () => changeDestination('discover') : undefined}
       onOpenSettings={() => {
         // The Chat gear opens Settings › Screens › Chat, never the last remembered section.
         setSettingsPane('chat')
