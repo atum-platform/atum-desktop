@@ -54,6 +54,7 @@ export function MatrixAgentPanel({
   agent,
   cloudStop,
   focus,
+  focusRequest,
   onClose,
   onOpenScreen,
   room,
@@ -65,6 +66,7 @@ export function MatrixAgentPanel({
   agent: MatrixAgentView
   cloudStop: MatrixCloudStop
   focus?: MatrixAgentPanelFocus
+  focusRequest?: number
   /** Closes the side panel (Message, or a card row that leaves for another screen). */
   onClose(): void
   /** Persistent entry to the agent's cloud computer, even while idle. */
@@ -92,7 +94,7 @@ export function MatrixAgentPanel({
         controls={controls}
         focusName={focus === 'name'}
         focusRoutines={focus === 'routines'}
-        key={`${agent.principal}:${focus ?? ''}`}
+        key={`${agent.principal}:${focus ?? ''}:${focusRequest ?? ''}`}
         lead={
           <MatrixAgentDeskNowSection
             cloudStop={cloudStop}

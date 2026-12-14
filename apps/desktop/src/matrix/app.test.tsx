@@ -6001,6 +6001,54 @@ describe('isolated Matrix composition', () => {
     expect(window.document.querySelectorAll('[data-matrix-assistant-info="main-a"]')).toHaveLength(1)
   })
 
+  it('opens on the agent beside a linked document and honours each repeated field request from other tabs', async () => {
+    setMatrixRightPanel('chat', true)
+    const { emit, bridge } = fixture()
+    Object.assign(bridge, {
+      assistants: { read: async (principal: string) => ({
+        ok: true, card: { principal, displayName: 'Ari', isDefault: true, skills: [], soul: '', identityRevision: 1, definitionRevision: 1 }
+      }) },
+      routines: { read: async () => ({ ok: true, snapshot: { routines: [], legacyState: 'clear' } }) }
+    })
+    emit({
+      ...controlsState,
+      linkedDocument: { name: 'notes.txt', state: 'linked', revision: '1' },
+      rooms: controlsState.rooms.map(each => ({ ...each, agentPrincipal: 'main-a' })),
+      agents: [
+        { principal: 'main-a', name: 'Ari', userId: '@atum:test', ready: true, isDefault: true, atumModel: true, hermes: 'ready', answering: 'cloud' }
+      ]
+    } as MatrixSnapshot)
+
+    const agent = () => screen.getByRole('tab', { name: 'Ari' })
+    const documentTab = () => screen.getByRole('tab', { name: 'notes.txt' })
+    const request = (focus: 'name' | 'routines') => act(() => openAssistantCard({ kind: 'agent', principal: 'main-a', focus }))
+    await waitFor(() => expect(agent().getAttribute('aria-selected')).toBe('true'))
+    for (const modifier of [{ metaKey: true }, { ctrlKey: true }]) {
+      fireEvent.click(documentTab())
+      fireEvent.keyDown(window, { key: 't', ...modifier })
+      expect(screen.getByRole('tab', { name: 'New tab' }).getAttribute('aria-selected')).toBe('true')
+      request('name')
+      await waitFor(() => expect(window.document.activeElement?.matches('.atum-card-header input')).toBe(true))
+      fireEvent.keyDown(window.document.activeElement!, { key: 'Escape' })
+    }
+    for (let index = 0; index < 2; index++) {
+      fireEvent.click(documentTab())
+      request('routines')
+      await waitFor(() => expect(window.document.querySelector('[data-routines-panel]')).toBeTruthy())
+      expect(agent().getAttribute('aria-selected')).toBe('true')
+      fireEvent.click(window.document.querySelector('[data-assistant-card-routines]')!)
+      expect(window.document.querySelector('[data-routines-panel]')).toBeNull()
+    }
+
+    fireEvent.click(documentTab())
+    fireEvent.click(screen.getByRole('button', { name: 'Close workspace' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Show right panel' }))
+    await waitFor(() => expect(agent().getAttribute('aria-selected')).toBe('true'))
+    expect(documentTab().getAttribute('aria-selected')).toBe('false')
+    expect(window.document.querySelector('[data-routines-panel]')).toBeNull()
+    expect(JSON.parse(window.localStorage.getItem('io.atum.rightPanel') ?? '{}').chat).toBe(true)
+  })
+
   // Owner 2026-11-26: the panel kept the card but lost the desk's controls, said "Lives on", and the
   // name opened a second popup with the same rows. One place now, with the controls back.
   it('keeps the agent’s controls in its panel, drops Lives on, and opens the panel (not a sheet) from its name', async () => {
@@ -19375,7 +19423,8 @@ describe('the rail goes where it is clicked, the first time', () => {
       expect(row.querySelector('[data-atum-personal-contacts]')).toBeNull()
       const button = within(foot).getByRole('button', { name: label })
       expect(icon(button)).toBe('atum-icon-sliders-horizontal')
-      expect(button.classList.contains('ms-auto')).toBe(true)
+      // Kit's unlayered .ak-iconbtn resets margin to zero, so a plain utility loses the cascade.
+      expect(button.classList.contains('ms-auto!')).toBe(true)
       expect(panel.querySelectorAll('[data-atum-screen-preferences]')).toHaveLength(1)
       expect(panel.querySelector('.atum-icon-gear')).toBeNull()
 

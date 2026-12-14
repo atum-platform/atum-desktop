@@ -410,6 +410,13 @@ describe('the agent tab', () => {
     expect(rows[0]).toBe(inUse)
     expect(rows[1]?.textContent).toContain('Mac Studio')
     expect(within(desk).getAllByText(en.devices)).toHaveLength(1)
+    expect(within(desk).getAllByRole('button', { name: en.stop })).toHaveLength(1)
+    expect(desk.querySelector('[data-assistant-card-devices]')).toBeNull()
+    const fold = sections[1]!.querySelector('button[aria-expanded]')!
+    fireEvent.click(fold)
+    expect(desk.querySelector('[data-agent-desk-device-stop]')).toBeNull()
+    expect(within(desk).getAllByRole('button', { name: en.stop })).toHaveLength(1)
+    fireEvent.click(fold)
 
     // One short link to where a Mac's authority changes (Settings › Devices & Macs › Your Macs); Stop stays here.
     $matrixSettingsRequest.set(null)
@@ -417,7 +424,7 @@ describe('the agent tab', () => {
     expect($matrixSettingsRequest.get()?.pane).toBe('yourMacs')
 
     await act(async () => {
-      fireEvent.click(within(inUse).getByRole('button', { name: en.stop }))
+      fireEvent.click(desk.querySelector('[data-agent-desk-device-stop]')!)
     })
 
     expect(stopTurn).toHaveBeenCalledWith({ action: 'stopTurn', roomId: ROOM, eventId: '$ask' })
@@ -740,6 +747,9 @@ describe('round 3: one panel, files and controls', () => {
     const desk = screen.getByRole('region', { name: en.desk('Luna') })
     const tablist = screen.getByRole('tablist')
     const add = within(tablist).getByRole('button', { name: 'Open a new workspace tab' })
+    const scroller = screen.getByRole('tab').closest('.overflow-x-auto')
+    expect(scroller).toBeTruthy()
+    expect(scroller?.contains(add)).toBe(false)
     expect(screen.getAllByRole('tab')).toHaveLength(1)
 
     fireEvent.click(add)
@@ -985,6 +995,24 @@ describe('round 4: pause and routines', () => {
     expect(pauseSwitch().getAttribute('aria-checked')).toBe('true')
     expect(screen.queryByText(en.controlFailed)).toBeNull()
     vi.useRealTimers()
+  })
+
+  it('clears the pending Pause retry when the agent panel goes away', async () => {
+    const control = bridge([job('brief', 'Morning brief', 'scheduled')], async () => {
+      throw new Error('matrix_host_control_busy')
+    })
+    const view = render(panel(hermesBase()))
+    const toggle = await waitFor(() => pauseSwitch())
+    vi.useFakeTimers()
+    try {
+      await act(async () => { fireEvent.click(toggle) })
+      expect(vi.getTimerCount()).toBeGreaterThan(0)
+      view.unmount()
+      expect(vi.getTimerCount()).toBe(0)
+      expect(control).toHaveBeenCalledTimes(1)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('finds agent-created jobs on focus: Pause waits with nothing scheduled, then switches', async () => {

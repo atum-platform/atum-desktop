@@ -207,6 +207,12 @@ describe('the Screen tab', () => {
 
     await waitFor(() => expect(screenTab()?.getAttribute('aria-selected')).toBe('true'))
     expect(await screen.findByRole('button', { name: copy.startComputer })).toBeTruthy()
+    const add = screen.getByRole('button', { name: 'Open a new workspace tab' })
+    fireEvent.click(screen.getByRole('tab', { name: 'Luna' }))
+    expect(screen.getByRole('button', { name: copy.openComputer })).toBe(openComputer)
+    fireEvent.click(add)
+    expect(screen.getByRole('tab', { name: 'New tab' }).getAttribute('aria-selected')).toBe('true')
+    expect(screenTab()).toBeTruthy()
   })
 
   it('defaults the Computer tab to Browser even when screenRunning is false and mounts Terminal lazily', async () => {

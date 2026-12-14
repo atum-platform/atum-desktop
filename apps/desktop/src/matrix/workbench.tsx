@@ -78,6 +78,7 @@ export interface MatrixDrivePreviewRequest extends MatrixDriveRow {
 interface MatrixWorkbenchTabState {
   browsers: ConsumerBrowserTab[]
   scope: string
+  deskRequest?: number
   documentOpen: boolean
   /** Only Watch opens Computer. A replacement agent never inherits an open tab. */
   screenBinding?: string
@@ -449,7 +450,11 @@ export function MatrixWorkbench({
   const activeTerminalId = scopedTabState.selected.startsWith('terminal:')
     ? scopedTabState.selected.slice('terminal:'.length) : null
 
+  // Apply a request on the first render too. Focus effects must run with a visible card,
+  // even when the panel first mounts with a linked document or another tab was selected.
+  const showDesk = Boolean(deskAgent && deskRequest && deskRequest !== scopedTabState.deskRequest)
   const selected =
+    showDesk ? 'agent' :
     activeTerminalId && !terminalTabs.some(tab => tab.id === activeTerminalId) ? home :
     scopedTabState.selected === 'drive' && !hasDrivePreview
       ? home
@@ -640,20 +645,11 @@ export function MatrixWorkbench({
     }
   }, [documentRequest, link, scope, updateScopedTabState])
 
-  const deskRequestRef = useRef(deskRequest)
-  const hasDesk = Boolean(deskAgent)
-
   useEffect(() => {
-    if (deskRequest === deskRequestRef.current) {
-      return
+    if (showDesk) {
+      updateScopedTabState(current => ({ ...current, deskRequest, selected: 'agent' }))
     }
-
-    deskRequestRef.current = deskRequest
-
-    if (hasDesk) {
-      updateScopedTabState(current => ({ ...current, selected: 'agent' }))
-    }
-  }, [deskRequest, hasDesk, updateScopedTabState])
+  }, [deskRequest, showDesk, updateScopedTabState])
 
   // Selecting an app route (from a chip, message button, or menu) must bring the app pane
   // forward even when a browser or document tab is currently selected in the workbench.
@@ -725,8 +721,14 @@ export function MatrixWorkbench({
       return
     }
 
-    const escape = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && !event.defaultPrevented) {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.isComposing) {return}
+
+      // The strip handles its own shortcuts. The chat and panel body normally hold focus.
+      if (deskAgent && (event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 't') {
+        event.preventDefault()
+        updateScopedTabState(current => ({ ...current, selected: 'launcher' }))
+      } else if (event.key === 'Escape') {
         if (compact) {
           closeWorkbench()
         } else if (expanded) {
@@ -735,10 +737,10 @@ export function MatrixWorkbench({
       }
     }
 
-    window.addEventListener('keydown', escape)
+    window.addEventListener('keydown', onKeyDown)
 
-    return () => window.removeEventListener('keydown', escape)
-  }, [hidden, obstructed, compact, expanded, closeWorkbench, onExpand])
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [hidden, obstructed, compact, expanded, closeWorkbench, onExpand, deskAgent, updateScopedTabState])
 
   useEffect(() => {
     let disposed = false
@@ -980,6 +982,7 @@ export function MatrixWorkbench({
               agent={deskAgent}
               cloudStop={cloudStop}
               focus={agentFocus}
+              focusRequest={agentFocus ? deskRequest : undefined}
               key={`${snapshot.petScope ?? ''}:${scope}:${deskAgent.principal}`}
               onClose={closeWorkbench}
               onOpenScreen={

@@ -70,6 +70,22 @@ existing `desk(name)` label, plus the `data-matrix-assistant-info` hook.
 - Also run: workbench, assistant-card and agent-screen suites, typecheck,
   ESLint on touched files and public guard.
 
+## Review fixes
+
+The first mount used to consume the request before selecting the agent when a document was linked.
+The workbench now applies each request as it renders, scoped to the account, device, room and agent.
+The toggle reopens on the agent and keeps other tabs available. The close button and keyboard toggle
+remember the closed preference. Repeated Rename and Routines requests get a fresh focus target.
+
+Only the tabs scroll. New stays visible alongside them, and the active tab scrolls into view.
+Cmd/Ctrl+T also reaches the launcher from outside the strip while the agent workbench is visible
+and unobstructed. A device in use has one room-scoped Stop even when folded. Unmounting cancels
+the pending Pause retry.
+
+Focused Vitest coverage includes the linked document, repeated focus commands, keyboard shortcuts,
+return from Computer, device Stop and cancellation of a pending retry. A Chromium fixture with the
+compiled styles kept the full 28 px New button visible with seven tabs at 180, 220 and 360 px.
+
 ## Follow-ups
 
 - The desk's per-routine host-schedule list was dropped with the More fold.

@@ -7,8 +7,8 @@ panel now uses the same chrome:
   `[data-matrix-company-sidebar-search]`): only the search field (with its inline filter where the screen has one)
   and the catch-all `+` New button. Discover/Store has no `+` because nothing is created there.
 - **Bottom foot** (`.atum-panel-foot`, Kit shell): the screen's secondary actions on the left and the screen's
-  preferences (`MatrixScreenPreferencesButton`, sliders, `data-atum-screen-preferences`) anchored bottom-right
-  (`ms-auto` built into the button).
+  preferences (`MatrixScreenPreferencesButton`, sliders, `data-atum-screen-preferences`) anchored bottom-right.
+  The button uses `ms-auto!` because the Kit's unlayered `.ak-iconbtn` margin reset overrides plain `ms-auto`.
 
 | Screen | Top row | Foot, left | Foot, right |
 | --- | --- | --- | --- |
@@ -25,3 +25,7 @@ No new strings were added.
 Verification: `app.test.tsx` asserts on all four screens that the search row holds only search/filter/`+`, and that
 the foot ends with the one sliders button (`ms-auto`); the Contacts suite asserts Contacts, Add contacts, then
 sliders in the Chats foot, and that none of them are on the search row.
+
+During review, a Chromium fixture with the compiled desktop CSS measured the sliders at the 8 px end gutter
+in a 220 px foot with no left controls, with both Chats buttons, and with a long company name and both Team Space
+actions. The plain utility had left 180 px of space after the lone button.

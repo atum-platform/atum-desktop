@@ -100,7 +100,7 @@ export function MatrixScreenPreferencesButton({ label, onOpen, ...props }: Omit<
     <Tip label={label}>
       <button
         aria-label={label}
-        className="ak-iconbtn ms-auto shrink-0 disabled:opacity-45"
+        className="ak-iconbtn ms-auto! shrink-0 disabled:opacity-45"
         data-atum-screen-preferences=""
         data-icon-only
         onClick={onOpen}

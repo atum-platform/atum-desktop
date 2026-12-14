@@ -246,7 +246,7 @@ function NowBlock({
   now: MatrixAgentDeskNow
   /** A message sent now changes the running turn (otherwise it waits for it). */
   steers: boolean
-  stop: MatrixAgentDeskStop
+  stop?: MatrixAgentDeskStop
 }) {
   const { locale } = useI18n()
   const copy = matrixAgentDeskText(locale)
@@ -278,7 +278,7 @@ function NowBlock({
         ) : (
           <>
             {now.line && <Clamped className="atum-desk-focus" line text={now.line} />}
-            <StopButton label={copy.stop} stop={stop} />
+            {stop && <StopButton label={copy.stop} stop={stop} />}
           </>
         )}
       </div>
@@ -309,7 +309,7 @@ function NowBlock({
       </div>
       {now.line && <Clamped className="atum-desk-focus" line text={now.line} />}
       <Steps steps={now.steps} />
-      <StopButton label={copy.stop} stop={stop} />
+      {stop && <StopButton label={copy.stop} stop={stop} />}
     </div>
   )
 }
@@ -317,6 +317,7 @@ function NowBlock({
 /** A secondary section folded to one row: its name, a count, and a caret; it opens in place. */
 function Fold({
   children,
+  collapsed,
   count,
   data,
   icon: Icon,
@@ -326,6 +327,7 @@ function Fold({
   title
 }: {
   children: React.ReactNode
+  collapsed?: React.ReactNode
   count: number
   data: Record<string, string | true>
   icon: typeof FileIcon
@@ -354,11 +356,11 @@ function Fold({
         <span className="atum-desk-row-end">{count}</span>
         <CaretIcon aria-hidden className="ak-icon ak-icon--sm atum-desk-caret" data-open={open || undefined} />
       </button>
-      {open && (
+      {open ? (
         <div className="atum-desk-fold-body" role="list">
           {children}
         </div>
-      )}
+      ) : collapsed}
     </section>
   )
 }
@@ -384,6 +386,7 @@ function DevicesSection({
 
   return (
     <Fold
+      collapsed={<StopButton label={copy.stop} stop={stop} />}
       count={devices.length}
       data={{ 'data-agent-desk-devices': true }}
       icon={DesktopIcon}
@@ -454,6 +457,7 @@ function DeviceRow({
         <button
           className="ak-btn ak-btn--sm"
           data-agent-desk-device-stop
+          data-agent-desk-stop
           disabled={stop.disabled}
           onClick={stop.stop}
           type="button"
@@ -758,6 +762,7 @@ function useAgentSchedule(active: boolean, agent: MatrixAgentView) {
   const desk = window.atumMatrix.agentDesk
   const [snapshot, setSnapshot] = useState<MatrixHostDeskSchedule>()
   const [controlling, setControlling] = useState(false)
+  const controlRetry = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const [problem, setProblem] = useState<'failed' | 'stopped'>()
   // Whether the last read of its schedule answered: a failed read says so instead of hiding Pause.
   const [read, setRead] = useState<'loading' | 'ready' | 'failed'>('loading')
@@ -789,6 +794,7 @@ function useAgentSchedule(active: boolean, agent: MatrixAgentView) {
 
     return () => {
       live.current = false
+      clearTimeout(controlRetry.current)
     }
   }, [])
 
@@ -925,10 +931,13 @@ function useAgentSchedule(active: boolean, agent: MatrixAgentView) {
         (error: unknown) => {
           const code = error instanceof Error ? error.message : ''
 
-          if (retry && code === 'matrix_host_control_busy') {
-            return new Promise<void>(resolve => setTimeout(resolve, MATRIX_AGENT_CONTROL_RETRY_MS)).then(() =>
-              live.current ? attempt(false) : undefined
-            )
+          if (live.current && retry && code === 'matrix_host_control_busy') {
+            return new Promise<void>(resolve => {
+              controlRetry.current = setTimeout(() => {
+                controlRetry.current = undefined
+                resolve(live.current ? attempt(false) : undefined)
+              }, MATRIX_AGENT_CONTROL_RETRY_MS)
+            })
           }
 
           if (live.current) {
@@ -1083,7 +1092,8 @@ export function MatrixAgentDeskNowSection({
 
   return (
     <div className="atum-desk atum-card-section flex flex-col gap-4" data-agent-panel-now>
-      <NowBlock name={desk.name} now={desk.now} steers={desk.steers} stop={desk.stop} />
+      {/* A matched device owns this turn's single Stop, including while its list is folded. */}
+      <NowBlock name={desk.name} now={desk.now} steers={desk.steers} stop={desk.deviceInUse ? undefined : desk.stop} />
       <OpenComputerRow onOpenScreen={onOpenScreen} screenRunning={screenRunning} />
       {desk.deviceInUse && <DevicesSection devices={desk.devices} focus stop={desk.stop} />}
       {notice && (
