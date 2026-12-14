@@ -61,6 +61,19 @@ export function appearanceGround(pack: LookPackPublished, appearance: 'light' | 
   return appearance === 'dark' ? (backgrounds.dark ?? backgrounds.light) : backgrounds.light
 }
 
+/**
+ * The pack's chat tokens for one appearance: dark uses `tokens_dark` when the pack declares it and
+ * otherwise its light `tokens`; light never reads `tokens_dark`. Every token consumer goes through here.
+ */
+export function appearanceChatTokens(
+  pack: LookPackPublished | null | undefined,
+  appearance: 'light' | 'dark'
+): LookPackChatTokens | null {
+  const chat = pack?.chat
+
+  return (appearance === 'dark' ? chat?.tokens_dark : null) ?? chat?.tokens ?? null
+}
+
 export function appearanceDerived(
   pack: LookPackPublished,
   appearance: 'light' | 'dark'
@@ -352,7 +365,7 @@ export function resolveConversationLook({
   }
 
   const ground = pack ? appearanceGround(pack, appearance) : null
-  const tokens = identityPack?.chat?.tokens ?? null
+  const tokens = appearanceChatTokens(identityPack, appearance)
   const accent = identityPack?.accent
     ? appearance === 'dark'
       ? (identityPack.accent.dark ?? identityPack.accent.light)
