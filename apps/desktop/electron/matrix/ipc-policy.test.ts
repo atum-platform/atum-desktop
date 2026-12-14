@@ -1749,4 +1749,37 @@ describe('assistant reach IPC envelope (D2, #1220 & #1229)', () => {
       expect(() => parseMatrixAssistantReachIpc(value)).toThrow('matrix_command_invalid')
     }
   })
+  it('start-contact-assistant carries exactly {ownerMxid}: a person, never the caller, an assistant or an app', () => {
+    expect(
+      parseMatrixAssistantReachIpc({ kind: 'assistant-reach', op: 'start-contact-assistant', input: { ownerMxid: '@binh:test' }, identity })
+    ).toEqual({ op: 'start-contact-assistant', input: { ownerMxid: '@binh:test' }, identity })
+
+    const refused = [
+      { ownerMxid: '@owner:test' },
+      { ownerMxid: '@agent-1234:test' },
+      { ownerMxid: '@app-moon:test' },
+      { ownerMxid: 'binh' },
+      { ownerMxid: '@binh:test', introNote: 'hi' },
+      { ownerMxid: '@binh:test', handle: 'binh' },
+      { agentMxid: '@agent-1234:test' },
+      {},
+      null
+    ]
+
+    for (const input of refused) {
+      expect(() =>
+        parseMatrixAssistantReachIpc({ kind: 'assistant-reach', op: 'start-contact-assistant', input, identity })
+      ).toThrow('matrix_command_invalid')
+    }
+
+    expect(() =>
+      parseMatrixAssistantReachIpc({
+        kind: 'assistant-reach',
+        op: 'start-contact-assistant',
+        input: { ownerMxid: '@binh:test' },
+        identity,
+        url: 'https://evil.test'
+      })
+    ).toThrow('matrix_command_invalid')
+  })
 })

@@ -23397,7 +23397,10 @@ async function start() {
           listBlocks: (assistantId, expectedIdentity) =>
             account.assistantReachListBlocks(assistantId, AbortSignal.timeout(15_000), expectedIdentity),
           unblock: (input, expectedIdentity) =>
-            account.assistantReachUnblock(input, AbortSignal.timeout(20_000), expectedIdentity)
+            account.assistantReachUnblock(input, AbortSignal.timeout(20_000), expectedIdentity),
+          // Shell makes the room and invites the caller before it answers.
+          startContactAssistant: (input, expectedIdentity) =>
+            account.assistantReachStartContactAssistant(input, AbortSignal.timeout(30_000), expectedIdentity)
         })
       }
 

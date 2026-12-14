@@ -28,7 +28,11 @@ import {
 import { MATRIX_AGENT_COMPUTER_IPC } from '../../shared/matrix-agent-computer'
 import { type AgentScreenStreamEvent, MATRIX_AGENT_SCREEN_IPC } from '../../shared/matrix-agent-screen'
 import { MATRIX_AGENT_SOURCES_IPC } from '../../shared/matrix-agent-sources'
-import { isValidAssistantReachAssistantId, parseAssistantReachUnblockInput } from '../../shared/matrix-assistant-reach'
+import {
+  isValidAssistantReachAssistantId,
+  parseAssistantReachUnblockInput,
+  parseContactAssistantStartInput
+} from '../../shared/matrix-assistant-reach'
 import { MATRIX_CLIPBOARD_IPC } from '../../shared/matrix-clipboard'
 import type { MatrixCompanyDesktopRequest } from '../../shared/matrix-company-desktop'
 import { MATRIX_DRIVE_IPC, type MatrixDriveView } from '../../shared/matrix-drive'
@@ -564,6 +568,20 @@ const bridge: MatrixUiBridge = {
       return ipcRenderer.invoke(channel.ui, {
         kind: 'assistant-reach',
         op: 'unblock',
+        input,
+        ...(identity ? { identity: { userId: identity.userId, deviceId: identity.deviceId } } : {})
+      })
+    },
+    startContactAssistant: (value, identity) => {
+      const input = parseContactAssistantStartInput(value, identity?.userId)
+
+      if (!input || (identity !== undefined && !isMatrixIdentityFence(identity))) {
+        return Promise.resolve({ ok: false, code: 'invalid' as const })
+      }
+
+      return ipcRenderer.invoke(channel.ui, {
+        kind: 'assistant-reach',
+        op: 'start-contact-assistant',
         input,
         ...(identity ? { identity: { userId: identity.userId, deviceId: identity.deviceId } } : {})
       })
