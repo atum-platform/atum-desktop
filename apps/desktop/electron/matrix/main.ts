@@ -323,7 +323,13 @@ import { readUpdateBounds, restoredUpdateBounds, saveUpdateBounds, type UpdateHa
 import { saveUserSelectedFile } from '../user-selected-file-save'
 import { createWordMacAdapter } from '../word-companion-mac'
 import { createWordLiveMacAdapter } from '../word-live-mac'
+import {
+  fetchCompanyWorkCapabilities,
+  readCompanyWorkRunCeilingMicroProtons,
+  readCompanyWorkSystemPolicy
+} from '../work/company'
 import { fetchConnectAssertion } from '../work/sidecar/connect-assertion'
+import { startCompanyWorkRuntime } from '../work/sidecar/process'
 import {
   requestMatrixWorkPet,
   requestMatrixWorkPetCatalog,
@@ -22365,6 +22371,19 @@ async function start() {
     }
 
     const workDrive = drive
+    const workBearer = (options?: { forceRefresh?: boolean; refused?: string }) => {
+      let retried = false
+
+      return account.s1Request(async accessToken => {
+        if (options?.forceRefresh && !retried && (!options.refused || accessToken === options.refused)) {
+          retried = true
+          throw new Error('matrix_s1_authentication')
+        }
+
+        return accessToken
+      }, AbortSignal.timeout(15_000))
+    }
+
     work = createMatrixWork({
       deliverables: runtime && workDrive ? new WorkDeliverables(app.getPath('home'), runtime.python, {
         workspace: matrixAgentWorkspaceLabel,
@@ -22406,18 +22425,17 @@ async function start() {
       localDeviceServiceId: () => deviceIdentity?.enrollment()?.deviceServiceId,
       deviceSigner: () => deviceIdentity?.identitySigner() ?? null,
       deviceServicesEndpoint: () => `${domain.resource}/device-services`,
-      bearer: options => {
-        let retried = false
-
-        return account.s1Request(async accessToken => {
-          if (options?.forceRefresh && !retried && (!options.refused || accessToken === options.refused)) {
-            retried = true
-            throw new Error('matrix_s1_authentication')
-          }
-
-          return accessToken
-        }, AbortSignal.timeout(15_000))
-      },
+      bearer: workBearer,
+      companyWorkFetchCapabilities: () =>
+        fetchCompanyWorkCapabilities({
+          url: `${domain.resource}/company-capabilities`,
+          bearer: workBearer,
+          fetch: session.defaultSession.fetch.bind(session.defaultSession)
+        }),
+      companyWorkGatewayOrigin: () => config.managedModel?.gateway,
+      companyWorkRunCeilingMicroProtons: () => readCompanyWorkRunCeilingMicroProtons(),
+      companyWorkSystemPolicy: () => readCompanyWorkSystemPolicy(),
+      companyWorkLaunchRuntime: startCompanyWorkRuntime,
       shellMcp: {
         resource: domain.resource,
         matrixToken: () => account.sdkConfiguration().accessToken,

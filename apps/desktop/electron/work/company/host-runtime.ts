@@ -34,7 +34,9 @@ import {
   isCompanyWorkUuid
 } from '../../../shared/company-work/protocol'
 import type { DeviceSigner } from '../../matrix/device/device-key'
+import type { CompanyWorkHostBinding } from '../sidecar/host'
 import type { WorkManagedLinkOwner } from '../sidecar/managed-link'
+import type { CompanyWorkRuntimeHandle } from '../sidecar/process'
 
 import {
   CompanyWorkCleanupController,
@@ -45,8 +47,10 @@ import {
   type CompanyWorkConnectorHandlers,
   type CompanyWorkHostContext,
   CompanyWorkJwksCache,
+  type CompanyWorkRunCloseReason,
   CompanyWorkRunGrantManager,
   CompanyWorkScopeHub,
+  CompanyWorkTicketSettlementManager,
   createCompanyWorkConnectorHandlers
 } from './connector'
 import {
@@ -65,13 +69,27 @@ import {
   COMPANY_WORK_PROFILE_DIGEST_MISMATCH_ERROR,
   companyWorkHomePath,
   computeCompanyWorkProfileDigest,
+  readAndVerifySignedCompanySyncContext,
   readCompanyCustodyLock,
+  readPendingCompanyDesignate,
+  removePendingCompanyDesignate,
   type SystemPolicySnapshot,
   validateSystemPolicyForCompanyWork,
   verifyCompanyWorkProfileDigest,
-  writeCompanyCustodyLock
+  writeCompanyCustodyLock,
+  writePendingCompanyDesignate,
+  writeSignedCompanySyncContext
 } from './custody'
 import {
+  countersignCompanyChildDigest,
+  notifyCompanyChildMemberErased,
+  readCompanyChildIdentity,
+  readCompanyRunStatuses,
+  readLocalCompanyErasedMembers,
+  recordLocalCompanyMemberErasure
+} from './local-child'
+import {
+  type PersonalFloorDrainHooks,
   PersonalFloorRecoveryController,
   personalFloorStatePath
 } from './personal-floor'
@@ -127,8 +145,35 @@ export interface CompanyWorkHostRuntimeOptions {
   managedLink?: WorkManagedLinkOwner
   /** Optional raw `Atum-Company-Work: 1` capability response supplier. */
   capabilities?(): unknown
+  /** Optional async `Atum-Company-Work: 1` capability fetcher (refreshed when local flag is ON). */
+  refreshCapabilities?(): Promise<unknown>
   /** Device-services POST caller for all 11 Phase 2 operations. */
   callPlatform(operation: CompanyWorkDeviceServiceOp, body: Record<string, unknown>): Promise<unknown>
+  /**
+   * Launch a verified Company Work child process (`startCompanyWorkRuntime`).
+   * Used for unmounted pre-designation environment verification (`mountDoor: false`) and
+   * mounted hosting (`mountDoor: true`).
+   */
+  launchCompanyChild?(input: {
+    homeId: string
+    homePath: string
+    companyId: string
+    companyProjectId: string
+    workProjectId: string
+    designationId: string
+    designationEpoch: number
+    companyProfile: Record<string, unknown>
+    companyProfileDigest: string
+    companyProxyBaseUrl: string
+    companyProxyKey: string
+    companyConnectorUrl: string
+    companyConnectorToken: string
+    mountDoor: boolean
+  }): Promise<CompanyWorkRuntimeHandle>
+  /** Attach the isolated Company Work binding to `WorkHost` (enforcing mutual exclusion). */
+  attachCompanyBinding?(binding: CompanyWorkHostBinding): void
+  /** Acquire company managed link using the live verified company child handle. */
+  acquireCompanyLinkForChild?(child: CompanyWorkRuntimeHandle): Promise<{ endpoint: string; newLink: boolean }>
   /**
    * Prepare or read local company Work environment identity for `homeId`
    * (first designation boots unmounted child to obtain `environmentId`, `environmentKeyPem`,
@@ -149,12 +194,15 @@ export interface CompanyWorkHostRuntimeOptions {
   onMemberErased?(memberRef: string): Promise<void> | void
   /** Optional custom session-to-run resolver for the company model proxy (testing). */
   resolveCompanyRun?(sessionId: string): CompanyWorkActiveRunRef | undefined
+  /** Production Personal acceptance floor drain & fresh owner enrollment callbacks (§4.4, R4-2). */
+  personalFloorHooks?(): PersonalFloorDrainHooks | undefined
   /** Hook notified whenever host snapshot changes (for `MATRIX_COMPANY_WORK_IPC.changed`). */
   onHostChanged?(snapshot: CompanyWorkHostSnapshot): void
   fetch?: typeof fetch
   now?: () => number
   syncIntervalMs?: number
   statementRenewIntervalMs?: number
+  runWatchIntervalMs?: number
   log?(line: string): void
 }
 
@@ -165,6 +213,8 @@ interface ActiveDesignationState {
   homeId: string
   company: string
   companyProject: string
+  workProjectId: string
+  workspaceDigest: string
   state: CompanyWorkDesignationState
   suspendReason: CompanyWorkSuspendReason | null
   fundingState: CompanyWorkFundingState | null
@@ -181,6 +231,9 @@ interface ActiveDesignationState {
   platformOffsetSec: number
 }
 
+const CAPABILITY_CACHE_TTL_MS = 60_000
+const DEFAULT_RUN_WATCH_INTERVAL_MS = 250
+
 export class CompanyWorkHostRuntime {
   private readonly homeDir: string
   private readonly isFlagEnabled: () => boolean
@@ -188,6 +241,7 @@ export class CompanyWorkHostRuntime {
   private readonly scopeHub = new CompanyWorkScopeHub()
   private readonly jwksCache: CompanyWorkJwksCache
   readonly runGrants: CompanyWorkRunGrantManager
+  readonly ticketSettlements: CompanyWorkTicketSettlementManager
   readonly connectorHandlers: CompanyWorkConnectorHandlers
   readonly cleanup: CompanyWorkCleanupController
 
@@ -195,12 +249,17 @@ export class CompanyWorkHostRuntime {
   private connectorSecret?: string
   private connectorUrl?: string
   private proxy?: CompanyWorkModelProxy
+  private activeChild?: CompanyWorkRuntimeHandle
   private rawCapabilities: unknown = null
+  private capabilitiesFetchedAtMs = -Infinity
+  private capabilitiesRefreshInFlight?: Promise<unknown>
   private active: ActiveDesignationState | null = null
   private lastCleanupStatus: CompanyWorkCleanupStatusResponse | null = null
   private hostMode: CompanyWorkHostMode = 'not_designated'
   private syncTimer?: ReturnType<typeof setInterval>
   private statementTimer?: ReturnType<typeof setInterval>
+  private runWatchTimer?: ReturnType<typeof setInterval>
+  private runReconcileInFlight?: Promise<void>
   private syncInFlight?: Promise<CompanyWorkHostSyncResponse>
   private disposed = false
   private generation = 0
@@ -221,7 +280,15 @@ export class CompanyWorkHostRuntime {
       getContext: () => this.hostContext(),
       signer: () => this.options.deviceSigner(),
       callPlatform: (op, body) => this.options.callPlatform(op, body),
+      onRunOpened: () => this.ensureRunWatchTimer(),
       nowSeconds: () => Math.floor(this.now() / 1000)
+    })
+
+    this.ticketSettlements = new CompanyWorkTicketSettlementManager({
+      getContext: () => this.hostContext(),
+      signer: () => this.options.deviceSigner(),
+      callPlatform: (op, body) => this.options.callPlatform(op, body),
+      nowMs: this.now
     })
 
     this.connectorHandlers = createCompanyWorkConnectorHandlers({
@@ -232,6 +299,7 @@ export class CompanyWorkHostRuntime {
       scopeHub: this.scopeHub,
       signer: () => this.options.deviceSigner(),
       runGrants: this.runGrants,
+      ticketSettlements: this.ticketSettlements,
       syncNow: async () => {
         await this.syncNow()
       },
@@ -241,7 +309,7 @@ export class CompanyWorkHostRuntime {
 
     this.cleanup = new CompanyWorkCleanupController({
       homeDir: this.homeDir,
-      sealLocalRuntime: () => this.stopActiveRuntimeResources(),
+      sealLocalRuntime: () => this.stopActiveRuntimeResources('host_shutdown'),
       claimantSigner: () => this.options.deviceSigner(),
       claimantDevice: () => this.options.deviceIdentity(),
       callPlatform: (op, body) => this.options.callPlatform(op, body),
@@ -261,7 +329,67 @@ export class CompanyWorkHostRuntime {
   /** Update cached `Atum-Company-Work: 1` capabilities response (main process only). */
   setCapabilities(rawCapabilities: unknown): void {
     this.rawCapabilities = rawCapabilities
+    this.capabilitiesFetchedAtMs = this.now()
     this.emitChanged()
+  }
+
+  /** Refresh cached `Atum-Company-Work: 1` capabilities when the local rollout flag is ON. */
+  async ensureCapabilitiesLoaded(force = false): Promise<unknown> {
+    if (!this.isFlagEnabled()) {
+      return null
+    }
+
+    if (this.options.capabilities) {
+      return this.options.capabilities()
+    }
+
+    if (!this.options.refreshCapabilities) {
+      return this.rawCapabilities
+    }
+
+    const fresh = this.now() - this.capabilitiesFetchedAtMs < CAPABILITY_CACHE_TTL_MS
+
+    if (!force && fresh && this.rawCapabilities !== null) {
+      return this.rawCapabilities
+    }
+
+    if (this.capabilitiesRefreshInFlight) {
+      return this.capabilitiesRefreshInFlight
+    }
+
+    const generation = this.generation
+    const run = Promise.resolve()
+      .then(() => this.options.refreshCapabilities!())
+      .then(value => {
+        if (!this.disposed && generation === this.generation) {
+          this.rawCapabilities = value ?? null
+          this.capabilitiesFetchedAtMs = this.now()
+        }
+
+        return this.rawCapabilities
+      })
+      .catch(() => {
+        if (!this.disposed && generation === this.generation) {
+          this.rawCapabilities = null
+          this.capabilitiesFetchedAtMs = -Infinity
+        }
+
+        return null
+      })
+      .finally(() => {
+        if (this.capabilitiesRefreshInFlight === run) {
+          this.capabilitiesRefreshInFlight = undefined
+        }
+      })
+
+    this.capabilitiesRefreshInFlight = run
+
+    return run
+  }
+
+  /** Current running mounted company child handle, if any. */
+  get mountedChild(): CompanyWorkRuntimeHandle | undefined {
+    return this.activeChild
   }
 
   /** Fail-closed capability evaluation combining local feature flag + `Atum-Company-Work: 1` response. */
@@ -414,6 +542,7 @@ export class CompanyWorkHostRuntime {
    * - Removes empty unconfirmed home if Platform refuses; writes `custody.json` (0600) on accept.
    */
   async designateFirst(input: CompanyWorkDesignateInput): Promise<CompanyWorkHostSnapshot> {
+    await this.ensureCapabilitiesLoaded(true)
     this.requireCapability(input.company)
     if (this.hostMode === 'designating' || this.disposed) {
       throw new Error('host_unavailable')
@@ -446,7 +575,37 @@ export class CompanyWorkHostRuntime {
       throw Object.assign(new Error('device_not_registered'), { status: 403, code: 'device_not_registered' })
     }
 
-    const homeId = randomUUID()
+    // §4.2 Idempotent replay after an uncertain first-designation response:
+    // Reuse the exact persisted requestId and homeId if the pending designation matches.
+    const existingPending = readPendingCompanyDesignate(this.homeDir)
+    let homeId: string
+    let requestId: string
+    let replayingPending = false
+
+    if (existingPending && existingPending.resumeDesignation === null) {
+      const sameTarget =
+        existingPending.company === input.company &&
+        existingPending.companyProject === input.companyProject &&
+        existingPending.workProjectId === input.workProjectId &&
+        existingPending.workspaceDigest === input.workspaceDigest &&
+        existingPending.rootDigest === input.rootDigest &&
+        existingPending.deviceServiceId === device.deviceServiceId &&
+        existingPending.enrollmentEpoch === device.enrollmentEpoch
+
+      if (!sameTarget) {
+        this.hostMode = 'refused_custody_conflict'
+        this.emitChanged()
+        throw Object.assign(new Error('cleanup_required'), { status: 409, code: 'cleanup_required' })
+      }
+
+      homeId = existingPending.homeId
+      requestId = existingPending.requestId
+      replayingPending = true
+    } else {
+      homeId = randomUUID()
+      requestId = randomUUID()
+    }
+
     const homePath = companyWorkHomePath(this.homeDir, homeId)
     const profile = buildCompanyWorkProfile()
     const expectedProfileDigest = computeCompanyWorkProfileDigest(profile)
@@ -457,12 +616,30 @@ export class CompanyWorkHostRuntime {
 
     let submitted = false
     try {
-      const envId = await this.readAndVerifyLocalEnvironment(homeId, homePath, expectedProfileDigest)
+      const envId = await this.readAndVerifyLocalEnvironment({
+        homeId,
+        homePath,
+        expectedProfileDigest,
+        companyId: input.company,
+        companyProjectId: input.companyProject,
+        workProjectId: input.workProjectId,
+        designationId: homeId,
+        designationEpoch: 1
+      })
       const envKeySha256 = companyWorkEnvironmentKeySha256Hex(envId.environmentKeyPem)
+
+      if (
+        replayingPending &&
+        existingPending &&
+        (existingPending.environmentId !== envId.environmentId ||
+          existingPending.environmentKeySha256 !== envKeySha256)
+      ) {
+        throw Object.assign(new Error('idempotency_conflict'), { status: 409, code: 'idempotency_conflict' })
+      }
 
       const signed = await signCompanyWorkDesignateRequest(
         {
-          requestId: randomUUID(),
+          requestId,
           company: input.company,
           companyProject: input.companyProject,
           deviceServiceId: device.deviceServiceId,
@@ -482,6 +659,25 @@ export class CompanyWorkHostRuntime {
       )
 
       this.requireGeneration(generation)
+      writePendingCompanyDesignate(
+        {
+          requestId,
+          homeId,
+          company: input.company,
+          companyProject: input.companyProject,
+          workProjectId: input.workProjectId,
+          workspaceDigest: input.workspaceDigest,
+          rootDigest: input.rootDigest,
+          deviceServiceId: device.deviceServiceId,
+          enrollmentEpoch: device.enrollmentEpoch,
+          environmentId: envId.environmentId,
+          environmentKeySha256: envKeySha256,
+          profileDigest: expectedProfileDigest,
+          resumeDesignation: null,
+          createdAtMs: existingPending?.createdAtMs ?? this.now()
+        },
+        this.homeDir
+      )
       submitted = true
       const rawReply = await this.options.callPlatform('company_work_host_designate', signed)
       const parsedReply = CompanyWorkHostDesignateResponseSchema.safeParse(rawReply)
@@ -492,19 +688,25 @@ export class CompanyWorkHostRuntime {
         throw new Error('designate_invalid_reply')
       }
 
+      removePendingCompanyDesignate(this.homeDir)
+
       return await this.activateDesignation(parsedReply.data, {
         generation,
         homePath,
+        workProjectId: input.workProjectId,
+        workspaceDigest: input.workspaceDigest,
         environmentId: envId.environmentId,
         environmentKeyPem: envId.environmentKeyPem,
         rootDigest: input.rootDigest,
         profileDigest: expectedProfileDigest
       })
     } catch (error) {
-      // §4.2: A refused first designation removes the empty unconfirmed home.
+      // §4.2: A refused first designation clears pending replay state and removes an empty unconfirmed home.
+      // An uncertain response (network/5xx after submit) preserves pending-designate.json & home for replay.
       const status = (error as { status?: number } | null)?.status
       if ((!submitted || (status && status >= 400 && status < 500)) &&
           readCompanyCustodyLock(this.homeDir).status === 'absent') {
+        removePendingCompanyDesignate(this.homeDir)
         try {
           rmdirSync(homePath)
         } catch {
@@ -528,6 +730,7 @@ export class CompanyWorkHostRuntime {
    * - Sends signed `DesignateRequest` with `resume: { designation }`.
    */
   async resumeDesignation(input: CompanyWorkResumeInput): Promise<CompanyWorkHostSnapshot> {
+    await this.ensureCapabilitiesLoaded(true)
     this.requireCapability(input.company)
     const generation = this.generation
 
@@ -574,12 +777,36 @@ export class CompanyWorkHostRuntime {
     const homeId = custody.lock.homeId
     const homePath = companyWorkHomePath(this.homeDir, homeId)
     const expectedProfileDigest = computeCompanyWorkProfileDigest(buildCompanyWorkProfile())
-    const envId = await this.readAndVerifyLocalEnvironment(homeId, homePath, expectedProfileDigest)
+    const envId = await this.readAndVerifyLocalEnvironment({
+      homeId,
+      homePath,
+      expectedProfileDigest,
+      companyId: input.company,
+      companyProjectId: input.companyProject,
+      workProjectId: input.workProjectId,
+      designationId: input.designation,
+      designationEpoch: Math.max(1, (this.active?.epoch ?? 1) + 1)
+    })
     const envKeySha256 = companyWorkEnvironmentKeySha256Hex(envId.environmentKeyPem)
+
+    const existingPending = readPendingCompanyDesignate(this.homeDir)
+    const requestId =
+      existingPending &&
+      existingPending.resumeDesignation === input.designation &&
+      existingPending.homeId === homeId &&
+      existingPending.company === input.company &&
+      existingPending.companyProject === input.companyProject &&
+      existingPending.workProjectId === input.workProjectId &&
+      existingPending.workspaceDigest === input.workspaceDigest &&
+      existingPending.rootDigest === input.rootDigest &&
+      existingPending.deviceServiceId === device.deviceServiceId &&
+      existingPending.enrollmentEpoch === device.enrollmentEpoch
+        ? existingPending.requestId
+        : randomUUID()
 
     const signed = await signCompanyWorkDesignateRequest(
       {
-        requestId: randomUUID(),
+        requestId,
         company: input.company,
         companyProject: input.companyProject,
         deviceServiceId: device.deviceServiceId,
@@ -599,7 +826,37 @@ export class CompanyWorkHostRuntime {
     )
 
     this.requireGeneration(generation)
-    const rawReply = await this.options.callPlatform('company_work_host_designate', signed)
+    writePendingCompanyDesignate(
+      {
+        requestId,
+        homeId,
+        company: input.company,
+        companyProject: input.companyProject,
+        workProjectId: input.workProjectId,
+        workspaceDigest: input.workspaceDigest,
+        rootDigest: input.rootDigest,
+        deviceServiceId: device.deviceServiceId,
+        enrollmentEpoch: device.enrollmentEpoch,
+        environmentId: envId.environmentId,
+        environmentKeySha256: envKeySha256,
+        profileDigest: expectedProfileDigest,
+        resumeDesignation: input.designation,
+        createdAtMs: existingPending?.createdAtMs ?? this.now()
+      },
+      this.homeDir
+    )
+
+    let rawReply: unknown
+    try {
+      rawReply = await this.options.callPlatform('company_work_host_designate', signed)
+    } catch (error) {
+      const status = (error as { status?: number } | null)?.status
+      if (status && status >= 400 && status < 500) {
+        removePendingCompanyDesignate(this.homeDir)
+      }
+      throw error
+    }
+
     const parsedReply = CompanyWorkHostDesignateResponseSchema.safeParse(rawReply)
 
     if (!parsedReply.success || !parsedReply.data.resumed || parsedReply.data.designation.homeId !== homeId ||
@@ -608,9 +865,13 @@ export class CompanyWorkHostRuntime {
       throw new Error('designate_invalid_reply')
     }
 
+    removePendingCompanyDesignate(this.homeDir)
+
     return await this.activateDesignation(parsedReply.data, {
       generation,
       homePath,
+      workProjectId: input.workProjectId,
+      workspaceDigest: input.workspaceDigest,
       environmentId: envId.environmentId,
       environmentKeyPem: envId.environmentKeyPem,
       rootDigest: input.rootDigest,
@@ -664,14 +925,26 @@ export class CompanyWorkHostRuntime {
     const signedBytes = companyWorkSignedBytes('HostStatement', statement)
     const digestHex = sha256NodeHex(signedBytes)
 
-    if (!this.options.countersignEnvironment) {
+    const countersign = this.options.countersignEnvironment
+      ? (hex: string) => this.options.countersignEnvironment!(hex)
+      : this.activeChild
+        ? (hex: string) =>
+            countersignCompanyChildDigest({
+              origin: this.activeChild!.origin,
+              localToken: this.activeChild!.localToken,
+              digestSha256Hex: hex,
+              fetch: this.options.fetch
+            })
+        : undefined
+
+    if (!countersign) {
       throw new Error('company_work_countersign_unavailable')
     }
 
     const [keys, deviceSig, environmentSig] = await Promise.all([
       signer.publicKeys(),
       signer.signIdentity(signedBytes),
-      this.options.countersignEnvironment(digestHex)
+      countersign(digestHex)
     ])
 
     if (!verifyCompanyWorkDeviceSignature(keys.identity.spki, signedBytes, deviceSig.sig)) {
@@ -740,8 +1013,9 @@ export class CompanyWorkHostRuntime {
 
   /**
    * Immediately seal the company home locally (needs no network, §9.3).
-   * Stops company server, drops all run grants, aborts proxy calls, unmounts door & connector,
-   * updates `custody.json` state to `sealed` (NEVER deletes home or custody lock).
+   * Stops company server, drops all run grants (closing open reservations with `host_shutdown`),
+   * aborts proxy calls, unmounts door & connector, updates `custody.json` state to `sealed`
+   * (NEVER deletes home or custody lock).
    */
   async seal(_reason: 'release' | 'work_off' | 'custodian_lost' | 'company_closed' = 'release'): Promise<void> {
     await this.cleanup.sealLocally()
@@ -752,6 +1026,7 @@ export class CompanyWorkHostRuntime {
         state: _reason === 'release' ? 'released' : 'suspended',
         suspendReason: _reason === 'release' ? null : _reason
       }
+      await this.persistSignedSyncContextBestEffort()
     }
 
     this.hostMode = _reason === 'release' ? 'sealed' : 'suspended'
@@ -812,6 +1087,56 @@ export class CompanyWorkHostRuntime {
   }
 
   /**
+   * Startup recovery (cleanup journals + signed sync context reconstruction + restart sync).
+   * - Cleanup recovery always runs regardless of rollout flag (§9.5).
+   * - If `custody.json` is present and not erasing, reconstructs and cryptographically verifies
+   *   the signed sync context (`~/.atum/cw/sync-context.json`), remaining sealed until a fresh
+   *   signed `company_work_host_sync` confirms `state === 'active'`.
+   */
+  async recoverOnStartup(): Promise<void> {
+    await this.recoverCleanupOnStartup()
+
+    const custody = readCompanyCustodyLock(this.homeDir)
+
+    if (custody.status !== 'present') {
+      return
+    }
+
+    if (
+      custody.lock.state === 'erasing' ||
+      listCleanupJournals(this.homeDir).some(j => j.homeId === custody.lock.homeId && j.kind === 'erase')
+    ) {
+      this.hostMode = 'cleanup_pending'
+      this.emitChanged()
+
+      return
+    }
+
+    if (!this.active) {
+      const reconstructed = await this.reconstructSignedSyncContextFromDisk()
+
+      if (!reconstructed) {
+        this.hostMode = 'sealed'
+        this.emitChanged()
+
+        return
+      }
+    }
+
+    if (this.active && this.isFlagEnabled()) {
+      await this.ensureCapabilitiesLoaded()
+
+      if (this.isHostCapable(this.active.company)) {
+        await this.syncNow().catch(error => {
+          this.options.log?.(
+            `[atum-company-work] startup_sync_failed ${error instanceof Error ? error.message : 'unknown'}`
+          )
+        })
+      }
+    }
+  }
+
+  /**
    * Read the authoritative Personal Work floor (`work_floor_read`, exempt from rollout flag per R4-2).
    */
   async readPersonalFloor(): Promise<CompanyWorkPersonalFloorSummary> {
@@ -850,13 +1175,92 @@ export class CompanyWorkHostRuntime {
   }
 
   /**
+   * Execute the production §4.4 Personal acceptance floor drain at the old epoch BEFORE advancing
+   * the local route epoch (cutoff_ack -> settlements -> closes -> advance local epoch).
+   * Strictly exempt from company rollout flag (Amendment R4-2).
+   */
+  async drainPersonalFloor(): Promise<CompanyWorkPersonalFloorSummary> {
+    const device = this.options.deviceIdentity()
+
+    if (!device) {
+      throw Object.assign(new Error('device_not_registered'), { status: 403, code: 'device_not_registered' })
+    }
+
+    const controller = this.personalFloorController()
+    const hooks = this.options.personalFloorHooks?.()
+
+    if (!controller || !hooks) {
+      throw new Error('work_floor_drain_unavailable')
+    }
+
+    const result = await controller.drainThenPrepareAcceptance(device.deviceServiceId, hooks)
+    this.emitChanged()
+
+    if (result.outcome === 'blocked_company_host') {
+      throw Object.assign(new Error('company_host'), { status: 403, code: 'company_host' })
+    }
+
+    return controller.summary()
+  }
+
+  /**
+   * Complete fresh owner acceptance (`work_enroll` WITH `workGrant`) AFTER drain succeeded (§4.4).
+   * Refuses if drain is still pending or if a company custody lock is present.
+   * Strictly exempt from company rollout flag (Amendment R4-2).
+   */
+  async acceptPersonalFloor(): Promise<CompanyWorkPersonalFloorSummary> {
+    if (readCompanyCustodyLock(this.homeDir).status !== 'absent') {
+      throw Object.assign(new Error('company_host'), { status: 403, code: 'company_host' })
+    }
+
+    const device = this.options.deviceIdentity()
+
+    if (!device) {
+      throw Object.assign(new Error('device_not_registered'), { status: 403, code: 'device_not_registered' })
+    }
+
+    const controller = this.personalFloorController()
+    const hooks = this.options.personalFloorHooks?.()
+
+    if (!controller || !hooks?.enrollWithFreshAcceptance) {
+      throw new Error('work_floor_enrollment_required')
+    }
+
+    await controller.completeFreshAcceptance(device.deviceServiceId, hooks)
+    this.emitChanged()
+
+    return controller.summary()
+  }
+
+  /**
+   * Reconcile open company runs against the company home's Work SQLite projection (`statev2.sqlite`)
+   * and idempotently settle tickets + close reservations when runs reach terminal status.
+   */
+  async reconcileActiveRuns(): Promise<void> {
+    if (this.runReconcileInFlight) {
+      return this.runReconcileInFlight
+    }
+
+    const run = this.executeReconcileActiveRuns().finally(() => {
+      if (this.runReconcileInFlight === run) {
+        this.runReconcileInFlight = undefined
+      }
+    })
+    this.runReconcileInFlight = run
+
+    return run
+  }
+
+  /**
    * Handle typed main-process IPC requests (`MATRIX_COMPANY_WORK_IPC.request`) for `D1-pane`.
    * Strictly fail-closed when capability is off for designation/resume/sync; explicitly allows
-   * status, local seal, cleanup operations, and Personal floor read (§9.5, §10.2, R4-2).
+   * status, local seal, cleanup operations, and Personal floor recovery (§9.5, §10.2, R4-2).
    */
   async handleIpcRequest(request: MatrixCompanyWorkRequest): Promise<unknown> {
     switch (request.kind) {
       case 'hostStatus':
+        await this.ensureCapabilitiesLoaded(true)
+
         return this.snapshot(request.companyId)
 
       case 'designateHost':
@@ -870,11 +1274,16 @@ export class CompanyWorkHostRuntime {
 
         return this.snapshot()
 
-      case 'syncHost':
+      case 'syncHost': {
+        await this.ensureCapabilitiesLoaded()
+        if (!this.active) {
+          await this.reconstructSignedSyncContextFromDisk()
+        }
         this.requireCapability(this.active?.company)
         await this.syncNow()
 
         return this.snapshot()
+      }
 
       case 'cleanupStatus':
         return this.checkCleanupStatus(request.homeId)
@@ -899,12 +1308,19 @@ export class CompanyWorkHostRuntime {
 
       case 'readPersonalFloor':
         return this.readPersonalFloor()
+
+      case 'drainPersonalFloor':
+        return this.drainPersonalFloor()
+
+      case 'acceptPersonalFloor':
+        return this.acceptPersonalFloor()
     }
   }
 
   async retireAccount(): Promise<void> {
     const stop = this.cleanup.sealLocally()
     this.rawCapabilities = null
+    this.capabilitiesFetchedAtMs = -Infinity
     this.active = null
     this.lastCleanupStatus = null
     this.hostMode = readCompanyCustodyLock(this.homeDir).status === 'absent' ? 'not_designated' : 'sealed'
@@ -913,7 +1329,7 @@ export class CompanyWorkHostRuntime {
 
   async dispose(): Promise<void> {
     this.disposed = true
-    await this.stopActiveRuntimeResources()
+    await this.stopActiveRuntimeResources('host_shutdown')
     this.scopeHub.close()
   }
 
@@ -969,20 +1385,154 @@ export class CompanyWorkHostRuntime {
     return controller
   }
 
-  private async readAndVerifyLocalEnvironment(
-    homeId: string,
-    homePath: string,
-    expectedProfileDigest: string
-  ): Promise<CompanyWorkLocalEnvironmentIdentity> {
-    if (!this.options.readLocalEnvironment) {
-      throw new Error('company_work_environment_unavailable')
+  private async persistSignedSyncContextBestEffort(): Promise<void> {
+    const a = this.active
+    const device = this.options.deviceIdentity()
+    const signer = this.options.deviceSigner()
+
+    if (!a || !device || !signer) {
+      return
     }
 
-    const identity = await this.options.readLocalEnvironment({
-      homeId,
-      homePath,
-      expectedProfileDigest
-    })
+    try {
+      await writeSignedCompanySyncContext(
+        {
+          schemaVersion: 1,
+          company: a.company,
+          companyProject: a.companyProject,
+          designationId: a.id,
+          designationEpoch: a.epoch,
+          agen: a.agen,
+          homeId: a.homeId,
+          deviceServiceId: device.deviceServiceId,
+          enrollmentEpoch: device.enrollmentEpoch,
+          workProjectId: a.workProjectId,
+          workspaceDigest: a.workspaceDigest,
+          rootDigest: a.rootDigest,
+          profileDigest: a.profileDigest,
+          environmentId: a.environmentId,
+          environmentKeyPem: a.environmentKeyPem,
+          endpoint: a.endpoint,
+          linkEpoch: a.linkEpoch,
+          lastAppliedSeq: a.lastAppliedSeq,
+          switchRevision: a.switchRevision,
+          state: a.state,
+          suspendReason: a.suspendReason
+        },
+        signer,
+        this.homeDir
+      )
+    } catch {
+      this.options.log?.('[atum-company-work] sync_context_persist_failed')
+    }
+  }
+
+  private async reconstructSignedSyncContextFromDisk(): Promise<boolean> {
+    const device = this.options.deviceIdentity()
+    const signer = this.options.deviceSigner()
+
+    if (!device || !signer) {
+      return false
+    }
+
+    const verified = await readAndVerifySignedCompanySyncContext(signer, this.homeDir)
+
+    if (verified.status !== 'verified') {
+      return false
+    }
+
+    const ctx = verified.context
+
+    if (ctx.deviceServiceId !== device.deviceServiceId || ctx.enrollmentEpoch !== device.enrollmentEpoch) {
+      return false
+    }
+
+    const expectedProfileDigest = computeCompanyWorkProfileDigest(buildCompanyWorkProfile())
+
+    if (!verifyCompanyWorkProfileDigest(expectedProfileDigest, ctx.profileDigest)) {
+      return false
+    }
+
+    this.active = {
+      id: ctx.designationId,
+      epoch: ctx.designationEpoch,
+      agen: ctx.agen,
+      homeId: ctx.homeId,
+      company: ctx.company,
+      companyProject: ctx.companyProject,
+      workProjectId: ctx.workProjectId,
+      workspaceDigest: ctx.workspaceDigest,
+      state: ctx.state,
+      suspendReason: ctx.suspendReason,
+      fundingState: null,
+      switchRevision: ctx.switchRevision,
+      environmentId: ctx.environmentId,
+      environmentKeyPem: ctx.environmentKeyPem,
+      rootDigest: ctx.rootDigest,
+      profileDigest: ctx.profileDigest,
+      endpoint: ctx.endpoint,
+      linkEpoch: ctx.linkEpoch,
+      lastAppliedSeq: ctx.lastAppliedSeq,
+      lastSyncAtMs: null,
+      platformOffsetSec: 0
+    }
+    this.hostMode = 'sealed'
+
+    return true
+  }
+
+  private async readAndVerifyLocalEnvironment(input: {
+    homeId: string
+    homePath: string
+    expectedProfileDigest: string
+    companyId: string
+    companyProjectId: string
+    workProjectId: string
+    designationId: string
+    designationEpoch: number
+  }): Promise<CompanyWorkLocalEnvironmentIdentity> {
+    let identity: CompanyWorkLocalEnvironmentIdentity
+
+    if (this.options.readLocalEnvironment) {
+      identity = await this.options.readLocalEnvironment({
+        homeId: input.homeId,
+        homePath: input.homePath,
+        expectedProfileDigest: input.expectedProfileDigest
+      })
+    } else if (this.options.launchCompanyChild) {
+      // Production unmounted child verification (§4.2, §4.3):
+      // Boot unmounted child (`mountDoor: false`), verify local identity & profile digest, then stop it.
+      const probeToken = randomBytes(32).toString('base64url')
+      const profile = buildCompanyWorkProfile()
+      const unmounted = await this.options.launchCompanyChild({
+        homeId: input.homeId,
+        homePath: input.homePath,
+        companyId: input.companyId,
+        companyProjectId: input.companyProjectId,
+        workProjectId: input.workProjectId,
+        designationId: input.designationId,
+        designationEpoch: input.designationEpoch,
+        companyProfile: profile as unknown as Record<string, unknown>,
+        companyProfileDigest: input.expectedProfileDigest,
+        companyProxyBaseUrl: '',
+        companyProxyKey: '',
+        companyConnectorUrl: '',
+        companyConnectorToken: probeToken,
+        mountDoor: false
+      })
+
+      try {
+        identity = await readCompanyChildIdentity({
+          origin: unmounted.origin,
+          localToken: unmounted.localToken,
+          fetch: this.options.fetch
+        })
+      } finally {
+        await unmounted.stop().catch(() => undefined)
+      }
+    } else {
+      throw new Error('company_work_environment_unavailable')
+    }
 
     if (!isCompanyWorkUuid(identity.environmentId)) {
       throw new Error('company_work_environment_invalid')
@@ -990,7 +1540,7 @@ export class CompanyWorkHostRuntime {
 
     const normalizedPem = normalizeCompanyWorkEnvironmentKeyPem(identity.environmentKeyPem)
 
-    if (!verifyCompanyWorkProfileDigest(expectedProfileDigest, identity.reportedProfileDigest)) {
+    if (!verifyCompanyWorkProfileDigest(input.expectedProfileDigest, identity.reportedProfileDigest)) {
       throw new Error(COMPANY_WORK_PROFILE_DIGEST_MISMATCH_ERROR)
     }
 
@@ -1001,11 +1551,126 @@ export class CompanyWorkHostRuntime {
     }
   }
 
+  private async ensureMountedCompanyChild(generation: number): Promise<void> {
+    const a = this.active
+
+    if (!a || !this.options.launchCompanyChild) {
+      return
+    }
+
+    if (this.activeChild && this.activeChild.homeId === a.homeId && this.activeChild.mountDoor) {
+      return
+    }
+
+    if (this.activeChild) {
+      const prior = this.activeChild
+      this.activeChild = undefined
+      await prior.stop().catch(() => undefined)
+    }
+
+    const homePath = companyWorkHomePath(this.homeDir, a.homeId)
+    const profile = buildCompanyWorkProfile()
+    const child = await this.options.launchCompanyChild({
+      homeId: a.homeId,
+      homePath,
+      companyId: a.company,
+      companyProjectId: a.companyProject,
+      workProjectId: a.workProjectId,
+      designationId: a.id,
+      designationEpoch: a.epoch,
+      companyProfile: profile as unknown as Record<string, unknown>,
+      companyProfileDigest: a.profileDigest,
+      companyProxyBaseUrl: this.proxy?.baseUrl ?? '',
+      companyProxyKey: this.proxy?.localProxyKey ?? '',
+      companyConnectorUrl: this.connectorUrl ?? '',
+      companyConnectorToken: this.connectorSecret ?? '',
+      mountDoor: true
+    })
+
+    if (generation !== this.generation || this.disposed) {
+      await child.stop().catch(() => undefined)
+      throw new Error('host_suspended')
+    }
+
+    try {
+      const verified = await readCompanyChildIdentity({
+        origin: child.origin,
+        localToken: child.localToken,
+        fetch: this.options.fetch
+      })
+
+      if (
+        verified.environmentId !== a.environmentId ||
+        normalizeCompanyWorkEnvironmentKeyPem(verified.environmentKeyPem) !== normalizeCompanyWorkEnvironmentKeyPem(a.environmentKeyPem) ||
+        !verifyCompanyWorkProfileDigest(a.profileDigest, verified.reportedProfileDigest)
+      ) {
+        throw new Error(COMPANY_WORK_PROFILE_DIGEST_MISMATCH_ERROR)
+      }
+
+      // Replay any durably recorded member erasures to the newly mounted child before opening.
+      for (const memberRef of readLocalCompanyErasedMembers(homePath)) {
+        await notifyCompanyChildMemberErased({
+          origin: child.origin,
+          localToken: child.localToken,
+          memberRef,
+          fetch: this.options.fetch
+        })
+      }
+    } catch (error) {
+      await child.stop().catch(() => undefined)
+      throw error
+    }
+
+    if (generation !== this.generation || this.disposed) {
+      await child.stop().catch(() => undefined)
+      throw new Error('host_suspended')
+    }
+
+    this.activeChild = child
+    this.options.attachCompanyBinding?.({
+      company: a.company,
+      companyProject: a.companyProject,
+      designationId: a.id,
+      designationEpoch: a.epoch,
+      homeId: a.homeId,
+      homePath,
+      profileDigest: a.profileDigest,
+      origin: child.origin,
+      pid: child.pid,
+      stop: async () => {
+        if (this.activeChild === child) {
+          this.activeChild = undefined
+        }
+        await child.stop()
+      }
+    })
+
+    void child.unexpectedExit.then(unexpected => {
+      if (unexpected && this.activeChild === child && !this.disposed) {
+        void this.handleUnexpectedChildExit(child)
+      }
+    })
+  }
+
+  private async acquireOrRefreshCompanyLink(homeId: string, homePath: string): Promise<{ endpoint: string; newLink: boolean } | null> {
+    if (this.options.acquireCompanyLink) {
+      return this.options.acquireCompanyLink({ homeId, homePath })
+    }
+
+    if (this.options.acquireCompanyLinkForChild && this.activeChild) {
+      return this.options.acquireCompanyLinkForChild(this.activeChild)
+    }
+
+    return null
+  }
+
   private async activateDesignation(
     reply: CompanyWorkHostDesignateResponse,
     local: {
       generation: number
       homePath: string
+      workProjectId: string
+      workspaceDigest: string
       environmentId: string
       environmentKeyPem: string
       rootDigest: string
@@ -1026,30 +1691,11 @@ export class CompanyWorkHostRuntime {
     this.hostMode = 'sealed'
     this.requireGeneration(local.generation)
     this.runGrants.dropAllGrants()
+
     const prevLinkEpoch = this.active?.homeId === reply.designation.homeId ? this.active.linkEpoch : 0
     let linkEpoch = Math.max(1, prevLinkEpoch)
     let endpoint: string | null = this.active?.endpoint ?? null
 
-    try {
-      if (this.options.acquireCompanyLink) {
-        const leased = await this.options.acquireCompanyLink({
-          homeId: reply.designation.homeId,
-          homePath: local.homePath
-        })
-        endpoint = leased.endpoint
-
-        if (leased.newLink || prevLinkEpoch === 0) {
-          linkEpoch = prevLinkEpoch + 1
-        }
-      }
-    } catch (error) {
-      if (local.generation === this.generation) {
-        await this.seal()
-      }
-      throw error
-    }
-
-    this.requireGeneration(local.generation)
     this.active = {
       id: reply.designation.id,
       epoch: reply.designation.epoch,
@@ -1057,6 +1703,8 @@ export class CompanyWorkHostRuntime {
       homeId: reply.designation.homeId,
       company: reply.designation.company,
       companyProject: reply.designation.companyProject,
+      workProjectId: local.workProjectId,
+      workspaceDigest: local.workspaceDigest,
       state: reply.designation.state,
       suspendReason: null,
       fundingState: null,
@@ -1071,14 +1719,36 @@ export class CompanyWorkHostRuntime {
       lastSyncAtMs: null,
       platformOffsetSec: 0
     }
+    await this.persistSignedSyncContextBestEffort()
 
     try {
-      if (!endpoint || !this.options.countersignEnvironment) {
+      await this.ensureConnectorAndProxyStarted()
+      this.requireGeneration(local.generation)
+      await this.ensureMountedCompanyChild(local.generation)
+      this.requireGeneration(local.generation)
+
+      const leased = await this.acquireOrRefreshCompanyLink(reply.designation.homeId, local.homePath)
+
+      if (leased) {
+        endpoint = leased.endpoint
+
+        if (leased.newLink || prevLinkEpoch === 0) {
+          linkEpoch = prevLinkEpoch + 1
+        }
+
+        this.active = {
+          ...this.active,
+          endpoint,
+          linkEpoch
+        }
+        await this.persistSignedSyncContextBestEffort()
+      }
+
+      if (!endpoint || (!this.options.countersignEnvironment && !this.activeChild)) {
         throw new Error('company_work_link_unavailable')
       }
+
       await this.publishHostStatement()
-      this.requireGeneration(local.generation)
-      await this.ensureConnectorAndProxyStarted()
       this.requireGeneration(local.generation)
     } catch (error) {
       if (local.generation === this.generation) {
@@ -1088,6 +1758,7 @@ export class CompanyWorkHostRuntime {
     }
 
     writeCompanyCustodyLock({ ...lock, state: 'active' }, this.homeDir)
+    await this.persistSignedSyncContextBestEffort()
     this.hostMode = 'active'
     this.startPeriodicTimers()
     this.scopeHub.bump('designation_epoch')
@@ -1130,6 +1801,32 @@ export class CompanyWorkHostRuntime {
       }
       this.proxy = proxy
     }
+  }
+
+  private async applyMemberErasure(homePath: string, memberRef: string): Promise<void> {
+    if (this.options.onMemberErased) {
+      await this.options.onMemberErased(memberRef)
+
+      return
+    }
+
+    if (this.options.launchCompanyChild || this.activeChild) {
+      recordLocalCompanyMemberErasure(homePath, memberRef)
+
+      if (this.activeChild) {
+        await notifyCompanyChildMemberErased({
+          origin: this.activeChild.origin,
+          localToken: this.activeChild.localToken,
+          memberRef,
+          fetch: this.options.fetch
+        })
+      }
+
+      return
+    }
+
+    await this.seal('work_off')
+    throw new Error('company_work_erasure_unavailable')
   }
 
   private async executeSync(): Promise<CompanyWorkHostSyncResponse> {
@@ -1177,6 +1874,7 @@ export class CompanyWorkHostRuntime {
     const agenChanged = reply.agen !== a.agen
     const switchChanged = reply.switchRevision !== a.switchRevision
     const wasStale = a.lastSyncAtMs === null
+    const homePath = companyWorkHomePath(this.homeDir, a.homeId)
 
     let highestSeq = a.lastAppliedSeq
 
@@ -1186,11 +1884,7 @@ export class CompanyWorkHostRuntime {
       }
 
       if (change.kind === 'member_erased' && change.seq > a.lastAppliedSeq) {
-        if (!this.options.onMemberErased) {
-          await this.seal('work_off')
-          throw new Error('company_work_erasure_unavailable')
-        }
-        await this.options.onMemberErased(change.memberRef)
+        await this.applyMemberErasure(homePath, change.memberRef)
       }
     }
 
@@ -1213,6 +1907,7 @@ export class CompanyWorkHostRuntime {
       lastSyncAtMs: nowMs,
       platformOffsetSec: reply.serverTime - localSec
     }
+    await this.persistSignedSyncContextBestEffort()
 
     if (reply.designation.state !== 'active') {
       // §9.3: Any state other than `active` seals immediately (drops grants, stops server/proxy/connector).
@@ -1229,17 +1924,41 @@ export class CompanyWorkHostRuntime {
       return reply
     }
 
-    // §4.2 / §9.3: Unseal via ordinary signed sync if previously sealed and now active at new epoch!
-    if (this.hostMode === 'sealed' || this.hostMode === 'suspended' || stateChanged || epochChanged) {
+    // §4.2 / §9.3: Unseal via ordinary signed sync if previously sealed/suspended/restarted and now active!
+    if (
+      this.hostMode === 'sealed' ||
+      this.hostMode === 'suspended' ||
+      stateChanged ||
+      epochChanged ||
+      (this.options.launchCompanyChild && !this.activeChild)
+    ) {
       const custody = readCompanyCustodyLock(this.homeDir)
       if (custody.status !== 'present' || custody.lock.state === 'erasing' ||
           custody.lock.homeId !== a.homeId || custody.lock.designation !== a.id ||
           listCleanupJournals(this.homeDir).some(j => j.homeId === a.homeId && j.kind === 'erase')) {
         throw new Error('cleanup_required')
       }
-      await this.publishHostStatement()
-      this.requireGeneration(generation)
+
       await this.ensureConnectorAndProxyStarted()
+      this.requireGeneration(generation)
+      await this.ensureMountedCompanyChild(generation)
+      this.requireGeneration(generation)
+
+      if (!this.active.endpoint || this.options.acquireCompanyLinkForChild) {
+        const leased = await this.acquireOrRefreshCompanyLink(a.homeId, homePath)
+
+        if (leased) {
+          const nextLinkEpoch = leased.newLink ? this.active.linkEpoch + 1 : this.active.linkEpoch
+          this.active = {
+            ...this.active,
+            endpoint: leased.endpoint,
+            linkEpoch: nextLinkEpoch
+          }
+          await this.persistSignedSyncContextBestEffort()
+        }
+      }
+
+      await this.publishHostStatement()
       this.requireGeneration(generation)
       writeCompanyCustodyLock(
         {
@@ -1251,6 +1970,7 @@ export class CompanyWorkHostRuntime {
         },
         this.homeDir
       )
+      await this.persistSignedSyncContextBestEffort()
       this.hostMode = 'active'
       this.startPeriodicTimers()
     }
@@ -1272,6 +1992,100 @@ export class CompanyWorkHostRuntime {
     this.emitChanged()
 
     return reply
+  }
+
+  private async executeReconcileActiveRuns(): Promise<void> {
+    const openRuns = this.runGrants.listOpenRuns()
+
+    if (openRuns.length === 0) {
+      this.stopRunWatchTimer()
+
+      return
+    }
+
+    const a = this.active
+
+    if (!a) {
+      return
+    }
+
+    const serverHome = `${companyWorkHomePath(this.homeDir, a.homeId)}/server`
+    const statuses = readCompanyRunStatuses(serverHome, openRuns.map(run => run.run))
+
+    for (const run of openRuns) {
+      const observed = statuses.get(run.run)
+
+      if (!observed || observed === 'active') {
+        continue
+      }
+
+      const reason: CompanyWorkRunCloseReason =
+        observed === 'completed' ? 'completed' : observed === 'stopped' ? 'stopped' : 'failed'
+
+      await this.runGrants.closeRun(run.reservationId, reason).catch(() => {
+        this.options.log?.('[atum-company-work] run_close_failed')
+      })
+
+      if (run.origin.kind === 'ticket' && !this.ticketSettlements.isSettled(run.origin.ticketId)) {
+        const outcome = observed === 'completed' ? 'started' : observed === 'stopped' ? 'stopped' : 'failed'
+        await this.ticketSettlements.settleTicket(run.origin.ticketId, outcome).catch(() => {
+          this.options.log?.('[atum-company-work] ticket_settle_failed')
+        })
+      }
+    }
+
+    if (this.runGrants.listOpenRuns().length === 0) {
+      this.stopRunWatchTimer()
+    }
+  }
+
+  private async handleUnexpectedChildExit(child: CompanyWorkRuntimeHandle): Promise<void> {
+    if (this.activeChild === child) {
+      this.activeChild = undefined
+    }
+
+    this.options.log?.('[atum-company-work] child_unexpected_exit')
+    await this.stopActiveRuntimeResources('failed')
+
+    const custody = readCompanyCustodyLock(this.homeDir)
+
+    if (custody.status === 'present' && custody.lock.state !== 'erasing') {
+      writeCompanyCustodyLock({ ...custody.lock, state: 'sealed' }, this.homeDir)
+    }
+
+    if (this.active) {
+      this.active = {
+        ...this.active,
+        state: 'suspended',
+        suspendReason: 'work_off'
+      }
+      await this.persistSignedSyncContextBestEffort()
+    }
+
+    this.hostMode = 'suspended'
+    this.scopeHub.bump('designation_state')
+    this.emitChanged()
+  }
+
+  private ensureRunWatchTimer(): void {
+    if (this.disposed || this.runWatchTimer) {
+      return
+    }
+
+    const intervalMs = this.options.runWatchIntervalMs ?? DEFAULT_RUN_WATCH_INTERVAL_MS
+    this.runWatchTimer = setInterval(() => {
+      if (!this.disposed) {
+        void this.reconcileActiveRuns().catch(() => undefined)
+      }
+    }, intervalMs)
+    this.runWatchTimer.unref?.()
+  }
+
+  private stopRunWatchTimer(): void {
+    if (this.runWatchTimer) {
+      clearInterval(this.runWatchTimer)
+      this.runWatchTimer = undefined
+    }
   }
 
   private startPeriodicTimers(): void {
@@ -1311,9 +2125,22 @@ export class CompanyWorkHostRuntime {
       clearInterval(this.statementTimer)
       this.statementTimer = undefined
     }
+
+    this.stopRunWatchTimer()
   }
 
-  private async stopActiveRuntimeResources(): Promise<void> {
+  private async stopActiveRuntimeResources(closeReason: CompanyWorkRunCloseReason = 'host_shutdown'): Promise<void> {
+    // Capture active runs, unsettled tickets, and host context BEFORE dropping grants so
+    // terminal closure & settlement still reach Platform cleanly (never leaving runs open).
+    const ctx = this.hostContext()
+    const openRuns = this.runGrants.listOpenRuns()
+    const unsettledTickets = this.ticketSettlements.listUnsettledTickets()
+    const runLinkedTickets = new Set<string>(
+      openRuns
+        .map(run => (run.origin.kind === 'ticket' ? run.origin.ticketId : undefined))
+        .filter((ticketId): ticketId is string => Boolean(ticketId))
+    )
+
     this.generation += 1
     this.syncInFlight = undefined
     this.stopTimers()
@@ -1327,10 +2154,64 @@ export class CompanyWorkHostRuntime {
     this.connectorSecret = undefined
     this.connectorUrl = undefined
 
+    const child = this.activeChild
+    this.activeChild = undefined
+
+    const closureTasks: Promise<unknown>[] = []
+
+    if (ctx) {
+      for (const run of openRuns) {
+        closureTasks.push(
+          this.runGrants.closeRun(run.reservationId, closeReason, ctx).catch(() => {
+            this.options.log?.('[atum-company-work] shutdown_run_close_failed')
+          })
+        )
+      }
+
+      const settledFromRuns = new Set<string>()
+
+      for (const run of openRuns) {
+        if (run.origin.kind === 'ticket' && !this.ticketSettlements.isSettled(run.origin.ticketId)) {
+          settledFromRuns.add(run.origin.ticketId)
+          const outcome = closeReason === 'failed' ? 'failed' : 'stopped'
+          closureTasks.push(
+            this.ticketSettlements
+              .settleTicket(run.origin.ticketId, outcome, { contextOverride: ctx })
+              .catch(() => {
+                this.options.log?.('[atum-company-work] shutdown_ticket_settle_failed')
+              })
+          )
+        }
+      }
+
+      for (const ticket of unsettledTickets) {
+        if (!settledFromRuns.has(ticket.ticketId) && !this.ticketSettlements.isSettled(ticket.ticketId)) {
+          const outcome = closeReason === 'failed'
+            ? (runLinkedTickets.has(ticket.ticketId) ? 'failed' : 'unknown')
+            : 'stopped'
+          closureTasks.push(
+            this.ticketSettlements
+              .settleTicket(ticket.ticketId, outcome, { contextOverride: ctx })
+              .catch(() => {
+                this.options.log?.('[atum-company-work] shutdown_ticket_settle_failed')
+              })
+          )
+        }
+      }
+    }
+
+    const linkRelease =
+      this.options.managedLink && ctx?.homeId
+        ? this.options.managedLink.release('company', { accountKey: `company:${ctx.homeId}` }).catch(() => undefined)
+        : Promise.resolve()
+
     await Promise.all([
       proxy ? proxy.stop().catch(() => undefined) : Promise.resolve(),
       connector ? connector.close().catch(() => undefined) : Promise.resolve(),
-      this.options.stopCompanySidecar?.()
+      this.options.stopCompanySidecar?.().catch(() => undefined) ?? Promise.resolve(),
+      child ? child.stop().catch(() => undefined) : Promise.resolve(),
+      linkRelease,
+      ...closureTasks
     ])
   }
 

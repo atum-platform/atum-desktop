@@ -158,6 +158,33 @@ export interface CompanyWorkLaunchConfigInput {
   shellPath?: string
 }
 
+export interface CompanyWorkRuntimeLaunchOptions extends CompanyWorkLaunchConfigInput {
+  signal?: AbortSignal
+  /** Optional explicit python executable override (defaults to bundled python3.14). */
+  pythonPath?: string
+  /** Optional explicit supervisor script override (defaults to `<resources>/work-runtime/supervisor.py`). */
+  supervisorScript?: string
+  /** Optional startup timeout in ms (defaults to 80_000). */
+  startupTimeoutMs?: number
+  /** Optional fetch override for loopback listener verification. */
+  fetch?: typeof fetch
+}
+
+export interface CompanyWorkRuntimeHandle {
+  id: string
+  homeId: string
+  homePath: string
+  serverHome: string
+  origin: string
+  pid: number
+  mountDoor: boolean
+  localToken: string
+  pairingUrl: string
+  exited: Promise<void>
+  unexpectedExit: Promise<boolean>
+  stop(): Promise<void>
+}
+
 /**
  * Build the verified child start payload for Company Work (§4.3 P0-6):
  * - Single `atum-managed` ACP provider instance pointing ONLY at the dedicated company proxy.
@@ -206,6 +233,7 @@ export function buildCompanyWorkStartConfig(input: CompanyWorkLaunchConfigInput)
     managedModelAlias: ATUM_WORK_DEFAULT_ALIAS,
     managedProvider: ATUM_WORK_PROVIDER,
     gateway,
+    ...(input.companyConnectorToken ? { connectorToken: input.companyConnectorToken } : {}),
     executable: join(input.resources, 'work-runtime', 't3'),
     environment: {
       ...environment,
@@ -222,12 +250,104 @@ export function buildCompanyWorkStartConfig(input: CompanyWorkLaunchConfigInput)
       ATUM_COMPANY_LAUNCH_COMMAND_ARGS_JSON: JSON.stringify(provider.config.commandArgs),
       ATUM_COMPANY_LAUNCH_ENV_JSON: JSON.stringify(gateway),
       ATUM_COMPANY_WORK_DOOR: input.mountDoor ? '1' : '0',
-      ...(input.mountDoor ? {
-        ATUM_COMPANY_CONNECTOR_URL: input.companyConnectorUrl,
-        ATUM_COMPANY_CONNECTOR_TOKEN: input.companyConnectorToken
-      } : {})
+      ...(input.companyConnectorToken ? { ATUM_COMPANY_CONNECTOR_TOKEN: input.companyConnectorToken } : {}),
+      ...(input.mountDoor && input.companyConnectorUrl ? { ATUM_COMPANY_CONNECTOR_URL: input.companyConnectorUrl } : {})
     },
     cwd
+  }
+}
+
+/**
+ * Launch and verify an isolated Company Work sidecar child process via `supervisor.py` (§4.3 P0-6).
+ *
+ * - Never inherits `CODEX_HOME`, `CLAUDE_CONFIG_DIR`, `XDG_*`, or personal proxy/account credentials.
+ * - Verifies spawned PID + loopback origin via `<companyHomeRoot>/server/userdata/server-runtime.json`.
+ * - Tracks unexpected exit (`unexpectedExit`) separately from intentional `stop()`.
+ */
+export async function startCompanyWorkRuntime(
+  input: CompanyWorkRuntimeLaunchOptions
+): Promise<CompanyWorkRuntimeHandle> {
+  const controller = new AbortController()
+  const signal = input.signal ? AbortSignal.any([input.signal, controller.signal]) : controller.signal
+  const home = join(input.companyHomeRoot, 'server')
+  const cwd = join(input.companyHomeRoot, 'workspace')
+  const profile = join(input.companyHomeRoot, 'company-agent')
+
+  await Promise.all([join(home, 'userdata'), cwd, profile].map(directory =>
+    mkdir(directory, { recursive: true, mode: 0o700 })
+  ))
+
+  const shellPath = input.shellPath ?? await loginShellPath(process.env, signal).catch(() => '')
+  signal.throwIfAborted()
+
+  const spec = buildCompanyWorkStartConfig({ ...input, shellPath })
+  const environment = companyWorkRuntimeEnvironment(input.companyHomeRoot, input.resources, shellPath)
+  const python = input.pythonPath ?? join(input.resources, 'runtime', 'python', 'bin', 'python3.14')
+  const supervisorScript = input.supervisorScript ?? join(input.resources, 'work-runtime', 'supervisor.py')
+
+  const child = spawn(python, ['-P', '-B', '-X', 'utf8', supervisorScript], {
+    env: environment,
+    cwd,
+    detached: true,
+    stdio: ['pipe', 'pipe', 'ignore']
+  }) as Supervisor
+
+  let stopping = false
+  const exited = new Promise<void>(resolve => {
+    child.once('error', () => resolve())
+    child.once('close', () => resolve())
+  })
+  const unexpectedExit = exited.then(() => !stopping && !controller.signal.aborted && !input.signal?.aborted)
+
+  const stop = (): Promise<void> => {
+    stopping = true
+    controller.abort()
+    try {
+      child.stdin.end()
+    } catch {
+      // Ignore already-closed stdin.
+    }
+
+    return exited
+  }
+
+  child.stdin.on('error', () => undefined)
+  signal.addEventListener('abort', stop, { once: true })
+  child.stdin.write(`${JSON.stringify(spec)}\n`)
+  void exited.then(() => signal.removeEventListener('abort', stop))
+
+  const startup = readStartup(child, exited, signal, undefined, input.startupTimeoutMs)
+
+  try {
+    const initialPid = await startup.pid
+    const paired = await startup.pairing
+    startup.close()
+    const currentPid = startup.currentPid() || initialPid
+    const verifiedOrigin = await verifyListener(home, currentPid, paired.origin, signal, input.fetch)
+
+    if (signal.aborted || stopping) {
+      await stop()
+      throw new Error('company_work_start_aborted')
+    }
+
+    return {
+      id: randomUUID(),
+      homeId: input.homeId,
+      homePath: input.companyHomeRoot,
+      serverHome: home,
+      origin: verifiedOrigin,
+      pid: currentPid,
+      mountDoor: input.mountDoor,
+      localToken: input.companyConnectorToken,
+      pairingUrl: paired.url,
+      exited,
+      unexpectedExit,
+      stop
+    }
+  } catch (error) {
+    startup.close()
+    await stop()
+    throw error
   }
 }
 
@@ -400,7 +520,8 @@ function readStartup(
   child: Supervisor,
   exited: Promise<void>,
   signal: AbortSignal,
-  onRespawn?: (pid: number) => void
+  onRespawn?: (pid: number) => void,
+  timeoutMs = 80_000
 ) {
   const lines = createInterface({ input: child.stdout })
   const pid = startupEvent<number>()
@@ -422,7 +543,7 @@ function readStartup(
     cleanup()
   }
 
-  const timer = setTimeout(fail, 80_000)
+  const timer = setTimeout(fail, timeoutMs)
   signal.addEventListener('abort', fail, { once: true })
   void exited.then(fail)
 
@@ -505,7 +626,13 @@ function nativeTrial(
   }
 }
 
-async function verifyListener(home: string, pid: number, expected: string | undefined, signal: AbortSignal): Promise<string> {
+async function verifyListener(
+  home: string,
+  pid: number,
+  expected: string | undefined,
+  signal: AbortSignal,
+  request: typeof fetch = fetch
+): Promise<string> {
   for (let attempt = 0; attempt < 30; attempt++) {
     signal.throwIfAborted()
 
@@ -514,7 +641,7 @@ async function verifyListener(home: string, pid: number, expected: string | unde
 
     const origin = typeof runtime?.origin === 'string' && workPairingOrigin(`${runtime.origin}/pair#token=probe`)
     if (origin && runtime.pid === pid && (!expected || expected === origin)) {
-      const listener = await fetch(origin, { redirect: 'error', signal: AbortSignal.any([signal, AbortSignal.timeout(600)]) })
+      const listener = await request(origin, { redirect: 'error', signal: AbortSignal.any([signal, AbortSignal.timeout(600)]) })
         .catch(() => undefined)
 
       if (listener?.ok) {

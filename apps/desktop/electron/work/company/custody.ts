@@ -5,12 +5,24 @@ import { dirname, join, resolve } from 'node:path'
 import { z } from 'zod'
 
 import {
+  COMPANY_WORK_OPAQUE_ID_RE,
+  COMPANY_WORK_P256_SIG_RE,
+  COMPANY_WORK_PEM_PUBLIC_KEY_RE,
+  COMPANY_WORK_SHA256_HEX_RE,
   COMPANY_WORK_UUID_RE,
   companyWorkCanonicalJson,
+  CompanyWorkDesignationStateSchema,
   companyWorkHomeDirSlug,
-  companyWorkSha256Hex
+  companyWorkSha256Hex,
+  CompanyWorkSuspendReasonSchema
 } from '../../../shared/company-work/protocol'
+import type { DeviceSigner } from '../../matrix/device/device-key'
 import { removeDurably, writeFileDurably } from '../session/files'
+
+import {
+  normalizeCompanyWorkEnvironmentKeyPem,
+  verifyCompanyWorkDeviceSignature
+} from './crypto'
 
 /**
  * Persistent Company Work custody lock, home path derivation, Personal exclusion,
@@ -160,6 +172,336 @@ export function removeCompanyCustodyLockAfterConfirmedErase(
   }
 
   removeDurably(companyWorkCustodyLockPath(homeDir))
+  removeDurably(companyWorkSyncContextPath(homeDir))
+  removeDurably(companyWorkPendingDesignatePath(homeDir))
+}
+
+// ---------------------------------------------------------------------------
+// Signed Local Sync Context Persistence (alongside custody.json)
+// ---------------------------------------------------------------------------
+
+const LOCAL_SYNC_CONTEXT_DOMAIN = 'atum.company-work.v1\0LocalSyncContext\0'
+
+export const CompanyWorkSyncContextPayloadSchema = z.strictObject({
+  schemaVersion: z.literal(1),
+  company: z.string().regex(COMPANY_WORK_UUID_RE),
+  companyProject: z.string().regex(COMPANY_WORK_UUID_RE),
+  designationId: z.string().regex(COMPANY_WORK_UUID_RE),
+  designationEpoch: z.number().int().min(1).max(Number.MAX_SAFE_INTEGER),
+  agen: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER),
+  homeId: z.string().regex(COMPANY_WORK_UUID_RE),
+  deviceServiceId: z.string().regex(COMPANY_WORK_UUID_RE),
+  enrollmentEpoch: z.number().int().min(1).max(Number.MAX_SAFE_INTEGER),
+  workProjectId: z.string().regex(COMPANY_WORK_OPAQUE_ID_RE),
+  workspaceDigest: z.string().regex(COMPANY_WORK_SHA256_HEX_RE),
+  rootDigest: z.string().regex(COMPANY_WORK_SHA256_HEX_RE),
+  profileDigest: z.string().regex(COMPANY_WORK_SHA256_HEX_RE),
+  environmentId: z.string().regex(COMPANY_WORK_UUID_RE),
+  environmentKeyPem: z.string().regex(COMPANY_WORK_PEM_PUBLIC_KEY_RE),
+  endpoint: z.string().min(1).max(512).nullable(),
+  linkEpoch: z.number().int().min(1).max(Number.MAX_SAFE_INTEGER),
+  lastAppliedSeq: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER),
+  switchRevision: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER),
+  state: CompanyWorkDesignationStateSchema,
+  suspendReason: CompanyWorkSuspendReasonSchema.nullable()
+})
+export type CompanyWorkSyncContextPayload = z.infer<typeof CompanyWorkSyncContextPayloadSchema>
+
+export const CompanyWorkSignedSyncContextSchema = z.strictObject({
+  context: CompanyWorkSyncContextPayloadSchema,
+  signature: z.string().regex(COMPANY_WORK_P256_SIG_RE)
+})
+export type CompanyWorkSignedSyncContext = z.infer<typeof CompanyWorkSignedSyncContextSchema>
+
+export function companyWorkSyncContextPath(homeDir: string = homedir()): string {
+  return join(companyWorkBaseDir(homeDir), 'sync-context.json')
+}
+
+function localSyncContextBytes(context: CompanyWorkSyncContextPayload): Uint8Array {
+  return Buffer.from(`${LOCAL_SYNC_CONTEXT_DOMAIN}${companyWorkCanonicalJson(context)}`, 'utf8')
+}
+
+/**
+ * Sign and durably persist the local sync context alongside `~/.atum/cw/custody.json` (mode 0600)
+ * so a restarted Desktop runtime can reconstruct and verify its signed sync context cleanly.
+ */
+export async function writeSignedCompanySyncContext(
+  payload: CompanyWorkSyncContextPayload,
+  signer: DeviceSigner,
+  homeDir: string = homedir()
+): Promise<CompanyWorkSignedSyncContext> {
+  const normalized: CompanyWorkSyncContextPayload = CompanyWorkSyncContextPayloadSchema.parse({
+    ...payload,
+    environmentKeyPem: normalizeCompanyWorkEnvironmentKeyPem(payload.environmentKeyPem)
+  })
+  const bytes = localSyncContextBytes(normalized)
+  const [keys, signed] = await Promise.all([signer.publicKeys(), signer.signIdentity(bytes)])
+
+  if (!verifyCompanyWorkDeviceSignature(keys.identity.spki, bytes, signed.sig)) {
+    throw new Error('company_work_sync_context_signature_invalid')
+  }
+
+  const record: CompanyWorkSignedSyncContext = { context: normalized, signature: signed.sig }
+  const filePath = companyWorkSyncContextPath(homeDir)
+  mkdirSync(dirname(filePath), { recursive: true, mode: 0o700 })
+  writeFileDurably(filePath, `${JSON.stringify(record, null, 2)}\n`)
+
+  try {
+    chmodSync(filePath, 0o600)
+  } catch {
+    // Ignore on filesystems without POSIX chmod.
+  }
+
+  return record
+}
+
+export type CompanyWorkSyncContextReadResult =
+  | { status: 'absent' }
+  | { status: 'verified'; context: CompanyWorkSyncContextPayload }
+  | { status: 'invalid'; reason: string }
+
+/**
+ * Read and cryptographically verify `~/.atum/cw/sync-context.json` against the device identity key
+ * AND cross-check it against `~/.atum/cw/custody.json`. Fails closed on any tampering or mismatch.
+ */
+export async function readAndVerifySignedCompanySyncContext(
+  signer: DeviceSigner | null,
+  homeDir: string = homedir()
+): Promise<CompanyWorkSyncContextReadResult> {
+  const filePath = companyWorkSyncContextPath(homeDir)
+
+  try {
+    if (!lstatSync(filePath).isFile()) {
+      return { status: 'invalid', reason: 'not_regular_file' }
+    }
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException | null)?.code === 'ENOENT') {
+      return { status: 'absent' }
+    }
+
+    return { status: 'invalid', reason: 'unreadable' }
+  }
+
+  if (!signer) {
+    return { status: 'invalid', reason: 'signer_unavailable' }
+  }
+
+  try {
+    const raw = JSON.parse(readFileSync(filePath, 'utf8')) as unknown
+    const parsed = CompanyWorkSignedSyncContextSchema.safeParse(raw)
+
+    if (!parsed.success) {
+      return { status: 'invalid', reason: 'invalid_schema' }
+    }
+
+    const keys = await signer.publicKeys()
+    const bytes = localSyncContextBytes(parsed.data.context)
+
+    if (!verifyCompanyWorkDeviceSignature(keys.identity.spki, bytes, parsed.data.signature)) {
+      return { status: 'invalid', reason: 'bad_signature' }
+    }
+
+    const custody = readCompanyCustodyLock(homeDir)
+
+    if (
+      custody.status !== 'present' ||
+      custody.lock.company !== parsed.data.context.company ||
+      custody.lock.companyProject !== parsed.data.context.companyProject ||
+      custody.lock.designation !== parsed.data.context.designationId ||
+      custody.lock.homeId !== parsed.data.context.homeId
+    ) {
+      return { status: 'invalid', reason: 'custody_mismatch' }
+    }
+
+    // Verify environment key PEM is valid Ed25519 SPKI.
+    const environmentKeyPem = normalizeCompanyWorkEnvironmentKeyPem(parsed.data.context.environmentKeyPem)
+
+    return {
+      status: 'verified',
+      context: {
+        ...parsed.data.context,
+        environmentKeyPem
+      }
+    }
+  } catch {
+    return { status: 'invalid', reason: 'verification_failed' }
+  }
+}
+
+export function removeSignedCompanySyncContext(homeDir: string = homedir()): void {
+  removeDurably(companyWorkSyncContextPath(homeDir))
+}
+
+// ---------------------------------------------------------------------------
+// Pending Designation Journal (idempotent replay after uncertain response)
+// ---------------------------------------------------------------------------
+
+export const CompanyWorkPendingDesignateSchema = z.strictObject({
+  requestId: z.string().regex(COMPANY_WORK_UUID_RE),
+  homeId: z.string().regex(COMPANY_WORK_UUID_RE),
+  company: z.string().regex(COMPANY_WORK_UUID_RE),
+  companyProject: z.string().regex(COMPANY_WORK_UUID_RE),
+  workProjectId: z.string().regex(COMPANY_WORK_OPAQUE_ID_RE),
+  workspaceDigest: z.string().regex(COMPANY_WORK_SHA256_HEX_RE),
+  rootDigest: z.string().regex(COMPANY_WORK_SHA256_HEX_RE),
+  deviceServiceId: z.string().regex(COMPANY_WORK_UUID_RE),
+  enrollmentEpoch: z.number().int().min(1).max(Number.MAX_SAFE_INTEGER),
+  environmentId: z.string().regex(COMPANY_WORK_UUID_RE),
+  environmentKeySha256: z.string().regex(COMPANY_WORK_SHA256_HEX_RE),
+  profileDigest: z.string().regex(COMPANY_WORK_SHA256_HEX_RE),
+  resumeDesignation: z.string().regex(COMPANY_WORK_UUID_RE).nullable(),
+  createdAtMs: z.number().int().min(0)
+})
+export type CompanyWorkPendingDesignate = z.infer<typeof CompanyWorkPendingDesignateSchema>
+
+export function companyWorkPendingDesignatePath(homeDir: string = homedir()): string {
+  return join(companyWorkBaseDir(homeDir), 'pending-designate.json')
+}
+
+export function readPendingCompanyDesignate(homeDir: string = homedir()): CompanyWorkPendingDesignate | null {
+  const filePath = companyWorkPendingDesignatePath(homeDir)
+
+  try {
+    if (!lstatSync(filePath).isFile()) {
+      return null
+    }
+
+    const parsed = CompanyWorkPendingDesignateSchema.safeParse(JSON.parse(readFileSync(filePath, 'utf8')))
+
+    return parsed.success ? parsed.data : null
+  } catch {
+    return null
+  }
+}
+
+export function writePendingCompanyDesignate(
+  record: CompanyWorkPendingDesignate,
+  homeDir: string = homedir()
+): CompanyWorkPendingDesignate {
+  const validated = CompanyWorkPendingDesignateSchema.parse(record)
+  const filePath = companyWorkPendingDesignatePath(homeDir)
+  mkdirSync(dirname(filePath), { recursive: true, mode: 0o700 })
+  writeFileDurably(filePath, `${JSON.stringify(validated, null, 2)}\n`)
+
+  try {
+    chmodSync(filePath, 0o600)
+  } catch {
+    // Ignore on filesystems without POSIX chmod.
+  }
+
+  return validated
+}
+
+export function removePendingCompanyDesignate(homeDir: string = homedir()): void {
+  removeDurably(companyWorkPendingDesignatePath(homeDir))
+}
+
+// ---------------------------------------------------------------------------
+// Authorized Task Limit & System Policy Reader (§4.3, §7.3)
+// ---------------------------------------------------------------------------
+
+/** Default authorized per-run reservation ceiling (0.5 Proton = 500,000 micro-Protons). */
+export const DEFAULT_COMPANY_WORK_RUN_CEILING_MICRO_PROTONS = 500_000
+const MAX_COMPANY_WORK_RUN_CEILING_MICRO_PROTONS = 100_000_000
+
+export function readCompanyWorkRunCeilingMicroProtons(
+  env: Readonly<Record<string, string | undefined>> = process.env
+): number | undefined {
+  const raw = env.ATUM_COMPANY_WORK_RUN_CEILING_MICRO_PROTONS?.trim()
+
+  if (!raw) {
+    return DEFAULT_COMPANY_WORK_RUN_CEILING_MICRO_PROTONS
+  }
+
+  if (!/^[1-9][0-9]{0,12}$/u.test(raw)) {
+    return undefined
+  }
+
+  const parsed = Number(raw)
+
+  if (!Number.isSafeInteger(parsed) || parsed < 1 || parsed > MAX_COMPANY_WORK_RUN_CEILING_MICRO_PROTONS) {
+    return undefined
+  }
+
+  return parsed
+}
+
+export function companyWorkSystemPolicyPath(platform: NodeJS.Platform = process.platform): string {
+  switch (platform) {
+    case 'darwin':
+      return '/Library/Application Support/T3Code/policy.json'
+    case 'win32':
+      return 'C:\\Program Files\\T3Code\\policy.json'
+    default:
+      return '/etc/t3code/policy.json'
+  }
+}
+
+/**
+ * Read optional machine system policy for Company Work (§4.3 P0-6).
+ * - Absent (`ENOENT` / `ENOTDIR`) -> `null` (allowed).
+ * - Present & unreadable/invalid -> `{ connectEnabled: false }` (fail-closed).
+ */
+export function readCompanyWorkSystemPolicy(options: {
+  policyPath?: string
+  platform?: NodeJS.Platform
+} = {}): SystemPolicySnapshot | null {
+  const filePath = options.policyPath ?? companyWorkSystemPolicyPath(options.platform)
+
+  try {
+    const raw = readFileSync(filePath, 'utf8')
+    const parsed = JSON.parse(raw) as Record<string, unknown>
+
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return { connectEnabled: false }
+    }
+
+    const limits =
+      parsed.limits && typeof parsed.limits === 'object' && !Array.isArray(parsed.limits)
+        ? (parsed.limits as Record<string, unknown>)
+        : undefined
+    const providers =
+      limits?.providers && typeof limits.providers === 'object' && !Array.isArray(limits.providers)
+        ? (limits.providers as Record<string, unknown>)
+        : undefined
+
+    const connectEnabled =
+      typeof parsed.connectEnabled === 'boolean'
+        ? parsed.connectEnabled
+        : typeof limits?.connectEnabled === 'boolean'
+          ? limits.connectEnabled
+          : undefined
+    const allowConnect =
+      typeof parsed.allowConnect === 'boolean'
+        ? parsed.allowConnect
+        : typeof limits?.allowConnect === 'boolean'
+          ? limits.allowConnect
+          : undefined
+    const rawDrivers = Array.isArray(providers?.allowedDrivers)
+      ? providers.allowedDrivers
+      : Array.isArray(parsed.allowedDrivers)
+        ? parsed.allowedDrivers
+        : undefined
+    const allowedDrivers =
+      rawDrivers && rawDrivers.every(entry => typeof entry === 'string')
+        ? (rawDrivers as string[])
+        : undefined
+
+    return {
+      ...(connectEnabled !== undefined ? { connectEnabled } : {}),
+      ...(allowConnect !== undefined ? { allowConnect } : {}),
+      ...(allowedDrivers !== undefined ? { allowedDrivers } : {})
+    }
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException | null)?.code
+
+    if (code === 'ENOENT' || code === 'ENOTDIR') {
+      return null
+    }
+
+    // Fail closed if a policy file exists but cannot be read or parsed.
+    return { connectEnabled: false }
+  }
 }
 
 // ---------------------------------------------------------------------------

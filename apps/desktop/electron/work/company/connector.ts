@@ -11,6 +11,8 @@ import {
   type CompanyWorkDenyAction,
   type CompanyWorkEnabledActionKind,
   type CompanyWorkHostProofOp,
+  type CompanyWorkHostReportedOutcome,
+  CompanyWorkHostReportedOutcomeSchema,
   CompanyWorkJwksResponseSchema,
   type CompanyWorkReadAssertionClaims,
   type CompanyWorkRefusalCode,
@@ -27,6 +29,8 @@ import {
   companyWorkTicketKeyMatches,
   type CompanyWorkTicketRedeemResponse,
   CompanyWorkTicketRedeemResponseSchema,
+  type CompanyWorkTicketSettleResponse,
+  CompanyWorkTicketSettleResponseSchema,
   isCompanyWorkEnabled,
   isCompanyWorkUuid
 } from '../../../shared/company-work/protocol'
@@ -45,7 +49,9 @@ import {
  * - `POST /company-admission`
  * - `GET /company-scope?after=<n>[&wait=<0..25>]`
  * - `POST /company-redeem`
+ * - `POST /company-ticket-settle`
  * - `POST /company-run-open`
+ * - `POST /company-run-close`
  *
  * Strictly isolated from Personal Work & RD-7 phone connector routes.
  */
@@ -346,11 +352,14 @@ export function extractPlatformRefusal(error: unknown): { status: number; code: 
 // Per-Run Grant Manager with Per-Run Mutex (§7.3)
 // ---------------------------------------------------------------------------
 
+export type CompanyWorkRunCloseReason = 'completed' | 'stopped' | 'failed' | 'withdrawn' | 'host_shutdown'
+
 export interface ActiveCompanyRunGrant {
   designationId: string
   designationEpoch: number
   thread: string
   run: string
+  origin: CompanyWorkRunOrigin
   reservationId: string
   ceilingMicroProtons: number
   grant: string
@@ -372,24 +381,49 @@ export interface CompanyWorkRunGrantManagerOptions {
     op: Extract<CompanyWorkHostProofOp, 'company_work_run_open' | 'company_work_run_close'>,
     body: Record<string, unknown>
   ): Promise<unknown>
+  onRunOpened?(grant: ActiveCompanyRunGrant): void
   nowSeconds?: () => number
 }
 
 /**
- * Serializes `company_work_run_open` retries per `(designationId, run)` under a per-run mutex
- * and retains ONLY the grant with the highest `grantGeneration` received (§7.3).
+ * Serializes `company_work_run_open` retries per `(designationId, run)` under a per-run mutex,
+ * retains ONLY the grant with the highest `grantGeneration` received (§7.3), and deduplicates
+ * terminal `company_work_run_close` calls idempotently per `reservationId`.
  */
 export class CompanyWorkRunGrantManager {
   private readonly grants = new Map<string, ActiveCompanyRunGrant>()
   private readonly terminalRuns = new Map<string, 'closing' | 'settled' | 'superseded'>()
   private readonly lastInputs = new Map<string, CompanyRunOpenInput>()
   private readonly mutexTail = new Map<string, Promise<unknown>>()
+  private readonly closedReservations = new Map<string, CompanyWorkRunCloseResponse>()
+  private readonly closeInFlight = new Map<string, Promise<CompanyWorkRunCloseResponse>>()
   private epochGeneration = 0
 
   constructor(private readonly options: CompanyWorkRunGrantManagerOptions) {}
 
   private key(designationId: string, run: string): string {
     return `${designationId}:${run}`
+  }
+
+  /** Return a snapshot of all currently open runs holding active grants. */
+  listOpenRuns(): ActiveCompanyRunGrant[] {
+    return [...this.grants.values()]
+  }
+
+  /** Lookup an open run by `(designationId, runId)`. */
+  findOpenRunByRunId(designationId: string, runId: string): ActiveCompanyRunGrant | undefined {
+    return this.grants.get(this.key(designationId, runId))
+  }
+
+  /** Lookup an open run by `reservationId`. */
+  findOpenRunByReservationId(reservationId: string): ActiveCompanyRunGrant | undefined {
+    for (const grant of this.grants.values()) {
+      if (grant.reservationId === reservationId) {
+        return grant
+      }
+    }
+
+    return undefined
   }
 
   /** Synchronously drop every run grant (called on seal, suspension, Work off, or shutdown). */
@@ -504,46 +538,86 @@ export class CompanyWorkRunGrantManager {
 
   async closeRun(
     reservationId: string,
-    reason: 'completed' | 'stopped' | 'failed' | 'withdrawn' | 'host_shutdown'
+    reason: CompanyWorkRunCloseReason,
+    contextOverride?: CompanyWorkHostContext
   ): Promise<CompanyWorkRunCloseResponse> {
-    const ctx = this.options.getContext()
+    const alreadyClosed = this.closedReservations.get(reservationId)
+
+    if (alreadyClosed) {
+      return alreadyClosed
+    }
+
+    const existing = this.closeInFlight.get(reservationId)
+
+    if (existing) {
+      return existing
+    }
+
+    const ctx = contextOverride ?? this.options.getContext()
     const signer = this.options.signer()
 
     if (!ctx || !signer) {
       throw Object.assign(new Error('host_unavailable'), { status: 503, code: 'host_unavailable' })
     }
 
-    const bodyWithoutProof = { reservationId, reason }
-    const hostProof = await buildAndSignHostProof({
-      op: 'company_work_run_close',
-      deviceServiceId: ctx.hostDeviceServiceId,
-      enrollmentEpoch: ctx.hostEnrollmentEpoch,
-      designation: { id: ctx.designationId, epoch: ctx.designationEpoch },
-      linkEpoch: ctx.linkEpoch,
-      bodyWithoutHostProof: bodyWithoutProof,
-      signer,
-      iat: this.options.nowSeconds?.()
-    })
+    const execute = (async (): Promise<CompanyWorkRunCloseResponse> => {
+      const bodyWithoutProof = { reservationId, reason }
+      const hostProof = await buildAndSignHostProof({
+        op: 'company_work_run_close',
+        deviceServiceId: ctx.hostDeviceServiceId,
+        enrollmentEpoch: ctx.hostEnrollmentEpoch,
+        designation: { id: ctx.designationId, epoch: ctx.designationEpoch },
+        linkEpoch: ctx.linkEpoch,
+        bodyWithoutHostProof: bodyWithoutProof,
+        signer,
+        iat: this.options.nowSeconds?.()
+      })
 
-    const raw = await this.options.callPlatform('company_work_run_close', {
-      ...bodyWithoutProof,
-      hostProof
-    })
-    const parsed = CompanyWorkRunCloseResponseSchema.safeParse(raw)
+      const raw = await this.options.callPlatform('company_work_run_close', {
+        ...bodyWithoutProof,
+        hostProof
+      })
+      const parsed = CompanyWorkRunCloseResponseSchema.safeParse(raw)
 
-    if (!parsed.success) {
-      throw Object.assign(new Error('unavailable'), { status: 503, code: 'unavailable' })
-    }
-
-    // Clear any cached grant belonging to this reservation.
-    for (const [k, entry] of this.grants.entries()) {
-      if (entry.reservationId === reservationId) {
-        this.grants.delete(k)
-        this.terminalRuns.set(k, parsed.data.state)
+      if (!parsed.success || parsed.data.reservationId !== reservationId) {
+        throw Object.assign(new Error('unavailable'), { status: 503, code: 'unavailable' })
       }
+
+      this.closedReservations.set(reservationId, parsed.data)
+
+      // Clear any cached grant belonging to this reservation.
+      for (const [k, entry] of this.grants.entries()) {
+        if (entry.reservationId === reservationId) {
+          this.grants.delete(k)
+          this.terminalRuns.set(k, parsed.data.state)
+        }
+      }
+
+      return parsed.data
+    })().finally(() => {
+      if (this.closeInFlight.get(reservationId) === execute) {
+        this.closeInFlight.delete(reservationId)
+      }
+    })
+
+    this.closeInFlight.set(reservationId, execute)
+
+    return execute
+  }
+
+  async closeRunByRunId(
+    designationId: string,
+    runId: string,
+    reason: CompanyWorkRunCloseReason,
+    contextOverride?: CompanyWorkHostContext
+  ): Promise<CompanyWorkRunCloseResponse | null> {
+    const active = this.findOpenRunByRunId(designationId, runId)
+
+    if (!active) {
+      return null
     }
 
-    return parsed.data
+    return this.closeRun(active.reservationId, reason, contextOverride)
   }
 
   private async executeOpenRun(input: CompanyRunOpenInput): Promise<CompanyWorkRunOpenResponse> {
@@ -608,21 +682,160 @@ export class CompanyWorkRunGrantManager {
     const existing = this.grants.get(k)
 
     if (!existing || parsed.data.grantGeneration >= existing.grantGeneration) {
-      this.lastInputs.set(k, input)
-      this.grants.set(k, {
+      const opened: ActiveCompanyRunGrant = {
         designationId: ctx.designationId,
         designationEpoch: ctx.designationEpoch,
         thread: input.thread,
         run: input.run,
+        origin: input.origin,
         reservationId: parsed.data.reservationId,
         ceilingMicroProtons: parsed.data.ceilingMicroProtons,
         grant: parsed.data.grant,
         grantGeneration: parsed.data.grantGeneration,
         expiresAt: parsed.data.expiresAt
-      })
+      }
+      this.lastInputs.set(k, input)
+      this.grants.set(k, opened)
+      this.options.onRunOpened?.(opened)
     }
 
     return parsed.data
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Idempotent Ticket Settlement Manager (§6.3 step 7)
+// ---------------------------------------------------------------------------
+
+export interface TrackedRedeemedTicket {
+  ticketId: string
+  kind: CompanyWorkEnabledActionKind
+  redeemedAtMs: number
+}
+
+export interface CompanyWorkTicketSettlementManagerOptions {
+  getContext(): CompanyWorkHostContext | undefined
+  signer(): DeviceSigner | null
+  callPlatform(
+    op: Extract<CompanyWorkHostProofOp, 'company_work_ticket_settle'>,
+    body: Record<string, unknown>
+  ): Promise<unknown>
+  nowMs?: () => number
+}
+
+/**
+ * Tracks redeemed tickets and performs idempotent, HostOp-signed `company_work_ticket_settle`
+ * calls so Work lifecycle outcomes (normal completion, denial, stop, failure, or child crash)
+ * are reported to Platform without double-settlement races (§6.3 step 7).
+ */
+export class CompanyWorkTicketSettlementManager {
+  private readonly redeemed = new Map<string, TrackedRedeemedTicket>()
+  private readonly settled = new Map<string, CompanyWorkTicketSettleResponse>()
+  private readonly inFlight = new Map<string, Promise<CompanyWorkTicketSettleResponse>>()
+
+  constructor(private readonly options: CompanyWorkTicketSettlementManagerOptions) {}
+
+  recordRedeemedTicket(ticketId: string, kind: CompanyWorkEnabledActionKind): void {
+    if (!isCompanyWorkUuid(ticketId) || this.settled.has(ticketId)) {
+      return
+    }
+
+    if (!this.redeemed.has(ticketId)) {
+      this.redeemed.set(ticketId, {
+        ticketId,
+        kind,
+        redeemedAtMs: this.options.nowMs?.() ?? Date.now()
+      })
+    }
+  }
+
+  listUnsettledTickets(): TrackedRedeemedTicket[] {
+    return [...this.redeemed.values()].filter(entry => !this.settled.has(entry.ticketId))
+  }
+
+  isSettled(ticketId: string): boolean {
+    return this.settled.has(ticketId)
+  }
+
+  settledResult(ticketId: string): CompanyWorkTicketSettleResponse | undefined {
+    return this.settled.get(ticketId)
+  }
+
+  clearTracking(): void {
+    this.redeemed.clear()
+  }
+
+  async settleTicket(
+    ticketId: string,
+    hostReportedOutcome: CompanyWorkHostReportedOutcome,
+    options: { hostReportedAt?: string; contextOverride?: CompanyWorkHostContext } = {}
+  ): Promise<CompanyWorkTicketSettleResponse> {
+    if (!isCompanyWorkUuid(ticketId)) {
+      throw Object.assign(new Error('bad_signature'), { status: 400, code: 'bad_signature' })
+    }
+
+    const already = this.settled.get(ticketId)
+
+    if (already) {
+      return already
+    }
+
+    const pending = this.inFlight.get(ticketId)
+
+    if (pending) {
+      return pending
+    }
+
+    const ctx = options.contextOverride ?? this.options.getContext()
+    const signer = this.options.signer()
+
+    if (!ctx || !signer) {
+      throw Object.assign(new Error('host_unavailable'), { status: 503, code: 'host_unavailable' })
+    }
+
+    const nowMs = this.options.nowMs?.() ?? Date.now()
+    const hostReportedAt = options.hostReportedAt ?? new Date(nowMs).toISOString().replace(/\.\d{3}Z$/u, 'Z')
+
+    const run = (async (): Promise<CompanyWorkTicketSettleResponse> => {
+      const bodyWithoutProof = {
+        ticketId,
+        hostReportedOutcome,
+        hostReportedAt
+      }
+      const hostProof = await buildAndSignHostProof({
+        op: 'company_work_ticket_settle',
+        deviceServiceId: ctx.hostDeviceServiceId,
+        enrollmentEpoch: ctx.hostEnrollmentEpoch,
+        designation: { id: ctx.designationId, epoch: ctx.designationEpoch },
+        linkEpoch: ctx.linkEpoch,
+        bodyWithoutHostProof: bodyWithoutProof,
+        signer,
+        iat: Math.floor(nowMs / 1000)
+      })
+
+      const raw = await this.options.callPlatform('company_work_ticket_settle', {
+        ...bodyWithoutProof,
+        hostProof
+      })
+      const parsed = CompanyWorkTicketSettleResponseSchema.safeParse(raw)
+
+      if (!parsed.success || parsed.data.ticketId !== ticketId) {
+        throw Object.assign(new Error('unavailable'), { status: 503, code: 'unavailable' })
+      }
+
+      this.settled.set(ticketId, parsed.data)
+      this.redeemed.delete(ticketId)
+
+      return parsed.data
+    })().finally(() => {
+      if (this.inFlight.get(ticketId) === run) {
+        this.inFlight.delete(ticketId)
+      }
+    })
+
+    this.inFlight.set(ticketId, run)
+
+    return run
   }
 }
 
@@ -678,6 +891,14 @@ export type CompanyRunOpenEndpointResult =
   | { ok: true; answer: { allowed: true; reservationId: string; grantGeneration: number } }
   | { ok: false; status: number; error: string }
 
+export type CompanyTicketSettleEndpointResult =
+  | { ok: true; answer: CompanyWorkTicketSettleResponse }
+  | { ok: false; status: number; error: string }
+
+export type CompanyRunCloseEndpointResult =
+  | { ok: true; answer: CompanyWorkRunCloseResponse }
+  | { ok: false; status: number; error: string }
+
 export interface CompanyWorkConnectorHandlers {
   isEnabled(): boolean
   admit(input: { assertion: string; signal?: AbortSignal }): Promise<CompanyAdmissionResult>
@@ -687,7 +908,9 @@ export interface CompanyWorkConnectorHandlers {
     signal?: AbortSignal
   ): Promise<{ scope: number; changed: boolean }>
   redeem(input: CompanyRedeemRequestInput, signal?: AbortSignal): Promise<CompanyRedeemResult>
+  settleTicket?(input: unknown): Promise<CompanyTicketSettleEndpointResult>
   openRun(input: unknown): Promise<CompanyRunOpenEndpointResult>
+  closeRun?(input: unknown): Promise<CompanyRunCloseEndpointResult>
   close?(): void
 }
 
@@ -700,6 +923,7 @@ export interface CreateCompanyWorkConnectorHandlersOptions {
   scopeHub: CompanyWorkScopeHub
   signer(): DeviceSigner | null
   runGrants: CompanyWorkRunGrantManager
+  ticketSettlements?: CompanyWorkTicketSettlementManager
   /** Trigger one on-demand sync when assertion has higher `designation.epoch` or `agen` (§6.1). */
   syncNow?(): Promise<void>
   callPlatform(
@@ -1066,6 +1290,8 @@ export function createCompanyWorkConnectorHandlers(
           return { ok: false, status: 503, error: 'authority_unavailable' }
         }
 
+        options.ticketSettlements?.recordRedeemedTicket(parsedReply.data.ticketId, kind)
+
         return {
           ok: true,
           answer: {
@@ -1080,6 +1306,42 @@ export function createCompanyWorkConnectorHandlers(
         if (refusal.code === 'unavailable') {
           return { ok: false, status: 503, error: 'authority_unavailable' }
         }
+
+        return { ok: false, status: refusal.status, error: refusal.code }
+      }
+    },
+
+    async settleTicket(rawInput) {
+      if (!isEnabled()) {
+        return { ok: false, status: 403, error: 'capability_off' }
+      }
+
+      if (!options.ticketSettlements) {
+        return { ok: false, status: 503, error: 'unavailable' }
+      }
+
+      if (!rawInput || typeof rawInput !== 'object' || Array.isArray(rawInput)) {
+        return { ok: false, status: 400, error: 'bad_signature' }
+      }
+
+      const body = rawInput as Record<string, unknown>
+      const ticketId = typeof body.ticketId === 'string' ? body.ticketId : typeof body.ticket === 'string' ? body.ticket : undefined
+      const rawOutcome = body.hostReportedOutcome ?? body.outcome
+      const parsedOutcome = CompanyWorkHostReportedOutcomeSchema.safeParse(rawOutcome)
+      const reportedAt = typeof body.hostReportedAt === 'string' ? body.hostReportedAt : undefined
+
+      if (!ticketId || !isCompanyWorkUuid(ticketId) || !parsedOutcome.success) {
+        return { ok: false, status: 400, error: 'bad_signature' }
+      }
+
+      try {
+        const answer = await options.ticketSettlements.settleTicket(ticketId, parsedOutcome.data, {
+          ...(reportedAt ? { hostReportedAt: reportedAt } : {})
+        })
+
+        return { ok: true, answer }
+      } catch (error) {
+        const refusal = extractPlatformRefusal(error)
 
         return { ok: false, status: refusal.status, error: refusal.code }
       }
@@ -1144,6 +1406,63 @@ export function createCompanyWorkConnectorHandlers(
         return { ok: true, answer: {
           allowed: true, reservationId: answer.reservationId, grantGeneration: answer.grantGeneration
         } }
+      } catch (error) {
+        const refusal = extractPlatformRefusal(error)
+
+        return { ok: false, status: refusal.status, error: refusal.code }
+      }
+    },
+
+    async closeRun(rawInput) {
+      if (!rawInput || typeof rawInput !== 'object' || Array.isArray(rawInput)) {
+        return { ok: false, status: 400, error: 'bad_signature' }
+      }
+
+      const body = rawInput as Record<string, unknown>
+      const ctx = options.getContext()
+      const rawReason = body.reason
+      const reason = mapWorkRunCloseReason(rawReason)
+
+      if (!reason) {
+        return { ok: false, status: 400, error: 'bad_signature' }
+      }
+
+      let reservationId = typeof body.reservationId === 'string' && isCompanyWorkUuid(body.reservationId)
+        ? body.reservationId
+        : undefined
+      const runId = typeof body.runId === 'string' ? body.runId : typeof body.run === 'string' ? body.run : undefined
+
+      let matchedRun: ActiveCompanyRunGrant | undefined
+
+      if (reservationId) {
+        matchedRun = options.runGrants.findOpenRunByReservationId(reservationId)
+      } else if (runId && ctx) {
+        matchedRun = options.runGrants.findOpenRunByRunId(ctx.designationId, runId)
+        reservationId = matchedRun?.reservationId
+      }
+
+      if (!reservationId) {
+        return { ok: false, status: 404, error: 'unavailable' }
+      }
+
+      try {
+        const answer = await options.runGrants.closeRun(reservationId, reason)
+
+        if (
+          matchedRun?.origin.kind === 'ticket' &&
+          options.ticketSettlements &&
+          !options.ticketSettlements.isSettled(matchedRun.origin.ticketId)
+        ) {
+          const outcome: CompanyWorkHostReportedOutcome =
+            reason === 'completed'
+              ? 'started'
+              : reason === 'stopped' || reason === 'withdrawn' || reason === 'host_shutdown'
+                ? 'stopped'
+                : 'failed'
+          await options.ticketSettlements.settleTicket(matchedRun.origin.ticketId, outcome).catch(() => undefined)
+        }
+
+        return { ok: true, answer }
       } catch (error) {
         const refusal = extractPlatformRefusal(error)
 
@@ -1376,6 +1695,36 @@ export class CompanyConnectorHttp {
         return
       }
 
+      if (target === '/company-ticket-settle' && req.method === 'POST') {
+        const parsedBody = await readJsonBody()
+
+        if ('error' in parsedBody) {
+          reply(parsedBody.status, { error: parsedBody.error })
+
+          return
+        }
+
+        if (!this.handlers.settleTicket) {
+          reply(503, { error: 'unavailable' })
+
+          return
+        }
+
+        try {
+          const result = await this.handlers.settleTicket(parsedBody.value)
+
+          if ('answer' in result) {
+            reply(200, result.answer)
+          } else {
+            reply(result.status, { error: result.error })
+          }
+        } catch {
+          reply(503, { error: 'unavailable' })
+        }
+
+        return
+      }
+
       if (target === '/company-run-open' && req.method === 'POST') {
         const parsedBody = await readJsonBody()
 
@@ -1387,6 +1736,36 @@ export class CompanyConnectorHttp {
 
         try {
           const result = await this.handlers.openRun(parsedBody.value)
+
+          if ('answer' in result) {
+            reply(200, result.answer)
+          } else {
+            reply(result.status, { error: result.error })
+          }
+        } catch {
+          reply(503, { error: 'unavailable' })
+        }
+
+        return
+      }
+
+      if (target === '/company-run-close' && req.method === 'POST') {
+        const parsedBody = await readJsonBody()
+
+        if ('error' in parsedBody) {
+          reply(parsedBody.status, { error: parsedBody.error })
+
+          return
+        }
+
+        if (!this.handlers.closeRun) {
+          reply(503, { error: 'unavailable' })
+
+          return
+        }
+
+        try {
+          const result = await this.handlers.closeRun(parsedBody.value)
 
           if ('answer' in result) {
             reply(200, result.answer)
@@ -1428,6 +1807,37 @@ export class CompanyConnectorHttp {
       server.closeAllConnections()
       await new Promise<void>(resolve => server.close(() => resolve()))
     }
+  }
+}
+
+export function mapWorkRunCloseReason(value: unknown): CompanyWorkRunCloseReason | null {
+  if (typeof value !== 'string') {
+    return null
+  }
+
+  switch (value.trim().toLowerCase()) {
+    case 'completed':
+    case 'complete':
+    case 'succeeded':
+    case 'done':
+      return 'completed'
+    case 'stopped':
+    case 'cancelled':
+    case 'canceled':
+    case 'interrupted':
+    case 'aborted':
+      return 'stopped'
+    case 'failed':
+    case 'error':
+    case 'errored':
+    case 'crashed':
+      return 'failed'
+    case 'withdrawn':
+      return 'withdrawn'
+    case 'host_shutdown':
+      return 'host_shutdown'
+    default:
+      return null
   }
 }
 

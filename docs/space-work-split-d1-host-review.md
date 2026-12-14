@@ -18,3 +18,27 @@ Reviewed the D1 host change at `125f2113` against Company Work v1 and Work Route
 ## Local evidence
 
 The desktop byte builders matched all 21 frozen vectors across 11 domains, including the six host operations. The focused host and main suites, Electron typecheck, client boundary and changed-file lint passed before commit. The packaged sidecar suite exercises the existing Work runtime. It does not exercise a production company host.
+
+## Integration blocker resolution appendix
+
+All three P1 integration blockers above are closed in production Desktop composition (with rollout kept strictly default OFF via `ATUM_COMPANY_WORK_ENABLED` + `Atum-Company-Work: 1`, `allowOnce: false`, `AllowOnce`/`Answer` refused `403 kind_not_enabled`, and zero UI changes under `apps/desktop/src/`):
+
+1. **Production `createMatrixWork` composition & restart recovery:**
+   - **Production wiring:**
+     - `apps/desktop/electron/matrix/main.ts` wires `companyWorkFetchCapabilities` (`GET ${domain.resource}/company-capabilities` with header `Atum-Company-Work: 1` via `fetchCompanyWorkCapabilities`, fail-closed OFF on missing/unknown/undecodable/`allowOnce: true`), `companyWorkGatewayOrigin` (`config.managedModel?.gateway`), `companyWorkRunCeilingMicroProtons` (`readCompanyWorkRunCeilingMicroProtons`), `companyWorkSystemPolicy` (`readCompanyWorkSystemPolicy`), and `companyWorkLaunchRuntime: startCompanyWorkRuntime` into `createMatrixWork(...)`.
+     - `apps/desktop/electron/matrix/main-work.ts` and `apps/desktop/electron/work/company/host-runtime.ts` wire real unmounted pre-designation verification (`mountDoor: false`), mounted child launch (`startCompanyWorkRuntime` in `apps/desktop/electron/work/sidecar/process.ts`), `WorkHost.attachCompanyBinding` / `stopCompanyBinding`, loopback identity/countersign/erasure (`apps/desktop/electron/work/company/local-child.ts`), and company link lease via `WorkManagedLinkOwner` consumer `'company'` (`apps/desktop/electron/work/sidecar/managed-link.ts`).
+     - `apps/desktop/electron/work/company/custody.ts` persists and cryptographically verifies the signed local sync context (`~/.atum/cw/sync-context.json`, P-256 device-signed and cross-checked against `custody.json`) and pending designation journal (`~/.atum/cw/pending-designate.json`) for restart recovery and idempotent replay after uncertain designation responses.
+   - **Test proof:** `apps/desktop/electron/matrix/company-work-production.integration.test.ts` (Blocker 1 + `main.ts` composition check) exercises real OS child processes via `supervisor.py` across capability fail-closed, uncertain 503 designation replay, first designation, member erasure, tampered sync-context fail-closed, restart recovery, suspension, reactivation, and confirmed erasure.
+
+2. **Production Personal acceptance floor recovery callbacks:**
+   - **Production wiring:**
+     - `apps/desktop/electron/work/company/personal-floor.ts` implements `PersonalRouteJournal` and `createProductionPersonalFloorHooks` wired directly in `apps/desktop/electron/matrix/main-work.ts` (and exposed via rollout-exempt `drainPersonalFloor` / `acceptPersonalFloor` IPC handlers in `apps/desktop/shared/company-work/ipc.ts` and `apps/desktop/electron/matrix/ui-preload.ts`).
+     - Drain strictly executes `work_sync_pull` -> `work_sync_ack` (`cutoff_ack`) -> `work_mac_settlements` -> `work_mac_event` (`agent_closed` + `route_closed`) at the old epoch BEFORE advancing local route epoch (`PersonalRouteJournal` + `WorkPlanFacts.setRouteEpoch`) and before fresh owner acceptance (`work_enroll` with `workGrant`).
+     - `apps/desktop/electron/work/surface/plan-facts.ts` refuses to fall back to metadata-only `work_enroll` repair on `409 fresh_acceptance_required`.
+   - **Test proof:** `apps/desktop/electron/matrix/company-work-production.integration.test.ts` (Blocker 2) proves floor 8 with pending cutoff at epoch 7 on startup AND negotiated `409 fresh_acceptance_required` refusal during active Personal Work keep Personal Work closed until cutoff acknowledgement -> settlements & closes -> fresh enrollment complete in strict order, and proves metadata-only repair cannot substitute.
+
+3. **Production ticket settlement & terminal run closure wiring:**
+   - **Production wiring:**
+     - `apps/desktop/electron/work/company/connector.ts` adds `CompanyWorkTicketSettlementManager`, idempotent per-reservation `CompanyWorkRunGrantManager.closeRun` / `closeRunByRunId`, and `/company-ticket-settle` + `/company-run-close` endpoints on `CompanyConnectorHttp`.
+     - `apps/desktop/electron/work/company/host-runtime.ts` watches `<companyServerHome>/userdata/statev2.sqlite` (`orchestration_v2_projection_runs` via `readCompanyRunStatuses`) while runs are active, settles tickets and closes reservations on terminal status (`completed`/`stopped`/`failed`), and hooks `CompanyWorkRuntimeHandle.unexpectedExit` plus host seal/shutdown to close active reservations and settle unsettled tickets idempotently.
+   - **Test proof:** `apps/desktop/electron/matrix/company-work-production.integration.test.ts` (Blocker 3) proves idempotent `company_work_ticket_settle` and `company_work_run_close` across normal completion, failure, stop/cancellation, and unexpected child crash/exit, while `apps/desktop/shared/company-work/protocol.test.ts` verifies all 21 frozen signing vectors across 11 domains.

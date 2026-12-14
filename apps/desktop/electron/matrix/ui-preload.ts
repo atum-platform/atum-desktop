@@ -353,6 +353,8 @@ const bridge: MatrixUiBridge = {
         cleanupKind: input.cleanupKind
       }),
     readPersonalFloor: () => ipcRenderer.invoke(MATRIX_COMPANY_WORK_IPC.request, { kind: 'readPersonalFloor' }),
+    drainPersonalFloor: () => ipcRenderer.invoke(MATRIX_COMPANY_WORK_IPC.request, { kind: 'drainPersonalFloor' }),
+    acceptPersonalFloor: () => ipcRenderer.invoke(MATRIX_COMPANY_WORK_IPC.request, { kind: 'acceptPersonalFloor' }),
     onHostChanged: listener => {
       const receive = (_event: Electron.IpcRendererEvent, snapshot: CompanyWorkHostSnapshot) => listener(snapshot)
       ipcRenderer.on(MATRIX_COMPANY_WORK_IPC.changed, receive)

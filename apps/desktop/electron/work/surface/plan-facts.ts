@@ -67,6 +67,16 @@ export class WorkPlanFacts {
   constructor(root: string, private readonly log?: (line: string) => void) {
     this.path = join(root, 'work', 'plan-fact-reporting.json')
     this.state = legacyState(root)
+    const journalEpoch = readJson(join(root, 'work', 'personal-route-journal.json'))
+
+    if (journalEpoch && typeof journalEpoch === 'object' && 'routeEpoch' in journalEpoch) {
+      const parsedEpoch = routeEpoch.safeParse((journalEpoch as { routeEpoch?: unknown }).routeEpoch)
+
+      if (parsedEpoch.success && parsedEpoch.data > this.state.epoch) {
+        this.state.epoch = parsedEpoch.data
+      }
+    }
+
     const saved = readJson(this.path)
 
     if (typeof saved === 'boolean') {this.state.enabled = saved}
@@ -75,6 +85,17 @@ export class WorkPlanFacts {
   enabled(): boolean {return this.state.enabled}
 
   routeEpoch(): number {return this.route?.epoch ?? this.state.epoch}
+
+  /** Advance local route epoch after a verified Personal acceptance floor drain (§4.4). */
+  setRouteEpoch(nextEpoch: number): void {
+    const parsed = routeEpoch.safeParse(nextEpoch)
+
+    if (!parsed.success) {return}
+
+    const merged = Math.max(this.route?.epoch ?? this.state.epoch, parsed.data)
+    this.state.epoch = merged
+    this.route = { epoch: merged }
+  }
 
   /**
    * Emit a lightweight `work_heartbeat` (`0606_work_liveness_and_bootstrap.sql`) bound to this Mac's
@@ -100,7 +121,8 @@ export class WorkPlanFacts {
 
     try {
       await send().catch(async error => {
-        const status = (error as { status?: number } | null)?.status
+        const status = (error as { status?: number; code?: unknown } | null)?.status
+        const code = (error as { code?: unknown } | null)?.code
 
         if (status === 400) {
           this.heartbeatUnsupported = true
@@ -108,6 +130,8 @@ export class WorkPlanFacts {
           return
         }
 
+        // A metadata-only repair can never substitute for the Personal acceptance floor drain-then-accept sequence (§4.4).
+        if (code === 'fresh_acceptance_required') {throw error}
         if (status !== 404 && status !== 409) {throw error}
 
         if (this.route === route) {
@@ -205,8 +229,11 @@ export class WorkPlanFacts {
 
     try {
       await send().catch(async error => {
-        const status = (error as { status?: number }).status
+        const status = (error as { status?: number; code?: unknown }).status
+        const code = (error as { code?: unknown }).code
 
+        // A metadata-only repair can never substitute for the Personal acceptance floor drain-then-accept sequence (§4.4).
+        if (code === 'fresh_acceptance_required') {throw error}
         if (status !== 404 && status !== 409) {throw error}
 
         // Reuse a concurrent repair, even if it resolved the same route epoch.

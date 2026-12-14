@@ -124,6 +124,8 @@ export type MatrixCompanyWorkRequest =
   | { kind: 'cleanupStatus'; homeId?: string }
   | ({ kind: 'executeCleanup' } & CompanyWorkCleanupExecuteInput)
   | { kind: 'readPersonalFloor' }
+  | { kind: 'drainPersonalFloor' }
+  | { kind: 'acceptPersonalFloor' }
 
 export interface MatrixCompanyWorkBridge {
   hostStatus(companyId?: string): Promise<CompanyWorkHostSnapshot>
@@ -134,6 +136,8 @@ export interface MatrixCompanyWorkBridge {
   cleanupStatus(homeId?: string): Promise<CompanyWorkHostSnapshot['cleanup']>
   executeCleanup(input: CompanyWorkCleanupExecuteInput): Promise<CompanyWorkHostSnapshot>
   readPersonalFloor(): Promise<CompanyWorkPersonalFloorSummary>
+  drainPersonalFloor(): Promise<CompanyWorkPersonalFloorSummary>
+  acceptPersonalFloor(): Promise<CompanyWorkPersonalFloorSummary>
   onHostChanged(listener: (snapshot: CompanyWorkHostSnapshot) => void): () => void
 }
 
@@ -187,6 +191,8 @@ export function parseMatrixCompanyWorkRequest(value: unknown): MatrixCompanyWork
 
     case 'syncHost':
     case 'readPersonalFloor':
+    case 'drainPersonalFloor':
+    case 'acceptPersonalFloor':
       return keys.length === 1 ? { kind: row.kind } : null
 
     case 'sealHost': {

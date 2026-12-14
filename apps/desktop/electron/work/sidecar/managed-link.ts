@@ -28,6 +28,7 @@ export interface ManagedLinkAcquireTarget {
   store: SecretStore
   workOrigin: string
   ownerFetch: typeof fetch
+  relayFetch?: typeof fetch
   assertion(): Promise<string>
   current(): boolean
   signal: AbortSignal
@@ -96,7 +97,7 @@ export class WorkManagedLinkOwner {
         ensureConnectMcpUrl({
           origin: workOrigin,
           ownerFetch,
-          relayFetch: this.request,
+          relayFetch: target.relayFetch ?? this.request,
           assertion,
           signal,
           current,
