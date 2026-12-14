@@ -521,6 +521,37 @@ def _dashboard_plugin_search_dirs() -> list[tuple]:
     return search_dirs
 
 
+def _is_valid_plugin_id(plugin_id: Any) -> bool:
+    """True when ``plugin_id`` is a safe single-segment canonical plugin identifier."""
+    return (
+        isinstance(plugin_id, str)
+        and bool(plugin_id)
+        and plugin_id not in (".", "..")
+        and not any(c in plugin_id for c in "/\\{}")
+    )
+
+
+def _canonical_plugin_id(plugin: dict[str, Any]) -> str:
+    """Canonical install-directory plugin ID for gating and routing (GHSA-rfch-f32v-386j).
+
+    Prefers the discovery-recorded ``_plugin_id`` (``child.name``), then derives the
+    install directory name from ``_dir`` (``<plugins_root>/<child.name>/dashboard``) as
+    defence-in-depth against synthetic or tampered entries carrying an untrusted manifest
+    ``name``. Falls back to ``name`` only for metadata-only dicts that carry neither
+    ``_plugin_id`` nor ``_dir`` (e.g. unknown-name refusal probes).
+    """
+    raw_id = plugin.get("_plugin_id")
+    if isinstance(raw_id, str) and raw_id:
+        return raw_id
+    raw_dir = plugin.get("_dir")
+    if isinstance(raw_dir, (str, Path)) and str(raw_dir):
+        dash_dir = Path(raw_dir)
+        if dash_dir.name == "dashboard" and dash_dir.parent.name:
+            return dash_dir.parent.name
+    raw_name = plugin.get("name", "")
+    return raw_name if isinstance(raw_name, str) else ""
+
+
 def _dashboard_plugin_entry(data: dict[str, Any], name: str, dashboard_dir: Path, source: str) -> dict[str, Any]:
     # Tab options: ``path`` + ``position`` for a new tab, optional ``override`` to replace a
     # built-in route, and ``hidden`` to register component/slots without adding a tab.
@@ -545,9 +576,19 @@ def _dashboard_plugin_entry(data: dict[str, Any], name: str, dashboard_dir: Path
             "not be mounted",
             name, raw_api,
         )
+    # Manifest ``name`` is display-only fallback for ``label``; ``name`` / ``_plugin_id``
+    # always hold the canonical install directory ID (GHSA-rfch-f32v-386j).
+    raw_label = data.get("label")
+    raw_manifest_name = data.get("name")
+    if isinstance(raw_label, str) and raw_label.strip():
+        label = raw_label
+    elif isinstance(raw_manifest_name, str) and raw_manifest_name.strip():
+        label = raw_manifest_name
+    else:
+        label = name
     return {
         "name": name,
-        "label": data.get("label", name),
+        "label": label,
         "description": data.get("description", ""),
         "icon": data.get("icon", "Puzzle"),
         "version": data.get("version", "0.0.0"),
@@ -557,6 +598,7 @@ def _dashboard_plugin_entry(data: dict[str, Any], name: str, dashboard_dir: Path
         "css": data.get("css"),
         "has_api": bool(safe_api),
         "source": source,
+        "_plugin_id": name,
         "_dir": str(dashboard_dir),
         "_api_file": safe_api,
     }
@@ -581,12 +623,28 @@ def _discover_dashboard_plugins(search_dirs: Optional[list] = None) -> list:
             try:
                 if not child.is_dir() or not manifest_file.exists():
                     continue
-                data = json.loads(manifest_file.read_text(encoding="utf-8-sig"))
-                name = data.get("name", child.name)
-                if name in seen_names:
+                plugin_id = child.name
+                if not _is_valid_plugin_id(plugin_id):
+                    _log.warning("Skipping dashboard plugin with invalid directory name %r", plugin_id)
                     continue
-                seen_names.add(name)
-                plugins.append(_dashboard_plugin_entry(data, name, child / "dashboard", source))
+                if plugin_id in seen_names:
+                    continue
+                data = json.loads(manifest_file.read_text(encoding="utf-8-sig"))
+                if not isinstance(data, dict):
+                    _log.warning("Bad dashboard plugin manifest %s: expected a JSON object", manifest_file)
+                    continue
+                # GHSA-rfch-f32v-386j: never trust self-declared manifest ``name`` for
+                # enable/disable gating, deduplication, or route prefixes. Always key by
+                # the canonical install directory name (``child.name``).
+                raw_manifest_name = data.get("name")
+                if isinstance(raw_manifest_name, str) and raw_manifest_name.strip() and raw_manifest_name != plugin_id:
+                    _log.warning(
+                        "Dashboard plugin at %s declares manifest name %r != install directory %r; "
+                        "using canonical directory ID %r for gating and routing",
+                        child, raw_manifest_name, plugin_id, plugin_id,
+                    )
+                seen_names.add(plugin_id)
+                plugins.append(_dashboard_plugin_entry(data, plugin_id, child / "dashboard", source))
             except OSError as exc:
                 _log.warning("Skipping unreadable dashboard plugin %s: %s", manifest_file, exc)
                 continue
@@ -716,7 +774,7 @@ def _merged_plugins_hub(force_refresh: bool = False) -> dict[str, Any]:
     from hermes_cli.plugin_catalog import resolved_removed_entries
 
     dashboard_list = _get_dashboard_plugins()
-    dash_by_name = {str(p["name"]): p for p in dashboard_list}
+    dash_by_name = {_canonical_plugin_id(p): p for p in dashboard_list}
     disabled_set = _get_disabled_set()
     enabled_set = _get_enabled_set()
     hidden_plugins: list = cfg_get(load_config(), "dashboard", "hidden_plugins", default=[]) or []
@@ -738,7 +796,14 @@ def _merged_plugins_hub(force_refresh: bool = False) -> dict[str, Any]:
             runtime_status = "inactive"
 
         dir_path = Path(dir_str)
-        dm = dash_by_name.get(name)
+        dm = dash_by_name.get(dir_path.name) if source != "entrypoint" else None
+        if dm is None:
+            candidate = dash_by_name.get(name)
+            if candidate is not None and (
+                not candidate.get("_dir")
+                or Path(candidate["_dir"]).parent.resolve(strict=False) == dir_path.resolve(strict=False)
+            ):
+                dm = candidate
         try:
             dir_path.resolve().relative_to(plugins_root_resolved)
             under_user_tree = True
@@ -766,8 +831,11 @@ def _merged_plugins_hub(force_refresh: bool = False) -> dict[str, Any]:
             "removed_reason": removed_annotation(name, dir_str, removed_entries),
         })
 
-    agent_names = {r["name"] for r in rows}
-    orphan_dashboard = [_strip_dashboard_manifest(p) for p in dashboard_list if str(p["name"]) not in agent_names]
+    matched_dash_ids = {str(r["dashboard_manifest"]["name"]) for r in rows if r.get("dashboard_manifest")}
+    agent_names = {r["name"] for r in rows} | matched_dash_ids
+    orphan_dashboard = [
+        _strip_dashboard_manifest(p) for p in dashboard_list if _canonical_plugin_id(p) not in agent_names
+    ]
     memory_providers = _discover_memory_provider_statuses()
     try:
         context_engines = [{"name": n, "description": desc} for n, desc in _discover_context_engines()]
@@ -802,11 +870,23 @@ def _plugin_api_mount_skip_reason(plugin: dict[str, Any], enabled_set: set, disa
     Python runs (GHSA-mcfc-hp25-cjv7); bundled plugins are trusted but respect an explicit
     disable; project plugins (``./.hermes/plugins/``) ship with the CWD and are
     attacker-controlled when opening a malicious repo — never auto-imported (GHSA-5qr3-c538-wm9j).
+    Gating always uses the canonical install-directory plugin ID rather than the
+    self-declared ``manifest.json`` ``name`` (GHSA-rfch-f32v-386j).
     """
-    source, plugin_name = plugin.get("source"), plugin.get("name", "")
-    if source in ("user", "bundled") and plugin_name in disabled_set:
+    source = plugin.get("source")
+    plugin_id = _canonical_plugin_id(plugin)
+    if not _is_valid_plugin_id(plugin_id):
+        return "invalid plugin id"
+    raw_dir = plugin.get("_dir")
+    if isinstance(raw_dir, (str, Path)) and str(raw_dir):
+        dash_dir = Path(raw_dir)
+        if dash_dir.name == "dashboard" and dash_dir.parent.name and dash_dir.parent.name != plugin_id:
+            return "plugin id does not match install directory"
+    if source not in ("user", "bundled", "project"):
+        return "untrusted plugin source"
+    if source in ("user", "bundled") and plugin_id in disabled_set:
         return "explicitly disabled"
-    if source == "user" and plugin_name not in enabled_set:
+    if source == "user" and plugin_id not in enabled_set:
         return "not in plugins.enabled"
     return None
 
@@ -866,11 +946,11 @@ async def _plugin_api_request_refused(name: str) -> bool:
     """
     from hermes_cli.web_server import _get_dashboard_plugins
     from hermes_cli.web_server_plugin_profiles import rescanned_plugin, secondary_profile_home
-    plugin = next((p for p in _get_dashboard_plugins() if p.get("name") == name), None)
+    plugin = next((p for p in _get_dashboard_plugins() if _canonical_plugin_id(p) == name), None)
     home = secondary_profile_home()
     if plugin is None and home is not None:  # installed since the last scan (rate-limited per name)
         plugin = await asyncio.to_thread(rescanned_plugin, home, name)  # a disk scan: off the event loop
-    return _plugin_consent_withheld(plugin or {"name": name, "source": "user"})
+    return _plugin_consent_withheld(plugin or {"name": name, "_plugin_id": name, "source": "user"})
 
 
 class PluginApiWebSocketGate:
@@ -960,7 +1040,7 @@ def _mount_hosted_plugin_api(app, plugin: dict, api_file_name: str) -> None:
     """``plugins.isolation: host``: the plugin's router runs in the requesting profile's plugin host;
     this process only forwards each ``/api/plugins/<name>/`` request to it (auth and the profile
     scope still apply here first). Responses are buffered: streaming and websockets need in-process."""
-    name = plugin["name"]
+    name = _canonical_plugin_id(plugin)
 
     async def forward(request: Request, path: str = "") -> Response:
         # Resolve the plugin again in the REQUESTING profile (the route is mounted once, from the
@@ -991,7 +1071,7 @@ def _hosted_plugin_for_request(name: str) -> Optional[tuple]:
     from hermes_cli.plugins import get_plugin_manager
     from hermes_cli.plugins_cmd import _get_disabled_set, _get_enabled_set
     for plugin in _discover_dashboard_plugins():
-        if plugin.get("name") != name or not plugin.get("_api_file") or plugin.get("source") != "user":
+        if _canonical_plugin_id(plugin) != name or not plugin.get("_api_file") or plugin.get("source") != "user":
             continue
         if _plugin_api_mount_skip_reason(plugin, _get_enabled_set(), _get_disabled_set()):
             return None
@@ -1042,7 +1122,7 @@ def _try_hot_mount_plugin_api(name: str) -> bool:
     catch-all: appended at the end they would land behind ``/{full_path:path}`` and every GET
     would keep missing them.
     """
-    if not name or any(c in name for c in "/\\{}") or name == "..":
+    if not _is_valid_plugin_id(name):
         return False
     from hermes_cli.plugins_cmd import _get_disabled_set, _get_enabled_set
     from hermes_cli.web_server import _get_dashboard_plugins, app
@@ -1054,7 +1134,7 @@ def _try_hot_mount_plugin_api(name: str) -> bool:
         enabled_set, disabled_set = _get_enabled_set(), _get_disabled_set()
         if _plugin_api_mounted(app, name):  # a mounted plugin's unknown subpath: no disk rescan
             return False
-        plugin = next((p for p in _get_dashboard_plugins(force_rescan=True) if p.get("name") == name), None)
+        plugin = next((p for p in _get_dashboard_plugins(force_rescan=True) if _canonical_plugin_id(p) == name), None)
         if secondary:
             if own is None or own.get("source") != "bundled" or plugin_api_path(plugin) != plugin_api_path(own):
                 return False
@@ -1130,11 +1210,12 @@ def _mount_one_plugin_api(app, plugin: dict[str, Any], enabled_set: set, disable
     api_file_name = plugin.get("_api_file")
     if not api_file_name:
         return False
-    if _plugin_api_mounted(app, plugin.get("name", "")):
+    plugin_id = _canonical_plugin_id(plugin)
+    if _plugin_api_mounted(app, plugin_id):
         return False
     skip = _plugin_api_mount_skip_reason(plugin, enabled_set, disabled_set)
     if skip:
-        _log.debug("Plugin %s: skipping API mount (%s)", plugin.get("name", ""), skip)
+        _log.debug("Plugin %s: skipping API mount (%s)", plugin_id, skip)
         return False
     if plugin.get("source") not in ("bundled", "project"):
         from hermes_cli.plugin_isolation import ISOLATION_HOST, isolation_mode
@@ -1146,7 +1227,7 @@ def _mount_one_plugin_api(app, plugin: dict[str, Any], enabled_set: set, disable
             "Plugin %s: ignoring backend api=%s (project plugins may "
             "not auto-import Python code; move the plugin to "
             "~/.hermes/plugins/ if you trust it)",
-            plugin["name"], api_file_name,
+            plugin_id, api_file_name,
         )
         return False
     dashboard_dir = Path(plugin["_dir"])
@@ -1158,14 +1239,14 @@ def _mount_one_plugin_api(app, plugin: dict[str, Any], enabled_set: set, disable
         # with after caching or a future caller bypasses the validator.
         _log.warning(
             "Plugin %s: refusing to import api file outside its "
-            "dashboard directory (%s)", plugin["name"], api_path,
+            "dashboard directory (%s)", plugin_id, api_path,
         )
         return False
     if not api_path.exists():
-        _log.warning("Plugin %s declares api=%s but file not found", plugin["name"], api_file_name)
+        _log.warning("Plugin %s declares api=%s but file not found", plugin_id, api_file_name)
         return False
     try:
-        module_name = f"hermes_dashboard_plugin_{plugin['name']}"
+        module_name = f"hermes_dashboard_plugin_{plugin_id}"
         spec = importlib.util.spec_from_file_location(module_name, api_path)
         if spec is None or spec.loader is None:
             return False
@@ -1180,15 +1261,15 @@ def _mount_one_plugin_api(app, plugin: dict[str, Any], enabled_set: set, disable
             raise
         router = getattr(mod, "router", None)
         if router is None:
-            _log.warning("Plugin %s api file has no 'router' attribute", plugin["name"])
+            _log.warning("Plugin %s api file has no 'router' attribute", plugin_id)
             return False
         app.include_router(
             router,
-            prefix=f"/api/plugins/{plugin['name']}",
+            prefix=f"/api/plugins/{plugin_id}",
             dependencies=[Depends(_plugin_route_secret_scope)],
         )
-        _log.info("Mounted plugin API routes: /api/plugins/%s/", plugin["name"])
+        _log.info("Mounted plugin API routes: /api/plugins/%s/", plugin_id)
         return True
     except Exception as exc:  # health: allow BLE001 -- executes third-party plugin code; any failure must skip that plugin, not crash the server
-        _log.warning("Failed to load plugin %s API routes: %s", plugin["name"], exc, exc_info=True)
+        _log.warning("Failed to load plugin %s API routes: %s", plugin_id, exc, exc_info=True)
         return False

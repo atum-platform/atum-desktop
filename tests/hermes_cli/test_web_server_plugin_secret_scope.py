@@ -52,7 +52,7 @@ class TestPluginAPISecretScopeProductionMount:
         (worker_home := profiles_root / "workerb").mkdir(parents=True, exist_ok=True)
         (worker_home / ".env").write_text(f"{self._PROBE_KEY}=sk-workerb\n", encoding="utf-8")
         (worker_home / "config.yaml").write_text("plugins:\n  enabled: [example]\n", encoding="utf-8")
-        shutil.copytree(_EXAMPLE_PLUGIN_FIXTURE, worker_home / "plugins" / "example-dashboard")
+        shutil.copytree(_EXAMPLE_PLUGIN_FIXTURE, worker_home / "plugins" / "example")
 
         # Launch profile A: an env-only credential (systemd ``Environment=`` style), frozen
         # into the launch scope when multi-profile hosting activates.
