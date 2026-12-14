@@ -2,7 +2,8 @@ import { atom } from 'nanostores'
 
 import type { CompanyAIView, CompanyBoardDueFilter } from './company-desktop-adapter'
 
-export type CompanySpaceTab = 'chat' | 'board' | 'marketplace'
+/** `work` is Team Space › Work (Company Work, REQ-SPACE-WORK-SPLIT-01 Phase 2): a page only while `companyWorkTabVisible`. */
+export type CompanySpaceTab = 'chat' | 'board' | 'marketplace' | 'work'
 export type CompanyBoardViewMode = 'board' | 'list' | 'my_tasks'
 
 export interface CompanySpacePreferences {

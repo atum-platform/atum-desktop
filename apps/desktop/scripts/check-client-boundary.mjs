@@ -21,8 +21,17 @@ const isPersonalWorkFile = rel =>
 const isPersonalProxyFile = rel =>
   rel === 'apps/desktop/electron/matrix/managed-model.ts'
 
+// Personal Work renderer screens, stores and wire types (Phase 2 D1-pane): the Company Work pane and copy
+// never read them, and they never read Company Work. Wider than isPersonalWorkFile, which also binds Team Space.
+const isPersonalWorkSurfaceFile = rel =>
+  isPersonalWorkFile(rel) ||
+  /^apps\/desktop\/src\/matrix\/(?:work-[^/]+|workbench[^/]*)$/u.test(rel) ||
+  /^apps\/desktop\/src\/store\/workbench-[^/]+$/u.test(rel) ||
+  /^apps\/desktop\/shared\/(?:matrix-work[^/]*|work-[^/]+)$/u.test(rel)
+
 const isCompanyWorkFile = rel =>
   rel.startsWith('apps/desktop/src/matrix/company-work/') ||
+  rel === 'apps/desktop/src/matrix/company-work-copy.ts' ||
   rel === 'apps/desktop/src/matrix/company-work.tsx' ||
   rel.startsWith('apps/desktop/electron/work/company/') ||
   rel.startsWith('apps/desktop/shared/company-work/')
@@ -44,8 +53,12 @@ function checkSpaceWorkIsolation(importerRel, targetRel) {
     }
   }
 
+  if (isPersonalWorkSurfaceFile(importerRel) && isCompanyWorkFile(targetRel)) {
+    return `personal-work -> company-work isolation violation: ${importerRel} imports ${targetRel}`
+  }
+
   if (isCompanyWorkFile(importerRel)) {
-    if (isPersonalWorkFile(targetRel) || isPersonalProxyFile(targetRel)) {
+    if (isPersonalWorkSurfaceFile(targetRel) || isPersonalProxyFile(targetRel)) {
       return `company-work -> personal-work isolation violation: ${importerRel} imports ${targetRel}`
     }
   }

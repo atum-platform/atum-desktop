@@ -47,17 +47,26 @@ export function companyMarketplaceVisible(snapshot: MatrixCompanyStoreSnapshot |
   )
 }
 
-/** The company's title pages, in order: Chat · Board, then Marketplace while it is there. */
-export function companySpaceTabIds(snapshot: MatrixCompanyStoreSnapshot | undefined): readonly CompanySpaceTab[] {
-  return companyMarketplaceVisible(snapshot) ? ['chat', 'board', 'marketplace'] : ['chat', 'board']
+/**
+ * The company's title pages, in order: Chat · Board, then Marketplace while it is there, then Work
+ * while Company Work has something that works here (`companyWorkTabVisible`; off by default).
+ */
+export function companySpaceTabIds(
+  snapshot: MatrixCompanyStoreSnapshot | undefined,
+  work = false
+): readonly CompanySpaceTab[] {
+  const tabs: CompanySpaceTab[] = companyMarketplaceVisible(snapshot) ? ['chat', 'board', 'marketplace'] : ['chat', 'board']
+
+  return work ? [...tabs, 'work'] : tabs
 }
 
 /** A remembered page that is not there any more opens Chat. */
 export function effectiveCompanySpaceTab(
   tab: CompanySpaceTab,
-  snapshot: MatrixCompanyStoreSnapshot | undefined
+  snapshot: MatrixCompanyStoreSnapshot | undefined,
+  work = false
 ): CompanySpaceTab {
-  return companySpaceTabIds(snapshot).includes(tab) ? tab : 'chat'
+  return companySpaceTabIds(snapshot, work).includes(tab) ? tab : 'chat'
 }
 
 export async function refreshCompanyMarketplace(

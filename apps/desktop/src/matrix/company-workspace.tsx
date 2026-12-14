@@ -86,6 +86,9 @@ import {
 } from './company-space-store'
 import { CompanySpaceTabs } from './company-space-tabs'
 import { CompanyWalletDrawer } from './company-wallet'
+import { CompanyWorkPane } from './company-work/company-work-pane'
+import { companyWorkTabVisible } from './company-work/model'
+import { refreshCompanyWorkHost, useCompanyWorkHost } from './company-work/store'
 import { MatrixPanelSearch, MatrixScreenPreferencesButton } from './panel-search'
 import { MatrixPlusMenu, type MatrixPlusMenuItem, usePlusMenuCopy } from './plus-menu'
 import { $matrixRightPanel, setMatrixRightPanel } from './right-panel'
@@ -1766,9 +1769,22 @@ export function MatrixCompanyWorkspace({ accountKey, activeRoomId, activity: syn
   const activeCompanyScope = companySpaceScope(accountKey, selectedCompanyId ?? 'none')
   const companyMarketplaces = useStore($companyMarketplaces)
 
+  // Team Space › Work (Company Work, Phase 2 D1-pane): this Mac's host state for the company on screen.
+  // Without the D1-host bridge, with the flag off or with nothing that works here, there is no Work page.
+  const companyWorkHost = useCompanyWorkHost(activeCompanyScope, selectedCompanyId)
+  const companyWorkTab = Boolean(selectedCompanyId) && companyWorkTabVisible({
+    snapshot: companyWorkHost,
+    companyId: selectedCompanyId ?? '',
+    manages: selectedCompany?.role === 'admin',
+    // No teammate bridge or designation target ships with D1-host yet; see company-work/teammate.ts.
+    teammateAvailable: false,
+    designationAvailable: false
+  })
+
   const activeCompanyTab = effectiveCompanySpaceTab(
     (companySpaceStates[activeCompanyScope] ?? companySpacePreferences(activeCompanyScope)).tab,
-    companyMarketplaces[activeCompanyScope]
+    companyMarketplaces[activeCompanyScope],
+    companyWorkTab
   )
 
   // The company Store answers whether this company has a Marketplace page (a capability, not a flag).
@@ -3672,7 +3688,7 @@ export function MatrixCompanyWorkspace({ accountKey, activeRoomId, activity: syn
           </div>
         )}
         {notices}
-        {selectedCompanyId && <CompanySpaceTabs scope={activeCompanyScope} />}
+        {selectedCompanyId && <CompanySpaceTabs scope={activeCompanyScope} work={companyWorkTab} />}
         <div className="relative flex min-h-0 flex-1 overflow-hidden">
         <div className={visibleMainContent
           ? 'flex min-h-0 flex-1 flex-col overflow-hidden'
@@ -4082,6 +4098,18 @@ export function MatrixCompanyWorkspace({ accountKey, activeRoomId, activity: syn
               scope={activeCompanyScope}
               viewerManages={viewerRole ? viewerRole !== 'member' : undefined}
               viewerMemberRef={selfMemberRef}
+            />
+          </div>
+        )}
+        {activeCompanyTab === 'work' && selectedCompanyId && companyWorkHost && (
+          <div className="flex min-h-0 min-w-0 flex-1" id="company-page-work" role="tabpanel">
+            <CompanyWorkPane
+              companyId={selectedCompanyId}
+              companyName={companyTitle}
+              manages={viewerRole !== undefined && viewerRole !== 'member'}
+              onRefresh={() => void refreshCompanyWorkHost(activeCompanyScope, selectedCompanyId, { cleanup: true })}
+              projects={(visibleSnapshot?.projects ?? []).map(project => ({ id: project.id, displayName: project.displayName }))}
+              snapshot={companyWorkHost}
             />
           </div>
         )}
