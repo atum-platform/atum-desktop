@@ -4,10 +4,11 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { I18nProvider } from '@/i18n'
 import { AudioLines } from '@/lib/icons'
 
-import { MatrixFailedSend, MatrixMessageContextMenu, MatrixMessageMenu, MatrixMessageToolbar } from './message-actions'
+import { MatrixFailedSend, MatrixMessageContextMenu, MatrixMessageMenu, MatrixMessageMore } from './message-actions'
 
 afterEach(() => {
   cleanup()
+  vi.unstubAllGlobals()
   Reflect.deleteProperty(window, 'atumMatrix')
 })
 
@@ -135,17 +136,83 @@ describe('report menu', () => {
   })
 })
 
-describe('message toolbar', () => {
-  it('stays in view while the answer is read aloud, so the way to stop it is reachable', () => {
-    const { container, rerender } = render(<MatrixMessageToolbar menu={<span />} placement="corner" />)
-    const toolbar = () => container.querySelector<HTMLElement>('[data-matrix-message-toolbar]')!
+describe('the "…" beside a message', () => {
+  it('is one bare icon button, always there: no hover-only bar, no box, no other buttons', () => {
+    const { container } = render(
+      <MatrixMessageMore align="center">{menu({ onForward: vi.fn(), onReply: vi.fn(), onThread: vi.fn() })}</MatrixMessageMore>
+    )
 
-    expect(toolbar().hasAttribute('data-reading')).toBe(false)
-    expect(toolbar().classList.contains('opacity-0')).toBe(true)
+    const slot = container.querySelector<HTMLElement>('[data-matrix-message-more]')!
 
-    rerender(<MatrixMessageToolbar menu={<span />} placement="corner" reading />)
-    expect(toolbar().hasAttribute('data-reading')).toBe(true)
-    expect(toolbar().classList.contains('opacity-100')).toBe(true)
+    expect(slot.dataset.matrixMessageMore).toBe('center')
+    expect(container.querySelector('[data-matrix-message-toolbar]')).toBeNull()
+
+    for (const hidden of ['opacity-0', 'pointer-events-none', 'border', 'shadow-md']) {
+      expect(slot.classList.contains(hidden)).toBe(false)
+    }
+
+    // Reply, Forward and Reply in thread live in the menu, not beside the bubble.
+    expect(within(slot).getAllByRole('button')).toHaveLength(1)
+    expect(within(slot).getByRole('button', { name: 'Message actions' }).classList.contains('atum-icon-btn')).toBe(true)
+  })
+
+  it('draws nothing when the message has no options', () => {
+    const { container } = render(<MatrixMessageMore align="start">{undefined}</MatrixMessageMore>)
+
+    expect(container.querySelector('[data-matrix-message-more]')).toBeNull()
+  })
+})
+
+describe('reply from the message options', () => {
+  it('offers Reply and Reply in thread near the top of the "…", before Copy and Forward', async () => {
+    const onReply = vi.fn()
+    const onThread = vi.fn()
+    render(menu({ kind: 'report', onForward: vi.fn(), onReply, onThread }))
+
+    fireEvent.keyDown(screen.getByRole('button', { name: 'Message actions' }), { key: 'Enter' })
+    const dropdown = await screen.findByRole('menu')
+    const names = within(dropdown).getAllByRole('menuitem').map(item => item.textContent)
+    expect(names.slice(0, 4)).toEqual(['Reply', 'Reply in thread', 'Copy', 'Forward'])
+
+    fireEvent.click(within(dropdown).getByRole('menuitem', { name: 'Reply' }))
+    expect(onReply).toHaveBeenCalledOnce()
+
+    fireEvent.keyDown(screen.getByRole('button', { name: 'Message actions' }), { key: 'Enter' })
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Reply in thread' }))
+    expect(onThread).toHaveBeenCalledOnce()
+  })
+
+  it('offers the same Reply and Reply in thread at the pointer on a right-click', async () => {
+    const onReply = vi.fn()
+    const onThread = vi.fn()
+    render(
+      <I18nProvider configClient={null} initialLocale="en">
+        <MatrixMessageContextMenu>
+          <div>
+            <p>Lunch?</p>
+            <MatrixMessageMore align="center">
+              <MatrixMessageMenu kind="report" label="Message actions" onReply={onReply} onThread={onThread} text="Lunch?" />
+            </MatrixMessageMore>
+          </div>
+        </MatrixMessageContextMenu>
+      </I18nProvider>
+    )
+
+    fireEvent.contextMenu(screen.getByText('Lunch?'), { clientX: 10, clientY: 10 })
+    const context = await screen.findByRole('menu')
+    expect(context.hasAttribute('data-matrix-message-context-menu')).toBe(true)
+    fireEvent.click(within(context).getByRole('menuitem', { name: 'Reply' }))
+    expect(onReply).toHaveBeenCalledOnce()
+
+    fireEvent.contextMenu(screen.getByText('Lunch?'), { clientX: 10, clientY: 10 })
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Reply in thread' }))
+    expect(onThread).toHaveBeenCalledOnce()
+  })
+
+  it('shows a "…" for a message whose only option is Reply', () => {
+    render(menu({ onReply: vi.fn(), text: '' }))
+
+    expect(screen.getByRole('button', { name: 'Message actions' })).toBeTruthy()
   })
 })
 
@@ -156,11 +223,9 @@ describe('message options at the pointer', () => {
         <div data-testid="message">
           <p>The answer</p>
           <a href="https://example.org">a link</a>
-          <MatrixMessageToolbar
-            menu={<MatrixMessageMenu kind="answer" label="Message actions" text="The answer" {...props} />}
-            onForward={props.onForward}
-            placement="corner"
-          />
+          <MatrixMessageMore align="start">
+            <MatrixMessageMenu kind="answer" label="Message actions" text="The answer" {...props} />
+          </MatrixMessageMore>
         </div>
       </MatrixMessageContextMenu>
     </I18nProvider>
@@ -219,18 +284,22 @@ describe('message options at the pointer', () => {
     expect(screen.queryByRole('menu')).toBeNull()
   })
 
-  it('forwards with the forward arrow, in the toolbar and in the menu', async () => {
+  it('forwards with the forward arrow, from the "…" and from the right-click menu', async () => {
     const onForward = vi.fn()
     render(message({ onForward }))
 
-    const toolbarForward = screen.getByRole('button', { name: 'Forward' })
-    expect(toolbarForward.querySelector('svg')!.classList.contains('atum-icon-share-fat')).toBe(true)
+    expect(screen.queryByRole('button', { name: 'Forward' })).toBeNull()
+    fireEvent.keyDown(screen.getByRole('button', { name: 'Message actions' }), { key: 'Enter' })
+    const fromMore = await screen.findByRole('menuitem', { name: 'Forward' })
+    expect(fromMore.querySelector('svg')!.classList.contains('atum-icon-share-fat')).toBe(true)
+    fireEvent.click(fromMore)
+    expect(onForward).toHaveBeenCalledOnce()
 
     fireEvent.contextMenu(screen.getByText('The answer'), { clientX: 10, clientY: 10 })
     const item = await screen.findByRole('menuitem', { name: 'Forward' })
     expect(item.querySelector('svg')!.classList.contains('atum-icon-share-fat')).toBe(true)
     fireEvent.click(item)
-    expect(onForward).toHaveBeenCalledOnce()
+    expect(onForward).toHaveBeenCalledTimes(2)
   })
 })
 
@@ -246,7 +315,7 @@ describe('reactions inside the message options', () => {
     return screen.findByRole('menu')
   }
 
-  it('reacts from the "…" menu with the same toggle the hover picker calls', async () => {
+  it('reacts from the "…" menu, each quick reaction toggling yours', async () => {
     const onReact = vi.fn()
     render(menu({ react: { reactions: [...reactions], onReact } }))
 
@@ -273,17 +342,14 @@ describe('reactions inside the message options', () => {
         <MatrixMessageContextMenu>
           <div data-testid="message">
             <p>The answer</p>
-            <MatrixMessageToolbar
-              menu={
-                <MatrixMessageMenu
-                  kind="answer"
-                  label="Message actions"
-                  react={{ reactions: [...reactions], onReact }}
-                  text="The answer"
-                />
-              }
-              placement="corner"
-            />
+            <MatrixMessageMore align="start">
+              <MatrixMessageMenu
+                kind="answer"
+                label="Message actions"
+                react={{ reactions: [...reactions], onReact }}
+                text="The answer"
+              />
+            </MatrixMessageMore>
           </div>
         </MatrixMessageContextMenu>
       </I18nProvider>
@@ -336,6 +402,25 @@ describe('reactions inside the message options', () => {
     view.rerender(menu({ react: { reactions: reactions.map(reaction => ({ ...reaction, own: false })), onReact } }))
     expect(screen.getByRole('menuitemcheckbox', { name: 'React with ❤️' }).getAttribute('aria-checked')).toBe('false')
     expect(onReact).not.toHaveBeenCalled()
+  })
+
+  it('opens the full picker from the row at the "…", and toggles the one chosen', async () => {
+    // Radix measures the picker's anchor; jsdom has no layout.
+    vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
+    const onReact = vi.fn()
+    render(menu({ react: { reactions, onReact } }))
+
+    const dropdown = await openDropdown()
+    fireEvent.click(within(dropdown).getByRole('menuitem', { name: 'More reactions' }))
+    await waitFor(() => expect(screen.queryByRole('menu')).toBeNull())
+    const search = await screen.findByRole('textbox', { name: 'Search emojis' })
+    expect(search.closest('[data-matrix-reaction-picker]')).toBeTruthy()
+
+    fireEvent.change(search, { target: { value: 'red heart' } })
+    fireEvent.click(await screen.findByRole('button', { name: 'red heart' }))
+    // Already yours: choosing it again takes it back.
+    expect(onReact).toHaveBeenCalledExactlyOnceWith('❤️', false)
+    await waitFor(() => expect(window.document.querySelector('[data-matrix-reaction-picker]')).toBeNull())
   })
 
   it('shows no reaction row when the message cannot take one', async () => {
