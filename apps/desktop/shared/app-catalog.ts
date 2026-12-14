@@ -165,18 +165,30 @@ export interface AppCatalog {
   omissionsAuthoritative?: boolean
 }
 
+/**
+ * The legacy contained-onboarding readers, as one frozen table holding the whole predicate:
+ * app slug, the exact disclosure version, and whether the app exposes history. It is closed at
+ * these two rows (a test forbids a third). A new app never joins it: every other app, and any
+ * other disclosure version of these two, takes the generic reader by `has_history`, so an unknown
+ * disclosure still mismatches and fails closed.
+ */
+export const LEGACY_CONTAINED_APP_ONBOARDING = Object.freeze([
+  Object.freeze({ app: 'moon', disclosure: MOON_APP_ONBOARDING_DISCLOSURE_VERSION, has_history: true }),
+  Object.freeze({ app: 'andy', disclosure: ANDY_APP_ONBOARDING_DISCLOSURE_VERSION, has_history: false })
+] as const)
+
 /** Whether this descriptor advertises one of the new contained-onboarding
  * disclosures whose complete five-locale reader ships with this client. */
 export function usesContainedAppOnboarding(
   app: Pick<AppDescriptor, 'app' | 'bot' | 'has_history'>
-): app is Pick<AppDescriptor, 'app' | 'bot' | 'has_history'> & { app: 'moon' | 'andy' } {
-  return (
-    (app.app === 'moon' &&
-      app.has_history === true &&
-      app.bot?.disclosure_version === MOON_APP_ONBOARDING_DISCLOSURE_VERSION) ||
-    (app.app === 'andy' &&
-      app.has_history !== true &&
-      app.bot?.disclosure_version === ANDY_APP_ONBOARDING_DISCLOSURE_VERSION)
+): app is Pick<AppDescriptor, 'app' | 'bot' | 'has_history'> & {
+  app: (typeof LEGACY_CONTAINED_APP_ONBOARDING)[number]['app']
+} {
+  return LEGACY_CONTAINED_APP_ONBOARDING.some(
+    row =>
+      app.app === row.app &&
+      (app.has_history === true) === row.has_history &&
+      app.bot?.disclosure_version === row.disclosure
   )
 }
 

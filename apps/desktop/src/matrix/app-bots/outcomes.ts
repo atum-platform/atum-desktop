@@ -1,3 +1,6 @@
+import { type AppDescriptor, appLocalizedCopy } from '../../../shared/app-catalog'
+import { appChatCopy } from '../../../shared/matrix-app-chat-copy'
+
 export type AppBotOutcomeState = 'none' | 'pending' | 'answered' | 'undeliverable' | 'notice'
 
 export interface AppBotOutcome {
@@ -16,8 +19,8 @@ type AppBotLocale = 'en' | 'vi' | 'ja' | 'zh' | 'zh-hant'
 const outcomeCopy: Record<AppBotLocale, Record<string, (app: string) => string>> = {
   en: {
     joined: app => `${app} is here. Mention @${app} or reply to ${app} to ask. ${app} uses only that message and one message you choose to quote; each question counts against the asker's own ${app} messages.`,
-    now_group: () => 'This is now a group. Moon answers only when mentioned or replied to, and uses no one’s chart or memory here.',
-    needs_intake: app => `${app} needs your birth date, time and place before answering. Open ${app} to add them.`,
+    now_group: app => `This is now a group. ${app} answers only when mentioned or replied to, and uses no one’s personal details or memory here.`,
+    needs_intake: app => `${app} needs a few details from you before answering. Open ${app} to add them.`,
     needs_setup: app => `${app} didn't answer because you haven't set it up. Agree to its terms and start using it; only you can see this.`,
     guest_limit_reached: app => `You've reached the guest message limit for ${app}. Connect your ${app} account to keep chatting.`,
     quota_unavailable: app => `${app} can't check your guest messages right now. This is a temporary problem on our side; please try again in a few minutes.`,
@@ -34,15 +37,17 @@ const outcomeCopy: Record<AppBotLocale, Record<string, (app: string) => string>>
     message_too_long: app => `That message is too long for ${app}. Please split it and send it again.`,
     cannot_read: app => `${app} couldn't read this message. Please update Atum and send it again.`,
     unverified_sender: app => `${app} only answers messages from a Mac verified on your account. Verify this Mac in Atum Settings.`,
-    andy_group_declined: () => 'Andy only chats one-on-one for now. You can message Andy here.',
+    andy_group_declined: app => `${app} only chats one-on-one for now. You can message ${app} here.`,
     groups_unavailable: app => `${app} only chats one-on-one. Open a private chat with ${app}.`,
+    andy_leaving: app => `${app} only chats one-on-one, so ${app} is leaving this chat. You can message ${app} privately anytime.`,
+    direct_only_leaving: app => `${app} only chats one-on-one, so ${app} is leaving this chat. You can message ${app} privately anytime.`,
     undeliverable: app => `${app} answered, but the answer could not be posted in the group.`,
     no_turn: app => `${app} hasn't answered this message. Make sure Atum is up to date, then try again in a few minutes.`
   },
   vi: {
     joined: app => `${app} đã vào nhóm. Nhắc @${app} hoặc trả lời tin của ${app} để hỏi. ${app} chỉ dùng tin nhắn đó và một tin bạn chọn trích dẫn; mỗi câu hỏi tính vào lượt ${app} của chính người hỏi.`,
-    now_group: () => 'Đây giờ là nhóm. Moon chỉ trả lời khi được nhắc hoặc khi bạn trả lời tin của Moon, và không dùng lá số hay ký ức của ai ở đây.',
-    needs_intake: app => `${app} cần ngày, giờ và nơi sinh của bạn trước khi trả lời. Hãy mở ${app} để điền.`,
+    now_group: app => `Đây giờ là nhóm. ${app} chỉ trả lời khi được nhắc hoặc khi bạn trả lời tin của ${app}, và không dùng thông tin cá nhân hay ký ức của ai ở đây.`,
+    needs_intake: app => `${app} cần thêm vài thông tin của bạn trước khi trả lời. Hãy mở ${app} để điền.`,
     needs_setup: app => `${app} chưa trả lời vì bạn chưa bắt đầu. Hãy đồng ý điều khoản và bắt đầu dùng ${app}; chỉ bạn thấy thông báo này.`,
     guest_limit_reached: app => `Bạn đã dùng hết lượt nhắn khách với ${app}. Hãy kết nối tài khoản ${app} để tiếp tục trò chuyện.`,
     quota_unavailable: app => `${app} chưa kiểm tra được lượt nhắn khách lúc này. Đây là sự cố tạm thời từ phía chúng tôi; bạn thử lại sau ít phút nhé.`,
@@ -59,15 +64,17 @@ const outcomeCopy: Record<AppBotLocale, Record<string, (app: string) => string>>
     message_too_long: app => `Tin nhắn dài quá để ${app} đọc. Bạn chia nhỏ rồi gửi lại nhé.`,
     cannot_read: app => `${app} chưa đọc được tin nhắn này. Bạn cập nhật Atum rồi gửi lại nhé.`,
     unverified_sender: app => `${app} chỉ trả lời tin nhắn từ máy đã được xác minh trong tài khoản của bạn. Hãy xác minh máy này trong Cài đặt Atum.`,
-    andy_group_declined: () => 'Andy chỉ trò chuyện riêng nên chưa thể vào nhóm. Bạn cứ nhắn cho Andy ở đây nhé.',
+    andy_group_declined: app => `${app} chỉ trò chuyện riêng nên chưa thể vào nhóm. Bạn cứ nhắn cho ${app} ở đây nhé.`,
     groups_unavailable: app => `${app} chỉ trò chuyện riêng. Hãy mở chat riêng với ${app}.`,
+    andy_leaving: app => `${app} chỉ trò chuyện riêng nên sẽ rời cuộc trò chuyện này. Bạn có thể nhắn riêng cho ${app} bất cứ lúc nào.`,
+    direct_only_leaving: app => `${app} chỉ trò chuyện riêng nên sẽ rời cuộc trò chuyện này. Bạn có thể nhắn riêng cho ${app} bất cứ lúc nào.`,
     undeliverable: app => `${app} đã trả lời nhưng chưa gửi được câu trả lời vào nhóm.`,
     no_turn: app => `${app} chưa trả lời tin này. Hãy kiểm tra Atum đã được cập nhật, rồi thử lại sau ít phút.`
   },
   ja: {
     joined: app => `${app} が参加しました。@${app}へのメンションまたは${app}への返信で質問できます。${app} はそのメッセージと、あなたが選んだ引用1件だけを使います。`,
-    now_group: () => 'このチャットはグループになりました。MoonはメンションまたはMoonへの返信にだけ答え、ここでは誰のチャートや記憶も使いません。',
-    needs_intake: app => `${app} が回答するには生年月日、時刻、出生地が必要です。${app}を開いて入力してください。`,
+    now_group: app => `このチャットはグループになりました。${app} はメンションまたは ${app} への返信にだけ答え、ここでは誰の個人情報や記憶も使いません。`,
+    needs_intake: app => `${app} が回答するには、いくつか情報の入力が必要です。${app} を開いて入力してください。`,
     needs_setup: app => `${app} はまだ回答していません。利用条件に同意して開始してください。これはあなただけに表示されます。`,
     guest_limit_reached: app => `${app} のゲストメッセージ上限に達しました。${app} アカウントを接続すると続けられます。`,
     quota_unavailable: app => `${app} は現在ゲストメッセージを確認できません。こちら側の一時的な問題です。数分後にもう一度お試しください。`,
@@ -84,15 +91,17 @@ const outcomeCopy: Record<AppBotLocale, Record<string, (app: string) => string>>
     message_too_long: app => `このメッセージは${app}が読むには長すぎます。分けて送信してください。`,
     cannot_read: app => `${app} はこのメッセージを読めませんでした。Atumを更新してもう一度送信してください。`,
     unverified_sender: app => `${app} はアカウントで確認済みのMacからのメッセージだけに回答します。Atum設定でこのMacを確認してください。`,
-    andy_group_declined: () => 'Andyは1対1のチャットのみ対応しています。ここでAndyにメッセージできます。',
+    andy_group_declined: app => `${app} は1対1のチャットのみ対応しています。ここで ${app} にメッセージできます。`,
     groups_unavailable: app => `${app} は1対1のチャットのみ対応しています。プライベートチャットを開いてください。`,
+    andy_leaving: app => `${app} は1対1のチャットのみ対応しているため、このチャットを退出します。いつでも ${app} に個別でメッセージできます。`,
+    direct_only_leaving: app => `${app} は1対1のチャットのみ対応しているため、このチャットを退出します。いつでも ${app} に個別でメッセージできます。`,
     undeliverable: app => `${app} は回答しましたが、グループに投稿できませんでした。`,
     no_turn: app => `${app} はこのメッセージにまだ返信していません。Atumを更新してから後でもう一度お試しください。`
   },
   zh: {
     joined: app => `${app} 已加入群组。提及 @${app} 或回复 ${app} 即可提问。${app} 只使用该消息和您选择引用的一条消息。`,
-    now_group: () => '这里现在是群组。Moon 只会在被提及或收到回复时回答，并且不会使用任何人的星盘或记忆。',
-    needs_intake: app => `${app} 需要您的出生日期、时间和地点才能回答。请打开 ${app} 填写。`,
+    now_group: app => `这里现在是群组。${app} 只会在被提及或收到回复时回答，并且不会使用任何人的个人资料或记忆。`,
+    needs_intake: app => `${app} 需要你先提供一些信息才能回答。请打开 ${app} 填写。`,
     needs_setup: app => `${app} 尚未回答，因为您还没有开始。请同意条款并开始使用；只有您能看到此消息。`,
     guest_limit_reached: app => `您已达到 ${app} 的访客消息上限。请连接您的 ${app} 账户以继续聊天。`,
     quota_unavailable: app => `${app} 目前无法检查访客消息。这是我们这边的临时问题；请几分钟后再试。`,
@@ -109,15 +118,17 @@ const outcomeCopy: Record<AppBotLocale, Record<string, (app: string) => string>>
     message_too_long: app => `这条消息太长，${app} 无法读取。请拆分后再发送。`,
     cannot_read: app => `${app} 无法读取这条消息。请更新 Atum 后再发送。`,
     unverified_sender: app => `${app} 只会回复来自您账户已验证 Mac 的消息。请在 Atum 设置中验证此 Mac。`,
-    andy_group_declined: () => 'Andy 目前仅支持一对一聊天。您可以在这里私信 Andy。',
+    andy_group_declined: app => `${app} 目前仅支持一对一聊天。你可以在这里私信 ${app}。`,
     groups_unavailable: app => `${app} 仅支持一对一聊天。请打开私聊。`,
+    andy_leaving: app => `${app} 仅支持一对一聊天，因此将离开这个聊天。你可以随时私信 ${app}。`,
+    direct_only_leaving: app => `${app} 仅支持一对一聊天，因此将离开这个聊天。你可以随时私信 ${app}。`,
     undeliverable: app => `${app} 已回答，但无法发布到群组。`,
     no_turn: app => `${app} 尚未回复这条消息。请确认 Atum 已更新后稍后再试。`
   },
   'zh-hant': {
     joined: app => `${app} 已加入群組。提及 @${app} 或回覆 ${app} 即可提問。${app} 只使用該訊息和您選擇引用的一則訊息。`,
-    now_group: () => '這裡現在是群組。Moon 只會在被提及或收到回覆時回答，並且不會使用任何人的星盤或記憶。',
-    needs_intake: app => `${app} 需要您的出生日期、時間和地點才能回答。請開啟 ${app} 填寫。`,
+    now_group: app => `這裡現在是群組。${app} 只會在被提及或收到回覆時回答，並且不會使用任何人的個人資料或記憶。`,
+    needs_intake: app => `${app} 需要你先提供一些資料才能回答。請開啟 ${app} 填寫。`,
     needs_setup: app => `${app} 尚未回答，因為您還沒有開始。請同意條款並開始使用；只有您能看到此訊息。`,
     guest_limit_reached: app => `您已達到 ${app} 的訪客訊息上限。請連結您的 ${app} 帳戶以繼續聊天。`,
     quota_unavailable: app => `${app} 目前無法檢查訪客訊息。這是我們這邊的暫時問題；請幾分鐘後再試。`,
@@ -134,8 +145,10 @@ const outcomeCopy: Record<AppBotLocale, Record<string, (app: string) => string>>
     message_too_long: app => `這則訊息太長，${app} 無法讀取。請拆分後再傳送。`,
     cannot_read: app => `${app} 無法讀取這則訊息。請更新 Atum 後再傳送。`,
     unverified_sender: app => `${app} 只會回覆來自您帳戶已驗證 Mac 的訊息。請在 Atum 設定中驗證此 Mac。`,
-    andy_group_declined: () => 'Andy 目前只支援一對一聊天。您可以在這裡私訊 Andy。',
+    andy_group_declined: app => `${app} 目前只支援一對一聊天。你可以在這裡私訊 ${app}。`,
     groups_unavailable: app => `${app} 只支援一對一聊天。請開啟私人聊天。`,
+    andy_leaving: app => `${app} 只支援一對一聊天，因此將離開這個聊天。你可以隨時私訊 ${app}。`,
+    direct_only_leaving: app => `${app} 只支援一對一聊天，因此將離開這個聊天。你可以隨時私訊 ${app}。`,
     undeliverable: app => `${app} 已回答，但無法發佈到群組。`,
     no_turn: app => `${app} 尚未回覆這則訊息。請確認 Atum 已更新後稍後再試。`
   }
@@ -149,10 +162,21 @@ function appNameOf(app: string): string {
 }
 
 /** Private outcomes are translated for the viewer, never from untrusted notice body text. */
-export function appBotOutcomeText(locale: string | undefined, code: string | null, app: string): string {
+export function appBotOutcomeText(
+  locale: string | undefined,
+  code: string | null,
+  app?: string,
+  descriptor?: Pick<AppDescriptor, 'app' | 'bot' | 'name'>
+): string {
   const language: AppBotLocale = locale === 'vi' || locale === 'ja' || locale === 'zh' || locale === 'zh-hant' ? locale : 'en'
-  const name = appNameOf(app)
-  return outcomeCopy[language][code ?? 'no_turn']?.(name) ?? outcomeCopy[language].no_turn(name)
+  // A catalog name is already display copy, even when it looks like a lower-case slug.
+  const name = descriptor?.bot?.display_name?.trim() ||
+    appLocalizedCopy(descriptor?.name ?? null, language).trim() ||
+    appNameOf(descriptor?.app?.trim() || app?.trim() || '') ||
+    appChatCopy(language).botFallbackName
+  const copy = outcomeCopy[language]
+
+  return code && Object.hasOwn(copy, code) ? copy[code](name) : copy.no_turn(name)
 }
 
 /** The bot an outcome is read for: its app's catalog slug, and whether the catalog calls it guest-enabled. */
