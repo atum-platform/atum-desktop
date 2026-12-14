@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { I18nProvider } from '@/i18n'
@@ -164,6 +164,34 @@ describe('the "…" beside a message', () => {
 })
 
 describe('reply from the message options', () => {
+  it.each(['dropdown', 'context'])('keeps composer focus when the %s menu finishes closing', async surface => {
+    const compose = vi.fn()
+    render(
+      <>
+        <MatrixMessageContextMenu>
+          <div>{menu({ onEdit: compose, onReply: compose, onThread: compose })}</div>
+        </MatrixMessageContextMenu>
+        <textarea />
+      </>
+    )
+    const composer = screen.getByRole('textbox')
+    const trigger = screen.getByRole('button', { name: 'Message actions' })
+
+    for (const name of ['Reply', 'Reply in thread', 'Edit']) {
+      act(() => trigger.focus())
+      fireEvent.keyDown(trigger, surface === 'context' ? { key: 'F10', shiftKey: true } : { key: 'Enter' })
+      fireEvent.keyDown(await screen.findByRole('menuitem', { name }), { key: 'Enter' })
+      expect(compose).toHaveBeenCalledOnce()
+      compose.mockClear()
+      // The composer's frame can run before Radix's deferred focus restoration.
+      await act(async () => {
+        composer.focus()
+        await new Promise(resolve => setTimeout(resolve, 0))
+      })
+      expect(document.activeElement === composer).toBe(true)
+    }
+  })
+
   it('offers Reply and Reply in thread near the top of the "…", before Copy and Forward', async () => {
     const onReply = vi.fn()
     const onThread = vi.fn()
@@ -404,23 +432,30 @@ describe('reactions inside the message options', () => {
     expect(onReact).not.toHaveBeenCalled()
   })
 
-  it('opens the full picker from the row at the "…", and toggles the one chosen', async () => {
+  it.each(['dropdown', 'context'])('hands focus from the %s menu to the full picker and back', async surface => {
     // Radix measures the picker's anchor; jsdom has no layout.
     vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
     const onReact = vi.fn()
-    render(menu({ react: { reactions, onReact } }))
+    render(<MatrixMessageContextMenu><div>{menu({ react: { reactions, onReact } })}</div></MatrixMessageContextMenu>)
+    const trigger = screen.getByRole('button', { name: 'Message actions' })
 
-    const dropdown = await openDropdown()
-    fireEvent.click(within(dropdown).getByRole('menuitem', { name: 'More reactions' }))
+    if (surface === 'context') {
+      fireEvent.contextMenu(trigger, { button: 2, clientX: 10, clientY: 10 })
+    } else {
+      await openDropdown()
+    }
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'More reactions' }))
     await waitFor(() => expect(screen.queryByRole('menu')).toBeNull())
     const search = await screen.findByRole('textbox', { name: 'Search emojis' })
     expect(search.closest('[data-matrix-reaction-picker]')).toBeTruthy()
+    expect(document.activeElement === search).toBe(true)
 
     fireEvent.change(search, { target: { value: 'red heart' } })
     fireEvent.click(await screen.findByRole('button', { name: 'red heart' }))
     // Already yours: choosing it again takes it back.
     expect(onReact).toHaveBeenCalledExactlyOnceWith('❤️', false)
     await waitFor(() => expect(window.document.querySelector('[data-matrix-reaction-picker]')).toBeNull())
+    await waitFor(() => expect(document.activeElement === trigger).toBe(true))
   })
 
   it('shows no reaction row when the message cannot take one', async () => {

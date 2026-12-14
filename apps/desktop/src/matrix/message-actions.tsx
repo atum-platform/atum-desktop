@@ -448,7 +448,7 @@ export function MatrixMessageMenu({
   const [confirming, setConfirming] = useState<'delete' | 'report' | 'closed'>()
   // The full reaction picker, opened from the reaction row once its menu has closed.
   const [picking, setPicking] = useState(false)
-  const pickingRef = useRef(false)
+  const focusTarget = useRef<'composer' | 'picker' | null>(null)
   const triggerRef = useRef<HTMLButtonElement>(null)
   const { link, onEdit, onFindAnswer, onForward, onMarkUnread, onPin, onReply, onRetry, onThread } = items
   const { react, readAloud, saved, text, toCard } = items
@@ -474,33 +474,44 @@ export function MatrixMessageMenu({
     return null
   }
 
+  // Reply, thread and edit focus their composer on the next frame. Radix can finish
+  // closing after that frame, so neither menu should pull focus back to the message.
+  const compose = (action?: () => void) => action && (() => {
+    focusTarget.current = 'composer'
+    action()
+  })
+
   const menuItems = {
     ...items,
+    onEdit: compose(onEdit),
+    onReply: compose(onReply),
+    onThread: compose(onThread),
     chooseReaction: () => {
-      pickingRef.current = true
-      setPicking(true)
+      focusTarget.current = 'picker'
     },
     confirmDelete: onDelete ? () => setConfirming('delete') : undefined,
     confirmReport: onReport ? () => setConfirming('report') : undefined
   }
 
-  // A closing menu hands focus back to the "…"; while the picker opens, the picker keeps it.
-  const keepPickerFocus = (event: Event) => {
-    if (pickingRef.current) {
+  const onCloseAutoFocus = (event: Event) => {
+    const target = focusTarget.current
+    focusTarget.current = null
+
+    if (target) {
       event.preventDefault()
+    }
+
+    // Let the menu release its focus scope before mounting the search input.
+    if (target === 'picker') {
+      setPicking(true)
     }
   }
 
   const mine = new Set((react?.reactions ?? []).filter(reaction => reaction.own).map(reaction => reaction.key))
 
-  const closePicker = (value: boolean) => {
-    pickingRef.current = value
-    setPicking(value)
-  }
-
   return (
     <>
-      <Popover onOpenChange={closePicker} open={picking && Boolean(react)}>
+      <Popover onOpenChange={setPicking} open={picking && Boolean(react)}>
         <DropdownMenu onOpenChange={onOpenChange} open={open}>
           <Tip label={copy.messageOptions}>
             <PopoverAnchor asChild>
@@ -519,7 +530,7 @@ export function MatrixMessageMenu({
               </DropdownMenuTrigger>
             </PopoverAnchor>
           </Tip>
-          <DropdownMenuContent align="end" className="min-w-44" onCloseAutoFocus={keepPickerFocus}>
+          <DropdownMenuContent align="end" className="min-w-44" onCloseAutoFocus={onCloseAutoFocus}>
             <MatrixMessageMenuItems {...menuItems} surface="dropdown" />
           </DropdownMenuContent>
         </DropdownMenu>
@@ -538,7 +549,7 @@ export function MatrixMessageMenu({
             <MatrixEmojiPicker
               chosen={mine}
               onPick={key => {
-                closePicker(false)
+                setPicking(false)
                 react.onReact(key, !mine.has(key))
               }}
             />
@@ -546,7 +557,7 @@ export function MatrixMessageMenu({
         )}
       </Popover>
       {inContextMenu && (
-        <ContextMenuContent className="min-w-44" data-matrix-message-context-menu onCloseAutoFocus={keepPickerFocus}>
+        <ContextMenuContent className="min-w-44" data-matrix-message-context-menu onCloseAutoFocus={onCloseAutoFocus}>
           <MatrixMessageMenuItems {...menuItems} surface="context" />
         </ContextMenuContent>
       )}

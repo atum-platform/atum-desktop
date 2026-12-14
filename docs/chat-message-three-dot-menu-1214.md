@@ -5,7 +5,7 @@ Owner request (2026-12-14, screenshot of their own `hi 9:15 AM` bubble with the 
 should just be the normal 3 dot menu that user can click, next to the bubble - not a whole popover
 like this. I think we already have that 3 dot menu?"
 
-UI fix only, one local commit on `fix/chat-message-three-dot-menu-1214`. Not pushed, and no PR or
+UI fix and a local review fix on `fix/chat-message-three-dot-menu-1214`. Not pushed, and no PR or
 CI from this lane. State: **built, not live**.
 
 ## What changed
@@ -55,6 +55,18 @@ New or changed tests:
 - `team-space-slack-layout.test.tsx`: flat rows have no toolbar. The own row's "…" is `start`, at
   the row's end, with exactly one button. The stylesheet keeps the new rule and drops the old
   selector.
+
+## Review fix for composer focus
+
+In a Chromium component check with the desktop stylesheet, selecting Reply, Reply in thread or
+Edit could focus the composer and then return focus to the three-dot button. Radix restores the
+previous focus asynchronously. Both menus now cancel that restoration when the chosen action
+hands focus to a composer. More reactions mounts the picker from the same close callback so the
+closing menu releases focus before search opens. Ordinary menu dismissal retains Radix defaults.
+
+The new focus tests failed on both surfaces before the fix. All 35 menu and emoji tests passed
+afterward. The Chromium check also verified typing a search and selecting an emoji with Enter
+from both menus, then returning focus to the three-dot button.
 
 ## Environment note
 
