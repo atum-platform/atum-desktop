@@ -19658,6 +19658,20 @@ describe('the rail goes where it is clicked, the first time', () => {
     expect(place('Chats')).toBeNull()
   })
 
+  it('hides the Discover row when the workspace is gone even if the rail retains its last good state', async () => {
+    const drive = readyDrive()
+    const { emit, view } = await launch({ drive })
+    const row = () => view.container.querySelector('[data-atum-roster-discover]')
+    expect(row()).toBeTruthy()
+
+    // A failed Drive read leaves the previous surface projection in place. Navigation still needs live apps.
+    vi.mocked(drive.read).mockRejectedValue(new Error('offline'))
+    emit({ ...restored, apps: undefined })
+    await settle()
+    expect(view.container.querySelector('[data-atum-nav-discover]')?.getAttribute('data-surface-state')).toBe('on')
+    expect(row()).toBeNull()
+  })
+
   // Owner 2026-12-14: every screen's search row holds only Search (its filter inside) and the plus; each screen's own
   // preferences wear sliders, anchored bottom-right in the left panel's foot after its secondary actions. The gear is
   // the account's global Settings alone, and no screen keeps a second preferences button.

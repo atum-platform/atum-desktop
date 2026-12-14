@@ -23,11 +23,14 @@ and Desktop). This change covers Desktop only. Mobile is a separate client and n
   use the roster's `!searching && !filtered` gate.
 - **Empty chats:** with no chats, the Chats heading still shows, followed by the Discover row. This uses the roster's
   existing "heading when children exist" rule.
-- **Discover closed:** the row is absent unless the rail's Discover place can be opened (`on` or `needs_setup`). It
-  is not shown when that place is `coming_soon`, `needs_update` or `hidden`, for example when there is no app
-  workspace. The row never leads to a closed place.
+- **Discover closed:** the row requires both a live app workspace (`snapshot.apps`) and a rail state of `on` or
+  `needs_setup`. A failed Drive read can leave the rail showing a cached `on` state after the workspace disappears.
+  The workspace check matches the navigation handler and keeps the footer from offering an action that cannot run.
 
 ## Verification
+
+- Review reproduced a stale Discover row after the workspace disappeared and a Drive read failed. The regression
+  test in `app.test.tsx` checks that the footer hides even while the rail retains its cached state.
 
 - New: `src/matrix/roster-foot-button.test.tsx` (row last after the chats, localized label in en and vi, click,
   identical styling to New assistant, hidden while searching). `app.test.tsx` adds "opens Discover from the last row

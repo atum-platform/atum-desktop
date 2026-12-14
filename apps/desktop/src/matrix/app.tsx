@@ -10837,8 +10837,8 @@ function MatrixAccountView({
   ) : undefined
 
 
-  // The rail opens Discover unless its place is closed (shell-surface.tsx): the chats' Discover row follows it.
-  const discoverOpenable = ['on', 'needs_setup'].includes(railSurfaceState('discover', surfaces))
+  // The rail can retain a cached state. changeDestination also needs a live app workspace.
+  const discoverOpenable = Boolean(snapshot.apps) && ['on', 'needs_setup'].includes(railSurfaceState('discover', surfaces))
 
   const personalContactsActive =
     !workplaceActive && !driveActive && !storeOpen && !workOnScreen && !appDestination
