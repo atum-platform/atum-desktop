@@ -5,7 +5,7 @@ import { withLoopbackTimeout } from '../surface/provider-config'
 
 import type { SecretStore } from './t3-mcp-session'
 
-export type ManagedLinkConsumer = 'mcp' | 'phone'
+export type ManagedLinkConsumer = 'mcp' | 'phone' | 'company'
 
 /** Retain the existing SecretStore key so already-linked Work homes keep their custody across upgrades. */
 export const MANAGED_LINK_STORE_KEY = 't3-mcp-desktop-link'
@@ -28,6 +28,7 @@ export interface ManagedLinkAcquireTarget {
   store: SecretStore
   workOrigin: string
   ownerFetch: typeof fetch
+  relayFetch?: typeof fetch
   assertion(): Promise<string>
   current(): boolean
   signal: AbortSignal
@@ -96,7 +97,7 @@ export class WorkManagedLinkOwner {
         ensureConnectMcpUrl({
           origin: workOrigin,
           ownerFetch,
-          relayFetch: this.request,
+          relayFetch: target.relayFetch ?? this.request,
           assertion,
           signal,
           current,

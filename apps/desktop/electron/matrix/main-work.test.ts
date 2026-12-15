@@ -8,6 +8,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import type { IpcMainInvokeEvent } from 'electron'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import { MATRIX_COMPANY_WORK_IPC } from '../../shared/company-work/ipc'
 import { MATRIX_WORK_IPC, type MatrixWorkProjection, WORK_STARTUP_PLAN_READY_WAIT_MS, type WorkAttentionSnapshot, type WorkBootstrapUpdatedEvent, type WorkSidebarSnapshot, type WorkSurfaceModeSnapshot } from '../../shared/matrix-work'
 import { MATRIX_WORK_PHONE_IPC, type WorkPhoneDirectoryPhone, type WorkPhoneStatusSnapshot } from '../../shared/matrix-work-phone'
 import {
@@ -202,6 +203,7 @@ describe('createMatrixWork', () => {
       deviceEnrollmentEpoch: () => 1,
       localDeviceServiceId: () => '67000000-0000-4000-8000-0000000000d1',
       deviceServicesEndpoint: () => 'https://api.example.test/api/matrix/v1/device-services',
+      companyWorkFetch: async () => new Response(null, { status: 404 }),
       bearer: async () => 'bearer',
       shellMcp: {
         resource: 'https://api.example.test/api/matrix/v1',
@@ -495,6 +497,34 @@ describe('createMatrixWork', () => {
 
     expect(await read()).toBeNull()
     expect(logs).toEqual(['[atum-work] bind_failed work_not_in_this_build'])
+  })
+
+  it('reads the Personal floor before startup even with company rollout off and no optional Work block', async () => {
+    const start = vi.spyOn(WorkHost.prototype, 'start')
+    const { work } = build({
+      companyWorkEnabled: () => false,
+      companyWorkFetch: async (_url, options) => {
+        const body = JSON.parse(String(options?.body))
+        expect(body.operation).toBe('work_floor_read')
+        expect(new Headers(options?.headers).get('Atum-Work-Floor')).toBe('1')
+        return Response.json({
+          deviceServiceId: body.deviceServiceId, routeEpoch: 7, minimumAcceptanceEpoch: 8,
+          companyHost: false, cutoffPending: true, acceptance: 'none'
+        })
+      }
+    }, true)
+
+    try {
+      await work.activate()
+      const snapshot = await handlers.get(MATRIX_COMPANY_WORK_IPC.request)!({}, { kind: 'hostStatus' })
+      expect(snapshot).toMatchObject({
+        capability: { capable: false },
+        personalFloor: { routeEpoch: 7, minimumAcceptanceEpoch: 8, drainRequired: true, freshAcceptanceRequired: true }
+      })
+      expect(start).not.toHaveBeenCalled()
+    } finally {
+      await work.quit()
+    }
   })
 
   it('keeps Work visible while the optional local model proxy is down', async () => {

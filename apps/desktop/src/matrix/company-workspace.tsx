@@ -86,6 +86,13 @@ import {
 } from './company-space-store'
 import { CompanySpaceTabs } from './company-space-tabs'
 import { CompanyWalletDrawer } from './company-wallet'
+import {
+  createCompanyWorkDesignationTargetResolver,
+  createCompanyWorkTeammateSource
+} from './company-work/bridge-source'
+import { CompanyWorkPane } from './company-work/company-work-pane'
+import { companyWorkTabVisible } from './company-work/model'
+import { companyWorkBridge, refreshCompanyWorkHost, useCompanyWorkHost } from './company-work/store'
 import { MatrixPanelSearch, MatrixScreenPreferencesButton } from './panel-search'
 import { MatrixPlusMenu, type MatrixPlusMenuItem, usePlusMenuCopy } from './plus-menu'
 import { $matrixRightPanel, setMatrixRightPanel } from './right-panel'
@@ -1777,9 +1784,23 @@ export function MatrixCompanyWorkspace({ accountKey, activeRoomId, activity: syn
   const activeCompanyScope = companySpaceScope(accountKey, selectedCompanyId ?? 'none')
   const companyMarketplaces = useStore($companyMarketplaces)
 
+  // Team Space › Work (Company Work, Phase 2 D1-pane + D1-teammate): this Mac's host state and teammate bridge.
+  // Without the bridge, with ATUM_COMPANY_WORK_ENABLED unset, or without Atum-Company-Work: 1 entitlement,
+  // snapshot.capability.entitled is false and Team Space renders 100% identically to Phase 1 (zero teammate calls).
+  const workBridge = companyWorkBridge()
+  const companyWorkHost = useCompanyWorkHost(activeCompanyScope, selectedCompanyId)
+  const companyWorkTab = Boolean(selectedCompanyId) && companyWorkTabVisible({
+    snapshot: companyWorkHost,
+    companyId: selectedCompanyId ?? '',
+    manages: selectedCompany?.role === 'admin',
+    teammateAvailable: Boolean(workBridge?.teammate),
+    designationAvailable: Boolean(workBridge?.designationTarget)
+  })
+
   const activeCompanyTab = effectiveCompanySpaceTab(
     (companySpaceStates[activeCompanyScope] ?? companySpacePreferences(activeCompanyScope)).tab,
-    companyMarketplaces[activeCompanyScope]
+    companyMarketplaces[activeCompanyScope],
+    companyWorkTab
   )
 
   // The company Store answers whether this company has a Marketplace page (a capability, not a flag).
@@ -2144,6 +2165,22 @@ export function MatrixCompanyWorkspace({ accountKey, activeRoomId, activity: syn
       : undefined
 
   const selfMemberRef = roster.find(row => row.self)?.memberRef
+  const companyWorkEntitled = Boolean(companyWorkHost?.capability.entitled)
+  const teammateBridge = workBridge?.teammate
+  const companyWorkTeammateSource = useMemo(
+    () =>
+      companyWorkEntitled && selectedCompanyId && teammateBridge
+        ? createCompanyWorkTeammateSource(teammateBridge, selectedCompanyId, { viewerRef: selfMemberRef ?? null })
+        : undefined,
+    [activeCompanyScope, companyWorkEntitled, selectedCompanyId, selfMemberRef, teammateBridge]
+  )
+  const companyWorkDesignationTarget = useMemo(
+    () =>
+      companyWorkEntitled && selectedCompanyId
+        ? createCompanyWorkDesignationTargetResolver(workBridge, selectedCompanyId)
+        : undefined,
+    [companyWorkEntitled, selectedCompanyId, workBridge]
+  )
 
   const sidebarNeedle = sidebarQuery.trim().toLocaleLowerCase(locale)
 
@@ -3686,7 +3723,7 @@ export function MatrixCompanyWorkspace({ accountKey, activeRoomId, activity: syn
           </div>
         )}
         {notices}
-        {selectedCompanyId && <CompanySpaceTabs scope={activeCompanyScope} />}
+        {selectedCompanyId && <CompanySpaceTabs scope={activeCompanyScope} work={companyWorkTab} />}
         <div className="relative flex min-h-0 flex-1 overflow-hidden">
         <div className={visibleMainContent
           ? 'flex min-h-0 flex-1 flex-col overflow-hidden'
@@ -4099,6 +4136,21 @@ export function MatrixCompanyWorkspace({ accountKey, activeRoomId, activity: syn
               scope={activeCompanyScope}
               viewerManages={viewerRole ? viewerRole !== 'member' : undefined}
               viewerMemberRef={selfMemberRef}
+            />
+          </div>
+        )}
+        {activeCompanyTab === 'work' && selectedCompanyId && companyWorkHost && (
+          <div className="flex min-h-0 min-w-0 flex-1" id="company-page-work" role="tabpanel">
+            <CompanyWorkPane
+              companyId={selectedCompanyId}
+              companyName={companyTitle}
+              designationTarget={companyWorkDesignationTarget}
+              key={activeCompanyScope}
+              manages={viewerRole !== undefined && viewerRole !== 'member'}
+              onRefresh={() => void refreshCompanyWorkHost(activeCompanyScope, selectedCompanyId, { cleanup: true })}
+              projects={(visibleSnapshot?.projects ?? []).map(project => ({ id: project.id, displayName: project.displayName }))}
+              snapshot={companyWorkHost}
+              teammate={companyWorkTeammateSource}
             />
           </div>
         )}

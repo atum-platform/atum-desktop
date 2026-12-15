@@ -14,6 +14,7 @@ import {
   type CompanySpaceTab,
   patchCompanySpacePreferences
 } from './company-space-store'
+import { companyWorkCopy } from './company-work-copy'
 
 export interface CompanySpaceTabsProps {
   scope: string
@@ -24,6 +25,8 @@ export interface CompanySpaceTabsProps {
    * when it is present.
    */
   placement?: 'auto' | 'titlebar' | 'inline'
+  /** Team Space › Work is a page here (`companyWorkTabVisible`); absent, the tabs are exactly Phase 1. */
+  work?: boolean
 }
 
 /**
@@ -32,15 +35,16 @@ export interface CompanySpaceTabsProps {
  * product the tabs live in the title bar itself, between the channel identity
  * and the window actions, never as a second row under it.
  */
-export function CompanySpaceTabs({ placement = 'auto', scope }: CompanySpaceTabsProps) {
+export function CompanySpaceTabs({ placement = 'auto', scope, work = false }: CompanySpaceTabsProps) {
   const { locale } = useI18n()
   const copy = matrixCompanyBoardCopy(locale)
+  const workCopy = companyWorkCopy(locale)
   const all = useStore($companySpacePreferences)
   // Marketplace is a page only while the company can hire from it (`atum.company-store/1` with something
   // deliverable, or hires to look after): never a catalog with no action, never a personal checkout.
   const marketplace = useStore($companyMarketplaces)[scope]
-  const TAB_IDS = companySpaceTabIds(marketplace)
-  const active = effectiveCompanySpaceTab((all[scope] ?? companySpacePreferences(scope)).tab, marketplace)
+  const TAB_IDS = companySpaceTabIds(marketplace, work)
+  const active = effectiveCompanySpaceTab((all[scope] ?? companySpacePreferences(scope)).tab, marketplace, work)
   const compact = useMediaQuery('(max-width: 780px)')
   const refs = useRef<Array<HTMLButtonElement | null>>([])
   const [host, setHost] = useState<HTMLElement | null>(null)
@@ -51,7 +55,8 @@ export function CompanySpaceTabs({ placement = 'auto', scope }: CompanySpaceTabs
   const labels: Record<CompanySpaceTab, string> = {
     chat: copy.chat,
     board: copy.board,
-    marketplace: copy.marketplace
+    marketplace: copy.marketplace,
+    work: workCopy.navTitle
   }
 
   const select = (tab: CompanySpaceTab) => patchCompanySpacePreferences(scope, { tab })

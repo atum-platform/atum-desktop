@@ -115,6 +115,242 @@ export function workRuntimeEnvironment(root: string, resources: string, shellPat
   }
 }
 
+/**
+ * Isolated environment for a Company Work sidecar (§4.3 P0-6):
+ * - NEVER inherits `CODEX_HOME`, `CLAUDE_CONFIG_DIR`, or `XDG_*`.
+ * - NEVER contains personal proxy keys, account bearer tokens, or phone door flags.
+ */
+export function companyWorkRuntimeEnvironment(companyHomeRoot: string, resources: string, shellPath = ''): Record<string, string> {
+  const macPath = process.platform === 'darwin' ? [join(homedir(), '.local', 'bin'), '/opt/homebrew/bin', '/usr/local/bin'] : []
+
+  return {
+    HOME: homedir(),
+    TMPDIR: tmpdir(),
+    ...(process.env.USER ? { USER: process.env.USER } : {}),
+    ...(process.env.LOGNAME ? { LOGNAME: process.env.LOGNAME } : {}),
+    ...(process.env.SHELL ? { SHELL: process.env.SHELL } : {}),
+    PATH: [...new Set([join(resources, 'work-runtime'), ...shellPath.split(':'), ...macPath, '/usr/bin', '/bin', '/usr/sbin', '/sbin'].filter(Boolean))].join(':'),
+    PYTHONPATH: join(resources, 'runtime', 'hermes-agent'),
+    LANG: 'en_US.UTF-8',
+    NO_PROXY: 'localhost,127.0.0.1,::1',
+    T3CODE_HOME: join(companyHomeRoot, 'server'),
+    T3CODE_TELEMETRY_ENABLED: 'false',
+    OTEL_SDK_DISABLED: 'true'
+  }
+}
+
+export interface CompanyWorkLaunchConfigInput {
+  companyHomeRoot: string
+  resources: string
+  companyId: string
+  companyProjectId: string
+  workProjectId: string
+  designationId: string
+  designationEpoch: number
+  homeId: string
+  companyProfile: Record<string, unknown>
+  companyProfileDigest: string
+  companyProxyBaseUrl: string
+  companyProxyKey: string
+  companyConnectorUrl: string
+  companyConnectorToken: string
+  mountDoor: boolean
+  shellPath?: string
+}
+
+export interface CompanyWorkRuntimeLaunchOptions extends CompanyWorkLaunchConfigInput {
+  signal?: AbortSignal
+  /** Optional explicit python executable override (defaults to bundled python3.14). */
+  pythonPath?: string
+  /** Optional explicit supervisor script override (defaults to `<resources>/work-runtime/supervisor.py`). */
+  supervisorScript?: string
+  /** Optional startup timeout in ms (defaults to 80_000). */
+  startupTimeoutMs?: number
+  /** Optional fetch override for loopback listener verification. */
+  fetch?: typeof fetch
+}
+
+export interface CompanyWorkRuntimeHandle {
+  id: string
+  homeId: string
+  homePath: string
+  serverHome: string
+  origin: string
+  pid: number
+  mountDoor: boolean
+  localToken: string
+  pairingUrl: string
+  exited: Promise<void>
+  unexpectedExit: Promise<boolean>
+  stop(): Promise<void>
+}
+
+/**
+ * Build the verified child start payload for Company Work (§4.3 P0-6):
+ * - Single `atum-managed` ACP provider instance pointing ONLY at the dedicated company proxy.
+ * - `planProviderDefaults` is strictly empty (`{}`).
+ * - Carries the mandatory company profile and designation metadata.
+ * - Never includes account bearer, personal proxy token, or `ATUM_WORK_PHONE_DOOR`.
+ */
+export function buildCompanyWorkStartConfig(input: CompanyWorkLaunchConfigInput): Record<string, unknown> {
+  const home = join(input.companyHomeRoot, 'server')
+  const cwd = join(input.companyHomeRoot, 'workspace')
+  const profile = join(input.companyHomeRoot, 'company-agent')
+  const python = join(input.resources, 'runtime', 'python', 'bin', 'python3.14')
+  const environment = companyWorkRuntimeEnvironment(input.companyHomeRoot, input.resources, input.shellPath ?? '')
+  const managedModel = { instanceId: ATUM_WORK_PROVIDER, model: ATUM_WORK_MODEL }
+  const provider = workProvider(python, profile)
+  const gateway = {
+    ...environment,
+    ATUM_MANAGED_MODEL_BASE_URL: input.companyProxyBaseUrl,
+    ATUM_MANAGED_MODEL_PROXY_TOKEN: input.companyProxyKey,
+    ATUM_MANAGED_MODEL_DEFAULT: ATUM_WORK_DEFAULT_ALIAS,
+    HERMES_HOME: profile
+  }
+
+  return {
+    lock: join(input.companyHomeRoot, 'sidecar.lock'),
+    profileSource: join(input.resources, 'runtime', 'hermes-agent', 'acp_adapter', 'profiles'),
+    settingsPath: join(home, 'userdata', 'settings.json'),
+    settings: {
+      ...WORK_REQUIRED_SERVER_SETTINGS,
+      defaultModelSelection: managedModel,
+      textGenerationModelSelection: managedModel,
+      providerInstances: { [ATUM_WORK_PROVIDER]: provider }
+    },
+    planProviderDefaults: {},
+    companyMode: {
+      enabled: true,
+      company: input.companyId,
+      companyProject: input.companyProjectId,
+      designationId: input.designationId,
+      designationEpoch: input.designationEpoch,
+      homeId: input.homeId,
+      mountDoor: input.mountDoor,
+      profile: input.companyProfile,
+      profileDigest: input.companyProfileDigest
+    },
+    managedModelAlias: ATUM_WORK_DEFAULT_ALIAS,
+    managedProvider: ATUM_WORK_PROVIDER,
+    gateway,
+    ...(input.companyConnectorToken ? { connectorToken: input.companyConnectorToken } : {}),
+    executable: join(input.resources, 'work-runtime', 't3'),
+    environment: {
+      ...environment,
+      ATUM_COMPANY_MODE: '1',
+      ATUM_COMPANY_ID: input.companyId,
+      ATUM_COMPANY_DESIGNATION_ID: input.designationId,
+      ATUM_COMPANY_DESIGNATION_EPOCH: String(input.designationEpoch),
+      ATUM_COMPANY_HOME_ID: input.homeId,
+      ATUM_COMPANY_WORK_PROJECT_ID: input.workProjectId,
+      ATUM_COMPANY_WORKSPACE_ROOT: cwd,
+      ATUM_COMPANY_PROFILE_JSON: JSON.stringify(input.companyProfile),
+      ATUM_COMPANY_PROFILE_DIGEST: input.companyProfileDigest,
+      ATUM_COMPANY_LAUNCH_COMMAND_PATH: provider.config.commandPath,
+      ATUM_COMPANY_LAUNCH_COMMAND_ARGS_JSON: JSON.stringify(provider.config.commandArgs),
+      ATUM_COMPANY_LAUNCH_ENV_JSON: JSON.stringify(gateway),
+      ATUM_COMPANY_WORK_DOOR: input.mountDoor ? '1' : '0',
+      ...(input.companyConnectorToken ? { ATUM_COMPANY_CONNECTOR_TOKEN: input.companyConnectorToken } : {}),
+      ...(input.mountDoor && input.companyConnectorUrl ? { ATUM_COMPANY_CONNECTOR_URL: input.companyConnectorUrl } : {})
+    },
+    cwd
+  }
+}
+
+/**
+ * Launch and verify an isolated Company Work sidecar child process via `supervisor.py` (§4.3 P0-6).
+ *
+ * - Never inherits `CODEX_HOME`, `CLAUDE_CONFIG_DIR`, `XDG_*`, or personal proxy/account credentials.
+ * - Verifies spawned PID + loopback origin via `<companyHomeRoot>/server/userdata/server-runtime.json`.
+ * - Tracks unexpected exit (`unexpectedExit`) separately from intentional `stop()`.
+ */
+export async function startCompanyWorkRuntime(
+  input: CompanyWorkRuntimeLaunchOptions
+): Promise<CompanyWorkRuntimeHandle> {
+  const controller = new AbortController()
+  const signal = input.signal ? AbortSignal.any([input.signal, controller.signal]) : controller.signal
+  const home = join(input.companyHomeRoot, 'server')
+  const cwd = join(input.companyHomeRoot, 'workspace')
+  const profile = join(input.companyHomeRoot, 'company-agent')
+
+  await Promise.all([join(home, 'userdata'), cwd, profile].map(directory =>
+    mkdir(directory, { recursive: true, mode: 0o700 })
+  ))
+
+  const shellPath = input.shellPath ?? await loginShellPath(process.env, signal).catch(() => '')
+  signal.throwIfAborted()
+
+  const spec = buildCompanyWorkStartConfig({ ...input, shellPath })
+  const environment = companyWorkRuntimeEnvironment(input.companyHomeRoot, input.resources, shellPath)
+  const python = input.pythonPath ?? join(input.resources, 'runtime', 'python', 'bin', 'python3.14')
+  const supervisorScript = input.supervisorScript ?? join(input.resources, 'work-runtime', 'supervisor.py')
+
+  const child = spawn(python, ['-P', '-B', '-X', 'utf8', supervisorScript], {
+    env: environment,
+    cwd,
+    detached: true,
+    stdio: ['pipe', 'pipe', 'ignore']
+  }) as Supervisor
+
+  let stopping = false
+  const exited = new Promise<void>(resolve => {
+    child.once('error', () => resolve())
+    child.once('close', () => resolve())
+  })
+  const unexpectedExit = exited.then(() => !stopping && !controller.signal.aborted && !input.signal?.aborted)
+
+  const stop = (): Promise<void> => {
+    stopping = true
+    controller.abort()
+    try {
+      child.stdin.end()
+    } catch {
+      // Ignore already-closed stdin.
+    }
+
+    return exited
+  }
+
+  child.stdin.on('error', () => undefined)
+  signal.addEventListener('abort', stop, { once: true })
+  child.stdin.write(`${JSON.stringify(spec)}\n`)
+  void exited.then(() => signal.removeEventListener('abort', stop))
+
+  const startup = readStartup(child, exited, signal, undefined, input.startupTimeoutMs)
+
+  try {
+    const initialPid = await startup.pid
+    const paired = await startup.pairing
+    startup.close()
+    const currentPid = startup.currentPid() || initialPid
+    const verifiedOrigin = await verifyListener(home, currentPid, paired.origin, signal, input.fetch)
+
+    if (signal.aborted || stopping) {
+      await stop()
+      throw new Error('company_work_start_aborted')
+    }
+
+    return {
+      id: randomUUID(),
+      homeId: input.homeId,
+      homePath: input.companyHomeRoot,
+      serverHome: home,
+      origin: verifiedOrigin,
+      pid: currentPid,
+      mountDoor: input.mountDoor,
+      localToken: input.companyConnectorToken,
+      pairingUrl: paired.url,
+      exited,
+      unexpectedExit,
+      stop
+    }
+  } catch (error) {
+    startup.close()
+    await stop()
+    throw error
+  }
+}
+
 export function workAuthoringEnvironment(resources: string): Record<string, string> {
   const python = join(resources, 'runtime', 'python', 'bin', 'python3.14')
   const authoring = join(resources, 'runtime', 'work-authoring')
@@ -284,7 +520,8 @@ function readStartup(
   child: Supervisor,
   exited: Promise<void>,
   signal: AbortSignal,
-  onRespawn?: (pid: number) => void
+  onRespawn?: (pid: number) => void,
+  timeoutMs = 80_000
 ) {
   const lines = createInterface({ input: child.stdout })
   const pid = startupEvent<number>()
@@ -306,7 +543,7 @@ function readStartup(
     cleanup()
   }
 
-  const timer = setTimeout(fail, 80_000)
+  const timer = setTimeout(fail, timeoutMs)
   signal.addEventListener('abort', fail, { once: true })
   void exited.then(fail)
 
@@ -389,7 +626,13 @@ function nativeTrial(
   }
 }
 
-async function verifyListener(home: string, pid: number, expected: string | undefined, signal: AbortSignal): Promise<string> {
+async function verifyListener(
+  home: string,
+  pid: number,
+  expected: string | undefined,
+  signal: AbortSignal,
+  request: typeof fetch = fetch
+): Promise<string> {
   for (let attempt = 0; attempt < 30; attempt++) {
     signal.throwIfAborted()
 
@@ -398,7 +641,7 @@ async function verifyListener(home: string, pid: number, expected: string | unde
 
     const origin = typeof runtime?.origin === 'string' && workPairingOrigin(`${runtime.origin}/pair#token=probe`)
     if (origin && runtime.pid === pid && (!expected || expected === origin)) {
-      const listener = await fetch(origin, { redirect: 'error', signal: AbortSignal.any([signal, AbortSignal.timeout(600)]) })
+      const listener = await request(origin, { redirect: 'error', signal: AbortSignal.any([signal, AbortSignal.timeout(600)]) })
         .catch(() => undefined)
 
       if (listener?.ok) {

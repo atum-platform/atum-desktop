@@ -6,6 +6,11 @@ import type { BrowserWindow, IpcMain, IpcMainInvokeEvent, Session } from 'electr
 
 import { FLEET_PRESENCE_ONLINE_WINDOW_MS } from '../../../../packages/device-protocol/fleet-status'
 import type { AtumPetBinding } from '../../shared/atum-account-preferences'
+import {
+  type CompanyWorkHostSnapshot,
+  MATRIX_COMPANY_WORK_IPC,
+  type MatrixCompanyWorkHostRequest
+} from '../../shared/company-work/ipc'
 import type { ProviderUpdatesSnapshot } from '../../shared/matrix-provider-updates'
 import type {
   WorkAttentionSnapshot,
@@ -24,6 +29,24 @@ import type { WorkRelayPlan } from '../../shared/matrix-work-relay'
 import { startupFailureCause, waitForWorkResumeOwner } from '../atum-staged-swap/first-launch'
 import type { StagedWorkUpdate } from '../atum-staged-swap/state'
 import type { SafeStorageLike } from '../encrypted-store'
+import {
+  acquireCompanyManagedLink,
+  type CompanyWorkActiveRunRef,
+  companyWorkCapabilitiesUrlFromDeviceServices,
+  CompanyWorkHostRuntime,
+  type CompanyWorkLocalEnvironmentIdentity,
+  type CompanyWorkLocalProject,
+  type CompanyWorkRosterLookup,
+  CompanyWorkTeammateClient,
+  createCompanyWorkIpcDispatcher,
+  createProductionPersonalFloorHooks,
+  fetchCompanyWorkCapabilities,
+  hasCompanyCustodyLock,
+  readCompanyWorkRunCeilingMicroProtons,
+  readCompanyWorkSystemPolicy,
+  resolveCompanyWorkDesignationTarget,
+  type SystemPolicySnapshot
+} from '../work/company'
 import { admitConnector } from '../work/connector/admission'
 import { ConnectorHttp } from '../work/connector/http'
 import { matrixConnector, type OwnerSdkHost } from '../work/connector/matrix'
@@ -51,7 +74,7 @@ import type { WorkDesktopUpdateHandler } from '../work/sidecar/desktop-control'
 import { ForwardGrantsStore } from '../work/sidecar/forward-grants'
 import { type WorkAccess, workDisabledMarker, WorkHost } from '../work/sidecar/host'
 import { WorkManagedLinkOwner } from '../work/sidecar/managed-link'
-import { workHasAttachedTerminal, type WorkIncarnation } from '../work/sidecar/process'
+import { startCompanyWorkRuntime, workHasAttachedTerminal, type WorkIncarnation } from '../work/sidecar/process'
 import { createKeychainSecretStore } from '../work/sidecar/secret-store'
 import { T3McpWithdrawalError, WorkT3McpPublication } from '../work/sidecar/t3-mcp'
 import {
@@ -151,6 +174,40 @@ export interface MatrixWorkDeps {
   localDeviceServiceId(): string | undefined
   /** Mac identity signer (`DeviceSigner`) for RD-7 HostStatement & ProjectAttestation signing. */
   deviceSigner?(): DeviceSigner | null
+  /** Feature flag override for Company Work host (defaults to `ATUM_COMPANY_WORK_ENABLED`, strictly OFF by default). */
+  companyWorkEnabled?(): boolean
+  /** Optional `Atum-Company-Work: 1` capability payload supplier (fail-closed OFF when absent). */
+  companyWorkCapabilities?(): unknown
+  /** Optional async `Atum-Company-Work: 1` capability fetcher (production supplier from signed-in server). */
+  companyWorkFetchCapabilities?(): Promise<unknown>
+  /** Optional fetch override for Company Work Platform/JWKS/gateway calls (testing). */
+  companyWorkFetch?: typeof fetch
+  /** Gateway origin for the dedicated company model proxy (never uses personal bearer). */
+  companyWorkGatewayOrigin?(): string | undefined
+  companyWorkRunCeilingMicroProtons?(): number | undefined
+  companyWorkMemberErased?(memberRef: string): Promise<void> | void
+  /** Verified Company Work child launcher (defaults to production `startCompanyWorkRuntime`). */
+  companyWorkLaunchRuntime?: typeof startCompanyWorkRuntime
+  /** Optional local company environment identity reader (testing / child startup seam). */
+  companyWorkReadLocalEnvironment?(input: {
+    homeId: string
+    homePath: string
+    expectedProfileDigest: string
+  }): Promise<CompanyWorkLocalEnvironmentIdentity>
+  /** Optional company managed-link acquisition hook. */
+  companyWorkAcquireLink?(input: { homeId: string; homePath: string }): Promise<{ endpoint: string; newLink: boolean }>
+  /** Optional company environment Ed25519 countersign hook. */
+  companyWorkCountersign?(digestSha256Hex: string): Promise<string>
+  /** Optional system policy snapshot for Company Work Connect/driver checks. */
+  companyWorkSystemPolicy?(): SystemPolicySnapshot | null
+  /** Optional company proxy session-to-run resolver (testing). */
+  companyWorkResolveRun?(sessionId: string): CompanyWorkActiveRunRef | undefined
+  /** Optional polling interval for Work run-projection terminal reconciliation (testing). */
+  companyWorkRunWatchIntervalMs?: number
+  /** Optional company member display-name roster lookup for Company Work teammate attribution. */
+  companyWorkReadRoster?(companyId: string): Promise<CompanyWorkRosterLookup | null>
+  /** Optional local Work project reader override for Company Work designation target resolution (testing). */
+  companyWorkListProjects?(databasePath: string): CompanyWorkLocalProject[]
   /** Feature flag override for RD-7 Mobile Work (defaults to `ATUM_WORK_PHONE_ENABLED`, strictly OFF by default). */
   workPhoneEnabled?(): boolean
   /** Managed Mac administrator policy override for RD-7 C2 fail-closed gate. */
@@ -210,7 +267,7 @@ export interface MatrixWorkDeps {
   publish(
     channel: string,
     payload: MatrixWorkProjection | WorkSurfaceModeSnapshot | WorkSidebarSnapshot | WorkAttentionSnapshot | WorkBootstrapUpdatedEvent |
-      WorkSettingsTripEnded | WorkHostSettingsTarget | ProviderUpdatesSnapshot | null
+      WorkSettingsTripEnded | WorkHostSettingsTarget | ProviderUpdatesSnapshot | CompanyWorkHostSnapshot | null
   ): void
   /** `net.isOnline()`: background AI plan updates wait while the Mac is offline. */
   online?(): boolean
@@ -615,6 +672,11 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
     (input, init) => (deps.workPhoneFetch ?? globalThis.fetch)(input, init),
     Date.now,
     async accountKey => {
+      // Company Work managed links are scoped to `company:<homeId>` and torn down with the company child.
+      if (accountKey.startsWith('company:')) {
+        return
+      }
+
       const running = host.current()
       const activeAccountKey = account()?.key ?? lifecycle.boundAccount()?.key
       let nativeDisconnected = true
@@ -896,6 +958,21 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
     explicitBearer?: Promise<string | undefined>
   ): DeviceServicePlatformOptions => ({
     endpoint,
+    negotiateWorkFloor: true,
+    onWorkFloorRefusal: minimumAcceptanceEpoch => {
+      const active = deps.scope()
+      if (active?.accountKey !== scope.accountKey || active.generation !== scope.generation) {return}
+      const bound = account()
+      const device = deps.deviceServiceId()
+      if (!bound || !device) {return}
+      companyWorkRuntime.observePersonalFloorRefusal(minimumAcceptanceEpoch, currentRouteEpochFor(bound, device))
+      void phoneRuntime.clearForLifecycle('work_off', { deviceServiceId: device, accountKey: bound.key }).catch(() => undefined)
+      stopT3Mcp()
+      modelKeys.forget()
+      closeConnector()
+      void host.stop().catch(() => deps.log('[atum-work] floor_stop_failed'))
+      void companyWorkRuntime.readPersonalFloor().catch(() => deps.log('[atum-work] floor_read_failed'))
+    },
     bearer: async request => {
       if (explicitBearer && !request?.forceRefresh) {
         if (current?.() === false) {
@@ -1146,8 +1223,11 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
 
   const compileCache = createWorkCompileCache(deps.resources, deps.userData)
   const viewStateRecovery = new WorkViewStateRecovery({ userData: deps.userData })
+  let preparingCompanyHost = false
   const host = new WorkHost({
     canStart: () => !updatePrepared,
+    isCompanyCustodyLocked: () => preparingCompanyHost || hasCompanyCustodyLock(deps.home) ||
+      companyWorkRuntime.personalFloorBlocked(),
     desktopUpdate: deps.desktopUpdate,
     ready: () => {
       if (workStopping || deps.closing()) {return}
@@ -1734,6 +1814,277 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
     act: (action, plan) => providerUpdates.act(action, plan)
   })
 
+  const launchCompanyWorkChild = deps.companyWorkLaunchRuntime ?? startCompanyWorkRuntime
+  let companyQuitPlatform: DeviceServicePlatformOptions | undefined
+
+  const companyWorkRuntime = new CompanyWorkHostRuntime({
+    isEnabled: deps.companyWorkEnabled,
+    homeDir: deps.home,
+    accountRoot: () => {
+      const scope = deps.scope()
+
+      return scope ? rootFor(scope.accountKey) : undefined
+    },
+    platformOrigin: () => {
+      const endpoint = deps.deviceServicesEndpoint()
+
+      if (!endpoint) {
+        return undefined
+      }
+
+      try {
+        return new URL(endpoint).origin
+      } catch {
+        return undefined
+      }
+    },
+    gatewayOrigin: deps.companyWorkGatewayOrigin,
+    runCeilingMicroProtons: deps.companyWorkRunCeilingMicroProtons ?? (() => readCompanyWorkRunCeilingMicroProtons()),
+    onMemberErased: deps.companyWorkMemberErased,
+    deviceIdentity: () => {
+      const deviceServiceId = deps.deviceServiceId()
+      const enrollmentEpoch = deps.deviceEnrollmentEpoch()
+
+      if (!deviceServiceId || !enrollmentEpoch || revokedDevices.has(deviceServiceId)) {
+        return undefined
+      }
+
+      return { deviceServiceId, enrollmentEpoch }
+    },
+    deviceSigner: () => deps.deviceSigner?.() ?? null,
+    systemPolicy: deps.companyWorkSystemPolicy ?? (() => readCompanyWorkSystemPolicy()),
+    managedLink: t3Mcp.linkOwner(),
+    capabilities: deps.companyWorkCapabilities,
+    refreshCapabilities: deps.companyWorkCapabilities
+      ? undefined
+      : async () => {
+          if (deps.companyWorkFetchCapabilities) {
+            return deps.companyWorkFetchCapabilities()
+          }
+
+          const endpoint = deps.deviceServicesEndpoint()
+          const scope = deps.scope()
+
+          if (!endpoint || !scope || deps.closing()) {
+            return null
+          }
+
+          const url = companyWorkCapabilitiesUrlFromDeviceServices(endpoint)
+
+          if (!url) {
+            return null
+          }
+
+          return fetchCompanyWorkCapabilities({
+            url,
+            bearer: deviceOptions(endpoint, scope).bearer,
+            fetch: deps.companyWorkFetch
+          })
+        },
+    callPlatform: async (operation, body) => {
+      // Electron tears down the account concurrently with Work. Use the captured
+      // owner scope only for the terminal reports already owed at quit.
+      if (companyQuitPlatform && (operation === 'company_work_run_close' || operation === 'company_work_ticket_settle')) {
+        return deviceServiceCall(companyQuitPlatform)(operation, body)
+      }
+      const endpoint = deps.deviceServicesEndpoint()
+
+      if (!endpoint) {
+        throw new Error('work_device_services_unavailable')
+      }
+
+      const scope = deps.scope()
+
+      if (!scope) {
+        throw new Error('work_account_changed')
+      }
+
+      const options = deviceOptions(endpoint, scope)
+
+      return deviceServiceCall({
+        ...options,
+        negotiateWorkFloor: operation === 'work_floor_read',
+        ...(deps.companyWorkFetch ? { fetch: deps.companyWorkFetch } : {})
+      })(operation, body)
+    },
+    launchCompanyChild: input =>
+      launchCompanyWorkChild({
+        companyHomeRoot: input.homePath,
+        resources: deps.resources,
+        companyId: input.companyId,
+        companyProjectId: input.companyProjectId,
+        workProjectId: input.workProjectId,
+        designationId: input.designationId,
+        designationEpoch: input.designationEpoch,
+        homeId: input.homeId,
+        companyProfile: input.companyProfile,
+        companyProfileDigest: input.companyProfileDigest,
+        companyProxyBaseUrl: input.companyProxyBaseUrl,
+        companyProxyKey: input.companyProxyKey,
+        companyConnectorUrl: input.companyConnectorUrl,
+        companyConnectorToken: input.companyConnectorToken,
+        mountDoor: input.mountDoor,
+        fetch: deps.companyWorkFetch
+      }),
+    attachCompanyBinding: binding => host.attachCompanyBinding(binding),
+    acquireCompanyLinkForChild: child =>
+      acquireCompanyManagedLink({
+        homeId: child.homeId,
+        homePath: child.homePath,
+        origin: child.origin,
+        pairingUrl: child.pairingUrl,
+        localToken: child.localToken,
+        managedLink: t3Mcp.linkOwner(),
+        safeStorage: deps.safeStorage,
+        connectAssertion: () => deps.connectAssertion?.() ?? Promise.reject(new Error('work_connect_unavailable')),
+        current: () => !deps.closing() && Boolean(deps.scope()),
+        fetch: deps.companyWorkFetch
+      }),
+    readLocalEnvironment: deps.companyWorkReadLocalEnvironment,
+    acquireCompanyLink: deps.companyWorkAcquireLink,
+    countersignEnvironment: deps.companyWorkCountersign,
+    stopCompanySidecar: () => host.stopCompanyBinding(),
+    resolveCompanyRun: deps.companyWorkResolveRun,
+    personalFloorHooks: () => {
+      const bound = account()
+      const scope = deps.scope()
+      const deviceServiceId = deps.deviceServiceId()
+      const endpoint = deps.deviceServicesEndpoint()
+
+      if (!bound || !scope || !deviceServiceId || !endpoint || revokedDevices.has(deviceServiceId)) {
+        return undefined
+      }
+
+      const options = deviceOptions(endpoint, scope)
+
+      return createProductionPersonalFloorHooks({
+        accountKey: bound.key,
+        accountId: bound.accountId,
+        accountRoot: bound.root,
+        deviceServiceId,
+        homeDir: deps.home,
+        callRoute: (operation, body) =>
+          deviceServiceCall({
+            ...options,
+            negotiateWorkFloor: operation === 'work_enroll',
+            ...(deps.companyWorkFetch ? { fetch: deps.companyWorkFetch } : {})
+          })(operation, body),
+        setPlanFactsRouteEpoch: nextEpoch => {
+          try {
+            planFactTarget(bound, deviceServiceId).reporter.setRouteEpoch(nextEpoch)
+          } catch {
+            // Plan-facts target may be absent while endpoint is torn down; journal already persisted the epoch.
+          }
+        }
+      })
+    },
+    runWatchIntervalMs: deps.companyWorkRunWatchIntervalMs,
+    onHostChanged: snapshot => deps.publish(MATRIX_COMPANY_WORK_IPC.changed, snapshot),
+    fetch: deps.companyWorkFetch,
+    log: line => deps.log(line)
+  })
+
+  const companyWorkDeviceIdentity = () => {
+    const deviceServiceId = deps.deviceServiceId()
+    const enrollmentEpoch = deps.deviceEnrollmentEpoch()
+
+    if (!deviceServiceId || !enrollmentEpoch || revokedDevices.has(deviceServiceId)) {
+      return undefined
+    }
+
+    return { deviceServiceId, enrollmentEpoch }
+  }
+
+  const companyWorkAccountRoot = () => {
+    const scope = deps.scope()
+
+    return scope ? rootFor(scope.accountKey) : undefined
+  }
+
+  const companyWorkTeammateClient = new CompanyWorkTeammateClient({
+    accountScope: () => {
+      const scope = deps.scope()
+      if (!scope || deps.closing() || signOutFence || retiringSignOut) {return undefined}
+      return JSON.stringify([scope.accountKey, scope.generation, deps.deviceServiceId(), deps.deviceEnrollmentEpoch()])
+    },
+    isEnabled: deps.companyWorkEnabled,
+    capabilityFor: async companyId => {
+      await companyWorkRuntime.ensureCapabilitiesLoaded()
+
+      return companyWorkRuntime.capabilityFor(companyId)
+    },
+    platformResourceUrl: () => {
+      const endpoint = deps.deviceServicesEndpoint()
+
+      if (!endpoint) {
+        return undefined
+      }
+
+      return endpoint.replace(/\/device-services\/?$/u, '')
+    },
+    bearer: request => deps.bearer(request),
+    deviceIdentity: companyWorkDeviceIdentity,
+    deviceSigner: () => deps.deviceSigner?.() ?? null,
+    readCompanyRoster: deps.companyWorkReadRoster,
+    fetch: deps.companyWorkFetch
+  })
+
+  const dispatchCompanyWorkIpc = createCompanyWorkIpcDispatcher({
+    teammateClient: companyWorkTeammateClient,
+    resolveDesignationTarget: (companyId, companyProjectId) =>
+      resolveCompanyWorkDesignationTarget(
+        {
+          isEnabled: deps.companyWorkEnabled,
+          capabilityFor: async id => {
+            await companyWorkRuntime.ensureCapabilitiesLoaded()
+
+            return companyWorkRuntime.capabilityFor(id)
+          },
+          homeDir: deps.home,
+          accountRoot: companyWorkAccountRoot,
+          deviceIdentity: companyWorkDeviceIdentity,
+          deviceSigner: () => deps.deviceSigner?.() ?? null,
+          safeStorage: deps.safeStorage,
+          listProjects: deps.companyWorkListProjects
+        },
+        companyId,
+        companyProjectId
+      ),
+    handleHostRequest: async (request: MatrixCompanyWorkHostRequest) => {
+      if (request.kind === 'designateHost' || request.kind === 'resumeHost') {
+        await companyWorkRuntime.ensureCapabilitiesLoaded()
+        if (!companyWorkRuntime.isHostCapable(request.company)) {
+          throw new Error('capability_off')
+        }
+        if (preparingCompanyHost) {
+          throw new Error('host_unavailable')
+        }
+        preparingCompanyHost = true
+        try {
+          stopT3Mcp()
+          modelKeys.forget()
+          closeConnector()
+          await host.stop()
+          return await companyWorkRuntime.handleIpcRequest(request)
+        } finally {
+          preparingCompanyHost = false
+        }
+      }
+      if (request.kind === 'drainPersonalFloor' && companyWorkRuntime.personalFloorBlocked()) {
+        // A refusal can race the asynchronous Personal teardown. Never acknowledge
+        // a durable cutoff until the old host has actually stopped.
+        await host.stop()
+      }
+      return companyWorkRuntime.handleIpcRequest(request)
+    }
+  })
+
+  deps.ipcMain.handle(MATRIX_COMPANY_WORK_IPC.request, async (event, value: unknown) => {
+    deps.requireUi(event)
+
+    return dispatchCompanyWorkIpc(value)
+  })
+
   deps.ipcMain.handle(MATRIX_WORK_PHONE_IPC.request, async (event, value: unknown) => {
     deps.requireUi(event)
     const request = parseMatrixWorkPhoneRequest(value)
@@ -2128,6 +2479,8 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
         (!currentScope || boundBefore.key !== currentScope.accountKey || boundBefore.generation !== currentScope.generation)
       ) {
         // Synchronously clear active phone statement/grants/session BEFORE any async owner lookup on account switch (§7.1).
+        companyWorkTeammateClient.reset()
+        const retireCompany = companyWorkRuntime.retireAccount()
         const done = phoneRuntime.clearForLifecycle('account_switch', {
           deviceServiceId: deps.deviceServiceId(),
           accountKey: boundBefore.key
@@ -2137,6 +2490,7 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
           generation: boundBefore.generation,
           done
         }
+        await retireCompany
       }
 
       // Drain ANY pending S10 work-phone wipe across all account homes under `accountsDir`
@@ -2180,14 +2534,26 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
 
       await resolveOwnerShared()
 
+      if (account() && sameScope(currentScope)) {
+        await companyWorkRuntime.recoverOnStartup()
+        await companyWorkRuntime.readPersonalFloor().catch(error => {
+          // Unit 2 may not yet be installed. Keep the last known floor across missing routes.
+          if (error?.status !== 404 && error?.status !== 400) {deps.log('[atum-work] floor_read_failed')}
+        })
+      }
+
       await lifecycle.activate()
 
       if (deps.firstRunNeedsWork?.()) {surface.startForFirstRun()}
     },
     beginSignOut: (deviceServiceId = deps.deviceServiceId()) => {
+      companyWorkTeammateClient.reset()
+      void companyWorkRuntime.retireAccount().catch(() => deps.log('[atum-company-work] seal_failed'))
       void fencePhoneForSignOut(deviceServiceId).catch(() => undefined)
     },
     retire: async (deviceServiceId = deps.deviceServiceId()) => {
+      companyWorkTeammateClient.reset()
+      const retireCompany = companyWorkRuntime.retireAccount()
       deps.onWorkEnabledChanged?.(false)
       const scope = deps.scope() ?? owner
       const phoneClear = fencePhoneForSignOut(deviceServiceId)
@@ -2206,7 +2572,7 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
           )
         }
 
-        await phoneClear
+        await Promise.all([phoneClear, retireCompany])
       } finally {
         retiringSignOut = false
         if (signOutFence === currentFence) {
@@ -2232,7 +2598,9 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
         deviceServiceId,
         accountKey: bound?.key
       })
+      companyWorkTeammateClient.reset()
       const revoke = Promise.all([
+        companyWorkRuntime.retireAccount(),
         phoneClear,
         Promise.resolve().then(() => bound ? clearT3Mcp(bound, undefined, deviceServiceId) : undefined)
       ]).then(() => undefined)
@@ -2253,12 +2621,22 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
         (host.current() || t3Mcp.isPublished(mcpStore(bound), deviceServiceId))
       )
       // Snapshot the bearer synchronously before Electron's quit teardown closes the account and advances generation.
-      const quitBearer = hadLiveTunnel || phoneRuntime.hostStatement.current()
+      const companyEndpoint = companyWorkRuntime.mountedChild && deps.deviceServicesEndpoint()
+      const quitBearer = hadLiveTunnel || phoneRuntime.hostStatement.current() || companyEndpoint
         ? deps.bearer().catch(() => undefined)
         : undefined
+      if (companyEndpoint && scope && quitBearer) {
+        companyQuitPlatform = {
+          ...deviceOptions(companyEndpoint, scope, undefined, quitBearer),
+          negotiateWorkFloor: false,
+          ...(deps.companyWorkFetch ? { fetch: deps.companyWorkFetch } : {})
+        }
+      }
       phoneClearBearer = quitBearer
       signOutFence = undefined
       const phoneDispose = phoneRuntime.dispose()
+      companyWorkTeammateClient.reset()
+      const companyWorkDispose = companyWorkRuntime.dispose()
       stopProviderUpdates()
       stopT3Mcp()
       if (hadLiveTunnel) {
@@ -2268,7 +2646,8 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
       closeConnector()
       modelKeys.forget()
 
-      await Promise.all([compileCache.stop(), lifecycle.quit(), phoneDispose])
+      await Promise.all([compileCache.stop(), lifecycle.quit(), phoneDispose, companyWorkDispose])
+      companyQuitPlatform = undefined
       phoneClearBearer = undefined
     },
     eraseAccount: async target => {

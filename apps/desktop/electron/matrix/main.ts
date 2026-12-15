@@ -324,7 +324,13 @@ import { readUpdateBounds, restoredUpdateBounds, saveUpdateBounds, type UpdateHa
 import { saveUserSelectedFile } from '../user-selected-file-save'
 import { createWordMacAdapter } from '../word-companion-mac'
 import { createWordLiveMacAdapter } from '../word-live-mac'
+import {
+  fetchCompanyWorkCapabilities,
+  readCompanyWorkRunCeilingMicroProtons,
+  readCompanyWorkSystemPolicy
+} from '../work/company'
 import { fetchConnectAssertion } from '../work/sidecar/connect-assertion'
+import { startCompanyWorkRuntime } from '../work/sidecar/process'
 import {
   requestMatrixWorkPet,
   requestMatrixWorkPetCatalog,
@@ -22461,6 +22467,19 @@ async function start() {
     }
 
     const workDrive = drive
+    const workBearer = (options?: { forceRefresh?: boolean; refused?: string }) => {
+      let retried = false
+
+      return account.s1Request(async accessToken => {
+        if (options?.forceRefresh && !retried && (!options.refused || accessToken === options.refused)) {
+          retried = true
+          throw new Error('matrix_s1_authentication')
+        }
+
+        return accessToken
+      }, AbortSignal.timeout(15_000))
+    }
+
     work = createMatrixWork({
       deliverables: runtime && workDrive ? new WorkDeliverables(app.getPath('home'), runtime.python, {
         workspace: matrixAgentWorkspaceLabel,
@@ -22502,17 +22521,46 @@ async function start() {
       localDeviceServiceId: () => deviceIdentity?.enrollment()?.deviceServiceId,
       deviceSigner: () => deviceIdentity?.identitySigner() ?? null,
       deviceServicesEndpoint: () => `${domain.resource}/device-services`,
-      bearer: options => {
-        let retried = false
+      bearer: workBearer,
+      companyWorkFetchCapabilities: () =>
+        fetchCompanyWorkCapabilities({
+          url: `${domain.resource}/company-capabilities`,
+          bearer: workBearer,
+          fetch: session.defaultSession.fetch.bind(session.defaultSession)
+        }),
+      companyWorkGatewayOrigin: () => config.managedModel?.gateway,
+      companyWorkRunCeilingMicroProtons: () => readCompanyWorkRunCeilingMicroProtons(),
+      companyWorkSystemPolicy: () => readCompanyWorkSystemPolicy(),
+      companyWorkLaunchRuntime: startCompanyWorkRuntime,
+      companyWorkReadRoster: async companyId => {
+        try {
+          const snapshot = await account.company({ action: 'read', companyId }, AbortSignal.timeout(15_000))
 
-        return account.s1Request(async accessToken => {
-          if (options?.forceRefresh && !retried && (!options.refused || accessToken === options.refused)) {
-            retried = true
-            throw new Error('matrix_s1_authentication')
+          if (!snapshot || !('members' in snapshot) || snapshot.schemaVersion !== 2) {
+            return null
           }
 
-          return accessToken
-        }, AbortSignal.timeout(15_000))
+          const names: Record<string, string> = {}
+          let viewerRef: string | null = null
+
+          for (const member of snapshot.members) {
+            if (member.self) {
+              viewerRef = member.memberRef
+            }
+
+            if (member.state !== 'removed') {
+              const label = member.displayName?.trim() || (member.handle ? `@${member.handle.replace(/^@/u, '')}` : '')
+
+              if (label) {
+                names[member.memberRef] = label
+              }
+            }
+          }
+
+          return { viewerRef, names }
+        } catch {
+          return null
+        }
       },
       shellMcp: {
         resource: domain.resource,

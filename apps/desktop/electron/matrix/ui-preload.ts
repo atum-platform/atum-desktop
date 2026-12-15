@@ -19,6 +19,10 @@ exposeMatrixDeviceBridge()
 import { APP_VIEW_IPC, type AppViewState } from '../../shared/app-view/ipc'
 import { CONSUMER_BROWSER_IPC, type ConsumerBrowserNotice, type ConsumerBrowserPopup } from '../../shared/browser/ipc'
 import {
+  type CompanyWorkHostSnapshot,
+  MATRIX_COMPANY_WORK_IPC
+} from '../../shared/company-work/ipc'
+import {
   MATRIX_CHANNELS as channel,
   isMatrixIdentityFence,
   type MatrixCloudAgentRequest,
@@ -305,6 +309,125 @@ const bridge: MatrixUiBridge = {
         projectId: input.projectId,
         enabled: input.enabled
       })
+  },
+  companyWork: {
+    hostStatus: companyId =>
+      ipcRenderer.invoke(MATRIX_COMPANY_WORK_IPC.request, {
+        kind: 'hostStatus',
+        ...(companyId !== undefined ? { companyId } : {})
+      }),
+    designateHost: input =>
+      ipcRenderer.invoke(MATRIX_COMPANY_WORK_IPC.request, {
+        kind: 'designateHost',
+        company: input.company,
+        companyProject: input.companyProject,
+        workProjectId: input.workProjectId,
+        workspaceDigest: input.workspaceDigest,
+        rootDigest: input.rootDigest,
+        custodyAttestation: input.custodyAttestation
+      }),
+    resumeHost: input =>
+      ipcRenderer.invoke(MATRIX_COMPANY_WORK_IPC.request, {
+        kind: 'resumeHost',
+        company: input.company,
+        companyProject: input.companyProject,
+        designation: input.designation,
+        workProjectId: input.workProjectId,
+        workspaceDigest: input.workspaceDigest,
+        rootDigest: input.rootDigest,
+        custodyAttestation: input.custodyAttestation
+      }),
+    sealHost: reason =>
+      ipcRenderer.invoke(MATRIX_COMPANY_WORK_IPC.request, {
+        kind: 'sealHost',
+        ...(reason !== undefined ? { reason } : {})
+      }),
+    syncHost: () => ipcRenderer.invoke(MATRIX_COMPANY_WORK_IPC.request, { kind: 'syncHost' }),
+    cleanupStatus: homeId =>
+      ipcRenderer.invoke(MATRIX_COMPANY_WORK_IPC.request, {
+        kind: 'cleanupStatus',
+        ...(homeId !== undefined ? { homeId } : {})
+      }),
+    executeCleanup: input =>
+      ipcRenderer.invoke(MATRIX_COMPANY_WORK_IPC.request, {
+        kind: 'executeCleanup',
+        homeId: input.homeId,
+        designation: input.designation,
+        transition: input.transition,
+        cleanupKind: input.cleanupKind
+      }),
+    readPersonalFloor: () => ipcRenderer.invoke(MATRIX_COMPANY_WORK_IPC.request, { kind: 'readPersonalFloor' }),
+    drainPersonalFloor: () => ipcRenderer.invoke(MATRIX_COMPANY_WORK_IPC.request, { kind: 'drainPersonalFloor' }),
+    acceptPersonalFloor: () => ipcRenderer.invoke(MATRIX_COMPANY_WORK_IPC.request, { kind: 'acceptPersonalFloor' }),
+    onHostChanged: listener => {
+      const receive = (_event: Electron.IpcRendererEvent, snapshot: CompanyWorkHostSnapshot) => listener(snapshot)
+      ipcRenderer.on(MATRIX_COMPANY_WORK_IPC.changed, receive)
+
+      return () => {
+        ipcRenderer.removeListener(MATRIX_COMPANY_WORK_IPC.changed, receive)
+      }
+    },
+    designationTarget: (companyId, companyProjectId) =>
+      ipcRenderer.invoke(MATRIX_COMPANY_WORK_IPC.request, {
+        kind: 'designationTarget',
+        companyId,
+        companyProjectId
+      }),
+    teammate: {
+      summary: companyId =>
+        ipcRenderer.invoke(MATRIX_COMPANY_WORK_IPC.request, {
+          kind: 'teammateSummary',
+          companyId
+        }),
+      roster: companyId =>
+        ipcRenderer.invoke(MATRIX_COMPANY_WORK_IPC.request, {
+          kind: 'teammateRoster',
+          companyId
+        }),
+      threads: companyId =>
+        ipcRenderer.invoke(MATRIX_COMPANY_WORK_IPC.request, {
+          kind: 'teammateThreads',
+          companyId
+        }),
+      thread: (companyId, threadId, cursor) =>
+        ipcRenderer.invoke(MATRIX_COMPANY_WORK_IPC.request, {
+          kind: 'teammateThread',
+          companyId,
+          threadId,
+          ...(cursor !== undefined ? { cursor } : {})
+        }),
+      diff: (companyId, threadId, turn) =>
+        ipcRenderer.invoke(MATRIX_COMPANY_WORK_IPC.request, {
+          kind: 'teammateDiff',
+          companyId,
+          threadId,
+          turn
+        }),
+      reply: (companyId, threadId, text, clientRequestId) =>
+        ipcRenderer.invoke(MATRIX_COMPANY_WORK_IPC.request, {
+          kind: 'teammateReply',
+          companyId,
+          threadId,
+          text,
+          clientRequestId
+        }),
+      deny: (companyId, threadId, requestId, clientRequestId) =>
+        ipcRenderer.invoke(MATRIX_COMPANY_WORK_IPC.request, {
+          kind: 'teammateDeny',
+          companyId,
+          threadId,
+          requestId,
+          clientRequestId
+        }),
+      stop: (companyId, threadId, runId, clientRequestId) =>
+        ipcRenderer.invoke(MATRIX_COMPANY_WORK_IPC.request, {
+          kind: 'teammateStop',
+          companyId,
+          threadId,
+          runId,
+          clientRequestId
+        })
+    }
   },
   companies: {
     pending: () => ipcRenderer.invoke(channel.ui, { kind: 'company-pending' }),

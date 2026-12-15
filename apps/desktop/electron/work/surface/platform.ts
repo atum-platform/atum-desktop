@@ -41,6 +41,9 @@ export interface DeviceServicePlatformOptions {
   endpoint: string
   /** The signed-in owner's bearer, read on every call. */
   bearer(request?: DeviceServiceBearerRequest): Promise<string>
+  /** Optional `Atum-Work-Floor: 1` negotiation for versioned Personal floor refusals (§4.4). */
+  negotiateWorkFloor?: boolean
+  onWorkFloorRefusal?(minimumAcceptanceEpoch: number): void
   fetch?: typeof fetch
 }
 
@@ -63,6 +66,7 @@ export function deviceServiceCall(options: DeviceServicePlatformOptions) {
           'content-type': 'application/json',
           authorization: `Bearer ${bearer}`,
           ...(nativePlanOperations.has(operation) ? { 'x-atum-work-opencode-go': '1' } : {}),
+          ...(options.negotiateWorkFloor && operation !== 'work_t3_mcp_clear' ? { 'Atum-Work-Floor': '1' } : {}),
           ...(operation === 'work_selection_read' || operation === 'work_selection_set'
             ? { 'x-atum-work-selection-effort': '2', 'x-atum-work-selection-device': '1' } : {})
         },
@@ -80,17 +84,21 @@ export function deviceServiceCall(options: DeviceServicePlatformOptions) {
     }
 
     if (!response.ok) {
-      // The status and closed-set structured consent code are the only things a caller may act on: no arbitrary body text.
+      // The status and closed-set structured consent/floor code are the only things a caller may act on: no arbitrary body text.
       let code: string | undefined
+      let minimumAcceptanceEpoch: number | undefined
 
       if (response.status === 403 || response.status === 409) {
         try {
           const payload = (await response.json()) as {
             error?: unknown
-            details?: { reason?: unknown } | null
+            details?: { reason?: unknown; minimumAcceptanceEpoch?: unknown } | null
           }
 
-          if (
+          if (operation.startsWith('company_work_') && response.status === 409 &&
+              (payload?.error === 'cleanup_superseded' || payload?.details?.reason === 'cleanup_superseded')) {
+            code = 'cleanup_superseded'
+          } else if (
             payload &&
             typeof payload === 'object' &&
             response.status === 403 &&
@@ -107,15 +115,30 @@ export function deviceServiceCall(options: DeviceServicePlatformOptions) {
             payload.details.reason === WORK_ACCOUNT_CONSENT_ALREADY_CONFIGURED
           ) {
             code = WORK_ACCOUNT_CONSENT_ALREADY_CONFIGURED
+          } else if (
+            response.status === 409 &&
+            payload?.details &&
+            typeof payload.details === 'object' &&
+            payload.details.reason === 'fresh_acceptance_required' &&
+            typeof payload.details.minimumAcceptanceEpoch === 'number' &&
+            Number.isSafeInteger(payload.details.minimumAcceptanceEpoch) &&
+            payload.details.minimumAcceptanceEpoch >= 1
+          ) {
+            code = 'fresh_acceptance_required'
+            minimumAcceptanceEpoch = payload.details.minimumAcceptanceEpoch
           }
         } catch {
           // Empty or non-JSON 403/409 body: keep status only.
         }
       }
 
+      if (minimumAcceptanceEpoch !== undefined && operation !== 'work_floor_read') {
+        options.onWorkFloorRefusal?.(minimumAcceptanceEpoch)
+      }
       throw Object.assign(new Error(`device_services_${response.status}`), {
         status: response.status,
-        ...(code ? { code } : {})
+        ...(code ? { code } : {}),
+        ...(minimumAcceptanceEpoch !== undefined ? { minimumAcceptanceEpoch } : {})
       })
     }
 
