@@ -881,6 +881,13 @@ describe('round 4: pause and routines', () => {
   const pauseSwitch = () =>
     within(document.querySelector<HTMLElement>('[data-assistant-card-pause]')!).getByRole('switch', { name: en.pause })
 
+  const readyPauseSwitch = () =>
+    waitFor(() => {
+      const toggle = pauseSwitch()
+      expect(toggle.hasAttribute('disabled')).toBe(false)
+      return toggle
+    })
+
   it('offers one Pause switch once its schedule is known, with the meaning as a tooltip only', async () => {
     const jobs = [job('brief', 'Morning brief', 'scheduled')]
     const control = bridge(jobs, async () => {
@@ -889,7 +896,7 @@ describe('round 4: pause and routines', () => {
     })
     render(panel(hermesBase()))
 
-    const toggle = await waitFor(() => pauseSwitch())
+    const toggle = await readyPauseSwitch()
     expect(toggle.getAttribute('aria-checked')).toBe('false')
     expect(toggle.closest('[title]')?.getAttribute('title')).toBe(en.pauseHint)
     expect(screen.queryByText(en.pauseHint)).toBeNull()
@@ -899,7 +906,7 @@ describe('round 4: pause and routines', () => {
     })
 
     expect(control).toHaveBeenCalledWith('agent-luna', { action: 'pause' })
-    expect(pauseSwitch().getAttribute('aria-checked')).toBe('true')
+    await waitFor(() => expect(pauseSwitch().getAttribute('aria-checked')).toBe('true'))
   })
 
   it('reads as paused when every routine is paused, and Resume asks to resume', async () => {
@@ -909,7 +916,7 @@ describe('round 4: pause and routines', () => {
       return { action: 'resume', changed: 1 }
     })
     render(panel(hermesBase()))
-    const toggle = await waitFor(() => pauseSwitch())
+    const toggle = await readyPauseSwitch()
     expect(toggle.getAttribute('aria-checked')).toBe('true')
 
     await act(async () => {
@@ -917,7 +924,7 @@ describe('round 4: pause and routines', () => {
     })
 
     expect(control).toHaveBeenCalledWith('agent-luna', { action: 'resume' })
-    expect(pauseSwitch().getAttribute('aria-checked')).toBe('false')
+    await waitFor(() => expect(pauseSwitch().getAttribute('aria-checked')).toBe('false'))
   })
 
   it('rolls back honestly when the change fails, and says so in one quiet line', async () => {
@@ -926,14 +933,16 @@ describe('round 4: pause and routines', () => {
     })
 
     render(panel(hermesBase()))
-    const toggle = await waitFor(() => pauseSwitch())
+    const toggle = await readyPauseSwitch()
 
     await act(async () => {
       fireEvent.click(toggle)
     })
 
-    await waitFor(() => expect(pauseSwitch().getAttribute('aria-checked')).toBe('false'))
-    expect(screen.getByText(en.controlFailed)).toBeTruthy()
+    await waitFor(() => {
+      expect(pauseSwitch().getAttribute('aria-checked')).toBe('false')
+      expect(screen.getByText(en.controlFailed)).toBeTruthy()
+    })
   })
 
   it('says its computer is off when the runtime is stopped (409), and changes nothing', async () => {
@@ -942,14 +951,16 @@ describe('round 4: pause and routines', () => {
     })
 
     render(panel(hermesBase()))
-    const toggle = await waitFor(() => pauseSwitch())
+    const toggle = await readyPauseSwitch()
 
     await act(async () => {
       fireEvent.click(toggle)
     })
 
-    await waitFor(() => expect(pauseSwitch().getAttribute('aria-checked')).toBe('false'))
-    expect(screen.getByText(en.computerOff)).toBeTruthy()
+    await waitFor(() => {
+      expect(pauseSwitch().getAttribute('aria-checked')).toBe('false')
+      expect(screen.getByText(en.computerOff)).toBeTruthy()
+    })
     expect(screen.queryByText(en.controlFailed)).toBeNull()
   })
 
@@ -979,7 +990,7 @@ describe('round 4: pause and routines', () => {
     })
 
     render(panel(hermesBase()))
-    const toggle = await waitFor(() => pauseSwitch())
+    const toggle = await readyPauseSwitch()
 
     await act(async () => {
       fireEvent.click(toggle)
@@ -1002,7 +1013,7 @@ describe('round 4: pause and routines', () => {
       throw new Error('matrix_host_control_busy')
     })
     const view = render(panel(hermesBase()))
-    const toggle = await waitFor(() => pauseSwitch())
+    const toggle = await readyPauseSwitch()
     vi.useFakeTimers()
     try {
       await act(async () => { fireEvent.click(toggle) })
@@ -1040,7 +1051,7 @@ describe('round 4: pause and routines', () => {
   it('moves the switch back when Resume changed nothing (its routines were turned off one by one)', async () => {
     bridge([job('brief', 'Morning brief', 'paused')], async () => ({ action: 'resume', changed: 0 }))
     render(panel(hermesBase()))
-    const toggle = await waitFor(() => pauseSwitch())
+    const toggle = await readyPauseSwitch()
 
     await act(async () => {
       fireEvent.click(toggle)
