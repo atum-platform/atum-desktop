@@ -115,8 +115,12 @@ Each file is copied word for word:
 - `engine/*`: each project's licence file at the tag named in `engine-components.json`
   (`remixicon-License.txt`, `fontawesome-LICENSE.txt` and `qprogressindicator-LICENSE.txt` from the
   engine source tag).
-- `app/*`: Hermes Agent's `LICENSE`; Squirrel.Mac, Mantle and ReactiveObjC at the commits Electron
-  `v44.10.1` pins in its `DEPS`.
+- `app/*` includes Hermes Agent's `LICENSE` and the licences for Squirrel.Mac, Mantle and ReactiveObjC
+  at the commits pinned in [Electron v44.12.2 DEPS](https://github.com/electron/electron/blob/v44.12.2/DEPS).
+  [Electron 44.12.2](https://releases.electronjs.org/release/v44.12.2) embeds Node.js 24.23.0,
+  Chromium 152.0.7977.169 and V8 15.2.124.45. Its native module ABI (`NODE_MODULE_VERSION`)
+  remains 149. The [Chromium DEPS](https://chromium.googlesource.com/chromium/src/+/refs/tags/152.0.7977.169/DEPS)
+  pin for FFmpeg is unchanged.
 - `runtime/python/*`: python-build-standalone's licence files at release `20260901`.
 - `local-brain/bun-LICENSE.md`: Bun's `LICENSE.md` at `bun-v1.4.4`.
   `local-brain/pglite-POSTGRES-LICENSE.txt`: PGlite's `POSTGRES-LICENSE` at `@electric-sql/pglite@0.4.3`.
