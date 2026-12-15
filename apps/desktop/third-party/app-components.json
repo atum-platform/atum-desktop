@@ -152,8 +152,8 @@
     ]
   },
   "electron": {
-    "version": "44.10.1",
-    "source": "https://github.com/electron/electron/tree/v44.10.1",
+    "version": "44.12.2",
+    "source": "https://github.com/electron/electron/tree/v44.12.2",
     "chromiumVersion": "152.0.7977.169",
     "chromiumSource": "https://chromium.googlesource.com/chromium/src/+/refs/tags/152.0.7977.169",
     "ffmpegSource": "https://chromium.googlesource.com/chromium/third_party/ffmpeg/+/2b68d2babae73714846961fb0ee47e3b3d2e39a9"
@@ -334,12 +334,12 @@
         {
           "file": "local-brain/pin.json",
           "key": "gbrain.tag",
-          "value": "v0.59.20.0"
+          "value": "v0.60.843.0"
         },
         {
           "file": "local-brain/pin.json",
           "key": "gbrain.commit",
-          "value": "a9c46ffbf68447cf0b157cac6843e994e61fc4b8"
+          "value": "dc6d6dab2a7ccd97541ad1d6acbb9e7fb59795b5"
         },
         {
           "file": "local-brain/pin.json",
@@ -350,28 +350,28 @@
       "components": [
         {
           "name": "GBrain (local-brain/bin/gbrain and local-brain/src)",
-          "version": "v0.59.20.0",
+          "version": "v0.60.843.0",
           "license": "MIT",
-          "source": "https://github.com/garrytan/gbrain/tree/a9c46ffbf68447cf0b157cac6843e994e61fc4b8",
+          "source": "https://github.com/garrytan/gbrain/tree/dc6d6dab2a7ccd97541ad1d6acbb9e7fb59795b5",
           "notes": [
-            "local-brain/bin/gbrain is GBrain's own release binary, compiled by its authors with Bun 1.4.2 (bun build --compile). It therefore contains the Bun runtime and the libraries Bun links statically, listed below."
+            "local-brain/bin/gbrain is GBrain's own release binary, compiled by its authors with Bun 1.4.4 (bun build --compile). It therefore contains the Bun runtime and the libraries Bun links statically, listed below."
           ],
           "shippedFiles": ["local-brain/licenses/GBRAIN-LICENSE"]
         },
         {
           "name": "Bun",
-          "version": "1.4.2",
+          "version": "1.4.4",
           "license": "MIT, with the licences of the libraries it links statically (listed in its licence file)",
-          "source": "https://github.com/oven-sh/bun/tree/bun-v1.4.2",
+          "source": "https://github.com/oven-sh/bun/tree/bun-v1.4.4",
           "licenseFiles": ["local-brain/bun-LICENSE.md"]
         },
         {
           "name": "JavaScriptCore and WebKit, in Bun's fork",
-          "version": "commit 2e2aa2290fac856d6f451ceacb58f7f5b44dd057",
+          "version": "commit d6375c72affe0f70222cdcb45012b10f0bf3a9d5",
           "license": "LGPL-2.0-or-later and LGPL-2.1-or-later (per file), and BSD-style licences",
-          "source": "https://github.com/oven-sh/WebKit/tree/2e2aa2290fac856d6f451ceacb58f7f5b44dd057",
+          "source": "https://github.com/oven-sh/WebKit/tree/d6375c72affe0f70222cdcb45012b10f0bf3a9d5",
           "notes": [
-            "Bun links JavaScriptCore statically, so the gbrain binary contains it. To use a modified JavaScriptCore: build Bun 1.4.2 from its source with your WebKit (Bun's licence file above gives the steps), build GBrain from its source at the commit above with that Bun (bun build --compile), sign the result ad hoc (codesign --force --sign - <file>) and put it at local-brain/bin/gbrain. Atum runs that binary only if its size and SHA-256 match the \"signed\" entry of local-brain/SIGNED-BINARY.json, so record the new size and SHA-256 there, then re-sign Atum ad hoc (codesign --force --deep --sign - <path of the Atum app>)."
+            "Bun links JavaScriptCore statically, so the gbrain binary contains it. To use a modified JavaScriptCore: build Bun 1.4.4 from its source with your WebKit (Bun's licence file above gives the steps), build GBrain from its source at the commit above with that Bun (bun build --compile), sign the result ad hoc (codesign --force --sign - <file>) and put it at local-brain/bin/gbrain. Atum runs that binary only if its size and SHA-256 match the \"signed\" entry of local-brain/SIGNED-BINARY.json, so record the new size and SHA-256 there, then re-sign Atum ad hoc (codesign --force --deep --sign - <path of the Atum app>)."
           ],
           "licenseFiles": ["texts/LGPL-2.0.txt", "texts/LGPL-2.1.txt"]
         },

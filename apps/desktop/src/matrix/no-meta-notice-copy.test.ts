@@ -26,6 +26,30 @@ function find(value: unknown, key: string): string | undefined {
 }
 
 describe.each(LOCALES)('app and purchase outcome copy in %s', locale => {
+  it('formats each group and intake message with one clean app name or its localized fallback', () => {
+    const chat = appChatCopy(locale)
+    const codes = ['now_group', 'needs_intake', 'andy_group_declined', 'andy_leaving', 'direct_only_leaving', 'groups_unavailable'] as const
+    const formats = [
+      chat.andyGroupNote,
+      ...codes.flatMap(code => [
+        mobileChatCopy[locale].appBot.notice[code],
+        (app: string) => appBotOutcomeText(locale, code, app)
+      ])
+    ]
+
+    for (const format of formats) {
+      expect(format).toHaveLength(1)
+      expect(format('  Luna Pro  ')).toBe(format('Luna Pro'))
+      expect(format('Luna Pro')).toContain('Luna Pro')
+      for (const name of ['', '   ', undefined]) {
+        const text = format(name as string)
+        expect(text).toBe(format(chat.botFallbackName))
+        expect(text).toContain(chat.botFallbackName)
+        expect(text).not.toMatch(/undefined|""| {2}|^\s|\s[.,。]/u)
+      }
+    }
+  })
+
   it('never closes an app turn with a "couldn’t confirm" notice: it says who may have answered and where to ask', () => {
     for (const text of [appBotOutcomeText(locale, 'outcome_unknown', 'Moon'), mobileChatCopy[locale].appBot.notice.outcome_unknown('Moon')]) {
       expect(text).not.toMatch(META)

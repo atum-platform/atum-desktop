@@ -706,4 +706,75 @@ describe('leaked Work learning protocol events in room summaries', () => {
     expect(matrixMutedDirectMentions(room, me)).toBe(0)
     expect(asked.getId()).toBeTruthy()
   })
+
+  it('suppresses valid, malformed, and future-v2 voice transcript sidecars from preview, unread, dialogue, and muted mentions', async () => {
+    const { room, add, event, receipt } = fixture()
+    const create = new MatrixEvent({
+      type: EventType.RoomCreate,
+      room_id: room.roomId,
+      event_id: '$create-vt',
+      sender: me,
+      state_key: '',
+      origin_server_ts: 1,
+      content: { creator: me }
+    })
+
+    room.currentState.setStateEvents([create])
+    await room.addLiveEvents([create], { addToState: false })
+
+    // Only a voice transcript sidecar in the room -> no preview, no dialogue, no unread, no mentions.
+    await add(
+      event(lan, {
+        msgtype: 'm.notice',
+        body: 'Voice transcript: orphan',
+        'm.mentions': { user_ids: [me] },
+        'm.relates_to': { rel_type: 'm.reference', event_id: '$audio-orphan' },
+        'io.atum.voice_transcript': { v: 1, status: 'ready', text: 'orphan' }
+      })
+    )
+
+    expect(matrixRoomPreview(room, me)).toBeUndefined()
+    expect(matrixRoomDialogue(room)).toBe('none')
+    expect(matrixRoomUnread(room, me)).toBe(false)
+    expect(matrixMutedDirectMentions(room, me)).toBe(0)
+
+    // Voice message arrives, then read, then valid + future v2 + malformed transcript sidecars arrive.
+    const voice = await add(
+      event(me, {
+        msgtype: 'm.audio',
+        body: 'voice.ogg',
+        url: 'mxc://test/voice',
+        'org.matrix.msc3245.voice': {}
+      })
+    )
+    receipt(voice.getId()!)
+
+    await add(
+      event(lan, {
+        msgtype: 'm.notice',
+        body: 'Voice transcript: Meet at 3pm',
+        'm.mentions': { user_ids: [me] },
+        'm.relates_to': { rel_type: 'm.reference', event_id: voice.getId()! },
+        'io.atum.voice_transcript': { v: 1, status: 'ready', text: 'Meet at 3pm' }
+      }),
+      event(lan, {
+        msgtype: 'm.notice',
+        body: 'Future v2 transcript',
+        'm.mentions': { user_ids: [me] },
+        'm.relates_to': { rel_type: 'm.reference', event_id: voice.getId()! },
+        'io.atum.voice_transcript': { v: 2, status: 'ready', text: 'Future v2' }
+      }),
+      event(lan, {
+        msgtype: 'm.text',
+        body: '@minh malformed carrier',
+        'm.mentions': { user_ids: [me] },
+        'io.atum.voice_transcript': null
+      })
+    )
+
+    // Preview walks back to the voice message; unread and muted direct mentions stay clean.
+    expect(matrixRoomPreview(room, me)).toMatchObject({ own: true, kind: 'audio' })
+    expect(matrixRoomUnread(room, me)).toBe(false)
+    expect(matrixMutedDirectMentions(room, me)).toBe(0)
+  })
 })

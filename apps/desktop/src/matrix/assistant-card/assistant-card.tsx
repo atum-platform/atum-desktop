@@ -21,10 +21,10 @@ import {
   isAssistantNameLocked
 } from '../../../shared/matrix-assistant-name'
 import { type ParsedPersona, parsePersona, renderPersona } from '../../../shared/matrix-assistant-persona'
-import { isValidGuestAssistantId } from '../../../shared/matrix-guest-intro'
 import { MatrixAgentHomeRow, MatrixAgentPlaceRow } from '../agent-home-control'
 import { AgentPlaceFor } from '../agent-place-icon'
 import { agentStatus, RetireAgent } from '../agent-roster'
+import { agentRuntimePrincipal } from '../agent-runtime-principal'
 import { useBotCommsCopy } from '../bot-comms-copy'
 import { changeMatrixCheckIns } from '../check-in-card'
 import { matrixCheckInTime } from '../check-ins-copy'
@@ -936,9 +936,9 @@ function CardSections({
   // MSG-SLICE-4/5: who else this assistant talks to — friends introduced to it, and friends'
   // assistants. Only for an assistant with a platform record, signed in, with each bridge present.
   const others: ReactNode[] = []
-  const assistantId = isValidGuestAssistantId(agent.assistantId) ? agent.assistantId : undefined
+  const agentPrincipal = agentRuntimePrincipal(agent)
 
-  if (assistantId && snapshot.identity) {
+  if (agentPrincipal && snapshot.identity) {
     if (window.atumMatrix?.guestIntro) {
       others.push(<GuestIntroRow agent={agent} key="guests" name={name} snapshot={snapshot} />)
     }

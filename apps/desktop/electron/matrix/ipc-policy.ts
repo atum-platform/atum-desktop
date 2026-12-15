@@ -31,13 +31,26 @@ import {
   type AssistantReachBlockInput,
   type AssistantReachUnblockInput,
   type AssistantReachUpdateInput,
+  type ContactAssistantStartInput,
   isValidAssistantReachAssistantId,
   parseAssistantReachBlockInput,
   parseAssistantReachUnblockInput,
-  parseAssistantReachUpdateInput
+  parseAssistantReachUpdateInput,
+  parseContactAssistantStartInput
 } from '../../shared/matrix-assistant-reach'
 import { isValidChatMemoryRoomId, parseChatMemoryPutRequest } from '../../shared/matrix-chat-memory'
 import { matrixCheckInChange, matrixCheckInFeedbackChange } from '../../shared/matrix-check-ins'
+import type { MatrixCompanyAvatarPhoto } from '../../shared/matrix-company'
+import { type CompanyBotPresetId, isCompanyBotPresetId } from '../../shared/matrix-company-bot-presets'
+import {
+  companyBotHomeserver,
+  isValidCompanyBotHandleCheckQuery,
+  isValidCompanyBotUuid,
+  type MatrixCompanyBotHandleSetInput,
+  type MatrixCompanyBotProfileUpdateInput,
+  parseMatrixCompanyBotHandleSetInput,
+  parseMatrixCompanyBotProfileUpdateInput
+} from '../../shared/matrix-company-bot-profile'
 import {
   isValidCompanyPeopleRolesCompanyId,
   type MatrixCompanyMemberDescriptionUpdateInput,
@@ -65,6 +78,7 @@ import {
   normalizeMatrixStatusText,
   validMatrixStatusInput
 } from '../../shared/matrix-presence'
+import { matrixProfilePhoto } from '../../shared/matrix-profile'
 import {
   matrixAttachMedia,
   matrixGeoPoint,
@@ -1431,11 +1445,13 @@ export type MatrixAssistantReachIpcRequest =
   | { op: 'block'; input: AssistantReachBlockInput; identity?: MatrixIdentity }
   | { op: 'list-blocks'; assistantId: string; identity?: MatrixIdentity }
   | { op: 'unblock'; input: AssistantReachUnblockInput; identity?: MatrixIdentity }
+  | { op: 'start-contact-assistant'; input: ContactAssistantStartInput; identity?: MatrixIdentity }
 
 /**
  * Closed IPC envelope validator for `kind: 'assistant-reach'` (D2, #1220 & #1229): `read` one assistant's
  * policy, `update` its contacts-reach switch and ceilings, `list-blocks` for persistent block status, or
- * `block`/`unblock` one person. The visitor is never the caller's own account nor an assistant or app.
+ * `block`/`unblock` one person, or `start-contact-assistant` to message a saved contact's assistant. The visitor
+ * (or contact) is never the caller's own account nor an assistant or app.
  */
 export function parseMatrixAssistantReachIpc(value: unknown): MatrixAssistantReachIpcRequest {
   if (!isPlainRecord(value) || value.kind !== 'assistant-reach') {
@@ -1452,7 +1468,7 @@ export function parseMatrixAssistantReachIpc(value: unknown): MatrixAssistantRea
     return { op: value.op, assistantId: value.assistantId, ...(identity ? { identity } : {}) }
   }
 
-  if (value.op !== 'update' && value.op !== 'block' && value.op !== 'unblock') {
+  if (value.op !== 'update' && value.op !== 'block' && value.op !== 'unblock' && value.op !== 'start-contact-assistant') {
     throw new Error('matrix_command_invalid')
   }
 
@@ -1480,6 +1496,16 @@ export function parseMatrixAssistantReachIpc(value: unknown): MatrixAssistantRea
     }
 
     return { op: 'block', input, ...(identity ? { identity } : {}) }
+  }
+
+  if (value.op === 'start-contact-assistant') {
+    const input = parseContactAssistantStartInput(value.input, identity?.userId)
+
+    if (!input) {
+      throw new Error('matrix_command_invalid')
+    }
+
+    return { op: 'start-contact-assistant', input, ...(identity ? { identity } : {}) }
   }
 
   const input = parseAssistantReachUnblockInput(value.input, identity?.userId)
@@ -1546,6 +1572,148 @@ export function parseMatrixCompanyPeopleRolesUpdateIpc(value: unknown): {
   }
 
   return { input, ...(identity ? { identity } : {}) }
+}
+
+/** Closed IPC envelope validator for `kind: 'company-bot-profile-read'`. */
+export function parseMatrixCompanyBotProfileReadIpc(value: unknown): {
+  companyId: string
+  identity?: MatrixIdentity
+} {
+  if (
+    !isPlainRecord(value) ||
+    value.kind !== 'company-bot-profile-read' ||
+    !hasOnlyKeys(value, ['kind', 'companyId', 'identity']) ||
+    !isValidCompanyBotUuid(value.companyId)
+  ) {
+    throw new Error('matrix_command_invalid')
+  }
+
+  const identity = parseMatrixOptionalIdentity(value.identity)
+
+  return { companyId: value.companyId, ...(identity ? { identity } : {}) }
+}
+
+/** Closed IPC envelope validator for `kind: 'company-bot-profile-update'`. */
+export function parseMatrixCompanyBotProfileUpdateIpc(
+  value: unknown,
+  homeserverName?: string | null
+): {
+  input: MatrixCompanyBotProfileUpdateInput
+  identity?: MatrixIdentity
+} {
+  if (
+    !isPlainRecord(value) ||
+    value.kind !== 'company-bot-profile-update' ||
+    !hasOnlyKeys(value, ['kind', 'input', 'identity'])
+  ) {
+    throw new Error('matrix_command_invalid')
+  }
+
+  const identity = parseMatrixOptionalIdentity(value.identity)
+  const input = parseMatrixCompanyBotProfileUpdateInput(value.input,
+    homeserverName === undefined ? companyBotHomeserver(identity) : homeserverName)
+
+  if (!input) {
+    throw new Error('matrix_command_invalid')
+  }
+
+  return { input, ...(identity ? { identity } : {}) }
+}
+
+/** Closed IPC envelope validator for `kind: 'company-bot-handle-check'`. */
+export function parseMatrixCompanyBotHandleCheckIpc(value: unknown): {
+  companyId: string
+  handle: string
+  identity?: MatrixIdentity
+} {
+  if (
+    !isPlainRecord(value) ||
+    value.kind !== 'company-bot-handle-check' ||
+    !hasOnlyKeys(value, ['kind', 'companyId', 'handle', 'identity']) ||
+    !isValidCompanyBotUuid(value.companyId) ||
+    !isValidCompanyBotHandleCheckQuery(value.handle)
+  ) {
+    throw new Error('matrix_command_invalid')
+  }
+
+  const identity = parseMatrixOptionalIdentity(value.identity)
+
+  return { companyId: value.companyId, handle: value.handle, ...(identity ? { identity } : {}) }
+}
+
+/** Closed IPC envelope validator for `kind: 'company-bot-handle-set'`. */
+export function parseMatrixCompanyBotHandleSetIpc(value: unknown): {
+  input: MatrixCompanyBotHandleSetInput
+  identity?: MatrixIdentity
+} {
+  if (
+    !isPlainRecord(value) ||
+    value.kind !== 'company-bot-handle-set' ||
+    !hasOnlyKeys(value, ['kind', 'input', 'identity'])
+  ) {
+    throw new Error('matrix_command_invalid')
+  }
+
+  const identity = parseMatrixOptionalIdentity(value.identity)
+  const input = parseMatrixCompanyBotHandleSetInput(value.input)
+
+  if (!input) {
+    throw new Error('matrix_command_invalid')
+  }
+
+  return { input, ...(identity ? { identity } : {}) }
+}
+
+/** Closed IPC envelope validator for `kind: 'company-bot-preset-avatar-upload'`. */
+export function parseMatrixCompanyBotPresetAvatarUploadIpc(value: unknown): {
+  companyId: string
+  presetId: CompanyBotPresetId
+  identity?: MatrixIdentity
+} {
+  if (
+    !isPlainRecord(value) ||
+    value.kind !== 'company-bot-preset-avatar-upload' ||
+    !hasOnlyKeys(value, ['kind', 'companyId', 'presetId', 'identity']) ||
+    !isValidCompanyBotUuid(value.companyId) ||
+    !isCompanyBotPresetId(value.presetId)
+  ) {
+    throw new Error('matrix_command_invalid')
+  }
+
+  const identity = parseMatrixOptionalIdentity(value.identity)
+
+  return { companyId: value.companyId, presetId: value.presetId, ...(identity ? { identity } : {}) }
+}
+
+/** Closed IPC envelope validator for `kind: 'company-bot-avatar-file-upload'`. */
+export function parseMatrixCompanyBotAvatarFileUploadIpc(value: unknown): {
+  companyId: string
+  photo: MatrixCompanyAvatarPhoto
+  identity?: MatrixIdentity
+} {
+  if (
+    !isPlainRecord(value) ||
+    value.kind !== 'company-bot-avatar-file-upload' ||
+    !hasOnlyKeys(value, ['kind', 'companyId', 'photo', 'identity']) ||
+    !isValidCompanyBotUuid(value.companyId)
+  ) {
+    throw new Error('matrix_command_invalid')
+  }
+
+  const identity = parseMatrixOptionalIdentity(value.identity)
+  let validated: ReturnType<typeof matrixProfilePhoto>
+
+  try {
+    validated = matrixProfilePhoto(value.photo)
+  } catch {
+    throw new Error('matrix_command_invalid')
+  }
+
+  return {
+    companyId: value.companyId,
+    photo: { type: validated.type, bytes: validated.bytes },
+    ...(identity ? { identity } : {})
+  }
 }
 
 /** Closed IPC envelope validator for `kind: 'contacts'` (`atum.contacts/1`). */

@@ -151,6 +151,7 @@ import {
   matrixCheckInStopRequested
 } from '../../shared/matrix-check-ins'
 import { matrixMaintenanceConfirmationCopy } from '../../shared/matrix-command-center-ops-copy'
+import { companyBotHomeserver } from '../../shared/matrix-company-bot-profile'
 import { isTeamSpaceRoom, MATRIX_COMPANY_CHANNEL_TYPE } from '../../shared/matrix-company-channel-room'
 import type { MatrixCompanyFileRef, MatrixCompanyFileRefV2 } from '../../shared/matrix-company-files'
 import { isTrustedPayOSUrl } from '../../shared/matrix-company-funding'
@@ -304,10 +305,10 @@ import {
   settleRestart,
   updateRestartGate
 } from '../atum-staged-swap/restart-refusal'
-import { StagedSwap } from '../atum-staged-swap/stage'
+import { StagedSwap, StageMissingError, StageTamperedError } from '../atum-staged-swap/stage'
 import { ATUM_BUNDLE_ID as STAGED_APP_ID } from '../atum-staged-swap/state'
 import type { Journal, StagedWorkUpdate } from '../atum-staged-swap/state'
-import { markerExists, markStarted, readJournal, recordLaunchFailure, stagedSwapEnabled } from '../atum-staged-swap/store'
+import { markerExists, markStarted, readActiveJournal, recordLaunchFailure, stagedSwapEnabled } from '../atum-staged-swap/store'
 import { selectedWorkUpdate, stagedWorkSelection, workHomesReadCurrentPin } from '../atum-staged-swap/work-selection'
 import { readGoogleClient } from '../atum-utilities'
 import { createConsumerBrowserController } from '../consumer-browser/controller'
@@ -588,6 +589,7 @@ import {
 import { matrixSharedCodexHere } from './codex-accounts'
 import { openMatrixCompanyBoardAttachment } from './company-board-attachment'
 import { handleTeamSpaceBoardWaveA } from './company-board-wave-a'
+import { readCompanyBotPresetPhoto } from './company-bot-presets'
 import { CompanyConversationConfirmations } from './company-conversation-confirmations'
 import { readCompanyChannelDirectory } from './company-directory'
 import { resolveCompanyFileAuthorityV2 } from './company-file-authority-v2'
@@ -838,7 +840,7 @@ import { MatrixLocalBrain } from './local-brain'
 import { type MatrixLocalTurn, MatrixLocalTurns, matrixTurnPrompt, matrixTurnQuestion } from './local-turn'
 import { fileLoginStartupMemory, MatrixLoginStartup, registerMatrixLoginStartupIpc } from './login-startup'
 import { LookAssetDiskCache, MatrixLookAssets } from './look-asset'
-import { projectMacFleet } from './mac-fleet'
+import { isThisMacConnected, projectMacFleet } from './mac-fleet'
 import { assertMacJobDeliveryHome, completeMacJobDelivery, drainMacJobs, settleMacJobDelivery } from './mac-job-delivery'
 import { macJobAuthority, MacJobLifecycle } from './mac-job-lifecycle'
 import { runMacJobs } from './mac-job-runner'
@@ -873,6 +875,14 @@ import {
   handleMatrixCompanyNativeCommand,
   handleMatrixCompanyPending
 } from './main-company'
+import {
+  handleMatrixCompanyBotAvatarFileUpload,
+  handleMatrixCompanyBotHandleCheck,
+  handleMatrixCompanyBotHandleSet,
+  handleMatrixCompanyBotPresetAvatarUpload,
+  handleMatrixCompanyBotProfileRead,
+  handleMatrixCompanyBotProfileUpdate
+} from './main-company-bot-profile'
 import { handleMatrixCompanyDesktop } from './main-company-desktop'
 import {
   handleMatrixCompanyPeopleRolesRead,
@@ -2257,6 +2267,15 @@ async function readAgentDisplayOwner() {
   return { ownerPrincipal, userId, deviceId, accessToken }
 }
 
+/** Rotates an expired 5-minute MAS access token once on 4401 without reusing a refused token. */
+async function refreshAgentDisplayToken(refused: string): Promise<string | undefined> {
+  const current = account.sdkConfiguration().accessToken
+  if (current !== refused) {return current}
+  const result = await account.confirmSession()
+
+  return result.ok ? result.accessToken : undefined
+}
+
 /** The root encrypted credential file; subscription keys take an account-scoped view of it. */
 let credentialStore: EncryptedStore | undefined
 let drive: MatrixDrive | undefined
@@ -2971,6 +2990,33 @@ function deviceLocale(): string | undefined {
   return state.displayPreferences?.language?.value
 }
 
+/** The per-Mac switch gates both transports. SSH health itself never gates the hub. */
+function deviceHubEnabled(): boolean | undefined {
+  return nativeMacSsh?.isPaused() ? false : controllerHubWanted()
+}
+
+function resumeMacAccess(): void {
+  nativeMacSsh?.wake()
+  deviceIdentity?.resume()
+  // A roster refresh during sleep may have cleared the connection's previous dial intent.
+  deviceIdentity?.connection()?.start()
+}
+
+async function setMacAccessConnected(connected: boolean): Promise<void> {
+  if (connected) {
+    await nativeMacSsh!.start(true)
+    deviceIdentity?.connection()?.start()
+
+    return
+  }
+
+  // Disconnect marks the account paused synchronously. Fence even work left by a dropped socket.
+  const cleanup = nativeMacSsh!.disconnect({ accountConnection: true })
+  matrixDeviceStopFence?.('local_stop')
+  deviceIdentity?.connection()?.stop('stop')
+  await cleanup
+}
+
 function createDeviceIdentity(): MacDeviceIdentity {
   const helper =
     process.platform === 'darwin'
@@ -2987,6 +3033,7 @@ function createDeviceIdentity(): MacDeviceIdentity {
     // local tunnel fallback) may dial it instead (connection.ts deviceHubUrl).
     hubUrl: deviceHubUrl(process.env.ATUM_DEVICE_HUB_URL),
     hubRequired: controllerHubRequired,
+    hubWanted: deviceHubEnabled,
     call: async (resource, signal) => {
       const localDevice = deviceIdentity?.enrollment()?.deviceServiceId
       const result = await s1Call(resource, signal)
@@ -12727,6 +12774,16 @@ function controllerHubRequired(): boolean | undefined {
   return hireRoster.roster.some(row => row.status === 'active' && row.runtime !== 'hermes')
 }
 
+/** Any active cloud-answering agent (including S2 Hermes) uses the device hub link. Unknown waits. */
+function controllerHubWanted(): boolean | undefined {
+  const scope = account?.appScope()
+
+  if (!scope || !hireRoster || hireRoster.scope.accountKey !== scope.accountKey ||
+    hireRoster.scope.generation !== scope.generation) {return undefined}
+
+  return hireRoster.roster.some(row => row.status === 'active' && matrixRosterAgentAnswersInCloud(row))
+}
+
 /** Unknown (undefined) until a roster is read for the signed-in account and generation. */
 function hireTargetLive(assistantId: string): boolean | undefined {
   return matrixScopedHireTargetLive(hireRoster, account.appScope(), assistantId)
@@ -18915,7 +18972,9 @@ async function start() {
     log: line => console.warn(line)
   })
 
-  const updateJournal = app.isPackaged ? readJournal(app.getPath('home'), stage.root) : null
+  const activeUpdateJournal = app.isPackaged ? readActiveJournal(app.getPath('home'), STAGED_APP_ID) : null
+  const updateJournal = activeUpdateJournal?.journal ?? null
+  const updateJournalRoot = activeUpdateJournal?.root ?? stage.root
 
   // This process is the new version of a swap that has not proved itself yet (its first launch after an update).
   const unconfirmedSwap = updateJournal?.target === path.resolve(process.resourcesPath, '..', '..') &&
@@ -18966,8 +19025,17 @@ async function start() {
 
       try {
         await stage.assertPrepared(expectedVersion)
-      } catch {
-        return 'stage-lost'
+      } catch (error) {
+        if (error instanceof StageMissingError) {
+          return 'stage-missing'
+        }
+        if (error instanceof StageTamperedError) {
+          console.warn(restartRefusalLine('admit', error))
+
+          return 'stage-tampered'
+        }
+
+        return refuse(RESTART_REFUSAL.unavailable)
       }
 
       const recheck = await settleRestart(bound, restartWrites)
@@ -19266,9 +19334,15 @@ async function start() {
   if (process.platform === 'darwin') {
     nativeMacSsh = new NativeMacSsh({
       enrollment: () => deviceIdentity?.enrollment() ?? null,
+      ownerActive: record => {
+        const owner = account.identity()
+
+        return Boolean(net.isOnline() && owner && owner.userId === record.ownerUserId && owner.deviceId === record.matrixDeviceId &&
+          account.appScope() && !account.sessionEnded() && !account.signOutPending())
+      },
       setPlanFactsEnabled: async (deviceServiceId, enabled) => work?.setMacPlanFactsEnabled(deviceServiceId, enabled),
       onTunnelReady: deviceServiceId => work?.tunnelReady(deviceServiceId),
-      call: request => s1Call({ kind: 'native-ssh', request }, AbortSignal.timeout(20_000)),
+      call: request => s1Call({ kind: 'native-ssh', request }, AbortSignal.timeout(request.operation === 'ssh_heartbeat' ? 10_000 : 20_000)),
       system: createNativeSshSystem(),
       settings: outcomeStore
     })
@@ -19289,7 +19363,7 @@ async function start() {
           break
 
         case 'connect':
-          await nativeMacSsh!.start(true)
+          await setMacAccessConnected(true)
 
           break
 
@@ -19299,7 +19373,7 @@ async function start() {
           break
 
         case 'disconnect':
-          await nativeMacSsh!.disconnect({ accountConnection: true })
+          await setMacAccessConnected(false)
 
           break
 
@@ -19360,6 +19434,7 @@ async function start() {
     void ownPresence.away()
     desktopServices?.inactive()
     work?.suspend()
+    nativeMacSsh?.suspend()
     // Stop admitting work before the device connection's epoch is fenced. An active v2 term
     // becomes yielding and keeps its exact signal until that turn settles or its original deadline.
     void drainMatrixRuntimes(allAgents(), { holdOperations: false, reason: 'unavailable' })
@@ -19368,7 +19443,7 @@ async function start() {
   })
   powerMonitor.on('resume', () => {
     desktopServices?.resumed()
-    deviceIdentity?.resume()
+    resumeMacAccess()
     work?.wake()
     modelBootstrap?.invalidate()
     s1Reads.invalidate()
@@ -19387,7 +19462,7 @@ async function start() {
   })
   powerMonitor.on('unlock-screen', () => {
     desktopServices?.resumed()
-    deviceIdentity?.resume()
+    resumeMacAccess()
     work?.wake()
     modelBootstrap?.invalidate()
     s1Reads.invalidate()
@@ -20698,6 +20773,7 @@ async function start() {
       return readAgentDisplayOwner()
     },
     matrixDevice: () => account.sdkConfiguration(),
+    refreshToken: refreshAgentDisplayToken,
     continue: async ({ roomId, request }, transactionId) => {
       const host = hosts.get('human')
       const identity = account.identity()
@@ -20885,6 +20961,7 @@ async function start() {
 
         if (online) {
           work?.networkOnline()
+          nativeMacSsh?.networkOnline()
           modelBootstrap?.invalidate()
           s1Reads.invalidate()
           executionPolicies?.invalidateCapabilities()
@@ -21261,18 +21338,37 @@ async function start() {
       gates: () => macSourceGates(macSourcesConsentStore().read()),
       facts: accountSourceFacts,
       macs: async () => {
+        const scope = account.appScope()
         const rows = await deviceRegistryTransport(s1Call).list(AbortSignal.timeout(3_000)).catch(() => null)
+        const current = account.appScope()
+        if (!scope || !current || scope.accountKey !== current.accountKey || scope.generation !== current.generation ||
+          closing || account.sessionEnded() || account.signOutPending()) {return []}
         const enrollment = deviceIdentity?.enrollment()
+        const hubRequired = controllerHubRequired()
+        const fleetOptions = { legacySourcesRequired: hubRequired !== false }
+        const now = Date.now()
 
-        if (process.platform !== 'darwin') {return rows ? projectMacFleet(rows, undefined) : []}
+        if (process.platform !== 'darwin') {return rows ? projectMacFleet(rows, undefined, now, fleetOptions) : []}
         const presence = deviceIdentity?.presence()
-        const connected = presence?.state === 'enrolled' && presence.connection === 'status_exchanged'
+        const owner = account.identity()
+        const legacyConnected = presence?.state === 'enrolled' && presence.connection === 'status_exchanged'
+        const connected = isThisMacConnected({
+          hubRequired,
+          enrollment,
+          disconnected: !net.isOnline() || !owner || owner.userId !== enrollment?.ownerUserId || owner.deviceId !== enrollment?.matrixDeviceId ||
+            nativeMacSsh?.isPaused(),
+          legacyConnected,
+          rows,
+          workHeartbeatOnline: Boolean(enrollment?.deviceServiceId && work?.isHeartbeatOnline(enrollment.deviceServiceId)),
+          nativeSshHealthy: Boolean(enrollment?.deviceServiceId && nativeMacSsh?.isHealthy(enrollment.deviceServiceId)),
+          now
+        })
         const sources = nativeMacSourceStatus(macSourcesConsentStore().read(), accountSourceFacts().fullDisk, macLocationAccessStatus())
 
         const here = { id: enrollment?.deviceServiceId ?? macSourcesConsentStore().installationId(), name: macComputerName(), thisMac: true,
           state: !connected ? 'not_connected' as const : Object.values(sources).includes('needs_permission') ? 'needs_permission' as const : 'ready' as const, sources }
 
-        return rows ? projectMacFleet(rows, here) : [here]
+        return rows ? projectMacFleet(rows, here, now, fleetOptions) : [here]
       },
       // R1 supplies verified legacy-writer evidence. Never infer it from a gate change.
       heldOff: gate => sourceGateSync?.heldOff(gate) ?? [],
@@ -22400,7 +22496,7 @@ async function start() {
       desktopUpdate: () => desktopServices?.workUpdatesAvailable() ? desktopServices.workUpdate : undefined,
       plannedUpdate: plannedWork && {
         work: plannedWork.work ?? null,
-        selection: plannedWork.work ? stagedWorkSelection({ home: app.getPath('home'), root: stage.root, original: plannedWork }) : undefined
+        selection: plannedWork.work ? stagedWorkSelection({ home: app.getPath('home'), root: updateJournalRoot, original: plannedWork }) : undefined
       },
       safeStorage,
       ui: () => ui,
@@ -23406,7 +23502,10 @@ async function start() {
           listBlocks: (assistantId, expectedIdentity) =>
             account.assistantReachListBlocks(assistantId, AbortSignal.timeout(15_000), expectedIdentity),
           unblock: (input, expectedIdentity) =>
-            account.assistantReachUnblock(input, AbortSignal.timeout(20_000), expectedIdentity)
+            account.assistantReachUnblock(input, AbortSignal.timeout(20_000), expectedIdentity),
+          // Shell makes the room and invites the caller before it answers.
+          startContactAssistant: (input, expectedIdentity) =>
+            account.assistantReachStartContactAssistant(input, AbortSignal.timeout(30_000), expectedIdentity)
         })
       }
 
@@ -23532,6 +23631,7 @@ async function start() {
 
       if (request?.kind === 'company') {
         return handleMatrixCompanyCommand(request.companyRequest, {
+          homeserverName: companyBotHomeserver(state.identity),
           event,
           ui: ui?.webContents,
           uiUrl: UI_URL,
@@ -23594,6 +23694,95 @@ async function start() {
           currentIdentity: () => state.identity,
           updateDescription: (input, expectedIdentity) =>
             account.companyPeopleRolesUpdateDescription(input, AbortSignal.timeout(15_000), expectedIdentity)
+        })
+      }
+
+      if (request?.kind === 'company-bot-profile-read') {
+        return handleMatrixCompanyBotProfileRead(request, {
+          event,
+          ui: ui?.webContents,
+          uiUrl: UI_URL,
+          enabled: config.companyWorkspace === true,
+          closing,
+          isClosing: () => closing,
+          available: () => Boolean(config.domain && state.identity && account.appScope()),
+          currentIdentity: () => state.identity,
+          read: (companyId, expectedIdentity) =>
+            account.companyBotProfileRead(companyId, AbortSignal.timeout(15_000), expectedIdentity)
+        })
+      }
+
+      if (request?.kind === 'company-bot-profile-update') {
+        return handleMatrixCompanyBotProfileUpdate(request, {
+          event,
+          ui: ui?.webContents,
+          uiUrl: UI_URL,
+          enabled: config.companyWorkspace === true,
+          closing,
+          isClosing: () => closing,
+          available: () => Boolean(config.domain && state.identity && account.appScope()),
+          currentIdentity: () => state.identity,
+          update: (input, expectedIdentity) =>
+            account.companyBotProfileUpdate(input, AbortSignal.timeout(15_000), expectedIdentity)
+        })
+      }
+
+      if (request?.kind === 'company-bot-handle-check') {
+        return handleMatrixCompanyBotHandleCheck(request, {
+          event,
+          ui: ui?.webContents,
+          uiUrl: UI_URL,
+          enabled: config.companyWorkspace === true,
+          closing,
+          isClosing: () => closing,
+          available: () => Boolean(config.domain && state.identity && account.appScope()),
+          currentIdentity: () => state.identity,
+          check: (companyId, handle, expectedIdentity) =>
+            account.companyBotHandleCheck(companyId, handle, AbortSignal.timeout(15_000), expectedIdentity)
+        })
+      }
+
+      if (request?.kind === 'company-bot-handle-set') {
+        return handleMatrixCompanyBotHandleSet(request, {
+          event,
+          ui: ui?.webContents,
+          uiUrl: UI_URL,
+          enabled: config.companyWorkspace === true,
+          closing,
+          isClosing: () => closing,
+          available: () => Boolean(config.domain && state.identity && account.appScope()),
+          currentIdentity: () => state.identity,
+          set: (input, expectedIdentity) =>
+            account.companyBotHandleSet(input, AbortSignal.timeout(15_000), expectedIdentity)
+        })
+      }
+
+      if (request?.kind === 'company-bot-preset-avatar-upload') {
+        return handleMatrixCompanyBotPresetAvatarUpload(request, {
+          event,
+          ui: ui?.webContents,
+          uiUrl: UI_URL,
+          enabled: config.companyWorkspace === true,
+          closing,
+          isClosing: () => closing,
+          available: () => Boolean(state.identity && account.appScope()),
+          currentIdentity: () => state.identity,
+          readPresetPhoto: presetId => readCompanyBotPresetPhoto(presetId),
+          uploadAvatar: photo => command({ kind: 'companyAvatarUpload', photo }, 60_000)
+        })
+      }
+
+      if (request?.kind === 'company-bot-avatar-file-upload') {
+        return handleMatrixCompanyBotAvatarFileUpload(request, {
+          event,
+          ui: ui?.webContents,
+          uiUrl: UI_URL,
+          enabled: config.companyWorkspace === true,
+          closing,
+          isClosing: () => closing,
+          available: () => Boolean(state.identity && account.appScope()),
+          currentIdentity: () => state.identity,
+          uploadAvatar: photo => command({ kind: 'companyAvatarUpload', photo }, 60_000)
         })
       }
 
@@ -28876,14 +29065,14 @@ async function start() {
       if (unconfirmedSwap) {console.warn(`[updates] first launch confirmed healthy version=${app.getVersion()} ms=${Math.round(process.uptime() * 1000)}`)}
     },
     rollBack: cause => {
-      if (unconfirmedSwap) {recordLaunchFailure(stage.root, unconfirmedSwap.toVersion, cause)}
+      if (unconfirmedSwap) {recordLaunchFailure(updateJournalRoot, unconfirmedSwap.toVersion, cause)}
       // A quit already under way (the person quit during the wait) needs no second one.
       if (!closing) {app.quit()}
     },
     unconfirmed: cause => {
       if (!unconfirmedSwap) {return}
       console.warn(`[updates] first launch not confirmed: ${cause}`)
-      recordLaunchFailure(stage.root, unconfirmedSwap.toVersion, cause)
+      recordLaunchFailure(updateJournalRoot, unconfirmedSwap.toVersion, cause)
     },
     log: line => console.warn(line)
   })
@@ -29013,6 +29202,7 @@ if (stagedRecovery === 'exiting') {
         agentComputer?.stop()
         // Quitting is not a revocation: Work's gate closes without a cutoff, then its server stops.
         const workStop = timedStop('work', () => work?.quit())
+        const sshStop = nativeMacSsh?.quit()
         ownPresence.stop()
         backgroundSweeps?.stop()
         agentHome?.service.stop()
@@ -29048,7 +29238,13 @@ if (stagedRecovery === 'exiting') {
           const steps = [
             ['lease', release], ['apps', clearNativeApps], ['brain', brainStop], ['drive', driveStop],
             ['device', deviceStop], ['work', workStop], ...jobs.map(job => ['jobs', job] as const),
-            ['sdk', timedStop('sdk', () => account ? account.close(stopSdk) : stopSdk())],
+            ['sdk', timedStop('sdk', async () => {
+              // account.close changes the generation. Give the final SSH write a bounded chance to finish first.
+              if (sshStop) {
+                await Promise.race([sshStop.catch(() => undefined), new Promise(resolve => setTimeout(resolve, 1_500).unref())])
+              }
+              return account ? account.close(stopSdk) : stopSdk()
+            })],
             ['browser', matrixConsumerBrowser.releaseConsumerPartitions()]
           ] as const satisfies readonly (readonly [MatrixTeardownStep, unknown])[]
 

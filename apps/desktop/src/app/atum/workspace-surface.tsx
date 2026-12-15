@@ -120,6 +120,13 @@ export function AtumWorkspaceSurface({
     return () => node.removeEventListener(FOCUSED_LOCAL_TAB_CLOSE_EVENT, onClose)
   }, [active, onCloseTab])
 
+  useLayoutEffect(() => {
+    if (!hidden && !bare) {
+      tablistRef.current?.querySelector('[role="tab"][aria-selected="true"]')?.parentElement
+        ?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
+    }
+  }, [activeId, hidden, bare])
+
   const onTabsKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
     const tabs = Array.from(tablistRef.current?.querySelectorAll<HTMLButtonElement>('[role="tab"]') ?? [])
     const index = tabs.indexOf(event.target as HTMLButtonElement)
@@ -292,11 +299,12 @@ export function AtumWorkspaceSurface({
           <TipSide side="left">
           <div
             aria-label={t.dm.artifact.tabsAria}
-            // Preserve user-visible identity, state and recovery behavior across connection changes.
-            className="flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto [scrollbar-width:none]"
+            className="flex min-w-0 flex-1 items-center gap-1.5"
             ref={tablistRef}
             role="tablist"
           >
+            {/* Only tabs scroll. Keep New beside the last tab until they fill the available width. */}
+            <div className="flex min-w-0 items-center gap-1.5 overflow-x-auto [scrollbar-width:none]">
             {tabs.map(tab => {
               const title = tab.title
               const selected = tab.id === active?.id
@@ -342,6 +350,7 @@ export function AtumWorkspaceSurface({
                 </div>
               )
             })}
+            </div>
             {onAdd && (
               <Tip label={t.atum.workspace.launcherAdd}>
                 <button

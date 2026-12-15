@@ -64,6 +64,7 @@ import type { MatrixCloudAccessReason } from './matrix-cloud-access'
 import type { MatrixCompanyAvatarPhoto, MatrixCompanyBridge } from './matrix-company'
 import type { MatrixCompanyActivityItem } from './matrix-company-activity'
 import type { MatrixCompanyAISdkCommand } from './matrix-company-ai-sdk'
+import type { MatrixCompanyBotProfileBridge } from './matrix-company-bot-profile'
 import type { MatrixCompanyChannelRoomCommand } from './matrix-company-channel-room'
 import type { MatrixCompanyFileSdkCommand } from './matrix-company-files'
 import type { MatrixCompanyPeopleRolesBridge } from './matrix-company-people-roles'
@@ -159,6 +160,7 @@ import type {
   MatrixVideoConsentStatus
 } from './matrix-video-consent'
 import type { MatrixVoiceBridge } from './matrix-voice'
+import type { MatrixVoiceTranscript } from './matrix-voice-transcript'
 import type { MatrixWalletBridge, MatrixWalletState } from './matrix-wallet'
 import type { MatrixWindowAppearance, MatrixWindowFacts, MatrixWindowMode } from './matrix-window'
 import type { MatrixWindowFailureDiagnostic } from './matrix-window-failure'
@@ -551,6 +553,9 @@ export interface MatrixMessage {
   transactionId?: string
   attachment: boolean
   rich?: MatrixRichMessage
+  /** Winning `atum.voice-transcript/1` sidecar notice attached to an `m.audio` message.
+   * Display only; plain text (never Markdown or HTML). */
+  voiceTranscript?: MatrixVoiceTranscript
   /** Strict company-Drive reference; display/routing hint only, native re-reads the event. */
   companyFile?: true
   /** The file's size from its own event, when it says (display only). */
@@ -2460,6 +2465,8 @@ export interface MatrixUiBridge {
   companyDesktop?: unknown
   /** Team Space People & Roles v1 (`GET .../people-roles`, `PATCH .../people/{memberRef}/description`). */
   companyPeopleRoles?: MatrixCompanyPeopleRolesBridge
+  /** Canonical owner-managed company bot profile (`atum.company-bot-profile/1`). */
+  companyBotProfile?: MatrixCompanyBotProfileBridge
   googleConnections?: MatrixGoogleConnectionBridge
   aliases?: MatrixAliasBridge
   /** REQ-AGENT-INCOGNITO-01 (`atum.chat-memory/1`): per-chat memory pause control and §9.2 send authority. */

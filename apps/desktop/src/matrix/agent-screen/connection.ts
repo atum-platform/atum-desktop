@@ -17,8 +17,10 @@
 import type { AgentScreenStatus } from './transport'
 
 const CLOSE_CONTROL_TAKEN = 4000
-const EVICTION_WINDOW_MS = 10_000
+const CLOSE_AUTH_EXPIRED = 4401
+const RAPID_RECONNECT_MS = 10_000
 const MAX_RAPID_EVICTIONS = 3
+const MAX_AUTH_RETRIES = 2
 
 export type AgentScreenProblem = 'stream_lost' | 'control_moved' | 'unavailable' | 'owner_only'
 
@@ -31,6 +33,7 @@ export interface AgentScreenState {
   taking: boolean
   evicted: boolean
   rapidEvictions: number
+  authRetries: number
   dialedAt: number
   problem: AgentScreenProblem | null
 }
@@ -44,6 +47,7 @@ export const AGENT_SCREEN_INITIAL: AgentScreenState = {
   taking: false,
   evicted: false,
   rapidEvictions: 0,
+  authRetries: 0,
   dialedAt: 0,
   problem: null
 }
@@ -57,7 +61,7 @@ export type AgentScreenEvent =
   | { type: 'disconnected'; code: number; clean: boolean; at: number }
   | { type: 'take' }
   | { type: 'hand_back' }
-  | { type: 'handed_back'; status: AgentScreenStatus }
+  | { type: 'handed_back'; status: AgentScreenStatus; keepLive?: boolean }
   | { type: 'failed'; problem: AgentScreenProblem }
 
 export function agentScreenInputEnabled(state: AgentScreenState): boolean {
@@ -92,15 +96,32 @@ export function agentScreenReduce(state: AgentScreenState, event: AgentScreenEve
         ...state,
         conn: 'attaching',
         problem: null,
-        rapidEvictions: event.manual ? 0 : state.rapidEvictions
+        rapidEvictions: event.manual ? 0 : state.rapidEvictions,
+        authRetries: event.manual ? 0 : state.authRetries
       }
     case 'minted':
       return { ...state, status: event.status, sessionId: event.sessionId, mode: event.mode, taking: false, dialedAt: event.at }
     case 'connected':
       return state.conn === 'attaching' ? { ...state, conn: 'live', evicted: false } : state
     case 'disconnected': {
+      if (state.handingBack) {
+        return { ...state, conn: 'idle', mode: 'watch' }
+      }
+      if (event.code === CLOSE_AUTH_EXPIRED) {
+        // A successful handshake followed by an immediate refusal is still a retry.
+        const stable = state.conn === 'live' && event.at - state.dialedAt >= RAPID_RECONNECT_MS
+        const authRetries = stable ? 1 : state.authRetries + 1
+        // Dropping sessionId means this viewer no longer owns an active control session;
+        // preserve holder='human' if set so the pane exposes force-release instead of dead-ending.
+        const status = state.status ? { ...state.status, viewerHasControl: false } : null
+
+        // Expired MAS token: clear the old session and auto-reconnect with a fresh token/session.
+        return authRetries <= MAX_AUTH_RETRIES
+          ? { ...state, status, sessionId: undefined, conn: 'idle', mode: 'watch', authRetries, problem: null }
+          : { ...state, status, sessionId: undefined, conn: 'error', mode: 'watch', authRetries, problem: 'stream_lost' }
+      }
       if (event.code === CLOSE_CONTROL_TAKEN) {
-        const rapidEvictions = event.at - state.dialedAt < EVICTION_WINDOW_MS ? state.rapidEvictions + 1 : 1
+        const rapidEvictions = event.at - state.dialedAt < RAPID_RECONNECT_MS ? state.rapidEvictions + 1 : 1
         const status = state.status && { ...state.status, holder: 'human' as const, viewerHasControl: false }
 
         return rapidEvictions > MAX_RAPID_EVICTIONS
@@ -114,8 +135,20 @@ export function agentScreenReduce(state: AgentScreenState, event: AgentScreenEve
       return { ...state, taking: true, problem: null }
     case 'hand_back':
       return { ...state, handingBack: true, problem: null }
-    case 'handed_back':
-      return { ...state, status: event.status, conn: 'idle', handingBack: false, problem: null }
+    case 'handed_back': {
+      // On release/handback the controller keeps the RFB socket open and downgrades it in place
+      // to view-only: keep conn 'live' when the stream is still open for 0ms, zero-flash handback.
+      const keepLive = Boolean(event.keepLive && state.conn === 'live' && event.status.running)
+
+      return {
+        ...state,
+        status: event.status,
+        mode: 'watch',
+        conn: keepLive ? 'live' : 'idle',
+        handingBack: false,
+        problem: null
+      }
+    }
     case 'failed':
       return { ...state, taking: false, handingBack: false, conn: 'error', problem: event.problem }
   }

@@ -95,6 +95,12 @@ function fixture() {
   }
 }
 
+it('rejects a transcript carrier before projecting away its marker on invocation read-back', async () => {
+  const f = fixture()
+  f.replace({ msgtype: 'm.text', body: 'Hidden', 'io.atum.voice_transcript': null })
+  await expect(readMatrixInvocation(f.client, f.target)).rejects.toThrow('matrix_invocation_invalid')
+})
+
 it('uses the bounded missing-session retry in the live invocation reader', async () => {
   vi.useFakeTimers()
   const f = fixture()

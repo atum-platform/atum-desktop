@@ -17,7 +17,6 @@ import { atumManagedReadyAction, Intro } from './intro'
 const CHIPS = {
   summarize: 'Tóm tắt tài liệu này giúp mình.',
   openFile: 'Mở một tệp trên máy',
-  moon: 'Mở Moon xem lá số',
   today: 'Hôm nay mình nên tập trung vào việc gì?'
 }
 

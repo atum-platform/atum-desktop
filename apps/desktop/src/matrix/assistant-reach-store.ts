@@ -16,6 +16,8 @@ import {
   type MatrixAssistantReachBridge
 } from '../../shared/matrix-assistant-reach'
 
+import { agentRuntimePrincipal } from './agent-runtime-principal'
+
 /**
  * D2 renderer state for one owned assistant's contacts reach (Platform #1220 & #1229).
  *
@@ -65,7 +67,7 @@ export function assistantReachReadOutcome(failure: AssistantReachFailure): 'hidd
 // Shell forwards the route's [assistantId] directly as p_agent (assistants.principal).
 // The separate roster record ID only indicates an owner-authorized platform record.
 export function reachAgentPrincipal(agent: MatrixAgentView | undefined): string | undefined {
-  return isValidAssistantReachAssistantId(agent?.assistantId) ? agent?.principal : undefined
+  return agentRuntimePrincipal(agent)
 }
 
 export interface UseAssistantReach {

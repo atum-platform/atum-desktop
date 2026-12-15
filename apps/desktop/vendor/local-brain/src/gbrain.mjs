@@ -87,15 +87,25 @@ export class GbrainToolError extends Error {
   }
 }
 
-async function gbrainCli(binary, paths, args, { timeoutMs = 120_000 } = {}) {
+async function gbrainCli(binary, paths, args, { timeoutMs = 120_000, signal, killSignal = 'SIGTERM' } = {}) {
   const invocation = sandboxed(binary, args);
-  const { stdout, stderr } = await run(invocation.command, invocation.args, {
+  signal?.throwIfAborted();
+  const operation = run(invocation.command, invocation.args, {
     cwd: paths.gbrainHome,
     env: gbrainEnvironment(paths),
     timeout: timeoutMs,
+    killSignal,
     maxBuffer: 16 * 1024 * 1024,
   });
-  return { stdout, stderr };
+  // Node 24 execFile's signal option rejects on abort before the process has
+  // exited. Kill the one-shot client directly and wait for its pipes to close.
+  const abort = () => operation.child.kill('SIGKILL');
+  signal?.addEventListener('abort', abort, { once: true });
+  try {
+    return await operation;
+  } finally {
+    signal?.removeEventListener('abort', abort);
+  }
 }
 
 function compareTags(left, right) {
@@ -172,6 +182,7 @@ export class GbrainServer {
   #child = null;
   #peer = null;
   #exit = null;
+  #cliOwner = null;
   #onExit;
   #log;
   info = null;
@@ -195,7 +206,10 @@ export class GbrainServer {
 
   async start({ timeoutMs = 60_000 } = {}) {
     const began = performance.now();
-    const invocation = sandboxed(this.#binary, ['serve']);
+    // `--fail-fast` (garrytan/gbrain@dc6d6dab `src/core/serve-fail-fast.ts`): exit non-zero
+    // with a classified error envelope on PGLite lock contention or DB unavailability instead
+    // of silently staying up in F4 status-only mode.
+    const invocation = sandboxed(this.#binary, ['serve', '--fail-fast']);
     this.sandboxed = invocation.sandboxed;
     const child = spawn(invocation.command, invocation.args, {
       cwd: this.#paths.gbrainHome,
@@ -213,6 +227,7 @@ export class GbrainServer {
       const done = (exit) => {
         if (this.#exit !== null) return; // 'error' and 'exit' can both fire
         this.#exit = exit;
+        this.#cliOwner?.abort();
         this.#peer?.close();
         resolve(exit);
         if (!starting) this.#onExit(exit);
@@ -247,6 +262,7 @@ export class GbrainServer {
       starting = false;
     }
     this.#peer.notify('notifications/initialized', {});
+    this.#cliOwner = new AbortController();
     this.info = { server: init.serverInfo, protocolVersion: init.protocolVersion };
     this.startedInMs = Math.round(performance.now() - began);
     return this.info;
@@ -269,9 +285,49 @@ export class GbrainServer {
     return parsed;
   }
 
+  /**
+   * Call one trusted-local CLI operation (`gbrain call <tool> <json>`) routed through
+   * this running `gbrain serve` over its 0600 local persistence Unix socket. Required in
+   * GBrain v0.60.843.0+ for trusted-local-only mutations like `delete_page({ purge: true })`
+   * (`src/core/persistence/purge-params.ts:18-23`, `src/commands/call.ts:81`,
+   * `src/core/persistence/provider.ts:108-111`), which MCP refuses with `permission_denied`.
+   * Runs inside the same Seatbelt sandbox and isolated environment as `gbrain serve`.
+   */
+  async callLocalCli(tool, args = {}, { timeoutMs = 30_000 } = {}) {
+    const signal = this.#cliOwner?.signal;
+    if (!this.running || !signal || signal.aborted) throw new GbrainToolError(tool, 'unavailable', 'gbrain serve is not ready');
+    try {
+      const { stdout } = await gbrainCli(this.#binary, this.#paths, ['call', tool, JSON.stringify(args)], { timeoutMs, signal, killSignal: 'SIGKILL' });
+      signal.throwIfAborted();
+      // The CLI writes one JSON document and sends warnings to stderr. Mixed
+      // output is ambiguous and must never acknowledge a withdrawal.
+      return JSON.parse(stdout);
+    } catch (error) {
+      if (signal.aborted || error?.signal || error?.killed || !Number.isInteger(error?.code)) {
+        throw new GbrainToolError(tool, 'unavailable', 'CLI interrupted or returned invalid output');
+      }
+      let parsed = null;
+      const rawStdout = String(error?.stdout ?? '').trim();
+      if (rawStdout) {
+        try {
+          parsed = JSON.parse(rawStdout);
+        } catch {
+          parsed = null;
+        }
+      }
+      if (parsed && typeof parsed === 'object') {
+        const code = typeof parsed.code === 'string' ? parsed.code : (typeof parsed.error === 'string' ? parsed.error : 'error');
+        const message = typeof parsed.message === 'string' ? parsed.message : rawStdout.slice(0, 500);
+        throw new GbrainToolError(tool, code, message, parsed);
+      }
+      throw new GbrainToolError(tool, 'unavailable', String(error?.stderr || error?.message || error).slice(0, 500));
+    }
+  }
+
   async stop({ timeoutMs = 10_000 } = {}) {
     const child = this.#child;
     if (!child || this.#exit !== null) return this.#exit;
+    this.#cliOwner?.abort();
     child.stdin.end(); // gbrain serve shuts down cleanly on stdin EOF
     const timer = setTimeout(() => child.kill('SIGTERM'), timeoutMs);
     const killer = setTimeout(() => child.kill('SIGKILL'), timeoutMs * 2);

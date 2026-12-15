@@ -339,6 +339,25 @@ describe('thread attention', () => {
     expect(f.setRoomAccountData).not.toHaveBeenCalled()
   })
 
+  it('ignores a malformed transcript thread mention for auto-follow, replies and unread counts', async () => {
+    const f = fixture()
+    const root = event(EventType.RoomMessage, LINH, { msgtype: 'm.text', body: 'Root' }, '$root', 10)
+    const reply = event(EventType.RoomMessage, LINH, {
+      msgtype: 'm.text', body: 'Hidden', 'm.mentions': { user_ids: [OWNER] },
+      'm.relates_to': { rel_type: RelationType.Thread, event_id: '$root' }, 'io.atum.voice_transcript': null
+    }, '$hidden', 20)
+    reply.setPushDetails({ notify: true, tweaks: { highlight: true } })
+    vi.spyOn(f.room, 'hasUserReadEvent').mockReturnValue(false)
+    vi.spyOn(f.room, 'getThreads').mockReturnValue([{
+      id: '$root', rootEvent: root, events: [root, reply], length: 1, replyToEvent: reply, hasCurrentUserParticipated: false
+    }] as never)
+    vi.spyOn(f.room, 'getThreadUnreadNotificationCount').mockReturnValue(1)
+    await expect(followMatrixThreadOnMention(f.client, f.room, reply)).resolves.toBe(false)
+    expect(matrixThreads(f.room, OWNER, value => matrixMessage(value, OWNER, new Set(), f.room))).toMatchObject([
+      { followed: false, unread: false, highlights: 0, replyCount: 0, replies: [], lastActivityAt: 10 }
+    ])
+  })
+
   it('projects bounded replies, participants, unread state and manual unfollow precedence', () => {
     const f = fixture()
     const root = event(EventType.RoomMessage, LINH, { msgtype: 'm.text', body: 'Root' }, '$root', 10)

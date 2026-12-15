@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import type { EventEmitter } from 'node:events'
 import path from 'node:path'
 
@@ -11,7 +12,7 @@ import {
   ElectronUpdaterDownloadUpdateError,
   ElectronUpdaterQuitAndInstallError
 } from '../../vendor/t3-updates/apps/desktop/src/electron/ElectronUpdater'
-import { rawFsPromises } from '../atum-staged-swap/raw-fs'
+import { rawFs, rawFsPromises } from '../atum-staged-swap/raw-fs'
 import type { StagedSwap } from '../atum-staged-swap/stage'
 
 const PREPARING_PROGRESS = Symbol('atum-preparing-progress')
@@ -167,12 +168,61 @@ async function purgePendingUpdateCache(
   }
 }
 
+export interface RestartRecovery {
+  version: string
+  cancelled: boolean
+  downloading: boolean
+}
+
+function isMissingFileError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') {return false}
+  const code = (error as NodeJS.ErrnoException).code
+
+  return code === 'ENOENT' || code === 'ENOTDIR'
+}
+
+/** A cached path may have been redirected since electron-updater verified the transfer. */
+async function validatePendingZip(updater: MacUpdater, file: string): Promise<boolean> {
+  const helper = await resolveDownloadHelper(updater)
+
+  if (!helper?.cacheDir) {return false}
+  const pending = path.join(helper.cacheDir, 'pending')
+
+  if (path.dirname(file) !== pending || !file.endsWith('.zip')) {throw new Error('Invalid update archive path')}
+  try {
+    for (const directory of [helper.cacheDir, pending]) {
+      if (!(await rawFsPromises.lstat(directory)).isDirectory()) {throw new Error('Invalid update cache directory')}
+    }
+    const stat = await rawFsPromises.lstat(file)
+    const parent = await rawFsPromises.realpath(pending)
+
+    if (!stat.isFile() || stat.nlink !== 1 || await rawFsPromises.realpath(file) !== path.join(parent, path.basename(file))) {
+      throw new Error('Invalid update archive path')
+    }
+
+    return true
+  } catch (error) {
+    if (isMissingFileError(error)) {return false}
+    throw error
+  }
+}
+
+async function archiveMatches(file: string, sha512: string): Promise<boolean> {
+  const digest = createHash('sha512')
+  const handle = await rawFsPromises.open(file, rawFs.constants.O_RDONLY | rawFs.constants.O_NOFOLLOW)
+
+  for await (const bytes of handle.createReadStream()) {digest.update(bytes)}
+
+  return digest.digest(/^[a-f0-9]{128}$/iu.test(sha512) ? 'hex' : 'base64') === sha512
+}
+
 /** Stock Mac transfer and cache handling, with the Squirrel proxy seam replaced. */
 export function createMacUpdatePort(options: {
-  stage: Pick<StagedSwap, 'prepare'> & Partial<Pick<StagedSwap, 'root'>>
+  stage: Pick<StagedSwap, 'prepare'> & Partial<Pick<StagedSwap, 'root' | 'legacyRoot'>>
   install: () => Promise<void>
   developmentConfigPath?: string
   checkedOffer: (version: string | null) => void
+  recovery?: () => RestartRecovery | undefined
   log?: (line: string) => void
 }) {
   // The npm package declares this implementation method private. It is invoked by
@@ -190,17 +240,29 @@ export function createMacUpdatePort(options: {
   void removeStaleDifferentialCache(updater, undefined, options.log)
 
   const events = updater as unknown as EventEmitter
+  let lastDownloaded: { version: string; downloadedFile: string; sha512?: string } | null = null
+  let recoveringVersion: string | undefined
+
+  const emitPreparing = () => {
+    events.emit('download-progress', {
+      percent: 100,
+      transferred: 0,
+      total: 0,
+      bytesPerSecond: 0,
+      [PREPARING_PROGRESS]: true
+    })
+  }
 
   Object.defineProperty(updater, 'updateDownloaded', {
-    value: async (_zipFileInfo: unknown, event: UpdateDownloadedEvent) => {
+    value: async (zipFileInfo: { info?: { sha512?: string } }, event: UpdateDownloadedEvent) => {
+      if (recoveringVersion && event.version !== recoveringVersion) {
+        throw new Error('The requested update is no longer available.')
+      }
       // Cached ZIPs emit zero HTTP download-progress events; immediately signal 100% so the UI shows Preparing.
-      events.emit('download-progress', {
-        percent: 100,
-        transferred: 0,
-        total: 0,
-        bytesPerSecond: 0,
-        [PREPARING_PROGRESS]: true
-      })
+      emitPreparing()
+      if (await resolveDownloadHelper(updater) && !await validatePendingZip(updater, event.downloadedFile)) {
+        throw new Error('The pending update archive is missing.')
+      }
       await removeStaleDifferentialCache(updater, event.downloadedFile, options.log)
       try {
         await options.stage.prepare(event.downloadedFile, event.version)
@@ -210,11 +272,63 @@ export function createMacUpdatePort(options: {
         }
         throw error
       }
+      lastDownloaded = { version: event.version, downloadedFile: event.downloadedFile, sha512: zipFileInfo.info?.sha512 }
       events.emit('update-downloaded', event)
     }
   })
   // Bus gets an error handler before the first Electron operation.
   events.on('error', () => undefined)
+
+  const performDownloadOrLocalRestage = async (): Promise<void> => {
+    const recovery = options.recovery?.()
+
+    if (!recovery) {
+      await updater.downloadUpdate()
+
+      return
+    }
+
+    // A ready state always came through updateDownloaded in this process. Never select
+    // a different file named by writable update-info.json. The stage verifies the
+    // exact version, signing identity, notarization and seal again before publishing.
+    const local = lastDownloaded
+
+    if (local?.version === recovery.version && await validatePendingZip(updater, local.downloadedFile)) {
+      emitPreparing()
+      const file = local.downloadedFile
+
+      try {
+        // electron-updater checks only existence for an in-process cache hit.
+        if (local.sha512 && !await archiveMatches(file, local.sha512)) {
+          throw new Error('Update archive checksum mismatch')
+        }
+        await options.stage.prepare(file, recovery.version)
+        events.emit('update-downloaded', { version: recovery.version, downloadedFile: file })
+
+        return
+      } catch (error) {
+        const missing = isMissingFileError(error) && (error as NodeJS.ErrnoException).path === file
+        const corrupt = isCorruptArchiveError(error) || (error instanceof Error && error.message === 'Update archive checksum mismatch')
+
+        if (!missing && !corrupt) {throw error}
+        if (corrupt) {
+          await purgePendingUpdateCache(updater, file, options.log)
+          if (await validatePendingZip(updater, file)) {throw error}
+        }
+      }
+    }
+
+    // One ordinary transfer under the same reservation. Restart already refreshed the feed.
+    if (recovery.cancelled) {throw new Error('Update download cancelled')}
+    recovery.downloading = true
+    recoveringVersion = recovery.version
+    lastDownloaded = null
+    try {
+      await updater.downloadUpdate()
+    } finally {
+      recoveringVersion = undefined
+    }
+  }
 
   return ElectronUpdater.of({
     setFeedURL: feed => Effect.sync(() => updater.setFeedURL(feed)),
@@ -228,12 +342,13 @@ export function createMacUpdatePort(options: {
     setAllowDowngrade: () => Effect.sync(() => {updater.allowDowngrade = false}),
     setFullChangelog: value => Effect.sync(() => {updater.fullChangelog = value}),
     setDisableDifferentialDownload: () => Effect.sync(() => {updater.disableDifferentialDownload = true}),
-    checkForUpdates: Effect.suspend(() => Effect.tryPromise({
+    // Both the recovery download and its final admission stay on the offer checked at Restart.
+    checkForUpdates: Effect.suspend(() => options.recovery?.() ? Effect.void : Effect.tryPromise({
       try: () => updater.checkForUpdates(),
       catch: cause => new ElectronUpdaterCheckForUpdatesError({ channel: updater.channel, cause })
     }).pipe(Effect.asVoid)),
     downloadUpdate: Effect.suspend(() => Effect.tryPromise({
-      try: () => updater.downloadUpdate(),
+      try: () => performDownloadOrLocalRestage(),
       catch: cause => new ElectronUpdaterDownloadUpdateError({ channel: updater.channel, cause })
     }).pipe(Effect.asVoid)),
     quitAndInstall: ({ isSilent, isForceRunAfter }) => Effect.tryPromise({

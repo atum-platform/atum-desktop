@@ -22,7 +22,7 @@ import { computerRoom, computerTarget } from '../../shared/matrix-agent-computer
 import { computerCopy } from '../../shared/matrix-agent-computer-copy'
 import type { MatrixDrivePreview, MatrixDriveRow } from '../../shared/matrix-drive'
 
-import { MatrixAgentDesk, MatrixAgentDeskFace } from './agent-desk'
+import { MatrixAgentDeskFace } from './agent-desk'
 import { matrixAgentDeskAgent } from './agent-desk-model'
 import { MatrixAgentComputerPane } from './agent-screen/computer'
 import type { AgentScreenTransport } from './agent-screen/transport'
@@ -31,6 +31,7 @@ import { directAppBot } from './app-bots/direct-app'
 import { AppBotPanel } from './app-bots/panel'
 import { APP_PANEL_MIN_WIDTH, fitAppPanelWidth, MIN_CHAT_WIDTH_BESIDE_PANEL, readAppPanelWidth, saveAppPanelWidth } from './app-bots/panel-width'
 import type { AppBotRouteRequest } from './app-bots/route-request'
+import { MatrixAgentPanel, type MatrixAgentPanelFocus } from './assistant-info-panel'
 import { registerBrowserUpdateCheckpoint, saveBrowserUpdate, takeBrowserUpdate } from './browser-update-checkpoint'
 import { useMatrixCopy } from './copy'
 import { MatrixDocumentStatus, useDocumentCopy } from './document-link'
@@ -38,6 +39,7 @@ import { formatDriveSize } from './drive'
 import { matrixDriveCopy } from './drive-copy'
 import { $matrixDrivePdfLease } from './drive-finder'
 import { matrixAgentTyping } from './local-turns'
+import { roomAgentActivity, snapshotForRoom } from './room-agent'
 import { matrixRosterAgentName } from './roster-model'
 import { MatrixTerminalPane, useMatrixTerminalRead } from './terminal'
 import { registerMatrixDocumentDetach, runMatrixDocumentAction } from './text-document-actions'
@@ -76,9 +78,14 @@ export interface MatrixDrivePreviewRequest extends MatrixDriveRow {
 interface MatrixWorkbenchTabState {
   browsers: ConsumerBrowserTab[]
   scope: string
+  deskRequest?: number
   documentOpen: boolean
   /** Only Watch opens Computer. A replacement agent never inherits an open tab. */
   screenBinding?: string
+  /** Preserved across onScreenRequestConsumed so a fresh Screen pane honors 1-click Take control. */
+  screenTakeSerial?: number
+  /** Bumped when opening Computer from the Agent Card / Desk so Browser opens immediately. */
+  screenBrowserSerial?: number
   selected: MatrixWorkbenchSelection
 }
 
@@ -169,8 +176,13 @@ export function MatrixWorkbench({
   onBrowserUpdateRestored,
   documentRequest,
   deskRequest,
+  agentFocus,
   screenRequest,
+  screenRunning,
+  screenTakeRequest,
+  screenPreferBrowser,
   onScreenRequestConsumed,
+  onScreenActiveChange,
   screenTransport,
   browserRequest,
   terminalRequest,
@@ -205,12 +217,23 @@ export function MatrixWorkbench({
   onAppRouteRequestConsumed?(serial: number): void
   /** Parent increments this from an explicit “show linked document” action. */
   documentRequest?: number
-  /** Bumped by the chat's Watch: bring the agent's own tab to the front. */
+  /** Bumped by the chat's Watch or its panel toggle: bring the agent's own tab to the front. */
   deskRequest?: number
+  /** The agent's tab opened for a field: its name to rename, or its routines. */
+  agentFocus?: MatrixAgentPanelFocus
   /** Bumped only by the chat's Watch (on demand): open the agent's Computer tab. */
   screenRequest?: number
+  /** Whether the agent's cloud browser is currently running (opens Computer straight to Browser). */
+  screenRunning?: boolean
+  /** Bumped by a 1-click "Take control" prompt in chat to acquire control on open. */
+  screenTakeRequest?: number
+  /** Bumped when opening Computer directly to the browser (e.g. from the Agent Card). */
+  screenPreferBrowser?: boolean
   onScreenRequestConsumed?(serial: number): void
-  screenTransport?: AgentScreenTransport
+  /** Reports whether the Screen tab is currently open and visible to the user. */
+  onScreenActiveChange?(active: boolean): void
+  /** null revokes the transport. An omitted value can bridge a transient parent update. */
+  screenTransport?: AgentScreenTransport | null
   browserRequest?: { id: string; url: string; scope: string }
   terminalRequest?: { id: string; scope: string; serial: number }
   driveRequest?: MatrixDrivePreviewRequest
@@ -258,14 +281,33 @@ export function MatrixWorkbench({
   const home: MatrixWorkbenchSelection = deskAgent ? 'agent' : 'launcher'
   const deskName = deskAgent ? matrixRosterAgentName(deskAgent, t.matrixShell.assistantName) : ''
   const computer = window.atumMatrix.agentComputer
-  const screenBinding = deskAgent && room && (computer ? computerRoom(room, snapshot.identity?.userId, deskAgent) : screenTransport)
-    ? JSON.stringify([deskAgent.principal, deskAgent.userId]) : undefined
+  const [retainedScreenTransport, setRetainedScreenTransport] = useState<{
+    scope: string
+    binding: string
+    transport: AgentScreenTransport
+  } | null>(null)
+  const candidateScreenBinding = deskAgent && room ? JSON.stringify([deskAgent.principal, deskAgent.userId]) : undefined
+  const effectiveScreenTransport =
+    screenTransport ??
+    (screenTransport !== null && retainedScreenTransport?.scope === scope && retainedScreenTransport.binding === candidateScreenBinding
+      ? retainedScreenTransport.transport
+      : undefined)
+  const screenBinding =
+    deskAgent &&
+    room &&
+    (computer ? computerRoom(room, snapshot.identity?.userId, deskAgent) : effectiveScreenTransport)
+      ? candidateScreenBinding
+      : undefined
 
-  // The desk's Stop is the composer's: one hook over the same chat signals.
+  // The agent's panel reads the snapshot as this room's agent sees it, so another agent's state shows.
+  const agentView = useMemo(() => snapshotForRoom(snapshot), [snapshot])
+
+  // The panel's Stop is the composer's: one hook over the same chat signals. The room's own agent
+  // activity (room-agent.ts), so another Mac-run agent's work shows here too.
   const cloudStop = useMatrixCloudStop({
-    messages: snapshot.messages,
+    messages: agentView.messages,
     room: deskAgent ? room : undefined,
-    snapshot,
+    snapshot: agentView,
     working: Boolean(
       deskAgent &&
         room &&
@@ -274,7 +316,7 @@ export function MatrixWorkbench({
           agentId: deskAgent.userId,
           typing: snapshot.typing,
           turns: snapshot.localTurns,
-          running: snapshot.hermesActivity?.roomId === room.id && snapshot.hermesActivity.state === 'running'
+          running: roomAgentActivity(snapshot, room.id)?.state === 'running'
         })
     )
   })
@@ -353,6 +395,14 @@ export function MatrixWorkbench({
   const scopedTabState = tabState.scope === scope ? tabState : initialTabState()
   const tabOpen = scopedTabState.documentOpen && Boolean(link)
   const screenOpen = Boolean(scopedTabState.screenBinding)
+
+  useEffect(() => {
+    if (!screenOpen || screenTransport === null || candidateScreenBinding !== scopedTabState.screenBinding) {
+      setRetainedScreenTransport(null)
+    } else if (screenTransport && scopedTabState.screenBinding) {
+      setRetainedScreenTransport({ scope, binding: scopedTabState.screenBinding, transport: screenTransport })
+    }
+  }, [scope, screenOpen, screenTransport, scopedTabState.screenBinding, candidateScreenBinding])
   const browserTabs = scopedTabState.browsers
   const recents = recentState.scopeKey === recentScopeKey ? recentState.entries : []
   const scopeReady = Boolean(snapshot.identity && snapshot.roomId)
@@ -400,7 +450,11 @@ export function MatrixWorkbench({
   const activeTerminalId = scopedTabState.selected.startsWith('terminal:')
     ? scopedTabState.selected.slice('terminal:'.length) : null
 
+  // Apply a request on the first render too. Focus effects must run with a visible card,
+  // even when the panel first mounts with a linked document or another tab was selected.
+  const showDesk = Boolean(deskAgent && deskRequest && deskRequest !== scopedTabState.deskRequest)
   const selected =
+    showDesk ? 'agent' :
     activeTerminalId && !terminalTabs.some(tab => tab.id === activeTerminalId) ? home :
     scopedTabState.selected === 'drive' && !hasDrivePreview
       ? home
@@ -591,20 +645,11 @@ export function MatrixWorkbench({
     }
   }, [documentRequest, link, scope, updateScopedTabState])
 
-  const deskRequestRef = useRef(deskRequest)
-  const hasDesk = Boolean(deskAgent)
-
   useEffect(() => {
-    if (deskRequest === deskRequestRef.current) {
-      return
+    if (showDesk) {
+      updateScopedTabState(current => ({ ...current, deskRequest, selected: 'agent' }))
     }
-
-    deskRequestRef.current = deskRequest
-
-    if (hasDesk) {
-      updateScopedTabState(current => ({ ...current, selected: 'agent' }))
-    }
-  }, [deskRequest, hasDesk, updateScopedTabState])
+  }, [deskRequest, showDesk, updateScopedTabState])
 
   // Selecting an app route (from a chip, message button, or menu) must bring the app pane
   // forward even when a browser or document tab is currently selected in the workbench.
@@ -640,11 +685,34 @@ export function MatrixWorkbench({
     screenRequestRef.current = screenRequest
 
     if (screenBinding) {
-      updateScopedTabState(current => ({ ...current, screenBinding, selected: 'screen' }))
+      updateScopedTabState(current => ({
+        ...current,
+        screenBinding,
+        screenTakeSerial: screenTakeRequest,
+        ...(screenPreferBrowser || screenTakeRequest || effectiveScreenTransport
+          ? { screenBrowserSerial: (current.screenBrowserSerial ?? 0) + 1 }
+          : {}),
+        selected: 'screen'
+      }))
     }
 
     onScreenRequestConsumed?.(screenRequest)
-  }, [onScreenRequestConsumed, screenBinding, screenRequest, updateScopedTabState])
+  }, [effectiveScreenTransport, onScreenRequestConsumed, screenBinding, screenPreferBrowser, screenRequest, screenTakeRequest, updateScopedTabState])
+
+  const screenTabActive = screenOpen && selected === 'screen' && !hidden
+
+  // A fresh mount after revocation or a binding change must never replay a prior Take control.
+  useEffect(() => {
+    if (scopedTabState.screenTakeSerial && (!effectiveScreenTransport || screenBinding !== scopedTabState.screenBinding)) {
+      updateScopedTabState(current => ({ ...current, screenTakeSerial: undefined }))
+    }
+  }, [effectiveScreenTransport, screenBinding, scopedTabState.screenBinding, scopedTabState.screenTakeSerial, updateScopedTabState])
+
+  useEffect(() => {
+    onScreenActiveChange?.(screenTabActive)
+  }, [onScreenActiveChange, screenTabActive])
+
+  useEffect(() => () => onScreenActiveChange?.(false), [onScreenActiveChange])
 
   useEffect(() => onTabCountChange?.(tabCount), [onTabCountChange, tabCount])
 
@@ -653,8 +721,14 @@ export function MatrixWorkbench({
       return
     }
 
-    const escape = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && !event.defaultPrevented) {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.isComposing) {return}
+
+      // The strip handles its own shortcuts. The chat and panel body normally hold focus.
+      if (deskAgent && (event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 't') {
+        event.preventDefault()
+        updateScopedTabState(current => ({ ...current, selected: 'launcher' }))
+      } else if (event.key === 'Escape') {
         if (compact) {
           closeWorkbench()
         } else if (expanded) {
@@ -663,10 +737,10 @@ export function MatrixWorkbench({
       }
     }
 
-    window.addEventListener('keydown', escape)
+    window.addEventListener('keydown', onKeyDown)
 
-    return () => window.removeEventListener('keydown', escape)
-  }, [hidden, obstructed, compact, expanded, closeWorkbench, onExpand])
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [hidden, obstructed, compact, expanded, closeWorkbench, onExpand, deskAgent, updateScopedTabState])
 
   useEffect(() => {
     let disposed = false
@@ -785,6 +859,8 @@ export function MatrixWorkbench({
           updateScopedTabState(current => ({
             ...current,
             screenBinding: undefined,
+            screenTakeSerial: undefined,
+            screenBrowserSerial: undefined,
             selected: current.selected === 'screen' ? home : current.selected
           }))
 
@@ -898,17 +974,31 @@ export function MatrixWorkbench({
       }
     >
       <div className="flex h-full min-h-0 flex-col" data-matrix-workbench>
-        {deskAgent && room && (
+        {/* The agent's one panel, kept while the workbench shows (tab switches keep its state), gone with it. */}
+        {deskAgent && room && !hidden && (
           <div className={selected === 'agent' ? 'flex h-full min-h-0 flex-col' : 'hidden'}>
-            <MatrixAgentDesk
-              active={selected === 'agent' && !hidden}
+            <MatrixAgentPanel
+              active={selected === 'agent'}
               agent={deskAgent}
-              browser={Boolean(matrixBrowser)}
               cloudStop={cloudStop}
-              key={`${scope}:${deskAgent.principal}`}
-              onOpenBrowser={openBrowser}
+              focus={agentFocus}
+              focusRequest={agentFocus ? deskRequest : undefined}
+              key={`${snapshot.petScope ?? ''}:${scope}:${deskAgent.principal}`}
+              onClose={closeWorkbench}
+              onOpenScreen={
+                effectiveScreenTransport && screenBinding
+                  ? () =>
+                      updateScopedTabState(current => ({
+                        ...current,
+                        screenBinding,
+                        screenBrowserSerial: (current.screenBrowserSerial ?? 0) + 1,
+                        selected: 'screen'
+                      }))
+                  : undefined
+              }
               room={room}
-              snapshot={snapshot}
+              screenRunning={screenRunning}
+              snapshot={agentView}
             />
           </div>
         )}
@@ -920,10 +1010,14 @@ export function MatrixWorkbench({
               askEventId={agentScreenAskEvent(snapshot.messages, deskAgent.userId)}
               binding={{ agentPrincipal: deskAgent.principal, roomId: room.id }}
               bridge={computer}
+              browserFocusRequest={scopedTabState.screenBrowserSerial}
+              expanded={expanded}
               key={`${scope}:${deskAgent.principal}`}
               name={deskName}
+              onExpand={onExpand}
+              takeRequest={scopedTabState.screenTakeSerial}
               target={computerTarget(snapshot, deskAgent)}
-              transport={screenTransport}
+              transport={effectiveScreenTransport}
             /> : <p className="atum-screen-line" role="status">{computerCopy[locale].unavailable}</p>}
           </div>
         )}

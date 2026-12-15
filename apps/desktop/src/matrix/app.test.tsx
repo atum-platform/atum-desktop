@@ -19,6 +19,7 @@ import {
   type MatrixAgentView,
   type MatrixAppMenu,
   type MatrixHermesPrompt,
+  type MatrixMessage,
   type MatrixRoom,
   type MatrixSnapshot,
   type MatrixUiBridge
@@ -26,6 +27,7 @@ import {
 import { matrixActionCopy } from '../../shared/matrix-action-copy'
 import { computerCopy } from '../../shared/matrix-agent-computer-copy'
 import type { MatrixAgentScreenBridge } from '../../shared/matrix-agent-screen'
+import { matrixAgentScreenText } from '../../shared/matrix-agent-screen-copy'
 import type { MatrixAssistantCardsBridge } from '../../shared/matrix-assistant-card'
 import { MATRIX_ASSISTANT_ROOM_TYPE } from '../../shared/matrix-assistant-room'
 import { defaultMatrixCheckInSettings, emptyMatrixCheckInLedger } from '../../shared/matrix-check-ins'
@@ -50,9 +52,11 @@ import { activeCall, eligibleRoom, fakeCallSource } from '../calls/calls-ui.test
 
 import { $agentPlans, agentPlansKey, beginAgentPlansRead, settleAgentPlansRead } from './agent-plans-store'
 import { MatrixApp } from './app'
+import { parseBotApiMessage } from './app-bots/bot-api'
 import { $assistantCard, $assistantNameOverrides, openAssistantCard } from './assistant-card'
 import { ATUM_LINKS } from './atum-links'
 import { matrixChatCopy } from './chat-copy'
+import { chatMemoryStore } from './chat-memory-ui'
 import { matrixCheckInsCopy } from './check-ins-copy'
 import { companyPrivateCosRecipient } from './company-ai-sdk'
 import { $companyChannelOrder } from './company-chrome'
@@ -85,12 +89,20 @@ import { $matrixStoreHubRequest, $matrixStoreShelfRequest } from './store/top-up
 import { $teamSpaceIntent, type TeamSpaceHandOff } from './team-space/intents'
 import { clearCompanyPrivateCos } from './team-space/private-cos-store'
 import { runMatrixCommand } from './text-document-actions'
+import * as voiceRecording from './voice-note/recording'
 
 /** A chat's composer is named for who you write to ("Message Atum"); a thread's keeps the plain prompt. */
 const COMPOSER = /^Message /
 /** A call source for the fixture's window (MatrixRTC D3); calls are off when unset, as in production. */
 let fixtureCalls: CallExperienceSource | undefined
 const THREAD_COMPOSER = 'Reply'
+
+/** A message's options open from its "…" beside the bubble: there is no bar of buttons on hover. */
+function chooseMessageOption(message: HTMLElement, name: string) {
+  fireEvent.keyDown(message.querySelector<HTMLElement>('[data-matrix-message-more] button')!, { key: 'Enter' })
+  fireEvent.click(screen.getByRole('menuitem', { name }))
+}
+
 /** An ordinary message's own composer transaction (`MATRIX_COMPOSER_SEND_TXN`). */
 const TXN = expect.stringMatching(/^atum-m-[A-Za-z0-9-]{8,57}$/)
 
@@ -1926,7 +1938,7 @@ describe('isolated Matrix composition', () => {
     f.emit({ ...state, messages: [answer] })
     await waitFor(() => expect(window.document.querySelector('[data-matrix-message-id="$moon-answer"]')).toBeTruthy())
     const message = window.document.querySelector<HTMLElement>('[data-matrix-message-id="$moon-answer"]')!
-    fireEvent.click(within(message).getByRole('button', { name: 'Reply' }))
+    chooseMessageOption(message, 'Reply')
     await waitFor(() =>
       expect(window.document.querySelector('[data-matrix-composer-context="reply"]')?.textContent).toContain('Moon')
     )
@@ -1949,7 +1961,7 @@ describe('isolated Matrix composition', () => {
     f.emit({ ...state, messages: [answer, human] })
     await waitFor(() => expect(window.document.querySelector('[data-matrix-message-id="$linh-question"]')).toBeTruthy())
     const humanMessage = window.document.querySelector<HTMLElement>('[data-matrix-message-id="$linh-question"]')!
-    fireEvent.click(within(humanMessage).getByRole('button', { name: 'Reply' }))
+    chooseMessageOption(humanMessage, 'Reply')
     fireEvent.change(composer, { target: { value: '@Moon what do you think?' } })
     expect(await screen.findByText("Moon won't see the message you're replying to.")).toBeTruthy()
     expect(screen.getByRole('button', { name: 'Ask Moon about this' })).toBeTruthy()
@@ -1965,7 +1977,7 @@ describe('isolated Matrix composition', () => {
       )
     )
 
-    fireEvent.click(within(humanMessage).getByRole('button', { name: 'Reply' }))
+    chooseMessageOption(humanMessage, 'Reply')
     fireEvent.change(composer, { target: { value: '@Moon use this context' } })
     fireEvent.click(await screen.findByRole('button', { name: 'Ask Moon about this' }))
     expect(await screen.findByText(/Moon will see this quoted message/)).toBeTruthy()
@@ -2531,6 +2543,35 @@ describe('isolated Matrix composition', () => {
       roomId: null
     })
 
+    it('names the catalog bot in group notices and keeps an unknown notice body as ordinary text', async () => {
+      const f = fixture()
+      await screen.findByRole('button', { name: 'Continue with Google' })
+      const app = moon({ display_name: '  Luna Pro  ' })
+      const room: MatrixRoom = { id: '!group:test', name: 'Group', membership: 'join', encrypted: false }
+      const message = {
+        sender: app.bot!.user_id, body: 'Original notice', notice: true, timestamp: 1,
+        own: false, encrypted: false, decryptionFailed: false, pending: false, failed: false, attachment: false
+      }
+      const notice = { appId: app.app_id, kind: 'notice' as const, authenticated: true as const }
+      f.emit({
+        ...ready(app), roomId: room.id, rooms: [room],
+        members: [{ userId: message.sender, name: 'Room alias', membership: 'join', canRemove: false }],
+        messages: [
+          { ...message, id: '$leaving', appBot: { ...notice, code: 'direct_only_leaving', action: null } },
+          { ...message, id: '$declined', timestamp: 2, appBot: {
+            ...notice, code: 'groups_unavailable', action: { kind: 'open_bot_dm', app: app.app }
+          } },
+          // No evidence is attached for unrecognized codes.
+          { ...message, id: '$future', timestamp: 3, body: 'Future notice body' }
+        ]
+      })
+
+      expect(await screen.findByText('Luna Pro only chats one-on-one, so Luna Pro is leaving this chat. You can message Luna Pro privately anytime.')).toBeTruthy()
+      expect(screen.getByText('Luna Pro only chats one-on-one. Open a private chat with Luna Pro.')).toBeTruthy()
+      expect(screen.getByText('Future notice body').closest('[data-matrix-notice]')).toBeNull()
+      expect(screen.queryByText('Original notice')).toBeNull()
+    })
+
     it.each([
       ['matrix_app_bot_paused', 'Moon is paused for now. Try again later.'],
       ['matrix_app_bot_starting', 'Moon is starting up. Try again in a few minutes.'],
@@ -2739,6 +2780,24 @@ describe('isolated Matrix composition', () => {
     expect(bridge.sendTurn).not.toHaveBeenCalled()
     emit({ ...state, roomId: '!human:test', messages: [] })
     await waitFor(() => expect(window.document.querySelector('[data-matrix-answer-menu]')).toBeNull())
+  })
+
+  it('shows a late plain-audio transcript on the original file card without enabling downloads', async () => {
+    const { emit } = fixture()
+    await screen.findByRole('button', { name: 'Continue with Google' })
+    const state = promotedMainSnapshot()
+    const audio = {
+      id: '$plain-audio', sender: '@peer:test', body: 'memo.m4a', timestamp: 1000, own: false,
+      encrypted: true, decryptionFailed: false, pending: false, failed: false, attachment: false
+    }
+    emit({ ...state, messages: [audio] })
+    await screen.findByText('memo.m4a')
+    emit({ ...state, messages: [{
+      ...audio, voiceTranscript: { status: 'ready', text: '**Literal**', eventId: '$notice', originServerTs: 1010 }
+    }] })
+    const card = (await screen.findByText('**Literal**')).closest('[data-matrix-file-card]')
+    expect(card?.textContent).toContain('memo.m4a')
+    expect(card?.querySelectorAll('button')).toHaveLength(1)
   })
 
   it('offers the one voice-note mic beside Send in a people composer, with or without a draft', async () => {
@@ -3383,6 +3442,236 @@ describe('isolated Matrix composition', () => {
     expect(screen.queryByRole('button', { name: 'Record voice note' })).toBeNull()
   })
 
+  // Owner 2026-12-14: "the old mic button shows up and disappears repeatedly when agent starts answering".
+  // `sending` cleared at the server's acceptance, before the agent's first typing, so the mic came back for
+  // that gap and Stop took it away again. One turn now steps the mic aside exactly once.
+  it('keeps the cloud mic aside for one whole agent turn: no flash between Send, Stop, typing lapses and the answer', async () => {
+    const { emit, bridge } = fixture()
+    bridge.cloudAgent = vi.fn(async () => ({ state: 'stop_requested' as const })) as unknown as MatrixUiBridge['cloudAgent']
+    bridge.voice = { settings: vi.fn(), microphone: vi.fn(async () => false), transcribe: vi.fn(), speak: vi.fn() }
+    let accept!: (sent: { eventId: string; result: { state: 'published' } }) => void
+    bridge.sendAssistant = vi.fn(
+      () => new Promise<{ eventId: string; result: { state: 'published' } }>(resolve => (accept = resolve))
+    )
+    const sentAt = Date.now()
+    const earlier = [
+      { ...controlsState.messages[0]!, timestamp: sentAt - 10 },
+      { ...controlsState.messages[0]!, id: '$earlier-answer', sender: '@atum:test', own: false, body: 'Earlier answer', timestamp: sentAt - 5 }
+    ]
+    const question = { ...controlsState.messages[0]!, id: '$cloud-ask', body: 'Plan the trip', timestamp: sentAt }
+
+    const interim = {
+      ...question,
+      id: '$cloud-interim',
+      sender: '@atum:test',
+      own: false,
+      body: 'Checking flights first.',
+      timestamp: sentAt + 1,
+      interim: true as const
+    }
+
+    const answer = { ...question, id: '$cloud-answer', sender: '@atum:test', own: false, body: 'Here is the plan.', timestamp: sentAt + 2 }
+
+    const cloud: MatrixSnapshot = {
+      ...controlsState,
+      rooms: controlsState.rooms.map(each => ({ ...each, agentPrincipal: 'cloud-t' })),
+      messages: earlier,
+      agents: [
+        { principal: 'cloud-t', userId: '@atum:test', ready: false, isDefault: false, atumModel: true, hermes: 'unavailable', answering: 'cloud' }
+      ]
+    }
+
+    emit(cloud)
+    const composer = await screen.findByRole('textbox', { name: COMPOSER })
+    expect(await screen.findByRole('button', { name: 'Record voice note' })).toBeTruthy()
+    const mic: boolean[] = []
+    const look = () => mic.push(screen.queryByRole('button', { name: 'Record voice note' }) !== null)
+
+    fireEvent.change(composer, { target: { value: 'Plan the trip' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    await waitFor(() => expect(bridge.sendAssistant).toHaveBeenCalledOnce())
+    look()
+
+    // Record even a mount that disappears before act() returns.
+    const mounts: Node[] = []
+    const observer = new MutationObserver(records => {
+      for (const record of records) {
+        for (const node of record.addedNodes) {
+          if (node instanceof Element && (node.matches('[data-matrix-voice-note-start]') ||
+            node.querySelector('[data-matrix-voice-note-start]'))) {
+            mounts.push(node)
+          }
+        }
+      }
+    })
+    observer.observe(document.body, { childList: true, subtree: true })
+
+    // The server accepts the message; the agent has not begun yet.
+    await act(async () => accept({ eventId: '$cloud-ask', result: { state: 'published' } }))
+    await waitFor(() => expect((screen.getByRole('textbox', { name: COMPOSER }) as HTMLTextAreaElement).value).toBe(''))
+    look()
+    emit({ ...cloud, messages: [...earlier, question] })
+    look()
+
+    // Typing begins: Stop takes Send's slot.
+    emit({ ...cloud, messages: [...earlier, question], typing: ['@atum:test'] })
+    expect(await screen.findByRole('button', { name: 'Stop' })).toBeTruthy()
+    look()
+    // Typing lapses between deliveries and renews, around an interim remark.
+    emit({ ...cloud, messages: [...earlier, question], typing: [] })
+    look()
+    emit({ ...cloud, messages: [...earlier, question, interim], typing: ['@atum:test'] })
+    expect(await screen.findByText('Checking flights first.')).toBeTruthy()
+    look()
+    emit({ ...cloud, messages: [...earlier, question, interim], typing: [] })
+    look()
+    expect(screen.getByRole('button', { name: 'Stop' })).toBeTruthy()
+
+    // The answer lands: Send and the mic come back, once.
+    observer.disconnect()
+    expect(mounts).toHaveLength(0)
+    emit({ ...cloud, messages: [...earlier, question, interim, answer], typing: [] })
+    expect(await screen.findByRole('button', { name: 'Record voice note' })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Stop' })).toBeNull()
+    expect(mic).toEqual([false, false, false, false, false, false, false])
+  })
+
+  async function openCloudMic() {
+    const { emit, bridge } = fixture()
+    bridge.voice = { settings: vi.fn(), microphone: vi.fn(async () => true), transcribe: vi.fn(), speak: vi.fn() }
+    const cloud: MatrixSnapshot = {
+      ...controlsState,
+      rooms: controlsState.rooms.map(each => ({ ...each, agentPrincipal: 'cloud-t' })),
+      messages: [],
+      agents: [
+        { principal: 'cloud-t', userId: '@atum:test', ready: false, isDefault: false, atumModel: true, hermes: 'unavailable', answering: 'cloud' }
+      ]
+    }
+    const question = { ...controlsState.messages[0]!, id: '$sent', timestamp: Date.now() }
+    const answer = { ...question, id: '$answer', own: false, sender: '@atum:test', timestamp: question.timestamp + 1 }
+    const mic = () => screen.queryByRole('button', { name: 'Record voice note' })
+    const send = async (value: string) => {
+      fireEvent.change(screen.getByRole('textbox', { name: COMPOSER }), { target: { value } })
+      await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Send' })) })
+    }
+
+    emit(cloud)
+    await screen.findByRole('button', { name: 'Record voice note' })
+
+    return { bridge, emit, cloud, question, answer, mic, send }
+  }
+
+  it('releases the mic when the accepted question and its answer sync together', async () => {
+    const { emit, cloud, question, answer, mic, send } = await openCloudMic()
+    await send('Quick question')
+    expect(mic()).toBeNull()
+    emit({ ...cloud, messages: [question, answer] })
+    expect(mic()).toBeTruthy()
+  })
+
+  it('keeps the mic aside between saving an edit and the re-ask clearing its memory check', async () => {
+    const { bridge, emit, cloud, question, mic } = await openCloudMic()
+    emit({ ...cloud, messages: [{ ...question, id: '$original' }] })
+    let release!: () => void
+    const check = new Promise<void>(resolve => { release = resolve })
+    const authorize = vi.spyOn(chatMemoryStore, 'authorizeProtectedSend').mockImplementation(async ({ roomId }) => {
+      await check
+
+      return {
+        decision: 'release', accountKey: 'owner', roomId, generation: 1,
+        room: {
+          roomId, eligible: true, capability: { enforced: true }, state: 'excluded',
+          generation: 1, enforcement: 'confirmed', knowledgeBase: 'none'
+        }
+      }
+    })
+    vi.mocked(bridge.command).mockImplementation(async command => {
+      if (command.kind === 'edit') {
+        vi.spyOn(chatMemoryStore, 'needsProtectedSendGate').mockReturnValue(true)
+      }
+
+      return '$edit'
+    })
+    const box = screen.getByRole('textbox', { name: COMPOSER })
+    fireEvent.keyDown(box, { key: 'ArrowUp' })
+    await screen.findByRole('button', { name: 'Save' })
+    fireEvent.change(box, { target: { value: 'Changed question' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(authorize).toHaveBeenCalledOnce())
+    expect(bridge.sendAssistant).not.toHaveBeenCalled()
+    expect(mic()).toBeNull()
+    await act(async () => release())
+    expect(bridge.sendAssistant).toHaveBeenCalledOnce()
+    expect(mic()).toBeNull()
+  })
+
+  it('keeps the mic aside for a second send while only the first answer has synced', async () => {
+    const { bridge, emit, cloud, question, answer, mic, send } = await openCloudMic()
+    await send('First')
+    emit({ ...cloud, messages: [question] })
+    vi.mocked(bridge.sendAssistant).mockResolvedValueOnce({ eventId: '$next', result: { state: 'published' } })
+    await send('Second')
+    expect(bridge.sendAssistant).toHaveBeenCalledTimes(2)
+    emit({ ...cloud, messages: [question, answer] })
+    expect(mic()).toBeNull()
+    const next = { ...question, id: '$next', timestamp: answer.timestamp + 1 }
+    const notice = { ...answer, id: '$error', notice: true, replyTo: next.id, timestamp: next.timestamp + 1 }
+    emit({ ...cloud, messages: [question, answer, next, notice] })
+    expect(mic()).toBeTruthy()
+  })
+
+  it('leaves the mic usable after a rejected send and drops the hold on a room or account change', async () => {
+    const { bridge, emit, cloud, mic, send } = await openCloudMic()
+    vi.mocked(bridge.sendAssistant).mockRejectedValueOnce(new Error('matrix_send_failed'))
+    await send('Failed')
+    expect(bridge.sendAssistant).toHaveBeenCalledOnce()
+    expect(mic()).toBeTruthy()
+    await send('Accepted')
+    expect(mic()).toBeNull()
+    const other = { ...cloud.rooms[0]!, id: '!other:test' }
+    const switched = { ...cloud, rooms: [other], roomId: other.id }
+    emit(switched)
+    expect(mic()).toBeTruthy()
+    await send('Another')
+    expect(mic()).toBeNull()
+    emit({
+      ...switched,
+      identity: { userId: '@other:test', deviceId: 'OTHER' },
+      rooms: [{ ...other, participants: other.participants?.map(member =>
+        member.userId === '@owner:test' ? { ...member, userId: '@other:test' } : member) }]
+    })
+    expect(mic()).toBeTruthy()
+  })
+
+  it.each(['file', 'voice'])('holds the mic after an accepted %s alone and releases on a matching settled line', async kind => {
+    const { bridge, emit, cloud, mic, question, answer } = await openCloudMic()
+    vi.mocked(bridge.command).mockResolvedValue('$sent')
+    if (kind === 'file') {
+      const file = new File(['hello'], 'notes.txt')
+      Object.defineProperty(file, 'arrayBuffer', { value: async () => new TextEncoder().encode('hello').buffer })
+      fireEvent.change(screen.getByLabelText('Attach file (up to 20 MB)'), { target: { files: [file] } })
+      await waitFor(() => expect(document.querySelector('[data-matrix-staged-file]')).toBeTruthy())
+      fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    } else {
+      vi.stubGlobal('navigator', { userAgent: navigator.userAgent, mediaDevices: { getUserMedia: async () => ({}) } })
+      vi.spyOn(voiceRecording, 'startMatrixVoiceRecording').mockReturnValue({
+        cancel: vi.fn(), stop: vi.fn(), peaks: () => [],
+        result: Promise.resolve({ bytes: new Uint8Array([1]), duration: 1200, waveform: [32] })
+      })
+      fireEvent.click(mic()!)
+      fireEvent.click(await screen.findByRole('button', { name: 'Send voice note' }))
+    }
+    await waitFor(() => expect(bridge.command).toHaveBeenCalledWith(expect.objectContaining({ kind: 'attach' })))
+    await waitFor(() => expect(screen.getByRole('textbox', { name: COMPOSER })).toBeTruthy())
+    expect(document.querySelector('[data-matrix-staged-file]')).toBeNull()
+    expect(mic()).toBeNull()
+    emit({ ...cloud, messages: [{ ...question, attachment: true }, {
+      ...answer, notice: true, replyTo: question.id,
+      progress: { profile: 'atum.agent-turns/1.3', scope: 'owner_private', phase: 'settled', kind: 'settled', revision: 2 }
+    }] })
+    expect(mic()).toBeTruthy()
+  })
+
   it('stops a running cloud reply with the owner event the turn answers', async () => {
     const { emit, bridge } = fixture()
     const cloudAgent = vi.fn(async () => ({ state: 'stop_requested' as const }))
@@ -3513,6 +3802,151 @@ describe('isolated Matrix composition', () => {
 
     fireEvent.click(again)
     await waitFor(() => expect(screenTab()?.getAttribute('aria-selected')).toBe('true'))
+  })
+
+  it('offers 1-click Take control in chat when the agent waits on the screen, and never unmounts the Screen tab after Hand Back even on transient status failure', async () => {
+    const { emit, bridge } = fixture()
+    bridge.agentComputer = {
+      watch: vi.fn(async () => true), close: vi.fn(), subscribe: () => () => {}, read: async () => ({ state: 'waiting' })
+    }
+    const screenCopy = matrixAgentScreenText('en')
+    let holder: string | undefined
+    let controlRevision = 0
+    let failNextStatus = false
+
+    const request = vi.fn(async (input: Parameters<MatrixAgentScreenBridge['request']>[0]) => {
+      const req = input.request
+      if (req.op === 'status') {
+        if (failNextStatus) {
+          failNextStatus = false
+
+          return { error: 'unavailable' as const }
+        }
+
+        return {
+          running: true,
+          holder: holder ? ('human' as const) : ('agent' as const),
+          controlRevision,
+          viewerHasControl: Boolean(holder && holder === req.sessionId)
+        }
+      }
+
+      if (req.op === 'open') {
+        const sessionId = req.sessionId ?? 'session-1'
+        if (req.mode === 'control') {
+          if (holder !== sessionId) {controlRevision += 1}
+          holder = sessionId
+        }
+
+        return {
+          viewer: {
+            ticket: 'T'.repeat(43),
+            sessionId,
+            mode: req.mode,
+            binding: { ownerUserId: '@owner:test', agentPrincipal: req.agentPrincipal, computerId: 'fixture' },
+            viewerDeviceId: 'DEVICE',
+            issuedAt: 0,
+            expiresAt: 30_000
+          },
+          status: {
+            running: true,
+            holder: holder ? ('human' as const) : ('agent' as const),
+            controlRevision,
+            viewerHasControl: Boolean(holder && holder === sessionId)
+          }
+        }
+      }
+
+      if (req.op === 'handback') {
+        holder = undefined
+        controlRevision += 1
+
+        return {
+          released: true as const,
+          status: { running: true, holder: 'agent' as const, controlRevision, viewerHasControl: false },
+          continuation: { askEventId: req.askEventId, roomId: input.roomId, transactionId: 'R'.repeat(43) }
+        }
+      }
+
+      return { error: 'unavailable' as const }
+    })
+
+    bridge.agentScreen = {
+      request,
+      connect: vi.fn(async () => true),
+      send: vi.fn(),
+      acknowledge: vi.fn(),
+      disconnect: vi.fn(),
+      subscribe: vi.fn((_id, listener) => {
+        queueMicrotask(() => listener({ kind: 'open' }))
+
+        return () => {}
+      })
+    } as unknown as MatrixAgentScreenBridge
+
+    const screenTab = () => screen.queryAllByRole('tab').find(tab => tab.textContent?.includes(computerCopy.en.computer))
+    const agents: MatrixAgentView[] = [
+      { principal: 'cloud-t', userId: '@atum:test', name: 'Raymond', ready: true, isDefault: false, atumModel: true, hermes: 'ready', answering: 'cloud' }
+    ]
+    const rooms = controlsState.rooms.map(each => ({ ...each, agentPrincipal: 'cloud-t' }))
+    const agentAsk = {
+      ...controlsState.messages[0]!,
+      id: '$takeover-ask',
+      sender: '@atum:test',
+      body: 'Please finish signing in.',
+      timestamp: Date.now(),
+      own: false
+    }
+
+    // Agent paused and asked the owner to take control (no typing indicator): 1-click chat prompt appears without auto-opening Screen.
+    emit({ ...controlsState, rooms, agents, messages: [...controlsState.messages, agentAsk], typing: [] })
+    const takeBtn = await screen.findByRole('button', { name: screenCopy.takeOver })
+    expect(document.querySelector('[data-matrix-agent-screen-prompt="waiting"]')).toBeTruthy()
+    expect(screenTab()).toBeUndefined()
+
+    // 1-click Take control from chat opens the Screen tab directly and acquires control.
+    fireEvent.click(takeBtn)
+    await waitFor(() => expect(screenTab()?.getAttribute('aria-selected')).toBe('true'))
+    const handBackBtn = await screen.findByRole('button', { name: screenCopy.handBackContinue })
+    expect(document.querySelector('[data-matrix-agent-screen-prompt]')).toBeNull()
+
+    // Hand back & continue: even if the continuation turn's status probe hits a transient error, the Screen tab stays open!
+    fireEvent.click(handBackBtn)
+    await waitFor(() => expect(document.querySelector('[data-agent-screen-chip]')?.textContent).toBe(screenCopy.agentUsing('Raymond')))
+
+    failNextStatus = true
+    emit({
+      ...controlsState,
+      rooms,
+      agents,
+      messages: [
+        ...controlsState.messages,
+        agentAsk,
+        {
+          ...controlsState.messages[0]!,
+          id: '$continue-turn',
+          sender: '@owner:test',
+          body: screenCopy.continueMessage,
+          timestamp: Date.now() + 1,
+          own: true
+        }
+      ],
+      typing: ['@atum:test']
+    })
+
+    await waitFor(() => expect(failNextStatus).toBe(false))
+    expect(screenTab()?.getAttribute('aria-selected')).toBe('true')
+    expect(document.querySelector('[data-agent-screen-chip]')?.textContent).toBe(screenCopy.agentUsing('Raymond'))
+
+    // The same mounted pane must honor the next explicit request after the first was consumed.
+    fireEvent.click(screen.getByRole('button', { name: computerCopy.en.terminal }))
+    fireEvent.click(screen.getAllByRole('tab').find(tab => tab.textContent?.includes('Raymond'))!)
+    emit({ ...controlsState, rooms, agents, messages: [...controlsState.messages, { ...agentAsk, id: '$second-ask' }], typing: [] })
+    await waitFor(() => expect(document.querySelector('[data-matrix-agent-screen-prompt="waiting"]')).toBeTruthy())
+    fireEvent.click(document.querySelector('[data-matrix-agent-screen-prompt-action]')!)
+    await waitFor(() => expect(controlRevision).toBe(3))
+    expect(screen.getByRole('button', { name: computerCopy.en.browser }).getAttribute('aria-pressed')).toBe('true')
+    expect(screenTab()?.getAttribute('aria-selected')).toBe('true')
   })
 
   it('says plainly when a cloud Stop is refused, and leaves the chat usable', async () => {
@@ -3873,6 +4307,7 @@ describe('isolated Matrix composition', () => {
 
     it('clears Stopping the moment S2 sends m.typing false and the settled progress edit', async () => {
       const { emit, bridge } = fixture()
+      bridge.voice = { settings: vi.fn(), microphone: vi.fn(), transcribe: vi.fn(), speak: vi.fn() }
       bridge.cloudAgent = vi.fn(async () => ({ state: 'stop_requested' as const })) as unknown as MatrixUiBridge['cloudAgent']
 
       emit(cloud)
@@ -3887,6 +4322,7 @@ describe('isolated Matrix composition', () => {
 
       emit({ ...cloud, typing: [], messages: [question, settled] })
       await waitFor(() => expect(screen.queryByRole('button', { name: /^Stop/u })).toBeNull())
+      expect(screen.getByRole('button', { name: 'Record voice note' })).toBeTruthy()
       expect(screen.queryByText(refusedCopy)).toBeNull()
       expect(screen.getByRole('button', { name: 'Send' })).toBeTruthy()
     })
@@ -5825,6 +6261,11 @@ describe('isolated Matrix composition', () => {
     expect(panel.querySelector('[data-assistant-card-message]')).toBeNull()
     // The primary is never retired, here or in the sheet: no Delete row.
     expect(panel.querySelector('[data-assistant-card-delete]')).toBeNull()
+    // Owner 2026-12-14: one agent panel, in the side panel's tab strip with + beside the agent's tab.
+    expect(window.document.querySelectorAll('[data-matrix-assistant-info]')).toHaveLength(1)
+    const strip = () => window.document.querySelector<HTMLElement>('[data-atum-workspace-tabbar]')!
+    expect(within(strip()).getAllByRole('tab')[0]?.getAttribute('aria-selected')).toBe('true')
+    expect(strip().querySelector('[data-atum-workspace-add]')).toBeTruthy()
 
     fireEvent.click(screen.getByRole('button', { name: 'Close workspace' }))
     await waitFor(() => expect(window.document.querySelector('[data-matrix-assistant-info]')).toBeNull())
@@ -5832,6 +6273,63 @@ describe('isolated Matrix composition', () => {
 
     fireEvent.click(await screen.findByRole('button', { name: 'Show right panel' }))
     await waitFor(() => expect(window.document.querySelector('[data-matrix-assistant-info="main-a"]')).toBeTruthy())
+    expect(strip().querySelector('[data-atum-workspace-add]')).toBeTruthy()
+
+    // + opens a new tab beside the agent's; its tab brings the same one panel back.
+    fireEvent.click(strip().querySelector<HTMLElement>('[data-atum-workspace-add]')!)
+    await waitFor(() => expect(within(strip()).getAllByRole('tab')).toHaveLength(2))
+    expect(within(strip()).getAllByRole('tab')[1]?.getAttribute('aria-selected')).toBe('true')
+    fireEvent.click(within(strip()).getAllByRole('tab')[0]!)
+    await waitFor(() => expect(within(strip()).getAllByRole('tab')[0]?.getAttribute('aria-selected')).toBe('true'))
+    expect(window.document.querySelectorAll('[data-matrix-assistant-info="main-a"]')).toHaveLength(1)
+  })
+
+  it('opens on the agent beside a linked document and honours each repeated field request from other tabs', async () => {
+    setMatrixRightPanel('chat', true)
+    const { emit, bridge } = fixture()
+    Object.assign(bridge, {
+      assistants: { read: async (principal: string) => ({
+        ok: true, card: { principal, displayName: 'Ari', isDefault: true, skills: [], soul: '', identityRevision: 1, definitionRevision: 1 }
+      }) },
+      routines: { read: async () => ({ ok: true, snapshot: { routines: [], legacyState: 'clear' } }) }
+    })
+    emit({
+      ...controlsState,
+      linkedDocument: { name: 'notes.txt', state: 'linked', revision: '1' },
+      rooms: controlsState.rooms.map(each => ({ ...each, agentPrincipal: 'main-a' })),
+      agents: [
+        { principal: 'main-a', name: 'Ari', userId: '@atum:test', ready: true, isDefault: true, atumModel: true, hermes: 'ready', answering: 'cloud' }
+      ]
+    } as MatrixSnapshot)
+
+    const agent = () => screen.getByRole('tab', { name: 'Ari' })
+    const documentTab = () => screen.getByRole('tab', { name: 'notes.txt' })
+    const request = (focus: 'name' | 'routines') => act(() => openAssistantCard({ kind: 'agent', principal: 'main-a', focus }))
+    await waitFor(() => expect(agent().getAttribute('aria-selected')).toBe('true'))
+    for (const modifier of [{ metaKey: true }, { ctrlKey: true }]) {
+      fireEvent.click(documentTab())
+      fireEvent.keyDown(window, { key: 't', ...modifier })
+      expect(screen.getByRole('tab', { name: 'New tab' }).getAttribute('aria-selected')).toBe('true')
+      request('name')
+      await waitFor(() => expect(window.document.activeElement?.matches('.atum-card-header input')).toBe(true))
+      fireEvent.keyDown(window.document.activeElement!, { key: 'Escape' })
+    }
+    for (let index = 0; index < 2; index++) {
+      fireEvent.click(documentTab())
+      request('routines')
+      await waitFor(() => expect(window.document.querySelector('[data-routines-panel]')).toBeTruthy())
+      expect(agent().getAttribute('aria-selected')).toBe('true')
+      fireEvent.click(window.document.querySelector('[data-assistant-card-routines]')!)
+      expect(window.document.querySelector('[data-routines-panel]')).toBeNull()
+    }
+
+    fireEvent.click(documentTab())
+    fireEvent.click(screen.getByRole('button', { name: 'Close workspace' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Show right panel' }))
+    await waitFor(() => expect(agent().getAttribute('aria-selected')).toBe('true'))
+    expect(documentTab().getAttribute('aria-selected')).toBe('false')
+    expect(window.document.querySelector('[data-routines-panel]')).toBeNull()
+    expect(JSON.parse(window.localStorage.getItem('io.atum.rightPanel') ?? '{}').chat).toBe(true)
   })
 
   // Owner 2026-11-26: the panel kept the card but lost the desk's controls, said "Lives on", and the
@@ -7577,7 +8075,7 @@ describe('isolated Matrix composition', () => {
     const line = await screen.findByText(matrixActionCopy.en.replyQuoteUnreadable)
     expect(line.closest('[data-matrix-notice]')).toBeTruthy()
     // Status, not an answer: no toolbar offers to ask the held reply again without its quote.
-    expect(line.closest('[data-matrix-message-id]')!.querySelector('[data-matrix-message-toolbar]')).toBeNull()
+    expect(line.closest('[data-matrix-message-id]')!.querySelector('[data-matrix-message-more]')).toBeNull()
 
     // The held reply is still unanswered: Retry runs it in place, where its quote is read again.
     openMessageActions()
@@ -7645,7 +8143,7 @@ describe('isolated Matrix composition', () => {
     expect(view.container.querySelector('[data-matrix-answer-actions]')).toBeNull()
 
     const toolbar = view.container.querySelector<HTMLElement>(
-      '[data-matrix-message-id="$answer"] [data-matrix-message-toolbar]'
+      '[data-matrix-message-id="$answer"] [data-matrix-message-more]'
     )!
 
     expect(within(toolbar).queryByRole('button', { name: 'Copy' })).toBeNull()
@@ -10050,6 +10548,8 @@ describe('isolated Matrix composition', () => {
     // nothing in the rail can start a command.
     expect(view.container.querySelector('[data-atum-nav-discover]')).toBeNull()
     expect(screen.queryByRole('button', { name: 'The store isn’t available right now' })).toBeNull()
+    // Nor do the chats end in a Discover row that leads nowhere (REQ-CHATS-DISCOVER-FOOTER-01).
+    expect(view.container.querySelector('[data-atum-roster-discover]')).toBeNull()
 
     fireEvent.click(screen.getByRole('button', { name: 'Chats' }))
     expect(bridge.command).not.toHaveBeenCalled()
@@ -10123,8 +10623,10 @@ describe('isolated Matrix composition', () => {
       apps: { state: 'ready', apps: [], connections: {} }
     })
 
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Discover' }).getAttribute('aria-current')).toBe('page'))
-    expect(screen.getByRole('button', { name: 'Chats' }).getAttribute('aria-current')).toBeNull()
+    // The rail's places: the chats' own Discover row (REQ-CHATS-DISCOVER-FOOTER-01) is not one.
+    const rail = () => screen.getByRole('navigation', { name: 'Main navigation' })
+    await waitFor(() => expect(within(rail()).getByRole('button', { name: 'Discover' }).getAttribute('aria-current')).toBe('page'))
+    expect(within(rail()).getByRole('button', { name: 'Chats' }).getAttribute('aria-current')).toBeNull()
   })
 
   it('retries a pending assistant room, then uses the one permitted first-contact route', async () => {
@@ -10655,7 +11157,7 @@ describe('isolated Matrix composition', () => {
     const row = interim.closest<HTMLElement>('[data-matrix-message-id="$interim"]')!
     expect(row.querySelector('.matrix-chat-bubble')).toBeTruthy()
     // An interim remark is not the answer: no toolbar (reply, retry, read aloud) offers itself on it.
-    expect(row.querySelector('[data-matrix-message-toolbar]')).toBeNull()
+    expect(row.querySelector('[data-matrix-message-more]')).toBeNull()
     expect(view.container.querySelector('[data-matrix-agent-typing]')).toBeNull()
   })
 
@@ -14665,15 +15167,15 @@ describe("Home's chat (launch night, second wave)", () => {
     expect(root('$f').querySelector('[data-matrix-file-card] [data-matrix-bubble-meta] time')).toBeTruthy()
   })
 
-  const answerToolbar = (container: HTMLElement) =>
-    container.querySelector<HTMLElement>('[data-matrix-message-id="$a"] [data-matrix-message-toolbar]')!
+  const answerMore = (container: HTMLElement) =>
+    container.querySelector<HTMLElement>('[data-matrix-message-id="$a"] [data-matrix-message-more]')!
 
   const openAnswerMenu = (container: HTMLElement) =>
-    fireEvent.keyDown(answerToolbar(container).querySelector('[data-matrix-answer-menu]')!, { key: 'Enter' })
+    fireEvent.keyDown(answerMore(container).querySelector('[data-matrix-answer-menu]')!, { key: 'Enter' })
 
-  it('draws an answer like a normal chat message: no row under it, the toolbar on hover (owner 11-18)', async () => {
+  it('draws an answer like a normal chat message: no row under it, only a "…" beside it (owner 12-14)', async () => {
     const { view } = await openChat()
-    const toolbar = answerToolbar(view.container)
+    const more = answerMore(view.container)
     const answer = view.container.querySelector<HTMLElement>('[data-matrix-message-id="$a"]')!
 
     expect(view.container.querySelector('[data-matrix-answer-actions]')).toBeNull()
@@ -14682,13 +15184,24 @@ describe("Home's chat (launch night, second wave)", () => {
     // Its time sits inside its bubble, bottom right, as a person's does (Telegram, owner 11-18).
     expect(answer.querySelector('.matrix-chat-bubble > [data-matrix-bubble-meta] time')).toBeTruthy()
     expect(answer.querySelector('[data-matrix-run-time]')).toBeNull()
-    expect(toolbar.dataset.matrixMessageToolbar).toBe('corner')
-    expect(toolbar.classList.contains('opacity-0')).toBe(true)
-    expect(toolbar.classList.contains('group-hover/message:opacity-100')).toBe(true)
-    expect(toolbar.classList.contains('focus-within:opacity-100')).toBe(true)
-    expect(within(toolbar).getByRole('button', { name: 'Reply' }).tabIndex).toBe(0)
-    expect(within(toolbar).queryByRole('button', { name: 'Retry' })).toBeNull()
-    expect(within(toolbar).queryByRole('button', { name: 'Copy' })).toBeNull()
+    // Beside the bubble, at its first line, always there: no hover-only bar of buttons.
+    expect(more.dataset.matrixMessageMore).toBe('start')
+    expect(more.parentElement!.querySelector(':scope > [data-matrix-bubble-column]')).toBeTruthy()
+    expect(answer.querySelector('[data-matrix-message-toolbar]')).toBeNull()
+    expect(more.classList.contains('opacity-0')).toBe(false)
+    expect(more.classList.contains('pointer-events-none')).toBe(false)
+    expect(within(more).getAllByRole('button')).toHaveLength(1)
+    expect(more.querySelector<HTMLElement>('[data-matrix-answer-menu]')!.tabIndex).toBe(0)
+    expect(within(answer).queryByRole('button', { name: 'Reply' })).toBeNull()
+    // Your own bubble has the same bare "…" beside it, level with its middle.
+    const own = view.container.querySelector<HTMLElement>('[data-matrix-message-id="$q"] [data-matrix-message-more]')!
+    expect(own.dataset.matrixMessageMore).toBe('center')
+    expect(own.parentElement!.querySelector(':scope > [data-matrix-bubble-column]')).toBeTruthy()
+    expect(within(own).getAllByRole('button')).toHaveLength(1)
+    // Reply, Forward and the rest are in the "…".
+    openAnswerMenu(view.container)
+    expect(screen.getByRole('menuitem', { name: 'Reply' })).toBeTruthy()
+    expect(screen.getByRole('menuitem', { name: 'Copy' })).toBeTruthy()
   })
 
   it("asks an answer's question again and copies it from the answer's menu", async () => {
@@ -16036,9 +16549,22 @@ describe("Home's chat (launch night, second wave)", () => {
     )
 
     const row = (id: string) => view.container.querySelector<HTMLElement>(`[data-matrix-message-id="${id}"]`)!
-    await waitFor(() => expect(row('$photo').querySelector('[data-matrix-forward]')).not.toBeNull())
+
+    // Forward lives in each message's "…".
+    const forwardOffered = async (id: string) => {
+      fireEvent.keyDown(row(id).querySelector<HTMLElement>('[data-matrix-message-more] button')!, { key: 'Enter' })
+      const menu = await screen.findByRole('menu')
+      const offered = menu.querySelector('[data-matrix-forward-item]') !== null
+      fireEvent.keyDown(menu, { key: 'Escape' })
+      await waitFor(() => expect(screen.queryByRole('menu')).toBeNull())
+
+      return offered
+    }
+
+    await waitFor(() => expect(row('$photo').querySelector('[data-matrix-message-more] button')).not.toBeNull())
+    expect(await forwardOffered('$photo')).toBe(true)
     expect(within(row('$video')).getByRole('button', { name: 'Play video' })).toBeTruthy()
-    expect(row('$video').querySelector('[data-matrix-forward]')).toBeNull()
+    expect(await forwardOffered('$video')).toBe(false)
   })
 
   it('stages anything else from the Photos picker as an ordinary file, unprepared', async () => {
@@ -17850,10 +18376,10 @@ describe("Home's chat (launch night, second wave)", () => {
       await openChat(groupChat([decision], { threads }))
 
       expect(screen.queryByRole('button', { name: 'Open threads' })).toBeNull()
-      const starters = within(root('$decision')).getAllByRole('button', { name: 'Reply in thread' })
-      expect(starters).toHaveLength(1)
+      // Reply in thread lives in the message's "…", not on a bar beside it.
+      expect(within(root('$decision')).queryByRole('button', { name: 'Reply in thread' })).toBeNull()
       expect(root('$response')).toBeNull()
-      fireEvent.click(starters[0]!)
+      chooseMessageOption(root('$decision'), 'Reply in thread')
       fireEvent.click(await screen.findByRole('button', { name: 'Close threads' }))
 
       fireEvent.click(within(root('$decision')).getByRole('button', { name: /^1 reply, Last reply / }))
@@ -17872,7 +18398,9 @@ describe("Home's chat (launch night, second wave)", () => {
 
     it('leaves the thread action out of an assistant DM', async () => {
       await openChat(ready)
-      expect(screen.queryByRole('button', { name: 'Reply in thread' })).toBeNull()
+      fireEvent.keyDown(root('$a').querySelector<HTMLElement>('[data-matrix-message-more] button')!, { key: 'Enter' })
+      expect(await screen.findByRole('menuitem', { name: 'Reply' })).toBeTruthy()
+      expect(screen.queryByRole('menuitem', { name: 'Reply in thread' })).toBeNull()
     })
 
     it('opens a human group pin in read-only mode after demotion', async () => {
@@ -17931,11 +18459,12 @@ describe("Home's chat (launch night, second wave)", () => {
         })
       )
 
-      // The quick reactions, from the message's own toolbar.
-      fireEvent.click(within(root('$g1')).getByRole('button', { name: 'React' }))
+      // The quick reactions, from the message's "…" (no React button beside the bubble).
+      expect(within(root('$g1')).queryByRole('button', { name: 'React' })).toBeNull()
+      fireEvent.keyDown(root('$g1').querySelector<HTMLElement>('[data-matrix-message-more] button')!, { key: 'Enter' })
       const picker = await screen.findByRole('group', { name: 'React' })
-      expect(within(picker).getByRole('button', { name: 'React with 👍' }).getAttribute('aria-pressed')).toBe('true')
-      fireEvent.click(within(picker).getByRole('button', { name: 'React with 😂' }))
+      expect(within(picker).getByRole('menuitemcheckbox', { name: 'React with 👍' }).getAttribute('aria-checked')).toBe('true')
+      fireEvent.click(within(picker).getByRole('menuitemcheckbox', { name: 'React with 😂' }))
       await waitFor(() =>
         expect(command).toHaveBeenCalledWith({
           kind: 'react',
@@ -17956,14 +18485,14 @@ describe("Home's chat (launch night, second wave)", () => {
       )
       const box = () => screen.getByRole('textbox', { name: COMPOSER }) as HTMLTextAreaElement
 
-      fireEvent.click(within(root('$g1')).getByRole('button', { name: 'Reply' }))
+      chooseMessageOption(root('$g1'), 'Reply')
       const bar = () => window.document.querySelector<HTMLElement>('[data-matrix-composer-context="reply"]')
       expect(within(bar()!).getByText('Replying to Linh')).toBeTruthy()
       expect(within(bar()!).getByText('Thoughts by Friday?')).toBeTruthy()
       fireEvent.keyDown(box(), { key: 'Escape' })
       expect(bar()).toBeNull()
 
-      fireEvent.click(within(root('$g1')).getByRole('button', { name: 'Reply' }))
+      chooseMessageOption(root('$g1'), 'Reply')
       fireEvent.change(box(), { target: { value: 'Love it' } })
       fireEvent.click(screen.getByRole('button', { name: 'Send' }))
       await waitFor(() =>
@@ -17972,16 +18501,15 @@ describe("Home's chat (launch night, second wave)", () => {
       await waitFor(() => expect(bar()).toBeNull())
 
       // × ends a reply too.
-      fireEvent.click(within(root('$g1')).getByRole('button', { name: 'Reply' }))
+      chooseMessageOption(root('$g1'), 'Reply')
       fireEvent.click(within(bar()!).getByRole('button', { name: 'Cancel reply' }))
       expect(bar()).toBeNull()
     })
 
     it("replies to your assistant's answer with the answer's words as context", async () => {
       const { bridge } = await openChat()
-      const actions = root('$a').querySelector<HTMLElement>('[data-matrix-message-toolbar]')!
 
-      fireEvent.click(within(actions).getByRole('button', { name: 'Reply' }))
+      chooseMessageOption(root('$a'), 'Reply')
       expect(screen.getByText('Replying to Atum')).toBeTruthy()
       fireEvent.change(screen.getByRole('textbox', { name: COMPOSER }), {
         target: { value: 'Make it two days' }
@@ -18127,8 +18655,13 @@ describe("Home's chat (launch night, second wave)", () => {
 
     it('offers react, report, edit and delete on plain messages in a plain group', async () => {
       await openChat(plainGroup(false))
-      expect(within(root('$g1')).getByRole('button', { name: 'React' })).toBeTruthy()
+      // Someone else's bubble: one bare "…" beside it, in the bubble's own row.
+      const more = root('$g1').querySelector<HTMLElement>('[data-matrix-message-more]')!
+      expect(more.dataset.matrixMessageMore).toBe('center')
+      expect(more.previousElementSibling!.hasAttribute('data-matrix-bubble-column')).toBe(true)
       fireEvent.keyDown(root('$g1').querySelector<HTMLButtonElement>('[data-matrix-report-message]')!, { key: 'Enter' })
+      expect(screen.getByRole('group', { name: 'React' })).toBeTruthy()
+      expect(screen.getByRole('menuitem', { name: 'Reply' })).toBeTruthy()
       expect(screen.getByRole('menuitem', { name: 'Report' })).toBeTruthy()
       fireEvent.keyDown(screen.getByRole('menuitem', { name: 'Report' }), { key: 'Escape' })
       fireEvent.keyDown(root('$g5').querySelector<HTMLButtonElement>('[data-matrix-message-actions]')!, {
@@ -18140,13 +18673,14 @@ describe("Home's chat (launch night, second wave)", () => {
 
     it('offers no react, report or edit on a plaintext message in an encrypted group', async () => {
       await openChat(plainGroup(true))
-      expect(within(root('$g1')).queryByRole('button', { name: 'React' })).toBeNull()
+      expect(root('$g1').querySelector('[data-matrix-message-more]')).toBeNull()
       expect(root('$g1').querySelector('[data-matrix-report-message]')).toBeNull()
-      expect(within(root('$g5')).queryByRole('button', { name: 'React' })).toBeNull()
-      // The own message keeps only Copy: no Edit, no Delete.
+      // The own message keeps only Copy: no reactions, no Reply, no Edit, no Delete.
       fireEvent.keyDown(root('$g5').querySelector<HTMLButtonElement>('[data-matrix-message-actions]')!, {
         key: 'Enter'
       })
+      expect(screen.queryByRole('group', { name: 'React' })).toBeNull()
+      expect(screen.queryByRole('menuitem', { name: 'Reply' })).toBeNull()
       expect(screen.queryByRole('menuitem', { name: 'Edit' })).toBeNull()
       expect(screen.queryByRole('menuitem', { name: 'Delete' })).toBeNull()
     })
@@ -18162,8 +18696,7 @@ describe("Home's chat (launch night, second wave)", () => {
       )
 
       expect(within(root('$d')).getByText('Message deleted')).toBeTruthy()
-      expect(within(root('$d')).queryByRole('button', { name: 'React' })).toBeNull()
-      expect(within(root('$d')).queryByRole('button', { name: 'Reply' })).toBeNull()
+      expect(root('$d').querySelector('[data-matrix-message-more]')).toBeNull()
       expect(within(root('$e')).getByText('edited')).toBeTruthy()
       const quote = root('$t').querySelector<HTMLElement>('[data-matrix-reply-quote]')!
       expect(within(quote).getByText(/In a thread/)).toBeTruthy()
@@ -18226,6 +18759,64 @@ describe("Home's chat (launch night, second wave)", () => {
       await waitFor(() => expect(ids('See you at 8')).toEqual(['$mine']))
       await act(async () => sent('$mine'))
       expect(ids('See you at 8')).toEqual(['$mine'])
+    })
+
+    it('keeps one row and one Seen slot from Send through the pending and synced events: no remount, no height jump', async () => {
+      let sent!: (eventId: string) => void
+
+      const command = vi.fn<MatrixUiBridge['command']>(async input =>
+        input.kind === 'send' ? new Promise(resolve => (sent = resolve)) : null
+      )
+
+      const { emit } = await openChat(groupChat([hi]), command)
+      const words = 'Lunch at noon?'
+
+      typeAndSend(words)
+      await waitFor(() => expect(rows(words)).toHaveLength(1))
+      const before = rows(words)[0]!
+      const turn = before.closest('[data-transcript-row]')!
+      expect(before.dataset.matrixMessageId).toMatch(/^echo-/)
+      // Your newest message holds the Seen line's place from Send, empty and hidden from screen readers.
+      const slot = before.querySelector<HTMLElement>('[data-matrix-seen-slot]')!
+      expect(slot.getAttribute('aria-hidden')).toBe('true')
+      expect(slot.className).toContain('h-4')
+      expect(before.querySelector('[data-matrix-seen]')).toBeNull()
+      const [request] = sends(command)
+      const transactionId = request!.transactionId!
+
+      // The SDK's own pending event takes over: the same node, now naming the pending event.
+      const pendingId = '~!group:test:m1'
+      emit(groupChat([hi, message(pendingId, { body: words, timestamp: Date.now(), pending: true, transactionId })]))
+      await waitFor(() => expect(ids(words)).toEqual([pendingId]))
+      expect(rows(words)[0]).toBe(before)
+      expect(before.querySelector('[data-matrix-seen-slot]')).toBe(slot)
+
+      // The server's event takes over: still the same node and slot, named by the real event ID.
+      emit(groupChat([hi, message('$lunch', { body: words, timestamp: Date.now(), sent: true, transactionId })]))
+      await waitFor(() => expect(ids(words)).toEqual(['$lunch']))
+      await act(async () => sent('$lunch'))
+      expect(rows(words)[0]).toBe(before)
+      expect(before.closest('[data-transcript-row]')).toBe(turn)
+      expect(before.querySelector('[data-matrix-seen-slot]')).toBe(slot)
+      expect(before.querySelector('[data-matrix-seen]')).toBeNull()
+
+      // A reader's receipt fills the reserved slot in place: the faces appear, nothing below moves.
+      emit(groupChat([hi, message('$lunch', { body: words, timestamp: Date.now(), sent: true, transactionId, readBy: [linh.userId] })]))
+      await waitFor(() => expect(before.querySelector('[data-matrix-seen]')).toBeTruthy())
+      expect(rows(words)[0]).toBe(before)
+      expect(before.querySelector('[data-matrix-seen-slot]')).toBe(slot)
+      expect(slot.hasAttribute('aria-hidden')).toBe(false)
+      expect(slot.className).toContain('h-4')
+      expect(slot.querySelector('[data-matrix-seen]')?.getAttribute('aria-label')).toBe('Seen by 1')
+
+      // A reaction can also push an older event out of the SDK's bounded room window.
+      emit(groupChat([message('$lunch', {
+        body: words, timestamp: Date.now(), sent: true, transactionId, readBy: [linh.userId],
+        reactions: [{ key: '👍', count: 1, own: false, senders: [linh.userId] }]
+      })]))
+      await screen.findByRole('button', { name: '👍 1' })
+      expect(rows(words)[0]).toBe(before)
+      expect(before.querySelector('[data-matrix-seen-slot]')).toBe(slot)
     })
 
     it('never pairs two identical messages by their words: each waits for its own transaction, with no ghost', async () => {
@@ -18484,6 +19075,11 @@ describe("Home's chat (launch night, second wave)", () => {
       const transcript = () => panel.querySelector<HTMLElement>('[data-matrix-thread-transcript]')!
       await waitFor(() => expect(within(transcript()).getByText('Agreed').closest<HTMLElement>('[data-matrix-message-id]')!
         .dataset.matrixMessageId).toMatch(/^echo-/))
+
+      const bubble = rows('Agreed')[0]!
+      const slot = bubble.querySelector('[data-matrix-seen-slot]')
+
+      expect(slot).toBeTruthy()
       // Never in the channel's own transcript.
       expect(rows('Agreed').filter(found => !found.closest('[data-matrix-thread-transcript]'))).toHaveLength(0)
 
@@ -18493,6 +19089,15 @@ describe("Home's chat (launch night, second wave)", () => {
 
       emit(groupChat([decision], { threads: thread([reply, mine]) }))
       await waitFor(() => expect(ids('Agreed')).toEqual(['~reply']))
+      expect(rows('Agreed')[0]).toBe(bubble)
+
+      // The thread window loses its oldest reply as the pending event joins the synced tail.
+      const synced = { ...mine, id: '$reply', pending: false, sent: true as const }
+
+      emit(groupChat([decision], { threads: thread([synced]) }))
+      await waitFor(() => expect(ids('Agreed')).toEqual(['$reply']))
+      expect(rows('Agreed')[0]).toBe(bubble)
+      expect(bubble.querySelector('[data-matrix-seen-slot]')).toBe(slot)
     })
 
     it('hands off a cloud-assistant send to the SDK pending row via transactionId with zero double-message blip (REQ-CHAT-DOUBLE-ECHO-BLIP-01)', async () => {
@@ -18784,6 +19389,20 @@ describe("Home's chat (launch night, second wave)", () => {
       expect(root('$g1').querySelector('[data-matrix-bubble-meta] svg')).toBeNull()
       expect(root('$g2').querySelector('[data-matrix-seen]')).toBeNull()
       expect(root('$g2').querySelector('[data-matrix-bubble-meta] svg')).toBeNull()
+    })
+
+    it('reserves the Seen line only under your newest message: older ones stay compact', async () => {
+      await openChat(groupChat([message('$g1', { sent: true, readBy: [linh.userId] }), message('$g2', { sent: true }), message('$g3', { sent: true })]))
+
+      // An older read message keeps its faces, without a reserved slot; an older unread one has nothing.
+      expect(root('$g1').querySelector('[data-matrix-seen]')).toBeTruthy()
+      expect(root('$g1').querySelector('[data-matrix-seen-slot]')).toBeNull()
+      expect(root('$g2').querySelector('[data-matrix-seen-slot], [data-matrix-seen]')).toBeNull()
+      // The newest: an empty reserved line, invisible to screen readers.
+      const slot = root('$g3').querySelector('[data-matrix-seen-slot]')!
+      expect(slot.getAttribute('aria-hidden')).toBe('true')
+      expect(slot.textContent).toBe('')
+      expect(root('$g3').querySelector('[data-matrix-seen]')).toBeNull()
     })
 
     // Preserve user-visible identity, state and recovery behavior across connection changes.
@@ -19136,9 +19755,44 @@ describe('the rail goes where it is clicked, the first time', () => {
     expect(place('Chats')).toBe('page')
   })
 
-  // Owner 2026-12-12: each screen's own preferences wear sliders, left of the plus on the search row (Search →
-  // sliders → +); the gear is the account's global Settings alone, and no screen keeps a second preferences button.
-  it('puts each screen’s sliders preferences left of its plus and keeps the gear for global Settings', async () => {
+  // REQ-CHATS-DISCOVER-FOOTER-01 (owner 2026-12-14): the chats end in Discover, as the Assistants end in New assistant,
+  // and it goes where the rail's Discover goes.
+  it('opens Discover from the last row of the chats, as the rail does', async () => {
+    const { command } = await launch()
+
+    const roster = window.document.querySelector<HTMLElement>('[data-matrix-roster-conversations]')!
+    const discover = within(roster).getByRole('button', { name: 'Discover' })
+    const rows = [...roster.querySelectorAll('[data-roster-row], [data-matrix-room]')]
+    expect(rows.at(-1)).toBe(discover)
+    expect(discover.closest('[data-atum-chats-foot]')).toBeTruthy()
+
+    fireEvent.click(discover)
+    await waitFor(() => expect(command).toHaveBeenCalledWith({ kind: 'discoverApps' }))
+    await settle()
+
+    expect(command).not.toHaveBeenCalledWith(expect.objectContaining({ kind: 'select' }))
+    expect(place('Discover')).toBe('page')
+    expect(place('Chats')).toBeNull()
+  })
+
+  it('hides the Discover row when the workspace is gone even if the rail retains its last good state', async () => {
+    const drive = readyDrive()
+    const { emit, view } = await launch({ drive })
+    const row = () => view.container.querySelector('[data-atum-roster-discover]')
+    expect(row()).toBeTruthy()
+
+    // A failed Drive read leaves the previous surface projection in place. Navigation still needs live apps.
+    vi.mocked(drive.read).mockRejectedValue(new Error('offline'))
+    emit({ ...restored, apps: undefined })
+    await settle()
+    expect(view.container.querySelector('[data-atum-nav-discover]')?.getAttribute('data-surface-state')).toBe('on')
+    expect(row()).toBeNull()
+  })
+
+  // Owner 2026-12-14: every screen's search row holds only Search (its filter inside) and the plus; each screen's own
+  // preferences wear sliders, anchored bottom-right in the left panel's foot after its secondary actions. The gear is
+  // the account's global Settings alone, and no screen keeps a second preferences button.
+  it('keeps every search row to Search and +, and anchors each screen’s sliders bottom-right in its foot', async () => {
     const friend = { id: '!friend:test', name: 'Friend', membership: 'join' as const, direct: true, encrypted: true,
       favourite: true, unreadNotifications: 2 }
     // A Drive this Mac can browse and write to, so its plus has New and Upload.
@@ -19165,26 +19819,44 @@ describe('the rail goes where it is clicked, the first time', () => {
       sync()
       await settle()
     }
-    /** The screen's search row, its one preferences button, and that nothing else on its panel opens preferences. */
+    /**
+     * The screen's search row and foot, its one preferences button (last in the foot, pushed to its right edge), and
+     * that nothing else on its panel opens preferences.
+     */
     const preferences = (panel: HTMLElement, label: string) => {
       const row = panel.querySelector<HTMLElement>('[data-atum-panel-search-row], [data-matrix-company-sidebar-search] > div')!
-      const button = within(row).getByRole('button', { name: label })
+      const foot = panel.querySelector<HTMLElement>('.atum-panel-foot')!
+      expect(row.querySelector('[data-atum-screen-preferences]')).toBeNull()
+      expect(row.querySelector('[data-atum-personal-contacts]')).toBeNull()
+      const button = within(foot).getByRole('button', { name: label })
       expect(icon(button)).toBe('atum-icon-sliders-horizontal')
+      // Kit's unlayered .ak-iconbtn resets margin to zero, so a plain utility loses the cascade.
+      expect(button.classList.contains('ms-auto!')).toBe(true)
       expect(panel.querySelectorAll('[data-atum-screen-preferences]')).toHaveLength(1)
       expect(panel.querySelector('.atum-icon-gear')).toBeNull()
 
-      return { row, button }
+      return { row, foot, button }
     }
     const order = (row: HTMLElement) => [...row.querySelectorAll('input, button')]
       .filter(control => !control.closest('[data-atum-panel-search]') || control.tagName === 'INPUT')
       .map(control => control.tagName === 'INPUT' ? 'search' : control.hasAttribute('data-atum-screen-preferences') ? 'sliders'
         : control.hasAttribute('data-atum-create-menu') ? 'plus' : control.hasAttribute('data-atum-roster-filter') ? 'filter' : '?')
+    const footOrder = (foot: HTMLElement) => [...foot.querySelectorAll('button')]
+      .map(control => control.hasAttribute('data-atum-screen-preferences') ? 'sliders'
+        : control.hasAttribute('data-atum-personal-contacts') ? 'contacts'
+          : control.hasAttribute('data-atum-roster-add-contacts') ? 'add contacts'
+            : control.hasAttribute('data-matrix-store-topup') ? 'top up'
+              : control.hasAttribute('data-matrix-company-menu-trigger') ? 'company'
+                : control.hasAttribute('data-team-space-invite-teammates') ? 'add people' : '?')
 
-    // Chats: Search (with Filter) → sliders → +. The filter stays its own menu with Unread and Favourites.
+    // Chats: Search (with Filter) → +; the foot's secondary actions (Contacts, Add contacts; neither reachable in this
+    // fixture) on the left and the sliders bottom-right. The filter stays its own menu with Unread and Favourites.
     const chats = window.document.querySelector<HTMLElement>('[data-atum-roster]:not([data-matrix-drive-sidebar]):not([data-matrix-store-sidebar])')!
     const chat = preferences(chats, 'Settings')
-    expect(order(chat.row)).toEqual(['search', 'sliders', 'plus'])
-    expect(chats.querySelector('[data-atum-roster-foot] [data-atum-roster-settings]')).toBeNull()
+    expect(order(chat.row)).toEqual(['search', 'plus'])
+    expect(chat.foot.hasAttribute('data-atum-roster-foot')).toBe(true)
+    expect(chat.button.hasAttribute('data-atum-roster-settings')).toBe(true)
+    expect(footOrder(chat.foot)).toEqual(['sliders'])
     const filter = within(chat.row.querySelector<HTMLElement>('[data-atum-panel-search]')!).getByRole('button', { name: 'Filter' })
     expect(icon(filter)).toBe('atum-icon-funnel-simple')
     fireEvent.pointerDown(filter, { button: 0 })
@@ -19206,29 +19878,35 @@ describe('the rail goes where it is clicked, the first time', () => {
     expect(within(sheet()).getByRole('heading', { name: 'General', level: 2 })).toBeTruthy()
     close()
 
-    // Drive: Search → sliders → +, storage alone in the foot.
+    // Drive: Search → +; the foot has storage on the left and the sliders bottom-right.
     await go('Atum Drive')
     const drivePanel = window.document.querySelector<HTMLElement>('[data-matrix-drive-sidebar]')!
     const drivePrefs = await waitFor(() => {
       const found = preferences(drivePanel, 'Settings')
-      expect(order(found.row)).toEqual(['search', 'sliders', 'plus'])
+      expect(order(found.row)).toEqual(['search', 'plus'])
 
       return found
     })
+    expect(drivePrefs.foot.hasAttribute('data-matrix-drive-foot')).toBe(true)
+    expect(drivePrefs.button.hasAttribute('data-matrix-drive-settings')).toBe(true)
+    expect(footOrder(drivePrefs.foot)).toEqual(['sliders'])
     fireEvent.click(drivePrefs.button)
     expect(within(sheet()).getByRole('heading', { name: 'Drive', level: 2 })).toBeTruthy()
     close()
 
-    // Discover: Search → sliders (it has no plus).
+    // Discover: Search alone (it has no plus); the foot has Top up on the left and the sliders bottom-right.
     await go('Discover')
     const storePanel = window.document.querySelector<HTMLElement>('[data-matrix-store-sidebar]')!
     const store = preferences(storePanel, 'Settings')
-    expect(order(store.row)).toEqual(['search', 'sliders'])
+    expect(order(store.row)).toEqual(['search'])
+    expect(store.foot.hasAttribute('data-matrix-store-foot')).toBe(true)
+    expect(store.button.hasAttribute('data-matrix-store-settings')).toBe(true)
+    expect(footOrder(store.foot).at(-1)).toBe('sliders')
     fireEvent.click(store.button)
     expect(within(sheet()).getByRole('heading', { name: 'Discover', level: 2 })).toBeTruthy()
     close()
 
-    // Team Space: Search → sliders → +; the foot keeps the company switcher and Add people.
+    // Team Space: Search → +; the foot keeps the company switcher and Add people, then the sliders bottom-right.
     await go('Team space')
     const teamPanel = await waitFor(() => {
       const panel = window.document.querySelector<HTMLElement>('[data-matrix-company-sidebar]')
@@ -19237,8 +19915,11 @@ describe('the rail goes where it is clicked, the first time', () => {
       return panel!
     })
     const team = preferences(teamPanel, 'Settings')
-    expect(order(team.row)).toEqual(['search', 'sliders', 'plus'])
-    expect(teamPanel.querySelector('[data-team-space-foot] [data-team-space-settings]')).toBeNull()
+    expect(order(team.row)).toEqual(['search', 'plus'])
+    expect(team.foot.hasAttribute('data-team-space-foot')).toBe(true)
+    expect(team.button.hasAttribute('data-team-space-settings')).toBe(true)
+    expect(footOrder(team.foot)[0]).toBe('company')
+    expect(footOrder(team.foot).at(-1)).toBe('sliders')
     fireEvent.click(team.button)
     expect(within(sheet()).getByRole('heading', { name: 'Team Space', level: 2 })).toBeTruthy()
     close()
@@ -20225,7 +20906,7 @@ describe('Company AI honesty and Turn into task in a company channel', () => {
     })
 
     expect(working.querySelector('[data-matrix-progress-line]')?.textContent).toBe('Đang đọc bảng công việc.')
-    expect(working.getAttribute('aria-label')).toBe('Chief of Staff đang soạn tin…')
+    expect(working.getAttribute('aria-label')).toBe('Trợ lý Alpha đang soạn tin…')
     expect(view.container.querySelector('[data-matrix-message-id="$remark"]')).toBeTruthy()
 
     // A later message of the agent (another task's final, a Stop line) never clears this turn's line.
@@ -20364,7 +21045,7 @@ describe('Company AI honesty and Turn into task in a company channel', () => {
       return found!
     })
 
-    fireEvent.click(within(row).getByRole('button', { name: 'Private Chief of Staff' }))
+    fireEvent.click(within(row).getByRole('button', { name: 'Alpha Assistant' }))
     await waitFor(() => expect(command).toHaveBeenCalledWith({ kind: 'select', roomId: PRIVATE_ROOM }))
 
     emit({
@@ -20373,11 +21054,11 @@ describe('Company AI honesty and Turn into task in a company channel', () => {
       messages: [message('$greeting', 'Hi, I’m your Chief of Staff at Alpha.', { sender: COS })]
     })
 
-    const composer = await screen.findByRole('textbox', { name: 'Message Private Chief of Staff' })
+    const composer = await screen.findByRole('textbox', { name: 'Message Alpha Assistant' })
     await screen.findByText('Hi, I’m your Chief of Staff at Alpha.')
 
     const header = view.container.querySelector<HTMLElement>('[data-matrix-header-identity]')!
-    await waitFor(() => expect(header.querySelector('[data-matrix-private-cos-title]')?.textContent).toBe('Private Chief of Staff'))
+    await waitFor(() => expect(header.querySelector('[data-matrix-private-cos-title]')?.textContent).toBe('Alpha Assistant'))
     expect(header.querySelector('[data-matrix-private-cos-face]')).toBeTruthy()
     expect(header.textContent).not.toMatch(/Raymond|Chat ·/)
     expect(header.querySelector('[data-matrix-header-card]')).toBeNull()
@@ -20407,7 +21088,7 @@ describe('Company AI honesty and Turn into task in a company channel', () => {
         : room),
       messages: [message('$greeting', 'Hi, I’m your Chief of Staff at Alpha.', { sender: COS })]
     })
-    await screen.findByRole('textbox', { name: 'Message Private Chief of Staff' })
+    await screen.findByRole('textbox', { name: 'Message Alpha Assistant' })
     expect(view.container.querySelector('[data-matrix-header-identity]')!.textContent).not.toMatch(/Raymond|Chat ·/)
     expect(screen.queryByText(/not connected to your current assistant/)).toBeNull()
   })
@@ -20593,8 +21274,7 @@ describe('app bot composer nudge chips (atum.chat-chips/1)', () => {
     dismissible: true
   }
 
-  function chipsFixture(encrypted: boolean) {
-    const command = vi.fn(async () => null)
+  function chipsFixture(encrypted: boolean, command = vi.fn<MatrixUiBridge['command']>(async () => null)) {
     const f = fixture(undefined, 'en', undefined, command)
     const botChips = vi.fn(async () => ({ profile: 'atum.chat-chips/1' as const, revision: 1, cleared: false, chips: [replyChip] }))
     const botChipsDismiss = vi.fn(async () => ({ kind: 'dismissed' as const, revision: 2 }))
@@ -20631,7 +21311,7 @@ describe('app bot composer nudge chips (atum.chat-chips/1)', () => {
     return { f, command, botChips, botChipsDismiss, room }
   }
 
-  function emitDm(f: ReturnType<typeof fixture>, room: MatrixRoom) {
+  function emitDm(f: ReturnType<typeof fixture>, room: MatrixRoom, messages: MatrixMessage[] = []) {
     return f.emit({
       ...signedOut,
       state: 'ready',
@@ -20643,7 +21323,7 @@ describe('app bot composer nudge chips (atum.chat-chips/1)', () => {
         { userId: '@owner:test', name: 'Owner', membership: 'join', canRemove: false },
         { userId: zephyr.bot!.user_id, name: 'Zephyr', membership: 'join', canRemove: false }
       ],
-      messages: [],
+      messages,
       typing: []
     })
   }
@@ -20662,6 +21342,72 @@ describe('app bot composer nudge chips (atum.chat-chips/1)', () => {
     expect(command).not.toHaveBeenCalledWith(expect.objectContaining({ kind: 'send' }))
     // A non-empty draft: the strip steps aside.
     await waitFor(() => expect(screen.queryByRole('group', { name: 'Suggested actions' })).toBeNull())
+  })
+
+  it('keeps the strip mounted through a send in flight (no dock-height blip), and a tap waits the send out', async () => {
+    let sent!: (eventId: string) => void
+    const kinds: string[] = []
+
+    const { f, command, room } = chipsFixture(
+      false,
+      vi.fn<MatrixUiBridge['command']>(async input => {
+        kinds.push(input.kind)
+
+        return input.kind === 'send' ? new Promise(resolve => (sent = resolve)) : null
+      })
+    )
+
+    // The bot's latest answer offers one inline reply: tapping it sends with the box empty.
+    const botId = '33333333-3333-4333-8333-3333333333aa'
+
+    const content = {
+      msgtype: 'm.text',
+      body: 'Pick one',
+      'io.atum.bot_api': { version: 'io.atum.bot_api/1', bot_id: botId, public_message_id: 7 },
+      'io.atum.bot_api.rich': {
+        version: 'io.atum.bot_api.rich/1',
+        bot_id: botId,
+        public_message_id: 7,
+        keyboard: [[{ kind: 'reply', label: 'Yes please', text: 'Yes please' }]]
+      }
+    }
+
+    const botAnswer: MatrixMessage = {
+      id: '$pick',
+      sender: zephyr.bot!.user_id,
+      body: 'Pick one',
+      timestamp: 1,
+      own: false,
+      encrypted: false,
+      decryptionFailed: false,
+      pending: false,
+      failed: false,
+      attachment: false,
+      botApi: parseBotApiMessage({ sender: zephyr.bot!.user_id, own: false, content, formattedBody: undefined, richContent: content })
+    }
+
+    await screen.findByRole('button', { name: 'Continue with Google' })
+    await emitDm(f, room, [botAnswer])
+    const strip = await screen.findByRole('group', { name: 'Suggested actions' })
+    const box = screen.getByRole('textbox', { name: COMPOSER }) as HTMLTextAreaElement
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Yes please' }))
+    await waitFor(() => expect(kinds).toContain('send'))
+    expect(command).toHaveBeenCalledWith(expect.objectContaining({ kind: 'send', body: 'Yes please' }))
+
+    // In flight: the strip is the same node, still there.
+    expect(screen.getByRole('group', { name: 'Suggested actions' })).toBe(strip)
+
+    // A tap mid-send does nothing (it could race the send in flight).
+    fireEvent.click(within(strip).getByRole('button', { name: 'Daily check-in' }))
+    expect(box.value).toBe('')
+
+    await act(async () => sent('$yes'))
+    // Settled: never unmounted and remounted, and a tap fills the box again.
+    expect(screen.getByRole('group', { name: 'Suggested actions' })).toBe(strip)
+    expect(kinds.filter(kind => kind === 'send')).toHaveLength(1)
+    fireEvent.click(within(strip).getByRole('button', { name: 'Daily check-in' }))
+    await waitFor(() => expect(box.value).toBe('Run my daily check-in'))
   })
 
   it('hides a dismissed chip at once and confirms it against the read revision', async () => {
@@ -20711,20 +21457,46 @@ describe('Personal Contacts in the Chats roster (REQ-CONTACT-MANAGEMENT-01)', ()
     expect(window.document.querySelector('[data-atum-personal-contacts]')).toBeNull()
   })
 
-  it('puts Contacts beside New once the signed-in account’s book answers', async () => {
+  // Owner 2026-12-14: the Contacts book sits leftmost in the roster's foot; the search row keeps only Search and New.
+  it('puts Contacts leftmost in the roster’s foot once the signed-in account’s book answers', async () => {
     const contacts = contactsBridge(async () => ({ outcome: 'ok' as const, bookRevision: 0, contacts: [] }))
     const { emit } = fixture(undefined, 'en', undefined, undefined, undefined, undefined, undefined, { contacts })
     emit({ ...signedOut, state: 'ready', identity: { userId: '@owner:test', deviceId: 'D' } })
 
     const entry = await waitFor(() => {
-      const found = window.document.querySelector<HTMLElement>('[data-atum-search-actions] [data-atum-personal-contacts]')
+      const found = window.document.querySelector<HTMLElement>('[data-atum-roster-foot] [data-atum-personal-contacts]')
       expect(found).not.toBeNull()
       return found!
     })
+    expect(window.document.querySelector('[data-atum-search-actions] [data-atum-personal-contacts]')).toBeNull()
+    expect(entry.closest('[data-atum-roster-foot]')!.querySelector('button')).toBe(entry)
     fireEvent.click(entry)
 
     const dialog = await screen.findByRole('dialog', { name: 'Contacts' })
     expect(within(dialog).getByText('No saved contacts yet')).toBeTruthy()
+  })
+
+  // Owner 2026-12-14: Contacts and Add contacts are icons on the foot's left; the Chat sliders stay bottom-right.
+  it('lays the roster foot out as Contacts, Add contacts, then the sliders anchored bottom-right', async () => {
+    const contacts = contactsBridge(async () => ({ outcome: 'ok' as const, bookRevision: 0, contacts: [] }))
+    const aliases = { request: vi.fn(async () => ({ ok: false })) } as unknown as NonNullable<MatrixUiBridge['aliases']>
+    const { emit } = fixture(undefined, 'en', undefined, undefined, undefined, undefined, undefined, { aliases, contacts })
+    emit({ ...signedOut, state: 'ready', domainEnabled: true, identity: { userId: '@owner:test', deviceId: 'D' } })
+
+    const foot = await waitFor(() => {
+      const found = window.document.querySelector<HTMLElement>('[data-atum-roster-foot]')
+      expect(found?.querySelector('[data-atum-personal-contacts]')).toBeTruthy()
+      return found!
+    })
+    const kinds = [...foot.querySelectorAll('button')].map(button => button.hasAttribute('data-atum-personal-contacts') ? 'contacts'
+      : button.hasAttribute('data-atum-roster-add-contacts') ? 'add contacts'
+        : button.hasAttribute('data-atum-screen-preferences') ? 'sliders' : '?')
+    expect(kinds).toEqual(['contacts', 'add contacts', 'sliders'])
+    const searchRow = window.document.querySelector<HTMLElement>('[data-atum-search-actions]')!
+    expect(searchRow.querySelector('[data-atum-roster-add-contacts], [data-atum-screen-preferences], [data-atum-personal-contacts]')).toBeNull()
+
+    fireEvent.click(within(foot).getByRole('button', { name: 'Add contacts' }))
+    expect(await screen.findByRole('dialog', { name: 'Add contacts' })).toBeTruthy()
   })
 
   it('closes an open Contacts dialog when switching to Work and hides the button on a Store app', async () => {
@@ -20781,7 +21553,7 @@ describe('Personal Contacts in the Chats roster (REQ-CONTACT-MANAGEMENT-01)', ()
     })
 
     const entry = await waitFor(() => {
-      const found = window.document.querySelector<HTMLElement>('[data-atum-search-actions] [data-atum-personal-contacts]')
+      const found = window.document.querySelector<HTMLElement>('[data-atum-roster-foot] [data-atum-personal-contacts]')
       expect(found).not.toBeNull()
       return found!
     })
@@ -20795,7 +21567,7 @@ describe('Personal Contacts in the Chats roster (REQ-CONTACT-MANAGEMENT-01)', ()
     // Returning to Chats restores Contacts; opening a Store app hides the button and closes any dialog.
     act(() => setWorkActive(false))
     await waitFor(() =>
-      expect(window.document.querySelector('[data-atum-search-actions] [data-atum-personal-contacts]')).not.toBeNull()
+      expect(window.document.querySelector('[data-atum-roster-foot] [data-atum-personal-contacts]')).not.toBeNull()
     )
 
     emit({

@@ -1897,8 +1897,9 @@ describe('one assistant card, the primary included', () => {
 
 describe('who else the assistant talks to (MSG-SLICE-4/5)', () => {
   const ASSISTANT_ID = '00000000-0000-4000-8000-aaaaaaaa1111'
+  const AGENT_PRINCIPAL = '00000000-0000-4000-8000-dddddddd4444'
 
-  it('shows "Guests & introductions" and "Bot-to-bot chats" in their own section for an assistant with a platform record', async () => {
+  it('shows "Guests & introductions" and "Bot-to-bot chats" in their own section and queries by agent.principal', async () => {
     const guestIntro = {
       list: vi.fn(async () => ({ ok: true as const, contacts: [] })),
       send: vi.fn(),
@@ -1907,9 +1908,13 @@ describe('who else the assistant talks to (MSG-SLICE-4/5)', () => {
     const peerBots = { request: vi.fn(async () => ({ ok: true as const, value: { kind: 'list' as const, rooms: [] } })) }
     window.atumMatrix = { ...window.atumMatrix, guestIntro, peerBots } as unknown as MatrixUiBridge
     const base = snapshot()
-    base.agents = base.agents!.map(each => (each.principal === LAN ? { ...each, assistantId: ASSISTANT_ID } : each))
+    base.agents = base.agents!.map(each =>
+      each.principal === LAN ? { ...each, principal: AGENT_PRINCIPAL, assistantId: ASSISTANT_ID } : each
+    )
 
-    await openLan(undefined, base)
+    render(<Window base={base} />)
+    act(() => openAssistantCard({ kind: 'agent', principal: AGENT_PRINCIPAL }))
+    await waitFor(() => expect(assistants.read).toHaveBeenCalledWith(AGENT_PRINCIPAL))
 
     const section = await waitFor(() => {
       const found = window.document.querySelector<HTMLElement>('[data-assistant-card-section="others"]')
@@ -1920,20 +1925,26 @@ describe('who else the assistant talks to (MSG-SLICE-4/5)', () => {
     expect(within(section).getByText('Với người khác')).toBeTruthy()
     expect(within(section).getByText('Khách và lời giới thiệu')).toBeTruthy()
     expect(within(section).getByText('Trò chuyện giữa các trợ lý')).toBeTruthy()
-    await waitFor(() => expect(guestIntro.list).toHaveBeenCalledWith(ASSISTANT_ID, { userId: '@minh:atum.chat', deviceId: 'MAC' }))
-    await waitFor(() => expect(peerBots.request).toHaveBeenCalledWith({ action: 'list', assistantId: ASSISTANT_ID }, expect.anything()))
+    await waitFor(() => expect(guestIntro.list).toHaveBeenCalledWith(AGENT_PRINCIPAL, { userId: '@minh:atum.chat', deviceId: 'MAC' }))
+    await waitFor(() => expect(peerBots.request).toHaveBeenCalledWith({ action: 'list', assistantId: AGENT_PRINCIPAL }, expect.anything()))
+    expect(guestIntro.list).not.toHaveBeenCalledWith(ASSISTANT_ID, expect.anything())
+    expect(peerBots.request).not.toHaveBeenCalledWith({ action: 'list', assistantId: ASSISTANT_ID }, expect.anything())
   })
 
-  it('shows neither row for an assistant without a platform record', async () => {
+  it('shows neither row for an assistant without a platform record or without a UUID principal', async () => {
+    const guestIntro = { list: vi.fn(), send: vi.fn(), set: vi.fn() }
+    const peerBots = { request: vi.fn() }
     window.atumMatrix = {
       ...window.atumMatrix,
-      guestIntro: { list: vi.fn(), send: vi.fn(), set: vi.fn() },
-      peerBots: { request: vi.fn() }
+      guestIntro,
+      peerBots
     } as unknown as MatrixUiBridge
 
     await openLan()
 
     expect(window.document.querySelector('[data-assistant-card-section="others"]')).toBeNull()
     expect(window.document.querySelector('[data-assistant-card-guests]')).toBeNull()
+    expect(guestIntro.list).not.toHaveBeenCalled()
+    expect(peerBots.request).not.toHaveBeenCalled()
   })
 })

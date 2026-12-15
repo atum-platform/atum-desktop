@@ -125,6 +125,9 @@ describe('isRetryablePendingBubbleEvent', () => {
   })
 
   it('filters out non-bubble events so they cannot poison the room queue', () => {
+    for (const type of [EventType.RoomMessage, EventType.Sticker, M_POLL_START.name]) {
+      expect(isRetryablePendingBubbleEvent(make({ type, content: { 'io.atum.voice_transcript': null } }), me)).toBe(false)
+    }
     expect(
       isRetryablePendingBubbleEvent(
         make({

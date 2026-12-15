@@ -122,8 +122,8 @@ export interface RestartAttempt {
    * Only a desktop request carries it: a Work-originated install is always false (Sol R2 P1 #4).
    */
   readonly anyway: boolean
-  /** Monotonic time of the press (`performance.now()`): every bound in the attempt counts from here. */
-  readonly startedAt: number
+  /** Monotonic time of the press (`performance.now()`): every bound in the attempt counts from here (refreshed once if self-healing re-downloads a vanished stage). */
+  startedAt: number
   /** Who asked: the window, app menu or Settings (`desktop`, the default), or Work's handoff (`work`). */
   readonly origin?: 'desktop' | 'work'
   /** Taken at the press. Absent only for an install no request owns; main binds that one at admission. */

@@ -1,6 +1,6 @@
 /* The agent's Screen tab (side panel). Kit tokens and components only (STYLE.md §3, §13): one bar
-   (a quiet chip, the one action, Reconnect), the screen, one muted line. In control, the screen
-   wears an ink ring instead of colour: colour stays rare. */
+   (a clear status chip, the primary takeover/handback action, Expand, Reconnect), the screen, one
+   muted line. In control, the screen wears an ink ring instead of colour: colour stays rare. */
 
 .atum-screen {
   display: flex;
@@ -37,6 +37,11 @@
   text-overflow: ellipsis;
 }
 
+.atum-screen-chip[data-control],
+.atum-screen-chip[data-waiting] {
+  color: var(--ak-ink);
+}
+
 .atum-screen-dot {
   width: 6px;
   height: 6px;
@@ -44,7 +49,8 @@
   background: var(--ak-ink-3);
 }
 
-.atum-screen-dot[data-on] {
+.atum-screen-dot[data-on],
+.atum-screen-dot[data-waiting] {
   background: var(--ak-ink);
 }
 
@@ -68,6 +74,10 @@
   box-shadow: inset 0 0 0 0.5px var(--ak-line);
   pointer-events: none;
   transition: box-shadow var(--ak-dur-2) var(--ak-ease);
+}
+
+.atum-screen-stage[data-waiting]::after {
+  box-shadow: inset 0 0 0 1.5px var(--ak-ink-2);
 }
 
 .atum-screen-stage[data-control]::after {
@@ -94,6 +104,34 @@
 .atum-screen-overlay--solid {
   background: var(--ak-sunk);
   pointer-events: auto;
+}
+
+.atum-screen-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: var(--ak-s2);
+}
+
+/* Subtle floating transition pill over the still-visible canvas while handing back. */
+.atum-screen-pill {
+  position: absolute;
+  top: var(--ak-s3);
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 2;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--ak-s2);
+  padding: var(--ak-s1) var(--ak-s3);
+  border-radius: 999px;
+  border: 0.5px solid var(--ak-line);
+  background: var(--ak-raised, var(--ak-surface));
+  font: var(--ak-t-caption);
+  font-weight: 500;
+  color: var(--ak-ink);
+  pointer-events: none;
 }
 
 .atum-screen-line {

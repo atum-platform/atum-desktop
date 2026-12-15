@@ -34,7 +34,7 @@ async function launcher(options: {
   liveSeconds?: number
 } = {}) {
   // A path containing -W must never be mistaken for the opener's wait flag.
-  const dir = await roots.make('atum-waiter-W-')
+  const dir = await roots.make('Application Support atum-waiter-W-')
   const log = path.join(dir, 'open.log')
   const started = path.join(dir, 'started')
   const shown = path.join(dir, 'shown')

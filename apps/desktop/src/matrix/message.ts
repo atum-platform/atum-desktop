@@ -1,4 +1,4 @@
-import { EventStatus, EventType, M_POLL_START, type MatrixEvent, RelationType, type Room } from 'matrix-js-sdk'
+import { EventStatus, EventType, M_POLL_START, type MatrixEvent, MsgType, RelationType, type Room } from 'matrix-js-sdk'
 
 import { validStopEvent } from '../../../../packages/device-protocol/stop-target'
 import { BOT_API_MATRIX_RICH_KEY } from '../../shared/bot-api-rich'
@@ -37,6 +37,13 @@ import { matrixProgressMarker, matrixProgressPresentation } from '../../shared/m
 import { matrixGoogleRouteSwitch, matrixSubscriptionFallback } from '../../shared/matrix-subscription-fallback'
 import { MATRIX_TRANSIENT_REDACTION_REASON } from '../../shared/matrix-transient-lines'
 import { MATRIX_CRON_KEY, matrixTurnMarker } from '../../shared/matrix-turn'
+import {
+  indexWinningVoiceTranscripts,
+  isVoiceTranscriptNoticeContent,
+  type MatrixVoiceTranscript,
+  selectWinningVoiceTranscript,
+  toMatrixVoiceTranscript
+} from '../../shared/matrix-voice-transcript'
 import { parseWorkConsentRequiredNotice } from '../../shared/matrix-work-consent-ask'
 import { isWorkLearningProtocolEvent, isWorkQuestionRequest } from '../../shared/work-question'
 
@@ -48,6 +55,7 @@ import { matrixReplyRoot } from './reply-relation'
 import { matrixRichMedia } from './rich-media'
 import { withinPersonHtmlLimit } from './rich-text/limits'
 import { parseCompanyBoardLink } from './team-space/board-link-target'
+import { isVoiceTranscriptEvent } from './voice-transcript-events'
 
 /** People named on one reaction's tip, at most. */
 const REACTION_SENDERS_MAX = 20
@@ -227,7 +235,9 @@ function usableReplacement(replacement: MatrixEvent | undefined, event: MatrixEv
     replacement.isDecryptionFailure() ||
     replacement.isRedacted() ||
     replacement.status === EventStatus.CANCELLED ||
-    replacement.getType() !== EventType.RoomMessage
+    replacement.getType() !== EventType.RoomMessage ||
+    isVoiceTranscriptEvent(replacement) ||
+    isVoiceTranscriptNoticeContent(replacement.getOriginalContent()['m.new_content'])
   ) {
     return false
   }
@@ -488,6 +498,196 @@ export function matrixReactions(
   return reactions.length ? reactions.sort((left, right) => right.count - left.count) : undefined
 }
 
+function voiceTranscriptEnvelope(
+  event: MatrixEvent,
+  targetRoomId: string | undefined,
+  ignored: ReadonlySet<string>
+): Record<string, unknown> | undefined {
+  if (
+    event.isRedacted() ||
+    Boolean(event.localRedactionEvent()) ||
+    event.isDecryptionFailure() ||
+    event.status === EventStatus.CANCELLED ||
+    event.status === EventStatus.NOT_SENT
+  ) {
+    return undefined
+  }
+
+  const sender = event.getSender()
+
+  if (sender && ignored.has(sender)) {
+    return undefined
+  }
+
+  const eventRoomId = event.getRoomId()
+
+  if (targetRoomId && eventRoomId && eventRoomId !== targetRoomId) {
+    return undefined
+  }
+
+  const original = event.getOriginalContent()
+
+  if (!isVoiceTranscriptNoticeContent(original) || event.isRelation(RelationType.Replace) || event.isRelation(RelationType.Thread)) {
+    return undefined
+  }
+
+  // Preserve extra envelope fields for the contract's recursive forbidden-key check.
+  // Use the original decrypted content, never the SDK's effective (edited) content.
+  const stateKey = event.getStateKey()
+  return {
+    ...event.event,
+    type: event.getType(),
+    ...(stateKey !== undefined ? { state_key: stateKey } : {}),
+    content: original
+  }
+}
+
+function collectRoomTimelineEvents(room: Room | undefined): MatrixEvent[] {
+  if (!room) {
+    return []
+  }
+
+  const sets = typeof room.getTimelineSets === 'function' ? room.getTimelineSets() : undefined
+
+  if (sets?.length) {
+    return sets.flatMap(set => set.getTimelines().flatMap(timeline => timeline.getEvents()))
+  }
+
+  return room.getLiveTimeline?.().getEvents() ?? []
+}
+
+function collectReferenceRelationEvents(room: Room | undefined, targetEventId: string): MatrixEvent[] {
+  if (!room?.relations || !targetEventId.startsWith('$')) {
+    return []
+  }
+
+  const messageRefs =
+    room.relations
+      .getChildEventsForEvent(targetEventId, RelationType.Reference, EventType.RoomMessage)
+      ?.getRelations() ?? []
+  const encryptedRefs =
+    room.relations
+      .getChildEventsForEvent(targetEventId, RelationType.Reference, EventType.RoomMessageEncrypted)
+      ?.getRelations() ?? []
+
+  return [...messageRefs, ...encryptedRefs]
+}
+
+/**
+ * Room-wide `atum.voice-transcript/1` index folding both the loaded timeline
+ * (including late-decrypted events projected via `projectEvent`) and the SDK's
+ * `m.reference` relations index.
+ */
+export function indexMatrixVoiceTranscripts(
+  room: Room | undefined,
+  ignored: ReadonlySet<string>,
+  options?: {
+    events?: readonly MatrixEvent[]
+    projectEvent?: (event: MatrixEvent) => MatrixEvent
+  }
+): Map<string, MatrixVoiceTranscript> {
+  const project = options?.projectEvent
+  const seen = new Set<MatrixEvent>()
+  const envelopes: Record<string, unknown>[] = []
+  const targetRoomId = room?.roomId
+
+  const visit = (raw: MatrixEvent) => {
+    const projected = project ? project(raw) : raw
+
+    if (seen.has(projected)) {
+      return
+    }
+
+    seen.add(projected)
+
+    const envelope = voiceTranscriptEnvelope(projected, targetRoomId, ignored)
+
+    if (envelope) {
+      envelopes.push(envelope)
+    }
+  }
+
+  const audioIds = new Set<string>()
+  const scanEvents = (list: readonly MatrixEvent[]) => {
+    for (const raw of list) {
+      visit(raw)
+
+      const projected = project ? project(raw) : raw
+      const id = projected.getId()
+
+      if (
+        id?.startsWith('$') &&
+        !projected.isDecryptionFailure() &&
+        !projected.isRedacted() &&
+        !projected.localRedactionEvent() &&
+        projected.getType() === EventType.RoomMessage &&
+        projected.getOriginalContent().msgtype === MsgType.Audio
+      ) {
+        audioIds.add(id)
+      }
+    }
+  }
+
+  if (options?.events) {
+    scanEvents(options.events)
+  }
+
+  scanEvents(collectRoomTimelineEvents(room))
+
+  for (const audioId of audioIds) {
+    for (const rel of collectReferenceRelationEvents(room, audioId)) {
+      visit(rel)
+    }
+  }
+
+  return indexWinningVoiceTranscripts(envelopes)
+}
+
+function resolveMatrixVoiceTranscriptForEvent(
+  event: MatrixEvent,
+  room: Room | undefined,
+  ignored: ReadonlySet<string>,
+  projectEvent?: (event: MatrixEvent) => MatrixEvent
+): MatrixVoiceTranscript | undefined {
+  const id = event.getId()
+
+  if (!id?.startsWith('$')) {
+    return undefined
+  }
+
+  const targetRoomId = room?.roomId ?? event.getRoomId()
+  const seen = new Set<MatrixEvent>()
+  const envelopes: Record<string, unknown>[] = []
+
+  const visit = (raw: MatrixEvent) => {
+    const projected = projectEvent ? projectEvent(raw) : raw
+
+    if (seen.has(projected)) {
+      return
+    }
+
+    seen.add(projected)
+
+    const envelope = voiceTranscriptEnvelope(projected, targetRoomId, ignored)
+
+    if (envelope) {
+      envelopes.push(envelope)
+    }
+  }
+
+  for (const rel of collectReferenceRelationEvents(room, id)) {
+    visit(rel)
+  }
+
+  for (const timelineEvent of collectRoomTimelineEvents(room)) {
+    visit(timelineEvent)
+  }
+
+  const winner = selectWinningVoiceTranscript(envelopes, { targetEventId: id })
+
+  return winner ? toMatrixVoiceTranscript(winner) : undefined
+}
+
 /**
  * Display projection of one timeline event. Markers are correlation, never authority.
  *
@@ -513,7 +713,8 @@ export function matrixMessage(
   room?: Room,
   petLive = false,
   plainConfirmed = false,
-  groupThreads = false
+  groupThreads = false,
+  voiceTranscripts?: ReadonlyMap<string, MatrixVoiceTranscript>
 ): MatrixMessage | null {
   if (ignored.has(event.getSender() ?? '')) {
     return null
@@ -521,7 +722,7 @@ export function matrixMessage(
 
   // An edit is not a message of its own: it changes the one it replaces (below), as a
   // reaction decorates one. Neither ever shows as a bubble, even unreadable.
-  if (event.isRelation(RelationType.Replace)) {
+  if (event.isRelation(RelationType.Replace) || isVoiceTranscriptEvent(event)) {
     return null
   }
 
@@ -641,6 +842,20 @@ export function matrixMessage(
 
   const size = file ? attachmentSize(original.info) : undefined
   const id = event.getId() ?? ''
+  const voiceTranscript =
+    !failed &&
+    eventType === EventType.RoomMessage &&
+    original.msgtype === MsgType.Audio &&
+    !event.isState() &&
+    (!room || event.getRoomId() === room.roomId) &&
+    relation?.rel_type !== RelationType.Thread &&
+    record(original['m.relates_to'])?.rel_type !== RelationType.Thread &&
+    (!event.threadRootId || event.isThreadRoot) &&
+    id.startsWith('$')
+      ? voiceTranscripts
+        ? voiceTranscripts.get(id)
+        : resolveMatrixVoiceTranscriptForEvent(event, room, ignored)
+      : undefined
   const reactions = id.startsWith('$') ? matrixReactions(room, id, ownUserId, ignored) : undefined
   const own = event.getSender() === ownUserId
   const transactionId = eventTransactionId(event, own)
@@ -725,6 +940,7 @@ export function matrixMessage(
     attachment: file,
     ...(rich && (rich.kind === 'location' || file && !protectedFile) ? { rich } : {}),
     ...(poll ? { rich: { kind: 'poll' as const, poll } } : {}),
+    ...(voiceTranscript ? { voiceTranscript } : {}),
     ...(protectedFile ? { companyFile: true as const } : {}),
     ...(size !== undefined ? { attachmentSize: size } : {}),
     ...(!failed && replyTo ? { replyTo } : {}),

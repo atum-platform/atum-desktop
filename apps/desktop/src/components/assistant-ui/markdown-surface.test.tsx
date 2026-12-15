@@ -86,3 +86,81 @@ describe('links in a message someone sent', () => {
     expect(view.container.querySelector('a')).toBeNull()
   })
 })
+
+const OPERATING_FLOW_DIAGRAM = [
+  '           Founder (Local Resident)',
+  '                     |',
+  '      ┌──────────────┴──────────────┐',
+  '      ▼                             ▼',
+  '  Holding Co                    Operating Co',
+  '  (Equity)                      (Operations)'
+].join('\n')
+
+describe('preformatted plain-text and bare code blocks', () => {
+  it.each([
+    ['CRLF', '```text\r\n    A    B\r\n    |\r\n```\r\nAfter', false],
+    ['streaming CRLF', '```text\r\n    A    B\r\n    |', true],
+    ['blockquote', '> ```text\n>     A    B\n>     |\n> ```', false],
+    ['list', '- ```text\n      A    B\n      |\n  ```', false],
+    ['indented tilde', '   ~~~text\n       A    B\n       |\n   ~~~', false]
+  ])('preserves the diagram in a %s fence', (_, markdown, running) => {
+    const { view } = renderMessage(markdown, running)
+    const pre = view.container.querySelector('[data-slot="code-card"] pre')
+
+    expect(pre?.querySelector('code')?.textContent).toBe('    A    B\n    |')
+    expect(pre?.classList.contains('overflow-x-auto')).toBe(true)
+  })
+
+  it('keeps a closed bare markdown sample separate from the preceding wide diagram', () => {
+    const diagram = '  A' + '-'.repeat(300) + '> B'
+    const bullets = '- **One**\n- **Two**'
+    const { view } = renderMessage(['```text', diagram, '```', '```', bullets, '```'].join('\n'))
+    const codes = view.container.querySelectorAll('[data-slot="code-card"] pre code')
+
+    expect(Array.from(codes, code => code.textContent)).toEqual([diagram, bullets])
+    expect(view.container.querySelector('.aui-prose-fence')).toBeNull()
+  })
+
+  it('keeps blank lines, indentation and spaces in the diagram', () => {
+    const diagram = '\n  A    B  \n\n    |\n  C    D'
+    const { view } = renderMessage(['```text', diagram, '```'].join('\n'))
+
+    expect(view.container.querySelector('pre code')?.textContent).toBe(diagram)
+  })
+
+  it.each([
+    ['fenced text diagram', `Operating flow:\n\n\`\`\`text\n${OPERATING_FLOW_DIAGRAM}\n\`\`\``, false],
+    ['fenced plaintext diagram', `\`\`\`plaintext\n${OPERATING_FLOW_DIAGRAM}\n\`\`\``, false],
+    ['closed bare fence diagram', `\`\`\`\n${OPERATING_FLOW_DIAGRAM}\n\`\`\``, false],
+    ['streaming unclosed text diagram', `Operating flow:\n\n\`\`\`text\n${OPERATING_FLOW_DIAGRAM}`, true]
+  ])('renders %s inside a monospace CodeCard preserving exact whitespace', (_, markdown, isRunning) => {
+    const { view } = renderMessage(markdown, isRunning)
+
+    const codeCard = view.container.querySelector('[data-slot="code-card"]')
+    const codeEl = codeCard?.querySelector('pre code')
+
+    expect(codeCard).toBeTruthy()
+    expect(view.container.querySelector('.aui-prose-fence')).toBeNull()
+    expect(codeEl?.className).toContain('whitespace-pre')
+    expect(codeEl?.textContent).toBe(OPERATING_FLOW_DIAGRAM)
+    expect(view.container.textContent).not.toContain('text Founder')
+  })
+
+  it('keeps a multi-line plain text template inside a CodeCard', () => {
+    const template = [
+      'Subject: Invoice #1042',
+      'Attn: Alex Tran',
+      '100 Market Street, Suite 400',
+      'San Francisco, CA 94105'
+    ].join('\n')
+    const { view } = renderMessage(`\`\`\`text\n${template}\n\`\`\``)
+
+    const codeCard = view.container.querySelector('[data-slot="code-card"]')
+    const codeEl = codeCard?.querySelector('pre code')
+
+    expect(codeCard).toBeTruthy()
+    expect(view.container.querySelector('.aui-prose-fence')).toBeNull()
+    expect(codeEl?.className).toContain('whitespace-pre')
+    expect(codeEl?.textContent).toBe(template)
+  })
+})

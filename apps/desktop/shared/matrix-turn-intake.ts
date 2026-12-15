@@ -1,5 +1,6 @@
-import { matrixAttachmentMsgtype, MATRIX_TURN_QUOTE_MAX, matrixRoomTextTooLong } from './matrix'
+import { MATRIX_TURN_QUOTE_MAX, matrixAttachmentMsgtype, matrixRoomTextTooLong } from './matrix'
 import { MATRIX_TURN_KEY } from './matrix-turn'
+import { isVoiceTranscriptNoticeContent } from './matrix-voice-transcript'
 
 /**
  * What may start an assistant's turn in its room (the agent-room contract,
@@ -80,6 +81,12 @@ export function matrixTurnIntake(event: MatrixTurnIntakeEvent): MatrixTurnIntake
 
   if (event.redacted) {
     return { turn: false, reason: 'redacted' }
+  }
+
+  // The cloud listener also admits the 'thread' result to send an explanatory notice.
+  // A carrier must never reach that path, even with a malformed or wire-only relation.
+  if (isVoiceTranscriptNoticeContent(event.content)) {
+    return { turn: false, reason: 'marker' }
   }
 
   // The relation an encrypted event shows the server, else the one inside it. Either one

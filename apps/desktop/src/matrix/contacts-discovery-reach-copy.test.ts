@@ -9,8 +9,8 @@ import {
   formatReachCopy
 } from './contacts-discovery-reach-copy'
 
-// The Neon lock (copy-contacts-discovery-reach-v1-20261213) is the only source of these words:
-// 196 keys × 5 locales, character for character, NFC, with matching positional tokens.
+// The Neon lock (copy-contacts-discovery-reach-v1-20261213 + locked-copy-contacts-default-and-s2-notices-20261215)
+// is the only source of these words: 197 keys × 5 locales, character for character, NFC, with matching positional tokens.
 
 const TOKEN = /%\d\$(?:@|lld)/gu
 
@@ -24,14 +24,14 @@ describe('contacts discovery & reach copy', () => {
     expect(Object.keys(lock.locales).sort()).toEqual([...DESKTOP_LOCALES].sort())
   })
 
-  it('holds exactly the 196 locked keys in four sections (19 + 49 + 68 + 60), 41 of them parameterized', () => {
+  it('holds exactly the 197 locked keys in four sections (19 + 49 + 69 + 60), 41 of them parameterized', () => {
     expect(lock.sections['1']).toHaveLength(19)
     expect(lock.sections['2']).toHaveLength(49)
-    expect(lock.sections['3']).toHaveLength(68)
+    expect(lock.sections['3']).toHaveLength(69)
     expect(lock.sections['4']).toHaveLength(60)
     const all = Object.values(lock.sections).flat()
-    expect(all).toHaveLength(196)
-    expect(new Set(all).size).toBe(196)
+    expect(all).toHaveLength(197)
+    expect(new Set(all).size).toBe(197)
     expect(Object.keys(contactsDiscoveryReachCopy('en'))).toEqual(all)
     expect(Object.values(lock.placeholders).filter(list => list.length > 0)).toHaveLength(41)
   })
@@ -85,18 +85,26 @@ describe('contacts discovery & reach copy', () => {
     expect(contactsDiscoveryReachCopy('en').visitorRefusalUnavailable).toBe('This assistant isn’t accepting messages right now.')
   })
 
-  it('discloses the OD-6 default ceilings and prepaid Protons billing in English and Vietnamese', () => {
-    expect(contactsDiscoveryReachCopy('en').reachDefaultsNote).toBe('Default limits: US$0.50 per contact and US$10 total per month.')
-    expect(contactsDiscoveryReachCopy('vi').reachDefaultsNote).toBe('Hạn mức mặc định: US$0.50 mỗi liên hệ và tổng US$10 mỗi tháng.')
-    expect(contactsDiscoveryReachCopy('en').reachConfirmBillingLine).toContain('prepaid Protons')
-    expect(contactsDiscoveryReachCopy('vi').reachConfirmBillingLine).toContain('Proton trả trước')
+  it('discloses the Contacts-only default-ON ceilings, blocklist summary and prepaid Protons billing in English and Vietnamese', () => {
+    const en = contactsDiscoveryReachCopy('en')
+    const vi = contactsDiscoveryReachCopy('vi')
+    expect(en.reachDefaultsNote).toBe('On for saved contacts by default — capped at US$0.50 per contact and US$10 total per month.')
+    expect(vi.reachDefaultsNote).toBe('Bật mặc định cho liên hệ đã lưu — giới hạn US$0.50 mỗi liên hệ và tổng US$10 mỗi tháng.')
+    expect(en.reachBlocklistSummary).toBe('Block any contact anytime from their profile, or turn this off with one tap.')
+    expect(vi.reachBlocklistSummary).toBe('Chặn bất kỳ liên hệ nào từ trang cá nhân của họ, hoặc tắt ngay chỉ với một chạm.')
+    expect(en.reachToggleSubtitleOff).toBe('Off — only you can message your assistant.')
+    expect(vi.reachToggleSubtitleOff).toBe('Đang tắt — chỉ mình bạn có thể nhắn tin cho trợ lý.')
+    expect(en.policyModeSavedContactsLabel).toBe('Saved contacts (Default)')
+    expect(vi.policyModeSavedContactsLabel).toBe('Liên hệ đã lưu (Mặc định)')
+    expect(en.reachConfirmBillingLine).toContain('prepaid Protons')
+    expect(vi.reachConfirmBillingLine).toContain('Proton trả trước')
   })
 
   it('fills positional tokens by index, in any order the locale writes them', () => {
     const ja = contactsDiscoveryReachCopy('ja')
     expect(formatReachCopy(ja.suggestionsSaveAllProgress, 2, 5)).toBe('5 件中 2 件を保存中…')
     expect(formatReachCopy(contactsDiscoveryReachCopy('en').reachToggleSubtitleOn, 'US$0.50', 'US$10')).toBe(
-      'Saved contacts can message your assistant, up to US$0.50 per contact and US$10 total per month.'
+      'Saved contacts can message your assistant by default, capped at US$0.50 per contact and US$10 total per month.'
     )
     expect(formatReachCopy(contactsDiscoveryReachCopy('en').blockAssistantConfirmTitle, 'Bình')).toBe(
       'Block Bình from your assistant?'

@@ -19,6 +19,7 @@ import { MATRIX_COMPANY_CHANNEL_TYPE, MATRIX_COMPANY_CONVERSATION_TYPE } from '.
 
 import { matrixEventThreadRoot } from './attention'
 import { matrixThreadRoom, matrixThreadRoomKind } from './thread-room'
+import { isVoiceTranscriptEvent, visibleNotificationCounts } from './voice-transcript-events'
 
 /**
  * Backward pagination with `timelineSupport: true` can splice the live timeline onto an earlier
@@ -462,6 +463,7 @@ export async function followMatrixThreadOnMention(client: MatrixClient, room: Ro
 }
 
 function mentioned(event: MatrixEvent, userId: string): boolean {
+  if (isVoiceTranscriptEvent(event)) {return false}
   const content = event.getOriginalContent()
   const mentions = record(content['m.mentions'])
 
@@ -549,7 +551,7 @@ function projectMatrixThreads(
       const pending = pendingByRoot?.get(root.id) ?? []
       const children = thread.events
         .filter(event => event.getId() !== root.id)
-      const events = (group ? children.filter(event => !legacyAssistantReply(event)) : children)
+      const events = children.filter(event => !isVoiceTranscriptEvent(event) && (!group || !legacyAssistantReply(event)))
         .sort((left, right) => left.getTs() - right.getTs())
       const replyCount = thread.length - (children.length - events.length)
       const focused = focus?.rootId === root.id ? focus.events : undefined
@@ -570,8 +572,8 @@ function projectMatrixThreads(
             : message
         })
         .filter((message): message is MatrixMessage => message?.thread === true)
-      const highlights = room.getThreadUnreadNotificationCount(root.id, NotificationCountType.Highlight)
-      const unread = room.getThreadUnreadNotificationCount(root.id, NotificationCountType.Total) > 0
+      const { highlights, unreadNotifications } = visibleNotificationCounts(room, userId, children, undefined, root.id)
+      const unread = unreadNotifications > 0
       // Mattermost follows a thread for you when you start it, reply in it, or are mentioned in it.
       const automatic =
         thread.hasCurrentUserParticipated ||
@@ -580,7 +582,7 @@ function projectMatrixThreads(
         events.some(event => mentioned(event, userId))
       const followed = attention.unfollowed.has(root.id) ? false : attention.followed.has(root.id) || automatic
       const lastReply = thread.replyToEvent
-      const lastActivityAt = lastReply && (!group || !legacyAssistantReply(lastReply))
+      const lastActivityAt = lastReply && !isVoiceTranscriptEvent(lastReply) && (!group || !legacyAssistantReply(lastReply))
         ? lastReply.getTs()
         : replies.at(-1)?.timestamp ?? root.timestamp
       const participantIds = [...new Set([root.sender, ...replies.map(reply => reply.sender)])].slice(0, 100)

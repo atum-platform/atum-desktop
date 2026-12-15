@@ -95,4 +95,44 @@ describe('cloud screen signal', () => {
     await act(async () => resolveFirst({ ...notRunning, running: true }))
     expect(result.current).toEqual({ available: true, running: false })
   })
+
+  it('requires fresh proof when returning through a room without a screen', async () => {
+    const transport = mockAgentScreenTransport()
+    const { result, rerender } = renderHook(({ scope }: { scope?: string }) =>
+      useAgentScreenStatus(transport, scope, '!private:example.test', 'agent', undefined),
+    { initialProps: { scope: 'first' } as { scope?: string } })
+    await waitFor(() => expect(result.current.available).toBe(true))
+    rerender({})
+    vi.spyOn(transport, 'status').mockRejectedValueOnce(new AgentScreenError('unavailable'))
+    rerender({ scope: 'first' })
+    await act(async () => {})
+    expect(result.current).toEqual({ available: false, running: false })
+  })
+
+  it('latches availability for a proven room scope across transient errors and run changes, clearing only on forbidden or room change', async () => {
+    const transport = mockAgentScreenTransport({ running: true })
+    const status = vi.spyOn(transport, 'status')
+    const { result, rerender } = renderHook(
+      ({ scope, run }: { scope: string; run?: string }) =>
+        useAgentScreenStatus(transport, scope, '!private:example.test', 'agent', run),
+      { initialProps: { scope: 'room-a', run: '$turn-1' } as { scope: string; run?: string } }
+    )
+
+    await waitFor(() => expect(result.current).toEqual({ available: true, running: true }))
+
+    // Hand Back posts a continuation message, changing `run`; a transient status error must NOT clear availability.
+    status.mockRejectedValueOnce(new AgentScreenError('unavailable'))
+    rerender({ scope: 'room-a', run: '$turn-2-after-handback' })
+    await waitFor(() => expect(status).toHaveBeenCalledTimes(2))
+    expect(result.current).toEqual({ available: true, running: true })
+
+    // Explicit forbidden clears availability for this scope.
+    status.mockRejectedValueOnce(new AgentScreenError('forbidden'))
+    rerender({ scope: 'room-a', run: '$turn-3' })
+    await waitFor(() => expect(result.current).toEqual({ available: false, running: false }))
+
+    // Switching to another room clears the previous scope cleanly and probes fresh.
+    rerender({ scope: 'room-b', run: undefined })
+    await waitFor(() => expect(result.current).toEqual({ available: true, running: true }))
+  })
 })

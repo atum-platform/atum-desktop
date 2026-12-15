@@ -49,7 +49,13 @@ export async function requestHostDesk(
 
   if (!response.ok) {
     await response.body?.cancel().catch(() => {})
-    throw new Error(response.status === 401 ? 'matrix_s1_authentication' : 'matrix_host_desk_refused')
+    if (response.status === 401) {throw new Error('matrix_s1_authentication')}
+    if (response.status === 403) {throw new Error('forbidden')}
+    if (response.status === 429) {throw new Error('rate_limited')}
+    if (response.status >= 400 && response.status < 500 && response.status !== 408) {
+      throw new Error('matrix_host_desk_invalid')
+    }
+    throw new Error('matrix_host_desk_refused')
   }
 
   const reply = MatrixHostDeskResponseSchema.safeParse(await readDomainJson(response, MATRIX_HOST_DESK_MAX_BYTES))

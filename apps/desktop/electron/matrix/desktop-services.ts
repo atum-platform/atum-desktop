@@ -174,10 +174,15 @@ export class MatrixDesktopServices {
         // The request in flight, never a borrowed one: an install no request owns gets no consent and is bound now.
         const refusal = await options.admit(version, this.restartRequest ?? restartAttempt('work', false))
 
-        // 'stage-lost' is the download going away, not a refusal: the updater offers it again.
-        if (refusal && refusal !== 'stage-lost') {this.restartRefused(refusal)}
+        // 'stage-missing' / 'stage-lost' self-heal transparently; 'stage-tampered' sets hash_mismatch directly on update state.
+        if (refusal && refusal !== 'stage-missing' && refusal !== 'stage-lost' && refusal !== 'stage-tampered') {
+          this.restartRefused(refusal)
+        }
 
         return refusal
+      },
+      onSelfHealReady: () => {
+        if (this.restartRequest) {this.restartRequest.startedAt = performance.now()}
       },
       changed: () => this.changed(),
       log: options.log,
@@ -384,12 +389,13 @@ export class MatrixDesktopServices {
     this.options.log(restartRefusalLine('admit', new Error(RESTART_REFUSAL.expired)))
     this.restartRefused(RESTART_REFUSAL.expired)
   }
-  /** Later, while Restart waits on a sign-in or security write ("Finishing security setup…"): it stops waiting. */
+  /** Later, while Restart waits on a sign-in or security write ("Finishing security setup…") or self-heals: it stops waiting. */
   cancelRestart() {
     // The desktop request's own Later: never Work's commit.
     if (this.restartRequest?.origin !== 'desktop') {return false}
 
     this.restartRequest.cancelled = true
+    this.updater.cancelRestart()
 
     return true
   }

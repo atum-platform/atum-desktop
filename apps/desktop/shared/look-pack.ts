@@ -86,6 +86,9 @@ export interface LookPackPublished {
   chat: {
     background: { light: LookPackGround; dark: LookPackGround | null } | null
     tokens: LookPackChatTokens | null
+    /** look-pack v1 (additive): the chat tokens for dark appearance. Absent, null or malformed is
+     * omitted and dark falls back to `tokens`; see `appearanceChatTokens` in the renderer. */
+    tokens_dark?: LookPackChatTokens | null
   } | null
   panel?: {
     chrome?: { light: LookPackGround; dark: LookPackGround | null } | null
@@ -438,9 +441,13 @@ export function decodeLookPack(value: unknown): LookPackPublished | null {
   const chatRaw = record(raw.chat)
 
   if (raw.chat !== null && chatRaw) {
+    const tokensDark = chatTokens(chatRaw.tokens_dark)
+
     chat = {
       background: background(chatRaw.background),
-      tokens: chatTokens(chatRaw.tokens)
+      tokens: chatTokens(chatRaw.tokens),
+      // Optional dark tokens degrade on their own: invalid or absent never costs the ground or tokens.
+      ...(tokensDark ? { tokens_dark: tokensDark } : {})
     }
   }
 

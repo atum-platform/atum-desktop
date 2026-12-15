@@ -9,6 +9,7 @@ import {
   appBotDisclosureVersion,
   appCatalogNames,
   appLocalizedCopy,
+  LEGACY_CONTAINED_APP_ONBOARDING,
   MOON_APP_ONBOARDING_DISCLOSURE_VERSION,
   parseAppCatalog,
   parseAppDescriptor,
@@ -324,6 +325,61 @@ describe('app catalog parser', () => {
     expect(appBotDisclosureVersion({ ...andy, bot: { ...andy.bot!, disclosure_version: 3 } })).toBe(
       APP_BOT_DISCLOSURE_VERSION
     )
+  })
+
+  it('holds the legacy contained-onboarding predicate in one frozen two-row table', () => {
+    // The whole predicate, exactly: a third row (a new app joining the legacy reader) is forbidden.
+    expect(LEGACY_CONTAINED_APP_ONBOARDING).toEqual([
+      { app: 'moon', disclosure: 3, has_history: true },
+      { app: 'andy', disclosure: 2, has_history: false }
+    ])
+    expect(LEGACY_CONTAINED_APP_ONBOARDING).toHaveLength(2)
+    expect(Object.isFrozen(LEGACY_CONTAINED_APP_ONBOARDING)).toBe(true)
+    for (const row of LEGACY_CONTAINED_APP_ONBOARDING) {
+      expect(Object.isFrozen(row)).toBe(true)
+    }
+    expect(() => (LEGACY_CONTAINED_APP_ONBOARDING as unknown as unknown[]).push({ app: 'river', disclosure: 3, has_history: true })).toThrow(TypeError)
+    expect(LEGACY_CONTAINED_APP_ONBOARDING).toHaveLength(2)
+  })
+
+  it('sends every other app, and any other Moon or Andy shape, to the generic reader by has_history', () => {
+    const descriptor = (app: string, hasHistory: boolean | undefined, disclosure: number) =>
+      parseAppDescriptor({
+        ...river,
+        app,
+        ...(hasHistory === undefined ? {} : { has_history: hasHistory }),
+        bot: {
+          ...moonBot,
+          user_id: `@app-${app}:atumplatform.com`,
+          handle: `${app}_bot`,
+          display_name: app,
+          disclosure_version: disclosure
+        }
+      })
+
+    // A third app advertising a legacy version number is never contained.
+    for (const [hasHistory, disclosure] of [[true, 3], [false, 2], [undefined, 2], [true, 2], [false, 3]] as const) {
+      const other = descriptor('river', hasHistory, disclosure)
+      expect(usesContainedAppOnboarding(other)).toBe(false)
+      expect(appBotDisclosureVersion(other)).toBe(
+        hasHistory === true ? APP_BOT_HISTORY_DISCLOSURE_VERSION : APP_BOT_DISCLOSURE_VERSION
+      )
+    }
+
+    // Moon and Andy match only their exact row; a crossed has_history takes the generic reader.
+    expect(usesContainedAppOnboarding(descriptor('moon', false, 3))).toBe(false)
+    expect(appBotDisclosureVersion(descriptor('moon', false, 3))).toBe(APP_BOT_DISCLOSURE_VERSION)
+    expect(usesContainedAppOnboarding(descriptor('andy', true, 2))).toBe(false)
+    expect(appBotDisclosureVersion(descriptor('andy', true, 2))).toBe(APP_BOT_HISTORY_DISCLOSURE_VERSION)
+    // Andy with history absent behaves as before (absent is not history).
+    expect(usesContainedAppOnboarding(descriptor('andy', undefined, 2))).toBe(true)
+
+    // An unknown disclosure mismatches the generic version, so consent stays unshown and fails closed.
+    for (const [app, hasHistory, unknown] of [['moon', true, 9], ['andy', false, 9], ['river', true, 9]] as const) {
+      const future = descriptor(app, hasHistory, unknown)
+      expect(usesContainedAppOnboarding(future)).toBe(false)
+      expect(appBotDisclosureVersion(future)).not.toBe(future.bot!.disclosure_version)
+    }
   })
 
   it('parses the optional roster state as a closed presentation enum, with absent meaning legacy', () => {

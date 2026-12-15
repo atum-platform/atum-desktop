@@ -28,7 +28,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger
 } from '@/components/ui/dropdown-menu'
-import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
+import { Popover, PopoverAnchor, PopoverContent } from '@/components/ui/popover'
 import { Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
 import { formatFileUnit } from '@/lib/format'
@@ -66,13 +66,15 @@ import { useEmojiPickerCopy } from './emoji-picker-copy'
 import { MatrixReportDialog } from './report-dialog'
 import { useMessageLinkCopy } from './team-space/message-link-copy'
 import { usePinnedMessagesCopy } from './team-space/pinned-copy'
+import { matrixThreadCopy } from './thread-copy'
 import { reportMatrixWindowFailure } from './window-failure'
 
 /**
- * The quiet controls around a message (launch night): the floating toolbar every message shows
- * on hover or focus (React, Reply, Forward, and a "…" with Copy, Read aloud, Retry, Edit, Delete
- * or Report; a right-click opens the same list at the pointer), reactions under a message, a send that failed and a received file. Matrix's own features, Element X's simplicity. Presentation only: every action is the
- * caller's existing path.
+ * The quiet controls around a message: one "…" beside every message (React, Reply, Reply in
+ * thread, Forward, Copy, Read aloud, Retry, Edit, Delete or Report inside; a right-click opens the
+ * same list at the pointer), reactions under a message, a send that failed and a received file.
+ * Matrix's own features, Element X's simplicity. Presentation only: every action is the caller's
+ * existing path.
  */
 
 /** The quick reactions, in Element X's order. A reaction from another app shows as it is. */
@@ -85,14 +87,20 @@ export interface MatrixMessageReactAction {
 }
 
 /**
- * The quick reactions as one row inside a message's options (the "…" menu and the
- * right-click menu alike). The hover toolbar keeps its own popover; this row calls the
- * same toggle, so the two surfaces never drift apart.
+ * The quick reactions as one row inside a message's options (the "…" menu and the right-click
+ * menu alike), ending in Slack's "add reaction", which opens the full picker at the "…".
  */
-function MatrixReactRow({ onReact, reactions, surface }: MatrixMessageReactAction & { surface: MatrixMessageMenuSurface }) {
+function MatrixReactRow({
+  onMore,
+  onReact,
+  reactions,
+  surface
+}: MatrixMessageReactAction & { onMore(): void; surface: MatrixMessageMenuSurface }) {
   const { Item } = MENU_SURFACES[surface]
   const copy = useChatCopy()
+  const emojiCopy = useEmojiPickerCopy()
   const mine = new Set(reactions.filter(reaction => reaction.own).map(reaction => reaction.key))
+  const cell = 'grid size-8 place-items-center rounded-(--atum-r-control) hover:bg-(--atum-hover)'
 
   return (
     <div
@@ -105,7 +113,7 @@ function MatrixReactRow({ onReact, reactions, surface }: MatrixMessageReactActio
         <Item
           aria-checked={mine.has(key)}
           aria-label={copy.reactWith(key)}
-          className="grid size-8 place-items-center rounded-(--atum-r-control) text-lg leading-none transition-transform duration-100 hover:scale-110 hover:bg-(--atum-hover) aria-checked:bg-(--atum-pressed) disabled:cursor-default disabled:opacity-45 disabled:hover:scale-100 motion-reduce:transition-none motion-reduce:hover:scale-100"
+          className={`${cell} text-lg leading-none transition-transform duration-100 hover:scale-110 aria-checked:bg-(--atum-pressed) disabled:cursor-default disabled:opacity-45 disabled:hover:scale-100 motion-reduce:transition-none motion-reduce:hover:scale-100`}
           data-matrix-menu-reaction={key}
           key={key}
           onSelect={() => onReact(key, !mine.has(key))}
@@ -115,220 +123,39 @@ function MatrixReactRow({ onReact, reactions, surface }: MatrixMessageReactActio
           <span aria-hidden>{key}</span>
         </Item>
       ))}
-    </div>
-  )
-}
-
-function ReactionPickerContent({
-  onChoose,
-  reactions
-}: {
-  onChoose(key: string, reacted: boolean): void
-  reactions?: readonly MatrixReaction[]
-}) {
-  const copy = useChatCopy()
-  const emojiCopy = useEmojiPickerCopy()
-  // Mattermost's and Slack's full picker opens from the last button of the quick row.
-  const [full, setFull] = useState(false)
-  const mine = new Set((reactions ?? []).filter(reaction => reaction.own).map(reaction => reaction.key))
-  const choose = (key: string) => {
-    setFull(false)
-    onChoose(key, !mine.has(key))
-  }
-
-  if (full) {
-    return <div className="p-1"><MatrixEmojiPicker chosen={mine} onPick={choose} /></div>
-  }
-
-  return (
-    <div aria-label={copy.react} className="flex items-center gap-0.5" role="group">
-      {MATRIX_QUICK_REACTIONS.map(key => (
-        <button
-          aria-label={copy.reactWith(key)}
-          aria-pressed={mine.has(key)}
-          className="grid size-8 place-items-center rounded-(--atum-r-control) text-lg leading-none transition-transform duration-100 hover:scale-110 hover:bg-(--atum-hover) aria-pressed:bg-(--atum-pressed) motion-reduce:transition-none motion-reduce:hover:scale-100"
-          key={key}
-          onClick={() => choose(key)}
-          type="button"
-        >
-          <span aria-hidden>{key}</span>
-        </button>
-      ))}
-      <button
+      <Item
         aria-label={emojiCopy.moreReactions}
-        className="grid size-8 place-items-center rounded-(--atum-r-control) text-(--atum-ink-muted) hover:bg-(--atum-hover) hover:text-(--atum-ink)"
+        className={`${cell} text-(--atum-ink-muted) hover:text-(--atum-ink)`}
         data-matrix-more-reactions
-        onClick={() => setFull(true)}
-        type="button"
+        onSelect={onMore}
+        textValue=""
       >
         {/* Slack's "add reaction": a smile with a small plus. */}
         <span aria-hidden className="relative inline-grid">
           <MoodSmile className="size-4" />
           <Plus className="absolute -end-1 -bottom-1 size-2.5 rounded-full bg-(--ak-surface)" />
         </span>
-      </button>
+      </Item>
     </div>
   )
 }
 
-/** React: the quick reactions in a small popover. Each one toggles yours. `align`: the side
- * of the trigger the row lines up with (the end inside a message's toolbar, so it stays in the
- * transcript's column). */
-export function MatrixReactionPicker({
-  align = 'start',
-  disabled,
-  onReact,
-  reactions
-}: {
-  align?: 'end' | 'start'
-  disabled?: boolean
-  onReact(key: string, reacted: boolean): void
-  reactions?: readonly MatrixReaction[]
-}) {
-  const copy = useChatCopy()
-  const [open, setOpen] = useState(false)
-
-  return (
-    <Popover onOpenChange={setOpen} open={open}>
-      <Tip label={copy.react}>
-        <PopoverTrigger asChild>
-          <Button
-            aria-label={copy.react}
-            data-matrix-react
-            disabled={disabled}
-            size="icon-sm"
-            type="button"
-            variant="ghost"
-          >
-            <MoodSmile aria-hidden />
-          </Button>
-        </PopoverTrigger>
-      </Tip>
-      <PopoverContent
-        align={align}
-        className="w-auto p-1"
-        data-matrix-reaction-picker
-        onOpenAutoFocus={event => event.preventDefault()}
-        side="top"
-      >
-        <ReactionPickerContent
-          onChoose={(key, reacted) => {
-            setOpen(false)
-            onReact(key, reacted)
-          }}
-          reactions={reactions}
-        />
-      </PopoverContent>
-    </Popover>
-  )
-}
-
-/** Reply: the message goes into the box as the one you are answering. */
-function ReplyButton({ disabled, onReply }: { disabled?: boolean; onReply(): void }) {
-  const copy = useChatCopy()
-
-  return (
-    <Tip label={copy.reply}>
-      <Button
-        aria-label={copy.reply}
-        data-matrix-reply
-        disabled={disabled}
-        onClick={onReply}
-        size="icon-sm"
-        type="button"
-        variant="ghost"
-      >
-        <ArrowBackUp aria-hidden />
-      </Button>
-    </Tip>
-  )
-}
-
-function ThreadButton({ label, onThread }: { label: string; onThread(): void }) {
-  return (
-    <Tip label={label}>
-      <Button
-        aria-label={label}
-        data-matrix-thread-reply
-        onClick={onThread}
-        size="icon-sm"
-        type="button"
-        variant="ghost"
-      >
-        <Messages aria-hidden />
-      </Button>
-    </Tip>
-  )
-}
-
-function ForwardButton({ onForward }: { onForward(): void }) {
-  const copy = useChatCopy()
-
-  return (
-    <Tip label={copy.forward}>
-      <Button
-        aria-label={copy.forward}
-        data-matrix-forward
-        onClick={onForward}
-        size="icon-sm"
-        type="button"
-        variant="ghost"
-      >
-        <Forward aria-hidden />
-      </Button>
-    </Tip>
-  )
-}
-
 /**
- * The toolbar every message shows on hover or keyboard focus (and keeps while one of its menus
- * is open, or while its answer is being read aloud): React, Reply, "…". Beside your own bubble
- * (`inline`), or in the top corner of someone else's message or an answer (`corner`), never
- * over the words you sent.
+ * Where a message's "…" sits: beside the bubble, level with its middle (`center`), or level
+ * with the first line of an answer or a Team Space row (`start`). One bare icon button, always
+ * there and quiet until pointed at; never a floating bar of buttons over the transcript.
  */
-export function MatrixMessageToolbar({
-  menu,
-  onForward,
-  onReply,
-  onThread,
-  placement,
-  react,
-  reading,
-  time,
-  threadLabel
-}: {
-  menu?: ReactNode
-  onForward?: () => void
-  onReply?: () => void
-  onThread?: () => void
-  placement: 'corner' | 'inline'
-  react?: ReactNode
-  /** The answer is being read aloud: the toolbar stays, so the way to stop it is in view. */
-  reading?: boolean
-  /** A middle bubble's own timestamp is the first quiet item in its hover toolbar. */
-  time?: ReactNode
-  threadLabel?: string
-}) {
-  if (!menu && !onForward && !onReply && !onThread && !react && !time) {
+export function MatrixMessageMore({ align, children }: { align: 'center' | 'start'; children?: ReactNode }) {
+  if (!children) {
     return null
   }
 
   return (
     <div
-      className={cn(
-        'pointer-events-none flex items-center gap-0.5 rounded-(--atum-r-button) border border-(--atum-line) bg-(--atum-main-bg,var(--atum-card)) p-0.5 opacity-0 shadow-md transition-opacity duration-150 group-hover/message:pointer-events-auto group-hover/message:opacity-100 focus-within:pointer-events-auto focus-within:opacity-100 has-[[aria-expanded=true]]:pointer-events-auto has-[[aria-expanded=true]]:opacity-100 motion-reduce:transition-none',
-        reading && 'pointer-events-auto opacity-100',
-        placement === 'corner' ? 'absolute top-0 right-0 z-10' : 'shrink-0 self-start'
-      )}
-      data-matrix-message-toolbar={placement}
-      data-reading={reading || undefined}
+      className={cn('flex shrink-0', align === 'center' ? 'self-center' : 'self-start')}
+      data-matrix-message-more={align}
     >
-      {time}
-      {react}
-      {onReply && <ReplyButton onReply={onReply} />}
-      {onForward && <ForwardButton onForward={onForward} />}
-      {onThread && threadLabel && <ThreadButton label={threadLabel} onThread={onThread} />}
-      {menu}
+      {children}
     </div>
   )
 }
@@ -436,10 +263,14 @@ interface MatrixMessageMenuItemsProps {
   /** Mattermost's "Mark as Unread": the channel reads unread from this message on. */
   onMarkUnread?: () => void
   onPin?: () => void
+  /** Reply: the message goes into the box as the one you are answering (Team Space: its thread). */
+  onReply?: () => void
   onRetry?: () => void
+  /** Reply in thread: where this message may start or open one. */
+  onThread?: () => void
   pinned?: boolean
   pinning?: boolean
-  /** React from inside the options: the same toggle the hover toolbar's picker calls. */
+  /** React from inside the options: the quick reactions and, past them, the full picker. */
   react?: MatrixMessageReactAction
   readAloud?: MatrixMessageReadAloud
   reported?: boolean
@@ -452,6 +283,7 @@ interface MatrixMessageMenuItemsProps {
 }
 
 function MatrixMessageMenuItems({
+  chooseReaction,
   confirmDelete,
   confirmReport,
   findDisabled,
@@ -461,7 +293,9 @@ function MatrixMessageMenuItems({
   onForward,
   onMarkUnread,
   onPin,
+  onReply,
   onRetry,
+  onThread,
   pinned,
   pinning,
   react,
@@ -472,8 +306,9 @@ function MatrixMessageMenuItems({
   surface,
   text,
   toCard
-}: MatrixMessageMenuItemsProps & { surface: MatrixMessageMenuSurface }) {
+}: MatrixMessageMenuItemsProps & { chooseReaction(): void; surface: MatrixMessageMenuSurface }) {
   const copy = useChatCopy()
+  const { locale } = useI18n()
   const messageLink = useMessageLinkCopy()
   const pinnedCopy = usePinnedMessagesCopy()
   const { copy: copyAppearance, Item, Separator } = MENU_SURFACES[surface]
@@ -482,9 +317,26 @@ function MatrixMessageMenuItems({
     <>
       {react && (
         <>
-          <MatrixReactRow onReact={react.onReact} reactions={react.reactions} surface={surface} />
+          <MatrixReactRow
+            onMore={chooseReaction}
+            onReact={react.onReact}
+            reactions={react.reactions}
+            surface={surface}
+          />
           <Separator />
         </>
+      )}
+      {onReply && (
+        <Item data-matrix-reply-item onSelect={onReply}>
+          <ArrowBackUp aria-hidden />
+          {copy.reply}
+        </Item>
+      )}
+      {onThread && (
+        <Item data-matrix-thread-reply-item onSelect={onThread}>
+          <Messages aria-hidden />
+          {matrixThreadCopy(locale).replyInThread}
+        </Item>
       )}
       {text && <CopyButton appearance={copyAppearance} haptic={false} text={text} />}
       {onForward && (
@@ -562,10 +414,11 @@ function MatrixMessageMenuItems({
 }
 
 /**
- * The "…" of a message: Copy, Edit and Delete for yours (and Retry, Find the answer in your
- * assistant's chat), Copy and Report for someone else's, Copy, Read aloud and Retry for an
- * answer. Delete and Report each ask first. Inside `MatrixMessageContextMenu` the same items
- * also open at the pointer on a right-click.
+ * The "…" of a message: React, Reply, Reply in thread and Forward where the message takes them;
+ * Copy, Edit and Delete for yours (and Retry, Find the answer in your assistant's chat), Copy and
+ * Report for someone else's, Copy, Read aloud and Retry for an answer. Delete and Report each ask
+ * first. Inside `MatrixMessageContextMenu` the same items also open at the pointer on a
+ * right-click. "More reactions" opens the full picker at the "…" itself.
  */
 export function MatrixMessageMenu({
   deleteNote,
@@ -593,8 +446,12 @@ export function MatrixMessageMenu({
   const inContextMenu = useContext(ContextMenuScope)
   // Mount a row's dialog on its first request, then let Radix own closing and focus restoration.
   const [confirming, setConfirming] = useState<'delete' | 'report' | 'closed'>()
-  const { link, onEdit, onFindAnswer, onForward, onMarkUnread, onPin, onRetry, readAloud, saved, text, toCard } = items
-  const { react } = items
+  // The full reaction picker, opened from the reaction row once its menu has closed.
+  const [picking, setPicking] = useState(false)
+  const focusTarget = useRef<'composer' | 'picker' | null>(null)
+  const triggerRef = useRef<HTMLButtonElement>(null)
+  const { link, onEdit, onFindAnswer, onForward, onMarkUnread, onPin, onReply, onRetry, onThread } = items
+  const { react, readAloud, saved, text, toCard } = items
 
   if (
     !text &&
@@ -607,6 +464,8 @@ export function MatrixMessageMenu({
     !onForward &&
     !onMarkUnread &&
     !onPin &&
+    !onReply &&
+    !onThread &&
     !readAloud &&
     !saved &&
     !toCard &&
@@ -615,35 +474,90 @@ export function MatrixMessageMenu({
     return null
   }
 
+  // Reply, thread and edit focus their composer on the next frame. Radix can finish
+  // closing after that frame, so neither menu should pull focus back to the message.
+  const compose = (action?: () => void) => action && (() => {
+    focusTarget.current = 'composer'
+    action()
+  })
+
   const menuItems = {
     ...items,
+    onEdit: compose(onEdit),
+    onReply: compose(onReply),
+    onThread: compose(onThread),
+    chooseReaction: () => {
+      focusTarget.current = 'picker'
+    },
     confirmDelete: onDelete ? () => setConfirming('delete') : undefined,
     confirmReport: onReport ? () => setConfirming('report') : undefined
   }
 
+  const onCloseAutoFocus = (event: Event) => {
+    const target = focusTarget.current
+    focusTarget.current = null
+
+    if (target) {
+      event.preventDefault()
+    }
+
+    // Let the menu release its focus scope before mounting the search input.
+    if (target === 'picker') {
+      setPicking(true)
+    }
+  }
+
+  const mine = new Set((react?.reactions ?? []).filter(reaction => reaction.own).map(reaction => reaction.key))
+
   return (
     <>
-      <DropdownMenu onOpenChange={onOpenChange} open={open}>
-        <Tip label={copy.messageOptions}>
-          <DropdownMenuTrigger asChild>
-            <button
-              aria-label={label}
-              className="atum-icon-btn size-7"
-              data-matrix-answer-menu={kind === 'answer' || undefined}
-              data-matrix-message-actions={kind === 'own' || undefined}
-              data-matrix-report-message={kind === 'report' || undefined}
-              type="button"
-            >
-              <MoreHorizontal aria-hidden className="size-4" />
-            </button>
-          </DropdownMenuTrigger>
-        </Tip>
-        <DropdownMenuContent align="end" className="min-w-44">
-          <MatrixMessageMenuItems {...menuItems} surface="dropdown" />
-        </DropdownMenuContent>
-      </DropdownMenu>
+      <Popover onOpenChange={setPicking} open={picking && Boolean(react)}>
+        <DropdownMenu onOpenChange={onOpenChange} open={open}>
+          <Tip label={copy.messageOptions}>
+            <PopoverAnchor asChild>
+              <DropdownMenuTrigger asChild>
+                <button
+                  aria-label={label}
+                  className="atum-icon-btn size-7"
+                  data-matrix-answer-menu={kind === 'answer' || undefined}
+                  data-matrix-message-actions={kind === 'own' || undefined}
+                  data-matrix-report-message={kind === 'report' || undefined}
+                  ref={triggerRef}
+                  type="button"
+                >
+                  <MoreHorizontal aria-hidden className="size-4" />
+                </button>
+              </DropdownMenuTrigger>
+            </PopoverAnchor>
+          </Tip>
+          <DropdownMenuContent align="end" className="min-w-44" onCloseAutoFocus={onCloseAutoFocus}>
+            <MatrixMessageMenuItems {...menuItems} surface="dropdown" />
+          </DropdownMenuContent>
+        </DropdownMenu>
+        {react && (
+          <PopoverContent
+            align="end"
+            className="w-auto p-1"
+            data-matrix-reaction-picker
+            // The picker has no trigger of its own: closing it returns focus to the "…".
+            onCloseAutoFocus={event => {
+              event.preventDefault()
+              triggerRef.current?.focus()
+            }}
+            side="top"
+          >
+            <MatrixEmojiPicker
+              chosen={mine}
+              onPick={key => {
+                setPicking(false)
+                react.onReact(key, !mine.has(key))
+              }}
+            />
+          </PopoverContent>
+        )}
+      </Popover>
       {inContextMenu && (
-        <ContextMenuContent className="min-w-44" data-matrix-message-context-menu>
+        <ContextMenuContent className="min-w-44" data-matrix-message-context-menu onCloseAutoFocus={onCloseAutoFocus}>
           <MatrixMessageMenuItems {...menuItems} surface="context" />
         </ContextMenuContent>
       )}
@@ -825,11 +739,13 @@ export function matrixFileSize(bytes: number, locale: string): string {
 /** A file: its name and size on a card, and Save (received) or Remove (staged). */
 export function MatrixFileCard({
   action,
+  footer,
   meta,
   name,
   size
 }: {
   action?: ReactNode
+  footer?: ReactNode
   /** The message's time (and your tick), on the size line's far end, as Telegram draws a file. */
   meta?: ReactNode
   name: string
@@ -837,11 +753,8 @@ export function MatrixFileCard({
 }) {
   const { locale } = useI18n()
 
-  return (
-    <div
-      className="atum-file-card flex max-w-80 min-w-56 items-center gap-2.5 py-2 ps-2.5 pe-1.5"
-      data-matrix-file-card
-    >
+  const row = (
+    <>
       <span className="grid size-8 shrink-0 place-items-center rounded-(--ak-r-md) bg-(--ak-sunk,var(--atum-sunk)) text-(--atum-ink-muted)">
         <File aria-hidden className="size-4" />
       </span>
@@ -855,6 +768,27 @@ export function MatrixFileCard({
         )}
       </span>
       {action}
+    </>
+  )
+
+  if (footer) {
+    return (
+      <div
+        className="atum-file-card flex max-w-80 min-w-56 flex-col py-2 ps-2.5 pe-2.5"
+        data-matrix-file-card
+      >
+        <div className="flex items-center gap-2.5">{row}</div>
+        {footer}
+      </div>
+    )
+  }
+
+  return (
+    <div
+      className="atum-file-card flex max-w-80 min-w-56 items-center gap-2.5 py-2 ps-2.5 pe-1.5"
+      data-matrix-file-card
+    >
+      {row}
     </div>
   )
 }

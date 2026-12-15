@@ -13,24 +13,26 @@ import {
   type AtumUpdateFailure,
   type AtumUpdateFailureStage,
   type AtumUpdateStatus,
+  isUpdateTransportErrorMessage,
+  isUpdateVerificationErrorMessage,
   parseDiskSpaceUpdateError
 } from '../../shared/atum-update-flow'
 import * as DesktopState from '../../vendor/t3-updates/apps/desktop/src/app/DesktopState'
 import { ElectronUpdater } from '../../vendor/t3-updates/apps/desktop/src/electron/ElectronUpdater'
 import * as Policy from '../../vendor/t3-updates/apps/desktop/src/updates/DesktopUpdatePolicy'
 import * as Updates from '../../vendor/t3-updates/apps/desktop/src/updates/DesktopUpdates'
-import { createInitialDesktopUpdateState } from '../../vendor/t3-updates/apps/desktop/src/updates/updateMachine'
+import { createInitialDesktopUpdateState, reduceDesktopUpdateStateOnDownloadFailure } from '../../vendor/t3-updates/apps/desktop/src/updates/updateMachine'
 import type { DesktopRuntimeInfo, DesktopUpdateChannel, DesktopUpdateState } from '../../vendor/t3-updates/packages/contracts/src/desktopUpdates'
 import { RESTART_REFUSAL } from '../atum-staged-swap/restart-refusal'
 import {
-  clearInstallFailure,
+  clearInstallFailureInRoots,
   hasJournal,
   type InstallFailureRecord,
   markerExists,
-  readInstallFailure
+  readAnyInstallFailure
 } from '../atum-staged-swap/store'
 
-import { createMacUpdatePort } from './mac'
+import { createMacUpdatePort, type RestartRecovery } from './mac'
 import {
   DesktopAppSettings,
   DesktopBackendPool,
@@ -57,7 +59,39 @@ function classifyUpdateError(stage: AtumUpdateFailureStage, message: string): At
     }
   }
 
+  if (isUpdateVerificationErrorMessage(message)) {
+    return { stage, code: 'hash_mismatch', message }
+  }
+
+  if (isUpdateTransportErrorMessage(message)) {
+    return { stage, code: 'transport', message }
+  }
+
   return { stage, code: 'failed', message }
+}
+
+interface ActiveRestartRecovery {
+  cancelled: boolean
+  recovery?: RestartRecovery
+  failure?: string
+  readonly onCancel: Promise<void>
+  cancel: () => void
+}
+
+function createRestartRecovery(): ActiveRestartRecovery {
+  let resolveCancel!: () => void
+  const onCancel = new Promise<void>(resolve => {resolveCancel = resolve})
+
+  return {
+    cancelled: false,
+    onCancel,
+    cancel() {
+      if (this.cancelled) {return}
+      this.cancelled = true
+      if (this.recovery) {this.recovery.cancelled = true}
+      resolveCancel()
+    }
+  }
 }
 
 interface Options {
@@ -69,14 +103,18 @@ interface Options {
   userData: string
   currentChannel: AtumUpdateChannel | null
   settings: DesktopUpdateSettings
-  native: Omit<Parameters<typeof createMacUpdatePort>[0], 'checkedOffer'>
+  native: Omit<Parameters<typeof createMacUpdatePort>[0], 'checkedOffer' | 'recovery'>
   admit: (expectedVersion: string) => Promise<string | null>
+  /** Called once self-healing finishes re-staging/re-downloading so the final admission gets a fresh wait deadline. */
+  onSelfHealReady?: () => void
   changed: () => void
   log: (line: string) => void
   /** The OS the updater targets; Atum ships its updater on macOS. Defaults to this process's. */
   platform?: NodeJS.Platform
   /** Override staged-swap root for install-failure circuit-breaker persistence (defaults to `native.stage.root`). */
   stageRoot?: string
+  /** Legacy Caches staged-swap root checked during 0.20.78 -> 0.20.79 transition (defaults to `native.stage.legacyRoot`). */
+  legacyStageRoot?: string
   /** Override update-handoff directory used to check whether the running launch has already been confirmed healthy. */
   handoffDirectory?: string
 }
@@ -86,6 +124,11 @@ export function createAtumUpdates(options: Options) {
   const runtimeInfo = { appArch: arch, hostArch: arch, runningUnderArm64Translation: false }
   const disabled = !options.supported || !options.packaged || !options.feedUrl
   const failureRoot = options.stageRoot ?? options.native.stage.root
+  const legacyFailureRoot = options.legacyStageRoot ?? (options.stageRoot ? undefined : options.native.stage.legacyRoot)
+  const failureRoots = [
+    ...(failureRoot ? [failureRoot] : []),
+    ...(legacyFailureRoot && legacyFailureRoot !== failureRoot ? [legacyFailureRoot] : [])
+  ]
   const handoffDirectory = options.handoffDirectory ?? path.join(options.userData, 'update-handoff')
   let state = createInitialDesktopUpdateState(options.version, runtimeInfo, wireChannel(options.currentChannel))
   let offer: { version: string; channel: DesktopUpdateChannel } | null = null
@@ -96,6 +139,7 @@ export function createAtumUpdates(options: Options) {
   let started: Promise<boolean> | undefined
   /** The last install was stopped by Later (`update_restart_cancelled`): its failure is not an install error. */
   let installCancelled = false
+  let activeRestartRecovery: ActiveRestartRecovery | null = null
   let runtime: { stop: () => Promise<void>; run: <A, E>(effect: Effect.Effect<A,E,Updates.DesktopUpdates>) => Promise<A> } | undefined
 
   const run = <A, E>(operation: (updates: Updates.DesktopUpdates['Service']) => Effect.Effect<A,E>) =>
@@ -117,6 +161,13 @@ export function createAtumUpdates(options: Options) {
   }
 
   const effectiveState = (): DesktopUpdateState => {
+    const recovery = activeRestartRecovery?.recovery
+
+    if (recovery && !recovery.downloading && !recovery.cancelled && !state.errorContext &&
+      (state.status === 'available' || state.status === 'downloading')) {
+      return { ...state, status: 'downloading', downloadPercent: 100, message: null, canRetry: false }
+    }
+
     const breaker = activeInstallFailure(state)
 
     if (!breaker) {return state}
@@ -142,11 +193,15 @@ export function createAtumUpdates(options: Options) {
 
     if (published.errorContext === 'install') {installCancelled = false}
     const stageLost = state.downloadedVersion !== null && next.downloadedVersion === null
-    state = next
+    const failure = activeRestartRecovery?.failure
+
+    state = stageLost && failure ? reduceDesktopUpdateStateOnDownloadFailure(next, failure) : next
     options.changed()
 
     const key = next.availableVersion && `${next.channel}:${next.availableVersion}`
     if (next.availableVersion === null || stageLost) {lastAutoOffer = null}
+    // While self-healing owns recovery for a Restart click, do not queue a competing background auto-download.
+    if (activeRestartRecovery) {return}
     if (next.status === 'available' && next.errorContext === null && key && key !== lastAutoOffer) {
       const breaker = activeInstallFailure(next)
 
@@ -186,16 +241,17 @@ export function createAtumUpdates(options: Options) {
       return breaker ? /^update_shutdown_unclean step=([a-z_]{1,32})$/u.exec(breaker.reason)?.[1] ?? null : null
     },
     status(): AtumUpdateStatus {
-      const breaker = activeInstallFailure(state)
+      const current = effectiveState()
+      const breaker = activeInstallFailure(current)
 
       if (breaker) {
         return {
-          armed: state.enabled, packaged: options.packaged, channel: savedChannel(state.channel),
+          armed: current.enabled, packaged: options.packaged, channel: savedChannel(current.channel),
           state: 'error',
           version: breaker.version,
-          checkedAt: state.checkedAt ? Date.parse(state.checkedAt) : null,
+          checkedAt: current.checkedAt ? Date.parse(current.checkedAt) : null,
           progress: null,
-          notes: state.releaseNotes[0]?.items ?? [],
+          notes: current.releaseNotes[0]?.items ?? [],
           error: {
             stage: 'install',
             code: 'failed',
@@ -206,42 +262,44 @@ export function createAtumUpdates(options: Options) {
         }
       }
 
-      const mappedState = state.status === 'disabled'
+      const mappedState = current.status === 'disabled'
         ? 'unavailable'
-        : state.status === 'available' && state.errorContext === 'download'
+        : current.status === 'available' && current.errorContext === 'download'
           ? 'error'
-          : state.status === 'up-to-date' || state.status === 'available'
+          : current.status === 'up-to-date' || current.status === 'available'
             ? 'idle'
-            : state.status === 'downloading' && state.downloadPercent !== null && state.downloadPercent >= 100
+            : current.status === 'downloading' && current.downloadPercent !== null && current.downloadPercent >= 100
               ? 'preparing'
-              : state.status
+              : current.status
 
       return {
-        armed: state.enabled, packaged: options.packaged, channel: savedChannel(state.channel),
+        armed: current.enabled, packaged: options.packaged, channel: savedChannel(current.channel),
         state: mappedState,
-        version: state.downloadedVersion ?? state.availableVersion,
-        checkedAt: state.checkedAt ? Date.parse(state.checkedAt) : null,
-        progress: state.downloadPercent,
-        notes: state.releaseNotes[0]?.items ?? [],
-        error: state.errorContext && state.message ? classifyUpdateError(state.errorContext, state.message) : null,
+        version: current.downloadedVersion ?? current.availableVersion,
+        checkedAt: current.checkedAt ? Date.parse(current.checkedAt) : null,
+        progress: current.downloadPercent,
+        notes: current.releaseNotes[0]?.items ?? [],
+        error: current.errorContext && current.message ? classifyUpdateError(current.errorContext, current.message) : null,
         requiredBelow: null
       }
     },
     start() {
       if (disabled) {return Promise.resolve(false)}
       started ??= (async () => {
-        if (failureRoot) {
-          const persisted = readInstallFailure(failureRoot)
+        if (failureRoots.length > 0) {
+          const persisted = readAnyInstallFailure(failureRoots)
 
           if (persisted && persisted.fromVersion === options.version) {
             installFailure = persisted
           } else {
             installFailure = null
+            const anyJournal = failureRoots.some(root => hasJournal(root))
+
             // Never clear an older version's install-failure record while a replacement launch is still unconfirmed
             // (journal still present or `shown` marker not yet written): otherwise a crash/rollback before
             // `confirmHealthyStart()` would reset `attempts` back to 1 indefinitely.
-            if (persisted && !hasJournal(failureRoot) && markerExists(handoffDirectory, 'shown')) {
-              clearInstallFailure(failureRoot)
+            if (persisted && !anyJournal && markerExists(handoffDirectory, 'shown')) {
+              clearInstallFailureInRoots(failureRoots)
             }
           }
         }
@@ -253,10 +311,18 @@ export function createAtumUpdates(options: Options) {
         try {
           const mac = createMacUpdatePort({
             ...options.native,
-            install: () => options.native.install().catch((error: unknown) => {
-              installCancelled = error instanceof Error && error.message === RESTART_REFUSAL.cancelled
-              throw error
-            }),
+            install: async () => {
+              if (activeRestartRecovery?.cancelled) {
+                installCancelled = true
+                throw new Error(RESTART_REFUSAL.cancelled)
+              }
+
+              return options.native.install().catch((error: unknown) => {
+                installCancelled = error instanceof Error && error.message === RESTART_REFUSAL.cancelled
+                throw error
+              })
+            },
+            recovery: () => activeRestartRecovery?.recovery,
             log: options.log,
             checkedOffer: version => {offer = version ? { version, channel: state.channel } : null}
           })
@@ -289,7 +355,27 @@ export function createAtumUpdates(options: Options) {
             Layer.succeed(DesktopBackendPool.DesktopBackendPool, {
               list: Effect.succeed([]),
               admit: version => Effect.tryPromise({
-                try: () => options.admit(version),
+                try: async () => {
+                  const refusal = await options.admit(version)
+
+                  const request = activeRestartRecovery
+
+                  if (request?.cancelled && refusal === null) {return RESTART_REFUSAL.cancelled}
+                  if (request && (refusal === 'stage-missing' || refusal === 'stage-tampered')) {
+                    if (refusal === 'stage-tampered') {
+                      request.failure = 'The verified update changed before restart.'
+                    } else if (request.recovery) {
+                      request.failure = 'The staged update is no longer available.'
+                    } else if (!request.cancelled) {
+                      request.recovery = { version, cancelled: false, downloading: false }
+                    }
+
+                    // The pinned updater drops its ready state and keeps the offer for a serialized download.
+                    return 'stage-lost'
+                  }
+
+                  return refusal
+                },
                 catch: () => 'Restart preparation failed. Try again.'
               }).pipe(Effect.catch(Effect.succeed))
             }),
@@ -348,9 +434,8 @@ export function createAtumUpdates(options: Options) {
         lastAutoOffer = null
         loggedBreakerKey = null
         options.changed()
-      } else if (state.status === 'available' && state.errorContext === 'download') {
-        // Settings "Try again" calls checkNow(): a failed download keeps status='available', which
-        // updates.check() treats as already offered. Re-run download (which refreshes the feed first).
+      } else if (state.status === 'available') {
+        // A failure or Later can leave the offer without a transfer. A check alone would ignore that same offer.
         return (await run(updates => updates.download))?.accepted ?? false
       }
 
@@ -386,11 +471,44 @@ export function createAtumUpdates(options: Options) {
 
       return (await run(updates => updates.download))?.accepted ?? false
     },
-    async restart(expectedVersion = state.downloadedVersion) {
-      if (!expectedVersion || expectedVersion !== state.downloadedVersion) {return false}
-      const result = await run(updates => updates.installPrepared(expectedVersion))
+    cancelRestart() {
+      if (!activeRestartRecovery) {return false}
+      activeRestartRecovery.cancel()
 
-      return Boolean(result?.accepted && !result.failed)
+      return true
+    },
+    async restart(expectedVersion = state.downloadedVersion) {
+      if (activeRestartRecovery || !expectedVersion || expectedVersion !== state.downloadedVersion) {return false}
+
+      const request = createRestartRecovery()
+
+      activeRestartRecovery = request
+
+      try {
+        const result = await run(updates => updates.installPrepared(expectedVersion))
+
+        if (result?.accepted && !result.failed) {return true}
+        if (!request.recovery || request.cancelled) {return false}
+
+        const target = request.recovery.version
+        const download = run(updates => updates.download)
+
+        if (!download) {return false}
+        // Later withdraws consent immediately. An already-running transfer may finish in the background.
+        const completed = await Promise.race([download.then(value => value.completed), request.onCancel])
+
+        if (!completed || request.cancelled || state.status !== 'downloaded' || state.downloadedVersion !== target) {
+          return false
+        }
+
+        options.onSelfHealReady?.()
+        const finalResult = await run(updates => updates.installPrepared(target))
+
+        return Boolean(finalResult?.accepted && !finalResult.failed)
+      } finally {
+        activeRestartRecovery = null
+        if (request.recovery && state.status !== 'downloaded') {options.changed()}
+      }
     }
   }
 }

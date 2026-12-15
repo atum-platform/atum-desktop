@@ -32,31 +32,47 @@ interface ScreenOwner {
   accessToken: string
 }
 
+type ScreenRequestOutcome =
+  | { kind: 'reply'; reply: AgentScreenReply }
+  | { kind: 'auth_expired'; refused: string }
+
 async function requestAgentScreen(
   dial: () => WebSocket,
   owner: ScreenOwner,
-  request: AgentScreenRequest['request']
-): Promise<AgentScreenReply> {
+  request: AgentScreenRequest['request'],
+  currentToken: () => string | undefined
+): Promise<ScreenRequestOutcome> {
   return new Promise(resolve => {
     const socket = dial()
     let settled = false
-    const finish = (reply: AgentScreenReply) => {
+    let sentToken: string | undefined
+    const finish = (outcome: ScreenRequestOutcome) => {
       if (settled) {return}
       settled = true
       clearTimeout(timer)
-      resolve(reply)
+      resolve(outcome)
       socket.close()
     }
-    const timer = setTimeout(() => finish(UNAVAILABLE), DEADLINE_MS)
+    const timer = setTimeout(() => finish({ kind: 'reply', reply: UNAVAILABLE }), DEADLINE_MS)
 
     socket.addEventListener('open', () => {
       if (settled) {return}
-      socket.send(JSON.stringify({ ...request, ownerPrincipal: owner.ownerPrincipal, accessToken: owner.accessToken }))
+      try {
+        sentToken = currentToken()
+        if (!sentToken) {
+          finish({ kind: 'reply', reply: FORBIDDEN })
+
+          return
+        }
+        socket.send(JSON.stringify({ ...request, ownerPrincipal: owner.ownerPrincipal, accessToken: sentToken }))
+      } catch {
+        finish({ kind: 'reply', reply: UNAVAILABLE })
+      }
     }, { once: true })
     socket.addEventListener('message', event => {
       try {
         if (typeof event.data !== 'string' || event.data.length > 8192) {
-          finish(UNAVAILABLE)
+          finish({ kind: 'reply', reply: UNAVAILABLE })
 
           return
         }
@@ -66,13 +82,19 @@ async function requestAgentScreen(
         const schema = request.op === 'status' ? agentScreenStatus : request.op === 'open' ? agentScreenOpen :
           request.op === 'handback' ? agentScreenHandback : agentScreenRelease
 
-        finish(refusal.success ? refusal.data : schema.parse(value))
+        finish({ kind: 'reply', reply: refusal.success ? refusal.data : schema.parse(value) })
       } catch {
-        finish(UNAVAILABLE)
+        finish({ kind: 'reply', reply: UNAVAILABLE })
       }
     }, { once: true })
-    socket.addEventListener('close', event => finish(event.code === 4401 ? FORBIDDEN : UNAVAILABLE), { once: true })
-    socket.addEventListener('error', () => finish(UNAVAILABLE), { once: true })
+    socket.addEventListener(
+      'close',
+      event => finish(event.code === 4401 && sentToken
+        ? { kind: 'auth_expired', refused: sentToken }
+        : { kind: 'reply', reply: UNAVAILABLE }),
+      { once: true }
+    )
+    socket.addEventListener('error', () => finish({ kind: 'reply', reply: UNAVAILABLE }), { once: true })
   })
 }
 
@@ -81,6 +103,8 @@ interface ScreenOptions {
   scope(): string | undefined
   credentials(input: AgentScreenRequest): Promise<ScreenOwner | undefined>
   matrixDevice(): { userId: string; deviceId: string; accessToken: string }
+  /** Rotates an expired 5-minute MAS access token on 4401 and returns the fresh token if confirmed. */
+  refreshToken?(refusedAccessToken: string): Promise<string | undefined>
   continue(input: AgentScreenRequest, transactionId: string): Promise<void>
   dial?: () => WebSocket
 }
@@ -129,8 +153,28 @@ export function registerMatrixAgentScreenIpc(ipc: IpcMain, options: ScreenOption
       const owner = await options.credentials(input)
       if (!owner || options.scope() !== scope) {return FORBIDDEN}
 
-      const result = await requestAgentScreen(dial, owner, request)
-      if (options.scope() !== scope || event.sender.isDestroyed()) {return FORBIDDEN}
+      // The SDK may rotate or sign out while this socket is dialing.
+      const currentToken = () => {
+        if (options.scope() !== scope || event.sender.isDestroyed()) {return}
+        const device = options.matrixDevice()
+
+        if (device.userId === owner.userId && device.deviceId === owner.deviceId) {return device.accessToken}
+      }
+      let outcome = await requestAgentScreen(dial, owner, request, currentToken)
+      if (outcome.kind === 'auth_expired' && options.refreshToken && options.scope() === scope) {
+        const { refused } = outcome
+        const freshToken = await options.refreshToken(refused).catch(() => undefined)
+        if (!freshToken || freshToken === refused) {return UNAVAILABLE}
+        if (options.scope() === scope && !event.sender.isDestroyed()) {
+          outcome = await requestAgentScreen(dial, owner, request, () => {
+            const token = currentToken()
+
+            return token === refused ? freshToken : token
+          })
+        }
+      }
+      if (options.scope() !== scope || event.sender.isDestroyed() || outcome.kind !== 'reply') {return FORBIDDEN}
+      const result = outcome.reply
 
       if ('viewer' in result) {
         const { viewer, status } = result
@@ -212,11 +256,22 @@ export function registerMatrixAgentScreenIpc(ipc: IpcMain, options: ScreenOption
       socket.close(clean ? 1000 : 4001)
     }
 
+    let redeemedToken = device.accessToken
     sender.once('destroyed', destroy)
     socket.addEventListener('open', () => {
       if (ended) {return}
       if (!live()) {close(false); return}
-      socket.send(JSON.stringify({ op: 'redeem', accessToken: device.accessToken, ticket }))
+      // Always pull the latest access token at socket open so a rotated MAS token is never stale.
+      let freshDevice
+      try {freshDevice = options.matrixDevice()} catch { /* sign-out during dial */ }
+      if (!freshDevice || freshDevice.userId !== grant.viewer.binding.ownerUserId || freshDevice.deviceId !== grant.viewer.viewerDeviceId) {
+        emit({ kind: 'close', code: 4401, clean: false })
+        close(false)
+
+        return
+      }
+      redeemedToken = freshDevice.accessToken
+      socket.send(JSON.stringify({ op: 'redeem', accessToken: redeemedToken, ticket }))
       emit({ kind: 'open' })
     }, { once: true })
     socket.addEventListener('message', event => {
@@ -235,8 +290,14 @@ export function registerMatrixAgentScreenIpc(ipc: IpcMain, options: ScreenOption
       pending.set(++sequence, bytes.byteLength)
       emit({ kind: 'frame', bytes, sequence })
     })
-    socket.addEventListener('close', event => {
+    socket.addEventListener('close', async event => {
       if (!ended) {
+        if (event.code === 4401 && options.refreshToken && live()) {
+          // Re-observe only after the SDK has finished rotating the rejected token.
+          clearTimeout(timer)
+          await options.refreshToken(redeemedToken).catch(() => undefined)
+          if (ended) {return}
+        }
         emit({ kind: 'close', code: event.code, clean: event.wasClean && event.code === 1000 })
         close(false)
       }

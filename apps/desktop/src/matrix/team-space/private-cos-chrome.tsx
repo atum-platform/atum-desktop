@@ -8,16 +8,16 @@ import {
   DropdownMenuTrigger
 } from '@/components/ui/dropdown-menu'
 import { Tip } from '@/components/ui/tooltip'
-import { useI18n } from '@/i18n'
 import { Bell, BellOff, MoreHorizontal, Palette } from '@/lib/icons'
 
 import type { MatrixRoom } from '../../../shared/matrix'
-import { matrixCompanyBoardCopy } from '../../../shared/matrix-company-board-copy'
 import { useChatCopy } from '../chat-copy'
 import { CompanyAIAvatar } from '../company-ai-status'
 import { useRoomFlag } from '../conversation-menu'
 import { runMatrixCommand } from '../text-document-actions'
 
+import { CompanyBotAvatar } from './company-bot-avatar'
+import { useCompanyBot, useCompanyBotName } from './company-bot-store'
 import { useTeamSpaceCopy } from './copy'
 import { teamSpaceKey } from './keys'
 import { $companyPrivateCos } from './private-cos-store'
@@ -25,26 +25,29 @@ import { $companyPrivateCos } from './private-cos-store'
 type PrivateCosRoom = Pick<MatrixRoom, 'companyPrivateCos' | 'id' | 'muted'>
 
 /**
- * The company's Chief of Staff, as its row in the workspace names it ("Chief of Staff" in the
- * reader's language): the open private chat, its header and its box all use this one name.
+ * The company bot, as its owner named it (`atum.company-bot-profile/1`): the open private chat, its header and
+ * its box all use this one name. Until the profile answers, the company default (`{company} Assistant`) stands in.
  */
-export function usePrivateCosName(): string {
-  const { locale } = useI18n()
+export function usePrivateCosName(accountKey: string, companyId: string | undefined): string {
+  return useCompanyBotName(accountKey, companyId)
+}
 
-  return matrixCompanyBoardCopy(locale).chiefOfStaff
+/** The named bot's name for JSX spots that are not components of their own (headers, rows). */
+export function CompanyBotNameFor({ accountKey, companyId }: { accountKey: string; companyId: string | undefined }) {
+  return <>{useCompanyBotName(accountKey, companyId)}</>
 }
 
 /**
- * The open private chat's face: the same Chief of Staff avatar as its workspace row (an assistant,
- * so a circle), keyed by the platform binding's agent. Never the person's own assistant.
+ * The open private chat's face: the company bot's portrait (an assistant, so a circle), the same as its
+ * workspace row. Never the person's own assistant.
  */
 export function PrivateCosFaceFor({ accountKey, className, room }: {
   accountKey: string
   className: string
   room: PrivateCosRoom
 }) {
-  const name = usePrivateCosName()
   const companyId = room.companyPrivateCos?.companyId
+  const bot = useCompanyBot(accountKey, companyId)
   const key = companyId ? teamSpaceKey(accountKey, companyId) : ''
   const state = useStore($companyPrivateCos, { keys: [key] })[key]
 
@@ -52,7 +55,11 @@ export function PrivateCosFaceFor({ accountKey, className, room }: {
     ? state.view.binding.agentPrincipal
     : room.companyPrivateCos?.membershipIncarnation ?? room.id
 
-  return <CompanyAIAvatar className={className} name={name} principal={principal} />
+  if (companyId) {
+    return <CompanyBotAvatar agentUserId={bot.agentUserId} avatarMxc={bot.avatarMxc} className={className} companyId={companyId} localPortrait={bot.localPortrait} name={bot.name} />
+  }
+
+  return <CompanyAIAvatar className={className} name={bot.name} principal={principal} />
 }
 
 /**

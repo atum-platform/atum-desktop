@@ -161,8 +161,9 @@ window.atumMatrix = {
   permissions: playgroundPermissions(settings),
   profiles: playgroundProfiles(() => store.current),
   linkPreviews: playgroundLinkPreviews(),
-  // The assistant card's records (?card=offline refuses every write).
+  // The assistant card's records (?card=offline refuses every write; ?skills=many lists 122 skills).
   assistants: playgroundAssistants(() => store.current, next => store.emit(next), {
+    manySkills: params.get('skills') === 'many',
     offline: params.get('card') === 'offline'
   }),
   // Every card's scheduled tasks (?routines=empty|conflict|legacy|unknown).

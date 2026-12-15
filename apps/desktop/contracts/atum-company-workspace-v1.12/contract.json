@@ -1,0 +1,391 @@
+{
+  "contract_id": "atum.company-workspace",
+  "version": "1.12",
+  "status": "frozen",
+  "pack_files": [
+    "README.md",
+    "contract.json",
+    "fixtures/create-bad-handle.reject.json",
+    "fixtures/create-default-bot.response.json",
+    "fixtures/create-handle-unavailable.response.json",
+    "fixtures/create-https-avatar.reject.json",
+    "fixtures/create-invalid-handle-status.reject.json",
+    "fixtures/create-with-bot.request.json",
+    "fixtures/create-with-bot.response.json",
+    "fixtures/create-without-bot.request.json"
+  ],
+  "row": "create company workspace with optional canonical bot identity",
+  "providers": [
+    "Atum platform company authority"
+  ],
+  "consumers": [
+    "desktop",
+    "phone"
+  ],
+  "base": {
+    "contract": "atum.company-workspace/1.11",
+    "path": "spec/company-workspace/v1.11",
+    "kind": "pack",
+    "sha256": "6ee6f2e54551d0a49c0431953ca2b9c7b6aa50a8b16c4f861d4d6250c1825f88",
+    "rule": "additive minor; extends POST /api/matrix/v1/companies create request/response with optional bot identity"
+  },
+  "selection": {
+    "header": "Atum-Company-Wire",
+    "value": "1.12",
+    "route": "POST /api/matrix/v1/companies",
+    "previous": [
+      "1",
+      "1.1",
+      "1.2",
+      "1.3",
+      "1.4",
+      "1.5",
+      "1.6",
+      "1.7",
+      "1.8",
+      "1.9",
+      "1.10",
+      "1.11"
+    ]
+  },
+  "compatibility": {
+    "predecessor_1_1": "unchanged create request and response bytes",
+    "non_create_routes": "1.12 refused before RPC"
+  },
+  "types": {
+    "uuid": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$"
+    },
+    "mxc": {
+      "type": "string",
+      "max": 1024,
+      "pattern": "^mxc://[A-Za-z0-9._-]{1,253}(?::[0-9]{1,5})?/[A-Za-z0-9_-]{1,255}$"
+    },
+    "bot_handle": {
+      "type": "string",
+      "min": 5,
+      "max": 32,
+      "pattern": "^[a-z][a-z0-9_]{0,27}_bot$"
+    },
+    "bot_handle_input": {
+      "type": "string",
+      "min": 5,
+      "max": 33,
+      "pattern": "^@?[A-Za-z][A-Za-z0-9_]{0,27}_[Bb][Oo][Tt]$"
+    },
+    "bot_create_input": {
+      "type": "object",
+      "required": {},
+      "optional": {
+        "displayName": {
+          "type": "string",
+          "min": 1,
+          "max": 40
+        },
+        "handle": {
+          "ref": "bot_handle_input"
+        },
+        "avatarMxc": {
+          "anyOf": [
+            {
+              "ref": "mxc"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "create_request": {
+      "type": "object",
+      "required": {
+        "requestId": {
+          "ref": "uuid"
+        },
+        "displayName": {
+          "type": "string",
+          "min": 1,
+          "max": 120
+        }
+      },
+      "optional": {
+        "bot": {
+          "ref": "bot_create_input"
+        }
+      }
+    },
+    "company_summary": {
+      "type": "object",
+      "required": {
+        "id": {
+          "ref": "uuid"
+        },
+        "displayName": {
+          "type": "string",
+          "min": 1,
+          "max": 120
+        },
+        "role": {
+          "enum": [
+            "admin",
+            "member"
+          ]
+        },
+        "authorityGeneration": {
+          "type": "integer",
+          "min": 1,
+          "max": 9007199254740991
+        }
+      },
+      "optional": {}
+    },
+    "member_11": {
+      "type": "object",
+      "required": {
+        "memberRef": {
+          "type": "string",
+          "min": 1,
+          "max": 128
+        },
+        "role": {
+          "enum": [
+            "admin",
+            "member"
+          ]
+        },
+        "state": {
+          "enum": [
+            "invited",
+            "active",
+            "revoking"
+          ]
+        },
+        "self": {
+          "type": "boolean"
+        },
+        "handle": {
+          "anyOf": [
+            {
+              "type": "string",
+              "min": 1,
+              "max": 32
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "displayName": {
+          "anyOf": [
+            {
+              "type": "string",
+              "min": 1,
+              "max": 120
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "optional": {
+        "avatarUri": {
+          "ref": "mxc"
+        }
+      }
+    },
+    "project_11": {
+      "type": "object",
+      "required": {
+        "id": {
+          "ref": "uuid"
+        },
+        "displayName": {
+          "type": "string",
+          "min": 1,
+          "max": 120
+        },
+        "memberRefs": {
+          "type": "array",
+          "max": 100,
+          "items": {
+            "type": "string",
+            "min": 1,
+            "max": 128
+          }
+        },
+        "collaboration": {
+          "const": "not_provisioned"
+        }
+      },
+      "optional": {}
+    },
+    "bot_create_result": {
+      "type": "object",
+      "required": {
+        "displayName": {
+          "type": "string",
+          "min": 1,
+          "max": 128
+        },
+        "isNamed": {
+          "type": "boolean"
+        },
+        "handle": {
+          "anyOf": [
+            {
+              "ref": "bot_handle"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "handleStatus": {
+          "enum": [
+            "pending",
+            "unavailable",
+            "unset"
+          ]
+        },
+        "avatarMxc": {
+          "anyOf": [
+            {
+              "ref": "mxc"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "profileRevision": {
+          "type": "integer",
+          "min": 1,
+          "max": 9007199254740991
+        }
+      },
+      "optional": {}
+    },
+    "create_response": {
+      "type": "object",
+      "required": {
+        "schemaVersion": {
+          "const": 2
+        },
+        "company": {
+          "ref": "company_summary"
+        },
+        "members": {
+          "type": "array",
+          "min": 1,
+          "max": 100,
+          "items": {
+            "ref": "member_11"
+          }
+        },
+        "projects": {
+          "type": "array",
+          "max": 100,
+          "items": {
+            "ref": "project_11"
+          }
+        },
+        "defaultChannelId": {
+          "anyOf": [
+            {
+              "ref": "uuid"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "bot": {
+          "ref": "bot_create_result"
+        }
+      },
+      "optional": {}
+    }
+  },
+  "directions": {
+    "native_to_platform_v1_12": {
+      "from": "authenticated native client",
+      "to": "Atum platform company authority",
+      "forbidden_fields": [
+        "actor",
+        "ownerPrincipal",
+        "companyPrincipal"
+      ]
+    },
+    "platform_to_native_v1_12": {
+      "from": "Atum platform company authority",
+      "to": "authenticated native client",
+      "forbidden_fields": [
+        "*principal*",
+        "*token*",
+        "*secret*"
+      ]
+    }
+  },
+  "messages": {
+    "create.request": {
+      "direction": "native_to_platform_v1_12",
+      "schema": {
+        "ref": "create_request"
+      }
+    },
+    "create.response": {
+      "direction": "platform_to_native_v1_12",
+      "schema": {
+        "ref": "create_response"
+      }
+    }
+  },
+  "fixtures": [
+    {
+      "file": "fixtures/create-bad-handle.reject.json",
+      "message": "create.request",
+      "expect": "reject",
+      "violation": "pattern"
+    },
+    {
+      "file": "fixtures/create-default-bot.response.json",
+      "message": "create.response",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/create-handle-unavailable.response.json",
+      "message": "create.response",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/create-https-avatar.reject.json",
+      "message": "create.request",
+      "expect": "reject",
+      "violation": "variant"
+    },
+    {
+      "file": "fixtures/create-invalid-handle-status.reject.json",
+      "message": "create.response",
+      "expect": "reject",
+      "violation": "enum"
+    },
+    {
+      "file": "fixtures/create-with-bot.request.json",
+      "message": "create.request",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/create-with-bot.response.json",
+      "message": "create.response",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/create-without-bot.request.json",
+      "message": "create.request",
+      "expect": "accept"
+    }
+  ]
+}

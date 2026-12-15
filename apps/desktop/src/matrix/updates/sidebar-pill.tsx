@@ -8,7 +8,12 @@ import type { Locale } from '@/i18n'
 import { AlertCircle, Download, Refresh, Spinner } from '@/lib/icons'
 import { cn } from '@/lib/utils'
 
-import { formatUpdateRequiredGb, parseDiskSpaceUpdateError } from '../../../shared/atum-update-flow'
+import {
+  formatUpdateRequiredGb,
+  isUpdateTransportErrorMessage,
+  isUpdateVerificationErrorMessage,
+  parseDiskSpaceUpdateError
+} from '../../../shared/atum-update-flow'
 import type { MatrixDesktopServicesBridge, MatrixRestartOpenWork } from '../../../shared/matrix-desktop-services'
 import type { ProviderUpdatesPillState } from '../../../shared/matrix-provider-updates'
 import { matrixProviderUpdatesText } from '../../../shared/matrix-provider-updates-copy'
@@ -84,6 +89,12 @@ export function SidebarUpdatePill({
   const [retryVersion, setRetryVersion] = useState<string | null>(null)
   // Later while Restart waited on a write: its `false` is the person's choice, not a refusal to explain.
   const cancelledRef = useRef(false)
+  const stateStatusRef = useRef(state.status)
+  const stateErrorContextRef = useRef(state.errorContext)
+  const previousStatusRef = useRef(state.status)
+
+  stateStatusRef.current = state.status
+  stateErrorContextRef.current = state.errorContext
 
   const restart = async (expectedVersion: string, anyway = false) => {
     setFailure(null)
@@ -93,11 +104,17 @@ export function SidebarUpdatePill({
 
     try {
       if (!await (anyway ? bridge.restart(expectedVersion, { anyway: true }) : bridge.restart(expectedVersion))) {
-        setRefused(!cancelledRef.current)
+        // Self-healing download/verification failures already surface via state.errorContext='download'; never flash generic restartFailed.
+        const handledByDownloadState = stateStatusRef.current === 'downloading' ||
+          (stateStatusRef.current !== 'downloaded' && stateErrorContextRef.current === 'download')
+
+        if (!cancelledRef.current && !handledByDownloadState && stateStatusRef.current === 'downloaded') {
+          setRefused(true)
+        }
         setPending(false)
       }
     } catch {
-      setFailure(copy.restartFailed)
+      if (!cancelledRef.current && stateStatusRef.current === 'downloaded') {setFailure(copy.restartFailed)}
       setPending(false)
     }
   }
@@ -106,7 +123,7 @@ export function SidebarUpdatePill({
   // or security write is never overridden: once it failed or outlasted its wait, the one button is Try again.
   const openWorkText = refused && openWork && openWork.length > 0 ? restartOpenWorkText(locale, openWork) : null
   const refusalKind = refused && !openWorkText ? restartRefusalKind(refusal) : null
-  const failureText = openWorkText ?? (refused ? restartRefusalText(copy, refusal) : failure)
+  const failureText = state.errorContext === 'download' ? null : openWorkText ?? (refused ? restartRefusalText(copy, refusal) : failure)
   const anyway = openWorkText !== null
   const retryWrite = refusalKind === 'account' || refusalKind === 'securityFailed' || refusalKind === 'securityTimeout' ||
     refusalKind === 'expired'
@@ -126,6 +143,36 @@ export function SidebarUpdatePill({
       ? copy.diskSpaceNeeded(formatUpdateRequiredGb(diskSpaceError.requiredBytes))
       : copy.diskSpace
     : null
+
+  const downloadErrorText = errorContext === 'download'
+    ? diskSpaceText ?? (
+      isUpdateVerificationErrorMessage(state.message)
+        ? copy.hashMismatch
+        : isUpdateTransportErrorMessage(state.message)
+          ? copy.transport
+          : copy.error
+    )
+    : null
+
+  // Clear stale refusal/failure state whenever the updater moves into active progress or returns to ready.
+  useEffect(() => {
+    const previous = previousStatusRef.current
+
+    previousStatusRef.current = state.status
+
+    if (
+      state.status === 'downloading' ||
+      state.status === 'checking' ||
+      (state.status === 'downloaded' && previous !== 'downloaded')
+    ) {
+      setFailure(null)
+      setRefused(false)
+    }
+
+    if (confirming && state.status === 'downloaded' && state.downloadedVersion && confirmedVersion !== state.downloadedVersion) {
+      setConfirmedVersion(state.downloadedVersion)
+    }
+  }, [state.status, state.downloadedVersion, confirming, confirmedVersion])
 
   // Atum's own update first: plans fold in only while it has nothing to say beyond "up to date" or "check".
   const appQuiet = action === 'none' && !pending && failureText === null && errorContext === null && diskSpaceText === null &&
@@ -149,7 +196,13 @@ export function SidebarUpdatePill({
   // Retry restarts to update: once the retried version is downloaded and verified again, Restart runs from the dialog,
   // after T3's warning when something running would be interrupted.
   useEffect(() => {
-    if (!retryVersion || state.status !== 'downloaded' || state.downloadedVersion !== retryVersion) {return}
+    if (!retryVersion || pending) {return}
+    if (state.errorContext === 'download') {
+      setRetryVersion(null)
+
+      return
+    }
+    if (state.status !== 'downloaded' || state.downloadedVersion !== retryVersion || cancelledRef.current) {return}
 
     setRetryVersion(null)
     setConfirmedVersion(retryVersion)
@@ -157,9 +210,14 @@ export function SidebarUpdatePill({
 
     if (!interrupts) {void restart(retryVersion)}
     // eslint-disable-next-line react-hooks/exhaustive-deps -- runs once per retried version reaching `downloaded`
-  }, [retryVersion, state.status, state.downloadedVersion])
+  }, [retryVersion, state.status, state.downloadedVersion, state.errorContext, pending])
 
   const preparing = state.status === 'downloading' && state.downloadPercent !== null && state.downloadPercent >= 100
+  const selfHealing = state.status === 'downloading' || (pending && state.status === 'available')
+  const dialogBusy = restarting || (confirming && selfHealing)
+  const dialogBusyText = selfHealing
+    ? preparing || state.status === 'available' ? copy.preparing : copy.downloading(state.downloadPercent)
+    : restartingText
 
   const label = planFold
     ? matrixProviderUpdatesText(locale, PLAN_PILL_LABEL[planFold])
@@ -167,7 +225,7 @@ export function SidebarUpdatePill({
     ? restartingText
     : !state.enabled ? copy.unavailable
         : state.status === 'checking' || (pending && action === 'none') ? copy.checking
-          : preparing ? copy.preparing
+          : preparing || (pending && state.status === 'available') ? copy.preparing
             : state.status === 'downloading' ? copy.downloading(state.downloadPercent)
               : pending && action === 'download' ? copy.download
                 : failureText ?? (action === 'install' ? (errorContext === 'install' ? copy.installFailed : copy.readyLabel)
@@ -181,7 +239,7 @@ export function SidebarUpdatePill({
     : restarting
     ? 'restarting'
     : state.status === 'checking' || (pending && action === 'none') ? 'checking'
-      : state.status === 'downloading' || (pending && action === 'download') ? 'downloading'
+      : state.status === 'downloading' || (pending && (action === 'download' || state.status === 'available')) ? 'downloading'
         : rolledBack ? 'retry'
         : failed ? 'error'
           : action === 'install' ? 'ready' : action === 'download' ? 'available' : 'idle'
@@ -197,7 +255,10 @@ export function SidebarUpdatePill({
     setFailure(null)
     setRefused(false)
 
-    if (rolledBack) {setRetryVersion(state.notAppliedVersion ?? null)}
+    if (rolledBack) {
+      cancelledRef.current = false
+      setRetryVersion(state.notAppliedVersion ?? null)
+    }
 
     if (action === 'install') {
       setConfirmedVersion(state.downloadedVersion)
@@ -220,13 +281,39 @@ export function SidebarUpdatePill({
   }
 
   const ready = Boolean(confirmedVersion) && confirmedVersion === state.downloadedVersion && !restarting
+  const canRetryDownload = !ready && !state.downloadedVersion && state.enabled
+  const dialogFailureText = failureText ?? (!ready ? downloadErrorText : null)
 
   const restartNow = () => {
     if (ready) {void restart(confirmedVersion!, anyway)}
   }
 
+  const retryDownloadFromDialog = async () => {
+    setFailure(null)
+    setRefused(false)
+    cancelledRef.current = false
+    const targetVersion = state.availableVersion ?? confirmedVersion
+
+    if (targetVersion) {setRetryVersion(targetVersion)}
+    setPending(true)
+    try {
+      if (action === 'download') {
+        if (!await bridge.downloadUpdate()) {setFailure(copy.error)}
+      } else if (!await bridge.checkUpdates()) {
+        setFailure(copy.checkFailed)
+      }
+    } catch {
+      setFailure(action === 'download' ? copy.error : copy.checkFailed)
+    } finally {
+      setPending(false)
+    }
+  }
+
   // Once a restart is already in flight, dismissing the dialog still leaves the rail pill spinning.
-  const close = () => setConfirming(false)
+  const close = () => {
+    setRetryVersion(null)
+    setConfirming(false)
+  }
 
   // Later while Restart waits on a security write: it stops waiting and does not restart.
   const stopWaiting = () => {
@@ -288,42 +375,52 @@ export function SidebarUpdatePill({
               <Button onClick={openReleaseHistory} size="sm" variant="ghost">{copy.downloadAtum}</Button>
             </div>
           )}
-          {restarting ? (
+          {dialogBusy ? (
             <div className="space-y-2">
               <div className="flex items-center justify-end gap-2 text-sm text-(--atum-ink-muted)" role="status">
                 <Spinner aria-hidden className="animate-spin motion-reduce:animate-none" size={16} />
-                <span>{restartingText}</span>
+                <span>{dialogBusyText}</span>
               </div>
-              {waitingOnSecurity && (
+              {selfHealing ? (
+                <div className="flex flex-wrap items-center justify-end gap-2" data-atum-update-healing>
+                  <Button onClick={stopWaiting} variant="ghost">{copy.later}</Button>
+                </div>
+              ) : waitingOnSecurity ? (
                 <div className="flex flex-wrap items-center justify-end gap-2" data-atum-update-security-wait>
                   <p className="text-xs text-(--atum-ink-muted)">{warnings.restartWhenDone}</p>
                   <Button onClick={stopWaiting} variant="ghost">{copy.later}</Button>
                 </div>
-              )}
+              ) : null}
             </div>
           ) : (
             <div className="space-y-2">
-              {failureText && (
+              {dialogFailureText && (
                 <p
                   className={cn('text-xs', anyway || refusalKind === 'account' ? 'text-(--atum-ink-muted)' : 'text-(--atum-danger)')}
                   data-atum-update-refusal={openWorkText ? 'open_work' : refusalKind ?? undefined}
                   role="status"
                 >
-                  {failureText}
+                  {dialogFailureText}
                 </p>
               )}
               <div className="flex flex-wrap justify-end gap-2">
                 <Button onClick={close} variant="ghost">{copy.later}</Button>
                 {wayThrough && <Button onClick={wayThrough.run} variant="secondary">{wayThrough.label}</Button>}
-                <Button
-                  autoFocus
-                  data-atum-update-anyway={anyway || undefined}
-                  data-atum-update-retry={retryWrite || undefined}
-                  disabled={!ready}
-                  onClick={restartNow}
-                >
-                  {anyway ? warnings.restartAnyway : retryWrite ? copy.retry : copy.restart}
-                </Button>
+                {canRetryDownload ? (
+                  <Button autoFocus data-atum-update-retry onClick={() => void retryDownloadFromDialog()}>
+                    {copy.retry}
+                  </Button>
+                ) : (
+                  <Button
+                    autoFocus
+                    data-atum-update-anyway={anyway || undefined}
+                    data-atum-update-retry={retryWrite || undefined}
+                    disabled={!ready}
+                    onClick={restartNow}
+                  >
+                    {anyway ? warnings.restartAnyway : retryWrite ? copy.retry : copy.restart}
+                  </Button>
+                )}
               </div>
             </div>
           )}

@@ -123,6 +123,8 @@ import { runChannelCommand } from './team-space/commands'
 import { useCompanyAvatarUrls } from './team-space/company-avatar'
 import { CompanyAvatarSettings } from './team-space/company-avatar-settings'
 import { companyBadge, companyUnread } from './team-space/company-badge'
+import { CompanyBotSettings } from './team-space/company-bot-settings'
+import { useCompanyBotName } from './team-space/company-bot-store'
 import { CompanyCreateDialog, type CompanyCreationSetup } from './team-space/company-create-dialog'
 import { CompanyMenu } from './team-space/company-menu'
 import { CompanySearch } from './team-space/company-search'
@@ -497,6 +499,7 @@ export function MatrixCompanyWorkspace({ accountKey, activeRoomId, activity: syn
   const [leavePending, setLeavePending] = useState(false)
   const [convergeNotice, setConvergeNotice] = useState(false)
   const [createCompanyOpen, setCreateCompanyOpen] = useState(false)
+  const [botCollision, setBotCollision] = useState<{ accountKey: string; companyId: string; handle: string }>()
   const [walletOpen, setWalletOpen] = useState(false)
   // Which opening of the invite dialog this is: a link's one-time text belongs to one company in one opening.
   const [inviteInstance, setInviteInstance] = useState(0)
@@ -1135,6 +1138,7 @@ export function MatrixCompanyWorkspace({ accountKey, activeRoomId, activity: syn
     setDialog(undefined)
     setMutationReason(undefined)
     setCreateCompanyOpen(false)
+    setBotCollision(undefined)
     setWalletOpen(false)
     setReplayedLinkIds(new Set())
     setOverviewSection(undefined)
@@ -1254,6 +1258,7 @@ export function MatrixCompanyWorkspace({ accountKey, activeRoomId, activity: syn
   useEffect(() => {
     if (dialogCompanyRef.current !== selectedCompanyId) {
       dialogCompanyRef.current = selectedCompanyId
+      setBotCollision(current => current?.companyId === selectedCompanyId ? current : undefined)
       closeCompanyDialogs()
     }
   }, [closeCompanyDialogs, selectedCompanyId])
@@ -1458,7 +1463,7 @@ export function MatrixCompanyWorkspace({ accountKey, activeRoomId, activity: syn
    * workspace banner. An unclear outcome always reaches the banner, whose Retry replays the same request.
    */
   const runMutation = async (mutation: Mutation, options: { inline?: boolean } = {}): Promise<MutationOutcome | undefined> => {
-    if (mutationPending || pendingLoading || pendingError) {return undefined}
+    if (!inScope(scopeRef.current) || mutationPending || pendingLoading || pendingError) {return undefined}
 
     // A dialog opened under one standing can outlive it (a demotion, a hand-over, a policy change), and the control that
     // opened it sends on its old closure. So every change is checked against the standing held *now*, as it is sent. A
@@ -1647,6 +1652,12 @@ export function MatrixCompanyWorkspace({ accountKey, activeRoomId, activity: syn
       if (isSnapshot(result.value) && selectionStillCurrent) {
         const companyId = result.value.company.id
         const isProjectResult = mutation.action === 'create-project'
+
+        // Selection closes the original wizard. Keep the notice with the new company, including journal retries.
+        if (mutation.action === 'create' && mutation.bot?.handle && 'bot' in result.value &&
+          result.value.bot.handle === null && result.value.bot.handleStatus === 'unavailable') {
+          setBotCollision({ accountKey, companyId, handle: mutation.bot.handle.replace(/^@/u, '') })
+        }
 
         if (!isProjectResult || selectedCompanyIdRef.current === mutation.companyId) {
           selectedCompanyIdRef.current = companyId
@@ -3213,6 +3224,8 @@ export function MatrixCompanyWorkspace({ accountKey, activeRoomId, activity: syn
     : copy.title
 
   const companyAvatarUrl = selectedCompanyId ? companyAvatarUrls[selectedCompanyId] : undefined
+  // The company bot as members know it (its canonical name), wherever the board, channel panel or marketplace names it.
+  const companyBotName = useCompanyBotName(accountKey, selectedCompanyId ?? undefined)
 
   // Settings: People, Workspace, AI and Billing, one at a time. Billing is the wallet, owners' and admins' only.
   const billingAvailable = menuAllowed.wallet || Boolean(projectsEnabled && canCreateProject && fundingEnabled)
@@ -3410,6 +3423,7 @@ export function MatrixCompanyWorkspace({ accountKey, activeRoomId, activity: syn
         openingRoomId={openingRoomId}
         privateCos={privateCosState}
         privateCosAccountKey={`${accountKey}:${selectedCompanyId}`}
+        {...(selectedCompanyId ? { companyBot: { accountKey, companyId: selectedCompanyId } } : {})}
         privateCosStatus={privateCosStatus}
         query={sidebarQuery}
         rooms={rooms}
@@ -3538,8 +3552,8 @@ export function MatrixCompanyWorkspace({ accountKey, activeRoomId, activity: syn
       />
       <TeamSpaceSidebar compactFull={compact && compactPane === 'sidebar'}
         footer={
-          // The left panel's foot (layout r2 E, owner 2026-11-24): the company switcher (it opens upward),
-          // Add people. Team Space preferences sit on the search row, left of the plus (owner 2026-12-12).
+          // The left panel's foot (layout r2 E, owner 2026-11-24): the company switcher (it opens upward), Activity,
+          // Add people, then Team Space preferences anchored bottom-right (owner 2026-12-14).
           <div className="atum-panel-foot" data-matrix-company-title data-team-space-foot>
             {orderedCompanies.length > 0 ? (
               <CompanyMenu
@@ -3595,6 +3609,10 @@ export function MatrixCompanyWorkspace({ accountKey, activeRoomId, activity: syn
                 </button>
               </Tip>
             )}
+            {selectedCompanyId && (
+              <MatrixScreenPreferencesButton data-team-space-settings label={plusCopy.settings}
+                onOpen={() => requestMatrixSettings('teamSpace')} />
+            )}
           </div>
         }
         hidden={compact && compactPane === 'content'} label={copy.channels} resizeLabel={copy.resizeSidebar}
@@ -3614,12 +3632,8 @@ export function MatrixCompanyWorkspace({ accountKey, activeRoomId, activity: syn
             onValueChange={setSidebarQuery}
             value={sidebarQuery}
           />
-          {/* Team Space preferences, left of the plus (owner 2026-12-12). */}
-          {selectedCompanyId && (
-            <MatrixScreenPreferencesButton data-team-space-settings label={plusCopy.settings}
-              onOpen={() => requestMatrixSettings('teamSpace')} />
-          )}
-          {/* New, as a plus menu (layout r2 §4): only what this person can make here; rightmost. */}
+          {/* New, as a plus menu (layout r2 §4): only what this person can make here; rightmost. Search and New are the
+              row's only controls (owner 2026-12-14). */}
           <MatrixPlusMenu
             disabled={mutationPending}
             items={teamSpacePlusItems}
@@ -3895,6 +3909,9 @@ export function MatrixCompanyWorkspace({ accountKey, activeRoomId, activity: syn
             )}
             {visibleSnapshot && settingsShows('ai') && (
               <div className="grid gap-3 border-t border-(--atum-line) pt-5" data-company-ai-setting>
+                {window.atumMatrix?.companyBotProfile && (
+                  <CompanyBotSettings accountKey={accountKey} companyId={visibleSnapshot.company.id} />
+                )}
                 <CompanyAIStatus accountKey={accountKey} companyId={visibleSnapshot.company.id} manage />
                 {showingOverview && !hiringAvailable && (
                   <p className="text-sm text-(--atum-ink-muted)" data-matrix-company-hiring-preparing>{revampCopy.hiringPreparing}</p>
@@ -4079,7 +4096,7 @@ export function MatrixCompanyWorkspace({ accountKey, activeRoomId, activity: syn
         {neutralChannel && (
           <TeamSpaceChannelOverview
             channel={neutralChannel}
-            chief={sharedChief?.enabled ? { name: boardCopy.chiefOfStaff } : undefined}
+            chief={sharedChief?.enabled ? { name: companyBotName } : undefined}
             facts={channelFacts?.roomId === neutralChannel.room.roomId ? channelFacts : undefined}
             onAddPeople={neutralChannel.wire === '1.4' ? () => setDialog({ kind: 'members', channelId: neutralChannel.id }) : (menuAllowed.invite ? openInvite : undefined)}
             onAskChief={privateCosState ? () => void openPrivateCos() : undefined}
@@ -4093,7 +4110,7 @@ export function MatrixCompanyWorkspace({ accountKey, activeRoomId, activity: syn
         {activeCompanyTab === 'board' && selectedCompanyId && visibleSnapshot && (
           <div className="flex min-h-0 min-w-0 flex-1" id="company-page-board" role="tabpanel">
             <TeamSpaceBoard
-              agents={sharedChief?.enabled ? [{ agentId: sharedChief.agent.principal, name: boardCopy.chiefOfStaff }] : []}
+              agents={sharedChief?.enabled ? [{ agentId: sharedChief.agent.principal, name: companyBotName }] : []}
               citationChannels={Object.fromEntries((channelViews ?? []).map(item => [item.id, item.displayName]))}
               citationContext={{
                 senderName: citation => citation.kind === 'channel'
@@ -4142,7 +4159,7 @@ export function MatrixCompanyWorkspace({ accountKey, activeRoomId, activity: syn
             <CompanyMarketplace
               chief={sharedChief?.enabled ? {
                 principal: sharedChief.agent.principal,
-                name: boardCopy.chiefOfStaff,
+                name: companyBotName,
                 ready: sharedChief.state === 'ready'
               } : undefined}
               companyId={selectedCompanyId}
@@ -4344,11 +4361,17 @@ export function MatrixCompanyWorkspace({ accountKey, activeRoomId, activity: syn
         </ModalScrim>
       )}
 
-      <CompanyCreateDialog blocked={blocked} mutate={mutate} onClose={() => setCreateCompanyOpen(false)}
+      <CompanyCreateDialog accountKey={accountKey} blocked={blocked} key={accountKey} mutate={mutate}
+        onClose={() => {
+          setCreateCompanyOpen(false)
+          if (botCollision) {setBotCollision(undefined)}
+        }}
         onCreated={setup => {
           setSetupAvatarUploadError(false)
           setPendingCompanySetup(setup)
-        }} onJoinInviteLink={openMatrixInviteJoinPaste} open={createCompanyOpen} />
+        }}
+        onJoinInviteLink={openMatrixInviteJoinPaste} open={createCompanyOpen} unavailableHandle={botCollision?.accountKey === accountKey && botCollision.companyId === selectedCompanyId ? botCollision.handle : undefined}
+        {...(bridge.uploadAvatar ? { uploadAvatar: bridge.uploadAvatar.bind(bridge) } : {})} />
 
       {profile.conversations && visibleSnapshot && conversationDialog && (
         <ConversationDialog

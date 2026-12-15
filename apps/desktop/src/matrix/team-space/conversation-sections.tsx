@@ -5,7 +5,6 @@ import { Tip } from '@/components/ui/tooltip'
 import { Plus, UserCircle } from '@/lib/icons'
 
 import type { MatrixRoom } from '../../../shared/matrix'
-import { matrixCompanyBoardCopy } from '../../../shared/matrix-company-board-copy'
 import { matrixCompanyPrivateCosCopy, matrixCompanyPrivateCosRowCopy } from '../../../shared/matrix-company-private-cos-copy'
 import type { MatrixNotesSelfScopeSnapshot } from '../../../shared/matrix-notes-self'
 import { useChatCopy } from '../chat-copy'
@@ -17,6 +16,8 @@ import { roomTypingUsers } from '../roster-working'
 import { TeamSpaceSidebarRow, TeamSpaceSidebarSection } from '../team-space-sidebar'
 import { RosterTypingIndicator } from '../typing-indicator'
 
+import { CompanyBotAvatar } from './company-bot-avatar'
+import { useCompanyBot } from './company-bot-store'
 import { ConversationGroupAvatar } from './conversation-chrome'
 import { useTeamSpaceCopy } from './copy'
 import { type CompanyPrivateCosRowStatus, companyPrivateCosRowStatus, type CompanyPrivateCosState } from './private-cos-store'
@@ -50,6 +51,8 @@ export interface ConversationSectionProps {
    */
   privateCosStatus?: CompanyPrivateCosRowStatus
   privateCosAccountKey?: string
+  /** The account and company whose canonical bot this private row names (`atum.company-bot-profile/1`). */
+  companyBot?: { accountKey: string; companyId: string }
   onOpenPrivateCos?: () => Promise<void>
   /** Asks again for the private Chief of Staff (the row's action when it is not available yet). */
   onRetryPrivateCos?: () => Promise<void>
@@ -157,6 +160,7 @@ export function ConversationSections({
   activeRoomId,
   busy,
   categorized,
+  companyBot,
   conversations,
   failed,
   loading,
@@ -178,11 +182,12 @@ export function ConversationSections({
 }: ConversationSectionProps) {
   const { company, locale, team } = useTeamSpaceCopy()
   const chat = useChatCopy()
-  const boardCopy = matrixCompanyBoardCopy(locale)
   const privateCopy = matrixCompanyPrivateCosCopy[locale]
   const privateRowCopy = matrixCompanyPrivateCosRowCopy[locale]
-  // The shared Chief of Staff answers in channels; this row is the person's own, private one.
+  // The company bot answers in channels; this row is the person's own, private chat with it, under its owner-set name.
   const revampCopy = teamSpaceRevampCopy(locale)
+  const bot = useCompanyBot(companyBot?.accountKey ?? '', companyBot?.companyId)
+  const privateCosLabel = companyBot ? bot.name : revampCopy.privateChiefOfStaff
   const [openingNotes, setOpeningNotes] = useState(false)
   const [notesError, setNotesError] = useState(false)
   const [openingPrivateCos, setOpeningPrivateCos] = useState(false)
@@ -225,7 +230,7 @@ export function ConversationSections({
     : chiefStatus === 'ready' || privateCos ? onOpenPrivateCos : undefined
 
   const privateCosShown = chiefStatus && (
-    !needle || revampCopy.privateChiefOfStaff.toLocaleLowerCase().includes(needle) ||
+    !needle || privateCosLabel.toLocaleLowerCase().includes(needle) ||
     Boolean(chiefLine?.toLocaleLowerCase().includes(needle))
   )
 
@@ -319,14 +324,22 @@ export function ConversationSections({
           <div data-company-private-cos-row data-company-private-cos-state={chiefStatus}>
             <TeamSpaceSidebarRow
               ariaLabel={chiefRetry && chiefAction
-                ? `${revampCopy.privateChiefOfStaff} · ${privateRowCopy.retry}`
-                : revampCopy.privateChiefOfStaff}
+                ? `${privateCosLabel} · ${privateRowCopy.retry}`
+                : privateCosLabel}
               describedBy={!(openingPrivateCos && chiefRetry) && !chiefLine && privateCosTyping ? privateCosTypingId : undefined}
               disabled={!chiefAction || openingPrivateCos || Boolean(privateCos?.loading)}
-              icon={(
+              icon={companyBot ? (
+                <CompanyBotAvatar agentUserId={bot.agentUserId}
+                  avatarMxc={bot.avatarMxc}
+                  className="size-5 text-[0.625rem] leading-none"
+                  companyId={companyBot.companyId}
+                  localPortrait={bot.localPortrait}
+                  name={privateCosLabel}
+                />
+              ) : (
                 <CompanyAIAvatar
                   className="size-5 text-[0.625rem] leading-none"
-                  name={boardCopy.chiefOfStaff}
+                  name={privateCosLabel}
                   principal={!privateCos
                     ? privateCosAccountKey
                     : 'binding' in privateCos.view
@@ -334,7 +347,7 @@ export function ConversationSections({
                       : privateCos.view.pair.membershipIncarnation}
                 />
               )}
-              label={revampCopy.privateChiefOfStaff}
+              label={privateCosLabel}
               onSelect={() => {
                 if (!chiefAction || openingPrivateCos) {return}
                 setOpeningPrivateCos(true)
@@ -348,7 +361,7 @@ export function ConversationSections({
               trailing={
                 openingPrivateCos && chiefRetry
                   ? privateRowCopy.settingUp
-                  : chiefLine ?? (privateCosTyping ? <RosterTypingIndicator id={privateCosTypingId} label={chat.typingOne(revampCopy.privateChiefOfStaff)} /> : undefined)
+                  : chiefLine ?? (privateCosTyping ? <RosterTypingIndicator id={privateCosTypingId} label={chat.typingOne(privateCosLabel)} /> : undefined)
               }
             />
             {privateCosError && (

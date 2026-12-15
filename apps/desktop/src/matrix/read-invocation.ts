@@ -13,6 +13,7 @@ import { MATRIX_GOOGLE_PROVENANCE_KEY } from '../../shared/matrix-google-tools'
 import { MATRIX_TASK_FILES_KEY, parseMatrixTaskFilesPromise } from '../../shared/matrix-task-files'
 import { MATRIX_TURN_KEY, matrixTurnId } from '../../shared/matrix-turn'
 import { matrixTurnIntake } from '../../shared/matrix-turn-intake'
+import { isVoiceTranscriptNoticeContent } from '../../shared/matrix-voice-transcript'
 
 import { MATRIX_FORWARDED_KEY } from './forward-content'
 import { GROUP_CHAIN_KEY, parseGroupChain } from './group-chain-publish'
@@ -183,6 +184,7 @@ export async function readMatrixInvocation(
 
   if (
     event.getType() !== EventType.RoomMessage ||
+    isVoiceTranscriptNoticeContent(content) ||
     !(content.msgtype === MsgType.Text || file) ||
     typeof content.body !== 'string' ||
     !content.body.length ||

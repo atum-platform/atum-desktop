@@ -16,8 +16,8 @@ from hermes_cli.web_deps import LateState, late
 from hermes_cli.config import cfg_get
 from hermes_cli.web_routers._common import config_scoped_to_thread
 from hermes_cli.web_server_dashboard import (
-    _BUILTIN_DASHBOARD_THEMES, _discover_user_themes, _invalidate_plugins_hub_cache, _merged_plugins_hub,
-    _plugin_consent_withheld,
+    _BUILTIN_DASHBOARD_THEMES, _canonical_plugin_id, _discover_user_themes, _invalidate_plugins_hub_cache,
+    _merged_plugins_hub, _plugin_consent_withheld,
 )
 from hermes_cli.web_server_memory import _normalize_memory_provider_name, _require_memory_provider_ready
 from hermes_cli.web_models import (
@@ -114,7 +114,7 @@ async def get_dashboard_plugins(profile: Optional[str] = None):
         hidden: list = cfg_get(load_config(), "dashboard", "hidden_plugins", default=[]) or []
         # The consent the asset route and the API gates apply, so no listed tab fails to load.
         return [p for p in _get_dashboard_plugins()
-                if p.get("name", "") not in hidden and not _plugin_consent_withheld(p)]
+                if _canonical_plugin_id(p) not in hidden and not _plugin_consent_withheld(p)]
 
     # Strip internal fields before sending to frontend.
     return [{k: v for k, v in p.items() if not k.startswith("_")}
@@ -385,7 +385,7 @@ async def serve_plugin_asset(plugin_name: str, file_path: str, profile: Optional
     See #46435.
     """
     def _consented() -> Optional[dict]:
-        plugin = next((p for p in _get_dashboard_plugins() if p["name"] == plugin_name), None)
+        plugin = next((p for p in _get_dashboard_plugins() if _canonical_plugin_id(p) == plugin_name), None)
         return None if not plugin or _plugin_consent_withheld(plugin) else plugin
 
     try:

@@ -24,8 +24,18 @@ journal and recovery. The retired stock harness remains a historical gate and
 loads its controller from the pre-graft Git object.
 
 Restart checks the target's staged seal, active account, local busy state,
-and any in-flight browser download. A missing or changed stage is rebuilt
-through the normal download action and requires a fresh Restart.
+and any in-flight browser download. As of the 0.20.79 transition, new swaps use
+`~/Library/Application Support/<id>/staged-swap`. An in-flight swap from
+0.20.78 keeps its journal, Work lock, diagnostics and rollback under Caches
+until health confirmation. Startup sweeps unreferenced legacy copies.
+
+A missing app directory gets one recovery under the serialized T3 download
+action. The Mac adapter checks the remembered pending ZIP against its cache
+path and feed digest, then runs the usual signed bundle checks. A missing or
+corrupt archive permits one transfer. A changed live stage or a second loss
+requires an explicit retry. Only successful recovery renews the write wait
+deadline. Admission retains the original account and security failure count.
+Later withdraws restart consent even if a transfer finishes afterward.
 A refused document checkpoint leaves the current app open. The swap requires
 the Matrix drain, SDK, Work, device, lease and browser shutdown to settle. A
 failed shutdown keeps the installed app and relaunches it with its usual owner

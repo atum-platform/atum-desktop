@@ -56,7 +56,8 @@ export function useAssistantCardControls({
 
   return {
     notifications: <NotificationsRow room={room} />,
-    devices: desk.devices.length ? <DevicesRow desk={desk} /> : undefined,
+    // While one is in use the panel's Now lists them all under it: never a second devices row.
+    devices: desk.devices.length && !desk.deviceInUse ? <DevicesRow desk={desk} /> : undefined,
     pause: schedule.hosted ? <PauseRow schedule={schedule} /> : undefined,
     paused: paused ? <PausedNotice onResume={schedule.resume} /> : undefined,
     routinesPaused: paused
@@ -77,14 +78,13 @@ function NotificationsRow({ room }: { room: MatrixRoom }) {
   )
 }
 
-/** Your devices, folded to one row: the one in use (else the Mac's name, else how many), the list on a click. */
+/** Your devices at rest, folded to one row: the Mac's name (else how many), the list on a click. */
 function DevicesRow({ desk }: { desk: MatrixAgentDeskState }) {
   const { locale } = useI18n()
   const copy = matrixAgentDeskText(locale)
   const [open, setOpen] = useState(false)
-  const inUse = desk.devices.find(each => each.inUse)
   const only = desk.devices.length === 1 ? desk.devices[0] : undefined
-  const value = inUse ? `${copy.usingNow} · ${inUse.mac.name}` : only ? only.mac.name : String(desk.devices.length)
+  const value = only ? only.mac.name : String(desk.devices.length)
 
   return (
     <Popover onOpenChange={setOpen} open={open}>

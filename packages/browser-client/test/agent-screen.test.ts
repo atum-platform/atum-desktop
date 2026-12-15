@@ -629,9 +629,35 @@ describe('Round 2 regressions (Sol R1)', () => {
     clients[2]!.channel.onclose!({ code: 1000, wasClean: true }); await flush()
     expect(transport.observe).toHaveBeenCalledTimes(4)
     expect(controller.state.conn).toBe('attaching')
-    // Refused redemption 4401 settles to streamLost with Reconnect enabled.
-    clients[3]!.channel.onclose!({ code: 4401, wasClean: false }); await flush()
+    controller.dispose()
+  })
+
+  it('retries 4401 twice with fresh watch sessions and stops until manual Reconnect', async () => {
+    const { controller, transport, clients } = harness()
+    controller.start(); await flush()
+    controller.watch(); await flush()
+    for (const index of [0, 1]) {
+      clients[index]!.channel.onclose!({ code: 4401, wasClean: false }); await flush()
+      expect(transport.observe).toHaveBeenNthCalledWith(index + 2, binding, undefined)
+      expect(controller.view()).toMatchObject({
+        overlay: 'connecting', overlayText: copy.connecting, reconnect: { shown: true, disabled: true }
+      })
+    }
+    // A short-lived RFB connection must not reset the retry budget.
+    clients[2]!.connect(); await flush()
+    clients[2]!.channel.onclose!({ code: 4401, wasClean: false }); await flush()
+    expect(transport.status).toHaveBeenCalledOnce()
+    expect(controller.state.sessionId).toBeUndefined()
     expect(controller.view()).toMatchObject({ overlay: 'error', overlayText: copy.streamLost, reconnect: { shown: true, disabled: false } })
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(transport.observe).toHaveBeenCalledTimes(3)
+    expect(controller.view().overlay).toBe('error')
+    controller.reconnect(); await flush()
+    expect(transport.observe).toHaveBeenNthCalledWith(4, binding, undefined)
+    clients[3]!.channel.onclose!({ code: 4401, wasClean: false }); await flush()
+    expect(transport.observe).toHaveBeenCalledTimes(5)
+    clients[4]!.connect(); await flush()
+    expect(controller.view().overlay).toBe('none')
     controller.dispose()
   })
 

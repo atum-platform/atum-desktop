@@ -1,6 +1,6 @@
 import { useStore } from '@nanostores/react'
 import { atom } from 'nanostores'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from 'react'
 
 import type { MatrixIdentity, MatrixSnapshot } from '../../shared/matrix'
 import {
@@ -21,7 +21,14 @@ import {
   PEER_BOT_MAX_DEPTH_DEFAULT
 } from '../../shared/matrix-peer-bots'
 
+import { agentRuntimePrincipal } from './agent-runtime-principal'
 import { $matrixHandleDirectoryEnabled, $matrixHandles, matrixHandleAccount } from './person-handles'
+import {
+  isTransientReadError,
+  listReadFailure,
+  TRANSIENT_READ_RETRY_DELAYS_MS,
+  TRANSIENT_REVALIDATE_DEBOUNCE_MS
+} from './transient-retry'
 
 /**
  * MSG-SLICE-5: account-generation-fenced renderer store for Cross-Owner Bot-to-Bot rooms.
@@ -95,6 +102,7 @@ let bridgeOverride: MatrixPeerBotBridge | undefined
 let uuidGenerator: () => string = () => globalThis.crypto.randomUUID()
 
 const inFlightLists = new Map<string, Promise<MatrixPeerBotResponse>>()
+let rosterPrincipals: ReadonlySet<string> | undefined
 let mutationEpoch = 0
 const inFlightProposes = new Set<string>()
 const inFlightRoomActions = new Set<string>()
@@ -128,6 +136,7 @@ export const $matrixPeerBots = atom<MatrixPeerBotsStoreState>({
 function resetStore(owner: string, deviceId: string, handleGeneration: number): number {
   generationCounter += 1
   handleGenerationSeen = handleGeneration
+  rosterPrincipals = undefined
   inFlightLists.clear()
   mutationEpoch = 0
   inFlightProposes.clear()
@@ -386,7 +395,8 @@ export async function loadMatrixPeerBots(
   const state = syncWithHandleAccount()
   const resolvedBridge = bridge ?? defaultBridge()
 
-  if (!isValidPeerBotAssistantId(assistantId)) {
+  // Post-mutation refreshes also visit cached siblings that may have left the roster.
+  if (!isValidPeerBotAssistantId(assistantId) || (rosterPrincipals && !rosterPrincipals.has(assistantId))) {
     return { ok: false, code: 'invalid' }
   }
 
@@ -473,8 +483,9 @@ export async function loadMatrixPeerBots(
 
       return result
     })
-    .catch((): MatrixPeerBotResponse => {
-      const fallback: MatrixPeerBotResponse = { ok: false, code: 'unavailable' }
+    .catch((error: unknown): MatrixPeerBotResponse => {
+      const code = listReadFailure(error)
+      const fallback: MatrixPeerBotResponse = { ok: false, code }
 
       if (
         $matrixPeerBots.get().generation === generation &&
@@ -483,9 +494,9 @@ export async function loadMatrixPeerBots(
       ) {
         updateSlice(generation, assistantId, slice => ({
           ...slice,
-          list: {
+          list: code === 'disabled' ? { status: 'disabled' } : {
             status: 'error',
-            code: 'unavailable',
+            code,
             ...(prevRooms ? { rooms: prevRooms, grouped: prevGrouped } : {})
           }
         }))
@@ -924,25 +935,40 @@ export function resetMatrixPeerBotRoomActionState(assistantId: string, roomId: s
   })
 }
 
-/**
- * Looks up whether a Matrix invite room matches any loaded incoming `pending_peer`
- * peer-bot room for the active account generation (for Safe Invite Preview integration).
- */
+function peerBotPrincipals(snapshot: Pick<MatrixSnapshot, 'agents'>): string[] {
+  return (snapshot.agents ?? []).map(agentRuntimePrincipal).filter((id): id is string => Boolean(id))
+}
+
+export function usePeerBotRoster(snapshot: Pick<MatrixSnapshot, 'identity' | 'state' | 'agents'>): string {
+  const ownerUserId = snapshot.identity?.userId ?? ''
+  const ownerDeviceId = snapshot.identity?.deviceId ?? ''
+  const idsKey = snapshot.agents && peerBotPrincipals(snapshot).join(',')
+
+  useEffect(() => {
+    if (ownerUserId) {
+      bindMatrixPeerBotsOwner({ userId: ownerUserId, deviceId: ownerDeviceId })
+      rosterPrincipals = idsKey === undefined ? undefined : new Set(idsKey ? idsKey.split(',') : [])
+    } else if (snapshot.state === 'signed_out') {
+      bindMatrixPeerBotsOwner(null)
+    }
+  }, [idsKey, ownerDeviceId, ownerUserId, snapshot.state])
+
+  return idsKey ?? ''
+}
+
+// An unassigned invite can appear under multiple principals. The account cache can
+// outlive a roster record, so preview and its retries must search only eligible agents.
 export function findPendingPeerBotInvite(
-  roomId: string | undefined
+  roomId: string | undefined,
+  principals?: readonly string[],
+  state = syncWithHandleAccount()
 ): { assistantId: string; room: MatrixPeerBotRoom } | undefined {
-  if (!roomId) {
+  if (!roomId || !state.owner) {
     return undefined
   }
 
-  const state = syncWithHandleAccount()
-
-  if (!state.owner) {
-    return undefined
-  }
-
-  for (const [assistantId, slice] of Object.entries(state.byAssistant)) {
-    const rooms = existingRoomsOf(slice.list)
+  for (const assistantId of principals ?? rosterPrincipals ?? Object.keys(state.byAssistant)) {
+    const rooms = existingRoomsOf(sliceFor(state, assistantId).list)
 
     if (!rooms) {
       continue
@@ -1093,7 +1119,7 @@ export interface UseMatrixPeerBotsResult {
  * without flashing blank), and exposes grouped rooms + locked mutations.
  */
 export function useMatrixPeerBots(
-  snapshot: Pick<MatrixSnapshot, 'identity' | 'state'> & Partial<Pick<MatrixSnapshot, 'domainEnabled'>>,
+  snapshot: Pick<MatrixSnapshot, 'identity' | 'state' | 'agents'> & Partial<Pick<MatrixSnapshot, 'domainEnabled'>>,
   assistantId: string | undefined,
   bridge?: MatrixPeerBotBridge,
   options?: { revalidateOnMount?: boolean }
@@ -1103,14 +1129,29 @@ export function useMatrixPeerBots(
   const ownerDeviceId = snapshot.identity?.deviceId ?? ''
   const domainEnabled = snapshot.domainEnabled !== false
   const revalidateOnMount = options?.revalidateOnMount !== false
+  // An inline bridge object can change on every store render. Only a new card or
+  // generation starts a new retry budget. Use the latest bridge for each read.
+  const autoLoad = useEffectEvent((id: string, background = false) => loadMatrixPeerBots(id, bridge, { background }))
+  const retryStepRef = useRef(0)
+  const retryTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  const lastRevalidateAtRef = useRef(0)
 
-  useEffect(() => {
-    if (ownerUserId) {
-      bindMatrixPeerBotsOwner({ userId: ownerUserId, deviceId: ownerDeviceId })
-    } else if (snapshot.state === 'signed_out') {
-      bindMatrixPeerBotsOwner(null)
+  const clearRetryTimer = useCallback(() => {
+    if (retryTimerRef.current !== undefined) {
+      clearTimeout(retryTimerRef.current)
+      retryTimerRef.current = undefined
     }
-  }, [ownerDeviceId, ownerUserId, snapshot.state])
+  }, [])
+
+  usePeerBotRoster(snapshot)
+
+  const ownerBound = Boolean(
+    assistantId &&
+    ownerUserId &&
+    domainEnabled &&
+    storeState.owner === ownerUserId &&
+    storeState.deviceId === ownerDeviceId
+  )
 
   const slice = useMemo<AssistantPeerBotsSlice>(() => {
     if (
@@ -1126,32 +1167,119 @@ export function useMatrixPeerBots(
   }, [assistantId, ownerDeviceId, ownerUserId, storeState])
 
   useEffect(() => {
-    if (
-      !assistantId ||
-      !ownerUserId ||
-      !domainEnabled ||
-      storeState.owner !== ownerUserId ||
-      storeState.deviceId !== ownerDeviceId
-    ) {
+    clearRetryTimer()
+    retryStepRef.current = 0
+    lastRevalidateAtRef.current = 0
+
+    if (!ownerBound || !assistantId) {
       return
     }
 
+    const currentList = sliceFor($matrixPeerBots.get(), assistantId).list
+
     if (revalidateOnMount) {
-      void loadMatrixPeerBots(assistantId, bridge, { background: true })
-    } else if (sliceFor($matrixPeerBots.get(), assistantId).list.status === 'idle') {
-      void loadMatrixPeerBots(assistantId, bridge)
+      if (currentList.status === 'disabled' || (currentList.status === 'error' && !isTransientReadError(currentList.code))) {
+        return
+      }
+
+      void autoLoad(assistantId, true)
+    } else if (
+      currentList.status === 'idle' ||
+      (currentList.status === 'error' && isTransientReadError(currentList.code))
+    ) {
+      void autoLoad(assistantId)
     }
-  }, [
-    assistantId,
-    bridge,
-    domainEnabled,
-    ownerDeviceId,
-    ownerUserId,
-    revalidateOnMount,
-    storeState.deviceId,
-    storeState.generation,
-    storeState.owner
-  ])
+  }, [assistantId, clearRetryTimer, ownerBound, revalidateOnMount, storeState.generation])
+
+  // Bounded automatic backoff retry on transient errors.
+  useEffect(() => {
+    clearRetryTimer()
+
+    if (!ownerBound || !assistantId) {
+      return
+    }
+
+    if (slice.list.status === 'ready' || slice.list.status === 'disabled') {
+      retryStepRef.current = 0
+
+      return
+    }
+
+    if (slice.list.status !== 'error' || !isTransientReadError(slice.list.code)) {
+      return
+    }
+
+    const delay = TRANSIENT_READ_RETRY_DELAYS_MS[retryStepRef.current]
+
+    if (delay === undefined) {
+      return
+    }
+
+    const expectedGeneration = storeState.generation
+    const timer = setTimeout(() => {
+      retryTimerRef.current = undefined
+
+      const current = $matrixPeerBots.get()
+      if (current.generation !== expectedGeneration || sliceFor(current, assistantId).list !== slice.list) {
+        return
+      }
+
+      retryStepRef.current += 1
+      void autoLoad(assistantId)
+    }, delay)
+
+    retryTimerRef.current = timer
+
+    return () => {
+      clearTimeout(timer)
+
+      if (retryTimerRef.current === timer) {
+        retryTimerRef.current = undefined
+      }
+    }
+  }, [assistantId, clearRetryTimer, ownerBound, slice.list, storeState.generation])
+
+  // Revalidate on window focus / online when currently in a transient error state.
+  useEffect(() => {
+    if (!ownerBound || !assistantId || typeof window === 'undefined') {
+      return
+    }
+
+    const expectedGeneration = storeState.generation
+
+    const revalidate = () => {
+      const current = $matrixPeerBots.get()
+
+      if (current.generation !== expectedGeneration) {
+        return
+      }
+
+      const currentList = sliceFor(current, assistantId).list
+
+      if (currentList.status !== 'error' || !isTransientReadError(currentList.code)) {
+        return
+      }
+
+      const now = Date.now()
+
+      if (now - lastRevalidateAtRef.current < TRANSIENT_REVALIDATE_DEBOUNCE_MS) {
+        return
+      }
+
+      lastRevalidateAtRef.current = now
+      clearRetryTimer()
+      retryStepRef.current = 0
+      void autoLoad(assistantId)
+    }
+
+    window.addEventListener('focus', revalidate)
+    window.addEventListener('online', revalidate)
+
+    return () => {
+      window.removeEventListener('focus', revalidate)
+      window.removeEventListener('online', revalidate)
+    }
+  }, [assistantId, clearRetryTimer, ownerBound, storeState.generation])
 
   const rooms = useMemo<readonly MatrixPeerBotRoom[]>(() => {
     return existingRoomsOf(slice.list) ?? []
@@ -1177,9 +1305,12 @@ export function useMatrixPeerBots(
         return Promise.resolve({ ok: false, code: 'invalid' })
       }
 
+      clearRetryTimer()
+      retryStepRef.current = 0
+
       return loadMatrixPeerBots(assistantId, bridge, reloadOptions)
     },
-    [assistantId, bridge]
+    [assistantId, bridge, clearRetryTimer]
   )
 
   const propose = useCallback(
@@ -1254,41 +1385,24 @@ export function useMatrixPeerBots(
 
 /** Reactive hook for Safe Invite Preview to detect a matching pending incoming peer-bot room. */
 export function usePendingPeerBotInvite(
-  snapshot: Pick<MatrixSnapshot, 'identity' | 'state'>,
+  snapshot: Pick<MatrixSnapshot, 'identity' | 'state' | 'agents' | 'domainEnabled'>,
   roomId: string | undefined
 ): { assistantId: string; room: MatrixPeerBotRoom } | undefined {
   const storeState = useStore($matrixPeerBots)
   const ownerUserId = snapshot.identity?.userId ?? ''
   const ownerDeviceId = snapshot.identity?.deviceId ?? ''
 
-  return useMemo(() => {
-    if (
-      !roomId ||
-      !ownerUserId ||
-      storeState.owner !== ownerUserId ||
-      storeState.deviceId !== ownerDeviceId
-    ) {
-      return undefined
-    }
-
-    for (const [assistantId, slice] of Object.entries(storeState.byAssistant)) {
-      const rooms = existingRoomsOf(slice.list)
-
-      if (!rooms) {
-        continue
-      }
-
-      const match = rooms.find(
-        item => item.room === roomId && item.role === 'peer' && item.state === 'pending_peer'
-      )
-
-      if (match) {
-        return { assistantId, room: match }
-      }
-    }
-
+  if (
+    snapshot.state === 'signed_out' ||
+    snapshot.domainEnabled === false ||
+    !ownerUserId ||
+    storeState.owner !== ownerUserId ||
+    storeState.deviceId !== ownerDeviceId
+  ) {
     return undefined
-  }, [ownerDeviceId, ownerUserId, roomId, storeState])
+  }
+
+  return findPendingPeerBotInvite(roomId, peerBotPrincipals(snapshot), storeState)
 }
 
 /** Test seam: wipes store state, in-flight locks, and optional bridge/UUID overrides. */

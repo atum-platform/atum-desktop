@@ -98,17 +98,24 @@ export function SoftwareUpdate({
   const actionRef = useRef(false)
   // Later while Restart waited on a write: its `false` is the person's choice, not a refusal to explain.
   const cancelledRef = useRef(false)
+  const statusStateRef = useRef(status.state)
+  const previousStateRef = useRef(status.state)
 
+  statusStateRef.current = status.state
+
+  const selfHealing = restarting && (status.state === 'downloading' || status.state === 'preparing')
   const pendingCheck = checking || ['checking', 'downloading', 'preparing'].includes(status.state)
   const pendingRestart = restarting || status.state === 'restarting'
   const actionPending = pendingCheck || changingChannel || pendingRestart
 
   // Restart waits for a sign-in or security write, then goes ahead by itself (restart-refusal.ts `waitForRestartWrites`).
-  const waitingOnSecurity = pendingRestart && Boolean(securityBusy) && status.state !== 'restarting'
+  const waitingOnSecurity = pendingRestart && !selfHealing && Boolean(securityBusy) && status.state !== 'restarting'
 
-  const restartingText = waitingOnSecurity
-    ? warnings.finishingSecurity
-    : busy && status.state !== 'restarting' ? warnings.finishingSignIn : text.restarting
+  const restartingText = selfHealing
+    ? status.state === 'preparing' ? text.preparing : text.downloading(status.progress)
+    : waitingOnSecurity
+      ? warnings.finishingSecurity
+      : busy && status.state !== 'restarting' ? warnings.finishingSignIn : text.restarting
   const installCause = status.state === 'error' ? installFailureText(locale, installFailureCause) : null
 
   const stateLabel = pendingRestart
@@ -151,7 +158,14 @@ export function SoftwareUpdate({
     const restarted = await usable(() => restart(anyway))
     if (!restarted) {
       setRestarting(false)
-      setRestartFailed(!cancelledRef.current)
+      if (
+        !cancelledRef.current &&
+        statusStateRef.current !== 'downloading' &&
+        statusStateRef.current !== 'preparing' &&
+        statusStateRef.current !== 'error'
+      ) {
+        setRestartFailed(true)
+      }
     }
     actionRef.current = false
 
@@ -179,6 +193,26 @@ export function SoftwareUpdate({
   }
 
   const canRestart = status.state === 'downloaded'
+
+  useEffect(() => {
+    const previous = previousStateRef.current
+
+    previousStateRef.current = status.state
+
+    if (
+      status.state === 'error' ||
+      status.state === 'downloading' ||
+      status.state === 'preparing' ||
+      status.state === 'restarting' ||
+      (status.state === 'downloaded' && previous !== 'downloaded')
+    ) {
+      setRestartFailed(false)
+    }
+
+    if (status.state !== 'idle') {
+      setCheckFailed(false)
+    }
+  }, [status.state])
 
   useEffect(() => {
     if (!retryVersion || status.state !== 'downloaded' || status.version !== retryVersion) {return}
@@ -255,6 +289,18 @@ export function SoftwareUpdate({
               <span>{text.downloading(status.progress)}</span>
             </>
           )}
+          {selfHealing && cancelRestart && (
+            <Button
+              onClick={() => {
+                cancelledRef.current = true
+                void usable(() => cancelRestart())
+              }}
+              size="sm"
+              variant="ghost"
+            >
+              {text.later}
+            </Button>
+          )}
         </div>
       )}
       {waitingOnSecurity && (
@@ -272,7 +318,7 @@ export function SoftwareUpdate({
           </Button>
         </div>
       )}
-      {restartFailed ? (
+      {restartFailed && canRestart ? (
         <div className="atum-settings-item-note" data-update-refusal={openWorkText ? 'open_work' : undefined}>
           <p role="status">{openWorkText ?? restartRefusalText(text, refusal)}</p>
           {anyway && canRestart && !pendingRestart && (

@@ -12,12 +12,23 @@ import {
   snapshot,
   snapshotSync,
   StagedSwap,
+  StageMissingError,
+  StageTamperedError,
   type StageTools,
   stripQuarantineStream,
   verifyArchivePathsStream
 } from './stage'
 import { describeSnapshotDiff, requiredStageBytes, snapshotMatches } from './state'
-import { markStarted, markStockOnly, readInstallFailure, readJournal, readLaunchFailure, recordLaunchFailure, stageRoot } from './store'
+import {
+  markStarted,
+  markStockOnly,
+  readInstallFailure,
+  readJournal,
+  readLaunchFailure,
+  readPreparedStage,
+  recordLaunchFailure,
+  stageRoot
+} from './store'
 import { fakeSystem, type FakeSystem, temporaryRoots, writeBundle, writeZip } from './test-fixtures'
 import type { WaiterOptions } from './waiter'
 
@@ -494,9 +505,11 @@ describe.skipIf(process.platform !== 'darwin')('install', () => {
   async function prepared(options: Parameters<typeof world>[0] = {}) {
     const w = await world(options)
 
-    await w.swap.prepare(await writeZip(w.home, '1.0.1'), '1.0.1')
+    const zip = await writeZip(w.home, '1.0.1')
 
-    return w
+    await w.swap.prepare(zip, '1.0.1')
+
+    return { ...w, zip }
   }
 
   it('swaps in the staged app, keeps the old one as the backup and journals it', async () => {
@@ -519,7 +532,7 @@ describe.skipIf(process.platform !== 'darwin')('install', () => {
 
   it('after a rollback, a retry re-verifies the bundle that failed to launch instead of unpacking the archive again', async () => {
     const w = await prepared()
-    const zip = await writeZip(w.home, '1.0.1')
+    const zip = w.zip
     const backup = path.join(w.root, 'previous.app')
 
     await w.swap.install({ relaunch: true })
@@ -829,5 +842,71 @@ describe.skipIf(process.platform !== 'darwin')('install', () => {
     const w = await world()
 
     await expect(w.swap.install({ relaunch: true })).rejects.toThrow('tamper')
+  })
+
+  it('requires a genuinely absent bundle even when the seal reports a pathless ENOENT', async () => {
+    const w = await prepared({ tools: {
+      seal: async () => {throw Object.assign(new Error('File vanished during seal'), { code: 'ENOENT' })}
+    } })
+
+    await expect(w.swap.assertPrepared('1.0.1')).rejects.toBeInstanceOf(StageTamperedError)
+    expect(w.swap.ready).toBe(false)
+    expect(readPreparedStage(w.home, w.root)).toBeNull()
+  })
+
+  it('rejects a replaced bundle root and treats a deleted inner file as tamper', async () => {
+    const w = await prepared()
+    const bundle = readPreparedStage(w.home, w.root)!.bundle
+
+    await fs.rm(bundle, { recursive: true })
+    await fs.symlink(path.join(w.home, 'absent'), bundle)
+    await expect(w.swap.assertPrepared('1.0.1')).rejects.toBeInstanceOf(StageTamperedError)
+    const second = await prepared()
+
+    await fs.unlink(path.join(second.swap.preparedResources(), 'runtime.py'))
+    await expect(second.swap.assertPrepared('1.0.1')).rejects.toBeInstanceOf(StageTamperedError)
+    expect(second.swap.ready).toBe(false)
+  })
+
+  it('distinguishes missing staged directory (ENOENT -> StageMissingError) from real tamper (StageTamperedError, fail closed)', async () => {
+    // 1. Staged directory vanished -> StageMissingError (recoverable by re-staging).
+    const missing = await prepared()
+    const missingDirName = (await fs.readdir(missing.root)).find(name => name.startsWith('update-'))!
+    const missingDir = path.join(missing.root, missingDirName)
+
+    await fs.rm(missingDir, { recursive: true, force: true })
+    const missingOutcome = await missing.swap.recheckPrepared('1.0.1')
+
+    expect(missingOutcome).toMatchObject({ ok: false, reason: 'missing' })
+    await expect(missing.swap.assertPrepared('1.0.1')).rejects.toBeInstanceOf(StageMissingError)
+    expect(readPreparedStage(missing.home, missing.root)).toBeNull()
+
+    // 2. Modified file inside bundle -> StageTamperedError and tampered copy is abandoned on disk.
+    const tampered = await prepared()
+    const tamperedDirName = (await fs.readdir(tampered.root)).find(name => name.startsWith('update-'))!
+    const tamperedDir = path.join(tampered.root, tamperedDirName)
+    const tamperedBundle = path.join(tamperedDir, 'Atum.app')
+
+    await fs.writeFile(path.join(tamperedBundle, 'Contents', 'Resources', 'runtime.py'), 'print("evil")\n')
+    const tamperedOutcome = await tampered.swap.recheckPrepared('1.0.1')
+
+    expect(tamperedOutcome).toMatchObject({ ok: false, reason: 'tampered' })
+    await expect(tampered.swap.assertPrepared('1.0.1')).rejects.toBeInstanceOf(StageTamperedError)
+    expect(tampered.swap.ready).toBe(false)
+    await expect(fs.stat(tamperedDir)).rejects.toThrow()
+    expect(readPreparedStage(tampered.home, tampered.root)).toBeNull()
+
+    // 3. Broken/dangling symlink injected inside the bundle -> ENOENT inside bundle is STILL tamper, never missing!
+    const symlinkTamper = await prepared()
+    const linkDirName = (await fs.readdir(symlinkTamper.root)).find(name => name.startsWith('update-'))!
+    const linkDir = path.join(symlinkTamper.root, linkDirName)
+    const linkBundle = path.join(linkDir, 'Atum.app')
+
+    await fs.symlink(path.join(symlinkTamper.home, 'does-not-exist'), path.join(linkBundle, 'Contents', 'evil-link'))
+    const linkOutcome = await symlinkTamper.swap.recheckPrepared('1.0.1')
+
+    expect(linkOutcome).toMatchObject({ ok: false, reason: 'tampered' })
+    await expect(symlinkTamper.swap.assertPrepared('1.0.1')).rejects.toBeInstanceOf(StageTamperedError)
+    await expect(fs.stat(linkDir)).rejects.toThrow()
   })
 })

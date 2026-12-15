@@ -10,6 +10,7 @@ import { companyPresentationOf, removedWorkingLine, shownContent } from './messa
 import { isOpaqueMatrixId, matrixPersonName } from './person-name'
 import { matrixPollStart } from './poll/model'
 import { matrixRoomTimelineEvents } from './threads'
+import { isVoiceTranscriptEvent } from './voice-transcript-events'
 
 /**
  * What a chat's row in the chat list says about it (launch night, Element's room list): the
@@ -101,7 +102,7 @@ function isHiddenWorkLearningEvent(event: MatrixEvent): boolean {
  * or once deleted, when an encrypted event no longer says what it was). Decrypted, an event
  * is what it says it is: a reaction or a call event is never a message. */
 function messageLike(event: MatrixEvent): boolean {
-  if (isHiddenWorkLearningEvent(event)) {
+  if (isHiddenWorkLearningEvent(event) || isVoiceTranscriptEvent(event)) {
     return false
   }
 
@@ -309,11 +310,13 @@ export function matrixRoomUnread(
   room: Room,
   ownUserId: string,
   ignored: ReadonlySet<string> = new Set(),
-  events: MatrixEvent[] = matrixRoomTimelineEvents(room)
+  events: MatrixEvent[] = matrixRoomTimelineEvents(room),
+  projectEvent?: (event: MatrixEvent) => MatrixEvent
 ): boolean {
   for (let index = events.length - 1; index >= Math.max(0, events.length - LOOK_BACK); index--) {
-    const event = events[index]!
-    const id = event.getId()
+    const raw = events[index]!
+    const event = projectEvent ? projectEvent(raw) : raw
+    const id = event.getId() ?? raw.getId()
 
     if (id && room.hasUserReadEvent(ownUserId, id)) {
       return false
@@ -353,13 +356,15 @@ export function matrixMutedDirectMentions(
   room: Room,
   ownUserId: string,
   ignored: ReadonlySet<string> = new Set(),
-  events: MatrixEvent[] = matrixRoomTimelineEvents(room)
+  events: MatrixEvent[] = matrixRoomTimelineEvents(room),
+  projectEvent?: (event: MatrixEvent) => MatrixEvent
 ): number {
   let count = 0
 
   for (let index = events.length - 1; index >= Math.max(0, events.length - MATRIX_MUTED_MENTION_LOOK_BACK); index--) {
-    const event = events[index]!
-    const id = event.getId()
+    const raw = events[index]!
+    const event = projectEvent ? projectEvent(raw) : raw
+    const id = event.getId() ?? raw.getId()
 
     // Each message on its own receipt (the main timeline's or its thread's): a read in one thread
     // never hides a still-unread direct mention elsewhere.
@@ -370,7 +375,7 @@ export function matrixMutedDirectMentions(
     const sender = event.getSender()
 
     if (!sender || sender === ownUserId || ignored.has(sender) || event.getType() !== EventType.RoomMessage ||
-      isHiddenWorkLearningEvent(event) || event.isRelation(RelationType.Replace) || event.isRedacted()) {
+      isHiddenWorkLearningEvent(event) || isVoiceTranscriptEvent(event) || event.isRelation(RelationType.Replace) || event.isRedacted()) {
       continue
     }
 
