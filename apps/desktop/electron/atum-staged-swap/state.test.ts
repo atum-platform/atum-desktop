@@ -212,14 +212,14 @@ describe('rawFs resolution', () => {
     const fakeOriginal = { lstatSync: vi.fn(), promises: { rm: vi.fn() } }
     const load = vi.fn(() => fakeOriginal)
 
-    expect(resolveRawFs('44.10.1', load)).toBe(fakeOriginal)
+    expect(resolveRawFs('44.12.2', load)).toBe(fakeOriginal)
     expect(load).toHaveBeenCalledExactlyOnceWith('original-fs')
 
     load.mockClear()
     expect(resolveRawFs(undefined, load)).toBe(nodeFs)
     expect(load).not.toHaveBeenCalled()
 
-    expect(resolveRawFs('44.10.1', () => {throw new Error('MODULE_NOT_FOUND')})).toBe(nodeFs)
+    expect(resolveRawFs('44.12.2', () => {throw new Error('MODULE_NOT_FOUND')})).toBe(nodeFs)
   })
 })
 
