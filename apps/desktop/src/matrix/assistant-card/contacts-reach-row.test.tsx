@@ -122,7 +122,50 @@ describe('ContactsReachRow (D2)', () => {
     expect(screen.queryByText(copy.reachToggleSubtitleOff)).toBeNull()
   })
 
-  it('is off by default with the OD-6 defaults and the Keep note, and turns on only after the full confirmation', async () => {
+  it('renders the server default-ON state with caps, blocklist summary and one-tap Off confirmation', async () => {
+    bridge.read.mockResolvedValueOnce({
+      ok: true,
+      policy: policy({ revision: 1, audienceMode: 'friends', contactsReach: true })
+    })
+    bridge.update.mockResolvedValueOnce({
+      ok: true,
+      policy: policy({ revision: 2, audienceMode: 'friends', contactsReach: false })
+    })
+    const { container } = render(wrap(<ContactsReachRow agent={agent} snapshot={snapshot()} />))
+
+    const expectedSubtitle = formatReachCopy(copy.reachToggleSubtitleOn, 'US$0.50', 'US$10')
+    expect(await screen.findByText(expectedSubtitle)).toBeTruthy()
+    await openRow()
+
+    const toggle = (await screen.findByRole('switch', { name: copy.reachToggleTitle })) as HTMLButtonElement
+    expect(toggle.getAttribute('aria-checked')).toBe('true')
+    expect(container.querySelector('[data-contacts-reach-state="on"]')).not.toBeNull()
+    expect(screen.getByText(copy.reachDefaultsNote)).toBeTruthy()
+    expect(screen.getByText(copy.reachBlocklistSummary)).toBeTruthy()
+    expect(screen.getByText(copy.reachConfirmInviteKeepLine)).toBeTruthy()
+    expect((screen.getByLabelText(copy.reachPerContactCapLabel) as HTMLInputElement).value).toBe('0.50')
+    expect((screen.getByLabelText(copy.reachMonthlyBudgetLabel) as HTMLInputElement).value).toBe('10')
+
+    fireEvent.click(toggle)
+    const dialog = await screen.findByRole('dialog')
+    expect(dialog.textContent).toContain(copy.reachTurnOffConfirmTitle)
+    expect(dialog.textContent).toContain(copy.reachTurnOffConfirmBody)
+    fireEvent.click(screen.getByRole('button', { name: copy.reachTurnOffConfirmAction }))
+
+    await waitFor(() => expect(bridge.update).toHaveBeenCalledTimes(1))
+    expect(bridge.update.mock.calls[0][0]).toEqual({
+      assistantId,
+      expectedRevision: 1,
+      audienceMode: 'friends',
+      contactsReach: false,
+      contactMonthlyMicroUsd: 500_000,
+      contactsMonthlyBudgetMicroUsd: 10_000_000
+    })
+    await waitFor(() => expect(container.querySelector('[data-contacts-reach-state="off"]')).not.toBeNull())
+    expect(screen.getAllByText(copy.reachToggleSubtitleOff).length).toBeGreaterThan(0)
+  })
+
+  it('honors a server OFF policy with the defaults, blocklist summary and Keep note, and turns on only after the full confirmation', async () => {
     bridge.update.mockResolvedValueOnce({
       ok: true,
       policy: policy({ revision: 5, audienceMode: 'friends', contactsReach: true, contactsAllocatedMicroUsd: 500_000 })
@@ -134,7 +177,12 @@ describe('ContactsReachRow (D2)', () => {
     expect(bridge.read).toHaveBeenCalledWith(agent.principal, snapshot().identity)
     expect(toggle.getAttribute('aria-checked')).toBe('false')
     expect(screen.getAllByText(copy.reachToggleSubtitleOff).length).toBeGreaterThan(0)
-    expect(screen.getByText('Default limits: US$0.50 per contact and US$10 total per month.')).toBeTruthy()
+    expect(
+      screen.getByText('On for saved contacts by default — capped at US$0.50 per contact and US$10 total per month.')
+    ).toBeTruthy()
+    expect(
+      screen.getByText('Block any contact anytime from their profile, or turn this off with one tap.')
+    ).toBeTruthy()
     expect(screen.getByText(copy.reachConfirmInviteKeepLine)).toBeTruthy()
 
     fireEvent.click(toggle)
