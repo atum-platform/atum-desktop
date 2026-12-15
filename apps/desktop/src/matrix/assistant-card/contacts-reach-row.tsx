@@ -35,12 +35,15 @@ import { knownPeople } from '../people'
 import { RowGlyph } from './row-glyph'
 
 /**
- * D2 "Let saved contacts message my assistant" (plan §6.1–§6.9, OD-2/OD-6/OD-7), on the assistant card.
+ * D2 "Let saved contacts message my assistant" (`REQ-BOT-COMMS-SETTINGS-AND-CONTACTS-DEFAULT-01`,
+ * plan §6.1–§6.9, OD-2/OD-6/OD-7), on the assistant card.
  *
- * Off by default. Turning it on always goes through a confirmation that shows the per-contact limit, the
- * monthly total, prepaid-Protons-only billing, the Keep requirement for invitation contacts, friends-style
- * answers, and that saved people can tell they are saved. Nothing is written without that confirmation.
- * A failed read shows the locked read-error banner, never "Off"; a Shell without reach shows nothing.
+ * Contacts-only ON by default (capped at US$0.50/contact and US$10/month), while always honoring whatever
+ * `contactsReach` / `audienceMode` the server returns during rollout. Turning it on always goes through a
+ * confirmation that shows the per-contact limit, the monthly total, prepaid-Protons-only billing, the Keep
+ * requirement for invitation contacts, friends-style answers, and that saved people can tell they are saved;
+ * turning it off goes through its own confirmation. Nothing is written without confirmation.
+ * A failed read shows the locked read-error banner, never a guessed state; a Shell without reach shows nothing.
  */
 export function ContactsReachRow({ agent, snapshot }: { agent: MatrixAgentView; snapshot: MatrixSnapshot }) {
   const assistantId = reachAgentPrincipal(agent)
@@ -266,6 +269,9 @@ function ReachPanel({
       </label>
       <p className="text-(length:--atum-t-caption) text-(--atum-ink-muted)" data-contacts-reach-defaults>
         {copy.reachDefaultsNote}
+      </p>
+      <p className="text-(length:--atum-t-caption) text-(--atum-ink-muted)" data-contacts-reach-blocklist-summary>
+        {copy.reachBlocklistSummary}
       </p>
       <p className="text-(length:--atum-t-caption) text-(--atum-ink-muted)" data-contacts-reach-keep-note>
         {copy.reachConfirmInviteKeepLine}
