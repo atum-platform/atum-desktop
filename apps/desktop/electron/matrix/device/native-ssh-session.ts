@@ -12,6 +12,7 @@ sub allowed {
   return (<$f> // '') eq $epoch;
 }
 exit 126 unless allowed();
+$SIG{INT} = 'IGNORE';
 my $child = fork();
 defined($child) or exit 126;
 if (!$child) {
@@ -58,7 +59,6 @@ sub close_session {
   kill 'KILL', keys %targets if %targets;
   exit $status;
 }
-$SIG{INT} = 'IGNORE';
 $SIG{TERM} = $SIG{HUP} = sub { close_session(); };
 while (1) {
   close_session() unless allowed();
