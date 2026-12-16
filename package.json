@@ -43,7 +43,7 @@
     "@streamdown/math": "^1.0.2",
     "agent-browser": "0.26.0",
     "js-yaml": "4.3.2",
-    "semver": "7.7.4"
+    "semver": "7.8.6"
   },
   "devDependencies": {
     "@eslint/js": "9.39.4",
@@ -57,8 +57,12 @@
   },
   "overrides": {
     "cross-spawn": "7.1.2",
+    "app-builder-lib": {
+      "semver@7": "$semver"
+    },
     "electron-updater": {
-      "builder-util-runtime": "9.7.0"
+      "builder-util-runtime": "9.7.0",
+      "semver@7": "$semver"
     },
     "@electron/osx-sign": {
       "isbinaryfile": "5.0.7"

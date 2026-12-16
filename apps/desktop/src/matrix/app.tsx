@@ -170,8 +170,7 @@ import { matrixTeamSpaceCopy } from '../../shared/matrix-team-space-copy'
 import {
   isMatrixTransientLine,
   matrixHideEndedTransientLines,
-  matrixLiveWorkingLine,
-  matrixWorkingLine
+  matrixLiveWorkingLine
 } from '../../shared/matrix-transient-lines'
 import { matrixTurnQuote } from '../../shared/matrix-turn-intake'
 import type { MatrixWindowFacts } from '../../shared/matrix-window'
@@ -195,7 +194,7 @@ import { bindAgentPlansAccount } from './agent-plans-store'
 import { NewAssistantButton } from './agent-roster'
 import { agentScreenNativeRunning } from './agent-screen/native-running'
 import { agentScreenTransport } from './agent-screen/transport'
-import { agentScreenAskEvent, useAgentScreenStatus } from './agent-screen/use-status'
+import { agentScreenWorkingLine, useAgentScreenStatus } from './agent-screen/use-status'
 import { authorizedBotApi, authorizedBotApiRich, botApiAppForMessage, isBotApiRoom, safeBotApiButtonUrl } from './app-bots/bot-api'
 import { type BotApiRichContext, MatrixBotApiRich } from './app-bots/bot-api-rich'
 import { MatrixBotApiKeyboard, MatrixBotApiText, openBotApiButtonLink } from './app-bots/bot-api-text'
@@ -6655,10 +6654,8 @@ function Conversation({
   onPreview: () => void
   /** The working line's Watch: opens the side panel on the agent's own tab (absent: no Watch). */
   onWatchDesk?: () => void
-  /** 1-click chat entry when the agent's cloud browser is running or waiting for user takeover. */
+  /** 1-click Take control in chat, only while the agent explicitly waits on its computer for the owner. */
   screenPrompt?: {
-    waiting: boolean
-    onOpen: () => void
     onTakeControl: () => void
   }
   onRestoreMessages?: () => void
@@ -7717,31 +7714,30 @@ function Conversation({
           {!companyChannel &&
             !companyConversation &&
             !notesSelfKnownRoom &&
-            screenPrompt &&
-            (screenPrompt.waiting || (!agentTyping && !workingLine)) && (() => {
+            screenPrompt && (() => {
               const screenCopy = matrixAgentScreenText(locale)
 
               return (
                 <div
                   className="mx-auto flex w-full max-w-(--composer-width) items-center gap-(--ak-s2) rounded-(--ak-r-lg) border border-(--ak-line) bg-(--ak-fill-quiet) px-(--ak-s3) py-(--ak-s2)"
-                  data-matrix-agent-screen-prompt={screenPrompt.waiting ? 'waiting' : 'running'}
+                  data-matrix-agent-screen-prompt="waiting"
                   role="status"
                 >
                   <span
                     aria-hidden
                     className="ak-dot atum-screen-dot"
-                    data-waiting={screenPrompt.waiting || undefined}
+                    data-waiting
                   />
                   <span className="min-w-0 flex-1 truncate [font:var(--ak-t-callout)] font-medium text-(--ak-ink)">
-                    {screenPrompt.waiting ? screenCopy.agentWaiting(assistantName) : screenCopy.agentUsing(assistantName)}
+                    {screenCopy.agentWaiting(assistantName)}
                   </span>
                   <button
-                    className={screenPrompt.waiting ? 'ak-btn ak-btn--sm ak-btn--primary shrink-0' : 'ak-btn ak-btn--sm shrink-0'}
+                    className="ak-btn ak-btn--sm ak-btn--primary shrink-0"
                     data-matrix-agent-screen-prompt-action
-                    onClick={screenPrompt.waiting ? screenPrompt.onTakeControl : screenPrompt.onOpen}
+                    onClick={screenPrompt.onTakeControl}
                     type="button"
                   >
-                    {screenPrompt.waiting ? screenCopy.takeOver : screenCopy.openScreen}
+                    {screenCopy.takeOver}
                   </button>
                 </div>
               )
@@ -10146,7 +10142,7 @@ function MatrixAccountView({
     ? JSON.stringify([screenOwner.userId, screenOwner.deviceId, room.id, screenAgent.principal])
     : undefined
 
-  const screenWorkingLine = screenAgent && matrixWorkingLine(snapshot.messages, new Set([screenAgent.userId]), screenAgent.userId)
+  const screenWorkingLine = screenAgent && deskEligible ? agentScreenWorkingLine(snapshot.messages, screenAgent.userId) : undefined
 
   const screenWorking = room && screenAgent && matrixAgentTyping({
     roomId: room.id,
@@ -10163,11 +10159,16 @@ function MatrixAccountView({
     : undefined
 
   const screenRun = screenBusy ? screenActivity?.invocationId ?? screenExchange ?? 'busy' : undefined
-  const screenStatus = useAgentScreenStatus(screenTransport, screenScope, room?.id, screenAgent?.principal, screenRun)
+  const screenStatus = useAgentScreenStatus(screenTransport, screenScope, room?.id, screenAgent?.principal, screenRun, screenTabActive && !screenBusy)
   const screenShown = screenStatus.available
-  const screenRunning = screenStatus.running || agentScreenNativeRunning(screenActivity)
-  const screenAskId = screenAgent && deskEligible ? agentScreenAskEvent(snapshot.messages, screenAgent.userId) : undefined
-  const screenWaiting = Boolean(screenAskId || screenWorkingLine?.progress?.phase === 'waiting')
+  const nativeRunning = agentScreenNativeRunning(screenActivity)
+  const screenRunning = screenStatus.running || nativeRunning
+  const screenWaiting = screenWorkingLine?.progress?.phase === 'waiting'
+  // A warm display daemon stays up while the agent idles; the Computer is active only while the
+  // agent is using it, waits on the owner, or a person holds control (REQ-DESKTOP-SCREEN-WAITING-FALSE-POSITIVE-01).
+
+  const screenActive =
+    screenWaiting || screenStatus.humanHolder || nativeRunning || (screenStatus.running && screenBusy)
 
   // Only a click opens Computer. A delayed request must never open a different room.
   const watchDesk = () => {
@@ -11142,8 +11143,8 @@ function MatrixAccountView({
         onWatchDesk={deskEligible && (window.atumMatrix.agentComputer || (screenShown && screenRunning)) ? watchDesk : undefined}
         pinsOpen={pinsOpen}
         screenPrompt={
-          deskEligible && screenShown && screenRunning && !screenTabActive
-            ? { waiting: screenWaiting, onOpen: watchDesk, onTakeControl: takeOverScreen }
+          deskEligible && screenShown && screenStatus.running && !screenTabActive && screenWaiting
+            ? { onTakeControl: takeOverScreen }
             : undefined
         }
         settled={settled}
@@ -12083,7 +12084,7 @@ function MatrixAccountView({
                 Boolean(screenRequest && screenRequest.scope === screenScope && screenRequest.browser)
               }
               screenRequest={screenRequest && screenRequest.scope === screenScope ? screenRequest.serial : undefined}
-              screenRunning={screenRunning}
+              screenRunning={screenActive}
               screenTakeRequest={
                 screenRequest && screenRequest.scope === screenScope && screenRequest.take ? screenRequest.serial : undefined
               }
