@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 
 import type { MatrixMessage } from '../../../shared/matrix'
+import { matrixWorkingLine } from '../../../shared/matrix-transient-lines'
 
 import { type AgentScreenBinding, AgentScreenError, type AgentScreenStatus, type AgentScreenTransport } from './transport'
 
@@ -56,7 +57,18 @@ interface ScreenProbe {
   scope: string
   available: boolean
   running: boolean
+  humanHolder: boolean
 }
+
+export interface AgentScreenStatusView {
+  available: boolean
+  /** The display daemon is warm. A warm idle container is not activity. */
+  running: boolean
+  /** A person holds control of the screen (`display.status` holder). */
+  humanHolder: boolean
+}
+
+const NO_SCREEN: AgentScreenStatusView = { available: false, running: false, humanHolder: false }
 
 export function useAgentScreenStatus(
   transport: AgentScreenTransport | null,
@@ -64,7 +76,7 @@ export function useAgentScreenStatus(
   roomId: string | undefined,
   agentPrincipal: string | undefined,
   run: string | undefined
-): { available: boolean; running: boolean } {
+): AgentScreenStatusView {
   const [probe, setProbe] = useState<ScreenProbe | null>(null)
   const refusedScope = useRef<string | undefined>(undefined)
 
@@ -82,7 +94,7 @@ export function useAgentScreenStatus(
     return watchAgentScreenStatus(transport, { roomId, agentPrincipal }, run !== undefined, (status, refused) => {
       if (refused) {
         refusedScope.current = scope
-        setProbe({ scope, available: false, running: false })
+        setProbe({ scope, available: false, running: false, humanHolder: false })
 
         return
       }
@@ -91,7 +103,8 @@ export function useAgentScreenStatus(
         setProbe({
           scope,
           available: true,
-          running: status.running === true
+          running: status.running === true,
+          humanHolder: status.holder === 'human'
         })
 
         return
@@ -102,27 +115,33 @@ export function useAgentScreenStatus(
       setProbe(current =>
         current?.scope === scope && current.available
           ? current
-          : { scope, available: false, running: false }
+          : { scope, available: false, running: false, humanHolder: false }
       )
     })
   }, [transport, scope, roomId, agentPrincipal, run])
 
-  if (probe?.scope !== scope || !transport) {return { available: false, running: false }}
+  if (!probe || probe.scope !== scope || !transport) {return NO_SCREEN}
 
   // Losing a typing pulse or changing turns must not tear down an existing browser lease.
-  return { available: probe?.available === true, running: probe?.running === true }
+  return { available: probe.available, running: probe.running, humanHolder: probe.humanHolder }
 }
 
-/** The controller verifies the event in the bound room. Use a visible agent message or waiting
- * line from the current exchange. A missing ask still permits handing back control. */
+/** The explicit ask a hand-back continues: the agent's live working line (agent-turns §3) when its
+ * phase is `waiting` and the owner has not spoken since. An ordinary reply or a health notice is
+ * never an ask (REQ-DESKTOP-SCREEN-WAITING-FALSE-POSITIVE-01): without one, Hand back only
+ * releases control and never prompts an idle agent. The controller verifies the event in the bound room. */
 export function agentScreenAskEvent(messages: MatrixMessage[], agentId: string): string | undefined {
-  for (let i = messages.length - 1; i >= 0; i--) {
+  const line = matrixWorkingLine(messages, new Set([agentId]), agentId)
+
+  if (line?.progress?.phase !== 'waiting' || !/^\$[^\s]{1,511}$/u.test(line.id)) {return undefined}
+
+  for (let i = messages.lastIndexOf(line) + 1; i < messages.length; i++) {
     const message = messages[i]!
-    if (message.redacted || message.decryptionFailed || message.pending || message.failed) {continue}
-    if (message.own) {return undefined}
-    if (message.sender === agentId && /^\$[^\s]{1,511}$/u.test(message.id) &&
-        (message.progress ? message.progress.phase === 'waiting' : !message.notice)) {
-      return message.id
+
+    if (message.own && !message.redacted && !message.decryptionFailed && !message.pending && !message.failed) {
+      return undefined
     }
   }
+
+  return line.id
 }

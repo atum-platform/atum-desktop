@@ -3889,13 +3889,16 @@ describe('isolated Matrix composition', () => {
       { principal: 'cloud-t', userId: '@atum:test', name: 'Raymond', ready: true, isDefault: false, atumModel: true, hermes: 'ready', answering: 'cloud' }
     ]
     const rooms = controlsState.rooms.map(each => ({ ...each, agentPrincipal: 'cloud-t' }))
+    // The Platform contract: an explicit ask is the agent's working line with phase `waiting`.
     const agentAsk = {
       ...controlsState.messages[0]!,
       id: '$takeover-ask',
       sender: '@atum:test',
       body: 'Please finish signing in.',
       timestamp: Date.now(),
-      own: false
+      own: false,
+      notice: true,
+      progress: { profile: 'atum.agent-turns/1.3' as const, scope: 'owner_private' as const, phase: 'waiting' as const, kind: 'device' as const, revision: 1 }
     }
 
     // Agent paused and asked the owner to take control (no typing indicator): 1-click chat prompt appears without auto-opening Screen.
@@ -3947,6 +3950,125 @@ describe('isolated Matrix composition', () => {
     await waitFor(() => expect(controlRevision).toBe(3))
     expect(screen.getByRole('button', { name: computerCopy.en.browser }).getAttribute('aria-pressed')).toBe('true')
     expect(screenTab()?.getAttribute('aria-selected')).toBe('true')
+  })
+
+  // REQ-DESKTOP-SCREEN-WAITING-FALSE-POSITIVE-01 (owner screenshot, Desktop 0.20.80): a warm, idle
+  // container after an ordinary reply and health notices is neither waiting nor active.
+  describe('warm idle agent computer', () => {
+    const screenCopy = matrixAgentScreenText('en')
+
+    const agents: MatrixAgentView[] = [
+      { principal: 'cloud-t', userId: '@atum:test', name: 'Luna', ready: true, isDefault: false, atumModel: true, hermes: 'ready', answering: 'cloud' }
+    ]
+
+    const rooms = controlsState.rooms.map(each => ({ ...each, agentPrincipal: 'cloud-t' }))
+    const reply = { ...controlsState.messages[0]!, id: '$reply', sender: '@atum:test', body: 'All done.', timestamp: 2, own: false }
+
+    const health = (id: string, timestamp: number) => ({
+      ...controlsState.messages[0]!, id, sender: '@atum:test', notice: true, own: false, timestamp,
+      body: 'Something is keeping me from working normally. Atum is on it.'
+    })
+
+    const idleMessages = [...controlsState.messages, reply, health('$health-1', 3), health('$health-2', 4)]
+
+    function screenBridge(bridge: ReturnType<typeof fixture>['bridge'], holder: 'agent' | 'human') {
+      bridge.agentComputer = {
+        watch: vi.fn(async () => true), close: vi.fn(), subscribe: () => () => {}, read: async () => ({ state: 'waiting' as const })
+      }
+
+      const request = vi.fn(async (input: Parameters<MatrixAgentScreenBridge['request']>[0]) => {
+        const status = { running: true, holder, controlRevision: 0, viewerHasControl: false }
+
+        if (input.request.op === 'status') {return status}
+
+        if (input.request.op === 'open') {
+          return {
+            viewer: {
+              ticket: 'T'.repeat(43),
+              sessionId: input.request.sessionId ?? 'session-1',
+              mode: input.request.mode,
+              binding: { ownerUserId: '@owner:test', agentPrincipal: input.request.agentPrincipal, computerId: 'fixture' },
+              viewerDeviceId: 'DEVICE',
+              issuedAt: 0,
+              expiresAt: 30_000
+            },
+            status
+          }
+        }
+
+        return { error: 'unavailable' as const }
+      })
+
+      bridge.agentScreen = {
+        request,
+        connect: vi.fn(async () => true),
+        send: vi.fn(),
+        acknowledge: vi.fn(),
+        disconnect: vi.fn(),
+        subscribe: vi.fn((_id, listener) => {
+          queueMicrotask(() => listener({ kind: 'open' }))
+
+          return () => {}
+        })
+      } as unknown as MatrixAgentScreenBridge
+
+      return request
+    }
+
+    const openComputer = () => window.document.querySelector<HTMLButtonElement>('[data-agent-desk-open-computer]')
+    const screenTab = () => screen.queryAllByRole('tab').find(tab => tab.textContent?.includes(computerCopy.en.computer))
+
+    it('shows no composer banner and no amber dot, and Open computer opens calmly without a hand-back ask', async () => {
+      setMatrixRightPanel('chat', true)
+      const { emit, bridge } = fixture()
+      const request = screenBridge(bridge, 'agent')
+
+      emit({ ...controlsState, rooms, agents, messages: idleMessages, typing: [] })
+      await waitFor(() => expect(request.mock.calls.some(([input]) => input.request.op === 'status')).toBe(true))
+
+      const open = await waitFor(() => {
+        const found = openComputer()
+        expect(found).toBeTruthy()
+
+        return found!
+      })
+
+      await act(async () => {})
+
+      expect(window.document.querySelector('[data-matrix-agent-screen-prompt]')).toBeNull()
+      expect(screen.queryByText(screenCopy.agentWaiting('Luna'))).toBeNull()
+      expect(open.querySelector('.atum-desk-mark')).toBeNull()
+
+      fireEvent.click(open)
+      await waitFor(() => expect(screenTab()?.getAttribute('aria-selected')).toBe('true'))
+      await waitFor(() => expect(window.document.querySelector('[data-agent-screen-chip]')?.textContent).toBe(screenCopy.agentUsing('Luna')))
+      expect(window.document.querySelector('[data-agent-screen="waiting"]')).toBeNull()
+      expect(screen.queryByRole('button', { name: screenCopy.handBackContinue })).toBeNull()
+      expect(window.document.querySelector('[data-matrix-agent-screen-prompt]')).toBeNull()
+    })
+
+    it('lights the amber dot on Open computer while the agent works on a warm display', async () => {
+      setMatrixRightPanel('chat', true)
+      const { emit, bridge } = fixture()
+      screenBridge(bridge, 'agent')
+
+      emit({ ...controlsState, rooms, agents, messages: idleMessages, typing: ['@atum:test'] })
+      await waitFor(() => expect(openComputer()?.querySelector('.atum-desk-mark')).toBeTruthy())
+      expect(window.document.querySelector('[data-matrix-agent-screen-prompt]')).toBeNull()
+
+      emit({ ...controlsState, rooms, agents, messages: idleMessages, typing: [] })
+      await waitFor(() => expect(openComputer()?.querySelector('.atum-desk-mark')).toBeNull())
+    })
+
+    it('lights the amber dot on Open computer while a person holds control', async () => {
+      setMatrixRightPanel('chat', true)
+      const { emit, bridge } = fixture()
+      screenBridge(bridge, 'human')
+
+      emit({ ...controlsState, rooms, agents, messages: idleMessages, typing: [] })
+      await waitFor(() => expect(openComputer()?.querySelector('.atum-desk-mark')).toBeTruthy())
+      expect(window.document.querySelector('[data-matrix-agent-screen-prompt]')).toBeNull()
+    })
   })
 
   it('says plainly when a cloud Stop is refused, and leaves the chat usable', async () => {

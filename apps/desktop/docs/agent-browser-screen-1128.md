@@ -22,7 +22,14 @@ A control response supplies a fresh ticket. Input turns on after noVNC connects 
 
 ## Handback and on-demand opening
 
-The desktop uses the current exchange's visible agent message or waiting line as the ask. If it has no qualifying event, it offers Hand back. If the server refuses a stale ask event, the owner can still choose Hand back. App close, tab close, ordinary release and force release produce no continuation.
+The desktop uses the agent's live working line as the ask, and only when its `io.atum.progress` phase is `waiting` and the owner has not spoken since (`agentScreenAskEvent`, built on `matrixWorkingLine`). An ordinary reply or a health notice is never an ask. Without one the pane offers plain Hand back (`release`), so handing back on an idle agent never posts a continuation. If the server refuses a stale ask event, the owner can still choose Hand back. App close, tab close, ordinary release and force release produce no continuation.
+
+`display.status` has no waiting field, and `running: true` only means the display daemon is warm, which it stays while the agent idles. So the chat derives two signals (REQ-DESKTOP-SCREEN-WAITING-FALSE-POSITIVE-01):
+
+- **Waiting**: an explicit ask, or a `waiting` working line. Only this shows the composer's "<Agent> is waiting for you · Take control" banner, and only while the display runs and Computer isn't the active tab.
+- **Active**: waiting, a person holding control (`holder: "human"`), a native browser/computer step, or a warm display while the turn is busy. Only this lights the amber dot on the agent panel's Open computer row.
+
+A warm display still makes Open computer land on the Browser tab.
 
 A confirmed handback returns `released: true` and a continuation bound to the same ask and private room. Main rechecks the room and sends the visible continuation through the owner's Matrix SDK on the same device, using the returned transaction ID. If a response is lost or the Matrix send fails, retrying the button reuses the original session, revision and ask. The controller returns its journaled receipt and the SDK reuses the Matrix transaction.
 
