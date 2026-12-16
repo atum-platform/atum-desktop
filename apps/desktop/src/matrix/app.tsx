@@ -170,8 +170,7 @@ import { matrixTeamSpaceCopy } from '../../shared/matrix-team-space-copy'
 import {
   isMatrixTransientLine,
   matrixHideEndedTransientLines,
-  matrixLiveWorkingLine,
-  matrixWorkingLine
+  matrixLiveWorkingLine
 } from '../../shared/matrix-transient-lines'
 import { matrixTurnQuote } from '../../shared/matrix-turn-intake'
 import type { MatrixWindowFacts } from '../../shared/matrix-window'
@@ -195,7 +194,7 @@ import { bindAgentPlansAccount } from './agent-plans-store'
 import { NewAssistantButton } from './agent-roster'
 import { agentScreenNativeRunning } from './agent-screen/native-running'
 import { agentScreenTransport } from './agent-screen/transport'
-import { agentScreenAskEvent, useAgentScreenStatus } from './agent-screen/use-status'
+import { agentScreenWorkingLine, useAgentScreenStatus } from './agent-screen/use-status'
 import { authorizedBotApi, authorizedBotApiRich, botApiAppForMessage, isBotApiRoom, safeBotApiButtonUrl } from './app-bots/bot-api'
 import { type BotApiRichContext, MatrixBotApiRich } from './app-bots/bot-api-rich'
 import { MatrixBotApiKeyboard, MatrixBotApiText, openBotApiButtonLink } from './app-bots/bot-api-text'
@@ -10086,7 +10085,7 @@ function MatrixAccountView({
     ? JSON.stringify([screenOwner.userId, screenOwner.deviceId, room.id, screenAgent.principal])
     : undefined
 
-  const screenWorkingLine = screenAgent && matrixWorkingLine(snapshot.messages, new Set([screenAgent.userId]), screenAgent.userId)
+  const screenWorkingLine = screenAgent && deskEligible ? agentScreenWorkingLine(snapshot.messages, screenAgent.userId) : undefined
 
   const screenWorking = room && screenAgent && matrixAgentTyping({
     roomId: room.id,
@@ -10103,17 +10102,16 @@ function MatrixAccountView({
     : undefined
 
   const screenRun = screenBusy ? screenActivity?.invocationId ?? screenExchange ?? 'busy' : undefined
-  const screenStatus = useAgentScreenStatus(screenTransport, screenScope, room?.id, screenAgent?.principal, screenRun)
+  const screenStatus = useAgentScreenStatus(screenTransport, screenScope, room?.id, screenAgent?.principal, screenRun, screenTabActive && !screenBusy)
   const screenShown = screenStatus.available
-  const screenRunning = screenStatus.running || agentScreenNativeRunning(screenActivity)
-  const screenAskId = screenAgent && deskEligible ? agentScreenAskEvent(snapshot.messages, screenAgent.userId) : undefined
-  // Waiting is only ever explicit: a `waiting` working line. A warm display or an old reply is not.
-  const screenWaiting = Boolean(screenAskId || screenWorkingLine?.progress?.phase === 'waiting')
+  const nativeRunning = agentScreenNativeRunning(screenActivity)
+  const screenRunning = screenStatus.running || nativeRunning
+  const screenWaiting = screenWorkingLine?.progress?.phase === 'waiting'
   // A warm display daemon stays up while the agent idles; the Computer is active only while the
   // agent is using it, waits on the owner, or a person holds control (REQ-DESKTOP-SCREEN-WAITING-FALSE-POSITIVE-01).
 
   const screenActive =
-    screenWaiting || screenStatus.humanHolder || agentScreenNativeRunning(screenActivity) || (screenStatus.running && screenBusy)
+    screenWaiting || screenStatus.humanHolder || nativeRunning || (screenStatus.running && screenBusy)
 
   // Only a click opens Computer. A delayed request must never open a different room.
   const watchDesk = () => {

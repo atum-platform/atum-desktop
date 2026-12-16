@@ -38,6 +38,44 @@ describe('cloud screen signal', () => {
     expect(status).toHaveBeenCalledTimes(3)
   })
 
+  it('rechecks a human lease across transient errors until release, then stops polling the warm idle room', async () => {
+    vi.useFakeTimers()
+    const transport = mockAgentScreenTransport()
+
+    const status = vi.spyOn(transport, 'status')
+      .mockResolvedValueOnce({ ...notRunning, running: true, holder: 'human', controlRevision: 1 })
+      .mockRejectedValueOnce(new AgentScreenError('unavailable'))
+      .mockResolvedValueOnce({ ...notRunning, running: true, controlRevision: 2 })
+
+    const { result, rerender } = renderHook(({ active }) =>
+      useAgentScreenStatus(transport, 'owner-room', '!private:example.test', 'agent', undefined, active),
+    { initialProps: { active: false } })
+
+    await act(async () => {})
+    rerender({ active: true })
+    rerender({ active: false })
+    await act(async () => {})
+    expect(status).toHaveBeenCalledTimes(2)
+    expect(result.current.humanHolder).toBe(true)
+    await act(async () => vi.advanceTimersByTimeAsync(4 * AGENT_SCREEN_STATUS_POLL_MS))
+    expect(result.current).toEqual({ available: true, running: true, humanHolder: false })
+    expect(status).toHaveBeenCalledTimes(3)
+  })
+
+  it('clears a warm human lease on refusal and stops probing', async () => {
+    vi.useFakeTimers()
+    const transport = mockAgentScreenTransport()
+
+    const status = vi.spyOn(transport, 'status')
+      .mockResolvedValueOnce({ ...notRunning, running: true, holder: 'human', controlRevision: 1 })
+      .mockRejectedValueOnce(new AgentScreenError('forbidden'))
+
+    const { result } = renderHook(() => useAgentScreenStatus(transport, 'owner-room', '!private:example.test', 'agent', undefined))
+    await act(async () => vi.advanceTimersByTimeAsync(3 * AGENT_SCREEN_STATUS_POLL_MS))
+    expect(result.current).toEqual({ available: false, running: false, humanHolder: false })
+    expect(status).toHaveBeenCalledTimes(2)
+  })
+
   it('keeps the feature hidden when the opt-in route is unavailable', async () => {
     const transport = mockAgentScreenTransport()
     vi.spyOn(transport, 'status').mockRejectedValue(new AgentScreenError('unavailable'))
@@ -192,6 +230,9 @@ describe('agentScreenAskEvent', () => {
 
   it('returns the explicit waiting line of the current exchange', () => {
     expect(agentScreenAskEvent([owner('$q'), line('$wait', 'waiting')], AGENT)).toBe('$wait')
+    expect(agentScreenAskEvent([owner('$q'), line('$wait', 'waiting'), health('$h')], AGENT)).toBe('$wait')
+    expect(agentScreenAskEvent([line('$wait', 'waiting'), reply('$a'), health('$h')], AGENT)).toBeUndefined()
+    expect(agentScreenAskEvent([line('$wait', 'waiting'), { ...reply('$outcome'), notice: true }], AGENT)).toBeUndefined()
     // Another sender's waiting line is not this agent's ask; a synthetic (non-event) id is never sent.
     expect(agentScreenAskEvent([owner('$q'), { ...line('$wait', 'waiting'), sender: '@other:test' }], AGENT)).toBeUndefined()
     expect(agentScreenAskEvent([owner('$q'), line('local-1', 'waiting')], AGENT)).toBeUndefined()

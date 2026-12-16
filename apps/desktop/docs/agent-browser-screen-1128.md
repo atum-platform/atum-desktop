@@ -26,14 +26,14 @@ The desktop uses the agent's live working line as the ask, and only when its `io
 
 `display.status` has no waiting field, and `running: true` only means the display daemon is warm, which it stays while the agent idles. So the chat derives two signals (REQ-DESKTOP-SCREEN-WAITING-FALSE-POSITIVE-01):
 
-- **Waiting**: an explicit ask, or a `waiting` working line. Only this shows the composer's "<Agent> is waiting for you · Take control" banner, and only while the display runs and Computer isn't the active tab.
+- **Waiting** requires a live `waiting` line with a real event ID in the current exchange. Only this shows the composer's "<Agent> is waiting for you · Take control" banner, and only while the display runs and Computer isn't the active tab.
 - **Active**: waiting, a person holding control (`holder: "human"`), a native browser/computer step, or a warm display while the turn is busy. Only this lights the amber dot on the agent panel's Open computer row.
 
 A warm display still makes Open computer land on the Browser tab.
 
 A confirmed handback returns `released: true` and a continuation bound to the same ask and private room. Main rechecks the room and sends the visible continuation through the owner's Matrix SDK on the same device, using the returned transaction ID. If a response is lost or the Matrix send fails, retrying the button reuses the original session, revision and ask. The controller returns its journaled receipt and the SDK reuses the Matrix transaction.
 
-The window probes `status` when an eligible chat opens and polls (at least 12 seconds apart) while that chat's agent works, until it observes `running: true`. It uses the existing typing, in-flight turn and live progress-line signals to tell when to poll. A positive status, or a native Hermes `browser_*`/`computer_use` step (`agent-screen/native-running.ts`), puts Watch on the chat's working line. Nothing opens the panel by itself: there is no auto-open on a run start or a browser step, and a Screen the owner closes stays closed on later turns until they press Watch again. No tool names are added to cloud progress notices.
+The window probes `status` when an eligible chat opens and when returning from an idle Computer tab. It polls at least 12 seconds apart while the agent works on a cold display or a person holds control. A warm agent-held display ends polling. It uses the existing typing, in-flight turn and live progress-line signals to tell when to poll. A positive status, or a native Hermes `browser_*`/`computer_use` step (`agent-screen/native-running.ts`), puts Watch on the chat's working line. Nothing opens the panel by itself: there is no auto-open on a run start or a browser step, and a Screen the owner closes stays closed on later turns until they press Watch again. No tool names are added to cloud progress notices.
 
 Watch bumps a `screenRequest` serial in the shell. The side panel mounts lazily on its first open, so the workbench applies a pending request on mount and reports it consumed (`onScreenRequestConsumed`); the shell then clears it, so a later remount never reopens the Screen.
 

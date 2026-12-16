@@ -3902,7 +3902,11 @@ describe('isolated Matrix composition', () => {
     }
 
     // Agent paused and asked the owner to take control (no typing indicator): 1-click chat prompt appears without auto-opening Screen.
-    emit({ ...controlsState, rooms, agents, messages: [...controlsState.messages, agentAsk], typing: [] })
+    const healthNotice = {
+      ...controlsState.messages[0]!, id: '$health', sender: agentAsk.sender, own: false, notice: true,
+      body: 'Something is keeping me from working normally. Atum is on it.', timestamp: agentAsk.timestamp + 1
+    }
+    emit({ ...controlsState, rooms, agents, messages: [...controlsState.messages, agentAsk, healthNotice], typing: [] })
     const takeBtn = await screen.findByRole('button', { name: screenCopy.takeOver })
     expect(document.querySelector('[data-matrix-agent-screen-prompt="waiting"]')).toBeTruthy()
     expect(screenTab()).toBeUndefined()
@@ -3916,6 +3920,8 @@ describe('isolated Matrix composition', () => {
     // Hand back & continue: even if the continuation turn's status probe hits a transient error, the Screen tab stays open!
     fireEvent.click(handBackBtn)
     await waitFor(() => expect(document.querySelector('[data-agent-screen-chip]')?.textContent).toBe(screenCopy.agentUsing('Raymond')))
+    expect(request.mock.calls.find(([input]) => input.request.op === 'handback')?.[0].request)
+      .toMatchObject({ askEventId: agentAsk.id })
 
     failNextStatus = true
     emit({
@@ -3944,6 +3950,8 @@ describe('isolated Matrix composition', () => {
     // The same mounted pane must honor the next explicit request after the first was consumed.
     fireEvent.click(screen.getByRole('button', { name: computerCopy.en.terminal }))
     fireEvent.click(screen.getAllByRole('tab').find(tab => tab.textContent?.includes('Raymond'))!)
+    await act(async () => {})
+    expect(document.querySelector('[data-matrix-agent-screen-prompt]')).toBeNull()
     emit({ ...controlsState, rooms, agents, messages: [...controlsState.messages, { ...agentAsk, id: '$second-ask' }], typing: [] })
     await waitFor(() => expect(document.querySelector('[data-matrix-agent-screen-prompt="waiting"]')).toBeTruthy())
     fireEvent.click(document.querySelector('[data-matrix-agent-screen-prompt-action]')!)
@@ -3976,12 +3984,21 @@ describe('isolated Matrix composition', () => {
         watch: vi.fn(async () => true), close: vi.fn(), subscribe: () => () => {}, read: async () => ({ state: 'waiting' as const })
       }
 
+      let status = { running: true, holder, controlRevision: 0, viewerHasControl: false }
       const request = vi.fn(async (input: Parameters<MatrixAgentScreenBridge['request']>[0]) => {
-        const status = { running: true, holder, controlRevision: 0, viewerHasControl: false }
+        if (input.request.op === 'release') {
+          status = { ...status, holder: 'agent', controlRevision: 2, viewerHasControl: false }
+
+          return { released: true, status }
+        }
 
         if (input.request.op === 'status') {return status}
 
         if (input.request.op === 'open') {
+          if (input.request.mode === 'control') {
+            status = { ...status, holder: 'human', controlRevision: 1, viewerHasControl: true }
+          }
+
           return {
             viewer: {
               ticket: 'T'.repeat(43),
@@ -4045,6 +4062,20 @@ describe('isolated Matrix composition', () => {
       expect(window.document.querySelector('[data-agent-screen="waiting"]')).toBeNull()
       expect(screen.queryByRole('button', { name: screenCopy.handBackContinue })).toBeNull()
       expect(window.document.querySelector('[data-matrix-agent-screen-prompt]')).toBeNull()
+
+      const take = await screen.findByRole('button', { name: screenCopy.takeOver })
+      await waitFor(() => expect((take as HTMLButtonElement).disabled).toBe(false))
+      fireEvent.click(take)
+      await screen.findByRole('button', { name: screenCopy.handBack })
+      fireEvent.click(screen.getByRole('tab', { name: 'Luna' }))
+      await waitFor(() => expect(open.querySelector('.atum-desk-mark')).toBeTruthy())
+
+      fireEvent.click(open)
+      fireEvent.click(await screen.findByRole('button', { name: screenCopy.handBack }))
+      await waitFor(() => expect(request.mock.calls.some(([input]) => input.request.op === 'release')).toBe(true))
+      expect(request.mock.calls.some(([input]) => input.request.op === 'handback')).toBe(false)
+      fireEvent.click(screen.getByRole('tab', { name: 'Luna' }))
+      await waitFor(() => expect(open.querySelector('.atum-desk-mark')).toBeNull())
     })
 
     it('lights the amber dot on Open computer while the agent works on a warm display', async () => {

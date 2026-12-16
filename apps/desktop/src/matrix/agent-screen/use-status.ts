@@ -14,11 +14,11 @@ export function agentScreenStatusBackoff(delay: number): number {
   return Math.min(delay * 2, 60_000)
 }
 
-/** One authenticated probe per room on entry, then follow display.status while a turn works. */
+/** Follow a cold display during work and a human lease until it is released. */
 function watchAgentScreenStatus(
   transport: AgentScreenTransport,
   binding: AgentScreenBinding,
-  follow: boolean,
+  follow: () => boolean,
   receive: (status: AgentScreenStatus | null, refused?: boolean) => void
 ): () => void {
   let stopped = false
@@ -31,7 +31,7 @@ function watchAgentScreenStatus(
       if (stopped) {return}
       delay = AGENT_SCREEN_STATUS_POLL_MS
       receive(status)
-      if (status.running) {return}
+      if (status.running && status.holder === 'agent') {return}
     } catch (error) {
       if (stopped) {return}
       const refused = error instanceof AgentScreenError && error.reason === 'forbidden'
@@ -40,7 +40,7 @@ function watchAgentScreenStatus(
       delay = agentScreenStatusBackoff(delay)
     }
 
-    if (follow) {
+    if (follow()) {
       timer = setTimeout(() => void probe(), delay)
     }
   }
@@ -75,31 +75,36 @@ export function useAgentScreenStatus(
   scope: string | undefined,
   roomId: string | undefined,
   agentPrincipal: string | undefined,
-  run: string | undefined
+  run: string | undefined,
+  idlePaneActive = false
 ): AgentScreenStatusView {
   const [probe, setProbe] = useState<ScreenProbe | null>(null)
-  const refusedScope = useRef<string | undefined>(undefined)
+  const lastResult = useRef<AgentScreenStatus['holder'] | 'forbidden' | undefined>(undefined)
 
   // Retire the proof even when the next room has no screen or its probe never finishes.
   useEffect(() => {
-    refusedScope.current = undefined
+    lastResult.current = undefined
     setProbe(null)
   }, [transport, scope, roomId, agentPrincipal])
 
   useEffect(() => {
-    if (!transport || !scope || !roomId || !agentPrincipal) {return}
-    if (refusedScope.current === scope) {return}
-    refusedScope.current = undefined
+    // The open pane tracks its own lease. Re-probe when returning to the desk, even
+    // after a plain release (which deliberately sends no new Matrix event).
+    if (!transport || !scope || !roomId || !agentPrincipal || idlePaneActive) {return}
+    if (lastResult.current === 'forbidden') {return}
 
-    return watchAgentScreenStatus(transport, { roomId, agentPrincipal }, run !== undefined, (status, refused) => {
+    const follow = () => run !== undefined || lastResult.current === 'human'
+
+    return watchAgentScreenStatus(transport, { roomId, agentPrincipal }, follow, (status, refused) => {
       if (refused) {
-        refusedScope.current = scope
+        lastResult.current = 'forbidden'
         setProbe({ scope, available: false, running: false, humanHolder: false })
 
         return
       }
 
       if (status !== null) {
+        lastResult.current = status.holder
         setProbe({
           scope,
           available: true,
@@ -118,7 +123,7 @@ export function useAgentScreenStatus(
           : { scope, available: false, running: false, humanHolder: false }
       )
     })
-  }, [transport, scope, roomId, agentPrincipal, run])
+  }, [transport, scope, roomId, agentPrincipal, run, idlePaneActive])
 
   if (!probe || probe.scope !== scope || !transport) {return NO_SCREEN}
 
@@ -126,14 +131,16 @@ export function useAgentScreenStatus(
   return { available: probe.available, running: probe.running, humanHolder: probe.humanHolder }
 }
 
-/** The explicit ask a hand-back continues: the agent's live working line (agent-turns §3) when its
- * phase is `waiting` and the owner has not spoken since. An ordinary reply or a health notice is
- * never an ask (REQ-DESKTOP-SCREEN-WAITING-FALSE-POSITIVE-01): without one, Hand back only
- * releases control and never prompts an idle agent. The controller verifies the event in the bound room. */
-export function agentScreenAskEvent(messages: MatrixMessage[], agentId: string): string | undefined {
-  const line = matrixWorkingLine(messages, new Set([agentId]), agentId)
+/** The desk, composer and pane must agree on whether a waiting line is still actionable. */
+export function agentScreenWorkingLine(messages: MatrixMessage[], agentId: string): MatrixMessage | undefined {
+  // The health publisher sends a plain m.notice with this fixed opening and no marker.
+  // Keep other outcome notices in the timeline so they still end the turn.
+  const timeline = messages.filter(message => !(message.sender === agentId && message.notice &&
+    !message.progress && !message.cloudStatus && message.body.startsWith('Something is keeping me from working normally')))
+  const line = matrixWorkingLine(timeline, new Set([agentId]), agentId)
 
-  if (line?.progress?.phase !== 'waiting' || !/^\$[^\s]{1,511}$/u.test(line.id)) {return undefined}
+  if (line?.progress?.phase !== 'waiting') {return line}
+  if (!/^\$[^\s]{1,511}$/u.test(line.id)) {return undefined}
 
   for (let i = messages.lastIndexOf(line) + 1; i < messages.length; i++) {
     const message = messages[i]!
@@ -143,5 +150,12 @@ export function agentScreenAskEvent(messages: MatrixMessage[], agentId: string):
     }
   }
 
-  return line.id
+  return line
+}
+
+/** Only a live waiting event can be continued. The controller verifies it in the bound room. */
+export function agentScreenAskEvent(messages: MatrixMessage[], agentId: string): string | undefined {
+  const line = agentScreenWorkingLine(messages, agentId)
+
+  return line?.progress?.phase === 'waiting' ? line.id : undefined
 }
