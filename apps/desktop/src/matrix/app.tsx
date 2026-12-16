@@ -1087,23 +1087,20 @@ function MatrixEventMessageBubble({ row }: { row: MatrixEventMetadata }) {
     companyStatus
   )
 
-  // The company bot answering in its private chat: the exact current platform binding's agent, never a name match.
-  const privateCosBot = Boolean(
-    !message.own && privateCosRoom && privateCosBinding?.agentUserId && message.sender === privateCosBinding.agentUserId
-  )
-
-  // The company bot, wherever it speaks: its owner-given name once its profile answers, and a click on its
-  // face or name opens that profile (Slack's member card). Humans and personal assistants keep their own.
-  const companyBotId = companyAgent
-    ? action?.room.companyChannel?.companyId ?? privateCosCompanyId
-    : privateCosBot
-      ? privateCosCompanyId
-      : undefined
+  // Plain Matrix replies have no answer projection, and a projection alone cannot identify a sender.
+  // Match the scoped channel agent or the exact private-room binding for both the name and the profile.
+  const companyBotId = message.own || botApp || action?.agentUserIds?.includes(message.sender)
+    ? undefined
+    : companyAI && message.sender === companyAI.agent.userId
+      ? companyAI.companyId
+      : privateCosRoom && message.sender === privateCosBinding?.agentUserId
+        ? privateCosCompanyId
+        : undefined
 
   const companyBotName = useCompanyBotLabel(
     action?.accountKey ?? '',
     companyBotId,
-    (companyAgent ? companyAI?.agent.displayName : undefined) ??
+    companyAI?.agent.displayName ??
       (companyBotId ? action?.members?.find(member => member.userId === message.sender)?.name : undefined)
   )
 
@@ -1176,11 +1173,9 @@ function MatrixEventMessageBubble({ row }: { row: MatrixEventMetadata }) {
   const name =
     message.sender === action?.assistantUserId
       ? action.assistantName
-      : companyAgent
-        ? (companyBotProfile ? companyBotName : companyAI?.agent.displayName ?? matrixPersonLine(message.sender, people))
-        : privateCosBot && companyBotProfile
-          ? companyBotName
-          : matrixPersonLine(message.sender, people)
+      : companyBotProfile
+        ? companyBotName
+        : matrixPersonLine(message.sender, people)
 
   const ready = Boolean(action?.composer?.ready)
   const assistantChat = Boolean(action?.room.assistant && action.assistantEligible)
@@ -1611,7 +1606,7 @@ function MatrixEventMessageBubble({ row }: { row: MatrixEventMetadata }) {
               const face = companyAgent ? (
                 <CompanyAIAvatar
                   className="size-9 shrink-0 text-sm leading-none"
-                  name={companyAI?.agent.displayName ?? 'Chief of Staff'}
+                  name={flatName}
                   principal={companyAI?.agent.principal ?? message.sender}
                 />
               ) : (
@@ -1679,7 +1674,7 @@ function MatrixEventMessageBubble({ row }: { row: MatrixEventMetadata }) {
               const face = companyAgent ? (
                 <CompanyAIAvatar
                   className="size-7 shrink-0 text-[0.6875rem] leading-none"
-                  name={companyAI?.agent.displayName ?? 'Chief of Staff'}
+                  name={name ?? message.sender}
                   principal={companyAI?.agent.principal ?? message.sender}
                 />
               ) : botApp ? (

@@ -108,6 +108,10 @@ describe('company bot profile sheet', () => {
     expect(dialog.querySelector('[data-company-bot-name]')?.textContent).toBe('Evelyn')
     expect(dialog.querySelector('[data-company-bot-name-input]')).toBeNull()
     expect(bridge.readCompanyBotProfile).toHaveBeenCalledWith(COMPANY, { userId: '@owner:atum.example', deviceId: 'DEVICEA' })
+    const overlay = document.querySelector<HTMLElement>('[data-slot="dialog-overlay"]')!
+    fireEvent.pointerDown(overlay, { button: 0, pointerType: 'mouse' })
+    fireEvent.click(overlay)
+    await waitFor(() => expect(sheet()).toBeNull())
   })
 
   it('lets the owner edit the name and portrait right there, and Done closes it', async () => {
@@ -133,8 +137,11 @@ describe('company bot profile sheet', () => {
 
     const field = sheet()!.querySelector<HTMLInputElement>('[data-company-bot-name-input]')!
     field.focus()
+    fireEvent.change(field, { target: { value: 'Evie' } })
     fireEvent.keyDown(field, { key: 'Escape' })
-    expect(sheet()).toBeTruthy()
+    expect(document.activeElement).toBe(sheet())
+    expect(field.value).toBe('Evie')
+    expect(bridge.updateCompanyBotProfile).not.toHaveBeenCalled()
 
     fireEvent.keyDown(sheet()!, { key: 'Escape' })
     await waitFor(() => expect(sheet()).toBeNull())

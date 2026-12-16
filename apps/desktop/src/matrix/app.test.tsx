@@ -20684,14 +20684,47 @@ describe('Company AI honesty and Turn into task in a company channel', () => {
     clearCompanyBots()
   })
 
-  it('opens the same profile from the Chief of Staff’s reply in a channel, and not from a person’s message', async () => {
+  it('opens the profile from a plain channel message only for the company’s own bot', async () => {
+    clearCompanyBots()
+    $companyBotProfile.set(null)
+    const { view } = await openChannel(aiView(), {
+      assistant: { userId: '@personal:test', deviceId: 'PERSONAL' },
+      messages: [
+        message('$human', 'Evelyn'),
+        message('$personal', 'Personal reply', { sender: '@personal:test', timestamp: 20 }),
+        message('$other', 'Another bot', { sender: '@external:test', timestamp: 30 }),
+        message('$plain', 'Here is the plan.', { sender: COS, timestamp: 40 })
+      ]
+    })
+    window.atumMatrix.companyBotProfile = botProfileBridge()
+    const row = (id: string) => view.container.querySelector<HTMLElement>(`[data-matrix-message-id="$${id}"]`)!
+    const face = await waitFor(() => {
+      const found = row('plain').querySelector<HTMLButtonElement>('[data-matrix-company-bot-face]')
+      expect(found).toBeTruthy()
+
+      return found!
+    })
+
+    for (const id of ['human', 'personal', 'other']) {
+      expect(row(id).querySelector('[data-company-bot-profile-open]')).toBeNull()
+    }
+    expect(row('plain').querySelector('button button')).toBeNull()
+    fireEvent.click(face)
+    await screen.findByRole('dialog', { name: 'Evelyn info' })
+    expect(row('plain').querySelector('[data-matrix-company-bot-sender]')?.textContent).toBe('Evelyn')
+    fireEvent.click(screen.getByRole('button', { name: 'Done' }))
+    await waitFor(() => expect(profileSheet()).toBeNull())
+    clearCompanyBots()
+  })
+
+  it.each([true, false])('opens the bot profile in a channel thread with answer projection %s', async projected => {
     clearCompanyBots()
     $companyBotProfile.set(null)
     const answer = { ...COMPANY_AI_ANSWER_FIXTURE, companyId: COMPANY, channelId: binding.channelId, threadRootEventId: '$ask' }
 
-    const { panel } = await statusThread('member', 'Here is the summary.', {
+    const { panel } = await statusThread('member', 'Here is the summary.', projected ? {
       companyAIAnswer: answer
-    } as Partial<MatrixSnapshot['messages'][number]>)
+    } as Partial<MatrixSnapshot['messages'][number]> : {})
 
     const companyBotProfile = botProfileBridge()
     window.atumMatrix.companyBotProfile = companyBotProfile
