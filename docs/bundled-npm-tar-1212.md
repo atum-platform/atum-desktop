@@ -10,7 +10,17 @@ Revision 2 (after cross-family review R1) changes three things:
 - The bundled scan now **gates the required `hermes` check**.
 - **PM Node's own npm** is part of the inventory.
 
-## Bottom line
+## Semver follow-up (2026-12-16)
+
+[GHSA-rfgr-cjwv-66j6](https://github.com/advisories/GHSA-rfgr-cjwv-66j6) adds two findings to the December 12 inventory below. The bundled scan now has 61 dated advisory entries. The new entry expires with the others on December 26.
+
+- `hermes-pm-node-npm` ships semver 7.8.5. PM Node 26.15.0 (eligible December 21) carries npm 11.21.3 with semver 7.8.6. After that upgrade, keep the entry for the browser runtime only.
+- `browser-runtime-npm` ships semver 7.7.4. Node 22.24.0 still bundles npm 10.9.9. Remove the entry once both Node archives carry a fix. No Node 22 release yet includes npm 10.9.11.
+- `hermes-pm-npm` already ships semver 7.8.6 in npm 12.2.3.
+
+The repository lock uses semver 5.7.3, 6.3.2 and 7.8.6 without a waiver. The root, desktop and Hermes Ink pin 7.8.6. The root npm overrides point `app-builder-lib` and `electron-updater` at that pin for semver 7 because both declare `~7.7.3`. Remove each override when its upstream range accepts the fixed version.
+
+## Bottom line (2026-12-12)
 
 - **No npm release bundles a fully patched `tar` yet.** All 23 remaining `tar` advisories are fixed only in tar 8.x, except GHSA-ph3c-p786-j4rp, which is fixed in 7.5.24. The newest npm on every line (12.2.3, 11.21.3 and 10.9.11) still bundles `tar` 7.5.22. tar 8.0.0 came out on 2026-11-28, and npm has not adopted it.
 - Every bundled npm is now on `tar` 7.5.22, with the same 23 `tar` advisories on each path.
@@ -133,7 +143,7 @@ The required aggregate job `hermes` now has `needs: [hermes-slice, bundled-npm-a
   - So the `hermes` status context is `failure`, and the PR is blocked.
   - Locally, the scan step's command exits 1 with an expired waiver (see Verification), which makes the job result `failure`.
 
-How `osv-scanner-bundled-npm.toml` is built:
+How `osv-scanner-bundled-npm.toml` was built on December 12:
 
 - It has one `[[IgnoredVulns]]` entry per advisory ID: 60 entries. There is no package override, so a **new** advisory against these packages fails immediately.
 - Every entry has `ignoreUntil = 2026-12-26`.
