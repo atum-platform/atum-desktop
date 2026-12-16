@@ -613,6 +613,7 @@ import {
 import { ChannelIntroFor } from './team-space/channel-intro'
 import { $companyChannels } from './team-space/channels-store'
 import { CompanyBotDmIntro } from './team-space/company-bot-dm-intro'
+import { CompanyBotProfileButton, CompanyBotProfileHost } from './team-space/company-bot-profile-sheet'
 import { bindCompanyBotAccount, useCompanyBotLabel, useCompanyBotName } from './team-space/company-bot-store'
 import {
   ConversationFaceFor,
@@ -1086,6 +1087,30 @@ function MatrixEventMessageBubble({ row }: { row: MatrixEventMetadata }) {
     companyStatus
   )
 
+  // The company bot answering in its private chat: the exact current platform binding's agent, never a name match.
+  const privateCosBot = Boolean(
+    !message.own && privateCosRoom && privateCosBinding?.agentUserId && message.sender === privateCosBinding.agentUserId
+  )
+
+  // The company bot, wherever it speaks: its owner-given name once its profile answers, and a click on its
+  // face or name opens that profile (Slack's member card). Humans and personal assistants keep their own.
+  const companyBotId = companyAgent
+    ? action?.room.companyChannel?.companyId ?? privateCosCompanyId
+    : privateCosBot
+      ? privateCosCompanyId
+      : undefined
+
+  const companyBotName = useCompanyBotLabel(
+    action?.accountKey ?? '',
+    companyBotId,
+    (companyAgent ? companyAI?.agent.displayName : undefined) ??
+      (companyBotId ? action?.members?.find(member => member.userId === message.sender)?.name : undefined)
+  )
+
+  const companyBotProfile = companyBotId && action?.accountKey
+    ? { accountKey: action.accountKey, companyId: companyBotId, roomId: action.room.id }
+    : undefined
+
   const agent = Boolean(!message.own && (action?.agentUserIds?.includes(message.sender) || companyAgent))
   const authenticatedBotNotice = message.appBot?.authenticated === true && message.appBot.kind === 'notice'
   // An assistant's notice (it held a reply it couldn't quote) is a quiet status line, not an
@@ -1152,8 +1177,10 @@ function MatrixEventMessageBubble({ row }: { row: MatrixEventMetadata }) {
     message.sender === action?.assistantUserId
       ? action.assistantName
       : companyAgent
-        ? (companyAI?.agent.displayName ?? matrixPersonLine(message.sender, people))
-        : matrixPersonLine(message.sender, people)
+        ? (companyBotProfile ? companyBotName : companyAI?.agent.displayName ?? matrixPersonLine(message.sender, people))
+        : privateCosBot && companyBotProfile
+          ? companyBotName
+          : matrixPersonLine(message.sender, people)
 
   const ready = Boolean(action?.composer?.ready)
   const assistantChat = Boolean(action?.room.assistant && action.assistantEligible)
@@ -1580,24 +1607,48 @@ function MatrixEventMessageBubble({ row }: { row: MatrixEventMetadata }) {
       {flat && flatRunStart && (
         <div className="relative flex min-w-0 items-baseline gap-2" data-team-space-sender>
           <span className="absolute -start-10 top-0.5" data-matrix-avatar={message.sender}>
-            {companyAgent ? (
-              <CompanyAIAvatar
-                className="size-9 shrink-0 text-sm leading-none"
-                name={companyAI?.agent.displayName ?? 'Chief of Staff'}
-                principal={companyAI?.agent.principal ?? message.sender}
-              />
-            ) : (
-              <MatrixPersonAvatar
-                agent={senderAgent}
-                avatarMxc={senderMember?.avatarMxc}
-                className="size-9 shrink-0 text-sm leading-none"
-                id={message.sender}
-                name={flatName}
-                presence={false}
-              />
-            )}
+            {(() => {
+              const face = companyAgent ? (
+                <CompanyAIAvatar
+                  className="size-9 shrink-0 text-sm leading-none"
+                  name={companyAI?.agent.displayName ?? 'Chief of Staff'}
+                  principal={companyAI?.agent.principal ?? message.sender}
+                />
+              ) : (
+                <MatrixPersonAvatar
+                  agent={senderAgent}
+                  avatarMxc={senderMember?.avatarMxc}
+                  className="size-9 shrink-0 text-sm leading-none"
+                  id={message.sender}
+                  name={flatName}
+                  presence={false}
+                />
+              )
+
+              // The name beside it is the keyboard's way in; the face is the pointer's.
+              return companyBotProfile ? (
+                <CompanyBotProfileButton
+                  className="block rounded-full focus-visible:outline-2 focus-visible:outline-(--atum-accent) hover:opacity-90"
+                  data-matrix-company-bot-face
+                  tabIndex={-1}
+                  target={companyBotProfile}
+                >
+                  {face}
+                </CompanyBotProfileButton>
+              ) : face
+            })()}
           </span>
-          <span className="truncate text-[0.9375rem] font-bold text-(--atum-ink)">{flatName}</span>
+          {companyBotProfile ? (
+            <CompanyBotProfileButton
+              className="min-w-0 truncate rounded-sm text-[0.9375rem] font-bold text-(--atum-ink) hover:underline focus-visible:outline-2 focus-visible:outline-(--atum-accent)"
+              data-matrix-company-bot-sender
+              target={companyBotProfile}
+            >
+              {flatName}
+            </CompanyBotProfileButton>
+          ) : (
+            <span className="truncate text-[0.9375rem] font-bold text-(--atum-ink)">{flatName}</span>
+          )}
           {timestamp}
         </div>
       )}
@@ -1624,8 +1675,8 @@ function MatrixEventMessageBubble({ row }: { row: MatrixEventMetadata }) {
             data-matrix-avatar={showAvatar ? message.sender : undefined}
             data-matrix-face-gutter
           >
-            {showAvatar &&
-              (companyAgent ? (
+            {showAvatar && (() => {
+              const face = companyAgent ? (
                 <CompanyAIAvatar
                   className="size-7 shrink-0 text-[0.6875rem] leading-none"
                   name={companyAI?.agent.displayName ?? 'Chief of Staff'}
@@ -1643,7 +1694,18 @@ function MatrixEventMessageBubble({ row }: { row: MatrixEventMetadata }) {
                   name={name ?? message.sender}
                   presence={false}
                 />
-              ))}
+              )
+
+              return companyBotProfile ? (
+                <CompanyBotProfileButton
+                  className="block rounded-full focus-visible:outline-2 focus-visible:outline-(--atum-accent) hover:opacity-90"
+                  data-matrix-company-bot-face
+                  target={companyBotProfile}
+                >
+                  {face}
+                </CompanyBotProfileButton>
+              ) : face
+            })()}
           </span>
         )}
         <div
@@ -11581,6 +11643,13 @@ function MatrixAccountView({
                             ) : conversationShellVisible && room ? (
                               notesSelfBound ? (
                                 matrixTeamSpaceCopy(locale).you
+                              ) : isCompanyPrivateCosClaim(room) ? (
+                                <span data-matrix-private-cos-title>
+                                  <CompanyBotNameFor
+                                    accountKey={teamSpaceAccountKey(snapshot.identity)}
+                                    companyId={room.companyPrivateCos?.companyId}
+                                  />
+                                </span>
                               ) : roomBot ? (
                                 roomBot.bot!.display_name
                               ) : room.assistant ? (
@@ -11615,7 +11684,21 @@ function MatrixAccountView({
                         </>
                       )
 
-                      return roomBot && conversationShellVisible && !driveActive && !appDestination ? (
+                      // The company bot's private chat: its face and name open its profile, as a person's do in Slack.
+                      const privateCosProfile = room?.companyPrivateCos && isCompanyPrivateCosClaim(room) &&
+                        conversationShellVisible && teamSpaceChannelHeaded && !driveActive && !appDestination
+                        ? { accountKey: teamSpaceAccountKey(snapshot.identity), companyId: room.companyPrivateCos.companyId, roomId: room.id }
+                        : undefined
+
+                      return privateCosProfile ? (
+                        <CompanyBotProfileButton
+                          className="atum-header-identity -ms-1.5 flex min-w-0 items-center gap-2.5 rounded-lg px-1.5 py-0.5"
+                          data-matrix-private-cos-profile
+                          target={privateCosProfile}
+                        >
+                          {identity}
+                        </CompanyBotProfileButton>
+                      ) : roomBot && conversationShellVisible && !driveActive && !appDestination ? (
                         <button
                           aria-label={appCopy.menu + ' ' + roomBot.bot!.display_name}
                           className="atum-header-identity -ms-1.5 flex min-w-0 items-center gap-2.5 rounded-lg px-1.5 py-0.5"
@@ -12131,6 +12214,7 @@ function MatrixAccountView({
         openChat={rosterOpen.current}
         snapshot={snapshot}
       />
+      <CompanyBotProfileHost accountKey={teamSpaceAccountKey(snapshot.identity)} compact={compact} roomId={snapshot.roomId ?? undefined} />
       <MatrixMobileSetup onOpenChange={setMobileOpen} open={mobileOpen} snapshot={snapshot} />
     </>
   )

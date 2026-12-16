@@ -93,4 +93,29 @@ describe('Team Space channel overview', () => {
     fireEvent.click(screen.getByText('Plus menus, never a pencil.'))
     expect(open).toHaveBeenCalledWith('$a', '$root')
   })
+
+  it('opens the company bot’s profile from its face and line, while Ask stays its own button', () => {
+    const ask = vi.fn()
+    const profile = vi.fn()
+
+    render(wrap(
+      <TeamSpaceChannelOverview channel={channel} chief={{ name: 'Evelyn' }} facts={facts([])} onAskChief={ask}
+        onClose={vi.fn()} onOpenBoard={vi.fn()} onOpenChief={profile} />
+    ))
+
+    fireEvent.click(screen.getByRole('button', { name: 'Evelyn info' }))
+    expect(profile).toHaveBeenCalledTimes(1)
+    expect(ask).not.toHaveBeenCalled()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Ask' }))
+    expect(ask).toHaveBeenCalledTimes(1)
+    expect(profile).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps the bot’s card plain where no profile can be opened', () => {
+    render(wrap(<TeamSpaceChannelOverview channel={channel} chief={{ name: 'Evelyn' }} facts={facts([])} onClose={vi.fn()} onOpenBoard={vi.fn()} />))
+
+    expect(window.document.querySelector('[data-team-space-chief-profile]')).toBeNull()
+    expect(screen.getByText('Following #design')).toBeTruthy()
+  })
 })
