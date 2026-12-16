@@ -7,6 +7,7 @@ import { Hash, PinFilled, UserPlus, X } from '@/lib/icons'
 
 import type { MatrixMember, MatrixPinnedMessage } from '../../../shared/matrix'
 import { matrixCompanyBoardCopy } from '../../../shared/matrix-company-board-copy'
+import { useAssistantCardCopy } from '../assistant-card/copy'
 import { companyDesktopAdapter, listCompleteCompanyBoard } from '../company-desktop-adapter'
 import { MatrixMemberAvatar } from '../member-avatar'
 
@@ -152,6 +153,7 @@ export function TeamSpaceChannelOverview({
   onAskChief,
   onClose,
   onOpenBoard,
+  onOpenChief,
   onOpenPinned
 }: {
   channel: CompanyChannelView
@@ -161,13 +163,24 @@ export function TeamSpaceChannelOverview({
   onAskChief?(): void
   onClose(): void
   onOpenBoard(): void
+  /** Opens the company bot's profile (its face and line are the click target). */
+  onOpenChief?(): void
   onOpenPinned?(eventId: string, threadRootId?: string): void
 }) {
   const { locale } = useI18n()
   const copy = copies[locale]
   const board = matrixCompanyBoardCopy(locale)
   const counts = useBoardCounts(channel.companyId, channel.projectId)
+  const card = useAssistantCardCopy()
   const purpose = channel.purpose || channel.topic
+
+  const chiefFace = chief && (
+    <span aria-hidden className="atum-avatar grid size-8 shrink-0 place-items-center bg-(--atum-sunk) text-xs font-semibold">
+      {chief.name.slice(0, 1).toUpperCase()}
+    </span>
+  )
+
+  const chiefLine = <span className="min-w-0 flex-1 truncate font-medium">{copy.following(channel.displayName)}</span>
   const joined = (facts?.members ?? []).filter(member => member.membership === 'join')
   const pins = facts?.pinned ?? []
 
@@ -196,10 +209,24 @@ export function TeamSpaceChannelOverview({
           <section>
             <h3 className="atum-neutral-panel-label" data-team-space-chief-name>{chief.name}</h3>
             <div className="atum-neutral-panel-card flex items-center gap-3">
-              <span aria-hidden className="atum-avatar grid size-8 shrink-0 place-items-center bg-(--atum-sunk) text-xs font-semibold">
-                {chief.name.slice(0, 1).toUpperCase()}
-              </span>
-              <span className="min-w-0 flex-1 truncate font-medium">{copy.following(channel.displayName)}</span>
+              {onOpenChief ? (
+                // Its face and line open its profile, as a person's card does in Slack; Ask stays its own button.
+                <button
+                  aria-label={card.sheetLabel(chief.name)}
+                  className="-m-1 flex min-w-0 flex-1 items-center gap-3 rounded-(--atum-r-control) p-1 text-start hover:bg-(--atum-hover) focus-visible:outline-2 focus-visible:outline-(--atum-accent)"
+                  data-team-space-chief-profile
+                  onClick={onOpenChief}
+                  type="button"
+                >
+                  {chiefFace}
+                  {chiefLine}
+                </button>
+              ) : (
+                <>
+                  {chiefFace}
+                  {chiefLine}
+                </>
+              )}
               {onAskChief && (
                 <button className="ak-btn ak-btn--secondary ak-btn--sm" data-team-space-ask-chief onClick={onAskChief} type="button">
                   {copy.ask}

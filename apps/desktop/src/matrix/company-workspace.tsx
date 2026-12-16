@@ -123,6 +123,7 @@ import { runChannelCommand } from './team-space/commands'
 import { useCompanyAvatarUrls } from './team-space/company-avatar'
 import { CompanyAvatarSettings } from './team-space/company-avatar-settings'
 import { companyBadge, companyUnread } from './team-space/company-badge'
+import { $companyBotProfile, closeCompanyBotProfile, openCompanyBotProfile } from './team-space/company-bot-profile-sheet'
 import { CompanyBotSettings } from './team-space/company-bot-settings'
 import { useCompanyBotName } from './team-space/company-bot-store'
 import { CompanyCreateDialog, type CompanyCreationSetup } from './team-space/company-create-dialog'
@@ -3227,6 +3228,15 @@ export function MatrixCompanyWorkspace({ accountKey, activeRoomId, activity: syn
   // The company bot as members know it (its canonical name), wherever the board, channel panel or marketplace names it.
   const companyBotName = useCompanyBotName(accountKey, selectedCompanyId ?? undefined)
 
+  // The bot's profile sheet belongs to the account and company that opened it: choosing another closes it.
+  useEffect(() => {
+    const open = $companyBotProfile.get()
+
+    if (open && (open.accountKey !== accountKey || open.companyId !== selectedCompanyId)) {
+      closeCompanyBotProfile()
+    }
+  }, [accountKey, selectedCompanyId])
+
   // Settings: People, Workspace, AI and Billing, one at a time. Billing is the wallet, owners' and admins' only.
   const billingAvailable = menuAllowed.wallet || Boolean(projectsEnabled && canCreateProject && fundingEnabled)
   const workspaceSettingsAvailable = Boolean(abilities.editPolicy || projectsEnabled)
@@ -4102,6 +4112,9 @@ export function MatrixCompanyWorkspace({ accountKey, activeRoomId, activity: syn
             onAskChief={privateCosState ? () => void openPrivateCos() : undefined}
             onClose={() => setMatrixRightPanel('workplace', false)}
             onOpenBoard={() => patchCompanySpacePreferences(activeCompanyScope, { tab: 'board' })}
+            onOpenChief={sharedChief?.enabled && selectedCompanyId
+              ? () => openCompanyBotProfile({ accountKey, companyId: selectedCompanyId, roomId: neutralChannel.room.roomId ?? undefined })
+              : undefined}
             onOpenPinned={onOpenPinned && channelFacts
               ? (eventId, threadRootId) => onOpenPinned(channelFacts.roomId, eventId, threadRootId)
               : undefined}

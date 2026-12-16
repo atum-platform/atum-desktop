@@ -86,6 +86,8 @@ import { MATRIX_LAUNCH_HOLD_MS } from './startup-screen'
 import { hubSkillRequest } from './store/hub-skill'
 import { $matrixStoreDraft } from './store/store-try'
 import { $matrixStoreHubRequest, $matrixStoreShelfRequest } from './store/top-up'
+import { $companyBotProfile } from './team-space/company-bot-profile-sheet'
+import { clearCompanyBots } from './team-space/company-bot-store'
 import { $teamSpaceIntent, type TeamSpaceHandOff } from './team-space/intents'
 import { clearCompanyPrivateCos } from './team-space/private-cos-store'
 import { runMatrixCommand } from './text-document-actions'
@@ -20685,6 +20687,224 @@ describe('Company AI honesty and Turn into task in a company channel', () => {
     expect(line.textContent).not.toContain('Company AI needs Protons.')
     expect(within(line).queryByRole('button')).toBeNull()
     expect(view.container.querySelector('[data-company-wallet]')).toBeNull()
+  })
+
+  // REQ-TEAMSPACE-BOT-PROFILE-HEADER-CLICK-01: the company bot goes by the name its owner gave it, and a click on
+  // its face or name opens its profile, as a person's does in Slack.
+  const evelyn = (companyId = COMPANY) => ({
+    schemaVersion: 1 as const,
+    companyId,
+    displayName: 'Evelyn',
+    customDisplayName: 'Evelyn',
+    isNamed: true,
+    handle: 'evelyn_bot',
+    handleState: 'assigned' as const,
+    avatarMxc: null,
+    modelAlias: 'binh-minh',
+    profileRevision: 4,
+    definitionRevision: 2,
+    enabled: true,
+    agentState: 'ready' as const,
+    agentUserId: COS,
+    canEdit: false as const
+  })
+
+  const botProfileBridge = () => ({
+    readCompanyBotProfile: vi.fn(async (companyId: string) => ({ outcome: 'ok' as const, profile: evelyn(companyId) })),
+    updateCompanyBotProfile: vi.fn(),
+    checkCompanyBotHandle: vi.fn(),
+    setCompanyBotHandle: vi.fn(),
+    uploadCompanyBotPresetAvatar: vi.fn(),
+    uploadCompanyBotAvatarFile: vi.fn()
+  }) as unknown as NonNullable<MatrixUiBridge['companyBotProfile']>
+
+  const profileSheet = () => window.document.querySelector<HTMLElement>('[data-company-bot-profile-sheet]')
+
+  async function openNamedPrivateCos() {
+    clearCompanyBots()
+    $companyBotProfile.set(null)
+    vi.spyOn(document, 'hasFocus').mockReturnValue(true)
+    const adapter = playgroundCompanyDesktopAdapter(true)
+
+    const companyDesktop = {
+      ...adapter,
+      readPrivateCosCapability: vi.fn(async () => privateCapability),
+      readPrivateCos: vi.fn(async () => privateView),
+      ensurePrivateCos: vi.fn(async () => privateView),
+      readPrivateCosReceipt: vi.fn(async () => {throw new Error('not used')}),
+      stopPrivateCos: vi.fn(async () => {throw new Error('not used')})
+    }
+
+    const companyBotProfile = botProfileBridge()
+
+    const { emit, view } = fixture(undefined, 'en', undefined, vi.fn(async () => null), undefined,
+      companyWorkspaceWithChannel('!launch:test', undefined, COMPANY, 'member'), undefined,
+      { companyDesktop, companyBotProfile })
+
+    await screen.findByRole('button', { name: /Google/ })
+
+    const snapshot: MatrixSnapshot = {
+      ...signedOut,
+      state: 'ready',
+      identity: { userId: '@owner:test', deviceId: 'OWNER' },
+      companyWorkspaceEnabled: true,
+      roomId: PRIVATE_ROOM,
+      // The room still carries the name it was created with; the bot was named since.
+      rooms: [
+        { ...privateRoom, name: 'Trợ lý Alpha' },
+        {
+          id: '!launch:test', name: 'launch', membership: 'join', encrypted: false, roomType: MATRIX_COMPANY_CHANNEL_TYPE,
+          companyChannel: binding,
+          participants: [{ userId: '@owner:test', membership: 'join' }, { userId: COS, membership: 'join' }]
+        }
+      ],
+      members: [
+        { userId: '@owner:test', name: 'You', membership: 'join', canRemove: false },
+        { userId: COS, name: 'Trợ lý Alpha', membership: 'join', canRemove: false }
+      ],
+      messages: [
+        message('$mine', 'Plan my week, please', { sender: '@owner:test', own: true, timestamp: 10 }),
+        message('$bot', 'Here is your week.', { sender: COS, timestamp: 20 })
+      ]
+    }
+
+    emit(snapshot)
+    await screen.findByText('Here is your week.')
+    await waitFor(() => expect(companyBotProfile.readCompanyBotProfile).toHaveBeenCalledWith(COMPANY, { userId: '@owner:test', deviceId: 'OWNER' }))
+
+    return { companyBotProfile, emit, snapshot, view }
+  }
+
+  it('names the private chat’s bot as its owner named it in the header, its messages and the sidebar, never the room’s old name', async () => {
+    const { view } = await openNamedPrivateCos()
+
+    const header = view.container.querySelector<HTMLElement>('[data-matrix-header-identity]')!
+    await waitFor(() => expect(header.querySelector('[data-matrix-private-cos-title]')?.textContent).toBe('Evelyn'))
+    expect(header.textContent).not.toContain('Trợ lý Alpha')
+
+    const sender = await waitFor(() => {
+      const found = view.container.querySelector<HTMLElement>('[data-matrix-message-id="$bot"] [data-matrix-company-bot-sender]')
+      expect(found?.textContent).toBe('Evelyn')
+
+      return found!
+    })
+
+    expect(sender.tagName).toBe('BUTTON')
+
+    const row = await waitFor(() => {
+      const found = view.container.querySelector<HTMLElement>('[data-company-private-cos-row]')
+      expect(found?.textContent).toContain('Evelyn')
+
+      return found!
+    })
+
+    expect(row.textContent).not.toContain('Trợ lý Alpha')
+    clearCompanyBots()
+  })
+
+  it('opens the bot’s profile from the private chat’s header and from its messages, never from the person’s own', async () => {
+    const { emit, snapshot, view } = await openNamedPrivateCos()
+
+    const header = view.container.querySelector<HTMLElement>('[data-matrix-header-identity]')!
+    const headerButton = await waitFor(() => {
+      const found = header.querySelector<HTMLButtonElement>('button[data-matrix-private-cos-profile]')
+      expect(found?.getAttribute('aria-label')).toBe('Evelyn info')
+
+      return found!
+    })
+
+    // The person's own message is theirs: nothing on it opens the bot.
+    expect(view.container.querySelector('[data-matrix-message-id="$mine"] [data-company-bot-profile-open]')).toBeNull()
+    // The header's menu stays as it was.
+    expect(view.container.querySelector('[data-matrix-private-cos-menu]')).toBeTruthy()
+
+    fireEvent.click(headerButton)
+    const dialog = await screen.findByRole('dialog', { name: 'Evelyn info' })
+    expect(dialog.getAttribute('data-company-bot-profile-sheet')).toBe(COMPANY)
+    await waitFor(() => expect(dialog.querySelector('[data-company-bot-settings]')?.getAttribute('data-company-bot-settings-state')).toBe('read-only'))
+    expect(dialog.querySelector('[data-company-bot-name]')?.textContent).toBe('Evelyn')
+
+    fireEvent.keyDown(dialog, { key: 'Escape' })
+    await waitFor(() => expect(profileSheet()).toBeNull())
+
+    fireEvent.click(view.container.querySelector<HTMLElement>('[data-matrix-message-id="$bot"] [data-matrix-company-bot-sender]')!)
+    await waitFor(() => expect(profileSheet()).toBeTruthy())
+
+    // Leaving the room takes the sheet with it.
+    emit({ ...snapshot, roomId: '!launch:test', messages: [] })
+    await waitFor(() => expect(profileSheet()).toBeNull())
+    expect($companyBotProfile.get()).toBeNull()
+    clearCompanyBots()
+  })
+
+  it('opens the profile from a plain channel message only for the company’s own bot', async () => {
+    clearCompanyBots()
+    $companyBotProfile.set(null)
+    const { view } = await openChannel(aiView(), {
+      assistant: { userId: '@personal:test', deviceId: 'PERSONAL' },
+      messages: [
+        message('$human', 'Evelyn'),
+        message('$personal', 'Personal reply', { sender: '@personal:test', timestamp: 20 }),
+        message('$other', 'Another bot', { sender: '@external:test', timestamp: 30 }),
+        message('$plain', 'Here is the plan.', { sender: COS, timestamp: 40 })
+      ]
+    })
+    window.atumMatrix.companyBotProfile = botProfileBridge()
+    const row = (id: string) => view.container.querySelector<HTMLElement>(`[data-matrix-message-id="$${id}"]`)!
+    const face = await waitFor(() => {
+      const found = row('plain').querySelector<HTMLButtonElement>('[data-matrix-company-bot-face]')
+      expect(found).toBeTruthy()
+
+      return found!
+    })
+
+    for (const id of ['human', 'personal', 'other']) {
+      expect(row(id).querySelector('[data-company-bot-profile-open]')).toBeNull()
+    }
+    expect(row('plain').querySelector('button button')).toBeNull()
+    fireEvent.click(face)
+    await screen.findByRole('dialog', { name: 'Evelyn info' })
+    expect(row('plain').querySelector('[data-matrix-company-bot-sender]')?.textContent).toBe('Evelyn')
+    fireEvent.click(screen.getByRole('button', { name: 'Done' }))
+    await waitFor(() => expect(profileSheet()).toBeNull())
+    clearCompanyBots()
+  })
+
+  it.each([true, false])('opens the bot profile in a channel thread with answer projection %s', async projected => {
+    clearCompanyBots()
+    $companyBotProfile.set(null)
+    const answer = { ...COMPANY_AI_ANSWER_FIXTURE, companyId: COMPANY, channelId: binding.channelId, threadRootEventId: '$ask' }
+
+    const { panel } = await statusThread('member', 'Here is the summary.', projected ? {
+      companyAIAnswer: answer
+    } as Partial<MatrixSnapshot['messages'][number]> : {})
+
+    const companyBotProfile = botProfileBridge()
+    window.atumMatrix.companyBotProfile = companyBotProfile
+
+    const sender = await waitFor(() => {
+      const found = panel.querySelector<HTMLElement>('[data-matrix-message-id="$status"] [data-matrix-company-bot-sender]')
+      expect(found).toBeTruthy()
+
+      return found!
+    })
+
+    expect(panel.querySelector('[data-matrix-message-id="$ask"] [data-company-bot-profile-open]')).toBeNull()
+
+    fireEvent.click(sender)
+    const dialog = await waitFor(() => {
+      const found = profileSheet()
+      expect(found?.getAttribute('data-company-bot-profile-sheet')).toBe(COMPANY)
+
+      return found!
+    })
+
+    await waitFor(() => expect(dialog.querySelector('[data-company-bot-name]')?.textContent).toBe('Evelyn'))
+    // Its profile answered: the reply now goes by the same name.
+    await waitFor(() => expect(sender.textContent).toBe('Evelyn'))
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Done' }))
+    await waitFor(() => expect(profileSheet()).toBeNull())
+    clearCompanyBots()
   })
 
   // agent-turns/1.6: the company agent's working line and interim remarks, drawn as a personal agent's.
