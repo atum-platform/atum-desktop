@@ -56,6 +56,7 @@ interface PublicationTarget extends Custody {
   ownerFetch: typeof fetch
   /** Use direct loopback `GET /api/auth/sessions` (Work 0.1.31+) before falling back to `t3` CLI. */
   useLoopbackSessions?: boolean
+  tunnelUnavailable?(): void
   assertion(): Promise<string>
   current(): boolean
   call: DeviceCall
@@ -321,6 +322,8 @@ export class WorkT3McpPublication {
     const checked = () => this.checked?.accountKey === accountKey && this.checked.workOrigin === workOrigin
 
     const tunnelUnavailable = () => {
+      target.tunnelUnavailable?.()
+
       if (this.lastProbe?.deviceServiceId === deviceServiceId) {this.lastProbe = undefined}
 
       // A dropped connector may have lost its remote row. Keep the credential,

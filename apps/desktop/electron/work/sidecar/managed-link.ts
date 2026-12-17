@@ -57,7 +57,8 @@ export class WorkManagedLinkOwner {
   private readonly consumerReleaseEpoch = new Map<string, number>()
   private readonly consumerHoldEpoch = new Map<string, number>()
   private readonly deferredCleanupByAccount = new Map<string, () => Promise<void> | void>()
-  private linkRetry?: { accountKey: string; delay: number; at: number }
+  private readonly linkRetry = new Map<string, { delay: number; at: number }>()
+  private readonly linking = new Set<string>()
 
   constructor(
     private readonly request: typeof fetch = fetch,
@@ -67,7 +68,8 @@ export class WorkManagedLinkOwner {
       accountKey: string,
       reason: ConnectDisconnectReason,
       observer: ManagedLinkConsumer
-    ) => Promise<void> | void
+    ) => Promise<void> | void,
+    private readonly personalLinkEnabled?: (accountKey: string) => boolean
   ) {}
 
   /** Register `consumer` as holding the managed link and ensure/read the tunnel endpoint. */
@@ -79,22 +81,51 @@ export class WorkManagedLinkOwner {
       return undefined
     }
 
-    const { accountKey, store, workOrigin, ownerFetch, assertion, signal, current } = target
-    const startAccountEpoch = this.getAccountEpoch(accountKey)
+    const { accountKey, store, workOrigin, ownerFetch, assertion, signal } = target
+    let startAccountEpoch = this.getAccountEpoch(accountKey)
     const startConsumerEpoch = this.getConsumerReleaseEpoch(accountKey, consumer)
     const startHoldEpoch = this.getConsumerHoldEpoch(accountKey, consumer)
-    const retry = this.linkRetry?.accountKey === accountKey ? this.linkRetry : undefined
+
+    const released = () => this.getAccountEpoch(accountKey) !== startAccountEpoch ||
+      this.getConsumerReleaseEpoch(accountKey, consumer) !== startConsumerEpoch
+
+    const current = () => target.current() && !released() &&
+      (consumer === 'company' || this.personalLinkEnabled?.(accountKey) !== false)
+
+    if (!current()) {return undefined}
+    const retry = this.linkRetry.get(accountKey)
+    const marker = store.get(MANAGED_LINK_STORE_KEY)
+
+    if (marker === 'unlinked' || marker === 'revoked') {
+      // Retry interrupted MCP withdrawal after a crash or a failed clear.
+      if (consumer === 'mcp') {await target.disconnect?.(marker)}
+
+      if (current() && this.isHeld(accountKey, consumer)) {await this.release(consumer, { accountKey })}
+
+      return undefined
+    }
     const previouslyLinked =
-      Boolean(store.get(MANAGED_LINK_STORE_KEY)) ||
+      Boolean(marker) ||
       this.isHeld(accountKey) ||
       this.everLinkedByAccount.has(accountKey)
     let attemptedLink = false
+    let remembered = false
     let disconnected = false
     let acquired = false
 
     const backOff = () => {
       const cooldown = retry ? Math.min(retry.delay * 2, MAX_LINK_RETRY_MS) : FIRST_LINK_RETRY_MS
-      this.linkRetry = { accountKey, delay: cooldown, at: this.now() + cooldown }
+      this.linkRetry.set(accountKey, { delay: cooldown, at: this.now() + cooldown })
+    }
+
+    const reserveLink = () => {
+      if (!current() || signal.aborted || (this.linkRetry.get(accountKey)?.at ?? 0) > this.now()) {return false}
+
+      if (!attemptedLink && this.linking.has(accountKey)) {return false}
+      this.linking.add(accountKey)
+      attemptedLink = true
+
+      return true
     }
 
     this.incrementPending(accountKey, consumer)
@@ -115,23 +146,21 @@ export class WorkManagedLinkOwner {
 
             target.tunnelUnavailable?.()
 
-            if (retry && this.now() < retry.at) {return false}
-
-            backOff()
-
-            return true
+            return reserveLink()
           },
           canLink: () => {
-            attemptedLink =
-              !previouslyLinked &&
-              !store.get(MANAGED_LINK_STORE_KEY) &&
-              !this.isHeld(accountKey) &&
-              !this.everLinkedByAccount.has(accountKey) &&
-              (!retry || this.now() >= retry.at)
+            // 'linked' records custody, not a user opt-out. Company homes have
+            // separate designation authority and retain their first-link rule.
+            if (consumer === 'company' && previouslyLinked) {return false}
 
-            return attemptedLink
+            if (previouslyLinked) {target.tunnelUnavailable?.()}
+
+            if (!reserveLink()) {return 'defer'}
+
+            return previouslyLinked ? 'recover' : true
           },
           rememberLink: () => {
+            remembered = true
             this.everLinkedByAccount.add(accountKey)
             store.set(MANAGED_LINK_STORE_KEY, 'linked')
           },
@@ -141,6 +170,14 @@ export class WorkManagedLinkOwner {
             }
 
             disconnected = true
+
+            // Native cleanup removes the revoked flag as well as the config.
+            // Fence any other consumer still exchanging a challenge.
+            if (reason === 'revoked' && consumer !== 'company') {
+              this.bumpAccountEpoch(accountKey)
+              startAccountEpoch = this.getAccountEpoch(accountKey)
+              store.set(MANAGED_LINK_STORE_KEY, reason)
+            }
 
             const isRealUnlink =
               reason === 'revoked' ||
@@ -162,7 +199,7 @@ export class WorkManagedLinkOwner {
         })
 
       let connectUrl: string | undefined
-      const initialLinkWaits = retry ? [] : INITIAL_LINK_RETRY_DELAYS_MS
+      const initialLinkWaits = retry || previouslyLinked ? [] : INITIAL_LINK_RETRY_DELAYS_MS
 
       for (const wait of [...initialLinkWaits, undefined]) {
         try {
@@ -170,11 +207,13 @@ export class WorkManagedLinkOwner {
 
           break
         } catch (error) {
-          if (!attemptedLink || !current() || store.get(MANAGED_LINK_STORE_KEY)) {
+          if (released()) {return undefined}
+
+          if (!attemptedLink || disconnected || !current() || signal.aborted) {
             throw error
           }
 
-          if (wait === undefined) {
+          if (wait === undefined || remembered) {
             backOff()
             throw error
           }
@@ -187,20 +226,19 @@ export class WorkManagedLinkOwner {
         }
       }
 
-      if (attemptedLink || connectUrl) {
-        this.linkRetry = undefined
+      if (connectUrl) {
+        this.linkRetry.delete(accountKey)
+      } else if (attemptedLink && !disconnected && current()) {
+        backOff()
       }
 
-      const released =
-        this.getAccountEpoch(accountKey) !== startAccountEpoch ||
-        this.getConsumerReleaseEpoch(accountKey, consumer) !== startConsumerEpoch
       const supersededByNewerHold =
         this.getConsumerHoldEpoch(accountKey, consumer) !== startHoldEpoch
 
-      if (!connectUrl || !current() || signal.aborted || released) {
+      if (!connectUrl || !current() || signal.aborted) {
         // A missing hostname during sleep or network loss is not a release. Dropping
         // the last holder here would POST /unlink and erase native link intent.
-        if (disconnected && current() && !signal.aborted && !released && !supersededByNewerHold) {
+        if (disconnected && current() && !signal.aborted && !supersededByNewerHold) {
           const hadHolder = this.isHeld(accountKey, consumer)
           this.removeHolder(accountKey, consumer)
 
@@ -233,6 +271,7 @@ export class WorkManagedLinkOwner {
         mcpUrl: parsed.href
       }
     } finally {
+      if (attemptedLink) {this.linking.delete(accountKey)}
       this.decrementPending(accountKey, consumer)
 
       if (!acquired && !this.hasAnyHolderOrPending(accountKey)) {
@@ -334,13 +373,17 @@ export class WorkManagedLinkOwner {
     return holders ? [...holders].sort() : []
   }
 
+  /** Only an owner-view unlink is an opt-out. Our last-holder cleanup uses the same URL. */
+  blockConnectLink(accountKey: string, store: SecretStore): void {
+    this.bumpAccountEpoch(accountKey)
+    store.set(MANAGED_LINK_STORE_KEY, 'unlinked')
+  }
+
   allowConnectLink(accountKey: string, store: SecretStore): void {
     this.everLinkedByAccount.delete(accountKey)
     store.delete(MANAGED_LINK_STORE_KEY)
 
-    if (this.linkRetry?.accountKey === accountKey) {
-      this.linkRetry = undefined
-    }
+    this.resetBackoff(accountKey)
   }
 
   /**
@@ -377,9 +420,8 @@ export class WorkManagedLinkOwner {
   }
 
   resetBackoff(accountKey?: string): void {
-    if (!accountKey || this.linkRetry?.accountKey === accountKey) {
-      this.linkRetry = undefined
-    }
+    if (accountKey) {this.linkRetry.delete(accountKey)}
+    else {this.linkRetry.clear()}
   }
 
   /**

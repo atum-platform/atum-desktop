@@ -740,6 +740,13 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
           })
           .catch(() => undefined)
       }
+    },
+    accountKey => {
+      const active = account()
+      const device = deps.deviceServiceId()
+
+      return Boolean(active && active.key === accountKey && device && !revokedDevices.has(device) &&
+        host.enabled() && deps.deviceServicesEndpoint() && planFactTarget(active, device).reporter.enabled())
     }
   )
   const t3Mcp = new WorkT3McpPublication(
@@ -987,7 +994,7 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
       modelKeys.forget()
       closeConnector()
       void host.stop().catch(() => deps.log('[atum-work] floor_stop_failed'))
-      void readPersonalFloor()
+      void readPersonalFloor(true)
     },
     bearer: async request => {
       if (explicitBearer && !request?.forceRefresh) {
@@ -1173,6 +1180,8 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
       deviceServiceId, workOrigin: running.origin, current,
       call: deviceCall(endpoint, scope, current),
       ownerFetch: loopbackFetch,
+      // A replacement connector can reuse its hostname even if the directory row expired.
+      tunnelUnavailable: () => {forcePeerPublication = true},
       useLoopbackSessions: hasVerifiedBootstrapAuth(running),
       assertion: () => deps.connectAssertion?.() ?? Promise.reject(new Error('work_connect_unavailable'))
     }).finally(() => {
@@ -1865,12 +1874,39 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
     }
   })
 
+  const disconnectPersonalLink = async (bound: WorkAccount, deviceServiceId: string) => {
+    clearAcknowledgedHeartbeat()
+    t3Mcp.stop()
+    const peers = stopPeers()
+    const phone = phoneRuntime.clearForLifecycle('unlink', { accountKey: bound.key, deviceServiceId })
+
+    const clear = existsSync(workSessionPaths(bound).home)
+      ? clearT3Mcp(bound, deviceServiceId, undefined, true).catch(async error => {
+          // Failed remote withdrawal must not keep a local tunnel alive.
+          await managedLink.release('mcp', { accountKey: bound.key })
+          throw error
+        })
+      : undefined
+
+    await Promise.all([peers, phone, clear])
+  }
+
   const guestHost = createWorkGuestHost({
     contents: () => deps.ui()?.webContents,
     preload: deps.workPreload,
     // The Matrix window's material (window.ts): Work's shell sheet tints over the same vibrancy.
     shellMaterial: matrixWindowVibrancy() ?? 'opaque',
     sessionFromPartition: deps.sessionFromPartition,
+    onConnectUnlink: running => {
+      const bound = account()
+      const device = deps.deviceServiceId()
+
+      if (!bound || !device || host.current() !== running || running.accountKey !== bound.key ||
+          running.generation !== bound.generation) {throw new Error('work_account_changed')}
+
+      managedLink.blockConnectLink(bound.key, mcpStore(bound))
+      void disconnectPersonalLink(bound, device).catch(() => deps.log('[atum-work] managed_link_unlink_failed'))
+    },
     log: (phase, ms) => deps.log(`[atum-work] startup phase=${phase} ms=${ms} at=${Date.now()}`),
     onBlocked: (kind, origin) => deps.log(`[atum-work] view_blocked ${kind} ${origin}`)
   })
@@ -2050,12 +2086,26 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
       }
 
       const options = deviceOptions(endpoint, scope)
+      const floor = operation === 'work_floor_read'
+      const enrollment = floor ? deps.deviceEnrollmentEpoch() : undefined
 
-      return deviceServiceCall({
+      const reply = await deviceServiceCall({
         ...options,
-        negotiateWorkFloor: operation === 'work_floor_read',
+        negotiateWorkFloor: floor,
         ...(deps.companyWorkFetch ? { fetch: deps.companyWorkFetch } : {})
       })(operation, body)
+
+      if (floor) {
+        const active = deps.scope()
+        const device = deps.deviceServiceId()
+
+        if (active?.accountKey !== scope.accountKey || active.generation !== scope.generation ||
+            enrollment !== deps.deviceEnrollmentEpoch() || !device || body.deviceServiceId !== device || revokedDevices.has(device)) {
+          throw new Error('work_account_changed')
+        }
+      }
+
+      return reply
     },
     launchCompanyChild: input =>
       launchCompanyWorkChild({
@@ -2283,11 +2333,12 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
     }
   })
 
-  // Account projections repeatedly activate the same scope. Keep checking the authoritative
-  // floor, but report a failed read just once until this enrollment recovers.
+  // Account projections overlap. Share their read so two healthy replies cannot race
+  // the controller's state fence. A refusal advances that state and needs a fresh read.
+  let floorRead: { key: string; done: Promise<void> } | undefined
   let failedFloorKey: string | undefined
 
-  const readPersonalFloor = async () => {
+  const readPersonalFloor = async (afterRefusal = false) => {
     const bound = account()
     const device = deps.deviceServiceId()
     const epoch = deps.deviceEnrollmentEpoch()
@@ -2295,16 +2346,42 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
     if (!bound || !device || !epoch || revokedDevices.has(device) || !deps.deviceServicesEndpoint()) {return}
     const key = JSON.stringify([bound.key, bound.generation, device, epoch])
 
-    try {
-      await companyWorkRuntime.readPersonalFloor()
+    if (!afterRefusal && floorRead?.key === key) {return floorRead.done}
 
-      if (failedFloorKey === key) {failedFloorKey = undefined}
-    } catch (error) {
-      // Older servers may not expose this route. Retain the last known floor.
-      if (error?.status === 404 || error?.status === 400 || failedFloorKey === key) {return}
-      failedFloorKey = key
-      deps.log('[atum-work] floor_read_failed')
+    const current = () => {
+      const active = account()
+
+      return floorRead?.done === done && active?.key === bound.key && active.generation === bound.generation &&
+        deps.deviceServiceId() === device && deps.deviceEnrollmentEpoch() === epoch && !revokedDevices.has(device)
     }
+
+    const done: Promise<void> = companyWorkRuntime.readPersonalFloor().then(() => {
+      if (current()) {failedFloorKey = undefined}
+    }).catch(error => {
+      // Older servers may not expose this route. A concurrent designation or
+      // acceptance also deliberately supersedes the read without losing its fence.
+      if (!current() || error?.message === 'work_floor_changed' ||
+          error?.status === 404 || error?.status === 400 || failedFloorKey === key) {return}
+
+      failedFloorKey = key
+
+      const safeReasons = ['invalid_device_service_id', 'work_floor_read_invalid_reply',
+        'work_floor_read_device_mismatch', 'work_floor_missing', 'device_not_registered', 'work_account_changed']
+
+      const reason = Number.isInteger(error?.status) && error.status >= 400 && error.status <= 599
+        ? `http_${error.status}`
+        : safeReasons.find(code => error?.message === code) ??
+          ['EACCES', 'EPERM', 'EROFS', 'ENOSPC', 'EIO'].find(code => error?.code === code) ??
+          (error instanceof SyntaxError ? 'invalid_json' : error?.name === 'TimeoutError' ? 'timeout' : 'unavailable')
+
+      deps.log(`[atum-work] floor_read_failed ${reason}`)
+    }).finally(() => {
+      if (floorRead?.done === done) {floorRead = undefined}
+    })
+
+    floorRead = { key, done }
+
+    return done
   }
 
   const parts = (bound: WorkAccount): WorkSurfaceParts => {
@@ -2933,23 +3010,20 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
       if (!bound || deviceServiceId !== deps.deviceServiceId()) {return}
 
       const { reporter, target } = planFactTarget(bound, deviceServiceId, () => deps.deviceServiceId() === deviceServiceId)
+      const reconnecting = enabled && !reporter.enabled()
       reporter.setEnabled(enabled)
 
       if (enabled) {
+        if (reconnecting) {t3Mcp.allowConnectLink(bound.key, mcpStore(bound))}
         refreshWorkPublication()
 
         return
       }
 
-      // Fence peer admission and drop the peer hold first, so the last release can unlink the tunnel.
-      const peers = stopPeers()
-
-      if (existsSync(workSessionPaths(bound).home)) {
-        t3Mcp.stop()
-        await Promise.all([peers, reporter.withdraw(target), clearT3Mcp(bound, deviceServiceId, undefined, true)])
-      } else {
-        await peers
-      }
+      await Promise.all([
+        disconnectPersonalLink(bound, deviceServiceId),
+        existsSync(workSessionPaths(bound).home) && reporter.withdraw(target)
+      ])
     },
     async prepareUpdate(resources, allowTerminal = false) {
       const live = host.current()

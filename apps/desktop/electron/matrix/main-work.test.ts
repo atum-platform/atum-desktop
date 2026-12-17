@@ -25,6 +25,7 @@ import {
   workPhoneKeyIdFromB64u
 } from '../work/phone'
 import { type OpenOwnerView, type OwnerViewPort, WorkSession, workSessionPaths } from '../work/session'
+import * as t3Auth from '../work/session/t3-auth'
 import { WorkHost } from '../work/sidecar/host'
 import * as sidecarProcess from '../work/sidecar/process'
 import type { WorkIncarnation } from '../work/sidecar/process'
@@ -528,6 +529,66 @@ describe('createMatrixWork', () => {
     }
   })
 
+  it('shares overlapping healthy floor reads without treating the second 200 as a state conflict', async () => {
+    const fetchFloor = vi.fn<typeof fetch>(async (_url, options) => {
+      await delay(10)
+
+      return Response.json({
+        deviceServiceId: JSON.parse(String(options?.body)).deviceServiceId, routeEpoch: 7,
+        minimumAcceptanceEpoch: null, companyHost: false, cutoffPending: false, acceptance: 'current'
+      })
+    })
+
+    const { work, logs } = build({ companyWorkFetch: fetchFloor })
+
+    try {
+      for (let i = 0; i < 3; i++) {
+        await Promise.all([work.activate(), work.activate(), work.activate()])
+      }
+
+      expect(logs.filter(line => line.includes('floor_read_failed'))).toEqual([])
+      expect(fetchFloor).toHaveBeenCalledTimes(3)
+    } finally {
+      await work.quit()
+    }
+  })
+
+  it('ignores stale enrollment replies and logs only closed-set floor error reasons', async () => {
+    let epoch = 1
+
+    const { work, logs, deps } = build({
+      deviceEnrollmentEpoch: () => epoch,
+      companyWorkFetch: async (_url, options) => {
+        if (epoch === 1) {
+          epoch++
+
+          return Response.json({
+            deviceServiceId: JSON.parse(String(options?.body)).deviceServiceId, routeEpoch: 1,
+            minimumAcceptanceEpoch: 2, companyHost: false, cutoffPending: true, acceptance: 'none'
+          })
+        }
+
+        if (epoch === 2) {return Response.json({ unexpected: 'sensitive' })}
+        throw new Error('sensitive')
+      }
+    })
+
+    try {
+      await work.activate()
+      expect(existsSync(join(deps.userData, 'work-accounts', 'a'.repeat(32), 'work', 'personal-floor.json'))).toBe(false)
+      await work.activate()
+      await work.activate()
+      epoch++
+      await work.activate()
+      await work.activate()
+      expect(logs.filter(line => line.includes('floor_read_failed'))).toEqual([
+        '[atum-work] floor_read_failed work_floor_read_invalid_reply', '[atum-work] floor_read_failed unavailable'
+      ])
+    } finally {
+      await work.quit()
+    }
+  })
+
   it('logs one floor warning per outage across repeated activations and rearms after a successful read', async () => {
     let status = 503
 
@@ -540,12 +601,12 @@ describe('createMatrixWork', () => {
         : new Response(null, { status })
     })
 
-    const warnings = () => logs.filter(line => line === '[atum-work] floor_read_failed')
+    const warnings = () => logs.filter(line => line.startsWith('[atum-work] floor_read_failed'))
 
     try {
       await work.activate()
       await work.activate()
-      expect(warnings()).toHaveLength(1)
+      expect(warnings()).toEqual(['[atum-work] floor_read_failed http_503'])
       status = 200
       await work.activate()
       status = 404
@@ -3127,12 +3188,14 @@ describe('createMatrixWork', () => {
       }
     })
 
-    it('withdraws the peer host and its tunnel hold when this Mac is disconnected, and stays withdrawn until reconnected', async () => {
+    it('heals lost Connect config at startup, publishes MCP and peer, and respects Disconnect this Mac', async () => {
       const environmentId = '67000000-0000-4000-8000-0000000000e1'
       const realFetch = globalThis.fetch
       const releasedAccounts: string[] = []
       const operations: string[] = []
-      const linkState = { linked: true, linkRevoked: false, linkableHere: false, tunnelHostname: 'mac-link.work-tunnel.atumplatform.com' }
+      const tunnelHostname = 'mac-link.work-tunnel.atumplatform.com'
+      const linkState = { linked: false, linkRevoked: false, linkableHere: true, tunnelHostname: '' }
+      const relayIssuer = 'https://relay.atumplatform.com'
 
       const mockFetch = vi.fn<typeof fetch>(async (input, init) => {
         const url = String(input)
@@ -3140,6 +3203,51 @@ describe('createMatrixWork', () => {
         if (url === 'http://127.0.0.1:34319/.well-known/t3/environment') {return Response.json({ environmentId })}
 
         if (url.startsWith('http://127.0.0.1:34319/api/connect/link-state')) {return Response.json(linkState)}
+
+        switch (new URL(url).pathname) {
+          case '/api/auth/sessions': return Response.json({ sessions: [] })
+
+          case '/v1/client/environment-link-challenges': return Response.json({ challenge: 'challenge' })
+
+          case '/api/connect/link-proof': return Response.json('proof')
+
+          case '/v1/client/environment-links': return Response.json({
+            ok: true, environmentId, relayIssuer, cloudUserId: 'owner', environmentCredential: 'fixture',
+            cloudMintPublicKey: 'fixture', endpoint: { providerKind: 'cloudflare_tunnel' },
+            endpointRuntime: { providerKind: 'cloudflare_tunnel', connectorToken: 'fixture' }
+          })
+
+          case '/api/connect/relay-config':
+            operations.push(`${init?.method} relay-config`)
+            Object.assign(linkState, { linked: true, tunnelHostname })
+
+            return Response.json({ ok: true })
+
+          case '/api/connect/unlink':
+            Object.assign(linkState, { linked: false, tunnelHostname: '' })
+
+            return Response.json({ ok: true })
+
+          case '/.well-known/oauth-authorization-server':
+            return Response.json({ registration_endpoint: `https://${tunnelHostname}/oauth/mcp/register` })
+
+          case '/oauth/mcp/register': return Response.json({ client_id: 'fixture-client' })
+
+          case '/api/auth/pairing-token': return Response.json({ credential: 'fixture', access: 'full-access' })
+          case '/oauth/mcp/decision': {
+            const { authorization } = JSON.parse(String(init?.body))
+
+            return Response.json({ redirectTo: `${authorization.redirect_uri}?state=${authorization.state}&code=fixture` })
+          }
+
+          case '/oauth/mcp/token': {
+            const claims = Buffer.from(JSON.stringify({ kind: 'session', sid: environmentId })).toString('base64url')
+
+            return Response.json({ access_token: `${claims}.fixture`, expires_in: 2_592_000 })
+          }
+
+          case '/mcp': return Response.json({ result: { supportedVersions: ['2026-07-28'] } })
+        }
 
         if (url.startsWith('http://127.0.0.1:')) {return realFetch(input, init)}
 
@@ -3157,32 +3265,35 @@ describe('createMatrixWork', () => {
       })
 
       const { work, deps } = build({
+        connectAssertion: async () => 'assertion',
         onWorkManagedLinkReleased: accountKey => {
           releasedAccounts.push(accountKey)
         }
       }, true)
 
       const accountKey = 'a'.repeat(64)
-      const paths = workSessionPaths({ root: join(deps.userData, 'work-accounts', 'a'.repeat(32)) })
+      const account = { root: join(deps.userData, 'work-accounts', 'a'.repeat(32)) }
+      const paths = workSessionPaths(account)
+      createKeychainSecretStore({ account, safeStorage: deps.safeStorage }).set('t3-mcp-desktop-link', 'linked')
+      expect(new WorkPlanFacts(account.root).enabled()).toBe(true)
       let liveIncarnation: WorkIncarnation | undefined
       let linkOwner: ReturnType<WorkT3McpPublication['linkOwner']> | undefined
 
+      const refresh = WorkT3McpPublication.prototype.refresh
       vi.spyOn(WorkT3McpPublication.prototype, 'refresh').mockImplementation(async function (
         this: WorkT3McpPublication,
         target
       ) {
         linkOwner = this.linkOwner()
-        await linkOwner.hold('mcp', {
-          accountKey: target.accountKey, store: target.store, workOrigin: target.workOrigin, ownerFetch: mockFetch,
-          assertion: target.assertion, current: target.current, signal: new AbortController().signal
-        })
+        await refresh.call(this, target)
       })
-      vi.spyOn(WorkT3McpPublication.prototype, 'clear').mockImplementation(async function (
-        this: WorkT3McpPublication,
-        target
-      ) {
-        await this.linkOwner().release('mcp', { accountKey: target.accountKey })
+      vi.spyOn(t3Auth, 'createT3AuthCli').mockReturnValue({
+        sessionIds: async () => [], revokeSession: async () => {}, pairingIds: async () => [], revokePairing: async () => true
       })
+      vi.spyOn(WorkSession.prototype, 'openOwnerView').mockImplementation(async () => ({
+        state: 'paired', incarnation: liveIncarnation!,
+        view: { close: vi.fn(), onClosed: vi.fn() } as unknown as OwnerViewPort
+      }))
       vi.spyOn(WorkHost.prototype, 'current').mockImplementation(() => liveIncarnation)
       vi.spyOn(WorkHost.prototype, 'start').mockImplementation(async function (this: unknown) {
         const options = (this as {
@@ -3210,11 +3321,28 @@ describe('createMatrixWork', () => {
         await work.activate()
         await vi.waitFor(() => {
           expect(linkOwner?.holders(accountKey)).toEqual(['mcp', 'peer'])
+          expect(operations.filter(op => op === 'POST relay-config')).toHaveLength(1)
+          expect(operations).toContain('work_t3_mcp_set')
+          expect(operations).toContain('work_desktop_peer_host_set')
+          expect(operations).toContain('work_heartbeat')
+        })
+
+        // A later config loss may get the same hostname before either cached
+        // publication expires. Both rows still need a fresh acknowledgement.
+        operations.length = 0
+        Object.assign(linkState, { linked: false, tunnelHostname: '' })
+        await work.setMacPlanFactsEnabled(deps.deviceServiceId()!, true)
+        await vi.waitFor(() => {
+          expect(operations.filter(op => op === 'POST relay-config')).toHaveLength(1)
+          expect(operations).toContain('work_t3_mcp_set')
           expect(operations).toContain('work_desktop_peer_host_set')
         })
 
         // "Disconnect this Mac" turns plan reporting off. The Mac must leave the peer directory and drop its tunnel.
         await work.setMacPlanFactsEnabled(deps.deviceServiceId()!, false)
+        expect(new WorkPlanFacts(account.root).enabled()).toBe(false)
+        expect(operations).toContain('work_t3_mcp_clear')
+        expect(linkState.linked).toBe(false)
         expect(operations).toContain('work_desktop_peer_host_clear')
         expect(linkOwner!.holders(accountKey)).toEqual([])
         expect(releasedAccounts).toEqual([accountKey])
@@ -3225,12 +3353,16 @@ describe('createMatrixWork', () => {
         await new Promise(resolve => setTimeout(resolve, 50))
         expect(linkOwner!.holders(accountKey)).toEqual([])
         expect(linkOwner!.isPending(accountKey)).toBe(false)
+        expect(operations).not.toContain('POST relay-config')
+        expect(operations).not.toContain('work_t3_mcp_set')
         expect(operations).not.toContain('work_desktop_peer_host_set')
 
         // Reconnecting publishes again.
         await work.setMacPlanFactsEnabled(deps.deviceServiceId()!, true)
         await vi.waitFor(() => {
           expect(linkOwner!.holders(accountKey)).toEqual(['mcp', 'peer'])
+          expect(operations).toContain('POST relay-config')
+          expect(operations).toContain('work_t3_mcp_set')
           expect(operations).toContain('work_desktop_peer_host_set')
         })
       } finally {

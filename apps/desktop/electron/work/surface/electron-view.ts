@@ -22,6 +22,7 @@ export function createWorkGuestHost(input: {
   /** The host window's material, handed to the guest as one launch argument (`window.atumWork.shell.material`). */
   shellMaterial?: WorkShellMaterial
   log?(phase: string, ms: number): void
+  onConnectUnlink?(incarnation: WorkIncarnation): void
   onBlocked?: (kind: string, origin: string) => void
 }) {
   let pending: { host: WebContents; guest: MatrixWorkGuest; accepted: boolean } | undefined
@@ -102,6 +103,7 @@ export function createWorkGuestHost(input: {
           // and wait for that navigation to finish before WorkSession opens Work.
           const disposePolicy = installWorkViewPolicy(contents, session as unknown as Parameters<typeof installWorkViewPolicy>[1], {
             origin: incarnation.origin,
+            onConnectUnlink: () => input.onConnectUnlink?.(incarnation),
             onBlocked: input.onBlocked
           })
 
