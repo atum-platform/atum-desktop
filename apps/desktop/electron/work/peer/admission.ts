@@ -14,6 +14,9 @@ const header = z.strictObject({
 const positive = z.number().int().positive()
 const device = z.object({ id: uuid, epoch })
 
+// Far above one owner's Macs within a 95-second window. A full cache refuses instead of forgetting a jti.
+const MAX_REPLAY_ENTRIES = 1024
+
 const claims = z.object({
   iss: z.string(), aud: z.string(), sub: uuid, iat: positive, exp: positive, jti: z.string().min(1).max(256),
   caller: device, target: device.extend({ route: positive }), env: uuid
@@ -74,7 +77,7 @@ export class PeerAdmission {
 
       if (!local || local !== before || c.iss !== this.origin || c.sub !== local.owner ||
           c.aud !== 'atum-work-desktop-peer:' + local.deviceServiceId || c.target.id !== local.deviceServiceId ||
-          c.target.epoch !== local.enrollmentEpoch || (local.routeEpoch > 0 && c.target.route !== local.routeEpoch) ||
+          c.target.epoch !== local.enrollmentEpoch || c.target.route !== local.routeEpoch ||
           c.env !== local.environmentId || c.caller.id === local.deviceServiceId || c.exp <= c.iat ||
           c.exp - c.iat > 95 || now < (c.iat - 10) * 1000 || now > (c.exp + 5) * 1000) {return}
 
@@ -83,7 +86,7 @@ export class PeerAdmission {
         if (until < now) {this.used.delete(id)}
       }
 
-      if (this.used.has(c.jti)) {return}
+      if (this.used.has(c.jti) || this.used.size >= MAX_REPLAY_ENTRIES) {return}
       this.used.set(c.jti, Math.max(now + 90_000, (c.exp + 5) * 1000))
 
       return c.caller.id

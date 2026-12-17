@@ -104,6 +104,22 @@ describe('desktop peer admission', () => {
     expect(await pending).toBeUndefined()
   })
 
+  it('never skips the route check, even for a binding without a route epoch', async () => {
+    const { state, check } = setup()
+    state.binding = { ...local, routeEpoch: 0 }
+    expect(await check(jwt())).toBeUndefined()
+    expect(await check(jwt({ target: { ...target, route: 1 } }))).toBeUndefined()
+  })
+
+  it('bounds the replay cache and refuses new assertions while it is full', async () => {
+    const { state, check } = setup()
+
+    for (let n = 0; n < 1024; n++) {expect(await check(jwt())).toBe(caller.id)}
+    expect(await check(jwt())).toBeUndefined()
+    state.time += 95_001
+    expect(await check(jwt({ iat: issued + 95, exp: issued + 185 }))).toBe(caller.id)
+  })
+
   it('keeps replays fenced for the full accepted clock skew, then prunes them', async () => {
     const { state, check } = setup()
     const jti = randomUUID()

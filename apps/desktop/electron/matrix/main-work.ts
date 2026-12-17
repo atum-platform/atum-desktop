@@ -1143,11 +1143,8 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
         deps.deviceServiceId() === deviceServiceId && !revokedDevices.has(deviceServiceId)
     }
 
-    if (!planFactTarget(active, deviceServiceId).reporter.enabled()) {
-      refreshPeerHost()
-
-      return
-    }
+    // A disconnected Mac publishes nothing, peers included.
+    if (!planFactTarget(active, deviceServiceId).reporter.enabled()) {return}
 
     const loopbackFetch = personalLoopback(active, running)
 
@@ -1549,6 +1546,8 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
   let peerSession: {
     accountKey: string
     current(): boolean
+    /** False while the owner has disconnected this Mac. It may still open its peers. */
+    hosting(): boolean
     runtime: WorkPeerRuntime
     publication: PeerHost
     stop(bearer?: Promise<string | undefined>): Promise<void>
@@ -1621,6 +1620,13 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
 
     peerSession = {
       accountKey: active.key, current, publication,
+      hosting: () => {
+        try {
+          return planFactTarget(active, deviceServiceId).reporter.enabled()
+        } catch {
+          return false
+        }
+      },
       runtime: new WorkPeerRuntime(deviceServiceId, current, call),
       stop: bearer => publication.stop(deviceServiceCall({
         ...deviceOptions(endpoint, scope, undefined, bearer), negotiateWorkFloor: false
@@ -1633,7 +1639,7 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
   const refreshPeerHost = () => {
     const session = peerSession
 
-    if (!session?.current() || sleeping) {return}
+    if (!session?.current() || sleeping || !session.hosting()) {return}
     void session.publication.refresh(forcePeerPublication)
     forcePeerPublication = false
   }
@@ -2931,9 +2937,18 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
 
       if (enabled) {
         refreshWorkPublication()
-      } else if (existsSync(workSessionPaths(bound).home)) {
+
+        return
+      }
+
+      // Fence peer admission and drop the peer hold first, so the last release can unlink the tunnel.
+      const peers = stopPeers()
+
+      if (existsSync(workSessionPaths(bound).home)) {
         t3Mcp.stop()
-        await Promise.all([reporter.withdraw(target), clearT3Mcp(bound, deviceServiceId, undefined, true)])
+        await Promise.all([peers, reporter.withdraw(target), clearT3Mcp(bound, deviceServiceId, undefined, true)])
+      } else {
+        await peers
       }
     },
     async prepareUpdate(resources, allowTerminal = false) {
