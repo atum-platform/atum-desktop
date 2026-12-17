@@ -1907,6 +1907,15 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
       managedLink.blockConnectLink(bound.key, mcpStore(bound))
       void disconnectPersonalLink(bound, device).catch(() => deps.log('[atum-work] managed_link_unlink_failed'))
     },
+    onConnectLink: running => {
+      const bound = account()
+
+      // Work can turn Connect back on by itself. Without this its unlink or a
+      // revocation would keep this Mac unpublished until Work off/on.
+      if (bound && host.current() === running && running.accountKey === bound.key && running.generation === bound.generation) {
+        t3Mcp.allowConnectLink(bound.key, mcpStore(bound))
+      }
+    },
     log: (phase, ms) => deps.log(`[atum-work] startup phase=${phase} ms=${ms} at=${Date.now()}`),
     onBlocked: (kind, origin) => deps.log(`[atum-work] view_blocked ${kind} ${origin}`)
   })

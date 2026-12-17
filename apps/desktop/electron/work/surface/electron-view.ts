@@ -23,6 +23,7 @@ export function createWorkGuestHost(input: {
   shellMaterial?: WorkShellMaterial
   log?(phase: string, ms: number): void
   onConnectUnlink?(incarnation: WorkIncarnation): void
+  onConnectLink?(incarnation: WorkIncarnation): void
   onBlocked?: (kind: string, origin: string) => void
 }) {
   let pending: { host: WebContents; guest: MatrixWorkGuest; accepted: boolean } | undefined
@@ -104,6 +105,7 @@ export function createWorkGuestHost(input: {
           const disposePolicy = installWorkViewPolicy(contents, session as unknown as Parameters<typeof installWorkViewPolicy>[1], {
             origin: incarnation.origin,
             onConnectUnlink: () => input.onConnectUnlink?.(incarnation),
+            onConnectLink: () => input.onConnectLink?.(incarnation),
             onBlocked: input.onBlocked
           })
 

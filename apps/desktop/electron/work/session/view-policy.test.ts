@@ -32,10 +32,12 @@ function fakes() {
 
   const blocked: string[] = []
   const onConnectUnlink = vi.fn()
+  const onConnectLink = vi.fn()
 
   const dispose = installWorkViewPolicy(contents as never, session as never, {
     origin: 'http://127.0.0.1:61275',
     onConnectUnlink,
+    onConnectLink,
     onBlocked: (kind, origin) => blocked.push(`${kind}:${origin}`)
   })
 
@@ -49,6 +51,7 @@ function fakes() {
   return {
     dispose,
     onConnectUnlink,
+    onConnectLink,
     blocked,
     navigate,
     windowOpen: (url: string) => windowOpen?.({ url }),
@@ -91,6 +94,24 @@ describe('Work view policy', () => {
     view.onConnectUnlink.mockImplementationOnce(() => {throw new Error('unavailable')})
     request({ url, method: 'POST', webContentsId: 7 }, callback)
     expect(callback).toHaveBeenLastCalledWith({ cancel: true })
+    view.dispose()
+  })
+
+  it('ends the block only for an embedded owner link and never fences it', () => {
+    const view = fakes()
+    const request = view.state().request!
+    const url = 'http://127.0.0.1:61275/api/connect/relay-config'
+    const callback = vi.fn()
+    request({ url, method: 'POST' }, callback)
+    request({ url, method: 'POST', webContentsId: 8 }, callback)
+    request({ url, method: 'GET', webContentsId: 7 }, callback)
+    expect(view.onConnectLink).not.toHaveBeenCalled()
+    view.onConnectLink.mockImplementationOnce(() => {throw new Error('unavailable')})
+    request({ url, method: 'POST', webContentsId: 7 }, callback)
+    request({ url, method: 'POST', webContentsId: 7 }, callback)
+    expect(view.onConnectLink).toHaveBeenCalledTimes(2)
+    expect(view.onConnectUnlink).not.toHaveBeenCalled()
+    expect(callback.mock.calls.every(([reply]) => reply.cancel === false)).toBe(true)
     view.dispose()
   })
 

@@ -156,7 +156,8 @@ The following rules apply on startup and refresh.
 | --- | --- |
 | Settings → Disconnect this Mac | Native SSH calls `setMacPlanFactsEnabled(false)`. Persist the reporting opt-out before waiting for cleanup. Fence admission, withdraw plan facts, clear MCP, peer hosting and Phone, and release their holds. A later explicit Settings reconnect enables reporting. |
 | Embedded Work → Unlink | The owner webview's loopback POST to `/api/connect/unlink` records `unlinked` in the account's existing encrypted `t3-mcp-desktop-link` entry before Work erases its config. Clear personal publications. Main-process cleanup uses the same URL without the guest ID and never records user intent. |
-| Native `linkRevoked` | Record `revoked` before cleanup can remove the native flag. Disconnect and reject automatic setup. Work off/on or explicit Settings reconnect clears the Desktop block. A still-revoked native link continues to veto setup. |
+| Embedded Work → Turn on | The owner webview's loopback POST to `/api/connect/relay-config` clears an `unlinked` or `revoked` entry, so the Mac publishes again on the next refresh. Desktop's own relay-config write carries no guest ID and never clears it. A Settings opt-out still wins. |
+| Native `linkRevoked` | Record `revoked` before cleanup can remove the native flag. Disconnect and reject automatic setup. An embedded Turn on, Work off/on or explicit Settings reconnect clears the Desktop block. A still-revoked native link continues to veto setup. |
 | Reporting enabled, unlinked, linkable personal home | MCP, peer or Phone may acquire the link. A missing entry or a legacy `linked` value permits setup through the existing proof, relay and relay-config flow. The latter records prior custody only. No toggle is needed. |
 | Unlinked without native permission, or linked with managed tunnels disabled | Do not provision. Read-only bootstrap access falls through to the paired owner session for an unlinked home. Company homes keep their separate designation and first-link rules. |
 | Managed link with a missing hostname | Retain the existing grace period and MCP-only connector repair. A healthy hostname permits normal discovery and publication. |
@@ -182,8 +183,13 @@ enrollment, and a superseded snapshot leaves the controller's safety check intac
 Each continuous failure logs one allowlisted reason until a current read succeeds.
 HTTP 400 and 404 retain compatibility with older servers.
 
+Review found that an embedded unlink followed by an embedded Turn on left the
+`unlinked` entry in place. Work was linked while this Mac stayed unpublished
+until Work off/on. Desktop 0.20.83 published again in that case. The Turn on
+row above restores that behaviour.
+
 Local regression tests cover cold and warm recovery, both publications and a
-heartbeat, disconnect and reconnect, owner-view request attribution, revocation,
-shared cooldown and concurrent floor reads. Installed acceptance still needs
+heartbeat, disconnect and reconnect, owner-view request attribution for unlink
+and Turn on, revocation, shared cooldown and concurrent floor reads. Installed acceptance still needs
 the affected Mac to start with its existing store and confirm both picker
 entries and quiet floor logs.

@@ -58,6 +58,19 @@ it('keeps revocation durable when native teardown clears the revoked flag', asyn
   expect(relay).not.toHaveBeenCalled()
 })
 
+it('keeps an owner unlink blocked until the owner links again', async () => {
+  const { owner, create, target, state, relay } = fixture()
+  owner.blockConnectLink(target.accountKey, target.store)
+  Object.assign(state, { linked: true, managedTunnelActive: true, tunnelHostname: 'mac.example.test' })
+  expect(await create().hold('mcp', target)).toBeUndefined()
+  expect(await create().hold('peer', target)).toBeUndefined()
+  expect(target.ownerFetch).not.toHaveBeenCalled()
+  expect(target.disconnect).toHaveBeenCalledExactlyOnceWith('unlinked')
+  owner.allowConnectLink(target.accountKey, target.store)
+  expect((await owner.hold('mcp', target))?.mcpUrl).toBe('https://mac.example.test/mcp')
+  expect(relay).not.toHaveBeenCalled()
+})
+
 it.each(['mcp', 'peer', 'phone'] as const)('does not provision for disconnected, unauthorized or publish-only %s', async consumer => {
   const { owner, enabled, target, state, relay } = fixture()
   enabled.mockReturnValue(false)

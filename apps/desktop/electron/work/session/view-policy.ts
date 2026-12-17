@@ -40,6 +40,8 @@ export interface ViewPolicyOptions {
   /** The incarnation's origin, e.g. `http://127.0.0.1:61275`. */
   origin: string
   onConnectUnlink?(): void
+  /** The owner turned Connect back on in the embedded view, ending an earlier unlink or revocation block. */
+  onConnectLink?(): void
   /** Observer for blocked navigations and requests. Receives an origin or scheme only, never a URL. */
   onBlocked?: (kind: 'navigation' | 'request' | 'window' | 'permission' | 'download' | 'webview', origin: string) => void
 }
@@ -121,8 +123,11 @@ export function installWorkViewPolicy(
     if (sameOriginHttpFamily(details.url, options.origin)) {
       // session.fetch also passes through this partition. Only the embedded
       // owner view can express user intent, never our last-holder cleanup.
-      if (contents.id !== undefined && details.webContentsId === contents.id && details.method === 'POST' &&
-          new URL(details.url).pathname === '/api/connect/unlink') {
+      const intent = contents.id !== undefined && details.webContentsId === contents.id && details.method === 'POST'
+        ? new URL(details.url).pathname
+        : undefined
+
+      if (intent === '/api/connect/unlink') {
         try {
           options.onConnectUnlink?.()
         } catch {
@@ -130,6 +135,12 @@ export function installWorkViewPolicy(
           callback({ cancel: true })
 
           return
+        }
+      } else if (intent === '/api/connect/relay-config') {
+        try {
+          options.onConnectLink?.()
+        } catch {
+          // The owner's native link still proceeds. Only the desktop block remains.
         }
       }
 
