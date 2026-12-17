@@ -20,7 +20,8 @@ export class ConnectorHttp {
     private readonly secret: string,
     private readonly shellMcp?: ShellMcpOptions,
     private readonly nativeConsent?: () => readonly ForwardGrant[],
-    private readonly phoneConnector?: WorkPhoneConnectorHandlers
+    private readonly phoneConnector?: WorkPhoneConnectorHandlers,
+    private readonly verifyPeer?: (assertion: string, environmentId: string) => Promise<string | undefined>
   ) {}
   async start(): Promise<string> {
     const mac = (message: string) => createHmac('sha256', this.secret).update(message).digest('base64url')
@@ -61,9 +62,10 @@ export class ConnectorHttp {
       const isNativeConsent = req.method === 'GET' && req.url === '/native-consent'
       const isPhoneAdmission = req.method === 'GET' && parsedUrl.pathname === '/phone-admission'
       const isPhoneScope = req.method === 'GET' && parsedUrl.pathname === '/phone-scope'
+      const isPeer = req.method === 'POST' && req.url === '/desktop-peer/verify' && this.verifyPeer
       const isAsk = req.method === 'POST' && req.url === '/ask'
 
-      if (req.headers.origin || (!mcpPath && !isAsk && !isNativeConsent && !isPhoneAdmission && !isPhoneScope)) {
+      if (req.headers.origin || (!mcpPath && !isPeer && !isAsk && !isNativeConsent && !isPhoneAdmission && !isPhoneScope)) {
         reply(404, { error: 'unavailable' })
 
         return
@@ -217,6 +219,20 @@ export class ConnectorHttp {
           }
         }
 
+        if (isPeer) {
+          const { assertion, environmentId } = JSON.parse(body)
+
+          const callerDeviceServiceId = typeof assertion === 'string' && typeof environmentId === 'string'
+            ? await isPeer(assertion, environmentId) : undefined
+
+          if (callerDeviceServiceId) {
+            reply(200, { ok: true, callerDeviceServiceId })
+          } else {
+            reply(401, { error: 'unauthorized' })
+          }
+
+          return
+        }
         const value = JSON.parse(body) as { caller?: Caller; question?: unknown; admission?: unknown }
         const caller = value.caller
 

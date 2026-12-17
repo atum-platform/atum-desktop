@@ -93,6 +93,7 @@ def run(spec, children, channel):
         "gatewayThreadMcpOrigin": env.get("T3CODE_THREAD_MCP_ORIGIN"),
         "workForwardGrantsEnv": {
             "ATUM_WORK_FORWARD_GRANTS_FILE": spec["environment"].get("ATUM_WORK_FORWARD_GRANTS_FILE"),
+            "ATUM_WORK_DESKTOP_PEER_ENABLED": spec["environment"].get("ATUM_WORK_DESKTOP_PEER_ENABLED"),
             "ATUM_WORK_MAC_ID": spec["environment"].get("ATUM_WORK_MAC_ID"),
             "ATUM_WORK_CONNECTOR_URL": spec["environment"].get("ATUM_WORK_CONNECTOR_URL"),
         },
@@ -143,6 +144,7 @@ actual.main()
         gatewayThreadMcpOrigin: null,
         workForwardGrantsEnv: {
           ATUM_WORK_FORWARD_GRANTS_FILE: grantsFile,
+          ATUM_WORK_DESKTOP_PEER_ENABLED: '1',
           ATUM_WORK_MAC_ID: macId,
           ATUM_WORK_CONNECTOR_URL: 'http://127.0.0.1:43210/ask'
         },
