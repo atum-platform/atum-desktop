@@ -136,11 +136,8 @@ If the native managed link remains enabled but the connector has no hostname
 after the existing grace period, MCP keeps its hold and retries through the
 native Connect proof and relay-config flow. Failed repairs back off from two
 to thirty minutes. The existing encrypted credential becomes pending until
-discovery and publication succeed again. A previously linked home reporting
-an unlink, a revoked link, or a disabled tunnel does not authorize repair.
-If an older build already erased the link, native state cannot distinguish
-that from an owner unlink. The existing explicit Work off/on action allows
-setup again.
+discovery and publication succeed again. Desktop 0.20.83 treated a lost
+native config as an unlink. The December 18 change below supersedes that rule.
 
 Account updates repeatedly invoke activation. Personal floor checks still
 run before startup, with one warning per enrollment per continuous failure.
@@ -148,3 +145,51 @@ Regression coverage in `main-work.test.ts` and `t3-mcp.test.ts` exercises
 missed resume, background wake, cooldown, republishing and concurrent unlink.
 Installed acceptance still needs a sleep and wake cycle with Wi-Fi returning
 late, followed by a picker check and a successful relay turn on this Mac.
+
+## December 18, 2026 · Desktop 0.20.84 recovery
+
+REQ-MODEL-PICKER-LOCAL-MAC-STALE-UNAVAILABLE-01 and
+REQ-WORK-CODE-MACHINE-PICKER-01 share the personal Connect tunnel.
+The following rules apply on startup and refresh.
+
+| Signal | Desktop action |
+| --- | --- |
+| Settings → Disconnect this Mac | Native SSH calls `setMacPlanFactsEnabled(false)`. Persist the reporting opt-out before waiting for cleanup. Fence admission, withdraw plan facts, clear MCP, peer hosting and Phone, and release their holds. A later explicit Settings reconnect enables reporting. |
+| Embedded Work → Unlink | The owner webview's loopback POST to `/api/connect/unlink` records `unlinked` in the account's existing encrypted `t3-mcp-desktop-link` entry before Work erases its config. Clear personal publications. Main-process cleanup uses the same URL without the guest ID and never records user intent. |
+| Embedded Work → Turn on | The owner webview's loopback POST to `/api/connect/relay-config` clears an `unlinked` or `revoked` entry, so the Mac publishes again on the next refresh. Desktop's own relay-config write carries no guest ID and never clears it. A Settings opt-out still wins. |
+| Native `linkRevoked` | Record `revoked` before cleanup can remove the native flag. Disconnect and reject automatic setup. An embedded Turn on, Work off/on or explicit Settings reconnect clears the Desktop block. A still-revoked native link continues to veto setup. |
+| Reporting enabled, unlinked, linkable personal home | MCP, peer or Phone may acquire the link. A missing entry or a legacy `linked` value permits setup through the existing proof, relay and relay-config flow. The latter records prior custody only. No toggle is needed. |
+| Unlinked without native permission, or linked with managed tunnels disabled | Do not provision. Read-only bootstrap access falls through to the paired owner session for an unlinked home. Company homes keep their separate designation and first-link rules. |
+| Managed link with a missing hostname | Retain the existing grace period and MCP-only connector repair. A healthy hostname permits normal discovery and publication. |
+
+Work exposes the same unlinked state after config loss and a completed unlink.
+Desktop cannot reconstruct an unrecorded embedded unlink from an older build
+or an out-of-band CLI unlink. With reporting enabled and no explicit block,
+these are treated as missing config. A persisted Settings opt-out wins across
+restarts. The guest request is cancelled if its opt-out cannot be saved.
+
+Only one holder per account can provision at a time. Recovery rechecks native
+state before both writes. An unsuccessful recovery retries on refresh after
+2, 4, 8, 16 and then 30 minutes. A deferred attempt leaves holders intact.
+Wake and network recovery can reset the cooldown. MCP must probe and set
+again, and peer publication bypasses its cache even for the same hostname.
+
+Overlapping account activations used to read the same Personal floor snapshot.
+The first 200 replaced the snapshot, then the controller rejected the other
+response with `work_floor_changed`. The next successful read rearmed logging.
+Background activations now share a read per account generation and enrollment.
+A new floor refusal starts its own read. Stale replies cannot overwrite a new
+enrollment, and a superseded snapshot leaves the controller's safety check intact.
+Each continuous failure logs one allowlisted reason until a current read succeeds.
+HTTP 400 and 404 retain compatibility with older servers.
+
+Review found that an embedded unlink followed by an embedded Turn on left the
+`unlinked` entry in place. Work was linked while this Mac stayed unpublished
+until Work off/on. Desktop 0.20.83 published again in that case. The Turn on
+row above restores that behaviour.
+
+Local regression tests cover cold and warm recovery, both publications and a
+heartbeat, disconnect and reconnect, owner-view request attribution for unlink
+and Turn on, revocation, shared cooldown and concurrent floor reads. Installed acceptance still needs
+the affected Mac to start with its existing store and confirm both picker
+entries and quiet floor logs.

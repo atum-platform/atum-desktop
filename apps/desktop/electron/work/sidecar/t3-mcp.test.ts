@@ -612,6 +612,7 @@ it('does not apply a replacement connector if the owner unlinks during the relay
     await publication.refresh(target)
     state.missingHostname = true
     target.assertion.mockImplementationOnce(async () => {
+      publication.linkOwner().blockConnectLink(target.accountKey, target.store)
       state.linked = false
       state.linkableHere = true
 
@@ -637,6 +638,8 @@ it.each(['unlinked', 'revoked', 'disabled'])('never repairs a native %s link on 
   await publication.refresh(target)
   state.missingHostname = true
   state.linked = reason !== 'unlinked'
+
+  if (reason === 'unlinked') {publication.linkOwner().blockConnectLink(target.accountKey, target.store)}
   state.linkRevoked = reason === 'revoked'
   state.managedTunnelActive = reason !== 'disabled'
   state.linkableHere = true
@@ -659,6 +662,7 @@ it('respects a native unlink across relaunch, withdraws both credentials and acc
   expect(state.linked).toBe(true)
   expect([...sessions.keys()]).toEqual([sessionId(1)])
 
+  newPublication().linkOwner().blockConnectLink(target.accountKey, target.store)
   state.linked = false
   await newPublication().refresh(target)
   await newPublication().refresh(target)
@@ -680,6 +684,7 @@ it('preserves unlink intent if Work applied the config but its reply was lost', 
   await expect(newPublication().refresh(target)).rejects.toThrow('lost config reply')
   expect(state.linked).toBe(true)
 
+  newPublication().linkOwner().blockConnectLink(target.accountKey, target.store)
   state.linked = false
   await newPublication().refresh(target)
   expect(state.linked).toBe(false)

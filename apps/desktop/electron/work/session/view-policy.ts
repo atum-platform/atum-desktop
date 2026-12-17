@@ -16,6 +16,7 @@ export interface NavigationEventLike {
 }
 
 export interface WebContentsPolicyTarget {
+  readonly id?: number
   on(event: 'will-navigate' | 'will-redirect' | 'will-frame-navigate', listener: (event: NavigationEventLike, url?: string) => void): unknown
   on(event: 'will-attach-webview', listener: (event: NavigationEventLike) => void): unknown
   removeListener(event: string, listener: (...args: never[]) => void): unknown
@@ -30,7 +31,7 @@ export interface SessionPolicyTarget {
   webRequest: {
     onBeforeRequest(
       filter: { urls: string[] },
-      listener: ((details: { url: string }, callback: (response: { cancel: boolean }) => void) => void) | null
+      listener: ((details: { url: string; method?: string; webContentsId?: number }, callback: (response: { cancel: boolean }) => void) => void) | null
     ): void
   }
 }
@@ -38,6 +39,9 @@ export interface SessionPolicyTarget {
 export interface ViewPolicyOptions {
   /** The incarnation's origin, e.g. `http://127.0.0.1:61275`. */
   origin: string
+  onConnectUnlink?(): void
+  /** The owner turned Connect back on in the embedded view, ending an earlier unlink or revocation block. */
+  onConnectLink?(): void
   /** Observer for blocked navigations and requests. Receives an origin or scheme only, never a URL. */
   onBlocked?: (kind: 'navigation' | 'request' | 'window' | 'permission' | 'download' | 'webview', origin: string) => void
 }
@@ -117,6 +121,29 @@ export function installWorkViewPolicy(
 
   session.webRequest.onBeforeRequest({ urls: ['http://*/*', 'https://*/*', 'ws://*/*', 'wss://*/*'] }, (details, callback) => {
     if (sameOriginHttpFamily(details.url, options.origin)) {
+      // session.fetch also passes through this partition. Only the embedded
+      // owner view can express user intent, never our last-holder cleanup.
+      const intent = contents.id !== undefined && details.webContentsId === contents.id && details.method === 'POST'
+        ? new URL(details.url).pathname
+        : undefined
+
+      if (intent === '/api/connect/unlink') {
+        try {
+          options.onConnectUnlink?.()
+        } catch {
+          // Do not erase native config if we could not persist the opt-out.
+          callback({ cancel: true })
+
+          return
+        }
+      } else if (intent === '/api/connect/relay-config') {
+        try {
+          options.onConnectLink?.()
+        } catch {
+          // The owner's native link still proceeds. Only the desktop block remains.
+        }
+      }
+
       callback({ cancel: false })
     } else {
       note('request', details.url)

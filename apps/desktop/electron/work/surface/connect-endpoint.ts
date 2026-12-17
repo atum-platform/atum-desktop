@@ -15,7 +15,7 @@ interface ConnectOptions {
   current(): boolean
   signal: AbortSignal
   disconnect(reason?: ConnectDisconnectReason): Promise<void>
-  canLink(): boolean
+  canLink(): boolean | 'recover' | 'defer'
   canRepairTunnel?(): boolean
   rememberLink(): void
 }
@@ -71,15 +71,21 @@ export async function ensureConnectMcpUrl(options: ConnectOptions): Promise<stri
     return undefined
   }
 
-  // A missing connector is recoverable only while Work still reports a managed link.
-  // Neither an explicit unlink nor a publish-only account authorizes tunnel setup.
+  // A linked, publish-only home never requests a tunnel. An unlinked home needs
+  // both native permission and the desktop owner's current consent.
   const repairing = pendingTunnel() && options.canRepairTunnel?.()
 
   if (state.linked === false || repairing) {
     // Distinguish a fresh unlinked home that is about to establish its managed link from an
     // unlinked/revoked home that cannot or will not re-link (so consumers like Phone do not
     // abort their own initial link acquisition before setup even starts).
-    if (!repairing && (wasLinked || state.linkableHere === false || !options.canLink())) {
+    const allowed = repairing || (!wasLinked && state.linkableHere !== false && options.canLink())
+
+    // Another consumer is linking or the relay is cooling down. Do not unlink
+    // the last holder (which would also discard the retry budget).
+    if (allowed === 'defer') {return undefined}
+
+    if (!allowed) {
       await options.disconnect('unlinked')
 
       return undefined
@@ -115,17 +121,21 @@ export async function ensureConnectMcpUrl(options: ConnectOptions): Promise<stri
 
     // The challenge and relay exchange can each outlast a user unlink. Recheck
     // the native intent before both the relay write and the local config write.
-    const stillManaged = async () => {
+    const stillAuthorized = async () => {
       state = await readState()
 
-      if (state.linkRevoked === true || state.linked === false) {
+      if (state.linkRevoked === true || (state.linked === false && (repairing || state.linkableHere === false))) {
         await options.disconnect(state.linkRevoked === true ? 'revoked' : 'unlinked')
+
+        return false
       }
 
-      return pendingTunnel()
+      return repairing ? pendingTunnel() : state.linked === false
     }
 
-    if (repairing && !await stillManaged()) {return undefined}
+    const recheck = repairing || allowed === 'recover'
+
+    if (recheck && !await stillAuthorized()) {return undefined}
 
     const link = await relay('environment-links', { ...LINK_FEATURES, proof }, 60_000)
 
@@ -135,7 +145,7 @@ export async function ensureConnectMcpUrl(options: ConnectOptions): Promise<stri
       throw new Error('work_connect_invalid_link')
     }
 
-    if (repairing && !await stillManaged()) {return undefined}
+    if (recheck && !await stillAuthorized()) {return undefined}
 
     // Record custody before applying the config. An interrupted response may still have enabled the link.
     if (!current()) {throw new Error('work_account_changed')}

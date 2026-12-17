@@ -1282,10 +1282,15 @@ describe('WorkPhoneRuntime', () => {
     })
     expect(runtime.status().pairedPhones).toHaveLength(1)
 
-    // 2. Real native unlink (previously-linked home transitions to linked:false) invokes clearForLifecycle('unlink')
-    //    and runs last-holder cleanup once phone is the sole holder and releases.
+    // 2. A lost config heals without dropping paired phones.
     linkState.linked = false
     linkState.tunnelHostname = undefined
+    await runtime.notifyChanged('endpoint')
+    expect(linkState.linked).toBe(true)
+    expect(runtime.status().pairedPhones).toHaveLength(1)
+
+    // 3. Native revocation clears lifecycle and releases the sole phone holder.
+    linkState.linkRevoked = true
     await runtime.notifyChanged('endpoint')
 
     await vi.waitFor(() => {
@@ -1778,13 +1783,13 @@ describe('WorkPhoneRuntime', () => {
     const held = await linkOwner.hold('phone', target)
     expect(held?.tunnelOrigin).toBe('https://mac-ext.work-tunnel.atum.test')
 
-    // 2. Explicit unlink on Work -> subsequent hold MUST NOT silently relink even if store marker was cleared externally.
+    // 2. The embedded owner view persists its explicit unlink before native state disappears.
+    linkOwner.blockConnectLink(ACCOUNT_KEY, store)
     linked = false
-    store.delete('t3-mcp-desktop-link')
     const afterUnlink = await linkOwner.hold('phone', target)
     expect(afterUnlink).toBeUndefined()
     expect(relinkAttempts).toBe(0)
-    expect(onUnlinked).toHaveBeenCalledWith(ACCOUNT_KEY, 'unlinked', 'phone')
+    expect(onUnlinked).not.toHaveBeenCalled()
 
     // 3. Re-enabling link explicitly and releasing final holder invokes native POST /api/connect/unlink teardown.
     unlinkPosts.length = 0

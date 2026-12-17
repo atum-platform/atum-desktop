@@ -156,7 +156,7 @@ it('stops polling a pending tunnel when the account leaves', async () => {
   }
 })
 
-it('withdraws publication when native Connect marks the link revoked or previously-linked home transitions to unlinked', async () => {
+it('withdraws publication on revocation or when the caller denies linking', async () => {
   const { options, state, disconnect, assertion, rememberLink } = fixture()
   Object.assign(state, { linked: true, linkRevoked: true, tunnelHostname: 'mac.example.test' })
   expect(await ensureConnectMcpUrl(options)).toBeUndefined()
@@ -169,6 +169,24 @@ it('withdraws publication when native Connect marks the link revoked or previous
   expect(await ensureConnectMcpUrl(options)).toBeUndefined()
   expect(disconnect).toHaveBeenCalledExactlyOnceWith('unlinked')
   expect(assertion).not.toHaveBeenCalled()
+})
+
+it('rechecks revocation after the relay exchange before writing a recovered config', async () => {
+  const { options, state, disconnect, records } = fixture()
+
+  const result = await ensureConnectMcpUrl({
+    ...options, canLink: () => 'recover', relayFetch: async (input, init) => {
+      const response = await options.relayFetch(input, init)
+
+      if (String(input).endsWith('/environment-links')) {state.linkRevoked = true}
+
+      return response
+    }
+  })
+
+  expect(result).toBeUndefined()
+  expect(disconnect).toHaveBeenCalledExactlyOnceWith('revoked')
+  expect(records.some(row => row.url.endsWith('/relay-config'))).toBe(false)
 })
 
 it('refuses non-loopback Work, an unexpected environment and a stale account', async () => {
