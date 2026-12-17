@@ -2910,15 +2910,18 @@ describe('createMatrixWork', () => {
       }
     })
 
-    it('P1 #2: wires shared WorkManagedLinkOwner last-holder cleanup (only after both MCP & Phone release) and propagates MCP linkRevoked unlink to Phone', async () => {
+    it('P1 #2: wires shared WorkManagedLinkOwner last-holder cleanup (only after MCP, peer and Phone release) and propagates MCP linkRevoked unlink to Phone', async () => {
       const fx = createPhoneCrypto()
       const realFetch = globalThis.fetch
       const releasedAccounts: string[] = []
-      const linkState = { linked: true, linkRevoked: false, linkableHere: false, tunnelHostname: 'mac-link.work-tunnel.atum.test' }
+      const linkState = { linked: true, linkRevoked: false, linkableHere: false, tunnelHostname: 'mac-link.work-tunnel.atumplatform.com' }
 
       const mockFetch = vi.fn<typeof fetch>(async (input, init) => {
         const url = String(input)
 
+        if (url === 'http://127.0.0.1:34314/.well-known/t3/environment') {
+          return Response.json({ environmentId: fx.identity.environmentId })
+        }
         if (url.startsWith('http://127.0.0.1:34314/api/connect/link-state')) {
           return Response.json(linkState)
         }
@@ -2930,6 +2933,11 @@ describe('createMatrixWork', () => {
         const body = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : {}
         const op = String(body.operation ?? '')
 
+        if (op === 'work_desktop_peer_host_set') {
+          return Response.json({ ...body, ok: true, enrollmentEpoch: 1 })
+        }
+
+        if (op === 'work_desktop_peer_host_clear') {return Response.json({ ok: true, cleared: true })}
         if (op === 'work_phone_directory_read') {
           return Response.json({
             phones: [
@@ -3023,7 +3031,10 @@ describe('createMatrixWork', () => {
       try {
         await work.activate()
         await vi.waitFor(() => {
-          expect(capturedLinkOwner?.holders('a'.repeat(64))).toEqual(['mcp', 'phone'])
+          expect(capturedLinkOwner?.holders('a'.repeat(64))).toEqual(['mcp', 'peer', 'phone'])
+          expect(mockFetch).toHaveBeenCalledWith(deps.deviceServicesEndpoint(), expect.objectContaining({
+            body: expect.stringContaining('work_desktop_peer_host_set')
+          }))
         })
 
         const listed = (await phoneIpc({ kind: 'listPhones' })) as WorkPhoneDirectoryPhone[]
@@ -3038,12 +3049,12 @@ describe('createMatrixWork', () => {
         })
         expect(((await phoneIpc({ kind: 'status' })) as WorkPhoneStatusSnapshot).pairedPhones).toHaveLength(1)
 
-        // 1. Shared WorkManagedLinkOwner last-holder cleanup runs ONLY after BOTH MCP and Phone release.
+        // 1. Shared WorkManagedLinkOwner last-holder cleanup runs only after all three holders release.
         await capturedLinkOwner!.release('mcp', { accountKey: 'a'.repeat(64) })
-        expect(capturedLinkOwner!.holders('a'.repeat(64))).toEqual(['phone'])
+        expect(capturedLinkOwner!.holders('a'.repeat(64))).toEqual(['peer', 'phone'])
         expect(releasedAccounts).toEqual([])
 
-        // Re-acquire MCP so both hold, then release Phone alone -> still held by MCP, no cleanup yet.
+        // Re-acquire MCP, then unlink peer and Phone -> still held by MCP, no cleanup yet.
         await capturedLinkOwner!.hold('mcp', {
           accountKey: 'a'.repeat(64),
           store: createKeychainSecretStore({ account: { root: accountRoot }, safeStorage: deps.safeStorage, onFailure: () => {} }),
@@ -3053,9 +3064,12 @@ describe('createMatrixWork', () => {
           current: () => true,
           signal: new AbortController().signal
         })
-        expect(capturedLinkOwner!.holders('a'.repeat(64))).toEqual(['mcp', 'phone'])
+        expect(capturedLinkOwner!.holders('a'.repeat(64))).toEqual(['mcp', 'peer', 'phone'])
 
         await work.notifyPhoneUnlink()
+        expect(mockFetch).toHaveBeenCalledWith(deps.deviceServicesEndpoint(), expect.objectContaining({
+          body: expect.stringContaining('work_desktop_peer_host_clear')
+        }))
         expect(capturedLinkOwner!.holders('a'.repeat(64))).toEqual(['mcp'])
         expect(releasedAccounts).toEqual([])
 
@@ -3233,12 +3247,14 @@ describe('createMatrixWork', () => {
       try {
         await work.activate()
         await vi.waitFor(() => {
-          expect(capturedLinkOwner?.holders('a'.repeat(64))).toEqual(['phone'])
+          expect(capturedLinkOwner?.holders('a'.repeat(64))).toEqual(['peer', 'phone'])
         })
         expect(openOwnerSpy).toHaveBeenCalledTimes(0)
 
         // Cold headless child: first POST /api/connect/unlink gets 401 -> pairs owner view -> retries 200.
         await capturedLinkOwner!.release('phone', { accountKey: 'a'.repeat(64) })
+        expect(unlinkAttempts).toBe(0)
+        await capturedLinkOwner!.release('peer', { accountKey: 'a'.repeat(64) })
         expect(openOwnerSpy).toHaveBeenCalledTimes(1)
         expect(unlinkAttempts).toBe(2)
         expect(logs).toContain('[atum-work] managed_link_released')

@@ -1,0 +1,92 @@
+import { z } from 'zod'
+
+import { LOWERCASE_UUID_RE } from '../phone/protocol'
+import { WorkLivenessStateSchema } from '../surface/plan-contract'
+import type { deviceServiceCall } from '../surface/platform'
+
+export const uuid = z.string().regex(LOWERCASE_UUID_RE)
+export const epoch = z.number().int().nonnegative()
+const positive = z.number().int().positive()
+// Match the wire value itself. URL normalization would hide credentials, paths or explicit ports.
+export const tunnelOrigin = z.string().max(261).regex(
+  /^https:\/\/(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+(?:atumplatform|trycloudflare)\.com$/u
+)
+
+const host = z.object({
+  deviceServiceId: uuid, routeEpoch: positive, environmentId: uuid, endpoint: tunnelOrigin, expiresAtMs: positive
+})
+
+const published = host.extend({ ok: z.literal(true), enrollmentEpoch: epoch })
+const cleared = z.object({ ok: z.literal(true), cleared: z.boolean() })
+
+// The Platform implementation also emits a SHA-256 change tag. Preserve a stable
+// 52-bit prefix across reads so the numeric preload contract stays lossless for that prefix.
+const revision = z.union([
+  z.number().int().nonnegative(),
+  z.string().regex(/^[0-9a-f]{64}$/u).transform(hash => Number.parseInt(hash.slice(0, 13), 16))
+])
+
+const directory = z.object({ revision, peers: z.array(z.unknown()) })
+
+const peer = z.object({
+  deviceServiceId: uuid,
+  displayName: z.string().trim().min(1).max(256).regex(/^[^\p{Cc}\p{Cf}]+$/u),
+  enrollmentEpoch: epoch, livenessState: WorkLivenessStateSchema, lastSeenAt: z.string().nullable(),
+  reachable: z.boolean(), endpoint: z.string().nullable(), environmentId: uuid.nullable(),
+  routeEpoch: positive.nullable(), expiresAtMs: positive.nullable()
+})
+
+const minted = z.object({
+  assertion: z.string().max(8192).regex(/^[\w-]+\.[\w-]+\.[\w-]+$/u), expiresAt: positive, endpoint: tunnelOrigin,
+  environmentId: uuid, targetDeviceServiceId: uuid, targetEnrollmentEpoch: epoch, targetRouteEpoch: positive
+})
+
+export type Peer = z.infer<typeof peer>
+export type PeerCall = ReturnType<typeof deviceServiceCall>
+
+export async function setPeerHost(call: PeerCall, input: z.infer<typeof host>, enrollmentEpoch: number, now: number) {
+  const body = host.parse(input)
+
+  if (body.expiresAtMs <= now || body.expiresAtMs > now + 3_600_000) {throw new Error('invalid_peer_expiry')}
+  const result = published.parse(await call('work_desktop_peer_host_set', body))
+
+  if (result.enrollmentEpoch !== enrollmentEpoch || result.deviceServiceId !== body.deviceServiceId ||
+      result.routeEpoch !== body.routeEpoch || result.environmentId !== body.environmentId ||
+      result.endpoint !== body.endpoint || result.expiresAtMs !== body.expiresAtMs) {
+    throw new Error('invalid_peer_publication')
+  }
+}
+
+export async function clearPeerHost(call: PeerCall, deviceServiceId: string) {
+  return cleared.parse(await call('work_desktop_peer_host_clear', { deviceServiceId: uuid.parse(deviceServiceId) }))
+}
+
+export async function readPeers(call: PeerCall, deviceServiceId: string) {
+  const result = directory.parse(await call('work_desktop_peers_read', { deviceServiceId: uuid.parse(deviceServiceId) }))
+  const seen = new Set([deviceServiceId])
+  const peers: Peer[] = []
+
+  for (const row of result.peers) {
+    const parsed = peer.safeParse(row)
+
+    if (!parsed.success || seen.has(parsed.data.deviceServiceId)) {continue}
+    seen.add(parsed.data.deviceServiceId)
+    peers.push(parsed.data)
+  }
+
+  return { revision: result.revision, peers }
+}
+
+export async function mintPeerAssertion(call: PeerCall, deviceServiceId: string, target: Peer) {
+  const result = minted.parse(await call('work_desktop_peer_assertion_mint', {
+    deviceServiceId: uuid.parse(deviceServiceId), targetDeviceServiceId: uuid.parse(target.deviceServiceId)
+  }))
+
+  if (result.targetDeviceServiceId !== target.deviceServiceId || result.targetEnrollmentEpoch !== target.enrollmentEpoch ||
+      result.targetRouteEpoch !== target.routeEpoch || result.environmentId !== target.environmentId ||
+      result.endpoint !== target.endpoint) {
+    throw new Error('peer_route_changed')
+  }
+
+  return result
+}

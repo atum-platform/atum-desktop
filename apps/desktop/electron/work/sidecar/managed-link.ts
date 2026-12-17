@@ -5,7 +5,7 @@ import { withLoopbackTimeout } from '../surface/provider-config'
 
 import type { SecretStore } from './t3-mcp-session'
 
-export type ManagedLinkConsumer = 'mcp' | 'phone' | 'company'
+export type ManagedLinkConsumer = 'mcp' | 'phone' | 'company' | 'peer'
 
 /** Retain the existing SecretStore key so already-linked Work homes keep their custody across upgrades. */
 export const MANAGED_LINK_STORE_KEY = 't3-mcp-desktop-link'
@@ -38,15 +38,15 @@ export interface ManagedLinkAcquireTarget {
 
 export interface ManagedLinkReleaseOptions {
   accountKey: string
-  /** Invoked ONLY when no consumer (`mcp` or `phone`) still holds the managed link for this account. */
+  /** Invoked ONLY when no consumer still holds the managed link for this account. */
   onNoHolders?(): Promise<void> | void
 }
 
 /**
  * Shared managed-link owner factored out of `WorkT3McpPublication` (§7.1, D-RD7).
  *
- * Either consumer (`mcp` publication or `phone` access) may hold the managed tunnel link;
- * the link is released only when neither consumer needs it. Generic Connect client access
+ * MCP, phone and peer access share a personal tunnel until the last holder releases it.
+ * Company homes have independent account keys. Generic Connect client access
  * stays OFF (`ensureConnectMcpUrl` requests managed tunnels only).
  */
 export class WorkManagedLinkOwner {
@@ -345,7 +345,7 @@ export class WorkManagedLinkOwner {
 
   /**
    * Request native Connect tunnel teardown on Work (`POST {origin}/api/connect/unlink`)
-   * when no consumer (`mcp` or `phone`) still holds the managed link.
+   * when no consumer still holds the managed link.
    */
   async disconnectNativeTunnel(input: {
     origin: string

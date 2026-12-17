@@ -1,6 +1,7 @@
 import { contextBridge, ipcRenderer } from 'electron'
 
 import { WORK_DELIVERABLE_OPEN_CHANNEL, WORK_DELIVERABLE_STATUS_CHANNEL } from './deliverable-contract'
+import { WORK_PEER_ENVIRONMENTS_GET_CHANNEL, WORK_PEER_ENVIRONMENTS_REFRESH_CHANNEL } from './peer-contract'
 import {
   WORK_PET_GET_CHANNEL,
   WORK_PET_OPEN_OVERLAY_CHANNEL,
@@ -13,6 +14,8 @@ import { workShellInfo } from './shell-contract'
 import { WORK_VIEW_STATE_CONFIRM_CHANNEL, WORK_VIEW_STATE_GET_CHANNEL } from './view-state-contract'
 
 contextBridge.exposeInMainWorld('atumWork', {
+  getPeerEnvironments: () => ipcRenderer.invoke(WORK_PEER_ENVIRONMENTS_GET_CHANNEL),
+  refreshPeerEnvironments: () => ipcRenderer.invoke(WORK_PEER_ENVIRONMENTS_REFRESH_CHANNEL),
   getConnectAssertion: () => ipcRenderer.invoke('atum:work:connect-assertion'),
   reportStartupPhase: (phase: unknown) => ipcRenderer.invoke('atum:work:startup-phase', phase),
   reportSurfaceMode: (snapshot: unknown) => ipcRenderer.invoke('matrix:work:surface-mode-changed', snapshot),

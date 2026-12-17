@@ -1,0 +1,147 @@
+import { z } from 'zod'
+
+import { readBoundedText } from '../bounded-text'
+import type { WorkPeerEnvironmentEntry, WorkPeerEnvironmentsSnapshot } from '../sidecar/peer-contract'
+
+import { mintPeerAssertion, type Peer, type PeerCall, readPeers, tunnelOrigin, uuid } from './platform'
+
+const exchange = z.object({
+  bootstrapToken: z.string().min(1).max(8192).regex(/^[!-~]+$/u),
+  environmentId: uuid, expiresAtMs: z.number().int().positive()
+})
+
+const empty: WorkPeerEnvironmentsSnapshot = { revision: 0, peers: [] }
+const refreshMargin = 10_000
+
+/** One instance per signed-in enrollment and Work child. No durable or cross-account tokens. */
+export class WorkPeerRuntime {
+  private snapshot = empty
+  private pending?: Promise<WorkPeerEnvironmentsSnapshot>
+  private cache = new Map<string, z.infer<typeof exchange>>()
+  private forceExchange = false
+  private readAt = -Infinity
+
+  constructor(
+    private readonly deviceServiceId: string,
+    private readonly current: () => boolean,
+    private readonly call: PeerCall,
+    private readonly request: typeof fetch = fetch,
+    private readonly now: () => number = Date.now
+  ) {}
+
+  get(): Promise<WorkPeerEnvironmentsSnapshot> {
+    if (!this.current()) {return Promise.resolve(empty)}
+    const now = this.now()
+
+    if (now - this.readAt >= 30_000 || this.snapshot.peers.some(p =>
+      p.status === 'ready' && p.bootstrapExpiresAtMs <= now + refreshMargin)) {
+      return this.refresh()
+    }
+
+    return Promise.resolve(this.snapshot)
+  }
+
+  refresh(force = false): Promise<WorkPeerEnvironmentsSnapshot> {
+    if (!this.current()) {return Promise.resolve(empty)}
+    // Pairing credentials are one-use. A refresh racing a periodic directory read
+    // must bypass its cached token while sharing the same platform request.
+    this.forceExchange ||= force
+    this.pending ??= this.discover().catch(() => {
+      // Includes 400/404 during a staggered rollout. Never retain credentials on a failed read.
+      this.cache.clear()
+      this.snapshot = empty
+      this.readAt = this.now()
+
+      return empty
+    }).finally(() => {
+      this.pending = undefined
+      this.forceExchange = false
+    })
+
+    return this.pending
+  }
+
+  private async discover(): Promise<WorkPeerEnvironmentsSnapshot> {
+    const directory = await readPeers(this.call, this.deviceServiceId)
+
+    if (!this.current()) {return empty}
+    const next = new Map<string, z.infer<typeof exchange>>()
+    const forced = this.forceExchange
+    let peers = await Promise.all(directory.peers.map(peer => this.resolve(peer, next, forced)))
+
+    if (!forced && this.forceExchange && this.current() && [...next].some(([key, token]) => token === this.cache.get(key))) {
+      next.clear()
+      peers = await Promise.all(directory.peers.map(peer => this.resolve(peer, next, true)))
+    }
+
+    if (!this.current()) {return empty}
+    this.cache = next
+    this.readAt = this.now()
+    // Another peer may have used the whole timeout while a cached token was expiring.
+    this.snapshot = {
+      revision: directory.revision,
+      peers: peers.map(entry => entry.status === 'ready' && entry.bootstrapExpiresAtMs <= this.readAt
+        ? {
+            id: entry.id, label: entry.label, livenessState: entry.livenessState, environmentId: entry.environmentId,
+            reachable: false, status: 'unavailable', httpBaseUrl: null, wsBaseUrl: null
+          }
+        : entry)
+    }
+
+    return this.snapshot
+  }
+
+  private async resolve(peer: Peer, next: typeof this.cache, force: boolean): Promise<WorkPeerEnvironmentEntry> {
+    const { deviceServiceId: id, displayName: label, livenessState, environmentId, endpoint } = peer
+
+    const inactive = (status: WorkPeerEnvironmentEntry['status']): WorkPeerEnvironmentEntry => ({
+      id, label, livenessState, environmentId, reachable: false, status, httpBaseUrl: null, wsBaseUrl: null
+    })
+
+    if (livenessState === 'sleeping' || livenessState === 'offline') {return inactive(livenessState)}
+
+    if (!peer.reachable || !environmentId || !peer.routeEpoch || !tunnelOrigin.safeParse(endpoint).success ||
+        !peer.expiresAtMs || peer.expiresAtMs <= this.now()) {return inactive('unavailable')}
+
+    const key = JSON.stringify([id, peer.enrollmentEpoch, peer.routeEpoch, environmentId, endpoint])
+    let token = !force && this.cache.get(key)
+
+    try {
+      if (!token || token.expiresAtMs <= this.now() + refreshMargin) {
+        const minted = await mintPeerAssertion(this.call, this.deviceServiceId, peer)
+        const expires = minted.expiresAt < 1e12 ? minted.expiresAt * 1000 : minted.expiresAt
+
+        if (!this.current() || expires <= this.now() || peer.expiresAtMs <= this.now()) {return inactive('unavailable')}
+
+        const response = await this.request(endpoint + '/api/atum/desktop-peer/exchange', {
+          method: 'POST', credentials: 'omit', redirect: 'error', signal: AbortSignal.timeout(5_000),
+          headers: { 'content-type': 'application/json' }, body: JSON.stringify({ assertion: minted.assertion })
+        })
+
+        if (!response.ok) {
+          await response.body?.cancel()
+
+          return inactive(response.status === 404 || response.status === 405 ? 'needs_update' : 'unavailable')
+        }
+
+        const body = await readBoundedText(response, 16_384)
+
+        if (!body.ok) {return inactive('unavailable')}
+        token = exchange.parse(JSON.parse(body.text))
+      }
+
+      const bootstrapExpiresAtMs = Math.min(token.expiresAtMs, peer.expiresAtMs)
+
+      if (token.environmentId !== environmentId || bootstrapExpiresAtMs <= this.now()) {return inactive('unavailable')}
+      next.set(key, token)
+
+      return {
+        id, label, livenessState, environmentId, reachable: true, status: 'ready',
+        httpBaseUrl: endpoint, wsBaseUrl: 'wss://' + new URL(endpoint).host,
+        bootstrapToken: token.bootstrapToken, bootstrapExpiresAtMs
+      }
+    } catch {
+      return inactive('unavailable')
+    }
+  }
+}

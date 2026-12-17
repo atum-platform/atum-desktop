@@ -35,6 +35,15 @@ function bridge(): Record<string, unknown> {
 }
 
 describe('Work owner preload', () => {
+  it('only invokes the two fixed peer channels and accepts no target from the guest', async () => {
+    const work = bridge()
+
+    electron.invoke.mockClear()
+    await (work.getPeerEnvironments as () => Promise<unknown>)()
+    await (work.refreshPeerEnvironments as () => Promise<unknown>)()
+    expect(electron.invoke.mock.calls).toEqual([['atum:work:peer-environments'], ['atum:work:peer-environments-refresh']])
+  })
+
   it('exposes Work pet bridge hooks and does not expose Matrix-DM learning bounce hooks on window.atumWork', async () => {
     const work = bridge()
 

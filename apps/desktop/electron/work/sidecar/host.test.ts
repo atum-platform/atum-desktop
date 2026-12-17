@@ -95,6 +95,7 @@ const deliverablePorts = {
 }
 
 function lab() {
+  const peerEnvironments = vi.fn(async (_refresh: boolean) => ({ revision: 3, peers: [] }))
   const connectAssertion = vi.fn<() => Promise<string>>().mockResolvedValue('signed-assertion')
   const openProtons = vi.fn<() => Promise<void>>().mockResolvedValue(undefined)
   const getPet = vi.fn().mockResolvedValue({
@@ -135,6 +136,7 @@ function lab() {
     getViewStateImport,
     confirmViewStateImport,
     submitLearning,
+    peerEnvironments,
     connectAssertion,
     log,
     surfaceModeChanged,
@@ -159,7 +161,7 @@ function lab() {
   host.registerOwnerPreload()
 
   return {
-    host, log, openProtons, getPet, writePet, openPetStore, openPetOverlay, attentionChanged,
+    host, peerEnvironments, log, openProtons, getPet, writePet, openPetStore, openPetOverlay, attentionChanged,
     sidebarChanged, surfaceModeChanged, settingsRouteChanged, settingsExitChanged, settingsClosed, openHostSettings, connectAssertion, deliverableStatus, openDeliverable, getViewStateImport, confirmViewStateImport, submitLearning,
     changeGeneration: () => { active = { ...account, generation: 2 } }
   }
@@ -170,6 +172,26 @@ function sender() {
 }
 
 describe.skipIf(process.platform !== 'darwin' || process.arch !== 'arm64')('Work owner preload', () => {
+  it('only returns peer snapshots to the current top-level owner, including after an async refresh', async () => {
+    const { host, peerEnvironments, changeGeneration } = lab()
+    const incarnation = await host.start({ continuation: false })
+    const contents = sender()
+    host.bindOwnerView(incarnation, contents)
+    const event = { sender: contents, senderFrame: { parent: null, detached: false, url: incarnation.origin } } as unknown as IpcMainInvokeEvent
+    const get = handlers.get('atum:work:peer-environments')!
+    const refresh = handlers.get('atum:work:peer-environments-refresh')!
+    const empty = { revision: 0, peers: [] }
+
+    expect(await get({ ...event, sender: sender() })).toEqual(empty)
+    expect(await refresh({ ...event, senderFrame: { ...event.senderFrame, parent: {} } } as IpcMainInvokeEvent)).toEqual(empty)
+    expect(peerEnvironments).not.toHaveBeenCalled()
+    expect(await get(event)).toEqual({ revision: 3, peers: [] })
+    const pending = refresh(event)
+    changeGeneration()
+    expect(await pending).toEqual(empty)
+    expect(peerEnvironments.mock.calls).toEqual([[false], [true]])
+  })
+
   it('fetches a fresh assertion only for the current owner frame and discards late replies', async () => {
     const { host, connectAssertion } = lab()
     const incarnation = await host.start({ continuation: false })

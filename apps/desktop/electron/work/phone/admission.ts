@@ -200,6 +200,8 @@ export interface WorkPhoneJwksCacheOptions {
   fetch?: typeof fetch
   now?: () => number
   cacheTtlMs?: number
+  /** Peer JWTs require an unambiguous signing key set with explicit alg and use. */
+  strict?: boolean
 }
 
 /**
@@ -283,6 +285,10 @@ export class WorkPhoneJwksCache {
       for (const item of body.keys) {
         const parsed = parseEd25519Jwk(item)
 
+        if (this.options.strict && (!parsed || next.has(parsed.kid) ||
+            (item as Ed25519Jwk).alg !== 'EdDSA' || (item as Ed25519Jwk).use !== 'sig' || 'd' in item)) {
+          throw new Error('invalid_signing_key')
+        }
         if (parsed) {
           next.set(parsed.kid, parsed.key)
         }

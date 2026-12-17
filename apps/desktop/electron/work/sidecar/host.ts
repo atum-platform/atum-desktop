@@ -42,6 +42,7 @@ import {
   type WorkDeliverableStatus
 } from './deliverable-contract'
 import type { WorkDesktopUpdateHandler } from './desktop-control'
+import { WORK_PEER_ENVIRONMENTS_GET_CHANNEL, WORK_PEER_ENVIRONMENTS_REFRESH_CHANNEL, type WorkPeerEnvironmentsSnapshot } from './peer-contract'
 import {
   WORK_PET_GET_CHANNEL,
   WORK_PET_OPEN_OVERLAY_CHANNEL,
@@ -102,6 +103,7 @@ interface WorkHostOptions {
   gatewayEnvironment(): Record<string, string>
   revokeCredentials(): void
   readAccess(): Promise<WorkAccess>
+  peerEnvironments?(refresh: boolean): Promise<WorkPeerEnvironmentsSnapshot>
   connectAssertion?(): Promise<string>
   openProtons(): Promise<void>
   getPet?(): Promise<WorkPetHostState | null>
@@ -738,6 +740,23 @@ export class WorkHost {
   registerOwnerPreload(): void {
     // Keep the channel registered so stale preloads/renderers fall back cleanly without unhandled IPC errors.
     ipcMain.handle(WORK_LEARNING_CHANNEL, async () => ({ status: 'standalone' as const }))
+
+    for (const channel of [WORK_PEER_ENVIRONMENTS_GET_CHANNEL, WORK_PEER_ENVIRONMENTS_REFRESH_CHANNEL]) {
+      ipcMain.handle(channel, async (event): Promise<WorkPeerEnvironmentsSnapshot> => {
+        const view = this.ownerCaller(event)
+        const empty = { revision: 0, peers: [] }
+
+        if (!view || !this.options.peerEnvironments) {return empty}
+
+        try {
+          const snapshot = await this.options.peerEnvironments(channel === WORK_PEER_ENVIRONMENTS_REFRESH_CHANNEL)
+
+          return this.ownerCaller(event) === view ? snapshot : empty
+        } catch {
+          return empty
+        }
+      })
+    }
     ipcMain.handle(WORK_ASSERTION_CHANNEL, async event => {
       const view = this.ownerCaller(event)
       const account = this.options.account()

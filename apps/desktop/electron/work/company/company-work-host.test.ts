@@ -248,6 +248,7 @@ describe('D1-host: Custody lock, Personal exclusion & Company profile', () => {
       expect(config.planProviderDefaults).toEqual({})
       expect((config.environment as Record<string, string>).ATUM_WORK_PHONE_DOOR).toBeUndefined()
       const launch = config.environment as Record<string, string>
+      expect(launch.ATUM_WORK_DESKTOP_PEER_ENABLED).toBeUndefined()
       expect(launch.ATUM_COMPANY_MODE).toBe('1')
       expect(launch.ATUM_COMPANY_WORK_PROJECT_ID).toBe('proj_company_01')
       expect(launch.ATUM_COMPANY_CONNECTOR_TOKEN).toBe('company-connector-only')
