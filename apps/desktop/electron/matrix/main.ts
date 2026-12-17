@@ -19134,7 +19134,10 @@ async function start() {
     createSink: options => createReportingSink({ ...options, fetch: fetchMatrixReporting })
   })
   app.on('browser-window-blur', () => desktopServices?.inactive())
-  app.on('browser-window-focus', () => desktopServices?.resumed())
+  app.on('browser-window-focus', () => {
+    desktopServices?.resumed()
+    work?.activity()
+  })
   installMatrixDesktopServicesIpc({
     services: desktopServices,
     ipc: ipcMain,
@@ -22713,6 +22716,7 @@ async function start() {
         }
       },
       online: () => net.isOnline(),
+      userActive: () => powerMonitor.getSystemIdleState(60) === 'active',
       publish: (channel, projection) => {
         ui?.webContents.send(channel, projection)
         if (channel === MATRIX_WORK_IPC.changed && projection && state.firstRunWorkPending &&
@@ -27017,6 +27021,7 @@ async function start() {
       }
 
       if (request?.kind === 'modelDestinations') {
+        if (ui?.isFocused() && powerMonitor.getSystemIdleState(60) === 'active') {work?.activity()}
         return handleMatrixModelDestinationsRequest(request, {
           destinations: modelDestinations,
           closing,
@@ -29118,6 +29123,7 @@ if (stagedRecovery === 'exiting') {
     raiseWindow('second_instance')
   })
   app.on('activate', () => {
+    work?.activity()
     raiseWindow('mac_reopen')
   })
   app.on('window-all-closed', () => {

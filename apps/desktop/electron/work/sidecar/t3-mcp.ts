@@ -319,6 +319,17 @@ export class WorkT3McpPublication {
     }
 
     const checked = () => this.checked?.accountKey === accountKey && this.checked.workOrigin === workOrigin
+
+    const tunnelUnavailable = () => {
+      if (this.lastProbe?.deviceServiceId === deviceServiceId) {this.lastProbe = undefined}
+
+      // A dropped connector may have lost its remote row. Keep the credential,
+      // but require fresh discovery and work_t3_mcp_set before heartbeating.
+      if (!state.pending && state.published?.credential) {
+        state = { pending: { ...state.published, credential: state.published.credential } }
+        store.set(STORE_KEY, JSON.stringify(state))
+      }
+    }
     const linkEndpoint = await this.managedLink.hold('mcp', {
       accountKey,
       store,
@@ -327,6 +338,7 @@ export class WorkT3McpPublication {
       assertion: target.assertion,
       signal,
       current,
+      tunnelUnavailable,
       disconnect: async () => {
         if (!current()) {return}
 
@@ -367,10 +379,10 @@ export class WorkT3McpPublication {
       this.checked = { accountKey, workOrigin }
     }
 
-    if (!connectUrl || !current()) {
-      if (!connectUrl && this.lastProbe?.deviceServiceId === deviceServiceId) {
-        this.lastProbe = undefined
-      }
+    if (!current()) {return}
+
+    if (!connectUrl) {
+      tunnelUnavailable()
 
       return
     }
