@@ -1,6 +1,7 @@
 import { z } from 'zod'
 
 import { readBoundedText } from '../bounded-text'
+import { securePeerOrigin } from '../session/view-policy'
 import type { WorkPeerEnvironmentEntry, WorkPeerEnvironmentsSnapshot } from '../sidecar/peer-contract'
 
 import { mintPeerAssertion, type Peer, type PeerCall, readPeers, tunnelOrigin, uuid } from './platform'
@@ -13,9 +14,21 @@ const exchange = z.object({
 const empty: WorkPeerEnvironmentsSnapshot = { revision: 0, peers: [] }
 const refreshMargin = 10_000
 
+function liveHost(peer: Peer, now: number): boolean {
+  return peer.livenessState !== 'sleeping' && peer.livenessState !== 'offline' && peer.reachable &&
+    !!peer.environmentId && !!peer.routeEpoch && tunnelOrigin.safeParse(peer.endpoint).success &&
+    !!peer.expiresAtMs && peer.expiresAtMs > now
+}
+
+function peerKey(peer: Peer): string {
+  return JSON.stringify([peer.deviceServiceId, peer.enrollmentEpoch, peer.routeEpoch, peer.environmentId, peer.endpoint])
+}
+
 /** One instance per signed-in enrollment and Work child. No durable or cross-account tokens. */
 export class WorkPeerRuntime {
   private snapshot = empty
+  private hosts: readonly Peer[] = []
+  private disposed = false
   private pending?: Promise<WorkPeerEnvironmentsSnapshot>
   private cache = new Map<string, z.infer<typeof exchange>>()
   private forceExchange = false
@@ -23,11 +36,36 @@ export class WorkPeerRuntime {
 
   constructor(
     private readonly deviceServiceId: string,
-    private readonly current: () => boolean,
+    private readonly isCurrent: () => boolean,
     private readonly call: PeerCall,
     private readonly request: typeof fetch = fetch,
     private readonly now: () => number = Date.now
   ) {}
+
+  private current(): boolean {
+    return !this.disposed && this.isCurrent()
+  }
+
+  dispose(): void {
+    this.disposed = true
+    this.clear()
+  }
+
+  private clear(): void {
+    this.hosts = []
+    this.cache.clear()
+    this.snapshot = empty
+  }
+
+  isAllowedPeerUrl(url: string): boolean {
+    const origin = securePeerOrigin(url)
+
+    if (!origin || !this.current()) {return false}
+    // A consumed bootstrap token can expire while the authenticated peer session is still live.
+    const now = this.now()
+
+    return this.hosts.some(host => host.endpoint === origin && liveHost(host, now) && this.cache.has(peerKey(host)))
+  }
 
   get(): Promise<WorkPeerEnvironmentsSnapshot> {
     if (!this.current()) {return Promise.resolve(empty)}
@@ -48,8 +86,7 @@ export class WorkPeerRuntime {
     this.forceExchange ||= force
     this.pending ??= this.discover().catch(() => {
       // Includes 400/404 during a staggered rollout. Never retain credentials on a failed read.
-      this.cache.clear()
-      this.snapshot = empty
+      this.clear()
       this.readAt = this.now()
 
       return empty
@@ -65,6 +102,8 @@ export class WorkPeerRuntime {
     const directory = await readPeers(this.call, this.deviceServiceId)
 
     if (!this.current()) {return empty}
+    // Revoke missing hosts immediately, even while another peer's exchange is pending.
+    this.hosts = directory.peers
     const next = new Map<string, z.infer<typeof exchange>>()
     const forced = this.forceExchange
     let peers = await Promise.all(directory.peers.map(peer => this.resolve(peer, next, forced)))
@@ -100,10 +139,9 @@ export class WorkPeerRuntime {
 
     if (livenessState === 'sleeping' || livenessState === 'offline') {return inactive(livenessState)}
 
-    if (!peer.reachable || !environmentId || !peer.routeEpoch || !tunnelOrigin.safeParse(endpoint).success ||
-        !peer.expiresAtMs || peer.expiresAtMs <= this.now()) {return inactive('unavailable')}
+    if (!liveHost(peer, this.now())) {return inactive('unavailable')}
 
-    const key = JSON.stringify([id, peer.enrollmentEpoch, peer.routeEpoch, environmentId, endpoint])
+    const key = peerKey(peer)
     let token = !force && this.cache.get(key)
 
     try {

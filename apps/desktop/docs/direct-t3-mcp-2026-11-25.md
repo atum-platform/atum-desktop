@@ -193,3 +193,25 @@ heartbeat, disconnect and reconnect, owner-view request attribution for unlink
 and Turn on, revocation, shared cooldown and concurrent floor reads. Installed acceptance still needs
 the affected Mac to start with its existing store and confirm both picker
 entries and quiet floor logs.
+
+### Personal Work machine picker requests
+
+On Desktop 0.20.84, both Macs could discover each other, but the guest's
+loopback request policy blocked connections to the advertised tunnels.
+For REQ-WORK-CODE-MACHINE-PICKER-01, Electron now checks each non-frame HTTPS
+or WSS request against the current personal Work child and account. The host
+and port must match a live entry from `work_desktop_peers_read` with a
+successful exchange for that enrollment, route and environment. Main updates
+this state before returning discovery or manual refresh results to the guest.
+The host lease determines how long the origin remains eligible after the
+one-use bootstrap token expires.
+
+A directory refresh removes missing hosts before waiting for exchanges.
+Failed reads clear the cache. Disconnect, unlink, sign-out and account changes
+discard the old runtime. Company Work has a separate binding. Navigation stays
+on loopback and only local owner POSTs can change Connect intent. Popups,
+downloads, permissions and nested webviews remain denied.
+
+The focused Electron suites exercise first use, refresh, lease expiry, owner
+changes and the guest policy. Installed acceptance still needs a connection
+in each direction, including a manual refresh and a working peer WebSocket.

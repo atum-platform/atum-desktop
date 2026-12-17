@@ -1572,6 +1572,7 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
     peerSession = undefined
 
     if (previous) {
+      previous.runtime.dispose()
       peerClear = Promise.all([peerClear, previous.stop(bearer)]).then(() => undefined).catch(() => undefined)
     }
 
@@ -1897,6 +1898,13 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
     // The Matrix window's material (window.ts): Work's shell sheet tints over the same vibrancy.
     shellMaterial: matrixWindowVibrancy() ?? 'opaque',
     sessionFromPartition: deps.sessionFromPartition,
+    isAllowedPeerRequest: (running, url) => {
+      // current() is the personal child only. Never create or refresh a session from webRequest.
+      const session = peerSession
+
+      return !!session && host.current() === running && running.accountKey === session.accountKey &&
+        session.runtime.isAllowedPeerUrl(url)
+    },
     onConnectUnlink: running => {
       const bound = account()
       const device = deps.deviceServiceId()

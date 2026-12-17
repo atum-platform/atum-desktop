@@ -38,6 +38,68 @@ function setup() {
 }
 
 describe('peer discovery and exchange', () => {
+  it('admits only the live exchanged host as soon as discovery resolves, until host expiry', async () => {
+    const { runtime, state } = setup()
+    const url = peer.endpoint + '/.well-known/t3/environment'
+    const socket = 'wss://mac.trycloudflare.com:443/ws'
+
+    expect(runtime.isAllowedPeerUrl(url)).toBe(false)
+    await runtime.get()
+    expect(runtime.isAllowedPeerUrl(url)).toBe(true)
+    expect(runtime.isAllowedPeerUrl(socket)).toBe(true)
+
+    for (const denied of [
+      'http://mac.trycloudflare.com', 'ws://mac.trycloudflare.com', 'https://mac.trycloudflare.com:444',
+      'https://sibling.trycloudflare.com', 'https://mac.trycloudflare.com.example.org',
+      'wss://user:pass' + '@mac.trycloudflare.com', 'invalid'
+    ]) {
+      expect(runtime.isAllowedPeerUrl(denied)).toBe(false)
+    }
+
+    state.now = bootstrap.expiresAtMs
+    expect(runtime.isAllowedPeerUrl(socket)).toBe(true)
+    state.now = peer.expiresAtMs!
+    expect(runtime.isAllowedPeerUrl(socket)).toBe(false)
+    state.now++
+    expect(runtime.isAllowedPeerUrl(url)).toBe(false)
+  })
+
+  it('revokes a missing host before a slow new exchange and admits the replacement on refresh', async () => {
+    const { runtime, state, request, call } = setup()
+    const endpoint = 'https://other.atumplatform.com'
+    await runtime.get()
+    state.peers = [{ ...peer, endpoint }]
+    call.mockResolvedValueOnce({ revision: 13, peers: state.peers }).mockResolvedValueOnce({ ...minted, endpoint })
+    let finish!: (response: Response) => void
+    request.mockImplementationOnce(() => new Promise(resolve => {finish = resolve}))
+    const refresh = runtime.refresh(true)
+    await vi.waitFor(() => expect(finish).toBeDefined())
+    expect(runtime.isAllowedPeerUrl(peer.endpoint!)).toBe(false)
+    expect(runtime.isAllowedPeerUrl(endpoint)).toBe(false)
+    finish(Response.json(bootstrap))
+    await refresh
+    expect(runtime.isAllowedPeerUrl(endpoint)).toBe(true)
+    state.peers = []
+    await runtime.refresh()
+    expect(runtime.isAllowedPeerUrl(endpoint)).toBe(false)
+  })
+
+  it('fences an inactive owner immediately and cannot repopulate a disposed runtime', async () => {
+    const { runtime, state, request } = setup()
+    await runtime.get()
+    state.current = false
+    expect(runtime.isAllowedPeerUrl(peer.endpoint!)).toBe(false)
+    state.current = true
+    request.mockImplementationOnce(async () => {
+      runtime.dispose()
+
+      return Response.json(bootstrap)
+    })
+    expect(await runtime.refresh(true)).toEqual(empty)
+    expect(runtime.isAllowedPeerUrl(peer.endpoint!)).toBe(false)
+    expect(await runtime.get()).toEqual(empty)
+  })
+
   it('uses owner device-services auth only for discovery and mint and forwards just the assertion to the peer', async () => {
     const endpoint = 'https://api.atumplatform.com/api/matrix/v1/device-services'
 
@@ -118,6 +180,7 @@ describe('peer discovery and exchange', () => {
     await runtime.get()
     call.mockRejectedValueOnce(Object.assign(new Error(), { status }))
     expect(await runtime.refresh()).toEqual(empty)
+    expect(runtime.isAllowedPeerUrl(peer.endpoint!)).toBe(false)
     expect((await runtime.refresh()).peers[0].status).toBe('ready')
   })
 
@@ -132,6 +195,7 @@ describe('peer discovery and exchange', () => {
     ]
     expect((await runtime.get()).peers.map(p => p.status)).toEqual(['sleeping', 'offline', 'unavailable', 'unavailable'])
     expect(call).toHaveBeenCalledTimes(1)
+    expect(runtime.isAllowedPeerUrl(peer.endpoint!)).toBe(false)
   })
 
   it.each(['http://mac.atumplatform.com', 'https://mac.atumplatform.com/', 'https://mac.atumplatform.com:443',

@@ -31,6 +31,7 @@ import * as sidecarProcess from '../work/sidecar/process'
 import type { WorkIncarnation } from '../work/sidecar/process'
 import { createKeychainSecretStore } from '../work/sidecar/secret-store'
 import { WorkT3McpPublication } from '../work/sidecar/t3-mcp'
+import * as workSurface from '../work/surface'
 import * as modelDefault from '../work/surface/model-default'
 import { WorkPlanFacts } from '../work/surface/plan-facts'
 import * as providerConfig from '../work/surface/provider-config'
@@ -3190,6 +3191,15 @@ describe('createMatrixWork', () => {
 
     it('heals lost Connect config at startup, publishes MCP and peer, and respects Disconnect this Mac', async () => {
       const environmentId = '67000000-0000-4000-8000-0000000000e1'
+      const guest = vi.spyOn(workSurface, 'createWorkGuestHost')
+
+      const remote = {
+        deviceServiceId: '67000000-0000-4000-8000-0000000000d2', displayName: 'Other Mac',
+        enrollmentEpoch: 1, routeEpoch: 2, livenessState: 'online', lastSeenAt: null, reachable: true,
+        endpoint: 'https://remote.atumplatform.com', environmentId: '67000000-0000-4000-8000-0000000000e2',
+        expiresAtMs: Date.now() + 300_000
+      }
+
       const realFetch = globalThis.fetch
       const releasedAccounts: string[] = []
       const operations: string[] = []
@@ -3199,6 +3209,10 @@ describe('createMatrixWork', () => {
 
       const mockFetch = vi.fn<typeof fetch>(async (input, init) => {
         const url = String(input)
+
+        if (url === remote.endpoint + '/api/atum/desktop-peer/exchange') {
+          return Response.json({ bootstrapToken: 'fixture', environmentId: remote.environmentId, expiresAtMs: Date.now() + 60_000 })
+        }
 
         if (url === 'http://127.0.0.1:34319/.well-known/t3/environment') {return Response.json({ environmentId })}
 
@@ -3259,7 +3273,15 @@ describe('createMatrixWork', () => {
 
         if (op === 'work_desktop_peer_host_clear') {return Response.json({ ok: true, cleared: true })}
 
-        if (op === 'work_desktop_peers_read') {return Response.json({ revision: 0, peers: [] })}
+        if (op === 'work_desktop_peers_read') {return Response.json({ revision: 1, peers: [remote] })}
+
+        if (op === 'work_desktop_peer_assertion_mint') {
+          return Response.json({
+            assertion: 'header.payload.signature', endpoint: remote.endpoint, environmentId: remote.environmentId,
+            targetDeviceServiceId: remote.deviceServiceId, targetEnrollmentEpoch: remote.enrollmentEpoch,
+            targetRouteEpoch: remote.routeEpoch, expiresAt: Date.now() + 60_000
+          })
+        }
 
         return Response.json({ ok: true })
       })
@@ -3319,13 +3341,24 @@ describe('createMatrixWork', () => {
 
       try {
         await work.activate()
+        const allowed = guest.mock.calls[0][0].isAllowedPeerRequest!
+
         await vi.waitFor(() => {
+          expect(allowed(liveIncarnation!, remote.endpoint)).toBe(true)
           expect(linkOwner?.holders(accountKey)).toEqual(['mcp', 'peer'])
           expect(operations.filter(op => op === 'POST relay-config')).toHaveLength(1)
           expect(operations).toContain('work_t3_mcp_set')
           expect(operations).toContain('work_desktop_peer_host_set')
           expect(operations).toContain('work_heartbeat')
         })
+
+        expect(allowed({ ...liveIncarnation! }, remote.endpoint)).toBe(false)
+        expect(allowed({ ...liveIncarnation!, accountKey: 'company:other' }, remote.endpoint)).toBe(false)
+        vi.spyOn(WorkHost.prototype, 'companyCustodyLocked').mockReturnValueOnce(true)
+        expect(allowed(liveIncarnation!, remote.endpoint)).toBe(false)
+        vi.spyOn(deps, 'scope').mockReturnValueOnce({ accountKey: 'b'.repeat(64), generation: 2 })
+        expect(allowed(liveIncarnation!, remote.endpoint)).toBe(false)
+        expect(allowed(liveIncarnation!, remote.endpoint)).toBe(true)
 
         // A later config loss may get the same hostname before either cached
         // publication expires. Both rows still need a fresh acknowledgement.
@@ -3340,6 +3373,7 @@ describe('createMatrixWork', () => {
 
         // "Disconnect this Mac" turns plan reporting off. The Mac must leave the peer directory and drop its tunnel.
         await work.setMacPlanFactsEnabled(deps.deviceServiceId()!, false)
+        expect(allowed(liveIncarnation!, remote.endpoint)).toBe(false)
         expect(new WorkPlanFacts(account.root).enabled()).toBe(false)
         expect(operations).toContain('work_t3_mcp_clear')
         expect(linkState.linked).toBe(false)
@@ -3360,11 +3394,14 @@ describe('createMatrixWork', () => {
         // Reconnecting publishes again.
         await work.setMacPlanFactsEnabled(deps.deviceServiceId()!, true)
         await vi.waitFor(() => {
+          expect(allowed(liveIncarnation!, remote.endpoint)).toBe(true)
           expect(linkOwner!.holders(accountKey)).toEqual(['mcp', 'peer'])
           expect(operations).toContain('POST relay-config')
           expect(operations).toContain('work_t3_mcp_set')
           expect(operations).toContain('work_desktop_peer_host_set')
         })
+        work.beginSignOut()
+        expect(allowed(liveIncarnation!, remote.endpoint)).toBe(false)
       } finally {
         vi.unstubAllGlobals()
         await work.quit().catch(() => undefined)
