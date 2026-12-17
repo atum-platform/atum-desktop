@@ -32,6 +32,7 @@ export interface ManagedLinkAcquireTarget {
   assertion(): Promise<string>
   current(): boolean
   signal: AbortSignal
+  tunnelUnavailable?(): void
   disconnect?(reason?: ConnectDisconnectReason): Promise<void>
 }
 
@@ -88,7 +89,13 @@ export class WorkManagedLinkOwner {
       this.isHeld(accountKey) ||
       this.everLinkedByAccount.has(accountKey)
     let attemptedLink = false
+    let disconnected = false
     let acquired = false
+
+    const backOff = () => {
+      const cooldown = retry ? Math.min(retry.delay * 2, MAX_LINK_RETRY_MS) : FIRST_LINK_RETRY_MS
+      this.linkRetry = { accountKey, delay: cooldown, at: this.now() + cooldown }
+    }
 
     this.incrementPending(accountKey, consumer)
 
@@ -101,6 +108,19 @@ export class WorkManagedLinkOwner {
           assertion,
           signal,
           current,
+          canRepairTunnel: () => {
+            // Only MCP repairs a previously managed connector. Phone and company
+            // consumers must not provision another tunnel while it is restarting.
+            if (consumer !== 'mcp' || !previouslyLinked || !current() || signal.aborted) {return false}
+
+            target.tunnelUnavailable?.()
+
+            if (retry && this.now() < retry.at) {return false}
+
+            backOff()
+
+            return true
+          },
           canLink: () => {
             attemptedLink =
               !previouslyLinked &&
@@ -119,6 +139,8 @@ export class WorkManagedLinkOwner {
             if (!current()) {
               return
             }
+
+            disconnected = true
 
             const isRealUnlink =
               reason === 'revoked' ||
@@ -153,8 +175,7 @@ export class WorkManagedLinkOwner {
           }
 
           if (wait === undefined) {
-            const cooldown = retry ? Math.min(retry.delay * 2, MAX_LINK_RETRY_MS) : FIRST_LINK_RETRY_MS
-            this.linkRetry = { accountKey, delay: cooldown, at: this.now() + cooldown }
+            backOff()
             throw error
           }
 
@@ -177,7 +198,9 @@ export class WorkManagedLinkOwner {
         this.getConsumerHoldEpoch(accountKey, consumer) !== startHoldEpoch
 
       if (!connectUrl || !current() || signal.aborted || released) {
-        if (!connectUrl && current() && !signal.aborted && !released && !supersededByNewerHold) {
+        // A missing hostname during sleep or network loss is not a release. Dropping
+        // the last holder here would POST /unlink and erase native link intent.
+        if (disconnected && current() && !signal.aborted && !released && !supersededByNewerHold) {
           const hadHolder = this.isHeld(accountKey, consumer)
           this.removeHolder(accountKey, consumer)
 

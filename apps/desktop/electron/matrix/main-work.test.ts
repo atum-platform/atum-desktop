@@ -191,7 +191,7 @@ describe('createMatrixWork', () => {
       resources,
       workPreload,
       safeStorage: { isEncryptionAvailable: () => true, encryptString: (value: string) => Buffer.from(value), decryptString: (value: Buffer) => value.toString() } as never,
-      ui: () => ({ isDestroyed: () => false }) as never,
+      ui: () => ({ isDestroyed: () => false, isFocused: () => true }) as never,
       ipcMain: { handle: (channel: string, handler: never) => void handlers.set(channel, handler) },
       requireUi: () => undefined,
       sessionFromPartition: () => ({ clearStorageData: async () => {}, clearCache: async () => {}, clearAuthCache: async () => {} }) as never,
@@ -522,6 +522,37 @@ describe('createMatrixWork', () => {
         personalFloor: { routeEpoch: 7, minimumAcceptanceEpoch: 8, drainRequired: true, freshAcceptanceRequired: true }
       })
       expect(start).not.toHaveBeenCalled()
+    } finally {
+      await work.quit()
+    }
+  })
+
+  it('logs one floor warning per outage across repeated activations and rearms after a successful read', async () => {
+    let status = 503
+
+    const { work, logs } = build({
+      companyWorkFetch: async (_url, options) => status === 200
+        ? Response.json({
+            deviceServiceId: JSON.parse(String(options?.body)).deviceServiceId, routeEpoch: 1,
+            minimumAcceptanceEpoch: null, companyHost: false, cutoffPending: false, acceptance: 'none'
+          })
+        : new Response(null, { status })
+    })
+
+    const warnings = () => logs.filter(line => line === '[atum-work] floor_read_failed')
+
+    try {
+      await work.activate()
+      await work.activate()
+      expect(warnings()).toHaveLength(1)
+      status = 200
+      await work.activate()
+      status = 404
+      await work.activate()
+      expect(warnings()).toHaveLength(1)
+      status = 503
+      await work.activate()
+      expect(warnings()).toHaveLength(2)
     } finally {
       await work.quit()
     }
@@ -987,7 +1018,8 @@ describe('createMatrixWork', () => {
   })
 
   it('P1-4: never advertises online on wake with missing/failed probe, emits online only after fresh passing probe, and serializes suspend after in-flight online', async () => {
-    const { work, deps, bootstrapEvents } = build({}, true)
+    let userActive = true
+    const { work, deps, bootstrapEvents } = build({ userActive: () => userActive }, true)
     const incarnation: WorkIncarnation = {
       id: 'heartbeat-incarnation',
       accountKey: 'a'.repeat(64),
@@ -1016,6 +1048,10 @@ describe('createMatrixWork', () => {
         routeEpoch: number
         tunnelState?: string
         avgRttMs?: number
+      }
+
+      if (body.operation === 'work_selection_read') {
+        return Response.json({ revision: 0, selection: null })
       }
 
       if (body.operation === 'work_heartbeat' && body.tunnelState) {
@@ -1129,7 +1165,37 @@ describe('createMatrixWork', () => {
       expect(work.isHeartbeatOnline(deps.deviceServiceId())).toBe(false)
       // Confirm the ordering of the tail writes: the in-flight online completed BEFORE sleeping was sent.
       expect(heartbeats.slice(-2).map(row => row.tunnelState)).toEqual(['online', 'sleeping'])
-      expect(refreshMcp).toHaveBeenCalled()
+
+      // A network edge and a background renderer read during DarkWake are not a user resume.
+      userActive = false
+      refreshMcp.mockClear()
+      work.networkOnline()
+      await read()
+      expect(refreshMcp).not.toHaveBeenCalled()
+      expect(work.isHeartbeatOnline()).toBe(false)
+      userActive = true
+
+      // Missed resume: focus/macOS reopen, a foreground status read or Wi-Fi returning
+      // must each recover immediately, even if publication was withdrawn while asleep.
+      const picker = () => handlers.get(MATRIX_WORK_IPC.request)!({}, {
+        kind: 'readAgentPlans', principal: '67000000-0000-4000-8000-0000000000b1'
+      })
+
+      for (const signal of [() => work.activity(), read, picker, () => work.networkOnline()]) {
+        refreshMcp.mockClear()
+        isPublished.mockReturnValue(false)
+        refreshMcp.mockImplementationOnce(async () => {
+          isPublished.mockReturnValue(true)
+          probeState = { ok: true, rttMs: 23, at: Date.now() }
+        })
+        await signal()
+        work.activity()
+        await vi.waitFor(() => expect(work.isHeartbeatOnline()).toBe(true))
+        expect(heartbeats.at(-1)).toMatchObject({ tunnelState: 'online', avgRttMs: 23 })
+        expect(refreshMcp).toHaveBeenCalledOnce()
+        work.suspend()
+        await vi.waitFor(() => expect(heartbeats.at(-1)?.tunnelState).toBe('sleeping'))
+      }
     } finally {
       releaseSlowOnline?.()
       vi.unstubAllGlobals()

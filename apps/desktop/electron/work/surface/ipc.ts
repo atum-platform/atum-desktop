@@ -52,7 +52,8 @@ export function registerMatrixWorkIpc(
     | 'notifyPetChanged'
   >,
   requireUi: (event: IpcMainInvokeEvent) => void,
-  providerUpdates?: MatrixWorkProviderUpdates
+  providerUpdates?: MatrixWorkProviderUpdates,
+  onActivity?: () => void
 ): void {
   ipc.handle(MATRIX_WORK_IPC.request, async (event, value: unknown) => {
     requireUi(event)
@@ -60,6 +61,11 @@ export function registerMatrixWorkIpc(
 
     if (!request) {
       throw new Error('matrix_work_request_invalid')
+    }
+
+    if (request.kind === 'read' || request.kind === 'readAgentPlans' || request.kind === 'readLocalPlans' ||
+        request.kind === 'readConnections' || request.kind === 'open') {
+      onActivity?.()
     }
 
     switch (request.kind) {

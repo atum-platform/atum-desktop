@@ -118,3 +118,33 @@ the lockfile's Vitest 4.1.12 with one worker. The tests ran from a scratch
 copy on the internal disk after the external-volume install stalled.
 The changed source and test files were compared byte for byte before testing.
 Targeted ESLint and `git diff --check` passed.
+
+## December 17, 2026 · Mac wake and picker recovery
+
+REQ-MODEL-PICKER-LOCAL-MAC-STALE-UNAVAILABLE-01. The picker could keep
+showing this Mac as unavailable after a missed resume even while its plan
+facts were fresh. A late suspend suppressed heartbeats, and losing the last
+managed-link holder during hostname assignment could invoke native unlink.
+
+Electron focus and macOS activation now use the same Work recovery path as
+resume. Foreground Work and picker reads and a network-online edge can also
+clear a stale suspend when Electron reports recent user activity. A burst
+of reads shares the probe. Only a verified, acknowledged publication can
+send an online heartbeat. The acknowledgement refreshes model bootstrap.
+
+If the native managed link remains enabled but the connector has no hostname
+after the existing grace period, MCP keeps its hold and retries through the
+native Connect proof and relay-config flow. Failed repairs back off from two
+to thirty minutes. The existing encrypted credential becomes pending until
+discovery and publication succeed again. A previously linked home reporting
+an unlink, a revoked link, or a disabled tunnel does not authorize repair.
+If an older build already erased the link, native state cannot distinguish
+that from an owner unlink. The existing explicit Work off/on action allows
+setup again.
+
+Account updates repeatedly invoke activation. Personal floor checks still
+run before startup, with one warning per enrollment per continuous failure.
+Regression coverage in `main-work.test.ts` and `t3-mcp.test.ts` exercises
+missed resume, background wake, cooldown, republishing and concurrent unlink.
+Installed acceptance still needs a sleep and wake cycle with Wi-Fi returning
+late, followed by a picker check and a successful relay turn on this Mac.

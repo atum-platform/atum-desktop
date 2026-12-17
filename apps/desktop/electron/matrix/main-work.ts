@@ -271,6 +271,8 @@ export interface MatrixWorkDeps {
   ): void
   /** `net.isOnline()`: background AI plan updates wait while the Mac is offline. */
   online?(): boolean
+  /** Recent foreground use distinguishes an awake session from background macOS DarkWake. */
+  userActive?(): boolean
   desktopUpdate?(): WorkDesktopUpdateHandler | undefined
   plannedUpdate?: { work: StagedWorkUpdate | null; selection?: WorkUpdateSelection }
   /** Override `ATUM_WORK_BOOTSTRAP_V2` check for headless Work startup (`surface.ts`). */
@@ -318,6 +320,8 @@ export interface MatrixWork {
   suspend(): void
   /** `powerMonitor` resume/unlock-screen: clear sleep state, reset tunnel backoff, re-probe & heartbeat immediately. */
   wake(): void
+  /** Foreground activity can be the first evidence of a missed resume. */
+  activity(): void
   /** Network transitioned online: reset tunnel backoff, re-probe & emit online heartbeat if awake. */
   networkOnline(): void
   /** Native SSH tunnel transitioned to ready/recovered: reset backoff, re-probe & refresh liveness immediately. */
@@ -971,7 +975,7 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
       modelKeys.forget()
       closeConnector()
       void host.stop().catch(() => deps.log('[atum-work] floor_stop_failed'))
-      void companyWorkRuntime.readPersonalFloor().catch(() => deps.log('[atum-work] floor_read_failed'))
+      void readPersonalFloor()
     },
     bearer: async request => {
       if (explicitBearer && !request?.forceRefresh) {
@@ -1092,14 +1096,14 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
     const endpoint = deps.deviceServicesEndpoint()
 
     // Direct loopback desktopBootstrapToken (Work 0.1.31+) or paired owner cookie (Work 0.1.30).
-    if (!running || !canAuthIncarnation(running) || !active || !scope || !deviceServiceId || !endpoint ||
+    if (sleeping || deps.online?.() === false || !running || !canAuthIncarnation(running) || !active || !scope || !deviceServiceId || !endpoint ||
         workStopping || !host.enabled() || revokedDevices.has(deviceServiceId) ||
         running.accountKey !== scope.accountKey || running.generation !== scope.generation) {return}
 
     const current = () => {
       const present = deps.scope()
 
-      return Boolean(mcpTimer) && !deps.closing() && host.current() === running &&
+      return Boolean(mcpTimer) && !sleeping && !workStopping && !deps.closing() && host.current() === running &&
         present?.accountKey === scope.accountKey && present.generation === scope.generation &&
         deps.deviceServiceId() === deviceServiceId && !revokedDevices.has(deviceServiceId)
     }
@@ -1156,6 +1160,8 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
       const nowKey = t3Mcp.publicationKey(store, deviceServiceId)
       const nowPublished = nowKey !== undefined
       const firstSettle = current() && publicationSettled !== running
+
+      if (current() && !nowPublished) {clearAcknowledgedHeartbeat()}
       const heartbeat = current() && nowPublished && !sleeping ? sendWorkHeartbeat() : undefined
 
       // Invalidate whenever the publication changed, including a record dropped and re-made within this one refresh
@@ -1217,7 +1223,7 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
     if (workStopping || deps.closing()) {return}
     mcpTimer ??= setInterval(refreshWorkPublication, 60_000).unref()
     heartbeatTimer ??= setInterval(() => {
-      void sendWorkHeartbeat()
+      if (!sleeping) {void sendWorkHeartbeat()}
     }, WORK_HEARTBEAT_INTERVAL_MS).unref()
   }
 
@@ -1812,6 +1818,8 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
   registerMatrixWorkIpc(deps.ipcMain, surface, deps.requireUi, {
     snapshot: () => providerUpdates.snapshot(),
     act: (action, plan) => providerUpdates.act(action, plan)
+  }, () => {
+    if (deps.ui()?.isFocused() && deps.userActive?.() !== false) {activity()}
   })
 
   const launchCompanyWorkChild = deps.companyWorkLaunchRuntime ?? startCompanyWorkRuntime
@@ -2133,6 +2141,30 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
     }
   })
 
+  // Account projections repeatedly activate the same scope. Keep checking the authoritative
+  // floor, but report a failed read just once until this enrollment recovers.
+  let failedFloorKey: string | undefined
+
+  const readPersonalFloor = async () => {
+    const bound = account()
+    const device = deps.deviceServiceId()
+    const epoch = deps.deviceEnrollmentEpoch()
+
+    if (!bound || !device || !epoch || revokedDevices.has(device) || !deps.deviceServicesEndpoint()) {return}
+    const key = JSON.stringify([bound.key, bound.generation, device, epoch])
+
+    try {
+      await companyWorkRuntime.readPersonalFloor()
+
+      if (failedFloorKey === key) {failedFloorKey = undefined}
+    } catch (error) {
+      // Older servers may not expose this route. Retain the last known floor.
+      if (error?.status === 404 || error?.status === 400 || failedFloorKey === key) {return}
+      failedFloorKey = key
+      deps.log('[atum-work] floor_read_failed')
+    }
+  }
+
   const parts = (bound: WorkAccount): WorkSurfaceParts => {
     const options = () => {
       const endpoint = deps.deviceServicesEndpoint()
@@ -2444,6 +2476,59 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
     return fence.done
   }
 
+  const isHeartbeatOnline = (deviceServiceId = deps.deviceServiceId()): boolean => {
+    if (sleeping || workStopping || deps.closing()) {return false}
+    const active = account()
+
+    if (!active || !deviceServiceId || deviceServiceId !== deps.deviceServiceId() || revokedDevices.has(deviceServiceId)) {return false}
+    const heartbeatKey = JSON.stringify([active.key, active.generation, deviceServiceId, deps.deviceEnrollmentEpoch()])
+
+    const probe = t3Mcp.lastTunnelProbe(deviceServiceId)
+    const now = Date.now()
+
+    return lastAcknowledgedHeartbeat?.key === heartbeatKey && lastAcknowledgedHeartbeat.state === 'online' &&
+      now - lastAcknowledgedHeartbeat.at < FLEET_PRESENCE_ONLINE_WINDOW_MS &&
+      probe?.ok === true && now - probe.at < FLEET_PRESENCE_ONLINE_WINDOW_MS &&
+      host.enabled() && Boolean(host.current()) && t3Mcp.isPublished(mcpStore(active), deviceServiceId)
+  }
+
+  let lastActivityProbe = -Infinity
+
+  const recoverLiveness = (wake: boolean) => {
+    if (deps.closing()) {return}
+    sleeping = false
+
+    if (workStopping) {return}
+    lastActivityProbe = Date.now()
+    clearAcknowledgedHeartbeat()
+    t3Mcp.resetBackoff(account()?.key)
+    activeRelay?.invalidate()
+    // Only a verified publication can send online, even if the wake beat Wi-Fi.
+    refreshWorkPublication()
+
+    if (phoneRuntime.isActive() && phoneRuntime.hostStatement.current()) {
+      void phoneRuntime.notifyChanged('endpoint').catch(() => undefined)
+    }
+
+    if (wake) {surface.planStatusChanged('wake')}
+  }
+
+  const activity = () => {
+    if (sleeping) {return recoverLiveness(true)}
+
+    // Focus, activation and picker reads often arrive together. Don't reset a failed
+    // link's retry budget or cancel a probe already underway on each UI read.
+    if (workStopping || deps.closing() || !mcpTimer || deps.online?.() === false ||
+        Date.now() - lastActivityProbe < WORK_HEARTBEAT_INTERVAL_MS || isHeartbeatOnline()) {return}
+
+    const active = account()
+    const device = deps.deviceServiceId()
+
+    if (!active || !device || t3Mcp.isRefreshing(active.key, device)) {return}
+    lastActivityProbe = Date.now()
+    refreshWorkPublication()
+  }
+
   return {
     allowGuestAttach: guestHost.allowAttach,
     hasRuntime: () => process.platform === 'darwin' && process.arch === 'arm64' && runtimeStaged(),
@@ -2536,10 +2621,7 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
 
       if (account() && sameScope(currentScope)) {
         await companyWorkRuntime.recoverOnStartup()
-        await companyWorkRuntime.readPersonalFloor().catch(error => {
-          // Unit 2 may not yet be installed. Keep the last known floor across missing routes.
-          if (error?.status !== 404 && error?.status !== 400) {deps.log('[atum-work] floor_read_failed')}
-        })
+        await readPersonalFloor()
       }
 
       await lifecycle.activate()
@@ -2674,66 +2756,24 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
       t3Mcp.resetBackoff(active?.key)
       void sendWorkHeartbeat('sleeping')
     },
-    wake: () => {
-      sleeping = false
-      const active = account()
-      clearAcknowledgedHeartbeat()
-      t3Mcp.resetBackoff(active?.key)
-      activeRelay?.invalidate()
-      // Re-probe tunnel first; `refreshT3Mcp` emits `online` only after a fresh probe succeeds.
-      refreshWorkPublication()
-      if (phoneRuntime.isActive() && phoneRuntime.hostStatement.current()) {
-        void phoneRuntime.notifyChanged('endpoint').catch(() => undefined)
-      }
-      surface.planStatusChanged('wake')
-    },
+    wake: () => recoverLiveness(true),
+    activity,
     networkOnline: () => {
-      if (sleeping || deps.closing()) {return}
+      if (deps.closing() || (sleeping && deps.userActive?.() === false)) {return}
       providerUpdates.networkOnline()
-      const active = account()
-      clearAcknowledgedHeartbeat()
-      t3Mcp.resetBackoff(active?.key)
-      activeRelay?.invalidate()
-      // Re-probe tunnel first; `refreshT3Mcp` emits `online` only after a fresh probe succeeds.
-      refreshWorkPublication()
-      if (phoneRuntime.isActive() && phoneRuntime.hostStatement.current()) {
-        void phoneRuntime.notifyChanged('endpoint').catch(() => undefined)
-      }
+      recoverLiveness(sleeping)
     },
     tunnelReady: deviceServiceId => {
       if (sleeping || workStopping || deps.closing()) {return}
-      const active = account()
       const activeDeviceId = deps.deviceServiceId()
 
-      if (!active || !activeDeviceId || (deviceServiceId && deviceServiceId !== activeDeviceId) || revokedDevices.has(activeDeviceId)) {
+      if (!account() || !activeDeviceId || (deviceServiceId && deviceServiceId !== activeDeviceId) || revokedDevices.has(activeDeviceId)) {
         return
       }
 
-      clearAcknowledgedHeartbeat()
-      t3Mcp.resetBackoff(active.key)
-      activeRelay?.invalidate()
-      // Re-probe tunnel immediately; `refreshT3Mcp` emits `online` once the fresh probe succeeds,
-      // which invalidates & refreshes `model-bootstrap` and pushes `bootstrapUpdated`.
-      refreshWorkPublication()
-      if (phoneRuntime.isActive() && phoneRuntime.hostStatement.current()) {
-        void phoneRuntime.notifyChanged('endpoint').catch(() => undefined)
-      }
+      recoverLiveness(false)
     },
-    isHeartbeatOnline: (deviceServiceId = deps.deviceServiceId()): boolean => {
-      if (sleeping || workStopping || deps.closing()) {return false}
-      const active = account()
-
-      if (!active || !deviceServiceId || deviceServiceId !== deps.deviceServiceId() || revokedDevices.has(deviceServiceId)) {return false}
-      const heartbeatKey = JSON.stringify([active.key, active.generation, deviceServiceId, deps.deviceEnrollmentEpoch()])
-
-      const probe = t3Mcp.lastTunnelProbe(deviceServiceId)
-      const now = Date.now()
-
-      return lastAcknowledgedHeartbeat?.key === heartbeatKey && lastAcknowledgedHeartbeat.state === 'online' &&
-        now - lastAcknowledgedHeartbeat.at < FLEET_PRESENCE_ONLINE_WINDOW_MS &&
-        probe?.ok === true && now - probe.at < FLEET_PRESENCE_ONLINE_WINDOW_MS &&
-        host.enabled() && Boolean(host.current()) && t3Mcp.isPublished(mcpStore(active), deviceServiceId)
-    },
+    isHeartbeatOnline,
     async setMacPlanFactsEnabled(deviceServiceId, enabled) {
       const bound = account()
 

@@ -36,6 +36,7 @@ const bearer = (n: number) => `${Buffer.from(JSON.stringify({ kind: 'session', s
 
 function fixture() {
   const state = {
+    missingHostname: false, managedTunnelActive: true, linkRevoked: false,
     connectOrigin: CONNECT, linked: true, linkableHere: false, relayUnavailable: false, linkResponseLost: false,
     badState: false, approvalDenied: false, registrationOrigin: undefined as string | undefined, probeUnavailable: false,
     metadataFailures: [] as number[], probeFailures: [] as number[],
@@ -83,7 +84,11 @@ function fixture() {
           credential: 'pairing-fixture', access: 'full-access'
         })
       case '/api/connect/link-state':
-        return Response.json({ linked: state.linked, linkableHere: state.linkableHere, tunnelHostname: new URL(state.connectOrigin).hostname })
+        return Response.json({
+          linked: state.linked, linkableHere: state.linkableHere, linkRevoked: state.linkRevoked,
+          managedTunnelActive: state.linked && state.managedTunnelActive,
+          tunnelHostname: state.missingHostname ? undefined : new URL(state.connectOrigin).hostname
+        })
       case '/.well-known/t3/environment':
         return Response.json({ environmentId: 'env-fixture' })
       case '/v1/client/environment-link-challenges':
@@ -99,6 +104,7 @@ function fixture() {
         })
       case '/api/connect/relay-config':
         state.linked = true
+        state.missingHostname = false
         if (state.linkResponseLost) {throw new Error('lost config reply')}
 
         return Response.json({ ok: true })
@@ -555,6 +561,95 @@ it('lets an already-sent token exchange finish and sweeps its orphan if its repl
   expect(auth.revokeSession).toHaveBeenCalledExactlyOnceWith(sessionId(1))
   expect(sessions.size).toBe(0)
   expect(target.call).not.toHaveBeenCalled()
+})
+
+it('retains a stalled managed link, backs off repair and republishes after wake with a fresh probe', async () => {
+  vi.useFakeTimers()
+
+  try {
+    const { target, state, request, records, sessions } = fixture()
+    const unlink = vi.fn()
+    const publication = new WorkT3McpPublication(request, Date.now, undefined, unlink)
+    await publication.refresh(target)
+    state.missingHostname = true
+    state.relayUnavailable = true
+    publication.resetBackoff(target.accountKey)
+    const failed = expect(publication.refresh(target)).rejects.toThrow('work_connect_unavailable')
+    await vi.advanceTimersByTimeAsync(7_750)
+    await failed
+    expect(target.assertion).toHaveBeenCalledOnce()
+    expect(publication.isPublished(target.store, target.deviceServiceId)).toBe(false)
+    const coolingDown = publication.refresh(target)
+    await vi.advanceTimersByTimeAsync(7_750)
+    await coolingDown
+    expect(target.assertion).toHaveBeenCalledOnce()
+    expect(publication.isPublished(target.store, target.deviceServiceId)).toBe(false)
+    expect(publication.lastTunnelProbe(target.deviceServiceId)).toBeUndefined()
+    expect(publication.linkOwner().isHeld(target.accountKey, 'mcp')).toBe(true)
+    expect(unlink).not.toHaveBeenCalled()
+
+    state.relayUnavailable = false
+    publication.resetBackoff(target.accountKey)
+    const wake = publication.refresh(target)
+    await vi.advanceTimersByTimeAsync(7_750)
+    await wake
+    expect(records.filter(row => row.url.endsWith('/api/connect/relay-config'))).toHaveLength(1)
+    expect(target.call.mock.calls.map(([operation]) => operation)).toEqual(['work_t3_mcp_set', 'work_t3_mcp_set'])
+    expect([...sessions.keys()]).toEqual([sessionId(1)])
+    expect(publication.isPublished(target.store, target.deviceServiceId)).toBe(true)
+    expect(publication.lastTunnelProbe(target.deviceServiceId)?.ok).toBe(true)
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+it('does not apply a replacement connector if the owner unlinks during the relay exchange', async () => {
+  vi.useFakeTimers()
+
+  try {
+    const { target, state, newPublication, records } = fixture()
+    const publication = newPublication()
+    await publication.refresh(target)
+    state.missingHostname = true
+    target.assertion.mockImplementationOnce(async () => {
+      state.linked = false
+      state.linkableHere = true
+
+      return 'assertion'
+    })
+    const recovery = publication.refresh(target)
+    await vi.advanceTimersByTimeAsync(7_750)
+    await recovery
+    publication.resetBackoff(target.accountKey)
+    await publication.refresh(target)
+    expect(records.some(row => row.url.endsWith('/environment-links'))).toBe(false)
+    expect(records.some(row => row.url.endsWith('/api/connect/relay-config'))).toBe(false)
+    expect(target.call).toHaveBeenLastCalledWith('work_t3_mcp_clear', { deviceServiceId: target.deviceServiceId })
+    expect(publication.isPublished(target.store, target.deviceServiceId)).toBe(false)
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+it.each(['unlinked', 'revoked', 'disabled'])('never repairs a native %s link on wake or network recovery', async reason => {
+  const { target, state, newPublication } = fixture()
+  const publication = newPublication()
+  await publication.refresh(target)
+  state.missingHostname = true
+  state.linked = reason !== 'unlinked'
+  state.linkRevoked = reason === 'revoked'
+  state.managedTunnelActive = reason !== 'disabled'
+  state.linkableHere = true
+
+  for (const owner of [publication, newPublication()]) {
+    owner.resetBackoff(target.accountKey)
+    await owner.refresh(target)
+    expect(owner.isPublished(target.store, target.deviceServiceId)).toBe(false)
+    expect(owner.lastTunnelProbe(target.deviceServiceId)).toBeUndefined()
+  }
+
+  expect(target.assertion).not.toHaveBeenCalled()
+  expect(target.call.mock.calls.filter(([operation]) => operation === 'work_t3_mcp_set')).toHaveLength(1)
 })
 
 it('respects a native unlink across relaunch, withdraws both credentials and accepts a new opt-in', async () => {

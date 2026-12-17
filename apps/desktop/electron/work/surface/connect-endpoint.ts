@@ -16,6 +16,7 @@ interface ConnectOptions {
   signal: AbortSignal
   disconnect(reason?: ConnectDisconnectReason): Promise<void>
   canLink(): boolean
+  canRepairTunnel?(): boolean
   rememberLink(): void
 }
 
@@ -48,6 +49,21 @@ export async function ensureConnectMcpUrl(options: ConnectOptions): Promise<stri
   })
   const readState = () => json(ownerFetch, `${origin}/api/connect/link-state`, { credentials: 'include' })
   let state = await readState()
+  const wasLinked = state.linked === true
+
+  const pendingTunnel = () => state.linked === true && state.linkRevoked !== true &&
+    state.managedTunnelActive === true && !state.tunnelHostname
+
+  const waitForHostname = async () => {
+    // The native link can be committed before cloudflared supplies the hostname.
+    for (const wait of [250, 500, 1_000, 1_500, 2_000, 2_500]) {
+      if (!pendingTunnel()) {break}
+      await delay(wait, undefined, { signal })
+      state = await readState()
+    }
+  }
+
+  await waitForHostname()
 
   if (state.linkRevoked === true) {
     await options.disconnect('revoked')
@@ -55,11 +71,15 @@ export async function ensureConnectMcpUrl(options: ConnectOptions): Promise<stri
     return undefined
   }
 
-  if (state.linked === false) {
+  // A missing connector is recoverable only while Work still reports a managed link.
+  // Neither an explicit unlink nor a publish-only account authorizes tunnel setup.
+  const repairing = pendingTunnel() && options.canRepairTunnel?.()
+
+  if (state.linked === false || repairing) {
     // Distinguish a fresh unlinked home that is about to establish its managed link from an
     // unlinked/revoked home that cannot or will not re-link (so consumers like Phone do not
     // abort their own initial link acquisition before setup even starts).
-    if (state.linkableHere === false || !options.canLink()) {
+    if (!repairing && (wasLinked || state.linkableHere === false || !options.canLink())) {
       await options.disconnect('unlinked')
 
       return undefined
@@ -93,6 +113,20 @@ export async function ensureConnectMcpUrl(options: ConnectOptions): Promise<stri
 
     if (!text(proof)) {throw new Error('work_connect_invalid_proof')}
 
+    // The challenge and relay exchange can each outlast a user unlink. Recheck
+    // the native intent before both the relay write and the local config write.
+    const stillManaged = async () => {
+      state = await readState()
+
+      if (state.linkRevoked === true || state.linked === false) {
+        await options.disconnect(state.linkRevoked === true ? 'revoked' : 'unlinked')
+      }
+
+      return pendingTunnel()
+    }
+
+    if (repairing && !await stillManaged()) {return undefined}
+
     const link = await relay('environment-links', { ...LINK_FEATURES, proof }, 60_000)
 
     if (link.ok !== true || link.environmentId !== environmentId || link.endpoint?.providerKind !== 'cloudflare_tunnel' ||
@@ -100,6 +134,8 @@ export async function ensureConnectMcpUrl(options: ConnectOptions): Promise<stri
         link.relayIssuer !== RELAY || !text(link.cloudUserId) || !text(link.environmentCredential) || !text(link.cloudMintPublicKey)) {
       throw new Error('work_connect_invalid_link')
     }
+
+    if (repairing && !await stillManaged()) {return undefined}
 
     // Record custody before applying the config. An interrupted response may still have enabled the link.
     if (!current()) {throw new Error('work_account_changed')}
@@ -112,13 +148,7 @@ export async function ensureConnectMcpUrl(options: ConnectOptions): Promise<stri
       credentials: 'include'
     }, 60_000)
     state = await readState()
-  }
-
-  // The native link can be committed before cloudflared supplies the hostname.
-  for (const wait of [250, 500, 1_000, 1_500, 2_000, 2_500]) {
-    if (state.linked !== true || state.linkRevoked === true || state.managedTunnelActive !== true || state.tunnelHostname) {break}
-    await delay(wait, undefined, { signal })
-    state = await readState()
+    await waitForHostname()
   }
 
   if (state.linkRevoked === true) {
@@ -126,7 +156,9 @@ export async function ensureConnectMcpUrl(options: ConnectOptions): Promise<stri
     return undefined
   }
 
-  if (state.linked === false || (state.linked === true && !state.tunnelHostname)) {return undefined}
+  if (state.linked === false || (state.linked === true && (!state.tunnelHostname || state.managedTunnelActive === false))) {
+    return undefined
+  }
 
   if (state.linked !== true || typeof state.tunnelHostname !== 'string' || !/^[a-z0-9.-]+$/iu.test(state.tunnelHostname)) {
     throw new Error('work_connect_unavailable')
