@@ -1,8 +1,10 @@
 import { describe, expect, it, vi } from 'vitest'
 
-import { installWorkViewPolicy, type NavigationEventLike } from './view-policy'
+import { installWorkViewPolicy, type NavigationEventLike, securePeerOrigin } from './view-policy'
 
-function fakes() {
+const peer = 'https://peer.atumplatform.com'
+
+function fakes(isAllowedPeerRequest?: (url: string) => boolean) {
   const contentsHandlers = new Map<string, ((event: NavigationEventLike, url?: string) => void)[]>()
   let windowOpen: ((details: { url: string }) => { action: 'deny' }) | null = null
 
@@ -20,7 +22,7 @@ function fakes() {
   let permission: ((c: unknown, p: string, cb: (granted: boolean) => void) => void) | null = null
   let check: (() => boolean) | null = null
   let download: ((e: unknown, item: { cancel(): void }) => void) | undefined
-  let request: ((d: { url: string; method?: string; webContentsId?: number }, cb: (r: { cancel: boolean }) => void) => void) | null = null
+  let request: ((d: { url: string; method?: string; webContentsId?: number; resourceType?: string }, cb: (r: { cancel: boolean }) => void) => void) | null = null
 
   const session = {
     setPermissionRequestHandler: vi.fn(handler => void (permission = handler)),
@@ -36,6 +38,7 @@ function fakes() {
 
   const dispose = installWorkViewPolicy(contents as never, session as never, {
     origin: 'http://127.0.0.1:61275',
+    isAllowedPeerRequest,
     onConnectUnlink,
     onConnectLink,
     onBlocked: (kind, origin) => blocked.push(`${kind}:${origin}`)
@@ -68,9 +71,9 @@ function fakes() {
 
       return item.cancel
     },
-    request: (url: string) => {
+    request: (url: string, resourceType?: string) => {
       const cb = vi.fn()
-      request?.({ url }, cb)
+      request?.({ url, resourceType }, cb)
 
       return cb.mock.calls[0]?.[0]
     },
@@ -79,6 +82,69 @@ function fakes() {
 }
 
 describe('Work view policy', () => {
+  it('uses the live exact peer origin for HTTPS and WSS requests only', () => {
+    let active = true
+    const view = fakes(url => active && securePeerOrigin(url) === peer)
+
+    expect(view.request(peer + ':443/.well-known/t3/environment', 'fetch')).toEqual({ cancel: false })
+    expect(view.request(peer + '/api/atum/desktop-peer/exchange', 'xhr')).toEqual({ cancel: false })
+    expect(view.request('wss://peer.atumplatform.com:443/ws', 'webSocket')).toEqual({ cancel: false })
+    expect(view.request(peer + '/events', 'eventSource')).toEqual({ cancel: false })
+    expect(view.request(peer)).toEqual({ cancel: false })
+
+    for (const url of [peer + ':8443', 'https://other-peer.atumplatform.com', 'https://example.org']) {
+      expect(view.request(url)).toEqual({ cancel: true })
+    }
+
+    active = false
+    expect(view.request(peer)).toEqual({ cancel: true })
+    expect(view.request('wss://peer.atumplatform.com/ws')).toEqual({ cancel: true })
+  })
+
+  it('keeps insecure requests, userinfo and frames outside even a permissive predicate', () => {
+    const allow = vi.fn(() => true)
+    const view = fakes(allow)
+
+    for (const url of [
+      'http://peer.atumplatform.com', 'ws://peer.atumplatform.com', 'https://user' + '@peer.atumplatform.com',
+      'wss://:password' + '@peer.atumplatform.com', 'ftp://peer.atumplatform.com', 'invalid'
+    ]) {
+      expect(view.request(url)).toEqual({ cancel: true })
+    }
+
+    expect(view.request(peer, 'mainFrame')).toEqual({ cancel: true })
+    expect(view.request(peer, 'subFrame')).toEqual({ cancel: true })
+    expect(allow).not.toHaveBeenCalled()
+    expect(view.navigate('will-navigate', peer)).toBe(true)
+    expect(view.navigate('will-redirect', peer)).toBe(true)
+    expect(view.navigate('will-frame-navigate', peer)).toBe(true)
+    expect(view.navigate('will-attach-webview', peer)).toBe(true)
+    expect(view.windowOpen(peer)).toEqual({ action: 'deny' })
+    expect(view.permission()).toHaveBeenCalledWith(false)
+    expect(view.check()).toBe(false)
+    expect(view.download()).toHaveBeenCalledOnce()
+  })
+
+  it('never treats a peer POST as local Connect intent', () => {
+    const view = fakes(url => securePeerOrigin(url) === peer)
+    const callback = vi.fn()
+
+    for (const path of ['/api/connect/unlink', '/api/connect/relay-config']) {
+      view.state().request!({ url: peer + path, method: 'POST', webContentsId: 7 }, callback)
+      expect(callback).toHaveBeenLastCalledWith({ cancel: false })
+    }
+
+    expect(view.onConnectUnlink).not.toHaveBeenCalled()
+    expect(view.onConnectLink).not.toHaveBeenCalled()
+  })
+
+  it('fails closed and reports only the origin on lookup failure', () => {
+    const view = fakes(() => {throw new Error('retired')})
+
+    expect(view.request(peer + '/path?secret=hidden')).toEqual({ cancel: true })
+    expect(view.blocked).toEqual(['request:' + peer])
+  })
+
   it('records only the embedded owner unlink and fences it if persistence fails', () => {
     const view = fakes()
     const request = view.state().request!

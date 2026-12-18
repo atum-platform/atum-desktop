@@ -22,6 +22,7 @@ export function createWorkGuestHost(input: {
   /** The host window's material, handed to the guest as one launch argument (`window.atumWork.shell.material`). */
   shellMaterial?: WorkShellMaterial
   log?(phase: string, ms: number): void
+  isAllowedPeerRequest?(incarnation: WorkIncarnation, url: string): boolean
   onConnectUnlink?(incarnation: WorkIncarnation): void
   onConnectLink?(incarnation: WorkIncarnation): void
   onBlocked?: (kind: string, origin: string) => void
@@ -104,6 +105,7 @@ export function createWorkGuestHost(input: {
           // and wait for that navigation to finish before WorkSession opens Work.
           const disposePolicy = installWorkViewPolicy(contents, session as unknown as Parameters<typeof installWorkViewPolicy>[1], {
             origin: incarnation.origin,
+            isAllowedPeerRequest: url => input.isAllowedPeerRequest?.(incarnation, url) === true,
             onConnectUnlink: () => input.onConnectUnlink?.(incarnation),
             onConnectLink: () => input.onConnectLink?.(incarnation),
             onBlocked: input.onBlocked

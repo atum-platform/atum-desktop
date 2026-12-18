@@ -8,7 +8,7 @@ import type { MatrixWorkGuest } from '../../../shared/matrix-work'
 
 import { createWorkGuestHost } from './electron-view'
 
-function setup(options: { shellMaterial?: 'opaque' | 'sidebar' } = {}) {
+function setup(options: Pick<Parameters<typeof createWorkGuestHost>[0], 'shellMaterial' | 'isAllowedPeerRequest'> = {}) {
   const session = Object.assign(new EventEmitter(), {
     setPermissionRequestHandler: vi.fn(),
     setPermissionCheckHandler: vi.fn(),
@@ -55,6 +55,25 @@ function setup(options: { shellMaterial?: 'opaque' | 'sidebar' } = {}) {
 }
 
 describe('Work webview', () => {
+  it('checks each peer request against the attached personal incarnation', async () => {
+    const isAllowedPeerRequest = vi.fn().mockReturnValueOnce(true).mockReturnValue(false)
+    const { contents, guestHost, host, owner, session, start } = setup({ isAllowedPeerRequest })
+    const { guest, opening } = start()
+    expect(guestHost.allowAttach(owner, {}, { ...guest })).toBe(true)
+    host.emit('did-attach-webview', {}, contents)
+    contents.emit('did-finish-load')
+    await opening
+    const request = session.webRequest.onBeforeRequest.mock.calls[0][1]
+    const callback = vi.fn()
+    const url = 'wss://remote.atumplatform.com/ws'
+    request({ url, resourceType: 'webSocket' }, callback)
+    expect(isAllowedPeerRequest).toHaveBeenCalledWith(expect.objectContaining({ id: 'work', accountKey: 'test', generation: 1 }), url)
+    expect(callback).toHaveBeenLastCalledWith({ cancel: false })
+    request({ url, resourceType: 'webSocket' }, callback)
+    expect(callback).toHaveBeenLastCalledWith({ cancel: true })
+    contents.emit('destroyed')
+  })
+
   it('hands the guest the host window material as one static launch argument and nothing else (shell S1)', () => {
     const { guestHost, owner, start } = setup({ shellMaterial: 'sidebar' })
     const { guest } = start()

@@ -4,9 +4,9 @@ import { createWindowOpenHandler } from '../../window-open-policy'
  * The Work view's policy (plan §8.2 "After", U1; lane R's first check).
  *
  * It is installed on the account's partition session, so every owner view of
- * that account is covered, and on the view's WebContents. The view may talk to
- * its own loopback origin and nothing else: an off-origin navigation, redirect
- * or request is cancelled, `window.open` is denied without any external open,
+ * that account is covered, and on the view's WebContents. Navigation stays on
+ * loopback. Only non-frame requests may also reach a live personal peer.
+ * `window.open` is denied without any external open,
  * every permission is refused, every download is cancelled, and `<webview>` is
  * refused. Nothing here ever calls `openExternal`.
  */
@@ -31,7 +31,7 @@ export interface SessionPolicyTarget {
   webRequest: {
     onBeforeRequest(
       filter: { urls: string[] },
-      listener: ((details: { url: string; method?: string; webContentsId?: number }, callback: (response: { cancel: boolean }) => void) => void) | null
+      listener: ((details: { url: string; method?: string; webContentsId?: number; resourceType?: string }, callback: (response: { cancel: boolean }) => void) => void) | null
     ): void
   }
 }
@@ -39,6 +39,7 @@ export interface SessionPolicyTarget {
 export interface ViewPolicyOptions {
   /** The incarnation's origin, e.g. `http://127.0.0.1:61275`. */
   origin: string
+  isAllowedPeerRequest?: (url: string) => boolean
   onConnectUnlink?(): void
   /** The owner turned Connect back on in the embedded view, ending an earlier unlink or revocation block. */
   onConnectLink?(): void
@@ -60,6 +61,21 @@ export function sameOriginHttpFamily(url: string, origin: string): boolean {
   } catch {
     return false
   }
+}
+
+/** Map HTTPS and WSS to the same canonical HTTPS tunnel origin, including its port. */
+export function securePeerOrigin(url: string): string | undefined {
+  try {
+    const parsed = new URL(url)
+
+    if ((parsed.protocol === 'https:' || parsed.protocol === 'wss:') && !parsed.username && !parsed.password) {
+      return `https://${parsed.host}`
+    }
+  } catch {
+    // Malformed URLs have no peer origin.
+  }
+
+  return undefined
 }
 
 function describe(url?: string): string {
@@ -145,10 +161,22 @@ export function installWorkViewPolicy(
       }
 
       callback({ cancel: false })
-    } else {
-      note('request', details.url)
-      callback({ cancel: true })
+
+      return
     }
+
+    let allowed = false
+
+    if (details.resourceType !== 'mainFrame' && details.resourceType !== 'subFrame' && securePeerOrigin(details.url)) {
+      try {
+        allowed = options.isAllowedPeerRequest?.(details.url) === true
+      } catch {
+        // A failed account or directory lookup cannot authorize a request.
+      }
+    }
+
+    if (!allowed) {note('request', details.url)}
+    callback({ cancel: !allowed })
   })
 
   return () => {
