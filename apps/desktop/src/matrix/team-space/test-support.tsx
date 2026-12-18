@@ -339,7 +339,7 @@ export interface Platform {
 const READS = new Set(['capabilities', 'invite-readiness', 'administration', 'administration-policy', 'member-add-readiness',
   'email-invitation-status', 'invite-links', 'browse-channels', 'browse-joinable-channels', 'admitted-channels',
   'read-admitted-channel', 'channel-members', 'invite-link-preview', 'conversations', 'read-conversation',
-  'list', 'read', 'list-channels', 'read-channel', 'wallet'])
+  'list', 'read', 'list-channels', 'read-channel', 'wallet', 'workspace-theme'])
 
 export function platform(over: Partial<Script> = {}, hooks: {
   pending?: MatrixCompanyBridge['pending']
@@ -375,7 +375,7 @@ export function platform(over: Partial<Script> = {}, hooks: {
         const admin = scriptedAdmin(state, input.companyId)
 
         return { ok: true, value: { ...admin, company: { ...admin.company, policy: { channelCreation: state.policy,
-          publicChannelMembership: 'members', privateChannelMembership: 'members', companyInvitations: state.invitePolicy,
+          publicChannelMembership: 'members' as const, privateChannelMembership: 'members' as const, companyInvitations: state.invitePolicy,
           ...(input.profile === '1.3' ? { directMemberAdd: state.directMemberAdd! } : {}) } } } }
       }
 

@@ -1148,6 +1148,49 @@ export const CompanyAvatarSet17ResponseSchema = z.strictObject({
 
 export type CompanyAvatarSet17Response = z.infer<typeof CompanyAvatarSet17ResponseSchema>
 
+/* ------------------------------------------------------------------ Slice T: workspace theme */
+
+/**
+ * `GET`/`PUT /companies/{id}/theme` (atum-platform `company-workspace-theme.ts`, frozen
+ * `company-workspace-theme-v1.json`). The client sends only bounded OKLCH seeds and revisions; the
+ * Shell derives and stores the six `#RRGGBB` tokens per mode. An older server answers 404 (neutral).
+ */
+const themeRevision = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER)
+const themeCommon = { requestId: z.string().regex(/^[A-Za-z0-9_-]{1,128}$/u), expectedAvatarRevision: themeRevision, expectedThemeRevision: themeRevision }
+
+export const CompanyThemeSwatchSchema = z.strictObject({
+  l: z.number().finite().min(0).max(1),
+  c: z.number().finite().min(0).max(0.4),
+  h: z.number().finite().min(0).max(360)
+})
+
+export type CompanyThemeSwatch = z.infer<typeof CompanyThemeSwatchSchema>
+
+export const CompanyThemeWriteRequestSchema = z.discriminatedUnion('action', [
+  z.strictObject({ ...themeCommon, action: z.literal('reset') }),
+  z.strictObject({ ...themeCommon, action: z.literal('set'), swatches: z.array(CompanyThemeSwatchSchema).max(4),
+    selection: z.number().int().min(0).max(3) })
+]).refine(value => value.action === 'reset' || !value.swatches.length || value.selection < value.swatches.length)
+
+const themeHex = z.string().regex(/^#[0-9a-fA-F]{6}$/u)
+
+const CompanyThemeModeSchema = z.strictObject({ accent: themeHex, onAccent: themeHex, accentText: themeHex,
+  accentSoft: themeHex, focusRing: themeHex, sidebarWash: themeHex })
+
+export type CompanyThemeMode = z.infer<typeof CompanyThemeModeSchema>
+const themeRevisions = { avatarRevision: themeRevision, themeRevision }
+
+export const CompanyThemeSchema = z.discriminatedUnion('state', [
+  z.strictObject({ ...themeRevisions, state: z.literal('derived'),
+    tokens: z.strictObject({ light: CompanyThemeModeSchema, dark: CompanyThemeModeSchema }) }),
+  z.strictObject({ ...themeRevisions, state: z.enum(['neutral', 'off']), tokens: z.null() })
+])
+
+export const CompanyThemeResponseSchema = z.strictObject({ companyId: uuid, theme: CompanyThemeSchema })
+
+export type CompanyTheme = z.infer<typeof CompanyThemeSchema>
+export type CompanyThemeResponse = z.infer<typeof CompanyThemeResponseSchema>
+
 /* ------------------------------------------------------------------ 1.10 directory invitations */
 
 /**
@@ -1600,7 +1643,9 @@ export const TeamSpaceRequestSchema = z.discriminatedUnion('action', [
     ...companyId,
     requestId: CompanyAvatarSet17RequestSchema.shape.requestId,
     avatarUri: CompanyAvatarSet17RequestSchema.shape.avatarUri
-  })
+  }),
+  z.strictObject({ action: z.literal('workspace-theme'), ...companyId }),
+  z.strictObject({ ...companyId, action: z.literal('workspace-theme-write'), input: CompanyThemeWriteRequestSchema })
 ])
 
 export type TeamSpaceRequest = z.infer<typeof TeamSpaceRequestSchema>
@@ -1651,6 +1696,9 @@ export interface TeamSpaceValueMap {
   'channel-set-visibility': CompanyChannelSetVisibility14Response
   'conversation-convert': CompanyConversationConvert15Response
   'set-avatar': CompanyAvatarSet17Response
+  /** Slice T answers carry no `schemaVersion`; the optional `never` keeps the union's key readable. */
+  'workspace-theme': CompanyThemeResponse & { schemaVersion?: never }
+  'workspace-theme-write': CompanyThemeResponse & { schemaVersion?: never }
 }
 
 export type TeamSpaceValue = TeamSpaceValueMap[TeamSpaceAction]
@@ -1670,14 +1718,16 @@ export const TEAM_SPACE_READ_ACTIONS = [
   'read-admitted-channel',
   'channel-members',
   'conversations',
-  'read-conversation'
+  'read-conversation',
+  'workspace-theme'
 ] as const
 
 export type TeamSpaceReadAction = (typeof TEAM_SPACE_READ_ACTIONS)[number]
 
 /** Bearer-token actions are POSTs but never enter the persistent company journal. Preview is
  * retryable; redeem gets its stable replay id from the process-memory join flow. */
-export const TEAM_SPACE_EPHEMERAL_ACTIONS = ['invite-link-preview', 'invite-link-redeem'] as const
+// A theme write is compare-and-set on both revisions: a lost answer is re-read, never replayed from a journal.
+export const TEAM_SPACE_EPHEMERAL_ACTIONS = ['invite-link-preview', 'invite-link-redeem', 'workspace-theme-write'] as const
 export type TeamSpaceEphemeralAction = (typeof TEAM_SPACE_EPHEMERAL_ACTIONS)[number]
 
 const TEAM_SPACE_ACTIONS: Record<TeamSpaceAction, true> = {
@@ -1716,7 +1766,9 @@ const TEAM_SPACE_ACTIONS: Record<TeamSpaceAction, true> = {
   'conversation-hidden': true,
   'channel-set-visibility': true,
   'conversation-convert': true,
-  'set-avatar': true
+  'set-avatar': true,
+  'workspace-theme': true,
+  'workspace-theme-write': true
 }
 
 const teamSpaceReadSet: ReadonlySet<string> = new Set(TEAM_SPACE_READ_ACTIONS)

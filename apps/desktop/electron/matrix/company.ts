@@ -715,7 +715,7 @@ export function parseMatrixCompanyResponse(v: unknown, input: MatrixCompanyReque
 }
 
 interface CompanyRoute {
-  method: 'GET' | 'POST'
+  method: 'GET' | 'POST' | 'PUT'
   path: string
   /** The `Atum-Company-Wire` value this message family selects. */
   wire: string

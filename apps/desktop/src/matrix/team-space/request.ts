@@ -10,8 +10,11 @@ export type TeamSpaceResult<A extends TeamSpaceAction> =
   | { ok: true; value: TeamSpaceValueMap[A] }
   | { ok: false; error: MatrixCompanyErrorCode; reason?: MatrixCompanyRefusalReason; retryAfterSeconds?: number }
 
-/** The `schemaVersion` each family answers with, through directory-invitation wire 1.10. */
-const ANSWER_SCHEMA: Record<TeamSpaceAction, number | readonly number[]> = {
+/**
+ * The `schemaVersion` each family answers with, through directory-invitation wire 1.10.
+ * `null`: the family's answer carries no `schemaVersion` key at all (Slice T theme).
+ */
+const ANSWER_SCHEMA: Record<TeamSpaceAction, number | readonly number[] | null> = {
   capabilities: 4,
   // company-invites/1 is its own message, schema 1; an older server ignores the profile and answers the 1.3
   // capabilities (4). Profiles 2 and 3 answer their own schema. Policy 1.2/1.3 keep the administration envelope.
@@ -50,7 +53,9 @@ const ANSWER_SCHEMA: Record<TeamSpaceAction, number | readonly number[]> = {
   // Wave 1 receipts carry their own schema 1.
   'channel-set-visibility': 1,
   'conversation-convert': 1,
-  'set-avatar': 8
+  'set-avatar': 8,
+  'workspace-theme': null,
+  'workspace-theme-write': null
 }
 
 /**
@@ -72,9 +77,9 @@ export async function requestTeamSpace<A extends TeamSpaceAction>(
 
     const value = result.value as { schemaVersion?: unknown }
 
-    const expected: readonly unknown[] = [ANSWER_SCHEMA[request.action]].flat()
+    const schema = ANSWER_SCHEMA[request.action]
 
-    if (!expected.includes(value.schemaVersion)) {
+    if (schema === null ? 'schemaVersion' in value : !([schema].flat() as readonly unknown[]).includes(value.schemaVersion)) {
       return { ok: false, error: 'invalid' }
     }
 

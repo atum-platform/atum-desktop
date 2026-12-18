@@ -4,6 +4,7 @@ import type { MatrixCompanyDirectory, MatrixCompanyDirectory11 } from '../../../
 import { readJson, writeJson } from '../../lib/storage'
 
 import { clearCompanyChannels, discardStoredCompanyChannels } from './channels-store'
+import { bindWorkspaceThemeAccount } from './workspace-theme'
 
 type Directory = MatrixCompanyDirectory | MatrixCompanyDirectory11
 const storageKey = (accountKey: string) => `atum.team-space.directory.v1:${accountKey}`
@@ -56,6 +57,7 @@ export const companyDirectoryCache = {
 
 /** Called only with a settled account snapshot, never the initial signed-out placeholder. */
 export function activateTeamSpaceCacheAccount(accountKey: string | null): void {
+  bindWorkspaceThemeAccount(accountKey)
   const previous = readJson<string>(accountStorageKey)
 
   if (previous && previous !== accountKey) {
