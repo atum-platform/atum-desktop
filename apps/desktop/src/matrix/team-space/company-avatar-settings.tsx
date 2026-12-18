@@ -6,9 +6,11 @@ import type { MatrixCompanyBridge } from '../../../shared/matrix-company'
 import { matrixProfileMxc } from '../../../shared/matrix-profile'
 import { photoCrop, photoPreviewUrl, prepareBitmapPhoto, type PreparedPhoto } from '../assistant-card/photo'
 
+import { CompanyThemeSettings } from './company-theme-settings'
 import { useTeamSpaceCopy } from './copy'
 import { useTeamSpaceLayoutCopy } from './layout-copy'
 import { outcomeText, type TeamSpaceMutate } from './outcome'
+import type { WorkspaceThemeControl } from './workspace-theme'
 
 export interface CompanyAvatarSettingsProps {
   avatarUrl?: string
@@ -18,6 +20,8 @@ export interface CompanyAvatarSettingsProps {
   mutate: TeamSpaceMutate
   onUploadBusyChange(busy: boolean): void
   settlement?: { requestId: string; ok: boolean }
+  /** Slice T: the workspace accent, matched against the saved logo (never an unsaved pick). */
+  theme?: WorkspaceThemeControl
 }
 
 /** Owner/admin company identity. Matrix upload happens first; only the MXC URI enters the mutation journal. */
@@ -28,7 +32,8 @@ export function CompanyAvatarSettings({
   companyId,
   mutate,
   onUploadBusyChange,
-  settlement
+  settlement,
+  theme
 }: CompanyAvatarSettingsProps) {
   const { company, team } = useTeamSpaceCopy()
   const copy = useTeamSpaceLayoutCopy()
@@ -145,6 +150,7 @@ export function CompanyAvatarSettings({
       </div>
       {status && <p className="text-sm text-(--atum-ink-muted)" role="status">{status}</p>}
       {error && <p className="text-sm text-destructive" role="alert">{error}</p>}
+      {theme && <CompanyThemeSettings control={theme} key={companyId} logoUrl={photo ? avatarUrl : preview ?? avatarUrl} />}
     </section>
   )
 }

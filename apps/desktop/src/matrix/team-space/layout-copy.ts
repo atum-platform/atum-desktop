@@ -18,6 +18,19 @@ export interface TeamSpaceLayoutCopy {
   saveLogo: string
   logoSaved: string
   logoUploadFailed: string
+  themeTitle: string
+  themeBody: string
+  themeDerived: string
+  themeNeutral: string
+  themeOff: string
+  themeApply: string
+  themeReset: string
+  themeSaved: string
+  themeResetSaved: string
+  themeNoColor: string
+  themeConflict: string
+  themeForbidden: string
+  themeFailed: string
   descriptionTitle: string
   descriptionBody: string
   descriptionPlaceholder: string
@@ -75,6 +88,19 @@ const copy: Record<string, TeamSpaceLayoutCopy> = {
     saveLogo: 'Save logo',
     logoSaved: 'Logo saved.',
     logoUploadFailed: 'The logo could not be uploaded. Try again.',
+    themeTitle: 'Workspace accent',
+    themeBody: 'Tint this Team Space using a color from your company logo.',
+    themeDerived: 'Matched to company logo',
+    themeNeutral: 'Neutral (default)',
+    themeOff: 'Neutral (reset)',
+    themeApply: 'Match company logo',
+    themeReset: 'Reset to neutral',
+    themeSaved: 'Workspace accent updated.',
+    themeResetSaved: 'Workspace accent reset to neutral.',
+    themeNoColor: 'No distinct color was found in this logo. Using neutral.',
+    themeConflict: 'The logo or theme changed elsewhere. Refresh and try again.',
+    themeForbidden: 'Only workspace owners and admins can change the accent.',
+    themeFailed: 'The workspace accent could not be updated. Try again.',
     descriptionTitle: 'Describe the company',
     descriptionBody: 'Optional. One line is enough.',
     descriptionPlaceholder: 'What does this company do?',
@@ -130,6 +156,19 @@ const copy: Record<string, TeamSpaceLayoutCopy> = {
     saveLogo: 'Lưu logo',
     logoSaved: 'Đã lưu logo.',
     logoUploadFailed: 'Không tải được logo lên. Hãy thử lại.',
+    themeTitle: 'Màu nhấn không gian làm việc',
+    themeBody: 'Tô điểm Không gian nhóm này bằng một màu lấy từ logo công ty.',
+    themeDerived: 'Khớp với logo công ty',
+    themeNeutral: 'Trung tính (mặc định)',
+    themeOff: 'Trung tính (đã đặt lại)',
+    themeApply: 'Khớp logo công ty',
+    themeReset: 'Đặt lại trung tính',
+    themeSaved: 'Đã cập nhật màu nhấn không gian làm việc.',
+    themeResetSaved: 'Đã đặt lại màu nhấn về trung tính.',
+    themeNoColor: 'Không tìm thấy màu nổi bật trong logo này. Đang dùng màu trung tính.',
+    themeConflict: 'Logo hoặc giao diện đã thay đổi ở nơi khác. Hãy làm mới và thử lại.',
+    themeForbidden: 'Chỉ chủ sở hữu và quản trị viên mới có thể đổi màu nhấn.',
+    themeFailed: 'Không thể cập nhật màu nhấn không gian làm việc. Hãy thử lại.',
     descriptionTitle: 'Mô tả công ty',
     descriptionBody: 'Không bắt buộc. Chỉ cần một dòng.',
     descriptionPlaceholder: 'Công ty này làm gì?',
@@ -185,6 +224,19 @@ const copy: Record<string, TeamSpaceLayoutCopy> = {
     saveLogo: 'ロゴを保存',
     logoSaved: 'ロゴを保存しました。',
     logoUploadFailed: 'ロゴをアップロードできませんでした。もう一度お試しください。',
+    themeTitle: 'ワークスペースのアクセント',
+    themeBody: '会社のロゴから抽出した色で、このチームスペースを彩ります。',
+    themeDerived: '会社ロゴに連動中',
+    themeNeutral: 'ニュートラル（標準）',
+    themeOff: 'ニュートラル（リセット済み）',
+    themeApply: '会社ロゴに合わせる',
+    themeReset: 'ニュートラルに戻す',
+    themeSaved: 'ワークスペースのアクセントを更新しました。',
+    themeResetSaved: 'ワークスペースのアクセントをニュートラルに戻しました。',
+    themeNoColor: 'このロゴから特徴的な色を抽出できませんでした。ニュートラルを使用します。',
+    themeConflict: 'ロゴまたはテーマが別の場所で変更されました。更新してもう一度お試しください。',
+    themeForbidden: 'アクセントを変更できるのはワークスペースのオーナーと管理者のみです。',
+    themeFailed: 'ワークスペースのアクセントを更新できませんでした。もう一度お試しください。',
     descriptionTitle: '会社について',
     descriptionBody: '任意です。1行で十分です。',
     descriptionPlaceholder: 'この会社は何をしていますか？',
@@ -240,6 +292,19 @@ const copy: Record<string, TeamSpaceLayoutCopy> = {
     saveLogo: '保存标志',
     logoSaved: '标志已保存。',
     logoUploadFailed: '无法上传标志。请重试。',
+    themeTitle: '工作区强调色',
+    themeBody: '使用公司徽标中的颜色为该团队空间增添主题色。',
+    themeDerived: '已匹配公司徽标',
+    themeNeutral: '中性（默认）',
+    themeOff: '中性（已重置）',
+    themeApply: '匹配公司徽标',
+    themeReset: '重置为中性',
+    themeSaved: '工作区强调色已更新。',
+    themeResetSaved: '工作区强调色已重置为中性。',
+    themeNoColor: '未在此徽标中找到明显主色，已使用中性主题。',
+    themeConflict: '徽标或主题已在其他地方更改，请刷新后重试。',
+    themeForbidden: '仅工作区所有者和管理员可更改强调色。',
+    themeFailed: '无法更新工作区强调色，请重试。',
     descriptionTitle: '描述公司',
     descriptionBody: '可选。一行即可。',
     descriptionPlaceholder: '这家公司做什么？',
@@ -295,6 +360,19 @@ const copy: Record<string, TeamSpaceLayoutCopy> = {
     saveLogo: '儲存標誌',
     logoSaved: '標誌已儲存。',
     logoUploadFailed: '無法上傳標誌。請再試一次。',
+    themeTitle: '工作區強調色',
+    themeBody: '使用公司標誌中的色彩為此團隊空間增添主題色。',
+    themeDerived: '已符合公司標誌',
+    themeNeutral: '中性（預設）',
+    themeOff: '中性（已重設）',
+    themeApply: '符合公司標誌',
+    themeReset: '重設為中性',
+    themeSaved: '工作區強調色已更新。',
+    themeResetSaved: '工作區強調色已重設為中性。',
+    themeNoColor: '在此標誌中找不到明顯主色，已使用中性主題。',
+    themeConflict: '標誌或主題已在其他地方變更，請重新整理後再試。',
+    themeForbidden: '僅工作區擁有者與管理員可變更強調色。',
+    themeFailed: '無法更新工作區強調色，請再試一次。',
     descriptionTitle: '描述公司',
     descriptionBody: '選填。一行即可。',
     descriptionPlaceholder: '這家公司做什麼？',

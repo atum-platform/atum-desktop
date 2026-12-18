@@ -2,6 +2,7 @@ import { useStore } from '@nanostores/react'
 import { Fragment, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import { ATUM_RIGHT_CARD, ATUM_RIGHT_HOST } from '@/app/atum/panel-layout'
+import { useIsDark } from '@/components/assistant-ui/embeds/use-is-dark'
 import { Button } from '@/components/ui/button'
 import { ConfirmDialog } from '@/components/ui/confirm-dialog'
 import { Input } from '@/components/ui/input'
@@ -215,6 +216,7 @@ import { teamSpaceSidebarEntryVisibility } from './team-space/sidebar-entry-visi
 import { clearCompanyStanding, publishCompanyStanding } from './team-space/standing-store'
 import { companyTranscriptAdmitted } from './team-space/transcript-admission'
 import { type CompanyChannelView, type CompanyConversationView, conversationTitle, type InvitationRow, isDefaultChannel, pendingInvitations, type RosterMember, rosterMembers, rosterName } from './team-space/views'
+import { useWorkspaceTheme, workspaceThemeStyle } from './team-space/workspace-theme'
 import { runMatrixCommand } from './text-document-actions'
 
 export interface MatrixCompanyWorkspaceProps {
@@ -513,6 +515,11 @@ export function MatrixCompanyWorkspace({ accountKey, activeRoomId, activity: syn
   const [setupAvatarUploadError, setSetupAvatarUploadError] = useState(false)
   const [avatarUploadBusy, setAvatarUploadBusy] = useState(false)
   const [avatarSettlement, setAvatarSettlement] = useState<{ companyId: string; requestId: string; ok: boolean }>()
+  // Slice T: the selected company's accent, on this root only; a saved logo moves its revision, so re-read it.
+  const workspaceTheme = useWorkspaceTheme(bridge, accountKey, selectedCompanyId)
+  const themeStyle = workspaceThemeStyle(workspaceTheme.theme, useIsDark())
+  const refreshWorkspaceTheme = workspaceTheme.refresh
+  useEffect(() => { if (avatarSettlement?.ok) {void refreshWorkspaceTheme()} }, [avatarSettlement, refreshWorkspaceTheme])
   // This window refused to send a change because the viewer's standing moved under an open control.
   // A change this window refused to send: 'changed' (the viewer's standing moved) or 'unknown' (an irreversible change
   // whose authority or target is not read yet).
@@ -3549,7 +3556,8 @@ export function MatrixCompanyWorkspace({ accountKey, activeRoomId, activity: syn
   })
 
   return (
-    <section aria-label={copy.title} className="relative flex min-h-0 flex-1 overflow-hidden" data-matrix-company-workspace {...ATUM_RIGHT_HOST}>
+    <section aria-label={copy.title} className="relative flex min-h-0 flex-1 overflow-hidden" data-matrix-company-workspace
+      data-workspace-theme={workspaceTheme.theme?.state} style={themeStyle} {...ATUM_RIGHT_HOST}>
       <PrivateCosAutoJoin
         accountKey={accountKey}
         activeMember={Boolean(selectedCompanyId && visibleSnapshot && selectedCompany && selfRow?.state === 'active')}
@@ -3896,6 +3904,7 @@ export function MatrixCompanyWorkspace({ accountKey, activeRoomId, activity: syn
                   mutate={mutate}
                   onUploadBusyChange={setAvatarUploadBusy}
                   settlement={avatarSettlement?.companyId === visibleSnapshot.company.id ? avatarSettlement : undefined}
+                  theme={workspaceTheme}
                 />
               </div>
             )}

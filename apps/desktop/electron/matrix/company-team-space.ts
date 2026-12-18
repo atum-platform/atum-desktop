@@ -75,6 +75,8 @@ import {
   CompanyPolicyUpdate13ResponseSchema,
   CompanyRoleChange13RequestSchema,
   CompanyRoleChange13ResponseSchema,
+  CompanyThemeResponseSchema,
+  CompanyThemeWriteRequestSchema,
   isChannelCommand15,
   TEAM_SPACE_ADMIN_WIRE,
   TEAM_SPACE_AVATAR_WIRE,
@@ -102,7 +104,7 @@ import { companyConversationDigest } from './company-conversation-digest'
  * actions; it never repeats a mutation on another wire after an unclear result.
  */
 export interface TeamSpaceRoute {
-  method: 'GET' | 'POST'
+  method: 'GET' | 'POST' | 'PUT'
   path: string
   wire:
     | typeof TEAM_SPACE_ADMIN_WIRE
@@ -489,6 +491,13 @@ export function teamSpaceRoute(request: TeamSpaceRequest): TeamSpaceRoute {
         body: body(CompanyAvatarSet17RequestSchema, { requestId, operation: 'set_avatar', avatarUri })
       }
     }
+
+    // Slice T: the Shell ignores the wire header here; the company-identity family is the honest one to name.
+    case 'workspace-theme':
+      return { method: 'GET', path: `${company}/theme`, wire: avatar }
+
+    case 'workspace-theme-write':
+      return { method: 'PUT', path: `${company}/theme`, wire: avatar, body: body(CompanyThemeWriteRequestSchema, request.input) }
   }
 }
 
@@ -843,5 +852,12 @@ export function parseTeamSpaceResponse(request: TeamSpaceRequest, json: unknown,
         json,
         value => value.companyId === request.companyId && value.avatarUri === request.avatarUri
       )
+
+    // A write answer is this write's: the same logo revision and exactly the next theme revision.
+    case 'workspace-theme':
+    case 'workspace-theme-write':
+      return accept(CompanyThemeResponseSchema, json, value => value.companyId === request.companyId &&
+        (request.action === 'workspace-theme' || (value.theme.avatarRevision === request.input.expectedAvatarRevision &&
+          value.theme.themeRevision === request.input.expectedThemeRevision + 1)))
   }
 }
