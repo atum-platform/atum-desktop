@@ -192,6 +192,92 @@ describe('Matrix app workspace composition', () => {
       }
     }
 
+    it('recovers a temporary bot outage without focus or a panel, keeping the catalog during failures', async () => {
+      const clock = timers()
+      let state: 'unavailable' | 'active' = 'unavailable'
+      let offline = false
+
+      const f = fixture(() => {
+        if (offline) {
+          throw new Error('offline')
+        }
+
+        return catalog([moon, botAppWire(ACME, {}, { state }) as unknown as typeof moon])
+      }, { schedule: clock.schedule })
+
+      await f.apps.refresh()
+      expect(clock.due().map(entry => entry.ms)).toEqual([5_000])
+      f.stopParticipants.mockClear()
+      offline = true
+      clock.due()[0]!.run()
+      await vi.waitFor(() => expect(clock.due().map(entry => entry.ms)).toEqual([15_000]))
+      expect(f.apps.snapshot().state).toBe('ready')
+      expect(f.stopParticipants).not.toHaveBeenCalled()
+      offline = false
+      clock.due()[0]!.run()
+      await vi.waitFor(() => expect(clock.due().map(entry => entry.ms)).toEqual([30_000]))
+      expect(f.catalogChanged).toHaveBeenCalledTimes(1)
+      state = 'active'
+      clock.due()[0]!.run()
+      await vi.waitFor(() => expect(f.apps.snapshot().apps[1]?.bot?.state).toBe('active'))
+      expect(f.account.readDomain).toHaveBeenLastCalledWith(false)
+      expect(clock.due()).toHaveLength(0)
+    })
+
+    it('bounds unavailable retries, honors server waits and cancels on a manual refresh or reset', async () => {
+      const clock = timers()
+      let state: 'unavailable' | 'paused' = 'unavailable'
+
+      const f = fixture(() => catalog([botAppWire(ACME, {}, { state }) as unknown as typeof moon]), {
+        schedule: clock.schedule
+      })
+
+      await f.apps.refresh()
+      f.account.appRequest.mockRejectedValueOnce(new AppSurfaceError('rate_limited', 429, 90_000))
+      clock.due()[0]!.run()
+      await vi.waitFor(() => expect(clock.due()[0]?.ms).toBeGreaterThan(80_000))
+      await expectCode(f.apps.refresh(true), 'rate_limited')
+      expect(f.account.appRequest).toHaveBeenCalledTimes(2)
+      await f.apps.reset()
+      expect(clock.due()).toHaveLength(0)
+      await f.apps.refresh()
+      state = 'paused'
+      await f.apps.refresh(true)
+      expect(clock.due()).toHaveLength(0)
+      state = 'unavailable'
+      await f.apps.refresh()
+
+      for (const ms of [5_000, 15_000, 30_000, 60_000, 120_000]) {
+        expect(clock.due().map(entry => entry.ms)).toEqual([ms])
+        clock.due()[0]!.run()
+        await new Promise<void>(resolve => setImmediate(resolve))
+      }
+
+      expect(clock.due()).toHaveLength(0)
+    })
+
+    it('stops a pending bot recovery before it can read another account', async () => {
+      const clock = timers()
+      const domain = deferred<void>()
+      const f = fixture(() => catalog([botAppWire(ACME, {}, { state: 'unavailable' }) as unknown as typeof moon]), {
+        schedule: clock.schedule
+      })
+
+      await f.apps.refresh()
+      f.account.readDomain.mockImplementationOnce(async () => {
+        await domain.promise
+
+        return undefined
+      })
+      clock.due()[0]!.run()
+      f.setScope(newScope)
+      await f.apps.reset()
+      domain.resolve()
+      await new Promise<void>(resolve => setImmediate(resolve))
+      expect(f.account.appRequest).toHaveBeenCalledTimes(1)
+      expect(clock.due()).toHaveLength(0)
+    })
+
     it('is read again in the background, with growing gaps, until it answers', async () => {
       const lines: string[] = []
       const clock = timers()
