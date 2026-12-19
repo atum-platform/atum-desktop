@@ -259,6 +259,7 @@ describe('Matrix app workspace composition', () => {
     it('stops a pending bot recovery before it can read another account', async () => {
       const clock = timers()
       const domain = deferred<void>()
+
       const f = fixture(() => catalog([botAppWire(ACME, {}, { state: 'unavailable' }) as unknown as typeof moon]), {
         schedule: clock.schedule
       })

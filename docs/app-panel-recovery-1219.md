@@ -13,6 +13,13 @@ answer goes through the usual account, version, consent and view checks.
 The timer stops on recovery, reset or exhaustion. A manual refresh replaces
 the pending timer. Paused bots do not start this sequence.
 
+On the panel home screen, Retry asks for a fresh catalog when the app is
+unavailable. It stays disabled during a pending read. A menu failure on a
+healthy app still retries only the menu. Guest Bot API rooms keep their
+normal page access. Apps requiring a connection continue to offer Connect.
+Recovering an unavailable bot leaves the user at the list even when the app
+declares a default page. No app-specific rules or strings are needed.
+
 ## Verification
 
 From `apps/desktop`, run
@@ -20,6 +27,10 @@ From `apps/desktop`, run
 The recovery cases cover an offline check followed by an unchanged response
 and recovery, bounded delays, rate limiting, manual refresh, a paused bot
 and a switch of accounts during a check.
+
+Run `vitest run --project ui src/matrix/app-bots` for panel coverage,
+including duplicate clicks, failed reads, guest recovery, unmounting,
+and automatic recovery without opening a default page.
 
 For installed verification, use a test catalog with one unavailable bot and
 a second healthy app. Restore the first bot while its panel is open. Check
