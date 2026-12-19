@@ -149,6 +149,42 @@ export function AppBotPanel({
     app.bot?.state === 'active' &&
     Boolean(app.bot.device)
 
+  // Retry on an app that is not ready asks main for the app catalog again (the existing catalog
+  // read, under main's own rate limits): one deliberate read per click, never a timer. A paused bot
+  // is a decision, not a fault, so it offers none. Nothing launches or is sent from here.
+  const [recovering, setRecovering] = useState(false)
+  const recoveringNow = useRef(false)
+  const mounted = useRef(true)
+
+  useEffect(() => {
+    mounted.current = true
+
+    return () => {
+      mounted.current = false
+    }
+  }, [])
+
+  const recoverable = snapshot.state === 'ready' && app.bot?.state !== 'paused' && Boolean(bridge?.refresh)
+
+  const recover = () => {
+    if (recoveringNow.current || !bridge?.refresh) {
+      return
+    }
+
+    recoveringNow.current = true
+    setRecovering(true)
+    void bridge
+      .refresh()
+      .catch(() => undefined)
+      .finally(() => {
+        recoveringNow.current = false
+
+        if (mounted.current) {
+          setRecovering(false)
+        }
+      })
+  }
+
   const linked = !requiresPlatformConnection(app.link)
   const menuAllowed = linked || botApiRoom
   const name = app.bot?.display_name ?? appLocalizedCopy(app.name, locale, app.app)
@@ -377,6 +413,11 @@ export function AppBotPanel({
   // A Bot API room may browse its pages, but it is never proof of a link: an app that declares an
   // external account opens its default page only once that account is linked.
   useEffect(() => {
+    // Restoring the list after an outage, automatically or by hand, is not a new panel open.
+    if (app.bot?.state === 'unavailable') {
+      defaultConsidered.current = true
+    }
+
     if (!menu || defaultConsidered.current) {
       return
     }
@@ -398,7 +439,7 @@ export function AppBotPanel({
     }
 
     choose(target)
-  }, [app.app_id, choose, linked, manageScreen, menu, ready, request?.appId, routes, selected])
+  }, [app.app_id, app.bot?.state, choose, linked, manageScreen, menu, ready, request?.appId, routes, selected])
 
   useEffect(() => {
     if (
@@ -756,10 +797,22 @@ export function AppBotPanel({
             ) : !ready || (!menu && failed) ? (
               <NoticeBand role="status" tone="notice">
                 {copy.unavailable}
-                {ready && (
+                {ready ? (
                   <Button onClick={() => setAttempt(value => value + 1)} size="sm" variant="text">
                     {copy.retry}
                   </Button>
+                ) : (
+                  recoverable && (
+                    <Button
+                      data-app-panel-recover
+                      disabled={recovering || snapshot.apps?.state === 'loading'}
+                      onClick={recover}
+                      size="sm"
+                      variant="text"
+                    >
+                      {copy.retry}
+                    </Button>
+                  )
                 )}
               </NoticeBand>
             ) : !menu ? (

@@ -47,6 +47,7 @@ const approvedMenu: MatrixAppMenu = {
 }
 
 const menu = vi.fn(async () => approvedMenu)
+const refresh = vi.fn(async () => {})
 const open = vi.fn(async () => ({ viewId: 'native-moon' }))
 const close = vi.fn(async () => ({ ok: true as const }))
 const visibility = vi.fn(async () => ({ ok: true as const }))
@@ -60,10 +61,11 @@ beforeEach(() => {
   vi.clearAllMocks()
   listeners = []
   menu.mockResolvedValue(approvedMenu)
+  refresh.mockResolvedValue(undefined)
   resetAppViewOverlayForTests()
   vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} })
   Object.assign(window, { atumMatrix: { apps: {
-    menu, onReturn: () => () => {}, view: {
+    menu, refresh, onReturn: () => () => {}, view: {
       open, close, back: viewBack, setVisibility: visibility, setBounds: async () => ({ ok: true }),
       focus: async () => ({ ok: true }), reload: async () => ({ ok: true }),
       onState: (fn: (state: AppViewState) => void) => {
@@ -455,4 +457,114 @@ it('turns a menu that never answers into the recoverable unavailable notice afte
     expect(screen.getByText('This app is unavailable.')).toBeTruthy()
     expect(screen.getByRole('button', { name: 'Retry' })).toBeTruthy()
   } finally { vi.useRealTimers() }
+})
+
+const unavailableBot = { ...app, bot: { ...app.bot!, state: 'unavailable' as const } }
+
+it('restores the page list on automatic recovery without opening a declared default', async () => {
+  menu.mockResolvedValue({ ...approvedMenu, defaultPage: 'readings' })
+  const view = render(frame(false, unavailableBot))
+  expect(screen.getByRole('button', { name: 'Retry' })).toBeTruthy()
+  view.rerender(frame(false, app))
+  expect(await screen.findByRole('button', { name: 'Readings' })).toBeTruthy()
+  expect(refresh).not.toHaveBeenCalled()
+  expect(open).not.toHaveBeenCalled()
+})
+
+it('recovers a temporarily unavailable bot through Retry and its next catalog, without refocus or a launch', async () => {
+  let settle!: () => void
+  refresh.mockReturnValueOnce(new Promise<void>(resolve => { settle = resolve }))
+  menu.mockResolvedValue({ ...approvedMenu, defaultPage: 'readings' })
+  const view = render(frame(false, unavailableBot))
+  expect(screen.getByText('This app is unavailable.')).toBeTruthy()
+  expect(menu).not.toHaveBeenCalled()
+
+  const retry = screen.getByRole('button', { name: 'Retry' })
+  fireEvent.click(retry)
+  fireEvent.click(retry)
+  // One catalog read per deliberate click, and none while it runs.
+  expect(refresh).toHaveBeenCalledOnce()
+  expect((screen.getByRole('button', { name: 'Retry' }) as HTMLButtonElement).disabled).toBe(true)
+  await act(async () => settle())
+  expect((screen.getByRole('button', { name: 'Retry' }) as HTMLButtonElement).disabled).toBe(false)
+
+  // The catalog it read names the bot active: the pages come back with no focus or timer, and the
+  // declared default page does not open by itself.
+  view.rerender(frame(false, app))
+  expect(await screen.findByRole('button', { name: 'Readings' })).toBeTruthy()
+  expect(screen.queryByText('This app is unavailable.')).toBeNull()
+  expect(menu).toHaveBeenCalledOnce()
+  expect(open).not.toHaveBeenCalled()
+  expect(back).not.toHaveBeenCalled()
+  expect(refresh).toHaveBeenCalledOnce()
+})
+
+it('restores guest Bot API pages through Retry without asking to link an account', async () => {
+  const guest = { ...app, link: { ...app.link, state: 'never_linked' as const } }
+  const view = render(frame(false, { ...guest, bot: unavailableBot.bot }, undefined, undefined, true))
+  expect(screen.queryByRole('button', { name: 'Connect' })).toBeNull()
+  fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+  await waitFor(() => expect(refresh).toHaveBeenCalledOnce())
+
+  view.rerender(frame(false, guest, undefined, undefined, true))
+  expect(await screen.findByRole('button', { name: 'Readings' })).toBeTruthy()
+  expect(back).not.toHaveBeenCalled()
+  expect(open).not.toHaveBeenCalled()
+})
+
+it('keeps Retry usable after a catalog read fails and the app stays unavailable', async () => {
+  refresh.mockRejectedValueOnce(new Error('matrix_app_pending'))
+  render(frame(false, unavailableBot))
+  fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+  await waitFor(() => expect((screen.getByRole('button', { name: 'Retry' }) as HTMLButtonElement).disabled).toBe(false))
+  expect(screen.getByText('This app is unavailable.')).toBeTruthy()
+
+  fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+  await waitFor(() => expect(refresh).toHaveBeenCalledTimes(2))
+  expect(menu).not.toHaveBeenCalled()
+  expect(open).not.toHaveBeenCalled()
+})
+
+it('offers no Retry for a paused bot, an unlinked app, or a shell still connecting, and waits out a catalog already loading', () => {
+  const view = render(frame(false, { ...app, bot: { ...app.bot!, state: 'paused' } }))
+  expect(screen.getByText('This app is unavailable.')).toBeTruthy()
+  expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull()
+
+  view.rerender(frame(false, { ...unavailableBot, link: { ...app.link, state: 'never_linked' } }))
+  expect(screen.getByRole('button', { name: 'Connect' })).toBeTruthy()
+  expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull()
+
+  const panel = (shell: MatrixSnapshot) => <I18nProvider configClient={null} initialLocale="en">
+    <AppBotPanel app={unavailableBot} botApiRoom={false} hidden={false} onBackToChat={back} snapshot={shell} />
+  </I18nProvider>
+
+  view.rerender(panel({ ...snapshot, state: 'connecting' } as MatrixSnapshot))
+  expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull()
+
+  view.rerender(panel({ ...snapshot, apps: { ...snapshot.apps!, state: 'loading' } }))
+  expect((screen.getByRole('button', { name: 'Retry' }) as HTMLButtonElement).disabled).toBe(true)
+  expect(refresh).not.toHaveBeenCalled()
+  expect(menu).not.toHaveBeenCalled()
+})
+
+it('lets a Retry still running settle quietly after the panel is gone', async () => {
+  let settle!: (error: Error) => void
+  refresh.mockReturnValueOnce(new Promise<void>((_, reject) => { settle = reject }))
+  const errors = vi.spyOn(console, 'error')
+  const view = render(frame(false, unavailableBot))
+  fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+  view.unmount()
+  await act(async () => settle(new Error('matrix_app_unavailable')))
+  expect(refresh).toHaveBeenCalledOnce()
+  expect(errors).not.toHaveBeenCalled()
+  errors.mockRestore()
+})
+
+it('keeps a failed menu on its own Retry, which reads the menu again rather than the catalog', async () => {
+  menu.mockRejectedValueOnce(new Error('rate_limited'))
+  render(frame())
+  fireEvent.click(await screen.findByRole('button', { name: 'Retry' }))
+  expect(await screen.findByRole('button', { name: 'Readings' })).toBeTruthy()
+  expect(menu).toHaveBeenCalledTimes(2)
+  expect(refresh).not.toHaveBeenCalled()
 })

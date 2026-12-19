@@ -176,6 +176,7 @@ export function createMatrixApps(deps: {
   const confirmed = new Set<string>()
   let cancelRetry: (() => void) | undefined
   let retries = 0
+  let botRetries = 0
   let lastCatalogLog = ''
   // When `revalidate` last looked, and how many catalogs `refresh` had adopted by then: a look
   // that another adoption overtook while it read is out of date and is dropped.
@@ -197,6 +198,39 @@ export function createMatrixApps(deps: {
   function clearRetry() {
     cancelRetry?.()
     cancelRetry = undefined
+  }
+
+  // A healthy catalog can still report a temporary bot outage. Share one timer for the
+  // whole roster and use quiet reads so failures leave other apps and guests alone.
+  // After one pass through the delays, normal focus checks and manual Retry still work.
+  function scheduleBotRecovery() {
+    if (!apps.some(app => app.bot?.state === 'unavailable')) {
+      botRetries = 0
+
+      return
+    }
+
+    const delay = CATALOG_RETRY_MS[botRetries]
+
+    if (!deps.schedule || cancelRetry || delay === undefined || status !== 'ready' || !active()) {
+      return
+    }
+
+    const ticket = revision
+    cancelRetry = deps.schedule(() => {
+      cancelRetry = undefined
+
+      if (ticket !== revision || !active() || refreshing) {
+        return
+      }
+
+      botRetries++
+      void revalidate(true).finally(() => {
+        if (ticket === revision && !refreshing) {
+          scheduleBotRecovery()
+        }
+      }).catch(() => {})
+    }, Math.max(delay, readsLimitedUntil - Date.now()))
   }
 
   /** The delay a background re-read was set for, or null when none is (no scheduler, or already pending). */
@@ -580,6 +614,7 @@ export function createMatrixApps(deps: {
     revision++
     clearRetry()
     retries = 0
+    botRetries = 0
     // Another account (or a fresh sign-in) starts with its own reads, cache and wait.
     workspaceCache.clear()
     workspaceReads.clear()
@@ -630,6 +665,10 @@ export function createMatrixApps(deps: {
   ) {
     if (refreshing) {
       return
+    }
+
+    if (interactive && status === 'ready') {
+      refuseWhileLimited()
     }
 
     refreshing = true
@@ -827,6 +866,11 @@ export function createMatrixApps(deps: {
       botIcons.clear()
       status = 'ready'
       retries = 0
+
+      if (!looked) {
+        botRetries = 0
+      }
+
       logCatalog({ ok: true, apps })
       await deps.catalogChanged(apps.map(app => app.app_id))
 
@@ -852,6 +896,7 @@ export function createMatrixApps(deps: {
       }
 
       void loadIcons(apps, ticket)
+      scheduleBotRecovery()
     } catch (error) {
       status = 'unavailable'
 
@@ -905,14 +950,16 @@ export function createMatrixApps(deps: {
    * read, so a partial answer can never revoke what it does not mention. Nothing is shown unless the
    * result differs; then it is adopted by the steps `refresh` takes. A look that fails (offline, rate
    * limit, a catalog this Atum cannot read) changes nothing: the apps on screen and the ones running
-   * stay as they were, and no retry is queued, because the next look is the retry. At most one look
-   * per `REVALIDATE_MS`, and none inside a wait the platform asked for.
+   * stay as they were. Focus checks are spaced by `REVALIDATE_MS`. Only the bounded recovery
+   * timer can look sooner, and both paths respect the platform's wait.
    */
-  async function revalidate() {
+  async function revalidate(recoveringBot = false) {
     // The account changes only through `reset`, which moves `revision`: the ticket outlives nothing.
     const ticket = revision
 
-    if (!scope || refreshing || status !== 'ready' || !active() || Date.now() - lastLook < REVALIDATE_MS) {
+    const coolingDown = !recoveringBot && Date.now() - lastLook < REVALIDATE_MS
+
+    if (!scope || refreshing || status !== 'ready' || !active() || coolingDown) {
       return
     }
 
@@ -928,9 +975,16 @@ export function createMatrixApps(deps: {
 
     try {
       await deps.account.readDomain(false)
+
+      if (ticket !== revision || !active() || refreshing || adopted !== adoptions) {
+        return
+      }
+
       catalog = parseAppCatalog(await deps.account.appRequest({}))
     } catch (error) {
-      noteReadFailure(error)
+      if (ticket === revision && active()) {
+        noteReadFailure(error)
+      }
 
       return
     }
