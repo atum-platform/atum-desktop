@@ -2587,6 +2587,7 @@ const publishEffects = new PublishEffectTracker()
 let migrationTickTimer: DemandInterval | undefined
 let operatorMoveTimer: DemandInterval | undefined
 let healthScheduler: AdaptiveHealthScheduler | undefined
+let stopHealthWake: (() => void) | undefined
 /** Each move's abort: sign-out ends it before the switch (nothing moves for a signed-out owner). */
 const moveAborts = new Set<AbortController>()
 /** Bumped at sign-out: a move from before it never touches the agents again, not even to restore. */
@@ -7902,6 +7903,12 @@ function publishEphemeral(update: MatrixEphemeralUpdate) {
   }
 }
 
+// A transient SDK or carry failure can outlast the ready edge without changing Matrix state.
+function retryReadyWork(identity: MatrixIdentity) {
+  void pendingMatrixDrafts?.drain(identity, draft => dispatchSdkCommand(draft)).catch(() => {})
+  void chatGptCarry?.sync()
+}
+
 function publish(next: MatrixSnapshot) {
   const screenScope = agentScreenScope()
 
@@ -7979,13 +7986,8 @@ function publish(next: MatrixSnapshot) {
     modelBootstrap?.activate(activeScope)
   }
 
-  // Work binds to the account once the window is ready; it is torn down by sign-out, never by a transient state.
   if (effectPlan.activateReady && next.identity) {
-    void work?.activate()
-    if (pendingMatrixDrafts) {
-      void pendingMatrixDrafts.drain(next.identity, draft => dispatchSdkCommand(draft)).catch(() => {})
-    }
-    void chatGptCarry?.sync()
+    retryReadyWork(next.identity)
   }
 
   if (effectPlan.refreshAccount && modelBootstrap) {
@@ -8247,6 +8249,9 @@ function publish(next: MatrixSnapshot) {
     deviceControlOwner?.deviceId === next.identity.deviceId ? true as const : undefined
   const firstRunCanUseWork = firstRunIsOpen && primaryAnswersInCloud && work?.hasRuntime()
   const firstRunWorkPending = firstRunCanUseWork && firstRunWorkStillPending(next.identity, deviceControlRequired)
+  const enrollment = readyKey && work ? deviceIdentity?.enrollment() : undefined
+  const activateWork = publishEffects.workChanged(readyKey, enrollment,
+    Boolean(firstRunIsOpen && next.firstRunWelcome === 'open' && primaryAnswersInCloud))
 
   // The source store historically defaulted to on for existing accounts. A genuinely new
   // account gets a create-only snapshot with every prompt-free source on (Google, Team spaces,
@@ -8390,6 +8395,8 @@ function publish(next: MatrixSnapshot) {
   }
   // Revoke even when a room or device changes without any further tool frames.
   agentComputer?.reconcile()
+  // Enrollment and the welcome can arrive after Matrix sync. Work reads the new snapshot here.
+  if (activateWork) {void work?.activate().catch(() => console.warn('[atum-work] activation failed'))}
   cachedRoster = cachedRosterView(state, explicitDomainRevoked)
 
   if (!state.identity && !closing && account) {
@@ -19499,7 +19506,7 @@ async function start() {
     matrixDeviceStopFence?.('sleep')
     deviceIdentity?.suspend()
   })
-  powerMonitor.on('resume', () => {
+  const onHealthWake = () => {
     desktopServices?.resumed()
     resumeMacAccess()
     work?.wake()
@@ -19511,7 +19518,8 @@ async function start() {
     drive?.recoverConnectivity(true)
     void ownPresence.refresh()
     healthScheduler?.notifyTransition()
-  })
+  }
+  powerMonitor.on('resume', onHealthWake)
   // A locked screen locks the keybag class a Mac's older identity key lives in, so the device channel
   // cannot sign until the owner unlocks (the `device_key_failed` nights, 2026-10-12→19): dial the moment
   // it does instead of waiting out the backoff.
@@ -19519,19 +19527,11 @@ async function start() {
     void ownPresence.away()
     desktopServices?.inactive()
   })
-  powerMonitor.on('unlock-screen', () => {
-    desktopServices?.resumed()
-    resumeMacAccess()
-    work?.wake()
-    modelBootstrap?.invalidate()
-    s1Reads.invalidate()
-    executionPolicies?.invalidateCapabilities()
-    void modelBootstrap?.refresh(true)
-    void reconcileDeviceControl(true)
-    drive?.recoverConnectivity(true)
-    void ownPresence.refresh()
-    healthScheduler?.notifyTransition()
-  })
+  powerMonitor.on('unlock-screen', onHealthWake)
+  stopHealthWake = () => {
+    powerMonitor.removeListener('resume', onHealthWake)
+    powerMonitor.removeListener('unlock-screen', onHealthWake)
+  }
   // On-demand 1 Hz migration ticker: arms only while a home migration is actually active and
   // disarms automatically when idle (zero idle CPU wakeups).
   migrationTickTimer = new DemandInterval(
@@ -21019,6 +21019,18 @@ async function start() {
     onBeat: () => {
       if (!closing && account?.identity()) {
         void reconcileDeviceControl()
+
+        if (state.state === 'ready' && state.identity) {
+          retryReadyWork(state.identity)
+          if (work && !work.attached() && account.appScope()) {
+            void work.activate().catch(() => console.warn('[atum-work] activation failed'))
+          }
+          const selected = state.roomId ? agentOfRoom(state.roomId) : undefined
+          const principal = selected && !selected.closed ? cloudPrincipal(selected) : undefined
+          // Both paths honor bootstrap's TTL, error cooldown and in-flight coalescing.
+          if (principal) {void modelBootstrap?.refreshAgent(principal)}
+          else {void modelBootstrap?.refresh()}
+        }
 
         if (cloudAgents.size || config.cloudMigrationTestAgents?.length) {
           try {
@@ -22934,7 +22946,10 @@ async function start() {
   // Closing or hiding the window ends a call at once: no camera behind a hidden window.
   ui.on('close', () => callWindow.end('ui_closed'))
   ui.on('hide', () => callWindow.hold('hidden'))
-  ui.on('show', () => callWindow.releaseHold('hidden'))
+  ui.on('show', () => {
+    callWindow.releaseHold('hidden')
+    if (!closing && state.state === 'ready' && state.identity) {drive?.autoConnect()}
+  })
   ui.on('focus', () => callWindow.releaseHold('hidden'))
   ipcMain.on(MATRIX_WINDOW_CHANNELS.documentCloseReady, (event, id: unknown, ok: unknown) => {
     try {
@@ -29143,9 +29158,10 @@ async function start() {
 
   // Start the chat engine, resume a pending Work update, then confirm this launch healthy; which way an update's swap
   // goes when something fails is decided in first-launch.ts, and every branch logs its reason.
+  await Promise.all([deviceWorkspaceReady, managedModelStart, googleToolsStart])
+  if (closing) {return}
   await finishStartup({
     startChat: async () => {
-      await Promise.all([deviceWorkspaceReady, managedModelStart, googleToolsStart])
       agentCleanupRequired = account.hasOrphanedEnrollments()
       publish(state)
 
@@ -29332,6 +29348,7 @@ if (stagedRecovery === 'exiting') {
         migrationTickTimer?.stop()
         operatorMoveTimer?.stop()
         healthScheduler?.stop()
+        stopHealthWake?.()
         void managedModel?.stop().catch(() => {})
         void googleTools?.stop().catch(() => {})
         resetOwnerUnlockRetry()

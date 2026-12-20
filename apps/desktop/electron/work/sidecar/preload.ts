@@ -15,7 +15,8 @@ import {
   WORK_VIEW_STATE_CONFIRM_CHANNEL,
   WORK_VIEW_STATE_GET_CHANNEL,
   WORK_VIEW_STATE_KEYS,
-  WORK_VIEW_STATE_MIRROR_CHANNEL
+  WORK_VIEW_STATE_MIRROR_CHANNEL,
+  type WorkViewStateImportPayload
 } from './view-state-contract'
 
 /**
@@ -25,11 +26,10 @@ import {
 function createViewStateMirror() {
   let lastRightPanel: string | null | undefined
   let lastPresentationSlide: string | null | undefined
+  let importing = false
 
   const sync = (): void => {
-    if (typeof localStorage === 'undefined') {
-      return
-    }
+    if (importing) {return}
 
     let rightPanelState: string | null
     let presentationSlideState: string | null
@@ -45,9 +45,19 @@ function createViewStateMirror() {
       return
     }
 
+    // Missing on first paint is not a deletion. Only send a clear for a key seen in this page.
+    const update = {
+      ...(rightPanelState !== null || lastRightPanel != null ? { rightPanelState } : {}),
+      ...(presentationSlideState !== null || lastPresentationSlide != null ? { presentationSlideState } : {})
+    }
+    if (!Object.keys(update).length) {return}
     lastRightPanel = rightPanelState
     lastPresentationSlide = presentationSlideState
-    void ipcRenderer.invoke(WORK_VIEW_STATE_MIRROR_CHANNEL, { rightPanelState, presentationSlideState }).catch(() => {})
+    void ipcRenderer.invoke(WORK_VIEW_STATE_MIRROR_CHANNEL, update).catch(() => false).then(saved => {
+      if (!saved && lastRightPanel === rightPanelState && lastPresentationSlide === presentationSlideState) {
+        lastRightPanel = lastPresentationSlide = undefined
+      }
+    })
   }
 
   if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
@@ -65,10 +75,28 @@ function createViewStateMirror() {
     }
   }
 
-  return sync
+  return {
+    async get() {
+      importing = true
+      const result: WorkViewStateImportPayload = await ipcRenderer.invoke(WORK_VIEW_STATE_GET_CHANNEL)
+      if (result.candidates.length === 0) {
+        importing = false
+        sync()
+      }
+      return result
+    },
+    async confirm(origins: unknown) {
+      const result = await ipcRenderer.invoke(WORK_VIEW_STATE_CONFIRM_CHANNEL, origins)
+      if (result) {
+        importing = false
+        sync()
+      }
+      return result
+    }
+  }
 }
 
-const syncViewStateMirror = createViewStateMirror()
+const viewStateMirror = createViewStateMirror()
 
 contextBridge.exposeInMainWorld('atumWork', {
   getPeerEnvironments: () => ipcRenderer.invoke(WORK_PEER_ENVIRONMENTS_GET_CHANNEL),
@@ -104,11 +132,6 @@ contextBridge.exposeInMainWorld('atumWork', {
   reportSettingsClosed: () => ipcRenderer.invoke(WORK_SETTINGS_CLOSED_CHANNEL),
   getDeliverable: (identity: unknown) => ipcRenderer.invoke(WORK_DELIVERABLE_STATUS_CHANNEL, identity),
   openDeliverable: (identity: unknown) => ipcRenderer.invoke(WORK_DELIVERABLE_OPEN_CHANNEL, identity),
-  getViewStateImport: () => ipcRenderer.invoke(WORK_VIEW_STATE_GET_CHANNEL),
-  confirmViewStateImport: async (origins: unknown) => {
-    const result = await ipcRenderer.invoke(WORK_VIEW_STATE_CONFIRM_CHANNEL, origins)
-    syncViewStateMirror()
-
-    return result
-  }
+  getViewStateImport: viewStateMirror.get,
+  confirmViewStateImport: viewStateMirror.confirm
 })

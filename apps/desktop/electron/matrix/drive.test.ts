@@ -192,6 +192,34 @@ function fixture(
   }
 }
 
+it('does not transfer a pending folder choice to the next account while the engine is verified', async () => {
+  const f = fixture()
+  const drive = new MatrixDrive({ ...f.options, engine: undefined, enginePromise: Promise.resolve(f.options.engine) })
+  const pending = drive.chooseFolder()
+  f.changeOwner()
+  drive.activate()
+  await expect(pending).rejects.toThrow('matrix_drive_cancelled')
+  expect(f.options.chooseFolder).not.toHaveBeenCalled()
+  expect(f.options.spawn).not.toHaveBeenCalled()
+})
+
+it('reconnects an enrolled folder once after verification, but never after disposal', async () => {
+  for (const quit of [false, true]) {
+    const f = fixture()
+    f.bindSaved()
+    let resolve!: (engine: typeof f.options.engine) => void
+    const enginePromise = new Promise<typeof f.options.engine>(done => {resolve = done})
+    const drive = new MatrixDrive({ ...f.options, engine: undefined, enginePromise })
+    expect((await drive.read()).state).toBe('unavailable')
+    drive.autoConnect()
+    if (quit) {await drive.dispose()}
+    resolve(f.options.engine)
+    await settle()
+    expect(f.options.spawn).toHaveBeenCalledTimes(quit ? 0 : 1)
+    if (!quit) {f.child.emit('close', 0)}
+  }
+})
+
 function drainCommands(child: { stdin: PassThrough }): Record<string, unknown>[] {
   const bytes = child.stdin.read()
 

@@ -1,7 +1,7 @@
 import { type ChildProcessWithoutNullStreams, spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { createReadStream } from 'node:fs'
-import { lstat, readdir, readFile, readlink, realpath } from 'node:fs/promises'
+import { constants } from 'node:fs'
+import { lstat, open, readdir, readFile, readlink, realpath } from 'node:fs/promises'
 import path from 'node:path'
 
 import { ownedBackgroundChildren } from '../owned-background-children'
@@ -15,43 +15,25 @@ export interface MatrixDriveEngine {
 const MAX_BUNDLE_FILES = 10_000
 const MAX_BUNDLE_BYTES = 1_073_741_824
 
-function hashFileStream(file: string, maxBytes: number): Promise<{ digest: string; bytes: number }> {
-  return new Promise((resolve, reject) => {
+async function hashFileStream(file: string, maxBytes: number): Promise<{ digest: string; bytes: number }> {
+  // An async lookup and open can straddle a replacement. Don't follow a swapped link or
+  // block a worker on a FIFO, and enforce the byte budget on the actual stream.
+  const handle = await open(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0))
+  try {
+    const stat = await handle.stat()
+    if (!stat.isFile() || stat.size > maxBytes) {throw new Error('matrix_drive_engine_invalid')}
     const hash = createHash('sha256')
-    const stream = createReadStream(file)
     let bytes = 0
-    let settled = false
-
-    const fail = (error: unknown) => {
-      if (settled) {
-        return
-      }
-
-      settled = true
-      stream.destroy()
-      reject(error)
+    for await (const chunk of handle.createReadStream({ autoClose: false })) {
+      bytes += chunk.byteLength
+      if (bytes > maxBytes) {throw new Error('matrix_drive_engine_invalid')}
+      hash.update(chunk)
     }
 
-    stream.on('data', chunk => {
-      const length = typeof chunk === 'string' ? Buffer.byteLength(chunk) : chunk.byteLength
-      bytes += length
-
-      if (bytes > maxBytes) {
-        fail(new Error('matrix_drive_engine_invalid'))
-
-        return
-      }
-
-      hash.update(chunk)
-    })
-    stream.on('error', fail)
-    stream.on('end', () => {
-      if (!settled) {
-        settled = true
-        resolve({ digest: hash.digest('hex'), bytes })
-      }
-    })
-  })
+    return { digest: hash.digest('hex'), bytes }
+  } finally {
+    await handle.close()
+  }
 }
 
 /** Includes every library/resource and contained symlink, not just the launcher. */

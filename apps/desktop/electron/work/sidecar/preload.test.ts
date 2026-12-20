@@ -40,6 +40,38 @@ function bridge(): Record<string, unknown> {
 }
 
 describe('Work owner preload', () => {
+  it('does not clear missing keys on first paint, during import or after a failed confirmation', async () => {
+    const listeners = new Map<string, () => void>()
+    const storage = new Map<string, string>()
+    vi.stubGlobal('window', { addEventListener: (name: string, callback: () => void) => listeners.set(name, callback) })
+    vi.stubGlobal('localStorage', { getItem: (key: string) => storage.get(key) ?? null })
+    try {
+      vi.resetModules()
+      await import('./preload')
+      const work = electron.exposeInMainWorld.mock.calls.at(-1)![1]
+      electron.invoke.mockClear()
+      electron.invoke.mockResolvedValue(true)
+      listeners.get('DOMContentLoaded')!()
+      expect(electron.invoke).not.toHaveBeenCalled()
+      const origin = 'http://127.0.0.1:54300'
+      electron.invoke.mockResolvedValueOnce({ version: 1, candidates: [{ origin }] })
+      await work.getViewStateImport()
+      storage.set(WORK_VIEW_STATE_KEYS.rightPanel, '{"tabs":[]}')
+      listeners.get('blur')!()
+      electron.invoke.mockResolvedValueOnce(false)
+      await work.confirmViewStateImport([origin])
+      listeners.get('pagehide')!()
+      expect(electron.invoke).not.toHaveBeenCalledWith(WORK_VIEW_STATE_MIRROR_CHANNEL, expect.anything())
+      await work.confirmViewStateImport([origin])
+      expect(electron.invoke).toHaveBeenLastCalledWith(WORK_VIEW_STATE_MIRROR_CHANNEL, { rightPanelState: '{"tabs":[]}' })
+      storage.clear()
+      listeners.get('blur')!()
+      expect(electron.invoke).toHaveBeenLastCalledWith(WORK_VIEW_STATE_MIRROR_CHANNEL, { rightPanelState: null })
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
   it('only invokes the two fixed peer channels and accepts no target from the guest', async () => {
     const work = bridge()
 
@@ -125,6 +157,7 @@ describe('Work owner preload', () => {
 
     electron.invoke.mockClear()
     electron.invoke.mockResolvedValue(true)
+    electron.invoke.mockResolvedValueOnce({ version: 1, candidates: [{ origin: 'http://127.0.0.1:54300' }] })
     await (work.getViewStateImport as () => Promise<unknown>)()
     await (work.confirmViewStateImport as (origins: unknown) => Promise<unknown>)(['http://127.0.0.1:54300'])
     expect(electron.invoke.mock.calls).toEqual([

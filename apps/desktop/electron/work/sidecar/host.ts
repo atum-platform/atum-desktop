@@ -1014,11 +1014,11 @@ export class WorkHost {
     ipcMain.handle(WORK_VIEW_STATE_MIRROR_CHANNEL, async (event, value: unknown): Promise<boolean> => {
       const view = this.ownerCaller(event)
       const account = this.options.account()
-      const update = parseViewStateMirrorUpdate(value)
-
-      if (!view || !account || !this.binding || !sameAccount(this.binding.account, account) || !update || !this.options.saveViewStateMirror) {
+      if (!view || !account || !this.binding || !sameAccount(this.binding.account, account) || !this.options.saveViewStateMirror) {
         return false
       }
+      const update = parseViewStateMirrorUpdate(value)
+      if (!update) {return false}
 
       try {
         const saved = await this.options.saveViewStateMirror(account, view.incarnation.origin, update)

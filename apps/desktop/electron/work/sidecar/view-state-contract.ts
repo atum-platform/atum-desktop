@@ -58,7 +58,8 @@ export function utf8ByteLength(value: string): number {
 }
 
 export function isValidViewStateJsonObject(value: unknown): value is string {
-  if (typeof value !== 'string' || value.length === 0 || utf8ByteLength(value) > WORK_VIEW_STATE_MAX_CANDIDATE_BYTES) {
+  if (typeof value !== 'string' || value.length === 0 || value.length > WORK_VIEW_STATE_MAX_CANDIDATE_BYTES ||
+      utf8ByteLength(value) > WORK_VIEW_STATE_MAX_CANDIDATE_BYTES) {
     return false
   }
 
@@ -106,6 +107,12 @@ export function parseViewStateMirrorUpdate(value: unknown): WorkViewStateMirrorU
     } else {
       return null
     }
+  }
+
+  if (right === undefined && slide === undefined) {return null}
+  if (result.rightPanelState && result.presentationSlideState &&
+      utf8ByteLength(result.rightPanelState) + utf8ByteLength(result.presentationSlideState) > WORK_VIEW_STATE_MAX_CANDIDATE_BYTES) {
+    return null
   }
 
   return result

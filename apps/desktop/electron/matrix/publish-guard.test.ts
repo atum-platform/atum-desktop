@@ -17,6 +17,19 @@ afterEach(() => {
 })
 
 describe('PublishEffectTracker', () => {
+  it('retries Work binding when the welcome or enrollment arrives after chat is ready', () => {
+    const tracker = new PublishEffectTracker()
+    const enrolled = { state: 'active', deviceServiceId: 'mac', enrollmentEpoch: 1 }
+    expect(tracker.workChanged('ready', undefined, false)).toBe(true)
+    expect(tracker.workChanged('ready', undefined, false)).toBe(false)
+    expect(tracker.workChanged('ready', undefined, true)).toBe(true)
+    expect(tracker.workChanged('ready', enrolled, true)).toBe(true)
+    expect(tracker.workChanged('ready', { ...enrolled }, true)).toBe(false)
+    expect(tracker.workChanged('ready', { ...enrolled, enrollmentEpoch: 2 }, true)).toBe(true)
+    expect(tracker.workChanged(null, undefined, false)).toBe(false)
+    expect(tracker.workChanged('ready', enrolled, true)).toBe(true)
+  })
+
   it('suppresses redundant scope activations, model refreshes, and sweeps on steady-state message publishes', () => {
     const tracker = new PublishEffectTracker()
 
@@ -203,6 +216,14 @@ describe('retiredRoomsFingerprint & non-human host publish guard', () => {
 })
 
 describe('DemandInterval & AdaptiveHealthScheduler', () => {
+  it('cannot re-arm a health beat after teardown begins inside a callback', () => {
+    vi.useFakeTimers()
+    const scheduler = new AdaptiveHealthScheduler({ isSteadyState: () => true, onBeat: () => scheduler.stop() })
+    scheduler.start()
+    vi.advanceTimersByTime(HEALTH_INTERVAL_IDLE_MS)
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
   it('arms DemandInterval only while active and disarms automatically when idle', () => {
     vi.useFakeTimers()
     let needed = false

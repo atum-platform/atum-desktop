@@ -1,4 +1,5 @@
-import { statSync } from 'node:fs'
+import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync } from 'node:fs'
+import { dirname } from 'node:path'
 
 import {
   isLoopbackWorkOrigin,
@@ -12,11 +13,44 @@ import {
   type WorkViewStateMirrorUpdate
 } from '../sidecar/view-state-contract'
 
-import { readJson, removeDurably, writeFileDurably } from './files'
+import { removeDurably, writeFileDurably } from './files'
 import { type WorkSessionAccount, workSessionPaths, type WorkSessionPaths } from './paths'
 
 /** Hard upper bound on the mirrored JSON file on disk (8 MiB) to refuse malformed/inflated inputs. */
 const MAX_MIRROR_FILE_BYTES = 8 * 1024 * 1024
+
+// The account root and its Work directory are fixed by main. Neither may redirect the
+// atomic writer (including its .next file) or a read into another account's home.
+export function assertWorkStateDirectory(work: string): void {
+  for (const dir of [dirname(work), work]) {
+    if (lstatSync(dir, { throwIfNoEntry: false })?.isDirectory() === false) {
+      throw new Error('work_state_directory_invalid')
+    }
+  }
+}
+
+function safeViewStatePath(file: string): boolean {
+  try {
+    assertWorkStateDirectory(dirname(file))
+
+    return lstatSync(file, { throwIfNoEntry: false })?.isFile() !== false
+  } catch {
+    return false
+  }
+}
+
+function readViewStateJson(file: string): unknown {
+  if (!safeViewStatePath(file)) {return undefined}
+  const fd = openSync(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0))
+  try {
+    const stat = fstatSync(fd)
+    if (!stat.isFile() || stat.size > MAX_MIRROR_FILE_BYTES) {return undefined}
+
+    return JSON.parse(readFileSync(fd, 'utf8'))
+  } finally {
+    closeSync(fd)
+  }
+}
 
 export interface WorkViewStateImportMarker {
   version: 1
@@ -76,11 +110,7 @@ export function readViewStateMirror(filePath: string): WorkViewStateCandidate[] 
   let raw: unknown
 
   try {
-    if (statSync(filePath).size > MAX_MIRROR_FILE_BYTES) {
-      return []
-    }
-
-    raw = readJson(filePath)
+    raw = readViewStateJson(filePath)
   } catch {
     return []
   }
@@ -135,7 +165,7 @@ export function readViewStateImportMarker(filePath: string): WorkViewStateImport
   let raw: unknown
 
   try {
-    raw = readJson(filePath)
+    raw = readViewStateJson(filePath)
   } catch {
     return undefined
   }
@@ -187,7 +217,7 @@ export class WorkViewStateRecovery {
     update: WorkViewStateMirrorUpdate,
     now: Date = new Date()
   ): boolean {
-    if (!isLoopbackWorkOrigin(origin)) {
+    if (!isLoopbackWorkOrigin(origin) || !safeViewStatePath(paths.viewStateMirror)) {
       return false
     }
 
@@ -202,6 +232,9 @@ export class WorkViewStateRecovery {
         ? previous?.presentationSlideState
         : update.presentationSlideState ?? undefined
 
+    if (Buffer.byteLength(nextRight ?? '') + Buffer.byteLength(nextSlide ?? '') > WORK_VIEW_STATE_MAX_CANDIDATE_BYTES) {
+      return false
+    }
     const nextCandidate = normalizeCandidate(origin, now.getTime(), nextRight, nextSlide)
     const rest = existing.filter(entry => entry.origin !== origin)
     const origins = (nextCandidate ? [nextCandidate, ...rest] : rest)
@@ -209,7 +242,13 @@ export class WorkViewStateRecovery {
       .slice(0, WORK_VIEW_STATE_MAX_CANDIDATES)
 
     const payload: WorkViewStateMirrorFile = { version: 1, origins }
-    writeFileDurably(paths.viewStateMirror, JSON.stringify(payload, null, 2) + '\n')
+    // Bound the serialized bytes too. Quoting JSON strings can nearly double their disk size.
+    let encoded = JSON.stringify(payload)
+    while (Buffer.byteLength(encoded) > MAX_MIRROR_FILE_BYTES) {
+      origins.pop()
+      encoded = JSON.stringify(payload)
+    }
+    writeFileDurably(paths.viewStateMirror, encoded)
     this.snapshots.set(account.root, { candidates: origins, servedOrigin: undefined })
 
     return true
@@ -251,7 +290,7 @@ export class WorkViewStateRecovery {
     origins: readonly string[],
     now: Date = new Date()
   ): boolean {
-    if (!isLoopbackWorkOrigin(currentOrigin)) {
+    if (!isLoopbackWorkOrigin(currentOrigin) || !safeViewStatePath(paths.viewStateImport)) {
       return false
     }
 
@@ -281,6 +320,7 @@ export class WorkViewStateRecovery {
 
   clear(account: WorkSessionAccount, paths: WorkSessionPaths): void {
     this.snapshots.delete(account.root)
+    assertWorkStateDirectory(paths.work)
     removeDurably(paths.viewStateImport)
     removeDurably(paths.viewStateMirror)
   }

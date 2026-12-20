@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 
@@ -27,6 +27,40 @@ afterEach(() => {
 })
 
 describe('WorkViewStateRecovery JSON mirror & idempotent view-state-import.json marker', () => {
+  it('refuses a redirected mirror or Work directory without reading or writing another home', () => {
+    const target = createAccount()
+    const linked = createAccount()
+    const recovery = new WorkViewStateRecovery()
+    const origin = 'http://127.0.0.1:50000'
+    const update = { rightPanelState: '{"v":2}' }
+    recovery.recordState(target.account, target.paths, origin, update)
+    symlinkSync(target.paths.work, linked.paths.work, 'dir')
+    expect(recovery.capture(linked.account)).toEqual([])
+    expect(recovery.recordState(linked.account, linked.paths, origin, { rightPanelState: null })).toBe(false)
+    expect(recovery.confirmImported(linked.account, linked.paths, origin, [])).toBe(false)
+    expect(() => recovery.clear(linked.account, linked.paths)).toThrow('work_state_directory_invalid')
+    expect(readViewStateMirror(target.paths.viewStateMirror)).toHaveLength(1)
+    const leaf = createAccount()
+    mkdirSync(leaf.paths.work)
+    symlinkSync(target.paths.viewStateMirror, leaf.paths.viewStateMirror)
+    expect(recovery.capture(leaf.account)).toEqual([])
+    expect(recovery.recordState(leaf.account, leaf.paths, origin, update)).toBe(false)
+  })
+
+  it('keeps the newest origins readable when escaping JSON pushes the mirror over its byte limit', () => {
+    const { account, paths } = createAccount()
+    const recovery = new WorkViewStateRecovery()
+    const rightPanelState = JSON.stringify({ tabs: '"'.repeat(480_000) })
+    for (let i = 0; i < 5; i++) {
+      expect(recovery.recordState(account, paths, `http://127.0.0.1:${41000 + i}`, { rightPanelState }, new Date(i))).toBe(true)
+    }
+    expect(statSync(paths.viewStateMirror).size).toBeLessThanOrEqual(8 * 1024 * 1024)
+    const reloaded = new WorkViewStateRecovery().capture(account)
+    expect(reloaded.map(row => row.origin)).toEqual([41004, 41003, 41002, 41001].map(port => `http://127.0.0.1:${port}`))
+    expect(recovery.recordState(account, paths, reloaded[0].origin, { presentationSlideState: rightPanelState })).toBe(false)
+    expect(readViewStateMirror(paths.viewStateMirror)[0].rightPanelState).toBe(rightPanelState)
+  })
+
   it('persists allowlisted view state across loopback port changes, writes marker only on confirm, and re-offers on later port fallback', () => {
     const { account, paths } = createAccount()
     const recovery = new WorkViewStateRecovery()

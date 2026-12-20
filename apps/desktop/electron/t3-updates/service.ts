@@ -144,7 +144,8 @@ export function createAtumUpdates(options: Options) {
   let runtime: { stop: () => Promise<void>; run: <A, E>(effect: Effect.Effect<A,E,Updates.DesktopUpdates>) => Promise<A> } | undefined
 
   const run = async <A, E>(operation: (updates: Updates.DesktopUpdates['Service']) => Effect.Effect<A,E>) => {
-    if (!runtime && started && !stopped) {
+    // The host exists while configure is still installing the feed, listeners and policy.
+    if (started && !stopped) {
       await started.catch(() => false)
     }
 
@@ -409,13 +410,7 @@ export function createAtumUpdates(options: Options) {
           await host.runPromise(Effect.flatMap(Updates.DesktopUpdates, service => service.configure).pipe(
             Effect.provideService(Scope.Scope, scope)
           ))
-          if (stopped && runtime) {
-            const staleRuntime = runtime
-
-            runtime = undefined
-            await staleRuntime.stop().catch(() => undefined)
-            return false
-          }
+          if (stopped) {return false}
         } catch (error) {
           releaseLogSink()
           if (runtime) {
@@ -437,6 +432,9 @@ export function createAtumUpdates(options: Options) {
     },
     stop: async () => {
       stopped = true
+      // Let configure finish registering scope finalizers before closing them. A pending
+      // migration owns no resources and will see stopped before it can construct a host.
+      if (runtime) {await started}
       const current = runtime
       runtime = undefined
       if (current) {

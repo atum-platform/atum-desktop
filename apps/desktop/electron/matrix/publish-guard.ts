@@ -34,11 +34,25 @@ export class PublishEffectTracker {
   private lastIdentityKey: string | null = null
   private lastAppScopeKey: string | null = null
   private lastReadyKey: string | null = null
+  private lastWorkKey: string | null = null
   private lastSelectedPrincipal: string | null = null
   private lastWelcomeKey: string | null = null
   private lastDriveAutoConnectKey: string | null = null
   private lastRetiredSweepKey: string | null = null
   private lastRetiredSweepAt = 0
+
+  workChanged(
+    readyKey: string | null,
+    enrollment: { state: string; deviceServiceId: string; enrollmentEpoch?: number } | null | undefined,
+    firstRun: boolean
+  ): boolean {
+    const key = readyKey && JSON.stringify([readyKey, enrollment?.state, enrollment?.deviceServiceId,
+      enrollment?.enrollmentEpoch, firstRun])
+    const changed = key !== this.lastWorkKey
+    this.lastWorkKey = key
+
+    return Boolean(key && changed)
+  }
 
   evaluate(input: PublishEffectInputs): PublishEffectPlan {
     const now = input.now ?? Date.now()
@@ -58,7 +72,7 @@ export class PublishEffectTracker {
     const refreshSelectedAgent =
       signedInActive &&
       input.selectedPrincipal !== null &&
-      (identityChanged || appScopeChanged || principalChanged)
+      (identityChanged || appScopeChanged || principalChanged || readyChanged)
     const initMacSources = !input.closing && input.welcomeKey !== null && welcomeChanged
     const driveAutoConnect = signedInActive && input.driveAutoConnectKey !== null && driveAutoConnectChanged
 
@@ -261,6 +275,7 @@ export class AdaptiveHealthScheduler {
   }
 
   private arm(): void {
+    if (this.stopped) {return}
     if (this.timer) {
       clearTimeout(this.timer)
     }

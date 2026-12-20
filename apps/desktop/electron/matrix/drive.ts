@@ -413,6 +413,7 @@ export class MatrixDrive {
   private issueIds = new Map<MatrixDriveIssue['code'], string>()
 
   private engine?: MatrixDriveEngine
+  private readonly engineReady?: Promise<void>
   private pendingAutoConnect = false
 
   constructor(
@@ -466,86 +467,21 @@ export class MatrixDrive {
     this.engine = options.engine
 
     if (!this.engine && options.enginePromise) {
-      void options.enginePromise.then(
-        engine => {
-          if (this.disposed || !engine || this.engine) {
-            return
+      this.engineReady = options.enginePromise.then(engine => {
+        if (this.disposed || !engine) {return}
+        this.engine = engine
+
+        if (this.owner && this.state === 'unavailable' && this.current(this.revision)) {
+          this.state = 'disconnected'
+          this.finishActivation()
+          if (this.pendingAutoConnect) {
+            this.pendingAutoConnect = false
+            this.autoConnect()
           }
-
-          this.engine = engine
-
-          if (this.owner && this.state === 'unavailable') {
-            this.onEngineReady()
-          }
-        },
-        () => {}
-      )
-    }
-  }
-
-  private async ensureEngine(): Promise<MatrixDriveEngine | undefined> {
-    if (this.engine) {
-      return this.engine
-    }
-
-    if (!this.options.enginePromise) {
-      return undefined
-    }
-
-    const resolved = await this.options.enginePromise.catch(() => undefined)
-
-    if (!this.disposed && resolved && !this.engine) {
-      this.engine = resolved
-
-      if (this.owner && this.state === 'unavailable') {
-        this.onEngineReady()
-      }
-    }
-
-    return this.disposed ? undefined : this.engine
-  }
-
-  private onEngineReady(): void {
-    const key = this.key
-
-    if (!key || !this.owner || !this.engine || this.disposed) {
-      return
-    }
-
-    this.state = 'disconnected'
-
-    if (this.binding && this.options.store.getItem('drive-enabled:' + key) !== 'yes') {
-      this.releaseUnusedDefault()
-    }
-
-    if (this.binding && this.savedFolderIdentityChanged()) {
-      this.waitForFolderRecovery('launch')
-    }
-
-    this.restoreAutomaticStop()
-    this.publish()
-    const revision = this.revision
-
-    if (
-      this.binding &&
-      !this.problem &&
-      this.options.store.getItem('drive-enabled:' + key) === 'yes'
-    ) {
-      queueMicrotask(() => {
-        if (!this.current(revision) || this.busy || this.disconnecting || this.state !== 'disconnected') {
-          return
         }
-
-        void this.connect('launch').catch(() => {
-          if (this.current(revision)) {
-            this.state = 'error'
-            this.publish()
-          }
-        })
+      }).catch(() => {
+        this.log('engine activation failed')
       })
-    } else if (this.pendingAutoConnect) {
-      this.pendingAutoConnect = false
-      this.autoConnect()
     }
   }
 
@@ -901,7 +837,15 @@ export class MatrixDrive {
       } catch {
         this.state = 'error'
       }
+    }
 
+    this.finishActivation()
+  }
+
+  private finishActivation(): void {
+    const key = this.key
+
+    if (key && this.engine) {
       // A first run that ended (a quit, a crash) before Drive set the folder up leaves nothing
       // bound: nothing reconnects into it, and an empty ~/Atum/Drive is not left behind.
       if (this.binding && this.options.store.getItem('drive-enabled:' + key) !== 'yes') {
@@ -912,9 +856,7 @@ export class MatrixDrive {
         this.waitForFolderRecovery('launch')
       }
 
-      if (this.engine) {
-        this.restoreAutomaticStop()
-      }
+      this.restoreAutomaticStop()
     }
 
     this.publish()
@@ -1066,8 +1008,12 @@ export class MatrixDrive {
    * carries on and opens the browser normally when it is ready.
    */
   async prepareChainedAuthorization(): Promise<string | undefined> {
-    await this.ensureEngine()
     this.activate()
+    if (!this.engine && this.engineReady) {
+      const revision = this.revision
+      await this.engineReady
+      if (this.disposed || !this.current(revision)) {return undefined}
+    }
     const key = this.key
 
     if (
@@ -2340,8 +2286,14 @@ export class MatrixDrive {
   }
 
   private async connectOnce(mode: ConnectMode): Promise<MatrixDriveView | { cancelled: true }> {
-    await this.ensureEngine()
     this.activate()
+
+    // Consent belongs to the owner at the click, even if bundle verification takes seconds.
+    if (!this.engine && this.engineReady) {
+      const revision = this.revision
+      await this.engineReady
+      if (this.disposed || !this.current(revision)) {throw new Error('matrix_drive_cancelled')}
+    }
 
     // Another folder is chosen only while Drive is off: a running engine keeps its own folder.
     if (
@@ -3238,7 +3190,8 @@ export class MatrixDrive {
 
   /** Credential cleanup is independent of a missing or moved local root. */
   private async forgetStored(owner: Owner, key: string): Promise<boolean> {
-    const engine = await this.ensureEngine()
+    if (!this.engine) {await this.engineReady}
+    const engine = this.engine
 
     if (!engine) {
       return false

@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 
@@ -61,6 +61,15 @@ it('reports malformed manifests and dangling libraries with the bounded engine f
   writeFileSync(f.manifest, 'broken json')
   await expect(selectMatrixDriveEngine(f.manifest, f.value.issuer)).rejects.toThrow('matrix_drive_engine_invalid')
   symlinkSync(path.join(f.home, 'missing'), path.join(f.bundle, 'Contents', 'Frameworks', 'dangling.dylib'))
+  await expect(matrixDriveBundleHash(f.bundle)).rejects.toThrow('matrix_drive_engine_invalid')
+})
+
+it('refuses a linked bundle root and an oversized sparse file before reading its bytes', async () => {
+  const f = await fixture()
+  const linked = path.join(f.home, 'linked.app')
+  symlinkSync(f.bundle, linked, 'dir')
+  await expect(matrixDriveBundleHash(linked)).rejects.toThrow('matrix_drive_engine_invalid')
+  truncateSync(f.library, 1_073_741_825)
   await expect(matrixDriveBundleHash(f.bundle)).rejects.toThrow('matrix_drive_engine_invalid')
 })
 
