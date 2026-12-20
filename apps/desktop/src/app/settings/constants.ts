@@ -11,10 +11,17 @@ import {
   Sun,
   Wrench
 } from '@/lib/icons'
-import type { ThemeMode } from '@/themes/context'
 
 import { defineFieldCopy } from './field-copy'
-import type { DesktopConfigSection } from './types'
+
+type ThemeMode = 'light' | 'dark' | 'system'
+
+export interface DesktopConfigSection {
+  id: string
+  label: string
+  icon: IconComponent
+  keys: string[]
+}
 
 // Provider group definitions used to fold raw env-var names like
 // ``XAI_API_KEY`` into a single "xAI" card with a friendly label, short

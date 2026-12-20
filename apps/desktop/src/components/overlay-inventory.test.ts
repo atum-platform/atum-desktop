@@ -43,13 +43,8 @@ const OVERLAY_PATTERNS: Array<{ kind: string; pattern: RegExp }> = [
  * reason. The component must exist and contain the occurrence.
  */
 const NOT_OVERLAPPING: Record<string, string> = {
-  'app/shell/titlebar-controls.tsx#TitlebarControls': 'titlebar clusters live in the band above every app view (APP_VIEW_TOP_INSET_DIPS)',
-  'components/ui/sidebar.tsx#Sidebar': 'the sidebar rail sits beside the workspace; app-view bounds come from the tab element, which excludes it',
   'app/floating-hud.ts#HUD_POSITION': 'class constant, not a surface; its consumers (command palette, session switcher) hold',
   'components/notifications.tsx#REGION_BASE': 'class constant, not a surface; both notification regions in this file hold',
-  'lib/drag-ghost.ts#createDragGhost': 'transient drag image that follows the pointer for the length of a drag; a native view above it hides only the ghost and intercepts nothing the ghost owned',
-  'app/right-sidebar/terminal/persistent.tsx#PersistentTerminal': 'positioned over its own right-sidebar slot rectangle, outside the workspace',
-  'components/pet/floating-pet.tsx#FloatingPet': 'returns null while $attachedAppViews > 0 (asserted below); a view stays counted until main acknowledges its detachment (trackAppViewAttachment)',
   'matrix/company-space-tabs.tsx#CompanySpaceTabs': 'portals the Chat/Board/Marketplace tabs into the title-bar header host; it sits in the header strip, never over the app view',
   'matrix/drive.tsx#MatrixDrive': 'portals its sync status and view controls into the title bar\'s page slots (data-atum-page-status / -actions); they sit in the header strip, never over the app view',
   'app/chat/composer/composer-surface.tsx#ComposerFeedback': 'portals dictation feedback into the composer card\'s own slot above its footer row, inside the composer; never over an app view',
@@ -157,7 +152,6 @@ describe('app-view overlay inventory', () => {
 
     expect(offenders, 'overlay occurrences without a hold in the element or a hook in the component (add the hold, or justify the component in NOT_OVERLAPPING)').toEqual([])
     // Justifications that rest on behaviour are pinned to the code that provides it.
-    expect(readFileSync(join(ROOT, 'components/pet/floating-pet.tsx'), 'utf8')).toMatch(/\|\| appViewsAttached > 0\) \{\s*return null/u)
     const appView = readFileSync(join(ROOT, 'app/atum/app-view.tsx'), 'utf8')
 
     expect(appView).toMatch(/trackAppViewAttachment\(viewId, attached, \(\) =>\s*bridge\.setVisibility\(/u)

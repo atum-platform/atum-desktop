@@ -1,10 +1,36 @@
-import type { AtumStoreSkillEntry } from '@/lib/atum-store-items'
 import type { SkillInfo } from '@/types/hermes'
 
 import type { LauncherOperation, LauncherOperationReadiness, LauncherSupportSnapshot } from '../../shared/hermes-skills'
 import type { NativeAppEntry } from '../../shared/skills-launcher'
 
 export type { LauncherOperation, LauncherOperationReadiness, LauncherSupportSnapshot } from '../../shared/hermes-skills'
+
+export type AtumPrice = { kind: 'free' } | { kind: 'unavailable' } | { kind: 'protons'; amount: number }
+
+export interface AtumStoreOffer {
+  id: string
+  version: number
+  priceProtons: number
+}
+
+export interface AtumStoreSkillEntry {
+  cloudProtected?: boolean
+  trainedAssistantIds?: readonly string[]
+  id: string
+  identifier: string
+  name: Record<string, string>
+  after: Record<string, string>
+  description: Record<string, string>
+  tryPrompt: Record<string, string>
+  needs: readonly string[]
+  glyph: string
+  accent: string
+  featured: boolean
+  order: number
+  offer: AtumStoreOffer | null
+  owned: boolean
+  price: AtumPrice
+}
 
 export type LauncherTileStatus =
   | 'ready'

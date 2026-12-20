@@ -6,11 +6,8 @@ import type {
   AppViewState,
   AppViewVisibilityInput
 } from '../shared/app-view/ipc'
-import type { AdvisorySearchInvocation, AdvisorySearchResult } from '../shared/atum-advisory-search'
 import type { AtumAgentSyncBridge } from '../shared/atum-agent-content'
-import type { AtumAgentHire, AtumExecutionTask, AtumHireResult } from '../shared/atum-hiring'
 import type { ObservabilityBridge } from '../shared/atum-observability'
-import type { ProtonRewardClaim, ProtonRewardKind, ProtonRewards } from '../shared/atum-proton-rewards'
 import type { AtumUpdateStatus } from '../shared/atum-update-flow'
 import type { UtilityBridge } from '../shared/atum-utilities'
 import type { NativeAppsBridge } from '../shared/skills-launcher'
@@ -38,29 +35,12 @@ import type {
   ConsumerBrowserPrepareResult
 } from '../shared/browser/ipc'
 
-import type { AtumVibrancyClient } from './app/atum/vibrancy'
-import type { AdvisoryExecutionJob } from './app/dm/private-advisory-runner'
-import type { AtumAccountClient } from './lib/atum-account-client'
 import type { AtumAppSurfaceClient } from './lib/atum-app-surfaces'
 import type {
   ManagedModelAccessAlias,
   ManagedModelAccessSnapshot,
   ManagedModelUsageSnapshot
 } from './lib/atum-managed-model-access'
-import type { AtumMessagingClient, AtumMessagingTransportStatus } from './lib/atum-messaging-client'
-import type { ProtonWallet } from './lib/atum-protons'
-import type {
-  AtumStoreCatalogWire,
-  AtumStorePurchaseStatusWire,
-  AtumStorePurchaseWire,
-  AtumTrainingTask
-} from './lib/atum-store-items'
-import type {
-  PetOverlayBounds,
-  PetOverlayControl,
-  PetOverlayOpenRequest,
-  PetOverlayStatePayload
-} from './store/pet-overlay'
 
 export {}
 
@@ -108,11 +88,6 @@ declare global {
       /** Keep native menus, dialogs and auxiliary-window titles in the same
        * locale as the renderer's persisted display.language setting. */
       setLocale: (locale: string) => Promise<{ locale: 'en' | 'vi' }>
-      // Panel-local behind-window blur for the floating-glass material
-      // (macOS only — null everywhere else, where the CSS material stands
-      // alone). The renderer measures each frosted surface and the main
-      // process mirrors the geometry into native NSVisualEffectViews.
-      atumVibrancy: AtumVibrancyClient | null
       // Reversible primary-window geometry for the Atum sign-in gate. 'auth'
       // shrinks + centres the window to a compact credential surface; 'normal'
       // restores the prior bounds and maximized state. Compact bounds are never
@@ -120,26 +95,6 @@ declare global {
       // non-Electron test host) simply leaves the window at its current size.
       atumWindow?: {
         setMode: (mode: 'auth' | 'normal') => Promise<{ ok: boolean; mode?: 'auth' | 'normal'; error?: string }>
-      }
-      protons: {
-        rewards: () => Promise<ProtonRewards>
-        claimConnectionReward: (kind: ProtonRewardKind) => Promise<ProtonRewardClaim>
-        wallet: () => Promise<ProtonWallet>
-      }
-      /** The Atum Store. Main owns the bearer, the signed entitlement envelope
-       *  and every account path; the renderer mints the purchase idempotency
-       *  key once per confirmation and reuses it on retry, which is what makes
-       *  a double-click the platform's idempotent replay, not a second charge. */
-      store: {
-        catalog: () => Promise<AtumStoreCatalogWire>
-        purchase: (offerId: string, offerVersion: number, idempotencyKey: string, accountId: string, assistantId?: string | null) => Promise<AtumStorePurchaseWire>
-        agentHires: (accountId: string) => Promise<AtumAgentHire[]>
-        hireAgent: (assistantId: string, offerId: string, version: number, key: string, consent: true, accountId: string) => Promise<AtumHireResult>
-        cancelAgentHire: (hireId: string, accountId: string) => Promise<AtumAgentHire>
-        startAgentTask: (assistantId: string, conversationId: string, skillId: string | null, accountId: string) => Promise<AtumExecutionTask | null>
-        startTrainingTask: (assistantId: string, conversationId: string, skillId: string, accountId: string) => Promise<AtumTrainingTask>
-        purchaseStatus: (purchaseId: string) => Promise<AtumStorePurchaseStatusWire>
-        refresh: () => Promise<AtumStoreCatalogWire>
       }
       /** Account-bound, read-only filesystem intent. Main owns the native
        * picker, absolute path, grant, and one-shot replay protection. */
@@ -234,31 +189,6 @@ declare global {
           relativePath: string
         ) => Promise<{ byteSize: number; text: string; truncated: boolean }>
       }
-      // The pop-out pet overlays: transparent always-on-top windows hosting only
-      // a mascot, one per assistant, addressed by pet id (its agent key). The
-      // main renderer drives them (open/close/drag + state push); an overlay
-      // sends control messages back (pop-in, composer submit).
-      //
-      // Only these main-renderer calls take an id — omitting it addresses the
-      // shared default. The overlay's own calls take none on purpose: main
-      // resolves the target from the sending window, so one overlay can never
-      // move another pet's window or submit into another assistant's thread.
-      petOverlay: {
-        open: (
-          request: PetOverlayOpenRequest
-        ) => Promise<{ bounds?: PetOverlayBounds; ok: boolean; petId?: string }>
-        close: (petId?: string) => Promise<{ ok: boolean }>
-        surfaces: (request: { petW: number; petH: number }) => Promise<{
-          ledges: Array<{ y: number; left: number; right: number; kind: 'floor' | 'dock' | 'window' | 'menubar' }>
-        }>
-        setBounds: (bounds: PetOverlayBounds) => void
-        setIgnoreMouse: (ignore: boolean) => void
-        setFocusable: (focusable: boolean) => void
-        pushState: (payload: PetOverlayStatePayload) => void
-        control: (payload: PetOverlayControl) => void
-        onState: (callback: (payload: PetOverlayStatePayload) => void) => () => void
-        onControl: (callback: (payload: PetOverlayControl) => void) => () => void
-      }
       getBootProgress: () => Promise<DesktopBootProgress>
       getConnectionConfig: (profile?: null | string) => Promise<DesktopConnectionConfig>
       saveConnectionConfig: (payload: DesktopConnectionConfigInput) => Promise<DesktopConnectionConfig>
@@ -301,7 +231,6 @@ declare global {
         /** Manual check; the rail affordance appears if a build downloads. */
         check: () => Promise<{ accepted: boolean }>
       }
-      account: AtumAccountClient
       managedModel?: {
         access: (accessAlias: ManagedModelAccessAlias) => Promise<ManagedModelAccessSnapshot>
         usage?: (limit?: number) => Promise<ManagedModelUsageSnapshot>
@@ -310,33 +239,9 @@ declare global {
       // the connect authorize URL itself, so no token or external URL is here.
       appSurface: AtumAppSurfaceClient
       agentSync?: AtumAgentSyncBridge
-      messaging: AtumMessagingClient
-      advisoryRunner?: {
-        claim: (clientOperationId: string) => Promise<{ claimed: boolean; replayed: boolean; jobId: string | null }>
-        attach: () => Promise<{ attached: number }>
-        running: (
-          jobId: string,
-          runtimeSessionId: string,
-          durableSessionId?: string | null,
-          localProfile?: string | null
-        ) => Promise<void>
-        complete: (jobId: string, replyText: string) => Promise<void>
-        fail: (jobId: string, errorCode: string, retryable: boolean) => Promise<void>
-        cancelConversation: (conversationId: string, targetId?: string) => Promise<void>
-        search: (invocation: AdvisorySearchInvocation) => Promise<AdvisorySearchResult>
-        onJob: (callback: (job: AdvisoryExecutionJob) => void) => () => void
-        onCancel: (
-          callback: (payload: {
-            jobId: string
-            runtimeSessionId?: string | null
-            durableSessionId?: string | null
-          }) => void
-        ) => () => void
-      }
       /** Explicit local-device consent for a registered agent in shared group chats. */
       atumSharedGroups?: AtumSharedGroupPersonaClient
       onAtumMessagingChanged?: (callback: () => void) => () => void
-      onAtumMessagingTransportChanged?: (callback: (status: AtumMessagingTransportStatus) => void) => () => void
       onAtumMessagingTypingChanged?: (
         callback: (payload: { conversationId: string; accountId: string; typing: boolean }) => void
       ) => () => void

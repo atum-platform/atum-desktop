@@ -23,13 +23,13 @@ import path from 'node:path'
 import { atumConsentRuleKey, DEFAULT_AGENT_ID, isHermesApproval } from '../shared/atum-interaction-capability'
 import { isDocumentThemeId } from '../shared/atum-office/document-theme'
 
+import { accountKeyFor, type AccountScopedPaths } from './account-key'
 import type { AssistantWorkspaceTextResultV1 } from './assistant-workspace-text-result'
 import type {
   AtumInteractionCapabilityAuthority,
   InteractionCapabilityDescribeInput,
   InteractionCapabilityUseInput
 } from './atum-interaction-capability'
-import { accountKeyFor, type AccountScopedPaths } from './atum-messaging/account-roots'
 
 const DEFAULT_PERSONAL_AGENT_ID = 'atum-personal-assistant'
 const MAX_BROKER_BODY_BYTES = 64 * 1024

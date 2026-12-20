@@ -6,10 +6,6 @@ import type { PetInfo, PetState } from '../../../shared/pet'
 
 import { PetSpriteCanvas } from './pet-sprite-canvas'
 
-// A Matrix-compatible renderer must mount without loading the v1 account,
-// session or profile state. This fails on an actual import, not source text.
-vi.mock('@/store/pet', () => { throw new Error('legacy_pet_store_imported') })
-
 const info: PetInfo = {
   enabled: true,
   displayName: 'Gigi',

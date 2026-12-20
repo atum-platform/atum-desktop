@@ -1,4 +1,21 @@
-import type { AwarenessSource, AwarenessWithdrawalScope } from './awareness/types'
+export interface AwarenessSource {
+  kind:
+    | 'assistant_chat'
+    | 'human_dm'
+    | 'human_group'
+    | 'app_exchange'
+    | 'drive_file'
+    | 'native_memory'
+    | 'owner_statement'
+  id: string
+  agentPrincipal?: string
+}
+
+export type AwarenessWithdrawalScope =
+  | { kind: 'fact'; evidenceId: string }
+  | { kind: 'object'; source: AwarenessSource; objectId: string }
+  | { kind: 'source'; source: AwarenessSource }
+  | { kind: 'account' }
 
 /** Append-only owner intent in the controls room: an owner-only Matrix room, made
  * without end-to-end encryption since 0.20 (older ones stay encrypted). The

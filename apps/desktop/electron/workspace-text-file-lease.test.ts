@@ -17,8 +17,8 @@ import { join } from 'node:path'
 
 import { afterEach, test, vi } from 'vitest'
 
+import { AccountRootAuthority } from './account-roots.test-support'
 import { AtumFilesystemCapabilityAuthority } from './atum-filesystem-capability'
-import { AccountRootAuthority } from './atum-messaging/account-roots'
 import {
   commitAnchoredBinaryPublish,
   commitAnchoredTextWrite,
