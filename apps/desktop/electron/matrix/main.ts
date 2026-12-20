@@ -716,14 +716,6 @@ import { PendingMatrixDrafts } from './draft-pending'
 import { MatrixDrive, matrixDriveOpen, matrixDriveReachable } from './drive'
 import { DRIVE_CHAINED_SIGN_IN, matrixDriveChain } from './drive-chain'
 import { type MatrixDriveEngine, selectMatrixDriveEngine } from './drive-engine'
-import {
-  AdaptiveHealthScheduler,
-  DemandInterval,
-  hostProfilesEqual,
-  PublishEffectTracker,
-  retiredRoomsFingerprint,
-  shouldPublishNonHumanHostUpdate
-} from './publish-guard'
 import { matrixDriveFolderPrompt } from './drive-folder'
 import { MatrixDriveImport } from './drive-import'
 import { registerMatrixDriveIpc } from './drive-ipc'
@@ -1019,6 +1011,14 @@ import {
   matrixSubscriptionsWithProviderConnections,
   requestMatrixProviderConnections
 } from './provider-connections'
+import {
+  AdaptiveHealthScheduler,
+  DemandInterval,
+  hostProfilesEqual,
+  PublishEffectTracker,
+  retiredRoomsFingerprint,
+  shouldPublishNonHumanHostUpdate
+} from './publish-guard'
 import { createMatrixQuitHandler } from './quit'
 import {
   MATRIX_READINESS_TIMINGS,
