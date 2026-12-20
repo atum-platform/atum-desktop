@@ -25,6 +25,7 @@ import {
   WORK_SETTINGS_CLOSED_CHANNEL,
   WORK_VIEW_STATE_CONFIRM_CHANNEL,
   WORK_VIEW_STATE_GET_CHANNEL,
+  WORK_VIEW_STATE_MIRROR_CHANNEL,
   workEntryReturnScript,
   WorkHost,
   workSettingsRouteScript
@@ -125,6 +126,7 @@ function lab() {
     candidates: [{ origin: 'http://127.0.0.1:54300', lastModifiedMs: 1_765_300_000_000, rightPanelState: '{"version":2}' }]
   }))
   const confirmViewStateImport = vi.fn(async () => true)
+  const saveViewStateMirror = vi.fn(async () => true)
 
   const log = vi.fn()
   let active = account
@@ -135,6 +137,7 @@ function lab() {
     openDeliverable,
     getViewStateImport,
     confirmViewStateImport,
+    saveViewStateMirror,
     submitLearning,
     peerEnvironments,
     connectAssertion,
@@ -162,7 +165,7 @@ function lab() {
 
   return {
     host, peerEnvironments, log, openProtons, getPet, writePet, openPetStore, openPetOverlay, attentionChanged,
-    sidebarChanged, surfaceModeChanged, settingsRouteChanged, settingsExitChanged, settingsClosed, openHostSettings, connectAssertion, deliverableStatus, openDeliverable, getViewStateImport, confirmViewStateImport, submitLearning,
+    sidebarChanged, surfaceModeChanged, settingsRouteChanged, settingsExitChanged, settingsClosed, openHostSettings, connectAssertion, deliverableStatus, openDeliverable, getViewStateImport, confirmViewStateImport, saveViewStateMirror, submitLearning,
     changeGeneration: () => { active = { ...account, generation: 2 } }
   }
 }
@@ -213,14 +216,15 @@ describe.skipIf(process.platform !== 'darwin' || process.arch !== 'arm64')('Work
     await expect(pending).rejects.toThrow('work_unavailable')
   })
 
-  it('W1a Step 4: serves view-state import only to the bound top-level owner origin and validates confirmed origins', async () => {
-    const { host, getViewStateImport, confirmViewStateImport, changeGeneration } = lab()
+  it('W1a Step 4: serves view-state import and mirror save only to the bound top-level owner origin and validates payloads', async () => {
+    const { host, getViewStateImport, confirmViewStateImport, saveViewStateMirror, changeGeneration } = lab()
     const incarnation = await host.start({ continuation: false })
     const contents = sender()
     host.bindOwnerView(incarnation, contents)
     const event = { sender: contents, senderFrame: { parent: null, detached: false, url: incarnation.origin + '/' } } as unknown as IpcMainInvokeEvent
     const getImport = handlers.get(WORK_VIEW_STATE_GET_CHANNEL)!
     const confirmImport = handlers.get(WORK_VIEW_STATE_CONFIRM_CHANNEL)!
+    const saveMirror = handlers.get(WORK_VIEW_STATE_MIRROR_CHANNEL)!
 
     // Foreign frame or wrong origin is denied cleanly.
     await expect(getImport({ ...event, sender: sender() })).resolves.toEqual({ version: 1, candidates: [] })
@@ -228,8 +232,11 @@ describe.skipIf(process.platform !== 'darwin' || process.arch !== 'arm64')('Work
       .resolves.toEqual({ version: 1, candidates: [] })
     await expect(confirmImport({ ...event, senderFrame: { ...event.senderFrame, parent: {} } } as IpcMainInvokeEvent, ['http://127.0.0.1:54300']))
       .resolves.toBe(false)
+    await expect(saveMirror({ ...event, senderFrame: { ...event.senderFrame, parent: {} } } as IpcMainInvokeEvent, { rightPanelState: '{"v":2}' }))
+      .resolves.toBe(false)
     expect(getViewStateImport).not.toHaveBeenCalled()
     expect(confirmViewStateImport).not.toHaveBeenCalled()
+    expect(saveViewStateMirror).not.toHaveBeenCalled()
 
     // Bound top-level owner receives candidates and can confirm valid loopback origins.
     await expect(getImport(event)).resolves.toEqual({
@@ -238,17 +245,27 @@ describe.skipIf(process.platform !== 'darwin' || process.arch !== 'arm64')('Work
     })
     expect(getViewStateImport).toHaveBeenCalledExactlyOnceWith(account, incarnation.origin)
 
-    // Invalid confirm payload is rejected before reaching main handler.
+    // Invalid confirm or mirror payload is rejected before reaching main handler.
     await expect(confirmImport(event, ['https://evil.example'])).resolves.toBe(false)
     expect(confirmViewStateImport).not.toHaveBeenCalled()
+    await expect(saveMirror(event, { unknownKey: '{"v":1}' })).resolves.toBe(false)
+    await expect(saveMirror(event, { rightPanelState: '[1,2,3]' })).resolves.toBe(false)
+    expect(saveViewStateMirror).not.toHaveBeenCalled()
 
     await expect(confirmImport(event, ['http://127.0.0.1:54300'])).resolves.toBe(true)
     expect(confirmViewStateImport).toHaveBeenCalledExactlyOnceWith(account, incarnation.origin, ['http://127.0.0.1:54300'])
+
+    await expect(saveMirror(event, { rightPanelState: '{"version":2}', presentationSlideState: null })).resolves.toBe(true)
+    expect(saveViewStateMirror).toHaveBeenCalledExactlyOnceWith(account, incarnation.origin, {
+      rightPanelState: '{"version":2}',
+      presentationSlideState: null
+    })
 
     // Account switch immediately blocks further access.
     changeGeneration()
     await expect(getImport(event)).resolves.toEqual({ version: 1, candidates: [] })
     await expect(confirmImport(event, ['http://127.0.0.1:54300'])).resolves.toBe(false)
+    await expect(saveMirror(event, { rightPanelState: '{"version":2}' })).resolves.toBe(false)
   })
   beforeEach(() => {
     handlers.clear()

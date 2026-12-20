@@ -137,13 +137,23 @@ export function createAtumUpdates(options: Options) {
   let manualRetryVersion: string | null = null
   let loggedBreakerKey: string | null = null
   let started: Promise<boolean> | undefined
+  let stopped = false
   /** The last install was stopped by Later (`update_restart_cancelled`): its failure is not an install error. */
   let installCancelled = false
   let activeRestartRecovery: ActiveRestartRecovery | null = null
   let runtime: { stop: () => Promise<void>; run: <A, E>(effect: Effect.Effect<A,E,Updates.DesktopUpdates>) => Promise<A> } | undefined
 
-  const run = <A, E>(operation: (updates: Updates.DesktopUpdates['Service']) => Effect.Effect<A,E>) =>
-    runtime?.run(Effect.flatMap(Updates.DesktopUpdates, operation))
+  const run = async <A, E>(operation: (updates: Updates.DesktopUpdates['Service']) => Effect.Effect<A,E>) => {
+    if (!runtime && started && !stopped) {
+      await started.catch(() => false)
+    }
+
+    if (stopped || !runtime) {
+      return undefined
+    }
+
+    return runtime.run(Effect.flatMap(Updates.DesktopUpdates, operation))
+  }
 
   const activeInstallFailure = (current: DesktopUpdateState): { version: string; reason: string; attempts: number } | null => {
     const candidate = installFailure && installFailure.fromVersion === options.version
@@ -284,7 +294,7 @@ export function createAtumUpdates(options: Options) {
       }
     },
     start() {
-      if (disabled) {return Promise.resolve(false)}
+      if (disabled || stopped) {return Promise.resolve(false)}
       started ??= (async () => {
         if (failureRoots.length > 0) {
           const persisted = readAnyInstallFailure(failureRoots)
@@ -304,7 +314,7 @@ export function createAtumUpdates(options: Options) {
           }
         }
         const { channel, deferred } = await options.settings.migrate(options.version)
-        if (deferred) {return false}
+        if (deferred || stopped) {return false}
         state = createInitialDesktopUpdateState(options.version, runtimeInfo, wireChannel(channel))
         const releaseLogSink = registerDesktopObservabilityLogSink(options.log)
 
@@ -399,6 +409,13 @@ export function createAtumUpdates(options: Options) {
           await host.runPromise(Effect.flatMap(Updates.DesktopUpdates, service => service.configure).pipe(
             Effect.provideService(Scope.Scope, scope)
           ))
+          if (stopped && runtime) {
+            const staleRuntime = runtime
+
+            runtime = undefined
+            await staleRuntime.stop().catch(() => undefined)
+            return false
+          }
         } catch (error) {
           releaseLogSink()
           if (runtime) {
@@ -418,7 +435,14 @@ export function createAtumUpdates(options: Options) {
       })
       return started
     },
-    stop: () => runtime?.stop(),
+    stop: async () => {
+      stopped = true
+      const current = runtime
+      runtime = undefined
+      if (current) {
+        await current.stop()
+      }
+    },
     async setChannel(channel: unknown) {
       if (channel !== 'latest' && channel !== 'beta') {return false}
       manualRetryVersion = null

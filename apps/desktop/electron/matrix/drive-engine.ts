@@ -1,6 +1,7 @@
 import { type ChildProcessWithoutNullStreams, spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { lstatSync, readdirSync, readFileSync, readlinkSync, realpathSync } from 'node:fs'
+import { createReadStream } from 'node:fs'
+import { lstat, readdir, readFile, readlink, realpath } from 'node:fs/promises'
 import path from 'node:path'
 
 import { ownedBackgroundChildren } from '../owned-background-children'
@@ -11,72 +12,127 @@ export interface MatrixDriveEngine {
   issuer: string
 }
 
+const MAX_BUNDLE_FILES = 10_000
+const MAX_BUNDLE_BYTES = 1_073_741_824
+
+function hashFileStream(file: string, maxBytes: number): Promise<{ digest: string; bytes: number }> {
+  return new Promise((resolve, reject) => {
+    const hash = createHash('sha256')
+    const stream = createReadStream(file)
+    let bytes = 0
+    let settled = false
+
+    const fail = (error: unknown) => {
+      if (settled) {
+        return
+      }
+
+      settled = true
+      stream.destroy()
+      reject(error)
+    }
+
+    stream.on('data', chunk => {
+      const length = typeof chunk === 'string' ? Buffer.byteLength(chunk) : chunk.byteLength
+      bytes += length
+
+      if (bytes > maxBytes) {
+        fail(new Error('matrix_drive_engine_invalid'))
+
+        return
+      }
+
+      hash.update(chunk)
+    })
+    stream.on('error', fail)
+    stream.on('end', () => {
+      if (!settled) {
+        settled = true
+        resolve({ digest: hash.digest('hex'), bytes })
+      }
+    })
+  })
+}
+
 /** Includes every library/resource and contained symlink, not just the launcher. */
-export function matrixDriveBundleHash(bundle: string): string {
+export async function matrixDriveBundleHash(bundle: string): Promise<string> {
   try {
-    return bundleHash(bundle)
+    return await bundleHash(bundle)
   } catch {
     throw new Error('matrix_drive_engine_invalid')
   }
 }
 
-function bundleHash(bundle: string): string {
-  const root = realpathSync(bundle)
+async function bundleHash(bundle: string): Promise<string> {
+  const [root, bundleStat] = await Promise.all([realpath(bundle), lstat(bundle)])
 
-  if (lstatSync(bundle).isSymbolicLink() || root !== bundle) {
+  if (bundleStat.isSymbolicLink() || root !== bundle) {
     throw new Error('matrix_drive_engine_invalid')
   }
+
   const hash = createHash('sha256')
   let count = 0
   let bytes = 0
 
-  const walk = (folder: string) => {
-    for (const name of readdirSync(folder).sort()) {
-      if (++count > 10_000) {
+  const walk = async (folder: string): Promise<void> => {
+    const names = (await readdir(folder)).sort()
+
+    for (const name of names) {
+      if (++count > MAX_BUNDLE_FILES) {
         throw new Error('matrix_drive_engine_invalid')
       }
+
       const file = path.join(folder, name)
-      const stat = lstatSync(file)
+      const stat = await lstat(file)
       const relative = path.relative(root, file)
 
       if (stat.isSymbolicLink()) {
-        if (!realpathSync(file).startsWith(root + path.sep)) {
-          throw new Error('matrix_drive_engine_invalid')
-        }
-        hash.update(JSON.stringify([relative, 'link', readlinkSync(file)]) + '\n')
-      } else if (stat.isDirectory()) {
-        walk(file)
-      } else if (stat.isFile()) {
-        bytes += stat.size
+        const [resolved, target] = await Promise.all([realpath(file), readlink(file)])
 
-        if (bytes > 1_073_741_824) {
+        if (!resolved.startsWith(root + path.sep)) {
           throw new Error('matrix_drive_engine_invalid')
         }
-        hash.update(
-          JSON.stringify([relative, 'file', createHash('sha256').update(readFileSync(file)).digest('hex')]) + '\n'
-        )
+
+        hash.update(JSON.stringify([relative, 'link', target]) + '\n')
+      } else if (stat.isDirectory()) {
+        await walk(file)
+      } else if (stat.isFile()) {
+        const remaining = MAX_BUNDLE_BYTES - bytes
+
+        if (stat.size > remaining) {
+          throw new Error('matrix_drive_engine_invalid')
+        }
+
+        const streamed = await hashFileStream(file, remaining)
+        bytes += streamed.bytes
+
+        if (bytes > MAX_BUNDLE_BYTES) {
+          throw new Error('matrix_drive_engine_invalid')
+        }
+
+        hash.update(JSON.stringify([relative, 'file', streamed.digest]) + '\n')
       } else {
         throw new Error('matrix_drive_engine_invalid')
       }
     }
   }
 
-  walk(root)
+  await walk(root)
 
   return hash.digest('hex')
 }
 
 /** Fixed packaged artifact or an explicit development manifest; never PATH discovery. */
-export function selectMatrixDriveEngine(manifestFile: string, issuer: string): MatrixDriveEngine {
+export async function selectMatrixDriveEngine(manifestFile: string, issuer: string): Promise<MatrixDriveEngine> {
   try {
-    return selectEngine(manifestFile, issuer)
+    return await selectEngine(manifestFile, issuer)
   } catch {
     throw new Error('matrix_drive_engine_invalid')
   }
 }
 
-function selectEngine(manifestFile: string, issuer: string): MatrixDriveEngine {
-  const manifest = JSON.parse(readFileSync(manifestFile, 'utf8')) as {
+async function selectEngine(manifestFile: string, issuer: string): Promise<MatrixDriveEngine> {
+  const manifest = JSON.parse(await readFile(manifestFile, 'utf8')) as {
     protocol?: unknown
     binary?: unknown
     sha256?: unknown
@@ -113,21 +169,23 @@ function selectEngine(manifestFile: string, issuer: string): MatrixDriveEngine {
     throw new Error('matrix_drive_engine_invalid')
   }
 
-  const root = realpathSync(path.dirname(manifestFile))
+  const root = await realpath(path.dirname(manifestFile))
   const binary = path.join(root, manifest.binary)
+  const [binaryStat, binaryReal] = await Promise.all([lstat(binary), realpath(binary)])
 
   if (
-    lstatSync(binary).isSymbolicLink() ||
-    !lstatSync(binary).isFile() ||
-    !realpathSync(binary).startsWith(root + path.sep) ||
-    createHash('sha256').update(readFileSync(binary)).digest('hex') !== manifest.sha256
+    binaryStat.isSymbolicLink() ||
+    !binaryStat.isFile() ||
+    !binaryReal.startsWith(root + path.sep) ||
+    binaryStat.size > MAX_BUNDLE_BYTES ||
+    (await hashFileStream(binary, MAX_BUNDLE_BYTES)).digest !== manifest.sha256
   ) {
     throw new Error('matrix_drive_engine_invalid')
   }
 
   const bundle = path.join(root, manifest.binary.split('/')[0])
 
-  if (!bundle.endsWith('.app') || matrixDriveBundleHash(bundle) !== manifest.bundleSha256) {
+  if (!bundle.endsWith('.app') || (await matrixDriveBundleHash(bundle)) !== manifest.bundleSha256) {
     throw new Error('matrix_drive_engine_invalid')
   }
 

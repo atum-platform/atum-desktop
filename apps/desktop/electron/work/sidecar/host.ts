@@ -54,16 +54,19 @@ import { WORK_ANTIGRAVITY_SIGN_IN_COPY_CHANNEL, WORK_PROVIDER_SIGN_IN_CHANNEL, w
 import { WORK_OPEN_HOST_SETTINGS_CHANNEL, WORK_SETTINGS_CLOSED_CHANNEL } from './settings-contract'
 import {
   parseConfirmedViewStateOrigins,
+  parseViewStateMirrorUpdate,
   WORK_VIEW_STATE_CONFIRM_CHANNEL,
   WORK_VIEW_STATE_GET_CHANNEL,
-  type WorkViewStateImportPayload
+  WORK_VIEW_STATE_MIRROR_CHANNEL,
+  type WorkViewStateImportPayload,
+  type WorkViewStateMirrorUpdate
 } from './view-state-contract'
 
 export const WORK_ACCESS_CHANNEL = 'atum:work:read-model-access'
 export const WORK_ASSERTION_CHANNEL = 'atum:work:connect-assertion'
 export const WORK_OPEN_PROTONS_CHANNEL = 'atum:work:open-protons'
 export { WORK_OPEN_HOST_SETTINGS_CHANNEL, WORK_SETTINGS_CLOSED_CHANNEL }
-export { WORK_VIEW_STATE_CONFIRM_CHANNEL, WORK_VIEW_STATE_GET_CHANNEL }
+export { WORK_VIEW_STATE_CONFIRM_CHANNEL, WORK_VIEW_STATE_GET_CHANNEL, WORK_VIEW_STATE_MIRROR_CHANNEL }
 export {
   WORK_PET_GET_CHANNEL,
   WORK_PET_OPEN_OVERLAY_CHANNEL,
@@ -116,6 +119,7 @@ interface WorkHostOptions {
   openDeliverable(account: Account, identity: unknown, current: () => boolean): Promise<boolean>
   getViewStateImport?(account: Account, origin: string): Promise<WorkViewStateImportPayload> | WorkViewStateImportPayload
   confirmViewStateImport?(account: Account, origin: string, origins: string[]): Promise<boolean> | boolean
+  saveViewStateMirror?(account: Account, origin: string, state: WorkViewStateMirrorUpdate): Promise<boolean> | boolean
 }
 
 interface WorkBinding {
@@ -1003,6 +1007,23 @@ export class WorkHost {
         const confirmed = await this.options.confirmViewStateImport(account, view.incarnation.origin, origins)
 
         return confirmed && this.ownerCaller(event) === view && sameAccount(account, this.options.account())
+      } catch {
+        return false
+      }
+    })
+    ipcMain.handle(WORK_VIEW_STATE_MIRROR_CHANNEL, async (event, value: unknown): Promise<boolean> => {
+      const view = this.ownerCaller(event)
+      const account = this.options.account()
+      const update = parseViewStateMirrorUpdate(value)
+
+      if (!view || !account || !this.binding || !sameAccount(this.binding.account, account) || !update || !this.options.saveViewStateMirror) {
+        return false
+      }
+
+      try {
+        const saved = await this.options.saveViewStateMirror(account, view.incarnation.origin, update)
+
+        return saved && this.ownerCaller(event) === view && sameAccount(account, this.options.account())
       } catch {
         return false
       }

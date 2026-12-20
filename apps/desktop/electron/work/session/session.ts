@@ -276,6 +276,7 @@ export class WorkSession {
     this.options.clearViewStateRecovery?.(account, state.paths)
     removeDurably(state.paths.port)
     removeDurably(state.paths.viewStateImport)
+    removeDurably(state.paths.viewStateMirror)
     const report = await state.coordinator.reset(reason)
     this.accounts.delete(account.root)
 

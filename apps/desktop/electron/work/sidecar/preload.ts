@@ -11,7 +11,64 @@ import {
 import { WORK_ANTIGRAVITY_SIGN_IN_COPY_CHANNEL, WORK_PROVIDER_SIGN_IN_CHANNEL } from './provider-sign-in'
 import { WORK_OPEN_HOST_SETTINGS_CHANNEL, WORK_SETTINGS_CLOSED_CHANNEL } from './settings-contract'
 import { workShellInfo } from './shell-contract'
-import { WORK_VIEW_STATE_CONFIRM_CHANNEL, WORK_VIEW_STATE_GET_CHANNEL } from './view-state-contract'
+import {
+  WORK_VIEW_STATE_CONFIRM_CHANNEL,
+  WORK_VIEW_STATE_GET_CHANNEL,
+  WORK_VIEW_STATE_KEYS,
+  WORK_VIEW_STATE_MIRROR_CHANNEL
+} from './view-state-contract'
+
+/**
+ * Mirrors ONLY the two allowlisted Work view-state `localStorage` keys to main's JSON file
+ * whenever they change, so state survives loopback port changes without reading Chromium LevelDB.
+ */
+function createViewStateMirror() {
+  let lastRightPanel: string | null | undefined
+  let lastPresentationSlide: string | null | undefined
+
+  const sync = (): void => {
+    if (typeof localStorage === 'undefined') {
+      return
+    }
+
+    let rightPanelState: string | null
+    let presentationSlideState: string | null
+
+    try {
+      rightPanelState = localStorage.getItem(WORK_VIEW_STATE_KEYS.rightPanel)
+      presentationSlideState = localStorage.getItem(WORK_VIEW_STATE_KEYS.presentationSlide)
+    } catch {
+      return
+    }
+
+    if (rightPanelState === lastRightPanel && presentationSlideState === lastPresentationSlide) {
+      return
+    }
+
+    lastRightPanel = rightPanelState
+    lastPresentationSlide = presentationSlideState
+    void ipcRenderer.invoke(WORK_VIEW_STATE_MIRROR_CHANNEL, { rightPanelState, presentationSlideState }).catch(() => {})
+  }
+
+  if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+    window.addEventListener('DOMContentLoaded', sync, { once: true })
+    window.addEventListener('pagehide', sync)
+    window.addEventListener('beforeunload', sync)
+    window.addEventListener('blur', sync)
+
+    if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+      document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'hidden') {
+          sync()
+        }
+      })
+    }
+  }
+
+  return sync
+}
+
+const syncViewStateMirror = createViewStateMirror()
 
 contextBridge.exposeInMainWorld('atumWork', {
   getPeerEnvironments: () => ipcRenderer.invoke(WORK_PEER_ENVIRONMENTS_GET_CHANNEL),
@@ -48,5 +105,10 @@ contextBridge.exposeInMainWorld('atumWork', {
   getDeliverable: (identity: unknown) => ipcRenderer.invoke(WORK_DELIVERABLE_STATUS_CHANNEL, identity),
   openDeliverable: (identity: unknown) => ipcRenderer.invoke(WORK_DELIVERABLE_OPEN_CHANNEL, identity),
   getViewStateImport: () => ipcRenderer.invoke(WORK_VIEW_STATE_GET_CHANNEL),
-  confirmViewStateImport: (origins: unknown) => ipcRenderer.invoke(WORK_VIEW_STATE_CONFIRM_CHANNEL, origins)
+  confirmViewStateImport: async (origins: unknown) => {
+    const result = await ipcRenderer.invoke(WORK_VIEW_STATE_CONFIRM_CHANNEL, origins)
+    syncViewStateMirror()
+
+    return result
+  }
 })

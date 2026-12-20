@@ -715,7 +715,15 @@ import { MatrixRoomDocuments } from './documents'
 import { PendingMatrixDrafts } from './draft-pending'
 import { MatrixDrive, matrixDriveOpen, matrixDriveReachable } from './drive'
 import { DRIVE_CHAINED_SIGN_IN, matrixDriveChain } from './drive-chain'
-import { selectMatrixDriveEngine } from './drive-engine'
+import { type MatrixDriveEngine, selectMatrixDriveEngine } from './drive-engine'
+import {
+  AdaptiveHealthScheduler,
+  DemandInterval,
+  hostProfilesEqual,
+  PublishEffectTracker,
+  retiredRoomsFingerprint,
+  shouldPublishNonHumanHostUpdate
+} from './publish-guard'
 import { matrixDriveFolderPrompt } from './drive-folder'
 import { MatrixDriveImport } from './drive-import'
 import { registerMatrixDriveIpc } from './drive-ipc'
@@ -2575,6 +2583,10 @@ let homeMigration:
   | undefined
 
 let migrationTickRunning = false
+const publishEffects = new PublishEffectTracker()
+let migrationTickTimer: DemandInterval | undefined
+let operatorMoveTimer: DemandInterval | undefined
+let healthScheduler: AdaptiveHealthScheduler | undefined
 /** Each move's abort: sign-out ends it before the switch (nothing moves for a signed-out owner). */
 const moveAborts = new Set<AbortController>()
 /** Bumped at sign-out: a move from before it never touches the agents again, not even to restore. */
@@ -2797,6 +2809,7 @@ function homeMigrationForOwner() {
         agent.localTurns?.kick()
       }
 
+      migrationTickTimer?.sync()
       publish(state)
     }
   })
@@ -7909,45 +7922,78 @@ function publish(next: MatrixSnapshot) {
 
   // Domain revocation/account generation changes fence pending local work even
   // when another feature is the first to discover that the grant has expired.
-  syncLocalBrain(next.identity)
-  wallet?.activate(!closing && next.identity ? (account?.appScope() ?? null) : null)
-  checkout?.activate(!closing && next.identity ? (account?.appScope() ?? null) : null)
-  companyStore?.activate(!closing && next.identity ? (account?.appScope() ?? null) : null)
-  store?.activate(!closing && next.identity ? (account?.appScope() ?? null) : null)
-  officialAccounts?.activate(!closing && next.identity ? (account?.appScope() ?? null) : null)
+  const identityKey = next.identity ? `${next.identity.userId}\0${next.identity.deviceId}` : null
+  const activeScope = !closing && next.identity ? (account?.appScope() ?? null) : null
+  const appScopeKey = activeScope ? `${activeScope.accountKey}\0${activeScope.generation}` : null
+  const readyKey = !closing && next.state === 'ready' && next.identity
+    ? `${identityKey}\0${appScopeKey ?? ''}`
+    : null
+  const selectedAgent =
+    !closing && next.identity && modelBootstrap && next.roomId
+      ? agentOfRoom(next.roomId, next.rooms, next.identity.userId)
+      : undefined
+  const selectedPrincipal = selectedAgent && !selectedAgent.closed ? (cloudPrincipal(selectedAgent) ?? null) : null
+  const hasGoogleServices = Object.values(googleConnections?.services() ?? {}).some(Boolean)
+  const welcomeKey = next.identity ? `${identityKey}\0${next.firstRunWelcome ?? ''}\0${hasGoogleServices ? '1' : '0'}` : null
+  const driveAutoConnectKey =
+    !closing && next.identity && next.state === 'ready' && ui && !ui.isDestroyed() && ui.isVisible()
+      ? `${identityKey}\0${appScopeKey ?? ''}`
+      : null
+  const retiredSweepKey =
+    !closing && next.identity && next.state === 'ready'
+      ? retiredRoomsFingerprint(next.identity.userId, retiredAgentRooms.users(), next.rooms)
+      : null
+  const effectPlan = publishEffects.evaluate({
+    closing,
+    identityKey,
+    appScopeKey,
+    readyKey,
+    selectedPrincipal,
+    welcomeKey,
+    driveAutoConnectKey,
+    retiredSweepKey
+  })
 
-  // Work binds to the account once the window is ready; it is torn down by sign-out, never by a transient state.
-  if (!closing && next.state === 'ready' && next.identity) {void work?.activate()}
-  // The account may just have changed: the shared Mac names and coalesced S1 reads are scoped to it.
-  syncExecutionDeviceNamesScope()
-  s1Reads.syncScope(s1ReadScope())
-  // Company-channel confirmations belong to one signed-in session: a new session (or quit) voids them.
-  companyChannelConfirmations.activate(!closing && next.identity ? (account?.appScope() ?? null) : null)
-  companyConversationConfirmations.activate(!closing && next.identity ? (account?.appScope() ?? null) : null)
+  if (effectPlan.activateScope) {
+    syncLocalBrain(next.identity)
+    wallet?.activate(activeScope)
+    checkout?.activate(activeScope)
+    companyStore?.activate(activeScope)
+    store?.activate(activeScope)
+    officialAccounts?.activate(activeScope)
 
-  if (!closing && next.state === 'ready' && next.identity && pendingMatrixDrafts) {
-    void pendingMatrixDrafts.drain(next.identity, draft => dispatchSdkCommand(draft)).catch(() => {})
+    // The account may just have changed: the shared Mac names and coalesced S1 reads are scoped to it.
+    syncExecutionDeviceNamesScope()
+    s1Reads.syncScope(s1ReadScope())
+    // Company-channel confirmations belong to one signed-in session: a new session (or quit) voids them.
+    companyChannelConfirmations.activate(activeScope)
+    companyConversationConfirmations.activate(activeScope)
+
+    executionPolicies?.activate(activeScope)
+    cloudModelChoices?.activate(activeScope)
+    atumFreeConnection?.activate(activeScope)
+    providerConnections?.activate(activeScope)
+    chatGptTraining?.activate(activeScope)
+    videoConsent?.activate(activeScope)
+    modelDestinations?.activate(activeScope)
+    modelBootstrap?.activate(activeScope)
   }
 
-  executionPolicies?.activate(!closing && next.identity ? (account?.appScope() ?? null) : null)
-  cloudModelChoices?.activate(!closing && next.identity ? (account?.appScope() ?? null) : null)
-  atumFreeConnection?.activate(!closing && next.identity ? (account?.appScope() ?? null) : null)
-  providerConnections?.activate(!closing && next.identity ? (account?.appScope() ?? null) : null)
-  chatGptTraining?.activate(!closing && next.identity ? (account?.appScope() ?? null) : null)
-  videoConsent?.activate(!closing && next.identity ? (account?.appScope() ?? null) : null)
-
-  if (!closing && next.state === 'ready' && next.identity) {void chatGptCarry?.sync()}
-  modelDestinations?.activate(!closing && next.identity ? (account?.appScope() ?? null) : null)
-  modelBootstrap?.activate(!closing && next.identity ? (account?.appScope() ?? null) : null)
-
-  if (!closing && next.identity && modelBootstrap) {
-    void modelBootstrap.refresh()
-    const selected = next.roomId ? agentOfRoom(next.roomId, next.rooms, next.identity.userId) : undefined
-    const selectedPrincipal = selected && !selected.closed ? cloudPrincipal(selected) : undefined
-
-    if (selectedPrincipal) {
-      void modelBootstrap.refreshAgent(selectedPrincipal)
+  // Work binds to the account once the window is ready; it is torn down by sign-out, never by a transient state.
+  if (effectPlan.activateReady && next.identity) {
+    void work?.activate()
+    if (pendingMatrixDrafts) {
+      void pendingMatrixDrafts.drain(next.identity, draft => dispatchSdkCommand(draft)).catch(() => {})
     }
+    void chatGptCarry?.sync()
+  }
+
+  if (effectPlan.refreshAccount && modelBootstrap) {
+    void modelBootstrap.refresh()
+  }
+
+  if (effectPlan.refreshSelectedAgent && modelBootstrap && selectedPrincipal) {
+    void modelBootstrap.refreshAgent(selectedPrincipal)
   }
 
   if (!matrixNewSignInSameScope(newSignInFor, next.identity)) {
@@ -7975,7 +8021,7 @@ function publish(next: MatrixSnapshot) {
     executionPolicyListening.clear()
   }
 
-  if (!closing && next.identity && store && pets) {
+  if (effectPlan.refreshAccount && store && pets) {
     void resumeMatrixPetHatch()
   }
 
@@ -8207,13 +8253,13 @@ function publish(next: MatrixSnapshot) {
   // Location); Mac folders, Messages and Browser wait for the macOS step in the first-run ask.
   // Confirmed legacy Google grants migrate once to the owner's automatic default. Subsequent
   // explicit off choices remain authoritative across publishes.
-  if (next.identity) {
+  if (effectPlan.initMacSources && next.identity) {
     try {
       const store = macSourcesConsentStore()
 
       const initialized = store.initializeForWelcome(
         next.firstRunWelcome,
-        Object.values(googleConnections?.services() ?? {}).some(Boolean)
+        hasGoogleServices
       )
 
       if (initialized) {
@@ -8358,12 +8404,14 @@ function publish(next: MatrixSnapshot) {
     firstRunWelcome.observe(state)
   }
 
-  drive?.activate(Boolean(state.identity))
+  if (effectPlan.activateScope) {
+    drive?.activate(Boolean(state.identity))
+  }
 
   // First run: Drive sets itself up once the account is ready and Atum's window is on screen
   // (the browser consent then has its context), once per account per Mac, and only while Drive
   // is open to every account (drive.autoConnect asks the server first).
-  if (state.identity && state.state === 'ready' && ui && !ui.isDestroyed() && ui.isVisible()) {
+  if (effectPlan.driveAutoConnect) {
     drive?.autoConnect()
   }
 
@@ -8377,7 +8425,7 @@ function publish(next: MatrixSnapshot) {
     sendUiSnapshot({ ...companyProjection(state), cachedRoster })
   }
 
-  if (state.identity && state.state === 'ready') {
+  if (effectPlan.activateReady) {
     desktopServices?.synced()
   }
 
@@ -8396,8 +8444,14 @@ function publish(next: MatrixSnapshot) {
 
   scheduleContinuousListening()
 
+  if (effectPlan.authOrSyncTransition) {
+    migrationTickTimer?.sync()
+    operatorMoveTimer?.sync()
+    healthScheduler?.notifyTransition()
+  }
+
   // A retired agent's chats leave the chat list once the chats are synced (retired-agent-rooms.ts).
-  if (!closing) {
+  if (effectPlan.sweepRetiredRooms) {
     void retiredAgentRooms.sweep({ owner: state.identity?.userId, ready: state.state === 'ready', rooms: state.rooms })
   }
 }
@@ -19154,7 +19208,8 @@ async function start() {
       requireHost(event)
     }
   })
-  await desktopServices.start()
+  // Start updater/ShipIt migration asynchronously so cold boot paints the window immediately.
+  void desktopServices.start().catch(() => false)
 
   const loginStartup = new MatrixLoginStartup({
     app,
@@ -19455,6 +19510,7 @@ async function start() {
     void reconcileDeviceControl(true)
     drive?.recoverConnectivity(true)
     void ownPresence.refresh()
+    healthScheduler?.notifyTransition()
   })
   // A locked screen locks the keybag class a Mac's older identity key lives in, so the device channel
   // cannot sign until the owner unlocks (the `device_key_failed` nights, 2026-10-12→19): dial the moment
@@ -19474,38 +19530,32 @@ async function start() {
     void reconcileDeviceControl(true)
     drive?.recoverConnectivity(true)
     void ownPresence.refresh()
+    healthScheduler?.notifyTransition()
   })
-  // Periodically verify a signed-in Mac. Failed enrollment has its own shorter retry cadence.
-  setInterval(() => {
-    if (!closing && account?.identity()) {
-      void reconcileDeviceControl()
-    }
-
-    if ((cloudAgents.size || config.cloudMigrationTestAgents?.length) && !closing && account?.identity()) {
-      try {
-        homeMigrationForOwner()
-      } catch {
+  // On-demand 1 Hz migration ticker: arms only while a home migration is actually active and
+  // disarms automatically when idle (zero idle CPU wakeups).
+  migrationTickTimer = new DemandInterval(
+    1_000,
+    () => {
+      if (migrationTickRunning || closing || !account?.identity()) {
         return
       }
-    }
-  }, 15_000).unref()
-  setInterval(() => {
-    if (migrationTickRunning || closing || !account?.identity()) {
-      return
-    }
 
-    migrationTickRunning = true
+      migrationTickRunning = true
 
-    void (async () => {
-      try {
-        await homeMigrationForOwner()?.client.tick()
-      } catch {
-        console.warn('[Device] migration hold remains active')
-      } finally {
-        migrationTickRunning = false
-      }
-    })()
-  }, 1_000).unref()
+      void (async () => {
+        try {
+          await homeMigrationForOwner()?.client.tick()
+        } catch {
+          console.warn('[Device] migration hold remains active')
+        } finally {
+          migrationTickRunning = false
+          migrationTickTimer?.sync()
+        }
+      })()
+    },
+    () => !closing && Boolean(account?.identity()) && Boolean(homeMigration?.client.hasActiveMoves())
+  )
 
   // The operator's single-shot trigger for the owner's home move (operator-move.ts). It lives in
   // the app's private data folder, is gated by the same allow-list as the migration itself and by
@@ -19554,7 +19604,12 @@ async function start() {
     }
   })
 
-  setInterval(() => void operatorMoveTick(), OPERATOR_MOVE_TICK_MS).unref()
+  operatorMoveTimer = new DemandInterval(
+    OPERATOR_MOVE_TICK_MS,
+    () => void operatorMoveTick(),
+    () => Boolean(config.cloudMigrationTestAgents?.length) && !closing && Boolean(account?.identity())
+  )
+  operatorMoveTimer.sync()
   personalPetCache = new MatrixPersonalPetCache(path.join(app.getPath('userData'), 'matrix-personal-pets'))
   const resolvePetSprite = async (
     scope: { key: string },
@@ -20350,25 +20405,33 @@ async function start() {
     migrateMatrixCodexAccounts(runtime, { userData: app.getPath('userData'), accountKey })
   }
 
-  let driveEngine: ReturnType<typeof selectMatrixDriveEngine> | undefined
+  let driveEngine: MatrixDriveEngine | undefined
 
-  try {
-    const manifest = app.isPackaged
-      ? path.join(process.resourcesPath, 'drive-engine', 'manifest.json')
-      : option('matrix-drive-engine')
+  const driveManifest = app.isPackaged
+    ? path.join(process.resourcesPath, 'drive-engine', 'manifest.json')
+    : option('matrix-drive-engine')
 
-    if (manifest) {
-      driveEngine = selectMatrixDriveEngine(manifest, config.issuer)
-    }
-  } catch {
-    console.warn('[Matrix] matrix_drive_engine_unavailable')
-  }
+  // Stream-hash the Drive bundle asynchronously in the background so cold boot paints immediately.
+  const driveEnginePromise: Promise<MatrixDriveEngine | undefined> = driveManifest
+    ? selectMatrixDriveEngine(driveManifest, config.issuer).then(
+        engine => {
+          driveEngine = engine
+
+          return engine
+        },
+        () => {
+          console.warn('[Matrix] matrix_drive_engine_unavailable')
+
+          return undefined
+        }
+      )
+    : Promise.resolve(undefined)
 
   drive = new MatrixDrive({
     // During the optional same-tab Drive hop the account grant is committed just before the UI
     // publishes identity. The default-off path keeps the established UI-state gate unchanged.
     owner: () => (closing || (!DRIVE_CHAINED_SIGN_IN && !state.identity) ? null : account.driveOwner()),
-    engine: driveEngine,
+    enginePromise: driveEnginePromise,
     store: new EncryptedStore(path.join(app.getPath('userData'), 'drive.json'), safeStorage),
     userData: app.getPath('userData'),
     // Drops and pastes write through the native helper's pinned directory descriptors.
@@ -20433,12 +20496,18 @@ async function start() {
     }
   })
 
-  await deviceWorkspace?.refresh()
+  const deviceWorkspaceReady =
+    deviceWorkspace?.refresh().catch(() => {
+      console.warn('[Device] Drive protection refresh failed')
+
+      return null
+    }) ?? Promise.resolve(null)
 
   if (runtime) {
     const importRuntime = runtime
-    // The native runtime callback also gates every temporary setup/content executor.
-    await workspaceStartup?.start()
+    // Start workspace layout migration asynchronously: `runtime.beforeOpen` awaits `this.ready`
+    // before any Hermes process opens, so cold boot never serializes window paint behind it.
+    void workspaceStartup?.start()
 
     driveImport = new MatrixDriveImport({
       home: app.getPath('home'),
@@ -20938,28 +21007,47 @@ async function start() {
     })
     // A38: a wake is when this Mac may have moved. The existing watch path carries the read.
     refreshMatrixRosterOnWake(powerMonitor, agentRoster, () => void syncAgents())
-    let online = net.isOnline()
-    let backgroundSweptAt = 0
-    setInterval(() => {
-      // Recovery belongs to the account, not to the root assistant's readiness gate.
-      // sync is a no-op after success and coalesces any pending read.
-      if (!closing && account.identity()) {
-        void syncAgents()
-        executionPolicies?.refreshAll()
+  }
 
-        // Store is the single refresh owner; this beat only checks its safety deadline.
-        void store?.refresh(true)
+  let online = net.isOnline()
+  let backgroundSweptAt = 0
 
-        if (Date.now() - backgroundSweptAt >= 30_000) {
-          backgroundSweptAt = Date.now()
-          backgroundSweeps?.tick()
+  // Consolidated adaptive safety-net scheduler: 60s steady-state cadence at idle, 15s while
+  // offline or reconnecting, plus immediate refreshes on wake, unlock, online, and auth changes.
+  healthScheduler = new AdaptiveHealthScheduler({
+    isSteadyState: () => closing || (net.isOnline() && (!account?.identity() || state.state === 'ready')),
+    onBeat: () => {
+      if (!closing && account?.identity()) {
+        void reconcileDeviceControl()
+
+        if (cloudAgents.size || config.cloudMigrationTestAgents?.length) {
+          try {
+            homeMigrationForOwner()
+          } catch {
+            // Keep running the rest of the safety-net beat.
+          }
         }
 
-        drive?.recoverConnectivity()
-        void resumeMatrixPetHatch()
+        if (config.domain) {
+          // Recovery belongs to the account, not to the root assistant's readiness gate.
+          // sync is a no-op after success and coalesces any pending read.
+          void syncAgents()
+          executionPolicies?.refreshAll()
+
+          // Store is the single refresh owner; this beat only checks its safety deadline.
+          void store?.refresh(true)
+
+          if (Date.now() - backgroundSweptAt >= 30_000) {
+            backgroundSweptAt = Date.now()
+            backgroundSweeps?.tick()
+          }
+
+          drive?.recoverConnectivity()
+          void resumeMatrixPetHatch()
+        }
       }
 
-      if (net.isOnline() !== online) {
+      if (config.domain && net.isOnline() !== online) {
         online = !online
 
         if (online) {
@@ -20974,9 +21062,13 @@ async function start() {
         }
 
         recheckAgents()
+        healthScheduler?.notifyTransition()
       }
-    }, 5_000).unref()
-  }
+    }
+  })
+  healthScheduler.start()
+
+  let managedModelStart: Promise<MatrixManagedModel | undefined> = Promise.resolve(undefined)
 
   if (config.managedModel) {
     groupRelevanceRouter = new GroupRelevanceRouter({
@@ -21057,8 +21149,19 @@ async function start() {
     })
 
     // A taken port only disables Atum's model for this launch; chat keeps working.
-    managedModel = await candidate.start().then(
-      () => candidate,
+    // Start concurrently with window creation and await before startSdk() / first publish.
+    managedModelStart = candidate.start().then(
+      () => {
+        if (closing) {
+          void candidate.stop().catch(() => {})
+
+          return undefined
+        }
+
+        managedModel = candidate
+
+        return candidate
+      },
       () => {
         console.warn('[Matrix] managed model proxy unavailable on port', config.managedModel!.port)
 
@@ -21066,6 +21169,8 @@ async function start() {
       }
     )
   }
+
+  let googleToolsStart: Promise<MatrixGoogleTools | undefined> = Promise.resolve(undefined)
 
   // Full power needs only the installed Google client; the protected path still needs its managed
   // model proxy. In either mode, the minted key reaches only the default assistant's launch.
@@ -21076,8 +21181,18 @@ async function start() {
       log: line => console.warn(line)
     })
 
-    googleTools = await tools.start().then(
-      () => tools,
+    googleToolsStart = tools.start().then(
+      () => {
+        if (closing) {
+          void tools.stop().catch(() => {})
+
+          return undefined
+        }
+
+        googleTools = tools
+
+        return tools
+      },
       () => {
         console.warn('[Matrix] google tools unavailable')
 
@@ -23040,7 +23155,10 @@ async function start() {
     try {
       const [role, host] = requireHost(event)
       const agentRuntime = agentOfRole(role)
-      host.profile = snapshot.ownProfile?.userId === host.identity.userId ? snapshot.ownProfile : undefined
+      const previousProfile = host.profile
+      const nextProfile = snapshot.ownProfile?.userId === host.identity.userId ? snapshot.ownProfile : undefined
+      const profileChanged = !hostProfilesEqual(previousProfile, nextProfile)
+      host.profile = nextProfile
 
       // A host whose sync is only reconnecting is degraded, not down (host-health.ts): it keeps
       // what it carries and takes no new claim. Its coming back, or going down for good, is
@@ -23053,13 +23171,14 @@ async function start() {
         scheduleContinuousListening()
       }
 
-      if (agentRuntime) {
+      if (agentRuntime && profileChanged) {
         observeAssistantNames()
       }
 
       const humanReplacement = role === 'human' && ownerRepairPreservesWork()
+      const endedTurns = matrixHostEndsTurns(liveness, humanReplacement)
 
-      if (matrixHostEndsTurns(liveness, humanReplacement)) {
+      if (endedTurns) {
         // A host that is starting, offline or signed out cannot carry a turn's question or
         // answer. A model check never uses a host, and every new host says "connecting"
         // first, so it keeps running (matrixTurnsNeedingHost, G1-13). A host whose sync is
@@ -23086,6 +23205,7 @@ async function start() {
       if (role !== 'human') {
         const wasReady = Boolean(host.ready)
         host.ready = snapshot.state === 'ready'
+        const readyChanged = wasReady !== host.ready
 
         // The agent can post again: settle scheduled posts a failure left pending.
         if (agentRuntime && host.ready && !wasReady) {
@@ -23109,11 +23229,15 @@ async function start() {
           )
         }
 
-        if (agentRuntime && snapshot.state === 'error') {
-          void stopHermesExecutor(agentRuntime)
+        const errorState = Boolean(agentRuntime && snapshot.state === 'error')
+
+        if (errorState) {
+          void stopHermesExecutor(agentRuntime!)
         }
 
-        publish(state)
+        if (shouldPublishNonHumanHostUpdate({ readyChanged, degradedChanged, profileChanged, endedTurns, errorState })) {
+          publish(state)
+        }
 
         return
       }
@@ -29021,6 +29145,7 @@ async function start() {
   // goes when something fails is decided in first-launch.ts, and every branch logs its reason.
   await finishStartup({
     startChat: async () => {
+      await Promise.all([deviceWorkspaceReady, managedModelStart, googleToolsStart])
       agentCleanupRequired = account.hasOrphanedEnrollments()
       publish(state)
 
@@ -29204,6 +29329,11 @@ if (stagedRecovery === 'exiting') {
 
         const driveStop = timedStop('drive', () => drive?.dispose())
         closing = true
+        migrationTickTimer?.stop()
+        operatorMoveTimer?.stop()
+        healthScheduler?.stop()
+        void managedModel?.stop().catch(() => {})
+        void googleTools?.stop().catch(() => {})
         resetOwnerUnlockRetry()
         agentComputer?.stop()
         // Quitting is not a revocation: Work's gate closes without a cutoff, then its server stops.
