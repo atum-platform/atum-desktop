@@ -112,7 +112,7 @@ interface ThreadMessageListProps {
 // Group each user message with the assistant turn(s) that follow it so the
 // human bubble can `position: sticky` against the scroller across its whole
 // turn (see StickyHumanMessageContainer in thread.tsx).
-export function buildGroups(signature: string): MessageGroup[] {
+export function buildGroups(signature: string, pairReplies = true): MessageGroup[] {
   if (!signature) {
     return []
   }
@@ -146,7 +146,7 @@ export function buildGroups(signature: string): MessageGroup[] {
   for (let i = 0; i < messages.length; i++) {
     const message = messages[i]
 
-    if (message.role !== 'user') {
+    if (!pairReplies || message.role !== 'user') {
       groups.push({
         id: message.id,
         ...keyed(message.id, message.renderKey, message.index),
