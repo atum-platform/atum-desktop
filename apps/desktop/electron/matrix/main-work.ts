@@ -1506,6 +1506,7 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
     hosting(): boolean
     runtime: WorkPeerRuntime
     publication: PeerHost
+    suspend(): Promise<void>
     stop(bearer?: Promise<string | undefined>): Promise<void>
   } | undefined
 
@@ -1568,10 +1569,20 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
       link: managedLink, accountKey: active.key, store: mcpStore(active), workOrigin: running.origin,
       ownerFetch: personalLoopback(active, running), current,
       assertion: () => deps.connectAssertion?.() ?? Promise.reject(new Error('work_connect_unavailable')),
-      call: async (operation, body) => {
+      call: async (operation, body, signal) => {
         await cleared
+        signal.throwIfAborted()
 
-        return call(operation, body)
+        return deviceServiceCall({
+          ...deviceOptions(endpoint, scope, () => current() && !signal.aborted),
+          fetch: (input, init) => {
+            // Fence delayed bearer resolution and 401 retries. A dispatched set
+            // keeps its own timeout so the trailing clear waits for settlement.
+            signal.throwIfAborted()
+
+            return globalThis.fetch(input, init)
+          }
+        })(operation, body)
       }
     })
 
@@ -1585,6 +1596,15 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
         }
       },
       runtime: new WorkPeerRuntime(deviceServiceId, current, call),
+      suspend: () => publication.suspend((operation, body, signal) => deviceServiceCall({
+        ...deviceOptions(endpoint, scope, () => current() && !signal.aborted),
+        negotiateWorkFloor: false,
+        fetch: (input, init) => {
+          signal.throwIfAborted()
+
+          return globalThis.fetch(input, { ...init, signal })
+        }
+      })(operation, body)),
       stop: bearer => publication.stop(deviceServiceCall({
         ...deviceOptions(endpoint, scope, undefined, bearer), negotiateWorkFloor: false
       }))
@@ -1596,7 +1616,7 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
   const refreshPeerHost = () => {
     const session = peerSession
 
-    if (!session?.current() || sleeping || !session.hosting()) {return}
+    if (!session?.current() || sleeping || deps.online?.() === false || !session.hosting()) {return}
     void session.publication.refresh(forcePeerPublication)
     forcePeerPublication = false
   }
@@ -2429,15 +2449,21 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
     clearAcknowledgedHeartbeat()
     t3Mcp.resetBackoff(account()?.key)
     activeRelay?.invalidate()
+    peerSession?.publication.resume()
     forcePeerPublication = true
     // Only a verified publication can send online, even if the wake beat Wi-Fi.
     refreshWorkPublication()
+    refreshPeerHost()
 
     if (wake) {surface.planStatusChanged('wake')}
   }
 
   const activity = () => {
-    if (sleeping) {return recoverLiveness(true)}
+    if (sleeping) {
+      if (deps.userActive?.() === true) {recoverLiveness(true)}
+
+      return
+    }
 
     // Focus, activation and picker reads often arrive together. Don't reset a failed
     // link's retry budget or cancel a probe already underway on each UI read.
@@ -2601,12 +2627,13 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
       sleeping = true
       const active = account()
       t3Mcp.resetBackoff(active?.key)
+      void peerSession?.suspend().catch(() => undefined)
       void sendWorkHeartbeat('sleeping')
     },
     wake: () => recoverLiveness(true),
     activity,
     networkOnline: () => {
-      if (deps.closing() || (sleeping && deps.userActive?.() === false)) {return}
+      if (deps.closing() || (sleeping && deps.userActive?.() !== true)) {return}
       providerUpdates.networkOnline()
       recoverLiveness(sleeping)
     },

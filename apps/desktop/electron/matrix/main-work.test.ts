@@ -1217,6 +1217,8 @@ describe('createMatrixWork', () => {
       // A network edge and a background renderer read during DarkWake are not a user resume.
       userActive = false
       refreshMcp.mockClear()
+      work.activity()
+      work.tunnelReady(deps.deviceServiceId())
       work.networkOnline()
       await read()
       expect(refreshMcp).not.toHaveBeenCalled()
@@ -2170,7 +2172,8 @@ describe('createMatrixWork', () => {
           return Response.json({ bootstrapToken: 'fixture', environmentId: remote.environmentId, expiresAtMs: Date.now() + 60_000 })
         }
 
-        if (url === 'http://127.0.0.1:34319/.well-known/t3/environment') {return Response.json({ environmentId })}
+        if (url === 'http://127.0.0.1:34319/.well-known/t3/environment' ||
+            url === `https://${tunnelHostname}/.well-known/t3/environment`) {return Response.json({ environmentId })}
 
         if (url.startsWith('http://127.0.0.1:34319/api/connect/link-state')) {return Response.json(linkState)}
 
@@ -2390,7 +2393,8 @@ describe('createMatrixWork', () => {
           return Response.json({ ok: true })
         }
 
-        if (url === 'http://127.0.0.1:34318/.well-known/t3/environment') {
+        if (url === 'http://127.0.0.1:34318/.well-known/t3/environment' ||
+            url === `https://${linkState.tunnelHostname}/.well-known/t3/environment`) {
           return Response.json({ environmentId })
         }
 
@@ -2404,7 +2408,8 @@ describe('createMatrixWork', () => {
       const mockFetch = vi.fn<typeof fetch>(async (input, init) => {
         const url = String(input)
 
-        if (url === 'http://127.0.0.1:34318/.well-known/t3/environment') {
+        if (url === 'http://127.0.0.1:34318/.well-known/t3/environment' ||
+            url === `https://${linkState.tunnelHostname}/.well-known/t3/environment`) {
           return Response.json({ environmentId })
         }
 
@@ -2508,6 +2513,183 @@ describe('createMatrixWork', () => {
         await capturedLinkOwner!.releaseAll('a'.repeat(64))
         expect(logs).toContain('[atum-work] managed_link_unlink_failed')
         expect(logs).not.toContain('[atum-work] managed_link_released')
+      } finally {
+        vi.unstubAllGlobals()
+        await work.quit().catch(() => undefined)
+      }
+    })
+
+    it('clears peer host on suspend, gates post-wake re-publication on external tunnel 200, and aborts wake retries on sign-out', async () => {
+      const environmentId = '67000000-0000-4000-8000-0000000000e9'
+      const realFetch = globalThis.fetch
+      const tunnelHostname = 'mac-wake.work-tunnel.atumplatform.com'
+      const linkState = { linked: true, linkRevoked: false, linkableHere: false, tunnelHostname }
+      const operations: string[] = []
+      let externalStatus = 200
+      let externalProbes = 0
+      let unlinkCalls = 0
+      let suspendDuringSet = false
+      let online = true
+
+      const mockFetch = vi.fn<typeof fetch>(async (input, init) => {
+        const url = String(input)
+
+        if (url === 'http://127.0.0.1:34320/.well-known/t3/environment') {
+          return Response.json({ environmentId })
+        }
+
+        if (url === `https://${tunnelHostname}/.well-known/t3/environment`) {
+          externalProbes += 1
+
+          if (externalStatus !== 200) {
+            return new Response(null, { status: externalStatus })
+          }
+
+          return Response.json({ environmentId })
+        }
+
+        if (url.startsWith('http://127.0.0.1:34320/api/connect/link-state')) {
+          return Response.json(linkState)
+        }
+
+        if (url === 'http://127.0.0.1:34320/api/connect/unlink') {
+          unlinkCalls += 1
+
+          return Response.json({ ok: true })
+        }
+
+        if (url.startsWith('http://127.0.0.1:')) {
+          return realFetch(input, init)
+        }
+
+        const body = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : {}
+        const op = String(body.operation ?? '')
+        operations.push(op)
+
+        if (op === 'work_desktop_peer_host_set') {
+          if (suspendDuringSet) {
+            suspendDuringSet = false
+            work.suspend()
+
+            return new Response(null, { status: 401 })
+          }
+
+          return Response.json({ ...body, ok: true, enrollmentEpoch: 1 })
+        }
+
+        if (op === 'work_desktop_peer_host_clear') {
+          return Response.json({ ok: true, cleared: true })
+        }
+
+        if (op === 'work_desktop_peers_read') {
+          return Response.json({ revision: 1, peers: [] })
+        }
+
+        return Response.json({ ok: true })
+      })
+
+      const { work, deps } = build({ online: () => online }, true)
+      const accountRoot = join(deps.userData, 'work-accounts', 'a'.repeat(32))
+      const paths = workSessionPaths({ root: accountRoot })
+      let liveIncarnation: WorkIncarnation | undefined
+      let capturedLinkOwner: ReturnType<WorkT3McpPublication['linkOwner']> | undefined
+
+      vi.spyOn(WorkT3McpPublication.prototype, 'refresh').mockImplementation(async function (this: WorkT3McpPublication) {
+        capturedLinkOwner = this.linkOwner()
+      })
+      vi.spyOn(WorkHost.prototype, 'current').mockImplementation(() => liveIncarnation)
+      vi.spyOn(WorkHost.prototype, 'start').mockImplementation(async function (this: unknown) {
+        const options = (this as {
+          options: {
+            prepare?(signal: AbortSignal): Promise<void>
+            gatewayEnvironment(): Record<string, string>
+            ready?(): void
+          }
+        }).options
+        await options.prepare?.(new AbortController().signal)
+        options.gatewayEnvironment()
+        liveIncarnation = {
+          id: 'peer-wake-gate',
+          accountKey: 'a'.repeat(64),
+          generation: 1,
+          origin: 'http://127.0.0.1:34320',
+          home: paths.home,
+          pid: 520,
+          exited: new Promise(() => {}),
+          takePairingUrl: () => undefined,
+          desktopBootstrapToken: () => 'loopback-wake-token'
+        }
+        options.ready?.()
+
+        return liveIncarnation
+      })
+      vi.spyOn(WorkHost.prototype, 'stop').mockResolvedValue(undefined)
+      vi.spyOn(modelDefault, 'watchWorkModelDefault').mockReturnValue({ ready: Promise.resolve(), refresh: new Promise(() => {}) })
+      vi.stubGlobal('fetch', mockFetch)
+
+      try {
+        // 1. Initial publish verifies external tunnel and advertises peer host.
+        await work.activate()
+        await vi.waitFor(() => {
+          expect(operations).toContain('work_desktop_peer_host_set')
+        })
+        expect(externalProbes).toBeGreaterThanOrEqual(1)
+
+        // 2. Suspend clears peer host reachability without unlinking the managed tunnel.
+        operations.length = 0
+        work.suspend()
+        await vi.waitFor(() => {
+          expect(operations).toContain('work_desktop_peer_host_clear')
+        })
+        expect(unlinkCalls).toBe(0)
+        expect(capturedLinkOwner?.holders('a'.repeat(64))).toEqual(['peer'])
+
+        // 3. Wake during post-hibernate Cloudflare 530 blackout does NOT publish until tunnel returns 200.
+        operations.length = 0
+        externalStatus = 530
+        const probesBeforeWake = externalProbes
+        work.wake()
+        await vi.waitFor(() => {
+          expect(externalProbes).toBeGreaterThan(probesBeforeWake)
+        })
+        await delay(50)
+        expect(operations).not.toContain('work_desktop_peer_host_set')
+
+        // 4. Once cloudflared reconnects (external probe returns 200), wake retry publishes automatically.
+        externalStatus = 200
+        await vi.waitFor(() => {
+          expect(operations).toContain('work_desktop_peer_host_set')
+        }, { timeout: 5_000 })
+
+        // A 401 that arrives across suspend must not dispatch a refreshed set.
+        operations.length = 0
+        suspendDuringSet = true
+        work.tunnelReady(deps.deviceServiceId())
+        await vi.waitFor(() => {
+          expect(operations).toContain('work_desktop_peer_host_clear')
+        })
+        expect(operations.filter(op => op === 'work_desktop_peer_host_set')).toHaveLength(1)
+
+        // 5. Wake before Wi-Fi, then sign out with a retry pending.
+        operations.length = 0
+        externalStatus = 530
+        const probesBeforeSecondWake = externalProbes
+        online = false
+        work.wake()
+        await delay(0)
+        expect(externalProbes).toBe(probesBeforeSecondWake)
+        online = true
+        work.networkOnline()
+        await vi.waitFor(() => {
+          expect(externalProbes).toBeGreaterThan(probesBeforeSecondWake)
+        })
+        work.beginSignOut()
+        await work.retire()
+        externalStatus = 200
+        const probesAfterRetire = externalProbes
+        await delay(50)
+        expect(externalProbes).toBe(probesAfterRetire)
+        expect(operations).not.toContain('work_desktop_peer_host_set')
       } finally {
         vi.unstubAllGlobals()
         await work.quit().catch(() => undefined)

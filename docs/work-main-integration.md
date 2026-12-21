@@ -4,6 +4,23 @@ How main holds Work: the session (`work/session`), the sidecar host (`work/sidec
 (`work/gate`) start, retire and tear down together through one object, `WorkMount`. It takes every main-owned
 dependency as a port, so any composition (this public main, the Matrix composition) mounts it the same way.
 
+## Personal peer publication across sleep
+
+The Matrix host checks the local Work environment and then makes an anonymous HTTPS request through the
+managed tunnel. Only matching environment IDs on two 200 responses allow a lease write. The external
+response is limited to 16 KiB. A connection loss during the read uses the same bounded backoff as an
+unreachable edge. Network recovery, tunnel readiness and the periodic publication refresh can try again
+after the retry window ends.
+
+Suspend closes admission immediately and keeps the managed link. The host orders the clear after any
+dispatched set, independently of the refresh promise that may already include a queued wake. The sleep
+handler returns immediately. If a set outlasts the sleep budget, its trailing clear still gets a bounded
+attempt before wake probes again. The write signal fences delayed authentication and 401 retries.
+Stop releases the link and retries a failed withdrawal before a replacement session publishes.
+
+The peer host and Matrix integration tests cover rapid wake, late and failed clears, inactive focus events,
+and Wi-Fi returning after wake. A device sleep cycle with a real tunnel remains a release smoke test.
+
 ## Order
 
 The session server is **not started at sign-in** (plan D7). `WorkMount.reconcile()` builds the gate (it only opens the
