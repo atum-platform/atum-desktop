@@ -11,7 +11,6 @@ import type { ObservabilityBridge } from '../shared/atum-observability'
 import type { AtumUpdateStatus } from '../shared/atum-update-flow'
 import type { UtilityBridge } from '../shared/atum-utilities'
 import type { NativeAppsBridge } from '../shared/skills-launcher'
-import type { WordCompanionBridge } from '../shared/word-companion'
 
 /** Main-owned app views: opaque ids and typed state only (see shared/app-view/ipc.ts). */
 interface AtumAppViewClient {
@@ -297,7 +296,6 @@ declare global {
         thumbnail: (path: string, size: number) => Promise<null | string>
         releaseView: (token: string) => Promise<boolean>
       }
-      wordCompanion?: WordCompanionBridge
       nativeApps?: NativeAppsBridge
       /** The in-panel PDF viewer is a main-owned view; the renderer only says
        * where to put it. */
