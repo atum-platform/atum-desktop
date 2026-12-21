@@ -46,7 +46,6 @@ import { registerMatrixDocumentDetach, runMatrixDocumentAction } from './text-do
 import { matrixTextDocumentLease } from './text-document-lease'
 import { MatrixTextDocumentPane } from './text-document-pane'
 import { useMatrixCloudStop } from './use-cloud-stop'
-import { MatrixWordPane } from './word-pane'
 import { useMatrixWorkbenchCopy } from './workbench-copy'
 import { MatrixWorkbenchLauncher } from './workbench-launcher'
 import {
@@ -1026,8 +1025,8 @@ export function MatrixWorkbench({
         </div>)}
         {tabOpen && link && (
           <div className={selected === 'document' ? 'flex h-full min-h-0 flex-col' : 'hidden'}>
-            {/* One slim status row, not a paragraph over every document. Word has its own row. */}
-            {preview && preview.kind !== 'word' && (
+            {/* One slim status row, not a paragraph over every document. */}
+            {preview && (
               <div className="flex h-9 shrink-0 items-center gap-2 border-b border-(--atum-line) ps-3 pe-2">
                 <MatrixDocumentStatus
                   help={preview.kind === 'editable' ? copy.help : `${copy.previewHelp} ${copy.help}`}
@@ -1078,8 +1077,6 @@ export function MatrixWorkbench({
                 />
               ) : preview.kind === 'image' ? (
                 <ImagePreview dataUrl={preview.dataUrl} name={preview.name} />
-              ) : preview.kind === 'word' ? (
-                <MatrixWordPane preview={preview} roomId={roomId} />
               ) : preview.kind === 'editable' && textLease ? (
                 <MatrixTextDocumentPane enabled={available} key={preview.token} lease={textLease} name={preview.name} onDetachReady={onDetachReady} />
               ) : preview.kind === 'text' ? (

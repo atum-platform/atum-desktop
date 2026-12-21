@@ -144,41 +144,135 @@ async function boundedJson(response: Response, limit = 4 * 1024 * 1024): Promise
   } finally { await reader.cancel().catch(() => {}) }
 }
 
+const MAX_GET_RETRIES = 2
+const MAX_RETRY_AFTER_MS = 4_000
+const RETRY_BASE_MS = 150
+const RETRY_JITTER_MS = 75
+const DEFAULT_TOKEN_TTL_MS = 50 * 60_000
+const TOKEN_REFRESH_MARGIN_MS = 5 * 60_000
+const GMAIL_INBOX_CONCURRENCY = 5
+
+const TRANSIENT_RATE_LIMIT_REASONS = new Set(['rateLimitExceeded', 'userRateLimitExceeded'])
+const ALL_QUOTA_REASONS = new Set(['rateLimitExceeded', 'userRateLimitExceeded', 'dailyLimitExceeded'])
+
+function isIdempotentGet(init: RequestInit): boolean {
+  return !init.method || init.method.toUpperCase() === 'GET'
+}
+
+function isRetryableStatus(status: number): boolean {
+  return status === 429 || status === 500 || status === 502 || status === 503 || status === 504
+}
+
+function parseRetryAfterMs(value: string | null): number | null {
+  if (!value) { return null }
+  const trimmed = value.trim()
+
+  if (/^\d+$/.test(trimmed)) {
+    const seconds = Number(trimmed)
+
+    return Number.isFinite(seconds) ? Math.min(MAX_RETRY_AFTER_MS, Math.max(0, seconds * 1000)) : null
+  }
+
+  const parsed = Date.parse(trimmed)
+
+  if (Number.isFinite(parsed)) {
+    return Math.min(MAX_RETRY_AFTER_MS, Math.max(0, parsed - Date.now()))
+  }
+
+  return null
+}
+
+function retryDelayMs(attempt: number, retryAfter: string | null): number {
+  const fromHeader = parseRetryAfterMs(retryAfter)
+
+  if (fromHeader !== null) { return fromHeader }
+
+  return Math.min(MAX_RETRY_AFTER_MS, RETRY_BASE_MS * 2 ** attempt + Math.floor(Math.random() * RETRY_JITTER_MS))
+}
+
+function sleepAbortable(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) { return Promise.reject(new UtilityFailure('cancelled')) }
+
+  if (ms <= 0) { return Promise.resolve() }
+
+  return new Promise((resolve, reject) => {
+    const onAbort = () => {
+      clearTimeout(timer)
+      reject(new UtilityFailure('cancelled'))
+    }
+
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort)
+      resolve()
+    }, ms)
+
+    signal?.addEventListener('abort', onAbort, { once: true })
+  })
+}
+
 export async function googleResponse(fetchImpl: typeof fetch, url: string, init: RequestInit = {}): Promise<Response> {
-  let response: Response
+  const canRetry = isIdempotentGet(init)
 
-  try {
-    response = await fetchImpl(url, { ...init, signal: init.signal ? AbortSignal.any([init.signal, AbortSignal.timeout(20_000)]) : AbortSignal.timeout(20_000), redirect: 'error' })
-  } catch {
-    throw new UtilityFailure(init.signal?.aborted ? 'cancelled' : 'network')
+  for (let attempt = 0; ; attempt++) {
+    if (init.signal?.aborted) { throw new UtilityFailure('cancelled') }
+    let response: Response
+
+    try {
+      response = await fetchImpl(url, { ...init, signal: init.signal ? AbortSignal.any([init.signal, AbortSignal.timeout(20_000)]) : AbortSignal.timeout(20_000), redirect: 'error' })
+    } catch {
+      if (init.signal?.aborted) { throw new UtilityFailure('cancelled') }
+
+      if (canRetry && attempt < MAX_GET_RETRIES) {
+        await sleepAbortable(retryDelayMs(attempt, null), init.signal ?? undefined)
+
+        continue
+      }
+
+      throw new UtilityFailure('network')
+    }
+
+    // Never include provider response bodies in errors: they can contain account
+    // data or credentials. Authorization failures are distinct from outages.
+    if (response.status === 401) {
+      await response.body?.cancel().catch(() => {})
+
+      throw new UtilityFailure('reconnect')
+    }
+
+    if (!response.ok) {
+      const retryAfter = response.headers?.get('retry-after') ?? null
+
+      if (canRetry && attempt < MAX_GET_RETRIES && isRetryableStatus(response.status)) {
+        await response.body?.cancel().catch(() => {})
+        await sleepAbortable(retryDelayMs(attempt, retryAfter), init.signal ?? undefined)
+
+        continue
+      }
+
+      let error: any
+
+      try { error = (await boundedJson(response)).error } catch { /* sanitized below */ }
+
+      if (error === 'invalid_grant') { throw new UtilityFailure('reconnect') }
+      const reasons = Array.isArray(error?.errors) ? error.errors.map((item: any) => item.reason) : []
+
+      // Google also uses 403 for quotas; transient per-user bursts are retryable on GET, while daily quotas fail honestly.
+      if (response.status === 403 && canRetry && attempt < MAX_GET_RETRIES && reasons.some((reason: string) => TRANSIENT_RATE_LIMIT_REASONS.has(reason))) {
+        await sleepAbortable(retryDelayMs(attempt, retryAfter), init.signal ?? undefined)
+
+        continue
+      }
+
+      if (response.status === 403 && reasons.some((reason: string) => ALL_QUOTA_REASONS.has(reason))) { throw new UtilityFailure('network') }
+
+      if (reasons.includes('exportSizeLimitExceeded')) { throw new GoogleContentUnavailable('export_too_large') }
+
+      if (reasons.some((reason: string) => ['fileNotDownloadable', 'fileNotExportable', 'download_restricted_for_revision'].includes(reason))) { throw new GoogleContentUnavailable('download_restricted') }
+      throw new UtilityFailure(response.status === 403 ? 'denied' : 'network')
+    }
+
+    return response
   }
-
-  // Never include provider response bodies in errors: they can contain account
-  // data or credentials. Authorization failures are distinct from outages.
-  if (response.status === 401) {
-    await response.body?.cancel().catch(() => {})
-
-    throw new UtilityFailure('reconnect')
-  }
-
-  if (!response.ok) {
-    let error: any
-
-    try { error = (await boundedJson(response)).error } catch { /* sanitized below */ }
-
-    if (error === 'invalid_grant') { throw new UtilityFailure('reconnect') }
-    const reasons = Array.isArray(error?.errors) ? error.errors.map((item: any) => item.reason) : []
-
-    // Google also uses 403 for quotas; reconnecting cannot repair those limits.
-    if (response.status === 403 && reasons.some((reason: string) => ['rateLimitExceeded', 'userRateLimitExceeded', 'dailyLimitExceeded'].includes(reason))) { throw new UtilityFailure('network') }
-
-    if (reasons.includes('exportSizeLimitExceeded')) { throw new GoogleContentUnavailable('export_too_large') }
-
-    if (reasons.some((reason: string) => ['fileNotDownloadable', 'fileNotExportable', 'download_restricted_for_revision'].includes(reason))) { throw new GoogleContentUnavailable('download_restricted') }
-    throw new UtilityFailure(response.status === 403 ? 'denied' : 'network')
-  }
-
-  return response
 }
 
 /**
@@ -189,46 +283,74 @@ export async function googleResponse(fetchImpl: typeof fetch, url: string, init:
 export function desktopGmailApi(fetchImpl: typeof fetch, token: string, signal?: AbortSignal): GmailApi {
   /** One Gmail call; the closed error codes are the same for the JSON endpoints and the media uploads. */
   const call = async (url: string, init: RequestInit, timeoutMs: number, limit?: number): Promise<Record<string, unknown>> => {
-    let response: Response
+    const canRetry = isIdempotentGet(init)
 
-    try {
-      response = await fetchImpl(url, {
-        ...init,
-        headers: { authorization: `Bearer ${token}`, ...(init.headers as Record<string, string> | undefined) },
-        signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]) : AbortSignal.timeout(timeoutMs),
-        redirect: 'error'
-      })
-    } catch {
-      throw new UtilityFailure(signal?.aborted ? 'cancelled' : 'network')
-    }
+    for (let attempt = 0; ; attempt++) {
+      if (signal?.aborted) { throw new UtilityFailure('cancelled') }
+      let response: Response
 
-    if (!response.ok) {
-      let error: any
+      try {
+        response = await fetchImpl(url, {
+          ...init,
+          headers: { authorization: `Bearer ${token}`, ...(init.headers as Record<string, string> | undefined) },
+          signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]) : AbortSignal.timeout(timeoutMs),
+          redirect: 'error'
+        })
+      } catch {
+        if (signal?.aborted) { throw new UtilityFailure('cancelled') }
 
-      try { error = (await boundedJson(response)).error } catch { /* sanitized below */ }
-      await response.body?.cancel().catch(() => {})
-      const reasons = Array.isArray(error?.errors) ? error.errors.map((item: any) => item.reason) : []
+        if (canRetry && attempt < MAX_GET_RETRIES) {
+          await sleepAbortable(retryDelayMs(attempt, null), signal)
 
-      if (response.status === 401) { throw new UtilityFailure('reconnect') }
+          continue
+        }
 
-      if (response.status === 403) {
-        throw new UtilityFailure(reasons.some((reason: string) => ['rateLimitExceeded', 'userRateLimitExceeded', 'dailyLimitExceeded'].includes(reason)) ? 'network' : 'denied')
+        throw new UtilityFailure('network')
       }
 
-      if (response.status === 400) { throw new UtilityFailure('invalid_input') }
+      if (!response.ok) {
+        const retryAfter = response.headers?.get('retry-after') ?? null
 
-      if (response.status === 404) { throw new UtilityFailure('not_found') }
+        if (canRetry && attempt < MAX_GET_RETRIES && isRetryableStatus(response.status)) {
+          await response.body?.cancel().catch(() => {})
+          await sleepAbortable(retryDelayMs(attempt, retryAfter), signal)
 
-      if (response.status === 409 || response.status === 412) { throw new UtilityFailure('conflict') }
-      throw new UtilityFailure('network')
-    }
+          continue
+        }
 
-    try {
-      const value = await boundedJson(response, limit)
+        let error: any
 
-      return value && typeof value === 'object' && !Array.isArray(value) ? value : {}
-    } catch (error) {
-      throw error instanceof UtilityFailure ? error : new UtilityFailure('network')
+        try { error = (await boundedJson(response)).error } catch { /* sanitized below */ }
+        await response.body?.cancel().catch(() => {})
+        const reasons = Array.isArray(error?.errors) ? error.errors.map((item: any) => item.reason) : []
+
+        if (response.status === 401) { throw new UtilityFailure('reconnect') }
+
+        if (response.status === 403) {
+          if (canRetry && attempt < MAX_GET_RETRIES && reasons.some((reason: string) => TRANSIENT_RATE_LIMIT_REASONS.has(reason))) {
+            await sleepAbortable(retryDelayMs(attempt, retryAfter), signal)
+
+            continue
+          }
+
+          throw new UtilityFailure(reasons.some((reason: string) => ALL_QUOTA_REASONS.has(reason)) ? 'network' : 'denied')
+        }
+
+        if (response.status === 400) { throw new UtilityFailure('invalid_input') }
+
+        if (response.status === 404) { throw new UtilityFailure('not_found') }
+
+        if (response.status === 409 || response.status === 412) { throw new UtilityFailure('conflict') }
+        throw new UtilityFailure('network')
+      }
+
+      try {
+        const value = await boundedJson(response, limit)
+
+        return value && typeof value === 'object' && !Array.isArray(value) ? value : {}
+      } catch (error) {
+        throw error instanceof UtilityFailure ? error : new UtilityFailure('network')
+      }
     }
   }
 
@@ -273,14 +395,27 @@ function tokenBody(client: GoogleClient, values: Record<string, string>): URLSea
   return new URLSearchParams({ client_id: client.clientId, ...(client.clientSecret ? { client_secret: client.clientSecret } : {}), ...values })
 }
 
-export async function refreshGoogle(fetchImpl: typeof fetch, credential: GoogleCredential, signal?: AbortSignal): Promise<string> {
+export interface GoogleAccessToken {
+  accessToken: string
+  expiresAt: number
+}
+
+export async function refreshGoogleToken(fetchImpl: typeof fetch, credential: GoogleCredential, signal?: AbortSignal): Promise<GoogleAccessToken> {
   const token = await googleJson(fetchImpl, 'https://oauth2.googleapis.com/token', {
     method: 'POST', signal, body: tokenBody(credential, { grant_type: 'refresh_token', refresh_token: credential.refreshToken })
   })
 
   if (typeof token.access_token !== 'string' || !token.access_token) { throw new UtilityFailure('reconnect') }
 
-  return token.access_token
+  const expiresInMs = typeof token.expires_in === 'number' && Number.isFinite(token.expires_in) && token.expires_in > 0
+    ? Math.min(DEFAULT_TOKEN_TTL_MS, Math.max(0, token.expires_in * 1000 - TOKEN_REFRESH_MARGIN_MS))
+    : DEFAULT_TOKEN_TTL_MS
+
+  return { accessToken: token.access_token, expiresAt: Date.now() + expiresInMs }
+}
+
+export async function refreshGoogle(fetchImpl: typeof fetch, credential: GoogleCredential, signal?: AbortSignal): Promise<string> {
+  return (await refreshGoogleToken(fetchImpl, credential, signal)).accessToken
 }
 
 /** A fresh PKCE verifier/state/listener for every attempt; no fixed ports or pasted codes. */
@@ -733,10 +868,18 @@ export async function googleRead(fetchImpl: typeof fetch, token: string, kind: U
   const query = new URLSearchParams({ maxResults: '25', q: typeof input.query === 'string' ? input.query : 'in:inbox', ...(typeof input.pageToken === 'string' ? { pageToken: input.pageToken } : {}) })
   const result = await googleJson(fetchImpl, `https://gmail.googleapis.com/gmail/v1/users/me/messages?${query}`, { headers, signal })
 
-  const messages = await Promise.all((result.messages ?? []).map(async (message: { id: string }) => {
-    const data = await googleJson(fetchImpl, `https://gmail.googleapis.com/gmail/v1/users/me/messages/${encodeURIComponent(message.id)}?format=metadata`, { headers, signal })
+  const rawMessages: Array<{ id: string }> = Array.isArray(result.messages) ? result.messages : []
+  const messages = new Array<any>(rawMessages.length)
+  let next = 0
 
-    return { id: data.id, threadId: data.threadId, snippet: data.snippet, headers: data.payload?.headers?.filter((header: any) => ['from', 'to', 'subject', 'date'].includes(String(header.name).toLowerCase())) }
+  await Promise.all(Array.from({ length: Math.min(GMAIL_INBOX_CONCURRENCY, rawMessages.length) }, async () => {
+    while (next < rawMessages.length) {
+      const index = next++
+      const message = rawMessages[index]!
+      const data = await googleJson(fetchImpl, `https://gmail.googleapis.com/gmail/v1/users/me/messages/${encodeURIComponent(message.id)}?format=metadata`, { headers, signal })
+
+      messages[index] = { id: data.id, threadId: data.threadId, snippet: data.snippet, headers: data.payload?.headers?.filter((header: any) => ['from', 'to', 'subject', 'date'].includes(String(header.name).toLowerCase())) }
+    }
   }))
 
   // The cursor is Gmail's own opaque page token; only a bounded one goes back to the caller.

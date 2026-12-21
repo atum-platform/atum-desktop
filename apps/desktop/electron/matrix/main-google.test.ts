@@ -314,6 +314,17 @@ describe('the default assistant and Google (main policy)', () => {
     expect(await google.refreshRoute()).toBeNull()
   })
 
+  it('does not negatively cache a caller-aborted route probe', async () => {
+    const { google, deps } = setup({ served: true })
+    const abort = new AbortController()
+    abort.abort()
+    vi.mocked(deps.servesProtected).mockRejectedValueOnce(new Error('aborted'))
+
+    expect(await google.refreshRoute(abort.signal)).toBeNull()
+    expect(await google.refreshRoute()).toBe(true)
+    expect(deps.servesProtected).toHaveBeenCalledTimes(2)
+  })
+
   it('tells the first-run card and Settings what the assistant can do', async () => {
     expect(setup({ configured: false }).google.view()).toEqual({ state: 'unavailable', reason: 'not_configured' })
     expect(setup({ ownModel: true }).google.view()).toEqual({ state: 'unavailable', reason: 'own_model' })

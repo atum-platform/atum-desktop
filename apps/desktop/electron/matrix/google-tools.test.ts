@@ -737,3 +737,33 @@ it('passes an omitted thread mailbox to the existing default-source resolver', (
   expect(matrixGoogleUtilityInput({ action: 'read_thread', threadId: 't1' }, new Date(0)))
     .toEqual({ read: { kind: 'email', action: 'thread', id: 't1' } })
 })
+
+it('cancels busy-wait retries immediately when the caller disconnects instead of stalling the queue for 8 seconds', async () => {
+  let calls = 0
+  const connections = executor({
+    toolStatus: async () => {
+      calls += 1
+
+      return calls <= 1 ? { ok: false, error: 'busy' } : { ok: true, value: STATUS }
+    }
+  })
+
+  const { port, key } = await broker({ connections })
+  const req = httpRequest({
+    host: '127.0.0.1',
+    port,
+    method: 'POST',
+    path: '/v1/google',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` }
+  })
+  req.on('error', () => {})
+  req.end(JSON.stringify({ action: 'status' }))
+
+  await vi.waitFor(() => expect(calls).toBe(1))
+  const started = Date.now()
+  req.destroy()
+
+  const next = await call(port, { action: 'status' }, { Authorization: `Bearer ${key}` })
+  expect(next.status).toBe(200)
+  expect(Date.now() - started).toBeLessThan(1_500)
+})

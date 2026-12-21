@@ -108,7 +108,6 @@ function fixture(first: MatrixSnapshot) {
     retry: vi.fn(async () => {}),
     endDeviceSession: vi.fn(async () => {}),
     document: vi.fn(async () => {}),
-    arrangeWord: vi.fn(async () => {}),
     closeDocumentPreview: vi.fn(async () => {}),
     readDomain: vi.fn(async () => ({ issuer: 'https://id.test/', subject: 'alice', principal: 'principal' })),
     cancelDomain: vi.fn(async () => {}),

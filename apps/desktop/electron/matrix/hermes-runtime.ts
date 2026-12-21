@@ -415,7 +415,7 @@ export function matrixHermesEnvironment(
     // Pets live exclusively in Work (REQ-PETS-TO-WORK-01); always gate off Hermes's pet tool
     // without modifying upstream tools/pet_tool.py.
     ATUM_PET_INTENTS: 'off',
-    ATUM_WORD_COMPANION: process.platform === 'darwin' ? '1' : '0',
+    ATUM_WORD_COMPANION: '0',
     // Internal bridge, not a setting: tells Hermes it runs on one of the owner's Macs, and
     // which, for the agent's fixed "Where you run" section (agent/system_prompt.py).
     ATUM_MAC_NAME: readMacName(config),

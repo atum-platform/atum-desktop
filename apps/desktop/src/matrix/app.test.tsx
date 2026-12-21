@@ -1279,7 +1279,6 @@ function fixture(
     endDeviceSession: vi.fn(async () => {}),
     dismissNewSignIn: vi.fn(async () => {}),
     document: vi.fn(async () => {}),
-    arrangeWord: vi.fn(async () => {}),
     previewDocument: vi.fn(async () => ({
       token: 'preview',
       name: 'notes.txt',

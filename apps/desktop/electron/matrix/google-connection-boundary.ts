@@ -554,10 +554,32 @@ export async function requestMatrixGoogleWriteAction(
   try {
     const value = record(await readDomainJson(response, WRITE_ANSWER_BYTES))
 
-    return value && exactKeys(value, ['proposalId', 'digest', 'status']) && value.proposalId === input.proposalId &&
-      value.digest === input.digest && value.status === status
-      ? { state: 'ok', status }
-      : writeUnavailable
+    if (!value || value.proposalId !== input.proposalId || value.digest !== input.digest || value.status !== status) {
+      return writeUnavailable
+    }
+
+    if (exactKeys(value, ['proposalId', 'digest', 'status'])) {
+      return { state: 'ok', status }
+    }
+
+    // Additive P0-GG1 execution outcome on approve: never report confirmed when the provider execution failed or is unknown.
+    if (input.action === 'approve' && exactKeys(value, ['proposalId', 'digest', 'status', 'execution'])) {
+      const execution = record(value.execution)
+
+      if (!execution) { return writeUnavailable }
+
+      if (execution.outcome === 'succeeded' && (exactKeys(execution, ['outcome']) ||
+          (exactKeys(execution, ['outcome', 'receipt']) && record(execution.receipt)))) {
+        return { state: 'ok', status }
+      }
+
+      if (execution.outcome === 'failed' && (exactKeys(execution, ['outcome']) ||
+          (exactKeys(execution, ['outcome', 'error']) && typeof execution.error === 'string'))) {
+        return { state: 'refused' }
+      }
+    }
+
+    return writeUnavailable
   } catch {
     return writeUnavailable
   }

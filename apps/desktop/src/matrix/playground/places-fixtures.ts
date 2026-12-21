@@ -40,7 +40,7 @@ import { TEAM_PRESENCE, teamActivity, teamCompanyBridge, teamRooms } from './tea
  *   company so the name menu's switching is drawn with no rail; `team-member` shows a non-admin
  *   member without owner chips (team-space-fixtures.ts).
  * - `?macApps=1` — Mac apps in the side panel's new tab.
- * - `?doc=text|word` — a linked document, for the side panel's document tab.
+ * - `?doc=text` — a linked document, for the side panel's document tab.
  * - `?offers=1` — a web preview and a running task offered in the chat.
  * - `?appMenus=1` — app pages that load (River and Atlas have screens, the rest none);
  *   River also takes part in chats, so its card's "…" shows every action.
@@ -58,7 +58,7 @@ export interface PlaygroundPlaces {
   driveLocal: boolean
   company?: CompanyMode
   macApps: boolean
-  doc?: 'text' | 'word'
+  doc?: 'text'
   offers: boolean
   appMenus: boolean
   firstRunSources: 'granted' | 'fresh' | 'google-granted'
@@ -80,7 +80,7 @@ export function playgroundPlaces(params: URLSearchParams): PlaygroundPlaces {
     company: COMPANY_MODES.includes(company as CompanyMode) ? (company as CompanyMode) :
       company ? 'members' : undefined,
     macApps: params.has('macApps'),
-    doc: doc === 'word' ? 'word' : doc ? 'text' : undefined,
+    doc: doc ? 'text' : undefined,
     offers: params.has('offers'),
     appMenus: params.has('appMenus'),
     firstRunSources:
@@ -875,10 +875,7 @@ export function withPlaygroundPlaces(snapshot: MatrixSnapshot, places: Playgroun
     ...(team?.some(room => room.id === snapshot.roomId && room.companyChannel) ? { historyStart: true as const } : {}),
     ...(places.doc
       ? {
-          linkedDocument:
-            places.doc === 'word'
-              ? { name: 'Kế hoạch Đà Lạt.docx', state: 'linked', revision: '1', kind: 'word' }
-              : { name: 'ghi-chu-chuyen-di.md', state: 'linked', revision: '1' }
+          linkedDocument: { name: 'ghi-chu-chuyen-di.md', state: 'linked', revision: '1' }
         }
       : {}),
     ...(places.offers && snapshot.roomId
@@ -896,17 +893,7 @@ export function withPlaygroundPlaces(snapshot: MatrixSnapshot, places: Playgroun
 }
 
 /** What the side panel shows for the linked document in `?doc=`. */
-export function playgroundDocumentPreview(places: PlaygroundPlaces) {
-  if (places.doc === 'word') {
-    return {
-      token: 'preview',
-      name: 'Kế hoạch Đà Lạt.docx',
-      kind: 'word' as const,
-      saved: false,
-      text: 'Kế hoạch Đà Lạt\n\nNgày 1: dạo quanh hồ Xuân Hương, cà phê ở Trại Mát.\nNgày 2: hồ Tuyền Lâm buổi sáng, trưa ở khu phố Pháp.\nNgày 3: chợ hoa, xe sớm về.'
-    }
-  }
-
+export function playgroundDocumentPreview(_places: PlaygroundPlaces) {
   return {
     token: 'preview',
     name: 'ghi-chu-chuyen-di.md',

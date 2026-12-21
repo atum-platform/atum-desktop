@@ -578,14 +578,20 @@ export class MatrixLocalBrain {
       const pending: PendingRequest = { resolve, reject, timer }
       session.pending.set(id, pending)
 
+      if (!session.child.stdin || session.child.stdin.destroyed || session.child.stdin.writableEnded) {
+        this.fail(session, codedError('matrix_local_brain_write_failed'))
+
+        return
+      }
+
       try {
-        session.child.stdin?.write(frame, error => {
+        session.child.stdin.write(frame, error => {
           if (error) {
             this.fail(session, codedError('matrix_local_brain_write_failed'))
           }
         })
       } catch {
-        this.settlePending(session, id, codedError('matrix_local_brain_write_failed'))
+        this.fail(session, codedError('matrix_local_brain_write_failed'))
       }
     })
   }
@@ -781,6 +787,16 @@ export class MatrixLocalBrain {
     child.stderr?.resume()
     child.stdin?.on('error', () => this.fail(session, codedError('matrix_local_brain_write_failed')))
     child.stdout?.on('error', () => this.fail(session, codedError('matrix_local_brain_protocol_invalid')))
+    child.stdout?.once('end', () => {
+      if (!session.stopped) {
+        this.fail(session, codedError('matrix_local_brain_exited'))
+      }
+    })
+    child.stdout?.once('close', () => {
+      if (!session.stopped) {
+        this.fail(session, codedError('matrix_local_brain_exited'))
+      }
+    })
     child.once('error', () => {
       // `spawn()` can emit error without an `exit` event (for example ENOENT).
       this.fail(session, codedError('matrix_local_brain_spawn_failed'))
@@ -903,13 +919,25 @@ export class MatrixLocalBrain {
       return
     }
 
+    // If a previously healthy brain crashed unexpectedly, clear the sync latch so the next
+    // syncAccount(owner) can recover it instead of permanently treating it as unchanged.
+    if (session.ready && this.syncAttempt && sameOwner(this.syncAttempt.owner, session.owner)) {
+      this.syncAttempt = undefined
+    }
+
     session.rejectStartup(error)
 
     for (const [id] of session.pending) {
       this.settlePending(session, id, error)
     }
 
-    void this.stopSession(session).catch(() => this.log('matrix_local_brain_cleanup_failed'))
+    void this.stopSession(session)
+      .then(() => {
+        if (this.current === session) {
+          this.current = undefined
+        }
+      })
+      .catch(() => this.log('matrix_local_brain_cleanup_failed'))
   }
 
   private settlePending(session: Session, id: string, error: Error): void {

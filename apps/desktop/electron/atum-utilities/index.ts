@@ -18,6 +18,7 @@ import {
   calendarWindow,
   credentialScopes,
   desktopGmailApi,
+  type GoogleAccessToken,
   googleCalendars,
   type GoogleClient,
   type GoogleCredential,
@@ -25,7 +26,7 @@ import {
   googleRead,
   grantedServices,
   primaryCalendarOnly,
-  refreshGoogle,
+  refreshGoogleToken,
   revokeGoogle,
   UtilityFailure
 } from './google'
@@ -132,9 +133,133 @@ export class AtumUtilities {
   private writeInProgress = false
   /** The account's own addresses (primary + verified send-as aliases) for replies, asked of Gmail once per ten minutes. */
   private readonly ownerCache = new OwnerAddressCache()
+  /** Cached access tokens keyed by (account, generation, revision, refreshToken); evicted on 401, cancel, or account switch. */
+  private readonly accessTokenCache = new Map<string, GoogleAccessToken>()
+  /** Single-flight refresh coalescing so concurrent reads/checks never race token refresh calls. */
+  private readonly inFlightRefreshes = new Map<string, Promise<GoogleAccessToken>>()
   private protection: { accountId: string; generation: number; root: string; protected: boolean } | null = null
 
   constructor(private readonly deps: Dependencies) {}
+
+  private tokenKey(account: UtilityAccount, revision: number, credential: GoogleCredential): string {
+    return `${account.accountId}\0${account.generation}\0${revision}\0${credential.refreshToken}`
+  }
+
+  private invalidateAccessToken(account: UtilityAccount, revision: number, credential: GoogleCredential, failedToken?: string): void {
+    const key = this.tokenKey(account, revision, credential)
+    const cached = this.accessTokenCache.get(key)
+
+    if (!failedToken || cached?.accessToken === failedToken) {
+      this.accessTokenCache.delete(key)
+    }
+  }
+
+  private async accessToken(
+    account: UtilityAccount,
+    revision: number,
+    credential: GoogleCredential,
+    signal?: AbortSignal,
+    options?: { forceRefresh?: boolean }
+  ): Promise<{ token: string; fromCache: boolean }> {
+    if (signal?.aborted) { throw new UtilityFailure('cancelled') }
+    const key = this.tokenKey(account, revision, credential)
+
+    if (!options?.forceRefresh) {
+      const cached = this.accessTokenCache.get(key)
+
+      if (cached && Date.now() < cached.expiresAt) {
+        return { token: cached.accessToken, fromCache: true }
+      }
+    }
+
+    let pending = this.inFlightRefreshes.get(key)
+
+    if (!pending) {
+      const refreshPromise = refreshGoogleToken(this.deps.fetchImpl, credential)
+        .then(fresh => {
+          if (this.revision === revision) {
+            this.accessTokenCache.set(key, fresh)
+          }
+
+          return fresh
+        })
+        .finally(() => {
+          if (this.inFlightRefreshes.get(key) === refreshPromise) {
+            this.inFlightRefreshes.delete(key)
+          }
+        })
+
+      // Avoid unhandled rejection if the winning waiter aborts before the shared refresh settles.
+      void refreshPromise.catch(() => {})
+      this.inFlightRefreshes.set(key, refreshPromise)
+      pending = refreshPromise
+    }
+
+    const fresh = signal
+      ? await new Promise<GoogleAccessToken>((resolve, reject) => {
+          const onAbort = () => reject(new UtilityFailure('cancelled'))
+
+          if (signal.aborted) {
+            onAbort()
+
+            return
+          }
+
+          signal.addEventListener('abort', onAbort, { once: true })
+          pending!.then(
+            value => { signal.removeEventListener('abort', onAbort); resolve(value) },
+            error => { signal.removeEventListener('abort', onAbort); reject(error) }
+          )
+        })
+      : await pending
+
+    return { token: fresh.accessToken, fromCache: false }
+  }
+
+  /**
+   * Runs one idempotent GET read with a cached or freshly coalesced access token. On HTTP 401
+   * (`reconnect`), evicts the cached token and performs exactly ONE forced refresh + read retry
+   * so revoked grants immediately surface `invalid_grant` -> `reconnect` without serving a dead
+   * cached token. Never use for mutating writes.
+   */
+  private async withReadToken<T>(
+    account: UtilityAccount,
+    revision: number,
+    credential: GoogleCredential,
+    signal: AbortSignal | undefined,
+    work: (token: string) => Promise<T>
+  ): Promise<T> {
+    const first = await this.accessToken(account, revision, credential, signal)
+    this.assertCurrent(account, revision)
+
+    try {
+      return await work(first.token)
+    } catch (error) {
+      if (!(error instanceof UtilityFailure) || error.code !== 'reconnect' || !first.fromCache) {
+        if (error instanceof UtilityFailure && error.code === 'reconnect') {
+          this.invalidateAccessToken(account, revision, credential, first.token)
+        }
+
+        throw error
+      }
+
+      this.assertCurrent(account, revision)
+      this.invalidateAccessToken(account, revision, credential, first.token)
+      // A sibling read may already have replaced the rejected token.
+      const second = await this.accessToken(account, revision, credential, signal)
+      this.assertCurrent(account, revision)
+
+      try {
+        return await work(second.token)
+      } catch (retryError) {
+        if (retryError instanceof UtilityFailure && retryError.code === 'reconnect') {
+          this.invalidateAccessToken(account, revision, credential, second.token)
+        }
+
+        throw retryError
+      }
+    }
+  }
 
   private capture(): UtilityAccount {
     const account = this.deps.account()
@@ -301,13 +426,21 @@ export class AtumUtilities {
 
     if (!group || !credential) { throw new UtilityFailure('reconnect') }
 
-    const token = await refreshGoogle(this.deps.fetchImpl, credential)
-    this.assertCurrent(account, revision)
-    const result = await callback(token, { sourceId: source.id, accountKey: group.accountKey, label: source.label, service })
-
+    const { token } = await this.accessToken(account, revision, credential)
     this.assertCurrent(account, revision)
 
-    return result
+    try {
+      const result = await callback(token, { sourceId: source.id, accountKey: group.accountKey, label: source.label, service })
+      this.assertCurrent(account, revision)
+
+      return result
+    } catch (error) {
+      if (error instanceof UtilityFailure && error.code === 'reconnect') {
+        this.invalidateAccessToken(account, revision, credential, token)
+      }
+
+      throw error
+    }
   }
 
   async status(): Promise<UtilityResult> {
@@ -343,7 +476,7 @@ export class AtumUtilities {
                   let pending = refreshed.get(credential.refreshToken)
 
                   if (!pending) {
-                    pending = refreshGoogle(this.deps.fetchImpl, credential, signal)
+                    pending = this.accessToken(account, revision, credential, signal, { forceRefresh: true }).then(entry => entry.token)
                     refreshed.set(credential.refreshToken, pending)
                   }
 
@@ -365,6 +498,10 @@ export class AtumUtilities {
                   matching().forEach(source => { source.state = 'connected' })
                 } catch (error) {
                   this.assertCurrent(account, revision)
+
+                  if (error instanceof UtilityFailure && error.code === 'reconnect') {
+                    this.invalidateAccessToken(account, revision, credential)
+                  }
 
                   if (error instanceof UtilityFailure && ['reconnect', 'denied'].includes(error.code)) { matching().forEach(source => { source.state = 'reconnect' }) }
                   else { degraded = true }
@@ -399,6 +536,8 @@ export class AtumUtilities {
   cancel(): void {
     this.attempt?.abort()
     this.attempt = null
+    this.accessTokenCache.clear()
+    this.inFlightRefreshes.clear()
     this.revision++
   }
 
@@ -627,17 +766,56 @@ export class AtumUtilities {
       if (source.state !== 'connected') { throw new UtilityFailure('reconnect') }
       const credential = saved.accounts.find(item => item.accountKey === source.accountKey)?.credentials['email-calendar']
 
-      if (source.provider === 'google' && !credential?.scopes?.includes(`https://www.googleapis.com/auth/${kind === 'email' ? 'gmail.send' : 'calendar.events'}`)) { throw new UtilityFailure('reconnect') }
+      if (source.provider === 'google') {
+        // Only genuinely unrecorded legacy grants can use the historical scope set.
+        const scope = `https://www.googleapis.com/auth/${kind === 'email' ? 'gmail.send' : 'calendar.events'}`
+
+        if (!credential || (credential.scopes !== undefined && !Array.isArray(credential.scopes)) ||
+            !credentialScopes(credential, 'email-calendar').includes(scope)) { throw new UtilityFailure('reconnect') }
+
+        if (kind === 'email' && source.writable !== true) { throw new UtilityFailure('denied') }
+      }
 
       if (kind === 'calendar' && !source.writable) { throw new UtilityFailure('denied') }
-      const token = credential ? await refreshGoogle(this.deps.fetchImpl, credential) : ''
+      let token = ''
+
+      if (credential) {
+        try {
+          token = (await this.accessToken(account, revision, credential, signal)).token
+        } catch (error) {
+          this.assertCurrent(account, revision)
+
+          if (error instanceof UtilityFailure && error.code === 'reconnect') {
+            this.invalidateAccessToken(account, revision, credential)
+            this.markReconnect(account, source.id, revision)
+          }
+
+          throw error
+        }
+      }
+
       this.assertCurrent(account, revision)
       let before: GoogleEventSnapshot | undefined
 
       if (action.action === 'update-event') {
-        before = source.provider === 'google'
-          ? await inspectGoogleEvent(this.deps.fetchImpl, token, source.providerRef!, action.id)
-          : (await this.deps.apple.calendar({ action: 'event', calendarId: source.providerRef, id: action.id })).event
+        try {
+          before = source.provider === 'google'
+            ? await this.withReadToken(account, revision, credential!, signal, activeToken => {
+                token = activeToken
+
+                return inspectGoogleEvent(this.deps.fetchImpl, activeToken, source.providerRef!, action.id, signal)
+              })
+            : (await this.deps.apple.calendar({ action: 'event', calendarId: source.providerRef, id: action.id }, signal)).event
+        } catch (error) {
+          this.assertCurrent(account, revision)
+
+          if (source.provider === 'google' && error instanceof UtilityFailure && error.code === 'reconnect') {
+            this.markReconnect(account, source.id, revision)
+          }
+
+          throw error
+        }
+
         this.assertCurrent(account, revision)
 
         if (!before || before.allDay || (before as GoogleEventSnapshot & { hasAttendees?: boolean; hasRecurrence?: boolean }).hasAttendees || (before as GoogleEventSnapshot & { hasRecurrence?: boolean }).hasRecurrence) { throw new UtilityFailure('unsupported') }
@@ -651,9 +829,23 @@ export class AtumUtilities {
 
       if (action.action === 'send-email' && source.provider === 'google') {
         try {
-          const api = desktopGmailApi(this.deps.fetchImpl, token)
-          composed = await resolveCompose(api, action, { owner: () => ownerAddresses(api, credential!.label, this.ownerCache) }, { bytes: false, send: true })
-        } catch (error) { throw composeFailure(error) }
+          composed = await this.withReadToken(account, revision, credential!, signal, activeToken => {
+            token = activeToken
+            const api = desktopGmailApi(this.deps.fetchImpl, activeToken, signal)
+
+            return resolveCompose(api, action, { owner: () => ownerAddresses(api, credential!.label, this.ownerCache) }, { bytes: false, send: true })
+          })
+        } catch (error) {
+          const mapped = composeFailure(error)
+          this.assertCurrent(account, revision)
+
+          if (mapped instanceof UtilityFailure && mapped.code === 'reconnect') {
+            this.markReconnect(account, source.id, revision)
+          }
+
+          throw mapped
+        }
+
         this.assertCurrent(account, revision)
       }
 
@@ -708,11 +900,27 @@ export class AtumUtilities {
       let email: GoogleEmailMessage | undefined
 
       if (action.action === 'send-email' && source.provider === 'google') {
-        const api = desktopGmailApi(this.deps.fetchImpl, token)
-        email = await prepareGoogleEmail(api, credential!.label, action, () => ownerAddresses(api, credential!.label, this.ownerCache))
+        try {
+          email = await this.withReadToken(account, revision, credential!, signal, activeToken => {
+            token = activeToken
+            const api = desktopGmailApi(this.deps.fetchImpl, activeToken, signal)
+
+            return prepareGoogleEmail(api, credential!.label, action, () => ownerAddresses(api, credential!.label, this.ownerCache))
+          })
+        } catch (error) {
+          this.assertCurrent(account, revision)
+
+          if (error instanceof UtilityFailure && error.code === 'reconnect') {
+            this.markReconnect(account, source.id, revision)
+          }
+
+          throw error
+        }
+
         this.assertCurrent(account, revision)
       }
 
+      if (signal?.aborted) { throw new UtilityFailure('cancelled') }
       ledger.begin(action.operationId, action)
       let result: { id: string; action: string }
 
@@ -731,6 +939,15 @@ export class AtumUtilities {
         // during the provider request, but never return it into the new account.
         ledger.complete(action.operationId, result)
       } catch (error) {
+        if (source.provider === 'google' && credential && error instanceof UtilityFailure && error.code === 'reconnect') {
+          this.invalidateAccessToken(account, revision, credential, token)
+
+          try {
+            this.assertCurrent(account, revision)
+            this.markReconnect(account, source.id, revision)
+          } catch { /* account changed during write */ }
+        }
+
         if (error instanceof UtilityFailure && ['denied', 'reconnect', 'conflict', 'invalid_input', 'unsupported'].includes(error.code)) { throw error }
         throw new UtilityFailure('outcome_unknown')
       }
@@ -788,7 +1005,7 @@ export class AtumUtilities {
     if (!matrixGoogleCanManageMail(credentialScopes(credential, 'email-calendar'))) { throw new UtilityFailure('scope_missing') }
 
     try {
-      const token = await refreshGoogle(this.deps.fetchImpl, credential, signal)
+      const { token } = await this.accessToken(account, revision, credential, signal)
       this.assertCurrent(account, revision)
       const api = desktopGmailApi(this.deps.fetchImpl, token, signal)
       let result: Record<string, unknown>
@@ -804,7 +1021,10 @@ export class AtumUtilities {
     } catch (error) {
       this.assertCurrent(account, revision)
 
-      if (error instanceof UtilityFailure && error.code === 'reconnect') { this.markReconnect(account, request.sourceId, revision) }
+      if (error instanceof UtilityFailure && error.code === 'reconnect') {
+        this.invalidateAccessToken(account, revision, credential)
+        this.markReconnect(account, request.sourceId, revision)
+      }
 
       if (error instanceof GmailMailError) { throw new UtilityFailure(error.code as UtilityFailure['code']) }
       throw error
@@ -824,16 +1044,19 @@ export class AtumUtilities {
     const { credential } = this.mailSource(account, request.sourceId)
 
     try {
-      const token = await refreshGoogle(this.deps.fetchImpl, credential, signal)
-      this.assertCurrent(account, revision)
-      const file = await fetchAttachment(desktopGmailApi(this.deps.fetchImpl, token, signal), request)
+      const file = await this.withReadToken(account, revision, credential, signal, token =>
+        fetchAttachment(desktopGmailApi(this.deps.fetchImpl, token, signal), request)
+      )
       this.assertCurrent(account, revision)
 
       return file
     } catch (error) {
       this.assertCurrent(account, revision)
 
-      if (error instanceof UtilityFailure && error.code === 'reconnect') { this.markReconnect(account, request.sourceId, revision) }
+      if (error instanceof UtilityFailure && error.code === 'reconnect') {
+        this.invalidateAccessToken(account, revision, credential)
+        this.markReconnect(account, request.sourceId, revision)
+      }
 
       if (error instanceof GmailMailError) { throw new UtilityFailure(error.code as UtilityFailure['code']) }
       throw error
@@ -841,7 +1064,8 @@ export class AtumUtilities {
   }
 
   /** Only the authenticated personal backend can call this through the broker. */
-  async read(accountId: string, generation: number, input: Record<string, unknown>): Promise<unknown> {
+  async read(accountId: string, generation: number, input: Record<string, unknown>, callerSignal?: AbortSignal): Promise<unknown> {
+    if (callerSignal?.aborted) { throw new UtilityFailure('cancelled') }
     const account = this.capture()
     const revision = this.revision
 
@@ -881,13 +1105,15 @@ export class AtumUtilities {
     const results: any[] = []
     const failures: any[] = []
     const skipped = available.filter(source => !selected.includes(source)).map(source => ({ sourceId: source.id, reason: source.enabled ? 'not_selected' : 'disabled' }))
-    const signal = AbortSignal.timeout(90_000)
-    const tokens = new Map<string, Promise<string>>()
+    const timeoutSignal = AbortSignal.timeout(90_000)
+    const signal = callerSignal ? AbortSignal.any([callerSignal, timeoutSignal]) : timeoutSignal
     await this.forEachBounded(selected, async source => {
       const provenance = { sourceId: source.id, provider: source.provider, label: source.label, account: source.detail }
 
       try {
-        if (signal.aborted) { throw new UtilityFailure('timeout') }
+        if (callerSignal?.aborted) { throw new UtilityFailure('cancelled') }
+
+        if (timeoutSignal.aborted) { throw new UtilityFailure('timeout') }
 
         if (source.providerRef === '*') { throw new UtilityFailure('network') }
 
@@ -900,12 +1126,11 @@ export class AtumUtilities {
           const credential = group?.credentials[kind === 'drive' ? 'drive' : 'email-calendar']
 
           if (!group || !credential) { throw new UtilityFailure('reconnect') }
-          let token = tokens.get(group.accountKey)
-
-          if (!token) { token = refreshGoogle(this.deps.fetchImpl, credential, signal); tokens.set(group.accountKey, token) }
           // Who replied last is judged against this source's own account, never a caller's value.
           const request = kind === 'email' ? { ...input, owner: credential.label } : input
-          data = await googleRead(this.deps.fetchImpl, await token, kind, request, source.providerRef, signal)
+          data = await this.withReadToken(account, revision, credential, signal, token =>
+            googleRead(this.deps.fetchImpl, token, kind, request, source.providerRef, signal)
+          )
         } else {
           const range = calendarWindow(input)
           data = await this.deps.apple.calendar({ action: 'events', start: range.timeMin, end: range.timeMax, calendarIds: [source.providerRef] }, signal)
@@ -921,7 +1146,7 @@ export class AtumUtilities {
         results.push({ ...provenance, data })
       } catch (error) {
         this.assertCurrent(account, revision)
-        const code = signal.aborted ? 'timeout' : error instanceof UtilityFailure ? error.code : 'network'
+        const code = callerSignal?.aborted ? 'cancelled' : timeoutSignal.aborted ? 'timeout' : error instanceof UtilityFailure ? error.code : 'network'
         failures.push({ ...provenance, error: code })
 
         if (code === 'reconnect' || code === 'denied') {
@@ -934,6 +1159,8 @@ export class AtumUtilities {
       }
     })
     this.assertCurrent(account, revision)
+
+    if (callerSignal?.aborted) { throw new UtilityFailure('cancelled') }
     const order = (left: any, right: any) => selected.findIndex(source => source.id === left.sourceId) - selected.findIndex(source => source.id === right.sourceId)
 
     return { kind, results: results.sort(order), failures: failures.sort(order), skipped, partial: failures.length > 0, truncated: results.some(result => result.data.more), overlap: kind === 'calendar' && selected.length > 1 }

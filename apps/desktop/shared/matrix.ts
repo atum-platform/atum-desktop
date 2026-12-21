@@ -166,7 +166,6 @@ import type { MatrixWindowAppearance, MatrixWindowFacts, MatrixWindowMode } from
 import type { MatrixWindowFailureDiagnostic } from './matrix-window-failure'
 import type { MatrixWorkBridge } from './matrix-work'
 import type { WorkConsentRequiredAsk } from './matrix-work-consent-ask'
-import type { MatrixWorkPhoneBridge } from './matrix-work-phone'
 import type { WorkRelayTurnChrome } from './matrix-work-relay'
 import type { MatrixWebPreviewOffer } from './matrix-workbench-preview'
 import type { GroupRecentTarget } from './room-participation/recent'
@@ -744,13 +743,11 @@ export interface MatrixLinkedDocument {
   state: 'linked' | 'reconnect_required' | 'unavailable'
   /** Selection identity, not a read capability. Changes even on same-name reselection. */
   revision?: string
-  kind?: 'word'
 }
 
 export type MatrixDocumentPreview = { token: string; name: string } & (
   | { kind: 'text'; text: string }
   | { kind: 'editable'; recovery: boolean }
-  | { kind: 'word'; text: string; saved: boolean }
   | { kind: 'image'; dataUrl: string }
   | { kind: 'pdf' }
   | { kind: 'unsupported' }
@@ -2452,8 +2449,6 @@ export interface MatrixUiBridge {
   drive?: MatrixDriveBridge
   /** Self-work slice A: the owner's Work view and "Assistants can start work here" (shared/matrix-work.ts). */
   work?: MatrixWorkBridge
-  /** RD-7 Mobile Work v1 phone access & project classification settings bridge (shared/matrix-work-phone.ts). */
-  workPhone?: MatrixWorkPhoneBridge
   /** REQ-SPACE-WORK-SPLIT-01 Phase 2 Company Work host & cleanup bridge (shared/company-work/ipc.ts). */
   companyWork?: MatrixCompanyWorkBridge
   companies?: MatrixCompanyBridge
@@ -2616,7 +2611,6 @@ export interface MatrixUiBridge {
   /** The person dismissed the new sign-in banner: account for that device for this sign-in. */
   dismissNewSignIn(deviceId: string): Promise<void>
   document(roomId: string, action: 'choose' | 'remove'): Promise<void>
-  arrangeWord(roomId: string, show: boolean): Promise<void>
   previewDocument(roomId: string): Promise<MatrixDocumentPreview>
   closeDocumentPreview(token: string): Promise<void>
   textDocument?: {

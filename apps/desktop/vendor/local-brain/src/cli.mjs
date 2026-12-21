@@ -76,8 +76,28 @@ async function serve(options) {
   const asset = pin.gbrain.assets[platformKey()];
   const binary = options.binary ?? defaultBinary(pin);
   await checkBinary(binary, asset, { expectedSha256: options.binarySha256 });
-  const brain = new LocalBrain({ root: options.root, binary, tag: pin.gbrain.tag, forbidUnder: options.forbidUnder, log });
+  let peer = null;
   let shuttingDown = false;
+  const exitAfterFlush = (code) => {
+    const timer = setTimeout(() => process.exit(code), 250);
+    timer.unref?.();
+    process.stdout.write('', () => {
+      clearTimeout(timer);
+      process.exit(code);
+    });
+  };
+  const brain = new LocalBrain({
+    root: options.root,
+    binary,
+    tag: pin.gbrain.tag,
+    forbidUnder: options.forbidUnder,
+    log,
+    onFatalError: (error) => {
+      if (shuttingDown) return;
+      peer?.notify('brain.failed', { code: error.code ?? 'engine_failed', message: error.message });
+      void shutdown(2);
+    },
+  });
   const shutdown = async (code = 0) => {
     if (shuttingDown) return;
     shuttingDown = true;
@@ -87,7 +107,7 @@ async function serve(options) {
       log(`stop failed: ${error.message}`);
       code = 1;
     }
-    process.exit(code);
+    exitAfterFlush(code);
   };
   const methods = {
     'brain.info': () => brain.info(),
@@ -109,7 +129,7 @@ async function serve(options) {
       return { stopping: true };
     },
   };
-  const peer = new JsonRpcPeer({
+  peer = new JsonRpcPeer({
     input: process.stdin,
     output: process.stdout,
     onRequest: async (method, params) => {
@@ -127,7 +147,7 @@ async function serve(options) {
   } catch (error) {
     log(`start failed: ${error.code ?? ''} ${error.message}`);
     peer.notify('brain.failed', { code: error.code ?? 'start_failed', message: error.message });
-    process.exit(2);
+    exitAfterFlush(2);
   }
 }
 

@@ -1159,4 +1159,28 @@ describe('ssh_heartbeat liveness, lifecycle transitions, and quiet pre-0647 fall
     })
     expect(await unloadedSystem.tunnelRunning!()).toBe(false)
   })
+
+  it('recovers immediately on networkOnline() and wake() when setup previously failed into error state', async () => {
+    const f = fixture()
+    f.http.mockRejectedValueOnce(new Error('offline'))
+    await f.service.refresh()
+    expect(f.service.status().status).toBe('error')
+
+    const refresh = vi.spyOn(f.service, 'refresh')
+    f.service.networkOnline()
+    f.service.wake()
+    f.service.networkOnline()
+    expect(refresh).toHaveBeenCalledTimes(1)
+    await vi.waitFor(() => expect(f.service.status().status).toBe('needs_full_disk_access_hint'))
+    expect(f.service.isHealthy(enrollment.deviceServiceId)).toBe(true)
+
+    // Fail again while asleep, then wake(): recovers without waiting 60 s for the interval.
+    f.http.mockRejectedValueOnce(new Error('offline'))
+    await f.service.refresh()
+    expect(f.service.status().status).toBe('error')
+    f.service.suspend()
+    f.service.wake()
+    await vi.waitFor(() => expect(f.service.status().status).toBe('needs_full_disk_access_hint'))
+    expect(f.service.isHealthy(enrollment.deviceServiceId)).toBe(true)
+  })
 })

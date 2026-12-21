@@ -23,14 +23,12 @@ import { type MatrixHermesProgressEvent, matrixHermesProgressEvent } from '../..
 import type { TerminalReadOptions, TerminalReadResult } from '../../shared/matrix-terminal'
 import { macOwnerFacts, matrixTurnStyledPrompt } from '../../shared/matrix-turn-style'
 import type { MatrixWebPreviewTarget } from '../../shared/matrix-workbench-preview'
-import type { WordDocumentRequest } from '../../shared/word-companion'
 
 import { validHistorySeed } from './continuity'
 import { type MatrixHermesAsk, readMatrixHermesPrompt } from './hermes-prompts'
 import { matrixJustInTimeFolderDenied } from './just-in-time-folders'
 import { applyMatrixSessionEffort, matrixSessionEffortParams } from './model-session'
 import type { MatrixTurnEffects } from './turn-effects'
-import type { MatrixWordRequest } from './word-document'
 import { matrixWebPreviewTarget } from './workbench-preview'
 import { rebaseLegacySessionCwd } from './workspace-rebase'
 
@@ -88,8 +86,7 @@ const PUBLIC_TOOL_LABELS: Readonly<Record<string, string>> = {
   todo: 'Plan task',
   web_extract: 'Read web',
   web_search: 'Search web',
-  write_file: 'Write file',
-  word_document: 'Word'
+  write_file: 'Write file'
 }
 
 /**
@@ -393,7 +390,6 @@ export async function runMatrixHermesTurn(
     onProtectedFolderDenied?: () => void
     onWebPreview?: (value: MatrixWebPreviewTarget) => void
     onTerminalRead?: (options: TerminalReadOptions, signal: AbortSignal) => Promise<TerminalReadResult | null>
-    onWord?: MatrixWordRequest
     onStoreDiscovery?: (payload: unknown, signal: AbortSignal) => Promise<unknown>
     onAppsDiscovery?: (event: string, payload: unknown, signal: AbortSignal) => Promise<unknown>
     onAgentProfile?: (payload: unknown, signal: AbortSignal) => Promise<unknown>
@@ -790,7 +786,6 @@ export async function runMatrixHermesTurn(
 
       const responses = new Set<Promise<void>>()
       const terminalReads = new Set<string>()
-      const wordRequests = new Set<string>()
       const storeRequests = new Set<string>()
       const spentBoundRequests = new Set<string>()
       const boundRequests = new Map<string, AbortController>()
@@ -887,73 +882,6 @@ export async function runMatrixHermesTurn(
                       session_id: sessionId,
                       turn_id: backendTurn,
                       text: JSON.stringify(result ?? { error: 'No in-app terminal is open.' })
-                    },
-                    2_000,
-                    signal
-                  )
-                  .then(() => {})
-              })
-              .catch(() => {})
-              .finally(() => responses.delete(responding))
-
-            responses.add(responding)
-          }
-        } else if (event.type === 'word.document.request' && submitted && !signal.aborted && answer === undefined) {
-          const payload = event.payload as { request_id?: unknown; turn_id?: unknown } | undefined
-
-          if (
-            backendTurn &&
-            payload?.turn_id === backendTurn &&
-            typeof payload.request_id === 'string' &&
-            payload.request_id.length > 0 &&
-            payload.request_id.length <= 256 &&
-            !wordRequests.has(payload.request_id)
-          ) {
-            wordRequests.add(payload.request_id)
-            const ref = {
-              profile: 'matrix',
-              request_id: payload.request_id,
-              session_id: sessionId!,
-              turn_id: backendTurn
-            }
-
-            const resolveRequest = () =>
-              gateway.request<WordDocumentRequest>(
-                'word.document.resolve',
-                {
-                  request_id: ref.request_id,
-                  session_id: ref.session_id,
-                  turn_id: ref.turn_id
-                },
-                2_000,
-                signal
-              )
-
-            const responding = Promise.resolve()
-              .then(() => {
-                signal.throwIfAborted()
-
-                if (!input.onWord) {
-                  throw new Error('WORD_DOCUMENT_UNAVAILABLE')
-                }
-
-                return input.onWord(ref, resolveRequest, signal)
-              })
-              .then(result => result as unknown as Record<string, unknown>)
-              .catch(error => ({
-                error: String(error).match(/\bWORD_[A-Z_]+\b/)?.[0] ?? 'WORD_EDIT_UNCERTAIN'
-              }))
-              .then(result => {
-                signal.throwIfAborted()
-
-                return gateway
-                  .request(
-                    'word.document.respond',
-                    {
-                      request_id: ref.request_id,
-                      session_id: ref.session_id,
-                      turn_id: ref.turn_id,
-                      result: JSON.stringify(result)
                     },
                     2_000,
                     signal

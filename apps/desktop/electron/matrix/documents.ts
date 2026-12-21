@@ -10,16 +10,13 @@ import { type AtumConsumerFilesService, consumerFileImageMime, consumerFileOpenK
 import type { EncryptedStore } from '../encrypted-store'
 
 import type { MatrixTextDocument } from './text-document'
-import type { MatrixWordDocument, MatrixWordRequest } from './word-document'
 
 interface Intent {
   name: string
   revision: string
-  kind?: 'word'
 }
 interface Link extends Intent {
   token: string
-  word?: MatrixWordDocument
   text?: MatrixTextDocument
   unavailable?: boolean
 }
@@ -45,7 +42,6 @@ export class MatrixRoomDocuments {
     private readonly files: Pick<AtumConsumerFilesService, 'grantCapture' | 'capture' | 'releaseView' | 'resolveView'>,
     private readonly store: EncryptedStore,
     private readonly closeNativePreview: (token: string) => void = () => {},
-    private readonly word?: (scope: MatrixDocumentScope, token: string) => MatrixWordDocument,
     private readonly text?: (scope: MatrixDocumentScope, path: string) => MatrixTextDocument
   ) {}
 
@@ -79,7 +75,7 @@ export class MatrixRoomDocuments {
         intent.name.length > 255 ||
         /[\\/\p{Cc}]/u.test(intent.name) ||
         typeof intent.revision !== 'string' ||
-        !intent.revision || (intent.kind !== undefined && intent.kind !== 'word'))
+        !intent.revision)
     ) {
       throw new Error('matrix_document_unavailable')
     }
@@ -103,7 +99,6 @@ export class MatrixRoomDocuments {
       return {
         name: intent.name,
         revision: intent.revision,
-        ...(intent.kind ? { kind: intent.kind } : {}),
         state: !link ? 'reconnect_required' : link.unavailable ? 'unavailable' : 'linked'
       }
     } catch {
@@ -116,7 +111,6 @@ export class MatrixRoomDocuments {
     const operation = Symbol()
     this.operations.set(key, operation)
     let token: string | undefined
-    let word: MatrixWordDocument | undefined
     let text: MatrixTextDocument | undefined
 
     try {
@@ -142,16 +136,7 @@ export class MatrixRoomDocuments {
         throw new Error('matrix_document_unavailable')
       }
 
-      const isWord = /\.(doc|docx)$/iu.test(grant.name) && Boolean(this.word)
-
-      if (isWord) {
-        word = this.word!(scope, token)
-        await word.open(selected)
-
-        if (this.operations.get(key) !== operation) {throw new Error('matrix_document_unavailable')}
-      }
-
-      if (!isWord && /\.(md|markdown|txt)$/iu.test(grant.name) && this.text) {
+      if (/\.(md|markdown|txt)$/iu.test(grant.name) && this.text) {
         text = this.text(scope, selected)
         try {
           text.open(selected)
@@ -167,28 +152,24 @@ export class MatrixRoomDocuments {
         if (this.operations.get(key) !== operation) {throw new Error('matrix_document_unavailable')}
       }
 
-      const intent: Intent = { name: grant.name, revision: randomUUID(), ...(isWord ? { kind: 'word' } : {}) }
+      const intent: Intent = { name: grant.name, revision: randomUUID() }
       this.store.setItem(key, JSON.stringify(intent))
       const previous = this.links.get(key)
 
       if (previous) {
         this.closePreviews(key)
         this.files.releaseView(previous.token)
-        void previous.word?.dispose().catch(() => {})
         void previous.text?.release()
       }
 
       this.intents.set(key, intent)
-      this.links.set(key, { ...intent, token, ...(word ? { word } : {}), ...(text ? { text } : {}) })
+      this.links.set(key, { ...intent, token, ...(text ? { text } : {}) })
       token = undefined
-      word = undefined
       text = undefined
     } finally {
       if (token) {
         this.files.releaseView(token)
       }
-
-      if (word) {await word.dispose().catch(() => {})}
 
       if (text) {await text.release()}
 
@@ -207,7 +188,6 @@ export class MatrixRoomDocuments {
 
     if (link) {
       this.files.releaseView(link.token)
-      void link.word?.dispose().catch(() => {})
       void link.text?.release()
     }
 
@@ -234,14 +214,6 @@ export class MatrixRoomDocuments {
         const descriptor = link.text.describe()
 
         return { token, name: link.name, kind: 'editable', recovery: descriptor.recovery === 'available' }
-      }
-
-      if (link.word) {
-        const capture = await link.word.capture()
-
-        if (!this.previews.has(token) || this.links.get(key) !== link) {throw new Error('matrix_document_unavailable')}
-
-        return { token, name: link.name, kind: 'word', text: capture.text, saved: capture.saved }
       }
 
       const result = await this.files.capture(link.token, MATRIX_MAX_FILE_BYTES)
@@ -343,7 +315,6 @@ export class MatrixRoomDocuments {
 
         if (link) {
           this.files.releaseView(link.token)
-          void link.word?.dispose().catch(() => {})
           void link.text?.release()
         }
 
@@ -354,7 +325,7 @@ export class MatrixRoomDocuments {
 
   /** Freeze the selected grant, not the file body. Called only for a fresh,
    * explicitly confirmed invocation; replay publication never reads a file. */
-  forInvocation(scope: MatrixDocumentScope): { name: string; capture(): Promise<MatrixHermesAttachment>; word?: MatrixWordRequest } | undefined {
+  forInvocation(scope: MatrixDocumentScope): { name: string; capture(): Promise<MatrixHermesAttachment> } | undefined {
     const key = this.key(scope)
     const intent = this.intent(key)
 
@@ -370,26 +341,10 @@ export class MatrixRoomDocuments {
 
     return {
       name: link.name,
-      ...(link.word ? { word: async (...args: Parameters<MatrixWordRequest>) => {
-        if (this.links.get(key) !== link || link.unavailable) {throw new Error('WORD_DOCUMENT_UNAVAILABLE')}
-
-        return link.word!.execute(...args)
-      } } : {}),
       capture: async () => {
         try {
           if (this.links.get(key) !== link) {
             throw new Error('matrix_document_unavailable')
-          }
-
-          if (link.word) {
-            const captured = await link.word.capture()
-
-            if (this.links.get(key) !== link) {throw new Error('matrix_document_unavailable')}
-
-            return { name: `${link.name}.context.json`, bytes: Buffer.from(JSON.stringify({
-              source: 'Microsoft Word live main-story text', source_revision: captured.revision,
-              saved: captured.saved, text: captured.text, ...(captured.selection ? { selection: captured.selection } : {})
-            })) }
           }
 
           if (link.text) {
@@ -428,32 +383,10 @@ export class MatrixRoomDocuments {
 
     for (const link of this.links.values()) {
       this.files.releaseView(link.token)
-      void link.word?.dispose().catch(() => {})
       void link.text?.release()
     }
 
     this.links.clear()
     this.intents.clear()
-  }
-
-  async arrangeWord(scope: MatrixDocumentScope, show: boolean) {
-    const link = this.links.get(this.key(scope))
-
-    if (!link?.word || link.unavailable) {throw new Error('matrix_document_unavailable')}
-
-    if (show) {
-      await this.hideWord()
-      await link.word.show()
-    } else {
-      await link.word.hide()
-    }
-  }
-
-  async hideWord() {
-    await Promise.allSettled([...this.links.values()].map(link => link.word?.hide()))
-  }
-
-  async refreshWord() {
-    await Promise.allSettled([...this.links.values()].map(link => link.word?.refresh()))
   }
 }

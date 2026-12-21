@@ -641,7 +641,6 @@ export function playgroundBridge(store: PlaygroundStore): MatrixUiBridge {
     endDeviceSession: noop,
     dismissNewSignIn: noop,
     document: noop,
-    arrangeWord: noop,
     previewDocument: async () => ({ token: 'preview', name: 'notes.txt', kind: 'text' as const, text: '' }),
     closeDocumentPreview: noop,
     pdf: { show: async () => ({ shown: true }), hide: noop, close: noop },

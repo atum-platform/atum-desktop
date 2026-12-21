@@ -37,7 +37,7 @@ it('shares one recovery attempt and capped exponential backoff across personal h
 
   for (const [i, minutes] of [2, 4, 8, 16, 30, 30].entries()) {
     advance(minutes * 60_000 - 1)
-    expect(await owner.hold('phone', target)).toBeUndefined()
+    expect(await owner.hold('mcp', target)).toBeUndefined()
     expect(relay).toHaveBeenCalledTimes(i + 1)
     advance(1)
     await expect(owner.hold('peer', target)).rejects.toThrow('work_connect_unavailable')
@@ -54,7 +54,6 @@ it('keeps revocation durable when native teardown clears the revoked flag', asyn
   expect(target.disconnect).toHaveBeenCalledExactlyOnceWith('revoked')
   state.linkRevoked = false
   await create().hold('peer', target)
-  await create().hold('phone', target)
   expect(relay).not.toHaveBeenCalled()
 })
 
@@ -71,7 +70,7 @@ it('keeps an owner unlink blocked until the owner links again', async () => {
   expect(relay).not.toHaveBeenCalled()
 })
 
-it.each(['mcp', 'peer', 'phone'] as const)('does not provision for disconnected, unauthorized or publish-only %s', async consumer => {
+it.each(['mcp', 'peer'] as const)('does not provision for disconnected, unauthorized or publish-only %s', async consumer => {
   const { owner, enabled, target, state, relay } = fixture()
   enabled.mockReturnValue(false)
   await owner.hold(consumer, target)

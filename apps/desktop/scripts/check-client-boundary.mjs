@@ -14,9 +14,7 @@ const forbidden = value => /(?:^|[/\\])packages[/\\]cloud-(?:controller|sandbox)
 const toPosixRel = file => path.relative(root, file).split(path.sep).join('/')
 
 const isPersonalWorkFile = rel =>
-  rel.startsWith('apps/desktop/src/app/work/') ||
-  rel.startsWith('apps/desktop/electron/work/phone/') ||
-  rel === 'apps/desktop/shared/matrix-work-phone.ts'
+  rel.startsWith('apps/desktop/src/app/work/')
 
 const isPersonalProxyFile = rel =>
   rel === 'apps/desktop/electron/matrix/managed-model.ts'

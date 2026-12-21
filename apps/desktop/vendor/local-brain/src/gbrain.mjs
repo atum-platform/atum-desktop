@@ -7,10 +7,13 @@
 // Nothing it does reaches the person's own ~/.gbrain, ~/.claude or login items.
 
 import { execFile, spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, open, readFile, rename, rm } from 'node:fs/promises';
+import { dirname } from 'node:path';
 import { promisify } from 'node:util';
 import { JsonRpcPeer } from './jsonrpc.mjs';
+import { fsyncDirectory } from './recovery.mjs';
 
 const run = promisify(execFile);
 
@@ -118,6 +121,40 @@ function compareTags(left, right) {
   return 0;
 }
 
+async function writeJsonAtomic(filePath, value) {
+  const temp = `${filePath}.${randomUUID()}.tmp`;
+  const handle = await open(temp, 'wx', 0o600);
+  try {
+    await handle.writeFile(`${JSON.stringify(value, null, 2)}\n`, 'utf8');
+    await handle.sync();
+  } catch (error) {
+    await handle.close().catch(() => {});
+    await rm(temp, { force: true }).catch(() => {});
+    throw error;
+  }
+  await handle.close();
+  try {
+    await rename(temp, filePath);
+    fsyncDirectory(dirname(filePath));
+  } catch (error) {
+    await rm(temp, { force: true }).catch(() => {});
+    throw error;
+  }
+}
+
+async function readJsonStrict(filePath, label) {
+  let parsed;
+  try {
+    parsed = JSON.parse(await readFile(filePath, 'utf8'));
+  } catch {
+    throw Object.assign(new Error(`${label} is corrupt or unreadable`), { code: 'provision_corrupt' });
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw Object.assign(new Error(`${label} has an invalid shape`), { code: 'provision_corrupt' });
+  }
+  return parsed;
+}
+
 /**
  * Create the datastore once, and apply the fixed configuration. Idempotent. A newer
  * pinned GBrain applies its schema migrations (`init --migrate-only`); an older one is
@@ -128,14 +165,14 @@ export async function provision({ binary, paths, tag }) {
     await mkdir(dir, { recursive: true, mode: 0o700 });
   }
   let marker = null;
-  if (existsSync(paths.provisionedMarker)) marker = JSON.parse(await readFile(paths.provisionedMarker, 'utf8'));
+  if (existsSync(paths.provisionedMarker)) marker = await readJsonStrict(paths.provisionedMarker, 'provision marker');
   const steps = [];
-  const writeMarker = (state) => writeFile(paths.provisionedMarker, `${JSON.stringify({
+  const writeMarker = (state) => writeJsonAtomic(paths.provisionedMarker, {
     state,
     gbrainTag: tag,
     provisionedAt: marker?.provisionedAt ?? new Date().toISOString(),
     updatedAt: new Date().toISOString(),
-  }, null, 2)}\n`, { mode: 0o600 });
+  });
   if (!existsSync(paths.datastore)) {
     if (marker?.state === 'ready') {
       throw Object.assign(new Error('the datastore is missing but the brain was provisioned: restore it from a backup'), { code: 'datastore_missing' });
@@ -159,12 +196,12 @@ export async function provision({ binary, paths, tag }) {
   }
   // File-plane settings: nothing published or captured, no self-upgrade, and the
   // datastore where it is now (a restore or a compaction moves it).
-  const config = JSON.parse(await readFile(paths.gbrainConfigFile, 'utf8'));
+  const config = await readJsonStrict(paths.gbrainConfigFile, 'gbrain config');
   config.database_path = paths.datastore;
   config.self_upgrade = { ...(config.self_upgrade ?? {}), mode: 'off', mode_prompted: true };
   config.mcp = { ...(config.mcp ?? {}), publish_skills: false };
   config.eval = { ...(config.eval ?? {}), capture: false };
-  await writeFile(paths.gbrainConfigFile, `${JSON.stringify(config, null, 2)}\n`, { mode: 0o600 });
+  await writeJsonAtomic(paths.gbrainConfigFile, config);
   if (steps.length > 0) {
     for (const [key, value, force] of DATABASE_SETTINGS) {
       await gbrainCli(binary, paths, ['config', 'set', key, value, ...(force ? ['--force'] : [])]);
@@ -261,6 +298,11 @@ export class GbrainServer {
     } finally {
       starting = false;
     }
+    // A closed MCP pipe can leave an otherwise live engine holding the datastore.
+    // Reap it so the normal exit handler can restart it through the replay gate.
+    this.#peer.whenClosed().then(() => {
+      if (this.#child === child && this.running && !child.stdin.writableEnded) return this.stop();
+    }).catch(() => child.kill('SIGKILL'));
     this.#peer.notify('notifications/initialized', {});
     this.#cliOwner = new AbortController();
     this.info = { server: init.serverInfo, protocolVersion: init.protocolVersion };

@@ -22,7 +22,6 @@ import { EncryptedStore } from '../encrypted-store'
 
 import { MatrixRoomDocuments } from './documents'
 import { MatrixTextDocument } from './text-document'
-import { MatrixWordDocument } from './word-document'
 
 const cleanups: string[] = []
 afterEach(() => {
@@ -99,7 +98,7 @@ it('edits an explicitly linked real text file through opaque preview custody and
   authority.activateAccount({ accountId: 'matrix-test-account', generation: 1, paths })
   const fixedScope = { ...f.scope, deviceId: 'TEST', account: { accountId: 'matrix-test-account', accountGeneration: 1 } }
 
-  const documents = new MatrixRoomDocuments(f.files, f.store, undefined, undefined, () => new MatrixTextDocument(fixedScope, {
+  const documents = new MatrixRoomDocuments(f.files, f.store, undefined, () => new MatrixTextDocument(fixedScope, {
     authority, currentScope: () => fixedScope, confine: requested => f.files.confine(requested),
     journalRootFor: () => join(paths.root, 'recovery')
   }))
@@ -128,7 +127,7 @@ it.each(['inode-replaced', 'file-moved', 'unsupported-text', 'oversized', 'offli
     const f = fixture()
     const fixedScope = { ...f.scope, deviceId: 'TEST', account: { accountId: 'matrix-test-account', accountGeneration: 1 } }
     let available = true
-    const documents = new MatrixRoomDocuments(f.files, f.store, undefined, undefined, () => new MatrixTextDocument(fixedScope, {
+    const documents = new MatrixRoomDocuments(f.files, f.store, undefined, () => new MatrixTextDocument(fixedScope, {
       authority: { currentAuthority: () => ({ account: fixedScope.account }) },
       currentScope: () => fixedScope, available: () => available,
       confine: requested => f.files.confine(requested), journalRootFor: () => join(f.home, 'recovery')
@@ -173,7 +172,7 @@ it.each([
   writeFileSync(f.file, bytes)
   const fixedScope = { ...f.scope, deviceId: 'TEST', account: { accountId: 'matrix-test-account', accountGeneration: 1 } }
 
-  const documents = new MatrixRoomDocuments(f.files, f.store, undefined, undefined, () => new MatrixTextDocument(fixedScope, {
+  const documents = new MatrixRoomDocuments(f.files, f.store, undefined, () => new MatrixTextDocument(fixedScope, {
     authority: { currentAuthority: () => ({ account: fixedScope.account }) },
     currentScope: () => fixedScope,
     confine: requested => f.files.confine(requested),
@@ -185,62 +184,6 @@ it.each([
   expect((await documents.preview(f.scope)).kind).not.toBe('editable')
   expect(Buffer.from((await documents.forInvocation(f.scope)!.capture()).bytes).equals(bytes)).toBe(true)
   expect(readFileSync(f.file).equals(bytes)).toBe(true)
-})
-
-it('captures a chosen Word live buffer and freezes its operation port to the room link, never saved OOXML or a later link', async () => {
-  const f = fixture()
-  const file = join(f.home, 'proof.docx')
-  writeFileSync(file, 'synthetic OOXML bytes')
-
-  const live = { read: vi.fn(async () => ({ text: 'unsaved WORD_PROOF', saved: false,
-    selection: { text: 'WORD_PROOF', start: 8, end: 18 } })), replace: vi.fn() }
-
-  const word = { open: vi.fn(async (path: string) => ({ path, windowNumber: 1, windowId: 3,
-    topInset: 40, saved: false, bounds: { x: 0, y: 25, width: 1000, height: 800 } })),
-    arrange: vi.fn(async () => {}), restore: vi.fn(async () => {}), inspect: vi.fn(async () => ({ saved: false })),
-    bind: vi.fn(async (path: string) => ({ path, windowNumber: 1, windowId: 3,
-      topInset: 40, saved: false, bounds: { x: 0, y: 25, width: 1000, height: 800 } })) }
-
-  const window = { isDestroyed: () => false, isFullScreen: () => false, isMaximized: () => false,
-    getNormalBounds: () => ({ x: 0, y: 25, width: 1200, height: 800 }),
-    getBounds: () => ({ x: 0, y: 25, width: 1200, height: 800 }),
-    getMinimumSize: () => [800, 600], setMinimumSize: vi.fn(), unmaximize: vi.fn(), maximize: vi.fn(),
-    setBounds: vi.fn(), show: vi.fn() }
-
-  const documents = new MatrixRoomDocuments(f.files, f.store, undefined, (scope, token) => new MatrixWordDocument(
-    JSON.stringify(scope), { window: () => window, authority: () => {
-      if (!f.files.resolveCapture(token)) {throw new Error('WORD_DOCUMENT_UNAVAILABLE')}
-
-      return 'owner:1'
-    }, authorizePath: requested => {
-      const target = f.files.resolveCapture(token)
-
-      if (!target || target !== f.files.confine(requested)) {throw new Error('WORD_DOCUMENT_UNAVAILABLE')}
-
-      return target
-    }, word, live, ended: vi.fn(), workArea: () => ({ x: 0, y: 25, width: 1920, height: 1055 }) }
-  ))
-
-  await documents.choose(f.scope, async () => file)
-  expect(documents.describe(f.scope)).toMatchObject({ name: 'proof.docx', kind: 'word', state: 'linked' })
-  const invocation = documents.forInvocation(f.scope)!
-  const capture = await invocation.capture()
-  expect(capture.name).toBe('proof.docx.context.json')
-  const context = JSON.parse(Buffer.from(capture.bytes).toString())
-  expect(context).toMatchObject({ text: 'unsaved WORD_PROOF', saved: false, selection: { text: 'WORD_PROOF' } })
-  expect(context.source_revision).toBeTruthy()
-  expect(JSON.stringify(context)).not.toContain(f.home)
-  expect(await documents.preview(f.scope)).toMatchObject({ kind: 'word', saved: false, text: 'unsaved WORD_PROOF' })
-  await documents.arrangeWord(f.scope, false)
-  expect((await invocation.capture()).bytes.byteLength).toBeGreaterThan(0)
-  expect(word.restore).toHaveBeenCalledOnce()
-  expect(documents.forInvocation({ ...f.scope, roomId: '!elsewhere:test' })).toBeUndefined()
-  const entries = JSON.parse(readFileSync(f.vaultPath, 'utf8')).entries
-  expect(JSON.stringify(entries)).not.toContain('WORD_PROOF')
-  await documents.choose(f.scope, async () => f.file)
-  await expect(invocation.capture()).rejects.toThrow('matrix_document_unavailable')
-  await expect(invocation.word!({ profile: 'matrix', request_id: 'q', session_id: 's', turn_id: 't' }, vi.fn(), new AbortController().signal))
-    .rejects.toThrow('WORD_DOCUMENT_UNAVAILABLE')
 })
 
 it('restart and logout preserve intent but revoke read authority; remove never falls back to another document', async () => {

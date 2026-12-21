@@ -28,7 +28,13 @@ export async function startLocalBrain({ root, binary, binarySha256, forbidUnder 
     readyResolve = resolve;
     readyReject = reject;
   });
-  const exited = new Promise((resolve) => child.on('exit', (code, signal) => resolve({ code, signal })));
+  const exited = new Promise((resolve) => {
+    child.once('exit', (code, signal) => resolve({ code, signal }));
+    child.on('error', (error) => {
+      readyReject(error);
+      if (!child.pid) resolve({ code: null, signal: null });
+    });
+  });
   exited.then((exit) => readyReject(Object.assign(new Error(`local brain exited before it was ready (${JSON.stringify(exit)}): ${logs.join('').slice(-2000)}`), { exit })));
   const peer = new JsonRpcPeer({
     input: child.stdout,
@@ -38,8 +44,36 @@ export async function startLocalBrain({ root, binary, binarySha256, forbidUnder 
       if (method === 'brain.failed') readyReject(Object.assign(new Error(`${params.code}: ${params.message}`), { code: params.code }));
     },
   });
+  peer.whenClosed().then(() => readyReject(new Error('local brain exited before it was ready (transport closed)')));
   const timer = setTimeout(() => readyReject(new Error('the local brain did not become ready in time')), timeoutMs);
-  const readyInfo = await ready.finally(() => clearTimeout(timer));
+  let readyInfo;
+  try {
+    readyInfo = await ready;
+  } catch (error) {
+    peer.close();
+    if (child.pid && child.exitCode === null && child.signalCode === null) {
+      try {
+        child.kill('SIGTERM');
+      } catch {
+        /* already exited */
+      }
+      const killer = setTimeout(() => {
+        try {
+          child.kill('SIGKILL');
+        } catch {
+          /* already exited */
+        }
+      }, 2_000);
+      killer.unref?.();
+      let deadline;
+      await Promise.race([exited, new Promise((resolve) => { deadline = setTimeout(resolve, 2_500); })]);
+      clearTimeout(deadline);
+      clearTimeout(killer);
+    }
+    throw error;
+  } finally {
+    clearTimeout(timer);
+  }
   const readyMs = Math.round(performance.now() - began);
   const call = (method, params, options) => peer.request(method, params, { timeoutMs: 60_000, ...options });
   return {

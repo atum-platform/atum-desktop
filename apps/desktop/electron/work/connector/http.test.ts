@@ -50,7 +50,7 @@ it('authenticates the private channel and rejects browser and forged caller inpu
 it('authenticates peer verification and returns only the verified caller ID', async () => {
   const verify = vi.fn().mockResolvedValueOnce('caller')
   const service = { cancel: vi.fn() } as unknown as ConnectorService
-  const server = new ConnectorHttp(service, 'fixture', undefined, undefined, undefined, verify)
+  const server = new ConnectorHttp(service, 'fixture', undefined, undefined, verify)
   const url = new URL('/desktop-peer/verify', await server.start())
 
   const post = (headers: Record<string, string>) => fetch(url, {

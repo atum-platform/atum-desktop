@@ -1,21 +1,31 @@
 import type { NativeAppEntry, NativeAppLaunchRequest, NativeAppLaunchResult } from '../shared/skills-launcher'
 import { officeFileMatches, officeKindForBundle } from '../shared/skills-launcher'
 
-import type { NativeWindowSnapshot, NativeWindowTarget } from './native-app-window'
-import { wordCompanionLayout } from './word-companion'
-import type { WordBounds } from './word-companion-mac'
+import type { NativeWindowBounds, NativeWindowSnapshot, NativeWindowTarget } from './native-app-window'
+
+/** Normal desktop windows, in display-local DIPs. No full-screen Space. */
+function nativeCompanionLayout(area: NativeWindowBounds): { chat: NativeWindowBounds; companion: NativeWindowBounds } {
+  if (area.width < 1000 || area.height < 500) {throw new Error('NATIVE_APP_SCREEN_TOO_SMALL')}
+  const gap = 8
+  const chatWidth = Math.max(360, Math.round((area.width - gap) * 0.35))
+
+  return {
+    chat: { ...area, width: chatWidth },
+    companion: { ...area, x: area.x + chatWidth + gap, width: area.width - chatWidth - gap }
+  }
+}
 
 interface ChatWindow {
   isDestroyed(): boolean
   isFullScreen(): boolean
   isMaximized(): boolean
-  getNormalBounds(): WordBounds
-  getBounds(): WordBounds
+  getNormalBounds(): NativeWindowBounds
+  getBounds(): NativeWindowBounds
   getMinimumSize(): number[]
   setMinimumSize(width: number, height: number): void
   unmaximize(): void
   maximize(): void
-  setBounds(bounds: WordBounds): void
+  setBounds(bounds: NativeWindowBounds): void
   show(): void
 }
 interface ResolvedApp extends NativeWindowTarget { entry: NativeAppEntry }
@@ -24,7 +34,7 @@ interface Pair {
   target: ResolvedApp
   native: NativeWindowSnapshot
   chat: ChatWindow
-  bounds: WordBounds
+  bounds: NativeWindowBounds
   minimum: number[]
   maximized: boolean
 }
@@ -35,13 +45,13 @@ export interface NativeAppsDependencies {
   }
   windows: {
     list(target: ResolvedApp): Promise<NativeWindowSnapshot[]>
-    arrange(target: ResolvedApp, window: NativeWindowSnapshot, bounds: WordBounds): Promise<void>
+    arrange(target: ResolvedApp, window: NativeWindowSnapshot, bounds: NativeWindowBounds): Promise<void>
     restore(target: ResolvedApp, window: NativeWindowSnapshot): Promise<void>
   }
   window(): ChatWindow | null
   authority(): string
   authorizePath(path: unknown): string
-  workArea(bounds: WordBounds): WordBounds
+  workArea(bounds: NativeWindowBounds): NativeWindowBounds
   beforeLaunch(): Promise<void>
   ended(id: string): void
 }
@@ -191,15 +201,15 @@ export class NativeAppsController {
           return { ...result('choose-window'), windows: eligible.map(({ id, title }) => ({ id, title })) }
         }
 
-        let layout: ReturnType<typeof wordCompanionLayout>
+        let layout: ReturnType<typeof nativeCompanionLayout>
 
-        try {layout = wordCompanionLayout(this.deps.workArea(chat.getBounds()))} catch {return result('opened', 'unsupported')}
+        try {layout = nativeCompanionLayout(this.deps.workArea(chat.getBounds()))} catch {return result('opened', 'unsupported')}
 
         const pair: Pair = { id: request.requestId, target, native, chat, bounds: chat.getNormalBounds(),
           minimum: chat.getMinimumSize(), maximized: chat.isMaximized() }
 
         try {
-          await this.deps.windows.arrange(target, native, layout.word)
+          await this.deps.windows.arrange(target, native, layout.companion)
 
           if (!valid() || chat.isDestroyed()) {throw new Error('NATIVE_APP_CANCELLED')}
           this.pair = pair
