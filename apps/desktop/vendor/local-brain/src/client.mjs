@@ -39,7 +39,32 @@ export async function startLocalBrain({ root, binary, binarySha256, forbidUnder 
     },
   });
   const timer = setTimeout(() => readyReject(new Error('the local brain did not become ready in time')), timeoutMs);
-  const readyInfo = await ready.finally(() => clearTimeout(timer));
+  let readyInfo;
+  try {
+    readyInfo = await ready;
+  } catch (error) {
+    peer.close();
+    if (child.exitCode === null && child.signalCode === null) {
+      try {
+        child.kill('SIGTERM');
+      } catch {
+        /* already exited */
+      }
+      const killer = setTimeout(() => {
+        try {
+          child.kill('SIGKILL');
+        } catch {
+          /* already exited */
+        }
+      }, 2_000);
+      killer.unref?.();
+      await Promise.race([exited, new Promise((resolve) => setTimeout(resolve, 2_500))]);
+      clearTimeout(killer);
+    }
+    throw error;
+  } finally {
+    clearTimeout(timer);
+  }
   const readyMs = Math.round(performance.now() - began);
   const call = (method, params, options) => peer.request(method, params, { timeoutMs: 60_000, ...options });
   return {

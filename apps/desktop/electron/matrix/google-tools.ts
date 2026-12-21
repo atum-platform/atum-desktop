@@ -685,7 +685,7 @@ export class MatrixGoogleTools {
       return { refused: refusal('invalid_input') }
     }
 
-    const outcome = await this.patiently(() => connections.toolAttachment(input.attachment, signal))
+    const outcome = await this.patiently(() => connections.toolAttachment(input.attachment, signal), signal)
 
     return 'value' in outcome ? { file: outcome.value } : { refused: refusal(outcome.error) }
   }
@@ -700,7 +700,7 @@ export class MatrixGoogleTools {
     const input = matrixGoogleUtilityInput(call, this.options.now?.() ?? new Date())
 
     if ('status' in input) {
-      const status = await this.patiently(() => connections.toolStatus())
+      const status = await this.patiently(() => connections.toolStatus(), signal)
 
       return 'value' in status ? { accounts: grouped(status.value.sources) } : refusal(status.error)
     }
@@ -712,7 +712,7 @@ export class MatrixGoogleTools {
 
     // Reversible mailbox changes: no dialog, a typed scope_missing when the grant cannot make them.
     if ('mailbox' in input) {
-      const changed = await this.patiently(() => connections.toolMailbox(input.mailbox, signal))
+      const changed = await this.patiently(() => connections.toolMailbox(input.mailbox, signal), signal)
 
       return 'value' in changed ? matrixGoogleToolResult(call, changed.value) : refusal(changed.error)
     }
@@ -721,7 +721,7 @@ export class MatrixGoogleTools {
     // choice, not a broken connection, so the owner is never asked to confirm a send that
     // can't happen (and is never told to reconnect).
     if (call.action === 'send_email') {
-      const status = await this.patiently(() => connections.toolStatus())
+      const status = await this.patiently(() => connections.toolStatus(), signal)
 
       const mailbox =
         'value' in status
@@ -734,7 +734,8 @@ export class MatrixGoogleTools {
     }
 
     const outcome = await this.patiently(() =>
-      'write' in input ? connections.toolWrite(input.write, signal) : connections.toolRead(input.read)
+      'write' in input ? connections.toolWrite(input.write, signal) : connections.toolRead(input.read),
+      signal
     )
 
     if (!('value' in outcome)) {
@@ -748,23 +749,47 @@ export class MatrixGoogleTools {
 
     // Only a missing service needs the saved status: unticked (not allowed) or never connected.
     const missing = (outcome.value as { error?: unknown } | null)?.error === 'connection_required'
-    const status = missing ? await this.patiently(() => connections.toolStatus()) : undefined
+    const status = missing ? await this.patiently(() => connections.toolStatus(), signal) : undefined
 
     return matrixGoogleToolResult(call, outcome.value, status && 'value' in status ? status.value : undefined)
   }
 
   /** Settings may be mid-operation on the same adapter: wait briefly instead of failing. */
-  private async patiently<T>(work: () => Promise<MatrixGoogleToolOutcome<T>>): Promise<MatrixGoogleToolOutcome<T>> {
+  private async patiently<T>(work: () => Promise<MatrixGoogleToolOutcome<T>>, signal?: AbortSignal): Promise<MatrixGoogleToolOutcome<T>> {
     const deadline = Date.now() + BUSY_WAIT_MS
 
     for (;;) {
+      if (signal?.aborted) {
+        return { ok: false, error: 'cancelled' }
+      }
+
       const outcome = await work()
 
       if ('value' in outcome || outcome.error !== 'busy' || Date.now() >= deadline) {
         return outcome
       }
 
-      await new Promise(resolve => setTimeout(resolve, BUSY_RETRY_MS))
+      const remaining = Math.min(BUSY_RETRY_MS, Math.max(0, deadline - Date.now()))
+
+      await new Promise<void>(resolve => {
+        if (signal?.aborted || remaining <= 0) {
+          resolve()
+
+          return
+        }
+
+        const onAbort = () => {
+          clearTimeout(timer)
+          resolve()
+        }
+
+        const timer = setTimeout(() => {
+          signal?.removeEventListener('abort', onAbort)
+          resolve()
+        }, remaining)
+
+        signal?.addEventListener('abort', onAbort, { once: true })
+      })
     }
   }
 

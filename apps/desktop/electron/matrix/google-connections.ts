@@ -284,8 +284,8 @@ export class MatrixGoogleConnections implements MatrixGoogleConnectionBridge {
   }
 
   /** A read for the assistant: the utility's closed read grammar, never a URL or token. */
-  toolRead(input: Record<string, unknown>): Promise<MatrixGoogleToolOutcome<unknown>> {
-    return this.runTool(account => this.utilities.read(account.accountId, account.generation, input))
+  toolRead(input: Record<string, unknown>, signal?: AbortSignal): Promise<MatrixGoogleToolOutcome<unknown>> {
+    return this.runTool(account => this.utilities.read(account.accountId, account.generation, input, signal))
   }
 
   /** A write for the assistant. The utility shows the owner the exact content and waits. */

@@ -249,6 +249,11 @@ export class MatrixGoogleAssistant {
       .servesProtected(signal)
       .catch(() => null)
       .then(served => {
+        // A caller-aborted probe must not negatively cache an unserved/unknown state for ROUTE_RETRY_MS.
+        if (signal?.aborted && served === null) {
+          return this.served
+        }
+
         // An unknown answer never overturns a known one until it is stale.
         if (served !== null || this.served === null || this.now() - this.checkedAt >= ROUTE_TTL_MS) {
           this.served = served

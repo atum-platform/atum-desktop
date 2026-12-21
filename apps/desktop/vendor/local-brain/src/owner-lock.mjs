@@ -73,7 +73,13 @@ export function acquireOwnerLock(lockFile, { marker = 'local-brain', live = hold
           record,
           release() {
             const holder = readHolder(lockFile);
-            if (holder && holder.nonce === record.nonce) unlinkSync(lockFile);
+            if (holder && holder.nonce === record.nonce) {
+              try {
+                unlinkSync(lockFile);
+              } catch (error) {
+                if (error.code !== 'ENOENT') throw error;
+              }
+            }
           },
         };
       } catch (error) {

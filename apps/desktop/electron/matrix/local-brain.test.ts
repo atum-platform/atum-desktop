@@ -578,4 +578,73 @@ describe('MatrixLocalBrain', () => {
     expect(brain.killNow()).toBe(0)
     await graceful
   })
+
+  it('fails pending RPC calls immediately on abrupt stdout close or destroyed stdin without waiting for timeout', async () => {
+    const child = Object.assign(new EventEmitter(), {
+      pid: undefined,
+      exitCode: null,
+      kill: vi.fn(),
+      stderr: Object.assign(new EventEmitter(), { resume: () => {} }),
+      stdin: Object.assign(new EventEmitter(), { end: vi.fn(), write: vi.fn(() => true), destroyed: false, writableEnded: false }),
+      stdout: Object.assign(new EventEmitter(), { setEncoding: () => {} })
+    })
+
+    const brain = supervisor(fixture(), {
+      requestTimeoutMs: 10_000,
+      spawn: (() => {
+        queueMicrotask(() => child.stdout.emit('data', `${JSON.stringify({ jsonrpc: '2.0', method: 'brain.ready', params: {} })}\n`))
+
+        return child
+      }) as never
+    })
+
+    await brain.activate(OWNER_A)
+    const pending = brain.call(OWNER_A, 'brain.info')
+    child.stdout.emit('close')
+    await expect(pending).rejects.toThrow('matrix_local_brain_exited')
+
+    // Destroyed stdin rejects immediately instead of hanging until requestTimeoutMs.
+    const child2 = Object.assign(new EventEmitter(), {
+      pid: undefined,
+      exitCode: null,
+      kill: vi.fn(),
+      stderr: Object.assign(new EventEmitter(), { resume: () => {} }),
+      stdin: Object.assign(new EventEmitter(), { end: vi.fn(), write: vi.fn(() => true), destroyed: true, writableEnded: false }),
+      stdout: Object.assign(new EventEmitter(), { setEncoding: () => {} })
+    })
+
+    const brain2 = supervisor(fixture(), {
+      requestTimeoutMs: 10_000,
+      spawn: (() => {
+        queueMicrotask(() => child2.stdout.emit('data', `${JSON.stringify({ jsonrpc: '2.0', method: 'brain.ready', params: {} })}\n`))
+
+        return child2
+      }) as never
+    })
+
+    await brain2.activate(OWNER_A)
+    await expect(brain2.call(OWNER_A, 'brain.info')).rejects.toThrow('matrix_local_brain_write_failed')
+  })
+
+  it('recovers a crashed previously-ready local brain on the next syncAccount call', async () => {
+    vi.stubEnv('ATUM_LOCAL_BRAIN_ENABLED', '1')
+    const input = fixture()
+    const brain = supervisor(input)
+
+    try {
+      await expect(brain.syncAccount(OWNER_A)).resolves.toBe(true)
+      expect(brain.ready(OWNER_A)).toBe(true)
+
+      const root = join(input.userData, 'accounts', OWNER_A.accountKey, 'local-brain')
+      const firstPid = JSON.parse(readFileSync(join(root, 'launches.jsonl'), 'utf8').trim().split('\n')[0]).pid as number
+      process.kill(firstPid, 'SIGKILL')
+
+      await vi.waitFor(() => expect(brain.ready(OWNER_A)).toBe(false))
+      await expect(brain.syncAccount(OWNER_A)).resolves.toBe(true)
+      expect(brain.ready(OWNER_A)).toBe(true)
+      expect(readFileSync(join(root, 'launches.jsonl'), 'utf8').trim().split('\n')).toHaveLength(2)
+    } finally {
+      await brain.stop()
+    }
+  })
 })

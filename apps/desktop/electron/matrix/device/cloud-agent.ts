@@ -1241,7 +1241,9 @@ export class MacDeviceIdentity {
       }
 
       try {
-        await this.enrollNow(options.signal ?? new AbortController().signal, {})
+        const timeout = AbortSignal.timeout(30_000)
+        const enrollSignal = options.signal ? AbortSignal.any([options.signal, timeout]) : timeout
+        await this.enrollNow(enrollSignal, {})
       } catch (error) {
         const code = deviceEnrollmentCode(error)
 
@@ -1761,7 +1763,27 @@ export class CloudAgentEnrollment {
         await this.begin(agentPrincipal, signal)
       }
 
-      await new Promise(resolve => setTimeout(resolve, this.deps.pumpMs ?? 5_000))
+      const waitMs = this.deps.pumpMs ?? 5_000
+
+      await new Promise<void>((resolve, reject) => {
+        if (signal.aborted) {
+          reject(signal.reason)
+
+          return
+        }
+
+        const onAbort = () => {
+          clearTimeout(timer)
+          reject(signal.reason)
+        }
+
+        const timer = setTimeout(() => {
+          signal.removeEventListener('abort', onAbort)
+          resolve()
+        }, waitMs)
+
+        signal.addEventListener('abort', onAbort, { once: true })
+      })
     }
 
     throw new DeviceRegistryError(0, 'handoff_expired')
@@ -1886,10 +1908,10 @@ export class CloudAgentEnrollment {
         return
       }
 
-      void this.handoff?.pump()
+      void this.handoff?.pump().catch(() => {})
     }, this.deps.pumpMs ?? 5_000)
     this.timer.unref?.()
-    void this.handoff?.pump()
+    void this.handoff?.pump().catch(() => {})
   }
 
   stop(): void {

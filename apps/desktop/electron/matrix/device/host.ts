@@ -74,6 +74,10 @@ export function constrainedHostEnv(base: NodeJS.ProcessEnv, proxyPort: number, p
 /** The device tools the host runs under Seatbelt. computer_use and send_file have their own paths. */
 const SANDBOXED_TOOLS = new Set(['terminal', 'read_file', 'write_file', 'patch', 'search_files'])
 const MAX_ARTIFACT_BYTES = 8 * 1024 * 1024
+const MAX_HOST_STDOUT_BUFFER_BYTES = 16 * 1024 * 1024
+const HOST_RPC_GRACE_MS = 15_000
+const HOST_ARTIFACT_TIMEOUT_MS = 60_000
+const HOST_CONTROL_TIMEOUT_MS = 5_000
 
 export interface HostSupervisorOptions {
   /** Absolute path to the disclaim launcher binary. */
@@ -115,6 +119,7 @@ export interface HostSupervisorOptions {
 interface PendingCall {
   resolve(value: unknown): void
   reject(error: Error): void
+  timer?: ReturnType<typeof setTimeout>
 }
 
 export interface HostExecResult {
@@ -198,10 +203,14 @@ export class DeviceHostSupervisor {
     }), process.platform !== 'win32')
 
     child.stdout?.setEncoding('utf8')
-    child.stdout?.on('data', chunk => this.onStdout(chunk as string))
+    child.stdout?.on('data', chunk => this.onStdout(child, chunk as string))
+    child.stdout?.on?.('error', () => this.onExit(child))
+    child.stdout?.once?.('close', () => this.onExit(child))
+    child.stdin?.on?.('error', () => this.onExit(child))
     child.stderr?.resume()
     child.once('exit', () => this.onExit(child))
     child.once('error', () => this.onExit(child))
+    this.stdoutBuffer = ''
     this.child = child
   }
 
@@ -216,13 +225,14 @@ export class DeviceHostSupervisor {
     }
 
     try {
-      await Promise.race([this.call('device.shutdown', {}), new Promise(resolve => setTimeout(resolve, 2000))])
+      await Promise.race([this.call('device.shutdown', {}, HOST_CONTROL_TIMEOUT_MS), new Promise(resolve => setTimeout(resolve, 2000))])
     } catch {
       // Already down.
     }
 
     if (this.child === child) {
       this.child = undefined
+      this.stdoutBuffer = ''
     }
 
     for (const pid of [this.hostPid, child.pid]) {
@@ -257,7 +267,7 @@ export class DeviceHostSupervisor {
       }
     }
 
-    void this.call('device.stop', { commandId }).catch(() => this.log('device_host_stop_failed'))
+    void this.call('device.stop', { commandId }, HOST_CONTROL_TIMEOUT_MS).catch(() => this.log('device_host_stop_failed'))
   }
 
   /** The fence's floor: every group any device command owns, killed synchronously. */
@@ -307,6 +317,7 @@ export class DeviceHostSupervisor {
       if (this.child === child) {
         this.child = undefined
         this.hostPid = undefined
+        this.stdoutBuffer = ''
         this.groups.clear()
         this.rejectPending('device_host_stopped')
       }
@@ -395,7 +406,7 @@ export class DeviceHostSupervisor {
       timeoutMs: input.timeoutMs,
       profile: this.profileFor(input.relax, input.ownWorkingRoot),
       ...(sshAuthSock ? { env: { SSH_AUTH_SOCK: sshAuthSock } } : {})
-    }) as Promise<HostExecResult>
+    }, Math.max(input.timeoutMs, 1_000) + HOST_RPC_GRACE_MS) as Promise<HostExecResult>
   }
 
   /** `send_file`: the host copies the file into `dest` by reading it inside the profile. */
@@ -414,28 +425,28 @@ export class DeviceHostSupervisor {
       dest: input.dest,
       maxBytes: MAX_ARTIFACT_BYTES,
       profile: this.profileFor(input.relax, input.ownWorkingRoot)
-    }) as Promise<{ state: 'completed' | 'failed_no_effect'; size?: number; name?: string; error?: string }>
+    }, HOST_ARTIFACT_TIMEOUT_MS) as Promise<{ state: 'completed' | 'failed_no_effect'; size?: number; name?: string; error?: string }>
   }
 
   computerUse(input: { grantId: string; commandId: string; args: Record<string, unknown>; timeoutMs: number }): Promise<HostExecResult> {
-    return this.call('device.computer_use', input) as Promise<HostExecResult>
+    return this.call('device.computer_use', input, Math.max(input.timeoutMs, 1_000) + HOST_RPC_GRACE_MS) as Promise<HostExecResult>
   }
 
   releaseGui(grantId: string): void {
     if (!this.child) {return}
-    void this.call('device.release_gui', { grantId }).catch(() => this.log('device_host_gui_release_failed'))
+    void this.call('device.release_gui', { grantId }, HOST_CONTROL_TIMEOUT_MS).catch(() => this.log('device_host_gui_release_failed'))
   }
 
   /** Device-local sudo: the approved argv, the password once (never logged, never relayed). */
   sudo(input: { commandId: string; argv: string[]; password: string; cwd: string; timeoutMs: number }): Promise<HostExecResult> {
-    return this.call('device.sudo', input) as Promise<HostExecResult>
+    return this.call('device.sudo', input, Math.max(input.timeoutMs, 1_000) + HOST_RPC_GRACE_MS) as Promise<HostExecResult>
   }
 
-  private call(method: string, params: Record<string, unknown>): Promise<unknown> {
+  private call(method: string, params: Record<string, unknown>, rpcTimeoutMs?: number): Promise<unknown> {
     this.start()
     const child = this.child
 
-    if (!child?.stdin) {
+    if (!child?.stdin || child.stdin.destroyed || child.stdin.writableEnded) {
       return Promise.reject(new Error('device_host_unavailable'))
     }
 
@@ -443,31 +454,83 @@ export class DeviceHostSupervisor {
     const frame = `${JSON.stringify({ jsonrpc: '2.0', id, method, params })}\n`
 
     return new Promise((resolve, reject) => {
-      this.pending.set(id, { resolve, reject })
-      child.stdin!.write(frame, error => {
-        if (error) {
-          this.pending.delete(id)
-          reject(new Error('device_host_write_failed'))
-        }
-      })
+      const timer = rpcTimeoutMs !== undefined && rpcTimeoutMs > 0
+        ? setTimeout(() => {
+            const pending = this.pending.get(id)
+
+            if (!pending) { return }
+            this.pending.delete(id)
+            reject(new Error('device_host_timeout'))
+          }, rpcTimeoutMs)
+        : undefined
+      timer?.unref?.()
+
+      this.pending.set(id, { resolve, reject, timer })
+
+      try {
+        child.stdin!.write(frame, error => {
+          if (error) {
+            const pending = this.pending.get(id)
+
+            if (!pending) { return }
+            clearTimeout(pending.timer)
+            this.pending.delete(id)
+            reject(new Error('device_host_write_failed'))
+          }
+        })
+      } catch {
+        const pending = this.pending.get(id)
+
+        if (!pending) { return }
+        clearTimeout(pending.timer)
+        this.pending.delete(id)
+        reject(new Error('device_host_write_failed'))
+      }
     })
   }
 
   private respond(id: string, result: unknown): void {
-    this.child?.stdin?.write(`${JSON.stringify({ jsonrpc: '2.0', id, result })}\n`)
+    const stdin = this.child?.stdin
+
+    if (!stdin || stdin.destroyed || stdin.writableEnded) { return }
+
+    try {
+      stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id, result })}\n`, () => {})
+    } catch {
+      // Host pipe closed while GUI verdict settled.
+    }
   }
 
-  private onStdout(chunk: string): void {
+  private onStdout(child: ChildProcess, chunk: string): void {
+    if (this.child !== child) {
+      return
+    }
+
     this.stdoutBuffer += chunk
+
+    if (Buffer.byteLength(this.stdoutBuffer, 'utf8') > MAX_HOST_STDOUT_BUFFER_BYTES && !this.stdoutBuffer.includes('\n')) {
+      this.log('device_host_protocol_invalid')
+      this.stdoutBuffer = ''
+      this.onExit(child)
+
+      return
+    }
+
     let newline: number
 
-    while ((newline = this.stdoutBuffer.indexOf('\n')) !== -1) {
+    while (this.child === child && (newline = this.stdoutBuffer.indexOf('\n')) !== -1) {
       const line = this.stdoutBuffer.slice(0, newline)
       this.stdoutBuffer = this.stdoutBuffer.slice(newline + 1)
 
       if (line) {
         this.onMessage(line)
       }
+    }
+
+    if (this.child === child && Buffer.byteLength(this.stdoutBuffer, 'utf8') > MAX_HOST_STDOUT_BUFFER_BYTES) {
+      this.log('device_host_protocol_invalid')
+      this.stdoutBuffer = ''
+      this.onExit(child)
     }
   }
 
@@ -523,6 +586,7 @@ export class DeviceHostSupervisor {
       return
     }
 
+    clearTimeout(call.timer)
     this.pending.delete(message.id)
 
     if (message.error) {
@@ -539,6 +603,7 @@ export class DeviceHostSupervisor {
 
   private rejectPending(code: string): void {
     for (const call of this.pending.values()) {
+      clearTimeout(call.timer)
       call.reject(new Error(code))
     }
 
@@ -546,10 +611,13 @@ export class DeviceHostSupervisor {
   }
 
   private onExit(child: ChildProcess): void {
-    if (this.child === child) {
-      this.child = undefined
-      this.hostPid = undefined
+    if (this.child !== child) {
+      return
     }
+
+    this.child = undefined
+    this.hostPid = undefined
+    this.stdoutBuffer = ''
 
     // Commands the dead host spawned live in their own groups: they are still killable from here.
     this.rejectPending('device_host_exited')
@@ -724,8 +792,12 @@ export class HostDeviceExecutor implements DeviceExecutor {
       const state = context.signal.aborted && out.state !== 'failed_no_effect' ? 'unknown' : out.state
 
       yield receipt(state, { ...(exitCode === undefined ? {} : { exitCode }), ...(result === undefined ? {} : { data: result }) })
-    } catch {
-      // The host died or the pipe broke mid-command: the effect is uncertain.
+    } catch (error) {
+      if (error instanceof Error && error.message === 'device_host_timeout') {
+        this.supervisor.killCommand(command.commandId)
+      }
+
+      // The host died, timed out, or the pipe broke mid-command: the effect is uncertain.
       yield receipt('unknown', { data: { error: 'The command stopped unexpectedly on this Mac; it may have partly run.' } })
     } finally {
       context.signal.removeEventListener('abort', onAbort)
@@ -751,23 +823,28 @@ export class HostDeviceExecutor implements DeviceExecutor {
     mkdirSync(directory, { recursive: true, mode: 0o700 })
     const dest = path.join(directory, name)
 
-    const out = await this.supervisor.readArtifact({ commandId: command.commandId, path: requested, cwd, dest, relax: command.needs, ownWorkingRoot })
+    try {
+      const out = await this.supervisor.readArtifact({ commandId: command.commandId, path: requested, cwd, dest, relax: command.needs, ownWorkingRoot })
 
-    if (out.state !== 'completed' || context.signal.aborted) {
+      if (out.state !== 'completed' || context.signal.aborted) {
+        rmSync(directory, { recursive: true, force: true })
+
+        const error =
+          out.error === 'too_large'
+            ? 'The file is over 8 MB: too large to send to chat from this Mac.'
+            : out.error === 'stopped' || context.signal.aborted
+              ? 'Stopped before the file was read.'
+              : `This Mac could not read ${requested} (it is missing, not a file, or protected).`
+
+        return receipt('failed_no_effect', { data: { error } })
+      }
+
+      const artifact: DeviceArtifact = { name, size: out.size ?? 0, sha256: await sha256File(dest), path: dest }
+
+      return receipt('completed', { data: { name } }, [artifact])
+    } catch (error) {
       rmSync(directory, { recursive: true, force: true })
-
-      const error =
-        out.error === 'too_large'
-          ? 'The file is over 8 MB: too large to send to chat from this Mac.'
-          : out.error === 'stopped' || context.signal.aborted
-            ? 'Stopped before the file was read.'
-            : `This Mac could not read ${requested} (it is missing, not a file, or protected).`
-
-      return receipt('failed_no_effect', { data: { error } })
+      throw error
     }
-
-    const artifact: DeviceArtifact = { name, size: out.size ?? 0, sha256: await sha256File(dest), path: dest }
-
-    return receipt('completed', { data: { name } }, [artifact])
   }
 }

@@ -436,7 +436,7 @@ export class NativeMacSsh {
       void this.sendHeartbeat('sleeping', { record })
     }
   }
-  /** `powerMonitor` resume/unlock-screen: clear sleep state and emit immediate verified `'online'` heartbeat when healthy. */
+  /** `powerMonitor` resume/unlock-screen: clear sleep state and emit immediate verified `'online'` heartbeat or recover failed setup. */
   wake(): void {
     if (this.quitting) {return}
     const wasSleeping = this.sleeping
@@ -446,18 +446,24 @@ export class NativeMacSsh {
       return
     }
 
-    if (wasSleeping || ['connected', 'set_up'].includes(this.view.status)) {
+    if (['connected', 'set_up'].includes(this.view.status)) {
+      void this.sendHeartbeat('online')
+    } else if (this.view.status === 'error' || this.view.status === 'tunnel_down') {
+      void this.refresh()
+    } else if (wasSleeping) {
       void this.sendHeartbeat('online')
     }
   }
-  /** Network transitioned online: emit immediate verified `'online'` heartbeat when awake and healthy. */
+  /** Network transitioned online: emit immediate verified `'online'` heartbeat when healthy, or recover failed tunnel immediately. */
   networkOnline(): void {
-    if (this.sleeping || this.disconnected) {
+    if (this.quitting || this.sleeping || this.disconnected) {
       return
     }
 
     if (['connected', 'set_up'].includes(this.view.status)) {
       void this.sendHeartbeat('online')
+    } else if (this.view.status === 'error' || this.view.status === 'tunnel_down') {
+      void this.refresh()
     }
   }
   /** App quit: stop timers and emit best-effort `ssh_heartbeat(offline)` without revoking SSH setup. */

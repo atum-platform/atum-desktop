@@ -449,3 +449,119 @@ describe('HostDeviceExecutor sudo', () => {
     expect(supervisor.exec).not.toHaveBeenCalled()
   })
 })
+
+describe('DeviceHostSupervisor & HostDeviceExecutor reliability hardening', () => {
+  it('clears partial stdout buffer on crash and ignores late chunks from dead children so restart reads device.ready cleanly', async () => {
+    const first = fakeChild()
+    const second = fakeChild()
+    let spawns = 0
+    const spawn = vi.fn(() => (++spawns === 1 ? first.child : second.child)) as unknown as typeof nodeSpawn
+    const sweepResponsible = vi.fn(async () => [])
+    const { sup } = supervisor({ spawn, sweepResponsible })
+
+    sup.start()
+    // Host #1 leaves a half-written JSON line in stdoutBuffer and crashes.
+    first.child.stdout.emit('data', '{"partial":true')
+    first.child.emit('exit', 1)
+
+    // Host #2 starts and emits device.ready; stale partial bytes from Host #1 must not corrupt it.
+    sup.start()
+    first.child.stdout.emit('data', '{"method":"device.ready","params":{"pid":9999}}\n')
+    second.say({ method: 'device.ready', params: { pid: 6123 } })
+
+    const kill = vi.spyOn(process, 'kill').mockImplementation(() => true)
+
+    try {
+      await sup.sweepAndRestart()
+      expect(sweepResponsible).toHaveBeenCalledWith(6123)
+    } finally {
+      kill.mockRestore()
+    }
+  })
+
+  it('rejects a wedged RPC with device_host_timeout and HostDeviceExecutor kills command groups and reports unknown', async () => {
+    vi.useFakeTimers()
+
+    try {
+      const { sup } = supervisor()
+      const pending = sup.exec({
+        commandId: 'c-wedge',
+        tool: 'terminal',
+        args: { command: 'sleep 999' },
+        cwd: '/tmp/fixture',
+        timeoutMs: 1_000,
+        relax: []
+      })
+      const settled = expect(pending).rejects.toThrow('device_host_timeout')
+      await vi.advanceTimersByTimeAsync(16_001)
+      await settled
+
+      const killCommand = vi.fn()
+      const wedgedSup = {
+        exec: vi.fn(async () => { throw new Error('device_host_timeout') }),
+        killCommand,
+        forget: vi.fn()
+      }
+      const cmd: VerifiedExecute = {
+        commandId: '00000000-0000-4000-8000-38e4e4acfa61',
+        grantId: 'g1',
+        seq: 1,
+        tool: 'terminal',
+        args: { command: 'sleep 999' },
+        argsHash: 'x',
+        inputManifestHash: null,
+        needs: [],
+        proposedEffect: 'ordinary',
+        timeoutMs: 1_000
+      }
+      const receipts: ProgressOrReceipt[] = []
+
+      for await (const item of new HostDeviceExecutor(wedgedSup as never, { artifactsDir: '/tmp' }).run(cmd, {
+        grant: { agentUserId: '@t:x' } as never,
+        paused: () => false,
+        signal: new AbortController().signal
+      })) {
+        receipts.push(item)
+      }
+
+      expect(killCommand).toHaveBeenCalledWith(cmd.commandId)
+      expect(receipts[0]).toMatchObject({ state: 'unknown' })
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('cleans up send_file temporary artifact directory if readArtifact throws mid-flight', async () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), 'atum-host-artifact-cleanup-'))
+    directories.push(dir)
+    const crashingSup = {
+      readArtifact: vi.fn(async () => { throw new Error('device_host_exited') }),
+      killCommand: vi.fn(),
+      forget: vi.fn()
+    }
+    const cmd: VerifiedExecute = {
+      commandId: '00000000-0000-4000-8000-38e4e4acfa62',
+      grantId: 'g1',
+      seq: 1,
+      tool: 'send_file',
+      args: { path: '/tmp/fixture/report.txt' },
+      argsHash: 'x',
+      inputManifestHash: null,
+      needs: [],
+      proposedEffect: 'ordinary',
+      timeoutMs: 10_000
+    }
+    const receipts: ProgressOrReceipt[] = []
+
+    for await (const item of new HostDeviceExecutor(crashingSup as never, { artifactsDir: dir }).run(cmd, {
+      grant: { agentUserId: '@t:x' } as never,
+      paused: () => false,
+      signal: new AbortController().signal
+    })) {
+      receipts.push(item)
+    }
+
+    expect(receipts[0]).toMatchObject({ state: 'unknown' })
+    expect(readdirSync(dir)).toEqual([])
+  })
+})

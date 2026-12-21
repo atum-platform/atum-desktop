@@ -9,7 +9,9 @@ import { OwnerLockHeld, acquireOwnerLock, holderIsLive } from '../src/owner-lock
 import { assertNotSynced, knownSyncRoots, layout, syncedFolderReason } from '../src/paths.mjs';
 import { recoverInterrupted } from '../src/recovery.mjs';
 import { backupEntries, LocalBrain } from '../src/service.mjs';
-import { GbrainServer, GbrainToolError } from '../src/gbrain.mjs';
+import { GbrainServer, GbrainToolError, provision } from '../src/gbrain.mjs';
+import { JsonRpcPeer, ERRORS } from '../src/jsonrpc.mjs';
+import { EventEmitter } from 'node:events';
 import { corpus, withdrawal } from './fixtures/corpus.mjs';
 import { removeRoot, tempRoot, waitFor } from './helpers.mjs';
 
@@ -383,6 +385,80 @@ test('compaction purges the delta on the builder and gates the swapped engine on
     assert.equal(calls[2][0], brain.info().gbrain.pid);
     assert.equal(new Set(calls.map(([pid]) => pid)).size, 3);
     for (const [, tool, slug, purge] of calls) assert.deepEqual([tool, slug, purge], ['delete_page', calls[0][2], true]);
+  } finally {
+    await brain.stop();
+    removeRoot(root);
+  }
+});
+
+test('JsonRpcPeer settles pending calls on abrupt close, write throw, and oversized lines', async () => {
+  const input = Object.assign(new EventEmitter(), { setEncoding() {} });
+  const output = Object.assign(new EventEmitter(), { write(_frame, cb) { cb?.(); } });
+  const peer = new JsonRpcPeer({ input, output, maxLineBytes: 64 });
+  const pending = peer.request('brain.info', {}, { timeoutMs: 10_000 });
+  input.emit('close');
+  await assert.rejects(pending, (error) => error.code === ERRORS.closed);
+
+  // Oversized complete line closes the peer cleanly before JSON.parse.
+  const input2 = Object.assign(new EventEmitter(), { setEncoding() {} });
+  const output2 = Object.assign(new EventEmitter(), { write(_frame, cb) { cb?.(); } });
+  const peer2 = new JsonRpcPeer({ input: input2, output: output2, maxLineBytes: 32 });
+  const pending2 = peer2.request('brain.info', {}, { timeoutMs: 10_000 });
+  input2.emit('data', `${'x'.repeat(64)}\n`);
+  await assert.rejects(pending2, (error) => error.code === ERRORS.parse);
+  assert.equal(peer2.closed, true);
+
+  // Synchronous write throw closes peer and clears pending request immediately.
+  const input3 = Object.assign(new EventEmitter(), { setEncoding() {} });
+  const output3 = Object.assign(new EventEmitter(), { write() { throw new Error('broken pipe'); } });
+  const peer3 = new JsonRpcPeer({ input: input3, output: output3 });
+  await assert.rejects(peer3.request('brain.info', {}, { timeoutMs: 10_000 }), (error) => error.code === ERRORS.closed);
+  assert.equal(peer3.closed, true);
+});
+
+test('provision surfaces corrupt marker JSON with provision_corrupt and owner-lock release is idempotent', async () => {
+  const root = tempRoot('lb-provision-corrupt-');
+  const { paths, fakeBin } = fakeGbrain(root);
+  try {
+    writeFileSync(paths.provisionedMarker, '{corrupt');
+    await assert.rejects(
+      provision({ binary: fakeBin, paths, tag: 'v0.60.843.0' }),
+      (error) => error.code === 'provision_corrupt',
+    );
+    const lock = acquireOwnerLock(paths.lockFile);
+    lock.release();
+    // Second release after file is already gone must be a safe no-op.
+    assert.doesNotThrow(() => lock.release());
+  } finally {
+    removeRoot(root);
+  }
+});
+
+test('LocalBrain signals onFatalError when crash restarts are exhausted and stop() cancels pending restart timers', async () => {
+  const root = tempRoot('lb-fatal-restart-');
+  const { fakeBin } = fakeGbrain(root);
+  let fatal = null;
+  let clock = 1_000_000;
+  const brain = new LocalBrain({
+    root,
+    binary: fakeBin,
+    tag: 'v0.60.843.0',
+    now: () => clock,
+    onFatalError: (error) => { fatal = error; },
+  });
+  try {
+    await brain.start();
+    for (let i = 0; i < 4; i += 1) {
+      const pid = brain.info().gbrain.pid;
+      if (pid) process.kill(pid, 'SIGKILL');
+      if (i < 3) {
+        assert.ok(await waitFor(() => brain.status === 'ready' && brain.info().gbrain.pid !== pid, { timeoutMs: 8_000 }));
+      } else {
+        assert.ok(await waitFor(() => brain.status === 'error' && fatal !== null, { timeoutMs: 5_000 }));
+      }
+      clock += 100;
+    }
+    assert.equal(fatal.code, 'engine_restart_exhausted');
   } finally {
     await brain.stop();
     removeRoot(root);
