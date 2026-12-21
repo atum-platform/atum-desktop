@@ -9,7 +9,10 @@ import { MATRIX_GOOGLE_MAILBOX_ACTIONS, matrixGoogleCanManageMail } from '../../
 import { EncryptedStore as SafeStorageAuthStorage, type SafeStorageLike } from '../encrypted-store'
 import type { MainLocale } from '../main-i18n'
 
-import type { AppleAdapters } from './apple'
+export interface AppleAdapters {
+  available: { calendar: boolean }
+  calendar(input: Record<string, unknown>, signal?: AbortSignal): Promise<any>
+}
 import {
   authorizeGoogle,
   calendarWindow,

@@ -1,6 +1,6 @@
 import { createContext, type ReactNode, useCallback, useContext, useEffect, useMemo, useState } from 'react'
 
-import type { HermesConfigRecord } from '@/hermes'
+import type { HermesConfigRecord } from '@/types/hermes'
 
 import { TRANSLATIONS } from './catalog'
 import {

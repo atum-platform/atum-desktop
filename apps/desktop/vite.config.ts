@@ -58,7 +58,6 @@ export default defineConfig({
   resolve: {
     alias: {
       '@': path.resolve(configDir, './src'),
-      '@hermes/plugin-sdk': path.resolve(configDir, './src/sdk/index.ts'),
       '@hermes/shared/billing': path.resolve(configDir, '../shared/src/billing-types.ts'),
       '@hermes/shared': path.resolve(configDir, '../shared/src'),
       react: path.resolve(configDir, '../../node_modules/react'),

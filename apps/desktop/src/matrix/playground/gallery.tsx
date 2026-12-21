@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 
 import { connectWorkBridge } from '@/app/work/store'
 import { AtumAtom } from '@/components/brand/atum-atom'
@@ -53,7 +53,6 @@ export const PLAYGROUND_VIEWS = [
   'sign-in-timed-out',
   'sign-in-google-only',
   'sign-in-mismatch',
-  'legacy-sign-in',
   'settings-protons',
   'settings-google',
   'settings-work',
@@ -68,23 +67,6 @@ export const PLAYGROUND_VIEWS = [
   'teamspace-board-off'
 ] as const
 export type PlaygroundView = (typeof PLAYGROUND_VIEWS)[number]
-
-/**
- * The old app's own sign-in view, for comparison only: its real component over its real
- * account store, set to signed out with Google and passwords on. Loaded on demand so no
- * other view imports the old stores.
- */
-const LegacySignIn = lazy(async () => {
-  const [{ AtumAuthView }, { $atumAccountStatus }, { ATUM_SIGNED_OUT_IDENTITY_FIXTURE }] = await Promise.all([
-    import('@/app/atum/auth-view'),
-    import('@/store/atum-messaging'),
-    import('@/lib/atum-account-facts')
-  ])
-
-  $atumAccountStatus.set({ ...ATUM_SIGNED_OUT_IDENTITY_FIXTURE.status, providers: { google: true, password: true } })
-
-  return { default: () => <AtumAuthView /> }
-})
 
 /**
  * The sign-in window on its own, as the gate draws it; the ways in and Cancel move between
@@ -241,14 +223,6 @@ export function PlaygroundGallery({ view }: { view: PlaygroundView }) {
 
   if (view.startsWith('awareness')) {
     return <AwarenessGallery key={view} view={view} />
-  }
-
-  if (view === 'legacy-sign-in') {
-    return (
-      <Suspense fallback={null}>
-        <LegacySignIn />
-      </Suspense>
-    )
   }
 
   if (view.startsWith('sign-in')) {
