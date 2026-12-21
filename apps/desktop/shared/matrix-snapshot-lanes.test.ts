@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 
 import type { MatrixMessage, MatrixRoom, MatrixSnapshot } from './matrix'
 import {
@@ -10,7 +10,10 @@ import {
   matrixJsonSnapshotEquality,
   matrixShallowSnapshotEquality,
   matrixSnapshotUpdate,
-  type MatrixSnapshotUpdate
+  type MatrixSnapshotUpdate,
+  matrixSnapshotValueEqual,
+  matrixStructuralSnapshotEquality,
+  stampMatrixSnapshotValue
 } from './matrix-snapshot-lanes'
 
 const room = (id: string, extra: Partial<MatrixRoom> = {}): MatrixRoom => ({
@@ -249,5 +252,71 @@ describe('split MatrixSnapshot delivery (M-C2)', () => {
 
       expect(held).toEqual(JSON.parse(JSON.stringify(step)))
     }
+  })
+
+  it('diffs lanes without invoking JSON.stringify over unchanged or changed rooms and messages', () => {
+    const lanes = encoder(matrixJsonSnapshotEquality())
+    const decoder = createMatrixSnapshotDecoder()
+    const roomA = room('!a:test')
+    const roomB = room('!b:test')
+    const msg1 = message('$1')
+    const msg2 = message('$2')
+    const first = base({ rooms: [roomA, roomB], messages: [msg1, msg2] })
+
+    const stringifySpy = vi.spyOn(JSON, 'stringify')
+
+    try {
+      const initial = lanes.encode(first)!
+      expect(decoder.apply(initial)).toBe(first)
+
+      // Identical snapshot with freshly constructed wrapper objects and unchanged room/message refs.
+      expect(lanes.encode(base({ rooms: [roomA, roomB], messages: [msg1, msg2] }))).toBeNull()
+
+      // Only roomB changes; roomA and messages keep exact identity.
+      const roomBNext = room('!b:test', { name: 'Updated B' })
+      const rosterDelta = lanes.encode(base({ rooms: [roomA, roomBNext], messages: [msg1, msg2] }))!
+      expect(rosterDelta).toMatchObject({ kind: 'delta', sequence: 1 })
+      expect(rosterDelta).toHaveProperty('roster.set.rooms')
+      expect(rosterDelta).not.toHaveProperty('openRoom')
+      const afterRoster = decoder.apply(rosterDelta)!
+      expect(afterRoster.rooms[0]).toBe(roomA)
+      expect(afterRoster.rooms[1]).toBe(roomBNext)
+      expect(afterRoster.messages).toBe(first.messages)
+
+      // Only open-room messages append one new message; rooms keeps exact identity.
+      const msg3 = message('$3')
+      const openDelta = lanes.encode(base({ rooms: [roomA, roomBNext], messages: [msg1, msg2, msg3] }))!
+      expect(openDelta).toMatchObject({ kind: 'delta', sequence: 2 })
+      expect(openDelta).toHaveProperty('openRoom.set.messages')
+      expect(openDelta).not.toHaveProperty('roster')
+      const afterOpen = decoder.apply(openDelta)!
+      expect(afterOpen.rooms).toBe(afterRoster.rooms)
+      expect(afterOpen.messages).toEqual([msg1, msg2, msg3])
+
+      expect(stringifySpy).not.toHaveBeenCalled()
+    } finally {
+      stringifySpy.mockRestore()
+    }
+  })
+
+  it('matches JSON structural equality semantics and short-circuits on matching revision stamps', () => {
+    expect(matrixSnapshotValueEqual({ a: 1, b: undefined }, { a: 1 })).toBe(true)
+    expect(matrixSnapshotValueEqual({ a: 1, b: undefined }, { a: 1, c: undefined })).toBe(true)
+    expect(matrixSnapshotValueEqual({ a: 1, b: null }, { a: 1 })).toBe(false)
+    expect(matrixSnapshotValueEqual({ a: 1, b: 2 }, { b: 2, a: 1 })).toBe(true)
+    expect(matrixSnapshotValueEqual([1, { x: 'ok' }], [1, { x: 'ok' }])).toBe(true)
+    expect(matrixSnapshotValueEqual([1, { x: 'ok' }], [1, { x: 'diff' }])).toBe(false)
+    expect(matrixSnapshotValueEqual(new Uint8Array([1, 2, 3]), new Uint8Array([1, 2, 3]))).toBe(true)
+    expect(matrixSnapshotValueEqual(new Uint8Array([1, 2, 3]), new Uint8Array([1, 2, 4]))).toBe(false)
+
+    // Two distinct arrays stamped with the same tracker and monotonic revision compare equal in O(1).
+    const tracker = {}
+    const left = stampMatrixSnapshotValue([room('!a:test')], tracker, 7)
+    const right = stampMatrixSnapshotValue([room('!a:test')], tracker, 7)
+    expect(matrixStructuralSnapshotEquality('rooms', left, right)).toBe(true)
+
+    // Different revision falls through to structural check.
+    const changed = stampMatrixSnapshotValue([room('!a:test', { name: 'Changed' })], tracker, 8)
+    expect(matrixStructuralSnapshotEquality('rooms', left, changed)).toBe(false)
   })
 })
