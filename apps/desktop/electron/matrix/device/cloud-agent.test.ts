@@ -2037,4 +2037,46 @@ describe('createCoalescedS1Call in-flight read coalescing (Wave 1C)', () => {
       conversationReady: false
     })
   })
+
+  it('aborts CloudAgentEnrollment.waitTrusted immediately when signal aborts during the polling interval', async () => {
+    const call = vi.fn(async (resource: S1Resource) => {
+      if (resource.kind === 'cloud-enrollments') {
+        return {
+          enrollments: [{
+            enrollmentId: '00000000-0000-4000-8000-576f188244b3',
+            kind: 'cloud',
+            executorId: '00000000-0000-4000-8000-576f188244b4',
+            deviceId: 'CLOUDDEV1',
+            state: 'provisioning',
+            trust: 'pending',
+            disclosureVersion: 1,
+            agentPrincipal: AGENT_1,
+            createdAt: 1,
+            updatedAt: 1
+          }]
+        }
+      }
+
+      throw new Error(`unexpected ${resource.kind}`)
+    })
+
+    const enrollments = new CloudAgentEnrollment({
+      call,
+      ownerDevice: () => 'MACDEV1',
+      roster: async () => [],
+      receive: async () => [],
+      send: async () => {},
+      recoveryKey: async () => null,
+      log: () => {},
+      pumpMs: 60_000
+    })
+
+    const controller = new AbortController()
+    const waiting = enrollments.waitTrusted(AGENT_1, controller.signal, 120_000)
+    await vi.waitFor(() => expect(call).toHaveBeenCalledTimes(1))
+    const started = Date.now()
+    controller.abort(new Error('user_cancelled'))
+    await expect(waiting).rejects.toThrow('user_cancelled')
+    expect(Date.now() - started).toBeLessThan(1_000)
+  })
 })

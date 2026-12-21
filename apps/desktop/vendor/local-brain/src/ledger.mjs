@@ -47,39 +47,44 @@ export class Ledger {
     const fresh = !existsSync(this.#path);
     // O_APPEND: every write lands at the end, whatever the file offset.
     this.#fd = openSync(this.#path, fresh ? 'ax+' : 'a+', 0o600);
-    if (fresh) {
-      this.append({ type: 'genesis', format: LEDGER_FORMAT, contract: 'atum.awareness/1' }, { now });
-      return { records: 1, dropped: 0 };
-    }
-    const raw = readFileSync(this.#path, 'utf8');
-    const end = raw.lastIndexOf('\n') + 1;
-    let dropped = 0;
-    if (end !== raw.length) {
-      dropped = 1; // torn tail: written but never acknowledged
-      ftruncateSync(this.#fd, Buffer.byteLength(raw.slice(0, end)));
-      fsyncSync(this.#fd);
-    }
-    const lines = raw.slice(0, end).split('\n').filter(Boolean);
-    let prev = 'genesis';
-    lines.forEach((line, index) => {
-      let record;
-      try {
-        record = JSON.parse(line);
-      } catch {
-        throw new LedgerCorrupt(`line ${index + 1} is not JSON`);
+    try {
+      if (fresh) {
+        this.append({ type: 'genesis', format: LEDGER_FORMAT, contract: 'atum.awareness/1' }, { now });
+        return { records: 1, dropped: 0 };
       }
-      if (record.seq !== index + 1) throw new LedgerCorrupt(`line ${index + 1} has sequence ${record.seq}`);
-      if (record.prev !== prev) throw new LedgerCorrupt(`line ${index + 1} does not follow line ${index}`);
-      if (index === 0 && (record.type !== 'genesis' || record.format !== LEDGER_FORMAT)) {
-        throw new LedgerCorrupt('the first line is not this format\'s genesis record');
+      const raw = readFileSync(this.#path, 'utf8');
+      const end = raw.lastIndexOf('\n') + 1;
+      let dropped = 0;
+      if (end !== raw.length) {
+        dropped = 1; // torn tail: written but never acknowledged
+        ftruncateSync(this.#fd, Buffer.byteLength(raw.slice(0, end)));
+        fsyncSync(this.#fd);
       }
-      this.#apply(record, { replay: true });
-      prev = sha256(line);
-    });
-    this.#seq = lines.length;
-    this.#lastHash = prev;
-    if (this.#seq === 0) throw new LedgerCorrupt('the ledger is empty');
-    return { records: lines.length, dropped };
+      const lines = raw.slice(0, end).split('\n').filter(Boolean);
+      let prev = 'genesis';
+      lines.forEach((line, index) => {
+        let record;
+        try {
+          record = JSON.parse(line);
+        } catch {
+          throw new LedgerCorrupt(`line ${index + 1} is not JSON`);
+        }
+        if (record.seq !== index + 1) throw new LedgerCorrupt(`line ${index + 1} has sequence ${record.seq}`);
+        if (record.prev !== prev) throw new LedgerCorrupt(`line ${index + 1} does not follow line ${index}`);
+        if (index === 0 && (record.type !== 'genesis' || record.format !== LEDGER_FORMAT)) {
+          throw new LedgerCorrupt('the first line is not this format\'s genesis record');
+        }
+        this.#apply(record, { replay: true });
+        prev = sha256(line);
+      });
+      this.#seq = lines.length;
+      this.#lastHash = prev;
+      if (this.#seq === 0) throw new LedgerCorrupt('the ledger is empty');
+      return { records: lines.length, dropped };
+    } catch (error) {
+      this.close();
+      throw error;
+    }
   }
 
   /** Append, fsync, then fold into state. Returns the stored record. */

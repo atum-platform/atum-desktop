@@ -41,6 +41,7 @@ export class JsonRpcPeer {
     input.setEncoding?.('utf8');
     input.on('data', (chunk) => this.#receive(chunk));
     input.on('end', () => this.close(new JsonRpcError(ERRORS.closed, 'the peer closed its stream')));
+    input.on('close', () => this.close(new JsonRpcError(ERRORS.closed, 'the peer closed its stream')));
     input.on('error', (error) => this.close(new JsonRpcError(ERRORS.closed, `stream error: ${error.message}`)));
     output.on?.('error', (error) => this.close(new JsonRpcError(ERRORS.closed, `stream error: ${error.message}`)));
   }
@@ -55,14 +56,21 @@ export class JsonRpcPeer {
   }
 
   #receive(chunk) {
+    if (this.#closed) return;
     this.#buffer += chunk;
     let newline;
-    while ((newline = this.#buffer.indexOf('\n')) >= 0) {
-      const line = this.#buffer.slice(0, newline).trim();
+    while (!this.#closed && (newline = this.#buffer.indexOf('\n')) >= 0) {
+      const rawLine = this.#buffer.slice(0, newline);
       this.#buffer = this.#buffer.slice(newline + 1);
+      if (Buffer.byteLength(rawLine) > this.#maxLineBytes) {
+        this.#buffer = '';
+        this.close(new JsonRpcError(ERRORS.parse, 'a message exceeded the line limit'));
+        return;
+      }
+      const line = rawLine.trim();
       if (line) this.#dispatch(line);
     }
-    if (Buffer.byteLength(this.#buffer) > this.#maxLineBytes) {
+    if (!this.#closed && Buffer.byteLength(this.#buffer) > this.#maxLineBytes) {
       this.#buffer = '';
       this.close(new JsonRpcError(ERRORS.parse, 'a message exceeded the line limit'));
     }
@@ -118,7 +126,14 @@ export class JsonRpcPeer {
 
   #send(message) {
     if (this.#closed) return;
-    this.#output.write(`${JSON.stringify(message)}\n`);
+    const frame = `${JSON.stringify(message)}\n`;
+    try {
+      this.#output.write(frame, (error) => {
+        if (error) this.close(new JsonRpcError(ERRORS.closed, `stream write error: ${error.message}`));
+      });
+    } catch (error) {
+      this.close(new JsonRpcError(ERRORS.closed, `stream write error: ${error?.message ?? error}`));
+    }
   }
 
   request(method, params, { timeoutMs = 30_000 } = {}) {

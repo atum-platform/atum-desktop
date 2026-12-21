@@ -63,6 +63,8 @@ export class LocalBrain {
   #purgeLog = []; // { seq, ref, slugs } for every record that removes text from windows
   #acceptLog = []; // { seq, objectKey } for accepted messages, for the post-restore check
   #restartTimes = []; // unexpected engine exits in the last ten minutes
+  #restartTimer = null;
+  #onFatalError;
   #stopping = false;
   #compactTimer = null;
   #compactAfterMs;
@@ -78,7 +80,7 @@ export class LocalBrain {
   #writes = 0; // GBrain page writes since start
   #writeSerial = 0;
 
-  constructor({ root, binary, tag, forbidUnder = [], log = () => {}, now = Date.now, compactAfterMs = COMPACT_AFTER_MS }) {
+  constructor({ root, binary, tag, forbidUnder = [], log = () => {}, now = Date.now, compactAfterMs = COMPACT_AFTER_MS, onFatalError = () => {} }) {
     this.paths = layout(root);
     this.#compactAfterMs = compactAfterMs;
     this.#binary = binary;
@@ -86,6 +88,7 @@ export class LocalBrain {
     this.#forbidUnder = forbidUnder;
     this.#log = log;
     this.#now = now;
+    this.#onFatalError = onFatalError;
   }
 
   #fold(record) {
@@ -186,17 +189,24 @@ export class LocalBrain {
    * `error` and RT's supervisor restarts the whole process.
    */
   #scheduleRestart() {
+    if (this.#stopping || this.#restartTimer !== null) return;
     this.status = 'degraded';
-    const now = Date.now();
+    const now = this.#now();
     this.#restartTimes = this.#restartTimes.filter((at) => now - at < 10 * 60 * 1000);
     if (this.#restartTimes.length >= 3) {
       this.status = 'error';
       this.#log('gbrain keeps exiting; giving up until the service is restarted');
+      for (const waiters of this.#waiters.values()) {
+        for (const waiter of waiters) waiter.reject(unavailable('gbrain exhausted crash restarts'));
+      }
+      this.#waiters.clear();
+      this.#onFatalError(Object.assign(new Error('gbrain exhausted crash restarts'), { code: 'engine_restart_exhausted' }));
       return;
     }
     this.#restartTimes.push(now);
     const delay = 500 * 2 ** (this.#restartTimes.length - 1);
-    setTimeout(() => {
+    this.#restartTimer = setTimeout(() => {
+      this.#restartTimer = null;
       this.#exclusive(async () => {
         if (this.#stopping || this.status !== 'degraded') return;
         // The last restart may have opened the engine but failed to replay a purge.
@@ -208,7 +218,8 @@ export class LocalBrain {
         this.#log(`gbrain restart failed: ${error.message}`);
         this.#scheduleRestart();
       });
-    }, delay).unref?.();
+    }, delay);
+    this.#restartTimer.unref?.();
   }
 
   /** After a backup or a compaction stopped the engine: start it again, or recover. */
@@ -968,6 +979,10 @@ export class LocalBrain {
   async stop() {
     this.#stopping = true;
     clearInterval(this.#compactTimer);
+    if (this.#restartTimer !== null) {
+      clearTimeout(this.#restartTimer);
+      this.#restartTimer = null;
+    }
     // Wait for everything queued, including work that queued more (a flush, a purge).
     for (let queue = this.#queue; ; queue = this.#queue) {
       await queue;

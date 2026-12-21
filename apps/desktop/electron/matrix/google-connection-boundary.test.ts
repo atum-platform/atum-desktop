@@ -803,4 +803,26 @@ describe('Google write proposal transport', () => {
 
     await expect(signedOut({}, { kind: 'list' })).resolves.toEqual({ state: 'unavailable' })
   })
+
+  it('honors additive P0-GG1 execution outcomes on approve and never reports failed or unknown executions as confirmed', async () => {
+    answering(200, { proposalId: approve.proposalId, digest, status: 'confirmed', execution: { outcome: 'succeeded', receipt: { id: 'm1' } } })
+    await expect(requestMatrixGoogleWriteAction(BASE, 'owner-bearer', approve, AbortSignal.timeout(1000)))
+      .resolves.toEqual({ state: 'ok', status: 'confirmed' })
+
+    answering(200, { proposalId: approve.proposalId, digest, status: 'confirmed', execution: { outcome: 'failed', error: 'reconnect' } })
+    await expect(requestMatrixGoogleWriteAction(BASE, 'owner-bearer', approve, AbortSignal.timeout(1000)))
+      .resolves.toEqual({ state: 'refused' })
+
+    answering(200, { proposalId: approve.proposalId, digest, status: 'confirmed', execution: { outcome: 'outcome_unknown' } })
+    await expect(requestMatrixGoogleWriteAction(BASE, 'owner-bearer', approve, AbortSignal.timeout(1000)))
+      .resolves.toEqual({ state: 'unavailable' })
+
+    answering(200, { proposalId: approve.proposalId, digest, status: 'confirmed', execution: { outcome: 'succeeded', extra: true } })
+    await expect(requestMatrixGoogleWriteAction(BASE, 'owner-bearer', approve, AbortSignal.timeout(1000)))
+      .resolves.toEqual({ state: 'unavailable' })
+
+    answering(200, { proposalId: approve.proposalId, digest, status: 'confirmed', execution: { outcome: 'bogus' } })
+    await expect(requestMatrixGoogleWriteAction(BASE, 'owner-bearer', approve, AbortSignal.timeout(1000)))
+      .resolves.toEqual({ state: 'unavailable' })
+  })
 })
