@@ -205,6 +205,7 @@ export class DeviceHostSupervisor {
     child.stdout?.setEncoding('utf8')
     child.stdout?.on('data', chunk => this.onStdout(child, chunk as string))
     child.stdout?.on?.('error', () => this.onExit(child))
+    child.stdout?.once?.('end', () => this.onExit(child))
     child.stdout?.once?.('close', () => this.onExit(child))
     child.stdin?.on?.('error', () => this.onExit(child))
     child.stderr?.resume()
@@ -230,10 +231,9 @@ export class DeviceHostSupervisor {
       // Already down.
     }
 
-    if (this.child === child) {
-      this.child = undefined
-      this.stdoutBuffer = ''
-    }
+    if (this.child !== child) { return }
+    this.child = undefined
+    this.stdoutBuffer = ''
 
     for (const pid of [this.hostPid, child.pid]) {
       if (pid && pid > 1 && pid !== process.pid) {
@@ -267,6 +267,7 @@ export class DeviceHostSupervisor {
       }
     }
 
+    if (!this.child || this.quiescing) { return }
     void this.call('device.stop', { commandId }, HOST_CONTROL_TIMEOUT_MS).catch(() => this.log('device_host_stop_failed'))
   }
 
@@ -447,6 +448,7 @@ export class DeviceHostSupervisor {
     const child = this.child
 
     if (!child?.stdin || child.stdin.destroyed || child.stdin.writableEnded) {
+      if (child) { this.onExit(child) }
       return Promise.reject(new Error('device_host_unavailable'))
     }
 
@@ -476,6 +478,7 @@ export class DeviceHostSupervisor {
             clearTimeout(pending.timer)
             this.pending.delete(id)
             reject(new Error('device_host_write_failed'))
+            this.onExit(child)
           }
         })
       } catch {
@@ -485,19 +488,24 @@ export class DeviceHostSupervisor {
         clearTimeout(pending.timer)
         this.pending.delete(id)
         reject(new Error('device_host_write_failed'))
+        this.onExit(child)
       }
     })
   }
 
-  private respond(id: string, result: unknown): void {
-    const stdin = this.child?.stdin
+  private respond(child: ChildProcess, id: string, result: unknown): void {
+    // Reverse request IDs restart at h1 in every Python host.
+    if (this.child !== child) { return }
+    const stdin = child.stdin
 
     if (!stdin || stdin.destroyed || stdin.writableEnded) { return }
 
     try {
-      stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id, result })}\n`, () => {})
+      stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id, result })}\n`, error => {
+        if (error) { this.onExit(child) }
+      })
     } catch {
-      // Host pipe closed while GUI verdict settled.
+      this.onExit(child)
     }
   }
 
@@ -508,22 +516,21 @@ export class DeviceHostSupervisor {
 
     this.stdoutBuffer += chunk
 
-    if (Buffer.byteLength(this.stdoutBuffer, 'utf8') > MAX_HOST_STDOUT_BUFFER_BYTES && !this.stdoutBuffer.includes('\n')) {
-      this.log('device_host_protocol_invalid')
-      this.stdoutBuffer = ''
-      this.onExit(child)
-
-      return
-    }
-
     let newline: number
 
     while (this.child === child && (newline = this.stdoutBuffer.indexOf('\n')) !== -1) {
       const line = this.stdoutBuffer.slice(0, newline)
       this.stdoutBuffer = this.stdoutBuffer.slice(newline + 1)
 
+      if (Buffer.byteLength(line, 'utf8') > MAX_HOST_STDOUT_BUFFER_BYTES) {
+        this.log('device_host_protocol_invalid')
+        this.onExit(child)
+
+        return
+      }
+
       if (line) {
-        this.onMessage(line)
+        this.onMessage(child, line)
       }
     }
 
@@ -534,7 +541,7 @@ export class DeviceHostSupervisor {
     }
   }
 
-  private onMessage(line: string): void {
+  private onMessage(child: ChildProcess, line: string): void {
     let message: { id?: number | string; result?: unknown; error?: { code?: string }; method?: string; params?: Record<string, unknown> }
 
     try {
@@ -571,7 +578,7 @@ export class DeviceHostSupervisor {
 
       void (authorize ? authorize((message.params ?? {}) as unknown as GuiAuthorizeRequest) : Promise.resolve({ allow: false as const, reason: 'stopped' as const }))
         .catch(() => ({ allow: false as const, reason: 'stopped' as const }))
-        .then(verdict => this.respond(id, verdict))
+        .then(verdict => this.respond(child, id, verdict))
 
       return
     }
@@ -615,11 +622,20 @@ export class DeviceHostSupervisor {
       return
     }
 
+    const hostPid = this.hostPid
     this.child = undefined
     this.hostPid = undefined
     this.stdoutBuffer = ''
 
-    // Commands the dead host spawned live in their own groups: they are still killable from here.
+    // A broken pipe can leave both the host and independent command groups running.
+    this.killAll()
+    this.groups.clear()
+    if (child.exitCode === null && child.signalCode === null) {
+      if (hostPid && hostPid !== process.pid) {
+        try { process.kill(hostPid, 'SIGKILL') } catch { /* Already gone. */ }
+      }
+      try { child.kill('SIGKILL') } catch { /* Already gone. */ }
+    }
     this.rejectPending('device_host_exited')
   }
 }

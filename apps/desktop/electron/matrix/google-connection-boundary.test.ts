@@ -817,6 +817,10 @@ describe('Google write proposal transport', () => {
     await expect(requestMatrixGoogleWriteAction(BASE, 'owner-bearer', approve, AbortSignal.timeout(1000)))
       .resolves.toEqual({ state: 'unavailable' })
 
+    answering(200, { proposalId: approve.proposalId, digest, status: 'confirmed', execution: { outcome: 'succeeded', extra: true } })
+    await expect(requestMatrixGoogleWriteAction(BASE, 'owner-bearer', approve, AbortSignal.timeout(1000)))
+      .resolves.toEqual({ state: 'unavailable' })
+
     answering(200, { proposalId: approve.proposalId, digest, status: 'confirmed', execution: { outcome: 'bogus' } })
     await expect(requestMatrixGoogleWriteAction(BASE, 'owner-bearer', approve, AbortSignal.timeout(1000)))
       .resolves.toEqual({ state: 'unavailable' })

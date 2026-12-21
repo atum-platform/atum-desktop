@@ -479,6 +479,38 @@ describe('DeviceHostSupervisor & HostDeviceExecutor reliability hardening', () =
     }
   })
 
+  it('never sends a delayed GUI approval to a replacement host reusing h1', async () => {
+    const first = fakeChild()
+    const second = fakeChild()
+    const spawn = vi.fn().mockReturnValueOnce(first.child).mockReturnValue(second.child)
+    let approve!: () => void
+    const { sup } = supervisor({
+      spawn: spawn as unknown as typeof nodeSpawn,
+      authorizeGui: () => new Promise(resolve => { approve = () => resolve({ allow: true }) })
+    })
+    sup.start()
+    first.say({ id: 'h1', method: 'device.gui_authorize', params: { commandId: 'a' } })
+    first.child.emit('exit', 1)
+    sup.start()
+    approve()
+    await new Promise(resolve => setImmediate(resolve))
+    expect(second.writes).toEqual([])
+  })
+
+  it('rejects a complete oversized frame and stops the still-live host and command groups', async () => {
+    const { sup, child, say, killed, last } = supervisor()
+    const kill = vi.fn()
+    Object.assign(child, { exitCode: null, signalCode: null, kill })
+    const call = sup.computerUse({ grantId: 'g', commandId: 'c', args: {}, timeoutMs: 1000 })
+    say({ method: 'device.spawned', params: { commandId: 'c', pgid: 7123 } })
+    child.stdout.emit('data', ' '.repeat(16 * 1024 * 1024))
+    say({ id: last().id, result: { state: 'completed' } })
+    await expect(call).rejects.toThrow('device_host_exited')
+    expect(killed).toEqual([7123])
+    expect(kill).toHaveBeenCalledWith('SIGKILL')
+    expect(sup.ownedProcessGroups()).toEqual([])
+  })
+
   it('rejects a wedged RPC with device_host_timeout and HostDeviceExecutor kills command groups and reports unknown', async () => {
     vi.useFakeTimers()
 

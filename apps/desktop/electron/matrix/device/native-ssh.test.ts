@@ -1166,7 +1166,11 @@ describe('ssh_heartbeat liveness, lifecycle transitions, and quiet pre-0647 fall
     await f.service.refresh()
     expect(f.service.status().status).toBe('error')
 
+    const refresh = vi.spyOn(f.service, 'refresh')
     f.service.networkOnline()
+    f.service.wake()
+    f.service.networkOnline()
+    expect(refresh).toHaveBeenCalledTimes(1)
     await vi.waitFor(() => expect(f.service.status().status).toBe('needs_full_disk_access_hint'))
     expect(f.service.isHealthy(enrollment.deviceServiceId)).toBe(true)
 

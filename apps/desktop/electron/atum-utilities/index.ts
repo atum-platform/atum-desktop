@@ -245,7 +245,8 @@ export class AtumUtilities {
 
       this.assertCurrent(account, revision)
       this.invalidateAccessToken(account, revision, credential, first.token)
-      const second = await this.accessToken(account, revision, credential, signal, { forceRefresh: true })
+      // A sibling read may already have replaced the rejected token.
+      const second = await this.accessToken(account, revision, credential, signal)
       this.assertCurrent(account, revision)
 
       try {
@@ -497,6 +498,10 @@ export class AtumUtilities {
                   matching().forEach(source => { source.state = 'connected' })
                 } catch (error) {
                   this.assertCurrent(account, revision)
+
+                  if (error instanceof UtilityFailure && error.code === 'reconnect') {
+                    this.invalidateAccessToken(account, revision, credential)
+                  }
 
                   if (error instanceof UtilityFailure && ['reconnect', 'denied'].includes(error.code)) { matching().forEach(source => { source.state = 'reconnect' }) }
                   else { degraded = true }
@@ -761,7 +766,15 @@ export class AtumUtilities {
       if (source.state !== 'connected') { throw new UtilityFailure('reconnect') }
       const credential = saved.accounts.find(item => item.accountKey === source.accountKey)?.credentials['email-calendar']
 
-      if (source.provider === 'google' && (!credential || !credentialScopes(credential, 'email-calendar').includes(`https://www.googleapis.com/auth/${kind === 'email' ? 'gmail.send' : 'calendar.events'}`))) { throw new UtilityFailure('reconnect') }
+      if (source.provider === 'google') {
+        // Only genuinely unrecorded legacy grants can use the historical scope set.
+        const scope = `https://www.googleapis.com/auth/${kind === 'email' ? 'gmail.send' : 'calendar.events'}`
+
+        if (!credential || (credential.scopes !== undefined && !Array.isArray(credential.scopes)) ||
+            !credentialScopes(credential, 'email-calendar').includes(scope)) { throw new UtilityFailure('reconnect') }
+
+        if (kind === 'email' && source.writable !== true) { throw new UtilityFailure('denied') }
+      }
 
       if (kind === 'calendar' && !source.writable) { throw new UtilityFailure('denied') }
       let token = ''
@@ -907,6 +920,7 @@ export class AtumUtilities {
         this.assertCurrent(account, revision)
       }
 
+      if (signal?.aborted) { throw new UtilityFailure('cancelled') }
       ledger.begin(action.operationId, action)
       let result: { id: string; action: string }
 

@@ -566,15 +566,17 @@ export async function requestMatrixGoogleWriteAction(
     if (input.action === 'approve' && exactKeys(value, ['proposalId', 'digest', 'status', 'execution'])) {
       const execution = record(value.execution)
 
-      if (!execution || !['succeeded', 'failed', 'outcome_unknown'].includes(String(execution.outcome))) {
-        return writeUnavailable
-      }
+      if (!execution) { return writeUnavailable }
 
-      if (execution.outcome === 'succeeded') {
+      if (execution.outcome === 'succeeded' && (exactKeys(execution, ['outcome']) ||
+          (exactKeys(execution, ['outcome', 'receipt']) && record(execution.receipt)))) {
         return { state: 'ok', status }
       }
 
-      return execution.outcome === 'failed' ? { state: 'refused' } : writeUnavailable
+      if (execution.outcome === 'failed' && (exactKeys(execution, ['outcome']) ||
+          (exactKeys(execution, ['outcome', 'error']) && typeof execution.error === 'string'))) {
+        return { state: 'refused' }
+      }
     }
 
     return writeUnavailable

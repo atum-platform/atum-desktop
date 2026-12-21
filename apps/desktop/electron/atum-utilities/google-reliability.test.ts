@@ -241,9 +241,15 @@ describe('Google reliability hardening (retries, concurrency, token cache, 401 r
 
     // Concurrent reads coalesce onto ONE /token refresh.
     const range = { kind: 'calendar', action: 'events', start: '2026-10-04T00:00:00Z', end: '2026-10-05T00:00:00Z' }
+    const controller = new AbortController()
+    const cancelled = manager.read(account.accountId, account.generation, range, controller.signal)
     const [first, second] = await Promise.all([
       manager.read(account.accountId, account.generation, range) as Promise<any>,
-      manager.read(account.accountId, account.generation, range) as Promise<any>
+      manager.read(account.accountId, account.generation, range) as Promise<any>,
+      (async () => {
+        controller.abort()
+        await expect(cancelled).rejects.toMatchObject({ code: 'cancelled' })
+      })()
     ])
 
     expect(refreshCount).toBe(1)
@@ -324,14 +330,30 @@ describe('Google reliability hardening (retries, concurrency, token cache, 401 r
       safeStorage
     })
 
-    await expect(manager.write(account.accountId, account.generation, {
+    const send = () => manager.write(account.accountId, account.generation, {
       action: 'send-email',
       operationId: '00000000-0000-4000-8000-2222222222bb',
       sourceId: 's:mail-legacy',
       to: ['info@example.test'],
       subject: 'Legacy check',
       body: 'Hello'
-    })).rejects.toMatchObject({ code: 'reconnect' })
+    })
+    const original = store.getItem('connections')!
+    const saved = JSON.parse(original)
+    saved.sources[0].writable = false
+    store.setItem('connections', JSON.stringify(saved))
+    await expect(send()).rejects.toMatchObject({ code: 'denied' })
+    saved.sources[0].writable = true
+
+    for (const scopes of [[], null, 'https://www.googleapis.com/auth/gmail.send']) {
+      saved.accounts[0].credentials['email-calendar'].scopes = scopes
+      store.setItem('connections', JSON.stringify(saved))
+      await expect(send()).rejects.toMatchObject({ code: 'reconnect' })
+    }
+
+    expect(fetchImpl).not.toHaveBeenCalled()
+    store.setItem('connections', original)
+    await expect(send()).rejects.toMatchObject({ code: 'reconnect' })
 
     // Reached the send endpoint (legacy scopes defaulted properly) and honestly transitioned state to reconnect.
     expect(vi.mocked(fetchImpl).mock.calls.some(([url]) => String(url).includes('/messages/send'))).toBe(true)

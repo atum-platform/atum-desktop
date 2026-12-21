@@ -28,7 +28,13 @@ export async function startLocalBrain({ root, binary, binarySha256, forbidUnder 
     readyResolve = resolve;
     readyReject = reject;
   });
-  const exited = new Promise((resolve) => child.on('exit', (code, signal) => resolve({ code, signal })));
+  const exited = new Promise((resolve) => {
+    child.once('exit', (code, signal) => resolve({ code, signal }));
+    child.on('error', (error) => {
+      readyReject(error);
+      if (!child.pid) resolve({ code: null, signal: null });
+    });
+  });
   exited.then((exit) => readyReject(Object.assign(new Error(`local brain exited before it was ready (${JSON.stringify(exit)}): ${logs.join('').slice(-2000)}`), { exit })));
   const peer = new JsonRpcPeer({
     input: child.stdout,
@@ -38,13 +44,14 @@ export async function startLocalBrain({ root, binary, binarySha256, forbidUnder 
       if (method === 'brain.failed') readyReject(Object.assign(new Error(`${params.code}: ${params.message}`), { code: params.code }));
     },
   });
+  peer.whenClosed().then(() => readyReject(new Error('local brain exited before it was ready (transport closed)')));
   const timer = setTimeout(() => readyReject(new Error('the local brain did not become ready in time')), timeoutMs);
   let readyInfo;
   try {
     readyInfo = await ready;
   } catch (error) {
     peer.close();
-    if (child.exitCode === null && child.signalCode === null) {
+    if (child.pid && child.exitCode === null && child.signalCode === null) {
       try {
         child.kill('SIGTERM');
       } catch {
@@ -58,7 +65,9 @@ export async function startLocalBrain({ root, binary, binarySha256, forbidUnder 
         }
       }, 2_000);
       killer.unref?.();
-      await Promise.race([exited, new Promise((resolve) => setTimeout(resolve, 2_500))]);
+      let deadline;
+      await Promise.race([exited, new Promise((resolve) => { deadline = setTimeout(resolve, 2_500); })]);
+      clearTimeout(deadline);
       clearTimeout(killer);
     }
     throw error;

@@ -10,6 +10,7 @@ import { assertNotSynced, knownSyncRoots, layout, syncedFolderReason } from '../
 import { recoverInterrupted } from '../src/recovery.mjs';
 import { backupEntries, LocalBrain } from '../src/service.mjs';
 import { GbrainServer, GbrainToolError, provision } from '../src/gbrain.mjs';
+import { startLocalBrain } from '../src/client.mjs';
 import { JsonRpcPeer, ERRORS } from '../src/jsonrpc.mjs';
 import { EventEmitter } from 'node:events';
 import { corpus, withdrawal } from './fixtures/corpus.mjs';
@@ -222,6 +223,8 @@ if (args[0] === 'init') {
     const msg = JSON.parse(line);
     if (msg.method === 'initialize') {
       process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: '2025-06-18', serverInfo: { name: 'fake-gbrain', version: '0.60.843' } } }) + '\\n');
+    } else if (msg.method === 'tools/call' && msg.params.name === 'close-pipe') {
+      process.stdout.end();
     } else if (msg.method === 'tools/call') {
       process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { content: [{ type: 'text', text: JSON.stringify({ ok: true }) }] } }) + '\\n');
     }
@@ -387,6 +390,21 @@ test('compaction purges the delta on the builder and gates the swapped engine on
     for (const [, tool, slug, purge] of calls) assert.deepEqual([tool, slug, purge], ['delete_page', calls[0][2], true]);
   } finally {
     await brain.stop();
+    removeRoot(root);
+  }
+});
+
+test('a failed service spawn rejects and an engine losing stdout is reaped', async () => {
+  const root = tempRoot();
+  const { paths, fakeBin } = fakeGbrain(root);
+  const server = new GbrainServer({ binary: fakeBin, paths });
+  try {
+    await assert.rejects(startLocalBrain({ root, node: join(root, 'missing-node') }), { code: 'ENOENT' });
+    await server.start();
+    await assert.rejects(server.call('close-pipe', {}, { timeoutMs: 3000 }), { code: ERRORS.closed });
+    assert.ok(await waitFor(() => !server.running, { timeoutMs: 3000 }));
+  } finally {
+    await server.stop();
     removeRoot(root);
   }
 });

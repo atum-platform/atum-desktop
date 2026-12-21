@@ -178,6 +178,7 @@ export class NativeMacSsh {
   private chain: Promise<unknown> = Promise.resolve()
   private timer?: ReturnType<typeof setInterval>
   private heartbeatTimer?: ReturnType<typeof setInterval>
+  private recoveryPending = false
   private heartbeatSeq = 0
   private heartbeatChain: Promise<void> = Promise.resolve()
   private lastOnlineHeartbeatAt = 0
@@ -436,6 +437,13 @@ export class NativeMacSsh {
       void this.sendHeartbeat('sleeping', { record })
     }
   }
+  // Resume, unlock and network events can arrive together while setup is still offline.
+  private recoverTunnel(): void {
+    if (this.recoveryPending) { return }
+    this.recoveryPending = true
+    void this.refresh().finally(() => { this.recoveryPending = false })
+  }
+
   /** `powerMonitor` resume/unlock-screen: clear sleep state and emit immediate verified `'online'` heartbeat or recover failed setup. */
   wake(): void {
     if (this.quitting) {return}
@@ -449,7 +457,7 @@ export class NativeMacSsh {
     if (['connected', 'set_up'].includes(this.view.status)) {
       void this.sendHeartbeat('online')
     } else if (this.view.status === 'error' || this.view.status === 'tunnel_down') {
-      void this.refresh()
+      this.recoverTunnel()
     } else if (wasSleeping) {
       void this.sendHeartbeat('online')
     }
@@ -463,7 +471,7 @@ export class NativeMacSsh {
     if (['connected', 'set_up'].includes(this.view.status)) {
       void this.sendHeartbeat('online')
     } else if (this.view.status === 'error' || this.view.status === 'tunnel_down') {
-      void this.refresh()
+      this.recoverTunnel()
     }
   }
   /** App quit: stop timers and emit best-effort `ssh_heartbeat(offline)` without revoking SSH setup. */

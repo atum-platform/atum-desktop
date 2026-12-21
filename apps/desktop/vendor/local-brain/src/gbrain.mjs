@@ -298,6 +298,11 @@ export class GbrainServer {
     } finally {
       starting = false;
     }
+    // A closed MCP pipe can leave an otherwise live engine holding the datastore.
+    // Reap it so the normal exit handler can restart it through the replay gate.
+    this.#peer.whenClosed().then(() => {
+      if (this.#child === child && this.running && !child.stdin.writableEnded) return this.stop();
+    }).catch(() => child.kill('SIGKILL'));
     this.#peer.notify('notifications/initialized', {});
     this.#cliOwner = new AbortController();
     this.info = { server: init.serverInfo, protocolVersion: init.protocolVersion };
