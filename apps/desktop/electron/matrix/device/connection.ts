@@ -34,7 +34,7 @@
  */
 import { randomBytes } from 'node:crypto'
 
-import { parseFrame } from '../../../../../packages/device-protocol'
+import { parseEnvelope, parseFrame, parseStrictJson } from '../../../../../packages/device-protocol'
 import { DEVICE_HUB_MAX_PAYLOAD_BYTES, helloSourceStatus, type MacSourceStatus } from '../../../../../packages/device-protocol/messages'
 import { encodeMigrationChunk, type MigrationChunkHeader } from '../../../../../packages/device-protocol/migration-chunk'
 
@@ -1114,11 +1114,27 @@ export class DeviceConnection {
       return this.fail(
         attempt,
         'protocol',
-        `not a controller envelope (${typeof type === 'string' ? type.slice(0, 32) : 'no type'})`
+        'not a controller envelope'
       )
     }
 
-    if (type.startsWith('Workspace') || type.startsWith('Migration') || type.startsWith('ChatGptRelay') ||
+    if (type.startsWith('apple_mac.')) {
+      if (!attempt.applePimOffered || Buffer.byteLength(raw, 'utf8') > 40_960 + DEVICE_ENVELOPE_HEADROOM_BYTES) {return}
+      try {parseStrictJson(raw)} catch {return}
+    }
+
+    if (type === 'Ready' && 'applePimProtocol' in body) {
+      if (!attempt.applePimOffered || body.applePimProtocol !== 1) {
+        return this.fail(attempt, 'protocol', 'Apple PIM was not offered')
+      }
+      // Validate the legacy core separately. Verify the signature over the untouched envelope.
+      try {
+        parseStrictJson(raw)
+        const core = { ...body }
+        delete core.applePimProtocol
+        parseEnvelope({ ...envelope, body: core }, 'controller_to_device')
+      } catch {return this.fail(attempt, 'protocol', 'invalid extension frame')}
+    } else if (type.startsWith('Workspace') || type.startsWith('Migration') || type.startsWith('ChatGptRelay') ||
       (type === 'Ready' && ((body as Record<string, unknown>).workspaceProtocol !== undefined || (body as Record<string, unknown>).sourceProtocol !== undefined))) {
       try {parseFrame(raw, 'controller_to_device')} catch {return this.fail(attempt, 'protocol', 'invalid extension frame')}
     }

@@ -485,7 +485,7 @@ export function buildReceiptMetadata(input: {
     out.effect_id = input.effect_id
   }
 
-  if (typeof input.count === 'number' && Number.isSafeInteger(input.count) && input.count >= 0 && input.count <= 10_000) {
+  if (typeof input.count === 'number' && Number.isSafeInteger(input.count) && input.count >= 0 && input.count <= 100) {
     out.count = input.count
   }
 

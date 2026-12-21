@@ -1,4 +1,5 @@
-import { existsSync, readFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { readFileSync } from 'node:fs'
 import path from 'node:path'
 
 import { describe, expect, it } from 'vitest'
@@ -60,6 +61,8 @@ describe('atum.apple-mac/1 contract snapshot & primitives', () => {
   it('matches pinned contract snapshot and closed vocabularies', () => {
     const pinned = readFileSync(path.join(SNAPSHOT_DIR, 'PINNED-SHA256'), 'utf8').trim()
     expect(pinned).toBe(APPLE_MAC_PINNED_SHA256)
+    expect(createHash('sha256').update(readFileSync(path.join(SNAPSHOT_DIR, 'contract.json'))).digest('hex'))
+      .toBe('c144aee49b2e071896fcf58568045dc0e1558f17324c4a172817ebbf0e1b52d7')
 
     const contract = JSON.parse(readFileSync(path.join(SNAPSHOT_DIR, 'contract.json'), 'utf8')) as {
       operations: Record<string, unknown>
@@ -183,21 +186,31 @@ describe('atum.apple-mac/1 contract snapshot & primitives', () => {
     }
   })
 
-  it('verifies all 418 frozen spec fixtures when ATUM_APPLE_MAC_SPEC_DIR is provided', () => {
-    if (!SPEC_DIR || !existsSync(path.join(SPEC_DIR, 'contract.json'))) {
-      return
-    }
-
-    const specContract = JSON.parse(readFileSync(path.join(SPEC_DIR, 'contract.json'), 'utf8')) as {
+  it.runIf(Boolean(SPEC_DIR))('verifies all 418 frozen spec fixtures when ATUM_APPLE_MAC_SPEC_DIR is provided', () => {
+    const specContract = JSON.parse(readFileSync(path.join(SPEC_DIR!, 'contract.json'), 'utf8')) as {
       fixtures: FixtureEntry[]
+      pack_files: string[]
     }
 
+    const digest = createHash('sha256')
+
+    for (const file of specContract.pack_files) {
+      const data = readFileSync(path.join(SPEC_DIR!, file))
+      const nameSize = Buffer.alloc(4)
+      const dataSize = Buffer.alloc(8)
+      nameSize.writeUInt32BE(Buffer.byteLength(file))
+      dataSize.writeBigUInt64BE(BigInt(data.length))
+      digest.update(nameSize).update(file).update(dataSize).update(data)
+    }
+
+    expect(digest.digest('hex')).toBe(APPLE_MAC_PINNED_SHA256)
+    expect(readFileSync(path.join(SPEC_DIR!, 'contract.json'))).toEqual(readFileSync(path.join(SNAPSHOT_DIR, 'contract.json')))
     expect(specContract.fixtures.length).toBe(418)
 
     let checked = 0
 
     for (const entry of specContract.fixtures) {
-      const fullPath = path.join(SPEC_DIR, entry.file)
+      const fullPath = path.join(SPEC_DIR!, entry.file)
       const body = parseStrictAppleMacJson(readFileSync(fullPath))
 
       if (entry.message) {
@@ -237,6 +250,19 @@ describe('atum.apple-mac/1 contract snapshot & primitives', () => {
 
 function verifyDecisionVector(message: string, body: Record<string, unknown>, file: string): void {
   switch (message) {
+    case 'vector.taint-framing': {
+      const dirty = body.status === 'ok' && body.op !== 'status'
+      expect(body.marks_turn_dirty, file).toBe(dirty)
+      expect(body.framing_banner, file).toBe(dirty ? APPLE_MAC_TAINT_BANNER : null)
+      break
+    }
+
+    case 'vector.success': {
+      expect(validateAppleMacRequest(body.request).ok, file).toBe(true)
+      expect(validateAppleMacResponse(body.response).ok, file).toBe(true)
+      break
+    }
+
     case 'vector.gate': {
       const result = evaluateGate(body.facts as GateFacts)
       expect(result.verdict, file).toBe(body.verdict)

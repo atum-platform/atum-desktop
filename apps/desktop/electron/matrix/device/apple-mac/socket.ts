@@ -10,13 +10,14 @@
  * - Bounded NDJSON message framing (`request_max_bytes = 40,960`).
  */
 import { spawn } from 'node:child_process'
-import { chmodSync, existsSync, lstatSync, mkdirSync, unlinkSync } from 'node:fs'
+import { chmodSync, closeSync, constants, fchmodSync, fstatSync, lstatSync, mkdirSync, openSync, unlinkSync } from 'node:fs'
 import net from 'node:net'
 import os from 'node:os'
 import path from 'node:path'
 
 import { APPLE_MAC_PARAMS } from './contract'
 import type { AppleMacBridge } from './gate'
+import { parseStrictAppleMacJson } from './validator'
 
 export type PeerUidVerifier = (socket: net.Socket) => Promise<number | null>
 
@@ -137,24 +138,40 @@ export class AppleMacSocketServer {
     const dir = path.dirname(this.socketPath)
     mkdirSync(dir, { recursive: true, mode: 0o700 })
 
+    const fd = openSync(dir, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW)
+
     try {
-      chmodSync(dir, 0o700)
-    } catch {
-      // Best effort.
+      if (fstatSync(fd).uid !== process.getuid?.()) {throw new Error('apple_pim_directory_owner')}
+      fchmodSync(fd, 0o700)
+    } finally {
+      closeSync(fd)
     }
 
-    if (existsSync(this.socketPath)) {
-      const stat = lstatSync(this.socketPath)
+    const stat = lstatSync(this.socketPath, { throwIfNoEntry: false })
 
-      if (!stat.isSocket()) {
+    if (stat) {
+      if (!stat.isSocket() || stat.uid !== process.getuid?.()) {
         throw new Error('apple_pim_socket_path_not_socket')
+      }
+
+      // Only remove a stale socket. A second instance must not steal a live listener.
+      const stale = await new Promise<boolean>(resolve => {
+        const probe = net.createConnection(this.socketPath)
+        probe.once('connect', () => {probe.destroy(); resolve(false)})
+        probe.once('error', err => resolve((err as NodeJS.ErrnoException).code === 'ECONNREFUSED'))
+      })
+      const current = lstatSync(this.socketPath)
+
+      if (!stale || !current.isSocket() || current.dev !== stat.dev || current.ino !== stat.ino) {
+        throw new Error('apple_pim_socket_busy')
       }
 
       unlinkSync(this.socketPath)
     }
 
     const server = net.createServer(socket => {
-      void this.handleConnection(socket)
+      socket.on('error', () => socket.destroy())
+      void this.handleConnection(socket).catch(() => socket.destroy())
     })
 
     await new Promise<void>((resolve, reject) => {
@@ -163,9 +180,16 @@ export class AppleMacSocketServer {
         server.off('error', reject)
 
         try {
+          const bound = lstatSync(this.socketPath)
+
+          if (!bound.isSocket() || bound.uid !== process.getuid?.()) {throw new Error('apple_pim_socket_owner')}
           chmodSync(this.socketPath, 0o600)
-        } catch {
-          // Best effort.
+          if ((lstatSync(this.socketPath).mode & 0o777) !== 0o600) {throw new Error('apple_pim_socket_mode')}
+        } catch (error) {
+          server.close()
+          reject(error)
+
+          return
         }
 
         resolve()
@@ -193,16 +217,6 @@ export class AppleMacSocketServer {
       await new Promise<void>(resolve => {
         server.close(() => resolve())
       })
-    }
-
-    if (existsSync(this.socketPath)) {
-      try {
-        if (lstatSync(this.socketPath).isSocket()) {
-          unlinkSync(this.socketPath)
-        }
-      } catch {
-        // Best effort.
-      }
     }
   }
 
@@ -253,33 +267,20 @@ export class AppleMacSocketServer {
     }
 
     const processLine = async (lineBuf: Buffer) => {
-      const trimmed = lineBuf.toString('utf8').trim()
+      if (!lineBuf.length) {return}
 
-      if (!trimmed) {
-        return
-      }
+      let parsed: unknown
 
-      if (Buffer.byteLength(trimmed, 'utf8') > APPLE_MAC_PARAMS.request_max_bytes) {
+      try {
+        parsed = parseStrictAppleMacJson(lineBuf)
+      } catch {
         socket.destroy()
 
         return
       }
 
-      // Distinguish `apple_mac.cancel` ({v, id} without `op`) from `apple_mac.request`.
-      let isCancel = false
-
-      try {
-        const peek = JSON.parse(trimmed) as Record<string, unknown>
-
-        if (peek && typeof peek === 'object' && !Array.isArray(peek) && !('op' in peek) && 'id' in peek) {
-          isCancel = true
-        }
-      } catch {
-        // Malformed JSON falls through to gate drop.
-      }
-
-      if (isCancel) {
-        this.options.bridge.handleCancel(trimmed, {
+      if (parsed && typeof parsed === 'object' && !('op' in parsed) && 'id' in parsed) {
+        this.options.bridge.handleCancel(parsed, {
           channelAuthenticated: true,
           transport: 'aqua_socket'
         })
@@ -287,7 +288,7 @@ export class AppleMacSocketServer {
         return
       }
 
-      const response = await this.options.bridge.handleRequest(trimmed, {
+      const response = await this.options.bridge.handleRequest(parsed, {
         channelAuthenticated: true,
         transport: 'aqua_socket',
         onProgress: progress => writeJson(progress)
@@ -301,27 +302,22 @@ export class AppleMacSocketServer {
     socket.on('data', (chunk: Buffer) => {
       buffered = Buffer.concat([buffered, chunk])
 
-      if (buffered.byteLength > APPLE_MAC_PARAMS.request_max_bytes + 1) {
-        socket.destroy()
-
-        return
-      }
-
       for (;;) {
         const newline = buffered.indexOf(0x0a)
 
-        if (newline < 0) {
-          break
+        if ((newline < 0 ? buffered.byteLength : newline) > APPLE_MAC_PARAMS.request_max_bytes) {
+          socket.destroy()
+
+          return
         }
+
+        if (newline < 0) {break}
 
         const line = buffered.subarray(0, newline)
         buffered = buffered.subarray(newline + 1)
-        void processLine(line)
+        void processLine(line).catch(() => socket.destroy())
+        if (socket.destroyed) {break}
       }
-    })
-
-    socket.on('error', () => {
-      socket.destroy()
     })
 
     socket.resume()

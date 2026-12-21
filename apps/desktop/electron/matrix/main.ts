@@ -660,7 +660,8 @@ import {
   defaultApplePimSocketPath,
   defaultClosedStatus,
   registerMatrixAppleMacIpc,
-  resolveAppleBridgeBinary
+  resolveAppleBridgeBinary,
+  runAtumAppleBridge
 } from './device/apple-mac'
 import {
   type DeviceLaunch,
@@ -3124,6 +3125,7 @@ async function matrixAgentWorkspaceLabel(agentPrincipal: string): Promise<string
 let activeAppleMac:
   | {
       readonly ownerKey: string
+      readonly generation: number
       readonly settings: AppleMacSettingsStore
       readonly ledger: AppleMacWriteLedger
       readonly backend: ReturnType<typeof createSwiftAppleMacBackend>
@@ -3133,7 +3135,7 @@ let activeAppleMac:
   | undefined
 
 function appleMacBinaryPath(): string | null {
-  if (process.platform !== 'darwin') {
+  if (process.platform !== 'darwin' || Number.parseInt(process.getSystemVersion(), 10) < 14) {
     return null
   }
 
@@ -3143,16 +3145,25 @@ function appleMacBinaryPath(): string | null {
   })
 }
 
-function getAppleMacRuntime() {
-  const ownerKey = account?.appScope()?.accountKey ?? account?.identity()?.userId ?? 'local'
+let appleSocketLifecycle = Promise.resolve()
 
-  if (activeAppleMac && activeAppleMac.ownerKey === ownerKey) {
+function retireAppleMacRuntime() {
+  const previous = activeAppleMac
+  activeAppleMac = undefined
+  previous?.bridge.cancelAll()
+  appleSocketLifecycle = appleSocketLifecycle.then(() => previous?.socket?.stop()).catch(() => {})
+}
+
+function getAppleMacRuntime() {
+  const scope = account?.appScope()
+  if (!scope || closing || account.sessionEnded() || account.signOutPending()) {throw Error('apple_session_ended')}
+  const { accountKey: ownerKey, generation } = scope
+
+  if (activeAppleMac && activeAppleMac.ownerKey === ownerKey && activeAppleMac.generation === generation) {
     return activeAppleMac
   }
 
-  if (activeAppleMac?.socket) {
-    void activeAppleMac.socket.stop().catch(() => {})
-  }
+  retireAppleMacRuntime()
 
   const appleMacDir = path.join(app.getPath('userData'), 'device', 'apple-mac')
   const settings = new AppleMacSettingsStore({ directory: appleMacDir, ownerId: ownerKey })
@@ -3171,22 +3182,14 @@ function getAppleMacRuntime() {
     },
     dialog: {
       show: async (content, signal) => {
-        const box = {
-          type: 'question' as const,
-          title: content.title,
-          message: content.message,
-          detail: content.detail,
-          buttons: [content.approveLabel, content.cancelLabel],
-          defaultId: 0,
-          cancelId: 1,
-          noLink: true,
-          signal
-        }
+        const binaryPath = appleMacBinaryPath()
+        if (!binaryPath) {return { approved: false }}
 
-        const answer =
-          ui && !ui.isDestroyed() ? await dialog.showMessageBox(ui, box) : await dialog.showMessageBox(box)
+        const answer = await runAtumAppleBridge({
+          binaryPath, payload: { op: 'confirm', args: { ...content } }, timeoutMs: 90_000, signal
+        })
 
-        return { approved: answer.response === 0, cancelled: answer.response !== 0 }
+        return { approved: answer.ok === true && answer.approved === true }
       }
     }
   })
@@ -3196,6 +3199,8 @@ function getAppleMacRuntime() {
     ledger,
     backend,
     confirm,
+    isCurrent: () => activeAppleMac?.settings === settings && !closing && !account.sessionEnded() &&
+      !account.signOutPending() && account.appScope()?.accountKey === ownerKey && account.appScope()?.generation === generation,
     deviceId: () => deviceIdentity?.enrollment()?.deviceServiceId
   })
 
@@ -3207,10 +3212,10 @@ function getAppleMacRuntime() {
       socketPath: defaultApplePimSocketPath(app.getPath('home')),
       verifyPeerUid: createNativePeerUidVerifier(appleMacBinaryPath)
     })
-    void socket.start().catch(() => {})
+    appleSocketLifecycle = appleSocketLifecycle.then(() => socket?.start()).catch(() => {})
   }
 
-  activeAppleMac = { ownerKey, settings, ledger, backend, bridge, socket }
+  activeAppleMac = { ownerKey, generation, settings, ledger, backend, bridge, socket }
 
   return activeAppleMac
 }
@@ -3323,13 +3328,14 @@ function buildDeviceRuntime(): DeviceRuntime {
       request: (payload, context, readSignal) => macSourcesService().request(payload, context, readSignal)
     }).request(args, grant, signal),
     applePim: {
+      cancelAll: () => activeAppleMac?.bridge.cancelAll(),
       handleRequest: async (body, context) =>
         (await getAppleMacRuntime().bridge.handleRequest(body, {
           channelAuthenticated: context.channelAuthenticated,
           transport: context.transport,
           ...(context.onProgress ? { onProgress: progress => context.onProgress!({ ...progress }) } : {})
         })) as unknown as Record<string, unknown> | null,
-      handleCancel: (body, context) => getAppleMacRuntime().bridge.handleCancel(body, context)
+      handleCancel: (body, context) => activeAppleMac?.bridge.handleCancel(body, context) ?? false
     },
     platform: process.platform,
     userData: app.getPath('userData'),
@@ -8086,6 +8092,11 @@ function publish(next: MatrixSnapshot) {
   })
 
   if (effectPlan.activateScope) {
+    if (activeScope && appleMacBinaryPath() && !account.sessionEnded() && !account.signOutPending()) {
+      getAppleMacRuntime()
+    } else {
+      retireAppleMacRuntime()
+    }
     syncLocalBrain(next.identity)
     wallet?.activate(activeScope)
     checkout?.activate(activeScope)
@@ -29368,7 +29379,7 @@ if (stagedRecovery === 'exiting') {
     callWindow.hold('quitting')
     workspaceStartup?.stop()
     rosterSnapshotCache?.flush()
-    void activeAppleMac?.socket?.stop().catch(() => {})
+    retireAppleMacRuntime()
   })
   app.on(
     'before-quit',

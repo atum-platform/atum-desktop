@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { existsSync, mkdtempSync, rmSync, statSync } from 'node:fs'
+import { existsSync, mkdtempSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import net from 'node:net'
 import os from 'node:os'
 import path from 'node:path'
@@ -58,6 +58,19 @@ afterEach(() => {
 })
 
 describe('AppleMacSettingsStore & AppleMacWriteLedger', () => {
+  it('serializes overlapping owner generations and fails closed on unreadable records', async () => {
+    const options = { directory: makeTempDir(), ownerId: 'owner' }
+    const ledgers = [new AppleMacWriteLedger(options), new AppleMacWriteLedger(options)]
+    await Promise.all(ledgers.map(ledger => ledger.size()))
+    const input = { effect_id: makeUuidV4(), op: 'reminders.complete' as const, owner_turn_id: 'turn', args: { id: 'r' } }
+    const duplicate = await Promise.all(ledgers.map(ledger => ledger.begin(input)))
+    expect(duplicate.map(result => result.decision)).toEqual(['proceed', 'outcome_unknown'])
+    const rest = await Promise.all([0, 1, 0].map(index => ledgers[index]!.begin({ ...input, effect_id: makeUuidV4() })))
+    expect(rest.map(result => result.decision)).toEqual(['proceed', 'proceed', 'limit_reached'])
+    writeFileSync(ledgers[0]!.path(), '{')
+    await expect(new AppleMacWriteLedger(options).begin(input)).rejects.toThrow()
+  })
+
   it('defaults all 5 sources strictly OFF and persists with 0600 permissions', () => {
     const dir = makeTempDir()
     const store = new AppleMacSettingsStore({ directory: dir, ownerId: 'owner-a' })
@@ -164,6 +177,101 @@ describe('AppleMacSettingsStore & AppleMacWriteLedger', () => {
 })
 
 describe('AppleMacBridge gate, OD-2 confirmation, release recheck, recorded-write honesty, and cancel', () => {
+  const context = { channelAuthenticated: true, transport: 'device_hub' } as const
+  const draft = () => ({
+    v: 1, id: makeUuidV4(), effect_id: makeUuidV4(), op: 'mail.create_draft',
+    owner_turn_id: 'turn', expires_at: Date.now() + 60_000,
+    args: { to: ['hello@example.com'], subject: 'test', body: 'a'.repeat(32_760) + 'tail', external_content_read_in_turn: false }
+  })
+
+  it('stops during admission or the final probe without dispatch, and sees withdrawal during a probe', async () => {
+    for (const at of ['admission', 'save', 'withdrawal', 'locked']) {
+      const options = { directory: makeTempDir(), ownerId: 'owner' }
+      const settings = new AppleMacSettingsStore(options)
+      settings.setEnabled('mail', true)
+      const request = draft()
+      const execute = vi.fn()
+      let calls = 0
+      const bridge = new AppleMacBridge({
+        settings, ledger: new AppleMacWriteLedger(options),
+        backend: {
+          execute,
+          status: async () => {
+            calls++
+            if (calls === 2 && at === 'withdrawal') {settings.setEnabled('mail', false)}
+            if (calls === 2 && at === 'save') {bridge.handleCancel({ v: 1, id: request.id }, context)}
+
+            return defaultReadyStatus({ screen_locked: calls === 2 && at === 'locked' })
+          }
+        }
+      })
+      const response = bridge.handleRequest(request, context)
+      if (at === 'admission') {expect(bridge.handleCancel({ v: 1, id: request.id }, context)).toBe(true)}
+      expect((await response)?.status).toBe(at === 'withdrawal' ? 'source_off' : at === 'locked' ? 'mac_locked' : 'cancelled')
+      expect(execute).not.toHaveBeenCalled()
+    }
+  })
+
+  it('binds the whole body to approval and suppresses a saved echo if access is withdrawn', async () => {
+    const options = { directory: makeTempDir(), ownerId: 'owner' }
+    const settings = new AppleMacSettingsStore(options)
+    settings.setEnabled('mail', true)
+    const request = draft()
+    request.args.external_content_read_in_turn = true
+    const execute = vi.fn(async () => {
+      settings.setEnabled('mail', false)
+
+      return { ok: true, result: { id: 'draft', confirmed: true, preview: {
+        to: request.args.to, subject: 'test', body: request.args.body, body_bytes: request.args.body.length, sent: false
+      } } }
+    })
+    const bridge = new AppleMacBridge({
+      settings, ledger: new AppleMacWriteLedger(options),
+      backend: { status: async () => defaultReadyStatus(), execute },
+      confirm: async preview => {
+        expect(formatAppleMacConfirmDialog(preview).detail).toContain(request.args.body)
+
+        return 'approved'
+      }
+    })
+    const first = await bridge.handleRequest(request, context)
+    expect(first?.status).toBe('outcome_unknown')
+    expect(first).not.toHaveProperty('result')
+    settings.setEnabled('mail', true)
+    expect((await bridge.handleRequest({ ...request, id: makeUuidV4() }, context))?.status).toBe('outcome_unknown')
+    expect(execute).toHaveBeenCalledTimes(1)
+  })
+
+  it('expires an unresponsive dialog and bounds Stop after dispatch without a retry', async () => {
+    vi.useFakeTimers()
+    try {
+      const confirm = createAppleMacConfirmHandler({ isScreenLocked: () => false, dialog: { show: () => new Promise(() => {}) } })
+      const prompt = confirm({ op: 'mail.create_draft', effect_id: makeUuidV4(), destination_name: 'Drafts',
+        destination_class: 'mail_draft', reason: 'external_content' }, { timeoutMs: 90_000, signal: new AbortController().signal })
+      await vi.advanceTimersByTimeAsync(90_000)
+      expect(await prompt).toBe('timeout')
+      const options = { directory: makeTempDir(), ownerId: 'owner' }
+      const settings = new AppleMacSettingsStore(options)
+      settings.setEnabled('mail', true)
+      const request = draft()
+      const execute = vi.fn(() => new Promise<never>(() => {}))
+      const bridge = new AppleMacBridge({
+        settings, ledger: new AppleMacWriteLedger(options),
+        backend: { status: async () => defaultReadyStatus(), execute }
+      })
+      const response = bridge.handleRequest(request, context)
+      await vi.advanceTimersByTimeAsync(1)
+      expect(execute).toHaveBeenCalledOnce()
+      bridge.handleCancel({ v: 1, id: request.id }, context)
+      await vi.advanceTimersByTimeAsync(15_000)
+      expect((await response)?.status).toBe('outcome_unknown')
+      expect((await bridge.handleRequest({ ...request, id: makeUuidV4() }, context))?.status).toBe('outcome_unknown')
+      expect(execute).toHaveBeenCalledOnce()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('enforces default-OFF, release recheck, OD-2 confirmation, replay recheck, and P0-1 receipts', async () => {
     const dir = makeTempDir()
     const now = 1_797_818_400_000
@@ -456,6 +564,22 @@ describe('AppleMacBridge gate, OD-2 confirmation, release recheck, recorded-writ
 describe('Compiled Swift helper, 0600 Aqua Unix socket UID fencing, Seatbelt deny, Device Hub, and IPC', () => {
   const compiledHelper = path.resolve(__dirname, '../../../../dist/atum-apple-bridge')
 
+  it.skipIf(process.platform === 'win32')('refuses symlinked socket directories and socket paths', async () => {
+    const dir = makeTempDir()
+    const target = makeTempDir()
+    const options = { directory: dir, ownerId: 'owner' }
+    const bridge = new AppleMacBridge({
+      settings: new AppleMacSettingsStore(options), ledger: new AppleMacWriteLedger(options),
+      backend: { status: async () => defaultReadyStatus(), execute: vi.fn() }
+    })
+    const link = path.join(dir, 'link')
+    symlinkSync(target, link)
+    for (const socketPath of [link, path.join(link, 'listener')]) {
+      const server = new AppleMacSocketServer({ bridge, socketPath, verifyPeerUid: async () => null })
+      await expect(server.start()).rejects.toThrow()
+    }
+  })
+
   it('invokes compiled Swift atum-apple-bridge binary for status and rejects forbidden ops', async () => {
     if (process.platform !== 'darwin' || !existsSync(compiledHelper)) {
       return
@@ -599,6 +723,9 @@ describe('Compiled Swift helper, 0600 Aqua Unix socket UID fencing, Seatbelt den
       relax: []
     })
     expect(profile).toContain('(deny process-exec* (regex #"/atum-apple-bridge$"))')
+    expect(profile).toContain('(deny network-outbound (remote unix-socket (path-literal "/tmp/fixture-home/.atum/apple-pim.sock")))')
+    expect(profile).toContain('(deny file-read* file-write* (subpath "/tmp/fixture-home/.atum"))')
+    expect(profile).toContain('(deny file-read* file-write* (subpath "/tmp/fixture-home/Library/Application Support/Atum"))')
   })
 
   it('routes apple_mac.request and apple_mac.cancel on DeviceService and sends apple_mac.response', async () => {

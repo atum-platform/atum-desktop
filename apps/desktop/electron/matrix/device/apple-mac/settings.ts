@@ -95,7 +95,7 @@ export class AppleMacSettingsStore {
     }
 
     const tmpPath = `${this.filePath}.tmp-${process.pid}-${Math.random().toString(16).slice(2)}`
-    writeFileSync(tmpPath, JSON.stringify(payload), { encoding: 'utf8', mode: 0o600 })
+    writeFileSync(tmpPath, JSON.stringify(payload), { encoding: 'utf8', mode: 0o600, flag: 'wx', flush: true })
 
     try {
       chmodSync(tmpPath, 0o600)
@@ -130,7 +130,12 @@ export class AppleMacSettingsStore {
 
     if (this.state[source] !== normalized) {
       this.state = { ...this.state, [source]: normalized }
-      this.persist()
+      try {
+        this.persist()
+      } catch (error) {
+        this.state = { ...this.state, [source]: false }
+        throw error
+      }
       const snap = this.snapshot()
 
       for (const listener of [...this.listeners]) {

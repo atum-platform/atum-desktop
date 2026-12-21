@@ -2,6 +2,7 @@
  * Strict schema, forbidden-field, invariant, and state-machine validator for `atum.apple-mac/1`.
  * Driven directly by the frozen contract snapshot at `apps/desktop/contracts/apple-mac-v1/contract.json`.
  */
+import { parseStrictJson } from '../../../../../../packages/device-protocol/strict-json'
 import contractJson from '../../../../contracts/apple-mac-v1/contract.json'
 
 import {
@@ -138,214 +139,11 @@ export function parseStrictAppleMacJson(input: string | Buffer): unknown {
     text = input
   }
 
-  let index = 0
-  const fail = (message: string): never => {
-    throw new StrictAppleMacJsonError(message)
+  try {
+    return parseStrictJson(text)
+  } catch {
+    throw new StrictAppleMacJsonError('invalid JSON')
   }
-
-  const skipWhitespace = () => {
-    while (index < text.length && ' \t\n\r'.includes(text[index]!)) {
-      index += 1
-    }
-  }
-
-  const expect = (literal: string) => {
-    if (text.slice(index, index + literal.length) !== literal) {
-      fail(`invalid JSON at ${index}`)
-    }
-
-    index += literal.length
-  }
-
-  const readString = (): string => {
-    expect('"')
-    let out = ''
-
-    for (;;) {
-      if (index >= text.length) {
-        fail('unterminated string')
-      }
-
-      const char = text[index]!
-
-      if (char === '"') {
-        index += 1
-
-        return out
-      }
-
-      if (char === '\\') {
-        const next = text[index + 1]
-        const simple: Record<string, string> = {
-          '"': '"',
-          '\\': '\\',
-          '/': '/',
-          b: '\b',
-          f: '\f',
-          n: '\n',
-          r: '\r',
-          t: '\t'
-        }
-
-        if (next && next in simple) {
-          out += simple[next]!
-          index += 2
-          continue
-        }
-
-        if (next === 'u') {
-          const hex = text.slice(index + 2, index + 6)
-
-          if (!/^[0-9a-fA-F]{4}$/.test(hex)) {
-            fail('invalid unicode escape')
-          }
-
-          out += String.fromCharCode(Number.parseInt(hex, 16))
-          index += 6
-          continue
-        }
-
-        fail('invalid escape')
-      }
-
-      if (char.charCodeAt(0) < 0x20) {
-        fail('control character in string')
-      }
-
-      out += char
-      index += 1
-    }
-  }
-
-  const readNumber = (): number => {
-    const match = /^-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?/.exec(text.slice(index))
-
-    if (!match) {
-      fail(`invalid number at ${index}`)
-    }
-
-    const token = match[0]
-
-    if (/[.eE]/.test(token)) {
-      fail(`non-integer number ${token}`)
-    }
-
-    const value = Number(token)
-
-    if (!Number.isSafeInteger(value)) {
-      fail('integer outside safe range')
-    }
-
-    index += token.length
-
-    return value
-  }
-
-  const readValue = (): unknown => {
-    skipWhitespace()
-    const char = text[index]
-
-    if (char === '{') {
-      index += 1
-      const out: Record<string, unknown> = {}
-      const seen = new Set<string>()
-      skipWhitespace()
-
-      if (text[index] === '}') {
-        index += 1
-
-        return out
-      }
-
-      for (;;) {
-        skipWhitespace()
-        const key = readString()
-
-        if (seen.has(key)) {
-          fail('duplicate object key')
-        }
-
-        seen.add(key)
-        skipWhitespace()
-        expect(':')
-        Object.defineProperty(out, key, {
-          value: readValue(),
-          enumerable: true,
-          writable: true,
-          configurable: true
-        })
-        skipWhitespace()
-
-        if (text[index] === ',') {
-          index += 1
-          continue
-        }
-
-        expect('}')
-
-        return out
-      }
-    }
-
-    if (char === '[') {
-      index += 1
-      const out: unknown[] = []
-      skipWhitespace()
-
-      if (text[index] === ']') {
-        index += 1
-
-        return out
-      }
-
-      for (;;) {
-        out.push(readValue())
-        skipWhitespace()
-
-        if (text[index] === ',') {
-          index += 1
-          continue
-        }
-
-        expect(']')
-
-        return out
-      }
-    }
-
-    if (char === '"') {
-      return readString()
-    }
-
-    if (char === 't') {
-      expect('true')
-
-      return true
-    }
-
-    if (char === 'f') {
-      expect('false')
-
-      return false
-    }
-
-    if (char === 'n') {
-      expect('null')
-
-      return null
-    }
-
-    return readNumber()
-  }
-
-  const result = readValue()
-  skipWhitespace()
-
-  if (index !== text.length) {
-    fail('trailing content')
-  }
-
-  return result
 }
 
 function checkSchema(
@@ -356,6 +154,11 @@ function checkSchema(
   out: AppleMacViolation[]
 ): void {
   if (schema.ref !== undefined) {
+    if ((schema.ref === 'instant' && parseStrictInstantMs(value) === null) ||
+        (schema.ref === 'date' && typeof value === 'string' && parseStrictInstantMs(`${value}T00:00:00Z`) === null)) {
+      out.push({ category: 'bound', path })
+    }
+
     const target = types[schema.ref]
 
     if (!target) {
@@ -407,6 +210,8 @@ function checkSchema(
 
         return
       }
+
+      if (/[\uD800-\uDFFF]/u.test(value)) {out.push({ category: 'type', path })}
 
       const size = codePointLength(value)
 

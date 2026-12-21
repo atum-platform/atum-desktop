@@ -1,7 +1,7 @@
 /**
  * Native OD-2 exact-preview confirmation handler for `atum.apple-mac/1`.
  *
- * Shows exact operation, destination, title/subject, recipients, and body excerpt
+ * Shows exact operation, destination, title/subject, recipients, and full values
  * bound to `effect_id` with a strict `90 s` (`prompt_window_ms`) deadline.
  * Refuses immediately when the screen is locked.
  */
@@ -16,44 +16,23 @@ export interface AppleMacConfirmDialogContent {
 }
 
 export function formatAppleMacConfirmDialog(preview: AppleMacWritePreview): AppleMacConfirmDialogContent {
-  const lines: string[] = [
+  // Encode values individually so an embedded newline cannot forge another field.
+  const lines = [
     `Operation: ${preview.op}`,
-    `Destination: ${preview.destination_name}`
+    `Effect ID: ${preview.effect_id}`,
+    `Destination: ${JSON.stringify(preview.destination_name)}`
   ]
 
-  if (preview.title) {
-    lines.push(`Title: ${preview.title}`)
-  }
+  if (preview.target_id) {lines.push(`Target: ${JSON.stringify(preview.target_id)}`)}
+  if (preview.original_title) {lines.push(`Current title: ${JSON.stringify(preview.original_title)}`)}
 
-  if (preview.subject) {
-    lines.push(`Subject: ${preview.subject}`)
+  for (const [key, value] of Object.entries(preview.values ?? {})) {
+    if (key !== 'external_content_read_in_turn') {lines.push(`${key}: ${JSON.stringify(value)}`)}
   }
-
-  if (preview.to && preview.to.length > 0) {
-    lines.push(`To: ${preview.to.join(', ')}`)
-  }
-
-  if (preview.cc && preview.cc.length > 0) {
-    lines.push(`Cc: ${preview.cc.join(', ')}`)
-  }
-
-  if (preview.start && preview.end) {
-    lines.push(`Time: ${preview.start} -> ${preview.end}`)
-  }
-
-  if (preview.due) {
-    lines.push(`Due: ${preview.due}`)
-  }
-
-  if (preview.body_excerpt) {
-    lines.push(`Preview:\n${preview.body_excerpt}`)
-  }
-
-  lines.push(`Effect ID: ${preview.effect_id}`)
 
   return {
     title: 'Confirm Apple Mac action',
-    message: `Allow assistant to run ${preview.op} in ${preview.destination_name}?`,
+    message: `Allow assistant to run ${preview.op}?`,
     detail: lines.join('\n'),
     approveLabel: 'Allow',
     cancelLabel: 'Cancel'
@@ -76,11 +55,11 @@ export function createAppleMacConfirmHandler(options: {
       return 'cancelled'
     }
 
-    if (await options.isScreenLocked()) {
-      return 'unavailable'
-    }
-
+    const deadline = Date.now() + timeoutMs
     const localAbort = new AbortController()
+    const stopped = new Promise<never>((_, reject) => {
+      localAbort.signal.addEventListener('abort', () => reject(new Error('cancelled')), { once: true })
+    })
     let timedOut = false
     let callerAborted = false
 
@@ -99,14 +78,18 @@ export function createAppleMacConfirmHandler(options: {
     timer.unref?.()
 
     try {
+      if (await Promise.race([Promise.resolve(options.isScreenLocked()), stopped])) {return 'unavailable'}
+      if (signal.aborted) {return 'cancelled'}
+      if (Date.now() >= deadline) {return 'timeout'}
+
       const content = formatAppleMacConfirmDialog(preview)
-      const answer = await options.dialog.show(content, localAbort.signal)
+      const answer = await Promise.race([options.dialog.show(content, localAbort.signal), stopped])
 
       if (callerAborted || signal.aborted) {
         return 'cancelled'
       }
 
-      if (timedOut) {
+      if (timedOut || Date.now() >= deadline) {
         return 'timeout'
       }
 

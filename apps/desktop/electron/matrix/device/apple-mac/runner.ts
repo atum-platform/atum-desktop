@@ -78,7 +78,10 @@ export function runAtumAppleBridge(options: RunAppleBridgeOptions): Promise<Reco
 
     const encoded = Buffer.from(JSON.stringify(options.payload), 'utf8')
 
-    if (encoded.byteLength > APPLE_MAC_PARAMS.request_max_bytes) {
+    // Display-only JSON contains a second level of escaping for the exact preview.
+    const cap = options.payload.op === 'confirm' ? 3 * APPLE_MAC_PARAMS.request_max_bytes : APPLE_MAC_PARAMS.request_max_bytes
+
+    if (encoded.byteLength > cap) {
       reject(new Error('invalid_request'))
 
       return
@@ -128,7 +131,18 @@ export function runAtumAppleBridge(options: RunAppleBridgeOptions): Promise<Reco
       resolve(value)
     }
 
-    const onAbort = () => finishReject(new Error('cancelled'))
+    const onAbort = () => {
+      // For JXA reads and target inspection the Swift process owns the ten-second
+      // watchdog. Keep it alive to reap osascript even after the caller stops.
+      const target = options.payload.target_op ?? options.payload.op
+      if (typeof target === 'string' && /^(notes|mail)\./.test(target)) {
+        reject(new Error('cancelled'))
+
+        return
+      }
+
+      finishReject(new Error('cancelled'))
+    }
     options.signal?.addEventListener('abort', onAbort, { once: true })
 
     const timeoutMs = options.timeoutMs ?? APPLE_MAC_PARAMS.silent_window_ms
@@ -263,6 +277,10 @@ export function createSwiftAppleMacBackend(options: {
         timeoutMs,
         signal
       })
+
+      if (raw.ok === true && (!raw.target_revision || typeof raw.target_revision !== 'string')) {
+        return { ok: false, error: 'stale_revision', not_saved: true }
+      }
 
       return raw as unknown as AppleMacBackendPrepareResult
     },

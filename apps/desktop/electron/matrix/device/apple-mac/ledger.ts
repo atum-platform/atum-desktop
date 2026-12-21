@@ -11,7 +11,7 @@
  * `done` and `outcome_unknown` are terminal. Atomic 0600 JSON persistence per owner.
  */
 import { createHash } from 'node:crypto'
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 
 import {
@@ -134,7 +134,7 @@ export class AppleMacWriteLedger {
   private readonly maxEntries: number
   private readonly now: () => number
   private readonly records = new Map<string, AppleMacWriteRecord>()
-  private loaded = false
+  private loadedInode?: bigint
   private queue: Promise<unknown> = Promise.resolve()
 
   constructor(private readonly options: AppleMacWriteLedgerOptions) {
@@ -159,51 +159,43 @@ export class AppleMacWriteLedger {
   }
 
   private ensureLoaded(): void {
-    if (this.loaded) {
+    // All mutations run synchronously in the single-instance main process. A
+    // previous account generation may still finish a write after a switch.
+    const stat = statSync(this.filePath, { bigint: true, throwIfNoEntry: false })
+
+    if (!stat) {
+      if (this.records.size) {throw new Error('apple_ledger_missing')}
+
       return
     }
 
-    this.loaded = true
+    if (stat.ino === this.loadedInode) {return}
 
-    if (!existsSync(this.filePath)) {
-      return
+    const parsed = JSON.parse(readFileSync(this.filePath, 'utf8')) as Partial<PersistedLedgerFile>
+
+    if (parsed?.v !== 1 || parsed.owner_id !== this.options.ownerId ||
+        !parsed.records || typeof parsed.records !== 'object' || Array.isArray(parsed.records)) {
+      throw new Error('apple_ledger_invalid')
     }
 
-    try {
-      const raw = readFileSync(this.filePath, 'utf8')
-      const parsed = JSON.parse(raw) as Partial<PersistedLedgerFile>
+    const entries = Object.entries(parsed.records)
 
-      if (parsed?.v !== 1 || parsed.owner_id !== this.options.ownerId || !parsed.records || typeof parsed.records !== 'object') {
-        return
+    for (const [key, entry] of entries) {
+      if (!entry || entry.effect_id !== key || entry.owner_id !== this.options.ownerId ||
+          typeof entry.owner_turn_id !== 'string' || typeof entry.op !== 'string' ||
+          !/^[a-f0-9]{64}$/.test(entry.args_digest) ||
+          !['pending', 'done', 'outcome_unknown'].includes(entry.state)) {
+        throw new Error('apple_ledger_invalid')
       }
-
-      for (const [key, entry] of Object.entries(parsed.records)) {
-        if (
-          entry &&
-          typeof entry === 'object' &&
-          entry.effect_id === key &&
-          entry.owner_id === this.options.ownerId &&
-          typeof entry.owner_turn_id === 'string' &&
-          typeof entry.op === 'string' &&
-          typeof entry.args_digest === 'string' &&
-          (entry.state === 'pending' || entry.state === 'done' || entry.state === 'outcome_unknown')
-        ) {
-          this.records.set(key, entry)
-        }
-      }
-    } catch {
-      // Corrupt file is ignored safely rather than crashing the helper.
     }
+
+    this.records.clear()
+    for (const [key, entry] of entries) {this.records.set(key, entry)}
+    this.loadedInode = stat.ino
   }
 
   private persist(): void {
     mkdirSync(this.options.directory, { recursive: true, mode: 0o700 })
-
-    try {
-      chmodSync(this.options.directory, 0o700)
-    } catch {
-      // Best effort on non-POSIX filesystems.
-    }
 
     const payload: PersistedLedgerFile = {
       v: 1,
@@ -212,21 +204,10 @@ export class AppleMacWriteLedger {
     }
 
     const tmpPath = `${this.filePath}.tmp-${process.pid}-${Math.random().toString(16).slice(2)}`
-    writeFileSync(tmpPath, JSON.stringify(payload), { encoding: 'utf8', mode: 0o600 })
-
-    try {
-      chmodSync(tmpPath, 0o600)
-    } catch {
-      // Best effort.
-    }
-
+    this.loadedInode = undefined
+    writeFileSync(tmpPath, JSON.stringify(payload), { encoding: 'utf8', mode: 0o600, flag: 'wx', flush: true })
     renameSync(tmpPath, this.filePath)
-
-    try {
-      chmodSync(this.filePath, 0o600)
-    } catch {
-      // Best effort.
-    }
+    this.loadedInode = statSync(this.filePath, { bigint: true }).ino
   }
 
   /**

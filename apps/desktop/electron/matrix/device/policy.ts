@@ -44,9 +44,6 @@ export function toolScope(tool: DeviceTool): DeviceCapability {
 
     case 'send_file':
       return 'send_file'
-
-    case 'apple_pim':
-      return 'apple_pim'
   }
 }
 

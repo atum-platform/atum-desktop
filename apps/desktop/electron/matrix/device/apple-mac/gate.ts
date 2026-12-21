@@ -357,7 +357,8 @@ export interface AppleMacWritePreview {
   readonly start?: string
   readonly end?: string
   readonly due?: string
-  readonly body_excerpt?: string
+  readonly values?: Readonly<Record<string, unknown>>
+  readonly original_title?: string
 }
 
 export type AppleMacConfirmOutcome = 'approved' | 'cancelled' | 'timeout' | 'unavailable'
@@ -384,6 +385,8 @@ export interface AppleMacBackendPrepareResult {
   readonly destination_name?: string
   readonly target_id?: string
   readonly target_revision?: string
+  readonly resolved_start?: string
+  readonly resolved_end?: string
   readonly title?: string
   readonly error?: string
   readonly not_saved?: boolean
@@ -419,6 +422,7 @@ export interface AppleMacBridgeOptions {
   readonly now?: () => number
   readonly onReceipt?: (receipt: AppleMacReceiptMetadata) => void
   readonly maxSeenIds?: number
+  readonly isCurrent?: () => boolean
 }
 
 export interface AppleMacDispatchContext {
@@ -435,7 +439,7 @@ interface InflightEntry {
   readonly controller: AbortController
   dispatched: boolean
   cancelled: boolean
-  readonly done: Promise<AppleMacResponseEnvelope>
+  readonly stop: AbortController
 }
 
 /**
@@ -457,8 +461,11 @@ export class AppleMacBridge {
 
   /** Computes effective per-source states by combining default-OFF user switches with native TCC states. */
   async readEffectiveStatus(signal?: AbortSignal): Promise<AppleMacNativeStatus> {
-    const enabled = this.options.settings.snapshot()
     const native = await this.options.backend.status(signal)
+
+    if (this.options.isCurrent?.() === false) {throw new Error('apple_session_ended')}
+
+    const enabled = this.options.settings.snapshot()
 
     return {
       calendar: enabled.calendar ? native.calendar : 'off',
@@ -600,7 +607,7 @@ export class AppleMacBridge {
       return null
     }
 
-    const request = validated.value
+    const request = structuredClone(validated.value)
     const opSpec = APPLE_MAC_OPERATIONS[request.op]
     const source: AppleMacSource | 'none' = opSpec.source ?? 'none'
     const isWrite = isAppleMacWriteOp(request.op)
@@ -657,7 +664,7 @@ export class AppleMacBridge {
 
     // Helper for honesty-for-recorded-writes on steps 5-8 refusal
     const refuseWithRecordedHonesty = async (
-      gateStatus: RecordedWriteFacts['gate_status']
+      gateStatus: RecordedWriteFacts['gate_status'] | 'cancelled'
     ): Promise<AppleMacResponseEnvelope> => {
       if (isWrite && request.effect_id) {
         const lookedUp = await this.options.ledger.lookup({
@@ -665,10 +672,12 @@ export class AppleMacBridge {
           owner_turn_id: request.owner_turn_id,
           op: request.op,
           args: request.args
-        })
+        }).catch(() => null)
+
+        if (!lookedUp) {return finishWith(this.makeRefusal(request, 'outcome_unknown'))}
 
         const honest = evaluateRecordedWrite({
-          gate_status: gateStatus,
+          gate_status: gateStatus === 'cancelled' ? 'unavailable' : gateStatus,
           kind: 'write',
           record: lookedUp.record,
           ...(lookedUp.same_write !== undefined ? { same_write: lookedUp.same_write } : {})
@@ -695,69 +704,6 @@ export class AppleMacBridge {
 
     this.turnCounts.set(request.owner_turn_id, servedForTurn + 1)
 
-    // Probe current native status (awake, screen_locked, TCC + switches)
-    let status: AppleMacNativeStatus
-
-    try {
-      status = await this.readEffectiveStatus()
-    } catch {
-      return refuseWithRecordedHonesty('unavailable')
-    }
-
-    const requiresUnlocked =
-      request.op === 'mail.accounts' ||
-      request.op === 'mail.search' ||
-      request.op === 'mail.read' ||
-      request.op === 'mail.create_draft' ||
-      request.op === 'calendar.update' ||
-      (isWrite && request.args.external_content_read_in_turn === true)
-
-    const sourceState: AppleMacSourceState = source === 'none' ? 'ready' : status[source]
-
-    const verdict = evaluateGate({
-      channel_authenticated: true,
-      parses: true,
-      expires_in_ms: expiresInMs,
-      id_seen: false,
-      served_for_owner_turn: servedForTurn,
-      mac_awake: status.mac_awake,
-      screen_locked: status.screen_locked,
-      requires_unlocked: requiresUnlocked,
-      source,
-      source_state: sourceState
-    })
-
-    if (verdict.verdict === 'drop') {
-      this.emitReceipt({
-        op: request.op,
-        ...(opSpec.source ? { source: opSpec.source } : {}),
-        drop: verdict.drop,
-        transport: context.transport,
-        id: request.id,
-        effect_id: request.effect_id,
-        duration_ms: Math.max(0, this.now() - startedAt)
-      })
-
-      return null
-    }
-
-    if (verdict.verdict === 'respond') {
-      return refuseWithRecordedHonesty(verdict.status as RecordedWriteFacts['gate_status'])
-    }
-
-    // Special case: `status` returns directly from the non-prompting probe
-    if (request.op === 'status') {
-      const statusResp: AppleMacResponseEnvelope = {
-        v: 1,
-        id: request.id,
-        ...(request.effect_id ? { effect_id: request.effect_id } : {}),
-        status: 'ok',
-        result: { ...status }
-      }
-
-      return finishWith(statusResp)
-    }
-
     // Track in-flight execution for `apple_mac.cancel`
     const controller = new AbortController()
     const entry: InflightEntry = {
@@ -766,24 +712,90 @@ export class AppleMacBridge {
       controller,
       dispatched: false,
       cancelled: false,
-      done: Promise.resolve(this.makeRefusal(request, 'unavailable'))
+      stop: new AbortController()
     }
 
     this.inflight.set(request.id, entry)
 
-    const runPromise = (async (): Promise<AppleMacResponseEnvelope> => {
+    try {
+      // Probe current native status (awake, screen_locked, TCC + switches)
+      let status: AppleMacNativeStatus
+
       try {
-        if (!isWrite) {
-          return await this.executeRead(request, opSpec.source!, controller, entry)
+        status = await this.readEffectiveStatus(controller.signal)
+      } catch {
+        if (entry.cancelled) {return refuseWithRecordedHonesty('cancelled')}
+
+        return refuseWithRecordedHonesty('unavailable')
+      }
+
+      if (entry.cancelled) {return refuseWithRecordedHonesty('cancelled')}
+
+      const requiresUnlocked =
+        request.op === 'mail.accounts' ||
+        request.op === 'mail.search' ||
+        request.op === 'mail.read' ||
+        request.op === 'mail.create_draft' ||
+        request.op === 'calendar.update' ||
+        (isWrite && request.args.external_content_read_in_turn === true)
+
+      const sourceState: AppleMacSourceState = source === 'none' ? 'ready' : status[source]
+
+      const verdict = evaluateGate({
+        channel_authenticated: true,
+        parses: true,
+        expires_in_ms: expiresInMs,
+        id_seen: false,
+        served_for_owner_turn: servedForTurn,
+        mac_awake: status.mac_awake,
+        screen_locked: status.screen_locked,
+        requires_unlocked: requiresUnlocked,
+        source,
+        source_state: sourceState
+      })
+
+      if (verdict.verdict === 'drop') {
+        this.emitReceipt({
+          op: request.op,
+          ...(opSpec.source ? { source: opSpec.source } : {}),
+          drop: verdict.drop,
+          transport: context.transport,
+          id: request.id,
+          effect_id: request.effect_id,
+          duration_ms: Math.max(0, this.now() - startedAt)
+        })
+
+        return null
+      }
+
+      if (verdict.verdict === 'respond') {
+        return refuseWithRecordedHonesty(verdict.status as RecordedWriteFacts['gate_status'])
+      }
+
+      // Special case: `status` returns directly from the non-prompting probe
+      if (request.op === 'status') {
+        const statusResp: AppleMacResponseEnvelope = {
+          v: 1,
+          id: request.id,
+          ...(request.effect_id ? { effect_id: request.effect_id } : {}),
+          status: 'ok',
+          result: { ...status }
         }
 
-        return await this.executeWrite(request, opSpec.source!, controller, entry, context)
-      } finally {
-        this.inflight.delete(request.id)
+        return finishWith(statusResp)
       }
-    })()
 
-    return finishWith(await runPromise)
+      const response = isWrite
+        ? await this.executeWrite(request, opSpec.source!, controller, entry, context)
+        : await this.executeRead(request, opSpec.source!, controller, entry)
+
+      return finishWith(response)
+    } catch {
+      // Corruption or failed persistence cannot prove that a write did not run.
+      return finishWith(this.makeRefusal(request, isWrite ? 'outcome_unknown' : 'unavailable'))
+    } finally {
+      this.inflight.delete(request.id)
+    }
   }
 
   /**
@@ -839,12 +851,19 @@ export class AppleMacBridge {
     }
 
     inflight.cancelled = true
+    inflight.stop.abort()
 
     if (inflight.kind === 'read' || !inflight.dispatched) {
       inflight.controller.abort(new Error('cancelled'))
     }
 
     return true
+  }
+
+  cancelAll(): void {
+    for (const { id } of this.inflight.values()) {
+      this.handleCancel({ v: 1, id }, { channelAuthenticated: true, transport: 'device_hub' })
+    }
   }
 
   private async executeRead(
@@ -894,6 +913,8 @@ export class AppleMacBridge {
     // Recheck-before-release (`vector.release`)
     const recheckStatus = await this.readEffectiveStatus().catch(() => null)
 
+    if (entry.cancelled) {return this.makeRefusal(request, 'cancelled')}
+    if (source === 'mail' && recheckStatus?.screen_locked) {return this.makeRefusal(request, 'mac_locked')}
     if (!recheckStatus) {
       return this.makeRefusal(request, 'unavailable')
     }
@@ -969,7 +990,8 @@ export class AppleMacBridge {
       // Recheck source switch + TCC grant before replaying stored answer!
       const recheck = await this.readEffectiveStatus().catch(() => null)
 
-      if (!recheck || evaluateRelease({ holding: 'result', source, source_state: recheck[source] }).verdict !== 'proceed') {
+      if (entry.cancelled || !recheck || !recheck.mac_awake || (source === 'mail' && recheck.screen_locked) ||
+          evaluateRelease({ holding: 'result', source, source_state: recheck[source] }).verdict !== 'proceed') {
         return this.makeRefusal(request, 'outcome_unknown')
       }
 
@@ -983,7 +1005,12 @@ export class AppleMacBridge {
 
       if (
         Buffer.byteLength(canonicalSortedJson(replayed), 'utf8') > APPLE_MAC_PARAMS.response_max_bytes ||
-        !validateAppleMacResponse(replayed).ok
+        replayed.effect_id !== effectId ||
+        !validateAppleMacResponse(replayed).ok ||
+        (replayed.status === 'needs_permission' && replayed.source !== source) ||
+        (replayed.status === 'ok' && validateContractMessage('vector.success', {
+          request, response: replayed, turn_dirty_at_dispatch: request.args.external_content_read_in_turn
+        }).length > 0)
       ) {
         return this.makeRefusal(request, 'outcome_unknown')
       }
@@ -1002,6 +1029,8 @@ export class AppleMacBridge {
     let targetId: string | undefined
     let targetRevision: string | undefined
     let preparedTitle: string | undefined
+    let resolvedStart: string | undefined
+    let resolvedEnd: string | undefined
 
     if (this.options.backend.prepareWrite) {
       let prepared: AppleMacBackendPrepareResult
@@ -1039,6 +1068,8 @@ export class AppleMacBridge {
       targetId = prepared.target_id
       targetRevision = prepared.target_revision
       preparedTitle = prepared.title
+      resolvedStart = prepared.resolved_start
+      resolvedEnd = prepared.resolved_end
     }
 
     if (entry.cancelled || controller.signal.aborted) {
@@ -1069,6 +1100,16 @@ export class AppleMacBridge {
         return resp
       }
 
+      if (lockCheck[source] !== 'ready' || entry.cancelled) {
+        const resp = entry.cancelled ? this.makeRefusal(request, 'cancelled')
+          : lockCheck[source] === 'off' ? this.makeRefusal(request, 'source_off')
+          : lockCheck[source] === 'app_not_running' ? this.makeRefusal(request, 'app_unavailable')
+          : this.makeNeedsPermission(request, source)
+        await this.options.ledger.finish(effectId, 'not_saved', resp)
+
+        return resp
+      }
+
       if (!this.options.confirm) {
         const resp = this.makeRefusal(request, 'confirm_required')
         await this.options.ledger.finish(effectId, 'not_saved', resp)
@@ -1085,6 +1126,8 @@ export class AppleMacBridge {
         reason: od2.reason,
         targetId,
         targetRevision,
+        resolvedStart,
+        resolvedEnd,
         preparedTitle
       })
 
@@ -1126,7 +1169,14 @@ export class AppleMacBridge {
       return resp
     }
 
-    if (confirmed && preSaveStatus.screen_locked) {
+    if (entry.cancelled || controller.signal.aborted || !preSaveStatus.mac_awake) {
+      const resp = this.makeRefusal(request, entry.cancelled ? 'cancelled' : 'mac_offline')
+      await this.options.ledger.finish(effectId, 'not_saved', resp)
+
+      return resp
+    }
+
+    if ((confirmed || source === 'mail') && preSaveStatus.screen_locked) {
       const resp = this.makeRefusal(request, 'mac_locked')
       await this.options.ledger.finish(effectId, 'not_saved', resp)
 
@@ -1161,7 +1211,7 @@ export class AppleMacBridge {
         signal: controller.signal
       })
 
-      execResult = await raceWithCancelWindow(execPromise, () => entry.cancelled)
+      execResult = await raceWithCancelWindow(execPromise, entry.stop.signal)
     } catch (error) {
       const isJxaTimeout = error instanceof Error && error.message === 'jxa_timeout_after_write'
       await this.options.ledger.finish(effectId, isJxaTimeout ? 'jxa_timeout_after_write' : 'save_threw')
@@ -1170,7 +1220,7 @@ export class AppleMacBridge {
     }
 
     if (!execResult.ok || !execResult.result) {
-      if (execResult.not_saved === true) {
+      if (execResult.not_saved === true && !execResult.jxa_timeout_after_write) {
         const mapped = mapLocalFailure(execResult.error ?? 'internal_error', { dispatchedWrite: false })
         const resp =
           mapped === 'needs_permission'
@@ -1201,12 +1251,14 @@ export class AppleMacBridge {
 
     const postSaveStatus = await this.readEffectiveStatus().catch(() => null)
     const releaseOk =
-      postSaveStatus !== null &&
+      postSaveStatus !== null && postSaveStatus.mac_awake &&
+      !(source === 'mail' && postSaveStatus.screen_locked) &&
       evaluateRelease({ holding: 'result', source, source_state: postSaveStatus[source] }).verdict === 'proceed'
 
     const encodedBytes = Buffer.byteLength(canonicalSortedJson(candidate), 'utf8')
     const validResponse =
       encodedBytes <= APPLE_MAC_PARAMS.response_max_bytes &&
+      candidate.result.confirmed === confirmed &&
       validateAppleMacResponse(candidate).ok &&
       validateContractMessage('vector.success', {
         request,
@@ -1234,19 +1286,12 @@ function buildWritePreview(
     readonly reason: AppleMacWritePreview['reason']
     readonly targetId?: string
     readonly targetRevision?: string
+    readonly resolvedStart?: string
+    readonly resolvedEnd?: string
     readonly preparedTitle?: string
   }
 ): AppleMacWritePreview {
   const args = request.args
-  const bodyRaw =
-    typeof args.body === 'string'
-      ? args.body
-      : typeof args.text === 'string'
-        ? args.text
-        : typeof args.notes === 'string'
-          ? args.notes
-          : undefined
-
   return {
     effect_id: request.effect_id!,
     op: request.op,
@@ -1262,32 +1307,29 @@ function buildWritePreview(
     ...(typeof args.start === 'string' ? { start: args.start } : {}),
     ...(typeof args.end === 'string' ? { end: args.end } : {}),
     ...(typeof args.due === 'string' ? { due: args.due } : {}),
-    ...(bodyRaw !== undefined ? { body_excerpt: bodyRaw.slice(0, 280) } : {})
+    original_title: meta.preparedTitle,
+    values: {
+      ...(meta.resolvedStart ? { start: meta.resolvedStart } : {}),
+      ...(meta.resolvedEnd ? { end: meta.resolvedEnd } : {}),
+      ...structuredClone(args)
+    }
   }
 }
 
-async function raceWithCancelWindow<T>(promise: Promise<T>, isCancelled: () => boolean): Promise<T> {
-  if (!isCancelled()) {
-    return promise
-  }
-
+function raceWithCancelWindow<T>(promise: Promise<T>, stop: AbortSignal): Promise<T> {
   return new Promise<T>((resolve, reject) => {
-    const timer = setTimeout(() => {
-      reject(new Error('cancel_window_expired'))
-    }, APPLE_MAC_PARAMS.cancel_confirm_window_ms)
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const onStop = () => {
+      timer = setTimeout(() => reject(new Error('cancel_window_expired')), APPLE_MAC_PARAMS.cancel_confirm_window_ms)
+      timer.unref?.()
+    }
 
-    timer.unref?.()
+    if (stop.aborted) {onStop()} else {stop.addEventListener('abort', onStop, { once: true })}
 
-    promise.then(
-      value => {
-        clearTimeout(timer)
-        resolve(value)
-      },
-      error => {
-        clearTimeout(timer)
-        reject(error)
-      }
-    )
+    void promise.then(resolve, reject).finally(() => {
+      stop.removeEventListener('abort', onStop)
+      clearTimeout(timer)
+    })
   })
 }
 
