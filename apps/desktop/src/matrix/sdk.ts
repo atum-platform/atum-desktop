@@ -291,7 +291,7 @@ import { roomSelection } from './room-navigation'
 import { ensureChatChipsQuietRule, writeRoomMute, writeRoomNotificationMode } from './room-notification-mode'
 import { matrixRoomPolicy } from './room-policy'
 import { readMatrixRoomShared, readMatrixRoomSharedThumbnail } from './room-shared'
-import { joinRoomSuccessor, replacedRoomIds, tombstoneReplacement } from './room-upgrade'
+import { joinRoomSuccessor, replacedRoomIds, roomPredecessor, roomSuccessor, tombstoneReplacement } from './room-upgrade'
 import { matrixSavedMessages } from './saved-messages'
 import { appBotPinnedShield, type MatrixAppBotEvent } from './sdk-app-bot'
 import { loadDeviceForVerification } from './sdk-device-verification'
@@ -2165,6 +2165,15 @@ export async function startMatrixSdk(
       const tags = r.tags ?? {}
       const cached = roomProjection.cachedEntry(r.roomId)
 
+      // A changed or redacted backlink can no longer name the row that used to depend on it.
+      // Recheck existing navigation links even when only the other (possibly hidden) room changed.
+      if (
+        (cached?.projected.successor && !matrixSnapshotValueEqual(cached.projected.successor, roomSuccessor(client, r))) ||
+        (cached?.projected.predecessor && !matrixSnapshotValueEqual(cached.projected.predecessor, roomPredecessor(client, r)))
+      ) {
+        roomProjection.markRoomDirty(r.roomId)
+      }
+
       const guard: RoomProjectionGuard = {
         room: r,
         membership,
@@ -3236,6 +3245,16 @@ export async function startMatrixSdk(
     roomProjection.syncEphemeral(lastPublished.rooms, ids)
     if (update.readBy) {
       roomProjection.syncEphemeralMessages(lastPublished.roomId, lastPublished.messages)
+      // A limited sync can replace the timeline before the next full projection. Its
+      // fallback must carry the same receipt moves (including clears) as the published lane.
+      if (retainedSelectedMessages && retainedSelectedMessages.roomId === last.roomId) {
+        for (const entry of retainedSelectedMessages.entries) {
+          const readers = update.readBy[entry.message.id]
+          if (readers && entry.message.own) {
+            entry.message = { ...entry.message, readBy: readers }
+          }
+        }
+      }
     }
     publish(lastPublished, update)
   }

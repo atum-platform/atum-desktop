@@ -326,6 +326,82 @@ describe('createRoomProjectionCache unit behavior', () => {
 })
 
 describe('startMatrixSdk incremental room projection', () => {
+  it('keeps the latest public receipt on retained messages during a limited sync gap', async () => {
+    vi.useFakeTimers()
+    const f = await sdkFixture(client => { makeRoom(client, ROOM_A) })
+    const room = f.client.getRoom(ROOM_A)!
+    const sent = await makeMessageEvent(ROOM_A, '$sent', alice, 'Hello', 10_000)
+    await room.addLiveEvents([sent], { addToState: true })
+    f.client.emit(ClientEvent.Sync, SyncState.Prepared, null)
+    await f.sdk.command({ kind: 'select', roomId: ROOM_A })
+    await vi.advanceTimersByTimeAsync(50)
+    expect(f.latest().messages[0]?.readBy).toEqual([])
+
+    const receipt = new MatrixEvent({
+      type: EventType.Receipt, room_id: ROOM_A,
+      content: { '$sent': { 'm.read': { [bob]: { ts: 11_000 } } } }
+    })
+    room.addReceipt(receipt)
+    f.client.emit(RoomEvent.Receipt, receipt, room)
+    await vi.advanceTimersByTimeAsync(50)
+    expect(f.snapshots.at(-1)?.ephemeral?.readBy).toEqual({ '$sent': [bob] })
+
+    room.resetLiveTimeline('gap')
+    vi.spyOn(f.client, 'createMessagesRequest').mockImplementation(() => new Promise(() => {}))
+    f.client.emit(RoomEvent.TimelineReset, room, room.getUnfilteredTimelineSet(), true)
+    await vi.advanceTimersByTimeAsync(50)
+    expect(f.latest().messages[0]).toMatchObject({ id: '$sent', readBy: [bob] })
+  })
+
+  it('withdraws the join action when a newly observed replacement does not confirm its predecessor', async () => {
+    vi.useFakeTimers()
+    const f = await sdkFixture(client => {
+      const old = makeRoom(client, ROOM_A)
+      old.currentState.setStateEvents([new MatrixEvent({
+        type: EventType.RoomTombstone, room_id: ROOM_A, state_key: '', sender: alice,
+        content: { replacement_room: ROOM_B }
+      })])
+    })
+    f.client.emit(ClientEvent.Sync, SyncState.Prepared, null)
+    await vi.advanceTimersByTimeAsync(50)
+    expect(f.roomOf(ROOM_A)?.successor).toEqual({ roomId: ROOM_B, state: 'join', backlink: 'pending' })
+
+    const unrelated = makeRoom(f.client, ROOM_B)
+    f.client.emit(ClientEvent.Room, unrelated)
+    await vi.advanceTimersByTimeAsync(50)
+    expect(f.roomOf(ROOM_A)?.successor).toEqual({ roomId: ROOM_B, state: 'unconfirmed' })
+  })
+
+  it('withdraws the history link when a hidden predecessor loses its tombstone', async () => {
+    vi.useFakeTimers()
+    const f = await sdkFixture(client => {
+      const old = makeRoom(client, ROOM_A)
+      const replacement = makeRoom(client, ROOM_B)
+      old.currentState.setStateEvents([new MatrixEvent({
+        type: EventType.RoomTombstone, room_id: ROOM_A, state_key: '', sender: alice,
+        content: { replacement_room: ROOM_B }
+      })])
+      replacement.currentState.setStateEvents([new MatrixEvent({
+        type: EventType.RoomCreate, room_id: ROOM_B, state_key: '', sender: alice,
+        content: { room_version: '11', predecessor: { room_id: ROOM_A } }
+      })])
+    })
+    f.client.emit(ClientEvent.Sync, SyncState.Prepared, null)
+    await vi.advanceTimersByTimeAsync(50)
+    expect(f.roomOf(ROOM_A)).toBeUndefined()
+    expect(f.roomOf(ROOM_B)?.predecessor).toEqual({ roomId: ROOM_A })
+
+    const old = f.client.getRoom(ROOM_A)!
+    const cleared = new MatrixEvent({
+      type: EventType.RoomTombstone, room_id: ROOM_A, state_key: '', sender: alice, content: {}
+    })
+    old.currentState.setStateEvents([cleared])
+    f.client.emit(RoomStateEvent.Events, cleared, old.currentState, null)
+    await vi.advanceTimersByTimeAsync(50)
+    expect(f.roomOf(ROOM_A)).toBeDefined()
+    expect(f.roomOf(ROOM_B)?.predecessor).toBeUndefined()
+  })
+
   it('retains exact object identity (===) for untouched rooms on timeline, receipt, decrypt, redaction, typing, and state events', async () => {
     vi.useFakeTimers()
 

@@ -216,3 +216,17 @@ New tests:
 - Extended `sdk-host.test.ts`, `shared/matrix-assistant-room.test.ts` and `group-turns.test.ts`.
 
 See the commit and the Sol R1 review brief for exact counts and typecheck/lint/public-guard results.
+
+## Incremental projection and sync gaps (2026-12-21)
+
+The SDK reuses unchanged room rows and message objects within one engine. Only rows
+with cached upgrade links need to recheck those links against the other room before
+reuse. A successor can arrive without the expected backlink, and a hidden predecessor
+can lose its tombstone. In both cases the changed room can no longer identify the
+cached row that needs its navigation action withdrawn.
+
+Public receipt changes also update the selected transcript retained for limited sync
+gaps. Replacing the private entry's message preserves the previous published snapshot
+and the event IDs used to filter redactions. The lane envelope and generation rules
+stay unchanged. Three regression cases in `sdk-room-projection.test.ts` failed before
+the fix and passed with the SDK and room upgrade suites (27 tests).
