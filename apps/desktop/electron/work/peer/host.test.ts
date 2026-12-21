@@ -350,6 +350,100 @@ describe('personal desktop peer publication', () => {
     expect(vi.getTimerCount()).toBe(0)
   })
 
+  it('orders a rapid wake behind the old set and its clear, even if the set outlasts the sleep budget', async () => {
+    vi.useFakeTimers()
+    const { host, platform, call } = setup({ suspendClearTimeoutMs: 500 })
+    let finishSet!: () => void
+    let finishClear!: () => void
+    platform.mockImplementationOnce(async (_, init) => {
+      await new Promise<void>(resolve => {finishSet = resolve})
+
+      return Response.json({ ...JSON.parse(String(init?.body)), ok: true, enrollmentEpoch: 2 })
+    }).mockImplementationOnce(async () => {
+      await new Promise<void>(resolve => {finishClear = resolve})
+
+      return Response.json({ ok: true, cleared: true })
+    })
+    const pending = host.refresh()
+    await vi.advanceTimersByTimeAsync(0)
+    const suspended = host.suspend(call)
+    host.resume()
+    const wake = host.refresh(true)
+    await vi.advanceTimersByTimeAsync(501)
+    await suspended
+    expect(platform).toHaveBeenCalledOnce()
+    finishSet()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(platform).toHaveBeenCalledTimes(2)
+    expect(platform.mock.calls[1][1]?.body).toContain('work_desktop_peer_host_clear')
+    finishClear()
+    await Promise.all([pending, wake])
+    expect(platform.mock.calls[2][1]?.body).toContain('work_desktop_peer_host_set')
+    expect(host.binding()).toEqual({ ...identity, environmentId })
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('fences an expired clear before wake and ignores its late result when deciding the final stop clear', async () => {
+    vi.useFakeTimers()
+    const { host, platform, call, link } = setup({ suspendClearTimeoutMs: 500 })
+    await host.refresh()
+    let finishClear!: () => void
+    let clearSignal!: AbortSignal
+    const suspended = host.suspend(async (_operation, _body, signal) => {
+      clearSignal = signal
+      await new Promise<void>(resolve => {finishClear = resolve})
+
+      return { ok: true, cleared: true }
+    })
+    host.resume()
+    const wake = host.refresh(true)
+    await vi.advanceTimersByTimeAsync(499)
+    expect(platform).toHaveBeenCalledOnce()
+    expect(clearSignal.aborted).toBe(false)
+    await vi.advanceTimersByTimeAsync(1)
+    await Promise.all([suspended, wake])
+    expect(clearSignal.aborted).toBe(true)
+    expect(platform).toHaveBeenCalledTimes(2)
+    finishClear()
+    await vi.advanceTimersByTimeAsync(0)
+    await host.stop(call)
+    expect(platform.mock.calls[2][1]?.body).toContain('work_desktop_peer_host_clear')
+    expect(link.holders('account')).toEqual([])
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('releases on stop but waits for a pending suspend clear before retrying a failed withdrawal', async () => {
+    vi.useFakeTimers()
+    const { host, platform, call, link } = setup()
+    await host.refresh()
+    let failClear!: () => void
+    const suspended = host.suspend(() => new Promise((_resolve, reject) => {failClear = () => reject(new Error('offline'))}))
+    await vi.advanceTimersByTimeAsync(0)
+    const stopped = host.stop(call)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(link.holders('account')).toEqual([])
+    expect(platform).toHaveBeenCalledOnce()
+    failClear()
+    await Promise.all([suspended, stopped])
+    expect(platform.mock.calls[1][1]?.body).toContain('work_desktop_peer_host_clear')
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('retries a broken 200 body and cancels oversized environment responses', async () => {
+    vi.useFakeTimers()
+    const { host, tunnelFetch, platform } = setup({ tunnelRetryDelaysMs: [100] })
+    const broken = new ReadableStream({ start(controller) {controller.error(new TypeError('terminated'))} })
+    const cancel = vi.fn()
+    const oversized = new ReadableStream({ start(controller) {controller.enqueue(new Uint8Array(65_537))}, cancel })
+    tunnelFetch.mockResolvedValueOnce(new Response(broken)).mockResolvedValueOnce(new Response(oversized))
+    await host.refresh()
+    await vi.advanceTimersByTimeAsync(100)
+    expect(tunnelFetch).toHaveBeenCalledTimes(2)
+    expect(cancel).toHaveBeenCalledOnce()
+    expect(platform).not.toHaveBeenCalled()
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
   it('orders suspend clear after an already in-flight setPeerHost and never advertises after suspend', async () => {
     const { host, platform, call } = setup()
     let finishSet!: () => void

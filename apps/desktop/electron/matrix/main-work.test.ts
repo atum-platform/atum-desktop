@@ -1217,6 +1217,8 @@ describe('createMatrixWork', () => {
       // A network edge and a background renderer read during DarkWake are not a user resume.
       userActive = false
       refreshMcp.mockClear()
+      work.activity()
+      work.tunnelReady(deps.deviceServiceId())
       work.networkOnline()
       await read()
       expect(refreshMcp).not.toHaveBeenCalled()
@@ -2526,6 +2528,8 @@ describe('createMatrixWork', () => {
       let externalStatus = 200
       let externalProbes = 0
       let unlinkCalls = 0
+      let suspendDuringSet = false
+      let online = true
 
       const mockFetch = vi.fn<typeof fetch>(async (input, init) => {
         const url = String(input)
@@ -2563,6 +2567,13 @@ describe('createMatrixWork', () => {
         operations.push(op)
 
         if (op === 'work_desktop_peer_host_set') {
+          if (suspendDuringSet) {
+            suspendDuringSet = false
+            work.suspend()
+
+            return new Response(null, { status: 401 })
+          }
+
           return Response.json({ ...body, ok: true, enrollmentEpoch: 1 })
         }
 
@@ -2577,7 +2588,7 @@ describe('createMatrixWork', () => {
         return Response.json({ ok: true })
       })
 
-      const { work, deps } = build({}, true)
+      const { work, deps } = build({ online: () => online }, true)
       const accountRoot = join(deps.userData, 'work-accounts', 'a'.repeat(32))
       const paths = workSessionPaths({ root: accountRoot })
       let liveIncarnation: WorkIncarnation | undefined
@@ -2650,16 +2661,25 @@ describe('createMatrixWork', () => {
           expect(operations).toContain('work_desktop_peer_host_set')
         }, { timeout: 5_000 })
 
-        // 5. Sign-out while a wake retry is pending aborts retries with zero late setPeerHost.
+        // A 401 that arrives across suspend must not dispatch a refreshed set.
         operations.length = 0
-        work.suspend()
+        suspendDuringSet = true
+        work.tunnelReady(deps.deviceServiceId())
         await vi.waitFor(() => {
           expect(operations).toContain('work_desktop_peer_host_clear')
         })
+        expect(operations.filter(op => op === 'work_desktop_peer_host_set')).toHaveLength(1)
+
+        // 5. Wake before Wi-Fi, then sign out with a retry pending.
         operations.length = 0
         externalStatus = 530
         const probesBeforeSecondWake = externalProbes
+        online = false
         work.wake()
+        await delay(0)
+        expect(externalProbes).toBe(probesBeforeSecondWake)
+        online = true
+        work.networkOnline()
         await vi.waitFor(() => {
           expect(externalProbes).toBeGreaterThan(probesBeforeSecondWake)
         })

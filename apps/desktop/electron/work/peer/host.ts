@@ -1,3 +1,4 @@
+import { readBoundedText } from '../bounded-text'
 import type { ManagedLinkAcquireTarget, WorkManagedLinkOwner } from '../sidecar/managed-link'
 import { withLoopbackTimeout } from '../surface/provider-config'
 
@@ -11,53 +12,20 @@ const TRANSIENT_TUNNEL_STATUSES = new Set([502, 503, 504, 522, 524, 530])
 
 type ExternalProbeResult = 'ready' | 'retry' | 'rejected' | 'aborted'
 
-function withAttemptTimeout(parent: AbortSignal, timeoutMs: number): { signal: AbortSignal; cleanup(): void } {
+type PeerWrite = (operation: string, body: Record<string, unknown>, signal: AbortSignal) => Promise<unknown>
+
+async function bounded(timeoutMs: number, run: (signal: AbortSignal) => Promise<void>): Promise<void> {
   const controller = new AbortController()
-
-  if (parent.aborted) {
-    controller.abort(parent.reason)
-
-    return { signal: controller.signal, cleanup: () => undefined }
-  }
-
-  const onParentAbort = () => controller.abort(parent.reason)
-  parent.addEventListener('abort', onParentAbort, { once: true })
-
-  const timer = setTimeout(() => {
-    controller.abort(Object.assign(new Error('tunnel_probe_timeout'), { name: 'TimeoutError' }))
-  }, timeoutMs)
-
+  const { signal } = controller
+  const expired = new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true }))
+  const timer = setTimeout(() => controller.abort(), timeoutMs)
   timer.unref?.()
 
-  return {
-    signal: controller.signal,
-    cleanup: () => {
-      clearTimeout(timer)
-      parent.removeEventListener('abort', onParentAbort)
-    }
+  try {
+    await Promise.race([run(signal), expired])
+  } finally {
+    clearTimeout(timer)
   }
-}
-
-function raceWithAbort<T>(
-  promise: Promise<T>,
-  signal: AbortSignal
-): Promise<{ settled: true; value: T } | { settled: false }> {
-  if (signal.aborted) {return Promise.resolve({ settled: false })}
-
-  return new Promise(resolve => {
-    const onAbort = () => resolve({ settled: false })
-    signal.addEventListener('abort', onAbort, { once: true })
-    promise.then(
-      value => {
-        signal.removeEventListener('abort', onAbort)
-        resolve({ settled: true, value })
-      },
-      () => {
-        signal.removeEventListener('abort', onAbort)
-        resolve({ settled: true, value: undefined as T })
-      }
-    )
-  })
 }
 
 function isRedirectError(error: unknown): boolean {
@@ -76,7 +44,7 @@ function isRedirectError(error: unknown): boolean {
 export interface PeerHostOptions extends Omit<ManagedLinkAcquireTarget, 'signal'> {
   identity: Omit<PeerBinding, 'environmentId'>
   link: WorkManagedLinkOwner
-  call: PeerCall
+  call: PeerWrite
   /** External fetch used to prove end-to-end reachability over the Cloudflare tunnel (defaults to `globalThis.fetch`). */
   tunnelFetch?: typeof fetch
   /** Bounded backoff delays (ms) for transient post-wake tunnel blackouts. */
@@ -91,15 +59,15 @@ export interface PeerHostOptions extends Omit<ManagedLinkAcquireTarget, 'signal'
 
 /** A publication belongs to one account, enrollment, route and verified child. */
 export class PeerHost {
-  private readonly abort = new AbortController()
+  private stopped = false
   private awakeAbort = new AbortController()
   private suspended = false
   private suspendEpoch = 0
+  private lastWrite: Promise<void> = Promise.resolve()
   private suspendClear: Promise<void> = Promise.resolve()
   private pending?: Promise<void>
   private published?: { binding: PeerBinding; endpoint: string; at: number }
   private renewAgain = false
-  private attempted = false
   private needsClear = false
   private retryTimer?: ReturnType<typeof setTimeout>
   private retryAttempt = 0
@@ -113,7 +81,7 @@ export class PeerHost {
   }
 
   private live() {
-    return !this.abort.signal.aborted && !this.suspended && this.options.current()
+    return !this.stopped && !this.suspended && this.options.current()
   }
 
   private liveFor(epoch: number) {
@@ -204,14 +172,14 @@ export class PeerHost {
 
     const tunnelFetch = this.options.tunnelFetch ?? globalThis.fetch
     const timeoutMs = this.options.tunnelProbeTimeoutMs ?? DEFAULT_TUNNEL_PROBE_TIMEOUT_MS
-    const attempt = withAttemptTimeout(signal, timeoutMs)
+    const attempt = AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)])
 
     try {
       const response = await tunnelFetch(`${endpoint}/.well-known/t3/environment`, {
         method: 'GET',
         credentials: 'omit',
         redirect: 'error',
-        signal: attempt.signal
+        signal: attempt
       })
 
       if (signal.aborted || !this.liveFor(epoch)) {
@@ -238,26 +206,30 @@ export class PeerHost {
         return 'rejected'
       }
 
-      const payload = await response.json().catch(() => undefined) as { environmentId?: unknown } | undefined
+      const body = await readBoundedText(response, 16_384)
 
       if (signal.aborted || !this.liveFor(epoch)) {return 'aborted'}
+      if (attempt.aborted) {return 'retry'}
+      if (body.ok === false) {return body.code === 'unavailable' ? 'retry' : 'rejected'}
 
+      const payload = JSON.parse(body.text) as { environmentId?: unknown } | null
       const parsed = uuid.safeParse(payload?.environmentId)
 
       return parsed.success && parsed.data === expectedEnvironmentId ? 'ready' : 'rejected'
     } catch (error) {
       if (signal.aborted || !this.liveFor(epoch)) {return 'aborted'}
 
-      if (isRedirectError(error)) {return 'rejected'}
+      if (error instanceof SyntaxError || isRedirectError(error)) {return 'rejected'}
 
       return 'retry'
-    } finally {
-      attempt.cleanup()
     }
   }
 
   private async publish(force: boolean, epoch: number, signal: AbortSignal) {
     const { link, identity, ownerFetch, workOrigin, call } = this.options
+    // Probe only after an earlier sleep's clear, so wake uses fresh evidence.
+    await this.lastWrite
+    if (!this.liveFor(epoch)) {return}
     const held = await link.hold('peer', { ...this.options, signal, current: () => this.liveFor(epoch) })
 
     if (!this.liveFor(epoch)) {return}
@@ -295,20 +267,16 @@ export class PeerHost {
       return
     }
 
-    // Serialize after any previous suspend clear so a late clear cannot overwrite a resumed publish.
-    await this.suspendClear
-
-    if (!this.liveFor(epoch)) {return}
-
     const binding = { ...identity, environmentId }
     const setAt = this.now()
 
-    this.attempted = true
     this.needsClear = true
-    await setPeerHost(call, {
+    const write = setPeerHost((operation, body) => call(operation, body, signal), {
       deviceServiceId: identity.deviceServiceId, routeEpoch: identity.routeEpoch,
       environmentId, endpoint, expiresAtMs: setAt + 45 * 60_000
     }, identity.enrollmentEpoch, setAt)
+    this.lastWrite = write.catch(() => undefined)
+    await write
 
     if (this.liveFor(epoch)) {
       this.retryAttempt = 0
@@ -317,11 +285,11 @@ export class PeerHost {
     }
   }
 
-  suspend(clear: PeerCall): Promise<void> {
-    if (this.abort.signal.aborted || this.suspended) {return this.suspendClear}
+  suspend(clear: PeerWrite): Promise<void> {
+    if (this.stopped || this.suspended) {return this.suspendClear}
 
     this.suspended = true
-    const epoch = ++this.suspendEpoch
+    this.suspendEpoch += 1
     this.renewAgain = false
     this.published = undefined
     this.clearRetryTimer()
@@ -329,47 +297,26 @@ export class PeerHost {
 
     if (!this.needsClear) {return this.suspendClear}
 
-    const inFlight = this.pending
-    const previousClear = this.suspendClear
     const timeoutMs = this.options.suspendClearTimeoutMs ?? DEFAULT_SUSPEND_CLEAR_TIMEOUT_MS
     const { identity } = this.options
 
-    const run = async () => {
-      const budget = withAttemptTimeout(this.abort.signal, timeoutMs)
+    // pending may include a queued wake refresh. Wait only for the actual write.
+    // A slow set can outlast the caller's budget, but its trailing clear is still owed.
+    this.lastWrite = this.lastWrite.then(() => {
+      if (this.stopped || !this.needsClear) {return}
 
-      try {
-        await previousClear.catch(() => undefined)
+      return bounded(timeoutMs, async signal => {
+        await clearPeerHost((operation, body) => clear(operation, body, signal), identity.deviceServiceId)
+        if (!signal.aborted) {this.needsClear = false}
+      })
+    }).catch(() => undefined)
+    this.suspendClear = bounded(timeoutMs, () => this.lastWrite)
 
-        let settledInFlight = true
-
-        if (inFlight) {
-          const outcome = await raceWithAbort(inFlight, budget.signal)
-          settledInFlight = outcome.settled
-        }
-
-        if (this.abort.signal.aborted || this.suspendEpoch !== epoch || !this.needsClear) {return}
-
-        const cleared = await raceWithAbort(
-          clearPeerHost(clear, identity.deviceServiceId).then(() => true, () => false),
-          budget.signal
-        )
-
-        if (settledInFlight && cleared.settled && cleared.value && !this.abort.signal.aborted && this.suspendEpoch === epoch) {
-          this.needsClear = false
-        }
-      } finally {
-        budget.cleanup()
-      }
-    }
-
-    const task = run().catch(() => undefined)
-    this.suspendClear = task
-
-    return task
+    return this.suspendClear
   }
 
   resume(): void {
-    if (this.abort.signal.aborted) {return}
+    if (this.stopped) {return}
 
     if (this.suspended) {
       this.suspended = false
@@ -382,7 +329,7 @@ export class PeerHost {
   }
 
   async stop(clear: PeerCall): Promise<void> {
-    this.abort.abort()
+    this.stopped = true
     this.awakeAbort.abort()
     this.suspendEpoch += 1
     this.renewAgain = false
@@ -394,14 +341,10 @@ export class PeerHost {
       ? link.release('peer', { accountKey }).catch(() => undefined) : undefined
 
     // A late host_set must settle before the last clear. Local admission is already fenced.
-    if (this.attempted) {
-      await this.pending
-      await this.suspendClear
-
-      if (this.needsClear) {
-        await clearPeerHost(clear, identity.deviceServiceId).catch(() => undefined)
-        this.needsClear = false
-      }
+    await this.lastWrite
+    if (this.needsClear) {
+      await clearPeerHost(clear, identity.deviceServiceId).catch(() => undefined)
+      this.needsClear = false
     }
 
     await release

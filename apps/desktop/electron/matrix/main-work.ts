@@ -1569,10 +1569,20 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
       link: managedLink, accountKey: active.key, store: mcpStore(active), workOrigin: running.origin,
       ownerFetch: personalLoopback(active, running), current,
       assertion: () => deps.connectAssertion?.() ?? Promise.reject(new Error('work_connect_unavailable')),
-      call: async (operation, body) => {
+      call: async (operation, body, signal) => {
         await cleared
+        signal.throwIfAborted()
 
-        return call(operation, body)
+        return deviceServiceCall({
+          ...deviceOptions(endpoint, scope, () => current() && !signal.aborted),
+          fetch: (input, init) => {
+            // Fence delayed bearer resolution and 401 retries. A dispatched set
+            // keeps its own timeout so the trailing clear waits for settlement.
+            signal.throwIfAborted()
+
+            return globalThis.fetch(input, init)
+          }
+        })(operation, body)
       }
     })
 
@@ -1586,21 +1596,15 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
         }
       },
       runtime: new WorkPeerRuntime(deviceServiceId, current, call),
-      suspend: () => publication.suspend(deviceServiceCall({
-        ...deviceOptions(
-          endpoint,
-          scope,
-          () => peerSession?.publication === publication && !retiringSignOut && !signOutFence &&
-            !workStopping && !deps.closing() && !revokedDevices.has(deviceServiceId)
-        ),
+      suspend: () => publication.suspend((operation, body, signal) => deviceServiceCall({
+        ...deviceOptions(endpoint, scope, () => current() && !signal.aborted),
         negotiateWorkFloor: false,
         fetch: (input, init) => {
-          const timeout = AbortSignal.timeout(2_500)
-          const signal = init?.signal ? AbortSignal.any([init.signal, timeout]) : timeout
+          signal.throwIfAborted()
 
           return globalThis.fetch(input, { ...init, signal })
         }
-      })),
+      })(operation, body)),
       stop: bearer => publication.stop(deviceServiceCall({
         ...deviceOptions(endpoint, scope, undefined, bearer), negotiateWorkFloor: false
       }))
@@ -2455,7 +2459,11 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
   }
 
   const activity = () => {
-    if (sleeping) {return recoverLiveness(true)}
+    if (sleeping) {
+      if (deps.userActive?.() === true) {recoverLiveness(true)}
+
+      return
+    }
 
     // Focus, activation and picker reads often arrive together. Don't reset a failed
     // link's retry budget or cancel a probe already underway on each UI read.
@@ -2625,7 +2633,7 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
     wake: () => recoverLiveness(true),
     activity,
     networkOnline: () => {
-      if (deps.closing() || (sleeping && deps.userActive?.() === false)) {return}
+      if (deps.closing() || (sleeping && deps.userActive?.() !== true)) {return}
       providerUpdates.networkOnline()
       recoverLiveness(sleeping)
     },
