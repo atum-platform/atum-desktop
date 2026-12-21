@@ -4,9 +4,9 @@ import {
   useAuiState,
   useExternalStoreRuntime
 } from '@assistant-ui/react'
-import { act, fireEvent, render, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react'
 import { memo, useState } from 'react'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { I18nProvider } from '@/i18n'
 
@@ -116,8 +116,14 @@ describe('MatrixVirtualizedTranscript', () => {
   })
 
   afterEach(() => {
+    cleanup()
     vi.unstubAllGlobals()
     vi.restoreAllMocks()
+  })
+
+  afterAll(async () => {
+    // Drain @tanstack/virtual-core's 150ms isScrollingResetDelay timer before JSDOM tears down window.
+    await new Promise<void>(resolve => setTimeout(resolve, 200))
   })
 
   it('renders small timelines directly without virtualization overhead', () => {
