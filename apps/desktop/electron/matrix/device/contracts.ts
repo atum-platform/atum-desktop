@@ -9,8 +9,8 @@ import type { WorkspaceManifest } from "../../../../../packages/device-protocol/
  * to `packages/device-protocol/messages.ts` — that module is the source of truth.
  */
 
-/** Keep identical to `@atum/device-protocol` `Capability`. */
-export type DeviceCapability = 'terminal' | 'files' | 'computer' | 'send_file'
+/** Keep identical to `@atum/device-protocol` `Capability`, plus additive `apple_pim`. */
+export type DeviceCapability = 'terminal' | 'files' | 'computer' | 'send_file' | 'apple_pim'
 
 /** Keep identical to `@atum/device-protocol` `ProtectedCapability`. */
 export type DeviceProtectedCapability =
@@ -18,7 +18,7 @@ export type DeviceProtectedCapability =
   | 'sudo' | 'other_agent_write' | 'exec_downloaded' | 'bulk_destructive' | 'gui_upload'
 
 export type DeviceTool =
-  | 'terminal' | 'read_file' | 'write_file' | 'patch' | 'search_files' | 'computer_use' | 'send_file' | 'mac_source'
+  | 'terminal' | 'read_file' | 'write_file' | 'patch' | 'search_files' | 'computer_use' | 'send_file' | 'mac_source' | 'apple_pim'
 
 export type DeviceLedgerState =
   | 'not_started' | 'started' | 'completed' | 'failed_no_effect' | 'unknown' | 'refused'

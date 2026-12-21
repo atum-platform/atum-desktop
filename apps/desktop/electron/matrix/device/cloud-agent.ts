@@ -99,7 +99,7 @@ const KID = /^[A-Za-z0-9_-]{43}$/
 const SPKI_ED25519 = /^[A-Za-z0-9_-]{59}$/
 const DEVICE = /^[!-~]{1,255}$/
 const FINGERPRINT = /^[A-Za-z0-9+/]{43}$/
-const CAPABILITIES: readonly DeviceCapability[] = ['terminal', 'files', 'computer', 'send_file']
+const CAPABILITIES: readonly DeviceCapability[] = ['terminal', 'files', 'computer', 'send_file', 'apple_pim']
 
 const version = (value: unknown): value is number =>
   Number.isSafeInteger(value) && (value as number) >= 1 && (value as number) <= 2 ** 31 - 1

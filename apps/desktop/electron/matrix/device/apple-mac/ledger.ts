@@ -1,0 +1,420 @@
+/**
+ * Durable per-owner local write ledger (`effect_id`) for `atum.apple-mac/1`.
+ *
+ * State machine (`write_effect`):
+ *   pending --saved-------------------> done
+ *   pending --not_saved---------------> done
+ *   pending --save_threw--------------> outcome_unknown
+ *   pending --launch_found_pending----> outcome_unknown
+ *   pending --jxa_timeout_after_write-> outcome_unknown
+ *
+ * `done` and `outcome_unknown` are terminal. Atomic 0600 JSON persistence per owner.
+ */
+import { createHash } from 'node:crypto'
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import path from 'node:path'
+
+import {
+  APPLE_MAC_PARAMS,
+  type AppleMacOp,
+  type AppleMacResponseEnvelope,
+  canonicalArgsDigest
+} from './contract'
+
+export type WriteEffectState = 'pending' | 'done' | 'outcome_unknown'
+
+export type WriteEffectEvent =
+  | 'saved'
+  | 'not_saved'
+  | 'save_threw'
+  | 'launch_found_pending'
+  | 'jxa_timeout_after_write'
+
+export interface LedgerBeginFacts {
+  readonly record: 'absent' | WriteEffectState
+  readonly completion: boolean
+  readonly completions_begun_for_owner_turn: number
+  readonly ledger_full: boolean
+  readonly same_write?: boolean
+}
+
+export type LedgerBeginDecision =
+  | 'proceed'
+  | 'replay'
+  | 'outcome_unknown'
+  | 'conflict'
+  | 'limit_reached'
+  | 'unavailable'
+
+/** Pure `write_effect` transition table. Returns `null` for illegal transitions. */
+export function transitionWriteEffect(state: WriteEffectState, event: WriteEffectEvent): WriteEffectState | null {
+  if (state !== 'pending') {
+    return null
+  }
+
+  switch (event) {
+    case 'saved':
+    case 'not_saved':
+      return 'done'
+
+    case 'save_threw':
+    case 'launch_found_pending':
+    case 'jxa_timeout_after_write':
+      return 'outcome_unknown'
+  }
+}
+
+/** Pure decision table matching `vector.ledger-begin` in `atum.apple-mac/1`. */
+export function evaluateLedgerBegin(facts: LedgerBeginFacts): LedgerBeginDecision {
+  if (facts.record !== 'absent') {
+    if (facts.same_write === false) {
+      return 'conflict'
+    }
+
+    if (facts.record === 'done') {
+      return 'replay'
+    }
+
+    return 'outcome_unknown'
+  }
+
+  if (facts.completion && facts.completions_begun_for_owner_turn >= APPLE_MAC_PARAMS.completions_per_owner_turn_max) {
+    return 'limit_reached'
+  }
+
+  if (facts.ledger_full) {
+    return 'unavailable'
+  }
+
+  return 'proceed'
+}
+
+export interface AppleMacWriteRecord {
+  readonly effect_id: string
+  readonly owner_id: string
+  readonly owner_turn_id: string
+  readonly op: AppleMacOp
+  readonly args_digest: string
+  readonly state: WriteEffectState
+  readonly created_at: number
+  readonly updated_at: number
+  readonly response?: AppleMacResponseEnvelope
+}
+
+interface PersistedLedgerFile {
+  readonly v: 1
+  readonly owner_id: string
+  readonly records: Record<string, AppleMacWriteRecord>
+}
+
+export interface AppleMacWriteLedgerOptions {
+  /** Directory storing per-owner 0600 ledger JSON files. */
+  readonly directory: string
+  /** Owner identifier (scoped per enrolled owner). */
+  readonly ownerId: string
+  /** Maximum retained entries before rejecting new writes with `unavailable`. */
+  readonly maxEntries?: number
+  readonly now?: () => number
+}
+
+export type AppleMacLedgerBeginResult =
+  | { readonly decision: 'proceed'; readonly record: AppleMacWriteRecord }
+  | { readonly decision: 'replay'; readonly record: AppleMacWriteRecord }
+  | { readonly decision: 'outcome_unknown'; readonly record: AppleMacWriteRecord }
+  | { readonly decision: 'conflict' }
+  | { readonly decision: 'limit_reached' }
+  | { readonly decision: 'unavailable' }
+
+function ownerFileSlug(ownerId: string): string {
+  return createHash('sha256').update(ownerId, 'utf8').digest('hex').slice(0, 24)
+}
+
+export class AppleMacWriteLedger {
+  private readonly filePath: string
+  private readonly maxEntries: number
+  private readonly now: () => number
+  private readonly records = new Map<string, AppleMacWriteRecord>()
+  private loaded = false
+  private queue: Promise<unknown> = Promise.resolve()
+
+  constructor(private readonly options: AppleMacWriteLedgerOptions) {
+    this.maxEntries = options.maxEntries ?? 4_000
+    this.now = options.now ?? (() => Date.now())
+    this.filePath = path.join(options.directory, `apple-mac-ledger-${ownerFileSlug(options.ownerId)}.json`)
+  }
+
+  path(): string {
+    return this.filePath
+  }
+
+  /** Serializes every ledger operation per owner so lookup, completion count, and reservation are atomic. */
+  private serialize<T>(work: () => T): Promise<T> {
+    const next = this.queue.then(work, work)
+    this.queue = next.then(
+      () => undefined,
+      () => undefined
+    )
+
+    return next
+  }
+
+  private ensureLoaded(): void {
+    if (this.loaded) {
+      return
+    }
+
+    this.loaded = true
+
+    if (!existsSync(this.filePath)) {
+      return
+    }
+
+    try {
+      const raw = readFileSync(this.filePath, 'utf8')
+      const parsed = JSON.parse(raw) as Partial<PersistedLedgerFile>
+
+      if (parsed?.v !== 1 || parsed.owner_id !== this.options.ownerId || !parsed.records || typeof parsed.records !== 'object') {
+        return
+      }
+
+      for (const [key, entry] of Object.entries(parsed.records)) {
+        if (
+          entry &&
+          typeof entry === 'object' &&
+          entry.effect_id === key &&
+          entry.owner_id === this.options.ownerId &&
+          typeof entry.owner_turn_id === 'string' &&
+          typeof entry.op === 'string' &&
+          typeof entry.args_digest === 'string' &&
+          (entry.state === 'pending' || entry.state === 'done' || entry.state === 'outcome_unknown')
+        ) {
+          this.records.set(key, entry)
+        }
+      }
+    } catch {
+      // Corrupt file is ignored safely rather than crashing the helper.
+    }
+  }
+
+  private persist(): void {
+    mkdirSync(this.options.directory, { recursive: true, mode: 0o700 })
+
+    try {
+      chmodSync(this.options.directory, 0o700)
+    } catch {
+      // Best effort on non-POSIX filesystems.
+    }
+
+    const payload: PersistedLedgerFile = {
+      v: 1,
+      owner_id: this.options.ownerId,
+      records: Object.fromEntries(this.records.entries())
+    }
+
+    const tmpPath = `${this.filePath}.tmp-${process.pid}-${Math.random().toString(16).slice(2)}`
+    writeFileSync(tmpPath, JSON.stringify(payload), { encoding: 'utf8', mode: 0o600 })
+
+    try {
+      chmodSync(tmpPath, 0o600)
+    } catch {
+      // Best effort.
+    }
+
+    renameSync(tmpPath, this.filePath)
+
+    try {
+      chmodSync(this.filePath, 0o600)
+    } catch {
+      // Best effort.
+    }
+  }
+
+  /**
+   * Crash recovery on launch: every `pending` entry transitions to terminal
+   * `outcome_unknown` via `launch_found_pending`.
+   */
+  reconcileOnLaunch(): Promise<number> {
+    return this.serialize(() => {
+      this.ensureLoaded()
+      let reconciled = 0
+      const ts = this.now()
+
+      for (const [effectId, record] of this.records.entries()) {
+        if (record.state === 'pending') {
+          const nextState = transitionWriteEffect(record.state, 'launch_found_pending')
+
+          if (nextState) {
+            this.records.set(effectId, {
+              ...record,
+              state: nextState,
+              updated_at: ts,
+              response: undefined
+            })
+            reconciled += 1
+          }
+        }
+      }
+
+      if (reconciled > 0) {
+        this.persist()
+      }
+
+      return reconciled
+    })
+  }
+
+  /** Inspects a write record (for recorded-write honesty checks). */
+  lookup(input: {
+    readonly effect_id: string
+    readonly owner_turn_id: string
+    readonly op: AppleMacOp
+    readonly args: Record<string, unknown>
+  }): Promise<{ readonly record: 'absent' | WriteEffectState; readonly same_write?: boolean; readonly entry?: AppleMacWriteRecord }> {
+    return this.serialize(() => {
+      this.ensureLoaded()
+      const existing = this.records.get(input.effect_id)
+
+      if (!existing) {
+        return { record: 'absent' }
+      }
+
+      const digest = canonicalArgsDigest(input.args)
+      const sameWrite =
+        existing.owner_turn_id === input.owner_turn_id &&
+        existing.op === input.op &&
+        existing.args_digest === digest
+
+      return { record: existing.state, same_write: sameWrite, entry: existing }
+    })
+  }
+
+  /** Counts all begun `reminders.complete` writes for `owner_turn_id`, including `pending` and `outcome_unknown`. */
+  private completionsBegunForTurn(ownerTurnId: string): number {
+    let count = 0
+
+    for (const record of this.records.values()) {
+      if (record.owner_turn_id === ownerTurnId && record.op === 'reminders.complete') {
+        count += 1
+      }
+    }
+
+    return count
+  }
+
+  /**
+   * Atomically evaluates `vector.ledger-begin` and, when `proceed`, durably writes
+   * a `pending` record before returning.
+   */
+  begin(input: {
+    readonly effect_id: string
+    readonly owner_turn_id: string
+    readonly op: AppleMacOp
+    readonly args: Record<string, unknown>
+  }): Promise<AppleMacLedgerBeginResult> {
+    return this.serialize(() => {
+      this.ensureLoaded()
+      const existing = this.records.get(input.effect_id)
+      const digest = canonicalArgsDigest(input.args)
+      const sameWrite = existing
+        ? existing.owner_turn_id === input.owner_turn_id &&
+          existing.op === input.op &&
+          existing.args_digest === digest
+        : undefined
+
+      const decision = evaluateLedgerBegin({
+        record: existing ? existing.state : 'absent',
+        completion: input.op === 'reminders.complete',
+        completions_begun_for_owner_turn: this.completionsBegunForTurn(input.owner_turn_id),
+        ledger_full: this.records.size >= this.maxEntries,
+        ...(sameWrite !== undefined ? { same_write: sameWrite } : {})
+      })
+
+      if (decision === 'replay' && existing) {
+        return { decision: 'replay', record: existing }
+      }
+
+      if (decision === 'outcome_unknown' && existing) {
+        return { decision: 'outcome_unknown', record: existing }
+      }
+
+      if (decision === 'conflict') {
+        return { decision: 'conflict' }
+      }
+
+      if (decision === 'limit_reached') {
+        return { decision: 'limit_reached' }
+      }
+
+      if (decision === 'unavailable') {
+        return { decision: 'unavailable' }
+      }
+
+      const ts = this.now()
+      const created: AppleMacWriteRecord = {
+        effect_id: input.effect_id,
+        owner_id: this.options.ownerId,
+        owner_turn_id: input.owner_turn_id,
+        op: input.op,
+        args_digest: digest,
+        state: 'pending',
+        created_at: ts,
+        updated_at: ts
+      }
+
+      this.records.set(input.effect_id, created)
+
+      try {
+        this.persist()
+      } catch {
+        this.records.delete(input.effect_id)
+
+        return { decision: 'unavailable' }
+      }
+
+      return { decision: 'proceed', record: created }
+    })
+  }
+
+  /** Transitions a `pending` record using the `write_effect` state machine and persists atomically. */
+  finish(
+    effectId: string,
+    event: WriteEffectEvent,
+    response?: AppleMacResponseEnvelope
+  ): Promise<AppleMacWriteRecord | null> {
+    return this.serialize(() => {
+      this.ensureLoaded()
+      const existing = this.records.get(effectId)
+
+      if (!existing) {
+        return null
+      }
+
+      const nextState = transitionWriteEffect(existing.state, event)
+
+      if (!nextState) {
+        return existing
+      }
+
+      const updated: AppleMacWriteRecord = {
+        ...existing,
+        state: nextState,
+        updated_at: this.now(),
+        ...(nextState === 'done' && response ? { response } : {})
+      }
+
+      this.records.set(effectId, updated)
+      this.persist()
+
+      return updated
+    })
+  }
+
+  /** Returns the current size of the owner's ledger. */
+  size(): Promise<number> {
+    return this.serialize(() => {
+      this.ensureLoaded()
+
+      return this.records.size
+    })
+  }
+}

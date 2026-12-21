@@ -254,7 +254,16 @@ export interface DeviceSession {
 }
 
 export interface DeviceInboundFrame {
-  type: 'TurnGrant' | 'Execute' | 'Renew' | 'Cancel' | 'WorkspaceFinalize' | 'WorkspaceConfirm' | 'ChatGptRelayRequest'
+  type:
+    | 'TurnGrant'
+    | 'Execute'
+    | 'Renew'
+    | 'Cancel'
+    | 'WorkspaceFinalize'
+    | 'WorkspaceConfirm'
+    | 'ChatGptRelayRequest'
+    | 'apple_mac.request'
+    | 'apple_mac.cancel'
   body: Record<string, unknown>
   kid: string
   verdict: FrameVerdict
@@ -264,6 +273,7 @@ export interface DeviceInboundFrame {
 
 export type DeviceOutboundType = 'GrantAck' | 'Receipt' | 'Status' | 'Stop' | 'OriginReceipt' | 'WorkspaceResult' | 'WorkspaceRefused'
   | 'MigrationOffer' | 'MigrationDecline' | 'MigrationChoose' | 'MigrationCancel' | 'ChatGptRelayResponse'
+  | 'apple_mac.progress' | 'apple_mac.response'
 
 /** Migration has its own lifecycle; it must not pass through command admission. */
 export interface DeviceMigrationSink {
@@ -383,18 +393,20 @@ function socketCloseCode(event: unknown): string {
  * facts may carry `undefined` (no workspace protocol yet), and it is compared, never sent.
  */
 function helloFactsKey(facts: DeviceHelloFacts): string {
-  const { terminal, files, computer } = facts.capabilities
+  const { terminal, files, computer, apple_pim } = facts.capabilities
 
   return JSON.stringify([
     facts.workspaceProtocol === 1 ? 1 : 0,
     facts.sourceProtocol ?? null,
     facts.sources ? [facts.sources.messages, facts.sources.browser, facts.sources.location, facts.sources.folders] : null,
+    facts.applePimProtocol ?? null,
     facts.policyVersion,
     facts.appVersion,
     Boolean(terminal),
     Boolean(files),
     Boolean(computer.available),
-    computer.reason ?? null
+    computer.reason ?? null,
+    Boolean(apple_pim)
   ])
 }
 
@@ -413,16 +425,24 @@ const CONTROLLER_TYPES = new Set([
   'MigrationAck',
   'MigrationReport',
   'MigrationResult',
-  'ChatGptRelayRequest'
+  'ChatGptRelayRequest',
+  'apple_mac.request',
+  'apple_mac.cancel'
 ])
 
 export interface DeviceHelloFacts {
   sourceProtocol?: 1
   sources?: MacSourceStatus
   workspaceProtocol?: 1
+  applePimProtocol?: 1
   policyVersion: number
   appVersion: string
-  capabilities: { terminal: boolean; files: boolean; computer: { available: boolean; reason?: string } }
+  capabilities: {
+    terminal: boolean
+    files: boolean
+    computer: { available: boolean; reason?: string }
+    apple_pim?: boolean
+  }
 }
 
 export interface DeviceConnectionDeps {
@@ -452,6 +472,7 @@ interface Attempt {
   sourceOffered?: boolean
   workspaceOffered?: boolean
   chatGptRelayOffered?: boolean
+  applePimOffered?: boolean
   /** What this Mac said it can do in this attempt's Hello (`helloFactsKey`). */
   factsKey?: string
   socket: DeviceSocket
@@ -466,7 +487,7 @@ export class DeviceConnection {
   private registrationRefreshUsed = false
   private rejectedRegistration?: string
   private refreshingRegistration = false
-  private helloFallback?: { factsKey: string; until: number; source: boolean; workspace: boolean; chatGptRelay: boolean }
+  private helloFallback?: { factsKey: string; until: number; source: boolean; workspace: boolean; chatGptRelay: boolean; applePim: boolean }
   private current?: Attempt
   private connectionState: DeviceConnectionState = 'closed'
   private wanted = false
@@ -895,12 +916,22 @@ export class DeviceConnection {
         let retry: 'failure' | 'helloFallback' = 'failure'
         // Only an explicit schema rejection can identify an incompatible Hello.
         if (code === 'close_4400' && this.connectionState === 'hello_sent' &&
-          (attempt.sourceOffered || attempt.workspaceOffered || attempt.chatGptRelayOffered) && attempt.factsKey) {
+          (attempt.applePimOffered || attempt.sourceOffered || attempt.workspaceOffered || attempt.chatGptRelayOffered) && attempt.factsKey) {
           retry = 'helloFallback'
-          this.helloFallback = attempt.sourceOffered
+          this.helloFallback = attempt.applePimOffered
             ? {
                 factsKey: attempt.factsKey,
                 until: this.monotonic() + 300_000,
+                applePim: true,
+                source: Boolean(this.helloFallback?.source),
+                workspace: Boolean(this.helloFallback?.workspace),
+                chatGptRelay: Boolean(this.helloFallback?.chatGptRelay)
+              }
+            : attempt.sourceOffered
+            ? {
+                factsKey: attempt.factsKey,
+                until: this.monotonic() + 300_000,
+                applePim: true,
                 source: true,
                 workspace: Boolean(this.helloFallback?.workspace),
                 chatGptRelay: Boolean(this.helloFallback?.chatGptRelay)
@@ -909,6 +940,7 @@ export class DeviceConnection {
               ? {
                   factsKey: attempt.factsKey,
                   until: this.monotonic() + 300_000,
+                  applePim: true,
                   source: true,
                   workspace: true,
                   chatGptRelay: Boolean(this.helloFallback?.chatGptRelay)
@@ -916,6 +948,7 @@ export class DeviceConnection {
               : {
                   factsKey: attempt.factsKey,
                   until: this.monotonic() + 300_000,
+                  applePim: true,
                   source: true,
                   workspace: true,
                   chatGptRelay: true
@@ -1002,12 +1035,22 @@ export class DeviceConnection {
 
     attempt.workspaceOffered = facts.workspaceProtocol === 1 && !this.helloFallback?.workspace
     attempt.sourceOffered = facts.sourceProtocol === 1 && Boolean(helloSourceStatus(facts)) && !this.helloFallback?.source
+    attempt.applePimOffered = facts.applePimProtocol === 1 && !this.helloFallback?.applePim
     attempt.chatGptRelayOffered = !this.helloFallback?.chatGptRelay
+
+    const capabilities = attempt.applePimOffered
+      ? facts.capabilities
+      : {
+          terminal: facts.capabilities.terminal,
+          files: facts.capabilities.files,
+          computer: facts.capabilities.computer
+        }
 
     const body = {
       ...(attempt.chatGptRelayOffered ? { chatGptRelayMaxBytes: DEVICE_CONNECTION.maxFrameBytes } : {}),
       ...(attempt.workspaceOffered && facts.workspaceProtocol === 1 ? { workspaceProtocol: 1 as const } : {}),
       ...(attempt.sourceOffered ? { sourceProtocol: 1 as const, sources: facts.sources } : {}),
+      ...(attempt.applePimOffered ? { applePimProtocol: 1 as const } : {}),
       deviceServiceId: attempt.record.deviceServiceId,
       enrollmentEpoch: attempt.record.enrollmentEpoch,
       accountEpoch: this.deps.epochs.accountEpoch(),
@@ -1016,7 +1059,7 @@ export class DeviceConnection {
       policyVersion: facts.policyVersion,
       appVersion: facts.appVersion,
       matrixDeviceId: attempt.record.matrixDeviceId,
-      capabilities: facts.capabilities,
+      capabilities,
       sentAt: this.now()
     }
 

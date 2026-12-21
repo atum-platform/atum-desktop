@@ -32,6 +32,7 @@ import {
 import { MATRIX_AGENT_COMPUTER_IPC } from '../../shared/matrix-agent-computer'
 import { type AgentScreenStreamEvent, MATRIX_AGENT_SCREEN_IPC } from '../../shared/matrix-agent-screen'
 import { MATRIX_AGENT_SOURCES_IPC } from '../../shared/matrix-agent-sources'
+import { MATRIX_APPLE_MAC_IPC } from '../../shared/matrix-apple-mac'
 import {
   isValidAssistantReachAssistantId,
   parseAssistantReachUnblockInput,
@@ -882,6 +883,13 @@ const bridge: MatrixUiBridge = {
   macSources: {
     read: () => ipcRenderer.invoke(MATRIX_MAC_SOURCES_IPC.read),
     set: (source, enabled) => ipcRenderer.invoke(MATRIX_MAC_SOURCES_IPC.set, source, enabled)
+  },
+  appleMac: {
+    appleMacStatus: () => ipcRenderer.invoke(MATRIX_APPLE_MAC_IPC.status),
+    appleMacSetSourceEnabled: (source, enabled, options) =>
+      ipcRenderer.invoke(MATRIX_APPLE_MAC_IPC.setSourceEnabled, source, enabled, options),
+    appleMacRequestPermission: source => ipcRenderer.invoke(MATRIX_APPLE_MAC_IPC.requestPermission, source),
+    appleMacOpenSettings: source => ipcRenderer.invoke(MATRIX_APPLE_MAC_IPC.openSettings, source)
   },
   agentSources: {
     read: () => ipcRenderer.invoke(MATRIX_AGENT_SOURCES_IPC.read),

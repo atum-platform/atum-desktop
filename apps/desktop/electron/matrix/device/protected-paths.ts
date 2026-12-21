@@ -235,6 +235,7 @@ export const EXEC_DENIED: readonly string[] = [
   'shortcuts',
   'cua-driver',
   'atum-device-key',
+  'atum-apple-bridge',
   'atum-disclaim-launcher'
 ]
 

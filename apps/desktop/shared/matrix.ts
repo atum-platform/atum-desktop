@@ -40,6 +40,7 @@ import type { MatrixAgentDeskBridge } from './matrix-agent-desk'
 import type { MatrixAgentScreenBridge } from './matrix-agent-screen'
 import type { MatrixAgentSourcesBridge } from './matrix-agent-sources'
 import type { MatrixAliasBridge } from './matrix-aliases'
+import type { MatrixAppleMacBridge } from './matrix-apple-mac'
 import type {
   MatrixAppConnection,
   MatrixAppConnectionState,
@@ -2504,6 +2505,8 @@ export interface MatrixUiBridge {
   nativeMac?: MatrixNativeMacBridge
   /** Per-account live source switches; every read remains main/tool-handler enforced. */
   macSources?: MatrixMacSourcesBridge
+  /** Native macOS Apple PIM (`atum.apple-mac/1`) switches, non-prompting status, permissions, and Settings links. */
+  appleMac?: MatrixAppleMacBridge
   /** Current-assistant descriptor projection; main owns both account and assistant selection. */
   agentSources?: MatrixAgentSourcesBridge
   /** Which Mac folders the owner shares; main alone asks macOS and enforces the choice. */

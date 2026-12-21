@@ -21,6 +21,7 @@
   "asarUnpack": [
     "atum-app-window",
     "atum-device-key",
+    "atum-apple-bridge",
     "cloudflared"
   ],
   "beforePack": "scripts/stage-cloudflared.mjs",
