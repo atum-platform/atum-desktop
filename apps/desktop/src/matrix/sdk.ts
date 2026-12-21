@@ -31,6 +31,7 @@ import {
   THREAD_RELATION_TYPE,
   ThreadEvent,
   TokenRefreshLogoutError,
+  type User,
   UserEvent
 } from 'matrix-js-sdk'
 import { EventShieldReason } from 'matrix-js-sdk/lib/crypto-api/index'
@@ -96,7 +97,7 @@ import {
   type MatrixSendDiagnosticPhase,
   sanitizeMatrixSendCode
 } from '../../shared/matrix-send-failure'
-import { applyMatrixEphemeral, type MatrixEphemeralUpdate } from '../../shared/matrix-snapshot-lanes'
+import { applyMatrixEphemeral, type MatrixEphemeralUpdate, matrixSnapshotValueEqual } from '../../shared/matrix-snapshot-lanes'
 import { createMatrixSyncHealth, matrixSyncTokenRefused } from '../../shared/matrix-sync-health'
 import { MATRIX_TASK_FILES_KEY, parseMatrixTaskFilesPromise } from '../../shared/matrix-task-files'
 import { MATRIX_TRANSIENT_REDACTION_REASON } from '../../shared/matrix-transient-lines'
@@ -182,6 +183,7 @@ import {
 import { companyFileContext, companyFileReference, sendCompanyFile } from './company-files'
 import { matrixCompanyMentionsPage } from './company-mentions'
 import { companyMessageRoom, openCompanyMessage, resolveCompanySearchHits, searchCompanyMessages } from './company-message-search'
+import { privateCosPresentationBinding } from './company-presentation-binding'
 import {createCompanyPrivateCosRoom,findCompanyPrivateCosRoom,finishCompanyPrivateCosRoom} from './company-private-cos-room'
 import {
   createCompanyProjectRoom,
@@ -289,11 +291,12 @@ import { roomSelection } from './room-navigation'
 import { ensureChatChipsQuietRule, writeRoomMute, writeRoomNotificationMode } from './room-notification-mode'
 import { matrixRoomPolicy } from './room-policy'
 import { readMatrixRoomShared, readMatrixRoomSharedThumbnail } from './room-shared'
-import { joinRoomSuccessor, replacedRoomIds } from './room-upgrade'
+import { joinRoomSuccessor, replacedRoomIds, roomPredecessor, roomSuccessor, tombstoneReplacement } from './room-upgrade'
 import { matrixSavedMessages } from './saved-messages'
 import { appBotPinnedShield, type MatrixAppBotEvent } from './sdk-app-bot'
 import { loadDeviceForVerification } from './sdk-device-verification'
 import { matrixSdkErrorCode, MatrixSdkSendError } from './sdk-error-code'
+import { createRoomProjectionCache, type RoomProjectionGuard } from './sdk-room-projection'
 import { matrixSecurity, recoveryKeyCache } from './security'
 import {
   classifyMatrixSendFailure,
@@ -309,6 +312,8 @@ import {
 import { matrixStarterOnboarding } from './starter-onboarding'
 import { matrixStoreRuns } from './store-runs'
 import { markTeamSpaceRoomsRead, matrixTeamSpaceSidebar } from './team-space-categories'
+import { teamSpaceAccountKey, teamSpaceKey } from './team-space/keys'
+import { $companyPrivateCos } from './team-space/private-cos-store'
 import { matrixThreadRoomKind } from './thread-room'
 import { companyThreadContinuation, followMatrixThreadOnMention, followMatrixThreadsOnOfflineMentions, loadOlderMatrixThreads, MATRIX_COMPANY_THREADS_MAX, MATRIX_THREAD_REPLIES_MAX, matrixBackwardTimeline, matrixCompanyThreads, matrixContiguousTimelineEvents, matrixRoomTimelineEvents, matrixThreads, readMatrixThread, sendMatrixThreadReply, setMatrixThreadFollow } from './threads'
 import {
@@ -1230,6 +1235,7 @@ export async function startMatrixSdk(
     const room = eventRoomId ? client.getRoom(eventRoomId) : null
 
     if (room && reconcileDeliveredPendingEvent(room, event, deliveredId)) {
+      roomProjection.markRoomDirty(room.roomId)
       changed()
     }
   }
@@ -1377,6 +1383,53 @@ export async function startMatrixSdk(
   let degraded = false
   let observingSync = false
 
+  const roomProjection = createRoomProjectionCache()
+  const companyPrivateCosAccountKey = teamSpaceAccountKey({
+    userId: configuration.userId,
+    deviceId: configuration.deviceId
+  })
+  let lastIgnoredKey: string | undefined
+  let lastCaptureRoomId: string | null | undefined
+  let lastPushRulesRef: unknown = client.pushRules
+
+  const markRoomAndUpgradeLinksDirty = (targetRoomId: string | undefined) => {
+    if (!targetRoomId) {
+      roomProjection.markAllDirty()
+
+      return
+    }
+
+    roomProjection.markRoomDirty(targetRoomId)
+    const target = client.getRoom(targetRoomId)
+
+    if (target) {
+      const replacementId = tombstoneReplacement(target)
+
+      if (replacementId) {
+        roomProjection.markRoomDirty(replacementId)
+      }
+
+      const predecessorId = target.findPredecessor()?.roomId
+
+      if (predecessorId) {
+        roomProjection.markRoomDirty(predecessorId)
+      }
+    }
+  }
+
+  const roomCompanyPrivateCosAgent = (projected: MatrixRoom | undefined): string | undefined => {
+    const privateCos = projected?.companyPrivateCos
+
+    if (!privateCos) {
+      return undefined
+    }
+
+    return privateCosPresentationBinding(
+      $companyPrivateCos.get()[teamSpaceKey(companyPrivateCosAccountKey, privateCos.companyId)],
+      projected
+    )?.agentUserId
+  }
+
   // A degraded sync that outlasts its grace turns offline by itself: no sync event says so.
   // (A change a sync event brings is the event handler's own to publish.)
   const syncHealth = createMatrixSyncHealth({
@@ -1384,12 +1437,16 @@ export async function startMatrixSdk(
       if (!observingSync && next === 'offline' && state === 'ready' && !stopped) {
         degraded = false
         state = 'offline'
+        roomProjection.markAllDirty()
         snapshot()
       }
     }
   })
 
-  const keyRetry = matrixTimelineKeyRetry(client, changed)
+  const keyRetry = matrixTimelineKeyRetry(client, () => {
+    roomProjection.markAllDirty()
+    changed()
+  })
   const backupAvailability = matrixBackupAvailability(client, changed)
   let appBotWatching = false
 
@@ -1453,7 +1510,6 @@ export async function startMatrixSdk(
   // Lazy members: on every start the small joined rooms hydrate before the person's SDK says
   // `ready` (bounded), so a returning account never reads as having no assistant or bot chats.
   let memberGate: 'idle' | 'running' | 'done' = lazyMembers ? 'idle' : 'done'
-  let unreadDigest = ''
   let previewBackfillTimer: ReturnType<typeof setTimeout> | undefined
   let previewBackfillAt = Infinity
   let emptyTimelineRetryTimer: ReturnType<typeof setTimeout> | undefined
@@ -1730,6 +1786,7 @@ export async function startMatrixSdk(
         }
 
         plainVerdicts.set(room.roomId, plain)
+        roomProjection.markRoomDirty(room.roomId)
 
         const pendingRecord = unpersistedPreviews.has(room.roomId) ? rememberedPreviews.get(room.roomId) : undefined
 
@@ -1787,9 +1844,13 @@ export async function startMatrixSdk(
     const canPersist = persist && !hasUnconfirmedPlainSummary
 
     const previous = rememberedPreviews.get(roomId)
-    const unchanged = JSON.stringify(previous) === JSON.stringify(effective)
+    const unchanged = matrixSnapshotValueEqual(previous, effective)
     if (unchanged && (!canPersist || !unpersistedPreviews.has(roomId))) {
       return
+    }
+
+    if (!unchanged) {
+      roomProjection.markRoomDirty(roomId)
     }
 
     if (effective) {
@@ -1851,6 +1912,7 @@ export async function startMatrixSdk(
   // The pinned SDK emits UnreadNotifications on every /sync touching the room, typing-only and
   // receipt-only ones included, with counts unchanged (0 -> 0). Only a moved count republishes (M-C2).
   const unreadHandlers = new Map<Room, () => void>()
+  const threadHandlers = new Map<Room, () => void>()
   const unreadCounts = (room: Room) =>
     [
       `${room.getUnreadNotificationCount(NotificationCountType.Total)}:${room.getUnreadNotificationCount(NotificationCountType.Highlight)}`,
@@ -1864,6 +1926,7 @@ export async function startMatrixSdk(
 
       if (next !== seen) {
         seen = next
+        roomProjection.markRoomDirty(room.roomId)
         changed()
       }
     }
@@ -1878,10 +1941,16 @@ export async function startMatrixSdk(
       room.off(RoomEvent.UnreadNotifications, unread)
       unreadHandlers.delete(room)
     }
-    room.off(ThreadEvent.New, changed)
-    room.off(ThreadEvent.Update, changed)
-    room.off(ThreadEvent.NewReply, changed)
-    room.off(ThreadEvent.Delete, changed)
+
+    const onThread = threadHandlers.get(room)
+    if (onThread) {
+      room.off(ThreadEvent.New, onThread)
+      room.off(ThreadEvent.Update, onThread)
+      room.off(ThreadEvent.NewReply, onThread)
+      room.off(ThreadEvent.Delete, onThread)
+      threadHandlers.delete(room)
+    }
+
     threadRooms.delete(room)
   }
 
@@ -1890,16 +1959,23 @@ export async function startMatrixSdk(
       return
     }
 
+    const onThread = () => {
+      roomProjection.markRoomDirty(room.roomId)
+      changed()
+    }
+
     threadRooms.add(room)
+    threadHandlers.set(room, onThread)
     watchUnread(room)
-    room.on(ThreadEvent.New, changed)
-    room.on(ThreadEvent.Update, changed)
-    room.on(ThreadEvent.NewReply, changed)
-    room.on(ThreadEvent.Delete, changed)
+    room.on(ThreadEvent.New, onThread)
+    room.on(ThreadEvent.Update, onThread)
+    room.on(ThreadEvent.NewReply, onThread)
+    room.on(ThreadEvent.Delete, onThread)
     void room
       .createThreadsTimelineSets()
       .then(timelineSets => {
         if (timelineSets) {
+          roomProjection.markRoomDirty(room.roomId)
           changed()
         } else {
           // Thread support can become known after the first prepared snapshot. A later sync
@@ -2054,148 +2130,106 @@ export async function startMatrixSdk(
       }
     }
 
-    const projectedRooms = client
+    const ignoredKey = ignoredUsers.toSorted().join('\0')
+
+    if (
+      ignoredKey !== lastIgnoredKey ||
+      captureRoomId !== lastCaptureRoomId ||
+      client.pushRules !== lastPushRulesRef
+    ) {
+      lastIgnoredKey = ignoredKey
+      lastCaptureRoomId = captureRoomId
+      lastPushRulesRef = client.pushRules
+      roomProjection.markAllDirty()
+    }
+
+    const visibleRooms = client
       .getRooms()
       .filter(r => ['join', 'invite'].includes(r.getMyMembership()) && (r.roomId === roomId || !replaced.has(r.roomId)))
       .filter(r => !ignoredInvitation(client, r, ignored) && !hiddenCaptureRoomIds.has(r.roomId))
-      .map(r => {
-        const appBot = appBots.get(r.roomId)
-        const joined = r.getMyMembership() === 'join'
-        const chatChipsRevision = appBot && joined
-          ? appBotChatChipsRevision(r.getLiveTimeline().getEvents(), appBot.botUserId)
-          : undefined
-        const roomTyping = joined ? typingIn(r, ignored) : undefined
-        const plain = plainConfirmed(r)
-        const encryptionPending = !plain && !r.hasEncryptionStateEvent() && plainVerdicts.get(r.roomId) !== false
-        const liveTimeline = r.getLiveTimeline()
-        const encrypted = r.hasEncryptionStateEvent() || plainVerdicts.get(r.roomId) === false
-        let needsPreviewBackfill = false
 
-        const projectedRoom = conversationRoom(client, r, {
-          ...roster,
-          plainConfirmed: plain,
-          encryptionPending,
-          pendingPreviewEvents: detachedPendingEvents ? matrixPendingEvents(r)?.filter(event =>
-            event.status !== EventStatus.NOT_SENT && event.status !== EventStatus.CANCELLED &&
-            !r.findEventById(event.getId() ?? '')) : undefined,
-          projectEvent: event => keyRetry.project(event),
-          resolvePreview: find => {
-            if (!joined || appBotMode || replaced.has(r.roomId)) {
-              return joined ? find()?.preview : undefined
-            }
+    const activeRoomIds = new Set<string>()
+    const readyForDecrypt = state === 'ready' && !degraded
 
-            const direct = roster.directRooms.has(r.roomId)
-            const previousDirect = previewDirectRooms.get(r)
-            if (
-              r.getType() !== MATRIX_ASSISTANT_ROOM_TYPE &&
-              previousDirect !== undefined &&
-              previousDirect !== direct
-            ) {
-              previewGeneration.set(r, (previewGeneration.get(r) ?? 0) + 1)
-              const saved = rememberedPreviews.get(r.roomId)
-              rememberPreview(r.roomId, saved?.redactions.length ? { ...saved, summary: undefined } : undefined, true, r)
-            }
-            previewDirectRooms.set(r, direct)
+    const nextProjectedRooms = visibleRooms.map(r => {
+      activeRoomIds.add(r.roomId)
+      const appBot = appBots.get(r.roomId)
+      const membership = r.getMyMembership()
+      const joined = membership === 'join'
+      const liveTimeline = r.getLiveTimeline()
+      const liveEvents = liveTimeline.getEvents()
+      const pendingEvents = detachedPendingEvents ? matrixPendingEvents(r) : undefined
+      const membersPartial = lazyMembers && joined && !matrixMembersComplete(r)
+      const hasEncryptionState = r.hasEncryptionStateEvent()
+      const plainVerdict = plainVerdicts.get(r.roomId)
+      const tags = r.tags ?? {}
+      const cached = roomProjection.cachedEntry(r.roomId)
 
-            const saved = rememberedPreviews.get(r.roomId)
-            const redactions = new Set(saved?.redactions)
-            let known = saved?.summary
-            // A room can turn encryption on. Its previously clear cache is scrubbed at once.
-            if (encrypted && saved && !saved.encrypted && known) {
-              const { original, preview, ...identity } = known
-              known = {
-                ...identity,
-                preview: { ...previewMetadata(preview), kind: preview.kind === 'deleted' ? 'deleted' : 'unreadable' }
-              }
-              rememberPreview(r.roomId, { ...saved, encrypted: true, summary: known }, true, r)
-            }
+      // A changed or redacted backlink can no longer name the row that used to depend on it.
+      // Recheck existing navigation links even when only the other (possibly hidden) room changed.
+      if (
+        (cached?.projected.successor && !matrixSnapshotValueEqual(cached.projected.successor, roomSuccessor(client, r))) ||
+        (cached?.projected.predecessor && !matrixSnapshotValueEqual(cached.projected.predecessor, roomPredecessor(client, r)))
+      ) {
+        roomProjection.markRoomDirty(r.roomId)
+      }
 
-            let match = find(redactions)
-            if (match?.preview.kind === 'deleted' && match.event.isRedacted() && match.eventId &&
-                match.eventId === known?.rootId && known.preview.kind !== 'deleted') {
-              const target = match.eventId
-              redactions.add(target)
-              known = invalidatedPreview(known, target, false)
-              const eventEncrypted = match.event.isEncrypted()
-              rememberPreview(
-                r.roomId,
-                {
-                  redactions: [...redactions].slice(-32),
-                  encrypted: encrypted || eventEncrypted,
-                  summary: known
-                },
-                !encryptionPending || eventEncrypted,
-                r,
-                true
-              )
-              match = find(redactions)
-            }
-            const unreadable = match?.preview.kind === 'unreadable'
-            if (r === room) {
-              selectedPreviewUnreadable = unreadable
-            }
-            if (match && unreadable && state === 'ready' && !degraded && !previewDecryptTried.has(match.event)) {
-              previewDecryptTried.add(match.event)
-              if (!match.event.isDecryptionFailure()) {
-                void client.decryptEventIfNeeded(match.event).catch(() => {})
-              }
-            }
+      const guard: RoomProjectionGuard = {
+        room: r,
+        membership,
+        name: r.name,
+        liveTimeline,
+        liveEventCount: liveEvents.length,
+        liveLastEventId: liveEvents.at(-1)?.getId(),
+        pendingCount: pendingEvents?.length ?? 0,
+        unreadTotal: r.getUnreadNotificationCount(NotificationCountType.Total),
+        unreadHighlight: r.getUnreadNotificationCount(NotificationCountType.Highlight),
+        plainVerdict,
+        plainNeedsAsk: plainVerdict === undefined && plainRoom(r),
+        hasEncryptionState,
+        membersPartial,
+        direct: roster.directRooms.has(r.roomId),
+        replaced: replaced.has(r.roomId),
+        appBot,
+        companyPrivateCosAgent: roomCompanyPrivateCosAgent(cached?.projected),
+        threadCount: r.getThreads?.().length ?? 0,
+        joinedMemberCount: r.getJoinedMemberCount(),
+        invitedMemberCount: r.getInvitedMemberCount(),
+        favouriteTag: Object.hasOwn(tags, 'm.favourite'),
+        favouriteOrder: tags['m.favourite']?.order,
+        lowPriorityTag: Object.hasOwn(tags, 'm.lowpriority'),
+        markedUnread: matrixMarkedUnread(r),
+        modelAccountData: r.getAccountData(MATRIX_MODEL_ACCOUNT_DATA),
+        titleAccountData: r.getAccountData(MATRIX_TITLE_ACCOUNT_DATA),
+        lookAccountData: r.getAccountData(LOOK_ROOM_ACCOUNT_DATA_TYPE),
+        legacyMovedAccountData: r.getAccountData('io.atum.app_bot.legacy_moved'),
+        readyForDecrypt
+      }
 
-            const confirmed = match && confirmedPreview(match)
-            const slower = !confirmed && match ? find(redactions, item => Boolean(confirmedPreview(item))) : undefined
-            const candidate = confirmed ?? (slower && confirmedPreview(slower))
-            const result = reconcilePreview(r, known, candidate, redactions)
-            // Paging older events cannot resolve this candidate. A decrypt event will
-            // reproject the room and resume recovery if the candidate was auxiliary.
-            needsPreviewBackfill = !unreadable && result.state !== 'resolved'
+      const reusable = roomProjection.getReusable(r.roomId, guard, () => (joined ? typingIn(r, ignored) : undefined))
 
-            if (result.state === 'resolved') {
-              const source = slower ?? match
-              const eventEncrypted = Boolean(source?.event.isEncrypted() || source?.replacement?.isEncrypted())
-              // Keep the preview in memory immediately, but defer durable IndexedDB writes while
-              // `plainVerdicts` is still `'asking'` so we never scrub a plain 0.20 agent room's
-              // preview to `encrypted: true` / `unreadable` before `plainRoomAnswer` settles.
-              rememberPreview(
-                r.roomId,
-                {
-                  summary: result.summary,
-                  redactions: [...redactions],
-                  encrypted: encrypted || eventEncrypted
-                },
-                !encryptionPending || eventEncrypted,
-                r
-              )
-            }
+      if (reusable) {
+        if (r === room) {
+          selectedPreviewUnreadable = reusable.previewUnreadable
+        }
 
-            // Pending local sends/edits can render optimistically. The durable value only
-            // advances once the SDK receives a confirmed server event.
-            const pending = match?.event.status != null ||
-              (match?.eventId === result.summary?.rootId && match?.replacement?.status != null)
-            if (match && !unreadable && (pending || !result.summary)) {
-              return match.preview
-            }
-
-            return result.summary?.preview ?? match?.preview
-          }
-        })
+        const plain = plainVerdict === true
+        const encrypted = hasEncryptionState || plainVerdict === false
 
         if (
-          needsPreviewBackfill &&
+          reusable.needsPreviewBackfill &&
           !historyStartProven(liveTimeline) &&
           (matrixBackwardTimeline(liveTimeline).getPaginationToken(Direction.Backward) !== null ||
             rememberedPreviews.get(r.roomId)?.summary || r.currentState.getStateEvents(EventType.RoomCreate, '')) &&
-          (plain || encrypted || plainVerdicts.get(r.roomId) === 'asking')
+          (plain || encrypted || plainVerdict === 'asking')
         ) {
           nextPreviewBackfillCandidates.push({
             room: r,
             timeline: liveTimeline,
-            lastActiveAt: projectedRoom.lastActiveAt ?? 0
+            lastActiveAt: reusable.projected.lastActiveAt ?? 0
           })
         }
 
-        // Lazy members: complete small rooms in the background and the open room first; until
-        // then the room says so and member-counting privacy checks fail closed (lazy-members.ts).
-        const membersPartial = lazyMembers && joined && !matrixMembersComplete(r)
         if (membersPartial && r.roomId === roomId) {
           // The open room never waits behind background slots (member list, @-mentions, read ticks).
           void memberLoader.complete(r)
@@ -2203,17 +2237,179 @@ export async function startMatrixSdk(
           memberLoader.request(r)
         }
 
-        return {
-          ...projectedRoom,
-          conversation: projectedConversationMarker(r, configuration.userId),
-          conversationOwnerId: configuration.userId,
-          ...(roomTyping?.length ? { typing: roomTyping } : {}),
-          ...(membersPartial ? { membersPartial: true as const, ...matrixDepartedMembers(r) } : {}),
-          ...(appBot ? { appBot } : {}),
-          ...(chatChipsRevision !== undefined ? { chatChipsRevision } : {})
+        return reusable.projected
+      }
+
+      const chatChipsRevision = appBot && joined
+        ? appBotChatChipsRevision(liveEvents, appBot.botUserId)
+        : undefined
+      const roomTyping = joined ? typingIn(r, ignored) : undefined
+      const plain = plainConfirmed(r)
+      const encryptionPending = !plain && !hasEncryptionState && plainVerdicts.get(r.roomId) !== false
+      const encrypted = hasEncryptionState || plainVerdicts.get(r.roomId) === false
+      let needsPreviewBackfill = false
+      let roomPreviewUnreadable = false
+
+      const projectedRoom = conversationRoom(client, r, {
+        ...roster,
+        plainConfirmed: plain,
+        encryptionPending,
+        pendingPreviewEvents: pendingEvents?.filter(event =>
+          event.status !== EventStatus.NOT_SENT && event.status !== EventStatus.CANCELLED &&
+          !r.findEventById(event.getId() ?? '')),
+        projectEvent: event => keyRetry.project(event),
+        resolvePreview: find => {
+          if (!joined || appBotMode || replaced.has(r.roomId)) {
+            return joined ? find()?.preview : undefined
+          }
+
+          const direct = roster.directRooms.has(r.roomId)
+          const previousDirect = previewDirectRooms.get(r)
+          if (
+            r.getType() !== MATRIX_ASSISTANT_ROOM_TYPE &&
+            previousDirect !== undefined &&
+            previousDirect !== direct
+          ) {
+            previewGeneration.set(r, (previewGeneration.get(r) ?? 0) + 1)
+            const saved = rememberedPreviews.get(r.roomId)
+            rememberPreview(r.roomId, saved?.redactions.length ? { ...saved, summary: undefined } : undefined, true, r)
+          }
+          previewDirectRooms.set(r, direct)
+
+          const saved = rememberedPreviews.get(r.roomId)
+          const redactions = new Set(saved?.redactions)
+          let known = saved?.summary
+          // A room can turn encryption on. Its previously clear cache is scrubbed at once.
+          if (encrypted && saved && !saved.encrypted && known) {
+            const { original, preview, ...identity } = known
+            known = {
+              ...identity,
+              preview: { ...previewMetadata(preview), kind: preview.kind === 'deleted' ? 'deleted' : 'unreadable' }
+            }
+            rememberPreview(r.roomId, { ...saved, encrypted: true, summary: known }, true, r)
+          }
+
+          let match = find(redactions)
+          if (match?.preview.kind === 'deleted' && match.event.isRedacted() && match.eventId &&
+              match.eventId === known?.rootId && known.preview.kind !== 'deleted') {
+            const target = match.eventId
+            redactions.add(target)
+            known = invalidatedPreview(known, target, false)
+            const eventEncrypted = match.event.isEncrypted()
+            rememberPreview(
+              r.roomId,
+              {
+                redactions: [...redactions].slice(-32),
+                encrypted: encrypted || eventEncrypted,
+                summary: known
+              },
+              !encryptionPending || eventEncrypted,
+              r,
+              true
+            )
+            match = find(redactions)
+          }
+          const unreadable = match?.preview.kind === 'unreadable'
+          roomPreviewUnreadable = unreadable
+          if (r === room) {
+            selectedPreviewUnreadable = unreadable
+          }
+          if (match && unreadable && state === 'ready' && !degraded && !previewDecryptTried.has(match.event)) {
+            previewDecryptTried.add(match.event)
+            if (!match.event.isDecryptionFailure()) {
+              void client.decryptEventIfNeeded(match.event).catch(() => {})
+            }
+          }
+
+          const confirmed = match && confirmedPreview(match)
+          const slower = !confirmed && match ? find(redactions, item => Boolean(confirmedPreview(item))) : undefined
+          const candidate = confirmed ?? (slower && confirmedPreview(slower))
+          const result = reconcilePreview(r, known, candidate, redactions)
+          // Paging older events cannot resolve this candidate. A decrypt event will
+          // reproject the room and resume recovery if the candidate was auxiliary.
+          needsPreviewBackfill = !unreadable && result.state !== 'resolved'
+
+          if (result.state === 'resolved') {
+            const source = slower ?? match
+            const eventEncrypted = Boolean(source?.event.isEncrypted() || source?.replacement?.isEncrypted())
+            // Keep the preview in memory immediately, but defer durable IndexedDB writes while
+            // `plainVerdicts` is still `'asking'` so we never scrub a plain 0.20 agent room's
+            // preview to `encrypted: true` / `unreadable` before `plainRoomAnswer` settles.
+            rememberPreview(
+              r.roomId,
+              {
+                summary: result.summary,
+                redactions: [...redactions],
+                encrypted: encrypted || eventEncrypted
+              },
+              !encryptionPending || eventEncrypted,
+              r
+            )
+          }
+
+          // Pending local sends/edits can render optimistically. The durable value only
+          // advances once the SDK receives a confirmed server event.
+          const pending = match?.event.status != null ||
+            (match?.eventId === result.summary?.rootId && match?.replacement?.status != null)
+          if (match && !unreadable && (pending || !result.summary)) {
+            return match.preview
+          }
+
+          return result.summary?.preview ?? match?.preview
         }
       })
 
+      if (
+        needsPreviewBackfill &&
+        !historyStartProven(liveTimeline) &&
+        (matrixBackwardTimeline(liveTimeline).getPaginationToken(Direction.Backward) !== null ||
+          rememberedPreviews.get(r.roomId)?.summary || r.currentState.getStateEvents(EventType.RoomCreate, '')) &&
+        (plain || encrypted || plainVerdicts.get(r.roomId) === 'asking')
+      ) {
+        nextPreviewBackfillCandidates.push({
+          room: r,
+          timeline: liveTimeline,
+          lastActiveAt: projectedRoom.lastActiveAt ?? 0
+        })
+      }
+
+      // Lazy members: complete small rooms in the background and the open room first; until
+      // then the room says so and member-counting privacy checks fail closed (lazy-members.ts).
+      if (membersPartial && r.roomId === roomId) {
+        // The open room never waits behind background slots (member list, @-mentions, read ticks).
+        void memberLoader.complete(r)
+      } else if (membersPartial && matrixEagerMemberRoom(r)) {
+        memberLoader.request(r)
+      }
+
+      const nextProjected: MatrixRoom = {
+        ...projectedRoom,
+        conversation: projectedConversationMarker(r, configuration.userId),
+        conversationOwnerId: configuration.userId,
+        ...(roomTyping?.length ? { typing: roomTyping } : {}),
+        ...(membersPartial ? { membersPartial: true as const, ...matrixDepartedMembers(r) } : {}),
+        ...(appBot ? { appBot } : {}),
+        ...(chatChipsRevision !== undefined ? { chatChipsRevision } : {})
+      }
+
+      const nextPlainVerdict = plainVerdicts.get(r.roomId)
+      const committedGuard: RoomProjectionGuard = {
+        ...guard,
+        plainVerdict: nextPlainVerdict,
+        plainNeedsAsk: nextPlainVerdict === undefined && plainRoom(r),
+        companyPrivateCosAgent: roomCompanyPrivateCosAgent(nextProjected)
+      }
+
+      return roomProjection.commitProjected(
+        r.roomId,
+        committedGuard,
+        nextProjected,
+        needsPreviewBackfill,
+        roomPreviewUnreadable
+      )
+    })
+
+    const projectedRooms = roomProjection.finalizeRooms(nextProjectedRooms, activeRoomIds)
     lastProjectedRooms = projectedRooms
     const presenceUsers = new Set<string>([configuration.userId])
 
@@ -2298,7 +2494,7 @@ export async function startMatrixSdk(
         : []
     const rawMessages: MatrixMessage[] = rawEntries.map(entry => entry.message)
 
-    const activityCacheKey = `${activityProjectionRevision}\0${ignoredUsers.toSorted().join('\0')}`
+    const activityCacheKey = `${activityProjectionRevision}\0${ignoredKey}`
     const hasVisibleMessages = rawMessages.some(
       value => !value.transientRemoved && !value.progress && !value.subscriptionFallback
     )
@@ -2336,6 +2532,8 @@ export async function startMatrixSdk(
     } else if (retainedSelectedMessages && retainedSelectedMessages.roomId !== room.roomId) {
       retainedSelectedMessages = undefined
     }
+
+    const stableMessages = roomProjection.stabilizeMessages(roomId, messages)
 
     const latestIncomingMessageId = room
       ? latestIncomingIdInRoom(room, ignored, threadKind === 'group')
@@ -2395,7 +2593,7 @@ export async function startMatrixSdk(
       ...(focus ? { historyFocused: true as const } : {}),
       canSend: room?.maySendMessage() ?? false,
       typing: room && room.getMyMembership() === 'join' ? typingIn(room, ignored) : [],
-      messages,
+      messages: stableMessages,
       ...(latestIncomingMessageId ? { latestIncomingMessageId } : {}),
       ...(readMarkerEventId ? { readMarkerEventId } : {}),
       ...(unreadFromEventId ? { unreadFromEventId } : {}),
@@ -2657,6 +2855,7 @@ export async function startMatrixSdk(
 
     const capped = limit >= MATRIX_TIMELINE_EVENT_BOUND
     nextHistory.limit = limit
+    roomProjection.markRoomDirty(id)
     const hasVisibleMessages = snapshot()
 
     const page: MatrixTimelinePage = {
@@ -2920,6 +3119,7 @@ export async function startMatrixSdk(
         }
 
         // Reproject using the same roster eligibility path, including the selected room.
+        roomProjection.markRoomDirty(room.roomId)
         snapshot()
         if (historyStartProven(timeline) || !previewBackfillCandidates.some(item => item.room === room && item.timeline === timeline)) {
           previewRetries.delete(timeline)
@@ -2950,6 +3150,7 @@ export async function startMatrixSdk(
     } finally {
       previewBackfillInFlight.delete(room.roomId)
       if (!stopped) {
+        roomProjection.markRoomDirty(room.roomId)
         changed()
         schedulePreviewBackfill()
       }
@@ -3035,10 +3236,26 @@ export async function startMatrixSdk(
     }
 
     if (!update.roomTyping && !update.typing && !update.readBy) {
+      roomProjection.clearTypingDirty(ids)
+
       return
     }
 
     lastPublished = applyMatrixEphemeral(last, update)
+    roomProjection.syncEphemeral(lastPublished.rooms, ids)
+    if (update.readBy) {
+      roomProjection.syncEphemeralMessages(lastPublished.roomId, lastPublished.messages)
+      // A limited sync can replace the timeline before the next full projection. Its
+      // fallback must carry the same receipt moves (including clears) as the published lane.
+      if (retainedSelectedMessages && retainedSelectedMessages.roomId === last.roomId) {
+        for (const entry of retainedSelectedMessages.entries) {
+          const readers = update.readBy[entry.message.id]
+          if (readers && entry.message.own) {
+            entry.message = { ...entry.message, readBy: readers }
+          }
+        }
+      }
+    }
     publish(lastPublished, update)
   }
 
@@ -3051,20 +3268,45 @@ export async function startMatrixSdk(
     )
 
     if (own) {
+      roomProjection.markRoomDirty(room.roomId)
       changed()
     } else if (room.roomId === lastPublished?.roomId) {
       ephemeralChanged(room.roomId)
     }
   }
 
-  const activityContentChanged = () => {
+  const activityContentChanged = (targetRoomId?: string) => {
     activityProjectionRevision++
     rosterPrivateHistoryRevision++
+    roomProjection.markRoomDirty(targetRoomId)
     changed()
   }
 
-  client.on(UserEvent.AvatarUrl, profile.synced)
-  client.on(UserEvent.DisplayName, profile.synced)
+  const userProfileChanged = (event: MatrixEvent | undefined, user: User) => {
+    const targetUserId = user?.userId
+
+    if (!targetUserId || targetUserId === configuration.userId) {
+      roomProjection.markAllDirty()
+    } else {
+      let affected = false
+
+      for (const candidate of client.getRooms()) {
+        if (candidate.getMember(targetUserId)) {
+          roomProjection.markRoomDirty(candidate.roomId)
+          affected = true
+        }
+      }
+
+      if (affected) {
+        changed()
+      }
+    }
+
+    profile.synced(event, user)
+  }
+
+  client.on(UserEvent.AvatarUrl, userProfileChanged)
+  client.on(UserEvent.DisplayName, userProfileChanged)
 
   client.on(ClientEvent.Sync, (status, previous, data) => {
     const wasHealthy = state === 'ready' && !degraded
@@ -3210,30 +3452,20 @@ export async function startMatrixSdk(
       before.memberGate === memberGate &&
       lastPublished !== undefined
 
-    const unreadChanged = unreadMoved()
+    const unreadChanged = roomProjection.observeUnreadCounts(client.getRooms())
 
     if (steady && !unreadChanged) {
       return
+    }
+
+    if (!steady) {
+      roomProjection.markAllDirty()
     }
 
     // Authority-bearing readiness transitions must not be coalesced away by
     // the timeline's rendering debounce during a quick disconnect/reconnect.
     snapshot()
   })
-
-  /** The server's unread counts per room, as the roster projects them (conversations.ts). */
-  function unreadMoved(): boolean {
-    let digest = ''
-
-    for (const room of client.getRooms()) {
-      digest += `${room.roomId}\0${room.getUnreadNotificationCount(NotificationCountType.Total)}\0${room.getUnreadNotificationCount(NotificationCountType.Highlight)}\n`
-    }
-
-    const moved = digest !== unreadDigest
-    unreadDigest = digest
-
-    return moved
-  }
 
   /** Hydrate the small joined rooms once per start, then report ready (lazy-members.ts). */
   function startMemberGate() {
@@ -3248,6 +3480,7 @@ export async function startMatrixSdk(
       memberGate = 'done'
 
       if (!stopped) {
+        roomProjection.markAllDirty()
         snapshot()
       }
     })
@@ -3258,6 +3491,7 @@ export async function startMatrixSdk(
   }
 
   const roomChanged = (room: Room) => {
+    markRoomAndUpgradeLinksDirty(room.roomId)
     void reconcileLateAssistantInvite(room).catch(() => {})
     void notesSelf.observedRoom().catch(() => {})
     changed()
@@ -3379,6 +3613,10 @@ export async function startMatrixSdk(
       }
     }
 
+    if (recorded || evicted) {
+      roomProjection.markRoomDirty(targetRoomId)
+    }
+
     return { recorded, evicted }
   }
 
@@ -3397,13 +3635,22 @@ export async function startMatrixSdk(
     const result = recordRedaction(event)
 
     if (result.recorded || result.evicted) {
-      activityContentChanged()
+      activityContentChanged(event.getRoomId())
     }
   }
 
   client.on(ClientEvent.Event, handleClientEvent)
   client.on(ClientEvent.Room, roomChanged)
   client.on(RoomEvent.Timeline, (event, room, toStart, removed, data) => {
+    const timelineRoomId = room?.roomId ?? event.getRoomId()
+    const eventType = event.getType()
+
+    if (eventType === EventType.RoomTombstone || eventType === EventType.RoomCreate) {
+      markRoomAndUpgradeLinksDirty(timelineRoomId)
+    } else {
+      roomProjection.markRoomDirty(timelineRoomId)
+    }
+
     if (room?.hasEncryptionStateEvent()) {rosterPrivateHistoryRevision++}
 
     if (room?.getType() === MATRIX_NOTES_SELF_ROOM_TYPE) {
@@ -3420,13 +3667,13 @@ export async function startMatrixSdk(
     // After a limited sync discards the old timeline, raw m.room.redaction events arrive only here.
     if (
       !removed &&
-      event.getType() === EventType.RoomRedaction &&
+      eventType === EventType.RoomRedaction &&
       event.status == null
     ) {
       const result = recordRedaction(event, room, !toStart)
 
       if (result.recorded || result.evicted) {
-        activityContentChanged()
+        activityContentChanged(timelineRoomId)
 
         return
       }
@@ -3464,6 +3711,8 @@ export async function startMatrixSdk(
     changed()
   })
   client.on(RoomEvent.TimelineReset, room => {
+    roomProjection.markRoomDirty(room?.roomId)
+
     if (room?.hasEncryptionStateEvent()) {
       rosterPrivateHistoryRevision++
     }
@@ -3497,7 +3746,9 @@ export async function startMatrixSdk(
 
     roomChanged(room)
   })
-  client.on(RoomEvent.LocalEchoUpdated, event => {
+  client.on(RoomEvent.LocalEchoUpdated, (event, room) => {
+    roomProjection.markRoomDirty(room?.roomId ?? event.getRoomId())
+
     // Non-bubble failed events (edits, reactions, redactions, poll votes/ends, hidden
     // protocol events) have no message bubble to retry from. Leaving any in the detached
     // queue would make Room.addPendingEvent block every subsequent send to that room.
@@ -3520,16 +3771,32 @@ export async function startMatrixSdk(
 
     changed()
   })
-  client.on(RoomEvent.Name, changed)
+  client.on(RoomEvent.Name, namedRoom => {
+    roomProjection.markRoomDirty(namedRoom?.roomId)
+    changed()
+  })
   client.on(RoomEvent.Receipt, receiptChanged)
-  client.on(RoomEvent.AccountData, changed)
-  client.on(RoomStateEvent.Members, changed)
-  client.on(RoomStateEvent.Events, changed)
-  client.on(RoomMemberEvent.PowerLevel, changed)
+  client.on(RoomEvent.AccountData, (event, targetRoom) => {
+    roomProjection.markRoomDirty(targetRoom?.roomId ?? event?.getRoomId())
+    changed()
+  })
+  client.on(RoomStateEvent.Members, (_event, roomState, member) => {
+    markRoomAndUpgradeLinksDirty(roomState?.roomId ?? member?.roomId)
+    changed()
+  })
+  client.on(RoomStateEvent.Events, (event, roomState) => {
+    markRoomAndUpgradeLinksDirty(roomState?.roomId ?? event?.getRoomId())
+    changed()
+  })
+  client.on(RoomMemberEvent.PowerLevel, (_event, member) => {
+    roomProjection.markRoomDirty(member?.roomId)
+    changed()
+  })
   client.on(ClientEvent.AccountData, event => {
-    invitePrivacy.observed(event.getType())
-    shortcuts.observed(event.getType(), event.getContent())
-    if (event.getType() === EventType.IgnoredUserList) {
+    const accountDataType = event.getType()
+    invitePrivacy.observed(accountDataType)
+    shortcuts.observed(accountDataType, event.getContent())
+    if (accountDataType === EventType.IgnoredUserList) {
       previewIgnoreRevision++
       const users = new Set(client.getIgnoredUsers())
       for (const [id, record] of rememberedPreviews) {
@@ -3538,9 +3805,19 @@ export async function startMatrixSdk(
         }
       }
     }
+    if (
+      accountDataType === EventType.Direct ||
+      accountDataType === EventType.IgnoredUserList ||
+      accountDataType === EventType.PushRules ||
+      accountDataType.startsWith('io.atum.app_bot.dm.')
+    ) {
+      roomProjection.markAllDirty()
+    }
     changed()
   })
-  client.on(MatrixEventEvent.Decrypted, activityContentChanged)
+  client.on(MatrixEventEvent.Decrypted, event => {
+    activityContentChanged(event?.getRoomId())
+  })
 
   if (appBotMode) {
     client.on(RoomEvent.Timeline, (event, room, toStartOfTimeline, removed, data) => {
@@ -3606,16 +3883,23 @@ export async function startMatrixSdk(
 
   // An edit, a deletion (or one that failed), someone typing and a forgotten chat change what
   // the window shows too; a reaction arrives through the timeline.
-  client.on(MatrixEventEvent.Replaced, activityContentChanged)
+  client.on(MatrixEventEvent.Replaced, event => {
+    activityContentChanged(event?.getRoomId())
+  })
   client.on(RoomEvent.Redaction, (redaction: MatrixEvent, room?: Room) => {
     // Remembered (bounded) so a page of older mentions read before the deletion drops its words too.
     if (redaction.status == null) {
       recordRedaction(redaction, room)
     }
-    activityContentChanged()
+    activityContentChanged(room?.roomId ?? redaction?.getRoomId())
   })
-  client.on(RoomEvent.RedactionCancelled, activityContentChanged)
-  client.on(RoomMemberEvent.Typing, (_event: MatrixEvent, member: RoomMember) => ephemeralChanged(member.roomId))
+  client.on(RoomEvent.RedactionCancelled, (event: MatrixEvent, room?: Room) => {
+    activityContentChanged(room?.roomId ?? event?.getRoomId())
+  })
+  client.on(RoomMemberEvent.Typing, (_event: MatrixEvent, member: RoomMember) => {
+    roomProjection.markTypingDirty(member.roomId)
+    ephemeralChanged(member.roomId)
+  })
   client.on(ClientEvent.DeleteRoom, deletedRoomId => {
     const room = client.getRoom(deletedRoomId)
     if (room) {
@@ -3632,6 +3916,7 @@ export async function startMatrixSdk(
       }
     }
 
+    roomProjection.evictRoom(deletedRoomId)
     changed()
   })
   // The store holds a chat this device made: its own marker and the pointer find it from here, and
@@ -3733,6 +4018,12 @@ export async function startMatrixSdk(
       destination = null
       selection.write(null)
       selectionRevision++
+    }
+
+    if (keep) {
+      roomProjection.markRoomDirty(id)
+    } else {
+      roomProjection.evictRoom(id)
     }
 
     snapshot()
@@ -3924,6 +4215,7 @@ export async function startMatrixSdk(
         conversationNotice = 'matrix_direct_mapping_pending'
       }
 
+      roomProjection.markRoomDirty(id)
       snapshot()
     })
   }
@@ -4525,6 +4817,7 @@ export async function startMatrixSdk(
     await client.setRoomAccountData(id, 'io.atum.app_bot.legacy_moved' as never, content as never)
     // The server holds it now; its sync echo can lag, and the note should show at once.
     client.getRoom(id)?.addAccountData([new MatrixEvent({ type: 'io.atum.app_bot.legacy_moved', content })])
+    roomProjection.markRoomDirty(id)
   }
 
   function openAppBotDm(appId: string, botUserId: string): Promise<AppBotDmOpened> {
@@ -5067,6 +5360,7 @@ export async function startMatrixSdk(
         }
 
         await inviteAgentToGroup(client, command, () => !stopped && state === 'ready')
+        roomProjection.markRoomDirty(command.roomId)
         snapshot()
 
         return null
@@ -6003,6 +6297,7 @@ export async function startMatrixSdk(
           selectionRevision++
         }
 
+        markRoomAndUpgradeLinksDirty(command.roomId)
         snapshot()
 
         return null
@@ -6021,6 +6316,8 @@ export async function startMatrixSdk(
           selectionRevision++
         }
 
+        markRoomAndUpgradeLinksDirty(command.roomId)
+        markRoomAndUpgradeLinksDirty(successorId)
         snapshot()
 
         return null
@@ -6038,6 +6335,7 @@ export async function startMatrixSdk(
         }
 
         await changeConversationMembership(client, command)
+        roomProjection.markRoomDirty(command.roomId)
         snapshot()
 
         return null
@@ -6060,6 +6358,7 @@ export async function startMatrixSdk(
           changingIgnore = false
         }
 
+        roomProjection.markAllDirty()
         snapshot()
 
         return null
@@ -6115,6 +6414,12 @@ export async function startMatrixSdk(
           destination = null
           selection.write(null)
           selectionRevision++
+        }
+
+        if (command.kind === 'declineAndBlock') {
+          roomProjection.markAllDirty()
+        } else {
+          markRoomAndUpgradeLinksDirty(command.roomId)
         }
 
         snapshot()
@@ -6201,6 +6506,7 @@ export async function startMatrixSdk(
           }
 
           client.cancelPendingEvent(event)
+          roomProjection.markRoomDirty(command.roomId)
           snapshot()
 
           return null
@@ -6497,6 +6803,7 @@ export async function startMatrixSdk(
           throw error
         } finally {
           clearSendStartedAt(command.roomId, transactionId)
+          roomProjection.markRoomDirty(command.roomId)
           snapshot()
         }
       }
@@ -6534,6 +6841,7 @@ export async function startMatrixSdk(
           await client.getPushRules()
         } finally {
           changingNotificationModes.delete(targetRoomId)
+          roomProjection.markRoomDirty(targetRoomId)
           snapshot()
         }
 
@@ -6626,6 +6934,7 @@ export async function startMatrixSdk(
 
         // Room account data, synced to the person's devices; the projection follows sync.
         await markMatrixRoomUnread(client, room, command.unread)
+        roomProjection.markRoomDirty(room.roomId)
 
         // Mark as read, or a plain Mark as unread, in the open room: any return line goes now.
         if (roomId === room.roomId && unreadFromEventId) {
@@ -6644,6 +6953,7 @@ export async function startMatrixSdk(
         }
 
         await markMatrixRoomUnreadFrom(client, room, command.eventId)
+        roomProjection.markRoomDirty(room.roomId)
 
         // Marked in the open room: the line moves there now, as in Mattermost; the mark stays until
         // the person leaves and comes back.
@@ -6801,6 +7111,7 @@ export async function startMatrixSdk(
         admitted.forEach(ensureThreadList)
         // A bounded slice of rooms per click, continuing where the last click stopped, for this company only.
         const page = await threadContinuation.page(command.companyId, admitted, room => loadOlderMatrixThreads(client, room))
+        admitted.forEach(room => roomProjection.markRoomDirty(room.roomId))
         snapshot()
 
         return page
@@ -6814,6 +7125,7 @@ export async function startMatrixSdk(
         }
 
         await readMatrixThread(client, room, command.rootId)
+        roomProjection.markRoomDirty(room.roomId)
         snapshot()
 
         return null
@@ -6842,6 +7154,7 @@ export async function startMatrixSdk(
 
       case 'redact':
         await redactMatrixMessage(client, joinedRoom(command.roomId), command.eventId)
+        roomProjection.markRoomDirty(command.roomId)
         snapshot()
 
         return null
@@ -6854,6 +7167,7 @@ export async function startMatrixSdk(
         }
 
         await changeMatrixMessagePin(client, room, command.eventId, command.pinned)
+        roomProjection.markRoomDirty(command.roomId)
         snapshot()
 
         return null
@@ -6867,6 +7181,7 @@ export async function startMatrixSdk(
           command.key,
           command.reacted
         )
+        roomProjection.markRoomDirty(command.roomId)
         snapshot()
 
         return null
@@ -8789,6 +9104,7 @@ export async function startMatrixSdk(
       durablePreviews.clear()
       unpersistedPreviews.clear()
       departedRoomIds.clear()
+      roomProjection.reset()
       client.off(ClientEvent.Event, handleClientEvent)
       client.stopClient()
       await Promise.all([previewStore?.close(), store.save(true)])

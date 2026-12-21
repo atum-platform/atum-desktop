@@ -141,9 +141,153 @@ function shallowObjectEqual(left: unknown, right: unknown): boolean {
     return false
   }
 
-  const keys = Object.keys(left)
+  let leftCount = 0
 
-  return keys.length === Object.keys(right).length && keys.every(key => left[key] === right[key])
+  for (const key in left) {
+    if (!Object.hasOwn(left, key)) {
+      continue
+    }
+
+    leftCount++
+
+    if (!Object.hasOwn(right, key) || left[key] !== right[key]) {
+      return false
+    }
+  }
+
+  let rightCount = 0
+
+  for (const key in right) {
+    if (Object.hasOwn(right, key)) {
+      rightCount++
+    }
+  }
+
+  return leftCount === rightCount
+}
+
+/**
+ * Monotonic revision stamps attached to immutable snapshot lane values (e.g. `rooms[]`,
+ * `messages[]`) by a producer. WeakMap-backed so stamps never leak memory and never alter
+ * the wire format of `MatrixSnapshot` or `MatrixSnapshotUpdate`.
+ */
+interface SnapshotValueStamp {
+  tracker: object
+  revision: number
+}
+
+const snapshotValueStamps = new WeakMap<object, SnapshotValueStamp>()
+
+/**
+ * Associates an immutable snapshot value (object or array) with a producer's monotonic revision.
+ * Two values stamped by the same tracker with the same revision compare equal in O(1) without
+ * walking nested elements.
+ */
+export function stampMatrixSnapshotValue<T extends object>(value: T, tracker: object, revision: number): T {
+  snapshotValueStamps.set(value, { tracker, revision })
+
+  return value
+}
+
+/**
+ * Allocation-free structural equality matching JSON snapshot semantics (own enumerable keys with
+ * `undefined` values are treated as absent, just as `JSON.stringify` omits them), while taking
+ * O(1) short-circuits on shared object/array references and matching revision stamps.
+ */
+export function matrixSnapshotValueEqual(left: unknown, right: unknown): boolean {
+  if (left === right) {
+    return true
+  }
+
+  if (left === null || right === null || typeof left !== 'object' || typeof right !== 'object') {
+    return typeof left === 'number' && typeof right === 'number' && Number.isNaN(left) && Number.isNaN(right)
+  }
+
+  const leftStamp = snapshotValueStamps.get(left)
+  const rightStamp = snapshotValueStamps.get(right)
+
+  if (leftStamp && rightStamp && leftStamp.tracker === rightStamp.tracker && leftStamp.revision === rightStamp.revision) {
+    return true
+  }
+
+  const leftArray = Array.isArray(left)
+  const rightArray = Array.isArray(right)
+
+  if (leftArray || rightArray) {
+    if (!leftArray || !rightArray || left.length !== right.length) {
+      return false
+    }
+
+    for (let index = 0; index < left.length; index++) {
+      if (!matrixSnapshotValueEqual(left[index], right[index])) {
+        return false
+      }
+    }
+
+    return true
+  }
+
+  if (left instanceof Date || right instanceof Date) {
+    return left instanceof Date && right instanceof Date && left.getTime() === right.getTime()
+  }
+
+  if (ArrayBuffer.isView(left) || ArrayBuffer.isView(right)) {
+    if (
+      !ArrayBuffer.isView(left) ||
+      !ArrayBuffer.isView(right) ||
+      left.constructor !== right.constructor ||
+      left.byteLength !== right.byteLength
+    ) {
+      return false
+    }
+
+    const a = new Uint8Array(left.buffer, left.byteOffset, left.byteLength)
+    const b = new Uint8Array(right.buffer, right.byteOffset, right.byteLength)
+
+    for (let index = 0; index < a.length; index++) {
+      if (a[index] !== b[index]) {
+        return false
+      }
+    }
+
+    return true
+  }
+
+  const a = left as Record<string, unknown>
+  const b = right as Record<string, unknown>
+  let leftCount = 0
+
+  for (const key in a) {
+    if (!Object.hasOwn(a, key)) {
+      continue
+    }
+
+    const aValue = a[key]
+
+    if (aValue === undefined) {
+      continue
+    }
+
+    leftCount++
+
+    if (!Object.hasOwn(b, key) || !matrixSnapshotValueEqual(aValue, b[key])) {
+      return false
+    }
+  }
+
+  let rightCount = 0
+
+  for (const key in b) {
+    if (!Object.hasOwn(b, key)) {
+      continue
+    }
+
+    if (b[key] !== undefined) {
+      rightCount++
+    }
+  }
+
+  return leftCount === rightCount
 }
 
 /**
@@ -158,41 +302,35 @@ export const matrixShallowSnapshotEquality: Equality = (_key, previous, next) =>
   }
 
   if (Array.isArray(previous) && Array.isArray(next)) {
-    return previous.length === next.length && previous.every((value, index) => shallowObjectEqual(value, next[index]))
+    if (previous.length !== next.length) {
+      return false
+    }
+
+    for (let index = 0; index < previous.length; index++) {
+      if (!shallowObjectEqual(previous[index], next[index])) {
+        return false
+      }
+    }
+
+    return true
   }
 
   return shallowObjectEqual(previous, next)
 }
 
 /**
- * The SDK's equality: it re-projects fresh objects on every pass, so it compares content. Each
- * key's last serialisation is kept, so a pass stringifies only the new values, inside the
- * hidden SDK renderer and never on the main or UI thread.
+ * Structural/referential equality for SDK snapshots: compares content without `JSON.stringify`,
+ * short-circuiting in O(1) on cached room/message object references and matching revision stamps.
+ */
+export const matrixStructuralSnapshotEquality: Equality = (_key, previous, next) =>
+  matrixSnapshotValueEqual(previous, next)
+
+/**
+ * The SDK's equality: compares snapshot content via fast structural/referential equality
+ * (zero `JSON.stringify`), leveraging cached room/message references and revision stamps.
  */
 export function matrixJsonSnapshotEquality(): Equality {
-  const cache = new Map<string, { value: unknown; json: string }>()
-
-  const json = (key: string, value: unknown) => {
-    const cached = cache.get(key)
-
-    return cached && cached.value === value ? cached.json : JSON.stringify(value)
-  }
-
-  return (key, previous, next) => {
-    if (previous === next) {
-      return true
-    }
-
-    const before = json(key, previous)
-    const after = json(key, next)
-    cache.set(key, { value: next, json: after })
-
-    return before === after
-  }
-}
-
-function present(snapshot: MatrixSnapshot, key: string): boolean {
-  return (snapshot as unknown as Record<string, unknown>)[key] !== undefined
+  return matrixStructuralSnapshotEquality
 }
 
 function sameList(left: readonly string[] | undefined, right: readonly string[] | undefined): boolean {
@@ -344,34 +482,67 @@ export function createMatrixSnapshotEncoder(source: string, equality: Equality =
         return full(next)
       }
 
+      if (last === next) {
+        return null
+      }
+
       const previous = last
+      const prevRecord = previous as unknown as Record<string, unknown>
+      const nextRecord = next as unknown as Record<string, unknown>
       const roster: MatrixSnapshotPatch = { set: {} }
       const openRoom: MatrixSnapshotPatch = { set: {} }
-      const keys = new Set([...Object.keys(previous), ...Object.keys(next)])
+      let rosterChanged = false
+      let openRoomChanged = false
 
-      for (const key of keys) {
-        const lane = MATRIX_OPEN_ROOM_KEYS.has(key) ? openRoom : roster
+      for (const key in nextRecord) {
+        if (!Object.hasOwn(nextRecord, key)) {
+          continue
+        }
 
-        if (!present(next, key)) {
-          if (present(previous, key)) {
+        const nextValue = nextRecord[key]
+        const prevValue = prevRecord[key]
+        const isOpenRoom = MATRIX_OPEN_ROOM_KEYS.has(key)
+        const lane = isOpenRoom ? openRoom : roster
+
+        if (nextValue === undefined) {
+          if (prevValue !== undefined) {
             ;(lane.unset ??= []).push(key)
+            if (isOpenRoom) {
+              openRoomChanged = true
+            } else {
+              rosterChanged = true
+            }
           }
-        } else if (
-          !present(previous, key) ||
-          !equality(
-            key,
-            (previous as unknown as Record<string, unknown>)[key],
-            (next as unknown as Record<string, unknown>)[key]
-          )
-        ) {
-          ;(lane.set as Record<string, unknown>)[key] = (next as unknown as Record<string, unknown>)[key]
+        } else if (prevValue === undefined || (prevValue !== nextValue && !equality(key, prevValue, nextValue))) {
+          ;(lane.set as Record<string, unknown>)[key] = nextValue
+          if (isOpenRoom) {
+            openRoomChanged = true
+          } else {
+            rosterChanged = true
+          }
+        }
+      }
+
+      for (const key in prevRecord) {
+        if (!Object.hasOwn(prevRecord, key) || Object.hasOwn(nextRecord, key)) {
+          continue
+        }
+
+        if (prevRecord[key] !== undefined) {
+          const isOpenRoom = MATRIX_OPEN_ROOM_KEYS.has(key)
+          const lane = isOpenRoom ? openRoom : roster
+          ;(lane.unset ??= []).push(key)
+          if (isOpenRoom) {
+            openRoomChanged = true
+          } else {
+            rosterChanged = true
+          }
         }
       }
 
       last = next
-      const changed = (patch: MatrixSnapshotPatch) => Object.keys(patch.set).length > 0 || Boolean(patch.unset?.length)
 
-      if (!changed(roster) && !changed(openRoom)) {
+      if (!rosterChanged && !openRoomChanged) {
         return null
       }
 
@@ -379,8 +550,8 @@ export function createMatrixSnapshotEncoder(source: string, equality: Equality =
         kind: 'delta',
         generation: current,
         sequence: ++sequence,
-        ...(changed(roster) ? { roster } : {}),
-        ...(changed(openRoom) ? { openRoom } : {})
+        ...(rosterChanged ? { roster } : {}),
+        ...(openRoomChanged ? { openRoom } : {})
       }
     },
     ephemeral(update: MatrixEphemeralUpdate, patched?: MatrixSnapshot): MatrixSnapshotUpdate | null {
