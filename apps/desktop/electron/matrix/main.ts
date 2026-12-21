@@ -23172,7 +23172,7 @@ async function start() {
       const agentRuntime = agentOfRole(role)
       const previousProfile = host.profile
       const nextProfile = snapshot.ownProfile?.userId === host.identity.userId ? snapshot.ownProfile : undefined
-      const profileChanged = !hostProfilesEqual(previousProfile, nextProfile)
+      const profileChanged = role !== 'human' && !hostProfilesEqual(previousProfile, nextProfile)
       host.profile = nextProfile
 
       // A host whose sync is only reconnecting is degraded, not down (host-health.ts): it keeps
@@ -29345,13 +29345,13 @@ if (stagedRecovery === 'exiting') {
 
         const driveStop = timedStop('drive', () => drive?.dispose())
         closing = true
+        resetOwnerUnlockRetry()
         migrationTickTimer?.stop()
         operatorMoveTimer?.stop()
         healthScheduler?.stop()
         stopHealthWake?.()
         void managedModel?.stop().catch(() => {})
         void googleTools?.stop().catch(() => {})
-        resetOwnerUnlockRetry()
         agentComputer?.stop()
         // Quitting is not a revocation: Work's gate closes without a cutoff, then its server stops.
         const workStop = timedStop('work', () => work?.quit())
