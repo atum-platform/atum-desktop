@@ -1435,6 +1435,24 @@ describe('legacy Hello fallback on 4400 schema rejection', () => {
     return { connectionId, challenge, hello }
   }
 
+  it('removes both Apple fields first without losing the other extensions on 4400', async () => {
+    const h = harness({ hello: () => ({
+      policyVersion: 1, appVersion: '1', applePimProtocol: 1, workspaceProtocol: 1,
+      capabilities: { terminal: true, files: true, computer: { available: true }, apple_pim: true }
+    }) })
+    h.connection.start()
+    h.sockets[0]!.open()
+    await settle()
+    expect(h.sockets[0]!.last('Hello')!.body).toMatchObject({ applePimProtocol: 1, capabilities: { apple_pim: true } })
+    const retry = await rejectAndRedial(h)
+    const { hello } = await completeHandshakeOnOpenSocket(h, retry)
+    expect(hello.body.applePimProtocol).toBeUndefined()
+    expect(hello.body.capabilities).not.toHaveProperty('apple_pim')
+    expect(hello.body.workspaceProtocol).toBe(1)
+    expect(h.connection.session()).not.toBeNull()
+    h.connection.stop()
+  })
+
   it.each(['cold start', 'rollback'])('reaches a strict legacy hub within 15s on %s at maximum jitter', async scenario => {
     const sources = { messages: 'ready', browser: 'off', location: 'off', folders: 'off' } as const
 

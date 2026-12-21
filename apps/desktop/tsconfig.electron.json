@@ -173,6 +173,8 @@
     "shared/matrix-agent-sources.ts",
     "shared/matrix-folder-access.ts",
     "shared/matrix-mac-sources.ts",
+    "shared/matrix-apple-mac.ts",
+    "contracts/apple-mac-v1/contract.json",
     "shared/matrix-clipboard.ts",
     "shared/matrix-invite-link.ts",
     "shared/matrix-invitation.ts",

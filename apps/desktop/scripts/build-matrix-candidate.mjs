@@ -10,6 +10,7 @@ import { patchElectronUpdater } from './patch-electron-updater.mjs'
 import { resolveStamp } from './write-build-stamp.mjs'
 import { stageAtumAppWindow } from './stage-atum-app-window.mjs'
 import { stageAtumKeys } from './stage-atum-keys.mjs'
+import { stageAtumAppleBridge } from './stage-atum-apple-bridge.mjs'
 import { deviceHubDefine, stageAtumDeviceKey } from './stage-atum-device-key.mjs'
 import { stageAtumDisclaimLauncher } from './stage-atum-disclaim-launcher.mjs'
 import { GOOGLE_DESKTOP_CLIENT_ASAR_PATH, stageGoogleClient } from './stage-google-client.mjs'
@@ -189,6 +190,7 @@ stageAtumAppWindow({ output: path.join(out, 'atum-app-window') })
 stageAtumKeys({ root })
 // S1: the Secure Enclave device-key helper, unpacked beside atum-app-window (matrix-*builder.json).
 stageAtumDeviceKey({ output: path.join(out, 'atum-device-key') })
+stageAtumAppleBridge({ output: path.join(out, 'atum-apple-bridge') })
 stageAtumDisclaimLauncher({ output: path.join(out, 'atum-disclaim-launcher') })
 // The registration is ignored from source control. It is optional for normal
 // development/CI builds, but a configured value must be valid and land at the

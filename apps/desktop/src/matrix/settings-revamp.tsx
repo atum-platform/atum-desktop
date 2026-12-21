@@ -39,6 +39,7 @@ import { matrixStoreHoldsCloudItems } from '../../shared/matrix-store-schedules'
 import { isNativeMatrixAgentRuntime } from './agent-desk-model'
 import { agentStatus } from './agent-roster'
 import { AppBotSettings } from './app-bots/settings'
+import { MatrixAppleMacSettings } from './apple-mac-settings'
 import { openAssistantCard } from './assistant-card/store'
 import { AssistantMcpSettings } from './assistant-mcp-settings'
 import { MatrixBrowserImportSettings } from './browser-import-settings'
@@ -430,6 +431,12 @@ function ConnectionsPane({ onClose, snapshot }: { onClose(): void; snapshot: Mat
           <SettingsSection title={copy.google}>
             <SettingsRow className="atum-settings-row-quiet" role="status" title={copy.notAvailableYet} />
           </SettingsSection>
+        )}
+      </SettingsControl>
+      <SettingsControl id="apple-mac">
+        {/* Calendar, Reminders, Contacts, Notes and Mail on this Mac, beside Google's (Slice 2B). Absent off a Mac. */}
+        {snapshot.identity && (
+          <MatrixAppleMacSettings key={`apple-mac:${snapshot.identity.userId}:${snapshot.identity.deviceId}`} />
         )}
       </SettingsControl>
       <SettingsControl id="drive-sync">

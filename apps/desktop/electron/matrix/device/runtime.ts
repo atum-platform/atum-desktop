@@ -94,6 +94,7 @@ export interface DeviceRuntimeEnvironment {
   approvalKey(): ApprovalKeyRef | null
   deviceServiceId(): string | null
   macSource?: DeviceServiceDeps['macSource']
+  applePim?: DeviceServiceDeps['applePim']
 
   // ---- naming
   agentName(agentUserId: string): string
@@ -321,6 +322,7 @@ export function createDeviceRuntime(env: DeviceRuntimeEnvironment): DeviceRuntim
   const service: DeviceService = new DeviceService({
     connected: scanConflicts,
     macSource: env.macSource,
+    applePim: env.applePim,
     ledger,
     executor,
     drive: () => {

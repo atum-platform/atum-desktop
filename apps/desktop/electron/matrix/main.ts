@@ -649,6 +649,21 @@ import { MatrixDeviceIsolationPolicy } from './device-isolation'
 import { MatrixDeviceLedger } from './device-ledger'
 import { matrixDeviceName, readMatrixMacModel } from './device-name'
 import {
+  allAppleMacSettingsUrls,
+  AppleMacBridge,
+  AppleMacSettingsStore,
+  AppleMacSocketServer,
+  AppleMacWriteLedger,
+  createAppleMacConfirmHandler,
+  createNativePeerUidVerifier,
+  createSwiftAppleMacBackend,
+  defaultApplePimSocketPath,
+  defaultClosedStatus,
+  registerMatrixAppleMacIpc,
+  resolveAppleBridgeBinary,
+  runAtumAppleBridge
+} from './device/apple-mac'
+import {
   type DeviceLaunch,
   deviceLaunchFrom,
   DeviceServiceBootstrap,
@@ -3106,6 +3121,105 @@ async function matrixAgentWorkspaceLabel(agentPrincipal: string): Promise<string
     : null
 }
 
+/** Per-owner native macOS Apple PIM (`atum.apple-mac/1`) bridge, ledger, settings, and fallback Aqua socket. */
+let activeAppleMac:
+  | {
+      readonly ownerKey: string
+      readonly generation: number
+      readonly settings: AppleMacSettingsStore
+      readonly ledger: AppleMacWriteLedger
+      readonly backend: ReturnType<typeof createSwiftAppleMacBackend>
+      readonly bridge: AppleMacBridge
+      readonly socket: AppleMacSocketServer | null
+    }
+  | undefined
+
+function appleMacBinaryPath(): string | null {
+  if (process.platform !== 'darwin' || Number.parseInt(process.getSystemVersion(), 10) < 14) {
+    return null
+  }
+
+  return resolveAppleBridgeBinary({
+    resourcesPath: process.resourcesPath,
+    appRoot: app.getAppPath()
+  })
+}
+
+let appleSocketLifecycle = Promise.resolve()
+
+function retireAppleMacRuntime() {
+  const previous = activeAppleMac
+  activeAppleMac = undefined
+  previous?.bridge.cancelAll()
+  appleSocketLifecycle = appleSocketLifecycle.then(() => previous?.socket?.stop()).catch(() => {})
+}
+
+function getAppleMacRuntime() {
+  const scope = account?.appScope()
+  if (!scope || closing || account.sessionEnded() || account.signOutPending()) {throw Error('apple_session_ended')}
+  const { accountKey: ownerKey, generation } = scope
+
+  if (activeAppleMac && activeAppleMac.ownerKey === ownerKey && activeAppleMac.generation === generation) {
+    return activeAppleMac
+  }
+
+  retireAppleMacRuntime()
+
+  const appleMacDir = path.join(app.getPath('userData'), 'device', 'apple-mac')
+  const settings = new AppleMacSettingsStore({ directory: appleMacDir, ownerId: ownerKey })
+  const ledger = new AppleMacWriteLedger({ directory: appleMacDir, ownerId: ownerKey })
+  void ledger.reconcileOnLaunch().catch(() => {})
+
+  const backend = createSwiftAppleMacBackend({ resolveBinary: appleMacBinaryPath })
+
+  const confirm = createAppleMacConfirmHandler({
+    isScreenLocked: async () => {
+      try {
+        return (await backend.status()).screen_locked
+      } catch {
+        return true
+      }
+    },
+    dialog: {
+      show: async (content, signal) => {
+        const binaryPath = appleMacBinaryPath()
+        if (!binaryPath) {return { approved: false }}
+
+        const answer = await runAtumAppleBridge({
+          binaryPath, payload: { op: 'confirm', args: { ...content } }, timeoutMs: 90_000, signal
+        })
+
+        return { approved: answer.ok === true && answer.approved === true }
+      }
+    }
+  })
+
+  const bridge = new AppleMacBridge({
+    settings,
+    ledger,
+    backend,
+    confirm,
+    isCurrent: () => activeAppleMac?.settings === settings && !closing && !account.sessionEnded() &&
+      !account.signOutPending() && account.appScope()?.accountKey === ownerKey && account.appScope()?.generation === generation,
+    deviceId: () => deviceIdentity?.enrollment()?.deviceServiceId
+  })
+
+  let socket: AppleMacSocketServer | null = null
+
+  if (process.platform === 'darwin' && appleMacBinaryPath()) {
+    socket = new AppleMacSocketServer({
+      bridge,
+      socketPath: defaultApplePimSocketPath(app.getPath('home')),
+      verifyPeerUid: createNativePeerUidVerifier(appleMacBinaryPath)
+    })
+    appleSocketLifecycle = appleSocketLifecycle.then(() => socket?.start()).catch(() => {})
+  }
+
+  activeAppleMac = { ownerKey, generation, settings, ledger, backend, bridge, socket }
+
+  return activeAppleMac
+}
+
 /** Main owns native authority; the runtime receives only live account facts and sealed storage. */
 function buildDeviceRuntime(): DeviceRuntime {
   const home = app.getPath('home')
@@ -3213,6 +3327,16 @@ function buildDeviceRuntime(): DeviceRuntime {
         gate: query.gate, expectedRevision: query.expectedRevision }, signal),
       request: (payload, context, readSignal) => macSourcesService().request(payload, context, readSignal)
     }).request(args, grant, signal),
+    applePim: {
+      cancelAll: () => activeAppleMac?.bridge.cancelAll(),
+      handleRequest: async (body, context) =>
+        (await getAppleMacRuntime().bridge.handleRequest(body, {
+          channelAuthenticated: context.channelAuthenticated,
+          transport: context.transport,
+          ...(context.onProgress ? { onProgress: progress => context.onProgress!({ ...progress }) } : {})
+        })) as unknown as Record<string, unknown> | null,
+      handleCancel: (body, context) => activeAppleMac?.bridge.handleCancel(body, context) ?? false
+    },
     platform: process.platform,
     userData: app.getPath('userData'),
     home,
@@ -3245,7 +3369,8 @@ function buildDeviceRuntime(): DeviceRuntime {
             localScopes: [
               ...(hello.terminal ? ['terminal' as const] : []),
               ...(hello.files ? ['files' as const, 'send_file' as const] : []),
-              ...(hello.computer.available ? ['computer' as const] : [])
+              ...(hello.computer.available ? ['computer' as const] : []),
+              ...(appleMacBinaryPath() ? ['apple_pim' as const] : [])
             ]
           }
         : null
@@ -3279,14 +3404,22 @@ function buildDeviceRuntime(): DeviceRuntime {
   })
 
   // Attach before activate/enroll/originFor can create or dial a connection.
-  deviceIdentity?.attach(device.service, () => ({
-    policyVersion: 1,
-    appVersion: app.getVersion(),
-    capabilities: device.hello(),
-    sourceProtocol: 1 as const,
-    sources: currentMacSourceReadiness(),
-    ...(device.workspaceProtocol?.() === 1 ? { workspaceProtocol: 1 as const } : {})
-  }))
+  deviceIdentity?.attach(device.service, () => {
+    const applePimAvailable = Boolean(appleMacBinaryPath())
+
+    return {
+      policyVersion: 1,
+      appVersion: app.getVersion(),
+      capabilities: {
+        ...device.hello(),
+        ...(applePimAvailable ? { apple_pim: true } : {})
+      },
+      sourceProtocol: 1 as const,
+      sources: currentMacSourceReadiness(),
+      ...(applePimAvailable ? { applePimProtocol: 1 as const } : {}),
+      ...(device.workspaceProtocol?.() === 1 ? { workspaceProtocol: 1 as const } : {})
+    }
+  })
 
   return device
 }
@@ -7959,6 +8092,11 @@ function publish(next: MatrixSnapshot) {
   })
 
   if (effectPlan.activateScope) {
+    if (activeScope && appleMacBinaryPath() && !account.sessionEnded() && !account.signOutPending()) {
+      getAppleMacRuntime()
+    } else {
+      retireAppleMacRuntime()
+    }
     syncLocalBrain(next.identity)
     wallet?.activate(activeScope)
     checkout?.activate(activeScope)
@@ -21393,6 +21531,65 @@ async function start() {
       return macSourcesConsentStore().read()
     }
   })
+  registerMatrixAppleMacIpc(ipcMain, {
+    assertTrusted: event => requireMatrixCaller(event, ui?.webContents, UI_URL),
+    status: async () => {
+      const runtime = getAppleMacRuntime()
+      const enabled = runtime.settings.snapshot()
+      const effective = await runtime.bridge.readEffectiveStatus().catch(() => defaultClosedStatus())
+
+      return {
+        sources: {
+          calendar: effective.calendar,
+          reminders: effective.reminders,
+          contacts: effective.contacts,
+          notes: effective.notes,
+          mail: effective.mail
+        },
+        enabled,
+        macAwake: effective.mac_awake,
+        screenLocked: effective.screen_locked,
+        settingsUrls: allAppleMacSettingsUrls()
+      }
+    },
+    setSourceEnabled: async (source, enabled, options) => {
+      const runtime = getAppleMacRuntime()
+      runtime.settings.setEnabled(source, enabled)
+
+      if (enabled && options?.requestPermission) {
+        await runtime.backend.requestPermission(source).catch(() => {})
+      }
+
+      const nextEnabled = runtime.settings.snapshot()
+      const effective = await runtime.bridge.readEffectiveStatus().catch(() => defaultClosedStatus())
+
+      return {
+        sources: {
+          calendar: effective.calendar,
+          reminders: effective.reminders,
+          contacts: effective.contacts,
+          notes: effective.notes,
+          mail: effective.mail
+        },
+        enabled: nextEnabled,
+        macAwake: effective.mac_awake,
+        screenLocked: effective.screen_locked,
+        settingsUrls: allAppleMacSettingsUrls()
+      }
+    },
+    requestPermission: async source => {
+      const runtime = getAppleMacRuntime()
+      const res = await runtime.backend.requestPermission(source)
+
+      return {
+        source,
+        granted: res.granted,
+        state: res.state,
+        settingsUrl: allAppleMacSettingsUrls()[source]
+      }
+    },
+    openExternal: url => shell.openExternal(url)
+  })
   registerMatrixFolderAccessIpc(ipcMain, {
     assertTrusted: event => requireMatrixCaller(event, ui?.webContents, UI_URL),
     access: {
@@ -29182,6 +29379,7 @@ if (stagedRecovery === 'exiting') {
     callWindow.hold('quitting')
     workspaceStartup?.stop()
     rosterSnapshotCache?.flush()
+    retireAppleMacRuntime()
   })
   app.on(
     'before-quit',

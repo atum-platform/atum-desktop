@@ -1,6 +1,144 @@
 import { defineLocale } from './define-locale'
 
 export const vi = defineLocale({
+  // Apple apps on this Mac (`atum.apple-mac/1`): the locked 5-locale copy, verbatim
+  // (copy lock 2026-12-21). Settings › Connections reads settings/sources/status/actions/
+  // settingsHint/banner; `confirm` is the exact-preview confirmation copy.
+  appleMac: {
+    settings: {
+      title: 'Ứng dụng Apple trên máy Mac này',
+      subtitle: 'Hoạt động khi máy Mac này đang thức. Mỗi ứng dụng mặc định tắt, trợ lý luôn hỏi trước khi sửa sự kiện hoặc lưu thay đổi sau khi đọc tin nhắn bên ngoài, và Mail chỉ lưu thư nháp — không bao giờ gửi hay xóa.',
+      disclosure: 'Thông tin đọc từ ứng dụng Apple do nhà cung cấp AI của trợ lý xử lý và lưu trong lịch sử trò chuyện. Tắt ứng dụng sẽ dừng quyền truy cập ngay lập tức.',
+      switchHint: 'Bật hoặc tắt quyền truy cập của trợ lý cho ứng dụng này trên máy Mac này.',
+      refresh: 'Làm mới',
+      refreshing: 'Đang kiểm tra…',
+      loadFailed: 'Chưa kiểm tra được ứng dụng Apple trên máy Mac này.',
+      toggleFailed: 'Chưa cập nhật được cài đặt này lúc này. Hãy thử lại.',
+      tryAgain: 'Thử lại'
+    },
+    sources: {
+      calendar: {
+        title: 'Lịch',
+        description: 'Xem lịch trình, tạo mới và cập nhật sự kiện sau khi bạn xác nhận.'
+      },
+      reminders: {
+        title: 'Lời nhắc',
+        description: 'Xem danh sách, tạo mới và đánh dấu xong lời nhắc.'
+      },
+      contacts: {
+        title: 'Danh bạ',
+        description: 'Chỉ đọc để tìm tên, số điện thoại và email — không bao giờ đọc ghi chú, sinh nhật hay ảnh.'
+      },
+      notes: {
+        title: 'Ghi chú',
+        description: 'Tìm, đọc, tạo và ghi thêm vào ghi chú không khóa — không bao giờ đọc ghi chú có khóa hay xóa.'
+      },
+      mail: {
+        title: 'Mail',
+        description: 'Tìm và đọc thư, chỉ tạo thư nháp — không bao giờ gửi hay xóa email.'
+      }
+    },
+    status: {
+      off: 'Tắt',
+      ready: 'Sẵn sàng',
+      needsPermission: 'Cần cấp quyền',
+      restricted: 'Bị macOS hạn chế',
+      appNotRunning: 'Ứng dụng chưa mở',
+      checking: 'Đang kiểm tra…'
+    },
+    actions: {
+      allowAccess: 'Cho phép truy cập',
+      openSystemSettings: 'Mở Cài đặt hệ thống',
+      openNotes: 'Mở Ghi chú',
+      openMail: 'Mở Mail',
+      openSettingsFailed: 'Không mở được Cài đặt hệ thống. Hãy mở Cài đặt hệ thống › Quyền riêng tư & Bảo mật.'
+    },
+    settingsHint: {
+      calendar: 'Bật Atum trong Cài đặt hệ thống › Quyền riêng tư & Bảo mật › Lịch.',
+      reminders: 'Bật Atum trong Cài đặt hệ thống › Quyền riêng tư & Bảo mật › Lời nhắc.',
+      contacts: 'Bật Atum trong Cài đặt hệ thống › Quyền riêng tư & Bảo mật › Danh bạ.',
+      notes: 'Bật Ghi chú bên dưới Atum trong Cài đặt hệ thống › Quyền riêng tư & Bảo mật › Tự động hóa.',
+      mail: 'Bật Mail bên dưới Atum trong Cài đặt hệ thống › Quyền riêng tư & Bảo mật › Tự động hóa.'
+    },
+    banner: {
+      macLockedTitle: 'Máy Mac này đang khóa',
+      macLockedBody: 'Mở khóa máy Mac này để cho phép truy cập ứng dụng Apple được bảo vệ hoặc xem lại xác nhận.',
+      unavailableTitle: 'Ứng dụng Apple tạm thời không khả dụng',
+      unavailableBody: 'Hiện chưa kết nối được với ứng dụng Apple trên máy Mac này. Hãy thử lại sau giây lát.',
+      needsMacOS14: 'Ứng dụng Apple trên máy Mac này cần macOS 14 trở lên.'
+    },
+    confirm: {
+      title: {
+        calendarCreate: 'Tạo sự kiện lịch?',
+        calendarUpdate: 'Cập nhật sự kiện lịch?',
+        remindersCreate: 'Tạo lời nhắc?',
+        remindersComplete: 'Đánh dấu xong lời nhắc?',
+        notesCreate: 'Tạo ghi chú?',
+        notesAppend: 'Ghi thêm vào ghi chú?',
+        mailCreateDraft: 'Lưu thư nháp trong Mail?'
+      },
+      action: {
+        confirm: 'Xác nhận',
+        cancel: 'Hủy',
+        calendarCreate: 'Tạo sự kiện',
+        calendarUpdate: 'Lưu thay đổi',
+        remindersCreate: 'Tạo lời nhắc',
+        remindersComplete: 'Đánh dấu xong',
+        notesCreate: 'Tạo ghi chú',
+        notesAppend: 'Ghi thêm',
+        mailCreateDraft: 'Lưu thư nháp'
+      },
+      notice: {
+        mailDraftOnly: 'Chỉ lưu thư nháp — sẽ không gửi đi.',
+        calendarNoInvitations: 'Chỉ đổi sự kiện của riêng bạn. Không gửi lời mời nào.',
+        exactPreview: 'Xem lại chính xác thông tin bên dưới trước khi lưu.'
+      },
+      reason: {
+        externalContent: 'Trợ lý vừa đọc nội dung bên ngoài trong cuộc trò chuyện này, nên hãy xem kỹ trước khi lưu.',
+        mutation: 'Việc cập nhật sự kiện lịch hiện có luôn cần bạn xác nhận.',
+        nonPersonalDestination: 'Atum chưa xác minh được lịch hoặc danh sách này có riêng tư trên máy Mac này không. Hãy xem kỹ trước khi lưu.',
+        nonDefaultFolder: 'Ghi chú này lưu ngoài thư mục Ghi chú mặc định của bạn. Hãy xem kỹ trước khi lưu.'
+      },
+      field: {
+        calendar: 'Lịch',
+        list: 'Danh sách',
+        folder: 'Thư mục',
+        account: 'Tài khoản',
+        to: 'Đến',
+        cc: 'Cc',
+        subject: 'Tiêu đề',
+        title: 'Tên',
+        when: 'Thời gian',
+        location: 'Địa điểm',
+        notes: 'Ghi chú',
+        body: 'Nội dung',
+        allDay: 'Cả ngày',
+        repeats: 'Lặp lại',
+        due: 'Hạn',
+        textToAppend: 'Nội dung thêm vào',
+        replyTo: 'Trả lời thư',
+        current: 'Hiện tại:',
+        after: 'Sau khi đổi:'
+      },
+      value: {
+        yes: 'Có',
+        no: 'Không'
+      },
+      repeat: {
+        daily: 'Hằng ngày',
+        weekly: 'Hằng tuần',
+        monthly: 'Hằng tháng',
+        yearly: 'Hằng năm'
+      },
+      state: {
+        timedOut: 'Xác nhận này đã hết thời gian chờ. Chưa có gì được lưu.',
+        cancelled: 'Đã hủy. Chưa có gì được lưu.',
+        targetChanged: 'Mục này đã thay đổi trước khi kịp lưu. Hãy hỏi lại để xem phiên bản mới nhất.',
+        outcomeUnknown: 'Chưa xác nhận được mục này đã lưu hay chưa. Hãy kiểm tra trong ứng dụng trên máy Mac này trước khi thử lại.'
+      }
+    }
+  },
+
   cloud: {
     deviceStatusUnconfirmed: 'Trạng thái của máy Mac này tạm thời chưa đọc được. Atum sẽ tự kiểm tra lại.',
     wordRefusal:

@@ -3,6 +3,144 @@ import { defineFieldCopy } from '@/app/settings/field-copy'
 import { defineLocale } from './define-locale'
 
 export const zhHant = defineLocale({
+  // Apple apps on this Mac (`atum.apple-mac/1`): the locked 5-locale copy, verbatim
+  // (copy lock 2026-12-21). Settings › Connections reads settings/sources/status/actions/
+  // settingsHint/banner; `confirm` is the exact-preview confirmation copy.
+  appleMac: {
+    settings: {
+      title: '這台 Mac 上的 Apple 應用程式',
+      subtitle: '在這台 Mac 喚醒期間隨時可用。每個應用程式預設關閉；編輯活動或在讀取外部訊息後儲存變更前，助理都會先詢問確認；郵件僅儲存草稿，絕不傳送或刪除。',
+      disclosure: '從 Apple 應用程式讀取的內容會由助理的 AI 供應商處理，並保留在聊天記錄中。關閉開關後會立即停止存取。',
+      switchHint: '開啟或關閉助理在這台 Mac 上對此應用程式的存取權限。',
+      refresh: '重新整理',
+      refreshing: '正在檢查…',
+      loadFailed: '無法檢查這台 Mac 上的 Apple 應用程式。',
+      toggleFailed: '暫時無法更新此設定，請再試一次。',
+      tryAgain: '再試一次'
+    },
+    sources: {
+      calendar: {
+        title: '行事曆',
+        description: '查看行程，並在確認後建立或更新活動。'
+      },
+      reminders: {
+        title: '提醒事項',
+        description: '查看列表，建立和完成提醒事項。'
+      },
+      contacts: {
+        title: '聯絡人',
+        description: '僅限唯讀查找姓名、電話和電子郵件，絕不讀取備註、生日或照片。'
+      },
+      notes: {
+        title: '備忘錄',
+        description: '搜尋、閱讀、建立和附加未上鎖的備忘錄，絕不讀取已鎖定備忘錄或刪除內容。'
+      },
+      mail: {
+        title: '郵件',
+        description: '搜尋和閱讀郵件，僅建立草稿，絕不傳送或刪除郵件。'
+      }
+    },
+    status: {
+      off: '已關閉',
+      ready: '就緒',
+      needsPermission: '需要權限',
+      restricted: '受 macOS 限制',
+      appNotRunning: '應用程式未開啟',
+      checking: '正在檢查…'
+    },
+    actions: {
+      allowAccess: '允許存取',
+      openSystemSettings: '開啟系統設定',
+      openNotes: '開啟備忘錄',
+      openMail: '開啟郵件',
+      openSettingsFailed: '無法開啟系統設定。請前往系統設定 › 隱私權與安全性。'
+    },
+    settingsHint: {
+      calendar: '在系統設定 › 隱私權與安全性 › 行事曆中開啟 Atum。',
+      reminders: '在系統設定 › 隱私權與安全性 › 提醒事項中開啟 Atum。',
+      contacts: '在系統設定 › 隱私權與安全性 › 聯絡人中開啟 Atum。',
+      notes: '在系統設定 › 隱私權與安全性 › 自動化中的 Atum 下開啟備忘錄。',
+      mail: '在系統設定 › 隱私權與安全性 › 自動化中的 Atum 下開啟郵件。'
+    },
+    banner: {
+      macLockedTitle: '這台 Mac 已鎖定',
+      macLockedBody: '請解鎖這台 Mac，以允許受保護的 Apple 應用程式存取或檢視確認要求。',
+      unavailableTitle: 'Apple 應用程式暫時無法使用',
+      unavailableBody: '暫時無法連線這台 Mac 上的 Apple 應用程式，請稍後再試。',
+      needsMacOS14: '在這台 Mac 上使用 Apple 應用程式需要 macOS 14 或以上版本。'
+    },
+    confirm: {
+      title: {
+        calendarCreate: '建立行事曆活動？',
+        calendarUpdate: '更新行事曆活動？',
+        remindersCreate: '建立提醒事項？',
+        remindersComplete: '完成提醒事項？',
+        notesCreate: '建立備忘錄？',
+        notesAppend: '附加到備忘錄？',
+        mailCreateDraft: '儲存郵件草稿？'
+      },
+      action: {
+        confirm: '確認',
+        cancel: '取消',
+        calendarCreate: '建立活動',
+        calendarUpdate: '儲存變更',
+        remindersCreate: '建立提醒',
+        remindersComplete: '標記為已完成',
+        notesCreate: '建立備忘錄',
+        notesAppend: '附加內容',
+        mailCreateDraft: '儲存草稿'
+      },
+      notice: {
+        mailDraftOnly: '僅儲存為草稿，不會傳送。',
+        calendarNoInvitations: '僅變更你自己的活動，不會傳送邀請。',
+        exactPreview: '儲存前請核對下方的完整內容。'
+      },
+      reason: {
+        externalContent: '助理剛在此對話中讀取了外部內容，儲存前請仔細核對詳細資訊。',
+        mutation: '更新現有行事曆活動一律需要你的確認。',
+        nonPersonalDestination: 'Atum 無法確認此行事曆或列表僅限這台 Mac 私人使用。儲存前請核對。',
+        nonDefaultFolder: '此備忘錄將儲存在預設備忘錄資料夾之外。儲存前請核對。'
+      },
+      field: {
+        calendar: '行事曆',
+        list: '列表',
+        folder: '資料夾',
+        account: '帳號',
+        to: '收件者',
+        cc: '副本',
+        subject: '主旨',
+        title: '標題',
+        when: '時間',
+        location: '地點',
+        notes: '備註',
+        body: '內文',
+        allDay: '整天',
+        repeats: '重複',
+        due: '到期時間',
+        textToAppend: '附加內容',
+        replyTo: '回覆郵件',
+        current: '目前：',
+        after: '變更後：'
+      },
+      value: {
+        yes: '是',
+        no: '否'
+      },
+      repeat: {
+        daily: '每天',
+        weekly: '每週',
+        monthly: '每月',
+        yearly: '每年'
+      },
+      state: {
+        timedOut: '此確認已逾時，未儲存任何內容。',
+        cancelled: '已取消，未儲存任何內容。',
+        targetChanged: '此項目在儲存前已發生變更。請重新提問以檢視最新內容。',
+        outcomeUnknown: '無法確認是否已儲存。再次嘗試前請先檢查這台 Mac 上的對應應用程式。'
+      }
+    }
+  },
+
   cloud: {
     deviceStatusUnconfirmed: '暫時無法讀取這台 Mac 的狀態。Atum 會自動重新檢查。',
     wordRefusal: '這個助理暫時無法在 Word 或連結文件中工作。請在其他聊天中提問，或使用 Atum Drive 中的檔案。',

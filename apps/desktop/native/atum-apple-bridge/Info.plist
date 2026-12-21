@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleIdentifier</key>
+  <string>com.atum.apple-bridge</string>
+  <key>CFBundleName</key>
+  <string>Atum</string>
+  <key>NSCalendarsUsageDescription</key>
+  <string>So your assistant can check your calendar and add or update events when you ask.</string>
+  <key>NSCalendarsFullAccessUsageDescription</key>
+  <string>So your assistant can check your calendar and add or update events when you ask.</string>
+  <key>NSRemindersUsageDescription</key>
+  <string>So your assistant can read, add, and complete your reminders when you ask.</string>
+  <key>NSRemindersFullAccessUsageDescription</key>
+  <string>So your assistant can read, add, and complete your reminders when you ask.</string>
+  <key>NSContactsUsageDescription</key>
+  <string>So your assistant can look up people in Contacts when you ask.</string>
+  <key>NSAppleEventsUsageDescription</key>
+  <string>So your assistant can work with Apple Notes and Mail when you ask.</string>
+</dict>
+</plist>

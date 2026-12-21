@@ -149,10 +149,11 @@ export const SETTINGS_INVENTORY: readonly { control: string; section: SettingsSe
   // Notifications: delivery and sound, then what reaches you and quiet hours.
   { control: 'notifications', section: 'notifications' },
   { control: 'notification-policy', section: 'notifications' },
-  // Connections: plans, home tools, Google, video consent, browser import, apps, knowledge sources.
+  // Connections: plans, home tools, Google, Apple apps on this Mac, video consent, browser import, apps, knowledge sources.
   { control: 'plans', section: 'connections' },
   { control: 'tools', section: 'connections' },
   { control: 'google', section: 'connections' },
+  { control: 'apple-mac', section: 'connections' },
   { control: 'video-consent', section: 'connections' },
   { control: 'browser-import', section: 'connections' },
   { control: 'apps', section: 'connections' },

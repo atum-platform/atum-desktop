@@ -622,7 +622,16 @@ export interface DeviceSessionFacts {
 export type DeviceFrameVerdict = 'ok' | 'bad_signature' | 'unpinned_controller_key'
 
 export interface DeviceInboundFrameFacts {
-  readonly type: 'TurnGrant' | 'Execute' | 'Renew' | 'Cancel' | 'WorkspaceFinalize' | 'WorkspaceConfirm' | 'ChatGptRelayRequest'
+  readonly type:
+    | 'TurnGrant'
+    | 'Execute'
+    | 'Renew'
+    | 'Cancel'
+    | 'WorkspaceFinalize'
+    | 'WorkspaceConfirm'
+    | 'ChatGptRelayRequest'
+    | 'apple_mac.request'
+    | 'apple_mac.cancel'
   readonly body: Record<string, unknown>
   readonly kid: string
   readonly verdict: DeviceFrameVerdict
@@ -630,7 +639,16 @@ export interface DeviceInboundFrameFacts {
   readonly receivedAt: number
 }
 
-export type DeviceOutboundType = 'GrantAck' | 'Receipt' | 'Status' | 'Stop' | 'WorkspaceResult' | 'WorkspaceRefused' | 'ChatGptRelayResponse'
+export type DeviceOutboundType =
+  | 'GrantAck'
+  | 'Receipt'
+  | 'Status'
+  | 'Stop'
+  | 'WorkspaceResult'
+  | 'WorkspaceRefused'
+  | 'ChatGptRelayResponse'
+  | 'apple_mac.progress'
+  | 'apple_mac.response'
 
 export interface DeviceOutboundFrameFacts {
   readonly type: DeviceOutboundType
@@ -661,8 +679,28 @@ export interface DeviceIdentityFacts {
   readonly cloudAgents: readonly string[]
 }
 
+export interface DeviceApplePimSink {
+  cancelAll?(): void
+  handleRequest(
+    body: Record<string, unknown>,
+    context: {
+      readonly channelAuthenticated: boolean
+      readonly transport: 'device_hub'
+      readonly onProgress?: (progress: Record<string, unknown>) => void | Promise<void>
+    }
+  ): Promise<Record<string, unknown> | null>
+  handleCancel(
+    body: Record<string, unknown>,
+    context: {
+      readonly channelAuthenticated: boolean
+      readonly transport: 'device_hub'
+    }
+  ): boolean
+}
+
 export interface DeviceServiceDeps {
   macSource?(args: Record<string, unknown>, grant: DeviceGrant, signal: AbortSignal): Promise<string>
+  applePim?: DeviceApplePimSink
   connected?(): void
   workspace?: {
     finalize(request: WorkspaceFinalize, session: DeviceSessionFacts): Promise<void>
@@ -718,7 +756,7 @@ interface InflightCommand {
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 const B64U_SHA256 = /^[A-Za-z0-9_-]{43}$/
 const TOOLS: ReadonlySet<string> = new Set(['terminal', 'read_file', 'write_file', 'patch', 'search_files', 'computer_use', 'send_file', 'mac_source'])
-const CAPABILITIES: ReadonlySet<string> = new Set(['terminal', 'files', 'computer', 'send_file'])
+const CAPABILITIES: ReadonlySet<string> = new Set(['terminal', 'files', 'computer', 'send_file', 'apple_pim'])
 
 const PROTECTED: ReadonlySet<string> = new Set([
   'ssh_agent', 'keychain', 'browser_store', 'cloud_cli', 'persistence', 'network_new_host', 'sudo',
@@ -1126,6 +1164,46 @@ export class DeviceService {
           state: 'refused', status: 403, code: 'relay_disabled'
         } }]
 
+      case 'apple_mac.request': {
+        const owner = this.deps.identity()?.ownerUserId
+        const current = () => {
+          const identity = this.deps.identity()
+
+          return owner && identity?.signedIn && identity.ownerUserId === owner &&
+            identity.localScopes.includes('apple_pim') && !this.fenced.has(session.connectionId) &&
+            (this.deps.accountEpoch?.() ?? session.accountEpoch) === session.accountEpoch
+        }
+
+        if (frame.verdict === 'ok' && current() && this.deps.applePim) {
+          void this.deps.applePim
+            .handleRequest(frame.body, {
+              channelAuthenticated: frame.verdict === 'ok',
+              transport: 'device_hub',
+              onProgress: progress => {
+                if (current()) {void this.deps.send('apple_mac.progress', progress).catch(() => false)}
+              }
+            })
+            .then(response => {
+              if (response && current()) {
+                void this.deps.send('apple_mac.response', response).catch(() => false)
+              }
+            })
+            .catch(() => this.log('apple_pim_request_failed'))
+        }
+
+        return []
+
+      }
+      case 'apple_mac.cancel':
+        if (frame.verdict === 'ok' && !this.fenced.has(session.connectionId) && this.deps.applePim) {
+          this.deps.applePim.handleCancel(frame.body, {
+            channelAuthenticated: frame.verdict === 'ok',
+            transport: 'device_hub'
+          })
+        }
+
+        return []
+
       case 'Execute':
         return this.execute(frame, session)
 
@@ -1208,6 +1286,7 @@ export class DeviceService {
    * (the broker closes, marked descendants are swept, and for a local Stop the controller is told).
    */
   stop(reason: StopReason): Promise<void> {
+    this.deps.applePim?.cancelAll?.()
     const grantIds = this.liveGrantIds()
     this.fencing = reason
     const fenced = this.fence.fence(reason)
@@ -1792,7 +1871,7 @@ export class DeviceService {
     let record: LedgerRecord | undefined
 
     try {
-      // Persist completion for dedupe, but never retain source bytes for later Status/replay.
+      // Persist completion for dedupe, but never retain source/Apple bytes for later Status/replay.
       const persistedResult = body.tool === 'mac_source' ? {} : result
 
       record = this.deps.ledger.finish(body.commandId, { state: terminal, result: persistedResult, artifacts: ledgerArtifacts, endedAt: this.now() })

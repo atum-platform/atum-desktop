@@ -640,6 +640,7 @@ export function generateSeatbeltProfile(home: string, options: SeatbeltProfileOp
 
   lines.push('', '; -- GUI broker: no direct CuaDriver socket from a shell command († G0) --')
   lines.push(`(deny network-outbound (remote unix-socket (path-literal "${S(resolve(runtime.cuaDriverSocket))}")))`)
+  lines.push(`(deny network-outbound (remote unix-socket (path-literal "${S(resolvedHome)}/.atum/apple-pim.sock")))`)
 
   lines.push('', '; -- no signalling or inspecting other processes --')
   lines.push('(deny signal (target others))')

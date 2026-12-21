@@ -144,6 +144,7 @@ export const REGISTRY_CREDENTIALS: readonly string[] = [
  * reading"). † in the plan's table = verified in the G0 probes.
  */
 export const CREDENTIAL_READ_WRITE_DENIED: readonly string[] = [
+  '~/.atum', // Aqua listener and its parent must remain outside same-UID agent control.
   '~/.ssh', // † SSH keys and known_hosts
   '~/Library/Keychains', // login + iCloud keychains
   // Browser cookie / login / session stores
@@ -235,6 +236,7 @@ export const EXEC_DENIED: readonly string[] = [
   'shortcuts',
   'cua-driver',
   'atum-device-key',
+  'atum-apple-bridge',
   'atum-disclaim-launcher'
 ]
 

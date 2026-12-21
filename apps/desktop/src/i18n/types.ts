@@ -56,6 +56,144 @@ interface AuxTaskCopy {
 }
 
 export interface Translations {
+  // Apple apps on this Mac (`atum.apple-mac/1`): the locked 5-locale copy, verbatim
+  // (copy lock 2026-12-21). Settings › Connections reads settings/sources/status/actions/
+  // settingsHint/banner; `confirm` is the exact-preview confirmation copy.
+  appleMac: {
+    settings: {
+      title: string
+      subtitle: string
+      disclosure: string
+      switchHint: string
+      refresh: string
+      refreshing: string
+      loadFailed: string
+      toggleFailed: string
+      tryAgain: string
+    }
+    sources: {
+      calendar: {
+        title: string
+        description: string
+      }
+      reminders: {
+        title: string
+        description: string
+      }
+      contacts: {
+        title: string
+        description: string
+      }
+      notes: {
+        title: string
+        description: string
+      }
+      mail: {
+        title: string
+        description: string
+      }
+    }
+    status: {
+      off: string
+      ready: string
+      needsPermission: string
+      restricted: string
+      appNotRunning: string
+      checking: string
+    }
+    actions: {
+      allowAccess: string
+      openSystemSettings: string
+      openNotes: string
+      openMail: string
+      openSettingsFailed: string
+    }
+    settingsHint: {
+      calendar: string
+      reminders: string
+      contacts: string
+      notes: string
+      mail: string
+    }
+    banner: {
+      macLockedTitle: string
+      macLockedBody: string
+      unavailableTitle: string
+      unavailableBody: string
+      needsMacOS14: string
+    }
+    confirm: {
+      title: {
+        calendarCreate: string
+        calendarUpdate: string
+        remindersCreate: string
+        remindersComplete: string
+        notesCreate: string
+        notesAppend: string
+        mailCreateDraft: string
+      }
+      action: {
+        confirm: string
+        cancel: string
+        calendarCreate: string
+        calendarUpdate: string
+        remindersCreate: string
+        remindersComplete: string
+        notesCreate: string
+        notesAppend: string
+        mailCreateDraft: string
+      }
+      notice: {
+        mailDraftOnly: string
+        calendarNoInvitations: string
+        exactPreview: string
+      }
+      reason: {
+        externalContent: string
+        mutation: string
+        nonPersonalDestination: string
+        nonDefaultFolder: string
+      }
+      field: {
+        calendar: string
+        list: string
+        folder: string
+        account: string
+        to: string
+        cc: string
+        subject: string
+        title: string
+        when: string
+        location: string
+        notes: string
+        body: string
+        allDay: string
+        repeats: string
+        due: string
+        textToAppend: string
+        replyTo: string
+        current: string
+        after: string
+      }
+      value: {
+        yes: string
+        no: string
+      }
+      repeat: {
+        daily: string
+        weekly: string
+        monthly: string
+        yearly: string
+      }
+      state: {
+        timedOut: string
+        cancelled: string
+        targetChanged: string
+        outcomeUnknown: string
+      }
+    }
+  }
+
   cloud: {
     deviceStatusUnconfirmed: string
     wordRefusal: string
