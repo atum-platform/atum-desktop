@@ -26,7 +26,12 @@ import {
   WORK_PET_WRITE_CHANNEL
 } from './pet-contract'
 import { WORK_OPEN_HOST_SETTINGS_CHANNEL, WORK_SETTINGS_CLOSED_CHANNEL } from './settings-contract'
-import { WORK_VIEW_STATE_CONFIRM_CHANNEL, WORK_VIEW_STATE_GET_CHANNEL } from './view-state-contract'
+import {
+  WORK_VIEW_STATE_CONFIRM_CHANNEL,
+  WORK_VIEW_STATE_GET_CHANNEL,
+  WORK_VIEW_STATE_KEYS,
+  WORK_VIEW_STATE_MIRROR_CHANNEL
+} from './view-state-contract'
 
 function bridge(): Record<string, unknown> {
   return electron.exposeInMainWorld.mock.calls.find(
@@ -35,6 +40,38 @@ function bridge(): Record<string, unknown> {
 }
 
 describe('Work owner preload', () => {
+  it('does not clear missing keys on first paint, during import or after a failed confirmation', async () => {
+    const listeners = new Map<string, () => void>()
+    const storage = new Map<string, string>()
+    vi.stubGlobal('window', { addEventListener: (name: string, callback: () => void) => listeners.set(name, callback) })
+    vi.stubGlobal('localStorage', { getItem: (key: string) => storage.get(key) ?? null })
+    try {
+      vi.resetModules()
+      await import('./preload')
+      const work = electron.exposeInMainWorld.mock.calls.at(-1)![1]
+      electron.invoke.mockClear()
+      electron.invoke.mockResolvedValue(true)
+      listeners.get('DOMContentLoaded')!()
+      expect(electron.invoke).not.toHaveBeenCalled()
+      const origin = 'http://127.0.0.1:54300'
+      electron.invoke.mockResolvedValueOnce({ version: 1, candidates: [{ origin }] })
+      await work.getViewStateImport()
+      storage.set(WORK_VIEW_STATE_KEYS.rightPanel, '{"tabs":[]}')
+      listeners.get('blur')!()
+      electron.invoke.mockResolvedValueOnce(false)
+      await work.confirmViewStateImport([origin])
+      listeners.get('pagehide')!()
+      expect(electron.invoke).not.toHaveBeenCalledWith(WORK_VIEW_STATE_MIRROR_CHANNEL, expect.anything())
+      await work.confirmViewStateImport([origin])
+      expect(electron.invoke).toHaveBeenLastCalledWith(WORK_VIEW_STATE_MIRROR_CHANNEL, { rightPanelState: '{"tabs":[]}' })
+      storage.clear()
+      listeners.get('blur')!()
+      expect(electron.invoke).toHaveBeenLastCalledWith(WORK_VIEW_STATE_MIRROR_CHANNEL, { rightPanelState: null })
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
   it('only invokes the two fixed peer channels and accepts no target from the guest', async () => {
     const work = bridge()
 
@@ -104,17 +141,43 @@ describe('Work owner preload', () => {
     expect(electron.invoke).not.toHaveBeenCalled()
   })
 
-  it('W1a Step 4: exposes view-state recovery get/confirm hooks on window.atumWork', async () => {
+  it('W1a Step 4: exposes view-state recovery get/confirm hooks and mirrors allowlisted localStorage keys after confirm', async () => {
     const work = bridge()
     expect(typeof work.getViewStateImport).toBe('function')
     expect(typeof work.confirmViewStateImport).toBe('function')
 
+    const storage = new Map<string, string>([
+      [WORK_VIEW_STATE_KEYS.rightPanel, '{"version":2,"tabs":["a"]}'],
+      [WORK_VIEW_STATE_KEYS.presentationSlide, '{"version":1,"slide":3}'],
+      ['secret:token', 'never-mirrored']
+    ])
+    vi.stubGlobal('localStorage', {
+      getItem: (key: string) => storage.get(key) ?? null
+    })
+
     electron.invoke.mockClear()
+    electron.invoke.mockResolvedValue(true)
+    electron.invoke.mockResolvedValueOnce({ version: 1, candidates: [{ origin: 'http://127.0.0.1:54300' }] })
     await (work.getViewStateImport as () => Promise<unknown>)()
     await (work.confirmViewStateImport as (origins: unknown) => Promise<unknown>)(['http://127.0.0.1:54300'])
     expect(electron.invoke.mock.calls).toEqual([
       [WORK_VIEW_STATE_GET_CHANNEL],
-      [WORK_VIEW_STATE_CONFIRM_CHANNEL, ['http://127.0.0.1:54300']]
+      [WORK_VIEW_STATE_CONFIRM_CHANNEL, ['http://127.0.0.1:54300']],
+      [
+        WORK_VIEW_STATE_MIRROR_CHANNEL,
+        {
+          rightPanelState: '{"version":2,"tabs":["a"]}',
+          presentationSlideState: '{"version":1,"slide":3}'
+        }
+      ]
     ])
+
+    // Unchanged localStorage sends no redundant mirror IPC on a second confirm.
+    electron.invoke.mockClear()
+    await (work.confirmViewStateImport as (origins: unknown) => Promise<unknown>)(['http://127.0.0.1:54301'])
+    expect(electron.invoke.mock.calls).toEqual([
+      [WORK_VIEW_STATE_CONFIRM_CHANNEL, ['http://127.0.0.1:54301']]
+    ])
+    vi.unstubAllGlobals()
   })
 })

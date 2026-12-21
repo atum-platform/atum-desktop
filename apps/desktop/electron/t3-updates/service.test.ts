@@ -27,6 +27,7 @@ import { DesktopObservability, formatObservabilityLine } from './services'
 import { workDesktopUpdateHandler } from './work-handoff'
 
 interface MockDownloadBehavior {
+  beforeGetChannel?: () => Promise<void>
   sha512?: string
   emitHttpProgress?: number | null
   downloadedFile?: string
@@ -136,7 +137,10 @@ async function fixture(
     onSelfHealReady: behavior.onSelfHealReady,
     settings: {
       migrate: async () => ({ applied: null, channel }),
-      getChannel: async () => channel,
+      getChannel: async () => {
+        await behavior.beforeGetChannel?.()
+        return channel
+      },
       setChannel: async value => {channel = value}
     },
     native: { stage: { prepare }, install },
@@ -152,6 +156,28 @@ async function fixture(
 
   return { service, install, logs, directory, dispose }
 }
+
+it('holds early Settings requests until configuration completes and drops them on quit', async () => {
+  for (const quit of [false, true]) {
+    let resume!: () => void
+    const gate = new Promise<void>(resolve => {resume = resolve})
+    const beforeGetChannel = vi.fn(() => gate)
+    const { service, dispose } = await fixture(async () => {}, undefined, { beforeGetChannel })
+    try {
+      const started = service.start()
+      await vi.waitFor(() => expect(beforeGetChannel).toHaveBeenCalled())
+      const check = service.checkNow()
+      const stopping = quit ? service.stop() : undefined
+      resume()
+      expect(await started).toBe(!quit)
+      expect(await check).toBe(!quit)
+      await stopping
+    } finally {
+      resume()
+      await dispose()
+    }
+  }
+})
 
 it('auto-downloads, waits for verification, and installs only the admitted version', async () => {
   let finish!: () => void

@@ -1,4 +1,4 @@
-import { closeSync, constants, fchmodSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeSync } from 'node:fs'
+import { closeSync, constants, fchmodSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname } from 'node:path'
 
 function syncDirectory(path: string) {
@@ -28,7 +28,7 @@ export function writeFileDurably(path: string, data: string): void {
       fchmodSync(fd, 0o600)
     }
 
-    writeSync(fd, data)
+    writeFileSync(fd, data)
     fsyncSync(fd)
   } catch (error) {
     closeSync(fd)

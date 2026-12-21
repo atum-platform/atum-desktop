@@ -1,13 +1,56 @@
+import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync } from 'node:fs'
+import { dirname } from 'node:path'
+
 import {
   isLoopbackWorkOrigin,
+  isValidViewStateJsonObject,
   parseConfirmedViewStateOrigins,
+  utf8ByteLength,
+  WORK_VIEW_STATE_MAX_CANDIDATE_BYTES,
+  WORK_VIEW_STATE_MAX_CANDIDATES,
   type WorkViewStateCandidate,
-  type WorkViewStateImportPayload
+  type WorkViewStateImportPayload,
+  type WorkViewStateMirrorUpdate
 } from '../sidecar/view-state-contract'
 
-import { readJson, removeDurably, writeFileDurably } from './files'
-import { readChromiumLoopbackViewState } from './leveldb-reader'
-import { workPartitionLevelDbPath, type WorkSessionAccount, type WorkSessionPaths } from './paths'
+import { removeDurably, writeFileDurably } from './files'
+import { type WorkSessionAccount, workSessionPaths, type WorkSessionPaths } from './paths'
+
+/** Hard upper bound on the mirrored JSON file on disk (8 MiB) to refuse malformed/inflated inputs. */
+const MAX_MIRROR_FILE_BYTES = 8 * 1024 * 1024
+
+// The account root and its Work directory are fixed by main. Neither may redirect the
+// atomic writer (including its .next file) or a read into another account's home.
+export function assertWorkStateDirectory(work: string): void {
+  for (const dir of [dirname(work), work]) {
+    if (lstatSync(dir, { throwIfNoEntry: false })?.isDirectory() === false) {
+      throw new Error('work_state_directory_invalid')
+    }
+  }
+}
+
+function safeViewStatePath(file: string): boolean {
+  try {
+    assertWorkStateDirectory(dirname(file))
+
+    return lstatSync(file, { throwIfNoEntry: false })?.isFile() !== false
+  } catch {
+    return false
+  }
+}
+
+function readViewStateJson(file: string): unknown {
+  if (!safeViewStatePath(file)) {return undefined}
+  const fd = openSync(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0))
+  try {
+    const stat = fstatSync(fd)
+    if (!stat.isFile() || stat.size > MAX_MIRROR_FILE_BYTES) {return undefined}
+
+    return JSON.parse(readFileSync(fd, 'utf8'))
+  } finally {
+    closeSync(fd)
+  }
+}
 
 export interface WorkViewStateImportMarker {
   version: 1
@@ -16,11 +59,113 @@ export interface WorkViewStateImportMarker {
   updatedAt: string
 }
 
-export function readViewStateImportMarker(path: string): WorkViewStateImportMarker | undefined {
+interface WorkViewStateMirrorFile {
+  version: 1
+  origins: WorkViewStateCandidate[]
+}
+
+function normalizeCandidate(
+  origin: string,
+  lastModifiedMs: number,
+  rightPanelState?: string,
+  presentationSlideState?: string
+): WorkViewStateCandidate | undefined {
+  if (!isLoopbackWorkOrigin(origin)) {
+    return undefined
+  }
+
+  const validRight = isValidViewStateJsonObject(rightPanelState) ? rightPanelState : undefined
+  const validSlide = isValidViewStateJsonObject(presentationSlideState) ? presentationSlideState : undefined
+
+  if (!validRight && !validSlide) {
+    return undefined
+  }
+
+  const rightBytes = validRight ? utf8ByteLength(validRight) : 0
+  const slideBytes = validSlide ? utf8ByteLength(validSlide) : 0
+  const ts = Number.isFinite(lastModifiedMs) && lastModifiedMs >= 0 ? Math.floor(lastModifiedMs) : 0
+
+  if (rightBytes + slideBytes <= WORK_VIEW_STATE_MAX_CANDIDATE_BYTES) {
+    return {
+      origin,
+      lastModifiedMs: ts,
+      ...(validRight ? { rightPanelState: validRight } : {}),
+      ...(validSlide ? { presentationSlideState: validSlide } : {})
+    }
+  }
+
+  // Combined payload exceeded the 1 MiB candidate budget: retain whichever single entry fits.
+  if (validRight && rightBytes <= WORK_VIEW_STATE_MAX_CANDIDATE_BYTES) {
+    return { origin, lastModifiedMs: ts, rightPanelState: validRight }
+  }
+
+  if (validSlide && slideBytes <= WORK_VIEW_STATE_MAX_CANDIDATE_BYTES) {
+    return { origin, lastModifiedMs: ts, presentationSlideState: validSlide }
+  }
+
+  return undefined
+}
+
+export function readViewStateMirror(filePath: string): WorkViewStateCandidate[] {
   let raw: unknown
 
   try {
-    raw = readJson(path)
+    raw = readViewStateJson(filePath)
+  } catch {
+    return []
+  }
+
+  if (!raw || typeof raw !== 'object') {
+    return []
+  }
+
+  const row = raw as Record<string, unknown>
+
+  if (row.version !== 1 || !Array.isArray(row.origins)) {
+    return []
+  }
+
+  const byOrigin = new Map<string, WorkViewStateCandidate>()
+
+  for (const item of row.origins) {
+    if (!item || typeof item !== 'object') {
+      continue
+    }
+
+    const entry = item as Record<string, unknown>
+
+    if (typeof entry.origin !== 'string') {
+      continue
+    }
+
+    const normalized = normalizeCandidate(
+      entry.origin,
+      typeof entry.lastModifiedMs === 'number' ? entry.lastModifiedMs : 0,
+      typeof entry.rightPanelState === 'string' ? entry.rightPanelState : undefined,
+      typeof entry.presentationSlideState === 'string' ? entry.presentationSlideState : undefined
+    )
+
+    if (!normalized) {
+      continue
+    }
+
+    const existing = byOrigin.get(normalized.origin)
+
+    if (!existing || normalized.lastModifiedMs >= existing.lastModifiedMs) {
+      byOrigin.set(normalized.origin, normalized)
+    }
+  }
+
+  return [...byOrigin.values()]
+    .sort((a, b) => b.lastModifiedMs - a.lastModifiedMs || a.origin.localeCompare(b.origin))
+    .slice(0, WORK_VIEW_STATE_MAX_CANDIDATES)
+}
+
+export function readViewStateImportMarker(filePath: string): WorkViewStateImportMarker | undefined {
+  let raw: unknown
+
+  try {
+    raw = readViewStateJson(filePath)
   } catch {
     return undefined
   }
@@ -44,52 +189,69 @@ export function readViewStateImportMarker(path: string): WorkViewStateImportMark
   }
 }
 
-export interface WorkViewStateRecoveryOptions {
-  /** Electron `userData` directory holding `Partitions/atum-work-<key>/Local Storage/leveldb`. */
-  userData: string
-  /** Optional override for tests to point directly at a fixture LevelDB directory. */
-  levelDbPathFor?(account: WorkSessionAccount): string
-  /** Optional reader override for tests. */
-  readLevelDb?(levelDbDir: string): WorkViewStateCandidate[]
-}
-
 interface CapturedSnapshot {
   candidates: WorkViewStateCandidate[]
-  /** Origin that last read this snapshot; if a later read comes from a different origin, re-capture fresh state. */
   servedOrigin?: string
 }
 
 /**
- * Offline LevelDB copy-and-recovery coordinator for one Desktop instance.
+ * Lean JSON mirror & recovery coordinator for Work view state (`rightPanel` + `presentationSlide`).
  *
- * Captures candidate view-state records from a temporary copy of the account partition's
- * `Local Storage/leveldb` BEFORE any view is created and BEFORE any `clearPartition` runs.
- * Refreshes automatically on every explicit `capture()` (start/restart/update) and whenever
- * recovery is requested for a new origin in the same process.
- * Writes `work/view-state-import.json` only after the Work page confirms import, so a crash
- * before confirmation simply re-runs the idempotent import on the next launch.
+ * Replaces binary Chromium LevelDB/Snappy parsing with an atomic, bounded JSON mirror
+ * (`work/view-state.json`) updated by the owner preload and read across loopback port changes.
  */
 export class WorkViewStateRecovery {
   private readonly snapshots = new Map<string, CapturedSnapshot>()
 
-  constructor(private readonly options: WorkViewStateRecoveryOptions) {}
-
-  capture(account: WorkSessionAccount): WorkViewStateCandidate[] {
-    const levelDbDir = this.options.levelDbPathFor
-      ? this.options.levelDbPathFor(account)
-      : workPartitionLevelDbPath(this.options.userData, account.key)
-
-    let candidates: WorkViewStateCandidate[]
-
-    try {
-      candidates = (this.options.readLevelDb ?? readChromiumLoopbackViewState)(levelDbDir)
-    } catch {
-      candidates = []
-    }
-
+  capture(account: WorkSessionAccount, paths: WorkSessionPaths = workSessionPaths(account)): WorkViewStateCandidate[] {
+    const candidates = readViewStateMirror(paths.viewStateMirror)
     this.snapshots.set(account.root, { candidates, servedOrigin: undefined })
 
     return candidates
+  }
+
+  recordState(
+    account: WorkSessionAccount,
+    paths: WorkSessionPaths,
+    origin: string,
+    update: WorkViewStateMirrorUpdate,
+    now: Date = new Date()
+  ): boolean {
+    if (!isLoopbackWorkOrigin(origin) || !safeViewStatePath(paths.viewStateMirror)) {
+      return false
+    }
+
+    const existing = readViewStateMirror(paths.viewStateMirror)
+    const previous = existing.find(entry => entry.origin === origin)
+    const nextRight =
+      update.rightPanelState === undefined
+        ? previous?.rightPanelState
+        : update.rightPanelState ?? undefined
+    const nextSlide =
+      update.presentationSlideState === undefined
+        ? previous?.presentationSlideState
+        : update.presentationSlideState ?? undefined
+
+    if (Buffer.byteLength(nextRight ?? '') + Buffer.byteLength(nextSlide ?? '') > WORK_VIEW_STATE_MAX_CANDIDATE_BYTES) {
+      return false
+    }
+    const nextCandidate = normalizeCandidate(origin, now.getTime(), nextRight, nextSlide)
+    const rest = existing.filter(entry => entry.origin !== origin)
+    const origins = (nextCandidate ? [nextCandidate, ...rest] : rest)
+      .sort((a, b) => b.lastModifiedMs - a.lastModifiedMs || a.origin.localeCompare(b.origin))
+      .slice(0, WORK_VIEW_STATE_MAX_CANDIDATES)
+
+    const payload: WorkViewStateMirrorFile = { version: 1, origins }
+    // Bound the serialized bytes too. Quoting JSON strings can nearly double their disk size.
+    let encoded = JSON.stringify(payload)
+    while (Buffer.byteLength(encoded) > MAX_MIRROR_FILE_BYTES) {
+      origins.pop()
+      encoded = JSON.stringify(payload)
+    }
+    writeFileDurably(paths.viewStateMirror, encoded)
+    this.snapshots.set(account.root, { candidates: origins, servedOrigin: undefined })
+
+    return true
   }
 
   readPending(account: WorkSessionAccount, paths: WorkSessionPaths, currentOrigin: string): WorkViewStateImportPayload {
@@ -99,10 +261,8 @@ export class WorkViewStateRecovery {
 
     let snapshot = this.snapshots.get(account.root)
 
-    // Refresh from a fresh offline LevelDB copy whenever the live origin changed in the same
-    // Desktop process since the previous snapshot was served.
-    if (snapshot && snapshot.servedOrigin !== undefined && snapshot.servedOrigin !== currentOrigin) {
-      this.capture(account)
+    if (!snapshot || (snapshot.servedOrigin !== undefined && snapshot.servedOrigin !== currentOrigin)) {
+      this.capture(account, paths)
       snapshot = this.snapshots.get(account.root)
     }
 
@@ -130,11 +290,12 @@ export class WorkViewStateRecovery {
     origins: readonly string[],
     now: Date = new Date()
   ): boolean {
-    if (!isLoopbackWorkOrigin(currentOrigin)) {
+    if (!isLoopbackWorkOrigin(currentOrigin) || !safeViewStatePath(paths.viewStateImport)) {
       return false
     }
 
     const parsed = parseConfirmedViewStateOrigins(origins)
+
     if (!parsed) {
       return false
     }
@@ -159,6 +320,8 @@ export class WorkViewStateRecovery {
 
   clear(account: WorkSessionAccount, paths: WorkSessionPaths): void {
     this.snapshots.delete(account.root)
+    assertWorkStateDirectory(paths.work)
     removeDurably(paths.viewStateImport)
+    removeDurably(paths.viewStateMirror)
   }
 }
