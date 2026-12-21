@@ -1506,6 +1506,7 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
     hosting(): boolean
     runtime: WorkPeerRuntime
     publication: PeerHost
+    suspend(): Promise<void>
     stop(bearer?: Promise<string | undefined>): Promise<void>
   } | undefined
 
@@ -1585,6 +1586,21 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
         }
       },
       runtime: new WorkPeerRuntime(deviceServiceId, current, call),
+      suspend: () => publication.suspend(deviceServiceCall({
+        ...deviceOptions(
+          endpoint,
+          scope,
+          () => peerSession?.publication === publication && !retiringSignOut && !signOutFence &&
+            !workStopping && !deps.closing() && !revokedDevices.has(deviceServiceId)
+        ),
+        negotiateWorkFloor: false,
+        fetch: (input, init) => {
+          const timeout = AbortSignal.timeout(2_500)
+          const signal = init?.signal ? AbortSignal.any([init.signal, timeout]) : timeout
+
+          return globalThis.fetch(input, { ...init, signal })
+        }
+      })),
       stop: bearer => publication.stop(deviceServiceCall({
         ...deviceOptions(endpoint, scope, undefined, bearer), negotiateWorkFloor: false
       }))
@@ -1596,7 +1612,7 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
   const refreshPeerHost = () => {
     const session = peerSession
 
-    if (!session?.current() || sleeping || !session.hosting()) {return}
+    if (!session?.current() || sleeping || deps.online?.() === false || !session.hosting()) {return}
     void session.publication.refresh(forcePeerPublication)
     forcePeerPublication = false
   }
@@ -2429,9 +2445,11 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
     clearAcknowledgedHeartbeat()
     t3Mcp.resetBackoff(account()?.key)
     activeRelay?.invalidate()
+    peerSession?.publication.resume()
     forcePeerPublication = true
     // Only a verified publication can send online, even if the wake beat Wi-Fi.
     refreshWorkPublication()
+    refreshPeerHost()
 
     if (wake) {surface.planStatusChanged('wake')}
   }
@@ -2601,6 +2619,7 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
       sleeping = true
       const active = account()
       t3Mcp.resetBackoff(active?.key)
+      void peerSession?.suspend().catch(() => undefined)
       void sendWorkHeartbeat('sleeping')
     },
     wake: () => recoverLiveness(true),
