@@ -47,7 +47,7 @@ import {
   PanelRowMenu,
   PanelSectionLabel
 } from '../overlays/panel'
-import type { SetStatusbarItemGroup } from '../shell/statusbar-controls'
+import type { SetStatusbarItemGroup } from '../shell/statusbar-types'
 
 import { cronEditorUpdates, jobIsScriptOnly, validateCronEditor } from './cron-job-model'
 import { jobState, jobTitle, STATE_DOT } from './job-state'

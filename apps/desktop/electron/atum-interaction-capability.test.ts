@@ -7,6 +7,7 @@ import { afterEach, test } from 'vitest'
 
 import type { InteractionCapabilityEvent } from '../shared/atum-interaction-capability'
 
+import { AccountRootAuthority } from './account-roots.test-support'
 import {
   DEFAULT_PERSONAL_AGENT_ID,
   type FilesystemAccountEnvelope,
@@ -18,7 +19,6 @@ import {
   type InteractionCapabilityUseDecision,
   type InteractionCapabilityUseInput
 } from './atum-interaction-capability'
-import { AccountRootAuthority } from './atum-messaging/account-roots'
 
 const ACCOUNT_A = '00000000-0000-4000-8000-bd7662a5eeb4'
 const ACCOUNT_B = '00000000-0000-4000-8000-b454f82c5857'

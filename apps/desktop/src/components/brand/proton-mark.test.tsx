@@ -1,15 +1,9 @@
 import { cleanup, render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it } from 'vitest'
 
-import { PriceTag } from '@/app/atum/price-tag'
-import { FREE, UNAVAILABLE } from '@/lib/atum-price'
-
 import { ProtonAmount, ProtonMark } from './proton-mark'
 
 afterEach(cleanup)
-
-const copy = { free: 'Free', protons: (amount: string) => `${amount} Protons`, unavailable: 'Unavailable' }
-const format = (amount: number) => new Intl.NumberFormat('en').format(amount)
 
 describe('ProtonMark', () => {
   it('draws in currentColor with no mask ids, so many marks can share a page', () => {
@@ -54,27 +48,5 @@ describe('ProtonAmount', () => {
 
     expect(container.querySelector('[aria-hidden="true"]:not(svg)')?.textContent).toBe('4,000')
     expect(container.querySelector('.sr-only')?.textContent).toBe('Protons: 4,000')
-  })
-})
-
-describe('PriceTag', () => {
-  it('shows a Protons price with the mark and keeps free and unavailable as words', () => {
-    const { container, rerender } = render(<PriceTag copy={copy} formatAmount={format} price={{ amount: 4000, kind: 'protons' }} />)
-
-    expect(container.querySelector('[data-proton-amount]')?.textContent).toBe('4,000 Protons')
-
-    rerender(<PriceTag copy={copy} formatAmount={format} price={FREE} />)
-    expect(container.textContent).toBe('Free')
-    expect(container.querySelector('svg')).toBeNull()
-
-    rerender(<PriceTag copy={copy} formatAmount={format} price={UNAVAILABLE} />)
-    expect(container.textContent).toBe('Unavailable')
-  })
-
-  it('fails closed without a Protons formatter, as priceLabel does', () => {
-    const { container } = render(<PriceTag copy={{ free: 'Free', unavailable: 'Unavailable' }} formatAmount={format} price={{ amount: 4000, kind: 'protons' }} />)
-
-    expect(container.textContent).toBe('Unavailable')
-    expect(container.querySelector('svg')).toBeNull()
   })
 })

@@ -1,7 +1,11 @@
 import type { NativeAppEntry } from '../../shared/skills-launcher'
 
-import type { AtumStoreSkillEntry } from './atum-store-items'
-import type { LauncherCapabilityState, LauncherCapabilityTile, LauncherTileStatus } from './launcher-capability-types'
+import type {
+  AtumStoreSkillEntry,
+  LauncherCapabilityState,
+  LauncherCapabilityTile,
+  LauncherTileStatus
+} from './launcher-capability-types'
 
 /** Curated bundle identities, never display-name or keyword matching. */
 export const OFFICE_SKILLS: Readonly<Record<string, string>> = {
