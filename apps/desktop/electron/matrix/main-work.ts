@@ -1263,7 +1263,7 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
   }
 
   const compileCache = createWorkCompileCache(deps.resources, deps.userData)
-  const viewStateRecovery = new WorkViewStateRecovery({ userData: deps.userData })
+  const viewStateRecovery = new WorkViewStateRecovery()
   let preparingCompanyHost = false
   const host = new WorkHost({
     canStart: () => !updatePrepared,
@@ -1367,7 +1367,9 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
     openDeliverable: (owner, identity, current) => deliverables.open(owner, identity, current),
     getViewStateImport: (owner, origin) => viewStateRecovery.readPending(owner, workSessionPaths(owner), origin),
     confirmViewStateImport: (owner, origin, origins) =>
-      viewStateRecovery.confirmImported(owner, workSessionPaths(owner), origin, origins)
+      viewStateRecovery.confirmImported(owner, workSessionPaths(owner), origin, origins),
+    saveViewStateMirror: (owner, origin, state) =>
+      viewStateRecovery.recordState(owner, workSessionPaths(owner), origin, state)
   })
 
   const currentNativePlans = (bound: WorkAccount) => {

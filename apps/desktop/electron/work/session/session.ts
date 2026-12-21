@@ -10,6 +10,7 @@ import { safeReasonCode, WorkSessionError } from './redact'
 import { homeRunningFromRuntimeFile, ResetCoordinator, type ResetReport } from './reset'
 import { createPairingGrantLookup, createT3AuthCli, type PairingGrantLookup, type T3AuthCli } from './t3-auth'
 import { type PinHost, type PinRef, type UpdateDeps, UpdateDriver, type UpdateOutcome, type WorkUpdateSelection } from './update'
+import { assertWorkStateDirectory } from './view-state-recovery'
 
 export type { WorkSessionAccount } from './paths'
 
@@ -273,9 +274,11 @@ export class WorkSession {
     await this.host.stop()
     await starting?.catch(() => undefined)
     await this.options.clearPartition(partitionFor(account.key), 'all')
+    assertWorkStateDirectory(state.paths.work)
     this.options.clearViewStateRecovery?.(account, state.paths)
     removeDurably(state.paths.port)
     removeDurably(state.paths.viewStateImport)
+    removeDurably(state.paths.viewStateMirror)
     const report = await state.coordinator.reset(reason)
     this.accounts.delete(account.root)
 
