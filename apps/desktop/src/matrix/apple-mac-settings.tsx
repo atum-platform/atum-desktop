@@ -153,10 +153,11 @@ export function MatrixAppleMacSettings({
   const [pendingEnabled, setPendingEnabled] = useState<Partial<Record<AppleMacSource, boolean>>>({})
   const [failure, setFailure] = useState<Failure | null>(null)
   const mounted = useRef(false)
-  // Main applies each request in arrival order, so the snapshot of the latest-started request
-  // wins; an older answer still carries the freshest truth for the one source it acted on.
+  // Main saves the switch before awaiting macOS. A snapshot started during that prompt
+  // can still report the pre-grant state after the row's own request has completed.
   const sequence = useRef(0)
   const applied = useRef(0)
+  const settledThrough = useRef<Partial<Record<AppleMacSource, number>>>({})
   const busyRef = useRef<Partial<Record<AppleMacSource, boolean>>>({})
   // Only the latest status read clears the Refresh spinner (a toggle never holds it).
   const reads = useRef(0)
@@ -166,9 +167,16 @@ export function MatrixAppleMacSettings({
       return
     }
 
+    if (source) {
+      settledThrough.current[source] = sequence.current
+    }
+
     if (started > applied.current) {
       applied.current = started
-      setSnapshot(next)
+      const keep = APPLE_MAC_SOURCES.filter(row => row !== source && started <= (settledThrough.current[row] ?? 0))
+      setSnapshot(current =>
+        current ? keep.reduce((merged, row) => withSource(merged, row, current.sources[row], current.enabled[row]), next) : next
+      )
     } else if (source) {
       setSnapshot(current => (current ? withSource(current, source, next.sources[source], next.enabled[source]) : next))
     }
@@ -270,6 +278,7 @@ export function MatrixAppleMacSettings({
         const result = await bridge.appleMacRequestPermission(source)
 
         if (mounted.current) {
+          settledThrough.current[source] = sequence.current
           setSnapshot(current => (current ? withSource(current, source, result.state) : current))
         }
       } catch {

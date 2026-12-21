@@ -7,6 +7,7 @@ import { I18nProvider, type Locale, TRANSLATIONS } from '@/i18n'
 import {
   APPLE_MAC_SETTINGS_URLS,
   APPLE_MAC_SOURCES,
+  type AppleMacPermissionRequestResult,
   type AppleMacSource,
   type AppleMacSourceState,
   type AppleMacStatusSnapshot,
@@ -310,6 +311,58 @@ describe('MatrixAppleMacSettings', () => {
     expect(host.querySelector<HTMLButtonElement>('[data-matrix-apple-mac-refresh]')!.disabled).toBe(false)
     // The older read never undoes the newer toggle.
     expect(statusOf('calendar')).toBe('ready')
+  })
+
+  it('keeps a grant when a focus read sampled during the prompt arrives late', async () => {
+    const appleMac = bridge()
+    const grant = deferred<AppleMacStatusSnapshot>()
+    const focus = deferred<AppleMacStatusSnapshot>()
+    appleMac.appleMacSetSourceEnabled.mockReturnValueOnce(grant.promise)
+    renderSettings({ bridge: appleMac })
+    await loaded()
+
+    fireEvent.click(switchFor('calendar'))
+    appleMac.appleMacStatus.mockReturnValueOnce(focus.promise)
+    act(() => {
+      window.dispatchEvent(new Event('focus'))
+    })
+    await act(async () => grant.resolve(snapshot({ enabled: { calendar: true } })))
+    expect(statusOf('calendar')).toBe('ready')
+
+    const denied = snapshot({ enabled: { calendar: true }, sources: { calendar: 'needs_permission' } })
+    await act(async () => focus.resolve(denied))
+    expect(statusOf('calendar')).toBe('ready')
+    expect(switchFor('calendar').disabled).toBe(false)
+
+    // A read started after the grant can still report a subsequent revocation.
+    appleMac.appleMacStatus.mockResolvedValueOnce(denied)
+    fireEvent.click(host.querySelector('[data-matrix-apple-mac-refresh]')!)
+    await waitFor(() => expect(statusOf('calendar')).toBe('needs_permission'))
+  })
+
+  it('keeps Allow access settled while another source returns a pre-grant snapshot', async () => {
+    const appleMac = bridge(snapshot({ enabled: { contacts: true }, sources: { contacts: 'needs_permission' } }))
+    const grant = deferred<AppleMacPermissionRequestResult>()
+    const notes = deferred<AppleMacStatusSnapshot>()
+    const read = deferred<AppleMacStatusSnapshot>()
+    appleMac.appleMacRequestPermission.mockReturnValueOnce(grant.promise)
+    appleMac.appleMacSetSourceEnabled.mockReturnValueOnce(notes.promise)
+    renderSettings({ bridge: appleMac })
+    await loaded()
+
+    appleMac.appleMacStatus.mockReturnValueOnce(read.promise)
+    fireEvent.click(host.querySelector('[data-matrix-apple-mac-allow="contacts"]')!)
+    fireEvent.click(switchFor('notes'))
+    await act(async () =>
+      grant.resolve({ source: 'contacts', granted: true, state: 'ready', settingsUrl: APPLE_MAC_SETTINGS_URLS.contacts })
+    )
+    await act(async () =>
+      notes.resolve(snapshot({ enabled: { contacts: true, notes: true }, sources: { contacts: 'needs_permission' } }))
+    )
+    await act(async () => read.reject(new Error('unavailable')))
+    expect(statusOf('notes')).toBe('ready')
+    expect(statusOf('contacts')).toBe('ready')
+    expect(host.querySelector('[data-matrix-apple-mac-banner="unavailable"]')).toBeTruthy()
   })
 
   it('reverts a failed toggle with an inline error, and Try again repeats it', async () => {
