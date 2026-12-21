@@ -17,13 +17,13 @@ import { join } from 'node:path'
 
 import { afterEach, test } from 'vitest'
 
+import { AccountRootAuthority } from './account-roots.test-support'
 import {
   AtumDocumentRecoveryJournal,
   DOCUMENT_RECOVERY_MAX_RECORD_BYTES,
   type DocumentRecoveryLease
 } from './atum-document-recovery'
 import { AtumFilesystemCapabilityAuthority } from './atum-filesystem-capability'
-import { AccountRootAuthority } from './atum-messaging/account-roots'
 import { WorkspaceTextFileLeaseProvider } from './workspace-text-file-lease'
 
 const ACCOUNT_A = '00000000-0000-4000-8000-bd7662a5eeb4'

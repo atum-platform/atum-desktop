@@ -26,6 +26,8 @@ export interface WorkSessionPaths {
   port: string
   /** Durable view-state recovery import marker (`work/view-state-import.json`). */
   viewStateImport: string
+  /** Durable allowlisted view-state JSON mirror (`work/view-state.json`). */
+  viewStateMirror: string
   update: string
   updateState: string
   snapshot: string
@@ -48,6 +50,7 @@ export function workSessionPaths(account: Pick<WorkSessionAccount, 'root'>): Wor
     marker: join(work, 'auth-reset.json'),
     port: join(work, 'port.json'),
     viewStateImport: join(work, 'view-state-import.json'),
+    viewStateMirror: join(work, 'view-state.json'),
     update,
     updateState: join(update, 'state.json'),
     snapshot: join(update, 'snapshot')
@@ -56,9 +59,4 @@ export function workSessionPaths(account: Pick<WorkSessionAccount, 'root'>): Wor
 
 export function partitionFor(accountKey: string): string {
   return `persist:atum-work-${accountKey}`
-}
-
-/** Disk path to the account partition's Chromium `Local Storage/leveldb` directory (does not open the session). */
-export function workPartitionLevelDbPath(userData: string, accountKey: string): string {
-  return join(userData, 'Partitions', partitionFor(accountKey).replace(/^persist:/u, ''), 'Local Storage', 'leveldb')
 }

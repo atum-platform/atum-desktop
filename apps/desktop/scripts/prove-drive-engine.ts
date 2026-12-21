@@ -12,7 +12,7 @@ if (!manifest || !ownerFile || !output) {
   throw new Error('Usage: prove-drive-engine MANIFEST OWNER_FACTS OUTPUT_DIRECTORY')
 }
 const facts = JSON.parse(readFileSync(ownerFile, 'utf8')) as { issuer: string; subject: string }
-const engine = selectMatrixDriveEngine(path.resolve(manifest), facts.issuer)
+const engine = await selectMatrixDriveEngine(path.resolve(manifest), facts.issuer)
 const home = path.resolve(output)
 mkdirSync(home, { recursive: true, mode: 0o700 })
 const root = path.join(home, 'Files')

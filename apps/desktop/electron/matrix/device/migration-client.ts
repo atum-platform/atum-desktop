@@ -390,6 +390,16 @@ export class DesktopHomeMigration implements DeviceMigrationSink {
     }
   }
 
+  hasActiveMoves(): boolean {
+    for (const move of this.moves.values()) {
+      if (move.phase !== 'ended') {
+        return true
+      }
+    }
+
+    return false
+  }
+
   /** Called by the desktop's ordinary service clock. Reconnect only retries partial uploads. */
   async tick(): Promise<void> {
     for (const move of this.moves.values()) {

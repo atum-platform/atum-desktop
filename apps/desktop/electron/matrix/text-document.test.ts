@@ -5,8 +5,8 @@ import { join } from 'node:path'
 
 import { afterEach, test } from 'vitest'
 
+import { AccountRootAuthority } from '../account-roots.test-support'
 import { AtumFilesystemCapabilityAuthority, type FilesystemAccountEnvelope } from '../atum-filesystem-capability'
-import { AccountRootAuthority } from '../atum-messaging/account-roots'
 
 import { matrixDocumentRecoveryRoot } from './document-recovery-root'
 import { MatrixTextDocument, type MatrixTextDocumentScope } from './text-document'

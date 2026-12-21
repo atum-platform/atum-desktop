@@ -14,11 +14,12 @@ def _generator():
 
 
 def test_committed_parity_table_matches_every_client_verdict():
-    """A command whose gateway verdict, classic route, Ink/Desktop/ACP handling or port note
+    """A command whose gateway verdict, classic route, Ink/ACP handling or port note
     changes without re-running the generator is drift; every registry command has a row."""
     gen = _generator()
     rendered = gen.render()
     from hermes_cli.commands import COMMAND_REGISTRY
+    assert "| Command | Gateway (`slash.exec`) | Classic CLI | Ink | ACP | Notes |" in rendered
     rows = [line for line in rendered.splitlines() if line.startswith("| `/")]
     assert len(rows) == len(COMMAND_REGISTRY)
     # Per-session settings run their gateway handler for a local session (an admission-fenced control;

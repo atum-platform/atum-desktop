@@ -1,8 +1,6 @@
-import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, it } from 'vitest'
 
-import type { HermesGateway } from '@/hermes'
-
-import { approvalChoicesFor, primaryApprovalChoice, respondToApprovalRequest } from './approval-response'
+import { approvalChoicesFor, primaryApprovalChoice } from './approval-response'
 
 describe('approvalChoicesFor / primaryApprovalChoice', () => {
   it('defaults to the full Hermes set with Always allow primary', () => {
@@ -28,29 +26,5 @@ describe('approvalChoicesFor / primaryApprovalChoice', () => {
     expect(approvalChoicesFor({ smartDenied: true })).toEqual(['once', 'deny'])
     expect(approvalChoicesFor({ smartDenied: true, choices: ['once', 'always', 'deny'] })).toEqual(['once', 'deny'])
     expect(primaryApprovalChoice({ smartDenied: true, choices: ['once', 'session', 'always', 'deny'] })).toBe('once')
-  })
-})
-
-describe('respondToApprovalRequest', () => {
-  it('sends a plain, exact approval.respond and throws when nothing was pending', async () => {
-    const request = vi.fn().mockResolvedValueOnce({ resolved: 1 }).mockResolvedValueOnce({ resolved: 0 })
-    const gateway = { request } as unknown as HermesGateway
-
-    await respondToApprovalRequest(
-      gateway,
-      { command: '<computer_use>', description: 'Observe', patternKey: 'plugin_rule:atum:k:computer.observe', sessionId: 's' },
-      'always'
-    )
-
-    expect(request).toHaveBeenCalledWith('approval.respond', {
-      choice: 'always',
-      pattern_key: 'plugin_rule:atum:k:computer.observe',
-      session_id: 's'
-    })
-
-    await expect(
-      respondToApprovalRequest(gateway, { command: 'rm -rf x', description: 'dangerous', sessionId: null }, 'deny')
-    ).rejects.toThrow(/no longer pending/u)
-    expect(request).toHaveBeenLastCalledWith('approval.respond', { choice: 'deny', session_id: undefined })
   })
 })

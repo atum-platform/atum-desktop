@@ -15,12 +15,12 @@ import {
   isHermesApproval
 } from '../shared/atum-interaction-capability'
 
+import { accountKeyFor, type AccountScopedPaths } from './account-key'
 import {
   DEFAULT_PERSONAL_AGENT_ID,
   type FilesystemAccountEnvelope,
   type FilesystemCapabilityActor
 } from './atum-filesystem-capability'
-import { accountKeyFor, type AccountScopedPaths } from './atum-messaging/account-roots'
 
 const MAX_DURATION_MS = 5 * 60_000
 const MIN_DURATION_MS = 1_000

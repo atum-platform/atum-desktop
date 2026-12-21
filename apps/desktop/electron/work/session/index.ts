@@ -1,4 +1,3 @@
-export { readChromiumLoopbackViewState } from './leveldb-reader'
 export { createElectronOwnerView } from './owner-view'
 export { type OwnerViewPort, type PairingOutcome, pairOwnerView } from './pairing'
 export {
@@ -8,7 +7,7 @@ export {
   type WorkPartitionSessionLike,
   type WorkPartitionWipeScope
 } from './partition'
-export { partitionFor, workPartitionLevelDbPath, type WorkSessionAccount, workSessionPaths, type WorkSessionPaths } from './paths'
+export { partitionFor, type WorkSessionAccount, workSessionPaths, type WorkSessionPaths } from './paths'
 export {
   isValidLoopbackPort,
   MAX_WORK_PORT_HISTORY,
@@ -27,7 +26,7 @@ export { type PinHost, type PinRef, type TrialContext, type TrialHandle, UpdateD
 export { installWorkViewPolicy } from './view-policy'
 export {
   readViewStateImportMarker,
+  readViewStateMirror,
   type WorkViewStateImportMarker,
-  WorkViewStateRecovery,
-  type WorkViewStateRecoveryOptions
+  WorkViewStateRecovery
 } from './view-state-recovery'
