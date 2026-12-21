@@ -238,6 +238,7 @@ describe('Matrix window copy never falls back to English (FR34)', () => {
   // locale, because `defineLocale` fills a missing key with English instead of failing.
   const MATRIX_COPY = [
     'agents',
+    'appleMac',
     'assistant.approval',
     'assistant.clarify',
     'assistant.thread',

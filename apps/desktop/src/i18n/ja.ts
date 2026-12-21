@@ -3,6 +3,144 @@ import { defineFieldCopy } from '@/app/settings/field-copy'
 import { defineLocale } from './define-locale'
 
 export const ja = defineLocale({
+  // Apple apps on this Mac (`atum.apple-mac/1`): the locked 5-locale copy, verbatim
+  // (copy lock 2026-12-21). Settings › Connections reads settings/sources/status/actions/
+  // settingsHint/banner; `confirm` is the exact-preview confirmation copy.
+  appleMac: {
+    settings: {
+      title: 'この Mac の Apple アプリ',
+      subtitle: 'この Mac が起きている間いつでも利用できます。各アプリは初期状態でオフになっており、予定の編集や外部メッセージを読んだ後の保存前には必ず確認します。メールは下書きの保存のみで、送信や削除は行いません。',
+      disclosure: 'Apple アプリから読み取った内容はアシスタントの AI プロバイダーで処理され、チャット履歴に残ります。アプリをオフにするとアクセスはすぐに止まります。',
+      switchHint: 'この Mac でこのアプリへのアシスタントのアクセスをオンまたはオフにします。',
+      refresh: '更新',
+      refreshing: '確認中…',
+      loadFailed: 'この Mac の Apple アプリを確認できませんでした。',
+      toggleFailed: '現在この設定を更新できませんでした。もう一度お試しください。',
+      tryAgain: 'もう一度試す'
+    },
+    sources: {
+      calendar: {
+        title: 'カレンダー',
+        description: '予定を確認し、確認のうえで予定を作成・更新します。'
+      },
+      reminders: {
+        title: 'リマインダー',
+        description: 'リストを確認し、リマインダーを作成・完了します。'
+      },
+      contacts: {
+        title: '連絡先',
+        description: '名前・電話番号・メールアドレスの読み取り検索のみ。メモ・誕生日・写真は読み取りません。'
+      },
+      notes: {
+        title: 'メモ',
+        description: 'ロックされていないメモの検索・閲覧・作成・追記を行います。ロック済みメモの閲覧や削除は行いません。'
+      },
+      mail: {
+        title: 'メール',
+        description: 'メッセージの検索・閲覧と下書きの作成のみ行います。メールの送信や削除は行いません。'
+      }
+    },
+    status: {
+      off: 'オフ',
+      ready: '準備完了',
+      needsPermission: '許可が必要',
+      restricted: 'macOS により制限',
+      appNotRunning: 'アプリが閉じています',
+      checking: '確認中…'
+    },
+    actions: {
+      allowAccess: 'アクセスを許可',
+      openSystemSettings: 'システム設定を開く',
+      openNotes: 'メモを開く',
+      openMail: 'メールを開く',
+      openSettingsFailed: 'システム設定を開けませんでした。システム設定 › プライバシーとセキュリティを開いてください。'
+    },
+    settingsHint: {
+      calendar: 'システム設定 › プライバシーとセキュリティ › カレンダーで Atum をオンにしてください。',
+      reminders: 'システム設定 › プライバシーとセキュリティ › リマインダーで Atum をオンにしてください。',
+      contacts: 'システム設定 › プライバシーとセキュリティ › 連絡先で Atum をオンにしてください。',
+      notes: 'システム設定 › プライバシーとセキュリティ › オートメーションの Atum でメモをオンにしてください。',
+      mail: 'システム設定 › プライバシーとセキュリティ › オートメーションの Atum でメールをオンにしてください。'
+    },
+    banner: {
+      macLockedTitle: 'この Mac はロックされています',
+      macLockedBody: '保護された Apple アプリへのアクセスを許可するか確認を続けるには、この Mac のロックを解除してください。',
+      unavailableTitle: 'Apple アプリは一時的に利用できません',
+      unavailableBody: '現在この Mac の Apple アプリに接続できませんでした。しばらくしてからもう一度お試しください。',
+      needsMacOS14: 'この Mac で Apple アプリを使うには macOS 14 以降が必要です。'
+    },
+    confirm: {
+      title: {
+        calendarCreate: 'カレンダーに予定を作成しますか？',
+        calendarUpdate: 'カレンダーの予定を更新しますか？',
+        remindersCreate: 'リマインダーを作成しますか？',
+        remindersComplete: 'リマインダーを完了にしますか？',
+        notesCreate: 'メモを作成しますか？',
+        notesAppend: 'メモに追記しますか？',
+        mailCreateDraft: 'メールの下書きを保存しますか？'
+      },
+      action: {
+        confirm: '確認',
+        cancel: 'キャンセル',
+        calendarCreate: '予定を作成',
+        calendarUpdate: '変更を保存',
+        remindersCreate: 'リマインダーを作成',
+        remindersComplete: '完了にする',
+        notesCreate: 'メモを作成',
+        notesAppend: '追記する',
+        mailCreateDraft: '下書きを保存'
+      },
+      notice: {
+        mailDraftOnly: '下書きのみ — 送信されません。',
+        calendarNoInvitations: 'あなた自身の予定だけを変更します。招待は送信されません。',
+        exactPreview: '保存前に以下の内容をそのまま確認してください。'
+      },
+      reason: {
+        externalContent: 'この会話でアシスタントが外部の内容を読み取ったため、保存前に詳細を確認してください。',
+        mutation: '既存のカレンダーの予定を更新するときは必ず確認が必要です。',
+        nonPersonalDestination: 'このカレンダーまたはリストがこの Mac 専用の非公開か確認できませんでした。保存前に確認してください。',
+        nonDefaultFolder: 'このメモは既定のメモフォルダ以外に保存されます。保存前に確認してください。'
+      },
+      field: {
+        calendar: 'カレンダー',
+        list: 'リスト',
+        folder: 'フォルダ',
+        account: 'アカウント',
+        to: '宛先',
+        cc: 'Cc',
+        subject: '件名',
+        title: 'タイトル',
+        when: '日時',
+        location: '場所',
+        notes: 'メモ',
+        body: '本文',
+        allDay: '終日',
+        repeats: '繰り返し',
+        due: '期限',
+        textToAppend: '追記する内容',
+        replyTo: '返信先',
+        current: '現在：',
+        after: '変更後：'
+      },
+      value: {
+        yes: 'はい',
+        no: 'いいえ'
+      },
+      repeat: {
+        daily: '毎日',
+        weekly: '毎週',
+        monthly: '毎月',
+        yearly: '毎年'
+      },
+      state: {
+        timedOut: '確認がタイムアウトしました。何も保存されていません。',
+        cancelled: 'キャンセルしました。何も保存されていません。',
+        targetChanged: '保存前にこの項目が変更されました。最新の内容を確認するにはもう一度頼んでください。',
+        outcomeUnknown: '保存されたか確認できませんでした。もう一度試す前にこの Mac のアプリを確認してください。'
+      }
+    }
+  },
+
   cloud: {
     deviceStatusUnconfirmed: 'この Mac の状態は一時的に取得できません。Atum が自動的に再確認します。',
     wordRefusal:

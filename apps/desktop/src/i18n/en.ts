@@ -3,6 +3,144 @@ import { FIELD_DESCRIPTIONS, FIELD_LABELS } from '@/app/settings/constants'
 import type { Translations } from './types'
 
 export const en: Translations = {
+  // Apple apps on this Mac (`atum.apple-mac/1`): the locked 5-locale copy, verbatim
+  // (copy lock 2026-12-21). Settings › Connections reads settings/sources/status/actions/
+  // settingsHint/banner; `confirm` is the exact-preview confirmation copy.
+  appleMac: {
+    settings: {
+      title: 'Apple apps on this Mac',
+      subtitle: 'Available while this Mac is awake. Each app starts off, assistants ask before editing events or saving changes after reading external messages, and Mail only saves drafts — never sends or deletes.',
+      disclosure: 'Details read from Apple apps are processed by your assistant’s AI provider and stay in chat history. Turning an app off stops access right away.',
+      switchHint: 'Turns assistant access on or off for this app on this Mac.',
+      refresh: 'Refresh',
+      refreshing: 'Checking…',
+      loadFailed: 'Couldn’t check Apple apps on this Mac.',
+      toggleFailed: 'Couldn’t update this setting right now. Try again.',
+      tryAgain: 'Try again'
+    },
+    sources: {
+      calendar: {
+        title: 'Calendar',
+        description: 'Read schedules, and create or update events with confirmation.'
+      },
+      reminders: {
+        title: 'Reminders',
+        description: 'Read lists, and create or complete reminders.'
+      },
+      contacts: {
+        title: 'Contacts',
+        description: 'Read-only lookup of names, phones, and emails — never notes, birthdays, or photos.'
+      },
+      notes: {
+        title: 'Notes',
+        description: 'Search, read, create, and append unlocked notes — never reads locked notes or deletes.'
+      },
+      mail: {
+        title: 'Mail',
+        description: 'Search and read messages, and create drafts only — never sends or deletes email.'
+      }
+    },
+    status: {
+      off: 'Off',
+      ready: 'Ready',
+      needsPermission: 'Permission needed',
+      restricted: 'Restricted by macOS',
+      appNotRunning: 'App closed',
+      checking: 'Checking…'
+    },
+    actions: {
+      allowAccess: 'Allow access',
+      openSystemSettings: 'Open System Settings',
+      openNotes: 'Open Notes',
+      openMail: 'Open Mail',
+      openSettingsFailed: 'Couldn’t open System Settings. Open System Settings › Privacy & Security.'
+    },
+    settingsHint: {
+      calendar: 'Turn on Atum in System Settings › Privacy & Security › Calendars.',
+      reminders: 'Turn on Atum in System Settings › Privacy & Security › Reminders.',
+      contacts: 'Turn on Atum in System Settings › Privacy & Security › Contacts.',
+      notes: 'Turn on Notes under Atum in System Settings › Privacy & Security › Automation.',
+      mail: 'Turn on Mail under Atum in System Settings › Privacy & Security › Automation.'
+    },
+    banner: {
+      macLockedTitle: 'This Mac is locked',
+      macLockedBody: 'Unlock this Mac to allow protected Apple app access or review a confirmation.',
+      unavailableTitle: 'Apple apps temporarily unavailable',
+      unavailableBody: 'Couldn’t reach Apple apps on this Mac right now. Try again in a moment.',
+      needsMacOS14: 'Apple apps on this Mac require macOS 14 or later.'
+    },
+    confirm: {
+      title: {
+        calendarCreate: 'Create calendar event?',
+        calendarUpdate: 'Update calendar event?',
+        remindersCreate: 'Create reminder?',
+        remindersComplete: 'Complete reminder?',
+        notesCreate: 'Create note?',
+        notesAppend: 'Append to note?',
+        mailCreateDraft: 'Save Mail draft?'
+      },
+      action: {
+        confirm: 'Confirm',
+        cancel: 'Cancel',
+        calendarCreate: 'Create event',
+        calendarUpdate: 'Save changes',
+        remindersCreate: 'Create reminder',
+        remindersComplete: 'Mark completed',
+        notesCreate: 'Create note',
+        notesAppend: 'Append to note',
+        mailCreateDraft: 'Save draft'
+      },
+      notice: {
+        mailDraftOnly: 'Draft only — will not be sent.',
+        calendarNoInvitations: 'Only your own event changes. No invitations are sent.',
+        exactPreview: 'Review the exact details below before saving.'
+      },
+      reason: {
+        externalContent: 'This assistant recently read external content in this conversation, so review the details before saving.',
+        mutation: 'Updating an existing calendar event always requires confirmation.',
+        nonPersonalDestination: 'Atum can’t confirm this calendar or list is private to this Mac. Review before saving.',
+        nonDefaultFolder: 'This note saves outside your default Notes folder. Review before saving.'
+      },
+      field: {
+        calendar: 'Calendar',
+        list: 'List',
+        folder: 'Folder',
+        account: 'Account',
+        to: 'To',
+        cc: 'Cc',
+        subject: 'Subject',
+        title: 'Title',
+        when: 'When',
+        location: 'Location',
+        notes: 'Notes',
+        body: 'Body',
+        allDay: 'All day',
+        repeats: 'Repeats',
+        due: 'Due',
+        textToAppend: 'Text to add',
+        replyTo: 'Replying to',
+        current: 'Now:',
+        after: 'After:'
+      },
+      value: {
+        yes: 'Yes',
+        no: 'No'
+      },
+      repeat: {
+        daily: 'Every day',
+        weekly: 'Every week',
+        monthly: 'Every month',
+        yearly: 'Every year'
+      },
+      state: {
+        timedOut: 'This confirmation timed out. Nothing was saved.',
+        cancelled: 'Cancelled. Nothing was saved.',
+        targetChanged: 'This item changed before it could be saved. Ask again to review the latest version.',
+        outcomeUnknown: 'Couldn’t confirm whether this saved. Check the app on this Mac before trying again.'
+      }
+    }
+  },
+
   cloud: {
     deviceStatusUnconfirmed: 'This Mac’s status is temporarily unavailable. Atum will check again automatically.',
     wordRefusal:

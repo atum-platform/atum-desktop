@@ -3,6 +3,144 @@ import { defineFieldCopy } from '@/app/settings/field-copy'
 import { defineLocale } from './define-locale'
 
 export const zh = defineLocale({
+  // Apple apps on this Mac (`atum.apple-mac/1`): the locked 5-locale copy, verbatim
+  // (copy lock 2026-12-21). Settings › Connections reads settings/sources/status/actions/
+  // settingsHint/banner; `confirm` is the exact-preview confirmation copy.
+  appleMac: {
+    settings: {
+      title: '这台 Mac 上的 Apple 应用',
+      subtitle: '在此 Mac 唤醒期间随时可用。每项应用默认关闭；编辑日程或在读取外部消息后保存更改前，助手都会先询问确认；邮件仅保存草稿，绝不发送或删除。',
+      disclosure: '从 Apple 应用读取的内容会由助手的 AI 提供商处理，并保留在聊天记录中。关闭开关后将立即停止访问。',
+      switchHint: '开启或关闭助手在这台 Mac 上对此应用的访问权限。',
+      refresh: '刷新',
+      refreshing: '正在检查…',
+      loadFailed: '无法检查这台 Mac 上的 Apple 应用。',
+      toggleFailed: '暂时无法更新此设置，请重试。',
+      tryAgain: '重试'
+    },
+    sources: {
+      calendar: {
+        title: '日历',
+        description: '查看日程，并在确认后创建或更新活动。'
+      },
+      reminders: {
+        title: '提醒事项',
+        description: '查看列表，创建和完成提醒事项。'
+      },
+      contacts: {
+        title: '通讯录',
+        description: '仅限只读查找姓名、电话和邮箱，绝不读取备注、生日或照片。'
+      },
+      notes: {
+        title: '备忘录',
+        description: '搜索、阅读、创建和追加未加锁的备忘录，绝不读取已锁定备忘录或删除内容。'
+      },
+      mail: {
+        title: '邮件',
+        description: '搜索和阅读邮件，仅创建草稿，绝不发送或删除邮件。'
+      }
+    },
+    status: {
+      off: '已关闭',
+      ready: '就绪',
+      needsPermission: '需要权限',
+      restricted: '受 macOS 限制',
+      appNotRunning: '应用未打开',
+      checking: '正在检查…'
+    },
+    actions: {
+      allowAccess: '允许访问',
+      openSystemSettings: '打开系统设置',
+      openNotes: '打开备忘录',
+      openMail: '打开邮件',
+      openSettingsFailed: '无法打开系统设置。请前往系统设置 › 隐私与安全性。'
+    },
+    settingsHint: {
+      calendar: '在系统设置 › 隐私与安全性 › 日历中开启 Atum。',
+      reminders: '在系统设置 › 隐私与安全性 › 提醒事项中开启 Atum。',
+      contacts: '在系统设置 › 隐私与安全性 › 通讯录中开启 Atum。',
+      notes: '在系统设置 › 隐私与安全性 › 自动化中的 Atum 下开启备忘录。',
+      mail: '在系统设置 › 隐私与安全性 › 自动化中的 Atum 下开启邮件。'
+    },
+    banner: {
+      macLockedTitle: '这台 Mac 已锁定',
+      macLockedBody: '请解锁这台 Mac，以允许受保护的 Apple 应用访问或查看确认请求。',
+      unavailableTitle: 'Apple 应用暂时不可用',
+      unavailableBody: '暂时无法连接这台 Mac 上的 Apple 应用，请稍后再试。',
+      needsMacOS14: '在这台 Mac 上使用 Apple 应用需要 macOS 14 或更高版本。'
+    },
+    confirm: {
+      title: {
+        calendarCreate: '创建日历活动？',
+        calendarUpdate: '更新日历活动？',
+        remindersCreate: '创建提醒事项？',
+        remindersComplete: '完成提醒事项？',
+        notesCreate: '创建备忘录？',
+        notesAppend: '追加到备忘录？',
+        mailCreateDraft: '保存邮件草稿？'
+      },
+      action: {
+        confirm: '确认',
+        cancel: '取消',
+        calendarCreate: '创建活动',
+        calendarUpdate: '保存更改',
+        remindersCreate: '创建提醒',
+        remindersComplete: '标记为已完成',
+        notesCreate: '创建备忘录',
+        notesAppend: '追加内容',
+        mailCreateDraft: '保存草稿'
+      },
+      notice: {
+        mailDraftOnly: '仅保存为草稿，不会发送。',
+        calendarNoInvitations: '仅更改你自己的活动，不会发送邀请。',
+        exactPreview: '保存前请核对下方的完整内容。'
+      },
+      reason: {
+        externalContent: '助手刚在此对话中读取了外部内容，保存前请仔细核对详细信息。',
+        mutation: '更新现有日历活动始终需要你的确认。',
+        nonPersonalDestination: 'Atum 无法确认此日历或列表仅限这台 Mac 私人使用。保存前请核对。',
+        nonDefaultFolder: '此备忘录将保存在默认备忘录文件夹之外。保存前请核对。'
+      },
+      field: {
+        calendar: '日历',
+        list: '列表',
+        folder: '文件夹',
+        account: '账户',
+        to: '收件人',
+        cc: '抄送',
+        subject: '主题',
+        title: '标题',
+        when: '时间',
+        location: '地点',
+        notes: '备注',
+        body: '正文',
+        allDay: '全天',
+        repeats: '重复',
+        due: '到期时间',
+        textToAppend: '追加内容',
+        replyTo: '回复邮件',
+        current: '当前：',
+        after: '更改后：'
+      },
+      value: {
+        yes: '是',
+        no: '否'
+      },
+      repeat: {
+        daily: '每天',
+        weekly: '每周',
+        monthly: '每月',
+        yearly: '每年'
+      },
+      state: {
+        timedOut: '此确认已超时，未保存任何内容。',
+        cancelled: '已取消，未保存任何内容。',
+        targetChanged: '此项目在保存前已发生变化。请重新提问以查看最新内容。',
+        outcomeUnknown: '无法确认是否已保存。再次尝试前请先检查这台 Mac 上的对应应用。'
+      }
+    }
+  },
+
   cloud: {
     deviceStatusUnconfirmed: '暂时无法读取这台 Mac 的状态。Atum 会自动重新检查。',
     wordRefusal: '这个助手暂时无法在 Word 或关联文档中工作。请在其他聊天中提问，或使用 Atum Drive 中的文件。',
