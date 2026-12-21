@@ -1,16 +1,16 @@
 import { Direction, EventType, type MatrixClient, MatrixEvent, Preset } from 'matrix-js-sdk'
 
-import type { AwarenessSource } from '../../shared/awareness/types'
 import {
   AWARENESS_CONTROL_EVENT,
   AWARENESS_CONTROL_REFERENCE,
   AWARENESS_CONTROL_ROOM_TYPE,
   type AwarenessControl,
   type AwarenessControlReference,
+  type AwarenessSource,
+  type MatrixAwarenessRoom,
   validAwarenessControl,
   validAwarenessControlReference
 } from '../../shared/matrix-awareness-controls'
-import type { MatrixAwarenessRoom } from '../../shared/matrix-awareness-controls'
 
 import { isCaptureRoom } from './capture-room'
 

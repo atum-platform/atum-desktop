@@ -12,8 +12,6 @@ import {
 } from './text-document-actions'
 import { MatrixTextDocumentPane } from './text-document-pane'
 
-vi.mock('@/themes/context', () => ({ useTheme: () => ({ resolvedMode: 'light' }) }))
-
 const rect = { bottom: 0, height: 0, left: 0, right: 0, top: 0, width: 900, x: 0, y: 0, toJSON: () => ({}) }
 
 Object.defineProperty(HTMLElement.prototype, 'getClientRects', { configurable: true, value: () => [rect] })

@@ -1,9 +1,10 @@
-import type { HermesGateway } from '@/hermes'
-import type { ApprovalRequest } from '@/store/prompts'
-
 export type ApprovalChoice = 'once' | 'session' | 'always' | 'deny'
 
-type ApprovalChoiceInput = Pick<ApprovalRequest, 'allowPermanent' | 'choices' | 'smartDenied'>
+export interface ApprovalChoiceInput {
+  allowPermanent?: boolean
+  choices?: readonly string[]
+  smartDenied?: boolean
+}
 
 const DEFAULT_CHOICES: readonly ApprovalChoice[] = ['once', 'session', 'always', 'deny']
 
@@ -47,26 +48,4 @@ export function primaryApprovalChoice(
   const choices = approvalChoicesFor(request)
 
   return PRIMARY_PREFERENCE.find(choice => choices.includes(choice)) ?? null
-}
-
-/**
- * Resolve one Hermes approval by its exact pattern key. Hermes owns consent:
- * a durable answer lands in its `command_allowlist`, and Atum's native
- * authority binds the approved operation to the account on the backend side,
- * so the renderer has nothing to mint before it answers.
- */
-export async function respondToApprovalRequest(
-  gateway: HermesGateway,
-  request: ApprovalRequest,
-  choice: ApprovalChoice
-): Promise<void> {
-  const result = await gateway.request<{ resolved?: boolean | number }>('approval.respond', {
-    choice,
-    ...(request.patternKey ? { pattern_key: request.patternKey } : {}),
-    session_id: request.sessionId ?? undefined
-  })
-
-  if (!result.resolved) {
-    throw new Error('The approval request is no longer pending')
-  }
 }

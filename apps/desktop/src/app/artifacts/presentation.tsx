@@ -26,7 +26,7 @@ import { notifyError } from '@/store/notifications'
 import type { PaginatedSessions, SessionMessagesResponse } from '@/types/hermes'
 
 import { PageSearchShell } from '../page-search-shell'
-import type { SetStatusbarItemGroup } from '../shell/statusbar-controls'
+import type { SetStatusbarItemGroup } from '../shell/statusbar-types'
 
 import {
   type ArtifactFilter,

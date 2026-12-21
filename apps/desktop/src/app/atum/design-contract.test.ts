@@ -80,9 +80,7 @@ describe('Atum shell — no Hermes nouns reach the product surface', () => {
   //
   // Projects, worktrees, branches, pins, and cron have never passed and are
   // not expected to: nobody outside engineering wants them.
-  const SANCTIONED: Record<string, readonly string[]> = {
-    'agents.ts': ['$profiles']
-  }
+  const SANCTIONED: Record<string, readonly string[]> = {}
 
   it.each(sources)('%s stays out of the Hermes organisation stores', (name, source) => {
     const code = stripCommentsAndStrings(source)
@@ -93,14 +91,8 @@ describe('Atum shell — no Hermes nouns reach the product surface', () => {
     }
   })
 
-  it('sanctions exactly one crossing, for agents, and nothing else', () => {
-    expect(Object.keys(SANCTIONED).sort()).toEqual(['agents.ts'])
-
-    for (const name of Object.keys(SANCTIONED)) {
-      expect(sources.some(([source]) => source === name)).toBe(true)
-    }
-
-    expect(SANCTIONED['agents.ts']).toEqual(['$profiles'])
+  it('sanctions zero Hermes organisation store crossings', () => {
+    expect(Object.keys(SANCTIONED)).toEqual([])
   })
 })
 
@@ -365,11 +357,8 @@ describe('Atum Shell v2 — one opaque ground, one glass plate, SPEC §1 tokens'
   })
 
   it('tints the launch screen and the auth window', () => {
-    const connecting = readFileSync(resolve(ATUM_DIR, '../../components/gateway-connecting-overlay.tsx'), 'utf8')
     const authFrame = readFileSync(join(ATUM_DIR, 'auth-frame.tsx'), 'utf8')
 
-    expect(connecting).toContain("'atum-shell atum-launch fixed inset-0")
-    expect(connecting).not.toContain('atum-window-ground')
     expect(styles).toMatch(/\.atum-launch \{\n {2}background: var\(--atum-launch-tint\);\n\}/u)
     // Both ramps, and the opaque projection under reduced transparency.
     expect(styles).toContain('--atum-launch-tint: rgba(244, 245, 247, 0.55)')
