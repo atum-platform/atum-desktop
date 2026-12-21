@@ -3,6 +3,9 @@ import { createContext, useContext } from 'react'
 
 import type { MatrixMessage, MatrixRoom, MatrixSnapshot } from '../../shared/matrix'
 
+import { roomAgentActivity } from './room-agent'
+import { matrixWorkingRooms } from './roster-working'
+
 export const INITIAL_MATRIX_SNAPSHOT: MatrixSnapshot = {
   state: 'signed_out',
   identity: null,
@@ -327,6 +330,9 @@ const ROSTER_KEYS: readonly (keyof MatrixSnapshot)[] = [
   'agents',
   'agentRoster',
   'assistantSetup',
+  'appShortcuts',
+  'members',
+  'atumModel',
   'startup',
   'readiness',
   'rooms',
@@ -359,17 +365,24 @@ const OPEN_ROOM_ACCOUNT_KEYS: readonly (keyof MatrixSnapshot)[] = [
   'assistantPath',
   'agents',
   'agentRoster',
+  'appTurn',
   'apps',
   'appParticipants',
   'domainEnabled',
   'readiness',
   'linkedDocument',
+  'checkout',
+  'checkIns',
+  'startup',
+  'notificationPolicy',
+  'firstRunMarker',
   'security',
   'notesSelf',
   'savedMessages',
   'googleAssistant',
   'ownProfile',
   'ownerLanguage',
+  'firstRun',
   'firstRunGreetingReplyId',
   'firstRunOpen',
   'firstRunProgress',
@@ -417,6 +430,9 @@ const COMPOSER_KEYS: readonly (keyof MatrixSnapshot)[] = [
   'canSend',
   'companyDriveFilesEnabled',
   'confirmedZeroOwnMessages',
+  'firstRunMarker',
+  'firstRunOpen',
+  'firstRunWelcome',
   'connectedModel',
   'deviceIsolation',
   'domainEnabled',
@@ -433,39 +449,26 @@ const COMPOSER_KEYS: readonly (keyof MatrixSnapshot)[] = [
 ]
 
 /** Keys ignored by `MatrixAccountView` because dedicated leaf/ephemeral slices handle them. */
-const ACCOUNT_VIEW_IGNORED_KEYS: ReadonlySet<string> = new Set<keyof MatrixSnapshot>([
+const ACCOUNT_VIEW_IGNORED_KEYS = new Set<keyof MatrixSnapshot>([
   'presence',
   'degraded',
   'cacheOnly',
-  'typing',
-  'hermesListening',
-  'appTurn'
+  'typing'
 ])
 
 function findRoom(snapshot: MatrixSnapshot, roomId: string | null): MatrixRoom | undefined {
   return roomId ? snapshot.rooms.find(room => room.id === roomId) : undefined
 }
 
-/** Room fields that affect an open conversation or composer (ignores ephemeral typing/unread on other rooms). */
-function sameOpenRoomEntry(left: MatrixRoom | undefined, right: MatrixRoom | undefined, includeTyping: boolean): boolean {
+// Compare all other fields, including membership, company bindings, encryption, edit
+// eligibility and Stop markers. A new field must not silently disappear from a slice.
+function sameExcept<T extends object>(left: T, right: T, ignored: ReadonlySet<keyof T>): boolean {
   if (left === right) {
     return true
   }
 
-  if (!left || !right) {
-    return false
-  }
-
-  const leftRec = left as unknown as Record<string, unknown>
-  const rightRec = right as unknown as Record<string, unknown>
-  const keys = new Set([...Object.keys(leftRec), ...Object.keys(rightRec)])
-
-  for (const key of keys) {
-    if (!includeTyping && (key === 'typing' || key === 'unread' || key === 'unreadNotifications' || key === 'unreadMentions' || key === 'firstLine' || key === 'lastActiveAt')) {
-      continue
-    }
-
-    if (!shallowEqualValue(leftRec[key], rightRec[key], 2)) {
+  for (const key of new Set([...Object.keys(left), ...Object.keys(right)]) as Set<keyof T>) {
+    if (!ignored.has(key) && !shallowEqualValue(left[key], right[key])) {
       return false
     }
   }
@@ -473,62 +476,23 @@ function sameOpenRoomEntry(left: MatrixRoom | undefined, right: MatrixRoom | und
   return true
 }
 
-/** Structural room list check for `Conversation` (ignores unread badges, previews, typing, and lastActiveAt on other rooms). */
+const ROOM_PREVIEW_KEYS = new Set<keyof MatrixRoom>([
+  'typing', 'unread', 'unreadNotifications', 'highlights', 'firstLine', 'lastActiveAt', 'preview'
+])
+const OPEN_ROOM_IGNORED = new Set<keyof MatrixRoom>(['typing'])
+const COMPOSER_MESSAGE_IGNORED = new Set<keyof MatrixMessage>(['readBy', 'reactions'])
+
 function sameConversationRoomList(
   prevRooms: readonly MatrixRoom[],
   nextRooms: readonly MatrixRoom[],
   roomId: string | null
 ): boolean {
-  if (prevRooms === nextRooms) {
-    return true
-  }
-
-  if (prevRooms.length !== nextRooms.length) {
-    return false
-  }
-
-  for (let i = 0; i < prevRooms.length; i++) {
-    const left = prevRooms[i]!
-    const right = nextRooms[i]!
-
-    if (left === right) {
-      continue
-    }
-
-    if (left.id !== right.id) {
-      return false
-    }
-
-    if (left.id === roomId) {
-      // Selected room: compare everything except `typing` (which travels on `$ephemeral`).
-      if (!sameOpenRoomEntry(left, right, false)) {
-        return false
-      }
-
-      // Preserve unread count on the open room for Team Space "New messages" divider.
-      if (left.unread !== right.unread || left.unreadNotifications !== right.unreadNotifications) {
-        return false
-      }
-
-      continue
-    }
-
-    // Other rooms: only membership, identity/name, assistant binding, and conversation marker can affect
-    // forwarding targets or `conversationMainInstead`. Unread badges, typing, and previews are ignored.
-    if (
-      left.membership !== right.membership ||
-      left.name !== right.name ||
-      left.assistant !== right.assistant ||
-      left.agentPrincipal !== right.agentPrincipal ||
-      left.direct !== right.direct ||
-      left.roomType !== right.roomType ||
-      !shallowEqualValue(left.conversation, right.conversation, 2)
-    ) {
-      return false
-    }
-  }
-
-  return true
+  return prevRooms === nextRooms || (
+    prevRooms.length === nextRooms.length &&
+    prevRooms.every((room, index) =>
+      sameExcept(room, nextRooms[index]!, room.id === roomId ? OPEN_ROOM_IGNORED : ROOM_PREVIEW_KEYS)
+    )
+  )
 }
 
 function openRoomAgentTurn(snapshot: MatrixSnapshot, roomId: string | null) {
@@ -548,42 +512,10 @@ function sameOpenRoomListening(previous: MatrixSnapshot, next: MatrixSnapshot, r
 }
 
 function sameComposerMessages(previous: readonly MatrixMessage[], next: readonly MatrixMessage[]): boolean {
-  if (previous === next) {
-    return true
-  }
-
-  if (previous.length !== next.length) {
-    return false
-  }
-
-  for (let i = 0; i < previous.length; i++) {
-    const left = previous[i]!
-    const right = next[i]!
-
-    if (left === right) {
-      continue
-    }
-
-    // Composer ignores read receipts (`readBy`) and `reactions` on messages.
-    if (
-      left.id !== right.id ||
-      left.sender !== right.sender ||
-      left.own !== right.own ||
-      left.body !== right.body ||
-      left.redacted !== right.redacted ||
-      left.pending !== right.pending ||
-      left.failed !== right.failed ||
-      left.turn !== right.turn ||
-      left.replyTo !== right.replyTo ||
-      left.threadRootId !== right.threadRootId ||
-      left.inThread !== right.inThread ||
-      !shallowEqualValue(left.appBot, right.appBot, 2)
-    ) {
-      return false
-    }
-  }
-
-  return true
+  return previous === next || (
+    previous.length === next.length &&
+    previous.every((message, index) => sameExcept(message, next[index]!, COMPOSER_MESSAGE_IGNORED))
+  )
 }
 
 function selectShellSlice(previous: MatrixSnapshot, next: MatrixSnapshot): MatrixSnapshot {
@@ -595,25 +527,34 @@ function selectAccountSlice(previous: MatrixSnapshot, next: MatrixSnapshot): Mat
     return previous
   }
 
-  const prevRec = previous as unknown as Record<string, unknown>
-  const nextRec = next as unknown as Record<string, unknown>
-  const keys = new Set([...Object.keys(prevRec), ...Object.keys(nextRec)])
+  // Agent desk and Team Space consume active typing from their account snapshot.
+  const room = findRoom(next, next.roomId)
 
-  for (const key of keys) {
-    if (ACCOUNT_VIEW_IGNORED_KEYS.has(key)) {
-      continue
-    }
+  if ((room?.assistant || room?.agentPrincipal || room?.companyChannel || room?.companyConversation || room?.companyPrivateCos) &&
+      !shallowEqualValue(previous.typing, next.typing)) {
+    return next
+  }
 
-    if (!shallowEqualValue(prevRec[key], nextRec[key], 2)) {
+  return sameExcept(previous, next, ACCOUNT_VIEW_IGNORED_KEYS) ? previous : next
+}
+
+function selectRosterSlice(previous: MatrixSnapshot, next: MatrixSnapshot): MatrixSnapshot {
+  // A roster projected during degraded sync deferred its cache write until recovery.
+  if (previous.hermes !== next.hermes || (previous.degraded && !next.degraded) || !sameKeys(previous, next, ROSTER_KEYS)) {
+    return next
+  }
+
+  // Only changes to which rooms are working affect the roster, not streaming text.
+  if (previous.hermesActivity !== next.hermesActivity || previous.agentTurns !== next.agentTurns) {
+    const before = matrixWorkingRooms(previous)
+    const after = matrixWorkingRooms(next)
+
+    if (before.size !== after.size || [...before].some(id => !after.has(id))) {
       return next
     }
   }
 
   return previous
-}
-
-function selectRosterSlice(previous: MatrixSnapshot, next: MatrixSnapshot): MatrixSnapshot {
-  return sameKeys(previous, next, ROSTER_KEYS) ? previous : next
 }
 
 function selectOpenRoomSlice(previous: MatrixSnapshot, next: MatrixSnapshot): MatrixSnapshot {
@@ -655,7 +596,7 @@ function selectComposerSlice(previous: MatrixSnapshot, next: MatrixSnapshot): Ma
   const prevRoom = findRoom(previous, previous.roomId)
   const nextRoom = findRoom(next, next.roomId)
 
-  if (!sameOpenRoomEntry(prevRoom, nextRoom, false)) {
+  if (prevRoom !== nextRoom && (!prevRoom || !nextRoom || !sameExcept(prevRoom, nextRoom, ROOM_PREVIEW_KEYS))) {
     return next
   }
 
@@ -709,7 +650,7 @@ function buildEphemeralSlice(snapshot: MatrixSnapshot): MatrixEphemeralSlice {
     typing: snapshot.typing ?? [],
     roomTyping,
     presence: snapshot.presence,
-    hermesActivity: snapshot.hermesActivity,
+    hermesActivity: snapshot.roomId ? roomAgentActivity(snapshot, snapshot.roomId) : undefined,
     hermesListening: snapshot.hermesListening,
     appTurn: snapshot.appTurn
   }

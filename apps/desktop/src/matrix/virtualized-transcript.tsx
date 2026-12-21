@@ -1,5 +1,5 @@
 import { ThreadPrimitive, useAuiEvent, useAuiState } from '@assistant-ui/react'
-import { defaultRangeExtractor, observeElementRect, type Range, useVirtualizer } from '@tanstack/react-virtual'
+import { defaultRangeExtractor, measureElement, observeElementRect, type Range, useVirtualizer } from '@tanstack/react-virtual'
 import {
   type ComponentProps,
   type CSSProperties,
@@ -22,7 +22,6 @@ import {
   type MessageGroup,
   messageRenderKey,
   type MessageSignatureRow,
-  parseMessageSignature,
   restoreTranscriptAnchor,
   serializeMessageSignature,
   type TranscriptAnchor,
@@ -44,7 +43,7 @@ import { isSecondaryWindow } from '@/store/windows'
 type ThreadMessageComponents = ComponentProps<typeof ThreadPrimitive.MessageByIndex>['components']
 
 /**
- * Timelines up to this many turn/standalone groups render in plain flex flow so short chats
+ * Timelines up to this many messages render in plain flex flow so short chats
  * and unit tests avoid positioning overhead; larger timelines activate `@tanstack/react-virtual`.
  */
 export const MATRIX_VIRTUALIZE_THRESHOLD = 40
@@ -99,28 +98,6 @@ export function ensureVirtualMessageMounted(eventId: string, root: ParentNode = 
   return false
 }
 
-function estimateGroupHeight(group: MessageGroup | undefined): number {
-  if (!group) {
-    return DEFAULT_GROUP_ESTIMATE_PX
-  }
-
-  if (group.kind === 'turn') {
-    return Math.min(640, Math.max(DEFAULT_GROUP_ESTIMATE_PX, group.indices.length * 88))
-  }
-
-  return DEFAULT_GROUP_ESTIMATE_PX
-}
-
-function findGroupIndexForMessage(groups: readonly MessageGroup[], messageIndex: number): number {
-  if (messageIndex < 0) {
-    return -1
-  }
-
-  return groups.findIndex(group =>
-    group.kind === 'turn' ? group.indices.includes(messageIndex) : group.index === messageIndex
-  )
-}
-
 export interface MatrixVirtualizedTranscriptProps {
   clampToComposer: boolean
   components: ThreadMessageComponents
@@ -130,6 +107,7 @@ export interface MatrixVirtualizedTranscriptProps {
   leading?: ReactNode
   loadEarlier?: () => Promise<boolean>
   loadingIndicator?: ReactNode
+  mountMessageId?: string
   revealMessageId?: string
   sessionKey?: string | null
   /** Override the group-count threshold for activating virtualization (defaults to 40). */
@@ -139,29 +117,20 @@ export interface MatrixVirtualizedTranscriptProps {
 function GroupContent({
   components,
   group,
+  index,
   resetKey
 }: {
   components: ThreadMessageComponents
   group: MessageGroup
+  index: number
   resetKey: string
 }) {
   return (
     <MessageRenderBoundary resetKey={resetKey}>
-      {group.kind === 'turn' ? (
-        <div
-          className="composer-human-ai-pair-container relative flex min-w-0 flex-col gap-(--conversation-turn-gap)"
-          data-slot="aui_turn-pair"
-        >
-          {group.indices.map((index, offset) =>
-            offset === 0 && group.key ? (
-              <ThreadPrimitive.Unstable_MessageById components={components} key="owner" messageId={group.id} />
-            ) : (
-              <ThreadPrimitive.MessageByIndex components={components} index={index} key={index} />
-            )
-          )}
-        </div>
+      {group.key ? (
+        <ThreadPrimitive.Unstable_MessageById components={components} messageId={group.id} />
       ) : (
-        <ThreadPrimitive.MessageByIndex components={components} index={group.index} />
+        <ThreadPrimitive.MessageByIndex components={components} index={index} />
       )}
     </MessageRenderBoundary>
   )
@@ -176,6 +145,7 @@ const MatrixVirtualizedTranscriptInner: FC<MatrixVirtualizedTranscriptProps> = (
   leading,
   loadEarlier,
   loadingIndicator,
+  mountMessageId,
   revealMessageId,
   sessionKey,
   virtualizeThreshold = MATRIX_VIRTUALIZE_THRESHOLD
@@ -193,35 +163,15 @@ const MatrixVirtualizedTranscriptInner: FC<MatrixVirtualizedTranscriptProps> = (
     )
   )
 
-  const groups = useMemo(() => buildGroups(messageSignature), [messageSignature])
-
-  const messageIds = useMemo(
-    () => parseMessageSignature(messageSignature).map(message => message.id),
-    [messageSignature]
-  )
-
+  // In Matrix a single owner post can be followed by the entire channel history.
+  // Bound the DOM by events, keeping the shared transaction-key collision handling.
+  const groups = useMemo(() => buildGroups(messageSignature, false), [messageSignature])
+  const messageIds = useMemo(() => groups.map(group => group.id), [groups])
   const reduceMotion = useReducedMotion()
-
-  const revealMessageIndex = useAuiState(state =>
-    revealMessageId ? state.thread.messages.findIndex(message => message.id === revealMessageId) : -1
-  )
-
-  const revealGroupIndex = useMemo(
-    () => findGroupIndexForMessage(groups, revealMessageIndex),
-    [groups, revealMessageIndex]
-  )
-
   const [pinnedEventId, setPinnedEventId] = useState<string | null>(null)
-
-  const pinnedGroupIndex = useMemo(() => {
-    if (!pinnedEventId) {
-      return -1
-    }
-
-    const msgIndex = messageIds.indexOf(pinnedEventId)
-
-    return findGroupIndexForMessage(groups, msgIndex)
-  }, [groups, messageIds, pinnedEventId])
+  const revealGroupIndex = revealMessageId ? messageIds.indexOf(revealMessageId) : -1
+  const mountedId = pinnedEventId ?? mountMessageId
+  const pinnedGroupIndex = mountedId ? messageIds.indexOf(mountedId) : -1
 
   const renderEmpty = groups.length === 0 && Boolean(emptyPlaceholder) && !loadingIndicator
   const virtualized = !renderEmpty && groups.length > virtualizeThreshold
@@ -264,7 +214,6 @@ const MatrixVirtualizedTranscriptInner: FC<MatrixVirtualizedTranscriptProps> = (
 
   const getScrollElement = useCallback(() => scrollRef.current, [scrollRef])
   const getItemKey = useCallback((index: number) => groups[index]?.key ?? groups[index]?.id ?? index, [groups])
-  const estimateSize = useCallback((index: number) => estimateGroupHeight(groups[index]), [groups])
 
   const rangeExtractor = useCallback(
     (range: Range) => {
@@ -299,38 +248,61 @@ const MatrixVirtualizedTranscriptInner: FC<MatrixVirtualizedTranscriptProps> = (
     [groups.length, isAtBottom, pinnedGroupIndex, revealGroupIndex]
   )
 
+  const hiddenOffset = useRef<number | null>(null)
   const virtualizer = useVirtualizer({
-    count: virtualized ? groups.length : 0,
+    // Keep keys available even in direct mode so a prepend crossing the threshold anchors too.
+    count: groups.length,
+    anchorTo: virtualized ? 'end' : 'start',
     getScrollElement,
-    estimateSize,
+    estimateSize: () => DEFAULT_GROUP_ESTIMATE_PX,
     getItemKey,
     overscan: VIRTUAL_OVERSCAN,
     initialRect: JSDOM_INITIAL_RECT,
     observeElementRect: (instance, cb) =>
       observeElementRect(instance, rect => {
-        cb(rect.height > 0 ? rect : JSDOM_INITIAL_RECT)
+        const el = instance.scrollElement
+
+        if (!rect.height) {
+          // A display:none tab makes use-stick-to-bottom see a zero-length transcript
+          // and re-lock. Preserve the reader's offset and last measured viewport.
+          if (el?.dataset.following === 'false') {
+            hiddenOffset.current ??= instance.scrollOffset
+          }
+
+          if (!instance.scrollRect) {
+            cb(JSDOM_INITIAL_RECT)
+          }
+
+          return
+        }
+
+        cb(rect)
+
+        if (el && hiddenOffset.current !== null) {
+          stopScroll()
+          el.scrollTop = hiddenOffset.current
+          hiddenOffset.current = null
+        }
       }),
     scrollMargin: leadingHeight,
     rangeExtractor,
-    measureElement: (element, _entry, instance) => {
-      const measured = element.getBoundingClientRect().height
+    measureElement: (element, entry, instance) => {
+      const size = measureElement(element, entry, instance)
 
-      // In JSDOM `getBoundingClientRect().height` is 0; retain the estimated height so items never collapse.
-      if (measured <= 0) {
-        const indexAttr = element.getAttribute('data-index')
-        const index = indexAttr !== null ? Number(indexAttr) : -1
-
-        return estimateGroupHeight(index >= 0 ? groups[index] : undefined)
+      if (size > 0) {
+        return size
       }
 
-      return Math.round(measured) || instance.options.estimateSize(Number(element.getAttribute('data-index') ?? 0))
+      // Hidden rows retain their measurements until ResizeObserver can see them again.
+      const index = instance.indexFromElement(element)
+
+      return instance.itemSizeCache.get(instance.options.getItemKey(index)) ?? DEFAULT_GROUP_ESTIMATE_PX
     }
   })
 
-  // Automatically preserve scroll position when items above the viewport settle from estimated to measured height.
-  virtualizer.shouldAdjustScrollPositionOnItemSizeChange = (item, _delta, instance) => {
-    return item.start < (instance.scrollOffset ?? 0)
-  }
+  // The partially visible row is the anchor itself. Only resizes above it move the reader.
+  virtualizer.shouldAdjustScrollPositionOnItemSizeChange = (item, _delta, instance) =>
+    item.index < (instance.range?.startIndex ?? 0)
 
   const virtualizerRef = useRef(virtualizer)
   virtualizerRef.current = virtualizer
@@ -354,8 +326,7 @@ const MatrixVirtualizedTranscriptInner: FC<MatrixVirtualizedTranscriptProps> = (
         return false
       }
 
-      const msgIndex = messageIdsRef.current.indexOf(eventId)
-      const groupIndex = findGroupIndexForMessage(groupsRef.current, msgIndex)
+      const groupIndex = messageIdsRef.current.indexOf(eventId)
 
       if (groupIndex < 0) {
         return false
@@ -382,16 +353,18 @@ const MatrixVirtualizedTranscriptInner: FC<MatrixVirtualizedTranscriptProps> = (
 
   // When `revealMessageId` targets a virtualized group, scroll the virtualizer to that index immediately.
   useLayoutEffect(() => {
-    if (!virtualized || revealGroupIndex < 0) {
+    if (revealGroupIndex < 0) {
       return
     }
 
     stopScroll()
-    virtualizerRef.current.scrollToIndex(revealGroupIndex, { align: 'center', behavior: 'auto' })
+
+    if (virtualized) {
+      virtualizerRef.current.scrollToIndex(revealGroupIndex, { align: 'center', behavior: 'auto' })
+    }
   }, [revealGroupIndex, stopScroll, virtualized])
 
   const restoreAnchorRef = useRef<TranscriptAnchor | null>(null)
-  const virtualPrependAnchorRef = useRef<{ firstGroupId: string; scrollTop: number } | null>(null)
   const historyBusyRef = useRef(false)
   const historyHasMoreRef = useRef(true)
   const historyGenerationRef = useRef(0)
@@ -445,15 +418,17 @@ const MatrixVirtualizedTranscriptInner: FC<MatrixVirtualizedTranscriptProps> = (
     historyHasMoreRef.current = true
     historyPageRef.current = null
     restoreAnchorRef.current = null
-    virtualPrependAnchorRef.current = null
+    hiddenOffset.current = null
     setPinnedEventId(null)
   }, [sessionKey])
 
-  // Pin to bottom on mount + every session switch unless revealing a specific message.
+  // Clearing a completed jump must not re-run the session's initial bottom pin.
+  const revealing = useRef(false)
+  revealing.current = revealGroupIndex >= 0
   useLayoutEffect(() => {
     const el = scrollRef.current
 
-    if (!el || revealGroupIndex >= 0) {
+    if (!el || revealing.current) {
       return
     }
 
@@ -478,7 +453,7 @@ const MatrixVirtualizedTranscriptInner: FC<MatrixVirtualizedTranscriptProps> = (
     const settle = () => {
       const node = scrollRef.current
 
-      if (!node) {
+      if (!node || revealing.current) {
         return
       }
 
@@ -499,7 +474,7 @@ const MatrixVirtualizedTranscriptInner: FC<MatrixVirtualizedTranscriptProps> = (
     let rafId = requestAnimationFrame(settle)
 
     return () => cancelAnimationFrame(rafId)
-  }, [reduceMotion, revealGroupIndex, scrollRef, scrollToBottom, sessionKey, stopScroll])
+  }, [reduceMotion, scrollRef, scrollToBottom, sessionKey, stopScroll])
 
   // Restore scroll anchor after an older history page is prepended.
   useLayoutEffect(() => {
@@ -514,26 +489,11 @@ const MatrixVirtualizedTranscriptInner: FC<MatrixVirtualizedTranscriptProps> = (
       page.received = true
     }
 
-    if (el && virtualized && virtualPrependAnchorRef.current) {
-      const { firstGroupId, scrollTop } = virtualPrependAnchorRef.current
-      const movedIndex = groups.findIndex(group => group.id === firstGroupId)
-
-      if (movedIndex > 0) {
-        let addedHeight = 0
-
-        for (let i = 0; i < movedIndex; i++) {
-          addedHeight += estimateGroupHeight(groups[i])
-        }
-
-        el.scrollTop = scrollTop + addedHeight
-      }
-
-      virtualPrependAnchorRef.current = null
-      restoreAnchorRef.current = null
-    } else if (el && restoreAnchorRef.current) {
+    if (el && !virtualized && restoreAnchorRef.current) {
       restoreTranscriptAnchor(el, restoreAnchorRef.current)
-      restoreAnchorRef.current = null
     }
+
+    restoreAnchorRef.current = null
 
     if (page?.received) {
       historyPageRef.current = null
@@ -563,14 +523,7 @@ const MatrixVirtualizedTranscriptInner: FC<MatrixVirtualizedTranscriptProps> = (
       }
 
       historyBusyRef.current = true
-      restoreAnchorRef.current = transcriptAnchor(el)
-
-      if (virtualizedRef.current && groupsRef.current.length > 0) {
-        virtualPrependAnchorRef.current = {
-          firstGroupId: groupsRef.current[0]!.id,
-          scrollTop: el.scrollTop
-        }
-      }
+      restoreAnchorRef.current = virtualizedRef.current ? null : transcriptAnchor(el)
 
       const generation = historyGenerationRef.current
       const pending = { messageIds: new Set(messageIds), received: false }
@@ -597,7 +550,6 @@ const MatrixVirtualizedTranscriptInner: FC<MatrixVirtualizedTranscriptProps> = (
               ) {
                 historyPageRef.current = null
                 restoreAnchorRef.current = null
-                virtualPrependAnchorRef.current = null
               }
             })
           )
@@ -607,13 +559,6 @@ const MatrixVirtualizedTranscriptInner: FC<MatrixVirtualizedTranscriptProps> = (
     const onScroll = () => {
       if (historyPageRef.current && !historyPageRef.current.received && restoreAnchorRef.current) {
         restoreAnchorRef.current = transcriptAnchor(el)
-
-        if (virtualPrependAnchorRef.current) {
-          virtualPrependAnchorRef.current = {
-            ...virtualPrependAnchorRef.current,
-            scrollTop: el.scrollTop
-          }
-        }
 
         return
       }
@@ -661,6 +606,7 @@ const MatrixVirtualizedTranscriptInner: FC<MatrixVirtualizedTranscriptProps> = (
           data-slot="aui_thread-viewport"
           ref={scrollRef as React.RefCallback<HTMLDivElement>}
           role="log"
+          style={virtualized ? { overflowAnchor: 'none' } : undefined}
         >
           {renderEmpty ? (
             <div
@@ -713,19 +659,19 @@ const MatrixVirtualizedTranscriptInner: FC<MatrixVirtualizedTranscriptProps> = (
                           transform: `translateY(${virtualRow.start - scrollMargin}px)`
                         }}
                       >
-                        <GroupContent components={components} group={group} resetKey={messageSignature} />
+                        <GroupContent components={components} group={group} index={virtualRow.index} resetKey={messageSignature} />
                       </div>
                     )
                   })}
                 </div>
               ) : (
-                groups.map(group => (
+                groups.map((group, index) => (
                   <div
                     className="flex min-w-0 flex-col gap-(--conversation-turn-gap) pb-(--conversation-turn-gap)"
                     data-transcript-row=""
                     key={group.key ?? group.id}
                   >
-                    <GroupContent components={components} group={group} resetKey={messageSignature} />
+                    <GroupContent components={components} group={group} index={index} resetKey={messageSignature} />
                   </div>
                 ))
               )}

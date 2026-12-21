@@ -43,7 +43,7 @@ function makeMessages(count: number, prefix = '$msg', startIndex = 0): ThreadMes
 
     return {
       id: `${prefix}-${idx}`,
-      role: idx % 2 === 0 ? ('assistant' as const) : ('assistant' as const),
+      role: offset === 0 ? ('user' as const) : ('assistant' as const),
       content: [{ type: 'text' as const, text: `Message ${idx}` }],
       createdAt: new Date(1_700_000_000_000 + idx * 1_000)
     }
@@ -116,6 +116,7 @@ describe('MatrixVirtualizedTranscript', () => {
   })
 
   afterEach(() => {
+    vi.unstubAllGlobals()
     vi.restoreAllMocks()
   })
 
@@ -163,7 +164,57 @@ describe('MatrixVirtualizedTranscript', () => {
     })
   })
 
-  it('triggers loadEarlier when scrolled near the top and preserves scroll offset on prepend', async () => {
+  it('restores a hidden reader and adopts the new viewport height on return', () => {
+    let resize!: (height: number) => void
+
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(private callback: ResizeObserverCallback) {}
+
+      observe(element: Element) {
+        if (element.getAttribute('role') === 'log') {
+          resize = height => this.callback([{
+            target: element,
+            borderBoxSize: [{ inlineSize: 800, blockSize: height }]
+          } as unknown as ResizeObserverEntry], this as unknown as ResizeObserver)
+        }
+      }
+
+      disconnect() {}
+      unobserve() {}
+    })
+
+    const view = render(<TranscriptHarness initialMessages={makeMessages(200)} revealMessageId="$msg-52" />)
+    const viewport = view.container.querySelector<HTMLElement>('[role="log"]')!
+    Object.defineProperty(viewport, 'scrollHeight', { configurable: true, value: 19200 })
+    viewport.scrollTop = 4700
+    fireEvent.scroll(viewport)
+    act(() => resize(320))
+    const mounted = view.container.querySelectorAll('[data-transcript-row]').length
+    expect(viewport.dataset.following).toBe('false')
+
+    act(() => resize(0))
+    viewport.scrollTop = 0
+    act(() => resize(960))
+
+    expect(viewport.scrollTop).toBe(4700)
+    expect(view.container.querySelectorAll('[data-transcript-row]').length).toBeGreaterThan(mounted)
+  })
+
+  it('does not return to the bottom when a completed history reveal is retired', async () => {
+    const initialMessages = makeMessages(200)
+    const view = render(<TranscriptHarness initialMessages={initialMessages} revealMessageId="$msg-52" />)
+    const viewport = view.container.querySelector<HTMLElement>('[role="log"]')!
+    Object.defineProperty(viewport, 'scrollHeight', { configurable: true, value: 19200 })
+    viewport.scrollTop = 4700
+
+    view.rerender(<TranscriptHarness initialMessages={initialMessages} />)
+    await act(async () => {
+      await new Promise<void>(resolve => requestAnimationFrame(() => resolve()))
+    })
+    expect(viewport.scrollTop).toBe(4700)
+  })
+
+  it.each([30, 100])('anchors the same event on prepend with %i existing messages', async count => {
     let resolveLoadEarlier!: (hasMore: boolean) => void
 
     const loadEarlier = vi.fn(
@@ -175,7 +226,7 @@ describe('MatrixVirtualizedTranscript', () => {
 
     const view = render(
       <TranscriptHarness
-        initialMessages={makeMessages(100, '$msg', 100)}
+        initialMessages={makeMessages(count, '$msg', 100)}
         loadEarlier={loadEarlier}
       />
     )
@@ -183,6 +234,11 @@ describe('MatrixVirtualizedTranscript', () => {
     const viewport = view.container.querySelector<HTMLElement>('[data-slot="aui_thread-viewport"]')!
     Object.defineProperty(viewport, 'clientHeight', { configurable: true, value: 600 })
     Object.defineProperty(viewport, 'scrollHeight', { configurable: true, value: 9600 })
+
+    // JSDOM lacks the native scrollTo used by TanStack for keyed anchor adjustments.
+    viewport.scrollTo = ((options: ScrollToOptions) => {
+      viewport.scrollTop = options.top ?? viewport.scrollTop
+    }) as typeof viewport.scrollTo
 
     // Wait for initial mount bottom-pin settle loop (at least 3 rAFs) deterministically under CPU load.
     await act(async () => {
@@ -204,7 +260,7 @@ describe('MatrixVirtualizedTranscript', () => {
     })
 
     await waitFor(() => {
-      expect(viewport.scrollTop).toBeGreaterThan(10)
+      expect(viewport.scrollTop).toBe(10 + 25 * 96)
     })
   })
 })

@@ -231,6 +231,47 @@ describe('snapshot-atoms slice isolation & referential stability', () => {
     expect(store.$composer.get()).not.toBe(composerBefore)
   })
 
+  it('projects secondary agent work and clears it when the account signs out', () => {
+    const base = makeReadySnapshot()
+    const store = createMatrixSnapshotStore(base)
+    const other = createMatrixSnapshotStore()
+    const roomId = base.roomId!
+    const activity = { roomId, invocationId: 'run', state: 'running' as const, text: 'Working', tools: [] }
+
+    store.publish({ ...base, agentTurns: [{ roomId, activity }] })
+    expect(store.$ephemeral.get().hermesActivity).toEqual(activity)
+    expect(store.$roster.get().agentTurns?.[0]?.activity).toEqual(activity)
+    expect(store.$composer.get().agentTurns?.[0]?.activity).toEqual(activity)
+    expect(other.$ephemeral.get().hermesActivity).toBeUndefined()
+
+    store.publish(INITIAL_MATRIX_SNAPSHOT)
+    expect(store.$ephemeral.get().hermesActivity).toBeUndefined()
+    for (const atom of [store.$shell, store.$account, store.$roster, store.$openRoom, store.$composer]) {
+      expect(atom.get().identity).toBeNull()
+      expect(atom.get().messages).toEqual([])
+    }
+  })
+
+  it('propagates isolated changes to listening, forwarding permissions, and composer edit eligibility', () => {
+    const base = makeReadySnapshot()
+    const store = createMatrixSnapshotStore(base)
+    const hermesListening = {
+      roomId: base.roomId!, state: 'paused' as const, mode: 'continuous' as const, expiresAt: 10, queued: 1
+    }
+
+    store.publish({ ...base, hermesListening })
+    expect(store.$account.get().hermesListening).toEqual(hermesListening)
+
+    const rooms = [base.rooms[0]!, { ...base.rooms[1]!, canSend: false, encrypted: true }]
+    store.publish({ ...base, hermesListening, rooms })
+    expect(store.$openRoom.get().rooms[1]).toMatchObject({ canSend: false, encrypted: true })
+
+    const messages = base.messages.map(message => message.own ? { ...message, decryptionFailed: true } : message)
+    store.publish({ ...base, hermesListening, rooms, messages })
+    expect(store.$composer.get().messages[2]?.decryptionFailed).toBe(true)
+    expect(store.$openRoom.get().messages[2]?.decryptionFailed).toBe(true)
+  })
+
   it('exposes module-level singleton slice atoms with clean reset', () => {
     resetMatrixSnapshotStore()
     publishMatrixSnapshot(makeReadySnapshot())

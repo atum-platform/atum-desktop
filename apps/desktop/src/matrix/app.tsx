@@ -6110,7 +6110,12 @@ function MatrixThreadDetail({
     }
   }
 
-  for (const userId of roomTypingUsers(room, snapshot)) {
+  const ephemeral = useStore(useMatrixSnapshotStore().$ephemeral)
+
+  for (const userId of roomTypingUsers(
+    { ...room, typing: ephemeral.roomTyping[room.id] as string[] | undefined },
+    { ...snapshot, typing: ephemeral.typing as string[] }
+  )) {
     addThreadTypingUser(userId)
   }
 
@@ -8245,12 +8250,12 @@ const Conversation = memo(function Conversation({
                     />
                   ) : undefined
                 }
+                mountMessageId={!room.assistant && !room.appBot ? firstUnreadId : undefined}
                 revealMessageId={
-                  historyReveal?.roomId === room.id
+                  historyReveal?.roomId === room.id && !historyReveal.threadRootId &&
+                  (!historyReveal.owner || historyReveal.accountKey === accountKey)
                     ? historyReveal.eventId
-                    : !room.assistant && !room.appBot
-                      ? firstUnreadId
-                      : undefined
+                    : undefined
                 }
                 sessionKey={room.id}
               />
@@ -9447,7 +9452,7 @@ const MatrixChatSearchHost = memo(function MatrixChatSearchHost({
   const snapshotStore = useMatrixSnapshotStore()
   const openRoom = useStore(snapshotStore.$openRoom)
 
-  return <MatrixChatSearch messages={openRoom.messages} openRef={openRef} roomId={roomId} />
+  return <MatrixChatSearch messages={withoutFirstRunGreetingSeed(openRoom).messages} openRef={openRef} roomId={roomId} />
 })
 
 /** Subscribes to `$snapshot` only while the cold-start screen is mounted. */
@@ -9457,47 +9462,6 @@ const MatrixStartupScreenHost = memo(function MatrixStartupScreenHost({ onDone }
 
   return <MatrixStartupScreen onDone={onDone} snapshot={snapshot} />
 })
-
-/**
- * Watches only whether the specified desk-eligible agent is typing in the active room so
- * `MatrixAccountView` does not re-render on presence or unrelated typing ticks.
- */
-function useAgentScreenTyping(
-  snapshotStore: MatrixSnapshotStore,
-  roomId: string | undefined,
-  agentUserId: string | undefined
-): boolean {
-  const compute = useCallback(() => {
-    if (!roomId || !agentUserId) {
-      return false
-    }
-
-    const ephemeral = snapshotStore.$ephemeral.get()
-
-    if (ephemeral.roomId !== roomId) {
-      return false
-    }
-
-    return ephemeral.typing.includes(agentUserId)
-  }, [agentUserId, roomId, snapshotStore])
-
-  const [typing, setTyping] = useState(compute)
-
-  useEffect(() => {
-    setTyping(compute())
-
-    if (!roomId || !agentUserId) {
-      return
-    }
-
-    return snapshotStore.$ephemeral.listen(() => {
-      const next = compute()
-      setTyping(current => (current === next ? current : next))
-    })
-  }, [agentUserId, compute, roomId, snapshotStore])
-
-  return typing
-}
 
 /**
  * The company invitations waiting for the signed-in person, read from their own directory on sign-in, when the
@@ -10757,16 +10721,10 @@ function MatrixAccountView({
 
   const screenWorkingLine = screenAgent && deskEligible ? agentScreenWorkingLine(snapshot.messages, screenAgent.userId) : undefined
 
-  const screenAgentTyping = useAgentScreenTyping(
-    snapshotStore,
-    deskEligible ? room?.id : undefined,
-    deskEligible ? screenAgent?.userId : undefined
-  )
-
   const screenWorking = room && screenAgent && matrixAgentTyping({
     roomId: room.id,
     agentId: screenAgent.userId,
-    typing: screenAgentTyping ? [screenAgent.userId] : undefined,
+    typing: deskEligible ? snapshot.typing : undefined,
     turns: snapshot.localTurns,
     running: screenActivity?.state === 'running'
   })
