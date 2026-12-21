@@ -10,7 +10,6 @@ import { cn } from '@/lib/utils'
 import type { MatrixSnapshot } from '../../shared/matrix'
 
 import { runMatrixDocumentAction } from './text-document-actions'
-import { matrixWordError } from './word-error'
 import { useMatrixWorkbenchCopy } from './workbench-copy'
 
 const en = {
@@ -146,7 +145,7 @@ export function DocumentLink({
     setError(null)
     const roomId = snapshot.roomId
     void runMatrixDocumentAction(() => window.atumMatrix.document(roomId, action))
-      .catch(error => setError(matrixWordError(error, t.atum.workspace, copy.error)))
+      .catch(() => setError(copy.error))
       .finally(() => {
         setPending(false)
         onPendingChange?.(false)
@@ -158,7 +157,7 @@ export function DocumentLink({
       <div className="flex flex-wrap items-center gap-2">
         {link?.name && (
           <span>
-            {link.name} · {link.kind === 'word' ? t.atum.workspace.wordCompanionLabel : copy.linked}
+            {link.name} · {copy.linked}
           </span>
         )}
         {!statusOnly && (
@@ -178,14 +177,14 @@ export function DocumentLink({
         )}
         {/* Above the chat the explanation is a hover away, not a standing paragraph. */}
         {link && statusOnly && (
-          <Tip label={link.kind === 'word' ? t.atum.workspace.wordLiveContext : copy.help}>
+          <Tip label={copy.help}>
             <button aria-label={workbench.about} className="atum-icon-btn size-6" data-icon-only type="button">
               <Info aria-hidden className="size-3.5" />
             </button>
           </Tip>
         )}
       </div>
-      {link && !statusOnly && <p>{link.kind === 'word' ? t.atum.workspace.wordLiveContext : copy.help}</p>}
+      {link && !statusOnly && <p>{copy.help}</p>}
       {link && link.state !== 'linked' && (
         <NoticeBand tone="notice">{link.state === 'reconnect_required' ? copy.reconnect : copy.unavailable}</NoticeBand>
       )}

@@ -123,7 +123,6 @@ function open(state: MatrixSnapshot, contact?: () => Promise<MatrixFounderContac
     retry: noop,
     endDeviceSession: noop,
     document: noop,
-    arrangeWord: noop,
     previewDocument: vi.fn(async () => ({ token: 't', name: 'n.txt', kind: 'text' as const, text: '' })),
     closeDocumentPreview: noop,
     pdf: { show: vi.fn(async () => ({ shown: true })), hide: noop, close: noop },

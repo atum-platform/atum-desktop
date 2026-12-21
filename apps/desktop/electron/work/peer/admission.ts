@@ -2,9 +2,7 @@ import { verify } from 'node:crypto'
 
 import { z } from 'zod'
 
-import { WorkPhoneJwksCache } from '../phone/admission'
-import { decodeStrictBase64Url } from '../phone/protocol'
-
+import { decodeStrictBase64Url, PeerJwksCache } from './jwks'
 import { epoch, uuid } from './platform'
 
 const header = z.strictObject({
@@ -40,7 +38,7 @@ function decode(segment: string): unknown {
 
 /** Only the currently published personal child has a binding. Recheck after key lookup. */
 export class PeerAdmission {
-  private readonly keys: WorkPhoneJwksCache
+  private readonly keys: PeerJwksCache
   private readonly used = new Map<string, number>()
 
   constructor(
@@ -49,7 +47,7 @@ export class PeerAdmission {
     request: typeof fetch = fetch,
     private readonly now: () => number = Date.now
   ) {
-    this.keys = new WorkPhoneJwksCache({
+    this.keys = new PeerJwksCache({
       jwksUrl: origin + '/api/work/desktop-peer/jwks', fetch: request, now, strict: true
     })
   }

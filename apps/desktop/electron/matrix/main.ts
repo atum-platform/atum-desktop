@@ -314,7 +314,7 @@ import { readGoogleClient } from '../atum-utilities'
 import { createConsumerBrowserController } from '../consumer-browser/controller'
 import { EncryptedStore } from '../encrypted-store'
 import { createNativeAppInventory } from '../native-app-inventory'
-import { createNativeAppWindows, nativeAppPresentation, nativeWordAutomationAllowed } from '../native-app-window'
+import { createNativeAppWindows, nativeAppPresentation } from '../native-app-window'
 import { NativeAppsController } from '../native-apps'
 import { quickenNativeTooltips } from '../native-tooltip-delay'
 import { ownedBackgroundChildren } from '../owned-background-children'
@@ -322,8 +322,6 @@ import { createAtumKeepAwake, createKeepAwake } from '../power-save'
 import { reportBackendExit, reportChildProcessGone, reportRendererGone } from '../process-exit-reports'
 import { readUpdateBounds, restoredUpdateBounds, saveUpdateBounds, type UpdateHandoffBounds } from '../update-handoff'
 import { saveUserSelectedFile } from '../user-selected-file-save'
-import { createWordMacAdapter } from '../word-companion-mac'
-import { createWordLiveMacAdapter } from '../word-live-mac'
 import {
   fetchCompanyWorkCapabilities,
   readCompanyWorkRunCeilingMicroProtons,
@@ -1099,7 +1097,6 @@ import { installMatrixWindow, matrixWindowOptions } from './window'
 import { MatrixFrontPolicy, type MatrixFrontReason } from './window-focus'
 import { matrixEndedSession, matrixHumanSnapshot, matrixSavedIdentity, matrixWindowChoice } from './window-launch'
 import { MatrixWindowedLog } from './windowed-log'
-import { MatrixWordDocument } from './word-document'
 import { WorkDeliverables } from './work-deliverable'
 import { workDesignRenderer, workDesignThumbnail } from './work-design-preview'
 import { MatrixWebPreviewOffers } from './workbench-preview'
@@ -8213,7 +8210,6 @@ function publish(next: MatrixSnapshot) {
 
     if (projectedRoomId !== state.roomId) {
       documents?.closePreviews()
-      void documents?.hideWord()
     }
   }
 
@@ -19888,59 +19884,6 @@ async function start() {
     documentFiles,
     new EncryptedStore(path.join(app.getPath('userData'), 'documents.json'), safeStorage),
     token => pdf?.close(token),
-    process.platform === 'darwin'
-      ? (scope, token) => {
-          const originalHost = hosts.get('human')
-          const originalOwner = account.appScope()
-          const helper = path.join(assets, 'atum-app-window').replace('app.asar/', 'app.asar.unpacked/')
-
-          return new MatrixWordDocument(JSON.stringify(scope), {
-            authority: () => {
-              const current = account.appScope()
-
-              if (
-                closing ||
-                !originalHost ||
-                !originalOwner ||
-                hosts.get('human') !== originalHost ||
-                account.identity()?.userId !== scope.userId ||
-                !current ||
-                current.accountKey !== originalOwner.accountKey ||
-                current.generation !== originalOwner.generation ||
-                !state.rooms.some(room => room.id === scope.roomId && usableAgentRoom(room)) ||
-                !documentFiles.resolveCapture(token)
-              ) {
-                throw new Error('WORD_DOCUMENT_UNAVAILABLE')
-              }
-
-              return JSON.stringify([originalOwner.accountKey, originalOwner.generation, scope.userId, scope.roomId])
-            },
-            beforeOpen: async () => {
-              await nativeApps?.clear()
-              await documents.hideWord()
-            },
-            window: () => (state.state === 'ready' && !closing ? (ui ?? null) : null),
-            authorizePath: requested => {
-              try {
-                const granted = documentFiles.resolveCapture(token)
-
-                if (!granted || documentFiles.confine(requested) !== granted || !statSync(granted).isFile()) {
-                  throw new Error('WORD_DOCUMENT_UNAVAILABLE')
-                }
-
-                return granted
-              } catch {
-                throw new Error('WORD_DOCUMENT_UNAVAILABLE')
-              }
-            },
-            live: createWordLiveMacAdapter(),
-            word: createWordMacAdapter({ preflightAutomation: () => nativeWordAutomationAllowed(helper) }),
-            workArea: bounds => screen.getDisplayMatching(bounds).workArea,
-            ended: () => {},
-            bindingEnded: () => {}
-          })
-        }
-      : undefined,
     scope => {
       const originalHost = hosts.get('human')
       const originalOwner = account.appScope()
@@ -21421,9 +21364,7 @@ async function start() {
       throw new Error('NATIVE_APP_INVALID_REQUEST')
     },
     workArea: bounds => screen.getDisplayMatching(bounds).workArea,
-    beforeLaunch: async () => {
-      await documents.hideWord()
-    },
+    beforeLaunch: async () => {},
     ended: id => {
       if (ui && !ui.isDestroyed()) {
         ui.webContents.send(MATRIX_NATIVE_APPS.ended, id)
@@ -21588,7 +21529,6 @@ async function start() {
       void matrixApps?.revalidate().catch(() => {})
     }
 
-    void documents.refreshWord()
     void wallet?.refresh('focus')
 
     if (!closing && account.identity()) {void store?.refresh()}
@@ -21596,7 +21536,6 @@ async function start() {
   ui.on('blur', () => void ownPresence.away())
   ui.on('close', () => {
     void nativeApps?.clear()
-    void documents.hideWord()
   })
 
   // Management pages are bundled, native-owned contents, never chat authority.
@@ -22913,7 +22852,6 @@ async function start() {
     onModeChosen: windowChoice.chosen,
     beforeAuth: () => {
       void nativeApps?.clear()
-      void documents.hideWord()
     },
     getWindow: () => ui,
     isUiSender: sender => sender === ui?.webContents,
@@ -25802,26 +25740,6 @@ async function start() {
         observeNewSignIn(true)
 
         return
-      }
-
-      if (request?.kind === 'arrangeWord') {
-        const identity = state.identity
-        const roomId = state.roomId
-
-        if (
-          closing ||
-          anyOperation() ||
-          state.state !== 'ready' ||
-          !identity ||
-          !roomId ||
-          request.roomId !== roomId ||
-          typeof request.show !== 'boolean' ||
-          !state.rooms.some(room => room.id === roomId && usableAgentRoom(room))
-        ) {
-          throw new Error('matrix_document_unavailable')
-        }
-
-        return documents.arrangeWord({ userId: identity.userId, roomId }, request.show)
       }
 
       if (request?.kind === 'document') {
@@ -28966,16 +28884,6 @@ async function start() {
             // Work first, while its server still runs: the assistants' route is cut and what they started is
             // stopped before the account is revoked. A slow server must not hold the sign-out for ever.
             await workRetirement
-            // RD-7 S10 (§8.2): explicit local account wipe ("forget recovery key / remove account from this Mac")
-            // erases per-account phone grants, switches, workspace HMAC secret, and `atum_phone_actions` rows.
-            // Note: Settings › Account › Delete Account (`src/matrix/legal-settings.tsx`) currently opens a
-            // `mailto:` support draft with no in-app server-confirmed deletion endpoint yet; any future
-            // server-confirmed account-deletion handler must also invoke `work?.eraseAccount(...)`.
-            if (request.forgetKey === true && signOutAccountKey) {
-              await work?.eraseAccount({ accountKey: signOutAccountKey, deviceServiceId: workDevice }).catch(() => {
-                console.warn('[Matrix] work_phone_erase_failed')
-              })
-            }
             await account.signOut(async (identity, agentIdentity, others) => {
               await stopSdk()
 
@@ -29052,15 +28960,9 @@ async function start() {
         if (request.kind === 'signOut') {
           // Vault read/write can fail before closeDevice is reached. Local SDK
           // access still closes; never let its next snapshot undo pending logout.
-          const fallbackAccountKey = account.appScope()?.accountKey ?? account.persistentAccountKey() ?? undefined
           const fallbackWorkDevice = deviceIdentity?.enrollment()?.deviceServiceId
           rosterSnapshotCache?.clear()
           await retireWork(fallbackWorkDevice)
-          if (request.forgetKey === true && fallbackAccountKey) {
-            await work?.eraseAccount({ accountKey: fallbackAccountKey, deviceServiceId: fallbackWorkDevice }).catch(() => {
-              console.warn('[Matrix] work_phone_erase_failed')
-            })
-          }
           await stopSdk()
           await forgetAgents()
         }

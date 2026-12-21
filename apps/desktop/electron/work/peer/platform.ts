@@ -1,8 +1,9 @@
 import { z } from 'zod'
 
-import { LOWERCASE_UUID_RE } from '../phone/protocol'
 import { WorkLivenessStateSchema } from '../surface/plan-contract'
 import type { deviceServiceCall } from '../surface/platform'
+
+import { LOWERCASE_UUID_RE } from './jwks'
 
 export const uuid = z.string().regex(LOWERCASE_UUID_RE)
 export const epoch = z.number().int().nonnegative()

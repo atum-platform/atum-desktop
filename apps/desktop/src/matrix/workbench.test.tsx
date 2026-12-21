@@ -653,39 +653,6 @@ it('speaks Vietnamese in its tabs: "Thẻ mới", and a search names its tab "Tr
   expect(await screen.findByRole('tab', { name: 'Trình duyệt' })).toBeTruthy()
 })
 
-it('shows one truthful Word save status and one Open in Word action', async () => {
-  const arrangeWord = vi.fn(async () => {})
-  Object.assign(window.atumMatrix, { arrangeWord })
-  preview.mockResolvedValue({ token: 'view1', kind: 'word', name: 'plan.docx', text: 'Live Word text', saved: false })
-  render(frame({ ...state, linkedDocument: { name: 'plan.docx', revision: 'one', state: 'linked', kind: 'word' } }))
-  await screen.findByText('Live Word text')
-  const header = window.document.querySelector('[data-matrix-word-header]') as HTMLElement
-
-  expect(within(header).getByText('plan.docx')).toBeTruthy()
-  expect(within(header).getByText('Unsaved changes in Word')).toBeTruthy()
-  expect(within(header).getAllByRole('button')).toHaveLength(1)
-  expect(screen.queryByText('View only')).toBeNull()
-  expect(screen.queryByRole('button', { name: 'Refresh' })).toBeNull()
-  expect(screen.queryByRole('button', { name: 'Exit side by side' })).toBeNull()
-  fireEvent.click(within(header).getByRole('button', { name: 'Open in Word' }))
-  await waitFor(() => expect(arrangeWord).toHaveBeenCalledWith('!one:test', true))
-  expect(arrangeWord).toHaveBeenCalledTimes(1)
-})
-
-it('shows no Word save status when an older preview omits native save metadata', async () => {
-  Object.assign(window.atumMatrix, { arrangeWord: vi.fn(async () => {}) })
-  preview.mockResolvedValue({
-    token: 'view1', kind: 'word', name: 'plan.docx', text: 'Live Word text'
-  } as MatrixDocumentPreview)
-  render(frame({ ...state, linkedDocument: { name: 'plan.docx', revision: 'one', state: 'linked', kind: 'word' } }))
-
-  await screen.findByText('Live Word text')
-  const header = window.document.querySelector('[data-matrix-word-header]') as HTMLElement
-
-  expect(header.querySelector('[data-matrix-word-save-status]')).toBeNull()
-  expect(within(header).getByRole('button', { name: 'Open in Word' })).toBeTruthy()
-})
-
 it('folds the roster only when rail, roster and an open panel would leave the chat too narrow to read', () => {
   expect(matrixWorkbenchCrowdsRoster(1100, 50)).toBe(true)
   expect(matrixWorkbenchCrowdsRoster(1024, 50)).toBe(true)

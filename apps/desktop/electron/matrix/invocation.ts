@@ -73,7 +73,6 @@ import {
   matrixTurnSettlement
 } from './turn-effects'
 import { matrixFailureRpc, matrixTurnFailure, matrixTurnStopped } from './turn-failure'
-import type { MatrixWordRequest } from './word-document'
 
 interface Context {
   human: MatrixIdentity
@@ -716,7 +715,7 @@ interface Dependencies {
   ownerDeviceDenied?(deviceId: string): void
   authorize(input: Record<string, unknown>): Promise<unknown>
   confirm(text: string, attachmentName?: string): Promise<boolean>
-  document?(): { name: string; capture(): Promise<MatrixHermesAttachment>; word?: MatrixWordRequest } | undefined
+  document?(): { name: string; capture(): Promise<MatrixHermesAttachment> } | undefined
   prepare(input: { owner: string; executorId: string; signal: AbortSignal }): Promise<boolean>
   /**
    * The turn's conversation made ready after the claim and before dispatch: everything that can
@@ -747,7 +746,6 @@ interface Dependencies {
     text: string
     mentionedUserIds?: string[]
     attachments?: MatrixHermesAttachment[]
-    onWord?: MatrixWordRequest
     /** The run's typing (see `signals`): it pauses while the run waits on its owner. */
     work?: MatrixAgentWork
     signal: AbortSignal
@@ -2477,7 +2475,6 @@ async function invokeMatrixParticipant(
           : {}),
         ...(app ? { mentionedUserIds: [...new Set(mentions!)].sort() } : {}),
         ...(attachments.length ? { attachments } : {}),
-        ...(document?.word ? { onWord: document.word } : {}),
         ...(work ? { work } : {}),
         signal: deadline,
         deadlineAt,

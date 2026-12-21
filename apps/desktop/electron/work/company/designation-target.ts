@@ -86,7 +86,7 @@ function canonicalizeLocalWorkspaceRoot(rawRoot: string): string | null {
 
 /**
  * Self-contained read-only SQLite reader for local Work projects (`statev2.sqlite`).
- * Intentionally avoids importing any Personal Work module (`electron/work/phone/**`).
+ * Intentionally avoids importing any Personal Work module.
  */
 export function readCompanyWorkEligibleLocalProjects(databasePath: string): CompanyWorkLocalProject[] {
   if (!existsSync(databasePath)) {

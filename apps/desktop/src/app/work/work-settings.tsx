@@ -7,10 +7,8 @@ import { useI18n } from '@/i18n'
 import { SettingsRow, SettingsSection } from '@/matrix/settings-row'
 
 import type { MatrixWorkBridge } from '../../../shared/matrix-work'
-import type { MatrixWorkPhoneBridge } from '../../../shared/matrix-work-phone'
 
 import { workCopy } from './copy'
-import { WorkPhoneSettings } from './phone-settings'
 import { $work } from './store'
 
 type SettingsBridge = Pick<MatrixWorkBridge, 'read' | 'setWork'>
@@ -23,12 +21,9 @@ type SettingsBridge = Pick<MatrixWorkBridge, 'read' | 'setWork'>
  * account without Work has no row that does nothing.
  */
 export function MatrixWorkSettings({
-  bridge = window.atumMatrix?.work,
-  phoneBridge = window.atumMatrix?.workPhone
+  bridge = window.atumMatrix?.work
 }: {
   bridge?: Omit<SettingsBridge, 'read'> & Partial<Pick<SettingsBridge, 'read'>>
-  /** Phone access (RD-7): drawn below the Work switch only while main reports the feature on. */
-  phoneBridge?: MatrixWorkPhoneBridge
 }) {
   const { locale } = useI18n()
   const copy = workCopy(locale)
@@ -80,28 +75,25 @@ export function MatrixWorkSettings({
 
   // The plans themselves are rows of Connections (one sheet connects them); this Mac's one off switch for them is its row in Your Macs.
   return (
-    <>
-      <SettingsSection data-matrix-work-settings="" title={copy.title}>
-        <SettingsRow
-          as="label"
-          control={
-            <Switch
-              aria-label={copy.settings.title}
-              checked={workOn}
-              disabled={pending}
-              onCheckedChange={on => void run(() => bridge.setWork(on))}
-            />
-          }
-          help={copy.settings.help}
-          title={copy.settings.title}
-        />
-        {failed && (
-          <NoticeBand role="status" tone="notice">
-            {copy.settings.failed}
-          </NoticeBand>
-        )}
-      </SettingsSection>
-      <WorkPhoneSettings bridge={phoneBridge} workView={projection.view} />
-    </>
+    <SettingsSection data-matrix-work-settings="" title={copy.title}>
+      <SettingsRow
+        as="label"
+        control={
+          <Switch
+            aria-label={copy.settings.title}
+            checked={workOn}
+            disabled={pending}
+            onCheckedChange={on => void run(() => bridge.setWork(on))}
+          />
+        }
+        help={copy.settings.help}
+        title={copy.settings.title}
+      />
+      {failed && (
+        <NoticeBand role="status" tone="notice">
+          {copy.settings.failed}
+        </NoticeBand>
+      )}
+    </SettingsSection>
   )
 }

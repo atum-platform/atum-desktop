@@ -4,12 +4,17 @@ import path from 'node:path'
 
 import type { NativeAppEntry } from '../shared/skills-launcher'
 
-import type { WordBounds } from './word-companion-mac'
+export interface NativeWindowBounds {
+  x: number
+  y: number
+  width: number
+  height: number
+}
 
 export interface NativeWindowSnapshot {
   id: number
   title: string
-  bounds: WordBounds
+  bounds: NativeWindowBounds
   fullscreen: boolean
   minimized: boolean
 }
@@ -118,12 +123,12 @@ export async function nativeAppPresentation(command: string, paths: string[]): P
 }
 
 export function createNativeAppWindows(command: string) {
-  const request = (target: NativeWindowTarget, operation: string, window?: NativeWindowSnapshot, bounds?: WordBounds) =>
+  const request = (target: NativeWindowTarget, operation: string, window?: NativeWindowSnapshot, bounds?: NativeWindowBounds) =>
     execute(command, { operation, appPath: target.path, bundleId: target.entry.bundleId, windowId: window?.id, bounds })
 
   return {
     list: async (target: NativeWindowTarget) => (await request(target, 'windows')).windows ?? [],
-    arrange: async (target: NativeWindowTarget, window: NativeWindowSnapshot, bounds: WordBounds) => {await request(target, 'arrange', window, bounds)},
+    arrange: async (target: NativeWindowTarget, window: NativeWindowSnapshot, bounds: NativeWindowBounds) => {await request(target, 'arrange', window, bounds)},
     restore: async (target: NativeWindowTarget, window: NativeWindowSnapshot) => {await request(target, 'restore', window, window.bounds)}
   }
 }
@@ -182,9 +187,4 @@ export function createNativeOpenDocumentWindows(command: string) {
       }
     }
   }
-}
-
-/** Native no-prompt Apple Events preflight used only by the Word adapter. */
-export async function nativeWordAutomationAllowed(command: string): Promise<boolean> {
-  try {return (await execute(command, { operation: 'word-automation-permission' })).automationAllowed === true} catch {return false}
 }

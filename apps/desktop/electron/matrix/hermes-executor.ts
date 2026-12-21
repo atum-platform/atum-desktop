@@ -20,7 +20,6 @@ import type { MatrixHermesConnection } from './hermes-runtime'
 import { MatrixHermesPreSubmissionError, runMatrixHermesTurn } from './hermes-turn'
 import type { MatrixPreparedConversation } from './prepared-conversation'
 import type { MatrixTurnEffects } from './turn-effects'
-import type { MatrixWordRequest } from './word-document'
 
 interface ConversationLink {
   version: 1 | 2
@@ -355,7 +354,6 @@ export class MatrixHermesExecutor {
     onWebPreview?: (value: MatrixWebPreviewTarget) => void
     onTerminal?: (value: MatrixHermesTerminalEvent) => boolean | void
     onTerminalRead?: (options: TerminalReadOptions, signal: AbortSignal) => Promise<TerminalReadResult | null>
-    onWord?: MatrixWordRequest
     onStoreDiscovery?: (payload: unknown, signal: AbortSignal) => Promise<unknown>
     onAppsDiscovery?: (event: string, payload: unknown, signal: AbortSignal) => Promise<unknown>
     onAgentProfile?: (payload: unknown, signal: AbortSignal) => Promise<unknown>

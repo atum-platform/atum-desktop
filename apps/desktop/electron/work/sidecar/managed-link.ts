@@ -5,7 +5,7 @@ import { withLoopbackTimeout } from '../surface/provider-config'
 
 import type { SecretStore } from './t3-mcp-session'
 
-export type ManagedLinkConsumer = 'mcp' | 'phone' | 'company' | 'peer'
+export type ManagedLinkConsumer = 'mcp' | 'company' | 'peer'
 
 /** Retain the existing SecretStore key so already-linked Work homes keep their custody across upgrades. */
 export const MANAGED_LINK_STORE_KEY = 't3-mcp-desktop-link'
@@ -17,7 +17,7 @@ const LOOPBACK_ORIGIN_RE = /^http:\/\/127\.0\.0\.1:[1-9][0-9]{0,4}$/u
 const TUNNEL_HOSTNAME_RE = /^[a-z0-9][a-z0-9.-]{0,251}[a-z0-9]$/iu
 
 export interface ManagedLinkEndpoint {
-  /** Base tunnel origin (`https://<tunnelHostname>`), used for phone door statements. */
+  /** Base tunnel origin (`https://<tunnelHostname>`). */
   tunnelOrigin: string
   /** MCP endpoint URL (`https://<tunnelHostname>/mcp`), used for cloud MCP publication. */
   mcpUrl: string
@@ -43,9 +43,9 @@ export interface ManagedLinkReleaseOptions {
 }
 
 /**
- * Shared managed-link owner factored out of `WorkT3McpPublication` (§7.1, D-RD7).
+ * Shared managed-link owner factored out of `WorkT3McpPublication`.
  *
- * MCP, phone and peer access share a personal tunnel until the last holder releases it.
+ * MCP and peer access share a personal tunnel until the last holder releases it.
  * Company homes have independent account keys. Generic Connect client access
  * stays OFF (`ensureConnectMcpUrl` requests managed tunnels only).
  */

@@ -1,17 +1,11 @@
 import { createHmac, timingSafeEqual } from 'node:crypto'
 import { createServer, type Server } from 'node:http'
 
-import type { WorkPhoneConnectorHandlers } from '../phone/admission'
-import { WORK_PHONE_LIMITS } from '../phone/protocol'
 import type { ForwardGrant } from '../sidecar/forward-grants'
 
 import type { Caller } from './contract'
 import type { ConnectorService } from './service'
 import { forwardShellMcp, type ShellMcpOptions, shellMcpPath } from './shell-mcp'
-
-function singleHeader(value: string | string[] | undefined): string | undefined {
-  return typeof value === 'string' && value.length > 0 ? value : undefined
-}
 
 export class ConnectorHttp {
   private server?: Server
@@ -20,7 +14,6 @@ export class ConnectorHttp {
     private readonly secret: string,
     private readonly shellMcp?: ShellMcpOptions,
     private readonly nativeConsent?: () => readonly ForwardGrant[],
-    private readonly phoneConnector?: WorkPhoneConnectorHandlers,
     private readonly verifyPeer?: (assertion: string, environmentId: string) => Promise<string | undefined>
   ) {}
   async start(): Promise<string> {
@@ -58,14 +51,11 @@ export class ConnectorHttp {
         return
       }
 
-      const parsedUrl = new URL(req.url ?? '/', 'http://127.0.0.1')
       const isNativeConsent = req.method === 'GET' && req.url === '/native-consent'
-      const isPhoneAdmission = req.method === 'GET' && parsedUrl.pathname === '/phone-admission'
-      const isPhoneScope = req.method === 'GET' && parsedUrl.pathname === '/phone-scope'
       const isPeer = req.method === 'POST' && req.url === '/desktop-peer/verify' && this.verifyPeer
       const isAsk = req.method === 'POST' && req.url === '/ask'
 
-      if (req.headers.origin || (!mcpPath && !isPeer && !isAsk && !isNativeConsent && !isPhoneAdmission && !isPhoneScope)) {
+      if (req.headers.origin || (!mcpPath && !isPeer && !isAsk && !isNativeConsent)) {
         reply(404, { error: 'unavailable' })
 
         return
@@ -82,113 +72,6 @@ export class ConnectorHttp {
           reply(200, { grants: this.nativeConsent() })
         } catch {
           reply(503, { error: 'unavailable' })
-        }
-
-        return
-      }
-
-      if (isPhoneAdmission) {
-        if (!this.phoneConnector || !this.phoneConnector.isEnabled()) {
-          reply(404, { error: 'unavailable' })
-
-          return
-        }
-
-        const assertion = singleHeader(req.headers['x-atum-work-phone-assertion']) ?? parsedUrl.searchParams.get('assertion') ?? ''
-        const method = singleHeader(req.headers['x-atum-work-phone-method']) ?? parsedUrl.searchParams.get('method') ?? ''
-        const path = singleHeader(req.headers['x-atum-work-phone-path']) ?? parsedUrl.searchParams.get('path') ?? ''
-
-        if (!assertion || !method || !path) {
-          reply(400, { error: 'invalid_request' })
-
-          return
-        }
-
-        const abort = new AbortController()
-        const onClose = () => abort.abort()
-        req.once('close', onClose)
-
-        try {
-          const result = await this.phoneConnector.admit({ assertion, method, path, signal: abort.signal })
-
-          if (!res.writableEnded) {
-            if (result.ok === true) {
-              reply(200, result.answer)
-            } else {
-              reply(result.status, { error: 'reason' in result ? result.reason : 'unavailable' })
-            }
-          }
-        } catch {
-          if (!res.writableEnded) {
-            reply(503, { error: 'unavailable' })
-          }
-        } finally {
-          req.removeListener('close', onClose)
-        }
-
-        return
-      }
-
-      if (isPhoneScope) {
-        if (!this.phoneConnector || !this.phoneConnector.isEnabled()) {
-          reply(404, { error: 'unavailable' })
-
-          return
-        }
-
-        const afterParam = parsedUrl.searchParams.get('after')
-        const waitParam = parsedUrl.searchParams.get('wait')
-
-        if (afterParam === null || !/^[0-9]{1,16}$/u.test(afterParam)) {
-          reply(400, { error: 'invalid_request' })
-
-          return
-        }
-
-        const after = Number(afterParam)
-
-        if (!Number.isSafeInteger(after) || after < 0) {
-          reply(400, { error: 'invalid_request' })
-
-          return
-        }
-
-        let waitMs: number = WORK_PHONE_LIMITS.scopePollMaxWaitMs
-
-        if (waitParam !== null) {
-          if (!/^[0-9]{1,3}$/u.test(waitParam)) {
-            reply(400, { error: 'invalid_request' })
-
-            return
-          }
-
-          const waitSeconds = Number(waitParam)
-
-          if (!Number.isSafeInteger(waitSeconds) || waitSeconds < 0 || waitSeconds > 25) {
-            reply(400, { error: 'invalid_request' })
-
-            return
-          }
-
-          waitMs = waitSeconds * 1_000
-        }
-
-        const abort = new AbortController()
-        const onClose = () => abort.abort()
-        req.once('close', onClose)
-
-        try {
-          const update = await this.phoneConnector.waitScope(after, waitMs, abort.signal)
-
-          if (!res.writableEnded) {
-            reply(200, update)
-          }
-        } catch {
-          if (!res.writableEnded) {
-            reply(503, { error: 'unavailable' })
-          }
-        } finally {
-          req.removeListener('close', onClose)
         }
 
         return
@@ -282,7 +165,6 @@ export class ConnectorHttp {
   }
   async close(): Promise<void> {
     this.service.cancel()
-    this.phoneConnector?.close?.()
     const server = this.server
     this.server = undefined
 
