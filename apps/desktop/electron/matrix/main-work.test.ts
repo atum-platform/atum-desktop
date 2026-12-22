@@ -22,7 +22,7 @@ import { WorkPlanFacts } from '../work/surface/plan-facts'
 import * as providerConfig from '../work/surface/provider-config'
 
 import { matrixRosterAgentAnswersInCloud } from './cloud-agent-placement'
-import { createMatrixWork, MATRIX_WORK_MODEL_ROLE, type MatrixWorkDeps, readShippedPin, readWorkAccess, WORK_MIN_AVAILABLE_MICRO_PROTONS, WorkModelKeys } from './main-work'
+import { createMatrixWork, jitterWorkIntervalMs, MATRIX_WORK_MODEL_ROLE, type MatrixWorkDeps, readShippedPin, readWorkAccess, WORK_HEARTBEAT_INTERVAL_MS, WORK_MCP_REFRESH_INTERVAL_MS, WORK_MCP_STAGGER_OFFSET_MS, WORK_MIN_AVAILABLE_MICRO_PROTONS, WORK_TIMER_JITTER_RATIO, WorkModelKeys } from './main-work'
 import { matrixCloudOnlyReadiness, MatrixReadinessMonitor } from './readiness'
 
 const { handlers } = vi.hoisted(() => ({ handlers: new Map<string, (event: unknown, value?: unknown) => Promise<unknown>>() }))
@@ -604,6 +604,55 @@ describe('createMatrixWork', () => {
     } finally {
       await work.quit()
     }
+  })
+
+  it('retries work_floor_read with bounded backoff on transient TimeoutError without permanently latching failedFloorKey', async () => {
+    vi.useFakeTimers()
+    let calls = 0
+
+    const { work, logs } = build({
+      companyWorkFetch: async (_url, options) => {
+        calls += 1
+        if (calls <= 2) {
+          throw new DOMException('floor timed out', 'TimeoutError')
+        }
+
+        return Response.json({
+          deviceServiceId: JSON.parse(String(options?.body)).deviceServiceId, routeEpoch: 2,
+          minimumAcceptanceEpoch: null, companyHost: false, cutoffPending: false, acceptance: 'current'
+        })
+      }
+    })
+
+    const warnings = () => logs.filter(line => line.startsWith('[atum-work] floor_read_failed'))
+
+    try {
+      // First activation hits TimeoutError (deviceServiceCall retries once -> 2 failed calls -> throws TimeoutError).
+      const activate = work.activate()
+      await vi.advanceTimersByTimeAsync(1_000)
+      await activate
+
+      expect(calls).toBe(2)
+      expect(warnings()).toEqual(['[atum-work] floor_read_failed timeout'])
+
+      // Bounded 5s backoff timer automatically retries and recovers cleanly without manual reload.
+      await vi.advanceTimersByTimeAsync(5_000)
+      await vi.waitFor(() => expect(calls).toBe(3))
+      expect(warnings()).toEqual(['[atum-work] floor_read_failed timeout'])
+    } finally {
+      vi.useRealTimers()
+      await work.quit()
+    }
+  })
+
+  it('applies bounded ±15% jitter and staggers MCP refresh against the heartbeat timer', () => {
+    expect(WORK_TIMER_JITTER_RATIO).toBe(0.15)
+    expect(WORK_MCP_STAGGER_OFFSET_MS).toBeGreaterThan(0)
+    expect(jitterWorkIntervalMs(WORK_HEARTBEAT_INTERVAL_MS, () => 0)).toBe(25_500)
+    expect(jitterWorkIntervalMs(WORK_HEARTBEAT_INTERVAL_MS, () => 0.5)).toBe(30_000)
+    expect(jitterWorkIntervalMs(WORK_HEARTBEAT_INTERVAL_MS, () => 1)).toBe(34_500)
+    expect(jitterWorkIntervalMs(WORK_MCP_REFRESH_INTERVAL_MS, () => 0)).toBe(51_000)
+    expect(jitterWorkIntervalMs(WORK_MCP_REFRESH_INTERVAL_MS, () => 1)).toBe(69_000)
   })
 
   it('keeps Work visible while the optional local model proxy is down', async () => {

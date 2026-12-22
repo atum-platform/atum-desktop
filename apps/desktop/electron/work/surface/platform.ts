@@ -45,7 +45,14 @@ export interface DeviceServicePlatformOptions {
   negotiateWorkFloor?: boolean
   onWorkFloorRefusal?(minimumAcceptanceEpoch: number): void
   fetch?: typeof fetch
+  /** Backoff before the single bounded retry when `work_floor_read` hits a transient `TimeoutError`. */
+  floorTimeoutRetryDelayMs?: number
 }
+
+const WORK_FLOOR_TIMEOUT_RETRY_DELAY_MS = 1_000
+
+const isTimeoutError = (error: unknown): boolean =>
+  (error instanceof DOMException || error instanceof Error) && error.name === 'TimeoutError'
 
 const nativePlanOperations = new Set([
   'work_subscription_report', 'work_subscription_read', 'work_consent_set', 'work_consent_revoke',
@@ -74,13 +81,34 @@ export function deviceServiceCall(options: DeviceServicePlatformOptions) {
         signal: AbortSignal.timeout(20_000)
       })
 
+    const sendWithFloorTimeoutRetry = async (bearer: string): Promise<Response> => {
+      try {
+        return await send(bearer)
+      } catch (error) {
+        if (operation !== 'work_floor_read' || !isTimeoutError(error)) {
+          throw error
+        }
+
+        const retryDelayMs = options.floorTimeoutRetryDelayMs ?? WORK_FLOOR_TIMEOUT_RETRY_DELAY_MS
+
+        if (retryDelayMs > 0) {
+          await new Promise<void>(resolve => {
+            const timer = setTimeout(resolve, retryDelayMs)
+            timer.unref?.()
+          })
+        }
+
+        return await send(bearer)
+      }
+    }
+
     const initialBearer = await options.bearer()
-    let response = await send(initialBearer)
+    let response = await sendWithFloorTimeoutRetry(initialBearer)
 
     if (response.status === 401) {
       await response.body?.cancel().catch(() => undefined)
       const refreshedBearer = await options.bearer({ forceRefresh: true, refused: initialBearer })
-      response = await send(refreshedBearer)
+      response = await sendWithFloorTimeoutRetry(refreshedBearer)
     }
 
     if (!response.ok) {

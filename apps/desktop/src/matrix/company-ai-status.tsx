@@ -134,8 +134,8 @@ export function useCompanyAIStatus(
   fresh: boolean
   reload(): void
 } {
-  const statuses = useStore($companyAIStatuses)
   const key = companyId ? companySpaceScope(accountKey, companyId) : undefined
+  const statuses = useStore($companyAIStatuses, { keys: key ? [key] : [] })
   const [loading, setLoading] = useState(Boolean(key && !statuses[key]))
   const [failed, setFailed] = useState(false)
   const [attempt, setAttempt] = useState(0)

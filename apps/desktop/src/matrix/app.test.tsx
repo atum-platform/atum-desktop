@@ -73,7 +73,6 @@ import { requestFounderChat } from './founder/founder-store'
 import { $matrixLastChatByAccount } from './last-chat'
 import { resetMatrixMacSourcesNotice } from './mac-sources-notice'
 import type { PreparedMediaAttachment } from './media-prepare'
-import { $outgoingEchoes } from './outgoing-echo'
 import { matrixHandleAccount, rememberMatrixHandle, resetMatrixHandlesForTest } from './person-handles'
 import { COMPANY_AI_ANSWER_FIXTURE, playgroundCompanyDesktopAdapter } from './playground/company-ai-fixtures'
 import richTextAdapterOutput from './rich-text/fixture/adapter-output.json'
@@ -1153,7 +1152,6 @@ afterEach(() => {
   $matrixLastChatByAccount.set({})
   $matrixLastTeamSpaceRoom.set({})
   setMatrixDriveTaskScope(null, null)
-  $outgoingEchoes.set([])
   // The window keeps closed boxes' drafts in memory; each test is a fresh window.
   clearLocalMatrixDrafts()
   vi.restoreAllMocks()
@@ -3385,7 +3383,7 @@ describe('isolated Matrix composition', () => {
       ]
     }
 
-    const { bridge } = fixture(async () => cloud)
+    const { bridge, emit } = fixture(async () => cloud)
 
     await waitFor(() => expect(window.document.querySelector('[data-slot="matrix-startup"]')).toBeNull(), LAUNCH_OPENS)
     const composer = await screen.findByRole('textbox', { name: COMPOSER })
@@ -3395,6 +3393,26 @@ describe('isolated Matrix composition', () => {
 
     await waitFor(() => expect(bridge.sendAssistant).toHaveBeenCalledWith('!assistant:test', 'Answer in the cloud', 'en', TXN))
     expect(bridge.sendTurn).not.toHaveBeenCalled()
+    const [, , , sentTxnId] = vi.mocked(bridge.sendAssistant).mock.calls[0]! as [string, string, string?, string?]
+    emit({
+      ...cloud,
+      messages: [
+        ...cloud.messages,
+        {
+          id: `~!assistant:test:${sentTxnId}`,
+          sender: '@owner:test',
+          body: 'Answer in the cloud',
+          timestamp: Date.now(),
+          own: true,
+          encrypted: true,
+          decryptionFailed: false,
+          pending: true,
+          failed: false,
+          attachment: false,
+          transactionId: sentTxnId
+        }
+      ]
+    })
     expect(await screen.findByText('Answer in the cloud')).toBeTruthy()
     expect(window.document.querySelector('[data-matrix-launch-notice]')).toBeNull()
   })
@@ -13889,25 +13907,14 @@ describe('the local assistant path (plan 2026-09-26-reliable-local-first-chat)',
       found.textContent?.includes(words)
     )
 
-  it('shows your message the moment you press Send, before this Mac has even kept it, then never twice', async () => {
+  it('shows your local turn as soon as the snapshot records it, then never twice', async () => {
     const { bridge, emit } = await openChat()
     let accept!: (value: { turnId: string }) => void
     vi.mocked(bridge.sendTurn).mockImplementationOnce(() => new Promise(resolve => (accept = resolve)))
     const composer = await screen.findByRole('textbox', { name: COMPOSER })
     fireEvent.change(composer, { target: { value: 'Hi there' } })
     fireEvent.click(screen.getByRole('button', { name: 'Send' }))
-
-    // Main has not answered yet: the bubble is already there, with a small sending clock.
-    const root = await waitFor(() => {
-      const found = bubbles('Hi there')
-
-      expect(found).toHaveLength(1)
-
-      return found[0]!
-    })
-
-    expect(root.dataset.matrixMessageId).toMatch(/^echo-/)
-    expect(within(root).getByRole('status', { name: 'Sending' })).toBeTruthy()
+    await waitFor(() => expect(bridge.sendTurn).toHaveBeenCalledWith('!assistant:test', 'Hi there'))
 
     const turnId = '00000000-0000-4000-8000-87d96e07d1bf'
     emit({
@@ -18891,7 +18898,7 @@ describe("Home's chat (launch night, second wave)", () => {
       fireEvent.click(within(scope).getByRole('button', { name: 'Send' }))
     }
 
-    it('shows your message to people the moment you press Send, then the Matrix copy with its transaction in its place', async () => {
+    it('shows the SDK pending event with its composer transaction, then the synced Matrix event in its place', async () => {
       let sent!: (eventId: string) => void
 
       const command = vi.fn<MatrixUiBridge['command']>(async input =>
@@ -18901,13 +18908,16 @@ describe("Home's chat (launch night, second wave)", () => {
       const { emit } = await openChat(groupChat([hi]), command)
 
       typeAndSend('See you at 8')
-      await waitFor(() => expect(rows('See you at 8')).toHaveLength(1))
-      expect(rows('See you at 8')[0]!.dataset.matrixMessageId).toMatch(/^echo-/)
-      expect(within(rows('See you at 8')[0]!).getByRole('status', { name: 'Sending' })).toBeTruthy()
+      await waitFor(() => expect(sends(command)).toHaveLength(1))
       const [request] = sends(command)
       expect(request).toEqual({
         kind: 'send', roomId: group.id, body: 'See you at 8', transactionId: expect.stringMatching(/^atum-m-[A-Za-z0-9-]{8,57}$/)
       })
+
+      emit(groupChat([hi, message('~!group:test:m0', { body: 'See you at 8', timestamp: Date.now(), pending: true, transactionId: request!.transactionId })]))
+      await waitFor(() => expect(rows('See you at 8')).toHaveLength(1))
+      expect(rows('See you at 8')[0]!.dataset.matrixMessageId).toBe('~!group:test:m0')
+      expect(within(rows('See you at 8')[0]!).getByRole('status', { name: 'Sending' })).toBeTruthy()
 
       emit(groupChat([hi, message('$mine', { body: 'See you at 8', timestamp: Date.now(), sent: true, transactionId: request!.transactionId })]))
       await waitFor(() => expect(ids('See you at 8')).toEqual(['$mine']))
@@ -18915,7 +18925,7 @@ describe("Home's chat (launch night, second wave)", () => {
       expect(ids('See you at 8')).toEqual(['$mine'])
     })
 
-    it('keeps one row and one Seen slot from Send through the pending and synced events: no remount, no height jump', async () => {
+    it('keeps one row and one Seen slot from the SDK pending event through the synced event: no remount, no height jump', async () => {
       let sent!: (eventId: string) => void
 
       const command = vi.fn<MatrixUiBridge['command']>(async input =>
@@ -18926,24 +18936,20 @@ describe("Home's chat (launch night, second wave)", () => {
       const words = 'Lunch at noon?'
 
       typeAndSend(words)
-      await waitFor(() => expect(rows(words)).toHaveLength(1))
+      await waitFor(() => expect(sends(command)).toHaveLength(1))
+      const [request] = sends(command)
+      const transactionId = request!.transactionId!
+
+      // The SDK's own pending event renders with a reserved Seen slot.
+      const pendingId = '~!group:test:m1'
+      emit(groupChat([hi, message(pendingId, { body: words, timestamp: Date.now(), pending: true, transactionId })]))
+      await waitFor(() => expect(ids(words)).toEqual([pendingId]))
       const before = rows(words)[0]!
       const turn = before.closest('[data-transcript-row]')!
-      expect(before.dataset.matrixMessageId).toMatch(/^echo-/)
-      // Your newest message holds the Seen line's place from Send, empty and hidden from screen readers.
       const slot = before.querySelector<HTMLElement>('[data-matrix-seen-slot]')!
       expect(slot.getAttribute('aria-hidden')).toBe('true')
       expect(slot.className).toContain('h-4')
       expect(before.querySelector('[data-matrix-seen]')).toBeNull()
-      const [request] = sends(command)
-      const transactionId = request!.transactionId!
-
-      // The SDK's own pending event takes over: the same node, now naming the pending event.
-      const pendingId = '~!group:test:m1'
-      emit(groupChat([hi, message(pendingId, { body: words, timestamp: Date.now(), pending: true, transactionId })]))
-      await waitFor(() => expect(ids(words)).toEqual([pendingId]))
-      expect(rows(words)[0]).toBe(before)
-      expect(before.querySelector('[data-matrix-seen-slot]')).toBe(slot)
 
       // The server's event takes over: still the same node and slot, named by the real event ID.
       emit(groupChat([hi, message('$lunch', { body: words, timestamp: Date.now(), sent: true, transactionId })]))
@@ -18973,7 +18979,7 @@ describe("Home's chat (launch night, second wave)", () => {
       expect(before.querySelector('[data-matrix-seen-slot]')).toBe(slot)
     })
 
-    it('never pairs two identical messages by their words: each waits for its own transaction, with no ghost', async () => {
+    it('never pairs two identical messages by their words: each gets its own distinct transaction', async () => {
       let count = 0
       const command = vi.fn<MatrixUiBridge['command']>(async input => (input.kind === 'send' ? `$sent-${++count}` : null))
       const { emit } = await openChat(groupChat([hi]), command)
@@ -18985,13 +18991,15 @@ describe("Home's chat (launch night, second wave)", () => {
       await waitFor(() => expect(sends(command)).toHaveLength(2))
       const [first, second] = sends(command).map(input => input.transactionId!)
       expect(first).not.toBe(second)
-      await waitFor(() => expect(ids('ok')).toEqual([expect.stringMatching(/^echo-/), expect.stringMatching(/^echo-/)]))
 
-      // An older "ok" and the first send's own row: only the first echo gives way.
       const older = message('$older', { body: 'ok', timestamp: 1, sent: true })
-      emit(groupChat([hi, older, message('~one', { body: 'ok', timestamp: Date.now() + 20, pending: true, transactionId: first })]))
-      // (Rows sort by time: the older "ok", the waiting second echo, then the first send's row.)
-      await waitFor(() => expect(ids('ok')).toEqual(['$older', expect.stringMatching(/^echo-/), '~one']))
+      emit(groupChat([
+        hi,
+        older,
+        message('~one', { body: 'ok', timestamp: Date.now() + 20, pending: true, transactionId: first }),
+        message('~two', { body: 'ok', timestamp: Date.now() + 30, pending: true, transactionId: second })
+      ]))
+      await waitFor(() => expect(ids('ok')).toEqual(['$older', '~one', '~two']))
 
       emit(groupChat([
         hi, older,
@@ -19204,7 +19212,7 @@ describe("Home's chat (launch night, second wave)", () => {
       expect(sends(command)[1]!.transactionId).toBe(second.transactionId)
     })
 
-    it('shows a thread reply at once and lets its own transaction row take its place', async () => {
+    it('keeps a thread reply mounted on one DOM node across its SDK pending event and synced event', async () => {
       const decision = message('$decision', { body: 'Keep the launch plan' })
 
       const reply = message('$response', {
@@ -19226,16 +19234,6 @@ describe("Home's chat (launch night, second wave)", () => {
       await waitFor(() => expect(sends(command)).toHaveLength(1))
       const [request] = sends(command)
       expect(request).toMatchObject({ roomId: group.id, body: 'Agreed', threadRootId: '$decision' })
-      const transcript = () => panel.querySelector<HTMLElement>('[data-matrix-thread-transcript]')!
-      await waitFor(() => expect(within(transcript()).getByText('Agreed').closest<HTMLElement>('[data-matrix-message-id]')!
-        .dataset.matrixMessageId).toMatch(/^echo-/))
-
-      const bubble = rows('Agreed')[0]!
-      const slot = bubble.querySelector('[data-matrix-seen-slot]')
-
-      expect(slot).toBeTruthy()
-      // Never in the channel's own transcript.
-      expect(rows('Agreed').filter(found => !found.closest('[data-matrix-thread-transcript]'))).toHaveLength(0)
 
       const mine = message('~reply', {
         body: 'Agreed', thread: true, threadRootId: '$decision', pending: true, timestamp: Date.now(), transactionId: request!.transactionId
@@ -19243,7 +19241,12 @@ describe("Home's chat (launch night, second wave)", () => {
 
       emit(groupChat([decision], { threads: thread([reply, mine]) }))
       await waitFor(() => expect(ids('Agreed')).toEqual(['~reply']))
-      expect(rows('Agreed')[0]).toBe(bubble)
+      const bubble = rows('Agreed')[0]!
+      const slot = bubble.querySelector('[data-matrix-seen-slot]')
+
+      expect(slot).toBeTruthy()
+      // Never in the channel's own transcript.
+      expect(rows('Agreed').filter(found => !found.closest('[data-matrix-thread-transcript]'))).toHaveLength(0)
 
       // The thread window loses its oldest reply as the pending event joins the synced tail.
       const synced = { ...mine, id: '$reply', pending: false, sent: true as const }
@@ -19299,12 +19302,8 @@ describe("Home's chat (launch night, second wave)", () => {
       typeAndSend('Hello Luna')
 
       await waitFor(() => expect(bridge.sendAssistant).toHaveBeenCalledOnce())
-      await waitFor(() => expect(rows('Hello Luna')).toHaveLength(1))
-      expect(rows('Hello Luna')[0]!.dataset.matrixMessageId).toMatch(/^echo-/)
 
       const [, , , sentTxnId] = vi.mocked(bridge.sendAssistant).mock.calls[0]! as [string, string, string?, string?]
-      // SDK creates its detached local echo ~40ms after send while HTTP PUT is still in flight (~500ms).
-      // Without a shared transactionId, the SDK mints its own txnId and both bubbles render at once.
       const sdkTxnId = sentTxnId ?? 'm-sdk-generated-1'
       const pendingId = `~!cloud-assistant:test:${sdkTxnId}`
       emit(cloudSnapshot([message(pendingId, { body: 'Hello Luna', timestamp: Date.now(), pending: true, transactionId: sdkTxnId })]))
@@ -19312,12 +19311,14 @@ describe("Home's chat (launch night, second wave)", () => {
       await waitFor(() => expect(ids('Hello Luna')).toEqual([pendingId]))
       expect(sentTxnId).toMatch(/^atum-m-[A-Za-z0-9-]{8,57}$/)
       expect(rows('Hello Luna')).toHaveLength(1)
+      const pendingNode = rows('Hello Luna')[0]!
 
-      // Once Synapse replies and the confirmed event arrives, it still stays a single bubble.
+      // Once Synapse replies and the confirmed event arrives, it still stays the exact same single bubble.
       await act(async () => resolveSend({ eventId: '$cloud-sent-1', result: { state: 'published' } }))
       emit(cloudSnapshot([message('$cloud-sent-1', { body: 'Hello Luna', timestamp: Date.now(), sent: true, transactionId: sdkTxnId })]))
       await waitFor(() => expect(ids('Hello Luna')).toEqual(['$cloud-sent-1']))
       expect(rows('Hello Luna')).toHaveLength(1)
+      expect(rows('Hello Luna')[0]).toBe(pendingNode)
     })
 
     it("says who is typing in a chat with people and tells them while you type, never in your assistant's chat", async () => {
@@ -20477,7 +20478,7 @@ describe('Company AI honesty and Turn into task in a company channel', () => {
   }
 
   it('inserts and sends a ready Chief of Staff as a real Matrix mention pill', async () => {
-    const { command, composer, view } = await openChannel(aiView())
+    const { command, composer, emit, snapshot, view } = await openChannel(aiView())
 
     fireEvent.change(composer, { target: { value: 'Ask @Chi' } })
     fireEvent.click(await screen.findByRole('option', { name: /Chief of Staff/ }))
@@ -20489,6 +20490,31 @@ describe('Company AI honesty and Turn into task in a company channel', () => {
       kind: 'send', roomId: '!launch:test', body: 'Ask @Chief of Staff ', mentions: [COS],
       transactionId: TXN
     }))
+    const sendCall = (command.mock.calls as unknown as Array<[Parameters<MatrixUiBridge['command']>[0]]>)
+      .map(([input]) => input)
+      .find(
+        (input): input is Extract<Parameters<MatrixUiBridge['command']>[0], { kind: 'send' }> => input.kind === 'send'
+      )
+    emit({
+      ...snapshot,
+      messages: [
+        ...snapshot.messages,
+        {
+          id: `~!launch:test:${sendCall?.transactionId ?? 'm1'}`,
+          sender: '@owner:test',
+          body: 'Ask @Chief of Staff ',
+          timestamp: Date.now(),
+          own: true,
+          encrypted: false,
+          decryptionFailed: false,
+          pending: true,
+          failed: false,
+          attachment: false,
+          mentions: { userIds: [COS], room: false },
+          ...(sendCall?.transactionId ? { transactionId: sendCall.transactionId } : {})
+        }
+      ]
+    })
     await waitFor(() => expect(
       [...view.container.querySelectorAll<HTMLElement>('[data-matrix-mention-pill]')]
         .some(pill => pill.textContent === '@Chief of Staff')

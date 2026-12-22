@@ -527,14 +527,6 @@ function selectAccountSlice(previous: MatrixSnapshot, next: MatrixSnapshot): Mat
     return previous
   }
 
-  // Agent desk and Team Space consume active typing from their account snapshot.
-  const room = findRoom(next, next.roomId)
-
-  if ((room?.assistant || room?.agentPrincipal || room?.companyChannel || room?.companyConversation || room?.companyPrivateCos) &&
-      !shallowEqualValue(previous.typing, next.typing)) {
-    return next
-  }
-
   return sameExcept(previous, next, ACCOUNT_VIEW_IGNORED_KEYS) ? previous : next
 }
 

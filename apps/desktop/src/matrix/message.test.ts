@@ -18,6 +18,7 @@ import { MATRIX_TRANSIENT_REDACTION_REASON, matrixHideEndedTransientLines } from
 import { WORK_ANSWER_KEY, WORK_LEARNING_MSGTYPE, WORK_REQUEST_KEY } from '../../shared/work-question'
 
 import { indexMatrixVoiceTranscripts, matrixMessage } from './message'
+import { matrixMessageRenderKey } from './message-runs'
 
 const turn = '00000000-0000-4000-8000-31f949766961'
 
@@ -1775,5 +1776,28 @@ describe('voice transcript sidecar projection (atum.voice-transcript/1)', () => 
     })
     expect(matrixMessage(redactedAudio, '@owner:test', new Set(), room, false, true, false, map)?.voiceTranscript).toBeUndefined()
     expect(matrixMessage(forMissing, '@owner:test', new Set(), room, false, true, false, map)).toBeNull()
+  })
+
+  it('derives one stable render key across native SDK pending (~local) and synced ($event) own messages', () => {
+    const txn = 'atum-m-12345678-1234-4123-8123-123456789abc'
+    const base = {
+      sender: '@owner:test',
+      body: 'Hello',
+      timestamp: 5_001,
+      own: true,
+      encrypted: true,
+      decryptionFailed: false,
+      pending: false,
+      failed: false,
+      attachment: false
+    }
+
+    expect(matrixMessageRenderKey({ ...base, id: '~!room:test:m1', pending: true, transactionId: txn })).toBe(`txn:${txn}`)
+    expect(matrixMessageRenderKey({ ...base, id: '$evt1', transactionId: txn })).toBe(`txn:${txn}`)
+    expect(matrixMessageRenderKey({ ...base, id: 'local-q-turn-1', turn: 'turn-1' })).toBe('turn:turn-1')
+    expect(matrixMessageRenderKey({ ...base, id: '$q', turn: 'turn-1', transactionId: 'atum-q-turn-1' })).toBe('turn:turn-1')
+    expect(matrixMessageRenderKey({ ...base, id: '$theirs', own: false, transactionId: txn })).toBeUndefined()
+    expect(matrixMessageRenderKey({ ...base, id: '$reloaded' })).toBeUndefined()
+    expect(matrixMessageRenderKey({ ...base, id: '$other-device', transactionId: 'm1700000000.1' })).toBe('txn:m1700000000.1')
   })
 })

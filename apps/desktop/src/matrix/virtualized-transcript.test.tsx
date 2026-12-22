@@ -1,11 +1,5 @@
-import {
-  AssistantRuntimeProvider,
-  type ThreadMessageLike,
-  useAuiState,
-  useExternalStoreRuntime
-} from '@assistant-ui/react'
 import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react'
-import { memo, useState } from 'react'
+import { memo, useCallback, useState } from 'react'
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { I18nProvider } from '@/i18n'
@@ -13,39 +7,37 @@ import { I18nProvider } from '@/i18n'
 import {
   ensureVirtualMessageMounted,
   MATRIX_VIRTUALIZE_THRESHOLD,
-  MatrixVirtualizedTranscript
+  MatrixVirtualTimeline,
+  type MatrixVirtualTimelineRow
 } from './virtualized-transcript'
 
-const TestMessage = memo(function TestMessage() {
-  const id = useAuiState(state => state.message.id)
+interface TestRow extends MatrixVirtualTimelineRow {
+  text: string
+}
 
-  const text = useAuiState(state => {
-    const part = state.message.content[0]
-
-    return part && part.type === 'text' ? part.text : ''
-  })
+const TestMessage = memo(function TestMessage({
+  onRender,
+  row
+}: {
+  onRender?: (id: string) => void
+  row: TestRow
+}) {
+  onRender?.(row.id)
 
   return (
-    <div data-matrix-message-id={id} style={{ height: 64 }}>
-      {text}
+    <div data-matrix-message-id={row.id} style={{ height: 64 }}>
+      {row.text}
     </div>
   )
 })
 
-const TEST_COMPONENTS = {
-  UserMessage: TestMessage,
-  AssistantMessage: TestMessage
-}
-
-function makeMessages(count: number, prefix = '$msg', startIndex = 0): ThreadMessageLike[] {
+function makeMessages(count: number, prefix = '$msg', startIndex = 0): TestRow[] {
   return Array.from({ length: count }, (_, offset) => {
     const idx = startIndex + offset
 
     return {
       id: `${prefix}-${idx}`,
-      role: offset === 0 ? ('user' as const) : ('assistant' as const),
-      content: [{ type: 'text' as const, text: `Message ${idx}` }],
-      createdAt: new Date(1_700_000_000_000 + idx * 1_000)
+      text: `Message ${idx}`
     }
   })
 }
@@ -53,25 +45,24 @@ function makeMessages(count: number, prefix = '$msg', startIndex = 0): ThreadMes
 function TranscriptHarness({
   initialMessages,
   loadEarlier,
+  onRowRender,
   revealMessageId,
   sessionKey = '!room:test',
   virtualizeThreshold = MATRIX_VIRTUALIZE_THRESHOLD
 }: {
-  initialMessages: ThreadMessageLike[]
+  initialMessages: TestRow[]
   loadEarlier?: () => Promise<boolean>
+  onRowRender?: (id: string) => void
   revealMessageId?: string
   sessionKey?: string
   virtualizeThreshold?: number
 }) {
   const [messages, setMessages] = useState(initialMessages)
 
-  const runtime = useExternalStoreRuntime({
-    messages,
-    convertMessage: message => message,
-    isRunning: false,
-    isDisabled: true,
-    onNew: async () => {}
-  })
+  const renderItem = useCallback(
+    (item: TestRow) => <TestMessage onRender={onRowRender} row={item} />,
+    [onRowRender]
+  )
 
   return (
     <I18nProvider configClient={null} initialLocale="en">
@@ -83,23 +74,35 @@ function TranscriptHarness({
         >
           prepend
         </button>
-        <AssistantRuntimeProvider runtime={runtime}>
-          <MatrixVirtualizedTranscript
-            clampToComposer={false}
-            components={TEST_COMPONENTS}
-            dockClearance
-            loadEarlier={loadEarlier}
-            revealMessageId={revealMessageId}
-            sessionKey={sessionKey}
-            virtualizeThreshold={virtualizeThreshold}
-          />
-        </AssistantRuntimeProvider>
+        <button
+          data-edit-last
+          onClick={() =>
+            setMessages(current =>
+              current.map((item, idx) =>
+                idx === current.length - 1 ? { ...item, text: `${item.text} (edited)` } : item
+              )
+            )
+          }
+          type="button"
+        >
+          edit last
+        </button>
+        <MatrixVirtualTimeline
+          clampToComposer={false}
+          dockClearance
+          items={messages}
+          loadEarlier={loadEarlier}
+          renderItem={renderItem}
+          revealMessageId={revealMessageId}
+          sessionKey={sessionKey}
+          virtualizeThreshold={virtualizeThreshold}
+        />
       </div>
     </I18nProvider>
   )
 }
 
-describe('MatrixVirtualizedTranscript', () => {
+describe('MatrixVirtualTimeline', () => {
   beforeEach(() => {
     if (typeof globalThis.ResizeObserver === 'undefined') {
       globalThis.ResizeObserver = class {
@@ -132,6 +135,25 @@ describe('MatrixVirtualizedTranscript', () => {
     const wrapper = view.container.querySelector('[data-matrix-virtual-transcript]')
     expect(wrapper?.getAttribute('data-matrix-virtual-transcript')).toBe('direct')
     expect(view.container.querySelectorAll('[data-matrix-message-id]')).toHaveLength(12)
+  })
+
+  it('does not re-render unchanged sibling rows when one row updates (streamed edit)', () => {
+    const renderCounts = new Map<string, number>()
+    const onRowRender = (id: string) => {
+      renderCounts.set(id, (renderCounts.get(id) ?? 0) + 1)
+    }
+
+    const view = render(<TranscriptHarness initialMessages={makeMessages(6)} onRowRender={onRowRender} />)
+    expect(renderCounts.get('$msg-0')).toBe(1)
+    expect(renderCounts.get('$msg-5')).toBe(1)
+
+    fireEvent.click(view.container.querySelector('[data-edit-last]')!)
+
+    expect(view.container.querySelector('[data-matrix-message-id="$msg-5"]')?.textContent).toBe('Message 5 (edited)')
+    expect(renderCounts.get('$msg-5')).toBe(2)
+    expect(renderCounts.get('$msg-0')).toBe(1)
+    expect(renderCounts.get('$msg-1')).toBe(1)
+    expect(renderCounts.get('$msg-4')).toBe(1)
   })
 
   it('virtualizes large timelines cleanly in JSDOM and mounts only a bounded window of rows', async () => {

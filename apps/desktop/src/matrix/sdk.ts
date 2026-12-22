@@ -2519,6 +2519,7 @@ export async function startMatrixSdk(
       const preserved = retainedSelectedMessages.entries
         .filter(
           entry =>
+            !entry.message.pending &&
             !ignored.has(entry.message.sender) &&
             !entry.eventIds.some(eventId => redactedSet.has(eventId))
         )
@@ -3679,35 +3680,6 @@ export async function startMatrixSdk(
       }
     }
 
-    if (
-      detachedPendingEvents &&
-      room &&
-      !removed &&
-      event.status == null &&
-      event.getSender() === client.getUserId() &&
-      event.getId()?.startsWith('$')
-    ) {
-      const txnId = event.getUnsigned()?.transaction_id
-      const pendingByTxn =
-        typeof txnId === 'string' && txnId.length > 0
-          ? room.getEventForTxnId(txnId) ??
-            matrixPendingEvents(room)?.find(
-              entry =>
-                entry !== event &&
-                (entry.getTxnId() === txnId || txnIdFromLocalEventId(room.roomId, entry.getId() ?? '') === txnId)
-            )
-          : undefined
-      const pendingById = room.getPendingEvent(event.getId()!)
-
-      if (pendingByTxn && pendingByTxn !== event) {
-        reconcileDeliveredPendingEvent(room, pendingByTxn, event.getId()!)
-      }
-
-      if (pendingById && pendingById !== event && pendingById !== pendingByTxn) {
-        reconcileDeliveredPendingEvent(room, pendingById, event.getId()!)
-      }
-    }
-
     changed()
   })
   client.on(RoomEvent.TimelineReset, room => {
@@ -3747,7 +3719,8 @@ export async function startMatrixSdk(
     roomChanged(room)
   })
   client.on(RoomEvent.LocalEchoUpdated, (event, room) => {
-    roomProjection.markRoomDirty(room?.roomId ?? event.getRoomId())
+    const echoRoomId = room?.roomId ?? event.getRoomId()
+    roomProjection.markRoomDirty(echoRoomId)
 
     // Non-bubble failed events (edits, reactions, redactions, poll votes/ends, hidden
     // protocol events) have no message bubble to retry from. Leaving any in the detached
@@ -3767,6 +3740,19 @@ export async function startMatrixSdk(
           }
         }
       })
+    }
+
+    // Flush active room local-echo transitions immediately (zero 40ms debounce) so the native
+    // SDK pending event appears instantaneously upon Send and transitions cleanly to `$event`.
+    if (echoRoomId && echoRoomId === roomId && !stopped) {
+      if (dirtyTimer) {
+        clearTimeout(dirtyTimer)
+        dirtyTimer = undefined
+      }
+
+      snapshot()
+
+      return
     }
 
     changed()

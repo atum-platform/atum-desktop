@@ -142,12 +142,24 @@ export function AppBotPanel({
   const holdsMenu = useRef(false)
   holdsMenu.current = menu !== null
 
+  const botUnavailable =
+    app.availability !== 'available' ||
+    app.bot?.state !== 'active' ||
+    !app.bot.device
+
   const ready =
     snapshot.state === 'ready' &&
     snapshot.apps?.state === 'ready' &&
-    app.availability === 'available' &&
-    app.bot?.state === 'active' &&
-    Boolean(app.bot.device)
+    !botUnavailable
+
+  // A transient sync reconnect or background catalog reload while a menu is already held
+  // must never wipe the rendered menu or flash an unavailable notice mid-chat.
+  const transientRefresh =
+    !botUnavailable &&
+    (snapshot.state !== 'ready' || snapshot.apps?.state === 'loading')
+
+  const menuHeldDuringRefresh = holdsMenu.current && transientRefresh
+  const effectiveReady = ready || menuHeldDuringRefresh
 
   // Retry on an app that is not ready asks main for the app catalog again (the existing catalog
   // read, under main's own rate limits): one deliberate read per click, never a timer. A paused bot
@@ -212,9 +224,12 @@ export function AppBotPanel({
     let live = true
 
     if (!menuAllowed) {
-      setMenu(null)
-      setPage(prev => ({ routeId: null, revision: prev.revision, fresh: false, purpose: 'page' }))
-      setStartParam(undefined)
+      // Only clear a held menu on an authoritative unlinked verdict (not a transient reload/reconnect).
+      if (!transientRefresh) {
+        setMenu(null)
+        setPage(prev => ({ routeId: null, revision: prev.revision, fresh: false, purpose: 'page' }))
+        setStartParam(undefined)
+      }
 
       return
     }
@@ -271,13 +286,13 @@ export function AppBotPanel({
       live = false
       window.clearTimeout(timeout)
     }
-  }, [app.app_id, app.app_version_id, attempt, bridge, hidden, menuAllowed, ready])
+  }, [app.app_id, app.app_version_id, attempt, bridge, hidden, menuAllowed, ready, transientRefresh])
 
   useEffect(() => {
-    if (hidden || !ready) {
+    if (hidden || !effectiveReady) {
       setNavigation(null)
     }
-  }, [hidden, ready])
+  }, [effectiveReady, hidden])
 
   useEffect(
     () =>
@@ -706,12 +721,12 @@ export function AppBotPanel({
     <>
       {bridge && currentRoute ? (
         <>
-          {!ready && (
+          {!effectiveReady && (
             <NoticeBand className="m-(--ak-s3)" role="status" tone="notice">
               {copy.unavailable}
             </NoticeBand>
           )}
-          {!hidden && ready && (
+          {!hidden && effectiveReady && (
             <div
               className={cn('app-panel-view', look.pageTone && `ak-${look.pageTone}`)}
               data-app-panel-host-ground={look.hostGround ? '' : undefined}
@@ -784,7 +799,7 @@ export function AppBotPanel({
 
           {/* The pages: one grouped, raised list under the identity, each row its glyph, its name and its shortcut. */}
           <section aria-label={words.openIn(name)} className="app-panel-pages" data-app-panel-pages>
-            {!menuAllowed ? (
+            {!menuAllowed && !menuHeldDuringRefresh ? (
               // One action, nothing else: the connect card itself lives in the chat.
               <button
                 className="ak-btn ak-btn--lg ak-btn--primary app-panel-primary"
@@ -794,7 +809,7 @@ export function AppBotPanel({
               >
                 {copy.connect}
               </button>
-            ) : !ready || (!menu && failed) ? (
+            ) : !effectiveReady || (!menu && failed) ? (
               <NoticeBand role="status" tone="notice">
                 {copy.unavailable}
                 {ready ? (

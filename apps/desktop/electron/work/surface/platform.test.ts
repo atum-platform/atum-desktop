@@ -113,4 +113,28 @@ describe('deviceServiceCall', () => {
     expect(bearer).toHaveBeenCalledTimes(1)
     expect(fetcher).toHaveBeenCalledTimes(1)
   })
+
+  it('retries work_floor_read once on transient TimeoutError without retrying non-floor operations', async () => {
+    const bearer = vi.fn(async () => 'valid-token')
+    let floorCalls = 0
+    const fetcher = vi.fn<typeof fetch>(async () => {
+      floorCalls += 1
+      if (floorCalls === 1) {
+        throw new DOMException('timed out', 'TimeoutError')
+      }
+
+      return Response.json({ ok: true })
+    })
+
+    const call = deviceServiceCall({ endpoint, bearer, fetch: fetcher, floorTimeoutRetryDelayMs: 0 })
+    await expect(call('work_floor_read', { deviceServiceId })).resolves.toEqual({ ok: true })
+    expect(fetcher).toHaveBeenCalledTimes(2)
+
+    const nonFloorFetcher = vi.fn<typeof fetch>(async () => {
+      throw new DOMException('timed out', 'TimeoutError')
+    })
+    const nonFloorCall = deviceServiceCall({ endpoint, bearer, fetch: nonFloorFetcher, floorTimeoutRetryDelayMs: 0 })
+    await expect(nonFloorCall('work_heartbeat', { deviceServiceId })).rejects.toMatchObject({ name: 'TimeoutError' })
+    expect(nonFloorFetcher).toHaveBeenCalledTimes(1)
+  })
 })

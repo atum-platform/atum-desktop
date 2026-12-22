@@ -112,6 +112,17 @@ export const MATRIX_WORK_MODEL_ROLE = 'work'
 
 /** Periodic `work_heartbeat` cadence while awake and tunnel is healthy (matches `0606` 90 s online window). */
 export const WORK_HEARTBEAT_INTERVAL_MS = 30_000
+export const WORK_MCP_REFRESH_INTERVAL_MS = 60_000
+export const WORK_MCP_STAGGER_OFFSET_MS = 15_000
+export const WORK_TIMER_JITTER_RATIO = 0.15
+const FLOOR_TIMEOUT_RETRY_DELAYS_MS = [5_000, 15_000, 45_000] as const
+
+export function jitterWorkIntervalMs(baseMs: number, random: () => number = Math.random): number {
+  const sample = Math.min(1, Math.max(0, random()))
+  const factor = 1 + (sample * 2 - 1) * WORK_TIMER_JITTER_RATIO
+
+  return Math.max(1, Math.round(baseMs * factor))
+}
 
 /** How long the first settled publication waits for its heartbeat before the window re-reads the plans anyway. */
 const PUBLICATION_HEARTBEAT_WAIT_MS = 10_000
@@ -704,8 +715,10 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
     Date.now,
     managedLink
   )
-  let mcpTimer: ReturnType<typeof setInterval> | undefined
-  let heartbeatTimer: ReturnType<typeof setInterval> | undefined
+  let mcpTimer: ReturnType<typeof setTimeout> | undefined
+  let heartbeatTimer: ReturnType<typeof setTimeout> | undefined
+  let floorRetryTimer: ReturnType<typeof setTimeout> | undefined
+  let floorTimeoutRetry: { key: string; attempt: number } | undefined
   let sleeping = false
   const revokedDevices = new Map<string, Promise<void>>()
   let workStopping = false
@@ -735,12 +748,19 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
     lastAcknowledgedHeartbeat = undefined
   }
 
+  const clearFloorRetryTimer = () => {
+    clearTimeout(floorRetryTimer)
+    floorRetryTimer = undefined
+    floorTimeoutRetry = undefined
+  }
+
   const stopT3Mcp = () => {
     void stopPeers()
-    clearInterval(mcpTimer)
+    clearTimeout(mcpTimer)
     mcpTimer = undefined
-    clearInterval(heartbeatTimer)
+    clearTimeout(heartbeatTimer)
     heartbeatTimer = undefined
+    clearFloorRetryTimer()
     clearAcknowledgedHeartbeat()
     modelDefaultWatch = undefined
     publicationSettled = undefined
@@ -1200,15 +1220,51 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
     return modelDefaultWatch
   }
 
-  const ensureWorkTimers = () => {
-    if (workStopping || deps.closing()) {return}
-    mcpTimer ??= setInterval(refreshWorkPublication, 60_000).unref()
-    heartbeatTimer ??= setInterval(() => {
+  const scheduleMcpTimer = (staggerMs = 0) => {
+    if (workStopping || deps.closing()) {
+      mcpTimer = undefined
+
+      return
+    }
+
+    const delayMs = jitterWorkIntervalMs(WORK_MCP_REFRESH_INTERVAL_MS) + staggerMs
+    mcpTimer = setTimeout(() => {
+      if (workStopping || deps.closing()) {
+        mcpTimer = undefined
+
+        return
+      }
+      scheduleMcpTimer(0)
+      refreshWorkPublication()
+    }, delayMs).unref()
+  }
+
+  const scheduleHeartbeatTimer = () => {
+    if (workStopping || deps.closing()) {
+      heartbeatTimer = undefined
+
+      return
+    }
+
+    const delayMs = jitterWorkIntervalMs(WORK_HEARTBEAT_INTERVAL_MS)
+    heartbeatTimer = setTimeout(() => {
+      if (workStopping || deps.closing()) {
+        heartbeatTimer = undefined
+
+        return
+      }
+      scheduleHeartbeatTimer()
       if (!sleeping) {
         void sendWorkHeartbeat()
         void peerSession?.runtime.refresh()
       }
-    }, WORK_HEARTBEAT_INTERVAL_MS).unref()
+    }, delayMs).unref()
+  }
+
+  const ensureWorkTimers = () => {
+    if (workStopping || deps.closing()) {return}
+    if (!mcpTimer) {scheduleMcpTimer(WORK_MCP_STAGGER_OFFSET_MS)}
+    if (!heartbeatTimer) {scheduleHeartbeatTimer()}
   }
 
   const compileCache = createWorkCompileCache(deps.resources, deps.userData)
@@ -2120,14 +2176,46 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
     }
 
     const done: Promise<void> = companyWorkRuntime.readPersonalFloor().then(() => {
-      if (current()) {failedFloorKey = undefined}
+      if (current()) {
+        failedFloorKey = undefined
+        clearFloorRetryTimer()
+      }
     }).catch(error => {
       // Older servers may not expose this route. A concurrent designation or
       // acceptance also deliberately supersedes the read without losing its fence.
       if (!current() || error?.message === 'work_floor_changed' ||
-          error?.status === 404 || error?.status === 400 || failedFloorKey === key) {return}
+          error?.status === 404 || error?.status === 400) {return}
+
+      if (error?.name === 'TimeoutError') {
+        const attempt = floorTimeoutRetry?.key === key ? floorTimeoutRetry.attempt : 0
+
+        if (attempt === 0) {
+          deps.log('[atum-work] floor_read_failed timeout')
+        }
+
+        const retryDelayMs = FLOOR_TIMEOUT_RETRY_DELAYS_MS[attempt]
+
+        if (retryDelayMs !== undefined) {
+          floorTimeoutRetry = { key, attempt: attempt + 1 }
+          clearTimeout(floorRetryTimer)
+          floorRetryTimer = setTimeout(() => {
+            floorRetryTimer = undefined
+            if (!workStopping && !deps.closing()) {
+              void readPersonalFloor(true)
+            }
+          }, retryDelayMs).unref()
+        } else {
+          // Bounded backoff exhausted; do not latch failedFloorKey so future activations/wakes can retry.
+          floorTimeoutRetry = undefined
+        }
+
+        return
+      }
+
+      if (failedFloorKey === key) {return}
 
       failedFloorKey = key
+      clearFloorRetryTimer()
 
       const safeReasons = ['invalid_device_service_id', 'work_floor_read_invalid_reply',
         'work_floor_read_device_mismatch', 'work_floor_missing', 'device_not_registered', 'work_account_changed']
@@ -2136,7 +2224,7 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
         ? `http_${error.status}`
         : safeReasons.find(code => error?.message === code) ??
           ['EACCES', 'EPERM', 'EROFS', 'ENOSPC', 'EIO'].find(code => error?.code === code) ??
-          (error instanceof SyntaxError ? 'invalid_json' : error?.name === 'TimeoutError' ? 'timeout' : 'unavailable')
+          (error instanceof SyntaxError ? 'invalid_json' : 'unavailable')
 
       deps.log(`[atum-work] floor_read_failed ${reason}`)
     }).finally(() => {
