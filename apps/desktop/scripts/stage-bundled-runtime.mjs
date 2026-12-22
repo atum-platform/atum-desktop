@@ -34,7 +34,7 @@ export const BUNDLED_PYTHON_VERSION = '3.14.7'
 // Brain runs on. This release retains the tested Node 22 line. The approved
 // macOS 13.5 minimum comes from the separate PM Node runtime.
 // See docs/bundled-npm-tar-1212.md.
-export const BUNDLED_NODE_VERSION = '22.23.5'
+export const BUNDLED_NODE_VERSION = '22.24.0'
 export const BUNDLED_RUNTIME_SCHEMA_VERSION = 3
 export { RESTRICTED_PRODUCTIVITY_SKILL_SOURCE_PATHS, RESTRICTED_RUNTIME_SOURCE_PATHS } from './restricted-runtime-skills.mjs'
 
