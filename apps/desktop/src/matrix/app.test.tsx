@@ -1296,11 +1296,7 @@ function fixture(
     setupAssistant: vi.fn(async () => {}),
     revokeHermes: vi.fn(async () => ({ state: 'absent' as const, identity: null })),
     connectHermes: vi.fn(async () => {}),
-    invokeHermes: vi.fn(async () => ({ state: 'cancelled' as const })),
     sendAssistant: vi.fn(async () => ({ eventId: '$sent', result: { state: 'published' as const } })),
-    recoverHermes: vi.fn(async () => ({ state: 'unknown' as const })),
-    sendTurn: vi.fn(async () => ({ turnId: '00000000-0000-4000-8000-11e594f48195' })),
-    retryTurn: vi.fn(async () => ({ turnId: '00000000-0000-4000-8000-e79acd97ac88' })),
     retryReadiness: vi.fn(async () => {}),
     openTopUp: vi.fn(async () => {}),
     openStorageSettings: vi.fn(async () => {}),
@@ -2797,7 +2793,6 @@ describe('isolated Matrix composition', () => {
     expect(settings).not.toHaveBeenCalled()
     expect(microphone).not.toHaveBeenCalled()
     expect(bridge.voice!.transcribe).not.toHaveBeenCalled()
-    expect(bridge.sendTurn).not.toHaveBeenCalled()
     emit({ ...state, roomId: '!human:test', messages: [] })
     await waitFor(() => expect(window.document.querySelector('[data-matrix-answer-menu]')).toBeNull())
   })
@@ -3415,7 +3410,6 @@ describe('isolated Matrix composition', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Send' }))
 
     await waitFor(() => expect(bridge.sendAssistant).toHaveBeenCalledWith('!assistant:test', 'Answer in the cloud', 'en', TXN))
-    expect(bridge.sendTurn).not.toHaveBeenCalled()
     const [, , , sentTxnId] = vi.mocked(bridge.sendAssistant).mock.calls[0]! as [string, string, string?, string?]
     emit({
       ...cloud,
@@ -7087,8 +7081,6 @@ describe('isolated Matrix composition', () => {
       expect(bridge.connectHermes).not.toHaveBeenCalled()
       expect(bridge.listenHermes).not.toHaveBeenCalled()
       expect(bridge.setContinuousListening).not.toHaveBeenCalled()
-      expect(bridge.invokeHermes).not.toHaveBeenCalled()
-      expect(bridge.recoverHermes).not.toHaveBeenCalled()
       // Atum Kit Settings shows your devices and recovery on the Account page: its device-list read
       // and the recovery panel's no-op cleanup on close are the only commands, both reads.
       expect(
@@ -7155,7 +7147,6 @@ describe('isolated Matrix composition', () => {
     fireEvent.change(composer, { target: { value: 'Retain this old-room draft' } })
     expect(screen.getByRole('button', { name: 'Send' }).hasAttribute('disabled')).toBe(true)
     expect(bridge.command).not.toHaveBeenCalled()
-    expect(bridge.sendTurn).not.toHaveBeenCalled()
     // The chip reads the room agent's own model, not the primary's (snapshotForRoom).
     emit({
       ...state,
@@ -7649,8 +7640,6 @@ describe('isolated Matrix composition', () => {
     expect(screen.queryByRole('button', { name: 'Resume listening' })).toBeNull()
     expect(screen.queryByRole('button', { name: 'Stop listening' })).toBeNull()
     expect(bridge.setContinuousListening).not.toHaveBeenCalled()
-    expect(bridge.invokeHermes).not.toHaveBeenCalled()
-    expect(bridge.recoverHermes).not.toHaveBeenCalled()
     await act(async () => {})
   })
 
@@ -8085,7 +8074,6 @@ describe('isolated Matrix composition', () => {
       await waitFor(() => expect($firstRunGreetingFailed.get().has(paused.roomId)).toBe(true))
       expect(readRoom).toHaveBeenCalledOnce()
       expect(bridge.command).not.toHaveBeenCalledWith(expect.objectContaining({ kind: 'send' }))
-      expect(bridge.sendTurn).not.toHaveBeenCalled()
     })
 
 
@@ -8129,7 +8117,6 @@ describe('isolated Matrix composition', () => {
     expect(retry.getAttribute('aria-disabled')).not.toBe('true')
     fireEvent.click(retry)
     await waitFor(() => expect(bridge.sendAssistant).toHaveBeenCalledWith('!assistant:test', 'Existing request', 'en', TXN))
-    expect(bridge.invokeHermes).not.toHaveBeenCalled()
   })
 
   it("never runs a cloud assistant's thread reply in place on this Mac", async () => {
@@ -8193,7 +8180,6 @@ describe('isolated Matrix composition', () => {
       fireEvent.click(retry)
     }
 
-    expect(bridge.invokeHermes).not.toHaveBeenCalled()
   })
 
 
@@ -8443,7 +8429,6 @@ describe('isolated Matrix composition', () => {
       }
 
       expect(actions[0].getAttribute('aria-label')).not.toBe(actions[1].getAttribute('aria-label'))
-      expect(bridge.invokeHermes).not.toHaveBeenCalled()
       await act(async () => {})
     }
   )
@@ -10535,7 +10520,6 @@ describe('isolated Matrix composition', () => {
       transactionId: TXN
     }))
     expect(bridge.sendAssistant).not.toHaveBeenCalled()
-    expect(bridge.sendTurn).not.toHaveBeenCalled()
   })
 
   it.each(['matrix_operation_failed', 'matrix_identity_review_required'])(
@@ -10880,7 +10864,6 @@ describe('isolated Matrix composition', () => {
 
       expect(bridge.command).not.toHaveBeenCalled()
       expect(bridge.sendAssistant).not.toHaveBeenCalled()
-      expect(bridge.invokeHermes).not.toHaveBeenCalled()
       expect(bridge.connectHermes).not.toHaveBeenCalled()
       expect(bridge.setContinuousListening).not.toHaveBeenCalled()
 
@@ -11687,7 +11670,6 @@ describe('isolated Matrix composition', () => {
         fireEvent.click(action)
       })
       expect(bridge.respondHermes).not.toHaveBeenCalled()
-      expect(bridge.invokeHermes).not.toHaveBeenCalled()
       fireEvent.click(screen.getByRole('button', { name: 'Stop' }))
       expect(bridge.cancelHermes).toHaveBeenCalledOnce()
       emit({ ...state, hermesPrompts: undefined })
@@ -11723,7 +11705,6 @@ describe('isolated Matrix composition', () => {
       emit(signedOut)
       expect(screen.queryByText(`Input room · ${copy.promptTurnExpired}`)).toBeNull()
       expect(bridge.respondHermes).not.toHaveBeenCalled()
-      expect(bridge.invokeHermes).not.toHaveBeenCalled()
     }
   )
 
@@ -13602,7 +13583,6 @@ describe('the local assistant path (plan 2026-09-26-reliable-local-first-chat)',
     await waitFor(() => expect(band()?.dataset.matrixFailure).toBe('assistant_cant_start'))
     expect(band()!.textContent).toContain('Atum can’t start on this Mac right now, so nothing was sent.')
     expect(composer.value).toBe('Are you there?')
-    expect(bridge.sendTurn).not.toHaveBeenCalled()
     expect(within(band()!).getByRole('button', { name: 'Retry' })).toBeTruthy()
   })
 
@@ -13617,7 +13597,6 @@ describe('the local assistant path (plan 2026-09-26-reliable-local-first-chat)',
     fireEvent.change(composer, { target: { value: 'Summarize it' } })
     fireEvent.click(screen.getByRole('button', { name: 'Send' }))
     await waitFor(() => expect(bridge.sendAssistant).toHaveBeenCalledWith('!assistant:test', 'Summarize it', 'en'))
-    expect(bridge.sendTurn).not.toHaveBeenCalled()
   })
 
   describe('the title bar’s placement control', () => {
@@ -13794,7 +13773,6 @@ describe('the local assistant path (plan 2026-09-26-reliable-local-first-chat)',
     await waitFor(() =>
       expect(bridge.command).toHaveBeenCalledWith({ kind: 'send', roomId: '!assistant:test', body: 'Hello', transactionId: TXN })
     )
-    expect(bridge.sendTurn).not.toHaveBeenCalled()
   })
 
   it('pauses the composer while degraded, with a banner, and keeps the draft', async () => {
@@ -13809,7 +13787,6 @@ describe('the local assistant path (plan 2026-09-26-reliable-local-first-chat)',
     expect((composer as HTMLTextAreaElement).value).toBe('Draft kept')
     expect((screen.getByRole('button', { name: 'Send' }) as HTMLButtonElement).disabled).toBe(true)
     fireEvent.keyDown(composer, { key: 'Enter' })
-    expect(bridge.sendTurn).not.toHaveBeenCalled()
     expect((composer as HTMLTextAreaElement).value).toBe('Draft kept')
   })
 
@@ -13839,7 +13816,6 @@ describe('the local assistant path (plan 2026-09-26-reliable-local-first-chat)',
         selections: [{ id: 'opaque-notes', mode: 'read' }]
       })
     )
-    expect(bridge.sendTurn).not.toHaveBeenCalled()
     expect(bridge.sendAssistant).not.toHaveBeenCalled()
     expect(bridge.command).not.toHaveBeenCalledWith(expect.objectContaining({ kind: 'send' }))
   })
@@ -13900,7 +13876,6 @@ describe('the local assistant path (plan 2026-09-26-reliable-local-first-chat)',
 
     await waitFor(() => expect(drive.taskStatus).toHaveBeenCalledTimes(2))
     expect(drive.sendTask).not.toHaveBeenCalled()
-    expect(bridge.sendTurn).not.toHaveBeenCalled()
     expect((composer as HTMLTextAreaElement).value).toBe('Keep this draft')
     expect($matrixDriveTaskSelection.get().selections).toEqual([
       expect.objectContaining({ id: 'opaque-notes', mode: 'read' })
@@ -13924,7 +13899,6 @@ describe('the local assistant path (plan 2026-09-26-reliable-local-first-chat)',
     await waitFor(() => expect(drive.sendTask).toHaveBeenCalledOnce())
     await waitFor(() => expect((composer as HTMLTextAreaElement).value).toBe('Native metadata is not ready'))
     expect($matrixDriveTaskSelection.get().selections).toHaveLength(1)
-    expect(bridge.sendTurn).not.toHaveBeenCalled()
   })
 
   it('does not restore a Drive task draft after the native IPC reply is lost', async () => {
@@ -13947,7 +13921,6 @@ describe('the local assistant path (plan 2026-09-26-reliable-local-first-chat)',
     expect((composer as HTMLTextAreaElement).value).toBe('')
     expect($matrixDriveTaskSelection.get().selections).toEqual([])
     expect(drive.sendTask).toHaveBeenCalledOnce()
-    expect(bridge.sendTurn).not.toHaveBeenCalled()
   })
 
   it.each([
@@ -13981,7 +13954,6 @@ describe('the local assistant path (plan 2026-09-26-reliable-local-first-chat)',
     expect((composer as HTMLTextAreaElement).value).toBe('')
     fireEvent.click(screen.getByRole('button', { name: 'Send' }))
     expect(drive.sendTask).toHaveBeenCalledOnce()
-    expect(bridge.sendTurn).not.toHaveBeenCalled()
     expect(bridge.sendAssistant).not.toHaveBeenCalled()
     expect(bridge.command).not.toHaveBeenCalledWith(expect.objectContaining({ kind: 'send' }))
   })
@@ -14226,7 +14198,6 @@ describe("the person's other agents (per-agent runtime plan §2.8)", () => {
       expect(bridge.enrollHermes).not.toHaveBeenCalled()
       expect(bridge.revokeHermes).not.toHaveBeenCalled()
       expect(bridge.retryReadiness).not.toHaveBeenCalled()
-      expect(bridge.sendTurn).not.toHaveBeenCalled()
     }
   )
 
@@ -14272,7 +14243,6 @@ describe("the person's other agents (per-agent runtime plan §2.8)", () => {
     expect(await screen.findByText('Atum Drive is coming soon')).toBeTruthy()
     fireEvent.keyDown(window, { key: ',', code: 'Comma', metaKey: true })
     expect(window.document.querySelector<HTMLElement>('[data-matrix-settings]')?.hidden).toBe(false)
-    expect(bridge.sendTurn).not.toHaveBeenCalled()
   })
 
   it('routes the ChatGPT recovery CTA through account Connections without assistant pages', async () => {
@@ -14916,7 +14886,6 @@ describe("Home's chat (launch night, second wave)", () => {
 
     expect(await screen.findByText(/too long to send in one go/)).toBeTruthy()
     expect(box().value).toBe('a draft')
-    expect(bridge.sendTurn).not.toHaveBeenCalled()
   })
 
   it('keeps an edit that asks again in its bar while the assistant is paused, saving nothing', async () => {
@@ -14935,7 +14904,6 @@ describe("Home's chat (launch night, second wave)", () => {
     expect(box().value).toBe('Plan a trip to Huế')
     expect(screen.getByText('Editing · Atum will answer again')).toBeTruthy()
     expect(command).not.toHaveBeenCalledWith(expect.objectContaining({ kind: 'edit' }))
-    expect(bridge.sendTurn).not.toHaveBeenCalled()
   })
 
   it('stages a chosen file as a chip, sends it before the words, and says plainly when it is too big', async () => {
@@ -14970,7 +14938,6 @@ describe("Home's chat (launch night, second wave)", () => {
     expect(command.mock.calls[0]![0]).toMatchObject({ kind: 'attach', roomId: group.id, name: 'notes.txt' })
     expect(command.mock.calls[1]![0]).toEqual({ kind: 'send', roomId: group.id, body: 'Here are the notes', transactionId: TXN })
     await waitFor(() => expect(window.document.querySelector('[data-matrix-staged-file]')).toBeNull())
-    expect(bridge.sendTurn).not.toHaveBeenCalled()
   })
 
   it('sends a staged file on its own, from the button or Enter', async () => {
@@ -16702,7 +16669,6 @@ describe("Home's chat (launch night, second wave)", () => {
     })
     await waitFor(() => expect(window.document.querySelector('[data-matrix-greeting]')).not.toBeNull())
     expect(window.document.body.textContent).not.toContain('You can rename me anytime')
-    expect(bridge.sendTurn).not.toHaveBeenCalled()
   })
 
   describe('a new account whose primary assistant answers in the cloud', () => {
@@ -16796,7 +16762,6 @@ describe("Home's chat (launch night, second wave)", () => {
       await waitFor(() => expect(bridge.command).toHaveBeenCalledWith(expect.objectContaining({
         kind: 'send', roomId: fresh.roomId, body: 'io.atum.first-run.greeting/1 en Minh'
       })))
-      expect(bridge.sendTurn).not.toHaveBeenCalled()
     })
 
     it('waits for the managed welcome room on launch even when the fallback was remembered', async () => {
@@ -16872,7 +16837,6 @@ describe("Home's chat (launch night, second wave)", () => {
         expect.objectContaining({ kind: 'send', roomId: managed.id, body: seed })
       ))
       expect(seedSends(bridge, seed)).toHaveLength(1)
-      expect(bridge.sendTurn).not.toHaveBeenCalled()
     })
 
     it('opens its first chat on the same welcome and Atum asks card', async () => {
@@ -16914,7 +16878,6 @@ describe("Home's chat (launch night, second wave)", () => {
     })
 
     const seedSends = (bridge: MatrixUiBridge, seed: string) => [
-      ...vi.mocked(bridge.sendTurn).mock.calls.filter(call => call[1] === seed),
       ...vi.mocked(bridge.command).mock.calls.filter(call => (call[0] as { body?: string }).body === seed)
     ]
 
@@ -16944,13 +16907,6 @@ describe("Home's chat (launch night, second wave)", () => {
       const { bridge, emit } = fixture(async () => cloudFresh, 'en', undefined, command)
       bridge.googleConnections = google
       // Whichever route the room uses (the local turn, or the Matrix send), the request fails.
-      vi.mocked(bridge.sendTurn).mockImplementation(async (_roomId, body) => {
-        if (body === seed) {
-          throw new Error('matrix_send_failed')
-        }
-
-        return { turnId: '00000000-0000-4000-8000-11e594f48195' }
-      })
       emit(cloudFresh)
       await waitFor(() => expect(welcome()).not.toBeNull())
       act(() => settleFirstRunPickForTests({ kind: 'atum' }))
@@ -16983,13 +16939,6 @@ describe("Home's chat (launch night, second wave)", () => {
 
       const { bridge, emit } = fixture(async () => cloudFresh, 'en', undefined, command)
       bridge.googleConnections = google
-      vi.mocked(bridge.sendTurn).mockImplementation(async (_roomId, body) => {
-        if (body === seed) {
-          return new Promise(() => {})
-        }
-
-        return { turnId: '00000000-0000-4000-8000-11e594f481a5' }
-      })
       emit(cloudFresh)
       await waitFor(() => expect(welcome()).not.toBeNull())
       act(() => settleFirstRunPickForTests({ kind: 'atum' }))
@@ -17314,7 +17263,6 @@ describe("Home's chat (launch night, second wave)", () => {
       const seed = 'io.atum.first-run.greeting/1 en Minh'
 
       const sentSeeds = () => [
-        ...vi.mocked(bridge.sendTurn).mock.calls.filter(call => call[1] === seed),
         ...vi.mocked(bridge.command).mock.calls.filter(call => (call[0] as { body?: string }).body === seed)
       ]
 
@@ -17369,7 +17317,6 @@ describe("Home's chat (launch night, second wave)", () => {
 
       const seed = 'io.atum.first-run.greeting/1 vi Minh'
       await waitFor(() => expect([
-        ...vi.mocked(bridge.sendTurn).mock.calls.filter(call => call[1] === seed),
         ...vi.mocked(bridge.command).mock.calls.filter(call => (call[0] as { body?: string }).body === seed)
       ]).toHaveLength(1))
     })
@@ -17740,7 +17687,6 @@ describe("Home's chat (launch night, second wave)", () => {
         'Help me plan a trip to '
       )
     )
-    expect(bridge.sendTurn).not.toHaveBeenCalled()
   })
 
   it('puts the caret in the box when a chat opens, and the skip link goes there too', async () => {
@@ -18127,7 +18073,6 @@ describe("Home's chat (launch night, second wave)", () => {
         })
       )
       await waitFor(() => expect(screen.queryByText('Editing · only what’s shown changes')).toBeNull())
-      expect(bridge.sendTurn).not.toHaveBeenCalled()
     })
 
     it('edits your last message with Up in an empty box, Esc gives the box back, and unchanged words send nothing', async () => {

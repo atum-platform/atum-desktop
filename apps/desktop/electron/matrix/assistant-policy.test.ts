@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest'
 
-import type { MatrixMessage } from '../../shared/matrix'
 import { MATRIX_ASSISTANT_ROOM_TYPE } from '../../shared/matrix-assistant-room'
 
 import {
@@ -10,8 +9,6 @@ import {
   assistantInviteCoexistences,
   assistantRoomInvalidated,
   assistantRooms,
-  matrixExplicitInvocationRefusal,
-  MatrixInvocationFlights,
   projectAssistantRooms
 } from './assistant-policy'
 
@@ -420,106 +417,5 @@ describe('native assistant boundary independent of SDK liveness', () => {
       )
     ).toBe(true)
     expect(assistantRoomInvalidated([], undefined, '@owner:test', assistant.userId)).toBe(false)
-  })
-})
-
-describe('running one of your messages in place (invokeHermes)', () => {
-  const owner = '@owner:test'
-
-  const message = (id: string, extra: Partial<MatrixMessage> = {}): MatrixMessage => ({
-    id,
-    sender: owner,
-    body: 'Plan a trip',
-    timestamp: 1,
-    own: true,
-    encrypted: true,
-    decryptionFailed: false,
-    pending: false,
-    failed: false,
-    attachment: false,
-    ...extra
-  })
-
-  const answer = (replyTo: string): MatrixMessage =>
-    message('$answer', { own: false, sender: assistant.userId, body: 'Here', replyTo })
-
-  const ask = (overrides: Partial<Parameters<typeof matrixExplicitInvocationRefusal>[0]> = {}) =>
-    matrixExplicitInvocationRefusal({
-      roomId: room.id,
-      eventId: '$question',
-      ownerUserId: owner,
-      agentUserId: assistant.userId,
-      selectedRoomId: room.id,
-      rooms: [room],
-      messages: [message('$question')],
-      ...overrides
-    })
-
-  it('admits your own unanswered message, a file too, in your private chat with that agent', () => {
-    expect(ask()).toBeNull()
-    expect(ask({ messages: [message('$question', { attachment: true, body: 'notes.pdf' })] })).toBeNull()
-    // Another question's answer is not this one's.
-    expect(ask({ messages: [message('$older'), answer('$older'), message('$question')] })).toBeNull()
-  })
-
-  it('refuses a message that is already answered', () => {
-    expect(ask({ messages: [message('$question'), answer('$question')] })).toBe('matrix_invocation_answered')
-    expect(
-      ask({ messages: [message('$question'), { ...answer('$other'), resultFor: '$question' }] })
-    ).toBe('matrix_invocation_answered')
-  })
-
-  it('still admits a message the agent only held: its notice is status, not an answer', () => {
-    // "I couldn't read the message you replied to…": running it again re-reads the quote.
-    expect(ask({ messages: [message('$question'), { ...answer('$question'), notice: true }] })).toBeNull()
-  })
-
-  it("refuses anyone else's message, an unknown one, and one that isn't settled or readable", () => {
-    expect(ask({ messages: [message('$question', { own: false, sender: assistant.userId })] })).toBe(
-      'matrix_invocation_untrusted'
-    )
-    expect(ask({ messages: [message('$question', { sender: '@mallory:test' })] })).toBe('matrix_invocation_untrusted')
-    expect(ask({ messages: [] })).toBe('matrix_invocation_untrusted')
-
-    for (const flag of ['pending', 'failed', 'redacted', 'decryptionFailed'] as const) {
-      expect(ask({ messages: [message('$question', { [flag]: true })] })).toBe('matrix_invocation_untrusted')
-    }
-
-    // A local-path question runs once, through this device's local-turn engine only.
-    expect(ask({ messages: [message('$question', { turn: '00000000-0000-4000-8000-31f949766961' })] })).toBe(
-      'matrix_invocation_untrusted'
-    )
-  })
-
-  it('refuses anywhere but your private chat with that agent, open on screen', () => {
-    const group = { ...room, participants: [...room.participants, { userId: '@third:test', membership: 'join' }] }
-
-    expect(ask({ rooms: [group] })).toBe('matrix_private_assistant_room_required')
-    expect(ask({ rooms: [{ ...room, roomType: undefined }] })).toBe('matrix_private_assistant_room_required')
-    expect(ask({ agentUserId: '@alfred:test' })).toBe('matrix_private_assistant_room_required')
-    expect(ask({ rooms: [] })).toBe('matrix_private_assistant_room_required')
-    expect(ask({ selectedRoomId: '!elsewhere:test' })).toBe('matrix_not_ready')
-    expect(ask({ selectedRoomId: null })).toBe('matrix_not_ready')
-  })
-
-  it('holds a message while its run goes on: a second request for it is refused, not queued', () => {
-    const flights = new MatrixInvocationFlights()
-    const release = flights.take(room.id, '$question')
-
-    expect(release).toBeTypeOf('function')
-    expect(flights.take(room.id, '$question')).toBeNull()
-    // Other messages are not held by it.
-    const other = flights.take(room.id, '$other')
-    expect(other).toBeTypeOf('function')
-
-    release!()
-    // Releasing twice frees nothing else.
-    release!()
-    expect(flights.take(room.id, '$other')).toBeNull()
-
-    const again = flights.take(room.id, '$question')
-    expect(again).toBeTypeOf('function')
-    again!()
-    other!()
   })
 })

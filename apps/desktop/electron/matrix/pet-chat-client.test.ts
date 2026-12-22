@@ -4,8 +4,6 @@ import { describe, expect, it, vi } from 'vitest'
 
 import {
   MatrixPetChatAuthenticationError,
-  parsePetChatHistoryIpcInput,
-  parsePetChatIpcInput,
   requestMatrixPetChat,
   requestMatrixPetChatHistory
 } from './pet-chat-client'
@@ -113,22 +111,5 @@ describe('pet chat client', () => {
     await expect(
       requestMatrixPetChat(resource, grant, request, signal, { fetchImpl: fetchImpl as never })
     ).rejects.toThrow('invalid_pet_chat')
-  })
-})
-
-describe('pet chat IPC input', () => {
-  it('accepts exactly the contract request and rejects forbidden or extra fields', () => {
-    expect(parsePetChatIpcInput(request)).toEqual(request)
-    expect(parsePetChatIpcInput(fixture('request-forbidden-field.json'))).toBeUndefined()
-    expect(parsePetChatIpcInput({ ...request, extra: true })).toBeUndefined()
-    expect(parsePetChatIpcInput(fixture('request-empty-message.json'))).toBeUndefined()
-  })
-
-  it('accepts only a closed ref for history', () => {
-    expect(parsePetChatHistoryIpcInput(fixture('history.request.json'))).toEqual({
-      ref: { kind: 'personal', pet_id: '00000000-0000-4000-8000-25c26055aeb6' }
-    })
-    expect(parsePetChatHistoryIpcInput({ ref: { kind: 'bundled', slug: 'rex' } })).toBeUndefined()
-    expect(parsePetChatHistoryIpcInput({ ref: request.ref, room_id: '!room' })).toBeUndefined()
   })
 })

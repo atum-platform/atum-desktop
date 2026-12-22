@@ -98,7 +98,6 @@ import type { MatrixHermesActivitySnapshot } from './matrix-hermes-activity'
 import type { MatrixInviteLinkBridge } from './matrix-invite-link'
 import type { MatrixInvitePrivacy, MatrixInvitePrivacyMode } from './matrix-invite-privacy'
 import type { MatrixLinkPreviewBridge } from './matrix-link-preview'
-import type { MatrixMacSourcesBridge } from './matrix-mac-sources'
 import type { MatrixAgentMcpBridge } from './matrix-mcp-settings'
 import type { MatrixMessageLinkBridge } from './matrix-message-link'
 import type { MatrixModelChoice } from './matrix-model-choice'
@@ -2283,7 +2282,6 @@ export type MatrixSdkCommand =
   | { kind: 'createAppGroup'; name: string; app: string }
   /** `agentIds`: every one of the owner's assistants, none of whom is invited this way. */
   | { kind: 'inviteHuman'; roomId: string; userId: string; agentId?: string; agentIds?: string[] }
-  | { kind: 'readWorkHistory'; boundaryOnly?: boolean; roomId: string; before: string; after: string | null; floor: string | null }
   | { kind: 'readInvocation'; roomId: string; eventId: string; includeAttachment?: boolean }
   /** `anyMember`: a group turn's quote may be anyone's message there (marked as theirs). */
   | { kind: 'readReplyQuote'; roomId: string; eventId: string; ownerId: string; agentId: string; anyMember?: true }
@@ -2515,8 +2513,6 @@ export interface MatrixUiBridge {
   permissions?: MatrixPermissionsBridge
   /** Native Hermes reaching this Mac (Remote Login + tunnel) and the Touch ID before a command approval. */
   nativeMac?: MatrixNativeMacBridge
-  /** Per-account live source switches; every read remains main/tool-handler enforced. */
-  macSources?: MatrixMacSourcesBridge
   /** Native macOS Apple PIM (`atum.apple-mac/1`) switches, non-prompting status, permissions, and Settings links. */
   appleMac?: MatrixAppleMacBridge
   /** Current-assistant descriptor projection; main owns both account and assistant selection. */
@@ -2647,7 +2643,6 @@ export interface MatrixUiBridge {
   listenHermes(roomId: string, locale?: string): Promise<void>
   setContinuousListening(roomId: string, enabled: boolean, locale?: string): Promise<void>
   stopListeningHermes(roomId?: string): Promise<void>
-  invokeHermes(roomId: string, eventId: string, locale?: string): Promise<MatrixInvocationResult>
   sendAssistant(
     roomId: string,
     body: string,
@@ -2655,15 +2650,6 @@ export interface MatrixUiBridge {
     transactionId?: string,
     replyTo?: string
   ): Promise<{ eventId: string; result: MatrixInvocationResult }>
-  recoverHermes(roomId: string, eventId: string): Promise<MatrixRecoveredResult>
-  /** Local path: main accepts the text and returns at once; the turn shows in the snapshot.
-   * `reply`: the message it answers, whose words go to the assistant as context. */
-  sendTurn(roomId: string, body: string, reply?: MatrixTurnReply): Promise<{ turnId: string }>
-  /** A new turn with the same text; the old one is retired and never runs again. */
-  retryTurn(turnId: string): Promise<{ turnId: string }>
-  /** A handed-off question, answered on this Mac instead; `always` keeps this agent's typed
-   * messages on this Mac from now on. */
-  answerTurnHere?(turnId: string, always?: boolean): Promise<{ turnId: string }>
   /** S1: this Mac's device service, and moving an agent to the cloud (MatrixCloudAgentRequest). */
   cloudAgent?(request: { action: 'status' }): Promise<MatrixCloudAgentStatus>
   cloudAgent?(request: { action: 'serviceStatus'; principal: string }): Promise<MatrixAgentServiceStatus>

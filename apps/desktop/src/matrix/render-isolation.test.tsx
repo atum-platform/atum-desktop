@@ -105,8 +105,6 @@ function createTestBridge(initialSnapshot: MatrixSnapshot) {
     signIn: vi.fn(async () => {}),
     signOut: vi.fn(async () => {}),
     connectHermes: vi.fn(async () => {}),
-    sendTurn: vi.fn(async () => ({ turnId: 'turn-1' })),
-    retryTurn: vi.fn(async () => ({ turnId: 'turn-1' })),
     cancelTurn: vi.fn(async () => {}),
     setupAssistant: vi.fn(async () => ({ state: 'ready' as const })),
     openTopUp: vi.fn(async () => {}),

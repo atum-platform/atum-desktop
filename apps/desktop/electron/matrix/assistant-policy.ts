@@ -1,5 +1,5 @@
 import { AGENT_ONE_CONVERSATION } from '../../shared/agent-conversation/enabled'
-import type { MatrixCommand, MatrixIdentity, MatrixMessage, MatrixRoom, MatrixSdkCommand } from '../../shared/matrix'
+import type { MatrixCommand, MatrixIdentity, MatrixRoom, MatrixSdkCommand } from '../../shared/matrix'
 import {
   companyPrivateCosMarked,
   isAgentCreatedAssistantInvitation,
@@ -274,90 +274,4 @@ export function assistantRoomInvalidated(
             : isAssistantRoom(room, ownerId, agentId))
       )
   )
-}
-
-/**
- * Running one of the person's messages in place (`invokeHermes`, the transcript's Retry on
- * the server path) is for their own message in their private chat with that agent, open on
- * screen, settled and readable, not a local-path turn and not answered yet. Returns the
- * closed code that refuses it, or null.
- *
- * This reads display state, so it can only refuse: the run itself re-reads the event and its
- * verified sender through the owner's SDK, checks the room again and claims the message once
- * on the ledger before anything executes (invocation.ts).
- */
-export function matrixExplicitInvocationRefusal(input: {
-  roomId: string
-  eventId: string
-  ownerUserId: string
-  agentUserId: string
-  selectedRoomId?: null | string
-  rooms: readonly MatrixRoom[]
-  messages: readonly MatrixMessage[]
-}): null | string {
-  const room = input.rooms.find(value => value.id === input.roomId)
-
-  if (!room || !isAssistantRoom(room, input.ownerUserId, input.agentUserId)) {
-    return 'matrix_private_assistant_room_required'
-  }
-
-  // The message is checked where it is shown: in the chat that is open.
-  if (input.selectedRoomId !== input.roomId) {
-    return 'matrix_not_ready'
-  }
-
-  const message = input.messages.find(value => value.id === input.eventId)
-
-  if (
-    !message ||
-    !message.own ||
-    message.sender !== input.ownerUserId ||
-    message.pending ||
-    message.failed ||
-    message.redacted ||
-    message.decryptionFailed ||
-    message.turn !== undefined
-  ) {
-    return 'matrix_invocation_untrusted'
-  }
-
-  // Answered: the agent's reply names it, as the transcript reads it. A notice is not an
-  // answer (the agent saying it held this message): it can still run in place.
-  if (
-    input.messages.some(
-      value => !value.own && !value.notice && (value.replyTo === input.eventId || value.resultFor === input.eventId)
-    )
-  ) {
-    return 'matrix_invocation_answered'
-  }
-
-  return null
-}
-
-/**
- * One run in place per message at a time. A second request for a message whose run is still
- * going is refused, never queued behind it: queued, it would ask for the run's confirmation a
- * second time once the first finished.
- */
-export class MatrixInvocationFlights {
-  private readonly running = new Set<string>()
-
-  /** Holds the message until the returned release is called; null while it is already held. */
-  take(roomId: string, eventId: string): (() => void) | null {
-    const key = JSON.stringify([roomId, eventId])
-
-    if (this.running.has(key)) {
-      return null
-    }
-
-    this.running.add(key)
-    let held = true
-
-    return () => {
-      if (held) {
-        held = false
-        this.running.delete(key)
-      }
-    }
-  }
 }

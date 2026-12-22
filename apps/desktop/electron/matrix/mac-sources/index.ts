@@ -1,7 +1,6 @@
 export * from './browser-history'
 export * from './consent'
 export * from './contract'
-export * from './ipc'
 export * from './location'
 export * from './messages'
 export * from './permissions'

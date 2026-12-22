@@ -4,10 +4,8 @@ import type { MatrixPetDiagnostic } from './matrix-pet-diagnostic'
 import type { MatrixStoreOffer } from './matrix-store'
 import type { PetInfo } from './pet'
 import type {
-  AtumPetChatHistoryResult,
   AtumPetChatLocale,
-  AtumPetChatRef,
-  AtumPetChatResult
+  AtumPetChatRef
 } from './pet-chat/atum-pet-chat'
 
 export const MATRIX_BUNDLED_PETS = ['gigi', 'cookie', 'bailey', 'mochi'] as const
@@ -153,10 +151,6 @@ export interface MatrixPetBridge {
   retryPending(target: MatrixPetTarget): Promise<MatrixPetView>
   discardPending(target: MatrixPetTarget): Promise<void>
   cancel(operationId: string): Promise<void>
-  /** Pet-scoped companion chat; never an agent room send. Optional for older
-   * builds and fixtures that predate the companion route. */
-  chat?(input: MatrixPetChatInput): Promise<AtumPetChatResult>
-  chatHistory?(ref: AtumPetChatRef): Promise<AtumPetChatHistoryResult>
   onHatchProgress(listener: (progress: MatrixPetHatchProgress) => void): () => void
   /** One closed diagnostics line for main.log (`matrix-pet-diagnostic.ts`); fire and forget. */
   diagnostic?(line: MatrixPetDiagnostic): void

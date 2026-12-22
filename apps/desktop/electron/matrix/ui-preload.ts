@@ -45,7 +45,6 @@ import { MATRIX_FOLDER_ACCESS_IPC } from '../../shared/matrix-folder-access'
 import { MATRIX_GOOGLE_CONNECTION_IPC, MATRIX_GOOGLE_WRITE_IPC } from '../../shared/matrix-google-connections'
 import { MATRIX_INVITE_LINK_IPC } from '../../shared/matrix-invite-link'
 import { MATRIX_LINK_PREVIEW_IPC } from '../../shared/matrix-link-preview'
-import { MATRIX_MAC_SOURCES_IPC } from '../../shared/matrix-mac-sources'
 import { MATRIX_MESSAGE_LINK_IPC, type MatrixMessageLinkTarget } from '../../shared/matrix-message-link'
 import { MATRIX_NATIVE_APPS } from '../../shared/matrix-native-apps'
 import { MATRIX_NATIVE_MAC_IPC } from '../../shared/matrix-native-mac'
@@ -885,10 +884,6 @@ const bridge: MatrixUiBridge = {
     ssh: action => ipcRenderer.invoke(MATRIX_NATIVE_MAC_IPC.ssh, action),
     confirmCommand: command => ipcRenderer.invoke(MATRIX_NATIVE_MAC_IPC.confirmCommand, command)
   },
-  macSources: {
-    read: () => ipcRenderer.invoke(MATRIX_MAC_SOURCES_IPC.read),
-    set: (source, enabled) => ipcRenderer.invoke(MATRIX_MAC_SOURCES_IPC.set, source, enabled)
-  },
   appleMac: {
     appleMacStatus: () => ipcRenderer.invoke(MATRIX_APPLE_MAC_IPC.status),
     appleMacSetSourceEnabled: (source, enabled, options) =>
@@ -1005,8 +1000,6 @@ const bridge: MatrixUiBridge = {
     retryPending: target => ipcRenderer.invoke(channel.ui, { kind: 'petRetryPending', target }),
     discardPending: target => ipcRenderer.invoke(channel.ui, { kind: 'petDiscardPending', target }),
     cancel: operationId => ipcRenderer.invoke(channel.ui, { kind: 'petCancel', operationId }),
-    chat: input => ipcRenderer.invoke(channel.ui, { kind: 'petChat', input }),
-    chatHistory: ref => ipcRenderer.invoke(channel.ui, { kind: 'petChatHistory', input: { ref } }),
     onHatchProgress: listener => {
       const receive = (_event: Electron.IpcRendererEvent, progress: unknown) => listener(progress as never)
       ipcRenderer.on('matrix:pet:hatch-progress', receive)
@@ -1216,8 +1209,6 @@ const bridge: MatrixUiBridge = {
   setContinuousListening: (roomId, enabled, locale) =>
     ipcRenderer.invoke(channel.ui, { kind: 'setContinuousListening', roomId, enabled, locale }),
   stopListeningHermes: roomId => ipcRenderer.invoke(channel.ui, { kind: 'stopListeningHermes', roomId }),
-  invokeHermes: (roomId, eventId, locale) =>
-    ipcRenderer.invoke(channel.ui, { kind: 'invokeHermes', roomId, eventId, locale }),
   sendAssistant: (roomId, body, locale, transactionId, replyTo) =>
     ipcRenderer.invoke(channel.ui, {
       kind: 'sendAssistant',
@@ -1227,12 +1218,6 @@ const bridge: MatrixUiBridge = {
       ...(replyTo !== undefined ? { replyTo } : {}),
       ...(transactionId ? { transactionId } : {})
     }),
-  recoverHermes: (roomId, eventId) => ipcRenderer.invoke(channel.ui, { kind: 'recoverHermes', roomId, eventId }),
-  sendTurn: (roomId, body, reply) =>
-    ipcRenderer.invoke(channel.ui, { kind: 'sendTurn', roomId, body, ...(reply ? { reply } : {}) }),
-  retryTurn: turnId => ipcRenderer.invoke(channel.ui, { kind: 'retryTurn', turnId }),
-  answerTurnHere: (turnId, always) =>
-    ipcRenderer.invoke(channel.ui, { kind: 'answerTurnHere', turnId, always: always === true }),
   // S1: this Mac's device service and moving an agent to the cloud (main asks the owner natively).
   cloudAgent: (request: MatrixCloudAgentRequest) =>
     ipcRenderer.invoke(channel.ui, {
