@@ -312,6 +312,10 @@ export async function createConversation(
     invite: string[]
     direct?: boolean
     appPair?: boolean
+    /** Correlate an early m.room.create with its own bot DM request, before initial state syncs. */
+    botDmCreateId?: string
+    /** Trusted lifecycle bootstrap only: when the agent creates the room, its
+     * owner must receive room-administration power in the create transaction. */
     ownerAdmin?: string
     initialState?: Array<{ type: string; state_key: string; content: Record<string, unknown> }>
   },
@@ -338,6 +342,7 @@ export async function createConversation(
     invite,
     is_direct: input.direct === true,
     preset: Preset.PrivateChat,
+    ...(kind === 'app_bot' && input.botDmCreateId ? { creation_content: { [APP_BOT_DM_MARKER]: input.botDmCreateId } } : {}),
     ...(assistant ? { creation_content: { type: MATRIX_ASSISTANT_ROOM_TYPE } } : {}),
     ...(input.ownerAdmin ? { power_level_content_override: { users: { [client.getUserId()!]: 100, [input.ownerAdmin]: 100 } } } : {}),
     ...(appGroup ? { creation_content: { type: MATRIX_APP_GROUP_TYPE, [MATRIX_APP_GROUP_BINDING]: { app: appGroup } } } : {}),

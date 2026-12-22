@@ -189,12 +189,14 @@ describe('Matrix UI preload app-bot intake', () => {
     const apps = bridge().apps!
 
     await apps.connection(appId, 'disconnect', { expect: expect_ })
+    await apps.connection(appId, 'confirm', { expect: expect_, panelFlowId: 'first' })
     await apps.botRevoke(appId, expect_)
     await apps.botRevoke(appId)
     await apps.connectionStatus!(appId)
 
     expect(electron.invoke.mock.calls).toEqual([
       ['matrix:ui', { kind: 'appConnection', appId, action: 'disconnect', expect: expect_ }],
+      ['matrix:ui', { kind: 'appConnection', appId, action: 'confirm', expect: expect_, panelFlowId: 'first' }],
       ['matrix:ui', { kind: 'appBotRevoke', appId, expect: expect_ }],
       ['matrix:ui', { kind: 'appBotRevoke', appId }],
       ['matrix:ui', { kind: 'appConnectionStatus', appId }]

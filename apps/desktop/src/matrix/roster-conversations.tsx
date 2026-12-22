@@ -259,8 +259,12 @@ function MatrixAppBotRow({ app, disabled, locale, now, onInfo, onOpen, pending, 
   const shown = room && !room.appBot?.hidden ? room : undefined
   const badge = shown && shown.membership !== 'invite' ? matrixRosterBadge(matrixRoomCounts(shown)) : null
   const latest = shown ? matrixRosterPreview(shown, roster, chat.messageDeleted) : undefined
+  // A bot that is not up says so; otherwise its chat's latest message, else what the app is for
+  // (its catalog subtitle), so a chat nobody has written in yet still says something.
   const state = app.bot.state === 'active' ? undefined : appChatCopy(locale).botRowState[app.bot.state]
-  const preview = pending ?? (searchHandle ? `@${searchHandle.replace(/^@/u, '')}` : state ?? latest)
+  const chatLine = state ?? latest
+  const subtitle = appLocalizedCopy(app.subtitle, locale).trim() || undefined
+  const preview = pending ?? (searchHandle ? `@${searchHandle.replace(/^@/u, '')}` : chatLine ?? subtitle)
   const showTyping = Boolean(typing && !pending && !searchHandle && !state)
   const typingId = showTyping ? `${ids}-typing` : undefined
   const previewId = !showTyping && preview ? `${ids}-preview` : undefined
@@ -279,6 +283,7 @@ function MatrixAppBotRow({ app, disabled, locale, now, onInfo, onOpen, pending, 
             ? <MatrixMemberAvatar accent={app.accent} avatarMxc={room.peerAvatarMxc} className={AVATAR} face="app" id={app.bot.user_id} name={app.bot.display_name} presence={false} />
             : <AppCatalogAvatar app={app} className={AVATAR} locale={locale} />}
           <RosterLines adornment={tier ? <VerifiedMark subject="app" tier={tier} /> : undefined}
+            // Only the latest message has a time: never the subtitle, the bot's state or a handle.
             at={latest && preview === latest ? shown?.preview?.at : undefined} badge={badge} badgeId={badgeId}
             muted={shown?.muted} now={now} preview={preview} previewId={previewId} title={app.bot.display_name}
             typingIndicator={showTyping ? <RosterTypingIndicator className="shrink-0" id={typingId} label={chat.typingOne(app.bot.display_name)} /> : undefined} />
@@ -290,19 +295,61 @@ function MatrixAppBotRow({ app, disabled, locale, now, onInfo, onOpen, pending, 
 
 const appBotReadableRoom = (room: MatrixRoom | undefined) => room && room.membership === 'join' && !room.appBot?.hidden ? room : undefined
 
-export function appBotDirectRoom(app: AppDescriptor, room: MatrixRoom | undefined, rooms: readonly MatrixRoom[], ownerId: string | undefined): MatrixRoom | undefined {
+/**
+ * The bot chat its row opens directly, like any chat row: a select, no "Opening chat…" and no
+ * round trip through main (`openAppBotChat`). It is just the person's Matrix DM with the bot, so
+ * when that room is already the one the bot's open would reuse (`chooseAppBotDm`'s `reused`
+ * answer: the account's pointer names it, it is joined, plain and in sight, the bot is still in it
+ * and nobody else is, and no other chat with the bot could be preferred), opening it needs nothing
+ * main's open would do. Anything else (no room yet, a deleted or encrypted one, another chat with
+ * the bot) goes through the bot's open, which finds, repairs or makes the room. So does a chat whose
+ * disclosure is not accepted, except a Bot API app's: its chat is an ordinary Matrix DM that asks for
+ * no agreement before it opens (`appBotSetupMounted`), so its consent stays `required` for good.
+ * Display hints only: main still checks the bot before every send.
+ */
+export function appBotDirectRoom(
+  app: AppDescriptor,
+  room: MatrixRoom | undefined,
+  rooms: readonly MatrixRoom[],
+  ownerId: string | undefined
+): MatrixRoom | undefined {
   const bot = app.bot
-  if (!bot || !ownerId || bot.consent !== 'accepted' || !room || !room.appBot?.current || !room.appBot.pointer ||
-    !isAppBotRoom(room, app) || room.appBot.hidden || room.membership !== 'join' || room.encrypted !== false || room.encryptionPending) {
+
+  if (
+    !bot ||
+    !ownerId ||
+    (bot.transport_mode !== 'bot_api' && bot.consent !== 'accepted') ||
+    !room ||
+    !room.appBot?.current ||
+    !room.appBot.pointer ||
+    !isAppBotRoom(room, app) ||
+    room.appBot.hidden ||
+    room.membership !== 'join' ||
+    room.membersPartial ||
+    room.encrypted !== false ||
+    room.encryptionPending
+  ) {
     return undefined
   }
-  const present = room.participants?.filter(m => m.membership === 'join' || m.membership === 'invite')
-  if (!present?.some(m => m.userId === bot.user_id) || !present.every(m => m.userId === ownerId || m.userId === bot.user_id)) { return undefined }
-  const rival = rooms.some(other =>
-    other.id !== room.id &&
-    (other.appBot?.botUserId === bot.user_id || (other.membership === 'invite' && other.inviterId === bot.user_id) ||
-      Boolean(other.participants?.some(m => m.userId === bot.user_id))) &&
-    (other.membership === 'invite' || (other.membership === 'join' && other.encrypted === false))
+
+  const present = room.participants?.filter(member => member.membership === 'join' || member.membership === 'invite')
+
+  if (
+    present?.length !== 2 ||
+    !present.some(member => member.userId === ownerId && member.membership === 'join') ||
+    !present.some(member => member.userId === bot.user_id) ||
+    !present.every(member => member.userId === ownerId || member.userId === bot.user_id)
+  ) {
+    return undefined
+  }
+
+  const rival = rooms.some(
+    other =>
+      other.id !== room.id &&
+      (other.appBot?.botUserId === bot.user_id ||
+        (other.membership === 'invite' && other.inviterId === bot.user_id) ||
+        Boolean(other.participants?.some(member => member.userId === bot.user_id))) &&
+      (other.membership === 'invite' || (other.membership === 'join' && other.encrypted === false))
   )
   return rival ? undefined : room
 }

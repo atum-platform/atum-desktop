@@ -13,6 +13,7 @@ export interface WorkspaceSurfaceTab {
   title: string
   icon: ReactNode
   indicator?: ReactNode
+  /** Always first and always in sight, at the left of the strip, with no ×: the panel's own root. */
   pinned?: boolean
 }
 
@@ -35,7 +36,6 @@ export function AtumWorkspaceSurface({
   fullFrame = false,
   motionPhase = 'open',
   onMotionEnd,
-  bare = false,
   minWidth,
   preferredWidth,
   fitWidth,
@@ -58,8 +58,6 @@ export function AtumWorkspaceSurface({
   fullFrame?: boolean
   motionPhase?: 'entering' | 'open' | 'exiting'
   onMotionEnd?(): void
-  /** The sole tab draws the column's host row itself (its own controls); no tab strip. */
-  bare?: boolean
   /** A px floor for the split column (the chat still keeps the percent ceiling). */
   minWidth?: number
   /** A remembered px width for the split column, applied while it fits. */
@@ -121,11 +119,11 @@ export function AtumWorkspaceSurface({
   }, [active, onCloseTab])
 
   useLayoutEffect(() => {
-    if (!hidden && !bare) {
+    if (!hidden) {
       tablistRef.current?.querySelector('[role="tab"][aria-selected="true"]')?.parentElement
         ?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
     }
-  }, [activeId, hidden, bare])
+  }, [activeId, hidden])
 
   const onTabsKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
     const tabs = Array.from(tablistRef.current?.querySelectorAll<HTMLButtonElement>('[role="tab"]') ?? [])
@@ -233,6 +231,56 @@ export function AtumWorkspaceSurface({
     resizeCleanup.current = onUp
   }
 
+  const pinned = tabs.filter(tab => tab.pinned)
+
+  const drawTab = (tab: WorkspaceSurfaceTab) => {
+    const title = tab.title
+    const selected = tab.id === active?.id
+
+    return (
+      <div
+        className={cn(
+          'flex h-[1.875rem] max-w-52 items-center rounded-[var(--atum-r-tab)] text-[0.8125rem] [-webkit-app-region:no-drag]',
+          // A pinned root gives way before it pushes the others out of a narrow panel.
+          tab.pinned ? 'min-w-0 shrink' : 'shrink-0',
+          selected
+            ? 'atum-tab-active font-medium text-(--atum-ink)'
+            : 'text-(--atum-ink-muted) hover:bg-(--atum-sunk)'
+        )}
+        key={tab.id}
+      >
+        <button
+          aria-controls={panelId}
+          aria-selected={selected}
+          className={cn(
+            'flex h-full min-w-0 items-center gap-2 ps-3',
+            selected && !tab.pinned ? 'pe-1' : 'pe-3'
+          )}
+          onClick={() => onActivate(tab.id)}
+          role="tab"
+          type="button"
+        >
+          {tab.icon}
+          <span className="truncate">{title}</span>
+          {tab.indicator}
+        </button>
+        {selected && !tab.pinned && (
+          <Tip label={`${t.atum.workspace.close}: ${title}`}>
+            <button
+              aria-label={`${t.atum.workspace.close}: ${title}`}
+              className="me-2 grid size-4 shrink-0 place-items-center rounded-full text-(--atum-ink-faint) hover:text-(--atum-ink)"
+              data-icon-only
+              onClick={() => onCloseTab(tab.id)}
+              type="button"
+            >
+              <X className="size-3" />
+            </button>
+          </Tip>
+        )}
+      </div>
+    )
+  }
+
   return (
     <>
       <aside
@@ -288,7 +336,7 @@ export function AtumWorkspaceSurface({
             is the leftmost column, so the window controls lead it. The right
             padding reserves the native window-control overlay on Windows and
             Linux — this column is always the rightmost while it shows. */}
-        {!bare && <div
+        <div
           className="flex h-(--atum-l-header) shrink-0 items-center gap-1.5 ps-3 pe-[max(0.625rem,var(--titlebar-tools-right,0.625rem))] [-webkit-app-region:drag]"
           data-atum-workspace-tabbar
           data-local-keybinds={`${tabs.length ? 'ctrl+w mod+w ' : ''}${onAdd ? 'ctrl+t mod+t' : ''}`.trim()}
@@ -303,53 +351,18 @@ export function AtumWorkspaceSurface({
             ref={tablistRef}
             role="tablist"
           >
-            {/* Only tabs scroll. Keep New beside the last tab until they fill the available width. */}
+            {/* A pinned root stands outside the scroller: however many tabs are open, it stays at the left. */}
+            {pinned.length > 0 && (
+              <div
+                className={cn('flex shrink-0 items-center gap-1.5', pinned.length < tabs.length ? 'max-w-[50%]' : 'max-w-full')}
+                data-atum-workspace-pinned
+              >
+                {pinned.map(drawTab)}
+              </div>
+            )}
+            {/* Only the other tabs scroll. Keep New beside the last tab until they fill the available width. */}
             <div className="flex min-w-0 items-center gap-1.5 overflow-x-auto [scrollbar-width:none]">
-            {tabs.map(tab => {
-              const title = tab.title
-              const selected = tab.id === active?.id
-
-              return (
-                <div
-                  className={cn(
-                    'flex h-[1.875rem] max-w-52 shrink-0 items-center rounded-[var(--atum-r-tab)] text-[0.8125rem] [-webkit-app-region:no-drag]',
-                    selected
-                      ? 'atum-tab-active font-medium text-(--atum-ink)'
-                      : 'text-(--atum-ink-muted) hover:bg-(--atum-sunk)'
-                  )}
-                  key={tab.id}
-                >
-                  <button
-                    aria-controls={panelId}
-                    aria-selected={selected}
-                    className={cn(
-                      'flex h-full min-w-0 items-center gap-2 ps-3',
-                      selected && !tab.pinned ? 'pe-1' : 'pe-3'
-                    )}
-                    onClick={() => onActivate(tab.id)}
-                    role="tab"
-                    type="button"
-                  >
-                    {tab.icon}
-                    <span className="truncate">{title}</span>
-                    {tab.indicator}
-                  </button>
-                  {selected && !tab.pinned && (
-                    <Tip label={`${t.atum.workspace.close}: ${title}`}>
-                      <button
-                        aria-label={`${t.atum.workspace.close}: ${title}`}
-                        className="me-2 grid size-4 shrink-0 place-items-center rounded-full text-(--atum-ink-faint) hover:text-(--atum-ink)"
-                        data-icon-only
-                        onClick={() => onCloseTab(tab.id)}
-                        type="button"
-                      >
-                        <X className="size-3" />
-                      </button>
-                    </Tip>
-                  )}
-                </div>
-              )
-            })}
+            {tabs.filter(tab => !tab.pinned).map(drawTab)}
             </div>
             {onAdd && (
               <Tip label={t.atum.workspace.launcherAdd}>
@@ -400,7 +413,7 @@ export function AtumWorkspaceSurface({
             </Tip>
           </div>
           </TipSide>
-        </div>}
+        </div>
         <div className="min-h-0 flex-1 overflow-hidden" id={panelId} role={active ? 'tabpanel' : 'region'}>
           {children}
         </div>

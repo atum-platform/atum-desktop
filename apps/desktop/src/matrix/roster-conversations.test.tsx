@@ -2612,6 +2612,59 @@ describe('an official bot in the roster', () => {
     bindMatrixAppFacesFromSnapshot({ rooms: [] })
   })
 
+  describe('the line under its name', () => {
+    const subtitle = { en: 'Readings for your day', vi: 'Lá số cho ngày của bạn' }
+    const withSubtitle = (change: Partial<AppDescriptor> = {}) => moonSnapshotWith({ subtitle, ...change })
+    const line = () => moonRow()!.querySelector('[data-roster-preview]')?.textContent ?? null
+    // The fixture message is from 1970, so its row draws a short date (in any time zone).
+    const date = /\d+\/\d+\/\d+/u
+
+    it('says what the app is for, with no time, while nobody has written in its chat', () => {
+      // The chat was active (`lastActiveAt`), but only a message has a time.
+      renderRoster(moonSnapshot(moonChat({ preview: undefined }), withSubtitle()))
+      expect(line()).toBe(subtitle.en)
+      expect(moonRow()!.textContent).not.toMatch(date)
+      cleanup()
+
+      renderRoster(moonSnapshot(null, withSubtitle()))
+      expect(line()).toBe(subtitle.en)
+      expect(moonRow()!.querySelector('button')!.textContent).toBe(`MMoon${subtitle.en}`)
+    })
+
+    it('says it in the person’s language', () => {
+      renderRoster(moonSnapshot(null, withSubtitle()), { locale: 'vi' })
+      expect(line()).toBe(subtitle.vi)
+    })
+
+    it('gives way to the latest message, which keeps its time', () => {
+      renderRoster(moonSnapshot(moonChat(), withSubtitle()))
+      expect(line()).toBe('Your reading is ready')
+      expect(moonRow()!.textContent).toMatch(date)
+    })
+
+    it('gives way to the bot’s own state', () => {
+      renderRoster(moonSnapshot(null, withSubtitle({ bot: { ...moonApp.bot!, state: 'paused' } })))
+      expect(line()).toBe(appChatCopy('en').botRowState.paused)
+    })
+
+    it('gives way to the handle in search and to the words while its chat opens', () => {
+      renderRoster(moonSnapshot(null, withSubtitle()), { query: 'moon_bot' })
+      expect(line()).toBe('@moon_bot')
+      cleanup()
+
+      renderRoster(moonSnapshot(null, withSubtitle()), { opening: moonApp.app_id })
+      expect(line()).toBe(matrixAppCopy.en.openingChat)
+    })
+
+    it.each([
+      ['no subtitle', null],
+      ['an empty one', { en: '  ' }]
+    ])('draws no line for an app with %s', (_case, empty) => {
+      renderRoster(moonSnapshot(null, moonSnapshotWith({ subtitle: empty })))
+      expect(line()).toBeNull()
+    })
+  })
+
   it('keeps the row, without the deleted chat’s message or count, after Delete chat', () => {
     renderRoster(moonSnapshot(moonChat({}, { hidden: true })))
 
@@ -2699,6 +2752,37 @@ describe('an official bot in the roster', () => {
     expect(onOpenApp).not.toHaveBeenCalled()
     expect(row.getAttribute('aria-busy')).toBeNull()
     expect(row.textContent).not.toContain(matrixAppCopy.en.openingChat)
+  })
+
+  it('selects a Bot API app’s chat directly without an accepted disclosure: that chat never asks for one', async () => {
+    const { command, onOpenApp } = renderRoster(
+      moonSnapshot(plainChat(), moonSnapshotWith({ bot: { ...moonApp.bot!, transport_mode: 'bot_api', consent: 'required' } }))
+    )
+
+    const row = screen.getByRole('button', { name: 'Moon' })
+    fireEvent.click(row)
+
+    await waitFor(() => expect(command).toHaveBeenCalledExactlyOnceWith({ kind: 'select', roomId: '!moon-chat:test' }))
+    expect(onOpenApp).not.toHaveBeenCalled()
+    expect(row.textContent).not.toContain(matrixAppCopy.en.openingChat)
+  })
+
+  it('keeps every other condition of the direct select for a Bot API app', () => {
+    const app = { ...moonApp, bot: { ...moonApp.bot!, transport_mode: 'bot_api' as const, consent: 'required' as const } }
+
+    for (const chat of [
+      plainChat({}, { current: undefined }),
+      plainChat({}, { pointer: undefined }),
+      plainChat({}, { hidden: true }),
+      plainChat({ encrypted: true }),
+      plainChat({ encryptionPending: true }),
+      plainChat({ membersPartial: true }),
+      plainChat({ participants: [{ userId: moonBot, membership: 'join' }] }),
+      plainChat({ membership: 'invite' }),
+      plainChat({ participants: [{ userId: owner, membership: 'join' }] })
+    ]) {
+      expect(appBotDirectRoom(app, chat, [chat], owner)).toBeUndefined()
+    }
   })
 
   it('opens through main when it has no chat yet', () => {

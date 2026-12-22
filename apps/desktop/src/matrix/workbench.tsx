@@ -1,5 +1,6 @@
 import { type ReactNode, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 
+import { AppCatalogAvatar } from '@/app/atum/app-catalog-presentation'
 import { AtumConsumerBrowser, type ConsumerBrowserTab, createConsumerBrowserTab } from '@/app/atum/consumer-browser'
 import { AtumPdfPane } from '@/app/atum/pdf-pane'
 import type { AtumShellFrameMotion } from '@/app/atum/shell-frame'
@@ -10,11 +11,13 @@ import { EmptyState } from '@/components/ui/empty-state'
 import { ErrorState, NoticeBand } from '@/components/ui/error-state'
 import { Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
+import { appSurfaceIcon } from '@/lib/atum-app-surface-icons'
 import { ATUM_DESTINATION_RAIL_WIDTH, ATUM_ROSTER_WIDTH, ATUM_SIDE_PANEL_DEFAULT_WIDTH } from '@/lib/atum-shell-geometry'
 import { ChevronLeft, Code, FileText, RefreshCw, Spinner, World } from '@/lib/icons'
 import { shikiLanguageForFilename } from '@/lib/markdown-code'
 import { phosphorIcon } from '@/lib/phosphor-icon'
 
+import { appLocalizedCopy } from '../../shared/app-catalog'
 import { isBotApiRoomForApp } from '../../shared/bot-api-room'
 import { browserUpdateUrl } from '../../shared/browser/update-restore'
 import type { MatrixDocumentPreview, MatrixSnapshot } from '../../shared/matrix'
@@ -28,6 +31,7 @@ import { MatrixAgentComputerPane } from './agent-screen/computer'
 import type { AgentScreenTransport } from './agent-screen/transport'
 import { agentScreenAskEvent } from './agent-screen/use-status'
 import { directAppBot } from './app-bots/direct-app'
+import { type AppPageTab, type AppPanelPages, closePageTab, openPageTab, reconcilePageTabs } from './app-bots/page-tabs'
 import { AppBotPanel } from './app-bots/panel'
 import { APP_PANEL_MIN_WIDTH, fitAppPanelWidth, MIN_CHAT_WIDTH_BESIDE_PANEL, readAppPanelWidth, saveAppPanelWidth } from './app-bots/panel-width'
 import type { AppBotRouteRequest } from './app-bots/route-request'
@@ -38,6 +42,7 @@ import { MatrixDocumentStatus, useDocumentCopy } from './document-link'
 import { formatDriveSize } from './drive'
 import { matrixDriveCopy } from './drive-copy'
 import { $matrixDrivePdfLease } from './drive-finder'
+import type { MatrixPanelContext } from './panel-context'
 import { roomAgentActivity, snapshotForRoom } from './room-agent'
 import { matrixRosterAgentName } from './roster-model'
 import { MatrixTerminalPane, useMatrixTerminalRead } from './terminal'
@@ -61,8 +66,11 @@ type MatrixWorkbenchSelection =
   | 'agent'
   | 'document'
   | 'drive'
+  /** An app room's pinned root tab; the new tab (`launcher`) while the room has no app. */
+  | 'home'
   | 'launcher'
   | 'screen'
+  | `app-page:${string}`
   | `browser:${string}`
   | `terminal:${string}`
 
@@ -74,6 +82,10 @@ export interface MatrixDrivePreviewRequest extends MatrixDriveRow {
 }
 
 interface MatrixWorkbenchTabState {
+  /** The app's own pages, open beside its root tab, for the app and version they were opened under. */
+  appPages?: { owner: string; tabs: readonly AppPageTab[] }
+  /** Bumped by every press on the app's root tab. */
+  appHomeSerial?: number
   browsers: ConsumerBrowserTab[]
   scope: string
   deskRequest?: number
@@ -189,7 +201,8 @@ export function MatrixWorkbench({
   onAskDrivePreview,
   onOpenDrive,
   onConversationFail,
-  onConversationBackground
+  onConversationBackground,
+  onPanelContext
 }: {
   snapshot: MatrixSnapshot
   hidden: boolean
@@ -243,6 +256,8 @@ export function MatrixWorkbench({
   onConversationFail?(cause?: unknown): void
   /** Opens the open chat's background picker (the chat header's own); absent where it cannot show. */
   onConversationBackground?(): void
+  /** The app page beside this very chat, for its composer; null once it is out of sight. */
+  onPanelContext?(context: MatrixPanelContext | null): void
 }) {
   const { locale, t } = useI18n()
   const copy = useDocumentCopy()
@@ -273,10 +288,10 @@ export function MatrixWorkbench({
       })
   )
 
-  // An agent's own 1:1 chat opens the panel on that agent's desk (plan P1); every other chat
-  // keeps the new tab as its home.
+  // An agent's own 1:1 chat opens the panel on that agent's desk (plan P1), and an app's on its own
+  // root tab; every other chat keeps the new tab as its home.
   const deskAgent = botApp ? undefined : matrixAgentDeskAgent(snapshot, room)
-  const home: MatrixWorkbenchSelection = deskAgent ? 'agent' : 'launcher'
+  const home: MatrixWorkbenchSelection = deskAgent ? 'agent' : 'home'
   const deskName = deskAgent ? matrixRosterAgentName(deskAgent, t.matrixShell.assistantName) : ''
   const computer = window.atumMatrix.agentComputer
   const [retainedScreenTransport, setRetainedScreenTransport] = useState<{
@@ -445,9 +460,19 @@ export function MatrixWorkbench({
 
   // Apply a request on the first render too. Focus effects must run with a visible card,
   // even when the panel first mounts with a linked document or another tab was selected.
+  const appOwner = botApp ? `${snapshot.petScope ?? ''}:${botApp.app_id}:${botApp.app_version_id}` : null
+  const appPages = useMemo(
+    () => (appOwner && scopedTabState.appPages?.owner === appOwner ? scopedTabState.appPages.tabs : []),
+    [appOwner, scopedTabState.appPages]
+  )
+  const selectedPageId = scopedTabState.selected.startsWith('app-page:')
+    ? scopedTabState.selected.slice('app-page:'.length)
+    : null
+
   const showDesk = Boolean(deskAgent && deskRequest && deskRequest !== scopedTabState.deskRequest)
-  const selected =
+  const resolved: MatrixWorkbenchSelection =
     showDesk ? 'agent' :
+    selectedPageId !== null && !appPages.some(tab => tab.route.id === selectedPageId) ? home :
     activeTerminalId && !terminalTabs.some(tab => tab.id === activeTerminalId) ? home :
     scopedTabState.selected === 'drive' && !hasDrivePreview
       ? home
@@ -461,12 +486,13 @@ export function MatrixWorkbench({
             ? home
             : scopedTabState.selected
 
-  const tabCount =
-    (tabOpen ? 1 : 0) + (hasDrivePreview ? 1 : 0) + (screenOpen ? 1 : 0) + browserTabs.length + terminalTabs.length
+  const selected: MatrixWorkbenchSelection = resolved === 'home' && !botApp ? 'launcher' : resolved
+  const activePageId = selected.startsWith('app-page:') ? selected.slice('app-page:'.length) : null
+  // The app's root tab and its pages are one panel, over the app's one native view.
+  const appSurface = Boolean(botApp) && (selected === 'home' || activePageId !== null)
 
-  // The app panel alone in the workbench draws the column's single host row itself. Beside any
-  // other tab (a document, a browser, a terminal) the tab strip stays and keeps the app's tab.
-  const appPanelSole = Boolean(botApp) && selected === 'launcher' && tabCount === 0
+  const tabCount =
+    (tabOpen ? 1 : 0) + (hasDrivePreview ? 1 : 0) + (screenOpen ? 1 : 0) + appPages.length + browserTabs.length + terminalTabs.length
   const panelAppId = botApp?.app_id
   const [panelWidth, setPanelWidth] = useState<{ appId: string; width: number | null } | null>(null)
   const storedPanelWidth = useMemo(() => (panelAppId ? readAppPanelWidth(panelAppId) : null), [panelAppId])
@@ -481,6 +507,49 @@ export function MatrixWorkbench({
       setTabState(current => (current.scope === scope ? update(current) : current))
     },
     [scope]
+  )
+
+  const openAppPage = useCallback<AppPanelPages['open']>(
+    (route, purpose) => {
+      if (!appOwner) {
+        return
+      }
+
+      updateScopedTabState(current => ({
+        ...current,
+        appPages: {
+          owner: appOwner,
+          tabs: openPageTab(current.appPages?.owner === appOwner ? current.appPages.tabs : [], route, purpose)
+        },
+        selected: `app-page:${route.id}`
+      }))
+    },
+    [appOwner, updateScopedTabState]
+  )
+
+  const reconcileAppPages = useCallback<AppPanelPages['reconcile']>(
+    offer =>
+      updateScopedTabState(current => {
+        if (!current.appPages) {
+          return current
+        }
+
+        const tabs = current.appPages.owner === appOwner ? reconcilePageTabs(current.appPages.tabs, offer) : []
+
+        // A selected page that closed here leaves the root tab selected (`resolved`), never a
+        // page of the same name opened later.
+        return tabs === current.appPages.tabs
+          ? current
+          : {
+              ...current,
+              appPages: appOwner && tabs.length > 0 ? { owner: appOwner, tabs } : undefined,
+              selected:
+                current.selected.startsWith('app-page:') && !tabs.some(tab => current.selected === `app-page:${tab.route.id}`)
+                  ? 'home'
+                  : current.selected
+            }
+      }),
+    [appOwner, updateScopedTabState]
   )
 
   const recordRecent = useCallback(
@@ -656,7 +725,11 @@ export function MatrixWorkbench({
     appRouteRequestRef.current = appRouteRequest
 
     if (botApp) {
-      updateScopedTabState(current => ({ ...current, selected: 'launcher' }))
+      // The panel opens the page's own tab as soon as it holds the app's menu (it may have already,
+      // in this same pass); until then the app's root tab shows it is on its way.
+      updateScopedTabState(current =>
+        current.selected.startsWith('app-page:') ? current : { ...current, selected: 'home' }
+      )
     }
   }, [appRouteRequest, botApp, scope, updateScopedTabState])
 
@@ -793,15 +866,14 @@ export function MatrixWorkbench({
           ? 'drive'
           : selected === 'document' && tabOpen
           ? 'document'
-          : selected === 'launcher'
-            ? 'launcher'
+          : selected === 'launcher' || selected === 'home' || activePageId !== null
+            ? selected
             : activeTerminalId && selected.startsWith('terminal:')
               ? `terminal:${activeTerminalId}`
               : activeBrowserId
               ? `browser:${activeBrowserId}`
               : undefined
       }
-      bare={appPanelSole}
       drawer={compact}
       fitWidth={botApp ? fitAppPanelWidth : undefined}
       fullFrame={expanded}
@@ -811,7 +883,9 @@ export function MatrixWorkbench({
       onActivate={id =>
         updateScopedTabState(current => ({
           ...current,
-          selected: id === 'launcher' || id === 'agent' ? id : (id as MatrixWorkbenchSelection)
+          // The root tab always leads to the app's home, also from one of its own screens.
+          ...(id === 'home' ? { appHomeSerial: (current.appHomeSerial ?? 0) + 1 } : {}),
+          selected: id as MatrixWorkbenchSelection
         }))
       }
       onAdd={() => updateScopedTabState(current => ({ ...current, selected: 'launcher' }))}
@@ -823,8 +897,26 @@ export function MatrixWorkbench({
           return
         }
 
+        if (id.startsWith('app-page:')) {
+          updateScopedTabState(current => {
+            if (!current.appPages) {
+              return current
+            }
+
+            const { tabs, next } = closePageTab(current.appPages.tabs, id.slice('app-page:'.length))
+
+            return {
+              ...current,
+              appPages: tabs.length > 0 ? { ...current.appPages, tabs } : undefined,
+              selected: current.selected !== id ? current.selected : next === null ? 'home' : `app-page:${next}`
+            }
+          })
+
+          return
+        }
+
         if (id === 'launcher') {
-          if (tabCount === 0 && !deskAgent) {
+          if (tabCount === 0 && !deskAgent && !botApp) {
             closeWorkbench()
           } else {
             updateScopedTabState(current => ({
@@ -907,16 +999,26 @@ export function MatrixWorkbench({
               }
             ]
           : []),
-        // An app room's panel is its pinned root tab on the left: new browser/document tabs
-        // open to its right instead of pushing the app tab away. Close panel is its way out.
+        // An app room's panel is its pinned root tab on the left: its pages and new browser/document
+        // tabs open to its right instead of pushing the app tab away. Close panel is its way out.
         ...(botApp
           ? [
               {
-                id: 'launcher',
-                title: botApp.bot?.display_name ?? t.atum.workspace.launcherTab,
-                icon: <World aria-hidden className="size-3.5" />,
+                id: 'home',
+                title: botApp.bot?.display_name ?? appLocalizedCopy(botApp.name, locale, botApp.app),
+                icon: <AppCatalogAvatar app={botApp} className="size-5 text-[0.5625rem]" locale={locale} tile />,
                 pinned: true
-              }
+              },
+              // The app's own pages, each an ordinary tab right after it.
+              ...appPages.map(({ route }) => {
+                const Glyph = appSurfaceIcon(route.icon)
+
+                return {
+                  id: `app-page:${route.id}`,
+                  title: appLocalizedCopy(route.label, locale, route.id),
+                  icon: <Glyph aria-hidden className="size-3.5" />
+                }
+              })
             ]
           : []),
         // The agent's Computer, beside its own tab.
@@ -935,7 +1037,7 @@ export function MatrixWorkbench({
           title: tab.title,
           icon: <World aria-hidden className="size-3.5" />
         })),
-        ...(selected === 'launcher' && !botApp
+        ...(selected === 'launcher'
           ? [
               {
                 id: 'launcher',
@@ -1151,20 +1253,10 @@ export function MatrixWorkbench({
             tab={tab}
           />
         ))}
-        <div className={selected === 'launcher' ? 'h-full min-h-0' : 'hidden'} hidden={selected !== 'launcher'}>
-          {botApp ? <AppBotPanel
+        {botApp && <div className={appSurface ? 'h-full min-h-0' : 'hidden'} hidden={!appSurface}>
+          <AppBotPanel
             app={botApp}
             botApiRoom={botApiRoom}
-            chrome={
-              appPanelSole
-                ? {
-                    // Close is the way back here; no second "Back to chat" beside it.
-                    windowControls: compact || expanded ? windowControls : undefined,
-                    focus: compact ? undefined : { active: expanded, onChange: onExpand },
-                    onClose: closeWorkbench
-                  }
-                : undefined
-            }
             conversation={
               // The app chat's own room and handlers (slice 4): Pin, Notifications, Background.
               room && room.membership === 'join' && onConversationFail
@@ -1186,14 +1278,25 @@ export function MatrixWorkbench({
                   }
                 : undefined
             }
-            hidden={hidden || selected !== 'launcher'}
+            hidden={hidden || !appSurface}
             key={`${snapshot.petScope ?? ''}:${scope}:${botApp.app_version_id}`}
             obstructed={obstructed || (compact && motion.phase !== 'open')}
             onBackToChat={closeWorkbench}
+            onPanelContext={context => onPanelContext?.(context && { ...context, scope })}
             onRequestConsumed={onAppRouteRequestConsumed}
+            pages={{
+              tabs: appPages,
+              active: activePageId,
+              homeSerial: scopedTabState.appHomeSerial ?? 0,
+              open: openAppPage,
+              reconcile: reconcileAppPages
+            }}
             request={appRouteRequest?.scope === scope ? appRouteRequest : undefined}
             snapshot={snapshot}
-          /> : <MatrixWorkbenchLauncher
+          />
+        </div>}
+        {(!botApp || selected === 'launcher') && <div className={selected === 'launcher' ? 'h-full min-h-0' : 'hidden'} hidden={selected !== 'launcher'}>
+          <MatrixWorkbenchLauncher
             active={selected === 'launcher' && !hidden && !obstructed}
             browser={matrixBrowser}
             onDocumentChosen={() =>
@@ -1217,8 +1320,8 @@ export function MatrixWorkbench({
             }
             recents={recents}
             snapshot={snapshot}
-          />}
-        </div>
+          />
+        </div>}
       </div>
     </AtumWorkspaceSurface>
   )

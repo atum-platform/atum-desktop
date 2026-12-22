@@ -101,6 +101,7 @@ import { AGENT_ONE_CONVERSATION } from '../../shared/agent-conversation/enabled'
 import { AGENT_HOMES_CLOUD_ONLY } from '../../shared/agent-home-cloud-only'
 import { type AppDescriptor, appLocalizedCopy } from '../../shared/app-catalog'
 import type { MatrixAppHistoryEntry } from '../../shared/app-history'
+import { isPanelContextStart } from '../../shared/app-panel-context'
 import { BOT_API_MAX_PHOTOS, BOT_API_PHOTO_MIME_TYPES } from '../../shared/bot-api-protocol'
 import { isDirectAppBotRoom } from '../../shared/bot-api-room'
 import type { LookRoomAccountData } from '../../shared/look-pack'
@@ -220,6 +221,7 @@ import {
   parseAppBotOutcome,
   pollAppBotOutcome
 } from './app-bots/outcomes'
+import { MatrixPanelContextPill } from './app-bots/panel-context-pill'
 import { appPanelCramped } from './app-bots/panel-width'
 import type { AppBotRouteRequest } from './app-bots/route-request'
 import { AppBotSetupCard } from './app-bots/setup-card'
@@ -492,6 +494,17 @@ import {
 } from './navigation-history'
 import { MatrixNoReplyBanner, matrixUnansweredOwnerMessage } from './no-reply-banner'
 import { MatrixNotificationLevelMenu } from './notification-level-menu'
+import {
+  $panelContext,
+  $panelContextDismissed,
+  dismissPanelContext,
+  forgetPanelContextDismissal,
+  type MatrixPanelContext,
+  panelContextDraft,
+  panelContextIntent,
+  setPanelContext,
+  shownPanelContext
+} from './panel-context'
 import { MatrixPanelSearch, MatrixPanelSearchRow, MatrixScreenPreferencesButton } from './panel-search'
 import { MatrixPeerIdentityPanel } from './peer-identity-panel'
 import { directRoomWith } from './people'
@@ -3800,6 +3813,22 @@ const MatrixComposer = memo(function MatrixComposer({
 
   const hasSendableStaged = sendableStaged.length > 0
   const canAttach = !disabled && attachEligible && mode?.kind !== 'edit'
+
+  // The app page open beside this chat, while what the box would send is an ordinary new message.
+  const panelDraft = panelContextDraft(snapshot.identity?.userId, room.id)
+
+  const panelPage = shownPanelContext({
+    context: useStore($panelContext),
+    dismissed: useStore($panelContextDismissed),
+    draft: panelDraft,
+    scope: matrixWorkbenchScope(snapshot),
+    appId: composerApp?.app_id,
+    ordinary:
+      botApiRoom && Boolean(room.direct) && !threadRootId && !mode && !hasSendableStaged && !hasTaskFiles && !paused &&
+      !isPanelContextStart(draftText) &&
+      !disabledWhen(false) && !(directIntakeApp && !appReady) && !chatMemory.composerHold && !chatMemory.held
+  })
+
   const canAttachRef = useRef(canAttach)
   canAttachRef.current = canAttach
   const snapshotRef = useRef(snapshot)
@@ -3873,8 +3902,16 @@ const MatrixComposer = memo(function MatrixComposer({
       task = true,
       reply,
       botApiReply,
-      intent
-    }: { task?: boolean; reply?: MatrixMessage; botApiReply?: { appId: string; sourceEventId: string }; intent?: ChatMemorySendIntent } = {}
+      intent,
+      page
+    }: {
+      task?: boolean
+      reply?: MatrixMessage
+      botApiReply?: { appId: string; sourceEventId: string }
+      intent?: ChatMemorySendIntent
+      /** The panel page whose pill the person saw when they pressed Send. */
+      page?: MatrixPanelContext
+    } = {}
   ): Promise<boolean> => {
     // Files go only where the box takes them now: never to an app recipient, nor the whole room on its way
     // to one. They stay staged for when the conversation takes files again.
@@ -4316,6 +4353,10 @@ const MatrixComposer = memo(function MatrixComposer({
           ...(threadRootId ? { threadRootId } : {}),
           ...(mentions.length ? { mentions } : {}),
           ...(roomMention ? { roomMention: true } : {}),
+          // A new, plain, top-level message only: a repeated transaction keeps what it first carried.
+          ...(page && !reply && !threadRootId && !roomMention && !driveTask && !reuseTimedOutTxn && attachments.length === 0
+            ? { panelContext: panelContextIntent(page) }
+            : {}),
           transactionId
         })
 
@@ -4551,7 +4592,7 @@ const MatrixComposer = memo(function MatrixComposer({
 
   // The box's words (the runtime has already emptied it) and its staged files go out. The reply
   // bar goes once its message went out; a failure keeps it, and the words go back in the box.
-  const submitBox = async (typed: string, intent?: ChatMemorySendIntent) => {
+  const submitBox = async (typed: string, intent?: ChatMemorySendIntent, retry = false) => {
     const replying = mode?.kind === 'reply' ? mode.message : undefined
     const slash = teamSpaceBox && mode?.kind !== 'edit' && !hasSendableStaged ? parseTeamSpaceSlash(typed.trim()) : null
     setSlashNotice(null)
@@ -4608,7 +4649,10 @@ const MatrixComposer = memo(function MatrixComposer({
     // `//text` sends `/text` (Mattermost's escape).
     const body = slash?.kind === 'text' ? slash.body : typed
 
-    if (await sendMessage(body, staged, { reply: replying, intent })) {
+    const page = retry || intent || replying ? undefined : (panelPage ?? undefined)
+
+    if (await sendMessage(body, staged, { reply: replying, intent, page })) {
+      forgetPanelContextDismissal(panelDraft)
       clearDraftText()
       setMentionCursor(0)
       setSelectedHumanMentions(new Set())
@@ -4631,7 +4675,7 @@ const MatrixComposer = memo(function MatrixComposer({
 
     retryingRef.current = true
     composer.current?.setText('')
-    void submitBox(text)
+    void submitBox(text, undefined, true)
       .catch(() => {})
       .finally(() => {
         retryingRef.current = false
@@ -5124,6 +5168,16 @@ const MatrixComposer = memo(function MatrixComposer({
             onDismiss={appChips.dismiss}
             onTap={tapChatChip}
             starters={chipsStarters}
+          />
+        )}
+        {panelPage && (
+          <MatrixPanelContextPill
+            context={panelPage}
+            locale={locale}
+            onDismiss={() => {
+              dismissPanelContext(panelDraft)
+              focusInput()
+            }}
           />
         )}
         {voiceNote.state.kind !== 'idle' && (
@@ -12576,6 +12630,7 @@ function MatrixAccountView({
                 setWorkplaceActive(false)
                 setDriveActive(true)
               }}
+              onPanelContext={setPanelContext}
               onPercentChange={setWorkspacePercent}
               onScreenActiveChange={setScreenTabActive}
               onScreenRequestConsumed={serial => setScreenRequest(current => (current?.serial === serial ? undefined : current))}

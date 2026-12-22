@@ -44,6 +44,7 @@ import {
   appBotDirectSafe
 } from '../../../../packages/app-bot-audience'
 import { AGENT_ONE_CONVERSATION } from '../../shared/agent-conversation/enabled'
+import { APP_PANEL_CONTEXT_CONTENT_KEY, type AppPanelContextContent, isPanelContextStart, parseAppPanelContextContent } from '../../shared/app-panel-context'
 import { APP_UUID } from '../../shared/app-shortcuts'
 import { BOT_API_MATRIX_METADATA } from '../../shared/bot-api-protocol'
 import { DEFAULT_DESKTOP_LOCALE, desktopLocaleFor } from '../../shared/desktop-locale'
@@ -272,6 +273,7 @@ import {
   matrixUnreadLineAfterSync,
   reactToMatrixMessage,
   redactMatrixMessage,
+  sendMatrixPanelContextText,
   sendMatrixReply,
   sendMatrixText,
   sendMatrixTyping
@@ -476,6 +478,8 @@ async function uploadMatrixAttachment(
   }
 }
 
+/** How long a message waits to learn whether its panel context may go with it. */
+const PANEL_CONTEXT_ADMIT_MS = 3_000
 function appBotAction(value: unknown, bot: AppBotIdentity, code: unknown) {
   const guestAction = bot.guest && typeof code === 'string' ? GUEST_RECOVERY_ACTIONS[code] : undefined
   if (value === null) { return guestAction ? undefined : null }
@@ -541,9 +545,14 @@ export function appBotInviteSnapshot(
 
 async function appBotCurrentMembers(
   client: MatrixClient,
-  roomId: string
+  roomId: string,
+  requirePair = false
 ): Promise<Array<AppBotAudienceMember & { displayName?: string }>> {
   const current = await client.members(roomId)
+  // A malformed or redacted third row must not disappear in the projection below.
+  if (requirePair && current.chunk.length !== 2) {
+    throw new AppBotAudienceError(APP_BOT_AUDIENCE_CHANGED)
+  }
   return current.chunk
     .filter(member => typeof member.content.membership === 'string' && typeof member.state_key === 'string')
     .map(member => ({
@@ -673,6 +682,8 @@ export async function startMatrixSdk(
     { attempts: number; startedAt: number; lastError?: unknown; hadTransientRetry: boolean }
   >()
   const sendTransactionStartedAt = new Map<string, number>()
+  /** One scheduler attempt can include a second PUT after matrix-js-sdk refreshes its token. */
+  const panelWrites = new Map<string, { event: MatrixEvent; attempted: boolean }>()
   const sendTxnKey = (r?: string, t?: string) => (r && t ? `${r}\0${t}` : undefined)
   const registerSendStartedAt = (r: string | undefined, t: string | undefined, at: number) => {
     const k = sendTxnKey(r, t); if (k) { sendTransactionStartedAt.set(k, at) }
@@ -680,15 +691,19 @@ export async function startMatrixSdk(
   const clearSendStartedAt = (r: string | undefined, t: string | undefined) => {
     const k = sendTxnKey(r, t); if (k) { sendTransactionStartedAt.delete(k) }
   }
-  const resolveSendTimeoutMs = (url: URL): number => {
+  const sendKeyForUrl = (url: URL): string | undefined => {
     const match = /\/_matrix\/client\/[^/]+\/rooms\/([^/]+)\/(?:send|redact)\/[^/]+\/([^/]+)$/.exec(url.pathname)
-    if (!match) { return MATRIX_SEND_REQUEST_TIMEOUT_MS }
+    if (!match) { return undefined }
     try {
-      const startedAt = sendTransactionStartedAt.get(`${decodeURIComponent(match[1]!)}\0${decodeURIComponent(match[2]!)}`)
-      return startedAt === undefined ? MATRIX_SEND_REQUEST_TIMEOUT_MS : matrixSendAttemptTimeoutMs(Date.now() - startedAt)
+      return sendTxnKey(decodeURIComponent(match[1]!), decodeURIComponent(match[2]!))
     } catch {
-      return MATRIX_SEND_REQUEST_TIMEOUT_MS
+      return undefined
     }
+  }
+  const resolveSendTimeoutMs = (url: URL): number => {
+    const key = sendKeyForUrl(url)
+    const startedAt = key ? sendTransactionStartedAt.get(key) : undefined
+    return startedAt === undefined ? MATRIX_SEND_REQUEST_TIMEOUT_MS : matrixSendAttemptTimeoutMs(Date.now() - startedAt)
   }
 
   let resolveDeliveredId: (event: MatrixEvent) => string | undefined = () => undefined
@@ -738,6 +753,10 @@ export async function startMatrixSdk(
     const scheduler = new MatrixScheduler(
       (event, attempts, err) => {
         if (event && resolveDeliveredId(event)) { return 0 }
+        if (err instanceof AppBotAudienceError) {
+          // The chat is no longer only this bot's: the message stays unsent, for the person to decide.
+          return -1
+        }
         const online = typeof navigator === 'undefined' ? true : navigator.onLine !== false
         const prior = event ? sendRetryState.get(event) : undefined
         const delay = matrixSendRetryBackoff(attempts, err, {
@@ -797,18 +816,35 @@ export async function startMatrixSdk(
         if (matrixSendAttemptTimeoutMs(Date.now() - startedAt) <= 0) {
           throw new ConnectionError('fetch failed', new DOMException('matrix_send_budget_exhausted', 'TimeoutError'))
         }
+        const panelKey = carriesPanelContext(eventToSend)
+          ? sendTxnKey(eventToSend.getRoomId(), eventToSend.getTxnId())
+          : undefined
+
+        if (panelKey) {
+          // A queue wait or encryption can outlive the audience checked when the event was built.
+          if (eventToSend.status === EventStatus.QUEUED || eventToSend.isEncrypted() || entry?.attempts) {
+            await confirmPanelContextAudience(eventToSend)
+            const delivered = resolveDeliveredId(eventToSend)
+            if (delivered) { return { event_id: delivered } }
+          }
+
+          panelWrites.set(panelKey, { event: eventToSend, attempted: false })
+        }
         try {
           return await fn(eventToSend)
         } catch (err) {
           const deliveredId = resolveDeliveredId(eventToSend)
           if (deliveredId) { return { event_id: deliveredId } }
           throw err
+        } finally {
+          if (panelKey) {panelWrites.delete(panelKey)}
         }
       })
     }
     sendScheduler = scheduler
   }
 
+  const matrixFetch = boundedMatrixFetch(undefined, { canSend: canDispatchSend, sendTimeoutMs: resolveSendTimeoutMs })
   const client = createClient({
     ...configuration,
     timelineSupport: !appBotMode,
@@ -817,7 +853,21 @@ export async function startMatrixSdk(
     logger: quietLogger,
     cryptoCallbacks: recoveryKeys.callbacks,
     verificationMethods: ['m.sas.v1'],
-    fetchFn: boundedMatrixFetch(undefined, { canSend: canDispatchSend, sendTimeoutMs: resolveSendTimeoutMs }),
+    fetchFn: async (input, init) => {
+      if (panelWrites.size && init?.method === Method.Put) {
+        const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url)
+        const key = sendKeyForUrl(url)
+        const write = key && panelWrites.get(key)
+
+        if (write) {
+          // Token refresh retries bypass MatrixScheduler, even for encrypted messages.
+          if (write.attempted) {await confirmPanelContextAudience(write.event)}
+          write.attempted = true
+        }
+      }
+
+      return matrixFetch(input, init)
+    },
     tokenRefreshFunction: configuration.refreshToken
       ? async handle => {
           const result = await refreshOnce(handle)
@@ -1032,6 +1082,12 @@ export async function startMatrixSdk(
   const retainedAppBotDms = appBotCreatedRooms(localStorage, configuration.userId, configuration.deviceId)
   const createdAppBotDms = new Map(retainedAppBotDms.read())
   const restoredAppBotDms = new Set(createdAppBotDms.keys())
+  // The same chats by room id, for the roster: a room made here is the bot's from the first frame it
+  // is in the store, even while its marker or the bot's invitation has not synced (`appBotDmRooms`).
+  const madeAppBotRooms = new Map<string, { appId: string; botUserId: string }>(
+    [...createdAppBotDms].map(([appId, { botUserId, roomId }]) => [roomId, { appId, botUserId }])
+  )
+  const makingAppBotRooms = new Map<string, { appId: string; botUserId: string }>()
   const openingAppBotDms = new Map<string, Promise<AppBotDmOpened>>()
   // The waits for a bot's room to reach the store (`selectAppBotDirectRoom`): `stop` ends them.
   const appBotRoomWaits = new Set<() => void>()
@@ -1048,6 +1104,12 @@ export async function startMatrixSdk(
   }
 
   const forgetCreatedAppBotDm = (appId: string) => {
+    const direct = createdAppBotDms.get(appId)
+
+    if (direct) {
+      madeAppBotRooms.delete(direct.roomId)
+    }
+
     createdAppBotDms.delete(appId)
     restoredAppBotDms.delete(appId)
     retainedAppBotDms.remove(appId)
@@ -1386,7 +1448,8 @@ export async function startMatrixSdk(
     }
     if (room && showThreads) { ensureThreadList(room) }
 
-    const appBots = appBotDmRooms(client)
+    // Moon's and Andy's chats: the roster draws each inside its bot's row, once.
+    const appBots = appBotDmRooms(client, { rooms: madeAppBotRooms, making: makingAppBotRooms })
     const replaced = replacedRoomIds(client)
     const hiddenCaptureRoomIds = new Set<string>(captureRoomId ? [captureRoomId] : [])
     for (const candidate of client.getRooms()) {
@@ -2424,6 +2487,82 @@ export async function startMatrixSdk(
     }
   }
 
+  /** Fresh membership: this account and the pointer's bot, and nobody else now or ever before. */
+  async function panelContextBot(appId: string, targetRoomId: string): Promise<string> {
+    const pointed = () => officialAppBotDirectRoom(appId, client.getSafeUserId(), targetRoomId)
+    const botUserId = pointed()
+
+    if (!botUserId) {
+      throw new AppBotAudienceError(APP_BOT_AUDIENCE_CHANGED)
+    }
+
+    const members = await appBotCurrentMembers(client, targetRoomId, true)
+    const pair = [client.getSafeUserId(), botUserId]
+
+    if (
+      stopped || state !== 'ready' || pair[0] === pair[1] ||
+      pointed() !== botUserId ||
+      !pair.every(userId => members.some(member => member.userId === userId && member.membership === 'join')) ||
+      members.some(member => !pair.includes(member.userId))
+    ) {
+      throw new AppBotAudienceError(APP_BOT_AUDIENCE_CHANGED)
+    }
+
+    return botUserId
+  }
+
+  /** Clear content for an encrypted event too: the key rides inside its payload. */
+  function carriesPanelContext(event: MatrixEvent): boolean {
+    return event.getOriginalContent()[APP_PANEL_CONTEXT_CONTENT_KEY] !== undefined
+  }
+
+  /**
+   * A stored message that names an app page may be replayed only to the audience it was written for.
+   * The payload stays exactly as first sent; a changed chat refuses it, and a failed read is the
+   * network's failure, retried as one.
+   */
+  async function confirmPanelContextAudience(event: MatrixEvent): Promise<void> {
+    const context = parseAppPanelContextContent(event.getOriginalContent()[APP_PANEL_CONTEXT_CONTENT_KEY])
+
+    if (!context) {
+      throw new AppBotAudienceError(APP_BOT_AUDIENCE_CHANGED)
+    }
+
+    await panelContextBot(context.app_id, event.getRoomId()!)
+  }
+
+  /**
+   * Main's own snapshot, once this SDK agrees who is reading. Any doubt, a slow answer included,
+   * sends the person's words alone: a hint never delays or refuses a message.
+   */
+  async function admittedPanelContext(
+    targetRoomId: string,
+    offered: { botUserId: string; content: AppPanelContextContent }
+  ): Promise<AppPanelContextContent | undefined> {
+    const context = parseAppPanelContextContent(offered.content)
+
+    if (!context) {
+      return undefined
+    }
+
+    let timer: ReturnType<typeof setTimeout> | undefined
+
+    try {
+      const bot = await Promise.race([
+        panelContextBot(context.app_id, targetRoomId),
+        new Promise<null>(resolve => {
+          timer = setTimeout(() => resolve(null), PANEL_CONTEXT_ADMIT_MS)
+        })
+      ])
+
+      return bot !== null && bot === offered.botUserId ? context : undefined
+    } catch {
+      return undefined
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+
   async function assertAppBotDirectAudience(targetRoomId: string, directPerson: string): Promise<void> {
     let members: AppBotAudienceMember[]
     try { members = await appBotCurrentMembers(client, targetRoomId) } catch { throw new AppBotAudienceError(APP_BOT_AUDIENCE_UNKNOWN) }
@@ -2596,13 +2735,31 @@ export async function startMatrixSdk(
     }))
   }
 
-  const createAppBotRoom = (appId: string, botUserId: string) =>
-    createConversation(client, {
-      name: '',
-      direct: true,
-      invite: [botUserId],
-      initialState: [{ type: APP_BOT_DM_MARKER, state_key: '', content: { v: 1, app_id: appId, bot_user_id: botUserId } }]
-    })
+  /** The bot's new plain one-to-one chat: `is_direct`, the bot invited, this account's marker in
+   * its initial state. Nothing is selected and no pointer is written. The room is the bot's in the
+   * roster from here on: sync can bring it before `createRoom` answers, and long before the pointer. */
+  async function createAppBotRoom(appId: string, botUserId: string) {
+    const marker = { appId, botUserId }
+    const making = globalThis.crypto.randomUUID()
+    makingAppBotRooms.set(making, marker)
+
+    try {
+      const room = await createConversation(client, {
+        name: '',
+        direct: true,
+        botDmCreateId: making,
+        invite: [botUserId],
+        initialState: [{ type: APP_BOT_DM_MARKER, state_key: '', content: { v: 1, app_id: appId, bot_user_id: botUserId } }]
+      })
+
+      madeAppBotRooms.set(room.room_id, marker)
+
+      return room
+    } finally {
+      makingAppBotRooms.delete(making)
+      changed()
+    }
+  }
 
   /** The room the account's pointer names on the server right now, never this device's sync cache
    * (which lags a write another device, or this one, made a moment ago). `undefined` when it names
@@ -2771,6 +2928,7 @@ export async function startMatrixSdk(
 
     return undefined
   }
+
   /** Open the bot's one chat (app-bot-dm.ts `chooseAppBotDm`): reuse, recover or rejoin a room
    * the person has with it, and make a new one only when none can be used.
    *
@@ -3016,12 +3174,16 @@ export async function startMatrixSdk(
     phase: MatrixSendDiagnosticPhase,
     startedAt: number,
     error: unknown,
-    allowPendingSurface: boolean
+    allowPendingSurface: boolean,
+    allowUnblock = true
   ): Promise<string> {
     let sendFailure: unknown = error
-    if (isBlockedByUnsentError(sendFailure) && event && event.status === EventStatus.NOT_SENT &&
+    if (allowUnblock && isBlockedByUnsentError(sendFailure) && event && event.status === EventStatus.NOT_SENT &&
         room.getPendingEvent(event.getId() ?? '') && isReady()) {
       try {
+        if (carriesPanelContext(event)) {
+          await confirmPanelContextAudience(event)
+        }
         sendRetryState.delete(event)
         const unblocked = await client.resendEvent(event, room)
         reconcileDeliveredPendingEvent(room, event, unblocked.event_id)
@@ -3671,6 +3833,9 @@ export async function startMatrixSdk(
         }
         try {
           await preSendGuard(room.roomId)
+          if (carriesPanelContext(event)) {
+            await confirmPanelContextAudience(event)
+          }
         } catch (error) {
           emitSendDiagnostic({ roomId: cmd.roomId, operation: 'resend', phase: 'trust', outcome: 'failed_terminal', error, event, code: matrixSdkErrorCode(error), attempts: 0, startedAt })
           throw error
@@ -4250,7 +4415,8 @@ export async function startMatrixSdk(
         }
       }
       case 'send': {
-        if (cmd.botApiReply !== undefined || (cmd.transactionId !== undefined && !isMatrixComposerSendTransactionId(cmd.transactionId))) {
+        // The window's own words never reach here: main has already resolved or dropped both.
+        if (cmd.botApiReply !== undefined || 'panelContext' in cmd || (cmd.transactionId !== undefined && !isMatrixComposerSendTransactionId(cmd.transactionId))) {
           throw new Error('matrix_command_invalid')
         }
         const startedAt = Date.now()
@@ -4260,6 +4426,14 @@ export async function startMatrixSdk(
           emitSendDiagnostic({ roomId: cmd.roomId, operation: 'send', phase: 'trust', outcome: 'failed_terminal', error, code: matrixSdkErrorCode(error), attempts: 0, startedAt })
           throw error
         }
+        const offered = detachedPendingEvents && 'appPanelContext' in cmd && !cmd.threadRootId &&
+          !cmd.replyTo && !cmd.roomMention && !isPanelContextStart(cmd.body) &&
+          !(cmd.transactionId && client.getRoom(cmd.roomId)?.getEventForTxnId(cmd.transactionId))
+          ? cmd.appPanelContext
+          : undefined
+
+        const panelContext = offered ? await admittedPanelContext(cmd.roomId, offered) : undefined
+
         const room = joinedRoom(cmd.roomId)
         pruneDeliveredPendingEvents(room)
         let existingNotSent: MatrixEvent | undefined
@@ -4302,6 +4476,34 @@ export async function startMatrixSdk(
             const existingId = existingPending.getId() ?? ''
             if (existingPending.status === EventStatus.NOT_SENT && (room.getPendingEvent(existingId) || room.findEventById(existingId) === existingPending)) {
               existingNotSent = existingPending
+
+              // The message as first written, to the audience it was written for, or not at all.
+              try {
+                if (carriesPanelContext(existingPending)) {
+                  await confirmPanelContextAudience(existingPending)
+
+                  if (
+                    stopped ||
+                    (existingPending.status as EventStatus | null) !== EventStatus.NOT_SENT ||
+                    room.getEventForTxnId(cmd.transactionId) !== existingPending
+                  ) {
+                    throw new Error('matrix_unsent_message_changed')
+                  }
+                }
+              } catch (error) {
+                emitSendDiagnostic({
+                  roomId: cmd.roomId,
+                  operation: 'send',
+                  phase: 'precheck',
+                  outcome: 'failed_terminal',
+                  error,
+                  event: existingPending,
+                  code: matrixSdkErrorCode(error),
+                  startedAt
+                })
+
+                throw error
+              }
             }
           }
         }
@@ -4323,6 +4525,8 @@ export async function startMatrixSdk(
           sent = sendMatrixThreadReply(client, room, cmd.body, cmd.threadRootId, cmd.replyTo, mentions, roomMention, ...transaction)
         } else if (cmd.replyTo) {
           sent = sendMatrixReply(client, room, cmd.body, cmd.replyTo, mentions, roomMention, ...transaction)
+        } else if (panelContext) {
+          sent = sendMatrixPanelContextText(client, room, cmd.body, panelContext, mentions, ...transaction)
         } else if (mentions.length || roomMention || cmd.body.startsWith('$')) {
           sent = sendMatrixText(client, room, cmd.body, mentions, roomMention, ...transaction)
         } else {
@@ -4347,7 +4551,7 @@ export async function startMatrixSdk(
         } catch (error) {
           const [txnId] = transaction
           const event = existingNotSent ?? (txnId ? room.getEventForTxnId(txnId) : undefined)
-          return await recoverFailedSend(room, existingNotSent ? undefined : event, txnId, 'send', 'http', startedAt, error, Boolean(event))
+          return await recoverFailedSend(room, event, txnId, 'send', 'http', startedAt, error, Boolean(event), !existingNotSent)
         } finally {
           if (transaction[0]) { clearSendStartedAt(cmd.roomId, transaction[0]) }
         }

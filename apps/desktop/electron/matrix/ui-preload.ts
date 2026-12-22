@@ -1045,6 +1045,7 @@ const bridge: MatrixUiBridge = {
         appId,
         action,
         ...(options?.autoConfirm === true ? { autoConfirm: true } : {}),
+        ...(options?.panelFlowId !== undefined ? { panelFlowId: options.panelFlowId } : {}),
         // The management dialog's binding: main refuses (`not_sent`) when its state differs.
         ...(options?.expect ? { expect: options.expect } : {})
       }),

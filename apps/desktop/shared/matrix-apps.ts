@@ -12,6 +12,8 @@ export interface MatrixAppConnection {
 
 /** A per-app, display-only view of the native linking lifetime. */
 export interface MatrixAppConnectionState {
+  /** UI correlation only, independent of the authority's one-time credentials. */
+  panelFlowId?: string
   phase: 'idle' | 'opening' | 'waiting' | 'confirm' | 'confirming' | 'failed'
   connection?: MatrixAppConnection
   /** Deliberately coarse: authority and callback details stay in main. */

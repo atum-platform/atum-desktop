@@ -9,6 +9,7 @@ import {
 import { type MatrixAppHistoryPage, parseMatrixAppHistoryPage } from '../../shared/app-history'
 import { decodeAppManage } from '../../shared/app-manage'
 import { decodeAppPanel } from '../../shared/app-panel'
+import { decodeAppPanelContextGrant } from '../../shared/app-panel-context'
 import {
   APP_LAUNCH_V2_PROFILE,
   type AppManifestResponse,
@@ -550,6 +551,27 @@ export function createMatrixApps(deps: {
           (raw.manifest as Record<string, unknown> | undefined)?.starter_chips,
           manifest.routes
         )
+        // Negotiated `atum.panel-context/1`: a grant for this app version's own pages, its bot's DM only.
+        surface.panelContext =
+          surface.panel && app.bot?.transport_mode === 'bot_api'
+            ? decodeAppPanelContextGrant(
+                raw.panel_context,
+                {
+                  appId: app.app_id,
+                  appVersionId: app.app_version_id,
+                  routes: manifest.routes,
+                  pageRouteIds: surface.panel.pages.map(page => page.routeId),
+                  launchPath: manifest.launch?.path ?? null,
+                  excludedRouteIds: [
+                    app.bot.open_route_id,
+                    app.bot.purchase_route_id,
+                    surface.manage?.accountRouteId,
+                    surface.manage?.settingsRouteId
+                  ]
+                },
+                deps.log
+              )
+            : null
         const value = { app, surface }
 
         if (active() && same(owner, scope) && ticket === revision) {
@@ -574,6 +596,33 @@ export function createMatrixApps(deps: {
         workspaceReads.delete(key)
       }
     }
+  }
+
+  /**
+   * The panel-context grant still standing for this app, read from the last workspace answer and
+   * never from the network. It ends with that answer (five minutes), and at once when the account,
+   * the link, the app version or this Mac's consent changes.
+   */
+  function panelContext(slug: string): { surface: AppManifestResponse; app: AppDescriptor; expiresAt: number } | null {
+    const app = active() && status === 'ready' && !withdrawn.has(slug)
+      ? apps.find(value => value.app === slug && value.availability === 'available')
+      : undefined
+
+    const cached = app && workspaceCache.get(readKey(slug, app.app_id, app.app_version_id))
+
+    if (
+      !cached?.value.surface.panelContext ||
+      app?.bot?.transport_mode !== 'bot_api' ||
+      cached.value.app.bot?.user_id !== app.bot.user_id ||
+      cached.value.app.link.state !== app.link.state ||
+      cached.value.app.link.mode !== app.link.mode
+    ) {
+      return null
+    }
+
+    const expiresAt = cached.at + WORKSPACE_TTL_MS
+
+    return Date.now() < expiresAt ? { surface: cached.value.surface, app, expiresAt } : null
   }
 
   /** One read per bot while callers wait, and no Shell call at all during a rate-limit wait. */
@@ -1238,6 +1287,7 @@ export function createMatrixApps(deps: {
       return parseMatrixAppHistoryPage(raw, app.app_id, app.app_version_id)
     },
     surfaces: {
+      panelContext,
       async panelLink(slug: string, begin: boolean) {
         const ticket = revision
         const appTicket = appRevisions.get(slug) ?? 0
@@ -1411,6 +1461,13 @@ export function createMatrixApps(deps: {
         throw new Error('matrix_app_unavailable')
       }
 
+      if (options?.panelFlowId && (
+        !options.current?.() ||
+        (action !== 'begin' && connection.snapshot()[app.app]?.panelFlowId !== options.panelFlowId)
+      )) {
+        return NOT_SENT
+      }
+
       if (action === 'begin' || action === 'confirm') {
         requireApp(app.app)
       }
@@ -1489,6 +1546,11 @@ export function createMatrixApps(deps: {
         const nativeConfirmation = action === 'confirm' && helper.snapshot()[app.app]?.phase === 'confirm'
         await helper[action](app.app)
 
+        if (action === 'confirm' && nativeConfirmation) {
+          // The next permission read must not join one started before the link changed.
+          botStatusReads.delete(app.app)
+        }
+
         if (!active() || owner !== scope || helper !== connection || appTicket !== (appRevisions.get(app.app) ?? 0)) {
           return
         }
@@ -1500,7 +1562,7 @@ export function createMatrixApps(deps: {
         }
 
         if (action === 'begin') {
-          await connection.begin(app.app, options?.autoConfirm === true ? { autoConfirm: true } : undefined)
+          await connection.begin(app.app, options)
         } else {
           await connection[action](app.app)
         }

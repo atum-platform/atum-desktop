@@ -1,0 +1,15 @@
+{
+  "kind": "matrix",
+  "value": {
+    "v": 1,
+    "app_id": "report-bot",
+    "surface": "panel",
+    "route_id": "reports",
+    "path": "/bao-cao/3f2b6c1e-7a54-4d0e-9a51-0c2f6d1b8e77",
+    "entity": {
+      "kind": "report",
+      "id": "3f2b6c1e-7a54-4d0e-9a51-0c2f6d1b8e77",
+      "label": "Báo cáo tuần 51"
+    }
+  }
+}

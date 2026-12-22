@@ -1,4 +1,4 @@
-import { cleanup, render } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { I18nProvider } from '@/i18n'
@@ -80,5 +80,68 @@ describe('side panel default width', () => {
     const onPercentChange = surface(1350, { preferredWidth: 810 })
 
     expect(onPercentChange).toHaveBeenLastCalledWith(60)
+  })
+})
+
+// OR-EXT-6: an app's panel is a pinned root tab with ordinary tabs beside it.
+describe('a pinned root tab', () => {
+  const strip = (activeId: string, others = 2) => {
+    const onActivate = vi.fn()
+    const onCloseTab = vi.fn()
+
+    render(
+      <I18nProvider configClient={null} initialLocale="en">
+        <AtumWorkspaceSurface
+          activeId={activeId}
+          onActivate={onActivate}
+          onAdd={() => {}}
+          onClose={() => {}}
+          onCloseTab={onCloseTab}
+          onExpand={() => {}}
+          onPercentChange={() => {}}
+          panelId="panel"
+          percent={50}
+          tabs={[
+            // Listed last on purpose: pinned tabs lead whatever the order.
+            ...Array.from({ length: others }, (_, index) => ({ id: `page-${index}`, title: `Page ${index}`, icon: null })),
+            { id: 'home', title: 'Orchid', icon: null, pinned: true }
+          ]}
+        >
+          <p>Panel</p>
+        </AtumWorkspaceSurface>
+      </I18nProvider>
+    )
+
+    return { onActivate, onCloseTab }
+  }
+
+  it('leads the strip outside the part that scrolls, with no ×', () => {
+    strip('home')
+    const tabs = screen.getAllByRole('tab')
+    expect(tabs.map(tab => tab.textContent)).toEqual(['Orchid', 'Page 0', 'Page 1'])
+    expect(tabs[0]!.closest('[data-atum-workspace-pinned]')).toBeTruthy()
+    expect(tabs[0]!.closest('.overflow-x-auto')).toBeNull()
+    expect(tabs[1]!.closest('.overflow-x-auto')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: /^Close.*Orchid$/u })).toBeNull()
+  })
+
+  it('stays through Close tab’s shortcut, which closes only an ordinary tab', () => {
+    const root = strip('home')
+    fireEvent.keyDown(screen.getByRole('tab', { name: 'Orchid' }), { key: 'w', ctrlKey: true })
+    expect(root.onCloseTab).not.toHaveBeenCalled()
+    cleanup()
+
+    const page = strip('page-1')
+    fireEvent.click(screen.getByRole('button', { name: /^Close.*Page 1$/u }))
+    expect(page.onCloseTab).toHaveBeenCalledExactlyOnceWith('page-1')
+    fireEvent.click(screen.getByRole('tab', { name: 'Orchid' }))
+    expect(page.onActivate).toHaveBeenCalledExactlyOnceWith('home')
+  })
+
+  it('keeps its strip as the only tab', () => {
+    strip('home', 0)
+    expect(document.querySelector('[data-atum-workspace-tabbar]')).toBeTruthy()
+    expect(screen.getAllByRole('tab')).toHaveLength(1)
+    expect(screen.getByRole('tab').getAttribute('aria-selected')).toBe('true')
   })
 })

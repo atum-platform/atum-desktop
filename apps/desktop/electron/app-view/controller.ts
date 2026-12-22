@@ -26,6 +26,7 @@ import { randomBytes, randomUUID } from 'node:crypto'
 import path from 'node:path'
 
 import { appManageRouteIds } from '../../shared/app-manage'
+import { appPanelContextRoute } from '../../shared/app-panel-context'
 import {
   APP_VIEW_IPC,
   type AppViewBounds,
@@ -53,6 +54,7 @@ import { safeDownloadName } from '../download-name'
 import { mayFocusViewContents } from '../matrix/window-focus'
 
 import { type AppViewEgress, createAppViewEgress, type EgressSession } from './egress'
+import { type AppViewPanelContextSnapshot, createPanelContextTracker, type PanelContextPage, type PanelContextTracker } from './panel-context'
 import { appViewPartition, type DirectoryEntry, discoverAppViewPartitions, forEachBounded, isAppId } from './partitions'
 import {
   type AppViewTelemetryOutcome,
@@ -89,6 +91,8 @@ const CLEAR_CONCURRENCY = 4
 /** A guest normally emits `destroyed` synchronously after `close()`. A broken
  * Electron guest must not hold an account-revocation barrier forever. */
 export const APP_VIEW_DESTROY_GRACE_MS = 1_500
+/** A lapsed panel-context grant is asked for again at most this often. */
+const PANEL_CONTEXT_REFRESH_MS = 60_000
 /** The renderer paints the titlebar; a view may never cover that band. */
 export const APP_VIEW_TOP_INSET_DIPS = ATUM_SHELL_HEADER_HEIGHT
 /** At most this many downloads at once per app partition; a page cannot queue more. */
@@ -201,6 +205,7 @@ export interface GuestContentsLike {
   /** OS process ID of the guest renderer, used to read device RSS telemetry. */
   getOSProcessId?: () => number
   isDestroyed: () => boolean
+  isLoadingMainFrame?: () => boolean
   loadURL: (url: string) => Promise<void>
   close: () => void
   focus: () => void
@@ -222,6 +227,8 @@ export interface AppViewLike {
   webContents: GuestContentsLike
   setBounds: (bounds: AppViewBounds) => void
   setVisible: (visible: boolean) => void
+  /** The native layer's own corners: the renderer's rounded card cannot clip a view drawn above it. */
+  setBorderRadius?: (radius: number) => void
   /** Painted under the guest's first document so a loading page shows the host ground, never white. */
   setBackgroundColor?: (color: string) => void
 }
@@ -283,6 +290,12 @@ export interface AppViewControllerDeps {
   openRouteWithoutSession?: (app: string, routeId: string) => boolean
   /** Evict cached workspace/manifest state after a Bot API panel link confirms a new binding revision. */
   onBindingChanged?: (app: string) => Promise<void> | void
+  /**
+   * The standing `atum.panel-context/1` grant for an app, and the visible room when that room is
+   * the app's own one-to-one bot chat. Synchronous and network-free. Absent or `null`: no view of
+   * that app ever says which page is open.
+   */
+  panelContext?: (app: string) => { surface: AppManifestResponse; expiresAt: number; roomId: string } | null
   panelPreload?: string
   userDataPath: string
   readDirectory: (path: string) => Promise<DirectoryEntry[] | null>
@@ -447,6 +460,9 @@ interface ViewRecord {
   visible: boolean
   overlayActive: boolean
   bounds: AppViewBounds | null
+  /** The host card's corner radius in DIPs, and the one the current native view already wears. */
+  cornerRadius: number
+  appliedCornerRadius: number
   status: AppViewState['status']
   /** Set once `loadURL` for a launch has begun: from here a failure never means "unredeemed". */
   navigationBegun: boolean
@@ -525,6 +541,17 @@ interface ViewRecord {
    * and consumed by the first download it authorizes.
    */
   gesture: { at: number; contentsId: number; documentId: number; intentId: number } | null
+  /** The main frame's committed URL; null from the moment another navigation or launch begins. */
+  committedUrl: string | null
+  /** A full navigation may keep the old view painted while the next document is loading. */
+  panelDocumentReady: boolean
+  /** A main-frame navigation has started and not yet committed or stopped. */
+  navigating: boolean
+  /** Counts every navigation start and commit, so two visits to one URL are never confused. */
+  visitId: number
+  panelContext: PanelContextTracker | null
+  /** The end of the standing grant, and the last time this view asked for another. */
+  panelContextGrant: { expiresAt: number; timer: ReturnType<typeof setTimeout> | null; refreshedAt: number } | null
 }
 
 function isRefusal(code: string): code is AppViewError {
@@ -626,6 +653,10 @@ export interface AppViewController {
   /** Cold start: clear every partition that can exist on this machine. */
   sweepAllPartitions: () => Promise<void>
   states: () => AppViewState[]
+  /** The visible room, account or catalog may have changed: re-ask every view, synchronously. */
+  syncPanelContext: () => void
+  /** The exact context `revision` stood for, only while that page is still the one on screen. */
+  panelContext: (input: { viewId: string; revision: string }) => AppViewPanelContextSnapshot | null
   dispose: () => void
 }
 
@@ -886,6 +917,7 @@ export function createAppViewController(deps: AppViewControllerDeps): AppViewCon
 
     record.attached = false
     record.gesture = null
+    syncPanelContext(record)
   }
 
   // ---- downloads (A4-S3) ---------------------------------------------------
@@ -1187,6 +1219,204 @@ export function createAppViewController(deps: AppViewControllerDeps): AppViewCon
     if (host && !host.isDestroyed()) {
       host.webContents.send(APP_VIEW_IPC.state, { viewId: record.viewId, ...state } satisfies AppViewState)
     }
+
+    syncPanelContext(record)
+  }
+
+  // ---- panel context ---------------------------------------------------------
+
+  /** The document on screen, or null while anything about it is in doubt. */
+  const shownDocument = (record: ViewRecord): URL | null => {
+    const contents = record.view.webContents
+    const host = deps.hostWindow()
+
+    if (
+      !isCurrent(record) ||
+      !record.panelNavigation ||
+      record.purpose === 'manage' ||
+      record.status !== 'ready' ||
+      !record.hasCommittedDocument ||
+      !record.panelDocumentReady ||
+      record.expectedLanding !== null ||
+      !record.navigationBegun ||
+      record.awaitingLoadStart ||
+      record.awaitingLoadCommit ||
+      record.navigating ||
+      record.committedUrl === null ||
+      !record.painted ||
+      !record.attached ||
+      !record.visible ||
+      record.overlayActive ||
+      !record.bounds ||
+      record.bounds.width <= 0 ||
+      record.bounds.height <= 0 ||
+      !host ||
+      host.isDestroyed() ||
+      contents.isDestroyed() ||
+      contents.isLoadingMainFrame?.() ||
+      guestIds.get(contents.id) !== record.viewId ||
+      contents.getURL?.() !== record.committedUrl
+    ) {
+      return null
+    }
+
+    try {
+      const url = new URL(record.committedUrl)
+      // The fragment never leaves main, and a launch hands its start parameter to the landing page there.
+      url.hash = ''
+
+      return isNavigableAppEntry(record, url.toString()) ? url : null
+    } catch {
+      return null
+    }
+  }
+
+  const panelContextGrant = (record: ViewRecord) => {
+    const grant = deps.panelContext?.(record.app) ?? null
+
+    // The same origin, app version, launch and embed this very view opened under.
+    return grant && now() < grant.expiresAt && networkPolicyFingerprint(grant.surface) === record.networkPolicy
+      ? grant
+      : null
+  }
+
+  const panelContextPage = (record: ViewRecord): PanelContextPage | null => {
+    const url = shownDocument(record)
+    const grant = url && panelContextGrant(record)
+
+    if (record.panelContextGrant?.timer) {
+      clearTimeout(record.panelContextGrant.timer)
+      record.panelContextGrant.timer = null
+    }
+
+    if (!url) {
+      return null
+    }
+
+    if (!grant?.surface.panelContext) {
+      refreshPanelContextGrant(record)
+
+      return null
+    }
+
+    const timer = setTimeout(() => syncPanelContext(record), Math.max(0, grant.expiresAt - now()))
+    timer.unref?.()
+    record.panelContextGrant = {
+      expiresAt: grant.expiresAt,
+      timer,
+      refreshedAt: record.panelContextGrant?.refreshedAt ?? -Infinity
+    }
+
+    const { appId, appVersionId } = grant.surface.panelContext
+    const route = appPanelContextRoute(url.pathname, grant.surface.manifest.routes, grant.surface.panelContext)
+
+    return route && !record.manageRouteIds.has(route.routeId)
+      ? {
+          visit: JSON.stringify([
+            record.accountKey, record.generation, grant.roomId, appVersionId, record.viewId, record.attachmentId,
+            record.intentId, record.documentId, record.visitId
+          ]),
+          appId,
+          ...route
+        }
+      : null
+  }
+
+  /** A grant that lapsed under an open page is read again through the ordinary workspace cache. */
+  const refreshPanelContextGrant = (record: ViewRecord): void => {
+    const held = record.panelContextGrant
+
+    if (
+      !held ||
+      now() < held.expiresAt ||
+      now() - held.refreshedAt < PANEL_CONTEXT_REFRESH_MS ||
+      !deps.hostWindow()?.isFocused()
+    ) {
+      return
+    }
+
+    held.refreshedAt = now()
+    void deps.surfaces()?.manifest(record.app).then(
+      () => syncPanelContext(record),
+      () => undefined
+    )
+  }
+
+  function syncPanelContext(record: ViewRecord): void {
+    record.panelContext?.sync()
+  }
+
+  const trackPanelContext = (record: ViewRecord): void => {
+    if (!deps.panelContext) {
+      return
+    }
+
+    const contents = record.view.webContents
+
+    record.panelContext ??= createPanelContextTracker({
+      page: () => panelContextPage(record),
+      interactive: () => record.embedNonce !== null && record.launchV2,
+      publish: panelContext => {
+        const host = deps.hostWindow()
+
+        if (host && !host.isDestroyed()) {
+          host.webContents.send(APP_VIEW_IPC.state, {
+            viewId: record.viewId,
+            status: record.status,
+            panelContext
+          } satisfies AppViewState)
+        }
+      },
+      sendReady: message => record.view.webContents.send?.('atum:panel:context-ready', message),
+      now,
+      randomId: randomUUID
+    })
+
+    const mine = () => record.view.webContents === contents && !record.closing
+
+    // Kept apart from the launch bookkeeping above: this also sees same-document navigations, and
+    // it forgets the old page when one starts rather than when it lands.
+    contents.on('did-start-navigation', (_event: unknown, _url: string, _isInPlace = false, isMainFrame = true) => {
+      if (isMainFrame && mine()) {
+        record.navigating = true
+        record.visitId += 1
+        syncPanelContext(record)
+      }
+    })
+
+    const committed = (url: string) => {
+      if (mine()) {
+        record.navigating = false
+        record.committedUrl = url
+        record.visitId += 1
+        syncPanelContext(record)
+      }
+    }
+
+    contents.on('did-navigate', (_event: unknown, url: string) => {
+      if (mine()) {
+        record.panelDocumentReady = false
+        committed(url)
+      }
+    })
+    contents.on('did-finish-load', () => {
+      if (mine() && !record.navigating && record.committedUrl !== null) {
+        record.panelDocumentReady = true
+        syncPanelContext(record)
+      }
+    })
+    contents.on('did-navigate-in-page', (_event: unknown, url: string, isMainFrame = true) => {
+      if (isMainFrame) {
+        committed(url)
+      }
+    })
+    // A navigation that never landed (a download, a 204, one the page cancelled) left the old page up.
+    contents.on('did-stop-loading', () => {
+      if (mine() && !contents.isLoadingMainFrame?.()) {
+        record.navigating = false
+        syncPanelContext(record)
+      }
+    })
   }
 
   /**
@@ -1376,6 +1606,7 @@ export function createAppViewController(deps: AppViewControllerDeps): AppViewCon
     }
 
     record.view = freshView
+    record.appliedCornerRadius = 0
     record.webOrigin = manifest.web_origin
     record.networkPolicy = networkPolicyFingerprint(manifest)
     record.launchV2 = manifest.manifest.launch?.profile === 'atum.app-launch/2'
@@ -1394,6 +1625,9 @@ export function createAppViewController(deps: AppViewControllerDeps): AppViewCon
     record.pendingLoadUrl = null
     record.activeLoadUrl = null
     record.activeLoadGuard = null
+    record.committedUrl = null
+    record.panelDocumentReady = false
+    record.navigating = false
 
     attachGuestPolicy(record)
     await startNavigate(record, 'cold_create', now())
@@ -1727,7 +1961,29 @@ export function createAppViewController(deps: AppViewControllerDeps): AppViewCon
         if (new URL(event.senderFrame.url).origin !== record.webOrigin) {return}
       } catch { return }
 
-      const body = message as { profile?: unknown; type?: unknown; nonce?: unknown }
+      const body = message as { profile?: unknown; type?: unknown; nonce?: unknown; message?: unknown; contextNonce?: unknown }
+
+      if (body?.profile === 'atum.panel/1' && body.nonce === record.embedNonce && record.panelContext) {
+        const size = Object.keys(body).length
+
+        if (body.type === 'hello' && size === 3) {
+          record.panelContext.hello()
+
+          return
+        }
+
+        if (body.type === 'context' && size === 4) {
+          record.panelContext.guest(body.message)
+
+          return
+        }
+
+        if (body.type === 'context-refused' && size === 4) {
+          record.panelContext.refuse(body.contextNonce)
+
+          return
+        }
+      }
 
       if (!body || Object.keys(body).length !== 3 || body.profile !== 'atum.panel/1'
         || body.nonce !== record.embedNonce || (body.type !== 'ready' && body.type !== 'ack')) {return}
@@ -2138,7 +2394,9 @@ export function createAppViewController(deps: AppViewControllerDeps): AppViewCon
     contents.on('destroyed', () => {
       guestIds.delete(contents.id)
       popupTimestamps.delete(contents.id)
+      syncPanelContext(record)
     })
+    trackPanelContext(record)
   }
 
   /** Bind the window-close contract to the host the first time it is seen. */
@@ -2180,6 +2438,11 @@ export function createAppViewController(deps: AppViewControllerDeps): AppViewCon
         record.attached = true
       }
 
+      if (record.appliedCornerRadius !== record.cornerRadius) {
+        record.view.setBorderRadius?.(record.cornerRadius)
+        record.appliedCornerRadius = record.cornerRadius
+      }
+
       record.view.setBounds(record.bounds!)
       record.view.setVisible(true)
     } else if (record.attached) {
@@ -2189,6 +2452,8 @@ export function createAppViewController(deps: AppViewControllerDeps): AppViewCon
       host.contentView.removeChildView(record.view)
       record.attached = false
     }
+
+    syncPanelContext(record)
   }
 
   const clampToHost = (bounds: AppViewBounds): AppViewBounds => {
@@ -2203,6 +2468,18 @@ export function createAppViewController(deps: AppViewControllerDeps): AppViewCon
     const y = Math.max(clamped.y, APP_VIEW_TOP_INSET_DIPS)
 
     return { x: clamped.x, y, width: clamped.width, height: Math.max(0, clamped.height - (y - clamped.y)) }
+  }
+
+  /** CSS pixels to whole DIPs, never more than half the view's shorter side. Anything else is square. */
+  const cornerRadius = (radius: unknown, bounds: AppViewBounds): number => {
+    if (typeof radius !== 'number' || !Number.isFinite(radius) || radius <= 0) {
+      return 0
+    }
+
+    const zoom = deps.zoomFactor?.() ?? 1
+    const scaled = Math.round(radius * (Number.isFinite(zoom) && zoom > 0 ? zoom : 1))
+
+    return Math.min(scaled, Math.floor(Math.min(bounds.width, bounds.height) / 2))
   }
 
   // ---- lifecycle -----------------------------------------------------------
@@ -2511,6 +2788,7 @@ export function createAppViewController(deps: AppViewControllerDeps): AppViewCon
     record.documentId += 1
     record.navigationRevision += 1
     record.navigationBegun = false
+    record.committedUrl = null
     record.awaitingLoadStart = false
     record.awaitingLoadCommit = false
     record.pendingLoadGuard = null
@@ -2962,6 +3240,8 @@ export function createAppViewController(deps: AppViewControllerDeps): AppViewCon
       visible: false,
       overlayActive: false,
       bounds: null,
+      cornerRadius: 0,
+      appliedCornerRadius: 0,
       status: 'launching',
       navigationBegun: false,
       retryUsed: false,
@@ -3005,7 +3285,13 @@ export function createAppViewController(deps: AppViewControllerDeps): AppViewCon
       startParam,
       purpose: purpose === 'manage' || manageRouteIds.has(routeId) ? 'manage' : 'page',
       manageRouteIds,
-      gesture: null
+      gesture: null,
+      committedUrl: null,
+      panelDocumentReady: false,
+      navigating: false,
+      visitId: 0,
+      panelContext: null,
+      panelContextGrant: null
     }
 
     records.set(record.viewId, record)
@@ -3026,6 +3312,7 @@ export function createAppViewController(deps: AppViewControllerDeps): AppViewCon
       }
 
       record.bounds = clampToHost(input.bounds)
+      record.cornerRadius = cornerRadius(input.borderRadius, record.bounds)
       applyLayout(record)
     },
     setVisibility: input => {
@@ -3138,6 +3425,7 @@ export function createAppViewController(deps: AppViewControllerDeps): AppViewCon
         record.awaitingLoadStart = true
         record.awaitingLoadCommit = true
         record.navigationBegun = true
+        record.committedUrl = null
         record.lastActiveAt = startedAt
         record.telemetry = {
           rung: 'reload_in_place',
@@ -3284,6 +3572,28 @@ export function createAppViewController(deps: AppViewControllerDeps): AppViewCon
       blockedPartitions.clear()
     },
     states: () => [...records.values()].map(record => ({ viewId: record.viewId, status: record.status })),
+    syncPanelContext: () => {
+      for (const record of [...records.values()]) {
+        syncPanelContext(record)
+      }
+    },
+    panelContext: ({ viewId, revision }) => {
+      const record = records.get(viewId)
+      const value = record?.panelContext?.snapshot(revision) ?? null
+      // `snapshot` has just re-checked the page; the grant names the room it was checked against.
+      const grant = value && record ? panelContextGrant(record) : null
+
+      return record && value && grant && deps.hostWindow()?.isFocused()
+        ? {
+            app: record.app,
+            appId: value.appId,
+            accountKey: record.accountKey,
+            generation: record.generation,
+            roomId: grant.roomId,
+            context: value.context
+          }
+        : null
+    },
     dispose: () => {
       disposed = true
       closeEditMenu()

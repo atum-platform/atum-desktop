@@ -121,9 +121,6 @@
     "scripts/public_guard.py": "ac0fb251203d8c0db19ba98b02e2069734b8bf396a552d719dc4527d00ac6c01",
     "scripts/test_public_guard.py": "b11a8041522dc9acd327ec2a4ea55fcc74f0f1c3b1fd0ffe462e67a2bcfcd88d",
     "apps/desktop/third-party/licenses/app/cua-cursor-theme-NOTICES.txt": "179aa9ab848e27652cecb51707a05bc8e36327ba0f198a0eff322e2fdd13a447",
-    "apps/desktop/shared/__fixtures__/look-pack-v1.3/fixtures/legacy.published.json": "21c9d7251fb762a5dcc72ec74f166cb851f4de149b13b81290e85a87688549f0",
-    "apps/desktop/shared/__fixtures__/look-pack-v1.3/fixtures/no-art.published.json": "c4416104cc35ec939da4ff34a21e94efba3bb2ef2cdcbc3722ab95a75ea91c35",
-    "apps/desktop/shared/__fixtures__/look-pack-v1.3/fixtures/page-base.published.json": "af140dbd57b0775bd382f7165131eec08d96f7c87080b48fba7323598dcfb6c3",
     "apps/desktop/shared/__fixtures__/contacts-v1/fixtures/conflict.book.current.json": "b38f381f11361dd47c98fce97e0550d2b49837605c85e0b724c5a86b57812359",
     "apps/desktop/shared/__fixtures__/contacts-v1/fixtures/conflict.contact.current.json": "46309f65b5cc3e0d880717841ff3614bc2686894ec69ab715d70ad19ed568e43",
     "apps/desktop/shared/__fixtures__/contacts-v1/fixtures/list.ok.populated.json": "afda13d5fdd04447b6c31415a53ff185494fd80d52c62726a031255755f6d704",
@@ -149,7 +146,20 @@
     "apps/desktop/shared/__fixtures__/app-manage-v1/wire/ios-manifest-bot-api-v2-manage.json": "e09cb7491ae1895b901772802dbd4483bce735935f8d96623578dba84e686728",
     "apps/desktop/shared/__fixtures__/app-manage-v1/wire/ios-manifest-dropped-unlisted.json": "9c9fb4cbc3db011d63328483567e2de7a9a6a51a5a6afe20b794c7a10bf66cc7",
     "apps/desktop/shared/__fixtures__/app-manage-v1/wire/ios-manifest-manage-without-review.json": "e6735fd757116b92b961bd45c47c021f7d81f9f0b4dc178b87c6e194808ca6c0",
-    "apps/desktop/shared/__fixtures__/app-manage-v1/wire/ios-manifest-review-manage.json": "d3e8fa2e05fbe96ee2fafa95ce46ac060b4a20e195f0418139a1c4876b089ac1"
+    "apps/desktop/shared/__fixtures__/app-manage-v1/wire/ios-manifest-review-manage.json": "d3e8fa2e05fbe96ee2fafa95ce46ac060b4a20e195f0418139a1c4876b089ac1",
+    "apps/desktop/shared/__fixtures__/panel-context-v1/matrix.event.json": "e183bb1d6c845497ecafcbb449dd5bbb7e9d62e1c387aeb2db57aa90e03bcdb0",
+    "apps/desktop/shared/__fixtures__/panel-context-v1/matrix.route-only.json": "2a506f17fea592aabad5aa81966672c4ff61b9bd80c9e070d2c5b40c14ee46f6",
+    "apps/desktop/shared/__fixtures__/panel-context-v1/reject-matrix-route.json": "dc72b3b9bea1a75df792ccab7d5b416786289e51890ef76bb70994bec65b89bb",
+    "apps/desktop/shared/__fixtures__/panel-context-v1/reject-matrix-unknown-key.json": "f059c88eb381c396525e697ece09ee0044707d155e36e62be1e4634e118d74df",
+    "apps/desktop/shared/__fixtures__/panel-context-v1/reject-matrix-version.json": "6adafacf146cd0656fa7ddd2c8dc18df4e9160f8fe8e1c7472ec984da9aa1b5f",
+    "apps/desktop/shared/__fixtures__/panel-context-v1/reject/bad-label.json": "a21e08a5f9064bc89b8a6fc2b02f8a539b12def4ff253607c561e2dbca9f3ad1",
+    "apps/desktop/shared/__fixtures__/panel-context-v1/reject/bad-path.json": "e8a0a7496cf5030a4e798a150de2033bb73d648e2456d7bac2598ccbb33d0b39",
+    "apps/desktop/shared/__fixtures__/panel-context-v1/reject/bad-route.json": "b3284a6b8c98888fcc1cf263b86af71f29c3ff2a575a7cd50d12f1c931a8e328",
+    "apps/desktop/shared/__fixtures__/panel-context-v1/reject/entity-without-path.json": "9b8efd44dda7f18a90c2d6a501cd321e2a35e2bbd617d3172eb9ef4f452da9d7",
+    "apps/desktop/shared/__fixtures__/panel-context-v1/reject/oversize.json": "7503137eb85699bd4cb2b30867612ae907c9f1586edf9a6c166f9393961d0ff1",
+    "apps/desktop/shared/__fixtures__/panel-context-v1/reject/unknown-key.json": "94de777ad4eccb8c5d6f3337eb5ec2703d6577a21daab57d5ffa8cdf86c87af1",
+    "apps/desktop/shared/app-panel-context.test.ts": "195bcc68fe2f167c2eb008ab98e7ea5c985de2b117659d96541ab1fa868fd041",
+    "apps/desktop/shared/app-panel-context.ts": "f1685fc68a6d0b013d2314392e810012110772a344f0a3415366b37c559b0c59"
   },
   "denied_regexes": [
     "(?:^|/)scripts/releases/(?!versioning\\.py$|commit_build\\.py$)"
