@@ -363,12 +363,11 @@ export function sanitizeMatrixSecurityForUi(value: unknown): MatrixSecurity | un
 
 const FORBIDDEN_NESTED_SECRET_KEYS = new Set<string>([
   'decimals',
-  'emoji',
   'numbers',
-  'choices',
   'accessToken',
   'refreshToken',
   'storageKey',
+  'ownerRecoveryKey',
   'recoveryKey'
 ])
 
@@ -376,59 +375,52 @@ const FORBIDDEN_NESTED_SECRET_KEYS = new Set<string>([
  * Recursively strips any forbidden SAS / approval / credential fields from nested structures
  * before they can reach the normal UI window. Preserves object identity when clean.
  */
-function stripNestedUiSecrets<T>(value: T, depth = 0): T {
-  if (depth > 8 || value === null || typeof value !== 'object') {
+export function stripNestedUiSecrets<T>(value: T, depth = 0, parent = ''): T {
+  if (value === null || typeof value !== 'object' || ArrayBuffer.isView(value) || value instanceof ArrayBuffer) {
     return value
   }
 
+  // Snapshot contracts are shallow, acyclic records. Never return an unexamined subtree.
+  if (depth > 48) throw new Error('matrix_invalid_snapshot')
+
   if (Array.isArray(value)) {
-    let changed = false
-    const copy = value.map(item => {
-      const next = stripNestedUiSecrets(item, depth + 1)
-
+    let copy: unknown[] | undefined
+    value.forEach((item, index) => {
+      const next = stripNestedUiSecrets(item, depth + 1, parent)
       if (next !== item) {
-        changed = true
+        copy ??= value.slice()
+        copy[index] = next
       }
-
-      return next
     })
 
-    return (changed ? copy : value) as unknown as T
+    return (copy ?? value) as T
   }
 
   const record = value as Record<string, unknown>
-  let changed = false
-
+  let copy: Record<string, unknown> | undefined
   for (const key of Object.keys(record)) {
-    if (FORBIDDEN_NESTED_SECRET_KEYS.has(key)) {
-      changed = true
-      break
-    }
-
     const item = record[key]
-    const next = stripNestedUiSecrets(item, depth + 1)
-
-    if (next !== item) {
-      changed = true
-      break
-    }
-  }
-
-  if (!changed) {
-    return value
-  }
-
-  const sanitized: Record<string, unknown> = {}
-
-  for (const key of Object.keys(record)) {
-    if (FORBIDDEN_NESTED_SECRET_KEYS.has(key)) {
+    // Keep custom status and model/clarification choices, never SAS arrays.
+    const statusEmoji = parent !== 'verification' && typeof record.dnd === 'boolean' && typeof item === 'string'
+    const displayChoices = parent !== 'approval' && Array.isArray(item) && (
+      (record.kind === 'clarify' && item.every(choice => typeof choice === 'string')) ||
+      (typeof record.recommended === 'string' && item.every(plainRecord))
+    )
+    if ((key === 'emoji' && !statusEmoji) || (key === 'choices' && !displayChoices) ||
+        FORBIDDEN_NESTED_SECRET_KEYS.has(key) || (key === 'kept' && plainRecord(item)) || key === '__proto__') {
+      copy ??= { ...record }
+      delete copy[key]
       continue
     }
 
-    sanitized[key] = stripNestedUiSecrets(record[key], depth + 1)
+    const next = stripNestedUiSecrets(item, depth + 1, key)
+    if (next !== item) {
+      copy ??= { ...record }
+      copy[key] = next
+    }
   }
 
-  return sanitized as T
+  return (copy ?? value) as T
 }
 
 /**
@@ -488,6 +480,7 @@ export function sanitizeMatrixSnapshotUpdateForUi(update: MatrixSnapshotUpdate):
 
   return {
     ...update,
+    ...(update.ephemeral ? { ephemeral: stripNestedUiSecrets(update.ephemeral) } : {}),
     ...(update.roster ? { roster: sanitizePatchForUi(update.roster) } : {}),
     ...(update.openRoom ? { openRoom: sanitizePatchForUi(update.openRoom) } : {})
   }

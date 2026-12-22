@@ -30,7 +30,10 @@ visit(source)
 
 if (!download) {throw new Error('Missing protected download dispatch')}
 
-const code = ts.transpileModule(`(async function(input) { ${download.getText(source)} })`, {
+const text = source.getFullText()
+const fence = text.slice(text.indexOf('const documentEpoch = displayBroker.currentEpoch()'),
+  text.indexOf('const input = parseMatrixCommand(request.command)'))
+const code = ts.transpileModule(`(async function(input) { ${fence} ${download.getText(source)} })`, {
   compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext }
 }).outputText
 
@@ -69,7 +72,10 @@ function fixture(authority: MatrixCompanyFileAuthorityResolution, company = comp
   const read = vi.fn(async () => ({ name: reference.name, bytes: new Uint8Array([1]) }))
   const save = vi.fn(async () => ({ canceled: false, filePath: targetPath }))
 
+  let epoch = 1
   const invoke = runInNewContext(code, {
+    displayBroker: { currentEpoch: () => epoch }, hosts: new Map(), closing: false,
+    requireMatrixCaller: vi.fn(), event: {}, UI_URL: 'atum-matrix://ui/matrix.html',
     owner: {}, companyFiles: true, teamSpaceRoom: {}, companyRoom: {}, sdkBusy: false,
     state: { state: 'ready' }, account: {}, ui: {}, AbortSignal, Error, path,
     companyFilePortsV2: () => ({ sdk: vi.fn(async () => reference), current: () => true }),
@@ -78,7 +84,7 @@ function fixture(authority: MatrixCompanyFileAuthorityResolution, company = comp
     readCompanyFile: read, dialog: { showSaveDialog: save }, saveUserSelectedFile
   })
 
-  return { directory, original, read, save, targetPath,
+  return { directory, original, read, save, targetPath, revoke: () => { epoch++ },
     invoke: () => invoke({ kind: 'download', companyFile: true, roomId: '!legacy:test', eventId: '$file' }) }
 }
 
@@ -99,6 +105,24 @@ describe('main legacy protected download authority', () => {
     expect(f.save).not.toHaveBeenCalled()
     expect(readFileSync(f.targetPath)).toEqual(f.original)
     expect(readdirSync(f.directory)).toEqual(['report.txt'])
+  })
+
+  it('preserves the file when the owner changes in the save dialog', async () => {
+    const f = fixture(publicV2)
+    f.save.mockImplementationOnce(async () => {
+      f.revoke()
+
+      return { canceled: false, filePath: f.targetPath }
+    })
+    await expect(f.invoke()).rejects.toThrow('matrix_not_ready')
+    expect(readFileSync(f.targetPath)).toEqual(f.original)
+  })
+
+  it('respects a cancelled save dialog', async () => {
+    const f = fixture(legacy)
+    f.save.mockResolvedValueOnce({ canceled: true, filePath: f.targetPath })
+    await expect(f.invoke()).resolves.toBeNull()
+    expect(readFileSync(f.targetPath)).toEqual(f.original)
   })
 
   it.each([legacy, publicV2])('preserves matching public downloads ($kind)', async authority => {

@@ -1824,7 +1824,7 @@ export async function startMatrixSdk(
     return hasVisibleMessages
   }
 
-  async function paginateRoomTimeline(room: Room, timeline: EventTimeline, recovery?: () => boolean): Promise<MatrixEvent[]> {
+  async function paginateRoomTimeline(room: Room, timeline: EventTimeline, recovery?: () => boolean, active = recovery): Promise<MatrixEvent[]> {
     const target = matrixBackwardTimeline(timeline)
     const token = target.getPaginationToken(Direction.Backward)
     if (
@@ -1840,7 +1840,7 @@ export async function startMatrixSdk(
       if (token === null && !recovery) { return [] }
       const request = (async (): Promise<MatrixEvent[]> => {
         const res = await client.createMessagesRequest(room.roomId, token, MATRIX_TIMELINE_PAGE_EVENTS, Direction.Backward, target.getFilter())
-        if (recovery && !recovery()) { return [] }
+        if (active && !active()) { return [] }
         const mapper = client.getEventMapper()
         if (Array.isArray(res.state)) {
           target.getState(Direction.Backward)?.setUnknownStateEvents(res.state.filter(isSafeRawMatrixEvent).map(mapper))
@@ -1895,7 +1895,7 @@ export async function startMatrixSdk(
 
     const beforeCount = timelineEvents.length
     const beforeEvents = new Set(timelineEvents)
-    const threaded = cached ? [] : await paginateRoomTimeline(selected, timeline, recovery ? active : undefined)
+    const threaded = cached ? [] : await paginateRoomTimeline(selected, timeline, recovery ? active : undefined, active)
     if (!active()) { throw new Error('matrix_timeline_unavailable') }
 
     const nextHistory = timelineWindow(selected)
@@ -4767,6 +4767,7 @@ export async function startMatrixSdk(
      * re-checks membership, readiness, and selection before and after pagination.
      */
     async paginatePersonalTimeline(targetRoomId: string, active: () => boolean): Promise<MatrixTimelinePage> {
+      const selected = client.getRoom(targetRoomId)
       const guard = () => {
         if (stopped || !isReady() || roomId !== targetRoomId || !active()) {
           return false
@@ -4774,7 +4775,9 @@ export async function startMatrixSdk(
 
         const target = client.getRoom(targetRoomId)
 
-        return Boolean(target && target.getMyMembership() === 'join')
+        return Boolean(target && target === selected && target.getMyMembership() === 'join' &&
+          target.getType() === undefined && target.currentState.getStateEvents(EventType.RoomCreate, '') &&
+          !appBotDmMarker(target, configuration.userId))
       }
 
       if (!guard()) {

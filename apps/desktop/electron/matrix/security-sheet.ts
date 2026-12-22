@@ -51,6 +51,7 @@ export interface MatrixSecuritySheetPorts {
   /** Live verification view from the human SDK (excluding enrollment-bound native SAS). */
   liveVerification(owner: MatrixIdentity): { verification: MatrixVerification; peerLabel: string } | undefined
   /** Live approval view from `deviceApproval` (full numbers/choices for the sheet only). */
+  approvalBinding?(): string | undefined
   liveApproval(owner: MatrixIdentity): MatrixApprovalView | undefined
   /** Whether the kept key is stale (changed from another device). */
   isKeyStale(owner: MatrixIdentity): boolean
@@ -84,6 +85,7 @@ interface ActiveSheetSession {
   revealedKey?: string
   shownAt?: number
   created?: { id: string; key: string; shownAt: number }
+  approvalBinding?: string
   verificationId?: string
   pending: boolean
   done: boolean
@@ -130,6 +132,9 @@ export class MatrixSecuritySheetController {
     })
 
     this.ports.ipcMain.handle(sheetChannel.close, (event, raw?: { token?: unknown; operationId?: unknown }) => {
+      if (typeof raw?.token !== 'string' || typeof raw.operationId !== 'string') {
+        throw new Error('matrix_ipc_denied')
+      }
       const current = this.requireBoundSheet(
         event,
         typeof raw?.token === 'string' ? raw.token : undefined,
@@ -153,13 +158,16 @@ export class MatrixSecuritySheetController {
     }
   }
 
-  /** Whether a sheet session is currently open for `owner` (or any owner if omitted). */
-  isOpen(owner?: MatrixIdentity | null): boolean {
-    if (!this.active) {
-      return false
-    }
+  isOpen(): boolean {
+    return Boolean(this.active)
+  }
 
-    return owner === undefined ? true : sameSecuritySheetOwner(this.active.owner, owner)
+  /** A queued write must still belong to this operation even if the same owner reopens the sheet. */
+  currentOperation(owner: MatrixIdentity): string | undefined {
+    const current = this.active
+
+    return current && this.now() < current.expiresAt && sameSecuritySheetOwner(current.owner, owner) &&
+      sameSecuritySheetOwner(this.ports.currentOwner(), owner) ? current.operationId : undefined
   }
 
   /** Called by main whenever SDK security/approval/owner state changes. */
@@ -186,7 +194,9 @@ export class MatrixSecuritySheetController {
       return
     }
 
-    this.pushView(current, view)
+    if (current.kind === 'verification' || current.kind === 'approval') {
+      this.pushView(current, view)
+    }
   }
 
   /** Immediately destroys and clears any active security sheet (cancel, owner change, sign-out, quit). */
@@ -256,6 +266,9 @@ export class MatrixSecuritySheetController {
     const operationId = randomUUID()
     const partition = `atum-security-sheet-${randomBytes(16).toString('hex')}`
     const parent = this.ports.parentWindow()
+    if (!parent || parent.isDestroyed()) {
+      return { status: 'unavailable', code: 'matrix_security_sheet_closed' }
+    }
     const createWindow = this.ports.createWindow ?? (options => new BrowserWindow(options))
 
     const window = createWindow({
@@ -269,7 +282,7 @@ export class MatrixSecuritySheetController {
       fullscreenable: false,
       show: false,
       title: 'Atum Security',
-      ...(parent && !parent.isDestroyed() ? { parent, modal: true } : {}),
+      parent, modal: true,
       webPreferences: {
         preload: path.join(this.ports.assetsDir, 'matrix-security-sheet-preload.js'),
         sandbox: true,
@@ -298,6 +311,7 @@ export class MatrixSecuritySheetController {
       revealedKey,
       shownAt,
       verificationId,
+      approvalBinding: intent.kind === 'approval' ? this.ports.approvalBinding?.() : undefined,
       pending: false,
       done: false
     }
@@ -331,10 +345,11 @@ export class MatrixSecuritySheetController {
       }
 
       const view = this.buildView(activeSession)
-
-      if (view) {
-        this.pushView(activeSession, view)
+      if (!view || !sameSecuritySheetOwner(this.ports.currentOwner(), owner) || this.now() >= activeSession.expiresAt) {
+        this.destroySession(activeSession, 'stale')
+        return { status: 'unavailable', code: 'matrix_security_sheet_closed' }
       }
+      this.pushView(activeSession, view)
 
       window.show()
       window.focus()
@@ -413,6 +428,14 @@ export class MatrixSecuritySheetController {
     contents.on('will-navigate', event => event.preventDefault())
     contents.on('will-redirect', event => event.preventDefault())
     contents.on('will-attach-webview', event => event.preventDefault())
+    let initialNavigation = true
+    contents.on('did-start-navigation', details => {
+      if (!details.isMainFrame) {return}
+      if (!initialNavigation || details.url !== MATRIX_SECURITY_SHEET_URL) {
+        this.destroySession(current, 'reloaded')
+      }
+      initialNavigation = false
+    })
     contents.on('did-navigate', (_event, targetUrl) => {
       if (targetUrl !== MATRIX_SECURITY_SHEET_URL) {
         this.destroySession(current, 'unexpected_navigation')
@@ -477,6 +500,11 @@ export class MatrixSecuritySheetController {
       throw new Error('matrix_security_sheet_stale')
     }
 
+    if (!this.buildView(current)) {
+      this.destroySession(current, 'stale')
+      throw new Error('matrix_security_sheet_stale')
+    }
+
     return current
   }
 
@@ -494,7 +522,7 @@ export class MatrixSecuritySheetController {
     switch (current.kind) {
       case 'recoveryWriteDown':
       case 'recoveryShow':
-        if (!current.revealedKey) {
+        if (!current.revealedKey || current.revealedKey !== this.ports.keptRecoveryKey(current.owner)?.key) {
           return null
         }
 
@@ -535,7 +563,7 @@ export class MatrixSecuritySheetController {
       case 'approval': {
         const approval = this.ports.liveApproval(current.owner)
 
-        if (!approval) {
+        if (!approval || this.ports.approvalBinding?.() !== current.approvalBinding) {
           return null
         }
 
@@ -682,7 +710,7 @@ export class MatrixSecuritySheetController {
 
           const live = this.ports.liveVerification(current.owner)
 
-          if (!live || live.verification.id !== action.id) {
+          if (!live || current.verificationId !== action.id || live.verification.id !== action.id) {
             throw new Error('matrix_verification_stale')
           }
 

@@ -104,9 +104,9 @@ print(json.dumps({'canaryUsable': bool(tokens and tokens['refresh_token'] == 'sy
   const rejection = runPython(
     homes[0]!,
     `
-import json, threading
+import json, sys, threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from hermes_cli import auth
+from hermes_cli import auth, auth_codex
 requests = []
 class Rejected(BaseHTTPRequestHandler):
     def do_POST(self):
@@ -122,7 +122,13 @@ class Rejected(BaseHTTPRequestHandler):
 server = ThreadingHTTPServer(('127.0.0.1', 0), Rejected)
 thread = threading.Thread(target=server.serve_forever, daemon=True)
 thread.start()
-auth.CODEX_OAUTH_TOKEN_URL = f'http://127.0.0.1:{server.server_port}/token'
+# The refresh function reads its URL from auth_codex, not the facade.
+# Fail closed if a future move changes which module supplies the endpoint.
+def local_only(event, args):
+    if event == 'socket.connect' and args[1] != server.server_address:
+        raise RuntimeError('account_isolation_nonlocal_request')
+sys.addaudithook(local_only)
+auth_codex.CODEX_OAUTH_TOKEN_URL = f'http://127.0.0.1:{server.server_port}/token'
 try:
     auth.resolve_codex_runtime_credentials(force_refresh=True)
     raise AssertionError('refresh rejection adopted another account')

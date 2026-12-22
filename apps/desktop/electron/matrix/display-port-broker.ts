@@ -54,6 +54,7 @@ export interface DisplayPortBinding {
 }
 
 interface PendingTeardown {
+  rearm: boolean
   generation: string
   reason: string
   uiPending: boolean
@@ -260,20 +261,13 @@ export class MatrixDisplayPortBroker {
 
     // Same-origin reloads in Chromium can reuse the same RenderFrameHost (`WebFrameMain`),
     // so a new `did-finish-load` always supersedes the old document's teardown and binding.
-    if (this.teardown) {
-      const pendingSide = role === 'ui' ? this.teardown.uiPending : this.teardown.sdkPending
-
-      if (pendingSide) {
-        this.markSideDetached(this.teardown, role)
-      }
-    }
+    this.markFrameGoneIfTeardown(role, webContents, mainFrame)
 
     if (this.binding) {
       const boundSide = role === 'ui' ? this.binding.ui : this.binding.sdk
 
-      if (boundSide.webContents === webContents || boundSide.mainFrame !== mainFrame) {
-        void this.revoke(`${role}_document_replaced`, { detachedRoles: [role], rearmSurviving: true })
-      }
+      if (boundSide.webContents === webContents && boundSide.mainFrame === mainFrame) {return null}
+      void this.revoke(`${role}_document_replaced`, { rearmSurviving: true })
     }
 
     const endpoint: DisplayPortEndpointState = {
@@ -376,6 +370,7 @@ export class MatrixDisplayPortBroker {
       throw new Error('matrix_ipc_denied')
     }
 
+    if (this.binding || this.teardown) {return null}
     const existing = role === 'ui' ? this.uiEndpoint : this.sdkEndpoint
 
     if (
@@ -421,7 +416,7 @@ export class MatrixDisplayPortBroker {
     const endpoint = role === 'ui' ? this.uiEndpoint : this.sdkEndpoint
 
     if (
-      !endpoint ||
+      !endpoint || endpoint.revoked ||
       endpoint.webContents !== validated.webContents ||
       endpoint.mainFrame !== validated.mainFrame ||
       endpoint.challengeId !== parsed.challengeId ||
@@ -488,6 +483,10 @@ export class MatrixDisplayPortBroker {
       return false
     }
 
+    if (!this.bindingLive(current)) {
+      void this.revoke('admission_lost')
+      return false
+    }
     side.accepted = true
 
     if (!current.active && current.ui.accepted && current.sdk.accepted) {
@@ -522,6 +521,13 @@ export class MatrixDisplayPortBroker {
 
     const pending = this.teardown
 
+    if (!pending && this.binding?.generation === parsed.generation) {
+      // A peer closed unexpectedly (message error/pagehide). Revoke its counterpart.
+      const side = role === 'ui' ? this.binding.ui : this.binding.sdk
+      if (event.senderFrame !== side.mainFrame || !this.validateLiveCaller(role, event)) {return}
+      void this.revoke('peer_lost', { detachedRoles: [role], rearmSurviving: true })
+      return
+    }
     if (!pending || pending.generation !== parsed.generation) {
       return
     }
@@ -563,6 +569,17 @@ export class MatrixDisplayPortBroker {
    * Re-checks preconditions and mints a pair if both endpoints are ready, the human engine is
    * started, and no teardown barrier is outstanding.
    */
+  private bindingLive(pair: DisplayPortBinding): boolean {
+    const host = this.options.currentHumanHost()
+
+    return this.binding === pair && this.options.canMint() &&
+      this.uiEndpoint?.docEpoch === pair.ui.docEpoch && this.sdkEndpoint?.docEpoch === pair.sdk.docEpoch &&
+      this.options.currentUiContents() === pair.ui.webContents &&
+      host?.ref === pair.sdk.hostRef && host.webContents === pair.sdk.webContents &&
+      isLiveMainFrame(pair.ui.webContents, pair.ui.mainFrame, MATRIX_UI_URL) &&
+      isLiveMainFrame(pair.sdk.webContents, pair.sdk.mainFrame, MATRIX_SDK_URL)
+  }
+
   tryMint(): boolean {
     if (this.binding || this.teardown || this.exhausted) {
       return false
@@ -640,7 +657,7 @@ export class MatrixDisplayPortBroker {
     let sdkTransferred = false
 
     try {
-      if (!isLiveMainFrame(sdk.webContents, sdk.mainFrame, MATRIX_SDK_URL)) {
+      if (!this.bindingLive(nextBinding)) {
         throw new Error('sdk_frame_changed')
       }
 
@@ -658,7 +675,7 @@ export class MatrixDisplayPortBroker {
 
     // Transfer port2 to UI second; on partial failure close port2, revoke SDK, and restart handshake.
     try {
-      if (!isLiveMainFrame(ui.webContents, ui.mainFrame, MATRIX_UI_URL)) {
+      if (!this.bindingLive(nextBinding)) {
         throw new Error('ui_frame_changed')
       }
 
@@ -705,6 +722,7 @@ export class MatrixDisplayPortBroker {
     this.bindingEpoch += 1
 
     if (!previous) {
+      if (this.teardown && !options.rearmSurviving) {this.teardown.rearm = false}
       this.options.onPairInvalidated(null, reason)
 
       return this.teardownBarrier()
@@ -747,6 +765,7 @@ export class MatrixDisplayPortBroker {
     })
 
     const pending: PendingTeardown = {
+      rearm: Boolean(options.rearmSurviving),
       generation: previous.generation,
       reason,
       uiPending: uiAlive,
@@ -781,7 +800,7 @@ export class MatrixDisplayPortBroker {
     }
 
     if (!pending.uiPending && !pending.sdkPending) {
-      this.finishTeardown(pending, options.rearmSurviving)
+      this.finishTeardown(pending, pending.rearm)
 
       return pending.promise
     }
@@ -802,7 +821,10 @@ export class MatrixDisplayPortBroker {
         this.options.onUnresponsivePeer?.('ui', pending.uiContents)
       }
 
-      this.finishTeardown(pending, options.rearmSurviving)
+      // Requesting termination isn't evidence that an old document has stopped.
+      // documentLost also handles the asynchronous render-process-gone case.
+      if (pending.sdkPending && isCrashedContents(pending.sdkContents)) { this.markSideDetached(pending, 'sdk') }
+      if (pending.uiPending && isCrashedContents(pending.uiContents)) { this.markSideDetached(pending, 'ui') }
     }, this.teardownTimeoutMs)
     pending.timer.unref?.()
 
@@ -964,9 +986,9 @@ export class MatrixDisplayPortBroker {
       return
     }
 
-    if (role === 'ui' && pending.uiPending && (pending.uiContents !== webContents || pending.uiFrame !== newFrame)) {
+    if (role === 'ui' && pending.uiPending && (isCrashedContents(pending.uiContents) || (pending.uiContents === webContents && pending.uiFrame !== newFrame))) {
       this.markSideDetached(pending, 'ui')
-    } else if (role === 'sdk' && pending.sdkPending && (pending.sdkContents !== webContents || pending.sdkFrame !== newFrame)) {
+    } else if (role === 'sdk' && pending.sdkPending && (isCrashedContents(pending.sdkContents) || (pending.sdkContents === webContents && pending.sdkFrame !== newFrame))) {
       this.markSideDetached(pending, 'sdk')
     }
   }
@@ -983,7 +1005,7 @@ export class MatrixDisplayPortBroker {
     }
 
     if (!pending.uiPending && !pending.sdkPending) {
-      this.finishTeardown(pending, true)
+      this.finishTeardown(pending, pending.rearm)
     }
   }
 

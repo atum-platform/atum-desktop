@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { isTeamSpaceRoom } from '../../shared/matrix-company-channel-room'
 import { extractMainControlFacts, isMatrixMainControlFacts } from '../../shared/matrix-display-port'
+import { stripNestedUiSecrets } from '../../shared/matrix-security-sheet'
 import { matrixSdkErrorPayload } from '../../src/matrix/sdk-error-code'
 import { matrixSdkCommandTimeout, MatrixSdkHost } from '../../src/matrix/sdk-host-queue'
 
@@ -487,7 +488,8 @@ describe('main app chat open, while its room is on its way', () => {
       startupState: undefined,
       agentCleanupRequired: false,
       orphanedEnrollmentsTried: false,
-      displayBroker: { revoke: vi.fn(async () => {}) },
+      stripNestedUiSecrets,
+      displayBroker: { currentEpoch: () => 1, revoke: vi.fn(async () => {}) },
       securitySheet: { cancel: vi.fn() }
     }
 
@@ -791,11 +793,14 @@ it('main resumes only the human host and clears old storage only after signed ba
     ['human', { identity: oldOwner, queue: { stop: humanStop } }],
     ['agent', { identity: { userId: '@agent:test', deviceId: 'AGENT' }, queue: { stop: agentStop }, ready: true }]
   ])
+  const previous = hosts.get('human')
   const agentHost = hosts.get('agent')
   const account = f.account
   const context = {
     MatrixOwnerDeviceRepair,
     ownerDeviceRepair: undefined,
+    displayBroker: { revoke: vi.fn(async () => {}) },
+    securitySheet: { cancel: vi.fn() },
     account,
     ownDeviceDamaged: `${oldOwner.userId}\n${oldOwner.deviceId}`,
     closing: false,
@@ -825,6 +830,10 @@ it('main resumes only the human host and clears old storage only after signed ba
   }
   const repair: MatrixOwnerDeviceRepair = mainCode('ownerRepairController', context)()
   expect(await repair.run()).toEqual({ state: 'resume_pending' })
+  expect(previous).toMatchObject({ displayStopped: true })
+  expect(context.displayBroker.revoke).toHaveBeenCalledWith('device_replaced')
+  expect(context.displayBroker.revoke).toHaveBeenCalledBefore(humanStop)
+  expect(context.securitySheet.cancel).toHaveBeenCalledBefore(humanStop)
   expect(humanStop).toHaveBeenCalledOnce()
   expect(agentStop).not.toHaveBeenCalled()
   expect(hosts.get('agent')).toBe(agentHost)

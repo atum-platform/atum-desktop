@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest'
 import type { MatrixMessage, MatrixRoom, MatrixSnapshot } from '../../shared/matrix'
 import {
   applyDisplayDecisionToSnapshot,
+  carryDisconnectedDisplay,
   composeUiSnapshot,
   extractMainControlFacts,
   isAdmittedOrdinaryPersonalRoom,
@@ -127,6 +128,47 @@ describe('C4B-1 §3.4 & §3.5 split control facts, display decisions, and direct
     expect(applied.rooms[1]?.companyChannel).toBeUndefined()
     expect(applied.security).toBeUndefined()
     expect(applied.messages).toHaveLength(1)
+  })
+
+  it('retains a disconnected selection only for this device and filters redacted edits and departures', () => {
+    const offline: MatrixSnapshot = { state: 'connecting', identity: owner, rooms: [], messages: [], roomId: null, error: null }
+    const prior = { ...sdkSnapshot, messages: [{ ...sdkSnapshot.messages[0]!, edited: true, editEventId: '$edit' }] }
+    expect(carryDisconnectedDisplay(prior, offline).messages).toEqual(prior.messages)
+    for (const next of [
+      { ...offline, redactedEventIds: ['$edit'] },
+      { ...offline, departedRoomIds: [personalRoom.id] },
+      { ...offline, identity: { ...owner, deviceId: 'new' } }
+    ]) {
+      expect(carryDisconnectedDisplay(prior, next).messages).toEqual([])
+    }
+  })
+
+  it('does not promote an unverified or managed room when projection strips its raw claim', () => {
+    for (const raw of [
+      { ...personalRoom, companyPrivateCosClaim: true as const },
+      { ...personalRoom, managedSignupRoom: true as const },
+      { ...personalRoom, roomType: 'other.unknown' },
+      { ...personalRoom, appGroup: { owner: '@owner:test', app: '@bot:test' } },
+      { ...personalRoom, encryptionPending: true as const }
+    ]) {
+      const decision = buildMatrixDisplayDecision({
+        generation: 'g', scopeKey: 's', decisionRevision: 1, selectionRevision: 2,
+        rawRooms: [raw], projectedSnapshot: sdkSnapshot, clearDisplay: false, appBotEvidence: new Map()
+      })
+      expect(decision.personalPaginateRoomId).toBeNull()
+    }
+  })
+
+  it('clears open-room side data as soon as the selected room is withdrawn', () => {
+    const decision = buildMatrixDisplayDecision({
+      generation: 'g', scopeKey: 's', decisionRevision: 1, selectionRevision: 2,
+      rawRooms: sdkSnapshot.rooms, projectedSnapshot: { ...sdkSnapshot, rooms: [] },
+      clearDisplay: false, appBotEvidence: new Map()
+    })
+    const display = applyDisplayDecisionToSnapshot({ ...sdkSnapshot, readMarkerEventId: '$private' }, decision)
+    expect(display.roomId).toBeNull()
+    expect(display.messages).toEqual([])
+    expect(display.readMarkerEventId).toBeUndefined()
   })
 
   it('builds sanitized MatrixUiControlState with zero rooms/messages/secrets and composes atomically', () => {

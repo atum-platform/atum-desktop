@@ -23,13 +23,18 @@ const desktop = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const require = createRequire(path.join(desktop, 'package.json'))
 
 const EXPECTED_CHECKS = Object.freeze([
+  'fresh:partial_transfer_timeout_single_activation',
   'fresh:bucket1_direct_transport_and_zero_main_relay',
   'fresh:bucket2_negative_denial_sentinel_scan_and_security_sheet',
   'fresh:bucket4_authority_spoof_cache_eviction_and_bot_evidence',
+  'fresh:lost_ack_sdk_destroyed_before_signout',
   'fresh:bucket3_crash_recovery_account_switch_and_signout_barrier',
+  'upgraded:partial_transfer_timeout_single_activation',
   'upgraded:bucket1_direct_transport_and_zero_main_relay',
   'upgraded:bucket2_negative_denial_sentinel_scan_and_security_sheet',
   'upgraded:bucket4_authority_spoof_cache_eviction_and_bot_evidence',
+  'upgraded:megolm_decrypted_after_crash',
+  'upgraded:lost_ack_sdk_destroyed_before_signout',
   'upgraded:bucket3_crash_recovery_account_switch_and_signout_barrier'
 ])
 
@@ -89,6 +94,30 @@ async function buildProofAssets(output) {
     logLevel: 'silent'
   })
 
+  // Seed a previous-install Rust store on the SDK origin before the product entry opens it.
+  await build({
+    stdin: {
+      resolveDir: desktop,
+      contents: `
+        import { initAsync, StoreHandle, OlmMachine, RoomId, UserId, DeviceId, EncryptionSettings } from '@matrix-org/matrix-sdk-crypto-wasm'
+        window.seed = async (identity, key, room, body) => {
+          await initAsync()
+          const store = await StoreHandle.openWithKey('crypto-' + identity.deviceId, Uint8Array.from(atob(key), c => c.charCodeAt(0)))
+          const machine = await OlmMachine.initFromStore(new UserId(identity.userId), new DeviceId(identity.deviceId), store)
+          store.free()
+          try {
+            await machine.shareRoomKey(new RoomId(room), [], new EncryptionSettings())
+            return await machine.encryptRoomEvent(new RoomId(room), 'm.room.message', JSON.stringify({ msgtype: 'm.text', body }))
+          } finally {
+            machine.close()
+          }
+        }`
+    },
+    outfile: path.join(assets, 'seed.js'),
+    bundle: true, format: 'esm', platform: 'browser', target: 'chrome140'
+  })
+  writeFileSync(path.join(assets, 'seed.html'), '<script type="module" src="./seed.js"></script>')
+
   // Minimal real UI entry running the actual `subscribeMatrixSnapshots`, `createMatrixSnapshotStore`,
   // and `loadTimelineHistoryPage` inside the real sandboxed `atum-matrix://ui/matrix.html` window.
   const uiEntrySource = `
@@ -96,6 +125,18 @@ async function buildProofAssets(output) {
     import { createMatrixSnapshotStore } from '${path.join(desktop, 'src/matrix/snapshot-atoms.ts').replaceAll('\\', '/')}';
     import { loadTimelineHistoryPage } from '${path.join(desktop, 'src/matrix/timeline-history.ts').replaceAll('\\', '/')}';
 
+    // Observe the same endpoint an untrusted script in the UI document can see.
+    window.addEventListener('message', event => {
+      if (event.source !== window || event.origin !== location.origin || event.data?.role !== 'ui' ||
+          !event.ports[0] || !event.isTrusted) return;
+      window.__direct = { port: event.ports[0], generation: event.data.generation };
+      event.ports[0].addEventListener('message', frame => {
+        if (window.__dropNext && frame.data?.update?.kind === 'delta') {
+          frame.stopImmediatePropagation();
+          window.__dropNext = false;
+        }
+      });
+    });
     const store = createMatrixSnapshotStore();
     window.__proofLastSnapshot = null;
     window.__proofAllSnapshots = [];
@@ -203,11 +244,7 @@ async function run() {
       stdio: ['ignore', 'ignore', 'pipe', 'ipc']
     })
 
-    let stderr = ''
-    child.stderr?.on('data', chunk => {
-      stderr = (stderr + chunk.toString('utf8')).slice(-4000)
-    })
-
+    child.stderr?.resume()
     let result
     let childError
     let lastStage = 'init'
@@ -223,14 +260,14 @@ async function run() {
         result = msg
         postMessageKillTimer = setTimeout(() => {
           if (child && child.exitCode === null) child.kill('SIGKILL')
-        }, 2_000)
+        }, 10_000)
         postMessageKillTimer.unref()
       }
       if (msg.type === 'c4b1-electron-proof-failed') {
         childError = msg.code
         postMessageKillTimer = setTimeout(() => {
           if (child && child.exitCode === null) child.kill('SIGKILL')
-        }, 2_000)
+        }, 10_000)
         postMessageKillTimer.unref()
       }
     })
@@ -242,16 +279,22 @@ async function run() {
       setTimeout(() => child?.kill('SIGKILL'), 3_000).unref()
     }, 60_000)
 
-    const [exitCode] = await Promise.race([exited, spawnErr])
+    const [exitCode, signal] = await Promise.race([exited, spawnErr])
     clearTimeout(stopTimer)
     clearTimeout(postMessageKillTimer)
     stopTimer = undefined
 
-    if (childError || !result || (exitCode !== 0 && !result)) {
-      throw new Error(childError || `electron_proof_exit_${exitCode}_at_${lastStage}${stderr ? `:${stderr.slice(-1200)}` : ''}`)
+    if (childError || !result || exitCode !== 0) {
+      throw new Error(childError || `electron_proof_exit_${exitCode}_${signal}_at_${lastStage}`)
     }
 
     const checks = Array.isArray(result.checks) ? result.checks : []
+
+    if (result.counters?.priorDecrypted !== 1 || result.counters?.gapsRecovered !== 2 ||
+        result.counters?.directDenials !== 30 || result.counters?.profilesVerified !== 2 ||
+        result.counters?.sentinelLeaks !== 0 || result.counters?.mainHumanTimelineArraysRelayed !== 0) {
+      throw new Error('electron_proof_counters')
+    }
 
     if (checks.join('\n') !== EXPECTED_CHECKS.join('\n')) {
       throw new Error(`unexpected_checks:${checks.join(',')}`)
@@ -259,6 +302,8 @@ async function run() {
 
     const artifacts = Object.fromEntries(
       [
+        ['seed', path.join(assets, 'seed.js')],
+        ['uiEntry', path.join(assets, 'matrix-ui-proof.js')],
         ['uiPreload', path.join(assets, 'matrix-ui-preload.js')],
         ['sdkPreload', path.join(assets, 'matrix-sdk-preload.js')],
         ['securitySheetPreload', path.join(assets, 'matrix-security-sheet-preload.js')],

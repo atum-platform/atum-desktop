@@ -77,6 +77,7 @@ describe('the approving device in normal UI (C4B-1 §3.1): safe status + isolate
 
     fireEvent.click(within(dialog).getByRole('button', { name: 'Đóng' }))
     await waitFor(() => expect(native.securitySheet.cancel).toHaveBeenCalledOnce())
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
   })
 
   it('shows safe asked status and delegates confirmation to the isolated security sheet', async () => {

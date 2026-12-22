@@ -148,7 +148,8 @@ export function MatrixApprovalSheet({
 }) {
   const copy = useApprovalCopy()
   const approval = snapshot.security?.approval
-  const open = approval?.role === 'approve' && (shown ?? true)
+  const [dismissed, setDismissed] = useState<number>()
+  const open = approval?.role === 'approve' && approval.since !== dismissed && (shown ?? true)
   const [pending, setPending] = useState(false)
   const [failed, setFailed] = useState(false)
   const sheet = window.atumMatrix?.securitySheet
@@ -167,7 +168,10 @@ export function MatrixApprovalSheet({
       .finally(() => setPending(false))
   }
 
-  const close = () => run(() => sheet?.cancel())
+  const close = () => {
+    setDismissed(approval?.since)
+    run(() => sheet?.cancel())
+  }
   const openSecuritySheet = () =>
     run(async () => {
       if (!sheet) {

@@ -6,7 +6,8 @@ import {
   parseMatrixSecuritySheetIntent,
   sanitizeMatrixSecurityForUi,
   sanitizeMatrixSnapshotForUi,
-  sanitizeMatrixSnapshotUpdateForUi
+  sanitizeMatrixSnapshotUpdateForUi,
+  stripNestedUiSecrets
 } from '../../shared/matrix-security-sheet'
 import { createMatrixSnapshotEncoder } from '../../shared/matrix-snapshot-lanes'
 
@@ -116,6 +117,34 @@ describe('C4B-1 §3.1 normal-UI secret stripping and isolated security sheet con
     const sanitizedWhole = sanitizeMatrixSnapshotForUi(base)
     expect(sanitizedWhole.security?.verification?.decimals).toBeUndefined()
     expect(sanitizedWhole.security?.verification?.emoji).toBeUndefined()
+  })
+
+  it('strips nested custody data beyond the previous depth limit in both full and patch deliveries', () => {
+    let nested: unknown = { kept: { key: SENTINEL_KEY }, ownerRecoveryKey: SENTINEL_KEY, storageKey: SENTINEL_KEY }
+    for (let i = 0; i < 12; i++) { nested = { child: nested } }
+    const encoder = createMatrixSnapshotEncoder('deep')
+    const base: MatrixSnapshot = {
+      state: 'ready', identity: { userId: '@owner:test', deviceId: 'A' }, rooms: [], roomId: null, messages: [], error: null
+    }
+    const room = { id: '!room:test', name: 'a', membership: 'join', encrypted: true, nested }
+    encoder.full(base)
+    const patch = encoder.encode({ ...base, rooms: [room] })!
+    expect(patch.kind).toBe('delta')
+    expect(JSON.stringify(sanitizeMatrixSnapshotUpdateForUi(patch))).not.toContain(SENTINEL_KEY)
+    expect(JSON.stringify(sanitizeMatrixSnapshotForUi({ ...base, rooms: [room] }))).not.toContain(SENTINEL_KEY)
+  })
+
+  it('preserves status, model picker and clarification display fields while stripping nested SAS', () => {
+    const display = {
+      status: { dnd: false, emoji: '🌱' },
+      models: { recommended: 'model', choices: [{ id: 'model' }] },
+      clarification: { kind: 'clarify', choices: ['one', 'two'] }
+    }
+    expect(stripNestedUiSecrets(display)).toBe(display)
+    expect(stripNestedUiSecrets({
+      verification: { dnd: false, emoji: '🌱' },
+      approval: { kind: 'clarify', choices: ['secret'] }
+    })).toEqual({ verification: { dnd: false }, approval: { kind: 'clarify' } })
   })
 
   it('strictly validates security sheet intents and bound action requests', () => {

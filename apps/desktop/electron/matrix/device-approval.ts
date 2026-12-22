@@ -398,6 +398,13 @@ export class MatrixDeviceApproval {
     this.port.changed()
   }
 
+  /** Main-only correlation for the sheet. Never send the peer identifier to the window. */
+  binding(): string | undefined {
+    const run = this.run
+
+    return run && JSON.stringify([run.role, run.requestId, run.flowId, run.deviceId])
+  }
+
   /** What the window shows; never a key, never a raw device ID. */
   view(): MatrixApprovalView | undefined {
     const run = this.run

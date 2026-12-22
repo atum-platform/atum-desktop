@@ -21,6 +21,7 @@ const base: MatrixSnapshot = {
 function bridge() {
   const value = {
     command: vi.fn(async () => null),
+    securitySheet: { open: vi.fn(async () => ({ status: 'opened' })), cancel: vi.fn(async () => {}) },
     retryReadiness: vi.fn(async () => {}),
     setupAssistant: vi.fn(async () => {}),
     openTopUp: vi.fn(async () => {}),
@@ -221,8 +222,8 @@ describe('the assistant’s launch, in its own chat', () => {
     expect(native.signOut).toHaveBeenCalledWith()
   })
 
-  it('asks for the recovery key in the main panel when the window was opened past that step', () => {
-    bridge()
+  it('opens the isolated recovery sheet from the launch panel without taking a key', async () => {
+    const native = bridge()
     draw(
       { phase: 'blocked', step: 'assistant', code: 'recovery_required', since: 1 },
       { security: { recovery: 'idle', storage: 'present' } },
@@ -230,7 +231,10 @@ describe('the assistant’s launch, in its own chat', () => {
     )
 
     expect(screen.getByText('Unlock your assistant on this Mac')).toBeTruthy()
-    expect(screen.getByLabelText('Recovery key')).toBeTruthy()
+    expect(screen.queryByLabelText('Recovery key')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Unlock' }))
+    await waitFor(() => expect(native.securitySheet.open).toHaveBeenCalledWith({ kind: 'recoveryRestore' }))
+    expect(native.command).not.toHaveBeenCalled()
   })
 
   // 2026-10-06 check: a cause every agent shares is one item in the title bar's indicator; the

@@ -683,6 +683,7 @@ describe('the account steps that finish a sign-in, on the launch in the product 
   const bridge = () => {
     const value = {
       command: vi.fn(async () => null),
+      securitySheet: { open: vi.fn(async () => ({ status: 'opened' })), cancel: vi.fn(async () => {}) },
       setupAssistant: vi.fn(() => new Promise<void>(() => {})),
       cancelDomain: vi.fn(async () => {}),
       retryReadiness: vi.fn(async () => {}),
@@ -717,7 +718,7 @@ describe('the account steps that finish a sign-in, on the launch in the product 
     expect(matrixLaunchAccountStep({ ...blocked('recovery_required'), identity: null })).toBeNull()
   })
 
-  it('asks for the key on a Mac whose account already has one: one field, one Unlock', async () => {
+  it('opens the isolated key sheet from Unlock without collecting a key in the startup window', async () => {
     const native = bridge()
 
     const view = draw({
@@ -733,11 +734,10 @@ describe('the account steps that finish a sign-in, on the launch in the product 
     expect(screen.getByText(/Approve this Mac from your other device, or enter your recovery key\./)).toBeTruthy()
     expect(screen.queryByRole('button', { name: 'Set up recovery key' })).toBeNull()
     expect(screen.queryByRole('button', { name: 'Use my recovery key' })).toBeNull()
-    fireEvent.change(screen.getByLabelText('Recovery key'), { target: { value: 'synthetic-recovery' } })
+    expect(screen.queryByLabelText('Recovery key')).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: 'Unlock' }))
-    await waitFor(() =>
-      expect(native.command).toHaveBeenCalledWith({ kind: 'recoveryRestore', key: 'synthetic-recovery' })
-    )
+    await waitFor(() => expect(native.securitySheet.open).toHaveBeenCalledWith({ kind: 'recoveryRestore' }))
+    expect(native.command).not.toHaveBeenCalled()
   })
 
   it('keeps account recovery and its way out ahead of the optional Mac enrollment card', () => {

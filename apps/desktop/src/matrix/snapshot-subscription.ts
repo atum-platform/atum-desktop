@@ -131,6 +131,7 @@ export function subscribeMatrixSnapshots(
   let displayDecoder = createMatrixSnapshotDecoder()
   let displayScopeKey: string | null = null
   let displayDecisionRevision = -1
+  let displaySelectionRevision = -1
   let expectedEnvelope: MatrixDisplayPortEnvelope | null = null
   let activePort: MessagePort | null = null
   let activeGeneration: string | null = null
@@ -219,6 +220,8 @@ export function subscribeMatrixSnapshots(
       !controlState.clearChat &&
       controlState.displayGeneration &&
       activeGeneration === controlState.displayGeneration &&
+      displayDecisionRevision === controlState.decisionRevision &&
+      displaySelectionRevision === controlState.selectionRevision &&
       displayScopeKey === controlState.scopeKey
         ? displaySnapshot
         : undefined
@@ -363,6 +366,7 @@ export function subscribeMatrixSnapshots(
     displaySnapshot = applied
     displayScopeKey = parsed.scopeKey
     displayDecisionRevision = parsed.decisionRevision
+    displaySelectionRevision = parsed.selectionRevision
     telemetry.directUpdatesApplied += 1
     commitComposed()
   }
@@ -432,9 +436,13 @@ export function subscribeMatrixSnapshots(
     displayDecoder = createMatrixSnapshotDecoder()
 
     port.onmessage = handleSdkPortMessage
-    port.onmessageerror = () => {
-      detachActivePort(undefined, false)
+    const lost = () => {
+      if (activePort !== port) { return }
+      detachActivePort(undefined, true)
+      commitComposed()
     }
+    port.onmessageerror = lost
+    port.addEventListener('close', lost, { once: true })
     port.start()
 
     void displayBridge
@@ -555,17 +563,11 @@ export function subscribeMatrixSnapshots(
   const offRevoke = displayBridge.onRevoke(revoke => {
     telemetry.revokesHandled += 1
     uninstallWindowListener()
-    const shouldClearCarry =
-      revoke.reason.includes('sign_out') ||
-      revoke.reason.includes('account') ||
-      revoke.reason.includes('revoked') ||
-      revoke.reason.includes('session_ended') ||
-      revoke.reason.includes('expired')
-    detachActivePort(revoke.generation, shouldClearCarry)
-
-    if (shouldClearCarry) {
-      commitComposed()
-    }
+    const ended = /sign_out|account|device_replaced|revoked|session_ended|expired|quitting/.test(revoke.reason)
+    // Clear the listener's account stores before acknowledging the old binding.
+    controlState = null
+    listener({ state: ended ? 'signed_out' : 'connecting', identity: null, rooms: [], messages: [], roomId: null, error: null })
+    detachActivePort(revoke.generation, true)
   })
 
   const applyControlState = (next: MatrixUiControlState) => {
@@ -573,6 +575,11 @@ export function subscribeMatrixSnapshots(
       return
     }
 
+    if (controlState && next.decisionRevision < controlState.decisionRevision) { return }
+    if (controlState && (controlState.selectionRevision !== next.selectionRevision ||
+        controlState.personalPaginateRoomId !== next.personalPaginateRoomId)) {
+      rejectAllPendingPaginations('matrix_display_port_stale')
+    }
     telemetry.controlStatesReceived += 1
     const prevIdentity = controlState?.host.identity
     const nextIdentity = next.host.identity

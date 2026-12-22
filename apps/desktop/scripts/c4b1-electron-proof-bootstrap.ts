@@ -420,6 +420,10 @@ class LocalMatrixServer {
           }
 
           const stateEvents = [
+            ...(roomId === '!upgrade:proof.test' ? [{
+              type: 'm.room.encryption', state_key: '', sender: userId, event_id: '$enc', origin_server_ts: 5,
+              content: { algorithm: 'm.megolm.v1.aes-sha2' }
+            }] : []),
             { type: 'm.room.create', state_key: '', sender: userId, event_id: `$c_${roomId}`, origin_server_ts: 1, content: createContent },
             { type: 'm.room.name', state_key: '', sender: userId, event_id: `$n_${roomId}`, origin_server_ts: 2, content: { name: room.name } },
             { type: 'm.room.member', state_key: userId, sender: userId, event_id: `$m1_${roomId}`, origin_server_ts: 3, content: { membership: room.membership, displayname: 'Owner' } },
@@ -532,6 +536,9 @@ interface ProofCounters {
   directPaginateSucceeded: number
   directResyncsSent: number
   securitySheetFlowsCompleted: number
+  priorDecrypted: number
+  gapsRecovered: number
+  directDenials: number
   profilesVerified: number
 }
 
@@ -625,6 +632,7 @@ async function runProfile(
   let humanQueue: MatrixSdkHost | undefined
   let humanHostRef: object | undefined
   let appHostWindow: BrowserWindow | undefined
+  let authorityRevision = 0
   let selectionRevision = 0
   let decisionRevision = 0
   let unprojectedRooms: MatrixRoom[] = []
@@ -677,11 +685,6 @@ async function runProfile(
     },
     0
   )
-
-  if (profileName === 'upgraded') {
-    // Seed upgraded synthetic profile marker in cache.
-    cacheMap.set('upgrade-profile-version', '0.20.90')
-  }
 
   const channelConfirmations = new CompanyChannelConfirmations({
     read: async cid => {
@@ -790,7 +793,7 @@ async function runProfile(
     },
     onUnresponsivePeer: (role, contents) => {
       if (role === 'sdk' && !contents.isDestroyed()) {
-        humanWindow?.destroy()
+        contents.forcefullyCrashRenderer()
       }
     }
   })
@@ -838,6 +841,7 @@ async function runProfile(
         decisionRevision: rev,
         selectionRevision,
         rawRooms: unprojectedRooms,
+        authorityRevision,
         projectedSnapshot: projected,
         clearDisplay: clearChat,
         appBotEvidence
@@ -1013,6 +1017,7 @@ async function runProfile(
         return
       }
 
+      authorityRevision = facts.authorityRevision
       selectionRevision = facts.selectionRevision
       unprojectedRooms = facts.rooms as MatrixRoom[]
       appBotCandidates = facts.appBotCandidates ?? []
@@ -1058,7 +1063,15 @@ async function runProfile(
 
     return null
   })
-  handle(channel.uiDisplayAccept, (event, value) => broker.handleAccept('ui', event, value))
+  let delayFirstAccept = true
+  handle(channel.uiDisplayAccept, async (event, value) => {
+    if (delayFirstAccept) {
+      delayFirstAccept = false
+      // Drop this accept until the real broker has revoked its pending generation.
+      await waitFor(() => broker.telemetry.handshakeTimeouts > 0, 'handshake_timeout')
+    }
+    return broker.handleAccept('ui', event, value)
+  })
   on(channel.uiDisplayRevokeAck, (event: unknown, value: unknown) =>
     broker.handleRevokeAck('ui', event as Electron.IpcMainEvent, value)
   )
@@ -1079,9 +1092,10 @@ async function runProfile(
     return null
   })
   handle(channel.sdkDisplayAccept, (event, value) => broker.handleAccept('sdk', event, value, requireHuman(event)))
-  on(channel.sdkDisplayRevokeAck, (event: unknown, value: unknown) =>
-    broker.handleRevokeAck('sdk', event as Electron.IpcMainEvent, value)
-  )
+  let loseSdkAck = false
+  on(channel.sdkDisplayRevokeAck, (event: unknown, value: unknown) => {
+    if (!loseSdkAck) { broker.handleRevokeAck('sdk', event as Electron.IpcMainEvent, value) }
+  })
   handle(channel.sdkDisplayDecision, event => {
     requireHuman(event)
 
@@ -1161,6 +1175,15 @@ async function runProfile(
         webSecurity: true
       }
     })
+    // Fault injection only. The SDK receives a genuine port before the first UI transfer fails.
+    const post = win.webContents.postMessage.bind(win.webContents)
+    win.webContents.postMessage = (...args) => {
+      if (args[0] === channel.uiDisplayPort) {
+        win.webContents.postMessage = post
+        throw new Error('simulated_ui_transfer_failure')
+      }
+      post(...args)
+    }
     win.webContents.on('did-finish-load', () => {
       if (!win.isDestroyed() && win.webContents.mainFrame?.url === MATRIX_UI_URL) {
         broker.documentLoaded('ui', win.webContents)
@@ -1246,6 +1269,32 @@ async function runProfile(
   }
 
   try {
+    const oldRoom = '!upgrade:proof.test'
+    let oldEvent: Record<string, unknown> | undefined
+    const oldBody = randomBytes(24).toString('hex')
+    if (profileName === 'upgraded') {
+      setStage('upgraded:seed')
+      const partition = partitionFor(accountA)
+      await registerProtocol(session.fromPartition(partition), 'sdk')
+      const seed = new BrowserWindow({ show: false, webPreferences: {
+        sandbox: true, contextIsolation: true, nodeIntegration: false, partition
+      } })
+      try {
+        await seed.loadURL('atum-matrix://sdk/seed.html')
+        const args = [accountA, SENTINEL_STORAGE_KEY, oldRoom, oldBody]
+        const ciphertext = await seed.webContents.executeJavaScript(`window.seed(...${JSON.stringify(args)})`)
+        const content = JSON.parse(ciphertext)
+        if (!content.ciphertext || ciphertext.includes(oldBody)) {throw Error('invalid_upgrade_fixture')}
+        server.seedUserRoom(accountA.userId, oldRoom, { name: 'Upgrade', messages: [] })
+        oldEvent = {
+          type: 'm.room.encrypted', event_id: '$prior', sender: accountA.userId,
+          origin_server_ts: 1000, content
+        }
+      } finally {
+        seed.destroy()
+      }
+    }
+
     // ── BUCKET 1: Startup orders, direct timeline, ephemeral ticks, personal pagination, gap repair, zero main relay ──
     setStage(`${profileName}:bucket1:start`)
     // Startup Order A ('fresh'): UI loads first, then human SDK loads.
@@ -1261,6 +1310,12 @@ async function runProfile(
 
     await waitFor(() => broker.activeGeneration(), `${profileName}:active_pair_ready`)
     await waitFor(() => state.state === 'ready' && state.rooms.length >= 2, `${profileName}:sdk_ready`)
+
+    if (broker.telemetry.partialFailures !== 1 || broker.telemetry.handshakeTimeouts !== 1 ||
+        broker.telemetry.activations !== 1 || broker.telemetry.teardownTimeouts !== 0) {
+      throw new Error('handshake_recovery_failed')
+    }
+    checks.push(`${profileName}:partial_transfer_timeout_single_activation`)
 
     // Select personal room via main command and verify direct timeline delivery over MessagePort!
     await humanQueue!.command({ kind: 'select', roomId: personalRoomId }, 15_000)
@@ -1286,7 +1341,8 @@ async function runProfile(
     await waitFor(async () => {
       const snap = (await uiWindow!.webContents.executeJavaScript('window.__proofLastSnapshot')) as MatrixSnapshot | null
 
-      return snap?.typing?.includes('@peer:proof.test') ? true : false
+      return snap?.typing?.includes('@peer:proof.test') &&
+        snap.messages.some(message => message.id === '$p2' && message.readBy?.includes('@peer:proof.test'))
     }, `${profileName}:direct_ephemeral_typing`)
 
     // Verify direct UI -> SDK personal room pagination over MessagePort!
@@ -1295,7 +1351,7 @@ async function runProfile(
     )) as { ok: boolean; page?: { visible: number; loaded: number } }
 
     if (!pageResult.ok || !pageResult.page || pageResult.page.visible < 3) {
-      throw new Error(`direct_paginate_failed:${JSON.stringify(pageResult)}`)
+      throw new Error('direct_paginate_failed')
     }
 
     counters.directPaginateSucceeded += 1
@@ -1305,6 +1361,19 @@ async function runProfile(
 
       return snap?.messages.some(m => m.id === '$p0') ? true : false
     }, `${profileName}:paginated_message_arrived`)
+
+    // Drop one real delta, then require the decoder to request and consume a full base.
+    const beforeGap = await uiWindow!.webContents.executeJavaScript(
+      'window.__dropNext = true; window.__atumUiDisplayTelemetry().directResyncsSent'
+    )
+    server.pushTyping(accountA.userId, personalRoomId, [])
+    await waitFor(() => uiWindow!.webContents.executeJavaScript('!window.__dropNext'), 'delta_dropped')
+    server.pushTyping(accountA.userId, personalRoomId, ['@peer:proof.test'])
+    await waitFor(() => uiWindow!.webContents.executeJavaScript(
+      `window.__atumUiDisplayTelemetry().directResyncsSent > ${beforeGap} &&
+       window.__proofLastSnapshot?.typing?.includes('@peer:proof.test')`
+    ), 'gap_repaired')
+    counters.gapsRecovered += 1
 
     // Capture pre-reload UI telemetry (including direct ephemeral ticks) before reloading UI.
     const preReloadTelemetry = (await uiWindow!.webContents.executeJavaScript(
@@ -1332,15 +1401,7 @@ async function runProfile(
       const snap = (await uiWindow!.webContents.executeJavaScript('window.__proofLastSnapshot')) as MatrixSnapshot | null
 
       return snap && snap.roomId === personalRoomId && snap.messages.length >= 2 ? snap : null
-    }, `${profileName}:ui_reload_full_base`, 8_000).catch(async err => {
-      const diag = await uiWindow!.webContents.executeJavaScript(
-        '({ last: window.__proofLastSnapshot ? { state: window.__proofLastSnapshot.state, roomId: window.__proofLastSnapshot.roomId, rooms: window.__proofLastSnapshot.rooms?.length, msgs: window.__proofLastSnapshot.messages?.length } : null, uiTel: window.__atumUiDisplayTelemetry?.() })'
-      ).catch(() => null)
-      const sdkDiag = await humanWindow!.webContents.executeJavaScript(
-        'window.__atumSdkDisplayTelemetry?.() ?? null'
-      ).catch(() => null)
-      throw new Error(`${err instanceof Error ? err.message : 'err'}|diag=${JSON.stringify({ diag, sdkDiag, activeGen: broker.activeGeneration(), decisionGen: lastDecision?.generation, controlGen: lastControlState?.displayGeneration, controlClear: lastControlState?.clearChat })}`)
-    })
+    }, `${profileName}:ui_reload_full_base`, 8_000)
 
     if (humanWindow!.webContents.id !== sdkIdBeforeReload) {
       throw new Error('ui_reload_did_not_retain_sdk')
@@ -1377,6 +1438,29 @@ async function runProfile(
     appHostWindow.destroy()
     appHostWindow = undefined
 
+    // These go to the actual SDK endpoint, independently of the generic command IPC parser.
+    const deniedKinds = ['ownerRestore', 'recoveryCheck', 'ownerRecoverySetup', 'verificationRespond',
+      'ownDevices', 'sdkConfig', 'stop', 'renewed', 'send', 'companyMentions', 'companyThreadsMore', 'select']
+    const beforeDenials = await humanWindow!.webContents.executeJavaScript(
+      'window.__atumSdkDisplayTelemetry().directPaginateRejected'
+    )
+    const priorSends = server.sentEvents.length
+    await uiWindow!.webContents.executeJavaScript(`(() => {
+      const { port, generation } = window.__direct
+      for (const kind of ${JSON.stringify(deniedKinds)}) port.postMessage({kind, generation, sequence: 1000})
+      port.postMessage({kind: 'resync', generation, sequence: 1001, extra: true})
+      port.postMessage({kind: 'resync', generation: 'stale', sequence: 1002})
+      const mc = new MessageChannel()
+      port.postMessage({kind: 'resync', generation, sequence: 1003}, [mc.port1])
+      mc.port2.close()
+    })()`)
+    const denials = deniedKinds.length + 3
+    await waitFor(() => humanWindow!.webContents.executeJavaScript(
+      `window.__atumSdkDisplayTelemetry().directPaginateRejected >= ${beforeDenials + denials}`
+    ), 'port_denials')
+    if (server.sentEvents.length !== priorSends) { throw Error('privileged_send') }
+    counters.directDenials += denials
+
     // Attempt privileged commands and removed secret/approval routes from normal UI -> ALL MUST fail!
     const privilegedAttempts = [
       { kind: 'recoveryReveal' },
@@ -1401,15 +1485,18 @@ async function runProfile(
       )
 
       if (denied !== 'denied') {
-        throw new Error(`privileged_not_denied:${JSON.stringify(attempt)}`)
+        throw new Error('privileged_not_denied')
       }
     }
 
     // Attempt forged window.postMessage and unsolicited MessagePort in UI -> MUST be ignored/closed!
-    const forgedSafe = await uiWindow!.webContents.executeJavaScript(`(() => {
+    const forgedSafe = await uiWindow!.webContents.executeJavaScript(`(async () => {
+      const generation = window.__direct.generation
       const mc = new MessageChannel();
       window.postMessage({ version: 1, role: 'ui', generation: 'forged-gen', challengeId: 'c', docNonce: 'n' }, 'atum-matrix://ui', [mc.port2]);
-      return window.__proofLastSnapshot ? !JSON.stringify(window.__proofLastSnapshot).includes('forged-gen') : true;
+      await new Promise(resolve => setTimeout(resolve, 40))
+      return window.__direct.generation === 'forged-gen' && window.__atumUiDisplayTelemetry().revokesHandled === 0 &&
+        (await window.atumMatrix.displayPort.readControlState()).displayGeneration === generation;
     })()`)
 
     if (!forgedSafe) {
@@ -1600,15 +1687,9 @@ async function runProfile(
     const gone = new Promise<string>(resolve =>
       crashedWin.webContents.once('render-process-gone', (_e, d) => resolve(d.reason))
     )
-    const rendererPid = crashedWin.webContents.getOSProcessId()
+    crashedWin.webContents.forcefullyCrashRenderer()
+    if (!(await Promise.race([gone, sleep(5_000)]))) {throw Error('sdk_did_not_crash')}
 
-    if (Number.isSafeInteger(rendererPid) && rendererPid > 0 && rendererPid !== process.pid) {
-      process.kill(rendererPid, 'SIGKILL')
-    } else {
-      crashedWin.close()
-    }
-
-    await Promise.race([gone, sleep(5_000)])
     setStage(`${profileName}:bucket3:after_gone`)
     await waitFor(() => broker.activeGeneration() === null, `${profileName}:crash_revoked_pair`)
     setStage(`${profileName}:bucket3:after_wait_null`)
@@ -1622,6 +1703,7 @@ async function runProfile(
       messages: [{ id: '$p_after_crash', sender: '@peer:proof.test', body: 'Recovered after crash', ts: 9000 }]
     })
     setStage(`${profileName}:bucket3:restart_load`)
+    state = { state: 'connecting', identity: accountA, rooms: [], roomId: null, messages: [], error: null }
     await createHumanSdkWindow(accountA)
     setStage(`${profileName}:bucket3:restart_wait_pair`)
     await waitFor(() => {
@@ -1631,6 +1713,24 @@ async function runProfile(
     }, `${profileName}:sdk_crash_recovered_new_pair`, 10_000)
     setStage(`${profileName}:bucket3:restart_wait_ready`)
     await waitFor(() => state.state === 'ready', `${profileName}:sdk_crash_ready`, 10_000)
+
+    if (profileName === 'upgraded') {
+      setStage('upgraded:decrypt')
+      await waitFor(() => state.rooms.some(r => r.id === oldRoom), 'old_room')
+      await humanQueue!.command({ kind: 'select', roomId: oldRoom }, 15_000)
+      server.pushRoomEvent(accountA.userId, oldRoom, oldEvent!)
+      const body = await waitFor(() => uiWindow!.webContents.executeJavaScript(
+        "window.__proofLastSnapshot?.messages.find(m => m.id === '$prior')?.body"
+      ), 'prior_decryption', 5000).catch(async () => {
+        const reason = await uiWindow!.webContents.executeJavaScript(
+          "window.__proofLastSnapshot?.messages.find(m => m.id === '$prior')?.decryptionReason ?? 'absent'"
+        )
+        throw Error('prior_decryption_' + reason)
+      })
+      if (body !== oldBody) {throw Error('prior_decryption_failed')}
+      counters.priorDecrypted += 1
+      checks.push('upgraded:megolm_decrypted_after_crash')
+    }
 
     // Account A -> B switch: revoke A cleanly, zero old-account paint, mint fresh pair for B!
     setStage(`${profileName}:bucket3:account_switch`)
@@ -1659,7 +1759,15 @@ async function runProfile(
 
     // Accepted sign-out: synchronous revoke + teardown barrier + zero surviving pair!
     setStage(`${profileName}:bucket3:signout`)
+    loseSdkAck = true
+    const signingOut = humanWindow!
     await uiWindow!.webContents.executeJavaScript(`window.atumMatrix.signOut()`)
+    if (broker.telemetry.teardownTimeouts !== 1 || (!signingOut.isDestroyed() && !signingOut.webContents.isCrashed())) {
+      throw new Error('lost_ack_barrier_not_enforced')
+    }
+    humanQueue?.close()
+    humanQueue = undefined
+    checks.push(`${profileName}:lost_ack_sdk_destroyed_before_signout`)
     await waitFor(() => broker.activeGeneration() === null && broker.currentGeneration() === null, `${profileName}:signout_zero_surviving_pair`)
 
     const uiTelemetry = (await uiWindow!.webContents.executeJavaScript(
@@ -1736,6 +1844,9 @@ async function main(): Promise<{ checks: string[]; counters: ProofCounters }> {
     directPaginateSucceeded: 0,
     directResyncsSent: 0,
     securitySheetFlowsCompleted: 0,
+    priorDecrypted: 0,
+    gapsRecovered: 0,
+    directDenials: 0,
     profilesVerified: 0
   }
 
@@ -1781,17 +1892,20 @@ function report(message: Record<string, unknown>): Promise<void> {
   })
 }
 
+// Electron on macOS can hang shutting down the deliberately crashed renderer.
+// Exit this disposable child only after the server stops and the IPC result flushes.
+// The parent requires both a valid result and a clean zero exit.
+const finishProof = (process as NodeJS.Process & { reallyExit(code: number): never }).reallyExit.bind(process)
+
 void main()
   .then(async result => {
     await report({ type: 'c4b1-electron-proof', ...result })
-    process.exitCode = 0
-    app.quit()
+    finishProof(0)
   })
   .catch(async error => {
     await report({
       type: 'c4b1-electron-proof-failed',
-      code: error instanceof Error ? error.message : 'unexpected'
+      code: error instanceof Error && /^[a-z0-9_:.-]{1,100}$/i.test(error.message) ? error.message : 'unexpected'
     })
-    process.exitCode = 1
-    app.quit()
+    finishProof(1)
   })

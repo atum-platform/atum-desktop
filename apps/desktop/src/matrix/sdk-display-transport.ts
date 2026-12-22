@@ -1,6 +1,7 @@
 import type { MatrixSdkConfiguration, MatrixSnapshot } from '../../shared/matrix'
 import {
   applyDisplayDecisionToSnapshot,
+  carryDisconnectedDisplay,
   extractMainControlFacts,
   filterAllowlistedDisplayUpdate,
   MATRIX_DISPLAY_PORT_MAX_OUTSTANDING_REQUESTS,
@@ -51,15 +52,17 @@ export function serveDesktopMatrixSdk(host: DesktopMatrixSdkHostPort): { started
 
   let isHumanDesktop = false
   let sdkRef: MatrixSdk | undefined
+  let authorityRevision = 0
+  let authorityKey = ''
   let latestRawSnapshot: MatrixSnapshot | undefined
   let activeDecision: MatrixDisplayDecision | null = null
   let expectedEnvelope: MatrixDisplayPortEnvelope | null = null
   let activePort: MessagePort | null = null
   let activeGeneration: string | null = null
-  let activeDocNonce: string | null = null
   let portActivated = false
   let lastUiSequence = -1
   const inFlightPaginations = new Set<string>()
+  const recentRequestIds = new Set<string>()
   const engineId = `sdk.${Date.now().toString(36)}.${Math.random().toString(36).slice(2, 10)}`
   const displayEncoder = createMatrixSnapshotEncoder(engineId, matrixJsonSnapshotEquality())
   let sentInitialBaseForDecision = -1
@@ -91,7 +94,6 @@ export function serveDesktopMatrixSdk(host: DesktopMatrixSdkHostPort): { started
     // Invalidate binding FIRST so no async callback can publish or reply on the dead port (§3.3).
     activePort = null
     activeGeneration = null
-    activeDocNonce = null
     portActivated = false
     expectedEnvelope = null
     activeDecision = null
@@ -99,6 +101,7 @@ export function serveDesktopMatrixSdk(host: DesktopMatrixSdkHostPort): { started
     pendingResync = false
     lastUiSequence = -1
     inFlightPaginations.clear()
+    recentRequestIds.clear()
     displayEncoder.reset()
 
     if (closingPort) {
@@ -147,13 +150,14 @@ export function serveDesktopMatrixSdk(host: DesktopMatrixSdkHostPort): { started
       return
     }
 
-    if (activeDecision.generation !== activeGeneration) {
+    if (activeDecision.generation !== activeGeneration || activeDecision.authorityRevision !== authorityRevision) {
       return
     }
 
     const projected = applyDisplayDecisionToSnapshot(latestRawSnapshot, activeDecision)
     const needsFull = forceFull || pendingResync || sentInitialBaseForDecision < 0
-    const rawUpdate = needsFull ? displayEncoder.full(projected) : displayEncoder.encode(projected)
+    const rawUpdate = needsFull ? displayEncoder.full(projected) : displayEncoder.encode(projected) ??
+      (activeDecision.decisionRevision !== sentInitialBaseForDecision ? displayEncoder.full(projected) : null)
 
     if (!rawUpdate) {
       return
@@ -178,7 +182,7 @@ export function serveDesktopMatrixSdk(host: DesktopMatrixSdkHostPort): { started
       return
     }
 
-    if (activeDecision.generation !== activeGeneration || sentInitialBaseForDecision < 0) {
+    if (activeDecision.authorityRevision !== authorityRevision || activeDecision.generation !== activeGeneration || sentInitialBaseForDecision < 0) {
       return
     }
 
@@ -279,7 +283,7 @@ export function serveDesktopMatrixSdk(host: DesktopMatrixSdkHostPort): { started
     }
 
     if (
-      inFlightPaginations.has(requestId) ||
+      recentRequestIds.has(requestId) || inFlightPaginations.has(requestId) ||
       inFlightPaginations.size >= MATRIX_DISPLAY_PORT_MAX_OUTSTANDING_REQUESTS
     ) {
       reject('matrix_display_port_busy')
@@ -305,6 +309,7 @@ export function serveDesktopMatrixSdk(host: DesktopMatrixSdkHostPort): { started
       }
 
       return (
+        activeDecision.authorityRevision === authorityRevision &&
         activeDecision.personalPaginateRoomId === parsed.roomId &&
         activeDecision.approvedRoomId === parsed.roomId &&
         activeDecision.selectionRevision === parsed.selectionRevision &&
@@ -318,6 +323,8 @@ export function serveDesktopMatrixSdk(host: DesktopMatrixSdkHostPort): { started
       return
     }
 
+    recentRequestIds.add(requestId)
+    if (recentRequestIds.size > 512) { recentRequestIds.delete(recentRequestIds.values().next().value!) }
     inFlightPaginations.add(requestId)
     void sdk
       .paginatePersonalTimeline(parsed.roomId, isStillAdmitted)
@@ -342,7 +349,7 @@ export function serveDesktopMatrixSdk(host: DesktopMatrixSdkHostPort): { started
         }
       )
       .finally(() => {
-        inFlightPaginations.delete(requestId)
+        if (activeGeneration === boundGeneration) { inFlightPaginations.delete(requestId) }
       })
   }
 
@@ -408,7 +415,6 @@ export function serveDesktopMatrixSdk(host: DesktopMatrixSdkHostPort): { started
     const port = incomingPorts[0]!
     activePort = port
     activeGeneration = acceptedEnvelope.generation
-    activeDocNonce = acceptedEnvelope.docNonce
     portActivated = false
     displayEncoder.reset()
     sentInitialBaseForDecision = -1
@@ -416,9 +422,11 @@ export function serveDesktopMatrixSdk(host: DesktopMatrixSdkHostPort): { started
     lastUiSequence = -1
 
     port.onmessage = handleUiPortMessage
-    port.onmessageerror = () => {
-      detachActivePort()
+    const lost = () => {
+      if (activePort === port) { detachActivePort() }
     }
+    port.onmessageerror = lost
+    port.addEventListener('close', lost, { once: true })
     port.start()
 
     void displayBridge
@@ -441,7 +449,8 @@ export function serveDesktopMatrixSdk(host: DesktopMatrixSdkHostPort): { started
           void displayBridge
             .requestDisplayDecision()
             .then(decision => {
-              if (decision && decision.generation === activeGeneration && portActivated) {
+              if (decision && decision.generation === activeGeneration && portActivated &&
+                  (!activeDecision || decision.decisionRevision > activeDecision.decisionRevision)) {
                 activeDecision = decision
                 publishProjectedDisplay(true)
               }
@@ -561,7 +570,7 @@ export function serveDesktopMatrixSdk(host: DesktopMatrixSdkHostPort): { started
 
       latestRawSnapshot = value
       const rev = sdkRef?.getSelectionRevision?.() ?? 0
-      const facts = extractMainControlFacts(value, engineId, rev)
+      const facts = extractMainControlFacts(value, engineId, rev, authorityRevision)
       telemetry.controlFactsSent += 1
       telemetry.controlFactsBytesSent += estimateBytes(facts)
       displayBridge.sendControlFacts(facts)
@@ -571,6 +580,11 @@ export function serveDesktopMatrixSdk(host: DesktopMatrixSdkHostPort): { started
       if (!isHumanDesktop) {
         host.snapshotUpdate?.(value)
 
+        return
+      }
+
+      if (value.kind === 'full' && value.snapshot.error === 'matrix_sdk_start_failed') {
+        displayBridge.sendControlFacts(extractMainControlFacts(value.snapshot, engineId, 0, authorityRevision))
         return
       }
 
@@ -610,7 +624,7 @@ export function serveDesktopMatrixSdk(host: DesktopMatrixSdkHostPort): { started
         return
       }
 
-      latestRawSnapshot = snapshot
+      latestRawSnapshot = carryDisconnectedDisplay(latestRawSnapshot, snapshot)
 
       if (ephemeral) {
         publishDirectEphemeral(ephemeral, snapshot)
@@ -619,7 +633,17 @@ export function serveDesktopMatrixSdk(host: DesktopMatrixSdkHostPort): { started
       }
 
       const rev = sdkRef?.getSelectionRevision?.() ?? 0
-      const facts = extractMainControlFacts(snapshot, engineId, rev)
+      // Never apply the last decision to a new claim, selection or membership.
+      const nextAuthority = JSON.stringify([snapshot.state, snapshot.cacheOnly, rev, snapshot.roomId,
+        snapshot.rooms.map(r => [r.id, r.membership, r.roomType, r.companyChannel, r.companyConversation,
+          r.companyPrivateCos, r.companyPrivateCosClaim, r.assistant, r.agentPrincipal, r.participants,
+          r.appGroup, r.appBot, r.plainAgent, r.managedSignupRoom, r.encryptionPending, r.conversation,
+          r.conversationOwnerId, r.legacyAppBotMoved, r.encrypted])])
+      if (authorityKey !== nextAuthority) {
+        authorityKey = nextAuthority
+        authorityRevision += 1
+      }
+      const facts = extractMainControlFacts(snapshot, engineId, rev, authorityRevision)
       telemetry.controlFactsSent += 1
       telemetry.controlFactsBytesSent += estimateBytes(facts)
       displayBridge.sendControlFacts(facts)
@@ -641,7 +665,7 @@ export function serveDesktopMatrixSdk(host: DesktopMatrixSdkHostPort): { started
 
   void started.then(sdk => {
     sdkRef = sdk
-  })
+  }).catch(() => {})
 
   return { started }
 }

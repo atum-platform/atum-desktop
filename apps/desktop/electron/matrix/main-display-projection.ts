@@ -10,7 +10,7 @@ import {
   type MatrixRoomControlFact,
   type MatrixUiControlState
 } from '../../shared/matrix-display-port'
-import { sanitizeMatrixSecurityForUi } from '../../shared/matrix-security-sheet'
+import { sanitizeMatrixSecurityForUi, stripNestedUiSecrets } from '../../shared/matrix-security-sheet'
 
 /**
  * Converts typed `MatrixMainControlFacts` (no `messages[]` array) into a control-only
@@ -52,6 +52,7 @@ export function buildMatrixDisplayDecision(input: {
   scopeKey: string
   decisionRevision: number
   selectionRevision: number
+  authorityRevision?: number
   rawRooms: readonly (MatrixRoom | MatrixRoomControlFact)[]
   projectedSnapshot: MatrixSnapshot
   clearDisplay: boolean
@@ -61,6 +62,7 @@ export function buildMatrixDisplayDecision(input: {
     return {
       version: 1,
       generation: input.generation,
+      authorityRevision: input.authorityRevision ?? 0,
       scopeKey: input.scopeKey,
       decisionRevision: input.decisionRevision,
       selectionRevision: input.selectionRevision,
@@ -84,13 +86,26 @@ export function buildMatrixDisplayDecision(input: {
     const override: MatrixDisplayRoomOverride = {}
     let hasOverride = false
 
+    if (room.roomType !== raw?.roomType) {
+      override.roomType = room.roomType ?? null
+      hasOverride = true
+    }
+
     if (room.assistant !== raw?.assistant) {
       override.assistant = room.assistant
       hasOverride = true
     }
 
+    if (room.managedSignupRoom) {
+      override.managedSignupRoom = true
+      override.plainAgent = room.plainAgent
+      override.canInvite = room.canInvite
+      hasOverride = true
+    }
+
     if (room.agentPrincipal !== raw?.agentPrincipal) {
-      override.agentPrincipal = room.agentPrincipal
+      if (room.agentPrincipal === undefined) { override.stripAgentPrincipal = true }
+      else { override.agentPrincipal = room.agentPrincipal }
       hasOverride = true
     }
 
@@ -115,13 +130,15 @@ export function buildMatrixDisplayDecision(input: {
     }
   }
 
-  const approvedRoomId = input.projectedSnapshot.roomId
+  const selected = input.projectedSnapshot.roomId
+  const approvedRoomId = selected && admittedRoomIds.includes(selected) ? selected : null
   const selectedRoom = approvedRoomId
     ? input.projectedSnapshot.rooms.find(room => room.id === approvedRoomId)
     : undefined
 
   const personalPaginateRoomId =
-    input.projectedSnapshot.state === 'ready' && approvedRoomId && isAdmittedOrdinaryPersonalRoom(selectedRoom)
+    input.projectedSnapshot.state === 'ready' && !input.projectedSnapshot.cacheOnly &&
+    approvedRoomId && isAdmittedOrdinaryPersonalRoom(rawById.get(approvedRoomId)) && isAdmittedOrdinaryPersonalRoom(selectedRoom)
       ? approvedRoomId
       : null
 
@@ -136,6 +153,7 @@ export function buildMatrixDisplayDecision(input: {
   return {
     version: 1,
     generation: input.generation,
+    authorityRevision: input.authorityRevision ?? 0,
     scopeKey: input.scopeKey,
     decisionRevision: input.decisionRevision,
     selectionRevision: input.selectionRevision,
@@ -175,7 +193,7 @@ export function buildMatrixUiControlState(input: {
     clearChat: input.clearChat,
     personalPaginateRoomId: input.clearChat ? null : input.personalPaginateRoomId,
     selectionRevision: input.selectionRevision,
-    host: {
+    host: stripNestedUiSecrets({
       state: s.state,
       identity: s.identity,
       roomId: input.clearChat ? null : s.roomId,
@@ -247,7 +265,7 @@ export function buildMatrixUiControlState(input: {
       ...(s.officialAccounts !== undefined ? { officialAccounts: s.officialAccounts } : {}),
       ...(s.founder !== undefined ? { founder: s.founder } : {}),
       ...(s.founderChat !== undefined ? { founderChat: s.founderChat } : {})
-    }
+    })
   }
 }
 

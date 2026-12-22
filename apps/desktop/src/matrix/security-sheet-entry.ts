@@ -89,6 +89,7 @@ function mountSecuritySheet(): void {
   }
 
   const render = (view: MatrixSecuritySheetView | null) => {
+    if (currentView && JSON.stringify(view) === JSON.stringify(currentView)) {return}
     currentView = view
     clearCountdown()
     root.replaceChildren()

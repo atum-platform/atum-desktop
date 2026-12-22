@@ -1,5 +1,3 @@
-import { MATRIX_ASSISTANT_ROOM_TYPE } from './matrix-assistant-room'
-import { MATRIX_COMPANY_CHANNEL_TYPE, MATRIX_COMPANY_CONVERSATION_TYPE } from './matrix-company-channel-room'
 import type {
   MatrixIdentity,
   MatrixMessage,
@@ -96,6 +94,7 @@ export type MatrixRoomControlFact = Omit<MatrixRoom, 'preview' | 'typing'>
 export interface MatrixMainControlFacts {
   version: 1
   engineGeneration: string
+  authorityRevision: number
   state: MatrixSnapshot['state']
   degraded?: true
   cacheOnly?: true
@@ -129,6 +128,11 @@ export interface MatrixMainControlFacts {
  * before emitting display updates directly to the UI port.
  */
 export interface MatrixDisplayRoomOverride {
+  roomType?: string | null
+  managedSignupRoom?: true
+  plainAgent?: boolean
+  canInvite?: boolean
+  stripAgentPrincipal?: true
   assistant?: MatrixRoom['assistant']
   agentPrincipal?: MatrixRoom['agentPrincipal']
   companyChannel?: MatrixRoom['companyChannel']
@@ -143,6 +147,7 @@ export interface MatrixDisplayRoomOverride {
  * Bound to the current pair `generation`, `scopeKey`, and monotonic `decisionRevision`.
  */
 export interface MatrixDisplayDecision {
+  authorityRevision: number
   version: 1
   generation: string
   scopeKey: string
@@ -619,6 +624,14 @@ export function parseDisplayPortSdkMessage(value: unknown): MatrixDisplayPortSdk
   const keys = Object.keys(value)
 
   if (value.kind === 'displayUpdate') {
+    try {
+      const json = JSON.stringify(value)
+      if (json.length > MATRIX_DISPLAY_PORT_MAX_PAYLOAD_BYTES ||
+          (json.length > MATRIX_DISPLAY_PORT_MAX_PAYLOAD_BYTES / 3 &&
+           new TextEncoder().encode(json).length > MATRIX_DISPLAY_PORT_MAX_PAYLOAD_BYTES)) { return null }
+    } catch {
+      return null
+    }
     if (
       keys.length !== 6 ||
       !validTokenString(value.generation, MATRIX_DISPLAY_PORT_MAX_GENERATION_LENGTH) ||
@@ -715,7 +728,8 @@ export function parseDisplayPortSdkMessage(value: unknown): MatrixDisplayPortSdk
 export function extractMainControlFacts(
   snapshot: MatrixSnapshot,
   engineGeneration: string,
-  selectionRevision: number
+  selectionRevision: number,
+  authorityRevision = 0
 ): MatrixMainControlFacts {
   const rooms: MatrixRoomControlFact[] = snapshot.rooms.map(room => {
     const { preview: _preview, typing: _typing, ...fact } = room
@@ -739,6 +753,7 @@ export function extractMainControlFacts(
   return {
     version: 1,
     engineGeneration,
+    authorityRevision,
     state: snapshot.state,
     ...(snapshot.degraded ? { degraded: true as const } : {}),
     ...(snapshot.cacheOnly ? { cacheOnly: true as const } : {}),
@@ -777,6 +792,7 @@ export function isMatrixMainControlFacts(value: unknown): value is MatrixMainCon
 
   return (
     value.version === 1 &&
+    Number.isSafeInteger(value.authorityRevision) &&
     typeof value.engineGeneration === 'string' &&
     value.engineGeneration.length > 0 &&
     typeof value.state === 'string' &&
@@ -799,26 +815,36 @@ export function isAdmittedOrdinaryPersonalRoom(room: MatrixRoom | MatrixRoomCont
     return false
   }
 
-  if (
-    room.companyChannel ||
-    room.companyConversation ||
-    room.companyPrivateCos ||
-    room.assistant ||
-    room.agentPrincipal ||
-    room.appBot ||
-    room.roomType === MATRIX_ASSISTANT_ROOM_TYPE ||
-    room.roomType === MATRIX_COMPANY_CHANNEL_TYPE ||
-    room.roomType === MATRIX_COMPANY_CONVERSATION_TYPE ||
-    room.roomType === 'io.atum.company.channel' ||
-    room.roomType === 'io.atum.company.dm' ||
-    room.roomType === 'io.atum.company.group_dm' ||
-    room.roomType === 'io.atum.company.private_cos' ||
-    room.roomType === 'io.atum.company.notes_self'
-  ) {
-    return false
+  return room.roomType === undefined && !room.encryptionPending && !room.managedSignupRoom &&
+    !room.companyChannel && !room.companyConversation && !room.companyPrivateCos &&
+    !room.companyPrivateCosClaim && !room.companyPrivateCosBound && !room.assistant &&
+    !room.conversation && !room.conversationOwnerId && !room.agentPrincipal && !room.appBot && !room.appGroup && !room.plainAgent && !room.legacyAppBotMoved
+}
+
+// Preserve only a same-device, previously joined selection while sync is offline.
+// Main must still admit the room in its decision. A live empty timeline is authoritative.
+export function carryDisconnectedDisplay(previous: MatrixSnapshot | undefined, next: MatrixSnapshot): MatrixSnapshot {
+  if (!previous?.identity || previous.identity.userId !== next.identity?.userId ||
+      previous.identity.deviceId !== next.identity.deviceId || next.state === 'signed_out' ||
+      next.error === 'matrix_signed_out' || (next.state === 'ready' && !next.cacheOnly)) {
+    return next
   }
 
-  return true
+  const byId = new Map(next.rooms.map(room => [room.id, room]))
+  const departed = new Set(next.departedRoomIds)
+  const rooms = [...next.rooms, ...previous.rooms.filter(room => !byId.has(room.id) && !departed.has(room.id))]
+  const id = previous.roomId
+  if (!id || next.messages.length || (next.roomId && next.roomId !== id) ||
+      (next.destination && next.destination.kind !== 'room') || departed.has(id) ||
+      !rooms.some(room => room.id === id && room.membership === 'join')) {
+    return { ...next, rooms }
+  }
+
+  const redacted = new Set(next.redactedEventIds)
+  const messages = previous.messages.filter(message =>
+    !redacted.has(message.id) && (!message.editEventId || !redacted.has(message.editEventId)) &&
+    !(message.edited && !message.editEventId && redacted.size))
+  return { ...next, rooms, roomId: id, destination: previous.destination, messages, members: previous.members }
 }
 
 /**
@@ -864,6 +890,10 @@ export function applyDisplayDecisionToSnapshot(
 
     const next: MatrixRoom = { ...raw }
 
+    if (override.roomType !== undefined) {
+      next.roomType = override.roomType ?? undefined
+    }
+
     if (override.stripCompanyChannel) {
       delete next.companyChannel
     } else if (override.companyChannel !== undefined) {
@@ -880,14 +910,23 @@ export function applyDisplayDecisionToSnapshot(
       next.assistant = override.assistant
     }
 
-    if (override.agentPrincipal !== undefined) {
+    if (override.managedSignupRoom) {
+      next.managedSignupRoom = true
+      next.plainAgent = override.plainAgent
+      next.canInvite = override.canInvite
+    }
+
+    if (override.stripAgentPrincipal) {
+      delete next.agentPrincipal
+    } else if (override.agentPrincipal !== undefined) {
       next.agentPrincipal = override.agentPrincipal
     }
 
     rooms.push(next)
   }
 
-  const roomApproved = Boolean(decision.approvedRoomId && decision.approvedRoomId === snapshot.roomId)
+  const roomApproved = Boolean(decision.approvedRoomId && decision.approvedRoomId === snapshot.roomId &&
+    rooms.some(room => room.id === decision.approvedRoomId))
   const evidence = decision.appBotEvidence
   const hasEvidence = roomApproved && Object.keys(evidence).length > 0
 
@@ -904,10 +943,15 @@ export function applyDisplayDecisionToSnapshot(
   return {
     ...snapshot,
     rooms,
-    roomId: decision.approvedRoomId,
-    destination: decision.approvedDestination,
+    roomId: roomApproved ? decision.approvedRoomId : null,
+    destination: !roomApproved && decision.approvedDestination?.kind === 'room' ? null : decision.approvedDestination,
     messages,
-    ...(roomApproved ? {} : { members: [], typing: [], threads: [], canSend: false }),
+    ...(roomApproved ? {} : {
+      members: [], typing: [], threads: [], canSend: false, pinnedMessages: undefined, membershipLines: [],
+      latestIncomingMessageId: undefined, firstRunGreetingReplyId: undefined, readMarkerEventId: undefined,
+      unreadFromEventId: undefined, historyStart: undefined, historyFocused: undefined,
+      confirmedZeroOwnMessages: undefined, localTurns: undefined, hermesPrompts: undefined
+    }),
     // Security state is strictly main-owned & sanitized in control state, never spread from SDK port.
     security: undefined
   }

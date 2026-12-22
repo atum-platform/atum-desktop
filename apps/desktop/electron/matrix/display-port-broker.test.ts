@@ -106,6 +106,13 @@ describe('MatrixDisplayPortBroker (C4B-1 §§3.2 & 3.3)', () => {
     ).toBe(true)
     expect(broker.activeGeneration()).toBe(generation)
     expect(active).toHaveBeenCalledExactlyOnceWith(generation)
+    expect(broker.handleRequestChallenge('ui', callerEvent(ui))).toBeNull()
+    expect(broker.activeGeneration()).toBe(generation)
+    void broker.revoke('sign_out')
+    broker.handleRevokeAck('ui', callerEvent(ui), { version: 1, role: 'ui', generation })
+    broker.handleRevokeAck('sdk', callerEvent(sdk), { version: 1, role: 'sdk', generation })
+    expect(() => broker.handleReady('ui', callerEvent(ui), uiChallenge)).toThrow('matrix_display_port_stale')
+    expect(broker.currentGeneration()).toBeNull()
   })
 
   it('rejects wrong frame, wrong URL, wrong host ref, and stale nonce replies', () => {
@@ -226,6 +233,10 @@ describe('MatrixDisplayPortBroker (C4B-1 §§3.2 & 3.3)', () => {
       expect(barrierSettled).toBe(false)
 
       await vi.advanceTimersByTimeAsync(110)
+      expect(barrierSettled).toBe(false)
+      expect(broker.tryMint()).toBe(false)
+      sdk._destroy()
+      await broker.documentLost('sdk', sdk, 'renderer_gone', true)
       await barrier
 
       expect(barrierSettled).toBe(true)
@@ -264,8 +275,12 @@ describe('MatrixDisplayPortBroker (C4B-1 §§3.2 & 3.3)', () => {
         broker.handleReady('ui', callerEvent(ui), { version: 1, role: 'ui', challengeId: uiCh.challengeId, docNonce: uiCh.docNonce })
         broker.handleReady('sdk', callerEvent(sdk), { version: 1, role: 'sdk', challengeId: sdkCh.challengeId, docNonce: sdkCh.docNonce }, hostRef)
 
-        // Never send accept -> handshake times out.
-        await vi.advanceTimersByTimeAsync(80)
+        // Time out acceptance, then acknowledge teardown before retrying.
+        const generation = broker.currentGeneration()
+        await vi.advanceTimersByTimeAsync(55)
+        broker.handleRevokeAck('ui', callerEvent(ui), { version: 1, role: 'ui', generation })
+        broker.handleRevokeAck('sdk', callerEvent(sdk), { version: 1, role: 'sdk', generation })
+        await vi.advanceTimersByTimeAsync(25)
       }
 
       expect(broker.telemetry.handshakeTimeouts).toBe(2)
