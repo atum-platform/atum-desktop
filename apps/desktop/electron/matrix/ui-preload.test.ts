@@ -1258,3 +1258,12 @@ describe('Matrix UI preload assistant reach bridge (D2, #1220 & #1229)', () => {
     expect(electron.invoke).not.toHaveBeenCalled()
   })
 })
+
+it('carries the cloud assistant reply target alongside the composer transaction', async () => {
+  electron.invoke.mockClear()
+  const transactionId = 'atum-m-12345678-90ab-4cde-8f01-23456789abcd'
+  await bridge().sendAssistant('!room:test', 'answer', 'en', transactionId, '$question')
+  expect(electron.invoke).toHaveBeenCalledExactlyOnceWith('matrix:ui', {
+    kind: 'sendAssistant', roomId: '!room:test', body: 'answer', locale: 'en', transactionId, replyTo: '$question'
+  })
+})

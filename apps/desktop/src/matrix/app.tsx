@@ -403,7 +403,6 @@ import {
 import { FirstRunGreetingSender } from './first-run-greeting-sender'
 import { MatrixForwardDialog } from './forward-dialog'
 import {
-  matrixForwardNeedsLocalInvocation,
   type MatrixForwardTarget,
   matrixForwardTargets
 } from './forward-targets'
@@ -4279,9 +4278,11 @@ const MatrixComposer = memo(function MatrixComposer({
           appId: recipient
         })
       } else if (room.assistant && !listening) {
-        const sent = matrixTxnSend
-          ? await window.atumMatrix.sendAssistant(room.id, body, locale, transactionId)
-          : await window.atumMatrix.sendAssistant(room.id, body, locale)
+        const sent = reply
+          ? await window.atumMatrix.sendAssistant(room.id, body, locale, transactionId, reply.id)
+          : matrixTxnSend
+            ? await window.atumMatrix.sendAssistant(room.id, body, locale, transactionId)
+            : await window.atumMatrix.sendAssistant(room.id, body, locale)
 
         if (sent.result.state === 'published') {
           acceptTurn(sent.eventId)
@@ -6400,7 +6401,7 @@ function CompanyChannelEmptyState({
 }
 
 function useMatrixForwarding(snapshot: MatrixSnapshot) {
-  const { locale, t } = useI18n()
+  const { t } = useI18n()
   const channelRecords = useStore($companyChannels)
   const conversationRecords = useStore($companyConversations)
   const selfRefRecords = useStore($companySelfRefs)
@@ -6467,10 +6468,6 @@ function useMatrixForwarding(snapshot: MatrixSnapshot) {
 
     if (typeof eventId !== 'string' || !eventId.startsWith('$')) {
       throw new Error('matrix_forward_failed')
-    }
-
-    if (matrixForwardNeedsLocalInvocation(target)) {
-      await window.atumMatrix.invokeHermes(target.room.id, eventId, locale)
     }
   }
 

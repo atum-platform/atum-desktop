@@ -52,6 +52,7 @@ import {
 } from '../../../shared/src/followup-sweep'
 import {
   CONVERSATION_PLAIN_FLOOR,
+  firstRunConversationRoom,
   requireAssistantConversation,
   taskFilesConversationStatus
 } from '../../shared/agent-conversation'
@@ -716,6 +717,7 @@ import { matrixHostEndsTurns, matrixHostLiveness } from './host-health'
 import { MatrixICloudKeychain, matrixKeychainHelper } from './icloud-keychain'
 import type { InFlightReadScope } from './in-flight-read-coalescer'
 import { MatrixInviteLinkBroker } from './invite-link-broker'
+import { invokeMatrixApp } from './invocation'
 import {
   matrixAppViewCommandAllowed,
   matrixExternalLink,
@@ -6365,8 +6367,29 @@ async function retireLegacyAppCopyAfterOfficialAnswer(
 /** The primary assistant's one first-learning run (first-run.ts), on its current local/cloud home. */
 let firstRunProgress: MatrixFirstLearningProgress = {}
 
+function firstLearningRoom(preferred?: string): string | undefined {
+  const human = account?.identity()
+  const primary = productAgent()
+
+  if (!human || !primary?.userId || primary.closed || closing) {
+    return undefined
+  }
+
+  // Its own private chats with the person, never one with a linked document.
+  const usable = state.rooms.filter(
+    room =>
+      usableAgentRoom(room) &&
+      agentOfRoom(room.id, state.rooms, human.userId) === primary &&
+      !documents?.describe({ userId: human.userId, roomId: room.id })
+  )
+
+  const main = resolveProjectedConversation(state.rooms, human.userId, primary.userId).main
+
+  return firstRunConversationRoom(usable, main, preferred)?.id
+}
+
 const firstRun = new MatrixFirstRun({
-  room: () => undefined,
+  room: firstLearningRoom,
   acceptHidden: () => {
     throw new Error('matrix_not_ready')
   },
@@ -6387,17 +6410,8 @@ const firstRun = new MatrixFirstRun({
       scope: () => account.appScope(),
       authority: () => authority,
       owner: () => hosts.get('human'),
-      local: () => {
-        const primary = productAgent()
-        const enrolled = primary ? enrollmentOf(primary).identity : undefined
-
-        return Boolean(
-          primary === defaultAgent &&
-            !isCloudAgent(primary) &&
-            enrolled &&
-            null
-        )
-      },
+      // Keep the durable platform occurrence. This Mac no longer owns an answering lease.
+      local: () => false,
       eligible: () => Boolean(
         !closing &&
           state.state === 'ready' &&
@@ -7341,7 +7355,10 @@ function publish(next: MatrixSnapshot) {
           return host ? [{ appId: app.app_id, userId: host.identity.userId, ready: Boolean(host.ready) }] : []
         })
       : undefined,
-    appTurn: undefined,
+    appTurn:
+      primary?.invocation?.app && primary.invocation.roomId && !primary.invocation.abort.signal.aborted
+        ? { appId: primary.invocation.app.id, roomId: primary.invocation.roomId }
+        : undefined,
     rooms: projectedRooms,
     hermesActivity:
       next.identity && !primary?.invocation?.abort.signal.aborted ? primary?.invocation?.activity : undefined,
@@ -7485,7 +7502,7 @@ function hermesState(agentRuntime: MatrixAgentRuntime): NonNullable<MatrixSnapsh
     ? 'invalid'
     : !runtime
       ? 'unconfigured'
-      : agentRuntime.invocation
+      : agentRuntime.invocation && !agentRuntime.invocation.app
         ? 'running'
         : hosts.get(agentRuntime.role)?.ready
           ? 'ready'
@@ -8300,10 +8317,110 @@ function observeMessage<T>(send: () => Promise<T>): Promise<T> {
 }
 
 
+async function runApp(appId: string, target: { roomId: string; eventId: string }, publicationOnly = false) {
+  const owner = requireProductAgent()
+
+  if (anyOperation() || domainOperation || owner.invocation || closing || state.state !== 'ready') {
+    throw new Error('matrix_not_ready')
+  }
+
+  const descriptor = matrixApps!.participant(appId)
+  const role = `app:${descriptor.app}` as const
+  const human = hosts.get('human')!
+  const agent = hosts.get(role)!
+  const abort = new AbortController()
+
+  const context = () => {
+    abort.signal.throwIfAborted()
+    const current = matrixApps!.participant(appId)
+    const enrolled = account.appEnrollment(descriptor.app)
+
+    if (
+      closing ||
+      state.state !== 'ready' ||
+      !human ||
+      !agent?.ready ||
+      hosts.get('human') !== human ||
+      hosts.get(role) !== agent ||
+      current.app_version_id !== descriptor.app_version_id ||
+      enrolled.state !== 'ready' ||
+      !enrolled.identity ||
+      enrolled.identity.appId !== descriptor.app_id ||
+      enrolled.identity.appVersionId !== descriptor.app_version_id ||
+      enrolled.identity.deviceId !== agent.identity.deviceId ||
+      enrolled.identity.userId !== agent.identity.userId
+    ) {
+      throw new Error('matrix_app_unavailable')
+    }
+
+    return { human: human.identity, agent: enrolled.identity }
+  }
+
+  context()
+
+  const pending = (async () => {
+    await connectAppRoom(
+      target.roomId,
+      human,
+      agent,
+      () => {
+        context()
+      },
+      publicationOnly
+    )
+
+    return invokeMatrixApp(
+      {
+        publicationOnly,
+        ...(sentHereEvents.has(target.eventId) ? { sentHere: target.eventId } : {}),
+        log: line => console.warn(line),
+        context,
+        read: async (value, timeout) => {
+          await human.queue.command({
+            kind: 'readAppRoom',
+            roomId: target.roomId,
+            ownerId: human.identity.userId,
+            agentId: agent.identity.userId
+          })
+          context()
+
+          return agent.queue.command(value, timeout)
+        },
+        authorize: value => account.invocation(value, descriptor.app),
+        // Explicit app-targeted composer action is the per-turn consent. Enrollment
+        // has already disclosed local room readership and addressed-only delivery.
+        confirm: async () => true,
+        prepare: async () => {
+          context()
+
+          return true
+        },
+        execute: value => account.appTurn(descriptor.app, value),
+        store: outcomeStore
+      },
+      target,
+      abort.signal
+    )
+  })()
+
+  owner.invocation = { abort, pending, roomId: target.roomId, app: { slug: descriptor.app, id: appId } }
+  publish(state)
+
+  try {
+    return await pending
+  } finally {
+    if (owner.invocation?.abort === abort) {
+      owner.invocation = undefined
+    }
+
+    publish(state)
+  }
+}
+
 /** The turns an intentional host stop or authority expiry must end. A replaceable core SDK
  * renderer crash is handled in startHost and preserves the main-owned Hermes runtime/turn. */
 function turnsUsing(role: MatrixHostRole): MatrixTurnSlot[] {
-  return matrixTurnsUsing(role, allAgents() as unknown as Parameters<typeof matrixTurnsUsing>[1]) as MatrixTurnSlot[]
+  return matrixTurnsUsing(role, allAgents())
 }
 
 /** Joins the agent to its private room with the owner, then starts the two devices verifying
@@ -15146,9 +15263,9 @@ async function start() {
     store = new MatrixStoreController({
       journal: new FileStoreJournal(path.join(app.getPath('userData'), 'store')),
       request: (endpoint, signal, input) => account.storeRequest(endpoint, signal, input),
-      // A hire whose assistant needs optional skills is sold only when this Mac's runtime can
-      // install them (asked of any running backend: they share the runtime).
-      hireReady: async () => true,
+      // hireCheck calls this only for new purchases requiring optional skills. Without
+      // a local installer we cannot verify them before charging. Journaled retries still resume.
+      hireReady: async () => false,
       changed: () => {
         publish(state)
       },
@@ -17499,7 +17616,7 @@ async function start() {
         for (const each of allAgents()) {
           const turn = each.invocation
 
-          const protectedRoom = turn?.roomId
+          const protectedRoom = turn?.app ? undefined : turn?.roomId
 
           if (!humanReplacement && assistantRoomInvalidated(snapshot.rooms, protectedRoom, host.identity.userId, each.identity?.userId)) {
 
@@ -17678,7 +17795,7 @@ async function start() {
         /** `atum.chat-chips/1` dismiss input; account re-checks both before they leave main. */
         instanceId?: unknown
         expectedRevision?: unknown
-        /** Standard visible reply relation for an app-bot addressed message. */
+        /** Standard visible reply relation for an assistant or app-bot message. */
         replyTo?: unknown
         /** Explicit app-bot quote; main requires it to equal `replyTo`. */
         quote?: unknown
@@ -19390,8 +19507,7 @@ async function start() {
           domainOperation ||
           closing ||
           state.state !== 'ready' ||
-          appTurnOwner.invocation ||
-          false
+          appTurnOwner.invocation
         ) {
           throw new Error('matrix_not_ready')
         }
@@ -19539,7 +19655,7 @@ async function start() {
             throw new Error('matrix_command_invalid')
           }
 
-          throw new Error('matrix_app_unavailable')
+          return runApp(id, parsed, true)
         }
 
         const parsedInput = parseMatrixCommand({
@@ -19672,7 +19788,7 @@ async function start() {
             appOperation = false
             sessionChecks.released()
           },
-          invoke: async () => ({ state: 'unknown' as const })
+          invoke: eventId => runApp(id, { roomId: input.roomId, eventId })
         })
       }
 
@@ -20087,6 +20203,51 @@ async function start() {
         return
       }
 
+
+      if (request?.kind === 'cancelHermes') {
+        const selected = typeof request.roomId === 'string' ? requireRoomAgent(request.roomId) : requireProductAgent()
+
+        if (selected.invocation?.setup) {
+          selected.invocation.abort.abort()
+          publish(state)
+        }
+
+        return
+      }
+
+      // Opening an existing enrolled agent's chat still joins and verifies its Matrix device.
+      // This operation never starts a local answering engine.
+      if (request?.kind === 'connectHermes') {
+        const parsed = parseMatrixCommand({ kind: 'download', roomId: request.roomId, eventId: '$connect' })
+
+        if (parsed.kind !== 'download') {
+          throw new Error('matrix_command_invalid')
+        }
+
+        const roomAgent = requireRoomAgent(parsed.roomId)
+        refuseCloudAgent(roomAgent)
+        const agentHost = hosts.get(roomAgent.role)
+        const humanHost = hosts.get('human')
+
+        if (closing || operation || domainOperation || roomAgent.operation || state.state !== 'ready' ||
+            !humanHost || !agentHost?.ready || enrollmentOf(roomAgent).state !== 'ready') {
+          throw new Error('matrix_not_ready')
+        }
+
+        if (!state.rooms.some(room => room.id === parsed.roomId && usableAgentRoom(room))) {
+          throw new Error('matrix_encrypted_room_required')
+        }
+
+        holdOperation(roomAgent, true)
+
+        try {
+          await connectAgentRoom(roomAgent, parsed.roomId, humanHost, agentHost)
+        } finally {
+          holdOperation(roomAgent, false)
+        }
+
+        return
+      }
 
       if (request?.kind === 'configureHermes') {
         const selected = requireProductAgent()
@@ -20950,6 +21111,7 @@ async function start() {
           kind: 'send',
           roomId: request.roomId,
           body: request.body,
+          ...(request.replyTo !== undefined ? { replyTo: request.replyTo } : {}),
           ...(request.transactionId !== undefined ? { transactionId: request.transactionId } : {})
         })
 

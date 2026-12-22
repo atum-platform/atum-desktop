@@ -4,6 +4,9 @@ import { runInNewContext } from 'node:vm'
 import ts from 'typescript'
 import { describe, expect, it, vi } from 'vitest'
 
+import { firstRunConversationRoom } from '../../shared/agent-conversation'
+import { usableAgentRoom } from '../../shared/matrix-assistant-room'
+
 import { AgentHomeHolds, type HoldReason } from './agent-home-placement/holds'
 import { AgentHomeJournal } from './agent-home-placement/journal'
 import { MemoryStore } from './agent-home-placement/mac.fixture'
@@ -184,6 +187,16 @@ describe('cloud assistant owner send IPC', () => {
     expect(f.human.queue.command).not.toHaveBeenCalled()
   })
 
+  it('preserves the reply relation on a cloud send and rejects malformed event IDs', async () => {
+    const f = fixture()
+    await f.send({ replyTo: '$question' })
+    expect(f.human.queue.command).toHaveBeenCalledExactlyOnceWith(
+      { kind: 'send', roomId: '!luna:test', body: 'Hello Luna', replyTo: '$question' }, 20_000
+    )
+    await expect(f.send({ replyTo: 'invalid' })).rejects.toThrow('matrix_command_invalid')
+    expect(f.human.queue.command).toHaveBeenCalledOnce()
+  })
+
   it('forwards a validated composer transactionId to the SDK send command and rejects invalid shapes', async () => {
     const f = fixture()
     const transactionId = 'atum-m-12345678-90ab-4cde-8f01-23456789abcd'
@@ -225,4 +238,58 @@ describe('refuseCloudAgent', () => {
   it('lets a local agent with no hold through', () => {
     expect(refuse({ cloud: false })).not.toThrow()
   })
+})
+
+it('admits first learning in the cloud primary room without an enrolled local executor', () => {
+  const primary = { userId: '@luna:test' }
+  const room = { id: '!primary:test', membership: 'join', plainAgent: true }
+  const linked = vi.fn(() => false)
+  const select = mainCode('firstLearningRoom', {
+    account: { identity: () => ({ userId: '@owner:test' }) },
+    productAgent: () => primary,
+    closing: false,
+    state: { rooms: [room] },
+    usableAgentRoom,
+    agentOfRoom: () => primary,
+    documents: { describe: linked },
+    resolveProjectedConversation: () => ({ main: room.id }),
+    firstRunConversationRoom
+  })
+
+  expect(select()).toBe(room.id)
+  linked.mockReturnValue(true)
+  expect(select()).toBeUndefined()
+})
+
+it('lets an enrolled Matrix host join its chat without invoking a local assistant', async () => {
+  const f = fixture({ cloud: false, hostReady: true })
+  const connectAgentRoom = vi.fn()
+  const ui = f.context.ui as { webContents: { mainFrame: object } }
+  const invoke = mainCode('ui', {
+    ...f.context,
+    state: { state: 'ready', rooms: [{ id: '!luna:test', membership: 'join', encrypted: true }] },
+    enrollmentOf: () => ({ state: 'ready' }),
+    usableAgentRoom,
+    connectAgentRoom
+  }, true)
+
+  await invoke({ sender: ui.webContents, senderFrame: ui.webContents.mainFrame }, {
+    kind: 'connectHermes', roomId: '!luna:test'
+  })
+  expect(connectAgentRoom).toHaveBeenCalledOnce()
+  expect(f.context.runHermes).not.toHaveBeenCalled()
+})
+
+it('cancels model setup without interrupting an unrelated app dispatch', async () => {
+  const f = fixture()
+  const abort = new AbortController()
+  const selected = { invocation: { setup: false, abort } }
+  const ui = f.context.ui as { webContents: { mainFrame: object } }
+  const invoke = mainCode('ui', { ...f.context, requireProductAgent: () => selected, publish: vi.fn() }, true)
+  const event = { sender: ui.webContents, senderFrame: ui.webContents.mainFrame }
+  await invoke(event, { kind: 'cancelHermes' })
+  expect(abort.signal.aborted).toBe(false)
+  selected.invocation.setup = true
+  await invoke(event, { kind: 'cancelHermes' })
+  expect(abort.signal.aborted).toBe(true)
 })

@@ -1,19 +1,23 @@
 /**
- * Minimal invocation contract shim retained for `enrollment.ts`, `account.ts`, and
+ * Partner-app dispatch and invocation contracts retained for `enrollment.ts`, `account.ts`, and
  * the private-overlay group-floor canonical proof (`electron/matrix/groups/canonical-proof.mjs`).
  * Production assistant answering runs in `packages/cloud-controller` under `AGENT_HOMES_CLOUD_ONLY = true`.
  */
 import { createHash } from 'node:crypto'
 
-import type {
-  MatrixAppBinding,
-  MatrixEnrollmentIdentity,
-  MatrixIdentity,
-  MatrixInvocationMessage,
-  MatrixInvocationResult,
-  MatrixInvocationWatch,
-  MatrixSdkCommand
+import {
+  type MatrixAppBinding,
+  type MatrixAppEnrollmentIdentity,
+  type MatrixEnrollmentIdentity,
+  type MatrixIdentity,
+  type MatrixInvocationMessage,
+  type MatrixInvocationResult,
+  type MatrixInvocationWatch,
+  matrixOwnerWireType,
+  matrixRoomTextTooLong,
+  type MatrixSdkCommand
 } from '../../shared/matrix'
+import { matrixAnswerParts, matrixAnswerPartTransaction } from '../../shared/matrix-answer-parts'
 import type { MatrixGroupMode } from '../../shared/matrix-group-room'
 import { classifyGroupTrigger, DAILY_TURNS_DEFAULT } from '../../shared/room-participation'
 import type { GroupRecentRead } from '../../shared/room-participation/recent'
@@ -396,4 +400,299 @@ export async function invokeMatrixHermes(
   await request('published', saved.invocationId, eventId).catch(() => undefined)
 
   return { state: 'published', eventId }
+}
+
+interface AppDependencies {
+  context(): { human: MatrixIdentity; agent: MatrixAppEnrollmentIdentity }
+  read(command: MatrixSdkCommand, timeoutMs?: number): Promise<unknown>
+  authorize(input: Record<string, unknown>): Promise<unknown>
+  prepare(input: { owner: string; executorId: string; signal: AbortSignal }): Promise<boolean>
+  confirm(text: string): Promise<boolean>
+  execute(input: MatrixAppTurn): Promise<{ text: string }>
+  store: EncryptedStore
+  publicationOnly?: boolean
+  sentHere?: string
+  log?(line: string): void
+}
+
+interface AppOutcome {
+  invocationId: string
+  text: string
+  publishedEvent?: string
+  publishedParts?: string[]
+}
+
+/** Addressed partner apps use the platform dispatch fence independently of local assistant turns.
+ * Preserve the encrypted outcome key and multipart transactions across desktop upgrades. */
+export async function invokeMatrixApp(
+  deps: AppDependencies,
+  input: { roomId: string; eventId: string },
+  signal: AbortSignal
+): Promise<MatrixInvocationResult> {
+  const target = { roomId: input.roomId, eventId: input.eventId }
+  const context = structuredClone(deps.context())
+  const app = context.agent
+  const appBinding: MatrixAppBinding = {
+    appId: app.appId,
+    installationId: app.installationId,
+    appVersionId: app.appVersionId,
+    linkEpoch: app.linkEpoch
+  }
+
+  if (
+    [appBinding.appId, appBinding.installationId, appBinding.appVersionId].some(
+      value => typeof value !== 'string' || !/^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/i.test(value)
+    ) ||
+    !Number.isSafeInteger(appBinding.linkEpoch) ||
+    appBinding.linkEpoch < 1 ||
+    context.agent.userId === context.human.userId ||
+    context.agent.agentPrincipal === context.agent.principal
+  ) {
+    throw new Error('matrix_invocation_invalid')
+  }
+
+  // A renewal of the agent's credential moves only its expiry (credential-renewal.ts): the
+  // same executor, device and session, so a turn it overlaps goes on.
+  const stable = (value: ReturnType<AppDependencies['context']>) => JSON.stringify({ ...value, agent: withoutMatrixExpiry(value.agent) })
+  const started = stable(context)
+
+  const live = () => {
+    signal.throwIfAborted()
+    const current = deps.context()
+
+    if (stable(current) !== started || current.agent.expiresAt <= Date.now()) {
+      throw new Error('matrix_invocation_cancelled')
+    }
+  }
+
+  live()
+  const message = structuredClone(await deps.read({ kind: 'readInvocation', ...target })) as MatrixInvocationMessage
+  live()
+  const plain = message?.wireType === 'm.room.message'
+
+  if (
+    !matrixOwnerWireType(message?.wireType) ||
+    plain !== (message.roomPlain === true) ||
+    message.sender !== context.human.userId ||
+    !message.senderDevice || typeof message.senderDevice !== 'string' || message.senderDevice.length > 255 ||
+    (!plain && message.senderDevice !== context.human.deviceId) ||
+    message.senderVerified !== true ||
+    message.roomId !== target.roomId ||
+    message.eventId !== target.eventId ||
+    typeof message.content?.body !== 'string' ||
+    !message.content.body.length ||
+    matrixRoomTextTooLong(message.content.body)
+  ) {
+    throw new Error('matrix_invocation_untrusted')
+  }
+
+  const mentions = message.content.mentionedUserIds
+
+  if (
+    message.content.invalidMentions ||
+    message.related !== false ||
+    message.content.replyTo !== undefined ||
+    message.content.msgtype !== 'm.text' ||
+    message.content.attachment !== undefined ||
+    'taskFiles' in message.content ||
+    message.content.invalidTaskFiles ||
+    !Array.isArray(mentions) ||
+    !mentions.includes(app.userId)
+  ) {
+    return { state: 'ignored' }
+  }
+
+  const mentionedUserIds = [...new Set(mentions)].sort()
+
+  const binding = {
+    ...target,
+    executorId: app.executorId,
+    senderDevice: message.senderDevice,
+    requestHash: createHash('sha256')
+      .update(JSON.stringify(['app-text-v1', message.content.body, mentionedUserIds]))
+      .digest('hex')
+  }
+
+  const key = `matrix-outcome-${createHash('sha256')
+    .update(
+      JSON.stringify([
+        context.agent.issuer,
+        context.agent.principal,
+        context.agent.agentPrincipal,
+        context.agent.deviceId,
+        binding,
+        appBinding
+      ])
+    )
+    .digest('hex')}`
+
+  const raw = deps.store.getItem(key)
+
+  if (deps.store.failureCode()) {
+    throw new Error('matrix_vault_unavailable')
+  }
+
+  let outcome = raw ? (JSON.parse(raw) as AppOutcome) : undefined
+
+  // A renderer-supplied retry is delivery of a saved result, never permission
+  // to execute an old message (including after re-enrollment changes its key).
+  if (deps.publicationOnly && !outcome) {
+    return { state: 'ignored' }
+  }
+
+  if (message.content.turn !== undefined && !outcome) {
+    return { state: 'ignored' }
+  }
+
+  if (plain) {
+    if (deps.sentHere !== target.eventId) {
+      throw new Error('matrix_invocation_untrusted')
+    }
+
+    deps.log?.('[Matrix] invocation wire=plain origin=here')
+  }
+
+  if (!outcome) {
+    if (!(await deps.prepare({ owner: app.principal, executorId: app.executorId, signal }))) {
+      return { state: 'setup_required' }
+    }
+
+    live()
+
+    if (!(await deps.confirm(message.content.body))) {
+      return { state: 'cancelled' }
+    }
+  }
+
+  const request = async (operation: string, invocationId?: string, publishedEvent?: string) => {
+    live()
+    const value = await deps.authorize({
+      ...binding,
+      operation,
+      ...(invocationId ? { invocationId } : {}),
+      ...(publishedEvent ? { publishedEvent } : {})
+    })
+
+    live()
+
+    return matrixGrant(value, { agent: app, binding, capability: 'app-turn', appBinding, invocationId })
+  }
+
+  let grant = await request('claim')
+
+  if (outcome && (outcome.invocationId !== grant.invocationId || typeof outcome.text !== 'string' || !outcome.text)) {
+    throw new Error('matrix_outcome_invalid')
+  }
+
+  if (grant.publishedEvent) {
+    return { state: 'published', eventId: grant.publishedEvent }
+  }
+
+  if (!outcome) {
+    if (grant.state !== 'claimed') {
+      return { state: 'unknown' }
+    }
+
+    if (grant.expiresAt - Date.now() < 15_000) {
+      return { state: 'expired' }
+    }
+
+    deps.store.assertEncryptionAvailable()
+    grant = await request('dispatch', grant.invocationId)
+
+    if (grant.state !== 'dispatched' || grant.expiresAt <= Date.now()) {
+      return { state: 'unknown' }
+    }
+
+    const now = Date.now()
+    const deadlineAt = Math.min(now + 90_000, grant.expiresAt, deps.context().agent.expiresAt)
+
+    try {
+      live()
+      const result = await deps.execute({
+        invocationId: grant.invocationId,
+        text: message.content.forwarded ? `Forwarded message:\n${message.content.body}` : message.content.body,
+        mentionedUserIds,
+        deadlineAt,
+        signal: AbortSignal.any([signal, AbortSignal.timeout(Math.max(0, deadlineAt - now))])
+      })
+
+      if (typeof result?.text !== 'string' || !result.text) {
+        return { state: 'unknown' }
+      }
+
+      outcome = { text: result.text, invocationId: grant.invocationId }
+      deps.store.setItem(key, JSON.stringify(outcome))
+    } catch {
+      // Dispatch was consumed. A missing result must never authorize another provider call.
+      return { state: 'unknown' }
+    }
+  }
+
+  try {
+    grant = await request('complete', grant.invocationId)
+
+    if (grant.state !== 'completed' || !grant.transactionId) {
+      throw new Error('matrix_outcome_invalid')
+    }
+
+    live()
+    const parts = matrixAnswerParts(outcome.text)
+
+    while (outcome.publishedEvent === undefined) {
+      const index = outcome.publishedParts?.length ?? 0
+
+      // Every part is already posted (a record written by a build that split it otherwise).
+      if (index > 0 && index >= parts.length) {
+        outcome.publishedEvent = outcome.publishedParts!.at(-1)
+        deps.store.setItem(key, JSON.stringify(outcome))
+
+        break
+      }
+
+      const last = index >= parts.length - 1
+      live()
+      const eventId = (await deps.read({
+        kind: 'publishResult',
+        ...target,
+        body: parts[index]!,
+        app: true,
+        invocationId: grant.invocationId,
+        transactionId: grant.transactionId,
+        ledger: true as const,
+        ...(parts.length > 1
+          ? {
+              part: { index, count: parts.length },
+              ...(index > 0 ? { matrixTransactionId: matrixAnswerPartTransaction(grant.transactionId, index) } : {})
+            }
+          : {})
+      })) as string
+
+      if (typeof eventId !== 'string' || !eventId.startsWith('$')) {
+        throw new Error('matrix_outcome_invalid')
+      }
+
+      if (parts.length > 1) {
+        outcome.publishedParts = [...(outcome.publishedParts ?? []), eventId]
+      }
+
+      if (last) {
+        outcome.publishedEvent = eventId
+      }
+
+      deps.store.setItem(key, JSON.stringify(outcome))
+      live()
+    }
+
+    if (typeof outcome.publishedEvent !== 'string' || !outcome.publishedEvent.startsWith('$')) {
+      throw new Error('matrix_outcome_invalid')
+    }
+
+    deps.store.setItem(key, JSON.stringify(outcome))
+    await request('published', grant.invocationId, outcome.publishedEvent)
+
+    return { state: 'published', eventId: outcome.publishedEvent }
+  } catch {
+    return { state: 'publication_pending' }
+  }
 }

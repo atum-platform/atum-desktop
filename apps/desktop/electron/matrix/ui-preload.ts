@@ -1212,12 +1212,13 @@ const bridge: MatrixUiBridge = {
   stopListeningHermes: roomId => ipcRenderer.invoke(channel.ui, { kind: 'stopListeningHermes', roomId }),
   invokeHermes: (roomId, eventId, locale) =>
     ipcRenderer.invoke(channel.ui, { kind: 'invokeHermes', roomId, eventId, locale }),
-  sendAssistant: (roomId, body, locale, transactionId) =>
+  sendAssistant: (roomId, body, locale, transactionId, replyTo) =>
     ipcRenderer.invoke(channel.ui, {
       kind: 'sendAssistant',
       roomId,
       body,
       locale,
+      ...(replyTo !== undefined ? { replyTo } : {}),
       ...(transactionId ? { transactionId } : {})
     }),
   recoverHermes: (roomId, eventId) => ipcRenderer.invoke(channel.ui, { kind: 'recoverHermes', roomId, eventId }),

@@ -17,6 +17,7 @@ export interface MatrixTurnSlot {
   abort: AbortController
   pending: Promise<unknown>
   roomId?: string
+  app?: { slug: string; id: string }
   activity?: MatrixSnapshot['hermesActivity']
   model?: MatrixModelId
   effort?: MatrixEffort
