@@ -16,13 +16,8 @@ export interface PanelWords {
   offline: string
   forward: string
   reload: string
-  pages: string
-  more: string
-  focus: string
-  unfocus: string
   slow: string
   retry: string
-  close: string
   openedInBrowser: string
 }
 
@@ -38,13 +33,8 @@ export const panelCopy: Record<Locale, PanelWords> = {
     offline: 'You’re offline. This page will reopen when you’re online.',
     forward: 'Forward',
     reload: 'Reload',
-    pages: 'Pages',
-    more: 'More',
-    focus: 'Focus',
-    unfocus: 'Show chat',
     slow: 'Still loading…',
     retry: 'Try again',
-    close: 'Close',
     openedInBrowser: 'Opened in browser'
   },
   vi: {
@@ -58,13 +48,8 @@ export const panelCopy: Record<Locale, PanelWords> = {
     offline: 'Bạn đang ngoại tuyến. Trang sẽ tự mở lại khi có mạng.',
     forward: 'Tiến tới',
     reload: 'Tải lại',
-    pages: 'Trang',
-    more: 'Thêm',
-    focus: 'Tập trung',
-    unfocus: 'Hiện trò chuyện',
     slow: 'Vẫn đang tải…',
     retry: 'Thử lại',
-    close: 'Đóng',
     openedInBrowser: 'Đã mở trong trình duyệt'
   },
   ja: {
@@ -78,13 +63,8 @@ export const panelCopy: Record<Locale, PanelWords> = {
     offline: 'オフラインです。接続が戻ると自動で開き直します。',
     forward: '進む',
     reload: '再読み込み',
-    pages: 'ページ',
-    more: 'その他',
-    focus: '集中',
-    unfocus: 'チャットを表示',
     slow: '読み込み中…',
     retry: '再試行',
-    close: '閉じる',
     openedInBrowser: 'ブラウザで開きました'
   },
   zh: {
@@ -98,13 +78,8 @@ export const panelCopy: Record<Locale, PanelWords> = {
     offline: '你已离线。联网后此页面会自动重新打开。',
     forward: '前进',
     reload: '重新加载',
-    pages: '页面',
-    more: '更多',
-    focus: '专注',
-    unfocus: '显示聊天',
     slow: '仍在加载…',
     retry: '重试',
-    close: '关闭',
     openedInBrowser: '已在浏览器中打开'
   },
   'zh-hant': {
@@ -118,13 +93,8 @@ export const panelCopy: Record<Locale, PanelWords> = {
     offline: '你已離線。連線後此頁面會自動重新開啟。',
     forward: '前進',
     reload: '重新載入',
-    pages: '頁面',
-    more: '更多',
-    focus: '專注',
-    unfocus: '顯示聊天',
     slow: '仍在載入…',
     retry: '重試',
-    close: '關閉',
     openedInBrowser: '已在瀏覽器中開啟'
   }
 }
@@ -209,6 +179,17 @@ export interface ManageWords {
     connectUnavailable: (app: string) => string
     /** appManage.account.connectInChat: the hand-off line beside Connect or Reconnect. */
     connectInChat: (app: string) => string
+    /** Connect run from this screen (a Bot API app, whose chat has no setup card): the browser
+     * sign-in, the person's own Confirm, then the link being made. */
+    connecting: {
+      waiting: (app: string) => string
+      confirm: string
+      confirmAction: string
+      confirming: string
+      cancel: string
+      failed: string
+      timedOut: string
+    }
     disconnect: {
       action: string
       confirmTitle: (app: string) => string
@@ -319,6 +300,15 @@ const manageEn: ManageWords = {
     reconnect: 'Reconnect',
     connectUnavailable: app => `You can’t connect ${app} from here right now.`,
     connectInChat: app => `Continue connecting ${app} in the chat.`,
+    connecting: {
+      waiting: app => `Sign in to ${app} in your browser, then come back here.`,
+      confirm: 'Connect this account?',
+      confirmAction: 'Confirm',
+      confirming: 'Connecting…',
+      cancel: 'Cancel',
+      failed: 'Couldn’t connect. Try again.',
+      timedOut: 'That took too long. Try again.'
+    },
     disconnect: {
       action: 'Disconnect',
       confirmTitle: app => `Disconnect ${app}?`,
@@ -417,6 +407,15 @@ const manageVi: ManageWords = {
     reconnect: 'Kết nối lại',
     connectUnavailable: app => `Hiện không thể kết nối ${app} từ đây.`,
     connectInChat: app => `Tiếp tục kết nối ${app} trong trò chuyện.`,
+    connecting: {
+      waiting: app => `Đăng nhập ${app} trên trình duyệt, rồi quay lại đây.`,
+      confirm: 'Kết nối tài khoản này?',
+      confirmAction: 'Xác nhận',
+      confirming: 'Đang kết nối…',
+      cancel: 'Hủy',
+      failed: 'Chưa kết nối được. Bạn thử lại nhé.',
+      timedOut: 'Đã chờ quá lâu. Bạn thử lại nhé.'
+    },
     disconnect: {
       action: 'Ngắt kết nối',
       confirmTitle: app => `Ngắt kết nối ${app}?`,

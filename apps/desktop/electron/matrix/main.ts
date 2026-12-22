@@ -406,6 +406,7 @@ import {
   matrixRestartRefusedMessage,
   matrixUpdateCheckMessage
 } from './app-menu'
+import { matrixPanelContextSend, panelContextRoom } from './app-panel-context'
 import { createMatrixApps } from './app-workspace'
 import { MatrixAssistantCards, registerMatrixAssistantCardsIpc } from './assistant-card'
 import { matrixAssistantNameEntries, MatrixAssistantNameSync } from './assistant-name-sync'
@@ -7407,6 +7408,8 @@ function publish(next: MatrixSnapshot) {
     officialAccounts: official?.accounts,
     founder: matrixFounderView(official, next.founderChat, next.identity?.userId)
   }
+  // The page beside a chat belongs to that chat: another room, account or catalog withdraws it now.
+  appViews?.syncPanelContext()
   // Revoke even when a room or device changes without any further tool frames.
   agentComputer?.reconcile()
 
@@ -16839,6 +16842,12 @@ async function start() {
         )
       },
       onBindingChanged: slug => matrixApps?.invalidateAppSurface(slug),
+      panelContext: slug => {
+        const grant = matrixApps?.surfaces.panelContext(slug)
+        const roomId = grant ? panelContextRoom(grant.app, state) : null
+
+        return grant && roomId ? { surface: grant.surface, expiresAt: grant.expiresAt, roomId } : null
+      },
       // A person-triggered, same-origin app download asks where to save (A4-S3), starting in
       // Downloads; nothing is saved silently or opened afterwards.
       downloads: {
@@ -17772,7 +17781,8 @@ async function start() {
         action?: unknown
         /** `appConnection` begin only: the setup card's flow confirms on the gated return. */
         autoConfirm?: unknown
-        /** `appConnection` disconnect and `appBotRevoke`: the management dialog's binding. */
+        panelFlowId?: unknown
+        /** Panel Connect, Disconnect and Withdraw carry the management dialog's binding. */
         expect?: unknown
         command?: unknown
         deviceId?: unknown
@@ -19865,12 +19875,16 @@ async function start() {
           }
 
           const target = request.expect === undefined ? undefined : appManageTarget(request.expect)
+          const flow = request.panelFlowId
 
           if (
             !['read', 'begin', 'confirm', 'cancel', 'disconnect'].includes(String(request.action)) ||
             (request.autoConfirm !== undefined && (request.autoConfirm !== true || request.action !== 'begin')) ||
             target === null ||
-            (target !== undefined && request.action !== 'disconnect')
+            (flow === undefined
+              ? target !== undefined && request.action !== 'disconnect'
+              : !target || typeof flow !== 'string' || !/^[a-f0-9-]{36}$/u.test(flow) ||
+                request.autoConfirm !== undefined || !['begin', 'confirm', 'cancel'].includes(String(request.action)))
           ) {
             refuse('refused_invalid')
             throw new Error('matrix_app_invalid')
@@ -19881,18 +19895,21 @@ async function start() {
           // Disconnect answers with its four separate facts (unlink, receipt, proxy and local
           // cleanup) so the panel shows only what was confirmed, or `not_sent` when the dialog's
           // binding no longer matches main's live state (checked before any side effect and again
-          // at dispatch). Every other action answers nothing.
+          // at dispatch). Panel Connect uses the same live check and matches its own attempt.
           const outcome = await matrixApps.connection(
             appId,
             request.action as 'read' | 'begin' | 'confirm' | 'cancel' | 'disconnect',
             request.autoConfirm === true
               ? { autoConfirm: true }
               : target
-                ? { current: () => !closing && appManageTargetHolds(target, liveManageTarget(appId)) }
+                ? {
+                    current: () => !closing && appManageTargetHolds(target, liveManageTarget(appId)),
+                    ...(typeof flow === 'string' ? { panelFlowId: flow } : {})
+                  }
                 : undefined
           )
 
-          return request.action === 'disconnect' ? outcome : undefined
+          return request.action === 'disconnect' || flow !== undefined ? outcome : undefined
         } catch (error) {
           refuse(error instanceof AppSurfaceError ? 'refused_app' : 'failed')
 
@@ -22394,7 +22411,7 @@ async function start() {
           })
         }
 
-        const sdkCommand = assistantCommand(
+        const allowed = assistantCommand(
           input,
           productAgent()?.userId,
           domainOperation,
@@ -22412,6 +22429,14 @@ async function start() {
         )
 
         const appSlug = (appId: string) => matrixApps?.snapshot().apps.find(app => app.app_id === appId)?.app
+
+        // Last, with nothing awaited between the page on screen and the dispatch.
+        const sdkCommand = matrixPanelContextSend(allowed, {
+          state,
+          apps: matrixApps?.snapshot().apps ?? [],
+          account: matrixApps?.account() ?? null,
+          snapshot: intent => appViews?.panelContext(intent) ?? null
+        })
 
         const result = await command(sdkCommand).catch((error: unknown) => {
           // Delete chat on Moon's or Andy's chat that failed to keep it out of sight.

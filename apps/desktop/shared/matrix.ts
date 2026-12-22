@@ -7,6 +7,7 @@ import type { MatrixAppHistoryPage } from './app-history'
 import type { AppBotIntakeSetup, AppBotIntakeTarget, AppIntakeDraft } from './app-intake'
 import type { AppManageRoles } from './app-manage'
 import type { AppPanelPages } from './app-panel'
+import type { AppPanelContextContent, AppPanelContextIntent } from './app-panel-context'
 import type { AppShortcutState, AppShortcutVisibility } from './app-shortcuts'
 import type { AppViewBridge } from './app-view/ipc'
 import type { AtumAssistantMark } from './atum-agent-portability'
@@ -1848,6 +1849,9 @@ export type MatrixCommand =
        * and translates this to `sendBotApiReply` so the SDK rechecks 1:1 bot-DM membership,
        * source event thread relation, and latest-incoming status before posting and on retries. */
       botApiReply?: { appId: string; sourceEventId: string }
+      /** The panel page whose pill was on screen, by opaque revision only. Main resolves it
+       * against its own view (`appPanelContext` below) or sends without it; the SDK never sees it. */
+      panelContext?: AppPanelContextIntent
     }
   /** Re-send the source event's visible content into one target room, with no source relation. */
   | { kind: 'forward'; roomId: string; eventId: string; toRoomId: string; dialogNonce: string }
@@ -2019,6 +2023,11 @@ export type MatrixSdkCommand =
   | MatrixAwarenessControlCommand
   | MatrixCommand
   | (Extract<MatrixCommand, { kind: 'attach' }> & { voiceNoteAssistant: string })
+  /** An ordinary message carrying the panel page main itself observed, for this bot's DM only. The
+   * SDK rechecks that chat's audience before the first send and before every replay. */
+  | (Omit<Extract<MatrixCommand, { kind: 'send' }>, 'panelContext'> & {
+      appPanelContext?: { botUserId: string; content: AppPanelContextContent }
+    })
   | MatrixCompanyAISdkCommand
   | MatrixCompanyChannelRoomCommand
   | MatrixCompanyPrivateCosRoomCommand
@@ -2531,14 +2540,14 @@ export interface MatrixUiBridge {
     /**
      * `autoConfirm` (begin only): the setup card's flow confirms on the gated browser return.
      * Disconnect answers with its separate facts (`MatrixAppDisconnectResult`); a throw is an
-     * unknown outcome, never "nothing changed". `expect` (disconnect only) is the dialog's
+     * unknown outcome, never "nothing changed". `expect` (disconnect or panel flow) is the dialog's
      * binding: main answers `not_sent` and sends nothing when its own state no longer matches.
-     * Every other action answers nothing.
+     * A panel flow also matches the UI attempt id on confirm and cancel.
      */
     connection(
       appId: string,
       action: 'read' | 'begin' | 'confirm' | 'cancel' | 'disconnect',
-      options?: { autoConfirm?: true; expect?: MatrixAppManageTarget }
+      options?: { autoConfirm?: true; expect?: MatrixAppManageTarget; panelFlowId?: string }
     ): Promise<MatrixAppDisconnectResult | MatrixAppNotSent | void>
     /**
      * The Atum connection as the platform reads it now (`GET …/connection`), with no side effect:

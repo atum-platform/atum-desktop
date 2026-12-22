@@ -747,9 +747,10 @@ describe('round 3: one panel, files and controls', () => {
     const desk = screen.getByRole('region', { name: en.desk('Luna') })
     const tablist = screen.getByRole('tablist')
     const add = within(tablist).getByRole('button', { name: 'Open a new workspace tab' })
-    const scroller = screen.getByRole('tab').closest('.overflow-x-auto')
-    expect(scroller).toBeTruthy()
-    expect(scroller?.contains(add)).toBe(false)
+    // The agent's pinned tab and + both stand outside the part of the strip that scrolls.
+    expect(screen.getByRole('tab').closest('[data-atum-workspace-pinned]')).toBeTruthy()
+    expect(tablist.querySelector('.overflow-x-auto')).toBeTruthy()
+    expect(add.closest('.overflow-x-auto, [data-atum-workspace-pinned]')).toBeNull()
     expect(screen.getAllByRole('tab')).toHaveLength(1)
 
     fireEvent.click(add)

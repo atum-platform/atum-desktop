@@ -1,0 +1,11 @@
+{
+  "msgtype": "m.text",
+  "body": "Hôm nay thị trường thế nào?",
+  "io.atum.app_bot.panel_context": {
+    "v": 1,
+    "app_id": "00000000-0000-4000-8000-000000000005",
+    "surface": "panel",
+    "route_id": "market",
+    "path": "/atum/market"
+  }
+}

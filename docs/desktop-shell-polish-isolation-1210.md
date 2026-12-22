@@ -98,6 +98,9 @@ its px width (`onWidthChange`): per session for the chat panels, per app (as bef
 
 ## 4. Integrated app panel under Atum's band
 
+Replaced on 2026-12-22: the tab strip is always the band, `bare` and `.app-panel-frame` are gone, and the native view
+is rounded. See `desktop-app-ux-and-panel-tabs-1222.md`.
+
 As the workbench's only tab (`bare`), `AppBotPanel` merged its bar into the column's host row, inside the
 `<section class="app-panel" style={look.style}>` that carries the app's declared ground, ink and Kit tone. The ground
 therefore filled the title band and the card's top edge sat at the window's top. In host mode the panel now renders

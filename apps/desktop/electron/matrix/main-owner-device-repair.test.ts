@@ -16,6 +16,7 @@ import {
   startAppChat
 } from './app-bots/open-chat'
 import { platformAppChatRoom } from './app-bots/platform-room'
+import { matrixPanelContextSend } from './app-panel-context'
 import { CompanyChannelConfirmations, companyChannelOpenFailedLine, companyChannelSelectedLine } from './company-room-guard'
 import { matrixHostEndsTurns, matrixHostLiveness, matrixLeaseHostAction } from './host-health'
 import { parseMatrixCommand, parseMatrixSignInMethod, requireMatrixCaller } from './ipc-policy'
@@ -390,7 +391,7 @@ describe('main app chat open, while its room is on its way', () => {
       ...f.context,
       hosts,
       openingAppChats,
-      matrixApps: { snapshot: () => ({ apps }), botChat: (id: string) => apps.find(app => app.app_id === id) },
+      matrixApps: { snapshot: () => ({ apps }), account: () => null, botChat: (id: string) => apps.find(app => app.app_id === id) },
       matrixHumanSdkReady,
       matrixSdkCommandTimeout,
       startAppChat,
@@ -414,6 +415,7 @@ describe('main app chat open, while its room is on its way', () => {
       documents: { closePreviews: vi.fn() },
       guardRoomCommand: vi.fn(async () => {}),
       assistantCommand: (input: unknown) => input,
+      matrixPanelContextSend,
       productAgent: () => undefined,
       allAgents: () => [],
       config: {},

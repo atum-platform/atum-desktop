@@ -1088,6 +1088,17 @@ describe('Matrix app workspace composition', () => {
     await f.apps.reset()
   })
 
+  it('refuses a stale panel binding before opening and a superseded confirmation before settling', async () => {
+    const f = fixture(() => catalog([moon]))
+    await f.apps.refresh()
+    f.account.appRequest.mockClear()
+    const stale = { panelFlowId: 'old', current: () => false }
+    await expect(f.apps.connection(moon.app_id, 'begin', stale)).resolves.toEqual({ outcome: 'not_sent' })
+    await expect(f.apps.connection(moon.app_id, 'confirm', { ...stale, current: () => true })).resolves.toEqual({ outcome: 'not_sent' })
+    expect(f.account.appRequest).not.toHaveBeenCalled()
+    await f.apps.reset()
+  })
+
   it('opens authentication in an app-bound sheet with only server and manifest origins', async () => {
     const close = vi.fn()
     const openAuthorize = vi.fn(async (_request: AppAuthSheetRequest) => ({ close }))
@@ -2485,5 +2496,102 @@ describe('atum.app-manage/1 over the real L2 wire bytes (atum-platform #1196)', 
     expect(menu.manage).toBeUndefined()
     expect(menu.pages).toEqual([{ routeId: 'home', glyph: 'house' }])
     expect(log).toHaveBeenCalledWith('app_manage ignored reason=invalid')
+  })
+})
+
+describe('panel context grant', () => {
+  const PROFILE = { profile: 'atum.panel-context/1' }
+
+  const bot = (overrides: Record<string, unknown> = {}, descriptorOverrides: Record<string, unknown> = {}) =>
+    botAppWire(ACME, { has_surface: true, ...descriptorOverrides }, { transport_mode: 'bot_api', open_route_id: 'chat', purchase_route_id: 'pricing', ...overrides }) as unknown as typeof moon
+
+  const surface = (app: typeof moon, overrides: Record<string, unknown> = {}) => {
+    const base = workspace(app)
+
+    const route = (id: string, path: string, placements = ['menu']) => ({
+      id, label: { vi: id, en: id }, icon: 'house', path, placements, session: 'required'
+    })
+
+    return {
+      ...base,
+      manifest: {
+        ...base.manifest,
+        routes: [
+          route('chat', '/chat'), route('reports', '/bao-cao'), route('pricing', '/gia'), route('account', '/tai-khoan'),
+          route('open', '/open'), route('draft', '/soan', ['composer'])
+        ]
+      },
+      app_panel: {
+        profile: 'atum.app-panel/1',
+        pages: ['chat', 'reports', 'pricing', 'open'].map(route_id => ({ route_id, glyph: 'article' }))
+      },
+      app_manage: { profile: 'atum.app-manage/1', account_route_id: 'account' },
+      panel_context: PROFILE,
+      ...overrides
+    }
+  }
+
+  afterEach(() => void vi.useRealTimers())
+
+  async function read(app: typeof moon, answer: unknown, log?: (line: string) => void) {
+    const f = fixture(resource => (resource.action === 'manifest' ? answer : catalog([app])), { log })
+    await f.apps.refresh()
+    const result = await f.apps.surfaces.manifest(app.app)
+
+    return { ...f, result }
+  }
+
+  it('grants this app version its own pages only', async () => {
+    const app = bot()
+    const f = await read(app, surface(app))
+    expect(f.result.panelContext).toEqual({ appId: ACME.appId, appVersionId: ACME.versionId, routeIds: ['reports'], launchPath: expect.any(String) })
+    expect(f.apps.surfaces.panelContext('acme')).toMatchObject({
+      app: { app_id: ACME.appId }, surface: { panelContext: { routeIds: ['reports'] } }, expiresAt: expect.any(Number)
+    })
+    expect(f.apps.surfaces.panelContext('moon')).toBeNull()
+  })
+
+  it.each([
+    ['absent', bot(), { panel_context: undefined }],
+    ['another profile', bot(), { panel_context: { profile: 'atum.panel-context/2' } }],
+    ['extra keys', bot(), { panel_context: { ...PROFILE, routes: ['chat'] } }],
+    ['no panel declaration', bot(), { app_panel: undefined }],
+    ['a legacy bot', bot({ transport_mode: 'legacy_turn' }), {}]
+  ])('keeps a good manifest and grants nothing: %s', async (_name, app, overrides) => {
+    const f = await read(app, surface(app, overrides))
+    expect(f.result.manifest.routes).toHaveLength(6)
+    expect(f.result.panelContext).toBeNull()
+    expect(f.apps.surfaces.panelContext('acme')).toBeNull()
+  })
+
+  it('logs a closed code for a malformed sibling, never its content', async () => {
+    const log = vi.fn()
+    const app = bot()
+    await read(app, surface(app, { panel_context: { profile: 'secret-value' } }), log)
+    expect(log.mock.calls.map(([line]) => line)).toContain('panel_context ignored reason=invalid')
+    expect(JSON.stringify(log.mock.calls)).not.toContain('secret-value')
+  })
+
+  it('ends at the five-minute deadline and returns with the next ordinary read', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    const app = bot()
+    const f = await read(app, surface(app))
+    vi.setSystemTime(Date.now() + 5 * 60_000 - 1)
+    expect(f.apps.surfaces.panelContext('acme')).not.toBeNull()
+    vi.setSystemTime(Date.now() + 1)
+    expect(f.apps.surfaces.panelContext('acme')).toBeNull()
+    // The accessor itself never reads.
+    const reads = f.account.appRequest.mock.calls.length
+    f.apps.surfaces.panelContext('acme')
+    expect(f.account.appRequest.mock.calls).toHaveLength(reads)
+    await f.apps.surfaces.manifest('acme')
+    expect(f.apps.surfaces.panelContext('acme')).not.toBeNull()
+  })
+
+  it('ends at once when the account changes', async () => {
+    const app = bot()
+    const f = await read(app, surface(app))
+    f.setScope(newScope)
+    expect(f.apps.surfaces.panelContext('acme')).toBeNull()
   })
 })

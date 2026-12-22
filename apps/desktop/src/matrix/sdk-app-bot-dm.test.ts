@@ -2527,6 +2527,148 @@ describe('the first open of an app, as the platform answers create and then read
   })
 })
 
+describe('a bot chat that is still being made', () => {
+  /** What the window lists for one snapshot, with Moon on the person's roster. */
+  const listed = (snapshot: MatrixSnapshot, app: AppDescriptor = moonApp) =>
+    projectMatrixRoster({
+      ...snapshot,
+      apps: { state: 'ready', apps: [app], connections: {} },
+      appShortcuts: { [app.app_id]: { visibility: 'default', status: 'ready' } }
+    })
+
+  /** Sync brings a room the person is alone in: the create, their own join, and `extra` state. */
+  function bare(
+    client: MatrixClient,
+    id: string,
+    extra: Array<{ type: string; state_key: string; sender?: string; content: Record<string, unknown> }> = [],
+    creation?: object
+  ) {
+    const room = new Room(id, client, owner)
+
+    room.currentState.setStateEvents(
+      [
+        { type: EventType.RoomCreate, state_key: '', content: { creator: owner, ...creation } },
+        { type: EventType.RoomMember, state_key: owner, content: { membership: 'join' } },
+        ...extra
+      ].map(event => new MatrixEvent({ sender: owner, ...event, room_id: id }))
+    )
+    room.updateMyMembership('join')
+    client.store.storeRoom(room)
+    client.emit(ClientEvent.Room, room)
+
+    return room
+  }
+
+  const marker = {
+    type: 'io.atum.app_bot.dm',
+    state_key: '',
+    content: { v: 1, app_id: moon, bot_user_id: moonBot }
+  }
+
+  const frame = () => new Promise(done => setTimeout(done, 90))
+
+  it('is the bot’s from the first frame when sync brings it before the create has answered', async () => {
+    const f = await freshSdk()
+    f.sync.mode = 'manual'
+    const answered = deferred<{ room_id: string }>()
+    f.create.mockReturnValue(answered.promise)
+
+    const making = f.sdk.command(open)
+    await vi.waitFor(() => expect(f.create).toHaveBeenCalledOnce())
+
+    // Nothing but the bare room: no marker, no invitation for the bot, no pointer, no m.direct.
+    const creation = f.create.mock.calls[0]![0].creation_content
+    expect(creation).toMatchObject({ 'io.atum.app_bot.dm': expect.any(String) })
+    const room = bare(f.client, '!moon-new:test', [], creation)
+    await vi.waitFor(() => expect(f.room('!moon-new:test')).toBeTruthy())
+    expect(f.room('!moon-new:test')?.appBot).toEqual({ appId: moon, botUserId: moonBot, current: true })
+    expect(listed(f.latest()).rest).toEqual([])
+    expect(listed(f.latest()).apps).toHaveLength(1)
+
+    answered.resolve({ room_id: '!moon-new:test' })
+    await frame()
+    // Answered, and the bot's invitation is still on its way: this device made it, so it stays the bot's.
+    expect(listed(f.latest()).rest).toEqual([])
+
+    room.currentState.setStateEvents(
+      [marker, { type: EventType.RoomMember, state_key: moonBot, content: { membership: 'invite' } }].map(
+        event => new MatrixEvent({ sender: owner, ...event, room_id: room.roomId })
+      )
+    )
+    f.client.emit(ClientEvent.Room, room)
+    await making
+
+    for (const snapshot of f.snapshots) {
+      expect(listed(snapshot).rest).toEqual([])
+      expect(listed(snapshot).apps).toHaveLength(1)
+    }
+  })
+
+  it('is the bot’s by its marker alone, on a device that did not make it', async () => {
+    const f = await freshSdk(client => void bare(client, '!moon-elsewhere:test', [marker]))
+
+    expect(f.room('!moon-elsewhere:test')?.appBot).toMatchObject({ appId: moon, botUserId: moonBot, current: true })
+    expect(listed(f.latest()).rest).toEqual([])
+    // Not a chat the row may select yet: the bot is not in it.
+    expect(
+      appBotDirectRoom(consented, f.room('!moon-elsewhere:test'), f.latest().rooms, owner)
+    ).toBeUndefined()
+  })
+
+  it('does not replace the chat that works', async () => {
+    const f = await freshSdk(client => {
+      moonRoom(client, '!moon-works:test')
+      bare(client, '!moon-half:test', [marker])
+    })
+
+    expect(f.room('!moon-works:test')?.appBot?.current).toBe(true)
+    expect(f.room('!moon-half:test')?.appBot).toEqual({ appId: moon, botUserId: moonBot })
+    expect(listed(f.latest()).apps?.[0]?.room?.id).toBe('!moon-works:test')
+    expect(listed(f.latest()).rest).toEqual([])
+  })
+
+  it('still lists a room the bot left, one with someone else in it, and an empty room of the person’s own', async () => {
+    const f = await freshSdk(async client => {
+      moonRoom(client, '!moon-left:test', { [moonBot]: 'leave' })
+      bare(client, '!moon-guest:test', [
+        marker,
+        { type: EventType.RoomMember, state_key: '@guest:test', content: { membership: 'join' } }
+      ])
+      await said(bare(client, '!moon-history:test', [marker]), 5)
+      bare(client, '!own-empty:test')
+    })
+
+    expect(listed(f.latest()).rest.map(room => room.id).toSorted()).toEqual([
+      '!moon-guest:test',
+      '!moon-history:test',
+      '!moon-left:test',
+      '!own-empty:test'
+    ])
+  })
+
+  it('never claims a concurrent unrelated room and releases the matching create on failure', async () => {
+    const f = await freshSdk(client => void bare(client, '!own-empty:test'))
+    const answered = deferred<{ room_id: string }>()
+    f.create.mockReturnValue(answered.promise)
+
+    const making = f.sdk.command(open).catch((error: unknown) => error)
+    await vi.waitFor(() => expect(f.create).toHaveBeenCalledOnce())
+
+    bare(f.client, '!own-named:test', [{ type: EventType.RoomName, state_key: '', content: { name: 'Trip' } }])
+    bare(f.client, '!own-new:test')
+    bare(f.client, '!pending:test', [], f.create.mock.calls[0]![0].creation_content)
+    await vi.waitFor(() => expect(f.room('!pending:test')?.appBot).toBeTruthy())
+    expect(f.room('!own-new:test')?.appBot).toBeUndefined()
+    expect(listed(f.latest()).rest.map(room => room.id).toSorted()).toEqual(['!own-empty:test', '!own-named:test', '!own-new:test'])
+
+    f.create.mockRejectedValue(new Error('offline fixture'))
+    answered.resolve(Promise.reject(new Error('offline fixture')) as never)
+    await expect(making).resolves.toBeInstanceOf(Error)
+    await vi.waitFor(() => expect(f.room('!pending:test')?.appBot).toBeUndefined())
+    expect(listed(f.latest()).rest).toHaveLength(4)
+  })
+})
+
 describe('Bot API 1.2 rich reply-button SDK audience & timeline fences', () => {
   const botId = '33333333-3333-4333-8333-3333333333aa'
   const richContent = (extra: Record<string, unknown> = {}) => ({

@@ -72,6 +72,7 @@ import { requestFounderChat } from './founder/founder-store'
 import { $matrixLastChatByAccount } from './last-chat'
 import { resetMatrixMacSourcesNotice } from './mac-sources-notice'
 import type { PreparedMediaAttachment } from './media-prepare'
+import { $panelContextDismissed, setPanelContext } from './panel-context'
 import { matrixHandleAccount, rememberMatrixHandle, resetMatrixHandlesForTest } from './person-handles'
 import { COMPANY_AI_ANSWER_FIXTURE, playgroundCompanyDesktopAdapter } from './playground/company-ai-fixtures'
 import richTextAdapterOutput from './rich-text/fixture/adapter-output.json'
@@ -90,6 +91,7 @@ import { $teamSpaceIntent, type TeamSpaceHandOff } from './team-space/intents'
 import { $companyPrivateCos, clearCompanyPrivateCos } from './team-space/private-cos-store'
 import { runMatrixCommand } from './text-document-actions'
 import * as voiceRecording from './voice-note/recording'
+import { matrixWorkbenchScope } from './workbench'
 
 /** A chat's composer is named for who you write to ("Message Atum"); a thread's keeps the plain prompt. */
 const COMPOSER = /^Message /
@@ -15722,6 +15724,119 @@ describe("Home's chat (launch night, second wave)", () => {
       })
       expect(command.mock.calls.find(([request]) => (request as { kind: string }).kind === 'send')![0])
         .toMatchObject({ kind: 'send', roomId: moonRoom.id, body: 'What phase is this?' })
+    })
+
+    describe('the panel page beside it', () => {
+      const pill = () => window.document.querySelector<HTMLElement>('[data-matrix-panel-context]')
+
+      const sends = (command: ReturnType<typeof vi.fn<MatrixUiBridge['command']>>) =>
+        command.mock.calls.map(([request]) => request as Record<string, unknown>).filter(request => request.kind === 'send')
+
+      const revision = '11111111-1111-4111-8111-11111111111a'
+
+      const showPage = (label = 'Readings', more = {}) =>
+        act(() => setPanelContext({
+          appId: moonApp('bot_api').app_id, viewId: 'view-1', revision, label, scope: matrixWorkbenchScope(moonChat()), ...more
+        }))
+
+      const say = (body: string) => {
+        fireEvent.change(screen.getByRole('textbox', { name: COMPOSER }), { target: { value: body } })
+        fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+      }
+
+      afterEach(() => {
+        setPanelContext(null)
+        $panelContextDismissed.set(new Set())
+      })
+
+      it('names the open page over the box and sends only its opaque reference', async () => {
+        const command = vi.fn<MatrixUiBridge['command']>(async () => '$sent')
+        await openChat(moonChat(), command)
+        expect(pill()).toBeNull()
+        showPage('Readings · Morning chart')
+        expect(pill()?.textContent).toBe('Viewing: Readings · Morning chart')
+
+        say('What about this?')
+        await waitFor(() => expect(sends(command)).toHaveLength(1))
+        expect(sends(command)[0]).toEqual({
+          kind: 'send', roomId: moonRoom.id, body: 'What about this?', transactionId: TXN,
+          panelContext: { appId: moonApp('bot_api').app_id, viewId: 'view-1', revision }
+        })
+      })
+
+      it('hides the page when typing a bot start command and sends the command alone', async () => {
+        const command = vi.fn<MatrixUiBridge['command']>(async () => '$sent')
+        await openChat(moonChat(), command)
+        showPage()
+        expect(pill()).not.toBeNull()
+        fireEvent.change(screen.getByRole('textbox', { name: COMPOSER }), { target: { value: '/start payload' } })
+        expect(pill()).toBeNull()
+        fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+        await waitFor(() => expect(sends(command)).toHaveLength(1))
+        expect(sends(command)[0]).not.toHaveProperty('panelContext')
+      })
+
+      it('shows nothing for another chat’s page, and drops the pill as soon as the page goes', async () => {
+        const command = vi.fn<MatrixUiBridge['command']>(async () => '$sent')
+        await openChat(moonChat(), command)
+        showPage('Readings', { scope: 'another chat' })
+        expect(pill()).toBeNull()
+        showPage('Readings', { appId: 'another app' })
+        expect(pill()).toBeNull()
+        showPage()
+        expect(pill()).not.toBeNull()
+        act(() => setPanelContext(null))
+        expect(pill()).toBeNull()
+
+        say('Hello')
+        await waitFor(() => expect(sends(command)).toHaveLength(1))
+        expect(sends(command)[0]).not.toHaveProperty('panelContext')
+      })
+
+      it('leaves the page out once dismissed, through page changes and a failed send, until that draft is sent', async () => {
+        let fail = true
+
+        const command = vi.fn<MatrixUiBridge['command']>(async request => {
+          if ((request as { kind: string }).kind === 'send' && fail) {
+            throw new Error('matrix_offline')
+          }
+
+          return '$sent'
+        })
+
+        await openChat(moonChat(), command)
+        showPage()
+        fireEvent.click(within(pill()!).getByRole('button', { name: "Don't include this page" }))
+        expect(pill()).toBeNull()
+        showPage('Tarot', { revision: '22222222-2222-4222-8222-22222222222b' })
+        expect(pill()).toBeNull()
+
+        say('Hello')
+        await waitFor(() => expect(sends(command)).toHaveLength(1))
+        expect(sends(command)[0]).not.toHaveProperty('panelContext')
+        // The words came back: still the same draft, still without the page.
+        await waitFor(() => expect((screen.getByRole('textbox', { name: COMPOSER }) as HTMLTextAreaElement).value).toBe('Hello'))
+        expect(pill()).toBeNull()
+
+        fail = false
+        fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+        await waitFor(() => expect(sends(command).length).toBeGreaterThan(1))
+        expect(sends(command).at(-1)).not.toHaveProperty('panelContext')
+        await waitFor(() => expect(pill()?.textContent).toBe('Viewing: Tarot'))
+      })
+
+      it('steps aside while a photo is staged, and goes with no photo', async () => {
+        const command = vi.fn<MatrixUiBridge['command']>(async () => '$sent')
+        await openChat(moonChat(), command)
+        showPage()
+        await waitFor(() => expect(photoPicker().disabled).toBe(false))
+        fireEvent.change(photoPicker(), { target: { files: [new File(['raw'], 'moon.jpg', { type: 'image/jpeg' })] } })
+        await waitFor(() => expect(pill()).toBeNull())
+        await waitFor(() => expect(window.document.querySelector('img[data-matrix-staged-preview]')).not.toBeNull())
+        say('And this?')
+        await waitFor(() => expect(sends(command)).toHaveLength(1))
+        expect(sends(command)[0]).not.toHaveProperty('panelContext')
+      })
     })
 
     // R2: a chat that becomes a Bot API app's once its catalog arrives, with the box already holding a draft.

@@ -113,6 +113,11 @@
   color: var(--ak-ink);
 }
 
+/* The page a message will name (panel-context-pill.tsx): it says something, it does nothing. */
+.atum-chat-chip--context .atum-chat-chip__main {
+  cursor: default;
+}
+
 /*
  * On an app's look the chips take the look's own composer colours, like the composer under them
  * (docs/app-look-chips-typing-direct-open-1210.md). The values are the look's declared tokens, resolved per tone by
