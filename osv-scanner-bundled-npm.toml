@@ -316,3 +316,13 @@ reason = "Bundled npm (hermes-pm-node-npm undici@6.28.0). HIGH: undici vulnerabl
 id = "GHSA-xjj6-f33q-929c"
 ignoreUntil = 2026-12-26
 reason = "Bundled npm (hermes-pm-node-npm undici@6.28.0). HIGH: undici vulnerable to Denial of Service via unhandled error on excessive content-encodings. Fixed in undici 6.29.1, 7.30.1, 8.12.2; cleared by npm 11.21.3 (PM Node 26.15.0, follow-up on/after 2026-12-21). Bridge waiver, docs/bundled-npm-tar-1212.md."
+
+[[IgnoredVulns]]
+id = "GHSA-f27v-pv5m-c5g6"
+ignoreUntil = 2026-12-26
+reason = "Bundled npm (browser-runtime-npm http-cache-semantics@4.2.0; hermes-pm-node-npm http-cache-semantics@4.2.0). HIGH (CVSS 8.2): http-cache-semantics improperly matches Vary wildcard values. Fixed in http-cache-semantics 4.3.0; already absent from hermes-pm-npm (npm 12.2.3). PM Node's copy is cleared on the Node 26.15.0+ upgrade; no Node 22 release bundles npm 10.9.11+ yet. Bridge waiver, docs/bundled-npm-tar-1212.md."
+
+[[IgnoredVulns]]
+id = "GHSA-fc4x-77cm-c82f"
+ignoreUntil = 2026-12-26
+reason = "Bundled npm (browser-runtime-npm promzard@2.0.0; hermes-pm-node-npm promzard@3.0.1; hermes-pm-npm promzard@4.0.0). HIGH (CVSS 8.1): promzard context property names allow JavaScript code injection. No fixed upstream version exists (last_affected 4.0.0); only reachable via interactive `npm init` (init-package-json), not bare `npx` or `npm install`. Bridge waiver, docs/bundled-npm-tar-1212.md."

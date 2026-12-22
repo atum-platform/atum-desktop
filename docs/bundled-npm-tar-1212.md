@@ -20,6 +20,13 @@ Revision 2 (after cross-family review R1) changes three things:
 
 The repository lock uses semver 5.7.3, 6.3.2 and 7.8.6 without a waiver. The root, desktop and Hermes Ink pin 7.8.6. The root npm overrides point `app-builder-lib` and `electron-updater` at that pin for semver 7 because both declare `~7.7.3`. Remove each override when its upstream range accepts the fixed version.
 
+## Bundled npm follow-up (2026-12-22)
+
+Two new bundled-npm advisories ([GHSA-f27v-pv5m-c5g6](https://github.com/advisories/GHSA-f27v-pv5m-c5g6) in `http-cache-semantics@4.2.0` and [GHSA-fc4x-77cm-c82f](https://github.com/advisories/GHSA-fc4x-77cm-c82f) in `promzard@2.0.0 / 3.0.1 / 4.0.0`) published on 2026-12-22 are scoped to the existing `2026-12-26` bridge waiver cutoff in `osv-scanner-bundled-npm.toml`:
+
+- `GHSA-f27v-pv5m-c5g6` (`http-cache-semantics@4.2.0`, fixed in `4.3.0`) affects `browser-runtime-npm` and `hermes-pm-node-npm` only (`hermes-pm-npm` npm 12.2.3 is unaffected); remove once the Node archive pins upgrade.
+- `GHSA-fc4x-77cm-c82f` (`promzard`, `last_affected` 4.0.0) has no fixed upstream release yet and is reachable only via interactive `npm init` (`init-package-json`), not bare `npx` or `npm install`.
+
 ## Bottom line (2026-12-12)
 
 - **No npm release bundles a fully patched `tar` yet.** All 23 remaining `tar` advisories are fixed only in tar 8.x, except GHSA-ph3c-p786-j4rp, which is fixed in 7.5.24. The newest npm on every line (12.2.3, 11.21.3 and 10.9.11) still bundles `tar` 7.5.22. tar 8.0.0 came out on 2026-11-28, and npm has not adopted it.
