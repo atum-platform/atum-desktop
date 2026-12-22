@@ -568,3 +568,58 @@ it('keeps a failed menu on its own Retry, which reads the menu again rather than
   expect(menu).toHaveBeenCalledTimes(2)
   expect(refresh).not.toHaveBeenCalled()
 })
+
+it('drops the held menu at account, app and pause boundaries even during a reconnect', async () => {
+  const panel = (shell: MatrixSnapshot, descriptor = app) => (
+    <I18nProvider configClient={null} initialLocale="en">
+      <AppBotPanel app={descriptor} botApiRoom={false} hidden={false} onBackToChat={back} snapshot={shell} />
+    </I18nProvider>
+  )
+  const reconnect = { ...snapshot, state: 'connecting' as const }
+  const view = render(panel(snapshot))
+  const held = () => screen.queryByRole('button', { name: 'Readings' })
+
+  await waitFor(() => expect(held()).toBeTruthy())
+  view.rerender(panel({ ...reconnect, identity: { userId: '@other:test', deviceId: 'SECOND' } }))
+  expect(held()).toBeNull()
+  view.rerender(panel(snapshot))
+  await waitFor(() => expect(held()).toBeTruthy())
+  view.rerender(panel(reconnect, { ...app, app_id: 'different' }))
+  expect(held()).toBeNull()
+  view.rerender(panel(snapshot))
+  await waitFor(() => expect(held()).toBeTruthy())
+  view.rerender(panel(snapshot, { ...app, bot: { ...app.bot!, state: 'paused' } }))
+  view.rerender(panel(reconnect))
+  expect(held()).toBeNull()
+})
+
+it('does not wipe a held menu to null or flash unavailable during transient ready or menuAllowed flickers', async () => {
+  const renderWith = (shell: MatrixSnapshot, descriptor = app) => (
+    <I18nProvider configClient={null} initialLocale="en">
+      <AppBotPanel app={descriptor} botApiRoom={false} hidden={false} onBackToChat={back} snapshot={shell} />
+    </I18nProvider>
+  )
+
+  const view = render(renderWith(snapshot))
+  expect(await screen.findByRole('button', { name: 'Readings' })).toBeTruthy()
+
+  // Background app-catalog reload flips apps.state -> loading: menu stays mounted with zero flash.
+  view.rerender(renderWith({ ...snapshot, apps: { ...snapshot.apps!, state: 'loading' } }))
+  expect(screen.getByRole('button', { name: 'Readings' })).toBeTruthy()
+  expect(screen.queryByText('This app is unavailable.')).toBeNull()
+
+  // Transient reconnect + link flicker while apps are reloading keeps the held menu intact.
+  view.rerender(
+    renderWith(
+      { ...snapshot, state: 'connecting' } as MatrixSnapshot,
+      { ...app, link: { ...app.link, state: 'never_linked' } }
+    )
+  )
+  expect(screen.getByRole('button', { name: 'Readings' })).toBeTruthy()
+  expect(screen.queryByRole('button', { name: 'Connect' })).toBeNull()
+
+  // Authoritative unlinked verdict once ready still switches cleanly to Connect.
+  view.rerender(renderWith(snapshot, { ...app, link: { ...app.link, state: 'never_linked' } }))
+  expect(screen.getByRole('button', { name: 'Connect' })).toBeTruthy()
+  expect(screen.queryByRole('button', { name: 'Readings' })).toBeNull()
+})

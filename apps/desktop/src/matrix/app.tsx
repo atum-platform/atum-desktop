@@ -5,14 +5,13 @@ import {
   AssistantRuntimeProvider,
   ComposerPrimitive,
   type ComposerRuntime,
-  MessagePrimitive,
   type ThreadMessage,
-  type ThreadMessageLike,
   useAssistantRuntime,
   useAuiState,
   useExternalStoreRuntime
 } from '@assistant-ui/react'
 import { useStore } from '@nanostores/react'
+import { computed } from 'nanostores'
 import {
   type ChangeEvent,
   type ComponentProps,
@@ -479,7 +478,7 @@ import {
   MatrixReactionChips,
   MatrixSenderLine
 } from './message-actions'
-import { matrixRoomShowsSenders, matrixRunBreak } from './message-runs'
+import { matrixMessageRenderKey, matrixRoomShowsSenders, matrixRunBreak } from './message-runs'
 import { matrixDateTime, matrixNewDay, matrixTranscriptFormats } from './message-time'
 import { mobileChatCopy, useMobileCopy } from './mobile-copy'
 import { MatrixMobileSetup } from './mobile-setup'
@@ -496,15 +495,6 @@ import {
 } from './navigation-history'
 import { MatrixNoReplyBanner, matrixUnansweredOwnerMessage } from './no-reply-banner'
 import { MatrixNotificationLevelMenu } from './notification-level-menu'
-import {
-  $outgoingEchoes,
-  addOutgoingEcho,
-  dropOutgoingEchoes,
-  matrixMessageRenderKey,
-  type MatrixOutgoingEcho,
-  pendingOutgoingEchoes,
-  settleOutgoingEcho
-} from './outgoing-echo'
 import { MatrixPanelSearch, MatrixPanelSearchRow, MatrixScreenPreferencesButton } from './panel-search'
 import { MatrixPeerIdentityPanel } from './peer-identity-panel'
 import { directRoomWith } from './people'
@@ -694,7 +684,7 @@ import { useShellShortcuts } from './use-shell-shortcuts'
 import { MatrixDirectAssistantAttribution } from './verified-assistant'
 import { useVideoConsentAsk } from './video-consent-ask'
 import { VideoConsentCard } from './video-consent-card'
-import { ensureVirtualMessageMounted, MatrixVirtualizedTranscript } from './virtualized-transcript'
+import { ensureVirtualMessageMounted, MatrixVirtualTimeline } from './virtualized-transcript'
 import { useMatrixReadAloud } from './voice'
 import { MatrixVoiceLedge, MatrixVoiceStart, useMatrixVoiceNote } from './voice-note/composer'
 import { MatrixVoiceTranscriptInline } from './voice-note/transcript'
@@ -739,14 +729,9 @@ const initialWindowFacts: MatrixWindowFacts = {
 // The composer owns the draft. The adjacent transcript owns the displayed history.
 const EMPTY_COMPOSER_MESSAGES: readonly ThreadMessage[] = []
 
-// assistant-ui keys its conversion cache by this function and each source message.
 /** The side panel's default (Work's 540 px, narrowed so the chat keeps its floor) as a percent of `splitWidth`. */
 function sidePanelPercentFor(splitWidth: number): number {
   return atumSidePanelPercent(fitAtumSidePanelWidth(ATUM_SIDE_PANEL_DEFAULT_WIDTH, splitWidth), splitWidth)
-}
-
-function asThreadMessage(message: ThreadMessageLike): ThreadMessageLike {
-  return message
 }
 
 function useTranscriptFormats(locale: string) {
@@ -900,7 +885,7 @@ const AppHistoryMessageBubble = memo(function AppHistoryMessageBubble({ entry }:
   const own = entry.role === 'owner'
 
   return (
-    <MessagePrimitive.Root
+    <div
       className={`relative flex flex-col gap-1 py-2 ${own ? 'items-end' : 'items-start'}`}
       data-app-history-id={entry.id}
       data-app-history-role={own ? 'owner' : 'app'}
@@ -918,7 +903,7 @@ const AppHistoryMessageBubble = memo(function AppHistoryMessageBubble({ entry }:
       >
         {own ? entry.text : <MarkdownContent host={MATRIX_MARKDOWN_HOST} isRunning={false} text={entry.text} />}
       </div>
-    </MessagePrimitive.Root>
+    </div>
   )
 })
 
@@ -947,14 +932,14 @@ const MatrixMembershipRow = memo(function MatrixMembershipRow({ line }: { line: 
       : people
 
   return (
-    <MessagePrimitive.Root data-slot="aui_system-message-root">
+    <div data-slot="aui_system-message-root">
       <MembershipLineView
         kind={line.kind}
         name={you ? '' : matrixPersonLine(line.userId, named)}
         timestamp={line.timestamp}
         you={you}
       />
-    </MessagePrimitive.Root>
+    </div>
   )
 })
 
@@ -999,14 +984,20 @@ function matrixEventMetadataEqual(left: MatrixEventMetadata, right: MatrixEventM
   )
 }
 
-type MatrixRowMetadata =
-  | MatrixEventMetadata
-  | { membership: MatrixMembershipLine }
-  | { appHistory: MatrixAppHistoryEntry }
+interface MatrixEventTranscriptRow {
+  id: string
+  renderKey?: string
+  timestamp: number
+  row: MatrixEventMetadata
+}
 
-function MatrixMessageBubble() {
-  const row = useAuiState(state => state.message.metadata.custom) as MatrixRowMetadata
-  const position = useAuiState(state => state.message.index + 1)
+type MatrixTranscriptRow =
+  | MatrixEventTranscriptRow
+  | { id: string; renderKey?: string; timestamp: number; row: { membership: MatrixMembershipLine } }
+  | { id: string; renderKey?: string; timestamp: number; row: { appHistory: MatrixAppHistoryEntry } }
+
+function renderMatrixTranscriptRow(item: MatrixTranscriptRow, index: number) {
+  const { row } = item
 
   if ('membership' in row) {
     return <MatrixMembershipRow line={row.membership} />
@@ -1018,18 +1009,13 @@ function MatrixMessageBubble() {
 
   if (row.matrix.googleSwitch && !row.matrix.redacted) {
     return (
-      <MessagePrimitive.Root data-slot="aui_system-message-root">
+      <div data-slot="aui_system-message-root">
         <GoogleSwitchLine switched={row.matrix.googleSwitch} timestamp={row.matrix.timestamp} />
-      </MessagePrimitive.Root>
+      </div>
     )
   }
 
-  return <MatrixEventMessageBubble position={position} row={row} />
-}
-
-const TRANSCRIPT_MESSAGE_COMPONENTS = {
-  UserMessage: MatrixMessageBubble,
-  AssistantMessage: MatrixMessageBubble
+  return <MatrixEventMessageBubble position={index + 1} row={row} />
 }
 
 const MatrixTimestamp = memo(function MatrixTimestamp({
@@ -1065,14 +1051,18 @@ const MatrixEventMessageBubble = memo(
   const chat = useChatCopy()
   const savedCopy = useSavedMessagesCopy()
   const action = useContext(ConversationActions)
-  const companyAIStatuses = useStore($companyAIStatuses)
+  const companyAIScope =
+    action?.room.companyChannel && action.accountKey
+      ? companySpaceScope(action.accountKey, action.room.companyChannel.companyId)
+      : ''
+  const companyAIStatuses = useStore($companyAIStatuses, { keys: companyAIScope ? [companyAIScope] : [] })
   const privateCosCompanyId = action?.room.companyPrivateCos?.companyId
 
   const privateCosKey = action?.accountKey && privateCosCompanyId
     ? teamSpaceKey(action.accountKey, privateCosCompanyId)
     : ''
 
-  const privateCosRecords = useStore($companyPrivateCos, { keys: [privateCosKey] })
+  const privateCosRecords = useStore($companyPrivateCos, { keys: privateCosKey ? [privateCosKey] : [] })
   const privateCosState = privateCosRecords[privateCosKey]
   // Senders, replies, receipts and mentions in a message: names only, never a public @handle.
   const people = useMatrixChatPeople(action?.members, action?.ownerUserId)
@@ -1124,10 +1114,7 @@ const MatrixEventMessageBubble = memo(
   const settled = !message.decryptionFailed && !message.pending && !message.failed
   const companyAnswer = companyAIAnswerProjection(message)
 
-  const companyAI =
-    action?.room.companyChannel && action.accountKey
-      ? companyAIStatuses[companySpaceScope(action.accountKey, action.room.companyChannel.companyId)]
-      : undefined
+  const companyAI = companyAIScope ? companyAIStatuses[companyAIScope] : undefined
 
   const privateCosRoom = action?.room && companyPrivateCosRoom(privateCosState, [action.room])
   const privateCosBinding = privateCosState?.view.state === 'ready' ? privateCosState.view.binding : undefined
@@ -1648,7 +1635,7 @@ const MatrixEventMessageBubble = memo(
     <>
     {flat && dividers}
     <MatrixMessageContextMenu disabled={!(ownMenu || reportMenu || answer)}>
-    <MessagePrimitive.Root
+    <div
       className={flat
         ? `group/message relative flex flex-col items-stretch gap-1 ps-[3.75rem] pe-5 hover:bg-(--atum-row-hover) ${mentioned ? 'bg-(--atum-row-hover)' : ''} ${
             flatRunStart ? 'pt-2 pb-1' : 'py-0.5'
@@ -2257,7 +2244,7 @@ const MatrixEventMessageBubble = memo(
         </NoticeBand>
       )}
       {flat && threadReplies !== undefined && threadReplies > 0 && <TeamSpaceRepliesDivider count={threadReplies} />}
-    </MessagePrimitive.Root>
+    </div>
     </MatrixMessageContextMenu>
     </>
   )
@@ -4152,25 +4139,15 @@ const MatrixComposer = memo(function MatrixComposer({
         ? addressedBotTarget
         : undefined
 
-    // Your words show at once, as in any messaging app, on the two paths that post them as
-    // your own message: your assistant's chat (here or in the cloud), and a plain room message.
+    // The room's own `send` (a message, a thread reply, or a cloud-assistant message): one
+    // transaction names it through the SDK's pending event to the synced row, and the SDK's
+    // Try now reuses it. A Retry after an unresolved host timeout keeps the original
+    // transaction ID so the SDK deduplicates.
     const plainSend =
       Boolean(botApiReply) ||
       botApiRoom ||
       (!(routedBotTarget && appBridge) && !recipient && !(room.assistant && !listening && !cloudAssistant))
 
-    // A reply's quote shows on the echo too (the local path carries it only with a quote).
-    const echoReplyTo = reply && (!localPath || matrixTurnQuote(reply.body)) ? reply.id : undefined
-
-    const echoMentions = [
-      ...new Set([...humanMentionIds, ...companyAIMentionUserIds(body, companyAI)])
-    ]
-
-    // The room's own `send` (a message, a thread reply, or a cloud-assistant message): one
-    // transaction names it from this echo through the SDK's pending event to the synced row,
-    // and the SDK's Try now reuses it. A Retry after an unresolved host timeout keeps the
-    // original transaction ID so the SDK deduplicates.
-    const ordinarySend = plainSend && !localPath && !(room.assistant && !listening)
     const matrixTxnSend = plainSend && !localPath
     const accountUserId = snapshot.identity?.userId ?? ''
     const priorTimedOut = timedOutSendTxnRef.current
@@ -4185,30 +4162,12 @@ const MatrixComposer = memo(function MatrixComposer({
     const transactionId = reuseTimedOutTxn ? priorTimedOut.transactionId : `atum-m-${crypto.randomUUID()}`
     timedOutSendTxnRef.current = null
 
-    const echo =
-      attachments.length === 0 && body.trim() && !(task && hasTaskFiles) &&
-      (ordinarySend || (!threadRootId && (localPath || plainSend)))
-        ? addOutgoingEcho({
-            accountUserId: snapshot.identity?.userId ?? '',
-            roomId: room.id,
-            ...(threadRootId ? { threadRootId } : {}),
-            ...(matrixTxnSend ? { transactionId } : {}),
-            body,
-            ...(echoReplyTo ? { replyTo: echoReplyTo } : {}),
-            ...(echoMentions.length || roomMention ? { mentions: { userIds: echoMentions, room: roomMention } } : {})
-          })
-        : null
-
-    // The words went back in the box (before any typed since, never over them): the echo goes, so they never show twice.
+    // Put the words back in the box (before any typed since, never over them).
     const restore = () => {
       const typed = composer.current?.getState().text ?? ''
       const words = [body, typed].filter(part => part.trim()).join('\n')
       composer.current?.setText(words)
       updateDraftText(words)
-
-      if (echo) {
-        dropOutgoingEchoes([echo])
-      }
     }
 
     // Set once every file went and the words are on their way.
@@ -4342,13 +4301,10 @@ const MatrixComposer = memo(function MatrixComposer({
         // reply carries the message it answers, which reaches the assistant as context.
         const quote = reply ? matrixTurnQuote(reply.body) : ''
 
-        const accepted =
-          reply && quote
-            ? await window.atumMatrix.sendTurn(room.id, body, { eventId: reply.id, quote })
-            : await window.atumMatrix.sendTurn(room.id, body)
-
-        if (echo) {
-          settleOutgoingEcho(echo, { turnId: accepted?.turnId })
+        if (reply && quote) {
+          await window.atumMatrix.sendTurn(room.id, body, { eventId: reply.id, quote })
+        } else {
+          await window.atumMatrix.sendTurn(room.id, body)
         }
       } else if (routedBotTarget && appBridge) {
         const target = routedBotTarget
@@ -4428,10 +4384,6 @@ const MatrixComposer = memo(function MatrixComposer({
           acceptTurn(sent.eventId)
         }
         setResult(sent.result)
-
-        if (echo) {
-          settleOutgoingEcho(echo, { eventId: sent.eventId })
-        }
       } else {
         // Answering your own assistant's message in a group names it: it answers you then.
         const mentions = [
@@ -4470,20 +4422,15 @@ const MatrixComposer = memo(function MatrixComposer({
       return true
     } catch (error) {
       // The SDK holds the message: failed, with its own Try now, or still sending after the host stopped
-      // waiting (its echo already gave way to the SDK's pending event, or the snapshot already carries its txn).
+      // waiting (the snapshot already carries its pending or synced transaction).
       const sdkOwnsSend =
         matrixSendHasPendingEvent(error) ||
         (matrixTxnSend &&
           wordsStarted &&
           matrixSendTimedOut(error) &&
-          ((echo !== null && !$outgoingEchoes.get().some(({ id }) => id === echo)) ||
-            snapshotHasOwnTransaction(snapshotRef.current, room.id, threadRootId, transactionId)))
+          snapshotHasOwnTransaction(snapshotRef.current, room.id, threadRootId, transactionId))
 
       if (sdkOwnsSend) {
-        if (echo) {
-          dropOutgoingEchoes([echo])
-        }
-
         // A file's message was kept: the words never left, so they go back in the box (never over another draft).
         if (!wordsStarted && body.trim() && !composer.current?.getState().text.trim()) {
           restore()
@@ -4521,19 +4468,13 @@ const MatrixComposer = memo(function MatrixComposer({
         return false
       }
 
-      // Nothing went out (no SDK pending event holds it): its echo goes and the words go back in the
-      // box; a staged file stays staged (it is cleared only once it went). A retry from the chat,
-      // whose words are still there, never touches another draft. A refused Bot API reply button
-      // drops its text without putting it into the composer so the user cannot accidentally post it
-      // into a room whose audience changed.
-      if (botApiReply) {
-        if (echo) {
-          dropOutgoingEchoes([echo])
-        }
-      } else if (task || !composer.current?.getState().text.trim()) {
+      // Nothing went out (no SDK pending event holds it): the words go back in the box; a staged
+      // file stays staged (it is cleared only once it went). A retry from the chat, whose words are
+      // still there, never touches another draft. A refused Bot API reply button drops its text
+      // without putting it into the composer so the user cannot accidentally post it into a room
+      // whose audience changed.
+      if (!botApiReply && (task || !composer.current?.getState().text.trim())) {
         restore()
-      } else if (echo) {
-        dropOutgoingEchoes([echo])
       }
 
       // A Founder chat refusal (founder/sdk-founder-chat.ts) and strict device policy refusing
@@ -5864,43 +5805,39 @@ function useStableCompanyBinding(
 }
 
 /** A thread's newest own message, by ID and by render identity (`MatrixConversationActions.latestOwnKey`). */
-function threadLatestOwn(messages: ReturnType<typeof threadTranscriptMessages>) {
-  const custom = messages.findLast(message => message.metadata.custom.matrix.own)?.metadata.custom
+function threadLatestOwn(messages: readonly MatrixEventTranscriptRow[]) {
+  const custom = messages.findLast(message => message.row.matrix.own)?.row
 
   return custom ? { latestOwnId: custom.matrix.id, latestOwnKey: custom.renderKey ?? custom.matrix.id } : {}
 }
 
 function threadTranscriptMessages(
   root: MatrixMessage,
-  replies: readonly MatrixMessage[],
-  echoes: readonly MatrixOutgoingEcho[] = []
-) {
+  replies: readonly MatrixMessage[]
+): MatrixEventTranscriptRow[] {
   const source = new Map([root, ...replies].map(message => [message.id, message]))
 
   return [root, ...replies].map((message, index, messages) => {
     const previous = messages[index - 1]
     const next = messages[index + 1]
     const replied = message.replyTo ? source.get(message.replyTo) : undefined
-    const renderKey = matrixMessageRenderKey(message, echoes)
+    const renderKey = matrixMessageRenderKey(message)
 
     return {
       id: message.id,
-      role: message.own ? ('user' as const) : ('assistant' as const),
-      content: [{ type: 'text' as const, text: message.body }],
-      createdAt: new Date(message.timestamp),
-      metadata: {
-        custom: {
-          matrix: message,
-          ...(renderKey ? { renderKey } : {}),
-          consecutiveReply: Boolean(previous && message.replyTo === previous.id),
-          runStart: matrixRunBreak(previous, message),
-          runEnd: !next || matrixRunBreak(message, next),
-          dayStart: teamSpaceNewDay(previous?.timestamp, message.timestamp),
-          // The first message says how many replies follow it (Slack's line under a thread's root).
-          ...(index === 0 ? { threadReplies: replies.length } : {}),
-          ...(replied ? { reply: replied } : {})
-        } satisfies MatrixEventMetadata
-      }
+      ...(renderKey ? { renderKey } : {}),
+      timestamp: message.timestamp,
+      row: {
+        matrix: message,
+        ...(renderKey ? { renderKey } : {}),
+        consecutiveReply: Boolean(previous && message.replyTo === previous.id),
+        runStart: matrixRunBreak(previous, message),
+        runEnd: !next || matrixRunBreak(message, next),
+        dayStart: teamSpaceNewDay(previous?.timestamp, message.timestamp),
+        // The first message says how many replies follow it (Slack's line under a thread's root).
+        ...(index === 0 ? { threadReplies: replies.length } : {}),
+        ...(replied ? { reply: replied } : {})
+      } satisfies MatrixEventMetadata
     }
   })
 }
@@ -6053,7 +5990,7 @@ function MatrixThreadDetail({
 
   const companyAIAccount = teamSpaceAccountKey(snapshot.identity)
   const companyAIScope = room.companyChannel ? companySpaceScope(companyAIAccount, room.companyChannel.companyId) : ''
-  const cachedCompanyAI = useStore($companyAIStatuses)[companyAIScope]
+  const cachedCompanyAI = useStore($companyAIStatuses, { keys: companyAIScope ? [companyAIScope] : [] })[companyAIScope]
   const strangerSignal = useCompanyStrangerSignal(replies, cachedCompanyAI?.agent.userId)
 
   const { fresh: companyAIFresh, view: companyAI } = useCompanyAIStatus(companyAIAccount, room.companyChannel?.companyId, {
@@ -6074,33 +6011,26 @@ function MatrixThreadDetail({
   )
 
   const companyNow = useCompanyLineClock(admitted, companyTurns)
-  const outgoing = useStore($outgoingEchoes)
-  const accountUserId = snapshot.identity?.userId ?? ''
 
-  const { messages, workingLine, goneEchoes } = useMemo(() => {
+  const { messages, workingLine } = useMemo(() => {
     if (!root) {
-      return { messages: [], workingLine: undefined, goneEchoes: [] }
+      return { messages: [], workingLine: undefined }
     }
 
     const lineAgents = new Set(companyPresentation ? [companyPresentation.agentUserId] : [])
 
     const visible = matrixHideEndedTransientLines(admitted, lineAgents, { memory: companyTurns, now: companyNow })
-    // Your reply shows the moment you press Send, until the row with its own transaction takes over.
-    const echoes = pendingOutgoingEchoes(replies, outgoing, { accountUserId, roomId: room.id, threadRootId: rootId })
 
     return {
-      messages: threadTranscriptMessages(root, [
-        ...visible.filter(message => !isMatrixTransientLine(message, lineAgents)),
-        ...echoes.pending
-      ], outgoing),
+      messages: threadTranscriptMessages(
+        root,
+        visible.filter(message => !isMatrixTransientLine(message, lineAgents))
+      ),
       workingLine: companyPresentation
         ? matrixLiveWorkingLine(visible, lineAgents, companyPresentation.agentUserId)
-        : undefined,
-      goneEchoes: echoes.gone
+        : undefined
     }
-  }, [accountUserId, admitted, companyNow, companyPresentation, companyTurns, outgoing, replies, room.id, root, rootId])
-
-  useEffect(() => dropOutgoingEchoes(goneEchoes), [goneEchoes])
+  }, [admitted, companyNow, companyPresentation, companyTurns, root])
 
   const threadTypingUserIds: string[] = []
 
@@ -6146,14 +6076,6 @@ function MatrixThreadDetail({
     chat,
     locale
   )
-
-  const transcript = useExternalStoreRuntime({
-    messages,
-    convertMessage: asThreadMessage,
-    isRunning: false,
-    isDisabled: true,
-    onNew: async () => {}
-  })
 
   useEffect(() => setFollowed(Boolean(summary?.followed)), [rootId, summary?.followed])
 
@@ -6263,82 +6185,81 @@ function MatrixThreadDetail({
             </DropdownMenuContent>
           </DropdownMenu>
         </div>
-        <AssistantRuntimeProvider runtime={transcript}>
-          <ConversationActions.Provider
-            value={{
-              formats,
-              room,
-              teamSpaceLayout: teamSpacePresentation(room, snapshot),
-              offline: snapshot.state === 'offline',
-              accountKey,
-              captureCard,
-              cloud: Boolean(cloudRoomAgent(snapshot, room)),
-              assistantUserId: snapshot.assistant?.userId,
-              ownerUserId: snapshot.identity?.userId,
-              ownerDeviceId: snapshot.identity?.deviceId,
-              members: snapshot.members,
-              agents: snapshot.agents,
-              appBots: snapshot.apps?.apps,
-              assistantName,
-              fail,
-              openAppBot: appId => openAppBotChat(snapshot, appId, locale, fail),
-              hermes: roomAgentHermes(snapshot, room, snapshot.assistant?.userId),
-              listening: false,
-              recover: false,
-              assistantEligible: false,
-              topUp: () => openMatrixTopUp(snapshot),
-              agentUserIds: [snapshot.assistant?.userId, ...(snapshot.agents ?? []).map(agent => agent.userId)].filter(
-                (value): value is string => Boolean(value)
-              ),
-              citationSenderName: eventId => {
-                const cited = snapshot.messages.find(item => item.id === eventId)
+        <ConversationActions.Provider
+          value={{
+            formats,
+            room,
+            teamSpaceLayout: teamSpacePresentation(room, snapshot),
+            offline: snapshot.state === 'offline',
+            accountKey,
+            captureCard,
+            cloud: Boolean(cloudRoomAgent(snapshot, room)),
+            assistantUserId: snapshot.assistant?.userId,
+            ownerUserId: snapshot.identity?.userId,
+            ownerDeviceId: snapshot.identity?.deviceId,
+            members: snapshot.members,
+            agents: snapshot.agents,
+            appBots: snapshot.apps?.apps,
+            assistantName,
+            fail,
+            openAppBot: appId => openAppBotChat(snapshot, appId, locale, fail),
+            hermes: roomAgentHermes(snapshot, room, snapshot.assistant?.userId),
+            listening: false,
+            recover: false,
+            assistantEligible: false,
+            topUp: () => openMatrixTopUp(snapshot),
+            agentUserIds: [snapshot.assistant?.userId, ...(snapshot.agents ?? []).map(agent => agent.userId)].filter(
+              (value): value is string => Boolean(value)
+            ),
+            citationSenderName: eventId => {
+              const cited = snapshot.messages.find(item => item.id === eventId)
 
-                return cited && !cited.own
-                  ? snapshot.members?.find(member => member.userId === cited.sender)?.name
+              return cited && !cited.own
+                ? snapshot.members?.find(member => member.userId === cited.sender)?.name
+                : undefined
+            },
+            composer: threadComposer,
+            ...threadLatestOwn(messages),
+            forward: forwarding.open,
+            pinnedMessages: isTeamSpaceRoom(room) ? undefined : snapshot.pinnedMessages,
+            threadRootId: rootId
+          }}
+        >
+          <div className="relative min-h-0 flex-1" data-matrix-thread-transcript>
+            <MatrixVirtualTimeline
+              clampToComposer={false}
+              dockClearance
+              items={messages}
+              loadingIndicator={
+                threadTypingParticipants.length > 0 ? (
+                  <MatrixTypingIndicator
+                    agentWorking={Boolean(workingLine)}
+                    flat={isTeamSpaceRoom(room)}
+                    label={threadTypingLabel}
+                    line={workingLine}
+                    participants={threadTypingParticipants}
+                    showSenders={Boolean(
+                      room.companyChannel ||
+                      isCompanyConversationRoom(room) ||
+                      (matrixRoomShowsSenders(room) && !room.companyPrivateCos)
+                    )}
+                    typing={false}
+                  />
+                ) : undefined
+              }
+              renderItem={renderMatrixTranscriptRow}
+              revealMessageId={
+                historyReveal?.owner &&
+                historyReveal.roomId === room.id &&
+                historyReveal.threadRootId === rootId &&
+                historyReveal.accountKey === accountKey
+                  ? historyReveal.eventId
                   : undefined
-              },
-              composer: threadComposer,
-              ...threadLatestOwn(messages),
-              forward: forwarding.open,
-              pinnedMessages: isTeamSpaceRoom(room) ? undefined : snapshot.pinnedMessages,
-              threadRootId: rootId
-            }}
-          >
-            <div className="relative min-h-0 flex-1" data-matrix-thread-transcript>
-              <MatrixVirtualizedTranscript
-                clampToComposer={false}
-                components={TRANSCRIPT_MESSAGE_COMPONENTS}
-                dockClearance
-                loadingIndicator={
-                  threadTypingParticipants.length > 0 ? (
-                    <MatrixTypingIndicator
-                      agentWorking={Boolean(workingLine)}
-                      flat={isTeamSpaceRoom(room)}
-                      label={threadTypingLabel}
-                      line={workingLine}
-                      participants={threadTypingParticipants}
-                      showSenders={Boolean(
-                        room.companyChannel ||
-                        isCompanyConversationRoom(room) ||
-                        (matrixRoomShowsSenders(room) && !room.companyPrivateCos)
-                      )}
-                      typing={false}
-                    />
-                  ) : undefined
-                }
-                revealMessageId={
-                  historyReveal?.owner &&
-                  historyReveal.roomId === room.id &&
-                  historyReveal.threadRootId === rootId &&
-                  historyReveal.accountKey === accountKey
-                    ? historyReveal.eventId
-                    : undefined
-                }
-                sessionKey={`${room.id}:${rootId}`}
-              />
-            </div>
-          </ConversationActions.Provider>
-        </AssistantRuntimeProvider>
+              }
+              sessionKey={`${room.id}:${rootId}`}
+            />
+          </div>
+        </ConversationActions.Provider>
       </div>
       {room.membership === 'join' && (
         <ComposerDock data-matrix-thread-composer-wrap>
@@ -6679,23 +6600,52 @@ function useMatrixForwarding(snapshot: MatrixSnapshot) {
   }
 }
 
+/**
+ * Derived primitive signature of bound Private CoS room IDs per account.
+ * Because `computed` compares primitive strings with `===`, routine Private CoS
+ * `loading` ticks (`false -> true -> false`) or metadata refreshes that do not change
+ * bound room IDs never notify or re-render any of the 4 snapshot SliceHosts.
+ */
+const $companyPrivateCosBoundRoomsKey = computed($companyPrivateCos, records => {
+  const entries: string[] = []
+
+  for (const [key, state] of Object.entries(records)) {
+    const roomId = companyPrivateCosBoundRoomId(state)
+
+    if (roomId) {
+      const nl = key.indexOf('\n')
+      const accountKey = nl >= 0 ? key.slice(0, nl) : key
+      entries.push(`${accountKey}\t${roomId}`)
+    }
+  }
+
+  if (entries.length === 0) {
+    return ''
+  }
+
+  entries.sort()
+
+  return entries.join('\n')
+})
+
 /** Normalizes private-CoS rooms and strips the hidden first-run greeting seed consistently across snapshot slices. */
 function projectPrivateCosSnapshot(
   projectedSnapshot: MatrixSnapshot,
-  privateCosRecords: ReturnType<typeof $companyPrivateCos.get>
+  boundRoomsKey: string
 ): MatrixSnapshot {
-  const accountKey = teamSpaceAccountKey(projectedSnapshot.identity)
-  const prefix = `${accountKey}\n`
+  let boundRoomIds: Set<string> | undefined
 
-  const boundRoomIds = new Set(
-    Object.entries(privateCosRecords)
-      .filter(([key]) => key.startsWith(prefix))
-      .flatMap(([, state]) => {
-        const roomId = companyPrivateCosBoundRoomId(state)
+  if (boundRoomsKey) {
+    const accountKey = teamSpaceAccountKey(projectedSnapshot.identity)
+    const prefix = `${accountKey}\t`
 
-        return roomId ? [roomId] : []
-      })
-  )
+    for (const entry of boundRoomsKey.split('\n')) {
+      if (entry.startsWith(prefix)) {
+        boundRoomIds ??= new Set<string>()
+        boundRoomIds.add(entry.slice(prefix.length))
+      }
+    }
+  }
 
   let changed = false
 
@@ -6703,7 +6653,7 @@ function projectPrivateCosSnapshot(
   // assistants: whatever a projection said, it carries no personal assistant flag or agent.
   const rooms = projectedSnapshot.rooms.map(room => {
     const bound =
-      boundRoomIds.has(room.id) && !room.companyPrivateCosBound
+      boundRoomIds?.has(room.id) && !room.companyPrivateCosBound
         ? { ...room, companyPrivateCosBound: true as const }
         : room
 
@@ -6718,6 +6668,45 @@ function projectPrivateCosSnapshot(
 
   // The hidden first-run greeting intent never shows (first-run-greeting.ts).
   return withoutFirstRunGreetingSeed(changed ? { ...projectedSnapshot, rooms } : projectedSnapshot)
+}
+
+/**
+ * Subscribes to `$ephemeral` ONLY when Agent Desk needs to know whether its single bound
+ * agent is currently typing, flipping state solely on `false <-> true` transitions so
+ * `MatrixAccountView` stays completely uncoupled from typing ticks in all other chats.
+ */
+function useEphemeralAgentTyping(
+  snapshotStore: MatrixSnapshotStore,
+  roomId: string | undefined,
+  agentUserId: string | undefined,
+  enabled: boolean
+): boolean {
+  const compute = useCallback(() => {
+    if (!enabled || !roomId || !agentUserId) {
+      return false
+    }
+
+    const ephemeral = snapshotStore.$ephemeral.get()
+
+    return ephemeral.roomId === roomId && ephemeral.typing.includes(agentUserId)
+  }, [agentUserId, enabled, roomId, snapshotStore])
+
+  const [typing, setTyping] = useState(compute)
+
+  useEffect(() => {
+    setTyping(compute())
+
+    if (!enabled || !roomId || !agentUserId) {
+      return
+    }
+
+    return snapshotStore.$ephemeral.listen(() => {
+      const next = compute()
+      setTyping(current => (current === next ? current : next))
+    })
+  }, [agentUserId, compute, enabled, roomId, snapshotStore])
+
+  return enabled && typing
 }
 
 /**
@@ -6996,11 +6985,11 @@ const MatrixComposerSliceHost = memo(function MatrixComposerSliceHost({
 }) {
   const snapshotStore = useMatrixSnapshotStore()
   const rawComposerSnapshot = useStore(snapshotStore.$composer)
-  const privateCosRecords = useStore($companyPrivateCos)
+  const boundPrivateCosRooms = useStore($companyPrivateCosBoundRoomsKey)
 
   const composerView = useMemo(
-    () => snapshotForRoom(projectPrivateCosSnapshot(rawComposerSnapshot, privateCosRecords)),
-    [privateCosRecords, rawComposerSnapshot]
+    () => snapshotForRoom(projectPrivateCosSnapshot(rawComposerSnapshot, boundPrivateCosRooms)),
+    [boundPrivateCosRooms, rawComposerSnapshot]
   )
 
   const composerRoom = useMemo(
@@ -7250,18 +7239,7 @@ const Conversation = memo(function Conversation({
     }
   }, [accountKey, historyReveal, selectedRoomId])
   const snapshotStore = useMatrixSnapshotStore()
-  const prevProjectedRef = useRef<
-    Map<
-      string,
-      {
-        id: string
-        role: 'user' | 'assistant'
-        content: { type: 'text'; text: string }[]
-        createdAt: Date
-        metadata: { custom: MatrixEventMetadata }
-      }
-    >
-  >(new Map())
+  const prevProjectedRef = useRef<Map<string, MatrixEventTranscriptRow>>(new Map())
 
   // Every "out of / low on Protons" here opens the same top-up as the Store and Settings.
   const snapshotRef = useRef(snapshot)
@@ -7339,7 +7317,7 @@ const Conversation = memo(function Conversation({
     ? teamSpaceKey(teamSpaceAccountKey(snapshot.identity), room.companyPrivateCos.companyId)
     : ''
 
-  const privateCosRecords = useStore($companyPrivateCos, { keys: [privateCosRecordKey] })
+  const privateCosRecords = useStore($companyPrivateCos, { keys: privateCosRecordKey ? [privateCosRecordKey] : [] })
 
   const companyPresentation = useStableCompanyBinding(
     privateCosPresentationBinding(privateCosRecords[privateCosRecordKey], room)
@@ -7355,8 +7333,6 @@ const Conversation = memo(function Conversation({
   )
 
   const companyNow = useCompanyLineClock(admittedMessages, companyTurns)
-
-  const outgoing = useStore($outgoingEchoes)
 
   // Where the "New messages" line goes: the read marker, or in Team Space the room's unread count.
   const teamSpaceTranscript = Boolean(
@@ -7429,7 +7405,7 @@ const Conversation = memo(function Conversation({
     return ids
   }, [dismissedStopEvents, snapshot.localTurns, snapshot.messages])
 
-  const { messages, latestAnswerId, latestOwnId, latestOwnKey, matchedEchoes, unansweredMessage, workingLine, unfoldedMessages } = useMemo(() => {
+  const { messages, latestAnswerId, latestOwnId, latestOwnKey, unansweredMessage, workingLine, unfoldedMessages } = useMemo(() => {
     const sources = new Map(snapshot.messages.map(message => [message.id, message]))
     const agents = new Set(agentKey.split('\n').filter(Boolean))
     // The company agent's lines are read like a personal agent's; it never becomes an answerer here.
@@ -7457,18 +7433,10 @@ const Conversation = memo(function Conversation({
       lineAgents
     )
 
-    // Your message shows the moment you press Send, until its own transaction, local turn or event takes over.
-    const merged = mergeLocalTurns(transcriptMessages, snapshot.localTurns, {
+    const entries: MatrixTranscriptEntry[] = mergeLocalTurns(transcriptMessages, snapshot.localTurns, {
       human: snapshot.identity?.userId,
       assistant: snapshot.assistant?.userId
     })
-
-    const echoes = pendingOutgoingEchoes(merged.map(({ message }) => message), outgoing, {
-      accountUserId: snapshot.identity?.userId ?? '',
-      roomId: snapshot.roomId ?? ''
-    })
-
-    const entries: MatrixTranscriptEntry[] = [...merged, ...echoes.pending.map(message => ({ message }))]
 
     // A question has its answer in view when a reply names it or carries its turn. A notice
     // (the assistant saying it held a reply) answers nothing: that message can still run.
@@ -7485,18 +7453,9 @@ const Conversation = memo(function Conversation({
     let latestOwn: string | undefined
     let latestOwnRender: string | undefined
 
-    const nextProjectedMap = new Map<
-      string,
-      {
-        id: string
-        role: 'user' | 'assistant'
-        content: { type: 'text'; text: string }[]
-        createdAt: Date
-        metadata: { custom: MatrixEventMetadata }
-      }
-    >()
+    const nextProjectedMap = new Map<string, MatrixEventTranscriptRow>()
 
-    const projected = entries.map(({ message, local }, index) => {
+    const projected: MatrixEventTranscriptRow[] = entries.map(({ message, local }, index) => {
       const previous = entries[index - 1]?.message
       const next = entries[index + 1]?.message
       // An interim remark (agent-turns/1.4) is a real message but never the answer to anything.
@@ -7504,7 +7463,7 @@ const Conversation = memo(function Conversation({
       const replied = message.replyTo ? sources.get(message.replyTo) : undefined
       const question = answer ? (replied?.own ? replied : lastQuestion) : undefined
 
-      const renderKey = matrixMessageRenderKey(message, outgoing)
+      const renderKey = matrixMessageRenderKey(message)
 
       if (message.own) {
         lastQuestion = message
@@ -7539,20 +7498,17 @@ const Conversation = memo(function Conversation({
 
       const priorEntry = prevProjectedRef.current.get(message.id)
 
-      if (priorEntry && matrixEventMetadataEqual(priorEntry.metadata.custom, custom)) {
+      if (priorEntry && matrixEventMetadataEqual(priorEntry.row, custom)) {
         nextProjectedMap.set(message.id, priorEntry)
 
         return priorEntry
       }
 
-      const entry = {
+      const entry: MatrixEventTranscriptRow = {
         id: message.id,
-        role: message.own ? ('user' as const) : ('assistant' as const),
-        content: [{ type: 'text' as const, text: message.body }],
-        createdAt: new Date(message.timestamp),
-        metadata: {
-          custom
-        }
+        ...(renderKey ? { renderKey } : {}),
+        timestamp: message.timestamp,
+        row: custom
       }
 
       nextProjectedMap.set(message.id, entry)
@@ -7562,36 +7518,36 @@ const Conversation = memo(function Conversation({
 
     prevProjectedRef.current = nextProjectedMap
 
-    const projectedHistory = appHistory.entries.map(entry => ({
+    const projectedHistory: MatrixTranscriptRow[] = appHistory.entries.map(entry => ({
       id: `app-history:${entry.id}`,
-      role: entry.role === 'owner' ? ('user' as const) : ('assistant' as const),
-      content: [{ type: 'text' as const, text: entry.text }],
-      createdAt: new Date(entry.occurredAt),
-      metadata: { custom: { appHistory: entry } }
+      timestamp: entry.occurredAt,
+      row: { appHistory: entry }
     }))
 
     // A Team Space channel's joins and departures sit between its messages by time: rows of the
     // transcript, not messages (nothing answers them, previews them or counts them unread). Only a
     // channel the platform confirmed has them: main publishes a room's own unconfirmed claim as an
     // ordinary room, and an ordinary room never shows them.
-    const projectedMembership = (room?.companyChannel ? (snapshot.membershipLines ?? []) : []).map(line => ({
+    const projectedMembership: MatrixTranscriptRow[] = (room?.companyChannel ? (snapshot.membershipLines ?? []) : []).map(line => ({
       id: `membership:${line.id}`,
-      role: 'assistant' as const,
-      content: [{ type: 'text' as const, text: '' }],
-      createdAt: new Date(line.timestamp),
-      metadata: { custom: { membership: line } }
+      timestamp: line.timestamp,
+      row: { membership: line }
     }))
 
-    const combined = [...projectedHistory, ...projectedMembership, ...projected].sort(
-      (left, right) => left.createdAt.getTime() - right.createdAt.getTime() || left.id.localeCompare(right.id)
-    )
+    // Fast path: `projected` is already chronologically ordered by `mergeLocalTurns` / Matrix timeline;
+    // skip the extra O(N log N) sort unless external app history or channel membership lines are interleaved.
+    const combined: MatrixTranscriptRow[] =
+      projectedHistory.length === 0 && projectedMembership.length === 0
+        ? projected
+        : [...projectedHistory, ...projectedMembership, ...projected].sort(
+            (left, right) => left.timestamp - right.timestamp || left.id.localeCompare(right.id)
+          )
 
     return {
       messages: combined,
       latestAnswerId: latest,
       latestOwnId: latestOwn,
       latestOwnKey: latestOwnRender,
-      matchedEchoes: echoes.gone,
       workingLine: line,
       // Before the fold: the Work consent card reads the agent's `work_consent_required` notices.
       unfoldedMessages: visible,
@@ -7605,10 +7561,8 @@ const Conversation = memo(function Conversation({
     snapshot.messages,
     snapshot.membershipLines,
     snapshot.localTurns,
-    snapshot.roomId,
     room?.assistant,
     room?.companyChannel,
-    outgoing,
     snapshot.identity?.userId,
     snapshot.assistant?.userId,
     agentKey,
@@ -7633,8 +7587,6 @@ const Conversation = memo(function Conversation({
     [snapshot.historyFocused, snapshot.latestIncomingMessageId, snapshot.messages]
   )
 
-  useEffect(() => dropOutgoingEchoes(matchedEchoes), [matchedEchoes])
-
   // The agent's video step needs the owner's one-time consent: the card sits under the working
   // line and outlives it, until allowed or put away (video-consent-ask.ts).
   const videoConsentAsk = useVideoConsentAsk(room?.id, workingLine)
@@ -7655,11 +7607,7 @@ const Conversation = memo(function Conversation({
 
   const dialogueMessages = useMemo(
     () =>
-      messages.filter(({ metadata }) => {
-        const custom = metadata?.custom as MatrixRowMetadata | undefined
-
-        return !custom || !('matrix' in custom) || !custom.matrix || isFirstRunDialogueMessage(custom.matrix)
-      }),
+      messages.filter(({ row }) => !('matrix' in row) || !row.matrix || isFirstRunDialogueMessage(row.matrix)),
     [messages]
   )
 
@@ -7679,14 +7627,6 @@ const Conversation = memo(function Conversation({
     transcriptMessages.length === 0
   )
 
-  const transcript = useExternalStoreRuntime({
-    messages: transcriptMessages,
-    convertMessage: asThreadMessage,
-    isRunning: false,
-    isDisabled: true,
-    onNew: async () => {}
-  })
-
   const cloudAgent = room ? cloudRoomAgent(snapshot, room) : undefined
   const cloudAgentPrincipal = cloudAgent?.principal
   // A Google write card waiting on the owner is the agent's turn handed over: no "no reply" band.
@@ -7703,7 +7643,12 @@ const Conversation = memo(function Conversation({
   // A company channel's record in the platform directory (its state, and what this person may do in it).
   const channelFacts = useCompanyChannelFacts(teamSpaceAccountKey(snapshot.identity), room)
   const captureCard = useCompanyBoardCapture(teamSpaceAccountKey(snapshot.identity), room)
-  const companyStatuses = useStore($companyAIStatuses)
+  const conversationCompanyAIScope = room?.companyChannel
+    ? companySpaceScope(teamSpaceAccountKey(snapshot.identity), room.companyChannel.companyId)
+    : ''
+  const companyStatuses = useStore($companyAIStatuses, {
+    keys: conversationCompanyAIScope ? [conversationCompanyAIScope] : []
+  })
   const firstRunAsk = useStore($firstRunAsk)
   const firstRunListOpen = useStore($firstRunListOpen)
   const greetingSent = useStore($firstRunGreetingSent)
@@ -7711,9 +7656,7 @@ const Conversation = memo(function Conversation({
   const greetingFailed = useStore($firstRunGreetingFailed)
   const people = useMatrixChatPeople(snapshot.members, snapshot.identity?.userId)
 
-  const companyAI = room?.companyChannel
-    ? companyStatuses[companySpaceScope(teamSpaceAccountKey(snapshot.identity), room.companyChannel.companyId)]
-    : undefined
+  const companyAI = conversationCompanyAIScope ? companyStatuses[conversationCompanyAIScope] : undefined
 
   // A company channel's empty state offers to ask the bot by its canonical name.
   const channelBotName = useCompanyBotLabel(
@@ -8090,7 +8033,6 @@ const Conversation = memo(function Conversation({
           keyboard and screen-reader navigation without changing the desktop split view. The drop zone sits here
           (events bubble through `display: contents`), so a drop on the thread panel stays the thread's. */}
       <div className="contents" data-matrix-drop-zone="chat" inert={(compact && sidePanelOpen) || undefined} {...chatDrop.handlers}>
-        <AssistantRuntimeProvider runtime={transcript}>
           {cloudAgent && <MatrixCloudAccessBand agent={cloudAgent} />}
           <LinkedDocumentNotice room={room} snapshot={snapshot} />
           {cloudAgent && (
@@ -8174,9 +8116,8 @@ const Conversation = memo(function Conversation({
                   </Button>
                 </NoticeBand>
               )}
-              <MatrixVirtualizedTranscript
+              <MatrixVirtualTimeline
                 clampToComposer={false}
-                components={TRANSCRIPT_MESSAGE_COMPONENTS}
                 dockClearance
                 emptyPlaceholder={
                   // The Founder chat opens on the founder's own words, drawn by the app. A new
@@ -8214,6 +8155,7 @@ const Conversation = memo(function Conversation({
                   )
                 }
                 hasEarlierAppHistory={Boolean(appHistory.hasMore && appHistory.nextCursor)}
+                items={transcriptMessages}
                 // A channel's history opens on its intro once nothing older is left to load.
                 leading={
                   firstRunHere || firstRunSkippedHere ? firstRunCard : companyChannel && snapshot.historyStart && snapshot.roomId === room.id ? (
@@ -8251,6 +8193,7 @@ const Conversation = memo(function Conversation({
                   ) : undefined
                 }
                 mountMessageId={!room.assistant && !room.appBot ? firstUnreadId : undefined}
+                renderItem={renderMatrixTranscriptRow}
                 revealMessageId={
                   historyReveal?.roomId === room.id && !historyReveal.threadRootId &&
                   (!historyReveal.owner || historyReveal.accountKey === accountKey)
@@ -8261,7 +8204,6 @@ const Conversation = memo(function Conversation({
               />
             </div>
           </ConversationActions.Provider>
-        </AssistantRuntimeProvider>
         {/* Everything under the transcript floats over the column's foot: the transcript scrolls behind the
           composer's glass, and the dock reports its height so the last message clears it. */}
         <ComposerDock className={sidePanelOpen && !compact ? ATUM_RIGHT_CARD_RESERVE_END : undefined}>
@@ -9415,11 +9357,11 @@ const MatrixRosterSliceHost = memo(function MatrixRosterSliceHost(
 ) {
   const snapshotStore = useMatrixSnapshotStore()
   const rawRosterSnapshot = useStore(snapshotStore.$roster)
-  const privateCosRecords = useStore($companyPrivateCos)
+  const boundPrivateCosRooms = useStore($companyPrivateCosBoundRoomsKey)
 
   const rosterSnapshot = useMemo(
-    () => projectPrivateCosSnapshot(rawRosterSnapshot, privateCosRecords),
-    [privateCosRecords, rawRosterSnapshot]
+    () => projectPrivateCosSnapshot(rawRosterSnapshot, boundPrivateCosRooms),
+    [boundPrivateCosRooms, rawRosterSnapshot]
   )
 
   return <MatrixRoster {...props} snapshot={rosterSnapshot} />
@@ -9431,11 +9373,11 @@ const ConversationSliceHost = memo(function ConversationSliceHost(
 ) {
   const snapshotStore = useMatrixSnapshotStore()
   const rawOpenRoomSnapshot = useStore(snapshotStore.$openRoom)
-  const privateCosRecords = useStore($companyPrivateCos)
+  const boundPrivateCosRooms = useStore($companyPrivateCosBoundRoomsKey)
 
   const openRoomView = useMemo(
-    () => snapshotForRoom(projectPrivateCosSnapshot(rawOpenRoomSnapshot, privateCosRecords)),
-    [privateCosRecords, rawOpenRoomSnapshot]
+    () => snapshotForRoom(projectPrivateCosSnapshot(rawOpenRoomSnapshot, boundPrivateCosRooms)),
+    [boundPrivateCosRooms, rawOpenRoomSnapshot]
   )
 
   return <Conversation {...props} snapshot={openRoomView} />
@@ -9699,11 +9641,11 @@ function MatrixAccountView({
   const personInfoCopy = matrixPersonInfoCopy(locale)
   const shell = t.matrixShell
   const assistantCardCopy = useAssistantCardCopy()
-  const privateCosRecords = useStore($companyPrivateCos)
+  const boundPrivateCosRooms = useStore($companyPrivateCosBoundRoomsKey)
 
   const snapshot = useMemo(
-    () => projectPrivateCosSnapshot(projectedSnapshot, privateCosRecords),
-    [privateCosRecords, projectedSnapshot]
+    () => projectPrivateCosSnapshot(projectedSnapshot, boundPrivateCosRooms),
+    [boundPrivateCosRooms, projectedSnapshot]
   )
 
   const compact = useCompact()
@@ -10259,10 +10201,15 @@ function MatrixAccountView({
       }
     }
   }, [chatAccount, room, snapshot.destination, teamSpaceCompanyId, teamSpaceSelected])
-  const privateCosAccountPrefix = `${teamSpaceAccountKey(snapshot.identity)}\n`
-
-  const verifiedPrivateCosRoom = room && Object.entries(privateCosRecords).some(([key, state]) =>
-    key.startsWith(privateCosAccountPrefix) && companyPrivateCosRoom(state, [room])?.id === room.id)
+  // The room ID can stay bound while the platform withdraws (or restores) access.
+  // Subscribe to the actual verdict, without waking the shell on unrelated loading ticks.
+  const privateCosKey = room?.companyPrivateCos
+    ? teamSpaceKey(teamSpaceAccountKey(snapshot.identity), room.companyPrivateCos.companyId)
+    : undefined
+  const privateCosAccess = useMemo(() => computed($companyPrivateCos, records =>
+    Boolean(room && privateCosKey && companyPrivateCosRoom(records[privateCosKey], [room]))
+  ), [privateCosKey, room])
+  const verifiedPrivateCosRoom = useStore(privateCosAccess)
 
   useEffect(() => {
     if (!lookPreview) {
@@ -10721,10 +10668,17 @@ function MatrixAccountView({
 
   const screenWorkingLine = screenAgent && deskEligible ? agentScreenWorkingLine(snapshot.messages, screenAgent.userId) : undefined
 
+  const screenAgentTyping = useEphemeralAgentTyping(
+    snapshotStore,
+    room?.id,
+    screenAgent?.userId,
+    deskEligible
+  )
+
   const screenWorking = room && screenAgent && matrixAgentTyping({
     roomId: room.id,
     agentId: screenAgent.userId,
-    typing: deskEligible ? snapshot.typing : undefined,
+    typing: screenAgentTyping ? [screenAgent.userId] : undefined,
     turns: snapshot.localTurns,
     running: screenActivity?.state === 'running'
   })

@@ -1335,6 +1335,34 @@ describe('retrying a failed send', () => {
     expect(f.latest().messages.some(message => message.body === 'First' && message.pending)).toBe(false)
   })
 
+  it('retires a failed detached echo when pagination confirms delivery after the scheduler settled', async () => {
+    const roomId = '!late-paginated-echo:test'
+    const f = await sdkFor(owner)
+    const room = holdRoom(f.client, roomId, { pendingEventOrdering: PendingEventOrdering.Detached })
+    f.client.reEmitter.reEmit(room, [RoomEvent.LocalEchoUpdated, RoomEvent.Timeline, RoomEvent.TimelineReset])
+    await f.sdk.command({ kind: 'select', roomId })
+    vi.spyOn(f.client.http, 'authedRequest').mockImplementation(async (_method, path) => {
+      if (path.includes('/send/')) {
+        throw new MatrixError({ errcode: 'M_FORBIDDEN', error: 'blocked' }, 403)
+      }
+
+      return {}
+    })
+
+    await expect(f.sdk.command({ kind: 'send', roomId, body: 'Late confirmation' })).rejects.toThrow('matrix_send_failed_pending')
+    const failed = room.getPendingEvents()[0]!
+    expect(failed.status).toBe(EventStatus.NOT_SENT)
+    room.addEventsToTimeline([new MatrixEvent({
+      type: EventType.RoomMessage, room_id: roomId, event_id: '$late', sender: owner,
+      origin_server_ts: Date.now(), content: { msgtype: 'm.text', body: 'Late confirmation' },
+      unsigned: { transaction_id: failed.getTxnId() }
+    })], true, false, room.getLiveTimeline())
+    expect(room.getPendingEvents()).toHaveLength(0)
+    room.resetLiveTimeline()
+    await f.sdk.command({ kind: 'select', roomId })
+    expect(f.latest().messages.some(message => message.failed)).toBe(false)
+  })
+
   it('reconciles a detached SENDING event on HTTP 200 after own paginated remote echo so timeline reset shows no stale Sending bubble', async () => {
     const roomId = '!p1-1-paginated-sending:test'
     const f = await sdkFor(owner)

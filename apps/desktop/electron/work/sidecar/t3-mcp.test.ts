@@ -5,8 +5,8 @@ import { join } from 'node:path'
 
 import { expect, it, vi } from 'vitest'
 
-import { ForwardGrantsStore } from './forward-grants'
-import { WORK_T3_MCP_SET_TIMEOUT_MS, WorkT3McpPublication } from './t3-mcp'
+import { FORWARD_GRANT_ROTATION_GRACE_MS, ForwardGrantsStore } from './forward-grants'
+import { WORK_T3_MCP_PROBE_TIMEOUT_MS, WORK_T3_MCP_SET_TIMEOUT_MS, WorkT3McpPublication } from './t3-mcp'
 import { memorySecretStore } from './t3-mcp-session'
 
 vi.mock('node:timers/promises', () => ({
@@ -1099,7 +1099,8 @@ it('registers owner_schedule grant before /oauth/mcp/decision, syncs expiry, reu
     expect(target.call).toHaveBeenCalledTimes(1)
 
     // Zero-downtime rotation: deterministic DCR yields a distinct client_id via the per-mint redirect_uri nonce;
-    // both old and new grants stay active until commit, then ONLY the old grant is pruned.
+    // both old and new grants stay active until commit, then the previous grant is retained for the bounded
+    // rotation grace window so in-flight executors do not immediately hit HTTP 403, and pruned once expired.
     now += 23 * DAY
     advance(23 * DAY)
     const grantsDuringSet: string[][] = []
@@ -1112,10 +1113,27 @@ it('registers owner_schedule grant before /oauth/mcp/decision, syncs expiry, reu
     const secondClientId = registeredClientIds[1]!
     expect(secondClientId).not.toBe(firstClientId)
     expect(grantsDuringSet).toEqual([[firstClientId, secondClientId]])
-    expect(reloaded.grants().map(g => g.clientId)).toEqual([secondClientId])
-    expect(reloaded.grants()[0]?.expiresAt).toBe(now + 30 * DAY)
+    expect(reloaded.grants().map(g => ({ clientId: g.clientId, expiresAt: g.expiresAt }))).toEqual([
+      { clientId: firstClientId, expiresAt: now + FORWARD_GRANT_ROTATION_GRACE_MS },
+      { clientId: secondClientId, expiresAt: now + 30 * DAY }
+    ])
     expect(reloaded.consentRevision).toBe(1)
     expect(state.linked).toBe(true)
+
+    // A relaunch must not collect the prior bearer as an orphan before the grant expires.
+    expect(sessions.has(sessionId(1))).toBe(true)
+    await makePub().refresh({ ...target, forwardGrants: reloaded })
+    expect(sessions.has(sessionId(1))).toBe(true)
+
+    // Once the rotation grace window elapses, a routine refresh prunes the expired grace grant from disk.
+    now += FORWARD_GRANT_ROTATION_GRACE_MS
+    advance(FORWARD_GRANT_ROTATION_GRACE_MS)
+    await makePub().refresh({ ...target, forwardGrants: reloaded })
+    expect(sessions.has(sessionId(1))).toBe(false)
+    expect(sessions.has(sessionId(2))).toBe(true)
+    expect(reloaded.grants().map(g => g.clientId)).toEqual([secondClientId])
+    expect(JSON.parse(readFileSync(reloaded.filePath, 'utf8')).map((g: { clientId: string }) => g.clientId)).toEqual([secondClientId])
+    expect(reloaded.consentRevision).toBe(1)
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
@@ -1233,6 +1251,100 @@ it('invalidates local forward grants immediately in clear() without waiting for 
     expect(grants.grants()).toEqual([])
     expect(grants.consentRevision).toBe(2)
     expect(target.call.mock.calls.map(([op]) => op)).toEqual(['work_t3_mcp_set', 'work_t3_mcp_clear'])
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+it('retries once on a transient tunnel probe TimeoutError with a 15s timeout before declaring unavailable', async () => {
+  vi.useFakeTimers()
+  try {
+    const { target, request } = fixture()
+    let probeCalls = 0
+    const timeoutRequest: typeof fetch = async (input, init) => {
+      const url = new URL(String(input))
+      if (url.pathname === '/mcp') {
+        probeCalls += 1
+        if (probeCalls === 1) {
+          throw new DOMException('probe timed out', 'TimeoutError')
+        }
+      }
+      return request(input, init)
+    }
+
+    expect(WORK_T3_MCP_PROBE_TIMEOUT_MS).toBe(15_000)
+    const pub = new WorkT3McpPublication(timeoutRequest, () => START)
+    const refreshing = pub.refresh(target)
+    await vi.advanceTimersByTimeAsync(500)
+    await refreshing
+
+    expect(probeCalls).toBe(2)
+    expect(target.call).toHaveBeenCalledExactlyOnceWith('work_t3_mcp_set', expect.objectContaining({ credential: bearer(1) }))
+    expect(pub.lastTunnelProbe(target.deviceServiceId)?.ok).toBe(true)
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+it.each([true, false])('bounds cold tunnel timeouts and cancels the retry on stop (stop=%s)', async stop => {
+  vi.useFakeTimers()
+  try {
+    const { target, request } = fixture()
+    let probes = 0
+    const pub = new WorkT3McpPublication(async (input, init) => {
+      if (new URL(String(input)).pathname !== '/mcp') {return request(input, init)}
+      probes++
+      throw new DOMException('timeout', 'TimeoutError')
+    }, () => START)
+    const outcome = pub.refresh(target).catch((error: Error) => error.message)
+    await vi.advanceTimersByTimeAsync(100)
+    expect(probes).toBe(1)
+    if (stop) {pub.stop()}
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(await outcome).toBe(stop ? undefined : 'work_t3_mcp_probe_unavailable')
+    expect(probes).toBe(stop ? 1 : 2)
+    expect(target.call).not.toHaveBeenCalled()
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+it('immediately clears both active and rotation-grace grants on clear()/revokeAll()', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 't3-mcp-grace-revoke-'))
+  try {
+    const { target, request, advance } = fixture()
+    let now = START
+    let seq = 0
+    const grants = new ForwardGrantsStore({ root: dir, accountKey: target.accountKey, now: () => now })
+    const customRequest: typeof fetch = async (input, init) => {
+      if (new URL(String(input)).pathname === '/oauth/mcp/register') {
+        seq += 1
+        return Response.json({ client_id: `rot-client-${seq}` })
+      }
+      return request(input, init)
+    }
+
+    const withGrants = { ...target, forwardGrants: grants }
+    const pub = new WorkT3McpPublication(customRequest, () => now)
+    await pub.refresh(withGrants)
+    now += 24 * DAY
+    advance(24 * DAY)
+    await pub.refresh(withGrants)
+
+    // Both old (grace) and new (active) grants exist immediately after routine rotation.
+    expect(grants.grants().map(g => g.clientId)).toEqual(['rot-client-1', 'rot-client-2'])
+    expect(grants.consentRevision).toBe(1)
+
+    // Explicit clear() MUST immediately purge both active AND grace grants and bump consentRevision.
+    const cleared = pub.clear(withGrants, { shell: { deviceServiceId: target.deviceServiceId, call: target.call } })
+    expect(grants.grants()).toEqual([])
+    expect(grants.consentRevision).toBe(2)
+    await cleared
+    expect(target.auth.revokeSession).toHaveBeenCalledWith(sessionId(1))
+    expect(target.auth.revokeSession).toHaveBeenCalledWith(sessionId(2))
+    expect(grants.grants()).toEqual([])
+    expect(grants.consentRevision).toBe(2)
+    expect(JSON.parse(readFileSync(grants.filePath, 'utf8'))).toEqual([])
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }

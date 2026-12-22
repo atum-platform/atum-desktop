@@ -215,7 +215,7 @@ describe('snapshot-atoms slice isolation & referential stability', () => {
     expect(store.$roster.get()).toBe(rosterBefore)
   })
 
-  it('updates $composer when agent typing changes in an assistant room', () => {
+  it('updates $composer when agent typing changes in an assistant room without re-rendering $account', () => {
     const store = createMatrixSnapshotStore(INITIAL_MATRIX_SNAPSHOT)
     const assistantBase = makeReadySnapshot({
       assistant: { userId: '@atum:test', deviceId: 'BOT1' },
@@ -224,11 +224,47 @@ describe('snapshot-atoms slice isolation & referential stability', () => {
 
     store.publish(assistantBase)
 
+    const accountBefore = store.$account.get()
     const composerBefore = store.$composer.get()
+    const ephemeralBefore = store.$ephemeral.get()
 
     store.publish({ ...assistantBase, typing: ['@atum:test'] })
 
     expect(store.$composer.get()).not.toBe(composerBefore)
+    expect(store.$ephemeral.get()).not.toBe(ephemeralBefore)
+    expect(store.$ephemeral.get().typing).toEqual(['@atum:test'])
+    expect(store.$account.get()).toBe(accountBefore)
+  })
+
+  it('preserves $account identity on typing ticks in company channels and private CoS rooms', () => {
+    for (const roomOverrides of [
+      { companyChannel: { companyId: 'co-1', channelId: 'ch-1' } },
+      {
+        companyPrivateCos: {
+          v: 1 as const,
+          classification: 'company_private_cos' as const,
+          companyId: 'co-1',
+          membershipIncarnation: 'inc-1',
+          executorId: 'exec-1'
+        },
+        companyPrivateCosBound: true as const
+      }
+    ]) {
+      const store = createMatrixSnapshotStore(INITIAL_MATRIX_SNAPSHOT)
+      const base = makeReadySnapshot({
+        rooms: [makeRoom('!open:test', { name: 'Team Room', ...roomOverrides })]
+      })
+
+      store.publish(base)
+      const accountBefore = store.$account.get()
+      const openRoomBefore = store.$openRoom.get()
+
+      store.publish({ ...base, typing: ['@cos:test'] })
+
+      expect(store.$account.get()).toBe(accountBefore)
+      expect(store.$openRoom.get()).toBe(openRoomBefore)
+      expect(store.$ephemeral.get().typing).toEqual(['@cos:test'])
+    }
   })
 
   it('projects secondary agent work and clears it when the account signs out', () => {

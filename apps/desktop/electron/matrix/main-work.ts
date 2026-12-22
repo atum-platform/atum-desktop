@@ -112,6 +112,17 @@ export const MATRIX_WORK_MODEL_ROLE = 'work'
 
 /** Periodic `work_heartbeat` cadence while awake and tunnel is healthy (matches `0606` 90 s online window). */
 export const WORK_HEARTBEAT_INTERVAL_MS = 30_000
+export const WORK_MCP_REFRESH_INTERVAL_MS = 60_000
+export const WORK_MCP_STAGGER_OFFSET_MS = 15_000
+export const WORK_TIMER_JITTER_RATIO = 0.15
+const FLOOR_TIMEOUT_RETRY_DELAYS_MS = [5_000, 15_000, 45_000] as const
+
+export function jitterWorkIntervalMs(baseMs: number, random: () => number = Math.random): number {
+  const sample = Math.min(1, Math.max(0, random()))
+  const factor = 1 + (sample * 2 - 1) * WORK_TIMER_JITTER_RATIO
+
+  return Math.max(1, Math.round(baseMs * factor))
+}
 
 /** How long the first settled publication waits for its heartbeat before the window re-reads the plans anyway. */
 const PUBLICATION_HEARTBEAT_WAIT_MS = 10_000
@@ -704,8 +715,11 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
     Date.now,
     managedLink
   )
-  let mcpTimer: ReturnType<typeof setInterval> | undefined
-  let heartbeatTimer: ReturnType<typeof setInterval> | undefined
+  let mcpTimer: ReturnType<typeof setTimeout> | undefined
+  let heartbeatTimer: ReturnType<typeof setTimeout> | undefined
+  let floorLifetime = new AbortController()
+  let floorRetryTimer: ReturnType<typeof setTimeout> | undefined
+  let floorTimeoutRetry: { key: string; attempt: number } | undefined
   let sleeping = false
   const revokedDevices = new Map<string, Promise<void>>()
   let workStopping = false
@@ -735,12 +749,26 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
     lastAcknowledgedHeartbeat = undefined
   }
 
+  const clearFloorRetryTimer = () => {
+    clearTimeout(floorRetryTimer)
+    floorRetryTimer = undefined
+    floorTimeoutRetry = undefined
+  }
+
+  const cancelFloorReads = () => {
+    clearFloorRetryTimer()
+    floorRead = undefined
+    floorLifetime.abort()
+    floorLifetime = new AbortController()
+  }
+
   const stopT3Mcp = () => {
     void stopPeers()
-    clearInterval(mcpTimer)
+    clearTimeout(mcpTimer)
     mcpTimer = undefined
-    clearInterval(heartbeatTimer)
+    clearTimeout(heartbeatTimer)
     heartbeatTimer = undefined
+    cancelFloorReads()
     clearAcknowledgedHeartbeat()
     modelDefaultWatch = undefined
     publicationSettled = undefined
@@ -1088,7 +1116,7 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
 
     // Direct loopback desktopBootstrapToken (Work 0.1.31+) or paired owner cookie (Work 0.1.30).
     if (sleeping || deps.online?.() === false || !running || !canAuthIncarnation(running) || !active || !scope || !deviceServiceId || !endpoint ||
-        workStopping || !host.enabled() || revokedDevices.has(deviceServiceId) ||
+        workStopping || signOutFence || !host.enabled() || revokedDevices.has(deviceServiceId) ||
         running.accountKey !== scope.accountKey || running.generation !== scope.generation) {return}
 
     const current = () => {
@@ -1200,15 +1228,51 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
     return modelDefaultWatch
   }
 
-  const ensureWorkTimers = () => {
-    if (workStopping || deps.closing()) {return}
-    mcpTimer ??= setInterval(refreshWorkPublication, 60_000).unref()
-    heartbeatTimer ??= setInterval(() => {
+  const scheduleMcpTimer = (staggerMs = 0) => {
+    if (workStopping || deps.closing()) {
+      mcpTimer = undefined
+
+      return
+    }
+
+    const delayMs = jitterWorkIntervalMs(WORK_MCP_REFRESH_INTERVAL_MS) + staggerMs
+    mcpTimer = setTimeout(() => {
+      if (workStopping || deps.closing()) {
+        mcpTimer = undefined
+
+        return
+      }
+      scheduleMcpTimer(0)
+      refreshWorkPublication()
+    }, delayMs).unref()
+  }
+
+  const scheduleHeartbeatTimer = () => {
+    if (workStopping || deps.closing()) {
+      heartbeatTimer = undefined
+
+      return
+    }
+
+    const delayMs = jitterWorkIntervalMs(WORK_HEARTBEAT_INTERVAL_MS)
+    heartbeatTimer = setTimeout(() => {
+      if (workStopping || deps.closing()) {
+        heartbeatTimer = undefined
+
+        return
+      }
+      scheduleHeartbeatTimer()
       if (!sleeping) {
         void sendWorkHeartbeat()
         void peerSession?.runtime.refresh()
       }
-    }, WORK_HEARTBEAT_INTERVAL_MS).unref()
+    }, delayMs).unref()
+  }
+
+  const ensureWorkTimers = () => {
+    if (workStopping || deps.closing()) {return}
+    if (!mcpTimer) {scheduleMcpTimer(WORK_MCP_STAGGER_OFFSET_MS)}
+    if (!heartbeatTimer) {scheduleHeartbeatTimer()}
   }
 
   const compileCache = createWorkCompileCache(deps.resources, deps.userData)
@@ -1897,17 +1961,24 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
         throw new Error('work_account_changed')
       }
 
-      const options = deviceOptions(endpoint, scope)
       const floor = operation === 'work_floor_read'
       const enrollment = floor ? deps.deviceEnrollmentEpoch() : undefined
 
+      const floorSignal = floor ? floorLifetime.signal : undefined
+      const options = deviceOptions(endpoint, scope, floor ? () =>
+        !floorSignal?.aborted && !deps.closing() && !workStopping && !signOutFence &&
+        enrollment === deps.deviceEnrollmentEpoch() && body.deviceServiceId === deps.deviceServiceId() &&
+        !revokedDevices.has(String(body.deviceServiceId)) : undefined)
+
       const reply = await deviceServiceCall({
         ...options,
+        floorSignal,
         negotiateWorkFloor: floor,
         ...(deps.companyWorkFetch ? { fetch: deps.companyWorkFetch } : {})
       })(operation, body)
 
       if (floor) {
+        floorSignal?.throwIfAborted()
         const active = deps.scope()
         const device = deps.deviceServiceId()
 
@@ -2110,7 +2181,12 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
     if (!bound || !device || !epoch || revokedDevices.has(device) || !deps.deviceServicesEndpoint()) {return}
     const key = JSON.stringify([bound.key, bound.generation, device, epoch])
 
+    if (workStopping || deps.closing() || signOutFence) {return}
+    if ((floorRead && floorRead.key !== key) || (floorTimeoutRetry && floorTimeoutRetry.key !== key)) {
+      cancelFloorReads()
+    }
     if (!afterRefusal && floorRead?.key === key) {return floorRead.done}
+    if (!afterRefusal && floorRetryTimer) {return}
 
     const current = () => {
       const active = account()
@@ -2120,12 +2196,46 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
     }
 
     const done: Promise<void> = companyWorkRuntime.readPersonalFloor().then(() => {
-      if (current()) {failedFloorKey = undefined}
+      if (current()) {
+        failedFloorKey = undefined
+        clearFloorRetryTimer()
+      }
     }).catch(error => {
       // Older servers may not expose this route. A concurrent designation or
       // acceptance also deliberately supersedes the read without losing its fence.
       if (!current() || error?.message === 'work_floor_changed' ||
-          error?.status === 404 || error?.status === 400 || failedFloorKey === key) {return}
+          error?.status === 404 || error?.status === 400) {return}
+
+      if (error?.name === 'TimeoutError') {
+        const attempt = floorTimeoutRetry?.key === key ? floorTimeoutRetry.attempt : 0
+
+        if (attempt === 0) {
+          deps.log('[atum-work] floor_read_failed timeout')
+        }
+
+        const retryDelayMs = FLOOR_TIMEOUT_RETRY_DELAYS_MS[attempt]
+
+        if (retryDelayMs !== undefined) {
+          floorTimeoutRetry = { key, attempt: attempt + 1 }
+          clearTimeout(floorRetryTimer)
+          floorRetryTimer = setTimeout(() => {
+            floorRetryTimer = undefined
+            const active = account()
+            if (active?.key === bound.key && active.generation === bound.generation &&
+                device === deps.deviceServiceId() && epoch === deps.deviceEnrollmentEpoch()) {
+              void readPersonalFloor()
+            }
+          }, retryDelayMs).unref()
+        } else {
+          // Bounded backoff exhausted; do not latch failedFloorKey so future activations/wakes can retry.
+          floorTimeoutRetry = undefined
+        }
+
+        return
+      }
+
+      clearFloorRetryTimer()
+      if (failedFloorKey === key && error?.status !== 401 && error?.status !== 403 && error?.status !== 409) {return}
 
       failedFloorKey = key
 
@@ -2136,7 +2246,7 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
         ? `http_${error.status}`
         : safeReasons.find(code => error?.message === code) ??
           ['EACCES', 'EPERM', 'EROFS', 'ENOSPC', 'EIO'].find(code => error?.code === code) ??
-          (error instanceof SyntaxError ? 'invalid_json' : error?.name === 'TimeoutError' ? 'timeout' : 'unavailable')
+          (error instanceof SyntaxError ? 'invalid_json' : 'unavailable')
 
       deps.log(`[atum-work] floor_read_failed ${reason}`)
     }).finally(() => {
@@ -2417,6 +2527,19 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
       done: Promise.resolve()
     }
     signOutFence = fence
+    // The caller may await SSH teardown before retire(). Fence publication and
+    // invalidate native admission now, while the retiring identity is still known.
+    t3Mcp.stop()
+    cancelFloorReads()
+    const bound = lifecycle.boundAccount() ?? (scope && { key: scope.accountKey, root: rootFor(scope.accountKey) })
+    if (bound && existsSync(workSessionPaths(bound).work)) {
+      try {
+        forwardGrantsFor(bound).revokeAll()
+      } catch {
+        closeConnector()
+        deps.log('[atum-work] forward_grants_revoke_failed')
+      }
+    }
     fence.done = stopPeers(retireBearer).then(() => undefined)
 
     return fence.done
@@ -2512,6 +2635,7 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
         boundBefore &&
         (!currentScope || boundBefore.key !== currentScope.accountKey || boundBefore.generation !== currentScope.generation)
       ) {
+        cancelFloorReads()
         companyWorkTeammateClient.reset()
         void stopPeers()
         await companyWorkRuntime.retireAccount()
@@ -2573,6 +2697,7 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
         key: scope.accountKey, generation: scope.generation, root: rootFor(scope.accountKey)
       })
       companyWorkTeammateClient.reset()
+      cancelFloorReads()
       const revoke = Promise.all([
         stopPeers(),
         companyWorkRuntime.retireAccount(),

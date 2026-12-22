@@ -9,6 +9,7 @@ import {
   FORWARD_GRANT_AGENT,
   FORWARD_GRANT_AUDIENCE,
   FORWARD_GRANT_GENERATION,
+  FORWARD_GRANT_ROTATION_GRACE_MS,
   ForwardGrantsStore
 } from './forward-grants'
 
@@ -266,5 +267,56 @@ describe('ForwardGrantsStore', () => {
         chmodSync(workDir, 0o700)
       }
     }
+  })
+
+  it('retains rotated client grants for a bounded grace window, prunes on expiry, and still revokes all immediately on revokeAll', () => {
+    const root = makeRoot()
+    let now = START
+    const store = new ForwardGrantsStore({ root, accountKey: ACCOUNT_KEY, now: () => now })
+
+    store.registerClient('client-old', { expiresAt: START + 10 * DAY })
+    store.registerClient('client-new', { expiresAt: START + 30 * DAY })
+    store.registerClient('client-unrelated', { expiresAt: START + 30 * DAY })
+
+    // Routine rotation keeps client-new at full expiry, bounds client-old to min(existing, now + grace), and drops unrelated.
+    const graceUntil = now + FORWARD_GRANT_ROTATION_GRACE_MS
+    store.keepOnly(['client-new'], new Map([['client-old', now + DAY]]))
+    now += 1_000
+    store.keepOnly(['client-new'], new Map([['client-old', now + FORWARD_GRANT_ROTATION_GRACE_MS]]))
+
+    expect(store.grants().map(g => ({ clientId: g.clientId, expiresAt: g.expiresAt }))).toEqual([
+      { clientId: 'client-old', expiresAt: graceUntil },
+      { clientId: 'client-new', expiresAt: START + 30 * DAY }
+    ])
+    expect(store.hasActiveGrant('client-old')).toBe(true)
+    expect(store.hasActiveGrant('client-new')).toBe(true)
+    expect(store.hasActiveGrant('client-unrelated')).toBe(false)
+    expect(store.consentRevision).toBe(1)
+
+    // Never extends an already-shorter expiry beyond existing.expiresAt.
+    store.registerClient('client-short', { expiresAt: now + 60_000 })
+    store.keepOnly(['client-new'], new Map([['client-short', now + FORWARD_GRANT_ROTATION_GRACE_MS]]))
+    expect(store.grants().find(g => g.clientId === 'client-short')?.expiresAt).toBe(now + 60_000)
+
+    // Explicit revokeAll clears BOTH active and grace grants immediately and bumps consentRevision.
+    const nextRevision = store.revokeAll()
+    expect(nextRevision).toBe(2)
+    expect(store.grants()).toEqual([])
+    expect(store.hasActiveGrant('client-short')).toBe(false)
+    expect(store.hasActiveGrant('client-new')).toBe(false)
+    expect(JSON.parse(readFileSync(store.filePath, 'utf8'))).toEqual([])
+
+    // After grace window expires, pruneExpired removes expired grace grants from disk without bumping consentRevision.
+    store.registerClient('client-v2', { expiresAt: now + 30 * DAY })
+    store.registerClient('client-v3', { expiresAt: now + 30 * DAY })
+    store.keepOnly(['client-v3'], new Map([['client-v2', now + FORWARD_GRANT_ROTATION_GRACE_MS]]))
+    expect(store.grants().map(g => g.clientId)).toEqual(['client-v2', 'client-v3'])
+
+    now += FORWARD_GRANT_ROTATION_GRACE_MS
+    expect(store.hasActiveGrant('client-v2')).toBe(false)
+    expect(store.pruneExpired()).toBe(1)
+    expect(store.grants().map(g => g.clientId)).toEqual(['client-v3'])
+    expect(JSON.parse(readFileSync(store.filePath, 'utf8')).map((g: { clientId: string }) => g.clientId)).toEqual(['client-v3'])
+    expect(store.consentRevision).toBe(2)
   })
 })

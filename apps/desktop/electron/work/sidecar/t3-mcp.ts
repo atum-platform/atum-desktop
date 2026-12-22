@@ -5,6 +5,7 @@ import { listLoopbackWorkSessionIds } from '../surface/provider-config'
 import {
   DEFAULT_FORWARD_GRANT_TTL_MS,
   FORWARD_GRANT_AUDIENCE,
+  FORWARD_GRANT_ROTATION_GRACE_MS,
   type ForwardGrantAudience,
   type ForwardGrantsCustody
 } from './forward-grants'
@@ -17,6 +18,8 @@ const STORE_KEY = 't3-mcp-publication'
 const TUNNEL_RETRY_DELAYS_MS = [500, 1_000, 2_000]
 const TUNNEL_UNAVAILABLE = new Set([502, 503, 504, 530])
 export const WORK_T3_MCP_SET_TIMEOUT_MS = 15_000
+export const WORK_T3_MCP_PROBE_TIMEOUT_MS = 15_000
+const PROBE_TIMEOUT_RETRY_DELAY_MS = 500
 
 interface Published {
   deviceServiceId: string
@@ -37,6 +40,8 @@ interface Pending extends Published {
 interface PublicationState {
   published?: Published
   pending?: Pending
+  // No prior bearer is retained. The grant file enforces the absolute deadline even while asleep.
+  grace?: { sessionId: string; clientId: string; expiresAt: number }
   retiring?: true
 }
 
@@ -248,31 +253,67 @@ export class WorkT3McpPublication {
     signal: AbortSignal,
     deviceServiceId?: string,
     expectedEpoch?: number
-  ): Promise<'accepted' | 'rejected' | 'unavailable'> {
+  ): Promise<'accepted' | 'rejected' | 'unavailable' | 'timeout'> {
     // Native stateless discovery authenticates the bearer without opening a session or calling a tool.
     const version = '2026-07-28'
-    const startedAt = this.now()
     const canRecord = () => Boolean(
       deviceServiceId && !signal.aborted && (expectedEpoch === undefined || expectedEpoch === this.probeEpoch)
     )
-    const response = await this.request(connectUrl, {
-      method: 'POST', credentials: 'omit', redirect: 'error',
-      signal: AbortSignal.any([signal, AbortSignal.timeout(5_000)]),
-      headers: {
-        authorization: `Bearer ${credential}`, accept: 'application/json, text/event-stream',
-        'content-type': 'application/json', 'mcp-method': 'server/discover', 'mcp-protocol-version': version
-      },
-      body: JSON.stringify({
-        jsonrpc: '2.0', id: 1, method: 'server/discover',
-        params: {
-          _meta: {
-            'io.modelcontextprotocol/protocolVersion': version,
-            'io.modelcontextprotocol/clientCapabilities': {},
-            'io.modelcontextprotocol/clientInfo': { name: SESSION_LABEL, version: '1.0.0' }
-          }
+    const body = JSON.stringify({
+      jsonrpc: '2.0', id: 1, method: 'server/discover',
+      params: {
+        _meta: {
+          'io.modelcontextprotocol/protocolVersion': version,
+          'io.modelcontextprotocol/clientCapabilities': {},
+          'io.modelcontextprotocol/clientInfo': { name: SESSION_LABEL, version: '1.0.0' }
         }
-      })
-    }).catch(() => undefined)
+      }
+    })
+
+    let startedAt = this.now()
+    let response: Response | undefined
+    let accepted = false
+    let timedOut = false
+
+    // Allow 1 bounded retry on transient probe timeout under heavy CPU load before
+    // treating the tunnel as unavailable and tearing down/re-registering MCP publication.
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      startedAt = this.now()
+      const timeoutSignal = AbortSignal.timeout(WORK_T3_MCP_PROBE_TIMEOUT_MS)
+      timedOut = false
+
+      try {
+        response = await this.request(connectUrl, {
+          method: 'POST', credentials: 'omit', redirect: 'error',
+          signal: AbortSignal.any([signal, timeoutSignal]),
+          headers: {
+            authorization: `Bearer ${credential}`, accept: 'application/json, text/event-stream',
+            'content-type': 'application/json', 'mcp-method': 'server/discover', 'mcp-protocol-version': version
+          },
+          body
+        })
+        if (response.ok) {
+          const reply = await response.json()
+          accepted = Array.isArray(reply?.result?.supportedVersions) && reply.result.supportedVersions.includes(version)
+        }
+        break
+      } catch (error) {
+        response = undefined
+        const errorName = error instanceof Error || error instanceof DOMException ? error.name : undefined
+        timedOut = !signal.aborted && (timeoutSignal.aborted || errorName === 'TimeoutError')
+
+        if (!timedOut || attempt === 1) {
+          break
+        }
+
+        try {
+          await delay(PROBE_TIMEOUT_RETRY_DELAY_MS, undefined, { signal })
+        } catch {
+          break
+        }
+        if (signal.aborted) {break}
+      }
+    }
 
     if (response?.status === 401 && response.headers.get('www-authenticate')?.includes('error="invalid_token"')) {
       await response.body?.cancel().catch(() => undefined)
@@ -284,11 +325,8 @@ export class WorkT3McpPublication {
     }
 
     // A proxy response or an outage is inconclusive. Only native discovery proves acceptance.
-    const reply = response?.ok ? await response.json().catch(() => undefined) : undefined
-
     if (!response?.ok) {await response?.body?.cancel().catch(() => undefined)}
 
-    const accepted = Array.isArray(reply?.result?.supportedVersions) && reply.result.supportedVersions.includes(version)
     if (canRecord()) {
       const rttMs = Math.max(0, Math.min(600_000, Math.round(this.now() - startedAt)))
       this.lastProbe = {
@@ -300,7 +338,8 @@ export class WorkT3McpPublication {
       }
     }
 
-    return accepted ? 'accepted' : 'unavailable'
+    // Do not multiply the two full timeout windows by the cold-tunnel HTTP retry loop.
+    return accepted ? 'accepted' : timedOut ? 'timeout' : 'unavailable'
   }
 
   private async publish(target: PublicationTarget, signal: AbortSignal, epoch: number): Promise<void> {
@@ -319,6 +358,15 @@ export class WorkT3McpPublication {
       this.checked = { accountKey, workOrigin }
     }
 
+    if (state.grace && (state.grace.expiresAt <= this.now() ||
+        !target.forwardGrants?.hasActiveGrant(state.grace.clientId, this.now(), FORWARD_GRANT_AUDIENCE))) {
+      target.forwardGrants?.remove(state.grace.clientId)
+      await this.revoke(auth, state.grace.sessionId)
+      if (!current()) {return}
+      delete state.grace
+      store.set(STORE_KEY, JSON.stringify(state))
+    }
+
     const checked = () => this.checked?.accountKey === accountKey && this.checked.workOrigin === workOrigin
 
     const tunnelUnavailable = () => {
@@ -329,7 +377,7 @@ export class WorkT3McpPublication {
       // A dropped connector may have lost its remote row. Keep the credential,
       // but require fresh discovery and work_t3_mcp_set before heartbeating.
       if (!state.pending && state.published?.credential) {
-        state = { pending: { ...state.published, credential: state.published.credential } }
+        state = { grace: state.grace, pending: { ...state.published, credential: state.published.credential } }
         store.set(STORE_KEY, JSON.stringify(state))
       }
     }
@@ -363,7 +411,7 @@ export class WorkT3McpPublication {
         ? await listLoopbackWorkSessionIds(workOrigin, target.ownerFetch, SESSION_LABEL, signal)
         : undefined
       const sessions = loopbackSessions ?? await auth.sessionIds(SESSION_LABEL)
-      const known = [state.published?.sessionId, state.pending?.sessionId]
+      const known = [state.published?.sessionId, state.pending?.sessionId, state.grace?.sessionId]
       await Promise.all(sessions.filter(id => !known.includes(id)).map(id => this.revoke(auth, id)))
 
       // An auth reset or native revoke can invalidate a stored session even though its advertised expiry is later.
@@ -371,11 +419,13 @@ export class WorkT3McpPublication {
       const published = live(state.published) ? state.published : undefined
       const pending = live(state.pending) ? state.pending : undefined
 
-      if (published !== state.published || pending !== state.pending) {
-        state = { published, pending }
+      const grace = state.grace && sessions.includes(state.grace.sessionId) ? state.grace : undefined
+
+      if (published !== state.published || pending !== state.pending || grace !== state.grace) {
+        state = { published, pending, grace }
         store.set(STORE_KEY, JSON.stringify(state))
         target.forwardGrants?.keepOnly(
-          [published?.clientId, pending?.clientId].filter((id): id is string => Boolean(id))
+          [published?.clientId, pending?.clientId, grace?.clientId].filter((id): id is string => Boolean(id))
         )
       }
 
@@ -415,7 +465,11 @@ export class WorkT3McpPublication {
       store.set(STORE_KEY, JSON.stringify(state))
     }
     if (!state.pending && published?.credential && reusable(published) &&
-        await this.probe(connectUrl, published.credential, signal, deviceServiceId, epoch) !== 'rejected') {return}
+        await this.probe(connectUrl, published.credential, signal, deviceServiceId, epoch) !== 'rejected') {
+      target.forwardGrants?.pruneExpired?.()
+
+      return
+    }
     if (!current()) {return}
 
     if (!state.pending) {
@@ -587,13 +641,27 @@ export class WorkT3McpPublication {
     // revokes `state.pending` and sends `work_t3_mcp_clear`).
     if (!current()) {return}
 
-    store.set(STORE_KEY, JSON.stringify({ published: state.pending }))
+    // Native authentication precedes forward admission. Keep both halves only for a
+    // routine renewal on the same endpoint, never for rejected or superseded consent.
+    const now = this.now()
+    const grace = published?.clientId && state.pending.clientId && published.clientId !== state.pending.clientId &&
+      published.connectUrl === connectUrl && published.expiresAt - now < RENEW_BEFORE_MS && published.expiresAt > now &&
+      published.consentAudience === FORWARD_GRANT_AUDIENCE &&
+      published.consentRevision === target.forwardGrants?.consentRevision &&
+      target.forwardGrants?.hasActiveGrant(published.clientId, now, FORWARD_GRANT_AUDIENCE)
+      ? {
+          sessionId: published.sessionId, clientId: published.clientId,
+          expiresAt: Math.min(published.expiresAt, now + FORWARD_GRANT_ROTATION_GRACE_MS)
+        }
+      : undefined
     if (state.pending.clientId) {
-      target.forwardGrants?.keepOnly([state.pending.clientId])
+      target.forwardGrants?.keepOnly([state.pending.clientId], grace && new Map([[grace.clientId, grace.expiresAt]]))
     }
+    store.set(STORE_KEY, JSON.stringify({ published: state.pending, grace }))
     this.checked = undefined
 
-    if (published) {await this.revoke(auth, published.sessionId)}
+    if (state.grace) {await this.revoke(auth, state.grace.sessionId)}
+    if (published && !grace) {await this.revoke(auth, published.sessionId)}
     this.checked = { accountKey, workOrigin }
   }
 
@@ -640,7 +708,7 @@ export class WorkT3McpPublication {
       }
     }
 
-    const ids = new Set([state.published?.sessionId, state.pending?.sessionId].filter(id => id !== undefined))
+    const ids = new Set([state.published?.sessionId, state.pending?.sessionId, state.grace?.sessionId].filter(id => id !== undefined))
     const revokeNative = async () => {
       // Revoke recorded sessions even if session listing fails. Also recover mints interrupted before the store write.
       const results = await Promise.allSettled([...ids].map(id => this.revoke(target.auth, id)))

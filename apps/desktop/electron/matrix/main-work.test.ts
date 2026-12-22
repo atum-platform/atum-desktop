@@ -22,7 +22,7 @@ import { WorkPlanFacts } from '../work/surface/plan-facts'
 import * as providerConfig from '../work/surface/provider-config'
 
 import { matrixRosterAgentAnswersInCloud } from './cloud-agent-placement'
-import { createMatrixWork, MATRIX_WORK_MODEL_ROLE, type MatrixWorkDeps, readShippedPin, readWorkAccess, WORK_MIN_AVAILABLE_MICRO_PROTONS, WorkModelKeys } from './main-work'
+import { createMatrixWork, jitterWorkIntervalMs, MATRIX_WORK_MODEL_ROLE, type MatrixWorkDeps, readShippedPin, readWorkAccess, WORK_HEARTBEAT_INTERVAL_MS, WORK_MCP_REFRESH_INTERVAL_MS, WORK_MCP_STAGGER_OFFSET_MS, WORK_MIN_AVAILABLE_MICRO_PROTONS, WORK_TIMER_JITTER_RATIO, WorkModelKeys } from './main-work'
 import { matrixCloudOnlyReadiness, MatrixReadinessMonitor } from './readiness'
 
 const { handlers } = vi.hoisted(() => ({ handlers: new Map<string, (event: unknown, value?: unknown) => Promise<unknown>>() }))
@@ -604,6 +604,104 @@ describe('createMatrixWork', () => {
     } finally {
       await work.quit()
     }
+  })
+
+  it('retries work_floor_read with bounded backoff on transient TimeoutError without permanently latching failedFloorKey', async () => {
+    vi.useFakeTimers()
+    let calls = 0
+
+    const { work, logs } = build({
+      companyWorkFetch: async (_url, options) => {
+        calls += 1
+        if (calls <= 2) {
+          throw new DOMException('floor timed out', 'TimeoutError')
+        }
+
+        return Response.json({
+          deviceServiceId: JSON.parse(String(options?.body)).deviceServiceId, routeEpoch: 2,
+          minimumAcceptanceEpoch: null, companyHost: false, cutoffPending: false, acceptance: 'current'
+        })
+      }
+    })
+
+    const warnings = () => logs.filter(line => line.startsWith('[atum-work] floor_read_failed'))
+
+    try {
+      // First activation hits TimeoutError (deviceServiceCall retries once -> 2 failed calls -> throws TimeoutError).
+      const activate = work.activate()
+      await vi.advanceTimersByTimeAsync(1_000)
+      await activate
+
+      expect(calls).toBe(2)
+      expect(warnings()).toEqual(['[atum-work] floor_read_failed timeout'])
+
+      // Bounded 5s backoff timer automatically retries and recovers cleanly without manual reload.
+      await vi.advanceTimersByTimeAsync(5_000)
+      await vi.waitFor(() => expect(calls).toBe(3))
+      expect(warnings()).toEqual(['[atum-work] floor_read_failed timeout'])
+    } finally {
+      vi.useRealTimers()
+      await work.quit()
+    }
+  })
+
+  it.each(['account', 'sign-out', 'enrollment'])('cancels the floor timeout retry after %s changes', async change => {
+    vi.useFakeTimers()
+    let generation = 1
+    let epoch = 1
+    const fetchFloor = vi.fn<typeof fetch>(async () => {throw new DOMException('timeout', 'TimeoutError')})
+    const { work } = build({
+      scope: () => ({ accountKey: 'a'.repeat(64), generation }),
+      deviceEnrollmentEpoch: () => epoch,
+      companyWorkFetch: fetchFloor
+    })
+
+    try {
+      const activating = work.activate()
+      await vi.advanceTimersByTimeAsync(100)
+      expect(fetchFloor).toHaveBeenCalledTimes(1)
+      if (change === 'sign-out') {work.beginSignOut()}
+      if (change === 'account') {generation++}
+      if (change === 'enrollment') {epoch++}
+      await vi.advanceTimersByTimeAsync(90_000)
+      await activating
+      expect(fetchFloor).toHaveBeenCalledTimes(1)
+    } finally {
+      vi.useRealTimers()
+      await work.quit()
+    }
+  })
+
+  it('surfaces a floor refusal on retry and cancels further backoff', async () => {
+    vi.useFakeTimers()
+    const fetchFloor = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(new Response(null, { status: 503 }))
+      .mockRejectedValueOnce(new DOMException('timeout', 'TimeoutError'))
+      .mockRejectedValueOnce(new DOMException('timeout', 'TimeoutError'))
+      .mockResolvedValue(new Response(null, { status: 403 }))
+    const { work, logs } = build({ companyWorkFetch: fetchFloor })
+    try {
+      await work.activate()
+      const activating = work.activate()
+      await vi.advanceTimersByTimeAsync(1_000)
+      await activating
+      await vi.advanceTimersByTimeAsync(90_000)
+      expect(fetchFloor).toHaveBeenCalledTimes(4)
+      expect(logs).toContain('[atum-work] floor_read_failed http_403')
+    } finally {
+      vi.useRealTimers()
+      await work.quit()
+    }
+  })
+
+  it('applies bounded ±15% jitter and staggers MCP refresh against the heartbeat timer', () => {
+    expect(WORK_TIMER_JITTER_RATIO).toBe(0.15)
+    expect(WORK_MCP_STAGGER_OFFSET_MS).toBeGreaterThan(0)
+    expect(jitterWorkIntervalMs(WORK_HEARTBEAT_INTERVAL_MS, () => 0)).toBe(25_500)
+    expect(jitterWorkIntervalMs(WORK_HEARTBEAT_INTERVAL_MS, () => 0.5)).toBe(30_000)
+    expect(jitterWorkIntervalMs(WORK_HEARTBEAT_INTERVAL_MS, () => 1)).toBe(34_500)
+    expect(jitterWorkIntervalMs(WORK_MCP_REFRESH_INTERVAL_MS, () => 0)).toBe(51_000)
+    expect(jitterWorkIntervalMs(WORK_MCP_REFRESH_INTERVAL_MS, () => 1)).toBe(69_000)
   })
 
   it('keeps Work visible while the optional local model proxy is down', async () => {
@@ -1305,7 +1403,7 @@ describe('createMatrixWork', () => {
 
     let capturedForwardGrants: {
       registerClient(clientId: string): unknown
-      revokeAll(): number
+      readonly consentRevision: number
     } | undefined
     const refreshMcp = vi.spyOn(WorkT3McpPublication.prototype, 'refresh').mockImplementation(async target => {
       capturedForwardGrants = target.forwardGrants
@@ -1388,7 +1486,10 @@ describe('createMatrixWork', () => {
       })
 
       // Revoking immediately empties GET /native-consent and mode-0600 file.
-      capturedForwardGrants!.revokeAll()
+      capturedForwardGrants!.registerClient('previous-client')
+      work.beginSignOut()
+      expect(capturedForwardGrants!.consentRevision).toBe(2)
+      expect(JSON.parse(readFileSync(grantsFile!, 'utf8'))).toEqual([])
       const afterRevoke = await realFetch(consentUrl, {
         headers: { authorization: `Bearer ${connectorToken}` }
       })

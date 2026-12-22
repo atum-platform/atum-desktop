@@ -33,7 +33,8 @@ export interface ForwardGrantsCustody {
   registerClient(clientId: string, options?: { audience?: ForwardGrantAudience; expiresAt?: number }): ForwardGrant
   updateExpiry(clientId: string, expiresAt: number): ForwardGrant | undefined
   remove(clientId: string): boolean
-  keepOnly(clientIds: Iterable<string>): void
+  keepOnly(clientIds: Iterable<string>, graceUntilByClientId?: ReadonlyMap<string, number>): void
+  pruneExpired?(): number
   revokeAll(): number
 }
 
@@ -41,6 +42,7 @@ export const FORWARD_GRANT_AGENT = 'atum-connect'
 export const FORWARD_GRANT_GENERATION = 'connect-v1'
 export const FORWARD_GRANT_AUDIENCE: ForwardGrantAudience = 'owner_schedule'
 export const DEFAULT_FORWARD_GRANT_TTL_MS = 30 * 86_400_000
+export const FORWARD_GRANT_ROTATION_GRACE_MS = 10 * 60_000
 
 const MAX_GRANTS_FILE_BYTES = 1_048_576
 const MAX_ALLOWED_AGENTS = 256
@@ -398,7 +400,7 @@ export class ForwardGrantsStore implements ForwardGrantsCustody {
   /** Ensure both durable files exist as non-symlink mode-0600 regular files matching live state. */
   sync(): void {
     ensureSafeWorkDir(this.workDir)
-    this.pruneExpired()
+    this.dropExpiredFromMap()
 
     const expectedState = this.serializeState()
     const onDiskState = readPrivateJson(this.statePath)
@@ -546,16 +548,42 @@ export class ForwardGrantsStore implements ForwardGrantsCustody {
     return true
   }
 
-  keepOnly(clientIds: Iterable<string>): void {
+  keepOnly(clientIds: Iterable<string>, graceUntilByClientId?: ReadonlyMap<string, number>): void {
     const keep = new Set(clientIds)
+    const currentNow = this.now()
     const previous = new Map(this.grantsByClient)
     let changed = false
 
-    for (const clientId of [...this.grantsByClient.keys()]) {
-      if (!keep.has(clientId)) {
+    for (const [clientId, grant] of [...this.grantsByClient.entries()]) {
+      if (!grant.enabled || !Number.isFinite(grant.expiresAt) || grant.expiresAt <= currentNow) {
         this.grantsByClient.delete(clientId)
         changed = true
+        continue
       }
+
+      if (keep.has(clientId)) {
+        continue
+      }
+
+      const graceUntil = graceUntilByClientId?.get(clientId)
+
+      if (graceUntil !== undefined && Number.isFinite(graceUntil) && graceUntil > currentNow) {
+        const boundedExpiry = Math.min(grant.expiresAt, graceUntil, currentNow + FORWARD_GRANT_ROTATION_GRACE_MS)
+
+        if (boundedExpiry !== grant.expiresAt) {
+          this.grantsByClient.set(clientId, {
+            ...grant,
+            binding: { ...grant.binding },
+            ...(grant.allowedAgents ? { allowedAgents: [...grant.allowedAgents] } : {}),
+            expiresAt: boundedExpiry
+          })
+          changed = true
+        }
+        continue
+      }
+
+      this.grantsByClient.delete(clientId)
+      changed = true
     }
 
     if (changed) {
@@ -569,6 +597,25 @@ export class ForwardGrantsStore implements ForwardGrantsCustody {
         throw error
       }
     }
+  }
+
+  pruneExpired(): number {
+    const previous = new Map(this.grantsByClient)
+    const removed = this.dropExpiredFromMap()
+
+    if (removed > 0) {
+      try {
+        this.writeGrants()
+      } catch (error) {
+        this.grantsByClient.clear()
+        for (const [clientId, grant] of previous) {
+          this.grantsByClient.set(clientId, grant)
+        }
+        throw error
+      }
+    }
+
+    return removed
   }
 
   revokeAll(): number {
@@ -592,14 +639,18 @@ export class ForwardGrantsStore implements ForwardGrantsCustody {
     return this.consentRevisionValue
   }
 
-  private pruneExpired(): void {
+  private dropExpiredFromMap(): number {
     const currentNow = this.now()
+    let removed = 0
 
     for (const [clientId, grant] of [...this.grantsByClient.entries()]) {
       if (!grant.enabled || !Number.isFinite(grant.expiresAt) || grant.expiresAt <= currentNow) {
         this.grantsByClient.delete(clientId)
+        removed += 1
       }
     }
+
+    return removed
   }
 
   private serializeState(): string {

@@ -1,4 +1,4 @@
-import { atom } from 'nanostores'
+import { atom, map } from 'nanostores'
 
 import type { CompanyAIView, CompanyBoardDueFilter } from './company-desktop-adapter'
 
@@ -25,7 +25,7 @@ const defaults: CompanySpacePreferences = {
 }
 
 export const $companySpacePreferences = atom<Record<string, CompanySpacePreferences>>({})
-export const $companyAIStatuses = atom<Record<string, CompanyAIView>>({})
+export const $companyAIStatuses = map<Record<string, CompanyAIView>>({})
 /**
  * The one company (by `companySpaceScope`) whose wallet the open workspace will show this account now:
  * its company-menu gate. Anything offering to open the wallet asks here, so a button never promises
@@ -85,7 +85,7 @@ export function publishCompanyAIStatus(accountKey: string, view: CompanyAIView |
   const key = companySpaceScope(accountKey, view.companyId)
 
   if (current[key] !== view) {
-    $companyAIStatuses.set({ ...current, [key]: view })
+    $companyAIStatuses.setKey(key, view)
   }
 }
 

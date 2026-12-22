@@ -113,7 +113,12 @@ export function AppBotPanel({
   const bridge = window.atumMatrix.apps
   const systemDark = useMediaQuery('(prefers-color-scheme: dark)')
   const outerAppearance = matrixDisplayMode(snapshot.displayPreferences?.appearance.value, systemDark)
-  const [menu, setMenu] = useState<MatrixAppMenu | null>(null)
+  const scope = JSON.stringify([
+    snapshot.identity?.userId, snapshot.identity?.deviceId, snapshot.petScope,
+    app.app_id, app.app_version_id, app.bot?.device_generation, botApiRoom
+  ])
+  const [menuState, setMenuState] = useState<{ scope: string; value: MatrixAppMenu } | null>(null)
+  const menu = menuState?.scope === scope ? menuState.value : null
   const [failed, setFailed] = useState(false)
   const [attempt, setAttempt] = useState(0)
   // `purpose` belongs to the person's selection, not to the latest menu: an Account or Settings
@@ -141,13 +146,40 @@ export function AppBotPanel({
   // Read inside the effect without making the menu itself a dependency (that would re-read).
   const holdsMenu = useRef(false)
   holdsMenu.current = menu !== null
+  const previousScope = useRef(scope)
+
+  useEffect(() => {
+    if (previousScope.current === scope) {
+      return
+    }
+
+    previousScope.current = scope
+    defaultConsidered.current = false
+    setFailed(false)
+    setPage(prev => ({ routeId: null, revision: prev.revision, fresh: false, purpose: 'page' }))
+    setStartParam(undefined)
+    setNavigation(null)
+  }, [scope])
+
+  const botUnavailable =
+    app.availability !== 'available' ||
+    app.bot?.state !== 'active' ||
+    !app.bot.device
 
   const ready =
     snapshot.state === 'ready' &&
     snapshot.apps?.state === 'ready' &&
-    app.availability === 'available' &&
-    app.bot?.state === 'active' &&
-    Boolean(app.bot.device)
+    !botUnavailable
+
+  // A transient sync reconnect or background catalog reload while a menu is already held
+  // must never wipe the rendered menu or flash an unavailable notice mid-chat.
+  const transientRefresh =
+    !botUnavailable &&
+    (snapshot.state === 'connecting' || snapshot.state === 'offline' ||
+      (snapshot.state === 'ready' && snapshot.apps?.state === 'loading'))
+
+  const menuHeldDuringRefresh = holdsMenu.current && transientRefresh
+  const effectiveReady = ready || menuHeldDuringRefresh
 
   // Retry on an app that is not ready asks main for the app catalog again (the existing catalog
   // read, under main's own rate limits): one deliberate read per click, never a timer. A paused bot
@@ -211,10 +243,13 @@ export function AppBotPanel({
   useEffect(() => {
     let live = true
 
-    if (!menuAllowed) {
-      setMenu(null)
-      setPage(prev => ({ routeId: null, revision: prev.revision, fresh: false, purpose: 'page' }))
-      setStartParam(undefined)
+    if (botUnavailable || !menuAllowed) {
+      // Drop revoked routes without resetting the once-per-panel default-page decision.
+      if (!transientRefresh) {
+        setMenuState(null)
+        setPage(prev => ({ routeId: null, revision: prev.revision, fresh: false, purpose: 'page' }))
+        setStartParam(undefined)
+      }
 
       return
     }
@@ -252,7 +287,7 @@ export function AppBotPanel({
         }
 
         setFailed(false)
-        setMenu(value)
+        setMenuState({ scope, value })
         // A page that a fresh menu names as a role becomes signed-only (stricter, never looser);
         // a menu that omits a role never downgrades a management selection.
         const roleIds = appManageRouteIds(value.manage)
@@ -271,13 +306,13 @@ export function AppBotPanel({
       live = false
       window.clearTimeout(timeout)
     }
-  }, [app.app_id, app.app_version_id, attempt, bridge, hidden, menuAllowed, ready])
+  }, [app.app_id, app.app_version_id, attempt, botUnavailable, bridge, hidden, menuAllowed, ready, scope, transientRefresh])
 
   useEffect(() => {
-    if (hidden || !ready) {
+    if (hidden || !effectiveReady) {
       setNavigation(null)
     }
-  }, [hidden, ready])
+  }, [effectiveReady, hidden])
 
   useEffect(
     () =>
@@ -706,12 +741,12 @@ export function AppBotPanel({
     <>
       {bridge && currentRoute ? (
         <>
-          {!ready && (
+          {!effectiveReady && (
             <NoticeBand className="m-(--ak-s3)" role="status" tone="notice">
               {copy.unavailable}
             </NoticeBand>
           )}
-          {!hidden && ready && (
+          {!hidden && effectiveReady && (
             <div
               className={cn('app-panel-view', look.pageTone && `ak-${look.pageTone}`)}
               data-app-panel-host-ground={look.hostGround ? '' : undefined}
@@ -784,7 +819,7 @@ export function AppBotPanel({
 
           {/* The pages: one grouped, raised list under the identity, each row its glyph, its name and its shortcut. */}
           <section aria-label={words.openIn(name)} className="app-panel-pages" data-app-panel-pages>
-            {!menuAllowed ? (
+            {!menuAllowed && !menuHeldDuringRefresh ? (
               // One action, nothing else: the connect card itself lives in the chat.
               <button
                 className="ak-btn ak-btn--lg ak-btn--primary app-panel-primary"
@@ -794,7 +829,7 @@ export function AppBotPanel({
               >
                 {copy.connect}
               </button>
-            ) : !ready || (!menu && failed) ? (
+            ) : !effectiveReady || (!menu && failed) ? (
               <NoticeBand role="status" tone="notice">
                 {copy.unavailable}
                 {ready ? (
