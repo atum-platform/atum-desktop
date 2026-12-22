@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 
+import type { WorkRelayPriority } from '../../../shared/matrix-work-priority'
 import {
   MatrixModelBootstrapCoordinator,
   MODEL_BOOTSTRAP_ERROR_COOLDOWN_MS,
@@ -115,6 +116,7 @@ function ownerRelay(
   options?: {
     selection?: { revision: number; selection: Record<string, unknown> | null; efforts?: ('low' | 'medium' | 'high')[] }
     now?: () => number
+    priority?: () => Promise<WorkRelayPriority | undefined>
   }
 ) {
   const queue = [...replies]
@@ -129,7 +131,9 @@ function ownerRelay(
     options?.now ?? (() => NOW),
     undefined,
     () => thisDevice,
-    hasShared ? { sharedBootstrap: async () => ({ status: 'ok', bootstrap }) } : undefined
+    hasShared
+      ? { sharedBootstrap: async () => ({ status: 'ok', bootstrap }), ...(options?.priority ? { priority: options.priority } : {}) }
+      : undefined
   )
 
   return {
@@ -309,6 +313,23 @@ describe('the owner\u2019s Macs on each plan', () => {
     const plans = await relay.readPlans(principal)
 
     expect(plans?.machines?.codex?.map(machine => [machine.id, machine.thisMac])).toEqual([[laptop, true], [mini, undefined]])
+  })
+
+  it('ranks and sorts the Macs by the saved order, and shows the same Macs when the order is unknown', async () => {
+    const third = '00000000-0000-4000-8000-0000000000a3'
+    const facts = [laptop, third, mini].map(deviceServiceId => ({ deviceServiceId, status: 'connected', observedAt: NOW }))
+
+    const read = async (priority: () => Promise<WorkRelayPriority | undefined>) =>
+      (await ownerRelay([], { codex: accountPlan('codex', facts) }, catalog, laptop, { priority }).relay.readPlans(principal))
+        ?.machines?.codex?.map(machine => [machine.id, machine.priorityRank])
+
+    // A place for a Mac that does not serve this plan is still a place: ranks are the order's own.
+    expect(await read(async () => ({ revision: 4, deviceOrder: [mini, '00000000-0000-4000-8000-0000000000a9', laptop] })))
+      .toEqual([[mini, 1], [laptop, 3], [third, undefined]])
+    const unranked = [[laptop, undefined], [third, undefined], [mini, undefined]]
+    expect(await read(async () => ({ revision: 5, deviceOrder: [] }))).toEqual(unranked)
+    expect(await read(async () => undefined)).toEqual(unranked)
+    expect(await read(async () => {throw new Error('offline')})).toEqual(unranked)
   })
 
   it('shows only the Macs the owner allowed once a plan is allowed on some', async () => {

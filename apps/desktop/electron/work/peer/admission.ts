@@ -2,8 +2,10 @@ import { verify } from 'node:crypto'
 
 import { z } from 'zod'
 
+import { type PeerSessionBinding, PeerSessionBindingSchema } from './binding'
 import { decodeStrictBase64Url, PeerJwksCache } from './jwks'
 import { epoch, uuid } from './platform'
+import { PeerReplayLedger } from './replay'
 
 const header = z.strictObject({
   alg: z.literal('EdDSA'), typ: z.literal('atum-work-desktop-peer+jwt'), kid: z.string().min(1).max(256)
@@ -12,12 +14,10 @@ const header = z.strictObject({
 const positive = z.number().int().positive()
 const device = z.object({ id: uuid, epoch })
 
-// Far above one owner's Macs within a 95-second window. A full cache refuses instead of forgetting a jti.
-const MAX_REPLAY_ENTRIES = 1024
-
 const claims = z.object({
-  iss: z.string(), aud: z.string(), sub: uuid, iat: positive, exp: positive, jti: z.string().min(1).max(256),
-  caller: device, target: device.extend({ route: positive }), env: uuid
+  iss: z.string(), aud: z.string(), sub: uuid, iat: positive, exp: positive, jti: uuid,
+  // `/1` assertions carry no kind. Their signed epoch says the same: only a phone is minted at epoch 0.
+  caller: device.extend({ kind: z.enum(['desktop', 'mobile']).optional() }), target: device.extend({ route: positive }), env: uuid
 })
 
 export interface PeerBinding {
@@ -39,20 +39,21 @@ function decode(segment: string): unknown {
 /** Only the currently published personal child has a binding. Recheck after key lookup. */
 export class PeerAdmission {
   private readonly keys: PeerJwksCache
-  private readonly used = new Map<string, number>()
 
   constructor(
     private readonly origin: string,
     private readonly binding: () => PeerBinding | undefined,
     request: typeof fetch = fetch,
-    private readonly now: () => number = Date.now
+    private readonly now: () => number = Date.now,
+    private readonly replays = new PeerReplayLedger()
   ) {
     this.keys = new PeerJwksCache({
       jwksUrl: origin + '/api/work/desktop-peer/jwks', fetch: request, now, strict: true
     })
   }
 
-  async verify(assertion: string, environmentId: string): Promise<string | undefined> {
+  /** The full identity the platform signed, or nothing. A caller's ID on its own is never an admission. */
+  async verify(assertion: string, environmentId: string): Promise<PeerSessionBinding | undefined> {
     try {
       const before = this.binding()
 
@@ -79,15 +80,21 @@ export class PeerAdmission {
           c.env !== local.environmentId || c.caller.id === local.deviceServiceId || c.exp <= c.iat ||
           c.exp - c.iat > 95 || now < (c.iat - 10) * 1000 || now > (c.exp + 5) * 1000) {return}
 
-      // Prune on admission. Cover the entire acceptance window even for early arrivals.
-      for (const [id, until] of this.used) {
-        if (until < now) {this.used.delete(id)}
-      }
+      const verified = PeerSessionBindingSchema.parse({
+        owner: c.sub,
+        callerKind: c.caller.kind ?? (c.caller.epoch === 0 ? 'mobile' : 'desktop'),
+        callerDeviceId: c.caller.id,
+        callerEnrollmentEpoch: c.caller.epoch,
+        targetDeviceId: c.target.id,
+        targetEnrollmentEpoch: c.target.epoch,
+        targetRouteEpoch: c.target.route,
+        targetEnvironmentId: c.env,
+        assertionId: c.jti,
+        expiresAt: c.exp * 1000
+      })
 
-      if (this.used.has(c.jti) || this.used.size >= MAX_REPLAY_ENTRIES) {return}
-      this.used.set(c.jti, Math.max(now + 90_000, (c.exp + 5) * 1000))
-
-      return c.caller.id
+      // Spent last, once nothing else can refuse it. Cover the entire acceptance window even for early arrivals.
+      return this.replays.claim(c.jti, Math.max(now + 90_000, (c.exp + 5) * 1000), now) ? verified : undefined
     } catch {
       return undefined
     }

@@ -1,3 +1,4 @@
+import { useStore } from '@nanostores/react'
 import { type ReactNode, useEffect, useState } from 'react'
 
 import { useI18n } from '@/i18n'
@@ -28,8 +29,10 @@ import {
   type MatrixSubscriptionProvider,
   type MatrixSubscriptionsStatus
 } from '../../../shared/matrix-subscriptions'
+import { $agentPlans, agentPlansKey, agentPlansShownSelection } from '../agent-plans-store'
 import { executionDeviceRealName } from '../execution-device-name'
 import { executionMachinesCopy } from '../execution-machines-copy'
+import { MacPinNotice } from '../mac-pin-notice'
 import { agentModelName, lastAgentModelLabel } from '../model-names'
 import { MatrixModelPicker } from '../model-picker'
 import { useModelPickerCopy } from '../model-picker-copy'
@@ -68,6 +71,8 @@ export function ModelDestinationsRow({
   // (`atum.model-choice/1.3`) confirms its alias, so a failed offer read leaves the row named by
   // that alias (or the neutral word), never by an endless load.
   const cloudPending = matrixAgentAnswersInCloud(agent) && agent.cloudModelPending === true
+  // The same plan entry the picker below reads, so the two never disagree about a pin.
+  const agentPlans = useStore($agentPlans)[agentPlansKey(preferenceScope ?? '', agent.principal)]
   const bridge = window.atumMatrix?.modelDestinations
   const [view, setView] = useState<MatrixModelDestinationsView | undefined>(agent.modelDestinations)
   const [homeView, setHomeView] = useState<MatrixAgentHomeView | undefined>(agent.home)
@@ -470,6 +475,11 @@ export function ModelDestinationsRow({
           />
         )
       })}
+      <MacPinNotice
+        className="atum-settings-row-help mt-0 px-3.5 pb-2"
+        machines={agentPlans?.value?.machines}
+        selection={agentPlansShownSelection(agentPlans)}
+      />
       {SHOW_DAILY_CAP && view.dailyCap && (
         <ModelDailyCapRow bridge={bridge} cap={view.dailyCap} onView={setView} principal={agent.principal} />
       )}

@@ -1997,6 +1997,29 @@ describe('account subscriptions in the model picker', () => {
     expect(selectRelay).not.toHaveBeenCalled()
   })
 
+  it.each([
+    [{ deviceServiceId: 'mac-b' }, 'This assistant is pinned to Mac Studio and ignores this priority order until you switch it back to Automatic.'],
+    [{ deviceServiceId: 'mac-c' }, 'This assistant is pinned to one Mac and ignores this priority order until you switch it back to Automatic.'],
+    [{}, undefined]
+  ])('says that a pinned assistant ignores the Mac order (%j)', async (pin, notice) => {
+    const readAgentPlans = vi.fn(async () => ({
+      published: true,
+      plans: { codex: { state: 'connected', models: [{ id: 'gpt-6-sol', displayName: 'GPT-6 Sol' }] } },
+      machines: { codex: [{ id: 'mac-b', name: "Owner's Mac Studio", kind: 'desktop', online: true }] },
+      selection: { provider: 'atum-work', plan: 'codex', model: 'gpt-6-sol', revision: 2, ...pin }
+    }) as unknown as WorkAgentPlans)
+
+    picker(ROOM, {
+      cloud: true, here: 'cloud', agentPrincipal: nativePlanAgent,
+      cloudChoice: { offered: ['default'], current: 'default', revision: 7 },
+      bridge: { work: { readAgentPlans, selectRelay: vi.fn() } as unknown as NonNullable<MatrixUiBridge['work']> }
+    })
+    await screen.findByRole('button', { name: /^Model: GPT-6 Sol/ })
+    const card = await open(/Model:/)
+
+    expect(card.querySelector('[data-mac-priority-pin]')?.textContent).toBe(notice)
+  })
+
   it('names no model and warns of nothing while Work is still starting, then names the plan (owner 2026-11-29)', async () => {
     // Work's view is up but its providers have not answered: a read now says every plan is off.
     $work.set({ view: 'starting', plansReady: false, protons: 'ok' })

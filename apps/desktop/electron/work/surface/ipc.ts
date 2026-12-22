@@ -2,6 +2,7 @@ import type { IpcMain, IpcMainInvokeEvent } from 'electron'
 
 import type { ProviderUpdateAction, ProviderUpdatePlan, ProviderUpdatesSnapshot } from '../../../shared/matrix-provider-updates'
 import { MATRIX_WORK_IPC, parseMatrixWorkRequest } from '../../../shared/matrix-work'
+import { type WorkOwnerMacsResult, workRelayPriorityFailure, type WorkRelayPriorityResult } from '../../../shared/matrix-work-priority'
 
 import type { WorkSurface } from './surface'
 
@@ -9,6 +10,13 @@ import type { WorkSurface } from './surface'
 export interface MatrixWorkProviderUpdates {
   snapshot(): ProviderUpdatesSnapshot | null
   act(action: ProviderUpdateAction, plan?: ProviderUpdatePlan): Promise<ProviderUpdatesSnapshot | null>
+}
+
+/** The owner's Mac order for AI plan turns, and the Macs it can name. */
+export interface MatrixWorkRelayPriorityPort {
+  read(): Promise<WorkRelayPriorityResult>
+  set(expectedRevision: number, deviceOrder: readonly string[]): Promise<WorkRelayPriorityResult>
+  macs(): Promise<WorkOwnerMacsResult>
 }
 
 /** The Matrix window's Work requests. `requireUi` is main's own check that the sender is the Matrix UI frame. */
@@ -53,7 +61,8 @@ export function registerMatrixWorkIpc(
   >,
   requireUi: (event: IpcMainInvokeEvent) => void,
   providerUpdates?: MatrixWorkProviderUpdates,
-  onActivity?: () => void
+  onActivity?: () => void,
+  relayPriority?: MatrixWorkRelayPriorityPort
 ): void {
   ipc.handle(MATRIX_WORK_IPC.request, async (event, value: unknown) => {
     requireUi(event)
@@ -85,6 +94,15 @@ export function registerMatrixWorkIpc(
 
       case 'selectRelay': return surface.selectRelay(request.principal, request.model, request.plan, request.effort, request.expectedRevision)
 
+
+      case 'readRelayPriority':
+        return relayPriority?.read() ?? workRelayPriorityFailure(503)
+
+      case 'setRelayPriority':
+        return relayPriority?.set(request.expectedRevision, request.deviceOrder) ?? workRelayPriorityFailure(503)
+
+      case 'readOwnerMacs':
+        return relayPriority?.macs() ?? { ok: false }
 
       case 'read':
         return surface.read()

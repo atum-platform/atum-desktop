@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { type ReactNode, useState } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -13,6 +13,7 @@ import type {
 import { forgetMatrixModelNames, matrixModelRouteId } from '../../../shared/matrix-models'
 import { matrixShelfModelView } from '../../../shared/matrix-shelf-models'
 import type { MatrixSubscriptionsStatus } from '../../../shared/matrix-subscriptions'
+import { $agentPlans, agentPlansKey } from '../agent-plans-store'
 import { bindModelNamesAccount, keepAgentModelLabel, lastAgentModelLabel, learnAgentModelNames } from '../model-names'
 import { writeMatrixModelPickerPreferences } from '../model-picker-preferences'
 
@@ -244,6 +245,25 @@ beforeEach(() => {
 })
 
 describe('the assistant card’s model rows', () => {
+  it('says that a pinned assistant ignores the Mac order, and nothing for one that is not', () => {
+    const key = agentPlansKey('account:@minh:atum.chat', AGENT)
+    const selection = { provider: 'atum-work' as const, plan: 'codex' as const, model: 'gpt-6-sol', revision: 2 }
+    const notice = () => window.document.querySelector('[data-mac-priority-pin]')
+    const machines = { codex: [{ id: 'mac-b', name: 'Mac Studio', kind: 'desktop' as const, online: true }] }
+
+    $agentPlans.set({ [key]: { value: { published: true, plans: {}, machines, selection } } })
+    renderRow(view(), { cloudOnly: true })
+    expect(notice()).toBeNull()
+
+    act(() => $agentPlans.set({
+      [key]: { value: { published: true, plans: {}, machines, selection: { ...selection, deviceServiceId: 'mac-b' } } }
+    }))
+    expect(notice()?.textContent).toBe(
+      'Trợ lý này đang ghim cố định vào Mac Studio và bỏ qua thứ tự ưu tiên này cho đến khi bạn chuyển lại sang Tự động.'
+    )
+    act(() => $agentPlans.set({}))
+  })
+
   it('projects one cloud row, or the current Mac row for a not-yet-moved assistant', () => {
     const all = view()
 

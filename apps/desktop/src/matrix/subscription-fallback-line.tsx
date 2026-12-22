@@ -22,6 +22,8 @@ import { presentationPlanToWorkRelayPlan, workConsentReceiptSatisfies } from '..
 import { workRelayNoticePlan } from '../../shared/matrix-work-relay'
 
 import { useModelPickerCopy } from './model-picker-copy'
+import { useOwnerMacName } from './owner-macs-store'
+import { servedCopy } from './served-copy'
 
 /**
  * A fallback's reason as one of the short phrases the reader sees. `consent_off` is its own phrase
@@ -146,6 +148,29 @@ export function SubscriptionFallbackLine({
           {consentWords.failed}
         </span>
       )}
+    </span>
+  )
+}
+
+/**
+ * The one faint line that names the owner's Mac an answer came from. The caller has checked the sender, the room and the
+ * question; the name comes from the owner's own device list, so a Mac that is not on it draws nothing.
+ */
+export function ServedOnMacLine({ account, className, deviceServiceId }: {
+  account: string
+  className?: string
+  deviceServiceId: string
+}) {
+  const { locale } = useI18n()
+  const macName = useOwnerMacName(account, deviceServiceId)
+
+  if (!macName) {return null}
+  const { a11y, line } = servedCopy(locale, macName)
+
+  return (
+    <span className={cn('w-fit max-w-full truncate text-xs text-(--atum-ink-faint)', className)} data-matrix-served-on role="note">
+      <span aria-hidden>{line}</span>
+      <span className="sr-only">{a11y}</span>
     </span>
   )
 }

@@ -1,6 +1,7 @@
 import { z } from 'zod'
 
 import type { WorkAgentPlans } from '../../../shared/matrix-work'
+import { sortByWorkRelayRank, type WorkRelayPriority, workRelayPriorityRank } from '../../../shared/matrix-work-priority'
 import {
   WORK_RELAY_EFFORTS,
   WORK_RELAY_PLANS,
@@ -32,19 +33,21 @@ const selectionSnapshot = z.object({
 
 /** The owner's Macs that report one plan, as the picker shows them: server `liveness` is the sole authority. */
 function workRelayMachines(
-  state: WorkSubscriptionState, thisDevice: string | undefined, disconnectedHere: boolean
+  state: WorkSubscriptionState, thisDevice: string | undefined, disconnectedHere: boolean, priority?: WorkRelayPriority
 ): WorkRelayMachine[] {
   const consent = state.consent
   // Once the owner chose which Macs may answer with the plan, only those serve it.
   const allowed = consent.state === 'on' && consent.devices.length ? new Set(consent.devices) : undefined
 
-  return state.facts
+  return sortByWorkRelayRank(state.facts
     .filter(fact => !allowed || allowed.has(fact.deviceServiceId))
     .map(fact => {
       const online =
         fact.liveness === 'online' &&
         fact.status === 'connected' &&
         !(disconnectedHere && fact.deviceServiceId === thisDevice)
+
+      const priorityRank = workRelayPriorityRank(priority, fact.deviceServiceId)
 
       return {
         id: fact.deviceServiceId,
@@ -55,9 +58,10 @@ function workRelayMachines(
         ...(fact.livenessSource !== undefined ? { livenessSource: fact.livenessSource } : {}),
         ...(fact.lastHeartbeatAt !== undefined ? { lastHeartbeatAt: fact.lastHeartbeatAt } : {}),
         ...(fact.models ? { models: fact.models.map(model => model.id) } : {}),
-        ...(thisDevice && fact.deviceServiceId === thisDevice ? { thisMac: true as const } : {})
+        ...(thisDevice && fact.deviceServiceId === thisDevice ? { thisMac: true as const } : {}),
+        ...(priorityRank ? { priorityRank } : {})
       }
-    })
+    }))
 }
 
 function accountMapFromBootstrap(bootstrap: AgentModelBootstrap): Map<WorkRelayPlan, WorkSubscriptionState> {
@@ -96,6 +100,8 @@ export interface CreateOwnerRelayOptions {
   sharedBootstrap?: (principal?: string) => Promise<WorkRelaySharedBootstrapResult>
   /** Notifies the shared bootstrap coordinator on local writes/invalidations. */
   onInvalidate?: () => void
+  /** The owner's saved Mac order, when one is known. It only sorts and labels rows; it never adds or removes a Mac. */
+  priority?: () => Promise<WorkRelayPriority | undefined>
 }
 
 /** The native plan catalog and the existing owner-scoped selection protocol. */
@@ -151,13 +157,14 @@ export function createOwnerRelay(
     account: ReadonlyMap<WorkRelayPlan, WorkSubscriptionState>,
     selectionRow: z.infer<typeof selectionSnapshot>,
     statusInfo?: { status: 'ok' | 'stale_cached' | 'error'; errorCode?: string; staleAt?: number },
-    eligibility?: WorkAgentPlans['eligibility']
+    eligibility?: WorkAgentPlans['eligibility'],
+    priority?: WorkRelayPriority
   ): WorkAgentPlans {
     const device = thisDevice?.()
     const machines: NonNullable<WorkAgentPlans['machines']> = {}
 
     for (const [plan, state] of account) {
-      const rows = workRelayMachines(state, device, catalog.plans[plan]?.state === 'disconnected')
+      const rows = workRelayMachines(state, device, catalog.plans[plan]?.state === 'disconnected', priority)
 
       if (rows.length) {
         machines[plan] = rows
@@ -197,7 +204,10 @@ export function createOwnerRelay(
         return projectPlans(catalog, new Map(), selectionRow, { status: 'ok' })
       }
 
-      const shared = await relayOptions.sharedBootstrap(principal)
+      const [shared, priority] = await Promise.all([
+        relayOptions.sharedBootstrap(principal),
+        relayOptions.priority?.().catch(() => undefined)
+      ])
 
       if (!isEpochCurrent(initiatingEpoch) || shared.status === 'inactive') {
         return null
@@ -268,7 +278,8 @@ export function createOwnerRelay(
         shared.status === 'stale_cached'
           ? { status: 'stale_cached', errorCode: shared.errorCode, staleAt: now() }
           : { status: 'ok' },
-        Object.fromEntries(entry.planEligibility.plans.map(row => [row.plan, { status: row.status, machines: row.machines }]))
+        Object.fromEntries(entry.planEligibility.plans.map(row => [row.plan, { status: row.status, machines: row.machines }])),
+        priority
       )
     },
     async select(principal: string, model: string, plan: WorkRelayPlan = 'codex', effort?: WorkRelayEffort, expectedRevision?: number) {
