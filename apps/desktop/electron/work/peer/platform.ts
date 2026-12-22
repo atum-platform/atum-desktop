@@ -36,7 +36,7 @@ const peer = z.object({
   deviceServiceId: uuid,
   displayName: z.string().trim().min(1).max(256).regex(/^[^\p{Cc}\p{Cf}]+$/u),
   enrollmentEpoch: epoch, livenessState: WorkLivenessStateSchema, lastSeenAt: z.string().nullable(),
-  reachable: z.boolean(), endpoint: z.string().nullable(), environmentId: uuid.nullable(),
+  companyRestricted: z.boolean().optional(), reachable: z.boolean(), endpoint: z.string().nullable(), environmentId: uuid.nullable(),
   routeEpoch: positive.nullable(), expiresAtMs: positive.nullable()
 })
 
@@ -74,7 +74,7 @@ export async function clearPeerHost(call: PeerCall, prove: PeerProver, deviceSer
 }
 
 export async function readPeers(call: PeerCall, deviceServiceId: string) {
-  const result = directory.parse(await call('work_desktop_peers_read', { deviceServiceId: uuid.parse(deviceServiceId) }))
+  const result = directory.parse(await call('work_desktop_peers_read', { contract: '1.1', deviceServiceId: uuid.parse(deviceServiceId) }))
   const seen = new Set([deviceServiceId])
   const peers: Peer[] = []
   // A row this version cannot read is not a Mac that was removed.
@@ -83,7 +83,7 @@ export async function readPeers(call: PeerCall, deviceServiceId: string) {
   for (const row of result.peers) {
     const parsed = peer.safeParse(row)
 
-    if (!parsed.success) {complete = false}
+    if (!parsed.success || seen.has(parsed.data.deviceServiceId)) {complete = false}
 
     if (!parsed.success || seen.has(parsed.data.deviceServiceId)) {continue}
     seen.add(parsed.data.deviceServiceId)

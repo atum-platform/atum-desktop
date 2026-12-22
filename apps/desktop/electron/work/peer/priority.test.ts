@@ -21,6 +21,8 @@ it('ranks peers and this Mac by full device id and changes the revision when onl
   expect(ranked([b, local, stranger])).toEqual({
     revision: expect.any(Number), peers: [peer(a), { ...peer(b), priorityRank: 1 }], localMac: { id: local, priorityRank: 2 }
   })
+  expect(withPeerPriority({ revision: 0, peers: [] }, local, { revision: 5, deviceOrder: [a] }).revision).toBe(0)
+  expect(withPeerPriority({ ...snapshot, complete: true }, local, undefined).complete).toBe(true)
   expect(Number.isSafeInteger(ranked([b]).revision)).toBe(true)
   expect(ranked([b, local]).revision).toBe(ranked([b, local]).revision)
   expect(ranked([b, local]).revision).not.toBe(ranked([local, b], 6).revision)

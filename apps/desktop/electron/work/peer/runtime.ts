@@ -16,7 +16,7 @@ const empty: WorkPeerEnvironmentsSnapshot = { revision: 0, peers: [] }
 const refreshMargin = 10_000
 
 function liveHost(peer: Peer, now: number): boolean {
-  return peer.livenessState !== 'sleeping' && peer.livenessState !== 'offline' && peer.reachable &&
+  return !peer.companyRestricted && peer.livenessState !== 'sleeping' && peer.livenessState !== 'offline' && peer.reachable &&
     !!peer.environmentId && !!peer.routeEpoch && tunnelOrigin.safeParse(peer.endpoint).success &&
     !!peer.expiresAtMs && peer.expiresAtMs > now
 }
@@ -123,7 +123,7 @@ export class WorkPeerRuntime {
     this.readAt = this.now()
     // Another peer may have used the whole timeout while a cached token was expiring.
     this.snapshot = {
-      revision: directory.revision,
+      revision: directory.revision, complete: directory.complete,
       peers: peers.map(entry => entry.status === 'ready' && entry.bootstrapExpiresAtMs <= this.readAt
         ? {
             id: entry.id, label: entry.label, livenessState: entry.livenessState, environmentId: entry.environmentId,
@@ -138,10 +138,12 @@ export class WorkPeerRuntime {
   private async resolve(peer: Peer, next: typeof this.cache, force: boolean): Promise<WorkPeerEnvironmentEntry> {
     const { deviceServiceId: id, displayName: label, livenessState, environmentId, endpoint } = peer
 
+    const policy = peer.companyRestricted === undefined ? {} : { companyRestricted: peer.companyRestricted }
     const inactive = (status: WorkPeerEnvironmentEntry['status']): WorkPeerEnvironmentEntry => ({
-      id, label, livenessState, environmentId, reachable: false, status, httpBaseUrl: null, wsBaseUrl: null
+      ...policy, id, label, livenessState, environmentId, reachable: false, status, httpBaseUrl: null, wsBaseUrl: null
     })
 
+    if (peer.companyRestricted) {return inactive('unavailable')}
     if (livenessState === 'sleeping' || livenessState === 'offline') {return inactive(livenessState)}
 
     if (!liveHost(peer, this.now())) {return inactive('unavailable')}
@@ -179,7 +181,7 @@ export class WorkPeerRuntime {
       next.set(key, token)
 
       return {
-        id, label, livenessState, environmentId, reachable: true, status: 'ready',
+        ...policy, id, label, livenessState, environmentId, reachable: true, status: 'ready',
         httpBaseUrl: endpoint, wsBaseUrl: 'wss://' + new URL(endpoint).host,
         bootstrapToken: token.bootstrapToken, bootstrapExpiresAtMs
       }

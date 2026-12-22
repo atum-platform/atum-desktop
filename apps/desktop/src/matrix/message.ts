@@ -911,7 +911,13 @@ export function matrixMessage(
 
   // Only a final answer as it was first sent, that the server holds: never an echo, edit, forward, progress or remark.
   const servedOn =
-    !failed && !own && resultFor && cloud && !isMatrixAgentStatusCode(cloud.status) && original.msgtype === 'm.text' &&
+    !failed && !own && turn && resultFor?.startsWith('$') && resultFor.length > 1 &&
+    relation && Object.keys(relation).length === 1 && record(relation['m.in_reply_to']) &&
+    Object.keys(record(relation['m.in_reply_to']) ?? {}).length === 1 &&
+    original.msgtype === 'm.text' && typeof original.body === 'string' && original.body.trim() &&
+    original['m.new_content'] === undefined &&
+    Object.keys(original).every(key => !key.startsWith('io.atum.') ||
+      ['io.atum.served', 'io.atum.turn', 'io.atum.provenance', 'io.atum.pet'].includes(key)) &&
     eventType === EventType.RoomMessage && event.status === null && id.startsWith('$') && !edited &&
     !event.replacingEvent() && !progress && !interim && !companyClaimed && !botApiClaimed &&
     original[MATRIX_FORWARDED_KEY] === undefined

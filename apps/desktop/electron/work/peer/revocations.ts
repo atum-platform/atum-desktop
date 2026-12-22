@@ -169,14 +169,18 @@ export class PeerRevocations {
   /** A directory the platform confirmed. `complete` is false when a row could not be read: nobody is gone then. */
   observeDirectory(
     target: Pick<PeerSelf, 'owner' | 'deviceServiceId'>,
-    peers: readonly { deviceServiceId: string; enrollmentEpoch: number }[],
+    peers: readonly { deviceServiceId: string; enrollmentEpoch: number; companyRestricted?: boolean }[],
     complete: boolean
   ): void {
     const known = this.state.peers ?? {}
-    const next = Object.fromEntries(peers.map(peer => [peer.deviceServiceId, peer.enrollmentEpoch]))
+    const restricted = new Set(peers.filter(peer => peer.companyRestricted).map(peer => peer.deviceServiceId))
+    const next = Object.fromEntries(peers.filter(peer => !peer.companyRestricted)
+      .map(peer => [peer.deviceServiceId, peer.enrollmentEpoch]))
 
     for (const [id, enrollmentEpoch] of Object.entries(known)) {
-      if (next[id] === undefined) {
+      if (restricted.has(id)) {
+        this.revoke(target, 'company_restricted', id)
+      } else if (next[id] === undefined) {
         if (complete) {
           this.revoke(target, 'device_removed', id)
         } else {

@@ -17,7 +17,8 @@ export function withPeerPriority(
 
   return {
     // The same lossless 52-bit prefix the directory's own hash uses.
-    revision: priority
+    ...snapshot,
+    revision: priority && snapshot.revision !== 0
       ? Number.parseInt(sha256NodeHex(JSON.stringify([snapshot.revision, priority.revision, priority.deviceOrder])).slice(0, 13), 16)
       : snapshot.revision,
     peers: snapshot.peers.map(peer => ({ ...peer, ...rank(peer.id) })),

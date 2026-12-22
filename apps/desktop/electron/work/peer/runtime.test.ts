@@ -44,6 +44,16 @@ function setup() {
 }
 
 describe('peer discovery and exchange', () => {
+  it('reports confirmed restrictions without exchanging credentials', async () => {
+    const { runtime, call, request } = setup()
+
+    call.mockResolvedValueOnce({ revision: 12, peers: [{ ...peer, companyRestricted: true }] })
+    expect(await runtime.get()).toMatchObject({
+      complete: true, peers: [{ companyRestricted: true, reachable: false, status: 'unavailable' }]
+    })
+    expect(request).not.toHaveBeenCalled()
+  })
+
   it('admits only the live exchanged host as soon as discovery resolves, until host expiry', async () => {
     const { runtime, state } = setup()
     const url = peer.endpoint + '/.well-known/t3/environment'
@@ -117,7 +127,7 @@ describe('peer discovery and exchange', () => {
     const request = vi.fn<typeof fetch>(async () => Response.json({ ...bootstrap, private: 'hidden' }))
     const runtime = new WorkPeerRuntime(deviceServiceId, () => true, call, prove, request, () => start)
 
-    expect(await runtime.get()).toEqual({ revision: 12, peers: [{
+    expect(await runtime.get()).toEqual({ revision: 12, complete: true, peers: [{
       id: peer.deviceServiceId, label: 'My Mac', livenessState: 'online', reachable: true, status: 'ready',
       environmentId: peer.environmentId, httpBaseUrl: peer.endpoint, wsBaseUrl: 'wss://mac.trycloudflare.com',
       bootstrapToken: 'opaque', bootstrapExpiresAtMs: bootstrap.expiresAtMs
@@ -128,7 +138,7 @@ describe('peer discovery and exchange', () => {
 
       return JSON.parse(String(init.body))
     })).toEqual([
-      { operation: 'work_desktop_peers_read', deviceServiceId },
+      { operation: 'work_desktop_peers_read', contract: '1.1', deviceServiceId },
       { operation: 'work_desktop_peer_assertion_mint', deviceServiceId, targetDeviceServiceId: peer.deviceServiceId, contract: '1.1',
         proof: expect.objectContaining({ signature: expect.any(String) }) }
     ])

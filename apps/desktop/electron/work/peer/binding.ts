@@ -47,7 +47,10 @@ export const PeerCheckRequestSchema = z.strictObject({
   action: z.string().min(1).max(32),
   binding: z.preprocess(value => {
     if (!value || typeof value !== 'object' || !('callerId' in value) || 'callerDeviceId' in value) {return value}
-    const { callerId, mobileSessionRef: _ref, ...binding } = value as Record<string, unknown>
+    const { callerId, mobileSessionRef, ...binding } = value as Record<string, unknown>
+
+    // The signed jti is the opaque reference to the phone session kept by SQL.
+    if (mobileSessionRef !== (binding.callerKind === 'mobile' ? binding.assertionId : undefined)) {return null}
 
     return { ...binding, callerDeviceId: callerId }
   }, PeerSessionBindingSchema)

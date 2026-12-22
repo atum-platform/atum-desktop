@@ -5,6 +5,7 @@ export interface WorkPeerEnvironmentEntry {
   readonly id: string
   readonly label: string
   readonly livenessState: 'online' | 'degraded' | 'sleeping' | 'offline'
+  readonly companyRestricted?: boolean
   readonly reachable: boolean
   readonly status: 'ready' | 'connecting' | 'sleeping' | 'offline' | 'needs_update' | 'unavailable'
   readonly environmentId: string | null
@@ -17,6 +18,7 @@ export interface WorkPeerEnvironmentEntry {
 }
 
 export interface WorkPeerEnvironmentsSnapshot {
+  readonly complete?: boolean
   readonly revision: number
   readonly peers: ReadonlyArray<WorkPeerEnvironmentEntry>
   /** The Mac this Work runs on, by the same full device id the peers use, so its own row can be ranked among theirs. */

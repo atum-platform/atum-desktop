@@ -131,6 +131,8 @@ it('answers a peer check only with the platform decision, for an authenticated a
     expect((await post({ version: 1, action: 'emit', binding: { ...stored, callerId: callerDeviceId, mobileSessionRef: id(5) } })).status)
       .toBe(200)
     expect(check).toHaveBeenLastCalledWith({ ...stored, callerDeviceId })
+    expect((await post({ version: 1, action: 'emit', binding: { ...stored, callerId: callerDeviceId, mobileSessionRef: id(6) } })).status)
+      .not.toBe(200)
   } finally {
     await server.close()
   }

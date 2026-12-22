@@ -1810,7 +1810,7 @@ describe('the Mac an answer says it came from', () => {
     msgtype: 'm.text',
     body: 'Hello',
     'm.relates_to': { 'm.in_reply_to': { event_id: '$question' } },
-    'io.atum.result': { invocation: 'i', transaction: 't' },
+    'io.atum.turn': turn,
     'io.atum.served': served
   }
 
@@ -1826,7 +1826,9 @@ describe('the Mac an answer says it came from', () => {
     ['a progress notice', { msgtype: 'm.notice' }],
     ['an interim remark', { 'io.atum.interim': true }],
     ['a message that answers nothing', { 'm.relates_to': undefined }],
-    ['a reply that is not a result', { 'io.atum.result': undefined }],
+    ['a reply with no turn', { 'io.atum.turn': undefined }],
+    ['a replacement', { 'm.new_content': {} }],
+    ['a legacy result', { 'io.atum.result': {} }],
     ['a failure', { 'io.atum.result': { status: 'failed' } }],
     ['a forwarded answer', { 'io.atum.forwarded': true }],
     ['a company answer', { 'io.atum.company': { version: 1 } }]

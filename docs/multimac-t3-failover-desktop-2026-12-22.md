@@ -72,3 +72,37 @@ npx vitest run --project ui src/app/settings src/matrix/message.test.ts src/matr
 npx vitest run shared/matrix-served.test.ts
 npm run build
 ```
+
+## Unified gate, 22 December ICT
+
+The owner-authenticated 1.1 directory returns confirmed company restrictions.
+An unreadable or duplicate row makes the snapshot incomplete. A failed read
+stays at revision zero even when the order is known. A restricted host cannot
+be exchanged, and its peer sessions are explicitly revoked on discovery.
+
+The phone reference on authenticated loopback is the signed assertion ID.
+Work returns it as mobileSessionRef. Reject a mismatch before consulting
+the platform, which alone resolves it to the admitting account sessions.
+The target still checks each batch online. Work groups waiting output for
+250 ms and rejects an in-flight approval superseded by revocation.
+
+The relay's original m.text answer carries an io.atum.turn UUID, its direct
+reply relation and io.atum.served. A legacy io.atum.result or status notice
+does not establish that this Mac answered. Sender, owner and room checks
+remain at render time. The #417 grant and MCP implementations are unchanged.
+
+Work 0.1.50 is the local arm64 candidate from 62321777de50666a63f9c3f1eb31ac52db091443.
+The packer's SHA-256 matched the archive, packaged loopback pairing passed,
+and stageWorkRuntime verified the pinned archive, architecture and theme.
+This is an ad hoc local candidate. No release or installation was performed.
+
+Run the checks listed above plus the stage-work-runtime Vitest suite,
+ESLint on changed files, and scripts/public_guard.py against the parent
+of the feature. Real cross-Mac and live account tests remain release work.
+
+The final focused Vitest run passed 1,619 tests. Its two resource-dependent
+sidecar tests passed separately with ATUM_WORK_TEST_RESOURCES pointing to
+the newly staged arm64 runtime and the review's Python 3.14 environment.
+Typecheck passed. ESLint reported warnings and no errors.
+
+The attribution test reuses the existing public turn fixture.

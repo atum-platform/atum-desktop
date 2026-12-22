@@ -25,6 +25,13 @@ const open = () => new PeerRevocations(join(dir, 'peer-revocations.json'), () =>
 const said = (journal: PeerRevocations) => journal.owed().map(({ callerDeviceId, keep, reason }) => ({ callerDeviceId, keep, reason }))
 
 describe('durable peer revocations', () => {
+  it('pushes a confirmed restriction even on a partial read, without ending an unseen Mac', () => {
+    open().observeSelf(self)
+    open().observeDirectory(self, [other, third], true)
+    open().observeDirectory(self, [{ ...other, companyRestricted: true }], false)
+    expect(said(open())).toEqual([{ callerDeviceId: other.deviceServiceId, keep: null, reason: 'company_restricted' }])
+  })
+
   it('ends a Mac that was removed or enrolled again, even while the app was closed, and nobody else', () => {
     open().observeSelf(self)
     open().observeDirectory(self, [other, third], true)
