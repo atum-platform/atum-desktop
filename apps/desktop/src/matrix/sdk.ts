@@ -45,6 +45,7 @@ import {
   appBotDirectSafe
 } from '../../../../packages/app-bot-audience'
 import { AGENT_ONE_CONVERSATION } from '../../shared/agent-conversation/enabled'
+import { APP_PANEL_CONTEXT_CONTENT_KEY, type AppPanelContextContent, isPanelContextStart, parseAppPanelContextContent } from '../../shared/app-panel-context'
 import { APP_UUID } from '../../shared/app-shortcuts'
 import { BOT_API_MATRIX_METADATA } from '../../shared/bot-api-protocol'
 import { DEFAULT_DESKTOP_LOCALE, desktopLocaleFor } from '../../shared/desktop-locale'
@@ -223,7 +224,6 @@ import { matrixFounderChat } from './founder/sdk-founder-chat'
 import { matrixGoogleFencePublisher, observeMatrixGoogleFence } from './google-fence'
 import { readGroupRecent } from './group-recent'
 import { readGroupSettled } from './group-settled'
-import { watchMatrixGroupTurns } from './group-turns'
 import { changeIgnoredUser, ignoredInvitation, matrixInvitationSender } from './ignore'
 import { matrixInvitePrivacy } from './invite-privacy'
 import { scanMatrixInvocations, watchMatrixInvocations } from './invocation-listener'
@@ -253,6 +253,7 @@ import {
   matrixUnreadLineAfterSync,
   reactToMatrixMessage,
   redactMatrixMessage,
+  sendMatrixPanelContextText,
   sendMatrixReply,
   sendMatrixText,
   sendMatrixTyping
@@ -457,6 +458,8 @@ async function uploadMatrixAttachment(
   }
 }
 
+/** How long a message waits to learn whether its panel context may go with it. */
+const PANEL_CONTEXT_ADMIT_MS = 3_000
 /** A bot's turn ids are version-4 UUIDs; its app id is whatever id the catalog gives the app. */
 const APP_BOT_TURN_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u
 const APP_SLUG = /^[a-z][a-z0-9_-]{0,63}$/u
@@ -622,9 +625,15 @@ export function appBotInviteSnapshot(
 
 async function appBotCurrentMembers(
   client: MatrixClient,
-  roomId: string
+  roomId: string,
+  requirePair = false
 ): Promise<Array<AppBotAudienceMember & { displayName?: string }>> {
   const current = await client.members(roomId)
+
+  // A malformed or redacted third row must not disappear in the projection below.
+  if (requirePair && current.chunk.length !== 2) {
+    throw new AppBotAudienceError(APP_BOT_AUDIENCE_CHANGED)
+  }
 
   return current.chunk
     .filter(member => typeof member.content.membership === 'string' && typeof member.state_key === 'string')
@@ -833,6 +842,8 @@ export async function startMatrixSdk(
     { attempts: number; startedAt: number; lastError?: unknown; hadTransientRetry: boolean }
   >()
   const sendTransactionStartedAt = new Map<string, number>()
+  /** One scheduler attempt can include a second PUT after matrix-js-sdk refreshes its token. */
+  const panelWrites = new Map<string, { event: MatrixEvent; attempted: boolean }>()
 
   const sendTransactionKey = (targetRoomId: string | undefined, txnId: string | undefined): string | undefined =>
     targetRoomId && txnId ? `${targetRoomId}\0${txnId}` : undefined
@@ -853,11 +864,11 @@ export async function startMatrixSdk(
     }
   }
 
-  const resolveSendTimeoutMs = (url: URL): number => {
+  const sendKeyForUrl = (url: URL): string | undefined => {
     const match = /\/_matrix\/client\/[^/]+\/rooms\/([^/]+)\/(?:send|redact)\/[^/]+\/([^/]+)$/.exec(url.pathname)
 
     if (!match) {
-      return MATRIX_SEND_REQUEST_TIMEOUT_MS
+      return undefined
     }
 
     let targetRoomId: string
@@ -867,10 +878,14 @@ export async function startMatrixSdk(
       targetRoomId = decodeURIComponent(match[1]!)
       txnId = decodeURIComponent(match[2]!)
     } catch {
-      return MATRIX_SEND_REQUEST_TIMEOUT_MS
+      return undefined
     }
 
-    const key = sendTransactionKey(targetRoomId, txnId)
+    return sendTransactionKey(targetRoomId, txnId)
+  }
+
+  const resolveSendTimeoutMs = (url: URL): number => {
+    const key = sendKeyForUrl(url)
     const startedAt = key ? sendTransactionStartedAt.get(key) : undefined
 
     if (startedAt === undefined) {
@@ -942,6 +957,11 @@ export async function startMatrixSdk(
         if (event && resolveDeliveredId(event)) {
           // Already reconciled/delivered; never return -1 and clear queued successors.
           return 0
+        }
+
+        if (err instanceof AppBotAudienceError) {
+          // The chat is no longer only this bot's: the message stays unsent, for the person to decide.
+          return -1
         }
 
         const online = typeof navigator === 'undefined' ? true : navigator.onLine !== false
@@ -1052,6 +1072,21 @@ export async function startMatrixSdk(
           throw new ConnectionError('fetch failed', new DOMException('matrix_send_budget_exhausted', 'TimeoutError'))
         }
 
+        const panelKey = carriesPanelContext(eventToSend)
+          ? sendTransactionKey(eventToSend.getRoomId(), eventToSend.getTxnId())
+          : undefined
+
+        if (panelKey) {
+          // A queue wait or encryption can outlive the audience checked when the event was built.
+          if (eventToSend.status === EventStatus.QUEUED || eventToSend.isEncrypted() || entry?.attempts) {
+            await confirmPanelContextAudience(eventToSend)
+            const delivered = resolveDeliveredId(eventToSend)
+            if (delivered) {return { event_id: delivered }}
+          }
+
+          panelWrites.set(panelKey, { event: eventToSend, attempted: false })
+        }
+
         try {
           return await fn(eventToSend)
         } catch (err) {
@@ -1062,6 +1097,8 @@ export async function startMatrixSdk(
           }
 
           throw err
+        } finally {
+          if (panelKey) {panelWrites.delete(panelKey)}
         }
       })
     }
@@ -1069,6 +1106,7 @@ export async function startMatrixSdk(
     sendScheduler = scheduler
   }
 
+  const matrixFetch = boundedMatrixFetch(undefined, { canSend: canDispatchSend, sendTimeoutMs: resolveSendTimeoutMs })
   const client = createClient({
     ...configuration,
     timelineSupport: !appBotMode,
@@ -1077,7 +1115,21 @@ export async function startMatrixSdk(
     logger: quietLogger,
     cryptoCallbacks: recoveryKeys.callbacks,
     verificationMethods: ['m.sas.v1'],
-    fetchFn: boundedMatrixFetch(undefined, { canSend: canDispatchSend, sendTimeoutMs: resolveSendTimeoutMs }),
+    fetchFn: async (input, init) => {
+      if (panelWrites.size && init?.method === Method.Put) {
+        const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url)
+        const key = sendKeyForUrl(url)
+        const write = key && panelWrites.get(key)
+
+        if (write) {
+          // Token refresh retries bypass MatrixScheduler, even for encrypted messages.
+          if (write.attempted) {await confirmPanelContextAudience(write.event)}
+          write.attempted = true
+        }
+      }
+
+      return matrixFetch(input, init)
+    },
     tokenRefreshFunction: configuration.refreshToken
       ? async handle => {
           const result = await refreshOnce(handle)
@@ -1350,8 +1402,6 @@ export async function startMatrixSdk(
 
   const earlierConversations = watchEarlierConversations(client, offerInvocation)
   const listener = watchMatrixInvocations(client, offerInvocation)
-  // An agent host's groups (armed by main on agent hosts only): the owner's own mentions.
-  const groupTurns = watchMatrixGroupTurns(client, offerInvocation)
   const agentTasks = watchAgentTasks(client, offerInvocation)
   const roomPolicy = matrixRoomPolicy(client, () => !stopped && state === 'ready')
   const stopGoogleFence = observeMatrixGoogleFence(client, offerGoogleFence)
@@ -1474,6 +1524,12 @@ export async function startMatrixSdk(
   const retainedAppBotDms = appBotCreatedRooms(localStorage, configuration.userId, configuration.deviceId)
   const createdAppBotDms = new Map(retainedAppBotDms.read())
   const restoredAppBotDms = new Set(createdAppBotDms.keys())
+  // The same chats by room id, for the roster: a room made here is the bot's from the first frame it
+  // is in the store, even while its marker or the bot's invitation has not synced (`appBotDmRooms`).
+  const madeAppBotRooms = new Map<string, { appId: string; botUserId: string }>(
+    [...createdAppBotDms].map(([appId, { botUserId, roomId }]) => [roomId, { appId, botUserId }])
+  )
+  const makingAppBotRooms = new Map<string, { appId: string; botUserId: string }>()
   const openingAppBotDms = new Map<string, Promise<AppBotDmOpened>>()
   // The waits for a bot's room to reach the store (`selectAppBotDirectRoom`): `stop` ends them.
   const appBotRoomWaits = new Set<() => void>()
@@ -1490,6 +1546,12 @@ export async function startMatrixSdk(
   }
 
   const forgetCreatedAppBotDm = (appId: string) => {
+    const direct = createdAppBotDms.get(appId)
+
+    if (direct) {
+      madeAppBotRooms.delete(direct.roomId)
+    }
+
     createdAppBotDms.delete(appId)
     restoredAppBotDms.delete(appId)
     retainedAppBotDms.remove(appId)
@@ -2100,7 +2162,7 @@ export async function startMatrixSdk(
     }
 
     // Moon's and Andy's chats: the roster draws each inside its bot's row, once.
-    const appBots = appBotDmRooms(client)
+    const appBots = appBotDmRooms(client, { rooms: madeAppBotRooms, making: makingAppBotRooms })
 
     const replaced = replacedRoomIds(client)
     const hiddenCaptureRoomIds = new Set<string>(captureRoomId ? [captureRoomId] : [])
@@ -4117,6 +4179,82 @@ export async function startMatrixSdk(
     }
   }
 
+  /** Fresh membership: this account and the pointer's bot, and nobody else now or ever before. */
+  async function panelContextBot(appId: string, roomId: string): Promise<string> {
+    const pointed = () => officialAppBotDirectRoom(appId, client.getSafeUserId(), roomId)
+    const botUserId = pointed()
+
+    if (!botUserId) {
+      throw new AppBotAudienceError(APP_BOT_AUDIENCE_CHANGED)
+    }
+
+    const members = await appBotCurrentMembers(client, roomId, true)
+    const pair = [client.getSafeUserId(), botUserId]
+
+    if (
+      stopped || state !== 'ready' || pair[0] === pair[1] ||
+      pointed() !== botUserId ||
+      !pair.every(userId => members.some(member => member.userId === userId && member.membership === 'join')) ||
+      members.some(member => !pair.includes(member.userId))
+    ) {
+      throw new AppBotAudienceError(APP_BOT_AUDIENCE_CHANGED)
+    }
+
+    return botUserId
+  }
+
+  /** Clear content for an encrypted event too: the key rides inside its payload. */
+  function carriesPanelContext(event: MatrixEvent): boolean {
+    return event.getOriginalContent()[APP_PANEL_CONTEXT_CONTENT_KEY] !== undefined
+  }
+
+  /**
+   * A stored message that names an app page may be replayed only to the audience it was written for.
+   * The payload stays exactly as first sent; a changed chat refuses it, and a failed read is the
+   * network's failure, retried as one.
+   */
+  async function confirmPanelContextAudience(event: MatrixEvent): Promise<void> {
+    const context = parseAppPanelContextContent(event.getOriginalContent()[APP_PANEL_CONTEXT_CONTENT_KEY])
+
+    if (!context) {
+      throw new AppBotAudienceError(APP_BOT_AUDIENCE_CHANGED)
+    }
+
+    await panelContextBot(context.app_id, event.getRoomId()!)
+  }
+
+  /**
+   * Main's own snapshot, once this SDK agrees who is reading. Any doubt, a slow answer included,
+   * sends the person's words alone: a hint never delays or refuses a message.
+   */
+  async function admittedPanelContext(
+    roomId: string,
+    offered: { botUserId: string; content: AppPanelContextContent }
+  ): Promise<AppPanelContextContent | undefined> {
+    const context = parseAppPanelContextContent(offered.content)
+
+    if (!context) {
+      return undefined
+    }
+
+    let timer: ReturnType<typeof setTimeout> | undefined
+
+    try {
+      const bot = await Promise.race([
+        panelContextBot(context.app_id, roomId),
+        new Promise<null>(resolve => {
+          timer = setTimeout(() => resolve(null), PANEL_CONTEXT_ADMIT_MS)
+        })
+      ])
+
+      return bot !== null && bot === offered.botUserId ? context : undefined
+    } catch {
+      return undefined
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+
   async function assertAppBotDirectAudience(roomId: string, directPerson: string): Promise<void> {
     let members: AppBotAudienceMember[]
 
@@ -4669,20 +4807,35 @@ export async function startMatrixSdk(
   }
 
   /** The bot's new plain one-to-one chat: `is_direct`, the bot invited, this account's marker in
-   * its initial state. Nothing is selected and no pointer is written. */
-  function createAppBotRoom(appId: string, botUserId: string) {
-    return createConversation(client, {
-      name: '',
-      direct: true,
-      invite: [botUserId],
-      initialState: [
-        {
-          type: APP_BOT_DM_MARKER,
-          state_key: '',
-          content: { v: 1, app_id: appId, bot_user_id: botUserId }
-        }
-      ]
-    })
+   * its initial state. Nothing is selected and no pointer is written. The room is the bot's in the
+   * roster from here on: sync can bring it before `createRoom` answers, and long before the pointer. */
+  async function createAppBotRoom(appId: string, botUserId: string) {
+    const marker = { appId, botUserId }
+    const making = globalThis.crypto.randomUUID()
+    makingAppBotRooms.set(making, marker)
+
+    try {
+      const room = await createConversation(client, {
+        name: '',
+        direct: true,
+        botDmCreateId: making,
+        invite: [botUserId],
+        initialState: [
+          {
+            type: APP_BOT_DM_MARKER,
+            state_key: '',
+            content: { v: 1, app_id: appId, bot_user_id: botUserId }
+          }
+        ]
+      })
+
+      madeAppBotRooms.set(room.room_id, marker)
+
+      return room
+    } finally {
+      makingAppBotRooms.delete(making)
+      changed()
+    }
   }
 
   /** Open the bot's one chat (app-bot-dm.ts `chooseAppBotDm`): reuse, recover or rejoin a room
@@ -5331,7 +5484,6 @@ export async function startMatrixSdk(
         return sendAgentTaskEvent(client, command, () => !stopped && state === 'ready')
 
       case 'watchGroupTurns':
-        groupTurns.set(command.watch)
         earlierConversations.set(command.watch)
 
         return null
@@ -6672,6 +6824,10 @@ export async function startMatrixSdk(
 
           await requireMatrixRoomPeerTrust(client, room.roomId, configuration.deviceIsolation, () => !stopped && state === 'ready')
           await founderChat.beforeSend(room.roomId)
+
+          if (carriesPanelContext(event)) {
+            await confirmPanelContextAudience(event)
+          }
         } catch (error) {
           emitSendDiagnostic({
             roomId: command.roomId,
@@ -8220,7 +8376,8 @@ export async function startMatrixSdk(
       }
 
       case 'send': {
-        if (command.botApiReply !== undefined) {
+        // The window's own words never reach here: main has already resolved or dropped both.
+        if (command.botApiReply !== undefined || 'panelContext' in command) {
           throw new Error('matrix_command_invalid')
         }
 
@@ -8254,6 +8411,14 @@ export async function startMatrixSdk(
 
           throw error
         }
+
+        const offered = detachedPendingEvents && 'appPanelContext' in command && !command.threadRootId &&
+          !command.replyTo && !command.roomMention && !isPanelContextStart(command.body) &&
+          !(command.transactionId && client.getRoom(command.roomId)?.getEventForTxnId(command.transactionId))
+          ? command.appPanelContext
+          : undefined
+
+        const panelContext = offered ? await admittedPanelContext(command.roomId, offered) : undefined
 
         const room = joinedRoom(command.roomId)
         pruneDeliveredPendingEvents(room)
@@ -8337,6 +8502,34 @@ export async function startMatrixSdk(
               (room.getPendingEvent(existingId) || room.findEventById(existingId) === existingPending)
             ) {
               existingNotSent = existingPending
+
+              // The message as first written, to the audience it was written for, or not at all.
+              try {
+                if (carriesPanelContext(existingPending)) {
+                  await confirmPanelContextAudience(existingPending)
+
+                  if (
+                    stopped ||
+                    (existingPending.status as EventStatus | null) !== EventStatus.NOT_SENT ||
+                    room.getEventForTxnId(command.transactionId) !== existingPending
+                  ) {
+                    throw new Error('matrix_unsent_message_changed')
+                  }
+                }
+              } catch (error) {
+                emitSendDiagnostic({
+                  roomId: command.roomId,
+                  operation: 'send',
+                  phase: 'precheck',
+                  outcome: 'failed_terminal',
+                  error,
+                  event: existingPending,
+                  code: matrixSdkErrorCode(error),
+                  startedAt
+                })
+
+                throw error
+              }
             }
           }
         }
@@ -8383,6 +8576,8 @@ export async function startMatrixSdk(
               )
             : command.replyTo
               ? sendMatrixReply(client, room, command.body, command.replyTo, mentions, roomMention, ...transaction)
+              : panelContext
+              ? sendMatrixPanelContextText(client, room, command.body, panelContext, mentions, ...transaction)
               : mentions.length || roomMention || command.body.startsWith('$')
                 ? sendMatrixText(client, room, command.body, mentions, roomMention, ...transaction)
                 : client.sendTextMessage(command.roomId, command.body, ...transaction).then(result => result.event_id)
@@ -8433,6 +8628,10 @@ export async function startMatrixSdk(
             state === 'ready'
           ) {
             try {
+              if (carriesPanelContext(event)) {
+                await confirmPanelContextAudience(event)
+              }
+
               sendRetryState.delete(event)
               const unblocked = await client.resendEvent(event, room)
               reconcileDeliveredPendingEvent(room, event, unblocked.event_id)
@@ -9079,7 +9278,6 @@ export async function startMatrixSdk(
       ownerRecovery.stop()
       earlierConversations.stop()
       listener.stop()
-      groupTurns.stop()
       agentTasks.stop()
       notifications.stop()
       receipts.stop()

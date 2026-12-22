@@ -15,7 +15,7 @@ import { decodeLookPack } from '../../../shared/look-pack'
 import type { MatrixAppMenu, MatrixSnapshot } from '../../../shared/matrix'
 
 import { directAppBot } from './direct-app'
-import { AppBotPanel } from './panel'
+import { AppPanelHost, closeTab, openTabs, pageTab, rootTab, selectedTab } from './panel-host.test-support'
 
 const app: AppDescriptor = {
   app: 'moon', app_id: 'moon-id', app_version_id: 'moon-v1', name: { en: 'Moon' },
@@ -80,7 +80,7 @@ afterEach(() => { cleanup(); vi.unstubAllGlobals(); Reflect.deleteProperty(windo
 
 const frame = (hidden = false, descriptor = app, request?: { appId: string; routeId: string; scope: string; serial: number },
   onRequestConsumed?: (serial: number) => void, botApiRoom = false, appearance?: 'light' | 'dark', obstructed = false) => <I18nProvider configClient={null} initialLocale="en">
-  <AppBotPanel app={descriptor} botApiRoom={botApiRoom} hidden={hidden} obstructed={obstructed} onBackToChat={back}
+  <AppPanelHost app={descriptor} botApiRoom={botApiRoom} hidden={hidden} obstructed={obstructed} onBackToChat={back}
     onRequestConsumed={onRequestConsumed} request={request}
     snapshot={appearance ? { ...snapshot, displayPreferences: {
       appearance: { value: appearance, writable: true },
@@ -112,9 +112,13 @@ it('keeps composer-only actions out of the panel while an explicit action opens 
   await waitFor(() => expect(open).toHaveBeenCalledTimes(2))
   expect(open).toHaveBeenLastCalledWith({ app: 'moon', fresh: true, panelNavigation: true, route_id: 'top-up', locale: 'en', background: expect.stringMatching(/^#[0-9a-f]{6}$/) })
 
-  // Back returns to the app's pages; the chat route and composer-only actions are not among them.
-  fireEvent.click(screen.getByRole('button', { name: 'Back' }))
-  expect(close).toHaveBeenCalledTimes(2)
+  // The root tab leads to the app's pages; the chat route and composer-only actions are not among them.
+  // The page keeps its tab, loaded and off screen: nothing closes and nothing launches again.
+  fireEvent.click(rootTab())
+  await waitFor(() => expect(visibility).toHaveBeenLastCalledWith({ viewId: 'native-moon', visible: true, overlayActive: true }))
+  expect(close).toHaveBeenCalledOnce()
+  expect(open).toHaveBeenCalledTimes(2)
+  expect(openTabs()).toEqual(['top-up'])
   expect(screen.getByRole('button', { name: 'Readings' })).toBeTruthy()
   expect(screen.queryByRole('button', { name: 'Chat' })).toBeNull()
   expect(screen.queryByRole('button', { name: 'Top up' })).toBeNull()
@@ -127,7 +131,7 @@ it('keeps the catalog chat route launchable for an explicit request without dupl
 
   await waitFor(() => expect(open).toHaveBeenCalledWith({ app: 'moon', fresh: true, panelNavigation: true, route_id: 'chat', locale: 'en', background: expect.stringMatching(/^#[0-9a-f]{6}$/) }))
   expect(consumed).toHaveBeenCalledWith(2)
-  fireEvent.click(screen.getByRole('button', { name: 'Back' }))
+  fireEvent.click(rootTab())
   expect(screen.getByRole('button', { name: 'Readings' })).toBeTruthy()
   expect(screen.queryByRole('button', { name: 'Chat' })).toBeNull()
 })
@@ -396,14 +400,14 @@ it('takes declared pages in their declared order and glyphs, and keeps undeclare
   const consumed = vi.fn()
   render(frame(false, app, { appId: app.app_id, routeId: 'top-up', scope: '!dm:test', serial: 3 }, consumed))
   await waitFor(() => expect(open).toHaveBeenCalledWith({ app: 'moon', fresh: true, panelNavigation: true, route_id: 'top-up', locale: 'en', background: expect.stringMatching(/^#[0-9a-f]{6}$/) }))
-  fireEvent.click(screen.getByRole('button', { name: 'Back' }))
+  fireEvent.click(rootTab())
   const pages = screen.getByRole('region', { name: 'Open in Moon' })
   expect(within(pages).getAllByRole('button').map(button => button.querySelector('.app-panel-page-label')?.textContent))
     .toEqual(['Tarot', 'Readings'])
   expect(pages.querySelector('.atum-icon-article')).toBeTruthy()
 })
 
-it('walks the page’s own history with Back, then returns to the app’s pages at its root', async () => {
+it('walks the page’s own history with Back, and stops at its root: the root tab is the way home', async () => {
   render(frame())
   fireEvent.click(await screen.findByRole('button', { name: 'Readings' }))
   await waitFor(() => expect(open).toHaveBeenCalledOnce())
@@ -413,8 +417,11 @@ it('walks the page’s own history with Back, then returns to the app’s pages 
   expect(screen.getByRole('heading', { name: 'Readings' })).toBeTruthy()
 
   emit({ status: 'ready', canGoBack: true, matchedRouteId: 'readings', atRouteRoot: true })
+  expect((screen.getByRole('button', { name: 'Back' }) as HTMLButtonElement).disabled).toBe(true)
   fireEvent.click(screen.getByRole('button', { name: 'Back' }))
   expect(viewBack).toHaveBeenCalledOnce()
+  expect(selectedTab()).toBe('readings')
+  fireEvent.click(rootTab())
   expect(await screen.findByRole('region', { name: 'Open in Moon' })).toBeTruthy()
 })
 
@@ -535,7 +542,7 @@ it('offers no Retry for a paused bot, an unlinked app, or a shell still connecti
   expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull()
 
   const panel = (shell: MatrixSnapshot) => <I18nProvider configClient={null} initialLocale="en">
-    <AppBotPanel app={unavailableBot} botApiRoom={false} hidden={false} onBackToChat={back} snapshot={shell} />
+    <AppPanelHost app={unavailableBot} botApiRoom={false} hidden={false} onBackToChat={back} snapshot={shell} />
   </I18nProvider>
 
   view.rerender(panel({ ...snapshot, state: 'connecting' } as MatrixSnapshot))
@@ -569,10 +576,108 @@ it('keeps a failed menu on its own Retry, which reads the menu again rather than
   expect(refresh).not.toHaveBeenCalled()
 })
 
+it('offers the page on screen under its own name, and takes it back whenever it is out of sight', async () => {
+  const onPanelContext = vi.fn()
+  const last = () => onPanelContext.mock.lastCall?.[0]
+
+  const panel = (hidden = false) => <I18nProvider configClient={null} initialLocale="vi">
+    <AppPanelHost app={app} botApiRoom={false} hidden={hidden} onBackToChat={back} onPanelContext={onPanelContext} snapshot={snapshot} />
+  </I18nProvider>
+
+  const view = render(panel())
+  fireEvent.click(await screen.findByRole('button', { name: 'Luận giải' }))
+  await waitFor(() => expect(listeners).toHaveLength(1))
+  emit({ status: 'ready' })
+  expect(last()).toBeNull()
+
+  // The person reads the declared name and the item's own label; the revision is opaque.
+  emit({ status: 'ready', panelContext: { revision: 'r-1', routeId: 'readings' } })
+  expect(last()).toEqual({ appId: 'moon-id', viewId: 'native-moon', revision: 'r-1', label: 'Luận giải' })
+  emit({ status: 'ready', panelContext: { revision: 'r-2', routeId: 'readings', label: 'Lá số sáng' } })
+  expect(last()).toEqual({ appId: 'moon-id', viewId: 'native-moon', revision: 'r-2', label: 'Luận giải · Lá số sáng' })
+
+  // Main takes it back (a navigation, an overlay, an expired grant), or names a page this panel does not list.
+  emit({ status: 'ready', panelContext: null })
+  expect(last()).toBeNull()
+  emit({ status: 'ready', panelContext: { revision: 'r-3', routeId: 'chat' } })
+  expect(last()).toBeNull()
+
+  emit({ status: 'ready', panelContext: { revision: 'r-4', routeId: 'readings' } })
+  expect(last()).not.toBeNull()
+  // A plain status message says nothing about the page.
+  emit({ status: 'ready' })
+  expect(last()).toMatchObject({ revision: 'r-4' })
+  view.rerender(panel(true))
+  expect(last()).toBeNull()
+})
+
+it('takes the page back at once on the root tab, another page, a closed tab and when the panel goes', async () => {
+  menu.mockResolvedValue({
+    ...approvedMenu,
+    routes: [...approvedMenu.routes, { id: 'tarot', label: { en: 'Tarot', vi: 'Tarot' }, icon: 'cards', session: 'required' }]
+  })
+  const onPanelContext = vi.fn()
+  const last = () => onPanelContext.mock.lastCall?.[0]
+
+  const view = render(<I18nProvider configClient={null} initialLocale="en">
+    <AppPanelHost app={app} botApiRoom={false} hidden={false} onBackToChat={back} onPanelContext={onPanelContext} snapshot={snapshot} />
+  </I18nProvider>)
+
+  const ready = async (revision: string, routeId: string, label: string) => {
+    await waitFor(() => expect(listeners).toHaveLength(1))
+    emit({ status: 'ready' })
+    emit({ status: 'ready', panelContext: { revision, routeId } })
+    expect(last()).toMatchObject({ label, revision })
+  }
+
+  fireEvent.click(await screen.findByRole('button', { name: 'Readings' }))
+  await ready('r-1', 'readings', 'Readings')
+
+  // The root tab names no page, whatever main still says about the one kept loaded behind it.
+  fireEvent.click(rootTab())
+  expect(last()).toBeNull()
+  emit({ status: 'ready', panelContext: { revision: 'r-late', routeId: 'readings' } })
+  expect(last()).toBeNull()
+
+  // Back on the page's own tab, main reattaches the view and names it again.
+  fireEvent.click(pageTab('readings'))
+  expect(last()).toBeNull()
+  expect(open).toHaveBeenCalledOnce()
+  await ready('r-2', 'readings', 'Readings')
+
+  // Another page: the first one's name goes before the second has answered.
+  fireEvent.click(rootTab())
+  fireEvent.click(screen.getByRole('button', { name: 'Tarot' }))
+  expect(last()).toBeNull()
+  await waitFor(() => expect(open).toHaveBeenCalledTimes(2))
+  await ready('r-3', 'tarot', 'Tarot')
+  fireEvent.click(pageTab('readings'))
+  expect(last()).toBeNull()
+  await ready('r-4', 'readings', 'Readings')
+
+  // A closed tab takes its page with it. The last one closes the view, too.
+  fireEvent.click(pageTab('tarot'))
+  await ready('r-5', 'tarot', 'Tarot')
+  fireEvent.click(closeTab('tarot'))
+  expect(last()).toBeNull()
+  expect(selectedTab()).toBe('readings')
+  await ready('r-6', 'readings', 'Readings')
+  expect(close).not.toHaveBeenCalled()
+  fireEvent.click(closeTab('readings'))
+  expect(last()).toBeNull()
+  expect(selectedTab()).toBeNull()
+  expect(close).toHaveBeenCalledExactlyOnceWith('native-moon')
+
+  fireEvent.click(screen.getByRole('button', { name: 'Readings' }))
+  await ready('r-7', 'readings', 'Readings')
+  view.unmount()
+  expect(last()).toBeNull()
+})
+
 it('drops the held menu at account, app and pause boundaries even during a reconnect', async () => {
   const panel = (shell: MatrixSnapshot, descriptor = app) => (
     <I18nProvider configClient={null} initialLocale="en">
-      <AppBotPanel app={descriptor} botApiRoom={false} hidden={false} onBackToChat={back} snapshot={shell} />
+      <AppPanelHost app={descriptor} botApiRoom={false} hidden={false} onBackToChat={back} snapshot={shell} />
     </I18nProvider>
   )
   const reconnect = { ...snapshot, state: 'connecting' as const }
@@ -596,7 +701,7 @@ it('drops the held menu at account, app and pause boundaries even during a recon
 it('does not wipe a held menu to null or flash unavailable during transient ready or menuAllowed flickers', async () => {
   const renderWith = (shell: MatrixSnapshot, descriptor = app) => (
     <I18nProvider configClient={null} initialLocale="en">
-      <AppBotPanel app={descriptor} botApiRoom={false} hidden={false} onBackToChat={back} snapshot={shell} />
+      <AppPanelHost app={descriptor} botApiRoom={false} hidden={false} onBackToChat={back} snapshot={shell} />
     </I18nProvider>
   )
 
@@ -622,4 +727,66 @@ it('does not wipe a held menu to null or flash unavailable during transient read
   view.rerender(renderWith(snapshot, { ...app, link: { ...app.link, state: 'never_linked' } }))
   expect(screen.getByRole('button', { name: 'Connect' })).toBeTruthy()
   expect(screen.queryByRole('button', { name: 'Readings' })).toBeNull()
+})
+
+it('opens each page as one tab, reuses it, and closes to its left neighbour, then to the root', async () => {
+  menu.mockResolvedValue({
+    ...approvedMenu,
+    routes: [...approvedMenu.routes, { id: 'tarot', label: { en: 'Tarot', vi: 'Tarot' }, icon: 'cards', session: 'required' }]
+  })
+  render(frame())
+  fireEvent.click(await screen.findByRole('button', { name: 'Readings' }))
+  fireEvent.click(rootTab())
+  fireEvent.click(screen.getByRole('button', { name: 'Tarot' }))
+  expect(openTabs()).toEqual(['readings', 'tarot'])
+  expect(selectedTab()).toBe('tarot')
+
+  // The same page again is the same tab.
+  fireEvent.click(rootTab())
+  fireEvent.click(screen.getByRole('button', { name: 'Readings' }))
+  expect(openTabs()).toEqual(['readings', 'tarot'])
+  expect(selectedTab()).toBe('readings')
+
+  // Closing a tab that is not on screen leaves the one that is.
+  fireEvent.click(pageTab('tarot'))
+  fireEvent.click(closeTab('readings'))
+  expect(selectedTab()).toBe('tarot')
+  fireEvent.click(closeTab('tarot'))
+  expect(selectedTab()).toBeNull()
+  expect(await screen.findByRole('region', { name: 'Open in Moon' })).toBeTruthy()
+})
+
+it('never draws the page just left on the tab of another: main is asked for the new one first', async () => {
+  menu.mockResolvedValue({
+    ...approvedMenu,
+    routes: [...approvedMenu.routes, { id: 'tarot', label: { en: 'Tarot', vi: 'Tarot' }, icon: 'cards', session: 'required' }]
+  })
+  render(frame())
+  fireEvent.click(await screen.findByRole('button', { name: 'Readings' }))
+  await waitFor(() => expect(visibility).toHaveBeenLastCalledWith({ viewId: 'native-moon', visible: true, overlayActive: false }))
+  fireEvent.click(rootTab())
+  await waitFor(() => expect(visibility).toHaveBeenLastCalledWith({ viewId: 'native-moon', visible: true, overlayActive: true }))
+
+  const order: string[] = []
+  open.mockImplementationOnce(async () => { order.push('open'); return { viewId: 'native-moon' } })
+  visibility.mockImplementation((async (input: { overlayActive: boolean }) => {
+    order.push(input.overlayActive ? 'off' : 'on')
+
+    return { ok: true as const }
+  }) as never)
+  fireEvent.click(screen.getByRole('button', { name: 'Tarot' }))
+  await waitFor(() => expect(order).toContain('on'))
+  expect(order.indexOf('open')).toBeLessThan(order.indexOf('on'))
+})
+
+it('closes the tab of a page a fresh menu no longer offers', async () => {
+  const view = render(frame())
+  fireEvent.click(await screen.findByRole('button', { name: 'Readings' }))
+  await waitFor(() => expect(open).toHaveBeenCalledOnce())
+  menu.mockResolvedValue({ ...approvedMenu, routes: [approvedMenu.routes[0]!] })
+  view.rerender(frame(true))
+  view.rerender(frame(false))
+  expect(await screen.findByText('This app has no screens yet.')).toBeTruthy()
+  expect(openTabs()).toEqual([])
+  expect(selectedTab()).toBeNull()
 })

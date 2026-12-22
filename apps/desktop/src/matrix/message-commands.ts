@@ -1,5 +1,6 @@
 import { EventStatus, EventType, type MatrixClient, type MatrixEvent, Method, MsgType, RelationType, type Room } from 'matrix-js-sdk'
 
+import { APP_PANEL_CONTEXT_CONTENT_KEY, type AppPanelContextContent } from '../../shared/app-panel-context'
 import { MATRIX_ASSISTANT_ROOM_TYPE } from '../../shared/matrix-assistant-room'
 import { matrixRoomTypingUserIds } from '../../shared/matrix-typing'
 
@@ -122,6 +123,25 @@ export async function sendMatrixText(
       ...matrixMentions(mentions, roomMention)
     }, ...transactionId)
   )
+}
+
+/** A new top-level text message to an app's bot, naming the app page the person had open beside it. */
+export async function sendMatrixPanelContextText(
+  client: MatrixClient,
+  room: Room,
+  body: string,
+  context: AppPanelContextContent,
+  mentions?: readonly string[],
+  ...transactionId: [transactionId?: string]
+) {
+  const content = {
+    msgtype: MsgType.Text as const,
+    body,
+    ...matrixMentions(mentions),
+    [APP_PANEL_CONTEXT_CONTENT_KEY]: context
+  }
+
+  return eventId(await client.sendEvent(room.roomId, EventType.RoomMessage, content, ...transactionId))
 }
 
 /**

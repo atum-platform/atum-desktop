@@ -1050,6 +1050,7 @@ const bridge: MatrixUiBridge = {
         appId,
         action,
         ...(options?.autoConfirm === true ? { autoConfirm: true } : {}),
+        ...(options?.panelFlowId !== undefined ? { panelFlowId: options.panelFlowId } : {}),
         // The management dialog's binding: main refuses (`not_sent`) when its state differs.
         ...(options?.expect ? { expect: options.expect } : {})
       }),
@@ -1217,12 +1218,13 @@ const bridge: MatrixUiBridge = {
   stopListeningHermes: roomId => ipcRenderer.invoke(channel.ui, { kind: 'stopListeningHermes', roomId }),
   invokeHermes: (roomId, eventId, locale) =>
     ipcRenderer.invoke(channel.ui, { kind: 'invokeHermes', roomId, eventId, locale }),
-  sendAssistant: (roomId, body, locale, transactionId) =>
+  sendAssistant: (roomId, body, locale, transactionId, replyTo) =>
     ipcRenderer.invoke(channel.ui, {
       kind: 'sendAssistant',
       roomId,
       body,
       locale,
+      ...(replyTo !== undefined ? { replyTo } : {}),
       ...(transactionId ? { transactionId } : {})
     }),
   recoverHermes: (roomId, eventId) => ipcRenderer.invoke(channel.ui, { kind: 'recoverHermes', roomId, eventId }),

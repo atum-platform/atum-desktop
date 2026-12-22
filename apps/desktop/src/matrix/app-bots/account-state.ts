@@ -123,8 +123,9 @@ export type AccountView =
        * Slice 5 (§4.4): Connect (never linked) or Reconnect (ended), only in a confirmed, fresh,
        * not-linked state. `reachable` false draws the "can't connect from here" line, never a
        * disabled button. Null while it is not offered, or while the flow's reach is still being read.
+       * `here`: this screen runs the flow itself (`appBotPanelConnects`), with no chat card to go to.
        */
-      connect: { action: 'connect' | 'reconnect'; reachable: boolean } | null
+      connect: { action: 'connect' | 'reconnect'; reachable: boolean; here?: true } | null
     }
 
 /** Only the work actually confirmed is described (R3-B2). */
@@ -307,10 +308,12 @@ export interface AccountInputs {
   busy: boolean
   /** What the chat's setup card can do now (§4.4); null or absent while it cannot be told. */
   reach?: AppBotSetupReach | null
+  /** The panel can run Connect itself (`appBotPanelConnects`). */
+  connectsHere?: boolean
 }
 
 /** Plan §4.5, Atum connection rows. Disconnect is offered only in the three `linked` rows. */
-export function accountView({ app, status, connection, record, busy, reach = null }: AccountInputs): AccountView {
+export function accountView({ app, status, connection, record, busy, reach = null, connectsHere = false }: AccountInputs): AccountView {
   if (!accountSectionShown(app)) {
     return { kind: 'hidden' }
   }
@@ -371,6 +374,7 @@ export function accountView({ app, status, connection, record, busy, reach = nul
     return { kind: 'unknown', cleanup }
   }
 
+  const action = link.state === 'unlinked' ? 'reconnect' : 'connect'
   const state = accountState(link, app, statusValue)
   const linked = link.state === 'linked'
   const receipt = link.state === 'unlinked' && (link.cleanup === 'pending' || link.cleanup === 'unconfirmed') ? link.cleanup : null
@@ -397,9 +401,14 @@ export function accountView({ app, status, connection, record, busy, reach = nul
     recheck: !stale && ((cleanup === 'pending' && !linked) || receipt !== null),
     // Never in a linked, stale or unknown state (those return above or are excluded here).
     connect:
-      linked || stale || !reach
+      linked || stale
         ? null
-        : { action: link.state === 'unlinked' ? 'reconnect' : 'connect', reachable: reach.connect }
+        : // The panel's own flow starts only from the connection read itself: the status is a partial view.
+          connectsHere && connection?.status === 'ok'
+          ? { action, reachable: true, here: true }
+          : reach
+            ? { action, reachable: reach.connect }
+            : null
   }
 }
 

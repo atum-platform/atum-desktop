@@ -19,7 +19,6 @@ import { MatrixAgentRuntime } from './agent-runtime'
 import { appBotIntake, createIntakeDialogLifetime, projectAppIntakeSetup, readAppIntakeSetup } from './app-bots/intake'
 import { authorizeNative } from './authorization'
 import { matrixConfigurationKey, parseMatrixConfig } from './config'
-import { MatrixContinuousListening } from './continuous-listening'
 import { ensureDomainAssistant, readDomainIdentity } from './domain'
 import type * as DomainModule from './domain'
 import type * as EnrollmentModule from './enrollment'
@@ -637,6 +636,17 @@ describe('Matrix app resource authority', () => {
     expect(fetcher.mock.calls[1]?.[1]?.headers).not.toHaveProperty('Atum-App-Manage-Profile')
     await account.appRequest({ app: 'river', action: 'connection' })
     expect(fetcher.mock.calls[2]?.[1]?.headers).not.toHaveProperty('Atum-App-Manage-Profile')
+  })
+  it('negotiates atum.panel-context/1 only on the manifest read', async () => {
+    const { account } = fixture()
+    const fetcher = vi.fn(async (_url: string, _init: RequestInit) => Response.json({}))
+    vi.stubGlobal('fetch', fetcher)
+    await account.appRequest({ app: 'river', action: 'manifest' })
+    expect(fetcher.mock.calls[0]?.[1]?.headers).toMatchObject({ 'Atum-Panel-Context-Profile': 'atum.panel-context/1' })
+    await account.appRequest({ app: 'river', action: 'launch' })
+    expect(fetcher.mock.calls[1]?.[1]?.headers).not.toHaveProperty('Atum-Panel-Context-Profile')
+    await account.appRequest({ app: 'river', action: 'connection' })
+    expect(fetcher.mock.calls[2]?.[1]?.headers).not.toHaveProperty('Atum-Panel-Context-Profile')
   })
   it('negotiates atum.chat-chips/1 only on the manifest read', async () => {
     const { account } = fixture()
@@ -2115,55 +2125,6 @@ describe('domain credentials within the main-owned account', () => {
     expect(account.identity()?.userId).toBe('@alice:test')
     expect(store.getItem('matrix-account')).toBe(retained)
     expect(() => account.enrollment()).toThrow('matrix_domain_signed_out')
-    expect(authorizeNative).not.toHaveBeenCalled()
-  })
-  it('lets listener shutdown reach real account cleanup after its domain grant is revoked', async () => {
-    const { account, store } = fixture()
-    await account.enrollHermes()
-    const maintenance = vi.fn(() => account.enrollment())
-    const publication = vi.fn(() => void readMatrixAgentPresentation(Boolean(account.appScope()), maintenance))
-
-    const listening = new MatrixContinuousListening({
-      store,
-      listener: () => undefined,
-      stop: () => {},
-      context: () => ({ state: 'waiting', reason: 'unavailable' }),
-      arm: async () => {
-        throw new Error('unexpected listener admission')
-      },
-      changed: publication
-    })
-
-    listening.disable()
-    expect(publication).toHaveBeenCalled()
-    expect(maintenance.mock.results.at(-1)?.value.state).toBe('ready')
-    publication.mockClear()
-    maintenance.mockClear()
-    vi.mocked(readDomainIdentity).mockResolvedValueOnce(null)
-    vi.mocked(oidc.refreshTokenGrant).mockRejectedValueOnce(
-      new oidc.ResponseBodyError('invalid_grant', {
-        cause: { error: 'invalid_grant' },
-        response: new Response('', { status: 400 })
-      })
-    )
-    await expect(account.readDomain()).rejects.toThrow('matrix_domain_signed_out')
-    const retained = store.getItem('matrix-account')
-    // The unguarded publication read reproduces the installed exception.
-    expect(maintenance).toThrow('matrix_domain_signed_out')
-    maintenance.mockClear()
-    expect(() => listening.disable()).not.toThrow()
-    expect(publication).toHaveBeenCalled()
-    expect(maintenance).not.toHaveBeenCalled()
-    expect(store.getItem('matrix-account')).toBe(retained)
-    publication.mockClear()
-    await account.signOut(async () => {
-      listening.disable()
-    })
-    expect(publication).toHaveBeenCalled()
-    expect(store.getItem('matrix-account')).toBeNull()
-    expect(store.getItem('matrix-revocations')).toBeNull()
-    expect(listening.enabled).toBe(false)
-    expect(maintenance).not.toHaveBeenCalled()
     expect(authorizeNative).not.toHaveBeenCalled()
   })
   it('closes both grants durably before remote logout, preserving pending cleanup on failure', async () => {

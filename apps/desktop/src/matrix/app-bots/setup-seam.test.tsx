@@ -9,7 +9,7 @@ import { APP_INTAKE_DIRECT_PROFILE, type AppBotIntakeSetup } from '../../../shar
 import type { MatrixSnapshot } from '../../../shared/matrix'
 
 import { resetDisconnectMemoryForTests } from './account-state'
-import { AppBotPanel } from './panel'
+import { AppPanelHost } from './panel-host.test-support'
 import { AppBotSetupCard } from './setup-card'
 
 // Slice 5 R1 seam (P1-1, P1-2): the production panel hands off to the production setup card, which
@@ -115,7 +115,7 @@ function fixture({
           <AppBotSetupCard app={app} snapshot={live} />
         </section>
         {!closed && (
-          <AppBotPanel app={app} botApiRoom={direct} hidden={false} onBackToChat={() => setClosed(true)} snapshot={live} />
+          <AppPanelHost app={app} botApiRoom={direct} hidden={false} onBackToChat={() => setClosed(true)} snapshot={live} />
         )}
       </I18nProvider>
     )

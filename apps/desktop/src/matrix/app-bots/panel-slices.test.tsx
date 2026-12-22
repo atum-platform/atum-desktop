@@ -14,8 +14,8 @@ import type { MatrixAppMenu, MatrixRoom, MatrixSnapshot } from '../../../shared/
 
 import { resetDisconnectMemoryForTests } from './account-state'
 import type { AppPanelConversation } from './conversation-section'
-import { AppBotPanel } from './panel'
 import { manageCopy } from './panel-copy'
+import { AppPanelHost, rootTab } from './panel-host.test-support'
 
 // Account-settings plan slices 2, 3 and 4 on the desktop panel. Every app here is one this client
 // has never heard of: what it shows comes from declarations and reads only.
@@ -120,7 +120,7 @@ function frame({
 }: { app?: AppDescriptor; botApiRoom?: boolean; conversation?: AppPanelConversation; hidden?: boolean; locale?: 'en' | 'vi'; snapshot?: MatrixSnapshot } = {}) {
   return (
     <I18nProvider configClient={null} initialLocale={locale}>
-      <AppBotPanel app={app} botApiRoom={botApiRoom} conversation={conversation} hidden={hidden} onBackToChat={() => {}}
+      <AppPanelHost app={app} botApiRoom={botApiRoom} conversation={conversation} hidden={hidden} onBackToChat={() => {}}
         snapshot={{ ...snapshot, apps: { ...snapshot.apps!, apps: [app] } }} />
     </I18nProvider>
   )
@@ -241,7 +241,7 @@ describe('slice 3: management routes', () => {
     await waitFor(() => expect(open).toHaveBeenCalledWith(expect.objectContaining({ route_id: 'settings', purpose: 'manage' })))
     expect(await screen.findByRole('heading', { name: 'Preferences' })).toBeTruthy()
 
-    fireEvent.click(screen.getByRole('button', { name: 'Back' }))
+    fireEvent.click(rootTab())
     fireEvent.click(await screen.findByRole('button', { name: 'Readings' }))
     await waitFor(() => expect(open).toHaveBeenLastCalledWith(expect.objectContaining({ route_id: 'readings' })))
     expect(open.mock.lastCall?.[0]).not.toHaveProperty('purpose')
@@ -268,11 +268,6 @@ describe('slice 3: management routes', () => {
   })
 
   describe('Open in browser (P1-1)', () => {
-    const openMore = async () => {
-      fireEvent.keyDown(screen.getByRole('button', { name: 'More' }), { key: 'Enter' })
-      await screen.findByRole('menu')
-    }
-
     it.each([
       ['a signed management page', { status: 'ready' as const }],
       ['a refused management page', { status: 'error' as const, error: 'not_linked' as const }]
@@ -282,9 +277,8 @@ describe('slice 3: management routes', () => {
       await waitFor(() => expect(open).toHaveBeenCalledWith(expect.objectContaining({ route_id: 'settings', purpose: 'manage' })))
       emit(state)
 
-      await openMore()
-      expect(screen.getByRole('menuitem', { name: /Reload/ })).toBeTruthy()
-      expect(screen.queryByRole('menuitem', { name: 'Open in browser' })).toBeNull()
+      expect(screen.getByRole('button', { name: 'Reload' })).toBeTruthy()
+      expect(screen.queryByRole('button', { name: 'Open in browser' })).toBeNull()
       expect(document.querySelector('[data-app-panel-external]')).toBeNull()
       expect(external).not.toHaveBeenCalled()
     })
@@ -295,8 +289,7 @@ describe('slice 3: management routes', () => {
       await waitFor(() => expect(open).toHaveBeenCalledWith(expect.objectContaining({ route_id: 'readings' })))
       emit({ status: 'ready', matchedRouteId: 'settings' })
 
-      await openMore()
-      expect(screen.queryByRole('menuitem', { name: 'Open in browser' })).toBeNull()
+      expect(screen.queryByRole('button', { name: 'Open in browser' })).toBeNull()
       expect(document.querySelector('[data-app-panel-external]')).toBeNull()
       expect(external).not.toHaveBeenCalled()
     })
@@ -307,8 +300,7 @@ describe('slice 3: management routes', () => {
       await waitFor(() => expect(open).toHaveBeenCalledWith(expect.objectContaining({ route_id: 'readings' })))
       emit({ status: 'ready' })
 
-      await openMore()
-      fireEvent.click(await screen.findByRole('menuitem', { name: 'Open in browser' }))
+      fireEvent.click(screen.getByRole('button', { name: 'Open in browser' }))
       expect(external).toHaveBeenCalledWith('native-zed')
     })
   })
@@ -585,7 +577,7 @@ describe('slice 5: Connect, Reconnect and Agree again hand off to the chat (plan
     onBackToChat
   }: { app: AppDescriptor; botApiRoom?: boolean; hidden?: boolean; locale?: 'en' | 'vi'; onBackToChat(): void }) => (
     <I18nProvider configClient={null} initialLocale={locale}>
-      <AppBotPanel app={app} botApiRoom={botApiRoom} hidden={hidden} onBackToChat={onBackToChat}
+      <AppPanelHost app={app} botApiRoom={botApiRoom} hidden={hidden} onBackToChat={onBackToChat}
         snapshot={{ ...baseSnapshot, apps: { ...baseSnapshot.apps!, apps: [app] } }} />
     </I18nProvider>
   )
@@ -632,10 +624,11 @@ describe('slice 5: Connect, Reconnect and Agree again hand off to the chat (plan
     expect(within(account).queryByRole('button', { name: 'Connect' })).toBeNull()
   })
 
-  it('draws the unavailable line, never a disabled button, in an ordinary Bot API room, keeping the app’s own sign-in line', async () => {
+  it('draws the unavailable line, never a disabled button, where a Bot API app cannot be connected now, keeping the app’s own sign-in line', async () => {
     reads({ consent: 'revoked', link: 'never_linked' })
     const onBackToChat = vi.fn()
-    const app = withLink('never_linked', { transport_mode: 'bot_api' })
+    // Paused in the catalog: main refuses a new link, so none is offered.
+    const app = withLink('never_linked', { transport_mode: 'bot_api' }, { availability: 'unavailable' })
     render(handOffFrame({ app, botApiRoom: true, onBackToChat }))
 
     const account = await openScreen(/^Atum connection: Not connected through Atum$/u, 'account')
@@ -651,6 +644,167 @@ describe('slice 5: Connect, Reconnect and Agree again hand off to the chat (plan
     expect(within(permissions).queryByRole('button', { name: 'Agree again' })).toBeNull()
     expect(permissions.querySelectorAll('button:disabled')).toHaveLength(0)
     expect(onBackToChat).not.toHaveBeenCalled()
+  })
+
+  describe('Connect run from the panel, for a Bot API app whose chat has no setup card', () => {
+    type Slot = NonNullable<MatrixSnapshot['apps']>['connections'][string]
+
+    const connectFrame = (
+      link: AppDescriptor['link']['state'],
+      slot?: Slot,
+      options: { locale?: 'en' | 'vi'; roomId?: string; petScope?: string } = {}
+    ) => {
+      const app = withLink(link, { transport_mode: 'bot_api' })
+
+      return (
+        <I18nProvider configClient={null} initialLocale={options.locale ?? 'en'}>
+          <AppPanelHost app={app} botApiRoom hidden={false} onBackToChat={onBackToChat}
+            snapshot={{
+              ...baseSnapshot,
+              petScope: options.petScope ?? 'scope-1',
+              ...(options.roomId ? { roomId: options.roomId } : {}),
+              apps: { ...baseSnapshot.apps!, apps: [app], connections: slot ? { [app.app]: { panelFlowId: flowId(), ...slot } } : {} }
+            }} />
+        </I18nProvider>
+      )
+    }
+
+    const onBackToChat = vi.fn()
+    const connection = vi.fn(async (): Promise<void> => undefined)
+    const calls = () => connection.mock.calls as unknown as unknown[][]
+    const flowId = () => (calls().at(-1)?.[2] as { panelFlowId: string } | undefined)?.panelFlowId
+    const bound = () => ({
+      panelFlowId: expect.any(String),
+      expect: { scope: 'scope-1', userId: '@owner:test', deviceId: 'OWNER', roomId: '!dm:test', appVersionId: 'zz-v1' }
+    })
+    const flowLine = () => window.document.querySelector('[data-app-panel-manage-line="connect-flow"]')
+
+    beforeEach(() => {
+      onBackToChat.mockClear()
+      connection.mockReset().mockResolvedValue(undefined)
+      Object.assign((window.atumMatrix as unknown as Reads).apps, { connection })
+    })
+
+    it.each(['required', 'revoked', 'accepted'] as const)(
+      'connects with the chat permission %s: signs in, asks the person to confirm, then reads both again',
+      async consent => {
+        reads({ consent, link: 'never_linked' })
+        const view = render(connectFrame('never_linked'))
+        const account = await openScreen(/^Atum connection: Not connected through Atum$/u, 'account')
+        expect(within(account).queryByText('You can’t connect Zed from here right now.')).toBeNull()
+        expect(within(account).getByText('Zed may still recognise you through its own sign-in.')).toBeTruthy()
+
+        fireEvent.click(await within(account).findByRole('button', { name: 'Connect' }))
+        // The native flow with its own confirm step: never `autoConfirm`, never a recorded consent.
+        expect(calls()).toEqual([['zz-id', 'begin', bound()]])
+        expect(onBackToChat).not.toHaveBeenCalled()
+
+        view.rerender(connectFrame('never_linked', { phase: 'waiting' }))
+        await waitFor(() => expect(flowLine()?.textContent).toBe('Sign in to Zed in your browser, then come back here.'))
+        expect(screen.queryByRole('button', { name: 'Connect' })).toBeNull()
+        expect(screen.getByRole('button', { name: 'Cancel' })).toBeTruthy()
+
+        view.rerender(connectFrame('never_linked', { phase: 'confirm' }))
+        await waitFor(() => expect(flowLine()?.textContent).toBe('Connect this account?'))
+        expect(calls()).toHaveLength(1)
+
+        reads({ consent, link: 'linked' })
+        fireEvent.click(screen.getByRole('button', { name: 'Confirm' }))
+        expect(calls().at(-1)).toEqual(['zz-id', 'confirm', calls()[0]![2]])
+        const apps = (window.atumMatrix as unknown as Reads).apps
+        await waitFor(() => expect(apps.connectionStatus).toHaveBeenCalled())
+        await waitFor(() => expect(apps.botStatus).toHaveBeenCalled())
+
+        view.rerender(connectFrame('linked', { phase: 'idle', connection: { state: 'linked', connectionRequired: false, available: true, readiness: 'ready' } }))
+        expect(await screen.findByRole('button', { name: 'Disconnect' })).toBeTruthy()
+        expect(window.document.querySelector('[data-app-panel-connect]')).toBeNull()
+      }
+    )
+
+    it('offers Reconnect once disconnected, and Cancel ends the sign-in', async () => {
+      reads({ consent: 'required', link: 'unlinked' })
+      const view = render(connectFrame('unlinked'))
+      const account = await openScreen(/^Atum connection: Disconnected$/u, 'account')
+      fireEvent.click(await within(account).findByRole('button', { name: 'Reconnect' }))
+
+      view.rerender(connectFrame('unlinked', { phase: 'waiting' }))
+      fireEvent.click(await screen.findByRole('button', { name: 'Cancel' }))
+      expect(calls()).toEqual([['zz-id', 'begin', bound()], ['zz-id', 'cancel', calls()[0]![2]]])
+
+      view.rerender(connectFrame('unlinked', { phase: 'idle' }))
+      expect(await screen.findByRole('button', { name: 'Reconnect' })).toBeTruthy()
+      expect(flowLine()?.textContent).toBe('')
+    })
+
+    it('says why a Connect did not finish and offers it again, but not for a failure that was not its own', async () => {
+      reads({ consent: 'required', link: 'never_linked' })
+      const view = render(connectFrame('never_linked', { phase: 'failed', error: 'unavailable' }))
+      const account = await openScreen(/^Atum connection: Not connected through Atum$/u, 'account')
+      const connect = await within(account).findByRole('button', { name: 'Connect' })
+      expect(flowLine()?.textContent).toBe('')
+
+      fireEvent.click(connect)
+      view.rerender(connectFrame('never_linked', { phase: 'failed', error: 'unavailable' }))
+      await waitFor(() => expect(flowLine()?.textContent).toBe('Couldn’t connect. Try again.'))
+      view.rerender(connectFrame('never_linked', { phase: 'failed', error: 'timed_out' }))
+      await waitFor(() => expect(flowLine()?.textContent).toBe('That took too long. Try again.'))
+
+      connection.mockRejectedValueOnce(new Error('matrix_app_unavailable'))
+      view.rerender(connectFrame('never_linked'))
+      fireEvent.click(await screen.findByRole('button', { name: 'Connect' }))
+      await waitFor(() => expect(flowLine()?.textContent).toBe('Couldn’t connect. Try again.'))
+    })
+
+    it('starts one flow for two quick presses, and offers none while confirming', async () => {
+      reads({ consent: 'required', link: 'never_linked' })
+      let answer!: () => void
+      connection.mockReturnValueOnce(new Promise<void>(done => { answer = done }))
+      const view = render(connectFrame('never_linked'))
+      const account = await openScreen(/^Atum connection: Not connected through Atum$/u, 'account')
+      const connect = await within(account).findByRole('button', { name: 'Connect' })
+      fireEvent.click(connect)
+      fireEvent.click(connect)
+      expect(calls()).toHaveLength(1)
+      await act(async () => answer())
+
+      view.rerender(connectFrame('never_linked', { phase: 'confirming' }))
+      await waitFor(() => expect(flowLine()?.textContent).toBe('Connecting…'))
+      expect(screen.queryByRole('button', { name: /^(Connect|Confirm|Cancel)$/u })).toBeNull()
+    })
+
+    it('never adopts another attempt or confirms after changing room', async () => {
+      reads({ link: 'never_linked' })
+      const view = render(connectFrame('never_linked'))
+      const account = await openScreen(/^Atum connection: Not connected through Atum$/u, 'account')
+      fireEvent.click(await within(account).findByRole('button', { name: 'Connect' }))
+      view.rerender(connectFrame('never_linked', { phase: 'confirm', panelFlowId: 'other' }))
+      expect(screen.queryByRole('button', { name: 'Confirm' })).toBeNull()
+      view.rerender(connectFrame('never_linked', { phase: 'confirm' }))
+      expect(await screen.findByRole('button', { name: 'Confirm' })).toBeTruthy()
+      view.rerender(connectFrame('never_linked', { phase: 'confirm' }, { roomId: '!other:test' }))
+      expect(screen.queryByRole('button', { name: 'Confirm' })).toBeNull()
+      expect(calls()).toHaveLength(1)
+    })
+
+    it('drops a failure that belongs to the room or account left behind', async () => {
+      reads({ consent: 'required', link: 'never_linked' })
+      let refuse!: (error: Error) => void
+      connection.mockReturnValueOnce(new Promise<void>((_done, fail) => { refuse = fail }))
+      const view = render(connectFrame('never_linked'))
+      const account = await openScreen(/^Atum connection: Not connected through Atum$/u, 'account')
+      fireEvent.click(await within(account).findByRole('button', { name: 'Connect' }))
+
+      view.rerender(connectFrame('never_linked', undefined, { petScope: 'scope-2' }))
+      await act(async () => refuse(new Error('matrix_app_unavailable')))
+      expect(flowLine()?.textContent ?? '').toBe('')
+    })
+
+    it('never offers it from a state it cannot confirm', async () => {
+      reads({ fail: true })
+      render(connectFrame('never_linked'))
+      const account = await openScreen(/^Atum connection: Can’t check right now$/u, 'account')
+      expect(account.querySelector('[data-app-panel-connect]')).toBeNull()
+    })
   })
 
   it('reaches the direct-intake app’s card even in a Bot API room, as the chat does', async () => {

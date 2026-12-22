@@ -574,9 +574,12 @@ function MatrixAppBotRow({
   const shown = room && !room.appBot?.hidden ? room : undefined
   const badge = shown && shown.membership !== 'invite' ? matrixRosterBadge(matrixRoomCounts(shown)) : null
   const latest = shown ? matrixRosterPreview(shown, roster, chat.messageDeleted) : undefined
-  // A bot that is not up says so; otherwise its chat's latest message, else nothing.
+  // A bot that is not up says so; otherwise its chat's latest message, else what the app is for
+  // (its catalog subtitle), so a chat nobody has written in yet still says something.
   const state = app.bot.state === 'active' ? undefined : appChatCopy(locale).botRowState[app.bot.state]
-  const preview = pending ?? (searchHandle ? `@${searchHandle.replace(/^@/u, '')}` : state ?? latest)
+  const chatLine = state ?? latest
+  const subtitle = appLocalizedCopy(app.subtitle, locale).trim() || undefined
+  const preview = pending ?? (searchHandle ? `@${searchHandle.replace(/^@/u, '')}` : chatLine ?? subtitle)
   const showTyping = Boolean(typing && !pending && !searchHandle && !state)
   const typingId = showTyping ? `${ids}-typing` : undefined
   const previewId = !showTyping && preview ? `${ids}-preview` : undefined
@@ -619,6 +622,7 @@ function MatrixAppBotRow({
           )}
           <RosterLines
             adornment={tier ? <VerifiedMark subject="app" tier={tier} /> : undefined}
+            // Only the latest message has a time: never the subtitle, the bot's state or a handle.
             at={latest && preview === latest ? shown?.preview?.at : undefined}
             badge={badge}
             badgeId={badgeId}
@@ -653,7 +657,9 @@ function appBotReadableRoom(room: MatrixRoom | undefined): MatrixRoom | undefine
  * answer: the account's pointer names it, it is joined, plain and in sight, the bot is still in it
  * and nobody else is, and no other chat with the bot could be preferred), opening it needs nothing
  * main's open would do. Anything else (no room yet, a deleted or encrypted one, another chat with
- * the bot, consent not given) goes through the bot's open, which finds, repairs or makes the room.
+ * the bot) goes through the bot's open, which finds, repairs or makes the room. So does a chat whose
+ * disclosure is not accepted, except a Bot API app's: its chat is an ordinary Matrix DM that asks for
+ * no agreement before it opens (`appBotSetupMounted`), so its consent stays `required` for good.
  * Display hints only: main still checks the bot before every send.
  */
 export function appBotDirectRoom(
@@ -667,7 +673,7 @@ export function appBotDirectRoom(
   if (
     !bot ||
     !ownerId ||
-    bot.consent !== 'accepted' ||
+    (bot.transport_mode !== 'bot_api' && bot.consent !== 'accepted') ||
     !room ||
     !room.appBot?.current ||
     // Not just the roster's choice (that can be a recovered room): the synced pointer must name it,
@@ -676,6 +682,7 @@ export function appBotDirectRoom(
     !isAppBotRoom(room, app) ||
     room.appBot.hidden ||
     room.membership !== 'join' ||
+    room.membersPartial ||
     // Fail closed: `encrypted` stays true until the crypto store answers; an encrypted chat is moved out of.
     room.encrypted !== false ||
     room.encryptionPending
@@ -686,7 +693,9 @@ export function appBotDirectRoom(
   const present = room.participants?.filter(member => member.membership === 'join' || member.membership === 'invite')
 
   if (
-    !present?.some(member => member.userId === bot.user_id) ||
+    present?.length !== 2 ||
+    !present.some(member => member.userId === ownerId && member.membership === 'join') ||
+    !present.some(member => member.userId === bot.user_id) ||
     !present.every(member => member.userId === ownerId || member.userId === bot.user_id)
   ) {
     return undefined

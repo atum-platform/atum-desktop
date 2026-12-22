@@ -3,7 +3,7 @@
  *
  * The chat (`app.tsx`) mounts the setup card and the card decides which step it can show; the
  * panel's Account and Permissions screens hand off to that same card and never run a flow of their
- * own. Both read the conditions from here so the panel never offers a button the card cannot
+ * own beside it (`appBotPanelConnects` is the one case with no card). Both read the conditions from here so the panel never offers a button the card cannot
  * follow, and never hides one it can. Nothing here names an app: every branch reads a declared
  * property (`bot`, `intake_profile`, `link.mode`, `guest_enabled`, the disclosure version) or the
  * bot status read.
@@ -31,6 +31,24 @@ export function appBotSetupMounted({
   directIntake: boolean
 }): boolean {
   return hasBot && (!botApiRoom || directIntake)
+}
+
+/**
+ * The panel runs Connect itself where the chat mounts no setup card to hand off to: a Bot API app's
+ * ordinary chat. Its account link stands apart from the chat permission (nothing in that chat asks
+ * for one), so the panel starts the same native flow and the person confirms the account in it.
+ * Wherever the card is mounted, it stays the only one that runs the flow.
+ */
+export function appBotPanelConnects(
+  app: Pick<AppDescriptor, 'availability' | 'bot' | 'link'>,
+  setupMounted: boolean
+): boolean {
+  return (
+    !setupMounted &&
+    app.bot?.transport_mode === 'bot_api' &&
+    app.link.mode === 'external_account' &&
+    app.availability === 'available'
+  )
 }
 
 /** The card's guest path: a guest-enabled bot that declares no intake. */

@@ -189,12 +189,14 @@ describe('Matrix UI preload app-bot intake', () => {
     const apps = bridge().apps!
 
     await apps.connection(appId, 'disconnect', { expect: expect_ })
+    await apps.connection(appId, 'confirm', { expect: expect_, panelFlowId: 'first' })
     await apps.botRevoke(appId, expect_)
     await apps.botRevoke(appId)
     await apps.connectionStatus!(appId)
 
     expect(electron.invoke.mock.calls).toEqual([
       ['matrix:ui', { kind: 'appConnection', appId, action: 'disconnect', expect: expect_ }],
+      ['matrix:ui', { kind: 'appConnection', appId, action: 'confirm', expect: expect_, panelFlowId: 'first' }],
       ['matrix:ui', { kind: 'appBotRevoke', appId, expect: expect_ }],
       ['matrix:ui', { kind: 'appBotRevoke', appId }],
       ['matrix:ui', { kind: 'appConnectionStatus', appId }]
@@ -1256,5 +1258,14 @@ describe('Matrix UI preload assistant reach bridge (D2, #1220 & #1229)', () => {
     }
 
     expect(electron.invoke).not.toHaveBeenCalled()
+  })
+})
+
+it('carries the cloud assistant reply target alongside the composer transaction', async () => {
+  electron.invoke.mockClear()
+  const transactionId = 'atum-m-12345678-90ab-4cde-8f01-23456789abcd'
+  await bridge().sendAssistant('!room:test', 'answer', 'en', transactionId, '$question')
+  expect(electron.invoke).toHaveBeenCalledExactlyOnceWith('matrix:ui', {
+    kind: 'sendAssistant', roomId: '!room:test', body: 'answer', locale: 'en', transactionId, replyTo: '$question'
   })
 })

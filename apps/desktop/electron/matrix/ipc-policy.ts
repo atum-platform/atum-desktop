@@ -1,3 +1,4 @@
+import { parseAppPanelContextIntent } from '../../shared/app-panel-context'
 import { APP_UUID } from '../../shared/app-shortcuts'
 import { APP_VIEW_IPC } from '../../shared/app-view/ipc'
 import { ATUM_MAILBOXES } from '../../shared/atum-company'
@@ -969,6 +970,13 @@ export function parseMatrixCommand(value: unknown): MatrixCommand {
         botApiReply = { appId: rawAppId, sourceEventId: rawSourceEventId }
       }
 
+      // Three opaque strings, rebuilt here; anything else is no claim at all, and never a refused
+      // message. Only an ordinary top-level message may carry one.
+      const panelContext =
+        row.replyTo === undefined && row.threadRootId === undefined && !botApiReply && row.roomMention !== true
+          ? parseAppPanelContextIntent(row.panelContext)
+          : null
+
       return {
         kind: 'send',
         roomId: roomId(),
@@ -979,7 +987,8 @@ export function parseMatrixCommand(value: unknown): MatrixCommand {
         // `@channel`/`@all`: a request only; the SDK grants it in a company channel whose power allows it.
         ...(row.roomMention === true ? { roomMention: true } : {}),
         ...(transactionId === undefined ? {} : { transactionId }),
-        ...(botApiReply === undefined ? {} : { botApiReply })
+        ...(botApiReply === undefined ? {} : { botApiReply }),
+        ...(panelContext === null ? {} : { panelContext })
       }
     }
 

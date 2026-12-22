@@ -893,6 +893,35 @@ describe('Matrix boundary', () => {
     }
   })
 
+  it('rebuilds a panel page claim from its three opaque strings, and never refuses the message over it', () => {
+    const plain = { kind: 'send', roomId: '!r:test', body: 'hi' }
+
+    const panelContext = {
+      appId: '00000000-0000-4000-8000-0000000000a3', viewId: 'view-1', revision: '11111111-1111-4111-8111-11111111111a'
+    }
+
+    expect(parseMatrixCommand({ ...plain, panelContext })).toEqual({ ...plain, panelContext })
+    // The SDK's own field is main's to write: from the window it does not exist.
+    expect(
+      parseMatrixCommand({ ...plain, appPanelContext: { botUserId: '@bot:test', content: { v: 1 } }, 'io.atum.app_bot.panel_context': {} })
+    ).toEqual(plain)
+
+    for (const bad of [
+      null, 'view-1', [], {}, { ...panelContext, path: '/bao-cao' }, { ...panelContext, label: 'x' },
+      { ...panelContext, appId: 'report' }, { ...panelContext, viewId: '../x' }, { ...panelContext, revision: 7 },
+      { ...panelContext, revision: 'https://x.test/a' }
+    ]) {
+      expect(parseMatrixCommand({ ...plain, panelContext: bad })).toEqual(plain)
+    }
+
+    for (const more of [
+      { replyTo: '$m' }, { threadRootId: '$m' }, { roomMention: true, mentions: ['@a:test'] },
+      { botApiReply: { appId: panelContext.appId, sourceEventId: '$m' } }
+    ]) {
+      expect(parseMatrixCommand({ ...plain, ...more, panelContext })).toEqual({ ...plain, ...more })
+    }
+  })
+
   it('has no generic network, credential, filesystem, or script command', () => {
     for (const kind of [
       'fetch',

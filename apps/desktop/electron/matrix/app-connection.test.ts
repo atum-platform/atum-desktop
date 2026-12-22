@@ -369,6 +369,42 @@ describe('Matrix app connection lifetime', () => {
     app.dispose()
   })
 
+  it('binds a panel return through confirmation and rechecks at dispatch after the grant read', async () => {
+    let bound = true
+    let uri = ''
+    let dispatched = false
+    const app = createAppConnection({
+      resource: 'https://matrix.test',
+      active: () => true,
+      changed: vi.fn(),
+      openExternal: vi.fn(),
+      request: async (_slug, action, body, options) => {
+        if (action === 'connection') {
+          return { connection }
+        }
+        if (action === 'connect') {
+          uri = (body as { redirect_uri: string }).redirect_uri
+          return { authorize_url: `https://matrix.test/link/start?t=${ticket}&a=${attempt}`, initiation_id: initiationId }
+        }
+
+        bound = false
+        if (options?.current() === false) {
+          throw new Error('app_surface_cancelled')
+        }
+        dispatched = true
+      }
+    })
+    await app.begin('river', { panelFlowId: 'first', current: () => bound })
+    expect(app.snapshot().river).toMatchObject({ phase: 'waiting', panelFlowId: 'first' })
+    expect(await callback(`${uri}?code=${returnCode}&initiation_id=${initiationId}`)).toBe(200)
+    expect(app.snapshot().river).toMatchObject({ phase: 'confirm', panelFlowId: 'first' })
+    await app.confirm('river')
+    expect(bound).toBe(false)
+    expect(dispatched).toBe(false)
+    expect(app.snapshot().river).toMatchObject({ phase: 'failed', panelFlowId: 'first' })
+    app.dispose()
+  })
+
   it('projects cleanup only from GET connection after a disconnect', async () => {
     const requests: string[] = []
 
