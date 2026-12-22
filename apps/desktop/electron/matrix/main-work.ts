@@ -717,6 +717,7 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
   )
   let mcpTimer: ReturnType<typeof setTimeout> | undefined
   let heartbeatTimer: ReturnType<typeof setTimeout> | undefined
+  let floorLifetime = new AbortController()
   let floorRetryTimer: ReturnType<typeof setTimeout> | undefined
   let floorTimeoutRetry: { key: string; attempt: number } | undefined
   let sleeping = false
@@ -754,13 +755,20 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
     floorTimeoutRetry = undefined
   }
 
+  const cancelFloorReads = () => {
+    clearFloorRetryTimer()
+    floorRead = undefined
+    floorLifetime.abort()
+    floorLifetime = new AbortController()
+  }
+
   const stopT3Mcp = () => {
     void stopPeers()
     clearTimeout(mcpTimer)
     mcpTimer = undefined
     clearTimeout(heartbeatTimer)
     heartbeatTimer = undefined
-    clearFloorRetryTimer()
+    cancelFloorReads()
     clearAcknowledgedHeartbeat()
     modelDefaultWatch = undefined
     publicationSettled = undefined
@@ -1108,7 +1116,7 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
 
     // Direct loopback desktopBootstrapToken (Work 0.1.31+) or paired owner cookie (Work 0.1.30).
     if (sleeping || deps.online?.() === false || !running || !canAuthIncarnation(running) || !active || !scope || !deviceServiceId || !endpoint ||
-        workStopping || !host.enabled() || revokedDevices.has(deviceServiceId) ||
+        workStopping || signOutFence || !host.enabled() || revokedDevices.has(deviceServiceId) ||
         running.accountKey !== scope.accountKey || running.generation !== scope.generation) {return}
 
     const current = () => {
@@ -1953,17 +1961,24 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
         throw new Error('work_account_changed')
       }
 
-      const options = deviceOptions(endpoint, scope)
       const floor = operation === 'work_floor_read'
       const enrollment = floor ? deps.deviceEnrollmentEpoch() : undefined
 
+      const floorSignal = floor ? floorLifetime.signal : undefined
+      const options = deviceOptions(endpoint, scope, floor ? () =>
+        !floorSignal?.aborted && !deps.closing() && !workStopping && !signOutFence &&
+        enrollment === deps.deviceEnrollmentEpoch() && body.deviceServiceId === deps.deviceServiceId() &&
+        !revokedDevices.has(String(body.deviceServiceId)) : undefined)
+
       const reply = await deviceServiceCall({
         ...options,
+        floorSignal,
         negotiateWorkFloor: floor,
         ...(deps.companyWorkFetch ? { fetch: deps.companyWorkFetch } : {})
       })(operation, body)
 
       if (floor) {
+        floorSignal?.throwIfAborted()
         const active = deps.scope()
         const device = deps.deviceServiceId()
 
@@ -2166,7 +2181,12 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
     if (!bound || !device || !epoch || revokedDevices.has(device) || !deps.deviceServicesEndpoint()) {return}
     const key = JSON.stringify([bound.key, bound.generation, device, epoch])
 
+    if (workStopping || deps.closing() || signOutFence) {return}
+    if ((floorRead && floorRead.key !== key) || (floorTimeoutRetry && floorTimeoutRetry.key !== key)) {
+      cancelFloorReads()
+    }
     if (!afterRefusal && floorRead?.key === key) {return floorRead.done}
+    if (!afterRefusal && floorRetryTimer) {return}
 
     const current = () => {
       const active = account()
@@ -2200,8 +2220,10 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
           clearTimeout(floorRetryTimer)
           floorRetryTimer = setTimeout(() => {
             floorRetryTimer = undefined
-            if (!workStopping && !deps.closing()) {
-              void readPersonalFloor(true)
+            const active = account()
+            if (active?.key === bound.key && active.generation === bound.generation &&
+                device === deps.deviceServiceId() && epoch === deps.deviceEnrollmentEpoch()) {
+              void readPersonalFloor()
             }
           }, retryDelayMs).unref()
         } else {
@@ -2212,10 +2234,10 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
         return
       }
 
-      if (failedFloorKey === key) {return}
+      clearFloorRetryTimer()
+      if (failedFloorKey === key && error?.status !== 401 && error?.status !== 403 && error?.status !== 409) {return}
 
       failedFloorKey = key
-      clearFloorRetryTimer()
 
       const safeReasons = ['invalid_device_service_id', 'work_floor_read_invalid_reply',
         'work_floor_read_device_mismatch', 'work_floor_missing', 'device_not_registered', 'work_account_changed']
@@ -2505,6 +2527,19 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
       done: Promise.resolve()
     }
     signOutFence = fence
+    // The caller may await SSH teardown before retire(). Fence publication and
+    // invalidate native admission now, while the retiring identity is still known.
+    t3Mcp.stop()
+    cancelFloorReads()
+    const bound = lifecycle.boundAccount() ?? (scope && { key: scope.accountKey, root: rootFor(scope.accountKey) })
+    if (bound && existsSync(workSessionPaths(bound).work)) {
+      try {
+        forwardGrantsFor(bound).revokeAll()
+      } catch {
+        closeConnector()
+        deps.log('[atum-work] forward_grants_revoke_failed')
+      }
+    }
     fence.done = stopPeers(retireBearer).then(() => undefined)
 
     return fence.done
@@ -2600,6 +2635,7 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
         boundBefore &&
         (!currentScope || boundBefore.key !== currentScope.accountKey || boundBefore.generation !== currentScope.generation)
       ) {
+        cancelFloorReads()
         companyWorkTeammateClient.reset()
         void stopPeers()
         await companyWorkRuntime.retireAccount()
@@ -2661,6 +2697,7 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
         key: scope.accountKey, generation: scope.generation, root: rootFor(scope.accountKey)
       })
       companyWorkTeammateClient.reset()
+      cancelFloorReads()
       const revoke = Promise.all([
         stopPeers(),
         companyWorkRuntime.retireAccount(),

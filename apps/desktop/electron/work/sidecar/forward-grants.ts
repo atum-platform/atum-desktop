@@ -568,7 +568,7 @@ export class ForwardGrantsStore implements ForwardGrantsCustody {
       const graceUntil = graceUntilByClientId?.get(clientId)
 
       if (graceUntil !== undefined && Number.isFinite(graceUntil) && graceUntil > currentNow) {
-        const boundedExpiry = Math.min(grant.expiresAt, graceUntil)
+        const boundedExpiry = Math.min(grant.expiresAt, graceUntil, currentNow + FORWARD_GRANT_ROTATION_GRACE_MS)
 
         if (boundedExpiry !== grant.expiresAt) {
           this.grantsByClient.set(clientId, {

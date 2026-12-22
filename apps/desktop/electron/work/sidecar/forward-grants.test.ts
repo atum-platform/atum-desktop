@@ -280,7 +280,9 @@ describe('ForwardGrantsStore', () => {
 
     // Routine rotation keeps client-new at full expiry, bounds client-old to min(existing, now + grace), and drops unrelated.
     const graceUntil = now + FORWARD_GRANT_ROTATION_GRACE_MS
-    store.keepOnly(['client-new'], new Map([['client-old', graceUntil]]))
+    store.keepOnly(['client-new'], new Map([['client-old', now + DAY]]))
+    now += 1_000
+    store.keepOnly(['client-new'], new Map([['client-old', now + FORWARD_GRANT_ROTATION_GRACE_MS]]))
 
     expect(store.grants().map(g => ({ clientId: g.clientId, expiresAt: g.expiresAt }))).toEqual([
       { clientId: 'client-old', expiresAt: graceUntil },

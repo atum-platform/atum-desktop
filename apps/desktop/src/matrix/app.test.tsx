@@ -88,7 +88,7 @@ import { $matrixStoreHubRequest, $matrixStoreShelfRequest } from './store/top-up
 import { $companyBotProfile } from './team-space/company-bot-profile-sheet'
 import { clearCompanyBots } from './team-space/company-bot-store'
 import { $teamSpaceIntent, type TeamSpaceHandOff } from './team-space/intents'
-import { clearCompanyPrivateCos } from './team-space/private-cos-store'
+import { $companyPrivateCos, clearCompanyPrivateCos } from './team-space/private-cos-store'
 import { runMatrixCommand } from './text-document-actions'
 import * as voiceRecording from './voice-note/recording'
 
@@ -20799,6 +20799,19 @@ describe('Company AI honesty and Turn into task in a company channel', () => {
 
     return { companyBotProfile, emit, snapshot, view }
   }
+
+  it('withdraws and restores transcript access when the same bound private room changes availability', async () => {
+    const { view } = await openNamedPrivateCos()
+    const key = `@owner:test:OWNER\n${COMPANY}`
+    const ready = $companyPrivateCos.get()[key]!
+    expect(ready.availability).toBe('ready')
+    const bubble = () => view.container.querySelector('[data-matrix-message-id="$bot"]')
+    expect(bubble()).toBeTruthy()
+    act(() => $companyPrivateCos.setKey(key, { ...ready, availability: 'unavailable' }))
+    expect(bubble()).toBeNull()
+    act(() => $companyPrivateCos.setKey(key, ready))
+    expect(bubble()).toBeTruthy()
+  })
 
   it('names the private chat’s bot as its owner named it in the header, its messages and the sidebar, never the room’s old name', async () => {
     const { view } = await openNamedPrivateCos()

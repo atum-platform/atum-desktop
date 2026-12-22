@@ -47,6 +47,7 @@ export interface DeviceServicePlatformOptions {
   fetch?: typeof fetch
   /** Backoff before the single bounded retry when `work_floor_read` hits a transient `TimeoutError`. */
   floorTimeoutRetryDelayMs?: number
+  floorSignal?: AbortSignal
 }
 
 const WORK_FLOOR_TIMEOUT_RETRY_DELAY_MS = 1_000
@@ -65,8 +66,11 @@ export function deviceServiceCall(options: DeviceServicePlatformOptions) {
   const doFetch = options.fetch ?? fetch
 
   return async (operation: string, body: Record<string, unknown>): Promise<unknown> => {
-    const send = (bearer: string) =>
-      doFetch(options.endpoint, {
+    const signal = operation === 'work_floor_read' ? options.floorSignal : undefined
+    const send = (bearer: string) => {
+      signal?.throwIfAborted()
+
+      return doFetch(options.endpoint, {
         method: 'POST',
         redirect: 'error',
         headers: {
@@ -78,8 +82,9 @@ export function deviceServiceCall(options: DeviceServicePlatformOptions) {
             ? { 'x-atum-work-selection-effort': '2', 'x-atum-work-selection-device': '1' } : {})
         },
         body: JSON.stringify({ operation, ...body }),
-        signal: AbortSignal.timeout(20_000)
+        signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(20_000)]) : AbortSignal.timeout(20_000)
       })
+    }
 
     const sendWithFloorTimeoutRetry = async (bearer: string): Promise<Response> => {
       try {
@@ -92,13 +97,25 @@ export function deviceServiceCall(options: DeviceServicePlatformOptions) {
         const retryDelayMs = options.floorTimeoutRetryDelayMs ?? WORK_FLOOR_TIMEOUT_RETRY_DELAY_MS
 
         if (retryDelayMs > 0) {
-          await new Promise<void>(resolve => {
-            const timer = setTimeout(resolve, retryDelayMs)
+          signal?.throwIfAborted()
+          await new Promise<void>((resolve, reject) => {
+            const cancel = () => {
+              clearTimeout(timer)
+              reject(signal?.reason)
+            }
+            const timer = setTimeout(() => {
+              signal?.removeEventListener('abort', cancel)
+              resolve()
+            }, retryDelayMs)
             timer.unref?.()
+            signal?.addEventListener('abort', cancel, { once: true })
           })
         }
 
-        return await send(bearer)
+        // Recheck ownership and enrollment after the wait before reusing authorization.
+        signal?.throwIfAborted()
+
+        return send(await options.bearer())
       }
     }
 

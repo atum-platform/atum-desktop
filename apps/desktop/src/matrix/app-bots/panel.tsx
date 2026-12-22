@@ -79,7 +79,17 @@ export interface AppPanelHostChrome {
 /** What the person selected: an ordinary page, or an Account or Settings role page (signed only). */
 type PagePurpose = 'page' | 'manage'
 
-export function AppBotPanel({
+export function AppBotPanel(props: Parameters<typeof ScopedAppBotPanel>[0]) {
+  const { app, snapshot, botApiRoom } = props
+  const scope = JSON.stringify([
+    snapshot.identity?.userId, snapshot.identity?.deviceId, snapshot.petScope,
+    app.app_id, app.app_version_id, app.bot?.device_generation, botApiRoom
+  ])
+
+  return <ScopedAppBotPanel key={scope} {...props} />
+}
+
+function ScopedAppBotPanel({
   app,
   botApiRoom,
   chrome,
@@ -156,7 +166,8 @@ export function AppBotPanel({
   // must never wipe the rendered menu or flash an unavailable notice mid-chat.
   const transientRefresh =
     !botUnavailable &&
-    (snapshot.state !== 'ready' || snapshot.apps?.state === 'loading')
+    (snapshot.state === 'connecting' || snapshot.state === 'offline' ||
+      (snapshot.state === 'ready' && snapshot.apps?.state === 'loading'))
 
   const menuHeldDuringRefresh = holdsMenu.current && transientRefresh
   const effectiveReady = ready || menuHeldDuringRefresh
@@ -223,8 +234,8 @@ export function AppBotPanel({
   useEffect(() => {
     let live = true
 
-    if (!menuAllowed) {
-      // Only clear a held menu on an authoritative unlinked verdict (not a transient reload/reconnect).
+    if (botUnavailable || !menuAllowed) {
+      // Drop revoked routes without resetting the once-per-panel default-page decision.
       if (!transientRefresh) {
         setMenu(null)
         setPage(prev => ({ routeId: null, revision: prev.revision, fresh: false, purpose: 'page' }))
@@ -286,7 +297,7 @@ export function AppBotPanel({
       live = false
       window.clearTimeout(timeout)
     }
-  }, [app.app_id, app.app_version_id, attempt, bridge, hidden, menuAllowed, ready, transientRefresh])
+  }, [app.app_id, app.app_version_id, attempt, botUnavailable, bridge, hidden, menuAllowed, ready, transientRefresh])
 
   useEffect(() => {
     if (hidden || !effectiveReady) {

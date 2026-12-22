@@ -569,6 +569,30 @@ it('keeps a failed menu on its own Retry, which reads the menu again rather than
   expect(refresh).not.toHaveBeenCalled()
 })
 
+it('drops the held menu at account, app and pause boundaries even during a reconnect', async () => {
+  const panel = (shell: MatrixSnapshot, descriptor = app) => (
+    <I18nProvider configClient={null} initialLocale="en">
+      <AppBotPanel app={descriptor} botApiRoom={false} hidden={false} onBackToChat={back} snapshot={shell} />
+    </I18nProvider>
+  )
+  const reconnect = { ...snapshot, state: 'connecting' as const }
+  const view = render(panel(snapshot))
+  const held = () => screen.queryByRole('button', { name: 'Readings' })
+
+  await waitFor(() => expect(held()).toBeTruthy())
+  view.rerender(panel({ ...reconnect, identity: { userId: '@other:test', deviceId: 'SECOND' } }))
+  expect(held()).toBeNull()
+  view.rerender(panel(snapshot))
+  await waitFor(() => expect(held()).toBeTruthy())
+  view.rerender(panel(reconnect, { ...app, app_id: 'different' }))
+  expect(held()).toBeNull()
+  view.rerender(panel(snapshot))
+  await waitFor(() => expect(held()).toBeTruthy())
+  view.rerender(panel(snapshot, { ...app, bot: { ...app.bot!, state: 'paused' } }))
+  view.rerender(panel(reconnect))
+  expect(held()).toBeNull()
+})
+
 it('does not wipe a held menu to null or flash unavailable during transient ready or menuAllowed flickers', async () => {
   const renderWith = (shell: MatrixSnapshot, descriptor = app) => (
     <I18nProvider configClient={null} initialLocale="en">

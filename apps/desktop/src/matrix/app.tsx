@@ -10201,15 +10201,15 @@ function MatrixAccountView({
       }
     }
   }, [chatAccount, room, snapshot.destination, teamSpaceCompanyId, teamSpaceSelected])
-  const privateCosAccountPrefix = `${teamSpaceAccountKey(snapshot.identity)}\n`
-
-  const verifiedPrivateCosRoom = Boolean(
-    room &&
-      boundPrivateCosRooms &&
-      Object.entries($companyPrivateCos.get()).some(
-        ([key, state]) => key.startsWith(privateCosAccountPrefix) && companyPrivateCosRoom(state, [room])?.id === room.id
-      )
-  )
+  // The room ID can stay bound while the platform withdraws (or restores) access.
+  // Subscribe to the actual verdict, without waking the shell on unrelated loading ticks.
+  const privateCosKey = room?.companyPrivateCos
+    ? teamSpaceKey(teamSpaceAccountKey(snapshot.identity), room.companyPrivateCos.companyId)
+    : undefined
+  const privateCosAccess = useMemo(() => computed($companyPrivateCos, records =>
+    Boolean(room && privateCosKey && companyPrivateCosRoom(records[privateCosKey], [room]))
+  ), [privateCosKey, room])
+  const verifiedPrivateCosRoom = useStore(privateCosAccess)
 
   useEffect(() => {
     if (!lookPreview) {

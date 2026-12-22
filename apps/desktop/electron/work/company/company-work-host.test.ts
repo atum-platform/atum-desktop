@@ -693,9 +693,11 @@ describe('D1-host: Connector endpoints (/company-admission, /company-scope, /com
       const [open1, open2] = await Promise.all([open(), open()])
       expect(open1.status).toBe(200)
       expect(open2.status).toBe(200)
-      expect(await open1.json()).toEqual({
-        allowed: true, reservationId: 'cf111111-1111-4111-8111-a11111111111', grantGeneration: 1
-      })
+      // Separate HTTP connections can reach the mutex in either order. Require both exact replies.
+      const replies = await Promise.all([open1.json(), open2.json()])
+      expect(replies).toEqual(expect.arrayContaining([1, 2].map(grantGeneration => ({
+        allowed: true, reservationId: 'cf111111-1111-4111-8111-a11111111111', grantGeneration
+      }))))
       expect(maxConcurrentRunOpens).toBe(1)
       expect(runGrants.peekGrant(DESIGNATION_ID, 'run_cw_01')?.grantGeneration).toBe(2)
       const refresh = () => runGrants.reissueAfterSuperseded(DESIGNATION_ID, 'run_cw_01', 2)

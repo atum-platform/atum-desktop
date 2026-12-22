@@ -645,6 +645,55 @@ describe('createMatrixWork', () => {
     }
   })
 
+  it.each(['account', 'sign-out', 'enrollment'])('cancels the floor timeout retry after %s changes', async change => {
+    vi.useFakeTimers()
+    let generation = 1
+    let epoch = 1
+    const fetchFloor = vi.fn<typeof fetch>(async () => {throw new DOMException('timeout', 'TimeoutError')})
+    const { work } = build({
+      scope: () => ({ accountKey: 'a'.repeat(64), generation }),
+      deviceEnrollmentEpoch: () => epoch,
+      companyWorkFetch: fetchFloor
+    })
+
+    try {
+      const activating = work.activate()
+      await vi.advanceTimersByTimeAsync(100)
+      expect(fetchFloor).toHaveBeenCalledTimes(1)
+      if (change === 'sign-out') {work.beginSignOut()}
+      if (change === 'account') {generation++}
+      if (change === 'enrollment') {epoch++}
+      await vi.advanceTimersByTimeAsync(90_000)
+      await activating
+      expect(fetchFloor).toHaveBeenCalledTimes(1)
+    } finally {
+      vi.useRealTimers()
+      await work.quit()
+    }
+  })
+
+  it('surfaces a floor refusal on retry and cancels further backoff', async () => {
+    vi.useFakeTimers()
+    const fetchFloor = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(new Response(null, { status: 503 }))
+      .mockRejectedValueOnce(new DOMException('timeout', 'TimeoutError'))
+      .mockRejectedValueOnce(new DOMException('timeout', 'TimeoutError'))
+      .mockResolvedValue(new Response(null, { status: 403 }))
+    const { work, logs } = build({ companyWorkFetch: fetchFloor })
+    try {
+      await work.activate()
+      const activating = work.activate()
+      await vi.advanceTimersByTimeAsync(1_000)
+      await activating
+      await vi.advanceTimersByTimeAsync(90_000)
+      expect(fetchFloor).toHaveBeenCalledTimes(4)
+      expect(logs).toContain('[atum-work] floor_read_failed http_403')
+    } finally {
+      vi.useRealTimers()
+      await work.quit()
+    }
+  })
+
   it('applies bounded ±15% jitter and staggers MCP refresh against the heartbeat timer', () => {
     expect(WORK_TIMER_JITTER_RATIO).toBe(0.15)
     expect(WORK_MCP_STAGGER_OFFSET_MS).toBeGreaterThan(0)
@@ -1354,7 +1403,7 @@ describe('createMatrixWork', () => {
 
     let capturedForwardGrants: {
       registerClient(clientId: string): unknown
-      revokeAll(): number
+      readonly consentRevision: number
     } | undefined
     const refreshMcp = vi.spyOn(WorkT3McpPublication.prototype, 'refresh').mockImplementation(async target => {
       capturedForwardGrants = target.forwardGrants
@@ -1437,7 +1486,10 @@ describe('createMatrixWork', () => {
       })
 
       // Revoking immediately empties GET /native-consent and mode-0600 file.
-      capturedForwardGrants!.revokeAll()
+      capturedForwardGrants!.registerClient('previous-client')
+      work.beginSignOut()
+      expect(capturedForwardGrants!.consentRevision).toBe(2)
+      expect(JSON.parse(readFileSync(grantsFile!, 'utf8'))).toEqual([])
       const afterRevoke = await realFetch(consentUrl, {
         headers: { authorization: `Bearer ${connectorToken}` }
       })

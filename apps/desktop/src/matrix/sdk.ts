@@ -2519,7 +2519,7 @@ export async function startMatrixSdk(
       const preserved = retainedSelectedMessages.entries
         .filter(
           entry =>
-            !entry.message.pending &&
+            !entry.message.pending && !entry.message.failed &&
             !ignored.has(entry.message.sender) &&
             !entry.eventIds.some(eventId => redactedSet.has(eventId))
         )
@@ -3677,6 +3677,20 @@ export async function startMatrixSdk(
         activityContentChanged(timelineRoomId)
 
         return
+      }
+    }
+
+    // Backfill bypasses Room.handleRemoteEcho. A failed detached event left here
+    // would block later sends even though the timeline already proves delivery.
+    const deliveredId = event.getId()
+    if (detachedPendingEvents && room && !removed && event.status == null &&
+        event.getSender() === client.getUserId() && deliveredId?.startsWith('$')) {
+      const txn = event.getUnsigned()?.transaction_id
+      const pending = room.getPendingEvent(deliveredId) ??
+        (typeof txn === 'string' && txn ? room.getEventForTxnId(txn) : undefined)
+
+      if (pending && pending !== event) {
+        reconcileDeliveredPendingEvent(room, pending, deliveredId)
       }
     }
 
