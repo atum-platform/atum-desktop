@@ -171,11 +171,11 @@ describe('cloud assistant owner send IPC', () => {
     expect(f.human.queue.command).not.toHaveBeenCalled()
   })
 
-  it('retains local room preflight and exactly one local invocation', async () => {
+  it('refuses legacy local-only fallback under cloud-only with zero local invocation', async () => {
     const f = fixture({ cloud: false, hostReady: true })
-    await expect(f.send()).resolves.toMatchObject({ eventId: '$sent' })
-    expect(f.context.requireAssistantRoom).toHaveBeenCalled()
-    expect(f.context.runHermes).toHaveBeenCalledExactlyOnceWith({ roomId: '!luna:test', eventId: '$sent' }, 'en', undefined, undefined, expect.anything())
+    await expect(f.send()).rejects.toThrow('matrix_agent_unavailable')
+    expect(f.context.requireAssistantRoom).not.toHaveBeenCalled()
+    expect(f.context.runHermes).not.toHaveBeenCalled()
   })
 
   it('keeps a stood-down local agent fenced', async () => {

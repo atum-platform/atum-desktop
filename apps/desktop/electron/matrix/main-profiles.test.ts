@@ -124,8 +124,6 @@ describe('actual native own-profile binding', () => {
 
   it('uses the existing agent own session without requiring a Hermes process or lease', async () => {
     const f = fixture()
-    expect(f.runtime.executor).toBeUndefined()
-    expect(f.runtime.lease).toBeUndefined()
     const host = matrixMainProfileHost(f.source, target)!
     expect(host.identity).toEqual(f.identity)
     await host.command({ kind: 'profileRead' })

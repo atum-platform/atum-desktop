@@ -46,7 +46,6 @@ import {
   clearMatrixAccountChatGpt,
   clearMatrixHermesCredentials,
   ensureMatrixAtumInstructions,
-  executeMatrixHermes,
   matrixAccountCodexScope,
   matrixGoogleHermesEnvironment,
   type MatrixHermesConnection,
@@ -342,68 +341,6 @@ describe('main-owned Hermes process', () => {
 
     expect(mocks.spawn).toHaveBeenCalledTimes(2)
   })
-  it('terminates only the dedicated POSIX process group, including helpers left after parent exit', async () => {
-    if (process.platform === 'win32') {
-      return
-    }
-
-    const child = Object.assign(childFixture(), { pid: 87654321 })
-
-    const kill = vi.spyOn(process, 'kill').mockImplementation((pid, signal) => {
-      expect(pid).toBe(-87654321)
-
-      if (signal === 'SIGTERM') {
-        queueMicrotask(() => child.emit('exit', null, signal))
-      }
-
-      return true
-    })
-
-    await executeMatrixHermes(config, input(controller()))
-    expect(mocks.spawn.mock.calls[0][2].detached).toBe(true)
-    expect(kill).toHaveBeenCalledWith(-87654321, 'SIGTERM')
-    expect(kill).toHaveBeenCalledWith(-87654321, 'SIGKILL')
-    expect(child.kill).not.toHaveBeenCalled()
-  })
-  it("runs Hermes as the old app did: the person's environment and home, every toolset, one profile per account", async () => {
-    vi.stubEnv('OPENAI_API_KEY', 'the-owners-key')
-    vi.stubEnv('ATUM_FILESYSTEM_CAPABILITY_REQUIRED', '1')
-    vi.stubEnv('HERMES_TUI_TOOLSETS', 'terminal')
-    vi.stubEnv('HERMES_TUI_TOOL_PROGRESS', 'off')
-    vi.stubEnv('HERMES_HOME', '/elsewhere')
-    vi.stubEnv('PYTHONHOME', '/other/python')
-    const child = childFixture()
-    expect(matrixHermesHome(config, 'owner', 'executor')).not.toBe(matrixHermesHome(config, 'other', 'executor'))
-    expect(await executeMatrixHermes(config, input(controller()))).toEqual({ text: 'done', storedSession: 'saved' })
-    const [, args, options] = mocks.spawn.mock.calls[0]
-    expect(args.slice(0, 5)).toEqual(['-s', '-P', '-B', '-m', 'hermes_cli.main'])
-    // The person's own environment, home and working folder, as the old app's backend had.
-    expect(options.env.OPENAI_API_KEY).toBe('the-owners-key')
-    expect(options.env.HOME).toBe(process.env.HOME)
-    // Spawn and tools share the resolver's private workspace projection.
-    expect(options.cwd).toBe(matrixHermesWorkspace())
-    expect(options.env.TERMINAL_CWD).toBe(options.cwd)
-    expect(mocks.mkdir).toHaveBeenCalledWith(`${os.homedir()}/Atum/Workspace`, { mode: 0o700 })
-    // Hermes's own toolsets and the desktop backend (cron ticker, checkpoints); its .env loads.
-    expect(options.env.HERMES_TUI_TOOLSETS).toBeUndefined()
-    expect(options.env.HERMES_DESKTOP).toBe('1')
-    expect(options.env.HERMES_TUI_CHECKPOINTS).toBe('1')
-    // Tool starts stay visible to the resume decision whatever the person's shell says (turn-effects.ts).
-    expect(options.env.HERMES_TUI_TOOL_PROGRESS).toBe('all')
-    expect(options.env.PYTHON_DOTENV_DISABLED).toBeUndefined()
-    // This account's profile, the bundled runtime intact, and none of the app's private wiring.
-    expect(options.env.HERMES_HOME).toMatch(/^\/fixture\/profiles\/[a-f0-9]{64}$/)
-    expect(options.env.ATUM_FILESYSTEM_CAPABILITY_REQUIRED).toBeUndefined()
-    expect(options.env.PYTHONHOME).toBeUndefined()
-    expect(options.env.PYTHONNOUSERSITE).toBe('1')
-    expect(options.env.PYTHONSAFEPATH).toBe('1')
-    expect(options.env.HERMES_LAZY_INSTALL_TARGET).toMatch(
-      /^\/fixture\/profiles\/[a-f0-9]{64}\/desktop-runtime\/lazy-packages$/
-    )
-    expect(child.kill).toHaveBeenCalledWith('SIGTERM')
-    expect(mocks.close).toHaveBeenCalled()
-    vi.unstubAllEnvs()
-  })
   it('hands a spawned assistant the account sign-in home as its auth root, never as an inherited value', async () => {
     childFixture()
     vi.stubEnv('ATUM_ACCOUNT_AUTH_HOME', '/untrusted/inherited')
@@ -655,24 +592,6 @@ describe('main-owned Hermes process', () => {
       expect(tick(1).cron).toBe('0')
       expect(tick(2).cron).toBe('0')
     })
-    it('executes a turn without a ticker too', async () => {
-      childFixture()
-      await executeMatrixHermes(config, input(controller()))
-      expect(tick().cron).toBe('0')
-    })
-  })
-  it('starts in Workspace, an explicit project, or the home if the Atum parent is blocked', async () => {
-    expect(matrixHermesWorkspace({}, '/home/example')).toBe('/home/example/Atum/Workspace')
-    expect(matrixHermesWorkspace({ HERMES_DESKTOP_CWD: '/home/example/Projects' }, '/home/example')).toBe(
-      '/home/example/Projects'
-    )
-    expect(matrixHermesWorkspace({ HERMES_DESKTOP_CWD: 'relative/path' }, '/home/example')).toBe(
-      '/home/example/Atum/Workspace'
-    )
-    mocks.lstat.mockImplementationOnce(() => ({ isDirectory: () => false, isSymbolicLink: () => false }))
-    childFixture()
-    await executeMatrixHermes(config, input(controller()))
-    expect(mocks.spawn.mock.calls.at(-1)![2].cwd).toBe(os.homedir())
   })
   it("gives a packaged build's Hermes the bundled browser and shared sign-ins, per profile", () => {
     const bundled = {
@@ -717,35 +636,6 @@ describe('main-owned Hermes process', () => {
     // Where sign-ins are shared is the launch's to decide, never the shell's (0.18.4): with no
     // bundled pin, Hermes's own default.
     expect(plain.HERMES_SHARED_AUTH_DIR).toBeUndefined()
-  })
-  it('aborts a starting runtime without ever dispatching a turn', async () => {
-    const child = childFixture()
-    mocks.ready.mockImplementation(
-      () => new Promise((_resolve, reject) => child.once('exit', () => reject(new Error('stopped'))))
-    )
-    const abort = controller()
-    const pending = executeMatrixHermes(config, input(abort))
-    abort.abort()
-    await expect(pending).rejects.toThrow('stopped')
-    expect(mocks.turn).not.toHaveBeenCalled()
-    expect(child.kill).toHaveBeenCalledWith('SIGTERM')
-  })
-  it('escalates only its own unresponsive child and waits for exit', async () => {
-    vi.useFakeTimers()
-    const child = childFixture(false)
-    const pending = executeMatrixHermes(config, input(controller()))
-    await vi.advanceTimersByTimeAsync(0)
-    expect(child.kill).toHaveBeenCalledWith('SIGTERM')
-    await vi.advanceTimersByTimeAsync(2000)
-    await pending
-    expect(child.kill).toHaveBeenCalledWith('SIGKILL')
-  })
-  it('missing explicit configuration never spawns a fallback runtime', async () => {
-    mocks.read.mockImplementation(() => {
-      throw new Error('missing profile')
-    })
-    await expect(executeMatrixHermes(config, input(controller()))).rejects.toThrow('missing profile')
-    expect(mocks.spawn).not.toHaveBeenCalled()
   })
 })
 

@@ -4,7 +4,6 @@ import type { MatrixRoom, MatrixSnapshot } from '../../shared/matrix'
 import { MATRIX_ASSISTANT_ROOM_TYPE } from '../../shared/matrix-assistant-room'
 
 import { matrixFirstRunNamingContext, matrixFirstRunNamingForIncoming, matrixFirstRunNamingNote } from './first-run-naming'
-import { MATRIX_TURN_CONTEXT_MAX, matrixTurnPrompt } from './local-turn'
 
 const owner = { userId: '@minh:test', deviceId: 'MAC' }
 const atum = { userId: '@atum:test', deviceId: 'ATUM' }
@@ -72,7 +71,7 @@ describe('the note the assistant gets with the first words that answer its welco
     expect(note).toContain('ask for another')
     expect(note).toContain('about something else, just help')
     expect(note).toContain('do not mention this note')
-    expect(note.length).toBeLessThan(MATRIX_TURN_CONTEXT_MAX)
+    expect(note.length).toBeLessThan(1500)
   })
 
   it('carries the name on one line it cannot break out of, however odd', () => {
@@ -87,13 +86,6 @@ describe('the note the assistant gets with the first words that answer its welco
     expect(note.length).toBeLessThan(1500)
     // A name that is nothing usable falls back to the product name, never to an empty quote.
     expect(matrixFirstRunNamingNote('  \n ')).toContain('“Atum”')
-  })
-
-  it('reaches the assistant after the person’s words, and only there', () => {
-    const note = matrixFirstRunNamingNote('Atum Bot')
-
-    expect(matrixTurnPrompt({ text: 'Bông', context: note })).toBe(`Bông\n\n${note}`)
-    expect(matrixTurnPrompt({ text: 'Bông' })).toBe('Bông')
   })
 })
 

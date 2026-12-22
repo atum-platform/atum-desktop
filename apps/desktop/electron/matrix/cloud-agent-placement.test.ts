@@ -1,8 +1,6 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import path from 'node:path'
+import { readFileSync } from 'node:fs'
 
-import { afterEach, describe, expect, it } from 'vitest'
+import { describe, expect, it } from 'vitest'
 
 import type { MatrixExecutionPolicyView } from '../../shared/execution-policy'
 
@@ -19,7 +17,6 @@ import {
   matrixPlacedCloudOnly,
   matrixRosterAgentAnswersInCloud
 } from './cloud-agent-placement'
-import { applyMatrixJobsHold, MatrixCronHolds } from './cron-hold'
 
 const pack = new URL('../../shared/execution-policy/fixtures/execution-policy/v1/fixtures/', import.meta.url)
 const fixture = <T>(name: string): T => JSON.parse(readFileSync(new URL(name, pack), 'utf8'))
@@ -259,77 +256,6 @@ describe("an agent's scheduled work follows the placement, not the roster's answ
   })
 })
 
-describe("the ticker's hold follows the lease, with no restart that would hand the term back", () => {
-  const roots: string[] = []
-
-  afterEach(() => {
-    for (const root of roots.splice(0)) {
-      rmSync(root, { recursive: true, force: true })
-    }
-  })
-
-  function ticker() {
-    const root = mkdtempSync(path.join(tmpdir(), 'atum-jobs-hold-'))
-    roots.push(root)
-    const holds = new MatrixCronHolds(path.join(root, 'cron-holds'))
-
-    return {
-      holds,
-      /** One reconcile of a cloud-route agent at a lease state; whether its ticker is held after it. */
-      cloud: (view: MatrixExecutionPolicyView | undefined, leaseState: string | undefined) => {
-        const may = applyMatrixJobsHold(
-          holds,
-          'agent:raymond',
-          matrixAgentJobsPlan({ cloudRoute: true, role: role(view, leaseState), runsJobsHere: true })
-        )
-
-        return { held: holds.held('agent:raymond'), may }
-      }
-    }
-  }
-
-  it('holds a standby Mac, lifts the hold the moment this Mac holds the term, and holds again when it hands it back', () => {
-    const f = ticker()
-
-    expect(f.cloud(raymond, 'acquiring')).toEqual({ held: true, may: true })
-    expect(f.cloud(raymond, 'elsewhere')).toEqual({ held: true, may: true })
-    expect(f.cloud(raymond, 'held')).toEqual({ held: false, may: true })
-    expect(f.cloud(raymond, 'held')).toEqual({ held: false, may: true })
-    // The higher-priority destination is taking over: nothing new is dispatched from here on.
-    expect(f.cloud(raymond, 'yielding')).toEqual({ held: true, may: true })
-    expect(f.cloud(raymond, 'elsewhere')).toEqual({ held: true, may: true })
-  })
-
-  it('holds an agent no policy keeps on this Mac, and lifts the hold once it is a plain local agent again', () => {
-    const f = ticker()
-
-    expect(f.cloud(undefined, 'held')).toEqual({ held: true, may: true })
-
-    // The off switch ran: back to a local agent, its jobs run wherever matrix-run-jobs says.
-    applyMatrixJobsHold(
-      f.holds,
-      'agent:raymond',
-      matrixAgentJobsPlan({ cloudRoute: false, role: undefined, runsJobsHere: true })
-    )
-    expect(f.holds.held('agent:raymond')).toBe(false)
-  })
-
-  it('refuses to launch a ticker when a hold the plan needs cannot be written', () => {
-    const root = mkdtempSync(path.join(tmpdir(), 'atum-jobs-hold-'))
-    roots.push(root)
-    // A file where the markers' folder should be: nothing can be written there.
-    const blocked = new MatrixCronHolds(path.join(root, 'not-a-folder', 'cron-holds'))
-    writeFileSync(path.join(root, 'not-a-folder'), '')
-
-    expect(
-      applyMatrixJobsHold(
-        blocked,
-        'agent:raymond',
-        matrixAgentJobsPlan({ cloudRoute: true, role: role(raymond, 'elsewhere'), runsJobsHere: true })
-      )
-    ).toBe(false)
-  })
-})
 
 
 describe('cloud runtime roster routing', () => {

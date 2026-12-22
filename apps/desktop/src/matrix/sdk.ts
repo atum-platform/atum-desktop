@@ -223,7 +223,6 @@ import { matrixFounderChat } from './founder/sdk-founder-chat'
 import { matrixGoogleFencePublisher, observeMatrixGoogleFence } from './google-fence'
 import { readGroupRecent } from './group-recent'
 import { readGroupSettled } from './group-settled'
-import { watchMatrixGroupTurns } from './group-turns'
 import { changeIgnoredUser, ignoredInvitation, matrixInvitationSender } from './ignore'
 import { matrixInvitePrivacy } from './invite-privacy'
 import { scanMatrixInvocations, watchMatrixInvocations } from './invocation-listener'
@@ -1350,8 +1349,6 @@ export async function startMatrixSdk(
 
   const earlierConversations = watchEarlierConversations(client, offerInvocation)
   const listener = watchMatrixInvocations(client, offerInvocation)
-  // An agent host's groups (armed by main on agent hosts only): the owner's own mentions.
-  const groupTurns = watchMatrixGroupTurns(client, offerInvocation)
   const agentTasks = watchAgentTasks(client, offerInvocation)
   const roomPolicy = matrixRoomPolicy(client, () => !stopped && state === 'ready')
   const stopGoogleFence = observeMatrixGoogleFence(client, offerGoogleFence)
@@ -5331,7 +5328,6 @@ export async function startMatrixSdk(
         return sendAgentTaskEvent(client, command, () => !stopped && state === 'ready')
 
       case 'watchGroupTurns':
-        groupTurns.set(command.watch)
         earlierConversations.set(command.watch)
 
         return null
@@ -9079,7 +9075,6 @@ export async function startMatrixSdk(
       ownerRecovery.stop()
       earlierConversations.stop()
       listener.stop()
-      groupTurns.stop()
       agentTasks.stop()
       notifications.stop()
       receipts.stop()

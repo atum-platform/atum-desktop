@@ -11,7 +11,7 @@ interface MatrixRuntimeDrainTarget {
   operation: boolean
   invocation?: { abort: AbortController; roomId?: string; pending: Promise<unknown> }
   lease?: { drain(): boolean; release(): Promise<void> }
-  listener: { drainAndStop(reason: 'cancelled' | 'unavailable'): void }
+  listener?: { drainAndStop(reason: 'cancelled' | 'unavailable'): void }
 }
 
 export const MATRIX_RUNTIME_DRAIN_TIMEOUT_MS = 15_000
@@ -39,7 +39,7 @@ export function drainMatrixRuntimes(
     }
 
     try {
-      agent.listener.drainAndStop(options.reason)
+      agent.listener?.drainAndStop(options.reason)
     } catch {
       // One malformed/retired runtime must not prevent every other agent from draining.
     }

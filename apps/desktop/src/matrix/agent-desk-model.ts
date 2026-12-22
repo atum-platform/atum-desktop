@@ -10,8 +10,6 @@ import type { MatrixReachMac } from '../../shared/matrix-agent-sources'
 import { matrixProgressLineText } from '../../shared/matrix-status-line-copy'
 import { matrixWorkingLine } from '../../shared/matrix-transient-lines'
 
-import { matrixAgentTyping } from './local-turns'
-
 /**
  * The agent's desk (plan "The agent's side panel, rebuilt for cloud-only", slice P1): what the
  * side panel's own tab says about the agent of this chat, read only from what the window already
@@ -131,13 +129,7 @@ export function matrixAgentDeskNow(input: MatrixAgentDeskNowInput): MatrixAgentD
   const working =
     Boolean(input.stopTarget) ||
     Boolean(line) ||
-    matrixAgentTyping({
-      roomId: input.roomId,
-      agentId: input.agentId,
-      typing: input.typing,
-      turns: input.turns,
-      running: input.running
-    })
+    Boolean(input.running || (input.agentId && input.typing?.includes(input.agentId)))
 
   const since = workingSince(input, line)
 
