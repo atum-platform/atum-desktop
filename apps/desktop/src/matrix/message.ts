@@ -34,6 +34,7 @@ import { matrixDecryptionReason } from '../../shared/matrix-decryption-reason'
 import { matrixInterimMarker } from '../../shared/matrix-interim-marker'
 import { parseMatrixPetReply } from '../../shared/matrix-pet-intent'
 import { matrixProgressMarker, matrixProgressPresentation } from '../../shared/matrix-progress-marker'
+import { matrixServedDevice } from '../../shared/matrix-served'
 import { matrixGoogleRouteSwitch, matrixSubscriptionFallback } from '../../shared/matrix-subscription-fallback'
 import { MATRIX_TRANSIENT_REDACTION_REASON } from '../../shared/matrix-transient-lines'
 import { MATRIX_CRON_KEY, matrixTurnMarker } from '../../shared/matrix-turn'
@@ -907,6 +908,22 @@ export function matrixMessage(
 
   // The agent's fallback notice (agent-turns/1.7): it marks the answer it replies to, never shown itself.
   const subscriptionFallback = !failed && !own ? matrixSubscriptionFallback(original) : undefined
+
+  // Only a final answer as it was first sent, that the server holds: never an echo, edit, forward, progress or remark.
+  const servedOn =
+    !failed && !own && turn && resultFor?.startsWith('$') && resultFor.length > 1 &&
+    relation && Object.keys(relation).length === 1 && record(relation['m.in_reply_to']) &&
+    Object.keys(record(relation['m.in_reply_to']) ?? {}).length === 1 &&
+    original.msgtype === 'm.text' && typeof original.body === 'string' && original.body.trim() &&
+    original['m.new_content'] === undefined &&
+    Object.keys(original).every(key => !key.startsWith('io.atum.') ||
+      ['io.atum.served', 'io.atum.turn', 'io.atum.provenance', 'io.atum.pet'].includes(key)) &&
+    eventType === EventType.RoomMessage && event.status === null && id.startsWith('$') && !edited &&
+    !event.replacingEvent() && !progress && !interim && !companyClaimed && !botApiClaimed &&
+    original[MATRIX_FORWARDED_KEY] === undefined
+      ? matrixServedDevice(original)
+      : undefined
+
   // The once-per-conversation Google switch line (S2): drawn as one quiet line, not a bubble.
   const googleSwitch = !failed && !own && !subscriptionFallback ? matrixGoogleRouteSwitch(original) : undefined
   // Structured Work consent prompt (`work_consent_required`): surfaced only in owner-private assistant DMs.
@@ -959,6 +976,7 @@ export function matrixMessage(
     ...(interim ? { interim: true as const } : {}),
     ...(company ? { company: { ...company.identity, revisedAt: editedAt ?? event.getTs() } } : {}),
     ...(subscriptionFallback ? { subscriptionFallback } : {}),
+    ...(servedOn ? { servedOn } : {}),
     ...(googleSwitch ? { googleSwitch } : {}),
     ...(workConsentRequired ? { workConsentRequired } : {}),
     ...(!failed && original[MATRIX_FORWARDED_KEY] === true ? { forwarded: true as const } : {}),

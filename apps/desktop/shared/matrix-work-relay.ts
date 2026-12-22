@@ -91,6 +91,8 @@ export interface WorkRelayMachine {
   models?: readonly string[]
   /** This is the Mac the window runs on (main compares the fact's id with its own device service id). */
   thisMac?: true
+  /** Its place in the owner's saved Mac order, from 1. Absent when it has none or the order could not be read. */
+  priorityRank?: number
 }
 
 /** The kind of Mac a model name names; an unknown name reads as a desktop, T3's generic machine. */

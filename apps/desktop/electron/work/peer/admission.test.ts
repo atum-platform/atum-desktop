@@ -1,8 +1,12 @@
 import { generateKeyPairSync, randomUUID, sign } from 'node:crypto'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 
 import { describe, expect, it, vi } from 'vitest'
 
 import { PeerAdmission, type PeerBinding } from './admission'
+import { PeerReplayLedger } from './replay'
 
 const origin = 'https://api.atumplatform.com'
 const local = { owner: randomUUID(), deviceServiceId: randomUUID(), enrollmentEpoch: 2, routeEpoch: 3, environmentId: randomUUID() }
@@ -30,12 +34,72 @@ function setup() {
   const state: { binding?: PeerBinding; time: number } = { binding: local, time: issued * 1000 }
   const request = vi.fn<typeof fetch>(async () => Response.json({ keys: [jwk] }))
   const admission = new PeerAdmission(origin, () => state.binding, request, () => state.time)
-  const check = (token: string) => admission.verify(token, local.environmentId)
+  const verify = (token: string) => admission.verify(token, local.environmentId)
+  const check = async (token: string) => (await verify(token))?.callerDeviceId
 
-  return { state, request, check, admission }
+  return { state, request, check, verify, admission }
 }
 
 describe('desktop peer admission', () => {
+  it('hands on everything the platform signed about both ends, not just a caller ID', async () => {
+    const { verify } = setup()
+    const jti = randomUUID()
+
+    expect(await verify(jwt({ jti }))).toEqual({
+      owner: local.owner, callerKind: 'desktop', callerDeviceId: caller.id, callerEnrollmentEpoch: 4,
+      targetDeviceId: local.deviceServiceId, targetEnrollmentEpoch: 2, targetRouteEpoch: 3,
+      targetEnvironmentId: local.environmentId, assertionId: jti, expiresAt: (issued + 90) * 1000
+    })
+  })
+
+  it('keeps a phone a phone and refuses a caller kind its own epoch contradicts', async () => {
+    const { verify } = setup()
+
+    expect(await verify(jwt({ caller: { id: caller.id, epoch: 0, kind: 'mobile' } }))).toMatchObject({
+      callerKind: 'mobile', callerEnrollmentEpoch: 0
+    })
+    // `/1` assertions name no kind.
+    expect(await verify(jwt({ caller: { id: caller.id, epoch: 0 } }))).toMatchObject({ callerKind: 'mobile' })
+    expect(await verify(jwt({ caller: { ...caller, kind: 'desktop' } }))).toMatchObject({ callerKind: 'desktop' })
+    expect(await verify(jwt({ caller: { id: caller.id, epoch: 0, kind: 'desktop' } }))).toBeUndefined()
+    expect(await verify(jwt({ caller: { ...caller, kind: 'mobile' } }))).toBeUndefined()
+    expect(await verify(jwt({ caller: { ...caller, kind: 'tablet' } }))).toBeUndefined()
+    expect(await verify(jwt({ jti: 'not-a-uuid' }))).toBeUndefined()
+  })
+
+  it('refuses a spent assertion after the app restarts, and admits nothing while the ledger is unreadable', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'peer-replay-'))
+    const file = join(dir, 'peer-assertions.json')
+    let time = issued * 1000
+    const request = vi.fn<typeof fetch>(async () => Response.json({ keys: [jwk] }))
+
+    const start = () => {
+      const admission = new PeerAdmission(origin, () => local, request, () => time, new PeerReplayLedger(file))
+
+      return async (token: string) => (await admission.verify(token, local.environmentId))?.callerDeviceId
+    }
+
+    try {
+      const token = jwt()
+      expect(await start()(token)).toBe(caller.id)
+      expect(await start()(token)).toBeUndefined()
+      expect(await start()(jwt())).toBe(caller.id)
+
+      writeFileSync(file, 'not json')
+      const check = start()
+      expect(await check(jwt())).toBeUndefined()
+      time += 110_000
+      expect(await check(jwt({ iat: issued + 110, exp: issued + 200 }))).toBe(caller.id)
+
+      // An ID that cannot be stored is not spent once, so it is not admitted at all.
+      rmSync(file)
+      mkdirSync(file)
+      expect(await check(jwt({ iat: issued + 110, exp: issued + 200 }))).toBeUndefined()
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
   it('pins the key endpoint, coalesces concurrent lookups, checks signatures and consumes each jti once', async () => {
     const { request, check } = setup()
     const token = jwt()

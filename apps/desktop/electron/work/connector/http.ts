@@ -1,6 +1,7 @@
 import { createHmac, timingSafeEqual } from 'node:crypto'
 import { createServer, type Server } from 'node:http'
 
+import { PeerCheckRequestSchema, type PeerCheckResult, type PeerSessionBinding } from '../peer/binding'
 import type { ForwardGrant } from '../sidecar/forward-grants'
 
 import type { Caller } from './contract'
@@ -14,7 +15,9 @@ export class ConnectorHttp {
     private readonly secret: string,
     private readonly shellMcp?: ShellMcpOptions,
     private readonly nativeConsent?: () => readonly ForwardGrant[],
-    private readonly verifyPeer?: (assertion: string, environmentId: string) => Promise<string | undefined>
+    private readonly verifyPeer?: (assertion: string, environmentId: string) => Promise<PeerSessionBinding | undefined>,
+    /** Asks the platform whether one kept binding is still good, on this Mac's own authority. */
+    private readonly checkPeer?: (binding: PeerSessionBinding) => Promise<PeerCheckResult>
   ) {}
   async start(): Promise<string> {
     const mac = (message: string) => createHmac('sha256', this.secret).update(message).digest('base64url')
@@ -53,9 +56,10 @@ export class ConnectorHttp {
 
       const isNativeConsent = req.method === 'GET' && req.url === '/native-consent'
       const isPeer = req.method === 'POST' && req.url === '/desktop-peer/verify' && this.verifyPeer
+      const isPeerCheck = req.method === 'POST' && req.url === '/desktop-peer/check' && this.checkPeer
       const isAsk = req.method === 'POST' && req.url === '/ask'
 
-      if (req.headers.origin || (!mcpPath && !isPeer && !isAsk && !isNativeConsent)) {
+      if (req.headers.origin || (!mcpPath && !isPeer && !isPeerCheck && !isAsk && !isNativeConsent)) {
         reply(404, { error: 'unavailable' })
 
         return
@@ -105,17 +109,49 @@ export class ConnectorHttp {
         if (isPeer) {
           const { assertion, environmentId } = JSON.parse(body)
 
-          const callerDeviceServiceId = typeof assertion === 'string' && typeof environmentId === 'string'
+          const binding = typeof assertion === 'string' && typeof environmentId === 'string'
             ? await isPeer(assertion, environmentId) : undefined
 
-          if (callerDeviceServiceId) {
-            reply(200, { ok: true, callerDeviceServiceId })
+          if (binding) {
+            reply(200, {
+              ok: true,
+              // All an older Work reads.
+              callerDeviceServiceId: binding.callerDeviceId,
+              ...binding,
+              // The platform finds a phone's account session by this assertion, and says no more about it.
+              ...(binding.callerKind === 'mobile' ? { mobileSessionRef: binding.assertionId } : {})
+            })
           } else {
             reply(401, { error: 'unauthorized' })
           }
 
           return
         }
+
+        if (isPeerCheck) {
+          const asked = PeerCheckRequestSchema.safeParse(JSON.parse(body))
+
+          if (!asked.success) {
+            reply(400, { error: 'invalid_request' })
+
+            return
+          }
+
+          const { binding } = asked.data
+          const { assertionId } = binding
+          const result = await isPeerCheck(binding).catch((): PeerCheckResult => 'unavailable')
+
+          if (result === 'active') {
+            reply(200, { ok: true, status: 'current', assertionId })
+          } else if (result === 'unavailable') {
+            reply(503, { ok: false, status: 'unavailable', assertionId })
+          } else {
+            reply(200, { ok: false, status: 'revoked', reason: result.revoked, assertionId })
+          }
+
+          return
+        }
+
         const value = JSON.parse(body) as { caller?: Caller; question?: unknown; admission?: unknown }
         const caller = value.caller
 

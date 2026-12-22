@@ -24,6 +24,7 @@ import type {
   WorkSurfaceModeSnapshot
 } from "../../shared/matrix-work"
 import { MATRIX_WORK_IPC, type MatrixWorkProjection, type WorkHostSettingsTarget, type WorkSettingsTripEnded } from '../../shared/matrix-work'
+import type { WorkOwnerMacsResult } from '../../shared/matrix-work-priority'
 import type { WorkRelayPlan } from '../../shared/matrix-work-relay'
 import { startupFailureCause, waitForWorkResumeOwner } from '../atum-staged-swap/first-launch'
 import type { StagedWorkUpdate } from '../atum-staged-swap/state'
@@ -46,13 +47,20 @@ import {
   resolveCompanyWorkDesignationTarget,
   type SystemPolicySnapshot
 } from '../work/company'
+import { readPersonalWorkFloor } from '../work/company/personal-floor'
 import { admitConnector } from '../work/connector/admission'
 import { ConnectorHttp } from '../work/connector/http'
 import { matrixConnector, type OwnerSdkHost } from '../work/connector/matrix'
 import { ConnectorService } from '../work/connector/service'
 import type { ShellMcpOptions } from '../work/connector/shell-mcp'
 import { PeerAdmission } from '../work/peer/admission'
+import type { PeerCheckResult, PeerRevokedReason, PeerSessionBinding } from '../work/peer/binding'
 import { PeerHost } from '../work/peer/host'
+import { checkPeerBinding, readPeers } from '../work/peer/platform'
+import { withPeerPriority } from '../work/peer/priority'
+import { createPeerProver } from '../work/peer/proof'
+import { PeerReplayLedger } from '../work/peer/replay'
+import { PeerRevocations, peerRevocationSender } from '../work/peer/revocations'
 import { WorkPeerRuntime } from '../work/peer/runtime'
 import { ProviderUpdateCoordinator } from '../work/provider-updates/coordinator'
 import { createProviderUpdateWire } from '../work/provider-updates/wire'
@@ -78,6 +86,7 @@ import {
 import { readAccountConnections } from '../work/surface/account-connections'
 import { projectLocalPlanStates, setupWorkLocalPlan } from '../work/surface/local-plans'
 import { watchWorkModelDefault } from '../work/surface/model-default'
+import { readOwnerMacs } from '../work/surface/owner-macs'
 import { pickPublishedWorkSubscription, projectPlanCapabilities, projectPlanLabels } from '../work/surface/plan-capabilities'
 import type { WorkLivenessState } from '../work/surface/plan-contract'
 import { type PlanCapabilities, WorkPlanFacts } from '../work/surface/plan-facts'
@@ -91,6 +100,7 @@ import {
   readWorkProviders
 } from '../work/surface/provider-config'
 import { createOwnerRelay, type WorkRelaySharedBootstrapResult } from '../work/surface/relay'
+import { RelayPriority } from '../work/surface/relay-priority'
 
 import type { DeviceSigner } from './device/device-key'
 import { matrixWindowVibrancy } from './window'
@@ -175,6 +185,8 @@ export interface MatrixWorkDeps {
   deviceEnrollmentEpoch(): number | undefined
   /** The local enrollment ID remains readable after its state is set to revoked. */
   localDeviceServiceId(): string | undefined
+  /** The owner's active enrolled Macs by device service id, from the account's own device registry. */
+  ownerMacs?(): Promise<Readonly<Record<string, { displayName: string; thisMac: boolean }>>>
   /** Mac identity signer (`DeviceSigner`) for RD-7 HostStatement & ProjectAttestation signing. */
   deviceSigner?(): DeviceSigner | null
   /** Feature flag override for Company Work host (defaults to `ATUM_COMPANY_WORK_ENABLED`, strictly OFF by default). */
@@ -445,6 +457,9 @@ export function readShippedPin(resources: string): PinRef {
   return { version: '0.0.0', resources }
 }
 
+/** A peer's action waits on this answer, so it fails closed well before the ordinary 20 s request limit. */
+const PEER_CHECK_TIMEOUT_MS = 5_000
+
 export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
   const deliverables = new WorkDeliverableHost(deps.deliverables, deps.eligiblePlanAgents)
 
@@ -547,6 +562,44 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
     return store
   }
 
+  const peerRevocationJournals = new Map<string, PeerRevocations>()
+
+  const peerRevocationsFor = (bound: { root: string }): PeerRevocations | undefined => {
+    const { work } = workSessionPaths(bound)
+
+    if (!existsSync(work)) {return undefined}
+    let journal = peerRevocationJournals.get(work)
+
+    if (!journal) {
+      journal = new PeerRevocations(join(work, 'peer-revocations.json'), Date.now, deps.log)
+      peerRevocationJournals.set(work, journal)
+    }
+
+    return journal
+  }
+
+  /** Tells the running Work child about peer access that ended. What it cannot confirm stays owed for the next one. */
+  const flushPeerRevocations = async (bound: { key: string; root: string }): Promise<void> => {
+    const journal = peerRevocationsFor(bound)
+    const running = host.current()
+    const secret = activeConnectorToken
+
+    if (!journal?.owed().length || !running || !secret || running.accountKey !== bound.key) {return}
+    await journal.flush(peerRevocationSender(running.origin, secret))
+  }
+
+  /**
+   * This Mac stopped being a target its peers may use. Ends peer sessions only: the same Mac's MCP credentials keep
+   * their own custody (`ForwardGrantsStore`) and their own rotation grace. Sleep, quit and outages never come here.
+   */
+  const endPeerAccess = async (
+    bound: { key: string; root: string } | null | undefined, reason: PeerRevokedReason
+  ): Promise<void> => {
+    if (!bound) {return}
+    peerRevocationsFor(bound)?.revokeAll(reason)
+    await flushPeerRevocations(bound)
+  }
+
   const closeConnector = () => {
     void stopPeers()
     connectorLifetime?.abort()
@@ -614,6 +667,15 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
           const caller = await verifier?.admission.verify(assertion, environmentId)
 
           return current() ? caller : undefined
+        },
+        async binding => {
+          const session = peerSession
+
+          if (!current() || !session?.current()) {return 'unavailable'}
+          const result = await session.check(binding)
+
+          // An answer for an account or child that has since gone says nothing about this one.
+          return current() && session.current() ? result : 'unavailable'
         }
       )
       let endpoint: string
@@ -967,6 +1029,7 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
       const device = deps.deviceServiceId()
       if (!bound || !device) {return}
       companyWorkRuntime.observePersonalFloorRefusal(minimumAcceptanceEpoch, currentRouteEpochFor(bound, device))
+      void endPeerAccess(bound, 'company_restricted')
       stopT3Mcp()
       modelKeys.forget()
       closeConnector()
@@ -1006,6 +1069,56 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
   })
 
   const deviceCall = (...args: Parameters<typeof deviceOptions>) => deviceServiceCall(deviceOptions(...args))
+
+  /** Account settings, not this Mac's custody: they work with Work off and never report on this Mac's floor. */
+  const ownerCall = () => {
+    const scope = deps.scope()
+    const endpoint = deps.deviceServicesEndpoint()
+
+    return scope && endpoint && !deps.closing()
+      ? deviceServiceCall({ ...deviceOptions(endpoint, scope), negotiateWorkFloor: false })
+      : undefined
+  }
+
+  const relayPriority = new RelayPriority({
+    scope: () => {
+      const scope = deps.scope()
+
+      return scope && !signOutFence && !retiringSignOut ? JSON.stringify([scope.accountKey, scope.generation]) : undefined
+    },
+    call: ownerCall,
+    // The rows' ranks changed: the window re-reads the plans, and Work's next peer read carries the new order.
+    onSaved: () => surface.planStatusChanged()
+  })
+
+  const ownerMacs = async (): Promise<WorkOwnerMacsResult> => {
+    const scope = deps.scope()
+    const call = ownerCall()
+
+    if (!scope || !call || !deps.ownerMacs) {return { ok: false }}
+    const { ownerMacs: directory } = deps
+
+    const result = await readOwnerMacs({
+      directory,
+      liveness: async () => {
+        const deviceServiceId = deps.deviceServiceId()
+
+        if (!deviceServiceId) {return new Map()}
+        const { peers } = await readPeers(call, deviceServiceId)
+
+        // Work reports a Mac that is awake but slow as `degraded`. It is still on.
+        return new Map(peers.map(peer => [
+          peer.deviceServiceId, peer.livenessState === 'degraded' ? 'online' as const : peer.livenessState
+        ]))
+      },
+      onlineHere: () => isHeartbeatOnline(),
+      companyHost: async deviceServiceId => (await readPersonalWorkFloor(call, deviceServiceId)).companyHost
+    })
+
+    const active = deps.scope()
+
+    return active?.accountKey === scope.accountKey && active.generation === scope.generation ? result : { ok: false }
+  }
 
   const planFactTarget = (
     bound: WorkAccount,
@@ -1319,7 +1432,12 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
 
       if (!session) {return { revision: 0, peers: [] }}
 
-      return refresh ? session.runtime.refresh(true) : session.runtime.get()
+      const [snapshot, priority] = await Promise.all([
+        refresh ? session.runtime.refresh(true) : session.runtime.get(),
+        relayPriority.current()
+      ])
+
+      return session.current() ? withPeerPriority(snapshot, session.deviceServiceId, priority) : { revision: 0, peers: [] }
     },
     connectAssertion: () => deps.connectAssertion ? deps.connectAssertion() : Promise.reject(new Error('work_unavailable')),
     log: (phase, ms) => deps.log(`[atum-work] startup phase=${phase} ms=${ms} at=${Date.now()}`),
@@ -1565,17 +1683,20 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
   // connector, and host.enabled() also checks custody and the personal acceptance floor.
   let peerSession: {
     accountKey: string
+    deviceServiceId: string
     current(): boolean
     /** False while the owner has disconnected this Mac. It may still open its peers. */
     hosting(): boolean
     runtime: WorkPeerRuntime
     publication: PeerHost
+    /** The platform's answer on one kept binding, asked by this target and never through the caller. */
+    check(binding: PeerSessionBinding): Promise<PeerCheckResult>
     suspend(): Promise<void>
     stop(bearer?: Promise<string | undefined>): Promise<void>
   } | undefined
 
   // Keep replay protection across child replacements and re-link within a JWT lifetime.
-  let verifier: { origin: string; admission: PeerAdmission } | undefined
+  let verifier: { origin: string; accountKey: string; admission: PeerAdmission } | undefined
   let peerClear = Promise.resolve()
   let forcePeerPublication = false
 
@@ -1622,14 +1743,27 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
     const current = (): boolean => peerSession?.current === current && valid()
     const origin = new URL(endpoint).origin
 
-    if (verifier?.origin !== origin) {
-      verifier = { origin, admission: new PeerAdmission(origin, () => peerSession?.publication.binding()) }
+    if (verifier?.origin !== origin || verifier.accountKey !== active.key) {
+      verifier = {
+        origin,
+        accountKey: active.key,
+        admission: new PeerAdmission(
+          origin, () => peerSession?.publication.binding(), undefined, undefined,
+          new PeerReplayLedger(join(workSessionPaths(active).work, 'peer-assertions.json'))
+        )
+      }
     }
 
     const call = deviceCall(endpoint, scope, current)
+    const identity = { owner: active.accountId, deviceServiceId, enrollmentEpoch, routeEpoch }
+    // Taken now: the clear still owed at sign-out or quit is signed by the Mac that published.
+    const prove = createPeerProver(identity, deps.deviceSigner?.() ?? null)
+    const revocations = peerRevocationsFor(active)
+    revocations?.observeSelf(identity)
+    void flushPeerRevocations(active)
 
     const publication = new PeerHost({
-      identity: { owner: active.accountId, deviceServiceId, enrollmentEpoch, routeEpoch },
+      identity, prove,
       link: managedLink, accountKey: active.key, store: mcpStore(active), workOrigin: running.origin,
       ownerFetch: personalLoopback(active, running), current,
       assertion: () => deps.connectAssertion?.() ?? Promise.reject(new Error('work_connect_unavailable')),
@@ -1651,7 +1785,7 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
     })
 
     peerSession = {
-      accountKey: active.key, current, publication,
+      accountKey: active.key, deviceServiceId, current, publication,
       hosting: () => {
         try {
           return planFactTarget(active, deviceServiceId).reporter.enabled()
@@ -1659,7 +1793,34 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
           return false
         }
       },
-      runtime: new WorkPeerRuntime(deviceServiceId, current, call),
+      check: async binding => {
+        const local = publication.sessionBinding()
+
+        const ended = revocations?.endedReason(binding)
+
+        if (ended) {return { revoked: ended }}
+
+        if (!local) {return 'unavailable'}
+
+        if (binding.owner !== local.owner || binding.targetDeviceId !== local.deviceServiceId) {return { revoked: 'session_revoked' }}
+
+        if (binding.targetEnrollmentEpoch !== local.enrollmentEpoch) {return { revoked: 'epoch_changed' }}
+
+        if (binding.targetRouteEpoch !== local.routeEpoch || binding.targetEnvironmentId !== local.environmentId) {
+          return { revoked: 'route_changed' }
+        }
+
+        return checkPeerBinding(deviceServiceCall({
+          ...deviceOptions(endpoint, scope, current),
+          fetch: (input, init) => globalThis.fetch(input, {
+            ...init, signal: AbortSignal.any([...(init?.signal ? [init.signal] : []), AbortSignal.timeout(PEER_CHECK_TIMEOUT_MS)])
+          })
+        }), prove, binding)
+      },
+      runtime: new WorkPeerRuntime(deviceServiceId, current, call, prove, undefined, undefined, (peers, complete) => {
+        revocations?.observeDirectory(identity, peers, complete)
+        void flushPeerRevocations(active)
+      }),
       suspend: () => publication.suspend((operation, body, signal) => deviceServiceCall({
         ...deviceOptions(endpoint, scope, () => current() && !signal.aborted),
         negotiateWorkFloor: false,
@@ -1743,6 +1904,7 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
   const disconnectPersonalLink = async (bound: WorkAccount, deviceServiceId: string) => {
     clearAcknowledgedHeartbeat()
     t3Mcp.stop()
+    const ended = endPeerAccess(bound, 'host_withdrawn')
     const peers = stopPeers()
 
     const clear = existsSync(workSessionPaths(bound).home)
@@ -1753,7 +1915,7 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
         })
       : undefined
 
-    await Promise.all([peers, clear])
+    await Promise.all([peers, ended, clear])
   }
 
   const guestHost = createWorkGuestHost({
@@ -1874,6 +2036,10 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
     act: (action, plan) => providerUpdates.act(action, plan)
   }, () => {
     if (deps.ui()?.isFocused() && deps.userActive?.() !== false) {activity()}
+  }, {
+    read: () => relayPriority.read(),
+    set: (expectedRevision, deviceOrder) => relayPriority.set(expectedRevision, deviceOrder),
+    macs: () => ownerMacs()
   })
 
   const launchCompanyWorkChild = deps.companyWorkLaunchRuntime ?? startCompanyWorkRuntime
@@ -2305,7 +2471,8 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
               deps.sharedBootstrap?.(principal) ?? Promise.resolve({ status: 'inactive' as const })
           }
         : {}),
-      onInvalidate: deps.invalidateBootstrap
+      onInvalidate: deps.invalidateBootstrap,
+      priority: () => relayPriority.current()
     })
     activeRelay = relay
 
@@ -2540,7 +2707,9 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
         deps.log('[atum-work] forward_grants_revoke_failed')
       }
     }
-    fence.done = stopPeers(retireBearer).then(() => undefined)
+
+    const ended = endPeerAccess(bound, 'signed_out')
+    fence.done = Promise.all([stopPeers(retireBearer), ended]).then(() => undefined)
 
     return fence.done
   }
@@ -2698,7 +2867,10 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
       })
       companyWorkTeammateClient.reset()
       cancelFloorReads()
+      const ended = endPeerAccess(bound, 'device_removed')
+
       const revoke = Promise.all([
+        ended,
         stopPeers(),
         companyWorkRuntime.retireAccount(),
         Promise.resolve().then(() => bound ? clearT3Mcp(bound, undefined, deviceServiceId) : undefined)

@@ -17021,6 +17021,7 @@ async function start() {
       },
       deviceEnrollmentEpoch: () => deviceIdentity?.enrollment()?.enrollmentEpoch,
       localDeviceServiceId: () => deviceIdentity?.enrollment()?.deviceServiceId,
+      ownerMacs: () => executionDeviceNames.read(),
       deviceSigner: () => deviceIdentity?.identitySigner() ?? null,
       deviceServicesEndpoint: () => `${domain.resource}/device-services`,
       bearer: workBearer,

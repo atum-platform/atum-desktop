@@ -5,10 +5,16 @@ import { describe, expect, it, vi } from 'vitest'
 import { deviceServiceCall } from '../surface/platform'
 
 import { type Peer, type PeerCall } from './platform'
+import { createPeerProver } from './proof'
 import { WorkPeerRuntime } from './runtime'
+import { fixturePeerSigner } from './signer.fixture'
 
 const deviceServiceId = randomUUID()
 const start = 1_800_000_000_000
+
+const prove = createPeerProver(
+  { owner: randomUUID(), deviceServiceId, enrollmentEpoch: 3 }, fixturePeerSigner().signer, () => start
+)
 
 const peer: Peer = {
   deviceServiceId: randomUUID(), displayName: 'My Mac', enrollmentEpoch: 2, livenessState: 'online',
@@ -32,12 +38,22 @@ function setup() {
     operation === 'work_desktop_peers_read' ? { revision: 12, peers: state.peers } : minted)
 
   const request = vi.fn<typeof fetch>(async () => Response.json(bootstrap))
-  const runtime = new WorkPeerRuntime(deviceServiceId, () => state.current, call, request, () => state.now)
+  const runtime = new WorkPeerRuntime(deviceServiceId, () => state.current, call, prove, request, () => state.now)
 
   return { state, call, request, runtime }
 }
 
 describe('peer discovery and exchange', () => {
+  it('reports confirmed restrictions without exchanging credentials', async () => {
+    const { runtime, call, request } = setup()
+
+    call.mockResolvedValueOnce({ revision: 12, peers: [{ ...peer, companyRestricted: true }] })
+    expect(await runtime.get()).toMatchObject({
+      complete: true, peers: [{ companyRestricted: true, reachable: false, status: 'unavailable' }]
+    })
+    expect(request).not.toHaveBeenCalled()
+  })
+
   it('admits only the live exchanged host as soon as discovery resolves, until host expiry', async () => {
     const { runtime, state } = setup()
     const url = peer.endpoint + '/.well-known/t3/environment'
@@ -109,9 +125,9 @@ describe('peer discovery and exchange', () => {
 
     const call = deviceServiceCall({ endpoint, bearer: async () => 'owner', fetch: platform })
     const request = vi.fn<typeof fetch>(async () => Response.json({ ...bootstrap, private: 'hidden' }))
-    const runtime = new WorkPeerRuntime(deviceServiceId, () => true, call, request, () => start)
+    const runtime = new WorkPeerRuntime(deviceServiceId, () => true, call, prove, request, () => start)
 
-    expect(await runtime.get()).toEqual({ revision: 12, peers: [{
+    expect(await runtime.get()).toEqual({ revision: 12, complete: true, peers: [{
       id: peer.deviceServiceId, label: 'My Mac', livenessState: 'online', reachable: true, status: 'ready',
       environmentId: peer.environmentId, httpBaseUrl: peer.endpoint, wsBaseUrl: 'wss://mac.trycloudflare.com',
       bootstrapToken: 'opaque', bootstrapExpiresAtMs: bootstrap.expiresAtMs
@@ -122,8 +138,9 @@ describe('peer discovery and exchange', () => {
 
       return JSON.parse(String(init.body))
     })).toEqual([
-      { operation: 'work_desktop_peers_read', deviceServiceId },
-      { operation: 'work_desktop_peer_assertion_mint', deviceServiceId, targetDeviceServiceId: peer.deviceServiceId }
+      { operation: 'work_desktop_peers_read', contract: '1.1', deviceServiceId },
+      { operation: 'work_desktop_peer_assertion_mint', deviceServiceId, targetDeviceServiceId: peer.deviceServiceId, contract: '1.1',
+        proof: expect.objectContaining({ signature: expect.any(String) }) }
     ])
     expect(request).toHaveBeenCalledWith(peer.endpoint + '/api/atum/desktop-peer/exchange', {
       method: 'POST', credentials: 'omit', redirect: 'error', headers: { 'content-type': 'application/json' },

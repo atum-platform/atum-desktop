@@ -21,6 +21,9 @@ Stop releases the link and retries a failed withdrawal before a replacement sess
 The peer host and Matrix integration tests cover rapid wake, late and failed clears, inactive focus events,
 and Wi-Fi returning after wake. A device sleep cycle with a real tunnel remains a release smoke test.
 
+How peers prove themselves, how Work checks each action and how access ends:
+`docs/multimac-t3-failover-desktop-2026-12-22.md`.
+
 ## Order
 
 The session server is **not started at sign-in** (plan D7). `WorkMount.reconcile()` builds the gate (it only opens the

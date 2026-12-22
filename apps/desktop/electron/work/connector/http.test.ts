@@ -4,8 +4,18 @@ import { join } from 'node:path'
 
 import { expect, it, vi } from 'vitest'
 
+import type { PeerSessionBinding } from '../peer/binding'
+
 import { ConnectorHttp } from './http'
 import { ConnectorService } from './service'
+
+const id = (n: number) => `68000000-0000-4000-8000-00000000000${n}`
+
+const binding: PeerSessionBinding = {
+  owner: id(1), callerKind: 'desktop', callerDeviceId: id(2), callerEnrollmentEpoch: 4, targetDeviceId: id(3),
+  targetEnrollmentEpoch: 2, targetRouteEpoch: 3, targetEnvironmentId: id(4), assertionId: id(5), expiresAt: 1_800_000_090_000
+}
+
 it('authenticates the private channel and rejects browser and forged caller input', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'connector-http-'))
 
@@ -47,8 +57,9 @@ it('authenticates the private channel and rejects browser and forged caller inpu
   }
 })
 
-it('authenticates peer verification and returns only the verified caller ID', async () => {
-  const verify = vi.fn().mockResolvedValueOnce('caller')
+it('authenticates peer verification and returns only the verified identity', async () => {
+  const phone = { ...binding, callerKind: 'mobile', callerEnrollmentEpoch: 0 }
+  const verify = vi.fn().mockResolvedValueOnce(binding).mockResolvedValueOnce(phone)
   const service = { cancel: vi.fn() } as unknown as ConnectorService
   const server = new ConnectorHttp(service, 'fixture', undefined, undefined, verify)
   const url = new URL('/desktop-peer/verify', await server.start())
@@ -63,11 +74,76 @@ it('authenticates peer verification and returns only the verified caller ID', as
     expect((await post({})).status).toBe(401)
     expect((await post({ ...auth, origin: 'https://example.invalid' })).status).toBe(404)
     expect(verify).not.toHaveBeenCalled()
-    expect(await (await post(auth)).json()).toEqual({ ok: true, callerDeviceServiceId: 'caller' })
+    expect(await (await post(auth)).json()).toEqual({ ok: true, callerDeviceServiceId: id(2), ...binding })
     expect(verify).toHaveBeenCalledWith('signed', 'env')
+    expect(await (await post(auth)).json()).toEqual({
+      ok: true, callerDeviceServiceId: id(2), ...phone, mobileSessionRef: id(5)
+    })
     expect((await post(auth)).status).toBe(401)
   } finally {
     await server.close()
+  }
+})
+
+it('answers a peer check only with the platform decision, for an authenticated and complete binding', async () => {
+  const check = vi.fn()
+  const service = { cancel: vi.fn() } as unknown as ConnectorService
+  const server = new ConnectorHttp(service, 'fixture', undefined, undefined, undefined, check)
+  const url = new URL('/desktop-peer/check', await server.start())
+  const auth = { authorization: 'Bearer fixture' }
+
+  const post = (body: unknown = { version: 1, action: 'rpc', binding }, headers: Record<string, string> = auth) =>
+    fetch(url, { method: 'POST', headers, body: JSON.stringify(body) })
+
+  try {
+    expect((await post(undefined, {})).status).toBe(401)
+    expect((await post(undefined, { ...auth, origin: 'https://example.invalid' })).status).toBe(404)
+
+    const { callerKind: _kind, ...unbound } = binding
+
+    for (const body of [
+      null, {}, { binding: id(2) }, { binding: unbound }, { binding: { ...binding, label: 'My Mac' } },
+      { binding: { ...binding, callerEnrollmentEpoch: 0 } }, { binding, ok: true },
+      { binding: { ...binding, callerId: id(9) } }, { binding, version: 2 }, { binding, action: '' }
+    ]) {
+      expect((await post(body && { version: 1, action: 'rpc', ...body })).status).toBe(400)
+    }
+
+    expect(check).not.toHaveBeenCalled()
+
+    check.mockResolvedValueOnce('active').mockResolvedValueOnce({ revoked: 'epoch_changed' }).mockResolvedValueOnce('unavailable')
+      .mockRejectedValueOnce(new Error('offline'))
+    const active = await post()
+    expect([active.status, await active.json()]).toEqual([200, { ok: true, status: 'current', assertionId: id(5) }])
+    expect(check).toHaveBeenLastCalledWith(binding)
+    const revoked = await post()
+    expect([revoked.status, await revoked.json()]).toEqual([
+      200, { ok: false, status: 'revoked', reason: 'epoch_changed', assertionId: id(5) }
+    ])
+    expect((await post()).status).toBe(503)
+    expect((await post()).status).toBe(503)
+    // Every action asks again.
+    expect(check).toHaveBeenCalledTimes(4)
+
+    // Work names the stored caller `callerId`, with the phone reference it was given.
+    const { callerDeviceId, ...stored } = { ...binding, callerKind: 'mobile', callerEnrollmentEpoch: 0 }
+    check.mockResolvedValueOnce('active')
+    expect((await post({ version: 1, action: 'emit', binding: { ...stored, callerId: callerDeviceId, mobileSessionRef: id(5) } })).status)
+      .toBe(200)
+    expect(check).toHaveBeenLastCalledWith({ ...stored, callerDeviceId })
+    expect((await post({ version: 1, action: 'emit', binding: { ...stored, callerId: callerDeviceId, mobileSessionRef: id(6) } })).status)
+      .not.toBe(200)
+  } finally {
+    await server.close()
+  }
+
+  const older = new ConnectorHttp(service, 'fixture')
+  const endpoint = new URL('/desktop-peer/check', await older.start())
+
+  try {
+    expect((await fetch(endpoint, { method: 'POST', headers: auth, body: '{}' })).status).toBe(404)
+  } finally {
+    await older.close()
   }
 })
 

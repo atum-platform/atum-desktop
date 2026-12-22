@@ -604,7 +604,7 @@ import { matrixStartupBlocking, MatrixStartupScreen } from './startup-screen'
 import { MatrixStoreSidebar, useMatrixStoreNavigation } from './store/store-sidebar'
 import { $matrixStoreDraft, MatrixStoreDraftSeed } from './store/store-try'
 import { $matrixStoreHubRequest, $matrixStoreShelfRequest, matrixInAppTopUp, openMatrixTopUp } from './store/top-up'
-import { GoogleSwitchLine, SubscriptionFallbackLine } from './subscription-fallback-line'
+import { GoogleSwitchLine, ServedOnMacLine, SubscriptionFallbackLine } from './subscription-fallback-line'
 import { useMatrixSurfaces } from './surface-sources'
 import { $teamSpaceSidebarHidden, toggleTeamSpaceSidebar } from './team-space-sidebar'
 import {
@@ -2032,6 +2032,15 @@ const MatrixEventMessageBubble = memo(
           </span>
         </Tip>
       )}
+      {message.servedOn && !message.answeredByFallback && !message.redacted && reply?.own &&
+        reply.id === message.resultFor && message.sender === action?.assistantUserId &&
+        isOwnerPrivateAssistantRoom(action?.room, action?.ownerUserId, action?.assistantUserId) && (
+          <ServedOnMacLine
+            account={`${action.ownerUserId}:${action.ownerDeviceId}`}
+            className={underText}
+            deviceServiceId={message.servedOn}
+          />
+        )}
       {message.answeredByFallback && message.relayTurn?.kind !== 'fallback' && !message.redacted && (
         <SubscriptionFallbackLine
           allowConsent={

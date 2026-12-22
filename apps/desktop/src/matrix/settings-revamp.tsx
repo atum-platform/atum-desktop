@@ -2,6 +2,7 @@ import { useStore } from '@nanostores/react'
 import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react'
 
 import { AccountSubscriptionsSection, AccountToolsSection } from '@/app/connections/connections-section'
+import { MacPrioritySection } from '@/app/settings/mac-priority-section'
 import { MatrixWorkSettings } from '@/app/work/work-settings'
 import { StatusDot } from '@/components/status-dot'
 import { Button } from '@/components/ui/button'
@@ -414,6 +415,7 @@ function ConnectionsPane({ onClose, snapshot }: { onClose(): void; snapshot: Mat
     <div data-matrix-settings-destination="connections">
       <SettingsControl id="plans">
         <AccountSubscriptionsSection onLeave={onClose} scopeKey={scopeKey} />
+        <MacPrioritySection key={`mac-priority:${scopeKey}`} />
       </SettingsControl>
       <SettingsControl id="tools">
         <AccountToolsSection />

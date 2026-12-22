@@ -628,6 +628,9 @@ export interface MatrixMessage {
   subscriptionFallback?: MatrixSubscriptionFallback
   /** This answer came from a fallback, not the chosen plan: one faint line under it, no cost. */
   answeredByFallback?: MatrixSubscriptionFallback
+  /** The Mac this final answer says it came from (`io.atum.served`), a device service id. Only the agent's word: it is
+   * shown after the sender, the owner-private room and the owner's device list are checked. */
+  servedOn?: string
   /** Relay R1: this turn's one chrome line (held, stopped, fell back, late), from the relay view-model
    * (`workRelayTurnChrome`). UI chrome, never a message of the agent. */
   relayTurn?: WorkRelayTurnChrome

@@ -1801,3 +1801,61 @@ describe('voice transcript sidecar projection (atum.voice-transcript/1)', () => 
     expect(matrixMessageRenderKey({ ...base, id: '$other-device', transactionId: 'm1700000000.1' })).toBe('txn:m1700000000.1')
   })
 })
+
+describe('the Mac an answer says it came from', () => {
+  const mac = '69000000-0000-4000-8000-00000000000a'
+  const served = { version: 1, place: 'mac', deviceServiceId: mac }
+
+  const answer = {
+    msgtype: 'm.text',
+    body: 'Hello',
+    'm.relates_to': { 'm.in_reply_to': { event_id: '$question' } },
+    'io.atum.turn': turn,
+    'io.atum.served': served
+  }
+
+  const project = (content: Record<string, unknown>, sender = '@assistant:test') =>
+    matrixMessage(event(content, sender), '@owner:test', new Set())
+
+  it('is read from a final answer as the server holds it', () => {
+    expect(project(answer)?.servedOn).toBe(mac)
+    expect(project({ ...answer, 'io.atum.served': undefined })).not.toHaveProperty('servedOn')
+  })
+
+  it.each([
+    ['a progress notice', { msgtype: 'm.notice' }],
+    ['an interim remark', { 'io.atum.interim': true }],
+    ['a message that answers nothing', { 'm.relates_to': undefined }],
+    ['a reply with no turn', { 'io.atum.turn': undefined }],
+    ['a replacement', { 'm.new_content': {} }],
+    ['a legacy result', { 'io.atum.result': {} }],
+    ['a failure', { 'io.atum.result': { status: 'failed' } }],
+    ['a forwarded answer', { 'io.atum.forwarded': true }],
+    ['a company answer', { 'io.atum.company': { version: 1 } }]
+  ])('is never read from %s', (_name, change) => {
+    expect(project({ ...answer, ...change })?.servedOn).toBeUndefined()
+  })
+
+  it('is never read from your own message or its local echo, an edited answer or a deleted one', () => {
+    expect(project(answer, '@owner:test')?.servedOn).toBeUndefined()
+
+    const echo = event(answer, '@assistant:test')
+    echo.setStatus(EventStatus.SENDING)
+    expect(matrixMessage(echo, '@owner:test', new Set())?.servedOn).toBeUndefined()
+
+    const edited = event(answer, '@assistant:test')
+    edited.makeReplaced(event({
+      msgtype: 'm.text', body: '* Changed', 'm.new_content': { msgtype: 'm.text', body: 'Changed' },
+      'm.relates_to': { rel_type: 'm.replace', event_id: '$event' }
+    }, '@assistant:test'))
+    expect(matrixMessage(edited, '@owner:test', new Set())?.servedOn).toBeUndefined()
+
+    // An edit cannot add one either.
+    const added = event({ ...answer, 'io.atum.served': undefined }, '@assistant:test')
+    added.makeReplaced(event({
+      msgtype: 'm.text', body: '* Hello', 'm.new_content': answer, 'io.atum.served': served,
+      'm.relates_to': { rel_type: 'm.replace', event_id: '$event' }
+    }, '@assistant:test'))
+    expect(matrixMessage(added, '@owner:test', new Set())?.servedOn).toBeUndefined()
+  })
+})
