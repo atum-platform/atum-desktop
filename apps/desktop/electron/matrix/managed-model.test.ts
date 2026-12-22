@@ -327,6 +327,19 @@ describe('managed model loopback proxy', () => {
     expect(training).toHaveBeenCalledTimes(1)
   })
 
+  it.each(['open', 'protected'] as const)('refuses the retired sweep alias before billing on the %s route', async route => {
+    const upstream = vi.fn(async () => Response.json({ choices: [] }))
+    vi.stubGlobal('fetch', upstream)
+    const { bearer, port } = await proxy({ route: () => route })
+    const body = JSON.stringify({ model: 'atum-followup-sweep', messages: [] })
+    const result = await call(port, { body })
+
+    expect(result.status).toBe(403)
+    expect(result.body).toContain('atum_background_sweep_denied')
+    expect(bearer).not.toHaveBeenCalled()
+    expect(upstream).not.toHaveBeenCalled()
+  })
+
   it("binds a paid assistant's scheduled run to its home-room Store task on the agent's own model", async () => {
     const upstream = vi.fn(async (_url: string, _init: RequestInit) => Response.json({ id: 'ok' }))
     vi.stubGlobal('fetch', upstream)

@@ -361,7 +361,15 @@ export class MatrixManagedModel {
         return fail(413, 'atum_request_too_large')
       }
 
-      checkIn = requestField(body, 'model') === MATRIX_CHECK_IN_MODEL_ALIAS
+      const requested = requestField(body, 'model')
+
+      // No native sweep can hold a dispatch grant. Refuse its reserved alias before
+      // a protected route can rewrite it into an ordinary billable completion.
+      if (requested === 'atum-followup-sweep') {
+        return fail(403, 'atum_background_sweep_denied')
+      }
+
+      checkIn = requested === MATRIX_CHECK_IN_MODEL_ALIAS
 
       const requestedOperation = request.headers['x-atum-pet-operation']
 
@@ -388,7 +396,6 @@ export class MatrixManagedModel {
           return answerSilently(response, requestField(body, 'stream') === true)
         }
 
-        const requested = requestField(body, 'model')
         const storeJob = matrixStoreRunJob(requested)
 
         if (storeJob !== undefined) {
