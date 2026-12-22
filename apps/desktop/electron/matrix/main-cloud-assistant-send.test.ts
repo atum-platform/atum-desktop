@@ -112,6 +112,7 @@ function fixture(options: {
     cloudAgentMacRole: () => 'standby', matrixCloudAgentAnswersInCloud,
     account: { identity: () => ({ userId: '@owner:test' }) },
     hosts: new Map<string, unknown>([['human', human], ['agent', { ready: options.hostReady ?? false }]]),
+    displayBroker: { currentEpoch: () => 1 },
     guardRoomCommand: vi.fn(async () => {}), dispatchMatrixCommand,
     matrixSdkCommandTimeout: () => 20_000, pendingMatrixDrafts: undefined,
     runtime: options.cloud === false ? {} : undefined, assistantBlocked,
@@ -157,6 +158,20 @@ describe('cloud assistant owner send IPC', () => {
   it.each([{ moving: true }, { migration: true }])('refuses an active migration %j', async options => {
     const f = fixture(options)
     await expect(f.send()).rejects.toThrow('matrix_agent_unavailable')
+    expect(f.human.queue.command).not.toHaveBeenCalled()
+  })
+
+  it('drops a held send when the document pair is revoked during admission', async () => {
+    const f = fixture()
+    let epoch = 1
+    f.context.displayBroker = { currentEpoch: () => epoch }
+    f.context.guardRoomCommand = async () => { epoch++ }
+    const invoke = mainCode('ui', f.context, true)
+    const ui = f.context.ui as { webContents: { mainFrame: object } }
+
+    await expect(invoke({ sender: ui.webContents, senderFrame: ui.webContents.mainFrame }, {
+      kind: 'sendAssistant', roomId: '!luna:test', body: 'Hello Luna'
+    })).rejects.toThrow('matrix_not_ready')
     expect(f.human.queue.command).not.toHaveBeenCalled()
   })
 

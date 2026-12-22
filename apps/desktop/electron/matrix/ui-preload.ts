@@ -40,6 +40,16 @@ import {
 } from '../../shared/matrix-assistant-reach'
 import { MATRIX_CLIPBOARD_IPC } from '../../shared/matrix-clipboard'
 import type { MatrixCompanyDesktopRequest } from '../../shared/matrix-company-desktop'
+import {
+  MATRIX_UI_ORIGIN,
+  MATRIX_UI_URL,
+  type MatrixDisplayChallenge,
+  type MatrixDisplayPortEnvelope,
+  type MatrixDisplayRevoke,
+  type MatrixUiControlState,
+  type MatrixUiDisplayPortBridge,
+  parseDisplayPortEnvelope
+} from '../../shared/matrix-display-port'
 import { MATRIX_DRIVE_IPC, type MatrixDriveView } from '../../shared/matrix-drive'
 import { MATRIX_FOLDER_ACCESS_IPC } from '../../shared/matrix-folder-access'
 import { MATRIX_GOOGLE_CONNECTION_IPC, MATRIX_GOOGLE_WRITE_IPC } from '../../shared/matrix-google-connections'
@@ -51,6 +61,11 @@ import { MATRIX_NATIVE_MAC_IPC } from '../../shared/matrix-native-mac'
 import { MATRIX_PAGES_IPC, type MatrixPagesState } from '../../shared/matrix-pages'
 import { MATRIX_PERMISSIONS_IPC } from '../../shared/matrix-permissions'
 import type { ProviderUpdatesSnapshot } from '../../shared/matrix-provider-updates'
+import {
+  type MatrixSecuritySheetIntent,
+  sanitizeMatrixSnapshotForUi,
+  sanitizeMatrixSnapshotUpdateForUi
+} from '../../shared/matrix-security-sheet'
 import {
   createMatrixSnapshotDecoder,
   matrixSnapshotUpdate,
@@ -83,6 +98,173 @@ import {
 } from '../../shared/matrix-work'
 
 const invoke = (kind: string) => ipcRenderer.invoke(channel.ui, { kind })
+
+function closeUnexpectedPorts(ports: readonly MessagePort[] | undefined): void {
+  if (!ports) {
+    return
+  }
+
+  for (const port of ports) {
+    try {
+      port.close()
+    } catch {
+      // Already closed.
+    }
+  }
+}
+
+/**
+ * Direct UI <-> human SDK display port control bridge installed synchronously in top frame only
+ * (C4B-1 §3.2). Validates exact local URL, role, challenge, nonce, generation, and single port
+ * before transferring to the page via `window.postMessage(envelope, 'atum-matrix://ui', [port])`.
+ */
+function createUiDisplayPortBridge(): MatrixUiDisplayPortBridge | undefined {
+  if (typeof process !== 'undefined' && process.isMainFrame === false) {
+    return undefined
+  }
+
+  let currentChallenge: MatrixDisplayChallenge | null = null
+  const challengeListeners = new Set<(challenge: MatrixDisplayChallenge) => void>()
+  const expectedListeners = new Set<(envelope: MatrixDisplayPortEnvelope) => void>()
+  const revokeListeners = new Set<(revoke: MatrixDisplayRevoke) => void>()
+  const controlStateListeners = new Set<(state: MatrixUiControlState) => void>()
+
+  ipcRenderer.on(channel.uiDisplayChallenge, (_event, value: MatrixDisplayChallenge) => {
+    if (
+      !value ||
+      value.version !== 1 ||
+      value.role !== 'ui' ||
+      typeof value.challengeId !== 'string' ||
+      typeof value.docNonce !== 'string'
+    ) {
+      return
+    }
+
+    currentChallenge = value
+
+    for (const listener of challengeListeners) {
+      listener(value)
+    }
+  })
+
+  ipcRenderer.on(channel.uiDisplayPort, (event, rawEnvelope: unknown) => {
+    const ports = event.ports
+
+    if (
+      (typeof process !== 'undefined' && process.isMainFrame === false) ||
+      typeof window === 'undefined' ||
+      window.location.href !== MATRIX_UI_URL ||
+      !currentChallenge ||
+      !Array.isArray(ports) ||
+      ports.length !== 1
+    ) {
+      closeUnexpectedPorts(ports)
+
+      return
+    }
+
+    const envelope = parseDisplayPortEnvelope(rawEnvelope, 'ui')
+
+    if (
+      !envelope ||
+      envelope.challengeId !== currentChallenge.challengeId ||
+      envelope.docNonce !== currentChallenge.docNonce
+    ) {
+      closeUnexpectedPorts(ports)
+
+      return
+    }
+
+    currentChallenge = null
+
+    for (const listener of expectedListeners) {
+      listener(envelope)
+    }
+
+    try {
+      // Transfer strictly to this window's own exact custom origin, never peer/wildcard/null.
+      window.postMessage(envelope, MATRIX_UI_ORIGIN, [ports[0]!])
+    } catch {
+      closeUnexpectedPorts(ports)
+    }
+  })
+
+  ipcRenderer.on(channel.uiDisplayRevoke, (_event, value: MatrixDisplayRevoke) => {
+    if (!value || value.version !== 1 || value.role !== 'ui' || typeof value.generation !== 'string') {
+      return
+    }
+
+    for (const listener of revokeListeners) {
+      listener(value)
+    }
+  })
+
+  ipcRenderer.on(channel.uiDisplayControlState, (_event, value: MatrixUiControlState) => {
+    if (!value || value.version !== 1 || !value.host) {
+      return
+    }
+
+    for (const listener of controlStateListeners) {
+      listener(value)
+    }
+  })
+
+  return {
+    signalReady: (challengeId: string, docNonce: string) =>
+      ipcRenderer.invoke(channel.uiDisplayReady, { version: 1, role: 'ui', challengeId, docNonce }),
+    requestChallenge: async () => {
+      const challenge = (await ipcRenderer.invoke(channel.uiDisplayChallenge)) as MatrixDisplayChallenge | null
+
+      if (challenge && challenge.version === 1 && challenge.role === 'ui') {
+        currentChallenge = challenge
+
+        return challenge
+      }
+
+      return null
+    },
+    acceptPort: (generation: string, docNonce: string) =>
+      ipcRenderer.invoke(channel.uiDisplayAccept, { version: 1, role: 'ui', generation, docNonce }),
+    ackRevoke: (generation: string) => {
+      ipcRenderer.send(channel.uiDisplayRevokeAck, { version: 1, role: 'ui', generation })
+    },
+    onChallenge: listener => {
+      challengeListeners.add(listener)
+
+      if (currentChallenge) {
+        listener(currentChallenge)
+      }
+
+      return () => {
+        challengeListeners.delete(listener)
+      }
+    },
+    onPortExpected: listener => {
+      expectedListeners.add(listener)
+
+      return () => {
+        expectedListeners.delete(listener)
+      }
+    },
+    onRevoke: listener => {
+      revokeListeners.add(listener)
+
+      return () => {
+        revokeListeners.delete(listener)
+      }
+    },
+    onControlState: listener => {
+      controlStateListeners.add(listener)
+
+      return () => {
+        controlStateListeners.delete(listener)
+      }
+    },
+    readControlState: () => ipcRenderer.invoke(channel.uiDisplayControlState)
+  }
+}
+
+const uiDisplayPort = createUiDisplayPortBridge()
 
 const bridge: MatrixUiBridge = {
   agentComputer: {
@@ -1299,15 +1481,12 @@ const bridge: MatrixUiBridge = {
   reconnectAgent: principal => ipcRenderer.invoke(channel.ui, { kind: 'reconnectAgent', principal }),
   openStorageSettings: () => ipcRenderer.invoke(channel.ui, { kind: 'openStorageSettings' }),
   icloudKeychain: enabled => ipcRenderer.invoke(channel.ui, { kind: 'icloudKeychain', enabled: enabled === true }),
-  approval: {
-    accept: () => invoke('approvalAccept'),
-    pick: index => ipcRenderer.invoke(channel.ui, { kind: 'approvalPick', index }),
-    decline: () => invoke('approvalDecline'),
-    signOutDevice: () => invoke('approvalSignOut'),
-    dismiss: () => invoke('approvalDismiss'),
-    confirm: () => invoke('approvalConfirm'),
-    retry: () => invoke('approvalRetry')
+  // Isolated local security sheet (C4B-1 §3.1): normal UI sends only open/cancel intent.
+  securitySheet: {
+    open: (intent: MatrixSecuritySheetIntent) => ipcRenderer.invoke(channel.ui, { kind: 'securitySheetOpen', intent }),
+    cancel: () => invoke('securitySheetCancel')
   },
+  ...(uiDisplayPort ? { displayPort: uiDisplayPort } : {}),
   firstRun: {
     start: input =>
       ipcRenderer.invoke(channel.ui, {
@@ -1324,10 +1503,6 @@ const bridge: MatrixUiBridge = {
       }),
     decline: () => invoke('firstRunDecline'),
     finish: () => invoke('firstRunFinish')
-  },
-  recoveryKey: {
-    reveal: () => invoke('recoveryReveal'),
-    written: () => invoke('recoveryWritten')
   },
   openTopUp: () => ipcRenderer.invoke(channel.ui, { kind: 'openTopUp' }),
   cancelHermes: roomId => ipcRenderer.invoke(channel.ui, { kind: 'cancelHermes', roomId }),
@@ -1351,10 +1526,14 @@ const bridge: MatrixUiBridge = {
   cacheRoster: rows => ipcRenderer.invoke(channel.ui, { kind: 'command', command: { kind: 'cacheRoster', rows } }),
   openLink: url => ipcRenderer.invoke(channel.ui, { kind: 'openLink', url }),
   openSourceNotices: title => ipcRenderer.invoke(channel.ui, { kind: 'openSourceNotices', title }),
-  // Split delivery (M-C2): the window merges lanes itself (src/matrix/snapshot-subscription.ts),
-  // so only the changed lane crosses the context bridge.
+  // Sanitize any fallback/legacy snapshot surface as defense in depth; desktop human chat
+  // streams over the direct MessageChannelMain `displayPort` bridge above.
   subscribeUpdates: listener => {
-    const receive = (_event: Electron.IpcRendererEvent, update: MatrixSnapshotUpdate) => listener(update)
+    const receive = (_event: Electron.IpcRendererEvent, update: MatrixSnapshotUpdate) => {
+      if (matrixSnapshotUpdate(update)) {
+        listener(sanitizeMatrixSnapshotUpdateForUi(update))
+      }
+    }
     ipcRenderer.on(channel.snapshot, receive)
 
     return () => {
@@ -1362,14 +1541,15 @@ const bridge: MatrixUiBridge = {
     }
   },
   snapshotResync: () => ipcRenderer.invoke(channel.ui, { kind: 'snapshotResync' }).then(() => {}),
-  // Whole snapshots for a listener that wants them: merged here, generation-fenced.
+  // Whole snapshots for a listener that wants them: merged here, generation-fenced and sanitized.
   subscribe: listener => {
     const lanes = createMatrixSnapshotDecoder()
     const receive = (_event: Electron.IpcRendererEvent, update: MatrixSnapshotUpdate) => {
-      const snapshot = matrixSnapshotUpdate(update) ? lanes.apply(update) : null
+      const safe = matrixSnapshotUpdate(update) ? sanitizeMatrixSnapshotUpdateForUi(update) : null
+      const snapshot = safe ? lanes.apply(safe) : null
 
       if (snapshot) {
-        listener(snapshot)
+        listener(sanitizeMatrixSnapshotForUi(snapshot))
       } else if (snapshot === null) {
         void ipcRenderer.invoke(channel.ui, { kind: 'snapshotResync' }).catch(() => {})
       }

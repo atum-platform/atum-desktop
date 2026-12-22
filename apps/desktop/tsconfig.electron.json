@@ -332,6 +332,8 @@
     "src/matrix/app-bot-room-wait.ts",
     "src/matrix/sdk-error-code.ts",
     "shared/matrix-approval-copy.ts",
+    "shared/matrix-security-sheet.ts",
+    "shared/matrix-display-port.ts",
     "src/matrix/sdk-app-bot.ts",
     "src/matrix/cloud-handoff-owner.ts",
     "src/app/chat/document/document-editor-controller.ts",

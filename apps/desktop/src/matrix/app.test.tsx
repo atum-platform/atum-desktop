@@ -1309,6 +1309,10 @@ function fixture(
     stopListeningHermes: vi.fn(async () => {}),
     respondHermes: vi.fn(async () => {}),
     configureHermes: vi.fn(async () => ({ state: 'ready' as const })),
+    securitySheet: {
+      open: vi.fn(async () => ({ status: 'opened' as const, operationId: 'test-op' })),
+      cancel: vi.fn(async () => {})
+    },
     command,
     openLink: vi.fn(async () => {}),
     subscribe: fn => {
@@ -8313,9 +8317,9 @@ describe('isolated Matrix composition', () => {
       emit(controlsState)
       openAccountSettings()
       showSettingsPane('privacy')
-      // Leaving the security pane discards any recovery material it held.
+      // Leaving the security pane cancels any isolated security sheet it opened.
       openAssistantSetup()
-      expect(bridge.command).toHaveBeenCalledWith({ kind: 'recoveryDiscard' })
+      expect(bridge.securitySheet?.cancel).toHaveBeenCalled()
       toggleDetails('Use your own model')
       const model = screen.getByLabelText('Model name') as HTMLInputElement
       const key = screen.getByLabelText(/API key/) as HTMLInputElement
@@ -9552,7 +9556,7 @@ describe('isolated Matrix composition', () => {
     await waitFor(() => expect(bridge.signOut).toHaveBeenCalledOnce())
   })
 
-  it('asks to save a key only this Mac keeps before signing out, and shows it in Privacy & Security', async () => {
+  it('asks to save a key only this Mac keeps before signing out, and opens the isolated security sheet from Privacy & Security', async () => {
     const quiet = {
       ...signedOut,
       state: 'ready' as const,
@@ -9562,13 +9566,12 @@ describe('isolated Matrix composition', () => {
 
     const { bridge, emit } = fixture(async () => quiet)
 
-    const recovery = {
-      // A sample, never a real key.
-      reveal: vi.fn(async () => 'EsTc Samp leKe yNot ReaL 0000 1111 2222 3333 4444 5555 6666'),
-      written: vi.fn(async () => {})
+    const securitySheet = {
+      open: vi.fn(async () => ({ status: 'opened' as const, operationId: 'op-write-down' })),
+      cancel: vi.fn(async () => {})
     }
 
-    bridge.recoveryKey = recovery
+    bridge.securitySheet = securitySheet
 
     fireEvent.pointerDown(await screen.findByRole('button', { name: 'Account: owner' }), { button: 0 })
     fireEvent.click(await screen.findByRole('menuitem', { name: 'Sign out' }))
@@ -9577,22 +9580,14 @@ describe('isolated Matrix composition', () => {
     expect(within(confirm).getByRole('button', { name: 'Sign out anyway' })).toBeTruthy()
     fireEvent.click(within(confirm).getByRole('button', { name: 'Save your recovery key first' }))
 
-    // Privacy opens on the key itself, ready to write down.
+    // Privacy opens and requests main's isolated local security sheet (never rendering raw key in normal UI).
     await waitFor(() => expect(settingsSheet().hidden).toBe(false))
     expect(within(settingsSheet()).getByRole('heading', { name: 'Privacy & security' })).toBeTruthy()
     const privacy = settingsSheet()
-    await waitFor(() => expect(recovery.reveal).toHaveBeenCalledOnce())
+    await waitFor(() => expect(securitySheet.open).toHaveBeenCalledWith({ kind: 'recoveryWriteDown' }))
     expect(within(privacy).getByText('Saved on this Mac')).toBeTruthy()
-    const key = (await within(privacy).findByLabelText('Recovery key')) as HTMLTextAreaElement
-    expect(key.value).toMatch(/^EsTc/)
+    expect(within(privacy).queryByLabelText('Recovery key')).toBeNull()
     expect(bridge.signOut).not.toHaveBeenCalled()
-
-    const done = within(privacy).getByRole('button', { name: 'Done' })
-    expect(done).toHaveProperty('disabled', true)
-    fireEvent.click(within(privacy).getByRole('checkbox', { name: 'I’ve written it down' }))
-    fireEvent.click(done)
-    await waitFor(() => expect(recovery.written).toHaveBeenCalledOnce())
-    await waitFor(() => expect(within(privacy).queryByLabelText('Recovery key')).toBeNull())
 
     // Written down: signing out asks only the ordinary question.
     emit({ ...quiet, security: { recovery: 'idle', storage: 'present' } })
@@ -12511,12 +12506,10 @@ describe('cold-start preparation screen', () => {
     const recovery = within(plate() as HTMLElement)
     expect(recovery.getByRole('button', { name: 'Set up recovery key' })).toBeTruthy()
     fireEvent.click(recovery.getByRole('button', { name: 'Use my recovery key' }))
-    const key = recovery.getByLabelText('Recovery key')
-    fireEvent.change(key, { target: { value: 'synthetic-recovery' } })
-    fireEvent.click(recovery.getByRole('button', { name: 'Unlock' }))
     await waitFor(() =>
-      expect(bridge.command).toHaveBeenCalledWith({ kind: 'recoveryRestore', key: 'synthetic-recovery' })
+      expect(bridge.securitySheet?.open).toHaveBeenCalledWith({ kind: 'recoveryRestore' })
     )
+    expect(recovery.queryByLabelText('Recovery key')).toBeNull()
     expect(recovery.queryByLabelText('Their Atum ID')).toBeNull()
   })
 

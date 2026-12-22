@@ -289,15 +289,19 @@ describe('Matrix UI preload consumer browser bridge', () => {
     stop()
     expect(electron.removeListener).toHaveBeenCalledWith(MATRIX_AGENT_SOURCES_IPC.changed, receive)
   })
-  it("exposes the recovery key's write-down as two fixed operations that take nothing from the window", async () => {
+  it('removes secret-returning recoveryKey and direct approval routes and exposes only securitySheet open/cancel', async () => {
     electron.invoke.mockClear()
-    const recovery = bridge().recoveryKey!
-    expect(Object.keys(recovery).sort()).toEqual(['reveal', 'written'])
-    await recovery.reveal()
-    await recovery.written()
+    const b = bridge() as unknown as Record<string, unknown>
+    expect(b.recoveryKey).toBeUndefined()
+    expect(b.approval).toBeUndefined()
+
+    const sheet = bridge().securitySheet!
+    expect(Object.keys(sheet).sort()).toEqual(['cancel', 'open'])
+    await sheet.open({ kind: 'recoveryWriteDown' })
+    await sheet.cancel()
     expect(electron.invoke.mock.calls).toEqual([
-      ['matrix:ui', { kind: 'recoveryReveal' }],
-      ['matrix:ui', { kind: 'recoveryWritten' }]
+      ['matrix:ui', { kind: 'securitySheetOpen', intent: { kind: 'recoveryWriteDown' } }],
+      ['matrix:ui', { kind: 'securitySheetCancel' }]
     ])
   })
   it("exposes first learning plus the legacy answers, carrying only the chat and the window's language", async () => {

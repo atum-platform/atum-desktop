@@ -663,14 +663,19 @@ export function playgroundBridge(store: PlaygroundStore): MatrixUiBridge {
     reconnectAgent: async principal => store.reconnectAgent(principal),
     openStorageSettings: async () => {},
     icloudKeychain: async () => {},
-    approval: {
-      accept: async () => store.approvalAccept(),
-      pick: async index => store.approvalPick(index),
-      decline: async () => store.approvalSet('declined'),
-      signOutDevice: async () => {},
-      dismiss: async () => store.approvalDismiss(),
-      confirm: async () => store.approvalSet('unlocking'),
-      retry: async () => store.approvalSet('waiting')
+    securitySheet: {
+      open: async intent => {
+        if (intent.kind === 'recoveryWriteDown') {
+          store.recoveryWritten()
+        } else if (intent.kind === 'approval') {
+          store.approvalAccept()
+        }
+
+        return { status: 'opened', operationId: `playground-${intent.kind}` }
+      },
+      cancel: async () => {
+        store.approvalDismiss()
+      }
     },
     // The first message's answers and the recovery key's write-down, scripted.
     firstRun: {
@@ -678,10 +683,6 @@ export function playgroundBridge(store: PlaygroundStore): MatrixUiBridge {
       allow: async () => store.firstRunAllow(),
       decline: async () => store.firstRunDecline(),
       finish: async () => store.firstRunFinish()
-    },
-    recoveryKey: {
-      reveal: async () => 'EsTc Samp leKe yNot ReaL 0000 1111 2222 3333 4444 5555 6666',
-      written: async () => store.recoveryWritten()
     },
     openTopUp: noop,
     cancelHermes: noop,

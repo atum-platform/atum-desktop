@@ -9,7 +9,12 @@ import { startMatrixSdk } from './sdk'
 import { matrixSdkErrorPayload } from './sdk-error-code'
 import type { MatrixSdkHostPort } from './sdk-host-port'
 
-export type MatrixSdk = Awaited<ReturnType<typeof startMatrixSdk>>
+export type MatrixSdk = Pick<Awaited<ReturnType<typeof startMatrixSdk>>, 'command' | 'renewed' | 'stop'> &
+  Partial<Pick<Awaited<ReturnType<typeof startMatrixSdk>>, 'getSelectionRevision' | 'paginatePersonalTimeline'>>
+
+type StartMatrixSdkFn = (
+  ...args: Parameters<typeof startMatrixSdk>
+) => Promise<MatrixSdk>
 
 /** What a host sees when its SDK cannot start: a closed code, nothing raw. A new value each
  * time, since a host may keep it. */
@@ -44,7 +49,7 @@ const startFailed = (): MatrixSnapshot => ({
  */
 export function serveMatrixSdk(
   host: MatrixSdkHostPort,
-  start: typeof startMatrixSdk = startMatrixSdk
+  start: StartMatrixSdkFn = startMatrixSdk
 ): { started: Promise<MatrixSdk> } {
   // One generation per engine start: main never merges a delta from an earlier engine, account
   // or session into this one's snapshot (M-C2). Deltas compare content, in this hidden renderer.

@@ -56,10 +56,11 @@ async function fixture({ module = 'electron/matrix/main.ts', service = servicesC
   const archiveFiles = {
     'package.json': JSON.stringify({ name: 'atum-matrix', version: '1.0.0', main: 'matrix-main.mjs' }),
     'matrix-build-stamp.json': JSON.stringify({ commit, dirty: false, source: 'git' }),
-    'matrix-main.mjs': mainSource, 'matrix-ui-preload.js': '', 'matrix-sdk-preload.js': '', 'matrix-pages-preload.js': '', 'matrix-sdk.js': '', 'matrix-sdk.html': '', 'matrix.html': '',
+    'matrix-main.mjs': mainSource, 'matrix-ui-preload.js': '', 'matrix-sdk-preload.js': '', 'matrix-security-sheet-preload.js': '', 'matrix-pages-preload.js': '', 'matrix-sdk.js': '', 'matrix-sdk.html': '', 'matrix-security-sheet.js': '', 'matrix-security-sheet.html': '', 'matrix.html': '',
     'matrix-main-modules.json': JSON.stringify([module]),
     'matrix-ui-preload-modules.json': JSON.stringify(['electron/matrix/preload.ts']),
     'matrix-sdk-preload-modules.json': JSON.stringify(['electron/matrix/sdk-preload.ts']),
+    'matrix-security-sheet-preload-modules.json': JSON.stringify(['electron/matrix/security-sheet-preload.ts']),
     'matrix-pages-preload-modules.json': JSON.stringify(['electron/matrix/pages-preload.ts']),
     'matrix-renderer-modules.json': JSON.stringify(['src/matrix/app.tsx']),
     'matrix-pet.html': '', 'matrix-pet-preload.js': '',

@@ -394,7 +394,7 @@ export function useMatrixApprovalSheet(approval: MatrixApprovalView | undefined)
   // Ended before the person looked (timed out, cancelled elsewhere): nothing left to say.
   useEffect(() => {
     if (asking && !live && !shown) {
-      void window.atumMatrix?.approval?.dismiss().catch(() => {})
+      void window.atumMatrix?.securitySheet?.cancel().catch(() => {})
     }
   }, [asking, live, shown])
 

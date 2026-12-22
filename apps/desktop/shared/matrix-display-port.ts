@@ -1,0 +1,1047 @@
+import type {
+  MatrixIdentity,
+  MatrixMessage,
+  MatrixRoom,
+  MatrixSnapshot
+} from './matrix'
+import type { MatrixSecurity } from './matrix-security'
+import { sanitizeMatrixSnapshotUpdateForUi } from './matrix-security-sheet'
+import { matrixSnapshotUpdate, type MatrixSnapshotUpdate } from './matrix-snapshot-lanes'
+
+export const MATRIX_UI_URL = 'atum-matrix://ui/matrix.html'
+export const MATRIX_UI_ORIGIN = 'atum-matrix://ui'
+export const MATRIX_SDK_URL = 'atum-matrix://sdk/matrix-sdk.html'
+export const MATRIX_SDK_ORIGIN = 'atum-matrix://sdk'
+
+/** Strict upper bounds for messages traversing the direct SDK <-> UI display port. */
+export const MATRIX_DISPLAY_PORT_MAX_REQUEST_ID_LENGTH = 64
+export const MATRIX_DISPLAY_PORT_MAX_ROOM_ID_LENGTH = 1024
+export const MATRIX_DISPLAY_PORT_MAX_GENERATION_LENGTH = 128
+export const MATRIX_DISPLAY_PORT_MAX_OUTSTANDING_REQUESTS = 4
+export const MATRIX_DISPLAY_PORT_MAX_PAYLOAD_BYTES = 16 * 1024 * 1024
+
+export type MatrixDisplayPortRole = 'ui' | 'sdk'
+
+export interface MatrixDisplayChallenge {
+  version: 1
+  role: MatrixDisplayPortRole
+  challengeId: string
+  docNonce: string
+}
+
+export interface MatrixDisplayReady {
+  version: 1
+  role: MatrixDisplayPortRole
+  challengeId: string
+  docNonce: string
+}
+
+export interface MatrixDisplayPortEnvelope {
+  version: 1
+  role: MatrixDisplayPortRole
+  generation: string
+  challengeId: string
+  docNonce: string
+}
+
+export interface MatrixDisplayAccept {
+  version: 1
+  role: MatrixDisplayPortRole
+  generation: string
+  docNonce: string
+}
+
+export interface MatrixDisplayRevoke {
+  version: 1
+  role: MatrixDisplayPortRole
+  generation: string
+  reason: string
+}
+
+export interface MatrixDisplayRevokeAck {
+  version: 1
+  role: MatrixDisplayPortRole
+  generation: string
+}
+
+/**
+ * Lightweight, identifier-only app-bot message candidate passed from human SDK to main in
+ * `MatrixMainControlFacts` so main can verify pinned-device bot evidence, check Bot API room
+ * eligibility, and retire legacy app copies WITHOUT ever receiving a `messages[]` array.
+ */
+export interface MatrixAppBotControlCandidate {
+  roomId: string
+  eventId: string
+  sender: string
+  own: boolean
+  notice?: boolean
+  replyTo?: string
+  botApi?: boolean
+}
+
+/**
+ * Unprojected room authority facts emitted by the human SDK to main (before IPC).
+ * Carries NO timeline arrays, NO message bodies, NO preview prose.
+ */
+export type MatrixRoomControlFact = Omit<MatrixRoom, 'preview' | 'typing'>
+
+/**
+ * Typed control facts split out of the human SDK projection BEFORE IPC (§3.5.1).
+ * Main consumes these for room admission, company confirmations, assistant room projection,
+ * app-bot evidence, verification/approval/recovery, first-run, notifications, and lifecycle
+ * fences — WITHOUT ever holding or forwarding a second full timeline (`messages[]`).
+ */
+export interface MatrixMainControlFacts {
+  version: 1
+  engineGeneration: string
+  authorityRevision: number
+  state: MatrixSnapshot['state']
+  degraded?: true
+  cacheOnly?: true
+  error: string | null
+  identity: MatrixIdentity | null
+  ownProfile?: MatrixSnapshot['ownProfile']
+  displayPreferences?: MatrixSnapshot['displayPreferences']
+  invitePrivacy?: MatrixSnapshot['invitePrivacy']
+  notificationPolicy?: MatrixSnapshot['notificationPolicy']
+  roomId: string | null
+  destination?: MatrixSnapshot['destination']
+  selectionRevision: number
+  canSend?: boolean
+  departedRoomIds?: string[]
+  redactedEventIds?: string[]
+  firstRunMarker?: MatrixSnapshot['firstRunMarker']
+  firstRunWelcome?: MatrixSnapshot['firstRunWelcome']
+  starterMarker?: MatrixSnapshot['starterMarker']
+  founderChat?: MatrixSnapshot['founderChat']
+  /** Internal SDK -> main security state (never forwarded unsanitized to normal UI). */
+  security?: MatrixSecurity
+  /** Unprojected room authority facts (never message timelines or bodies). */
+  rooms: MatrixRoomControlFact[]
+  /** Bounded identifier-only candidates in the selected room for main's bot-evidence & retirement checks. */
+  appBotCandidates?: MatrixAppBotControlCandidate[]
+}
+
+/**
+ * Per-room display overrides computed by main's authoritative assistant & company projections.
+ * Sent in `MatrixDisplayDecision` to the human SDK so the SDK applies main's exact authority
+ * before emitting display updates directly to the UI port.
+ */
+export interface MatrixDisplayRoomOverride {
+  roomType?: string | null
+  managedSignupRoom?: true
+  plainAgent?: boolean
+  canInvite?: boolean
+  stripAgentPrincipal?: true
+  assistant?: MatrixRoom['assistant']
+  agentPrincipal?: MatrixRoom['agentPrincipal']
+  companyChannel?: MatrixRoom['companyChannel']
+  companyConversation?: MatrixRoom['companyConversation']
+  /** Explicit unsets when main strips an unconfirmed or spoofed company claim. */
+  stripCompanyChannel?: true
+  stripCompanyConversation?: true
+}
+
+/**
+ * Versioned display decision issued by main to the human SDK over control IPC (§3.5.2).
+ * Bound to the current pair `generation`, `scopeKey`, and monotonic `decisionRevision`.
+ */
+export interface MatrixDisplayDecision {
+  authorityRevision: number
+  version: 1
+  generation: string
+  scopeKey: string
+  decisionRevision: number
+  selectionRevision: number
+  /** When true, the SDK must withhold chat data and emit an empty cleared display state. */
+  clearDisplay: boolean
+  /** Main-approved selected room ID (null when hidden/cleared/non-room). */
+  approvedRoomId: string | null
+  /** Main-approved destination. */
+  approvedDestination: MatrixSnapshot['destination']
+  /** Ordered list of room IDs admitted to the UI after assistant & company projections. */
+  admittedRoomIds: string[]
+  /** Validated badges/overrides per admitted room ID. */
+  roomOverrides: Record<string, MatrixDisplayRoomOverride>
+  /** Authenticated app-bot display badges resolved by main, keyed by eventId in `approvedRoomId`. */
+  appBotEvidence: Record<string, NonNullable<MatrixMessage['appBot']>>
+  /**
+   * Non-null ONLY when `approvedRoomId` is a joined, admitted, ordinary personal room eligible
+   * for direct UI -> SDK `paginateTimeline` over the display port (§3.4).
+   * Null for company rooms, assistant rooms, app-bot DMs, hidden/managed/claimed/stale rooms.
+   */
+  personalPaginateRoomId: string | null
+}
+
+/**
+ * Host-domain state delivered directly by main to the UI over control IPC (§3.5.3).
+ * Completely independent of the SDK display port (supports signed-out & startup rendering
+ * without a port) and NEVER carries human room timelines (`messages[]`).
+ */
+export interface MatrixUiControlState {
+  version: 1
+  /** Currently bound direct display port generation, or null when no port is authoritative. */
+  displayGeneration: string | null
+  scopeKey: string
+  decisionRevision: number
+  /** True when the UI must immediately drop any SDK display state (sign-out, revocation, switch). */
+  clearChat: boolean
+  /** Non-null only when the currently selected room is an admitted ordinary personal room. */
+  personalPaginateRoomId: string | null
+  /** Current selection revision matching main's decision. */
+  selectionRevision: number
+  /** Sanitized host-domain snapshot fields (NEVER messages[], NEVER rooms[], NEVER raw secrets). */
+  host: Omit<
+    MatrixSnapshot,
+    | 'rooms'
+    | 'messages'
+    | 'members'
+    | 'typing'
+    | 'threads'
+    | 'pinnedMessages'
+    | 'membershipLines'
+    | 'companyActivity'
+    | 'companyThreads'
+    | 'drafts'
+    | 'savedMessages'
+    | 'checkIns'
+    | 'teamSpaceSidebar'
+    | 'notesSelf'
+    | 'appShortcuts'
+    | 'ignoredUsers'
+    | 'presence'
+    | 'localTurns'
+    | 'hermesPrompts'
+    | 'historyStart'
+    | 'historyFocused'
+    | 'confirmedZeroOwnMessages'
+    | 'latestIncomingMessageId'
+    | 'firstRunGreetingReplyId'
+    | 'readMarkerEventId'
+    | 'unreadFromEventId'
+  >
+}
+
+/** Keys owned by the human SDK display stream over the direct port. */
+export const MATRIX_SDK_DISPLAY_KEYS: ReadonlySet<string> = new Set<keyof MatrixSnapshot>([
+  'rooms',
+  'roomId',
+  'destination',
+  'messages',
+  'latestIncomingMessageId',
+  'firstRunGreetingReplyId',
+  'readMarkerEventId',
+  'unreadFromEventId',
+  'pinnedMessages',
+  'threads',
+  'membershipLines',
+  'typing',
+  'historyStart',
+  'confirmedZeroOwnMessages',
+  'members',
+  'historyFocused',
+  'canSend',
+  'localTurns',
+  'hermesPrompts',
+  'presence',
+  'displayPreferences',
+  'invitePrivacy',
+  'notificationPolicy',
+  'checkIns',
+  'savedMessages',
+  'drafts',
+  'teamSpaceSidebar',
+  'notesSelf',
+  'companyActivity',
+  'companyThreads',
+  'appShortcuts',
+  'ignoredUsers',
+  'departedRoomIds',
+  'redactedEventIds',
+  'degraded',
+  'cacheOnly'
+])
+
+export type MatrixDisplayPortErrorCode =
+  | 'matrix_display_port_denied'
+  | 'matrix_display_port_stale'
+  | 'matrix_display_port_invalid'
+  | 'matrix_display_port_closed'
+  | 'matrix_display_port_busy'
+  | 'matrix_timeline_unavailable'
+
+export interface MatrixTimelinePagePayload {
+  loaded: number
+  visible: number
+  hasMore: boolean
+  capped: boolean
+}
+
+/** Allowed messages on the direct port: UI -> SDK (§3.4). Nothing else is accepted. */
+export type MatrixDisplayPortUiMessage =
+  | {
+      kind: 'resync'
+      generation: string
+      sequence: number
+    }
+  | {
+      kind: 'paginateTimeline'
+      generation: string
+      requestId: string
+      sequence: number
+      roomId: string
+      selectionRevision: number
+    }
+
+/** Allowed messages on the direct port: SDK -> UI (§3.4). Nothing else is accepted. */
+export type MatrixDisplayPortSdkMessage =
+  | {
+      kind: 'displayUpdate'
+      generation: string
+      scopeKey: string
+      decisionRevision: number
+      selectionRevision: number
+      update: MatrixSnapshotUpdate
+    }
+  | {
+      kind: 'paginateResult'
+      generation: string
+      requestId: string
+      ok: true
+      page: MatrixTimelinePagePayload
+    }
+  | {
+      kind: 'paginateResult'
+      generation: string
+      requestId: string
+      ok: false
+      code: MatrixDisplayPortErrorCode
+    }
+
+export interface MatrixDisplayPortTelemetry {
+  directDisplayFramesSent: number
+  directDisplayBytesSent: number
+  directEphemeralFramesSent: number
+  directPaginateRequests: number
+  directPaginateRejected: number
+  controlFactsSent: number
+  controlFactsBytesSent: number
+  controlFactsWithMessagesArray: number
+}
+
+export interface MatrixUiDisplayPortBridge {
+  /** Signal that the UI page has installed its validated window message listener and is ready. */
+  signalReady(challengeId: string, docNonce: string): Promise<void>
+  /** Ask main to replay/issue the current document challenge (covers UI-before-main startup). */
+  requestChallenge(): Promise<MatrixDisplayChallenge | null>
+  /** Acknowledge validated port acceptance over control IPC. */
+  acceptPort(generation: string, docNonce: string): Promise<boolean>
+  /** Acknowledge teardown & port closure over control IPC. */
+  ackRevoke(generation: string): void
+  /** Subscribe to fresh challenges issued by main for this document. */
+  onChallenge(listener: (challenge: MatrixDisplayChallenge) => void): () => void
+  /** Independently announced expected one-use envelope before preload transfers the port. */
+  onPortExpected(listener: (envelope: MatrixDisplayPortEnvelope) => void): () => void
+  /** Targeted revoke from main for the bound generation. */
+  onRevoke(listener: (revoke: MatrixDisplayRevoke) => void): () => void
+  /** Main -> UI sanitized host-domain control state (independent of SDK chat port). */
+  onControlState(listener: (state: MatrixUiControlState) => void): () => void
+  /** Pull current sanitized host-domain control state (startup/reload). */
+  readControlState(): Promise<MatrixUiControlState>
+}
+
+export interface MatrixSdkDisplayPortBridge {
+  signalReady(challengeId: string, docNonce: string): Promise<void>
+  requestChallenge(): Promise<MatrixDisplayChallenge | null>
+  acceptPort(generation: string, docNonce: string): Promise<boolean>
+  ackRevoke(generation: string): void
+  onChallenge(listener: (challenge: MatrixDisplayChallenge) => void): () => void
+  onPortExpected(listener: (envelope: MatrixDisplayPortEnvelope) => void): () => void
+  onRevoke(listener: (revoke: MatrixDisplayRevoke) => void): () => void
+  sendControlFacts(facts: MatrixMainControlFacts): void
+  onDisplayDecision(listener: (decision: MatrixDisplayDecision) => void): () => void
+  requestDisplayDecision(): Promise<MatrixDisplayDecision | null>
+}
+
+const VALID_ERROR_CODES = new Set<MatrixDisplayPortErrorCode>([
+  'matrix_display_port_denied',
+  'matrix_display_port_stale',
+  'matrix_display_port_invalid',
+  'matrix_display_port_closed',
+  'matrix_display_port_busy',
+  'matrix_timeline_unavailable'
+])
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value)
+}
+
+function validBoundedString(value: unknown, max: number): value is string {
+  return typeof value === 'string' && value.length > 0 && value.length <= max
+}
+
+function validTokenString(value: unknown, max: number): value is string {
+  return validBoundedString(value, max) && /^[A-Za-z0-9._:-]+$/.test(value)
+}
+
+export function parseDisplayPortEnvelope(value: unknown, expectedRole: MatrixDisplayPortRole): MatrixDisplayPortEnvelope | null {
+  if (!isPlainObject(value)) {
+    return null
+  }
+
+  const keys = Object.keys(value)
+
+  if (
+    keys.length !== 5 ||
+    value.version !== 1 ||
+    value.role !== expectedRole ||
+    !validTokenString(value.generation, MATRIX_DISPLAY_PORT_MAX_GENERATION_LENGTH) ||
+    !validTokenString(value.challengeId, 128) ||
+    !validTokenString(value.docNonce, 128)
+  ) {
+    return null
+  }
+
+  return {
+    version: 1,
+    role: expectedRole,
+    generation: value.generation,
+    challengeId: value.challengeId,
+    docNonce: value.docNonce
+  }
+}
+
+export function parseDisplayReady(value: unknown, expectedRole: MatrixDisplayPortRole): MatrixDisplayReady | null {
+  if (!isPlainObject(value)) {
+    return null
+  }
+
+  const keys = Object.keys(value)
+
+  if (
+    keys.length !== 4 ||
+    value.version !== 1 ||
+    value.role !== expectedRole ||
+    !validTokenString(value.challengeId, 128) ||
+    !validTokenString(value.docNonce, 128)
+  ) {
+    return null
+  }
+
+  return {
+    version: 1,
+    role: expectedRole,
+    challengeId: value.challengeId,
+    docNonce: value.docNonce
+  }
+}
+
+export function parseDisplayAccept(value: unknown, expectedRole: MatrixDisplayPortRole): MatrixDisplayAccept | null {
+  if (!isPlainObject(value)) {
+    return null
+  }
+
+  const keys = Object.keys(value)
+
+  if (
+    keys.length !== 4 ||
+    value.version !== 1 ||
+    value.role !== expectedRole ||
+    !validTokenString(value.generation, MATRIX_DISPLAY_PORT_MAX_GENERATION_LENGTH) ||
+    !validTokenString(value.docNonce, 128)
+  ) {
+    return null
+  }
+
+  return {
+    version: 1,
+    role: expectedRole,
+    generation: value.generation,
+    docNonce: value.docNonce
+  }
+}
+
+export function parseDisplayRevokeAck(value: unknown, expectedRole: MatrixDisplayPortRole): MatrixDisplayRevokeAck | null {
+  if (!isPlainObject(value)) {
+    return null
+  }
+
+  const keys = Object.keys(value)
+
+  if (
+    keys.length !== 3 ||
+    value.version !== 1 ||
+    value.role !== expectedRole ||
+    !validTokenString(value.generation, MATRIX_DISPLAY_PORT_MAX_GENERATION_LENGTH)
+  ) {
+    return null
+  }
+
+  return {
+    version: 1,
+    role: expectedRole,
+    generation: value.generation
+  }
+}
+
+/**
+ * Strict parser for UI -> SDK direct port messages (§3.4).
+ * Accepts ONLY `resync` and `paginateTimeline` with exact keys, bounded IDs, and no extra fields.
+ * Rejects every other kind, excess field, or malformed shape before dispatch.
+ */
+export function parseDisplayPortUiMessage(value: unknown): MatrixDisplayPortUiMessage | null {
+  if (!isPlainObject(value) || typeof value.kind !== 'string') {
+    return null
+  }
+
+  const keys = Object.keys(value)
+
+  if (value.kind === 'resync') {
+    if (
+      keys.length !== 3 ||
+      !validTokenString(value.generation, MATRIX_DISPLAY_PORT_MAX_GENERATION_LENGTH) ||
+      typeof value.sequence !== 'number' ||
+      !Number.isSafeInteger(value.sequence) ||
+      value.sequence < 0
+    ) {
+      return null
+    }
+
+    return {
+      kind: 'resync',
+      generation: value.generation,
+      sequence: value.sequence
+    }
+  }
+
+  if (value.kind === 'paginateTimeline') {
+    if (
+      keys.length !== 6 ||
+      !validTokenString(value.generation, MATRIX_DISPLAY_PORT_MAX_GENERATION_LENGTH) ||
+      !validTokenString(value.requestId, MATRIX_DISPLAY_PORT_MAX_REQUEST_ID_LENGTH) ||
+      typeof value.sequence !== 'number' ||
+      !Number.isSafeInteger(value.sequence) ||
+      value.sequence < 0 ||
+      !validBoundedString(value.roomId, MATRIX_DISPLAY_PORT_MAX_ROOM_ID_LENGTH) ||
+      !value.roomId.startsWith('!') ||
+      typeof value.selectionRevision !== 'number' ||
+      !Number.isSafeInteger(value.selectionRevision) ||
+      value.selectionRevision < 0
+    ) {
+      return null
+    }
+
+    return {
+      kind: 'paginateTimeline',
+      generation: value.generation,
+      requestId: value.requestId,
+      sequence: value.sequence,
+      roomId: value.roomId,
+      selectionRevision: value.selectionRevision
+    }
+  }
+
+  return null
+}
+
+/**
+ * Filters a `MatrixSnapshotUpdate` to ONLY allowlisted SDK display keys and sanitizes out any
+ * secret-bearing or non-display fields before transmitting or accepting on the direct port.
+ */
+export function filterAllowlistedDisplayUpdate(update: MatrixSnapshotUpdate): MatrixSnapshotUpdate {
+  const sanitized = sanitizeMatrixSnapshotUpdateForUi(update)
+
+  if (sanitized.kind === 'full') {
+    const src = sanitized.snapshot as unknown as Record<string, unknown>
+    const filtered: Record<string, unknown> = {
+      state: sanitized.snapshot.state,
+      identity: sanitized.snapshot.identity,
+      rooms: sanitized.snapshot.rooms,
+      roomId: sanitized.snapshot.roomId,
+      messages: sanitized.snapshot.messages,
+      error: sanitized.snapshot.error
+    }
+
+    for (const key of MATRIX_SDK_DISPLAY_KEYS) {
+      if (Object.hasOwn(src, key) && src[key] !== undefined) {
+        filtered[key] = src[key]
+      }
+    }
+
+    return {
+      ...sanitized,
+      snapshot: filtered as unknown as MatrixSnapshot
+    }
+  }
+
+  const filterPatch = (patch: NonNullable<typeof sanitized.roster> | undefined) => {
+    if (!patch) {
+      return undefined
+    }
+
+    const set: Record<string, unknown> = {}
+
+    for (const key of Object.keys(patch.set)) {
+      if (MATRIX_SDK_DISPLAY_KEYS.has(key)) {
+        set[key] = (patch.set as Record<string, unknown>)[key]
+      }
+    }
+
+    const unset = patch.unset?.filter(key => MATRIX_SDK_DISPLAY_KEYS.has(key))
+
+    if (Object.keys(set).length === 0 && (!unset || unset.length === 0)) {
+      return undefined
+    }
+
+    return {
+      set: set as Partial<MatrixSnapshot>,
+      ...(unset && unset.length > 0 ? { unset } : {})
+    }
+  }
+
+  const roster = filterPatch(sanitized.roster)
+  const openRoom = filterPatch(sanitized.openRoom)
+
+  return {
+    kind: 'delta',
+    generation: sanitized.generation,
+    sequence: sanitized.sequence,
+    ...(roster ? { roster } : {}),
+    ...(openRoom ? { openRoom } : {}),
+    ...(sanitized.ephemeral ? { ephemeral: sanitized.ephemeral } : {})
+  }
+}
+
+/**
+ * Strict parser for SDK -> UI direct port messages (§3.4).
+ * Rejects unknown kinds, excess fields, invalid shapes, and scrubs all updates via allowlist.
+ */
+export function parseDisplayPortSdkMessage(value: unknown): MatrixDisplayPortSdkMessage | null {
+  if (!isPlainObject(value) || typeof value.kind !== 'string') {
+    return null
+  }
+
+  const keys = Object.keys(value)
+
+  if (value.kind === 'displayUpdate') {
+    try {
+      const json = JSON.stringify(value)
+      if (json.length > MATRIX_DISPLAY_PORT_MAX_PAYLOAD_BYTES ||
+          (json.length > MATRIX_DISPLAY_PORT_MAX_PAYLOAD_BYTES / 3 &&
+           new TextEncoder().encode(json).length > MATRIX_DISPLAY_PORT_MAX_PAYLOAD_BYTES)) { return null }
+    } catch {
+      return null
+    }
+    if (
+      keys.length !== 6 ||
+      !validTokenString(value.generation, MATRIX_DISPLAY_PORT_MAX_GENERATION_LENGTH) ||
+      !validBoundedString(value.scopeKey, 512) ||
+      typeof value.decisionRevision !== 'number' ||
+      !Number.isSafeInteger(value.decisionRevision) ||
+      value.decisionRevision < 0 ||
+      typeof value.selectionRevision !== 'number' ||
+      !Number.isSafeInteger(value.selectionRevision) ||
+      value.selectionRevision < 0 ||
+      !matrixSnapshotUpdate(value.update)
+    ) {
+      return null
+    }
+
+    return {
+      kind: 'displayUpdate',
+      generation: value.generation,
+      scopeKey: value.scopeKey,
+      decisionRevision: value.decisionRevision,
+      selectionRevision: value.selectionRevision,
+      update: filterAllowlistedDisplayUpdate(value.update)
+    }
+  }
+
+  if (value.kind === 'paginateResult') {
+    if (
+      !validTokenString(value.generation, MATRIX_DISPLAY_PORT_MAX_GENERATION_LENGTH) ||
+      !validTokenString(value.requestId, MATRIX_DISPLAY_PORT_MAX_REQUEST_ID_LENGTH) ||
+      typeof value.ok !== 'boolean'
+    ) {
+      return null
+    }
+
+    if (value.ok === true) {
+      const page = value.page
+
+      if (
+        keys.length !== 5 ||
+        !isPlainObject(page) ||
+        Object.keys(page).length !== 4 ||
+        typeof page.loaded !== 'number' ||
+        !Number.isSafeInteger(page.loaded) ||
+        page.loaded < 0 ||
+        typeof page.visible !== 'number' ||
+        !Number.isSafeInteger(page.visible) ||
+        page.visible < 0 ||
+        typeof page.hasMore !== 'boolean' ||
+        typeof page.capped !== 'boolean'
+      ) {
+        return null
+      }
+
+      return {
+        kind: 'paginateResult',
+        generation: value.generation,
+        requestId: value.requestId,
+        ok: true,
+        page: {
+          loaded: page.loaded,
+          visible: page.visible,
+          hasMore: page.hasMore,
+          capped: page.capped
+        }
+      }
+    }
+
+    if (
+      keys.length !== 5 ||
+      typeof value.code !== 'string' ||
+      !VALID_ERROR_CODES.has(value.code as MatrixDisplayPortErrorCode)
+    ) {
+      return null
+    }
+
+    return {
+      kind: 'paginateResult',
+      generation: value.generation,
+      requestId: value.requestId,
+      ok: false,
+      code: value.code as MatrixDisplayPortErrorCode
+    }
+  }
+
+  return null
+}
+
+/**
+ * Extracts typed `MatrixMainControlFacts` from an SDK snapshot BEFORE IPC (§3.5.1).
+ * Strips all timeline message arrays and prose previews; retains only unprojected room
+ * authority facts, claim identifiers, membership, trust, verification, and identifier-only
+ * app-bot candidates.
+ */
+export function extractMainControlFacts(
+  snapshot: MatrixSnapshot,
+  engineGeneration: string,
+  selectionRevision: number,
+  authorityRevision = 0
+): MatrixMainControlFacts {
+  const rooms: MatrixRoomControlFact[] = snapshot.rooms.map(room => {
+    const { preview: _preview, typing: _typing, ...fact } = room
+
+    return fact
+  })
+
+  const appBotCandidates: MatrixAppBotControlCandidate[] =
+    snapshot.roomId && snapshot.messages.length > 0
+      ? snapshot.messages.slice(-200).map(message => ({
+          roomId: snapshot.roomId!,
+          eventId: message.id,
+          sender: message.sender,
+          own: message.own,
+          ...(message.notice ? { notice: true } : {}),
+          ...(message.replyTo ? { replyTo: message.replyTo } : {}),
+          ...(message.botApi ? { botApi: true } : {})
+        }))
+      : []
+
+  return {
+    version: 1,
+    engineGeneration,
+    authorityRevision,
+    state: snapshot.state,
+    ...(snapshot.degraded ? { degraded: true as const } : {}),
+    ...(snapshot.cacheOnly ? { cacheOnly: true as const } : {}),
+    error: snapshot.error,
+    identity: snapshot.identity,
+    ...(snapshot.ownProfile ? { ownProfile: snapshot.ownProfile } : {}),
+    ...(snapshot.displayPreferences ? { displayPreferences: snapshot.displayPreferences } : {}),
+    ...(snapshot.invitePrivacy ? { invitePrivacy: snapshot.invitePrivacy } : {}),
+    ...(snapshot.notificationPolicy ? { notificationPolicy: snapshot.notificationPolicy } : {}),
+    roomId: snapshot.roomId,
+    ...(snapshot.destination !== undefined ? { destination: snapshot.destination } : {}),
+    selectionRevision,
+    ...(snapshot.canSend !== undefined ? { canSend: snapshot.canSend } : {}),
+    ...(snapshot.departedRoomIds?.length ? { departedRoomIds: [...snapshot.departedRoomIds] } : {}),
+    ...(snapshot.redactedEventIds?.length ? { redactedEventIds: [...snapshot.redactedEventIds] } : {}),
+    ...(snapshot.firstRunMarker !== undefined ? { firstRunMarker: snapshot.firstRunMarker } : {}),
+    ...(snapshot.firstRunWelcome !== undefined ? { firstRunWelcome: snapshot.firstRunWelcome } : {}),
+    ...(snapshot.starterMarker !== undefined ? { starterMarker: snapshot.starterMarker } : {}),
+    ...(snapshot.founderChat !== undefined ? { founderChat: snapshot.founderChat } : {}),
+    ...(snapshot.security ? { security: snapshot.security } : {}),
+    rooms,
+    ...(appBotCandidates.length > 0 ? { appBotCandidates } : {})
+  }
+}
+
+/** Validates incoming `MatrixMainControlFacts` at the main-process IPC boundary. */
+export function isMatrixMainControlFacts(value: unknown): value is MatrixMainControlFacts {
+  if (!isPlainObject(value)) {
+    return false
+  }
+
+  // Strictly forbid timeline message arrays from ever crossing sdk -> main control facts.
+  if (Object.hasOwn(value, 'messages')) {
+    return false
+  }
+
+  return (
+    value.version === 1 &&
+    Number.isSafeInteger(value.authorityRevision) &&
+    typeof value.engineGeneration === 'string' &&
+    value.engineGeneration.length > 0 &&
+    typeof value.state === 'string' &&
+    (value.error === null || typeof value.error === 'string') &&
+    typeof value.selectionRevision === 'number' &&
+    Number.isSafeInteger(value.selectionRevision) &&
+    value.selectionRevision >= 0 &&
+    (value.roomId === null || typeof value.roomId === 'string') &&
+    Array.isArray(value.rooms)
+  )
+}
+
+/**
+ * Determines whether a main-projected room is an ordinary personal room eligible for direct
+ * UI -> SDK `paginateTimeline` over the display port (§3.4).
+ * Rejects unclassified, company, assistant, app-bot, non-joined, hidden, or managed rooms.
+ */
+export function isAdmittedOrdinaryPersonalRoom(room: MatrixRoom | MatrixRoomControlFact | undefined): boolean {
+  if (!room || room.membership !== 'join') {
+    return false
+  }
+
+  return room.roomType === undefined && !room.encryptionPending && !room.managedSignupRoom &&
+    !room.companyChannel && !room.companyConversation && !room.companyPrivateCos &&
+    !room.companyPrivateCosClaim && !room.companyPrivateCosBound && !room.assistant &&
+    !room.conversation && !room.conversationOwnerId && !room.agentPrincipal && !room.appBot && !room.appGroup && !room.plainAgent && !room.legacyAppBotMoved
+}
+
+// Preserve only a same-device, previously joined selection while sync is offline.
+// Main must still admit the room in its decision. A live empty timeline is authoritative.
+export function carryDisconnectedDisplay(previous: MatrixSnapshot | undefined, next: MatrixSnapshot): MatrixSnapshot {
+  if (!previous?.identity || previous.identity.userId !== next.identity?.userId ||
+      previous.identity.deviceId !== next.identity.deviceId || next.state === 'signed_out' ||
+      next.error === 'matrix_signed_out' || (next.state === 'ready' && !next.cacheOnly)) {
+    return next
+  }
+
+  const byId = new Map(next.rooms.map(room => [room.id, room]))
+  const departed = new Set(next.departedRoomIds)
+  const rooms = [...next.rooms, ...previous.rooms.filter(room => !byId.has(room.id) && !departed.has(room.id))]
+  const id = previous.roomId
+  if (!id || next.messages.length || (next.roomId && next.roomId !== id) ||
+      (next.destination && next.destination.kind !== 'room') || departed.has(id) ||
+      !rooms.some(room => room.id === id && room.membership === 'join')) {
+    return { ...next, rooms }
+  }
+
+  const redacted = new Set(next.redactedEventIds)
+  const messages = previous.messages.filter(message =>
+    !redacted.has(message.id) && (!message.editEventId || !redacted.has(message.editEventId)) &&
+    !(message.edited && !message.editEventId && redacted.size))
+  return { ...next, rooms, roomId: id, destination: previous.destination, messages, members: previous.members }
+}
+
+/**
+ * Applies main's versioned `MatrixDisplayDecision` to an SDK snapshot inside the human SDK
+ * renderer BEFORE encoding and publishing on the direct display port (§3.5.2).
+ */
+export function applyDisplayDecisionToSnapshot(
+  snapshot: MatrixSnapshot,
+  decision: MatrixDisplayDecision
+): MatrixSnapshot {
+  if (decision.clearDisplay) {
+    return {
+      ...snapshot,
+      rooms: [],
+      roomId: null,
+      destination: null,
+      messages: [],
+      members: [],
+      typing: [],
+      threads: [],
+      canSend: false,
+      presence: undefined,
+      security: undefined
+    }
+  }
+
+  const byId = new Map(snapshot.rooms.map(room => [room.id, room]))
+  const rooms: MatrixRoom[] = []
+
+  for (const roomId of decision.admittedRoomIds) {
+    const raw = byId.get(roomId)
+
+    if (!raw) {
+      continue
+    }
+
+    const override = decision.roomOverrides[roomId]
+
+    if (!override) {
+      rooms.push(raw)
+      continue
+    }
+
+    const next: MatrixRoom = { ...raw }
+
+    if (override.roomType !== undefined) {
+      next.roomType = override.roomType ?? undefined
+    }
+
+    if (override.stripCompanyChannel) {
+      delete next.companyChannel
+    } else if (override.companyChannel !== undefined) {
+      next.companyChannel = override.companyChannel
+    }
+
+    if (override.stripCompanyConversation) {
+      delete next.companyConversation
+    } else if (override.companyConversation !== undefined) {
+      next.companyConversation = override.companyConversation
+    }
+
+    if (override.assistant !== undefined) {
+      next.assistant = override.assistant
+    }
+
+    if (override.managedSignupRoom) {
+      next.managedSignupRoom = true
+      next.plainAgent = override.plainAgent
+      next.canInvite = override.canInvite
+    }
+
+    if (override.stripAgentPrincipal) {
+      delete next.agentPrincipal
+    } else if (override.agentPrincipal !== undefined) {
+      next.agentPrincipal = override.agentPrincipal
+    }
+
+    rooms.push(next)
+  }
+
+  const roomApproved = Boolean(decision.approvedRoomId && decision.approvedRoomId === snapshot.roomId &&
+    rooms.some(room => room.id === decision.approvedRoomId))
+  const evidence = decision.appBotEvidence
+  const hasEvidence = roomApproved && Object.keys(evidence).length > 0
+
+  const messages = roomApproved
+    ? hasEvidence
+      ? snapshot.messages.map(message =>
+          Object.hasOwn(evidence, message.id) && message.appBot !== evidence[message.id]
+            ? { ...message, appBot: evidence[message.id] }
+            : message
+        )
+      : snapshot.messages
+    : []
+
+  return {
+    ...snapshot,
+    rooms,
+    roomId: roomApproved ? decision.approvedRoomId : null,
+    destination: !roomApproved && decision.approvedDestination?.kind === 'room' ? null : decision.approvedDestination,
+    messages,
+    ...(roomApproved ? {} : {
+      members: [], typing: [], threads: [], canSend: false, pinnedMessages: undefined, membershipLines: [],
+      latestIncomingMessageId: undefined, firstRunGreetingReplyId: undefined, readMarkerEventId: undefined,
+      unreadFromEventId: undefined, historyStart: undefined, historyFocused: undefined,
+      confirmedZeroOwnMessages: undefined, localTurns: undefined, hermesPrompts: undefined
+    }),
+    // Security state is strictly main-owned & sanitized in control state, never spread from SDK port.
+    security: undefined
+  }
+}
+
+/**
+ * Composes main's sanitized host-domain control state with the SDK's direct-port display snapshot
+ * in one consistent view (§3.5.3). Never blends host controls with a previous account or room.
+ */
+export function composeUiSnapshot(
+  control: MatrixUiControlState,
+  display: MatrixSnapshot | undefined
+): MatrixSnapshot {
+  const baseHost = control.host
+
+  if (control.clearChat || !control.displayGeneration || !display) {
+    return {
+      ...baseHost,
+      rooms: [],
+      roomId: null,
+      destination: control.clearChat ? null : (baseHost.destination ?? null),
+      messages: [],
+      members: [],
+      typing: [],
+      threads: [],
+      canSend: false
+    }
+  }
+
+  // Never blend a display snapshot from another account/device with current host controls.
+  if (
+    !baseHost.identity ||
+    !display.identity ||
+    display.identity.userId !== baseHost.identity.userId ||
+    display.identity.deviceId !== baseHost.identity.deviceId
+  ) {
+    return {
+      ...baseHost,
+      rooms: [],
+      roomId: null,
+      destination: null,
+      messages: [],
+      members: [],
+      typing: [],
+      threads: [],
+      canSend: false
+    }
+  }
+
+  const composed: MatrixSnapshot = {
+    ...baseHost,
+    rooms: display.rooms,
+    roomId: display.roomId,
+    destination: display.destination,
+    messages: display.messages,
+    ...(display.latestIncomingMessageId !== undefined ? { latestIncomingMessageId: display.latestIncomingMessageId } : {}),
+    ...(display.firstRunGreetingReplyId !== undefined ? { firstRunGreetingReplyId: display.firstRunGreetingReplyId } : {}),
+    ...(display.readMarkerEventId !== undefined ? { readMarkerEventId: display.readMarkerEventId } : {}),
+    ...(display.unreadFromEventId !== undefined ? { unreadFromEventId: display.unreadFromEventId } : {}),
+    ...(display.pinnedMessages !== undefined ? { pinnedMessages: display.pinnedMessages } : {}),
+    ...(display.threads !== undefined ? { threads: display.threads } : {}),
+    ...(display.membershipLines !== undefined ? { membershipLines: display.membershipLines } : {}),
+    ...(display.typing !== undefined ? { typing: display.typing } : {}),
+    ...(display.historyStart !== undefined ? { historyStart: display.historyStart } : {}),
+    ...(display.confirmedZeroOwnMessages !== undefined
+      ? { confirmedZeroOwnMessages: display.confirmedZeroOwnMessages }
+      : {}),
+    ...(display.members !== undefined ? { members: display.members } : {}),
+    ...(display.historyFocused !== undefined ? { historyFocused: display.historyFocused } : {}),
+    ...(display.canSend !== undefined ? { canSend: display.canSend } : {}),
+    ...(display.localTurns !== undefined ? { localTurns: display.localTurns } : {}),
+    ...(display.hermesPrompts !== undefined ? { hermesPrompts: display.hermesPrompts } : {}),
+    ...(display.presence !== undefined ? { presence: display.presence } : {}),
+    ...(display.displayPreferences !== undefined ? { displayPreferences: display.displayPreferences } : {}),
+    ...(display.invitePrivacy !== undefined ? { invitePrivacy: display.invitePrivacy } : {}),
+    ...(display.notificationPolicy !== undefined ? { notificationPolicy: display.notificationPolicy } : {}),
+    ...(display.checkIns !== undefined ? { checkIns: display.checkIns } : {}),
+    ...(display.savedMessages !== undefined ? { savedMessages: display.savedMessages } : {}),
+    ...(display.drafts !== undefined ? { drafts: display.drafts } : {}),
+    ...(display.teamSpaceSidebar !== undefined ? { teamSpaceSidebar: display.teamSpaceSidebar } : {}),
+    ...(display.notesSelf !== undefined ? { notesSelf: display.notesSelf } : {}),
+    ...(display.companyActivity !== undefined ? { companyActivity: display.companyActivity } : {}),
+    ...(display.companyThreads !== undefined ? { companyThreads: display.companyThreads } : {}),
+    ...(display.appShortcuts !== undefined ? { appShortcuts: display.appShortcuts } : {}),
+    ...(display.ignoredUsers !== undefined ? { ignoredUsers: display.ignoredUsers } : {}),
+    ...(display.departedRoomIds !== undefined ? { departedRoomIds: display.departedRoomIds } : {}),
+    ...(display.redactedEventIds !== undefined ? { redactedEventIds: display.redactedEventIds } : {}),
+    ...(display.degraded !== undefined ? { degraded: display.degraded } : {}),
+    ...(display.cacheOnly !== undefined ? { cacheOnly: display.cacheOnly } : {})
+  }
+
+  return composed
+}

@@ -132,7 +132,7 @@ for (const file of readdirSync(portraits).filter(name => name.endsWith('.jpg')))
   copyFileSync(path.join(portraits, file), path.join(out, 'company-bots', file))
 }
 execFileSync(process.execPath, [path.join(root, 'scripts/renderer-brand.mjs'), out], { stdio: 'inherit' })
-for (const name of ['main', 'ui-preload', 'sdk-preload', 'pages-preload', 'app-panel-preload', 'pet-overlay-preload', 'work-preload']) {
+for (const name of ['main', 'ui-preload', 'sdk-preload', 'security-sheet-preload', 'pages-preload', 'app-panel-preload', 'pet-overlay-preload', 'work-preload']) {
   const outfile = path.join(out, name === 'pet-overlay-preload' ? 'matrix-pet-preload.js' : `matrix-${name}.${name === 'main' ? 'mjs' : 'js'}`)
   const result = await bundle({
     entryPoints: [path.join(root, name === 'work-preload' ? 'electron/work/sidecar/preload.ts' : `electron/matrix/${name}.ts`)],
@@ -178,6 +178,19 @@ const sdk = await bundle({
   define: { 'process.env.NODE_ENV': '"production"' }
 })
 bundledPackages.addMetafile(sdk.metafile)
+const securitySheet = await bundle({
+  entryPoints: [path.join(root, 'src/matrix/security-sheet-entry.ts')],
+  outfile: path.join(out, 'matrix-security-sheet.js'),
+  bundle: true,
+  platform: 'browser',
+  format: 'esm',
+  target: 'chrome140',
+  sourcemap: 'external',
+  metafile: true,
+  define: { 'process.env.NODE_ENV': '"production"' }
+})
+bundledPackages.addMetafile(securitySheet.metafile)
+copyFileSync(path.join(root, 'matrix-security-sheet.html'), path.join(out, 'matrix-security-sheet.html'))
 mkdirSync(path.join(out, 'pkg'), { recursive: true })
 copyFileSync(
   path.join(path.dirname(require.resolve('@matrix-org/matrix-sdk-crypto-wasm')), 'pkg/matrix_sdk_crypto_wasm_bg.wasm'),

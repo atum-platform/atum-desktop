@@ -3,21 +3,15 @@ import { atom } from 'nanostores'
 import { type ReactNode, useEffect, useRef, useState } from 'react'
 
 import { Button } from '@/components/ui/button'
-import { Checkbox } from '@/components/ui/checkbox'
-import { writeClipboardText } from '@/components/ui/copy-button'
 import { NoticeBand } from '@/components/ui/error-state'
-import { Input } from '@/components/ui/input'
 import { Switch } from '@/components/ui/switch'
 import { useI18n } from '@/i18n'
 import { Spinner, X } from '@/lib/icons'
 
 import type { MatrixDevice, MatrixSnapshot } from '../../shared/matrix'
 import { matrixApprovalCopy } from '../../shared/matrix-approval-copy'
-import {
-  isMatrixVerificationPending,
-  type MatrixRecoveryKey,
-  type MatrixSecurityCommand
-} from '../../shared/matrix-security'
+import { isMatrixVerificationPending } from '../../shared/matrix-security'
+import type { MatrixSecuritySheetIntent } from '../../shared/matrix-security-sheet'
 
 import { useAttentionCopy } from './attention-copy'
 import { MatrixApprovalRequest } from './device-approval'
@@ -100,18 +94,38 @@ export function VerificationPrompt({ snapshot }: { snapshot: MatrixSnapshot }) {
     return null
   }
 
-  const respond = (action: Extract<MatrixSecurityCommand, { kind: 'verificationRespond' }>['action']) => {
+  const openSheet = (intent: MatrixSecuritySheetIntent) => {
+    const sheet = window.atumMatrix?.securitySheet
+
+    if (!sheet) {
+      setError(true)
+
+      return
+    }
+
     setPending(true)
     setError(false)
-    void window.atumMatrix
-      .command({ kind: 'verificationRespond', id: request.id, action })
+    void sheet
+      .open(intent)
+      .then(result => {
+        if (result.status !== 'opened') {
+          setError(true)
+        }
+      })
+      .catch(() => setError(true))
+      .finally(() => setPending(false))
+  }
+
+  const cancelSheet = () => {
+    setPending(true)
+    setError(false)
+    void window.atumMatrix?.securitySheet
+      ?.cancel()
       .catch(() => setError(true))
       .finally(() => setPending(false))
   }
 
   const terminal = !isMatrixVerificationPending(request)
-  const hasNumbers = request.decimals?.length === 3
-  const hasEmoji = request.emoji?.length === 7
 
   // Who is on the other side, as the chats know them: never a raw address or device ID.
   const direct = snapshot.rooms.find(
@@ -154,50 +168,33 @@ export function VerificationPrompt({ snapshot }: { snapshot: MatrixSnapshot }) {
           .filter((part, index, parts) => part && (index === 0 || part !== parts[0]))
           .join(' · ')}
       </p>
-      {request.state === 'compare' ? (
-        <>
-          <p>{copy.compare}</p>
-          {hasEmoji && (
-            <ol aria-label={copy.emoji} className="flex flex-wrap gap-3 py-2">
-              {request.emoji!.map(([symbol, description], index) => (
-                <li className="flex flex-col items-center text-sm" key={index}>
-                  <span aria-hidden="true" className="text-2xl">
-                    {symbol}
-                  </span>
-                  <span>{description}</span>
-                </li>
-              ))}
-            </ol>
-          )}
-          {hasNumbers && (
-            <p aria-label={copy.numbers} className="py-2 text-xl font-semibold">
-              {request.decimals!.join(' · ')}
-            </p>
-          )}
-          <Button disabled={pending || (!hasNumbers && !hasEmoji)} onClick={() => respond('confirm')}>
-            {copy.confirm}
-          </Button>
-          <Button disabled={pending} onClick={() => respond('mismatch')} variant="secondary">
-            {copy.mismatch}
-          </Button>
-        </>
-      ) : (
-        <p role="status">{request.state === 'done' ? words.verified : terminal ? copy.cancelled : copy.waiting}</p>
-      )}
-      {request.incoming && request.state === 'requested' && (
-        <Button disabled={pending} onClick={() => respond('accept')}>
-          {copy.accept}
-        </Button>
-      )}
-      {request.state === 'ready' && (
-        <Button disabled={pending} onClick={() => respond('start')}>
-          {copy.start}
-        </Button>
-      )}
+      <p role="status">
+        {request.state === 'done'
+          ? words.verified
+          : terminal
+            ? copy.cancelled
+            : request.state === 'compare'
+              ? copy.compare
+              : copy.waiting}
+      </p>
       {!terminal && (
-        <Button disabled={pending} onClick={() => respond('cancel')} variant="text">
-          {copy.cancel}
-        </Button>
+        <div className="mt-2 flex flex-wrap gap-2">
+          <Button
+            data-matrix-open-verification-sheet
+            disabled={pending}
+            onClick={() => openSheet({ kind: 'verification', id: request.id })}
+            size="sm"
+          >
+            {request.incoming && request.state === 'requested'
+              ? copy.accept
+              : request.state === 'ready'
+                ? copy.start
+                : copy.confirm}
+          </Button>
+          <Button disabled={pending} onClick={cancelSheet} size="sm" variant="text">
+            {copy.cancel}
+          </Button>
+        </div>
       )}
       {error && <NoticeBand tone="failure">{copy.error}</NoticeBand>}
     </section>
@@ -309,77 +306,36 @@ function ICloudKeychainRow({ snapshot }: { snapshot: MatrixSnapshot }) {
   )
 }
 
-/** How long a new key stays on screen before it is forgotten, here and in main. */
-const KEY_SHOWN_MS = 120_000
-
-/** "1:45": what is left of the two minutes, shown beside the key. */
-function KeyCountdown({ since }: { since: number }) {
-  const copy = useSecurityCopy()
-  const [now, setNow] = useState(() => Date.now())
-
-  useEffect(() => {
-    const id = window.setInterval(() => setNow(Date.now()), 1_000)
-
-    return () => window.clearInterval(id)
-  }, [])
-
-  const left = Math.max(0, Math.ceil((KEY_SHOWN_MS - (now - since)) / 1_000))
-
-  return (
-    <span className="text-(length:--atum-t-caption) text-(--atum-ink-muted) tabular-nums" data-matrix-key-countdown>
-      {copy.hiddenIn(`${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}`)}
-    </span>
-  )
-}
-
-/** Asks the Privacy pane to open the write-down at once (signing out, before the key is
- * written down): one-shot, read and cleared by the panel when it shows. */
+/** Asks the Privacy pane to open the isolated recovery write-down sheet at once. */
 export const $matrixRecoveryWriteDown = atom(false)
 
 /**
- * The key this Mac keeps (owner-keys.ts), shown when the person asks: for two minutes, with
- * Copy. A key made quietly on this first Mac (`write-down`) is then confirmed ("I've written it
- * down"), after which forgetting it at sign-out no longer asks for it first; one the person
- * already has (`show`, typed or approved) just closes. Hidden again on Cancel, on the timer and
- * when the panel goes away; main hands the key over only for this account.
+ * Triggers main's isolated local security sheet for writing down or viewing the kept key.
+ * The normal UI never receives or renders the recovery key material (C4B-1 §3.1).
  */
 function RecoveryWriteDown({ mode = 'write-down' }: { mode?: 'write-down' | 'show' }) {
   const copy = useSecurityCopy()
   const requested = useStore($matrixRecoveryWriteDown)
-  const [key, setKey] = useState<string | null>(null)
-  const [shownAt, setShownAt] = useState(0)
-  const [written, setWritten] = useState(false)
-  const [copied, setCopied] = useState(false)
   const [pending, setPending] = useState(false)
   const [failed, setFailed] = useState(false)
   const live = useRef(true)
-  // Bumped when a reveal is superseded (hidden, or the panel went away): a late key is dropped.
-  const revealRequest = useRef(0)
-  const bridge = window.atumMatrix.recoveryKey
 
-  const hide = () => {
-    revealRequest.current += 1
-    setKey(null)
-    setWritten(false)
-    setCopied(false)
-  }
+  const openSheet = () => {
+    const sheet = window.atumMatrix?.securitySheet
 
-  const reveal = () => {
-    if (!bridge) {
+    if (!sheet) {
       setFailed(true)
 
       return
     }
 
-    const request = ++revealRequest.current
     setPending(true)
     setFailed(false)
-    void bridge
-      .reveal()
-      .then(value => {
-        if (live.current && request === revealRequest.current) {
-          setKey(value)
-          setShownAt(Date.now())
+    void sheet
+      .open({ kind: mode === 'show' ? 'recoveryShow' : 'recoveryWriteDown' })
+      .then(result => {
+        if (live.current && result.status !== 'opened') {
+          setFailed(true)
         }
       })
       .catch(() => live.current && setFailed(true))
@@ -391,120 +347,35 @@ function RecoveryWriteDown({ mode = 'write-down' }: { mode?: 'write-down' | 'sho
 
     return () => {
       live.current = false
-      revealRequest.current += 1
+      void window.atumMatrix?.securitySheet?.cancel().catch(() => {})
     }
   }, [])
 
   useEffect(() => {
     if (requested) {
       $matrixRecoveryWriteDown.set(false)
-      reveal()
+      openSheet()
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [requested])
 
-  useEffect(() => {
-    if (!key) {
-      return
-    }
-
-    // Shown for two minutes, then hidden, as a new key is.
-    const timer = setTimeout(hide, KEY_SHOWN_MS)
-
-    return () => clearTimeout(timer)
-  }, [key])
-
   return (
     <div className="atum-recovery" data-matrix-recovery-write-down={mode}>
       <p className="atum-security-lead">{mode === 'show' ? copy.showKeyLead : copy.writeDownLead}</p>
-      {key ? (
-        <div className="flex flex-col gap-3">
-          {shownAt > 0 && <KeyCountdown since={shownAt} />}
-          <div className="flex items-center gap-3">
-            <textarea
-              aria-label={copy.key}
-              autoComplete="off"
-              className="atum-recovery-key"
-              readOnly
-              rows={3}
-              spellCheck={false}
-              value={key}
-            />
-            <Button
-              onClick={() => {
-                void writeClipboardText(key)
-                  .then(() => live.current && setCopied(true))
-                  .catch(() => {})
-              }}
-              size="sm"
-              variant="secondary"
-            >
-              {copied ? copy.copied : copy.copyKey}
-            </Button>
-          </div>
-          {mode === 'write-down' && (
-            <label className="flex items-center gap-2">
-              <Checkbox
-                checked={written}
-                className="border-(--atum-line-strong)"
-                onCheckedChange={value => setWritten(value === true)}
-              />
-              {copy.writtenCheck}
-            </label>
-          )}
-          <div className="flex gap-2">
-            {mode === 'show' ? (
-              <Button onClick={hide} size="sm">
-                {copy.writtenDone}
-              </Button>
-            ) : (
-              <Button
-                disabled={pending || !written}
-                onClick={() => {
-                  setPending(true)
-                  setFailed(false)
-                  void bridge!
-                    .written()
-                    .then(() => live.current && hide())
-                    .catch(() => live.current && setFailed(true))
-                    .finally(() => live.current && setPending(false))
-                }}
-                size="sm"
-              >
-                {copy.writtenDone}
-              </Button>
-            )}
-            {mode === 'write-down' && (
-              <Button disabled={pending} onClick={hide} size="sm" variant="text">
-                {copy.cancel}
-              </Button>
-            )}
-          </div>
-        </div>
-      ) : (
-        <div className="flex flex-wrap gap-2">
-          <Button disabled={pending} onClick={reveal} size="sm" variant="secondary">
-            {mode === 'show' ? copy.showKey : copy.writeDown}
-          </Button>
-        </div>
-      )}
+      <div className="flex flex-wrap gap-2">
+        <Button data-matrix-open-recovery-sheet disabled={pending} onClick={openSheet} size="sm" variant="secondary">
+          {mode === 'show' ? copy.showKey : copy.writeDown}
+        </Button>
+      </div>
       {failed && <NoticeBand tone="failure">{copy.revealFailed}</NoticeBand>}
     </div>
   )
 }
 
 /**
- * The recovery key: set one up (shown once, for two minutes, confirmed separately) or use
- * yours to unlock this Mac. Keyed by native identity at its call sites, so nothing typed
- * here crosses accounts or devices. A key that was created but never confirmed is
- * discarded when it times out, when it is cancelled, and when the panel goes away; a key
- * typed to restore is cleared the moment it is sent.
- *
- * At launch, `intent` (from whether the account already has a key on the server) leaves
- * one action: make the key on a first Mac, enter it on another. The card around the panel
- * says why in one sentence. In Settings the panel is a row that says whether recovery is
- * on, and offers the one action the account needs (make a key, or use yours); both stay on
- * offer only while that is not known yet.
+ * Safe recovery status and isolated security-sheet triggers.
+ * Recovery key creation, display, confirmation, and typed restore execute exclusively inside
+ * main's isolated local security sheet (C4B-1 §3.1); normal UI never handles key material.
  */
 export function RecoveryKeyPanel({
   intent,
@@ -519,109 +390,74 @@ export function RecoveryKeyPanel({
   const approvalCopy = matrixApprovalCopy(useI18n().locale)
   const only = launch ? intent : undefined
   const storage = snapshot.security?.storage
-  // In Settings: what the account already has decides the one action on offer.
   const offer = launch ? undefined : storage === 'present' ? 'restore' : storage === 'absent' ? 'create' : undefined
-  const [mode, setMode] = useState<'choose' | 'create' | 'restore'>('choose')
-  // The person chose their key over approving from another device (`key`), or said they have no
-  // other device (`none`, with a word on where the key usually is).
   const [keyChosen, setKeyChosen] = useState<'key' | 'none' | null>(null)
   const approval = snapshot.security?.approval
-  // Entering the key is the only step when the account already has one (the intent can
-  // arrive after the first sync, so this is derived rather than initial state).
-  const view = only === 'restore' && mode === 'choose' ? 'restore' : mode
-  const [created, setCreated] = useState<MatrixRecoveryKey | null>(null)
-  const [shownAt, setShownAt] = useState(0)
-  const [saved, setSaved] = useState(false)
-  const [copied, setCopied] = useState(false)
-  const [key, setKey] = useState('')
   const [pending, setPending] = useState(false)
   const [error, setError] = useState<'create' | 'other' | null>(null)
   const live = useRef(true)
-  // Bumped when a key request is superseded (by unmount), so a late key is discarded, not shown.
-  const keyRequest = useRef(0)
   const recovery = snapshot.security?.recovery
   const disabled = pending || snapshot.state !== 'ready' || recovery === 'working'
-  // While main works, and once it is done, the status line is the whole panel.
   const settled = recovery === 'working' || recovery === 'ready'
 
-  const run = (work: () => Promise<unknown>, failure: 'create' | 'other' = 'other') => {
-    setPending(true)
-    setError(null)
-    void work()
-      .catch(() => live.current && setError(failure))
-      .finally(() => live.current && setPending(false))
-  }
-
-  const forget = () => {
-    setCreated(null)
-    setSaved(false)
-    setCopied(false)
-    setMode('choose')
-  }
-
-  const discard = () => {
-    forget()
-    void window.atumMatrix.command({ kind: 'recoveryDiscard' }).catch(() => {})
-  }
-
-  useEffect(() => {
-    if (!created) {
-      return
-    }
-
-    // Shown for two minutes, then gone here and in main.
-    const timer = setTimeout(discard, KEY_SHOWN_MS)
-
-    return () => clearTimeout(timer)
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [created])
   useEffect(() => {
     live.current = true
 
     return () => {
       live.current = false
-      keyRequest.current += 1
-      void window.atumMatrix.command({ kind: 'recoveryDiscard' }).catch(() => {})
+      void window.atumMatrix?.securitySheet?.cancel().catch(() => {})
     }
   }, [])
 
-  // In Settings, when the account says which one action it needs, that action is the
-  // row's control; on the launch card, and while it is not known yet, the steps hold it.
+  const openSheet = (sheetIntent: MatrixSecuritySheetIntent, failure: 'create' | 'other' = 'other') => {
+    const sheet = window.atumMatrix?.securitySheet
+
+    if (!sheet) {
+      setError(failure)
+
+      return
+    }
+
+    setPending(true)
+    setError(null)
+    void sheet
+      .open(sheetIntent)
+      .then(result => {
+        if (live.current && result.status !== 'opened') {
+          setError(failure)
+        }
+      })
+      .catch(() => live.current && setError(failure))
+      .finally(() => live.current && setPending(false))
+  }
+
   const actionInRow = !launch && offer !== undefined
+  const showRestorePrompt = only === 'restore' || keyChosen !== null
 
   const chooseActions = (
     <>
-      {offer !== 'restore' && (
+      {offer !== 'restore' && only !== 'restore' && (
         <Button
           className={only ? 'h-11 w-full rounded-[var(--atum-r-input)] text-[0.875rem]' : undefined}
+          data-matrix-open-create-sheet
           disabled={disabled}
-          onClick={() => {
-            const request = ++keyRequest.current
-
-            run(async () => {
-              const made = (await window.atumMatrix.command({ kind: 'recoveryCreateKey' })) as MatrixRecoveryKey
-
-              // Main finished after this panel went away: forget the key there too, never show it.
-              if (!live.current || request !== keyRequest.current) {
-                void window.atumMatrix.command({ kind: 'recoveryDiscard' }).catch(() => {})
-
-                return
-              }
-
-              setCreated(made)
-              setShownAt(Date.now())
-              setMode('create')
-            }, 'create')
-          }}
+          onClick={() => openSheet({ kind: 'recoveryCreate' }, 'create')}
           size={only ? 'default' : 'sm'}
           variant={only || offer === 'create' ? 'default' : 'secondary'}
         >
           {copy.create}
         </Button>
       )}
-      {!only && offer !== 'create' && (
-        <Button disabled={disabled} onClick={() => setMode('restore')} size="sm" variant="secondary">
-          {copy.use}
+      {offer !== 'create' && (only === 'restore' || !only) && (
+        <Button
+          className={only === 'restore' ? 'h-11 w-full rounded-[var(--atum-r-input)] text-[0.875rem]' : undefined}
+          data-matrix-open-restore-sheet
+          disabled={disabled}
+          onClick={() => openSheet({ kind: 'recoveryRestore' })}
+          size={only === 'restore' ? 'default' : 'sm'}
+          variant={only === 'restore' ? 'default' : 'secondary'}
+        >
+          {only === 'restore' ? copy.unlock : copy.use}
         </Button>
       )}
     </>
@@ -629,133 +465,21 @@ export function RecoveryKeyPanel({
 
   const body = (
     <div className="atum-recovery" data-matrix-recovery>
-      {/* One line of explanation per step: this one only while choosing (a launch card with
-            one action already says it). */}
-      {!settled && view === 'choose' && !only && launch && (
-        <p className="atum-security-lead">{copy.agentRecoveryHelp}</p>
-      )}
+      {!settled && !only && launch && <p className="atum-security-lead">{copy.agentRecoveryHelp}</p>}
 
-      {!settled && view === 'choose' && !actionInRow && <div className="flex flex-wrap gap-2">{chooseActions}</div>}
-
-      {!settled && view === 'create' && created && (
-        <div className="flex flex-col gap-3">
-          <p className="atum-security-lead">{copy.keyShown}</p>
-          {shownAt > 0 && <KeyCountdown since={shownAt} />}
-          {/* One line of text drawn as three rows of four groups: selecting or copying keeps its spaces. */}
-          <div className="flex items-center gap-3">
-            <textarea
-              aria-label={copy.key}
-              autoComplete="off"
-              className="atum-recovery-key"
-              readOnly
-              rows={3}
-              spellCheck={false}
-              value={created.key}
-            />
-            <Button
-              onClick={() => {
-                void writeClipboardText(created.key)
-                  .then(() => setCopied(true))
-                  .catch(() => {})
-              }}
-              size="sm"
-              variant="secondary"
-            >
-              {copied ? copy.copied : copy.copyKey}
-            </Button>
-          </div>
-          <label className="flex items-center gap-2">
-            <Checkbox
-              checked={saved}
-              className="border-(--atum-line-strong)"
-              onCheckedChange={value => setSaved(value === true)}
-            />
-            {copy.savedCheck}
-          </label>
-          <div className="flex gap-2">
-            <Button
-              disabled={disabled || !saved}
-              onClick={() =>
-                run(async () => {
-                  const id = created.id
-                  forget()
-                  await window.atumMatrix.command({ kind: 'recoverySetUp', id })
-                })
-              }
-              size="sm"
-            >
-              {copy.turnOn}
-            </Button>
-            <Button disabled={pending} onClick={discard} size="sm" variant="text">
-              {copy.cancel}
-            </Button>
-          </div>
-        </div>
-      )}
-
-      {!settled && view === 'restore' && keyChosen === 'none' && (
+      {!settled && keyChosen === 'none' && (
         <p className="atum-security-lead" data-matrix-no-other-device>
           {approvalCopy.noOtherDeviceHelp}
         </p>
       )}
 
-      {/* The key kept here stopped working: changed from another device or sign-in. */}
-      {!settled && view === 'restore' && snapshot.security?.keyStale && (
+      {!settled && showRestorePrompt && snapshot.security?.keyStale && (
         <NoticeBand data-matrix-key-stale role="status" tone="notice">
           {approvalCopy.keyStale}
         </NoticeBand>
       )}
 
-      {!settled && view === 'restore' && (
-        <form
-          className={only === 'restore' ? 'flex flex-col gap-2' : 'flex items-center gap-2'}
-          onSubmit={event => {
-            event.preventDefault()
-            // A key copied from a note or a web page may carry tabs or non-breaking spaces; the SDK only skips plain spaces.
-            const value = key.replace(/\s+/g, ' ').trim()
-            setKey('')
-            run(() => window.atumMatrix.command({ kind: 'recoveryRestore', key: value }))
-          }}
-        >
-          <Input
-            aria-label={copy.key}
-            autoComplete="off"
-            autoFocus
-            className={
-              only === 'restore'
-                ? 'h-11 w-full rounded-[var(--atum-r-input)]'
-                : 'atum-input atum-settings-field min-w-0 flex-1'
-            }
-            disabled={disabled}
-            onChange={event => setKey(event.target.value)}
-            placeholder={copy.key}
-            type="password"
-            value={key}
-          />
-          <Button
-            className={only === 'restore' ? 'h-11 w-full rounded-[var(--atum-r-input)] text-[0.875rem]' : undefined}
-            disabled={disabled || !key.trim()}
-            size={only === 'restore' ? 'default' : 'sm'}
-          >
-            {copy.unlock}
-          </Button>
-          {/* With entering the key the only way on, there is no other step to go back to. */}
-          {only !== 'restore' && (
-            <Button
-              onClick={() => {
-                // A key typed and then abandoned is forgotten, as one that is sent is.
-                setKey('')
-                setMode('choose')
-              }}
-              size="sm"
-              type="button"
-              variant="text"
-            >
-              {copy.cancel}
-            </Button>
-          )}
-        </form>
-      )}
+      {!settled && !actionInRow && <div className="flex flex-wrap gap-2">{chooseActions}</div>}
 
       {recovery === 'working' && (
         <div className="flex items-center gap-2 text-(--atum-ink-muted)" role="status">
@@ -785,11 +509,11 @@ export function RecoveryKeyPanel({
           approval={approval}
           onNoDevice={() => {
             setKeyChosen('none')
-            setMode('restore')
+            openSheet({ kind: 'recoveryRestore' })
           }}
           onUseKey={() => {
             setKeyChosen('key')
-            setMode('restore')
+            openSheet({ kind: 'recoveryRestore' })
           }}
         />
       </div>
@@ -818,7 +542,7 @@ export function RecoveryKeyPanel({
   return launch ? (
     <div className="text-sm">{body}</div>
   ) : (
-    <RecoveryRow actions={actionInRow && !settled && view === 'choose' ? chooseActions : undefined} snapshot={snapshot}>
+    <RecoveryRow actions={actionInRow && !settled ? chooseActions : undefined} snapshot={snapshot}>
       {body}
     </RecoveryRow>
   )
