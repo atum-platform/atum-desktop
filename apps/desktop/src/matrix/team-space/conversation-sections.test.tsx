@@ -128,7 +128,7 @@ it('pins You first in Direct messages and resolves every company shortcut to the
   expect(second.container.querySelectorAll('[data-matrix-company-notes-self-row]')).toHaveLength(1)
 })
 
-it('pins the private Chief of Staff second after You only when the platform capability is served', () => {
+it('pins the company bot second after You only when the platform capability is served', () => {
   const without = mount('account/no-capability', vi.fn(async () => {}))
   expect([...without.container.querySelectorAll('[data-team-space-sidebar-row]')]
     .map(row => row.textContent)).toEqual(expect.arrayContaining([
@@ -143,14 +143,14 @@ it('pins the private Chief of Staff second after You only when the platform capa
 
   expect(rows.map(row => row.textContent)).toEqual([
     expect.stringContaining('You'),
-    expect.stringContaining('Chief of Staff'),
+    expect.stringContaining('Assistant'),
     expect.stringContaining('Linh')
   ])
   expect(rows[1]?.closest('[data-company-private-cos-row]')).toBeTruthy()
 })
 
 it.each([
-  ['preparing', 'setting_up', 'Setting up…'],
+  ['preparing', 'setting_up', 'Assistant'],
   ['paused', 'paused', 'Paused'],
   ['unavailable', 'not_available', 'Not available yet']
 ] as const)('shows the platform-derived %s row state in one short line', (state, status, label) => {
@@ -198,7 +198,7 @@ it('shows compact three-dot typing on Team Space DM sidebar rows when someone is
   expect(document.getElementById(describedId!)?.textContent).toBe('Linh is typing…')
 })
 
-it('shows three-dot typing with aria-describedby on the ready Private Chief of Staff row', () => {
+it('shows three-dot typing with aria-describedby on the ready Assistant row', () => {
   const readyChief: CompanyPrivateCosState = {
     ...privateCos('ready'),
     view: {
@@ -264,13 +264,13 @@ it('shows three-dot typing with aria-describedby on the ready Private Chief of S
 
   const cosRow = view.container.querySelector<HTMLElement>('[data-company-private-cos-row]')!
   expect(cosRow.querySelector('[data-roster-typing]')).toBeTruthy()
-  const cosButton = within(cosRow).getByRole('button', { name: 'Private Chief of Staff' })
+  const cosButton = within(cosRow).getByRole('button', { name: 'Assistant' })
   const describedId = cosButton.getAttribute('aria-describedby')
   expect(describedId).toBeTruthy()
-  expect(document.getElementById(describedId!)?.textContent).toBe('Private Chief of Staff is typing…')
+  expect(document.getElementById(describedId!)?.textContent).toBe('Assistant is typing…')
 })
 
-it('shows the Chief of Staff row before the platform serves a view: Setting up…, then Not available yet with Retry', async () => {
+it('keeps the bot name while checking, then offers Retry when unavailable', async () => {
   const retry = vi.fn(async () => {})
 
   const sections = (status: 'setting_up' | 'not_available') => (
@@ -295,12 +295,12 @@ it('shows the Chief of Staff row before the platform serves a view: Setting up�
   const row = () => view.container.querySelector<HTMLElement>('[data-company-private-cos-row]')!
 
   expect(row().getAttribute('data-company-private-cos-state')).toBe('setting_up')
-  expect(row().textContent).toContain('Setting up…')
-  expect(within(row()).getByRole('button', { name: 'Private Chief of Staff' }).hasAttribute('disabled')).toBe(true)
+  expect(row().textContent).not.toContain('Setting up…')
+  expect(within(row()).getByRole('button', { name: 'Assistant' }).hasAttribute('disabled')).toBe(true)
 
   view.rerender(sections('not_available'))
   expect(row().textContent).toContain('Not available yet')
-  fireEvent.click(within(row()).getByRole('button', { name: 'Private Chief of Staff · Retry' }))
+  fireEvent.click(within(row()).getByRole('button', { name: 'Assistant · Retry' }))
   await waitFor(() => expect(retry).toHaveBeenCalledTimes(1))
 })
 
@@ -309,7 +309,7 @@ it('moves the reserved row from Preparing to Ready after the joined pair becomes
   const row = () => view.container.querySelector('[data-company-private-cos-row]')
 
   expect(row()?.getAttribute('data-company-private-cos-state')).toBe('setting_up')
-  expect(row()?.textContent).toContain('Setting up…')
+  expect(row()?.textContent).not.toContain('Setting up…')
 
   view.rerender(
     <I18nProvider configClient={null} initialLocale="en">

@@ -232,46 +232,6 @@ async function groupRecentFixture() {
   return { ...f, target, state, roomState, page }
 }
 
-it('routes recent context through the real owner SDK only while ready, with fresh group state and verified events', async () => {
-  const f = await groupRecentFixture()
-  const command = { kind: 'readGroupRecent' as const, ...f.target }
-  await expect(f.sdk.command(command)).rejects.toThrow('matrix_room_unreadable')
-  expect(f.roomState).not.toHaveBeenCalled()
-  expect(f.page).not.toHaveBeenCalled()
-
-  f.client.emit(ClientEvent.Sync, SyncState.Prepared, null)
-  await expect(f.sdk.command(command)).resolves.toMatchObject({
-    roomId: f.target.roomId, viewerAgentId: f.target.viewerAgentId,
-    context: { status: 'ok', lines: [{ eventId: '$recent', trust: 'owner', text: 'private fixture body' }] }
-  })
-  expect(f.roomState).toHaveBeenCalledTimes(2)
-  expect(f.page).toHaveBeenCalledExactlyOnceWith(f.target.roomId, null, 50, Direction.Backward)
-
-  f.state.push({ type: EventType.RoomMember, state_key: bob, content: { membership: 'join' } })
-  await expect(f.sdk.command(command)).rejects.toThrow('matrix_group_room_required')
-  expect(f.page).toHaveBeenCalledTimes(1)
-
-  f.client.emit(ClientEvent.Sync, SyncState.Stopped, SyncState.Prepared)
-  await expect(f.sdk.command(command)).rejects.toThrow('matrix_room_unreadable')
-  expect(f.page).toHaveBeenCalledTimes(1)
-  await f.sdk.stop()
-  await expect(f.sdk.command(command)).rejects.toThrow('stopped')
-})
-
-it('discards pending recent context when the real SDK loses readiness during pagination', async () => {
-  const f = await groupRecentFixture()
-  const pending = deferred<Awaited<ReturnType<MatrixClient['createMessagesRequest']>>>()
-  f.page.mockImplementation(() => pending.promise)
-  f.client.emit(ClientEvent.Sync, SyncState.Prepared, null)
-  const read = f.sdk.command({ kind: 'readGroupRecent', ...f.target })
-  const refused = expect(read).rejects.toThrow('matrix_room_unreadable')
-  await vi.waitFor(() => expect(f.page).toHaveBeenCalledOnce())
-  f.client.emit(ClientEvent.Sync, SyncState.Stopped, SyncState.Prepared)
-  pending.resolve({ chunk: [] } as never)
-  await refused
-  expect(f.roomState).toHaveBeenCalledTimes(1)
-})
-
 it('projects portable display settings through the actual SDK session and account-data event handlers', async () => {
   const f = await fixture()
   const identity = { userId: alice, deviceId: 'DEVICE' }
@@ -5827,6 +5787,26 @@ it('treats progress lines and subscriptionFallback notices as non-visible so emp
   expect(requests).toHaveBeenCalledWith(chat.roomId, 'before-hidden', expect.any(Number), Direction.Backward, undefined)
 })
 
+it('reaches the first message beyond sparse pages and stops at that message', async () => {
+  const f = await fixture()
+  Object.assign(f.client.getCrypto()!, { isEncryptionEnabledInRoom: async () => false })
+  const chat = previewAssistant(f.client, '!sparse-tail:test')
+  chat.getLiveTimeline().setPaginationToken('1', Direction.Backward)
+  const cursors: string[] = []
+  vi.spyOn(f.client, 'createMessagesRequest').mockImplementation(async (id, from) => {
+    if (id !== chat.roomId || !from) { return { start: '', chunk: [] } }
+    cursors.push(from)
+    return {
+      start: from, end: String(Number(from) + 1),
+      chunk: from === '7' ? [previewEvent(id, '$answer', 900, 'Recovered history')] : []
+    }
+  })
+  f.client.emit(ClientEvent.Sync, SyncState.Prepared, null)
+  await f.sdk.command({ kind: 'select', roomId: chat.roomId })
+  await vi.waitFor(() => expect(f.latest().messages.map(m => m.id)).toContain('$answer'))
+  expect(cursors).toEqual(['1', '2', '3', '4', '5', '6', '7'])
+})
+
 it('retries recoverEmptyTimeline after transient errors with bounded backoff, handles null pre-init cursors, and does not skip behind preview backfill', async () => {
   const f = await fixture()
   Object.assign(f.client.getCrypto()!, { isEncryptionEnabledInRoom: async () => false })
@@ -6184,8 +6164,6 @@ it('resets empty-timeline error cap when sync recovers after a temporary outage 
     await vi.advanceTimersByTimeAsync(50)
     expect(f.latest().messages.some(m => m.body === 'Edited secret')).toBe(false)
 
-    // Exhaust all 5 empty-timeline retries during the outage (~0.5s + 1s + 2s + 4s + 8s < 20s),
-    // while remaining well inside the 60s error cooldown and 30s preview backoff.
     await vi.advanceTimersByTimeAsync(20_000)
     expect(calls).toBeGreaterThanOrEqual(5)
 

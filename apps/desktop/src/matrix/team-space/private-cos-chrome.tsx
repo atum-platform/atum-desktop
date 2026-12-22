@@ -24,23 +24,14 @@ import { $companyPrivateCos } from './private-cos-store'
 
 type PrivateCosRoom = Pick<MatrixRoom, 'companyPrivateCos' | 'id' | 'muted'>
 
-/**
- * The company bot, as its owner named it (`atum.company-bot-profile/1`): the open private chat, its header and
- * its box all use this one name. Until the profile answers, the company default (`{company} Assistant`) stands in.
- */
 export function usePrivateCosName(accountKey: string, companyId: string | undefined): string {
   return useCompanyBotName(accountKey, companyId)
 }
 
-/** The named bot's name for JSX spots that are not components of their own (headers, rows). */
 export function CompanyBotNameFor({ accountKey, companyId }: { accountKey: string; companyId: string | undefined }) {
   return <>{useCompanyBotName(accountKey, companyId)}</>
 }
 
-/**
- * The open private chat's face: the company bot's portrait (an assistant, so a circle), the same as its
- * workspace row. Never the person's own assistant.
- */
 export function PrivateCosFaceFor({ accountKey, className, room }: {
   accountKey: string
   className: string
@@ -50,23 +41,24 @@ export function PrivateCosFaceFor({ accountKey, className, room }: {
   const bot = useCompanyBot(accountKey, companyId)
   const key = companyId ? teamSpaceKey(accountKey, companyId) : ''
   const state = useStore($companyPrivateCos, { keys: [key] })[key]
-
+  if (companyId) {
+    return (
+      <CompanyBotAvatar
+        agentUserId={bot.agentUserId}
+        avatarMxc={bot.avatarMxc}
+        className={className}
+        companyId={companyId}
+        localPortrait={bot.localPortrait}
+        name={bot.name}
+      />
+    )
+  }
   const principal = state && 'binding' in state.view
     ? state.view.binding.agentPrincipal
     : room.companyPrivateCos?.membershipIncarnation ?? room.id
-
-  if (companyId) {
-    return <CompanyBotAvatar agentUserId={bot.agentUserId} avatarMxc={bot.avatarMxc} className={className} companyId={companyId} localPortrait={bot.localPortrait} name={bot.name} />
-  }
-
   return <CompanyAIAvatar className={className} name={bot.name} principal={principal} />
 }
 
-/**
- * The private chat's header menu. Like a company conversation's, it has no leave, delete, rename
- * or block: the room is the platform's, bound to this person's membership. What stays is this
- * person's own view of it: notifications and the chat's background.
- */
 export function PrivateCosMenu({ fail, onBackground, room }: {
   fail?(cause?: unknown): void
   onBackground?: () => void
@@ -75,7 +67,6 @@ export function PrivateCosMenu({ fail, onBackground, room }: {
   const chat = useChatCopy()
   const { team } = useTeamSpaceCopy()
   const mute = useRoomFlag(Boolean(room.muted))
-
   return (
     <DropdownMenu>
       <Tip label={team.conversationMenu}>
