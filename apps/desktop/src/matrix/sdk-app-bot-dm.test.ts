@@ -18,6 +18,7 @@ import type { AppDescriptor } from '../../shared/app-catalog'
 import { botApp } from '../../shared/app-catalog.test-support'
 import type { MatrixSdkCommand, MatrixSnapshot } from '../../shared/matrix'
 
+import { APP_BOT_UNSYNCED_PROBES, appBotCreatedRooms } from './app-bot-created'
 import type * as RoomWait from './app-bot-room-wait'
 import { APP_BOT_ROOM_WAIT_MS } from './app-bot-room-wait'
 import { directAppBot } from './app-bots/direct-app'
@@ -476,6 +477,138 @@ async function expectWaitRunsOut(
     vi.useRealTimers()
   }
 }
+
+describe('two Macs opening Moon at once', () => {
+  it('reuses the chat another Mac made while this one was choosing, and makes nothing new', async () => {
+    // This Mac has synced nothing about it yet; the server's pointer already names it.
+    const f = await freshSdk()
+    f.server.otherMacMade('!moon-other-mac:test')
+
+    await expect(f.sdk.command(open)).resolves.toMatchObject({
+      roomId: '!moon-other-mac:test',
+      outcome: 'recovered',
+      reason: 'pointer',
+      pointer: 'kept'
+    })
+    expect(f.create).not.toHaveBeenCalled()
+    expect(f.pointerWrites()).toEqual([])
+    expect(f.latest().roomId).toBe('!moon-other-mac:test')
+  })
+
+  it('leaves the room it made when the other Mac’s pointer landed first, so one chat remains', async () => {
+    const f = await freshSdk()
+    f.server.madeHere('!moon-new:test')
+    f.create.mockImplementation(async () => {
+      // Both Macs make a room in the same moment; the other one writes its pointer first.
+      f.server.otherMacMade('!moon-other-mac:test')
+
+      return { room_id: '!moon-new:test' }
+    })
+
+    await expect(f.sdk.command(open)).resolves.toMatchObject({ roomId: '!moon-other-mac:test', pointer: 'kept' })
+    expect(f.create).toHaveBeenCalledOnce()
+    expect(f.leave).toHaveBeenCalledExactlyOnceWith('!moon-new:test')
+    expect(f.pointerWrites()).toEqual([])
+    // Later opens in this session stay in that one chat.
+    await expect(f.sdk.command(open)).resolves.toMatchObject({ roomId: '!moon-other-mac:test' })
+    expect(f.create).toHaveBeenCalledOnce()
+  })
+
+  it('never leaves the room it made once something was written in it, and still opens the other Mac’s chat', async () => {
+    const f = await freshSdk()
+    f.server.madeHere('!moon-new:test', ['Chào bạn'])
+    f.create.mockImplementation(async () => {
+      f.server.otherMacMade('!moon-other-mac:test')
+
+      return { room_id: '!moon-new:test' }
+    })
+
+    await expect(f.sdk.command(open)).resolves.toMatchObject({ roomId: '!moon-other-mac:test', pointer: 'kept' })
+    expect(f.leave).not.toHaveBeenCalled()
+  })
+
+  it('reads the pointer back after writing it, and opens the other Mac’s chat when that write landed last', async () => {
+    const f = await freshSdk()
+    f.server.madeHere('!moon-new:test')
+    vi.mocked(f.client.setAccountDataRaw).mockImplementation(async type => {
+      // Neither Mac saw the other's room before writing; the other Mac's pointer lands just after.
+      if (type === pointerType) {
+        f.server.otherMacMade('!moon-other-mac:test')
+      }
+
+      return {}
+    })
+
+    await expect(f.sdk.command(open)).resolves.toMatchObject({ roomId: '!moon-other-mac:test', pointer: 'kept' })
+    expect(f.leave).toHaveBeenCalledExactlyOnceWith('!moon-new:test')
+    expect(f.latest().roomId).toBe('!moon-other-mac:test')
+    // Later opens stay in that one chat; the room made here is not offered again.
+    await expect(f.sdk.command(open)).resolves.toMatchObject({ roomId: '!moon-other-mac:test' })
+    expect(f.create).toHaveBeenCalledOnce()
+  })
+
+  it('keeps its room after the read-back when it is no longer empty, or when emptiness cannot be read', async () => {
+    for (const said of [['Chào bạn'], null]) {
+      const f = await freshSdk()
+
+      if (said) {
+        f.server.madeHere('!moon-new:test', said)
+      }
+
+      vi.mocked(f.client.setAccountDataRaw).mockImplementation(async type => {
+        if (type === pointerType) {
+          f.server.otherMacMade('!moon-other-mac:test')
+        }
+
+        return {}
+      })
+
+      await expect(f.sdk.command(open)).resolves.toMatchObject({ roomId: '!moon-other-mac:test' })
+      expect(f.leave).not.toHaveBeenCalled()
+      await f.sdk.stop()
+    }
+  })
+
+  it('keeps the room it made when the server’s pointer still names it after the write', async () => {
+    const f = await freshSdk()
+    f.server.madeHere('!moon-new:test')
+    vi.mocked(f.client.setAccountDataRaw).mockImplementation(async (type, content) => {
+      if (type === pointerType) {
+        f.server.held.pointer = content as Record<string, unknown>
+        f.server.held.joined.push('!moon-new:test')
+        f.server.held.state.set('!moon-new:test', [
+          { type: 'io.atum.app_bot.dm', state_key: '', sender: owner, content: { v: 1, app_id: moon, bot_user_id: moonBot } },
+          { type: EventType.RoomMember, state_key: owner, sender: owner, content: { membership: 'join' } },
+          { type: EventType.RoomMember, state_key: moonBot, sender: owner, content: { membership: 'invite' } }
+        ])
+      }
+
+      return {}
+    })
+
+    await expect(f.sdk.command(open)).resolves.toMatchObject({
+      roomId: '!moon-new:test',
+      outcome: 'created',
+      pointer: 'written'
+    })
+    expect(f.leave).not.toHaveBeenCalled()
+  })
+
+  it('still makes a room when the server’s pointer names one that does not work as Moon’s chat', async () => {
+    for (const [members, encrypted] of [
+      [{ [owner]: 'join', [moonBot]: 'join', '@carol:test': 'join' }, false],
+      [{ [owner]: 'join', [moonBot]: 'leave' }, false],
+      [{ [owner]: 'join', [moonBot]: 'join' }, true]
+    ] as const) {
+      const f = await freshSdk()
+      f.server.otherMacMade('!moon-broken:test', members, encrypted)
+
+      await expect(f.sdk.command(open)).resolves.toMatchObject({ roomId: '!moon-new:test', outcome: 'created' })
+      expect(f.leave).not.toHaveBeenCalled()
+      await f.sdk.stop()
+    }
+  })
+})
 
 describe('opening Moon after a restart', () => {
   it('reuses the room its pointer names even though someone else was once in it, and makes nothing new', async () => {
@@ -1778,6 +1911,392 @@ describe('a bot chat whose room sync has not delivered yet', () => {
     f.sync.mode = 'auto'
     await f.sdk.command(open)
     expect(listeners()).toBe(before)
+  })
+})
+
+// `createRoom` answers before sync does. When the account's records could not be written either, nothing
+// but this device's own memory names the chat made: a restart in that moment used to make the next open a
+// first use, and a second chat. The SDK keeps what it made until the store holds it, and asks the server
+// before it makes any chat (the rooms the account is in that the store lacks, by the account's marker).
+describe('a chat made here that sync never delivered, across a restart', () => {
+  const record = () => appBotCreatedRooms(localStorage, owner, 'DEVICE').read().get(moon)
+  const made = { botUserId: moonBot, roomId: '!moon-new:test' }
+
+  /** The first run: the chat is made, the account refuses every record, and sync does not bring the room. */
+  async function madeAndNeverSynced() {
+    const first = await freshSdk()
+    first.sync.mode = 'never'
+    vi.mocked(first.client.setAccountDataRaw).mockRejectedValue(new Error('account data unavailable'))
+    await expectWaitRunsOut(first, open, ['!moon-new:test'])
+
+    return first
+  }
+
+  it('makes no second chat after a restart: pointer write failed, sync timed out, the store lacks the room', async () => {
+    const first = await madeAndNeverSynced()
+    expect(first.create).toHaveBeenCalledOnce()
+    expect(first.pointerWrites()).toEqual([{ v: 1, room_id: '!moon-new:test', bot_user_id: moonBot }])
+    expect(first.latest().roomId).toBeNull()
+    expect(record()).toEqual(made)
+    await first.sdk.stop()
+
+    // The restart. The server holds the room, as the first run made it; this device's store does not; the
+    // account has no pointer and no direct entry; the SDK remembers nothing in memory.
+    const second = await freshSdk()
+    second.server.heldChat('!moon-new:test')
+    second.sync.mode = 'never'
+
+    await expectWaitRunsOut(second, open, ['!moon-new:test'])
+    expect(second.create).not.toHaveBeenCalled()
+    expect(second.latest().roomId).toBeNull()
+    // Still the same chat, still remembered: another restart in this state would not forget it either.
+    expect(record()).toEqual(made)
+
+    // Retry, once sync has brought it.
+    second.sync.mode = 'auto'
+    second.sync.waitingFor.length = 0
+
+    await expect(second.sdk.command(open)).resolves.toMatchObject({
+      roomId: '!moon-new:test',
+      outcome: 'recovered',
+      reason: 'pointer_missing',
+      joined: 1,
+      pointer: 'written'
+    })
+    expect(second.create).not.toHaveBeenCalled()
+    expect(second.pointerWrites()).toContainEqual({ v: 1, room_id: '!moon-new:test', bot_user_id: moonBot })
+    expect(second.latest().roomId).toBe('!moon-new:test')
+    expect(second.snapshots.every(drawn)).toBe(true)
+    // It is in the store now: what was kept for the moment before has done its work.
+    expect(record()).toBeUndefined()
+  })
+
+  it('keeps what it made until the room is in the store, and lets it go when it is', async () => {
+    const f = await freshSdk()
+    f.sync.mode = 'manual'
+    const opening = f.sdk.command(open)
+    await vi.waitFor(() => expect(f.sync.waitingFor).toEqual(['!moon-new:test']), { timeout: 5_000 })
+    expect(record()).toEqual(made)
+
+    f.sync.deliver('!moon-new:test')
+    await expect(opening).resolves.toMatchObject({ roomId: '!moon-new:test' })
+    expect(record()).toBeUndefined()
+  })
+
+  it('does not take a remembered chat on trust: it makes one chat when the account is no longer in it', async () => {
+    const first = await madeAndNeverSynced()
+    await first.sdk.stop()
+
+    // The room was left (or deleted) from another client before this one ever saw it.
+    const second = await freshSdk()
+    second.create.mockResolvedValue({ room_id: '!moon-second:test' })
+    second.sync.mode = 'manual'
+    const opening = second.sdk.command(open)
+    await vi.waitFor(() => expect(second.sync.waitingFor).toEqual(['!moon-second:test']), { timeout: 5_000 })
+
+    expect(second.create).toHaveBeenCalledOnce()
+    // Only the chat it waits for is remembered; the stale one is gone for good.
+    expect(record()).toEqual({ botUserId: moonBot, roomId: '!moon-second:test' })
+
+    second.sync.deliver('!moon-second:test')
+    await expect(opening).resolves.toMatchObject({ roomId: '!moon-second:test', outcome: 'created' })
+  })
+
+  it('forgets a remembered chat the account is in but that no longer works as the bot’s chat', async () => {
+    const first = await madeAndNeverSynced()
+    await first.sdk.stop()
+
+    // Someone else was added to it: it is a group now, whatever else it is.
+    const second = await freshSdk()
+    second.server.heldChat('!moon-new:test', { members: { [owner]: 'join', [moonBot]: 'join', '@third:test': 'join' } })
+    second.create.mockResolvedValue({ room_id: '!moon-second:test' })
+    second.sync.mode = 'manual'
+    const opening = second.sdk.command(open)
+    await vi.waitFor(() => expect(second.sync.waitingFor).toEqual(['!moon-second:test']), { timeout: 5_000 })
+
+    expect(second.create).toHaveBeenCalledOnce()
+    expect(record()).toEqual({ botUserId: moonBot, roomId: '!moon-second:test' })
+    second.sync.deliver('!moon-second:test')
+    await opening
+  })
+
+  it('finds a chat the account has made by its marker alone, with no record on this device', async () => {
+    // Made by this account elsewhere (or by a run whose record is gone): joined on the server, not synced.
+    const f = await freshSdk()
+    f.server.heldChat('!moon-lost:test')
+    f.sync.mode = 'manual'
+
+    const opening = f.sdk.command(open)
+    await vi.waitFor(() => expect(f.sync.waitingFor).toEqual(['!moon-lost:test']), { timeout: 5_000 })
+    expect(f.latest().roomId).toBeNull()
+
+    f.sync.deliver('!moon-lost:test')
+    await expect(opening).resolves.toMatchObject({
+      roomId: '!moon-lost:test',
+      outcome: 'recovered',
+      reason: 'pointer_missing',
+      joined: 1,
+      pointer: 'written'
+    })
+    expect(f.create).not.toHaveBeenCalled()
+    expect(f.pointerWrites()).toEqual([{ v: 1, room_id: '!moon-lost:test', bot_user_id: moonBot }])
+    expect(f.latest().roomId).toBe('!moon-lost:test')
+  })
+
+  it('looks first at the chats this account lists as its direct chats with the bot', async () => {
+    const f = await freshSdk(client => directWithMoon(client, ['!moon-direct:test']))
+
+    for (let n = 0; n < 5; n++) {
+      f.server.heldChat(`!other-${n}:test`, { marker: 'none' })
+    }
+
+    f.server.heldChat('!moon-direct:test')
+    const looked = vi.spyOn(f.client, 'roomState')
+
+    await expect(f.sdk.command(open)).resolves.toMatchObject({ roomId: '!moon-direct:test' })
+    expect(looked.mock.calls.map(([id]) => id)).toEqual(['!moon-direct:test'])
+    expect(f.create).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['another app’s marker', { marker: 'other' as const }],
+    ['a marker the bot set, not the account', { marker: 'bot' as const }],
+    ['no marker', { marker: 'none' as const }],
+    ['end-to-end encryption', { encrypted: true }],
+    ['a third person in it', { members: { [owner]: 'join', [moonBot]: 'join', '@third:test': 'join' } }],
+    ['the bot absent from it', { members: { [owner]: 'join' } }]
+  ])('does not take a room with %s for the bot’s chat, and makes the chat', async (_case, held) => {
+    const f = await freshSdk()
+    f.server.heldChat('!not-moon:test', held)
+
+    await expect(f.sdk.command(open)).resolves.toMatchObject({ roomId: '!moon-new:test', outcome: 'created' })
+    expect(f.create).toHaveBeenCalledOnce()
+    // Another chat is nobody's to leave.
+    expect(f.leave).not.toHaveBeenCalled()
+  })
+
+  it('looks at a bounded number of rooms the store lacks', async () => {
+    const f = await freshSdk()
+
+    for (let n = 0; n < APP_BOT_UNSYNCED_PROBES + 8; n++) {
+      f.server.heldChat(`!other-${n}:test`, { marker: 'none' })
+    }
+
+    const looked = vi.spyOn(f.client, 'roomState')
+
+    await f.sdk.command(open)
+    expect(looked.mock.calls.length).toBeLessThanOrEqual(APP_BOT_UNSYNCED_PROBES)
+    expect(f.create).toHaveBeenCalledOnce()
+  })
+
+  it('looks at the remembered chat first, however many other rooms the store lacks', async () => {
+    const first = await madeAndNeverSynced()
+    await first.sdk.stop()
+
+    const second = await freshSdk()
+
+    for (let n = 0; n < APP_BOT_UNSYNCED_PROBES + 8; n++) {
+      second.server.heldChat(`!other-${n}:test`, { marker: 'none' })
+    }
+
+    second.server.heldChat('!moon-new:test')
+    const looked = vi.spyOn(second.client, 'roomState')
+    second.sync.mode = 'never'
+
+    await expectWaitRunsOut(second, open, ['!moon-new:test'])
+    expect(looked.mock.calls.map(([id]) => id)).toEqual(['!moon-new:test'])
+    expect(second.create).not.toHaveBeenCalled()
+  })
+
+  it('looks at nothing when the store holds a chat that works', async () => {
+    const f = await freshSdk(client => {
+      const chat = moonRoom(client, '!moon-history:test')
+      pointMoonAt(client, chat.roomId)
+    })
+
+    f.server.heldChat('!moon-other:test')
+    const listed = vi.spyOn(f.client, 'getJoinedRooms')
+    const looked = vi.spyOn(f.client, 'roomState')
+
+    await expect(f.sdk.command(open)).resolves.toMatchObject({ roomId: '!moon-history:test', outcome: 'reused' })
+    expect(listed).not.toHaveBeenCalled()
+    expect(looked).not.toHaveBeenCalled()
+  })
+
+  describe('when the server cannot say whether the chat exists', () => {
+    it('makes no chat when the list of rooms cannot be read, and opens the chat on the retry', async () => {
+      const f = await freshSdk()
+      f.server.heldChat('!moon-lost:test')
+      vi.spyOn(f.client, 'getJoinedRooms').mockRejectedValueOnce(new Error('offline'))
+
+      await expect(f.sdk.command(open)).rejects.toThrow('matrix_app_bot_syncing')
+      expect(f.create).not.toHaveBeenCalled()
+      expect(f.latest().roomId).toBeNull()
+
+      await expect(f.sdk.command(open)).resolves.toMatchObject({ roomId: '!moon-lost:test' })
+      expect(f.create).not.toHaveBeenCalled()
+    })
+
+    it('makes no chat when a room’s state cannot be read, whatever that room is', async () => {
+      const f = await freshSdk()
+      f.server.heldChat('!moon-lost:test')
+      vi.spyOn(f.client, 'roomState').mockRejectedValueOnce(new Error('timed out'))
+
+      await expect(f.sdk.command(open)).rejects.toThrow('matrix_app_bot_syncing')
+      expect(f.create).not.toHaveBeenCalled()
+
+      await expect(f.sdk.command(open)).resolves.toMatchObject({ roomId: '!moon-lost:test' })
+      expect(f.create).not.toHaveBeenCalled()
+    })
+
+    it('keeps a remembered chat when the server could not be asked, and drops nothing', async () => {
+      const first = await madeAndNeverSynced()
+      await first.sdk.stop()
+
+      const second = await freshSdk()
+      second.server.heldChat('!moon-new:test')
+      vi.spyOn(second.client, 'getJoinedRooms').mockRejectedValueOnce(new Error('offline'))
+
+      await expect(second.sdk.command(open)).rejects.toThrow('matrix_app_bot_syncing')
+      expect(second.create).not.toHaveBeenCalled()
+      expect(record()).toEqual(made)
+    })
+
+    it('takes a room the server refuses to show as not the bot’s, and goes on', async () => {
+      const f = await freshSdk()
+      f.server.heldChat('!gone:test')
+      f.server.heldChat('!moon-lost:test')
+
+      const real = f.client.roomState.bind(f.client)
+
+      vi.spyOn(f.client, 'roomState').mockImplementation(async id => {
+        if (id === '!gone:test') {
+          throw Object.assign(new Error('forbidden'), { errcode: 'M_FORBIDDEN' })
+        }
+
+        return real(id)
+      })
+
+      await expect(f.sdk.command(open)).resolves.toMatchObject({ roomId: '!moon-lost:test' })
+      expect(f.create).not.toHaveBeenCalled()
+    })
+  })
+
+  describe('what is kept on this device', () => {
+    it('is forgotten when the room is deleted elsewhere before it arrives', async () => {
+      const f = await freshSdk()
+      f.sync.mode = 'never'
+      await expectWaitRunsOut(f, open, ['!moon-new:test'])
+      expect(record()).toEqual(made)
+
+      f.client.emit(ClientEvent.DeleteRoom, '!moon-new:test')
+      expect(record()).toBeUndefined()
+    })
+
+    it('is forgotten when the platform did not keep the candidate and it was left', async () => {
+      const f = await freshSdk()
+      f.server.madeHere('!moon-new:test')
+      await f.sdk.command({ kind: 'makeAppBotDm', appId: moon, botUserId: moonBot })
+      expect(record()).toEqual(made)
+
+      await f.sdk.command({ kind: 'leaveAppBotDm', appId: moon, botUserId: moonBot, roomId: '!moon-new:test' })
+      expect(record()).toBeUndefined()
+    })
+
+    it('is not kept for a room sync had already brought by the time create answered', async () => {
+      const f = await freshSdk()
+      f.create.mockImplementation(async () => {
+        // The room exists from here, and sync has it before the answer reaches the SDK.
+        f.server.heldChat('!moon-new:test')
+        f.sync.deliver('!moon-new:test')
+
+        return { room_id: '!moon-new:test' }
+      })
+
+      await expect(f.sdk.command(open)).resolves.toMatchObject({ roomId: '!moon-new:test', outcome: 'created' })
+      expect(f.sync.waitingFor).toEqual([])
+      expect(record()).toBeUndefined()
+    })
+
+    it('is only ever this account’s on this device', async () => {
+      appBotCreatedRooms(localStorage, owner, 'ANOTHER-DEVICE').write(moon, { botUserId: moonBot, roomId: '!x:test' })
+      appBotCreatedRooms(localStorage, '@someone:test', 'DEVICE').write(moon, { botUserId: moonBot, roomId: '!y:test' })
+
+      const f = await freshSdk()
+      f.sync.mode = 'never'
+      await expectWaitRunsOut(f, open, ['!moon-new:test'])
+
+      expect(record()).toEqual(made)
+      expect(appBotCreatedRooms(localStorage, owner, 'ANOTHER-DEVICE').read().get(moon)?.roomId).toBe('!x:test')
+      expect(appBotCreatedRooms(localStorage, '@someone:test', 'DEVICE').read().get(moon)?.roomId).toBe('!y:test')
+    })
+
+    it('never stands in the way of opening when this device cannot keep it', async () => {
+      const f = await freshSdk()
+      vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+        throw new DOMException('full', 'QuotaExceededError')
+      })
+
+      f.sync.mode = 'never'
+      await expectWaitRunsOut(f, open, ['!moon-new:test'])
+
+      // Still one chat for as long as this run lives.
+      f.sync.mode = 'auto'
+      f.sync.waitingFor.length = 0
+      await expect(f.sdk.command(open)).resolves.toMatchObject({ roomId: '!moon-new:test' })
+      expect(f.create).toHaveBeenCalledOnce()
+    })
+  })
+
+  describe('the platform’s steps after a restart', () => {
+    const find = { kind: 'findAppBotDm' as const, appId: moon, botUserId: moonBot }
+    const make = { kind: 'makeAppBotDm' as const, appId: moon, botUserId: moonBot }
+
+    it('offers the candidate it made before the restart, as the server shows it, and makes no other', async () => {
+      const first = await freshSdk()
+      await first.sdk.command(make)
+      expect(record()).toEqual(made)
+      await first.sdk.stop()
+
+      const second = await freshSdk()
+      second.server.heldChat('!moon-new:test')
+
+      await expect(second.sdk.command(find)).resolves.toMatchObject({ roomId: '!moon-new:test' })
+      expect(second.create).not.toHaveBeenCalled()
+    })
+
+    it('offers nothing, and forgets the candidate, when the account is no longer in it', async () => {
+      const first = await freshSdk()
+      await first.sdk.command(make)
+      await first.sdk.stop()
+
+      const second = await freshSdk()
+
+      await expect(second.sdk.command(find)).resolves.toMatchObject({ roomId: null })
+      expect(record()).toBeUndefined()
+    })
+
+    it('says it cannot tell, rather than offering nothing, when the server cannot be asked', async () => {
+      const first = await freshSdk()
+      await first.sdk.command(make)
+      await first.sdk.stop()
+
+      const second = await freshSdk()
+      second.server.heldChat('!moon-new:test')
+      vi.spyOn(second.client, 'getJoinedRooms').mockRejectedValueOnce(new Error('offline'))
+
+      await expect(second.sdk.command(find)).rejects.toThrow('matrix_app_bot_syncing')
+      expect(record()).toEqual(made)
+    })
+
+    it('does not offer an invitation back, as before', async () => {
+      const f = await freshSdk(client => {
+        heldRoom(client, '!moon-invited:test', 'invite', moonBot)
+        directWithMoon(client, ['!moon-invited:test'])
+      })
+
+      await expect(f.sdk.command(find)).resolves.toMatchObject({ roomId: null })
+    })
   })
 })
 

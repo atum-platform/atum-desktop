@@ -9,6 +9,7 @@ import {
   type IContent,
   type IPushRules,
   type MatrixClient,
+  MatrixError,
   MatrixEvent,
   MatrixEventEvent,
   Method,
@@ -5606,17 +5607,31 @@ it('keeps encrypted preview words out of IndexedDB and re-arms after ciphertext 
   expect(restored.snapshots.every(snapshot => snapshot.rooms.find(room => room.id === id)?.preview?.at === 1000)).toBe(true)
 })
 
-it('preserves a known preview across a limited reset without overwriting it with an older fallback', async () => {
+it('honors rate limiting and retries offline history without publishing an older fallback over a known preview', async () => {
   const f = await fixture()
   const chat = f.client.getRoom('!other:test')!
   await chat.addLiveEvents([new MatrixEvent(previewEvent(chat.roomId, '$newest', 1500, 'Current preview'))], { addToState: true })
   f.client.emit(ClientEvent.Sync, SyncState.Prepared, null)
   chat.resetLiveTimeline('limited', null)
-  const page = vi.spyOn(f.client, 'createMessagesRequest').mockResolvedValue({
-    start: 'limited', end: 'older', chunk: [previewEvent(chat.roomId, '$stale', 1000, 'Older page')]
-  } as never)
+  // No usable newer reply until after a 429, a transport failure, and an older page.
+  const times: number[] = []
+  const page = vi.spyOn(f.client, 'createMessagesRequest').mockImplementation(async (_id, from) => {
+    times.push(Date.now())
+    if (times.length === 1) {
+      throw new MatrixError({ errcode: 'M_LIMIT_EXCEEDED', retry_after_ms: 800 }, 429)
+    }
+    if (times.length === 2) {
+      throw new Error('offline')
+    }
+    if (from === 'limited') {
+      return { start: 'limited', end: 'older', chunk: [previewEvent(chat.roomId, '$stale', 1000, 'Older page')] }
+    }
+    return { start: 'older', chunk: [] }
+  })
   f.client.emit(ClientEvent.Sync, SyncState.Syncing, SyncState.Prepared)
-  await vi.waitFor(() => expect(page).toHaveBeenCalledTimes(1), { timeout: 2000 })
+  await vi.waitFor(() => expect(page).toHaveBeenCalledTimes(4), { timeout: 5000 })
+  expect(times[1]! - times[0]!).toBeGreaterThanOrEqual(800)
+  expect(times[2]! - times[1]!).toBeGreaterThanOrEqual(1000)
   expect(f.snapshots.filter(snapshot => snapshot.state === 'ready').every(snapshot => {
     const preview = snapshot.rooms.find(room => room.id === chat.roomId)?.preview
     return preview?.text === 'Current preview' && preview.at === 1500
@@ -5770,6 +5785,26 @@ it('treats progress lines and subscriptionFallback notices as non-visible so emp
     expect(f.latest().messages).toContainEqual(expect.objectContaining({ id: '$real-answer', body: 'Actual transcript answer' }))
   )
   expect(requests).toHaveBeenCalledWith(chat.roomId, 'before-hidden', expect.any(Number), Direction.Backward, undefined)
+})
+
+it('reaches the first message beyond sparse pages and stops at that message', async () => {
+  const f = await fixture()
+  Object.assign(f.client.getCrypto()!, { isEncryptionEnabledInRoom: async () => false })
+  const chat = previewAssistant(f.client, '!sparse-tail:test')
+  chat.getLiveTimeline().setPaginationToken('1', Direction.Backward)
+  const cursors: string[] = []
+  vi.spyOn(f.client, 'createMessagesRequest').mockImplementation(async (id, from) => {
+    if (id !== chat.roomId || !from) { return { start: '', chunk: [] } }
+    cursors.push(from)
+    return {
+      start: from, end: String(Number(from) + 1),
+      chunk: from === '7' ? [previewEvent(id, '$answer', 900, 'Recovered history')] : []
+    }
+  })
+  f.client.emit(ClientEvent.Sync, SyncState.Prepared, null)
+  await f.sdk.command({ kind: 'select', roomId: chat.roomId })
+  await vi.waitFor(() => expect(f.latest().messages.map(m => m.id)).toContain('$answer'))
+  expect(cursors).toEqual(['1', '2', '3', '4', '5', '6', '7'])
 })
 
 it('retries recoverEmptyTimeline after transient errors with bounded backoff, handles null pre-init cursors, and does not skip behind preview backfill', async () => {
@@ -6130,7 +6165,7 @@ it('resets empty-timeline error cap when sync recovers after a temporary outage 
     expect(f.latest().messages.some(m => m.body === 'Edited secret')).toBe(false)
 
     await vi.advanceTimersByTimeAsync(20_000)
-    expect(calls).toBeGreaterThanOrEqual(1)
+    expect(calls).toBeGreaterThanOrEqual(5)
 
     // While still latched in the cooldown window, a plain non-recovery tick does not spin immediately.
     failRequests = false

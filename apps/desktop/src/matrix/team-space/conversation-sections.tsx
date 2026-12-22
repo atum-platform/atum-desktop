@@ -4,7 +4,6 @@ import { Button } from '@/components/ui/button'
 import { Tip } from '@/components/ui/tooltip'
 import { Plus, UserCircle } from '@/lib/icons'
 
-import type { DesktopLocale } from '../../../shared/desktop-locale'
 import type { MatrixRoom } from '../../../shared/matrix'
 import type { MatrixNotesSelfScopeSnapshot } from '../../../shared/matrix-notes-self'
 import { useChatCopy } from '../chat-copy'
@@ -19,18 +18,10 @@ import { RosterTypingIndicator } from '../typing-indicator'
 import { CompanyBotAvatar } from './company-bot-avatar'
 import { useCompanyBot } from './company-bot-store'
 import { ConversationGroupAvatar } from './conversation-chrome'
-import { useTeamSpaceCopy } from './copy'
+import { BOT_DM_STATUS_COPY, useTeamSpaceCopy } from './copy'
 import { type CompanyPrivateCosRowStatus, companyPrivateCosRowStatus, type CompanyPrivateCosState } from './private-cos-store'
 import type { TeamSpaceRowChrome, TeamSpaceSectionChrome } from './sidebar-categories'
 import { type CompanyConversationView, conversationPeople, conversationTitle } from './views'
-
-const BOT_DM_STATUS_COPY: Record<DesktopLocale, { paused: string; notAvailable: string; retry: string }> = {
-  vi: { paused: 'Đã tạm dừng', notAvailable: 'Chưa sẵn sàng', retry: 'Thử lại' },
-  en: { paused: 'Paused', notAvailable: 'Not available yet', retry: 'Retry' },
-  ja: { paused: '一時停止中', notAvailable: 'まだ利用できません', retry: '再試行' },
-  zh: { paused: '已暂停', notAvailable: '暂不可用', retry: '重试' },
-  'zh-hant': { paused: '已暫停', notAvailable: '暫不可用', retry: '重試' }
-}
 
 export interface ConversationSectionProps {
   conversations: readonly CompanyConversationView[]

@@ -30,7 +30,7 @@ import { channelPeopleCandidates } from './channel-people-picker'
 import { runChannelCommand } from './commands'
 import { CompanyBotAvatar } from './company-bot-avatar'
 import { useCompanyBot } from './company-bot-store'
-import { useTeamSpaceCopy } from './copy'
+import { BOT_DM_STATUS_COPY, useTeamSpaceCopy } from './copy'
 import { TEAM_SPACE_DETAIL_PANE_CLASS } from './detail-pane'
 import { teamSpaceKey } from './keys'
 import { outcomeText, type TeamSpaceMutate } from './outcome'
@@ -77,6 +77,9 @@ export function ChannelMembersDialog({ accountKey, abilities, bridge, channel, c
   const privateCosState = useStore($companyPrivateCos, { keys: [privateCosKey] })[privateCosKey]
   const privateCosDiscovery = useStore($companyPrivateCosDiscovery, { keys: [privateCosKey] })[privateCosKey]
   const botStatus = companyPrivateCosRowStatus(privateCosState, privateCosDiscovery)
+  const botCopy = BOT_DM_STATUS_COPY[locale]
+  const botLine = botStatus === 'paused' ? botCopy.paused : botStatus === 'not_available' ? botCopy.notAvailable : undefined
+  const [retrying, setRetrying] = useState<string>()
   const handleState = useStore($matrixHandles)
   useMatrixHandleContacts(handleState.owner, open ? [companyAI?.agent.userId, companyBot.agentUserId] : [])
   // The Chief of Staff is a member only once the platform says it is ready (in the rooms, answering).
@@ -210,6 +213,7 @@ export function ChannelMembersDialog({ accountKey, abilities, bridge, channel, c
                   <span className="min-w-0">
                     <span className="block truncate font-medium">{companyBot.name}</span>
                     <PersonHandleLine handle={handleState.byUser[companyBot.agentUserId ?? companyAI.agent.userId]} name={companyBot.name} />
+                    {botLine && <span className="block truncate text-xs text-(--atum-ink-muted)" role="status">{botLine}</span>}
                   </span>
                   {botStatus === 'ready' && onOpenPrivateCos && (
                     <Button
@@ -219,14 +223,18 @@ export function ChannelMembersDialog({ accountKey, abilities, bridge, channel, c
                       size="sm"
                       variant="text"
                     >
-                      {team.openConversation(companyBot.name)}
+                      {botCopy.open}
                     </Button>
                   )}
-                  {(botStatus === 'paused' || botStatus === 'not_available') && onRetryPrivateCos && (
+                  {botLine && onRetryPrivateCos && retrying !== privateCosKey && (
                     <Button
                       aria-label={`${company.retry} · ${companyBot.name}`}
                       className="ms-auto"
-                      onClick={() => void onRetryPrivateCos().catch(() => {})}
+                      onClick={() => {
+                        setRetrying(privateCosKey)
+                        void onRetryPrivateCos().catch(() => setError(team.conversationOpenFailed))
+                          .finally(() => setRetrying(key => key === privateCosKey ? undefined : key))
+                      }}
                       size="sm"
                       variant="text"
                     >

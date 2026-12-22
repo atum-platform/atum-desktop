@@ -1413,7 +1413,8 @@ export function MatrixCompanyWorkspace({
       const fullState = joined.roomVersion !== undefined && joined.joinRule !== undefined &&
         joined.historyVisibility !== undefined && joined.powerLevels !== undefined && joined.participants !== undefined
       const key = [accountKey, selectedCompanyId, privateCosState?.view.pair.membershipIncarnation, joined.id, 'verified'].join('\0')
-      if (!fullState || privateCosAutoJoinRef.current.verified === key) { return }
+      // Pending crypto is projected as encrypted. Wait for a verdict before leaving and forgetting a room.
+      if (!fullState || joined.encryptionPending || privateCosAutoJoinRef.current.verified === key) { return }
       privateCosAutoJoinRef.current.verified = key
       if (companyPrivateCosJoinedRoomMatches(privateCosState, joined)) {
         const cid = selectedCompanyId
@@ -1439,12 +1440,10 @@ export function MatrixCompanyWorkspace({
     const key = [accountKey, selectedCompanyId, privateCosState.view.pair.membershipIncarnation, invite.id].join('\0')
     if (privateCosAutoJoinRef.current.attempted === key) { return }
     privateCosAutoJoinRef.current.attempted = key
-    let live = true
     const still = companyFence()
     void onAcceptPrivateCosInvite(invite.id, still).catch(() => {
-      if (live && privateCosAutoJoinRef.current.attempted === key) { privateCosAutoJoinRef.current.attempted = undefined }
+      if (privateCosAutoJoinRef.current.attempted === key) { privateCosAutoJoinRef.current.attempted = undefined }
     })
-    return () => { live = false }
   }, [accountKey, activePrivateMember, convergenceAttempts, convergenceDelayMs, onAcceptPrivateCosInvite, onRejectPrivateCosRoom, privateCosState, rooms, selectedCompanyId])
 
   const convergeToConversation = async (created: CompanyConversationView, scope: number, still: () => boolean) => {
