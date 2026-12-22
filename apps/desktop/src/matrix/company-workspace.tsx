@@ -332,7 +332,7 @@ function CompanyOverviewFrame({ children, overlay }: { children: ReactNode; over
 }
 
 function SideDetailPane({ ariaLabel, children, closeLabel, dataAttr, onClose, title }: {
-  ariaLabel: string; children: ReactNode; closeLabel: string; dataAttr: Record<string, true>; onClose(): void; title: string
+  ariaLabel: string; children: ReactNode; closeLabel: string; dataAttr: Record<string, string | true>; onClose(): void; title: string
 }) {
   return (
     <aside aria-label={ariaLabel} className={TEAM_SPACE_DETAIL_PANE_CLASS} {...dataAttr} {...ATUM_RIGHT_CARD}>
@@ -2435,7 +2435,7 @@ export function MatrixCompanyWorkspace({
       )}
 
       {searchPane && messageSearchReady && visibleSnapshot && (
-        <SideDetailPane ariaLabel={copy.searchMessages} closeLabel={copy.close} dataAttr={{ 'data-matrix-company-search-pane': true }}
+        <SideDetailPane ariaLabel={copy.searchMessages} closeLabel={copy.close} dataAttr={{ 'data-matrix-company-search-pane': true, ...ATUM_RIGHT_CARD }}
           onClose={() => setSearchPane(undefined)} title={revampCopy.search}>
           <CompanySearch
             accountKey={accountKey} admittedRoomIds={searchAdmittedRoomIds}
@@ -2451,7 +2451,7 @@ export function MatrixCompanyWorkspace({
       )}
 
       {companyMembersPanel && visibleSnapshot && (
-        <SideDetailPane ariaLabel={teamCopy.channelMembersTitle} closeLabel={copy.close} dataAttr={{ 'data-matrix-company-members-panel': true }}
+        <SideDetailPane ariaLabel={teamCopy.channelMembersTitle} closeLabel={copy.close} dataAttr={{ 'data-matrix-company-members-panel': true, ...ATUM_RIGHT_CARD }}
           onClose={() => setCompanyMembersPanel(false)} title={teamCopy.channelMembersTitle}>
           <MembersPanel blocked={blocked} canInvite={abilities.invite} invitations={invitationRows} nowSeconds={nowSeconds}
             onInvitationAction={onInvitationAction} onInvite={openInvite} onMemberAction={onMemberAction} panel profile={profile} rows={roster} viewer={viewerRole} />
