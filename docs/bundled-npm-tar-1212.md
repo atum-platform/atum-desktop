@@ -27,6 +27,48 @@ Two new bundled-npm advisories ([GHSA-f27v-pv5m-c5g6](https://github.com/advisor
 - `GHSA-f27v-pv5m-c5g6` (`http-cache-semantics@4.2.0`, fixed in `4.3.0`) affects `browser-runtime-npm` and `hermes-pm-node-npm` only (`hermes-pm-npm` npm 12.2.3 is unaffected); remove once the Node archive pins upgrade.
 - `GHSA-fc4x-77cm-c82f` (`promzard`, `last_affected` 4.0.0) has no fixed upstream release yet and is reachable only via interactive `npm init` (`init-package-json`), not bare `npx` or `npm install`.
 
+## Pre-Dec-26 remediation & pin upgrade (2026-12-23)
+
+Executed before the `2026-12-26 00:00 UTC` (`07:00 ICT`) waiver cutoff so the required `hermes` / `bundled-npm-audit` check stays green without adding any undated waiver or patching vendored tools.
+
+### Upstream release check (2026-12-23)
+
+- **npm registry (`https://registry.npmjs.org/npm`):** `latest` / `next-12` is still `12.2.3` (`2026-11-18`), `next-11` is `11.21.3` (`2026-11-18`), and `next-10` is `10.9.11` (`2026-11-18`). All three still declare `dependencies.tar: "^7.5.22"` — no npm release bundles `tar >= 8` yet. Hermes PM npm remains pinned at `12.2.3`.
+- **Node.js 26.x:** `v26.15.0` (`2026-12-07`, LTS Lithium, bundled npm `11.21.3`, `minos 13.5`) cleared the 14-day release-age rule on `2026-12-21`. (`v26.15.1`, released `2026-12-17`, is only 6 days old and bundles the same npm `11.21.3`.)
+- **Node.js 22.x:** `v22.24.0` (`2026-12-07`, LTS Jod security release, bundled npm `10.9.9`, `minos 11.0`) cleared the 14-day rule on `2026-12-21`. No newer Node 22 release exists, and no Node 22 release bundles npm `10.9.11+` yet.
+
+### Pin upgrades applied
+
+| Path | Old pin | New pin | SHA-256 verification | `minos` | Findings before → after |
+|---|---|---|---|---|---|
+| `hermes-pm-npm` (`pm/lock.json` `packages.npm`) | `12.2.3` | `12.2.3` (unchanged, already `latest`) | Matched `pm/lock.json` pin | n/a (JS) | 28 → 29 (+1 new `GHSA-67xj-gfww-g738`, -1 withdrawn `GHSA-c6wh-w8c3-cv3g`, +1 Dec-22 `promzard`) |
+| `hermes-pm-node-npm` (`pm/lock.json` `packages.node`) | `26.12.1` (npm `11.20.0`) | **`26.15.0`** (npm **`11.21.3`**) | All 8 official/musl targets verified against `nodejs.org/dist/v26.15.0/SHASUMS256.txt` & `unofficial-builds.nodejs.org/.../v26.15.0/SHASUMS256.txt` (`linux-arm64-bionic` retains Termux pool `26.4.0-1` since `26.15.0-1` is 404) | **`13.5`** (`<= 13.5`) | **47 → 29** (-19 cleared by npm `11.21.3` + withdrawn glob, +1 new `GHSA-67xj-gfww-g738`) |
+| `browser-runtime-npm` (`apps/desktop/browser-runtime.json`) | `22.23.5` (npm `10.9.9`) | **`22.24.0`** (npm `10.9.9`) | Archive `3c50870c…14a75b5b` matched `SHASUMS256.txt`; `bin/node` `4f84c061…eca045ea92` | **`11.0`** (`<= 13.5`) | 53 → 54 (-1 withdrawn glob, +1 new `GHSA-67xj-gfww-g738`) |
+
+- Browser-runtime stays on the tested Node 22 LTS line (`22.24.0`, `minos 11.0`) per the Dec 12 owner decision that a Node major upgrade requires its own runtime and packaging checks. `BUNDLED_NODE_VERSION` (`apps/desktop/scripts/stage-bundled-runtime.mjs`), `THIRD-PARTY.json`, and `apps/desktop/third-party/app-components.json` were updated in lockstep.
+
+### Waiver delta (`63 → 54`, new expiry `2027-01-09 00:00 UTC`)
+
+- **Deleted 10 cleared entries** from `osv-scanner-bundled-npm.toml`:
+  - 8 `undici@6.28.0` advisories cleared by PM Node `26.15.0` (`npm 11.21.3`): `GHSA-2m5v-pch6-74hx`, `GHSA-3wwx-pv8p-q78v`, `GHSA-4qv8-2p9j-2685`, `GHSA-9fm3-97px-rjf6`, `GHSA-qrxm-fqhp-jwvm`, `GHSA-r53p-7pc4-xj5r`, `GHSA-rfgv-xxqx-mfg5`, `GHSA-xjj6-f33q-929c`.
+  - 1 `ip-address@10.5.0` advisory cleared by PM Node `26.15.0` (`npm 11.21.3`): `GHSA-2vr4-cq9g-pvrc`.
+  - 1 `glob` advisory no longer reported by OSV on any path: `GHSA-c6wh-w8c3-cv3g`.
+- **Narrowed 10 shared entries** (`brace-expansion` ×3, `ip-address` ×4, `postcss-selector-parser` ×1, `semver` ×1, `http-cache-semantics` ×1) from `hermes-pm-node-npm + browser-runtime-npm` down to `browser-runtime-npm` only after PM Node `26.15.0` cleared them.
+- **Added 1 newly published upstream-unfixed advisory**: [GHSA-67xj-gfww-g738](https://osv.dev/GHSA-67xj-gfww-g738) (`postcss-selector-parser` CVSS 5.9 Moderate, published `2026-12-22T18:42:51Z`, fixed in `6.1.6` / `7.1.8`; affects `7.1.1` in `browser-runtime-npm` and `7.1.6` in both PM paths — no npm release bundles `7.1.8` yet).
+- **Rolled all 54 remaining dated waivers forward by 14 days** from `2026-12-26` to **`2027-01-09`** (`2027-01-09T00:00:00Z` / `07:00 Asia/Ho_Chi_Minh`). Zero undated entries; zero unused entries. Total filtered findings across all 3 paths: **112** (1 Critical, 82 High, 28 Moderate, 1 Low).
+
+### Verification (2026-12-23, macOS arm64)
+
+| Check | Result |
+|---|---|
+| `minos` (`otool -l bin/node`, `LC_BUILD_VERSION`): Node `22.24.0` / Node `26.15.0` | `11.0` / `13.5` (both `<= 13.5`) |
+| `scripts/ci/bundled_npm_lock.py` against updated pins | pass (`hermes-pm-npm` 12.2.3 / 148 pkgs; `hermes-pm-node-npm` 11.21.3 / 144 pkgs; `browser-runtime-npm` 10.9.9 / 196 pkgs) |
+| `osv-scanner` `v2.3.8` (`a8cd6507…dfc34216`) `--config=osv-scanner-bundled-npm.toml` | exit `0` ("Filtered 112 vulnerabilities from output", "No issues found", 54/54 waivers matched, 0 undated, 0 unused) |
+| `pytest tests/scripts/test_bundled_npm_lock.py tests/pm/test_node_resolution.py tests/pm/test_npm_self_install.py tests/pm/test_setup_lock_format.py tests/test_engines_satisfiable.py` | 60 passed, 1 skipped |
+| `ruff check .` (`ruff 0.15.10`) + `python3 scripts/check-windows-footguns.py --all` | pass (0 lint issues; 0 Windows footguns across 2,427 files) |
+| Desktop Vitest (`scripts/stage-bundled-runtime.test.mjs`, `electron/bundled-runtime.test.ts`, `electron/matrix/runtime-selection.test.ts`, `scripts/audit-runtime-licenses.test.mjs`) | 4 test files, 53 passed |
+| `python3 scripts/public_guard.py --base 78e54346e --head HEAD` | PASS |
+
 ## Bottom line (2026-12-12)
 
 - **No npm release bundles a fully patched `tar` yet.** All 23 remaining `tar` advisories are fixed only in tar 8.x, except GHSA-ph3c-p786-j4rp, which is fixed in 7.5.24. The newest npm on every line (12.2.3, 11.21.3 and 10.9.11) still bundles `tar` 7.5.22. tar 8.0.0 came out on 2026-11-28, and npm has not adopted it.
