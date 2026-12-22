@@ -37,7 +37,7 @@ import { Button } from '@/components/ui/button'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
-import { AlertCircle, Refresh, Spinner } from '@/lib/icons'
+import { AlertCircle } from '@/lib/icons'
 import { cn } from '@/lib/utils'
 
 // Source path, not '@atum/kit/composer': worktrees link node_modules to a shared checkout (see lib/phosphor-icon.tsx).
@@ -64,10 +64,7 @@ import {
   matrixConnectedModelEfforts,
   matrixConnectedModelLabel,
   type MatrixConnectedModelProblem,
-  matrixConnectedModelProblem,
   type MatrixEffort,
-  type MatrixModelAccount,
-  type MatrixModelCatalog,
   type MatrixModelId,
   matrixModelName,
   type MatrixModelRoute,
@@ -146,7 +143,6 @@ import { PickerRouteMark, shelfPrice } from './model-picker-list'
 import { MODEL_PICKER_CARD, MODEL_PICKER_CARD_COMPACT } from './model-picker-panel'
 import { matrixHomeModelProvider as homeProvider } from './model-picker-popover'
 import {
-  matrixModelEffortReconciliation,
   matrixModelFavoriteToggle,
   type MatrixModelPickerPreferences,
   matrixModelRecentAdd,
@@ -165,15 +161,9 @@ import { MATRIX_FALLBACK_WHY } from './subscription-fallback-line'
 import { SubscriptionConnectFlow } from './subscriptions'
 import { type WorkConsentPickerProblem, WorkConsentPickerPrompt } from './work-consent-card'
 
-type ConnectedCatalog =
-  | { status: 'idle' | 'loading' | 'failed' | 'unavailable' }
-  | { status: 'ready'; value: MatrixModelCatalog }
-
 type SubscriptionCatalog =
   | { status: 'idle' | 'loading' | 'failed' }
   | { status: 'ready'; value: MatrixSubscriptionCatalog }
-
-type EffortNotice = { kind: 'reconciled' | 'failed'; level?: MatrixEffort }
 
 /** What a managed pick can name: Atum's line-up anywhere, an OpenRouter shelf model in the cloud. */
 type ManagedPick = MatrixModelId | MatrixShelfModelId
@@ -216,13 +206,6 @@ function readPreferences(scope: string): MatrixModelPickerPreferences {
 
 function savePreferences(scope: string, preferences: MatrixModelPickerPreferences): void {
   writeMatrixModelPickerPreferences(localStorageOrUndefined(), scope, preferences)
-}
-
-/** "ChatGPT · GPT-6", or the model alone when the provider's name is the model's own. */
-function routeName(route: MatrixModelRoute): string {
-  const name = matrixModelDisplayName(route.model, route.name !== route.model ? route.name : undefined)
-
-  return route.providerLabel && route.providerLabel !== name ? `${route.providerLabel} · ${name}` : name
 }
 
 /**
@@ -645,7 +628,6 @@ export function MatrixModelPicker({
   const shown = useRef(false)
   const content = useRef<HTMLDivElement>(null)
   const search = useRef<HTMLInputElement>(null)
-  const catalogRead = useRef(0)
   const subscriptionRead = useRef(0)
   // A selection continuation belongs to one room/scope/open lifetime. Any lifecycle change
   // retires it; the native write may already have happened, so this only stops stale UI,
@@ -653,10 +635,8 @@ export function MatrixModelPicker({
   const selection = useRef(0)
   const currentRoom = useRef(room.id)
   const currentScope = useRef(scope)
-  const currentEffort = useRef(room.effort)
   currentRoom.current = room.id
   currentScope.current = scope
-  currentEffort.current = room.effort
 
   // The server's current choice for a cloud agent; the room's own record never decides it.
   // A saved OpenRouter shelf model is the cloud's current model as itself.
@@ -719,7 +699,6 @@ export function MatrixModelPicker({
   const [pendingEffort, setPendingEffort] = usePendingPick<MatrixEffort>(savedEffort)
   // A cloud plan's thinking level, saved with its model (`atum.model-choice/1.4`), held until sync.
   const [pendingPlanEffort, setPendingPlanEffort] = usePendingPick<WorkRelayEffort | null>((shownPlanSelection ? shownPlanSelection.effort : cloudSubscription?.effort) ?? null)
-  const [pendingConnected, setPendingConnected] = useState<{ route: MatrixModelRoute; saved: boolean } | null>(null)
 
   const [pendingCloudSubscription, setPendingCloudSubscription] = useState<{
     route: MatrixModelRoute
@@ -738,7 +717,6 @@ export function MatrixModelPicker({
     pending?: WorkRelayPendingSelection
     routeId?: string
   } | null>(null)
-  const [catalog, setCatalog] = useState<ConnectedCatalog>({ status: 'idle' })
   const [subscriptions, setSubscriptions] = useState<SubscriptionCatalog>({ status: 'idle' })
   const [accountSubscriptions, setAccountSubscriptions] = useState<MatrixSubscriptionsStatus | null>(null)
   // The account's one-time ChatGPT-with-Google confirmation, read with the account subscriptions,
@@ -759,7 +737,6 @@ export function MatrixModelPicker({
   )
 
   const [problem, setProblem] = useState<MatrixConnectedModelProblem>()
-  const [effortNotice, setEffortNotice] = useState<EffortNotice>()
 
   // A saved plan that cannot answer now (its Mac is offline, its key lapsed): the card opens on
   // what can answer, and the chip says why. The pick itself is never changed here.
@@ -797,7 +774,7 @@ export function MatrixModelPicker({
   const homeMode = Boolean(agentPrincipal && placement && currentDestination && homeBridge)
   const currentHomeOption = pendingHome?.option ?? placement?.currentModel
   // A model change in flight (or not yet back from sync) holds every other pick.
-  const switching = Boolean(pendingModel || pendingConnected || pendingHome || pendingCloudSubscription)
+  const switching = Boolean(pendingModel || pendingHome || pendingCloudSubscription)
   const effortSaving = Boolean(pendingEffort && !pendingEffort.saved)
 
   // One picker means one answering home. A cloud home never exposes a Mac's private catalog,
@@ -812,15 +789,8 @@ export function MatrixModelPicker({
   const cloudAnswersHere = cloud && (!homeMode || currentDestination?.kind === 'cloud')
   const choiceReadsPending = Boolean(cloudAnswersHere && (cloudChoicePending || planReadPending))
 
-  const legacyListable =
-    !homeMode &&
-    macAnswers &&
-    local &&
-    Boolean(connected && window.atumMatrix.modelCatalog && window.atumMatrix.selectModelRoute)
+  const listable = homeMode
 
-  const listable = homeMode || legacyListable
-
-  const readyCatalog = catalog.status === 'ready' ? catalog.value : undefined
   const atumProvider = words.atumProvider
   const atumDefault = destinationDefault ?? MATRIX_DEFAULT_MODEL
 
@@ -1027,10 +997,9 @@ export function MatrixModelPicker({
       ? (shelfRoutes.find(({ route }) => route.model === model)?.route.name ?? model)
       : atumModelName(model as MatrixModelId)
 
-  const localRows = legacyListable
   // The connected model is still this destination's model when this build cannot read the
   // native list: the card keeps its name and released effort fallback, as before.
-  const localMode = !homeMode && macAnswers && (!managed || legacyListable)
+  const localMode = !homeMode && macAnswers && !managed
 
   const connectedRoutes: PickerRoute[] = homeMode
     ? homeOptions
@@ -1046,65 +1015,20 @@ export function MatrixModelPicker({
 
           return { route, disabled: !route.ready }
         })
-    : legacyListable
-      ? (readyCatalog?.routes ?? []).map(route => ({ route, disabled: !route.ready }))
-      : []
-
-  const readyAccounts: MatrixModelAccount[] = legacyListable
-    ? (readyCatalog?.accounts ?? []).filter(account => account.ready && account.models > 0)
     : []
-
-  const disconnectedAccounts: MatrixModelAccount[] = legacyListable
-    ? (readyCatalog?.accounts ?? []).filter(
-        account => !account.ready && (account.models > 0 || account.connection === 'plan')
-      )
-    : []
-
-  const providerAccounts = [...readyAccounts, ...disconnectedAccounts].filter(
-    (each, index, accounts) => accounts.findIndex(candidate => candidate.id === each.id) === index
-  )
 
   const sectionProviders: PickerProvider[] = connectedRoutes
     .map(({ route }) => ({ id: route.provider, label: route.providerLabel }))
     .filter((provider, index, providers) => providers.findIndex(candidate => candidate.id === provider.id) === index)
 
-  const accountLabel = (each: MatrixModelAccount) =>
-    each.connection === 'plan'
-      ? words.planAccount(each.providerLabel)
-      : each.connection === 'key'
-        ? `${each.providerLabel} · ${words.keyAccount}`
-        : each.accountLabel
-
-  const routeSubtitle = (route: MatrixModelRoute, withDestination = true) => {
-    const account =
-      route.connection === 'plan'
-        ? words.planAccount(route.providerLabel)
-        : route.connection === 'key'
-          ? words.keyAccount
-          : route.accountLabel
-
-    const parts = account && account.includes(route.providerLabel) ? [account] : [route.providerLabel, account]
-
-    if (withDestination && route.destination === 'this_mac') {
-      parts.push(words.thisMac)
-    }
-
-    return parts.filter(Boolean).join(' · ')
-  }
-
   const subscriptionListable = macAnswers && local && Boolean(subscriptionsService?.catalog)
-
-  // The agent's own catalog may already name a subscription model; the name it carries is a
-  // display name only when it differs from the id.
-  const catalogModelName = (provider: string, model: string) =>
-    readyCatalog?.routes.find(route => route.provider === provider && route.model === model)?.name
 
   // The account subscriptions: only connected providers list models. A Mac-hosted agent gets
   // one compact connect row for an absent plan, or a single combined row when neither is
   // connected. A cloud agent gets real platform/relay models, or one quiet Mac note while a
   // connected ChatGPT plan has no relay; it never gets Connect rows because Settings owns those.
   const subscriptionValue = subscriptions.status === 'ready' ? subscriptions.value : undefined
-  const currentSubscriptionRoute = connected ? matrixRouteIdOfChoice(connected) : readyCatalog?.current
+  const currentSubscriptionRoute = connected ? matrixRouteIdOfChoice(connected) : undefined
 
   const subscriptionRoutes: PickerRoute[] =
     subscriptionListable && subscriptionValue
@@ -1123,7 +1047,7 @@ export function MatrixModelPicker({
                 id,
                 provider: provider.id,
                 model,
-                name: matrixModelDisplayName(model, catalogModelName(provider.id, model)),
+                name: matrixModelDisplayName(model),
                 providerLabel,
                 accountLabel: provider.id === 'openai-codex' ? words.planAccount(providerLabel) : words.keyAccount,
                 connection: provider.id === 'openai-codex' ? 'plan' : 'key',
@@ -1490,11 +1414,6 @@ export function MatrixModelPicker({
         ({ route }) => route.provider === provider.id && route.ready
       )
     })),
-    ...providerAccounts.map(each => ({
-      id: each.id,
-      label: each.providerLabel,
-      ready: each.ready && each.models > 0
-    })),
     // Connected plans first (in the account's order), then the ones to connect.
     ...accountPlanSources.filter(source => source.ready),
     ...accountPlanSources.filter(source => !source.ready)
@@ -1525,9 +1444,7 @@ export function MatrixModelPicker({
           ? route.id === pendingCloudSubscription.route.id
           : atumPickHeld
             ? false
-            : pendingConnected
-              ? route.id === pendingConnected.route.id
-              : route.current
+            : route.current
 
   const shownSubscriptionRoutes = cloudSubscriptions ? [...cloudSubscriptionRoutes, ...accountPlanRoutes] : subscriptionRoutes
 
@@ -1609,35 +1526,16 @@ export function MatrixModelPicker({
     )
   }, [currentProvider, filterTouched, savedPlanDown])
 
-  // The catalog is read (or failed), so what opens by itself can be chosen from what answers.
-  const settled = homeMode || !legacyListable || (catalog.status !== 'idle' && catalog.status !== 'loading')
-
-  // The catalog's current row is exact; without one, keep the released profile-descriptor
-  // fallback only so an older backend without per-model levels still shows its dial.
-  const exactRoute = localRows ? readyCatalog?.routes.find(route => route.current) : undefined
-  // While a pick is in flight, show the model being chosen with its own exact levels.
-  const effortRoute = pendingConnected?.route ?? exactRoute
   const connectedCapability = parseMatrixModelCapabilities(capability ?? connected?.capability)
 
-  const fallbackCapability =
-    localMode && effortRoute
-      ? undefined
-      : localMode && connectedCapability?.id === connected?.model
-        ? connectedCapability
-        : localMode && connected && capability === undefined && connected.capability === undefined
-          ? { id: connected.model, displayName: connected.model, efforts: matrixConnectedModelEfforts(connected) }
-          : undefined
-
-  const offered = localMode
-    ? effortRoute
-      ? { id: effortRoute.model, displayName: effortRoute.name, efforts: effortRoute.efforts }
-      : fallbackCapability
-    : undefined
+  const offered =
+    localMode && connectedCapability?.id === connected?.model
+      ? connectedCapability
+      : localMode && connected && capability === undefined && connected.capability === undefined
+        ? { id: connected.model, displayName: connected.model, efforts: matrixConnectedModelEfforts(connected) }
+        : undefined
 
   const efforts = parseMatrixModelCapabilities(offered)?.efforts ?? []
-
-  const effortIssue =
-    localMode && exactRoute ? matrixModelEffortReconciliation(exactRoute.efforts, chosenEffort) : { supported: true }
 
   // The thinking column: the current model's levels, where a level can be saved for it. A cloud
   // plan model (ChatGPT, OpenCode Go) saves its level with the plan choice; a model connected on
@@ -1699,22 +1597,14 @@ export function MatrixModelPicker({
     : managedEffortChoice && managedEffortRoute
       ? { model: managedEffortRoute.name, provider: managedEffortRoute.provider, choice: managedEffortChoice }
       : localEffortChoice
-        ? { model: offered?.displayName ?? '', provider: effortRoute?.provider ?? connected?.provider, choice: localEffortChoice }
+        ? { model: offered?.displayName ?? '', provider: connected?.provider, choice: localEffortChoice }
         : homeEffortChoice && currentHomeOption
           ? { model: homeOptionName(currentHomeOption), provider: currentProvider, choice: homeEffortChoice, home: true as const }
           : undefined
 
-  const displayRoute = localRows ? (pendingConnected?.route ?? exactRoute) : undefined
-
   const homeDisplayRoute = homeMode
     ? (pendingHome?.route ?? [...atumRoutes, ...shelfRoutes, ...connectedRoutes].find(({ route }) => isCurrent(route))?.route)
     : undefined
-
-  const connectedName = displayRoute
-    ? routeName(displayRoute)
-    : connected
-      ? matrixConnectedModelLabel(connected)
-      : undefined
 
   // The chip names what actually answers here; a cloud agent standing by keeps the cloud's name.
   const connectedLabel = connected ? matrixConnectedModelLabel(connected) : undefined
@@ -1735,12 +1625,10 @@ export function MatrixModelPicker({
     : shownPlanName
       ? shownPlanName
       : connectedHere
-        ? pendingConnected?.route
-          ? routeName(pendingConnected.route)
-          : (connectedLabel ?? copy.modelPicker)
+        ? (connectedLabel ?? copy.modelPicker)
         : managed || pendingModel
           ? managedName(managedCurrent)
-          : (connectedName ?? copy.modelPicker)
+          : (connectedLabel ?? copy.modelPicker)
 
   // Never name a saved level the model on the chip does not advertise.
   const namedEffort = chosenEffort && efforts.includes(chosenEffort) ? chosenEffort : undefined
@@ -1764,15 +1652,9 @@ export function MatrixModelPicker({
   const displayName =
     homeDisplayRoute?.name ??
     shownPlanName ??
-    (localMode && !pendingModel ? (displayRoute?.name ?? connectedName) : managedName(managedCurrent))
+    (localMode && !pendingModel ? connectedLabel : managedName(managedCurrent))
 
-  const displaySubtitle = localMode
-    ? displayRoute
-      ? routeSubtitle(displayRoute, true)
-      : undefined
-    : managed && cloud
-      ? words.cloud
-      : undefined
+  const displaySubtitle = !localMode && managed && cloud ? words.cloud : undefined
 
   const changeOpen = (next: boolean) => {
     setOpenState(next)
@@ -1781,9 +1663,7 @@ export function MatrixModelPicker({
 
     if (next) {
       setProblem(undefined)
-      setEffortNotice(undefined)
       setRetryPick(null)
-      loadCatalog()
 
       if (cloudSubscriptions) {
         void loadAccountSubscriptions()
@@ -1792,9 +1672,7 @@ export function MatrixModelPicker({
         void loadSubscriptions()
       }
     } else {
-      catalogRead.current += 1
       subscriptionRead.current += 1
-      setCatalog({ status: 'idle' })
       setSubscriptions({ status: 'idle' })
       setAccountSubscriptions(null)
 
@@ -1808,7 +1686,6 @@ export function MatrixModelPicker({
       setConfirming(null)
       setFilterTouched(false)
       setProblem(undefined)
-      setEffortNotice(undefined)
       // Picks in flight or saved but not yet synced stay held (each clears itself once what runs
       // names it, or after its timeout): dropping them here painted the previous model until the
       // re-read came back.
@@ -1816,41 +1693,6 @@ export function MatrixModelPicker({
       setQuery('')
       setFilter({ favoritesOnly: false, source: initialSource })
     }
-  }
-
-  const loadCatalog = (): Promise<MatrixModelCatalog | undefined> => {
-    const listCatalog = window.atumMatrix.modelCatalog
-
-    if (!listCatalog || !legacyListable) {
-      return Promise.resolve(undefined)
-    }
-
-    const token = ++catalogRead.current
-    const roomAtRequest = room.id
-
-    // A list already on screen stays while it is read again, so a pick never blanks the card.
-    if (shown.current) {
-      setCatalog(previous => (previous.status === 'ready' ? previous : { status: 'loading' }))
-    }
-
-    return listCatalog(room.id).then(
-      value => {
-        if (shown.current && catalogRead.current === token && roomAtRequest === currentRoom.current) {
-          setCatalog({ status: 'ready', value })
-        }
-
-        return value
-      },
-      (error: unknown) => {
-        if (shown.current && catalogRead.current === token && roomAtRequest === currentRoom.current) {
-          setCatalog({
-            status: matrixConnectedModelProblem(error) === 'unavailable' ? 'unavailable' : 'failed'
-          })
-        }
-
-        return undefined
-      }
-    )
   }
 
   const loadSubscriptions = (): Promise<MatrixSubscriptionCatalog | undefined> => {
@@ -2110,44 +1952,6 @@ export function MatrixModelPicker({
     )
   }
 
-  const reconcileEffort = async (route: MatrixModelRoute, current: () => boolean) => {
-    if (!current()) {
-      return
-    }
-
-    const reconciliation = matrixModelEffortReconciliation(route.efforts, currentEffort.current)
-
-    if (reconciliation.supported || !reconciliation.suggested) {
-      return
-    }
-
-    const effort = reconciliation.suggested
-
-    if (!current()) {
-      return
-    }
-
-    setPendingEffort({ value: effort, saved: false })
-
-    try {
-      await window.atumMatrix.command({ kind: 'setModel', roomId: room.id, effort })
-
-      if (!current()) {
-        return
-      }
-
-      setPendingEffort({ value: effort, saved: true })
-      setEffortNotice({ kind: 'reconciled', level: effort })
-    } catch {
-      if (!current()) {
-        return
-      }
-
-      setPendingEffort(null)
-      setEffortNotice({ kind: 'failed' })
-    }
-  }
-
   const pickBusy = switching || Boolean(pendingEffort) || pendingPlanEffort?.saved === false
 
   const chooseRoute = (picked: PickerRoute) => {
@@ -2232,7 +2036,6 @@ export function MatrixModelPicker({
 
     const context = beginSelection()
     setProblem(undefined)
-    setEffortNotice(undefined)
     setRetryPick(null)
     setConsentAsk(null)
     setPendingCloudSubscription({ route: picked.route, saved: false })
@@ -2306,7 +2109,6 @@ export function MatrixModelPicker({
 
     const context = beginSelection()
     setProblem(undefined)
-    setEffortNotice(undefined)
     setRetryPick(null)
     setPendingCloudSubscription({ route: picked.route, saved: false })
 
@@ -2562,7 +2364,6 @@ export function MatrixModelPicker({
     if (homeMode && homeOption && homeBridge && agentPrincipal) {
       const context = beginSelection()
       setProblem(undefined)
-      setEffortNotice(undefined)
       setRetryPick(null)
       setPendingHome({ option: homeOption, route: picked.route, saved: false })
       const planWrite = planClearWrite(Boolean(cloudSubscriptions))
@@ -2623,58 +2424,6 @@ export function MatrixModelPicker({
 
       return
     }
-
-    const select = window.atumMatrix.selectModelRoute
-    const subscriptionPick = parseMatrixSubscriptionProvider(picked.route.provider) !== undefined
-
-    if (!select || (!connected && !subscriptionPick)) {
-      return
-    }
-
-    const context = beginSelection()
-    setProblem(undefined)
-    setEffortNotice(undefined)
-    setRetryPick(null)
-    setPendingConnected({ route: picked.route, saved: false })
-
-    void select(room.id, picked.route.id, picked.route.target).then(
-      async result => {
-        if (!context.current()) {
-          return
-        }
-
-        if (result.status === 'cancelled') {
-          setPendingConnected(null)
-          void loadCatalog()
-
-          return
-        }
-
-        setPendingConnected({ route: picked.route, saved: true })
-        const next = await loadCatalog()
-
-        if (!context.current()) {
-          return
-        }
-
-        const settled =
-          next?.routes.find(route => route.id === result.current) ??
-          (result.current ? next?.routes.find(route => route.id === result.current) : undefined) ??
-          picked.route
-
-        rememberRecent(picked.route.id)
-        await reconcileEffort(settled, context.current)
-      },
-      (error: unknown) => {
-        if (!context.current()) {
-          return
-        }
-
-        setPendingConnected(null)
-        setProblem(matrixConnectedModelProblem(error))
-        void loadCatalog()
-      }
-    )
   }
 
   // A new room or account/device scope is a new picker lifetime: nothing about the old host
@@ -2684,9 +2433,7 @@ export function MatrixModelPicker({
     selection.current += 1
     setOpenState(false)
     shown.current = false
-    catalogRead.current += 1
     subscriptionRead.current += 1
-    setCatalog({ status: 'idle' })
     setSubscriptions({ status: 'idle' })
     setAccountSubscriptions(null)
     trainingRead.current += 1
@@ -2694,8 +2441,6 @@ export function MatrixModelPicker({
     setConfirming(null)
     setFilterTouched(false)
     setProblem(undefined)
-    setEffortNotice(undefined)
-    setPendingConnected(null)
     setFreeSignIn(null)
     setPendingCloudSubscription(null)
     setPendingHome(null)
@@ -2725,7 +2470,6 @@ export function MatrixModelPicker({
     }
 
     setFilterTouched(false)
-    setPendingConnected(null)
     setFreeSignIn(null)
     setPendingCloudSubscription(null)
     setPendingHome(null)
@@ -2744,32 +2488,6 @@ export function MatrixModelPicker({
     },
     []
   )
-
-  // A pick can change what this card lists while it is open (a plan model makes this Mac's own
-  // connections the catalog): read that catalog then, instead of a spinner until the card reopens.
-  useEffect(() => {
-    if (open && legacyListable && catalog.status === 'idle') {
-      void loadCatalog()
-    }
-    // loadCatalog is recreated every render; the three facts above are what this read depends on.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, legacyListable, catalog.status])
-
-  useEffect(() => {
-    if (!pendingConnected?.saved) {
-      return
-    }
-
-    if (connected && matrixRouteIdOfChoice(connected) === pendingConnected.route.id) {
-      setPendingConnected(null)
-
-      return
-    }
-
-    const timer = setTimeout(() => setPendingConnected(null), 5000)
-
-    return () => clearTimeout(timer)
-  }, [pendingConnected, connected])
 
   useEffect(() => {
     if (!pendingCloudSubscription?.saved) {
@@ -2808,22 +2526,10 @@ export function MatrixModelPicker({
 
   // The model that answers is on screen when the card opens, however long the list is.
   useEffect(() => {
-    if (open && settled) {
+    if (open) {
       content.current?.querySelector('[role="option"][aria-selected="true"]')?.scrollIntoView?.({ block: 'nearest' })
     }
-  }, [open, settled])
-
-  const openSubscriptions = () => {
-    changeOpen(false)
-    onSubscriptions?.()
-  }
-
-  const disconnectedForView =
-    filter.source === undefined ? disconnectedAccounts : disconnectedAccounts.filter(each => each.id === filter.source)
-
-  const disconnectedNames = disconnectedForView.map(accountLabel).join(', ')
-  // A connection that lapsed is a note under the list, with the way to fix it; searching hides it.
-  const signInNote = Boolean(onSubscriptions) && disconnectedForView.length > 0 && !query.trim() && !filter.favoritesOnly
+  }, [open])
 
   const emptyState = (() => {
     if (query.trim()) {
@@ -2834,55 +2540,13 @@ export function MatrixModelPicker({
       return <p className={PICKER_NOTE}>{words.favoritesEmpty}</p>
     }
 
-    if (signInNote) {
-      return null
-    }
-
-    if (disconnectedForView.length) {
-      return <p className={PICKER_NOTE}>{words.needsSignIn(disconnectedNames)}</p>
-    }
-
     return <p className={PICKER_NOTE}>{words.noModels}</p>
-  })()
-
-  // This Mac's models are read natively: say so while they load, and why when they do not.
-  const catalogState = (() => {
-    if (!legacyListable) {
-      return null
-    }
-
-    if (catalog.status === 'loading' || catalog.status === 'idle') {
-      return (
-        <div className="flex items-center gap-2 px-2 py-3 text-xs text-(--atum-ink-muted)" role="status">
-          <Spinner aria-hidden className="size-3.5 animate-spin" />
-          {words.modelsLoading}
-        </div>
-      )
-    }
-
-    if (catalog.status === 'failed' || catalog.status === 'unavailable') {
-      return (
-        <div className="grid gap-1 px-1 py-1">
-          <p className={PICKER_NOTE} role="alert">
-            {catalog.status === 'unavailable' ? words.modelsUnavailable : words.modelsFailed}
-          </p>
-          <div className="flex flex-wrap items-center gap-1">
-            <Button onClick={() => void loadCatalog()} size="sm" type="button" variant="ghost">
-              <Refresh aria-hidden className="size-3.5" />
-              {words.modelsRetry}
-            </Button>
-          </div>
-        </div>
-      )
-    }
-
-    return null
   })()
 
   const choosesModel = managed || homeMode
   const backToAtum = !managed && onBackToAtum
-  const named = choosesModel || Boolean(connected) || Boolean(displayRoute) || Boolean(homeDisplayRoute)
-  const targetName = readyCatalog?.agentName ?? words.thisAssistant
+  const named = choosesModel || Boolean(connected) || Boolean(homeDisplayRoute)
+  const targetName = words.thisAssistant
 
   // The chip's name and full durable SWR face once this cloud agent's real model is known, kept for 0 ms cold paint.
   const shownChipLabel = useRef<string | undefined>(undefined)
@@ -2903,7 +2567,6 @@ export function MatrixModelPicker({
   // Connect is always the rail's final item when the account destination is available. It never
   // falls back to the assistant-scoped native Hermes page.
   const showConnections = Boolean(onSubscriptions || subscriptionsService?.startChatGpt)
-  const catalogReady = homeMode || !legacyListable || catalog.status === 'ready'
 
   // The rail's Connect: choose a service and sign in right here (ChatGPT, OpenCode Go, and any
   // service added later). An older main without the bridge opens Settings instead.
@@ -3317,32 +2980,6 @@ export function MatrixModelPicker({
                   </Button>
                 </div>
               )}
-              {!managed && !homeMode && !effortIssue.supported && chosenEffort && (
-                <div
-                  className="shrink-0 border-t border-(--atum-line) px-2 py-1.5"
-                  data-matrix-model-effort-unsupported
-                  role="status"
-                >
-                  <p className="text-(length:--atum-t-caption) leading-snug text-(--atum-ink-muted)">
-                    {efforts.length
-                      ? words.effortUnsupported(words.efforts[chosenEffort])
-                      : words.effortNoLevels(words.efforts[chosenEffort])}
-                  </p>
-                  {effortIssue.suggested && (
-                    <Button
-                      className="mt-1"
-                      disabled={effortSaving || switching}
-                      onClick={() => chooseEffort(effortIssue.suggested!)}
-                      size="sm"
-                      type="button"
-                      variant="ghost"
-                    >
-                      {words.useEffort(words.efforts[effortIssue.suggested])}
-                    </Button>
-                  )}
-                </div>
-              )}
-
               {plansReadProblem && (
                 <p
                   className="shrink-0 border-t border-(--atum-line) px-2 py-1.5 text-xs leading-snug text-(--atum-danger)"
@@ -3396,20 +3033,6 @@ export function MatrixModelPicker({
                   >
                     {words.modelsRetry}
                   </button>
-                </p>
-              )}
-              {effortNotice && (
-                <p
-                  className={cn(
-                    'shrink-0 px-2 py-1 text-xs leading-snug',
-                    effortNotice.kind === 'failed' ? 'text-(--atum-danger)' : 'text-(--atum-ink-muted)'
-                  )}
-                  data-matrix-model-effort-notice
-                  role={effortNotice.kind === 'failed' ? 'alert' : 'status'}
-                >
-                  {effortNotice.kind === 'failed'
-                    ? words.effortReconcileFailed
-                    : words.effortReconciled(words.efforts[effortNotice.level ?? MATRIX_DEFAULT_EFFORT])}
                 </p>
               )}
             </>
@@ -3479,14 +3102,8 @@ export function MatrixModelPicker({
             />
           ) : managed || listable || atumRoutes.length ? (
             <>
-              {catalogState}
-              {catalogReady && sections.length === 0 && emptyState && (
+              {sections.length === 0 && emptyState && (
                 <div className="px-2 py-3">{emptyState}</div>
-              )}
-              {signInNote && catalogReady && (
-                <p className="px-2 py-2 text-(length:--atum-t-caption) text-(--atum-ink-muted)">
-                  {words.needsSignIn(disconnectedNames)}
-                </p>
               )}
             </>
           ) : displayName ? (

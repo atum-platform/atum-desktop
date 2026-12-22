@@ -345,6 +345,19 @@ function SideDetailPane({ ariaLabel, children, closeLabel, dataAttr, onClose, ti
   )
 }
 
+function CompanyRetryAlert({
+  className = 'gap-2', dataAttr, disabled, message, onRetry, retryLabel
+}: {
+  className?: string; dataAttr?: Record<string, true>; disabled?: boolean; message: string; onRetry?: () => void; retryLabel: string
+}) {
+  return (
+    <div className={`grid justify-items-start ${className}`} role="alert" {...dataAttr}>
+      <p className="text-sm text-destructive">{message}</p>
+      {onRetry && <Button disabled={disabled} onClick={onRetry} size="sm" variant="text">{retryLabel}</Button>}
+    </div>
+  )
+}
+
 interface PendingMessage { memberRef: string; body: string }
 
 export function MatrixCompanyWorkspace({
@@ -668,6 +681,23 @@ export function MatrixCompanyWorkspace({
     }
   }, [accountKey, bridge, clearProjectReader, clearProjectSelection, inScope, projectReaderEnabled, readCompany])
 
+  const applyDirectoryResult = useCallback(
+    (result: Awaited<ReturnType<MatrixCompanyBridge['request']>>, inboxTicket: ReturnType<typeof issueCompanyInviteInboxTicket>): DirectoryValue | null => {
+      if (!result.ok || !isDirectory(result.value)) {
+        const err = result.ok ? 'invalid' : result.error
+        if (['authentication', 'denied', 'missing', 'invalid'].includes(err)) { companyDirectoryCache.delete(accountKey); setDirectory(undefined) }
+        setDirectoryError(err)
+        return null
+      }
+      companyDirectoryCache.set(accountKey, result.value)
+      publishCompanyInviteInbox(accountKey, result.value, inboxTicket)
+      setDirectory({ accountKey, value: result.value })
+      setDirectoryError(undefined)
+      return result.value
+    },
+    [accountKey]
+  )
+
   const loadDirectory = useCallback(async (scope: number) => {
     const attempt = ++directoryAttemptRef.current
     setDirectoryLoading(true); setDirectoryError(undefined)
@@ -675,17 +705,10 @@ export function MatrixCompanyWorkspace({
       const inboxTicket = issueCompanyInviteInboxTicket()
       const result = await bridge.request({ action: 'list' })
       if (!inScope(scope) || directoryAttemptRef.current !== attempt) { return }
-      if (!result.ok || !isDirectory(result.value)) {
-        const err = result.ok ? 'invalid' : result.error
-        if (['authentication', 'denied', 'missing', 'invalid'].includes(err)) { companyDirectoryCache.delete(accountKey); setDirectory(undefined) }
-        setDirectoryError(err)
-        return
-      }
-      companyDirectoryCache.set(accountKey, result.value)
-      publishCompanyInviteInbox(accountKey, result.value, inboxTicket)
-      setDirectory({ accountKey, value: result.value })
+      const value = applyDirectoryResult(result, inboxTicket)
+      if (!value) { return }
       const selected = selectedCompanyIdRef.current
-      if (selected && convergeCompanyRef.current !== selected && !result.value.companies.some(c => c.id === selected)) {
+      if (selected && convergeCompanyRef.current !== selected && !value.companies.some(c => c.id === selected)) {
         selectedCompanyIdRef.current = undefined
         selectionEpochRef.current += 1
         setSelectedCompanyId(undefined); setSnapshot(undefined); setSnapshotError('missing'); setSnapshotLoading(false)
@@ -700,7 +723,7 @@ export function MatrixCompanyWorkspace({
     } finally {
       if (inScope(scope) && directoryAttemptRef.current === attempt) { setDirectoryLoading(false) }
     }
-  }, [accountKey, bridge, clearProjectSelection, inScope])
+  }, [accountKey, applyDirectoryResult, bridge, clearProjectSelection, inScope])
 
   // S4: keep create -> channel convergence untouched until Platform S4 owner-DM worker is live.
   const convergeToDefaultChannel = useCallback(async (
@@ -922,15 +945,7 @@ export function MatrixCompanyWorkspace({
       const inboxTicket = issueCompanyInviteInboxTicket()
       const listed = await bridge.request({ action: 'list' })
       if (!current() || directoryAttemptRef.current !== attempt) { return }
-      if (!listed.ok || !isDirectory(listed.value)) {
-        const err = listed.ok ? 'invalid' : listed.error
-        if (['authentication', 'denied', 'missing', 'invalid'].includes(err)) { companyDirectoryCache.delete(accountKey); setDirectory(undefined) }
-        setDirectoryError(err)
-        return
-      }
-      companyDirectoryCache.set(accountKey, listed.value)
-      publishCompanyInviteInbox(accountKey, listed.value, inboxTicket)
-      setDirectory({ accountKey, value: listed.value }); setDirectoryError(undefined)
+      if (!applyDirectoryResult(listed, inboxTicket)) { return }
       void loadTeamSpaceDiscovery(bridge, accountKey, { force: true })
       const cid = selectedCompanyIdRef.current
       if (!cid) { return }
@@ -955,7 +970,7 @@ export function MatrixCompanyWorkspace({
     } finally {
       if (quietRoundRef.current === round) { quietRef.current = false }
     }
-  }, [accountKey, bridge, clearProjectSelection, inScope])
+  }, [accountKey, applyDirectoryResult, bridge, clearProjectSelection, inScope, locale])
 
   const refreshAfterTeamSpace = useCallback((mutation: Mutation, scope: number) => {
     if (!('companyId' in mutation) || selectedCompanyIdRef.current !== mutation.companyId) { return }
@@ -2167,10 +2182,7 @@ export function MatrixCompanyWorkspace({
               {directoryLoading && !visibleDirectory && <Loader className="size-6" label={copy.loading} />}
               {visibleDirectory && (directoryLoading || directoryError) && <p className="text-xs text-(--atum-ink-muted)" data-matrix-company-directory-refreshing role="status">{copy.loading}</p>}
               {directoryError && !visibleDirectory && (
-                <div className="grid justify-items-start gap-2" role="alert">
-                  <p className="text-sm text-destructive">{companyErrorText(directoryError, copy)}</p>
-                  <Button onClick={refresh} size="sm" variant="text">{copy.retry}</Button>
-                </div>
+                <CompanyRetryAlert message={companyErrorText(directoryError, copy)} onRetry={refresh} retryLabel={copy.retry} />
               )}
               {visibleDirectory && !directoryError && listedCompanies?.length === 0 && visibleInvitations.length === 0 && (
                 <div className="grid gap-3 rounded-(--atum-r-card) bg-(--atum-card) p-6 shadow-(--atum-glass-edge)" data-matrix-company-empty>
@@ -2182,28 +2194,25 @@ export function MatrixCompanyWorkspace({
                 </div>
               )}
               {pendingError && (
-                <div className="grid justify-items-start gap-2" role="alert">
-                  <p className="text-sm text-destructive">{companyErrorText(pendingError, copy)}</p>
-                  <Button disabled={pendingLoading || mutationPending} onClick={refresh} size="sm" variant="text">{copy.retry}</Button>
-                </div>
+                <CompanyRetryAlert disabled={pendingLoading || mutationPending} message={companyErrorText(pendingError, copy)} onRetry={refresh} retryLabel={copy.retry} />
               )}
               {mutationError && (
-                <div className="grid justify-items-start gap-2" role="alert">
-                  <p className="text-sm text-destructive">
-                    {projectSourcesRecoveryDisabled ? copy.projectSourcesDisabled : fundingRecoveryDisabled ? copy.fundingDisabled :
-                      conversationsRecoveryDisabled ? teamCopy.conversationsDisabled : mutationReason ? teamCopy.refusal[mutationReason] : companyErrorText(mutationError, copy)}
-                  </p>
-                  {retryMutation && (
-                    <Button disabled={mutationPending || pendingLoading || Boolean(pendingError) || fundingRecoveryDisabled || projectSourcesRecoveryDisabled || conversationsRecoveryDisabled}
-                      onClick={() => void runMutation(retryMutation)} size="sm" variant="text">{copy.retry}</Button>
-                  )}
-                </div>
+                <CompanyRetryAlert
+                  disabled={mutationPending || pendingLoading || Boolean(pendingError) || fundingRecoveryDisabled || projectSourcesRecoveryDisabled || conversationsRecoveryDisabled}
+                  message={projectSourcesRecoveryDisabled ? copy.projectSourcesDisabled : fundingRecoveryDisabled ? copy.fundingDisabled :
+                    conversationsRecoveryDisabled ? teamCopy.conversationsDisabled : mutationReason ? teamCopy.refusal[mutationReason] : companyErrorText(mutationError, copy)}
+                  onRetry={retryMutation ? () => void runMutation(retryMutation) : undefined}
+                  retryLabel={copy.retry}
+                />
               )}
               {setupAvatarUploadError && pendingCompanySetup?.logo && (
-                <div className="grid justify-items-start gap-2" data-matrix-company-avatar-upload-error role="alert">
-                  <p className="text-sm text-destructive">{layoutCopy.logoUploadFailed}</p>
-                  <Button disabled={blocked} onClick={() => setSetupAvatarUploadError(false)} size="sm" variant="text">{copy.retry}</Button>
-                </div>
+                <CompanyRetryAlert
+                  dataAttr={{ 'data-matrix-company-avatar-upload-error': true }}
+                  disabled={blocked}
+                  message={layoutCopy.logoUploadFailed}
+                  onRetry={() => setSetupAvatarUploadError(false)}
+                  retryLabel={copy.retry}
+                />
               )}
               {notAllowed === 'changed' && <p className="text-sm text-destructive" data-matrix-company-not-allowed role="alert">{teamCopy.noLongerAllowed}</p>}
               {notAllowed === 'conversations' && <p className="text-sm text-destructive" data-matrix-company-not-allowed role="alert">{teamCopy.conversationsDisabled}</p>}
@@ -2309,10 +2318,13 @@ export function MatrixCompanyWorkspace({
                                 <div className="grid gap-2 border-t border-(--atum-line) pt-3">
                                   {projectSourcesLoading && !visibleProjectSources && <Loader className="size-5" label={copy.loadingSources} size="sm" />}
                                   {projectSourcesError && (
-                                    <div className="grid justify-items-start gap-1" role="alert">
-                                      <p className="text-sm text-destructive">{companyErrorText(projectSourcesError, copy)}</p>
-                                      <Button disabled={projectSourcesLoading || mutationPending} onClick={() => void loadProjectSources(visibleSnapshot.company.id, selectedProject.id, scopeRef.current)} size="sm" variant="text">{copy.retry}</Button>
-                                    </div>
+                                    <CompanyRetryAlert
+                                      className="gap-1"
+                                      disabled={projectSourcesLoading || mutationPending}
+                                      message={companyErrorText(projectSourcesError, copy)}
+                                      onRetry={() => void loadProjectSources(visibleSnapshot.company.id, selectedProject.id, scopeRef.current)}
+                                      retryLabel={copy.retry}
+                                    />
                                   )}
                                   {visibleProjectSources && !projectSourcesError && (
                                     <MatrixCompanyProjectSourcesPanel

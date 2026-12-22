@@ -245,23 +245,13 @@ describe('this Mac as a place to move to', () => {
       connections
     }) as never
 
-  it('offers the set-up on this Mac when the assistant lives elsewhere and this Mac has no catalog', () => {
-    expect(here(owner(notSetUp)).setUp).toBe('needed')
-  })
-
-  it('adds this signed-in Mac as a preparable target when the owner snapshot omits it', () => {
+  it('does not synthesize this signed-in Mac as a preparable target when the owner snapshot omits it', () => {
     const state = owner(notSetUp, {}, {
       eligibleDevices: [{ deviceServiceId: MINI, displayName: 'Mac mini', eligibility: 'ready' }]
     })
 
-    expect(here(state)).toMatchObject({
-      id: ME,
-      name: 'MacBook',
-      thisMac: true,
-      eligibility: 'unavailable',
-      reason: 'not_enrolled',
-      setUp: 'needed'
-    })
+    const destinations = ownerHomeViewFor(base, state, names, ME).placement!.destinations
+    expect(destinations.map(each => each.id)).toEqual(['cloud', MINI])
   })
 
   it('omits a superseded same-machine enrollment from placement destinations', () => {
@@ -277,16 +267,6 @@ describe('this Mac as a place to move to', () => {
 
     const destinations = ownerHomeViewFor(base, state, names, ME, undefined, undefined, [stale]).placement!.destinations
     expect(destinations.map(each => each.id)).toEqual(['cloud', ME, MINI])
-  })
-
-  it('offers it again when the catalog it published has gone stale (its set-up lapsed)', () => {
-    const connections = readPackV25Json<{ connections: unknown[] }>('fixtures/mac.connection-catalog.fresh.json').connections
-
-    expect(here(owner(notSetUp, { catalogs: { [ME]: aCatalog(connections, 'stale') } })).setUp).toBe('needed')
-  })
-
-  it('says only that a model must be connected when this Mac is set up but offers none', () => {
-    expect(here(owner(notSetUp, { catalogs: { [ME]: aCatalog([]) } })).setUp).toBe('connect')
   })
 
   it('retains all catalog levels after a non-default Mac effort is applied', () => {
@@ -342,40 +322,6 @@ describe('this Mac as a place to move to', () => {
     expect(here(owner({ eligibility: 'ready' }, { catalogs: { [ME]: catalog } })).models).toEqual([
       expect.objectContaining({ model: 'gpt-5.6-luna', modelLabel: 'GPT-5.6 Luna' })
     ])
-  })
-
-  it('offers nothing for a Mac that is ready, or that is not the one the window is on', () => {
-    expect(here(owner({ eligibility: 'ready' })).setUp).toBeUndefined()
-
-    const view = ownerHomeViewFor(base, owner(notSetUp, {}, {
-      eligibleDevices: [
-        { deviceServiceId: MINI, displayName: 'Mac mini', eligibility: 'unavailable', reason: 'catalog_unavailable' }
-      ]
-    }), names, ME)
-
-    expect(view.placement!.destinations.find(each => each.id === MINI)!.setUp).toBeUndefined()
-  })
-
-  it('offers nothing for a reason that setting up cannot fix, or while a move is under way, or on the home itself', () => {
-    expect(here(owner({ eligibility: 'unavailable', reason: 'version_unsupported' })).setUp).toBeUndefined()
-
-    const moving = owner(notSetUp, {}, {
-      placement: {
-        ...snapshot().placement,
-        activeMove: { moveId: '00000000-0000-4000-8000-f2da1f9533d4', status: 'draining', source: { kind: 'cloud' }, target: { kind: 'mac', deviceServiceId: MINI } }
-      }
-    })
-
-    expect(here(moving).setUp).toBeUndefined()
-
-    const home = ownerHomeViewFor(
-      { ...base, lives: { kind: 'mac', name: 'MacBook', thisMac: true } },
-      owner(notSetUp, {}, { placement: { ...snapshot().placement, location: { kind: 'mac', deviceServiceId: ME } } }),
-      names,
-      ME
-    )
-
-    expect(home.placement!.destinations.find(each => each.id === ME)!.setUp).toBeUndefined()
   })
 })
 

@@ -75,7 +75,6 @@ import type {
   MatrixChatGptTrainingConfirmResult,
   MatrixChatGptTrainingRevokeResult,
   MatrixChatGptTrainingStatus,
-  MatrixSubscriptionCatalog,
   MatrixSubscriptionKeyResult,
   MatrixSubscriptionPoll,
   MatrixSubscriptionSignIn,
@@ -1001,8 +1000,6 @@ const bridge: MatrixUiBridge = {
   // The two account subscriptions: booleans, safe model names and one opaque sign-in handle.
   subscriptions: {
     status: () => ipcRenderer.invoke(channel.ui, { kind: 'subscriptionsStatus' }) as Promise<MatrixSubscriptionsStatus>,
-    catalog: roomId =>
-      ipcRenderer.invoke(channel.ui, { kind: 'subscriptionCatalog', roomId }) as Promise<MatrixSubscriptionCatalog>,
     startChatGpt: () =>
       ipcRenderer.invoke(channel.ui, { kind: 'subscriptionChatGptStart' }) as Promise<
         MatrixSubscriptionSignIn | { status: 'cancelled' }
@@ -1387,10 +1384,6 @@ const bridge: MatrixUiBridge = {
   setupAssistant: () => invoke('setupAssistant'),
   revokeHermes: () => invoke('revokeHermes'),
   connectHermes: roomId => ipcRenderer.invoke(channel.ui, { kind: 'connectHermes', roomId }),
-  listenHermes: (roomId, locale) => ipcRenderer.invoke(channel.ui, { kind: 'listenHermes', roomId, locale }),
-  setContinuousListening: (roomId, enabled, locale) =>
-    ipcRenderer.invoke(channel.ui, { kind: 'setContinuousListening', roomId, enabled, locale }),
-  stopListeningHermes: roomId => ipcRenderer.invoke(channel.ui, { kind: 'stopListeningHermes', roomId }),
   sendAssistant: (roomId, body, locale, transactionId, replyTo) =>
     ipcRenderer.invoke(channel.ui, {
       kind: 'sendAssistant',
@@ -1415,11 +1408,7 @@ const bridge: MatrixUiBridge = {
         : {})
     }),
   executionPolicy: {
-    read: agentPrincipal => ipcRenderer.invoke(channel.ui, { kind: 'executionPolicy', action: 'read', agentPrincipal }),
-    save: (agentPrincipal, update) =>
-      ipcRenderer.invoke(channel.ui, { kind: 'executionPolicy', action: 'save', agentPrincipal, update }),
-    turnOff: (agentPrincipal, off) =>
-      ipcRenderer.invoke(channel.ui, { kind: 'executionPolicy', action: 'off', agentPrincipal, off })
+    read: agentPrincipal => ipcRenderer.invoke(channel.ui, { kind: 'executionPolicy', action: 'read', agentPrincipal })
   },
   agentDesk: {
     control: (agentPrincipal, request) =>
@@ -1452,8 +1441,7 @@ const bridge: MatrixUiBridge = {
       }),
     cancel: agentPrincipal => ipcRenderer.invoke(channel.ui, { kind: 'agentHome', action: 'cancel', agentPrincipal }),
     model: (agentPrincipal, model) =>
-      ipcRenderer.invoke(channel.ui, { kind: 'agentHome', action: 'model', agentPrincipal, model }),
-    prepare: agentPrincipal => ipcRenderer.invoke(channel.ui, { kind: 'agentHome', action: 'prepare', agentPrincipal })
+      ipcRenderer.invoke(channel.ui, { kind: 'agentHome', action: 'model', agentPrincipal, model })
   },
   modelDestinations: {
     read: agentPrincipal => ipcRenderer.invoke(channel.ui, { kind: 'modelDestinations', action: 'read', agentPrincipal }),
@@ -1513,12 +1501,7 @@ const bridge: MatrixUiBridge = {
     ipcRenderer.invoke(channel.ui, { kind: 'hireAgent', name, listingId, hireConfirmed }),
   retireAgent: principal => ipcRenderer.invoke(channel.ui, { kind: 'retireAgent', principal }),
   renewAgent: assistantId => ipcRenderer.invoke(channel.ui, { kind: 'renewAgent', assistantId }),
-  respondHermes: response => ipcRenderer.invoke(channel.ui, { kind: 'respondHermes', response }),
-  configureHermes: model => ipcRenderer.invoke(channel.ui, { kind: 'configureHermes', model }),
   useAtumModel: () => ipcRenderer.invoke(channel.ui, { kind: 'useAtumModel' }),
-  modelCatalog: roomId => ipcRenderer.invoke(channel.ui, { kind: 'modelCatalog', roomId }),
-  selectModelRoute: (roomId, routeId, target) =>
-    ipcRenderer.invoke(channel.ui, { kind: 'selectModelRoute', roomId, routeId, target }),
   command: (command: MatrixCommand) => ipcRenderer.invoke(channel.ui, { kind: 'command', command }),
   attend: roomId => ipcRenderer.invoke(channel.ui, { kind: 'command', command: { kind: 'attend', roomId } }),
   typing: (roomId, typing) =>

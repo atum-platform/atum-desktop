@@ -23,19 +23,17 @@ import { WorkScreen } from '@/app/work/work-screen'
 import { MarkdownContent } from '@/components/assistant-ui/markdown-surface'
 import { Button } from '@/components/ui/button'
 import { ConfirmDialog } from '@/components/ui/confirm-dialog'
-import { Dialog, DialogContent } from '@/components/ui/dialog'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { EmptyState } from '@/components/ui/empty-state'
 import { NoticeBand } from '@/components/ui/error-state'
 import { Loader } from '@/components/ui/loader'
 import { SegmentedControl } from '@/components/ui/segmented-control'
-import { Switch } from '@/components/ui/switch'
 import { Tip, TipNative } from '@/components/ui/tooltip'
 import { useMediaQuery } from '@/hooks/use-media-query'
 import { useI18n } from '@/i18n'
 import { appSurfaceIcon } from '@/lib/atum-app-surface-icons'
 import { ATUM_COMPACT_BREAKPOINT_PX, ATUM_DESTINATION_RAIL_WIDTH, ATUM_ROSTER_WIDTH, ATUM_SIDE_PANEL_DEFAULT_WIDTH, atumSidePanelPercent, fitAtumSidePanelWidth } from '@/lib/atum-shell-geometry'
-import { AlertTriangle, ArrowBackUp, ArrowLeft, ArrowUp, BookmarkFilled, Check, ChevronRight, Clock, DeviceMobile, Files, Forward, Hash, LayoutSidebarRight, Messages, MoreHorizontal, Pencil, UserPlus, X } from '@/lib/icons'
+import { AlertTriangle, ArrowBackUp, ArrowLeft, ArrowUp, BookmarkFilled, Check, Clock, DeviceMobile, Files, Forward, Hash, LayoutSidebarRight, Messages, MoreHorizontal, Pencil, UserPlus, X } from '@/lib/icons'
 import { cn } from '@/lib/utils'
 
 import { attentionConversationRoom, rosterConversationRoom } from '../../shared/agent-conversation'
@@ -50,7 +48,7 @@ import { isDirectAppBotRoom } from '../../shared/bot-api-room'
 import type { LookRoomAccountData } from '../../shared/look-pack'
 import { MATRIX_MAX_TURN_INPUTS, type MatrixAgentView, type MatrixCacheRosterResult, type MatrixInvocationResult, type MatrixMember, type MatrixMembershipLine, type MatrixMessage, matrixMessageTooLong, type MatrixRoom, type MatrixSnapshot, type MatrixThread, type MatrixUiBridge } from '../../shared/matrix'
 import { matrixActionCopy } from '../../shared/matrix-action-copy'
-import { matrixAgentNeedsLocalSetup, matrixAssistantReplySettingsShown } from '../../shared/matrix-agent-actions'
+import { matrixAgentNeedsLocalSetup } from '../../shared/matrix-agent-actions'
 import { computerRoom } from '../../shared/matrix-agent-computer'
 import { computerCopy } from '../../shared/matrix-agent-computer-copy'
 import { matrixAgentDeskText } from '../../shared/matrix-agent-desk-copy'
@@ -166,7 +164,6 @@ import { MatrixUpdateFooter } from './desktop-settings'
 import { $matrixComposerAsk, $matrixDestinationRequests } from './destination-requests'
 import { MatrixApprovalSheet } from './device-approval'
 import { matrixDeviceHealthCopy, MatrixDeviceHealthNotice } from './device-health-notice'
-import { focusDialogField, MatrixDialogHeader } from './dialog-header'
 import { DocumentLink } from './document-link'
 import { MatrixDrive, type MatrixDriveDestination, MatrixDriveSidebar, MatrixDriveTitle } from './drive'
 import { matrixDriveCopy } from './drive-copy'
@@ -195,7 +192,6 @@ import { MatrixGroupHeaderTopic } from './group-details'
 import { groupRecipientChoice, useGroupRoomPolicy } from './group-room-policy'
 import { groupRoomCopy, GroupRoomSettings } from './group-room-settings'
 import { GroupThreadPreview } from './group-thread-preview'
-import { HermesPrompts } from './hermes-prompts'
 import { $matrixHistoryReveal, clearExactMatrixHistoryReveal, clearMatrixHistoryReveal, companyHistoryRevealProjected, revealMatrixHistoryMessage } from './history-search'
 import { registerInAppBrowser } from './in-app-links'
 import { invocationCopy, invocationNoticeVisible } from './invocation-notice'
@@ -2062,9 +2058,8 @@ const MatrixComposer = memo(function MatrixComposer({
   useEffect(() => { if (threadRootId) { focusInput() } else { focusMatrixComposer({ ifIdle: true }) } }, [focusInput, threadRootId])
 
   const running = (snapshot.hermesActivity?.roomId === room.id && snapshot.hermesActivity.state === 'running') || (room.assistant && snapshot.hermes === 'running')
-  const composerAgentId = roomAgentUserId(snapshot, room)
-  const agentTyping = Boolean(room.assistant && ((snapshot.hermesActivity?.roomId === room.id && snapshot.hermesActivity.state === 'running') || (composerAgentId && snapshot.typing?.includes(composerAgentId))))
-  const cloudStop = useMatrixCloudStop({ messages: contextMessages ?? snapshot.messages, room, snapshot, working: Boolean(agentTyping) })
+  const agentTyping = isAssistantRunningOrTyping(room, snapshot, snapshot.hermesActivity, snapshot.typing)
+  const cloudStop = useMatrixCloudStop({ messages: contextMessages ?? snapshot.messages, room, snapshot, working: agentTyping })
   useEffect(() => { onStopDismissed?.(cloudStop.dismissedEvents) }, [cloudStop.dismissedEvents, onStopDismissed])
   const turnHeld = useMatrixComposerTurnHold({
     agent: cloudAssistant && !threadRootId ? roomAgent?.userId : undefined,
@@ -2489,6 +2484,67 @@ function resolveMatrixTypingParticipants({
   })
 }
 
+function isAssistantRunningOrTyping(
+  room: MatrixRoom,
+  snapshot: MatrixSnapshot,
+  activity: MatrixSnapshot['hermesActivity'],
+  typing: readonly string[] | undefined
+): boolean {
+  if (!room.assistant) { return false }
+  const agentId = roomAgentUserId(snapshot, room)
+  return Boolean((activity?.roomId === room.id && activity.state === 'running') || (agentId && typing?.includes(agentId)))
+}
+
+type ConversationActionsInput = Omit<
+  ConversationActionsValue,
+  'agentUserIds' | 'agents' | 'appBots' | 'citationSenderName' | 'members' | 'offline' | 'openAppBot' | 'ownerDeviceId' | 'ownerUserId' | 'room' | 'topUp'
+> & {
+  locale: ReturnType<typeof useI18n>['locale']
+  room: MatrixRoom | undefined
+  snapshot: MatrixSnapshot
+}
+
+function useConversationActionsValue(params: ConversationActionsInput): ConversationActionsValue | null {
+  const {
+    accountKey, assistantEligible, assistantName, assistantUserId, backupAvailable, captureCard, cloud, composer,
+    fail, firstRunConnections, firstRunGreetingReplyId, firstUnreadId, formats, forward, hermes, latestAnswerId,
+    latestIncomingId, latestOwnId, latestOwnKey, listening, locale, openAppRoute, openThread, pinnedMessages, recover,
+    restoreMessages, reviewDevices, room, savedMessages, snapshot, teamSpaceLayout, threadRootId, threads
+  } = params
+  const snapshotRef = useRef(snapshot); snapshotRef.current = snapshot
+  const localeRef = useRef(locale); localeRef.current = locale
+  const failRef = useRef(fail); failRef.current = fail
+  const forwardRef = useRef(forward); forwardRef.current = forward
+
+  const openAppBot = useCallback((appId: string) => openAppBotChat(snapshotRef.current, appId, localeRef.current, failRef.current), [])
+  const topUp = useCallback(() => openMatrixTopUp(snapshotRef.current), [])
+  const citationSenderName = useCallback((eventId: string) => {
+    const current = snapshotRef.current
+    const cited = current.messages.find(item => item.id === eventId)
+    return cited && !cited.own ? current.members?.find(m => m.userId === cited.sender)?.name : undefined
+  }, [])
+  const forwardStable = useCallback((m: MatrixMessage, sourceName: string) => forwardRef.current?.(m, sourceName), [])
+  const agentKey = [snapshot.assistant?.userId, ...(snapshot.agents ?? []).map(a => a.userId)].join('\n')
+  const agentUserIds = useMemo(() => agentKey.split('\n').filter(Boolean), [agentKey])
+
+  return useMemo<ConversationActionsValue | null>(() => room ? {
+    formats, room, teamSpaceLayout, offline: snapshot.state === 'offline', accountKey, captureCard, cloud,
+    assistantUserId, ownerUserId: snapshot.identity?.userId, ownerDeviceId: snapshot.identity?.deviceId,
+    members: snapshot.members, agents: snapshot.agents, appBots: snapshot.apps?.apps, threads, savedMessages,
+    pinnedMessages, openThread, assistantName, fail, openAppBot, hermes, listening, recover, assistantEligible,
+    topUp, agentUserIds, citationSenderName, composer, latestAnswerId, latestIncomingId, openAppRoute,
+    firstRunGreetingReplyId, firstRunConnections, latestOwnId, latestOwnKey, firstUnreadId, forward: forwardStable,
+    restoreMessages, backupAvailable, reviewDevices, threadRootId
+  } : null, [
+    accountKey, agentUserIds, assistantEligible, assistantName, assistantUserId, backupAvailable, captureCard,
+    citationSenderName, cloud, composer, fail, firstRunConnections, firstRunGreetingReplyId, firstUnreadId, formats,
+    forwardStable, hermes, latestAnswerId, latestIncomingId, latestOwnId, latestOwnKey, listening, openAppBot,
+    openAppRoute, openThread, pinnedMessages, recover, restoreMessages, reviewDevices, room, savedMessages,
+    snapshot.agents, snapshot.apps?.apps, snapshot.identity?.deviceId, snapshot.identity?.userId, snapshot.members,
+    snapshot.state, teamSpaceLayout, threadRootId, threads, topUp
+  ])
+}
+
 function useTranscriptTyping({
   assistantName, boundCompanyAgentName, companyAI, companyPresentation, conversationAgent, includeAssistantTyping, people, room, snapshot, workingLine
 }: {
@@ -2501,11 +2557,7 @@ function useTranscriptTyping({
   const { locale, t } = useI18n()
   const liveTyping = includeAssistantTyping ? (ephemeral.roomId === room.id ? (ephemeral.typing as string[]) : snapshot.typing) : (ephemeral.typing as string[])
   const liveRoomTyping = ephemeral.roomTyping[room.id] as string[] | undefined
-  const activity = ephemeral.hermesActivity
-  const loadingAgentId = roomAgentUserId(snapshot, room)
-  const agentTyping = Boolean(
-    includeAssistantTyping && room.assistant && ((activity?.roomId === room.id && activity.state === 'running') || (loadingAgentId && liveTyping?.includes(loadingAgentId)))
-  )
+  const agentTyping = includeAssistantTyping && isAssistantRunningOrTyping(room, snapshot, ephemeral.hermesActivity, liveTyping)
   const typingUserIds: string[] = []
   const add = (userId: string | undefined) => { if (userId && !typingUserIds.includes(userId)) { typingUserIds.push(userId) } }
   const roomWithLive = liveRoomTyping !== room.typing ? { ...room, typing: liveRoomTyping } : room
@@ -2603,6 +2655,15 @@ function MatrixThreadDetail({
     return () => { window.removeEventListener('focus', acknowledge); document.removeEventListener('visibilitychange', acknowledge) }
   }, [room.id, rootId, summary?.lastActivityAt, summary?.replyCount, summary?.unread])
 
+  const threadActionsValue = useConversationActionsValue({
+    accountKey, assistantEligible: false, assistantName, assistantUserId: snapshot.assistant?.userId,
+    captureCard, cloud: Boolean(cloudRoomAgent(snapshot, room)), composer: threadComposer, fail, formats,
+    forward: forwarding.open, hermes: roomAgentHermes(snapshot, room, snapshot.assistant?.userId),
+    latestOwnId, latestOwnKey, listening: false, locale,
+    pinnedMessages: isTeamSpaceRoom(room) ? undefined : snapshot.pinnedMessages, recover: false, room, snapshot,
+    teamSpaceLayout: teamSpacePresentation(room, snapshot), threadRootId: rootId
+  })
+
   if (!root) {
     return (
       <div className="grid min-h-0 flex-1 place-items-center px-6 text-center text-sm text-(--atum-ink-muted)">
@@ -2647,24 +2708,7 @@ function MatrixThreadDetail({
             </DropdownMenuContent>
           </DropdownMenu>
         </div>
-        <ConversationActions.Provider
-          value={{
-            formats, room, teamSpaceLayout: teamSpacePresentation(room, snapshot), offline: snapshot.state === 'offline',
-            accountKey, captureCard, cloud: Boolean(cloudRoomAgent(snapshot, room)),
-            assistantUserId: snapshot.assistant?.userId, ownerUserId: snapshot.identity?.userId, ownerDeviceId: snapshot.identity?.deviceId,
-            members: snapshot.members, agents: snapshot.agents, appBots: snapshot.apps?.apps, assistantName, fail,
-            openAppBot: appId => openAppBotChat(snapshot, appId, locale, fail),
-            hermes: roomAgentHermes(snapshot, room, snapshot.assistant?.userId),
-            listening: false, recover: false, assistantEligible: false, topUp: () => openMatrixTopUp(snapshot),
-            agentUserIds: [snapshot.assistant?.userId, ...(snapshot.agents ?? []).map(a => a.userId)].filter((v): v is string => Boolean(v)),
-            citationSenderName: eventId => {
-              const cited = snapshot.messages.find(item => item.id === eventId)
-              return cited && !cited.own ? snapshot.members?.find(m => m.userId === cited.sender)?.name : undefined
-            },
-            composer: threadComposer, latestOwnId, latestOwnKey, forward: forwarding.open,
-            pinnedMessages: isTeamSpaceRoom(room) ? undefined : snapshot.pinnedMessages, threadRootId: rootId
-          }}
-        >
+        <ConversationActions.Provider value={threadActionsValue}>
           <div className="relative min-h-0 flex-1" data-matrix-thread-transcript>
             <MatrixVirtualTimeline
               clampToComposer={false} dockClearance items={messages}
@@ -2685,11 +2729,11 @@ function MatrixThreadDetail({
       </div>
       {room.membership === 'join' && (
         <ComposerDock data-matrix-thread-composer-wrap>
-          <MatrixComposer
+          <MatrixComposerSliceHost
             assistantName={assistantName} bind={setComposer} blocked={blocked} cloudOnly={cloudOnly}
             contextMessages={[root, ...replies]} draftTarget={{ roomId: room.id, threadRootId: rootId }}
-            fail={fail} key={`${snapshot.identity?.userId ?? ''}:${snapshot.identity?.deviceId ?? ''}:${room.id}:${rootId}`}
-            onSubscriptions={onSubscriptions} room={room} snapshot={snapshot} threadRootId={rootId}
+            fail={fail} fallbackRoom={room} key={`${snapshot.identity?.userId ?? ''}:${snapshot.identity?.deviceId ?? ''}:${room.id}:${rootId}`}
+            onSubscriptions={onSubscriptions} threadRootId={rootId}
           />
         </ComposerDock>
       )}
@@ -2902,9 +2946,7 @@ function useEmptyRoomEphemeralActive(snapshotStore: MatrixSnapshotStore, room: M
     const typing = eph.roomId === room.id ? eph.typing : undefined
     const roomTyping = eph.roomTyping[room.id]
     if ((typing && typing.length > 0) || (roomTyping && roomTyping.length > 0)) { return true }
-    if (!room.assistant) { return false }
-    const agentId = roomAgentUserId(snapshot, room)
-    return Boolean((eph.hermesActivity?.roomId === room.id && eph.hermesActivity.state === 'running') || (agentId && (typing as string[] | undefined)?.includes(agentId)))
+    return isAssistantRunningOrTyping(room, snapshot, eph.hermesActivity, typing)
   }, [enabled, room, snapshot, snapshotStore])
   return useEphemeralBoolean(snapshotStore, Boolean(enabled && room), compute)
 }
@@ -2917,8 +2959,7 @@ const ConversationNoReplyBanner = memo(function ConversationNoReplyBanner({
 }) {
   const ephemeral = useStore(useMatrixSnapshotStore().$ephemeral)
   const typing = ephemeral.roomId === room.id ? (ephemeral.typing as string[]) : snapshot.typing
-  const bannerAgentId = roomAgentUserId(snapshot, room)
-  const agentTyping = Boolean(room.assistant && ((ephemeral.hermesActivity?.roomId === room.id && ephemeral.hermesActivity.state === 'running') || (bannerAgentId && typing?.includes(bannerAgentId))))
+  const agentTyping = isAssistantRunningOrTyping(room, snapshot, ephemeral.hermesActivity, typing)
   return <MatrixNoReplyBanner agentPrincipal={agentPrincipal} assistantName={assistantName} locale={locale} message={message} onResend={onResend} readStatus={readStatus} typing={agentTyping} />
 })
 
@@ -3059,9 +3100,6 @@ const Conversation = memo(function Conversation({
 
   const snapshotStore = useMatrixSnapshotStore()
   const prevProjectedRef = useRef<Map<string, MatrixEventTranscriptRow>>(new Map())
-  const snapshotRef = useRef(snapshot)
-  snapshotRef.current = snapshot
-  const topUp = useCallback(() => openMatrixTopUp(snapshotRef.current), [])
   const [composer, setComposerState] = useState<MatrixComposerActions | null>(null)
   const composerRef = useRef<MatrixComposerActions | null>(null)
   const setComposer = useCallback((next: MatrixComposerActions | null) => { composerRef.current = next; setComposerState(next) }, [])
@@ -3182,19 +3220,9 @@ const Conversation = memo(function Conversation({
   const people = useMatrixChatPeople(snapshot.members, snapshot.identity?.userId)
   const channelBotName = useCompanyBotLabel(teamAccountKey, room?.companyChannel?.companyId, companyAI?.agent.displayName)
 
-  const agentUserIds = useMemo(() => agentKey.split('\n').filter(Boolean), [agentKey])
-  const localeRef = useRef(locale); localeRef.current = locale
   const onThreadViewChangeRef = useRef(onThreadViewChange); onThreadViewChangeRef.current = onThreadViewChange
   const threadFilterRef = useRef(threadView?.filter ?? 'recent'); threadFilterRef.current = threadView?.filter ?? 'recent'
-  const forwardingOpenRef = useRef(forwarding.open); forwardingOpenRef.current = forwarding.open
 
-  const openAppBotStable = useCallback((appId: string) => openAppBotChat(snapshotRef.current, appId, localeRef.current, failRef.current), [])
-  const citationSenderNameStable = useCallback((eventId: string) => {
-    const current = snapshotRef.current
-    const cited = current.messages.find(item => item.id === eventId)
-    return cited && !cited.own ? current.members?.find(m => m.userId === cited.sender)?.name : undefined
-  }, [])
-  const forwardStable = useCallback((m: MatrixMessage, sourceName: string) => forwardingOpenRef.current(m, sourceName), [])
   const roomIdForMemo = room?.id
   const showThreads = Boolean(room && room.membership === 'join' && (room.roomType === MATRIX_COMPANY_CHANNEL_TYPE || isCompanyConversationRoom(room) || snapshot.threads !== undefined))
   const openThreadStable = useMemo(() => (showThreads && roomIdForMemo ? (rootId: string) => onThreadViewChangeRef.current({ roomId: roomIdForMemo, filter: threadFilterRef.current, rootId }) : undefined), [roomIdForMemo, showThreads])
@@ -3225,27 +3253,18 @@ const Conversation = memo(function Conversation({
     roomId: room.id, trackOpen: firstRunTrackingHere, usesAtumFree
   } : undefined, [assistantName, firstRunTrackingHere, room, snapshot.firstRunOpen, snapshot.googleAssistant, usesAtumFree])
 
-  const conversationActionsValue = useMemo<ConversationActionsValue | null>(() => room ? {
-    formats, room, teamSpaceLayout, offline: snapshot.state === 'offline', accountKey: teamAccountKey, captureCard,
-    cloud: Boolean(cloudAgent), assistantUserId, ownerUserId: snapshot.identity?.userId, ownerDeviceId: snapshot.identity?.deviceId,
-    members: snapshot.members, agents: snapshot.agents, appBots: snapshot.apps?.apps, threads: showThreads ? snapshot.threads : undefined,
-    savedMessages: snapshot.savedMessages, pinnedMessages: snapshot.pinnedMessages, openThread: openThreadStable, assistantName,
-    fail, openAppBot: openAppBotStable, hermes: hermesForMemo, listening: listeningForMemo,
-    recover: Boolean(snapshot.domainEnabled && snapshot.state === 'ready'), assistantEligible, topUp, agentUserIds,
-    citationSenderName: citationSenderNameStable, composer, latestAnswerId, latestIncomingId, openAppRoute: onAppAction,
-    firstRunGreetingReplyId: defaultAssistantChat ? snapshot.firstRunGreetingReplyId : undefined,
+  const conversationActionsValue = useConversationActionsValue({
+    accountKey: teamAccountKey, assistantEligible, assistantName, assistantUserId, backupAvailable: backupAvailableForMemo,
+    captureCard, cloud: Boolean(cloudAgent), composer, fail,
     firstRunConnections: defaultAssistantChat ? firstRunConnectionsFacts : undefined,
-    latestOwnId, latestOwnKey, firstUnreadId, forward: forwardStable, restoreMessages: onRestoreMessages,
-    backupAvailable: backupAvailableForMemo, reviewDevices: onReviewDevices
-  } : null, [
-    teamAccountKey, agentUserIds, assistantEligible, assistantName, assistantUserId, backupAvailableForMemo, captureCard,
-    citationSenderNameStable, cloudAgent, composer, defaultAssistantChat, fail, firstRunConnectionsFacts, firstUnreadId,
-    formats, forwardStable, hermesForMemo, latestAnswerId, latestIncomingId, latestOwnId, latestOwnKey, listeningForMemo,
-    onAppAction, onRestoreMessages, onReviewDevices, openAppBotStable, openThreadStable, room, showThreads, snapshot.agents,
-    snapshot.apps?.apps, snapshot.domainEnabled, snapshot.firstRunGreetingReplyId, snapshot.identity?.deviceId,
-    snapshot.identity?.userId, snapshot.members, snapshot.pinnedMessages, snapshot.savedMessages, snapshot.state, snapshot.threads,
-    teamSpaceLayout, topUp
-  ])
+    firstRunGreetingReplyId: defaultAssistantChat ? snapshot.firstRunGreetingReplyId : undefined,
+    firstUnreadId, formats, forward: forwarding.open, hermes: hermesForMemo, latestAnswerId, latestIncomingId,
+    latestOwnId, latestOwnKey, listening: listeningForMemo, locale, openAppRoute: onAppAction,
+    openThread: openThreadStable, pinnedMessages: snapshot.pinnedMessages,
+    recover: Boolean(snapshot.domainEnabled && snapshot.state === 'ready'), restoreMessages: onRestoreMessages,
+    reviewDevices: onReviewDevices, room, savedMessages: snapshot.savedMessages, snapshot, teamSpaceLayout,
+    threads: showThreads ? snapshot.threads : undefined
+  })
 
   if (!room) { return <EmptyState className="m-auto p-8" description={copy.noRoomHelp} title={copy.noRoom} /> }
 
@@ -3367,7 +3386,6 @@ const Conversation = memo(function Conversation({
           </div>
         </ConversationActions.Provider>
         <ComposerDock className={sidePanelOpen && !compact ? ATUM_RIGHT_CARD_RESERVE_END : undefined}>
-          {!companyChannel && !companyConversation && !notesSelfKnownRoom && <HermesPrompts fail={fail} placement="inline" snapshot={snapshot} />}
           {!companyChannel && !companyConversation && !notesSelfKnownRoom && screenPrompt && (
             <div className="mx-auto flex w-full max-w-(--composer-width) items-center gap-(--ak-s2) rounded-(--ak-r-lg) border border-(--ak-line) bg-(--ak-fill-quiet) px-(--ak-s3) py-(--ak-s2)" data-matrix-agent-screen-prompt="waiting" role="status">
               <span aria-hidden className="ak-dot atum-screen-dot" data-waiting />
@@ -3419,71 +3437,11 @@ const Conversation = memo(function Conversation({
   )
 })
 
-function AssistantReplySettings({ fail, onOpenChange, onPreview, open, snapshot }: {
-  fail(cause?: unknown): void; onOpenChange(open: boolean): void; onPreview(): void; open: boolean; snapshot: MatrixSnapshot
-}) {
-  const { t, locale } = useI18n()
-  const copy = matrixActionCopy[locale]
-  const chat = useChatCopy()
-  const room = snapshot.rooms.find(v => v.id === snapshot.roomId)
-  const [controlsPending, setControlsPending] = useState(false)
-  const [switching, setSwitching] = useState(false)
-  const [advanced, setAdvanced] = useState(false)
-  if (!room) { return null }
-
-  const eligible = isAssistantRoom(room, snapshot.identity?.userId, snapshot.assistant?.userId)
-  const watch = snapshot.hermesListening?.roomId === room.id ? snapshot.hermesListening : undefined
-  const listening = watch?.state === 'listening' || (watch?.mode === 'continuous' && watch.state === 'paused')
-  const agent = snapshot.agents?.find(v => v.userId === snapshot.assistant?.userId)
-  const name = agent ? matrixRosterAgentName(agent, t.matrixShell.assistantName) : t.matrixShell.assistantName
-  const canListen = eligible && snapshot.state === 'ready' && snapshot.hermes === 'ready' && !snapshot.linkedDocument && !listening
-  const toggle = (on: boolean) => {
-    setSwitching(true)
-    const req = on ? window.atumMatrix.setContinuousListening(room.id, true, locale)
-      : watch?.mode === 'continuous' ? window.atumMatrix.setContinuousListening(room.id, false, locale)
-      : window.atumMatrix.stopListeningHermes(room.id)
-    void req.catch(fail).finally(() => setSwitching(false))
-  }
-
-  return (
-    <Dialog onOpenChange={v => { if (!controlsPending) { onOpenChange(v) } }} open={open}>
-      <DialogContent aria-describedby={undefined} className="atum-sheet max-h-[80vh] max-w-md overflow-y-auto" data-matrix-assistant-options onOpenAutoFocus={focusDialogField} showCloseButton={false}>
-        <MatrixDialogHeader title={chat.replySettingsTitle} />
-        <section className="flex flex-col gap-4 text-sm">
-          <label className="flex items-start gap-3">
-            <span className="min-w-0 flex-1">
-              <span className="block font-medium text-(--atum-ink)">{chat.replyHere}</span>
-              <span className="mt-0.5 block text-xs text-(--atum-ink-muted)">{chat.replyHereHelp(name)}</span>
-            </span>
-            <Switch aria-label={chat.replyHere} checked={listening} className="mt-0.5" disabled={switching || (!listening && !canListen) || snapshot.hermes === 'running'} onCheckedChange={toggle} />
-          </label>
-          {watch?.state === 'paused' && watch.reason === 'storage' && <p className="text-xs text-(--atum-ink-muted)" data-matrix-reply-note="storage">{copy.listeningPausedStorage}</p>}
-          {agent?.answeringTrouble === 'handover' && <p className="text-xs text-(--atum-ink-muted)" data-matrix-reply-note="handover">{chat.replyHandover(name)}</p>}
-          {snapshot.domainEnabled && usableAgentRoom(room) && <DocumentLink className="-ms-2 px-0 py-0" disabled={controlsPending} onPendingChange={setControlsPending} onPreview={onPreview} snapshot={snapshot} />}
-          <div>
-            <button aria-expanded={advanced} className="flex items-center gap-1 text-(length:--atum-t-caption) font-medium text-(--atum-ink-muted) hover:text-(--atum-ink)" onClick={() => setAdvanced(v => !v)} type="button">
-              <ChevronRight aria-hidden className={`size-3.5 transition-transform motion-reduce:transition-none ${advanced ? 'rotate-90' : ''}`} />
-              {chat.advanced}
-            </button>
-            {advanced && (
-              <div className="mt-2 flex flex-wrap gap-2 ps-[1.125rem]">
-                <Button disabled={!canListen} onClick={() => void window.atumMatrix.listenHermes(room.id, locale).catch(fail)} size="sm" variant="secondary">{chat.listenBriefly}</Button>
-                <Button disabled={!eligible || snapshot.state !== 'ready' || snapshot.hermes === 'running'} onClick={() => void window.atumMatrix.connectHermes(room.id).catch(fail)} size="sm" variant="secondary">{chat.reconnect}</Button>
-              </div>
-            )}
-          </div>
-          <span className="sr-only">{copy.keepListeningHelp}</span>
-        </section>
-      </DialogContent>
-    </Dialog>
-  )
-}
-
 function ConversationHeaderActions({
-  appearance, cloudOnly, currentLook, fail, lookPickerRequest, onLookPreview, onPins, onPreview, search, onThreads, pinsOpen, threadsOpen, snapshot
+  appearance, currentLook, fail, lookPickerRequest, onLookPreview, onPins, search, onThreads, pinsOpen, threadsOpen, snapshot
 }: {
-  appearance: 'light' | 'dark'; cloudOnly: boolean; currentLook: LookRoomAccountData; fail(cause?: unknown): void
-  lookPickerRequest?: number; onLookPreview(look: LookRoomAccountData): void; onPins?: () => void; onPreview(): void
+  appearance: 'light' | 'dark'; currentLook: LookRoomAccountData; fail(cause?: unknown): void
+  lookPickerRequest?: number; onLookPreview(look: LookRoomAccountData): void; onPins?: () => void
   search?: ReactNode; onThreads?: () => void; pinsOpen?: boolean; threadsOpen?: boolean; snapshot: MatrixSnapshot
 }) {
   const { locale, t } = useI18n()
@@ -3491,7 +3449,6 @@ function ConversationHeaderActions({
   const threadCopy = matrixThreadCopy(locale)
   const room = snapshot.rooms.find(v => v.id === snapshot.roomId)
   const [members, setMembers] = useState(false)
-  const [replySettings, setReplySettings] = useState(false)
   const [lookPicker, setLookPicker] = useState(false)
   const handledLookRequest = useRef(lookPickerRequest)
   useEffect(() => {
@@ -3545,11 +3502,9 @@ function ConversationHeaderActions({
       ) : (
         <MatrixChatMenu
           fail={fail} onBackground={() => setLookPicker(true)} onMembers={group ? () => setMembers(true) : undefined}
-          onReplySettings={eligible && matrixAssistantReplySettingsShown(cloudOnly) ? () => setReplySettings(true) : undefined}
           room={room} snapshot={snapshot} title={title}
         />
       )}
-      {eligible && matrixAssistantReplySettingsShown(cloudOnly) && <AssistantReplySettings fail={fail} onOpenChange={setReplySettings} onPreview={onPreview} open={replySettings} snapshot={snapshot} />}
       <ChatLookPicker appearance={appearance} current={currentLook} onOpenChange={setLookPicker} onPreview={onLookPreview} open={lookPicker} room={room} snapshot={snapshot} />
     </>
   )
@@ -3566,26 +3521,28 @@ function useWindowFacts() {
   return facts
 }
 
-function useAppPanelCramped(active: boolean, sidebarShowing: boolean) {
-  const [cramped, setCramped] = useState(false)
+function useResizeFlag(compute: () => boolean): boolean {
+  const [value, setValue] = useState(compute)
   useEffect(() => {
-    const update = () => setCramped(active && appPanelCramped(window.innerWidth - ATUM_DESTINATION_RAIL_WIDTH - (sidebarShowing ? ATUM_ROSTER_WIDTH : 0)))
+    const update = () => setValue(compute())
     update()
     window.addEventListener('resize', update)
     return () => window.removeEventListener('resize', update)
-  }, [active, sidebarShowing])
+  }, [compute])
+  return value
+}
+
+function useAppPanelCramped(active: boolean, sidebarShowing: boolean) {
+  const compute = useCallback(
+    () => active && appPanelCramped(window.innerWidth - ATUM_DESTINATION_RAIL_WIDTH - (sidebarShowing ? ATUM_ROSTER_WIDTH : 0)),
+    [active, sidebarShowing]
+  )
+  const cramped = useResizeFlag(compute)
   return active && cramped
 }
 
-function useCompact() {
-  const [compact, setCompact] = useState(() => window.innerWidth < ATUM_COMPACT_BREAKPOINT_PX)
-  useEffect(() => {
-    const resize = () => setCompact(window.innerWidth < ATUM_COMPACT_BREAKPOINT_PX)
-    window.addEventListener('resize', resize)
-    return () => window.removeEventListener('resize', resize)
-  }, [])
-  return compact
-}
+const isCompactViewport = () => window.innerWidth < ATUM_COMPACT_BREAKPOINT_PX
+const useCompact = () => useResizeFlag(isCompactViewport)
 
 function MatrixAuthGate({ error, fail, clearError, snapshot }: { error: boolean; fail: () => void; clearError: () => void; snapshot: MatrixSnapshot }) {
   const { locale } = useI18n()
@@ -4843,7 +4800,6 @@ function MatrixAccountView({ cloudOnly, facts, settled, startupActive = false }:
         }}
         view={!founderDraftShown && !workplaceActive && !driveActive && !appDestination ? profileAgent?.conversation : undefined}
       />
-      <HermesPrompts conversationVisible={!founderDraftShown && conversationShellVisible && !driveActive && !appDestination && Boolean(room)} fail={fail} snapshot={snapshot} />
       <VerificationPrompt snapshot={snapshot} />
       {snapshot.deviceIsolation?.value === 'signed' && error === 'identity_review' && !settingsOpen && (
         <MatrixPeerIdentityPanel onResolved={() => setError(cur => (cur === 'identity_review' ? null : cur))} snapshot={snapshot} />
@@ -4955,13 +4911,12 @@ function MatrixAccountView({ cloudOnly, facts, settled, startupActive = false }:
                       )}
                       {conversationHeaderShown && room && (
                         <ConversationHeaderActions
-                          appearance={lookAppearance} cloudOnly={cloudOnly}
+                          appearance={lookAppearance}
                           currentLook={conversationLook?.selection ?? { v: 1, background: { kind: 'default' } }}
                           fail={fail} key={`conversation:${room.id}`}
                           lookPickerRequest={panelLookRequest?.roomId === room.id ? panelLookRequest.serial : undefined}
                           onLookPreview={look => setLookPreview({ roomId: room.id, look })}
                           onPins={snapshot.pinnedMessages ? togglePinnedMessages : undefined}
-                          onPreview={revealDocument}
                           onThreads={companyChannelBound && threadRoom ? () => (currentThreadView ? setThreadView(null) : openThreads()) : undefined}
                           pinsOpen={pinsOpen}
                           search={chatShown ? <MatrixChatSearchHost key={`search:${room.id}`} openRef={chatSearchOpen} roomId={room.id} /> : undefined}

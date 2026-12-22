@@ -17,7 +17,7 @@ import { ArchiveCustody } from './archive-custody'
 import { type HomeArchiveStore, type HomeSealKeySource, ShellArchiveStore, ShellSealKeySource } from './archive-store'
 import { type CadenceOptions, CheckpointCadence } from './cadence'
 import { PlacementConnectionAuth } from './connection-auth'
-import { AgentHomeConnectionParticipant, type ModelApplyResult, type PrepareResult } from './connection-participant'
+import { AgentHomeConnectionParticipant, type ModelApplyResult } from './connection-participant'
 import { PlacementConnectionPlatform } from './connection-platform'
 import { isUuid } from './contract'
 import { AgentHomeController, type ControllerOptions } from './controller'
@@ -122,11 +122,6 @@ export interface AgentHomeApp {
   outboxed(agent: string, invocationId: string): boolean
   /** Managed jobs always use the fenced D1 outbox, including while draining. No rollout direct-send fallback. */
   publishJob(request: PublicationRequest, signal: AbortSignal): Promise<string>
-  /**
-   * The owner's "Set this Mac up for <agent>": this Mac enrolls for the agent and publishes its connection catalog at once,
-   * so the platform lists it as a place the agent can move to (desktop and phone). Admits no turn; moves nothing.
-   */
-  prepare(agent: string, signal: AbortSignal): Promise<PrepareResult>
   /** Put the stand-down fence on an agent host's command queue. */
   guard<Q extends { command(value: unknown, timeoutMs?: number): Promise<unknown> }>(queue: Q, agent: () => string | undefined): Q
   /**
@@ -444,25 +439,6 @@ export function createAgentHomeApp(deps: AgentHomeAppDeps): AgentHomeApp {
       participant?.wake(agent)
       owner.wake(agent)
       service.kick(agent)
-    },
-    prepare: async (agent, signal) => {
-      if (!participant || !deps.ready()) {return { ok: false, reason: 'unavailable' }}
-
-      // What the platform says the placement is right now, not what the last beat saw.
-      const placement = await platform.readPlacement(agent, signal)
-
-      if (placement.ok === false) {return { ok: false, reason: 'unavailable' }}
-
-      const result = await participant.prepare(agent, placement.value, signal)
-
-      // The owner's sheet reads the platform's view next: look at the agent, its catalog and its move at once.
-      if (result.ok) {
-        participant.wake(agent)
-        owner.wake(agent)
-        service.kick(agent)
-      }
-
-      return result
     },
     isHeld: agent => service.holds(agent),
     keepsLease: agent => {

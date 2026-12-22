@@ -222,7 +222,6 @@ describe('the desk model', () => {
 })
 
 const stopTurn = vi.fn(async () => ({ state: 'stopped' }))
-const respondHermes = vi.fn(async () => {})
 const cancelHermes = vi.fn(async () => {})
 
 beforeEach(() => {
@@ -243,7 +242,6 @@ beforeEach(() => {
       closeDocumentPreview: vi.fn(async () => {}),
       openLink: vi.fn(async () => {}),
       cloudAgent: stopTurn,
-      respondHermes,
       cancelHermes
     }
   })
@@ -357,21 +355,6 @@ describe('the agent tab', () => {
     fireEvent.click(within(desk).getByRole('button', { name: en.stop }))
     expect(cancelHermes).toHaveBeenCalledWith(ROOM)
     expect(stopTurn).not.toHaveBeenCalled()
-  })
-
-  it('Waiting for you shows the chat’s own ask with its buttons, and answering it answers the ask', async () => {
-    render(panel({ ...base(), typing: [LUNA], agentTurns: [{ roomId: ROOM, prompts: [approval] }] }))
-    const desk = screen.getByRole('region', { name: en.desk('Luna') })
-    expect(desk.querySelector('[data-agent-desk-now="waiting"]')).toBeTruthy()
-    // The question and its buttons are the focus: no second heading repeats it.
-    expect(within(desk).getByRole('region', { name: en.ask('Luna') })).toBeTruthy()
-    expect(within(desk).queryByRole('heading', { name: en.ask('Luna') })).toBeNull()
-
-    await act(async () => {
-      fireEvent.click(within(desk).getByRole('button', { name: 'Allow' }))
-    })
-
-    expect(respondHermes).toHaveBeenCalledWith({ id: 'prompt-1', kind: 'approval', choice: 'once' })
   })
 
   it('On your device lifts that device under Now with a Stop for this chat’s turn only, never the device host', async () => {

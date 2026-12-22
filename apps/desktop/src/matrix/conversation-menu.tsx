@@ -1,7 +1,8 @@
-import { useEffect, useState } from 'react'
+import { type ReactNode, useEffect, useState } from 'react'
 
 import { Button } from '@/components/ui/button'
 import { ConfirmDialog } from '@/components/ui/confirm-dialog'
+import { ContextMenuItem, ContextMenuSeparator } from '@/components/ui/context-menu'
 import { Dialog, DialogContent, DialogFooter } from '@/components/ui/dialog'
 import {
   DropdownMenu,
@@ -18,6 +19,8 @@ import { useI18n } from '@/i18n'
 import {
   ArrowDown,
   ArrowUp,
+  Bell,
+  BellOff,
   Eye,
   Flag,
   LogOut,
@@ -30,6 +33,7 @@ import {
   PinOff,
   SlidersHorizontal,
   Trash2,
+  UserCircle,
   Users
 } from '@/lib/icons'
 
@@ -112,6 +116,142 @@ export function MatrixChatAwarenessDisclosure({ encrypted }: { encrypted: boolea
   )
 }
 
+export function MatrixRoomEndConfirmDialog({
+  ending,
+  onClose,
+  onCloseAutoFocus
+}: {
+  ending: { open: boolean; roomId: string; kind: 'delete' | 'leave' | 'block'; userId?: string } | null
+  onClose(): void
+  onCloseAutoFocus?: (event: Event) => void
+}) {
+  const chat = useChatCopy()
+  const [title, description, confirmLabel] = ending?.kind === 'block'
+    ? [chat.blockPersonTitle, chat.blockPersonBody, chat.blockPerson]
+    : ending?.kind === 'leave'
+      ? [chat.leaveTitle, chat.leaveBody, chat.leave]
+      : [chat.deleteChatTitle, chat.deleteChatBody, chat.delete]
+
+  return (
+    <ConfirmDialog
+      cancelLabel={chat.cancel}
+      confirmLabel={confirmLabel}
+      description={description}
+      destructive
+      onClose={onClose}
+      onCloseAutoFocus={onCloseAutoFocus}
+      onConfirm={async () => {
+        if (!ending) { return }
+        try {
+          await runMatrixCommand(ending.kind === 'block' ? { kind: 'ignore', userId: ending.userId!, ignored: true } : { kind: 'forget', roomId: ending.roomId })
+        } catch { throw new Error(chat.errorGeneric) }
+      }}
+      open={Boolean(ending?.open)}
+      title={title}
+    />
+  )
+}
+
+const ROOM_MENU_SURFACES = {
+  dropdown: { Item: DropdownMenuItem, Separator: DropdownMenuSeparator },
+  context: { Item: ContextMenuItem, Separator: ContextMenuSeparator }
+} as const
+
+export function useRoomMenuFlags(room: MatrixRoom, unreadSynced: boolean) {
+  return {
+    low: useRoomFlag(Boolean(room.lowPriority)),
+    mute: useRoomFlag(Boolean(room.muted)),
+    pin: useRoomFlag(Boolean(room.favourite)),
+    unread: useRoomFlag(unreadSynced)
+  }
+}
+
+export function MatrixRoomCommonMenuItems({
+  fail,
+  flags,
+  markable,
+  notifications,
+  onBackground,
+  onEnd,
+  onRename,
+  onReport,
+  room,
+  snapshot,
+  surface
+}: {
+  fail(cause?: unknown): void
+  flags: ReturnType<typeof useRoomMenuFlags>
+  markable: boolean
+  notifications?: ReactNode
+  onBackground?: () => void
+  onEnd(kind: 'delete' | 'leave' | 'block', userId?: string): void
+  onRename(shared: boolean): void
+  onReport(userId: string): void
+  room: MatrixRoom
+  snapshot: MatrixSnapshot
+  surface: keyof typeof ROOM_MENU_SURFACES
+}) {
+  const chat = useChatCopy()
+  const { t } = useI18n()
+  const { Item, Separator } = ROOM_MENU_SURFACES[surface]
+  const { low, mute, pin, unread } = flags
+  const ready = snapshot.state === 'ready'
+  const pinLimited = !pin.value && snapshot.rooms.filter(v => v.membership === 'join' && v.favourite).length >= MATRIX_PIN_LIMIT
+  const actions = personalChatActions(room, snapshot)
+  const blocked = Boolean(actions.person && snapshot.ignoredUsers?.includes(actions.person))
+  const reportable = reportablePerson(room, snapshot, actions.person)
+  const lowable = lowPriorityEligible(room, snapshot)
+  const sharedName = Boolean(personalGroupDetails(room, snapshot)?.name)
+  const PersonIcon = surface === 'context' ? UserCircle : Users
+
+  return (
+    <>
+      {markable && (
+        <Item data-matrix-mark-unread={unread.value ? 'read' : 'unread'} disabled={!ready || unread.busy}
+          onSelect={() => unread.change(!unread.value, () => runMatrixCommand({ kind: 'markUnread', roomId: room.id, unread: !unread.value }), fail)}>
+          {unread.value ? <MailOpened aria-hidden /> : <Mail aria-hidden />}{unread.value ? chat.markRead : chat.markUnread}
+        </Item>
+      )}
+      <Item disabled={!ready} onSelect={() => onRename(sharedName)}>
+        <Pencil aria-hidden />{chat.rename}
+      </Item>
+      <Item disabled={!ready || pin.busy || pinLimited}
+        onSelect={() => pin.change(!pin.value, () => runMatrixCommand({ kind: 'favourite', roomId: room.id, favourite: !pin.value }), fail)}>
+        {pin.value ? <PinOff aria-hidden /> : <Pin aria-hidden />}{pinLimited ? t.atum.roster.pinLimit : pin.value ? chat.unpin : chat.pin}
+      </Item>
+      {lowable && (
+        <Item data-matrix-low-priority={low.value ? 'remove' : 'mark'} disabled={!ready || low.busy}
+          onSelect={() => low.change(!low.value, () => runMatrixCommand({ kind: 'lowPriority', roomId: room.id, lowPriority: !low.value }), fail)}>
+          {low.value ? <ArrowUp aria-hidden /> : <ArrowDown aria-hidden />}{low.value ? chat.removeLowPriority : chat.lowPriority}
+        </Item>
+      )}
+      {notifications ?? (
+        <Item disabled={!ready || mute.busy}
+          onSelect={() => mute.change(!mute.value, () => runMatrixCommand({ kind: 'mute', roomId: room.id, muted: !mute.value }), fail)}>
+          {mute.value ? <Bell aria-hidden /> : <BellOff aria-hidden />}{mute.value ? chat.unmute : chat.mute}
+        </Item>
+      )}
+      {onBackground && <Item onSelect={onBackground}><Palette aria-hidden />{chat.background}</Item>}
+      {reportable && actions.person && (
+        <Item data-matrix-report-person disabled={!ready} onSelect={() => onReport(actions.person!)}>
+          <Flag aria-hidden />{chat.reportPerson}
+        </Item>
+      )}
+      {actions.person && (
+        <Item disabled={!ready} onSelect={() => {
+          if (blocked) { void runMatrixCommand({ kind: 'ignore', userId: actions.person!, ignored: false }).catch(fail) }
+          else { onEnd('block', actions.person) }
+        }} variant="destructive">
+          <PersonIcon aria-hidden />{blocked ? chat.unblockPerson : chat.blockPerson}
+        </Item>
+      )}
+      {actions.end && <Separator />}
+      {actions.end === 'leave' && <Item disabled={!ready} onSelect={() => onEnd('leave')} variant="destructive"><LogOut aria-hidden />{chat.leave}</Item>}
+      {actions.end === 'delete' && <Item disabled={!ready} onSelect={() => onEnd('delete')} variant="destructive"><Trash2 aria-hidden />{chat.deleteChat}</Item>}
+    </>
+  )
+}
+
 export function useMatrixChatActions(room: MatrixRoom, snapshot: MatrixSnapshot, fail: (cause?: unknown) => void) {
   const chat = useChatCopy()
   const [ending, setEnding] = useState<{ open: boolean; roomId: string; kind: 'delete' | 'leave' | 'block'; userId?: string }>({ open: false, roomId: room.id, kind: 'delete' })
@@ -123,24 +263,13 @@ export function useMatrixChatActions(room: MatrixRoom, snapshot: MatrixSnapshot,
   const blocked = Boolean(actions.person && snapshot.ignoredUsers?.includes(actions.person))
   const reportable = reportablePerson(room, snapshot, actions.person)
   const lowable = lowPriorityEligible(room, snapshot)
-  const endCopy = ending.kind === 'block'
-    ? [chat.blockPersonTitle, chat.blockPersonBody, chat.blockPerson]
-    : ending.kind === 'leave'
-      ? [chat.leaveTitle, chat.leaveBody, chat.leave]
-      : [chat.deleteChatTitle, chat.deleteChatBody, chat.delete]
 
   const dialogs = (
     <>
       <MatrixReportDialog body={chat.reportPersonBody} onOpenChange={v => setReporting(p => ({ ...p, open: v }))}
         onReport={reason => runMatrixCommand({ kind: 'reportUser', roomId: reporting.roomId, userId: reporting.userId, ...(reason ? { reason } : {}) })}
         open={reporting.open} title={chat.reportPersonTitle} />
-      <ConfirmDialog cancelLabel={chat.cancel} confirmLabel={endCopy[2]!} description={endCopy[1]!} destructive
-        onClose={() => setEnding(p => ({ ...p, open: false }))} onConfirm={async () => {
-          try {
-            await runMatrixCommand(ending.kind === 'block' ? { kind: 'ignore', userId: ending.userId!, ignored: true } : { kind: 'forget', roomId: ending.roomId })
-          } catch { throw new Error(chat.errorGeneric) }
-        }} open={ending.open}
-        title={endCopy[0]!} />
+      <MatrixRoomEndConfirmDialog ending={ending} onClose={() => setEnding(p => ({ ...p, open: false }))} />
     </>
   )
 
@@ -171,15 +300,11 @@ export function MatrixChatMenu(props: MatrixChatMenuProps) {
 
 function MatrixChatMenuFor({ fail, onBackground, onMembers, onReplySettings, room, snapshot, title, variant = 'header' }: MatrixChatMenuProps) {
   const chat = useChatCopy()
-  const { t } = useI18n()
   const [open, setOpen] = useState(false)
   const [renaming, setRenaming] = useState({ open: false, roomId: room.id, current: '', shared: false })
-  const { actions, blocked, confirm, dialogs, low, lowable, ready, report, reportable, unblock } = useMatrixChatActions(room, snapshot, fail)
-  const pin = useRoomFlag(Boolean(room.favourite))
-  const unread = useRoomFlag((room.unreadNotifications ?? 0) > 0 || Boolean(room.markedUnread))
-  const pinLimited = !pin.value && snapshot.rooms.filter(v => v.membership === 'join' && v.favourite).length >= MATRIX_PIN_LIMIT
-  const sharedName = Boolean(personalGroupDetails(room, snapshot)?.name)
-  const markable = variant === 'row' && (unread.value || room.id !== snapshot.roomId)
+  const { confirm, dialogs, report } = useMatrixChatActions(room, snapshot, fail)
+  const flags = useRoomMenuFlags(room, (room.unreadNotifications ?? 0) > 0 || Boolean(room.markedUnread))
+  const markable = variant === 'row' && (flags.unread.value || room.id !== snapshot.roomId)
   const label = variant === 'row' ? chat.agentOptions(title) : chat.conversationOptions
 
   if (room.membership !== 'join') { return null }
@@ -199,35 +324,19 @@ function MatrixChatMenuFor({ fail, onBackground, onMembers, onReplySettings, roo
           {onMembers && <DropdownMenuItem onSelect={onMembers}><Users aria-hidden />{chat.members}</DropdownMenuItem>}
           <MatrixChatAwarenessDisclosure encrypted={room.encrypted} />
           <DropdownMenuSeparator />
-          {markable && (
-            <DropdownMenuItem data-matrix-mark-unread={unread.value ? 'read' : 'unread'} disabled={!ready || unread.busy}
-              onSelect={() => unread.change(!unread.value, () => runMatrixCommand({ kind: 'markUnread', roomId: room.id, unread: !unread.value }), fail)}>
-              {unread.value ? <MailOpened aria-hidden /> : <Mail aria-hidden />}{unread.value ? chat.markRead : chat.markUnread}
-            </DropdownMenuItem>
-          )}
-          <DropdownMenuItem disabled={!ready} onSelect={() => setRenaming({ open: true, roomId: room.id, current: room.title ?? title, shared: sharedName })}>
-            <Pencil aria-hidden />{chat.rename}
-          </DropdownMenuItem>
-          <DropdownMenuItem disabled={!ready || pin.busy || pinLimited}
-            onSelect={() => pin.change(!pin.value, () => runMatrixCommand({ kind: 'favourite', roomId: room.id, favourite: !pin.value }), fail)}>
-            {pin.value ? <PinOff aria-hidden /> : <Pin aria-hidden />}{pinLimited ? t.atum.roster.pinLimit : pin.value ? chat.unpin : chat.pin}
-          </DropdownMenuItem>
-          {lowable && (
-            <DropdownMenuItem data-matrix-low-priority={low.value ? 'remove' : 'mark'} disabled={!ready || low.busy} onSelect={() => low.toggle()}>
-              {low.value ? <ArrowUp aria-hidden /> : <ArrowDown aria-hidden />}{low.value ? chat.removeLowPriority : chat.lowPriority}
-            </DropdownMenuItem>
-          )}
-          <MatrixRoomNotificationMenu fail={fail} room={room} snapshot={snapshot} />
-          {onBackground && <DropdownMenuItem onSelect={onBackground}><Palette aria-hidden />{chat.background}</DropdownMenuItem>}
-          {reportable && <DropdownMenuItem data-matrix-report-person disabled={!ready} onSelect={report}><Flag aria-hidden />{chat.reportPerson}</DropdownMenuItem>}
-          {actions.person && (
-            <DropdownMenuItem disabled={!ready} onSelect={() => (blocked ? unblock() : confirm('block'))} variant="destructive">
-              <Users aria-hidden />{blocked ? chat.unblockPerson : chat.blockPerson}
-            </DropdownMenuItem>
-          )}
-          {actions.end && <DropdownMenuSeparator />}
-          {actions.end === 'leave' && <DropdownMenuItem disabled={!ready} onSelect={() => confirm('leave')} variant="destructive"><LogOut aria-hidden />{chat.leave}</DropdownMenuItem>}
-          {actions.end === 'delete' && <DropdownMenuItem disabled={!ready} onSelect={() => confirm('delete')} variant="destructive"><Trash2 aria-hidden />{chat.deleteChat}</DropdownMenuItem>}
+          <MatrixRoomCommonMenuItems
+            fail={fail}
+            flags={flags}
+            markable={markable}
+            notifications={<MatrixRoomNotificationMenu fail={fail} room={room} snapshot={snapshot} />}
+            onBackground={onBackground}
+            onEnd={kind => confirm(kind)}
+            onRename={shared => setRenaming({ open: true, roomId: room.id, current: room.title ?? title, shared })}
+            onReport={report}
+            room={room}
+            snapshot={snapshot}
+            surface="dropdown"
+          />
         </DropdownMenuContent>
       </DropdownMenu>
       <MatrixRenameChat current={renaming.current} onOpenChange={v => setRenaming(p => ({ ...p, open: v }))} open={renaming.open} roomId={renaming.roomId} shared={renaming.shared} />

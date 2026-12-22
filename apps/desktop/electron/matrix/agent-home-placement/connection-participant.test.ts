@@ -838,266 +838,7 @@ describe('before the target Mac answers', () => {
 
 const STALE_HOME = { ok: false, kind: 'conflict', status: 409, reason: 'stale_home' }
 
-describe('setting this Mac up for an assistant', () => {
-  it('enrolls this Mac for it and publishes its catalog at once, admitting no turn', async () => {
-    const f = fixture({ custody: false })
-
-    const result = await f.participant.prepare(AGENT, cloudHome(), signal())
-
-    expect(result).toEqual({ ok: true, connections: 1 })
-    expect(f.materialize).toHaveBeenCalledTimes(1)
-    expect(f.published()).toHaveLength(1)
-    // Epoch N with no move, as every Mac outside a move: this Mac is listed as a place the agent can move to.
-    expect(f.published()[0]).toMatchObject({ agentPrincipal: AGENT, deviceServiceId: MINI, homeEpoch: 4, activeMoveId: null })
-    expect((f.published()[0]!.connections as unknown[]).length).toBe(1)
-    // Custody only: no model applied, nothing held, nothing started, no lease asked for.
-    expect(f.apply).not.toHaveBeenCalled()
-    expect(f.resume).not.toHaveBeenCalled()
-    expect(f.holds.has(AGENT)).toBe(false)
-    expect(f.platform.readModelApplication).not.toHaveBeenCalled()
-  })
-
-  it('publishes Atum\'s managed models, so a Mac with only Atum connected is still a place to move to', async () => {
-    const f = fixture({ custody: false })
-    f.catalogReads.mockResolvedValueOnce({
-      ...catalog,
-      routes: [],
-      accounts: [],
-      managed: ['nguyet-thuc']
-    })
-
-    await expect(f.participant.prepare(AGENT, cloudHome(), signal())).resolves.toEqual({ ok: true, connections: 1 })
-
-    expect((f.published()[0]!.connections as unknown[])[0]).toMatchObject({
-      connectionRef: 'conn_atummanaged000001',
-      source: 'atum',
-      providerLabel: 'Atum',
-      state: 'available',
-      models: [{ model: 'nguyet-thuc', modelLabel: 'GPT-6 Luna', efforts: ['low', 'medium', 'high'], defaultEffort: 'medium' }]
-    })
-  })
-
-  it('publishes the neutral "Atum" label before any offer named the model, never a retired moniker', async () => {
-    forgetMatrixModelNames()
-    const f = fixture({ custody: false })
-    f.catalogReads.mockResolvedValueOnce({ ...catalog, routes: [], accounts: [], managed: ['nguyet-thuc'] })
-
-    await expect(f.participant.prepare(AGENT, cloudHome(), signal())).resolves.toEqual({ ok: true, connections: 1 })
-
-    expect((f.published()[0]!.connections as unknown[])[0]).toMatchObject({
-      models: [{ model: 'nguyet-thuc', modelLabel: 'Atum' }]
-    })
-  })
-
-  it('does not call an empty catalog a successful set-up: it says a model must be connected', async () => {
-    const f = fixture({ custody: false })
-    f.catalogReads.mockResolvedValueOnce({ ...catalog, routes: [], accounts: [] })
-
-    await expect(f.participant.prepare(AGENT, cloudHome(), signal())).resolves.toEqual({
-      ok: false,
-      reason: 'connect_model'
-    })
-  })
-
-  it('works again for a Mac that holds the assistant but whose set-up lapsed (materialize enrolls only when it must)', async () => {
-    const f = fixture({ custody: true })
-
-    await expect(f.participant.prepare(AGENT, cloudHome(), signal())).resolves.toMatchObject({ ok: true })
-    expect(f.materialize).toHaveBeenCalledTimes(1)
-  })
-
-  it('joins a second press while the first is still running', async () => {
-    let release!: () => void
-    const f = fixture({ custody: false, materialize: () => new Promise<void>(resolve => (release = resolve)) })
-
-    const first = f.participant.prepare(AGENT, cloudHome(), signal())
-    const second = f.participant.prepare(AGENT, cloudHome(), signal())
-    await vi.waitFor(() => expect(f.materialize).toHaveBeenCalledTimes(1))
-    release()
-
-    await expect(Promise.all([first, second])).resolves.toEqual([{ ok: true, connections: 1 }, { ok: true, connections: 1 }])
-    expect(f.materialize).toHaveBeenCalledTimes(1)
-    expect(f.published()).toHaveLength(1)
-  })
-
-  it('does nothing while a move goes elsewhere', async () => {
-    const f = fixture({ custody: false })
-    const placement = moving(cloudHome(), 'draining', { kind: 'mac', deviceServiceId: LAPTOP })
-
-    await expect(f.participant.prepare(AGENT, placement, signal())).resolves.toEqual({
-      ok: false,
-      reason: 'another_move_in_progress'
-    })
-    expect(f.materialize).not.toHaveBeenCalled()
-    expect(f.published()).toHaveLength(0)
-  })
-
-  it.each([
-    ['matrix_agent_busy', 'setup_busy'],
-    ['matrix_agent_unavailable', 'not_ready'],
-    ['matrix_enrollment_failed', 'unavailable']
-  ])('says why when this Mac could not be enrolled (%s)', async (code, reason) => {
-    const f = fixture({
-      custody: false,
-      materialize: async () => {
-        throw new Error(code)
-      }
-    })
-
-    await expect(f.participant.prepare(AGENT, cloudHome(), signal())).resolves.toEqual({ ok: false, reason })
-    expect(f.published()).toHaveLength(0)
-  })
-
-  it('says unavailable, and sends nothing, when the connections of this Mac cannot be read', async () => {
-    const f = fixture({ custody: false })
-    f.catalogReads.mockRejectedValueOnce(new Error('matrix_agent_busy'))
-
-    await expect(f.participant.prepare(AGENT, cloudHome(), signal())).resolves.toEqual({ ok: false, reason: 'unavailable' })
-    expect(f.platform.publishCatalog).not.toHaveBeenCalled()
-  })
-
-  it('rotates the executor once and says it again when the platform still sees no active one', async () => {
-    let call = 0
-    const f = fixture({ custody: false, publish: () => (call++ === 0 ? STALE_HOME : undefined) })
-
-    await expect(f.participant.prepare(AGENT, cloudHome(), signal())).resolves.toEqual({ ok: true, connections: 1 })
-
-    expect(f.keepExecutor).toHaveBeenCalledTimes(1)
-    expect(f.keepExecutor).toHaveBeenCalledWith(AGENT, expect.any(AbortSignal), true)
-    expect(f.platform.publishCatalog).toHaveBeenCalledTimes(2)
-  })
-
-  it('maps a refusal that survives its own enrollment to target_not_prepared, in this client\'s words', async () => {
-    const f = fixture({ custody: false, publish: () => STALE_HOME })
-
-    await expect(f.participant.prepare(AGENT, cloudHome(), signal())).resolves.toEqual({
-      ok: false,
-      reason: 'target_not_prepared'
-    })
-    expect(f.keepExecutor).toHaveBeenCalledTimes(1)
-  })
-
-  it('says unavailable, not target_not_prepared, when the platform could not be reached', async () => {
-    const f = fixture({ custody: false, publish: () => ({ ok: false, kind: 'unavailable', status: 503 }) })
-
-    await expect(f.participant.prepare(AGENT, cloudHome(), signal())).resolves.toEqual({ ok: false, reason: 'unavailable' })
-    expect(f.keepExecutor).not.toHaveBeenCalled()
-  })
-})
-
-describe('keeping a Mac that holds an assistant without running it answerable', () => {
-  const HOUR = 3_600_000
-
-  it('keeps the executor of a Mac the owner set up looked after, a minute apart, and publishes its catalog on the usual beat', async () => {
-    const f = fixture({ custody: false })
-    const placement = cloudHome()
-    await f.participant.prepare(AGENT, placement, signal())
-    f.keepExecutor.mockClear()
-
-    for (let second = 4; second <= 400; second += 4) {
-      f.clock.now = T0 + second * 1_000
-      await f.participant.reconcile(AGENT, placement, signal())
-    }
-
-    // About once a minute for the 400 s, never forced, and the catalog stayed fresh the whole time.
-    expect(f.keepExecutor.mock.calls.length).toBeGreaterThanOrEqual(5)
-    expect(f.keepExecutor.mock.calls.length).toBeLessThanOrEqual(8)
-    expect(f.keepExecutor.mock.calls.every(call => call[2] === false)).toBe(true)
-    expect(f.published().length).toBeGreaterThanOrEqual(2)
-  })
-
-  it('lets go after the bound, and the owner can set the Mac up again', async () => {
-    const f = fixture({ custody: false })
-    const placement = cloudHome()
-    await f.participant.prepare(AGENT, placement, signal())
-    f.keepExecutor.mockClear()
-
-    f.clock.now = T0 + 23 * HOUR
-    await f.participant.reconcile(AGENT, placement, signal())
-    expect(f.keepExecutor).toHaveBeenCalledTimes(1)
-
-    f.clock.now = T0 + 24 * HOUR + 1_000
-    await f.participant.reconcile(AGENT, placement, signal())
-    f.clock.now += 2 * 60_000
-    await f.participant.reconcile(AGENT, placement, signal())
-    expect(f.keepExecutor).toHaveBeenCalledTimes(1)
-
-    f.materialize.mockClear()
-    await expect(f.participant.prepare(AGENT, placement, signal())).resolves.toMatchObject({ ok: true })
-    expect(f.materialize).toHaveBeenCalledTimes(1)
-    f.clock.now += 2 * 60_000
-    await f.participant.reconcile(AGENT, placement, signal())
-    expect(f.keepExecutor).toHaveBeenCalledTimes(2)
-  })
-
-  it('stays quiet while a move goes elsewhere, and takes its day up again when that move is cancelled', async () => {
-    const f = fixture({ custody: false })
-    await f.participant.prepare(AGENT, cloudHome(), signal())
-    f.keepExecutor.mockClear()
-
-    f.clock.now += 2 * 60_000
-    await f.participant.reconcile(AGENT, moving(cloudHome(), 'draining', { kind: 'mac', deviceServiceId: LAPTOP }), signal())
-    expect(f.keepExecutor).not.toHaveBeenCalled()
-
-    // Cancelled: the placement did not move, and the set-up day it spent waiting is the same day.
-    f.clock.now += 2 * 60_000
-    await f.participant.reconcile(AGENT, cloudHome(), signal())
-    expect(f.keepExecutor).toHaveBeenCalledTimes(1)
-  })
-
-  it('lets go when a move to another place commits', async () => {
-    const f = fixture({ custody: false })
-    await f.participant.prepare(AGENT, cloudHome(), signal())
-    f.keepExecutor.mockClear()
-
-    f.clock.now += 2 * 60_000
-    await f.participant.reconcile(AGENT, moving(cloudHome(), 'draining', { kind: 'mac', deviceServiceId: LAPTOP }), signal())
-    // Committed: it now lives on the other Mac.
-    f.clock.now += 2 * 60_000
-    await f.participant.reconcile(AGENT, macHome(LAPTOP), signal())
-    f.clock.now += 2 * 60_000
-    await f.participant.reconcile(AGENT, macHome(LAPTOP), signal())
-
-    expect(f.keepExecutor).not.toHaveBeenCalled()
-  })
-
-  it('keeps its day across an app restart: a new participant over the same store carries it on', async () => {
-    const f = fixture({ custody: false })
-    const placement = cloudHome()
-    await f.participant.prepare(AGENT, placement, signal())
-    f.keepExecutor.mockClear()
-
-    f.clock.now = T0 + 2 * HOUR
-    await f.restart().reconcile(AGENT, placement, signal())
-
-    expect(f.keepExecutor).toHaveBeenCalledTimes(1)
-  })
-
-  it('drops a set-up whose day is over instead of restoring it', async () => {
-    const f = fixture({ custody: false })
-    const placement = cloudHome()
-    await f.participant.prepare(AGENT, placement, signal())
-    f.keepExecutor.mockClear()
-
-    f.clock.now = T0 + 24 * HOUR + 1_000
-    await f.restart().reconcile(AGENT, placement, signal())
-
-    expect(f.keepExecutor).not.toHaveBeenCalled()
-  })
-
-  it('lets go when this Mac becomes the home: a running host renews its own executor', async () => {
-    const f = fixture({ custody: false, projection: () => undefined })
-    await f.participant.prepare(AGENT, cloudHome(), signal())
-    f.keepExecutor.mockClear()
-
-    f.clock.now += 2 * 60_000
-    await f.participant.reconcile(AGENT, macHome(MINI), signal())
-    f.clock.now += 2 * 60_000
-    await f.participant.reconcile(AGENT, cloudHome(), signal())
-
-    expect(f.keepExecutor).not.toHaveBeenCalled()
-  })
-
+describe('executor renewal during an existing move to this Mac', () => {
   it('keeps the target of a move answerable for as long as the move lives, and no longer', async () => {
     const f = fixture({ custody: true })
     const placement = moving(cloudHome(), 'requested', { kind: 'mac', deviceServiceId: MINI })
@@ -1109,7 +850,7 @@ describe('keeping a Mac that holds an assistant without running it answerable', 
 
     expect(f.keepExecutor).toHaveBeenCalledTimes(5)
 
-    // Cancelled: nothing prepared this Mac, so nothing keeps it.
+    // Cancellation ends the target's renewal.
     f.clock.now += 2 * 60_000
     await f.participant.reconcile(AGENT, cloudHome(), signal())
     expect(f.keepExecutor).toHaveBeenCalledTimes(5)
@@ -1175,12 +916,16 @@ describe('keeping a Mac that holds an assistant without running it answerable', 
     expect(f.keepExecutor.mock.calls.map(call => call[2])).toEqual([false, false])
   })
 
-  it('never keeps an executor for an assistant it holds a copy of and was not set up for', async () => {
+  it('never renews for a dormant copy, a cloud destination or a completed move', async () => {
     const f = fixture({ custody: true })
 
-    for (let minute = 1; minute <= 3; minute += 1) {
-      f.clock.now = T0 + minute * 70_000
-      await f.participant.reconcile(AGENT, cloudHome(), signal())
+    for (const placement of [
+      cloudHome(),
+      moving(macHome(), 'draining', { kind: 'cloud' }),
+      moving(macHome(LAPTOP), 'aborted', { kind: 'mac', deviceServiceId: MINI })
+    ]) {
+      f.clock.now += 70_000
+      await f.participant.reconcile(AGENT, placement, signal())
     }
 
     expect(f.keepExecutor).not.toHaveBeenCalled()

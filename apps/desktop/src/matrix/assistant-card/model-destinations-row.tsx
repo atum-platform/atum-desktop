@@ -347,8 +347,7 @@ export function ModelDestinationsRow({
       )
 
       return option ? choose(choice, option) : { status: 'refused' as const }
-    },
-    prepare: async () => ({ ok: false as const, reason: 'unused' })
+    }
   })
 
   return (

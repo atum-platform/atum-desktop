@@ -11,7 +11,6 @@ import {
 import {
   listMatrixModelCatalog,
   type MatrixConnectedModelsAgent,
-  parseMatrixConnectedModelRequest,
   selectMatrixModelRoute
 } from './connected-models'
 import type { MatrixHermesConnection } from './hermes-runtime'
@@ -351,14 +350,6 @@ describe('the room agent’s unified model catalog', () => {
     // The existing route policy still rejects the space and the leading flag; nothing widens it.
     expect(parseMatrixModelRouteId(matrixModelRouteId('openai-codex', 'two words'))).toBeUndefined()
     expect(parseMatrixModelRouteId(matrixModelRouteId('openai-codex', '-dash-first'))).toBeUndefined()
-    expect(() =>
-      parseMatrixConnectedModelRequest({
-        kind: 'selectModelRoute',
-        roomId: '!a:test',
-        routeId: matrixModelRouteId('openai-codex', 'two words'),
-        target: 'agent_default'
-      })
-    ).toThrow('matrix_command_invalid')
   })
 
   it('does not show or select Hermes context aliases in the Atum ChatGPT picker', async () => {
@@ -539,73 +530,5 @@ describe('the room agent’s unified model catalog', () => {
       MATRIX_CONNECTED_MODEL_ERRORS.failed
     )
     expect(retired.writes).toEqual([])
-  })
-})
-
-describe('the window’s model-catalog requests', () => {
-  it('take a room, and for a switch one opaque route id plus its target, and nothing else', () => {
-    expect(parseMatrixConnectedModelRequest({ kind: 'modelCatalog', roomId: '!a:test' })).toEqual({
-      kind: 'modelCatalog',
-      roomId: '!a:test'
-    })
-    expect(
-      parseMatrixConnectedModelRequest({
-        kind: 'selectModelRoute',
-        roomId: '!a:test',
-        routeId: CHATGPT_ROUTE,
-        target: 'agent_default'
-      })
-    ).toEqual({
-      kind: 'selectModelRoute',
-      roomId: '!a:test',
-      routeId: CHATGPT_ROUTE,
-      target: 'agent_default'
-    })
-
-    for (const value of [
-      { kind: 'modelCatalog', roomId: '!a:test', provider: 'openrouter' },
-      { kind: 'modelCatalog', roomId: '!a:test', models: ['x'] },
-      { kind: 'modelCatalog' },
-      { kind: 'modelCatalog', roomId: 'a:test' },
-      { kind: 'modelCatalog', roomId: '!a test' },
-      { kind: 'selectModelRoute', roomId: '!a:test', routeId: CHATGPT_ROUTE },
-      { kind: 'selectModelRoute', roomId: '!a:test', routeId: CHATGPT_ROUTE, target: 'conversation_override' },
-      { kind: 'selectModelRoute', roomId: '!a:test', routeId: CHATGPT_ROUTE, target: 'agent_default', model: 'x' },
-      { kind: 'selectModelRoute', roomId: '!a:test', routeId: 'not a route', target: 'agent_default' },
-      { kind: 'selectModelRoute', roomId: '!a:test', routeId: '-provider:model', target: 'agent_default' },
-      { kind: 'selectModelRoute', roomId: '!a:test', routeId: 'provider:', target: 'agent_default' },
-      {
-        kind: 'selectModelRoute',
-        roomId: '!a:test',
-        routeId: `openai-codex:${'x'.repeat(1025)}`,
-        target: 'agent_default'
-      },
-      { kind: 'connectedModels', roomId: '!a:test' },
-      { kind: 'setModel', roomId: '!a:test', model: 'gpt-6-luna' },
-      ['modelCatalog', '!a:test'],
-      null,
-      'modelCatalog'
-    ]) {
-      expect(() => parseMatrixConnectedModelRequest(value)).toThrow('matrix_command_invalid')
-    }
-  })
-
-  it('rejects an oversized or control-character route id', () => {
-    expect(() =>
-      parseMatrixConnectedModelRequest({
-        kind: 'selectModelRoute',
-        roomId: '!a:test',
-        routeId: `openai-codex:${'x'.repeat(4097)}`,
-        target: 'agent_default'
-      })
-    ).toThrow('matrix_command_invalid')
-    expect(() =>
-      parseMatrixConnectedModelRequest({
-        kind: 'selectModelRoute',
-        roomId: '!a:test',
-        routeId: 'openai-codex:model\nbreak',
-        target: 'agent_default'
-      })
-    ).toThrow('matrix_command_invalid')
   })
 })

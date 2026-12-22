@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest'
 
-import type { ExecutionPolicyUpdate } from '../../../shared/execution-policy'
 import {
   executionPolicyOffersChoice,
   executionPolicyRosterLine,
@@ -52,25 +51,13 @@ describe('playground failover fixture', () => {
     expect(executionPolicyRowSummary('en', single).text).toBe('Cloud')
   })
 
-  it('reaches the title bar through the default assistant, and fails a save only when asked', async () => {
+  it('reaches the title bar through the default assistant and exposes read-only policy snapshots', async () => {
     const view = playgroundPolicyView('saving-failed')
     const snapshot = withPlaygroundPolicy(scenarioSnapshot('chat'), view)
     const profileAgent = snapshot.agents?.find(agent => agent.isDefault)
 
     expect(profileAgent?.executionPolicy).toBe(view)
-
-    const update: ExecutionPolicyUpdate = {
-      requestId: '00000000-0000-4000-8000-bd7662a5eeb4',
-      expectedRevision: view.policy.revision,
-      order: [...view.policy.order].reverse(),
-      disabled: []
-    }
-
-    await expect(playgroundPolicyBridge(undefined).save('agent-atum', update)).resolves.toMatchObject({ ok: true })
-    await expect(playgroundPolicyBridge('saving-failed').save('agent-atum', update)).resolves.toMatchObject({
-      ok: false,
-      error: { error: 'matrix_503' }
-    })
+    await expect(playgroundPolicyBridge('saving-failed').read('agent-atum')).resolves.toEqual(view)
   })
 
   it('offers a Mac that cannot answer while another destination does (?policy=elsewhere)', () => {

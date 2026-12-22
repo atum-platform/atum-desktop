@@ -622,133 +622,102 @@ function nextCursor(cursor: string | null, seen: Set<string>): string | null {
   return cursor
 }
 
+async function collectPages<TPage extends { nextCursor: string | null }>(
+  fetchPage: (cursor: string | null) => Promise<TPage>,
+  sameHeader: (combined: TPage, page: TPage) => boolean,
+  merge: (combined: TPage, page: TPage) => TPage,
+  itemIds: (combined: TPage) => string[],
+  errorPrefix: string
+): Promise<TPage> {
+  const seen = new Set<string>()
+  let cursor: string | null = null
+  let combined: TPage | undefined
+
+  do {
+    const page = await fetchPage(cursor)
+
+    if (combined && !sameHeader(combined, page)) {
+      throw new Error(`${errorPrefix}_changed`)
+    }
+
+    combined = combined ? merge(combined, page) : page
+    cursor = nextCursor(page.nextCursor, seen)
+  } while (cursor !== null)
+
+  const ids = combined ? itemIds(combined) : undefined
+
+  if (!combined || !ids || new Set(ids).size !== ids.length) {
+    throw new Error(`${errorPrefix}_invalid`)
+  }
+
+  return { ...combined, nextCursor: null }
+}
+
+const sameBoard = (a: { board: CompanyBoardView }, b: { board: CompanyBoardView }) =>
+  a.board.companyId === b.board.companyId && a.board.boardId === b.board.boardId && a.board.revision === b.board.revision
+
 /** The board contract exposes opaque pages; the desktop always consumes the complete projection. */
-export async function listCompleteCompanyBoard(
+export const listCompleteCompanyBoard = (
   adapter: CompanyDesktopAdapter,
   companyId: string,
   filters: Omit<CompanyBoardFilters, 'cursor'>
-): Promise<CompanyBoardPage> {
-  const seen = new Set<string>()
-  let cursorValue: string | null = null
-  let combined: CompanyBoardPage | undefined
+): Promise<CompanyBoardPage> =>
+  collectPages(
+    cursor => adapter.listBoard(companyId, { ...filters, cursor }),
+    (a, b) => b.contractVersion === a.contractVersion && sameBoard(a, b),
+    (a, b) => ({ ...a, cards: [...a.cards, ...b.cards], nextCursor: b.nextCursor }),
+    p => p.cards.map(c => c.cardId),
+    'company_board_page'
+  )
 
-  do {
-    const page = await adapter.listBoard(companyId, { ...filters, cursor: cursorValue })
-
-    if (
-      combined &&
-      (page.contractVersion !== combined.contractVersion ||
-        page.board.companyId !== combined.board.companyId ||
-        page.board.boardId !== combined.board.boardId ||
-        page.board.revision !== combined.board.revision)
-    ) {
-      throw new Error('company_board_page_changed')
-    }
-
-    combined = combined
-      ? { ...combined, cards: [...combined.cards, ...page.cards], nextCursor: page.nextCursor }
-      : page
-    cursorValue = nextCursor(page.nextCursor, seen)
-  } while (cursorValue !== null)
-
-  if (!combined || new Set(combined.cards.map(card => card.cardId)).size !== combined.cards.length) {
-    throw new Error('company_board_page_invalid')
-  }
-
-  return { ...combined, nextCursor: null }
-}
-
-export async function searchCompleteCompanyBoard(
+export const searchCompleteCompanyBoard = (
   adapter: CompanyDesktopAdapter,
   companyId: string,
   filters: Omit<CompanyBoardSearchFilters, 'cursor'>
-): Promise<CompanyBoardSearchPage> {
-  const seen = new Set<string>()
-  let cursorValue: string | null = null
-  let combined: CompanyBoardSearchPage | undefined
+): Promise<CompanyBoardSearchPage> =>
+  collectPages(
+    cursor => adapter.searchBoard(companyId, { ...filters, cursor }),
+    (a, b) => sameBoard(a, b),
+    (a, b) => ({ ...a, results: [...a.results, ...b.results], nextCursor: b.nextCursor }),
+    p => p.results.map(r => r.cardId),
+    'company_board_search'
+  )
 
-  do {
-    const page = await adapter.searchBoard(companyId, { ...filters, cursor: cursorValue })
-
-    if (
-      combined &&
-      (page.board.companyId !== combined.board.companyId ||
-        page.board.boardId !== combined.board.boardId ||
-        page.board.revision !== combined.board.revision)
-    ) {
-      throw new Error('company_board_search_changed')
-    }
-
-    combined = combined
-      ? { ...combined, results: [...combined.results, ...page.results], nextCursor: page.nextCursor }
-      : page
-    cursorValue = nextCursor(page.nextCursor, seen)
-  } while (cursorValue !== null)
-
-  if (!combined || new Set(combined.results.map(result => result.cardId)).size !== combined.results.length) {
-    throw new Error('company_board_search_invalid')
-  }
-
-  return { ...combined, nextCursor: null }
-}
-
-export async function readCompleteCompanyBoardActivity(
+export const readCompleteCompanyBoardActivity = (
   adapter: CompanyDesktopAdapter,
   companyId: string,
   cardId: string
-): Promise<CompanyBoardActivityPage> {
-  const seen = new Set<string>()
-  let cursorValue: string | null = null
-  let combined: CompanyBoardActivityPage | undefined
+): Promise<CompanyBoardActivityPage> =>
+  collectPages(
+    cursor => adapter.readBoardActivity(companyId, cardId, cursor),
+    (a, b) => b.cardId === a.cardId,
+    (a, b) => ({ ...a, events: [...a.events, ...b.events], nextCursor: b.nextCursor }),
+    p => p.events.map(e => e.eventId),
+    'company_board_activity'
+  )
 
-  do {
-    const page = await adapter.readBoardActivity(companyId, cardId, cursorValue)
+const REQUIRED_ADAPTER_METHODS: readonly (keyof CompanyDesktopAdapter)[] = [
+  'readBoardView', 'listBoard', 'readBoardCard', 'searchBoard', 'readBoardActivity', 'commandBoard',
+  'openBoardAttachment', 'readProjectBrain', 'correctProjectBrain', 'openCitation', 'readAI', 'configureAI',
+  'readWallet', 'readPacks', 'createOrder', 'readOrder', 'openOrder', 'fundFromMember', 'readPendingFund'
+]
 
-    if (combined && page.cardId !== combined.cardId) {
-      throw new Error('company_board_activity_changed')
-    }
+const PRIVATE_COS_ADAPTER_METHODS: readonly (keyof CompanyPrivateCosDesktopAdapter)[] = [
+  'readPrivateCos', 'readPrivateCosCapability', 'ensurePrivateCos', 'readPrivateCosReceipt', 'stopPrivateCos'
+]
 
-    combined = combined
-      ? { ...combined, events: [...combined.events, ...page.events], nextCursor: page.nextCursor }
-      : page
-    cursorValue = nextCursor(page.nextCursor, seen)
-  } while (cursorValue !== null)
-
-  if (!combined || new Set(combined.events.map(event => event.eventId)).size !== combined.events.length) {
-    throw new Error('company_board_activity_invalid')
-  }
-
-  return { ...combined, nextCursor: null }
-}
-
-function isCompanyDesktopAdapter(value: unknown): value is CompanyDesktopAdapter {
+function hasMethods(value: unknown, methods: readonly string[]): boolean {
   if (!value || typeof value !== 'object') {
     return false
   }
 
-  const candidate = value as Partial<Record<keyof CompanyDesktopAdapter, unknown>>
+  const candidate = value as Record<string, unknown>
 
-  return [
-    'readBoardView',
-    'listBoard',
-    'readBoardCard',
-    'searchBoard',
-    'readBoardActivity',
-    'commandBoard',
-    'openBoardAttachment',
-    'readProjectBrain',
-    'correctProjectBrain',
-    'openCitation',
-    'readAI',
-    'configureAI',
-    'readWallet',
-    'readPacks',
-    'createOrder',
-    'readOrder',
-    'openOrder',
-    'fundFromMember',
-    'readPendingFund'
-  ].every(name => typeof candidate[name as keyof CompanyDesktopAdapter] === 'function')
+  return methods.every(name => typeof candidate[name] === 'function')
+}
+
+function isCompanyDesktopAdapter(value: unknown): value is CompanyDesktopAdapter {
+  return hasMethods(value, REQUIRED_ADAPTER_METHODS)
 }
 
 /** D1 publishes this one renderer capability beside the existing Matrix bridge. */
@@ -775,12 +744,7 @@ export type CompanyPrivateCosDesktopAdapter = Required<Pick<CompanyDesktopAdapte
 export function companyPrivateCosDesktopAdapter(): CompanyPrivateCosDesktopAdapter | undefined {
   const adapter = companyDesktopAdapter()
 
-  return adapter &&
-    typeof adapter.readPrivateCos === 'function' &&
-    typeof adapter.readPrivateCosCapability === 'function' &&
-    typeof adapter.ensurePrivateCos === 'function' &&
-    typeof adapter.readPrivateCosReceipt === 'function' &&
-    typeof adapter.stopPrivateCos === 'function'
-    ? adapter as CompanyPrivateCosDesktopAdapter
+  return adapter && hasMethods(adapter, PRIVATE_COS_ADAPTER_METHODS)
+    ? (adapter as CompanyPrivateCosDesktopAdapter)
     : undefined
 }

@@ -86,7 +86,6 @@ export function playgroundAgentHome(snapshot: () => MatrixSnapshot): MatrixAgent
     }),
     move: async () => ({ ok: true }),
     cancel: async () => ({ ok: true }),
-    model: async () => ({ status: 'saved' }),
-    prepare: async () => ({ ok: true })
+    model: async () => ({ status: 'saved' })
   }
 }

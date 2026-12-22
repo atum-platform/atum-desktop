@@ -276,21 +276,11 @@ function brElement(node: Node | null): boolean {
 }
 
 /** Meaningful siblings only: comments and dropped elements do not separate text from a block. */
-function previousSibling(node: Node): Node | null {
-  let sibling = node.previousSibling
+function meaningfulSibling(node: Node, direction: 'previousSibling' | 'nextSibling'): Node | null {
+  let sibling = node[direction]
 
   while (sibling && !isText(sibling) && !(isElement(sibling) && !DROPPED.has(tagOf(sibling)))) {
-    sibling = sibling.previousSibling
-  }
-
-  return sibling
-}
-
-function nextSibling(node: Node): Node | null {
-  let sibling = node.nextSibling
-
-  while (sibling && !isText(sibling) && !(isElement(sibling) && !DROPPED.has(tagOf(sibling)))) {
-    sibling = sibling.nextSibling
+    sibling = sibling[direction]
   }
 
   return sibling
@@ -308,8 +298,8 @@ function textValue(node: Text, parentTag: string): string | null {
     return null
   }
 
-  const previous = previousSibling(node)
-  const next = nextSibling(node)
+  const previous = meaningfulSibling(node, 'previousSibling')
+  const next = meaningfulSibling(node, 'nextSibling')
   const parentBlock = blockElement(node.parentNode)
   const afterBlock = blockElement(previous) || (previous === null && parentBlock)
   const beforeBlock = blockElement(next) || (next === null && parentBlock)
@@ -738,6 +728,11 @@ function emptyBlock(node: MatrixRichNode): boolean {
   return (node.kind === 'paragraph' || node.kind === 'block') && node.children.length === 0
 }
 
+const MARK_TAGS: Readonly<Record<string, MatrixRichMark>> = {
+  b: 'strong', strong: 'strong', i: 'em', em: 'em', u: 'underline', ins: 'underline',
+  s: 'strike', del: 'strike', strike: 'strike', sup: 'sup', sub: 'sub'
+}
+
 function convert(element: Element, walk: Walk, context: Context): MatrixRichNode[] {
   count(walk, context.depth)
   const tag = tagOf(element)
@@ -753,6 +748,11 @@ function convert(element: Element, walk: Walk, context: Context): MatrixRichNode
   }
 
   const inner = () => children(element, walk, context)
+  const mark = Object.hasOwn(MARK_TAGS, tag) ? MARK_TAGS[tag] : undefined
+
+  if (mark) {
+    return [{ kind: 'mark', mark, children: inner() }]
+  }
 
   switch (tag) {
     case 'br':
@@ -760,34 +760,6 @@ function convert(element: Element, walk: Walk, context: Context): MatrixRichNode
 
     case 'hr':
       return [{ kind: 'rule' }]
-
-    case 'b':
-
-    case 'strong':
-      return [{ kind: 'mark', mark: 'strong', children: inner() }]
-
-    case 'i':
-
-    case 'em':
-      return [{ kind: 'mark', mark: 'em', children: inner() }]
-
-    case 'u':
-
-    case 'ins':
-      return [{ kind: 'mark', mark: 'underline', children: inner() }]
-
-    case 's':
-
-    case 'del':
-
-    case 'strike':
-      return [{ kind: 'mark', mark: 'strike', children: inner() }]
-
-    case 'sup':
-      return [{ kind: 'mark', mark: 'sup', children: inner() }]
-
-    case 'sub':
-      return [{ kind: 'mark', mark: 'sub', children: inner() }]
 
     case 'code':
       return [{ kind: 'inline-code', text: originalCode(element, walk, plainText(element, walk, context.depth).replace(/^\n+|\n+$/gu, '')) }]

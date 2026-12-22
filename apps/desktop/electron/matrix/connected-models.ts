@@ -42,45 +42,6 @@ export interface MatrixConnectedModelsAgent {
   selected(model: MatrixConnectedModel): void | Promise<void>
 }
 
-export type MatrixConnectedModelRequest =
-  | { kind: 'modelCatalog'; roomId: string }
-  | { kind: 'selectModelRoute'; roomId: string; routeId: string; target: 'agent_default' }
-
-/** The window's two requests: a room, and for a switch one route id plus its intended target. */
-export function parseMatrixConnectedModelRequest(value: unknown): MatrixConnectedModelRequest {
-  const row = value as Record<string, unknown> | null
-
-  const roomId = (input: unknown) =>
-    typeof input === 'string' && input.startsWith('!') && input.length <= 1024 && !/[\p{Cc}\s]/u.test(input)
-
-  if (!row || typeof row !== 'object' || Array.isArray(row) || !roomId(row.roomId)) {
-    throw new Error('matrix_command_invalid')
-  }
-
-  const keys = Object.keys(row).sort().join(',')
-
-  if (row.kind === 'modelCatalog' && keys === 'kind,roomId') {
-    return { kind: 'modelCatalog', roomId: row.roomId as string }
-  }
-
-  if (
-    row.kind === 'selectModelRoute' &&
-    keys === 'kind,roomId,routeId,target' &&
-    typeof row.routeId === 'string' &&
-    parseMatrixModelRouteId(row.routeId) &&
-    row.target === 'agent_default'
-  ) {
-    return {
-      kind: 'selectModelRoute',
-      roomId: row.roomId as string,
-      routeId: row.routeId,
-      target: 'agent_default'
-    }
-  }
-
-  throw new Error('matrix_command_invalid')
-}
-
 function refuse(error: unknown): never {
   const code = error instanceof Error ? error.message : ''
 

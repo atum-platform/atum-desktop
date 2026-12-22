@@ -13,7 +13,6 @@ import {
   readMatrixAgentDefinition,
   readMatrixAgentMemory,
   requestMatrixAgentPet,
-  requestMatrixAgentProfiles,
   retireMatrixAgent,
   writeMatrixAgentAvatar,
   writeMatrixAgentDefinition,
@@ -217,39 +216,6 @@ describe('Matrix agent-definition client', () => {
         'matrix_agent_definition_invalid'
       )
     }
-  })
-
-  it('binds profile requests to the explicit origin and validates the platform envelope', async () => {
-    const envelope = {
-      originPrincipal: PRINCIPAL,
-      originIsMain: true,
-      agents: [{
-        principal: PRINCIPAL,
-        displayName: 'Helper',
-        isMain: true,
-        definitionRevision: 4,
-        identityRevision: 3,
-        avatarUrl: null
-      }]
-    }
-    const request = vi.fn(async () => json(envelope))
-    vi.stubGlobal('fetch', request)
-    await expect(
-      requestMatrixAgentProfiles(resource, grant, PRINCIPAL, { operation: 'list' }, AbortSignal.timeout(1000))
-    ).resolves.toEqual(envelope)
-    expect(request).toHaveBeenCalledWith(
-      `${resource}/agent-profiles`,
-      expect.objectContaining({
-        method: 'POST',
-        headers: { Authorization: 'Bearer native-only-token', 'Content-Type': 'application/json' },
-        body: JSON.stringify({ originPrincipal: PRINCIPAL, request: { operation: 'list' } })
-      })
-    )
-
-    vi.stubGlobal('fetch', vi.fn(async () => json({ ...envelope, originPrincipal: OTHER_PRINCIPAL })))
-    await expect(
-      requestMatrixAgentProfiles(resource, grant, PRINCIPAL, { operation: 'list' }, AbortSignal.timeout(1000))
-    ).rejects.toMatchObject({ code: 'invalid' })
   })
 
   it('reads where each agent answers from the roster, as local unless it says cloud', async () => {

@@ -42,7 +42,6 @@ export class MatrixAgentRuntime {
   hosted?: { executorId: string; hosted: boolean }
   ownModel = false
   connectedModel?: MatrixConnectedModel
-  promptNotice: MatrixSnapshot['hermesPromptNotice']
   identity?: MatrixIdentity
   agentPrincipal?: string
   readiness?: MatrixReadinessMonitor

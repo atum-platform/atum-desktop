@@ -67,25 +67,6 @@ export type ModelApplyResult =
 
 type UnavailableReason = Extract<ModelApplyResult, { status: 'unavailable' }>['reason']
 
-/**
- * What the owner's "Set this Mac up" action answers with. `target_not_prepared` is this client's own word: the pack's closed
- * reason set for a catalog receipt has no word for "this Mac has no active executor for the agent" (the platform says
- * `stale_home` for that and for a home that moved), so a `stale_home` that survives this Mac's own enrollment is read as it.
- */
-export type PrepareResult =
-  | { ok: true; connections: number }
-  | {
-      ok: false
-      /** `connect_model`: this Mac enrolled, but no model is connected, so it is not a usable target. */
-      reason:
-        | 'unavailable'
-        | 'setup_busy'
-        | 'not_ready'
-        | 'another_move_in_progress'
-        | 'target_not_prepared'
-        | 'connect_model'
-    }
-
 type PublishOutcome =
   /** The platform took it. */
   | { status: 'sent'; receipt: MacConnectionCatalogReceiptV25; connections: number }
@@ -147,8 +128,6 @@ interface CatalogJournal {
 }
 
 const CATALOG_KEY = 'agent-home-v24-connection-catalog-v1'
-/** The set-up times kept beside each agent's catalog journal, so an app restart does not shorten their day. */
-const PREPARED_KEY = 'agent-home-v24-prepared-v1'
 /**
  * The platform clamps a catalog's freshness to five minutes and uses freshness only to admit a preflight, so a catalog
  * is refreshed a little before that (not every minute) and sooner only when its content or binding changed.
@@ -161,15 +140,7 @@ const MIN_PUBLISH_GAP_MS = 1_500
 const APPLICATION_IDLE_MS = 60_000
 const APPLICATION_HELD_MS = 5_000
 const MAX_BACKOFF_MS = 5 * 60_000
-
-/**
- * A Mac the owner set up for an agent stays answerable this long without a move to it (the sheet's setup is good for the
- * rest of the day, no longer); a move to it keeps it answerable for as long as that move lives.
- */
-const PREPARED_KEEP_MS = 24 * 3_600_000
-/** The executor is looked at this often; it is only rotated within the platform's lead of its expiry. */
 const KEEP_EVERY_MS = 60_000
-/** After a rotation forced by a refusal, the next one waits this long: a refusal that persists is not rotated at every pass. */
 const FORCED_KEEP_EVERY_MS = 5 * 60_000
 
 /** A move whose target has not committed yet: only that target publishes the next epoch. */
@@ -270,29 +241,6 @@ function parseJournal(raw: string | null, deviceServiceId: string): CatalogJourn
   }
 }
 
-/** The set-up times a scope kept: agent → when the owner set this Mac up for it. A lost map only costs a fresh press. */
-function parsePrepared(raw: string | null): Record<string, number> {
-  try {
-    const value = raw ? (JSON.parse(raw) as { v?: unknown; since?: unknown }) : null
-    const since = value?.v === 1 && value.since && typeof value.since === 'object' ? (value.since as Record<string, unknown>) : null
-    if (!since) {return {}}
-
-    const kept: Record<string, number> = {}
-    for (const [agent, at] of Object.entries(since)) {
-      if (typeof at === 'number' && Number.isFinite(at) && at >= 0) {kept[agent] = at}
-    }
-
-    return kept
-  } catch {
-    return {}
-  }
-}
-
-/** Which place a location (or a move's target) names, for telling a committed move from a cancelled one. */
-function placeKey(location: HomePlacement['location']): string {
-  return location.kind === 'mac' ? `mac:${location.deviceServiceId}` : 'cloud'
-}
-
 /**
  * The epoch and move a catalog is bound to (`atum.agent-home/2.5`): outside a move every Mac publishes the home's epoch
  * N with no move; during a move only the target publishes N+1 with that move's id, and every other Mac stays at N.
@@ -315,16 +263,7 @@ export class AgentHomeConnectionParticipant {
   private readonly projections = new Map<string, ModelApplicationProjectionV25>()
   /** The saved choice (revisions and content) this Mac has applied to its own profile and read back, per agent. */
   private readonly appliedLocally = new Map<string, string>()
-  /** The agents the owner set this Mac up for, and when: kept answerable (not forever) so the Mac stays a place to move to. */
-  private readonly prepared = new Map<string, number>()
-  /** The scope `prepared` was read for: a sign-in after a signed-out start (or another account) loads its own set-up times. */
-  private preparedScope: string | null | undefined
-  /** Where a move of the agent was going when it last went elsewhere, so a commit ends the day and a cancel resumes it. */
-  private readonly movingElsewhere = new Map<string, string>()
-  /** The binding of the last catalog the platform refused as `stale_home`, per agent: a second refusal of the same one is the executor. */
   private readonly staleBinding = new Map<string, string>()
-  /** A set-up already running for an agent: a second press joins it. */
-  private readonly preparing = new Map<string, Promise<PrepareResult>>()
   private readonly pacer: CallPacer
   private readonly ledger: RetryLedger
   private lastPublishAt = Number.NEGATIVE_INFINITY
@@ -332,57 +271,10 @@ export class AgentHomeConnectionParticipant {
   constructor(private readonly options: AgentHomeConnectionParticipantOptions) {
     this.pacer = new CallPacer({ now: options.now, maxMs: MAX_BACKOFF_MS })
     this.ledger = new RetryLedger({ now: options.now, uuid: options.uuid })
-    this.loadPrepared()
   }
 
   private now(): number {
     return this.options.now?.() ?? Date.now()
-  }
-
-  private preparedKey(scope: string): string {
-    return `${PREPARED_KEY}:${scope}`
-  }
-
-  /**
-   * Read the set-up times kept for the current scope (again after a sign-in), dropping the ones whose day is over. The
-   * scope is not known until the account is: a signed-out start keeps nothing and loads once it has one.
-   */
-  private loadPrepared(): void {
-    const scope = this.options.scope()
-    if (scope === this.preparedScope) {return}
-
-    this.preparedScope = scope
-    this.prepared.clear()
-    this.movingElsewhere.clear()
-    if (!scope) {return}
-
-    const now = this.now()
-    let pruned = false
-    for (const [agent, since] of Object.entries(parsePrepared(this.options.store.getItem(this.preparedKey(scope))))) {
-      if (now - since < PREPARED_KEEP_MS) {this.prepared.set(agent, since)}
-      else {pruned = true}
-    }
-
-    if (pruned) {this.savePrepared()}
-  }
-
-  /** Keep the set-up times beside the journal; a store that cannot keep them costs the day after a restart, never a turn. */
-  private savePrepared(): void {
-    const scope = this.preparedScope
-    if (!scope) {return}
-
-    try {
-      this.options.store.setItem(this.preparedKey(scope), JSON.stringify({ v: 1, since: Object.fromEntries(this.prepared) }))
-    } catch {
-      // This run still has them in memory; the owner can set the Mac up again after a restart.
-    }
-  }
-
-  /** This Mac is no longer set up for the agent (its home is here, an app no longer holds it, or its day is over). */
-  private dropPrepared(agent: string): void {
-    this.loadPrepared()
-    this.movingElsewhere.delete(agent)
-    if (this.prepared.delete(agent)) {this.savePrepared()}
   }
 
   projection(agent: string): ModelApplicationProjectionV25 | undefined {
@@ -397,14 +289,13 @@ export class AgentHomeConnectionParticipant {
 
   /** The agent is gone from this Mac: nothing kept about it is looked at again. */
   forget(agent: string): void {
+    this.pacer.forget(`keep:${agent}`)
+    this.staleBinding.delete(agent)
     this.pacer.forget(`publish:${agent}`)
     this.pacer.forget(`application:${agent}`)
-    this.pacer.forget(`keep:${agent}`)
     this.routes.delete(agent)
     this.projections.delete(agent)
     this.appliedLocally.delete(agent)
-    this.dropPrepared(agent)
-    this.staleBinding.delete(agent)
   }
 
   private key(agent: string): string | null {
@@ -867,17 +758,13 @@ export class AgentHomeConnectionParticipant {
       if (!custody) {return}
     }
 
-    // Custody is created only for an agent this Mac is (about to be) the home of, and only once. (A Mac the owner set up
-    // for the agent has it already: `prepare`.)
+    // Custody is created only for an agent this Mac is (about to be) the home of, and only once.
     if ((homeHere || targetHere) && !custody) {
       await this.options.materialize(agent, signal)
     }
 
-    // A Mac that holds the agent without running it stays answerable to the platform, which lists it as a place to move to
-    // only while its executor for the agent is active; nothing else renews that executor until a host runs.
-    if (homeHere) {
-      this.dropPrepared(agent)
-    } else if (this.keepsAnswerable(agent, placement, targetHere)) {
+    // A move already in progress can outlive its target credential. No host renews it before commit.
+    if (!homeHere && targetHere && catalogBinding(placement, me).activeMoveId !== null) {
       await this.keepAnswerable(agent, placement, me, signal)
     }
 
@@ -887,55 +774,6 @@ export class AgentHomeConnectionParticipant {
     if (!homeHere) {return}
 
     await this.applyModel(agent, placement, me, signal)
-  }
-
-  /**
-   * Whether this Mac keeps its executor for the agent answerable though no host runs it: the target of a move (until it
-   * commits or is cancelled), or a Mac the owner set up while no move goes elsewhere, for at most `PREPARED_KEEP_MS`.
-   */
-  private keepsAnswerable(agent: string, placement: HomePlacement, targetHere: boolean): boolean {
-    // A sign-in after a signed-out start gives the account a scope: its set-up times load with it.
-    this.loadPrepared()
-
-    if (targetHere) {
-      this.movingElsewhere.delete(agent)
-
-      return true
-    }
-
-    const since = this.prepared.get(agent)
-    if (since === undefined) {
-      this.movingElsewhere.delete(agent)
-
-      return false
-    }
-
-    // A move to another place is under way: this Mac stays quiet, but its day is not spent by it. A cancel resumes the
-    // day; a commit ends it (below). Nothing else deletes the set-up time, so a cancelled move cannot lose it.
-    if (placement.activeMove !== null) {
-      this.movingElsewhere.set(agent, placeKey(placement.activeMove.target))
-
-      return false
-    }
-
-    const movedTo = this.movingElsewhere.get(agent)
-    this.movingElsewhere.delete(agent)
-
-    // The move committed somewhere else: this Mac is no longer the place the owner set up, so the day is over.
-    if (movedTo !== undefined && movedTo === placeKey(placement.location)) {
-      this.dropPrepared(agent)
-
-      return false
-    }
-
-    // The bound is up: let go (the executor lapses; the owner can set the Mac up again).
-    if (this.now() - since >= PREPARED_KEEP_MS) {
-      this.dropPrepared(agent)
-
-      return false
-    }
-
-    return true
   }
 
   private async keepAnswerable(agent: string, placement: HomePlacement, me: string, signal: AbortSignal): Promise<void> {
@@ -954,76 +792,5 @@ export class AgentHomeConnectionParticipant {
       this.pacer.failed(pace)
       this.options.log?.(`[Home] ${agent.slice(0, 8)} executor not kept answerable: ${error instanceof Error ? error.message : 'unknown'}`)
     }
-  }
-
-  /**
-   * The owner's "Set this Mac up for <agent>", for an agent whose home is elsewhere: this Mac enrolls for it and creates its
-   * bound Hermes home (no turn is admitted, no lease or host started: `materialize`), then publishes its catalog at once, so
-   * the platform lists this Mac as a place the agent can move to on the desktop and on the phone. Nothing moves. The Mac
-   * is then kept answerable (see `keepsAnswerable`). A second press while one runs joins it.
-   */
-  prepare(agent: string, placement: HomePlacement, signal: AbortSignal): Promise<PrepareResult> {
-    const running = this.preparing.get(agent)
-    if (running) {return running}
-
-    const run = this.setUp(agent, placement, signal).finally(() => {
-      if (this.preparing.get(agent) === run) {this.preparing.delete(agent)}
-    })
-    this.preparing.set(agent, run)
-
-    return run
-  }
-
-  private async setUp(agent: string, placement: HomePlacement, signal: AbortSignal): Promise<PrepareResult> {
-    const me = this.options.me()
-    if (!me) {return { ok: false, reason: 'unavailable' }}
-
-    const homeHere = placement.location.kind === 'mac' && placement.location.deviceServiceId === me
-    const targetHere =
-      placement.activeMove?.target.kind === 'mac' && placement.activeMove.target.deviceServiceId === me
-
-    // Setting up for one move while another goes elsewhere would only be dropped again.
-    if (placement.activeMove !== null && !targetHere) {return { ok: false, reason: 'another_move_in_progress' }}
-
-    try {
-      // Idempotent: it enrolls only when this Mac has no usable enrollment for the agent (never, or it lapsed).
-      await this.options.materialize(agent, signal)
-    } catch (error) {
-      const code = error instanceof Error ? error.message : 'unknown'
-      this.options.log?.(`[Home] ${agent.slice(0, 8)} not set up on this Mac: ${code}`)
-
-      return { ok: false, reason: code === 'matrix_agent_busy' ? 'setup_busy' : code === 'matrix_agent_unavailable' ? 'not_ready' : 'unavailable' }
-    }
-
-    if (!homeHere) {
-      this.loadPrepared()
-      this.prepared.set(agent, this.now())
-      this.savePrepared()
-    }
-    this.pacer.forget(`keep:${agent}`)
-
-    let outcome = await this.send(agent, placement, signal, true)
-
-    // Just enrolled and still no active executor in the platform's eyes: rotate it once and say it again.
-    if (outcome.status === 'refused' && outcome.reason === 'stale_home' && this.options.keepExecutor) {
-      try {
-        await this.options.keepExecutor(agent, signal, true)
-        this.staleBinding.delete(agent)
-      } catch {
-        // The refusal below stays the answer.
-      }
-
-      outcome = await this.send(agent, placement, signal, true)
-    }
-
-    if (outcome.status === 'sent') {
-      // A published catalog with no connection is honest but useless: the platform reports the Mac
-      // as unreachable and the owner would see the same empty sheet after a "successful" set-up.
-      return outcome.connections === 0
-        ? { ok: false, reason: 'connect_model' }
-        : { ok: true, connections: outcome.connections }
-    }
-
-    return { ok: false, reason: outcome.status === 'refused' && outcome.reason === 'stale_home' ? 'target_not_prepared' : 'unavailable' }
   }
 }

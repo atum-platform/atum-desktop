@@ -1081,12 +1081,6 @@ export interface MatrixAgentHomeDestinationView {
   thisMac: boolean
   eligibility: 'ready' | 'unavailable'
   reason?: 'offline' | 'not_enrolled' | 'version_unsupported' | 'home_conflict' | 'catalog_unavailable'
-  /**
-   * Only on the Mac the window is on, while the assistant lives elsewhere and nothing is moving. `needed`: this Mac is not set
-   * up for it yet (or its set-up lapsed), so the sheet offers "Set this Mac up", which makes it a place to move to.
-   * `connect`: it is set up but no model is connected on it, so the sheet says to connect one. Absent otherwise.
-   */
-  setUp?: 'needed' | 'connect'
   catalogRevision: number
   models: readonly MatrixAgentHomeModelOption[]
 }
@@ -1143,10 +1137,10 @@ export type MatrixAgentHomeMoveResult =
 export interface MatrixAgentHomeBridge {
   /** Fresh owner projection plus target catalogs for the one placement/model sheet. */
   read(agentPrincipal: string): Promise<MatrixAgentHomeView | undefined>
-  /** Compute only actual losses. Main retains the exact accepted preflight; renderer gets its id. */
+  /** Compute only actual losses for moving to the cloud. Main retains the accepted preflight. */
   preflight(
     agentPrincipal: string,
-    target: 'cloud' | string,
+    target: 'cloud',
     model: Pick<MatrixAgentHomeModelOption, 'connectionRef' | 'model' | 'effort'>
   ): Promise<MatrixAgentHomePreflightView | { ok: false; reason: string }>
   /** Move using the exact preflight main retained; `acceptCheckpointLoss` is the owner's own tick for that review. */
@@ -1158,11 +1152,6 @@ export interface MatrixAgentHomeBridge {
     agentPrincipal: string,
     model: Pick<MatrixAgentHomeModelOption, 'connectionRef' | 'model' | 'effort'>
   ): Promise<{ status: 'saved' | 'refused'; reason?: string }>
-  /**
-   * The owner's "Set this Mac up for <assistant>": this Mac enrolls for it and tells the platform which models it can answer
-   * with, so it becomes a place the assistant can move to (here and on the phone). Moves nothing. Answers with a closed reason.
-   */
-  prepare(agentPrincipal: string): Promise<{ ok: boolean; reason?: string }>
 }
 
 /** One of the person's agents on this Mac (
@@ -2427,8 +2416,8 @@ export interface MatrixSubscriptionsBridge {
   cancelAtumFree?(): Promise<void>
   /** One read per Atum account, shared by every assistant on this Mac. */
   status(): Promise<MatrixSubscriptionsStatus>
-  /** The room agent's Mac-hosted subscription catalog (account connections, safe names). */
-  catalog(roomId: string): Promise<MatrixSubscriptionCatalog>
+  /** In-memory card-synthesized Mac subscription catalog for an existing Mac-hosted assistant. */
+  catalog?(roomId: string): Promise<MatrixSubscriptionCatalog>
   startChatGpt(): Promise<MatrixSubscriptionStart>
   pollChatGpt(session: string): Promise<MatrixSubscriptionPoll>
   cancelChatGpt(session: string): Promise<void>
@@ -2642,9 +2631,6 @@ export interface MatrixUiBridge {
   setupAssistant(): Promise<void>
   revokeHermes(): Promise<MatrixEnrollment>
   connectHermes(roomId: string): Promise<void>
-  listenHermes(roomId: string, locale?: string): Promise<void>
-  setContinuousListening(roomId: string, enabled: boolean, locale?: string): Promise<void>
-  stopListeningHermes(roomId?: string): Promise<void>
   sendAssistant(
     roomId: string,
     body: string,
@@ -2714,7 +2700,6 @@ export interface MatrixUiBridge {
   openTopUp(): Promise<void>
   /** Stops the room's agent's turn (without a room: the default agent's). */
   cancelHermes(roomId?: string): Promise<void>
-  respondHermes(response: MatrixHermesPromptResponse): Promise<void>
   /** Another agent, with a name and a persona; resolves once it exists (a local one once it
    * answers in its new room, a cloud-placed one once the platform reports the placement), or
    * with the platform's final refusal (a name it does not allow, the limit, the account).
@@ -2757,21 +2742,8 @@ export interface MatrixUiBridge {
   /** Retires one of the person's other agents for good. */
   retireAgent(principal: string): Promise<{ sessionCleanup: 'complete' | 'pending' | 'unconfirmed' }>
   renewAgent?(assistantId: string): Promise<{ renewed: true } | { refused: 'short' }>
-  configureHermes(model: MatrixHermesModel): Promise<MatrixHermesSetupResult>
   /** Back to Atum's AI after the person's own model (the default assistant). */
   useAtumModel?(): Promise<MatrixHermesSetupResult>
-  /** Every ready route from the room agent's own Hermes provider catalog, sanitized: model
-   * names, safe provider/account labels, exact thinking levels and current/readiness flags.
-   * Never a list, credential or endpoint the window supplies. */
-  modelCatalog?(roomId: string): Promise<MatrixModelCatalog>
-  /** Switches the room's agent to one catalog route through the native select the Connections
-   * page uses: main re-reads the catalog, revalidates the route and target, Hermes switches,
-   * main reads it back. Refusals are MATRIX_CONNECTED_MODEL_ERRORS codes. */
-  selectModelRoute?(
-    roomId: string,
-    routeId: string,
-    target: MatrixModelRouteTarget
-  ): Promise<MatrixModelRouteSelection>
   command(command: MatrixCommand): Promise<unknown>
   /** The `attend` command: the conversation on screen in a focused window, or none. */
   attend?(roomId: string | null): Promise<unknown>

@@ -124,11 +124,6 @@ function fixture(first: MatrixSnapshot) {
     createAgent: vi.fn(async () => ({ principal: 'agent-principal', roomId: '!agent:test' })),
     importAgent: vi.fn(async () => ({ principal: 'imported-principal', roomId: '!imported:test' })),
     retireAgent: vi.fn(async () => ({ sessionCleanup: 'complete' as const })),
-    listenHermes: vi.fn(async () => {}),
-    setContinuousListening: vi.fn(async () => {}),
-    stopListeningHermes: vi.fn(async () => {}),
-    respondHermes: vi.fn(async () => {}),
-    configureHermes: vi.fn(async () => ({ state: 'ready' as const })),
     command: vi.fn(async () => null),
     openLink: vi.fn(async () => {}),
     securitySheet: {

@@ -3,7 +3,6 @@ import path from 'node:path'
 
 import * as oidc from 'openid-client'
 
-import type { AgentProfileRequest, AgentProfileResult } from '../../shared/agent-profile-management'
 import type {
   MatrixAgentRoutine,
   MatrixAgentRoutineMutation,
@@ -145,7 +144,6 @@ import {
   requestMatrixAgentPet,
   requestMatrixAgentPetCatalog,
   requestMatrixAgentPetVisit,
-  requestMatrixAgentProfiles,
   retireMatrixAgent,
   writeMatrixAgentAvatar,
   writeMatrixAgentDefinition,
@@ -5340,21 +5338,6 @@ export class MatrixAccount {
       originPrincipal,
       targetPrincipal,
       avatar,
-      signal
-    )
-  }
-
-  /** Live server-authorized profile management for a Hermes turn. */
-  async agentProfiles(
-    originPrincipal: string,
-    input: Exclude<AgentProfileRequest, { operation: 'avatar' }>,
-    signal: AbortSignal
-  ): Promise<AgentProfileResult> {
-    return requestMatrixAgentProfiles(
-      this.config.domain!.resource,
-      await this.agentGrant(),
-      originPrincipal,
-      input,
       signal
     )
   }

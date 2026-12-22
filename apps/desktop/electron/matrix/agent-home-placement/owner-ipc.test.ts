@@ -105,7 +105,6 @@ function harness(over: Partial<AgentHomeOwnerIpcDeps> = {}) {
     cloudOffers: () => undefined,
     loadCloudOffers: vi.fn(async () => undefined),
     cloudChoiceRevision: async () => undefined,
-    prepare: vi.fn(async () => ({ ok: true as const, connections: 1 })),
     retained,
     now: () => T0,
     ...over
@@ -115,18 +114,24 @@ function harness(over: Partial<AgentHomeOwnerIpcDeps> = {}) {
 }
 
 const forced = () => readPackV25Json<AgentHomeOwnerMovePreflightV25>('fixtures/owner.move.preflight.unreachable-forced.json')
-const ordinary = () => readPackV25Json<AgentHomeOwnerMovePreflightV25>('fixtures/owner.move.preflight.actual-losses.json')
+const ordinary = () => readPackV25Json<AgentHomeOwnerMovePreflightV25>('fixtures/owner.move.preflight.mac-to-cloud-losses.json')
+
+const cloudPick = (model = 'nguyet-thuc') => ({
+  connectionRef: 'conn_atummanaged000001',
+  model,
+  effort: 'medium'
+})
 
 describe('reviewing a move', () => {
   it('shows the checkpoint and asks for the owner\'s acceptance when the review disclosed the loss', async () => {
     const h = harness()
     h.owner.preflight.mockResolvedValue({ ok: true, preflight: forced() })
 
-    const result = await h.run({ action: 'preflight', target: MINI, model: pick() })
+    const result = await h.run({ action: 'preflight', target: 'cloud', model: cloudPick() })
 
     expect(result).toMatchObject({
       ok: true,
-      target: MINI,
+      target: 'cloud',
       checkpointLossRequired: true,
       lastCheckpointAtPlatform: 1_799_998_200_000,
       featureLosses: expect.arrayContaining(['changes_since_last_checkpoint_lost'])
@@ -139,49 +144,58 @@ describe('reviewing a move', () => {
     const h = harness()
     h.owner.preflight.mockResolvedValue({ ok: true, preflight: ordinary() })
 
-    const result = await h.run({ action: 'preflight', target: MINI, model: pick() })
+    const result = await h.run({ action: 'preflight', target: 'cloud', model: cloudPick() })
 
-    expect(result).toMatchObject({ ok: true, checkpointLossRequired: false, featureLosses: ['cloud_browser_session'] })
+    expect(result).toMatchObject({
+      ok: true, target: 'cloud', checkpointLossRequired: false,
+      featureLosses: ['local_browser_sessions_unavailable', 'local_files_unavailable', 'local_tools_unavailable', 'model_source_changes_to_atum']
+    })
+  })
+
+  it('never presents or retains a Mac-bound review as a cloud move', async () => {
+    const h = harness()
+    const preflight = readPackV25Json<AgentHomeOwnerMovePreflightV25>('fixtures/owner.move.preflight.actual-losses.json')
+    h.owner.preflight.mockResolvedValue({ ok: true, preflight })
+
+    await expect(h.run({ action: 'preflight', target: 'cloud', model: cloudPick() })).rejects.toThrow('matrix_command_invalid')
+    expect(h.retained.size).toBe(0)
+    await expect(h.run({ action: 'move', preflightId: preflight.common.preflightId })).resolves.toEqual({ ok: false, reason: 'preflight_required' })
+    expect(h.owner.move).not.toHaveBeenCalled()
   })
 
   it('says why the platform refused the review, in the platform\'s closed word', async () => {
     const h = harness()
     h.owner.preflight.mockResolvedValue({ ok: false, reason: 'catalog_stale' })
 
-    await expect(h.run({ action: 'preflight', target: MINI, model: pick() })).resolves.toEqual({ ok: false, reason: 'catalog_stale' })
+    await expect(h.run({ action: 'preflight', target: 'cloud', model: cloudPick() })).resolves.toEqual({ ok: false, reason: 'catalog_stale' })
     expect(h.retained.size).toBe(0)
   })
 
   it('refuses a pick that is not on offer, before anything is asked of the platform', async () => {
     const h = harness()
 
-    await expect(h.run({ action: 'preflight', target: MINI, model: pick({ model: 'gpt-9' }) })).resolves.toEqual({
+    await expect(h.run({ action: 'preflight', target: 'cloud', model: cloudPick('gpt-9') })).resolves.toEqual({
       ok: false,
       reason: 'connection_unavailable'
     })
     expect(h.owner.preflight).not.toHaveBeenCalled()
   })
-})
 
-describe('a Mac that is not set up for the assistant', () => {
-  it('is said as such, in this client\'s word, when the platform finds no active executor there', async () => {
+  it('deterministically rejects Mac-target preflight and retired prepare requests under cloud-only policy', async () => {
     const h = harness()
-    h.owner.preflight.mockResolvedValue({ ok: false, reason: 'target_unavailable' })
 
-    await expect(h.run({ action: 'preflight', target: MINI, model: pick() })).resolves.toEqual({
-      ok: false,
-      reason: 'target_not_prepared'
-    })
+    await expect(h.run({ action: 'preflight', target: MINI, model: pick() })).rejects.toThrow('matrix_command_invalid')
+    await expect(h.run({ action: 'prepare' })).rejects.toThrow('matrix_command_invalid')
+    expect(h.owner.preflight).not.toHaveBeenCalled()
+    expect(h.retained.size).toBe(0)
   })
 
-  it('leaves every other word, and the cloud\'s own, as the platform said it', async () => {
+  it('preserves cloud platform refusal reasons verbatim', async () => {
     const h = harness({ cloudOffers: () => [{ alias: 'nguyet-thuc', efforts: ['medium'], eligible: true }] })
-    h.owner.preflight.mockResolvedValue({ ok: false, reason: 'catalog_stale' })
-    await expect(h.run({ action: 'preflight', target: MINI, model: pick() })).resolves.toEqual({ ok: false, reason: 'catalog_stale' })
-
     h.owner.preflight.mockResolvedValue({ ok: false, reason: 'target_unavailable' })
+
     await expect(
-      h.run({ action: 'preflight', target: 'cloud', model: { connectionRef: 'conn_atummanaged000001', model: 'nguyet-thuc', effort: 'medium' } })
+      h.run({ action: 'preflight', target: 'cloud', model: cloudPick('nguyet-thuc') })
     ).resolves.toEqual({ ok: false, reason: 'target_unavailable' })
   })
 })
@@ -189,7 +203,7 @@ describe('a Mac that is not set up for the assistant', () => {
 describe('moving', () => {
   async function reviewed(h: ReturnType<typeof harness>, preflight: AgentHomeOwnerMovePreflightV25) {
     h.owner.preflight.mockResolvedValue({ ok: true, preflight })
-    const view = (await h.run({ action: 'preflight', target: MINI, model: pick() })) as { preflightId: string }
+    const view = (await h.run({ action: 'preflight', target: 'cloud', model: cloudPick() })) as { preflightId: string }
 
     return view.preflightId
   }
@@ -291,30 +305,6 @@ describe('cancelling', () => {
 
     await expect(h.run({ action: 'cancel' })).resolves.toEqual({ ok: true })
   })
-})
-
-describe('setting this Mac up for the assistant', () => {
-  it('asks main to set this Mac up, looks at the agent again, and is simply ok when it worked', async () => {
-    const h = harness()
-
-    await expect(h.run({ action: 'prepare' })).resolves.toEqual({ ok: true })
-
-    expect(h.deps.prepare).toHaveBeenCalledWith(AGENT, expect.any(AbortSignal))
-    // Nothing is moved, reviewed or retained by it: only a fresh look.
-    expect(h.calls).toEqual([`kick:${AGENT}`, 'publish'])
-    expect(h.owner.preflight).not.toHaveBeenCalled()
-    expect(h.owner.move).not.toHaveBeenCalled()
-    expect(h.retained.size).toBe(0)
-  })
-
-  it.each(['unavailable', 'setup_busy', 'not_ready', 'another_move_in_progress', 'target_not_prepared'] as const)(
-    'says why in a closed word when it could not (%s)',
-    async reason => {
-      const h = harness({ prepare: vi.fn(async () => ({ ok: false as const, reason })) })
-
-      await expect(h.run({ action: 'prepare' })).resolves.toEqual({ ok: false, reason })
-    }
-  )
 })
 
 describe('reading and changing the model', () => {

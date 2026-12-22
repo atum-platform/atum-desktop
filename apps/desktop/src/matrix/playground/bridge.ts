@@ -693,11 +693,6 @@ export function playgroundBridge(store: PlaygroundStore): MatrixUiBridge {
 
       return { sessionCleanup: 'complete' as const }
     },
-    listenHermes: noop,
-    setContinuousListening: noop,
-    stopListeningHermes: noop,
-    respondHermes: noop,
-    configureHermes: async () => ({ state: 'ready' as const }),
     // Back to Atum's AI, as main does: the default assistant drops its own connection.
     useAtumModel: async () => {
       store.emit({
@@ -709,44 +704,6 @@ export function playgroundBridge(store: PlaygroundStore): MatrixUiBridge {
       })
 
       return { state: 'ready' as const }
-    },
-    modelCatalog: async roomId => playgroundModelCatalog(store.current, roomId),
-    selectModelRoute: async (roomId, routeId, target) => {
-      const catalog = playgroundModelCatalog(store.current, roomId)
-      const route = catalog.routes.find(each => each.id === routeId && each.ready && each.target === target)
-      // An account-plan model (`?subscriptions=`) answers through the same switch in main.
-      const [planProvider, planModel] = routeId.split(':')
-
-      const plan =
-        !route && (planProvider === 'openai-codex' || planProvider === 'opencode-go') && planModel && target === 'agent_default'
-          ? { provider: planProvider, model: planModel, name: planModel, efforts: [] }
-          : undefined
-
-      if (!plan && (!route || route.destination !== 'this_mac')) {
-        throw new Error('matrix_connected_model_unavailable')
-      }
-
-      const chosen = plan ?? route!
-
-      const localModel = {
-        provider: chosen.provider,
-        model: chosen.model,
-        capability: { id: chosen.model, displayName: chosen.name, efforts: chosen.efforts }
-      }
-
-      const room = store.current.rooms.find(each => each.id === roomId)
-      const agent = store.current.agents?.find(each => each.principal === room?.agentPrincipal)
-
-      store.emit({
-        ...store.current,
-        // A plan model answers as the default assistant's own connection, as main switches it.
-        ...(!agent || agent.isDefault ? { localModel, ...(plan ? { atumModel: false, ownModel: true } : {}) } : {}),
-        agents: store.current.agents?.map(each =>
-          each.principal === room?.agentPrincipal ? { ...each, localModel } : each
-        )
-      })
-
-      return { status: 'applied' as const, current: routeId }
     },
     command: async command => {
       if (command.kind === 'displayPreference' && store.current.displayPreferences) {
