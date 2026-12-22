@@ -3,12 +3,12 @@ import { matrixGroupMode } from '../../../shared/matrix-group-room'
 import { effectiveMode, isGroupFresh, verifyChain } from '../../../shared/room-participation'
 import { CHAIN_ORIGIN_AGE_MS } from '../../../shared/room-participation/limits'
 import type { GroupParticipation } from '../../../shared/room-participation/runtime'
-import type { ChainEvent, ChainStamp } from '../../../shared/room-participation/types'
+import type { ChainEvent } from '../../../shared/room-participation/types'
 
 import { groupBudget } from './budget'
 import type { GroupFloorSnapshot } from './floor'
 
-export function groupChainEvent(message: MatrixInvocationMessage): ChainEvent {
+function groupChainEvent(message: MatrixInvocationMessage): ChainEvent {
   return {
     roomId: message.roomId,
     eventId: message.eventId,
@@ -138,27 +138,4 @@ export async function prepareGroupChain(
   await validate()
 
   return { state: 'ready' as const, position: 0, finish: validate }
-}
-
-export function groupChainSender(
-  message: MatrixInvocationMessage,
-  input: {
-    ownerId: string
-    agentId: string
-    mode: string
-    ownAgentIds?: readonly string[]
-    chain?: ChainStamp
-  }
-) {
-  return (
-    input.mode === 'meeting' &&
-    Boolean(input.chain) &&
-    message.sender !== input.ownerId &&
-    message.sender !== input.agentId &&
-    Boolean(input.ownAgentIds?.includes(message.sender)) &&
-    message.senderVerified === true &&
-    Boolean(message.senderDevice) &&
-    JSON.stringify(message.content.chain) === JSON.stringify(input.chain) &&
-    message.content.mentionedUserIds?.includes(input.agentId) === true
-  )
 }

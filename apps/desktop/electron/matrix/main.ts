@@ -30,27 +30,6 @@ import {
 } from 'electron'
 
 import {
-  type AgentSourceSweepSnapshot,
-  fitAgentSourceSweepSnapshot
-} from '../../../shared/src/agent-source-sweep'
-import {
-  fitFollowupSweepSnapshot,
-  fitWarmupNudgeSnapshot,
-  type FollowupSweepEvidenceInput,
-  type FollowupSweepEvidenceSnapshot,
-  followupSweepInsideNormalWindow,
-  followupSweepNeedsModel,
-  followupSweepNeedsSuggestion,
-  followupSweepPrompt,
-  type FollowupSweepPromptSnapshot,
-  followupSweepResultFingerprint,
-  followupSweepSuggestionHistory,
-  validateFollowupSweepResult,
-  validateFollowupSweepSuggestion,
-  validateWarmupNudgeResult,
-  warmupNudgePrompt
-} from '../../../shared/src/followup-sweep'
-import {
   CONVERSATION_PLAIN_FLOOR,
   firstRunConversationRoom,
   requireAssistantConversation,
@@ -58,11 +37,6 @@ import {
 } from '../../shared/agent-conversation'
 import { AGENT_ONE_CONVERSATION } from '../../shared/agent-conversation/enabled'
 import type { ConversationCandidateRead, MatrixConversationView } from '../../shared/agent-conversation/view'
-import type {
-  AgentProfileDetail,
-  AgentProfileRequest,
-  AgentProfileResult
-} from '../../shared/agent-profile-management'
 import { appBotGuestReady, parseAppBotStatus } from '../../shared/app-bot-status'
 import {
   APP_BOT_CONSENT_LOCALES,
@@ -101,11 +75,9 @@ import {
   type MatrixCommand,
   type MatrixDevicePresence,
   type MatrixEnrollment,
-  type MatrixGroupRoomRead,
   type MatrixIdentity,
   type MatrixMessage,
   type MatrixNewSignIn,
-  type MatrixOriginAssertion,
   type MatrixOwnerReaderStatus,
   type MatrixReadiness,
   type MatrixSdkCommand,
@@ -129,7 +101,6 @@ import type { MatrixCompanyFileRef, MatrixCompanyFileRefV2 } from '../../shared/
 import { isTrustedPayOSUrl } from '../../shared/matrix-company-funding'
 import type { CompanyConversationDirectory15Response } from '../../shared/matrix-company-team-space'
 import { matrixComputerUseGrantConfirmationCopy } from '../../shared/matrix-computer-use-grant-copy'
-import { MATRIX_CONTINUITY, type MatrixContinuityRead, type MatrixContinuityTarget } from '../../shared/matrix-continuity'
 import { matrixCuratorConfirmation } from '../../shared/matrix-curator-copy'
 import { matrixDebugConfirmationCopy } from '../../shared/matrix-debug-share-copy'
 import { MATRIX_DESKTOP_SERVICES } from '../../shared/matrix-desktop-services'
@@ -162,11 +133,7 @@ import {
   MATRIX_DEFAULT_MODEL,
   type MatrixConnectedModel,
   matrixConnectedModelEfforts,
-  type MatrixEffort,
-  type MatrixModelId,
   type MatrixModelRoute,
-  matrixTurnEffort,
-  matrixTurnModel,
   parseMatrixConnectedModel,
   parseMatrixModelRouteId
 } from '../../shared/matrix-models'
@@ -191,7 +158,6 @@ import {
   type MatrixPetView
 } from '../../shared/matrix-pet'
 import { MATRIX_PET_DISPLAY_ACTION } from '../../shared/matrix-pet-display'
-import { MATRIX_PET_INTENT_PLAYBACK } from '../../shared/matrix-pet-intent'
 import { type MatrixProfileMetadata, matrixProfileMxc, matrixProfilePhoto } from '../../shared/matrix-profile'
 import type {
   MatrixProviderConfirmation,
@@ -222,7 +188,6 @@ import {
 } from '../../shared/matrix-snapshot-lanes'
 import { MATRIX_CHATGPT_SIGN_IN_URL, parseMatrixSubscriptionProvider } from '../../shared/matrix-subscriptions'
 import { matrixToolSettingsConfirmationCopy } from '../../shared/matrix-tool-settings-copy'
-import { matrixTurnContent } from '../../shared/matrix-turn'
 import { MATRIX_VOICE_IPC, MATRIX_VOICE_MAX_RECORDING_SECONDS } from '../../shared/matrix-voice'
 import { matrixVoiceSettingsConfirmationCopy } from '../../shared/matrix-voice-settings-copy'
 import { MATRIX_WINDOW_CHANNELS } from '../../shared/matrix-window'
@@ -306,10 +271,6 @@ import {
 } from './account-subscriptions'
 import { MatrixAgentActionsLog } from './agent-actions-log'
 import { MatrixAgentAvatarProjection } from './agent-avatar'
-import {
-  type MatrixAgentChatsBinding,
-  requestBoundMatrixAgentChats
-} from './agent-chats'
 import { registerMatrixAgentComputerIpc } from './agent-computer'
 import { MatrixAgentContent } from './agent-content'
 import {
@@ -320,9 +281,7 @@ import {
 import { markMatrixAgentHosted, matrixAgentHosted, matrixRuntimeHome, reconcileMatrixAgentHome } from './agent-home'
 import { type AgentHomeApp, createAgentHomeApp } from './agent-home-placement/app'
 import { agentAtRest, agentHoldWrites } from './agent-home-placement/at-rest'
-import type { HomeSignedAction, PublicationEnvelope } from './agent-home-placement/contract'
 import { type AgentHomeOwnerMovePreflightV25, placementConnectionSignedBytes } from './agent-home-placement/contract-v25'
-import { fenceFromLease, withOperation } from './agent-home-placement/fence'
 import { handleAgentHomeOwnerRequest } from './agent-home-placement/owner-ipc'
 import type { MacAgentHandle } from './agent-home-placement/runtime-adapter'
 import { waitForAgentSetup } from './agent-home-placement/setup-wait'
@@ -352,7 +311,6 @@ import {
   requestNativeAgentRoutines
 } from './agent-routines'
 import {
-  matrixAgentHomeRoom,
   matrixDefaultAgent,
   matrixDefaultRuntime,
   matrixRetiredRootCustody,
@@ -376,7 +334,6 @@ import {
   MatrixAgentSourceSettings,
   registerMatrixAgentSourcesIpc
 } from './agent-source-settings'
-import { MatrixAgentTaskControls } from './agent-task-controls'
 import { backgroundAgentTrust, prepareMatrixAgentTrust, resumeAfterAgentTrust } from './agent-trust'
 import { openAppAuthSheet } from './app-auth-sheet'
 import { appBotPinRequired, appBotSendAuthorized } from './app-bots/authority'
@@ -415,7 +372,6 @@ import {
   assistantInviteAdoptionEnabled,
   assistantInviteCoexistences,
   assistantRoomInvalidated,
-  MatrixInvocationFlights,
   projectAssistantRooms
 } from './assistant-policy'
 import { sendAssistantMessage } from './assistant-send'
@@ -425,48 +381,6 @@ import {
   matrixLocalExecutorRequired
 } from './assistant-setup'
 import { matrixPrimarySoulFallback } from './atum-soul'
-import {
-  AGENT_SWEEP_PROFILE,
-  AGENT_SWEEP_PROFILE_V2,
-  AGENT_SWEEP_PROFILE_V11,
-  type BackgroundSweepCandidate,
-  backgroundSweepOwnerEvent,
-  MatrixBackgroundSweeps
-} from './background-sweep'
-import {
-  backgroundSweepCalendarEvidence,
-  backgroundSweepChatEvidence,
-  backgroundSweepConversationEvidence,
-  backgroundSweepDriveEvidence,
-  backgroundSweepMacFileEvidence,
-  backgroundSweepMailEvidence,
-  backgroundSweepMemoryEvidence,
-  selectBackgroundSweepChats,
-  selectBackgroundSweepMail,
-  sweepCarryKey,
-  sweepHash,
-  sweepWatermark,
-  sweepWatermarkAt,
-  sweepWatermarkCarry,
-  sweepWatermarkDigest
-} from './background-sweep-evidence'
-import { recentMacFileNames } from './background-sweep-files'
-import {
-  MatrixBackgroundSweepModelCalls
-} from './background-sweep-model'
-import {
-  MATRIX_BACKGROUND_SWEEP_SIGNATURE_ACTION,
-  ShellBackgroundSweepPlatform
-} from './background-sweep-platform'
-import { MatrixBackgroundSweepPublication } from './background-sweep-publication'
-import {
-  type BackgroundSweepSourceRead,
-  BackgroundSweepSourceRegistry,
-  collectBackgroundSweepSources,
-  collectLegacyBackgroundSweepSources,
-  NATIVE_AGENT_SOURCE_OPERATIONS
-} from './background-sweep-sources'
-import { MatrixBackgroundSweepSuggestions } from './background-sweep-suggestions'
 import { MatrixBackgroundVerifications, MatrixLaunchSummary } from './background-verification'
 import { appBotPhotoForRenderer } from './bot-api-media'
 import { createBrowserImport } from './browser-import/compose'
@@ -544,7 +458,6 @@ import {
   parseMatrixConnectedModelRequest,
   selectMatrixModelRoute
 } from './connected-models'
-import { readContinuityResult } from './continuity'
 import {
   conversationBackgroundAction,
   ConversationRequestActivity,
@@ -685,7 +598,7 @@ import {
   matrixGoogleFenceSenderRefused
 } from './google-fence'
 import { MatrixGoogleFenceLog } from './google-fence-log'
-import { matrixGoogleToolResult, MatrixGoogleTools, matrixGoogleUtilityInput } from './google-tools'
+import { MatrixGoogleTools } from './google-tools'
 import { matrixGoogleWriteCopy } from './google-write-copy'
 import { requireGroupPolicyRead } from './groups/policy-read'
 import { migrateMatrixCodexAccounts } from './hermes-codex-migration'
@@ -748,7 +661,6 @@ import {
   MacSourcesConsentStore,
   MacSourcesService,
   probeFullDiskAccess,
-  registerMatrixMacSourcesIpc,
   writeMacSourcesPolicy
 } from './mac-sources'
 import { MacSourceReadiness, nativeMacSourceStatus } from './mac-sources/readiness'
@@ -872,7 +784,7 @@ import {
   readMatrixBundledPet,
   readMatrixPersonalPet
 } from './pet-assets'
-import { MatrixPetChatError, parsePetChatHistoryIpcInput, parsePetChatIpcInput } from './pet-chat-client'
+import { MatrixPetChatError } from './pet-chat-client'
 import { MatrixPetDiagnosticLog } from './pet-diagnostic-log'
 import {
   matrixPetHatchScale,
@@ -885,7 +797,6 @@ import {
   matrixPetHatchTarget as resolvePetHatchTarget,
   matrixPetRecoveryTarget as resolvePetRecoveryTarget
 } from './pet-hatch-target'
-import { readMatrixPetIntentSurface } from './pet-intent-surface'
 import { MatrixPetDisplay } from './pet-overlay-preferences'
 import { MatrixPetOverlayService } from './pet-overlay-service'
 import { MatrixPetReadLog, matrixPetReadOutcome } from './pet-read-log'
@@ -2200,9 +2111,6 @@ let hiddenAssistantSelectionMove: string | undefined
 let googleConnections: MatrixGoogleConnections | undefined
 /** The default assistant's local Google broker (google-tools.ts), governed by main-google.ts. */
 let googleTools: MatrixGoogleTools | undefined
-/** What the default assistant's running Hermes was launched with; compared with what the
- * Google policy wants now, to restart it when idle (google-tools only at launch: prompt caching). */
-const googleLaunched = new Map<string, { tools: boolean; fence: boolean }>()
 
 const googleAssistant = new MatrixGoogleAssistant({
   store: () => outcomeStore,
@@ -2381,16 +2289,10 @@ let petOverlays: MatrixPetOverlayService | undefined
 const readBundledPet = cachedBundledPetReader(readMatrixBundledPet)
 let personalPetCache: MatrixPersonalPetCache | undefined
 let wallet: MatrixWalletController | undefined
-/** The default assistant's check-ins (check-ins.ts), and its live backend for the job. */
-let checkInGateway: MatrixHermesConnection['gateway'] | undefined
-let backgroundSweeps: MatrixBackgroundSweeps | undefined
 let sourceGateSync: MatrixAccountSourceGates | undefined
 // Coordinator-only activation after CX + U1 + X1; presentation alone never enables reads.
 const REMOTE_MAC_SOURCE_READS_ENABLED = false
 const sourceReadiness = new MacSourceReadiness()
-const backgroundSweepModelCalls = new MatrixBackgroundSweepModelCalls()
-let backgroundSweepPublications: MatrixBackgroundSweepPublication | undefined
-let backgroundSweepSuggestionStore: MatrixBackgroundSweepSuggestions | undefined
 let companyStore: MatrixCompanyStoreBridgeController | undefined
 let store: MatrixStoreController | undefined
 let checkout: MatrixCheckoutController | undefined
@@ -3367,21 +3269,6 @@ function refreshAgentHomeNames(): Promise<void> {
   )
 }
 
-/** The placement model governs this agent (atum.agent-home/2.1): its results reach a room only through the
- * platform's outbox and its turns are on the platform's ledger. An agent it has not taken over is unchanged. */
-function isMigratedAgent(agentRuntime: MatrixAgentRuntime | undefined): boolean {
-  const principal = cloudPrincipal(agentRuntime)
-
-  return Boolean(principal && agentHome?.isMigrated(principal))
-}
-
-/** The platform's outbox sent this invocation's result: its ledger recorded the event, so nothing is acknowledged. */
-function outboxedResult(agentRuntime: MatrixAgentRuntime, invocationId: string): boolean {
-  const principal = cloudPrincipal(agentRuntime)
-
-  return Boolean(principal && agentHome?.outboxed(principal, invocationId))
-}
-
 /** Where the agent lives and a move in plain steps, for its settings; absent while the platform has no placement for it. */
 function agentHomeView(principal: string): MatrixAgentHomeView | undefined {
   const view = agentHome?.service.view(principal)
@@ -3902,8 +3789,6 @@ async function applyPlacementConnectionChoice(
 
 const executionPolicyLocalStates = new Map<string, boolean>()
 const executionPolicyReenrollments = new Map<string, number>()
-const executionPolicyRuntimeRestarts = new Set<string>()
-const executionPolicyRuntimeRestarting = new Set<string>()
 let executionPolicyReconcileScheduled = false
 
 
@@ -3950,8 +3835,6 @@ function scheduleExecutionPolicyReconcile(): void {
               executionPolicyReenrollments.delete(principal)
             }
           })
-        } else if (executionPolicyRuntimeRestarts.has(principal)) {
-          executionPolicyRuntimeRestarts.delete(principal)
         } else if (matrixExecutionPolicyStartsLocalReadiness(previous, local)) {
           agent.readiness?.start()
         }
@@ -3999,7 +3882,6 @@ function applyAnswering(roster: MatrixAgentDefinitionRecord[]): void {
     cloudAgents.delete(principal)
     executionPolicyLocalStates.delete(principal)
     executionPolicyReenrollments.delete(principal)
-    executionPolicyRuntimeRestarts.delete(principal)
 
     const agentRuntime = allAgents().find(each => cloudPrincipal(each) === principal)
 
@@ -4053,34 +3935,6 @@ function applyAnswering(roster: MatrixAgentDefinitionRecord[]): void {
       .catch(() => console.warn('[Device] device service not started'))
   }
 
-}
-
-/** A cloud question's origin assertion while this Mac is already enrolled for the device service.
- * A Mac that is not enrolled sends the question without one: sign-in must not ask for Touch ID,
- * and a Mac action that needs the device service asks when it is actually requested. */
-async function cloudOrigin(
-  command: Extract<MatrixSdkCommand, { kind: 'sendTurn' }>,
-  agentRuntime: MatrixAgentRuntime
-): Promise<MatrixOriginAssertion | undefined> {
-  const agentUserId = agentRuntime.userId
-
-  if (!deviceIdentity || !agentUserId) {
-    return undefined
-  }
-
-  const content = matrixTurnContent({
-    body: command.body,
-    turnId: command.turnId,
-    ...(command.handoff ? { handoff: true as const } : {}),
-    ...(command.replyTo ? { replyTo: command.replyTo } : {})
-  })
-
-  const origin = await deviceIdentity.originFor(
-    { transactionId: command.transactionId, roomId: command.roomId, agentUserId, content },
-    { enroll: false }
-  )
-
-  return origin ?? undefined
 }
 
 /** Moves one agent to the cloud from this Mac, with the owner's confirmation (migration.ts). */
@@ -4592,62 +4446,6 @@ async function resolvePetOwnerPrincipal(scope: string): Promise<string | undefin
   await petOwnerReading
 
   return petOwner?.scope === scope ? petOwner.principal : undefined
-}
-
-async function privatePetIntentSurface(
-  agentRuntime: MatrixAgentRuntime,
-  roomId: string,
-  humanHost: Host,
-  agentHost: Host,
-  signal: AbortSignal,
-  excluded = false
-): Promise<boolean> {
-  if (!MATRIX_PET_INTENT_PLAYBACK || excluded) {
-    return false
-  }
-
-  await requireAssistantRoom(roomId, humanHost, agentHost)
-  signal.throwIfAborted()
-  const scope = petScopeToken()
-  const enrolled = enrollmentOf(agentRuntime).identity
-
-  if (
-    !scope ||
-    !pets ||
-    !enrolled ||
-    !agentRuntime.assistantId ||
-    enrolled.agentPrincipal !== agentRuntime.agentPrincipal
-  ) {
-    return false
-  }
-
-  const current = () =>
-    !signal.aborted &&
-    !closing &&
-    state.state === 'ready' &&
-    petScopeToken() === scope &&
-    hosts.get('human') === humanHost &&
-    hosts.get(agentRuntime.role) === agentHost &&
-    !agentRuntime.closed &&
-    enrollmentOf(agentRuntime).identity?.executorId === enrolled.executorId
-
-  const petSurface = await readMatrixPetIntentSurface({
-    owner: enrolled.principal,
-    target: { scope, agent: enrolled.agentPrincipal },
-    privateRoom: true,
-    current,
-    read: target => pets.read(target)
-  })
-
-  signal.throwIfAborted()
-
-  if (!current()) {
-    throw new Error('matrix_agent_unavailable')
-  }
-
-  await requireAssistantRoom(roomId, humanHost, agentHost)
-
-  return petSurface
 }
 
 const MATRIX_PET_HATCH_PROGRESS = 'matrix:pet:hatch-progress'
@@ -5165,23 +4963,11 @@ function readinessOf(agentRuntime: MatrixAgentRuntime) {
 /** The person's other agents on this Mac, by agent principal, each with its own runtime
  * ( §2.1). The default agent is never in it. */
 const agents = new Map<string, MatrixAgentRuntime>()
-const agentTaskControls = new WeakMap<MatrixAgentRuntime, MatrixAgentTaskControls>()
 
 const agentAvatars = new MatrixAgentAvatarProjection<MatrixAgentRuntime>({
   allowLocal: !app.isPackaged,
   changed: () => publish(state)
 })
-
-function controlsForAgentTask(agentRuntime: MatrixAgentRuntime): MatrixAgentTaskControls {
-  let controls = agentTaskControls.get(agentRuntime)
-
-  if (!controls) {
-    controls = new MatrixAgentTaskControls(agentRuntime.store)
-    agentTaskControls.set(agentRuntime, controls)
-  }
-
-  return controls
-}
 
 /** Every agent runtime, the default first. */
 function allAgents(): MatrixAgentRuntime[] {
@@ -5681,39 +5467,6 @@ function rememberOwnModel(
   }
 }
 
-/** The owner's model for a conversation (its private room account data), else the default. */
-function roomModel(roomId: string, agentRuntime: MatrixAgentRuntime): MatrixModelId {
-  requireMatrixSessionChoice(
-    state.rooms.find(room => room.id === roomId),
-    agentRuntime.agentPrincipal ?? enrollmentOf(agentRuntime).identity?.agentPrincipal
-  )
-
-  return matrixTurnModel(state.rooms, roomId)
-}
-
-/** The owner's thinking level for a conversation, if they chose one. */
-function roomEffort(roomId: string, agentRuntime: MatrixAgentRuntime): MatrixEffort | undefined {
-  requireMatrixSessionChoice(
-    state.rooms.find(room => room.id === roomId),
-    agentRuntime.agentPrincipal ?? enrollmentOf(agentRuntime).identity?.agentPrincipal
-  )
-
-  return matrixTurnEffort(state.rooms, roomId)
-}
-
-/**
- * The model this agent's profile answers with now, which a resumed conversation is switched
- * to at its next turn (hermes-turn.ts, `matrixSessionModelSwitch`). Unknown own models are
- * left alone: a guess could switch a conversation to the wrong model.
- */
-function sessionModelOf(agentRuntime: MatrixAgentRuntime): MatrixConnectedModel | undefined {
-  if (agentRuntime.ownModel) {
-    return agentRuntime.connectedModel
-  }
-
-  return managedModel ? { provider: MATRIX_ATUM_PROVIDER, model: MATRIX_DEFAULT_MODEL } : undefined
-}
-
 let managedModel: MatrixManagedModel | undefined
 let assistantSetupState: MatrixSnapshot['assistantSetup']
 // What the window waits on at launch (see MatrixStartupScreen). Set before the SDK
@@ -5744,8 +5497,6 @@ let domainOperation = false
  * sign out meanwhile (the SDK drops a stale selection, and its stop ends the wait). One open per app at
  * a time; an entry for a host that has since been replaced does not hold the app. */
 const openingAppChats = new Map<string, Host>()
-// The messages being run in place right now (invokeHermes): one run per message at a time.
-const explicitInvocations = new MatrixInvocationFlights()
 let closing = false
 // The stamped build (a commit), or 'development'; set once at start.
 let buildRevision = 'development'
@@ -6574,8 +6325,6 @@ interface MatrixKeepAwakePreference {
 
 let keepAwakePreference: MatrixKeepAwakePreference = { on: true, noticeShown: true }
 let keepAwakeRegistered = false
-let keepAwakeConnection: ReturnType<MacDeviceIdentity['connection']> = null
-let stopWatchingKeepAwakeConnection: (() => void) | undefined
 
 const keepAwakeNotice: Record<DesktopLocale, string> = {
   en: 'Atum now keeps this Mac awake so your assistants can keep working while you are away. You can turn this off in Settings.',
@@ -7032,10 +6781,6 @@ function publish(next: MatrixSnapshot) {
     placedAgents.reset()
     executionPolicyLocalStates.clear()
     executionPolicyReenrollments.clear()
-    executionPolicyRuntimeRestarts.clear()
-    executionPolicyRuntimeRestarting.clear()
-
-
   }
 
   if (effectPlan.refreshAccount && store && pets) {
@@ -7378,10 +7123,6 @@ function publish(next: MatrixSnapshot) {
     companyFundingEnabled: Boolean(config.companyFunding && config.companyWorkspace && config.domain),
     homeserver: config.server,
     readiness: next.identity ? primaryReadiness : undefined,
-    localTurns:
-      next.identity && projectedRoomId
-        ? undefined
-        : undefined,
     assistantPath: config.assistantPath ?? 'local',
     ...matrixAgentModelView({
       managedModel: Boolean(managedModel),
@@ -7393,13 +7134,10 @@ function publish(next: MatrixSnapshot) {
     assistantSetup: defaultAuthority.ok ? primarySetup : undefined,
     startup: defaultAuthority.ok && primary === defaultAgent && !primaryAnswersInCloud ? startupState : undefined,
     agentCleanupRequired,
-    hermesListening: undefined,
     hermesPromptNotice: primary?.promptNotice,
-    hermesPrompts: undefined,
     hermes: primaryHermes,
     agents: agentList,
     agentRoster: next.identity ? agentRosterReadiness : undefined,
-    agentTurns: undefined,
     agentCreation: next.identity ? agentCreation : undefined,
     googleAssistant: next.identity && next.state === 'ready' ? googleAssistant.view() : undefined,
     signInMethods: next.identity ? undefined : { email: emailSignIn.value() },
@@ -7718,17 +7456,8 @@ interface NativeConversation {
 }
 
 const conversations = new WeakMap<MatrixAgentRuntime, NativeConversation>()
-const conversationHomes = new WeakMap<MatrixAgentRuntime, { scope: string; main: string; revision: string }>()
+const conversationHomes = new WeakMap<MatrixAgentRuntime, { scope: string; main: string }>()
 const conversationPreviewAt = new WeakMap<MatrixAgentRuntime, number>()
-
-function conversationProjectionRevision(agent: MatrixAgentRuntime): string {
-  return JSON.stringify(
-    state.rooms
-      .filter(room => isAssistantRoom(room, state.identity?.userId, agent.userId))
-      .map(room => [room.id, room.conversationOwnerId, room.conversation])
-      .sort((a, b) => String(a[0]).localeCompare(String(b[0])))
-  )
-}
 
 function conversationJournalKey(agent: MatrixAgentRuntime): string | undefined {
   const ownerId = state.identity?.userId
@@ -8039,7 +7768,7 @@ function nativeConversation(agent: MatrixAgentRuntime): NativeConversation {
         await fence()
       }
 
-      conversationHomes.set(agent, { scope, main, revision: conversationProjectionRevision(agent) })
+      conversationHomes.set(agent, { scope, main })
 
       entry.convergedMain = main
     },
@@ -8724,38 +8453,6 @@ async function requireAssistantRoom(
       !pending(),
     pending
   )
-}
-
-/**
- * A group one of the owner's assistants answers in, re-read in full from the server through
- * the owner's SDK (readGroupRoom): who is in it now, from which the group's mode follows.
- */
-async function requireGroupRoom(roomId: string, humanHost: Host, agentHost: Host): Promise<MatrixGroupRoomRead> {
-  const read = (await humanHost.queue.command({
-    kind: 'readGroupRoom',
-    roomId,
-    ownerId: humanHost.identity.userId,
-    agentId: agentHost.identity.userId
-  })) as MatrixGroupRoomRead | null
-
-  if (
-    closing ||
-    state.state !== 'ready' ||
-    hosts.get('human') !== humanHost ||
-    !Array.from(hosts.values()).includes(agentHost) ||
-    !agentHost.ready ||
-    !Array.isArray(read?.members)
-  ) {
-    throw new Error('matrix_not_ready')
-  }
-
-  return read
-}
-
-/** Every one of the owner's own assistants (any Mac's), by Matrix user: a group of only them
- * and the owner is a private meeting (shared/matrix-group-room.ts). */
-function ownAgentUserIds(): string[] {
-  return allAgents().flatMap(each => (!each.closed && each.userId ? [each.userId] : []))
 }
 
 /**
@@ -10569,40 +10266,6 @@ function setUpAgent(agentRuntime: MatrixAgentRuntime): Promise<void> {
   return agentRuntime.setup
 }
 
-/** The person chose to answer this agent's typed messages on this Mac (Always answer here). */
-const MATRIX_ANSWER_HERE = 'matrix-agent-answer-here-v1'
-
-/**
- * Typed messages to this agent go to the Mac that answers it (option A, the agent's home
- * device): only for a named agent this Mac holds as a guest copy (installed from its
- * definition, not created or imported here), unless the person chose to answer here or
- * the build's configuration hasn't turned it on (`agentHandoff: true`; off by default since
- * 2026-10-04: agents sync to every Mac instead of living on one). The default agent (the
- * product default, wherever it is held) keeps today's path. Whether another Mac answers now
- * is the lease's (the caller's) to say.
- */
-function answersFromHome(agentRuntime: MatrixAgentRuntime): boolean {
-  // The default agent keeps today's path, in the root slot or in a named one.
-  if (
-    config.agentHandoff !== true ||
-    agentRuntime.principal === undefined ||
-    agentRuntime.closed ||
-    agentRuntime === productAgent()
-  ) {
-    return false
-  }
-
-  try {
-    if (agentRuntime.store.getItem(MATRIX_ANSWER_HERE) === '1') {
-      return false
-    }
-  } catch {
-    return false
-  }
-
-  return agentHostedHere(agentRuntime) === false
-}
-
 /** Whether this Mac is the agent's home (created or imported here, agent-home.ts): settled
  * once per executor with the agent's home, so a publish never reads the disk for it. */
 function agentHostedHere(agentRuntime: MatrixAgentRuntime): boolean | undefined {
@@ -10933,33 +10596,6 @@ function refreshAgentSouls(records: readonly { principal: string; id: string; de
   }
 }
 
-const SOUL_WRITEBACK_KEY = 'matrix-agent-soul-writeback-v1'
-
-interface MatrixSoulTurnStart {
-  home: string
-  raw: string
-  text: string
-  platformText: string
-  snapshot: MatrixAgentDefinitionSnapshot
-  assistantId: string
-  principal: string
-  executorId: string
-}
-
-function readSoulRaw(home: string): string | undefined {
-  try {
-    const value = readFileSync(path.join(home, 'SOUL.md'), 'utf8')
-
-    return Buffer.byteLength(value, 'utf8') <= 65_536 ? value : undefined
-  } catch {
-    return undefined
-  }
-}
-
-function soulPendingKey(executorId: string): string {
-  return `${SOUL_WRITEBACK_KEY}:${executorId}`
-}
-
 /** A rename or a persona made on another Mac shows here without a relaunch: the roster is
  * read again every quarter hour while signed in (a no-op read when nothing changed). */
 let rosterRefresh: ReturnType<typeof setInterval> | undefined
@@ -11111,100 +10747,6 @@ async function writeCanonicalAgentAvatar(
   return saved
 }
 
-/** Profile authorization lives on the platform. A fresh roster is used only to translate a
- * target principal into the existing assistant-id avatar route; it never grants the write. */
-async function requestCanonicalAgentProfile(
-  originPrincipal: string,
-  request: AgentProfileRequest,
-  signal: AbortSignal,
-  current: () => boolean
-): Promise<AgentProfileResult> {
-  signal.throwIfAborted()
-
-  if (!current()) {throw new Error('matrix_agent_profile_stale')}
-
-  if (request.operation !== 'avatar') {
-    return account.agentProfiles(originPrincipal, request, signal)
-  }
-
-  const targetPrincipal = request.target ?? originPrincipal
-  const roster = await account.agents(AbortSignal.any([signal, AbortSignal.timeout(15_000)]))
-  signal.throwIfAborted()
-
-  if (!current()) {throw new Error('matrix_agent_profile_stale')}
-  const target = roster.find(record => record.status === 'active' && record.principal === targetPrincipal)
-
-  if (!target) {return { error: 'missing' }}
-
-  await writeCanonicalAgentAvatar(originPrincipal, target, request.avatar, signal, current)
-
-  return account.agentProfiles(
-    originPrincipal,
-    { operation: 'read', ...(request.target === undefined ? {} : { target: request.target }) },
-    signal
-  )
-}
-
-/** Apply only the canonical profile returned by the server, then reconcile the full roster. */
-function applyCanonicalAgentProfile(profile: AgentProfileDetail) {
-  for (const runtime of allAgents()) {
-    if (runtime.closed || runtime.agentPrincipal !== profile.principal) {continue}
-    runtime.name = profile.displayName
-
-    if (runtime.assistantId) {agentAvatars.project(runtime, runtime.assistantId, profile.avatarUrl)}
-    refreshAgentSoul(runtime, profile.soul, profile.definitionRevision)
-  }
-
-  observeAssistantNames()
-  agentRoster.request()
-  publish(state)
-  void syncAgents()
-}
-
-/** The chat-view authority is the turn's enrolled host plus the signed-in account
- * generation. The tool payload names neither. Both are re-read after the native
- * owner-token route answers before its bytes may return to Hermes. */
-function requestAgentChats(
-  agentRuntime: MatrixAgentRuntime,
-  identity: NonNullable<MatrixEnrollment['identity']>,
-  owner: ReturnType<MatrixAccount['appScope']>,
-  payload: unknown,
-  signal: AbortSignal
-): Promise<string> {
-  if (!macSourcesConsentStore().read().teamSpaces) {
-    return Promise.resolve('{"error":"disabled"}')
-  }
-
-  if (!owner) {
-    return Promise.reject(new Error('matrix_agent_chats_unavailable'))
-  }
-
-  const binding: MatrixAgentChatsBinding = {
-    ...owner,
-    agentPrincipal: identity.agentPrincipal,
-    executorId: identity.executorId
-  }
-
-  return requestBoundMatrixAgentChats({
-    account,
-    binding,
-    payload,
-    signal,
-    current: () => {
-      const scope = account.appScope()
-      const enrolled = enrollmentOf(agentRuntime).identity
-
-      return !closing &&
-        !agentRuntime.closed &&
-        scope &&
-        enrolled?.agentPrincipal === binding.agentPrincipal &&
-        enrolled.executorId === binding.executorId
-        ? { ...scope, agentPrincipal: enrolled.agentPrincipal, executorId: enrolled.executorId }
-        : null
-    }
-  })
-}
-
 function localMacSourcesConsentScope() {
   const installation = new MacSourcesConsentStore(outcomeStore, () => null).installationId()
 
@@ -11255,35 +10797,6 @@ function macSourcesPolicyFile(): string {
 
 function macSourcesPolicyFileFor(accountKey: string): string {
   return path.join(app.getPath('userData'), 'source-policy', `${accountKey}.json`)
-}
-
-/** A launch always carries a fixed path; handlers fail closed if this refresh cannot land. */
-function prepareMacSourcesPolicy(): string {
-  const file = macSourcesPolicyFile()
-
-  try {
-    writeMacSourcesPolicy(file, macSourcesConsentStore().read())
-  } catch {
-    console.warn('[Matrix] source policy: could not refresh live policy')
-  }
-
-  try {
-    matrixFolderAccess().writePolicy()
-  } catch {
-    console.warn('[Matrix] source policy: could not refresh folder choices')
-
-    // Fail closed: without a current folder file the tools can't see a folder the owner closed,
-    // so this process gets no Mac folders at all until the next launch writes one.
-    try {
-      if (matrixFolderAccess().closedFolders().length > 0) {
-        writeMacSourcesPolicy(file, { ...macSourcesConsentStore().read(), folders: false })
-      }
-    } catch {
-      console.warn('[Matrix] source policy: could not close Mac folders')
-    }
-  }
-
-  return file
 }
 
 function commitMacSourceConsent(source: Parameters<MacSourcesConsentStore['set']>[0], enabled: boolean) {
@@ -11401,51 +10914,6 @@ function macSourcesService(): MacSourcesService {
   })
 }
 
-/** Mac-local only for this slice: bind the host read to the same account, agent and executor
- * before and after it awaits. Background sweeps will use the service's background posture
- * directly; a live chat/first-learning turn is foreground. */
-async function requestAgentMacSources(
-  agentRuntime: MatrixAgentRuntime,
-  identity: NonNullable<MatrixEnrollment['identity']>,
-  owner: ReturnType<MatrixAccount['appScope']>,
-  payload: unknown,
-  signal: AbortSignal
-): Promise<string> {
-  if (!owner) {
-    throw new Error('matrix_agent_mac_sources_unavailable')
-  }
-
-  const binding = {
-    ...owner,
-    agentPrincipal: identity.agentPrincipal,
-    executorId: identity.executorId
-  }
-
-  const current = () => {
-    signal.throwIfAborted()
-    const scope = account.appScope()
-    const enrolled = enrollmentOf(agentRuntime).identity
-
-    if (
-      closing ||
-      agentRuntime.closed ||
-      !scope ||
-      scope.accountKey !== binding.accountKey ||
-      scope.generation !== binding.generation ||
-      enrolled?.agentPrincipal !== binding.agentPrincipal ||
-      enrolled.executorId !== binding.executorId
-    ) {
-      throw new Error('matrix_agent_mac_sources_stale')
-    }
-  }
-
-  current()
-  const answer = await macSourcesService().request(payload, { background: false, mayPrompt: true }, signal)
-  current()
-
-  return answer
-}
-
 /** The same exact account, runtime and enrolled home for starting and displaying a check. */
 function agentContentTarget(agentRuntime: MatrixAgentRuntime) {
   return matrixMainAgentContentTarget(
@@ -11502,51 +10970,6 @@ async function configureManagedModelWithRetry(
   }
 }
 
-// Like the old app, which starts its Hermes backend with the window: once the
-// assistant is ready its Hermes starts and stays running, so a first message
-// waits only for the model. A turn that fails retires the process for safety; it
-// is started again in the background instead of on the next message.
-let startingHermes: Promise<boolean> | undefined
-
-/** The agent's own room with its owner: where its scheduled jobs post (D7, one room per
- * agent). The marked main wins; legacy rooms retain their stable lowest-ID order. */
-function assistantHomeRoom(agentRuntime: MatrixAgentRuntime = defaultAgent): string | undefined {
-  let owner: string | undefined
-  let agent: string | undefined
-
-  // Signed out, signing out or without the domain grant, the account read throws. There is
-  // no room then, and publish, which reaches this, must never throw.
-  try {
-    owner = account?.identity()?.userId
-    agent = enrollmentOf(agentRuntime).identity?.userId
-  } catch {
-    return undefined
-  }
-
-  const pending = pendingConversationHome(agentRuntime)
-
-  return AGENT_ONE_CONVERSATION && pending ? pending : matrixAgentHomeRoom(state.rooms, owner, agent)
-}
-
-/**
- * The main this Mac's own conversation move just finished, while this Mac's synced view of the
- * markers is still the one it finished against (the projection has not caught up). Once that view
- * changes, the markers decide again and the override is dropped.
- */
-function pendingConversationHome(agentRuntime: MatrixAgentRuntime): string | undefined {
-  const override = conversationHomes.get(agentRuntime)
-
-  if (!override) {return undefined}
-
-  if (override.scope === petScopeToken() && override.revision === conversationProjectionRevision(agentRuntime)) {
-    return override.main
-  }
-
-  conversationHomes.delete(agentRuntime)
-
-  return undefined
-}
-
 /** Whether this Mac runs the agent's scheduled jobs. The Mac that is always on does; a
  * second Mac is switched off (`matrix-run-jobs` = '0') so no job runs twice. */
 const MATRIX_RUN_JOBS_KEY = 'matrix-run-jobs'
@@ -11557,1173 +10980,6 @@ function runsJobsHere(): boolean {
   } catch {
     return true
   }
-}
-
-const AGENT_SWEEP_SIGNED_ACTION = MATRIX_BACKGROUND_SWEEP_SIGNATURE_ACTION as HomeSignedAction
-
-function backgroundSweepRuntime(candidate: BackgroundSweepCandidate): MatrixAgentRuntime | undefined {
-  return allAgents().find(
-    each =>
-      !each.closed &&
-      each.assistantId === candidate.assistantId &&
-      cloudPrincipal(each) === candidate.agentPrincipal &&
-      assistantHomeRoom(each) === candidate.roomId
-  )
-}
-
-function backgroundSweepCurrent(candidate: BackgroundSweepCandidate): boolean {
-  return account.identity()?.userId === candidate.ownerPrincipal && Boolean(backgroundSweepRuntime(candidate))
-}
-
-async function backgroundSweepContinuity(
-  candidate: BackgroundSweepCandidate
-): Promise<{ read: MatrixContinuityRead; at: number }> {
-  const runtime = backgroundSweepRuntime(candidate)
-  const human = hosts.get('human')
-  const agent = runtime && hosts.get(runtime.role)
-  const owner = account.identity()
-
-  if (!runtime || !human || !agent || !owner || !runtime.userId || !human.ready || !agent.ready) {
-    throw new Error('matrix_background_sweep_unavailable')
-  }
-
-  const scope: MatrixContinuityTarget = {
-    roomId: candidate.roomId,
-    ownerId: owner.userId,
-    agentId: runtime.userId,
-    bounded: true
-  }
-
-  const value = await human.queue.command({ kind: 'readContinuity', ...scope }, MATRIX_CONTINUITY.deadlineMs + 1_000)
-  const read = readContinuityResult(value, scope)
-  const room = state.rooms.find(each => each.id === candidate.roomId)
-  const at = room?.preview?.at ?? room?.lastActiveAt
-
-  if (!read || read.uncertainAgent || !Number.isSafeInteger(at)) {
-    throw new Error('matrix_background_sweep_unavailable')
-  }
-
-  return { read, at: Number(at) }
-}
-
-async function backgroundSweepActivity(candidate: BackgroundSweepCandidate) {
-  const runtime = backgroundSweepRuntime(candidate)
-
-  if (!runtime || isCloudOnlyAgent(runtime) || isMovingAgent(runtime)) {
-    return null
-  }
-
-  const { read, at } = await backgroundSweepContinuity(candidate)
-
-  return {
-    lastOwnerEvent: backgroundSweepOwnerEvent(read.entries, at),
-    lastDialogueAt: at,
-    busy: Boolean(runtime.invocation || runtime.lock.holder),
-    pendingWork: Boolean(runtime.operation || runtime.lock.waiting || conversationPending(runtime)),
-    pendingApproval: false,
-    typing: false
-  }
-}
-
-async function backgroundSweepMemorySource(
-  candidate: BackgroundSweepCandidate,
-  sourceIntervalMs: number,
-  warmup: boolean,
-  includeMacFiles: boolean
-): Promise<BackgroundSweepSourceRead> {
-  const agent = backgroundSweepRuntime(candidate)
-  const enrolled = agent && enrollmentOf(agent).identity
-  const selectedRuntime = runtime
-
-  if (!agent || !enrolled || !selectedRuntime) {
-    return { status: 'unavailable' }
-  }
-
-  const home = agentHermesHome(agent, enrolled, selectedRuntime)
-  const parts: string[] = []
-  let observedAt = 0
-
-  for (const name of ['SOUL.md', 'USER.md', 'MEMORY.md']) {
-    try {
-      const file = path.join(home, name)
-
-      if (!existsSync(file) || !statSync(file).isFile()) {
-        continue
-      }
-
-      observedAt = Math.max(observedAt, Math.trunc(statSync(file).mtimeMs))
-      const text = readFileSync(file, 'utf8').trim()
-
-      if (text) {
-        parts.push(`${name}\n${text}`)
-      }
-    } catch {
-      return { status: 'failed' }
-    }
-  }
-
-  const capturedAt = Date.now()
-
-  // Background work never probes protected Desktop/Documents/Downloads: even testing access can
-  // raise a macOS prompt. Atum Drive is app-created and already background-safe.
-  const macFiles = includeMacFiles && process.platform === 'darwin'
-    ? await recentMacFileNames({
-        roots: [path.join(app.getPath('home'), 'Atum', 'Drive')],
-        since: capturedAt - 30 * 24 * 60 * 60_000,
-        limit: 2
-      })
-    : []
-
-  const fileEntries = macFiles.map(file => backgroundSweepMacFileEvidence(
-    file,
-    !warmup && file.modifiedAt >= capturedAt - sourceIntervalMs
-  ))
-
-  if (!parts.length) {
-    return { status: 'not_configured', entries: fileEntries }
-  }
-
-  const revision = createHash('sha256').update(parts.join('\n\0')).digest('hex')
-  const cursor = sweepWatermark(capturedAt, [revision])
-  const entries = [backgroundSweepMemoryEvidence(candidate.agentPrincipal, parts.join('\n\n'), observedAt), ...fileEntries]
-
-  return {
-    status: 'ok',
-    cursor,
-    entryCursors: entries.map(() => cursor),
-    entries
-  }
-}
-
-async function backgroundSweepConversationSource(
-  candidate: BackgroundSweepCandidate,
-  sourceIntervalMs: number,
-  prior: string | undefined
-): Promise<BackgroundSweepSourceRead> {
-  const { read, at } = await backgroundSweepContinuity(candidate)
-  const visible = read.entries.slice(0, 20)
-  const ownerEvent = backgroundSweepOwnerEvent(visible, at)
-
-  const entries = ownerEvent
-    ? [
-        backgroundSweepConversationEvidence(
-          candidate.roomId,
-          ownerEvent,
-          sourceIntervalMs,
-          visible
-            .slice()
-            .reverse()
-            .map(entry => `${entry.role}: ${entry.text}`)
-            .join('\n')
-        )
-      ]
-    : []
-
-  return {
-    status: 'ok',
-    ...(ownerEvent ? { cursor: sweepWatermark(ownerEvent.at, [ownerEvent.eventId]) } : prior ? { cursor: prior } : {}),
-    entries
-  }
-}
-
-async function backgroundSweepChatsSource(
-  candidate: BackgroundSweepCandidate,
-  prior: string | undefined,
-  signal: AbortSignal,
-  warmup = false
-): Promise<BackgroundSweepSourceRead> {
-  const agent = backgroundSweepRuntime(candidate)
-  const identity = agent && enrollmentOf(agent).identity
-  const owner = account.appScope()
-
-  if (!agent || !identity || !owner) {
-    return { status: 'unavailable' }
-  }
-
-  const now = Date.now()
-  const priorCarry = sweepWatermarkCarry(prior)
-  const priorAt = sweepWatermarkAt(prior, now - 24 * 60 * 60_000)
-
-  // A warm-up nudge reads recent rooms, not only unread ones; an already-read message can still be
-  // the most useful detail when the agent is building its first picture of the owner's work.
-  const sinceMs = warmup ? now - 7 * 24 * 60 * 60_000
-    : priorCarry.size > 0
-      ? now - 48 * 60 * 60_000
-      : Math.max(now - 48 * 60 * 60_000, priorAt - 2 * 60 * 60_000)
-
-  const listed = JSON.parse(
-    await requestAgentChats(
-      agent,
-      identity,
-      owner,
-      {
-        op: 'list',
-        unreadOnly: !warmup,
-        sinceMs,
-        limit: 20
-      },
-      signal
-    )
-  ) as { rooms?: unknown }
-
-  if (!Array.isArray(listed.rooms)) {
-    return { status: 'failed' }
-  }
-
-  const entries: FollowupSweepEvidenceInput[] = []
-  const included = new Set<string>()
-  const selection = selectBackgroundSweepChats(listed.rooms, prior ?? null, now, warmup)
-
-  for (const pending of selection.candidates) {
-    const detail = JSON.parse(
-      await requestAgentChats(
-        agent,
-        identity,
-        owner,
-        {
-          op: 'read',
-          id: pending.id,
-          limit: 20
-        },
-        signal
-      )
-    ) as { messages?: unknown }
-
-    const messages = Array.isArray(detail.messages) ? (detail.messages as Array<Record<string, unknown>>) : []
-    const message = messages.find(each => each.mine === false && typeof each.text === 'string')
-    const observedAt = message && (Number(message.at) || now)
-
-    if (!message || !Number.isSafeInteger(observedAt)) {
-      continue
-    }
-
-    included.add(pending.key)
-    entries.push(
-      backgroundSweepChatEvidence(
-        pending.id,
-        {
-          eventId: typeof message.eventId === 'string' ? message.eventId : pending.anchorId,
-          at: observedAt!,
-          text: String(message.text)
-        },
-        typeof pending.room.label === 'string' ? pending.room.label : undefined
-      )
-    )
-  }
-
-  const cursor = selection.watermark(included)
-
-  return { status: 'ok', cursor, entryCursors: entries.map(() => cursor), entries }
-}
-
-function googleSourceStatus(error: string): BackgroundSweepSourceRead['status'] {
-  return ['not_connected', 'unavailable'].includes(error)
-    ? 'not_configured'
-    : error === 'not_allowed'
-      ? 'not_authorized'
-      : 'failed'
-}
-
-async function backgroundSweepGoogleSource(
-  candidate: BackgroundSweepCandidate,
-  source: 'google_mail' | 'google_calendar',
-  prior: string | undefined,
-  ownerTimeZone: string,
-  signal: AbortSignal,
-  warmup = false,
-  includeDrive = false
-): Promise<BackgroundSweepSourceRead> {
-  const agent = backgroundSweepRuntime(candidate)
-
-  if (agent !== defaultAgent || !googleConnections?.configured) {
-    return { status: 'not_configured' }
-  }
-
-  const gate = googleAssistant.gate(agent.role)
-
-  if (gate !== 'ok') {
-    return { status: gate === 'not_available' ? 'not_configured' : 'not_authorized' }
-  }
-
-  signal.throwIfAborted()
-  const now = Date.now()
-  const priorCarry = sweepWatermarkCarry(prior ?? null)
-  const priorAt = sweepWatermarkAt(prior ?? null, now - 24 * 60 * 60_000)
-
-  const sinceMs = priorCarry.size > 0
-    ? now - 48 * 60 * 60_000
-    : Math.max(now - 48 * 60 * 60_000, priorAt - 2 * 60 * 60_000)
-
-  const request =
-    source === 'google_mail'
-      ? { action: 'search_mail' as const, query: `is:unread -from:me after:${Math.floor(sinceMs / 1_000)}` }
-      : { action: 'agenda' as const, when: 'today_and_tomorrow' as const }
-
-  const utility = matrixGoogleUtilityInput(request, new Date(now))
-  const outcome = 'read' in utility ? await googleConnections.toolRead(utility.read) : null
-  signal.throwIfAborted()
-
-  if (!outcome) {
-    return { status: 'unavailable' }
-  }
-
-  if (outcome.ok === false) {
-    return { status: googleSourceStatus(outcome.error) }
-  }
-
-  const result = matrixGoogleToolResult(request, outcome.value) as Record<string, unknown>
-
-  if (typeof result.error === 'string') {
-    return { status: googleSourceStatus(result.error) }
-  }
-
-  const entries: FollowupSweepEvidenceInput[] = []
-  let watermark: string
-
-  if (source === 'google_mail') {
-    const selection = selectBackgroundSweepMail(
-      Array.isArray(result.messages) ? result.messages : [],
-      prior ?? null,
-      now
-    )
-
-    for (const { message, observedAt } of selection.entries) {
-      entries.push(backgroundSweepMailEvidence(message, observedAt))
-    }
-
-    watermark = selection.watermark
-
-    // Warm-up only: a category pass adds durable context (what the owner buys, subscribes to, or
-    // ignores) as non-fresh evidence. It never advances the unread frontier, so the next normal
-    // sweep still sees the same unread mail it would have seen without this pass.
-    if (warmup) {
-      const categoryRequest = { action: 'search_mail' as const,
-        query: '-from:me newer_than:90d (category:updates OR category:promotions OR category:social)' }
-
-      const categoryUtility = matrixGoogleUtilityInput(categoryRequest, new Date(now))
-
-      const categoryOutcome = 'read' in categoryUtility
-        ? await googleConnections.toolRead(categoryUtility.read).catch(() => null)
-        : null
-
-      signal.throwIfAborted()
-
-      if (categoryOutcome && categoryOutcome.ok !== false) {
-        const category = matrixGoogleToolResult(categoryRequest, categoryOutcome.value) as Record<string, unknown>
-        const seen = new Set(entries.map(entry => entry.anchorId))
-
-        const messages = (Array.isArray(category.messages) ? category.messages : [])
-          .filter((message): message is Record<string, unknown> => Boolean(message) && typeof message === 'object' &&
-            !Array.isArray(message) && typeof message.messageId === 'string')
-          .slice(0, 3)
-
-        for (const message of messages) {
-          if (seen.has(String(message.messageId))) {
-            continue
-          }
-
-          entries.push({ ...backgroundSweepMailEvidence({
-            messageId: String(message.messageId),
-            ...(typeof message.threadId === 'string' ? { threadId: message.threadId } : {}),
-            ...(typeof message.sourceId === 'string' ? { sourceId: message.sourceId } : {}),
-            ...(typeof message.date === 'string' ? { date: message.date } : {}),
-            ...(typeof message.subject === 'string' ? { subject: message.subject } : {}),
-            ...(typeof message.snippet === 'string' ? { snippet: message.snippet } : {})
-          }, Date.parse(String(message.date ?? '')) || now), fresh: false })
-        }
-      }
-    }
-  } else {
-    const events = (Array.isArray(result.events) ? (result.events as Array<Record<string, unknown>>) : [])
-      .map(event => ({ event, start: Date.parse(String(event.start ?? '')) }))
-      .filter(({ event, start }) => Number.isFinite(start) && typeof event.eventId === 'string')
-      .slice(0, 20)
-      .map(({ event, start }) => {
-        const revision = `calendar:${String(event.eventId)}:${String(event.start ?? '')}`
-
-        return { event, start, revision, key: sweepCarryKey(revision) }
-      })
-
-    const driveFiles = new Map<string, Record<string, unknown>>()
-
-    for (const sort of includeDrive ? ['modified', 'viewed'] as const : []) {
-      const driveRequest = { action: 'search_drive' as const, sort }
-      const driveUtility = matrixGoogleUtilityInput(driveRequest, new Date(now))
-
-      const driveOutcome = 'read' in driveUtility
-        ? await googleConnections.toolRead(driveUtility.read).catch(() => null)
-        : null
-
-      signal.throwIfAborted()
-
-      if (driveOutcome && driveOutcome.ok !== false) {
-        const drive = matrixGoogleToolResult(driveRequest, driveOutcome.value) as Record<string, unknown>
-
-        for (const file of (Array.isArray(drive.files) ? drive.files : []).filter(
-          (value): value is Record<string, unknown> => Boolean(value) && typeof value === 'object' && !Array.isArray(value) &&
-            typeof (value as Record<string, unknown>).fileId === 'string'
-        )) {
-          driveFiles.set(String(file.fileId), { ...(driveFiles.get(String(file.fileId)) ?? {}), ...file })
-        }
-      }
-    }
-
-    const files = [...driveFiles.values()].flatMap(file => {
-      const modifiedAt = typeof file.modified === 'string' ? file.modified : undefined
-      const viewedAt = typeof file.viewed === 'string' ? file.viewed : undefined
-      const revision = `drive:${String(file.fileId)}:${modifiedAt ?? ''}:${viewedAt ?? ''}`
-
-      const evidence = backgroundSweepDriveEvidence({
-        fileId: String(file.fileId),
-        ...(typeof file.sourceId === 'string' ? { sourceId: file.sourceId } : {}),
-        ...(typeof file.name === 'string' ? { name: file.name } : {}),
-        ...(modifiedAt ? { modifiedAt } : {}),
-        ...(viewedAt ? { viewedAt } : {})
-      }, true)
-
-      return evidence ? [{ evidence, revision, key: sweepCarryKey(revision) }] : []
-    })
-
-    const revisions = [...events.map(candidate => candidate.revision), ...files.map(candidate => candidate.revision)]
-    const changed = prior === undefined || sweepWatermarkDigest(prior) !== sweepHash([...revisions].sort())
-
-    const calendarPending = events
-      .filter(candidate => changed || priorCarry.has(candidate.key))
-      .sort((left, right) => Number(priorCarry.has(right.key)) - Number(priorCarry.has(left.key)) || left.start - right.start)
-
-    const drivePending = files
-      .filter(candidate => changed || priorCarry.has(candidate.key))
-      .sort((left, right) => Number(priorCarry.has(right.key)) - Number(priorCarry.has(left.key)) ||
-        right.evidence.observedAt - left.evidence.observedAt)
-
-    const included = new Set<string>()
-    const inside = followupSweepInsideNormalWindow(now, ownerTimeZone)
-
-    for (const candidate of calendarPending.slice(0, 3)) {
-      included.add(candidate.key)
-      entries.push(backgroundSweepCalendarEvidence({
-        eventId: String(candidate.event.eventId),
-        ...(typeof candidate.event.sourceId === 'string' ? { sourceId: candidate.event.sourceId } : {}),
-        start: candidate.start,
-        startText: String(candidate.event.start ?? ''),
-        ...(typeof candidate.event.title === 'string' ? { title: candidate.event.title } : {}),
-        ...(typeof candidate.event.location === 'string' ? { location: candidate.event.location } : {}),
-        ...(typeof candidate.event.notes === 'string' ? { notes: candidate.event.notes } : {})
-      }, now, inside))
-    }
-
-    for (const candidate of drivePending.slice(0, 2)) {
-      included.add(candidate.key)
-      entries.push(candidate.evidence)
-    }
-
-    if (warmup) {
-      const historyRequest = { action: 'agenda' as const, when: 'past_30d' as const }
-      const historyUtility = matrixGoogleUtilityInput(historyRequest, new Date(now))
-
-      const historyOutcome = 'read' in historyUtility
-        ? await googleConnections.toolRead(historyUtility.read).catch(() => null)
-        : null
-
-      signal.throwIfAborted()
-
-      if (historyOutcome && historyOutcome.ok !== false) {
-        const history = matrixGoogleToolResult(historyRequest, historyOutcome.value) as Record<string, unknown>
-        const currentIds = new Set(events.map(candidate => String(candidate.event.eventId)))
-
-        for (const event of (Array.isArray(history.events) ? history.events : []).filter(
-          (value): value is Record<string, unknown> => Boolean(value) && typeof value === 'object' && !Array.isArray(value) &&
-            typeof (value as Record<string, unknown>).eventId === 'string'
-        )) {
-          if (currentIds.has(String(event.eventId)) || entries.filter(entry => entry.source === 'google_calendar').length >= 5) {
-            continue
-          }
-
-          const start = Date.parse(String(event.start ?? ''))
-
-          if (!Number.isFinite(start)) {
-            continue
-          }
-
-          entries.push({ ...backgroundSweepCalendarEvidence({
-            eventId: String(event.eventId),
-            ...(typeof event.sourceId === 'string' ? { sourceId: event.sourceId } : {}),
-            start,
-            startText: String(event.start ?? ''),
-            ...(typeof event.title === 'string' ? { title: event.title } : {}),
-            ...(typeof event.location === 'string' ? { location: event.location } : {}),
-            ...(typeof event.notes === 'string' ? { notes: event.notes } : {})
-          }, now, inside), fresh: false })
-        }
-      }
-    }
-
-    const carry = [...new Set([...priorCarry, ...events.map(candidate => candidate.key), ...files.map(candidate => candidate.key)])]
-      .filter(key => !included.has(key))
-      .slice(0, 20)
-
-    // The frozen wire has one Google-calendar frontier. It tracks the bounded calendar+Drive
-    // planning bundle so Mac and cloud homes make the same fresh/unchanged decision.
-    watermark = sweepWatermark(now, revisions, carry)
-  }
-
-  return { status: 'ok', cursor: watermark, entryCursors: entries.map(() => watermark), entries }
-}
-
-async function backgroundSweepGoogleDriveSource(
-  candidate: BackgroundSweepCandidate,
-  prior: string | undefined,
-  signal: AbortSignal
-): Promise<BackgroundSweepSourceRead> {
-  const agent = backgroundSweepRuntime(candidate)
-
-  if (agent !== defaultAgent || !googleConnections?.configured) {
-    return { status: 'not_configured' }
-  }
-
-  const gate = googleAssistant.gate(agent.role)
-
-  if (gate !== 'ok') {
-    return { status: gate === 'not_available' ? 'not_configured' : 'not_authorized' }
-  }
-
-  const now = Date.now()
-  const files = new Map<string, Record<string, unknown>>()
-
-  for (const sort of ['modified', 'viewed'] as const) {
-    const request = { action: 'search_drive' as const, sort }
-    const utility = matrixGoogleUtilityInput(request, new Date(now))
-    const outcome = 'read' in utility ? await googleConnections.toolRead(utility.read).catch(() => null) : null
-    signal.throwIfAborted()
-
-    if (!outcome) {
-      return { status: 'unavailable' }
-    }
-
-    if (outcome.ok === false) {
-      return { status: googleSourceStatus(outcome.error) }
-    }
-
-    const result = matrixGoogleToolResult(request, outcome.value) as Record<string, unknown>
-
-    if (typeof result.error === 'string') {
-      return { status: googleSourceStatus(result.error) }
-    }
-
-    for (const file of (Array.isArray(result.files) ? result.files : []).filter(
-      (value): value is Record<string, unknown> => Boolean(value) && typeof value === 'object' &&
-        !Array.isArray(value) && typeof (value as Record<string, unknown>).fileId === 'string'
-    )) {
-      files.set(String(file.fileId), { ...(files.get(String(file.fileId)) ?? {}), ...file })
-    }
-  }
-
-  const candidates = [...files.values()].flatMap(file => {
-    const evidence = backgroundSweepDriveEvidence({ fileId: String(file.fileId),
-      ...(typeof file.sourceId === 'string' ? { sourceId: file.sourceId } : {}),
-      ...(typeof file.name === 'string' ? { name: file.name } : {}),
-      ...(typeof file.modified === 'string' ? { modifiedAt: file.modified } : {}),
-      ...(typeof file.viewed === 'string' ? { viewedAt: file.viewed } : {}) }, true)
-
-    return evidence ? [{ evidence, revision: evidence.anchorId }] : []
-  }).sort((left, right) => right.evidence.observedAt - left.evidence.observedAt)
-
-  const revisions = candidates.map(candidate_ => candidate_.revision)
-  const changed = prior === undefined || sweepWatermarkDigest(prior) !== sweepHash([...revisions].sort())
-  const entries = candidates.slice(0, 2).map(candidate_ => ({ ...candidate_.evidence, fresh: changed }))
-  const cursor = sweepWatermark(now, revisions)
-
-  return { status: 'ok', cursor, entryCursors: entries.map(() => cursor), entries }
-}
-
-async function backgroundSweepScopedRoomSource(
-  candidate: BackgroundSweepCandidate,
-  roomId: string,
-  prior: string | undefined,
-  signal: AbortSignal
-): Promise<BackgroundSweepSourceRead> {
-  const agent = backgroundSweepRuntime(candidate)
-  const identity = agent && enrollmentOf(agent).identity
-  const owner = account.appScope()
-
-  if (!agent || !identity || !owner || !roomId.startsWith('!')) {
-    return { status: 'unavailable' }
-  }
-
-  const value = JSON.parse(
-    await requestAgentChats(agent, identity, owner, { op: 'read', id: roomId, limit: 20 }, signal)
-  ) as { error?: unknown; messages?: unknown }
-
-  if (value.error === 'disabled') {
-    return { status: 'not_authorized' }
-  }
-
-  if (typeof value.error === 'string' || !Array.isArray(value.messages)) {
-    return { status: 'unavailable' }
-  }
-
-  const message = (value.messages as Array<Record<string, unknown>>)
-    .find(each => each.mine === false && typeof each.eventId === 'string' && typeof each.text === 'string')
-
-  if (!message) {
-    return { status: 'ok', ...(prior ? { cursor: prior } : {}), entries: [] }
-  }
-
-  const observedAt = Number(message.at)
-
-  if (!Number.isSafeInteger(observedAt)) {
-    return { status: 'failed' }
-  }
-
-  const eventId = String(message.eventId)
-  const cursor = sweepWatermark(observedAt, [eventId])
-
-  const entries = cursor === prior ? [] : [backgroundSweepChatEvidence(roomId, {
-    eventId,
-    at: observedAt,
-    text: String(message.text)
-  })]
-
-  return { status: 'ok', cursor, entryCursors: entries.map(() => cursor), entries }
-}
-
-async function requestBackgroundMacSources(
-  candidate: BackgroundSweepCandidate,
-  payload: unknown,
-  signal: AbortSignal
-): Promise<Record<string, unknown>> {
-  if (process.platform !== 'darwin') {
-    return { error: 'unavailable' }
-  }
-
-  const agent = backgroundSweepRuntime(candidate)
-  const identity = agent && enrollmentOf(agent).identity
-  const owner = account.appScope()
-
-  if (!agent || !identity || !owner) {
-    return { error: 'unavailable' }
-  }
-
-  const accountKey = owner.accountKey
-  const generation = owner.generation
-
-  const current = () => {
-    const scope = account.appScope()
-    const enrolled = enrollmentOf(agent).identity
-
-    return !closing && !agent.closed && scope?.accountKey === accountKey && scope.generation === generation &&
-      enrolled?.agentPrincipal === identity.agentPrincipal && enrolled.executorId === identity.executorId
-  }
-
-  if (!current()) {
-    return { error: 'unavailable' }
-  }
-
-  const value = JSON.parse(await macSourcesService().request(payload, { background: true }, signal)) as Record<string, unknown>
-
-  return current() ? value : { error: 'disabled' }
-}
-
-function macBackgroundStatus(value: Record<string, unknown>): BackgroundSweepSourceRead['status'] | null {
-  return value.error === 'disabled' || value.error === 'permission_needed'
-    ? 'not_authorized'
-    : value.error === 'unavailable'
-      ? 'unavailable'
-      : value.error === 'invalid'
-        ? 'failed'
-        : null
-}
-
-async function backgroundSweepMacFilesSource(
-  candidate: BackgroundSweepCandidate,
-  prior: string | undefined,
-  sourceIntervalMs: number
-): Promise<BackgroundSweepSourceRead> {
-  if (process.platform !== 'darwin' || !backgroundSweepRuntime(candidate)) {
-    return { status: 'unavailable' }
-  }
-
-  const now = Date.now()
-
-  const files = await recentMacFileNames({ roots: [path.join(app.getPath('home'), 'Atum', 'Drive')],
-    since: now - 30 * 24 * 60 * 60_000, limit: 5 })
-
-  const revisions = files.map(file => `${file.identity}:${file.modifiedAt}`)
-  const changed = prior === undefined || sweepWatermarkDigest(prior) !== sweepHash([...revisions].sort())
-
-  const entries = files.map(file => backgroundSweepMacFileEvidence(file,
-    changed && file.modifiedAt >= now - sourceIntervalMs))
-
-  const cursor = sweepWatermark(now, revisions)
-
-  return { status: 'ok', cursor, entryCursors: entries.map(() => cursor), entries }
-}
-
-async function backgroundSweepMacMessagesSource(
-  candidate: BackgroundSweepCandidate,
-  prior: string | undefined,
-  signal: AbortSignal
-): Promise<BackgroundSweepSourceRead> {
-  const value = await requestBackgroundMacSources(candidate, { op: 'messages.conversations', days: 30, limit: 10 }, signal)
-  const status = macBackgroundStatus(value)
-
-  if (status) {
-    return { status }
-  }
-
-  if (!Array.isArray(value.conversations)) {
-    return { status: 'failed' }
-  }
-
-  const rows = (value.conversations as Array<Record<string, unknown>>).filter(row =>
-    typeof row.id === 'string' && typeof row.lastActivity === 'string')
-
-  const revisions = rows.map(row => `${row.id}:${row.lastActivity}:${String(row.messageCount ?? '')}`)
-  const changed = prior === undefined || sweepWatermarkDigest(prior) !== sweepHash([...revisions].sort())
-
-  const entries: FollowupSweepEvidenceInput[] = rows.slice(0, 5).flatMap(row => {
-    const observedAt = Date.parse(String(row.lastActivity))
-
-    if (!Number.isFinite(observedAt)) {
-      return []
-    }
-
-    const participants = Array.isArray(row.participants)
-      ? row.participants.map(item => typeof item === 'object' && item && 'name' in item ? String(item.name) : '')
-        .filter(Boolean).slice(0, 3).join(', ')
-      : ''
-
-    return [{ source: 'mac_messages', scope: 'mac:messages', objectId: String(row.id),
-      anchorId: `${String(row.id)}:${String(row.lastActivity)}:${String(row.messageCount ?? 0)}`, dueAt: null,
-      observedAt, title: String(row.title ?? '').slice(0, 240),
-      text: `${participants || (row.isGroup ? 'Group conversation' : 'Conversation')}; ${String(row.messageCount ?? 0)} messages`,
-      fresh: changed }]
-  })
-
-  const cursor = sweepWatermark(Date.now(), revisions)
-
-  return { status: 'ok', cursor, entryCursors: entries.map(() => cursor), entries }
-}
-
-async function backgroundSweepMacBrowserSource(
-  candidate: BackgroundSweepCandidate,
-  prior: string | undefined,
-  signal: AbortSignal
-): Promise<BackgroundSweepSourceRead> {
-  const value = await requestBackgroundMacSources(candidate,
-    { op: 'browser.history', browser: 'all', days: 14, limit: 20, mode: 'recent' }, signal)
-
-  const status = macBackgroundStatus(value)
-
-  if (status) {
-    return { status }
-  }
-
-  if (!Array.isArray(value.history)) {
-    return { status: 'failed' }
-  }
-
-  const rows = value.history as Array<Record<string, unknown>>
-  const revisions = rows.map(row => JSON.stringify([row.browser, row.domain, row.path, row.lastVisit, row.visits]))
-  const changed = prior === undefined || sweepWatermarkDigest(prior) !== sweepHash([...revisions].sort())
-
-  const entries: FollowupSweepEvidenceInput[] = rows.slice(0, 5).flatMap(row => {
-    const observedAt = Date.parse(String(row.lastVisit ?? ''))
-
-    if (!Number.isFinite(observedAt) || typeof row.domain !== 'string') {
-      return []
-    }
-
-    const identity = createHash('sha256').update(JSON.stringify([row.browser, row.domain, row.path])).digest('hex')
-
-    return [{ source: 'mac_browser_history', scope: 'mac:browser', objectId: identity,
-      anchorId: `${identity}:${String(row.lastVisit)}`, dueAt: null, observedAt,
-      title: String(row.title ?? row.domain).slice(0, 240),
-      text: `${row.domain}; ${String(row.visits ?? 1)} visits`, fresh: changed }]
-  })
-
-  const cursor = sweepWatermark(Date.now(), revisions)
-
-  return { status: 'ok', cursor, entryCursors: entries.map(() => cursor), entries }
-}
-
-async function backgroundSweepMacLocationSource(
-  candidate: BackgroundSweepCandidate,
-  prior: string | undefined,
-  signal: AbortSignal
-): Promise<BackgroundSweepSourceRead> {
-  const value = await requestBackgroundMacSources(candidate, { op: 'location.current', precision: 'city' }, signal)
-  const status = macBackgroundStatus(value)
-
-  if (status) {
-    return { status }
-  }
-
-  if (typeof value.timeZone !== 'string') {
-    return { status: 'failed' }
-  }
-
-  const revision = JSON.stringify([value.city ?? '', value.region ?? '', value.country ?? '', value.timeZone])
-  const cursor = sweepWatermark(Date.now(), [revision])
-  const changed = cursor !== prior && sweepWatermarkDigest(prior ?? null) !== sweepHash([revision])
-  const label = [value.city, value.region, value.country].filter(item => typeof item === 'string').join(', ')
-
-  const entries: FollowupSweepEvidenceInput[] = changed ? [{ source: 'mac_location', scope: 'mac:location',
-    objectId: 'current-city', anchorId: createHash('sha256').update(revision).digest('hex'), dueAt: null,
-    observedAt: Date.now(), title: label.slice(0, 240), text: `${label || 'Current city unavailable'}; ${value.timeZone}`,
-    fresh: true }] : []
-
-  return { status: 'ok', cursor, entryCursors: entries.map(() => cursor), entries }
-}
-
-function backgroundSweepSourceRegistry(
-  candidate: BackgroundSweepCandidate,
-  policy: { sourceIntervalMs: number; effectiveSourceIntervalMs?: number },
-  ownerTimeZone: string,
-  warmup: boolean
-): BackgroundSweepSourceRegistry {
-  const registry = new BackgroundSweepSourceRegistry()
-  const interval = policy.effectiveSourceIntervalMs ?? policy.sourceIntervalMs
-
-  const register = (operations: readonly string[], handler: Parameters<BackgroundSweepSourceRegistry['register']>[1]) => {
-    for (const operation of operations) {
-      registry.register(operation, handler)
-    }
-  }
-
-  register([NATIVE_AGENT_SOURCE_OPERATIONS.chats, NATIVE_AGENT_SOURCE_OPERATIONS.cloudChats], context =>
-    backgroundSweepChatsSource(candidate, context.priorCursor, context.signal, warmup))
-  registry.register(NATIVE_AGENT_SOURCE_OPERATIONS.scopedRoom, context =>
-    backgroundSweepScopedRoomSource(candidate, context.admission.descriptor.scopeRef, context.priorCursor, context.signal))
-  registry.register(NATIVE_AGENT_SOURCE_OPERATIONS.conversation, context =>
-    backgroundSweepConversationSource(candidate, interval, context.priorCursor))
-  registry.register(NATIVE_AGENT_SOURCE_OPERATIONS.googleMail, context =>
-    backgroundSweepGoogleSource(candidate, 'google_mail', context.priorCursor, ownerTimeZone, context.signal, warmup))
-  registry.register(NATIVE_AGENT_SOURCE_OPERATIONS.googleCalendar, context =>
-    backgroundSweepGoogleSource(candidate, 'google_calendar', context.priorCursor, ownerTimeZone, context.signal, warmup))
-  registry.register(NATIVE_AGENT_SOURCE_OPERATIONS.legacyCalendarDrive, context =>
-    backgroundSweepGoogleSource(candidate, 'google_calendar', context.priorCursor, ownerTimeZone, context.signal,
-      warmup, true))
-  registry.register(NATIVE_AGENT_SOURCE_OPERATIONS.googleDrive, context =>
-    backgroundSweepGoogleDriveSource(candidate, context.priorCursor, context.signal))
-  register([NATIVE_AGENT_SOURCE_OPERATIONS.memory, NATIVE_AGENT_SOURCE_OPERATIONS.cloudMemory], () =>
-    backgroundSweepMemorySource(candidate, interval, warmup, false))
-  registry.register(NATIVE_AGENT_SOURCE_OPERATIONS.legacyMemoryFiles, () =>
-    backgroundSweepMemorySource(candidate, interval, warmup, true))
-  registry.register(NATIVE_AGENT_SOURCE_OPERATIONS.macFiles, context =>
-    backgroundSweepMacFilesSource(candidate, context.priorCursor, interval))
-  registry.register(NATIVE_AGENT_SOURCE_OPERATIONS.macMessages, context =>
-    backgroundSweepMacMessagesSource(candidate, context.priorCursor, context.signal))
-  registry.register(NATIVE_AGENT_SOURCE_OPERATIONS.macBrowser, context =>
-    backgroundSweepMacBrowserSource(candidate, context.priorCursor, context.signal))
-  registry.register(NATIVE_AGENT_SOURCE_OPERATIONS.macLocation, context =>
-    backgroundSweepMacLocationSource(candidate, context.priorCursor, context.signal))
-
-  return registry
-}
-
-async function backgroundSweepAuthority(candidate: BackgroundSweepCandidate, signal: AbortSignal) {
-  const ctx = agentHome?.controller.ctx
-
-  if (!ctx) {
-    throw new Error('matrix_background_sweep_unavailable')
-  }
-
-  const placement = await ctx.platform.readPlacement(candidate.agentPrincipal, signal)
-
-  if (placement.ok === false) {
-    throw new Error('matrix_background_sweep_unavailable')
-  }
-
-  const home = fenceFromLease(placement.value, ctx.runtime.leaseFacts(candidate.agentPrincipal))
-
-  if (!home || home.leaseId === undefined) {
-    throw new Error('matrix_background_sweep_unavailable')
-  }
-
-  return { ctx, placement: placement.value, home }
-}
-
-function backgroundSweepPlatform(candidate: BackgroundSweepCandidate, signal: AbortSignal) {
-  const sign = async (request: unknown, occurrenceId?: string) => {
-    const { ctx, home } = await backgroundSweepAuthority(candidate, signal)
-
-    return ctx.auth.sign(AGENT_SWEEP_SIGNED_ACTION, meta =>
-      occurrenceId
-        ? { meta, fence: withOperation(home, { kind: 'job', id: occurrenceId }), request }
-        : { meta, home, request }
-    )
-  }
-
-  return new ShellBackgroundSweepPlatform({
-    request: (send, bounded) => account.s1Request(send, bounded),
-    signClaim: request => sign(request),
-    signActive: (request, occurrenceId) => sign(request, occurrenceId),
-    signRelease: request => sign(request)
-  })
-}
-
-function createBackgroundSweepPublications(): MatrixBackgroundSweepPublication {
-  return new MatrixBackgroundSweepPublication({
-    store: principal => allAgents().find(each => cloudPrincipal(each) === principal)?.store ?? null,
-    prepare: async input => {
-      const agent = allAgents().find(
-        each => cloudPrincipal(each) === input.agent && assistantHomeRoom(each) === input.roomId
-      )
-
-      const host = agent && hosts.get(agent.role)
-
-      if (!agent || !host?.ready || !agent.assistantId) {
-        throw new Error('matrix_background_sweep_publication_unavailable')
-      }
-
-      const value = (await host.queue.command(
-        {
-          kind: 'prepareResult',
-          roomId: input.roomId,
-          body: input.body,
-          invocationId: input.occurrenceId,
-          transactionId: input.occurrenceId,
-          matrixTransactionId: input.transactionId,
-          ledger: true,
-          sweep: true,
-          ...(input.google ? { google: true as const } : {})
-        },
-        30_000
-      )) as { eventType?: unknown; content?: unknown }
-
-      if (
-        (value.eventType !== 'm.room.message' && value.eventType !== 'm.room.encrypted') ||
-        !value.content ||
-        typeof value.content !== 'object'
-      ) {
-        throw new Error('matrix_background_sweep_publication_invalid')
-      }
-
-      return { eventType: value.eventType, content: value.content }
-    },
-    enqueue: async (record, signal) => {
-      const candidateRuntime = allAgents().find(each => cloudPrincipal(each) === record.agent)
-
-      if (!candidateRuntime?.assistantId) {
-        throw new Error('matrix_background_sweep_publication_unavailable')
-      }
-
-      const candidate = {
-        agentPrincipal: record.agent,
-        assistantId: candidateRuntime.assistantId,
-        roomId: record.roomId,
-        ownerPrincipal: account.identity()?.userId ?? ''
-      }
-
-      const { ctx, placement, home } = await backgroundSweepAuthority(candidate, signal)
-
-      const publication = await ctx.auth.sign('MatrixPublicationEnqueue', meta => ({
-        meta,
-        fence: withOperation(home, { kind: 'job', id: record.occurrenceId }),
-        expectedPlacementRevision: placement.placementRevision,
-        moveSerializationRevision: placement.placementRevision,
-        outboxId: record.outboxId,
-        roomId: record.roomId,
-        transactionId: record.transactionId,
-        payloadSha256: record.payloadSha256
-      }))
-
-      const envelope: PublicationEnvelope = {
-        publication: publication as PublicationEnvelope['publication'],
-        eventType: record.eventType,
-        payloadBase64: record.payloadBase64
-      }
-
-      const result = await ctx.platform.enqueuePublication(record.agent, envelope, signal)
-
-      // A native sweep is only staged here. The platform keeps this queued row
-      // unclaimable until settlement admits the offer and invokes publication.
-      if (result.ok === false || result.value.state !== 'queued') {
-        throw new Error('matrix_background_sweep_publication_unavailable')
-      }
-    }
-  })
-}
-
-function backgroundSweepSuggestions(): MatrixBackgroundSweepSuggestions {
-  return (backgroundSweepSuggestionStore ??= new MatrixBackgroundSweepSuggestions(
-    path.join(app.getPath('userData'), 'device', 'background-sweep-suggestions')
-  ))
-}
-
-function createBackgroundSweeps(): MatrixBackgroundSweeps {
-  backgroundSweepPublications ??= createBackgroundSweepPublications()
-
-  return new MatrixBackgroundSweeps({
-    candidates: () => {
-      const ownerPrincipal = account.identity()?.userId ?? ''
-
-      return allAgents().flatMap(agent => {
-        const principal = cloudPrincipal(agent)
-        const roomId = assistantHomeRoom(agent)
-
-        return !closing && ownerPrincipal && principal && agent.assistantId && roomId && !agent.closed &&
-          !isCloudOnlyAgent(agent)
-          ? [{ agentPrincipal: principal, assistantId: agent.assistantId, roomId, ownerPrincipal }]
-          : []
-      })
-    },
-    probe: async candidate => {
-      const signal = AbortSignal.timeout(15_000)
-      const setting = await account.agentBackgroundSweep(candidate.assistantId, signal)
-
-      if (!setting.activeForOwner) {
-        return { active: false, revision: setting.revision }
-      }
-
-      try {
-        await backgroundSweepAuthority(candidate, signal)
-
-        return { active: true, revision: setting.revision }
-      } catch {
-        return { active: false, revision: setting.revision }
-      }
-    },
-    activity: backgroundSweepActivity,
-    hold: async candidate => {
-      return null
-    },
-    acquire: async candidate => {
-      const agent = backgroundSweepRuntime(candidate)
-      const release = agent?.lock.tryAcquire(candidate.roomId, 'background-sweep')
-
-      return release ? { release } : null
-    },
-    negotiate: async (candidate, signal) => {
-      const sources = await backgroundSweepPlatform(candidate, signal).sources(candidate.assistantId, signal)
-
-      return sources ? AGENT_SWEEP_PROFILE_V2 : AGENT_SWEEP_PROFILE_V11
-    },
-    claim: (candidate, _lease, request, signal) =>
-      backgroundSweepPlatform(candidate, signal).claim(candidate.assistantId, request, signal),
-    dispatch: (candidate, _lease, request, signal) =>
-      backgroundSweepPlatform(candidate, signal).dispatch(candidate.assistantId, request.occurrenceId, request, signal),
-    collect: async (candidate, claim, signal) => {
-      const warmup = claim.profile !== AGENT_SWEEP_PROFILE && claim.occurrenceKind === 'warmup_nudge'
-      const registry = backgroundSweepSourceRegistry(candidate, claim.policy, claim.ownerTimeZone, warmup)
-      const gateEnabled = (gate: string) => macSourceGateEnabled(macSourcesConsentStore().read(), gate)
-
-      const snapshot = claim.profile === AGENT_SWEEP_PROFILE_V2
-        ? await collectBackgroundSweepSources({ ownerTimeZone: claim.ownerTimeZone,
-            admittedSources: claim.admittedSources, sourceCursors: claim.sourceCursors, registry, gateEnabled,
-            current: () => backgroundSweepCurrent(candidate), signal, warmup })
-        : await collectLegacyBackgroundSweepSources({ ownerTimeZone: claim.ownerTimeZone,
-            prior: claim.sourceWatermarks, registry, gateEnabled, current: () => backgroundSweepCurrent(candidate),
-            signal, warmup })
-
-      if (warmup) {
-        return claim.profile === AGENT_SWEEP_PROFILE_V2
-          ? fitAgentSourceSweepSnapshot(snapshot as AgentSourceSweepSnapshot, { warmup: claim.warmupNudgeIndex })
-          : fitWarmupNudgeSnapshot(snapshot as FollowupSweepEvidenceSnapshot, claim.warmupNudgeIndex)
-      }
-
-      const evidence = snapshot as FollowupSweepPromptSnapshot
-      const suggestion = !followupSweepNeedsModel(evidence) && followupSweepNeedsSuggestion(evidence)
-
-      const history = suggestion
-        ? followupSweepSuggestionHistory(evidence, candidate.ownerPrincipal,
-          backgroundSweepSuggestions().read(candidate.ownerPrincipal))
-        : null
-
-      return claim.profile === AGENT_SWEEP_PROFILE_V2
-        ? fitAgentSourceSweepSnapshot(snapshot as AgentSourceSweepSnapshot, suggestion ? 'suggestion' : 'finding',
-            { previousSuggestion: history?.previousText ?? undefined })
-        : fitFollowupSweepSnapshot(snapshot as FollowupSweepEvidenceSnapshot,
-            suggestion ? 'suggestion' : 'finding', { previousSuggestion: history?.previousText ?? undefined })
-    },
-    needsModel: snapshot => followupSweepNeedsModel(snapshot as FollowupSweepPromptSnapshot),
-    suggestion: snapshot => followupSweepNeedsSuggestion(snapshot as FollowupSweepPromptSnapshot),
-    suggestions: {
-      read: owner => backgroundSweepSuggestions().read(owner),
-      write: note => backgroundSweepSuggestions().write(note),
-      admit: (owner, date) => backgroundSweepSuggestions().admit(owner, date)
-    },
-    prompt: (snapshot, nudgeIndex, mode, previousSuggestion) => nudgeIndex === undefined
-      ? followupSweepPrompt(snapshot as FollowupSweepPromptSnapshot, mode, { previousSuggestion })
-      : warmupNudgePrompt(snapshot as FollowupSweepPromptSnapshot, nudgeIndex),
-    classify: async () => {
-      throw new Error('matrix_background_sweep_unavailable')
-    },
-    validate: (value, snapshot, nudgeIndex, mode, ownerPrincipal) => nudgeIndex !== undefined
-      ? validateWarmupNudgeResult(value, snapshot as FollowupSweepPromptSnapshot)
-      : mode === 'suggestion'
-        ? validateFollowupSweepSuggestion(value, snapshot as FollowupSweepPromptSnapshot, ownerPrincipal ?? '')
-        : validateFollowupSweepResult(value, snapshot as FollowupSweepPromptSnapshot),
-    fingerprint: followupSweepResultFingerprint,
-    stagePublication: (candidate, occurrenceId, text, google, signal) =>
-      backgroundSweepPublications!.stage(
-        { agent: candidate.agentPrincipal, occurrenceId, roomId: candidate.roomId, body: text, google },
-        signal
-      ),
-    release: async (input, signal) => {
-      const request = {
-        profile: input.profile,
-        operation: 'release' as const,
-        occurrenceId: input.occurrenceId,
-        leaseToken: input.lease.leaseToken,
-        reason: input.reason,
-        ...(input.usage ? { usage: input.usage } : {})
-      }
-
-      return backgroundSweepPlatform(input.candidate, signal).release(
-        input.candidate.assistantId,
-        input.occurrenceId,
-        request,
-        signal
-      )
-    },
-    settle: async (input, signal) => {
-      const { home } = await backgroundSweepAuthority(input.candidate, signal)
-
-      const request = {
-        profile: input.profile,
-        operation: 'settle' as const,
-        occurrenceId: input.occurrenceId,
-        leaseToken: input.lease.leaseToken,
-        resultFingerprint: input.resultFingerprint,
-        usage: input.usage,
-        scan: input.profile === AGENT_SWEEP_PROFILE_V2
-          ? { digest: input.snapshot.digest,
-              sourceSnapshotDigest: (input.snapshot as AgentSourceSweepSnapshot).sourceSnapshotDigest,
-              cursorDeltas: (input.snapshot as AgentSourceSweepSnapshot).cursorDeltas,
-              sources: input.snapshot.sources }
-          : { digest: input.snapshot.digest,
-              watermarks: (input.snapshot as FollowupSweepEvidenceSnapshot).watermarks,
-              sources: input.snapshot.sources },
-        ownerEventWatermark: input.ownerEventWatermark,
-        commit: {
-          kind: 'native' as const,
-          homeId: home.homeId,
-          homeEpoch: home.homeEpoch,
-          executorTerm: home.executorTerm,
-          leaseId: home.leaseId
-        },
-        outcome: input.outcome,
-        disposition: input.disposition,
-        ...(input.urgency ? { urgency: input.urgency } : {}),
-        findingHashes: input.findingHashes,
-        outbox: input.outbox
-      }
-
-      const result = await backgroundSweepPlatform(input.candidate, signal).settle(
-        input.candidate.assistantId,
-        input.occurrenceId,
-        request,
-        signal
-      )
-
-      backgroundSweepPublications?.settled(input.candidate.agentPrincipal, input.occurrenceId)
-
-      return { publication: { state: result.publication.state } }
-    },
-    log: line => console.warn(line)
-  })
 }
 
 function sharedCodexHere(): boolean {
@@ -15337,7 +13593,6 @@ async function start() {
 
   if (config.domain) {
     defaultAgent.readiness = createReadiness()
-    backgroundSweeps ??= createBackgroundSweeps()
     // WS-4: wake uses a new device connection epoch and exchanges Status before any command.
     powerMonitor.on('resume', () => {
 
@@ -15351,7 +13606,6 @@ async function start() {
   }
 
   let online = net.isOnline()
-  let backgroundSweptAt = 0
 
   // Consolidated adaptive safety-net scheduler: 60s steady-state cadence at idle, 15s while
   // offline or reconnecting, plus immediate refreshes on wake, unlock, online, and auth changes.
@@ -15392,11 +13646,6 @@ async function start() {
 
           // Store is the single refresh owner; this beat only checks its safety deadline.
           void store?.refresh(true)
-
-          if (Date.now() - backgroundSweptAt >= 30_000) {
-            backgroundSweptAt = Date.now()
-            backgroundSweeps?.tick()
-          }
 
           drive?.recoverConnectivity()
           void resumeMatrixPetHatch()
@@ -15467,7 +13716,6 @@ async function start() {
       effort: role => agentOfRole(role as MatrixHostRole)?.invocation?.effort,
       // A check-in's one model call, for the default assistant only (check-ins.ts).
       checkInCall: () => false,
-      sweepCall: role => backgroundSweepModelCalls.take(role),
       // A paid assistant's scheduled run: bound to the Store on the lease holder, else silent.
       scheduledRun: async () => null,
       training: async () => null,
@@ -15760,15 +14008,6 @@ async function start() {
     requireMatrixCaller(event, ui?.webContents, UI_URL)
 
     return inviteLinks.take()
-  })
-  registerMatrixMacSourcesIpc(ipcMain, {
-    assertTrusted: event => requireMatrixCaller(event, ui?.webContents, UI_URL),
-    read: () => macSourcesConsentStore().read(),
-    set: async (source, enabled) => {
-      await saveAccountSourceChoice(source === 'teamSpaces' ? 'team_spaces' : source, enabled)
-
-      return macSourcesConsentStore().read()
-    }
   })
   registerMatrixAppleMacIpc(ipcMain, {
     assertTrusted: event => requireMatrixCaller(event, ui?.webContents, UI_URL),
@@ -17730,16 +15969,6 @@ async function start() {
       return
     }
   })
-  ipcMain.on(channel.sdkInvocation, (event, hint: unknown) => {
-    try {
-      const [role, host] = requireHost(event)
-      const agentRuntime = agentOfRole(role)
-
-
-    } catch {
-      // Hints carry identifiers, never authority; foreign senders are rejected.
-    }
-  })
   ipcMain.on(channel.sdkNotification, (event, hint: unknown) => {
     try {
       const [role, host] = requireHost(event)
@@ -17856,13 +16085,25 @@ async function start() {
         title?: unknown
       }
     ) => {
+      const domainContext = () => ({
+        event,
+        ui: ui?.webContents,
+        uiUrl: UI_URL,
+        closing,
+        available: () => Boolean(config.domain && state.identity && account.appScope()),
+        currentIdentity: () => state.identity
+      })
+
+      const companyContext = (requireDomain = true) => ({
+        ...domainContext(),
+        enabled: config.companyWorkspace === true,
+        isClosing: () => closing,
+        ...(requireDomain ? {} : { available: () => Boolean(state.identity && account.appScope()) })
+      })
+
       if (request?.kind === 'alias-pending') {
         return handleMatrixAliasPending({
-          event,
-          ui: ui?.webContents,
-          uiUrl: UI_URL,
-          closing,
-          available: () => Boolean(config.domain && state.identity && account.appScope()),
+          ...domainContext(),
           pending: () => account.aliasPending(),
           log: line => console.warn(line)
         })
@@ -17870,11 +16111,7 @@ async function start() {
 
       if (request?.kind === 'alias') {
         return handleMatrixAliasRequest(request.aliasRequest, {
-          event,
-          ui: ui?.webContents,
-          uiUrl: UI_URL,
-          closing,
-          available: () => Boolean(config.domain && state.identity && account.appScope()),
+          ...domainContext(),
           request: input => account.alias(input, AbortSignal.timeout(15_000)),
           log: line => console.warn(line)
         })
@@ -17882,12 +16119,7 @@ async function start() {
 
       if (request?.kind === 'agent-attribution') {
         return handleMatrixAgentAttributionRequest(request, {
-          event,
-          ui: ui?.webContents,
-          uiUrl: UI_URL,
-          closing,
-          available: () => Boolean(config.domain && state.identity && account.appScope()),
-          currentIdentity: () => state.identity,
+          ...domainContext(),
           lookup: (mxids, expectedIdentity) =>
             account.agentAttribution(mxids, AbortSignal.timeout(15_000), expectedIdentity)
         })
@@ -17895,12 +16127,7 @@ async function start() {
 
       if (request?.kind === 'guest-list') {
         return handleMatrixGuestListRequest(request, {
-          event,
-          ui: ui?.webContents,
-          uiUrl: UI_URL,
-          closing,
-          available: () => Boolean(config.domain && state.identity && account.appScope()),
-          currentIdentity: () => state.identity,
+          ...domainContext(),
           list: (assistantId, expectedIdentity) =>
             account.guestList(assistantId, AbortSignal.timeout(15_000), expectedIdentity)
         })
@@ -17908,12 +16135,7 @@ async function start() {
 
       if (request?.kind === 'guest-intro') {
         return handleMatrixGuestIntroRequest(request, {
-          event,
-          ui: ui?.webContents,
-          uiUrl: UI_URL,
-          closing,
-          available: () => Boolean(config.domain && state.identity && account.appScope()),
-          currentIdentity: () => state.identity,
+          ...domainContext(),
           send: (input, expectedIdentity) =>
             account.guestIntro(input, AbortSignal.timeout(25_000), expectedIdentity)
         })
@@ -17921,12 +16143,7 @@ async function start() {
 
       if (request?.kind === 'guest-set') {
         return handleMatrixGuestSetRequest(request, {
-          event,
-          ui: ui?.webContents,
-          uiUrl: UI_URL,
-          closing,
-          available: () => Boolean(config.domain && state.identity && account.appScope()),
-          currentIdentity: () => state.identity,
+          ...domainContext(),
           set: (input, expectedIdentity) =>
             account.guestSet(input, AbortSignal.timeout(15_000), expectedIdentity)
         })
@@ -17934,12 +16151,7 @@ async function start() {
 
       if (request?.kind === 'assistant-reach') {
         return handleAssistantReachRequest(request, {
-          event,
-          ui: ui?.webContents,
-          uiUrl: UI_URL,
-          closing,
-          available: () => Boolean(config.domain && state.identity && account.appScope()),
-          currentIdentity: () => state.identity,
+          ...domainContext(),
           read: (assistantId, expectedIdentity) =>
             account.assistantReachRead(assistantId, AbortSignal.timeout(15_000), expectedIdentity),
           update: (input, expectedIdentity) =>
@@ -17958,12 +16170,7 @@ async function start() {
 
       if (request?.kind === 'peer-bots') {
         return handleMatrixPeerBotRequest(request, {
-          event,
-          ui: ui?.webContents,
-          uiUrl: UI_URL,
-          closing,
-          available: () => Boolean(config.domain && state.identity && account.appScope()),
-          currentIdentity: () => state.identity,
+          ...domainContext(),
           request: (input, expectedIdentity) =>
             account.peerBots(
               input,
@@ -17975,12 +16182,7 @@ async function start() {
 
       if (request?.kind === 'chat-memory') {
         return handleMatrixChatMemoryRequest(request, {
-          event,
-          ui: ui?.webContents,
-          uiUrl: UI_URL,
-          closing,
-          available: () => Boolean(config.domain && state.identity && account.appScope()),
-          currentIdentity: () => state.identity,
+          ...domainContext(),
           request: (action, expectedIdentity) =>
             account.chatMemory(action, AbortSignal.timeout(15_000), expectedIdentity)
         })
@@ -17988,12 +16190,7 @@ async function start() {
 
       if (request?.kind === 'contacts') {
         return handleMatrixContactsRequest(request, {
-          event,
-          ui: ui?.webContents,
-          uiUrl: UI_URL,
-          closing,
-          available: () => Boolean(config.domain && state.identity && account.appScope()),
-          currentIdentity: () => state.identity,
+          ...domainContext(),
           request: (action, expectedIdentity) =>
             account.contacts(action, AbortSignal.timeout(15_000), expectedIdentity)
         })
@@ -18116,14 +16313,7 @@ async function start() {
 
       if (request?.kind === 'company-people-roles-read') {
         return handleMatrixCompanyPeopleRolesRead(request, {
-          event,
-          ui: ui?.webContents,
-          uiUrl: UI_URL,
-          enabled: config.companyWorkspace === true,
-          closing,
-          isClosing: () => closing,
-          available: () => Boolean(config.domain && state.identity && account.appScope()),
-          currentIdentity: () => state.identity,
+          ...companyContext(),
           read: (companyId, expectedIdentity) =>
             account.companyPeopleRolesRead(companyId, AbortSignal.timeout(15_000), expectedIdentity)
         })
@@ -18131,14 +16321,7 @@ async function start() {
 
       if (request?.kind === 'company-people-roles-update') {
         return handleMatrixCompanyPeopleRolesUpdate(request, {
-          event,
-          ui: ui?.webContents,
-          uiUrl: UI_URL,
-          enabled: config.companyWorkspace === true,
-          closing,
-          isClosing: () => closing,
-          available: () => Boolean(config.domain && state.identity && account.appScope()),
-          currentIdentity: () => state.identity,
+          ...companyContext(),
           updateDescription: (input, expectedIdentity) =>
             account.companyPeopleRolesUpdateDescription(input, AbortSignal.timeout(15_000), expectedIdentity)
         })
@@ -18146,14 +16329,7 @@ async function start() {
 
       if (request?.kind === 'company-bot-profile-read') {
         return handleMatrixCompanyBotProfileRead(request, {
-          event,
-          ui: ui?.webContents,
-          uiUrl: UI_URL,
-          enabled: config.companyWorkspace === true,
-          closing,
-          isClosing: () => closing,
-          available: () => Boolean(config.domain && state.identity && account.appScope()),
-          currentIdentity: () => state.identity,
+          ...companyContext(),
           read: (companyId, expectedIdentity) =>
             account.companyBotProfileRead(companyId, AbortSignal.timeout(15_000), expectedIdentity)
         })
@@ -18161,14 +16337,7 @@ async function start() {
 
       if (request?.kind === 'company-bot-profile-update') {
         return handleMatrixCompanyBotProfileUpdate(request, {
-          event,
-          ui: ui?.webContents,
-          uiUrl: UI_URL,
-          enabled: config.companyWorkspace === true,
-          closing,
-          isClosing: () => closing,
-          available: () => Boolean(config.domain && state.identity && account.appScope()),
-          currentIdentity: () => state.identity,
+          ...companyContext(),
           update: (input, expectedIdentity) =>
             account.companyBotProfileUpdate(input, AbortSignal.timeout(15_000), expectedIdentity)
         })
@@ -18176,14 +16345,7 @@ async function start() {
 
       if (request?.kind === 'company-bot-handle-check') {
         return handleMatrixCompanyBotHandleCheck(request, {
-          event,
-          ui: ui?.webContents,
-          uiUrl: UI_URL,
-          enabled: config.companyWorkspace === true,
-          closing,
-          isClosing: () => closing,
-          available: () => Boolean(config.domain && state.identity && account.appScope()),
-          currentIdentity: () => state.identity,
+          ...companyContext(),
           check: (companyId, handle, expectedIdentity) =>
             account.companyBotHandleCheck(companyId, handle, AbortSignal.timeout(15_000), expectedIdentity)
         })
@@ -18191,14 +16353,7 @@ async function start() {
 
       if (request?.kind === 'company-bot-handle-set') {
         return handleMatrixCompanyBotHandleSet(request, {
-          event,
-          ui: ui?.webContents,
-          uiUrl: UI_URL,
-          enabled: config.companyWorkspace === true,
-          closing,
-          isClosing: () => closing,
-          available: () => Boolean(config.domain && state.identity && account.appScope()),
-          currentIdentity: () => state.identity,
+          ...companyContext(),
           set: (input, expectedIdentity) =>
             account.companyBotHandleSet(input, AbortSignal.timeout(15_000), expectedIdentity)
         })
@@ -18206,14 +16361,7 @@ async function start() {
 
       if (request?.kind === 'company-bot-preset-avatar-upload') {
         return handleMatrixCompanyBotPresetAvatarUpload(request, {
-          event,
-          ui: ui?.webContents,
-          uiUrl: UI_URL,
-          enabled: config.companyWorkspace === true,
-          closing,
-          isClosing: () => closing,
-          available: () => Boolean(state.identity && account.appScope()),
-          currentIdentity: () => state.identity,
+          ...companyContext(false),
           readPresetPhoto: presetId => readCompanyBotPresetPhoto(presetId),
           uploadAvatar: photo => command({ kind: 'companyAvatarUpload', photo }, 60_000)
         })
@@ -18221,14 +16369,7 @@ async function start() {
 
       if (request?.kind === 'company-bot-avatar-file-upload') {
         return handleMatrixCompanyBotAvatarFileUpload(request, {
-          event,
-          ui: ui?.webContents,
-          uiUrl: UI_URL,
-          enabled: config.companyWorkspace === true,
-          closing,
-          isClosing: () => closing,
-          available: () => Boolean(state.identity && account.appScope()),
-          currentIdentity: () => state.identity,
+          ...companyContext(false),
           uploadAvatar: photo => command({ kind: 'companyAvatarUpload', photo }, 60_000)
         })
       }
@@ -19003,41 +17144,6 @@ async function start() {
         }
 
         return petOverlays.open(request.target)
-      }
-
-      if (request?.kind === 'petChat' || request?.kind === 'petChatHistory') {
-        const failure = (code: MatrixPetChatError['code']) => ({
-          ok: false as const,
-          code
-        })
-
-        try {
-          if (request.kind === 'petChat') {
-            const input = parsePetChatIpcInput(request.input)
-
-            if (!input) {
-              return failure('invalid_request')
-            }
-
-            return {
-              ok: true as const,
-              reply: await account.petChat(input, AbortSignal.timeout(60_000))
-            }
-          }
-
-          const input = parsePetChatHistoryIpcInput(request.input)
-
-          if (!input) {
-            return failure('invalid_request')
-          }
-
-          return {
-            ok: true as const,
-            history: await account.petChatHistory(input.ref, AbortSignal.timeout(15_000))
-          }
-        } catch (error) {
-          return failure(error instanceof MatrixPetChatError ? error.code : 'temporarily_unavailable')
-        }
       }
 
       if (
@@ -23111,7 +21217,6 @@ if (stagedRecovery === 'exiting') {
         const workStop = timedStop('work', () => work?.quit())
         const sshStop = nativeMacSsh?.quit()
         ownPresence.stop()
-        backgroundSweeps?.stop()
         agentHome?.service.stop()
         companyChannelConfirmations.stop()
         companyConversationConfirmations.stop()

@@ -1,11 +1,5 @@
 import type { MatrixRoom } from '../../shared/matrix'
 import { isAssistantRoom } from '../../shared/matrix-assistant-room'
-/**
- * The decisions main makes about the person's several agents (per-agent runtime plan §2.3,
- * §2.4), kept pure so they are tested: which agent a room belongs to, which turns an authority
- * stop or expiry ends, and what a roster means for this Mac.
- */
-import { resolveProjectedConversation } from '../../src/matrix/conversation-marker'
 
 import type { MatrixAgentDefinitionRecord } from './agent-definition'
 import { type MatrixHostRole, matrixInvocationUses } from './sdk-host'
@@ -21,42 +15,6 @@ export function matrixRoomAgent<T extends { userId?: string }>(
   const room = rooms.find(each => each.id === roomId)
 
   return room ? agents.find(each => isAssistantRoom(room, ownerId, each.userId)) : undefined
-}
-
-/**
- * The agent's home room: its own private room with its owner, where its scheduled jobs and its
- * check-ins (the heartbeat) post (D7, one room per agent). Never a group it is in: a group is
- * not its private room (isAssistantRoom), so nothing scheduled ever posts there. The room marked
- * main wins; unmarked private rooms: the lowest ID, so the choice is stable across starts.
- *
- * Never a room marked Earlier: a turn there is refused, so a home (or keep listening's default
- * room) there answers nothing. Rooms all marked Earlier with no main (two Macs' moves crossed,
- * 0.20.1) have no home until the conversation reconcile restores a main.
- */
-export function matrixAgentHomeRoom(
-  rooms: readonly MatrixRoom[],
-  ownerId: string | undefined,
-  agentId: string | undefined
-): string | undefined {
-  const resolution = resolveProjectedConversation(rooms, ownerId, agentId)
-
-  return (
-    resolution.main ??
-    (ownerId && agentId
-      ? rooms
-          .filter(room => isAssistantRoom(room, ownerId, agentId) && !resolution.earlier.includes(room.id))
-          .map(room => room.id)
-          .sort()[0]
-      : undefined)
-  )
-}
-
-/** Retained turns belong to their original runtime, never the current default. */
-export function matrixTurnAgent<T extends { localTurns?: { get(id: string): unknown } }>(
-  turnId: string,
-  agents: readonly T[]
-): T | undefined {
-  return agents.find(agent => agent.localTurns?.get(turnId))
 }
 
 /** The turns an intentional host stop or authority expiry ends: every agent's for the human host,

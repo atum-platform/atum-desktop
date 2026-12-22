@@ -7,7 +7,6 @@ import { MATRIX_CLIPBOARD_IPC } from '../../shared/matrix-clipboard'
 import { MATRIX_INVITE_LINK_IPC } from '../../shared/matrix-invite-link'
 import { MATRIX_KEEP_AWAKE, type MatrixKeepAwakeBridge } from '../../shared/matrix-keep-awake'
 import { MATRIX_LOGIN_STARTUP, type MatrixLoginStartupBridge } from '../../shared/matrix-login-startup'
-import { MATRIX_MAC_SOURCES_IPC } from '../../shared/matrix-mac-sources'
 import { MATRIX_MESSAGE_LINK_IPC } from '../../shared/matrix-message-link'
 import { MATRIX_NATIVE_APPS } from '../../shared/matrix-native-apps'
 import { MATRIX_PAGES_IPC } from '../../shared/matrix-pages'
@@ -263,16 +262,6 @@ describe('Matrix UI preload consumer browser bridge', () => {
       [MATRIX_PERMISSIONS_IPC.relaunch]
     ])
   })
-  it('exposes only closed per-account source reads and boolean switches', async () => {
-    electron.invoke.mockClear()
-    const sources = bridge().macSources!
-    await sources.read()
-    await sources.set('messages', false)
-    expect(electron.invoke.mock.calls).toEqual([
-      [MATRIX_MAC_SOURCES_IPC.read],
-      [MATRIX_MAC_SOURCES_IPC.set, 'messages', false]
-    ])
-  })
   it('exposes account-wide sources without an account or assistant selector', async () => {
     electron.invoke.mockClear()
     electron.on.mockClear()
@@ -501,8 +490,6 @@ describe('Matrix UI preload consumer browser bridge', () => {
       'beginVisit',
       'cancel',
       'catalog',
-      'chat',
-      'chatHistory',
       'choosePhoto',
       'diagnostic',
       'discardPending',
@@ -539,26 +526,6 @@ describe('Matrix UI preload consumer browser bridge', () => {
     await pets.retryPending(target)
     await pets.discardPending(target)
     await pets.cancel('00000000-0000-4000-8000-232a373eb43a')
-    await pets.chat({
-      ref: { kind: 'bundled', slug: 'gigi' },
-      message_id: '00000000-0000-4000-8000-232a373eb43a',
-      message: 'hello',
-      locale: 'vi'
-    })
-    await pets.chatHistory({ kind: 'bundled', slug: 'gigi' })
-    expect(electron.invoke).toHaveBeenCalledWith('matrix:ui', {
-      kind: 'petChat',
-      input: {
-        ref: { kind: 'bundled', slug: 'gigi' },
-        message_id: '00000000-0000-4000-8000-232a373eb43a',
-        message: 'hello',
-        locale: 'vi'
-      }
-    })
-    expect(electron.invoke).toHaveBeenCalledWith('matrix:ui', {
-      kind: 'petChatHistory',
-      input: { ref: { kind: 'bundled', slug: 'gigi' } }
-    })
     expect(electron.invoke).toHaveBeenCalledWith('matrix:ui', { kind: 'petRead', target })
     expect(electron.invoke).toHaveBeenCalledWith('matrix:ui', { kind: 'petCatalog', target })
     expect(electron.invoke).toHaveBeenCalledWith('matrix:ui', { kind: 'petVisit', target })

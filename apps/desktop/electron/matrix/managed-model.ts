@@ -15,11 +15,6 @@ import {
 } from '../../shared/matrix-models'
 import { type MatrixStoreRunJob, matrixStoreRunJob } from '../../shared/matrix-store-schedules'
 
-import {
-  MATRIX_BACKGROUND_SWEEP_MODEL_ALIAS,
-  type MatrixBackgroundSweepManagedCall
-} from './background-sweep-model'
-
 // The managed context is the line-up's 1M tokens (LB9), roughly 4 MB of prompt text before Hermes
 // compacts, so a 4 MiB cap could refuse a long conversation outright. Aligned with the cloud broker's
 // 16 MiB request ceiling; the gateway itself has no general body cap. A loopback memory guard, not a
@@ -114,8 +109,6 @@ export interface MatrixManagedModelOptions {
    * this agent. False: the request is answered here with silence, never forwarded and never
    * charged, so a check costs at most one call whatever Hermes retries or continues. */
   checkInCall?: (agent: string) => boolean
-  /** Consumes the one platform-authorized Atum call of a native background sweep. */
-  sweepCall?: (agent: string) => MatrixBackgroundSweepManagedCall | null
   /** The Google fence (G2-19) for this agent's model calls: `open` leaves them alone;
    * `protected` sends every one, whatever model it names, to the protected alias; `refused`
    * answers 503 without reaching the gateway, because the agent may hold Google data and
@@ -358,7 +351,6 @@ export class MatrixManagedModel {
     // A check-in (cron/check_ins.py) names its own model: the everyday one, whatever turn is
     // running, and never billed to that turn's Store task.
     let checkIn = false
-    let sweep: MatrixBackgroundSweepManagedCall | null = null
     // A paid assistant's scheduled run, bound here to the Store or answered with silence.
     let scheduled: Awaited<ReturnType<NonNullable<MatrixManagedModelOptions['scheduledRun']>>> = null
 
@@ -369,19 +361,15 @@ export class MatrixManagedModel {
         return fail(413, 'atum_request_too_large')
       }
 
-      checkIn = requestField(body, 'model') === MATRIX_CHECK_IN_MODEL_ALIAS
+      const requested = requestField(body, 'model')
 
-      if (requestField(body, 'model') === MATRIX_BACKGROUND_SWEEP_MODEL_ALIAS) {
-        try {
-          sweep = this.options.sweepCall?.(agent) ?? null
-        } catch {
-          sweep = null
-        }
-
-        if (!sweep) {
-          return fail(403, 'atum_background_sweep_denied')
-        }
+      // No native sweep can hold a dispatch grant. Refuse its reserved alias before
+      // a protected route can rewrite it into an ordinary billable completion.
+      if (requested === 'atum-followup-sweep') {
+        return fail(403, 'atum_background_sweep_denied')
       }
+
+      checkIn = requested === MATRIX_CHECK_IN_MODEL_ALIAS
 
       const requestedOperation = request.headers['x-atum-pet-operation']
 
@@ -403,32 +391,11 @@ export class MatrixManagedModel {
 
         hatchOperation = operationId
         body = withHatchModel(body)
-      } else if (sweep) {
-        let currentRoute: ReturnType<NonNullable<MatrixManagedModelOptions['route']>> = 'open'
-
-        try {
-          currentRoute = this.options.route?.(agent) ?? 'open'
-        } catch {
-          currentRoute = 'refused'
-        }
-
-        if (currentRoute === 'refused' || (currentRoute === 'protected' && sweep.protection !== 'google_protected')) {
-          return fail(503, 'atum_google_route_unavailable')
-        }
-
-        body = sweep.protection === 'google_protected'
-          ? withProtectedModel(body)
-          : withSweepModel(body, sweep.model, sweep.effort)
-
-        if (!body) {
-          return fail(400, 'atum_google_route_invalid')
-        }
       } else {
         if (checkIn && !this.options.checkInCall?.(agent)) {
           return answerSilently(response, requestField(body, 'stream') === true)
         }
 
-        const requested = requestField(body, 'model')
         const storeJob = matrixStoreRunJob(requested)
 
         if (storeJob !== undefined) {
@@ -503,7 +470,7 @@ export class MatrixManagedModel {
 
     if (scheduled) {
       training = scheduled
-    } else if (body && !hatchOperation && !checkIn && !sweep && this.options.training) {
+    } else if (body && !hatchOperation && !checkIn && this.options.training) {
       try {
         training = await this.options.training(agent, abort.signal)
       } catch {
@@ -560,13 +527,6 @@ export class MatrixManagedModel {
                   }
                 : {}),
               ...(hatchOperation ? { 'X-Atum-Pet-Operation': hatchOperation } : {}),
-              ...(sweep
-                ? {
-                    'X-Atum-Sweep-Authorization': sweep.authorizationId,
-                    'X-Atum-Sweep-Attribution': sweep.attributionId,
-                    'X-Atum-Sweep-Max-Micro-Protons': String(sweep.maxModelMicroProtons)
-                  }
-                : {}),
               ...(attributedAgent ? { 'X-Atum-Agent': attributedAgent } : {}),
               ...(payload ? { 'Content-Type': 'application/json' } : {})
             },
@@ -594,7 +554,7 @@ export class MatrixManagedModel {
     // Protons still buy an answer (MATRIX_MANAGED_OUTPUT_STEPS). Every other answer is final.
     // Not for a check-in: it runs only when the balance pays for it, and never spends the last
     // Protons the owner may want for their own question (check-ins.ts).
-    if (outcome instanceof Response && outcome.status === 402 && body && !hatchOperation && !checkIn && !sweep) {
+    if (outcome instanceof Response && outcome.status === 402 && body && !hatchOperation && !checkIn) {
       const refusal = { status: outcome.status, type: outcome.headers.get('content-type'), text: await boundedText(outcome) }
       let stepped: Awaited<ReturnType<typeof send>> | undefined
 
@@ -817,27 +777,6 @@ function withNamedModel(body: Buffer, model: MatrixModelId): Buffer {
     return Buffer.from(JSON.stringify({ ...request, model }))
   } catch {
     return body
-  }
-}
-
-/** A platform-dispatched sweep replaces only its internal alias and carries its own effort. */
-function withSweepModel(body: Buffer, model: MatrixModelId, effort: MatrixEffort): Buffer | undefined {
-  try {
-    const parsed: unknown = JSON.parse(body.toString('utf8'))
-
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-      return undefined
-    }
-
-    const request = parsed as Record<string, unknown>
-
-    if (request.model !== MATRIX_BACKGROUND_SWEEP_MODEL_ALIAS) {
-      return undefined
-    }
-
-    return Buffer.from(JSON.stringify(matrixRequestEffort({ ...request, model }, effort)))
-  } catch {
-    return undefined
   }
 }
 

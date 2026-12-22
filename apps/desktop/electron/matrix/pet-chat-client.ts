@@ -1,16 +1,13 @@
 import {
   type AtumPetChatErrorCode,
   type AtumPetChatHistory,
-  type AtumPetChatHistoryRequest,
   type AtumPetChatRef,
   type AtumPetChatReply,
   type AtumPetChatRequest,
   isAtumPetChatErrorCode,
   parseAtumPetChatError,
   parseAtumPetChatHistory,
-  parseAtumPetChatHistoryRequest,
-  parseAtumPetChatReply,
-  parseAtumPetChatRequest
+  parseAtumPetChatReply
 } from '../../shared/pet-chat/atum-pet-chat'
 
 import type { NativeGrant } from './authorization'
@@ -171,23 +168,6 @@ export async function requestMatrixPetChatHistory(
       options.fetchImpl ?? fetch
     )
   )
-}
-
-/** The IPC-boundary shape of a companion ref and message, validated in main. */
-export function parsePetChatIpcInput(value: unknown): AtumPetChatRequest | undefined {
-  try {
-    return parseAtumPetChatRequest(value)
-  } catch {
-    return undefined
-  }
-}
-
-export function parsePetChatHistoryIpcInput(value: unknown): AtumPetChatHistoryRequest | undefined {
-  try {
-    return parseAtumPetChatHistoryRequest(value)
-  } catch {
-    return undefined
-  }
 }
 
 export function isPetChatErrorCode(value: unknown): value is AtumPetChatErrorCode {

@@ -95,7 +95,6 @@ import { parseMatrixCompanyPrivateCosRequest } from '../../shared/matrix-company
 import { parseMatrixCompanyBrainRequest } from '../../shared/matrix-company-project-brain'
 import { isDefinitiveCompanyRefusal } from '../../shared/matrix-company-team-space'
 import type { MatrixOfficialAccounts } from '../../shared/matrix-founder'
-import type { MatrixGroupNoticeRequest } from '../../shared/matrix-group-notice'
 import type {
   MatrixGuestContact,
   MatrixGuestIntroRequest,
@@ -231,9 +230,7 @@ import {
   requestAgentIdentity,
   requestAppTurn,
   requestEnrollment,
-  requestGroupNotice,
   requestInvocation,
-  requestLease,
   requestLocalEnrollmentCapabilities,
   validateAppEnrollmentSelection
 } from './enrollment'
@@ -623,8 +620,6 @@ export class MatrixAccount {
   /** The platform refused this Atum account sign-in's freshly rotated token (readDomain). */
   private domainRefused?: { sessionId: string; until: number }
   private revocationsPending?: Promise<void>
-  /** Coalesce a background renewal outage until a lease succeeds again. */
-  private leaseFailureCode?: 'authentication' | 'unavailable'
   private generation = 0
   private ownerRepair?: { cancelled: boolean; committed: boolean }
   private handle = randomUUID()
@@ -3669,38 +3664,6 @@ export class MatrixAccount {
     return value
   }
 
-  /** Native-only free publication reservation; no automatic mutation retries. */
-  async groupNotice(input: MatrixGroupNoticeRequest): Promise<unknown> {
-    await this.readDomain(true)
-    const generation = this.generation
-    const grant = this.requireDomainGrant()
-    const value = await requestGroupNotice(this.config.domain!.resource, grant, input)
-
-    if (generation !== this.generation || this.domainGrant(this.domainOwner())?.sessionId !== grant.sessionId) {
-      throw new Error('matrix_invocation_cancelled')
-    }
-
-    return value
-  }
-
-  /** Never include provider text, status detail, headers, or a bearer in a local log. */
-  private reportLeaseFailure(error: unknown): void {
-    if (
-      error instanceof Error &&
-      (error.message === 'matrix_invocation_cancelled' || error.message === 'matrix_domain_signed_out')
-    ) {
-      return
-    }
-
-    const code =
-      error instanceof Error && error.message === 'matrix_lease_authentication' ? 'authentication' : 'unavailable'
-
-    if (this.leaseFailureCode !== code) {
-      this.leaseFailureCode = code
-      console.warn(`[Matrix] lease ${code}`)
-    }
-  }
-
   /** A refusal belongs to this exact custody, not whichever enrollment is current when
    * it arrives. Keep the device/key/profile for explicit recovery; none is active. */
   private withdrawAgentExecutor(
@@ -3741,130 +3704,6 @@ export class MatrixAccount {
     }
 
     this.write(setParticipant(current, { ...still, state: 'withdrawn' }, selector))
-  }
-
-  /** The answering lease: once per session and on each background renewal. It uses the
-   * current domain grant (refreshed only near expiry), never a per-call identity read.
-   * A lease acquire/release is idempotent, so a confirmed auth rejection gets one
-   * fenced domain-token rotation and one replay. Invocation mutations never use this. */
-  async lease(
-    operation: 'acquire' | 'release',
-    executorId: string,
-    metadata?: { protocol: 2; leaseToken?: string }
-  ): Promise<unknown> {
-    try {
-      const generation = this.generation
-      const record = this.domainOwner()
-      const initialGrant = this.domainGrant(record)
-
-      if (!initialGrant) {
-        throw new Error('matrix_domain_connection_required')
-      }
-
-      const agent = [
-        { selector: undefined, enrollment: record.enrollment },
-        ...Object.entries(record.agentEnrollments ?? {}).map(([principal, enrollment]) => ({
-          selector: { agent: principal },
-          enrollment
-        }))
-      ].find(each => each.enrollment?.executorId === executorId)
-
-      if (operation === 'acquire' && agent?.enrollment?.state === 'withdrawn') {
-        throw new Error('matrix_lease_denied')
-      }
-
-      let grant = initialGrant
-
-      if (grant.expiresAt !== undefined && grant.expiresAt <= Date.now() + 30_000) {
-        grant = await this.refreshDomain()
-      }
-
-      const live = () => {
-        const current = this.domainOwner()
-
-        if (
-          generation !== this.generation ||
-          current.subject !== record.subject ||
-          current.userId !== record.userId ||
-          current.deviceId !== record.deviceId ||
-          current.storageKey !== record.storageKey ||
-          this.domainGrant(current)?.sessionId !== initialGrant.sessionId
-        ) {
-          throw new Error('matrix_invocation_cancelled')
-        }
-      }
-
-      live()
-      let value: unknown
-
-      const request = async () => {
-        try {
-          return await requestLease(this.config.domain!.resource, grant, { operation, executorId, ...metadata })
-        } catch (error) {
-          // Contention/stale terms are held:false. A lease403 can also see the provider's
-          // temporary rotating state, an expired credential or a superseded request token.
-          // Those are retryable only inside this exact live account/participant custody.
-          if (operation === 'acquire' && error instanceof Error && error.message === 'matrix_lease_denied') {
-            live()
-            const current = this.domainOwner()
-            const still = agent && participant(current, agent.selector)
-
-            if (
-              agent?.enrollment?.credential &&
-              still?.executorId === executorId &&
-              still.storageKey === agent.enrollment.storageKey &&
-              still.credential?.agentPrincipal === agent.enrollment.credential.agentPrincipal &&
-              still.credential?.userId === agent.enrollment.credential.userId &&
-              still.credential?.deviceId === agent.enrollment.credential.deviceId &&
-              ['ready', 'pending'].includes(still.state) &&
-              !still.app &&
-              (this.domainGrant(current)?.accessToken !== grant.accessToken ||
-                !still.credential ||
-                still.credential.accessToken !== agent.enrollment.credential.accessToken ||
-                agent.enrollment.credential.expiresAt <= Date.now() ||
-                still.credential.expiresAt <= Date.now() ||
-                this.renewalPending.has(participantKey(agent.selector)) ||
-                this.enrollmentPending.has(participantKey(agent.selector)))
-            ) {
-              throw new Error('matrix_lease_unavailable')
-            }
-
-            if (agent?.enrollment?.state === 'ready' && agent.enrollment.credential) {
-              this.withdrawAgentExecutor(record, agent.selector, agent.enrollment, generation, grant)
-            }
-          }
-
-          throw error
-        }
-      }
-
-      try {
-        value = await request()
-      } catch (error) {
-        if (!(error instanceof Error) || error.message !== 'matrix_lease_authentication') {
-          throw error
-        }
-
-        // A response can arrive after cancellation or an account replacement. Do
-        // not rotate or replay into whichever authority happens to be current now.
-        live()
-        const currentGrant = this.requireDomainGrant()
-        // Another renewal can finish while this request is still in flight. Its
-        // rotated grant is already the authoritative replay credential; refreshing
-        // it again would consume a second rotation on a stale 401.
-        grant = currentGrant.accessToken === grant.accessToken ? await this.refreshDomain() : currentGrant
-        live()
-        value = await request()
-      }
-
-      live()
-      this.leaseFailureCode = undefined
-
-      return value
-    } catch (error) {
-      this.reportLeaseFailure(error)
-      throw error
-    }
   }
 
   /** The person's ledger reads: main-only, fenced by account and domain session. */

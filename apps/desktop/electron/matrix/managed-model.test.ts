@@ -37,7 +37,6 @@ async function proxy(
     hatch?: ConstructorParameters<typeof MatrixManagedModel>[0]['hatch']
     hatchKey?: ConstructorParameters<typeof MatrixManagedModel>[0]['hatchKey']
     checkInCall?: ConstructorParameters<typeof MatrixManagedModel>[0]['checkInCall']
-    sweepCall?: ConstructorParameters<typeof MatrixManagedModel>[0]['sweepCall']
     scheduledRun?: ConstructorParameters<typeof MatrixManagedModel>[0]['scheduledRun']
     route?: ConstructorParameters<typeof MatrixManagedModel>[0]['route']
   } = {}
@@ -55,7 +54,6 @@ async function proxy(
     hatch: options.hatch,
     hatchKey: options.hatchKey,
     checkInCall: options.checkInCall,
-    sweepCall: options.sweepCall,
     scheduledRun: options.scheduledRun,
     route: options.route,
     model: options.model ?? (() => 'nguyet-thuc'),
@@ -329,72 +327,19 @@ describe('managed model loopback proxy', () => {
     expect(training).toHaveBeenCalledTimes(1)
   })
 
-  it('binds one background sweep call to its dispatched model, attribution and hold', async () => {
-    let sent: RequestInit | undefined
-    const upstream = vi.fn(async (_url: string, init: RequestInit) => {
-      sent = init
-      return Response.json({ choices: [] })
-    })
+  it.each(['open', 'protected'] as const)('refuses the retired sweep alias before billing on the %s route', async route => {
+    const upstream = vi.fn(async () => Response.json({ choices: [] }))
     vi.stubGlobal('fetch', upstream)
-    const training = vi.fn(async () => ({
-      taskId: '00000000-0000-4000-8000-bc840fdd0fe5',
-      assistantId: '00000000-0000-4000-8000-20101becbd5c',
-      executorId: '00000000-0000-4000-8000-7c5d7c56e9c8',
-      conversationId: '!real:atum.test'
-    }))
-    const calls = [{
-      authorizationId: '00000000-0000-4000-8000-463bfa64f08a',
-      attributionId: '00000000-0000-4000-8000-5bb08005840f',
-      model: 'nguyet-thuc' as const,
-      effort: 'medium' as const,
-      protection: 'standard' as const,
-      maxModelMicroProtons: 114_210_000
-    }]
-    const sweepCall = vi.fn(() => calls.shift() ?? null)
-    const { port } = await proxy({ model: () => 'nhat-thuc', training, sweepCall })
-    const body = JSON.stringify({ model: 'atum-followup-sweep', messages: [], max_tokens: 1000 })
+    const { bearer, port } = await proxy({ route: () => route })
+    const body = JSON.stringify({ model: 'atum-followup-sweep', messages: [] })
+    const result = await call(port, { body })
 
-    expect((await call(port, { body })).status).toBe(200)
-    const init = sent!
-    expect(JSON.parse(Buffer.from(init.body as Uint8Array).toString())).toMatchObject({
-      model: 'nguyet-thuc', reasoning_effort: 'medium', max_tokens: 1000
-    })
-    expect(init.headers).toMatchObject({
-      'X-Atum-Sweep-Authorization': '00000000-0000-4000-8000-463bfa64f08a',
-      'X-Atum-Sweep-Attribution': '00000000-0000-4000-8000-5bb08005840f',
-      'X-Atum-Sweep-Max-Micro-Protons': '114210000'
-    })
-    expect(training).not.toHaveBeenCalled()
-
-    const refused = await call(port, { body })
-    expect(refused.status).toBe(403)
-    expect(refused.body).toContain('atum_background_sweep_denied')
-    expect(upstream).toHaveBeenCalledOnce()
+    expect(result.status).toBe(403)
+    expect(result.body).toContain('atum_background_sweep_denied')
+    expect(bearer).not.toHaveBeenCalled()
+    expect(upstream).not.toHaveBeenCalled()
   })
 
-  it('forces a protected native sweep from its first model token', async () => {
-    let sentInit: RequestInit | undefined
-    const upstream = vi.fn(async (_url: string, init: RequestInit) => {
-      sentInit = init
-      return Response.json({ choices: [] })
-    })
-    vi.stubGlobal('fetch', upstream)
-    const { port } = await proxy({
-      route: () => 'protected',
-      sweepCall: () => ({
-        authorizationId: '00000000-0000-4000-8000-463bfa64f08a',
-        attributionId: '00000000-0000-4000-8000-5bb08005840f',
-        model: 'nguyet-thuc',
-        effort: 'medium',
-        protection: 'google_protected',
-        maxModelMicroProtons: 300_000_000
-      })
-    })
-
-    expect((await call(port, { body: JSON.stringify({ model: 'atum-followup-sweep', messages: [] }) })).status).toBe(200)
-    const sent = JSON.parse(Buffer.from(sentInit!.body as Uint8Array).toString())
-    expect(sent.model).toBe('google-protected')
-  })
   it("binds a paid assistant's scheduled run to its home-room Store task on the agent's own model", async () => {
     const upstream = vi.fn(async (_url: string, _init: RequestInit) => Response.json({ id: 'ok' }))
     vi.stubGlobal('fetch', upstream)

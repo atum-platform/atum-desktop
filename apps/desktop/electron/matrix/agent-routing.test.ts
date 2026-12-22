@@ -4,7 +4,6 @@ import { MATRIX_ASSISTANT_ROOM_TYPE } from '../../shared/matrix-assistant-room'
 
 import type { MatrixAgentDefinitionRecord } from './agent-definition'
 import {
-  matrixAgentHomeRoom,
   matrixDefaultAgent,
   matrixDefaultRuntime,
   matrixRetiredRootCustody,
@@ -12,7 +11,6 @@ import {
   matrixRoomAgent,
   matrixRootEnrollmentPrincipal,
   matrixRosterChanges,
-  matrixTurnAgent,
   matrixTurnsNeedingHost,
   matrixTurnsUsing
 } from './agent-routing'
@@ -274,14 +272,6 @@ describe('what a roster means for this Mac', () => {
 })
 
 describe('product default is a role, not custody', () => {
-  it('finds retained turn custody after promotion and refuses unknown turns', () => {
-    const root = { localTurns: { get: (id: string) => (id === 'old-turn' ? { id } : undefined) } }
-    const main = { localTurns: { get: (id: string) => (id === 'main-turn' ? { id } : undefined) } }
-    expect(matrixTurnAgent('main-turn', [root, main])).toBe(main)
-    expect(matrixTurnAgent('old-turn', [root, main])).toBe(root)
-    expect(matrixTurnAgent('unknown-turn', [root, main])).toBeUndefined()
-  })
-
   it('selects Main without replacing the root runtime or its stored state', () => {
     const root = { agentPrincipal: 'old', home: 'root-home', key: 'root-key' }
     const main = { agentPrincipal: 'main', home: 'main-home', key: 'main-key' }
@@ -347,34 +337,6 @@ describe('product default is a role, not custody', () => {
     ).toBeUndefined()
   })
 })
-
-
-it('chooses the marked home before legacy lowest-ID rooms, preserving the unmarked ordering', () => {
-  const legacy = privateRoom('!a:test', '@alfred:test')
-  const main = { ...privateRoom('!z:test', '@alfred:test'), conversation: { role: 'main' as const, main: '!z:test', at: 1 }, conversationOwnerId: OWNER }
-  expect(matrixAgentHomeRoom([legacy, main], OWNER, '@alfred:test')).toBe(main.id)
-  expect(matrixAgentHomeRoom([{ ...main, conversation: null }, legacy], OWNER, '@alfred:test')).toBe(legacy.id)
-})
-
-it('never makes a room marked Earlier the home, even when no room is marked main (0.20.1)', () => {
-  const marked = (id: string, role: 'main' | 'earlier', main: string) => ({
-    ...privateRoom(id, '@alfred:test'),
-    conversation: { role, main, at: 1 },
-    conversationOwnerId: OWNER
-  })
-
-  // The crossed move: every room Earlier, none main. The lowest ID used to be the home.
-  const crossed = [marked('!a:test', 'earlier', '!c:test'), marked('!b:test', 'earlier', '!c:test'), marked('!c:test', 'earlier', '!a:test')]
-  expect(matrixAgentHomeRoom(crossed, OWNER, '@alfred:test')).toBeUndefined()
-
-  // A main restored: it is the home, whatever the IDs.
-  const restored = [marked('!a:test', 'earlier', '!c:test'), marked('!b:test', 'earlier', '!c:test'), marked('!c:test', 'main', '!c:test')]
-  expect(matrixAgentHomeRoom(restored, OWNER, '@alfred:test')).toBe('!c:test')
-
-  // An unmarked room beside Earlier ones (no main yet) is still a home; the Earlier ones never are.
-  expect(matrixAgentHomeRoom([...crossed.slice(1), privateRoom('!z:test', '@alfred:test')], OWNER, '@alfred:test')).toBe('!z:test')
-})
-
 
 it('projects the cloud default into a fresh root without local enrollment custody', () => {
   const principal = matrixRootEnrollmentPrincipal(undefined, 'raymond', new Set())

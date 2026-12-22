@@ -44,16 +44,3 @@ export class GroupTurnCorrections {
     return stopped
   }
 }
-
-/** Revalidate immediately before enqueueing a group publication. */
-export async function publishCurrentGroupTurn<T>(
-  signal: AbortSignal,
-  revalidate: () => Promise<unknown>,
-  publish: () => Promise<T>
-): Promise<T> {
-  signal.throwIfAborted()
-  await revalidate()
-  signal.throwIfAborted()
-
-  return publish()
-}

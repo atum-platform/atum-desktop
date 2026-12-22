@@ -658,12 +658,7 @@ export function playgroundBridge(store: PlaygroundStore): MatrixUiBridge {
         throw new Error("Error invoking remote method 'matrix:ui': Error: matrix_not_ready")
       }
     },
-    invokeHermes: async () => ({ state: 'cancelled' as const }),
     sendAssistant: async () => ({ eventId: '$sent', result: { state: 'published' as const } }),
-    recoverHermes: async () => ({ state: 'unknown' as const }),
-    sendTurn: async () => ({ turnId: '00000000-0000-4000-8000-11e594f48195' }),
-    retryTurn: async () => ({ turnId: '00000000-0000-4000-8000-e79acd97ac88' }),
-    answerTurnHere: async (turnId: string) => ({ turnId }),
     retryReadiness: async () => store.replay(),
     reconnectAgent: async principal => store.reconnectAgent(principal),
     openStorageSettings: async () => {},
