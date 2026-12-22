@@ -35,7 +35,6 @@ import { AGENT_HOMES_CLOUD_ONLY } from '../../shared/agent-home-cloud-only'
 import type { MatrixSnapshot } from '../../shared/matrix'
 import type { MatrixOwnerLocationView } from '../../shared/matrix-owner-location'
 import type { MatrixPageId } from '../../shared/matrix-pages'
-import { matrixStoreHoldsCloudItems } from '../../shared/matrix-store-schedules'
 
 import { isNativeMatrixAgentRuntime } from './agent-desk-model'
 import { agentStatus } from './agent-roster'
@@ -52,7 +51,6 @@ import { AssistantRepair, DomainIdentity } from './domain'
 import { MatrixDriveSyncSettings } from './drive-sync-pill'
 import { FounderContactUs } from './founder/contact-us'
 import { accountUsesAtumFree, MatrixGoogleConnectionSettings } from './google-connection-settings'
-import { HermesSetup } from './hermes-setup'
 import { IgnoredPeople } from './ignored-people'
 import { InvitePrivacySetting } from './invite-privacy-settings'
 import { MatrixKeepAwakeSettings } from './keep-awake-settings'
@@ -1149,29 +1147,12 @@ function AdvancedPane({
     <div data-matrix-settings-destination="advanced" hidden={!visible}>
       <AdvancedTools cloudOnly={cloudOnly} onOpenPage={onOpenAdvancedPage} snapshot={snapshot}>
           {assistantAvailable ? (
-            <>
-              {localRuntime && (
-                <SettingsSection data-settings-control="model-setup" title={copy.model}>
-                  <HermesSetup
-                    atumModel={snapshot.atumModel}
-                    ownModel={snapshot.ownModel}
-                    paidItems={matrixStoreHoldsCloudItems(
-                      snapshot.store?.entitlements ?? [],
-                      snapshot.agents?.find(agent => agent.isDefault)?.assistantId
-                    )}
-                    showCurrentMode={false}
-                    status={snapshot.hermes}
-                    visible={visible}
-                  />
-                </SettingsSection>
-              )}
-              <SettingsSection data-settings-control="repair" title={copy.repair}>
-                {localRuntime && <AssistantRepair snapshot={snapshot} />}
-                <SettingsControl id="domain-identity">
-                  <DomainIdentity visible={visible} />
-                </SettingsControl>
-              </SettingsSection>
-            </>
+            <SettingsSection data-settings-control="repair" title={copy.repair}>
+              {localRuntime && <AssistantRepair snapshot={snapshot} />}
+              <SettingsControl id="domain-identity">
+                <DomainIdentity visible={visible} />
+              </SettingsControl>
+            </SettingsSection>
           ) : localRuntime ? (
             <SettingsSection title={copy.model}>
               <SettingsRow className="atum-settings-row-quiet" role="status" title={copy.notAvailableYet} />

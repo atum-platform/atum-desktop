@@ -141,8 +141,7 @@ import {
   type MatrixConnectedModel,
   matrixConnectedModelEfforts,
   type MatrixModelRoute,
-  parseMatrixConnectedModel,
-  parseMatrixModelRouteId
+  parseMatrixConnectedModel
 } from '../../shared/matrix-models'
 import { MATRIX_NATIVE_APPS } from '../../shared/matrix-native-apps'
 import { MATRIX_NATIVE_MAC_IPC } from '../../shared/matrix-native-mac'
@@ -190,7 +189,7 @@ import {
   type MatrixSnapshotDecoder,
   matrixSnapshotUpdate
 } from '../../shared/matrix-snapshot-lanes'
-import { MATRIX_CHATGPT_SIGN_IN_URL, parseMatrixSubscriptionProvider } from '../../shared/matrix-subscriptions'
+import { MATRIX_CHATGPT_SIGN_IN_URL } from '../../shared/matrix-subscriptions'
 import { matrixToolSettingsConfirmationCopy } from '../../shared/matrix-tool-settings-copy'
 import { MATRIX_VOICE_IPC, MATRIX_VOICE_MAX_RECORDING_SECONDS } from '../../shared/matrix-voice'
 import { matrixVoiceSettingsConfirmationCopy } from '../../shared/matrix-voice-settings-copy'
@@ -267,7 +266,6 @@ import {
   matrixSubscriptionPlanSignInGate
 } from './account-subscription-flow'
 import {
-  matrixChatGptGrant,
   matrixSubscriptionEnvironment,
   matrixSubscriptionKeyStore,
   type MatrixSubscriptionKeyStore,
@@ -459,7 +457,6 @@ import { matrixConfigurationKey, matrixGoogleFullPower } from './config'
 import {
   listMatrixModelCatalog,
   type MatrixConnectedModelsAgent,
-  parseMatrixConnectedModelRequest,
   selectMatrixModelRoute
 } from './connected-models'
 import {
@@ -474,7 +471,6 @@ import { conversationRemovalAllowed } from './conversation/removal'
 import { conversationRuntimeFence } from './conversation/runtime-fence'
 import { type ConversationMigrationAction, ConversationMigrationService } from './conversation/service'
 import {
-  MATRIX_CREDENTIAL_RENEWAL,
   MatrixCredentialRenewal,
   renewMatrixAgentHost
 } from './credential-renewal'
@@ -621,15 +617,12 @@ import {
 } from './hermes-runtime'
 import {
   applyMatrixFullHermes,
-  configureMatrixHermes,
   configureMatrixManagedModel,
   finishMatrixAtumModelSwitch,
-  MATRIX_HERMES_ENDPOINT,
   MATRIX_MANAGED_ENDPOINT,
   MATRIX_MODEL_CHECK_WRITES,
   matrixAtumModelSwitchBlocked,
   matrixSetupBlock,
-  parseMatrixHermesModel,
   prepareMatrixHermesModel
 } from './hermes-setup'
 import { matrixHostEndsTurns, matrixHostLiveness } from './host-health'
@@ -882,10 +875,6 @@ import { matrixStarterNotice, requireMatrixStarterAcknowledgement } from './star
 import { endMatrixStartup, trackMatrixQuit } from './startup-end'
 import { FileStoreJournal, matrixScopedHireTargetLive, MatrixStoreController } from './store'
 import { MatrixSubscriptionAuthLifecycle } from './subscription-auth-lifecycle'
-import {
-  listMatrixSubscriptionCatalog,
-  matrixSubscriptionCatalogWithGrant
-} from './subscriptions'
 import { MatrixTerminals } from './terminals'
 import { MatrixTextDocument } from './text-document'
 import { currentIanaTimeZone } from './time-zone'
@@ -3429,8 +3418,7 @@ function createAgentHome(device: MacDeviceIdentity): AgentHomeApp {
     custody: agentHomeCustody,
     connections: {
       catalog: placementConnectionCatalog,
-      apply: applyPlacementConnectionChoice,
-      keepExecutor: keepAgentHomeExecutor
+      apply: applyPlacementConnectionChoice
     },
     // Where the event bytes handed to the platform are kept: the agent's own encrypted store, beside its outcomes.
     publicationStore: principal => allAgents().find(each => !each.closed && cloudPrincipal(each) === principal)?.store ?? null,
@@ -3639,41 +3627,6 @@ async function materializeAgentHomeTarget(principal: string, signal: AbortSignal
   signal.throwIfAborted()
 }
 
-/**
- * Keeps this Mac's executor for an agent it holds without running answerable, so the platform still lists this Mac as a place
- * the agent can move to (a Mac the owner set up for it, or the target of a move). The credential lasts an hour and only a
- * running host renews it (credential-renewal.ts), so with no host it is rotated half an hour ahead of its expiry, and enrolled
- * again once it lapsed. `force` rotates now (the platform refused this Mac's catalog for lack of an active executor). Starts no
- * host, lease, listener or turn.
- */
-async function keepAgentHomeExecutor(principal: string, signal: AbortSignal, force: boolean): Promise<void> {
-  const agentRuntime = allAgents().find(each => !each.closed && cloudPrincipal(each) === principal)
-
-  if (!agentRuntime || closing || agentRuntime.closed) {
-    throw new Error('matrix_agent_unavailable')
-  }
-
-  // A running host renews its own executor (createCredentialRenewal).
-  if (hosts.get(agentRuntime.role)) {
-    return
-  }
-
-  const enrollment = enrollmentOf(agentRuntime)
-
-  if (enrollment.state !== 'ready' || !enrollment.identity) {
-    await materializeAgentHomeTarget(principal, signal)
-
-    return
-  }
-
-  if (!force && enrollment.identity.expiresAt - Date.now() > MATRIX_CREDENTIAL_RENEWAL.leadMs) {
-    return
-  }
-
-  signal.throwIfAborted()
-  await account.renewAgentExecutor(principal)
-}
-
 /** True only when this process is opening the agent's authoritative Mac home. */
 function atumInstructionsForMacHome(agentRuntime: MatrixAgentRuntime): boolean {
   const principal = cloudPrincipal(agentRuntime)
@@ -3735,20 +3688,12 @@ async function withPlacementConnection<T>(
   const execute = (connection: MatrixHermesConnection) =>
     run(placementConnectedModelAgent(agentRuntime, identity, connection), connection)
 
-  const existing: MatrixHermesConnection | undefined = undefined
-
-  if (!write && existing?.pages && !existing.signal.aborted) {return execute(existing)}
-
   const release = await agentRuntime.lock.acquire('*', 'management', signal)
 
   try {
     signal.throwIfAborted()
 
     if (agentRuntime.invocation || agentRuntime.setup) {throw new Error(MATRIX_CONNECTED_MODEL_ERRORS.busy)}
-
-    const live: MatrixHermesConnection | undefined = undefined
-
-    if (live?.pages && !live.signal.aborted) {return execute(live)}
 
     return withMatrixHermes(
       selectedRuntime,
@@ -7169,10 +7114,6 @@ function publish(next: MatrixSnapshot) {
   }
 
   if (!next.identity) {
-    for (const each of allAgents()) {
-      each.promptNotice = undefined
-    }
-
     defaultAgent.identity = undefined
     defaultAgent.agentPrincipal = undefined
     defaultAgent.matrixUser = undefined
@@ -7325,7 +7266,6 @@ function publish(next: MatrixSnapshot) {
     assistantSetup: defaultAuthority.ok ? primarySetup : undefined,
     startup: defaultAuthority.ok && primary === defaultAgent && !primaryAnswersInCloud ? startupState : undefined,
     agentCleanupRequired,
-    hermesPromptNotice: primary?.promptNotice,
     hermes: primaryHermes,
     agents: agentList,
     agentRoster: next.identity ? agentRosterReadiness : undefined,
@@ -18836,94 +18776,6 @@ async function start() {
         return
       }
 
-      if (request?.kind === 'configureHermes') {
-        const selected = requireProductAgent()
-
-        // A plan sign-in the person is approving on this backend ends first (holdsSignIn).
-        if (
-          operation ||
-          selected.operation ||
-          domainOperation ||
-          selected.invocation ||
-
-          state.state !== 'ready' ||
-          !runtime ||
-          !hosts.get(selected.role)?.ready
-        ) {
-          throw new Error('matrix_not_ready')
-        }
-
-        const model = parseMatrixHermesModel(request.model)
-        const enrollment = enrollmentOf(selected)
-
-        if (enrollment.state !== 'ready' || !enrollment.identity) {
-          throw new Error('matrix_agent_unavailable')
-        }
-
-        const abort = new AbortController()
-        const release = await selected.lock.acquire('*', 'configure')
-
-        if (selected.invocation) {
-          release()
-          throw new Error('matrix_not_ready')
-        }
-
-        // The person's own model replaces Atum's: the next launch checks the profile again,
-        // whatever this setup leaves (model-check.ts).
-        forgetMatrixModelCheck(selected.store, enrollment.identity.executorId)
-
-        // Setup is an explicit runtime/configuration change. Never leave an old
-        // cached agent running against the replaced model credential.
-        const pending = Promise.resolve().then(() =>
-          withMatrixHermes(
-            runtime!,
-            {
-              owner: enrollment.identity!.principal,
-              executorId: enrollment.identity!.executorId,
-              signal: abort.signal,
-              home: agentHermesHome(selected, enrollment.identity!, runtime!),
-              sharedCodex: sharedCodexHere()
-            },
-            async connection => {
-              const result = await configureMatrixHermes(connection, model, abort.signal)
-
-              // The person's own model is now the default: Atum's picker no longer applies.
-              if (result.state === 'ready') {
-                rememberOwnModel(enrollment.identity!.executorId, true, selected, {
-                  provider: MATRIX_HERMES_ENDPOINT.id,
-                  model: model.model
-                })
-              }
-
-              await ensureFullHermes(connection, enrollment.identity!.executorId, abort.signal, selected)
-
-              return result
-            }
-          )
-        )
-
-        // The person's own Hermes setup never uses a Matrix host (MatrixTurnSlot.setup).
-        selected.invocation = { abort, pending, setup: true }
-        publish(state)
-
-        try {
-          return await pending
-        } catch {
-          if (abort.signal.aborted) {
-            return { state: 'cancelled' }
-          }
-
-          throw new Error('matrix_setup_failed')
-        } finally {
-          if (selected.invocation?.abort === abort) {
-            selected.invocation = undefined
-          }
-
-          release()
-          publish(state)
-        }
-      }
-
       // Back to Atum's AI after the person's own model: the same endpoint the launch-time check
       // writes (configureMatrixManagedModel), then the model check runs again next launch.
       if (request?.kind === 'useAtumModel') {
@@ -19031,77 +18883,6 @@ async function start() {
         return {
           ...matrixSubscriptionsWithProviderConnections(local, platform),
           ...(free ? { atumFree: free.connection } : {})
-        }
-      }
-
-      if (request?.kind === 'subscriptionCatalog') {
-        const roomId = request.roomId
-
-        if (typeof roomId !== 'string') {
-          throw new Error('matrix_command_invalid')
-        }
-
-        const agent = requireRoomAgent(roomId)
-        const owner = account?.appScope()
-        const enrolled = enrollmentOf(agent)
-        const executorId = enrolled.identity?.executorId
-
-        if (
-          !owner ||
-          !runtime ||
-          !executorId ||
-          closing ||
-          state.state !== 'ready' ||
-          enrolled.state !== 'ready' ||
-          isCloudOnlyAgent(agent) ||
-          isMovingAgent(agent) ||
-          lifecycle.blocksRuntime(agent.principal)
-        ) {
-          throw new Error(MATRIX_CONNECTED_MODEL_ERRORS.unavailable)
-        }
-
-        const transport = new MatrixPagesManagementTransport({
-          isCurrent: () => {
-            const fresh = enrollmentOf(agent)
-            const scope = account.appScope()
-
-            return (
-              !closing &&
-              !agent.closed &&
-              allAgents().includes(agent) &&
-              !isCloudOnlyAgent(agent) &&
-              !isMovingAgent(agent) &&
-              !lifecycle.blocksRuntime(agent.principal) &&
-              scope?.accountKey === owner.accountKey &&
-              scope.generation === owner.generation &&
-              fresh.state === 'ready' &&
-              fresh.identity?.executorId === executorId
-            )
-          },
-          connection: () => undefined,
-          connect: async () => false,
-          lock: agent.lock,
-          busy: () =>
-            Boolean(
-              operation ||
-              domainOperation ||
-              agent.operation ||
-              agent.invocation ||
-              agent.setup ||
-              false
-            )
-        })
-
-        try {
-          const catalog = await listMatrixSubscriptionCatalog({
-            ...(agent.name ? { agentName: agent.name } : {}),
-            forward: value => transport.forward(value),
-            isCurrent: () => transport.current()
-          })
-
-          return matrixSubscriptionCatalogWithGrant(catalog, matrixChatGptGrant(subscriptionAuthHome()))
-        } finally {
-          transport.retire()
         }
       }
 
@@ -19359,134 +19140,6 @@ async function start() {
         return
       }
 
-      // The composer picker's sanitized route catalog of the connection(s) the room's agent can
-      // answer with: read from that agent's own Hermes provider snapshot and switched through the
-      // Connections page's native select (connected-models.ts). The window names the room and an
-      // opaque route id; main supplies the agent, account generation, destination and validation.
-      if (request?.kind === 'modelCatalog' || request?.kind === 'selectModelRoute') {
-        const input = parseMatrixConnectedModelRequest(request)
-        const agent = requireRoomAgent(input.roomId)
-        const owner = account.appScope()
-        const enrolled = enrollmentOf(agent)
-        const executorId = enrolled.identity?.executorId
-        const connected = agent.ownModel ? agent.connectedModel : undefined
-
-        // A managed Mac agent may switch to a subscription model without already being on one:
-        // that pick is the agent's own profile switch (the same native select writes it).
-        const subscriptionRoute =
-          input.kind === 'selectModelRoute' ? parseMatrixModelRouteId(input.routeId) : undefined
-
-        const subscriptionPick = parseMatrixSubscriptionProvider(subscriptionRoute?.provider) !== undefined
-
-        if (
-          !owner ||
-          !runtime ||
-          !executorId ||
-          (!connected && !subscriptionPick) ||
-          closing ||
-          state.state !== 'ready' ||
-          enrolled.state !== 'ready' ||
-          isCloudOnlyAgent(agent) ||
-          isMovingAgent(agent) ||
-          lifecycle.blocksRuntime(agent.principal)
-        ) {
-          throw new Error(MATRIX_CONNECTED_MODEL_ERRORS.unavailable)
-        }
-
-        const transport = new MatrixPagesManagementTransport({
-          isCurrent: () => {
-            const fresh = enrollmentOf(agent)
-            const scope = account.appScope()
-
-            return (
-              !closing &&
-              !agent.closed &&
-              (agent.ownModel || subscriptionPick) &&
-              allAgents().includes(agent) &&
-              !isCloudOnlyAgent(agent) &&
-              !lifecycle.blocksRuntime(agent.principal) &&
-              scope?.accountKey === owner.accountKey &&
-              scope.generation === owner.generation &&
-              fresh.state === 'ready' &&
-              fresh.identity?.executorId === executorId
-            )
-          },
-          connection: () => undefined,
-          connect: async () => false,
-          lock: agent.lock,
-          // The Connections page's holds (managementFor), and a plan sign-in held by this backend.
-          busy: () =>
-            Boolean(
-              operation ||
-              domainOperation ||
-              agent.operation ||
-              agent.invocation ||
-              agent.setup ||
-              false
-            )
-        })
-
-        const connection: MatrixConnectedModelsAgent = {
-          connected:
-            connected ??
-            {
-              provider: subscriptionRoute!.provider,
-              model: subscriptionRoute!.model
-            },
-          ...(agent.name ? { agentName: agent.name } : {}),
-          forward: value => transport.forward(value),
-          isCurrent: () => transport.current(),
-          confirmCost: cost =>
-            oneDialogAtATime(async () => {
-              if (!transport.current() || !ui) {
-                return false
-              }
-
-              const copy = matrixManagementConfirmationCopy(windowLocale(), agent.name ?? 'Atum', {
-                kind: 'expensive-model',
-                ...cost
-              })
-
-              const result = await dialog.showMessageBox(ui, {
-                type: 'question',
-                title: copy.title,
-                message: copy.title,
-                detail: copy.detail,
-                buttons: [copy.cancel, copy.apply],
-                defaultId: 0,
-                cancelId: 0,
-                noLink: true
-              })
-
-              return result.response === 1 && transport.current()
-            }),
-          selected: model => {
-            if (!transport.current()) {
-              throw new Error('pages_agent_unavailable')
-            }
-
-            // As the Connections page does: only Hermes's readback is remembered, and a resumed
-            // conversation switches to it at its next turn (matrixSessionModelSwitch).
-            const own = model.provider !== MATRIX_MANAGED_ENDPOINT.id
-            rememberOwnModel(executorId, own, agent, own ? model : undefined)
-
-            if (agent.readiness?.current.phase === 'blocked') {
-              agent.readiness.recheck()
-            }
-
-            publish(state)
-          }
-        }
-
-        try {
-          return input.kind === 'modelCatalog'
-            ? await listMatrixModelCatalog(connection)
-            : await selectMatrixModelRoute(connection, input.routeId)
-        } finally {
-          transport.retire()
-        }
-      }
-
       if (request?.kind === 'cloudAgent') {
         return cloudAgentRequest(request)
       }
@@ -19506,33 +19159,6 @@ async function start() {
 
         if (request.action === 'read') {
           return executionPolicies.read(principal)
-        }
-
-        if (request.action === 'save') {
-          const result = await executionPolicies.save(principal, request.update)
-
-          if (result.ok) {
-            // Saving the first policy also changes the legacy roster route to cloud. Refresh that
-            // projection before main decides which local writers the audited switch may keep.
-            agentRoster.request()
-            void syncAgents()
-          }
-
-          return result
-        }
-
-        // The per-agent off switch: back to the legacy local path. The platform route may not exist
-        // yet; the cache offers this only after its capability check, and refuses it otherwise.
-        if (request.action === 'off') {
-          const result = await executionPolicies.turnOff(principal, request.off)
-
-          if (result.ok) {
-            // The agent leaves the cloud route: refresh the roster so its local writers come back.
-            agentRoster.request()
-            void syncAgents()
-          }
-
-          return result
         }
 
         throw new Error('matrix_command_invalid')
@@ -19597,8 +19223,6 @@ async function start() {
 
             return (await modelDestinations?.read(agent))?.dailyCap?.revision
           },
-          prepare: (agent, signal) =>
-            agentHome?.prepare(agent, signal) ?? Promise.resolve({ ok: false as const, reason: 'unavailable' as const }),
           retained: agentHomePreflights
         })
 
@@ -20975,6 +20599,16 @@ async function start() {
 
         requireCurrentDocument()
         return stripNestedUiSecrets(result)
+      }
+
+      if (
+        request?.kind !== 'repairDeviceAccess' &&
+        request?.kind !== 'repairOwnerDevice' &&
+        request?.kind !== 'signIn' &&
+        request?.kind !== 'signOut' &&
+        request?.kind !== 'retry'
+      ) {
+        throw new Error('matrix_command_invalid')
       }
 
       if (anyOperation()) {

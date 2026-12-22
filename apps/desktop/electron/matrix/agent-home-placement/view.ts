@@ -241,20 +241,6 @@ export function ownerHomeViewFor(
     })
   }
 
-  // `eligibleDevices` is per agent. A cloud agent can therefore omit the Mac this signed-in
-  // app is running on even though this Mac is the one target the owner plainly has. Add it as a
-  // preparable candidate; `prepare` publishes its real catalog, and the platform remains the
-  // authority that promotes it to ready before preflight can move anything.
-  if (me && !devices.some(device => device.deviceServiceId === me)) {
-    devices.push({
-      deviceServiceId: me,
-      displayName: names?.[me]?.displayName || '',
-      eligibility: 'unavailable',
-      reason: 'not_enrolled'
-    })
-  }
-
-  const homeDevice = location.kind === 'mac' ? location.deviceServiceId : null
   // The home Mac is not answering and the platform offers no move: the sheet waits for it (see `waitingForHome`).
   const waitingForHome = waitingForHomeMac(snapshot)
 
@@ -262,19 +248,6 @@ export function ownerHomeViewFor(
     const catalog = state.catalogs[device.deviceServiceId]
     const fresh = catalog?.freshness === 'fresh'
     const connections = (Array.isArray(catalog?.connections) ? catalog.connections : []) as SanitizedMacConnectionV25[]
-
-    // Set-up is for the Mac the window is on, while the assistant lives elsewhere and no move is going: a Mac with no fresh
-    // catalog is not set up (or its set-up lapsed); one with a fresh catalog and nothing in it only lacks a connected model.
-    const setUp: MatrixAgentHomeDestinationView['setUp'] =
-      device.deviceServiceId === me &&
-      device.deviceServiceId !== homeDevice &&
-      snapshot.placement.activeMove === null &&
-      device.eligibility === 'unavailable' &&
-      (device.reason === 'catalog_unavailable' || device.reason === 'not_enrolled')
-        ? fresh && connections.length === 0
-          ? 'connect'
-          : 'needed'
-        : undefined
 
     const models = connections.flatMap(connection =>
       connection.models.map(model =>
@@ -307,7 +280,6 @@ export function ownerHomeViewFor(
       thisMac: device.deviceServiceId === me,
       eligibility: device.eligibility,
       ...(device.eligibility === 'unavailable' ? { reason: device.reason } : {}),
-      ...(setUp ? { setUp } : {}),
       catalogRevision: catalog?.catalogRevision ?? 0,
       models
     }

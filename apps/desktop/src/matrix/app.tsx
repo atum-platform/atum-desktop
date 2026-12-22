@@ -23,19 +23,17 @@ import { WorkScreen } from '@/app/work/work-screen'
 import { MarkdownContent } from '@/components/assistant-ui/markdown-surface'
 import { Button } from '@/components/ui/button'
 import { ConfirmDialog } from '@/components/ui/confirm-dialog'
-import { Dialog, DialogContent } from '@/components/ui/dialog'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { EmptyState } from '@/components/ui/empty-state'
 import { NoticeBand } from '@/components/ui/error-state'
 import { Loader } from '@/components/ui/loader'
 import { SegmentedControl } from '@/components/ui/segmented-control'
-import { Switch } from '@/components/ui/switch'
 import { Tip, TipNative } from '@/components/ui/tooltip'
 import { useMediaQuery } from '@/hooks/use-media-query'
 import { useI18n } from '@/i18n'
 import { appSurfaceIcon } from '@/lib/atum-app-surface-icons'
 import { ATUM_COMPACT_BREAKPOINT_PX, ATUM_DESTINATION_RAIL_WIDTH, ATUM_ROSTER_WIDTH, ATUM_SIDE_PANEL_DEFAULT_WIDTH, atumSidePanelPercent, fitAtumSidePanelWidth } from '@/lib/atum-shell-geometry'
-import { AlertTriangle, ArrowBackUp, ArrowLeft, ArrowUp, BookmarkFilled, Check, ChevronRight, Clock, DeviceMobile, Files, Forward, Hash, LayoutSidebarRight, Messages, MoreHorizontal, Pencil, UserPlus, X } from '@/lib/icons'
+import { AlertTriangle, ArrowBackUp, ArrowLeft, ArrowUp, BookmarkFilled, Check, Clock, DeviceMobile, Files, Forward, Hash, LayoutSidebarRight, Messages, MoreHorizontal, Pencil, UserPlus, X } from '@/lib/icons'
 import { cn } from '@/lib/utils'
 
 import { attentionConversationRoom, rosterConversationRoom } from '../../shared/agent-conversation'
@@ -50,7 +48,7 @@ import { isDirectAppBotRoom } from '../../shared/bot-api-room'
 import type { LookRoomAccountData } from '../../shared/look-pack'
 import { MATRIX_MAX_TURN_INPUTS, type MatrixAgentView, type MatrixCacheRosterResult, type MatrixInvocationResult, type MatrixMember, type MatrixMembershipLine, type MatrixMessage, matrixMessageTooLong, type MatrixRoom, type MatrixSnapshot, type MatrixThread, type MatrixUiBridge } from '../../shared/matrix'
 import { matrixActionCopy } from '../../shared/matrix-action-copy'
-import { matrixAgentNeedsLocalSetup, matrixAssistantReplySettingsShown } from '../../shared/matrix-agent-actions'
+import { matrixAgentNeedsLocalSetup } from '../../shared/matrix-agent-actions'
 import { computerRoom } from '../../shared/matrix-agent-computer'
 import { computerCopy } from '../../shared/matrix-agent-computer-copy'
 import { matrixAgentDeskText } from '../../shared/matrix-agent-desk-copy'
@@ -166,7 +164,6 @@ import { MatrixUpdateFooter } from './desktop-settings'
 import { $matrixComposerAsk, $matrixDestinationRequests } from './destination-requests'
 import { MatrixApprovalSheet } from './device-approval'
 import { matrixDeviceHealthCopy, MatrixDeviceHealthNotice } from './device-health-notice'
-import { focusDialogField, MatrixDialogHeader } from './dialog-header'
 import { DocumentLink } from './document-link'
 import { MatrixDrive, type MatrixDriveDestination, MatrixDriveSidebar, MatrixDriveTitle } from './drive'
 import { matrixDriveCopy } from './drive-copy'
@@ -195,7 +192,6 @@ import { MatrixGroupHeaderTopic } from './group-details'
 import { groupRecipientChoice, useGroupRoomPolicy } from './group-room-policy'
 import { groupRoomCopy, GroupRoomSettings } from './group-room-settings'
 import { GroupThreadPreview } from './group-thread-preview'
-import { HermesPrompts } from './hermes-prompts'
 import { $matrixHistoryReveal, clearExactMatrixHistoryReveal, clearMatrixHistoryReveal, companyHistoryRevealProjected, revealMatrixHistoryMessage } from './history-search'
 import { registerInAppBrowser } from './in-app-links'
 import { invocationCopy, invocationNoticeVisible } from './invocation-notice'
@@ -3367,7 +3363,6 @@ const Conversation = memo(function Conversation({
           </div>
         </ConversationActions.Provider>
         <ComposerDock className={sidePanelOpen && !compact ? ATUM_RIGHT_CARD_RESERVE_END : undefined}>
-          {!companyChannel && !companyConversation && !notesSelfKnownRoom && <HermesPrompts fail={fail} placement="inline" snapshot={snapshot} />}
           {!companyChannel && !companyConversation && !notesSelfKnownRoom && screenPrompt && (
             <div className="mx-auto flex w-full max-w-(--composer-width) items-center gap-(--ak-s2) rounded-(--ak-r-lg) border border-(--ak-line) bg-(--ak-fill-quiet) px-(--ak-s3) py-(--ak-s2)" data-matrix-agent-screen-prompt="waiting" role="status">
               <span aria-hidden className="ak-dot atum-screen-dot" data-waiting />
@@ -3419,71 +3414,11 @@ const Conversation = memo(function Conversation({
   )
 })
 
-function AssistantReplySettings({ fail, onOpenChange, onPreview, open, snapshot }: {
-  fail(cause?: unknown): void; onOpenChange(open: boolean): void; onPreview(): void; open: boolean; snapshot: MatrixSnapshot
-}) {
-  const { t, locale } = useI18n()
-  const copy = matrixActionCopy[locale]
-  const chat = useChatCopy()
-  const room = snapshot.rooms.find(v => v.id === snapshot.roomId)
-  const [controlsPending, setControlsPending] = useState(false)
-  const [switching, setSwitching] = useState(false)
-  const [advanced, setAdvanced] = useState(false)
-  if (!room) { return null }
-
-  const eligible = isAssistantRoom(room, snapshot.identity?.userId, snapshot.assistant?.userId)
-  const watch = snapshot.hermesListening?.roomId === room.id ? snapshot.hermesListening : undefined
-  const listening = watch?.state === 'listening' || (watch?.mode === 'continuous' && watch.state === 'paused')
-  const agent = snapshot.agents?.find(v => v.userId === snapshot.assistant?.userId)
-  const name = agent ? matrixRosterAgentName(agent, t.matrixShell.assistantName) : t.matrixShell.assistantName
-  const canListen = eligible && snapshot.state === 'ready' && snapshot.hermes === 'ready' && !snapshot.linkedDocument && !listening
-  const toggle = (on: boolean) => {
-    setSwitching(true)
-    const req = on ? window.atumMatrix.setContinuousListening(room.id, true, locale)
-      : watch?.mode === 'continuous' ? window.atumMatrix.setContinuousListening(room.id, false, locale)
-      : window.atumMatrix.stopListeningHermes(room.id)
-    void req.catch(fail).finally(() => setSwitching(false))
-  }
-
-  return (
-    <Dialog onOpenChange={v => { if (!controlsPending) { onOpenChange(v) } }} open={open}>
-      <DialogContent aria-describedby={undefined} className="atum-sheet max-h-[80vh] max-w-md overflow-y-auto" data-matrix-assistant-options onOpenAutoFocus={focusDialogField} showCloseButton={false}>
-        <MatrixDialogHeader title={chat.replySettingsTitle} />
-        <section className="flex flex-col gap-4 text-sm">
-          <label className="flex items-start gap-3">
-            <span className="min-w-0 flex-1">
-              <span className="block font-medium text-(--atum-ink)">{chat.replyHere}</span>
-              <span className="mt-0.5 block text-xs text-(--atum-ink-muted)">{chat.replyHereHelp(name)}</span>
-            </span>
-            <Switch aria-label={chat.replyHere} checked={listening} className="mt-0.5" disabled={switching || (!listening && !canListen) || snapshot.hermes === 'running'} onCheckedChange={toggle} />
-          </label>
-          {watch?.state === 'paused' && watch.reason === 'storage' && <p className="text-xs text-(--atum-ink-muted)" data-matrix-reply-note="storage">{copy.listeningPausedStorage}</p>}
-          {agent?.answeringTrouble === 'handover' && <p className="text-xs text-(--atum-ink-muted)" data-matrix-reply-note="handover">{chat.replyHandover(name)}</p>}
-          {snapshot.domainEnabled && usableAgentRoom(room) && <DocumentLink className="-ms-2 px-0 py-0" disabled={controlsPending} onPendingChange={setControlsPending} onPreview={onPreview} snapshot={snapshot} />}
-          <div>
-            <button aria-expanded={advanced} className="flex items-center gap-1 text-(length:--atum-t-caption) font-medium text-(--atum-ink-muted) hover:text-(--atum-ink)" onClick={() => setAdvanced(v => !v)} type="button">
-              <ChevronRight aria-hidden className={`size-3.5 transition-transform motion-reduce:transition-none ${advanced ? 'rotate-90' : ''}`} />
-              {chat.advanced}
-            </button>
-            {advanced && (
-              <div className="mt-2 flex flex-wrap gap-2 ps-[1.125rem]">
-                <Button disabled={!canListen} onClick={() => void window.atumMatrix.listenHermes(room.id, locale).catch(fail)} size="sm" variant="secondary">{chat.listenBriefly}</Button>
-                <Button disabled={!eligible || snapshot.state !== 'ready' || snapshot.hermes === 'running'} onClick={() => void window.atumMatrix.connectHermes(room.id).catch(fail)} size="sm" variant="secondary">{chat.reconnect}</Button>
-              </div>
-            )}
-          </div>
-          <span className="sr-only">{copy.keepListeningHelp}</span>
-        </section>
-      </DialogContent>
-    </Dialog>
-  )
-}
-
 function ConversationHeaderActions({
-  appearance, cloudOnly, currentLook, fail, lookPickerRequest, onLookPreview, onPins, onPreview, search, onThreads, pinsOpen, threadsOpen, snapshot
+  appearance, currentLook, fail, lookPickerRequest, onLookPreview, onPins, search, onThreads, pinsOpen, threadsOpen, snapshot
 }: {
-  appearance: 'light' | 'dark'; cloudOnly: boolean; currentLook: LookRoomAccountData; fail(cause?: unknown): void
-  lookPickerRequest?: number; onLookPreview(look: LookRoomAccountData): void; onPins?: () => void; onPreview(): void
+  appearance: 'light' | 'dark'; currentLook: LookRoomAccountData; fail(cause?: unknown): void
+  lookPickerRequest?: number; onLookPreview(look: LookRoomAccountData): void; onPins?: () => void
   search?: ReactNode; onThreads?: () => void; pinsOpen?: boolean; threadsOpen?: boolean; snapshot: MatrixSnapshot
 }) {
   const { locale, t } = useI18n()
@@ -3491,7 +3426,6 @@ function ConversationHeaderActions({
   const threadCopy = matrixThreadCopy(locale)
   const room = snapshot.rooms.find(v => v.id === snapshot.roomId)
   const [members, setMembers] = useState(false)
-  const [replySettings, setReplySettings] = useState(false)
   const [lookPicker, setLookPicker] = useState(false)
   const handledLookRequest = useRef(lookPickerRequest)
   useEffect(() => {
@@ -3545,11 +3479,9 @@ function ConversationHeaderActions({
       ) : (
         <MatrixChatMenu
           fail={fail} onBackground={() => setLookPicker(true)} onMembers={group ? () => setMembers(true) : undefined}
-          onReplySettings={eligible && matrixAssistantReplySettingsShown(cloudOnly) ? () => setReplySettings(true) : undefined}
           room={room} snapshot={snapshot} title={title}
         />
       )}
-      {eligible && matrixAssistantReplySettingsShown(cloudOnly) && <AssistantReplySettings fail={fail} onOpenChange={setReplySettings} onPreview={onPreview} open={replySettings} snapshot={snapshot} />}
       <ChatLookPicker appearance={appearance} current={currentLook} onOpenChange={setLookPicker} onPreview={onLookPreview} open={lookPicker} room={room} snapshot={snapshot} />
     </>
   )
@@ -4843,7 +4775,6 @@ function MatrixAccountView({ cloudOnly, facts, settled, startupActive = false }:
         }}
         view={!founderDraftShown && !workplaceActive && !driveActive && !appDestination ? profileAgent?.conversation : undefined}
       />
-      <HermesPrompts conversationVisible={!founderDraftShown && conversationShellVisible && !driveActive && !appDestination && Boolean(room)} fail={fail} snapshot={snapshot} />
       <VerificationPrompt snapshot={snapshot} />
       {snapshot.deviceIsolation?.value === 'signed' && error === 'identity_review' && !settingsOpen && (
         <MatrixPeerIdentityPanel onResolved={() => setError(cur => (cur === 'identity_review' ? null : cur))} snapshot={snapshot} />
@@ -4955,13 +4886,12 @@ function MatrixAccountView({ cloudOnly, facts, settled, startupActive = false }:
                       )}
                       {conversationHeaderShown && room && (
                         <ConversationHeaderActions
-                          appearance={lookAppearance} cloudOnly={cloudOnly}
+                          appearance={lookAppearance}
                           currentLook={conversationLook?.selection ?? { v: 1, background: { kind: 'default' } }}
                           fail={fail} key={`conversation:${room.id}`}
                           lookPickerRequest={panelLookRequest?.roomId === room.id ? panelLookRequest.serial : undefined}
                           onLookPreview={look => setLookPreview({ roomId: room.id, look })}
                           onPins={snapshot.pinnedMessages ? togglePinnedMessages : undefined}
-                          onPreview={revealDocument}
                           onThreads={companyChannelBound && threadRoom ? () => (currentThreadView ? setThreadView(null) : openThreads()) : undefined}
                           pinsOpen={pinsOpen}
                           search={chatShown ? <MatrixChatSearchHost key={`search:${room.id}`} openRef={chatSearchOpen} roomId={room.id} /> : undefined}

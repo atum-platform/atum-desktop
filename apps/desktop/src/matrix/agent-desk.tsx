@@ -27,7 +27,6 @@ import {
 import { useAssistantCardCopy } from './assistant-card/copy'
 import { openMatrixYourMacs } from './connections-request'
 import { formatDriveSize } from './drive'
-import { HermesPrompt } from './hermes-prompts'
 import { matrixMacRowLine, MatrixMacState, useMatrixReachMacs } from './mac-reach-rows'
 import { MatrixPersonAvatar } from './member-avatar'
 import { roomAgentActivity } from './room-agent'
@@ -268,19 +267,8 @@ function NowBlock({
             {withTime(copy.waiting)}
           </span>
         </div>
-        {now.prompts.length ? (
-          // The chat's own ask, as it is: one object, its question and its buttons are the focus.
-          <section aria-label={copy.ask(name)} className="atum-desk-ask">
-            {now.prompts.map(prompt => (
-              <HermesPrompt key={prompt.id} prompt={prompt} />
-            ))}
-          </section>
-        ) : (
-          <>
-            {now.line && <Clamped className="atum-desk-focus" line text={now.line} />}
-            {stop && <StopButton label={copy.stop} stop={stop} />}
-          </>
-        )}
+        {now.line && <Clamped className="atum-desk-focus" line text={now.line} />}
+        {stop && <StopButton label={copy.stop} stop={stop} />}
       </div>
     )
   }

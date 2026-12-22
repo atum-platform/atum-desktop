@@ -99,23 +99,23 @@ describe('Matrix UI preload window appearance', () => {
       ['matrix:ui', { kind: 'cloudAgent', action: 'readerEnroll' }]
     ])
   })
-  it("asks for a connection's model catalog with the room alone, and a switch with one route id and target", async () => {
-    electron.invoke.mockClear()
-    await bridge().modelCatalog!('!room:test')
-    await bridge().selectModelRoute!('!room:test', 'openai-codex:gpt-6-luna', 'agent_default')
-    // Main finds the agent, its provider and its catalog itself.
-    expect(electron.invoke.mock.calls).toEqual([
-      ['matrix:ui', { kind: 'modelCatalog', roomId: '!room:test' }],
-      [
-        'matrix:ui',
-        {
-          kind: 'selectModelRoute',
-          roomId: '!room:test',
-          routeId: 'openai-codex:gpt-6-luna',
-          target: 'agent_default'
-        }
-      ]
-    ])
+  it('omits retired local execution, listening, prompt, and Mac-setup preload members', () => {
+    const exposed = bridge() as unknown as Record<string, unknown>
+    for (const retired of [
+      'listenHermes',
+      'setContinuousListening',
+      'stopListeningHermes',
+      'respondHermes',
+      'configureHermes',
+      'modelCatalog',
+      'selectModelRoute'
+    ]) {
+      expect(exposed[retired]).toBeUndefined()
+    }
+    expect((exposed.subscriptions as Record<string, unknown>).catalog).toBeUndefined()
+    expect((exposed.agentHome as Record<string, unknown>).prepare).toBeUndefined()
+    expect((exposed.executionPolicy as Record<string, unknown>).save).toBeUndefined()
+    expect((exposed.executionPolicy as Record<string, unknown>).turnOff).toBeUndefined()
   })
   it('forwards only the agent and the Proton count for a daily cap write', async () => {
     electron.invoke.mockClear()

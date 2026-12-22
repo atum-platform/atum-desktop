@@ -9,7 +9,6 @@
  */
 import type { MatrixAgentHomeMoveResult, MatrixAgentHomePreflightView, MatrixAgentHomeView } from '../../../shared/matrix'
 
-import type { PrepareResult } from './connection-participant'
 import type { AgentHomeOwnerMovePreflightV25, PlacementModelChoiceV25 } from './contract-v25'
 import {
   type AgentHomeOwnerController,
@@ -41,8 +40,6 @@ export interface AgentHomeOwnerIpcDeps {
   loadCloudOffers(agent: string): Promise<void>
   /** The cloud default's revision from the earlier model-destinations snapshot, before a 2.5 application row exists. */
   cloudChoiceRevision(agent: string): Promise<number | undefined>
-  /** The owner's explicit "Set this Mac up for <agent>" (enroll for it, publish its catalog). Moves nothing. */
-  prepare(agent: string, signal: AbortSignal): Promise<PrepareResult>
   retained: Map<string, RetainedPreflight>
   now?(): number
 }
@@ -145,6 +142,10 @@ export async function handleAgentHomeOwnerRequest(
   }
 
   if (request.action === 'preflight') {
+    if (request.target !== 'cloud') {
+      throw new Error('matrix_command_invalid')
+    }
+
     const owner = await deps.owner.refresh(principal, signal(20_000), true)
     const resolved = owner ? ownerHomeChoice(owner, request.target, request.model, deps.cloudOffers(principal), now()) : null
     if (!resolved) {return { ok: false, reason: 'connection_unavailable' }}
@@ -152,11 +153,7 @@ export async function handleAgentHomeOwnerRequest(
     const result = await deps.owner.preflight(principal, resolved.target, resolved.choice, resolved.catalogRevision, signal(20_000))
 
     if (result.ok === false) {
-      // The platform answers `target_unavailable` for a Mac that has no active executor for the agent (it never does for the
-      // cloud), and its closed reason set has no word of its own for "not set up". This client does: `target_not_prepared`.
-      return resolved.target.kind === 'mac' && result.reason === 'target_unavailable'
-        ? { ok: false, reason: 'target_not_prepared' }
-        : result
+      return result
     }
 
     const scope = deps.scope()
@@ -167,7 +164,7 @@ export async function handleAgentHomeOwnerRequest(
     return {
       ok: true,
       preflightId: common.preflightId,
-      target: request.target as 'cloud' | string,
+      target: 'cloud',
       featureLosses: common.featureLosses,
       lastCheckpointAtPlatform: common.lastCheckpointAtPlatform,
       // The window must show the timestamp and ask; this is only whether it has to.
@@ -203,15 +200,6 @@ export async function handleAgentHomeOwnerRequest(
 
   if (request.action === 'cancel') {
     const result = await deps.owner.cancel(principal, signal(20_000))
-    deps.kick(principal)
-    deps.publish()
-
-    return result.ok === true ? { ok: true } : { ok: false, reason: result.reason }
-  }
-
-  if (request.action === 'prepare') {
-    // Enrolling and starting Hermes to read this Mac's connections take a while; the same press twice is one set-up.
-    const result = await deps.prepare(principal, signal(90_000))
     deps.kick(principal)
     deps.publish()
 

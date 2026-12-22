@@ -3,7 +3,6 @@ import type {
   ExecutionDestinationStatus,
   ExecutionDeviceName,
   ExecutionPolicySnapshot,
-  ExecutionPolicyUpdate,
   ExecutionStatusSnapshot,
   MatrixExecutionPolicyBridge,
   MatrixExecutionPolicyView
@@ -227,18 +226,6 @@ export function playgroundPolicyBridge(mode: PlaygroundPolicyMode | undefined): 
   const view = playgroundPolicyView(mode)
 
   return {
-    read: async () => view,
-    save: async (_agentPrincipal: string, update: ExecutionPolicyUpdate) =>
-      mode === 'saving-failed'
-        ? { ok: false as const, error: { error: 'matrix_503' as const, details: { reason: 'unavailable' as const } } }
-        : {
-            ok: true as const,
-            value: {
-              ...view.policy,
-              revision: update.expectedRevision + 1,
-              order: [...update.order],
-              disabled: [...update.disabled]
-            }
-          }
+    read: async () => view
   }
 }

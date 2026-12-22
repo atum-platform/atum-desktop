@@ -1,9 +1,3 @@
-import {
-  agentProfileRequest,
-  type AgentProfileRequest,
-  agentProfileResult,
-  type AgentProfileResult
-} from '../../shared/agent-profile-management'
 import { type AtumPersonalPet, parsePersonalPet, parsePetBundle } from '../../shared/atum-account-pets'
 import { type AtumPetBinding, parsePetBinding } from '../../shared/atum-account-preferences'
 import {
@@ -439,34 +433,6 @@ export async function writeMatrixAgentAvatar(
   if (snapshot.assistant.principal !== targetPrincipal) {throw invalid()}
 
   return snapshot
-}
-
-/**
- * One model-facing profile request. The native bearer establishes the owner while the
- * explicit origin principal is re-authorized against current Main state by the platform.
- */
-export async function requestMatrixAgentProfiles(
-  resource: string,
-  grant: NativeGrant,
-  originPrincipal: string,
-  input: Exclude<AgentProfileRequest, { operation: 'avatar' }>,
-  signal: AbortSignal
-): Promise<AgentProfileResult> {
-  if (!uuid(originPrincipal)) {throw invalid()}
-  const request = agentProfileRequest(input)
-  if (!request || request.operation === 'avatar') {throw invalid()}
-  const value = await requestJson(
-    resource,
-    grant,
-    '/agent-profiles',
-    { method: 'POST', body: JSON.stringify({ originPrincipal, request }) },
-    signal,
-    MAXIMUM_AGENT_RESPONSE_BYTES
-  )
-  const targetPrincipal = request.operation === 'list' ? undefined : request.target ?? originPrincipal
-  const result = agentProfileResult(value, { originPrincipal, targetPrincipal })
-  if (!result) {throw invalid()}
-  return result
 }
 
 /** Retrieves a content-addressed skill bundle only when it is exactly the requested hash. */

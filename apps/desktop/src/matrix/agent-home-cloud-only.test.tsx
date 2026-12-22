@@ -58,7 +58,7 @@ function view(current: 'cloud' | typeof MINI): MatrixAgentHomeView {
       destinations: [
         { id: 'cloud', kind: 'cloud', name: '', thisMac: false, eligibility: 'ready', catalogRevision: 0, models: [MODEL] },
         { id: MINI, kind: 'mac', name: 'Mac mini', thisMac: false, eligibility: 'ready', catalogRevision: 4, models: [MODEL] },
-        { id: HERE, kind: 'mac', name: 'MacBook', thisMac: true, eligibility: 'ready', catalogRevision: 2, models: [MODEL], setUp: 'needed' }
+        { id: HERE, kind: 'mac', name: 'MacBook', thisMac: true, eligibility: 'ready', catalogRevision: 2, models: [MODEL] }
       ]
     }
   }
@@ -77,8 +77,7 @@ function open(shown: MatrixAgentHomeView, cloudOnly?: boolean) {
     })),
     move: vi.fn(async () => ({ ok: true as const })),
     cancel: vi.fn(async () => ({ ok: true })),
-    model: vi.fn(async () => ({ status: 'saved' as const })),
-    prepare: vi.fn(async () => ({ ok: true }))
+    model: vi.fn(async () => ({ status: 'saved' as const }))
   }
 
   render(
@@ -118,7 +117,6 @@ describe('cloud-only S0', () => {
     expect(shown.querySelector('[data-agent-home-no-place]')).toBeNull()
     expect(shown.querySelector('[data-agent-home-line]')).toBeNull()
     expect(shown.textContent).not.toMatch(/Mac/)
-    expect(bridge.prepare).not.toHaveBeenCalled()
   })
 
   it('an assistant on a Mac gets one quiet line and one action, Move to the cloud, and no other Mac', async () => {
@@ -137,7 +135,6 @@ describe('cloud-only S0', () => {
 
     await waitFor(() => expect(bridge.preflight).toHaveBeenCalledWith(AGENT, 'cloud', MODEL))
     await waitFor(() => expect(bridge.move).toHaveBeenCalledWith(AGENT, 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', false))
-    expect(bridge.prepare).not.toHaveBeenCalled()
   })
 })
 

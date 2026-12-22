@@ -18,7 +18,6 @@ import {
   type MatrixAgentHomeBridge,
   type MatrixAgentView,
   type MatrixAppMenu,
-  type MatrixHermesPrompt,
   type MatrixMessage,
   type MatrixRoom,
   type MatrixSnapshot,
@@ -42,7 +41,6 @@ import {
 import type { MatrixDesktopServicesBridge, MatrixDesktopServicesStatus } from '../../shared/matrix-desktop-services'
 import type { MatrixDriveBridge, MatrixDriveTaskResult, MatrixDriveView } from '../../shared/matrix-drive'
 import type { MatrixGoogleConnectionBridge } from '../../shared/matrix-google-connections'
-import { type MatrixModelCatalog, matrixModelRouteId } from '../../shared/matrix-models'
 import { MATRIX_NOTES_SELF_ROOM_TYPE } from '../../shared/matrix-notes-self'
 import type { MatrixPagesBridge } from '../../shared/matrix-pages'
 import type { MatrixPermissionsSnapshot } from '../../shared/matrix-permissions'
@@ -1304,11 +1302,6 @@ function fixture(
     createAgent: vi.fn(async () => ({ principal: 'agent-principal', roomId: '!agent:test' })),
     importAgent: vi.fn(async () => ({ principal: 'imported-principal', roomId: '!imported:test' })),
     retireAgent: vi.fn(async () => ({ sessionCleanup: 'complete' as const })),
-    listenHermes: vi.fn(async () => {}),
-    setContinuousListening: vi.fn(async () => {}),
-    stopListeningHermes: vi.fn(async () => {}),
-    respondHermes: vi.fn(async () => {}),
-    configureHermes: vi.fn(async () => ({ state: 'ready' as const })),
     securitySheet: {
       open: vi.fn(async () => ({ status: 'opened' as const, operationId: 'test-op' })),
       cancel: vi.fn(async () => {})
@@ -7070,10 +7063,6 @@ describe('isolated Matrix composition', () => {
       expect(within(settingsSheet()).getByRole('heading', { name: setup })).toBeTruthy()
       closeAccountSettings()
 
-      openAssistantOptions(locale)
-      expect(screen.getByRole('dialog')).toBeTruthy()
-      fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' })
-
       const actionsTrigger = screen.getByRole('button', { name: new RegExp(`^${actions}`) })
       expect(actionsTrigger.getAttribute('aria-expanded')).toBe('false')
       fireEvent.keyDown(actionsTrigger, { key: 'Enter' })
@@ -7081,10 +7070,7 @@ describe('isolated Matrix composition', () => {
 
       expect(bridge.readDomain).not.toHaveBeenCalled()
       expect(bridge.enrollHermes).not.toHaveBeenCalled()
-      expect(bridge.configureHermes).not.toHaveBeenCalled()
       expect(bridge.connectHermes).not.toHaveBeenCalled()
-      expect(bridge.listenHermes).not.toHaveBeenCalled()
-      expect(bridge.setContinuousListening).not.toHaveBeenCalled()
       // Atum Kit Settings shows your devices and recovery on the Account page: its device-list read
       // and the recovery panel's no-op cleanup on close are the only commands, both reads.
       expect(
@@ -7416,111 +7402,6 @@ describe('isolated Matrix composition', () => {
     }
   )
 
-  // 0.20.18 owner report: showing both the cloud and Mac choices made two rows look selected while
-  // the composer named only the real answering home. The picker now shows that one home's catalog.
-  it('shows and changes only the model a cloud agent uses while this Mac is its answering home', async () => {
-    const chatgptRoute = matrixModelRouteId('openai-codex', 'gpt-5.6-luna')
-    const gpt6Route = matrixModelRouteId('openai-codex', 'gpt-6-luna')
-
-    const catalog: MatrixModelCatalog = {
-      destination: 'this_mac',
-      agentName: 'Alfred',
-      current: chatgptRoute,
-      unavailable: 0,
-      routes: [
-        {
-          id: chatgptRoute,
-          provider: 'openai-codex',
-          model: 'gpt-5.6-luna',
-          name: 'gpt-5.6-luna',
-          providerLabel: 'ChatGPT',
-          accountLabel: 'ChatGPT Plan',
-          connection: 'plan',
-          target: 'agent_default',
-          destination: 'this_mac',
-          efforts: [],
-          current: true,
-          ready: true
-        },
-        {
-          id: gpt6Route,
-          provider: 'openai-codex',
-          model: 'gpt-6-luna',
-          name: 'gpt-6-luna',
-          providerLabel: 'ChatGPT',
-          accountLabel: 'ChatGPT Plan',
-          connection: 'plan',
-          target: 'agent_default',
-          destination: 'this_mac',
-          efforts: [],
-          current: false,
-          ready: true
-        }
-      ],
-      accounts: [
-        {
-          id: 'openai-codex',
-          providerLabel: 'ChatGPT',
-          accountLabel: 'ChatGPT Plan',
-          connection: 'plan',
-          ready: true,
-          models: 2
-        }
-      ]
-    }
-
-    const modelCatalog = vi.fn(async () => catalog)
-
-    const selectModelRoute = vi.fn(async (_roomId: string, routeId: string) => ({
-      status: 'applied' as const,
-      current: routeId
-    }))
-
-    const state: MatrixSnapshot = {
-      ...controlsState,
-      atumModel: true,
-      localModel: { provider: 'openai-codex', model: 'gpt-5.6-luna' },
-      rooms: [{ ...controlsState.rooms[0]!, agentPrincipal: 'alfred' }],
-      agents: [
-        {
-          principal: 'alfred',
-          userId: '@atum:test',
-          name: 'Atum',
-          isDefault: true,
-          ready: true,
-          hermes: 'ready',
-          atumModel: true,
-          answering: 'cloud',
-          macRole: 'answering',
-          localModel: { provider: 'openai-codex', model: 'gpt-5.6-luna' }
-        }
-      ]
-    }
-
-    const { bridge, emit } = fixture()
-    bridge.modelCatalog = modelCatalog
-    bridge.selectModelRoute = selectModelRoute
-    emit(state)
-    fireEvent.click(await screen.findByRole('button', { name: 'Model: ChatGPT · GPT-5.6 Luna' }))
-    const card = await screen.findByRole('dialog', { name: 'Model' })
-
-    // The picker follows the answering home. This Mac's two ChatGPT routes are the whole list;
-    // the cloud's separate Atum choice is edited only in the agent card's per-machine rows.
-    await waitFor(() => expect(card.querySelectorAll('[data-matrix-model-route]')).toHaveLength(2))
-    expect(card.querySelector('[data-model-picker-provider="openai-codex"] button')?.getAttribute('aria-pressed')).toBe(
-      'true'
-    )
-    expect(card.querySelector('[data-model-picker-provider="atum"] button')).toBeNull()
-    expect(card.querySelectorAll('[data-matrix-model-route][aria-current="true"]')).toHaveLength(1)
-    expect(card.querySelector('[data-matrix-model-section-header]')).toBeNull()
-    expect(card.querySelector('[data-matrix-model-target]')).toBeNull()
-
-    fireEvent.click(card.querySelector<HTMLButtonElement>(`[data-matrix-model-route="${gpt6Route}"] [role="option"]`)!)
-    expect(selectModelRoute).toHaveBeenCalledExactlyOnceWith('!assistant:test', gpt6Route, 'agent_default')
-    expect(bridge.command).not.toHaveBeenCalledWith(expect.objectContaining({ kind: 'setModel' }))
-    expect(await screen.findByRole('button', { name: 'Model: ChatGPT · GPT-6 Luna' })).toBeTruthy()
-  })
-
   it("opens a Store listing's Skills Hub for its assistant and comes back to the Store's Skills shelf", async () => {
     const pages: MatrixPagesBridge = {
       open: vi.fn(async () => ({ viewId: 'skills-page' })),
@@ -7566,67 +7447,8 @@ describe('isolated Matrix composition', () => {
     $matrixStoreShelfRequest.set(null)
   })
 
-  it('keeps warnings in the conversation while healthy listening is one switch in reply settings', async () => {
-    const { emit, bridge } = legacyFixture()
-    emit({ ...controlsState, hermes: 'invalid' })
-    expect(screen.getByText(/Your assistant couldn.t start on this Mac/).closest('details')).toBeNull()
-    emit({
-      ...controlsState,
-      hermesListening: { state: 'listening', roomId: '!assistant:test', expiresAt: Date.now() + 60000, queued: 0 }
-    })
-    expect(screen.queryByRole('button', { name: 'Stop listening' })).toBeNull()
-    expect(window.document.querySelector('[data-matrix-status-stack]')?.textContent).not.toContain(
-      matrixActionCopy.en.listening
-    )
-    openAssistantOptions()
-    const reply = within(screen.getByRole('dialog')).getByRole('switch', { name: 'Reply in this conversation' })
-    expect(reply.getAttribute('aria-checked')).toBe('true')
-    // Healthy listening is the switch itself: no status paragraph, no Stop button beside it.
-    expect(within(screen.getByRole('dialog')).queryByRole('button', { name: 'Stop listening' })).toBeNull()
-    fireEvent.click(reply)
-    await waitFor(() => expect(bridge.stopListeningHermes).toHaveBeenCalledExactlyOnceWith('!assistant:test'))
-  })
-
-  it('says nothing in the conversation about paused listening; its switch in reply settings stays on', async () => {
-    const { emit, bridge } = legacyFixture()
-    emit({
-      ...controlsState,
-      hermesListening: {
-        state: 'paused',
-        mode: 'continuous',
-        roomId: '!assistant:test',
-        expiresAt: Date.now() + 60000,
-        queued: 0,
-        reason: 'overflow'
-      }
-    })
-
-    const stack = () => window.document.querySelector('[data-matrix-status-stack]')?.textContent ?? ''
-    expect(stack()).not.toContain(matrixActionCopy.en.continuousListeningPaused)
-    expect(screen.queryByRole('button', { name: 'Resume listening' })).toBeNull()
-    expect(screen.queryByRole('button', { name: 'Stop listening' })).toBeNull()
-    openAssistantOptions()
-    const dialog = within(screen.getByRole('dialog'))
-    // Paused but on: the switch stays on, with no recovery button beside it; the rare paths
-    // wait under Advanced, and cannot start a second watch.
-    const reply = dialog.getByRole('switch', { name: 'Reply in this conversation' })
-    expect(reply.getAttribute('aria-checked')).toBe('true')
-    expect(dialog.queryByRole('button', { name: 'Resume listening' })).toBeNull()
-    expect(dialog.queryByText(matrixActionCopy.en.continuousListeningPaused)).toBeNull()
-    fireEvent.click(dialog.getByRole('button', { name: 'Advanced' }))
-    expect((dialog.getByRole('button', { name: 'Only for the next 15 minutes' }) as HTMLButtonElement).disabled).toBe(
-      true
-    )
-
-    // The person's durable off is the switch.
-    fireEvent.click(reply)
-    await waitFor(() =>
-      expect(bridge.setContinuousListening).toHaveBeenCalledExactlyOnceWith('!assistant:test', false, 'en')
-    )
-  })
-
   it('shows nothing for an interrupted automatic request: it recovers by itself', async () => {
-    const { emit, bridge } = fixture()
+    const { emit } = fixture()
     emit({
       ...controlsState,
       hermesListening: {
@@ -7643,67 +7465,8 @@ describe('isolated Matrix composition', () => {
     expect(stack).not.toContain('$do-not-display')
     expect(screen.queryByRole('button', { name: 'Resume listening' })).toBeNull()
     expect(screen.queryByRole('button', { name: 'Stop listening' })).toBeNull()
-    expect(bridge.setContinuousListening).not.toHaveBeenCalled()
     await act(async () => {})
   })
-
-  it('says a Stop this Mac could not save in reply settings, where the switch presses Stop again', async () => {
-    const { emit, bridge } = legacyFixture()
-    emit({
-      ...controlsState,
-      hermesListening: {
-        state: 'paused',
-        mode: 'continuous',
-        roomId: '!assistant:test',
-        expiresAt: 0,
-        queued: 0,
-        reason: 'storage'
-      }
-    })
-    expect(window.document.querySelector('[data-matrix-status-stack]')?.textContent ?? '').not.toMatch(
-      /couldn.t save that/
-    )
-    openAssistantOptions()
-    const dialog = within(screen.getByRole('dialog'))
-    expect(dialog.getByText(matrixActionCopy.en.listeningPausedStorage)).toBeTruthy()
-    fireEvent.click(dialog.getByRole('switch', { name: 'Reply in this conversation' }))
-    await waitFor(() => expect(bridge.setContinuousListening).toHaveBeenCalledWith('!assistant:test', false, 'en'))
-  })
-
-  it.each(['vi', 'en', 'ja', 'zh', 'zh-hant'] as const)(
-    'notes in %s reply settings, and only there, that this Mac keeps handing the assistant over',
-    async locale => {
-      const { emit } = legacyFixture(async () => signedOut, locale)
-
-      const agent = {
-        principal: 'default',
-        userId: '@atum:test',
-        isDefault: true,
-        ready: true,
-        hermes: 'ready' as const,
-        atumModel: true
-      }
-
-      const note = matrixChatCopy(locale).replyHandover('Atum')
-
-      emit({ ...controlsState, agents: [agent] })
-      openAssistantOptions(locale)
-      expect(within(screen.getByRole('dialog')).queryByText(note)).toBeNull()
-      fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' })
-      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
-
-      emit({ ...controlsState, agents: [{ ...agent, answeringTrouble: 'handover' }] })
-      expect(screen.queryByText(note)).toBeNull()
-      openAssistantOptions(locale)
-      expect(within(screen.getByRole('dialog')).getByText(note)).toBeTruthy()
-      // A note, never a button.
-      expect(
-        within(screen.getByRole('dialog'))
-          .getAllByRole('button')
-          .some(each => each.textContent === note)
-      ).toBe(false)
-    }
-  )
 
   it.each(['default', 'named'] as const)('never says a %s agent listening outcome in any chat', async kind => {
     const { emit } = fixture()
@@ -7806,64 +7569,6 @@ describe('isolated Matrix composition', () => {
     expect(screen.getByText('Atum (@atum:foreign.test)')).toBeTruthy()
     expect(window.document.querySelector('[data-slot="aui_assistant-message-root"] [title^="@"]')).toBeNull()
     await act(async () => {})
-  })
-
-  it('keeps document pending state and failure until room controls can safely close', async () => {
-    const { emit, bridge } = legacyFixture()
-    let reject!: (error: Error) => void
-
-    vi.mocked(bridge.document).mockImplementation(
-      () =>
-        new Promise<void>((_resolve, fail) => {
-          reject = fail
-        })
-    )
-
-    emit({ ...controlsState, linkedDocument: { name: 'notes.txt', state: 'linked' } })
-    openAssistantOptions()
-    const dialog = screen.getByRole('dialog')
-    expect(screen.getAllByRole('button', { name: 'Remove document' })).toHaveLength(1)
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Remove document' }))
-    fireEvent.keyDown(dialog, { key: 'Escape' })
-    expect(screen.getByRole('dialog')).toBeTruthy()
-    await act(async () => reject(new Error('synthetic')))
-    expect(within(dialog).getByText(/Choose a file under 20 MB/)).toBeTruthy()
-    fireEvent.keyDown(dialog, { key: 'Escape' })
-    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
-  })
-
-  it('clears hidden setup secrets without discarding pending setup or triggering another save', async () => {
-    const { emit, bridge } = localRuntimeSettingsFixture()
-    let finish!: (value: { state: 'ready' }) => void
-    vi.mocked(bridge.configureHermes).mockImplementation(
-      () =>
-        new Promise(resolve => {
-          finish = resolve
-        })
-    )
-    emit(controlsState)
-    openAssistantSetup()
-    toggleDetails('Use your own model')
-    fireEvent.change(screen.getByLabelText('Service address'), {
-      target: { value: 'https://model.test/v1' }
-    })
-    fireEvent.change(screen.getByLabelText('Model name'), { target: { value: 'test-model' } })
-    fireEvent.change(screen.getByLabelText(/API key/), { target: { value: 'test-only-key' } })
-    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
-    showSettingsPane('general')
-    await waitFor(() => expect((screen.getByLabelText(/API key/) as HTMLInputElement).value).toBe(''))
-    showSettingsPane('assistant')
-    expect(screen.getByRole('button', { name: 'Stop' })).toBeTruthy()
-    expect(bridge.configureHermes).toHaveBeenCalledOnce()
-    await act(async () => finish({ state: 'ready' }))
-    expect(screen.getByText(/^Saved\. Your assistant now answers/)).toBeTruthy()
-    fireEvent.change(screen.getByLabelText(/API key/), { target: { value: 'another-test-key' } })
-    closeAccountSettings()
-    await waitFor(() => expect((screen.getByLabelText(/API key/) as HTMLInputElement).value).toBe(''))
-    openAccountSettings()
-    emit({ ...controlsState, identity: { userId: '@bob:test', deviceId: 'B' } })
-    expect(settingsSheet().hidden).toBe(true)
-    expect((screen.getByLabelText('Model name') as HTMLInputElement).value).toBe('')
   })
 
 
@@ -8301,59 +8006,6 @@ describe('isolated Matrix composition', () => {
     fireEvent.click(within(screen.getByRole('dialog', { name: title })).getByRole('button', { name: report }))
     expect(await screen.findByText(sent)).toBeTruthy()
   })
-
-  it.each([false, true])(
-    'preserves pending setup through closing Settings and layout changes (compact=%s)',
-    async compact => {
-      vi.stubGlobal('innerWidth', compact ? 700 : 1220)
-      const { emit, bridge, view } = localRuntimeSettingsFixture()
-      let finish!: (value: { state: 'ready' }) => void
-      vi.mocked(bridge.configureHermes).mockImplementation(
-        () =>
-          new Promise(resolve => {
-            finish = resolve
-          })
-      )
-      emit(controlsState)
-      openAccountSettings()
-      showSettingsPane('privacy')
-      // Leaving the security pane cancels any isolated security sheet it opened.
-      openAssistantSetup()
-      expect(bridge.securitySheet?.cancel).toHaveBeenCalled()
-      toggleDetails('Use your own model')
-      const model = screen.getByLabelText('Model name') as HTMLInputElement
-      const key = screen.getByLabelText(/API key/) as HTMLInputElement
-      fireEvent.change(screen.getByLabelText('Service address'), {
-        target: { value: 'https://model.test/v1' }
-      })
-      fireEvent.change(model, { target: { value: 'retained-model' } })
-      fireEvent.change(key, { target: { value: 'test-only-key' } })
-      fireEvent.click(screen.getByRole('button', { name: 'Save' }))
-      closeAccountSettings()
-      expect(key.value).toBe('')
-      vi.stubGlobal('innerWidth', compact ? 1220 : 700)
-      fireEvent(window, new Event('resize'))
-      // ⌘, opens General like the avatar (plan 2026-11-27); the setup kept its state in Advanced.
-      openAccountSettings()
-      showSettingsPane('advanced')
-      expect(screen.getByLabelText('Model name')).toBe(model)
-      expect(model.value).toBe('retained-model')
-      fireEvent.click(screen.getByRole('button', { name: 'Stop' }))
-      expect(bridge.cancelHermes).toHaveBeenCalledOnce()
-      closeAccountSettings()
-      await act(async () => finish({ state: 'ready' }))
-      openAccountSettings()
-      showSettingsPane('advanced')
-      expect(screen.getByText(/^Saved\. Your assistant now answers/)).toBeTruthy()
-      expect(bridge.configureHermes).toHaveBeenCalledOnce()
-      // The account's registration is read each time its pane is shown, not on each render.
-      expect(bridge.enrollment).toHaveBeenCalledTimes(3)
-      expect(view.container.querySelectorAll('[data-atum-roster]')).toHaveLength(1)
-      emit({ ...controlsState, identity: { userId: '@bob:test', deviceId: 'B' } })
-      expect((screen.getByLabelText('Model name') as HTMLInputElement).value).toBe('')
-      expect(screen.queryByText(/^Saved\. Your assistant now answers/)).toBeNull()
-    }
-  )
 
   it('retains pending enrollment and domain cancellation across closing Settings without starting another operation', async () => {
     const { emit, bridge } = fixture()
@@ -10860,7 +10512,6 @@ describe('isolated Matrix composition', () => {
       expect(bridge.command).not.toHaveBeenCalled()
       expect(bridge.sendAssistant).not.toHaveBeenCalled()
       expect(bridge.connectHermes).not.toHaveBeenCalled()
-      expect(bridge.setContinuousListening).not.toHaveBeenCalled()
 
       if (assistant) {
         const current = {
@@ -11420,53 +11071,6 @@ describe('isolated Matrix composition', () => {
     await waitFor(() => expect(typing()).toBeNull())
   })
 
-
-  it('isolates a pending document failure across users in the same room and hides an unreadable name', async () => {
-    const { emit, bridge } = legacyFixture()
-    await screen.findByRole('button', { name: 'Continue with Google' })
-
-    const state: MatrixSnapshot = {
-      ...signedOut,
-      state: 'ready',
-      domainEnabled: true,
-      hermes: 'ready',
-      identity: { userId: '@alice:test', deviceId: 'SAME' },
-      assistant: { userId: '@atum:test', deviceId: 'ATUM' },
-      roomId: '!shared:test',
-      rooms: [
-        {
-          ...assistantFields,
-          participants: [{ userId: '@alice:test', membership: 'join' }, assistantFields.participants[1]],
-          id: '!shared:test',
-          name: 'Shared',
-          membership: 'join',
-          encrypted: true,
-          assistant: true
-        }
-      ],
-      linkedDocument: { name: 'alice.txt', state: 'linked' }
-    }
-
-    emit(state)
-    let reject!: (error: Error) => void
-    vi.mocked(bridge.document).mockImplementationOnce(
-      () =>
-        new Promise((_resolve, fail) => {
-          reject = fail
-        })
-    )
-    openAssistantOptions()
-    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Choose another document…' }))
-    emit({
-      ...state,
-      identity: { userId: '@bob:test', deviceId: 'SAME' },
-      linkedDocument: { name: '', state: 'unavailable' }
-    })
-    await act(async () => reject(new Error('old account')))
-    expect(screen.queryByText(/alice.txt|Choose a file under 20 MB|· Saved file/)).toBeNull()
-    expect(screen.getByText('This document can’t be opened. Choose it again or remove it.')).toBeTruthy()
-  })
-
   it('says Atum can’t be reached when the first snapshot fails, with Try again and a quiet sign-out, never the ways in', async () => {
     const { emit, bridge } = fixture(async () => {
       throw new Error('snapshot unavailable')
@@ -11619,379 +11223,6 @@ describe('isolated Matrix composition', () => {
     await waitFor(() => expect(attend).toHaveBeenLastCalledWith(null))
     expect(bridge.command).not.toHaveBeenCalledWith(expect.objectContaining({ kind: 'markRead' }))
   })
-
-  it.each(['approval', 'clarify'] as const)(
-    'stays quiet about time, says the last minute is short, and blocks late %s responses without answering automatically',
-    async kind => {
-      const { emit, bridge } = fixture()
-      await screen.findByRole('button', { name: 'Continue with Google' })
-      vi.useFakeTimers()
-
-      const prompt: MatrixHermesPrompt =
-        kind === 'approval'
-          ? { id: 'a', deadlineAt: Date.now() + 90_000, kind, command: 'fixture', description: '', allowOnce: true }
-          : { id: 'q', deadlineAt: Date.now() + 90_000, kind, question: 'Where?', choices: ['Here'] }
-
-      const state: MatrixSnapshot = {
-        ...signedOut,
-        state: 'ready',
-        identity: { userId: '@owner:test', deviceId: 'D' },
-        hermes: 'running',
-        rooms: [{ id: '!room:test', name: 'Input room', membership: 'join', encrypted: true }],
-        roomId: '!room:test',
-        hermesPrompts: { roomId: '!room:test', prompts: [prompt] }
-      }
-
-      emit(state)
-      // With a minute and a half to go nothing about time is on the card: no stopwatch.
-      expect(screen.queryByRole('timer')).toBeNull()
-      act(() => vi.advanceTimersByTime(40_000))
-      // The last minute says it is short, without counting.
-      expect(screen.getByRole('timer').textContent).toBe(matrixActionCopy.en.promptDeadlineSoon)
-      expect(screen.getByRole('timer').getAttribute('aria-live')).toBe('off')
-      emit(state) // ordinary snapshots must not restart the timer
-      expect(screen.getByRole('timer').textContent).toBe(matrixActionCopy.en.promptDeadlineSoon)
-      // Clock crosses the deadline before the next renderer tick: the enabled
-      // control must catch the synchronous guard and send no native response.
-      vi.setSystemTime(Date.now() + 60_000)
-      const action = screen.getByRole('button', { name: kind === 'approval' ? 'Allow' : /Skip/ })
-      expect(action.closest('fieldset')?.disabled).toBe(false)
-      await act(async () => {
-        fireEvent.click(action)
-      })
-      expect(screen.getByRole('timer').textContent).toBe(matrixActionCopy.en.promptDeadlineEnded)
-      expect(action.closest('fieldset')?.disabled).toBe(true)
-      await act(async () => {
-        fireEvent.click(action)
-      })
-      expect(bridge.respondHermes).not.toHaveBeenCalled()
-      fireEvent.click(screen.getByRole('button', { name: 'Stop' }))
-      expect(bridge.cancelHermes).toHaveBeenCalledOnce()
-      emit({ ...state, hermesPrompts: undefined })
-      expect(screen.queryByRole('timer')).toBeNull()
-    }
-  )
-
-  it.each(['en', 'vi', 'ja', 'zh', 'zh-hant'] as const)(
-    'retains and dismisses room-scoped expiry feedback in %s after input disappears',
-    async locale => {
-      const { emit, bridge } = fixture(undefined, locale)
-      const copy = matrixActionCopy[locale]
-
-      const state: MatrixSnapshot = {
-        ...signedOut,
-        state: 'ready',
-        identity: { userId: '@owner:test', deviceId: 'D' },
-        hermes: 'ready',
-        rooms: [{ id: '!room:test', name: 'Input room', membership: 'join', encrypted: true }],
-        roomId: '!other:test',
-        hermesPromptNotice: { id: 'n1', roomId: '!room:test', reason: 'clarification_expired' }
-      }
-
-      emit(state)
-      expect(screen.getByText(`Input room · ${copy.clarificationExpired}`)).toBeTruthy()
-      expect(screen.queryByRole('region', { name: copy.hermesNeedsInput })).toBeNull()
-      expect(bridge.command).not.toHaveBeenCalled()
-      fireEvent.click(screen.getByRole('button', { name: copy.dismissPromptNotice }))
-      emit(state)
-      expect(screen.queryByText(`Input room · ${copy.clarificationExpired}`)).toBeNull()
-      emit({ ...state, hermesPromptNotice: { id: 'n2', roomId: '!room:test', reason: 'deadline_expired' } })
-      expect(screen.getByText(`Input room · ${copy.promptTurnExpired}`)).toBeTruthy()
-      emit(signedOut)
-      expect(screen.queryByText(`Input room · ${copy.promptTurnExpired}`)).toBeNull()
-      expect(bridge.respondHermes).not.toHaveBeenCalled()
-    }
-  )
-
-  it("explicitly listens in one room, stops it from that room's switch, and never says it in a chat", async () => {
-    const { emit, bridge } = legacyFixture()
-    await screen.findByRole('button', { name: 'Continue with Google' })
-
-    const room = {
-      ...assistantFields,
-      id: '!room:test',
-      name: 'Agent room',
-      membership: 'join',
-      encrypted: true,
-      assistant: true
-    }
-
-    const other = { ...room, id: '!other:test', name: 'Other room' }
-
-    const state: MatrixSnapshot = {
-      ...signedOut,
-      state: 'ready',
-      identity: { userId: '@owner:test', deviceId: 'DEVICE' },
-      domainEnabled: true,
-      hermes: 'ready',
-      rooms: [room, other],
-      assistant: { userId: '@atum:test', deviceId: 'ATUM' },
-      roomId: room.id
-    }
-
-    emit(state)
-    openAssistantOptions()
-    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Advanced' }))
-    fireEvent.click(
-      await within(screen.getByRole('dialog')).findByRole('button', { name: 'Only for the next 15 minutes' })
-    )
-    await waitFor(() => expect(bridge.listenHermes).toHaveBeenCalledExactlyOnceWith(room.id, 'en'))
-    expect(bridge.setContinuousListening).not.toHaveBeenCalled()
-    emit({
-      ...state,
-      roomId: other.id,
-      hermesListening: { state: 'listening', roomId: room.id, expiresAt: Date.now() + 60000, queued: 0 }
-    })
-    // Another chat's reply settings say nothing of it; that chat's own switch stops it.
-    openAssistantOptions()
-    expect(within(screen.getByRole('dialog')).queryByText(matrixActionCopy.en.listening)).toBeNull()
-    expect(within(screen.getByRole('dialog')).queryByText(matrixActionCopy.en.continuousListening)).toBeNull()
-    expect(within(screen.getByRole('dialog')).queryByRole('button', { name: 'Stop listening' })).toBeNull()
-    fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' })
-    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
-    emit({
-      ...state,
-      hermesListening: { state: 'listening', roomId: room.id, expiresAt: Date.now() + 60000, queued: 0 }
-    })
-    openAssistantOptions()
-    const reply = within(screen.getByRole('dialog')).getByRole('switch', { name: 'Reply in this conversation' })
-    expect(reply.getAttribute('aria-checked')).toBe('true')
-    fireEvent.click(reply)
-    await waitFor(() => expect(bridge.stopListeningHermes).toHaveBeenCalledExactlyOnceWith(room.id))
-    // An outcome nobody knows is never said in the chat.
-    emit({
-      ...state,
-      hermesListening: {
-        state: 'stopped',
-        roomId: room.id,
-        expiresAt: Date.now(),
-        queued: 0,
-        reason: 'unavailable',
-        result: 'unknown'
-      }
-    })
-    expect(screen.queryByText(/couldn.t confirm how this finished/)).toBeNull()
-    emit(state)
-    expect(bridge.listenHermes).toHaveBeenCalledTimes(1)
-  })
-
-  it.each([
-    ['the default agent', '!default:test', undefined],
-    ['another agent', '!other-agent:test', 'other-agent']
-  ] as const)('enables continuous listening only for %s selected room', async (_name, roomId, agentPrincipal) => {
-    const { emit, bridge } = legacyFixture()
-    const assistantUserId = agentPrincipal ? '@other-agent:test' : '@atum:test'
-
-    const room = {
-      id: roomId,
-      name: 'Agent room',
-      membership: 'join' as const,
-      encrypted: true,
-      assistant: true,
-      roomType: MATRIX_ASSISTANT_ROOM_TYPE,
-      participants: [
-        { userId: '@owner:test', membership: 'join' as const },
-        { userId: assistantUserId, membership: 'join' as const }
-      ],
-      ...(agentPrincipal ? { agentPrincipal } : {})
-    }
-
-    emit({
-      ...signedOut,
-      state: 'ready',
-      identity: { userId: '@owner:test', deviceId: 'OWNER' },
-      assistant: { userId: '@atum:test', deviceId: 'ATUM' },
-      hermes: 'ready',
-      roomId,
-      rooms: [room],
-      agents: agentPrincipal
-        ? [
-            {
-              principal: 'default',
-              userId: '@atum:test',
-              isDefault: true,
-              ready: true,
-              hermes: 'ready',
-              atumModel: true
-            },
-            {
-              principal: agentPrincipal,
-              userId: assistantUserId,
-              isDefault: false,
-              ready: true,
-              hermes: 'ready',
-              atumModel: true
-            }
-          ]
-        : undefined
-    })
-
-    openAssistantOptions()
-    fireEvent.click(
-      await within(screen.getByRole('dialog')).findByRole('switch', { name: 'Reply in this conversation' })
-    )
-    await waitFor(() => expect(bridge.setContinuousListening).toHaveBeenCalledExactlyOnceWith(roomId, true, 'en'))
-    expect(bridge.listenHermes).not.toHaveBeenCalled()
-  })
-
-  it('reuses the approval UI without stealing focus, broad grants or global shortcuts', async () => {
-    const { emit, bridge } = fixture()
-    const room = { id: '!room:test', name: 'Test room', membership: 'join', encrypted: true }
-
-    const snapshot: MatrixSnapshot = {
-      ...signedOut,
-      state: 'ready',
-      identity: { userId: '@alice:test', deviceId: 'device' },
-      rooms: [room],
-      roomId: room.id,
-      hermes: 'running',
-      hermesPrompts: {
-        roomId: room.id,
-        prompts: [
-          {
-            id: 'approval-1',
-            deadlineAt: Date.now() + 60000,
-            kind: 'approval',
-            command: 'fixture command',
-            description: 'Permission required',
-            allowOnce: true
-          }
-        ]
-      }
-    }
-
-    emit({ ...snapshot, hermesPrompts: undefined })
-    const composer = screen.getByRole('textbox', { name: /message/i })
-    composer.focus()
-    emit(snapshot)
-    expect(globalThis.document.activeElement).toBe(composer)
-    // The card asks plainly; the exact command and the reason wait behind Details.
-    expect(screen.getByText('Allow this on your Mac?')).toBeTruthy()
-    expect(screen.queryByText('fixture command')).toBeNull()
-    expect(screen.queryByText('Permission required')).toBeNull()
-    fireEvent.click(screen.getByRole('button', { name: 'Details' }))
-    expect(screen.getByText('fixture command')).toBeTruthy()
-    expect(screen.getByText('Permission required')).toBeTruthy()
-    expect(
-      within(screen.getByRole('region', { name: /Your assistant needs your answer/i })).queryByRole('button', {
-        name: /always|session/i
-      })
-    ).toBeNull()
-    fireEvent.keyDown(composer, { key: 'Enter', metaKey: true })
-    expect(bridge.respondHermes).not.toHaveBeenCalled()
-    fireEvent.click(screen.getByRole('button', { name: 'Allow' }))
-    await waitFor(() =>
-      expect(bridge.respondHermes).toHaveBeenCalledWith({ id: 'approval-1', kind: 'approval', choice: 'once' })
-    )
-    emit({
-      ...snapshot,
-      hermesPrompts: { roomId: room.id, prompts: [{ ...snapshot.hermesPrompts!.prompts[0], id: 'approval-2' }] }
-    })
-    fireEvent.click(screen.getByRole('button', { name: 'Not now' }))
-    await waitFor(() =>
-      expect(bridge.respondHermes).toHaveBeenCalledWith({ id: 'approval-2', kind: 'approval', choice: 'deny' })
-    )
-    emit({ ...snapshot, hermesPrompts: undefined })
-    expect(screen.queryByText('fixture command')).toBeNull()
-  })
-
-  it('retains background input, scopes clarify answers to the card, and drops it on sign-out', async () => {
-    const { emit, bridge } = fixture()
-    const room = { id: '!room:test', name: 'Needs input room', membership: 'join', encrypted: true }
-
-    const snapshot: MatrixSnapshot = {
-      ...signedOut,
-      state: 'ready',
-      identity: { userId: '@alice:test', deviceId: 'device' },
-      rooms: [room],
-      roomId: '!other:test',
-      hermes: 'running',
-      hermesPrompts: {
-        roomId: room.id,
-        prompts: [
-          {
-            id: 'question-1',
-            deadlineAt: Date.now() + 60000,
-            kind: 'clarify',
-            question: 'Where shall we work?',
-            choices: ['Here', 'There']
-          }
-        ]
-      }
-    }
-
-    emit(snapshot)
-    expect(screen.getByText(/Your assistant needs your answer/)).toBeTruthy()
-    expect(screen.queryByText('Where shall we work?')).toBeNull()
-    expect(bridge.command).not.toHaveBeenCalled()
-    const pending = screen.getByRole('region', { name: 'Your assistant needs your answer' })
-    fireEvent.click(within(pending).getByRole('button', { name: room.name }))
-    await waitFor(() => expect(bridge.command).toHaveBeenCalledWith({ kind: 'select', roomId: room.id }))
-    emit({ ...snapshot, roomId: room.id })
-    fireEvent.click(screen.getByRole('button', { name: /Here/ }))
-    expect(bridge.respondHermes).not.toHaveBeenCalled()
-    fireEvent.click(screen.getByRole('button', { name: /Continue/ }))
-    await waitFor(() =>
-      expect(bridge.respondHermes).toHaveBeenCalledWith({ id: 'question-1', kind: 'clarify', answer: 'Here' })
-    )
-    emit({
-      ...snapshot,
-      roomId: room.id,
-      hermesPrompts: {
-        roomId: room.id,
-        prompts: [
-          { id: 'question-2', deadlineAt: Date.now() + 60000, kind: 'clarify', question: 'Anything else?', choices: [] }
-        ]
-      }
-    })
-    fireEvent.click(screen.getByRole('button', { name: /Skip/ }))
-    await waitFor(() =>
-      expect(bridge.respondHermes).toHaveBeenCalledWith({ id: 'question-2', kind: 'clarify', answer: '' })
-    )
-    fireEvent.click(screen.getByRole('button', { name: 'Stop' }))
-    expect(bridge.cancelHermes).toHaveBeenCalledOnce()
-    emit(signedOut)
-    expect(screen.queryByText('Anything else?')).toBeNull()
-  })
-
-  it.each(['approval', 'clarify'] as const)(
-    'recovers from a failed %s response without losing the card',
-    async kind => {
-      const { emit, bridge } = fixture()
-      const room = { id: '!room:test', name: 'Test room', membership: 'join', encrypted: true }
-
-      const prompt: MatrixHermesPrompt =
-        kind === 'approval'
-          ? {
-              id: 'retry',
-              deadlineAt: Date.now() + 60000,
-              kind,
-              command: 'fixture',
-              description: 'Permission required',
-              allowOnce: true
-            }
-          : { id: 'retry', deadlineAt: Date.now() + 60000, kind, question: 'Continue?', choices: [] }
-
-      vi.mocked(bridge.respondHermes).mockRejectedValueOnce(new Error('fixture transport failure'))
-      emit({
-        ...signedOut,
-        state: 'ready',
-        identity: { userId: '@alice:test', deviceId: 'device' },
-        rooms: [room],
-        roomId: room.id,
-        hermes: 'running',
-        hermesPrompts: { roomId: room.id, prompts: [prompt] }
-      })
-      const action = kind === 'approval' ? 'Allow' : /Skip/
-      const failure = `Could not send ${kind} response`
-      fireEvent.click(screen.getByRole('button', { name: action }))
-      await screen.findByText(failure)
-      expect((screen.getByRole('button', { name: action }) as HTMLButtonElement).disabled).toBe(false)
-      fireEvent.click(screen.getByRole('button', { name: action }))
-      await waitFor(() => expect(bridge.respondHermes).toHaveBeenCalledTimes(2))
-      expect(screen.queryByText(failure)).toBeNull()
-    }
-  )
 
   it('opens without a startup error and requests browser sign-in only on click', async () => {
     const { bridge } = fixture()
@@ -13635,11 +12866,7 @@ describe('the local assistant path (plan 2026-09-26-reliable-local-first-chat)',
       }
 
       const executionPolicy: MatrixExecutionPolicyBridge = {
-        read: vi.fn(async () => ({ policy, status, stale: false })),
-        save: vi.fn<MatrixExecutionPolicyBridge['save']>(async (_agentPrincipal, update) => ({
-          ok: true as const,
-          value: { ...policy, revision: 3, order: update.order, disabled: update.disabled }
-        }))
+        read: vi.fn(async () => ({ policy, status, stale: false }))
       }
 
       return { executionPolicy, snapshot }
@@ -13720,8 +12947,7 @@ describe('the local assistant path (plan 2026-09-26-reliable-local-first-chat)',
         preflight: vi.fn(),
         move: vi.fn(),
         cancel: vi.fn(),
-        model: vi.fn(),
-        prepare: vi.fn()
+        model: vi.fn()
       }
 
       const { bridge, emit } = fixture(undefined, 'vi', undefined, undefined, undefined, undefined, undefined, {}, true)
@@ -14453,23 +13679,6 @@ describe("the person's other agents (per-agent runtime plan §2.8)", () => {
     fireEvent.click(within(palette).getByRole('option', { name: /Alfred/ }))
     await waitFor(() => expect(bridge.command).toHaveBeenCalledWith({ kind: 'select', roomId: '!alfred:test' }))
     expect(bridge.command).not.toHaveBeenCalledWith({ kind: 'select', roomId: '!alfred-earlier:test' })
-  })
-
-  it("shows another agent's question with its room, and stops that agent's turn", async () => {
-    const prompt: MatrixHermesPrompt = {
-      id: 'prompt-1',
-      kind: 'clarify',
-      question: 'Which calendar?',
-      choices: [],
-      deadlineAt: Date.now() + 60_000
-    }
-
-    const { bridge } = await open({ ...ready, agentTurns: [{ roomId: '!alfred:test', prompts: [prompt] }] })
-
-    const banner = await screen.findByRole('region', { name: matrixActionCopy.en.hermesNeedsInput })
-    expect(banner.textContent).toContain('Alfred')
-    fireEvent.click(within(banner).getByRole('button', { name: matrixActionCopy.en.cancelHermes }))
-    await waitFor(() => expect(bridge.cancelHermes).toHaveBeenCalledWith('!alfred:test'))
   })
 })
 

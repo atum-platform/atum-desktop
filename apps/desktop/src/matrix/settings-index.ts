@@ -183,8 +183,7 @@ export const SETTINGS_INVENTORY: readonly { control: string; section: SettingsSe
   { control: 'feedback', section: 'help' },
   { control: 'contact', section: 'help' },
   { control: 'legal', section: 'help' },
-  // Advanced: model setup, repair, technical identity, developer pages.
-  { control: 'model-setup', section: 'advanced' },
+  // Advanced: repair, technical identity, developer pages.
   { control: 'repair', section: 'advanced' },
   { control: 'domain-identity', section: 'advanced' },
   // Screens.

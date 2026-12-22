@@ -21,11 +21,7 @@ import {
   forgetMatrixModelNames,
   type MatrixCloudModelChoiceView,
   type MatrixConnectedModel,
-  type MatrixModelAccount,
-  type MatrixModelCatalog,
-  type MatrixModelRoute,
   matrixModelRouteId,
-  type MatrixModelRouteSelection,
   rememberMatrixModelNames
 } from '../../shared/matrix-models'
 import type { MatrixSubscriptionFallback } from '../../shared/matrix-subscription-fallback'
@@ -88,108 +84,6 @@ const NGUYET_THUC_ROUTE = matrixModelRouteId('atum', 'nguyet-thuc')
 const NHAT_THUC_ROUTE = matrixModelRouteId('atum', 'nhat-thuc')
 const THAI_CUC_ROUTE = matrixModelRouteId('atum', 'thai-cuc')
 
-function route(
-  id: string,
-  provider: string,
-  model: string,
-  providerLabel: string,
-  accountLabel: string,
-  options: Partial<MatrixModelRoute> = {}
-): MatrixModelRoute {
-  return {
-    id,
-    provider,
-    model,
-    name: model,
-    providerLabel,
-    accountLabel,
-    connection: provider === 'openrouter' ? 'key' : 'plan',
-    target: 'agent_default',
-    destination: 'this_mac',
-    efforts: [],
-    current: false,
-    ready: true,
-    ...options
-  }
-}
-
-function account(
-  id: string,
-  providerLabel: string,
-  accountLabel: string,
-  options: Partial<MatrixModelAccount> = {}
-): MatrixModelAccount {
-  return {
-    id,
-    providerLabel,
-    accountLabel,
-    connection: 'plan',
-    ready: true,
-    models: 1,
-    ...options
-  }
-}
-
-const CATALOG: MatrixModelCatalog = {
-  destination: 'this_mac',
-  agentName: 'Atum',
-  current: CHATGPT_ROUTE,
-  unavailable: 0,
-  routes: [
-    route(CHATGPT_ROUTE, 'openai-codex', 'gpt-5.6-luna', 'ChatGPT', 'ChatGPT Plan', {
-      efforts: ['low', 'medium', 'high'],
-      current: true
-    }),
-    route(GPT6_ROUTE, 'openai-codex', 'gpt-6-luna', 'ChatGPT', 'ChatGPT Plan', {
-      efforts: ['low', 'medium', 'high']
-    }),
-    route(SOL_ROUTE, 'openai-codex', 'gpt-6-sol', 'ChatGPT', 'ChatGPT Plan', {
-      efforts: ['low', 'medium', 'high']
-    }),
-    route(OPENROUTER_ROUTE, 'openrouter', 'other/model', 'OpenRouter', 'API key', {
-      connection: 'key',
-      efforts: ['low', 'high']
-    })
-  ],
-  accounts: [
-    account('openai-codex', 'ChatGPT', 'ChatGPT Plan', { models: 3 }),
-    account('openrouter', 'OpenRouter', 'API key', { connection: 'key' })
-  ]
-}
-
-function plan(
-  extra: {
-    catalog?: MatrixModelCatalog | Error
-    select?: MatrixUiBridge['selectModelRoute']
-  } = {}
-) {
-  let active = extra.catalog instanceof Error ? undefined : (extra.catalog ?? CATALOG)
-
-  const modelCatalog = vi.fn(async () => {
-    if (extra.catalog instanceof Error) {
-      throw extra.catalog
-    }
-
-    return active!
-  })
-
-  const selectModelRoute =
-    extra.select ??
-    vi.fn(async (_roomId: string, routeId: string) => {
-      if (active) {
-        active = {
-          ...active,
-          current: routeId,
-          routes: active.routes.map(each => ({ ...each, current: each.id === routeId }))
-        }
-      }
-
-      return { status: 'applied' as const, current: routeId }
-    })
-
-  return { modelCatalog, selectModelRoute }
-}
-
 function deferred<T>() {
   let resolve!: (value: T) => void
   let reject!: (reason?: unknown) => void
@@ -228,6 +122,18 @@ const HOME_GPT: MatrixAgentHomeModelOption = {
   effort: 'medium',
   efforts: ['low', 'medium', 'high'],
   available: true
+}
+
+const HOME_GPT6: MatrixAgentHomeModelOption = {
+  ...HOME_GPT,
+  model: 'gpt-6-luna',
+  modelLabel: 'gpt-6-luna'
+}
+
+const HOME_SOL: MatrixAgentHomeModelOption = {
+  ...HOME_GPT,
+  model: 'gpt-6-sol',
+  modelLabel: 'gpt-6-sol'
 }
 
 const HOME_OPENROUTER: MatrixAgentHomeModelOption = {
@@ -269,7 +175,10 @@ function cloudHome(current: MatrixAgentHomeModelOption = CLOUD_NGUYET): MatrixAg
   }
 }
 
-function macHome(current: MatrixAgentHomeModelOption = HOME_GPT): MatrixAgentHomeView {
+function macHome(
+  current: MatrixAgentHomeModelOption = HOME_GPT,
+  models: MatrixAgentHomeModelOption[] = [CLOUD_NGUYET, CLOUD_NHAT, HOME_GPT, HOME_OPENROUTER]
+): MatrixAgentHomeView {
   return {
     lives: { kind: 'mac', name: 'Mac mini', thisMac: true },
     move: null,
@@ -299,11 +208,19 @@ function macHome(current: MatrixAgentHomeModelOption = HOME_GPT): MatrixAgentHom
           thisMac: true,
           eligibility: 'ready',
           catalogRevision: 7,
-          models: [CLOUD_NGUYET, CLOUD_NHAT, HOME_GPT, HOME_OPENROUTER]
+          models
         }
       ]
     }
   }
+}
+
+function macHome3(current: MatrixAgentHomeModelOption = HOME_GPT): MatrixAgentHomeView {
+  const models = [CLOUD_NGUYET, CLOUD_NHAT, HOME_GPT, HOME_GPT6, HOME_SOL, HOME_OPENROUTER].map(each =>
+    each.connectionRef === current.connectionRef && each.model === current.model ? current : each
+  )
+
+  return macHome(current, models)
 }
 
 function homeBridge(
@@ -314,8 +231,7 @@ function homeBridge(
     preflight: vi.fn(async () => ({ ok: false as const, reason: 'unused' })),
     move: vi.fn(async () => ({ ok: false as const, reason: 'unused' })),
     cancel: vi.fn(async () => ({ ok: false })),
-    model,
-    prepare: vi.fn(async () => ({ ok: false }))
+    model
   }
 }
 
@@ -627,8 +543,14 @@ describe('the T3-layout conversation model picker', () => {
   })
 
   it('keeps the rail and search, and shows each row’s shortcut beside it, once more than Atum is connected', async () => {
-    picker(ROOM, { managed: false, connected: CHATGPT, bridge: plan() })
-    const card = await open('Model: ChatGPT · GPT-5.6 Luna')
+    picker(ROOM, {
+      agentPrincipal: 'agent-mac',
+      home: macHome3(),
+      managed: false,
+      connected: CHATGPT,
+      bridge: { agentHome: homeBridge() }
+    })
+    const card = await open('Model: GPT-5.6 Luna')
 
     await waitFor(() => expect(rows(card)).toHaveLength(3))
     expect(card.querySelector('[data-matrix-model-menu]')).toBeNull()
@@ -645,7 +567,7 @@ describe('the T3-layout conversation model picker', () => {
 
   it('keeps the composer picker open when async home data changes its model projection', async () => {
     const chooseHome = vi.fn(async () => ({ status: 'saved' as const }))
-    const bridge = { ...plan(), agentHome: homeBridge(chooseHome) }
+    const bridge = { agentHome: homeBridge(chooseHome) }
 
     const rendered = picker(ROOM, {
       agentPrincipal: '00000000-0000-4000-8000-bd7662a5eeb4',
@@ -655,10 +577,10 @@ describe('the T3-layout conversation model picker', () => {
     })
 
     const card = await open('Model: ChatGPT · GPT-5.6 Luna')
-    await waitFor(() => expect(rowIds(card)).toContain(CHATGPT_ROUTE))
 
     rendered.rerender(ROOM, { home: macHome() })
     await waitFor(() => expect(screen.getByRole('dialog', { name: 'Model' })).toBe(card))
+    await waitFor(() => expect(rowIds(card)).toContain(CHATGPT_ROUTE))
 
     fireEvent.click(rail(card, 'atum'))
     fireEvent.click(row(card, NHAT_THUC_ROUTE))
@@ -672,8 +594,15 @@ describe('the T3-layout conversation model picker', () => {
   })
 
   it('keeps Atum’s model description in the Work row subtitle', async () => {
-    picker(ROOM, { managed: true, connected: CHATGPT, bridge: plan(), local: true })
-    const card = await open('Model: ChatGPT · GPT-5.6 Luna')
+    picker(ROOM, {
+      agentPrincipal: 'agent-mac',
+      home: macHome3(),
+      managed: true,
+      connected: CHATGPT,
+      bridge: { agentHome: homeBridge() },
+      local: true
+    })
+    const card = await open('Model: GPT-5.6 Luna')
     await waitFor(() => expect(rail(card, 'atum')).toBeTruthy())
     // It answers with its ChatGPT connection, so the card opens there, as the chip says.
     expect(rail(card, 'openai-codex').getAttribute('aria-pressed')).toBe('true')
@@ -688,8 +617,14 @@ describe('the T3-layout conversation model picker', () => {
   })
 
   it('filters the flat list from one provider rail item to another', async () => {
-    picker(ROOM, { managed: false, connected: CHATGPT, bridge: plan() })
-    const card = await open('Model: ChatGPT · GPT-5.6 Luna')
+    picker(ROOM, {
+      agentPrincipal: 'agent-mac',
+      home: macHome3(),
+      managed: false,
+      connected: CHATGPT,
+      bridge: { agentHome: homeBridge() }
+    })
+    const card = await open('Model: GPT-5.6 Luna')
 
     await waitFor(() => expect(rail(card, 'openai-codex')).toBeTruthy())
     expect(rail(card, 'openai-codex').getAttribute('aria-pressed')).toBe('true')
@@ -702,8 +637,14 @@ describe('the T3-layout conversation model picker', () => {
   })
 
   it('persists favorites and shows them from the star rail', async () => {
-    picker(ROOM, { managed: false, connected: CHATGPT, bridge: plan() })
-    let card = await open('Model: ChatGPT · GPT-5.6 Luna')
+    picker(ROOM, {
+      agentPrincipal: 'agent-mac',
+      home: macHome3(),
+      managed: false,
+      connected: CHATGPT,
+      bridge: { agentHome: homeBridge() }
+    })
+    let card = await open('Model: GPT-5.6 Luna')
     await waitFor(() => expect(rows(card)).toHaveLength(3))
 
     fireEvent.click(favorite(card, GPT6_ROUTE))
@@ -713,8 +654,14 @@ describe('the T3-layout conversation model picker', () => {
     expect(favorite(card, GPT6_ROUTE).getAttribute('aria-label')).toBe('Remove from favorites')
 
     cleanup()
-    picker(ROOM, { managed: false, connected: CHATGPT, bridge: plan() })
-    card = await open('Model: ChatGPT · GPT-5.6 Luna')
+    picker(ROOM, {
+      agentPrincipal: 'agent-mac',
+      home: macHome3(),
+      managed: false,
+      connected: CHATGPT,
+      bridge: { agentHome: homeBridge() }
+    })
+    card = await open('Model: GPT-5.6 Luna')
     await waitFor(() => expect(rail(card, 'favorites')).toBeTruthy())
     fireEvent.click(rail(card, 'favorites'))
     expect(rowIds(card)).toEqual([GPT6_ROUTE])
@@ -731,8 +678,14 @@ describe('the T3-layout conversation model picker', () => {
   })
 
   it('searches across eligible families live', async () => {
-    picker(ROOM, { managed: false, connected: CHATGPT, bridge: plan() })
-    const card = await open('Model: ChatGPT · GPT-5.6 Luna')
+    picker(ROOM, {
+      agentPrincipal: 'agent-mac',
+      home: macHome3(),
+      managed: false,
+      connected: CHATGPT,
+      bridge: { agentHome: homeBridge() }
+    })
+    const card = await open('Model: GPT-5.6 Luna')
     await waitFor(() => expect(rows(card)).toHaveLength(3))
 
     fireEvent.change(search(card), { target: { value: 'sol' } })
@@ -743,14 +696,20 @@ describe('the T3-layout conversation model picker', () => {
   })
 
   it('uses Command+1…9 to choose the corresponding visible row', async () => {
-    const bridge = plan()
-    picker(ROOM, { managed: false, connected: CHATGPT, bridge })
-    const card = await open('Model: ChatGPT · GPT-5.6 Luna')
+    const model = vi.fn(async () => ({ status: 'saved' as const }))
+    picker(ROOM, {
+      agentPrincipal: 'agent-mac',
+      home: macHome3(),
+      managed: false,
+      connected: CHATGPT,
+      bridge: { agentHome: homeBridge(model) }
+    })
+    const card = await open('Model: GPT-5.6 Luna')
     await waitFor(() => expect(rows(card)).toHaveLength(3))
 
     fireEvent.keyDown(card, { key: '2', metaKey: true })
-    expect(bridge.selectModelRoute).toHaveBeenCalledWith(ROOM.id, GPT6_ROUTE, 'agent_default')
-    expect(await screen.findByRole('button', { name: 'Model: ChatGPT · GPT-6 Luna' })).toBeTruthy()
+    expect(model).toHaveBeenCalledWith('agent-mac', expect.objectContaining({ model: 'gpt-6-luna' }))
+    expect(await screen.findByRole('button', { name: 'Model: GPT-6 Luna' })).toBeTruthy()
     expect(selected(card)).toHaveLength(1)
     expect(row(card, GPT6_ROUTE).getAttribute('aria-selected')).toBe('true')
   })
@@ -768,8 +727,16 @@ describe('the T3-layout conversation model picker', () => {
   it('puts Connect at the end of the rail and opens account subscriptions', async () => {
     const onAdvanced = vi.fn()
     const onSubscriptions = vi.fn()
-    picker(ROOM, { managed: false, connected: CHATGPT, bridge: plan(), onAdvanced, onSubscriptions })
-    const card = await open('Model: ChatGPT · GPT-5.6 Luna')
+    picker(ROOM, {
+      agentPrincipal: 'agent-mac',
+      home: macHome3(),
+      managed: false,
+      connected: CHATGPT,
+      bridge: { agentHome: homeBridge() },
+      onAdvanced,
+      onSubscriptions
+    })
+    const card = await open('Model: GPT-5.6 Luna')
     const connect = await waitFor(() => card.querySelector<HTMLButtonElement>('[data-matrix-model-connect]')!)
 
     expect(connect).toBeTruthy()
@@ -800,13 +767,9 @@ describe('the T3-layout conversation model picker', () => {
 
     const onBackToAtum = vi.fn()
 
-    view = picker(ROOM, { managed: false, connected: CHATGPT, bridge: { ...plan(), command, useAtumModel }, onBackToAtum })
+    view = picker(ROOM, { managed: false, connected: CHATGPT, bridge: { command, useAtumModel }, onBackToAtum })
     const card = await open('Model: ChatGPT · GPT-5.6 Luna')
-    await waitFor(() => expect(rows(card)).toHaveLength(3))
 
-    // It opens on the connection that answers; Atum's rail lists the line-up, with no extra step.
-    expect(rail(card, 'openai-codex').getAttribute('aria-pressed')).toBe('true')
-    fireEvent.click(rail(card, 'atum'))
     expect(rowIds(card)).toEqual([NGUYET_THUC_ROUTE, NHAT_THUC_ROUTE])
     expect(within(card).queryByRole('button', { name: 'Switch back to Atum’s AI' })).toBeNull()
     expect(card.querySelector('[data-matrix-model-back-to-atum]')).toBeNull()
@@ -826,7 +789,7 @@ describe('the T3-layout conversation model picker', () => {
       throw new Error('matrix_model_choice_unavailable')
     })
 
-    const { fail } = picker(ROOM, { managed: false, connected: CHATGPT, bridge: { ...plan(), command } })
+    const { fail } = picker(ROOM, { managed: false, connected: CHATGPT, bridge: { command } })
     const card = await open('Model: ChatGPT · GPT-5.6 Luna')
     await waitFor(() => expect(rail(card, 'atum')).toBeTruthy())
     fireEvent.click(rail(card, 'atum'))
@@ -843,8 +806,14 @@ describe('the T3-layout conversation model picker', () => {
   })
 
   it('puts a check on the saved row only, in every provider’s list', async () => {
-    picker(ROOM, { managed: false, connected: CHATGPT, bridge: plan() })
-    const card = await open('Model: ChatGPT · GPT-5.6 Luna')
+    picker(ROOM, {
+      agentPrincipal: 'agent-mac',
+      home: macHome3(),
+      managed: false,
+      connected: CHATGPT,
+      bridge: { agentHome: homeBridge() }
+    })
+    const card = await open('Model: GPT-5.6 Luna')
     await waitFor(() => expect(rows(card)).toHaveLength(3))
 
     const checked = () =>
@@ -857,24 +826,7 @@ describe('the T3-layout conversation model picker', () => {
     expect(checked()).toEqual([])
   })
 
-  it('selects a local connected route through the existing native contract and updates the chip immediately', async () => {
-    const selectedRoute = deferred<MatrixModelRouteSelection>()
-    const selectModelRoute = vi.fn(() => selectedRoute.promise)
-    picker(ROOM, { managed: false, connected: CHATGPT, bridge: plan({ select: selectModelRoute }) })
-    const card = await open('Model: ChatGPT · GPT-5.6 Luna')
-    await waitFor(() => expect(rows(card)).toHaveLength(3))
-
-    fireEvent.click(row(card, GPT6_ROUTE))
-    expect(selectModelRoute).toHaveBeenCalledWith(ROOM.id, GPT6_ROUTE, 'agent_default')
-    expect(screen.getByRole('button', { name: 'Model: ChatGPT · GPT-6 Luna' })).toBeTruthy()
-    expect(selected(card)).toHaveLength(1)
-    expect(row(card, GPT6_ROUTE).getAttribute('aria-selected')).toBe('true')
-
-    await act(async () => selectedRoute.resolve({ status: 'applied', current: GPT6_ROUTE }))
-  })
-
   it('does not expose this Mac’s private providers while a legacy cloud agent answers in the cloud', async () => {
-    const bridge = plan()
     const command = vi.fn(async () => ({ status: 'applied' as const }))
     picker(ROOM, {
       managed: true,
@@ -883,7 +835,7 @@ describe('the T3-layout conversation model picker', () => {
       here: 'cloud',
       cloudChoice: { offered: ['default', 'nhat-thuc'], current: 'default' },
       connected: CHATGPT,
-      bridge: { ...bridge, command }
+      bridge: { command }
     })
     const card = await open('Model: GPT-6 Luna')
 
@@ -893,7 +845,6 @@ describe('the T3-layout conversation model picker', () => {
     expect(selected(card)).toHaveLength(1)
     fireEvent.click(row(card, NHAT_THUC_ROUTE))
     expect(command).toHaveBeenCalledWith({ kind: 'setModel', roomId: ROOM.id, model: 'nhat-thuc' })
-    expect(bridge.selectModelRoute).not.toHaveBeenCalled()
     expect(screen.getByRole('button', { name: 'Model: GPT-6.1 Sol' })).toBeTruthy()
   })
 
@@ -981,47 +932,25 @@ describe('the T3-layout conversation model picker', () => {
     const same = 'same-model'
     const first = matrixModelRouteId('openai-codex', same)
     const second = matrixModelRouteId('openrouter', same)
+    const firstOpt: MatrixAgentHomeModelOption = { ...HOME_GPT, model: same, modelLabel: 'Same Model' }
+    const secondOpt: MatrixAgentHomeModelOption = { ...HOME_OPENROUTER, model: same, modelLabel: 'Same Model' }
+    const model = vi.fn(async () => ({ status: 'saved' as const }))
 
-    const catalog: MatrixModelCatalog = {
-      ...CATALOG,
-      current: first,
-      routes: [
-        route(first, 'openai-codex', same, 'ChatGPT', 'ChatGPT Plan', { current: true }),
-        route(second, 'openrouter', same, 'OpenRouter', 'API key', { connection: 'key' })
-      ],
-      accounts: [
-        account('openai-codex', 'ChatGPT', 'ChatGPT Plan'),
-        account('openrouter', 'OpenRouter', 'API key', { connection: 'key' })
-      ]
-    }
-
-    const bridge = plan({ catalog })
-    picker(ROOM, { managed: false, connected: { provider: 'openai-codex', model: same }, bridge })
-    const card = await open('Model: ChatGPT · Same Model')
+    picker(ROOM, {
+      agentPrincipal: 'agent-mac',
+      home: macHome(firstOpt, [firstOpt, secondOpt]),
+      managed: false,
+      connected: { provider: 'openai-codex', model: same },
+      bridge: { agentHome: homeBridge(model) }
+    })
+    const card = await open('Model: Same Model')
     await waitFor(() => expect(rail(card, 'openrouter')).toBeTruthy())
 
     expect(rowIds(card)).toEqual([first])
     fireEvent.click(rail(card, 'openrouter'))
     expect(rowIds(card)).toEqual([second])
     fireEvent.click(row(card, second))
-    expect(bridge.selectModelRoute).toHaveBeenCalledWith(ROOM.id, second, 'agent_default')
-  })
-
-  it('shows a signed-out provider in the rail and leaves recovery to the Connect item', async () => {
-    const catalog: MatrixModelCatalog = {
-      ...CATALOG,
-      current: undefined,
-      routes: [],
-      accounts: [account('openai-codex', 'ChatGPT', 'ChatGPT Plan', { ready: false, models: 3 })]
-    }
-
-    picker(ROOM, { managed: false, connected: CHATGPT, bridge: plan({ catalog }) })
-    const card = await open('Model: ChatGPT · GPT-5.6 Luna')
-
-    await waitFor(() => expect(rail(card, 'openai-codex')).toBeTruthy())
-    expect(signedOut(rail(card, 'openai-codex'))).toBe(true)
-    expect(within(card).getByText('Sign in again for ChatGPT plan in Connections.')).toBeTruthy()
-    expect(card.querySelector('[data-matrix-model-connect]')).toBeTruthy()
+    expect(model).toHaveBeenCalledWith('agent-mac', expect.objectContaining({ connectionRef: secondOpt.connectionRef, model: same }))
   })
 
   it('shows the current model’s thinking levels in a column beside the list and saves a new one', async () => {
@@ -1029,8 +958,7 @@ describe('the T3-layout conversation model picker', () => {
       { ...ROOM, effort: 'high' },
       {
         managed: false,
-        connected: CHATGPT,
-        bridge: plan()
+        connected: CHATGPT
       }
     )
 
@@ -1049,7 +977,7 @@ describe('the T3-layout conversation model picker', () => {
   })
 
   it('names the levels by the provider’s own words, as Work does, in every language', async () => {
-    picker({ ...ROOM, effort: 'high' }, { managed: false, connected: CHATGPT, bridge: plan(), locale: 'vi' })
+    picker({ ...ROOM, effort: 'high' }, { managed: false, connected: CHATGPT, locale: 'vi' })
     const card = await open('Mô hình: ChatGPT · GPT-5.6 Luna · High')
 
     const levels = await waitFor(() => within(card).getByRole('radiogroup', { name: /^Mức suy nghĩ: / }))
@@ -1062,8 +990,17 @@ describe('the T3-layout conversation model picker', () => {
   })
 
   it('moves between the list and the thinking column with the arrow keys', async () => {
-    picker({ ...ROOM, effort: 'high' }, { managed: false, connected: CHATGPT, bridge: plan() })
-    const card = await open('Model: ChatGPT · GPT-5.6 Luna · High')
+    picker(
+      { ...ROOM, effort: 'high' },
+      {
+        agentPrincipal: 'agent-mac',
+        home: macHome3({ ...HOME_GPT, effort: 'high' }),
+        managed: false,
+        connected: CHATGPT,
+        bridge: { agentHome: homeBridge() }
+      }
+    )
+    const card = await open('Model: GPT-5.6 Luna · High')
     await waitFor(() => expect(rows(card)).toHaveLength(3))
 
     // On the selected row, right goes straight to its levels: nothing is picked or written.
@@ -1081,34 +1018,49 @@ describe('the T3-layout conversation model picker', () => {
   })
 
   it('right on another row picks it first, then moves to that model’s levels (T3’s right arrow)', async () => {
-    const bridge = plan()
-    const view = picker({ ...ROOM, effort: 'high' }, { managed: false, connected: CHATGPT, bridge })
-    const card = await open('Model: ChatGPT · GPT-5.6 Luna · High')
+    const model = vi.fn(async () => ({ status: 'saved' as const }))
+    const view = picker(
+      { ...ROOM, effort: 'high' },
+      {
+        agentPrincipal: 'agent-mac',
+        home: macHome3({ ...HOME_GPT, effort: 'high' }),
+        managed: false,
+        connected: CHATGPT,
+        bridge: { agentHome: homeBridge(model) }
+      }
+    )
+    const card = await open('Model: GPT-5.6 Luna · High')
     await waitFor(() => expect(rows(card)).toHaveLength(3))
 
     // Arrowing onto a row only highlights it: nothing is picked and the column keeps the selected model's levels.
     fireEvent.keyDown(search(card), { key: 'ArrowDown' })
     fireEvent.keyDown(search(card), { key: 'ArrowDown' })
-    expect(bridge.selectModelRoute).not.toHaveBeenCalled()
+    expect(model).not.toHaveBeenCalled()
 
     row(card, GPT6_ROUTE).focus()
     fireEvent.keyDown(row(card, GPT6_ROUTE), { key: 'ArrowRight' })
-    await waitFor(() => expect(bridge.selectModelRoute).toHaveBeenCalledWith(ROOM.id, GPT6_ROUTE, 'agent_default'))
-    expect(bridge.selectModelRoute).toHaveBeenCalledTimes(1)
+    await waitFor(() => expect(model).toHaveBeenCalledWith('agent-mac', expect.objectContaining({ model: 'gpt-6-luna' })))
+    expect(model).toHaveBeenCalledTimes(1)
     // The column shows the picked model's levels at once, before sync confirms the pick.
     await waitFor(() =>
-      expect(card.querySelector('[data-matrix-model-effort-model]')?.textContent).toBe('gpt-6-luna')
+      expect(card.querySelector('[data-matrix-model-effort-model]')?.textContent).toBe('6 Luna')
     )
     // Sync confirms the pick; its levels unlock and take focus.
-    view.rerender(undefined, { connected: { provider: 'openai-codex', model: 'gpt-6-luna' } })
+    view.rerender(undefined, { home: macHome3(HOME_GPT6) })
     await waitFor(() =>
       expect(window.document.activeElement?.closest('[data-matrix-model-effort-column]')).toBeTruthy()
     )
   })
 
   it('starts a search when the person types on the opened card', async () => {
-    picker(ROOM, { managed: false, connected: CHATGPT, bridge: plan() })
-    const card = await open('Model: ChatGPT · GPT-5.6 Luna')
+    picker(ROOM, {
+      agentPrincipal: 'agent-mac',
+      home: macHome3(),
+      managed: false,
+      connected: CHATGPT,
+      bridge: { agentHome: homeBridge() }
+    })
+    const card = await open('Model: GPT-5.6 Luna')
     await waitFor(() => expect(rows(card)).toHaveLength(3))
 
     card.focus()
@@ -1132,44 +1084,62 @@ describe('the T3-layout conversation model picker', () => {
   it('keeps naming an in-flight local pick after the card closes, never the previous model', async () => {
     // Owner 2026-11-27: closing the card retired the pick, so the chip flashed the previous model
     // until the projection caught up, although the write went through.
-    const selectedRoute = deferred<MatrixModelRouteSelection>()
-    const selectModelRoute = vi.fn(() => selectedRoute.promise)
-    picker(ROOM, { managed: false, connected: CHATGPT, bridge: plan({ select: selectModelRoute }) })
-    const card = await open('Model: ChatGPT · GPT-5.6 Luna')
+    const saved = deferred<{ status: 'saved' }>()
+    const model = vi.fn(() => saved.promise)
+    picker(ROOM, {
+      agentPrincipal: 'agent-mac',
+      home: macHome3(),
+      managed: false,
+      connected: CHATGPT,
+      bridge: { agentHome: homeBridge(model) }
+    })
+    const card = await open('Model: GPT-5.6 Luna')
     await waitFor(() => expect(rows(card)).toHaveLength(3))
     fireEvent.click(row(card, GPT6_ROUTE))
     fireEvent.keyDown(window.document, { key: 'Escape' })
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
-    expect(screen.queryByRole('button', { name: 'Model: ChatGPT · GPT-5.6 Luna' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Model: GPT-5.6 Luna' })).toBeNull()
 
-    await act(async () => selectedRoute.resolve({ status: 'applied', current: GPT6_ROUTE }))
-    expect(screen.getByRole('button', { name: 'Model: ChatGPT · GPT-6 Luna' })).toBeTruthy()
+    await act(async () => saved.resolve({ status: 'saved' }))
+    expect(screen.getByRole('button', { name: 'Model: GPT-6 Luna' })).toBeTruthy()
     expect(readMatrixModelPickerPreferences(window.localStorage, ROOM.id).recent).toEqual([GPT6_ROUTE])
   })
 
   it('goes back to the running model when an in-flight local pick fails after the card closed', async () => {
-    const selectedRoute = deferred<MatrixModelRouteSelection>()
-    picker(ROOM, { managed: false, connected: CHATGPT, bridge: plan({ select: vi.fn(() => selectedRoute.promise) }) })
-    const card = await open('Model: ChatGPT · GPT-5.6 Luna')
+    const saved = deferred<{ status: 'saved' }>()
+    picker(ROOM, {
+      agentPrincipal: 'agent-mac',
+      home: macHome3(),
+      managed: false,
+      connected: CHATGPT,
+      bridge: { agentHome: homeBridge(vi.fn(() => saved.promise)) }
+    })
+    const card = await open('Model: GPT-5.6 Luna')
     await waitFor(() => expect(rows(card)).toHaveLength(3))
     fireEvent.click(row(card, GPT6_ROUTE))
     fireEvent.keyDown(window.document, { key: 'Escape' })
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
 
-    await act(async () => selectedRoute.reject(new Error('matrix_model_route_failed')))
-    expect(screen.getByRole('button', { name: 'Model: ChatGPT · GPT-5.6 Luna' })).toBeTruthy()
+    await act(async () => saved.reject(new Error('matrix_model_route_failed')))
+    expect(screen.getByRole('button', { name: 'Model: GPT-5.6 Luna' })).toBeTruthy()
   })
 
   it('starts each open on the current model’s rail and clears the old search', async () => {
-    picker(ROOM, { managed: false, connected: CHATGPT, bridge: plan() })
-    let card = await open('Model: ChatGPT · GPT-5.6 Luna')
+    picker(ROOM, {
+      agentPrincipal: 'agent-mac',
+      home: macHome3(),
+      managed: false,
+      connected: CHATGPT,
+      bridge: { agentHome: homeBridge() }
+    })
+    let card = await open('Model: GPT-5.6 Luna')
     await waitFor(() => expect(rows(card)).toHaveLength(3))
     fireEvent.click(rail(card, 'openrouter'))
     fireEvent.change(search(card), { target: { value: 'other' } })
     fireEvent.keyDown(window.document, { key: 'Escape' })
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
 
-    card = await open('Model: ChatGPT · GPT-5.6 Luna')
+    card = await open('Model: GPT-5.6 Luna')
     await waitFor(() => expect(rail(card, 'openai-codex')).toBeTruthy())
     expect(rail(card, 'openai-codex').getAttribute('aria-pressed')).toBe('true')
     expect((search(card) as HTMLInputElement).value).toBe('')
@@ -1183,12 +1153,14 @@ describe('the T3-layout conversation model picker', () => {
       recent: []
     })
     picker(ROOM, {
+      agentPrincipal: 'agent-mac',
+      home: macHome3(),
       managed: false,
       connected: CHATGPT,
       preferenceScope: 'account:b',
-      bridge: plan()
+      bridge: { agentHome: homeBridge() }
     })
-    const card = await open('Model: ChatGPT · GPT-5.6 Luna')
+    const card = await open('Model: GPT-5.6 Luna')
     await waitFor(() => expect(rail(card, 'favorites')).toBeTruthy())
     fireEvent.click(rail(card, 'favorites'))
     expect(rowIds(card)).toEqual([GPT6_ROUTE])
@@ -1406,13 +1378,30 @@ describe('account subscriptions in the model picker', () => {
       opencode: ['kimi-k3', 'glm-5.3', 'minimax-m3']
     })
 
-    const selectModelRoute = vi.fn(async (_roomId: string, routeId: string) => ({
-      status: 'applied' as const,
-      current: routeId
-    }))
+    const model = vi.fn(async () => ({ status: 'saved' as const }))
+    const openCodeOption = (id: string, label: string): MatrixAgentHomeModelOption => ({
+      connectionRef: `opencode_go:${id}`,
+      source: 'opencode_go',
+      providerLabel: 'OpenCode Go',
+      model: id,
+      modelLabel: label,
+      effort: 'medium',
+      efforts: ['medium'],
+      available: true
+    })
 
     picker(ROOM, {
-      bridge: { selectModelRoute, subscriptions },
+      agentPrincipal: 'agent-mac',
+      home: macHome(CLOUD_NGUYET, [
+        CLOUD_NGUYET,
+        CLOUD_NHAT,
+        HOME_GPT,
+        HOME_SOL,
+        openCodeOption('kimi-k3', 'Kimi K3'),
+        openCodeOption('glm-5.3', 'GLM-5.3'),
+        openCodeOption('minimax-m3', 'MiniMax M3')
+      ]),
+      bridge: { agentHome: homeBridge(model), subscriptions },
       local: true,
       managed: true
     })
@@ -1445,7 +1434,7 @@ describe('account subscriptions in the model picker', () => {
 
     fireEvent.click(chatGptRail)
     fireEvent.keyDown(card, { key: '1', metaKey: true })
-    await waitFor(() => expect(selectModelRoute).toHaveBeenCalledWith(ROOM.id, CHATGPT_ROUTE, 'agent_default'))
+    await waitFor(() => expect(model).toHaveBeenCalledWith('agent-mac', expect.objectContaining({ model: 'gpt-5.6-luna' })))
   })
 
   it('lists a connected ChatGPT plan under its own rail icon, with no rows at the foot of any list', async () => {
@@ -1468,13 +1457,16 @@ describe('account subscriptions in the model picker', () => {
 
   it('stars models across providers, keeps each row’s provider mark in Favorites, and searches across providers', async () => {
     const subscriptions = subscriptionsBridge({ chatgpt: ['gpt-5.6-luna', 'gpt-6-sol'] })
+    const model = vi.fn(async () => ({ status: 'saved' as const }))
 
-    const selectModelRoute = vi.fn(async (_roomId: string, routeId: string) => ({
-      status: 'applied' as const,
-      current: routeId
-    }))
-
-    picker(ROOM, { bridge: { selectModelRoute, subscriptions }, local: true, managed: true, onSubscriptions: vi.fn() })
+    picker(ROOM, {
+      agentPrincipal: 'agent-mac',
+      home: macHome(CLOUD_NGUYET, [CLOUD_NGUYET, CLOUD_NHAT, HOME_GPT, HOME_SOL]),
+      bridge: { agentHome: homeBridge(model), subscriptions },
+      local: true,
+      managed: true,
+      onSubscriptions: vi.fn()
+    })
 
     const card = await open('Model: GPT-6 Luna')
     await waitFor(() => expect(rail(card, 'openai-codex')).toBeTruthy())
@@ -1502,7 +1494,7 @@ describe('account subscriptions in the model picker', () => {
 
     fireEvent.change(search(card), { target: { value: '' } })
     fireEvent.click(row(card, SOL_ROUTE))
-    await waitFor(() => expect(selectModelRoute).toHaveBeenCalledWith(ROOM.id, SOL_ROUTE, 'agent_default'))
+    await waitFor(() => expect(model).toHaveBeenCalledWith('agent-mac', expect.objectContaining({ model: 'gpt-6-sol' })))
   })
 
   it('says in ChatGPT’s own list that it needs a new sign-in, with no Reconnect row; the rail’s Connect is the fix', async () => {
@@ -1737,7 +1729,7 @@ describe('account subscriptions in the model picker', () => {
     })
 
     picker(ROOM, {
-      bridge: { ...plan(), command, useAtumModel },
+      bridge: { command, useAtumModel },
       connected: CHATGPT,
       local: true,
       managed: true,

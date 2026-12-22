@@ -308,3 +308,34 @@ it('cancels model setup without interrupting an unrelated app dispatch', async (
   await invoke(event, { kind: 'cancelHermes' })
   expect(abort.signal.aborted).toBe(true)
 })
+
+it('deterministically rejects retired local execution, listening, prompt, catalog, and Mac-setup IPC requests', async () => {
+  const f = fixture()
+  const ui = f.context.ui as { webContents: { mainFrame: object } }
+  const event = { sender: ui.webContents, senderFrame: ui.webContents.mainFrame }
+  const invoke = mainCode('ui', {
+    ...f.context,
+    account: { identity: () => ({ userId: '@u:test' }) },
+    allAgents: () => [{ closed: false, agentPrincipal: 'luna' }],
+    anyOperation: () => false,
+    closing: false,
+    cloudPrincipal: (agent: { agentPrincipal?: string }) => agent.agentPrincipal,
+    executionPolicies: { read: vi.fn() },
+    operation: false
+  }, true)
+
+  for (const retired of [
+    { kind: 'configureHermes', model: { baseUrl: 'https://example.invalid/v1', model: 'm', apiKey: '' } },
+    { kind: 'subscriptionCatalog', roomId: '!luna:test' },
+    { kind: 'modelCatalog', roomId: '!luna:test' },
+    { kind: 'selectModelRoute', roomId: '!luna:test', routeId: 'openai-codex:gpt-6', target: 'agent_default' },
+    { kind: 'listenHermes', roomId: '!luna:test' },
+    { kind: 'setContinuousListening', roomId: '!luna:test', enabled: true },
+    { kind: 'stopListeningHermes', roomId: '!luna:test' },
+    { kind: 'respondHermes', response: { id: 'p1', kind: 'approval', choice: 'once' } },
+    { kind: 'executionPolicy', action: 'save', agentPrincipal: 'luna', update: {} },
+    { kind: 'executionPolicy', action: 'off', agentPrincipal: 'luna', off: {} }
+  ]) {
+    await expect(invoke(event, retired)).rejects.toThrow('matrix_command_invalid')
+  }
+})

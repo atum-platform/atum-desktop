@@ -157,9 +157,6 @@ export type MatrixExecutionPolicySaveResult =
 
 export interface MatrixExecutionPolicyBridge {
   read(agentPrincipal: string): Promise<MatrixExecutionPolicyView>
-  save(agentPrincipal: string, update: ExecutionPolicyUpdate): Promise<MatrixExecutionPolicySaveResult>
-  /** Absent in a build without the control; offered only when `MatrixExecutionPolicyView.off`. */
-  turnOff?(agentPrincipal: string, off: ExecutionPolicyOff): Promise<MatrixExecutionPolicySaveResult>
 }
 
 function object(value: unknown): JsonObject | null {

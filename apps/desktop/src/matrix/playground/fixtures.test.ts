@@ -1,7 +1,6 @@
 import { expect, it } from 'vitest'
 
 import { appBotDisclosureVersion } from '../../../shared/app-catalog'
-import { matrixModelRouteId } from '../../../shared/matrix-models'
 import { directAppBotForRoom } from '../app-bots/direct-app'
 
 import { playgroundBridge, PlaygroundStore } from './bridge'
@@ -14,7 +13,7 @@ import {
   playgroundPlaces
 } from './places-fixtures'
 
-it('keeps connected routes local and reads a validated selection back from the same catalog', async () => {
+it('updates cloud model choice through command without legacy local route catalog IPC', async () => {
   const store = new PlaygroundStore('chat-model-picker', 'en')
   const bridge = playgroundBridge(store)
   const roomId = store.current.roomId!
@@ -26,42 +25,8 @@ it('keeps connected routes local and reads a validated selection back from the s
     cloudModel: { current: 'default' }
   })
 
-  const before = await bridge.modelCatalog!(roomId)
-  expect(before.destination).toBe('this_mac')
-  expect(before.routes.every(route => route.destination === 'this_mac')).toBe(true)
-  expect(before.routes.find(route => route.current)?.id).toBe(
-    matrixModelRouteId('openai-codex', 'gpt-5.6-sol')
-  )
-  expect(before.accounts).toEqual(
-    expect.arrayContaining([
-      expect.objectContaining({ id: 'openai-codex', connection: 'plan', ready: true }),
-      expect.objectContaining({ id: 'anthropic', connection: 'key', ready: true }),
-      expect.objectContaining({ id: 'ollama', connection: 'local', ready: true }),
-      expect.objectContaining({ id: 'openrouter', ready: false })
-    ])
-  )
-
-  const anthropic = matrixModelRouteId('anthropic', 'claude-sonnet-4-6')
-  await expect(bridge.selectModelRoute!(roomId, anthropic, 'conversation_override')).rejects.toThrow(
-    'matrix_connected_model_unavailable'
-  )
-  await expect(bridge.selectModelRoute!(roomId, anthropic, 'agent_default')).resolves.toEqual({
-    status: 'applied',
-    current: anthropic
-  })
-
-  const after = await bridge.modelCatalog!(roomId)
-  expect(after.current).toBe(anthropic)
-  expect(after.routes.find(route => route.current)).toMatchObject({
-    id: anthropic,
-    provider: 'anthropic',
-    destination: 'this_mac'
-  })
-  expect(store.current.localModel).toMatchObject({ provider: 'anthropic', model: 'claude-sonnet-4-6' })
-
   await bridge.command({ kind: 'setModel', roomId, model: 'nhat-thuc' })
   expect(store.current.agents?.find(agent => agent.isDefault)?.cloudModel?.current).toBe('nhat-thuc')
-  expect((await bridge.modelCatalog!(roomId)).current).toBe(anthropic)
 })
 
 it('provides one canonical linked Moon room with menu, status and private history capabilities', async () => {

@@ -259,8 +259,7 @@ describe('the OpenRouter shelf on a cloud home (atum.agent-home/2.5)', () => {
     preflight: vi.fn(async () => ({ ok: false as const, reason: 'unused' })),
     move: vi.fn(async () => ({ ok: false as const, reason: 'unused' })),
     cancel: vi.fn(async () => ({ ok: false })),
-    model,
-    prepare: vi.fn(async () => ({ ok: false }))
+    model
   })
 
   it('has no OpenRouter rail when the home lists no shelf model', async () => {

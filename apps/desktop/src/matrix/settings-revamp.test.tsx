@@ -55,7 +55,6 @@ vi.mock('./google-connection-settings', async importOriginal => ({
   ...(await importOriginal<Record<string, unknown>>()),
   MatrixGoogleConnectionSettings: () => <button>Google connection</button>
 }))
-vi.mock('./hermes-setup', () => ({ HermesSetup: () => <button>Providers and ChatGPT</button> }))
 vi.mock('./ignored-people', () => ({ IgnoredPeople: () => <button>Blocked people</button> }))
 vi.mock('./keep-awake-settings', () => ({ MatrixKeepAwakeSettings: () => <button>Keep awake</button> }))
 vi.mock('./language', () => ({ MatrixLanguageSettings: () => <button>Language</button> }))
@@ -337,7 +336,7 @@ describe('the fixed Settings information architecture', () => {
       />
     )
 
-    expect(screen.getByRole('button', { name: 'Providers and ChatGPT' })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Providers and ChatGPT' })).toBeNull()
     expect(screen.getByRole('button', { name: 'Repair assistant' })).toBeTruthy()
     expect(screen.getByRole('button', { name: 'Technical identity' })).toBeTruthy()
   })
