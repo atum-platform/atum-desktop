@@ -281,6 +281,54 @@ function loadedEvents(room: Room): MatrixEvent[] {
   })
 }
 
+type SearchResultRow = MatrixCompanyMessageSearchValue['results'][number]
+type ParsedQuery = ReturnType<typeof parseMatrixCompanySearchQuery>
+
+const isVisibleRoomMessage = (event: MatrixEvent, content: unknown): content is Record<string, unknown> =>
+  event.getType() === EventType.RoomMessage && event.getWireType() === EventType.RoomMessage &&
+  !event.isRedacted() && !event.isDecryptionFailure() && record(content)
+
+function validEventMeta(event: MatrixEvent) {
+  const eventId = event.getId(), sender = event.getSender(), at = event.getTs()
+  if (!eventId || !EVENT_ID.test(eventId) || !sender || !USER_ID.test(sender) || !Number.isSafeInteger(at) || at < 0 || at > MAX_DATE_MS) {
+    return null
+  }
+  return { eventId, sender, at, content: event.getContent() }
+}
+
+function projectSearchHit(
+  target: MatrixCompanyMessageSearchTarget,
+  meta: { eventId: string; sender: string; at: number; content: Record<string, unknown>; threadRootId: string | undefined },
+  tab: 'messages' | 'files',
+  selectedFileType: MatrixCompanySearchFileType,
+  parsed: ParsedQuery,
+  snippetQuery: string,
+  mode: 'loaded' | 'server' | 'hit',
+  overrideBody?: string
+): SearchResultRow | null {
+  const base = {
+    channelId: target.channelId, roomId: target.roomId, channelName: target.channelName,
+    eventId: meta.eventId, sender: meta.sender, at: meta.at,
+    ...(meta.threadRootId ? { threadRootId: meta.threadRootId } : {})
+  }
+
+  if (tab === 'files') {
+    const file = fileMetadata(meta.content)
+    if (!file || selectedFileType !== 'all' && file.type !== selectedFileType ||
+      mode !== 'hit' && !matrixCompanySearchTermMatches(file.name, parsed)) {return null}
+    return { ...base, snippet: file.name, file }
+  }
+
+  if (meta.content.msgtype !== MsgType.Text || typeof meta.content.body !== 'string' ||
+    overrideBody === undefined && (meta.content.body.length < 1 || meta.content.body.length > 64 * 1024)) {return null}
+
+  const visibleBody = historyMessageText(overrideBody ?? meta.content.body)
+  if (!visibleBody || mode !== 'hit' && !matrixCompanySearchTermMatches(visibleBody, parsed) ||
+    mode === 'server' && !textMatchesChatSearch(visibleBody, parsed.serverTerm)) {return null}
+
+  return { ...base, snippet: searchSnippet(visibleBody, snippetQuery) }
+}
+
 function loadedSearch(
   client: MatrixClient,
   command: Extract<MatrixCompanyMessageSearchSdkCommand, { kind: 'companyMessageSearch' }>,
@@ -294,52 +342,23 @@ function loadedSearch(
   const selectedFileType = command.fileType ?? 'all'
   const allowedSenders = senders ? new Set(senders) : undefined
   const ignored = new Set(client.getIgnoredUsers?.())
-  const results: MatrixCompanyMessageSearchValue['results'] = []
+  const results: SearchResultRow[] = []
 
   for (const target of admitted) {
     const room = client.getRoom(target.roomId)
-
     if (!room) {continue}
 
     for (const event of loadedEvents(room)) {
-      const content = event.getContent()
-      const eventId = event.getId()
-      const sender = event.getSender()
-      const at = event.getTs()
+      const meta = validEventMeta(event)
+      if (!meta || !isVisibleRoomMessage(event, meta.content) || ignored.has(meta.sender) ||
+        allowedSenders && !allowedSenders.has(meta.sender) || excludedSenders.has(meta.sender) ||
+        !matrixCompanySearchDateMatches(meta.at, parsed)) {continue}
 
-      if (!eventId || !EVENT_ID.test(eventId) || !sender || !USER_ID.test(sender) ||
-        !Number.isSafeInteger(at) || at < 0 || at > MAX_DATE_MS || event.getType() !== EventType.RoomMessage ||
-        event.getWireType() !== EventType.RoomMessage || event.isRedacted() || event.isDecryptionFailure() ||
-        !record(content) || ignored.has(sender) || allowedSenders && !allowedSenders.has(sender) || excludedSenders.has(sender) ||
-        !matrixCompanySearchDateMatches(at, parsed)) {
-        continue
-      }
+      const threadRootId = threadRoot(meta.content)
+      if (threadRootId === null || threadRootId === meta.eventId) {continue}
 
-      const threadRootId = threadRoot(content)
-
-      if (threadRootId === null || threadRootId === eventId) {continue}
-
-      const file = fileMetadata(content)
-
-      if (tab === 'files') {
-        if (!file || selectedFileType !== 'all' && file.type !== selectedFileType ||
-          !matrixCompanySearchTermMatches(file.name, parsed)) {continue}
-
-        results.push({ channelId: target.channelId, roomId: target.roomId, channelName: target.channelName,
-          eventId, sender, snippet: file.name, at, file, ...(threadRootId ? { threadRootId } : {}) })
-
-        continue
-      }
-
-      if (content.msgtype !== MsgType.Text || typeof content.body !== 'string' || content.body.length < 1 ||
-        content.body.length > 64 * 1024) {continue}
-
-      const visibleBody = historyMessageText(content.body)
-
-      if (!matrixCompanySearchTermMatches(visibleBody, parsed)) {continue}
-      results.push({ channelId: target.channelId, roomId: target.roomId, channelName: target.channelName,
-        eventId, sender, snippet: searchSnippet(visibleBody, parsed.terms[0]?.value ?? ''), at,
-        ...(threadRootId ? { threadRootId } : {}) })
+      const row = projectSearchHit(target, { ...meta, content: meta.content, threadRootId }, tab, selectedFileType, parsed, parsed.terms[0]?.value ?? '', 'loaded')
+      if (row) {results.push(row)}
     }
   }
 
@@ -475,62 +494,27 @@ export async function searchCompanyMessages(
   const results: MatrixCompanyMessageSearchValue['results'] = []
 
   for (const event of foundEvents) {
-    if (results.length >= command.limit) {
-      break
-    }
+    if (results.length >= command.limit) {break}
 
     const roomId = event.getRoomId()
-    const eventId = event.getId()
-    const sender = event.getSender()
-    const content = event.getContent()
     const target = roomId ? targets.get(roomId) : undefined
-    const at = event.getTs()
+    const meta = validEventMeta(event)
 
-    if (!target || !eventId || !EVENT_ID.test(eventId) || !sender || !USER_ID.test(sender) ||
-      !Number.isSafeInteger(at) || at < 0 || at > MAX_DATE_MS ||
-      !boundCompanyRoom(client, { ...target, companyId: command.companyId })) {
+    if (!target || !meta || !boundCompanyRoom(client, { ...target, companyId: command.companyId })) {
       return unavailable()
     }
 
-    if (seen.has(eventId) || ignored.has(sender) || excludedSenders.has(sender) || encrypted(target.roomId)) {continue}
+    if (seen.has(meta.eventId) || ignored.has(meta.sender) || excludedSenders.has(meta.sender) || encrypted(target.roomId)) {continue}
 
-    const threadRootId = threadRoot(content)
+    const threadRootId = threadRoot(meta.content)
+    // Edits, reactions and malformed relations are not message-search results.
+    if (threadRootId === null || threadRootId === meta.eventId) {continue}
+    if (!isVisibleRoomMessage(event, meta.content) || !matrixCompanySearchDateMatches(meta.at, parsed)) {continue}
 
-    if (threadRootId === null || threadRootId === eventId) {
-      // Edits, reactions and malformed relations are not message-search results.
-      continue
-    }
-
-    if (event.getType() !== EventType.RoomMessage || event.getWireType() !== EventType.RoomMessage ||
-      event.isRedacted() || event.isDecryptionFailure() || !record(content) ||
-      !matrixCompanySearchDateMatches(at, parsed)) {
-      continue
-    }
-
-    const file = fileMetadata(content)
-    if (tab === 'files') {
-      if (!file || selectedFileType !== 'all' && file.type !== selectedFileType ||
-        !matrixCompanySearchTermMatches(file.name, parsed)) {
-        continue
-      }
-      seen.add(eventId)
-      results.push({ channelId: target.channelId, roomId: target.roomId, channelName: target.channelName,
-        eventId, sender, snippet: file.name, at, file, ...(threadRootId ? { threadRootId } : {}) })
-      continue
-    }
-
-    if (content.msgtype !== MsgType.Text || typeof content.body !== 'string' || content.body.length < 1 ||
-      content.body.length > 64 * 1024) {
-      continue
-    }
-    const visibleBody = historyMessageText(content.body)
-    if (!matrixCompanySearchTermMatches(visibleBody, parsed) || !textMatchesChatSearch(visibleBody, parsed.serverTerm)) {
-      continue
-    }
-    seen.add(eventId)
-    results.push({ channelId: target.channelId, roomId: target.roomId, channelName: target.channelName,
-      eventId, sender, snippet: searchSnippet(visibleBody, parsed.serverTerm), at,
-      ...(threadRootId ? { threadRootId } : {}) })
+    const row = projectSearchHit(target, { ...meta, content: meta.content, threadRootId }, tab, selectedFileType, parsed, parsed.serverTerm, 'server')
+    if (!row) {continue}
+    seen.add(meta.eventId)
+    results.push(row)
   }
 
   return {
@@ -573,19 +557,14 @@ export async function openCompanyMessage(
   }
 
   const event = new MatrixEvent(raw)
-  const content = event.getContent()
-  const sender = event.getSender()
-  const at = event.getTs()
+  const meta = validEventMeta(event)
+  const file = meta && record(meta.content) ? fileMetadata(meta.content) : null
 
-  const file = record(content) ? fileMetadata(content) : null
-
-  if (event.getId() !== command.eventId || event.getRoomId() !== command.roomId ||
-    event.getType() !== EventType.RoomMessage || event.getWireType() !== EventType.RoomMessage ||
-    event.isRedacted() || event.isDecryptionFailure() || !sender || !USER_ID.test(sender) ||
-    !Number.isSafeInteger(at) || at < 0 || at > MAX_DATE_MS || !record(content) ||
-    (content.msgtype !== MsgType.Text && !file) || typeof content.body !== 'string' ||
-    content.body.length < 1 || content.body.length > 64 * 1024 ||
-    threadRoot(content) !== command.threadRootId || command.threadRootId === command.eventId) {
+  if (!meta || meta.eventId !== command.eventId || event.getRoomId() !== command.roomId ||
+    !isVisibleRoomMessage(event, meta.content) ||
+    (meta.content.msgtype !== MsgType.Text && !file) || typeof meta.content.body !== 'string' ||
+    meta.content.body.length < 1 || meta.content.body.length > 64 * 1024 ||
+    threadRoot(meta.content) !== command.threadRootId || command.threadRootId === command.eventId) {
     return unavailable()
   }
 }
@@ -675,53 +654,28 @@ export async function resolveCompanySearchHits(
 
   if (!active()) {return unavailable()}
 
-  for (const found of located) {
+  for (let index = 0; index < located.length; index++) {
+    const found = located[index]
     if (!found) {continue}
 
     const { target, event } = found
+    const meta = validEventMeta(event)
 
-    const content = event?.getContent()
-    const eventId = event?.getId()
-    const sender = event?.getSender()
-    const at = event?.getTs() ?? -1
+    if (!meta || seen.has(meta.eventId) || event.getRoomId() !== target.roomId || ignored.has(meta.sender) ||
+      !isVisibleRoomMessage(event, meta.content) ||
+      (fileSenders && !fileSenders.includes(meta.sender)) || fileExcludedSenders.has(meta.sender) ||
+      !boundCompanyRoom(client, { ...target, companyId: command.companyId })) {continue}
 
-    if (!event || !eventId || !EVENT_ID.test(eventId) || seen.has(eventId) || event.getRoomId() !== target.roomId ||
-      !sender || !USER_ID.test(sender) || ignored.has(sender) || !Number.isSafeInteger(at) || at < 0 || at > MAX_DATE_MS ||
-      event.getType() !== EventType.RoomMessage || event.getWireType() !== EventType.RoomMessage ||
-      event.isRedacted() || event.isDecryptionFailure() || !record(content) ||
-      (fileSenders && !fileSenders.includes(sender)) || fileExcludedSenders.has(sender) ||
-      !boundCompanyRoom(client, { ...target, companyId: command.companyId })) {
-      continue
-    }
+    const threadRootId = threadRoot(meta.content)
+    if (threadRootId === null || threadRootId === meta.eventId) {continue}
+    if (command.tab === 'files' && !matrixCompanySearchDateMatches(meta.at, parsed)) {continue}
 
-    const threadRootId = threadRoot(content)
-
-    if (threadRootId === null || threadRootId === eventId) {continue}
-
-    const base = { channelId: target.channelId, roomId: target.roomId, channelName: target.channelName, eventId, sender, at,
-      ...(threadRootId ? { threadRootId } : {}) }
-
-    if (command.tab === 'files') {
-      const file = fileMetadata(content)
-
-      if (!file || selectedFileType !== 'all' && file.type !== selectedFileType || !matrixCompanySearchDateMatches(at, parsed)) {continue}
-
-      seen.add(eventId)
-      results.push({ ...base, snippet: file.name, file })
-
-      continue
-    }
-
-    if (content.msgtype !== MsgType.Text || typeof content.body !== 'string') {continue}
-
-    // The Shell answers the latest applicable edit's text for the original message.
-    const hit = command.hits[located.indexOf(found)]!
-    const visibleBody = historyMessageText(!('fileId' in hit) && hit.body !== undefined ? hit.body : content.body)
-
-    if (!visibleBody) {continue}
-
-    seen.add(eventId)
-    results.push({ ...base, snippet: searchSnippet(visibleBody, parsed.serverTerm) })
+    const hit = command.hits[index]!
+    const overrideBody = command.tab === 'messages' && !('fileId' in hit) ? hit.body : undefined
+    const row = projectSearchHit(target, { ...meta, content: meta.content, threadRootId }, command.tab, selectedFileType, parsed, parsed.serverTerm, 'hit', overrideBody)
+    if (!row) {continue}
+    seen.add(meta.eventId)
+    results.push(row)
   }
 
   return results

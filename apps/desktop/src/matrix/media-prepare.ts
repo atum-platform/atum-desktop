@@ -551,6 +551,36 @@ async function decodeImageBitmap(file: File, signal?: AbortSignal): Promise<Imag
   return bitmap
 }
 
+async function buildPreparedImageResult(
+  bitmap: ImageBitmap,
+  originalName: string,
+  bytes: Uint8Array,
+  mimeType: 'image/gif' | 'image/png' | 'image/jpeg',
+  width: number,
+  height: number,
+  signal?: AbortSignal
+): Promise<PreparedMediaAttachment> {
+  const thumbnail = await encodeJpegThumbnail(bitmap, width, height, signal)
+
+  throwIfAborted(signal)
+
+  const previewUrl = thumbnail ? photoPreviewUrl({ bytes: thumbnail.bytes, type: 'image/jpeg' }) : undefined
+
+  return {
+    name: matrixMediaFilenameForMime(originalName, mimeType),
+    bytes,
+    contentType: mimeType,
+    media: {
+      kind: 'image',
+      mimeType,
+      width,
+      height,
+      ...(thumbnail ? { thumbnail } : {})
+    },
+    ...(previewUrl ? { previewUrl } : {})
+  }
+}
+
 /**
  * Prepares an image for Matrix upload: validates source header dimensions before decode, decodes
  * via `createImageBitmap`, re-encodes through a 2D `<canvas>` (max long side 2560 px, baking EXIF
@@ -572,60 +602,22 @@ export async function prepareImageAttachment(
     throw new Error('media_unreadable')
   }
 
+  let gifBytes: Uint8Array | undefined
+
   if (mime === 'image/gif') {
     if (file.size > MATRIX_MAX_FILE_BYTES) {
       throw new Error('matrix_file_invalid')
     }
 
-    const bytes = new Uint8Array(await file.arrayBuffer())
-
+    gifBytes = new Uint8Array(await file.arrayBuffer())
     throwIfAborted(signal)
 
-    if (!bytes.byteLength || bytes.byteLength > MATRIX_MAX_FILE_BYTES) {
+    if (!gifBytes.byteLength || gifBytes.byteLength > MATRIX_MAX_FILE_BYTES) {
       throw new Error('matrix_file_invalid')
     }
-
-    const headerDimensions = parseImageHeaderDimensions(bytes)
-
-    if (headerDimensions) {
-      assertSourceDimensionsWithinBounds(headerDimensions.width, headerDimensions.height)
-    }
-
-    return runSerializedImagePreparation(signal, async () => {
-      const bitmap = await decodeImageBitmap(file, signal)
-
-      try {
-        const width = Math.round(bitmap.width)
-        const height = Math.round(bitmap.height)
-
-        assertSourceDimensionsWithinBounds(width, height)
-
-        const thumbnail = await encodeJpegThumbnail(bitmap, width, height, signal)
-
-        throwIfAborted(signal)
-
-        const previewUrl = thumbnail ? photoPreviewUrl({ bytes: thumbnail.bytes, type: 'image/jpeg' }) : undefined
-
-        return {
-          name: matrixMediaFilenameForMime(file.name, 'image/gif'),
-          bytes,
-          contentType: 'image/gif',
-          media: {
-            kind: 'image',
-            mimeType: 'image/gif',
-            width,
-            height,
-            ...(thumbnail ? { thumbnail } : {})
-          },
-          ...(previewUrl ? { previewUrl } : {})
-        }
-      } finally {
-        bitmap.close?.()
-      }
-    })
   }
 
-  const headerBytes = await readHeaderPrefix(file)
+  const headerBytes = gifBytes ?? (await readHeaderPrefix(file))
 
   throwIfAborted(signal)
 
@@ -640,6 +632,14 @@ export async function prepareImageAttachment(
 
     try {
       throwIfAborted(signal)
+
+      if (gifBytes) {
+        const width = Math.round(bitmap.width)
+        const height = Math.round(bitmap.height)
+        assertSourceDimensionsWithinBounds(width, height)
+
+        return await buildPreparedImageResult(bitmap, file.name, gifBytes, 'image/gif', width, height, signal)
+      }
 
       const fullSize = photoFit(bitmap.width, bitmap.height, MATRIX_MEDIA_IMAGE_MAX_EDGE)
       const canvas = document.createElement('canvas')
@@ -692,25 +692,9 @@ export async function prepareImageAttachment(
         throw new Error(sawOversized ? 'matrix_file_invalid' : 'media_unreadable')
       }
 
-      const thumbnail = await encodeJpegThumbnail(bitmap, fullSize.width, fullSize.height, signal)
-
-      throwIfAborted(signal)
-
-      const previewUrl = thumbnail ? photoPreviewUrl({ bytes: thumbnail.bytes, type: 'image/jpeg' }) : undefined
-
-      return {
-        name: matrixMediaFilenameForMime(file.name, encoded.mimeType),
-        bytes: encoded.bytes,
-        contentType: encoded.mimeType,
-        media: {
-          kind: 'image',
-          mimeType: encoded.mimeType,
-          width: fullSize.width,
-          height: fullSize.height,
-          ...(thumbnail ? { thumbnail } : {})
-        },
-        ...(previewUrl ? { previewUrl } : {})
-      }
+      return await buildPreparedImageResult(
+        bitmap, file.name, encoded.bytes, encoded.mimeType, fullSize.width, fullSize.height, signal
+      )
     } finally {
       bitmap.close?.()
     }

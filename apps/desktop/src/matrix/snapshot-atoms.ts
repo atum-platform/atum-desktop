@@ -60,55 +60,6 @@ export interface MatrixSnapshotStore {
   reset(next?: MatrixSnapshot): MatrixSnapshot
 }
 
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-  return Boolean(value) && typeof value === 'object' && !Array.isArray(value)
-}
-
-function shallowEqualArray(left: readonly unknown[], right: readonly unknown[]): boolean {
-  if (left === right) {
-    return true
-  }
-
-  if (left.length !== right.length) {
-    return false
-  }
-
-  for (let i = 0; i < left.length; i++) {
-    if (!shallowEqualValue(left[i], right[i])) {
-      return false
-    }
-  }
-
-  return true
-}
-
-function shallowEqualObject(left: Record<string, unknown>, right: Record<string, unknown>): boolean {
-  if (left === right) {
-    return true
-  }
-
-  const leftKeys = Object.keys(left)
-  const rightKeys = Object.keys(right)
-
-  if (leftKeys.length !== rightKeys.length) {
-    return false
-  }
-
-  for (let i = 0; i < leftKeys.length; i++) {
-    const key = leftKeys[i]!
-
-    if (!Object.prototype.hasOwnProperty.call(right, key)) {
-      return false
-    }
-
-    if (!shallowEqualValue(left[key], right[key])) {
-      return false
-    }
-  }
-
-  return true
-}
-
 /** Bounded 2-level structural equality (fast, allocation-free, no `JSON.stringify`). */
 export function shallowEqualValue(left: unknown, right: unknown, depth = 2): boolean {
   if (Object.is(left, right)) {
@@ -269,16 +220,7 @@ export function stabilizeMatrixSnapshot(previous: MatrixSnapshot, next: MatrixSn
       continue
     }
 
-    const stabilized =
-      Array.isArray(prevVal) && Array.isArray(nextVal)
-        ? shallowEqualArray(prevVal, nextVal)
-          ? prevVal
-          : nextVal
-        : isPlainObject(prevVal) && isPlainObject(nextVal)
-          ? shallowEqualObject(prevVal, nextVal)
-            ? prevVal
-            : nextVal
-          : stabilizeValue(prevVal, nextVal, 2)
+    const stabilized = stabilizeValue(prevVal, nextVal, prevVal && typeof prevVal === 'object' ? 3 : 2)
 
     result[key] = stabilized
 
@@ -689,56 +631,22 @@ export function createMatrixSnapshotStore(initialSnapshot: MatrixSnapshot = INIT
   const $ephemeral = atom<MatrixEphemeralSlice>(buildEphemeralSlice(initialSnapshot))
   const $syncStatus = atom<MatrixSyncStatusSlice>(buildSyncStatusSlice(initialSnapshot))
 
+  const syncSlice = <T>(slice: { get(): T; set(value: T): void }, select: (prev: T, next: MatrixSnapshot) => T, next: MatrixSnapshot) => {
+    const updated = select(slice.get(), next)
+    if (updated !== slice.get()) { slice.set(updated) }
+  }
+
   const publish = (rawNext: MatrixSnapshot): MatrixSnapshot => {
     const prev = $snapshot.get()
     const stabilized = stabilizeMatrixSnapshot(prev, rawNext)
-
-    if (stabilized !== prev) {
-      $snapshot.set(stabilized)
-    }
-
-    const nextShell = selectShellSlice($shell.get(), stabilized)
-
-    if (nextShell !== $shell.get()) {
-      $shell.set(nextShell)
-    }
-
-    const nextAccount = selectAccountSlice($account.get(), stabilized)
-
-    if (nextAccount !== $account.get()) {
-      $account.set(nextAccount)
-    }
-
-    const nextRoster = selectRosterSlice($roster.get(), stabilized)
-
-    if (nextRoster !== $roster.get()) {
-      $roster.set(nextRoster)
-    }
-
-    const nextOpenRoom = selectOpenRoomSlice($openRoom.get(), stabilized)
-
-    if (nextOpenRoom !== $openRoom.get()) {
-      $openRoom.set(nextOpenRoom)
-    }
-
-    const nextComposer = selectComposerSlice($composer.get(), stabilized)
-
-    if (nextComposer !== $composer.get()) {
-      $composer.set(nextComposer)
-    }
-
-    const nextEphemeral = selectEphemeralSlice($ephemeral.get(), stabilized)
-
-    if (nextEphemeral !== $ephemeral.get()) {
-      $ephemeral.set(nextEphemeral)
-    }
-
-    const nextSyncStatus = selectSyncStatusSlice($syncStatus.get(), stabilized)
-
-    if (nextSyncStatus !== $syncStatus.get()) {
-      $syncStatus.set(nextSyncStatus)
-    }
-
+    if (stabilized !== prev) { $snapshot.set(stabilized) }
+    syncSlice($shell, selectShellSlice, stabilized)
+    syncSlice($account, selectAccountSlice, stabilized)
+    syncSlice($roster, selectRosterSlice, stabilized)
+    syncSlice($openRoom, selectOpenRoomSlice, stabilized)
+    syncSlice($composer, selectComposerSlice, stabilized)
+    syncSlice($ephemeral, selectEphemeralSlice, stabilized)
+    syncSlice($syncStatus, selectSyncStatusSlice, stabilized)
     return stabilized
   }
 

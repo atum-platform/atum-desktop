@@ -2058,9 +2058,8 @@ const MatrixComposer = memo(function MatrixComposer({
   useEffect(() => { if (threadRootId) { focusInput() } else { focusMatrixComposer({ ifIdle: true }) } }, [focusInput, threadRootId])
 
   const running = (snapshot.hermesActivity?.roomId === room.id && snapshot.hermesActivity.state === 'running') || (room.assistant && snapshot.hermes === 'running')
-  const composerAgentId = roomAgentUserId(snapshot, room)
-  const agentTyping = Boolean(room.assistant && ((snapshot.hermesActivity?.roomId === room.id && snapshot.hermesActivity.state === 'running') || (composerAgentId && snapshot.typing?.includes(composerAgentId))))
-  const cloudStop = useMatrixCloudStop({ messages: contextMessages ?? snapshot.messages, room, snapshot, working: Boolean(agentTyping) })
+  const agentTyping = isAssistantRunningOrTyping(room, snapshot, snapshot.hermesActivity, snapshot.typing)
+  const cloudStop = useMatrixCloudStop({ messages: contextMessages ?? snapshot.messages, room, snapshot, working: agentTyping })
   useEffect(() => { onStopDismissed?.(cloudStop.dismissedEvents) }, [cloudStop.dismissedEvents, onStopDismissed])
   const turnHeld = useMatrixComposerTurnHold({
     agent: cloudAssistant && !threadRootId ? roomAgent?.userId : undefined,
@@ -2485,6 +2484,67 @@ function resolveMatrixTypingParticipants({
   })
 }
 
+function isAssistantRunningOrTyping(
+  room: MatrixRoom,
+  snapshot: MatrixSnapshot,
+  activity: MatrixSnapshot['hermesActivity'],
+  typing: readonly string[] | undefined
+): boolean {
+  if (!room.assistant) { return false }
+  const agentId = roomAgentUserId(snapshot, room)
+  return Boolean((activity?.roomId === room.id && activity.state === 'running') || (agentId && typing?.includes(agentId)))
+}
+
+type ConversationActionsInput = Omit<
+  ConversationActionsValue,
+  'agentUserIds' | 'agents' | 'appBots' | 'citationSenderName' | 'members' | 'offline' | 'openAppBot' | 'ownerDeviceId' | 'ownerUserId' | 'room' | 'topUp'
+> & {
+  locale: ReturnType<typeof useI18n>['locale']
+  room: MatrixRoom | undefined
+  snapshot: MatrixSnapshot
+}
+
+function useConversationActionsValue(params: ConversationActionsInput): ConversationActionsValue | null {
+  const {
+    accountKey, assistantEligible, assistantName, assistantUserId, backupAvailable, captureCard, cloud, composer,
+    fail, firstRunConnections, firstRunGreetingReplyId, firstUnreadId, formats, forward, hermes, latestAnswerId,
+    latestIncomingId, latestOwnId, latestOwnKey, listening, locale, openAppRoute, openThread, pinnedMessages, recover,
+    restoreMessages, reviewDevices, room, savedMessages, snapshot, teamSpaceLayout, threadRootId, threads
+  } = params
+  const snapshotRef = useRef(snapshot); snapshotRef.current = snapshot
+  const localeRef = useRef(locale); localeRef.current = locale
+  const failRef = useRef(fail); failRef.current = fail
+  const forwardRef = useRef(forward); forwardRef.current = forward
+
+  const openAppBot = useCallback((appId: string) => openAppBotChat(snapshotRef.current, appId, localeRef.current, failRef.current), [])
+  const topUp = useCallback(() => openMatrixTopUp(snapshotRef.current), [])
+  const citationSenderName = useCallback((eventId: string) => {
+    const current = snapshotRef.current
+    const cited = current.messages.find(item => item.id === eventId)
+    return cited && !cited.own ? current.members?.find(m => m.userId === cited.sender)?.name : undefined
+  }, [])
+  const forwardStable = useCallback((m: MatrixMessage, sourceName: string) => forwardRef.current?.(m, sourceName), [])
+  const agentKey = [snapshot.assistant?.userId, ...(snapshot.agents ?? []).map(a => a.userId)].join('\n')
+  const agentUserIds = useMemo(() => agentKey.split('\n').filter(Boolean), [agentKey])
+
+  return useMemo<ConversationActionsValue | null>(() => room ? {
+    formats, room, teamSpaceLayout, offline: snapshot.state === 'offline', accountKey, captureCard, cloud,
+    assistantUserId, ownerUserId: snapshot.identity?.userId, ownerDeviceId: snapshot.identity?.deviceId,
+    members: snapshot.members, agents: snapshot.agents, appBots: snapshot.apps?.apps, threads, savedMessages,
+    pinnedMessages, openThread, assistantName, fail, openAppBot, hermes, listening, recover, assistantEligible,
+    topUp, agentUserIds, citationSenderName, composer, latestAnswerId, latestIncomingId, openAppRoute,
+    firstRunGreetingReplyId, firstRunConnections, latestOwnId, latestOwnKey, firstUnreadId, forward: forwardStable,
+    restoreMessages, backupAvailable, reviewDevices, threadRootId
+  } : null, [
+    accountKey, agentUserIds, assistantEligible, assistantName, assistantUserId, backupAvailable, captureCard,
+    citationSenderName, cloud, composer, fail, firstRunConnections, firstRunGreetingReplyId, firstUnreadId, formats,
+    forwardStable, hermes, latestAnswerId, latestIncomingId, latestOwnId, latestOwnKey, listening, openAppBot,
+    openAppRoute, openThread, pinnedMessages, recover, restoreMessages, reviewDevices, room, savedMessages,
+    snapshot.agents, snapshot.apps?.apps, snapshot.identity?.deviceId, snapshot.identity?.userId, snapshot.members,
+    snapshot.state, teamSpaceLayout, threadRootId, threads, topUp
+  ])
+}
+
 function useTranscriptTyping({
   assistantName, boundCompanyAgentName, companyAI, companyPresentation, conversationAgent, includeAssistantTyping, people, room, snapshot, workingLine
 }: {
@@ -2497,11 +2557,7 @@ function useTranscriptTyping({
   const { locale, t } = useI18n()
   const liveTyping = includeAssistantTyping ? (ephemeral.roomId === room.id ? (ephemeral.typing as string[]) : snapshot.typing) : (ephemeral.typing as string[])
   const liveRoomTyping = ephemeral.roomTyping[room.id] as string[] | undefined
-  const activity = ephemeral.hermesActivity
-  const loadingAgentId = roomAgentUserId(snapshot, room)
-  const agentTyping = Boolean(
-    includeAssistantTyping && room.assistant && ((activity?.roomId === room.id && activity.state === 'running') || (loadingAgentId && liveTyping?.includes(loadingAgentId)))
-  )
+  const agentTyping = includeAssistantTyping && isAssistantRunningOrTyping(room, snapshot, ephemeral.hermesActivity, liveTyping)
   const typingUserIds: string[] = []
   const add = (userId: string | undefined) => { if (userId && !typingUserIds.includes(userId)) { typingUserIds.push(userId) } }
   const roomWithLive = liveRoomTyping !== room.typing ? { ...room, typing: liveRoomTyping } : room
@@ -2599,6 +2655,15 @@ function MatrixThreadDetail({
     return () => { window.removeEventListener('focus', acknowledge); document.removeEventListener('visibilitychange', acknowledge) }
   }, [room.id, rootId, summary?.lastActivityAt, summary?.replyCount, summary?.unread])
 
+  const threadActionsValue = useConversationActionsValue({
+    accountKey, assistantEligible: false, assistantName, assistantUserId: snapshot.assistant?.userId,
+    captureCard, cloud: Boolean(cloudRoomAgent(snapshot, room)), composer: threadComposer, fail, formats,
+    forward: forwarding.open, hermes: roomAgentHermes(snapshot, room, snapshot.assistant?.userId),
+    latestOwnId, latestOwnKey, listening: false, locale,
+    pinnedMessages: isTeamSpaceRoom(room) ? undefined : snapshot.pinnedMessages, recover: false, room, snapshot,
+    teamSpaceLayout: teamSpacePresentation(room, snapshot), threadRootId: rootId
+  })
+
   if (!root) {
     return (
       <div className="grid min-h-0 flex-1 place-items-center px-6 text-center text-sm text-(--atum-ink-muted)">
@@ -2643,24 +2708,7 @@ function MatrixThreadDetail({
             </DropdownMenuContent>
           </DropdownMenu>
         </div>
-        <ConversationActions.Provider
-          value={{
-            formats, room, teamSpaceLayout: teamSpacePresentation(room, snapshot), offline: snapshot.state === 'offline',
-            accountKey, captureCard, cloud: Boolean(cloudRoomAgent(snapshot, room)),
-            assistantUserId: snapshot.assistant?.userId, ownerUserId: snapshot.identity?.userId, ownerDeviceId: snapshot.identity?.deviceId,
-            members: snapshot.members, agents: snapshot.agents, appBots: snapshot.apps?.apps, assistantName, fail,
-            openAppBot: appId => openAppBotChat(snapshot, appId, locale, fail),
-            hermes: roomAgentHermes(snapshot, room, snapshot.assistant?.userId),
-            listening: false, recover: false, assistantEligible: false, topUp: () => openMatrixTopUp(snapshot),
-            agentUserIds: [snapshot.assistant?.userId, ...(snapshot.agents ?? []).map(a => a.userId)].filter((v): v is string => Boolean(v)),
-            citationSenderName: eventId => {
-              const cited = snapshot.messages.find(item => item.id === eventId)
-              return cited && !cited.own ? snapshot.members?.find(m => m.userId === cited.sender)?.name : undefined
-            },
-            composer: threadComposer, latestOwnId, latestOwnKey, forward: forwarding.open,
-            pinnedMessages: isTeamSpaceRoom(room) ? undefined : snapshot.pinnedMessages, threadRootId: rootId
-          }}
-        >
+        <ConversationActions.Provider value={threadActionsValue}>
           <div className="relative min-h-0 flex-1" data-matrix-thread-transcript>
             <MatrixVirtualTimeline
               clampToComposer={false} dockClearance items={messages}
@@ -2681,11 +2729,11 @@ function MatrixThreadDetail({
       </div>
       {room.membership === 'join' && (
         <ComposerDock data-matrix-thread-composer-wrap>
-          <MatrixComposer
+          <MatrixComposerSliceHost
             assistantName={assistantName} bind={setComposer} blocked={blocked} cloudOnly={cloudOnly}
             contextMessages={[root, ...replies]} draftTarget={{ roomId: room.id, threadRootId: rootId }}
-            fail={fail} key={`${snapshot.identity?.userId ?? ''}:${snapshot.identity?.deviceId ?? ''}:${room.id}:${rootId}`}
-            onSubscriptions={onSubscriptions} room={room} snapshot={snapshot} threadRootId={rootId}
+            fail={fail} fallbackRoom={room} key={`${snapshot.identity?.userId ?? ''}:${snapshot.identity?.deviceId ?? ''}:${room.id}:${rootId}`}
+            onSubscriptions={onSubscriptions} threadRootId={rootId}
           />
         </ComposerDock>
       )}
@@ -2898,9 +2946,7 @@ function useEmptyRoomEphemeralActive(snapshotStore: MatrixSnapshotStore, room: M
     const typing = eph.roomId === room.id ? eph.typing : undefined
     const roomTyping = eph.roomTyping[room.id]
     if ((typing && typing.length > 0) || (roomTyping && roomTyping.length > 0)) { return true }
-    if (!room.assistant) { return false }
-    const agentId = roomAgentUserId(snapshot, room)
-    return Boolean((eph.hermesActivity?.roomId === room.id && eph.hermesActivity.state === 'running') || (agentId && (typing as string[] | undefined)?.includes(agentId)))
+    return isAssistantRunningOrTyping(room, snapshot, eph.hermesActivity, typing)
   }, [enabled, room, snapshot, snapshotStore])
   return useEphemeralBoolean(snapshotStore, Boolean(enabled && room), compute)
 }
@@ -2913,8 +2959,7 @@ const ConversationNoReplyBanner = memo(function ConversationNoReplyBanner({
 }) {
   const ephemeral = useStore(useMatrixSnapshotStore().$ephemeral)
   const typing = ephemeral.roomId === room.id ? (ephemeral.typing as string[]) : snapshot.typing
-  const bannerAgentId = roomAgentUserId(snapshot, room)
-  const agentTyping = Boolean(room.assistant && ((ephemeral.hermesActivity?.roomId === room.id && ephemeral.hermesActivity.state === 'running') || (bannerAgentId && typing?.includes(bannerAgentId))))
+  const agentTyping = isAssistantRunningOrTyping(room, snapshot, ephemeral.hermesActivity, typing)
   return <MatrixNoReplyBanner agentPrincipal={agentPrincipal} assistantName={assistantName} locale={locale} message={message} onResend={onResend} readStatus={readStatus} typing={agentTyping} />
 })
 
@@ -3055,9 +3100,6 @@ const Conversation = memo(function Conversation({
 
   const snapshotStore = useMatrixSnapshotStore()
   const prevProjectedRef = useRef<Map<string, MatrixEventTranscriptRow>>(new Map())
-  const snapshotRef = useRef(snapshot)
-  snapshotRef.current = snapshot
-  const topUp = useCallback(() => openMatrixTopUp(snapshotRef.current), [])
   const [composer, setComposerState] = useState<MatrixComposerActions | null>(null)
   const composerRef = useRef<MatrixComposerActions | null>(null)
   const setComposer = useCallback((next: MatrixComposerActions | null) => { composerRef.current = next; setComposerState(next) }, [])
@@ -3178,19 +3220,9 @@ const Conversation = memo(function Conversation({
   const people = useMatrixChatPeople(snapshot.members, snapshot.identity?.userId)
   const channelBotName = useCompanyBotLabel(teamAccountKey, room?.companyChannel?.companyId, companyAI?.agent.displayName)
 
-  const agentUserIds = useMemo(() => agentKey.split('\n').filter(Boolean), [agentKey])
-  const localeRef = useRef(locale); localeRef.current = locale
   const onThreadViewChangeRef = useRef(onThreadViewChange); onThreadViewChangeRef.current = onThreadViewChange
   const threadFilterRef = useRef(threadView?.filter ?? 'recent'); threadFilterRef.current = threadView?.filter ?? 'recent'
-  const forwardingOpenRef = useRef(forwarding.open); forwardingOpenRef.current = forwarding.open
 
-  const openAppBotStable = useCallback((appId: string) => openAppBotChat(snapshotRef.current, appId, localeRef.current, failRef.current), [])
-  const citationSenderNameStable = useCallback((eventId: string) => {
-    const current = snapshotRef.current
-    const cited = current.messages.find(item => item.id === eventId)
-    return cited && !cited.own ? current.members?.find(m => m.userId === cited.sender)?.name : undefined
-  }, [])
-  const forwardStable = useCallback((m: MatrixMessage, sourceName: string) => forwardingOpenRef.current(m, sourceName), [])
   const roomIdForMemo = room?.id
   const showThreads = Boolean(room && room.membership === 'join' && (room.roomType === MATRIX_COMPANY_CHANNEL_TYPE || isCompanyConversationRoom(room) || snapshot.threads !== undefined))
   const openThreadStable = useMemo(() => (showThreads && roomIdForMemo ? (rootId: string) => onThreadViewChangeRef.current({ roomId: roomIdForMemo, filter: threadFilterRef.current, rootId }) : undefined), [roomIdForMemo, showThreads])
@@ -3221,27 +3253,18 @@ const Conversation = memo(function Conversation({
     roomId: room.id, trackOpen: firstRunTrackingHere, usesAtumFree
   } : undefined, [assistantName, firstRunTrackingHere, room, snapshot.firstRunOpen, snapshot.googleAssistant, usesAtumFree])
 
-  const conversationActionsValue = useMemo<ConversationActionsValue | null>(() => room ? {
-    formats, room, teamSpaceLayout, offline: snapshot.state === 'offline', accountKey: teamAccountKey, captureCard,
-    cloud: Boolean(cloudAgent), assistantUserId, ownerUserId: snapshot.identity?.userId, ownerDeviceId: snapshot.identity?.deviceId,
-    members: snapshot.members, agents: snapshot.agents, appBots: snapshot.apps?.apps, threads: showThreads ? snapshot.threads : undefined,
-    savedMessages: snapshot.savedMessages, pinnedMessages: snapshot.pinnedMessages, openThread: openThreadStable, assistantName,
-    fail, openAppBot: openAppBotStable, hermes: hermesForMemo, listening: listeningForMemo,
-    recover: Boolean(snapshot.domainEnabled && snapshot.state === 'ready'), assistantEligible, topUp, agentUserIds,
-    citationSenderName: citationSenderNameStable, composer, latestAnswerId, latestIncomingId, openAppRoute: onAppAction,
-    firstRunGreetingReplyId: defaultAssistantChat ? snapshot.firstRunGreetingReplyId : undefined,
+  const conversationActionsValue = useConversationActionsValue({
+    accountKey: teamAccountKey, assistantEligible, assistantName, assistantUserId, backupAvailable: backupAvailableForMemo,
+    captureCard, cloud: Boolean(cloudAgent), composer, fail,
     firstRunConnections: defaultAssistantChat ? firstRunConnectionsFacts : undefined,
-    latestOwnId, latestOwnKey, firstUnreadId, forward: forwardStable, restoreMessages: onRestoreMessages,
-    backupAvailable: backupAvailableForMemo, reviewDevices: onReviewDevices
-  } : null, [
-    teamAccountKey, agentUserIds, assistantEligible, assistantName, assistantUserId, backupAvailableForMemo, captureCard,
-    citationSenderNameStable, cloudAgent, composer, defaultAssistantChat, fail, firstRunConnectionsFacts, firstUnreadId,
-    formats, forwardStable, hermesForMemo, latestAnswerId, latestIncomingId, latestOwnId, latestOwnKey, listeningForMemo,
-    onAppAction, onRestoreMessages, onReviewDevices, openAppBotStable, openThreadStable, room, showThreads, snapshot.agents,
-    snapshot.apps?.apps, snapshot.domainEnabled, snapshot.firstRunGreetingReplyId, snapshot.identity?.deviceId,
-    snapshot.identity?.userId, snapshot.members, snapshot.pinnedMessages, snapshot.savedMessages, snapshot.state, snapshot.threads,
-    teamSpaceLayout, topUp
-  ])
+    firstRunGreetingReplyId: defaultAssistantChat ? snapshot.firstRunGreetingReplyId : undefined,
+    firstUnreadId, formats, forward: forwarding.open, hermes: hermesForMemo, latestAnswerId, latestIncomingId,
+    latestOwnId, latestOwnKey, listening: listeningForMemo, locale, openAppRoute: onAppAction,
+    openThread: openThreadStable, pinnedMessages: snapshot.pinnedMessages,
+    recover: Boolean(snapshot.domainEnabled && snapshot.state === 'ready'), restoreMessages: onRestoreMessages,
+    reviewDevices: onReviewDevices, room, savedMessages: snapshot.savedMessages, snapshot, teamSpaceLayout,
+    threads: showThreads ? snapshot.threads : undefined
+  })
 
   if (!room) { return <EmptyState className="m-auto p-8" description={copy.noRoomHelp} title={copy.noRoom} /> }
 
@@ -3498,26 +3521,28 @@ function useWindowFacts() {
   return facts
 }
 
-function useAppPanelCramped(active: boolean, sidebarShowing: boolean) {
-  const [cramped, setCramped] = useState(false)
+function useResizeFlag(compute: () => boolean): boolean {
+  const [value, setValue] = useState(compute)
   useEffect(() => {
-    const update = () => setCramped(active && appPanelCramped(window.innerWidth - ATUM_DESTINATION_RAIL_WIDTH - (sidebarShowing ? ATUM_ROSTER_WIDTH : 0)))
+    const update = () => setValue(compute())
     update()
     window.addEventListener('resize', update)
     return () => window.removeEventListener('resize', update)
-  }, [active, sidebarShowing])
+  }, [compute])
+  return value
+}
+
+function useAppPanelCramped(active: boolean, sidebarShowing: boolean) {
+  const compute = useCallback(
+    () => active && appPanelCramped(window.innerWidth - ATUM_DESTINATION_RAIL_WIDTH - (sidebarShowing ? ATUM_ROSTER_WIDTH : 0)),
+    [active, sidebarShowing]
+  )
+  const cramped = useResizeFlag(compute)
   return active && cramped
 }
 
-function useCompact() {
-  const [compact, setCompact] = useState(() => window.innerWidth < ATUM_COMPACT_BREAKPOINT_PX)
-  useEffect(() => {
-    const resize = () => setCompact(window.innerWidth < ATUM_COMPACT_BREAKPOINT_PX)
-    window.addEventListener('resize', resize)
-    return () => window.removeEventListener('resize', resize)
-  }, [])
-  return compact
-}
+const isCompactViewport = () => window.innerWidth < ATUM_COMPACT_BREAKPOINT_PX
+const useCompact = () => useResizeFlag(isCompactViewport)
 
 function MatrixAuthGate({ error, fail, clearError, snapshot }: { error: boolean; fail: () => void; clearError: () => void; snapshot: MatrixSnapshot }) {
   const { locale } = useI18n()
