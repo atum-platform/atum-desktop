@@ -28,10 +28,13 @@ import { $matrixHandles } from '../person-handles'
 import type { ChannelAbilities } from './abilities'
 import { channelPeopleCandidates } from './channel-people-picker'
 import { runChannelCommand } from './commands'
-import { useTeamSpaceCopy } from './copy'
+import { CompanyBotAvatar } from './company-bot-avatar'
+import { useCompanyBot } from './company-bot-store'
+import { BOT_DM_STATUS_COPY, useTeamSpaceCopy } from './copy'
 import { TEAM_SPACE_DETAIL_PANE_CLASS } from './detail-pane'
+import { teamSpaceKey } from './keys'
 import { outcomeText, type TeamSpaceMutate } from './outcome'
-import { PrivateCosMemberRow } from './private-cos-member-row'
+import { $companyPrivateCos, $companyPrivateCosDiscovery, companyPrivateCosRowStatus } from './private-cos-store'
 import { requestTeamSpace } from './request'
 import { type CompanyChannelView, type RosterMember, rosterName } from './views'
 
@@ -69,8 +72,16 @@ export function ChannelMembersDialog({ accountKey, abilities, bridge, channel, c
   const { company, team } = useTeamSpaceCopy()
   const { locale } = useI18n()
   const { view: companyAI } = useCompanyAIStatus(accountKey, companyId)
+  const companyBot = useCompanyBot(accountKey, companyId)
+  const privateCosKey = teamSpaceKey(accountKey, companyId)
+  const privateCosState = useStore($companyPrivateCos, { keys: [privateCosKey] })[privateCosKey]
+  const privateCosDiscovery = useStore($companyPrivateCosDiscovery, { keys: [privateCosKey] })[privateCosKey]
+  const botStatus = companyPrivateCosRowStatus(privateCosState, privateCosDiscovery)
+  const botCopy = BOT_DM_STATUS_COPY[locale]
+  const botLine = botStatus === 'paused' ? botCopy.paused : botStatus === 'not_available' ? botCopy.notAvailable : undefined
+  const [retrying, setRetrying] = useState<string>()
   const handleState = useStore($matrixHandles)
-  useMatrixHandleContacts(handleState.owner, open ? [companyAI?.agent.userId] : [])
+  useMatrixHandleContacts(handleState.owner, open ? [companyAI?.agent.userId, companyBot.agentUserId] : [])
   // The Chief of Staff is a member only once the platform says it is ready (in the rooms, answering).
   // Before that it is one quiet line with its real state, never a member who never replies.
   const companyAIState = companyAI ? companyAIAvailability(companyAI) : undefined
@@ -190,17 +201,47 @@ export function ChannelMembersDialog({ accountKey, abilities, bridge, channel, c
             <div className="grid gap-2">
             <ul aria-label={team.channelMembersTitle} className="grid max-h-64 gap-1.5 overflow-y-auto">
               {companyAI && companyAIState === 'ready' && (
-                <PrivateCosMemberRow
-                  accountKey={accountKey}
-                  companyId={companyId}
-                  name={companyAI.agent.displayName}
-                  onOpen={onOpenPrivateCos}
-                  onOpened={onClose}
-                  onOpenFailed={() => setError(team.conversationOpenFailed)}
-                  onRetry={onRetryPrivateCos}
-                  openLabel={team.openConversation(companyAI.agent.displayName)}
-                  principal={companyAI.agent.principal}
-                />
+                <li className="flex items-center gap-2 text-sm text-(--atum-ink)" data-company-channel-service-member data-company-private-cos-member-status={botStatus}>
+                  <CompanyBotAvatar
+                    agentUserId={companyBot.agentUserId}
+                    avatarMxc={companyBot.avatarMxc}
+                    className="size-6 shrink-0 text-[0.5625rem] leading-none"
+                    companyId={companyId}
+                    localPortrait={companyBot.localPortrait}
+                    name={companyBot.name}
+                  />
+                  <span className="min-w-0">
+                    <span className="block truncate font-medium">{companyBot.name}</span>
+                    <PersonHandleLine handle={handleState.byUser[companyBot.agentUserId ?? companyAI.agent.userId]} name={companyBot.name} />
+                    {botLine && <span className="block truncate text-xs text-(--atum-ink-muted)" role="status">{botLine}</span>}
+                  </span>
+                  {botStatus === 'ready' && onOpenPrivateCos && (
+                    <Button
+                      aria-label={team.openConversation(companyBot.name)}
+                      className="ms-auto"
+                      onClick={() => void onOpenPrivateCos().then(onClose, () => setError(team.conversationOpenFailed))}
+                      size="sm"
+                      variant="text"
+                    >
+                      {botCopy.open}
+                    </Button>
+                  )}
+                  {botLine && onRetryPrivateCos && retrying !== privateCosKey && (
+                    <Button
+                      aria-label={`${company.retry} · ${companyBot.name}`}
+                      className="ms-auto"
+                      onClick={() => {
+                        setRetrying(privateCosKey)
+                        void onRetryPrivateCos().catch(() => setError(team.conversationOpenFailed))
+                          .finally(() => setRetrying(key => key === privateCosKey ? undefined : key))
+                      }}
+                      size="sm"
+                      variant="text"
+                    >
+                      {company.retry}
+                    </Button>
+                  )}
+                </li>
               )}
               {admissions
                 .filter(entry => ['active', 'invited', 'revoking'].includes(entry.state))

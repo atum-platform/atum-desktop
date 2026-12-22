@@ -155,22 +155,22 @@ describe('S5 the Chief of Staff in a channel’s members', () => {
     return found!
   })
 
-  it('lists a ready Chief of Staff as a member, with no state line', async () => {
+  it('lists the ready company bot as a member, with no state line', async () => {
     $companyPrivateCos.setKey(PRIVATE_KEY, privateCos('ready', 'ready'))
     const list = await members(aiView())
     const row = await serviceRow(list)
 
-    expect(within(row).getByText('Chief of Staff')).toBeTruthy()
+    expect(within(row).getByText('Assistant')).toBeTruthy()
     expect(within(row).queryByRole('status')).toBeNull()
     expect(document.querySelector('[data-company-ai-member-state]')).toBeNull()
   })
 
-  it('opens a ready Chief of Staff through the private conversation callback', async () => {
+  it('opens the ready company bot through the private conversation callback', async () => {
     $companyPrivateCos.setKey(PRIVATE_KEY, privateCos('ready', 'ready'))
     const openPrivateCos = vi.fn(async () => {})
     const list = await members(aiView(), openPrivateCos)
 
-    const open = within(list).getByRole('button', { name: 'Open conversation with Chief of Staff' })
+    const open = within(list).getByRole('button', { name: 'Open conversation with Assistant' })
     expect(open.textContent).toBe('Open')
     fireEvent.click(open)
     await waitFor(() => expect(openPrivateCos).toHaveBeenCalledTimes(1))
@@ -180,14 +180,15 @@ describe('S5 the Chief of Staff in a channel’s members', () => {
     ['still being asked for', undefined, undefined],
     ['being ensured', privateCos('preparing', 'uncreated'), undefined],
     ['preparing on the platform', privateCos('preparing'), undefined]
-  ])('says Setting up… with no action while the private Chief of Staff is %s', async (_label, state, discovery) => {
+  ])('shows only the bot name while admission is %s', async (_label, state, discovery) => {
     if (state) {$companyPrivateCos.setKey(PRIVATE_KEY, { ...state, loading: true })}
     if (discovery) {$companyPrivateCosDiscovery.setKey(PRIVATE_KEY, discovery)}
     const list = await members(aiView())
     const row = await serviceRow(list)
 
     expect(row.getAttribute('data-company-private-cos-member-status')).toBe('setting_up')
-    expect(within(row).getByRole('status').textContent).toBe('Setting up…')
+    expect(within(row).getByText('Assistant')).toBeTruthy()
+    expect(row.textContent).not.toContain('Setting up…')
     expect(within(row).queryByRole('button')).toBeNull()
   })
 
@@ -209,10 +210,11 @@ describe('S5 the Chief of Staff in a channel’s members', () => {
     expect(within(row).getByRole('status').textContent).toBe(line)
     expect(within(row).getAllByRole('button')).toHaveLength(1)
 
-    fireEvent.click(within(row).getByRole('button', { name: 'Retry · Chief of Staff' }))
+    fireEvent.click(within(row).getByRole('button', { name: 'Retry · Assistant' }))
     await waitFor(() => expect(retry).toHaveBeenCalledTimes(1))
-    // While asking again the row says so and offers nothing twice.
-    expect(within(row).getByRole('status').textContent).toBe('Setting up…')
+    // Retry keeps the name visible and cannot be submitted twice.
+    expect(within(row).getByText('Assistant')).toBeTruthy()
+    expect(row.textContent).not.toContain('Setting up…')
     expect(within(row).queryByRole('button')).toBeNull()
 
     act(() => {
@@ -220,7 +222,7 @@ describe('S5 the Chief of Staff in a channel’s members', () => {
       $companyPrivateCos.setKey(PRIVATE_KEY, privateCos('ready', 'ready'))
       finish()
     })
-    await waitFor(() => expect(within(row).getByRole('button', { name: 'Open conversation with Chief of Staff' }))
+    await waitFor(() => expect(within(row).getByRole('button', { name: 'Open conversation with Assistant' }))
       .toBeTruthy())
   })
 

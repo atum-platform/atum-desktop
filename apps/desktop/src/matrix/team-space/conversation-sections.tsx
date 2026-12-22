@@ -5,7 +5,6 @@ import { Tip } from '@/components/ui/tooltip'
 import { Plus, UserCircle } from '@/lib/icons'
 
 import type { MatrixRoom } from '../../../shared/matrix'
-import { matrixCompanyPrivateCosCopy, matrixCompanyPrivateCosRowCopy } from '../../../shared/matrix-company-private-cos-copy'
 import type { MatrixNotesSelfScopeSnapshot } from '../../../shared/matrix-notes-self'
 import { useChatCopy } from '../chat-copy'
 import { CompanyAIAvatar } from '../company-ai-status'
@@ -19,46 +18,34 @@ import { RosterTypingIndicator } from '../typing-indicator'
 import { CompanyBotAvatar } from './company-bot-avatar'
 import { useCompanyBot } from './company-bot-store'
 import { ConversationGroupAvatar } from './conversation-chrome'
-import { useTeamSpaceCopy } from './copy'
+import { BOT_DM_STATUS_COPY, useTeamSpaceCopy } from './copy'
 import { type CompanyPrivateCosRowStatus, companyPrivateCosRowStatus, type CompanyPrivateCosState } from './private-cos-store'
-import { teamSpaceRevampCopy } from './revamp-copy'
 import type { TeamSpaceRowChrome, TeamSpaceSectionChrome } from './sidebar-categories'
 import { type CompanyConversationView, conversationPeople, conversationTitle } from './views'
 
 export interface ConversationSectionProps {
   conversations: readonly CompanyConversationView[]
   rooms: readonly MatrixRoom[]
-  /** The viewer's own member ref: a DM is named for the other person. */
   selfMemberRef?: string
   activeRoomId?: string | null
   showingOverview: boolean
-  /** A room is being opened: no second open starts. */
   openingRoomId?: string
-  /** A change is in flight or waiting on its Retry: hide, unhide and New message wait for it. */
   busy: boolean
   loading: boolean
   failed: boolean
   onOpen(view: CompanyConversationView): void
-  /** This company's notes shortcut; independent of company mutations and pagination. */
   notesSelf?: MatrixNotesSelfScopeSnapshot
   notesSelfAvatar?: ReactNode
   notesAccountKey?: string
   onOpenNotesSelf?: () => Promise<void>
   privateCos?: CompanyPrivateCosState
-  /**
-   * The row's honest state, also before the platform serves a view (still asking, or not available
-   * yet). Absent with no served view: no row.
-   */
   privateCosStatus?: CompanyPrivateCosRowStatus
   privateCosAccountKey?: string
-  /** The account and company whose canonical bot this private row names (`atum.company-bot-profile/1`). */
   companyBot?: { accountKey: string; companyId: string }
   onOpenPrivateCos?: () => Promise<void>
-  /** Asks again for the private Chief of Staff (the row's action when it is not available yet). */
   onRetryPrivateCos?: () => Promise<void>
   onNew?: () => void
   query?: string
-  /** The person's sidebar categories: Direct messages takes its menu, collapse, order, "Show" and drop target. */
   categorized?: {
     section: TeamSpaceSectionChrome
     row(roomId: string): TeamSpaceRowChrome | undefined
@@ -76,7 +63,6 @@ export interface ConversationSidebarRowProps {
   chrome?: TeamSpaceRowChrome
 }
 
-/** One DM or group in the sidebar: the person's face (or a group's), the names, and its badge. */
 export function ConversationSidebarRow({ busy, chrome, onOpen, room, selected, selfMemberRef, title, view }: ConversationSidebarRowProps) {
   const { company, team } = useTeamSpaceCopy()
   const chat = useChatCopy()
@@ -87,7 +73,6 @@ export function ConversationSidebarRow({ busy, chrome, onOpen, room, selected, s
   const people = conversationPeople(view, selfMemberRef)
   const first = people[0]
 
-  // A DM shows the person's face; a group shows two overlapping faces.
   const icon = view.kind === 'dm' && first ? (
     <MatrixTeammateAvatar className="size-5 text-[0.625rem] leading-none"
       name={first.displayName ?? first.handle ?? company.someone} person={first} />
@@ -99,13 +84,7 @@ export function ConversationSidebarRow({ busy, chrome, onOpen, room, selected, s
     ready && view.state !== 'read_only' && view.state !== 'provisioning' && typingUsers.length > 0 ? (
       <RosterTypingIndicator
         id={typingId}
-        label={
-          view.kind === 'dm'
-            ? chat.typingOne(title)
-            : typingUsers.length === 1
-              ? chat.typingOne(company.someone)
-              : chat.typingMany
-        }
+        label={view.kind === 'dm' ? chat.typingOne(title) : typingUsers.length === 1 ? chat.typingOne(company.someone) : chat.typingMany}
       />
     ) : undefined
 
@@ -115,12 +94,7 @@ export function ConversationSidebarRow({ busy, chrome, onOpen, room, selected, s
       : !ready || view.state === 'provisioning'
         ? team.conversationSettingUp
         : typingIndicator && badge
-          ? (
-              <span className="inline-flex items-center gap-1.5">
-                {typingIndicator}
-                <RosterBadge badge={badge} />
-              </span>
-            )
+          ? (<span className="inline-flex items-center gap-1.5">{typingIndicator}<RosterBadge badge={badge} /></span>)
           : typingIndicator ?? (badge ? <RosterBadge badge={badge} /> : undefined)
 
   return (
@@ -147,15 +121,6 @@ export function ConversationSidebarRow({ busy, chrome, onOpen, room, selected, s
 const byRecent = (rooms: Map<string, MatrixRoom>) => (view: CompanyConversationView) =>
   view.room.state === 'ready' ? (rooms.get(view.room.roomId)?.lastActiveAt ?? 0) : 0
 
-/**
- * The company's "Direct messages" (Mattermost's sidebar group for DMs and group messages): every
- * conversation the platform lists for this person, newest first, with "+" for a New message. A
- * conversation's name is the other people in it; a DM row shows the person's face and a group's how many
- * are in it (Slack's), and "+ Add teammates" ends the section where this person may invite. Hidden
- * conversations are folded away under their own heading, and opening one shows it again.
- *
- * Whether a conversation is read-only, still being set up or ready is the platform's word, not Matrix's.
- */
 export function ConversationSections({
   activeRoomId,
   busy,
@@ -182,83 +147,64 @@ export function ConversationSections({
 }: ConversationSectionProps) {
   const { company, locale, team } = useTeamSpaceCopy()
   const chat = useChatCopy()
-  const privateCopy = matrixCompanyPrivateCosCopy[locale]
-  const privateRowCopy = matrixCompanyPrivateCosRowCopy[locale]
-  // The company bot answers in channels; this row is the person's own, private chat with it, under its owner-set name.
-  const revampCopy = teamSpaceRevampCopy(locale)
+  const statusCopy = BOT_DM_STATUS_COPY[locale]
   const bot = useCompanyBot(companyBot?.accountKey ?? '', companyBot?.companyId)
-  const privateCosLabel = companyBot ? bot.name : revampCopy.privateChiefOfStaff
+  const botLabel = bot.name
   const [openingNotes, setOpeningNotes] = useState(false)
   const [notesError, setNotesError] = useState(false)
-  const [openingPrivateCos, setOpeningPrivateCos] = useState(false)
-  const [privateCosError, setPrivateCosError] = useState(false)
+  const [openingBot, setOpeningBot] = useState(false)
+  const [botError, setBotError] = useState(false)
 
-  useEffect(() => {
-    setOpeningNotes(false)
-    setNotesError(false)
-  }, [notesAccountKey])
-  useEffect(() => {
-    setOpeningPrivateCos(false)
-    setPrivateCosError(false)
-  }, [privateCosAccountKey])
-  const roomsById = new Map(rooms.map(room => [room.id, room]))
+  useEffect(() => { setOpeningNotes(false); setNotesError(false) }, [notesAccountKey])
+  useEffect(() => { setOpeningBot(false); setBotError(false) }, [privateCosAccountKey])
+
+  const roomsById = new Map(rooms.map(r => [r.id, r]))
   const recent = byRecent(roomsById)
   const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' })
-  const titleOf = (view: CompanyConversationView) => conversationTitle(view, selfMemberRef, company.someone)
-
-  const sorted = [...conversations].sort(
-    (left, right) => recent(right) - recent(left) || collator.compare(titleOf(left), titleOf(right))
-  )
+  const titleOf = (v: CompanyConversationView) => conversationTitle(v, selfMemberRef, company.someone)
+  const sorted = [...conversations].sort((a, b) => recent(b) - recent(a) || collator.compare(titleOf(a), titleOf(b)))
 
   const needle = query.trim().toLocaleLowerCase()
-  const notesShown = !needle || [team.you, team.personalNotes].some(value => value.toLocaleLowerCase().includes(needle))
+  const notesShown = !needle || [team.you, team.personalNotes].some(v => v.toLocaleLowerCase().includes(needle))
 
   const chiefStatus = privateCosStatus ?? (privateCos ? companyPrivateCosRowStatus(privateCos, undefined) : undefined)
   const chiefRetry = chiefStatus === 'not_available' || chiefStatus === 'paused'
-
-  const chiefLine = chiefStatus === 'setting_up'
-    ? privateRowCopy.settingUp
-    : chiefStatus === 'paused'
-      ? privateCopy.paused
-      : chiefStatus === 'not_available'
-        ? privateRowCopy.notAvailable
-        : undefined
-
-  // Ready opens; not available asks again; a served pair still setting up may be opened (it re-ensures).
+  // S5: retire legacy "Setting up…" flicker; only surface honest paused/unavailable state.
+  const chiefLine = chiefStatus === 'paused' ? statusCopy.paused : chiefStatus === 'not_available' ? statusCopy.notAvailable : undefined
   const chiefAction = chiefRetry
     ? onRetryPrivateCos ?? onOpenPrivateCos
     : chiefStatus === 'ready' || privateCos ? onOpenPrivateCos : undefined
+  const botRowShown = Boolean(chiefStatus && (!needle || botLabel.toLocaleLowerCase().includes(needle) || chiefLine?.toLocaleLowerCase().includes(needle)))
 
-  const privateCosShown = chiefStatus && (
-    !needle || privateCosLabel.toLocaleLowerCase().includes(needle) ||
-    Boolean(chiefLine?.toLocaleLowerCase().includes(needle))
-  )
-
-  const roomIdOf = (view: CompanyConversationView) => view.room.state === 'ready' ? view.room.roomId : undefined
-  const shownAt = new Map(categorized?.section.shown.map((roomId, index) => [roomId, index]))
-  const searched = sorted.filter(view => !view.hidden && (!needle || titleOf(view).toLocaleLowerCase().includes(needle)))
+  const roomIdOf = (v: CompanyConversationView) => v.room.state === 'ready' ? v.room.roomId : undefined
+  const shownAt = new Map(categorized?.section.shown.map((id, i) => [id, i]))
+  const searched = sorted.filter(v => !v.hidden && (!needle || titleOf(v).toLocaleLowerCase().includes(needle)))
   const shown = categorized
     ? [
-        ...searched.filter(view => shownAt.has(roomIdOf(view) ?? '')).sort((left, right) =>
-          shownAt.get(roomIdOf(left)!)! - shownAt.get(roomIdOf(right)!)!),
-        ...(categorized.section.open ? searched.filter(view => !roomIdOf(view)) : [])
+        ...searched.filter(v => shownAt.has(roomIdOf(v) ?? '')).sort((a, b) => shownAt.get(roomIdOf(a)!)! - shownAt.get(roomIdOf(b)!)!),
+        ...(categorized.section.open ? searched.filter(v => !roomIdOf(v)) : [])
       ]
     : searched
-  const hidden = sorted.filter(view => view.hidden)
-  // A collapsed Direct messages keeps only what is waiting or open (Mattermost), the notes rows included.
+  const hidden = sorted.filter(v => v.hidden)
   const sectionOpen = categorized?.section.open ?? true
-
   const privateCosRoom = privateCos?.view.state === 'ready' ? roomsById.get(privateCos.view.binding.roomId) : undefined
-  const privateCosTyping = roomTypingUsers(privateCosRoom).length > 0
-  const privateCosTypingId = useId()
+  const botTyping = roomTypingUsers(privateCosRoom).length > 0
+  const botTypingId = useId()
 
   const row = (view: CompanyConversationView) => {
-    const roomId = roomIdOf(view)
-
+    const id = roomIdOf(view)
     return (
-      <ConversationSidebarRow busy={busy} chrome={roomId ? categorized?.row(roomId) : undefined} key={view.id}
-        onOpen={onOpen} room={roomId ? roomsById.get(roomId) : undefined} selected={Boolean(roomId && roomId === activeRoomId && !showingOverview)}
-        selfMemberRef={selfMemberRef} title={titleOf(view)} view={view} />
+      <ConversationSidebarRow
+        busy={busy}
+        chrome={id ? categorized?.row(id) : undefined}
+        key={view.id}
+        onOpen={onOpen}
+        room={id ? roomsById.get(id) : undefined}
+        selected={Boolean(id && id === activeRoomId && !showingOverview)}
+        selfMemberRef={selfMemberRef}
+        title={titleOf(view)}
+        view={view}
+      />
     )
   }
 
@@ -267,14 +213,7 @@ export function ConversationSections({
       <TeamSpaceSidebarSection
         action={onNew ? (
           <Tip label={team.newMessage}>
-            <Button
-              aria-label={team.newMessage}
-              data-matrix-company-new-message
-              disabled={busy}
-              onClick={onNew}
-              size="icon-xs"
-              variant="ghost"
-            >
+            <Button aria-label={team.newMessage} data-matrix-company-new-message disabled={busy} onClick={onNew} size="icon-xs" variant="ghost">
               <Plus aria-hidden />
             </Button>
           </Tip>
@@ -291,93 +230,51 @@ export function ConversationSections({
             <TeamSpaceSidebarRow
               ariaLabel={team.personalNotes}
               disabled={!onOpenNotesSelf || openingNotes}
-              icon={(
-                notesSelfAvatar ?? (
-                  <span className="grid size-5 place-items-center rounded-(--atum-r-avatar) bg-(--atum-sunk) text-(--atum-ink-muted)">
-                    <UserCircle aria-hidden className="size-3.5" />
-                  </span>
-                )
+              icon={notesSelfAvatar ?? (
+                <span className="grid size-5 place-items-center rounded-(--atum-r-avatar) bg-(--atum-sunk) text-(--atum-ink-muted)">
+                  <UserCircle aria-hidden className="size-3.5" />
+                </span>
               )}
               label={team.you}
               onSelect={() => {
-                if (!onOpenNotesSelf || openingNotes) {
-                  return
-                }
-
-                setOpeningNotes(true)
-                setNotesError(false)
-                void onOpenNotesSelf()
-                  .catch(() => setNotesError(true))
-                  .finally(() => setOpeningNotes(false))
+                if (!onOpenNotesSelf || openingNotes) { return }
+                setOpeningNotes(true); setNotesError(false)
+                void onOpenNotesSelf().catch(() => setNotesError(true)).finally(() => setOpeningNotes(false))
               }}
               selected={notesSelf?.state === 'ready' && notesSelf.roomId === activeRoomId && !showingOverview}
               trailing={openingNotes ? team.working : undefined}
             />
-            {notesError && (
-              <p className="px-8 py-1 text-xs text-destructive" data-matrix-company-notes-error role="alert">
-                {team.conversationOpenFailed}
-              </p>
-            )}
+            {notesError && <p className="px-8 py-1 text-xs text-destructive" data-matrix-company-notes-error role="alert">{team.conversationOpenFailed}</p>}
           </div>
         )}
-        {privateCosShown && (sectionOpen || (privateCos?.view.state === 'ready' && privateCos.view.binding.roomId === activeRoomId)) && (
+        {botRowShown && (sectionOpen || (privateCos?.view.state === 'ready' && privateCos.view.binding.roomId === activeRoomId)) && (
           <div data-company-private-cos-row data-company-private-cos-state={chiefStatus}>
             <TeamSpaceSidebarRow
-              ariaLabel={chiefRetry && chiefAction
-                ? `${privateCosLabel} · ${privateRowCopy.retry}`
-                : privateCosLabel}
-              describedBy={!(openingPrivateCos && chiefRetry) && !chiefLine && privateCosTyping ? privateCosTypingId : undefined}
-              disabled={!chiefAction || openingPrivateCos || Boolean(privateCos?.loading)}
+              ariaLabel={chiefRetry && chiefAction ? `${botLabel} · ${statusCopy.retry}` : botLabel}
+              describedBy={!chiefLine && botTyping ? botTypingId : undefined}
+              disabled={!chiefAction || openingBot}
               icon={companyBot ? (
-                <CompanyBotAvatar agentUserId={bot.agentUserId}
-                  avatarMxc={bot.avatarMxc}
-                  className="size-5 text-[0.625rem] leading-none"
-                  companyId={companyBot.companyId}
-                  localPortrait={bot.localPortrait}
-                  name={privateCosLabel}
-                />
+                <CompanyBotAvatar agentUserId={bot.agentUserId} avatarMxc={bot.avatarMxc} className="size-5 text-[0.625rem] leading-none"
+                  companyId={companyBot.companyId} localPortrait={bot.localPortrait} name={botLabel} />
               ) : (
-                <CompanyAIAvatar
-                  className="size-5 text-[0.625rem] leading-none"
-                  name={privateCosLabel}
-                  principal={!privateCos
-                    ? privateCosAccountKey
-                    : 'binding' in privateCos.view
-                      ? privateCos.view.binding.agentPrincipal
-                      : privateCos.view.pair.membershipIncarnation}
-                />
+                <CompanyAIAvatar className="size-5 text-[0.625rem] leading-none" name={botLabel}
+                  principal={!privateCos ? privateCosAccountKey : 'binding' in privateCos.view ? privateCos.view.binding.agentPrincipal : privateCos.view.pair.membershipIncarnation} />
               )}
-              label={privateCosLabel}
+              label={botLabel}
               onSelect={() => {
-                if (!chiefAction || openingPrivateCos) {return}
-                setOpeningPrivateCos(true)
-                setPrivateCosError(false)
-                void chiefAction()
-                  .catch(() => setPrivateCosError(true))
-                  .finally(() => setOpeningPrivateCos(false))
+                if (!chiefAction || openingBot) { return }
+                setOpeningBot(true); setBotError(false)
+                void chiefAction().catch(() => setBotError(true)).finally(() => setOpeningBot(false))
               }}
-              selected={privateCos?.view.state === 'ready' &&
-                privateCos.view.binding.roomId === activeRoomId && !showingOverview}
-              trailing={
-                openingPrivateCos && chiefRetry
-                  ? privateRowCopy.settingUp
-                  : chiefLine ?? (privateCosTyping ? <RosterTypingIndicator id={privateCosTypingId} label={chat.typingOne(privateCosLabel)} /> : undefined)
-              }
+              selected={privateCos?.view.state === 'ready' && privateCos.view.binding.roomId === activeRoomId && !showingOverview}
+              trailing={chiefLine ?? (botTyping ? <RosterTypingIndicator id={botTypingId} label={chat.typingOne(botLabel)} /> : undefined)}
             />
-            {privateCosError && (
-              <p className="px-8 py-1 text-xs text-destructive" data-company-private-cos-error role="alert">
-                {team.conversationOpenFailed}
-              </p>
-            )}
+            {botError && <p className="px-8 py-1 text-xs text-destructive" data-company-private-cos-error role="alert">{team.conversationOpenFailed}</p>}
           </div>
         )}
         {shown.map(row)}
-        {loading && shown.length === 0 && (
-          <p className="px-2 py-1 text-xs text-(--atum-ink-muted)" role="status">{team.conversationsLoading}</p>
-        )}
-        {failed && (
-          <p className="px-2 py-1 text-xs text-destructive" role="alert">{team.conversationsFailed}</p>
-        )}
+        {loading && shown.length === 0 && <p className="px-2 py-1 text-xs text-(--atum-ink-muted)" role="status">{team.conversationsLoading}</p>}
+        {failed && <p className="px-2 py-1 text-xs text-destructive" role="alert">{team.conversationsFailed}</p>}
       </TeamSpaceSidebarSection>
       {hidden.length > 0 && (
         <div data-matrix-company-conversations-hidden>

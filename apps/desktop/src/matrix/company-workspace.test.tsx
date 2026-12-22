@@ -1700,6 +1700,52 @@ describe('private Chief of Staff locale retry', () => {
     operationId: '00000000-0000-4000-8000-8d9d536cf024'
   }
 
+  it('defers destructive room rejection until the SDK has resolved encryption', async () => {
+    const binding = {
+      scope: { pair, authorityEpoch: 1, contextEpoch: 1, homeGeneration: 1 },
+      agentPrincipal: '00000000-0000-4000-8000-eb8abd3c16e2', agentUserId: '@bot:test',
+      executorId: '00000000-0000-4000-8000-c43aa9490abe', homeId: '00000000-0000-4000-8000-8a1bed04e212',
+      roomId: '!bound:test', storeGeneration: 1, profileDigest: 'b'.repeat(64)
+    }
+    const ready: MatrixCompanyPrivateCosView = { schemaVersion: 1, state: 'ready', pair, greetingState: 'published', binding }
+    const companyDesktop = {
+      ...playgroundCompanyDesktopAdapter(),
+      readPrivateCosCapability: vi.fn(async () => capability), readPrivateCos: vi.fn(async () => ready),
+      ensurePrivateCos: vi.fn(async () => ready),
+      readPrivateCosReceipt: vi.fn(async () => { throw new Error('not used') }),
+      stopPrivateCos: vi.fn(async () => { throw new Error('not used') })
+    }
+    Object.assign(window, { atumMatrix: { companyDesktop } })
+    onTestFinished(() => { Reflect.deleteProperty(window, 'atumMatrix') })
+    const bridge: MatrixCompanyBridge = {
+      pending: noPending,
+      request: vi.fn(async input => {
+        if (input.action === 'list') { return { ok: true as const, value: directory([company]) } }
+        if (input.action === 'read') { return { ok: true as const, value: snapshot(company.id, company.displayName) } }
+        if (input.action === 'list-channels') { return { ok: true as const, value: channelDirectory(company.id) } }
+        return { ok: false as const, error: 'missing' as const }
+      })
+    }
+    const room: MatrixRoom = {
+      id: binding.roomId, name: 'Acme', membership: 'join', encrypted: true, roomType: 'io.atum.assistant',
+      roomVersion: '11', joinRule: 'invite', historyVisibility: 'joined', participants: [],
+      powerLevels: { users: {}, events: {}, users_default: 0, events_default: 0, state_default: 100, invite: 100, kick: 100, ban: 100, redact: 100 }
+    }
+    const reject = vi.fn(async () => {})
+    const view = (r: MatrixRoom) => (
+      <I18nProvider configClient={null} initialLocale="en">
+        <MatrixCompanyWorkspace accountKey="account-a" bridge={bridge} onOpenChannel={vi.fn(async () => {})}
+          onRejectPrivateCosRoom={reject} preferredCompanyId={company.id} rooms={[r]} />
+      </I18nProvider>
+    )
+    const ui = render(view({ ...room, encryptionPending: true }))
+    await waitFor(() => expect($companyPrivateCos.get()[teamSpaceKey('account-a', company.id)]?.view).toEqual(ready))
+    await act(async () => {})
+    expect(reject).not.toHaveBeenCalled()
+    ui.rerender(view(room))
+    await waitFor(() => expect(reject).toHaveBeenCalledExactlyOnceWith(room.id))
+  })
+
   it('sends the current UI locale when dm_open retries a negotiated 1.3 pair', async () => {
     const base = playgroundCompanyDesktopAdapter()
     const ensurePrivateCos = vi.fn(async () => preparing)
