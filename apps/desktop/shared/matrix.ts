@@ -2640,7 +2640,8 @@ export interface MatrixUiBridge {
     roomId: string,
     body: string,
     locale?: string,
-    transactionId?: string
+    transactionId?: string,
+    replyTo?: string
   ): Promise<{ eventId: string; result: MatrixInvocationResult }>
   recoverHermes(roomId: string, eventId: string): Promise<MatrixRecoveredResult>
   /** Local path: main accepts the text and returns at once; the turn shows in the snapshot.

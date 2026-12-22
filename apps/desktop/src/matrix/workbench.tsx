@@ -38,7 +38,6 @@ import { MatrixDocumentStatus, useDocumentCopy } from './document-link'
 import { formatDriveSize } from './drive'
 import { matrixDriveCopy } from './drive-copy'
 import { $matrixDrivePdfLease } from './drive-finder'
-import { matrixAgentTyping } from './local-turns'
 import { roomAgentActivity, snapshotForRoom } from './room-agent'
 import { matrixRosterAgentName } from './roster-model'
 import { MatrixTerminalPane, useMatrixTerminalRead } from './terminal'
@@ -310,13 +309,8 @@ export function MatrixWorkbench({
     working: Boolean(
       deskAgent &&
         room &&
-        matrixAgentTyping({
-          roomId: room.id,
-          agentId: deskAgent.userId,
-          typing: snapshot.typing,
-          turns: snapshot.localTurns,
-          running: roomAgentActivity(snapshot, room.id)?.state === 'running'
-        })
+        (roomAgentActivity(snapshot, room.id)?.state === 'running' ||
+          Boolean(deskAgent.userId && snapshot.typing?.includes(deskAgent.userId)))
     )
   })
 

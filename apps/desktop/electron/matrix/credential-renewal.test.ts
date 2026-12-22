@@ -1,7 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import type { MatrixInvocationResult, MatrixInvocationWatch } from '../../shared/matrix'
-
 import {
   MATRIX_CREDENTIAL_RENEWAL,
   MatrixCredentialRenewal,
@@ -9,9 +7,7 @@ import {
   renewMatrixAgentHost
 } from './credential-renewal'
 import { MatrixEnrollmentRateLimited } from './enrollment'
-import { MatrixHermesListener } from './hermes-listener'
 import { LOCAL_TURN_LIMIT_MS } from './local-authority'
-import { MatrixSdkHost } from './sdk-host'
 
 const minute = 60_000
 const start = new Date('2026-09-29T10:00:00.000Z').getTime()
@@ -409,101 +405,6 @@ describe('applying a renewal to the running host', () => {
  * platform's rotation faked. A turn running across the old expiry goes on; the SDK hears
  * `renewed` and then the same watch with its later end.
  */
-describe('renewal composed with a running turn', () => {
-  it('keeps the agent answering through its old expiry', async () => {
-    let expiresAt = start + 31 * minute
-    const sent: Array<{ kind: string; watch?: MatrixInvocationWatch }> = []
-
-    const queue = new MatrixSdkHost(
-      (_id, value) => sent.push(value as { kind: string; watch?: MatrixInvocationWatch }),
-      () => {}
-    )
-
-    let turn: AbortSignal | undefined
-
-    const listener = new MatrixHermesListener(
-      (_target, _watch, signal) => {
-        turn = signal
-
-        return new Promise<MatrixInvocationResult>(() => {})
-      },
-      () => {}
-    )
-
-    const watch: MatrixInvocationWatch = {
-      id: 'watch',
-      roomId: '!room:test',
-      since: start,
-      until: expiresAt,
-      sender: { userId: '@owner:test', deviceId: 'OWNER' }
-    }
-
-    listener.start(watch)
-    listener.offer({ watchId: 'watch', roomId: '!room:test', eventId: '$long-turn' })
-    let hostEnd = expiresAt
-
-    const renewal = new MatrixCredentialRenewal({
-      label: 'assistant',
-      expiresAt: () => expiresAt,
-      busy: () => false,
-      log: () => {},
-      random: () => 0,
-      renew: () =>
-        renewMatrixAgentHost({
-          current: () => true,
-          identity: { userId: '@agent:test', deviceId: 'AGENT' },
-          rotate: async () => {
-            expiresAt = Date.now() + 60 * minute
-
-            return {
-              state: 'ready',
-              identity: {
-                issuer: 'https://id.test/',
-                subject: 'alice',
-                principal: '12345678-1234-1234-1234-123456789abc',
-                executorId: '22345678-1234-1234-1234-123456789abc',
-                agentPrincipal: '32345678-1234-1234-1234-123456789abc',
-                userId: '@agent:test',
-                deviceId: 'AGENT',
-                expiresAt
-              }
-            }
-          },
-          expireAt: at => {
-            hostEnd = at
-          },
-          notify: () => void queue.command({ kind: 'renewed' }).catch(() => {}),
-          extend: at => {
-            const extended = listener.extend(current => matrixRenewedWatchEnd(current, at, '!room:test', 15 * minute))
-
-            if (extended) {
-              void queue.command({ kind: 'watchInvocations', watch: extended }).catch(() => {})
-            }
-          },
-          changed: () => {}
-        })
-    })
-
-    renewal.start()
-    await vi.advanceTimersByTimeAsync(minute)
-
-    expect(hostEnd).toBe(start + 61 * minute)
-    expect(sent.map(value => value.kind)).toEqual(['renewed', 'watchInvocations'])
-    expect(sent[1]!.watch).toMatchObject({ id: 'watch', until: start + 61 * minute })
-
-    // Past the old expiry: the turn is still running and the watch still listening. Half an
-    // hour before the renewed expiry, the next renewal moved both again.
-    await vi.advanceTimersByTimeAsync(31 * minute)
-    expect(turn?.aborted).toBe(false)
-    expect(hostEnd).toBe(start + 91 * minute)
-    expect(listener.snapshot()).toMatchObject({ state: 'listening', expiresAt: start + 91 * minute })
-    expect(sent.map(value => value.kind)).toEqual(['renewed', 'watchInvocations', 'renewed', 'watchInvocations'])
-    renewal.stop()
-    listener.stop()
-    queue.close()
-  })
-})
-
 describe('behind an enrollment, and when the token is refused', () => {
   it("looks again later behind the agent's enrollment, and never rotates a credential that enrollment renewed", async () => {
     let expiresAt = start + 30 * minute

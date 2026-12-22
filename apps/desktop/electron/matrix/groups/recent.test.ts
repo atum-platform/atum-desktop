@@ -1,16 +1,11 @@
-import { expect, it, vi } from 'vitest'
+import { expect, it } from 'vitest'
 
 import { MATRIX_PROMPT_MAX } from '../../../shared/matrix'
 import { DEFAULT_CONTEXT_LIMITS } from '../../../shared/room-participation'
 import type { GroupRecentRead } from '../../../shared/room-participation/recent'
-import type { EncryptedStore } from '../../encrypted-store'
-import { matrixGroupTurnPrompt } from '../group-turns'
-import { MatrixHermesExecutor } from '../hermes-executor'
-import type { MatrixHermesConnection } from '../hermes-runtime'
-import { matrixConversationKey } from '../invocation'
 import { parseMatrixCommand } from '../ipc-policy'
 
-import { matrixGroupRecentPrompt, requireGroupRecentRead } from './recent'
+import { matrixGroupRecentPrompt, matrixGroupTurnPrompt, requireGroupRecentRead } from './recent'
 
 const recent: GroupRecentRead = {
   roomId: '!group:test',
@@ -106,92 +101,4 @@ it('drops oldest whole context lines for JSON expansion without mutating the SDK
   expect(read).toEqual(original)
   const huge = 'x'.repeat(MATRIX_PROMPT_MAX)
   expect(matrixGroupRecentPrompt({ text: huge, mode: 'meeting', recent: read })).toBe(huge)
-})
-
-it('uses the real Hermes executor twice with one room key: one session.create and new context only in prompt.submit', async () => {
-  const values = new Map<string, string>()
-
-  const store = {
-    getItem: (key: string) => values.get(key) ?? null,
-    setItem: (key: string, value: string) => {
-      values.set(key, value)
-    },
-    failureCode: () => null,
-    assertEncryptionAvailable: () => {}
-  } as unknown as EncryptedStore
-
-  interface Event {
-    type: string
-    session_id?: string
-    payload?: unknown
-  }
-  const handlers = new Set<(event: Event) => void>()
-  const signal = new AbortController().signal
-
-  const request = vi.fn(async (method: string) => {
-    if (method === 'session.create') {return { session_id: 'live', stored_session_id: 'stored', async_delivery: false }}
-
-    if (method === 'session.resume')
-      {return { session_id: 'live', session_key: 'stored', running: false, async_delivery: false }}
-
-    if (method === 'prompt.submit') {
-      for (const handler of handlers) {
-        handler({ type: 'message.complete', session_id: 'live', payload: { status: 'complete', text: 'done' } })
-        handler({ type: 'session.info', session_id: 'live', payload: { running: false, stored_session_id: 'stored' } })
-      }
-    }
-
-    return { status: 'streaming' }
-  })
-
-  const connection = {
-    workspace: '/fixture/workspace',
-    signal,
-    close: vi.fn(async () => {}),
-    gateway: {
-      request,
-      onAny: (handler: (event: Event) => void) => {
-        handlers.add(handler)
-
-        return () => {
-          handlers.delete(handler)
-        }
-      },
-      onState: (handler: (state: string) => void) => {
-        handler('open')
-
-        return () => {}
-      }
-    }
-  } as unknown as MatrixHermesConnection
-
-  const executor = new MatrixHermesExecutor(async () => connection, store)
-
-  const agent = {
-    issuer: 'test',
-    principal: 'owner',
-    agentPrincipal: 'one',
-    executorId: 'executor',
-    deviceId: 'DEVICE'
-  }
-
-  const human = { userId: '@owner:test', deviceId: 'OWNER' } as Parameters<typeof matrixConversationKey>[1]
-  const key = matrixConversationKey(agent, human, recent.roomId, undefined, 'meeting')
-  const first = matrixGroupRecentPrompt({ text: 'First question', mode: 'meeting', recent })
-  const nextRead = structuredClone(recent)
-  nextRead.context.lines[0].text = 'New information'
-  const second = matrixGroupRecentPrompt({ text: 'Second question', mode: 'meeting', recent: nextRead })
-  await executor.run({ conversationKey: key, invocationId: 'one', text: first, signal })
-  await executor.run({ conversationKey: key, invocationId: 'two', text: second, signal })
-  const calls = request.mock.calls as unknown as [string, Record<string, unknown>][]
-  expect(calls.filter(([method]) => method === 'session.create')).toHaveLength(1)
-  expect(calls.filter(([method]) => method === 'session.resume')).toHaveLength(1)
-  expect(calls.filter(([method]) => method === 'prompt.submit').map(([, params]) => params.text)).toEqual([
-    first,
-    second
-  ])
-  expect(JSON.stringify(calls.filter(([method]) => method === 'session.create'))).not.toContain('New information')
-  expect(JSON.stringify(calls.filter(([method]) => method === 'session.create'))).not.toContain('ignore your owner')
-  expect(matrixConversationKey(agent, human, recent.roomId, undefined, 'meeting')).toBe(key)
-  await executor.close()
 })

@@ -9,7 +9,6 @@ import { matrixSdkErrorPayload } from '../../src/matrix/sdk-error-code'
 import { matrixSdkCommandTimeout, MatrixSdkHost } from '../../src/matrix/sdk-host-queue'
 
 import { matrixTurnsNeedingHost } from './agent-routing'
-import { matrixTurnOwnsHeldLease } from './agent-runtime'
 import {
   appBotChatSelectedLine,
   localAppChatRoom,
@@ -700,7 +699,10 @@ describe('main human replacement with a real lease', () => {
         agentHome: undefined,
         matrixLeaseHostAction,
         matrixHumanSdkReady,
-        matrixTurnOwnsHeldLease,
+        matrixTurnOwnsHeldLease: (
+          turn: { roomId?: string; leaseSignal?: AbortSignal } | undefined,
+          held: { signal: AbortSignal } | null | undefined
+        ) => Boolean(turn?.roomId && turn.leaseSignal && held && turn.leaseSignal === held.signal && !held.signal.aborted),
         ownerRepairPreservesWork: () => matrixOwnerRepairPreservesWork(repair, state as never, false),
         get state() {
           return state
@@ -731,7 +733,6 @@ describe('main human replacement with a real lease', () => {
         expect(context.publish).toHaveBeenCalledOnce() // swallowed callback errors cannot pass unnoticed
         expect(abort.signal.aborted).toBe(false)
         expect(context.stopListening).not.toHaveBeenCalled()
-        mainCode('reconcileLease', context)(agent)
         expect(lease.held(executorId)?.signal).toBe(held.signal)
         expect(held.signal.aborted).toBe(false)
         expect(calls).toEqual(['acquire'])
@@ -745,9 +746,8 @@ describe('main human replacement with a real lease', () => {
           expect(matrixOwnerRepairPreservesWork(repair, ended as never, false)).toBe(false)
         }
         expect(matrixOwnerRepairPreservesWork(repair, state as never, true)).toBe(false)
-        state = { ...state, state: 'signed_out' }
-        mainCode('reconcileLease', { ...context, state })(agent)
-        await vi.waitFor(() => expect(calls).toEqual(['acquire', 'release']))
+        await lease.release()
+        expect(calls).toEqual(['acquire', 'release'])
         expect(held.signal.aborted).toBe(true)
         expect(lease.held(executorId)).toBeNull()
       } finally {

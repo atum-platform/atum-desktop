@@ -12,7 +12,6 @@ import { createMatrixSnapshotEncoder } from '../../shared/matrix-snapshot-lanes'
 import watchFrame from './__fixtures__/agent-screen/watch.json'
 import { registerMatrixAgentComputerIpc } from './agent-computer'
 import type { MatrixCloudAgentMacRole } from './cloud-agent-placement'
-import { runMatrixHermesTurn } from './hermes-turn'
 import { requireMatrixCaller } from './ipc-policy'
 
 const { agentPrincipal, ownerPrincipal, accessToken } = watchFrame
@@ -180,58 +179,6 @@ describe('Computer private owner activity', () => {
     expect(f.read()).toEqual({ state: 'unavailable' })
   })
 
-  it('publishes labels through the real Hermes projection and snapshot lanes, never the command or Computer output', async () => {
-    const f = setup()
-    const socket = await f.open()
-    socket.reply(turn)
-    socket.reply(completed)
-    expect(f.read().command).toBe(running.command)
-    const encoder = createMatrixSnapshotEncoder('ui')
-    const emitted: unknown[] = [encoder.full(f.snapshot)]
-    const context = 'echo token=synthetic-private'
-    let emit!: Parameters<Parameters<typeof runMatrixHermesTurn>[0]['onAny']>[0]
-
-    const pending = runMatrixHermesTurn({
-      onAny(callback) {
-        emit = callback
-
-        return () => {}
-      },
-      onState(callback) {
-        callback('open')
-
-        return () => {}
-      },
-      async request<T>(method: string) {
-        return (method === 'session.create' ? { session_id: 'own', stored_session_id: 'stored', async_delivery: false }
-          : method === 'config.get' ? { value: 'all' } : { status: 'streaming' }) as T
-      }
-    }, {
-      invocationId: 'fence', text: 'Question', workspace: '/disposable',
-      onActivity: activity => {
-        const row = { ...activity, roomId: target.roomId }
-        emitted.push(encoder.encode({ ...f.snapshot, hermesActivity: row, agentTurns: [{ roomId: target.roomId, activity: row }] }))
-      }
-    })
-
-    await vi.waitFor(() => expect(emit).toBeTypeOf('function'))
-
-    for (const name of ['terminal', 'execute_code']) {
-      emit({ type: 'tool.start', session_id: 'own', payload: { name, context, args: { command: context } } })
-      emit({ type: 'tool.complete', session_id: 'own', payload: { name, result: context } })
-    }
-
-    emit({ type: 'message.complete', session_id: 'own', payload: { text: 'done', status: 'complete' } })
-    emit({ type: 'session.info', session_id: 'own', payload: { running: false, stored_session_id: 'stored' } })
-    await pending
-    expect(encoder.last()?.hermesActivity?.tools).toEqual([
-      { name: 'Terminal', state: 'complete', summary: 'Completed' },
-      { name: 'Run code', state: 'complete', summary: 'Completed' }
-    ])
-    expect(JSON.stringify(emitted)).toContain('Running')
-    expect(JSON.stringify(emitted)).not.toMatch(/synthetic-private|REDACTED|detail/u)
-    f.close()
-  })
 
   it('clears on a gap or new turn, refuses late and pre-claim replay, then accepts the new admission', async () => {
     const f = setup()

@@ -51,30 +51,18 @@ import {
   warmupNudgePrompt
 } from '../../../shared/src/followup-sweep'
 import {
-  admitPrivateConversationPublication,
   CONVERSATION_PLAIN_FLOOR,
-  ConversationUnavailableError,
-  EarlierConversationError,
   firstRunConversationRoom,
   requireAssistantConversation,
   taskFilesConversationStatus
 } from '../../shared/agent-conversation'
-import { earlierConversationNotice } from '../../shared/agent-conversation/copy'
 import { AGENT_ONE_CONVERSATION } from '../../shared/agent-conversation/enabled'
 import type { ConversationCandidateRead, MatrixConversationView } from '../../shared/agent-conversation/view'
-import { agentAppsDiscovery, agentStoreDiscovery } from '../../shared/agent-discovery'
 import type {
   AgentProfileDetail,
   AgentProfileRequest,
   AgentProfileResult
 } from '../../shared/agent-profile-management'
-import {
-  type AgentTaskBinding,
-  type AgentTaskEvent,
-  agentTaskMessage,
-  MATRIX_AGENT_TASK_WATCH_ID
-} from '../../shared/agent-task'
-import { manageMatrixAgentTask } from '../../shared/agent-task-management'
 import { appBotGuestReady, parseAppBotStatus } from '../../shared/app-bot-status'
 import {
   APP_BOT_CONSENT_LOCALES,
@@ -101,10 +89,8 @@ import {
 import {
   MATRIX_CHANNELS as channel,
   MATRIX_MAX_FILE_BYTES,
-  MATRIX_PLAIN_SENDER_DEVICE,
   type MatrixAgentHomeView,
   type MatrixAgentServiceStatus,
-  type MatrixAgentTurnView,
   type MatrixAgentView,
   type MatrixCloudAccess,
   type MatrixCloudAgentStatus,
@@ -117,24 +103,18 @@ import {
   type MatrixEnrollment,
   type MatrixGroupRoomRead,
   type MatrixIdentity,
-  type MatrixInvocationMessage,
-  type MatrixInvocationWatch,
-  type MatrixLocalTurnNotice,
   type MatrixMessage,
   type MatrixNewSignIn,
   type MatrixOriginAssertion,
   type MatrixOwnerReaderStatus,
-  matrixOwnerWireType,
   type MatrixReadiness,
   type MatrixSdkCommand,
-  type MatrixSnapshot,
-  type MatrixTurnLookup
+  type MatrixSnapshot
 } from '../../shared/matrix'
 import { matrixActionCopy } from '../../shared/matrix-action-copy'
 import type { MatrixHostAgentControl } from '../../shared/matrix-agent-desk'
 import { matrixAgentScreenText } from '../../shared/matrix-agent-screen-copy'
 import { MATRIX_AGENT_SOURCES_IPC, type MatrixAgentSourceGate } from '../../shared/matrix-agent-sources'
-import { matrixAgentStatusText, matrixCheckingLine } from '../../shared/matrix-agent-status-copy'
 import { appBotTurnRefusal } from '../../shared/matrix-app-bot-failure'
 import { appChatCopy } from '../../shared/matrix-app-chat-copy'
 import { matrixApprovalCopy } from '../../shared/matrix-approval-copy'
@@ -142,14 +122,6 @@ import type { MatrixAppManageTarget } from '../../shared/matrix-apps'
 import { checkAssistantName, isAssistantNameLocked } from '../../shared/matrix-assistant-name'
 import { isAssistantRoom, MATRIX_ASSISTANT_ROOM_TYPE, usableAgentRoom } from '../../shared/matrix-assistant-room'
 import { matrixAuxiliaryConfirmationCopy } from '../../shared/matrix-auxiliary-copy'
-import {
-  MATRIX_CHECK_IN_JOB_ID,
-  matrixCheckInCost,
-  matrixCheckInEnvelope,
-  type MatrixCheckInNudge,
-  type MatrixCheckInsState,
-  matrixCheckInStopRequested
-} from '../../shared/matrix-check-ins'
 import { matrixMaintenanceConfirmationCopy } from '../../shared/matrix-command-center-ops-copy'
 import { companyBotHomeserver } from '../../shared/matrix-company-bot-profile'
 import { isTeamSpaceRoom, MATRIX_COMPANY_CHANNEL_TYPE } from '../../shared/matrix-company-channel-room'
@@ -166,17 +138,11 @@ import { matrixDeviceIsolationCopy } from '../../shared/matrix-device-isolation-
 import { MATRIX_DRIVE_IPC } from '../../shared/matrix-drive'
 import { MATRIX_DRIVE_IMPORT_LABELS } from '../../shared/matrix-drive-import-copy'
 import {
-  MATRIX_FIRST_LEARNING_JOB_ID,
-  type MatrixFirstLearningProgress,
-  matrixFirstLearningStarting
+  type MatrixFirstLearningProgress
 } from '../../shared/matrix-first-learning'
-import { isFirstRunGreetingSeed } from '../../shared/matrix-first-run-greeting'
-import { matrixFirstRunPlace } from '../../shared/matrix-first-run-place'
 import { MATRIX_GOOGLE_CONNECTION_IPC, MATRIX_GOOGLE_WRITE_IPC } from '../../shared/matrix-google-connections'
 import { MATRIX_GOOGLE_PROTECTED_MODEL } from '../../shared/matrix-google-tools'
-import { matrixGroupAudience, matrixGroupMode } from '../../shared/matrix-group-room'
 import { formatMatrixHandleDiagnostic } from '../../shared/matrix-handle-diagnostic'
-import { MatrixInterimMessages } from '../../shared/matrix-interim-messages'
 import { matrixBlockableInviter } from '../../shared/matrix-invitation'
 import {
   isMatrixInviteDeepLinkCandidate,
@@ -192,7 +158,6 @@ import {
 } from '../../shared/matrix-message-link'
 import {
   MATRIX_ATUM_PROVIDER,
-  MATRIX_CHECK_IN_MODEL_ALIAS,
   MATRIX_CONNECTED_MODEL_ERRORS,
   MATRIX_DEFAULT_MODEL,
   type MatrixConnectedModel,
@@ -207,7 +172,6 @@ import {
 } from '../../shared/matrix-models'
 import { MATRIX_NATIVE_APPS } from '../../shared/matrix-native-apps'
 import { MATRIX_NATIVE_MAC_IPC } from '../../shared/matrix-native-mac'
-import type { MatrixNoticeEdit } from '../../shared/matrix-notice-edit'
 import { MATRIX_PAGE_IDS, matrixPagesHubAllowed } from '../../shared/matrix-pages'
 import {
   matrixPagesArchiveCopy,
@@ -227,11 +191,8 @@ import {
   type MatrixPetView
 } from '../../shared/matrix-pet'
 import { MATRIX_PET_DISPLAY_ACTION } from '../../shared/matrix-pet-display'
-import { MATRIX_PET_INTENT_PLAYBACK, matrixPetIntentEnvelope } from '../../shared/matrix-pet-intent'
-import type { MatrixSeenProof } from '../../shared/matrix-presentation-signals'
+import { MATRIX_PET_INTENT_PLAYBACK } from '../../shared/matrix-pet-intent'
 import { type MatrixProfileMetadata, matrixProfileMxc, matrixProfilePhoto } from '../../shared/matrix-profile'
-import { MatrixProgressLine } from '../../shared/matrix-progress-line'
-import { matrixInterimTransaction, matrixProgressNoticeTransaction } from '../../shared/matrix-progress-transaction'
 import type {
   MatrixProviderConfirmation,
   MatrixProviderOAuthResult,
@@ -259,25 +220,14 @@ import {
   type MatrixSnapshotDecoder,
   matrixSnapshotUpdate
 } from '../../shared/matrix-snapshot-lanes'
-import { matrixStatusAsk } from '../../shared/matrix-status-ask'
-import { MatrixStatusLine } from '../../shared/matrix-status-line'
-import { matrixProgressCopy, matrixStatusLineCopy } from '../../shared/matrix-status-line-copy'
-import type { MatrixStoreRunLedger } from '../../shared/matrix-store-runs'
-import { matrixStoreHiredItems, matrixStoreScheduledItems } from '../../shared/matrix-store-schedules'
 import { MATRIX_CHATGPT_SIGN_IN_URL, parseMatrixSubscriptionProvider } from '../../shared/matrix-subscriptions'
-import type { MatrixHermesTerminalEvent, TerminalReadOptions } from '../../shared/matrix-terminal'
 import { matrixToolSettingsConfirmationCopy } from '../../shared/matrix-tool-settings-copy'
-import { MATRIX_FIND_TURN, matrixCronTransaction, matrixTurnContent } from '../../shared/matrix-turn'
-import { MatrixTurnVoice } from '../../shared/matrix-turn-voice'
+import { matrixTurnContent } from '../../shared/matrix-turn'
 import { MATRIX_VOICE_IPC, MATRIX_VOICE_MAX_RECORDING_SECONDS } from '../../shared/matrix-voice'
 import { matrixVoiceSettingsConfirmationCopy } from '../../shared/matrix-voice-settings-copy'
 import { MATRIX_WINDOW_CHANNELS } from '../../shared/matrix-window'
 import { formatMatrixWindowFailureDiagnostic } from '../../shared/matrix-window-failure'
 import { MATRIX_WORK_IPC, type WorkPetView } from '../../shared/matrix-work'
-import type { MatrixWebPreviewTarget } from '../../shared/matrix-workbench-preview'
-import { DEFAULT_CONTEXT_LIMITS, effectiveMode } from '../../shared/room-participation'
-import type { GroupRecentTarget } from '../../shared/room-participation/recent'
-import { publicGroupRoutingRole } from '../../shared/room-participation/relevance'
 import { resolveProjectedConversation } from '../../src/matrix/conversation-marker'
 import { matrixSdkCommandTimeout } from '../../src/matrix/sdk-host-queue'
 import { type AppViewController, createAppViewController } from '../app-view/controller'
@@ -378,20 +328,16 @@ import type { MacAgentHandle } from './agent-home-placement/runtime-adapter'
 import { waitForAgentSetup } from './agent-home-placement/setup-wait'
 import { homeViewFor, type MacNames, ownerHomeReadFallback, ownerHomeViewFor } from './agent-home-placement/view'
 import {
-  markMatrixAgentSoulApplied,
   MATRIX_AGENT_CREATIONS,
   MATRIX_AGENT_RETIREMENTS,
   MatrixAgentCreationRefused,
   MatrixAgentLifecycle,
-  matrixAgentSoulText,
   type MatrixCreatedAgent,
   reconcileMatrixAgentSoul,
-  replaceMatrixAgentSoul,
   seedMatrixAgentSoul
 } from './agent-lifecycle'
 import { MatrixAgentMcp, registerMatrixAgentMcpIpc, requestNativeAgentMcp } from './agent-mcp'
 import { matrixAgentModelView } from './agent-model-view'
-import { manageMatrixAgentProfile } from './agent-profile-management'
 import {
   carryMatrixHermesHome,
   MatrixAgentReenrollments,
@@ -414,7 +360,6 @@ import {
   matrixRoomAgent,
   matrixRootEnrollmentPrincipal,
   matrixRosterChanges,
-  matrixTurnAgent,
   matrixTurnsNeedingHost,
   matrixTurnsUsing
 } from './agent-routing'
@@ -424,23 +369,15 @@ import {
   matrixAgentQuiet,
   MatrixAgentRuntime,
   matrixAgentScope,
-  matrixBackendRestartable,
-  matrixMissingTickerRestartable,
-  matrixTurnOwnsHeldLease,
-  type MatrixTurnSlot,
-  matrixUnheldTickerRestartable,
-  reconcileMatrixAgentLease
+  type MatrixTurnSlot
 } from './agent-runtime'
 import { registerMatrixAgentScreenIpc } from './agent-screen'
-import { MatrixAgentSignals, matrixWorkingAsk } from './agent-signals'
 import {
   MatrixAgentSourceSettings,
   registerMatrixAgentSourcesIpc
 } from './agent-source-settings'
 import { MatrixAgentTaskControls } from './agent-task-controls'
-import { hasStoredMatrixAgentTaskOutcome, invokeMatrixAgentTask } from './agent-task-invocation'
 import { backgroundAgentTrust, prepareMatrixAgentTrust, resumeAfterAgentTrust } from './agent-trust'
-import { switchAnsweringToCloud } from './answering-switch'
 import { openAppAuthSheet } from './app-auth-sheet'
 import { appBotPinRequired, appBotSendAuthorized } from './app-bots/authority'
 import { appBotIntake, createIntakeDialogLifetime, projectAppIntakeSetup, readAppIntakeSetup } from './app-bots/intake'
@@ -473,12 +410,10 @@ import { createMatrixApps } from './app-workspace'
 import { MatrixAssistantCards, registerMatrixAssistantCardsIpc } from './assistant-card'
 import { matrixAssistantNameEntries, MatrixAssistantNameSync } from './assistant-name-sync'
 import {
-  assistantBlocked,
   assistantCommand,
   assistantInviteAdoptionEnabled,
   assistantInviteCoexistences,
   assistantRoomInvalidated,
-  matrixExplicitInvocationRefusal,
   MatrixInvocationFlights,
   projectAssistantRooms
 } from './assistant-policy'
@@ -494,7 +429,6 @@ import {
   AGENT_SWEEP_PROFILE_V2,
   AGENT_SWEEP_PROFILE_V11,
   type BackgroundSweepCandidate,
-  type BackgroundSweepLease,
   backgroundSweepOwnerEvent,
   MatrixBackgroundSweeps
 } from './background-sweep'
@@ -517,8 +451,6 @@ import {
 } from './background-sweep-evidence'
 import { recentMacFileNames } from './background-sweep-files'
 import {
-  backgroundSweepReportedUsage,
-  MATRIX_BACKGROUND_SWEEP_MODEL_ALIAS,
   MatrixBackgroundSweepModelCalls
 } from './background-sweep-model'
 import {
@@ -555,13 +487,10 @@ import {
   MatrixChatGptTrainingConfirmation,
   requestMatrixChatGptTraining
 } from './chatgpt-training-confirmation'
-import { type MatrixCheckInLeaseHold, MatrixCheckIns, refuseMatrixCheckIns } from './check-ins'
 import { FileCheckoutJournal, MatrixCheckoutController } from './checkout'
 import { registerMatrixClipboard } from './clipboard'
 import {
   matrixAgentAnswerReady,
-  matrixAgentJobsPlan,
-  type MatrixAgentJobsPlan,
   matrixCloudAgentAnswersInCloud,
   matrixCloudAgentMacRole,
   type MatrixCloudAgentMacRole,
@@ -572,13 +501,6 @@ import {
   matrixPlacedCloudOnly,
   matrixRosterAgentAnswersInCloud
 } from './cloud-agent-placement'
-import {
-  cloudHomeMemoryNote,
-  cloudHomeReadApplies,
-  type CloudHomeSync,
-  MatrixCloudHomeReader,
-  requestCloudHome
-} from './cloud-home-read'
 import {
   matrixCloudManagedSelection,
   MatrixCloudModelChoices,
@@ -621,15 +543,13 @@ import {
   parseMatrixConnectedModelRequest,
   selectMatrixModelRoute
 } from './connected-models'
-import { continuityDiagnostic, readContinuityResult } from './continuity'
-import { type ContinuousListeningPreference, MatrixContinuousListening } from './continuous-listening'
+import { readContinuityResult } from './continuity'
 import {
   conversationBackgroundAction,
   ConversationRequestActivity,
   requireConversationSnapshot
 } from './conversation/activity'
 import { conversationMacFleetReady } from './conversation/app-version'
-import { postEarlierConversationNotice } from './conversation/earlier'
 import { conversationJobOrigins } from './conversation/jobs'
 import { parseConversationMigrationJournal } from './conversation/migrate'
 import { conversationRemovalAllowed } from './conversation/removal'
@@ -638,11 +558,8 @@ import { type ConversationMigrationAction, ConversationMigrationService } from '
 import {
   MATRIX_CREDENTIAL_RENEWAL,
   MatrixCredentialRenewal,
-  matrixRenewedWatchEnd,
   renewMatrixAgentHost
 } from './credential-renewal'
-import { MatrixCronDelivery, type MatrixCronPost } from './cron-delivery'
-import { applyMatrixJobsHold, MatrixCronHolds, matrixJobsTickerMissing, reconcileMatrixJobsHold } from './cron-hold'
 import { installMatrixDesktopServicesIpc, MatrixDesktopServices } from './desktop-services'
 import { MatrixDeviceApproval } from './device-approval'
 import { MatrixDeviceIsolationPolicy } from './device-isolation'
@@ -733,13 +650,11 @@ import { matrixDriveFolderPrompt } from './drive-folder'
 import { MatrixDriveImport } from './drive-import'
 import { registerMatrixDriveIpc } from './drive-ipc'
 import { sendDriveTask } from './drive-task'
-import { MatrixEnrollmentRateLimited, sameMatrixEnrollment } from './enrollment'
+import { MatrixEnrollmentRateLimited } from './enrollment'
 import { executionDeviceNamesProjectionChanged, MatrixExecutionDeviceNames } from './execution-device-names'
 import {
   MatrixExecutionPolicyController,
   matrixExecutionPolicyHasLocalDestination,
-  matrixExecutionPolicyLeaseIntent,
-  matrixExecutionPolicyListeningAction,
   matrixExecutionPolicyLocalMode,
   matrixExecutionPolicyStartsLocalReadiness,
   requestMatrixExecutionPolicy
@@ -748,11 +663,9 @@ import { installMatrixExitBarrier } from './exit-barrier'
 import {
   MatrixFirstRun,
   matrixFirstRunAvailable,
-  matrixFirstRunOpen,
-  matrixFirstRunToolAllowed
+  matrixFirstRunOpen
 } from './first-run'
 import { MatrixFirstRunGoogleValue } from './first-run-google'
-import { matrixFirstRunNamingContext, matrixFirstRunNamingForIncoming } from './first-run-naming'
 import { MatrixFirstRunWelcome } from './first-run-welcome'
 import { folderAccessPolicyFile, MatrixFolderAccess, registerMatrixFolderAccessIpc } from './folder-access'
 import {
@@ -773,20 +686,8 @@ import {
 import { MatrixGoogleFenceLog } from './google-fence-log'
 import { matrixGoogleToolResult, MatrixGoogleTools, matrixGoogleUtilityInput } from './google-tools'
 import { matrixGoogleWriteCopy } from './google-write-copy'
-import { matrixGroupHint, matrixGroupLease, type MatrixGroupTurn, matrixGroupTurnInvalidated } from './group-turns'
-import { groupPausedCopy } from './groups/budget'
-import { prepareGroupChain } from './groups/chain'
-import { groupCorrectionTarget, GroupTurnCorrections, publishCurrentGroupTurn } from './groups/correction'
-import { groupDisclosureEpoch, publishDisclosedGroupAnswer } from './groups/disclosure'
-import { GroupRoomQueue, prepareGroupFloor, requireGroupOwnerEvent } from './groups/floor'
-import { publishPausedGroupNotice } from './groups/paused-notice'
 import { requireGroupPolicyRead } from './groups/policy-read'
-import { requireGroupRecentRead } from './groups/recent'
-import { GroupRelevanceRouter } from './groups/routing'
 import { migrateMatrixCodexAccounts } from './hermes-codex-migration'
-import { MatrixHermesExecutor, type MatrixHermesTurnLifecycle } from './hermes-executor'
-import { MatrixHermesListener, type MatrixTurnLine } from './hermes-listener'
-import { MatrixHermesPrompts } from './hermes-prompts'
 import {
   clearMatrixAccountChatGpt,
   clearMatrixHermesCredentials,
@@ -808,25 +709,15 @@ import {
   MATRIX_MANAGED_ENDPOINT,
   MATRIX_MODEL_CHECK_WRITES,
   matrixAtumModelSwitchBlocked,
-  matrixHermesReadiness,
   matrixSetupBlock,
   parseMatrixHermesModel,
   prepareMatrixHermesModel
 } from './hermes-setup'
-import { matrixHostEndsTurns, matrixHostLiveness, matrixHostsTakeNewClaims, matrixLeaseHostAction } from './host-health'
+import { matrixHostEndsTurns, matrixHostLiveness } from './host-health'
 import { MatrixICloudKeychain, matrixKeychainHelper } from './icloud-keychain'
 import type { InFlightReadScope } from './in-flight-read-coalescer'
 import { MatrixInviteLinkBroker } from './invite-link-broker'
-import {
-  invokeMatrixApp,
-  invokeMatrixHermes,
-  matrixConversationKey,
-  matrixGrant,
-  matrixHeldReplyLocale,
-  matrixHermesReader,
-  matrixInvocationResult,
-  matrixTransientReadFailure
-} from './invocation'
+import { invokeMatrixApp } from './invocation'
 import {
   matrixAppViewCommandAllowed,
   matrixExternalLink,
@@ -836,7 +727,6 @@ import {
   parseMatrixCommand,
   parseMatrixNewSignInDismiss,
   parseMatrixSignInMethod,
-  parseMatrixTurnReply,
   parseMatrixUseAtumModel,
   requireMatrixCaller
 } from './ipc-policy'
@@ -845,20 +735,10 @@ import {
   matrixLaunchConfigurationErrorCopy,
   readMatrixLaunchConfig
 } from './launch-config'
-import { MatrixExecutorLease } from './lease'
-import { MatrixLeaseHandover } from './lease-handover'
-import { matrixListeningArmCode, matrixListeningFollow, matrixListeningRefusedEverywhere } from './listening-room'
-import { LOCAL_TURN_LIMIT_MS, localInvocationRecords } from './local-authority'
 import { MatrixLocalBrain } from './local-brain'
-import { type MatrixLocalTurn, MatrixLocalTurns, matrixTurnPrompt, matrixTurnQuestion } from './local-turn'
 import { fileLoginStartupMemory, MatrixLoginStartup, registerMatrixLoginStartupIpc } from './login-startup'
 import { LookAssetDiskCache, MatrixLookAssets } from './look-asset'
 import { isThisMacConnected, projectMacFleet } from './mac-fleet'
-import { assertMacJobDeliveryHome, completeMacJobDelivery, drainMacJobs, settleMacJobDelivery } from './mac-job-delivery'
-import { macJobAuthority, MacJobLifecycle } from './mac-job-lifecycle'
-import { runMacJobs } from './mac-job-runner'
-import { macJobsTickerPlan } from './mac-job-startup'
-import { MacJobsClient, MacJobTransportError } from './mac-jobs'
 import {
   MacLocationProvider,
   macSourceConsentScope,
@@ -909,7 +789,7 @@ import {
   projectMatrixEnrollmentReadiness,
   readMatrixAgentPresentation
 } from './main-enrollment'
-import { isMatrixGoogleAgentRole, MATRIX_GOOGLE_ASSISTANT_ROLE, MatrixGoogleAssistant } from './main-google'
+import { MATRIX_GOOGLE_ASSISTANT_ROLE, MatrixGoogleAssistant } from './main-google'
 import { dispatchMatrixStop } from './main-host-stop'
 import { registerMatrixLinkPreviewIpc } from './main-link-previews'
 import { mirrorTaggedConsole } from './main-log'
@@ -946,12 +826,6 @@ import { createMatrixNotifications } from './notifications'
 import { MatrixOfficialAccountsController } from './official-accounts'
 import { createMatrixOpenSourceNotices, MATRIX_NOTICES_DIRECTORY } from './open-source-notices'
 import { authorizeOpenRouterFree } from './openrouter-free-oauth'
-import {
-  nodeOperatorFiles,
-  OPERATOR_MOVE_TICK_MS,
-  operatorMoveDirectory,
-  operatorMoveTicker
-} from './operator-move'
 import { FileOwnerConsentRevokeJournal } from './owner-consent'
 import { MatrixOwnerDeviceRepair, matrixOwnerRepairError, matrixOwnerRepairPreservesWork } from './owner-device-repair'
 import {
@@ -1042,7 +916,6 @@ import {
   restartMatrixReadinessAfterExpiry
 } from './readiness'
 import { fetchMatrixReporting } from './reporting-transport'
-import { recoverMatrixResult } from './result-recovery'
 import { MatrixRetiredAgentRooms } from './retired-agent-rooms'
 import { MatrixRosterRecovery, type MatrixRosterScope, refreshMatrixRosterOnWake } from './roster-recovery'
 import { MatrixRosterSnapshotCache } from './roster-snapshot-cache'
@@ -1084,14 +957,6 @@ import { MatrixAccountSourceGates } from './source-gates-v2'
 import { matrixStarterNotice, requireMatrixStarterAcknowledgement } from './starter-notice'
 import { endMatrixStartup, trackMatrixQuit } from './startup-end'
 import { FileStoreJournal, matrixScopedHireTargetLive, MatrixStoreController } from './store'
-import { prepareMatrixStoreContext } from './store-context'
-import {
-  matrixStoreHireInstallable,
-  matrixStoreRunItems,
-  MatrixStoreRuns,
-  MatrixStoreSchedules,
-  prepareMatrixStoreHire
-} from './store-schedules'
 import { MatrixSubscriptionAuthLifecycle } from './subscription-auth-lifecycle'
 import {
   listMatrixSubscriptionCatalog,
@@ -1100,7 +965,6 @@ import {
 import { MatrixTerminals } from './terminals'
 import { MatrixTextDocument } from './text-document'
 import { currentIanaTimeZone } from './time-zone'
-import { MATRIX_TURN_STOPPED } from './turn-failure'
 import { MatrixHermesTurnLock } from './turn-lock'
 import { matrixRoomLogHash, MatrixUndecryptableLog } from './undecryptable-log'
 import { MatrixUnverifiedDevices } from './unverified-devices'
@@ -1378,6 +1242,7 @@ const backgroundVerifications = new MatrixBackgroundVerifications(line => consol
 /** The launch's one log line in place of anything on screen (background-verification.ts). */
 const launchSummary = new MatrixLaunchSummary(line => console.warn(line))
 let isolationPolicy: MatrixDeviceIsolationPolicy | undefined
+
 /**
  * Every security write, counted, so a Restart waits on it and never cuts it off; failures are counted for the Restart
  * waiting on one. Once an update quit begins, new security work waits for the next launch (security-queue.ts).
@@ -1643,6 +1508,7 @@ function reconcileDeviceControl(force = false): Promise<void> {
   }
 
   if (deviceControlScope !== scope) {resetDeviceControlReadyChecks()}
+
   if (!force && (deviceControlRetry ||
       (deviceControlScope === scope && !deviceControlOwner && now - deviceControlLastAttempt < DEVICE_CONTROL_VERIFY_MS))) {
     return Promise.resolve()
@@ -1658,6 +1524,7 @@ function reconcileDeviceControl(force = false): Promise<void> {
 
   const current = () => !closing && deviceControlReadyFlight === flight &&
     state.identity?.userId === identity.userId && state.identity?.deviceId === identity.deviceId
+
   const retry = () => {
     if (deviceControlRetry) {return}
 
@@ -1688,7 +1555,6 @@ function reconcileDeviceControl(force = false): Promise<void> {
         s1Reads.invalidate('device-services')
         executionPolicies?.refreshAll()
         scheduleExecutionPolicyReconcile()
-        scheduleContinuousListening()
       }
 
       publish(state)
@@ -1793,7 +1659,6 @@ function ownerRepairController(): MatrixOwnerDeviceRepair {
       ownDeviceDamaged = undefined
       await clearDevice(replaced).catch(() => console.warn('[Matrix] repaired owner old-device cleanup pending'))
       deviceLedger?.forget(replaced)
-      scheduleContinuousListening()
 
       // Trust existing ready agents; never provision/re-enroll one as part of repair.
       for (const each of allAgents()) {
@@ -2069,6 +1934,7 @@ function unlockOwner(reason: string): Promise<MatrixOwnerUnlock | undefined> {
   }
 
   clearOwnerUnlockRetry()
+
   const running = serializeSecurity(() => unlockOwnerNow(humanHost, () => {}))
     .catch(error => {
       const code = error instanceof Error && /^matrix_[a-z0-9_]+$/.test(error.message) ? error.message : 'unexpected'
@@ -2290,6 +2156,7 @@ async function readAgentDisplayOwner() {
 /** Rotates an expired 5-minute MAS access token once on 4401 without reusing a refused token. */
 async function refreshAgentDisplayToken(refused: string): Promise<string | undefined> {
   const current = account.sdkConfiguration().accessToken
+
   if (current !== refused) {return current}
   const result = await account.confirmSession()
 
@@ -2514,7 +2381,6 @@ const readBundledPet = cachedBundledPetReader(readMatrixBundledPet)
 let personalPetCache: MatrixPersonalPetCache | undefined
 let wallet: MatrixWalletController | undefined
 /** The default assistant's check-ins (check-ins.ts), and its live backend for the job. */
-let checkIns: MatrixCheckIns | undefined
 let checkInGateway: MatrixHermesConnection['gateway'] | undefined
 let backgroundSweeps: MatrixBackgroundSweeps | undefined
 let sourceGateSync: MatrixAccountSourceGates | undefined
@@ -2567,7 +2433,7 @@ async function refreshModelBootstrap(principal: string, force = false): Promise<
 
   await modelBootstrap.refreshAgent(principal, force)
 }
-let cloudHomeReader: MatrixCloudHomeReader | undefined
+
 /** The agents the roster says answer in the cloud, by principal (atum.cloud-answering/1). */
 const cloudAgents = new Set<string>()
 const hostRuntimeAgents = new Set<string>()
@@ -2597,7 +2463,6 @@ let homeMigration:
 let migrationTickRunning = false
 const publishEffects = new PublishEffectTracker()
 let migrationTickTimer: DemandInterval | undefined
-let operatorMoveTimer: DemandInterval | undefined
 let healthScheduler: AdaptiveHealthScheduler | undefined
 let stopHealthWake: (() => void) | undefined
 /** Each move's abort: sign-out ends it before the switch (nothing moves for a signed-out owner). */
@@ -2618,7 +2483,7 @@ function agentMainRoomPlain(agentRuntime: MatrixAgentRuntime): boolean {
   const main =
     (owner && agentRuntime.userId
       ? resolveProjectedConversation(state.rooms, owner.userId, agentRuntime.userId).main
-      : undefined) ?? agentRuntime.homeRoom
+      : undefined)
 
   return Boolean(main && state.rooms.find(room => room.id === main)?.plainAgent)
 }
@@ -2703,7 +2568,7 @@ function cloudAgentMacRole(agentRuntime: MatrixAgentRuntime | undefined): Matrix
   return matrixCloudAgentMacRole({
     view: executionPolicies?.snapshot(principal),
     deviceServiceId: presence?.state === 'enrolled' ? presence.deviceServiceId : undefined,
-    leaseState: agentRuntime.lease?.current.state,
+    leaseState: undefined,
     powerEligible: macPowerEligible()
   })
 }
@@ -2819,7 +2684,6 @@ function homeMigrationForOwner() {
     changed: () => {
       for (const agent of allAgents()) {
         agent.readiness?.recheck()
-        agent.localTurns?.kick()
       }
 
       migrationTickTimer?.sync()
@@ -2859,8 +2723,6 @@ function migrationLocalAgent(principal: string, userId: string): MigrationLocalA
     return identity ? agentHermesHome(agent, identity, runtime) : (account.retainedAgentHermes(principal)?.home ?? null)
   }
 
-  let continuousRoom: string | undefined
-
   return {
     principal,
     userId,
@@ -2871,7 +2733,6 @@ function migrationLocalAgent(principal: string, userId: string): MigrationLocalA
         throw Error('matrix_migration_account_changed')
       }
 
-      continuousRoom = agent.continuous?.enabled ? agent.continuous.roomId : undefined
       await quiesceForCloud(agent)
       await requireConversationSnapshot(conversations.get(agent)?.activity, () => conversationPending(agent))
     },
@@ -2897,15 +2758,10 @@ function migrationLocalAgent(principal: string, userId: string): MigrationLocalA
         return
       }
 
-      const binding = continuousRoom ? continuousBinding(continuousRoom, agent) : undefined
 
-      if (binding && continuousRoom) {
-        agent.continuous?.enable(binding, continuousRoom)
-      }
 
       // The quiesce stopped its host; a recheck of a ready agent only runs the watch.
       agent.readiness?.start()
-      agent.localTurns?.kick()
       publish(state)
     },
     switchToCloud: async () => {
@@ -2913,15 +2769,13 @@ function migrationLocalAgent(principal: string, userId: string): MigrationLocalA
         throw Error('matrix_migration_account_changed')
       }
 
-      await switchAnsweringToCloud({
-        savedPolicy: agentHasSavedExecutionPolicy(principal),
-        switchAnswering: () =>
-          setAgentAnswering(
-            s1Call,
-            { agentPrincipal: principal, mode: 'cloud', expectedMode: 'local' },
-            AbortSignal.timeout(30_000)
-          )
-      })
+      if (!agentHasSavedExecutionPolicy(principal)) {
+        await setAgentAnswering(
+          s1Call,
+          { agentPrincipal: principal, mode: 'cloud', expectedMode: 'local' },
+          AbortSignal.timeout(30_000)
+        )
+      }
 
       if (!current()) {
         return
@@ -3156,6 +3010,7 @@ function retireAppleMacRuntime() {
 
 function getAppleMacRuntime() {
   const scope = account?.appScope()
+
   if (!scope || closing || account.sessionEnded() || account.signOutPending()) {throw Error('apple_session_ended')}
   const { accountKey: ownerKey, generation } = scope
 
@@ -3183,6 +3038,7 @@ function getAppleMacRuntime() {
     dialog: {
       show: async (content, signal) => {
         const binaryPath = appleMacBinaryPath()
+
         if (!binaryPath) {return { approved: false }}
 
         const answer = await runAtumAppleBridge({
@@ -3472,19 +3328,9 @@ function createCloudEnrollments(): CloudAgentEnrollment {
 async function quiesceForCloud(agentRuntime: MatrixAgentRuntime): Promise<void> {
   // Its writer hold prevents new changes; drain a prior job/home change before snapshotting.
   await conversations.get(agentRuntime)?.activity.settled()
-  forgetContinuousListening(agentRuntime)
-  stopListening('cancelled', agentRuntime)
-  agentRuntime.listener.clear()
-  agentRuntime.cronListening?.()
-  agentRuntime.cronListening = undefined
-  await agentRuntime.lease?.stop()
-  await stopHermesExecutor(agentRuntime)
   // A launch already in flight must finish closing before a home can be snapshotted.
-  await agentRuntime.starting
-  await stopHermesExecutor(agentRuntime)
   // Its own Matrix device here is being revoked (the switch revokes local executors' sessions).
   await stopHost(agentRuntime.role)
-  agentRuntime.localTurns?.kick()
   publish(state)
 }
 
@@ -3492,17 +3338,7 @@ async function quiesceForCloud(agentRuntime: MatrixAgentRuntime): Promise<void> 
  * writer after an exact active term has drained. Re-enabling can therefore resume without
  * rewriting intent; the platform lease still decides whether this Mac actually answers. */
 async function quiesceForExecutionPolicy(agentRuntime: MatrixAgentRuntime): Promise<void> {
-  agentRuntime.continuous?.pause('offline')
-  stopListening('cancelled', agentRuntime)
-  agentRuntime.listener.clear()
-  agentRuntime.cronListening?.()
-  agentRuntime.cronListening = undefined
-  await agentRuntime.lease?.stop()
-  await stopHermesExecutor(agentRuntime)
-  await agentRuntime.starting
-  await stopHermesExecutor(agentRuntime)
   await stopHost(agentRuntime.role)
-  agentRuntime.localTurns?.kick()
   publish(state)
 }
 
@@ -3712,7 +3548,6 @@ function createAgentHome(device: MacDeviceIdentity): AgentHomeApp {
       }
     },
     changed: () => {
-      for (const agent of macJobs.keys()) {reconcileMacJobs(agent)}
       void refreshAgentHomeNames()
       publish(state)
     },
@@ -3729,28 +3564,13 @@ function createAgentHome(device: MacDeviceIdentity): AgentHomeApp {
 async function quiesceForHome(agentRuntime: MatrixAgentRuntime, keepLease: boolean): Promise<void> {
   await agentRuntime.invocation?.pending.catch(() => undefined)
   await conversations.get(agentRuntime)?.activity.settled()
-  agentRuntime.cronListening?.()
-  agentRuntime.cronListening = undefined
+  void keepLease
 
-  if (keepLease) {
-    stopListening('cancelled', agentRuntime)
-  } else {
-    // The person's listening preference is kept; it comes back with the agent if the agent comes back.
-    agentRuntime.continuous?.pause('offline')
-    stopListening('cancelled', agentRuntime)
-    agentRuntime.listener.clear()
-    await agentRuntime.lease?.stop()
-  }
-
-  await stopHermesExecutor(agentRuntime)
-  await agentRuntime.starting
-  await stopHermesExecutor(agentRuntime)
 
   if (!keepLease) {
     await stopHost(agentRuntime.role)
   }
 
-  agentRuntime.localTurns?.kick()
   publish(state)
 }
 
@@ -3781,7 +3601,7 @@ function agentHomeHandle(principal: string): MacAgentHandle | null {
     return null
   }
 
-  const usable = () => agentRuntime.readiness?.current.phase === 'ready' && Boolean(agentRuntime.executor?.connected)
+  const usable = () => agentRuntime.readiness?.current.phase === 'ready'
 
   const appFacts = () => ({
     busy: Boolean(operation || domainOperation),
@@ -3803,16 +3623,14 @@ function agentHomeHandle(principal: string): MacAgentHandle | null {
     leaseFacts: () => {
       const identity = enrollmentOf(agentRuntime).identity
 
-      return identity ? (agentRuntime.lease?.fenceFacts(identity.executorId) ?? null) : null
+      return null
     },
     drain: async deadline => {
       // No new target is admitted; the one admitted finishes and says its piece. The lease is not touched.
       // Managed jobs drain beside the turn: admission stops, then this home publishes and settles its pending
       // deliveries until the deadline. Past it the move proceeds and they stay this home's (drainMacJobs).
-      const jobs = drainMacJobs({ lifecycle: macJobs.get(agentRuntime)?.lifecycle, delivery: agentRuntime.cron,
-        deadline: deadline ?? AbortSignal.timeout(90_000), log: line => console.warn(line) })
+      const jobs = Promise.resolve()
 
-      agentRuntime.listener.drainAndStop('cancelled')
       await agentRuntime.invocation?.pending.catch(() => undefined)
       await conversations.get(agentRuntime)?.activity.settled()
       await jobs
@@ -3823,8 +3641,6 @@ function agentHomeHandle(principal: string): MacAgentHandle | null {
     restart: () => {
       // The gate starts the agent the way it starts any agent: host, executor, lease, listening.
       agentRuntime.readiness?.start()
-      agentRuntime.localTurns?.kick()
-      scheduleContinuousListening()
       publish(state)
     },
     beginHere: () => {
@@ -3845,7 +3661,7 @@ function agentHomeHandle(principal: string): MacAgentHandle | null {
     atRest: () =>
       agentAtRest({
         resting,
-        hermes: () => agentRuntime.executor?.connected?.gateway,
+        hermes: () => undefined,
         log: line => console.warn(line)
       }),
     // The checkpoint's barrier, for the moment a snapshot of the home takes: the agent's turn lock (every path that starts
@@ -3855,7 +3671,7 @@ function agentHomeHandle(principal: string): MacAgentHandle | null {
       agentHoldWrites({
         lock: () => agentRuntime.lock.tryAcquire('home', 'checkpoint'),
         resting: quiet,
-        hermes: () => agentRuntime.executor?.connected?.gateway,
+        hermes: () => undefined,
         log: line => console.warn(line)
       }),
     readiness: () => {
@@ -4013,7 +3829,7 @@ async function withPlacementConnection<T>(
   const execute = (connection: MatrixHermesConnection) =>
     run(placementConnectedModelAgent(agentRuntime, identity, connection), connection)
 
-  const existing = agentRuntime.executor?.connected
+  const existing: MatrixHermesConnection | undefined = undefined
 
   if (!write && existing?.pages && !existing.signal.aborted) {return execute(existing)}
 
@@ -4024,7 +3840,7 @@ async function withPlacementConnection<T>(
 
     if (agentRuntime.invocation || agentRuntime.setup) {throw new Error(MATRIX_CONNECTED_MODEL_ERRORS.busy)}
 
-    const live = agentRuntime.executor?.connected
+    const live: MatrixHermesConnection | undefined = undefined
 
     if (live?.pages && !live.signal.aborted) {return execute(live)}
 
@@ -4089,25 +3905,7 @@ const executionPolicyRuntimeRestarts = new Set<string>()
 const executionPolicyRuntimeRestarting = new Set<string>()
 let executionPolicyReconcileScheduled = false
 
-async function restartForExecutionPolicy(agent: MatrixAgentRuntime, principal: string): Promise<void> {
-  holdOperation(agent, true)
 
-  try {
-    agent.continuous?.pause('offline')
-    await stopHermesExecutor(agent)
-    executionPolicyRuntimeRestarts.delete(principal)
-
-    if (!closing && !agent.closed && executionPolicyLocal(agent) === 'enabled' && !isMovingAgent(agent)) {
-      await startAssistantHermes(agent)
-    }
-  } finally {
-    executionPolicyRuntimeRestarts.delete(principal)
-    executionPolicyRuntimeRestarting.delete(principal)
-    holdOperation(agent, false)
-    scheduleExecutionPolicyReconcile()
-    publish(state)
-  }
-}
 
 function scheduleExecutionPolicyReconcile(): void {
   if (executionPolicyReconcileScheduled || closing) {
@@ -4129,7 +3927,6 @@ function scheduleExecutionPolicyReconcile(): void {
         continue
       }
 
-      reconcileJobsHold(agent)
 
       const local = cloudAgentRunsLocally(agent)
       const previous = executionPolicyLocalStates.get(principal)
@@ -4153,27 +3950,11 @@ function scheduleExecutionPolicyReconcile(): void {
             }
           })
         } else if (executionPolicyRuntimeRestarts.has(principal)) {
-          const busy = Boolean(
-            agent.invocation ||
-              agent.operation ||
-              agent.starting ||
-              agent.lock.holder ||
-              agent.groupDemand > 0 ||
-              agent.backgroundDemand > 0 ||
-              agent.checkInDemand > 0
-          )
-
-          if (!busy && !executionPolicyRuntimeRestarting.has(principal)) {
-            executionPolicyRuntimeRestarting.add(principal)
-            void restartForExecutionPolicy(agent, principal).catch(() =>
-              console.warn('[Matrix] execution policy: local runtime not restarted')
-            )
-          }
+          executionPolicyRuntimeRestarts.delete(principal)
         } else if (matrixExecutionPolicyStartsLocalReadiness(previous, local)) {
           agent.readiness?.start()
         }
 
-        agent.localTurns?.kick()
       } else if (previous !== false && (!executionPolicyLocalAuthority(agent) || !agent.invocation)) {
         void quiesceForExecutionPolicy(agent).catch(() =>
           console.warn('[Matrix] execution policy: local writers not stopped')
@@ -4181,7 +3962,6 @@ function scheduleExecutionPolicyReconcile(): void {
       }
     }
 
-    scheduleContinuousListening()
     publish(state)
   })
 }
@@ -4221,13 +4001,6 @@ function applyAnswering(roster: MatrixAgentDefinitionRecord[]): void {
     executionPolicyRuntimeRestarts.delete(principal)
 
     const agentRuntime = allAgents().find(each => cloudPrincipal(each) === principal)
-    const listening = agentRuntime ? executionPolicyListening.get(agentRuntime) : undefined
-    listening?.opening?.abort()
-
-    // Back to a plain local agent (the off switch, or a move home): its jobs are no longer held.
-    if (agentRuntime) {
-      reconcileJobsHold(agentRuntime)
-    }
 
     // The off switch deletes the saved policy, and revisions restart at 0 for the default one. The
     // cache never accepts a read that regresses a revision, so it forgets this agent's history and
@@ -4237,13 +4010,7 @@ function applyAnswering(roster: MatrixAgentDefinitionRecord[]): void {
       void executionPolicies.refresh(principal, true)
     }
 
-    if (listening?.retry) {
-      clearTimeout(listening.retry)
-    }
-
     if (agentRuntime) {
-      executionPolicyListening.delete(agentRuntime)
-      agentRuntime.listener.drainAndStop('cancelled')
       void hosts.get(agentRuntime.role)?.queue.command({ kind: 'watchInvocations', watch: null }).catch(() => {})
     }
   }
@@ -4252,31 +4019,15 @@ function applyAnswering(roster: MatrixAgentDefinitionRecord[]): void {
     cloudAgents.add(principal)
     const agentRuntime = allAgents().find(each => cloudPrincipal(each) === principal)
 
-    // Its running backend may keep a ticker from before: held until this Mac answers for it.
-    if (agentRuntime) {
-      reconcileJobsHold(agentRuntime)
-    }
-
     const local = cloudAgentRunsLocally(agentRuntime)
     executionPolicyLocalStates.set(principal, local)
 
     if (agentRuntime && !local) {
       void quiesceForCloud(agentRuntime).catch(() => console.warn('[Matrix] cloud agent: local writers not stopped'))
     } else if (agentRuntime) {
-      agentRuntime.listener.drainAndStop('cancelled')
       void hosts.get(agentRuntime.role)?.queue.command({ kind: 'watchInvocations', watch: null }).catch(() => {})
 
-      if (agentRuntime.executor || agentRuntime.starting) {
-        executionPolicyRuntimeRestarts.add(principal)
-        agentRuntime.cronListening?.()
-        agentRuntime.cronListening = undefined
-        agentRuntime.checkInListening?.()
-        agentRuntime.checkInListening = undefined
 
-        if (agentRuntime === defaultAgent) {
-          checkInGateway = undefined
-        }
-      }
 
       agentRuntime.readiness?.recheck()
     }
@@ -4297,19 +4048,17 @@ function applyAnswering(roster: MatrixAgentDefinitionRecord[]): void {
         s1Reads.invalidate()
         executionPolicies?.refreshAll()
         scheduleExecutionPolicyReconcile()
-        scheduleContinuousListening()
       })
       .catch(() => console.warn('[Device] device service not started'))
   }
 
-  scheduleContinuousListening()
 }
 
 /** A cloud question's origin assertion while this Mac is already enrolled for the device service.
  * A Mac that is not enrolled sends the question without one: sign-in must not ask for Touch ID,
  * and a Mac action that needs the device service asks when it is actually requested. */
 async function cloudOrigin(
-  command: ReturnType<typeof matrixTurnQuestion>,
+  command: Extract<MatrixSdkCommand, { kind: 'sendTurn' }>,
   agentRuntime: MatrixAgentRuntime
 ): Promise<MatrixOriginAssertion | undefined> {
   const agentUserId = agentRuntime.userId
@@ -4408,12 +4157,12 @@ function moveAgentToCloud(agentRuntime: MatrixAgentRuntime): Promise<MigrationOu
       writers: () => ({
         executor: enrollmentOf(agentRuntime).state === 'ready',
         cron: runsJobsHere(),
-        lease: Boolean(agentRuntime.lease && agentRuntime.lease.current.state !== 'stopped'),
-        listening: Boolean(agentRuntime.continuous?.enabled) || agentRuntime.listener.snapshot()?.state === 'listening',
+        lease: false,
+        listening: false,
         gateways: []
       }),
       quiesce: async () => {
-        continuousRoom = agentRuntime.continuous?.enabled ? agentRuntime.continuous.roomId : undefined
+  
         movingAgents.add(principal)
         await quiesceForCloud(agentRuntime)
         await requireConversationSnapshot(conversations.get(agentRuntime)?.activity, () =>
@@ -4427,21 +4176,10 @@ function moveAgentToCloud(agentRuntime: MatrixAgentRuntime): Promise<MigrationOu
         }
 
         movingAgents.delete(principal)
-        const binding = continuousRoom ? continuousBinding(continuousRoom, agentRuntime) : undefined
 
-        // Continuous listening comes back as the owner left it (the quiesce turned it off).
-        if (continuousRoom && binding && !agentRuntime.closed) {
-          try {
-            agentRuntime.continuous?.enable(binding, continuousRoom)
-          } catch {
-            console.warn('[Matrix] cloud move: continuous listening not restored')
-          }
-        }
-
-        // Its host, lease and turns come back through the gate (setUpAgent restarts the host). A
+        // Its host comes back through the gate (setUpAgent restarts the host). A
         // recheck of a ready agent only runs the watch, so the gate is started again.
         agentRuntime.readiness?.start()
-        agentRuntime.localTurns?.kick()
         publish(state)
       },
       hermesHome: () => {
@@ -4496,11 +4234,9 @@ function moveAgentToCloud(agentRuntime: MatrixAgentRuntime): Promise<MigrationOu
         return response === 0
       },
       switchToCloud: async signal => {
-        await switchAnsweringToCloud({
-          savedPolicy: agentHasSavedExecutionPolicy(principal),
-          switchAnswering: () =>
-            setAgentAnswering(s1Call, { agentPrincipal: principal, mode: 'cloud', expectedMode: 'local' }, signal)
-        })
+        if (!agentHasSavedExecutionPolicy(principal)) {
+          await setAgentAnswering(s1Call, { agentPrincipal: principal, mode: 'cloud', expectedMode: 'local' }, signal)
+        }
 
         // Signed out meanwhile: the next sign-in reads it from the roster.
         if (generation !== moveGeneration) {
@@ -4758,14 +4494,6 @@ async function cloudAgentRequest(request: {
 
     if (closing || !scope || current?.accountKey !== scope.accountKey || current.generation !== scope.generation) {
       throw new Error('matrix_not_ready')
-    }
-
-    if (
-      request.action === 'stopTurn' &&
-      typeof request.eventId === 'string' &&
-      (outcome.state === 'stopped' || outcome.state === 'completed')
-    ) {
-      agent.localTurns?.settleCloudTurn(roomId, request.eventId)
     }
 
     return outcome
@@ -5690,8 +5418,7 @@ async function refreshSubscriptionAgents(force = false): Promise<void> {
         (each.operation ||
           each.invocation ||
           each.setup ||
-          each.holdsSignIn ||
-          each.localTurns?.executionPending ||
+
           each.lock.holder ||
           each.lock.waiting))
     ) {
@@ -5786,10 +5513,6 @@ function subscriptionKey(value: unknown): string {
  * agent's turns and the account-wide operations, never another agent's turns. */
 function holdOperation(agentRuntime: MatrixAgentRuntime, held: boolean) {
   agentRuntime.operation = held
-
-  if (!held) {
-    scheduleContinuousListening()
-  }
 }
 
 /** Native dialogs on the window, one at a time across agents. */
@@ -5821,7 +5544,7 @@ function isolationBusy(): boolean {
     isolationPolicy?.changing ||
     state.security?.recovery === 'working' ||
     (verification && verification !== 'done' && verification !== 'cancelled') ||
-    allAgents().some(each => each.invocation || each.localTurns?.executionPending)
+    allAgents().some(each => each.invocation)
   )
 }
 
@@ -5837,7 +5560,7 @@ function updateRestartRefusal(): string | null {
     accountWrite: Boolean((operation && !appOperation) || profileSelection || lifecycle?.busy || domainOperation),
     securityWrite: Boolean(securityQueue.pending || isolationPolicy?.changing || state.security?.recovery === 'working'),
     agents: allAgents().map(each => ({
-      invocation: each.invocation, operation: each.operation, executionPending: each.localTurns?.executionPending
+      invocation: each.invocation, operation: each.operation, executionPending: false
     })),
     verification: state.security?.verification?.state
   })
@@ -6090,6 +5813,7 @@ function mergeHumanNonReadySnapshot(
 ): MatrixSnapshot {
   const humanSnapshot = matrixHumanSnapshot(incoming, hostIdentity)
   const sameIdentity = current.identity?.userId === hostIdentity.userId
+
   const signOut =
     incoming.error === 'matrix_signed_out' ||
     incoming.error === 'matrix_sign_out_pending' ||
@@ -6122,6 +5846,7 @@ function mergeHumanNonReadySnapshot(
   const explicitNonRoomDestination = Boolean(humanSnapshot.destination && humanSnapshot.destination.kind !== 'room')
   const survivingCurrentRooms = current.rooms.filter(room => !departed.has(room.id))
   const currentRoomSurvives = Boolean(current.roomId && !departed.has(current.roomId))
+
   const survivingCurrentMessages = currentRoomSurvives
     ? current.messages.filter(message => {
         if (redactedSet.has(message.id)) {
@@ -6140,6 +5865,7 @@ function mergeHumanNonReadySnapshot(
         return true
       })
     : []
+
   const hasGoodState =
     survivingCurrentRooms.length > 0 || currentRoomSurvives || survivingCurrentMessages.length > 0
 
@@ -6194,6 +5920,7 @@ function mergeHumanNonReadySnapshot(
     // or non-room destination, trust the SDK's own `roomId` and `messages`.
     const initialBootstrapCarry =
       !current.cacheOnly && !explicitNonRoomDestination && humanSnapshot.roomId === null && currentRoomSurvives
+
     const preservedRoomId = initialBootstrapCarry ? current.roomId : humanSnapshot.roomId
     const preservedMessages = initialBootstrapCarry ? survivingCurrentMessages : humanSnapshot.messages
     const preservedMembers = initialBootstrapCarry ? current.members : humanSnapshot.members
@@ -6269,6 +5996,7 @@ function mergeHumanNonReadySnapshot(
   }
 
   const carryDisconnectedMessages = !explicitNonRoomDestination && humanSnapshot.roomId === null && currentRoomSurvives
+
   const preservedRoomId = explicitNonRoomDestination
     ? null
     : (humanSnapshot.roomId ?? (currentRoomSurvives ? current.roomId : null))
@@ -6300,6 +6028,7 @@ function cachedRosterView(snapshot: MatrixSnapshot, domainRevoked = false): Matr
 
   return rosterSnapshotCache?.view(snapshot, { revoked: domainRevoked })
 }
+
 let protectedFolderDeniedOwner: string | undefined
 
 function noteProtectedFolderDenied(): void {
@@ -6638,41 +6367,31 @@ async function retireLegacyAppCopyAfterOfficialAnswer(
 /** The primary assistant's one first-learning run (first-run.ts), on its current local/cloud home. */
 let firstRunProgress: MatrixFirstLearningProgress = {}
 
+function firstLearningRoom(preferred?: string): string | undefined {
+  const human = account?.identity()
+  const primary = productAgent()
+
+  if (!human || !primary?.userId || primary.closed || closing) {
+    return undefined
+  }
+
+  // Its own private chats with the person, never one with a linked document.
+  const usable = state.rooms.filter(
+    room =>
+      usableAgentRoom(room) &&
+      agentOfRoom(room.id, state.rooms, human.userId) === primary &&
+      !documents?.describe({ userId: human.userId, roomId: room.id })
+  )
+
+  const main = resolveProjectedConversation(state.rooms, human.userId, primary.userId).main
+
+  return firstRunConversationRoom(usable, main, preferred)?.id
+}
+
 const firstRun = new MatrixFirstRun({
-  room: preferred => {
-    const human = account?.identity()
-    const primary = productAgent()
-
-    if (
-      !human ||
-      !primary ||
-      primary.closed ||
-      !primary.localTurns ||
-      closing
-    ) {
-      return undefined
-    }
-
-    // Its own private chats with the person, never one with a linked document.
-    const usable = state.rooms.filter(
-      room =>
-        usableAgentRoom(room) &&
-        agentOfRoom(room.id, state.rooms, human.userId) === primary &&
-        !documents?.describe({ userId: human.userId, roomId: room.id })
-    )
-
-    const main = resolveProjectedConversation(state.rooms, human.userId, enrollmentOf(primary).identity?.userId).main
-
-    return firstRunConversationRoom(usable, main, preferred)?.id
-  },
-  acceptHidden: (roomId, text, context) => {
-    const primary = productAgent()
-
-    if (!primary?.localTurns) {
-      throw new Error('matrix_not_ready')
-    }
-
-    primary.localTurns.accept(roomId, text, undefined, context, 'first_learning')
+  room: firstLearningRoom,
+  acceptHidden: () => {
+    throw new Error('matrix_not_ready')
   },
   folders: () => matrixFolderAccess().awareness(),
   claim: async locale => {
@@ -6691,17 +6410,8 @@ const firstRun = new MatrixFirstRun({
       scope: () => account.appScope(),
       authority: () => authority,
       owner: () => hosts.get('human'),
-      local: () => {
-        const primary = productAgent()
-        const enrolled = primary ? enrollmentOf(primary).identity : undefined
-
-        return Boolean(
-          primary === defaultAgent &&
-            !isCloudAgent(primary) &&
-            enrolled &&
-            primary.lease?.held(enrolled.executorId)
-        )
-      },
+      // Keep the durable platform occurrence. This Mac no longer owns an answering lease.
+      local: () => false,
       eligible: () => Boolean(
         !closing &&
           state.state === 'ready' &&
@@ -6768,88 +6478,6 @@ function webPreviewScope(snapshot: MatrixSnapshot): string {
     : ''
 }
 
-function webPreviewReceiver(agentRuntime: MatrixAgentRuntime, roomId: string, abort: AbortController) {
-  const human = account.identity()
-  const humanHost = hosts.get('human')
-  const agentHost = hosts.get(agentRuntime.role)
-
-  return (target: MatrixWebPreviewTarget) => {
-    if (
-      !human ||
-      !humanHost ||
-      !agentHost ||
-      closing ||
-      abort.signal.aborted ||
-      agentRuntime.invocation?.abort !== abort ||
-      state.roomId !== roomId ||
-      state.state !== 'ready' ||
-      hosts.get('human') !== humanHost ||
-      hosts.get(agentRuntime.role) !== agentHost
-    ) {
-      return
-    }
-
-    const connection = agentRuntime.executor?.connected
-
-    if (!connection) {
-      return
-    }
-
-    webPreviews.receive(
-      webPreviewScope(state),
-      target,
-      () =>
-        !closing &&
-        !abort.signal.aborted &&
-        account.identity()?.userId === human.userId &&
-        account.identity()?.deviceId === human.deviceId &&
-        hosts.get('human') === humanHost &&
-        hosts.get(agentRuntime.role) === agentHost &&
-        agentRuntime.executor?.connected === connection
-    )
-    publish(state)
-  }
-}
-
-function terminalReceiver(agentRuntime: MatrixAgentRuntime, roomId: string) {
-  const human = account.identity()
-  const humanHost = hosts.get('human')
-  const agentHost = hosts.get(agentRuntime.role)
-  const scope = human ? `${human.userId}\0${human.deviceId}\0${roomId}` : ''
-  let connection: MatrixHermesConnection | undefined
-
-  const alive = () => {
-    connection ??= agentRuntime.executor?.connected
-
-    return Boolean(
-      human &&
-      humanHost &&
-      agentHost &&
-      connection &&
-      !closing &&
-      account.identity()?.userId === human.userId &&
-      account.identity()?.deviceId === human.deviceId &&
-      hosts.get('human') === humanHost &&
-      hosts.get(agentRuntime.role) === agentHost &&
-      state.rooms.some(room => room.id === roomId && usableAgentRoom(room)) &&
-      agentRuntime.executor?.connected === connection
-    )
-  }
-
-  return {
-    receive: (event: MatrixHermesTerminalEvent) => {
-      if (!alive()) {
-        return false
-      }
-
-      terminals.receive(scope, event, alive)
-
-      return true
-    },
-    read: (options: TerminalReadOptions, signal: AbortSignal) =>
-      terminals.readPane(scope, options, () => alive() && webPreviewScope(state) === scope, signal)
-  }
-}
 
 const privateCosNotificationAuthority = new MatrixCompanyPrivateCosNotificationAuthority()
 
@@ -6937,72 +6565,6 @@ const appMenu = createMatrixAppMenu({
   }
 })
 
-/**
- * A Mac that cannot finish an agent's turns hands its answering over (lease-handover.ts): two
- * unanswered turns in a row and it releases that agent's lease and sits out three minutes, so
- * another awake Mac (or the cloud) takes the agent over; then it competes again. Per agent.
- */
-const leaseHandover = new MatrixLeaseHandover<MatrixAgentRuntime>({
-  // The lease reconcile releases a held-off agent, but keeps a lease a message typed here or the
-  // owner's group message waiting on this Mac needs (the turn lock is FIFO and global).
-  release: agentRuntime => reconcileLease(agentRuntime),
-  resume: () => {
-    scheduleContinuousListening()
-    publish(state)
-  },
-  label: agentRuntime => agentRuntime.principal?.slice(0, 8) ?? 'default',
-  log: line => console.warn(line)
-})
-
-/** An agent's server-path room watch: its own turns, its own host. Each turn that ends without
- * an answer reaches the lease handover through the listener's `onTrouble` (020 shared contract). */
-function createListener(agentRuntime: MatrixAgentRuntime): MatrixHermesListener {
-  const listener = new MatrixHermesListener(
-    (hint, watch, signal, line) => runHermes(hint, undefined, watch, signal, agentRuntime, undefined, line),
-    () => {
-      agentRuntime.continuous?.listenerChanged()
-
-      if (listener.snapshot()?.state === 'stopped') {
-        void hosts
-          .get(agentRuntime.role)
-          ?.queue.command({ kind: 'watchInvocations', watch: null })
-          .catch(() => {})
-      }
-
-      scheduleExecutionPolicyReconcile()
-      scheduleContinuousListening()
-      publish(state)
-    },
-    {
-      onTrouble: event => {
-        try {
-          if (leaseHandover.trouble(agentRuntime, event)) {
-            publish(state)
-          }
-        } catch {
-          // Never into the listener's thread; the next reconcile looks again.
-        }
-      }
-    }
-  )
-
-  return listener
-}
-
-defaultAgent.listener = createListener(defaultAgent)
-
-function stopListening(
-  reason: 'cancelled' | 'unavailable' | 'expired' = 'cancelled',
-  agentRuntime: MatrixAgentRuntime = defaultAgent
-) {
-  agentRuntime.listeningConsent?.abort()
-
-  if (agentRuntime.continuous?.enabled) {
-    agentRuntime.continuous.pause(reason === 'expired' ? 'renewing' : reason === 'unavailable' ? 'offline' : 'busy')
-  } else {
-    agentRuntime.listener.stop(reason)
-  }
-}
 
 interface MatrixKeepAwakePreference {
   on: boolean
@@ -7158,7 +6720,6 @@ function registerAtumKeepAwake(): void {
     atumKeepAwake.setEnabled(enabled)
     // The row off takes this Mac out of every chain; on puts it back (FC D3, power-save.ts).
     scheduleExecutionPolicyReconcile()
-    scheduleContinuousListening()
 
     return keepAwakePreference.on
   })
@@ -7167,696 +6728,13 @@ function registerAtumKeepAwake(): void {
   powerMonitor.on('on-battery', () => {
     atumKeepAwake.setOnBattery(true)
     scheduleExecutionPolicyReconcile()
-    scheduleContinuousListening()
   })
   powerMonitor.on('on-ac', () => {
     atumKeepAwake.setOnBattery(false)
     scheduleExecutionPolicyReconcile()
-    scheduleContinuousListening()
   })
 }
 
-/** armHermesWatch's failure line (0.20.1): a refusal retries for as long as the lease is held. */
-const listeningArmLog = new MatrixWindowedLog(line => console.warn(line))
-
-let continuousScheduled = false
-
-function continuousBinding(roomId: string, agent: MatrixAgentRuntime): string | undefined {
-  const human = state.identity
-  const identity = enrollmentOf(agent).identity
-
-  if (!human || !identity) {
-    return undefined
-  }
-
-  return createHash('sha256')
-    .update(
-      JSON.stringify([
-        identity.issuer,
-        identity.principal,
-        identity.agentPrincipal,
-        identity.executorId,
-        human.userId,
-        human.deviceId,
-        roomId
-      ])
-    )
-    .digest('hex')
-}
-
-interface MatrixExecutionPolicyListening {
-  opening?: AbortController
-  retry?: ReturnType<typeof setTimeout>
-  roomId?: string
-}
-
-const executionPolicyListening = new Map<MatrixAgentRuntime, MatrixExecutionPolicyListening>()
-
-/** How long a Mac that has just taken a cloud agent's term may spend reading the cloud home before
- * it answers anyway, saying so (cloud-home-read.ts). A failover must not wait on a slow read. */
-const CLOUD_HOME_READ_MS = 20_000
-
-interface CloudHomeTakeover {
-  /** The term this read is for: a new term reads again. */
-  token: string
-  abort: AbortController
-  result?: CloudHomeSync
-}
-
-const cloudHomeTakeovers = new Map<MatrixAgentRuntime, CloudHomeTakeover>()
-
-/** Preserve user-visible identity, state and recovery behavior across connection changes. */
-function cloudHomeGate(agent: MatrixAgentRuntime, token: string): 'pending' | 'settled' {
-  const principal = cloudPrincipal(agent)
-  const view = principal ? executionPolicies?.snapshot(principal) : undefined
-
-  if (!cloudHomeReader || !principal || !cloudHomeReadApplies(view)) {
-    return 'settled'
-  }
-
-  const existing = cloudHomeTakeovers.get(agent)
-
-  if (existing?.token === token) {
-    return existing.result ? 'settled' : 'pending'
-  }
-
-  existing?.abort.abort()
-  const takeover: CloudHomeTakeover = { token, abort: new AbortController() }
-  cloudHomeTakeovers.set(agent, takeover)
-  void runCloudHomeRead(agent, principal, takeover)
-
-  return 'pending'
-}
-
-async function runCloudHomeRead(
-  agent: MatrixAgentRuntime,
-  principal: string,
-  takeover: CloudHomeTakeover
-): Promise<void> {
-  const signal = AbortSignal.any([takeover.abort.signal, AbortSignal.timeout(CLOUD_HOME_READ_MS)])
-  let result: CloudHomeSync = { state: 'unavailable' }
-
-  try {
-    const identity = enrollmentOf(agent).identity
-
-    // No live cloud enrollment: the agent has no cloud home, so there is nothing to read.
-    if (!(await cloudEnrollments?.current(principal, signal))) {
-      result = { state: 'none' }
-    } else if (identity && runtime && cloudHomeReader) {
-      result = await cloudHomeReader.sync({
-        agentPrincipal: principal,
-        home: agentHermesHome(agent, { principal: identity.principal, executorId: identity.executorId }, runtime),
-        signal
-      })
-    }
-  } catch {
-    result = { state: 'unavailable' }
-  }
-
-  if (cloudHomeTakeovers.get(agent) !== takeover || takeover.abort.signal.aborted) {
-    return
-  }
-
-  takeover.result = result
-  console.warn(
-    `[Matrix] cloud home read agent=${principal.slice(0, 8)} state=${result.state}` +
-      (result.state === 'fresh'
-        ? ` generation=${result.generation} files=${result.files} changed=${result.changed} skipped=${result.skipped}` +
-          // Paths only, never content; a long list is cut.
-          ` kept=${result.kept.length}${result.kept.length ? `[${result.kept.slice(0, 20).join(',')}${result.kept.length > 20 ? ',…' : ''}]` : ''}`
-        : '')
-  )
-  scheduleContinuousListening()
-  publish(state)
-}
-
-/** The Mac that answers for a cloud agent says what happened to its memory (cloud-home-read.ts). */
-function cloudHomeAgentMemoryNote(agent: MatrixAgentRuntime): 'local_saved' | 'without_recent' | undefined {
-  return cloudHomeMemoryNote(cloudHomeTakeovers.get(agent)?.result)
-}
-
-/** H-F's own-chat watch is in memory only. It neither reads nor writes the person's persistent
- * keep-listening preference; the saved execution policy and exact lease are its authority. */
-function reconcileExecutionPolicyListening(agent: MatrixAgentRuntime): void {
-  const principal = cloudPrincipal(agent)
-  const view = principal ? executionPolicies?.snapshot(principal) : undefined
-  const presence = deviceIdentity?.presence()
-  const deviceServiceId = presence?.state === 'enrolled' ? presence.deviceServiceId : undefined
-  const enrollment = enrollmentOf(agent)
-  const identity = enrollment.state === 'ready' ? enrollment.identity : undefined
-  const held = identity ? agent.lease?.held(identity.executorId) : null
-  const roomId = assistantHomeRoom(agent)
-  const listeningState = executionPolicyListening.get(agent) ?? {}
-  const listening = agent.listener.snapshot()
-  executionPolicyListening.set(agent, listeningState)
-
-  const runtimeReady = Boolean(
-    isCloudAgent(agent) &&
-      roomId &&
-      !agent.operation &&
-      !agent.starting &&
-      agent.executor?.connected &&
-      agent.readiness?.current.phase === 'ready' &&
-      hosts.get(agent.role)?.ready === true
-  )
-
-  const action = matrixExecutionPolicyListeningAction(
-    view,
-    deviceServiceId,
-    agent.lease?.current.state,
-    Boolean(held?.leaseToken),
-    runtimeReady,
-    macPowerEligible()
-  )
-
-  // A watch already armed keeps listening through a reconnecting sync; a new one waits until the
-  // hosts are live again (host-health.ts). The change back reconciles at once.
-  if (action === 'arm' && listening?.state !== 'listening' && !hostsTakeNewClaims(agent)) {
-    return
-  }
-
-  // The term was just taken: read the cloud home before the first reply (bounded, then it answers
-  // and says so). Losing the term forgets the read, so the next term reads again.
-  if (action === 'arm' && listening?.state !== 'listening' && held?.leaseToken) {
-    if (cloudHomeGate(agent, held.leaseToken) === 'pending') {
-      return
-    }
-  } else if (!held?.leaseToken) {
-    cloudHomeTakeovers.get(agent)?.abort.abort()
-    cloudHomeTakeovers.delete(agent)
-  }
-
-  if (action !== 'arm' || !roomId) {
-    listeningState.opening?.abort()
-    listeningState.opening = undefined
-
-    if (listeningState.retry) {
-      clearTimeout(listeningState.retry)
-      listeningState.retry = undefined
-    }
-
-    const hadWatch = Boolean(
-      listeningState.opening || listeningState.retry || listeningState.roomId || listening?.state === 'listening'
-    )
-
-    if (action === 'drain') {
-      agent.listener.drainAndStop('cancelled')
-    } else {
-      agent.listener.stop('cancelled')
-    }
-
-    if (hadWatch) {
-      void hosts.get(agent.role)?.queue.command({ kind: 'watchInvocations', watch: null }).catch(() => {})
-    }
-
-    listeningState.roomId = undefined
-
-    return
-  }
-
-  if (listening?.state === 'listening' && listening.roomId === roomId) {
-    listeningState.roomId = roomId
-
-    return
-  }
-
-  if (listeningState.opening || listeningState.retry) {
-    return
-  }
-
-  const abort = new AbortController()
-  listeningState.opening = abort
-  listeningState.roomId = roomId
-  void armHermesWatch(agent, roomId, abort.signal, { policy: true })
-    .then(() => leaseHandover.armed(agent))
-    .catch(error => {
-      if (!abort.signal.aborted && isCloudAgent(agent) && executionPolicyLocal(agent) === 'enabled') {
-        if (!matrixListeningRefusedEverywhere(error) && leaseHandover.recovering(agent, 'unavailable')) {
-          publish(state)
-        }
-
-        listeningState.retry = setTimeout(() => {
-          listeningState.retry = undefined
-          scheduleContinuousListening()
-        }, 10_000)
-        listeningState.retry.unref?.()
-      }
-    })
-    .finally(() => {
-      if (listeningState.opening === abort) {
-        listeningState.opening = undefined
-      }
-
-      scheduleContinuousListening()
-    })
-}
-
-/** New claims (a watch armed, a lease started) need this agent's host and the person's both live;
- * either one's sync reconnecting holds them back, never what is already running (host-health.ts). */
-function hostsTakeNewClaims(agent: MatrixAgentRuntime): boolean {
-  return matrixHostsTakeNewClaims([hosts.get(agent.role), { ready: true, degraded: hosts.get('human')?.degraded }])
-}
-
-function createContinuousListening(agent: MatrixAgentRuntime): MatrixContinuousListening {
-  return new MatrixContinuousListening({
-    automatic: true,
-    store: agent.store,
-    listener: () => agent.listener.snapshot(),
-    changed: () => {
-      reconcileLease(agent)
-      scheduleExecutionPolicyReconcile()
-      publish(state)
-    },
-    stop: () => {
-      agent.listeningConsent?.abort()
-      agent.listener.stop()
-      void hosts
-        .get(agent.role)
-        ?.queue.command({ kind: 'watchInvocations', watch: null })
-        .catch(() => {})
-    },
-    // A watch already armed keeps listening through a reconnecting sync; a new one waits for it.
-    holdArm: () => !hostsTakeNewClaims(agent),
-    context: preference => {
-      // The agent's home is moving, or is elsewhere: nothing new is armed. A watch still listening is
-      // left to end on its own (the drain lets the turn it admitted finish), so a turn is never cut.
-      const homePrincipal = cloudPrincipal(agent)
-
-      if (homePrincipal && agentHome?.isHeld(homePrincipal)) {
-        return agent.listener.snapshot()?.state === 'listening'
-          ? { state: 'ready' }
-          : { state: 'waiting', reason: 'unavailable' }
-      }
-
-      // Human readiness belongs to state.state; host.ready is populated only
-      // for agent/app SDK hosts. Requiring it on human would pause forever.
-      if (closing || agent.closed || !state.identity || !matrixHumanSdkReady(state.state, hosts.get('human'))) {
-        return { state: 'waiting', reason: 'offline' }
-      }
-
-      const binding = continuousBinding(preference.roomId, agent)
-
-      if (binding && binding !== preference.binding) {
-        return { state: 'foreign' }
-      }
-
-      const enrollment = enrollmentOf(agent)
-
-      if (!matrixEnrollmentAuthority(enrollment).ok) {
-        return { state: 'waiting', reason: 'unavailable' }
-      }
-
-      if (enrollment.state !== 'ready' || !enrollment.identity || !hosts.get(agent.role)?.ready) {
-        return { state: 'waiting', reason: 'renewing' }
-      }
-
-      const room = state.rooms.find(item => item.id === preference.roomId)
-
-      if (!room || !isAssistantRoom(room, state.identity.userId, enrollment.identity.userId)) {
-        return { state: 'foreign' }
-      }
-
-      if (documents.describe({ userId: state.identity.userId, roomId: preference.roomId })) {
-        return { state: 'waiting', reason: 'document' }
-      }
-
-      if (!agent.lease?.held(enrollment.identity.executorId)) {
-        // Handing the agent over (lease-handover.ts) is another device answering, too.
-        return {
-          state: 'waiting',
-          reason:
-            agent.lease?.current.state === 'elsewhere' || !leaseHandover.competes(agent)
-              ? 'lease_elsewhere'
-              : 'unavailable'
-        }
-      }
-
-      if (
-        operation ||
-        domainOperation ||
-        agent.operation ||
-        agent.readiness?.current.phase !== 'ready' ||
-        (agent.invocation && agent.listener.snapshot()?.state !== 'listening')
-      ) {
-        return { state: 'waiting', reason: 'busy' }
-      }
-
-      return { state: 'ready' }
-    },
-    arm: (preference, signal) =>
-      armHermesWatch(agent, preference.roomId, signal, { preference }).catch((error: unknown) => {
-        // The room is no longer the agent's main conversation (0.20.1: a move here, on another
-        // Mac, or the reconcile restoring a main): listening moves to the main the server read
-        // named. Re-pointing before this failure lands means it is not counted as one.
-        if (error instanceof EarlierConversationError) {
-          try {
-            followConversationMain(agent, error.main)
-          } catch {
-            // The next schedule looks again.
-          }
-        }
-
-        throw error
-      }),
-    // Every Mac meets this refusal the same (the rooms name no main, until the reconcile restores
-    // one): retried, but handing the agent to another Mac would not help. A refusal that names a
-    // main this Mac could not follow still counts (listening-room.ts).
-    refused: matrixListeningRefusedEverywhere,
-    // A Mac stuck re-arming (an incomplete catch-up, an unexplained arm failure) answers nothing
-    // while it holds the lease: two retries in a row and it hands the agent over, too.
-    recovering: reason => {
-      if (leaseHandover.recovering(agent, reason)) {
-        publish(state)
-      }
-    },
-    armed: () => leaseHandover.armed(agent)
-  })
-}
-
-function scheduleContinuousListening() {
-  if (continuousScheduled || closing) {
-    return
-  }
-
-  continuousScheduled = true
-  setImmediate(() => {
-    continuousScheduled = false
-
-    if (closing) {
-      return
-    }
-
-    const connection = deviceIdentity?.connection() ?? null
-
-    if (connection !== keepAwakeConnection) {
-      stopWatchingKeepAwakeConnection?.()
-      keepAwakeConnection = connection
-      stopWatchingKeepAwakeConnection = connection?.onState((next, reason) => {
-        scheduleContinuousListening()
-
-        // The Repair band reads needsRepair(); republish when it can change.
-        if (reason === 'authentication' || next === 'status_exchanged') { publish(state) }
-      })
-    }
-
-    for (const each of allAgents()) {
-      try {
-        // Existing watches and admitted turns belong to the account, not its replaced human SDK.
-        if (ownerRepairPreservesWork()) {
-          reconcileLease(each)
-
-          continue
-        }
-
-        if (isCloudAgent(each)) {
-          reconcileExecutionPolicyListening(each)
-        } else {
-          followConversationMain(each)
-          adoptDefaultContinuousListening(each)
-          each.continuous?.reconcile()
-        }
-
-        reconcileLease(each)
-      } catch {
-        console.warn('[Matrix] listening state unavailable')
-      }
-    }
-
-    atumKeepAwake.setReason(
-      'listening',
-      allAgents().some(
-        each =>
-          each.continuous?.enabled &&
-          each.listener.snapshot()?.state === 'listening' &&
-          each.lease?.current.state === 'held'
-      )
-    )
-    atumKeepAwake.setReason('cloud_device', cloudAgents.size > 0 && deviceIdentity?.presence().state === 'enrolled')
-  })
-}
-
-/** The room each agent's default keep listening was last turned on for, this session: a
- * default that did not hold (its chat turned out not to be the agent's) is not retried. */
-const continuousDefaults = new WeakMap<MatrixAgentRuntime, string>()
-
-/** Preserve user-visible identity, state and recovery behavior across connection changes. */
-function adoptDefaultContinuousListening(agent: MatrixAgentRuntime) {
-  const human = state.identity
-  const enrolled = enrollmentOf(agent)
-  // The agent's home as the rooms mark it now (its main conversation), not the room its Hermes
-  // was started with (`agent.homeRoom`), which a move made since may have turned Earlier.
-  const roomId = assistantHomeRoom(agent)
-
-  if (
-    !agent.continuous?.awaitsDefault ||
-    agent.closed ||
-    !human ||
-    !roomId ||
-    enrolled.state !== 'ready' ||
-    !enrolled.identity ||
-    continuousDefaults.get(agent) === roomId ||
-    isCloudAgent(agent) ||
-    isMovingAgent(agent) ||
-    answersFromHome(agent)
-  ) {
-    return
-  }
-
-  const room = state.rooms.find(item => item.id === roomId && item.membership === 'join')
-  const binding = continuousBinding(roomId, agent)
-
-  if (!room || !binding || !isAssistantRoom(room, human.userId, enrolled.identity.userId)) {
-    return
-  }
-
-  continuousDefaults.set(agent, roomId)
-  agent.continuous.enable(binding, roomId)
-}
-
-/**
- * Keep listening follows the agent's main conversation (0.20.1). However the main moved (this
- * Mac's move, another Mac's, the reconcile restoring a main after two moves crossed, a cloud move
- * putting back the room it took), listening left in what is now an earlier conversation would
- * answer nothing: every turn there is refused. Checked on every listening schedule, so no path
- * that moves the main has to remember it; `named` is the main a refused arm's server read named.
- * True when it moved listening.
- */
-function followConversationMain(agent: MatrixAgentRuntime, named?: string): boolean {
-  const roomId = agent.continuous?.roomId
-  const human = state.identity
-  const agentId = enrollmentOf(agent).identity?.userId
-
-  if (!AGENT_ONE_CONVERSATION || !roomId || !human || !agentId || agent.closed) {
-    return false
-  }
-
-  const main = matrixListeningFollow({
-    rooms: state.rooms,
-    ownerId: human.userId,
-    agentId,
-    roomId,
-    named,
-    pending: pendingConversationHome(agent)
-  })
-
-  const binding = main ? continuousBinding(main, agent) : undefined
-
-  if (!main || !binding || !agent.continuous) {
-    return false
-  }
-
-  agent.continuous.enable(binding, main)
-  console.warn(
-    `[Matrix] listening follows main agent=${agent.principal?.slice(0, 8) ?? 'default'} from=${named ? 'refusal' : 'markers'}`
-  )
-
-  return true
-}
-
-/** A preference write failure cannot prevent authority revocation/turn cleanup. */
-function forgetContinuousListening(agent: MatrixAgentRuntime) {
-  try {
-    agent.continuous?.disable()
-  } catch {
-    console.warn('[Matrix] continuous preference cleanup failed; local listening stopped')
-  }
-}
-
-/** How long a temporary (not continuous) watch lasts, within its credential's lifetime. */
-const TEMPORARY_WATCH_MS = 15 * 60_000
-
-/** Prepare before SDK acknowledgement, admit only after rechecking the same
- * native account/room/host generation. Both temporary and persistent modes use it. */
-async function armHermesWatch(
-  agent: MatrixAgentRuntime,
-  roomId: string,
-  signal: AbortSignal,
-  options: { preference?: ContinuousListeningPreference; policy?: true } = {}
-): Promise<void> {
-  const { policy, preference } = options
-  const enrolled = enrollmentOf(agent)
-  const human = state.identity
-  const agentHost = hosts.get(agent.role)
-  const humanHost = hosts.get('human')
-
-  if (
-    !matrixHumanSdkReady(state.state, humanHost) ||
-    !human ||
-    !agentHost?.ready ||
-    enrolled.state !== 'ready' ||
-    !enrolled.identity
-  ) {
-    throw new Error('matrix_agent_unavailable')
-  }
-
-  // Where an arm stopped, for its log line: until 0.20.1 an arm failure was never written down,
-  // so a Mac that kept handing its agent over showed no reason anywhere (2026-10-11).
-  let stage: 'room' | 'lease' | 'watch' | 'scan' | 'admit' = 'room'
-
-  const abort = new AbortController()
-  const cancel = () => abort.abort()
-  signal.addEventListener('abort', cancel, { once: true })
-
-  if (signal.aborted) {
-    abort.abort()
-  }
-
-  agent.listeningConsent = abort
-
-  try {
-    await requireAssistantRoom(roomId, humanHost, agentHost, { forTurn: true })
-    abort.signal.throwIfAborted()
-    stage = 'lease'
-
-    // Temporary listen has no persisted preference to drive acquisition. Its
-    // just-confirmed native consent is demand, but never permission to proceed
-    // before the platform returns a fenced term.
-    reconcileLease(agent)
-
-    if (
-      !(await waitUntil(
-        () => Boolean(agent.lease?.held(enrolled.identity!.executorId)?.leaseToken),
-        5_000,
-        abort.signal
-      ))
-    ) {
-      throw new Error('matrix_automatic_lease_required')
-    }
-
-    // The credential as it is now: a renewal while this was arming only moved its expiry.
-    const renewed = enrollmentOf(agent)
-
-    if (!sameMatrixEnrollment(renewed, enrolled) || !renewed.identity) {
-      throw new Error('matrix_not_ready')
-    }
-
-    const watch: MatrixInvocationWatch = {
-      id: randomUUID(),
-      roomId,
-      sender: human,
-      since: Date.now(),
-      until: preference || policy
-        ? renewed.identity.expiresAt
-        : Math.min(Date.now() + TEMPORARY_WATCH_MS, renewed.identity.expiresAt)
-    }
-
-    const held = agent.lease?.held(enrolled.identity.executorId)
-
-    if (!held?.leaseToken || held.boundary === undefined) {
-      throw new Error('matrix_automatic_upgrade_required')
-    }
-
-    watch.automatic = {
-      windowStart: Math.max(held.boundary, preference || policy ? Date.now() - 15 * 60_000 : watch.since)
-    }
-
-    stage = 'watch'
-    agent.listener.prepare(watch)
-    await agentHost.queue.command({ kind: 'watchInvocations', watch })
-    abort.signal.throwIfAborted()
-
-    if (watch.automatic) {
-      stage = 'scan'
-
-      const scan = (await agentHost.queue.command({ kind: 'scanInvocations', watch }, 60_000)) as {
-        hints?: unknown[]
-        complete?: boolean
-        undecryptable?: boolean
-      }
-
-      abort.signal.throwIfAborted()
-
-      if (scan.undecryptable) {
-        // A late room key is a transient readiness gap. Keep the opt-in and
-        // retry with the controller's backoff; never demand a new consent.
-        throw new Error('matrix_catchup_decryption_pending')
-      }
-
-      if (scan.complete !== true || scan.undecryptable || !Array.isArray(scan.hints)) {
-        // Do not process a partial suffix out of order or hide unreadable input.
-        if (preference) {
-          agent.continuous?.pause('overflow', true)
-        }
-
-        throw new Error('matrix_catchup_incomplete')
-      }
-
-      agent.listener.backfill(watch.id, scan.hints)
-    }
-
-    stage = 'admit'
-
-    if (
-      closing ||
-      state.state !== 'ready' ||
-      !agentHost.ready ||
-      hosts.get(agent.role) !== agentHost ||
-      hosts.get('human') !== humanHost ||
-      JSON.stringify(state.identity) !== JSON.stringify(human) ||
-      !sameMatrixEnrollment(enrollmentOf(agent), enrolled) ||
-      watch.until <= Date.now() ||
-      agent.lease?.held(enrolled.identity.executorId)?.leaseToken !== held.leaseToken ||
-      documents.describe({ userId: human.userId, roomId }) ||
-      (policy &&
-        (!isCloudAgent(agent) || executionPolicyLocal(agent) !== 'enabled' ||
-          !agent.lease?.held(enrolled.identity.executorId))) ||
-      (preference &&
-        (continuousBinding(roomId, agent) !== preference.binding ||
-          !agent.continuous?.enabled ||
-          !agent.lease?.held(enrolled.identity.executorId)))
-    ) {
-      throw new Error('matrix_not_ready')
-    }
-
-    if (!agent.listener.commit(watch.id)) {
-      throw new Error('matrix_listener_unavailable')
-    }
-  } catch (error) {
-    // A cancellation (a pause, a stop, the next arm) is not a failure. No room or event ID.
-    // Windowed: a refusal the reconcile cannot repair yet retries for as long as this Mac holds
-    // the lease, and each distinct line is written at once, then at most once per ten minutes.
-    if (!abort.signal.aborted) {
-      listeningArmLog.line(
-        `[Matrix] listening arm failed agent=${agent.principal?.slice(0, 8) ?? 'default'} mode=${policy ? 'policy' : preference ? 'automatic' : 'temporary'} stage=${stage} code=${matrixListeningArmCode(error)}`
-      )
-    }
-
-    if (agent.listeningConsent === abort) {
-      // No turn was admitted before commit. The continuous controller evaluates
-      // current readiness instead of turning a transient race into a turn failure.
-      agent.listener.stop('cancelled')
-      void agentHost.queue.command({ kind: 'watchInvocations', watch: null }).catch(() => {})
-    }
-
-    throw error
-  } finally {
-    signal.removeEventListener('abort', cancel)
-
-    if (agent.listeningConsent === abort) {
-      agent.listeningConsent = undefined
-    }
-  }
-}
 
 /** Device IDs this Mac enrolled for Atum's own participants: never a person's new sign-in. */
 function excludedNewSignInDevices(): Set<string> {
@@ -8006,11 +6884,13 @@ function sendUiSnapshot(value: MatrixSnapshot) {
   }
 
   const last = uiLanes.last()
+
   const full =
     uiLaneFull ||
     !last ||
     last.identity?.userId !== value.identity?.userId ||
     last.identity?.deviceId !== value.identity?.deviceId
+
   uiLaneFull = false
   const update = full ? uiLanes.full(value) : uiLanes.encode(value)
 
@@ -8062,24 +6942,30 @@ function publish(next: MatrixSnapshot) {
   const identityKey = next.identity ? `${next.identity.userId}\0${next.identity.deviceId}` : null
   const activeScope = !closing && next.identity ? (account?.appScope() ?? null) : null
   const appScopeKey = activeScope ? `${activeScope.accountKey}\0${activeScope.generation}` : null
+
   const readyKey = !closing && next.state === 'ready' && next.identity
     ? `${identityKey}\0${appScopeKey ?? ''}`
     : null
+
   const selectedAgent =
     !closing && next.identity && modelBootstrap && next.roomId
       ? agentOfRoom(next.roomId, next.rooms, next.identity.userId)
       : undefined
+
   const selectedPrincipal = selectedAgent && !selectedAgent.closed ? (cloudPrincipal(selectedAgent) ?? null) : null
   const hasGoogleServices = Object.values(googleConnections?.services() ?? {}).some(Boolean)
   const welcomeKey = next.identity ? `${identityKey}\0${next.firstRunWelcome ?? ''}\0${hasGoogleServices ? '1' : '0'}` : null
+
   const driveAutoConnectKey =
     !closing && next.identity && next.state === 'ready' && ui && !ui.isDestroyed() && ui.isVisible()
       ? `${identityKey}\0${appScopeKey ?? ''}`
       : null
+
   const retiredSweepKey =
     !closing && next.identity && next.state === 'ready'
       ? retiredRoomsFingerprint(next.identity.userId, retiredAgentRooms.users(), next.rooms)
       : null
+
   const effectPlan = publishEffects.evaluate({
     closing,
     identityKey,
@@ -8097,6 +6983,7 @@ function publish(next: MatrixSnapshot) {
     } else {
       retireAppleMacRuntime()
     }
+
     syncLocalBrain(next.identity)
     wallet?.activate(activeScope)
     checkout?.activate(activeScope)
@@ -8147,15 +7034,7 @@ function publish(next: MatrixSnapshot) {
     executionPolicyRuntimeRestarts.clear()
     executionPolicyRuntimeRestarting.clear()
 
-    for (const listening of executionPolicyListening.values()) {
-      listening.opening?.abort()
 
-      if (listening.retry) {
-        clearTimeout(listening.retry)
-      }
-    }
-
-    executionPolicyListening.clear()
   }
 
   if (effectPlan.refreshAccount && store && pets) {
@@ -8185,6 +7064,7 @@ function publish(next: MatrixSnapshot) {
   ) {
     lastAuthoritativeParticipants = undefined
     domainScopeSeenForUserId = undefined
+
     if (
       explicitDomainRevoked ||
       next.error === 'matrix_signed_out' ||
@@ -8379,11 +7259,14 @@ function publish(next: MatrixSnapshot) {
       welcome: next.firstRunWelcome
     }) && firstRun.view(next.firstRunMarker)
   )
+
   const deviceControlRequired = next.identity && deviceControlOwner?.userId === next.identity.userId &&
     deviceControlOwner?.deviceId === next.identity.deviceId ? true as const : undefined
+
   const firstRunCanUseWork = firstRunIsOpen && primaryAnswersInCloud && work?.hasRuntime()
   const firstRunWorkPending = firstRunCanUseWork && firstRunWorkStillPending(next.identity, deviceControlRequired)
   const enrollment = readyKey && work ? deviceIdentity?.enrollment() : undefined
+
   const activateWork = publishEffects.workChanged(readyKey, enrollment,
     Boolean(firstRunIsOpen && next.firstRunWelcome === 'open' && primaryAnswersInCloud))
 
@@ -8496,7 +7379,7 @@ function publish(next: MatrixSnapshot) {
     readiness: next.identity ? primaryReadiness : undefined,
     localTurns:
       next.identity && projectedRoomId
-        ? localTurnView(projectedRoomId, next.messages, projectedRooms, next.identity.userId)
+        ? undefined
         : undefined,
     assistantPath: config.assistantPath ?? 'local',
     ...matrixAgentModelView({
@@ -8509,16 +7392,13 @@ function publish(next: MatrixSnapshot) {
     assistantSetup: defaultAuthority.ok ? primarySetup : undefined,
     startup: defaultAuthority.ok && primary === defaultAgent && !primaryAnswersInCloud ? startupState : undefined,
     agentCleanupRequired,
-    hermesListening: primary?.continuous?.snapshot() ?? primary?.listener.snapshot(),
+    hermesListening: undefined,
     hermesPromptNotice: primary?.promptNotice,
-    hermesPrompts:
-      primary?.invocation?.prompts && primary.invocation.roomId && !primary.invocation.abort.signal.aborted
-        ? { roomId: primary.invocation.roomId, prompts: primary.invocation.prompts.snapshot() }
-        : undefined,
+    hermesPrompts: undefined,
     hermes: primaryHermes,
     agents: agentList,
     agentRoster: next.identity ? agentRosterReadiness : undefined,
-    agentTurns: next.identity ? agentTurns() : undefined,
+    agentTurns: undefined,
     agentCreation: next.identity ? agentCreation : undefined,
     googleAssistant: next.identity && next.state === 'ready' ? googleAssistant.view() : undefined,
     signInMethods: next.identity ? undefined : { email: emailSignIn.value() },
@@ -8529,6 +7409,7 @@ function publish(next: MatrixSnapshot) {
   }
   // Revoke even when a room or device changes without any further tool frames.
   agentComputer?.reconcile()
+
   // Enrollment and the welcome can arrive after Matrix sync. Work reads the new snapshot here.
   if (activateWork) {void work?.activate().catch(() => console.warn('[atum-work] activation failed'))}
   cachedRoster = cachedRosterView(state, explicitDomainRevoked)
@@ -8572,22 +7453,10 @@ function publish(next: MatrixSnapshot) {
 
   desktopServices?.refreshBusy()
 
-  for (const each of allAgents()) {
-    refreshHermesHomeRoom(each)
-    refreshCronTicker(each)
-  }
-
   scheduleConversationPreviews()
-
-  for (const each of allAgents()) {
-    refreshGoogleTools(each)
-  }
-
-  scheduleContinuousListening()
 
   if (effectPlan.authOrSyncTransition) {
     migrationTickTimer?.sync()
-    operatorMoveTimer?.sync()
     healthScheduler?.notifyTransition()
   }
 
@@ -8702,6 +7571,7 @@ function cloudModelView(principal: string) {
 /** The person's agents for the window, the default first (§2.4). */
 function agentViews(): MatrixAgentView[] {
   const scope = account.appScope()
+
   const signupAgent = scope && hireRoster?.scope.accountKey === scope.accountKey && hireRoster.scope.generation === scope.generation
     ? hireRoster.roster.find(record => record.isDefault && record.status === 'active')
     : undefined
@@ -8715,7 +7585,7 @@ function agentViews(): MatrixAgentView[] {
     const principal = each.agentPrincipal
     const userId = each.userId
     const localSetup = each === defaultAgent ? assistantSetupState : each.setupState
-    const listening = each.continuous?.snapshot() ?? each.listener.snapshot()
+    const listening = undefined
     const content = agentContent.view(agentContentTarget(each))
     const authority = matrixEnrollmentAuthority(enrollmentOf(each))
     const localReadiness = readinessOf(each)
@@ -8795,11 +7665,7 @@ function agentViews(): MatrixAgentView[] {
                 }
               : {}),
             ...(destinations ? { modelDestinations: destinations } : {}),
-            ...(macRole ? { macRole } : {}),
-            ...(macRole === 'answering' && cloudHomeAgentMemoryNote(each)
-              ? { memoryNote: cloudHomeAgentMemoryNote(each) }
-              : {}),
-            ...(leaseHandover.persistent(each) ? { answeringTrouble: 'handover' as const } : {})
+            ...(macRole ? { macRole } : {})
           }
         ]
       : []
@@ -8807,64 +7673,6 @@ function agentViews(): MatrixAgentView[] {
 }
 
 /** Every agent's work in progress, by room: activity, open prompts, prompt notice (§2.4). */
-function agentTurns(): MatrixAgentTurnView[] {
-  const rooms = new Map<string, MatrixAgentTurnView>()
-
-  const row = (roomId: string) => {
-    let value = rooms.get(roomId)
-
-    if (!value) {
-      value = { roomId }
-      rooms.set(roomId, value)
-    }
-
-    return value
-  }
-
-  for (const each of allAgents()) {
-    const turn = each.invocation
-
-    if (turn?.roomId && !turn.app && !turn.abort.signal.aborted) {
-      const value = row(turn.roomId)
-      const prompts = turn.prompts?.snapshot()
-
-      if (turn.activity) {
-        value.activity = turn.activity
-      }
-
-      if (prompts?.length) {
-        value.prompts = prompts
-      }
-    }
-
-    if (each.promptNotice) {
-      row(each.promptNotice.roomId).notice = each.promptNotice
-    }
-  }
-
-  return Array.from(rooms.values())
-}
-
-/** The selected room's local turns, from the agent the room belongs to. */
-function localTurnView(
-  roomId: string,
-  messages: MatrixSnapshot['messages'],
-  rooms: MatrixSnapshot['rooms'],
-  ownerId: string
-) {
-  try {
-    return agentOfRoom(roomId, rooms, ownerId)?.localTurns?.view(roomId, messages) ?? []
-  } catch {
-    return []
-  }
-}
-
-/**
- * Owner messages this Mac's own SDK sent this session (bounded). A message from a room without
- * encryption names no device, so this is how a turn knows one was typed here (invocation.ts
- * `sentHere`) rather than on the phone. Session only: after a restart such a message counts as
- * sent elsewhere.
- */
 const sentHereEvents = new Set<string>()
 
 function rememberSentHere(eventId: unknown): void {
@@ -8947,8 +7755,7 @@ function conversationIdle(agent: MatrixAgentRuntime): boolean {
     !agent.invocation &&
     !agent.lock.holder &&
     !agent.lock.waiting &&
-    !agent.localTurns?.executionPending &&
-    !agent.starting
+    true
   )
 }
 
@@ -9218,47 +8025,18 @@ function nativeConversation(agent: MatrixAgentRuntime): NativeConversation {
 
       const jobs = await jobOrigins('count', rooms, main)
       await fence()
-      const restart = agent.homeRoom !== main || jobs > 0
-      const running = Boolean(agent.executor)
 
-      if (restart) {
-        stopListening('cancelled', agent)
-
+      if (jobs > 0) {
         if (!conversationIdle(agent)) {
           throw new Error('matrix_conversation_turn_live')
         }
 
-        await stopHermesExecutor(agent)
         requireCurrent()
         await jobOrigins('repoint', rooms, main)
         await fence()
       }
 
       conversationHomes.set(agent, { scope, main, revision: conversationProjectionRevision(agent) })
-
-      if (agent.continuous?.enabled) {
-        const binding = continuousBinding(main, agent)
-
-        if (binding) {
-          agent.continuous.enable(binding, main)
-        }
-      }
-
-      if (restart && running) {
-        // The durable journal and change scope continue to refuse turns during this start.
-        agent.operation = false
-
-        try {
-          if (!(await startAssistantHermes(agent))) {
-            throw new Error('matrix_conversation_restart_failed')
-          }
-        } finally {
-          agent.operation = true
-        }
-
-        requireCurrent()
-        await fence()
-      }
 
       entry.convergedMain = main
     },
@@ -9411,7 +8189,7 @@ function scheduleConversationPreviews(): void {
           const entry = conversations.get(agent)
           // A move whose markers are written but whose effects did not settle is resumed here
           // too: until it settles this Mac refuses the agent's every turn and its Hermes start.
-          const action = entry ? conversationBackgroundAction(view, agent.homeRoom, entry.convergedMain) : undefined
+          const action = entry ? conversationBackgroundAction(view, undefined, entry.convergedMain) : undefined
 
           if (entry?.current() && !anyOperation() && conversationIdle(agent) && action) {
             // Marked rooms with no main: two Macs' moves crossed, and the reconcile restores one.
@@ -9516,9 +8294,11 @@ async function checkOwnerReaderTrust(): Promise<boolean> {
       current,
       verification: async body => {
         await current()
+
         const value = await account.ownerReaderVerification(enrollment.enrollmentId, body, () =>
           s1Reads.invalidate('cloud-enrollments')
         )
+
         await current()
 
         return value
@@ -9536,7 +8316,7 @@ function observeMessage<T>(send: () => Promise<T>): Promise<T> {
   return desktopServices ? desktopServices.message(send) : send()
 }
 
-/** Same dispatch/outcome engine as Hermes, separate participant and provider. */
+
 async function runApp(appId: string, target: { roomId: string; eventId: string }, publicationOnly = false) {
   const owner = requireProductAgent()
 
@@ -10027,2132 +8807,6 @@ async function joinGroupAgents(roomId: string, userIds: readonly string[]) {
   }
 }
 
-/**
- * An agent host's watch over its groups (src/matrix/group-turns.ts): from now on, the owner's
- * new messages there that name the agent or reply to it become hints. Armed each time the host
- * comes up; a message sent while it was away is not answered.
- */
-function armGroupTurns(agentRuntime: MatrixAgentRuntime, host: Host, since = Date.now()) {
-  let owner: string | undefined
-
-  try {
-    owner = account?.identity()?.userId
-  } catch {
-    owner = undefined
-  }
-
-  owner ??= state.identity?.userId
-
-  // A cloud-route agent this Mac keeps ready under the saved policy watches its groups too: the
-  // lease (taken on demand, as for any group turn) decides whether this Mac answers.
-  if (!owner || closing || agentRuntime.closed || isCloudOnlyAgent(agentRuntime)) {
-    return
-  }
-
-  agentRuntime.groupWatchSince = since
-  void host.queue
-    .command({ kind: 'watchGroupTurns', watch: { owner, since, agentIds: ownAgentUserIds() } })
-    .catch(() => {
-      if (agentRuntime.groupWatchSince === since) {
-        agentRuntime.groupWatchSince = undefined
-      }
-    })
-}
-
-/** Hidden task rooms are a transport only. Every hint is re-read and rebound to the live roster. */
-async function offerAgentTask(agentRuntime: MatrixAgentRuntime, host: Host, value: unknown): Promise<void> {
-  const hint = value as { watchId?: unknown; roomId?: unknown; eventId?: unknown }
-  const identity = enrollmentOf(agentRuntime).identity
-  const human = account.identity()
-
-  if (
-    hint.watchId !== MATRIX_AGENT_TASK_WATCH_ID ||
-    typeof hint.roomId !== 'string' ||
-    typeof hint.eventId !== 'string' ||
-    !identity ||
-    !human ||
-    closing ||
-    agentRuntime.closed ||
-    hosts.get(agentRuntime.role) !== host ||
-    !host.ready
-  ) {return}
-
-  const binding = (await host.queue.command({
-    kind: 'readAgentTaskRoom',
-    roomId: hint.roomId,
-    ownerId: human.userId,
-    agentPrincipal: identity.agentPrincipal,
-    agentUserId: identity.userId
-  })) as AgentTaskBinding
-
-  const message = (await host.queue.command({
-    kind: 'readInvocation',
-    roomId: hint.roomId,
-    eventId: hint.eventId
-  })) as MatrixInvocationMessage
-
-  const marker = agentTaskMessage(message?.content?.agentTask)
-  const scope = account.appScope()
-  const roster = scope ? await account.agents(AbortSignal.timeout(15_000)).catch(() => undefined) : undefined
-  const origin = roster?.find(agent => agent.status === 'active' && agent.principal === binding?.originPrincipal)
-  const target = roster?.find(agent => agent.status === 'active' && agent.principal === binding?.targetPrincipal)
-  const currentMain = roster?.find(agent => agent.status === 'active' && agent.isDefault && agent.matrixUser)
-
-  if (
-    !roster ||
-    !scope ||
-    account.appScope()?.accountKey !== scope.accountKey ||
-    account.appScope()?.generation !== scope.generation ||
-    !binding ||
-    binding.owner !== human.userId ||
-    binding.targetPrincipal !== identity.agentPrincipal ||
-    binding.targetUser !== identity.userId ||
-    origin?.matrixUser !== binding.originUser ||
-    target?.matrixUser !== binding.targetUser ||
-    message?.roomId !== hint.roomId ||
-    message.eventId !== hint.eventId ||
-    message.wireType !== 'm.room.message' ||
-    message.roomPlain !== true ||
-    message.senderVerified !== true ||
-    message.senderDevice !== MATRIX_PLAIN_SENDER_DEVICE ||
-    message.related !== false ||
-    message.content?.msgtype !== 'm.text' ||
-    typeof message.content.body !== 'string' ||
-    !message.content.body.trim() ||
-    !marker ||
-    marker.taskId !== binding.taskId
-  ) {return}
-
-  if (marker.kind === 'start') {
-    if (
-      message.sender !== binding.originUser ||
-      marker.at !== binding.createdAt
-    ) {return}
-
-    const savedOutcome = hasStoredMatrixAgentTaskOutcome(agentRuntime.store, { human, agent: identity }, binding)
-
-    if (!savedOutcome && (
-      binding.expiresAt <= Date.now() ||
-      !currentMain?.matrixUser ||
-      currentMain.principal !== binding.mainPrincipal ||
-      currentMain.matrixUser !== binding.mainUser
-    )) {return}
-
-    const controls = controlsForAgentTask(agentRuntime)
-
-    if (!controls.admitStart(hint.eventId)) {return}
-    void runAgentTask(agentRuntime, host, {
-      roomId: hint.roomId,
-      eventId: hint.eventId,
-      taskId: binding.taskId
-    }, controls)
-      .catch(() => {})
-      .finally(() => controls.finishStart(hint.eventId as string))
-
-    return
-  }
-
-  if (!['stop', 'steer'].includes(marker.kind)) {return}
-
-  if (
-    binding.expiresAt <= Date.now() ||
-    !currentMain?.matrixUser ||
-    currentMain.principal !== binding.mainPrincipal ||
-    currentMain.matrixUser !== binding.mainUser
-  ) {return}
-
-  if (message.sender !== binding.originUser && message.sender !== currentMain.matrixUser) {return}
-
-  controlsForAgentTask(agentRuntime).offer({
-    ...marker,
-    eventId: hint.eventId,
-    sender: message.sender,
-    body: message.content.body,
-    ...(Number.isSafeInteger(message.timestamp) ? { serverAt: message.timestamp } : {})
-  } as AgentTaskEvent, binding.expiresAt)
-}
-
-/** Arm recovery before live delivery. A missed invitation is found by the SDK's task scan. */
-function armAgentTasks(agentRuntime: MatrixAgentRuntime, host: Host, since = Date.now()): void {
-  const identity = enrollmentOf(agentRuntime).identity
-  const human = account.identity()
-  const scope = account.appScope()
-
-  if (!identity || !human || !scope || closing || agentRuntime.closed) {return}
-
-  void account.agents(AbortSignal.timeout(15_000))
-    .then(async roster => {
-      if (!roster || closing || agentRuntime.closed || hosts.get(agentRuntime.role) !== host ||
-        account.appScope()?.accountKey !== scope.accountKey || account.appScope()?.generation !== scope.generation) {return}
-
-      const watch = {
-        id: MATRIX_AGENT_TASK_WATCH_ID,
-        ownerId: human.userId,
-        agentPrincipal: identity.agentPrincipal,
-        agentUserId: identity.userId,
-        since,
-        ownedAgents: roster.flatMap(agent => agent.status === 'active' && agent.matrixUser
-          ? [{ principal: agent.principal, userId: agent.matrixUser }] : [])
-      }
-
-      await host.queue.command({ kind: 'watchAgentTasks', watch })
-
-      return host.queue.command({ kind: 'scanAgentTasks', watch })
-    })
-    .then(async value => {
-      const scan = value as { hints?: unknown }
-
-      if (!Array.isArray(scan?.hints)) {return}
-
-      for (const hint of scan.hints) {await offerAgentTask(agentRuntime, host, hint).catch(() => {})}
-    })
-    .catch(() => {})
-}
-
-async function runAgentTask(
-  agentRuntime: MatrixAgentRuntime,
-  host: Host,
-  target: { roomId: string; eventId: string; taskId: string },
-  controls: MatrixAgentTaskControls
-): Promise<void> {
-  const enrolled = enrollmentOf(agentRuntime)
-  const identity = enrolled.state === 'ready' ? enrolled.identity : undefined
-  const human = account.identity()
-  const lease = agentRuntime.lease
-
-  if (
-    !identity ||
-    !human ||
-    !lease ||
-    !runtime ||
-    closing ||
-    agentRuntime.closed ||
-    isCloudOnlyAgent(agentRuntime) ||
-    isMovingAgent(agentRuntime)
-  ) {return}
-
-  const conversationKey = matrixConversationKey(identity, human, target.roomId, target.taskId)
-  const authority = new AbortController()
-
-  const active = controls.begin(target.taskId, {
-    abort: authority,
-    steer: text => agentRuntime.executor?.steer(conversationKey, text) ?? Promise.resolve(false)
-  })
-
-  agentRuntime.backgroundDemand += 1
-
-  const publishStopped = () => host.queue.command({
-    kind: 'sendAgentTask' as const,
-    roomId: target.roomId,
-    taskId: target.taskId,
-    action: 'stopped' as const,
-    body: 'Task stopped before execution.',
-    transactionId: `atum-task-stopped-${target.taskId}`
-  }).catch(() => undefined)
-
-  try {
-    if (active.stopped()) {
-      await publishStopped()
-
-      return
-    }
-
-    reconcileLease(agentRuntime)
-
-    if (!lease.held(identity.executorId)) {
-      try {
-        await waitUntil(
-          () => Boolean(lease.held(identity.executorId)) || lease.current.state === 'elsewhere',
-          8_000,
-          authority.signal
-        )
-      } catch (cause) {
-        if (!active.stopped()) {throw cause}
-      }
-    }
-
-    const held = lease.held(identity.executorId)
-
-    if (active.stopped()) {
-      await publishStopped()
-
-      return
-    }
-
-    if (!held?.leaseToken || authority.signal.aborted || controlsForAgentTask(agentRuntime) !== controls) {return}
-
-    const release = await agentRuntime.lock.acquire(target.roomId, 'agent-task', authority.signal)
-
-    try {
-      if (
-        closing ||
-        agentRuntime.closed ||
-        hosts.get(agentRuntime.role) !== host ||
-        !host.ready ||
-        enrollmentOf(agentRuntime).identity?.executorId !== identity.executorId
-      ) {return}
-
-      if (agentRuntime.executor && !agentRuntime.executor.usable) {await stopHermesExecutor(agentRuntime)}
-      const selectedRuntime = runtime
-      agentRuntime.executor ??= new MatrixHermesExecutor(
-        executorSignal => openAssistantHermes(
-          selectedRuntime,
-          { owner: identity.principal, executorId: identity.executorId },
-          executorSignal,
-          agentRuntime
-        ),
-        agentRuntime.store,
-        observation => desktopServices?.turn(observation),
-        matrixAgentSoulLifecycle(agentRuntime)
-      )
-      const executor = agentRuntime.executor
-      const taskSignal = AbortSignal.any([authority.signal, held.signal])
-
-      await invokeMatrixAgentTask({
-        context: () => ({ human, agent: identity }),
-        roster: rosterSignal => account.agents(AbortSignal.any([rosterSignal, AbortSignal.timeout(15_000)])),
-        read: (command, timeoutMs) => host.queue.command(command, timeoutMs),
-        authorize: input => account.invocation(input),
-        // A migrated agent's result goes through the platform's outbox, which records it on the ledger itself.
-        ledgerPublishes: invocationId => outboxedResult(agentRuntime, invocationId),
-        leaseToken: held.leaseToken,
-        store: agentRuntime.store,
-        stopped: active.stopped,
-        prepare: async input => executor.prepare({
-          conversationKey: input.conversationKey,
-          signal: input.signal
-        }),
-        execute: async input => {
-          const prompts = new MatrixHermesPrompts(() => publish(state))
-          const storeOwner = account.appScope()
-
-          const pending = executor.run({
-            prepared: input.conversation,
-            conversationKey: input.conversationKey,
-            invocationId: input.invocationId,
-            roomId: target.roomId,
-            text: input.text,
-            signal: input.signal,
-            deadlineAt: input.deadlineAt,
-            timeoutMs: Math.max(1, input.deadlineAt - Date.now()),
-            ask: prompts.ask,
-            sessionModel: sessionModelOf(agentRuntime),
-            onStoreDiscovery: (payload, requestSignal) => agentStoreDiscovery({
-              payload,
-              read: () => account.storeRequest('catalog', requestSignal),
-              current: () => !requestSignal.aborted && !closing &&
-                Boolean(storeOwner && account.appScope()?.accountKey === storeOwner.accountKey &&
-                  account.appScope()?.generation === storeOwner.generation)
-            }),
-            onAppsDiscovery: (_event, _payload, requestSignal) => agentAppsDiscovery({
-              read: () => account.appRequest({}),
-              current: () => !requestSignal.aborted && !closing &&
-                Boolean(storeOwner && account.appScope()?.accountKey === storeOwner.accountKey &&
-                  account.appScope()?.generation === storeOwner.generation)
-            }),
-            onAgentProfile: (payload, requestSignal) => {
-              const current = () => !requestSignal.aborted && !closing &&
-                Boolean(storeOwner && account.appScope()?.accountKey === storeOwner.accountKey &&
-                  account.appScope()?.generation === storeOwner.generation)
-
-              return manageMatrixAgentProfile({
-                originPrincipal: identity.agentPrincipal,
-                request: (profileRequest, profileSignal) => requestCanonicalAgentProfile(
-                  identity.agentPrincipal,
-                  profileRequest,
-                  profileSignal,
-                  current
-                ),
-                current,
-                saved: applyCanonicalAgentProfile
-              }, payload, requestSignal)
-            },
-            onAgentTask: (payload, requestSignal) => manageMatrixAgentTask({
-              originPrincipal: identity.agentPrincipal,
-              ownerUserId: human.userId,
-              roster: rosterSignal => account.agents(rosterSignal),
-              command: (command, timeoutMs) => host.queue.command(command, timeoutMs),
-              current: () => !requestSignal.aborted && !closing &&
-                Boolean(storeOwner && account.appScope()?.accountKey === storeOwner.accountKey &&
-                  account.appScope()?.generation === storeOwner.generation)
-            }, payload, requestSignal),
-            onChats: (payload, requestSignal) =>
-              requestAgentChats(agentRuntime, identity, storeOwner, payload, requestSignal),
-            onMacSources: (payload, requestSignal) =>
-              requestAgentMacSources(agentRuntime, identity, storeOwner, payload, requestSignal)
-          })
-
-          agentRuntime.invocation = {
-            abort: authority,
-            pending,
-            prompts,
-            roomId: target.roomId,
-            invocationId: input.invocationId,
-            leaseSignal: held.signal
-          }
-          controls.retry(target.taskId)
-          publish(state)
-
-          try {
-            return await pending
-          } finally {
-            if (agentRuntime.invocation?.abort === authority) {agentRuntime.invocation = undefined}
-            publish(state)
-            void wallet?.refresh('turn')
-          }
-        }
-      }, target, taskSignal)
-    } finally {
-      release()
-    }
-  } finally {
-    active.finish()
-    agentRuntime.backgroundDemand = Math.max(0, agentRuntime.backgroundDemand - 1)
-    reconcileLease(agentRuntime)
-    scheduleExecutionPolicyReconcile()
-
-    // Another task start may have arrived while this runtime was occupied. The Matrix room is
-    // the durable queue; re-scan once the executor is idle so that start is not stranded.
-    if (
-      !closing &&
-      !agentRuntime.closed &&
-      hosts.get(agentRuntime.role) === host &&
-      host.ready &&
-      !['elsewhere', 'yielding'].includes(agentRuntime.lease?.current.state ?? 'stopped')
-    ) {
-      const retry = setTimeout(() => armAgentTasks(agentRuntime, host, 0), 1_000)
-      retry.unref?.()
-    }
-  }
-}
-
-const earlierNoticeFlights = new Set<string>()
-
-/** Live owner messages in an old private room receive static copy before any turn lock/claim. */
-async function offerEarlierConversation(agent: MatrixAgentRuntime, host: Host, value: unknown): Promise<void> {
-  const hint = value as { roomId?: unknown; eventId?: unknown }
-
-  if (
-    !AGENT_ONE_CONVERSATION ||
-    typeof hint.roomId !== 'string' ||
-    !/^![^:\s]+:[^\s]+$/.test(hint.roomId) ||
-    typeof hint.eventId !== 'string' ||
-    !hint.eventId.startsWith('$') ||
-    hint.eventId.length > 255
-  ) {
-    return
-  }
-
-  const owner = hosts.get('human')
-  const scope = petScopeToken()
-  const identity = enrollmentOf(agent).identity
-  const roomId = hint.roomId
-  const eventId = hint.eventId
-
-  const current = () =>
-    !closing &&
-    state.state === 'ready' &&
-    scope === petScopeToken() &&
-    hosts.get('human') === owner &&
-    hosts.get(agent.role) === host &&
-    Boolean(host.ready) &&
-    enrollmentOf(agent).identity?.executorId === identity?.executorId &&
-    matrixEnrollmentAuthority(enrollmentOf(agent)).ok
-
-  const holder = () => Boolean(identity && agent.lease?.held(identity.executorId)?.leaseToken)
-
-  if (!owner || !scope || !current() || !holder() || conversationPending(agent)) {
-    return
-  }
-
-  const hash = createHash('sha256')
-    .update(JSON.stringify([owner.identity.userId, host.identity.userId, roomId]))
-    .digest('hex')
-
-  if (earlierNoticeFlights.has(hash)) {
-    return
-  }
-
-  earlierNoticeFlights.add(hash)
-
-  try {
-    const message = (await owner.queue.command({ kind: 'readInvocation', roomId, eventId })) as MatrixInvocationMessage
-
-    if (
-      !current() ||
-      !holder() ||
-      message.sender !== owner.identity.userId ||
-      !message.senderVerified ||
-      !matrixOwnerWireType(message.wireType) ||
-      message.content.msgtype !== 'm.text' ||
-      message.thread ||
-      (message.related && !message.content.replyTo) ||
-      Date.now() - message.timestamp > 120_000 ||
-      message.timestamp > Date.now()
-    ) {
-      return
-    }
-
-    try {
-      await requireAssistantRoom(roomId, owner, host, { forTurn: true })
-
-      return
-    } catch (error) {
-      const locale = matrixAppMenuLocale(state, app.getPreferredSystemLanguages())
-      await postEarlierConversationNotice(
-        error,
-        {
-          current,
-          leaseHolder: holder,
-          lastDay: () => agent.store.getItem(`conversation-notice:${hash}`) ?? undefined,
-          rememberDay: (_room, day) => agent.store.setItem(`conversation-notice:${hash}`, day),
-          publish: async (_room, body, transactionId) => {
-            await requireAssistantRoom(roomId, owner, host)
-
-            if (!current() || !holder()) {
-              throw new Error('matrix_conversation_stale')
-            }
-
-            await host.queue.command({
-              kind: 'publishNotice',
-              roomId,
-              eventId,
-              body,
-              transactionId: `${transactionId}-${hash}`
-            })
-          }
-        },
-        earlierConversationNotice(locale, agent.name ?? state.rooms.find(room => room.id === roomId)?.name ?? ''),
-        Date.now()
-      )
-    }
-  } finally {
-    earlierNoticeFlights.delete(hash)
-  }
-}
-
-/** Group messages being taken up on this Mac: one offered twice is run once (the ledger's
- * claim, in invocation.ts, is what makes it once everywhere). */
-const groupFlights = new MatrixInvocationFlights()
-const groupRoomQueue = new GroupRoomQueue()
-const groupTurns = new GroupTurnCorrections()
-const groupCorrectionFlights = new Map<string, Promise<void>>()
-const groupRoutingDisclosureFlights = new Map<string, Promise<void>>()
-const groupRoutingMissFlights = new Map<string, Promise<void>>()
-let groupRelevanceRouter: GroupRelevanceRouter | undefined
-
-/** A closed code for the log, never an error's text. */
-const groupLogCode = (error: unknown) =>
-  error instanceof Error && /^matrix_[a-z_]+$/.test(error.message) ? error.message : 'unknown'
-
-function offerGroupTurn(agentRuntime: MatrixAgentRuntime, host: Host, target: { roomId: string; eventId: string }) {
-  const since = agentRuntime.groupWatchSince
-
-  if (since === undefined || hosts.get(agentRuntime.role) !== host || closing || isCloudOnlyAgent(agentRuntime)) {
-    return
-  }
-
-  const release = groupFlights.take(`${agentRuntime.role}\n${target.roomId}`, target.eventId)
-
-  if (!release) {
-    return
-  }
-
-  const acceptedAt = Date.now()
-  const abort = new AbortController()
-  const untrack = groupTurns.track({ roomId: target.roomId, eventId: target.eventId, abort })
-
-  void applyGroupCorrection(target, since, acceptedAt)
-    .catch(() => {})
-    .then(() => runGroupTurn(agentRuntime, host, target, since, acceptedAt, abort.signal))
-    .then(async result => {
-      if (result !== 'published') {
-        console.warn(`[Matrix] group message not answered here: ${result}`)
-      }
-
-      if (result === 'lease_timeout') {
-        await noticeGroupMiss(agentRuntime, host, target)
-      }
-    })
-    .catch(async error => {
-      if (abort.signal.aborted) {
-        console.warn('[Matrix] group message superseded by owner correction')
-
-        return
-      }
-
-      console.warn(`[Matrix] group message not answered here: ${groupLogCode(error)}`)
-
-      if (groupLogCode(error) === 'matrix_group_changed') {
-        await noticeGroupMiss(agentRuntime, host, target)
-      } else if (groupLogCode(error) === 'matrix_group_stale') {
-        await noticeGroupMiss(agentRuntime, host, target, 'groupStale')
-      }
-    })
-    .catch(() => {})
-    .finally(() => {
-      untrack()
-      release()
-    })
-}
-
-/** One owner event is read once even though every local bot may offer it. */
-async function applyGroupCorrection(
-  target: { roomId: string; eventId: string },
-  since: number,
-  acceptedAt: number
-): Promise<void> {
-  const humanHost = hosts.get('human')
-
-  if (!humanHost) {
-    return
-  }
-
-  const key = `${humanHost.identity.userId}\n${target.roomId}\n${target.eventId}`
-  const existing = groupCorrectionFlights.get(key)
-
-  if (existing) {
-    return existing
-  }
-
-  const pending = (async () => {
-    const message = (await humanHost.queue.command({ kind: 'readInvocation', ...target })) as MatrixInvocationMessage
-
-    const corrected = groupCorrectionTarget(message, {
-      ...target,
-      ownerId: humanHost.identity.userId,
-      since,
-      acceptedAt
-    })
-
-    if (corrected && hosts.get('human') === humanHost) {
-      const stopped = groupTurns.apply(target.roomId, corrected)
-
-      if (stopped) {
-        console.info(`[Matrix] owner correction stopped ${stopped} group turn(s)`)
-      }
-    }
-  })().finally(() => {
-    if (groupCorrectionFlights.get(key) === pending) {
-      groupCorrectionFlights.delete(key)
-    }
-  })
-
-  groupCorrectionFlights.set(key, pending)
-
-  return pending
-}
-
-/** Messages this Mac has already said it couldn't answer, per agent (bounded). */
-const groupMisses = new Set<string>()
-const groupRoutingMisses = new Set<string>()
-
-function currentGroupLeaseToken(agentRuntime: MatrixAgentRuntime, host: Host): string | undefined {
-  const enrollment = enrollmentOf(agentRuntime)
-
-  if (
-    enrollment.state !== 'ready' ||
-    !enrollment.identity ||
-    !host.ready ||
-    hosts.get(agentRuntime.role) !== host
-  ) {
-    return undefined
-  }
-
-  return agentRuntime.lease?.held(enrollment.identity.executorId)?.leaseToken
-}
-
-async function waitForGroupRoutingDisclosure(
-  agentRuntime: MatrixAgentRuntime,
-  host: Host,
-  target: { roomId: string; eventId: string },
-  candidateIds: readonly string[],
-  readPolicy: () => Promise<ReturnType<typeof requireGroupPolicyRead>>,
-  signal: AbortSignal
-): Promise<void> {
-  const humanHost = hosts.get('human')
-  const designatedAgentId = [...candidateIds].sort()[0]
-
-  if (!humanHost || !designatedAgentId) {
-    throw new Error('matrix_group_routing_disclosure_required')
-  }
-
-  const key = `${humanHost.identity.userId}\n${target.roomId}`
-  const disclosed = async () => (await readPolicy()).policy.routingDisclosure === 1
-
-  if (await disclosed()) {
-    return
-  }
-
-  if (host.identity.userId === designatedAgentId) {
-    const existing = groupRoutingDisclosureFlights.get(key)
-
-    if (existing) {
-      return existing
-    }
-
-    const pending = (async () => {
-      if (await disclosed()) {
-        return
-      }
-
-      const leaseToken = currentGroupLeaseToken(agentRuntime, host)
-
-      if (!leaseToken) {
-        throw new Error('matrix_group_routing_disclosure_required')
-      }
-
-      signal.throwIfAborted()
-      await requireGroupRoom(target.roomId, humanHost, host)
-
-      if (
-        closing ||
-        hosts.get('human') !== humanHost ||
-        currentGroupLeaseToken(agentRuntime, host) !== leaseToken
-      ) {
-        throw new Error('matrix_group_routing_disclosure_required')
-      }
-
-      const copy =
-        matrixActionCopy[
-          matrixHeldReplyLocale(undefined, state.displayPreferences?.language?.value, app.getPreferredSystemLanguages())
-        ]
-
-      const transactionId = `atum-gr-${createHash('sha256')
-        .update(JSON.stringify([humanHost.identity.userId, target.roomId, 1]))
-        .digest('hex')}`
-
-      signal.throwIfAborted()
-      await host.queue.command(
-        { kind: 'publishGroupNotice', roomId: target.roomId, body: copy.groupJoined, transactionId },
-        30_000
-      )
-
-      const result = await humanHost.queue.command({
-        kind: 'ownerGroupPolicy',
-        roomId: target.roomId,
-        ownerId: humanHost.identity.userId,
-        agentIds: [...candidateIds],
-        change: { routingDisclosure: 1 }
-      })
-
-      if (requireGroupPolicyRead(result).policy.routingDisclosure !== 1) {
-        throw new Error('matrix_group_routing_disclosure_required')
-      }
-    })().finally(() => {
-      if (groupRoutingDisclosureFlights.get(key) === pending) {
-        groupRoutingDisclosureFlights.delete(key)
-      }
-    })
-
-    groupRoutingDisclosureFlights.set(key, pending)
-
-    return pending
-  }
-
-  const deadline = Date.now() + 12_000
-
-  while (Date.now() < deadline) {
-    signal.throwIfAborted()
-    const local = groupRoutingDisclosureFlights.get(key)
-
-    if (local) {
-      await local
-
-      return
-    }
-
-    if (await disclosed()) {
-      return
-    }
-
-    await new Promise<void>((resolve, reject) => {
-      const abort = () => {
-        clearTimeout(timer)
-        reject(signal.reason)
-      }
-
-      const timer = setTimeout(() => {
-        signal.removeEventListener('abort', abort)
-        resolve()
-      }, 250)
-
-      signal.addEventListener('abort', abort, { once: true })
-
-      if (signal.aborted) {
-        abort()
-      }
-    })
-  }
-
-  throw new Error('matrix_group_routing_disclosure_required')
-}
-
-/** An ambient routing failure is visible once from the canonical candidate and lease holder. */
-async function noticeGroupRoutingFailure(
-  agentRuntime: MatrixAgentRuntime,
-  host: Host,
-  target: { roomId: string; eventId: string },
-  since: number,
-  acceptedAt: number,
-  designatedAgentId: string
-) {
-  const humanHost = hosts.get('human')
-  const key = `${humanHost?.identity.userId ?? ''}\n${target.roomId}\n${target.eventId}`
-  const leaseToken = currentGroupLeaseToken(agentRuntime, host)
-
-  if (
-    closing ||
-    !humanHost ||
-    host.identity.userId !== designatedAgentId ||
-    !leaseToken ||
-    groupRoutingMisses.has(key)
-  ) {
-    return
-  }
-
-  const existing = groupRoutingMissFlights.get(key)
-
-  if (existing) {
-    return existing
-  }
-
-  const pending = (async () => {
-    const message = (await humanHost.queue.command({ kind: 'readInvocation', ...target })) as MatrixInvocationMessage
-    requireGroupOwnerEvent(message, { ...target, ownerId: humanHost.identity.userId, since, acceptedAt })
-    await requireGroupRoom(target.roomId, humanHost, host)
-
-    if (
-      closing ||
-      hosts.get('human') !== humanHost ||
-      currentGroupLeaseToken(agentRuntime, host) !== leaseToken ||
-      groupRoutingMisses.has(key)
-    ) {
-      return
-    }
-
-    if (groupRoutingMisses.size >= 500) {
-      groupRoutingMisses.clear()
-    }
-
-    const copy =
-      matrixActionCopy[
-        matrixHeldReplyLocale(undefined, state.displayPreferences?.language?.value, app.getPreferredSystemLanguages())
-      ]
-
-    const transactionId = `atum-grf-${createHash('sha256')
-      .update(JSON.stringify([humanHost.identity.userId, target.roomId, target.eventId]))
-      .digest('hex')}`
-
-    await host.queue.command(
-      { kind: 'publishNotice', ...target, body: copy.groupRoutingUnavailable, group: true, transactionId },
-      30_000
-    )
-    groupRoutingMisses.add(key)
-  })().finally(() => {
-    if (groupRoutingMissFlights.get(key) === pending) {
-      groupRoutingMissFlights.delete(key)
-    }
-  })
-
-  groupRoutingMissFlights.set(key, pending)
-
-  return pending
-}
-
-/**
- * The owner asked their assistant in a group and this Mac took the message up but can't answer
- * it (the answering lease never came, or the group changed under the turn): the assistant says
- * so once, in the owner's language, instead of leaving them waiting (`groupMissed`). Only for
- * the owner's own message from a verified device that @mentions this agent, re-read through the
- * owner's SDK, in a room re-read as a group. Fixed copy, never words from any message. The
- * reasons found while reading the message (it waited too long, it came from a phone this Mac
- * wasn't answering for) are said by invocation.ts.
- */
-async function noticeGroupMiss(
-  agentRuntime: MatrixAgentRuntime,
-  host: Host,
-  target: { roomId: string; eventId: string },
-  reason: 'groupMissed' | 'groupStale' = 'groupMissed'
-) {
-  const humanHost = hosts.get('human')
-  const key = `${agentRuntime.role}\n${target.roomId}\n${target.eventId}`
-
-  if (closing || !humanHost || !host.ready || hosts.get(agentRuntime.role) !== host || groupMisses.has(key)) {
-    return
-  }
-
-  const message = (await humanHost.queue.command({
-    kind: 'readInvocation',
-    ...target
-  })) as MatrixInvocationMessage | null
-
-  if (
-    message?.roomId !== target.roomId ||
-    message.eventId !== target.eventId ||
-    !matrixOwnerWireType(message.wireType) ||
-    message.sender !== humanHost.identity.userId ||
-    message.senderVerified !== true ||
-    message.content?.msgtype !== 'm.text' ||
-    message.content.invalidMentions ||
-    !message.content.mentionedUserIds?.includes(host.identity.userId)
-  ) {
-    return
-  }
-
-  await requireGroupRoom(target.roomId, humanHost, host)
-
-  if (groupMisses.size >= 500) {
-    groupMisses.clear()
-  }
-
-  groupMisses.add(key)
-
-  const copy =
-    matrixActionCopy[
-      matrixHeldReplyLocale(undefined, state.displayPreferences?.language?.value, app.getPreferredSystemLanguages())
-    ]
-
-  await host.queue.command({ kind: 'publishNotice', ...target, body: copy[reason], group: true }, 30_000)
-}
-
-/**
- * The owner's message to their assistant in a group (owner-only, plan O1–O4):
- *
- * 1. Only the Mac that holds the agent's answering lease answers. When nobody holds it, this
- *    Mac asks for it for the turn, as a typed message would; when another Mac does, nothing
- *    runs here.
- * 2. The group is re-read through the owner's SDK; who is in it now decides its mode.
- * 3. invokeMatrixHermes (with `group`) re-reads the message: the owner's own, from a verified
- *    device, recent, naming the agent or replying to its message. Anything else is ignored
- *    before anything is prepared, claimed or charged. It is claimed once on the ledger, then
- *    runs in the group's own Hermes session for this agent, never the private one.
- */
-async function runGroupTurn(
-  agentRuntime: MatrixAgentRuntime,
-  host: Host,
-  target: { roomId: string; eventId: string },
-  since: number,
-  acceptedAt: number,
-  signal: AbortSignal
-): Promise<string> {
-  signal.throwIfAborted()
-  const enrolled = enrollmentOf(agentRuntime)
-  const identity = enrolled.state === 'ready' ? enrolled.identity : undefined
-  const humanHost = hosts.get('human')
-  const lease = agentRuntime.lease
-
-  if (closing || agentRuntime.closed || !identity || !lease || !humanHost || state.state !== 'ready' || !runtime) {
-    return 'not_ready'
-  }
-
-  // A cloud-route agent no policy keeps on this Mac has no host here. One a saved policy keeps
-  // here answers its groups only while it holds the term (below): `matrixGroupLease` sends every
-  // other state to 'answered_elsewhere'.
-  if (isCloudOnlyAgent(agentRuntime)) {
-    return 'not_ready'
-  }
-
-  if (matrixGroupLease(lease.current.state, Boolean(lease.held(identity.executorId))) === 'not_here') {
-    return 'answered_elsewhere'
-  }
-
-  agentRuntime.groupDemand += 1
-
-  try {
-    reconcileLease(agentRuntime)
-
-    if (!lease.held(identity.executorId)) {
-      await waitUntil(
-        () => Boolean(lease.held(identity.executorId)) || matrixGroupLease(lease.current.state, false) === 'not_here',
-        8_000,
-        AbortSignal.any([signal, AbortSignal.timeout(9_000)])
-      )
-    }
-
-    if (!lease.held(identity.executorId)) {
-      // Nobody else took it either: this Mac asked for the lease and it didn't come.
-      return matrixGroupLease(lease.current.state, false) === 'not_here' ? 'answered_elsewhere' : 'lease_timeout'
-    }
-
-    if (hosts.get(agentRuntime.role) !== host || !host.ready || hosts.get('human') !== humanHost) {
-      return 'not_ready'
-    }
-
-    const human = account.identity()
-
-    if (!human) {
-      return 'not_ready'
-    }
-
-    const scope = { ...target, ownerId: humanHost.identity.userId, agentId: host.identity.userId }
-
-    const readPolicy = async () =>
-      requireGroupPolicyRead(await humanHost.queue.command({ kind: 'readRoomPolicy', ...scope }))
-
-    const snapshot = async () => {
-      if (!lease.held(identity.executorId)) {
-        throw new Error('matrix_group_lease_required')
-      }
-
-      return {
-        ...(await readPolicy()),
-        ...(await requireGroupRoom(target.roomId, humanHost, host)),
-        ownAgentIds: ownAgentUserIds()
-      }
-    }
-
-    const trigger = (await humanHost.queue.command({ kind: 'readInvocation', ...target })) as MatrixInvocationMessage
-    signal.throwIfAborted()
-
-    const admission =
-      trigger.sender !== scope.ownerId
-        ? await prepareGroupChain(
-            { ...scope, since, acceptedAt },
-            {
-              read: async eventId =>
-                (await humanHost.queue.command({
-                  kind: 'readInvocation',
-                  roomId: target.roomId,
-                  eventId
-                })) as MatrixInvocationMessage,
-              snapshot
-            }
-          )
-        : await prepareGroupFloor(
-            { ...scope, since, acceptedAt },
-            {
-              ownerEvent: async () =>
-                (await humanHost.queue.command({ kind: 'readInvocation', ...target })) as MatrixInvocationMessage,
-              ownerDeviceDenied: deviceId => unverifiedDevices.denied(humanHost, deviceId),
-              snapshot,
-              relevance: async ({ message, candidateIds, ownAgentIds, routingDisclosed, replySenderId }) => {
-                const owner = account.appScope()
-
-                const current = () => {
-                  const now = account.appScope()
-
-                  if (
-                    !owner ||
-                    now?.accountKey !== owner.accountKey ||
-                    now.generation !== owner.generation ||
-                    closing ||
-                    state.state !== 'ready' ||
-                    hosts.get('human') !== humanHost
-                  ) {
-                    throw new Error('matrix_group_routing_account_changed')
-                  }
-                }
-
-                const work = productAgent()?.signals?.work(target.roomId)
-                const designatedAgentId = [...candidateIds].sort()[0]
-                const router = groupRelevanceRouter
-
-                try {
-                  if (!router) {
-                    throw new Error('matrix_group_routing_unavailable')
-                  }
-
-                  if (!routingDisclosed) {
-                    await waitForGroupRoutingDisclosure(
-                      agentRuntime,
-                      host,
-                      target,
-                      candidateIds,
-                      readPolicy,
-                      signal
-                    )
-                  }
-
-                  return await router.decide({
-                    ...target,
-                    candidateIds,
-                    signal,
-                    load: async routingSignal => {
-                      current()
-                      const ids = [...candidateIds].sort()
-
-                      const contextTarget: GroupRecentTarget = {
-                        roomId: target.roomId,
-                        ownerId: scope.ownerId,
-                        viewerAgentId: ids[0],
-                        ownAgentIds,
-                        excludeEventId: target.eventId,
-                        window: 'meeting',
-                        purpose: 'routing',
-                        limits: DEFAULT_CONTEXT_LIMITS
-                      }
-
-                      const [recent, cards] = await Promise.all([
-                        humanHost.queue
-                          .command({ kind: 'readGroupRecent', ...contextTarget }, 9_000)
-                          .then(value => requireGroupRecentRead(value, contextTarget)),
-                        Promise.all(
-                          ids.map(async userId => {
-                            const agent = allAgents().find(
-                              candidate => candidate.userId === userId && !candidate.closed
-                            )
-
-                            if (!agent?.assistantId) {
-                              throw new Error('matrix_agent_roster_unavailable')
-                            }
-
-                            const definition = await account.agentDefinition(agent.assistantId, routingSignal)
-                            current()
-
-                            if (agent.closed || agent.userId !== userId) {
-                              throw new Error('matrix_group_routing_changed')
-                            }
-
-                            return {
-                              userId,
-                              name: agent.name,
-                              role: publicGroupRoutingRole(
-                                definition.definition?.soul ??
-                                  (productAgent() === agent ? matrixPrimarySoulFallback(agent.name).soul : '')
-                              )
-                            }
-                          })
-                        )
-                      ])
-
-                      current()
-
-                      return {
-                        message: { text: message.content.body, senderId: message.sender, replySenderId },
-                        agents: cards,
-                        recent: recent.context.lines.map(line => ({ senderId: line.senderRef, text: line.text }))
-                      }
-                    }
-                  })
-                } catch (error) {
-                  const code = groupLogCode(error)
-
-                  if (
-                    !signal.aborted &&
-                    designatedAgentId &&
-                    (code.startsWith('matrix_group_routing_') || code === 'matrix_agent_roster_unavailable')
-                  ) {
-                    await noticeGroupRoutingFailure(
-                      agentRuntime,
-                      host,
-                      target,
-                      since,
-                      acceptedAt,
-                      designatedAgentId
-                    ).catch(() => {})
-                  }
-
-                  throw error
-                } finally {
-                  work?.stop()
-                }
-              },
-              replySender: async eventId => {
-                const quote = (await humanHost.queue.command({
-                  kind: 'readReplyQuote',
-                  ...scope,
-                  eventId,
-                  anyMember: true
-                })) as { state?: string; eventId?: string; sender?: string; verified?: boolean } | null
-
-                return quote?.state === 'message' && quote.eventId === eventId && quote.verified === true
-                  ? quote.sender
-                  : undefined
-              }
-            }
-          )
-
-    if (admission.state === 'ignored') {
-      return 'ignored'
-    }
-
-    const paused = async (position: number, force = false, claimedCap?: number) => {
-      await publishPausedGroupNotice(
-        {
-          roomId: target.roomId,
-          position,
-          identity,
-          ...(force && claimedCap !== undefined ? { canonicalCap: claimedCap } : {})
-        },
-        {
-          readPolicy,
-          requireRoom: async () => {
-            const current = enrollmentOf(agentRuntime)
-            const held = lease.held(identity.executorId)
-
-            if (
-              closing ||
-              state.state !== 'ready' ||
-              hosts.get('human') !== humanHost ||
-              hosts.get(agentRuntime.role) !== host ||
-              !host.ready ||
-              current.state !== 'ready' ||
-              current.identity?.executorId !== identity.executorId ||
-              current.identity.deviceId !== identity.deviceId ||
-              !held?.leaseToken
-            ) {
-              throw new Error('matrix_group_lease_required')
-            }
-
-            await requireGroupRoom(target.roomId, humanHost, host)
-
-            if (lease.held(identity.executorId)?.leaseToken !== held.leaseToken) {
-              throw new Error('matrix_group_lease_required')
-            }
-
-            return held.leaseToken
-          },
-          authorize: input => account.groupNotice(input),
-          publish: async (transactionId, cap) => {
-            const locale = matrixHeldReplyLocale(
-              undefined,
-              state.displayPreferences?.language?.value,
-              app.getPreferredSystemLanguages()
-            )
-
-            return host.queue.command(
-              {
-                kind: 'publishGroupNotice',
-                roomId: target.roomId,
-                body: groupPausedCopy[locale].replace('{cap}', String(cap)),
-                transactionId
-              },
-              30_000
-            )
-          },
-          recordUsage: (day, dailyTurns) =>
-            humanHost.queue.command({ kind: 'writeRoomUsage', ...scope, change: 'paused', dailyTurns, day })
-        }
-      )
-    }
-
-    if (admission.state === 'paused') {
-      await paused(admission.position)
-
-      return 'room_cap'
-    }
-
-    return await groupRoomQueue.run(`${target.roomId}\n${scope.agentId}`, async () => {
-      signal.throwIfAborted()
-      let claimedCap: number | undefined
-
-      try {
-        const participation = await admission.finish()
-        const { mode } = participation
-        claimedCap = participation.dailyTurns
-
-        // The message must be new since this host's group watch began and fresh (invocation.ts
-        // checks both against this), and the turn ends with the lease's own turn limit. The
-        // watch lives as long as the credential the turn runs under, which is renewed while it
-        // runs; the turn's own cap is quiet time now, not a watch-length wall clock (§6.1 A).
-        const watch: MatrixInvocationWatch = {
-          id: randomUUID(),
-          roomId: target.roomId,
-          sender: human,
-          since,
-          until: identity.expiresAt
-        }
-
-        const contextTarget: GroupRecentTarget = {
-          roomId: target.roomId,
-          ownerId: humanHost.identity.userId,
-          viewerAgentId: host.identity.userId,
-          ownAgentIds: ownAgentUserIds(),
-          excludeEventId: target.eventId,
-          window: 'meeting',
-          limits: DEFAULT_CONTEXT_LIMITS
-        }
-
-        const recent =
-          mode === 'meeting'
-            ? requireGroupRecentRead(
-                await humanHost.queue.command({ kind: 'readGroupRecent', ...contextTarget }, 9_000),
-                contextTarget
-              )
-            : undefined
-
-        return matrixInvocationResult(
-          await runHermes(target, undefined, watch, signal, agentRuntime, {
-            ...participation,
-            ...(recent ? { recent } : {})
-          })
-        ).state
-      } catch (error) {
-        if (groupLogCode(error) !== 'matrix_group_room_cap') {
-          throw error
-        }
-
-        await paused(admission.position, true, claimedCap)
-
-        return 'room_cap'
-      }
-    })
-  } finally {
-    agentRuntime.groupDemand = Math.max(0, agentRuntime.groupDemand - 1)
-    reconcileLease(agentRuntime)
-    scheduleExecutionPolicyReconcile()
-  }
-}
-
-/** Chats known to hold earlier dialogue (by account and room): the first-run note is asked of
- * a chat until its first message passes, and a chat that has begun never needs the read again. */
-const firstRunBegunChats = new Set<string>()
-const FIRST_RUN_NOTE_WAIT_MS = 3_000
-
-/**
- * The first-run naming note for a message another device sent, or nothing (invocation.ts
- * `firstRunNote`). Free for every account that is not in its first run: the window's own rule decides
- * before any room is read, and a chat that has begun is remembered. Waits briefly, never longer.
- */
-async function firstRunNamingNote(
-  agentRuntime: MatrixAgentRuntime,
-  humanHost: Host,
-  agentHost: Host,
-  input: { roomId: string; eventId: string; signal: AbortSignal }
-): Promise<string | undefined> {
-  const key = `${humanHost.identity.userId}\n${input.roomId}`
-
-  if (agentRuntime !== productAgent() || firstRunBegunChats.has(key) || !matrixFirstRunPlace(state, input.roomId)) {
-    return undefined
-  }
-
-  let timer: ReturnType<typeof setTimeout> | undefined
-
-  try {
-    const read = await Promise.race([
-      conversationContinuity({ roomId: input.roomId, before: input.eventId }, humanHost, agentHost, input.signal).read(
-        undefined,
-        { bounded: true }
-      ),
-      new Promise<undefined>(resolve => {
-        timer = setTimeout(() => resolve(undefined), FIRST_RUN_NOTE_WAIT_MS)
-      })
-    ])
-
-    if (!read) {
-      return undefined
-    }
-
-    const note = matrixFirstRunNamingForIncoming({
-      snapshot: state,
-      roomId: input.roomId,
-      primary: true,
-      name: agentRuntime.name,
-      read
-    })
-
-    if (!note && read.entries.length > 0) {
-      firstRunBegunChats.add(key)
-    }
-
-    return note
-  } finally {
-    clearTimeout(timer)
-  }
-}
-
-function conversationContinuity(
-  target: Pick<MatrixContinuityTarget, 'roomId' | 'before' | 'excludeTurn'>,
-  humanHost: Host,
-  agentHost: Host,
-  signal: AbortSignal
-) {
-  const current = () => {
-    signal.throwIfAborted()
-
-    if (
-      closing ||
-      state.state !== 'ready' ||
-      hosts.get('human') !== humanHost ||
-      !Array.from(hosts.values()).includes(agentHost) ||
-      !agentHost.ready
-    ) {
-      throw new Error('matrix_not_ready')
-    }
-  }
-
-  return {
-    async read(stopAt?: string, options?: { bounded?: boolean }) {
-      current()
-
-      const scope: MatrixContinuityTarget = {
-        ...target,
-        ownerId: humanHost.identity.userId,
-        agentId: agentHost.identity.userId,
-        stopAt,
-        ...(options?.bounded ? { bounded: true } : {})
-      }
-
-      const value = await humanHost.queue.command(
-        { kind: 'readContinuity', ...scope },
-        MATRIX_CONTINUITY.deadlineMs + 1_000
-      )
-
-      current()
-
-      const read = readContinuityResult(value, scope)
-
-      const notice = continuityDiagnostic(read)
-
-      if (notice) {
-        console.warn(notice)
-      }
-
-      return read
-    }
-  }
-}
-
-async function runHermes(
-  target: { roomId: string; eventId: string },
-  locale?: string,
-  watch?: MatrixInvocationWatch,
-  listenerSignal?: AbortSignal,
-  agentRuntime: MatrixAgentRuntime = defaultAgent,
-  group?: MatrixGroupTurn,
-  /** The message's place in the listener's line (MatrixTurnLine): its wait for this lock counts. */
-  line?: MatrixTurnLine
-) {
-  if (
-    assistantBlocked({
-      operation: operation || agentRuntime.operation,
-      domainOperation,
-      // A Hermes turn in progress is waited for (the lock below); an app turn is not.
-      invocation: Boolean(agentRuntime.invocation?.app),
-      closing,
-      ready: state.state === 'ready',
-      agentReady: Boolean(hosts.get(agentRuntime.role)?.ready),
-      listening: agentRuntime.listener.snapshot()?.state === 'listening',
-      fromListener: Boolean(watch)
-    })
-  ) {
-    throw new Error('matrix_not_ready')
-  }
-
-  if (!group && AGENT_ONE_CONVERSATION) {
-    const human = hosts.get('human')
-    const agent = hosts.get(agentRuntime.role)
-
-    if (!human || !agent) {
-      throw new Error('matrix_not_ready')
-    }
-
-    try {
-      await requireAssistantRoom(target.roomId, human, agent, { forTurn: true })
-    } catch (error) {
-      if (error instanceof EarlierConversationError) {
-        await offerEarlierConversation(agentRuntime, agent, target).catch(() => {})
-      }
-
-      // A room read that failed on the link, for a turn the listener offered: nothing is claimed
-      // yet, so the listener offers it again instead of stopping (invocation.ts `deferred`).
-      const transient = watch ? matrixTransientReadFailure(error) : undefined
-
-      if (transient) {
-        console.warn(`[Matrix] invocation deferred reason=${transient} before=room`)
-
-        return { state: 'deferred' as const, reason: transient }
-      }
-
-      throw error
-    }
-  }
-
-  const release = await agentRuntime.lock.acquire(target.roomId, watch ? 'watch' : 'explicit', listenerSignal)
-
-  try {
-    return await runHermesLocked(target, locale, watch, listenerSignal, agentRuntime, group, line)
-  } finally {
-    release()
-  }
-}
-
-async function runHermesLocked(
-  target: { roomId: string; eventId: string },
-  locale?: string,
-  watch?: MatrixInvocationWatch,
-  listenerSignal?: AbortSignal,
-  agentRuntime: MatrixAgentRuntime = defaultAgent,
-  group?: MatrixGroupTurn,
-  line?: MatrixTurnLine
-) {
-  if (agentRuntime.invocation || closing || state.state !== 'ready' || !hosts.get(agentRuntime.role)?.ready) {
-    throw new Error('matrix_not_ready')
-  }
-
-  const agentHost = hosts.get(agentRuntime.role)!
-  const humanHost = hosts.get('human')
-
-  if (!humanHost) {
-    throw new Error('matrix_not_ready')
-  }
-
-  if (!runtime) {
-    throw new Error('matrix_runtime_unconfigured')
-  }
-
-  // Once per session instead of per message: while this Mac holds the answering lease,
-  // new replies keep their exactly-once record locally; otherwise (another Mac holds it,
-  // or the platform is unreachable) the platform grants each message, as before.
-  const enrolled = enrollmentOf(agentRuntime).identity
-
-  requireMatrixSessionChoice(
-    state.rooms.find(room => room.id === target.roomId),
-    enrolled?.agentPrincipal
-  )
-
-  const lease = enrolled ? (agentRuntime.lease?.held(enrolled.executorId) ?? null) : null
-
-  if (group && watch && !lease?.leaseToken) {
-    throw new Error('matrix_group_lease_required')
-  }
-
-  if (watch?.automatic && !lease?.leaseToken) {
-    throw new Error('matrix_automatic_lease_required')
-  }
-
-  const abort = new AbortController()
-  agentRuntime.promptNotice = undefined
-  const cancel = () => abort.abort()
-  listenerSignal?.addEventListener('abort', cancel, { once: true })
-
-  if (listenerSignal?.aborted) {
-    abort.abort()
-  }
-
-  let prepared: MatrixHermesExecutor | undefined
-  let statusLine: MatrixStatusLine | undefined
-  let voice: MatrixTurnVoice | undefined
-  const prompts = new MatrixHermesPrompts(() => publish(state))
-
-  // A group turn (owner-only): the group, not the agent's own room, is what is re-read. Who is
-  // in it must still be what the turn started with when it runs and again before anything it
-  // says is posted: the same mode and, when shared, the same people. Someone added meanwhile
-  // never reads an answer made for a private meeting, or one that drew on the session kept for
-  // the people before them; the answer stays saved, unposted (group-turns.ts).
-  const requireRoom = async () => {
-    if (!group) {
-      await requireAssistantRoom(target.roomId, humanHost, agentHost, { forTurn: true })
-
-      return
-    }
-
-    const read = await requireGroupRoom(target.roomId, humanHost, agentHost)
-    const owner = humanHost.identity.userId
-
-    if (
-      matrixGroupMode(read.members, owner, ownAgentUserIds()) !== group.mode ||
-      (group.mode === 'shared' &&
-        matrixGroupAudience(read.members, owner, ownAgentUserIds()).join('\n') !== group.audience.join('\n'))
-    ) {
-      throw new Error('matrix_group_changed')
-    }
-
-    const policy = requireGroupPolicyRead(
-      await humanHost.queue.command({
-        kind: 'readRoomPolicy',
-        roomId: target.roomId,
-        ownerId: owner,
-        agentId: agentHost.identity.userId
-      })
-    )
-
-    if (
-      group.participation !== undefined &&
-      effectiveMode({ roomMode: group.mode, stored: policy.policy.agents[agentHost.identity.userId]?.mode }) !==
-        group.participation
-    ) {
-      throw new Error('matrix_group_changed')
-    }
-
-    if (group.chain) {
-      const chain = await prepareGroupChain(
-        {
-          ...target,
-          ownerId: owner,
-          agentId: agentHost.identity.userId,
-          since: watch?.since ?? 0,
-          acceptedAt: group.floor?.acceptedAt ?? Date.now()
-        },
-        {
-          read: async eventId =>
-            (await humanHost.queue.command({
-              kind: 'readInvocation',
-              roomId: target.roomId,
-              eventId
-            })) as MatrixInvocationMessage,
-          snapshot: async () => ({ ...policy, ...read, ownAgentIds: ownAgentUserIds() })
-        }
-      )
-
-      const current = await chain.finish()
-
-      if (JSON.stringify(current.chain) !== JSON.stringify(group.chain)) {
-        throw new Error('matrix_group_changed')
-      }
-    }
-
-    return read
-  }
-
-  const pending = (async () => {
-    // A group is re-read now, before anything else. The private room was read just before the
-    // turn lock (runHermes) and is read again after the claim, before dispatch (`conversation`).
-    if (group) {
-      await requireRoom()
-    }
-
-    abort.signal.throwIfAborted()
-
-    const petSurface =
-      !group && (await privatePetIntentSurface(agentRuntime, target.roomId, humanHost, agentHost, abort.signal))
-
-    return invokeMatrixHermes(
-      {
-        watch,
-        ...(line ? { line } : {}),
-        petSurface,
-        ...(sentHereEvents.has(target.eventId) ? { sentHere: target.eventId } : {}),
-        ...(group
-          ? {
-              group,
-              groupRevalidate: async () => {
-                await requireRoom()
-              },
-              ...(lease?.leaseToken ? { groupLease: { leaseToken: lease.leaseToken } } : {}),
-              groupClaimed: async invocationId => {
-                await humanHost.queue.command({
-                  kind: 'writeRoomUsage',
-                  roomId: target.roomId,
-                  ownerId: humanHost.identity.userId,
-                  agentId: agentHost.identity.userId,
-                  change: 'claimed',
-                  dailyTurns: group.dailyTurns ?? 30,
-                  invocationId
-                })
-              }
-            }
-          : {}),
-        ...(watch?.automatic ? { automatic: { leaseToken: lease!.leaseToken! } } : {}),
-        // Standard receipt and typing while its admitted turn runs, in a group too: the SDK
-        // names only the message addressed to or admitted by this agent (agent-signals.ts).
-        signals: {
-          seen: (eventId: string, proof?: MatrixSeenProof) =>
-            agentRuntime.signals?.seen(target.roomId, eventId, proof),
-          work: () => agentRuntime.signals?.work(target.roomId)
-        },
-        context: () => {
-          const human = account.identity()
-          const enrollment = enrollmentOf(agentRuntime)
-
-          if (
-            !human ||
-            enrollment.state !== 'ready' ||
-            !enrollment.identity ||
-            hosts.get(agentRuntime.role) !== agentHost ||
-            hosts.get('human') !== humanHost
-          ) {
-            throw new Error('matrix_agent_unavailable')
-          }
-
-          return { human, agent: enrollment.identity }
-        },
-        read: matrixHermesReader(
-          (command, timeoutMs) => humanHost.queue.command(command, timeoutMs),
-          async (command, timeoutMs) => {
-            if (command.kind === 'publishResult') {
-              await statusLine?.end()
-              // The working line is removed and a held interim remark dropped first (agent-turns/1.4);
-              // the answer is a new message.
-              await voice?.end(command.body)
-              await requireRoom()
-              abort.signal.throwIfAborted()
-            }
-
-            let next: MatrixSdkCommand = command
-
-            // A latched assistant's answer carries the Google mark (G2-19).
-            if (next.kind === 'publishResult' && googleAssistant.marks(agentRuntime.role)) {
-              next = { ...next, google: true as const }
-            }
-
-            // In a group, what the agent posts is for everyone there (publish-result.ts), and
-            // only while the group is still the one the turn began in (requireRoom).
-            if (group && (next.kind === 'publishResult' || next.kind === 'publishNotice')) {
-              const publicationRoom = await requireRoom()
-              const depth = (group.chain?.depth ?? 0) + 1
-
-              const joined = new Set(
-                publicationRoom?.members.filter(member => member.membership === 'join').map(member => member.userId)
-              )
-
-              const recipients = allAgents()
-                .filter(
-                  agent =>
-                    !agent.closed &&
-                    agent.userId &&
-                    agent.userId !== agentHost.identity.userId &&
-                    joined.has(agent.userId)
-                )
-                .map(agent => ({ userId: agent.userId!, name: agent.name ?? '' }))
-
-              // A split answer (matrix-answer-parts.ts) hands the meeting on once, with its last part.
-              const finalPart = next.kind !== 'publishResult' || !next.part || next.part.index === next.part.count - 1
-
-              const posted = {
-                ...next,
-                group: true as const,
-                ...(next.kind === 'publishResult' && group.mode === 'meeting' && depth <= 3 && finalPart
-                  ? {
-                      chain: {
-                        origin: group.chain?.origin ?? target.eventId,
-                        parent: target.eventId,
-                        depth,
-                        recipients
-                      }
-                    }
-                  : {})
-              }
-
-              if (next.kind === 'publishResult' && group.mode === 'shared') {
-                const currentEnrollment = () => {
-                  abort.signal.throwIfAborted()
-                  const fresh = enrollmentOf(agentRuntime)
-
-                  if (
-                    !enrolled ||
-                    fresh.state !== 'ready' ||
-                    fresh.identity?.executorId !== enrolled.executorId ||
-                    hosts.get(agentRuntime.role) !== agentHost ||
-                    hosts.get('human') !== humanHost ||
-                    account.identity()?.userId !== humanHost.identity.userId
-                  ) {
-                    throw new Error('matrix_agent_unavailable')
-                  }
-
-                  return fresh.identity
-                }
-
-                const identity = currentEnrollment()
-
-                const copy =
-                  matrixActionCopy[
-                    matrixHeldReplyLocale(
-                      locale,
-                      state.displayPreferences?.language?.value,
-                      app.getPreferredSystemLanguages()
-                    )
-                  ]
-
-                return publishDisclosedGroupAnswer({
-                  mode: group.mode,
-                  audience: group.audience,
-                  conversationKey: matrixConversationKey(identity, humanHost.identity, target.roomId, undefined, group),
-                  roomConversationKey: matrixConversationKey(
-                    identity,
-                    humanHost.identity,
-                    target.roomId,
-                    undefined,
-                    'shared'
-                  ),
-                  invocationId: next.invocationId,
-                  store: agentRuntime.store,
-                  requireRoom: async () => {
-                    const fresh = await requireRoom()
-                    currentEnrollment()
-
-                    return fresh ? groupDisclosureEpoch(fresh.members, group.audience) : undefined
-                  },
-                  publishDisclosure: transactionId => {
-                    abort.signal.throwIfAborted()
-
-                    return agentHost.queue.command(
-                      {
-                        kind: 'publishGroupNotice',
-                        roomId: target.roomId,
-                        body: copy.groupJoined,
-                        transactionId
-                      },
-                      timeoutMs
-                    )
-                  },
-                  publishAnswer: () => {
-                    abort.signal.throwIfAborted()
-
-                    return agentHost.queue.command(posted, timeoutMs)
-                  }
-                })
-              }
-
-              return publishCurrentGroupTurn(abort.signal, requireRoom, () =>
-                agentHost.queue.command(posted, timeoutMs)
-              )
-            }
-
-            await admitPrivateConversationPublication(next, Boolean(group), requireRoom)
-
-            return agentHost.queue.command(next, timeoutMs)
-          }
-        ),
-        // The language of the one line the assistant says when it holds a reply it can't quote.
-        ownerLocale: () =>
-          matrixHeldReplyLocale(locale, state.displayPreferences?.language?.value, app.getPreferredSystemLanguages()),
-        // The owner's own device that isn't verified: refused as before, with one sanitized line,
-        // and the window's reminder to verify it reads the device list again.
-        log: line => console.warn(line),
-        ownerDeviceDenied: deviceId => unverifiedDevices.denied(humanHost, deviceId),
-        authorize: input => account.invocation(input),
-        // A migrated agent's result goes through the platform's outbox, which records it on the ledger itself.
-        ledgerPublishes: invocationId => outboxedResult(agentRuntime, invocationId),
-        // A cloud-route agent always records the turn in the shared ledger, including a linked
-        // document sent on this Mac. Failback can then see it; local records remain local agents'.
-        // A migrated agent's turns are on the ledger too: that is where its published event is recorded.
-        ...(enrolled && !isCloudAgent(agentRuntime) && !isMigratedAgent(agentRuntime)
-          ? {
-              local: {
-                records: localInvocationRecords(agentRuntime.store, {
-                  principal: enrolled.principal,
-                  agentPrincipal: enrolled.agentPrincipal,
-                  deviceId: enrolled.deviceId
-                }),
-                // New only if clearly after the session began: the chat server's clock
-                // may differ slightly from this Mac's.
-                lease: lease ? { notBefore: lease.since + 5_000, turnLimitMs: LOCAL_TURN_LIMIT_MS } : null
-              }
-            }
-          : {}),
-        // A linked document belongs to the owner's own chat with the agent, never a group.
-        ...(group
-          ? {}
-          : { document: () => documents.forInvocation({ userId: humanHost.identity.userId, roomId: target.roomId }) }),
-        confirm: async (text, attachmentName) => {
-          // Renderer may choose a supported language, never the consent text.
-          const copy = Object.hasOwn(matrixActionCopy, locale ?? '') ? matrixActionCopy[locale!] : matrixActionCopy.en
-
-          // Several agents' turns can ask at once: one native dialog at a time.
-          const result = await oneDialogAtATime(() =>
-            dialog.showMessageBox(ui!, {
-              type: 'question',
-              title: copy.consentTitle,
-              message: copy.consentTitle,
-              detail: `${copy.consentHelp}${attachmentName ? `\n\n${copy.fileHelp}\n${attachmentName}` : ''}\n\n${text}`,
-              buttons: [copy.consentCancel, copy.consentAllow],
-              defaultId: 0,
-              cancelId: 0,
-              noLink: true,
-              signal: abort.signal
-            })
-          )
-
-          return result.response === 1
-        },
-        prepare: async input => {
-          try {
-            if (agentRuntime.executor && !agentRuntime.executor.usable) {
-              await stopHermesExecutor(agentRuntime)
-            }
-
-            input.signal.throwIfAborted()
-            const selectedRuntime = runtime!
-            agentRuntime.executor ??= new MatrixHermesExecutor(
-              signal => openAssistantHermes(selectedRuntime, input, signal, agentRuntime),
-              agentRuntime.store,
-              observation => desktopServices?.turn(observation),
-              matrixAgentSoulLifecycle(agentRuntime)
-            )
-            prepared = agentRuntime.executor
-            const connection = await prepared.connect(input.signal)
-
-            return (await matrixHermesReadiness(connection, input.signal)).state === 'ready'
-          } catch {
-            input.signal.throwIfAborted()
-
-            return false
-          }
-        },
-        // Before dispatch (invocation.ts): the private room re-read and the conversation made
-        // ready, so a slow link refuses the turn only for now (the listener offers it again),
-        // never once it counts as run. A group's room is re-read just after, before dispatch
-        // (groupRevalidate). What it prepares goes to the one run below.
-        conversation: async input => {
-          if (!prepared) {
-            throw new Error('matrix_setup_required')
-          }
-
-          if (!group) {
-            await requireRoom()
-          }
-
-          input.signal.throwIfAborted()
-          requireMatrixSessionChoice(
-            state.rooms.find(room => room.id === target.roomId),
-            enrolled?.agentPrincipal
-          )
-
-          return prepared.prepare({
-            conversationKey: input.conversationKey,
-            signal: input.signal,
-            ...(group
-              ? { sharedRoom: group.mode === 'shared', replyOnly: group.mode === 'meeting' && Boolean(group.chain) }
-              : {
-                  petSurface: input.petSurface === true,
-                  continuity: conversationContinuity(
-                    { roomId: target.roomId, before: target.eventId },
-                    humanHost,
-                    agentHost,
-                    input.signal
-                  )
-                })
-          })
-        },
-        // The person's first words in a new account's primary chat answer a welcome the model never
-        // saw. A message another device sent (the phone) reaches this Mac here, not through the
-        // window's own turn, so this side adds the note too (first-run-naming.ts).
-        firstRunNote: input => firstRunNamingNote(agentRuntime, humanHost, agentHost, input),
-        execute: async input => {
-          // Everything from here to the prompt is Hermes-free: a failure in it ran nothing, and the
-          // run's tracker says so (turn-effects.ts). The executor takes it over from `run`.
-          input.effects?.attach()
-
-          if (!prepared) {
-            throw new Error('matrix_setup_required')
-          }
-
-          // The room was re-read before dispatch (`conversation`); the answer's publication
-          // re-reads it again. Nothing between dispatch and Hermes can refuse for the room.
-          input.signal.throwIfAborted()
-
-          if (agentRuntime.invocation?.abort === abort) {
-            agentRuntime.invocation.invocationId = input.invocationId
-          }
-
-          // The typing handle stays here (it pauses through `ask`); the run never sees it.
-          const { work, conversation, ...run } = input
-
-          const progressLocale = matrixHeldReplyLocale(
-            locale,
-            state.displayPreferences?.language?.value,
-            app.getPreferredSystemLanguages()
-          )
-
-          const statusCopy = matrixStatusLineCopy[progressLocale]
-
-          if (work && lease && enrolled) {
-            const current = () => {
-              const fresh = enrollmentOf(agentRuntime)
-
-              return (
-                !input.signal.aborted &&
-                !closing &&
-                state.state === 'ready' &&
-                account.identity()?.userId === humanHost.identity.userId &&
-                hosts.get('human') === humanHost &&
-                hosts.get(agentRuntime.role) === agentHost &&
-                fresh.state === 'ready' &&
-                fresh.identity?.executorId === enrolled.executorId &&
-                !lease.signal.aborted &&
-                agentRuntime.lease?.held(enrolled.executorId)?.leaseToken === lease.leaseToken
-              )
-            }
-
-            statusLine = new MatrixStatusLine(target, {
-              current,
-              publish: async command => {
-                if (!current()) {
-                  throw new Error('matrix_agent_unavailable')
-                }
-
-                await requireRoom()
-
-                if (!current()) {
-                  throw new Error('matrix_agent_unavailable')
-                }
-
-                return agentHost.queue.command({ kind: 'publishNotice', ...command }) as Promise<string>
-              }
-            })
-
-            // The turn's one transient working line (agent-turns/1.4): tool activity, the todo list and
-            // waits, edited in place in the agent's private chat and removed when the turn ends. A group
-            // gets receipt and typing only.
-            const progressCopy = matrixProgressCopy[progressLocale]
-
-            const publishVia = async (command: MatrixNoticeEdit) => {
-              if (!current()) {
-                throw new Error('matrix_agent_unavailable')
-              }
-
-              await requireRoom()
-
-              if (!current()) {
-                throw new Error('matrix_agent_unavailable')
-              }
-
-              return agentHost.queue.command({ kind: 'publishNotice', ...command }) as Promise<string>
-            }
-
-            const timers = {
-              now: () => Date.now(),
-              after: (milliseconds: number, run: () => void) => {
-                const timer = setTimeout(run, milliseconds)
-                timer.unref?.()
-
-                return () => clearTimeout(timer)
-              },
-              log: (line: string) => console.warn(line)
-            }
-
-            voice = new MatrixTurnVoice(
-              new MatrixProgressLine(target, { current, publish: publishVia, ...timers }, {
-                privateChat: !group,
-                heartbeatText: progressCopy.heartbeat,
-                transactionFor: generation =>
-                  matrixProgressNoticeTransaction(
-                    agentHost.identity.userId, input.invocationId, target.roomId, target.eventId, generation
-                  )
-              }),
-              // The agent's own remarks are real messages (agent-turns/1.4); Atum adds no opener of its own.
-              new MatrixInterimMessages(target, { current, publish: publishVia, ...timers }, {
-                privateChat: !group,
-                transactionFor: sequence =>
-                  matrixInterimTransaction(
-                    agentHost.identity.userId, input.invocationId, target.roomId, target.eventId, sequence
-                  )
-              }),
-              progressLocale
-            )
-          }
-
-          const running = prepared.run({
-            ...run,
-            ...(conversation ? { prepared: conversation } : {}),
-            effort: roomEffort(target.roomId, agentRuntime),
-            sessionModel: sessionModelOf(agentRuntime),
-            // A group's bounded meeting context is in the user prompt. It binds no scheduled
-            // job to the group (no chat_id), and its session is restricted in a shared room.
-            ...(group
-              ? { sharedRoom: group.mode === 'shared', replyOnly: group.mode === 'meeting' && Boolean(group.chain) }
-              : {
-                  roomId: target.roomId,
-                  continuity: conversationContinuity(
-                    { roomId: target.roomId, before: target.eventId },
-                    humanHost,
-                    agentHost,
-                    input.signal
-                  )
-                }),
-            // Its typing pauses while the run waits on its owner (an approval, a question).
-            // In the private chat the wait is part of the working line; a group keeps its status line.
-            ask: matrixStatusAsk(
-              matrixWorkingAsk(prompts.ask, work),
-              group ? statusLine : undefined,
-              statusCopy,
-              line => console.warn(line),
-              group ? undefined : voice?.line
-            ),
-            onProgress: event => voice?.event(event),
-            // The private chat hears this turn narrated, so the agent is asked to (the cloud's own line);
-            // a group's voice is inert (receipt and typing only) and its prompt stays as it was.
-            ...(voice && !group ? { turnStyle: true } : {}),
-            onActivity: activity => {
-              if (
-                agentRuntime.invocation?.abort !== abort ||
-                abort.signal.aborted ||
-                closing ||
-                hosts.get('human') !== humanHost ||
-                hosts.get(agentRuntime.role) !== agentHost
-              ) {
-                return
-              }
-
-              agentRuntime.invocation.activity = { ...activity, roomId: target.roomId, eventId: target.eventId }
-              publish(state)
-            },
-            onPromptNotice: reason => {
-              if (
-                agentRuntime.invocation?.abort !== abort ||
-                closing ||
-                hosts.get('human') !== humanHost ||
-                hosts.get(agentRuntime.role) !== agentHost
-              ) {
-                return
-              }
-
-              agentRuntime.promptNotice = { id: randomUUID(), roomId: target.roomId, reason }
-              publish(state)
-            }
-          })
-
-          return running.catch(error => {
-            // The owner's Stop is final: this turn is never queued again and never reported as
-            // unconfirmed (turn-effects.ts, matrixTurnSettlement).
-            throw agentRuntime.invocation?.abort === abort && agentRuntime.invocation.stopRequested
-              ? new Error(MATRIX_TURN_STOPPED, { cause: error })
-              : error
-          })
-        },
-        // The person's Stop, read again while a failed run is settled (invocation.ts).
-        stopped: () => agentRuntime.invocation?.abort === abort && agentRuntime.invocation.stopRequested === true,
-        store: agentRuntime.store
-      },
-      target,
-      // A lease-bounded turn stops as soon as the lease is lost, before it could lapse.
-      lease ? AbortSignal.any([abort.signal, lease.signal]) : abort.signal
-    )
-  })()
-
-  agentRuntime.invocation = {
-    abort,
-    pending,
-    prompts,
-    roomId: target.roomId,
-    leaseSignal: lease?.signal,
-    model: roomModel(target.roomId, agentRuntime),
-    effort: roomEffort(target.roomId, agentRuntime),
-    ...(group ? { group: true as const, groupMode: group.mode } : {})
-  }
-  publish(state)
-
-  try {
-    return await pending
-  } catch {
-    throw new Error('matrix_invocation_unavailable')
-  } finally {
-    await statusLine?.end()
-    await voice?.end()
-    listenerSignal?.removeEventListener('abort', cancel)
-
-    if (agentRuntime.invocation?.abort === abort) {
-      agentRuntime.invocation = undefined
-    }
-
-    scheduleExecutionPolicyReconcile()
-    scheduleContinuousListening()
-    publish(state)
-    void wallet?.refresh('turn')
-
-    if (!agentRuntime.executor?.usable) {
-      setTimeout(() => void startAssistantHermes(agentRuntime), 1_000)
-    }
-  }
-}
-
-async function stopHermesExecutor(agentRuntime: MatrixAgentRuntime = defaultAgent) {
-  macJobs.get(agentRuntime)?.lifecycle.stop()
-  const current = agentRuntime.executor
-  await current?.close()
-
-  if (agentRuntime.executor === current) {
-    agentRuntime.executor = undefined
-  }
-
-  // The stopped launch's Google key dies with it; the next launch gets its own.
-  if (isMatrixGoogleAgentRole(agentRuntime.role) && !agentRuntime.executor) {
-    googleTools?.revoke(agentRuntime.role)
-    googleLaunched.delete(agentRuntime.role)
-  }
-}
 
 async function stopHost(role: MatrixHostRole) {
   sdkRendererRecovery.cancel(role)
@@ -12164,14 +8818,6 @@ async function stopHost(role: MatrixHostRole) {
     await nativeApps?.clear()
   } else if (agentRuntime?.agentPrincipal) {
     hermesPages?.clearAgent(agentRuntime.agentPrincipal)
-  }
-
-  if (role === 'human') {
-    for (const each of allAgents()) {
-      stopListening('unavailable', each)
-    }
-  } else if (agentRuntime) {
-    stopListening('unavailable', agentRuntime)
   }
 
   if (role === 'human') {
@@ -12197,7 +8843,7 @@ async function stopHost(role: MatrixHostRole) {
   }
 
   if (agentRuntime) {
-    runtimeStopped = stopHermesExecutor(agentRuntime)
+    runtimeStopped = Promise.resolve()
   }
 
   // The agent's backend and the host's turns have ended before the host is gone.
@@ -12233,7 +8879,6 @@ const sdkRendererRecovery = new MatrixSdkRendererRecovery<MatrixHostRole>({
   },
   recovered: () => {
     recheckAgents()
-    scheduleContinuousListening()
     publish(state)
   },
   exhausted: role => {
@@ -12244,8 +8889,6 @@ const sdkRendererRecovery = new MatrixSdkRendererRecovery<MatrixHostRole>({
 
       await Promise.all(
         affected.map(async agent => {
-          await agent.lease?.stop()
-          await stopHermesExecutor(agent)
         })
       )
 
@@ -12549,11 +9192,7 @@ async function startHost(role: MatrixHostRole, options: { preserveRuntime?: bool
         turn.abort.abort()
       }
 
-      const stopped = agentRuntime ? stopHermesExecutor(agentRuntime) : Promise.resolve()
-
-      if (agentRuntime) {
-        stopListening('expired', agentRuntime)
-      }
+      const stopped = Promise.resolve()
 
       host.queue.close()
 
@@ -12615,12 +9254,6 @@ async function startHost(role: MatrixHostRole, options: { preserveRuntime?: bool
         console.warn(
           `[Matrix] chat engine exited reason=${/^[a-z-]{1,32}$/.test(details.reason) ? details.reason : 'unexpected'}`
         )
-
-        for (const each of allAgents()) {
-          each.listener.drainAndStop('unavailable')
-        }
-      } else if (agentRuntime) {
-        agentRuntime.listener.drainAndStop('unavailable')
       }
 
       clearTimeout(host.expiry)
@@ -12736,8 +9369,6 @@ function createCredentialRenewal(role: MatrixHostRole, host: Host, agentRuntime:
         if (!matrixEnrollmentAuthority(enrollmentOf(agentRuntime)).ok) {
           // Renewal denied this executor, not its retained device/profile. End
           // answering authority and publish now, without tearing down SDK custody.
-          reconcileLease(agentRuntime)
-          agentRuntime.localTurns?.kick()
           agentRuntime.readiness?.recheck()
           publish(state)
         }
@@ -12755,21 +9386,7 @@ function renewAgentHost(role: MatrixHostRole, host: Host, agentRuntime: MatrixAg
     rotate: () => account.renewAgentExecutor(agentRuntime.principal),
     expireAt: expiresAt => armHostExpiry(host, expiresAt),
     notify: () => void host.queue.command({ kind: 'renewed' }).catch(() => {}),
-    extend: expiresAt => {
-      const watch = agentRuntime.listener.extend(current =>
-        matrixRenewedWatchEnd(
-          current,
-          expiresAt,
-          agentRuntime.continuous?.enabled ? agentRuntime.continuous.roomId : undefined,
-          TEMPORARY_WATCH_MS
-        )
-      )
-
-      // The SDK keeps the same watch, with its later end, and what it has seen.
-      if (watch) {
-        void host.queue.command({ kind: 'watchInvocations', watch }).catch(() => {})
-      }
-    },
+    extend: () => undefined,
     changed: () => publish(state)
   })
 }
@@ -12788,18 +9405,6 @@ function agentRuntimeFor(principal: string): MatrixAgentRuntime {
   if (!agentRuntime) {
     agentRuntime = new MatrixAgentRuntime(`agent:${principal}`, principal)
     agentRuntime.store = outcomeStore.scope(matrixAgentScope(principal))
-    agentRuntime.listener = createListener(agentRuntime)
-    agentRuntime.continuous = createContinuousListening(agentRuntime)
-    agentRuntime.cron = createCronDelivery(agentRuntime)
-    agentRuntime.lease = createLease(agentRuntime)
-    agentRuntime.signals = createAgentSignals(agentRuntime)
-    agentRuntime.localTurns = createLocalTurns(agentRuntime)
-
-    try {
-      agentRuntime.localTurns.recover()
-    } catch {
-      console.warn(`[Matrix] agent ${principal.slice(0, 8)} local turns could not be recovered: vault unavailable`)
-    }
 
     if (config.domain) {
       agentRuntime.readiness = createReadiness(agentRuntime)
@@ -12821,16 +9426,8 @@ async function stopAgentRuntime(agentRuntime: MatrixAgentRuntime) {
 
   agentRuntime.closed = true
   agentRuntime.invocation?.abort.abort()
-  storeRuns.end(agentRuntime.role)
-  storeSchedules.forget(agentRuntime.role)
-  forgetContinuousListening(agentRuntime)
-  leaseHandover.forget(agentRuntime)
   agentRuntime.readiness?.stop()
-  const released = agentRuntime.lease?.stop()
-  stopListening('cancelled', agentRuntime)
-  agentRuntime.listener.clear()
-  agentRuntime.localTurns?.stop()
-  agentRuntime.signals?.stop()
+  const released = Promise.resolve()
   // Stopping the host also aborts a model check in flight (its turn slot).
   await stopHost(agentRuntime.role)
   await Promise.race([agentRuntime.setup, new Promise(resolve => setTimeout(resolve, 30_000).unref())])
@@ -13207,6 +9804,7 @@ function syncAgents(beforeReconciliation?: Promise<void>): Promise<MatrixReadine
       // Creations and retirements a quit interrupted.
       lifecycle.resume()
       setAgentRosterReadiness('ready')
+
       if (primary.cloudSignupPending !== undefined) {
         agentRoster.retrySignup(primary.cloudSignupPending, () => closing ? null : account.appScope(), () => void syncAgents())
       }
@@ -13221,6 +9819,7 @@ function syncAgents(beforeReconciliation?: Promise<void>): Promise<MatrixReadine
         // Ordinary chat and the first-run room are ready while task rooms
         // reconcile. Keep the command ordered with successive roster reads.
         publish(state)
+
         try {
           // Keep successive roster generations ordered. A detached command could let an older
           // Main reconciliation land after a newer one and restore the demoted coordinator.
@@ -13252,7 +9851,7 @@ function syncAgents(beforeReconciliation?: Promise<void>): Promise<MatrixReadine
       for (const each of allAgents()) {
         const host = hosts.get(each.role)
 
-        if (!each.closed && host?.ready) {armAgentTasks(each, host)}
+
       }
 
       return readinessPass
@@ -14114,7 +10713,7 @@ function reconcileAgentHome(
       executorId: identity.executorId,
       retained,
       reserved: account.retainedHermesHomes().filter(home => home !== retained?.home),
-      quiescent: !agentRuntime.executor && !agentRuntime.invocation && !agentRuntime.starting,
+      quiescent: !agentRuntime.invocation,
       log: line => console.warn(line)
     })
   } catch {
@@ -14356,148 +10955,6 @@ function readSoulRaw(home: string): string | undefined {
 
 function soulPendingKey(executorId: string): string {
   return `${SOUL_WRITEBACK_KEY}:${executorId}`
-}
-
-/** Revision-fenced Mac SOUL write-back; a concurrent card change always wins. */
-function matrixAgentSoulLifecycle(agentRuntime: MatrixAgentRuntime): MatrixHermesTurnLifecycle {
-  return {
-    beforeTurn: async (): Promise<MatrixSoulTurnStart | undefined> => {
-      const identity = enrollmentOf(agentRuntime).identity
-      const assistantId = agentRuntime.assistantId
-      const principal = cloudPrincipal(agentRuntime)
-      const selectedRuntime = runtime
-
-      if (
-        !identity ||
-        !assistantId ||
-        !principal ||
-        !selectedRuntime ||
-        !atumInstructionsForMacHome(agentRuntime) ||
-        agentRuntime.closed ||
-        !matrixEnrollmentAuthority(enrollmentOf(agentRuntime)).ok
-      ) {return undefined}
-
-      const snapshot = await account.agentDefinition(assistantId, AbortSignal.timeout(15_000))
-
-      if (agentRuntime.closed || enrollmentOf(agentRuntime).identity?.executorId !== identity.executorId) {return undefined}
-
-      refreshAgentSoul(agentRuntime, snapshot.definition?.soul, snapshot.definitionRevision)
-      const home = agentHermesHome(agentRuntime, identity, selectedRuntime)
-      const raw = readSoulRaw(home)
-      const localText = matrixAgentSoulText(home)
-
-      if (raw === undefined || localText === undefined) {return undefined}
-
-      const primary = productAgent() === agentRuntime ? matrixPrimarySoulFallback(agentRuntime.name).soul.trim() : ''
-      const platformText = (snapshot.definition?.soul ?? primary).replace(/\r\n?/gu, '\n').trim()
-      let text = localText
-
-      try {
-        const pending = JSON.parse(agentRuntime.store.getItem(soulPendingKey(identity.executorId)) ?? 'null') as {
-          revision?: unknown
-          platformText?: unknown
-        } | null
-
-        if (
-          pending?.revision === snapshot.definitionRevision &&
-          pending.platformText === platformText &&
-          localText !== platformText
-        ) {
-          // A previous write failed: retry even when the agent made no second edit this turn.
-          text = platformText
-        } else {
-          agentRuntime.store.removeItem(soulPendingKey(identity.executorId))
-        }
-      } catch {
-        // An unreadable retry note is no authority; compare against the file as it is.
-      }
-
-      return {
-        home,
-        raw,
-        text,
-        platformText,
-        snapshot,
-        assistantId,
-        principal,
-        executorId: identity.executorId
-      }
-    },
-    afterTurn: async value => {
-      const start = value as MatrixSoulTurnStart | undefined
-
-      if (!start || agentRuntime.closed || enrollmentOf(agentRuntime).identity?.executorId !== start.executorId) {return}
-
-      const raw = readSoulRaw(start.home)
-      const text = matrixAgentSoulText(start.home)
-
-      if (raw === undefined || text === undefined || text === start.text) {return}
-
-      const clearPending = () => {
-        try {
-          agentRuntime.store.removeItem(soulPendingKey(start.executorId))
-        } catch {
-          // The platform write is still authoritative; a stale retry note is ignored by revision.
-        }
-      }
-
-      if (!text || text.includes('\u0000') || Buffer.byteLength(text, 'utf8') > 65_536) {
-        if (start.platformText) {replaceMatrixAgentSoul(start.home, raw, start.platformText)}
-        clearPending()
-
-        return
-      }
-
-      try {
-        const written = await account.writeAgentDefinition(
-          start.assistantId,
-          {
-            expectedDefinitionRevision: start.snapshot.definitionRevision,
-            expectedIdentityRevision: start.snapshot.identityRevision,
-            displayName: start.snapshot.assistant.displayName,
-            avatar: start.snapshot.assistant.avatar,
-            definition: {
-              schemaVersion: ATUM_AGENT_PORTABILITY_SCHEMA_VERSION,
-              soul: text,
-              modelAlias: start.snapshot.definition?.modelAlias ?? MATRIX_DEFAULT_MODEL,
-              reasoning: start.snapshot.definition?.reasoning ?? null,
-              skills: start.snapshot.definition?.skills ?? []
-            }
-          },
-          AbortSignal.timeout(20_000)
-        )
-
-        // Mark only the exact file the turn produced; a simultaneous local edit remains local.
-        if (readSoulRaw(start.home) === raw) {markMatrixAgentSoulApplied(start.home, text)}
-        clearPending()
-        reconciledSouls.set(start.principal, written.definitionRevision)
-        agentRoster.request()
-        publish(state)
-      } catch (error) {
-        if (error instanceof MatrixAgentDefinitionError && error.code === 'conflict') {
-          const current = await account.agentDefinition(start.assistantId, AbortSignal.timeout(15_000)).catch(() => undefined)
-          const primary = productAgent() === agentRuntime ? matrixPrimarySoulFallback(agentRuntime.name).soul.trim() : ''
-          const winner = (current?.definition?.soul ?? primary).trim()
-
-          if (winner) {replaceMatrixAgentSoul(start.home, raw, winner)}
-
-          if (current) {reconciledSouls.set(start.principal, current.definitionRevision)}
-          clearPending()
-
-          return
-        }
-
-        try {
-          agentRuntime.store.setItem(
-            soulPendingKey(start.executorId),
-            JSON.stringify({ revision: start.snapshot.definitionRevision, platformText: start.platformText })
-          )
-        } catch {
-          // The local SOUL remains untouched and the next card/roster reconciliation stays safe.
-        }
-      }
-    }
-  }
 }
 
 /** A rename or a persona made on another Mac shows here without a relaunch: the roster is
@@ -14856,6 +11313,7 @@ function commitPendingMacSourceOff(gate: MatrixAgentSourceGate): void {
 async function saveAccountSourceChoice(gate: MatrixAgentSourceGate | MatrixAgentSourceGate[], enabled: boolean) {
   if (sourceGateSync) {
     await sourceGateSync.set(gate, enabled)
+
     return
   }
 
@@ -15082,6 +11540,7 @@ function pendingConversationHome(agentRuntime: MatrixAgentRuntime): string | und
   }
 
   conversationHomes.delete(agentRuntime)
+
   return undefined
 }
 
@@ -15095,374 +11554,6 @@ function runsJobsHere(): boolean {
   } catch {
     return true
   }
-}
-
-/** What this Mac does for one agent's scheduled work: the placement decides (cloud-agent-placement.ts). */
-function agentJobsPlan(agentRuntime: MatrixAgentRuntime): MatrixAgentJobsPlan {
-  const cloudRoute = isCloudAgent(agentRuntime)
-
-  return matrixAgentJobsPlan({
-    cloudRoute,
-    role: cloudRoute ? cloudAgentMacRole(agentRuntime) : undefined,
-    runsJobsHere: runsJobsHere()
-  })
-}
-
-let cronHolds: MatrixCronHolds | undefined
-
-/** The hold markers sit beside the app's device state, outside every agent's Hermes home. */
-function cronHoldStore(): MatrixCronHolds {
-  return (cronHolds ??= new MatrixCronHolds(path.join(app.getPath('userData'), 'device', 'cron-holds')))
-}
-
-/** Whether D1 manages the agent on this Mac; an unreadable journal holds (it might be). */
-function macJobsPlaced(agent: MatrixAgentRuntime): boolean {
-  const principal = cloudPrincipal(agent)
-
-  try {
-    return Boolean(principal && agentHome?.controller.ctx.journal.read(principal).managed)
-  } catch {
-    return true
-  }
-}
-
-/** One scheduler lifetime per backend; replacing authority cancels before async work. */
-const macJobPreparations = new WeakMap<MatrixAgentRuntime, symbol>()
-const macJobs = new Map<MatrixAgentRuntime, { lifecycle: MacJobLifecycle; authority: string }>()
-
-function reconcileMacJobs(agent: MatrixAgentRuntime, force = false): void {
-  const entry = macJobs.get(agent)
-
-  if (!entry) {return}
-  const principal = cloudPrincipal(agent)
-  const facts = principal ? agentHome?.controller.ctx.runtime.leaseFacts(principal) : null
-
-  const authority = !closing && !updateDraining && !agent.closed && !isMovingAgent(agent) && facts
-    ? `${facts.leaseId}:${facts.executorTerm}` : ''
-
-  if (!force && entry.authority === authority) {return}
-  entry.authority = authority
-  entry.lifecycle.stop()
-
-  // Close the ticker gate synchronously before any snapshot or cancelled-run cleanup.
-  applyJobsHold(agent)
-  refreshCronTicker(agent)
-
-  if (authority) {
-    void entry.lifecycle.refresh().catch(() => {
-      // Permit the next normal reconcile to retry a failed snapshot on the same lease.
-      if (entry.authority === authority && !entry.lifecycle.tickerPrepared) {entry.authority = ''}
-      console.warn('[Matrix] managed jobs reconciliation deferred')
-    }).finally(() => {
-      if (macJobs.get(agent) !== entry) {return}
-      applyJobsHold(agent)
-      refreshCronTicker(agent)
-    })
-  }
-}
-
-async function prepareMacJobs(agent: MatrixAgentRuntime, signal: AbortSignal, selectedRuntime: MatrixHermesRuntimeConfig, input: { owner: string; executorId: string }): Promise<void> {
-  const preparation = Symbol()
-  macJobPreparations.set(agent, preparation)
-  const previous = macJobs.get(agent)?.lifecycle
-  previous?.stop()
-  await previous?.drained()
-  signal.throwIfAborted()
-
-  if (updateDraining || macJobPreparations.get(agent) !== preparation) {throw new Error('mac_job_start_superseded')}
-  macJobs.delete(agent)
-  const context = agentHome?.controller.ctx
-  const principal = cloudPrincipal(agent)
-
-  if (!context || !principal || !agent.assistantId) {return}
-
-  const lifecycle = new MacJobLifecycle({
-    context, principal, assistantId: agent.assistantId, agentKey: agent.role,
-    holds: cronHoldStore(), request: (send, signal) => account.s1Request(send, signal),
-    run: async (_selection, client, runSignal) => {
-      if (!agent.cron || !managedModel) {throw new Error('mac_job_runtime_unavailable')}
-      await runMacJobs({ runtime: selectedRuntime, ...input, assistantId: agent.assistantId!, principal,
-        home: agentHermesHome(agent, { principal: input.owner, executorId: input.executorId }, selectedRuntime),
-        room: () => assistantHomeRoom(agent), baseUrl: managedModel.baseUrl, client, delivery: agent.cron, signal: runSignal,
-        log: line => console.warn(line),
-        transport: { auth: context.auth, request: (send, signal) => account.s1Request(send, signal),
-          authority: (_assistant, signal) => macJobAuthority(context, principal, signal) } })
-    }
-  })
-
-  const entry = { lifecycle, authority: '' }
-  macJobs.set(agent, entry)
-  signal.addEventListener('abort', () => {
-    lifecycle.stop()
-
-    if (macJobs.get(agent) === entry) {macJobs.delete(agent)}
-  }, { once: true })
-  signal.throwIfAborted()
-  await lifecycle.refresh().catch(error => {
-    if (!(error instanceof MacJobTransportError)) {throw error}
-    console.warn('[Matrix] managed jobs snapshot deferred')
-  })
-}
-
-/** Holds or lifts one agent's running cron ticker as its placement changes (a lease taken, lost or
- * handed back; a policy edited; the roster moving it). No restart: the backend's ticker reads the
- * marker on every tick, so a Mac that takes the term fires from its next tick on. A hold that cannot
- * be written leaves the running ticker un-held, which must never run: the backend is restarted
- * with its ticker off instead (refreshCronTicker), so every failure holds. */
-function reconcileJobsHold(agentRuntime: MatrixAgentRuntime): void {
-  reconcileMacJobs(agentRuntime)
-  applyJobsHold(agentRuntime)
-  refreshCronTicker(agentRuntime)
-}
-
-/** The marker follows the plan now; whether the running ticker is left un-held, or a backend that
- * should be firing has no ticker at all, is remembered. */
-function applyJobsHold(agentRuntime: MatrixAgentRuntime): void {
-  const plan = macJobsTickerPlan(agentJobsPlan(agentRuntime), macJobs.get(agentRuntime)?.lifecycle, macJobsPlaced(agentRuntime))
-  const running = agentRuntime.cronTickerRunning
-
-  agentRuntime.cronTickerUnheld = reconcileMatrixJobsHold(cronHoldStore(), agentRuntime.role, plan, running).unheld
-  agentRuntime.cronTickerMissing = matrixJobsTickerMissing(plan, running)
-}
-
-/** Puts a backend's cron ticker right, by restarting that backend (Hermes starts its ticker once, at
- * launch). Retried at every publish while a reply or a start in progress holds it back.
- * - An un-held ticker (reconcileJobsHold): the restart's launch applies the hold again and starts
- *   without the ticker if it still cannot be written. Urgent, so it waits only for what must not be
- *   cut (matrixUnheldTickerRestartable).
- * - A backend that launched without a ticker (its hold could not be written then) on a Mac that now
- *   answers: the agent's jobs would fire nowhere, so it restarts with the ticker on. Not urgent, so
- *   it waits for an idle backend like any optional restart (matrixMissingTickerRestartable). */
-function refreshCronTicker(agentRuntime: MatrixAgentRuntime): void {
-  if (matrixUnheldTickerRestartable(agentRuntime, { closing })) {
-    agentRuntime.cronTickerUnheld = false
-    console.warn('[Matrix] cron hold not written: restarting Hermes with its ticker off')
-    void stopHermesExecutor(agentRuntime).then(() => startAssistantHermes(agentRuntime))
-
-    return
-  }
-
-  if (
-    conversationPending(agentRuntime) ||
-    !matrixMissingTickerRestartable(agentRuntime, { busy: Boolean(operation || domainOperation), closing }) ||
-    !readMatrixAgentPresentation(
-      Boolean(account?.appScope()),
-      () => matrixEnrollmentAuthority(enrollmentOf(agentRuntime)).ok
-    )
-  ) {
-    return
-  }
-
-  agentRuntime.cronTickerMissing = false
-  console.warn('[Matrix] this Mac answers and its backend has no cron ticker: restarting Hermes with it on')
-  void stopHermesExecutor(agentRuntime).then(() => startAssistantHermes(agentRuntime))
-}
-
-/**
- * Whether this launch keeps the ChatGPT plan sign-in where 0.18.2 did (codex-accounts.ts): a
- * Mac that has held one Atum account. Recording the signed-in account comes first, so a second
- * account splits both from its first launch. Unsure (no account read, a folder it cannot
- * read): kept apart.
- */
-function sharedCodexHere(): boolean {
-  return matrixSharedCodexHere(app.getPath('userData'), () => account?.appScope()?.accountKey)
-}
-
-/** The assistant's Hermes backend: its home room for scheduled posts, and the app
- * answering those posts on its connection. */
-async function openAssistantHermes(
-  selectedRuntime: MatrixHermesRuntimeConfig,
-  input: { owner: string; executorId: string },
-  signal: AbortSignal,
-  agentRuntime: MatrixAgentRuntime = defaultAgent
-): Promise<MatrixHermesConnection> {
-  // Legacy cloud-only agents have no Hermes here. H-F can run Hermes under a local lease, while
-  // scheduled jobs remain cloud-owned.
-  if (
-    lifecycle.blocksRuntime(agentRuntime.principal) ||
-    isCloudOnlyAgent(agentRuntime) ||
-    isMovingAgent(agentRuntime)
-  ) {
-    throw new Error('matrix_agent_unavailable')
-  }
-
-  const homeRoom = assistantHomeRoom(agentRuntime)
-  // Google tools and the Google fence are decided once per launch (main-google.ts).
-  const google = await googleAssistant.launch(agentRuntime.role, signal)
-  const sourcePolicy = prepareMacSourcesPolicy()
-
-  if (isMatrixGoogleAgentRole(agentRuntime.role)) {
-    googleLaunched.set(agentRuntime.role, { tools: google.tools, fence: google.fence })
-  }
-
-  // What this Mac does for the agent's scheduled work follows its placement (the saved policy and
-  // Preserve user-visible identity, state and recovery behavior across connection changes.
-  // whose cloud is off and whom this Mac answers. The ticker is held, not left off, while another
-  // destination holds the term, so it fires from the first tick after this Mac takes it over.
-  const jobs = agentJobsPlan(agentRuntime)
-  const holds = cronHoldStore()
-  // A hold that could not be written never runs the ticker: it would fire on a Mac that must not.
-  // Never lift a previous hold before signed selection/inventory preparation.
-  holds.hold(agentRuntime.role)
-
-  await prepareMacJobs(agentRuntime, signal, selectedRuntime, input)
-  signal.throwIfAborted()
-
-  const tickerMayRun = applyMatrixJobsHold(holds, agentRuntime.role,
-    macJobsTickerPlan(agentJobsPlan(agentRuntime), macJobs.get(agentRuntime)?.lifecycle, macJobsPlaced(agentRuntime)))
-
-  const connection = await openMatrixHermes(selectedRuntime, {
-    owner: input.owner,
-    executorId: input.executorId,
-    signal,
-    homeRoom,
-    runJobs: jobs.tick && tickerMayRun,
-    cronHold: holds.path(agentRuntime.role),
-    home: agentHermesHome(agentRuntime, { principal: input.owner, executorId: input.executorId }, selectedRuntime),
-    google: google.env,
-    sourcePolicy,
-    sharedCodex: sharedCodexHere(),
-    atumInstructions: atumInstructionsForMacHome(agentRuntime)
-  })
-
-  const managedLifecycle = macJobs.get(agentRuntime)?.lifecycle
-  connection.signal.addEventListener('abort', () => managedLifecycle?.stop(), { once: true })
-  agentRuntime.homeRoom = homeRoom
-  agentRuntime.cronTicker = jobs.tick && tickerMayRun ? connection.signal : undefined
-  agentRuntime.cronTickerUnheld = false
-  agentRuntime.cronTickerMissing = false
-  // The plan may have changed while this backend was opening; a hold that fails now finds its ticker.
-  // The restart itself waits for this start to end (the next publish or policy reconcile).
-  applyJobsHold(agentRuntime)
-  agentRuntime.cronListening?.()
-  agentRuntime.cronListening = jobs.attach ? agentRuntime.cron?.listen(connection.gateway) : undefined
-  agentRuntime.storeGateway = connection.gateway
-  connection.signal.addEventListener(
-    'abort',
-    () => {
-      if (agentRuntime.storeGateway === connection.gateway) {
-        agentRuntime.storeGateway = undefined
-      }
-    },
-    { once: true }
-  )
-  // A paid hire's optional skills go in before this backend serves its first turn, so no
-  // conversation's cached prompt changes under it; its jobs follow without holding it up.
-  await prepareStoreHire(agentRuntime)
-
-  if (jobs.attach) {
-    reconcileStoreJobs(agentRuntime, true)
-  }
-
-  // Only the default assistant checks in; any other agent's backend is always declined.
-  agentRuntime.checkInListening?.()
-  agentRuntime.checkInListening =
-    agentRuntime === defaultAgent && checkIns && jobs.attach
-      ? checkIns.listen(connection.gateway)
-      : refuseMatrixCheckIns(connection.gateway)
-
-  if (agentRuntime === defaultAgent && jobs.attach) {
-    checkInGateway = connection.gateway
-    connection.signal.addEventListener(
-      'abort',
-      () => {
-        if (checkInGateway === connection.gateway) {
-          checkInGateway = undefined
-        }
-      },
-      { once: true }
-    )
-    ensureCheckInJob()
-  }
-
-  return connection
-}
-
-/**
- * The default assistant's one check-in job (cron/check_ins.py), on this Mac's backend. The
- * Settings switch is the one control: while check-ins are on (an account that never chose
- * has them), every Mac keeps the job, and one that went missing comes back. `on`: the
- * owner has just turned them on, ahead of sync.
- */
-function ensureCheckInJob(on = false) {
-  if (!on && state.checkIns?.settings.enabled === false) {
-    return
-  }
-
-  void checkInGateway
-    ?.request<{ state?: unknown }>('heartbeat.ensure', { force: true }, 15_000)
-    .then(result => {
-      if (result?.state === 'created') {
-        console.warn('[Matrix] check-ins job added')
-      }
-    })
-    .catch(() => console.warn('[Matrix] check-ins job not added'))
-}
-
-/**
- * An agent's answering lease for background work: a check-in's claim (check-ins.ts, the
- * default assistant), or a paid assistant's scheduled run (store-schedules.ts). Already held
- * here, taken on demand when no Mac holds it (as a typed message does), or none while
- * another Mac answers for the agent. Released when the work is done with it.
- */
-async function holdAgentLease(
-  agent: MatrixAgentRuntime,
-  waitMs = 8_000
-): Promise<(MatrixCheckInLeaseHold & { leaseToken?: string }) | null> {
-  const executorId = enrollmentOf(agent).identity?.executorId
-
-  if (
-    !executorId ||
-    !agent.lease ||
-    closing ||
-    agent.closed ||
-    ['elsewhere', 'yielding'].includes(agent.lease.current.state)
-  ) {
-    return null
-  }
-
-  agent.backgroundDemand += 1
-  let released = false
-
-  const release = () => {
-    if (!released) {
-      released = true
-      agent.backgroundDemand = Math.max(0, agent.backgroundDemand - 1)
-      reconcileLease(agent)
-      scheduleExecutionPolicyReconcile()
-    }
-  }
-
-  reconcileLease(agent)
-
-  if (!agent.lease.held(executorId)) {
-    await waitUntil(
-      () =>
-        Boolean(agent.lease?.held(executorId)) ||
-        ['elsewhere', 'yielding', 'unavailable', 'stopped'].includes(agent.lease?.current.state ?? 'stopped'),
-      waitMs,
-      new AbortController().signal
-    )
-  }
-
-  const session = agent.lease?.held(executorId)
-
-  if (!session) {
-    release()
-
-    return null
-  }
-
-  return {
-    leaseToken: session.leaseToken,
-    held: () => !session.signal.aborted && Boolean(agent.lease?.held(executorId)),
-    release
-  }
-}
-
-/** The default assistant's lease for a check-in's claim, released once the claim is written. */
-function holdCheckInLease(): Promise<MatrixCheckInLeaseHold | null> {
-  return holdAgentLease(defaultAgent)
 }
 
 const AGENT_SWEEP_SIGNED_ACTION = MATRIX_BACKGROUND_SWEEP_SIGNATURE_ACTION as HomeSignedAction
@@ -15524,9 +11615,9 @@ async function backgroundSweepActivity(candidate: BackgroundSweepCandidate) {
   return {
     lastOwnerEvent: backgroundSweepOwnerEvent(read.entries, at),
     lastDialogueAt: at,
-    busy: Boolean(runtime.invocation || runtime.localTurns?.executionPending || runtime.lock.holder),
+    busy: Boolean(runtime.invocation || runtime.lock.holder),
     pendingWork: Boolean(runtime.operation || runtime.lock.waiting || conversationPending(runtime)),
-    pendingApproval: Boolean(runtime.invocation?.prompts?.snapshot().length),
+    pendingApproval: false,
     typing: false
   }
 }
@@ -16493,10 +12584,7 @@ function createBackgroundSweeps(): MatrixBackgroundSweeps {
     },
     activity: backgroundSweepActivity,
     hold: async candidate => {
-      const agent = backgroundSweepRuntime(candidate)
-      const held = agent ? await holdAgentLease(agent) : null
-
-      return held?.leaseToken ? (held as BackgroundSweepLease) : null
+      return null
     },
     acquire: async candidate => {
       const agent = backgroundSweepRuntime(candidate)
@@ -16556,63 +12644,8 @@ function createBackgroundSweeps(): MatrixBackgroundSweeps {
     prompt: (snapshot, nudgeIndex, mode, previousSuggestion) => nudgeIndex === undefined
       ? followupSweepPrompt(snapshot as FollowupSweepPromptSnapshot, mode, { previousSuggestion })
       : warmupNudgePrompt(snapshot as FollowupSweepPromptSnapshot, nudgeIndex),
-    classify: async (candidate, authorization, prompt, signal) => {
-      const agent = backgroundSweepRuntime(candidate)
-      const gateway = agent?.storeGateway as MatrixHermesConnection['gateway'] | undefined
-
-      if (!agent || !gateway || authorization.expiresAt <= Date.now()) {
-        throw new Error('matrix_background_sweep_unavailable')
-      }
-
-      let release = () => {}
-      const atum = authorization.attribution.lane === 'atum_managed'
-
-      if (atum) {
-        if (
-          authorization.limits.maxModelMicroProtons === null ||
-          !['nguyet-thuc', 'nhat-thuc', 'binh-minh'].includes(authorization.destination.model)
-        ) {
-          throw new Error('matrix_background_sweep_authorization_invalid')
-        }
-
-        release = backgroundSweepModelCalls.begin(agent.role, {
-          authorizationId: authorization.authorizationId,
-          attributionId: authorization.attribution.id,
-          model: authorization.destination.model as MatrixModelId,
-          effort: authorization.destination.effort,
-          protection: authorization.protection.kind,
-          maxModelMicroProtons: authorization.limits.maxModelMicroProtons
-        })
-      }
-
-      try {
-        const result = await gateway.request<{ text?: unknown; usage?: unknown }>(
-          'background_sweep.classify',
-          {
-            authorizationId: authorization.authorizationId,
-            prompt,
-            model: atum ? MATRIX_BACKGROUND_SWEEP_MODEL_ALIAS : authorization.destination.model,
-            effort: authorization.destination.effort
-          },
-          // The platform grants 1,800 seconds to a warm-up nudge; keep the RPC alive for the
-          // authorized compute slice plus setup slack instead of the old 120-second ceiling.
-          authorization.limits.activeComputeSeconds * 1_000 + 60_000,
-          signal
-        )
-
-        const usage = backgroundSweepReportedUsage(result?.usage, authorization.limits.activeComputeSeconds)
-
-        if (!result || typeof result.text !== 'string' || !usage) {
-          throw new Error('matrix_background_sweep_model_invalid')
-        }
-
-        return {
-          value: result.text,
-          usage
-        }
-      } finally {
-        release()
-      }
+    classify: async () => {
+      throw new Error('matrix_background_sweep_unavailable')
     },
     validate: (value, snapshot, nudgeIndex, mode, ownerPrincipal) => nudgeIndex !== undefined
       ? validateWarmupNudgeResult(value, snapshot as FollowupSweepPromptSnapshot)
@@ -16690,524 +12723,8 @@ function createBackgroundSweeps(): MatrixBackgroundSweeps {
   })
 }
 
-/** Paid hires' jobs on each assistant's backend (store-schedules.ts). */
-const storeSchedules = new MatrixStoreSchedules({ log: line => console.warn(line) })
-
-/** The Store binding of paid assistants' scheduled runs: only the Mac holding the
- * assistant's lease runs one, for its home room (store-schedules.ts). */
-const storeRuns = new MatrixStoreRuns({
-  entitled: async role => {
-    const agent = agentOfRole(role as MatrixHostRole)
-    const assistantId = agent?.assistantId
-
-    if (!agent || !assistantId || closing || agent.closed || agent.ownModel) {
-      return null
-    }
-
-    // The Store is read again when it may be stale (never read, a failed read, or a renewal
-    // date passed); a run binds only to a paid period still running.
-    const items = await matrixStoreRunItems({ store, assistantId })
-    const scope = account.appScope()
-
-    if (!items || !scope || closing || agent.closed || agent.ownModel || agent.assistantId !== assistantId) {
-      return null
-    }
-
-    const enrolled = enrollmentOf(agent)
-
-    return enrolled.state === 'ready' && enrolled.identity
-      ? {
-          assistantId,
-          executorId: enrolled.identity.executorId,
-          scope: `${scope.accountKey}:${scope.generation}`,
-          items
-        }
-      : null
-  },
-  hold: role => {
-    const agent = agentOfRole(role as MatrixHostRole)
-
-    // Longer than a check-in waits: a run caught up at start comes while the hosts settle.
-    return agent ? holdAgentLease(agent, 30_000) : Promise.resolve(null)
-  },
-  // The room the backend was started with (its MATRIX_HOME_ROOM, where the run posts), and
-  // only while it is still the assistant's room: a run that could not be delivered is never
-  // bound, so never charged.
-  homeRoom: role => {
-    const agent = agentOfRole(role as MatrixHostRole)
-    const room = agent?.homeRoom
-
-    return agent && room && room === assistantHomeRoom(agent) ? room : undefined
-  },
-  createTask: async binding => {
-    const owner = account.appScope()
-    const signal = AbortSignal.timeout(20_000)
-
-    const task = await prepareMatrixStoreContext({
-      entitlements: store?.snapshot()?.entitlements ?? [],
-      ...binding,
-      signal,
-      current: () =>
-        Boolean(
-          owner &&
-          account.appScope()?.accountKey === owner.accountKey &&
-          account.appScope()?.generation === owner.generation
-        ),
-      request: value => account.storeRequest('tasks', signal, value)
-    })
-
-    return task ?? null
-  },
-  // The assistant's synced Store-run ledger (shared/matrix-store-runs.ts), through the
-  // owner's SDK, like check-ins' ledger: fresh reads, and writes only under the lease.
-  readLedger: async assistantId =>
-    (await humanHost().queue.command({ kind: 'storeRunsRead', assistantId }, 20_000)) as MatrixStoreRunLedger,
-  writeLedger: async (assistantId, ledger) => {
-    await humanHost().queue.command({ kind: 'storeRunsWrite', assistantId, ledger }, 20_000)
-  },
-  log: line => console.warn(line)
-})
-
-/** The owner's SDK host, for account data main writes (Store-run claims). */
-function humanHost() {
-  const host = hosts.get('human')
-
-  if (!host || closing) {
-    throw new Error('matrix_not_ready')
-  }
-
-  return host
-}
-
-/** Backends whose hire skills are in place, with the hires they were checked for, and a
- * check in flight (so the backend's start and a Store change never install twice at once). */
-const storeHiresPrepared = new WeakMap<object, string>()
-const storeHiresPreparing = new WeakMap<object, Promise<void>>()
-
-/**
- * A paid assistant's optional hire skills on its backend (store-schedules.ts), at most once
- * per backend connection and hire. Skipped while its hire is unknown (the Store not read yet,
- * or no assistant ID): the Store's next change tries again.
- */
-async function prepareStoreHire(agentRuntime: MatrixAgentRuntime): Promise<void> {
-  const gateway = agentRuntime.storeGateway
-  const snapshot = store?.snapshot()
-
-  if (!gateway || !agentRuntime.assistantId || agentRuntime.ownModel || snapshot?.state !== 'ready') {
-    return
-  }
-
-  const items = matrixStoreHiredItems(snapshot.entitlements, agentRuntime.assistantId)
-  const key = items.join('\n')
-
-  if (!items.length || storeHiresPrepared.get(gateway) === key) {
-    return
-  }
-
-  const inFlight = storeHiresPreparing.get(gateway)
-
-  if (inFlight) {
-    return inFlight
-  }
-
-  const preparing = prepareMatrixStoreHire({ gateway, items, log: line => console.warn(line) })
-    .then(missing => {
-      if (!missing.length) {
-        storeHiresPrepared.set(gateway, key)
-      }
-    })
-    .catch(() => console.warn('[Matrix] store hire skills not checked'))
-    .finally(() => storeHiresPreparing.delete(gateway))
-
-  storeHiresPreparing.set(gateway, preparing)
-
-  return preparing
-}
-
-/**
- * A paid assistant's Store jobs on its backend: those of its hires in force, none once they
- * end, and none while it answers with its own model (its paid skills reach the model only
- * through Atum's AI). Nothing is decided while the Store or its assistant ID is unknown, so a
- * start before the Store is read never removes a job.
- */
-function reconcileStoreJobs(agentRuntime: MatrixAgentRuntime, force = false) {
-  const gateway = agentRuntime.storeGateway
-  const snapshot = store?.snapshot()
-
-  // A backend started without its home room has nowhere to post a run: add nothing there.
-  if (
-    !gateway ||
-    closing ||
-    agentRuntime.closed ||
-    isCloudOnlyAgent(agentRuntime) ||
-    !agentRuntime.assistantId ||
-    !agentRuntime.homeRoom ||
-    snapshot?.state !== 'ready'
-  ) {
-    return
-  }
-
-  const items = agentRuntime.ownModel ? [] : matrixStoreScheduledItems(snapshot.entitlements, agentRuntime.assistantId)
-
-  void storeSchedules.reconcile(agentRuntime.role, gateway, items, force)
-}
-
-let storeChangeTimer: ReturnType<typeof setTimeout> | undefined
-
-/** After a Store read or a hire: every assistant's jobs and hire skills, once per burst. */
-function storeChanged() {
-  if (storeChangeTimer) {
-    return
-  }
-
-  storeChangeTimer = setTimeout(() => {
-    storeChangeTimer = undefined
-
-    for (const agentRuntime of [defaultAgent, ...agents.values()]) {
-      // Never under a running turn: a skill installed now reaches the next conversation.
-      // The jobs follow the skills: a hire held for missing skills gets its jobs once they
-      // are in.
-      if (agentRuntime.invocation) {
-        reconcileStoreJobs(agentRuntime)
-      } else {
-        void prepareStoreHire(agentRuntime).finally(() => reconcileStoreJobs(agentRuntime))
-      }
-    }
-  }, 1_000)
-  storeChangeTimer.unref?.()
-}
-
-/** The default assistant's check-ins: the gate its job asks, the claims and the posts. */
-function createCheckIns(): MatrixCheckIns {
-  const human = () => {
-    const host = hosts.get('human')
-
-    if (!host || closing) {
-      throw new Error('matrix_not_ready')
-    }
-
-    return host
-  }
-
-  return new MatrixCheckIns({
-    available: () => {
-      const enrolled = enrollmentOf(defaultAgent)
-
-      const model = defaultAgent.ownModel
-        ? defaultAgent.connectedModel?.model
-        : managedModel
-          ? MATRIX_CHECK_IN_MODEL_ALIAS
-          : undefined
-
-      if (
-        closing ||
-        defaultAgent.closed ||
-        !model ||
-        enrolled.state !== 'ready' ||
-        !enrolled.identity ||
-        !matrixEnrollmentAuthority(enrolled).ok ||
-        !hosts.get('human') ||
-        !hosts.get(defaultAgent.role)?.ready ||
-        !assistantHomeRoom(defaultAgent)
-      ) {
-        return { ok: false }
-      }
-
-      const language = state.displayPreferences?.language?.value
-      let watched: string
-
-      try {
-        if (!workspaceStartup) {
-          return { ok: false }
-        }
-
-        watched = workspaceStartup.watched()
-      } catch {
-        return { ok: false }
-      }
-
-      return {
-        ok: true,
-        model,
-        locale: isDesktopLocale(language) ? language : DEFAULT_DESKTOP_LOCALE,
-        // Read the same current root facts used before runtime spawn, or stay unavailable.
-        watched: [watched]
-      }
-    },
-    cached: () => {
-      const records = state.checkIns
-
-      return records ? { settings: records.settings, feedback: records.feedback, ledger: records.ledger } : undefined
-    },
-    context: () => {
-      const homeRoom = assistantHomeRoom(defaultAgent)
-      const balance = wallet?.snapshot()
-
-      return {
-        busy: Boolean(defaultAgent.invocation?.roomId || defaultAgent.localTurns?.executionPending),
-        lastActivity: state.rooms.find(room => room.id === homeRoom)?.lastActiveAt,
-        canAfford:
-          defaultAgent.ownModel ||
-          balance?.state !== 'ready' ||
-          balance.wallet.balances.available >= matrixCheckInCost().perRunMax * 1_000_000,
-        betweenBriefChecks: !backgroundSweeps?.activeForOwner(cloudPrincipal(defaultAgent) ?? '')
-      }
-    },
-    hold: holdCheckInLease,
-    read: async () => (await human().queue.command({ kind: 'checkInsRead' }, 20_000)) as MatrixCheckInsState,
-    writeLedger: async ledger => {
-      await human().queue.command({ kind: 'checkInsLedger', ledger }, 20_000)
-    },
-    resurface: async (snooze, claimedAt) => {
-      const roomId = assistantHomeRoom(defaultAgent)
-
-      if (!roomId || !defaultAgent.cron) {
-        return
-      }
-
-      const receipt = await defaultAgent.cron.deliver({
-        requestId: '0',
-        roomId,
-        text: matrixCheckInEnvelope({ nudge: snooze.nudge, slot: 'check', claimedAt, resurfaced: true }),
-        jobId: MATRIX_CHECK_IN_JOB_ID,
-        runId: randomUUID()
-      })
-
-      if (receipt.status !== 'delivered') {
-        console.warn(`[Matrix] check-in snooze not posted reason=${receipt.error}`)
-      }
-    },
-    turnOff: async () => {
-      const records = state.checkIns
-      const owner = hosts.get('human')
-      const identity = state.identity
-
-      if (records?.settings.enabled === false) {
-        return true
-      }
-
-      if (!records?.writable || !owner || !identity || closing) {
-        return false
-      }
-
-      // As the owner asked: the chat then says check-ins are off, with the way back.
-      await owner.queue.command({
-        kind: 'checkInsChange',
-        identity,
-        change: { field: 'enabled', value: false, by: 'asked' }
-      })
-
-      return true
-    },
-    log: line => console.warn(line)
-  })
-}
-
-/** The owner wrote to the default assistant: that answers its check-ins, and a short "stop
- * checking in" (any of Atum's languages) turns them off. Best effort; the message itself
- * goes on to the assistant as usual. */
-function noteCheckInOwnerMessage(agentRuntime: MatrixAgentRuntime | undefined, body: string) {
-  const principal = cloudPrincipal(agentRuntime)
-
-  if (principal) {
-    backgroundSweeps?.cancel(principal)
-  }
-
-  const records = state.checkIns
-  const owner = hosts.get('human')
-  const identity = state.identity
-
-  if (agentRuntime !== defaultAgent || !records?.writable || !owner || !identity || closing) {
-    return
-  }
-
-  if (records.settings.enabled && matrixCheckInStopRequested(body)) {
-    void owner.queue
-      .command({ kind: 'checkInsChange', identity, change: { field: 'enabled', value: false, by: 'asked' } })
-      .then(() => console.warn('[Matrix] check-ins turned off on request'))
-      .catch(() => console.warn('[Matrix] check-ins not turned off'))
-  } else if (records.ledger.lastNudgeAt > records.feedback.ackAt) {
-    void owner.queue.command({ kind: 'checkInsFeedback', identity, feedback: { kind: 'ack' } }).catch(() => {})
-  }
-}
-
-/** A backend started before its agent's room existed cannot post its jobs there: once
- * the room is known and nothing is running, start it again with that home room. */
-function refreshHermesHomeRoom(agentRuntime: MatrixAgentRuntime = defaultAgent) {
-  // Only a running, idle backend holding no sign-in, with no conversation change pending, is
-  // restarted; nothing else reads the account.
-  if (
-    conversationPending(agentRuntime) ||
-    !matrixBackendRestartable(agentRuntime, { busy: Boolean(operation || domainOperation), closing })
-  ) {
-    return
-  }
-
-  // Listener shutdown also publishes. A revoked Atum grant must not make this
-  // optional room refresh throw before sign-out reaches credential cleanup.
-  if (
-    !readMatrixAgentPresentation(
-      Boolean(account?.appScope()),
-      () => matrixEnrollmentAuthority(enrollmentOf(agentRuntime)).ok
-    )
-  ) {
-    return
-  }
-
-  const homeRoom = assistantHomeRoom(agentRuntime)
-
-  if (!homeRoom || homeRoom === agentRuntime.homeRoom) {
-    return
-  }
-
-  // A marked move converges jobs and home under the conversation service's runtime fence.
-  if (
-    AGENT_ONE_CONVERSATION &&
-    resolveProjectedConversation(state.rooms, state.identity?.userId, agentRuntime.userId).main
-  ) {
-    return
-  }
-
-  // hermesHomeRoom changes only when the new backend opens (openAssistantHermes).
-  console.warn('[Matrix] assistant room known: restarting Hermes with it as the jobs room')
-  void stopHermesExecutor(agentRuntime).then(() => startAssistantHermes(agentRuntime))
-}
-
-let googleRestartAt = 0
-
-/** Google tools reach the assistant only at launch (its tool list never changes inside a
- * conversation). Full power gives the available broker directly; the protected path gives it
- * with the route. Neither depends on whether services are connected, so connecting Google needs
- * no restart. When what the policy wants differs from the running launch, restart the idle
- * default assistant at most once a minute. */
-function refreshGoogleTools(agentRuntime: MatrixAgentRuntime) {
-  const launched = googleLaunched.get(agentRuntime.role)
-
-  if (
-    !launched ||
-    !matrixBackendRestartable(agentRuntime, { busy: Boolean(operation || domainOperation), closing }) ||
-    Date.now() - googleRestartAt < 60_000
-  ) {
-    return
-  }
-
-  const tools = googleAssistant.wantsTools(agentRuntime.role)
-
-  // The fence is the default assistant's alone; another agent only compares the tool grant.
-  if (tools === launched.tools && (launched.fence || agentRuntime.role !== MATRIX_GOOGLE_ASSISTANT_ROLE || !googleAssistant.latched())) {
-    return
-  }
-
-  googleRestartAt = Date.now()
-  console.warn('[Matrix] google access changed: restarting the assistant when idle')
-  void stopHermesExecutor(agentRuntime).then(() => startAssistantHermes(agentRuntime))
-}
-
-/** Starts (or confirms) the assistant's Hermes; resolves true once it is connected. */
-function startAssistantHermes(agentRuntime: MatrixAgentRuntime = defaultAgent): Promise<boolean> {
-  if (
-    isCloudOnlyAgent(agentRuntime) ||
-    isMovingAgent(agentRuntime) ||
-    (!conversations.get(agentRuntime)?.activity.changing && conversationPending(agentRuntime))
-  ) {
-    return Promise.resolve(false)
-  }
-
-  if (!matrixEnrollmentAuthority(enrollmentOf(agentRuntime)).ok) {
-    return Promise.resolve(false)
-  }
-
-  // Even acquiring the answering lease waits for a new profile's installation.
-  if (lifecycle.blocksRuntime(agentRuntime.principal)) {
-    return Promise.resolve(false)
-  }
-
-  if (agentRuntime.starting) {
-    return agentRuntime.starting
-  }
-
-  // A live turn owns a connected executor: nothing to start.
-  if (agentRuntime.invocation && !agentRuntime.invocation.app && agentRuntime.executor?.usable) {
-    return Promise.resolve(true)
-  }
-
-  if (
-    closing ||
-    agentRuntime.closed ||
-    !runtime ||
-    agentRuntime.invocation ||
-    operation ||
-    domainOperation ||
-    agentRuntime.operation
-  ) {
-    return Promise.resolve(false)
-  }
-
-  const enrollment = enrollmentOf(agentRuntime)
-
-  if (enrollment.state !== 'ready' || !enrollment.identity || !hosts.get(agentRuntime.role)?.ready) {
-    return Promise.resolve(false)
-  }
-
-  const identity = enrollment.identity
-  const selectedRuntime = runtime
-  reconcileLease(agentRuntime)
-
-  agentRuntime.starting = (async () => {
-    try {
-      if (agentRuntime.executor && !agentRuntime.executor.usable) {
-        await stopHermesExecutor(agentRuntime)
-      }
-
-      if (
-        !matrixEnrollmentAuthority(enrollmentOf(agentRuntime)).ok ||
-        isCloudOnlyAgent(agentRuntime) ||
-        isMovingAgent(agentRuntime)
-      ) {
-        return false
-      }
-
-      agentRuntime.executor ??= new MatrixHermesExecutor(
-        signal =>
-          openAssistantHermes(
-            selectedRuntime,
-            { owner: identity.principal, executorId: identity.executorId },
-            signal,
-            agentRuntime
-          ),
-        agentRuntime.store,
-        observation => desktopServices?.turn(observation),
-        matrixAgentSoulLifecycle(agentRuntime)
-      )
-      await agentRuntime.executor.connect(new AbortController().signal)
-
-      if (
-        !matrixEnrollmentAuthority(enrollmentOf(agentRuntime)).ok ||
-        isCloudOnlyAgent(agentRuntime) ||
-        isMovingAgent(agentRuntime)
-      ) {
-        return false
-      }
-
-      console.warn('[Matrix] assistant Hermes running')
-
-      // Settle any scheduled post a quit left in flight, now that the agent can post.
-      if (!isCloudOnlyAgent(agentRuntime)) {
-        void agentRuntime.cron?.resume().catch(() => {})
-      }
-
-      return true
-    } catch (error) {
-      console.warn('[Matrix] assistant Hermes did not start:', setupFailureDetail(error))
-
-      return false
-    } finally {
-      agentRuntime.starting = undefined
-      scheduleExecutionPolicyReconcile()
-    }
-  })()
-
-  return agentRuntime.starting
+function sharedCodexHere(): boolean {
+  return matrixSharedCodexHere(app.getPath('userData'), () => account?.appScope()?.accountKey)
 }
 
 function waitUntil(test: () => boolean, ms: number, signal: AbortSignal): Promise<boolean> {
@@ -17233,8 +12750,6 @@ function waitUntil(test: () => boolean, ms: number, signal: AbortSignal): Promis
 const readinessPass: MatrixReadinessCheck = { ok: true }
 const readinessFail = (code: string): MatrixReadinessCheck => ({ ok: false, code })
 
-/** Atum's AI answers for this agent: offline first, then the free probe through the local
- * proxy with the agent's own key. */
 async function checkAtumAi(
   signal: AbortSignal,
   agentRuntime: MatrixAgentRuntime = defaultAgent
@@ -17251,13 +12766,10 @@ async function checkAtumAi(
 
   const google = agentRuntime.role === MATRIX_GOOGLE_ASSISTANT_ROLE
 
-  // A latched assistant may hold Google data: it answers only through the protected route,
-  // never with a model the person brought (Settings › Google explains it).
   if (google && agentRuntime.ownModel && googleAssistant.latched()) {
     return readinessFail('ai_unavailable')
   }
 
-  // The person's own model has no proxy to probe; its turn watchdog still applies.
   if (!config.managedModel || agentRuntime.ownModel) {
     return readinessPass
   }
@@ -17268,7 +12780,6 @@ async function checkAtumAi(
 
   const result = await managedModel.probe(agentRuntime.role, signal)
 
-  // The same check keeps the protected route's answer fresh for the fence and Settings.
   if (google && result.ok && (await googleAssistant.refreshRoute(signal)) === false && googleAssistant.latched()) {
     return readinessFail('ai_unavailable')
   }
@@ -17284,1158 +12795,6 @@ async function checkAtumAi(
   }
 
   return result.ok ? readinessPass : readinessFail(result.code)
-}
-
-function leaseReady(agentRuntime: MatrixAgentRuntime = defaultAgent): MatrixReadinessCheck {
-  const authority = matrixEnrollmentAuthority(enrollmentOf(agentRuntime))
-
-  if (!authority.ok) {
-    return authority
-  }
-
-  return agentRuntime.lease?.ready ? readinessPass : readinessFail('platform_unavailable')
-}
-
-/** Lease ownership follows admitted work, not the existence of a ready model.
- * Model setup/probes also use invocation; only a room-bound turn is demand. */
-function reconcileLease(agent: MatrixAgentRuntime): void {
-  const enrolled = enrollmentOf(agent)
-
-  if (closing || agent.closed || !agent.lease) {
-    return
-  }
-
-  // A drain or a checkpoint for a move of the agent's home signs with this lease: it keeps renewing, and
-  // nothing new is claimed (the hold keeps the listener, the executor and local turns off).
-  const homePrincipal = agent.agentPrincipal ?? agent.principal
-
-  if (homePrincipal && agentHome?.keepsLease(homePrincipal)) {
-    return
-  }
-
-  // Legacy cloud-only agents hold no local lease. A saved H-F policy may keep this Mac ready;
-  // an exact yielding term drains without admitting another claim.
-  if (isCloudOnlyAgent(agent) || isMovingAgent(agent)) {
-    void agent.lease.release()
-
-    return
-  }
-
-  if (agent.lease.current.state === 'yielding') {
-    if (!agent.invocation && agent.groupDemand === 0 && agent.backgroundDemand === 0) {
-      void agent.lease.release()
-    }
-
-    return
-  }
-
-  const agentHost = hosts.get(agent.role)
-  const humanHost = hosts.get('human')
-  const held = enrolled.identity ? agent.lease.held(enrolled.identity.executorId) : null
-
-  // Host readiness gates only new claims (host-health.ts). A host that is down releases, as before.
-  // One whose sync is only reconnecting does neither: what is held keeps renewing in the background
-  // (a turn in flight keeps its authority until a real loss: a renewal refused, the wall clock past
-  // its term, authority withdrawn), and nothing new is claimed until the sync is back.
-  const hostAction = matrixLeaseHostAction({
-    enrolled: enrolled.state === 'ready' && Boolean(enrolled.identity),
-    agent: agentHost,
-    human: { ready: matrixHumanSdkReady(state.state, humanHost), degraded: humanHost?.degraded },
-    admitted: matrixTurnOwnsHeldLease(agent.invocation, held),
-    humanReplacement: ownerRepairPreservesWork()
-  })
-
-  if (hostAction === 'release' || enrolled.state !== 'ready' || !enrolled.identity) {
-    void agent.lease.release()
-
-    return
-  }
-
-  if (hostAction === 'hold') {
-    return
-  }
-
-  // This Mac stepped aside for the agent (lease-handover.ts): another device takes it over
-  // meanwhile. A message typed here, or the owner's group message to it, still competes, so it
-  // is answered here or granted against the Mac that took over (a group turn defers to a Mac
-  // that holds the lease); a lease this Mac holds always listens.
-  if (!leaseHandover.competes(agent) && !agent.localTurns?.executionPending && agent.groupDemand === 0) {
-    void agent.lease.release()
-
-    return
-  }
-
-  // A fresh saved policy is an in-memory own-chat watch, independent of the person's persistent
-  // keep-listening choice. Start-then-lease remains intact: readiness and Hermes come first.
-  // This is the only place the policy path ever attempts a lease, so FC D3 (a Mac whose keep-awake
-  // row is off attempts none, and so never counts as eligible to the platform) is decided in one function.
-  if (isCloudAgent(agent)) {
-    const principal = cloudPrincipal(agent)
-    const presence = deviceIdentity?.presence()
-
-    const intent = matrixExecutionPolicyLeaseIntent({
-      view: principal ? executionPolicies?.snapshot(principal) : undefined,
-      deviceServiceId: presence?.state === 'enrolled' ? presence.deviceServiceId : undefined,
-      powerEligible: macPowerEligible(),
-      competes: leaseHandover.competes(agent),
-      runtimeReady: agent.readiness?.current.phase === 'ready' && Boolean(agent.executor?.connected)
-    })
-
-    if (intent === 'start') {
-      agent.lease.start(enrolled.identity.executorId, 2)
-
-      return
-    }
-
-    if (intent === 'release') {
-      void agent.lease.release()
-
-      return
-    }
-  }
-
-  if (agent.continuous?.wantsLease) {
-    // A functioning SDK alone is not an available Hermes executor. Readiness
-    // owns recovery; do not hold answering authority while it is degraded.
-    if (agent.readiness?.current.phase === 'ready' && agent.executor?.connected) {
-      agent.lease.start(enrolled.identity.executorId, 2)
-    } else {
-      void agent.lease.release()
-    }
-  } else {
-    reconcileMatrixAgentLease(agent, enrolled.identity.executorId, 2)
-  }
-}
-
-async function findTurn(
-  host: Host | undefined,
-  turn: Readonly<MatrixLocalTurn>,
-  sender: string | undefined,
-  which: 'question' | 'answer',
-  /** One part of an answer posted as several messages (matrix-answer-parts.ts). */
-  part?: number
-): Promise<MatrixTurnLookup> {
-  const started = Date.now()
-  let lookup: MatrixTurnLookup = { state: 'unknown' }
-
-  if (host && sender) {
-    const value = (await host.queue
-      .command(
-        {
-          kind: 'findTurn',
-          roomId: turn.roomId,
-          turnId: turn.turnId,
-          sender,
-          since: turn.createdAt,
-          // A handed-off question carries the handoff marker (its answer comes from the other Mac).
-          ...(which === 'question' && (turn.route === 'home' || turn.route === 'cloud')
-            ? { marker: 'handoff' as const }
-            : {}),
-          ...(which === 'answer' && part !== undefined ? { part } : {})
-        },
-        MATRIX_FIND_TURN.deadlineMs + 5_000
-      )
-      .catch(() => null)) as MatrixTurnLookup | null
-
-    if (value?.state === 'found' && typeof value.eventId === 'string' && value.eventId.startsWith('$')) {
-      lookup = { state: 'found', eventId: value.eventId }
-    } else if (value?.state === 'absent') {
-      lookup = { state: 'absent' }
-    }
-  }
-
-  console.warn(
-    `[Matrix] findTurn ${which}${part !== undefined ? ` part=${part}` : ''} turn=${turn.turnId.slice(0, 8)} pages=${MATRIX_FIND_TURN.pages} size=${MATRIX_FIND_TURN.pageSize} ` +
-      `deadline=${MATRIX_FIND_TURN.deadlineMs} result=${lookup.state} ms=${Date.now() - started}`
-  )
-
-  return lookup
-}
-
-/** One answering executor per agent, leased once per session (plan 2026-09-26-chat-speed-parity). */
-function createLease(agentRuntime: MatrixAgentRuntime): MatrixExecutorLease {
-  return new MatrixExecutorLease({
-    request: (operation, executorId, options) => account.lease(operation, executorId, options),
-    onLost: reason => console.warn(`[lease] lost reason=${reason}`),
-    onChange: status => {
-      // Lease transitions are part of the local path's trail (plan §4.8); renewals are not. A hold for
-      // the owner's plan (0238) is its own line: it is neither another Mac nor an outage.
-      const leaseKey = status.state === 'elsewhere' && status.reason ? `${status.state} ${status.reason}` : status.state
-
-      if (leaseKey !== agentRuntime.leaseLogged) {
-        agentRuntime.leaseLogged = leaseKey
-        console.warn(
-          `[Matrix] lease ${agentRuntime.principal === undefined ? '' : `${agentRuntime.principal.slice(0, 8)} `}${leaseKey}`
-        )
-      }
-
-      // A new term on this Mac counts only its own failures (lease-handover.ts).
-      if (status.state === 'held') {
-        leaseHandover.leaseTerm(agentRuntime, status.leaseToken ?? String(status.acquiredAt))
-      }
-
-      // The Mac that holds a cloud-route agent's term runs its jobs; every other one holds them.
-      reconcileJobsHold(agentRuntime)
-
-      agentRuntime.localTurns?.kick()
-      scheduleContinuousListening()
-      scheduleExecutionPolicyReconcile()
-
-      if (status.state === 'unavailable' && status.reason === 'authority_withdrawn') {
-        agentRuntime.readiness?.recheck()
-        publish(state)
-      }
-    }
-  })
-}
-
-/** Posts an agent's scheduled results into its own room (readiness plan §4.5). */
-function createCronDelivery(agentRuntime: MatrixAgentRuntime): MatrixCronDelivery {
-  // Recovery is independent of the scheduler lifetime, which stops admission on a move.
-  // D1's fresh mayPublish standing permits only the unacknowledged source drain.
-  const recovery = (bound?: AbortSignal) => {
-    const ctx = agentHome?.controller.ctx
-    const principal = cloudPrincipal(agentRuntime)
-
-    if (closing || agentRuntime.closed || !ctx || !principal) {throw new Error('mac_job_not_home')}
-    const signal = bound ? AbortSignal.any([bound, AbortSignal.timeout(180_000)]) : AbortSignal.timeout(180_000)
-    const authority = (_assistant: string, attempt: AbortSignal) => macJobAuthority(ctx, principal, attempt, true)
-    const client = new MacJobsClient({ auth: ctx.auth, request: (send, signal) => account.s1Request(send, signal), authority })
-    // Only the home/term that ran the occurrence may publish or settle it; a later one never does.
-    const current = async (post: MatrixCronPost) => assertMacJobDeliveryHome(post, await authority('', signal))
-
-    return { signal, authority, client, principal, current }
-  }
-
-  return new MatrixCronDelivery({
-    store: agentRuntime.store,
-    settleManaged: async (post, eventId, bound) => {
-      if (post.occurrence?.assistantId !== agentRuntime.assistantId) {throw new Error('mac_job_not_home')}
-      const { client, signal, current } = recovery(bound)
-      await current(post)
-      await settleMacJobDelivery(client, post, eventId, signal)
-    },
-    authorizeManaged: async (post, bound) => {
-      if (post.occurrence?.assistantId !== agentRuntime.assistantId) {throw new Error('mac_job_not_home')}
-      const { client, signal, current } = recovery(bound)
-      await current(post)
-      await completeMacJobDelivery(client, post, signal)
-    },
-    // Only the agent's own room with its owner, checked the way a turn's room is.
-    requireRoom: async roomId => {
-      if (isCloudOnlyAgent(agentRuntime) || !matrixEnrollmentAuthority(enrollmentOf(agentRuntime)).ok) {
-        throw new Error('matrix_authority_withdrawn')
-      }
-
-      const human = hosts.get('human')
-      const agent = hosts.get(agentRuntime.role)
-
-      if (!human || !agent) {
-        throw new Error('matrix_not_ready')
-      }
-
-      await requireAssistantRoom(roomId, human, agent, { forTurn: true })
-    },
-    publish: async (post, bound) => {
-      if (isCloudOnlyAgent(agentRuntime) || !matrixEnrollmentAuthority(enrollmentOf(agentRuntime)).ok) {
-        throw new Error('matrix_authority_withdrawn')
-      }
-
-      const agent = hosts.get(agentRuntime.role)
-
-      if (!agent?.ready) {
-        throw new Error('matrix_offline')
-      }
-
-      if (post.occurrence) {
-        const { principal, signal, current } = recovery(bound)
-
-        await current(post)
-
-        if (!agentHome) {throw new Error('mac_job_not_home')}
-
-        return agentHome.publishJob({
-          agent: principal, operation: { kind: 'job', id: post.occurrence.occurrenceId },
-          roomId: post.roomId, transactionId: matrixCronTransaction(post.runId),
-          prepare: async () => {
-            const prepared = await agent.queue.command({ kind: 'prepareCron', roomId: post.roomId,
-              body: post.text, runId: post.runId, jobId: post.jobId,
-              ...(googleAssistant.marks(agentRuntime.role) ? { google: true as const } : {}) }, 40_000) as
-              { eventType: 'm.room.message' | 'm.room.encrypted'; content: object }
-
-            return prepared
-          }
-        }, signal)
-      }
-
-      // A check-in (check-ins.ts) is admitted again before it is posted, and posts its card.
-      let nudge: MatrixCheckInNudge | undefined
-
-      if (post.jobId === MATRIX_CHECK_IN_JOB_ID) {
-        const admitted =
-          agentRuntime === defaultAgent && checkIns
-            ? await checkIns.admit(post.text, post.runId)
-            : { drop: 'not_the_default_assistant' }
-
-        if ('drop' in admitted) {
-          console.warn(`[Matrix] check-in not posted reason=${admitted.drop}`)
-          throw new Error('matrix_check_in_suppressed')
-        }
-
-        nudge = admitted.nudge
-      }
-
-      const eventId = await agent.queue.command(
-        {
-          kind: 'publishCron',
-          roomId: post.roomId,
-          body: nudge ? nudge.text : post.text,
-          runId: post.runId,
-          jobId: post.jobId,
-          ...(nudge ? { nudge } : {}),
-          ...(googleAssistant.marks(agentRuntime.role) ? { google: true as const } : {})
-        },
-        40_000
-      )
-
-      if (typeof eventId !== 'string' || !eventId.startsWith('$')) {
-        throw new Error('matrix_send_failed')
-      }
-
-      return eventId
-    },
-    find: async post => {
-      const agent = hosts.get(agentRuntime.role)
-
-      if (!agent?.ready) {
-        return { state: 'unknown' }
-      }
-
-      const value = (await agent.queue
-        .command(
-          {
-            kind: 'findTurn',
-            marker: 'cron',
-            roomId: post.roomId,
-            turnId: post.runId,
-            sender: agent.identity.userId,
-            since: post.since
-          },
-          MATRIX_FIND_TURN.deadlineMs + 5_000
-        )
-        .catch(() => null)) as MatrixTurnLookup | null
-
-      return value?.state === 'found' && typeof value.eventId === 'string' && value.eventId.startsWith('$')
-        ? { state: 'found', eventId: value.eventId }
-        : value?.state === 'absent'
-          ? { state: 'absent' }
-          : { state: 'unknown' }
-    },
-    log: line => console.warn(line)
-  })
-}
-
-/** The agent's read receipt and typing in its own chat (agent-turns v1.1, agent-signals.ts),
- * through its own SDK host. Best effort: presentation only. */
-function createAgentSignals(agentRuntime: MatrixAgentRuntime = defaultAgent): MatrixAgentSignals {
-  return new MatrixAgentSignals({
-    send: command => {
-      const agentHost = hosts.get(agentRuntime.role)
-
-      return agentHost?.ready
-        ? agentHost.queue.command(command, 15_000)
-        : Promise.reject(new Error('matrix_agent_unavailable'))
-    },
-    owner: () => account.identity()?.userId,
-    leaseHeld: () => {
-      const enrolled = enrollmentOf(agentRuntime).identity
-
-      return !!enrolled && !!agentRuntime.lease?.held(enrolled.executorId)
-    },
-    log: line => console.warn(line)
-  })
-}
-
-/** The local path (plan §4.1–4.4): this Mac's Hermes directly, the room for everyone else. */
-function createLocalTurns(agentRuntime: MatrixAgentRuntime = defaultAgent): MatrixLocalTurns {
-  /**
-   * The turn's runtime, checked right before it acts: anything missing before the prompt reaches
-   * Hermes leaves the turn waiting. Owner-only by design: the room is re-read from current state
-   * (`room`), as the server path does, rather than trusting the check made when it was sent.
-   */
-  const ready = async (turn: Readonly<MatrixLocalTurn>, signal: AbortSignal, room: boolean) => {
-    const enrolled = enrollmentOf(agentRuntime)
-    const human = account.identity()
-
-    if (
-      closing ||
-      agentRuntime.invocation ||
-      !runtime ||
-      enrolled.state !== 'ready' ||
-      !enrolled.identity ||
-      !human ||
-      !hosts.get('human') ||
-      !hosts.get(agentRuntime.role)
-    ) {
-      throw new Error('matrix_not_ready')
-    }
-
-    const humanHost = hosts.get('human')!
-    const agentHost = hosts.get(agentRuntime.role)!
-
-    if (room) {
-      await requireAssistantRoom(turn.roomId, humanHost, agentHost, { forTurn: true })
-      signal.throwIfAborted()
-    }
-
-    requireMatrixSessionChoice(
-      state.rooms.find(item => item.id === turn.roomId),
-      enrolled.identity.agentPrincipal
-    )
-
-    if (closing || agentRuntime.invocation) {
-      throw new Error('matrix_not_ready')
-    }
-
-    const identity = enrolled.identity
-
-    if (agentRuntime.executor && !agentRuntime.executor.usable) {
-      await stopHermesExecutor(agentRuntime)
-    }
-
-    const selectedRuntime = runtime
-    agentRuntime.executor ??= new MatrixHermesExecutor(
-      executorSignal =>
-        openAssistantHermes(
-          selectedRuntime,
-          { owner: identity.principal, executorId: identity.executorId },
-          executorSignal,
-          agentRuntime
-        ),
-      agentRuntime.store,
-      observation => desktopServices?.turn(observation),
-      matrixAgentSoulLifecycle(agentRuntime)
-    )
-
-    return { human, identity, humanHost, agentHost, executor: agentRuntime.executor }
-  }
-
-  const history = (turn: Readonly<MatrixLocalTurn>, humanHost: Host, agentHost: Host, signal: AbortSignal) =>
-    conversationContinuity(
-      { roomId: turn.roomId, before: turn.questionEventId, excludeTurn: turn.turnId },
-      humanHost,
-      agentHost,
-      signal
-    )
-
-  return new MatrixLocalTurns({
-    store: agentRuntime.store,
-    scope: () => {
-      const human = account?.identity()
-
-      if (!human) {return null}
-
-      // S1: a cloud agent has no enrollment on this Mac; the roster names it.
-      if (isCloudAgent(agentRuntime) && agentRuntime.userId && agentRuntime.agentPrincipal) {
-        return { human, agentUserId: agentRuntime.userId, agentPrincipal: agentRuntime.agentPrincipal }
-      }
-
-      if (!config?.domain) {return null}
-      const enrolled = enrollmentOf(agentRuntime)
-
-      return enrolled.state === 'ready' && enrolled.identity
-        ? { human, agentUserId: enrolled.identity.userId, agentPrincipal: enrolled.identity.agentPrincipal }
-        : null
-    },
-    runnable: () =>
-      agentRuntime.readiness?.current.phase === 'ready' &&
-      !closing &&
-      !operation &&
-      !domainOperation &&
-      !agentRuntime.operation,
-    // Its Hermes is at work (a local turn, a phone message's turn, a model change): a message
-    // sent meanwhile waits its turn, with no time limit (local-turn.ts waitLimitMs).
-    busy: () => Boolean(agentRuntime.lock.holder),
-    authority: () => {
-      // Typed questions for a cloud-route agent always enter the room and shared invocation
-      // ledger. A selected Mac's listener may claim them under its exact term; the direct local
-      // turn path has no ledger row and could be cut as idle during policy yield.
-      if (isCloudAgent(agentRuntime)) {
-        return { kind: 'cloud' }
-      }
-
-      if (isMovingAgent(agentRuntime)) {
-        return { kind: 'unavailable' }
-      }
-
-      const enrolled = enrollmentOf(agentRuntime).identity
-      const held = enrolled ? agentRuntime.lease?.held(enrolled.executorId) : null
-
-      // A migrated agent's answer goes through the platform's outbox, and only a turn on the platform's ledger can
-      // be recorded there: it runs here under the platform's grant (claim, dispatch, complete), not under local
-      // records. Its home is this Mac, so the platform grants it to the Mac that holds the lease.
-      if (held && isMigratedAgent(agentRuntime)) {
-        return { kind: 'platform' }
-      }
-
-      if (held) {
-        return { kind: 'lease', signal: held.signal }
-      }
-
-      if (agentRuntime.lease?.current.state !== 'elsewhere') {
-        return { kind: 'unavailable' }
-      }
-
-      // Another Mac answers this agent now. A guest copy hands the question to it, so the
-      // agent answers with its home's memory, files and tools; the agent's home runs it here.
-      return answersFromHome(agentRuntime) ? { kind: 'home' } : { kind: 'platform' }
-    },
-    lock: async (roomId, signal) => {
-      const humanHost = hosts.get('human')
-      const agentHost = hosts.get(agentRuntime.role)
-
-      if (!humanHost || !agentHost) {
-        throw new Error('matrix_not_ready')
-      }
-
-      await requireAssistantRoom(roomId, humanHost, agentHost, { forTurn: true })
-      signal.throwIfAborted()
-
-      return agentRuntime.lock.acquire(roomId, 'local', signal)
-    },
-    model: roomId => roomModel(roomId, agentRuntime),
-    effort: roomId => roomEffort(roomId, agentRuntime),
-    // Before a platform dispatch (local-turn.ts): the room re-read and the conversation made
-    // ready, so a slow link sends the turn back to waiting instead of interrupting it unrun. The
-    // conversation is made for a turn without a Store task; one with a task (known only after
-    // dispatch) makes its own in its run, as before.
-    prepare: async (turn, input) => {
-      const { human, identity, humanHost, agentHost, executor } = await ready(turn, input.signal, true)
-
-      const petSurface = await privatePetIntentSurface(
-        agentRuntime,
-        turn.roomId,
-        humanHost,
-        agentHost,
-        input.signal,
-        Boolean(turn.context)
-      )
-
-      const conversationKey = matrixConversationKey(
-        identity,
-        human,
-        turn.roomId,
-        undefined,
-        undefined,
-        petSurface,
-        turn.profile
-      )
-
-      const conversation = await executor.prepare({
-        conversationKey,
-        petSurface,
-        firstLearning: turn.profile === 'first_learning',
-        signal: input.signal,
-        continuity: history(turn, humanHost, agentHost, input.signal)
-      })
-
-      return { conversation, conversationKey, petSurface }
-    },
-    execute: async (turn, input) => {
-      // Everything from here to the prompt is Hermes-free: a failure in it ran nothing, and the
-      // run's tracker says so (turn-effects.ts). The executor takes it over from `run`.
-      input.effects.attach()
-
-      // A turn made ready before its dispatch had its room re-read then; nothing between the
-      // dispatch and Hermes refuses for the room again.
-      const { human, identity, humanHost, agentHost, executor } = await ready(turn, input.signal, !input.prepared)
-
-      const abort = new AbortController()
-      const signal = AbortSignal.any([input.signal, abort.signal])
-      const prompts = new MatrixHermesPrompts(() => publish(state))
-      agentRuntime.promptNotice = undefined
-
-      const terminal = terminalReceiver(agentRuntime, turn.roomId)
-
-      // Renewal and other-device inventory are server-owned. Refresh a missing
-      // snapshot or crossed monthly boundary before making the paid/free choice.
-      const currentStore = store?.snapshot()
-
-      if (
-        store &&
-        (currentStore?.state !== 'ready' ||
-          currentStore.entitlements.some(
-            e =>
-              (e.assistantId === null || e.assistantId === agentRuntime.assistantId) &&
-              e.subscription &&
-              Date.parse(e.subscription.renewAt) <= Date.now()
-          ))
-      ) {
-        await store.refresh()
-        signal.throwIfAborted()
-      }
-
-      const storeOwner = account.appScope()
-      const storeLease = agentRuntime.lease?.held(identity.executorId)
-
-      const storeTask = await prepareMatrixStoreContext({
-        entitlements: store?.snapshot()?.entitlements ?? [],
-        assistantId: agentRuntime.assistantId,
-        executorId: identity.executorId,
-        conversationId: turn.roomId,
-        leaseToken: storeLease?.leaseToken,
-        invocationId: input.invocationId,
-        signal,
-        current: () =>
-          Boolean(
-            storeOwner &&
-            account.appScope()?.accountKey === storeOwner.accountKey &&
-            account.appScope()?.generation === storeOwner.generation
-          ),
-        request: binding => account.storeRequest('tasks', signal, binding)
-      })
-
-      // What was made ready before dispatch holds for a turn without a Store task, on the runtime
-      // that made it; otherwise (a task's own conversation, a restarted runtime) the run makes it.
-      const prepared =
-        input.prepared && !storeTask && executor.owns(input.prepared.conversation) ? input.prepared : undefined
-
-      const petSurface = prepared
-        ? prepared.petSurface
-        : await privatePetIntentSurface(
-            agentRuntime,
-            turn.roomId,
-            humanHost,
-            agentHost,
-            signal,
-            Boolean(storeTask || turn.context)
-          )
-
-      const pending = executor.run({
-        petSurface,
-        ...(prepared ? { prepared: prepared.conversation } : {}),
-        // What the person chose, applied to this conversation's Hermes session at the turn's start.
-        effort: matrixTurnEffort(state.rooms, turn.roomId, turn.effort),
-        sessionModel: sessionModelOf(agentRuntime),
-        ...(input.onProgress || turn.profile === 'first_learning'
-          ? {
-              onProgress: event => {
-                input.onProgress?.(event)
-
-                if (turn.profile === 'first_learning' && event.kind === 'learning') {
-                  firstRunProgress = { ...firstRunProgress, [event.source]: event.state }
-                  publish(state)
-                }
-              }
-            }
-          : {}),
-        ...(input.turnStyle ? { turnStyle: true } : {}),
-        onTerminal: terminal.receive,
-        onTerminalRead: terminal.read,
-        onStoreDiscovery: (payload, requestSignal) =>
-          agentStoreDiscovery({
-            payload,
-            read: () => account.storeRequest('catalog', requestSignal),
-            current: () =>
-              !requestSignal.aborted &&
-              !closing &&
-              Boolean(
-                storeOwner &&
-                account.appScope()?.accountKey === storeOwner.accountKey &&
-                account.appScope()?.generation === storeOwner.generation
-              )
-          }),
-        onAppsDiscovery: (event, payload, requestSignal) => {
-          const current = () =>
-            !requestSignal.aborted &&
-            !closing &&
-            Boolean(
-              storeOwner &&
-              account.appScope()?.accountKey === storeOwner.accountKey &&
-              account.appScope()?.generation === storeOwner.generation
-            )
-
-          return agentAppsDiscovery({
-            read: () => account.appRequest({}),
-            current,
-            ...(event === 'atum.apps.open.request'
-              ? {
-                  appId: (payload as { app_id?: unknown })?.app_id ?? '',
-                  open: async appId => {
-                    if (!matrixApps) {
-                      throw Error('matrix_app_unavailable')
-                    }
-
-                    await matrixApps.refresh()
-
-                    if (!current()) {
-                      throw Error('matrix_app_unavailable')
-                    }
-
-                    await command({ kind: 'selectApp', appId })
-                  }
-                }
-              : {})
-            })
-        },
-        onAgentProfile: (payload, requestSignal) => {
-          const originPrincipal = agentRuntime.agentPrincipal
-
-          const current = () =>
-            !requestSignal.aborted &&
-            !closing &&
-            Boolean(
-              storeOwner &&
-              account.appScope()?.accountKey === storeOwner.accountKey &&
-              account.appScope()?.generation === storeOwner.generation
-            )
-
-          if (!originPrincipal) {
-            return Promise.resolve({ error: 'unavailable' })
-          }
-
-          return manageMatrixAgentProfile(
-            {
-              originPrincipal,
-              request: (profileRequest, profileSignal) => requestCanonicalAgentProfile(
-                originPrincipal,
-                profileRequest,
-                profileSignal,
-                current
-              ),
-              current,
-              saved: applyCanonicalAgentProfile
-            },
-            payload,
-            requestSignal
-          )
-        },
-        onAgentTask: (payload, requestSignal) => {
-          const originPrincipal = agentRuntime.agentPrincipal
-
-          const current = () =>
-            !requestSignal.aborted &&
-            !closing &&
-            Boolean(
-              storeOwner &&
-              account.appScope()?.accountKey === storeOwner.accountKey &&
-              account.appScope()?.generation === storeOwner.generation
-            )
-
-          if (!originPrincipal) {
-            return Promise.resolve({ error: 'unavailable' })
-          }
-
-          return manageMatrixAgentTask(
-            {
-              originPrincipal,
-              ownerUserId: human.userId,
-              roster: rosterSignal => account.agents(rosterSignal),
-              command: (value, timeoutMs) => agentHost.queue.command(value, timeoutMs),
-              current
-            },
-            payload,
-            requestSignal
-          )
-        },
-        onChats: (payload, requestSignal) =>
-          requestAgentChats(agentRuntime, identity, storeOwner, payload, requestSignal),
-        onMacSources: (payload, requestSignal) =>
-          requestAgentMacSources(agentRuntime, identity, storeOwner, payload, requestSignal),
-        conversationKey:
-          prepared?.conversationKey ??
-          matrixConversationKey(
-            identity,
-            human,
-            turn.roomId,
-            storeTask?.taskId,
-            undefined,
-            petSurface,
-            turn.profile
-          ),
-        invocationId: input.invocationId,
-        roomId: turn.roomId,
-        // A reply's quote goes with the question as context; the turn's own text is unchanged.
-        text: matrixTurnPrompt(turn),
-        signal,
-        continuity: history(turn, humanHost, agentHost, signal),
-        // First learning is a normal funded turn: no shorter clock, iteration cap or inactivity
-        // rule. Only its explicit read-only safety fence is narrower than an ordinary turn.
-        deadlineAt: input.deadlineAt,
-        timeoutMs: input.timeoutMs,
-        ...(input.inactivityMs === undefined ? {} : { inactivityMs: input.inactivityMs }),
-        firstLearning: turn.profile === 'first_learning',
-        onProtectedFolderDenied: noteProtectedFolderDenied,
-        ...(turn.profile === 'first_learning'
-          ? {
-              onToolStart: (name: string) => {
-                if (!matrixFirstRunToolAllowed(name) && !abort.signal.aborted) {
-                  console.warn('[Matrix] first learning reached a write-capable tool: stopped')
-                  abort.abort()
-                }
-              }
-            }
-          : {}),
-        // Its typing pauses while the run waits on its owner (an approval, a question).
-        ask: matrixWorkingAsk(prompts.ask, input.work),
-        onSubmit: input.onSubmit,
-        effects: input.effects,
-        onWebPreview: webPreviewReceiver(agentRuntime, turn.roomId, abort),
-        onActivity: activity => {
-          input.onActivity(activity)
-
-          if (agentRuntime.invocation?.abort === abort && !abort.signal.aborted && !closing) {
-            agentRuntime.invocation.activity = { ...activity, roomId: turn.roomId, turnId: turn.turnId }
-            publish(state)
-          }
-        },
-        onPromptNotice: reason => {
-          if (agentRuntime.invocation?.abort === abort && !closing) {
-            agentRuntime.promptNotice = { id: randomUUID(), roomId: turn.roomId, reason }
-            publish(state)
-          }
-        }
-      })
-
-      agentRuntime.invocation = {
-        abort,
-        pending,
-        prompts,
-        roomId: turn.roomId,
-        invocationId: input.invocationId,
-        leaseSignal: storeLease?.signal,
-        storeTask,
-        model: matrixTurnModel(state.rooms, turn.roomId, turn.model),
-        effort: matrixTurnEffort(state.rooms, turn.roomId, turn.effort)
-      }
-      publish(state)
-
-      try {
-        return await pending
-      } catch (error) {
-        abort.abort()
-
-        // The person's Stop is final: this turn is never queued again and never reported as
-        // unconfirmed (turn-effects.ts, matrixTurnSettlement).
-        throw agentRuntime.invocation?.abort === abort && agentRuntime.invocation.stopRequested
-          ? new Error(MATRIX_TURN_STOPPED, { cause: error })
-          : error
-      } finally {
-        if (agentRuntime.invocation?.abort === abort) {
-          agentRuntime.invocation = undefined
-        }
-
-        publish(state)
-        void wallet?.refresh('turn')
-
-        if (!agentRuntime.executor?.usable) {
-          setTimeout(() => void startAssistantHermes(agentRuntime), 1_000)
-        }
-      }
-    },
-    platform: async (operation, turn, extra) => {
-      const enrolled = enrollmentOf(agentRuntime).identity
-      const human = account.identity()
-
-      if (!enrolled || !human || !turn.questionEventId) {
-        throw new Error('matrix_agent_unavailable')
-      }
-
-      if (operation === 'claim' || operation === 'dispatch') {
-        const humanHost = hosts.get('human')
-        const agentHost = hosts.get(agentRuntime.role)
-
-        if (!humanHost || !agentHost) {
-          throw new Error('matrix_not_ready')
-        }
-
-        await requireAssistantRoom(turn.roomId, humanHost, agentHost, { forTurn: true })
-      }
-
-      // This device's own question only: the binding names its event and this device.
-      const binding = {
-        roomId: turn.roomId,
-        eventId: turn.questionEventId,
-        executorId: enrolled.executorId,
-        senderDevice: human.deviceId,
-        requestHash: createHash('sha256').update(turn.text).digest('hex')
-      }
-
-      const value = await account.invocation({
-        ...binding,
-        operation,
-        ...(extra.invocationId ? { invocationId: extra.invocationId } : {}),
-        ...(extra.publishedEvent ? { publishedEvent: extra.publishedEvent } : {}),
-        // A turn queued again: what the earlier run is known to have done (turn-effects.ts).
-        ...(operation === 'requeue' ? { effect: extra.effect, tools: extra.tools ?? [] } : {})
-      })
-
-      return matrixGrant(value, {
-        agent: enrolled,
-        binding,
-        capability: 'local-hermes-turn',
-        // The platform answers a requeue with the fence of the new claim, not the spent one.
-        invocationId: operation === 'requeue' ? undefined : extra.invocationId
-      })
-    },
-    sendQuestion: async turn => {
-      const humanHost = hosts.get('human')
-
-      if (!humanHost) {
-        throw new Error('matrix_sdk_unavailable')
-      }
-
-      const agentId = agentRuntime.userId
-
-      if (!agentId) {
-        throw new Error('matrix_agent_unavailable')
-      }
-
-      await requireAssistantConversation(
-        () =>
-          humanHost.queue.command({
-            kind: 'readAssistantRoom',
-            roomId: turn.roomId,
-            ownerId: humanHost.identity.userId,
-            agentId,
-            forTurn: true
-          }),
-        () => !closing && hosts.get('human') === humanHost && agentRuntime.userId === agentId,
-        () => conversationPending(agentRuntime)
-      )
-
-      if (closing || hosts.get('human') !== humanHost || agentRuntime.userId !== agentId) {
-        throw new Error('matrix_not_ready')
-      }
-
-      // The turn marker (or the handoff marker), and a reply's relation (local-turn.ts).
-      const question = matrixTurnQuestion(turn)
-      // S1: a cloud agent's question carries this Mac's signed origin assertion.
-      const origin = turn.route === 'cloud' ? await cloudOrigin(question, agentRuntime) : undefined
-
-      const eventId = await observeMessage(() =>
-        humanHost.queue.command(origin ? { ...question, origin } : question, 30_000)
-      )
-
-      if (typeof eventId !== 'string' || !eventId.startsWith('$')) {
-        throw new Error('matrix_send_failed')
-      }
-
-      if (turn.route === 'cloud') {
-        deviceIdentity?.questionSent(question.transactionId, question.roomId, eventId)
-      }
-
-      return eventId
-    },
-    findQuestion: async turn => {
-      const lookup = await findTurn(hosts.get('human'), turn, account.identity()?.userId, 'question')
-
-      // Found after a restart: the origin minted for it is logged against that event.
-      if (turn.route === 'cloud' && lookup.state === 'found') {
-        deviceIdentity?.questionSent(turn.questionTxnId, turn.roomId, lookup.eventId)
-      }
-
-      return lookup
-    },
-    // A migrated agent's answer was sent by the platform's worker, which recorded it on the ledger: not acknowledged here.
-    ledgerPublishes: invocationId => outboxedResult(agentRuntime, invocationId),
-    publishAnswer: async (turn, input) => {
-      const humanHost = hosts.get('human')
-      const agentHost = hosts.get(agentRuntime.role)
-
-      if (!humanHost || !agentHost?.ready || (!turn.answerText && !input.status)) {
-        throw new Error('matrix_agent_unavailable')
-      }
-
-      await requireAssistantRoom(turn.roomId, humanHost, agentHost, { forTurn: true })
-
-      // An answer too long for one message goes as its parts, one call each (local-turn.ts); the
-      // pet's reply data rides on the last, where the answer ends. A turn that could not finish
-      // says so in the owner's language instead, in the answer's place and under its transaction.
-      const part = input.part
-      const pet = !input.status && (!part || part.index === part.count - 1) ? matrixPetIntentEnvelope(turn.answerPet) : undefined
-
-      const body = input.status
-        ? matrixAgentStatusText(
-            input.status,
-            matrixHeldReplyLocale(undefined, state.displayPreferences?.language?.value, app.getPreferredSystemLanguages())
-          )
-        : part
-          ? part.body
-          : turn.answerText!
-
-      const eventId = await agentHost.queue.command(
-        turn.profile === 'first_learning'
-          ? {
-              kind: 'publishCron',
-              roomId: turn.roomId,
-              body,
-              runId: turn.turnId,
-              jobId: MATRIX_FIRST_LEARNING_JOB_ID,
-              ...(googleAssistant.marks(agentRuntime.role) ? { google: true as const } : {})
-            }
-          : {
-              kind: 'publishResult',
-              roomId: turn.roomId,
-              eventId: input.questionEventId!,
-              body,
-              ...(pet ? { pet } : {}),
-              invocationId: input.invocationId,
-              transactionId: input.transactionId,
-              turnId: turn.turnId,
-              matrixTransactionId: part ? part.matrixTransactionId : turn.answerTxnId,
-              ...(part ? { part: { index: part.index, count: part.count } } : {}),
-              ...(input.status ? { status: input.status } : {}),
-              ...(googleAssistant.marks(agentRuntime.role) ? { google: true as const } : {}),
-              // A turn the platform's ledger holds (authority `platform`, its completed invocation): where a migrated
-              // agent's worker records the published event. A turn on local records has no ledger row.
-              ...(turn.authority === 'platform' && turn.platformInvocationId !== undefined && input.invocationId === turn.platformInvocationId
-                ? { ledger: true as const }
-                : {})
-            },
-        30_000
-      )
-
-      if (typeof eventId !== 'string' || !eventId.startsWith('$')) {
-        throw new Error('matrix_send_failed')
-      }
-
-      return eventId
-    },
-    checking: async turn => {
-      const agentHost = hosts.get(agentRuntime.role)
-
-      if (!agentHost?.ready || !turn.questionEventId) {
-        return
-      }
-
-      await agentHost.queue.command(
-        {
-          kind: 'publishNotice',
-          roomId: turn.roomId,
-          eventId: turn.questionEventId,
-          body: matrixCheckingLine(
-            matrixHeldReplyLocale(undefined, state.displayPreferences?.language?.value, app.getPreferredSystemLanguages())
-          ),
-          transactionId: `atum-ck-${createHash('sha256').update(JSON.stringify([turn.turnId, turn.roomId])).digest('hex')}`
-        },
-        30_000
-      )
-    },
-    findAnswer: (turn, part) =>
-      findTurn(hosts.get(agentRuntime.role), turn, enrollmentOf(agentRuntime).identity?.userId, 'answer', part),
-    seen: (turn, proof) => {
-      if (turn.questionEventId) {
-        agentRuntime.signals?.seen(turn.roomId, turn.questionEventId, proof)
-      }
-    },
-    work: turn => agentRuntime.signals?.work(turn.roomId),
-    // What the owner sees while a Mac-typed run works (agent-turns/1.4), in the agent's private chat.
-    // First learning has no owner question: only unthreaded assistant interims are published.
-    progress: (turn, input) => {
-      const agentHost = hosts.get(agentRuntime.role)
-      const humanHost = hosts.get('human')
-
-      if (!agentHost || !humanHost) {
-        return undefined
-      }
-
-      const locale = matrixHeldReplyLocale(
-        undefined,
-        state.displayPreferences?.language?.value,
-        app.getPreferredSystemLanguages()
-      )
-
-      const copy = matrixProgressCopy[locale]
-
-      const current = () =>
-        !input.signal.aborted &&
-        !closing &&
-        hosts.get('human') === humanHost &&
-        hosts.get(agentRuntime.role) === agentHost &&
-        agentHost.ready
-
-      const port = {
-        current,
-        publish: async (command: MatrixNoticeEdit) => {
-          await requireAssistantRoom(turn.roomId, humanHost, agentHost, { forTurn: true })
-
-          if (!current()) {
-            throw new Error('matrix_agent_unavailable')
-          }
-
-          return agentHost.queue.command({ kind: 'publishNotice', ...command }, 30_000) as Promise<string>
-        },
-        now: () => Date.now(),
-        after: (milliseconds: number, run: () => void) => {
-          const timer = setTimeout(run, milliseconds)
-          timer.unref?.()
-
-          return () => clearTimeout(timer)
-        },
-        log: (line: string) => console.warn(line)
-      }
-
-      const agentId = agentRuntime.userId ?? ''
-
-      if (turn.profile === 'first_learning') {
-        const target = { roomId: turn.roomId, eventId: `$first-learning-${turn.turnId}` }
-
-        const interim = new MatrixInterimMessages(target, port, {
-          privateChat: true,
-          transactionFor: sequence =>
-            matrixInterimTransaction(agentId, input.invocationId, turn.roomId, turn.turnId, sequence)
-        })
-
-        return {
-          event: event => {
-            if (event.kind === 'narration') {
-              interim.offer(event.text)
-            } else {
-              interim.acknowledge([matrixFirstLearningStarting(locale)])
-            }
-          },
-          end: answer => interim.end(answer)
-        }
-      }
-
-      const target = { roomId: turn.roomId, eventId: input.questionEventId }
-
-      return new MatrixTurnVoice(
-        new MatrixProgressLine(target, port, {
-          privateChat: true,
-          heartbeatText: copy.heartbeat,
-          transactionFor: generation =>
-            matrixProgressNoticeTransaction(agentId, input.invocationId, turn.roomId, turn.turnId, generation)
-        }),
-        new MatrixInterimMessages(target, port, {
-          privateChat: true,
-          transactionFor: sequence =>
-            matrixInterimTransaction(agentId, input.invocationId, turn.roomId, turn.turnId, sequence)
-        }),
-        locale
-      )
-    },
-    diagnose: async (): Promise<MatrixLocalTurnNotice | undefined> => {
-      const result = await checkAtumAi(AbortSignal.timeout(10_000), agentRuntime)
-
-      if (result.ok) {
-        return undefined
-      }
-
-      return result.code === 'offline'
-        ? 'offline'
-        : result.code === 'out_of_protons'
-          ? 'out_of_protons'
-          : 'ai_unavailable'
-    },
-    changed: () => {
-      reconcileLease(agentRuntime)
-      scheduleExecutionPolicyReconcile()
-      publish(state)
-    },
-    log: line => console.warn(line)
-  })
 }
 
 /** Blocks only an event can change (readiness.ts): the person's recovery key or approval, their
@@ -18566,15 +12925,7 @@ function createReadiness(agentRuntime: MatrixAgentRuntime = defaultAgent): Matri
             return readinessFail(runtimeInvalid ? 'runtime_invalid' : 'runtime_unavailable')
           }
 
-          if (await startAssistantHermes(agentRuntime)) {
-            return readinessPass
-          }
-
-          // The first start after launch is sometimes cut short (SIGTERM before its port
-          // announcement): one quiet retry before this step blocks.
-          await waitUntil(() => false, 3_000, signal)
-
-          return (await startAssistantHermes(agentRuntime)) ? readinessPass : readinessFail('hermes_unavailable')
+          return readinessPass
         }
       },
       {
@@ -18598,31 +12949,17 @@ function createReadiness(agentRuntime: MatrixAgentRuntime = defaultAgent): Matri
 
           const enrolled = enrollmentOf(agentRuntime).identity
 
-          if (!enrolled || !agentRuntime.lease) {
-            return readinessFail('platform_unavailable')
-          }
-
-          reconcileLease(agentRuntime)
-          await waitUntil(() => !['stopped', 'acquiring'].includes(agentRuntime.lease!.current.state), 20_000, signal)
-
-          return leaseReady(agentRuntime)
+          return enrolled ? readinessPass : readinessFail('platform_unavailable')
         }
       }
     ],
     watch: [
       { step: 'ai', check: signal => checkAtumAi(signal, agentRuntime) },
-      { step: 'authority', check: async () => leaseReady(agentRuntime) },
+      { step: 'authority', check: async () => readinessPass },
       {
         step: 'hermes',
         check: async () => {
-          if (agentRuntime.executor?.usable || (agentRuntime.invocation && !agentRuntime.invocation.app)) {
-            return readinessPass
-          }
-
-          // Retired after a failed turn: started again in the background.
-          void startAssistantHermes(agentRuntime)
-
-          return readinessFail('hermes_unavailable')
+          return readinessPass
         }
       },
       ...(agentRuntime === defaultAgent
@@ -18639,7 +12976,6 @@ function createReadiness(agentRuntime: MatrixAgentRuntime = defaultAgent): Matri
     ],
     onChange: readiness => {
       logLaunchExclusion(agentRuntime, readiness)
-      agentRuntime.localTurns?.kick()
       publish(state)
     },
     log: line => console.warn(line)
@@ -18777,7 +13113,7 @@ async function configureManagedModelLocked(
     context: check,
     ownModel: agentRuntime.ownModel,
     begin: () => {
-      const pending = stopHermesExecutor(agentRuntime).then(() => {
+      const pending = Promise.resolve().then(() => {
         if (!matrixEnrollmentAuthority(enrollmentOf(agentRuntime)).ok) {
           throw new Error('matrix_authority_withdrawn')
         }
@@ -18914,7 +13250,6 @@ function endChatSession(): Promise<void> {
     executionDeviceNames.invalidate()
     s1Reads.invalidate()
     executionPolicies?.invalidateCapabilities()
-    scheduleContinuousListening()
     cloudEnrollments?.stop()
     const deviceStop = deviceBootstrap?.signedOut()
     console.warn('[Matrix] chat session ended; asking the person to sign in again')
@@ -18922,10 +13257,6 @@ function endChatSession(): Promise<void> {
 
     for (const each of allAgents()) {
       each.readiness?.stop()
-      void each.lease?.stop()
-      stopListening('cancelled', each)
-      each.localTurns?.stop()
-      each.signals?.stop()
     }
 
     publish(matrixSessionEndedSnapshot(state))
@@ -19174,6 +13505,7 @@ async function start() {
   // This process is the new version of a swap that has not proved itself yet (its first launch after an update).
   const unconfirmedSwap = updateJournal?.target === path.resolve(process.resourcesPath, '..', '..') &&
     updateJournal.toVersion === app.getVersion() && !markerExists(handoffDirectory, 'shown') ? updateJournal : undefined
+
   const plannedWork = unconfirmedSwap?.work !== undefined ? unconfirmedSwap : undefined
 
   /** The admitted restart, bound to its request and the account it started on (restart-refusal.ts `BoundRestart`). */
@@ -19197,6 +13529,7 @@ async function start() {
     restartBinding,
     admit: async (expectedVersion, attempt) => {
       admittedUpdate = undefined
+
       // A refusal is a code: main.log names it and the window says it (copy.ts `restartRefusal`).
       const refuse = (code: string) => {
         console.warn(restartRefusalLine('admit', new Error(code)))
@@ -19224,6 +13557,7 @@ async function start() {
         if (error instanceof StageMissingError) {
           return 'stage-missing'
         }
+
         if (error instanceof StageTamperedError) {
           console.warn(restartRefusalLine('admit', error))
 
@@ -19427,6 +13761,7 @@ async function start() {
     () => state,
     async target => {
       const host = hosts.get('human')
+
       const catalogBotUserIds = (state.apps?.apps ?? [])
         .map(app => app.bot?.user_id)
         .filter((id): id is string => typeof id === 'string')
@@ -19504,11 +13839,8 @@ async function start() {
         !closing &&
         allAgents().every(
           agent =>
-            !agent.executor &&
-            !agent.starting &&
             !agent.invocation &&
-            !agent.lock.holder &&
-            !agent.localTurns?.executionPending
+            !agent.lock.holder
         ),
       log: reason => console.warn(`[Matrix] ${reason}`)
     })
@@ -19518,11 +13850,13 @@ async function start() {
     new EncryptedStore(path.join(app.getPath('userData'), 'device', 'device-isolation.json'), safeStorage)
   )
   outcomeStore = new EncryptedStore(path.join(app.getPath('userData'), 'outcomes.json'), safeStorage)
+
   if (process.platform !== 'linux' || safeStorage.getSelectedStorageBackend?.() !== 'basic_text') {
     rosterSnapshotCache = new MatrixRosterSnapshotCache(
       new EncryptedStore(path.join(app.getPath('userData'), 'device', 'matrix-roster.json'), safeStorage)
     )
   }
+
   pendingMatrixDrafts = new PendingMatrixDrafts(
     new EncryptedStore(path.join(app.getPath('userData'), 'drafts.pending.json'), safeStorage)
   )
@@ -19640,6 +13974,7 @@ async function start() {
     matrixDeviceStopFence?.('sleep')
     deviceIdentity?.suspend()
   })
+
   const onHealthWake = () => {
     desktopServices?.resumed()
     resumeMacAccess()
@@ -19653,6 +13988,7 @@ async function start() {
     void ownPresence.refresh()
     healthScheduler?.notifyTransition()
   }
+
   powerMonitor.on('resume', onHealthWake)
   // A locked screen locks the keybag class a Mac's older identity key lives in, so the device channel
   // cannot sign until the owner unlocks (the `device_key_failed` nights, 2026-10-12→19): dial the moment
@@ -19662,10 +13998,12 @@ async function start() {
     desktopServices?.inactive()
   })
   powerMonitor.on('unlock-screen', onHealthWake)
+
   stopHealthWake = () => {
     powerMonitor.removeListener('resume', onHealthWake)
     powerMonitor.removeListener('unlock-screen', onHealthWake)
   }
+
   // On-demand 1 Hz migration ticker: arms only while a home migration is actually active and
   // disarms automatically when idle (zero idle CPU wakeups).
   migrationTickTimer = new DemandInterval(
@@ -19691,60 +14029,8 @@ async function start() {
     () => !closing && Boolean(account?.identity()) && Boolean(homeMigration?.client.hasActiveMoves())
   )
 
-  // The operator's single-shot trigger for the owner's home move (operator-move.ts). It lives in
-  // the app's private data folder, is gated by the same allow-list as the migration itself and by
-  // the agent being ready, and has no IPC or UI surface.
-  const operatorMoveTick = operatorMoveTicker(() => {
-    const allowed = config.cloudMigrationTestAgents
-
-    if (!allowed?.length || closing || !account?.identity()) {
-      return null
-    }
-
-    const moveTarget = (principal: string) => allAgents().find(each => cloudPrincipal(each) === principal)
-
-    return {
-      // Beside the operator's public-config.json, not under userData (operatorMoveDirectory).
-      directory: operatorMoveDirectory(app.getPath('appData')),
-      allowed,
-      files: nodeOperatorFiles(),
-      // While the roster still calls the agent a cloud agent the move refuses to start (its saved
-      // policy has cloud on), so the trigger waits for the roster to say local, with a home bound.
-      ready: principal => {
-        try {
-          const agent = moveTarget(principal)
-
-          return Boolean(
-            agent &&
-              agent.userId &&
-              !agent.closed &&
-              !isCloudAgent(agent) &&
-              !isMovingAgent(agent) &&
-              cloudEnrollments &&
-              deviceIdentity &&
-              migrationLocalAgent(principal, agent.userId)?.hasHome()
-          )
-        } catch {
-          return false // An unreadable home is not ready; the next tick looks again.
-        }
-      },
-      move: principal => {
-        const agent = moveTarget(principal)
-
-        return agent ? moveAgentToCloud(agent) : Promise.reject(new Error('matrix_agent_unavailable'))
-      },
-      now: Date.now,
-      log: line => console.warn(line)
-    }
-  })
-
-  operatorMoveTimer = new DemandInterval(
-    OPERATOR_MOVE_TICK_MS,
-    () => void operatorMoveTick(),
-    () => Boolean(config.cloudMigrationTestAgents?.length) && !closing && Boolean(account?.identity())
-  )
-  operatorMoveTimer.sync()
   personalPetCache = new MatrixPersonalPetCache(path.join(app.getPath('userData'), 'matrix-personal-pets'))
+
   const resolvePetSprite = async (
     scope: { key: string },
     binding: AtumPetBinding,
@@ -20005,8 +14291,7 @@ async function start() {
   )
   defaultAgent.store = outcomeStore
   lifecycle = createLifecycle()
-  defaultAgent.cron = createCronDelivery(defaultAgent)
-  checkIns = createCheckIns()
+
 
   const documentFiles = new AtumConsumerFilesService({
     roots: () => ({
@@ -20457,18 +14742,7 @@ async function start() {
       })
     : undefined
 
-  cloudHomeReader = config.domain
-    ? new MatrixCloudHomeReader({
-        // Beside the device state, outside every agent's home: a local file the cloud's copy is about to
-        // replace is saved here first, so a takeover never silently drops what this Mac learned.
-        backups: path.join(app.getPath('userData'), 'device', 'cloud-home-backups'),
-        request: (agentPrincipal, action, signal) =>
-          account.s1Request(
-            (accessToken, resource) => requestCloudHome(resource, accessToken, agentPrincipal, action, signal),
-            signal
-          )
-      })
-    : undefined
+
 
   // Once, before any Hermes opens: no assistant keeps a ChatGPT sign-in it may have copied
   // from another account through the shared store used before 0.18.3. The account signed in
@@ -20713,7 +14987,7 @@ async function start() {
         try {
           target = driveTarget(input.roomId, input.revision)
 
-          if (target.agent.operation || target.agent.invocation || target.agent.localTurns?.executionPending) {
+          if (target.agent.operation || target.agent.invocation) {
             return { state: 'not_sent' }
           }
         } catch {
@@ -20989,17 +15263,11 @@ async function start() {
     store = new MatrixStoreController({
       journal: new FileStoreJournal(path.join(app.getPath('userData'), 'store')),
       request: (endpoint, signal, input) => account.storeRequest(endpoint, signal, input),
-      // A hire whose assistant needs optional skills is sold only when this Mac's runtime can
-      // install them (asked of any running backend: they share the runtime).
-      hireReady: itemId =>
-        matrixStoreHireInstallable({
-          gateway: [defaultAgent, ...agents.values()].find(agent => agent.storeGateway && !agent.closed)?.storeGateway,
-          itemId,
-          log: line => console.warn(line)
-        }),
+      // hireCheck calls this only for new purchases requiring optional skills. Without
+      // a local installer we cannot verify them before charging. Journaled retries still resume.
+      hireReady: async () => false,
       changed: () => {
         publish(state)
-        storeChanged()
       },
       walletChanged: () => {
         void wallet?.refresh('manual')
@@ -21062,25 +15330,14 @@ async function start() {
     powerMonitor.on('resume', () => officialAccounts?.resume())
   }
 
-  defaultAgent.lease = createLease(defaultAgent)
-  defaultAgent.continuous = createContinuousListening(defaultAgent)
-  defaultAgent.signals = createAgentSignals()
-  defaultAgent.localTurns = createLocalTurns()
 
-  try {
-    defaultAgent.localTurns.recover()
-  } catch {
-    console.warn('[Matrix] local turns could not be recovered: vault unavailable')
-  }
 
   if (config.domain) {
     defaultAgent.readiness = createReadiness()
     backgroundSweeps ??= createBackgroundSweeps()
     // WS-4: wake uses a new device connection epoch and exchanges Status before any command.
     powerMonitor.on('resume', () => {
-      for (const agent of allAgents()) {
-        agent.lease?.resume()
-      }
+
 
       executionPolicies?.refreshAll()
       resumeHosts()
@@ -21103,11 +15360,14 @@ async function start() {
 
         if (state.state === 'ready' && state.identity) {
           retryReadyWork(state.identity)
+
           if (work && !work.attached() && account.appScope()) {
             void work.activate().catch(() => console.warn('[atum-work] activation failed'))
           }
+
           const selected = state.roomId ? agentOfRoom(state.roomId) : undefined
           const principal = selected && !selected.closed ? cloudPrincipal(selected) : undefined
+
           // Both paths honor bootstrap's TTL, error cooldown and in-flight coalescing.
           if (principal) {void modelBootstrap?.refreshAgent(principal)}
           else {void modelBootstrap?.refresh()}
@@ -21164,11 +15424,7 @@ async function start() {
   let managedModelStart: Promise<MatrixManagedModel | undefined> = Promise.resolve(undefined)
 
   if (config.managedModel) {
-    groupRelevanceRouter = new GroupRelevanceRouter({
-      gateway: config.managedModel.gateway,
-      scope: () => (!closing && state.state === 'ready' ? account.appScope() : null),
-      bearer: refresh => account.managedModelBearer(refresh)
-    })
+
 
     const candidate = new MatrixManagedModel({
       gateway: config.managedModel.gateway,
@@ -21207,26 +15463,11 @@ async function start() {
       model: role => agentOfRole(role as MatrixHostRole)?.invocation?.model ?? MATRIX_DEFAULT_MODEL,
       effort: role => agentOfRole(role as MatrixHostRole)?.invocation?.effort,
       // A check-in's one model call, for the default assistant only (check-ins.ts).
-      checkInCall: role => agentOfRole(role as MatrixHostRole) === defaultAgent && Boolean(checkIns?.takeCall()),
+      checkInCall: () => false,
       sweepCall: role => backgroundSweepModelCalls.take(role),
       // A paid assistant's scheduled run: bound to the Store on the lease holder, else silent.
-      scheduledRun: (role, job) => storeRuns.binding(role, job),
-      training: async (role, signal) => {
-        const agent = agentOfRole(role as MatrixHostRole)
-        const turn = agent?.invocation
-
-        if (!turn?.storeTask || turn.app) {
-          return null
-        }
-
-        signal.throwIfAborted()
-
-        if (turn.abort.signal.aborted || enrollmentOf(agent!).state !== 'ready' || !account.appScope()) {
-          throw new Error('matrix_store_execution_denied')
-        }
-
-        return turn.storeTask
-      },
+      scheduledRun: async () => null,
+      training: async () => null,
       hatch: (role, operationId, key, signal) => {
         const run = matrixPetHatches.get(operationId)
 
@@ -21356,14 +15597,8 @@ async function start() {
 
       await requireAssistantRoom(roomId, humanHost, agentHost, { forTurn: true })
     },
-    connection: agent => agent.executor?.connected,
-    connect: async agent => {
-      if (!agent.executor?.connected) {
-        await startAssistantHermes(agent)
-      }
-
-      return agent.executor?.connected
-    }
+    connection: () => undefined,
+    connect: async () => undefined
   }
 
   ipcMain.handle(MATRIX_VOICE_IPC.request, async (event, input: unknown) => {
@@ -21528,6 +15763,7 @@ async function start() {
     read: () => macSourcesConsentStore().read(),
     set: async (source, enabled) => {
       await saveAccountSourceChoice(source === 'teamSpaces' ? 'team_spaces' : source, enabled)
+
       return macSourcesConsentStore().read()
     }
   })
@@ -21609,8 +15845,10 @@ async function start() {
         const scope = account.appScope()
         const rows = await deviceRegistryTransport(s1Call).list(AbortSignal.timeout(3_000)).catch(() => null)
         const current = account.appScope()
+
         if (!scope || !current || scope.accountKey !== current.accountKey || scope.generation !== current.generation ||
           closing || account.sessionEnded() || account.signOutPending()) {return []}
+
         const enrollment = deviceIdentity?.enrollment()
         const hubRequired = controllerHubRequired()
         const fleetOptions = { legacySourcesRequired: hubRequired !== false }
@@ -21620,6 +15858,7 @@ async function start() {
         const presence = deviceIdentity?.presence()
         const owner = account.identity()
         const legacyConnected = presence?.state === 'enrolled' && presence.connection === 'status_exchanged'
+
         const connected = isThisMacConnected({
           hubRequired,
           enrollment,
@@ -21631,6 +15870,7 @@ async function start() {
           nativeSshHealthy: Boolean(enrollment?.deviceServiceId && nativeMacSsh?.isHealthy(enrollment.deviceServiceId)),
           now
         })
+
         const sources = nativeMacSourceStatus(macSourcesConsentStore().read(), accountSourceFacts().fullDisk, macLocationAccessStatus())
 
         const here = { id: enrollment?.deviceServiceId ?? macSourcesConsentStore().installationId(), name: macComputerName(), thisMac: true,
@@ -21703,14 +15943,8 @@ async function start() {
           agent: id => agentOfRoom(id),
           enrollment: enrollmentOf,
           blocked: agent => agent.closed || lifecycle.blocksRuntime(agent.principal),
-          connection: agent => agent.executor?.connected,
-          connect: async agent => {
-            if (!agent.executor?.connected) {
-              await startAssistantHermes(agent)
-            }
-
-            return agent.executor?.connected
-          }
+          connection: () => undefined,
+          connect: async () => undefined
         },
         roomId,
         refresh
@@ -21814,8 +16048,8 @@ async function start() {
 
       transport = new MatrixPagesManagementTransport({
         isCurrent: () => pagesCurrent(scope) && Boolean(hermesPages?.ownsScope(scope)),
-        connection: () => selected.executor?.connected,
-        connect: () => startAssistantHermes(selected),
+        connection: () => undefined,
+        connect: async () => false,
         lock: selected.lock,
         busy: () =>
           Boolean(
@@ -21824,7 +16058,7 @@ async function start() {
             selected.operation ||
             selected.invocation ||
             selected.setup ||
-            selected.localTurns?.executionPending
+            false
           )
       })
       pagesManagement.set(scope, transport)
@@ -21930,7 +16164,7 @@ async function start() {
           local: true,
           // Where the jobs actually run: not on a standby Mac whose ticker is held for another
           // destination that answers (cloud-agent-placement.ts).
-          jobsRunHere: ((plan: MatrixAgentJobsPlan) => plan.tick && !plan.holdUntilAnswering)(agentJobsPlan(selected)),
+          jobsRunHere: false,
           // Where the Store sent the person; the page itself still asks before installing.
           ...(input.hub ? { hub: input.hub } : {})
         }
@@ -22150,15 +16384,7 @@ async function start() {
 
         const selected = pagesScopes.get(scope)!.agentRuntime
 
-        if (!selected.executor?.connected) {
-          await startAssistantHermes(selected)
-        }
-
-        if (!pagesCurrent(scope)) {
-          throw new Error('pages_agent_unavailable')
-        }
-
-        const connection = selected.executor?.connected
+        const connection: MatrixHermesConnection | undefined = undefined
 
         if (!connection?.pages) {
           throw new Error('pages_hermes_starting')
@@ -22733,6 +16959,7 @@ async function start() {
     }
 
     const workDrive = drive
+
     const workBearer = (options?: { forceRefresh?: boolean; refused?: string }) => {
       let retried = false
 
@@ -22982,6 +17209,7 @@ async function start() {
       userActive: () => powerMonitor.getSystemIdleState(60) === 'active',
       publish: (channel, projection) => {
         ui?.webContents.send(channel, projection)
+
         if (channel === MATRIX_WORK_IPC.changed && projection && state.firstRunWorkPending &&
             !firstRunWorkStillPending(state.identity, state.deviceControlRequired)) {
           publish(state)
@@ -23083,6 +17311,7 @@ async function start() {
   ui.on('hide', () => callWindow.hold('hidden'))
   ui.on('show', () => {
     callWindow.releaseHold('hidden')
+
     if (!closing && state.state === 'ready' && state.identity) {drive?.autoConnect()}
   })
   ui.on('focus', () => callWindow.releaseHold('hidden'))
@@ -23097,12 +17326,6 @@ async function start() {
   })
   let documentWindowCloseReady = false
   ui.on('close', event => {
-    if (!closing && state.state === 'ready' && allAgents().some(each => each.continuous?.enabled)) {
-      event.preventDefault()
-      ui?.hide()
-
-      return
-    }
 
     if (!closing && !documentWindowCloseReady && documents.hasTextPreview()) {
       event.preventDefault()
@@ -23317,10 +17540,6 @@ async function start() {
       const degradedChanged = (host.degraded === true) !== (liveness === 'degraded')
       host.degraded = liveness === 'degraded'
 
-      if (degradedChanged) {
-        scheduleContinuousListening()
-      }
-
       if (agentRuntime && profileChanged) {
         observeAssistantNames()
       }
@@ -23337,14 +17556,6 @@ async function start() {
         for (const turn of matrixTurnsNeedingHost(role, allAgents())) {
           turn.abort.abort()
         }
-
-        if (role === 'human') {
-          for (const each of allAgents()) {
-            stopListening('unavailable', each)
-          }
-        } else if (agentRuntime) {
-          stopListening('unavailable', agentRuntime)
-        }
       }
 
       if (role === 'human' && snapshot.state === 'ready') {
@@ -23359,31 +17570,16 @@ async function start() {
 
         // The agent can post again: settle scheduled posts a failure left pending.
         if (agentRuntime && host.ready && !wasReady) {
-          armGroupTurns(agentRuntime, host)
-          armAgentTasks(agentRuntime, host)
 
-          // Existing hosts must also learn an assistant added after their first sync. Keep
-          // their cutoff: refreshing the roster neither scans history nor drops live work.
-          for (const each of allAgents()) {
-            const otherHost = hosts.get(each.role)
-
-            if (each !== agentRuntime && !each.closed && otherHost?.ready && each.groupWatchSince !== undefined) {
-              armGroupTurns(each, otherHost, each.groupWatchSince)
-            }
-          }
 
           void resumeAfterAgentTrust(
             () => ensureAgentTrust(agentRuntime),
             agentMainRoomPlain(agentRuntime),
-            () => (isCloudOnlyAgent(agentRuntime) ? undefined : agentRuntime.cron?.resume())
+            () => undefined
           )
         }
 
         const errorState = Boolean(agentRuntime && snapshot.state === 'error')
-
-        if (errorState) {
-          void stopHermesExecutor(agentRuntime!)
-        }
 
         if (shouldPublishNonHumanHostUpdate({ readyChanged, degradedChanged, profileChanged, endedTurns, errorState })) {
           publish(state)
@@ -23420,30 +17616,9 @@ async function start() {
         for (const each of allAgents()) {
           const turn = each.invocation
 
-          // A group turn ends when its group does, and never touches the agent's own room or
-          // its listening (group-turns.ts).
-          if (!humanReplacement && turn?.group) {
-            if (
-              turn.roomId &&
-              matrixGroupTurnInvalidated(
-                snapshot.rooms,
-                turn.roomId,
-                each.userId,
-                turn.groupMode === 'meeting'
-                  ? { ownerId: host.identity.userId, ownAgentIds: ownAgentUserIds() }
-                  : undefined
-              )
-            ) {
-              turn.abort.abort()
-            }
-          }
-
-          const protectedRoom =
-            (turn?.app || turn?.group ? undefined : turn?.roomId) ?? each.listener.snapshot()?.roomId
+          const protectedRoom = turn?.app ? undefined : turn?.roomId
 
           if (!humanReplacement && assistantRoomInvalidated(snapshot.rooms, protectedRoom, host.identity.userId, each.identity?.userId)) {
-            forgetContinuousListening(each)
-            stopListening('unavailable', each)
 
             // A model check belongs to no room: only the watch on the room ends (G1-13).
             if (!turn?.setup) {
@@ -23459,6 +17634,7 @@ async function start() {
           typeof isDomainGrantRevokedForUser === 'function'
             ? isDomainGrantRevokedForUser(host.identity.userId)
             : false
+
         if (domainRevoked && typeof rosterSnapshotCache !== 'undefined') {
           rosterSnapshotCache?.clear()
         } else if (snapshot.departedRoomIds?.length && typeof rosterSnapshotCache !== 'undefined') {
@@ -23467,6 +17643,7 @@ async function start() {
             homeserver: state.homeserver ?? config?.server
           })
         }
+
         const nextHumanSnapshot =
           typeof mergeHumanNonReadySnapshot === 'function'
             ? mergeHumanNonReadySnapshot(state, snapshot, host.identity, humanReplacement, domainRevoked)
@@ -23479,11 +17656,14 @@ async function start() {
                   error: snapshot.error
                 }
               : matrixHumanSnapshot(snapshot, host.identity)
+
         publish(nextHumanSnapshot)
+
         if (snapshot.state === 'ready') {
           // Device enrollment reads the published SDK readiness and the verified device fingerprint.
           void reconcileDeviceControl()
         }
+
         const published = state
 
         if (role === 'human' && snapshot.state === 'ready') {
@@ -23545,29 +17725,7 @@ async function start() {
       const [role, host] = requireHost(event)
       const agentRuntime = agentOfRole(role)
 
-      if (agentRuntime && host.ready && state.state === 'ready' && !closing) {
-        if ((hint as { watchId?: unknown })?.watchId === MATRIX_AGENT_TASK_WATCH_ID) {
-          void offerAgentTask(agentRuntime, host, hint).catch(() => {})
 
-          return
-        }
-
-        // The owner's message to the agent in a group (src/matrix/group-turns.ts), else its
-        // own room's watch.
-        if (AGENT_ONE_CONVERSATION && (hint as { watchId?: unknown })?.watchId === 'earlier') {
-          void offerEarlierConversation(agentRuntime, host, hint).catch(() => {})
-
-          return
-        }
-
-        const group = matrixGroupHint(hint)
-
-        if (group) {
-          offerGroupTurn(agentRuntime, host, group)
-        } else {
-          agentRuntime.listener.offer(hint)
-        }
-      }
     } catch {
       // Hints carry identifiers, never authority; foreign senders are rejected.
     }
@@ -23637,7 +17795,7 @@ async function start() {
         /** `atum.chat-chips/1` dismiss input; account re-checks both before they leave main. */
         instanceId?: unknown
         expectedRevision?: unknown
-        /** Standard visible reply relation for an app-bot addressed message. */
+        /** Standard visible reply relation for an assistant or app-bot message. */
         replyTo?: unknown
         /** Explicit app-bot quote; main requires it to equal `replyTo`. */
         quote?: unknown
@@ -24215,6 +18373,7 @@ async function start() {
 
       if (request?.kind === 'appBotIntakeCancel') {
         intakeDialog.cancel(event.sender.id, request.intakeLifetime)
+
         return
       }
 
@@ -25053,6 +19212,7 @@ async function start() {
             // which must never be mistaken for starter-chip eligibility.
             const botStatus = await matrixApps.botStatus(id)
             const currentScope = account.appScope()
+
             const canonicalRoomId =
               botStatus && typeof botStatus === 'object' && typeof (botStatus as { room_id?: unknown }).room_id === 'string'
                 ? (botStatus as { room_id: string }).room_id
@@ -25155,13 +19315,16 @@ async function start() {
 
             if (request.kind === 'appBotIntakeBegin') {
               intakeDialog.begin(sender, id, intakeRoom, request.intakeLifetime)
+
               return
             }
 
             const fromDialog = request.kind === 'appBotIntakeSubmit' || request.intakeLifetime !== undefined
+
             const current = () => {
               const owner = account.appScope()
               const active = matrixApps!.snapshot().apps.find(app => app.app_id === id)
+
               return !closing && state.state === 'ready' && hosts.get('human') === human &&
                 owner?.accountKey === scope.accountKey && owner.generation === scope.generation &&
                 (!fromDialog || intakeDialog.current(sender, id, intakeRoom, request.intakeLifetime)) &&
@@ -25171,7 +19334,9 @@ async function start() {
                 active.bot?.disclosure_version === descriptor.bot!.disclosure_version &&
                 active.availability === 'available'
             }
+
             const sdk = (command: MatrixSdkCommand) => human.queue.command(command, matrixSdkCommandTimeout(command))
+
             const intake = {
               account, accountResource, app: descriptor, current,
               canSubmit: () => state.roomId === intakeRoom && current(),
@@ -25179,6 +19344,7 @@ async function start() {
                 if (state.roomId !== intakeRoom) {
                   throw new Error('matrix_not_ready')
                 }
+
                 const roomId = await startAppChat({
                   descriptor: () => matrixApps!.botChat(id),
                   current,
@@ -25193,9 +19359,11 @@ async function start() {
                     current
                   })
                 })
+
                 if (!roomId) {
                   throw new Error('matrix_app_bot_unavailable')
                 }
+
                 return roomId
               }),
               open: (roomId: string) => openVerifiedIntakeRoom(
@@ -25339,8 +19507,7 @@ async function start() {
           domainOperation ||
           closing ||
           state.state !== 'ready' ||
-          appTurnOwner.invocation ||
-          appTurnOwner.listener.snapshot()?.state === 'listening'
+          appTurnOwner.invocation
         ) {
           throw new Error('matrix_not_ready')
         }
@@ -25967,7 +20134,6 @@ async function start() {
           throw new Error('matrix_not_ready')
         }
 
-        stopListening('cancelled', roomAgent)
         // One native picker operation: listening, invocation and another picker
         // cannot overtake the user's still-pending choice.
         holdOperation(roomAgent, true)
@@ -26025,94 +20191,6 @@ async function start() {
         return
       }
 
-      if (request?.kind === 'recoverHermes') {
-        const humanHost = hosts.get('human')
-
-        // Human readiness is the main snapshot; host.ready belongs to the
-        // independently synced agent host and is unset on a human-only device.
-        if (operation || domainOperation || closing || state.state !== 'ready' || !humanHost) {
-          throw new Error('matrix_not_ready')
-        }
-
-        const parsed = parseMatrixCommand({ kind: 'download', roomId: request.roomId, eventId: request.eventId })
-
-        if (parsed.kind !== 'download') {
-          throw new Error('matrix_command_invalid')
-        }
-
-        const roomAgent = requireRoomAgent(parsed.roomId)
-
-        if (roomAgent.invocation?.app || roomAgent.operation) {
-          throw new Error('matrix_not_ready')
-        }
-
-        // Another agent's result is recovered only in its own room, read from the server, not
-        // from display state (this Mac need not run that agent's host).
-        if (roomAgent !== defaultAgent) {
-          await humanHost.queue.command({
-            kind: 'readAssistantRoom',
-            roomId: parsed.roomId,
-            ownerId: humanHost.identity.userId,
-            agentId: roomAgent.userId
-          })
-        }
-
-        stopListening('cancelled', roomAgent)
-        const release = await roomAgent.lock.acquire(parsed.roomId, 'recover')
-
-        if (roomAgent.invocation || closing) {
-          release()
-          throw new Error('matrix_not_ready')
-        }
-
-        const abort = new AbortController()
-
-        const pending = (async () => {
-          const domain = await account.readDomain(false)
-
-          return recoverMatrixResult(
-            {
-              context: () => {
-                const human = account.identity()
-
-                if (!human || hosts.get('human') !== humanHost) {
-                  throw new Error('matrix_not_ready')
-                }
-
-                return { human, domain }
-              },
-              read: command => humanHost.queue.command(command, 60_000),
-              // Another agent's result is found under that agent (0146).
-              authorize: input => {
-                const principal = account.retainedAgentPrincipal(roomAgent.principal)
-
-                if (!principal) {
-                  throw new Error('matrix_agent_unavailable')
-                }
-
-                return account.invocation({ ...input, agentPrincipal: principal })
-              }
-            },
-            { roomId: parsed.roomId, eventId: parsed.eventId },
-            abort.signal
-          )
-        })()
-
-        roomAgent.invocation = { abort, pending }
-        publish(state)
-
-        try {
-          return await pending
-        } finally {
-          if (roomAgent.invocation?.abort === abort) {
-            roomAgent.invocation = undefined
-          }
-
-          release()
-          publish(state)
-        }
-      }
-
       if (request?.kind === 'openLink') {
         await shell.openExternal(matrixOpenLink(request.url))
 
@@ -26125,226 +20203,47 @@ async function start() {
         return
       }
 
+
       if (request?.kind === 'cancelHermes') {
-        // A group's turns stop there; the agents' own rooms and listening are not touched.
-        const groupTurns =
-          typeof request.roomId === 'string' && !agentOfRoom(request.roomId)
-            ? allAgents().filter(each => each.invocation?.group && each.invocation.roomId === request.roomId)
-            : []
+        const selected = typeof request.roomId === 'string' ? requireRoomAgent(request.roomId) : requireProductAgent()
 
-        if (groupTurns.length) {
-          for (const each of groupTurns) {
-            each.invocation?.abort.abort()
-          }
-
-          publish(state)
-
-          return
-        }
-
-        const roomAgent = typeof request.roomId === 'string' ? requireRoomAgent(request.roomId) : requireProductAgent()
-
-        // The person's own Stop, marked before anything is aborted so the turn it ends is never
-        // queued again and never reported as unconfirmed (matrixTurnSettlement).
-        if (roomAgent.invocation) {
-          roomAgent.invocation.stopRequested = true
-        }
-
-        stopListening('cancelled', roomAgent)
-        roomAgent.invocation?.abort.abort()
-        publish(state)
-
-        return
-      }
-
-      if (request?.kind === 'respondHermes') {
-        // The answer goes to the agent whose turn asked.
-        const asked = (request.response as { id?: unknown } | null | undefined)?.id
-        const roomAgent = allAgents().find(each => each.invocation?.prompts?.asked(asked))
-        const current = roomAgent?.invocation
-
-        if (
-          !roomAgent ||
-          !current?.prompts ||
-          current.abort.signal.aborted ||
-          enrollmentOf(roomAgent).state !== 'ready'
-        ) {
-          throw new Error('matrix_hermes_prompt_expired')
-        }
-
-        current.prompts.respond(request.response)
-
-        return
-      }
-
-      if (request?.kind === 'stopListeningHermes') {
-        const selected =
-          typeof request.roomId === 'string'
-            ? (allAgents().find(each => each.continuous?.roomId === request.roomId) ?? agentOfRoom(request.roomId))
-            : productAgent()
-
-        if (!selected) {
-          throw new Error('matrix_agent_unavailable')
-        }
-
-        if (isCloudAgent(selected)) {
-          throw new Error(MATRIX_CLOUD_AGENT_UNSUPPORTED)
-        }
-
-        if (request.roomId && selected.continuous?.roomId && selected.continuous.roomId !== request.roomId) {
-          throw new Error('matrix_room_invalid')
-        }
-
-        try {
-          // The person's Stop: remembered as off, so keep listening's default never returns.
-          selected.continuous?.switchOff()
-        } finally {
-          selected.listeningConsent?.abort()
-          selected.listener.stop('cancelled')
+        if (selected.invocation?.setup) {
+          selected.invocation.abort.abort()
           publish(state)
         }
 
         return
       }
 
-      if (request?.kind === 'listenHermes' || request?.kind === 'setContinuousListening') {
-        // Its native consent never overlaps another agent's (or the picker).
-        if (anyOperation() || domainOperation || closing || state.state !== 'ready' || !runtime) {
-          throw new Error('matrix_not_ready')
-        }
+      // Opening an existing enrolled agent's chat still joins and verifies its Matrix device.
+      // This operation never starts a local answering engine.
+      if (request?.kind === 'connectHermes') {
+        const parsed = parseMatrixCommand({ kind: 'download', roomId: request.roomId, eventId: '$connect' })
 
-        const parsed = parseMatrixCommand({ kind: 'select', roomId: request.roomId })
-
-        if (parsed.kind !== 'select') {
+        if (parsed.kind !== 'download') {
           throw new Error('matrix_command_invalid')
         }
 
         const roomAgent = requireRoomAgent(parsed.roomId)
+        refuseCloudAgent(roomAgent)
+        const agentHost = hosts.get(roomAgent.role)
+        const humanHost = hosts.get('human')
 
-        // H-F listening is policy-owned and in memory; this per-chat preference never controls it.
-        if (isCloudAgent(roomAgent)) {
-          throw new Error(MATRIX_CLOUD_AGENT_UNSUPPORTED)
-        }
-
-        const continuous = request.kind === 'setContinuousListening'
-
-        if (continuous && typeof request.enabled !== 'boolean') {
-          throw new Error('matrix_command_invalid')
-        }
-
-        if (continuous && !request.enabled) {
-          if (
-            !agentOfRoom(parsed.roomId) ||
-            (roomAgent.continuous?.roomId && roomAgent.continuous.roomId !== parsed.roomId)
-          ) {
-            throw new Error('matrix_room_invalid')
-          }
-
-          try {
-            roomAgent.continuous?.switchOff()
-          } finally {
-            publish(state)
-          }
-
-          return
-        }
-
-        if (!continuous && roomAgent.continuous?.enabled) {
-          throw new Error('matrix_listener_continuous_enabled')
-        }
-
-        if (roomAgent.invocation || roomAgent.operation || !hosts.get(roomAgent.role)?.ready) {
+        if (closing || operation || domainOperation || roomAgent.operation || state.state !== 'ready' ||
+            !humanHost || !agentHost?.ready || enrollmentOf(roomAgent).state !== 'ready') {
           throw new Error('matrix_not_ready')
         }
 
-        const room = state.rooms.find(room => room.id === parsed.roomId && usableAgentRoom(room))
-        const human = account.identity()
-        const enrolled = enrollmentOf(roomAgent)
-        const agentHost = hosts.get(roomAgent.role)!
-        const humanHost = hosts.get('human')
-
-        if (!room || !human || !humanHost || enrolled.state !== 'ready' || !enrolled.identity) {
-          throw new Error('matrix_agent_unavailable')
+        if (!state.rooms.some(room => room.id === parsed.roomId && usableAgentRoom(room))) {
+          throw new Error('matrix_encrypted_room_required')
         }
 
-        if (documents.describe({ userId: human.userId, roomId: room.id })) {
-          throw new Error('matrix_document_confirmation_required')
-        }
-
-        stopListening('cancelled', roomAgent)
-        const abort = new AbortController()
-        roomAgent.listeningConsent = abort
         holdOperation(roomAgent, true)
 
         try {
-          await requireAssistantRoom(room.id, humanHost, agentHost, { forTurn: true })
-
-          const copy = Object.hasOwn(matrixActionCopy, request.locale ?? '')
-            ? matrixActionCopy[request.locale!]
-            : matrixActionCopy.en
-
-          const decision = await dialog.showMessageBox(ui!, {
-            type: 'question',
-            title: continuous ? copy.keepListeningHermes : copy.listenHermes,
-            message: continuous ? copy.keepListeningHermes : copy.listenHermes,
-            // A guest copy that keeps answering takes the agent over from its home Mac, without
-            // that Mac's files and tools: say so before the person agrees.
-            detail: `${continuous ? copy.keepListeningHelp : copy.listenHelp}${continuous && answersFromHome(roomAgent) ? `\n\n${copy.guestKeepListening}` : ''}\n\n${copy.fileHelp}\n\n${room.name}\n${room.id}`,
-            buttons: [copy.consentCancel, continuous ? copy.keepListeningHermes : copy.listenHermes],
-            defaultId: 0,
-            cancelId: 0,
-            noLink: true,
-            signal: abort.signal
-          })
-
-          abort.signal.throwIfAborted()
-
-          if (decision.response !== 1) {
-            return
-          }
-
-          await requireAssistantRoom(room.id, humanHost, agentHost, { forTurn: true })
-          abort.signal.throwIfAborted()
-
-          if (
-            closing ||
-            state.state !== 'ready' ||
-            hosts.get(roomAgent.role) !== agentHost ||
-            hosts.get('human') !== humanHost ||
-            JSON.stringify(state.identity) !== JSON.stringify(human) ||
-            !sameMatrixEnrollment(enrollmentOf(roomAgent), enrolled)
-          ) {
-            throw new Error('matrix_not_ready')
-          }
-
-          if (continuous) {
-            const binding = continuousBinding(room.id, roomAgent)
-
-            if (!binding || !roomAgent.continuous) {
-              throw new Error('matrix_agent_unavailable')
-            }
-
-            roomAgent.continuous.enable(binding, room.id)
-          } else {
-            await armHermesWatch(roomAgent, room.id, abort.signal)
-          }
-        } catch (error) {
-          void agentHost.queue.command({ kind: 'watchInvocations', watch: null }).catch(() => {})
-
-          if (error instanceof EarlierConversationError || error instanceof ConversationUnavailableError) {
-            throw error
-          }
-
-          if (!abort.signal.aborted) {
-            throw new Error('matrix_listener_unavailable')
-          }
+          await connectAgentRoom(roomAgent, parsed.roomId, humanHost, agentHost)
         } finally {
-          if (roomAgent.listeningConsent === abort) {
-            roomAgent.listeningConsent = undefined
-          }
-
           holdOperation(roomAgent, false)
-          publish(state)
         }
 
         return
@@ -26359,7 +20258,7 @@ async function start() {
           selected.operation ||
           domainOperation ||
           selected.invocation ||
-          selected.holdsSignIn ||
+
           state.state !== 'ready' ||
           !runtime ||
           !hosts.get(selected.role)?.ready
@@ -26368,7 +20267,6 @@ async function start() {
         }
 
         const model = parseMatrixHermesModel(request.model)
-        stopListening('cancelled', selected)
         const enrollment = enrollmentOf(selected)
 
         if (enrollment.state !== 'ready' || !enrollment.identity) {
@@ -26378,7 +20276,7 @@ async function start() {
         const abort = new AbortController()
         const release = await selected.lock.acquire('*', 'configure')
 
-        if (selected.invocation || selected.holdsSignIn) {
+        if (selected.invocation) {
           release()
           throw new Error('matrix_not_ready')
         }
@@ -26389,7 +20287,7 @@ async function start() {
 
         // Setup is an explicit runtime/configuration change. Never leave an old
         // cached agent running against the replaced model credential.
-        const pending = stopHermesExecutor(selected).then(() =>
+        const pending = Promise.resolve().then(() =>
           withMatrixHermes(
             runtime!,
             {
@@ -26452,7 +20350,7 @@ async function start() {
             agentOperation: selected.operation,
             domainOperation,
             invocation: Boolean(selected.invocation),
-            signIn: selected.holdsSignIn,
+            signIn: false,
             accountReady: state.state === 'ready',
             runtime: Boolean(runtime),
             managedModel: Boolean(managedModel)
@@ -26472,11 +20370,10 @@ async function start() {
           throw new Error('matrix_setup_failed')
         }
 
-        stopListening('cancelled', selected)
         const abort = new AbortController()
         const release = await selected.lock.acquire('*', 'configure')
 
-        if (selected.invocation || selected.holdsSignIn) {
+        if (selected.invocation) {
           release()
           throw new Error('matrix_not_ready')
         }
@@ -26485,7 +20382,7 @@ async function start() {
         const proxy = { baseUrl: managedModel.baseUrl, apiKey, model: MATRIX_DEFAULT_MODEL }
         forgetMatrixModelCheck(selected.store, identity.executorId)
 
-        const pending = stopHermesExecutor(selected).then(() =>
+        const pending = Promise.resolve().then(() =>
           withMatrixHermes(
             runtime!,
             {
@@ -26594,8 +20491,8 @@ async function start() {
               fresh.identity?.executorId === executorId
             )
           },
-          connection: () => agent.executor?.connected,
-          connect: () => startAssistantHermes(agent),
+          connection: () => undefined,
+          connect: async () => false,
           lock: agent.lock,
           busy: () =>
             Boolean(
@@ -26604,8 +20501,7 @@ async function start() {
               agent.operation ||
               agent.invocation ||
               agent.setup ||
-              agent.holdsSignIn ||
-              agent.localTurns?.executionPending
+              false
             )
         })
 
@@ -26928,8 +20824,8 @@ async function start() {
               fresh.identity?.executorId === executorId
             )
           },
-          connection: () => agent.executor?.connected,
-          connect: () => startAssistantHermes(agent),
+          connection: () => undefined,
+          connect: async () => false,
           lock: agent.lock,
           // The Connections page's holds (managementFor), and a plan sign-in held by this backend.
           busy: () =>
@@ -26939,8 +20835,7 @@ async function start() {
               agent.operation ||
               agent.invocation ||
               agent.setup ||
-              agent.holdsSignIn ||
-              agent.localTurns?.executionPending
+              false
             )
         })
 
@@ -27003,87 +20898,6 @@ async function start() {
         } finally {
           transport.retire()
         }
-      }
-
-      if (request?.kind === 'sendTurn') {
-        if ((config.assistantPath ?? 'local') !== 'local' || closing) {
-          throw new Error('matrix_not_ready')
-        }
-
-        const input = parseMatrixCommand({ kind: 'send', roomId: request.roomId, body: request.body })
-        // A reply passes the message it answers to the assistant as context (never a turn of its own).
-        const reply = parseMatrixTurnReply(request.reply)
-
-        if (input.kind !== 'send') {
-          throw new Error('matrix_command_invalid')
-        }
-
-        const human = account.identity()
-        const room = state.rooms.find(value => value.id === input.roomId)
-        // The agent whose own room this is: each agent answers only in its own room.
-        const roomAgent = human ? agentOfRoom(input.roomId, state.rooms, human.userId) : undefined
-
-        // A legacy cloud-only agent has no linked document or local server path. Policy-backed
-        // takeover keeps the ordinary local document confirmation path.
-        if (
-          human &&
-          room &&
-          isCloudOnlyAgent(roomAgent) &&
-          documents.describe({ userId: human.userId, roomId: room.id })
-        ) {
-          throw new Error(MATRIX_CLOUD_AGENT_UNSUPPORTED)
-        }
-
-        // Local turns are this person's own messages in their assistant room on this Mac.
-        // A linked document keeps today's server path, with its confirmation.
-        if (
-          !human ||
-          !room ||
-          !usableAgentRoom(room) ||
-          !roomAgent?.localTurns ||
-          documents.describe({ userId: human.userId, roomId: room.id })
-        ) {
-          throw new Error('matrix_not_ready')
-        }
-
-        const humanHost = hosts.get('human')
-        const agentId = roomAgent.userId
-
-        if (!humanHost || !agentId) {
-          throw new Error('matrix_not_ready')
-        }
-
-        // The turn is kept first, so the person's message shows at once. The room's full server
-        // read (this agent's one conversation, then every candidate room) runs once, in the
-        // pump, before the question is posted (`sendQuestion`): a room that fails it leaves the
-        // turn not sent, with Try again, and nothing reaches the room.
-        const current = account.identity()
-
-        if (
-          closing ||
-          hosts.get('human') !== humanHost ||
-          current?.userId !== human.userId ||
-          current?.deviceId !== human.deviceId ||
-          agentOfRoom(input.roomId) !== roomAgent
-        ) {
-          throw new Error('matrix_not_ready')
-        }
-
-        // The person's first words in the new account's chat answer the assistant's welcome, which
-        // invited them to name it. The model never saw that welcome, so this one message carries a
-        // note saying so, in the turn's hidden context only (first-run-naming.ts).
-        const naming = isFirstRunGreetingSeed(input.body) ? undefined : matrixFirstRunNamingContext({
-          snapshot: state,
-          roomId: input.roomId,
-          primary: roomAgent === productAgent(),
-          replying: reply !== undefined,
-          name: roomAgent.name
-        })
-
-        const turnId = roomAgent.localTurns.accept(input.roomId, input.body, reply, naming)
-        noteCheckInOwnerMessage(roomAgent, input.body)
-
-        return { turnId }
       }
 
       if (request?.kind === 'cloudAgent') {
@@ -27276,6 +21090,7 @@ async function start() {
 
       if (request?.kind === 'modelDestinations') {
         if (ui?.isFocused() && powerMonitor.getSystemIdleState(60) === 'active') {work?.activity()}
+
         return handleMatrixModelDestinationsRequest(request, {
           destinations: modelDestinations,
           closing,
@@ -27291,50 +21106,12 @@ async function start() {
         })
       }
 
-      if (request?.kind === 'answerTurnHere') {
-        if (typeof request.turnId !== 'string' || closing) {
-          throw new Error('matrix_not_ready')
-        }
-
-        const roomAgent = matrixTurnAgent(request.turnId, allAgents())
-
-        // Cloud-route questions stay on the shared ledger; `answerHere` is the Mac-to-Mac path.
-        if (!roomAgent?.localTurns || isCloudAgent(roomAgent) || isMovingAgent(roomAgent)) {
-          throw new Error('matrix_turn_unavailable')
-        }
-
-        // Run this turn here first: a stale or foreign turn throws before anything is kept.
-        const turnId = roomAgent.localTurns.answerHere(request.turnId)
-
-        // Always answer here: this agent's typed messages stay on this Mac from now on.
-        if (request.always === true) {
-          roomAgent.store.setItem(MATRIX_ANSWER_HERE, '1')
-        }
-
-        return { turnId }
-      }
-
-      if (request?.kind === 'retryTurn') {
-        if (typeof request.turnId !== 'string' || closing) {
-          throw new Error('matrix_not_ready')
-        }
-
-        // Retried by the agent that holds the turn.
-        const turnId = request.turnId
-        const roomAgent = matrixTurnAgent(turnId, allAgents())
-
-        if (!roomAgent?.localTurns) {
-          throw new Error('matrix_not_ready')
-        }
-
-        return { turnId: roomAgent.localTurns.retry(turnId) }
-      }
-
       if (request?.kind === 'sendAssistant') {
         const input = parseMatrixCommand({
           kind: 'send',
           roomId: request.roomId,
           body: request.body,
+          ...(request.replyTo !== undefined ? { replyTo: request.replyTo } : {}),
           ...(request.transactionId !== undefined ? { transactionId: request.transactionId } : {})
         })
 
@@ -27377,131 +21154,7 @@ async function start() {
         }
 
         // Local execution keeps every writer fence, including placement stand-down.
-        refuseCloudAgent(roomAgent)
-
-        if (
-          !runtime ||
-          assistantBlocked({
-            operation: operation || roomAgent.operation,
-            domainOperation,
-            invocation: Boolean(roomAgent.invocation),
-            closing,
-            ready: state.state === 'ready',
-            agentReady: Boolean(hosts.get(roomAgent.role)?.ready),
-            listening: roomAgent.listener.snapshot()?.state === 'listening'
-          })
-        ) {
-          throw new Error('matrix_not_ready')
-        }
-
-        const humanHost = hosts.get('human')
-        const agentHost = hosts.get(roomAgent.role)!
-
-        if (!humanHost) {
-          throw new Error('matrix_not_ready')
-        }
-
-        holdOperation(roomAgent, true)
-        noteCheckInOwnerMessage(roomAgent, input.body)
-
-        return sendAssistantMessage({
-          check: () => requireAssistantRoom(input.roomId, humanHost, agentHost, { forTurn: true }),
-          send: async () => {
-            const eventId = (await observeMessage(() => humanHost.queue.command(input))) as string
-            rememberSentHere(eventId)
-
-            return eventId
-          },
-          release: () => {
-            holdOperation(roomAgent, false)
-          },
-          invoke: eventId =>
-            runHermes({ roomId: input.roomId, eventId }, request.locale, undefined, undefined, roomAgent).then(
-              matrixInvocationResult
-            )
-        })
-      }
-
-      if (request?.kind === 'invokeHermes' || request?.kind === 'connectHermes') {
-        const parsed = parseMatrixCommand({
-          kind: 'download',
-          roomId: request.roomId,
-          eventId: request.eventId ?? '$connect'
-        })
-
-        if (parsed.kind !== 'download') {
-          throw new Error('matrix_command_invalid')
-        }
-
-        const roomAgent = requireRoomAgent(parsed.roomId)
-        // S1: never this Mac's server path for a cloud agent.
-        refuseCloudAgent(roomAgent)
-
-        if (
-          operation ||
-          domainOperation ||
-          roomAgent.operation ||
-          (request.kind === 'invokeHermes' && roomAgent.invocation?.app) ||
-          state.state !== 'ready' ||
-          !hosts.get(roomAgent.role)?.ready
-        ) {
-          throw new Error('matrix_not_ready')
-        }
-
-        const target = { roomId: parsed.roomId, eventId: parsed.eventId }
-        const human = account.identity()
-        const enrolled = enrollmentOf(roomAgent)
-
-        if (!human || enrolled.state !== 'ready' || !enrolled.identity) {
-          throw new Error('matrix_agent_unavailable')
-        }
-
-        const agentHost = hosts.get(roomAgent.role)!
-        const humanHost = hosts.get('human')!
-
-        if (request.kind === 'connectHermes') {
-          if (!state.rooms.some(room => room.id === target.roomId && usableAgentRoom(room))) {
-            throw new Error('matrix_encrypted_room_required')
-          }
-
-          holdOperation(roomAgent, true)
-
-          try {
-            await connectAgentRoom(roomAgent, target.roomId, humanHost, agentHost)
-
-            return
-          } finally {
-            holdOperation(roomAgent, false)
-          }
-        }
-
-        // Run in place: the owner's own unanswered message in their private chat with this
-        // agent, one run per message at a time. The run still re-reads the event and claims
-        // it once on the ledger before anything executes (invocation.ts).
-        const refusal = matrixExplicitInvocationRefusal({
-          ...target,
-          ownerUserId: human.userId,
-          agentUserId: agentHost.identity.userId,
-          selectedRoomId: state.roomId,
-          rooms: state.rooms,
-          messages: state.messages
-        })
-
-        if (refusal) {
-          throw new Error(refusal)
-        }
-
-        const release = explicitInvocations.take(target.roomId, target.eventId)
-
-        if (!release) {
-          throw new Error('matrix_not_ready')
-        }
-
-        try {
-          return matrixInvocationResult(await runHermes(target, request.locale, undefined, undefined, roomAgent))
-        } finally {
-          release()
-        }
+        throw new Error('matrix_agent_unavailable')
       }
 
       if (request?.kind === 'openAgents') {
@@ -28013,7 +21666,6 @@ async function start() {
                   : await account.enrollAgent(selected.principal)
 
               await startHost(selected.role)
-              selected.localTurns?.resume()
               setImmediate(() => selected.readiness?.start())
 
               return result
@@ -28036,8 +21688,6 @@ async function start() {
 
               // Removing the assistant is explicit: the gate stays idle until set up again.
               selected.readiness?.stop()
-              selected.localTurns?.stop()
-              selected.signals?.stop()
               selected.identity = undefined
               selected.agentPrincipal = selected.principal
 
@@ -28125,6 +21775,7 @@ async function start() {
         if (input.kind === 'rosterPreviewViewport') {
           const owner = hosts.get('human')
           const joined = new Set(state.rooms.filter(room => room.membership === 'join').map(room => room.id))
+
           return owner?.queue.command({ ...input, roomIds: input.roomIds.filter(id => joined.has(id)) })
         }
 
@@ -28683,7 +22334,6 @@ async function start() {
         if (input.kind === 'checkInsChange' && input.change.field === 'enabled' && input.change.value) {
           const result = await command(input)
           // Turned back on: the job is there again on this Mac at once (others at their start).
-          ensureCheckInJob(true)
 
           return result
         }
@@ -28923,19 +22573,10 @@ async function start() {
             }
 
             await startSdk()
-            defaultAgent.localTurns?.resume()
 
             // The agents this Mac kept through the ended session resume where they paused. The
             // sign-in has succeeded: a vault that can't be read now only pauses their turns.
-            if (replaced) {
-              for (const each of agents.values()) {
-                try {
-                  each.localTurns?.resume()
-                } catch {
-                  console.warn('[Matrix] an agent’s local turns could not resume: vault unavailable')
-                }
-              }
-            }
+            void replaced
 
             // After the operation lock is released below. The browser already had its two
             // tries at the Atum account (account.signIn): without the grant, setup asks once
@@ -28992,7 +22633,6 @@ async function start() {
             executionDeviceNames.invalidate()
             s1Reads.invalidate()
             executionPolicies?.invalidateCapabilities()
-            scheduleContinuousListening()
             cloudEnrollments?.stop()
             petOverlays?.clear()
 
@@ -29013,7 +22653,6 @@ async function start() {
             cloudAgents.clear()
             placedAgents.reset()
             movingAgents.clear()
-            scheduleContinuousListening()
             // The recovery key stays on this Mac for the person (owner-keys.ts) unless they
             // choose to forget it (selling or giving the Mac away): then it goes first, so it is
             // gone even if the rest of the sign-out has to be finished later.
@@ -29054,12 +22693,7 @@ async function start() {
             sourceGateSync?.stop()
 
             for (const each of allAgents()) {
-              forgetContinuousListening(each)
-              leaseHandover.forget(each)
               each.readiness?.stop()
-              void each.lease?.stop()
-              stopListening('cancelled', each)
-              each.listener.clear()
             }
 
             // The account's ChatGPT sign-in on this Mac goes with it (matrixAccountCodexScope):
@@ -29095,8 +22729,6 @@ async function start() {
             try {
               agentCleanupRequired = account.hasOrphanedEnrollments()
               orphanedEnrollmentsTried = false
-              defaultAgent.localTurns?.stop()
-              defaultAgent.signals?.stop()
               outcomeStore.clear()
               publish({ ...state, state: 'signed_out', error: null })
             } catch {
@@ -29226,6 +22858,7 @@ async function start() {
     // A session the sign-in server ended opens straight on the compact sign-in, saying so.
     state = matrixSessionEndedSnapshot(state)
   }
+
   cachedRoster = cachedRosterView({ ...state, homeserver: config.server })
 
   await ui.loadURL(UI_URL)
@@ -29258,6 +22891,7 @@ async function start() {
   // Start the chat engine, resume a pending Work update, then confirm this launch healthy; which way an update's swap
   // goes when something fails is decided in first-launch.ts, and every branch logs its reason.
   await Promise.all([deviceWorkspaceReady, managedModelStart, googleToolsStart])
+
   if (closing) {return}
   await finishStartup({
     startChat: async () => {
@@ -29311,6 +22945,7 @@ async function start() {
     },
     rollBack: cause => {
       if (unconfirmedSwap) {recordLaunchFailure(updateJournalRoot, unconfirmedSwap.toVersion, cause)}
+
       // A quit already under way (the person quit during the wait) needs no second one.
       if (!closing) {app.quit()}
     },
@@ -29399,13 +23034,7 @@ if (stagedRecovery === 'exiting') {
         updateDraining = Boolean(pendingUpdateSwap)
         const updateAgents = updateDraining ? allAgents() : []
 
-        // Stop claiming before the runtime drain. The existing Mac job lifecycle and outbox own recovery.
-        const jobs = updateAgents.map(agent => {
-          const lifecycle = macJobs.get(agent)?.lifecycle
-          lifecycle?.stop()
-
-          return lifecycle?.drained()
-        })
+        const jobs: Promise<void>[] = []
 
         const drained = await drainMatrixRuntimes(allAgents(), {
           holdOperations: true,
@@ -29447,7 +23076,6 @@ if (stagedRecovery === 'exiting') {
         closing = true
         resetOwnerUnlockRetry()
         migrationTickTimer?.stop()
-        operatorMoveTimer?.stop()
         healthScheduler?.stop()
         stopHealthWake?.()
         void managedModel?.stop().catch(() => {})
@@ -29479,12 +23107,11 @@ if (stagedRecovery === 'exiting') {
         const clearNativeApps = nativeApps?.clear()
 
         for (const each of allAgents()) {
-          each.continuous?.dispose()
           each.readiness?.stop()
         }
 
         // Every agent's lease is released, so another Mac takes over at once.
-        const release = timedStop('lease', () => Promise.all(allAgents().map(each => each.lease?.stop())))
+        const release = timedStop('lease', () => Promise.resolve())
 
         // Credential/SDK shutdown starts beside lease release, never behind it.
         try {
@@ -29496,6 +23123,7 @@ if (stagedRecovery === 'exiting') {
               if (sshStop) {
                 await Promise.race([sshStop.catch(() => undefined), new Promise(resolve => setTimeout(resolve, 1_500).unref())])
               }
+
               return account ? account.close(stopSdk) : stopSdk()
             })],
             ['browser', matrixConsumerBrowser.releaseConsumerPartitions()]

@@ -5,7 +5,7 @@ import { expect, it, vi } from 'vitest'
 import type { MatrixInvocationMessage, MatrixSdkCommand } from '../../shared/matrix'
 import type { EncryptedStore } from '../encrypted-store'
 
-import { invokeMatrixApp, invokeMatrixHermes, type MatrixAppTurn } from './invocation'
+import { invokeMatrixApp, type MatrixAppTurn } from './invocation'
 
 function fixture() {
   const human = { userId: '@owner:test', deviceId: 'OWNER' }
@@ -121,10 +121,7 @@ it('uses the shared durable lifecycle and sends only addressed text and opaque i
 it('does not extend Hermes owner-phone listening consent to partner apps', async () => {
   const f = fixture()
   f.message.senderDevice = 'VERIFIED_PHONE'
-  await expect(invokeMatrixApp({ ...f.deps, watch: {
-    id: 'watch', roomId: f.target.roomId, sender: f.human,
-    since: f.message.timestamp - 1, until: Date.now() + 60_000
-  } }, f.target, new AbortController().signal)).rejects.toThrow('matrix_invocation_untrusted')
+  await expect(f.run()).rejects.toThrow('matrix_invocation_untrusted')
   expect(f.deps.execute).not.toHaveBeenCalled()
   expect(f.deps.authorize).not.toHaveBeenCalled()
 })
@@ -277,44 +274,6 @@ it('retains a completed result but cannot publish after the app scope changes du
   expect(f.rows.size).toBe(1)
   expect(f.deps.read.mock.calls.every(([command]) => command.kind === 'readInvocation')).toBe(true)
 })
-
-it.each(['app', 'human', 'malformed'])("doesn't turn %s addressing into a manual Hermes turn", async mode => {
-  const f = fixture()
-  f.agent.userId = '@hermes:test'
-
-  if (mode === 'human') {
-    f.message.content.mentionedUserIds = ['@another-human:test']
-  }
-
-  if (mode === 'malformed') {
-    f.message.content.invalidMentions = true
-  }
-
-  const execute = vi.fn(async () => ({ text: 'Hermes reply', storedSession: 'session' }))
-  expect(await invokeMatrixHermes({ ...f.deps, execute }, f.target, new AbortController().signal)).toEqual({
-    state: 'ignored'
-  })
-  expect(execute).not.toHaveBeenCalled()
-  expect(f.deps.prepare).not.toHaveBeenCalled()
-  expect(f.deps.authorize).not.toHaveBeenCalled()
-})
-
-it('allows explicitly addressing Hermes and an app, without interpreting text fragments', async () => {
-  const f = fixture()
-  f.message.content.mentionedUserIds = [f.agent.userId, '@hermes:test']
-  expect((await f.run()).state).toBe('published')
-  f.agent.userId = '@hermes:test'
-  f.grant.capability = 'local-hermes-turn'
-  f.grant.state = 'claimed'
-  f.grant.invocationId = randomUUID()
-  f.grant.publishedEvent = undefined
-  const execute = vi.fn(async () => ({ text: 'Hermes reply', storedSession: 'session' }))
-  expect((await invokeMatrixHermes({ ...f.deps, execute }, f.target, new AbortController().signal)).state).toBe(
-    'published'
-  )
-  expect(execute).toHaveBeenCalledWith(expect.objectContaining({ text: f.message.content.body }))
-})
-
 
 it('never executes a local-path turn from this human device on the app path either (the fence)', async () => {
   const f = fixture()

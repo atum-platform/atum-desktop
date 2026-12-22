@@ -13,10 +13,8 @@ import { ownedBackgroundChildren } from '../owned-background-children'
 
 import { restoredAuxPython } from './aux-python'
 import { createHermesPagesTransport } from './hermes-pages-transport'
-import type { MatrixHermesAsk } from './hermes-prompts'
 import { MATRIX_HERMES_ENDPOINT } from './hermes-setup'
 import { matrixHermesStarts } from './hermes-start-limiter'
-import { runMatrixHermesTurn } from './hermes-turn'
 import { ensureMatrixWorkspace, matrixWorkspaceChoice } from './workspace-layout'
 
 /** Native/operator configuration, never accepted from a renderer or room. */
@@ -546,26 +544,6 @@ export async function clearMatrixAccountChatGpt(config: MatrixHermesRuntimeConfi
       error => (error ? reject(new Error('matrix_subscriptions_unavailable')) : resolve())
     )
   })
-}
-
-/** Own exactly the process launched for this invocation. No legacy main import,
- * provider fallback, second RPC client or extra reasoning/tool engine. */
-export async function executeMatrixHermes(
-  config: MatrixHermesRuntimeConfig,
-  input: {
-    owner: string
-    executorId: string
-    invocationId: string
-    text: string
-    signal: AbortSignal
-    ask?: MatrixHermesAsk
-  }
-) {
-  readFileSync(path.join(matrixHermesHome(config, input.owner, input.executorId), 'config.yaml'))
-
-  return withMatrixHermes(config, input, ({ gateway, workspace, legacyWorkspace }) =>
-    runMatrixHermesTurn(gateway, { ...input, workspace, legacyWorkspace })
-  )
 }
 
 export interface MatrixHermesConnection {

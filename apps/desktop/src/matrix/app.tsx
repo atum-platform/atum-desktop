@@ -171,7 +171,6 @@ import {
   matrixHideEndedTransientLines,
   matrixLiveWorkingLine
 } from '../../shared/matrix-transient-lines'
-import { matrixTurnQuote } from '../../shared/matrix-turn-intake'
 import type { MatrixWindowFacts } from '../../shared/matrix-window'
 import type { MatrixWindowFailureSource } from '../../shared/matrix-window-failure'
 import { isOwnerPrivateAssistantRoom } from '../../shared/matrix-work-consent-ask'
@@ -404,7 +403,6 @@ import {
 import { FirstRunGreetingSender } from './first-run-greeting-sender'
 import { MatrixForwardDialog } from './forward-dialog'
 import {
-  matrixForwardNeedsLocalInvocation,
   type MatrixForwardTarget,
   matrixForwardTargets
 } from './forward-targets'
@@ -444,7 +442,6 @@ import { useLaunchCopy } from './launch-copy'
 import { MatrixLaunchNotice, matrixLaunchNoticeKind } from './launch-notice'
 import { MatrixLinkPreviewCard } from './link-preview-card'
 import { matrixMessagePreviewLink } from './link-previews'
-import { matrixAgentTyping, type MatrixTranscriptEntry, matrixTurnStatus, mergeLocalTurns } from './local-turns'
 import { ChatLookPicker } from './look/look-picker'
 import { resolveConversationLook } from './look/resolve-look'
 import { MatrixMacSourcesNotice } from './mac-sources-notice'
@@ -530,7 +527,6 @@ import { railSurfaceState } from './rail-surfaces'
 import { useMatrixReadAttention } from './read-attention'
 import { matrixFirstUnreadMessageId } from './read-marker'
 import { matrixReadinessCopy, matrixSetupCooldown } from './readiness-copy'
-import { ResultRecoveryOutcome, useResultRecovery } from './result-recovery'
 import { richContentCopy } from './rich-content-copy'
 import { MatrixRichContentDialog } from './rich-content-dialog'
 import { MatrixRichRow } from './rich-row'
@@ -671,7 +667,6 @@ import { prepareMatrixDocumentClose, releaseMatrixDocumentClose, runMatrixComman
 import { matrixThreadCopy } from './thread-copy'
 import { loadTimelineHistoryPage, MATRIX_TIMELINE_SEARCH_PAGES, waitForTimelineProjection } from './timeline-history'
 import { followTranscriptEnd } from './transcript-follow'
-import { MatrixTurnHandoffActions } from './turn-handoff'
 import {
   formatMatrixTypingLabel,
   MatrixTypingIndicator,
@@ -688,7 +683,6 @@ import { ensureVirtualMessageMounted, MatrixVirtualTimeline } from './virtualize
 import { useMatrixReadAloud } from './voice'
 import { MatrixVoiceLedge, MatrixVoiceStart, useMatrixVoiceNote } from './voice-note/composer'
 import { MatrixVoiceTranscriptInline } from './voice-note/transcript'
-import { matrixWalletCopy } from './wallet-copy'
 import { useMatrixWalletHistory } from './wallet-ui'
 import { MatrixWebPreviewOfferCard } from './web-preview-offer'
 import { reportMatrixWindowFailure } from './window-failure'
@@ -949,7 +943,6 @@ type MatrixEventMetadata = {
   runStart: boolean
   runEnd: boolean
   dayStart: boolean
-  local?: MatrixTranscriptEntry['local']
   reply?: MatrixMessage
   question?: MatrixMessage
   answered?: boolean
@@ -965,16 +958,12 @@ function matrixEventMetadataEqual(left: MatrixEventMetadata, right: MatrixEventM
     return true
   }
 
-  const { local: leftTurn } = left
-  const { local: rightTurn } = right
-
   return (
     left.matrix === right.matrix &&
     left.consecutiveReply === right.consecutiveReply &&
     left.runStart === right.runStart &&
     left.runEnd === right.runEnd &&
     left.dayStart === right.dayStart &&
-    leftTurn === rightTurn &&
     left.reply === right.reply &&
     left.question === right.question &&
     left.answered === right.answered &&
@@ -1051,10 +1040,12 @@ const MatrixEventMessageBubble = memo(
   const chat = useChatCopy()
   const savedCopy = useSavedMessagesCopy()
   const action = useContext(ConversationActions)
+
   const companyAIScope =
     action?.room.companyChannel && action.accountKey
       ? companySpaceScope(action.accountKey, action.room.companyChannel.companyId)
       : ''
+
   const companyAIStatuses = useStore($companyAIStatuses, { keys: companyAIScope ? [companyAIScope] : [] })
   const privateCosCompanyId = action?.room.companyPrivateCos?.companyId
 
@@ -1068,7 +1059,7 @@ const MatrixEventMessageBubble = memo(
   const people = useMatrixChatPeople(action?.members, action?.ownerUserId)
 
   const {
-    matrix: message, local, reply, consecutiveReply, runStart, runEnd, question, answered,
+    matrix: message, reply, consecutiveReply, runStart, runEnd, question, answered,
     dayStart, threadReplies, appBotOutcome
   } = row
 
@@ -1107,7 +1098,6 @@ const MatrixEventMessageBubble = memo(
   const [toCardAdded, setToCardAdded] = useState<string>()
   // An answer that could not be read aloud says so under it; its "…" (beside the bubble) owns the audio.
   const [readAloudFailure, setReadAloudFailure] = useState<string>()
-  const recovery = useResultRecovery(action?.room.id, message.id)
 
   const formats = action!.formats
 
@@ -1185,6 +1175,7 @@ const MatrixEventMessageBubble = memo(
   const flat = Boolean(action?.teamSpaceLayout)
   const savedScope = Boolean(action?.room.companyChannel || action?.room.companyConversation)
   const flatRunStart = runStart !== false || Boolean(dayStart)
+
   // Ordinary incoming messages use their declared Matrix HTML. Specialized message
   // types keep their own projections and Team Space retains its mention pills.
   const incomingRich = !message.own && !companyAgent && !botApp && !status && !privateCosGreeting && !(flat && message.mentions)
@@ -1275,7 +1266,7 @@ const MatrixEventMessageBubble = memo(
 
   // Mattermost's "Mark as Unread" on a Team Space message in the channel itself (a thread keeps its own
   // read state): a private return point there, never a rewound receipt.
-  const onMarkUnread = actionable && action && !local && !message.thread && !action.threadRootId &&
+  const onMarkUnread = actionable && action && !message.thread && !action.threadRootId &&
     (action.room.companyChannel || action.room.companyConversation) && message.id.startsWith('$')
     ? () => void window.atumMatrix
         .command({ kind: 'markUnreadFrom', roomId: action.room.id, eventId: message.id })
@@ -1373,30 +1364,16 @@ const MatrixEventMessageBubble = memo(
   // anything else is asked again with the same words, through the message box. A cloud
   // assistant has no in-place run on this Mac (main refuses it): its Retry goes through the
   // message box, which hands the words to the cloud inbox (`sendAssistant`).
-  const runInPlace = Boolean(
-    action?.room.assistant && !action.cloud && action.hermes && !message.turn && !answered && !local
-  )
-
-  // A file you sent can be run in place too (the assistant reads it); asking again needs words.
   const retryOwn =
     !message.own || !assistantChat
       ? undefined
-      : runInPlace
-        ? () => {
-            setPending(true)
-            void window.atumMatrix
-              .invokeHermes(action!.room.id, message.id, locale)
-              .then(setResult)
-              .catch(action!.fail)
-              .finally(() => setPending(false))
-          }
-        : text
-          ? () => action?.composer?.resend(message.body)
-          : undefined
+      : text
+        ? () => action?.composer?.resend(message.body)
+        : undefined
 
-  const retryOwnDisabled = runInPlace ? pending || action?.hermes !== 'ready' || action.listening : !ready
+  const retryOwnDisabled = !ready
 
-  const deleteFailed = message.failed && action && !local
+  const deleteFailed = message.failed && action
     ? () => window.atumMatrix.command({ kind: 'discard', roomId: action.room.id, eventId: message.id }).then(() => undefined)
     : undefined
 
@@ -1432,7 +1409,7 @@ const MatrixEventMessageBubble = memo(
             ? chat.deleteMessageAssistantNote(action.assistantName ?? t.matrixShell.assistantName)
             : undefined
         }
-        findDisabled={pending || action.hermes === 'running' || recovery.pending}
+        findDisabled={pending || action.hermes === 'running'}
         kind="own"
         label={menuLabel}
         link={stableMessageLink}
@@ -1445,7 +1422,7 @@ const MatrixEventMessageBubble = memo(
             : deleteFailed
         }
         onEdit={actionable && text && ready ? () => action.composer?.editMessage(message) : undefined}
-        onFindAnswer={action.recover && action.room.assistant && !local && !answered ? recovery.recover : undefined}
+        onFindAnswer={undefined}
         onForward={onForward}
         onMarkUnread={onMarkUnread}
         onPin={onPin}
@@ -1538,13 +1515,12 @@ const MatrixEventMessageBubble = memo(
   // server has it: the readers' faces under the message are the only delivery/read signal (owner
   // 2026-11-19), so a message nobody has read yet reads as any messaging app's does. Team Space
   // keeps Slack's header and gutter times.
-  const sending = Boolean(message.own && message.pending && !local)
+  const sending = Boolean(message.own && message.pending)
 
   // Your newest message keeps one Seen line's height from Send until a receipt fills it, so a
   // reader arriving never moves the transcript. Bubble layout only; Team Space stays as it was.
   const seenSlot = Boolean(
     message.own &&
-      !local &&
       !flat &&
       !message.redacted &&
       !message.failed &&
@@ -2181,7 +2157,7 @@ const MatrixEventMessageBubble = memo(
       )}
       {/* Sending: a small clock under your message, as in any messaging app (the words are
           for screen readers). */}
-      {message.pending && !local && !bubbleMeta && (
+      {message.pending && !bubbleMeta && (
         <span
           aria-label={copy.pending}
           className="inline-flex text-(--atum-ink-faint)"
@@ -2191,11 +2167,10 @@ const MatrixEventMessageBubble = memo(
           <Clock aria-hidden className="size-3" />
         </span>
       )}
-      {(message.failed || message.pending) && !local && (
+      {(message.failed || message.pending) && (
         <GuardedFailedSend failed={message.failed} key={message.id} offline={action?.offline} onRetry={retryFailed} roomId={action?.room.id ?? ''} />
       )}
-      {local && <LocalTurnStatus local={local} />}
-      {message.own && !local && !message.redacted && (settled || seenSlot) && (
+      {message.own && !message.redacted && (settled || seenSlot) && (
         <MatrixSendState
           agents={action?.agents}
           assistantChat={Boolean(action?.room.assistant)}
@@ -2237,7 +2212,6 @@ const MatrixEventMessageBubble = memo(
           )}
         </p>
       )}
-      <ResultRecoveryOutcome recovery={recovery} />
       {answer && readAloudFailure && (
         <NoticeBand role="status" tone="failure">
           {readAloudFailure}
@@ -2419,52 +2393,6 @@ function GuardedFailedSend({ failed, offline, onRetry, roomId }: {
       <MatrixFailedSend failed={failed} offline={offline} onRetry={retry} />
       {failed && <ChatMemorySendGuardBanner guard={guard} inComposer={false} onResubmit={intent => void retry(intent).catch(() => {})} />}
     </>
-  )
-}
-
-/** A local turn that failed, in plain words, and the one thing to do about it (only failures
- * speak here: while the agent works the chat shows it typing). */
-function LocalTurnStatus({ local }: { local: NonNullable<MatrixTranscriptEntry['local']> }) {
-  const { locale, t } = useI18n()
-  const actions = useContext(ConversationActions)
-  const [pending, setPending] = useState(false)
-  const status = matrixTurnStatus(local.view, local.role, t.matrixShell)
-  const guard = useChatMemorySendGuard(local.view.roomId)
-
-  if (!status) {
-    return null
-  }
-
-  const act = (intent?: ChatMemorySendIntent) => {
-    setPending(true)
-
-    const retry = () => window.atumMatrix.retryTurn(local.view.turnId)
-
-    const request =
-      status.action !== 'top_up'
-        ? !intent && !guard.requiresCheck() ? retry() : guard.check(intent).then(outcome => outcome === 'release' ? retry() : undefined)
-        : actions?.topUp
-          ? actions.topUp()
-          : window.atumMatrix.openTopUp()
-
-    void request.catch(() => {}).finally(() => setPending(false))
-  }
-
-  return (
-    <div
-      className="flex items-center gap-2 text-xs text-(--atum-ink)"
-      data-matrix-turn-state={local.view.state}
-      role="status"
-    >
-      <span>{status.text}</span>
-      <ChatMemorySendGuardBanner guard={guard} inComposer={false} onResubmit={act} />
-      {status.action === 'answer_here' && <MatrixTurnHandoffActions turnId={local.view.turnId} />}
-      {status.action && status.action !== 'answer_here' && (
-        <Button disabled={pending} onClick={() => act()} size="sm" variant="text">
-          {status.action === 'top_up' ? matrixWalletCopy(locale).topUpMore : t.matrixShell.turnRetry}
-        </Button>
-      )}
-    </div>
   )
 }
 
@@ -2993,6 +2921,7 @@ const MatrixComposer = memo(function MatrixComposer({
     latestBotMessageId,
     signalRevision: chipsEligible && room.appBot?.botUserId === chipsBotUserId ? room.chatChipsRevision : undefined
   })
+
   const driveSelection = useStore($matrixDriveTaskSelection)
   const driveCopy = matrixDriveCopy[locale]
 
@@ -3663,30 +3592,14 @@ const MatrixComposer = memo(function MatrixComposer({
   const listening =
     room.assistant && snapshot.hermesListening?.state === 'listening' && snapshot.hermesListening.roomId === room.id
 
-  // The local path (plan 2026-09-26-reliable-local-first-chat): this Mac's assistant
-  // directly, no chat-server round trip and no per-message dialog. A linked document keeps
-  // the server path, with its confirmation.
-  const localPath =
-    room.assistant &&
-    !cloudAssistant &&
-    snapshot.assistantPath !== 'server' &&
-    Boolean(snapshot.readiness) &&
-    !snapshot.linkedDocument
-
-  // Degraded: the box is paused (drafts can still be typed) until the watch recovers.
-  // A staged Drive task uses its separately verified cloud path. Its availability
-  // comes from taskStatus below, rather than this Mac's local readiness watch.
   const paused =
     Boolean(cloudRoomAgent(snapshot, room) && snapshot.linkedDocument) ||
-    (localPath && !hasTaskFiles && snapshot.readiness?.phase !== 'ready')
+    Boolean(room.assistant && !cloudAssistant && !hasTaskFiles && snapshot.readiness && snapshot.readiness.phase !== 'ready')
 
   const attentionWords = useAttentionCopy()
   const pausedHint = paused ? matrixComposerHint(snapshot, assistantName, attentionWords) : undefined
 
-  // A reply goes out on the chat's own path: people's chats, or your assistant's chat on this
-  // Mac. An app recipient, staged Drive files or the confirmation path carry none. Asking your
-  // assistant in a group can answer a message: that message is what it is asked about.
-  const replies = (!recipient || Boolean(recipientBot)) && !hasTaskFiles && (room.assistant ? Boolean(localPath) : true)
+  const replies = (!recipient || Boolean(recipientBot)) && !hasTaskFiles && (!room.assistant || !snapshot.linkedDocument)
 
   useEffect(() => {
     if (!hasTaskFiles) {
@@ -3722,14 +3635,7 @@ const MatrixComposer = memo(function MatrixComposer({
       taskBlocked ||
       Boolean(snapshot.appTurn) ||
       !isAssistantRoom(room, snapshot.identity?.userId, snapshot.assistant?.userId)
-    : localPath
-      ? blocked ||
-        inFlight ||
-        room.membership !== 'join' ||
-        snapshot.canSend === false ||
-        taskBlocked ||
-        !isAssistantRoom(room, snapshot.identity?.userId, snapshot.assistant?.userId)
-      : blocked ||
+    : blocked ||
         inFlight ||
         snapshot.state !== 'ready' ||
         room.membership !== 'join' ||
@@ -3739,8 +3645,7 @@ const MatrixComposer = memo(function MatrixComposer({
         Boolean(snapshot.appTurn) ||
         (room.assistant &&
           (!isAssistantRoom(room, snapshot.identity?.userId, snapshot.assistant?.userId) ||
-            // Cloud placement does not depend on this Mac's local executor readiness.
-            (!cloudAssistant && !listening && snapshot.hermes !== 'ready')))
+            (!cloudAssistant && !listening && snapshot.hermes !== 'ready' && snapshot.readiness?.phase !== 'ready')))
 
   // Notes-to-self integration seam: a former winner or changed audience remains readable but
   // cannot receive another Atum send. The SDK repeats this check at the authority boundary.
@@ -3754,6 +3659,7 @@ const MatrixComposer = memo(function MatrixComposer({
     source: 'box' | 'retry' | 'voice'
     drive: typeof driveSelection
   } | null>(null)
+
   const checkingDraft = useRef(false)
 
   // The runtime empties the box on submit. Keep held words with their original draft,
@@ -3772,6 +3678,7 @@ const MatrixComposer = memo(function MatrixComposer({
     }
 
     const startMode = modeRef.current
+
     const restore = () => {
       if (body.trim() && !composer.current?.getState().text.trim() && modeRef.current === startMode) {
         composer.current?.setText(body)
@@ -3897,6 +3804,7 @@ const MatrixComposer = memo(function MatrixComposer({
   canAttachRef.current = canAttach
   const snapshotRef = useRef(snapshot)
   snapshotRef.current = snapshot
+
   const timedOutSendTxnRef = useRef<{
     accountUserId: string
     roomId: string
@@ -4148,9 +4056,10 @@ const MatrixComposer = memo(function MatrixComposer({
       botApiRoom ||
       (!(routedBotTarget && appBridge) && !recipient && !(room.assistant && !listening && !cloudAssistant))
 
-    const matrixTxnSend = plainSend && !localPath
+    const matrixTxnSend = plainSend
     const accountUserId = snapshot.identity?.userId ?? ''
     const priorTimedOut = timedOutSendTxnRef.current
+
     const reuseTimedOutTxn =
       matrixTxnSend &&
       priorTimedOut !== null &&
@@ -4159,6 +4068,7 @@ const MatrixComposer = memo(function MatrixComposer({
       priorTimedOut.threadRootId === threadRootId &&
       priorTimedOut.body === body &&
       priorTimedOut.replyTo === reply?.id
+
     const transactionId = reuseTimedOutTxn ? priorTimedOut.transactionId : `atum-m-${crypto.randomUUID()}`
     timedOutSendTxnRef.current = null
 
@@ -4200,6 +4110,7 @@ const MatrixComposer = memo(function MatrixComposer({
               matrixTransactionId: transactionId,
               ...(companyFiles && threadRootId ? { threadRootId, replyTo: reply?.id ?? threadRootId } : {})
             })
+
             acceptTurn(attached)
           } catch (error) {
             // The SDK kept this file's message, failed, with its own Try now: it leaves the box, so it
@@ -4296,16 +4207,6 @@ const MatrixComposer = memo(function MatrixComposer({
               ? 'delivery_unknown'
               : null
         )
-      } else if (localPath) {
-        // Main accepts the text and returns at once; the turn renders from the snapshot. A
-        // reply carries the message it answers, which reaches the assistant as context.
-        const quote = reply ? matrixTurnQuote(reply.body) : ''
-
-        if (reply && quote) {
-          await window.atumMatrix.sendTurn(room.id, body, { eventId: reply.id, quote })
-        } else {
-          await window.atumMatrix.sendTurn(room.id, body)
-        }
       } else if (routedBotTarget && appBridge) {
         const target = routedBotTarget
 
@@ -4377,12 +4278,16 @@ const MatrixComposer = memo(function MatrixComposer({
           appId: recipient
         })
       } else if (room.assistant && !listening) {
-        const sent = matrixTxnSend
-          ? await window.atumMatrix.sendAssistant(room.id, body, locale, transactionId)
-          : await window.atumMatrix.sendAssistant(room.id, body, locale)
+        const sent = reply
+          ? await window.atumMatrix.sendAssistant(room.id, body, locale, transactionId, reply.id)
+          : matrixTxnSend
+            ? await window.atumMatrix.sendAssistant(room.id, body, locale, transactionId)
+            : await window.atumMatrix.sendAssistant(room.id, body, locale)
+
         if (sent.result.state === 'published') {
           acceptTurn(sent.eventId)
         }
+
         setResult(sent.result)
       } else {
         // Answering your own assistant's message in a group names it: it answers you then.
@@ -4413,6 +4318,7 @@ const MatrixComposer = memo(function MatrixComposer({
           ...(roomMention ? { roomMention: true } : {}),
           transactionId
         })
+
         acceptTurn(sent)
       }
 
@@ -4539,12 +4445,7 @@ const MatrixComposer = memo(function MatrixComposer({
 
   // Changing your newest message in your assistant's chat asks again with the new words (a
   // question still on its way here is newer, whatever the room shows yet).
-  const reasks = (message: MatrixMessage) =>
-    assistantChat &&
-    message.id === newestOwn?.id &&
-    !(snapshot.localTurns ?? []).some(
-      turn => turn.roomId === room.id && !turn.synced.question && turn.createdAt > message.timestamp
-    )
+  const reasks = (message: MatrixMessage) => assistantChat && message.id === newestOwn?.id
 
   const beginEdit = (message: MatrixMessage) => {
     if (mode?.kind !== 'edit') {
@@ -4950,15 +4851,13 @@ const MatrixComposer = memo(function MatrixComposer({
     (snapshot.hermesActivity?.roomId === room.id && snapshot.hermesActivity.state === 'running') ||
     (room.assistant && snapshot.hermes === 'running')
 
-  const agentTyping =
+  const composerAgentId = roomAgentUserId(snapshot, room)
+
+  const agentTyping = Boolean(
     room.assistant &&
-    matrixAgentTyping({
-      roomId: room.id,
-      agentId: roomAgentUserId(snapshot, room),
-      typing: snapshot.typing,
-      turns: snapshot.localTurns,
-      running: snapshot.hermesActivity?.roomId === room.id && snapshot.hermesActivity.state === 'running'
-    })
+      ((snapshot.hermesActivity?.roomId === room.id && snapshot.hermesActivity.state === 'running') ||
+        (composerAgentId && snapshot.typing?.includes(composerAgentId)))
+  )
 
   const cloudStop = useMatrixCloudStop({
     messages: contextMessages ?? snapshot.messages,
@@ -6502,7 +6401,7 @@ function CompanyChannelEmptyState({
 }
 
 function useMatrixForwarding(snapshot: MatrixSnapshot) {
-  const { locale, t } = useI18n()
+  const { t } = useI18n()
   const channelRecords = useStore($companyChannels)
   const conversationRecords = useStore($companyConversations)
   const selfRefRecords = useStore($companySelfRefs)
@@ -6569,10 +6468,6 @@ function useMatrixForwarding(snapshot: MatrixSnapshot) {
 
     if (typeof eventId !== 'string' || !eventId.startsWith('$')) {
       throw new Error('matrix_forward_failed')
-    }
-
-    if (matrixForwardNeedsLocalInvocation(target)) {
-      await window.atumMatrix.invokeHermes(target.room.id, eventId, locale)
     }
   }
 
@@ -6737,14 +6632,12 @@ function useEmptyRoomEphemeralActive(
     }
 
     const activity = ephemeral.hermesActivity
+    const agentId = roomAgentUserId(snapshot, room)
 
-    return matrixAgentTyping({
-      roomId: room.id,
-      agentId: roomAgentUserId(snapshot, room),
-      typing: typing as string[] | undefined,
-      turns: snapshot.localTurns,
-      running: activity?.roomId === room.id && activity.state === 'running'
-    })
+    return Boolean(
+      (activity?.roomId === room.id && activity.state === 'running') ||
+        (agentId && (typing as string[] | undefined)?.includes(agentId))
+    )
   }, [enabled, room, snapshot, snapshotStore])
 
   const [active, setActive] = useState(compute)
@@ -6791,15 +6684,13 @@ const ConversationNoReplyBanner = memo(function ConversationNoReplyBanner({
   const typing = ephemeral.roomId === room.id ? (ephemeral.typing as string[]) : snapshot.typing
   const activity = ephemeral.hermesActivity
 
-  const agentTyping =
+  const bannerAgentId = roomAgentUserId(snapshot, room)
+
+  const agentTyping = Boolean(
     room.assistant &&
-    matrixAgentTyping({
-      roomId: room.id,
-      agentId: roomAgentUserId(snapshot, room),
-      typing,
-      turns: snapshot.localTurns,
-      running: activity?.roomId === room.id && activity.state === 'running'
-    })
+      ((activity?.roomId === room.id && activity.state === 'running') ||
+        (bannerAgentId && typing?.includes(bannerAgentId)))
+  )
 
   return (
     <MatrixNoReplyBanner
@@ -6861,15 +6752,13 @@ const ConversationLoadingIndicator = memo(function ConversationLoadingIndicator(
   const liveRoomTyping = ephemeral.roomTyping[room.id] as string[] | undefined
   const activity = ephemeral.hermesActivity
 
-  const agentTyping =
+  const loadingAgentId = roomAgentUserId(snapshot, room)
+
+  const agentTyping = Boolean(
     room.assistant &&
-    matrixAgentTyping({
-      roomId: room.id,
-      agentId: roomAgentUserId(snapshot, room),
-      typing: liveTyping,
-      turns: snapshot.localTurns,
-      running: activity?.roomId === room.id && activity.state === 'running'
-    })
+      ((activity?.roomId === room.id && activity.state === 'running') ||
+        (loadingAgentId && liveTyping?.includes(loadingAgentId)))
+  )
 
   const typingUserIds: string[] = []
 
@@ -7388,22 +7277,8 @@ const Conversation = memo(function Conversation({
       return undefined
     }
 
-    const ids = new Set(dismissedStopEvents)
-
-    for (const turn of snapshot.localTurns ?? []) {
-      if (turn.questionEventId && ids.has(turn.questionEventId)) {
-        ids.add(`local-q-${turn.turnId}`)
-      }
-    }
-
-    for (const message of snapshot.messages) {
-      if (message.turn && ids.has(message.id)) {
-        ids.add(`local-q-${message.turn}`)
-      }
-    }
-
-    return ids
-  }, [dismissedStopEvents, snapshot.localTurns, snapshot.messages])
+    return new Set(dismissedStopEvents)
+  }, [dismissedStopEvents])
 
   const { messages, latestAnswerId, latestOwnId, latestOwnKey, unansweredMessage, workingLine, unfoldedMessages } = useMemo(() => {
     const sources = new Map(snapshot.messages.map(message => [message.id, message]))
@@ -7433,19 +7308,12 @@ const Conversation = memo(function Conversation({
       lineAgents
     )
 
-    const entries: MatrixTranscriptEntry[] = mergeLocalTurns(transcriptMessages, snapshot.localTurns, {
-      human: snapshot.identity?.userId,
-      assistant: snapshot.assistant?.userId
-    })
-
-    // A question has its answer in view when a reply names it or carries its turn. A notice
-    // (the assistant saying it held a reply) answers nothing: that message can still run.
     const answeredEvents = new Set(
-      entries.flatMap(({ message }) => (!message.own && !message.notice && message.replyTo ? [message.replyTo] : []))
+      transcriptMessages.flatMap(message => (!message.own && !message.notice && message.replyTo ? [message.replyTo] : []))
     )
 
     const answeredTurns = new Set(
-      entries.flatMap(({ message }) => (!message.own && message.turn ? [message.turn] : []))
+      transcriptMessages.flatMap(message => (!message.own && message.turn ? [message.turn] : []))
     )
 
     let lastQuestion: MatrixMessage | undefined
@@ -7455,9 +7323,9 @@ const Conversation = memo(function Conversation({
 
     const nextProjectedMap = new Map<string, MatrixEventTranscriptRow>()
 
-    const projected: MatrixEventTranscriptRow[] = entries.map(({ message, local }, index) => {
-      const previous = entries[index - 1]?.message
-      const next = entries[index + 1]?.message
+    const projected: MatrixEventTranscriptRow[] = transcriptMessages.map((message, index) => {
+      const previous = transcriptMessages[index - 1]
+      const next = transcriptMessages[index + 1]
       // An interim remark (agent-turns/1.4) is a real message but never the answer to anything.
       const answer = !message.own && agents.has(message.sender) && !message.notice && !message.interim
       const replied = message.replyTo ? sources.get(message.replyTo) : undefined
@@ -7481,7 +7349,7 @@ const Conversation = memo(function Conversation({
       const custom: MatrixEventMetadata = {
         matrix: message,
         ...(renderKey ? { renderKey } : {}),
-        consecutiveReply: index > 0 && message.replyTo === entries[index - 1].message.id,
+        consecutiveReply: index > 0 && message.replyTo === transcriptMessages[index - 1].id,
         // The read marker's line starts a new run, as a day line does.
         runStart: matrixRunBreak(previous, message, firstUnreadId),
         runEnd: !next || matrixRunBreak(message, next, firstUnreadId),
@@ -7491,7 +7359,6 @@ const Conversation = memo(function Conversation({
           message.own &&
           (answeredEvents.has(message.id) || Boolean(message.turn && answeredTurns.has(message.turn))),
         ...(question ? { question } : {}),
-        ...(local ? { local } : {}),
         ...(appBotOutcomes[message.id] ? { appBotOutcome: appBotOutcomes[message.id] } : {}),
         ...(replied ? { reply: replied } : {})
       }
@@ -7552,7 +7419,7 @@ const Conversation = memo(function Conversation({
       // Before the fold: the Work consent card reads the agent's `work_consent_required` notices.
       unfoldedMessages: visible,
       unansweredMessage: matrixUnansweredOwnerMessage(
-        entries.filter(entry => entry.local?.view.state !== 'not_sent').map(entry => entry.message),
+        transcriptMessages,
         agents,
         dismissedNoReplyIds
       )
@@ -7560,10 +7427,8 @@ const Conversation = memo(function Conversation({
   }, [
     snapshot.messages,
     snapshot.membershipLines,
-    snapshot.localTurns,
     room?.assistant,
     room?.companyChannel,
-    snapshot.identity?.userId,
     snapshot.assistant?.userId,
     agentKey,
     appBotOutcomes,
@@ -7643,12 +7508,15 @@ const Conversation = memo(function Conversation({
   // A company channel's record in the platform directory (its state, and what this person may do in it).
   const channelFacts = useCompanyChannelFacts(teamSpaceAccountKey(snapshot.identity), room)
   const captureCard = useCompanyBoardCapture(teamSpaceAccountKey(snapshot.identity), room)
+
   const conversationCompanyAIScope = room?.companyChannel
     ? companySpaceScope(teamSpaceAccountKey(snapshot.identity), room.companyChannel.companyId)
     : ''
+
   const companyStatuses = useStore($companyAIStatuses, {
     keys: conversationCompanyAIScope ? [conversationCompanyAIScope] : []
   })
+
   const firstRunAsk = useStore($firstRunAsk)
   const firstRunListOpen = useStore($firstRunListOpen)
   const greetingSent = useStore($firstRunGreetingSent)
@@ -7696,6 +7564,7 @@ const Conversation = memo(function Conversation({
   )
 
   const roomIdForMemo = room?.id
+
   const showThreadsForMemo = Boolean(
     room &&
       room.membership === 'join' &&
@@ -7735,11 +7604,13 @@ const Conversation = memo(function Conversation({
 
   const teamSpaceLayoutForMemo = room ? teamSpacePresentation(room, snapshot) : false
   const hermesForMemo = room ? roomAgentHermes(snapshot, room, assistantUserIdForMemo) : undefined
+
   const listeningForMemo = Boolean(
     room?.assistant &&
       snapshot.hermesListening?.state === 'listening' &&
       snapshot.hermesListening.roomId === room.id
   )
+
   const backupAvailableForMemo = matrixMessageBackupAvailable(snapshot.security)
   const accountKeyForMemo = teamSpaceAccountKey(snapshot.identity)
 
@@ -7912,20 +7783,13 @@ const Conversation = memo(function Conversation({
   // else the ordinary Matrix send to the cloud-placed assistant (<FirstRunGreetingSender>, below).
   const startGreeting = !greetingStarted && dialogueMessages.length === 0
 
-  const greetingLocal = Boolean(
-    room.assistant && snapshot.assistantPath !== 'server' && snapshot.readiness && !snapshot.linkedDocument && !cloudRoomAgent(snapshot, room)
-  )
+  const greetingWaitingFor = window.atumMatrix.work ? 'cloud-plan' : 'nothing'
 
-  const greetingWaitingFor = greetingLocal
-    ? snapshot.readiness?.phase === 'ready' ? 'nothing' : 'local-runtime'
-    : window.atumMatrix.work ? 'cloud-plan' : 'nothing'
-
-  // The route the composer uses for this room: the local turn on this Mac, else the ordinary Matrix send.
   const sendGreeting = (body: string) => {
     // FirstRunGreetingSender can wait for a model to become ready before invoking this callback.
     const guard = latestGreetingGuard.current
 
-    const send = () => greetingLocal ? window.atumMatrix.sendTurn(room.id, body) : runMatrixCommand({ kind: 'send', roomId: room.id, body })
+    const send = () => runMatrixCommand({ kind: 'send', roomId: room.id, body })
 
     if (guard.view.roomId !== room.id) {
       return Promise.reject(new Error('matrix_not_ready'))
@@ -9699,23 +9563,27 @@ function MatrixAccountView({
   const restoreWorkspaceFocus = useRef(false)
   const [workspaceTabs, setWorkspaceTabs] = useState({ scope: '', count: 0 })
   const [documentRequest, setDocumentRequest] = useState(0)
+
   const [deskRequest, setDeskRequest] = useState<{
     serial: number
     scope: string
     principal: string
     focus?: 'name' | 'routines'
   }>()
+
   const [screenRequest, setScreenRequest] = useState<{ scope: string; serial: number; take?: boolean; browser?: boolean }>()
   const screenRequestSerial = useRef(0)
   const [screenTabActive, setScreenTabActive] = useState(false)
   const [browserRequest, setBrowserRequest] = useState<{ id: string; url: string; scope: string }>()
   // First run: pick the best plan this Mac already has while the launch screen shows (owner 2026-11-27).
   useFirstRunAutoPick(snapshot)
+
   // Pending offline chat-chip dismissals and cached chip sets belong to one signed-in account: clear them at the shell
   // lifecycle so sign-out or account switch purges them even when no composer is mounted.
   const shellChipsAccountKey = snapshot.identity
     ? `${snapshot.identity.userId}\u0000${snapshot.identity.deviceId}`
     : ''
+
   useEffect(() => {
     retainChatChipsAccount(shellChipsAccountKey || null)
   }, [shellChipsAccountKey])
@@ -9726,9 +9594,11 @@ function MatrixAccountView({
   // The side panel opens at Work's right-panel width, not half the window (REQ-DESKTOP-SHELL-POLISH-ISOLATION-01);
   // a drag keeps its px width for the session. The percent follows it on the split (workspace-surface.tsx).
   const [sidePanelWidth, setSidePanelWidth] = useState(ATUM_SIDE_PANEL_DEFAULT_WIDTH)
+
   const [workspacePercent, setWorkspacePercent] = useState(() =>
     sidePanelPercentFor(window.innerWidth - ATUM_DESTINATION_RAIL_WIDTH - ATUM_ROSTER_WIDTH)
   )
+
   const [workplaceActive, setWorkplaceActive] = useState(false)
   const [teamSpaceTranscriptVisible, setTeamSpaceTranscriptVisible] = useState(false)
   const homeEscapeRoomId = useRef<string | null>(null)
@@ -10201,14 +10071,17 @@ function MatrixAccountView({
       }
     }
   }, [chatAccount, room, snapshot.destination, teamSpaceCompanyId, teamSpaceSelected])
+
   // The room ID can stay bound while the platform withdraws (or restores) access.
   // Subscribe to the actual verdict, without waking the shell on unrelated loading ticks.
   const privateCosKey = room?.companyPrivateCos
     ? teamSpaceKey(teamSpaceAccountKey(snapshot.identity), room.companyPrivateCos.companyId)
     : undefined
+
   const privateCosAccess = useMemo(() => computed($companyPrivateCos, records =>
     Boolean(room && privateCosKey && companyPrivateCosRoom(records[privateCosKey], [room]))
   ), [privateCosKey, room])
+
   const verifiedPrivateCosRoom = useStore(privateCosAccess)
 
   useEffect(() => {
@@ -10500,6 +10373,7 @@ function MatrixAccountView({
 
   // Only a person's or group's info is a panel of its own; an assistant's is the workbench's agent tab.
   const personInfoShown = infoShown && Boolean(conversationInfo)
+
   const agentRequest = infoShown && deskRequest?.scope === currentWorkbenchScope && deskRequest.principal === assistantInfo?.principal
     ? deskRequest : undefined
 
@@ -10675,13 +10549,9 @@ function MatrixAccountView({
     deskEligible
   )
 
-  const screenWorking = room && screenAgent && matrixAgentTyping({
-    roomId: room.id,
-    agentId: screenAgent.userId,
-    typing: screenAgentTyping ? [screenAgent.userId] : undefined,
-    turns: snapshot.localTurns,
-    running: screenActivity?.state === 'running'
-  })
+  const screenWorking = Boolean(
+    room && screenAgent && (screenActivity?.state === 'running' || screenAgentTyping)
+  )
 
   const screenBusy = Boolean(screenWorking || screenWorkingLine)
 
@@ -11472,6 +11342,7 @@ function MatrixAccountView({
     watchDesk,
     workspaceOpen
   })
+
   accountLatestRef.current = {
     changeDestination,
     closeWorkspace,

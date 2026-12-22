@@ -9,13 +9,10 @@ import {
   cloudOnlyLocksSwitch,
   offeredHomeKinds
 } from '../../shared/agent-home-cloud-only'
-import { parseExecutionPolicySnapshot } from '../../shared/execution-policy'
-import savedPolicyFixture from '../../shared/execution-policy/fixtures/execution-policy/v1/fixtures/policy-saved.response.json'
 import type { MatrixAgentHomeBridge, MatrixAgentHomeView } from '../../shared/matrix'
 import type { MatrixReachMac } from '../../shared/matrix-agent-sources'
 
 import { MatrixAgentHomeRow } from './agent-home-control'
-import { MatrixExecutionPolicyEditor } from './execution-policy-editor'
 
 /** Cloud-only policy: what the shipped desktop offers, with the switch as it ships. */
 
@@ -142,17 +139,6 @@ describe('cloud-only S0', () => {
     await waitFor(() => expect(bridge.move).toHaveBeenCalledWith(AGENT, 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', false))
     expect(bridge.prepare).not.toHaveBeenCalled()
   })
-
-  it('the dormant switch still offers the Macs (tests only)', async () => {
-    open(view('cloud'), false)
-    const shown = await popover()
-
-    expect([...shown.querySelectorAll('[data-agent-home-destination]')].map(each => each.getAttribute('data-agent-home-destination'))).toEqual([
-      MINI,
-      HERE
-    ])
-    expect(shown.querySelector('[data-agent-home-line]')!.textContent).toBe('Home · moves are manual')
-  })
 })
 
 describe('cloud-only S0, the legacy priority list (F1)', () => {
@@ -165,33 +151,6 @@ describe('cloud-only S0, the legacy priority list (F1)', () => {
     expect(cloudOnlyAllowsOrder([macA, 'cloud', macB], ['cloud', macA, macB])).toBe(true)
     expect(cloudOnlyAllowsOrder([macA, 'cloud', macB], [macA, macB, 'cloud'])).toBe(false)
     expect(cloudOnlyAllowsOrder(['cloud', macA], [macA, 'cloud'], false)).toBe(true)
-  })
-
-  it('draws a turned-off Mac and a turned-on cloud as switches that cannot change', () => {
-    // The fixture: a Mac first (on), then the cloud (on), then a Mac that is off.
-    render(
-      <I18nProvider configClient={null} initialLocale="en">
-        <MatrixExecutionPolicyEditor
-          onRefresh={() => undefined}
-          policy={parseExecutionPolicySnapshot(savedPolicyFixture)!}
-          save={vi.fn()}
-        />
-      </I18nProvider>
-    )
-
-    const rows = [...document.querySelectorAll<HTMLElement>('li[data-destination-kind]')]
-
-    const locked = rows.map(each => {
-      const toggle = within(each).getByRole('switch')
-
-      return [each.getAttribute('data-destination-kind'), each.getAttribute('data-enabled'), toggle.hasAttribute('disabled')]
-    })
-
-    expect(locked).toEqual([
-      ['mac', 'true', false],
-      ['cloud', 'true', true],
-      ['mac', 'false', true]
-    ])
   })
 
   it('locks only the switches that would hand the assistant to a Mac', () => {
