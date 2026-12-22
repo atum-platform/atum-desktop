@@ -37,9 +37,9 @@
   "work": {
     "version": "0.1.50",
     "node": "26.14.0",
-    "commit": "62321777de50666a63f9c3f1eb31ac52db091443",
+    "commit": "3adf44dd45fdd66a355d9afb71b163ff293101f4",
     "archive": "atum-work-0.1.50-darwin-arm64.tar.gz",
-    "sha256": "3ff316d380faee07bfca769046b3b028c45fc1855f9282124c9db220ac102b4b",
+    "sha256": "216fc2ec4654157e9591d63ba8d432d3fd3ae25c9e477c46a96c5dae6b8b58e2",
     "protectedConnector": true
   }
 }
