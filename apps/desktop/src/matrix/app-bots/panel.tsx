@@ -79,17 +79,7 @@ export interface AppPanelHostChrome {
 /** What the person selected: an ordinary page, or an Account or Settings role page (signed only). */
 type PagePurpose = 'page' | 'manage'
 
-export function AppBotPanel(props: Parameters<typeof ScopedAppBotPanel>[0]) {
-  const { app, snapshot, botApiRoom } = props
-  const scope = JSON.stringify([
-    snapshot.identity?.userId, snapshot.identity?.deviceId, snapshot.petScope,
-    app.app_id, app.app_version_id, app.bot?.device_generation, botApiRoom
-  ])
-
-  return <ScopedAppBotPanel key={scope} {...props} />
-}
-
-function ScopedAppBotPanel({
+export function AppBotPanel({
   app,
   botApiRoom,
   chrome,
@@ -123,7 +113,12 @@ function ScopedAppBotPanel({
   const bridge = window.atumMatrix.apps
   const systemDark = useMediaQuery('(prefers-color-scheme: dark)')
   const outerAppearance = matrixDisplayMode(snapshot.displayPreferences?.appearance.value, systemDark)
-  const [menu, setMenu] = useState<MatrixAppMenu | null>(null)
+  const scope = JSON.stringify([
+    snapshot.identity?.userId, snapshot.identity?.deviceId, snapshot.petScope,
+    app.app_id, app.app_version_id, app.bot?.device_generation, botApiRoom
+  ])
+  const [menuState, setMenuState] = useState<{ scope: string; value: MatrixAppMenu } | null>(null)
+  const menu = menuState?.scope === scope ? menuState.value : null
   const [failed, setFailed] = useState(false)
   const [attempt, setAttempt] = useState(0)
   // `purpose` belongs to the person's selection, not to the latest menu: an Account or Settings
@@ -151,6 +146,20 @@ function ScopedAppBotPanel({
   // Read inside the effect without making the menu itself a dependency (that would re-read).
   const holdsMenu = useRef(false)
   holdsMenu.current = menu !== null
+  const previousScope = useRef(scope)
+
+  useEffect(() => {
+    if (previousScope.current === scope) {
+      return
+    }
+
+    previousScope.current = scope
+    defaultConsidered.current = false
+    setFailed(false)
+    setPage(prev => ({ routeId: null, revision: prev.revision, fresh: false, purpose: 'page' }))
+    setStartParam(undefined)
+    setNavigation(null)
+  }, [scope])
 
   const botUnavailable =
     app.availability !== 'available' ||
@@ -237,7 +246,7 @@ function ScopedAppBotPanel({
     if (botUnavailable || !menuAllowed) {
       // Drop revoked routes without resetting the once-per-panel default-page decision.
       if (!transientRefresh) {
-        setMenu(null)
+        setMenuState(null)
         setPage(prev => ({ routeId: null, revision: prev.revision, fresh: false, purpose: 'page' }))
         setStartParam(undefined)
       }
@@ -278,7 +287,7 @@ function ScopedAppBotPanel({
         }
 
         setFailed(false)
-        setMenu(value)
+        setMenuState({ scope, value })
         // A page that a fresh menu names as a role becomes signed-only (stricter, never looser);
         // a menu that omits a role never downgrades a management selection.
         const roleIds = appManageRouteIds(value.manage)
@@ -297,7 +306,7 @@ function ScopedAppBotPanel({
       live = false
       window.clearTimeout(timeout)
     }
-  }, [app.app_id, app.app_version_id, attempt, botUnavailable, bridge, hidden, menuAllowed, ready, transientRefresh])
+  }, [app.app_id, app.app_version_id, attempt, botUnavailable, bridge, hidden, menuAllowed, ready, scope, transientRefresh])
 
   useEffect(() => {
     if (hidden || !effectiveReady) {
