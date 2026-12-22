@@ -97,6 +97,13 @@ export interface AgentHomeConnectionParticipantOptions {
   custody(agent: string): boolean
   /** Make the target's enrollment and Hermes home exist; do not admit turns. */
   materialize(agent: string, signal: AbortSignal): Promise<void>
+  /**
+   * Keep this Mac's executor for the agent answerable while it holds the agent without running it (nothing renews it then:
+   * a host does that for a running agent): rotate it ahead of its expiry, or enroll again once it lapsed. `force` rotates now
+   * (the platform has refused a catalog because it sees no active executor). Starts no host, lease, listener or turn.
+   * Throws when it could not.
+   */
+  keepExecutor?(agent: string, signal: AbortSignal, force: boolean): Promise<void>
   /** True only between turns, with Hermes's post-turn review settled. */
   atRest(agent: string): Promise<boolean>
   leaseFacts(agent: string): LeaseFacts | null
@@ -133,6 +140,8 @@ const MIN_PUBLISH_GAP_MS = 1_500
 const APPLICATION_IDLE_MS = 60_000
 const APPLICATION_HELD_MS = 5_000
 const MAX_BACKOFF_MS = 5 * 60_000
+const KEEP_EVERY_MS = 60_000
+const FORCED_KEEP_EVERY_MS = 5 * 60_000
 
 /** A move whose target has not committed yet: only that target publishes the next epoch. */
 const MOVE_PENDING: ReadonlySet<string> = new Set(['requested', 'draining', 'ready_to_commit'])
@@ -254,6 +263,7 @@ export class AgentHomeConnectionParticipant {
   private readonly projections = new Map<string, ModelApplicationProjectionV25>()
   /** The saved choice (revisions and content) this Mac has applied to its own profile and read back, per agent. */
   private readonly appliedLocally = new Map<string, string>()
+  private readonly staleBinding = new Map<string, string>()
   private readonly pacer: CallPacer
   private readonly ledger: RetryLedger
   private lastPublishAt = Number.NEGATIVE_INFINITY
@@ -279,6 +289,8 @@ export class AgentHomeConnectionParticipant {
 
   /** The agent is gone from this Mac: nothing kept about it is looked at again. */
   forget(agent: string): void {
+    this.pacer.forget(`keep:${agent}`)
+    this.staleBinding.delete(agent)
     this.pacer.forget(`publish:${agent}`)
     this.pacer.forget(`application:${agent}`)
     this.routes.delete(agent)
@@ -489,6 +501,8 @@ export class AgentHomeConnectionParticipant {
       // placement again and binds to what it says; one that keeps coming back waits longer each time.
       this.pacer.failed(pace, result.retryAfterMs)
 
+      if (result.reason === 'stale_home') {this.staleBinding.set(agent, bound.key)}
+
       return result.kind === 'conflict' ? { status: 'refused', ...(result.reason ? { reason: result.reason } : {}) } : { status: 'failed' }
     }
 
@@ -502,6 +516,8 @@ export class AgentHomeConnectionParticipant {
     ) {
       this.pacer.failed(pace)
 
+      if (receipt.outcome === 'refused' && receipt.reason === 'stale_home') {this.staleBinding.set(agent, bound.key)}
+
       return receipt.outcome === 'refused' ? { status: 'refused', ...(receipt.reason ? { reason: receipt.reason } : {}) } : { status: 'failed' }
     }
 
@@ -513,6 +529,7 @@ export class AgentHomeConnectionParticipant {
     this.save(agent, journal)
     // Done for now: the journal says when the next refresh is due, and a changed binding is due at once.
     this.pacer.forget(pace)
+    this.staleBinding.delete(agent)
 
     return { status: 'sent', receipt, connections: local.connections.length }
   }
@@ -746,11 +763,34 @@ export class AgentHomeConnectionParticipant {
       await this.options.materialize(agent, signal)
     }
 
+    // A move already in progress can outlive its target credential. No host renews it before commit.
+    if (!homeHere && targetHere && catalogBinding(placement, me).activeMoveId !== null) {
+      await this.keepAnswerable(agent, placement, me, signal)
+    }
+
     await this.publish(agent, placement, signal)
     await this.options.owner.follow(agent, placement.activeMove !== null, signal)
 
     if (!homeHere) {return}
 
     await this.applyModel(agent, placement, me, signal)
+  }
+
+  private async keepAnswerable(agent: string, placement: HomePlacement, me: string, signal: AbortSignal): Promise<void> {
+    const pace = `keep:${agent}`
+    if (!this.options.keepExecutor || !this.pacer.due(pace)) {return}
+
+    // The platform refused this very catalog as `stale_home` and the placement has not changed since (the binding is the
+    // same): the home did not move, so it sees no active executor for the agent here. Rotate it now, once.
+    const force = this.staleBinding.get(agent) === catalogBinding(placement, me).key
+
+    try {
+      await this.options.keepExecutor(agent, signal, force)
+      if (force) {this.staleBinding.delete(agent)}
+      this.pacer.ok(pace, force ? FORCED_KEEP_EVERY_MS : KEEP_EVERY_MS)
+    } catch (error) {
+      this.pacer.failed(pace)
+      this.options.log?.(`[Home] ${agent.slice(0, 8)} executor not kept answerable: ${error instanceof Error ? error.message : 'unknown'}`)
+    }
   }
 }

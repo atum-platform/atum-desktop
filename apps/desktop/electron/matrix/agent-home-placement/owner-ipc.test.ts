@@ -114,7 +114,7 @@ function harness(over: Partial<AgentHomeOwnerIpcDeps> = {}) {
 }
 
 const forced = () => readPackV25Json<AgentHomeOwnerMovePreflightV25>('fixtures/owner.move.preflight.unreachable-forced.json')
-const ordinary = () => readPackV25Json<AgentHomeOwnerMovePreflightV25>('fixtures/owner.move.preflight.actual-losses.json')
+const ordinary = () => readPackV25Json<AgentHomeOwnerMovePreflightV25>('fixtures/owner.move.preflight.mac-to-cloud-losses.json')
 
 const cloudPick = (model = 'nguyet-thuc') => ({
   connectionRef: 'conn_atummanaged000001',
@@ -146,7 +146,21 @@ describe('reviewing a move', () => {
 
     const result = await h.run({ action: 'preflight', target: 'cloud', model: cloudPick() })
 
-    expect(result).toMatchObject({ ok: true, checkpointLossRequired: false, featureLosses: ['cloud_browser_session'] })
+    expect(result).toMatchObject({
+      ok: true, target: 'cloud', checkpointLossRequired: false,
+      featureLosses: ['local_browser_sessions_unavailable', 'local_files_unavailable', 'local_tools_unavailable', 'model_source_changes_to_atum']
+    })
+  })
+
+  it('never presents or retains a Mac-bound review as a cloud move', async () => {
+    const h = harness()
+    const preflight = readPackV25Json<AgentHomeOwnerMovePreflightV25>('fixtures/owner.move.preflight.actual-losses.json')
+    h.owner.preflight.mockResolvedValue({ ok: true, preflight })
+
+    await expect(h.run({ action: 'preflight', target: 'cloud', model: cloudPick() })).rejects.toThrow('matrix_command_invalid')
+    expect(h.retained.size).toBe(0)
+    await expect(h.run({ action: 'move', preflightId: preflight.common.preflightId })).resolves.toEqual({ ok: false, reason: 'preflight_required' })
+    expect(h.owner.move).not.toHaveBeenCalled()
   })
 
   it('says why the platform refused the review, in the platform\'s closed word', async () => {

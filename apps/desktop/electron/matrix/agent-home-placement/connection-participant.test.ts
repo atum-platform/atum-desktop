@@ -96,6 +96,7 @@ interface Fixture {
   }
   follow: ReturnType<typeof vi.fn>
   materialize: ReturnType<typeof vi.fn>
+  keepExecutor: ReturnType<typeof vi.fn>
   apply: ReturnType<typeof vi.fn>
   resume: ReturnType<typeof vi.fn>
   catalogReads: ReturnType<typeof vi.fn>
@@ -120,6 +121,7 @@ function fixture(
     readKind?: 'unsupported' | 'unavailable'
     publish?: (body: Record<string, unknown>, call: number) => unknown
     materialize?: () => Promise<void>
+    keepExecutor?: () => Promise<void>
   } = {}
 ): Fixture {
   const clock = { now: T0 }
@@ -246,6 +248,10 @@ function fixture(
     custody.value = true
   })
 
+  const keepExecutor = vi.fn(async (_agent: string, _signal: AbortSignal, _force: boolean) => {
+    await options.keepExecutor?.()
+  })
+
   const apply = vi.fn(async (_agent: string, route: { provider: string; model: string }) => ({
     status: 'applied' as const,
     provider: route.provider,
@@ -266,6 +272,7 @@ function fixture(
     catalog: catalogReads,
     custody: () => custody.value,
     materialize,
+    keepExecutor,
     atRest: async () => true,
     leaseFacts: () =>
       lease.value
@@ -290,6 +297,7 @@ function fixture(
     platform,
     follow,
     materialize,
+    keepExecutor,
     apply,
     resume,
     catalogReads,
@@ -828,6 +836,101 @@ describe('before the target Mac answers', () => {
   })
 })
 
+const STALE_HOME = { ok: false, kind: 'conflict', status: 409, reason: 'stale_home' }
+
+describe('executor renewal during an existing move to this Mac', () => {
+  it('keeps the target of a move answerable for as long as the move lives, and no longer', async () => {
+    const f = fixture({ custody: true })
+    const placement = moving(cloudHome(), 'requested', { kind: 'mac', deviceServiceId: MINI })
+
+    for (let minute = 1; minute <= 5; minute += 1) {
+      f.clock.now = T0 + minute * 70_000
+      await f.participant.reconcile(AGENT, placement, signal())
+    }
+
+    expect(f.keepExecutor).toHaveBeenCalledTimes(5)
+
+    // Cancellation ends the target's renewal.
+    f.clock.now += 2 * 60_000
+    await f.participant.reconcile(AGENT, cloudHome(), signal())
+    expect(f.keepExecutor).toHaveBeenCalledTimes(5)
+  })
+
+  it('does not hammer when keeping it fails: the next look waits longer each time', async () => {
+    const f = fixture({
+      custody: true,
+      keepExecutor: async () => {
+        throw new Error('matrix_enrollment_pending')
+      }
+    })
+
+    const placement = moving(cloudHome(), 'requested', { kind: 'mac', deviceServiceId: MINI })
+
+    await f.participant.reconcile(AGENT, placement, signal())
+    expect(f.keepExecutor).toHaveBeenCalledTimes(1)
+    f.clock.now += 5_000
+    await f.participant.reconcile(AGENT, placement, signal())
+    expect(f.keepExecutor).toHaveBeenCalledTimes(1)
+    f.clock.now += 20_000
+    await f.participant.reconcile(AGENT, placement, signal())
+    expect(f.keepExecutor).toHaveBeenCalledTimes(2)
+    f.clock.now += 20_000
+    await f.participant.reconcile(AGENT, placement, signal())
+    expect(f.keepExecutor).toHaveBeenCalledTimes(2)
+  })
+
+  it('rotates the executor now when the platform refuses the same catalog twice, and not again at every pass', async () => {
+    const f = fixture({ custody: true, publish: () => STALE_HOME })
+    const placement = moving(cloudHome(), 'requested', { kind: 'mac', deviceServiceId: MINI })
+
+    // The first refusal is not yet the executor: the home may simply have moved.
+    await f.participant.reconcile(AGENT, placement, signal())
+    expect(f.keepExecutor.mock.calls.map(call => call[2])).toEqual([false])
+
+    // The same binding refused again: the executor is not active there, so it is rotated at once.
+    f.clock.now += 70_000
+    await f.participant.reconcile(AGENT, placement, signal())
+    expect(f.keepExecutor.mock.calls.map(call => call[2])).toEqual([false, true])
+
+    // Refused yet again: the next forced rotation waits for its five minutes.
+    f.clock.now += 70_000
+    await f.participant.reconcile(AGENT, placement, signal())
+    f.clock.now += 70_000
+    await f.participant.reconcile(AGENT, placement, signal())
+    expect(f.keepExecutor.mock.calls.filter(call => call[2] === true)).toHaveLength(1)
+
+    f.clock.now += 5 * 60_000
+    await f.participant.reconcile(AGENT, placement, signal())
+    expect(f.keepExecutor.mock.calls.filter(call => call[2] === true)).toHaveLength(2)
+  })
+
+  it('does not rotate by force for a refusal about a binding that has since changed', async () => {
+    const f = fixture({ custody: true, publish: () => STALE_HOME })
+    const first = moving(cloudHome(), 'requested', { kind: 'mac', deviceServiceId: MINI })
+
+    await f.participant.reconcile(AGENT, first, signal())
+    // The placement moved on (another epoch): the refusal was about the old one.
+    f.clock.now += 70_000
+    await f.participant.reconcile(AGENT, { ...first, homeEpoch: first.homeEpoch + 1 }, signal())
+
+    expect(f.keepExecutor.mock.calls.map(call => call[2])).toEqual([false, false])
+  })
+
+  it('never renews for a dormant copy, a cloud destination or a completed move', async () => {
+    const f = fixture({ custody: true })
+
+    for (const placement of [
+      cloudHome(),
+      moving(macHome(), 'draining', { kind: 'cloud' }),
+      moving(macHome(LAPTOP), 'aborted', { kind: 'mac', deviceServiceId: MINI })
+    ]) {
+      f.clock.now += 70_000
+      await f.participant.reconcile(AGENT, placement, signal())
+    }
+
+    expect(f.keepExecutor).not.toHaveBeenCalled()
+  })
+})
 
 describe('sweep: an external model label never carries a retired moniker', () => {
   it('reads the neutral word for a model id or name that spells one, and plain labels otherwise', () => {

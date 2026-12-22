@@ -62,6 +62,11 @@ export interface AgentHomeAppDeps {
   connections?: {
     catalog(agent: string, signal: AbortSignal): Promise<MatrixModelCatalog>
     apply(agent: string, route: MatrixModelRoute, effort: 'low' | 'medium' | 'high' | 'max', signal: AbortSignal): Promise<ModelApplyResult>
+    /**
+     * Keeps this Mac's executor for an agent it holds without running answerable (rotated ahead of its expiry, or enrolled again
+     * once it lapsed); `force` rotates now. Starts no host, lease, listener or turn. Throws when it could not.
+     */
+    keepExecutor?(agent: string, signal: AbortSignal, force: boolean): Promise<void>
   }
   /** The agent's encrypted store (where its invocation outcomes live): the event bytes handed to the platform are kept there. */
   publicationStore(agent: string): PublicationStore | null
@@ -232,6 +237,7 @@ export function createAgentHomeApp(deps: AgentHomeAppDeps): AgentHomeApp {
         catalog: deps.connections.catalog,
         custody: deps.custody ?? (agent => Boolean(deps.handle(agent)?.home())),
         materialize: deps.materialize ?? (async () => undefined),
+        keepExecutor: deps.connections.keepExecutor,
         atRest: agent => ops.atRest(agent),
         leaseFacts: agent => ops.leaseFacts(agent),
         apply: deps.connections.apply,

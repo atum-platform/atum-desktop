@@ -1,6 +1,6 @@
 /**
  * What the agent's "Where it lives" sheet asks of main (`kind: 'agentHome'`): read the owner's view, review a move, move,
- * cancel, change the current home's default model, and set this Mac up for the agent. Main keeps the exact signed preflight it
+ * cancel, and change the current home's default model. Main keeps the exact signed preflight it
  * reviewed; the window only ever holds its id. Nothing here is a second authority: every answer is the platform's.
  *
  * The one thing the owner must say for themselves is `acceptCheckpointLoss`: the work done since the last checkpoint is
@@ -159,6 +159,10 @@ export async function handleAgentHomeOwnerRequest(
     const scope = deps.scope()
     if (!scope) {return { ok: false, reason: 'unavailable' }}
     const common = result.preflight.common
+    // A signed review for another destination must never authorize the cloud move shown in the sheet.
+    if (common.agentPrincipal !== principal || common.target.kind !== 'cloud') {
+      throw new Error('matrix_command_invalid')
+    }
     deps.retained.set(`${principal}:${common.preflightId}`, { scope, preflight: result.preflight })
 
     return {

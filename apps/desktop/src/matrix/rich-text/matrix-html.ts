@@ -748,7 +748,7 @@ function convert(element: Element, walk: Walk, context: Context): MatrixRichNode
   }
 
   const inner = () => children(element, walk, context)
-  const mark = MARK_TAGS[tag]
+  const mark = Object.hasOwn(MARK_TAGS, tag) ? MARK_TAGS[tag] : undefined
 
   if (mark) {
     return [{ kind: 'mark', mark, children: inner() }]

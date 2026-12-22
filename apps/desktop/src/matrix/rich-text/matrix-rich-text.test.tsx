@@ -29,6 +29,13 @@ function view(html: string, open = vi.fn(), mode: 'bot' | 'person' = 'bot') {
 }
 
 describe('MatrixRichTextView', () => {
+  it.each(['bot', 'person'] as const)('unwraps unknown tags that shadow object properties in %s messages', mode => {
+    const { container } = view('<constructor>before <b>safe</b> after</constructor>', vi.fn(), mode)
+
+    expect(container.textContent).toBe('before safe after')
+    expect(container.querySelector('strong')?.textContent).toBe('safe')
+  })
+
   it('draws the whole subset as real elements', () => {
     const { container } = view(
       '<h2>Plan</h2><p>A <b>bold</b> <i>idea</i> <u>under</u> <s>gone</s> x<sup>2</sup> H<sub>2</sub>O</p>' +

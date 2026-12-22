@@ -339,3 +339,17 @@ it('deterministically rejects retired local execution, listening, prompt, catalo
     await expect(invoke(event, retired)).rejects.toThrow('matrix_command_invalid')
   }
 })
+
+it.each([
+  { kind: 'executionPolicy', action: 'save' },
+  { kind: 'executionPolicy', action: 'off' },
+  { kind: 'agentHome', action: 'prepare' },
+  { kind: 'agentHome', action: 'preflight', target: 'mac-old' }
+])('rejects retired $kind action $action before resolving stale account state', async request => {
+  const { context } = fixture()
+  const ui = context.ui as { webContents: { mainFrame: object } }
+  const event = { sender: ui.webContents, senderFrame: ui.webContents.mainFrame }
+  const invoke = mainCode('ui', { ...context, executionPolicies: undefined, agentHome: undefined, closing: true }, true)
+
+  await expect(invoke(event, { ...request, agentPrincipal: 'old' })).rejects.toThrow('matrix_command_invalid')
+})

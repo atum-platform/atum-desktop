@@ -471,6 +471,7 @@ import { conversationRemovalAllowed } from './conversation/removal'
 import { conversationRuntimeFence } from './conversation/runtime-fence'
 import { type ConversationMigrationAction, ConversationMigrationService } from './conversation/service'
 import {
+  MATRIX_CREDENTIAL_RENEWAL,
   MatrixCredentialRenewal,
   renewMatrixAgentHost
 } from './credential-renewal'
@@ -3418,12 +3419,12 @@ function createAgentHome(device: MacDeviceIdentity): AgentHomeApp {
     custody: agentHomeCustody,
     connections: {
       catalog: placementConnectionCatalog,
-      apply: applyPlacementConnectionChoice
+      apply: applyPlacementConnectionChoice,
+      keepExecutor: keepAgentHomeExecutor
     },
     // Where the event bytes handed to the platform are kept: the agent's own encrypted store, beside its outcomes.
     publicationStore: principal => allAgents().find(each => !each.closed && cloudPrincipal(each) === principal)?.store ?? null,
-    // Every active owner agent is reconciled. A cloud-home agent may need this Mac to materialize
-    // target custody and publish its catalog before a move exists.
+    // Reconcile every active owner agent, including a move already targeting this Mac.
     agents: () =>
       allAgents().flatMap(each => {
         const principal = cloudPrincipal(each)
@@ -3625,6 +3626,40 @@ async function materializeAgentHomeTarget(principal: string, signal: AbortSignal
   const home = reconcileAgentHome(agentRuntime, principal, identity, selectedRuntime)
   await mkdir(home, { recursive: true, mode: 0o700 })
   signal.throwIfAborted()
+}
+
+/**
+ * Keep the target of an existing move answerable until commit or cancellation. The credential lasts an hour and only a
+ * running host renews it (credential-renewal.ts), so with no host it is rotated half an hour ahead of its expiry, and enrolled
+ * again once it lapsed. `force` rotates now (the platform refused this Mac's catalog for lack of an active executor). Starts no
+ * host, lease, listener or turn.
+ */
+async function keepAgentHomeExecutor(principal: string, signal: AbortSignal, force: boolean): Promise<void> {
+  const agentRuntime = allAgents().find(each => !each.closed && cloudPrincipal(each) === principal)
+
+  if (!agentRuntime || closing || agentRuntime.closed) {
+    throw new Error('matrix_agent_unavailable')
+  }
+
+  // A running host renews its own executor (createCredentialRenewal).
+  if (hosts.get(agentRuntime.role)) {
+    return
+  }
+
+  const enrollment = enrollmentOf(agentRuntime)
+
+  if (enrollment.state !== 'ready' || !enrollment.identity) {
+    await materializeAgentHomeTarget(principal, signal)
+
+    return
+  }
+
+  if (!force && enrollment.identity.expiresAt - Date.now() > MATRIX_CREDENTIAL_RENEWAL.leadMs) {
+    return
+  }
+
+  signal.throwIfAborted()
+  await account.renewAgentExecutor(principal)
 }
 
 /** True only when this process is opening the agent's authoritative Mac home. */
@@ -19145,6 +19180,7 @@ async function start() {
       }
 
       if (request?.kind === 'executionPolicy') {
+        if (request.action !== 'read') {throw new Error('matrix_command_invalid')}
         const principal = request.agentPrincipal
 
         if (
@@ -19157,11 +19193,7 @@ async function start() {
           throw new Error('matrix_execution_policy_unavailable')
         }
 
-        if (request.action === 'read') {
-          return executionPolicies.read(principal)
-        }
-
-        throw new Error('matrix_command_invalid')
+        return executionPolicies.read(principal)
       }
 
       if (request?.kind === 'backgroundSweep') {
@@ -19191,6 +19223,11 @@ async function start() {
       }
 
       if (request?.kind === 'agentHome') {
+        const target: unknown = request.target
+        if (request.action === 'prepare' || (request.action === 'preflight' && target !== 'cloud')) {
+          throw new Error('matrix_command_invalid')
+        }
+
         const principal = request.agentPrincipal
 
         if (
