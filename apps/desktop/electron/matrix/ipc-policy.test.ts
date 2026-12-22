@@ -842,13 +842,18 @@ describe('Matrix boundary', () => {
       expect(() => parseMatrixCommand(value)).toThrow('matrix_command_invalid')
     }
   })
-  it('bounds recovery input and admits only closed verification actions', () => {
+  it('refuses secret-bearing recovery and SAS verification responses from normal UI while permitting verificationStart', () => {
     expect(
-      parseMatrixCommand({ kind: 'verificationRespond', id: 'request', action: 'confirm', secret: 'ignored' })
-    ).toEqual({ kind: 'verificationRespond', id: 'request', action: 'confirm' })
+      parseMatrixCommand({ kind: 'verificationStart', userId: '@alice:test', deviceId: 'DEV1' })
+    ).toEqual({ kind: 'verificationStart', userId: '@alice:test', deviceId: 'DEV1' })
 
     for (const value of [
+      { kind: 'verificationRespond', id: 'request', action: 'confirm' },
       { kind: 'verificationRespond', id: 'r', action: 'trustAll' },
+      { kind: 'recoveryCreateKey' },
+      { kind: 'recoveryDiscard' },
+      { kind: 'recoverySetUp', id: 'key-id' },
+      { kind: 'recoveryRestore', key: 'EsTc valid key' },
       { kind: 'recoveryRestore', key: 'a'.repeat(257) },
       { kind: 'recoveryRestore', key: [] },
       { kind: 'verificationStart', userId: '@alice:test', deviceId: '' },

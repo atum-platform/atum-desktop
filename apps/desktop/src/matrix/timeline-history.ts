@@ -1,5 +1,7 @@
 import type { MatrixUiBridge } from '../../shared/matrix'
 
+import { isDirectPersonalPaginationRoom, paginateDirectPersonalTimeline } from './snapshot-subscription'
+
 /** Keep the initial projection small and expand it in bounded pages. */
 export const MATRIX_TIMELINE_INITIAL_EVENTS = 200
 export const MATRIX_TIMELINE_PAGE_EVENTS = 50
@@ -74,15 +76,30 @@ function timelinePage(value: unknown): MatrixTimelinePage {
   return page as MatrixTimelinePage
 }
 
-/** Ask the existing native command bridge for exactly one older page. */
+/**
+ * Ask for exactly one older page.
+ *
+ * For an already-selected, joined, currently-admitted ordinary personal room on desktop with
+ * a live direct display port, sends `paginateTimeline` directly to the human SDK over the
+ * `MessagePort` and NEVER retries a port refusal over main IPC (C4B-1 §3.4).
+ * Guarded room classes (company, assistant, app-bot) and non-port hosts continue using main's
+ * existing command bridge.
+ */
 export async function loadTimelineHistoryPage(
   roomId: string,
   // This pure helper is also compiled by packages that deliberately do not load the
   // Desktop renderer's global.d.ts. Keep the preload bridge dependency structural here.
-  command: MatrixUiBridge['command'] = value =>
-    (window as unknown as { atumMatrix: MatrixUiBridge }).atumMatrix.command(value)
+  command?: MatrixUiBridge['command']
 ): Promise<MatrixTimelinePage> {
-  return timelinePage(await command({ kind: 'paginateTimeline', roomId }))
+  if (!command && isDirectPersonalPaginationRoom(roomId)) {
+    return timelinePage(await paginateDirectPersonalTimeline(roomId))
+  }
+
+  const run =
+    command ??
+    (value => (window as unknown as { atumMatrix: MatrixUiBridge }).atumMatrix.command(value))
+
+  return timelinePage(await run({ kind: 'paginateTimeline', roomId }))
 }
 
 /**

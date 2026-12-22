@@ -28,9 +28,13 @@ const snapshot: MatrixSnapshot = {
 function fixture() {
   const command = vi.fn(async (_value: unknown): Promise<unknown> => null)
   const endDeviceSession = vi.fn(async () => {})
-  window.atumMatrix = { command, endDeviceSession } as unknown as MatrixUiBridge
+  const securitySheet = {
+    open: vi.fn(async () => ({ status: 'opened' as const, operationId: 'op-sheet' })),
+    cancel: vi.fn(async () => {})
+  }
+  window.atumMatrix = { command, endDeviceSession, securitySheet } as unknown as MatrixUiBridge
 
-  return { command, endDeviceSession }
+  return { command, endDeviceSession, securitySheet }
 }
 
 describe('Matrix device controls', () => {
@@ -44,13 +48,8 @@ describe('Matrix device controls', () => {
     ['🐘', 'Elephant']
   ]
 
-  it.each([
-    { emoji, decimals: undefined, canConfirm: true },
-    { emoji: undefined, decimals: [1234, 5678, 9012], canConfirm: true },
-    { emoji: emoji.slice(0, 2), decimals: [1234, 5678], canConfirm: false },
-    { emoji: undefined, decimals: undefined, canConfirm: false }
-  ])('requires a complete SDK comparison set: $canConfirm', async ({ emoji, decimals, canConfirm }) => {
-    const { command } = fixture()
+  it('never renders SAS emoji or decimals in normal UI and delegates comparison to the isolated security sheet', async () => {
+    const { command, securitySheet } = fixture()
     render(
       <I18nProvider configClient={null} initialLocale="en">
         <VerificationPrompt
@@ -65,32 +64,26 @@ describe('Matrix device controls', () => {
                 incoming: false,
                 state: 'compare',
                 emoji,
-                decimals
+                decimals: [1234, 5678, 9012]
               }
             }
           }}
         />
       </I18nProvider>
     )
-    const confirm = screen.getByRole('button', { name: 'They match' }) as HTMLButtonElement
-    expect(confirm.disabled).toBe(!canConfirm)
 
-    if (canConfirm) {
-      if (emoji) {
-        const items = within(screen.getByRole('list', { name: 'Compare emoji' })).getAllByRole('listitem')
-        expect(items.map(item => item.textContent)).toEqual(emoji.map(pair => pair.join('')))
-      } else {
-        expect(screen.getByLabelText('Compare numbers').textContent).toBe(decimals!.join(' · '))
-      }
+    const region = screen.getByRole('region', { name: 'Device verification' })
+    expect(screen.queryByLabelText('Compare emoji')).toBeNull()
+    expect(screen.queryByLabelText('Compare numbers')).toBeNull()
+    expect(region.textContent).not.toContain('1234')
+    expect(region.textContent).not.toContain('Dog')
 
-      fireEvent.click(confirm)
-      await waitFor(() =>
-        expect(command).toHaveBeenCalledWith({ kind: 'verificationRespond', id: 'peer', action: 'confirm' })
-      )
-    } else {
-      expect(screen.queryByLabelText('Compare emoji')).toBeNull()
-      expect(command).not.toHaveBeenCalled()
-    }
+    fireEvent.click(screen.getByRole('button', { name: 'They match' }))
+    await waitFor(() => expect(securitySheet.open).toHaveBeenCalledWith({ kind: 'verification', id: 'peer' }))
+    expect(command).not.toHaveBeenCalled()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    await waitFor(() => expect(securitySheet.cancel).toHaveBeenCalledOnce())
   })
 
   it('hides completed verification prompts while preserving a cancelled terminal notice', () => {
@@ -273,158 +266,27 @@ describe('Matrix device controls', () => {
     expect(region().textContent).not.toContain('DEVICEXYZ')
   })
 
-  it('presents numbers for the exact request and routes mismatch without granting local trust', async () => {
-    const { command } = fixture()
+  it('opens the isolated security sheet for recovery setup and restore without rendering key inputs in normal UI', async () => {
+    const { command, securitySheet } = fixture()
     render(
-      <I18nProvider configClient={null} initialLocale="en">
-        <VerificationPrompt
-          snapshot={{
-            ...snapshot,
-            security: {
-              recovery: 'idle',
-              verification: {
-                id: 'one',
-                userId: '@alice:test',
-                deviceId: 'B',
-                incoming: true,
-                state: 'compare',
-                decimals: [5, 6, 7]
-              }
-            }
-          }}
-        />
-      </I18nProvider>
-    )
-    expect(screen.getByText('5 · 6 · 7')).toBeTruthy()
-    fireEvent.click(screen.getByRole('button', { name: 'They do not match' }))
-    await waitFor(() =>
-      expect(command).toHaveBeenCalledWith({ kind: 'verificationRespond', id: 'one', action: 'mismatch' })
-    )
-    expect(command.mock.calls.some(([value]) => (value as { kind: string }).kind === 'verify')).toBe(false)
-  })
-  it('shows a new key once, and turns recovery on only after a separate confirmation', async () => {
-    const { command } = fixture()
-    command.mockImplementation(async (value: unknown) =>
-      (value as { kind: string }).kind === 'recoveryCreateKey'
-        ? { id: 'key-request', key: 'synthetic-private-key' }
-        : null
-    )
-    render(
-      <I18nProvider configClient={null} initialLocale="en">
-        <RecoveryKeyPanel snapshot={snapshot} />
-      </I18nProvider>
-    )
-    fireEvent.click(screen.getByText('Recovery key'))
-    fireEvent.click(screen.getByRole('button', { name: 'Set up recovery key' }))
-    await screen.findByDisplayValue('synthetic-private-key')
-
-    const turnOn = screen.getByRole('button', { name: 'Turn on recovery' }) as HTMLButtonElement
-    expect(turnOn.disabled).toBe(true)
-    fireEvent.click(turnOn)
-    expect(command).not.toHaveBeenCalledWith({ kind: 'recoverySetUp', id: 'key-request' })
-
-    fireEvent.click(screen.getByRole('checkbox', { name: 'I’ve saved it somewhere safe' }))
-    fireEvent.click(turnOn)
-    await waitFor(() => expect(command).toHaveBeenCalledWith({ kind: 'recoverySetUp', id: 'key-request' }))
-    expect(screen.queryByDisplayValue('synthetic-private-key')).toBeNull()
-  })
-
-  it('forgets an unconfirmed key after two minutes, here and in main', async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true, toFake: ['setTimeout', 'clearTimeout'] })
-
-    try {
-      const { command } = fixture()
-      command.mockImplementation(async (value: unknown) =>
-        (value as { kind: string }).kind === 'recoveryCreateKey'
-          ? { id: 'key-request', key: 'synthetic-private-key' }
-          : null
-      )
-      render(
-        <I18nProvider configClient={null} initialLocale="en">
-          <RecoveryKeyPanel launch snapshot={snapshot} />
-        </I18nProvider>
-      )
-      fireEvent.click(screen.getByRole('button', { name: 'Set up recovery key' }))
-      await screen.findByDisplayValue('synthetic-private-key')
-      command.mockClear()
-
-      act(() => void vi.advanceTimersByTime(120_000))
-      expect(screen.queryByDisplayValue('synthetic-private-key')).toBeNull()
-      expect(command).toHaveBeenCalledWith({ kind: 'recoveryDiscard' })
-      expect(screen.getByRole('button', { name: 'Set up recovery key' })).toBeTruthy()
-    } finally {
-      vi.useRealTimers()
-    }
-  })
-
-  it('discards a key the person cancels, and on unmount', async () => {
-    const { command } = fixture()
-    command.mockImplementation(async (value: unknown) =>
-      (value as { kind: string }).kind === 'recoveryCreateKey'
-        ? { id: 'key-request', key: 'synthetic-private-key' }
-        : null
-    )
-
-    const view = render(
       <I18nProvider configClient={null} initialLocale="en">
         <RecoveryKeyPanel launch snapshot={snapshot} />
       </I18nProvider>
     )
 
     fireEvent.click(screen.getByRole('button', { name: 'Set up recovery key' }))
-    await screen.findByDisplayValue('synthetic-private-key')
-    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
-    expect(screen.queryByDisplayValue('synthetic-private-key')).toBeNull()
-    expect(command).toHaveBeenCalledWith({ kind: 'recoveryDiscard' })
+    await waitFor(() => expect(securitySheet.open).toHaveBeenCalledWith({ kind: 'recoveryCreate' }))
 
-    command.mockClear()
-    await act(async () => view.unmount())
-    expect(command).toHaveBeenCalledWith({ kind: 'recoveryDiscard' })
-  })
-
-  it('discards a key that main finishes making after the panel has gone, and never shows it', async () => {
-    const { command } = fixture()
-
-    let finish: (value: unknown) => void = () => {}
-
-    command.mockImplementation((value: unknown) =>
-      (value as { kind: string }).kind === 'recoveryCreateKey'
-        ? new Promise(resolve => (finish = resolve))
-        : Promise.resolve(null)
-    )
-
-    const view = render(
-      <I18nProvider configClient={null} initialLocale="en">
-        <RecoveryKeyPanel launch snapshot={snapshot} />
-      </I18nProvider>
-    )
-
-    fireEvent.click(screen.getByRole('button', { name: 'Set up recovery key' }))
-    await act(async () => view.unmount())
-    command.mockClear()
-
-    await act(async () => finish({ id: 'late', key: 'synthetic-late-key' }))
-    expect(command).toHaveBeenCalledWith({ kind: 'recoveryDiscard' })
-    expect(screen.queryByDisplayValue('synthetic-late-key')).toBeNull()
-  })
-
-  it('forgets a typed key when the person cancels instead of sending it', () => {
-    fixture()
-    render(
-      <I18nProvider configClient={null} initialLocale="en">
-        <RecoveryKeyPanel launch snapshot={snapshot} />
-      </I18nProvider>
-    )
     fireEvent.click(screen.getByRole('button', { name: 'Use my recovery key' }))
-    fireEvent.change(screen.getByLabelText('Recovery key'), { target: { value: 'typed-then-abandoned' } })
-    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
-    fireEvent.click(screen.getByRole('button', { name: 'Use my recovery key' }))
-    expect((screen.getByLabelText('Recovery key') as HTMLInputElement).value).toBe('')
+    await waitFor(() => expect(securitySheet.open).toHaveBeenCalledWith({ kind: 'recoveryRestore' }))
+
+    expect(screen.queryByLabelText('Recovery key')).toBeNull()
+    expect(command).not.toHaveBeenCalled()
   })
 
-  it('says what to do when a new key cannot be made, without the diagnostic', async () => {
-    const { command } = fixture()
-    command.mockRejectedValue(new Error('matrix_recovery_exists'))
+  it('says what to do when the recovery setup sheet cannot open, without raw diagnostics', async () => {
+    const { securitySheet } = fixture()
+    securitySheet.open.mockRejectedValueOnce(new Error('matrix_recovery_exists'))
     render(
       <I18nProvider configClient={null} initialLocale="en">
         <RecoveryKeyPanel launch snapshot={snapshot} />
@@ -435,38 +297,17 @@ describe('Matrix device controls', () => {
     expect(screen.queryByText(/matrix_recovery_exists/)).toBeNull()
   })
 
-  it('clears the recovery key the moment it is sent, even when unlocking is rejected', async () => {
-    const { command } = fixture()
-    command.mockRejectedValue(new Error('private diagnostic must not render'))
+  it('shows a calm error when the restore sheet cannot open', async () => {
+    const { securitySheet } = fixture()
+    securitySheet.open.mockRejectedValueOnce(new Error('private diagnostic must not render'))
     render(
       <I18nProvider configClient={null} initialLocale="en">
         <RecoveryKeyPanel snapshot={snapshot} />
       </I18nProvider>
     )
-    fireEvent.click(screen.getByText('Recovery key'))
     fireEvent.click(screen.getByRole('button', { name: 'Use my recovery key' }))
-    const input = screen.getByLabelText('Recovery key')
-    fireEvent.change(input, { target: { value: 'secret-to-restore' } })
-    fireEvent.click(screen.getByRole('button', { name: 'Unlock' }))
-    await waitFor(() => expect(command).toHaveBeenCalledWith({ kind: 'recoveryRestore', key: 'secret-to-restore' }))
-    expect((input as HTMLInputElement).value).toBe('')
-    expect(screen.queryByText(/private diagnostic/)).toBeNull()
     expect(await screen.findByText(/That didn’t finish/)).toBeTruthy()
-  })
-
-  it('accepts a key pasted with tabs or non-breaking spaces, as notes and web pages carry them', async () => {
-    const { command } = fixture()
-    render(
-      <I18nProvider configClient={null} initialLocale="en">
-        <RecoveryKeyPanel launch snapshot={snapshot} />
-      </I18nProvider>
-    )
-    fireEvent.click(screen.getByRole('button', { name: 'Use my recovery key' }))
-    fireEvent.change(screen.getByLabelText('Recovery key'), { target: { value: ' EsTc\u00a0Samp\tleKe  yNot ReaL ' } })
-    fireEvent.click(screen.getByRole('button', { name: 'Unlock' }))
-    await waitFor(() =>
-      expect(command).toHaveBeenCalledWith({ kind: 'recoveryRestore', key: 'EsTc Samp leKe yNot ReaL' })
-    )
+    expect(screen.queryByText(/private diagnostic/)).toBeNull()
   })
 
   it('shows only the status while main works and once it is done', () => {
@@ -739,27 +580,8 @@ describe('the recovery key in Settings', () => {
     expect(screen.queryByRole('button', { name: 'Use my recovery key' })).toBeNull()
   })
 
-  it('counts down the two minutes a new key stays on screen', async () => {
-    const { command } = fixture()
-    command.mockImplementation(async (value: unknown) =>
-      (value as { kind: string }).kind === 'recoveryCreateKey' ? { id: 'key', key: 'synthetic-key' } : null
-    )
-    render(
-      <I18nProvider configClient={null} initialLocale="en">
-        <RecoveryKeyPanel snapshot={{ ...snapshot, security: { recovery: 'idle', storage: 'absent' } }} />
-      </I18nProvider>
-    )
-    fireEvent.click(screen.getByRole('button', { name: 'Set up recovery key' }))
-    await screen.findByDisplayValue('synthetic-key')
-    expect(window.document.querySelector('[data-matrix-key-countdown]')?.textContent).toMatch(/^Hidden in [12]:\d\d$/)
-  })
-
-  it('shows a key the person already has, kept on this Mac, without asking them to write it down', async () => {
-    const { command } = fixture()
-    // A sample, never a real key.
-    const reveal = vi.fn(async () => 'EsTc Samp leKe yNot ReaL 0000 1111 2222 3333 4444 5555 6666')
-    const written = vi.fn(async () => {})
-    window.atumMatrix = { ...window.atumMatrix, recoveryKey: { reveal, written } } as MatrixUiBridge
+  it('opens the isolated security sheet to show a kept key without rendering the key in normal UI', async () => {
+    const { command, securitySheet } = fixture()
 
     render(
       <I18nProvider configClient={null} initialLocale="en">
@@ -768,19 +590,13 @@ describe('the recovery key in Settings', () => {
     )
 
     expect(screen.getByText('Saved on this Mac')).toBeTruthy()
-    // This Mac unlocks by itself: no "use my key" to offer.
     expect(screen.queryByRole('button', { name: 'Use my recovery key' })).toBeNull()
     expect(screen.getByText(/signing in again here unlocks by itself/)).toBeTruthy()
 
     fireEvent.click(screen.getByRole('button', { name: 'Show key…' }))
-    const key = (await screen.findByLabelText('Recovery key')) as HTMLTextAreaElement
-    expect(key.value).toMatch(/^EsTc/)
-    expect(screen.queryByRole('checkbox', { name: 'I’ve written it down' })).toBeNull()
-
-    fireEvent.click(screen.getByRole('button', { name: 'Done' }))
-    await waitFor(() => expect(screen.queryByLabelText('Recovery key')).toBeNull())
-    expect(written).not.toHaveBeenCalled()
-    expect(command).not.toHaveBeenCalledWith(expect.objectContaining({ kind: 'recoveryRestore' }))
+    await waitFor(() => expect(securitySheet.open).toHaveBeenCalledWith({ kind: 'recoveryShow' }))
+    expect(screen.queryByLabelText('Recovery key')).toBeNull()
+    expect(command).not.toHaveBeenCalled()
   })
 
   it('keeps the key in iCloud Keychain when this build can, and asks before removing it everywhere', async () => {
@@ -788,8 +604,7 @@ describe('the recovery key in Settings', () => {
     const icloudKeychain = vi.fn(async () => {})
     window.atumMatrix = {
       ...window.atumMatrix,
-      icloudKeychain,
-      recoveryKey: { reveal: vi.fn(), written: vi.fn() }
+      icloudKeychain
     } as unknown as MatrixUiBridge
 
     const view = render(
@@ -822,10 +637,6 @@ describe('the recovery key in Settings', () => {
 
   it('shows no iCloud row in a build without the helper', () => {
     fixture()
-    window.atumMatrix = {
-      ...window.atumMatrix,
-      recoveryKey: { reveal: vi.fn(), written: vi.fn() }
-    } as unknown as MatrixUiBridge
 
     render(
       <I18nProvider configClient={null} initialLocale="en">

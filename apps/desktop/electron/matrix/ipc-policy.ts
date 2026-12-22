@@ -728,30 +728,10 @@ export function parseMatrixCommand(value: unknown): MatrixCommand {
       return { kind: 'appShortcut', appId, visibility: row.visibility }
     }
 
-    case 'recoveryCreateKey':
-
-    case 'recoveryDiscard':
-      return { kind: row.kind }
-
-    case 'recoverySetUp':
-      return { kind: row.kind, id: text('id', 100) }
-
-    case 'recoveryRestore':
-      return { kind: row.kind, key: text('key', 256) }
-
+    // Secret-bearing recovery and SAS verification responses execute exclusively inside
+    // main's isolated local security sheet (C4B-1 §3.1) and are refused from normal UI.
     case 'verificationStart':
       return { kind: row.kind, userId: text('userId', 1024, '@'), deviceId: text('deviceId', 255) }
-    case 'verificationRespond': {
-      if (!['accept', 'start', 'confirm', 'mismatch', 'cancel'].includes(String(row.action))) {
-        throw new Error('matrix_command_invalid')
-      }
-
-      return {
-        kind: row.kind,
-        id: text('id', 100),
-        action: row.action as 'accept' | 'start' | 'confirm' | 'mismatch' | 'cancel'
-      }
-    }
 
     case 'rosterMessageSearch': {
       if ((row.scope !== 'plain' && row.scope !== 'device') || !Array.isArray(row.roomIds) ||

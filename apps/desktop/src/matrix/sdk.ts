@@ -4759,6 +4759,36 @@ export async function startMatrixSdk(
 
   return {
     command,
+    /** Current monotonic selection revision (for direct display port decision & pagination checks). */
+    getSelectionRevision: () => selectionRevision,
+    /**
+     * Bounded personal-room pagination invoked directly by the validated human display port
+     * (C4B-1 §3.4). Passes the caller's live activity predicate into `paginateTimeline` and
+     * re-checks membership, readiness, and selection before and after pagination.
+     */
+    async paginatePersonalTimeline(targetRoomId: string, active: () => boolean): Promise<MatrixTimelinePage> {
+      const guard = () => {
+        if (stopped || !isReady() || roomId !== targetRoomId || !active()) {
+          return false
+        }
+
+        const target = client.getRoom(targetRoomId)
+
+        return Boolean(target && target.getMyMembership() === 'join')
+      }
+
+      if (!guard()) {
+        throw new Error('matrix_timeline_unavailable')
+      }
+
+      const result = await paginateTimeline(targetRoomId, guard)
+
+      if (!guard()) {
+        throw new Error('matrix_timeline_unavailable')
+      }
+
+      return result.page
+    },
     async renewed(): Promise<boolean> {
       if (stopped || !configuration.refreshToken) { return false }
       const result = await refreshOnce(client.getRefreshToken() ?? configuration.refreshToken)

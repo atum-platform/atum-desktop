@@ -78,6 +78,8 @@ import type { MatrixCompanyStoreBridge } from './matrix-company-store'
 import type { MatrixContactsBridge } from './matrix-contacts'
 import type { MatrixContinuityTarget } from './matrix-continuity'
 import type { MatrixDecryptionReason } from './matrix-decryption-reason'
+import type { MatrixUiDisplayPortBridge } from './matrix-display-port'
+import type { MatrixUiSecuritySheetBridge } from './matrix-security-sheet'
 import type { MatrixDeviceIsolation } from './matrix-device-isolation'
 import type { MatrixDisplayPreferenceChange, MatrixDisplayPreferences } from './matrix-display-preferences'
 import type { MatrixDraftsSnapshot } from './matrix-drafts'
@@ -2689,24 +2691,10 @@ export interface MatrixUiBridge {
   }
   /** Re-checks the readiness gate now (the loading screen's Try again). */
   retryReadiness(): Promise<void>
-  /** One-tap approval between the person's devices (electron/matrix/device-approval.ts). */
-  approval?: {
-    /** On the approving device: "Yes, it's me" (this device takes the request). */
-    accept(): Promise<void>
-    /** On the approving device: which of the three symbols matches, or null for none. */
-    pick(index: number | null): Promise<void>
-    /** On the approving device: "This wasn't me". */
-    decline(): Promise<void>
-    /** Opens the sign-in server's page for ending the session of the device declined just now. */
-    signOutDevice(): Promise<void>
-    /** Closes a finished approval. */
-    dismiss(): Promise<void>
-    /** On the new Mac: "I picked them" (a Mac with nothing to check the identity against). */
-    confirm(): Promise<void>
-    /** Try again: on the new Mac, ask the person's other devices again; on the approving device,
-     * after a comparison that took too long, compare with that device again. */
-    retry(): Promise<void>
-  }
+  /** Isolated local security sheet (C4B-1): normal UI sends only open/cancel intent. */
+  securitySheet?: MatrixUiSecuritySheetBridge
+  /** Direct SDK <-> UI display port control bridge (C4B-1). */
+  displayPort?: MatrixUiDisplayPortBridge
   /** Keeps the recovery key in iCloud Keychain, or removes it there on every device. */
   icloudKeychain?(enabled: boolean): Promise<void>
   /** Opens macOS's Storage settings, to free space (a disk-full notice). */
@@ -2721,12 +2709,6 @@ export interface MatrixUiBridge {
     allow(input: { roomId?: string; locale: string }): Promise<void>
     decline(): Promise<void>
     finish(): Promise<void>
-  }
-  /** The recovery key this Mac keeps for the account, shown when the person asks to write it
-   * down (Settings, or before signing out); `written` once they confirm they did. */
-  recoveryKey?: {
-    reveal(): Promise<string>
-    written(): Promise<void>
   }
   /** Opens Proton purchase information in the browser; this is not a checkout action. */
   openTopUp(): Promise<void>
@@ -2941,7 +2923,23 @@ export const MATRIX_CHANNELS = {
   sdkUndecryptable: 'matrix:sdk:undecryptable',
   sdkSendDiagnostic: 'matrix:sdk:send-diagnostic',
   sdkCommand: 'matrix:sdk:command',
-  sdkResult: 'matrix:sdk:result'
+  sdkResult: 'matrix:sdk:result',
+  /** Direct human SDK <-> UI display port control & handoff channels (C4B-1). */
+  uiDisplayChallenge: 'matrix:ui:display-challenge',
+  uiDisplayReady: 'matrix:ui:display-ready',
+  uiDisplayPort: 'matrix:ui:display-port',
+  uiDisplayAccept: 'matrix:ui:display-accept',
+  uiDisplayRevoke: 'matrix:ui:display-revoke',
+  uiDisplayRevokeAck: 'matrix:ui:display-revoke-ack',
+  uiDisplayControlState: 'matrix:ui:display-control-state',
+  sdkDisplayChallenge: 'matrix:sdk:display-challenge',
+  sdkDisplayReady: 'matrix:sdk:display-ready',
+  sdkDisplayPort: 'matrix:sdk:display-port',
+  sdkDisplayAccept: 'matrix:sdk:display-accept',
+  sdkDisplayRevoke: 'matrix:sdk:display-revoke',
+  sdkDisplayRevokeAck: 'matrix:sdk:display-revoke-ack',
+  sdkControlFacts: 'matrix:sdk:control-facts',
+  sdkDisplayDecision: 'matrix:sdk:display-decision'
 } as const
 
 /** One open listing (0535 `matrix_open_agent_catalog`): an assistant anyone can hire. Titles and

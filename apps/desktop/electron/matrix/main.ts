@@ -53,7 +53,7 @@ import type { AtumPetBinding } from '../../shared/atum-account-preferences'
 import { ATUM_AGENT_PORTABILITY_SCHEMA_VERSION } from '../../shared/atum-agent-portability'
 import type { AtumDocumentRecoveryWriteInput } from '../../shared/atum-office/document-recovery'
 import type { MatrixBackgroundSweepSettingWrite } from '../../shared/background-sweep'
-import { isBotApiRoomForApp, isDirectAppBotRoom } from '../../shared/bot-api-room'
+import { isDirectAppBotRoom } from '../../shared/bot-api-room'
 import {
   DEFAULT_DESKTOP_LOCALE,
   type DesktopLocale,
@@ -80,6 +80,7 @@ import {
   type MatrixNewSignIn,
   type MatrixOwnerReaderStatus,
   type MatrixReadiness,
+  type MatrixRoom,
   type MatrixSdkCommand,
   type MatrixSnapshot
 } from '../../shared/matrix'
@@ -106,6 +107,13 @@ import { matrixDebugConfirmationCopy } from '../../shared/matrix-debug-share-cop
 import { MATRIX_DESKTOP_SERVICES } from '../../shared/matrix-desktop-services'
 import type { MatrixDeviceIsolation } from '../../shared/matrix-device-isolation'
 import { matrixDeviceIsolationCopy } from '../../shared/matrix-device-isolation-copy'
+import {
+  isAdmittedOrdinaryPersonalRoom,
+  isMatrixMainControlFacts,
+  type MatrixAppBotControlCandidate,
+  type MatrixDisplayDecision,
+  type MatrixUiControlState
+} from '../../shared/matrix-display-port'
 import { MATRIX_DRIVE_IPC } from '../../shared/matrix-drive'
 import { MATRIX_DRIVE_IMPORT_LABELS } from '../../shared/matrix-drive-import-copy'
 import {
@@ -175,14 +183,11 @@ import type {
   MatrixRecoveryCheck,
   MatrixSecurity
 } from '../../shared/matrix-security'
+import { sanitizeMatrixSnapshotForUi } from '../../shared/matrix-security-sheet'
 import { parseMatrixShelfModel } from '../../shared/matrix-shelf-models'
 import {
-  applyMatrixEphemeral,
-  carryMatrixEphemeral,
   createMatrixSnapshotDecoder,
-  createMatrixSnapshotEncoder,
   matrixEphemeralOnly,
-  type MatrixEphemeralUpdate,
   type MatrixSnapshotDecoder,
   matrixSnapshotUpdate
 } from '../../shared/matrix-snapshot-lanes'
@@ -552,6 +557,7 @@ import { cloudTrialConfirmCopy } from './device/trial-copy'
 import { ConflictCopyRelay, DriveWorkspaceCopies } from './device/workspace'
 import { type MatrixDiskHealth, matrixFreeBytes, watchMatrixDisk } from './disk-health'
 import { matrixDiskReserve } from './disk-reserve'
+import { MatrixDisplayPortBroker } from './display-port-broker'
 import { applyMatrixDisplayZoom, requireMatrixDisplayIdentity } from './display-preferences'
 import { MatrixDocumentClose } from './document-close'
 import { matrixDocumentRecoveryRoot } from './document-recovery-root'
@@ -696,6 +702,12 @@ import {
 } from './main-company-people-roles'
 import { handleMatrixCompanySearch, handleMatrixCompanySearchOpen, matrixCompanySearchTargets } from './main-company-search'
 import { handleMatrixContactsRequest } from './main-contacts'
+import {
+  buildMatrixDisplayDecision,
+  buildMatrixUiControlState,
+  controlFactsToMainSnapshot,
+  isBotApiRoomFromControlCandidates
+} from './main-display-projection'
 import {
   admitMatrixEnrollmentSetup,
   matrixEnrollmentAuthority,
@@ -853,6 +865,7 @@ import {
 } from './sdk-host'
 import { MatrixSdkRendererRecovery } from './sdk-renderer-recovery'
 import { MatrixSecurityQueue, SECURITY_DEFERRED, securityCommand } from './security-queue'
+import { MatrixSecuritySheetController } from './security-sheet'
 import { formatMatrixSendDiagnostic } from './send-failure-log'
 import {
   matrixChatTokenRefused,
@@ -5987,43 +6000,46 @@ function authenticatedAppBotDisplay(
   return proof
 }
 
-async function enrichAppBotDisplay(snapshot: MatrixSnapshot, host: Host): Promise<MatrixSnapshot> {
+async function resolveAppBotEvidence(
+  candidates: readonly MatrixAppBotControlCandidate[],
+  roomId: string | null,
+  host: Host
+): Promise<Map<string, NonNullable<MatrixMessage['appBot']>>> {
+  const trusted = new Map<string, NonNullable<MatrixMessage['appBot']>>()
+
+  if (!roomId || !candidates.length) {
+    return trusted
+  }
+
   const catalog = matrixApps?.snapshot().apps ?? []
   const byUser = new Map(catalog.filter(app => app.bot).map(app => [app.bot!.user_id, app]))
 
-  const candidates = snapshot.messages
+  const eligible = candidates
     .slice(-200)
-    .filter(message => !message.own && !message.appBot && byUser.has(message.sender))
+    .filter(candidate => candidate.roomId === roomId && !candidate.own && byUser.has(candidate.sender))
 
-  if (!candidates.length) {
-    return snapshot
+  if (!eligible.length) {
+    return trusted
   }
 
   const evidence = await Promise.all(
-    candidates.map(async message => {
-      const descriptor = byUser.get(message.sender)!
+    eligible.map(async candidate => {
+      const descriptor = byUser.get(candidate.sender)!
 
       return [
-        message.id,
-        await authenticatedAppBotDisplay(host, descriptor, snapshot.roomId ?? '', message.id)
+        candidate.eventId,
+        await authenticatedAppBotDisplay(host, descriptor, roomId, candidate.eventId)
       ] as const
     })
   )
 
-  const trusted = new Map(
-    evidence.filter((entry): entry is [string, NonNullable<MatrixMessage['appBot']>] => entry[1] !== null)
-  )
-
-  if (!trusted.size) {
-    return snapshot
+  for (const [eventId, badge] of evidence) {
+    if (badge !== null) {
+      trusted.set(eventId, badge)
+    }
   }
 
-  return {
-    ...snapshot,
-    messages: snapshot.messages.map(message =>
-      trusted.has(message.id) ? { ...message, appBot: trusted.get(message.id) } : message
-    )
-  }
+  return trusted
 }
 
 async function retireLegacyAppCopyAfterOfficialAnswer(
@@ -6070,12 +6086,16 @@ async function retireLegacyAppCopyAfterOfficialAnswer(
     return
   }
 
-  const answer = state.messages.find(
-    message =>
-      !message.own && !message.notice && message.sender === descriptor.bot!.user_id && message.replyTo === eventId
+  const answer = humanAppBotCandidates.find(
+    candidate =>
+      candidate.roomId === roomId &&
+      !candidate.own &&
+      !candidate.notice &&
+      candidate.sender === descriptor.bot!.user_id &&
+      candidate.replyTo === eventId
   )
 
-  if (!answer || (await authenticatedAppBotDisplay(human, descriptor, roomId, answer.id)) === null) {
+  if (!answer || (await authenticatedAppBotDisplay(human, descriptor, roomId, answer.eventId)) === null) {
     return
   }
 
@@ -6618,49 +6638,196 @@ const presentationCommand = createPresentationDispatch({
 })
 
 /**
- * Main -> UI split delivery (M-C2, shared/matrix-snapshot-lanes.ts). The window holds the last
- * full snapshot of one generation and merges roster / open-room / ephemeral deltas into it. A
- * new generation (with a full snapshot) starts on every account or device change, when the
- * person's SDK engine starts or recovers, and when the window (re)loads and asks for it.
+ * Direct `sdk-host <-> ui` MessageChannelMain display port & host-domain control state (C4B-1).
+ *
+ * Human chat timelines and room previews stream directly from the human SDK window to the UI
+ * window over a validated, single-binding MessagePort. Main owns identity, room/company/assistant
+ * admission, authenticated app-bot evidence, sanitized host-domain state, and synchronous
+ * revocation/teardown barriers, without ever relaying human `messages[]` arrays.
  */
-const uiLanes = createMatrixSnapshotEncoder(`main.${Date.now().toString(36)}`)
-let uiLaneFull = true
-/** The published `state` the latest ephemeral patches started from (app-bot enrichment). */
-let ephemeralOrigin: MatrixSnapshot | undefined
+let humanSelectionRevision = 0
+let humanDisplayDecisionRevision = 0
+let humanUnprojectedRooms: MatrixRoom[] = []
+let humanAppBotCandidates: MatrixAppBotControlCandidate[] = []
+let humanAppBotEvidenceRoomId: string | null = null
+let humanAppBotEvidence = new Map<string, NonNullable<MatrixMessage['appBot']>>()
+let lastDisplayDecision: MatrixDisplayDecision | null = null
+let lastUiControlState: MatrixUiControlState | null = null
+let securitySheet: MatrixSecuritySheetController | undefined
+let displayPortRecoveryExhausted = false
 
-function sendUiSnapshot(value: MatrixSnapshot) {
-  if (!ui || ui.isDestroyed()) {
-    return
-  }
+const displayBroker = new MatrixDisplayPortBroker({
+  canMint: () => {
+    const human = hosts.get('human')
 
-  const last = uiLanes.last()
+    return Boolean(
+      !closing &&
+        human &&
+        !human.window.isDestroyed() &&
+        ui &&
+        !ui.isDestroyed() &&
+        state.identity &&
+        state.error !== 'matrix_signed_out' &&
+        state.error !== 'matrix_sign_out_pending' &&
+        state.error !== 'matrix_session_ended' &&
+        human.identity.userId === state.identity.userId &&
+        human.identity.deviceId === state.identity.deviceId
+    )
+  },
+  currentHumanHost: () => {
+    const human = hosts.get('human')
 
-  const full =
-    uiLaneFull ||
-    !last ||
-    last.identity?.userId !== value.identity?.userId ||
-    last.identity?.deviceId !== value.identity?.deviceId
+    return human && !human.window.isDestroyed() ? { ref: human, webContents: human.window.webContents } : undefined
+  },
+  currentUiContents: () => (ui && !ui.isDestroyed() ? ui.webContents : undefined),
+  onPairActive: () => {
+    displayPortRecoveryExhausted = false
+    emitUiControlStateAndDecision(companyProjection(state), isDisplayCleared(state))
+  },
+  onPairInvalidated: (_generation, reason) => {
+    lastDisplayDecision = null
+    if (lastUiControlState) {
+      lastUiControlState = { ...lastUiControlState, displayGeneration: null, personalPaginateRoomId: null }
+    }
+    console.warn(`[Matrix] display port revoked reason=${reason}`)
+  },
+  onUnresponsivePeer: (role, contents, hostRef) => {
+    if (role === 'sdk') {
+      const human = hosts.get('human')
 
-  uiLaneFull = false
-  const update = full ? uiLanes.full(value) : uiLanes.encode(value)
+      if (human && (!hostRef || human === hostRef) && !contents.isDestroyed()) {
+        human.window.destroy()
+      }
+    } else if (role === 'ui' && ui && ui.webContents === contents && !contents.isDestroyed()) {
+      ui.webContents.reloadIgnoringCache()
+    }
+  },
+  onRecoveryExhausted: reason => {
+    displayPortRecoveryExhausted = true
+    console.warn(`[Matrix] display port recovery exhausted reason=${reason}`)
+    publish({ ...state, state: 'error', error: 'matrix_display_port_unavailable' })
+  },
+  log: line => console.warn(line)
+})
 
-  if (update) {
-    ui.webContents.send(channel.snapshot, update)
-  }
+function isDisplayCleared(snapshot: MatrixSnapshot): boolean {
+  const signOutOrEnded =
+    !snapshot.identity ||
+    snapshot.state === 'signed_out' ||
+    snapshot.error === 'matrix_signed_out' ||
+    snapshot.error === 'matrix_sign_out_pending' ||
+    snapshot.error === 'matrix_session_ended'
+
+  const explicitDomainRevoked = Boolean(
+    !signOutOrEnded &&
+      snapshot.identity &&
+      config.domain &&
+      account &&
+      (typeof isDomainGrantRevokedForUser === 'function'
+        ? isDomainGrantRevokedForUser(snapshot.identity.userId)
+        : typeof account.isDomainRevoked === 'function' && account.isDomainRevoked())
+  )
+
+  return signOutOrEnded || explicitDomainRevoked
 }
 
-/** Typing and other people's read ticks from the person's SDK: patch, never a full publish. */
-function publishEphemeral(update: MatrixEphemeralUpdate) {
-  ephemeralOrigin ??= state
-  state = applyMatrixEphemeral(state, update)
+function currentDisplayScopeKey(snapshot: MatrixSnapshot): string {
+  const identityKey = snapshot.identity ? `${snapshot.identity.userId}:${snapshot.identity.deviceId}` : 'signed_out'
+  const appScope = !closing && snapshot.identity ? account?.appScope() : null
+  const scopeGen = appScope ? `${appScope.accountKey}:${appScope.generation}` : 'no_scope'
+
+  return `${identityKey}|${scopeGen}`
+}
+
+function emitUiControlStateAndDecision(projected: MatrixSnapshot, clearChat: boolean): void {
+  const activeGeneration = clearChat ? null : displayBroker.activeGeneration()
+  const scopeKey = currentDisplayScopeKey(projected)
+  const decisionRevision = ++humanDisplayDecisionRevision
+  const selectedRoom = projected.roomId ? projected.rooms.find(room => room.id === projected.roomId) : undefined
+  const personalPaginateRoomId =
+    !clearChat && projected.state === 'ready' && projected.roomId && isAdmittedOrdinaryPersonalRoom(selectedRoom)
+      ? projected.roomId
+      : null
+
+  const controlState = buildMatrixUiControlState({
+    snapshot: projected,
+    cachedRoster,
+    displayGeneration: activeGeneration,
+    scopeKey,
+    decisionRevision,
+    selectionRevision: humanSelectionRevision,
+    clearChat,
+    personalPaginateRoomId
+  })
+
+  lastUiControlState = controlState
 
   if (ui && !ui.isDestroyed()) {
-    const sent = uiLanes.ephemeral(update)
-
-    if (sent) {
-      ui.webContents.send(channel.snapshot, sent)
-    }
+    ui.webContents.send(channel.uiDisplayControlState, controlState)
   }
+
+  const human = hosts.get('human')
+
+  if (activeGeneration && human && !human.window.isDestroyed()) {
+    const decision = buildMatrixDisplayDecision({
+      generation: activeGeneration,
+      scopeKey,
+      decisionRevision,
+      selectionRevision: humanSelectionRevision,
+      rawRooms: humanUnprojectedRooms,
+      projectedSnapshot: projected,
+      clearDisplay: clearChat,
+      appBotEvidence: humanAppBotEvidenceRoomId === projected.roomId ? humanAppBotEvidence : new Map()
+    })
+
+    lastDisplayDecision = decision
+    human.window.webContents.send(channel.sdkDisplayDecision, decision)
+  } else {
+    lastDisplayDecision = null
+  }
+
+  securitySheet?.sync()
+}
+
+function watchDisplayWindow(contents: Electron.WebContents, role: 'ui' | 'sdk', hostRef?: object): void {
+  const expectedUrl = role === 'ui' ? UI_URL : SDK_URL
+
+  contents.on('did-finish-load', () => {
+    if (!contents.isDestroyed() && contents.mainFrame?.url === expectedUrl) {
+      displayBroker.documentLoaded(role, contents, hostRef)
+    }
+  })
+
+  contents.on('did-start-navigation', details => {
+    if (details.isMainFrame && !details.isSameDocument) {
+      void displayBroker.documentLost(role, contents, `${role}_navigated`, false)
+      securitySheet?.cancel(`${role}_navigated`)
+    }
+  })
+
+  contents.on('did-navigate-in-page', (_event, targetUrl) => {
+    if (targetUrl !== expectedUrl) {
+      void displayBroker.documentLost(role, contents, `${role}_in_page_navigation`, false)
+      securitySheet?.cancel(`${role}_in_page_navigation`)
+    }
+  })
+
+  contents.on('did-fail-load', (_event, _code, _description, _url, isMainFrame) => {
+    if (isMainFrame) {
+      void displayBroker.documentLost(role, contents, `${role}_load_failed`, false)
+      securitySheet?.cancel(`${role}_load_failed`)
+    }
+  })
+
+  contents.on('render-process-gone', () => {
+    void displayBroker.documentLost(role, contents, `${role}_renderer_gone`, true)
+    securitySheet?.cancel(`${role}_renderer_gone`)
+  })
+
+  contents.on('destroyed', () => {
+    void displayBroker.documentLost(role, contents, `${role}_destroyed`, true)
+    securitySheet?.cancel(`${role}_destroyed`)
+  })
 }
 
 // A transient SDK or carry failure can outlast the ready edge without changing Matrix state.
@@ -6922,7 +7089,18 @@ function publish(next: MatrixSnapshot) {
   const clearedChatState = signOutOrEnded || explicitDomainRevoked
   const effectiveRooms = clearedChatState ? [] : next.rooms
   const effectiveRoomId = clearedChatState ? null : next.roomId
-  const effectiveMessages = clearedChatState ? [] : next.messages
+
+  if (explicitDomainRevoked) {
+    void displayBroker.revoke('domain_revoked')
+    securitySheet?.cancel('domain_revoked')
+  }
+
+  if (clearedChatState) {
+    humanUnprojectedRooms = []
+    humanAppBotCandidates = []
+    humanAppBotEvidenceRoomId = null
+    humanAppBotEvidence.clear()
+  }
 
   const projection = projectAssistantRooms(
     effectiveRooms,
@@ -7040,11 +7218,11 @@ function publish(next: MatrixSnapshot) {
     }
   }
 
-  ephemeralOrigin = undefined
   state = {
     ...next,
     roomId: projectedRoomId,
-    messages: effectiveMessages,
+    // Main never holds or forwards human timeline arrays (C4B-1 §3.5).
+    messages: [],
     destination: clearedChatState || hiddenAssistantInviteSelected ? null : next.destination,
     ...(clearedChatState || hiddenAssistantInviteSelected
       ? { members: [], messages: [], typing: [], threads: [], canSend: false }
@@ -7184,9 +7362,11 @@ function publish(next: MatrixSnapshot) {
 
   if (ui && !ui.isDestroyed()) {
     applyMatrixDisplayZoom(ui.webContents, state)
-    // Main keeps the rooms' own claims; the window only sees a company channel the directory confirms.
-    sendUiSnapshot({ ...companyProjection(state), cachedRoster })
   }
+
+  // Main keeps the rooms' own claims; UI receives sanitized host-domain state over control IPC
+  // and the human SDK receives the versioned display decision for its direct MessagePort.
+  emitUiControlStateAndDecision(companyProjection(state), clearedChatState)
 
   if (effectPlan.activateReady) {
     desktopServices?.synced()
@@ -8511,8 +8691,17 @@ async function joinGroupAgents(roomId: string, userIds: readonly string[]) {
 async function stopHost(role: MatrixHostRole) {
   sdkRendererRecovery.cancel(role)
   const agentRuntime = agentOfRole(role)
+  let displayTeardown: Promise<void> | undefined
 
   if (role === 'human') {
+    // Synchronously invalidate the direct display port and cancel any open security sheet
+    // BEFORE the first await (C4B-1 §3.3).
+    displayTeardown = displayBroker.revoke('human_host_stop')
+    securitySheet?.cancel('human_host_stop')
+    humanUnprojectedRooms = []
+    humanAppBotCandidates = []
+    humanAppBotEvidenceRoomId = null
+    humanAppBotEvidence.clear()
     notifications.clear()
     hermesPages?.clearAll()
     await nativeApps?.clear()
@@ -8562,7 +8751,7 @@ async function stopHost(role: MatrixHostRole) {
 
   clearTimeout(target.expiry)
   target.renewal?.stop()
-  await target.queue.stop()
+  await Promise.all([target.queue.stop(), displayTeardown])
   await settled()
 
   if (hosts.get(role) === target) {
@@ -8856,7 +9045,7 @@ async function startHost(role: MatrixHostRole, options: { preserveRuntime?: bool
   const sdkQueue = new MatrixSdkHost(
     (id, value) => target.webContents.send(channel.sdkCommand, id, value),
     () => {
-      if (!target.isDestroyed()) {
+      if (!target.isDestroyed() && !(typeof target.webContents.isCrashed === 'function' && target.webContents.isCrashed())) {
         target.destroy()
       }
     }
@@ -8944,6 +9133,7 @@ async function startHost(role: MatrixHostRole, options: { preserveRuntime?: bool
 
   if (role === 'human') {
     watchCallWindow(target.webContents, 'sdk_reloaded')
+    watchDisplayWindow(target.webContents, 'sdk', host)
   }
 
   target.webContents.on('render-process-gone', (_event, details) => {
@@ -11496,6 +11686,9 @@ async function startSdk() {
  */
 function endChatSession(): Promise<void> {
   sessionEnding ??= (async () => {
+    // Synchronously revoke the direct display port and close any security sheet BEFORE awaiting.
+    const displayTeardown = displayBroker.revoke('session_ended')
+    securitySheet?.cancel('session_ended')
     ownerDeviceRepair = undefined
     resetDeviceControlReadyChecks()
     deviceControlOwner = undefined
@@ -11503,7 +11696,10 @@ function endChatSession(): Promise<void> {
     // RD-7 §7.1: synchronously fence Work phone admission & clear statement BEFORE awaiting SSH disconnect.
     work?.beginSignOut(deviceIdentity?.enrollment()?.deviceServiceId)
     agentComputer?.stop()
-    await nativeMacSsh?.disconnect().catch(() => console.warn('[Device] native SSH revoke pending after session end'))
+    await Promise.all([
+      displayTeardown,
+      nativeMacSsh?.disconnect().catch(() => console.warn('[Device] native SSH revoke pending after session end'))
+    ])
     const workDevice = deviceIdentity?.enrollment()?.deviceServiceId
     deviceIdentity?.signOut('sign_out')
     executionDeviceNames.invalidate()
@@ -15074,10 +15270,13 @@ async function start() {
           app &&
             app.link.state !== 'linked' &&
             room &&
-            isBotApiRoomForApp(state.messages, app, room.encrypted, {
+            isBotApiRoomFromControlCandidates(
+              humanAppBotCandidates,
+              humanAppBotEvidence,
+              app,
               room,
-              ownUserId: state.identity?.userId
-            })
+              state.identity?.userId
+            )
         )
       },
       onBindingChanged: slug => matrixApps?.invalidateAppSurface(slug),
@@ -15555,6 +15754,203 @@ async function start() {
 
   await lockWindow(ui, UI_URL, 'ui')
   watchCallWindow(ui.webContents, 'ui_reloaded')
+  watchDisplayWindow(ui.webContents, 'ui')
+
+  securitySheet = new MatrixSecuritySheetController({
+    assetsDir: assets,
+    ipcMain,
+    parentWindow: () => (ui && !ui.isDestroyed() ? ui : null),
+    currentOwner: () => {
+      const human = hosts.get('human')
+
+      if (closing || !state.identity || !human) {
+        return null
+      }
+
+      return human.identity.userId === state.identity.userId && human.identity.deviceId === state.identity.deviceId
+        ? state.identity
+        : null
+    },
+    isClosing: () => closing,
+    isReady: () => state.state === 'ready' && Boolean(hosts.get('human')),
+    locale: () => {
+      const preferred = state.ownerLanguage ?? state.displayPreferences?.language?.value
+
+      return isDesktopLocale(preferred) ? preferred : DEFAULT_DESKTOP_LOCALE
+    },
+    keptRecoveryKey: owner => keptOwnerKey(owner),
+    markRecoveryWritten: owner => {
+      const binding = ownerBinding(owner)
+
+      if (!binding || !ownerKeys) {
+        throw new Error('matrix_recovery_unavailable')
+      }
+
+      ownerKeys.markWritten(binding)
+
+      try {
+        account.recoveryWritten(owner)
+      } catch {
+        // Legacy copy may already be gone.
+      }
+
+      setOwnerRecoveryCustody(owner, keptOwnerKey(owner))
+    },
+    sdkCommand: (owner, value, timeoutMs) => {
+      const human = hosts.get('human')
+
+      if (
+        closing ||
+        !human ||
+        human.identity.userId !== owner.userId ||
+        human.identity.deviceId !== owner.deviceId
+      ) {
+        return Promise.reject(new Error('matrix_recovery_stale'))
+      }
+
+      return human.queue.command(value, timeoutMs)
+    },
+    liveVerification: owner => {
+      const verification = state.security?.verification
+
+      if (!verification || backgroundVerifications.hidden(verification.id)) {
+        return undefined
+      }
+
+      const peerLabel =
+        verification.userId === owner.userId
+          ? 'Other device'
+          : state.rooms.find(
+              room =>
+                room.direct &&
+                room.name?.trim() &&
+                room.participants?.some(person => person.userId === verification.userId)
+            )?.name?.trim() || verification.userId
+
+      return { verification, peerLabel }
+    },
+    liveApproval: () => deviceApproval.view(),
+    isKeyStale: owner => {
+      const human = hosts.get('human')
+
+      return Boolean(
+        human &&
+          human.identity.userId === owner.userId &&
+          human.identity.deviceId === owner.deviceId &&
+          ownerUnlock?.host === human &&
+          ownerUnlock.result.state === 'needs_key' &&
+          ownerUnlock.result.reason === 'stale'
+      )
+    },
+    approval: {
+      accept: () => deviceApproval.accept(),
+      pick: async index => {
+        const refused = await deviceApproval.pick(index)
+
+        if (refused) {
+          declinedDevice = refused
+        }
+
+        return refused
+      },
+      confirm: () => deviceApproval.confirmPicked(),
+      decline: async () => {
+        declinedDevice = await deviceApproval.decline()
+
+        return declinedDevice
+      },
+      signOutDevice: async () => {
+        declinedDevice = deviceApproval.refusedDevice() ?? declinedDevice
+
+        if (!declinedDevice) {
+          throw new Error('matrix_approval_stale')
+        }
+
+        await account.endDeviceSession(declinedDevice)
+      },
+      retry: async () => {
+        if (deviceApproval.view()?.role === 'approve') {
+          await deviceApproval.again()
+
+          return
+        }
+
+        if (
+          ownerUnlock?.host === hosts.get('human') &&
+          ownerUnlock?.result.state === 'needs_key' &&
+          !matrixMayAskOtherDevices(ownerUnlock.result)
+        ) {
+          throw new Error('matrix_approval_unavailable')
+        }
+
+        deviceApproval.dismiss()
+        const started = await deviceApproval.request()
+
+        if (!started) {
+          throw new Error('matrix_approval_unavailable')
+        }
+      },
+      dismiss: () => deviceApproval.dismiss()
+    },
+    onStateChanged: () => publish(state)
+  })
+  securitySheet.registerIpc()
+
+  // Direct display port control & handoff IPC (C4B-1 §§3.2, 3.3, 3.5).
+  ipcMain.handle(channel.uiDisplayChallenge, event => displayBroker.handleRequestChallenge('ui', event))
+  ipcMain.handle(channel.uiDisplayReady, (event, value: unknown) => {
+    displayBroker.handleReady('ui', event, value)
+
+    return null
+  })
+  ipcMain.handle(channel.uiDisplayAccept, (event, value: unknown) => displayBroker.handleAccept('ui', event, value))
+  ipcMain.on(channel.uiDisplayRevokeAck, (event, value: unknown) => {
+    displayBroker.handleRevokeAck('ui', event, value)
+  })
+  ipcMain.handle(channel.uiDisplayControlState, event => {
+    requireMatrixCaller(event, ui?.webContents, UI_URL)
+
+    if (!lastUiControlState) {
+      emitUiControlStateAndDecision(companyProjection(state), isDisplayCleared(state))
+    }
+
+    return lastUiControlState
+  })
+
+  const requireHumanHost = (event: Parameters<typeof requireMatrixCaller>[0]): Host => {
+    const [role, host] = requireHost(event)
+
+    if (role !== 'human' || hosts.get('human') !== host) {
+      throw new Error('matrix_ipc_denied')
+    }
+
+    return host
+  }
+
+  ipcMain.handle(channel.sdkDisplayChallenge, event => {
+    const host = requireHumanHost(event)
+
+    return displayBroker.handleRequestChallenge('sdk', event, host)
+  })
+  ipcMain.handle(channel.sdkDisplayReady, (event, value: unknown) => {
+    const host = requireHumanHost(event)
+    displayBroker.handleReady('sdk', event, value, host)
+
+    return null
+  })
+  ipcMain.handle(channel.sdkDisplayAccept, (event, value: unknown) => {
+    const host = requireHumanHost(event)
+
+    return displayBroker.handleAccept('sdk', event, value, host)
+  })
+  ipcMain.on(channel.sdkDisplayRevokeAck, (event, value: unknown) => {
+    displayBroker.handleRevokeAck('sdk', event, value)
+  })
+  ipcMain.handle(channel.sdkDisplayDecision, event => {
+    requireHumanHost(event)
+
+    return lastDisplayDecision
+  })
   // Closing or hiding the window ends a call at once: no camera behind a hidden window.
   ui.on('close', () => callWindow.end('ui_closed'))
   ui.on('hide', () => callWindow.hold('hidden'))
@@ -15713,13 +16109,14 @@ async function start() {
     }
   })
   ipcMain.on(channel.sdkSnapshotUpdate, (event, update: unknown) => {
-    // Decoding sits inside the try: a foreign sender or a malformed payload ends here, quietly.
+    // Non-human hosts (agent, app:*) continue using split snapshot updates.
+    // The human desktop host is cut over to `channel.sdkControlFacts` + direct MessagePort (§3.5.4).
     let merged: { snapshot: MatrixSnapshot } | undefined
 
     try {
       const [role, host] = requireHost(event)
 
-      if (!matrixSnapshotUpdate(update)) {
+      if (role === 'human' || !matrixSnapshotUpdate(update)) {
         return
       }
 
@@ -15727,12 +16124,10 @@ async function start() {
       const snapshot = lanes.apply(update)
 
       if (snapshot === undefined) {
-        // A delayed update from an older generation of this engine: already superseded.
         return
       }
 
       if (!snapshot) {
-        // A stale engine generation or a gap never merges: ask this host's seam for a full one.
         if (!host.lanesResync) {
           host.lanesResync = true
           void host.queue
@@ -15746,22 +16141,7 @@ async function start() {
         return
       }
 
-      if (update.kind === 'full' && role === 'human') {
-        // A new or recovered engine: the window starts over from a full snapshot too.
-        uiLaneFull = true
-      }
-
       if (matrixEphemeralOnly(update)) {
-        if (
-          role === 'human' &&
-          hosts.get('human') === host &&
-          !closing &&
-          state.identity?.userId === host.identity.userId &&
-          state.identity?.deviceId === host.identity.deviceId
-        ) {
-          publishEphemeral(update.ephemeral)
-        }
-
         return
       }
 
@@ -15770,21 +16150,23 @@ async function start() {
       return
     }
 
-    // The merged snapshot takes the one existing snapshot path below, unchanged (its own try).
     ipcMain.emit(channel.sdkSnapshot, event, merged.snapshot)
   })
   ipcMain.on(channel.sdkSnapshot, (event, snapshot: MatrixSnapshot) => {
     try {
       const [role, host] = requireHost(event)
+
+      // Human desktop display snapshots never cross main IPC (C4B-1 §3.5.4).
+      if (role === 'human') {
+        return
+      }
+
       const agentRuntime = agentOfRole(role)
       const previousProfile = host.profile
       const nextProfile = snapshot.ownProfile?.userId === host.identity.userId ? snapshot.ownProfile : undefined
-      const profileChanged = role !== 'human' && !hostProfilesEqual(previousProfile, nextProfile)
+      const profileChanged = !hostProfilesEqual(previousProfile, nextProfile)
       host.profile = nextProfile
 
-      // A host whose sync is only reconnecting is degraded, not down (host-health.ts): it keeps
-      // what it carries and takes no new claim. Its coming back, or going down for good, is
-      // looked at again at once (the lease, the watches), since no other event says so.
       const liveness = matrixHostLiveness(snapshot)
       const degradedChanged = (host.degraded === true) !== (liveness === 'degraded')
       host.degraded = liveness === 'degraded'
@@ -15793,51 +16175,63 @@ async function start() {
         observeAssistantNames()
       }
 
-      const humanReplacement = role === 'human' && ownerRepairPreservesWork()
-      const endedTurns = matrixHostEndsTurns(liveness, humanReplacement)
+      const endedTurns = matrixHostEndsTurns(liveness, false)
 
       if (endedTurns) {
-        // A host that is starting, offline or signed out cannot carry a turn's question or
-        // answer. A model check never uses a host, and every new host says "connecting"
-        // first, so it keeps running (matrixTurnsNeedingHost, G1-13). A host whose sync is
-        // reconnecting is not one of these: its turn goes on and its answer goes out through the
-        // SDK's own retry once the sync is back (host-health.ts).
         for (const turn of matrixTurnsNeedingHost(role, allAgents())) {
           turn.abort.abort()
         }
       }
 
-      if (role === 'human' && snapshot.state === 'ready') {
+      const wasReady = Boolean(host.ready)
+      host.ready = snapshot.state === 'ready'
+      const readyChanged = wasReady !== host.ready
+
+      if (agentRuntime && host.ready && !wasReady) {
+        void resumeAfterAgentTrust(
+          () => ensureAgentTrust(agentRuntime),
+          agentMainRoomPlain(agentRuntime),
+          () => undefined
+        )
+      }
+
+      const errorState = Boolean(agentRuntime && snapshot.state === 'error')
+
+      if (shouldPublishNonHumanHostUpdate({ readyChanged, degradedChanged, profileChanged, endedTurns, errorState })) {
+        publish(state)
+      }
+    } catch {
+      /* Reject foreign senders without logging their payload. */
+    }
+  })
+  ipcMain.on(channel.sdkControlFacts, (event, facts: unknown) => {
+    try {
+      const [role, host] = requireHost(event)
+
+      if (role !== 'human' || hosts.get('human') !== host || !isMatrixMainControlFacts(facts)) {
+        return
+      }
+
+      const snapshot = controlFactsToMainSnapshot(facts)
+      host.profile = snapshot.ownProfile?.userId === host.identity.userId ? snapshot.ownProfile : undefined
+
+      const liveness = matrixHostLiveness(snapshot)
+      host.degraded = liveness === 'degraded'
+
+      const humanReplacement = ownerRepairPreservesWork()
+      const endedTurns = matrixHostEndsTurns(liveness, humanReplacement)
+
+      if (endedTurns) {
+        for (const turn of matrixTurnsNeedingHost(role, allAgents())) {
+          turn.abort.abort()
+        }
+      }
+
+      if (snapshot.state === 'ready') {
         humanPrepared = true
         refreshOwnerReaderTrust()
       }
 
-      if (role !== 'human') {
-        const wasReady = Boolean(host.ready)
-        host.ready = snapshot.state === 'ready'
-        const readyChanged = wasReady !== host.ready
-
-        // The agent can post again: settle scheduled posts a failure left pending.
-        if (agentRuntime && host.ready && !wasReady) {
-
-
-          void resumeAfterAgentTrust(
-            () => ensureAgentTrust(agentRuntime),
-            agentMainRoomPlain(agentRuntime),
-            () => undefined
-          )
-        }
-
-        const errorState = Boolean(agentRuntime && snapshot.state === 'error')
-
-        if (shouldPublishNonHumanHostUpdate({ readyChanged, degradedChanged, profileChanged, endedTurns, errorState })) {
-          publish(state)
-        }
-
-        return
-      }
-
-      // The person's engine stopping is a line in main.log, once per cause.
       const engineError = snapshot.state === 'error' ? matrixLogCode(snapshot.error) : null
 
       if (engineError !== humanEngineError) {
@@ -15848,37 +16242,24 @@ async function start() {
         }
       }
 
-      // The homeserver refused this engine's token. That alone is not the session ending
-      // (matrix-js-sdk gives up without a refresh on a token it believes unexpired): main asks
-      // the sign-in server itself before the window says anything (confirmChatSession).
       if (matrixChatTokenRefused(snapshot) && state.identity && !closing) {
-        // Now, or once a command holding main ends: never dropped (MEDIUM 3).
         sessionChecks.refused(host)
 
         return
       }
 
-      // Main owns account lifecycle. Sync cannot reopen a locally closed UI;
-      // use main's state, not another Keychain decrypt on every timeline update.
       if (state.identity && state.error !== 'matrix_signed_out' && state.error !== 'matrix_sign_out_pending') {
-        // Each agent's turn or watch ends when its own room stops being its room.
         for (const each of allAgents()) {
           const turn = each.invocation
-
           const protectedRoom = turn?.app ? undefined : turn?.roomId
 
           if (!humanReplacement && assistantRoomInvalidated(snapshot.rooms, protectedRoom, host.identity.userId, each.identity?.userId)) {
-
-            // A model check belongs to no room: only the watch on the room ends (G1-13).
             if (!turn?.setup) {
               turn?.abort.abort()
             }
           }
         }
 
-        // Non-ready snapshots from a restarting or reconnecting same-identity human host carry
-        // no room evidence yet. Keep the signed-in shell and its room/transcript context until
-        // the host is ready again, clearing only on sign-out, account switch, or domain revocation.
         const domainRevoked =
           typeof isDomainGrantRevokedForUser === 'function'
             ? isDomainGrantRevokedForUser(host.identity.userId)
@@ -15891,6 +16272,15 @@ async function start() {
             identity: host.identity,
             homeserver: state.homeserver ?? config?.server
           })
+        }
+
+        humanSelectionRevision = facts.selectionRevision
+        humanUnprojectedRooms = snapshot.rooms
+        humanAppBotCandidates = facts.appBotCandidates ?? []
+
+        if (humanAppBotEvidenceRoomId !== snapshot.roomId) {
+          humanAppBotEvidenceRoomId = snapshot.roomId
+          humanAppBotEvidence.clear()
         }
 
         const nextHumanSnapshot =
@@ -15907,23 +16297,16 @@ async function start() {
               : matrixHumanSnapshot(snapshot, host.identity)
 
         publish(nextHumanSnapshot)
+        displayBroker.tryMint()
 
         if (snapshot.state === 'ready') {
-          // Device enrollment reads the published SDK readiness and the verified device fingerprint.
           void reconcileDeviceControl()
-        }
-
-        const published = state
-
-        if (role === 'human' && snapshot.state === 'ready') {
           void ownPresence.refresh()
         }
 
         deviceApproval.observe(snapshot.security)
         unverifiedDevices.observe(host, snapshot.security, snapshot.state === 'ready')
 
-        // A device with no name of its own gets "Atum · {model}", so the person's other devices
-        // never show a raw ID when it asks to be approved (device-name.ts).
         if (snapshot.state === 'ready' && deviceNamed !== host) {
           deviceNamed = host
           macModel ??= readMatrixMacModel()
@@ -15932,23 +16315,34 @@ async function start() {
             .catch(() => console.warn('[Matrix] device name not set'))
         }
 
-        // The person's device unlocks by itself once its account's recovery is known
-        // (owner-unlock.ts): after the first sync, after a new sign-in, after a key arrives, and
-        // again when the identity it verified was replaced while it runs (the reset shows now).
         if (ownerUnlockDue(host, snapshot)) {
           void unlockOwner('sync')
         }
 
-        void enrichAppBotDisplay(published, host).then(enriched => {
-          // A later sync already owns the UI; evidence for an older timeline
-          // may never repaint over it. Typing/read ticks since then are kept (M-C2).
+        const capturedRoomId = snapshot.roomId
+        const capturedCandidates = humanAppBotCandidates
+        void resolveAppBotEvidence(capturedCandidates, capturedRoomId, host).then(trusted => {
           if (
-            !closing &&
-            hosts.get('human') === host &&
-            (state === published || ephemeralOrigin === published) &&
-            enriched !== published
+            closing ||
+            hosts.get('human') !== host ||
+            state.roomId !== capturedRoomId ||
+            !trusted.size
           ) {
-            publish(state === published ? enriched : carryMatrixEphemeral(state, enriched))
+            return
+          }
+
+          let changed = false
+
+          for (const [eventId, badge] of trusted) {
+            if (humanAppBotEvidence.get(eventId) !== badge) {
+              humanAppBotEvidence.set(eventId, badge)
+              changed = true
+            }
+          }
+
+          if (changed) {
+            humanAppBotEvidenceRoomId = capturedRoomId
+            emitUiControlStateAndDecision(companyProjection(state), isDisplayCleared(state))
           }
         })
 
@@ -16083,6 +16477,8 @@ async function start() {
         identity?: unknown
         /** `openSourceNotices`: the window's title, the row's words (parseMatrixNoticesTitle). */
         title?: unknown
+        /** `securitySheetOpen`: explicit user intent to open the isolated local security sheet. */
+        intent?: unknown
       }
     ) => {
       const domainContext = () => ({
@@ -17188,17 +17584,19 @@ async function start() {
       }
 
       if (request?.kind === 'snapshotResync') {
-        // A (re)loaded window, or one that saw a stale or gapped delta: a new generation, whole.
-        uiLaneFull = true
-        sendUiSnapshot({ ...companyProjection(state), cachedRoster })
+        emitUiControlStateAndDecision(companyProjection(state), isDisplayCleared(state))
 
         return null
       }
 
       if (request?.kind === 'snapshot') {
-        // The pull answers with the same projection as the push (a reload must not unhide a spoof).
-        return {
-          ...companyProjection(state),
+        const projected = companyProjection(state)
+
+        // Strictly sanitized host-domain state only; human chat rooms/timelines come over the direct port.
+        return sanitizeMatrixSnapshotForUi({
+          ...projected,
+          rooms: [],
+          messages: [],
           cachedRoster,
           domainEnabled: Boolean(config.domain),
           companyWorkspaceEnabled: Boolean(config.companyWorkspace && config.domain),
@@ -17207,7 +17605,7 @@ async function start() {
           companyProjectReaderEnabled: Boolean(config.companyProjectReader && config.companyProjectSources && config.companyWorkspace && config.domain),
           companyFundingEnabled: Boolean(config.companyFunding && config.companyWorkspace && config.domain),
           homeserver: config.server
-        }
+        })
       }
 
       if (
@@ -19511,95 +19909,20 @@ async function start() {
         return
       }
 
-      // One-tap approval (device-approval.ts): the person's answer on the approving device, their
-      // "This wasn't me" and its sign-out, closing a finished one, or asking again.
-      if (
-        request?.kind === 'approvalAccept' ||
-        request?.kind === 'approvalPick' ||
-        request?.kind === 'approvalDecline' ||
-        request?.kind === 'approvalSignOut' ||
-        request?.kind === 'approvalDismiss' ||
-        request?.kind === 'approvalConfirm' ||
-        request?.kind === 'approvalRetry'
-      ) {
-        if (closing || !state.identity || !hosts.get('human')) {
-          throw new Error('matrix_not_ready')
+      // Isolated local security sheet (C4B-1 §3.1): normal UI sends only open/cancel intent.
+      // Secret-bearing recovery and direct approval routes are removed from normal UI.
+      if (request?.kind === 'securitySheetOpen') {
+        if (!securitySheet || closing) {
+          return { status: 'unavailable' as const, code: 'matrix_not_ready' }
         }
 
-        switch (request.kind) {
-          case 'approvalAccept':
-            await deviceApproval.accept()
+        return securitySheet.open(request.intent)
+      }
 
-            return null
-          case 'approvalPick': {
-            const index = request.index
+      if (request?.kind === 'securitySheetCancel') {
+        securitySheet?.cancel('ui_cancel')
 
-            if (index !== null && (typeof index !== 'number' || !Number.isInteger(index) || index < 0 || index > 2)) {
-              throw new Error('matrix_command_invalid')
-            }
-
-            // A wrong row refuses that device, and the sheet offers to sign it out too.
-            const refused = await deviceApproval.pick(index as number | null)
-
-            if (refused) {
-              declinedDevice = refused
-            }
-
-            return null
-          }
-
-          case 'approvalDecline':
-            declinedDevice = await deviceApproval.decline()
-
-            return null
-
-          case 'approvalSignOut':
-            // The sheet still showing a refusal knows its device (also a mismatch the other side
-            // reported); a wrong row or "This wasn't me" left it here too.
-            declinedDevice = deviceApproval.refusedDevice() ?? declinedDevice
-
-            if (!declinedDevice) {
-              throw new Error('matrix_approval_stale')
-            }
-
-            await account.endDeviceSession(declinedDevice)
-
-            return null
-
-          case 'approvalDismiss':
-            deviceApproval.dismiss()
-
-            return null
-
-          case 'approvalConfirm':
-            // The new Mac: "I picked them" (a Mac with nothing to check the identity against).
-            await deviceApproval.confirmPicked()
-
-            return null
-
-          default:
-            // Try again on the approving device, after a comparison that took too long: it asks
-            // that device again, and the person picks the right row again.
-            if (deviceApproval.view()?.role === 'approve') {
-              await deviceApproval.again()
-
-              return null
-            }
-
-            // Asking again: only a Mac that never had a key asks; a stale one types its key
-            // (owner-unlock.ts).
-            if (
-              ownerUnlock?.host === hosts.get('human') &&
-              ownerUnlock?.result.state === 'needs_key' &&
-              !matrixMayAskOtherDevices(ownerUnlock.result)
-            ) {
-              throw new Error('matrix_approval_unavailable')
-            }
-
-            deviceApproval.dismiss()
-
-            return (await deviceApproval.request()) ? null : Promise.reject(new Error('matrix_approval_unavailable'))
-        }
+        return null
       }
 
       // Keep the key in iCloud Keychain, or not (Settings › Privacy & Security). Turning it off
@@ -19707,43 +20030,6 @@ async function start() {
           locale: isDesktopLocale(request.locale) ? request.locale : DEFAULT_DESKTOP_LOCALE,
           ending: request.kind === 'firstRunStart' && request.ending === 'dismissed' ? 'dismissed' : 'done'
         })
-      }
-
-      // The key this Mac keeps for the account, shown only when the person asks to write it
-      // down (Settings › Privacy & Security, or before signing out), then confirmed written.
-      // Never logged; nothing else in the window receives it.
-      if (request?.kind === 'recoveryReveal' || request?.kind === 'recoveryWritten') {
-        const owner = hosts.get('human')
-
-        if (!owner || closing || !state.identity || state.identity.userId !== owner.identity.userId) {
-          throw new Error('matrix_recovery_stale')
-        }
-
-        const kept = keptOwnerKey(owner.identity)
-        const binding = ownerBinding(owner.identity)
-
-        if (!kept || !binding || !ownerKeys) {
-          throw new Error('matrix_recovery_unavailable')
-        }
-
-        // Any key this Mac keeps can be shown, not only one it made: the person may need it to
-        // set up another device.
-        if (request.kind === 'recoveryReveal') {
-          return kept.key
-        }
-
-        ownerKeys.markWritten(binding)
-
-        try {
-          account.recoveryWritten(owner.identity)
-        } catch {
-          // The account record's copy (0.18.1 and earlier) may already be gone.
-        }
-
-        setOwnerRecoveryCustody(owner.identity, keptOwnerKey(owner.identity))
-        publish(state)
-
-        return null
       }
 
       if (request?.kind === 'openTopUp') {
@@ -19995,11 +20281,6 @@ async function start() {
           ) {
             throw new Error('matrix_model_choice_unavailable')
           }
-        }
-
-        // The window never answers main's own check of an agent (it never sees one either).
-        if (input.kind === 'verificationRespond' && backgroundVerifications.hidden(input.id)) {
-          throw new Error('matrix_verification_background')
         }
 
         if (['selectApp', 'discoverApps', 'appShortcut'].includes(input.kind) && !matrixApps) {
@@ -20694,8 +20975,10 @@ async function start() {
             const replaced = signedIn.replaced
 
             if (replaced) {
-              // Signed in again over an ended session: the ended device's local store is no
-              // one's any more (its keys come back from backup with the remembered key).
+              // Signed in again over an ended session: synchronously revoke any stale display binding
+              // and wait for teardown before starting the replacement SDK.
+              await displayBroker.revoke('account_replaced')
+              securitySheet?.cancel('account_replaced')
               console.warn('[Matrix] signed in again over an ended session')
               sessionRestartedAt = undefined
               // A fresh sign-in is a fresh session: placements from the one it replaced are not
@@ -20704,6 +20987,7 @@ async function start() {
               void clearDevice(replaced).catch(() => console.warn('[Matrix] ended device cleanup failed'))
             }
 
+            displayBroker.resetRecovery()
             await startSdk()
 
             // The agents this Mac kept through the ended session resume where they paused. The
@@ -20738,6 +21022,10 @@ async function start() {
             // MatrixRTC D4: close call admission and end the call before anything below awaits.
             callWindow.hold('signing_out')
             assistantMic.reset()
+            // C4B-1 §3.3: synchronously revoke direct display port and cancel isolated security sheet
+            // BEFORE the first await on accepted sign-out, preserving Stop fence & Work sign-out order.
+            const displayTeardown = displayBroker.revoke('sign_out')
+            securitySheet?.cancel('sign_out')
             // The saved roster goes first: a sign-out that fails later is retried, never left readable.
             rosterSnapshotCache?.clear()
             resetOwnerUnlockRetry()
@@ -20757,7 +21045,7 @@ async function start() {
             agentComputer?.stop()
             // S1 WS-3b: the device fence comes first and is synchronous: the account epoch moves on
             // and the hub connection closes with a signed Stop (WS-4's stop.ts joins it here).
-            await nativeMacSsh?.disconnect()
+            await Promise.all([displayTeardown, nativeMacSsh?.disconnect()])
             const workDevice = deviceIdentity?.enrollment()?.deviceServiceId ?? preSignOutWorkDevice
             deviceIdentity?.signOut('sign_out')
             const workRetirement = retireWork(workDevice)
@@ -20873,6 +21161,7 @@ async function start() {
           }
 
           case 'retry':
+            displayBroker.resetRecovery()
             await stopSdk()
             agentCleanupRequired = account.hasOrphanedEnrollments()
             await startSdk()
@@ -21144,6 +21433,8 @@ if (stagedRecovery === 'exiting') {
   app.on('before-quit', () => {
     // MatrixRTC D4: the first quit entry closes call admission and ends the call synchronously.
     callWindow.hold('quitting')
+    void displayBroker.revoke('quitting')
+    securitySheet?.dispose()
     workspaceStartup?.stop()
     rosterSnapshotCache?.flush()
     retireAppleMacRuntime()

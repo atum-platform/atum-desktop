@@ -131,13 +131,9 @@ function fixture(first: MatrixSnapshot) {
     configureHermes: vi.fn(async () => ({ state: 'ready' as const })),
     command: vi.fn(async () => null),
     openLink: vi.fn(async () => {}),
-    approval: {
-      accept: vi.fn(async () => {}),
-      decline: vi.fn(async () => {}),
-      pick: vi.fn(async () => {}),
-      dismiss: vi.fn(async () => {}),
-      retry: vi.fn(async () => {}),
-      signOutDevice: vi.fn(async () => {})
+    securitySheet: {
+      open: vi.fn(async () => ({ status: 'opened' as const, operationId: 'op-approval' })),
+      cancel: vi.fn(async () => {})
     },
     subscribe: (fn: (state: MatrixSnapshot) => void) => {
       listener = fn
@@ -502,7 +498,7 @@ describe('another device asking this one to approve it', () => {
       ...asking,
       security: { recovery: 'idle', approval: { role: 'approve', state: 'timeout', since: Date.now() } }
     })
-    await waitFor(() => expect(bridge.approval!.dismiss).toHaveBeenCalled())
+    await waitFor(() => expect(bridge.securitySheet!.cancel).toHaveBeenCalled())
   })
 
   it('counts two causes in one indicator, most pressing first, and never a disk almost full', async () => {

@@ -6,9 +6,11 @@ import { describe, expect, it, vi } from 'vitest'
 
 import type { MatrixAgentView, MatrixIdentity, MatrixMessage, MatrixRoom, MatrixSnapshot } from '../../shared/matrix'
 import { MATRIX_ASSISTANT_ROOM_TYPE } from '../../shared/matrix-assistant-room'
+import { extractMainControlFacts, isMatrixMainControlFacts } from '../../shared/matrix-display-port'
 
 import { projectAssistantRooms } from './assistant-policy'
 import { matrixHostEndsTurns, matrixHostLiveness } from './host-health'
+import { controlFactsToMainSnapshot } from './main-display-projection'
 import { matrixEnrollmentAuthority, readMatrixAgentPresentation } from './main-enrollment'
 import { MatrixRosterSnapshotCache } from './roster-snapshot-cache'
 import { matrixHumanSnapshot } from './window-launch'
@@ -152,7 +154,18 @@ describe('main.ts monotonic human snapshot retention', () => {
       matrixHumanSnapshot,
       deviceApproval: { observe: vi.fn() },
       unverifiedDevices: { observe: vi.fn() },
-      enrichAppBotDisplay: async (value: MatrixSnapshot) => value,
+      resolveAppBotEvidence: async () => new Map(),
+      emitUiControlStateAndDecision: vi.fn(),
+      companyProjection: (value: MatrixSnapshot) => value,
+      isDisplayCleared: () => false,
+      displayBroker: { tryMint: vi.fn(), revoke: vi.fn() },
+      isMatrixMainControlFacts,
+      controlFactsToMainSnapshot,
+      humanSelectionRevision: 0,
+      humanUnprojectedRooms: [] as MatrixRoom[],
+      humanAppBotCandidates: [] as unknown[],
+      humanAppBotEvidenceRoomId: null as string | null,
+      humanAppBotEvidence: new Map(),
       matrixApps: undefined,
       publish: vi.fn((next: MatrixSnapshot) => {
         state = next
@@ -160,12 +173,19 @@ describe('main.ts monotonic human snapshot retention', () => {
       })
     }
 
-    const receive = mainCode('sdkSnapshot', context, true, [
+    const receiveRaw = mainCode('sdkControlFacts', context, true, [
       'isDomainGrantRevokedForUser',
       'mergeHumanNonReadySnapshot'
     ])
+    const receiveLegacy = mainCode('sdkSnapshot', context, true, [])
+    const receive = (event: unknown, snapshot: MatrixSnapshot) =>
+      receiveRaw(event, extractMainControlFacts(snapshot, 'eng-1', 1))
 
-    // 1. Non-repair human restart emits empty `connecting` snapshot -> preserves rooms, roomId, messages!
+    // Superseded human sdkSnapshot forwarding is strictly ignored (C4B-1 §3.5.4 cutover).
+    receiveLegacy({}, { state: 'signed_out', identity: owner, rooms: [], roomId: null, messages: [], error: 'matrix_signed_out' })
+    expect(state.rooms).toEqual([assistantRoom])
+
+    // 1. Non-repair human restart emits empty `connecting` control facts -> preserves rooms & roomId!
     receive({}, { state: 'connecting', identity: owner, rooms: [], roomId: null, messages: [], error: null })
     expect(state.state).toBe('connecting')
     expect(state.rooms).toEqual([assistantRoom])
@@ -270,17 +290,30 @@ describe('main.ts monotonic human snapshot retention', () => {
       matrixHumanSnapshot,
       deviceApproval: { observe: vi.fn() },
       unverifiedDevices: { observe: vi.fn() },
-      enrichAppBotDisplay: async (value: MatrixSnapshot) => value,
+      resolveAppBotEvidence: async () => new Map(),
+      emitUiControlStateAndDecision: vi.fn(),
+      companyProjection: (value: MatrixSnapshot) => value,
+      isDisplayCleared: () => false,
+      displayBroker: { tryMint: vi.fn(), revoke: vi.fn() },
+      isMatrixMainControlFacts,
+      controlFactsToMainSnapshot,
+      humanSelectionRevision: 0,
+      humanUnprojectedRooms: [] as MatrixRoom[],
+      humanAppBotCandidates: [] as unknown[],
+      humanAppBotEvidenceRoomId: null as string | null,
+      humanAppBotEvidence: new Map(),
       matrixApps: undefined,
       publish: vi.fn((next: MatrixSnapshot) => {
         state = next
       })
     }
 
-    const receive = mainCode('sdkSnapshot', context, true, [
+    const receiveRaw = mainCode('sdkControlFacts', context, true, [
       'isDomainGrantRevokedForUser',
       'mergeHumanNonReadySnapshot'
     ])
+    const receive = (event: unknown, snapshot: MatrixSnapshot) =>
+      receiveRaw(event, extractMainControlFacts(snapshot, 'eng-2', 1))
 
     // Partial cacheOnly PREPARED preserves previously known rooms missing from partial cache.
     const secondRoom: MatrixRoom = { ...assistantRoom, id: '!second:test', name: 'Second' }
@@ -295,9 +328,10 @@ describe('main.ts monotonic human snapshot retention', () => {
     expect(state.state).toBe('connecting')
     expect(state.rooms.map(r => r.id)).toEqual([assistantRoom.id, secondRoom.id])
 
-    // Authoritative live ready snapshot replaces room list cleanly.
+    // Authoritative live ready control facts replace room list cleanly (messages never cross main).
     receive({}, { state: 'ready', identity: owner, rooms: [assistantRoom], roomId: assistantRoom.id, messages: [sampleMessage], error: null })
     expect(state.rooms.map(r => r.id)).toEqual([assistantRoom.id])
+    expect(state.messages).toEqual([])
 
     // Device repair with a different account identity must NEVER copy prior account rooms.
     repairActive = true
@@ -384,17 +418,30 @@ describe('main.ts monotonic human snapshot retention', () => {
       matrixHumanSnapshot,
       deviceApproval: { observe: vi.fn() },
       unverifiedDevices: { observe: vi.fn() },
-      enrichAppBotDisplay: async (value: MatrixSnapshot) => value,
+      resolveAppBotEvidence: async () => new Map(),
+      emitUiControlStateAndDecision: vi.fn(),
+      companyProjection: (value: MatrixSnapshot) => value,
+      isDisplayCleared: () => false,
+      displayBroker: { tryMint: vi.fn(), revoke: vi.fn() },
+      isMatrixMainControlFacts,
+      controlFactsToMainSnapshot,
+      humanSelectionRevision: 0,
+      humanUnprojectedRooms: [] as MatrixRoom[],
+      humanAppBotCandidates: [] as unknown[],
+      humanAppBotEvidenceRoomId: null as string | null,
+      humanAppBotEvidence: new Map(),
       matrixApps: undefined,
       publish: vi.fn((next: MatrixSnapshot) => {
         state = next
       })
     }
 
-    const receive = mainCode('sdkSnapshot', context, true, [
+    const receiveRaw = mainCode('sdkControlFacts', context, true, [
       'isDomainGrantRevokedForUser',
       'mergeHumanNonReadySnapshot'
     ])
+    const receive = (event: unknown, snapshot: MatrixSnapshot) =>
+      receiveRaw(event, extractMainControlFacts(snapshot, 'eng-3', 1))
 
     // R2 P1-3: Cold launch with empty state receiving an empty cacheOnly ready snapshot
     // MUST stay 'connecting' so saved disk roster (rosterSnapshotCache) stays visible.
@@ -561,17 +608,30 @@ describe('main.ts monotonic human snapshot retention', () => {
       matrixHumanSnapshot,
       deviceApproval: { observe: vi.fn() },
       unverifiedDevices: { observe: vi.fn() },
-      enrichAppBotDisplay: async (value: MatrixSnapshot) => value,
+      resolveAppBotEvidence: async () => new Map(),
+      emitUiControlStateAndDecision: vi.fn(),
+      companyProjection: (value: MatrixSnapshot) => value,
+      isDisplayCleared: () => false,
+      displayBroker: { tryMint: vi.fn(), revoke: vi.fn() },
+      isMatrixMainControlFacts,
+      controlFactsToMainSnapshot,
+      humanSelectionRevision: 0,
+      humanUnprojectedRooms: [] as MatrixRoom[],
+      humanAppBotCandidates: [] as unknown[],
+      humanAppBotEvidenceRoomId: null as string | null,
+      humanAppBotEvidence: new Map(),
       matrixApps: undefined,
       publish: vi.fn((next: MatrixSnapshot) => {
         state = { ...next, homeserver }
       })
     }
 
-    const receive = mainCode('sdkSnapshot', context, true, [
+    const receiveRaw = mainCode('sdkControlFacts', context, true, [
       'isDomainGrantRevokedForUser',
       'mergeHumanNonReadySnapshot'
     ])
+    const receive = (event: unknown, snapshot: MatrixSnapshot) =>
+      receiveRaw(event, extractMainControlFacts(snapshot, 'eng-4', 1))
 
     // R3 P1-4 (a): Departing the last live room clears live rooms AND evicts it from rosterSnapshotCache
     // (both in-memory and on disk) so cold fallback NEVER resurrects the departed room!
@@ -741,6 +801,7 @@ describe('main.ts transient appScope() participant retention', () => {
     let lastAuthoritativeParticipants: unknown
     let domainScopeSeenForUserId: string | undefined
 
+    const revokeDisplay = vi.fn()
     const context: Record<string, unknown> = {
       closing: false,
       config: { domain: { resource: 'https://domain.test' }, server: 'https://matrix.test' },
@@ -871,7 +932,13 @@ describe('main.ts transient appScope() participant retention', () => {
       workspaceState: undefined,
       privateCosNotificationAuthority: { roomIds: () => new Set(), has: () => false },
       privateCosBoundRooms: () => new Set(),
-      userProfile: () => undefined
+      userProfile: () => undefined,
+      displayBroker: { revoke: revokeDisplay },
+      securitySheet: { cancel: vi.fn() },
+      humanUnprojectedRooms: [] as MatrixRoom[],
+      humanAppBotCandidates: [] as unknown[],
+      humanAppBotEvidenceRoomId: null as string | null,
+      humanAppBotEvidence: new Map()
     }
 
     // Verify the exact participant-retention block in `publish` via AST inspection + execution of the extracted block.
@@ -900,7 +967,7 @@ describe('main.ts transient appScope() participant retention', () => {
         `(function runParticipants(next) {
           ${participantBlock}
           const projection = projectAssistantRooms(effectiveRooms, effectiveRoomId, primary?.identity, agentList, next.identity?.userId)
-          return { agentList, primary, primaryReadiness, defaultAuthority, primaryHermes, effectiveRooms, effectiveRoomId, effectiveMessages, projection }
+          return { agentList, primary, primaryReadiness, defaultAuthority, primaryHermes, effectiveRooms, effectiveRoomId, projection }
         })`,
         { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext } }
       ).outputText,
@@ -913,7 +980,6 @@ describe('main.ts transient appScope() participant retention', () => {
       primaryHermes: string
       effectiveRooms: MatrixRoom[]
       effectiveRoomId: string | null
-      effectiveMessages: MatrixMessage[]
       projection: ReturnType<typeof projectAssistantRooms>
     }
 
@@ -1011,7 +1077,7 @@ describe('main.ts transient appScope() participant retention', () => {
     expect(explicitlyRevoked.primary).toBeUndefined()
     expect(explicitlyRevoked.effectiveRooms).toEqual([])
     expect(explicitlyRevoked.effectiveRoomId).toBeNull()
-    expect(explicitlyRevoked.effectiveMessages).toEqual([])
+    expect(revokeDisplay).toHaveBeenCalledWith('domain_revoked')
     expect(clearCache).toHaveBeenCalled()
 
     // 7. Sign-out pending failure path clears live chat state and disk cache.
@@ -1021,7 +1087,6 @@ describe('main.ts transient appScope() participant retention', () => {
     expect(signOutPending.agentList).toBeUndefined()
     expect(signOutPending.effectiveRooms).toEqual([])
     expect(signOutPending.effectiveRoomId).toBeNull()
-    expect(signOutPending.effectiveMessages).toEqual([])
     expect(clearCache).toHaveBeenCalled()
   })
 })

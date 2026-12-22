@@ -6,15 +6,24 @@ import { describe, expect, it, vi } from 'vitest'
 
 import { MATRIX_CHANNELS, type MatrixSnapshot } from '../../shared/matrix'
 import {
-  applyMatrixEphemeral,
+  extractMainControlFacts,
+  isAdmittedOrdinaryPersonalRoom,
+  isMatrixMainControlFacts
+} from '../../shared/matrix-display-port'
+import {
   createMatrixSnapshotDecoder,
   createMatrixSnapshotEncoder,
   matrixEphemeralOnly,
-  type MatrixSnapshotUpdate,
   matrixSnapshotUpdate
 } from '../../shared/matrix-snapshot-lanes'
 
-// The real main.ts callbacks (M-C2 split delivery), run against stand-ins for main's state.
+import {
+  buildMatrixDisplayDecision,
+  buildMatrixUiControlState,
+  controlFactsToMainSnapshot
+} from './main-display-projection'
+
+// The real main.ts callbacks (M-C2 non-human split delivery + C4B-1 human control facts & display decision).
 const source = ts.createSourceFile(
   'main.ts',
   readFileSync(new URL('./main.ts', import.meta.url), 'utf8'),
@@ -46,7 +55,7 @@ function mainCode(context: Record<string, unknown>, ipc: string | undefined, hel
   const code = ts.transpileModule(`${declarations.join('\n')}\n${body}`, {
     compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext }
   }).outputText
-  const sandbox: Record<string, unknown> = { Error, console }
+  const sandbox: Record<string, unknown> = { Error, console, Map, Set }
   Object.defineProperties(sandbox, Object.getOwnPropertyDescriptors(context))
 
   return runInNewContext(code, sandbox)
@@ -63,14 +72,40 @@ const base = (extra: Partial<MatrixSnapshot> = {}): MatrixSnapshot => ({
   ...extra
 })
 
-function harness(role: 'human' | 'agent' = 'human') {
-  const host = { identity: owner, queue: { command: vi.fn(() => new Promise(() => {})) } } as Record<string, unknown>
+function harness(role: 'human' | 'agent' = 'agent') {
+  const sdkSent: Array<{ channel: string; payload: unknown }> = []
+  const uiSent: Array<{ channel: string; payload: unknown }> = []
+  const host = {
+    identity: owner,
+    window: {
+      isDestroyed: () => false,
+      webContents: { send: (ch: string, payload: unknown) => sdkSent.push({ channel: ch, payload }) }
+    },
+    queue: { command: vi.fn(() => new Promise(() => {})) }
+  } as Record<string, unknown>
   const hosts = new Map([[role, host]])
-  const sent: MatrixSnapshotUpdate[] = []
   const emit = vi.fn()
+  const publish = vi.fn((next: MatrixSnapshot) => {
+    vars.state = next
+  })
+  const tryMint = vi.fn()
   let generation = 0
-  // main's module variables: accessors, so both extracted callbacks share and update them.
-  const vars = { state: base(), uiLaneFull: false, ephemeralOrigin: undefined as MatrixSnapshot | undefined }
+  const vars = {
+    state: base(),
+    humanSelectionRevision: 0,
+    humanDisplayDecisionRevision: 0,
+    humanUnprojectedRooms: base().rooms,
+    humanAppBotCandidates: [] as unknown[],
+    humanAppBotEvidenceRoomId: null as string | null,
+    humanAppBotEvidence: new Map(),
+    lastDisplayDecision: null as unknown,
+    lastUiControlState: null as unknown,
+    humanPrepared: false,
+    humanEngineError: null as string | null,
+    deviceNamed: undefined as unknown,
+    appLoadHost: undefined as unknown,
+    cachedRoster: undefined as unknown
+  }
   const ctx = {
     get state() {
       return vars.state
@@ -78,126 +113,223 @@ function harness(role: 'human' | 'agent' = 'human') {
     set state(value: MatrixSnapshot) {
       vars.state = value
     },
-    get uiLaneFull() {
-      return vars.uiLaneFull
+    get humanSelectionRevision() {
+      return vars.humanSelectionRevision
     },
-    set uiLaneFull(value: boolean) {
-      vars.uiLaneFull = value
+    set humanSelectionRevision(value: number) {
+      vars.humanSelectionRevision = value
     },
-    get ephemeralOrigin() {
-      return vars.ephemeralOrigin
+    get humanDisplayDecisionRevision() {
+      return vars.humanDisplayDecisionRevision
     },
-    set ephemeralOrigin(value: MatrixSnapshot | undefined) {
-      vars.ephemeralOrigin = value
+    set humanDisplayDecisionRevision(value: number) {
+      vars.humanDisplayDecisionRevision = value
+    },
+    get humanUnprojectedRooms() {
+      return vars.humanUnprojectedRooms
+    },
+    set humanUnprojectedRooms(value: MatrixSnapshot['rooms']) {
+      vars.humanUnprojectedRooms = value
+    },
+    get humanAppBotCandidates() {
+      return vars.humanAppBotCandidates
+    },
+    set humanAppBotCandidates(value: unknown[]) {
+      vars.humanAppBotCandidates = value
+    },
+    get humanAppBotEvidenceRoomId() {
+      return vars.humanAppBotEvidenceRoomId
+    },
+    set humanAppBotEvidenceRoomId(value: string | null) {
+      vars.humanAppBotEvidenceRoomId = value
+    },
+    get humanAppBotEvidence() {
+      return vars.humanAppBotEvidence
+    },
+    get lastDisplayDecision() {
+      return vars.lastDisplayDecision
+    },
+    set lastDisplayDecision(value: unknown) {
+      vars.lastDisplayDecision = value
+    },
+    get lastUiControlState() {
+      return vars.lastUiControlState
+    },
+    set lastUiControlState(value: unknown) {
+      vars.lastUiControlState = value
+    },
+    get humanPrepared() {
+      return vars.humanPrepared
+    },
+    set humanPrepared(value: boolean) {
+      vars.humanPrepared = value
+    },
+    get humanEngineError() {
+      return vars.humanEngineError
+    },
+    set humanEngineError(value: string | null) {
+      vars.humanEngineError = value
+    },
+    get deviceNamed() {
+      return vars.deviceNamed
+    },
+    set deviceNamed(value: unknown) {
+      vars.deviceNamed = value
+    },
+    get appLoadHost() {
+      return vars.appLoadHost
+    },
+    set appLoadHost(value: unknown) {
+      vars.appLoadHost = value
+    },
+    get cachedRoster() {
+      return vars.cachedRoster
     },
     closing: false,
+    config: { server: 'https://matrix.test' },
+    account: { appScope: () => ({ accountKey: 'acct', generation: 1 }) },
     hosts,
     channel: MATRIX_CHANNELS,
     ipcMain: { emit },
-    ui: { isDestroyed: () => false, webContents: { send: (_channel: string, update: MatrixSnapshotUpdate) => sent.push(update) } },
-    uiLanes: createMatrixSnapshotEncoder(`ui.${++generation}`),
+    ui: {
+      isDestroyed: () => false,
+      webContents: { send: (ch: string, payload: unknown) => uiSent.push({ channel: ch, payload }) }
+    },
+    displayBroker: { activeGeneration: () => 'gen-live-1', tryMint },
+    securitySheet: { sync: vi.fn() },
     requireHost: () => [role, host],
     createMatrixSnapshotDecoder,
     matrixSnapshotUpdate,
     matrixEphemeralOnly,
-    applyMatrixEphemeral
+    isMatrixMainControlFacts,
+    controlFactsToMainSnapshot,
+    matrixHostLiveness: () => 'ready',
+    ownerRepairPreservesWork: () => false,
+    matrixHostEndsTurns: () => false,
+    matrixTurnsNeedingHost: () => [],
+    allAgents: () => [],
+    refreshOwnerReaderTrust: vi.fn(),
+    matrixLogCode: (e: string | null) => e,
+    matrixChatTokenRefused: () => false,
+    sessionChecks: { refused: vi.fn() },
+    assistantRoomInvalidated: () => false,
+    matrixHumanSnapshot: (s: MatrixSnapshot) => s,
+    publish,
+    reconcileDeviceControl: vi.fn(async () => {}),
+    ownPresence: { refresh: vi.fn(async () => {}) },
+    deviceApproval: { observe: vi.fn() },
+    unverifiedDevices: { observe: vi.fn() },
+    readMatrixMacModel: vi.fn(async () => 'Mac'),
+    matrixDeviceName: (m: string) => `Atum · ${m}`,
+    ownerUnlockDue: () => false,
+    unlockOwner: vi.fn(async () => {}),
+    resolveAppBotEvidence: vi.fn(async () => new Map()),
+    companyProjection: (s: MatrixSnapshot) => s,
+    isDisplayCleared: () => false,
+    matrixApps: undefined,
+    isAdmittedOrdinaryPersonalRoom,
+    buildMatrixUiControlState,
+    buildMatrixDisplayDecision,
+    currentDisplayScopeKey: () => 'scope-1'
   }
-  const receive = mainCode(ctx, 'sdkSnapshotUpdate', ['publishEphemeral']) as (event: unknown, update: unknown) => void
-  const ui = mainCode(ctx, undefined, ['sendUiSnapshot']) as { sendUiSnapshot(value: MatrixSnapshot): void }
+  const receiveUpdate = mainCode(ctx, 'sdkSnapshotUpdate', []) as (event: unknown, update: unknown) => void
+  const receiveFacts = mainCode(ctx, 'sdkControlFacts', []) as (event: unknown, facts: unknown) => void
+  const emitDisplay = mainCode(ctx, undefined, ['emitUiControlStateAndDecision']) as {
+    emitUiControlStateAndDecision(projected: MatrixSnapshot, clearChat: boolean): void
+  }
   const sdk = createMatrixSnapshotEncoder(`sdk.${++generation}`)
 
-  return { ctx: Object.assign(vars, { uiLanes: ctx.uiLanes }), host, emit, sent, receive: (update: unknown) => receive({}, update), sdk, ui }
+  return {
+    ctx: vars,
+    host,
+    emit,
+    publish,
+    tryMint,
+    uiSent,
+    sdkSent,
+    receiveUpdate: (update: unknown) => receiveUpdate({}, update),
+    receiveFacts: (facts: unknown) => receiveFacts({}, facts),
+    emitDisplay,
+    sdk
+  }
 }
 
-describe('main’s split snapshot delivery (M-C2)', () => {
-  it('runs the existing snapshot path for a full snapshot and restarts the window from a full one', () => {
-    const f = harness()
-    const full = f.sdk.encode(base())!
-
-    f.receive(full)
-
-    expect(f.emit).toHaveBeenCalledWith(MATRIX_CHANNELS.sdkSnapshot, {}, base())
-    expect(f.ctx.uiLaneFull).toBe(true)
-  })
-
-  it('merges a roster delta into the host’s snapshot before the existing path sees it', () => {
-    const f = harness()
-    f.receive(f.sdk.encode(base())!)
-    const rooms = [...base().rooms, { id: '!b:test', name: 'B', membership: 'join', encrypted: true }]
-
-    f.receive(f.sdk.encode(base({ rooms }))!)
-
-    expect(f.emit).toHaveBeenLastCalledWith(MATRIX_CHANNELS.sdkSnapshot, {}, base({ rooms }))
-  })
-
-  it('patches typing into main’s state and forwards only the ephemeral lane: no full publish, no clone', () => {
-    const f = harness()
-    f.receive(f.sdk.encode(base())!)
-    f.ctx.uiLanes.full(f.ctx.state)
-    const published = f.ctx.state
-    f.emit.mockClear()
-
-    f.receive(f.sdk.ephemeral({ roomId: '!a:test', roomTyping: { '!a:test': ['@friend:test'] }, typing: ['@friend:test'] })!)
-
-    expect(f.emit).not.toHaveBeenCalled()
-    expect(f.ctx.state.typing).toEqual(['@friend:test'])
-    expect(f.ctx.state.rooms[0]?.typing).toEqual(['@friend:test'])
-    expect(f.ctx.ephemeralOrigin).toBe(published)
-    expect(f.sent).toEqual([
-      expect.objectContaining({ kind: 'delta', ephemeral: expect.objectContaining({ typing: ['@friend:test'] }) })
-    ])
-    expect(f.sent[0]).not.toHaveProperty('roster')
-    expect(f.sent[0]).not.toHaveProperty('openRoom')
-  })
-
-  it('never lets an agent engine’s typing touch the person’s window', () => {
+describe('main’s split snapshot & C4B-1 direct display cutover', () => {
+  it('keeps non-human (agent) split snapshot updates merging and requesting snapshotFull on stale generation', () => {
     const f = harness('agent')
-    f.receive(f.sdk.encode(base())!)
+    const full = f.sdk.encode(base())!
+    f.receiveUpdate(full)
+    expect(f.emit).toHaveBeenCalledWith(MATRIX_CHANNELS.sdkSnapshot, {}, base())
+
+    const rooms = [...base().rooms, { id: '!b:test', name: 'B', membership: 'join', encrypted: true }]
+    f.receiveUpdate(f.sdk.encode(base({ rooms }))!)
+    expect(f.emit).toHaveBeenLastCalledWith(MATRIX_CHANNELS.sdkSnapshot, {}, base({ rooms }))
+
+    // Ephemeral ticks from an agent engine never emit or reach UI.
     f.emit.mockClear()
-
-    f.receive(f.sdk.ephemeral({ roomId: '!a:test', typing: ['@friend:test'] })!)
-
-    expect(f.ctx.state.typing).toBeUndefined()
-    expect(f.sent).toEqual([])
+    f.receiveUpdate(f.sdk.ephemeral({ roomId: '!a:test', typing: ['@friend:test'] })!)
     expect(f.emit).not.toHaveBeenCalled()
-  })
+    expect(f.uiSent).toEqual([])
 
-  it('ignores a stale-generation delta and asks the seam once for a full snapshot', () => {
-    const f = harness()
-    const old = createMatrixSnapshotEncoder('old-engine')
+    // Stale generation requests snapshotFull once.
+    const old = createMatrixSnapshotEncoder('old-agent')
     old.encode(base())
-    f.receive(f.sdk.encode(base())!)
-    f.emit.mockClear()
-
-    f.receive(old.encode(base({ rooms: [] }))!)
-    f.receive(old.encode(base({ rooms: [], roomId: null }))!)
-
-    expect(f.emit).not.toHaveBeenCalled()
+    f.receiveUpdate(old.encode(base({ rooms: [] }))!)
+    f.receiveUpdate(old.encode(base({ rooms: [], roomId: null }))!)
     expect((f.host.queue as { command: ReturnType<typeof vi.fn> }).command).toHaveBeenCalledTimes(1)
     expect((f.host.queue as { command: ReturnType<typeof vi.fn> }).command).toHaveBeenCalledWith({ kind: 'snapshotFull' }, 30_000)
   })
 
-  it('rejects anything that is not a split update', () => {
-    const f = harness()
-
-    f.receive(base())
-    f.receive({ kind: 'delta' })
+  it('rejects superseded human sdkSnapshotUpdate forwarding through main (C4B-1 §3.5.4 cutover)', () => {
+    const f = harness('human')
+    f.receiveUpdate(f.sdk.encode(base())!)
+    f.receiveUpdate(f.sdk.ephemeral({ roomId: '!a:test', typing: ['@friend:test'] })!)
 
     expect(f.emit).not.toHaveBeenCalled()
+    expect(f.uiSent).toEqual([])
   })
 
-  it('sends the window a full snapshot first, on account switch and on request, and deltas otherwise', () => {
-    const f = harness()
+  it('accepts typed human sdkControlFacts without messages[], rejects smuggled messages[], and emits control state + display decision', () => {
+    const f = harness('human')
+    const facts = extractMainControlFacts(
+      base({
+        messages: [
+          {
+            id: '$m1',
+            sender: '@alice:test',
+            body: 'never crosses main',
+            timestamp: 1,
+            own: false,
+            encrypted: true,
+            decryptionFailed: false,
+            pending: false,
+            failed: false,
+            attachment: false
+          }
+        ]
+      }),
+      'eng-1',
+      4
+    )
 
-    f.ui.sendUiSnapshot(base())
-    f.ui.sendUiSnapshot(base({ messages: [{ id: '$1' } as never] }))
-    f.ui.sendUiSnapshot(base({ messages: [{ id: '$1' } as never], identity: { userId: '@other:test', deviceId: 'D2' } }))
-    f.ctx.uiLaneFull = true
-    f.ui.sendUiSnapshot(base())
+    // Smuggling messages[] over sdkControlFacts is strictly refused.
+    f.receiveFacts({ ...facts, messages: [{ id: '$m1' }] })
+    expect(f.publish).not.toHaveBeenCalled()
 
-    expect(f.sent.map(update => update.kind)).toEqual(['full', 'delta', 'full', 'full'])
-    expect(f.sent[1]).toHaveProperty('openRoom.set.messages')
-    expect(new Set(f.sent.filter(update => update.kind === 'full').map(update => update.generation)).size).toBe(3)
-    expect(f.ctx.uiLaneFull).toBe(false)
+    // Valid control facts update main state (with messages: []) and trigger mint check.
+    f.receiveFacts(facts)
+    expect(f.publish).toHaveBeenCalledTimes(1)
+    expect(f.ctx.state.messages).toEqual([])
+    expect(f.ctx.humanSelectionRevision).toBe(4)
+    expect(f.tryMint).toHaveBeenCalledTimes(1)
+
+    // Emitting control state + display decision sends sanitized control state to UI and versioned decision to human SDK.
+    f.emitDisplay.emitUiControlStateAndDecision(base(), false)
+    expect(f.uiSent).toHaveLength(1)
+    expect(f.uiSent[0]?.channel).toBe(MATRIX_CHANNELS.uiDisplayControlState)
+    expect(Object.hasOwn((f.uiSent[0]?.payload as { host: Record<string, unknown> }).host, 'messages')).toBe(false)
+    expect(f.sdkSent).toHaveLength(1)
+    expect(f.sdkSent[0]?.channel).toBe(MATRIX_CHANNELS.sdkDisplayDecision)
+    expect((f.sdkSent[0]?.payload as { personalPaginateRoomId: string | null }).personalPaginateRoomId).toBe('!a:test')
   })
 })
