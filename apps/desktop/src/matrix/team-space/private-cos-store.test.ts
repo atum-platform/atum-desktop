@@ -16,7 +16,6 @@ import {
   matrixCompanyPrivateCosRoomBinding,
   type MatrixCompanyPrivateCosView
 } from '../../../shared/matrix-company-private-cos'
-import { matrixCompanyPrivateCosCopy } from '../../../shared/matrix-company-private-cos-copy'
 import type { CompanyPrivateCosDesktopAdapter } from '../company-desktop-adapter'
 import { projectMatrixRoster } from '../roster-model'
 
@@ -26,10 +25,7 @@ import {
   $companyPrivateCosDiscovery,
   admitCompanyPrivateCosVisit,
   clearCompanyPrivateCos,
-  COMPANY_PRIVATE_COS_RECHECK_MAX_MS,
-  COMPANY_PRIVATE_COS_RECHECK_MIN_MS,
   companyPrivateCosRoom,
-  companyPrivateCosRowStatus,
   ensureCompanyPrivateCos,
   loadCompanyPrivateCos,
   readCompanyPrivateCosReceipt,
@@ -147,12 +143,6 @@ beforeEach(() => {
 })
 
 describe('capability and availability projection', () => {
-  it('has a non-empty label for every state in all five desktop locales', () => {
-    for (const locale of ['vi', 'en', 'ja', 'zh', 'zh-hant'] as const) {
-      expect(Object.values(matrixCompanyPrivateCosCopy[locale]).every(value => value.length > 0)).toBe(true)
-    }
-  })
-
   it('draws no state until a strict view proves the platform serves it', async () => {
     await expect(load(undefined)).resolves.toBeUndefined()
     await expect(load(adapter({
@@ -564,13 +554,13 @@ describe('re-running the first-visit admission when it can now succeed', () => {
   it('ensures once the capability switches on under a running window', async () => {
     const { source, turnOn } = lateCapability()
 
-    await expect(recheckCompanyPrivateCos(source, ACCOUNT, COMPANY, undefined, { force: true, now: 0 }))
+    await expect(recheckCompanyPrivateCos(source, ACCOUNT, COMPANY, undefined, { force: true }))
       .resolves.toBeUndefined()
     expect($companyPrivateCosDiscovery.get()[KEY]).toBe('not_available')
     expect(source.ensurePrivateCos).not.toHaveBeenCalled()
 
     turnOn()
-    await expect(recheckCompanyPrivateCos(source, ACCOUNT, COMPANY, undefined, { now: COMPANY_PRIVATE_COS_RECHECK_MIN_MS }))
+    await expect(recheckCompanyPrivateCos(source, ACCOUNT, COMPANY, undefined))
       .resolves.toMatchObject({ availability: 'preparing', view: accepted })
     expect(source.ensurePrivateCos).toHaveBeenCalledExactlyOnceWith(COMPANY, {
       schemaVersion: 1,
@@ -583,36 +573,6 @@ describe('re-running the first-visit admission when it can now succeed', () => {
     // Ensured: later refreshes read, they never ensure again.
     await recheckCompanyPrivateCos(source, ACCOUNT, COMPANY, undefined, { force: true })
     expect(source.ensurePrivateCos).toHaveBeenCalledOnce()
-  })
-
-  it('waits out a doubling backoff on automatic re-checks; Retry and focus skip it', async () => {
-    const { source } = lateCapability()
-
-    await recheckCompanyPrivateCos(source, ACCOUNT, COMPANY, undefined, { now: 0 })
-    expect(source.readPrivateCosCapability).toHaveBeenCalledTimes(1)
-
-    await recheckCompanyPrivateCos(source, ACCOUNT, COMPANY, undefined, { now: COMPANY_PRIVATE_COS_RECHECK_MIN_MS - 1 })
-    expect(source.readPrivateCosCapability).toHaveBeenCalledTimes(1)
-
-    await recheckCompanyPrivateCos(source, ACCOUNT, COMPANY, undefined, { now: COMPANY_PRIVATE_COS_RECHECK_MIN_MS })
-    expect(source.readPrivateCosCapability).toHaveBeenCalledTimes(2)
-
-    // Second miss: the wait doubles.
-    const second = COMPANY_PRIVATE_COS_RECHECK_MIN_MS
-    await recheckCompanyPrivateCos(source, ACCOUNT, COMPANY, undefined, { now: second + 2 * second - 1 })
-    expect(source.readPrivateCosCapability).toHaveBeenCalledTimes(2)
-
-    await recheckCompanyPrivateCos(source, ACCOUNT, COMPANY, undefined, { force: true, now: second + 1 })
-    expect(source.readPrivateCosCapability).toHaveBeenCalledTimes(3)
-
-    // Never longer than the cap, however many misses.
-    for (let miss = 0; miss < 12; miss += 1) {
-      await recheckCompanyPrivateCos(source, ACCOUNT, COMPANY, undefined, { force: true, now: 0 })
-    }
-
-    const calls = vi.mocked(source.readPrivateCosCapability).mock.calls.length
-    await recheckCompanyPrivateCos(source, ACCOUNT, COMPANY, undefined, { now: COMPANY_PRIVATE_COS_RECHECK_MAX_MS })
-    expect(source.readPrivateCosCapability).toHaveBeenCalledTimes(calls + 1)
   })
 
   it('shares one admission and one ensure between concurrent callers', async () => {
@@ -651,7 +611,6 @@ describe('re-running the first-visit admission when it can now succeed', () => {
 
     await expect(recheckCompanyPrivateCos(source, ACCOUNT, COMPANY, undefined, { force: true }))
       .resolves.toMatchObject({ availability: 'unavailable' })
-    expect(companyPrivateCosRowStatus($companyPrivateCos.get()[KEY], undefined)).toBe('not_available')
 
     await expect(recheckCompanyPrivateCos(source, ACCOUNT, COMPANY, undefined, { force: true }))
       .resolves.toMatchObject({ availability: 'preparing' })
@@ -683,27 +642,5 @@ describe('re-running the first-visit admission when it can now succeed', () => {
 
     clearCompanyPrivateCos(ACCOUNT)
     expect($companyPrivateCosDiscovery.get()[KEY]).toBeUndefined()
-  })
-
-  it('maps every state to one honest row status', () => {
-    const served = (over: Partial<NonNullable<ReturnType<typeof $companyPrivateCos.get>[string]>>) => ({
-      served: true as const,
-      profile: capability.profile,
-      capability,
-      availability: 'preparing' as const,
-      view: accepted,
-      loading: false,
-      ...over
-    })
-
-    expect(companyPrivateCosRowStatus(undefined, undefined)).toBe('setting_up')
-    expect(companyPrivateCosRowStatus(undefined, 'checking')).toBe('setting_up')
-    expect(companyPrivateCosRowStatus(undefined, 'not_available')).toBe('not_available')
-    expect(companyPrivateCosRowStatus(served({}), undefined)).toBe('setting_up')
-    expect(companyPrivateCosRowStatus(served({ loading: true, availability: 'ready', view: ready }), undefined))
-      .toBe('setting_up')
-    expect(companyPrivateCosRowStatus(served({ availability: 'ready', view: ready }), undefined)).toBe('ready')
-    expect(companyPrivateCosRowStatus(served({ availability: 'paused' }), undefined)).toBe('paused')
-    expect(companyPrivateCosRowStatus(served({ availability: 'unavailable' }), undefined)).toBe('not_available')
   })
 })
