@@ -73,6 +73,7 @@ import { requestFounderChat } from './founder/founder-store'
 import { $matrixLastChatByAccount } from './last-chat'
 import { resetMatrixMacSourcesNotice } from './mac-sources-notice'
 import type { PreparedMediaAttachment } from './media-prepare'
+import { resetOwnerMacNamesForTests } from './owner-macs-store'
 import { matrixHandleAccount, rememberMatrixHandle, resetMatrixHandlesForTest } from './person-handles'
 import { COMPANY_AI_ANSWER_FIXTURE, playgroundCompanyDesktopAdapter } from './playground/company-ai-fixtures'
 import richTextAdapterOutput from './rich-text/fixture/adapter-output.json'
@@ -15453,6 +15454,72 @@ describe("Home's chat (launch night, second wave)", () => {
     expect(root('$a')!.textContent).not.toMatch(/Proton/u)
     // Your own question never carries it.
     expect(root('$q')?.querySelector('[data-matrix-subscription-fallback]')).toBeNull()
+  })
+
+  describe('the Mac an answer came from', () => {
+    const mac = '69000000-0000-4000-8000-00000000000a'
+    const line = (id = '$a') => window.document.querySelector(`[data-matrix-message-id="${id}"] [data-matrix-served-on]`)
+
+    const answered = (change: Partial<MatrixSnapshot['messages'][number]> = {}): MatrixSnapshot => ({
+      ...ready,
+      messages: ready.messages.map(each => each.id === '$a'
+        ? { ...each, replyTo: '$q', resultFor: '$q', servedOn: mac, ...change } : each)
+    })
+
+    const show = async (snapshot: MatrixSnapshot, macs: unknown) => {
+      resetOwnerMacNamesForTests()
+      const { emit } = await openChat()
+      const readOwnerMacs = vi.fn(async () => macs)
+      window.atumMatrix.work = {
+        subscribe: () => () => {}, read: async () => null, readOwnerMacs
+      } as unknown as NonNullable<MatrixUiBridge['work']>
+      emit(snapshot)
+      await act(async () => undefined)
+
+      return readOwnerMacs
+    }
+
+    const mine = { ok: true, macs: [{ id: mac, name: "Owner's Mac Studio", thisMac: false }] }
+
+    it('is named under the assistant’s own answer, from the owner’s own device list', async () => {
+      const read = await show(answered(), mine)
+      await waitFor(() => expect(line()?.textContent).toBe('Answered on Mac StudioThis reply was answered on Mac Studio'))
+      expect(line('$q')).toBeNull()
+      expect(read).toHaveBeenCalledTimes(1)
+    })
+
+    it.each([
+      ['an unknown Mac', { ok: true, macs: [{ id: '69000000-0000-4000-8000-00000000000b', name: 'Mac Studio', thisMac: false }] }],
+      ['a Mac without a name', { ok: true, macs: [{ id: mac, thisMac: false }] }],
+      ['a device list that could not be read', { ok: false }]
+    ])('draws nothing for %s', async (_name, macs) => {
+      const read = await show(answered(), macs)
+      await waitFor(() => expect(read).toHaveBeenCalled())
+      expect(line()).toBeNull()
+    })
+
+    it.each([
+      ['someone else', { sender: '@stranger:test' }],
+      ['an answer that fell back to the cloud', { answeredByFallback: { plan: 'chatgpt', reason: 'offline', servedBy: 'nguyet-thuc' } }],
+      ['a reply to something you did not ask', { replyTo: '$other', resultFor: '$other' }],
+      ['a deleted answer', { redacted: true, body: '' }]
+    ] as const)('does not even ask for %s', async (_name, change) => {
+      const read = await show(answered(change as Partial<MatrixSnapshot['messages'][number]>), mine)
+      expect(line()).toBeNull()
+      expect(read).not.toHaveBeenCalled()
+    })
+
+    it('is never shown in a room with anyone else or a company', async () => {
+      const snapshot = answered()
+
+      const shared = (room: MatrixSnapshot['rooms'][number]) => ({
+        ...room, participants: [...(room.participants ?? []), { userId: '@guest:test', name: 'Guest', membership: 'join' }]
+      })
+
+      const read = await show({ ...snapshot, rooms: snapshot.rooms.map(shared) } as MatrixSnapshot, mine)
+      expect(window.document.querySelector('[data-matrix-served-on]')).toBeNull()
+      expect(read).not.toHaveBeenCalled()
+    })
   })
 
   it('shows a working line only while its turn works: an ended one, a settled one and a removed one leave nothing', async () => {

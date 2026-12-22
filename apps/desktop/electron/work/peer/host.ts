@@ -4,6 +4,7 @@ import { withLoopbackTimeout } from '../surface/provider-config'
 
 import type { PeerBinding } from './admission'
 import { clearPeerHost, type PeerCall, setPeerHost, tunnelOrigin, uuid } from './platform'
+import type { PeerProver } from './proof'
 
 const DEFAULT_TUNNEL_PROBE_TIMEOUT_MS = 5_000
 const DEFAULT_SUSPEND_CLEAR_TIMEOUT_MS = 2_500
@@ -45,6 +46,8 @@ export interface PeerHostOptions extends Omit<ManagedLinkAcquireTarget, 'signal'
   identity: Omit<PeerBinding, 'environmentId'>
   link: WorkManagedLinkOwner
   call: PeerWrite
+  /** Signs each host write with this Mac's enrolled key. Held for the clear still owed at sign-out or quit. */
+  prove: PeerProver
   /** External fetch used to prove end-to-end reachability over the Cloudflare tunnel (defaults to `globalThis.fetch`). */
   tunnelFetch?: typeof fetch
   /** Bounded backoff delays (ms) for transient post-wake tunnel blackouts. */
@@ -67,6 +70,7 @@ export class PeerHost {
   private suspendClear: Promise<void> = Promise.resolve()
   private pending?: Promise<void>
   private published?: { binding: PeerBinding; endpoint: string; at: number }
+  private lastBinding?: PeerBinding
   private renewAgain = false
   private needsClear = false
   private retryTimer?: ReturnType<typeof setTimeout>
@@ -78,6 +82,14 @@ export class PeerHost {
     const entry = this.published
 
     return entry && this.live() && this.now() < entry.at + 45 * 60_000 ? entry.binding : undefined
+  }
+
+  /**
+   * The binding sessions were admitted under. Unlike `binding()`, which admits new peers, it survives a lease renewal:
+   * re-proving the tunnel every 20 minutes must not cut peers already here. Sleep and stop end it.
+   */
+  sessionBinding(): PeerBinding | undefined {
+    return this.live() ? this.lastBinding : undefined
   }
 
   private live() {
@@ -226,7 +238,7 @@ export class PeerHost {
   }
 
   private async publish(force: boolean, epoch: number, signal: AbortSignal) {
-    const { link, identity, ownerFetch, workOrigin, call } = this.options
+    const { link, identity, ownerFetch, workOrigin, call, prove } = this.options
     // Probe only after an earlier sleep's clear, so wake uses fresh evidence.
     await this.lastWrite
     if (!this.liveFor(epoch)) {return}
@@ -271,7 +283,8 @@ export class PeerHost {
     const setAt = this.now()
 
     this.needsClear = true
-    const write = setPeerHost((operation, body) => call(operation, body, signal), {
+
+    const write = setPeerHost((operation, body) => call(operation, body, signal), prove, {
       deviceServiceId: identity.deviceServiceId, routeEpoch: identity.routeEpoch,
       environmentId, endpoint, expiresAtMs: setAt + 45 * 60_000
     }, identity.enrollmentEpoch, setAt)
@@ -282,6 +295,7 @@ export class PeerHost {
       this.retryAttempt = 0
       this.clearRetryTimer()
       this.published = { binding, endpoint, at: setAt }
+      this.lastBinding = binding
     }
   }
 
@@ -292,6 +306,7 @@ export class PeerHost {
     this.suspendEpoch += 1
     this.renewAgain = false
     this.published = undefined
+    this.lastBinding = undefined
     this.clearRetryTimer()
     this.awakeAbort.abort()
 
@@ -306,7 +321,8 @@ export class PeerHost {
       if (this.stopped || !this.needsClear) {return}
 
       return bounded(timeoutMs, async signal => {
-        await clearPeerHost((operation, body) => clear(operation, body, signal), identity.deviceServiceId)
+        await clearPeerHost((operation, body) => clear(operation, body, signal), this.options.prove, identity.deviceServiceId)
+
         if (!signal.aborted) {this.needsClear = false}
       })
     }).catch(() => undefined)
@@ -335,7 +351,8 @@ export class PeerHost {
     this.renewAgain = false
     this.clearRetryTimer()
     this.published = undefined
-    const { link, accountKey, identity } = this.options
+    this.lastBinding = undefined
+    const { link, accountKey, identity, prove } = this.options
 
     const release = link.isHeld(accountKey, 'peer') || link.isPending(accountKey, 'peer')
       ? link.release('peer', { accountKey }).catch(() => undefined) : undefined
@@ -343,7 +360,7 @@ export class PeerHost {
     // A late host_set must settle before the last clear. Local admission is already fenced.
     await this.lastWrite
     if (this.needsClear) {
-      await clearPeerHost(clear, identity.deviceServiceId).catch(() => undefined)
+      await clearPeerHost(clear, prove, identity.deviceServiceId).catch(() => undefined)
       this.needsClear = false
     }
 

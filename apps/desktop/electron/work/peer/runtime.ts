@@ -5,6 +5,7 @@ import { securePeerOrigin } from '../session/view-policy'
 import type { WorkPeerEnvironmentEntry, WorkPeerEnvironmentsSnapshot } from '../sidecar/peer-contract'
 
 import { mintPeerAssertion, type Peer, type PeerCall, readPeers, tunnelOrigin, uuid } from './platform'
+import type { PeerProver } from './proof'
 
 const exchange = z.object({
   bootstrapToken: z.string().min(1).max(8192).regex(/^[!-~]+$/u),
@@ -38,8 +39,11 @@ export class WorkPeerRuntime {
     private readonly deviceServiceId: string,
     private readonly isCurrent: () => boolean,
     private readonly call: PeerCall,
+    private readonly prove: PeerProver,
     private readonly request: typeof fetch = fetch,
-    private readonly now: () => number = Date.now
+    private readonly now: () => number = Date.now,
+    /** Each directory the platform confirmed. A failed read is not a directory and never reaches it. */
+    private readonly onDirectory?: (peers: readonly Peer[], complete: boolean) => void
   ) {}
 
   private current(): boolean {
@@ -104,6 +108,7 @@ export class WorkPeerRuntime {
     if (!this.current()) {return empty}
     // Revoke missing hosts immediately, even while another peer's exchange is pending.
     this.hosts = directory.peers
+    this.onDirectory?.(directory.peers, directory.complete)
     const next = new Map<string, z.infer<typeof exchange>>()
     const forced = this.forceExchange
     let peers = await Promise.all(directory.peers.map(peer => this.resolve(peer, next, forced)))
@@ -146,7 +151,7 @@ export class WorkPeerRuntime {
 
     try {
       if (!token || token.expiresAtMs <= this.now() + refreshMargin) {
-        const minted = await mintPeerAssertion(this.call, this.deviceServiceId, peer)
+        const minted = await mintPeerAssertion(this.call, this.prove, this.deviceServiceId, peer)
         const expires = minted.expiresAt < 1e12 ? minted.expiresAt * 1000 : minted.expiresAt
 
         if (!this.current() || expires <= this.now() || peer.expiresAtMs <= this.now()) {return inactive('unavailable')}

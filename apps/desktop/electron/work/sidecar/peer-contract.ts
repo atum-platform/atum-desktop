@@ -12,9 +12,13 @@ export interface WorkPeerEnvironmentEntry {
   readonly wsBaseUrl: string | null
   readonly bootstrapToken?: string
   readonly bootstrapExpiresAtMs?: number
+  /** This Mac's place in the owner's saved Mac order, from 1. Absent when it has none or the order is not known. */
+  readonly priorityRank?: number
 }
 
 export interface WorkPeerEnvironmentsSnapshot {
   readonly revision: number
   readonly peers: ReadonlyArray<WorkPeerEnvironmentEntry>
+  /** The Mac this Work runs on, by the same full device id the peers use, so its own row can be ranked among theirs. */
+  readonly localMac?: { readonly id: string; readonly priorityRank?: number }
 }

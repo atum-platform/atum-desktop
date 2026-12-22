@@ -245,6 +245,11 @@ const bridge: MatrixUiBridge = {
       kind: 'selectRelay', principal, model, ...(plan ? { plan } : {}), ...(effort ? { effort } : {}),
       ...(expectedRevision !== undefined ? { expectedRevision } : {})
     }),
+    readRelayPriority: () => ipcRenderer.invoke(MATRIX_WORK_IPC.request, { kind: 'readRelayPriority' }),
+    setRelayPriority: (expectedRevision, deviceOrder) => ipcRenderer.invoke(MATRIX_WORK_IPC.request, {
+      kind: 'setRelayPriority', expectedRevision, deviceOrder: [...deviceOrder]
+    }),
+    readOwnerMacs: () => ipcRenderer.invoke(MATRIX_WORK_IPC.request, { kind: 'readOwnerMacs' }),
     readPlanConsent: plan => ipcRenderer.invoke(MATRIX_WORK_IPC.request, { kind: 'readPlanConsent', ...(plan ? { plan } : {}) }),
     setPlanConsent: (consent, plan) => ipcRenderer.invoke(MATRIX_WORK_IPC.request, { kind: 'setPlanConsent', consent, ...(plan ? { plan } : {}) }),
     revokePlanConsent: plan => ipcRenderer.invoke(MATRIX_WORK_IPC.request, { kind: 'revokePlanConsent', ...(plan ? { plan } : {}) }),

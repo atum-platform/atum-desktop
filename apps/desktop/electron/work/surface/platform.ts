@@ -62,6 +62,12 @@ const nativePlanOperations = new Set([
   'work_heartbeat', 'work_account_snapshot'
 ])
 
+/** `atum.work-desktop-peer/1.1` refusals the peer client acts on. Any other word stays a bare status. */
+const PEER_REFUSAL_CODES = new Set([
+  'binding_revoked', 'caller_denied', 'company_host_restricted', 'target_unknown',
+  'proof_required', 'bad_proof', 'proof_replayed', 'capability_off'
+])
+
 export function deviceServiceCall(options: DeviceServicePlatformOptions) {
   const doFetch = options.fetch ?? fetch
 
@@ -133,14 +139,18 @@ export function deviceServiceCall(options: DeviceServicePlatformOptions) {
       let code: string | undefined
       let minimumAcceptanceEpoch: number | undefined
 
-      if (response.status === 403 || response.status === 409) {
+      if (response.status === 403 || response.status === 409 ||
+          (response.status === 404 && operation === 'work_desktop_peer_check')) {
         try {
           const payload = (await response.json()) as {
             error?: unknown
             details?: { reason?: unknown; minimumAcceptanceEpoch?: unknown } | null
           }
 
-          if (operation.startsWith('company_work_') && response.status === 409 &&
+          if (operation.startsWith('work_desktop_peer_') && typeof payload?.error === 'string' &&
+              PEER_REFUSAL_CODES.has(payload.error)) {
+            code = payload.error
+          } else if (operation.startsWith('company_work_') && response.status === 409 &&
               (payload?.error === 'cleanup_superseded' || payload?.details?.reason === 'cleanup_superseded')) {
             code = 'cleanup_superseded'
           } else if (

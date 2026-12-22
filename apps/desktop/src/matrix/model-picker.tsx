@@ -128,6 +128,7 @@ import {
   settleAgentPlansRead
 } from './agent-plans-store'
 import { ChatGptTrainingConfirm } from './chatgpt-training-confirm'
+import { MacPinNotice } from './mac-pin-notice'
 import {
   AGENT_MODEL_FACE_PROVIDERS,
   type AgentModelFaceProvider,
@@ -3298,6 +3299,11 @@ export function MatrixModelPicker({
           filter={shownFilter}
           footer={
             <>
+              <MacPinNotice
+                className="shrink-0 border-t border-(--atum-line) px-3 py-2 text-(length:--atum-t-caption) leading-snug text-(--atum-ink-muted)"
+                machines={agentPlans?.machines}
+                selection={shownPlanSelection}
+              />
               {currentPlan?.relayPlan && relayEffort && (
                 <div className="shrink-0 border-t border-(--atum-line) px-2 py-1.5" data-matrix-relay-effort-override>
                   {unsupportedRelayEffort && (

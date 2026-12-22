@@ -1407,9 +1407,16 @@ describe('registerMatrixWorkIpc', () => {
     }
 
     const requireUi = vi.fn()
-    registerMatrixWorkIpc(ipc as never, surface, requireUi)
 
-    return { ipc, surface, requireUi, call: (value: unknown) => handler({}, value) }
+    const priority = {
+      read: vi.fn(async () => ({ ok: false as const, status: 409 as const, code: 'matrix_conflict' as const })),
+      set: vi.fn(async (expectedRevision: number, deviceOrder: readonly string[]) => ({ ok: true as const, revision: expectedRevision + 1, deviceOrder })),
+      macs: vi.fn(async () => ({ ok: true as const, macs: [] }))
+    }
+
+    registerMatrixWorkIpc(ipc as never, surface, requireUi, undefined, undefined, priority)
+
+    return { ipc, surface, priority, requireUi, call: (value: unknown) => handler({}, value) }
   }
 
   it('answers only the Matrix UI, on its one channel', async () => {
@@ -1421,6 +1428,30 @@ describe('registerMatrixWorkIpc', () => {
     })
     await expect(call({ kind: 'read' })).rejects.toThrow('matrix_ui_sender_invalid')
     expect(surface.read).not.toHaveBeenCalled()
+  })
+
+  it('carries the Mac order and its refusals as they are, and refuses a malformed one', async () => {
+    const { call, priority } = registered()
+    const order = ['00000000-0000-4000-8000-00000000a002', '00000000-0000-4000-8000-00000000a001']
+
+    expect(await call({ kind: 'readRelayPriority' })).toEqual({ ok: false, status: 409, code: 'matrix_conflict' })
+    expect(await call({ kind: 'setRelayPriority', expectedRevision: 0, deviceOrder: order })).toEqual({ ok: true, revision: 1, deviceOrder: order })
+    expect(await call({ kind: 'setRelayPriority', expectedRevision: 1, deviceOrder: [] })).toEqual({ ok: true, revision: 2, deviceOrder: [] })
+    expect(await call({ kind: 'readOwnerMacs' })).toEqual({ ok: true, macs: [] })
+    expect(priority.set).toHaveBeenCalledTimes(2)
+
+    for (const invalid of [
+      { kind: 'readRelayPriority', owner: order[0] }, { kind: 'readOwnerMacs', id: order[0] },
+      { kind: 'setRelayPriority', deviceOrder: order }, { kind: 'setRelayPriority', expectedRevision: -1, deviceOrder: order },
+      { kind: 'setRelayPriority', expectedRevision: 1, deviceOrder: [order[0], order[0]] },
+      { kind: 'setRelayPriority', expectedRevision: 1, deviceOrder: ['Mac mini'] },
+      { kind: 'setRelayPriority', expectedRevision: 1, deviceOrder: order, owner: order[0] },
+      { kind: 'setRelayPriority', expectedRevision: 1, deviceOrder: Array.from({ length: 17 }, (_, n) => `00000000-0000-4000-8000-0000000000${n + 10}`) }
+    ]) {
+      await expect(call(invalid)).rejects.toThrow('matrix_work_request_invalid')
+    }
+
+    expect(priority.set).toHaveBeenCalledTimes(2)
   })
 
   it('passes an observed revision of zero and refuses malformed conditional writes', async () => {

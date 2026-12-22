@@ -8,10 +8,14 @@ import { deviceServiceCall } from '../surface/platform'
 
 import { PeerHost, type PeerHostOptions } from './host'
 import { setPeerHost } from './platform'
+import { createPeerProver } from './proof'
+import { fixturePeerSigner } from './signer.fixture'
 
 const start = 1_800_000_000_000
+const signed = { contract: '1.1', proof: expect.objectContaining({ signature: expect.any(String) }) }
 const identity = { deviceServiceId: randomUUID(), owner: randomUUID(), enrollmentEpoch: 2, routeEpoch: 4 }
 const environmentId = randomUUID()
+const prove = createPeerProver(identity, fixturePeerSigner().signer, () => start)
 const workOrigin = 'http://127.0.0.1:43210'
 const endpoint = 'https://api.atumplatform.com/api/matrix/v1/device-services'
 
@@ -47,7 +51,7 @@ function setup(overrides: Partial<PeerHostOptions> = {}) {
   const link = new WorkManagedLinkOwner(ownerFetch, () => state.now, cleanup)
 
   const options: PeerHostOptions = {
-    link, identity, call, accountKey: 'account', store: memorySecretStore(), workOrigin, ownerFetch,
+    link, identity, call, prove, accountKey: 'account', store: memorySecretStore(), workOrigin, ownerFetch,
     tunnelFetch, assertion: async () => 'unused', current: () => state.live,
     random: () => 0.5,
     ...overrides
@@ -78,7 +82,7 @@ describe('personal desktop peer publication', () => {
     }))
     expect(JSON.parse(String(platform.mock.calls[0][1]?.body))).toEqual({
       operation: 'work_desktop_peer_host_set', deviceServiceId: identity.deviceServiceId, environmentId,
-      routeEpoch: 4, expiresAtMs: start + 45 * 60_000, endpoint: 'https://mac.atumplatform.com'
+      routeEpoch: 4, expiresAtMs: start + 45 * 60_000, endpoint: 'https://mac.atumplatform.com', ...signed
     })
     expect(host.binding()).toEqual({ ...identity, environmentId })
     state.now += 19 * 60_000
@@ -95,7 +99,7 @@ describe('personal desktop peer publication', () => {
     expect(host.binding()).toBeUndefined()
     await host.stop(call)
     expect(JSON.parse(String(platform.mock.calls[4][1]?.body))).toEqual({
-      operation: 'work_desktop_peer_host_clear', deviceServiceId: identity.deviceServiceId
+      operation: 'work_desktop_peer_host_clear', deviceServiceId: identity.deviceServiceId, ...signed
     })
   })
 
@@ -152,7 +156,7 @@ describe('personal desktop peer publication', () => {
     const input = { ...identity, environmentId, endpoint: 'https://mac.atumplatform.com' }
 
     for (const expiresAtMs of [start, start + 3_600_001]) {
-      await expect(setPeerHost(call, { ...input, expiresAtMs }, 2, start)).rejects.toThrow()
+      await expect(setPeerHost(call, prove, { ...input, expiresAtMs }, 2, start)).rejects.toThrow()
     }
 
     expect(platform).not.toHaveBeenCalled()
@@ -271,7 +275,8 @@ describe('personal desktop peer publication', () => {
     expect(platform).toHaveBeenCalledTimes(2)
     expect(JSON.parse(String(platform.mock.calls[1][1]?.body))).toEqual({
       operation: 'work_desktop_peer_host_clear',
-      deviceServiceId: identity.deviceServiceId
+      deviceServiceId: identity.deviceServiceId,
+      ...signed
     })
     // Suspend must keep the managed link held so cloudflared reconnects on wake.
     expect(link.holders('account')).toEqual(['peer'])

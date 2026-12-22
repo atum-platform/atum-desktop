@@ -15,6 +15,12 @@ import type {
   WorkPetView,
   WorkPetWritePatch
 } from './matrix-work-pet'
+import {
+  isWorkRelayPriorityRevision,
+  parseWorkRelayDeviceOrder,
+  type WorkOwnerMacsResult,
+  type WorkRelayPriorityResult
+} from './matrix-work-priority'
 import { WORK_RELAY_PLANS, type WorkRelayPlan } from './matrix-work-relay'
 import { WORK_RELAY_EFFORTS } from './matrix-work-relay'
 import type { WorkPlanModel, WorkRelayApprovalTarget, WorkRelayEffort, WorkRelayLimit, WorkRelayMachine, WorkRelaySelection } from './matrix-work-relay'
@@ -368,6 +374,11 @@ export type MatrixWorkRequest =
   | { kind: 'setSurfaceMode'; projectId: string; mode: 'work' | 'code' }
   | { kind: 'readAgentPlans'; principal: string }
   | { kind: 'selectRelay'; principal: string; model: string; plan?: WorkRelayPlan; effort?: WorkRelayEffort; expectedRevision?: number }
+  /** The owner's Mac order for AI plan turns: the platform's read, and its compare-and-set write. */
+  | { kind: 'readRelayPriority' }
+  | { kind: 'setRelayPriority'; expectedRevision: number; deviceOrder: string[] }
+  /** The owner's own enrolled Macs, with what is known about each. */
+  | { kind: 'readOwnerMacs' }
   | { kind: 'read' }
   | { kind: 'open' }
   | { kind: 'retry' }
@@ -421,6 +432,11 @@ export interface MatrixWorkBridge {
   onAttentionChanged?(listener: (snapshot: WorkAttentionSnapshot | null) => void): () => void
   readAgentPlans?(principal: string): Promise<WorkAgentPlans | null>
   selectRelay?(principal: string, model: string, plan?: WorkRelayPlan, effort?: WorkRelayEffort, expectedRevision?: number): Promise<WorkRelaySelection>
+  /** The owner's Mac order. A refusal is the platform's own status and code, never an empty order. Absent on older hosts. */
+  readRelayPriority?(): Promise<WorkRelayPriorityResult>
+  /** Saves the order only while the platform still holds `expectedRevision`. A conflict changes nothing. */
+  setRelayPriority?(expectedRevision: number, deviceOrder: readonly string[]): Promise<WorkRelayPriorityResult>
+  readOwnerMacs?(): Promise<WorkOwnerMacsResult>
   /** Null: Work is not available for this account on this build, so the rail has no Work entry. */
   read(): Promise<MatrixWorkProjection | null>
   /** Start Work immediately, without waiting for background prewarm. */
@@ -652,6 +668,17 @@ export function parseMatrixWorkRequest(value: unknown): MatrixWorkRequest | null
         ? { kind: 'selectRelay', principal: row.principal, model: row.model, ...(relayPlan ? { plan: relayPlan } : {}), ...(effort ? { effort } : {}), ...(typeof expectedRevision === 'number' ? { expectedRevision } : {}) } : null
     }
 
+    case 'setRelayPriority': {
+      const deviceOrder = parseWorkRelayDeviceOrder(row.deviceOrder)
+
+      return keys.length === 3 && isWorkRelayPriorityRevision(row.expectedRevision) && deviceOrder
+        ? { kind: 'setRelayPriority', expectedRevision: row.expectedRevision, deviceOrder } : null
+    }
+
+    case 'readRelayPriority':
+
+    case 'readOwnerMacs':
+
     case 'read':
 
     case 'open':
@@ -670,7 +697,6 @@ export function parseMatrixWorkRequest(value: unknown): MatrixWorkRequest | null
     case 'readAccountConsent':
     case 'revokeAccountConsent':
       return keys.length === 1 ? { kind: row.kind } : null
-
     case 'setAccountConsent': {
       const input = keys.length === 2 ? parseWorkAccountConsentSetInput(row.input) : null
 
@@ -730,7 +756,6 @@ export function parseMatrixWorkRequest(value: unknown): MatrixWorkRequest | null
     case 'openPetOverlay':
     case 'notifyPetChanged':
       return keys.length === 1 ? { kind: row.kind } : null
-
     case 'writePet': {
       if (keys.length !== 3 || !safeNonNegativeInt(row.revision)) {
         return null

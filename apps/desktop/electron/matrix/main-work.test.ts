@@ -9,9 +9,11 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { MATRIX_COMPANY_WORK_IPC } from '../../shared/company-work/ipc'
 import { MATRIX_WORK_IPC, type MatrixWorkProjection, WORK_STARTUP_PLAN_READY_WAIT_MS, type WorkAttentionSnapshot, type WorkBootstrapUpdatedEvent, type WorkSidebarSnapshot, type WorkSurfaceModeSnapshot } from '../../shared/matrix-work'
+import { fixturePeerSigner } from '../work/peer/signer.fixture'
 import { type OpenOwnerView, type OwnerViewPort, WorkSession, workSessionPaths } from '../work/session'
 import * as t3Auth from '../work/session/t3-auth'
 import { WorkHost } from '../work/sidecar/host'
+import type { WorkPeerEnvironmentsSnapshot } from '../work/sidecar/peer-contract'
 import * as sidecarProcess from '../work/sidecar/process'
 import type { WorkIncarnation } from '../work/sidecar/process'
 import { createKeychainSecretStore } from '../work/sidecar/secret-store'
@@ -32,6 +34,8 @@ vi.mock('electron', () => ({
   session: { fromPartition: () => ({}) },
   WebContentsView: class {}
 }))
+
+const peerSigner = fixturePeerSigner().signer
 
 describe('readWorkAccess', () => {
   const probe = (answer: unknown) => ({
@@ -189,6 +193,7 @@ describe('createMatrixWork', () => {
       ownerPrincipal: () => '67000000-0000-4000-8000-0000000000a1',
       deviceServiceId: () => '67000000-0000-4000-8000-0000000000d1',
       deviceEnrollmentEpoch: () => 1,
+      deviceSigner: () => peerSigner,
       localDeviceServiceId: () => '67000000-0000-4000-8000-0000000000d1',
       deviceServicesEndpoint: () => 'https://api.example.test/api/matrix/v1/device-services',
       companyWorkFetch: async () => new Response(null, { status: 404 }),
@@ -296,7 +301,6 @@ describe('createMatrixWork', () => {
             consent: { provider: body.provider, state: 'off', agents: [], devices: [], alsoWhenScheduled: false, revision: 0 },
             facts: [{ provider: body.provider, deviceServiceId: deps.deviceServiceId(), status: 'connected' }]
           })
-
         case 'work_consent_set': {
           const { provider, agents, devices, alsoWhenScheduled } = body
           writes.push('consent')
@@ -2260,6 +2264,12 @@ describe('createMatrixWork', () => {
       }
 
       const realFetch = globalThis.fetch
+      const directory = { peers: [remote], priority: { revision: 2, deviceOrder: [remote.deviceServiceId] } }
+      const revocations: Record<string, unknown>[] = []
+      const checks: Record<string, unknown>[] = []
+      let checkReply = () => Response.json({})
+      let gateway: Record<string, string> = {}
+      let readPeerSnapshot!: (refresh: boolean) => Promise<WorkPeerEnvironmentsSnapshot>
       const releasedAccounts: string[] = []
       const operations: string[] = []
       const tunnelHostname = 'mac-link.work-tunnel.atumplatform.com'
@@ -2321,6 +2331,12 @@ describe('createMatrixWork', () => {
           }
 
           case '/mcp': return Response.json({ result: { supportedVersions: ['2026-07-28'] } })
+
+          case '/atum-work/desktop-peer/revoke':
+            expect(new Headers(init?.headers).get('authorization')).toBe(`Bearer ${gateway.ATUM_WORK_CONNECTOR_TOKEN}`)
+            revocations.push(JSON.parse(String(init?.body)))
+
+            return new Response(null, { status: 204 })
         }
 
         if (url.startsWith('http://127.0.0.1:')) {return realFetch(input, init)}
@@ -2329,11 +2345,23 @@ describe('createMatrixWork', () => {
         const op = String(body.operation ?? '')
         operations.push(op)
 
+        if (op.startsWith('work_desktop_peer_')) {
+          expect(body).toMatchObject({ contract: '1.1', proof: { payload: { operation: op }, signature: expect.any(String) } })
+        }
+
+        if (op === 'work_desktop_peer_check') {
+          checks.push(body)
+
+          return checkReply()
+        }
+
+        if (op === 'work_relay_priority_read') {return Response.json(directory.priority)}
+
         if (op === 'work_desktop_peer_host_set') {return Response.json({ ...body, ok: true, enrollmentEpoch: 1 })}
 
         if (op === 'work_desktop_peer_host_clear') {return Response.json({ ok: true, cleared: true })}
 
-        if (op === 'work_desktop_peers_read') {return Response.json({ revision: 1, peers: [remote] })}
+        if (op === 'work_desktop_peers_read') {return Response.json({ revision: 1, peers: directory.peers })}
 
         if (op === 'work_desktop_peer_assertion_mint') {
           return Response.json({
@@ -2379,11 +2407,15 @@ describe('createMatrixWork', () => {
       vi.spyOn(WorkHost.prototype, 'current').mockImplementation(() => liveIncarnation)
       vi.spyOn(WorkHost.prototype, 'start').mockImplementation(async function (this: unknown) {
         const options = (this as {
-          options: { prepare?(signal: AbortSignal): Promise<void>; gatewayEnvironment(): Record<string, string>; ready?(): void }
+          options: {
+            prepare?(signal: AbortSignal): Promise<void>; gatewayEnvironment(): Record<string, string>; ready?(): void
+            peerEnvironments(refresh: boolean): Promise<WorkPeerEnvironmentsSnapshot>
+          }
         }).options
 
         await options.prepare?.(new AbortController().signal)
-        options.gatewayEnvironment()
+        gateway = options.gatewayEnvironment()
+        readPeerSnapshot = options.peerEnvironments
         mkdirSync(paths.home, { recursive: true })
 
         liveIncarnation = {
@@ -2420,6 +2452,84 @@ describe('createMatrixWork', () => {
         expect(allowed(liveIncarnation!, remote.endpoint)).toBe(false)
         expect(allowed(liveIncarnation!, remote.endpoint)).toBe(true)
 
+        // The snapshot carries the owner's order, and a change to the order alone changes its revision.
+        const placed = await readPeerSnapshot(false)
+        expect(placed.peers).toEqual([expect.objectContaining({ id: remote.deviceServiceId, priorityRank: 1 })])
+        expect(placed.localMac).toEqual({ id: deps.deviceServiceId() })
+        directory.priority = { revision: 3, deviceOrder: [deps.deviceServiceId()!, remote.deviceServiceId] }
+        await handlers.get(MATRIX_WORK_IPC.request)!({}, { kind: 'readRelayPriority' })
+        const reordered = await readPeerSnapshot(false)
+        expect(reordered.peers[0].priorityRank).toBe(2)
+        expect(reordered.localMac).toEqual({ id: deps.deviceServiceId(), priorityRank: 1 })
+        expect(reordered.revision).not.toBe(placed.revision)
+
+        // The target asks the platform itself for each action, and only for the binding it published.
+        const binding = {
+          owner: '67000000-0000-4000-8000-0000000000a1', callerKind: 'desktop', callerDeviceId: remote.deviceServiceId,
+          callerEnrollmentEpoch: 1, targetDeviceId: deps.deviceServiceId(), targetEnrollmentEpoch: 1, targetRouteEpoch: 1,
+          targetEnvironmentId: environmentId, assertionId: '67000000-0000-4000-8000-0000000000f1', expiresAt: Date.now() + 90_000
+        }
+
+        const check = async (input: unknown = binding, token = gateway.ATUM_WORK_CONNECTOR_TOKEN) =>
+        {
+          const response = await realFetch(new URL('/desktop-peer/check', gateway.ATUM_WORK_CONNECTOR_URL), {
+            method: 'POST', headers: { authorization: `Bearer ${token}` },
+            body: JSON.stringify({ version: 1, action: 'rpc', binding: input })
+          })
+
+          const answer = await response.json() as { status?: string; reason?: string }
+
+          return answer.reason ?? answer.status ?? response.status
+        }
+
+        checkReply = () => Response.json({ ok: true, assertionId: binding.assertionId, checkedAtMs: 1 })
+        expect(await check()).toBe('current')
+        expect(checks[0]).toMatchObject({ deviceServiceId: deps.deviceServiceId(), binding: { callerId: remote.deviceServiceId, routeEpoch: 1 } })
+        checkReply = () => Response.json({ error: 'binding_revoked' }, { status: 403 })
+        expect(await check()).toBe('session_revoked')
+        checkReply = () => Response.json({ error: 'desktop_peer_policy_unavailable' }, { status: 503 })
+        expect(await check()).toBe('unavailable')
+
+        checkReply = () => {throw new TypeError('offline')}
+        expect(await check()).toBe('unavailable')
+        expect(checks).toHaveLength(4)
+
+        for (const [stale, reason] of [
+          [{ targetEnrollmentEpoch: 2 }, 'epoch_changed'], [{ targetRouteEpoch: 9 }, 'route_changed'],
+          [{ targetEnvironmentId: remote.environmentId }, 'route_changed'],
+          [{ owner: remote.deviceServiceId }, 'session_revoked'],
+          [{ targetDeviceId: '67000000-0000-4000-8000-0000000000d9' }, 'session_revoked']
+        ] as const) {
+          expect(await check({ ...binding, ...stale })).toBe(reason)
+        }
+
+        expect(await check(binding, 'forged')).toBe(401)
+        expect(checks).toHaveLength(4)
+
+        // A Mac removed from the account loses its sessions here. This Mac's own MCP credentials are not part of that.
+        const grantsBefore = readFileSync(gateway.ATUM_WORK_FORWARD_GRANTS_FILE, 'utf8')
+        expect(JSON.parse(grantsBefore)).toEqual([expect.objectContaining({ clientId: 'fixture-client', enabled: true })])
+        expect(revocations).toEqual([])
+        directory.peers = []
+        await readPeerSnapshot(true)
+        await vi.waitFor(() => expect(revocations).toEqual([expect.objectContaining({
+          reason: 'device_removed', callerDeviceId: remote.deviceServiceId, targetDeviceId: deps.deviceServiceId(), keep: null
+        })]))
+        expect(readFileSync(gateway.ATUM_WORK_FORWARD_GRANTS_FILE, 'utf8')).toBe(grantsBefore)
+        directory.peers = [remote]
+        await readPeerSnapshot(true)
+        expect(revocations).toHaveLength(1)
+
+        // Sleep is not a removal. The peers wait and nothing is owed.
+        work.suspend()
+        expect(await check()).toBe('unavailable')
+        work.wake()
+        await vi.waitFor(async () => {
+          checkReply = () => Response.json({ ok: true, assertionId: binding.assertionId, checkedAtMs: 1 })
+          expect(await check()).toBe('current')
+        })
+        expect(revocations).toHaveLength(1)
+
         // A later config loss may get the same hostname before either cached
         // publication expires. Both rows still need a fresh acknowledgement.
         operations.length = 0
@@ -2438,6 +2548,7 @@ describe('createMatrixWork', () => {
         expect(operations).toContain('work_t3_mcp_clear')
         expect(linkState.linked).toBe(false)
         expect(operations).toContain('work_desktop_peer_host_clear')
+        expect(revocations.at(-1)).toMatchObject({ reason: 'host_withdrawn', callerDeviceId: null, keep: null })
         expect(linkOwner!.holders(accountKey)).toEqual([])
         expect(releasedAccounts).toEqual([accountKey])
 
@@ -2462,6 +2573,8 @@ describe('createMatrixWork', () => {
         })
         work.beginSignOut()
         expect(allowed(liveIncarnation!, remote.endpoint)).toBe(false)
+        await vi.waitFor(() => expect(revocations.at(-1)).toMatchObject({ reason: 'signed_out', callerDeviceId: null }))
+        expect(await check()).toBe('unavailable')
       } finally {
         vi.unstubAllGlobals()
         await work.quit().catch(() => undefined)
